@@ -32,6 +32,14 @@ const GRANULARITIES = [
   ['operation', '按作业类型'],
   ['daily_operation', '按日 × 作业类型'],
 ];
+const EXPORT_FIELDS = [
+  ['date', '日期/期间'], ['warehouse', '仓库'], ['operation', '作业'], ['unit', '单位'],
+  ['qty', '作业量'], ['hours', '统计工时'], ['uph', '时产'], ['efficiency', '效率'], ['error_qty', '差错量'],
+];
+const SETTLEMENT_FIELDS = [
+  ['date', '日期/期间'], ['warehouse', '仓库'], ['operation', '结算项目'], ['unit', '单位'],
+  ['qty', '结算数量'], ['hours', '统计工时'], ['client_amount', '估算金额'],
+];
 const profileSettings = (value, fallback) => ({ ...fallback, ...(value?.settings || {}) });
 
 const RATE_FIELDS = [
@@ -222,6 +230,18 @@ export default function WarehouseRates({ token, user }) {
                   {GRANULARITIES.filter(([key]) => exportProfile.allowed_granularities?.includes(key))
                     .map(([key,label]) => <option key={key} value={key}>{label}</option>)}
                 </select>
+                <div style={{ fontSize:11,fontWeight:600,marginTop:10 }}>甲方核对字段</div>
+                {EXPORT_FIELDS.map(([key,label]) => (
+                  <label key={key} style={{ display:'inline-flex',alignItems:'center',fontSize:10,margin:'5px 12px 0 0' }}>
+                    <input type="checkbox" checked={exportProfile.visible_fields?.includes(key) || false}
+                      disabled={!editing || key === 'warehouse'}
+                      onChange={() => {
+                        const current = exportProfile.visible_fields || [];
+                        const next = current.includes(key) ? current.filter(x => x !== key) : [...current,key];
+                        setExportProfile({ ...exportProfile, visible_fields:next });
+                      }} /> {label}
+                  </label>
+                ))}
                 <div style={{ fontSize:10,color:'var(--tx3)',marginTop:5 }}>甲方核对导出支持 XLSX 和 PDF；不含员工工资、供应商成本或利润。</div>
                 <div style={{ fontSize:12,fontWeight:600,margin:'18px 0 6px' }}>
                   甲方结算披露 · v{rates.settlement_profile?.version || 1}
@@ -232,6 +252,18 @@ export default function WarehouseRates({ token, user }) {
                   <option value="summary">仅周期汇总金额</option>
                   <option value="line">逐日 × 作业项金额</option>
                 </select>
+                <div style={{ fontSize:11,fontWeight:600,marginTop:10 }}>结算参考字段</div>
+                {SETTLEMENT_FIELDS.map(([key,label]) => (
+                  <label key={key} style={{ display:'inline-flex',alignItems:'center',fontSize:10,margin:'5px 12px 0 0' }}>
+                    <input type="checkbox" checked={settlementProfile.visible_fields?.includes(key) || false}
+                      disabled={!editing || key === 'warehouse' || key === 'client_amount'}
+                      onChange={() => {
+                        const current = settlementProfile.visible_fields || [];
+                        const next = current.includes(key) ? current.filter(x => x !== key) : [...current,key];
+                        setSettlementProfile({ ...settlementProfile, visible_fields:next });
+                      }} /> {label}
+                  </label>
+                ))}
                 <div style={{ fontSize:10,color:'var(--tx3)',marginTop:5 }}>该设置独立于员工工资、分包成本和内部毛利。</div>
               </section>
             </div>
