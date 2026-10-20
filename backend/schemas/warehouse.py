@@ -1,6 +1,6 @@
 from __future__ import annotations
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 from pydantic import BaseModel, field_validator
 
 
@@ -16,8 +16,10 @@ class WarehouseBase(BaseModel):
     phone: Optional[str] = None
     biz_line: Optional[str] = None
     client_settlement_type: Optional[str] = None
-    rate_hourly: Optional[float] = None
-    rate_load_20gp: Optional[float] = None
+    capture_profile: Optional[dict[str, Any]] = None
+    client_export_profile: Optional[dict[str, Any]] = None
+    settlement_profile: Optional[dict[str, Any]] = None
+    rate_hourly: Optional[float] = None    rate_load_20gp: Optional[float] = None
     rate_unload_20gp: Optional[float] = None
     rate_load_40gp: Optional[float] = None
     rate_unload_40gp: Optional[float] = None
@@ -62,8 +64,10 @@ class WarehouseUpdate(BaseModel):
     phone: Optional[str] = None
     biz_line: Optional[str] = None
     client_settlement_type: Optional[str] = None
-    rate_hourly: Optional[float] = None
-    rate_load_20gp: Optional[float] = None
+    capture_profile: Optional[dict[str, Any]] = None
+    client_export_profile: Optional[dict[str, Any]] = None
+    settlement_profile: Optional[dict[str, Any]] = None
+    rate_hourly: Optional[float] = None    rate_load_20gp: Optional[float] = None
     rate_unload_20gp: Optional[float] = None
     rate_load_40gp: Optional[float] = None
     rate_unload_40gp: Optional[float] = None

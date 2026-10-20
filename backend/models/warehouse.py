@@ -1,7 +1,7 @@
 from __future__ import annotations
 from datetime import datetime
-from typing import Optional
-from sqlalchemy import String, Integer, Float, Text
+from typing import Any, Optional
+from sqlalchemy import JSON, String, Integer, Float, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.database import Base
 
@@ -27,6 +27,11 @@ class Warehouse(Base):
     rate_load_40gp: Mapped[Optional[float]] = mapped_column(Float)
     rate_unload_40gp: Mapped[Optional[float]] = mapped_column(Float)
     rate_45hc: Mapped[Optional[float]] = mapped_column(Float)
+
+    # Versioned, warehouse-specific recording and disclosure profiles.
+    capture_profile: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    client_export_profile: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    settlement_profile: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="active")
     notes: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
