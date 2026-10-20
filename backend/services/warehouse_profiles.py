@@ -23,12 +23,12 @@ PROFILE_DEFAULTS: dict[str, dict[str, Any]] = {
         "allowed_granularities": ["summary", "operation", "daily_operation"],
         "default_granularity": "daily_operation",
         "visible_fields": ["date", "warehouse", "operation", "unit", "qty", "hours", "uph", "efficiency", "error_qty"],
-        "formats": ["xlsx", "pdf"],
+        "formats": ["xlsx", "pdf", "csv"],
     },
     "settlement_profile": {
         "detail_mode": "summary",
         "visible_fields": ["date", "warehouse", "operation", "unit", "qty", "hours", "client_amount"],
-        "formats": ["xlsx", "pdf"],
+        "formats": ["xlsx", "pdf", "csv"],
     },
 }
 GRANULARITIES = ("summary", "operation", "daily_operation")

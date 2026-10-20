@@ -253,7 +253,7 @@ def export(
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     report: str = Query("operations", pattern="^(operations|settlement)$"),
-    export_format: str = Query("xlsx", alias="format", pattern="^(xlsx|pdf|csv)$"),
+    export_format: str = Query("csv", alias="format", pattern="^(xlsx|pdf|csv)$"),
     granularity: Optional[str] = Query(None, pattern="^(summary|operation|daily_operation)$"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),

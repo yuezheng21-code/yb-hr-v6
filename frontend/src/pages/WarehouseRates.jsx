@@ -20,12 +20,12 @@ const EXPORT_DEFAULT = {
   allowed_granularities: ['summary', 'operation', 'daily_operation'],
   default_granularity: 'daily_operation',
   visible_fields: ['date', 'warehouse', 'operation', 'unit', 'qty', 'hours', 'uph', 'efficiency', 'error_qty'],
-  formats: ['xlsx', 'pdf'],
+  formats: ['xlsx', 'pdf', 'csv'],
 };
 const SETTLEMENT_DEFAULT = {
   detail_mode: 'summary',
   visible_fields: ['date', 'warehouse', 'operation', 'unit', 'qty', 'hours', 'client_amount'],
-  formats: ['xlsx', 'pdf'],
+  formats: ['xlsx', 'pdf', 'csv'],
 };
 const GRANULARITIES = [
   ['summary', '仓库周期汇总'],
