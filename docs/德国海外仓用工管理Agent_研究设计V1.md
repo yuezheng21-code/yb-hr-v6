@@ -462,7 +462,7 @@ Agent 在合同缺失、费率过期、客户验收缺失、工资低于适用�
 - GDPR Article 9（健康数据属于特殊类别）：<https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:32016R0679>
 
 
-## 15. yb-hr-v6 接入状态补充（2026-10-21）
+## 15. yb-hr-v6 接入状态补充（2026-10-20）
 
 本次代码接入包含：
 
