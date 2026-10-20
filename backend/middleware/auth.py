@@ -18,7 +18,7 @@ SESSION_COOKIE_NAME = "hr7_access_token"
 ROLES = {"admin", "hr", "fin", "wh", "sup", "mgr", "worker", "client"}
 
 # External client accounts (warehouse operators) may only reach these API prefixes.
-CLIENT_ALLOWED_PREFIXES = ("/api/v1/auth/", "/api/v1/client-bi")
+CLIENT_ALLOWED_PREFIXES = ("/api/v1/auth/", "/api/v1/client-bi", "/api/v1/verifications")
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:

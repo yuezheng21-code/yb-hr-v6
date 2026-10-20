@@ -9,6 +9,7 @@ import Login from './pages/Login.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import Attendance from './pages/Attendance.jsx';
 import Timesheets from './pages/Timesheets.jsx';
+import Verifications from './pages/Verifications.jsx';
 import Schedules from './pages/Schedules.jsx';
 import Clock from './pages/Clock.jsx';
 import Settlements from './pages/Settlements.jsx';
@@ -40,7 +41,7 @@ import MyPayslips from './pages/MyPayslips.jsx';
 import PersonnelChanges from './pages/PersonnelChanges.jsx';
 
 const PATH_TO_KEY = {
-  '/': 'dashboard', '/employees': 'employees', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets',
+  '/': 'dashboard', '/employees': 'employees', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
   '/schedules': 'schedules', '/clock': 'clock', '/settlements': 'settlements',
   '/containers': 'containers', '/quotations': 'quotations', '/cost-calc': 'cost_calc',
   '/referrals': 'referrals',
@@ -116,8 +117,8 @@ export default function App() {
     );
   }
 
-  // External client accounts only have the warehouse dashboard
-  if (user.role === 'client' && location.pathname !== '/client-bi') {
+  // External client accounts only have the warehouse dashboard and scoped verification page.
+  if (user.role === 'client' && !['/client-bi', '/verifications'].includes(location.pathname)) {
     return <Navigate to="/client-bi" replace />;
   }
 
@@ -139,6 +140,7 @@ export default function App() {
         <Route path="/templates" element={<ProtectedRoute><Templates {...props} /></ProtectedRoute>} />
         <Route path="/sop" element={<ProtectedRoute><Sop {...props} /></ProtectedRoute>} />
         <Route path="/timesheets" element={<ProtectedRoute><Timesheets {...props} /></ProtectedRoute>} />
+        <Route path="/verifications" element={<ProtectedRoute><Verifications {...props} /></ProtectedRoute>} />
         <Route path="/schedules" element={<ProtectedRoute><Schedules {...props} /></ProtectedRoute>} />
         <Route path="/clock" element={<ProtectedRoute><Clock {...props} /></ProtectedRoute>} />
         <Route path="/settlements" element={<ProtectedRoute><Settlements {...props} /></ProtectedRoute>} />

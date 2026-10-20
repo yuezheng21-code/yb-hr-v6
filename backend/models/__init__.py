@@ -18,6 +18,7 @@ from backend.models.personnel import FileBlob, EmployeeDocument, EmployeeContrac
 from backend.models.website import Lead  # noqa: F401
 from backend.models.finance import Payslip, Customer, Invoice  # noqa: F401
 from backend.models.operation import OperationType, OperationLog, QualityEvent, OperatorAlias, IngestSource  # noqa: F401
+from backend.models.verification import VerificationCase, VerificationAction  # noqa: F401
 
 __all__ = [
     "User", "Employee", "Supplier", "Warehouse",
@@ -30,4 +31,5 @@ __all__ = [
     "IntegrationConfig",
     "AuditLog",
     "OperationType", "OperationLog", "QualityEvent", "OperatorAlias", "IngestSource",
+    "VerificationCase", "VerificationAction",
 ]
