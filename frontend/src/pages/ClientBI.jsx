@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { api, downloadCsv } from '../services/api.js';
+import { api, downloadBlob } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 
@@ -134,6 +134,7 @@ export default function ClientBI({ token, user }) {
   const [range, setRange] = useState('30');
   const [custom, setCustom] = useState({ from: daysAgo(29), to: today() });
   const [data, setData] = useState(null);
+  const [granularity, setGranularity] = useState('summary');
   const [err, setErr] = useState('');
 
   const period = range === 'custom' ? custom : { from: daysAgo(Number(range) - 1), to: today() };
@@ -154,6 +155,19 @@ export default function ClientBI({ token, user }) {
 
   const k = data?.kpi;
   const whLabel = wh ? (whs.find(w => w.code === wh)?.name || wh) : whs.map(w => w.name).join('、');
+  const exportScopes = wh ? whs.filter(w => w.code === wh) : whs;
+  const commonGranularities = ['summary','operation','daily_operation'].filter(key =>
+    exportScopes.length > 0 && exportScopes.every(w => (w.allowed_granularities || ['summary']).includes(key)));
+  const selectedDefaults = [...new Set(exportScopes.map(w => w.default_granularity || 'summary'))];
+  const defaultGranularity = selectedDefaults.length === 1 && commonGranularities.includes(selectedDefaults[0])
+    ? selectedDefaults[0]
+    : (commonGranularities.includes('summary') ? 'summary' : commonGranularities[0] || 'summary');
+  const settlementMode = exportScopes.length && exportScopes.every(w => w.settlement_detail_mode === 'line') ? 'line' : 'summary';
+  useEffect(() => { setGranularity(defaultGranularity); }, [defaultGranularity]);
+  const runExport = (report, format) => downloadBlob(
+    `/api/v1/client-bi/export?${qs()}&report=${report}&format=${format}${report === 'operations' ? `&granularity=${granularity}` : ''}`,
+    token, `${report}_${period.from}_${period.to}.${format}`
+  ).catch(e => showToast(e.message, 'err'));
 
   return (
     <div className="mz">
@@ -180,7 +194,13 @@ export default function ClientBI({ token, user }) {
             <input className="mz-input" type="date" value={custom.from} onChange={e => setCustom({ ...custom, from: e.target.value })} />
             <input className="mz-input" type="date" value={custom.to} onChange={e => setCustom({ ...custom, to: e.target.value })} />
           </>}
-          <button className="mz-btn" disabled={!data} onClick={() => downloadCsv(`/api/v1/client-bi/export?${qs()}`, token, 'operations.csv').catch(e => showToast(e.message, 'err'))}>导出 CSV</button>
+          <select className="mz-select" value={granularity} onChange={e => setGranularity(e.target.value)} disabled={!commonGranularities.length}>
+            {commonGranularities.map(key => <option key={key} value={key}>{({ summary:'周期汇总', operation:'按作业类型', daily_operation:'按日 × 作业' })[key]}</option>)}
+          </select>
+          <button className="mz-btn" disabled={!data} onClick={() => runExport('operations','xlsx')}>核对表 Excel</button>
+          <button className="mz-btn" disabled={!data} onClick={() => runExport('operations','pdf')}>核对表 PDF</button>
+          <button className="mz-btn" disabled={!data} onClick={() => runExport('settlement','xlsx')}>结算{settlementMode === 'line' ? '明细' : '汇总'} Excel</button>
+          <button className="mz-btn" disabled={!data} onClick={() => runExport('settlement','pdf')}>结算{settlementMode === 'line' ? '明细' : '汇总'} PDF</button>
         </div>
       </div>
 

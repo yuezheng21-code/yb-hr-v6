@@ -1,3 +1,33 @@
+const CAPTURE_DEFAULT = {
+  recording_mode: 'mixed',
+  source_priority: ['client_wms', 'warehouse_terminal', 'worker', 'subcontractor', 'manual'],
+  time_rounding_minutes: 1,
+  piece_unit_mapping: {},
+  required_fields: {
+    time: ['work_date', 'shift_id', 'start_at', 'end_at', 'break_minutes'],
+    piece: ['work_date', 'task_ref', 'operation_code', 'quantity', 'unit'],
+  },
+  required_confirmations: ['worker', 'client', 'employer'],
+  correction_requires_reason: true,
+  subcontractor_scope: 'delivery_evidence_only',
+};
+const EXPORT_DEFAULT = {
+  allowed_granularities: ['summary', 'operation', 'daily_operation'],
+  default_granularity: 'daily_operation',
+  visible_fields: ['date', 'warehouse', 'operation', 'unit', 'qty', 'hours', 'uph', 'efficiency', 'error_qty'],
+  formats: ['xlsx', 'pdf'],
+};
+const SETTLEMENT_DEFAULT = {
+  detail_mode: 'summary',
+  visible_fields: ['date', 'warehouse', 'operation', 'unit', 'qty', 'hours', 'client_amount'],
+  formats: ['xlsx', 'pdf'],
+};
+const GRANULARITIES = [
+  ['summary', '仓库周期汇总'],
+  ['operation', '按作业类型'],
+  ['daily_operation', '按日 × 作业类型'],
+];
+const profileSettings = (value, fallback) => ({ ...fallback, ...(value?.settings || {}) });
 import { useState, useEffect } from 'react';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
@@ -19,6 +49,9 @@ export default function WarehouseRates({ token, user }) {
   const [rates, setRates] = useState(null);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({});
+  const [captureText, setCaptureText] = useState(JSON.stringify(CAPTURE_DEFAULT, null, 2));
+  const [exportProfile, setExportProfile] = useState(EXPORT_DEFAULT);
+  const [settlementProfile, setSettlementProfile] = useState(SETTLEMENT_DEFAULT);
   const { t } = useLang();
   const canEdit = user?.role === 'admin';
 
@@ -35,13 +68,29 @@ export default function WarehouseRates({ token, user }) {
     const r = await api(`/api/v1/warehouses/${code}`, { token }).catch(() => null);
     setRates(r);
     setForm(r || {});
+    setCaptureText(JSON.stringify(profileSettings(r?.capture_profile, CAPTURE_DEFAULT), null, 2));
+    setExportProfile(profileSettings(r?.client_export_profile, EXPORT_DEFAULT));
+    setSettlementProfile(profileSettings(r?.settlement_profile, SETTLEMENT_DEFAULT));
   };
 
   const saveRates = async () => {
-    await api(`/api/v1/warehouses/${selWH}`, { method:'PUT', body:form, token });
+    let capture;
+    try { capture = JSON.parse(captureText); }
+    catch { window.alert('采集档案必须是有效 JSON'); return; }
+    await api(`/api/v1/warehouses/${selWH}`, {
+      method:'PUT',
+      body:{ ...form, capture_profile:capture, client_export_profile:exportProfile, settlement_profile:settlementProfile },
+      token,
+    });
     setEditing(false);
     const r = await api(`/api/v1/warehouses/${selWH}`, { token }).catch(() => null);
     setRates(r);
+    if (r) {
+      setForm(r);
+      setCaptureText(JSON.stringify(profileSettings(r.capture_profile, CAPTURE_DEFAULT), null, 2));
+      setExportProfile(profileSettings(r.client_export_profile, EXPORT_DEFAULT));
+      setSettlementProfile(profileSettings(r.settlement_profile, SETTLEMENT_DEFAULT));
+    }
   };
 
   if (loading) return <Loading />;
@@ -128,6 +177,62 @@ export default function WarehouseRates({ token, user }) {
                     : <div style={{ fontVariantNumeric:'tabular-nums',fontWeight:500 }}>{rates[key] == null ? '—' : `€${rates[key]}`}</div>}
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+        {selWH && rates && (
+          <div className="cd" style={{ marginTop:12 }}>
+            <div className="ct-t" style={{ marginBottom:12 }}>仓库记录与披露档案</div>
+            <div style={{ display:'grid',gridTemplateColumns:'1fr 1fr',gap:16 }}>
+              <section>
+                <div style={{ fontSize:12,fontWeight:600,marginBottom:6 }}>
+                  终端采集规则 · v{rates.capture_profile?.version || 1}
+                </div>
+                <div style={{ fontSize:11,color:'var(--tx3)',lineHeight:1.5,marginBottom:6 }}>
+                  按仓配置来源优先级、工时取整、计件单位、必填证据和三方核验。分包项目范围固定为履约/验收证据，不管理分包商员工工资。
+                </div>
+                {editing
+                  ? <textarea className="fi" rows={14} value={captureText} onChange={e => setCaptureText(e.target.value)} style={{ fontFamily:'monospace',fontSize:11 }} />
+                  : <pre style={{ whiteSpace:'pre-wrap',fontSize:10,background:'var(--bg)',padding:10,borderRadius:6,overflow:'auto' }}>{captureText}</pre>}
+                <div style={{ fontSize:10,color:'var(--tx3)',marginTop:4 }}>
+                  配置变更自动保存版本历史；具体 WMS 字段映射须在对应适配器接入时启用。
+                </div>
+              </section>
+              <section>
+                <div style={{ fontSize:12,fontWeight:600,marginBottom:6 }}>
+                  甲方履约核对导出 · v{rates.client_export_profile?.version || 1}
+                </div>
+                <div style={{ fontSize:11,color:'var(--tx3)',marginBottom:6 }}>允许的默认下载粒度</div>
+                {GRANULARITIES.map(([key,label]) => (
+                  <label key={key} style={{ display:'block',fontSize:11,margin:'6px 0' }}>
+                    <input type="checkbox" checked={exportProfile.allowed_granularities?.includes(key) || false}
+                      disabled={!editing || (exportProfile.allowed_granularities?.length === 1 && exportProfile.allowed_granularities.includes(key))}
+                      onChange={() => {
+                        const current = exportProfile.allowed_granularities || [];
+                        const next = current.includes(key) ? current.filter(x => x !== key) : [...current,key];
+                        setExportProfile({ ...exportProfile, allowed_granularities:next,
+                          default_granularity:next.includes(exportProfile.default_granularity) ? exportProfile.default_granularity : (next[0] || 'summary') });
+                      }} /> {label}
+                  </label>
+                ))}
+                <label className="fl" style={{ marginTop:8 }}>默认粒度</label>
+                <select className="fi" disabled={!editing} value={exportProfile.default_granularity}
+                  onChange={e => setExportProfile({ ...exportProfile, default_granularity:e.target.value })}>
+                  {GRANULARITIES.filter(([key]) => exportProfile.allowed_granularities?.includes(key))
+                    .map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+                </select>
+                <div style={{ fontSize:10,color:'var(--tx3)',marginTop:5 }}>甲方核对导出支持 XLSX 和 PDF；不含员工工资、供应商成本或利润。</div>
+                <div style={{ fontSize:12,fontWeight:600,margin:'18px 0 6px' }}>
+                  甲方结算披露 · v{rates.settlement_profile?.version || 1}
+                </div>
+                <label className="fl">金额粒度</label>
+                <select className="fi" disabled={!editing} value={settlementProfile.detail_mode}
+                  onChange={e => setSettlementProfile({ ...settlementProfile, detail_mode:e.target.value })}>
+                  <option value="summary">仅周期汇总金额</option>
+                  <option value="line">逐日 × 作业项金额</option>
+                </select>
+                <div style={{ fontSize:10,color:'var(--tx3)',marginTop:5 }}>该设置独立于员工工资、分包成本和内部毛利。</div>
+              </section>
             </div>
           </div>
         )}
