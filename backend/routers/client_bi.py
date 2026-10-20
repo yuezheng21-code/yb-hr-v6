@@ -159,7 +159,7 @@ _OPERATION_COLUMN_MAP = {
     "operation": ("作业", "text", False),
     "unit": ("单位", "text", False),
     "qty": ("作业量", "num", True),
-    "hours": ("核对工时(h)", "num", True),
+    "hours": ("统计工时(h)", "num", True),
     "uph": ("时产", "num", False),
     "efficiency": ("效率(%)", "pct", False),
     "error_qty": ("差错量", "num", True),
@@ -170,8 +170,8 @@ _SETTLEMENT_COLUMN_MAP = {
     "operation": ("结算项目", "text", False),
     "unit": ("单位", "text", False),
     "qty": ("结算数量", "num", True),
-    "hours": ("结算工时(h)", "num", True),
-    "client_amount": ("甲方结算金额(€)", "money", True),
+    "hours": ("统计工时(h)", "num", True),
+    "client_amount": ("按当前作业价估算金额(€)", "money", True),
 }
 
 
@@ -308,8 +308,8 @@ def export(
         field_defs = [(field, column_map[field][0], column_map[field][1], column_map[field][2])
                       for field in column_map if field in visible_fields]
         versions = [w.settlement_profile.get("version", 0) if isinstance(w.settlement_profile, dict) else 0 for w in warehouses]
-        title = "甲方结算核对表"
-        subtitle = f"{date_start} — {date_end} · 披露模式：{'逐项金额' if detail_mode == 'line' else '周期汇总'} · 仅含已确认作业"
+        title = "甲方结算参考表"
+        subtitle = f"{date_start} — {date_end} · 披露模式：{'逐项估算' if detail_mode == 'line' else '周期汇总'} · 按当前作业价估算，不替代正式账单"
         filename = f"settlement_{'-'.join(warehouse_codes)}_{date_start}_{date_end}.{export_format}"
         profile_note = f"detail_mode={detail_mode}; profiles={versions}"
 

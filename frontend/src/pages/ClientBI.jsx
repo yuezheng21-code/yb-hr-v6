@@ -202,8 +202,8 @@ export default function ClientBI({ token, user }) {
           </select>
           {operationFormats.includes('xlsx') && <button className="mz-btn" disabled={!data} onClick={() => runExport('operations','xlsx')}>核对表 Excel</button>}
           {operationFormats.includes('pdf') && <button className="mz-btn" disabled={!data} onClick={() => runExport('operations','pdf')}>核对表 PDF</button>}
-          {settlementFormats.includes('xlsx') && <button className="mz-btn" disabled={!data} onClick={() => runExport('settlement','xlsx')}>结算{settlementMode === 'line' ? '明细' : '汇总'} Excel</button>}
-          {settlementFormats.includes('pdf') && <button className="mz-btn" disabled={!data} onClick={() => runExport('settlement','pdf')}>结算{settlementMode === 'line' ? '明细' : '汇总'} PDF</button>}
+          {settlementFormats.includes('xlsx') && <button className="mz-btn" disabled={!data} onClick={() => runExport('settlement','xlsx')}>结算参考{settlementMode === 'line' ? '明细' : '汇总'} Excel</button>}
+          {settlementFormats.includes('pdf') && <button className="mz-btn" disabled={!data} onClick={() => runExport('settlement','pdf')}>结算参考{settlementMode === 'line' ? '明细' : '汇总'} PDF</button>}
         </div>
       </div>
 
