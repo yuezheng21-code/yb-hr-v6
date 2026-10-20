@@ -45,6 +45,20 @@ def test_capture_profile_rejects_invalid_required_fields():
         validate_profile("capture_profile", payload)
 
 
+def test_client_export_requires_xlsx_or_pdf():
+    payload = deepcopy(PROFILE_DEFAULTS["client_export_profile"])
+    payload["formats"] = ["csv"]
+    with pytest.raises(ValueError, match="XLSX 或 PDF"):
+        validate_profile("client_export_profile", payload)
+
+
+def test_settlement_profile_requires_total_amount_field():
+    payload = deepcopy(PROFILE_DEFAULTS["settlement_profile"])
+    payload["visible_fields"] = ["warehouse", "hours"]
+    with pytest.raises(ValueError, match="client_amount"):
+        validate_profile("settlement_profile", payload)
+
+
 def test_profile_update_keeps_previous_snapshot():
     previous_settings = validate_profile("settlement_profile", None)
     previous = make_versioned_profile(None, "settlement_profile", previous_settings, "admin")

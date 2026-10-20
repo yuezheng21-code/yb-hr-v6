@@ -104,8 +104,8 @@ def validate_profile(kind: str, settings: Any) -> dict[str, Any]:
         if value.get("detail_mode") not in {"summary", "line"}:
             raise ValueError("结算披露 detail_mode 只能是 summary 或 line")
         fields = value.get("visible_fields")
-        if not isinstance(fields, list) or "warehouse" not in fields or any(x not in _SETTLEMENT_FIELDS for x in fields):
-            raise ValueError("visible_fields 必须是允许的结算字段，并包含 warehouse")
+        if not isinstance(fields, list) or "warehouse" not in fields or "client_amount" not in fields or any(x not in _SETTLEMENT_FIELDS for x in fields):
+            raise ValueError("visible_fields 必须是允许的结算字段，并包含 warehouse 和 client_amount")
         _validate_formats(value.get("formats"))
     return value
 
@@ -113,6 +113,8 @@ def validate_profile(kind: str, settings: Any) -> dict[str, Any]:
 def _validate_formats(formats: Any) -> None:
     if not isinstance(formats, list) or not formats or any(x not in EXPORT_FORMATS for x in formats):
         raise ValueError("formats 必须至少包含 xlsx、pdf 或 csv 中的一种")
+    if not {"xlsx", "pdf"}.intersection(formats):
+        raise ValueError("甲方核对与结算必须至少开放 XLSX 或 PDF 下载")
 
 
 def make_versioned_profile(previous: Any, kind: str, settings: dict[str, Any], updated_by: str) -> dict[str, Any]:
