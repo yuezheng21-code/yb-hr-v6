@@ -38,6 +38,13 @@ def test_export_profile_default_must_be_permitted():
         validate_profile("client_export_profile", payload)
 
 
+def test_capture_profile_rejects_invalid_required_fields():
+    payload = deepcopy(PROFILE_DEFAULTS["capture_profile"])
+    payload["required_fields"] = {"time": "start", "piece": []}
+    with pytest.raises(ValueError, match="required_fields"):
+        validate_profile("capture_profile", payload)
+
+
 def test_profile_update_keeps_previous_snapshot():
     previous_settings = validate_profile("settlement_profile", None)
     previous = make_versioned_profile(None, "settlement_profile", previous_settings, "admin")

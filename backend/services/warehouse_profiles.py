@@ -73,8 +73,18 @@ def validate_profile(kind: str, settings: Any) -> dict[str, Any]:
             raise ValueError("time_rounding_minutes 必须是 1–60 的整数")
         value["time_rounding_minutes"] = rounding
         sources = value.get("source_priority")
-        if not isinstance(sources, list) or not sources or not all(isinstance(x, str) for x in sources):
+        if not isinstance(sources, list) or not sources or not all(isinstance(x, str) and x.strip() for x in sources):
             raise ValueError("source_priority 必须是非空来源列表")
+        unit_mapping = value.get("piece_unit_mapping")
+        if not isinstance(unit_mapping, dict):
+            raise ValueError("piece_unit_mapping 必须是作业代码到计量单位的 JSON 对象")
+        required_fields = value.get("required_fields")
+        if not isinstance(required_fields, dict) or any(
+            not isinstance(required_fields.get(key), list)
+            or not all(isinstance(item, str) and item.strip() for item in required_fields[key])
+            for key in ("time", "piece")
+        ):
+            raise ValueError("required_fields 必须分别包含 time 与 piece 字段列表")
         required = set(value.get("required_confirmations") or [])
         if not {"worker", "client", "employer"}.issubset(required):
             raise ValueError("工时/计件核验必须保留 worker、client、employer 三方状态")

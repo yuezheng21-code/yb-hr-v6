@@ -154,7 +154,7 @@ def _download_table(rows: list[dict], field_defs: list[tuple[str, str, str, bool
 
 
 _OPERATION_COLUMN_MAP = {
-    "date": ("日期/期间", "date", False),
+    "date": ("日期/期间", "text", False),
     "warehouse": ("仓库", "text", False),
     "operation": ("作业", "text", False),
     "unit": ("单位", "text", False),
@@ -165,7 +165,7 @@ _OPERATION_COLUMN_MAP = {
     "error_qty": ("差错量", "num", True),
 }
 _SETTLEMENT_COLUMN_MAP = {
-    "date": ("日期/期间", "date", False),
+    "date": ("日期/期间", "text", False),
     "warehouse": ("仓库", "text", False),
     "operation": ("结算项目", "text", False),
     "unit": ("单位", "text", False),
