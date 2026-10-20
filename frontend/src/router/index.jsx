@@ -13,6 +13,7 @@ export const NAV_ITEMS = [
   { key: 'employees',       icon: Users, labelKey: 'nav.employees',       roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'personnel_changes', icon: ClipboardList, label: '工人变更汇总', roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'timesheets',      icon: Clock3, labelKey: 'nav.timesheets',       roles: ['admin','hr','wh','fin','mgr','sup'] },
+  { key: 'verifications',   icon: ClipboardList, label: '三方核验', roles: ['admin','hr','wh','fin','mgr','sup','worker','client'] },
   { key: 'schedules',       icon: Hourglass, labelKey: 'nav.schedules',        roles: ['admin','hr','mgr'] },
   { key: 'settlements',     icon: Wallet, labelKey: 'nav.settlement',       roles: ['admin','hr','fin','sup','mgr'] },
   { key: 'finance',         icon: Banknote, labelKey: 'nav.finance',        roles: ['admin','hr','fin','sup','mgr'] },

@@ -49,7 +49,7 @@ export default function Attendance({ token, user }) {
   useEffect(() => { load(); }, [load]);
 
   const openNew = () => {
-    setForm({ biz_line:'渊博',source_type:'own',grade:'P1',settlement_type:'hourly',hourly_rate:13,status:'active',contract_hours:8,account_username:'',account_password:'' });
+    setForm({ biz_line:'渊博',source_type:'own',grade:'P1',settlement_type:'hourly',hourly_rate:13,status:'active',account_username:'',account_password:'' });
     setEditModal('new');
   };
   const openEdit = (e) => { setForm({ ...e }); setEditModal(e.id); };
@@ -196,11 +196,11 @@ export default function Attendance({ token, user }) {
                 <option value="piece">按件 (Piece)</option>
                 <option value="container">按柜 (Container)</option>
               </select></div>
-            <div className="fg"><label className="fl">{t('emp.f_contract_hrs')}</label>
-              <input className="fi" type="number" value={form.contract_hours||8}
-                onChange={e => setForm({...form,contract_hours:+e.target.value})} /></div>
+            <div className="fg ful mz-hint">合同工时请在员工档案的正式劳动合同中维护；此处员工卡片不保存合同工时。</div>
             <div className="fg"><label className="fl">{t('emp.f_nationality')}</label>
               <input className="fi" value={form.nationality||''} onChange={e => setForm({...form,nationality:e.target.value})} /></div>
+            <div className="fg"><label className="fl">安全鞋码 Schuhgröße（如 EU 42）</label>
+              <input className="fi" maxLength="12" value={form.shoe_size||''} onChange={e => setForm({...form,shoe_size:e.target.value})} /></div>
             <div className="fg"><label className="fl">{t('emp.f_join')}</label>
               <input className="fi" type="date" value={form.join_date||''} onChange={e => setForm({...form,join_date:e.target.value})} /></div>
             <div className="fg"><label className="fl">{t('emp.f_tax')}</label>

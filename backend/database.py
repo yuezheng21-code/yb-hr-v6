@@ -4,7 +4,7 @@ SQLAlchemy 2.0+ — PostgreSQL (prod) / SQLite (dev)
 """
 from __future__ import annotations
 import os
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, text, inspect
 from sqlalchemy.sql import quoted_name
 from sqlalchemy.orm import sessionmaker, DeclarativeBase, Session
 from typing import Generator
@@ -57,7 +57,14 @@ def get_db() -> Generator[Session, None, None]:
 def _migrate_schema() -> None:
     """Fix schema mismatches from older deployments before create_all()."""
     if _is_sqlite:
-        return  # SQLite does not support ALTER COLUMN TYPE; fresh DB always correct
+        # SQLite supports additive column migrations; skip only when the table is new.
+        with engine.begin() as conn:
+            inspector = inspect(conn)
+            if "employees" in inspector.get_table_names():
+                columns = {c["name"] for c in inspector.get_columns("employees")}
+                if "shoe_size" not in columns:
+                    conn.execute(text("ALTER TABLE employees ADD COLUMN shoe_size VARCHAR(12)"))
+        return  # SQLite does not support ALTER COLUMN TYPE; fresh DB is created from models
     with engine.begin() as conn:
         # ── 1. Fix employees.id TEXT → INTEGER (legacy V6 schema) ─────────────
         row = conn.execute(text(
@@ -150,6 +157,8 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "timesheets", "emp_grade", "VARCHAR(5)")
         # employees.tax_mode — tax-handling mode (我方报税 / 供应商报税)
         _add_column_if_missing(conn, "employees", "tax_mode", "VARCHAR(50)")
+        # employees.shoe_size — PPE allocation field (restricted to HR/warehouse roles)
+        _add_column_if_missing(conn, "employees", "shoe_size", "VARCHAR(12)")
         # employees.referrer_emp_id — self-referential FK for referral tracking
         _add_column_if_missing(conn, "employees", "referrer_emp_id", "INTEGER")
         # suppliers.tax_handle — supplier tax-handling mode
@@ -343,7 +352,7 @@ def _ensure_employee_user_link_uniqueness() -> None:
 
 def init_db() -> None:
     """Create all tables (if not exist) and reconcile existing ones. Called at startup."""
-    from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance  # noqa: F401
+    from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification  # noqa: F401
     _migrate_schema()
     _archive_incompatible_tables()
     _sync_columns()

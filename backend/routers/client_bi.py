@@ -13,21 +13,24 @@ from __future__ import annotations
 import csv
 import io
 import json
+from urllib.parse import quote
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.middleware.auth import get_current_user
 from backend.models.user import User
+from backend.models.audit_log import AuditLog
 from backend.models.warehouse import Warehouse
 from backend.models.container import ContainerRecord
 from backend.models.operation import OperationLog, QualityEvent
 from backend.services.performance import compute_performance
 from backend.services.settlement_calc import compute_hours
+from backend.services.warehouse_profiles import profile_settings
 
 router = APIRouter(prefix="/api/v1/client-bi", tags=["client-bi"])
 
@@ -85,99 +88,157 @@ def _public_row(r: dict) -> dict:
 @router.get("/warehouses")
 def my_warehouses(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     codes = _allowed_warehouses(user, db)
-    names = {w.code: w.name for w in db.scalars(select(Warehouse).where(Warehouse.code.in_(codes or [""]))).all()}
-    return [{"code": c, "name": names.get(c, c)} for c in codes]
+    warehouses = db.scalars(select(Warehouse).where(Warehouse.code.in_(codes or [""]))).all()
+    by_code = {w.code: w for w in warehouses}
+    result = []
+    for code in codes:
+        wh = by_code.get(code)
+        export_profile = profile_settings(wh.client_export_profile if wh else None, "client_export_profile")
+        settlement_profile = profile_settings(wh.settlement_profile if wh else None, "settlement_profile")
+        result.append({
+            "code": code,
+            "name": wh.name if wh else code,
+            "allowed_granularities": export_profile["allowed_granularities"],
+            "default_granularity": export_profile["default_granularity"],
+            "settlement_detail_mode": settlement_profile["detail_mode"],
+            "export_formats": export_profile["formats"],
+            "settlement_formats": settlement_profile["formats"],
+        })
+    return result
 
 
-def _build(user: User, db: Session, warehouse: Optional[str], date_from: Optional[str], date_to: Optional[str]) -> dict:
-    whs = _scope(user, db, warehouse)
-    df, dt = _range(date_from, date_to)
-    common = dict(warehouse_code=whs, confirmed_only=True)
+def _warehouse_profiles(db: Session, codes: list[str]) -> list[Warehouse]:
+    rows = db.scalars(select(Warehouse).where(Warehouse.code.in_(codes or [""]))).all()
+    by_code = {w.code: w for w in rows}
+    return [by_code[c] for c in codes if c in by_code]
 
-    by_day = compute_performance(db, df, dt, group_by="date", **common)
-    by_op = compute_performance(db, df, dt, group_by="op_type", **common)
-    by_client = compute_performance(db, df, dt, group_by="client", **common)
-    total = compute_performance(db, df, dt, group_by="warehouse", **common)
 
-    # Daily series covering every day in range (zero-filled) so the trend has no gaps
-    day_map = {r["key"]: r for r in by_day}
-    daily = []
-    d = df
-    while d <= dt:
-        r = day_map.get(str(d), {})
-        daily.append({"date": str(d), "hours": r.get("total_hours", 0.0), "headcount": r.get("headcount", 0),
-                      "efficiency": r.get("efficiency"), "records": r.get("records", 0)})
-        d += timedelta(days=1)
+def _safe_export_value(value):
+    """Prevent spreadsheet formula execution in text imported from WMS/client labels."""
+    if isinstance(value, str) and value[:1] in {"=", "+", "-", "@"}:
+        return "'" + value
+    return value
 
-    log_filter = (OperationLog.work_date >= df, OperationLog.work_date <= dt, OperationLog.warehouse_code.in_(whs))
-    headcount = db.scalar(select(func.count(func.distinct(OperationLog.employee_id))).where(
-        *log_filter, OperationLog.status == "confirmed")) or 0
-    pending = db.scalar(select(func.count(OperationLog.id)).where(
-        *log_filter, OperationLog.status.in_(["pending", "unmatched"]))) or 0
 
-    # Containers (approved only)
-    containers = db.scalars(select(ContainerRecord).where(
-        ContainerRecord.work_date >= df, ContainerRecord.work_date <= dt, ContainerRecord.warehouse_code.in_(whs),
-        ContainerRecord.approval_status.in_(["wh_approved", "fin_approved"]))).all()
-    cnt: dict = defaultdict(lambda: {"count": 0, "minutes": 0.0, "timed": 0, "workers": 0})
-    for c in containers:
-        key = f"{c.container_type} {'装' if c.load_type == 'load' else '卸'}"
-        g = cnt[key]
-        g["count"] += 1
-        try:
-            g["workers"] += len(json.loads(c.worker_ids or "[]"))
-        except (ValueError, TypeError):
-            pass
-        if c.start_time and c.end_time:
-            g["minutes"] += compute_hours(c.start_time, c.end_time) * 60
-            g["timed"] += 1
-    container_rows = sorted(({
-        "type": k, "count": v["count"],
-        "avg_minutes": round(v["minutes"] / v["timed"]) if v["timed"] else None,
-        "avg_team": round(v["workers"] / v["count"], 1) if v["count"] else None,
-    } for k, v in cnt.items()), key=lambda r: -r["count"])
+def _download_table(rows: list[dict], field_defs: list[tuple[str, str, str, bool]], title: str,
+                    subtitle: str, export_format: str, user: User, filename: str) -> Response:
+    if len(rows) > 20_000:
+        raise HTTPException(413, "单次最多导出 20000 行，请缩小筛选范围")
+    labels = {field: (label, kind, total) for field, label, kind, total in field_defs}
+    selected = [field for field, _, _, _ in field_defs]
+    headers = [labels[field][0] for field in selected]
+    values = [[_safe_export_value(row.get(field)) for field in selected] for row in rows]
+    safe_name = quote(filename, safe="")
+    if export_format == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(headers)
+        writer.writerows(values)
+        data, media = buf.getvalue().encode("utf-8-sig"), "text/csv; charset=utf-8"
+    else:
+        # Reuse the existing renderer with rows built server-side from the caller's authorized warehouse scope.
+        from backend.routers.exports import Column as ExportColumn, TableIn, _pdf, _xlsx
+        columns = [ExportColumn(label=labels[field][0], type=labels[field][1], sum=labels[field][2])
+                   for field in selected]
+        body = TableIn(title=title, subtitle=subtitle, columns=columns, rows=values)
+        if export_format == "xlsx":
+            data, media = _xlsx(body, user), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        elif export_format == "pdf":
+            data, media = _pdf(body, user), "application/pdf"
+        else:
+            raise HTTPException(400, "不支持的导出格式")
+    return Response(data, media_type=media, headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}",
+        "Cache-Control": "private, no-store",
+    })
 
-    # Quality events — no employee identity
-    qe = db.scalars(select(QualityEvent).where(
-        QualityEvent.event_date >= df, QualityEvent.event_date <= dt, QualityEvent.warehouse_code.in_(whs))
-        .order_by(QualityEvent.event_date.desc(), QualityEvent.id.desc()).limit(200)).all()
-    quality = [{"date": str(q.event_date), "type": EVENT_LABELS.get(q.event_type, q.event_type),
-                "severity": q.severity, "qty": q.qty, "client": q.client, "ref_no": q.ref_no,
-                "description": q.description} for q in qe]
 
-    t = total[0] if len(total) == 1 else None
-    if len(total) > 1:  # several warehouses: aggregate
-        earned = sum(r["earned_hours"] for r in total)
-        measured = sum(r["measured_hours"] for r in total)
-        qty = sum(r["qty"] for r in total)
-        errs = sum(r["error_qty"] for r in total)
-        t = {"total_hours": round(sum(r["total_hours"] for r in total), 2), "records": sum(r["records"] for r in total),
-             "efficiency": round(earned / measured * 100, 1) if measured else None,
-             "error_rate": round(errs / qty * 100, 2) if qty else 0.0,
-             "client_amount": round(sum(r["client_amount"] for r in total), 2),
-             "days": len({x["date"] for x in daily if x["records"]})}
-    t = t or {}
-    return {
-        "warehouses": whs,
-        "period": {"from": str(df), "to": str(dt)},
-        "kpi": {
-            "records": t.get("records", 0),
-            "total_hours": t.get("total_hours", 0.0),
-            "headcount": headcount,
-            "working_days": t.get("days", 0),
-            "efficiency": t.get("efficiency"),
-            "error_rate": t.get("error_rate", 0.0),
-            "quality_events": len(quality),
-            "containers": len(containers),
-            "client_amount": t.get("client_amount", 0.0),
-            "pending_records": pending,
-        },
-        "daily": daily,
-        "by_operation": [_public_row(r) for r in by_op],
-        "by_client": [_public_row(r) for r in by_client],
-        "containers": container_rows,
-        "quality": quality,
-    }
+_OPERATION_COLUMN_MAP = {
+    "date": ("日期/期间", "text", False),
+    "warehouse": ("仓库", "text", False),
+    "operation": ("作业", "text", False),
+    "unit": ("单位", "text", False),
+    "qty": ("作业量", "num", True),
+    "hours": ("统计工时(h)", "num", True),
+    "uph": ("时产", "num", False),
+    "efficiency": ("效率(%)", "pct", False),
+    "error_qty": ("差错量", "num", True),
+}
+_SETTLEMENT_COLUMN_MAP = {
+    "date": ("日期/期间", "text", False),
+    "warehouse": ("仓库", "text", False),
+    "operation": ("结算项目", "text", False),
+    "unit": ("单位", "text", False),
+    "qty": ("结算数量", "num", True),
+    "hours": ("统计工时(h)", "num", True),
+    "client_amount": ("按当前作业价估算金额(€)", "money", True),
+}
+
+
+def _operation_rows(db: Session, warehouse_codes: list[str], date_from: date, date_to: date,
+                    granularity: str) -> list[dict]:
+    rows: list[dict] = []
+    for warehouse in warehouse_codes:
+        if granularity == "summary":
+            grouped = compute_performance(db, date_from, date_to, group_by="warehouse",
+                                          warehouse_code=warehouse, confirmed_only=True)
+            candidates = [("周期汇总", grouped[0] if grouped else {})]
+        elif granularity == "operation":
+            grouped = compute_performance(db, date_from, date_to, group_by="op_type",
+                                          warehouse_code=warehouse, confirmed_only=True)
+            candidates = [(r.get("label") or "未分类", r) for r in grouped]
+        else:
+            candidates = []
+            day = date_from
+            while day <= date_to:
+                grouped = compute_performance(db, day, day, group_by="op_type",
+                                              warehouse_code=warehouse, confirmed_only=True)
+                candidates.extend((r.get("label") or "未分类", r, day) for r in grouped)
+                day += timedelta(days=1)
+        for candidate in candidates:
+            label, record = candidate[0], candidate[1]
+            day = candidate[2] if len(candidate) > 2 else None
+            rows.append({
+                "date": f"{date_from} – {date_to}" if granularity == "summary" else str(day or ""),
+                "warehouse": warehouse,
+                "operation": label,
+                "unit": record.get("unit") or "",
+                "qty": record.get("qty", 0),
+                "hours": record.get("total_hours", 0),
+                "uph": record.get("uph"),
+                "efficiency": record.get("efficiency"),
+                "error_qty": record.get("error_qty", 0),
+            })
+    return rows
+
+
+def _settlement_rows(db: Session, warehouse_codes: list[str], date_from: date, date_to: date,
+                     detail_mode: str) -> list[dict]:
+    rows: list[dict] = []
+    for warehouse in warehouse_codes:
+        if detail_mode == "summary":
+            grouped = compute_performance(db, date_from, date_to, group_by="warehouse",
+                                          warehouse_code=warehouse, confirmed_only=True)
+            candidates = [("周期汇总", grouped[0] if grouped else {}, f"{date_from} – {date_to}")]
+        else:
+            candidates = []
+            day = date_from
+            while day <= date_to:
+                grouped = compute_performance(db, day, day, group_by="op_type",
+                                              warehouse_code=warehouse, confirmed_only=True)
+                candidates.extend((r.get("label") or "未分类", r, str(day)) for r in grouped)
+                day += timedelta(days=1)
+        for label, record, period in candidates:
+            rows.append({
+                "date": period,
+                "warehouse": warehouse,
+                "operation": label,
+                "unit": record.get("unit") or "",
+                "qty": record.get("qty", 0),
+                "hours": record.get("total_hours", 0),
+                "client_amount": record.get("client_amount", 0),
+            })
+    return rows
 
 
 @router.get("/overview")
@@ -187,23 +248,80 @@ def overview(warehouse: Optional[str] = Query(None), date_from: Optional[str] = 
 
 
 @router.get("/export")
-def export(warehouse: Optional[str] = Query(None), date_from: Optional[str] = None, date_to: Optional[str] = None,
-           user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Operation summary per day × operation type (CSV) — the client's reconciliation sheet."""
+def export(
+    warehouse: Optional[str] = Query(None),
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    report: str = Query("operations", pattern="^(operations|settlement)$"),
+    export_format: str = Query("csv", alias="format", pattern="^(xlsx|pdf|csv)$"),
+    granularity: Optional[str] = Query(None, pattern="^(summary|operation|daily_operation)$"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Download a client-safe, server-built reconciliation or settlement report."""
     data = _build(user, db, warehouse, date_from, date_to)
-    df, dt = date.fromisoformat(data["period"]["from"]), date.fromisoformat(data["period"]["to"])
-    whs = data["warehouses"]
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(["date", "warehouse", "operation", "unit", "qty", "hours", "uph", "efficiency_%", "error_qty",
-                "client_amount_€"])
-    d = df
-    while d <= dt:
-        for wh in whs:
-            for r in compute_performance(db, d, d, group_by="op_type", warehouse_code=wh, confirmed_only=True):
-                w.writerow([d, wh, r.get("label"), r.get("unit"), r["qty"], r["total_hours"], r["uph"],
-                            r["efficiency"], r["error_qty"], r["client_amount"]])
-        d += timedelta(days=1)
-    name = f"operations_{'-'.join(whs)}_{data['period']['from']}_{data['period']['to']}.csv"
-    return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
-                             headers={"Content-Disposition": f"attachment; filename={name}"})
+    date_start, date_end = date.fromisoformat(data["period"]["from"]), date.fromisoformat(data["period"]["to"])
+    warehouse_codes = data["warehouses"]
+    warehouses = _warehouse_profiles(db, warehouse_codes)
+    if not warehouses:
+        raise HTTPException(404, "没有可导出的仓库数据")
+
+    if report == "operations":
+        profiles = [profile_settings(w.client_export_profile, "client_export_profile") for w in warehouses]
+        common_granularities = set(profiles[0]["allowed_granularities"])
+        for profile in profiles[1:]:
+            common_granularities &= set(profile["allowed_granularities"])
+        if not common_granularities:
+            raise HTTPException(403, "所选仓库没有共同允许的导出粒度，请分别导出")
+        if granularity is None:
+            defaults = {p["default_granularity"] for p in profiles}
+            granularity = next(iter(defaults)) if len(defaults) == 1 else min(
+                common_granularities, key=("summary", "operation", "daily_operation").index)
+        if granularity not in common_granularities:
+            raise HTTPException(403, "所选仓库未授权该核对明细粒度")
+        formats = set(profiles[0]["formats"])
+        visible_fields = set(profiles[0]["visible_fields"])
+        for profile in profiles[1:]:
+            formats &= set(profile["formats"])
+            visible_fields &= set(profile["visible_fields"])
+        rows = _operation_rows(db, warehouse_codes, date_start, date_end, granularity)
+        column_map = _OPERATION_COLUMN_MAP
+        visible_fields &= set(column_map)
+        field_defs = [(field, column_map[field][0], column_map[field][1], column_map[field][2])
+                      for field in column_map if field in visible_fields]
+        versions = [w.client_export_profile.get("version", 0) if isinstance(w.client_export_profile, dict) else 0 for w in warehouses]
+        title = "甲方履约核对表"
+        subtitle = f"{date_start} — {date_end} · 粒度：{granularity} · 仅含已确认作业"
+        filename = f"operations_{'-'.join(warehouse_codes)}_{date_start}_{date_end}.{export_format}"
+        profile_note = f"granularity={granularity}; profiles={versions}"
+    else:
+        profiles = [profile_settings(w.settlement_profile, "settlement_profile") for w in warehouses]
+        detail_mode = "line" if all(p["detail_mode"] == "line" for p in profiles) else "summary"
+        formats = set(profiles[0]["formats"])
+        visible_fields = set(profiles[0]["visible_fields"])
+        for profile in profiles[1:]:
+            formats &= set(profile["formats"])
+            visible_fields &= set(profile["visible_fields"])
+        rows = _settlement_rows(db, warehouse_codes, date_start, date_end, detail_mode)
+        column_map = _SETTLEMENT_COLUMN_MAP
+        visible_fields &= set(column_map)
+        field_defs = [(field, column_map[field][0], column_map[field][1], column_map[field][2])
+                      for field in column_map if field in visible_fields]
+        versions = [w.settlement_profile.get("version", 0) if isinstance(w.settlement_profile, dict) else 0 for w in warehouses]
+        title = "甲方结算参考表"
+        subtitle = f"{date_start} — {date_end} · 披露模式：{'逐项估算' if detail_mode == 'line' else '周期汇总'} · 按当前作业价估算，不替代正式账单"
+        filename = f"settlement_{'-'.join(warehouse_codes)}_{date_start}_{date_end}.{export_format}"
+        profile_note = f"detail_mode={detail_mode}; profiles={versions}"
+
+    if export_format not in formats:
+        raise HTTPException(403, "该仓库档案未开放此下载格式")
+    if not field_defs:
+        raise HTTPException(422, "仓库导出档案没有可用字段")
+    result = _download_table(rows, field_defs, title, subtitle, export_format, user, filename)
+    db.add(AuditLog(
+        username=user.username, user_display=user.display_name, action="export",
+        target_table="client_bi", target_id=",".join(warehouse_codes)[:50],
+        detail=f"report={report}; format={export_format}; period={date_start}..{date_end}; {profile_note}",
+    ))
+    db.commit()
+    return result

@@ -29,12 +29,15 @@ router = APIRouter(prefix="/api/v1/employees", tags=["employees"])
 
 _SENSITIVE = {"tax_id", "social_security_no", "iban"}
 _ALLOWED_ROLES_SENSITIVE = {"admin", "hr", "fin"}
+_ALLOWED_ROLES_PPE = {"admin", "hr", "wh", "mgr", "sup"}
 
 
 def _strip_sensitive(emp_dict: dict, role: str) -> dict:
     if role not in _ALLOWED_ROLES_SENSITIVE:
         for f in _SENSITIVE:
             emp_dict[f] = None
+    if role not in _ALLOWED_ROLES_PPE:
+        emp_dict["shoe_size"] = None
     return emp_dict
 
 

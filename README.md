@@ -2,6 +2,8 @@
 
 完整的人力派遣管理系统 — FastAPI 后端 + React 前端，支持 Railway / Docker 一键部署。
 
+德国海外仓用工 Agent 研究设计见 [研究设计](docs/德国海外仓用工管理Agent_研究设计V1.md)；平台入口、员工合规资料及提醒方案见 [平台与员工合规设计](docs/平台门户与员工合规数据设计V1.md)；公司可编辑的德文声明草案见 [公司声明模板](docs/公司声明模板_DE_ZH.md)；已实现的三方核验入口与接口见 [三方核验流程](docs/三方核验流程.md)。
+
 ## 功能模块
 
 | 模块 | 说明 |
@@ -9,6 +11,7 @@
 | 📊 仪表盘 | 实时数据总览，Zeitkonto/Abmahnung 预警 |
 | 👥 员工花名册 | 增删改查，P1-P9职级，多仓库，多来源 |
 | ⏱️ 工时记录 | 三级审批（提交→仓库→财务），批量审批 |
+| 🤝 三方核验 | 工人、甲方、雇主分别确认工时/计件；异议留证、分开核算，含甲方核验入口 |
 | ⏳ Zeitkonto | 时间账户，§4 ArbZG 合规预警，Freizeitausgleich |
 | ⚠️ Abmahnung | 书面警告管理，自动生成德文信件，Kündigung风险预警 |
 | 📋 Werkvertrag | 8阶段全流程（立项→测算→报价→合规→备人→培训→运营→撤离） |
@@ -118,6 +121,7 @@ npm run build        # 输出到 frontend/dist/
 | 端点 | 说明 |
 |---|---|
 | `GET /api/timesheets/export` | 导出工时记录（支持 status/date_from/date_to/warehouse 筛选） |
+| `/api/v1/verifications` | 工时/计件三方核验；内部人员按日期生成，工人和甲方分别确认，雇主记录结论 |
 | `GET /api/settlement/monthly/export?month=YYYY-MM` | 导出指定月份结算汇总 |
 
 前端"工时记录"和"月度结算"页面均有 **↓ CSV** 按钮。

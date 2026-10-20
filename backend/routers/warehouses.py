@@ -6,6 +6,8 @@ from __future__ import annotations
 import math
 from typing import Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query
+from backend.models.audit_log import AuditLog
+from backend.services.warehouse_profiles import PROFILE_DEFAULTS, make_versioned_profile, validate_profile
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 from backend.database import get_db
@@ -60,7 +62,14 @@ def create_warehouse(
     if user.role != "admin":
         raise HTTPException(403, "Forbidden")
     _validate_geofence(body.latitude, body.longitude, body.clock_radius_m)
-    wh = Warehouse(**body.model_dump())
+    values = body.model_dump()
+    try:
+        for field in PROFILE_DEFAULTS:
+            settings = validate_profile(field, values.get(field))
+            values[field] = make_versioned_profile(None, field, settings, user.display_name)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    wh = Warehouse(**values)
     db.add(wh)
     db.commit()
     db.refresh(wh)
@@ -99,8 +108,23 @@ def update_warehouse(
         updates.get("longitude", wh.longitude),
         updates.get("clock_radius_m", wh.clock_radius_m),
     )
+    changed_profiles = []
+    try:
+        for field in PROFILE_DEFAULTS:
+            if field not in updates:
+                continue
+            settings = validate_profile(field, updates[field])
+            updates[field] = make_versioned_profile(getattr(wh, field), field, settings, user.display_name)
+            changed_profiles.append(field)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     for k, v in updates.items():
         setattr(wh, k, v)
+    if changed_profiles:
+        versions = [str(field) + " v" + str(updates[field]["version"]) for field in changed_profiles]
+        db.add(AuditLog(username=user.username, user_display=user.display_name, action="profile_update",
+                        target_table="warehouses", target_id=wh.code,
+                        detail="Updated warehouse profiles: " + ", ".join(versions)))
     db.commit()
     db.refresh(wh)
     return wh
