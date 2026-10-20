@@ -1,3 +1,8 @@
+import { useState, useEffect } from 'react';
+import { api } from '../services/api.js';
+import { useLang } from '../context/LangContext.jsx';
+import { Loading } from '../components/Spinner.jsx';
+
 const CAPTURE_DEFAULT = {
   recording_mode: 'mixed',
   source_priority: ['client_wms', 'warehouse_terminal', 'worker', 'subcontractor', 'manual'],
@@ -28,10 +33,6 @@ const GRANULARITIES = [
   ['daily_operation', '按日 × 作业类型'],
 ];
 const profileSettings = (value, fallback) => ({ ...fallback, ...(value?.settings || {}) });
-import { useState, useEffect } from 'react';
-import { api } from '../services/api.js';
-import { useLang } from '../context/LangContext.jsx';
-import { Loading } from '../components/Spinner.jsx';
 
 const RATE_FIELDS = [
   ['rate_hourly', '时薪'],

@@ -163,6 +163,9 @@ export default function ClientBI({ token, user }) {
     ? selectedDefaults[0]
     : (commonGranularities.includes('summary') ? 'summary' : commonGranularities[0] || 'summary');
   const settlementMode = exportScopes.length && exportScopes.every(w => w.settlement_detail_mode === 'line') ? 'line' : 'summary';
+  const sharedFormats = key => ['xlsx','pdf'].filter(format => exportScopes.length > 0 && exportScopes.every(w => (w[key] || ['xlsx','pdf']).includes(format)));
+  const operationFormats = sharedFormats('export_formats');
+  const settlementFormats = sharedFormats('settlement_formats');
   useEffect(() => { setGranularity(defaultGranularity); }, [defaultGranularity]);
   const runExport = (report, format) => downloadBlob(
     `/api/v1/client-bi/export?${qs()}&report=${report}&format=${format}${report === 'operations' ? `&granularity=${granularity}` : ''}`,
@@ -197,10 +200,10 @@ export default function ClientBI({ token, user }) {
           <select className="mz-select" value={granularity} onChange={e => setGranularity(e.target.value)} disabled={!commonGranularities.length}>
             {commonGranularities.map(key => <option key={key} value={key}>{({ summary:'周期汇总', operation:'按作业类型', daily_operation:'按日 × 作业' })[key]}</option>)}
           </select>
-          <button className="mz-btn" disabled={!data} onClick={() => runExport('operations','xlsx')}>核对表 Excel</button>
-          <button className="mz-btn" disabled={!data} onClick={() => runExport('operations','pdf')}>核对表 PDF</button>
-          <button className="mz-btn" disabled={!data} onClick={() => runExport('settlement','xlsx')}>结算{settlementMode === 'line' ? '明细' : '汇总'} Excel</button>
-          <button className="mz-btn" disabled={!data} onClick={() => runExport('settlement','pdf')}>结算{settlementMode === 'line' ? '明细' : '汇总'} PDF</button>
+          {operationFormats.includes('xlsx') && <button className="mz-btn" disabled={!data} onClick={() => runExport('operations','xlsx')}>核对表 Excel</button>}
+          {operationFormats.includes('pdf') && <button className="mz-btn" disabled={!data} onClick={() => runExport('operations','pdf')}>核对表 PDF</button>}
+          {settlementFormats.includes('xlsx') && <button className="mz-btn" disabled={!data} onClick={() => runExport('settlement','xlsx')}>结算{settlementMode === 'line' ? '明细' : '汇总'} Excel</button>}
+          {settlementFormats.includes('pdf') && <button className="mz-btn" disabled={!data} onClick={() => runExport('settlement','pdf')}>结算{settlementMode === 'line' ? '明细' : '汇总'} PDF</button>}
         </div>
       </div>
 

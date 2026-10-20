@@ -19,7 +19,8 @@ class WarehouseBase(BaseModel):
     capture_profile: Optional[dict[str, Any]] = None
     client_export_profile: Optional[dict[str, Any]] = None
     settlement_profile: Optional[dict[str, Any]] = None
-    rate_hourly: Optional[float] = None    rate_load_20gp: Optional[float] = None
+    rate_hourly: Optional[float] = None
+    rate_load_20gp: Optional[float] = None
     rate_unload_20gp: Optional[float] = None
     rate_load_40gp: Optional[float] = None
     rate_unload_40gp: Optional[float] = None
@@ -67,7 +68,8 @@ class WarehouseUpdate(BaseModel):
     capture_profile: Optional[dict[str, Any]] = None
     client_export_profile: Optional[dict[str, Any]] = None
     settlement_profile: Optional[dict[str, Any]] = None
-    rate_hourly: Optional[float] = None    rate_load_20gp: Optional[float] = None
+    rate_hourly: Optional[float] = None
+    rate_load_20gp: Optional[float] = None
     rate_unload_20gp: Optional[float] = None
     rate_load_40gp: Optional[float] = None
     rate_unload_40gp: Optional[float] = None
