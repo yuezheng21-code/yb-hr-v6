@@ -9,6 +9,7 @@ class EmployeeBase(BaseModel):
     phone: Optional[str] = None
     email: Optional[str] = None
     address: Optional[str] = None
+    shoe_size: Optional[str] = None
     nationality: Optional[str] = None
     gender: Optional[str] = None
     birth_date: Optional[date] = None
@@ -47,6 +48,7 @@ class EmployeeUpdate(BaseModel):
     phone: Optional[str] = None
     email: Optional[str] = None
     address: Optional[str] = None
+    shoe_size: Optional[str] = None
     nationality: Optional[str] = None
     gender: Optional[str] = None
     birth_date: Optional[date] = None

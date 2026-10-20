@@ -15,6 +15,7 @@ class Employee(Base):
     phone: Mapped[Optional[str]] = mapped_column(String(30))
     email: Mapped[Optional[str]] = mapped_column(String(100))
     address: Mapped[Optional[str]] = mapped_column(String(300))
+    shoe_size: Mapped[Optional[str]] = mapped_column(String(12))  # PPE 配发；如 EU 42
     nationality: Mapped[Optional[str]] = mapped_column(String(50))
     gender: Mapped[Optional[str]] = mapped_column(String(10))
     birth_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
