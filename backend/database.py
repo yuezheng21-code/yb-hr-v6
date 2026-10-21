@@ -72,6 +72,7 @@ def _migrate_schema() -> None:
                 ],
                 "invoices": [
                     ("document_type", "VARCHAR(30) DEFAULT 'service_invoice'"),
+                    ("supply_type", "VARCHAR(20) DEFAULT 'service'"),
                     ("tax_treatment", "VARCHAR(30) DEFAULT 'domestic_standard'"),
                     ("tax_explanation", "TEXT"), ("delivery_country", "VARCHAR(2)"),
                     ("export_reference", "VARCHAR(120)"), ("purchase_order", "VARCHAR(120)"),
@@ -199,6 +200,7 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "customers", "phone", "VARCHAR(30)")
         # Additive invoice-template and tax-context fields; existing issued invoices keep their snapshot
         _add_column_if_missing(conn, "invoices", "document_type", "VARCHAR(30) DEFAULT 'service_invoice'")
+        _add_column_if_missing(conn, "invoices", "supply_type", "VARCHAR(20) DEFAULT 'service'")
         _add_column_if_missing(conn, "invoices", "tax_treatment", "VARCHAR(30) DEFAULT 'domestic_standard'")
         _add_column_if_missing(conn, "invoices", "tax_explanation", "TEXT")
         _add_column_if_missing(conn, "invoices", "delivery_country", "VARCHAR(2)")
