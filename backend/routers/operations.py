@@ -904,8 +904,10 @@ def delete_source(source_id: int, user: User = Depends(get_current_user), db: Se
     s = db.get(IngestSource, source_id)
     if s is None:
         raise HTTPException(404, "Not found")
-    if db.scalar(select(OperationLog.id).where(OperationLog.ingest_source_id == s.id).limit(1)):
-        raise HTTPException(409, "该接入源已有作业记录，请停用而非删除，以保留历史映射")
+    has_operations = db.scalar(select(OperationLog.id).where(OperationLog.ingest_source_id == s.id).limit(1))
+    has_containers = db.scalar(select(ContainerRecord.id).where(ContainerRecord.ingest_source_id == s.id).limit(1))
+    if has_operations or has_containers:
+        raise HTTPException(409, "该接入源已有作业或卸柜记录，请停用而非删除，以保留历史映射")
     db.delete(s)
     db.commit()
     return {"ok": True}
