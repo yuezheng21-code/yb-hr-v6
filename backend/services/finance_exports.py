@@ -12,6 +12,7 @@
 from __future__ import annotations
 import re
 from datetime import date, datetime
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Optional
 from xml.sax.saxutils import escape as xesc
 
@@ -26,7 +27,7 @@ def _q(s) -> str:
 
 
 _DATEV_FINANCE_TYPES = {
-    "customer_refund", "supplier_invoice", "expense_voucher", "reimbursement_voucher",
+    "cash_receipt", "customer_refund", "supplier_invoice", "expense_voucher", "reimbursement_voucher",
     "commission_invoice", "commission_statement",
 }
 _DATEV_TAX_TREATMENTS = {"standard", "reverse_charge", "no_vat", "mixed"}
@@ -57,8 +58,10 @@ def validate_datev_finance_mappings(value: Any) -> list[dict[str, Any]]:
         tax_treatment = str(raw.get("tax_treatment") or "").strip()
         if doc_type not in _DATEV_FINANCE_TYPES:
             raise ValueError(f"DATEV 映射第 {index} 条的凭证类型不支持")
-        if direction not in _DATEV_DIRECTIONS or (doc_type != "commission_statement" and direction != "payable"):
+        if direction not in _DATEV_DIRECTIONS or (doc_type not in {"commission_statement", "cash_receipt"} and direction != "payable"):
             raise ValueError(f"DATEV 映射第 {index} 条的收支方向不支持")
+        if doc_type == "cash_receipt" and direction != "receivable":
+            raise ValueError("现金收据映射只能使用应收方向")
         if tax_treatment not in _DATEV_TAX_TREATMENTS:
             raise ValueError(f"DATEV 映射第 {index} 条的税务标记不支持")
         try:
@@ -75,16 +78,23 @@ def validate_datev_finance_mappings(value: Any) -> list[dict[str, Any]]:
                 raise ValueError("客户退款映射必须指定退款付款方式")
             if category:
                 raise ValueError("客户退款映射不使用费用类别")
+        elif doc_type == "cash_receipt":
+            if tax_treatment != "no_vat" or rate != 0:
+                raise ValueError("现金收据映射只能使用 no_vat、0% VAT（收款核销不重复记税）")
+            if payment_method not in _DATEV_PAYMENT_METHODS:
+                raise ValueError("现金收据映射必须指定收款方式")
+            if category:
+                raise ValueError("现金收据映射不使用费用类别")
         elif payment_method:
-            raise ValueError("只有客户退款映射可以指定付款方式")
+            raise ValueError("只有现金收据或客户退款映射可以指定付款方式")
         account = str(raw.get("account") or "").strip()
         if not re.fullmatch(r"[1-9]\d{0,7}", account):
             raise ValueError(f"DATEV 映射第 {index} 条必须填写 1 至 8 位有效总账科目号")
         bu = str(raw.get("bu") or "").strip()
         if bu and not re.fullmatch(r"\d{1,4}", bu):
             raise ValueError(f"DATEV 映射第 {index} 条的 BU-Schlüssel 需为 1 至 4 位数字或留空")
-        if doc_type == "customer_refund" and bu:
-            raise ValueError("客户退款映射不得带 VAT BU-Schlüssel")
+        if doc_type in {"cash_receipt", "customer_refund"} and bu:
+            raise ValueError("现金收据和客户退款映射不得带 VAT BU-Schlüssel")
         bu = bu.zfill(4) if bu else ""
         key = (doc_type, direction, tax_treatment, rate_text, category.casefold(), payment_method)
         if key in seen:
@@ -123,6 +133,23 @@ def datev_finance_mapping(mappings: Any, doc_type: str, direction: str, tax_trea
         if rule_category in {category_key, ""}:
             matches.append((bool(rule_category), row))
     return max(matches, key=lambda x: x[0])[1] if matches else None
+
+
+def datev_cash_receipt_booking(amount: Any, debtor_account: Any, payment_account: Any,
+                               document_date: date, document_no: str, invoice_no: str = "",
+                               party: str = "") -> dict[str, Any]:
+    """Post a linked receipt as debit bank/cash and credit the invoice debtor; never book revenue again."""
+    try:
+        gross = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except (TypeError, ValueError, ArithmeticError) as exc:
+        raise ValueError("现金收据金额无效") from exc
+    if not gross.is_finite() or gross <= 0:
+        raise ValueError("现金收据金额必须大于零")
+    return {
+        "amount": -float(gross), "konto": str(debtor_account), "gegenkonto": str(payment_account),
+        "bu": "", "belegdatum": document_date, "beleg1": document_no, "beleg2": invoice_no,
+        "text": f"{party} 收款 / 应收核销".strip(),
+    }
 
 
 def _datev_bu(value: Any) -> str:

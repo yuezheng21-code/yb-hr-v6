@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 from types import SimpleNamespace
 
 from fastapi import HTTPException
@@ -12,7 +13,10 @@ from backend.routers.finance import (
     _storno_lines,
     _validate_customer_refund,
 )
-from backend.services.finance_exports import datev_buchungsstapel, datev_finance_mapping, validate_datev_finance_mappings
+from backend.services.finance_exports import (
+    datev_buchungsstapel, datev_cash_receipt_booking, datev_finance_mapping,
+    validate_datev_finance_mappings,
+)
 
 
 class FinanceValidationTests(unittest.TestCase):
@@ -103,6 +107,33 @@ class FinanceValidationTests(unittest.TestCase):
             validate_datev_finance_mappings([{**base, "payment_method": ""}])
         with self.assertRaises(ValueError):
             validate_datev_finance_mappings([{**base, "bu": "9"}])
+
+    def test_linked_cash_receipt_mapping_requires_payment_method_and_no_vat_key(self):
+        base = {"doc_type": "cash_receipt", "direction": "receivable", "tax_treatment": "no_vat",
+                "vat_rate": 0, "category": "", "payment_method": "cash", "account": "1000", "bu": ""}
+        mappings = validate_datev_finance_mappings([base])
+        self.assertEqual(datev_finance_mapping(mappings, "cash_receipt", "receivable", "no_vat", 0,
+                                               payment_method="cash"), mappings[0])
+        with self.assertRaises(ValueError):
+            validate_datev_finance_mappings([{**base, "payment_method": ""}])
+        with self.assertRaises(ValueError):
+            validate_datev_finance_mappings([{**base, "vat_rate": 19}])
+        with self.assertRaises(ValueError):
+            validate_datev_finance_mappings([{**base, "bu": "9"}])
+
+    def test_linked_cash_receipt_credits_debtor_and_debits_mapped_payment_account(self):
+        booking = datev_cash_receipt_booking(
+            59.50, 10001, 1200, date(2026, 10, 21), "CR-2026-00001", "RE-2026-00001", "Kunde GmbH",
+        )
+        self.assertEqual((booking["amount"], booking["konto"], booking["gegenkonto"], booking["bu"]),
+                         (-59.5, "10001", "1200", ""))
+        data = datev_buchungsstapel(
+            {"datev_fiscal_year_start": 1, "datev_account_length": 4}, [booking],
+            date(2026, 10, 1), date(2026, 10, 31),
+        )
+        row = data.decode("cp1252").splitlines()[2].split(";")
+        self.assertEqual((row[0], row[1], row[6], row[7], row[8], row[9]),
+                         ("59,50", '"H"', "10001", "1200", '""', "2110"))
 
     def test_datev_export_writes_four_digit_bu_key(self):
         data = datev_buchungsstapel(

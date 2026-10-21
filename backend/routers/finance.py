@@ -40,7 +40,7 @@ from backend.services import settings_store
 from backend.services.file_store import store_bytes, store_upload, file_response
 from backend.services.finance_pdf import payslip_pdf, supplier_statement_pdf, invoice_pdf, finance_document_pdf, STAT_LABELS
 from backend.services.finance_exports import (
-    datev_buchungsstapel, datev_finance_mapping, lodas_ascii, validate_datev_finance_mappings,
+    datev_buchungsstapel, datev_cash_receipt_booking, datev_finance_mapping, lodas_ascii, validate_datev_finance_mappings,
     xrechnung_xml, xrechnung_missing,
 )
 from backend.services.sequence import next_sequence_no, make_prefix
@@ -1588,6 +1588,8 @@ def record_finance_document(doc_id: int, user: User = Depends(get_current_user),
         missing_company = _company_missing(_company())
         if missing_company:
             raise HTTPException(400, "开具收据前需补全公司抬头资料：" + "、".join(missing_company))
+        if item.payment_method not in {"bank_transfer", "cash", "card", "other"}:
+            raise HTTPException(400, "登记现金收据前请选择收款方式")
     if item.doc_type in {"supplier_invoice", "commission_invoice"} and not (item.source_doc_no or "").strip():
         raise HTTPException(400, "进项/佣金账单需要录入对方原始发票号")
     if item.doc_type == "reimbursement_voucher" and not item.employee_id:
@@ -1597,8 +1599,9 @@ def record_finance_document(doc_id: int, user: User = Depends(get_current_user),
             raise HTTPException(400, "请上传收据/发票，或填写无原始凭证的说明")
     linked_invoice = None
     if item.doc_type == "cash_receipt" and item.related_invoice_id:
-        linked_invoice = db.get(Invoice, item.related_invoice_id)
-        if linked_invoice is None or linked_invoice.status not in {"issued", "paid"} or linked_invoice.document_type == "proforma":
+        linked_invoice = db.scalar(select(Invoice).where(Invoice.id == item.related_invoice_id).with_for_update())
+        if (linked_invoice is None or linked_invoice.kind != "invoice" or
+                linked_invoice.status not in {"issued", "paid"} or linked_invoice.document_type == "proforma"):
             raise HTTPException(400, "收据只能关联已正式开具的客户账单")
         remaining = _r(linked_invoice.gross - float(linked_invoice.paid_amount or 0))
         if item.gross > remaining + 0.009:
@@ -1689,7 +1692,7 @@ def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True)
     deb0, kred0 = int(s.get("datev_debitor_start") or 10000), int(s.get("datev_kreditor_start") or 70000)
     sach_len = int(s.get("datev_account_length") or len(str(s.get("datev_revenue_account") or "8400")))
     out, counts = [], {"invoices": 0, "supplier_settlements": 0, "skipped_supplier_drafts": 0,
-                       "finance_documents": 0, "skipped_finance_drafts": 0, "skipped_cash_receipts": 0,
+                       "finance_documents": 0, "cash_receipts": 0, "skipped_finance_drafts": 0,
                        "missing_finance_mappings": []}
     for inv in db.scalars(select(Invoice).where(Invoice.invoice_no.isnot(None), Invoice.document_type != "proforma",
                                                 Invoice.issue_date >= start, Invoice.issue_date <= end)
@@ -1728,8 +1731,36 @@ def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True)
     missing = []
     for doc in docs:
         if doc.doc_type == "cash_receipt":
-            # A receipt linked to an invoice is a settlement event, not another revenue booking.
-            counts["skipped_cash_receipts"] += 1
+            counts["cash_receipts"] += 1
+            counts["finance_documents"] += 1
+            if not doc.related_invoice_id:
+                missing.append(f"{doc.document_no or doc.id}: cash receipt has no linked invoice; direct cash sales need a separately reviewed revenue mapping")
+                continue
+            source_invoice = db.get(Invoice, doc.related_invoice_id)
+            if (source_invoice is None or source_invoice.kind != "invoice" or
+                    source_invoice.status not in {"issued", "paid"} or source_invoice.document_type == "proforma"):
+                missing.append(f"{doc.document_no or doc.id}: linked formal invoice is missing or not open/paid")
+                continue
+            if doc.direction != "receivable" or doc.payment_method not in {"bank_transfer", "cash", "card", "other"}:
+                missing.append(f"{doc.document_no or doc.id}: invalid receipt direction or payment method")
+                continue
+            mapping = datev_finance_mapping(mapping_rows, "cash_receipt", "receivable", "no_vat", 0,
+                                            payment_method=doc.payment_method)
+            if mapping is None:
+                missing.append(f"{doc.document_no or doc.id}: cash_receipt|receivable|no_vat|0|{doc.payment_method}")
+                continue
+            customer = db.get(Customer, source_invoice.customer_id)
+            debtor_account = customer.datev_account if customer and customer.datev_account else deb0 + source_invoice.customer_id
+            booking = datev_cash_receipt_booking(
+                doc.gross, debtor_account, mapping["account"], doc.document_date,
+                doc.document_no or str(doc.id), source_invoice.invoice_no or "", doc.party_name or "",
+            )
+            account_text, counter_text = str(booking["konto"]), str(booking["gegenkonto"])
+            if (any(not value.isascii() or not value.isdigit() or not 0 < int(value) <= 999999999
+                    for value in (account_text, counter_text)) or len(account_text) > sach_len + 1 or len(counter_text) > sach_len):
+                missing.append(f"{doc.document_no or doc.id}: invalid DATEV debtor or payment account number")
+                continue
+            out.append(booking)
             continue
         if doc.doc_type not in {"customer_refund", "supplier_invoice", "expense_voucher", "reimbursement_voucher",
                                 "commission_invoice", "commission_statement"}:
