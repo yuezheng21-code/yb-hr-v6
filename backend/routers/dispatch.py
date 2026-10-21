@@ -465,8 +465,10 @@ def match_talent_to_demand(
     _require_talent_scope(db, user, t)
     if t.pool_status in {"hired", "rejected"}:
         raise HTTPException(409, "This candidate cannot be matched in the current stage")
-    if t.consent_status == "withdrawn":
-        raise HTTPException(409, "Candidate recruitment consent is withdrawn")
+    if t.consent_status in {"withdrawn", "expired"}:
+        raise HTTPException(409, "Candidate recruitment permission is withdrawn or expired")
+    if t.consent_status == "granted" and t.consent_expires_on and t.consent_expires_on < date.today():
+        raise HTTPException(409, "Candidate recruitment permission has expired; update the record before matching")
 
     demand_id = body.get("demand_id")
     if not demand_id:
