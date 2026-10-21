@@ -72,24 +72,6 @@ def require_warehouse_scope(db, user, warehouse_code: str) -> str:
     return warehouse_code
 
 
-def require_warehouse_scope(db, user, warehouse_code: str) -> str:
-    """Validate a record warehouse against the caller's bound warehouse or zone."""
-    if not warehouse_code:
-        raise HTTPException(400, "Warehouse is required")
-    bound_warehouse = getattr(user, "bound_warehouse", None)
-    bound_zone = getattr(user, "bound_zone", None)
-    if user.role == "wh" and not bound_warehouse:
-        raise HTTPException(403, "Warehouse account is not bound")
-    if bound_warehouse and warehouse_code != bound_warehouse:
-        raise HTTPException(403, "Warehouse scope violation")
-    warehouse = db.scalar(select(Warehouse).where(Warehouse.code == warehouse_code))
-    if warehouse is None:
-        raise HTTPException(400, "Unknown warehouse")
-    if bound_zone and warehouse.zone != bound_zone:
-        raise HTTPException(403, "Zone scope violation")
-    return warehouse_code
-
-
 def approval_types(user) -> set[str]:
     """Return the personnel approval types this account may decide."""
     allowed = permissions(user)
