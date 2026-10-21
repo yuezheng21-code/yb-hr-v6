@@ -32,7 +32,7 @@ from backend.schemas.operation import (
 )
 from backend.services.ops_ingest import (
     SYSTEM_PRESETS, FIELD_ALIASES, Matcher, apply_match, build_header_map, ingest_records,
-    next_op_no, normalize_record, parse_mapping,
+    next_op_no, normalize_record, parse_mapping, ensure_operation_verification_cases, normalize_operator_mapping,
     read_tabular_file,
 )
 from backend.services.performance import compute_performance, GROUP_BY_OPTIONS, QUALITY_POINTS
@@ -333,6 +333,7 @@ def create_log(body: OperationLogIn, user: User = Depends(get_current_user), db:
                    warehouse_code=wh,
                    client=body.client, ref_no=body.ref_no, notes=body.notes, user_name=user.display_name,
                    source="manual")
+    ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
     return _log_dict(log, {t.id: t})
 
@@ -358,9 +359,11 @@ def create_logs_batch(body: OperationBatchIn, user: User = Depends(get_current_u
         log = _new_log(db, emp, t, work_date=body.work_date, qty=e.qty, hours=e.hours, error_qty=e.error_qty,
                        warehouse_code=wh, client=body.client, ref_no=body.ref_no, user_name=user.display_name,
                        source="manual")
-        created.append(log.op_no)
+        created.append(log)
+    for log in created:
+        ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
-    return {"created": len(created), "op_nos": created}
+    return {"created": len(created), "op_nos": [log.op_no for log in created]}
 
 
 @router.put("/logs/{log_id}")
@@ -441,14 +444,28 @@ def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(g
     _require(user, WRITE_ROLES)
     logs = db.scalars(_scope_logs(select(OperationLog).where(OperationLog.status == "unmatched"), user, db)).all()
     matchers: dict = {}
+    sources: dict[int, IngestSource] = {}
     fixed = 0
+    verification_cases_created = 0
     for log in logs:
-        m = matchers.setdefault(log.source_system or "generic", Matcher(db, log.source_system or "generic"))
+        source_id = log.ingest_source_id
+        source_config = None
+        if source_id:
+            source_config = sources.setdefault(source_id, db.get(IngestSource, source_id))
+        operator_mapping = _source_operator_mapping(source_config) if source_config else None
+        cache_key = (log.source_system or "generic", source_id)
+        if cache_key not in matchers:
+            matchers[cache_key] = Matcher(
+                db, log.source_system or "generic", operator_mapping=operator_mapping
+            )
+        m = matchers[cache_key]
         apply_match(log, m)
         if log.status != "unmatched":
             fixed += 1
+            verification_cases_created += ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
-    return {"checked": len(logs), "matched": fixed, "still_unmatched": len(logs) - fixed}
+    return {"checked": len(logs), "matched": fixed, "still_unmatched": len(logs) - fixed,
+            "verification_cases_created": verification_cases_created}
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -470,6 +487,7 @@ def self_report(body: SelfReportIn, user: User = Depends(get_current_user), db: 
     log = _new_log(db, emp, t, work_date=date.today(), qty=body.qty, hours=body.hours, ref_no=body.ref_no,
                    warehouse_code=warehouse_code, user_name=user.display_name, source="scan",
                    notes="工人自助报工")
+    ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
     return _log_dict(log, {t.id: t})
 
@@ -511,6 +529,7 @@ def station_scan(body: StationScanIn, user: User = Depends(get_current_user), db
         raise HTTPException(400, "Operation type belongs to another warehouse")
     log = _new_log(db, emp, t, work_date=date.today(), qty=body.qty, ref_no=body.ref_no, warehouse_code=wh,
                    user_name=user.display_name, source="scan")
+    ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
     return {"ok": True, "emp_name": emp.name, "op_name": t.name, "qty": log.qty, "op_no": log.op_no}
 
@@ -667,6 +686,33 @@ def source_scopes(s: IngestSource) -> list[str]:
     return [x for x in (s.scopes or "ops:write").split(",") if x]
 
 
+def _source_operator_mapping(source: IngestSource) -> dict[str, str]:
+    try:
+        return normalize_operator_mapping(json.loads(source.operator_mapping or "{}"))
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(422, "接入源的操作员映射无效，请修正后再推送") from exc
+
+
+def _validate_operator_mapping(db: Session, warehouse_code: str, mapping) -> dict[str, str]:
+    try:
+        normalized = normalize_operator_mapping(mapping)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not normalized:
+        return {}
+    allowed_emp_nos = set(db.scalars(select(Employee.emp_no).where(
+        Employee.emp_no.is_not(None),
+        or_(
+            Employee.primary_warehouse == warehouse_code,
+            Employee.secondary_warehouses.like(f'%"{warehouse_code}"%'),
+        ),
+    )).all())
+    invalid = sorted(set(normalized.values()) - allowed_emp_nos)
+    if invalid:
+        raise HTTPException(422, "操作员映射员工必须属于接入源绑定仓库：" + ", ".join(invalid[:20]))
+    return normalized
+
+
 def _scopes_str(scopes: list[str]) -> str:
     bad = [x for x in scopes if x not in API_SCOPES]
     if bad or not scopes:
@@ -715,9 +761,12 @@ def ingest(
             if key not in headers:
                 headers.append(key)
     header_map = build_header_map(headers, src.system, parse_mapping(src.field_mapping))
-    matcher = Matcher(db, src.system)
+    operator_mapping = _source_operator_mapping(src)
+    matcher = Matcher(db, src.system, operator_mapping=operator_mapping)
     for index, record in enumerate(records, 1):
         normalized = normalize_record(record, header_map)
+        if not normalized["external_ref"]:
+            raise HTTPException(422, f"第 {index} 行缺少稳定的 external_ref，无法安全去重")
         record_warehouse = normalized["warehouse_code"]
         if record_warehouse and record_warehouse.strip().upper() != source_warehouse:
             raise HTTPException(400, f"第 {index} 行仓库与接入源绑定仓库不符")
@@ -734,8 +783,9 @@ def ingest(
     ).all()
     result = ingest_records(
         db, records, source="api", system=src.system, field_mapping=parse_mapping(src.field_mapping),
-        default_warehouse=source_warehouse, default_client=src.default_client,
-        auto_confirm=src.auto_confirm, created_by=f"API:{src.name}", dry_run=dry_run,
+        operator_mapping=operator_mapping, dedupe_namespace=f"{src.system}:{source_warehouse}",
+        ingest_source_id=src.id, default_warehouse=source_warehouse, default_client=src.default_client,
+        auto_confirm=False, created_by=f"API:{src.name}", dry_run=dry_run,
         allowed_employee_ids=allowed_employee_ids,
     )
     if dry_run:
@@ -751,7 +801,8 @@ def _source_dict(s: IngestSource) -> dict:
     return {
         "id": s.id, "name": s.name, "system": s.system, "key_prefix": s.key_prefix,
         "default_warehouse": s.default_warehouse, "default_client": s.default_client,
-        "field_mapping": parse_mapping(s.field_mapping), "auto_confirm": s.auto_confirm, "enabled": s.enabled,
+        "field_mapping": parse_mapping(s.field_mapping), "operator_mapping": _source_operator_mapping(s),
+        "auto_confirm": False, "enabled": s.enabled,
         "last_used_at": s.last_used_at, "total_received": s.total_received, "created_at": s.created_at,
         "scopes": source_scopes(s),
     }
@@ -775,10 +826,15 @@ def create_source(body: IngestSourceIn, user: User = Depends(get_current_user), 
     default_warehouse = (body.default_warehouse or "").strip().upper()
     if not default_warehouse or not db.scalar(select(Warehouse.code).where(Warehouse.code == default_warehouse)):
         raise HTTPException(400, "接入源必须绑定一个有效仓库")
+    if body.auto_confirm:
+        raise HTTPException(422, "WMS 推送不能代替工人、甲方和公司三方核验")
+    operator_mapping = _validate_operator_mapping(db, default_warehouse, body.operator_mapping)
     key = _new_key()
     data = body.model_dump()
     data["default_warehouse"] = default_warehouse
     data["field_mapping"] = json.dumps(body.field_mapping, ensure_ascii=False) if body.field_mapping else None
+    data["operator_mapping"] = json.dumps(operator_mapping, ensure_ascii=False) if operator_mapping else None
+    data["auto_confirm"] = False
     data["scopes"] = _scopes_str(body.scopes)
     s = IngestSource(**data, key_prefix=key[:10], key_hash=_hash_key(key))
     db.add(s)
@@ -797,6 +853,8 @@ def update_source(source_id: int, body: IngestSourceUpdate, user: User = Depends
     data = body.model_dump(exclude_unset=True)
     if "system" in data and data["system"] not in SYSTEM_PRESETS:
         raise HTTPException(400, f"未知系统: {data['system']}")
+    if data.get("auto_confirm") is True:
+        raise HTTPException(422, "WMS 推送不能代替工人、甲方和公司三方核验")
     default_warehouse = (data.get("default_warehouse", s.default_warehouse) or "").strip().upper()
     if data.get("enabled", s.enabled) and (
         not default_warehouse or not db.scalar(select(Warehouse.code).where(Warehouse.code == default_warehouse))
@@ -806,6 +864,12 @@ def update_source(source_id: int, body: IngestSourceUpdate, user: User = Depends
         data["default_warehouse"] = default_warehouse
     if "field_mapping" in data:
         data["field_mapping"] = json.dumps(data["field_mapping"], ensure_ascii=False) if data["field_mapping"] else None
+    if "operator_mapping" in data or "default_warehouse" in data:
+        operator_mapping = _validate_operator_mapping(
+            db, default_warehouse, data.get("operator_mapping", _source_operator_mapping(s))
+        )
+        data["operator_mapping"] = json.dumps(operator_mapping, ensure_ascii=False) if operator_mapping else None
+    data["auto_confirm"] = False
     if "scopes" in data:
         data["scopes"] = _scopes_str(data["scopes"] or [])
     for k, v in data.items():
@@ -832,6 +896,8 @@ def delete_source(source_id: int, user: User = Depends(get_current_user), db: Se
     s = db.get(IngestSource, source_id)
     if s is None:
         raise HTTPException(404, "Not found")
+    if db.scalar(select(OperationLog.id).where(OperationLog.ingest_source_id == s.id).limit(1)):
+        raise HTTPException(409, "该接入源已有作业记录，请停用而非删除，以保留历史映射")
     db.delete(s)
     db.commit()
     return {"ok": True}
