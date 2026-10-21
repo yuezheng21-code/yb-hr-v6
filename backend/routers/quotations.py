@@ -20,9 +20,35 @@ from backend.schemas.quotation import (
 from backend.middleware.auth import get_current_user
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import cost_calculator, quotation_builder, settings_store
+from backend.services.access import effective_warehouse_codes, require_warehouse_scope
 
 router = APIRouter(prefix="/api/v1/quotations", tags=["quotations"])
 cost_router = APIRouter(prefix="/api/v1/cost-calculations", tags=["cost-calculations"])
+
+
+def _scope_quotation(db: Session, user: User, quotation: Quotation) -> Quotation:
+    visible = effective_warehouse_codes(db, user)
+    code = (quotation.warehouse_code or "").strip().upper()
+    if visible is not None and (not code or code not in visible):
+        raise HTTPException(404, "Quotation not found")
+    return quotation
+
+
+def _validate_quotation_warehouse(db: Session, user: User, warehouse_code: Optional[str]) -> Optional[str]:
+    code = (warehouse_code or "").strip().upper() or None
+    visible = effective_warehouse_codes(db, user)
+    if visible is not None:
+        if not code:
+            raise HTTPException(422, "A warehouse is required for a scoped quotation")
+        require_warehouse_scope(db, user, code)
+    return code
+
+
+def _scope_quotation_stmt(stmt, user: User, db: Session):
+    visible = effective_warehouse_codes(db, user)
+    if visible is not None:
+        return stmt.where(Quotation.warehouse_code.in_(visible) if visible else Quotation.id == -1)
+    return stmt
 
 
 def _next_qt_no(db: Session) -> str:
@@ -45,7 +71,7 @@ def list_quotations(
 ):
     if user.role not in {"admin", "fin", "mgr", "hr"}:
         raise HTTPException(403, "Forbidden")
-    stmt = select(Quotation).order_by(Quotation.created_at.desc())
+    stmt = _scope_quotation_stmt(select(Quotation).order_by(Quotation.created_at.desc()), user, db)
     if status:
         stmt = stmt.where(Quotation.status == status)
     if client_name:
@@ -61,11 +87,12 @@ def create_quotation(
 ):
     if user.role not in {"admin", "mgr", "hr"}:
         raise HTTPException(403, "Forbidden")
+    warehouse_code = _validate_quotation_warehouse(db, user, body.warehouse_code)
     q = Quotation(
         quote_no=_next_qt_no(db),
         client_name=body.client_name,
         client_contact=body.client_contact,
-        warehouse_code=body.warehouse_code,
+        warehouse_code=warehouse_code,
         biz_line=body.biz_line if hasattr(body, "biz_line") else None,
         project_type=body.project_type,
         valid_until=body.valid_until,
@@ -93,6 +120,9 @@ def update_quotation(
     q = db.get(Quotation, quotation_id)
     if not q:
         raise HTTPException(404, "Not found")
+    _scope_quotation(db, user, q)
+    if "warehouse_code" in body:
+        body["warehouse_code"] = _validate_quotation_warehouse(db, user, body["warehouse_code"])
     allowed = {
         "client_name", "client_contact", "warehouse_code", "biz_line", "project_type",
         "status", "valid_until", "quote_hourly_rate", "quote_margin",
@@ -121,6 +151,12 @@ def calculate_cost_for_quotation(
     q = db.get(Quotation, quotation_id)
     if not q:
         raise HTTPException(404, "Quotation not found")
+    _scope_quotation(db, user, q)
+    target_warehouse = _validate_quotation_warehouse(
+        db, user, body.warehouse_code or q.warehouse_code
+    )
+    if body.warehouse_code and q.warehouse_code and body.warehouse_code.strip().upper() != q.warehouse_code.strip().upper():
+        raise HTTPException(422, "A quotation cost calculation must use the quotation warehouse")
 
     calc_result = cost_calculator.calc_full(
         grade=body.avg_grade,
@@ -133,7 +169,7 @@ def calculate_cost_for_quotation(
     cc = CostCalculation(
         calc_no=_next_cost_no(db),
         quotation_id=quotation_id,
-        warehouse_code=body.warehouse_code or q.warehouse_code,
+        warehouse_code=target_warehouse,
         project_type=body.project_type or q.project_type,
         headcount=body.headcount,
         avg_grade=body.avg_grade,
@@ -186,6 +222,7 @@ def approve_quotation(
     q = db.get(Quotation, quotation_id)
     if not q:
         raise HTTPException(404, "Not found")
+    _scope_quotation(db, user, q)
     # Large-value restriction (>€50k monthly)
     if q.total_monthly_estimate and q.total_monthly_estimate > 50000:
         if user.role != "admin":
@@ -242,6 +279,7 @@ def build_quote_items(
     q = db.get(Quotation, quotation_id)
     if not q:
         raise HTTPException(404, "Not found")
+    _scope_quotation(db, user, q)
     result = quotation_builder.build_quote_items(items)
     # Save items_json to quotation
     q.items_json = json.dumps(result["items"], ensure_ascii=False)
@@ -265,6 +303,10 @@ def get_quotation_cost_calcs(
 ):
     if user.role not in {"admin", "fin", "mgr", "hr"}:
         raise HTTPException(403, "Forbidden")
+    quotation = db.get(Quotation, quotation_id)
+    if quotation is None:
+        raise HTTPException(404, "Not found")
+    _scope_quotation(db, user, quotation)
     return db.scalars(
         select(CostCalculation)
         .where(CostCalculation.quotation_id == quotation_id)
@@ -284,6 +326,7 @@ def export_quotation_xlsx(
     q = db.get(Quotation, quotation_id)
     if not q:
         raise HTTPException(404, "Not found")
+    _scope_quotation(db, user, q)
     cost_calcs = db.scalars(
         select(CostCalculation)
         .where(CostCalculation.quotation_id == quotation_id)
@@ -309,7 +352,7 @@ def get_quotation(
     q = db.get(Quotation, quotation_id)
     if not q:
         raise HTTPException(404, "Not found")
-    return q
+    return _scope_quotation(db, user, q)
 
 
 # ─── Cost Calculations (standalone) ─────────────────────────────────────────
@@ -345,10 +388,11 @@ def create_cost_calc(
         target_margin=body.target_margin,
         equipment_cost=body.equipment_cost,
     )
+    warehouse_code = _validate_quotation_warehouse(db, user, body.warehouse_code)
     cc = CostCalculation(
         calc_no=_next_cost_no(db),
         quotation_id=None,
-        warehouse_code=body.warehouse_code,
+        warehouse_code=warehouse_code,
         project_type=body.project_type,
         headcount=body.headcount,
         avg_grade=body.avg_grade,
