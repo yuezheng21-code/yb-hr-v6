@@ -27,7 +27,7 @@ from backend.middleware.auth import get_current_user
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import export_service
 from backend.services import settings_store
-from backend.services.access import require_global_roles, require_roles
+from backend.services.access import require_global_roles, require_roles, warehouse_scope_query
 
 router = APIRouter(prefix="/api/v1/settlements", tags=["settlements"])
 
@@ -94,32 +94,41 @@ def _compute_costs(gross: float) -> dict:
 
 
 def _scope_settlement_stmt(stmt, model, user: User):
-    """Apply the caller's recorded tenant dimensions to settlement rows."""
+    """Apply the caller's warehouse, business-line and supplier scope to settlement rows."""
     if user.role == "admin":
         return stmt
 
     bound_supplier_id = getattr(user, "bound_supplier_id", None)
-    bound_warehouse = getattr(user, "bound_warehouse", None)
     bound_biz_line = getattr(user, "bound_biz_line", None)
-    bound_zone = getattr(user, "bound_zone", None)
+    warehouse_scoped = user.role in {"mgr", "wh"} or any(
+        getattr(user, field, None)
+        for field in ("bound_warehouse", "bound_biz_line", "bound_zone")
+    )
 
-    if user.role == "mgr" and not any((bound_supplier_id, bound_warehouse, bound_biz_line, bound_zone)):
-        return stmt.where(model.id == -1)
+    if warehouse_scoped:
+        warehouse_codes = warehouse_scope_query(user)
+        if hasattr(model, "warehouse_code"):
+            stmt = stmt.where(model.warehouse_code.in_(warehouse_codes))
+        elif hasattr(model, "employee_id"):
+            stmt = stmt.where(
+                model.employee_id.in_(
+                    select(Employee.id).where(Employee.primary_warehouse.in_(warehouse_codes))
+                )
+            )
+        else:
+            return stmt.where(model.id == -1)
 
-    if bound_warehouse:
-        if not hasattr(model, "warehouse_code"):
-            return stmt.where(model.id == -1)
-        stmt = stmt.where(model.warehouse_code == bound_warehouse)
-    if bound_zone:
-        if not hasattr(model, "warehouse_code"):
-            return stmt.where(model.id == -1)
-        stmt = stmt.where(
-            model.warehouse_code.in_(select(Warehouse.code).where(Warehouse.zone == bound_zone))
-        )
     if bound_biz_line:
-        if not hasattr(model, "biz_line"):
+        if hasattr(model, "biz_line"):
+            stmt = stmt.where(model.biz_line == bound_biz_line)
+        elif hasattr(model, "employee_id"):
+            stmt = stmt.where(
+                model.employee_id.in_(
+                    select(Employee.id).where(Employee.biz_line == bound_biz_line)
+                )
+            )
+        else:
             return stmt.where(model.id == -1)
-        stmt = stmt.where(model.biz_line == bound_biz_line)
     if bound_supplier_id:
         if hasattr(model, "supplier_id"):
             stmt = stmt.where(model.supplier_id == bound_supplier_id)
