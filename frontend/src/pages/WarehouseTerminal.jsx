@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
+import { flushOfflineQueue, listOfflineRequests, offlineQueueChangeEvent } from '../services/offlineQueue.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { ArrowLeft, CheckCircle2, Clock3, HardHat, LogOut, QrCode, ScanLine } from 'lucide-react';
 
@@ -20,6 +21,9 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
   const [tab, setTab] = useState('piece');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [offlinePending, setOfflinePending] = useState(0);
+  const [offlineFailure, setOfflineFailure] = useState('');
+  const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
   const [warehouse, setWarehouse] = useState(user?.bound_warehouse || '');
   const [badge, setBadge] = useState('');
   const [opCode, setOpCode] = useState('');
@@ -34,6 +38,45 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
     break_minutes: 0, settlement_type: 'hourly', notes: '',
   });
   const badgeRef = useRef(null);
+
+  useEffect(() => {
+    if (!user?.username) return;
+    let active = true;
+    const refresh = async () => {
+      try {
+        const entries = await listOfflineRequests(user.username);
+        if (active) {
+          setOfflinePending(entries.length);
+          setOfflineFailure(entries.find(item => item.lastError)?.lastError || '');
+        }
+      } catch { if (active) setOfflineFailure('无法读取本地暂存'); }
+    };
+    const sync = async () => {
+      setOnline(navigator.onLine);
+      if (!navigator.onLine) return refresh();
+      try {
+        const result = await flushOfflineQueue({ token, username: user.username });
+        if (result.sent > 0) showToast(`网络恢复，已同步 ${result.sent} 条现场记录`);
+      } catch { /* keep queued items for the next retry */ }
+      await refresh();
+    };
+    const onQueueChange = () => refresh();
+    const onOnline = () => sync();
+    const onOffline = () => setOnline(false);
+    window.addEventListener(offlineQueueChangeEvent(), onQueueChange);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    const retryTimer = window.setInterval(() => { if (navigator.onLine) sync(); }, 30000);
+    refresh();
+    if (navigator.onLine) sync();
+    return () => {
+      active = false;
+      window.removeEventListener(offlineQueueChangeEvent(), onQueueChange);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.clearInterval(retryTimer);
+    };
+  }, [token, user?.username]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     api('/api/v1/employees?status=active&limit=1000', { token })
@@ -73,9 +116,14 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
     setBusy(true);
     try {
       const result = await api('/api/v1/ops/station', {
-        method: 'POST', token,
-        body: { badge: badge.trim(), op_code: opCode.trim(), qty: Number(qty), ref_no: refNo.trim() || null, warehouse_code: warehouse || null },
+        method: 'POST', token, idempotencyKey: crypto.randomUUID(), queueOnNetworkError: true, username: user.username,
+        body: { badge: badge.trim(), op_code: opCode.trim(), qty: Number(qty), ref_no: refNo.trim() || null, warehouse_code: warehouse || null, work_date: localDate() },
       });
+      if (result?.queued) {
+        setBadge(''); setQty(''); setRefNo('');
+        showToast('网络中断，计件记录已暂存在本机；联网后自动补交');
+        return;
+      }
       setRecent(items => [{ id: result.op_no + Date.now(), label: result.emp_name + ' · ' + result.op_name, qty: result.qty, op_no: result.op_no, time: nowTime() }, ...items].slice(0, 8));
       setBadge('');
       setQty('');
@@ -115,7 +163,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
     setBusy(true);
     try {
       const result = await api('/api/v1/timesheets', {
-        method: 'POST', token,
+        method: 'POST', token, idempotencyKey: crypto.randomUUID(), queueOnNetworkError: true, username: user.username,
         body: {
           employee_id: Number(form.employee_id),
           work_date: form.work_date,
@@ -128,6 +176,12 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
           notes: '仓库终端录入人：' + (user?.display_name || '未识别') + '；待员工与甲方核验' + ((form.notes || '').trim() ? '；' + form.notes.trim() : ''),
         },
       });
+      if (result?.queued) {
+        setForm(current => ({ ...current, employee_id: '', start_time: '', end_time: '', break_minutes: 0, notes: '' }));
+        setEmployeeQuery('');
+        showToast('网络中断，工时草稿已暂存在本机；联网后自动补交');
+        return;
+      }
       showToast('工时草稿 ' + result.ts_no + ' 已保存，尚未完成三方核验');
       setForm(current => ({ ...current, employee_id: '', start_time: '', end_time: '', break_minutes: 0, notes: '' }));
       setEmployeeQuery('');
@@ -166,6 +220,9 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
           <button type="button" className="b bgh" onClick={onLogout} title="退出登录"><LogOut size={16} /></button>
         </div>
       </header>
+      {(!online || offlinePending > 0) && <div role="status" style={{ maxWidth: 1120, margin: '12px auto 0', padding: '10px 14px', borderRadius: 10, background: offlineFailure ? '#fff4e5' : '#e8f1ff', color: offlineFailure ? '#8a4b08' : '#244b7a', fontSize: 12 }}>
+        {!online ? '当前离线。新增计件和工时会暂存在本机。' : '网络已恢复，现场记录正在同步。'}{offlinePending > 0 ? ` 暂存 ${offlinePending} 条。` : ''}{offlineFailure ? ` 最近一次同步未通过：${offlineFailure}。请检查记录后重试。` : ''}
+      </div>}
       <main className="warehouse-terminal-content" style={{ maxWidth: 1120, margin: '0 auto', padding: '20px 16px 50px' }}>
         {!user?.bound_warehouse && <div className="fg" style={{ maxWidth: 360, marginBottom: 14 }}>
           <label className="fl">仓库代码</label><input className="fi" style={fieldStyle} value={warehouse} onChange={e => setWarehouse(e.target.value.toUpperCase())} placeholder="输入仓库代码" />

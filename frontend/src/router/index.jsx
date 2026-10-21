@@ -46,6 +46,7 @@ export const NAV_ITEMS = [
   { key: 'messages',        icon: Mail, labelKey: 'nav.messages',         roles: ['admin','hr','wh','fin','mgr','sup','worker'] },
   { key: 'integrations',    icon: Link2, labelKey: 'nav.integrations',     roles: ['admin'] },
   { sep: true },
+  { key: 'admin_flows', icon: FileText, label: '部门流转 / 行政协调', roles: ['admin','hr','fin','mgr','wh'] },
   { key: 'admin_workspace', icon: ClipboardList, label: '行政工作台',        roles: ['admin'] },
   { key: 'admin',           icon: Gauge, labelKey: 'nav.admin',            roles: ['admin'] },
   { key: 'users',           icon: UserCog, labelKey: 'nav.users',            roles: ['admin'] },

@@ -91,6 +91,11 @@ def _init_db_background():
         with _db_lock:
             _db_ready = True
             _db_status = "ok"
+        try:
+            from backend.services.backup_jobs import start_backup_scheduler
+            start_backup_scheduler()
+        except Exception as exc:
+            print(f"⚠ Backup scheduler did not start: {type(exc).__name__}")
         print("🚀 Application fully ready — V7.0")
     except Exception as exc:
         # Public summary only (shown on the login page); the full traceback is in the logs.
@@ -195,6 +200,8 @@ from backend.routers.dispatch import dispatch_router, talent_router
 from backend.routers import messages as messages_v7
 from backend.routers import admin as admin_v7
 from backend.routers import admin_workspace as admin_workspace_v7
+from backend.routers import admin_flows as admin_flows_v7
+from backend.routers import admin_backups as admin_backups_v7
 from backend.routers import integrations as integrations_v7
 from backend.routers import operations as operations_v7
 from backend.routers import client_bi as client_bi_v7
@@ -225,6 +232,8 @@ app.include_router(talent_router)
 app.include_router(messages_v7.router)
 app.include_router(admin_v7.router)
 app.include_router(admin_workspace_v7.router)
+app.include_router(admin_flows_v7.router)
+app.include_router(admin_backups_v7.router)
 app.include_router(integrations_v7.router)
 app.include_router(operations_v7.router)
 app.include_router(client_bi_v7.router)

@@ -5,7 +5,7 @@
 from __future__ import annotations
 from datetime import datetime, date
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, Query, Body
+from fastapi import APIRouter, Depends, HTTPException, Query, Body, Header
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
@@ -18,6 +18,7 @@ from backend.models.verification import VerificationCase
 from backend.schemas.timesheet import TimesheetCreate, TimesheetUpdate, TimesheetOut, TimesheetRejectIn
 from backend.middleware.auth import get_current_user
 from backend.services.settlement_calc import calc_settlement, calc_shift_bonus_rate, compute_hours
+from backend.services.idempotency import existing_response, record_response
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.compliance import ARBZG
 from backend.services.access import (effective_warehouse_codes, require_employee_access,
@@ -122,6 +123,7 @@ def list_timesheets(
 @router.post("", response_model=TimesheetOut, status_code=201)
 def create_timesheet(
     body: TimesheetCreate,
+    idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -133,6 +135,10 @@ def create_timesheet(
     require_employee_assignment_scope(
         db, user, supplier_id=emp.supplier_id, warehouse=warehouse_code, biz_line=emp.biz_line
     )
+    payload = body.model_dump(mode="json")
+    previous = existing_response(db, user.username, "timesheets.create", idempotency_key, payload)
+    if previous is not None:
+        return previous
 
     data = body.model_dump()
     data["warehouse_code"] = warehouse_code
@@ -151,9 +157,11 @@ def create_timesheet(
     )
     _compute_and_set_amounts(ts, emp)
     db.add(ts)
+    db.flush()
+    response = TimesheetOut.model_validate(ts, from_attributes=True).model_dump(mode="json")
+    record_response(db, user.username, "timesheets.create", idempotency_key, payload, response)
     db.commit()
-    db.refresh(ts)
-    return ts
+    return response
 
 
 @router.post("/batch", status_code=201)
