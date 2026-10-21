@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import and_, or_, select
@@ -23,6 +24,11 @@ ROLE_PERMISSIONS = {
 
 APPROVAL_TYPES = {"leave", "salary", "termination"}
 WAREHOUSE_SCOPED_ROLES = {"mgr", "wh"}
+
+
+def business_date() -> date:
+    """Use the operational calendar used by German warehouse teams."""
+    return datetime.now(ZoneInfo("Europe/Berlin")).date()
 
 
 def permissions(user) -> set[str]:
@@ -59,7 +65,7 @@ def _has_warehouse_constraints(user) -> bool:
 def _active_staff_scope_filters(user):
     from backend.models.domain import StaffScopeAssignment
 
-    today = date.today()
+    today = business_date()
     return (
         StaffScopeAssignment.user_id == getattr(user, "id", -1),
         StaffScopeAssignment.status == "active",
