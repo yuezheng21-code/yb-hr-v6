@@ -197,6 +197,9 @@ def _aueg_episodes(db, user: User) -> list[dict]:
         )
         .order_by(WorkAssignment.employee_id, WorkPackage.customer_id, WorkAssignment.effective_from)
     )
+    visible_warehouses = effective_warehouse_codes(db, user)
+    if visible_warehouses is not None:
+        stmt = stmt.where(WorkPackage.warehouse_code.in_(visible_warehouses) if visible_warehouses else WorkPackage.id == -1)
     rows = db.execute(scoped_employees(stmt, user)).all()
     today = business_date()
     grouped: dict[tuple[int, int], list[tuple[WorkAssignment, WorkPackage, Employee]]] = {}
@@ -334,10 +337,14 @@ def overview(user: User = Depends(get_current_user), db=Depends(get_db)):
     contract_map = {row.employee_id: row for row in active_contracts}
     week_start = today - timedelta(days=today.weekday() + 7)
     week_end = week_start + timedelta(days=7)
-    week_rows = db.execute(select(Timesheet.employee_id, Timesheet.work_date, func.sum(Timesheet.hours))
-                           .where(Timesheet.employee_id.in_(ids), Timesheet.approval_status == "booked",
-                                  Timesheet.work_date >= week_start, Timesheet.work_date < week_end)
-                           .group_by(Timesheet.employee_id, Timesheet.work_date)).all()
+    week_stmt = select(Timesheet.employee_id, Timesheet.work_date, func.sum(Timesheet.hours)).where(
+        Timesheet.employee_id.in_(ids), Timesheet.approval_status == "booked",
+        Timesheet.work_date >= week_start, Timesheet.work_date < week_end,
+    )
+    visible_warehouses = effective_warehouse_codes(db, user)
+    if visible_warehouses is not None:
+        week_stmt = week_stmt.where(Timesheet.warehouse_code.in_(visible_warehouses) if visible_warehouses else Timesheet.id == -1)
+    week_rows = db.execute(week_stmt.group_by(Timesheet.employee_id, Timesheet.work_date)).all()
     week_hours, week_days = {}, {}
     for employee_id, _, hours in week_rows:
         week_hours[employee_id] = week_hours.get(employee_id, 0.0) + float(hours or 0)
@@ -451,10 +458,14 @@ def roster(
         time_by_employee[entry.employee_id] = time_by_employee.get(entry.employee_id, 0.0) + float(entry.hours_delta or 0)
     week_start = today - timedelta(days=today.weekday() + 7)
     week_end = week_start + timedelta(days=7)
-    ts_rows = db.execute(select(Timesheet.employee_id, Timesheet.work_date, func.sum(Timesheet.hours))
-                         .where(Timesheet.employee_id.in_(ids), Timesheet.approval_status == "booked",
-                                Timesheet.work_date >= week_start, Timesheet.work_date < week_end)
-                         .group_by(Timesheet.employee_id, Timesheet.work_date)).all()
+    ts_stmt = select(Timesheet.employee_id, Timesheet.work_date, func.sum(Timesheet.hours)).where(
+        Timesheet.employee_id.in_(ids), Timesheet.approval_status == "booked",
+        Timesheet.work_date >= week_start, Timesheet.work_date < week_end,
+    )
+    visible_warehouses = effective_warehouse_codes(db, user)
+    if visible_warehouses is not None:
+        ts_stmt = ts_stmt.where(Timesheet.warehouse_code.in_(visible_warehouses) if visible_warehouses else Timesheet.id == -1)
+    ts_rows = db.execute(ts_stmt.group_by(Timesheet.employee_id, Timesheet.work_date)).all()
     week_hours, week_days = {}, {}
     for employee_id, work_date, hours in ts_rows:
         week_hours[employee_id] = week_hours.get(employee_id, 0.0) + float(hours or 0)
