@@ -471,7 +471,7 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
   const syncContainers = async () => {
     try {
       const r = await api('/api/v1/ops/sync/containers', { method: 'POST', body: syncRange, token });
-      showToast(`同步 ${r.containers} 个柜，新增 ${r.created} 条待三方核验作业记录（已存在 ${r.skipped_existing}，未完成员工映射 ${r.incomplete_worker_mappings || 0}）`);
+      showToast(`同步 ${r.containers} 个柜，新增 ${r.created} 条作业记录、${r.verification_cases_created} 个待核验项（已存在 ${r.skipped_existing}，未完成员工映射 ${r.incomplete_worker_mappings || 0}）`);
     } catch (e) { showToast(e.message, 'err'); }
   };
 
