@@ -39,9 +39,11 @@ import Leads from './pages/Leads.jsx';
 import Finance from './pages/Finance.jsx';
 import MyPayslips from './pages/MyPayslips.jsx';
 import PersonnelChanges from './pages/PersonnelChanges.jsx';
+import WorkerMobilePortal from './pages/WorkerMobilePortal.jsx';
+import WarehouseTerminal from './pages/WarehouseTerminal.jsx';
 
 const PATH_TO_KEY = {
-  '/': 'dashboard', '/employees': 'employees', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
+  '/': 'dashboard', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
   '/schedules': 'schedules', '/clock': 'clock', '/settlements': 'settlements',
   '/containers': 'containers', '/quotations': 'quotations', '/cost-calc': 'cost_calc',
   '/referrals': 'referrals',
@@ -83,7 +85,7 @@ export default function App() {
 
   const onLogin = (tk, u) => {
     setAuth(tk, u);
-    navigate(u.role === 'worker' ? '/clock' : u.role === 'client' ? '/client-bi' : '/');
+    navigate(u.role === 'worker' ? '/worker' : u.role === 'wh' ? '/warehouse-terminal' : u.role === 'client' ? '/client-bi' : '/');
   };
 
   const onLogout = async () => {
@@ -117,6 +119,15 @@ export default function App() {
     );
   }
 
+  if (user.role === 'worker') {
+    return <WorkerMobilePortal token={token} user={user} onLogout={onLogout} />;
+  }
+
+  if (location.pathname === '/warehouse-terminal') {
+    if (!['admin', 'hr', 'mgr', 'wh'].includes(user.role)) return <Navigate to="/" replace />;
+    return <WarehouseTerminal token={token} user={user} onLogout={onLogout} onBack={() => navigate('/operations')} />;
+  }
+
   // External client accounts only have the warehouse dashboard and scoped verification page.
   if (user.role === 'client' && !['/client-bi', '/verifications'].includes(location.pathname)) {
     return <Navigate to="/client-bi" replace />;
@@ -130,6 +141,7 @@ export default function App() {
       onLogout={onLogout}
     >
       <Routes>
+        <Route path="/worker" element={<Navigate to="/" replace />} />
         <Route path="/" element={<ProtectedRoute><Dashboard {...props} /></ProtectedRoute>} />
         <Route path="/employees" element={<ProtectedRoute><Attendance {...props} /></ProtectedRoute>} />
         <Route path="/employees/:id" element={<ProtectedRoute><PersonnelFile {...props} /></ProtectedRoute>} />
