@@ -305,7 +305,7 @@ def _apply_assignment(
 SCOPE_TARGET_TYPES = {
     "regional_manager": {"region"},
     "warehouse_manager": {"customer", "warehouse"},
-    "team_leader": {"warehouse", "work_package"},
+    "team_leader": {"warehouse"},
 }
 SCOPE_TARGET_COLUMNS = {
     "region": "region_code",
