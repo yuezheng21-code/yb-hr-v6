@@ -6,6 +6,7 @@ records remain in place while operational APIs migrate to these relationships.
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy import (
@@ -303,10 +304,10 @@ class WorkPackageRate(Base):
     rate_basis: Mapped[str] = mapped_column(String(20), nullable=False)
     unit_code: Mapped[str] = mapped_column(String(20), nullable=False, default="unit")
     operation_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
-    rate_amount: Mapped[float] = mapped_column(Numeric(12, 4), nullable=False)
+    rate_amount: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="EUR")
     wage_model: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
-    guaranteed_hourly_floor: Mapped[Optional[float]] = mapped_column(Numeric(12, 4), nullable=True)
+    guaranteed_hourly_floor: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 4), nullable=True)
     effective_from: Mapped[date] = mapped_column(Date, nullable=False)
     effective_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
