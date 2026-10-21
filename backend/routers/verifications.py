@@ -299,11 +299,12 @@ def generate_verification_cases(
                 skipped_unmatched += 1
                 continue
             employee = db.get(Employee, row.employee_id)
-            key = ("operation", row.id, "piece")
-            if key in existing:
-                skipped_existing += 1
-                continue
             op_type = type_by_id.get(row.op_type_id)
+            required_kinds = []
+            if float(row.qty or 0) > 0 or float(row.hours or 0) <= 0:
+                required_kinds.append("piece")
+            if float(row.hours or 0) > 0:
+                required_kinds.append("time")
             snapshot = {
                 "source_no": row.op_no,
                 "task_ref": row.ref_no,
@@ -313,15 +314,20 @@ def generate_verification_cases(
                 "unit": op_type.unit if op_type else None,
                 "error_qty": float(row.error_qty or 0),
             }
-            new_cases.append(_make_case(
-                reference_type="operation", reference_id=row.id, kind="piece", employee_id=row.employee_id,
-                emp_no=row.emp_no, emp_name=row.emp_name, supplier_id=row.supplier_id,
-                biz_line=employee.biz_line if employee else None,
-                warehouse_code=row.warehouse_code, client_name=row.client, work_date=row.work_date,
-                source_system=row.source_system or row.source, source_event_id=row.external_ref or row.op_no,
-                source_snapshot=snapshot, created_by=user.id,
-            ))
-            existing.add(key)
+            for case_kind in required_kinds:
+                key = ("operation", row.id, case_kind)
+                if key in existing:
+                    skipped_existing += 1
+                    continue
+                new_cases.append(_make_case(
+                    reference_type="operation", reference_id=row.id, kind=case_kind, employee_id=row.employee_id,
+                    emp_no=row.emp_no, emp_name=row.emp_name, supplier_id=row.supplier_id,
+                    biz_line=employee.biz_line if employee else None,
+                    warehouse_code=row.warehouse_code, client_name=row.client, work_date=row.work_date,
+                    source_system=row.source_system or row.source, source_event_id=row.external_ref or row.op_no,
+                    source_snapshot=snapshot, created_by=user.id,
+                ))
+                existing.add(key)
 
     db.add_all(new_cases)
     db.commit()
