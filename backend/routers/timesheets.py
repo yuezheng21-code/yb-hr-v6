@@ -396,6 +396,7 @@ def submit_timesheet(
     was_rejected = ts.approval_status == "rejected"
     ensure_timesheet_verification_cases(db, ts, created_by=user.id, force_revision=was_rejected)
     ts.approval_status = "wh_pending"
+    ts.reject_reason = None
     ts.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(ts)
