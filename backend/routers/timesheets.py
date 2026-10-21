@@ -469,7 +469,8 @@ def approve_timesheet(
     """
     Approval flow: wh_pending → wh approves → fin_pending → fin approves → booked
     wh role: approves wh_pending
-    fin role: approves fin_pending
+    fin role: approves fin_pending and books employer-approved payable hours
+    customer-side verification remains a separate settlement gate
     admin: can approve any step
     """
     ts = _get_scoped_timesheet(db, ts_id, user)
@@ -484,16 +485,14 @@ def approve_timesheet(
     elif ts.approval_status == "fin_pending":
         if user.role not in {"admin", "fin"}:
             raise HTTPException(403, "Only finance can approve at this step")
-        verification_cases_created = ensure_timesheet_verification_cases(db, ts, created_by=user.id)
-        if not _timesheet_fully_confirmed(db, ts):
-            if verification_cases_created:
-                db.commit()
-            raise HTTPException(409, "工人、甲方、公司三方核验尚未全部确认，完成核验后才能入账")
+        ensure_timesheet_verification_cases(db, ts, created_by=user.id)
+        # Payroll depends on employer approval. Client confirmation is enforced only by
+        # customer settlement queries, so a late client response cannot hold wages.
         ts.approval_status = "booked"
         ts.fin_approver = user.display_name
         ts.fin_approved_at = now
     elif ts.approval_status == "draft":
-        raise HTTPException(409, "请先提交工时记录；需要完成工人、甲方、公司三方核验后才能入账")
+        raise HTTPException(409, "请先提交工时记录并完成公司内部审批")
     else:
         raise HTTPException(400, f"Cannot approve from status '{ts.approval_status}'")
 
