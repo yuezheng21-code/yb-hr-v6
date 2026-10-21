@@ -28,7 +28,10 @@ from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import export_service
 from backend.services import settings_store
 from backend.services.access import require_global_roles, require_roles, warehouse_scope_query
-from backend.services.verification_cases import timesheet_tripartite_verified_condition
+from backend.services.verification_cases import (
+    fully_confirmed_container_record_ids,
+    timesheet_tripartite_verified_condition,
+)
 
 router = APIRouter(prefix="/api/v1/settlements", tags=["settlements"])
 
@@ -575,6 +578,12 @@ def generate_project_settlements(
         .group_by(EmployeeSettlement.warehouse_code, EmployeeSettlement.biz_line)
     ).mappings().all()
 
+    approved_containers = db.scalars(select(ContainerRecord).where(
+        ContainerRecord.work_date >= date_from,
+        ContainerRecord.work_date < date_to,
+        ContainerRecord.approval_status.in_(["wh_approved", "fin_approved"]),
+    )).all()
+    verified_container_ids = fully_confirmed_container_record_ids(db, approved_containers)
     revenue_rows = db.execute(
         select(
             ContainerRecord.warehouse_code,
@@ -582,6 +591,7 @@ def generate_project_settlements(
             func.sum(ContainerRecord.client_revenue).label("revenue"),
         )
         .where(
+            ContainerRecord.id.in_(verified_container_ids or [-1]),
             ContainerRecord.work_date >= date_from,
             ContainerRecord.work_date < date_to,
         )
