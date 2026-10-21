@@ -7,6 +7,7 @@ from sqlalchemy import select
 from backend.models.employee import Employee
 from backend.services.access import (require_global_roles, require_permission,
                                      require_warehouse_scope, scoped_employees)
+from backend.routers.employees import _strip_sensitive
 
 
 class EmployeeAccessTests(unittest.TestCase):
@@ -58,6 +59,31 @@ class EmployeeAccessTests(unittest.TestCase):
     def test_global_endpoint_allows_unbound_finance_and_admin(self):
         require_global_roles(SimpleNamespace(role="fin"), {"admin", "fin"})
         require_global_roles(SimpleNamespace(role="admin"), {"admin", "fin"})
+
+    def test_supplier_employee_view_hides_home_and_payroll_fields(self):
+        profile = {
+            "id": 8, "emp_no": "E-8", "name": "Worker", "phone": "123",
+            "address": "private", "id_number": "passport", "hourly_rate": 20.0,
+            "tax_id": "tax", "shoe_size": "42",
+        }
+        result = _strip_sensitive(profile, "sup")
+        self.assertEqual(result["phone"], "123")
+        self.assertIsNone(result["address"])
+        self.assertIsNone(result["id_number"])
+        self.assertIsNone(result["hourly_rate"])
+        self.assertIsNone(result["tax_id"])
+
+    def test_finance_keeps_payroll_fields_but_hides_home_address(self):
+        profile = {
+            "id": 8, "emp_no": "E-8", "name": "Worker", "phone": "123",
+            "address": "private", "hourly_rate": 20.0, "tax_id": "tax", "iban": "iban",
+        }
+        result = _strip_sensitive(profile, "fin")
+        self.assertEqual(result["hourly_rate"], 20.0)
+        self.assertEqual(result["tax_id"], "tax")
+        self.assertEqual(result["iban"], "iban")
+        self.assertIsNone(result["address"])
+        self.assertIsNone(result["phone"])
 
     def test_all_configured_scope_dimensions_are_combined(self):
         user = SimpleNamespace(
