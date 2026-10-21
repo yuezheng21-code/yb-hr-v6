@@ -449,9 +449,9 @@ def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(g
     verification_cases_created = 0
     for log in logs:
         source_id = log.ingest_source_id
-        source_config = None
-        if source_id:
-            source_config = sources.setdefault(source_id, db.get(IngestSource, source_id))
+        if source_id and source_id not in sources:
+            sources[source_id] = db.get(IngestSource, source_id)
+        source_config = sources.get(source_id) if source_id else None
         operator_mapping = _source_operator_mapping(source_config) if source_config else None
         cache_key = (log.source_system or "generic", source_id)
         if cache_key not in matchers:
@@ -783,7 +783,7 @@ def ingest(
     ).all()
     result = ingest_records(
         db, records, source="api", system=src.system, field_mapping=parse_mapping(src.field_mapping),
-        operator_mapping=operator_mapping, dedupe_namespace=f"{src.system}:{source_warehouse}",
+        operator_mapping=operator_mapping, dedupe_namespace=f"{src.id}:{src.system}:{source_warehouse}",
         ingest_source_id=src.id, default_warehouse=source_warehouse, default_client=src.default_client,
         auto_confirm=False, created_by=f"API:{src.name}", dry_run=dry_run,
         allowed_employee_ids=allowed_employee_ids,
