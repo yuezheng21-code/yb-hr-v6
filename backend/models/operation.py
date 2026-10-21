@@ -3,7 +3,7 @@
 
 独立运行：手工报工 / 工人扫码报工 / Excel 导入，不依赖任何仓储系统。
 融入集成：马帮 / 领星 / 易仓 等 WMS 通过 API Key 推送或导出文件导入，
-          WMS 操作员账号通过 OperatorAlias 映射到本系统员工。
+          WMS 操作员账号优先使用仓库接入源内映射，再回退到 OperatorAlias。
 """
 from __future__ import annotations
 from datetime import date, datetime
@@ -74,6 +74,8 @@ class OperationLog(Base):
     source: Mapped[str] = mapped_column(String(20), default="manual", index=True)
     source_system: Mapped[Optional[str]] = mapped_column(String(20))  # mabang/lingxing/eccang/generic
     external_ref: Mapped[Optional[str]] = mapped_column(String(120))
+    source_event_id: Mapped[Optional[str]] = mapped_column(Text)
+    ingest_source_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("ingest_sources.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # pending → confirmed | rejected ; unmatched = 员工或作业类型未识别
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
@@ -131,6 +133,7 @@ class IngestSource(Base):
     default_warehouse: Mapped[Optional[str]] = mapped_column(String(10))
     default_client: Mapped[Optional[str]] = mapped_column(String(50))
     field_mapping: Mapped[Optional[str]] = mapped_column(Text)  # JSON {canonical_field: "their_field"}
+    operator_mapping: Mapped[Optional[str]] = mapped_column(Text)  # JSON {external_operator: employee_emp_no}, isolated by source/warehouse
     auto_confirm: Mapped[bool] = mapped_column(Boolean, default=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     # 权限范围，逗号分隔：ops:write（推送作业记录）/ containers:write（推送卸柜记录）/ employees:read（读取人员信息）
