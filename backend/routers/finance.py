@@ -59,8 +59,8 @@ def _require_supplier_statement_access(user: User) -> None:
     if user.role == "sup":
         if not user.bound_supplier_id:
             raise HTTPException(403, "Supplier account is not bound")
-        if user.bound_warehouse or user.bound_zone:
-            raise HTTPException(403, "Supplier statements cannot be filtered by warehouse or zone")
+        if user.bound_warehouse or user.bound_zone or user.bound_biz_line:
+            raise HTTPException(403, "Supplier statements cannot be safely filtered by warehouse, zone, or business line")
         return
     require_global_roles(user, FIN_ROLES | {"hr", "mgr"})
 
@@ -217,8 +217,6 @@ def supplier_statements_zip(period: str = Query(...), supplier_id: Optional[int]
     stmt = select(SupplierSettlement).where(SupplierSettlement.period == period)
     if user.role == "sup":
         stmt = stmt.where(SupplierSettlement.supplier_id == user.bound_supplier_id)
-        if user.bound_biz_line:
-            stmt = stmt.where(SupplierSettlement.biz_line == user.bound_biz_line)
     elif supplier_id:
         stmt = stmt.where(SupplierSettlement.supplier_id == supplier_id)
     vat = float(settings_store.get("vat_rate") or 0)
@@ -496,7 +494,7 @@ def my_payslip_pdf(sid: int, user: User = Depends(get_current_user), db: Session
 def _supplier_scope(user: User, ss: SupplierSettlement) -> None:
     if user.role == "sup":
         _require_supplier_statement_access(user)
-        if ss.supplier_id != user.bound_supplier_id or (user.bound_biz_line and ss.biz_line != user.bound_biz_line):
+        if ss.supplier_id != user.bound_supplier_id:
             raise HTTPException(404, "结算单不存在")
     else:
         require_global_roles(user, FIN_ROLES | {"hr", "mgr"})
@@ -507,8 +505,6 @@ def _supplier_workers(db: Session, ss: SupplierSettlement, user: User) -> list[d
     stmt = select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
                                    Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start,
                                    Timesheet.work_date <= end)
-    if user.role == "sup" and user.bound_biz_line:
-        stmt = stmt.where(Timesheet.biz_line == user.bound_biz_line)
     rows = db.scalars(stmt).all()
     agg: dict[int, dict] = {}
     for t in rows:
@@ -526,8 +522,6 @@ def list_supplier_statements(period: str = Query(...), user: User = Depends(get_
     stmt = select(SupplierSettlement).where(SupplierSettlement.period == period).order_by(SupplierSettlement.supplier_name)
     if user.role == "sup":
         stmt = stmt.where(SupplierSettlement.supplier_id == user.bound_supplier_id)
-        if user.bound_biz_line:
-            stmt = stmt.where(SupplierSettlement.biz_line == user.bound_biz_line)
     vat = float(settings_store.get("vat_rate") or 0)
     return [{"id": s.id, "settle_no": s.settle_no, "period": s.period, "supplier_id": s.supplier_id,
              "supplier_name": s.supplier_name, "employee_count": s.employee_count, "total_hours": s.total_hours,
@@ -567,8 +561,6 @@ def supplier_statement_csv(settle_id: int, user: User = Depends(get_current_user
     stmt = select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
                                    Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start,
                                    Timesheet.work_date <= end)
-    if user.role == "sup" and user.bound_biz_line:
-        stmt = stmt.where(Timesheet.biz_line == user.bound_biz_line)
     rows = db.scalars(stmt.order_by(Timesheet.work_date, Timesheet.emp_name)).all()
     buf = io.StringIO()
     buf.write("﻿")
