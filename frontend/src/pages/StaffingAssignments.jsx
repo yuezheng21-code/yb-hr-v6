@@ -78,6 +78,179 @@ function AssignmentsTable({ rows, onSelect, empty }) {
   );
 }
 
+function StaffScopeAssignmentsPanel({ token, user }) {
+  const [data, setData] = useState(null);
+  const [form, setForm] = useState({
+    user_id: '', staff_role: 'regional_manager', scope_type: 'region', target: '',
+    effective_from: today(), effective_until: '',
+  });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const canManage = ['admin', 'hr'].includes(user?.role);
+
+  async function reload() {
+    setError('');
+    setLoading(true);
+    try {
+      setData(await api('/api/v1/staffing/scope-master-data', { token }));
+    } catch (err) {
+      setError(err.message || '读取组织任命失败');
+    } finally {
+      setLoading(false);
+    }
+  }
+  useEffect(() => { reload(); }, [token]);
+
+  const scopeTypeOptions = form.staff_role === 'regional_manager'
+    ? [['region', '区域']]
+    : form.staff_role === 'warehouse_manager'
+      ? [['customer', '甲方客户'], ['warehouse', '仓库']]
+      : [['warehouse', '仓库'], ['work_package', '工作包']];
+  const targetOptions = form.scope_type === 'region'
+    ? (data?.regions || []).map(item => [item.code, item.name])
+    : form.scope_type === 'customer'
+      ? (data?.customers || []).map(item => [String(item.id), item.name])
+      : form.scope_type === 'warehouse'
+        ? (data?.warehouses || []).map(item => [item.code, item.name + ' · ' + item.code])
+        : (data?.work_packages || []).map(item => [
+          String(item.id), item.package_no + ' · ' + item.name + ' · ' + item.warehouse_code,
+        ]);
+
+  async function submit(event) {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      await api('/api/v1/staffing/scope-assignments', {
+        method: 'POST', token,
+        body: {
+          ...form,
+          user_id: Number(form.user_id),
+          effective_until: form.effective_until || null,
+        },
+      });
+      setNotice('组织任命已建立，生效范围会用于经理账号的数据过滤');
+      window.setTimeout(() => setNotice(''), 4000);
+      setForm({
+        user_id: '', staff_role: 'regional_manager', scope_type: 'region', target: '',
+        effective_from: today(), effective_until: '',
+      });
+      await reload();
+    } catch (err) {
+      setError(err.message || '保存组织任命失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function closeAssignment(row) {
+    const isFuture = dateText(row.effective_from) > today();
+    try {
+      setError('');
+      await api('/api/v1/staffing/scope-assignments/' + row.id, {
+        method: 'PUT', token,
+        body: {
+          status: isFuture ? 'cancelled' : 'ended',
+          effective_until: isFuture ? dateText(row.effective_from) : today(),
+        },
+      });
+      setNotice(isFuture ? '未开始的任命已取消' : '任命已结束');
+      window.setTimeout(() => setNotice(''), 3500);
+      await reload();
+    } catch (err) {
+      setError(err.message || '更新任命失败');
+    }
+  }
+
+  const staffRoleLabel = value => ({
+    regional_manager: '区域经理',
+    warehouse_manager: '驻仓经理',
+    team_leader: '驻仓组长',
+  }[value] || value);
+  const statusText = value => ({
+    active: '有效',
+    ended: '已结束',
+    cancelled: '已取消',
+  }[value] || value);
+
+  return (
+    <section style={cardStyle}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div>
+          <h2 style={{ margin: '0 0 5px', color: 'var(--tx)', fontSize: 17 }}>组织任命与数据范围</h2>
+          <div style={{ color: 'var(--tx2)', fontSize: 12 }}>
+            区域经理、驻仓经理和组长的有效任命会约束其可见人员、仓库与工作包；多个任命按范围合并，并与账号旧绑定取交集。
+          </div>
+        </div>
+        <button style={secondaryStyle} type="button" onClick={reload} disabled={loading}>刷新任命</button>
+      </div>
+      {error && <div role="alert" style={{ ...cardStyle, marginTop: 14, color: '#a43521', borderColor: '#d88873' }}>{error}</div>}
+      {notice && <div role="status" style={{ ...cardStyle, marginTop: 14, color: '#257044', borderColor: '#77b68c' }}>{notice}</div>}
+      {canManage && <form onSubmit={submit} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginTop: 16 }}>
+        <Field label="经理账号">
+          <Select value={form.user_id} required onChange={event => setForm({ ...form, user_id: event.target.value })} options={(data?.staff_users || []).map(item => [String(item.id), item.display_name + ' · ' + (item.role === 'wh' ? '仓库账号' : '管理账号')])} placeholder={data?.staff_users?.length ? '选择账号' : '暂无可任命账号'} />
+        </Field>
+        <Field label="组织职责">
+          <Select value={form.staff_role} required onChange={event => {
+            const role = event.target.value;
+            const types = role === 'regional_manager'
+              ? [['region', '区域']]
+              : role === 'warehouse_manager'
+                ? [['customer', '甲方客户'], ['warehouse', '仓库']]
+                : [['warehouse', '仓库'], ['work_package', '工作包']];
+            setForm({ ...form, staff_role: role, scope_type: types[0][0], target: '' });
+          }} options={[
+            ['regional_manager', '区域经理'],
+            ['warehouse_manager', '驻仓经理'],
+            ['team_leader', '驻仓组长'],
+          ]} />
+        </Field>
+        <Field label="任命范围">
+          <Select value={form.scope_type} required onChange={event => setForm({ ...form, scope_type: event.target.value, target: '' })} options={scopeTypeOptions} />
+        </Field>
+        <Field label="范围对象">
+          <Select value={form.target} required onChange={event => setForm({ ...form, target: event.target.value })} options={targetOptions} placeholder={targetOptions.length ? '选择范围' : '当前没有可选范围'} />
+        </Field>
+        <Field label="生效日期"><Input type="date" required value={form.effective_from} onChange={event => setForm({ ...form, effective_from: event.target.value })} /></Field>
+        <Field label="结束日期（可空）"><Input type="date" value={form.effective_until} onChange={event => setForm({ ...form, effective_until: event.target.value })} /></Field>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'end' }}>
+          <button style={buttonStyle} disabled={saving || loading || !data?.staff_users?.length}>
+            {saving ? '保存中…' : '建立任命'}
+          </button>
+        </div>
+      </form>}
+      {!canManage && <div style={{ marginTop: 14, color: 'var(--tx2)', fontSize: 12 }}>这里只显示分配给当前账号的组织范围，修改请联系人事或系统管理员。</div>}
+      <div style={{ overflowX: 'auto', border: '1px solid var(--bd)', borderRadius: 12, marginTop: 16 }}>
+        <table style={{ width: '100%', minWidth: 760, borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead><tr>{['账号', '职责', '范围', '生效期间', '状态', ...(canManage ? ['操作'] : [])].map(label => (
+            <th key={label} style={{ textAlign: 'left', padding: '10px 12px', background: 'var(--bg)', color: 'var(--tx2)', borderBottom: '1px solid var(--bd)', whiteSpace: 'nowrap' }}>{label}</th>
+          ))}</tr></thead>
+          <tbody>
+            {(data?.assignments || []).length === 0
+              ? <tr><td colSpan={canManage ? 6 : 5} style={{ padding: 18, textAlign: 'center', color: 'var(--tx3)' }}>
+                {loading ? '读取中…' : '当前没有组织任命记录'}
+              </td></tr>
+              : data.assignments.map(row => <tr key={row.id}>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{row.user_name}</td>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{staffRoleLabel(row.staff_role)}</td>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{row.target_label} · {row.scope_type}</td>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)', whiteSpace: 'nowrap' }}>{dateText(row.effective_from)} — {dateText(row.effective_until) || '长期'}</td>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{statusText(row.status)}</td>
+                {canManage && <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}>
+                  {row.status === 'active' && <button style={secondaryStyle} type="button" onClick={() => closeAssignment(row)}>
+                    {dateText(row.effective_from) > today() ? '取消任命' : '结束任命'}
+                  </button>}
+                </td>}
+              </tr>)}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 export default function StaffingAssignments({ token, user }) {
   const [data, setData] = useState(null);
   const [form, setForm] = useState(freshForm());
@@ -239,6 +412,7 @@ export default function StaffingAssignments({ token, user }) {
           empty="当前范围没有派工记录"
         />
       </section>
+      {['admin', 'hr', 'mgr', 'wh'].includes(user?.role) && <StaffScopeAssignmentsPanel token={token} user={user} />}
     </div>
   );
 }
