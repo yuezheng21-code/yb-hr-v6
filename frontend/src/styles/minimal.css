@@ -205,3 +205,15 @@
   .warehouse-terminal-card { padding: 15px !important; }
   .warehouse-terminal-tab { flex: 1; min-width: 0; }
 }
+
+.warehouse-terminal-mark { position: relative; color: var(--accent-ink); }
+.warehouse-terminal-qr {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  padding: 2px;
+  border-radius: 5px;
+  background: var(--bg2);
+  color: var(--tx);
+  box-shadow: 0 1px 4px rgba(41, 61, 74, .18);
+}
