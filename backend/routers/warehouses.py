@@ -17,6 +17,7 @@ from backend.models.employee import Employee
 from backend.models.user import User
 from backend.schemas.warehouse import WarehouseCreate, WarehouseUpdate, WarehouseOut
 from backend.middleware.auth import get_current_user
+from backend.services.access import effective_warehouse_codes
 
 router = APIRouter(prefix="/api/v1/warehouses", tags=["warehouses"])
 
@@ -60,8 +61,10 @@ def _warehouse_scope_stmt(db: Session, user: User):
         supplier_codes = _employee_warehouse_codes(db, supplier_id=user.bound_supplier_id)
         permitted_codes = supplier_codes if permitted_codes is None else permitted_codes & supplier_codes
 
-    if user.role == "wh" and not user.bound_warehouse:
-        raise HTTPException(403, "Warehouse account is not bound")
+    effective_codes = effective_warehouse_codes(db, user)
+    if effective_codes is not None:
+        permitted_codes = effective_codes if permitted_codes is None else permitted_codes & effective_codes
+
     if user.bound_warehouse:
         bound_code = user.bound_warehouse.upper()
         permitted_codes = {bound_code} if permitted_codes is None else permitted_codes & {bound_code}
