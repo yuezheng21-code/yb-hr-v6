@@ -1,0 +1,219 @@
+"""
+HR lifecycle extensions: source events, onboarding/training, compensation, leave/time
+accounts, cross-department data access, and configurable compliance rules.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Optional
+
+from sqlalchemy import (
+    String, Integer, Float, Boolean, Text, Date, ForeignKey,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from backend.database import Base
+
+
+class TalentSourceEvent(Base):
+    __tablename__ = "talent_source_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    candidate_id: Mapped[int] = mapped_column(Integer, ForeignKey("talent_pool.id"), nullable=False, index=True)
+    channel: Mapped[str] = mapped_column(String(40), nullable=False, default="manual")
+    source_detail: Mapped[Optional[str]] = mapped_column(String(200))
+    action: Mapped[str] = mapped_column(String(40), nullable=False, default="registered")
+    occurred_on: Mapped[date] = mapped_column(Date, nullable=False, default=date.today)
+    next_action_on: Mapped[Optional[date]] = mapped_column(Date)
+    consent_status: Mapped[str] = mapped_column(String(20), default="not_recorded")
+    consent_recorded_on: Mapped[Optional[date]] = mapped_column(Date)
+    consent_expires_on: Mapped[Optional[date]] = mapped_column(Date)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class TalentDemandMatch(Base):
+    __tablename__ = "talent_demand_matches"
+    __table_args__ = (UniqueConstraint("candidate_id", "demand_id", name="uq_talent_demand_match"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    candidate_id: Mapped[int] = mapped_column(Integer, ForeignKey("talent_pool.id"), nullable=False, index=True)
+    demand_id: Mapped[int] = mapped_column(Integer, ForeignKey("dispatch_demands.id"), nullable=False, index=True)
+    match_score: Mapped[int] = mapped_column(Integer, default=0)
+    factors_json: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(20), default="proposed", index=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
+class EmployeeOnboardingTask(Base):
+    __tablename__ = "employee_onboarding_tasks"
+    __table_args__ = (UniqueConstraint("employee_id", "task_code", name="uq_employee_onboarding_task"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    task_code: Mapped[str] = mapped_column(String(50), nullable=False)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    category: Mapped[str] = mapped_column(String(30), nullable=False, default="hr")
+    required: Mapped[bool] = mapped_column(Boolean, default=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    due_date: Mapped[Optional[date]] = mapped_column(Date)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    completed_by: Mapped[Optional[str]] = mapped_column(String(100))
+    document_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employee_documents.id"), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class EmployeeTrainingRecord(Base):
+    __tablename__ = "employee_training_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False, default="onboarding")
+    completed_on: Mapped[date] = mapped_column(Date, nullable=False)
+    valid_until: Mapped[Optional[date]] = mapped_column(Date)
+    trainer: Mapped[Optional[str]] = mapped_column(String(120))
+    result: Mapped[str] = mapped_column(String(20), default="completed")
+    document_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employee_documents.id"), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class PositionGrade(Base):
+    __tablename__ = "position_grades"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(30), unique=True, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    career_track: Mapped[Optional[str]] = mapped_column(String(60))
+    level: Mapped[int] = mapped_column(Integer, default=1)
+    competencies: Mapped[Optional[str]] = mapped_column(Text)
+    hourly_min: Mapped[Optional[float]] = mapped_column(Float)
+    hourly_max: Mapped[Optional[float]] = mapped_column(Float)
+    effective_from: Mapped[Optional[date]] = mapped_column(Date)
+    effective_until: Mapped[Optional[date]] = mapped_column(Date)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
+class CompensationStructure(Base):
+    __tablename__ = "compensation_structures"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(40), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    grade_code: Mapped[Optional[str]] = mapped_column(String(30), index=True)
+    employment_type: Mapped[str] = mapped_column(String(30), default="hourly")
+    currency: Mapped[str] = mapped_column(String(3), default="EUR")
+    base_hourly_rate: Mapped[float] = mapped_column(Float, nullable=False)
+    components_json: Mapped[str] = mapped_column(Text, default="[]")
+    tariff_reference: Mapped[Optional[str]] = mapped_column(String(160))
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
+    effective_until: Mapped[Optional[date]] = mapped_column(Date)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
+class EmployeeCompensation(Base):
+    __tablename__ = "employee_compensations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    structure_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("compensation_structures.id"), nullable=True)
+    approval_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("personnel_approvals.id"), nullable=True)
+    grade_code: Mapped[Optional[str]] = mapped_column(String(30))
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    effective_until: Mapped[Optional[date]] = mapped_column(Date)
+    base_hourly_rate: Mapped[float] = mapped_column(Float, nullable=False)
+    components_json: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(20), default="active")
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class VacationBalanceAdjustment(Base):
+    __tablename__ = "vacation_balance_adjustments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    days_delta: Mapped[float] = mapped_column(Float, nullable=False)
+    reason: Mapped[str] = mapped_column(String(300), nullable=False)
+    adjustment_type: Mapped[str] = mapped_column(String(30), default="correction")
+    status: Mapped[str] = mapped_column(String(20), default="approved")
+    approved_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class TimeAccountEntry(Base):
+    __tablename__ = "time_account_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    entry_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    entry_type: Mapped[str] = mapped_column(String(30), nullable=False, default="adjustment")
+    hours_delta: Mapped[float] = mapped_column(Float, nullable=False)
+    reason: Mapped[str] = mapped_column(String(300), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    approved_by: Mapped[Optional[str]] = mapped_column(String(100))
+    approved_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class AuegComplianceRule(Base):
+    __tablename__ = "aueg_compliance_rules"
+    __table_args__ = (UniqueConstraint("customer_contract_id", name="uq_aueg_rule_contract"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    customer_contract_id: Mapped[int] = mapped_column(Integer, ForeignKey("customer_contracts.id"), nullable=False, index=True)
+    max_assignment_months: Mapped[int] = mapped_column(Integer, default=18)
+    equal_pay_months: Mapped[int] = mapped_column(Integer, default=9)
+    extended_equal_pay_months: Mapped[Optional[int]] = mapped_column(Integer)
+    tariff_reference: Mapped[Optional[str]] = mapped_column(String(160))
+    reviewed_on: Mapped[Optional[date]] = mapped_column(Date)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(100))
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
+class MinimumWageRule(Base):
+    __tablename__ = "minimum_wage_rules"
+    __table_args__ = (UniqueConstraint("scope", "effective_from", name="uq_min_wage_scope_start"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope: Mapped[str] = mapped_column(String(40), nullable=False, default="DE_GENERAL")
+    hourly_rate: Mapped[float] = mapped_column(Float, nullable=False)
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    effective_until: Mapped[Optional[date]] = mapped_column(Date)
+    source_url: Mapped[Optional[str]] = mapped_column(String(300))
+    verified_on: Mapped[Optional[date]] = mapped_column(Date)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class HRDataAccessLog(Base):
+    __tablename__ = "hr_data_access_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    actor: Mapped[str] = mapped_column(String(100), nullable=False)
+    department: Mapped[str] = mapped_column(String(30), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(160), nullable=False)
+    record_count: Mapped[int] = mapped_column(Integer, default=0)
+    fields_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
