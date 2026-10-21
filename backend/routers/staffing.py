@@ -176,8 +176,10 @@ def _validate_employer_source(employee: Employee, employer_type: str, supplier_i
 
 
 def _validate_assignment_dates(
-    package: WorkPackage, start: date, end: Optional[date], status: str
+    package: WorkPackage, start: date, end: Optional[date], status: str, project_duration: str
 ) -> None:
+    if project_duration == "short_term" and end is None:
+        raise HTTPException(422, "A short-term assignment requires an end date")
     if end is not None and end < start:
         raise HTTPException(422, "Assignment end date must be on or after start date")
     if start < package.effective_from:
@@ -242,7 +244,7 @@ def _apply_assignment(
     )
     if not same_employer_record:
         _validate_employer_source(employee, body.employer_type, body.supplier_id)
-    _validate_assignment_dates(package, body.effective_from, body.effective_until, body.status)
+    _validate_assignment_dates(package, body.effective_from, body.effective_until, body.status, body.project_duration)
     require_employee_assignment_scope(
         db,
         user,
@@ -261,6 +263,8 @@ def _apply_assignment(
         assignment.supplier_id != body.supplier_id,
         assignment.effective_from != body.effective_from,
         assignment.effective_until != body.effective_until,
+        assignment.project_duration != body.project_duration,
+        float(assignment.planned_weekly_hours or 0) != body.planned_weekly_hours,
     ))
     if identity_changed:
         referenced = any((
