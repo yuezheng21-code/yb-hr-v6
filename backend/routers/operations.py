@@ -37,6 +37,7 @@ from backend.services.ops_ingest import (
 )
 from backend.services.performance import compute_performance, GROUP_BY_OPTIONS, QUALITY_POINTS
 from backend.services.settlement_calc import compute_hours
+from backend.services.idempotency import existing_response, record_response
 from backend.routers.clock import _resolve_employee
 from backend.services.access import (effective_warehouse_codes, require_employee_access,
                                      require_warehouse_scope, scoped_employee_related, scoped_employees)
@@ -524,9 +525,17 @@ def my_summary(user: User = Depends(get_current_user), db: Session = Depends(get
 
 
 @router.post("/station", status_code=201)
-def station_scan(body: StationScanIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def station_scan(
+    body: StationScanIn,
+    idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key"),
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
     """扫码工位（平板/扫码枪）：班组长终端登录后连续扫 工牌 → 作业条码 → 数量"""
     _require(user, WRITE_ROLES)
+    payload = body.model_dump(mode="json")
+    previous = existing_response(db, user.username, "ops.station", idempotency_key, payload)
+    if previous is not None:
+        return previous
     m = Matcher(db, "*")
     emp = m.employee(body.badge.strip(), body.badge.strip())
     if emp is None:
@@ -539,11 +548,13 @@ def station_scan(body: StationScanIn, user: User = Depends(get_current_user), db
     wh = _check_wh(user, wh, db)
     if t.warehouse_code and t.warehouse_code != wh:
         raise HTTPException(400, "Operation type belongs to another warehouse")
-    log = _new_log(db, emp, t, work_date=date.today(), qty=body.qty, ref_no=body.ref_no, warehouse_code=wh,
+    log = _new_log(db, emp, t, work_date=body.work_date or date.today(), qty=body.qty, ref_no=body.ref_no, warehouse_code=wh,
                    user_name=user.display_name, source="scan")
     ensure_operation_verification_cases(db, log, created_by=user.id)
+    response = {"ok": True, "emp_name": emp.name, "op_name": t.name, "qty": log.qty, "op_no": log.op_no}
+    record_response(db, user.username, "ops.station", idempotency_key, payload, response)
     db.commit()
-    return {"ok": True, "emp_name": emp.name, "op_name": t.name, "qty": log.qty, "op_no": log.op_no}
+    return response
 
 
 # ═════════════════════════════════════════════════════════════════════
