@@ -68,7 +68,7 @@ def _migrate_schema() -> None:
             additive = {
                 "customers": [
                     ("company_number", "VARCHAR(80)"), ("legal_form", "VARCHAR(80)"),
-                    ("registry_source", "VARCHAR(80)"),
+                    ("registry_source", "VARCHAR(80)"), ("phone", "VARCHAR(30)"),
                 ],
                 "invoices": [
                     ("document_type", "VARCHAR(30) DEFAULT 'service_invoice'"),
@@ -196,6 +196,7 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "customers", "company_number", "VARCHAR(80)")
         _add_column_if_missing(conn, "customers", "legal_form", "VARCHAR(80)")
         _add_column_if_missing(conn, "customers", "registry_source", "VARCHAR(80)")
+        _add_column_if_missing(conn, "customers", "phone", "VARCHAR(30)")
         # Additive invoice-template and tax-context fields; existing issued invoices keep their snapshot
         _add_column_if_missing(conn, "invoices", "document_type", "VARCHAR(30) DEFAULT 'service_invoice'")
         _add_column_if_missing(conn, "invoices", "tax_treatment", "VARCHAR(30) DEFAULT 'domestic_standard'")
