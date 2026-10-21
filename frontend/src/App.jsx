@@ -26,6 +26,7 @@ import Recruit from './pages/Recruit.jsx';
 import Messages from './pages/Messages.jsx';
 import AdminDashboard from './pages/admin/AdminDashboard.jsx';
 import AdminWorkspace from './pages/admin/AdminWorkspace.jsx';
+import AdminFlows from './pages/admin/AdminFlows.jsx';
 import Users from './pages/admin/Users.jsx';
 import Settings from './pages/admin/Settings.jsx';
 import Integrations from './pages/Integrations.jsx';
@@ -52,7 +53,7 @@ const PATH_TO_KEY = {
   '/referrals': 'referrals',
   '/commissions': 'commissions', '/suppliers': 'suppliers', '/warehouses': 'warehouses',
   '/logs': 'logs', '/dispatch': 'dispatch', '/talent': 'talent',
-  '/recruit': 'recruit', '/messages': 'messages', '/integrations': 'integrations', '/admin': 'admin', '/admin-workspace': 'admin_workspace',
+  '/recruit': 'recruit', '/messages': 'messages', '/integrations': 'integrations', '/admin': 'admin', '/admin-workspace': 'admin_workspace', '/admin-flows': 'admin_flows',
   '/operations': 'operations', '/performance': 'performance', '/delivery-setup': 'delivery_setup', '/staffing': 'staffing',
   '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/finance': 'finance', '/my-payslips': 'my_payslips',
   '/users': 'users', '/settings': 'settings',
@@ -180,6 +181,7 @@ export default function App() {
         <Route path="/performance" element={<ProtectedRoute><Performance {...props} /></ProtectedRoute>} />
         <Route path="/admin" element={<ProtectedRoute><AdminDashboard {...props} /></ProtectedRoute>} />
         <Route path="/admin-workspace" element={<ProtectedRoute><AdminWorkspace {...props} /></ProtectedRoute>} />
+        <Route path="/admin-flows" element={<ProtectedRoute><AdminFlows {...props} /></ProtectedRoute>} />
         <Route path="/users" element={<ProtectedRoute><Users {...props} /></ProtectedRoute>} />
         <Route path="/settings" element={<ProtectedRoute><Settings {...props} /></ProtectedRoute>} />
         <Route path="/login" element={<Navigate to="/" replace />} />
