@@ -522,7 +522,7 @@ class ContractIn(BaseModel):
     weekly_hours: float = Field(40.0, gt=0, le=60)
     workdays_per_week: int = Field(5, ge=1, le=6)
     hourly_rate: float = Field(..., gt=0)
-    vacation_days: int = Field(24, ge=0, le=60)
+    vacation_days: Optional[int] = Field(None, ge=0, le=60)
     notice_period: Optional[str] = None
     signed_date: Optional[date] = None
     status: str = "active"  # draft / active
@@ -575,6 +575,7 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     if body.status == "active" and active_contract and body.hourly_rate != emp.hourly_rate:
         raise HTTPException(409, "已有生效合同的调薪必须先提交并执行调薪审批")
     data = body.model_dump()
+    data["vacation_days"] = body.vacation_days if body.vacation_days is not None else round(24 * body.workdays_per_week / 6)
     data["probation_end"] = body.probation_end or (body.start_date + timedelta(days=182))  # default: 6 months
     c = EmployeeContract(employee_id=emp.id, created_by=user.display_name,
                          contract_no=next_sequence_no(db, EmployeeContract, EmployeeContract.contract_no, make_prefix("AV")),
@@ -617,6 +618,7 @@ class AmendIn(BaseModel):
     warehouse_code: Optional[str] = None
     end_date: Optional[date] = None
     weekly_hours: Optional[float] = Field(None, gt=0, le=60)
+    workdays_per_week: Optional[int] = Field(None, ge=1, le=6)
     hourly_rate: Optional[float] = Field(None, gt=0)
     vacation_days: Optional[int] = Field(None, ge=0, le=60)
     notice_period: Optional[str] = None
@@ -647,6 +649,9 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
             if c.name not in ("id", "contract_no", "parent_id", "status", "created_at", "created_by", "change_summary",
                               "signed_date")}
     data.update({k: v for k, v in changes.items() if v is not None})
+    if body.workdays_per_week is not None and body.vacation_days is None:
+        old_days = max(1, int(old.workdays_per_week or 5))
+        data["vacation_days"] = round(float(old.vacation_days or 0) * body.workdays_per_week / old_days)
     new = EmployeeContract(**data, contract_no=f"{old.contract_no}-N{db.scalar(select(func.count(EmployeeContract.id)).where(EmployeeContract.parent_id == old.id)) + 1}",
                            parent_id=old.id, status="active", change_summary=body.change_summary,
                            created_by=user.display_name)
