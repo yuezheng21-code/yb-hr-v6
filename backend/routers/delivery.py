@@ -126,6 +126,14 @@ def _audit(db: Session, user: User, action: str, table: str, target_id: int, det
     ))
 
 
+def _flush(db: Session) -> None:
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "A unique value or related record conflicts with this change") from exc
+
+
 def _commit(db: Session) -> None:
     try:
         db.commit()
@@ -246,7 +254,7 @@ def create_customer_warehouse_link(
         raise HTTPException(409, "This customer is already linked to the warehouse")
     link = CustomerWarehouseLink(customer_id=body.customer_id, warehouse_code=code)
     db.add(link)
-    db.flush()
+    _flush(db)
     _audit(db, user, "delivery.link.create", "customer_warehouse_links", link.id,
            f"customer_id={body.customer_id}; warehouse_code={code}")
     _commit(db)
@@ -254,7 +262,7 @@ def create_customer_warehouse_link(
     return {"id": link.id, "customer_id": link.customer_id, "warehouse_code": link.warehouse_code}
 
 
-@router.delete("/customer-warehouse-links/{link_id}", status_code=204)
+@router.delete("/customer-warehouse-links/{link_id}")
 def delete_customer_warehouse_link(
     link_id: int,
     user: User = Depends(get_current_user),
@@ -276,7 +284,7 @@ def delete_customer_warehouse_link(
            f"customer_id={link.customer_id}; warehouse_code={link.warehouse_code}")
     db.delete(link)
     _commit(db)
-    return None
+    return {"ok": True}
 
 
 def _apply_contract(db: Session, user: User, contract: CustomerContract, body: ContractIn) -> None:
@@ -314,7 +322,7 @@ def create_contract(
     _apply_contract(db, user, contract, body)
     contract.created_by_user_id = user.id
     db.add(contract)
-    db.flush()
+    _flush(db)
     _audit(db, user, "delivery.contract.create", "customer_contracts", contract.id,
            f"contract_no={contract.contract_no}; customer_id={contract.customer_id}")
     _commit(db)
@@ -419,7 +427,7 @@ def create_work_package(
     package = WorkPackage()
     _apply_package(db, user, package, body)
     db.add(package)
-    db.flush()
+    _flush(db)
     _audit(db, user, "delivery.package.create", "work_packages", package.id,
            f"package_no={package.package_no}; warehouse_code={package.warehouse_code}")
     _commit(db)
