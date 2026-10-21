@@ -1909,7 +1909,6 @@ def datev_export(period: Optional[str] = None, date_from: Optional[date] = None,
 def _payroll_rows(db: Session, period: str) -> tuple[list[dict], list[dict]]:
     start, end = _period(period)
     ts = db.scalars(select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "own",
-                                            timesheet_tripartite_verified_condition(),
                                             Timesheet.work_date >= start, Timesheet.work_date <= end)).all()
     agg: dict[int, dict] = {}
     for t in ts:
