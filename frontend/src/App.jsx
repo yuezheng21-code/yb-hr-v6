@@ -8,6 +8,7 @@ import { logout } from './services/auth.js';
 import Login from './pages/Login.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import Attendance from './pages/Attendance.jsx';
+import HRManagement from './pages/HRManagement.jsx';
 import Timesheets from './pages/Timesheets.jsx';
 import Verifications from './pages/Verifications.jsx';
 import Schedules from './pages/Schedules.jsx';
@@ -148,6 +149,7 @@ export default function App() {
         <Route path="/worker" element={<Navigate to="/" replace />} />
         <Route path="/" element={<ProtectedRoute><Dashboard {...props} /></ProtectedRoute>} />
         <Route path="/employees" element={<ProtectedRoute><Attendance {...props} /></ProtectedRoute>} />
+        <Route path="/hr-management" element={<ProtectedRoute><HRManagement {...props} /></ProtectedRoute>} />
         <Route path="/employees/:id" element={<ProtectedRoute><PersonnelFile {...props} /></ProtectedRoute>} />
         <Route path="/personnel-changes" element={<ProtectedRoute><PersonnelChanges {...props} /></ProtectedRoute>} />
         <Route path="/finance" element={<ProtectedRoute><Finance {...props} /></ProtectedRoute>} />
