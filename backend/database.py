@@ -294,13 +294,16 @@ def _sync_columns() -> None:
                 if col.name in db_cols or col.primary_key:
                     continue
                 ddl = f"ALTER TABLE {q(table.name)} ADD COLUMN {q(col.name)} {col.type.compile(dialect=engine.dialect)}"
-                for foreign_key in col.foreign_keys:
-                    target = foreign_key.column
-                    ddl += f" REFERENCES {q(target.table.name)} ({q(target.name)})"
-                    if foreign_key.ondelete:
-                        ddl += f" ON DELETE {foreign_key.ondelete}"
-                    if foreign_key.onupdate:
-                        ddl += f" ON UPDATE {foreign_key.onupdate}"
+                # A nullable additive FK safely applies to existing rows; for a legacy
+                # NOT NULL column, defer constraint repair rather than inventing a value.
+                if col.nullable:
+                    for foreign_key in col.foreign_keys:
+                        target = foreign_key.column
+                        ddl += f" REFERENCES {q(target.table.name)} ({q(target.name)})"
+                        if foreign_key.ondelete:
+                            ddl += f" ON DELETE {foreign_key.ondelete}"
+                        if foreign_key.onupdate:
+                            ddl += f" ON UPDATE {foreign_key.onupdate}"
                 default = _column_default_sql(col)
                 if default is not None:
                     ddl += f" DEFAULT {default}"
