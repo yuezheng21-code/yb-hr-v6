@@ -73,7 +73,7 @@ class FinanceValidationTests(unittest.TestCase):
             export_reference="REF-1",
         )
         customer = SimpleNamespace(country="DE", vat_id=None)
-        self.assertIn("出口零税率的交付国家必须为欧盟以外国家", _invoice_tax_missing(invoice, customer))
+        self.assertIn("出口零税率的交付国家必须为欧盟以外国家（请核验特殊税区）", _invoice_tax_missing(invoice, customer))
 
     def test_export_zero_rate_accepts_complete_country_evidence_and_reason(self):
         invoice = SimpleNamespace(
