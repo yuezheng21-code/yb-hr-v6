@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Optional
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.models.employee import Employee
@@ -106,6 +106,16 @@ def _g(r: dict, *keys):
     return None
 
 
+def _employee_assigned_to_warehouse(emp: Employee, warehouse_code: str) -> bool:
+    if emp.primary_warehouse == warehouse_code:
+        return True
+    try:
+        secondary = json.loads(emp.secondary_warehouses or "[]")
+    except (TypeError, json.JSONDecodeError):
+        secondary = []
+    return isinstance(secondary, list) and warehouse_code in secondary
+
+
 @router.post("/containers")
 def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] = Header(None),
                     dry_run: bool = Query(False), db: Session = Depends(get_db)):
@@ -132,9 +142,12 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
             cno = str(_g(r, "container_no", "柜号", "container") or "").strip()[:30]
             if not ext or not cno:
                 raise ValueError("缺少 external_id 或 container_no")
-            wh = str(_g(r, "warehouse_code", "warehouse") or src.default_warehouse or "").strip().upper()[:10]
+            requested_wh = str(_g(r, "warehouse_code", "warehouse") or "").strip().upper()[:10]
+            wh = (src.default_warehouse or "").strip().upper()
             if not wh:
-                raise ValueError("缺少 warehouse_code（或在接入源设置默认仓库）")
+                raise ValueError("接入源未绑定默认仓库")
+            if requested_wh and requested_wh != wh:
+                raise ValueError("记录仓库与接入源绑定仓库不符")
             fields = dict(
                 container_no=cno, work_date=_date(_g(r, "work_date", "date")), warehouse_code=wh,
                 container_type=_container_type(_g(r, "container_type", "type") or "20GP"),
@@ -153,6 +166,8 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
                 emp = matcher.employee(str(key).strip(), str(key).strip()) if key not in (None, "") else None
                 if emp is None:
                     unknown.append(str(key))
+                elif not _employee_assigned_to_warehouse(emp, wh):
+                    raise ValueError(f"员工 {key} 不属于接入源绑定仓库")
                 elif emp.id not in ids:
                     ids.append(emp.id)
             if unknown:
@@ -205,11 +220,19 @@ def export_employees(
     db: Session = Depends(get_db),
 ):
     src = authenticate_source(db, x_api_key, "employees:read")
-    stmt = select(Employee).order_by(Employee.emp_no)
+    bound_warehouse = (src.default_warehouse or "").strip().upper()
+    if not bound_warehouse:
+        raise HTTPException(403, "接入源必须绑定一个有效仓库")
+    if warehouse and warehouse.strip().upper() != bound_warehouse:
+        raise HTTPException(403, "接入源不能读取其他仓库人员")
+    stmt = select(Employee).where(
+        or_(
+            Employee.primary_warehouse == bound_warehouse,
+            Employee.secondary_warehouses.like(f'%"{bound_warehouse}"%'),
+        )
+    ).order_by(Employee.emp_no)
     if status != "all":
         stmt = stmt.where(Employee.status == status)
-    if warehouse:
-        stmt = stmt.where(Employee.primary_warehouse == warehouse.upper())
     if updated_since:
         stmt = stmt.where(Employee.updated_at >= updated_since.replace(tzinfo=None))
     emps = db.scalars(stmt).all()
@@ -218,7 +241,7 @@ def export_employees(
     for a in db.scalars(select(OperatorAlias).where(OperatorAlias.system.in_([src.system, "*"]))).all():
         aliases.setdefault(a.employee_id, []).append(a.alias)
     rows = [{
-        "emp_no": e.emp_no, "name": e.name, "status": e.status, "warehouse_code": e.primary_warehouse,
+        "emp_no": e.emp_no, "name": e.name, "status": e.status, "warehouse_code": bound_warehouse,
         "position": e.position, "grade": e.grade, "biz_line": e.biz_line, "source_type": e.source_type,
         "supplier": suppliers.get(e.supplier_id) if e.supplier_id else None,
         "join_date": e.join_date.isoformat() if e.join_date else None,
