@@ -556,8 +556,30 @@ async def import_file(
         raise HTTPException(400, f"文件解析失败: {exc}")
     if not records:
         raise HTTPException(400, "文件无数据行")
-    wh = default_warehouse or (user.bound_warehouse if user.role == "wh" else None)
+    wh = (default_warehouse or user.bound_warehouse or "").strip().upper() or None
+    if wh:
+        wh = _check_wh(user, wh, db)
     allowed_employee_ids = db.scalars(scoped_employees(select(Employee.id), user)).all()
+    if user.bound_warehouse or user.bound_zone or user.role == "wh":
+        headers = []
+        for record in records[:50]:
+            for key in record:
+                if key not in headers:
+                    headers.append(key)
+        header_map = build_header_map(headers, system, parse_mapping(field_mapping))
+        matcher = Matcher(db, system)
+        checked_warehouses = set()
+        for index, record in enumerate(records, 1):
+            normalized = normalize_record(record, header_map)
+            row_warehouse = (normalized["warehouse_code"] or wh or "").strip().upper()
+            if not row_warehouse:
+                raise HTTPException(400, f"第 {index} 行缺少仓库")
+            if row_warehouse not in checked_warehouses:
+                _check_wh(user, row_warehouse, db)
+                checked_warehouses.add(row_warehouse)
+            op_type = matcher.op_type(normalized["op"], normalized["client"])
+            if op_type and op_type.warehouse_code and op_type.warehouse_code != row_warehouse:
+                raise HTTPException(400, f"第 {index} 行作业类型与仓库不匹配")
     result = ingest_records(
         db, records, source="import", system=system, field_mapping=parse_mapping(field_mapping),
         default_warehouse=wh, default_client=default_client,
@@ -583,8 +605,14 @@ def sync_containers(body: SyncContainersIn, user: User = Depends(get_current_use
     stmt = select(ContainerRecord).where(
         ContainerRecord.work_date >= body.date_from, ContainerRecord.work_date <= body.date_to,
         ContainerRecord.approval_status.in_(["wh_approved", "fin_approved"]))
-    if user.role == "wh" and user.bound_warehouse:
+    if user.role == "wh" and not user.bound_warehouse:
+        stmt = stmt.where(ContainerRecord.id == -1)
+    if user.bound_warehouse:
         stmt = stmt.where(ContainerRecord.warehouse_code == user.bound_warehouse)
+    if user.bound_zone:
+        stmt = stmt.where(
+            ContainerRecord.warehouse_code.in_(select(Warehouse.code).where(Warehouse.zone == user.bound_zone))
+        )
     matcher = Matcher(db, "*")
     allowed_employee_ids = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
     created, skipped, containers = 0, 0, 0
