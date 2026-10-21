@@ -630,6 +630,7 @@ def sync_containers(body: SyncContainersIn, user: User = Depends(get_current_use
     matcher = Matcher(db, "*")
     allowed_employee_ids = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
     created, skipped, containers = 0, 0, 0
+    incomplete_worker_mappings = 0
     verification_cases_created = 0
     next_no = None
     for cn in db.scalars(stmt).all():
@@ -637,7 +638,8 @@ def sync_containers(body: SyncContainersIn, user: User = Depends(get_current_use
             worker_ids = json.loads(cn.worker_ids or "[]")
         except json.JSONDecodeError:
             worker_ids = []
-        if not worker_ids:
+        if not worker_ids or len(worker_ids) != max(int(cn.group_size or 0), 1):
+            incomplete_worker_mappings += 1
             continue
         if not set(worker_ids).issubset(allowed_employee_ids):
             continue
@@ -673,6 +675,7 @@ def sync_containers(body: SyncContainersIn, user: User = Depends(get_current_use
             created += 1
     db.commit()
     return {"containers": containers, "created": created, "skipped_existing": skipped,
+            "incomplete_worker_mappings": incomplete_worker_mappings,
             "verification_cases_created": verification_cases_created}
 
 
