@@ -350,14 +350,48 @@ def _ensure_employee_user_link_uniqueness() -> None:
             print("   added unique employee account link index")
 
 
+def _backfill_customer_warehouse_links() -> None:
+    """Copy legacy comma-separated client warehouse bindings into the normalized link table."""
+    existing = set(inspect(engine).get_table_names())
+    if not {"customers", "warehouses", "customer_warehouse_links"}.issubset(existing):
+        return
+
+    with engine.begin() as conn:
+        customer_rows = conn.execute(text(
+            "SELECT id, warehouse_codes FROM customers WHERE warehouse_codes IS NOT NULL"
+        )).fetchall()
+        known_codes = {
+            str(row[0]).strip().upper()
+            for row in conn.execute(text("SELECT code FROM warehouses")).fetchall()
+            if row[0] is not None
+        }
+        insert_sql = (
+            "INSERT OR IGNORE INTO customer_warehouse_links (customer_id, warehouse_code) "
+            "VALUES (:customer_id, :warehouse_code)"
+            if _is_sqlite
+            else "INSERT INTO customer_warehouse_links (customer_id, warehouse_code) "
+                 "VALUES (:customer_id, :warehouse_code) "
+                 "ON CONFLICT (customer_id, warehouse_code) DO NOTHING"
+        )
+        for customer_id, warehouse_codes in customer_rows:
+            for raw_code in str(warehouse_codes).replace(";", ",").split(","):
+                warehouse_code = raw_code.strip().upper()
+                if warehouse_code and warehouse_code in known_codes:
+                    conn.execute(
+                        text(insert_sql),
+                        {"customer_id": customer_id, "warehouse_code": warehouse_code},
+                    )
+
+
 def init_db() -> None:
     """Create all tables (if not exist) and reconcile existing ones. Called at startup."""
-    from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification  # noqa: F401
+    from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification, domain  # noqa: F401
     _migrate_schema()
     _archive_incompatible_tables()
     _sync_columns()
     _ensure_employee_user_link_uniqueness()
     Base.metadata.create_all(bind=engine)
+    _backfill_customer_warehouse_links()
 
 
 def seed_data() -> None:
