@@ -373,34 +373,43 @@ def ensure_operation_verification_cases(
     if float(log.hours or 0) > 0:
         kinds.append("time")
 
-    created = 0
+    existing_rows = db.scalars(select(VerificationCase).where(
+        VerificationCase.reference_type == "operation",
+        VerificationCase.reference_id == log.id,
+        VerificationCase.kind.in_(kinds),
+    ).order_by(VerificationCase.kind, VerificationCase.revision_no.desc(), VerificationCase.id.desc())).all()
+    latest: dict[str, VerificationCase] = {}
+    for case in existing_rows:
+        latest.setdefault(case.kind, case)
+
+    snapshot = {
+        "source_no": log.op_no,
+        "source_event_id": log.source_event_id or log.external_ref,
+        "task_ref": log.ref_no,
+        "operation": op_type.name,
+        "reported_qty": float(log.qty or 0),
+        "reported_hours": float(log.hours or 0),
+        "unit": op_type.unit,
+        "error_qty": float(log.error_qty or 0),
+        "reported_start_time": log.start_time,
+        "reported_end_time": log.end_time,
+        "work_package_id": log.work_package_id,
+        "work_assignment_id": log.work_assignment_id,
+    }
+    created = []
     for kind in kinds:
-        exists = db.scalar(select(VerificationCase.id).where(
-            VerificationCase.reference_type == "operation",
-            VerificationCase.reference_id == log.id,
-            VerificationCase.kind == kind,
-        ))
-        if exists:
+        previous = latest.get(kind)
+        if previous and (previous.source_snapshot or {}) == snapshot:
             continue
-        snapshot = {
-            "source_no": log.op_no,
-            "source_event_id": log.source_event_id or log.external_ref,
-            "task_ref": log.ref_no,
-            "operation": op_type.name,
-            "reported_qty": float(log.qty or 0),
-            "reported_hours": float(log.hours or 0),
-            "unit": op_type.unit,
-            "error_qty": float(log.error_qty or 0),
-            "reported_start_time": log.start_time,
-            "reported_end_time": log.end_time,
-        }
-        case_no = f"VFY-{log.work_date:%Y%m%d}-O{log.id}-{kind.upper()}-R1"
-        db.add(VerificationCase(
+        revision_no = previous.revision_no + 1 if previous else 1
+        case_no = f"VFY-{log.work_date:%Y%m%d}-O{log.id}-{kind.upper()}-R{revision_no}"
+        created.append(VerificationCase(
             case_no=case_no,
             reference_type="operation",
             reference_id=log.id,
             kind=kind,
-            revision_no=1,
+            revision_no=revision_no,
+            supersedes_id=previous.id if previous else None,
             employee_id=employee.id,
             emp_no=employee.emp_no,
             emp_name=employee.name,
@@ -416,9 +425,10 @@ def ensure_operation_verification_cases(
             source_snapshot=snapshot,
             created_by=created_by,
         ))
-        created += 1
-    return created
-
+    if created:
+        db.add_all(created)
+        db.flush()
+    return len(created)
 
 def ingest_records(
     db: Session,
