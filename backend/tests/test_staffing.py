@@ -46,9 +46,15 @@ class StaffingValidationTests(unittest.TestCase):
             effective_until=date(2026, 12, 31),
             status="active",
         )
-        _validate_assignment_dates(package, date(2026, 2, 1), date(2026, 2, 28), "active")
+        _validate_assignment_dates(package, date(2026, 2, 1), date(2026, 2, 28), "active", "ongoing")
         with self.assertRaises(HTTPException) as denied:
-            _validate_assignment_dates(package, date(2025, 12, 1), date(2026, 2, 28), "planned")
+            _validate_assignment_dates(package, date(2025, 12, 1), date(2026, 2, 28), "planned", "ongoing")
+        self.assertEqual(denied.exception.status_code, 422)
+
+    def test_short_term_assignment_requires_an_end_date(self):
+        package = SimpleNamespace(effective_from=date(2026, 1, 1), effective_until=None, status="active")
+        with self.assertRaises(HTTPException) as denied:
+            _validate_assignment_dates(package, date(2026, 2, 1), None, "planned", "short_term")
         self.assertEqual(denied.exception.status_code, 422)
 
     def test_completed_package_can_close_assignment_but_cannot_take_new_work(self):
@@ -57,9 +63,9 @@ class StaffingValidationTests(unittest.TestCase):
             effective_until=date(2026, 12, 31),
             status="completed",
         )
-        _validate_assignment_dates(package, date(2026, 2, 1), date(2026, 2, 28), "completed")
+        _validate_assignment_dates(package, date(2026, 2, 1), date(2026, 2, 28), "completed", "ongoing")
         with self.assertRaises(HTTPException):
-            _validate_assignment_dates(package, date(2026, 2, 1), None, "active")
+            _validate_assignment_dates(package, date(2026, 2, 1), None, "active", "ongoing")
 
 
 if __name__ == "__main__":
