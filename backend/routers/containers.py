@@ -20,7 +20,7 @@ from backend.schemas.container import ContainerCreate, ContainerUpdate, Containe
 from backend.middleware.auth import get_current_user
 from backend.services.settlement_calc import compute_hours
 from backend.services.sequence import next_sequence_no, make_prefix
-from backend.services.access import require_employee_access, scoped_employees
+from backend.services.access import effective_warehouse_codes, require_employee_access, scoped_employees
 
 router = APIRouter(prefix="/api/v1/containers", tags=["containers"])
 _logger = logging.getLogger(__name__)
@@ -67,7 +67,8 @@ def _container_in_scope(db: Session, cn: ContainerRecord, user: User) -> bool:
     zone = getattr(user, "bound_zone", None)
     if user.role == "sup" and not supplier_id:
         return False
-    if user.role == "wh" and not warehouse:
+    effective_codes = effective_warehouse_codes(db, user)
+    if effective_codes is not None and cn.warehouse_code.upper() not in effective_codes:
         return False
     if warehouse and cn.warehouse_code != warehouse:
         return False
