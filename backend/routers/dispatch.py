@@ -46,7 +46,7 @@ def _preferred_warehouse_codes(talent: TalentPool) -> set[str]:
     try:
         values = json.loads(raw) if isinstance(raw, str) else raw
     except (TypeError, ValueError, json.JSONDecodeError):
-        values = []
+        values = [part.strip() for part in str(raw).split(",")]
     if isinstance(values, str):
         values = [part.strip() for part in values.split(",")]
     if not isinstance(values, list):
