@@ -1088,6 +1088,8 @@ def decide_time_account_entry(entry_id: int, body: TimeAccountDecisionIn,
     _employee_scope(db, row.employee_id, user, "hr.time.approve")
     if row.status != "pending":
         raise HTTPException(409, "该记录已处理")
+    if row.created_by == _actor(user):
+        raise HTTPException(403, "提交人不能审批自己的 Zeitkonto 调整")
     row.status = body.status
     row.approved_by = _actor(user)
     row.approved_at = datetime.utcnow()
