@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from backend.models.employee import Employee
-from backend.services.access import require_permission, scoped_employees
+from backend.services.access import require_global_roles, require_permission, scoped_employees
 
 
 class EmployeeAccessTests(unittest.TestCase):
@@ -25,6 +25,21 @@ class EmployeeAccessTests(unittest.TestCase):
         require_permission(user, "employees.read")
         with self.assertRaises(HTTPException):
             require_permission(user, "personnel.approve")
+
+    def test_global_endpoint_rejects_bound_department_account(self):
+        user = SimpleNamespace(
+            role="fin",
+            bound_supplier_id=None,
+            bound_warehouse="UNA",
+            bound_biz_line=None,
+            bound_zone=None,
+        )
+        with self.assertRaises(HTTPException):
+            require_global_roles(user, {"admin", "fin"})
+
+    def test_global_endpoint_allows_unbound_finance_and_admin(self):
+        require_global_roles(SimpleNamespace(role="fin"), {"admin", "fin"})
+        require_global_roles(SimpleNamespace(role="admin"), {"admin", "fin"})
 
     def test_all_configured_scope_dimensions_are_combined(self):
         user = SimpleNamespace(
