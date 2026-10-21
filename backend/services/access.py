@@ -149,9 +149,12 @@ def effective_warehouse_codes(db, user) -> set[str] | None:
 def require_global_roles(user, allowed_roles: set[str]) -> None:
     """Guard endpoints whose results are not filtered by warehouse/supplier/business line."""
     require_roles(user, allowed_roles)
-    if user.role != "admin" and any(
-        getattr(user, field, None)
-        for field in ("bound_supplier_id", "bound_warehouse", "bound_biz_line", "bound_zone")
+    if user.role != "admin" and (
+        user.role in WAREHOUSE_SCOPED_ROLES
+        or any(
+            getattr(user, field, None)
+            for field in ("bound_supplier_id", "bound_warehouse", "bound_biz_line", "bound_zone")
+        )
     ):
         raise HTTPException(403, "Scoped account cannot access an unfiltered global endpoint")
 
