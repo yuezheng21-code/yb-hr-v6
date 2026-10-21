@@ -147,7 +147,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
   const fieldStyle = { minHeight: 46, fontSize: 15, padding: '10px 12px' };
   const tabButton = (key, label, Icon) => {
     const active = tab === key;
-    return <button type="button" onClick={() => setTab(key)} style={{
+    return <button type="button" className="warehouse-terminal-tab" onClick={() => setTab(key)} style={{
       minHeight: 46, borderRadius: 12, padding: '0 16px', display: 'flex', alignItems: 'center', gap: 8,
       border: '1px solid ' + (active ? 'var(--ac)' : 'var(--bd)'), color: active ? 'var(--ac)' : 'var(--tx2)',
       background: active ? 'color-mix(in srgb, var(--ac) 10%, var(--bg))' : 'var(--bg2)', font: 'inherit', fontWeight: 700,
@@ -155,8 +155,8 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
   };
 
   return (
-    <div style={{ minHeight: '100dvh', background: 'var(--bg)', color: 'var(--tx)' }}>
-      <header style={{ position: 'sticky', top: 0, zIndex: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 18px', background: 'var(--bg)', borderBottom: '1px solid var(--bd)' }}>
+    <div className="warehouse-terminal" style={{ minHeight: '100dvh', background: 'var(--bg)', color: 'var(--tx)' }}>
+      <header className="warehouse-terminal-header" style={{ position: 'sticky', top: 0, zIndex: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 18px', background: 'var(--bg)', borderBottom: '1px solid var(--bd)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div style={{ width: 38, height: 38, borderRadius: 12, background: 'var(--ac)', color: '#fff', display: 'grid', placeItems: 'center' }}><QrCode size={20} /></div>
           <div><div style={{ fontWeight: 750 }}>仓库终端</div><div style={{ fontSize: 11, color: 'var(--tx3)' }}>{warehouse || '请选择仓库'} · 操作人 {user?.display_name}</div></div>
@@ -166,7 +166,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
           <button type="button" className="b bgh" onClick={onLogout} title="退出登录"><LogOut size={16} /></button>
         </div>
       </header>
-      <main style={{ maxWidth: 1120, margin: '0 auto', padding: '20px 16px 50px' }}>
+      <main className="warehouse-terminal-content" style={{ maxWidth: 1120, margin: '0 auto', padding: '20px 16px 50px' }}>
         {!user?.bound_warehouse && <div className="fg" style={{ maxWidth: 360, marginBottom: 14 }}>
           <label className="fl">仓库代码</label><input className="fi" style={fieldStyle} value={warehouse} onChange={e => setWarehouse(e.target.value.toUpperCase())} placeholder="输入仓库代码" />
         </div>}
@@ -175,7 +175,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
           {tabButton('time', '班次工时录入', Clock3)}
         </div>
 
-        <div className="crd" style={{ padding: 18 }}>
+        <div className="crd warehouse-terminal-card" style={{ padding: 18 }}>
           {tab === 'piece' ? (
             <form onSubmit={submitPiece}>
               <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>扫码录入作业数量</h2>
