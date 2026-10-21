@@ -44,6 +44,17 @@ def ensure_timesheet_verification_cases(
     for case in existing_rows:
         latest.setdefault(case.kind, case)
 
+    piece_snapshot = {
+        "source_no": row.ts_no,
+        "reported_qty": float(row.pieces or 0),
+        "unit": "柜" if row.settlement_type == "container" else "件",
+    }
+    if row.settlement_type == "container":
+        piece_snapshot.update({
+            "container_no": row.container_no,
+            "container_type": row.container_type,
+            "load_type": row.load_type,
+        })
     snapshots: dict[str, dict] = {
         "time": {
             "source_no": row.ts_no,
@@ -52,11 +63,7 @@ def ensure_timesheet_verification_cases(
             "reported_hours": float(row.hours or 0),
             "break_minutes": int(row.break_minutes or 0),
         },
-        "piece": {
-            "source_no": row.ts_no,
-            "reported_qty": float(row.pieces or 0),
-            "unit": "柜" if row.settlement_type == "container" else "件",
-        },
+        "piece": piece_snapshot,
     }
     created = []
     for kind in sorted(kinds):
