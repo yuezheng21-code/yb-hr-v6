@@ -104,6 +104,11 @@ class EmployeeAccessTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             require_global_roles(user, {"admin", "fin"})
 
+
+    def test_unscoped_manager_still_cannot_use_a_global_endpoint(self):
+        with self.assertRaises(HTTPException):
+            require_global_roles(SimpleNamespace(role="mgr"), {"admin", "mgr"})
+
     def test_global_endpoint_allows_unbound_finance_and_admin(self):
         require_global_roles(SimpleNamespace(role="fin"), {"admin", "fin"})
         require_global_roles(SimpleNamespace(role="admin"), {"admin", "fin"})
