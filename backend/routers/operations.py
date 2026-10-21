@@ -460,7 +460,18 @@ def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(g
                 db, log.source_system or "generic", operator_mapping=operator_mapping
             )
         m = matchers[cache_key]
+        reported_emp_no = log.emp_no
         apply_match(log, m)
+        if source_config and log.employee_id:
+            matched_employee = db.get(Employee, log.employee_id)
+            source_warehouse = (source_config.default_warehouse or "").strip().upper()
+            if not matched_employee or source_warehouse not in _employee_warehouses(matched_employee):
+                log.employee_id = None
+                log.emp_no = reported_emp_no
+                log.emp_name = None
+                log.supplier_id = None
+                log.status = "unmatched"
+                log.match_issue = "员工映射不属于接入源绑定仓库"
         if log.status != "unmatched":
             fixed += 1
             verification_cases_created += ensure_operation_verification_cases(db, log, created_by=user.id)
