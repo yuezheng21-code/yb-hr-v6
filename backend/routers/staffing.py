@@ -250,7 +250,7 @@ def _apply_assignment(
         warehouse=package.warehouse_code,
         biz_line=employee.biz_line,
     )
-    if body.employer_type == "subcontractor":
+    if body.employer_type == "subcontractor" and body.status in {"planned", "active"}:
         supplier = db.get(Supplier, body.supplier_id)
         if supplier is None or supplier.status != "active":
             raise HTTPException(422, "The selected subcontractor is inactive or missing")
