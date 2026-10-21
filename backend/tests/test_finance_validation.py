@@ -90,7 +90,7 @@ class FinanceValidationTests(unittest.TestCase):
         )
         customer = SimpleNamespace(country="US", vat_id=None)
         self.assertIn(
-            "欧盟/第三国零税率仅用于符合条件的货物交付",
+            "欧盟/第三国零税率仅用于符合条件的货物交付；仓储、人力等服务应选择经财务核验的服务税务处理",
             _invoice_tax_missing(invoice, customer),
         )
 
