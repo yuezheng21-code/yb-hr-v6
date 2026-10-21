@@ -17,6 +17,7 @@ from backend.models.referral import ReferralRecord
 from backend.models.commission import CommissionRecord, CommissionMonthly
 from backend.middleware.auth import get_current_user
 from backend.services.access import require_global_roles
+from backend.services.verification_cases import timesheet_tripartite_verified_condition
 
 router = APIRouter(prefix="/api/v1/dashboard", tags=["dashboard"])
 
@@ -82,12 +83,14 @@ def dashboard_charts(user: User = Depends(get_current_user), db: Session = Depen
         hours = db.scalar(
             select(func.coalesce(func.sum(Timesheet.hours), 0.0))
             .where(Timesheet.approval_status == "booked",
+                   timesheet_tripartite_verified_condition(),
                    Timesheet.work_date >= date_from,
                    Timesheet.work_date < date_to)
         ) or 0.0
         amount = db.scalar(
             select(func.coalesce(func.sum(Timesheet.amount_total), 0.0))
             .where(Timesheet.approval_status == "booked",
+                   timesheet_tripartite_verified_condition(),
                    Timesheet.work_date >= date_from,
                    Timesheet.work_date < date_to)
         ) or 0.0
@@ -98,7 +101,8 @@ def dashboard_charts(user: User = Depends(get_current_user), db: Session = Depen
     first_day = datetime.utcnow().replace(day=1).date()
     wh_rows = db.execute(
         select(Timesheet.warehouse_code, func.coalesce(func.sum(Timesheet.hours), 0.0).label("hours"))
-        .where(Timesheet.approval_status == "booked", Timesheet.work_date >= first_day)
+        .where(Timesheet.approval_status == "booked",
+                   timesheet_tripartite_verified_condition(), Timesheet.work_date >= first_day)
         .group_by(Timesheet.warehouse_code)
         .order_by(func.sum(Timesheet.hours).desc())
         .limit(10)
@@ -107,7 +111,8 @@ def dashboard_charts(user: User = Depends(get_current_user), db: Session = Depen
 
     biz_rows = db.execute(
         select(Timesheet.biz_line, func.coalesce(func.sum(Timesheet.hours), 0.0).label("hours"))
-        .where(Timesheet.approval_status == "booked", Timesheet.work_date >= first_day)
+        .where(Timesheet.approval_status == "booked",
+                   timesheet_tripartite_verified_condition(), Timesheet.work_date >= first_day)
         .group_by(Timesheet.biz_line)
         .order_by(func.sum(Timesheet.hours).desc())
     ).all()
