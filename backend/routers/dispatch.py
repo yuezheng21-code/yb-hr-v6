@@ -54,7 +54,12 @@ def _preferred_warehouse_codes(talent: TalentPool) -> set[str]:
     return {str(value).strip().upper() for value in values if str(value).strip()}
 
 
-def _normalize_talent_scope(db: Session, user: User, payload: dict) -> dict:
+def _normalize_talent_scope(db: Session, user: User, payload: dict, *, required: bool = False) -> dict:
+    visible = _visible_warehouses(db, user)
+    if "preferred_warehouses" not in payload:
+        if visible is not None and required:
+            raise HTTPException(422, "Select at least one warehouse for a scoped talent record")
+        return payload
     raw = payload.get("preferred_warehouses")
     if raw is None:
         codes = set()
@@ -69,7 +74,6 @@ def _normalize_talent_scope(db: Session, user: User, payload: dict) -> dict:
             values = [part.strip() for part in values.split(",")]
         codes = {str(value).strip().upper() for value in values if str(value).strip()} if isinstance(values, list) else set()
 
-    visible = _visible_warehouses(db, user)
     if visible is not None:
         if not codes:
             raise HTTPException(422, "Select at least one warehouse for a scoped talent record")
@@ -82,7 +86,8 @@ def _normalize_talent_scope(db: Session, user: User, payload: dict) -> dict:
 
 def _require_talent_scope(db: Session, user: User, talent: TalentPool) -> None:
     visible = _visible_warehouses(db, user)
-    if visible is not None and not (_preferred_warehouse_codes(talent) & visible):
+    codes = _preferred_warehouse_codes(talent)
+    if visible is not None and (not codes or not codes.issubset(visible)):
         raise HTTPException(404, "Talent not found")
 
 
@@ -294,10 +299,15 @@ def list_talent(
         stmt = stmt.where(TalentPool.preferred_biz_line == biz_line)
     if q:
         stmt = stmt.where(TalentPool.name.ilike(f"%{q}%"))
-    rows = db.scalars(stmt.offset(skip).limit(limit)).all()
     visible = _visible_warehouses(db, user)
     if visible is not None:
-        rows = [row for row in rows if _preferred_warehouse_codes(row) & visible]
+        rows = db.scalars(stmt).all()
+        rows = [
+            row for row in rows
+            if (codes := _preferred_warehouse_codes(row)) and codes.issubset(visible)
+        ][skip:skip + limit]
+    else:
+        rows = db.scalars(stmt.offset(skip).limit(limit)).all()
     return [_talent_dict(row, visible) for row in rows]
 
 
@@ -318,7 +328,7 @@ def create_talent(
         "match_score", "referrer", "notes",
     }
     payload = {k: v for k, v in body.items() if k in allowed}
-    payload = _normalize_talent_scope(db, user, payload)
+    payload = _normalize_talent_scope(db, user, payload, required=True)
     t = TalentPool(
         created_by=user.username,
         **payload,
@@ -384,7 +394,10 @@ def talent_stats(
     rows = db.scalars(select(TalentPool)).all()
     visible = _visible_warehouses(db, user)
     if visible is not None:
-        rows = [row for row in rows if _preferred_warehouse_codes(row) & visible]
+        rows = [
+            row for row in rows
+            if (codes := _preferred_warehouse_codes(row)) and codes.issubset(visible)
+        ]
     by_status = {}
     for row in rows:
         by_status[row.pool_status] = by_status.get(row.pool_status, 0) + 1
