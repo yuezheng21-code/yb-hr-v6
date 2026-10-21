@@ -224,8 +224,10 @@ def _apply_assignment(
     db: Session, user: User, assignment: WorkAssignment, body: AssignmentIn
 ) -> None:
     employee = _employee_in_scope(db, user, body.employee_id)
-    if employee.status != "active":
-        raise HTTPException(422, "Only active employees can be assigned")
+    same_employee_record = bool(assignment.id) and assignment.employee_id == body.employee_id
+    closing_existing = same_employee_record and body.status in {"completed", "cancelled"}
+    if employee.status != "active" and not closing_existing:
+        raise HTTPException(422, "Only active employees can receive or continue an assignment")
     package = db.get(WorkPackage, body.work_package_id)
     if package is None:
         raise HTTPException(404, "Work package not found")
@@ -233,7 +235,13 @@ def _apply_assignment(
     if visible_codes is not None and package.warehouse_code.upper() not in visible_codes:
         raise HTTPException(403, "Work package is outside the account's warehouse scope")
 
-    _validate_employer_source(employee, body.employer_type, body.supplier_id)
+    same_employer_record = (
+        same_employee_record
+        and assignment.employer_type == body.employer_type
+        and assignment.supplier_id == body.supplier_id
+    )
+    if not same_employer_record:
+        _validate_employer_source(employee, body.employer_type, body.supplier_id)
     _validate_assignment_dates(package, body.effective_from, body.effective_until, body.status)
     require_employee_assignment_scope(
         db,
@@ -300,6 +308,10 @@ def get_staffing_master_data(
         scoped_employees(select(Employee).where(Employee.status == "active"), user)
         .order_by(Employee.name)
     ).all()
+    employee_map = {employee.id: employee for employee in employees}
+    for _, employee, _ in rows:
+        employee_map.setdefault(employee.id, employee)
+    employees = sorted(employee_map.values(), key=lambda employee: employee.name.casefold())
     visible_codes = _visible_warehouse_codes(db, user)
 
     package_stmt = select(WorkPackage).where(WorkPackage.status.in_({"draft", "active"}))
