@@ -23,6 +23,14 @@ class Timesheet(Base):
     supplier_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)
     biz_line: Mapped[str] = mapped_column(String(10), default="渊博")
 
+    # Optional normalized anchors; legacy records remain valid during migration.
+    work_package_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("work_packages.id"), nullable=True, index=True
+    )
+    work_assignment_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("work_assignments.id"), nullable=True, index=True
+    )
+
     # Work info
     work_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     warehouse_code: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
