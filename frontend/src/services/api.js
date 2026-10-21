@@ -3,6 +3,7 @@
  * Uses Axios with the HttpOnly session cookie.
  */
 import axios from 'axios';
+import { queueOfflineRequest } from './offlineQueue.js';
 
 // ── Axios instance ─────────────────────────────────────────────────
 export const apiClient = axios.create({
@@ -36,25 +37,41 @@ apiClient.interceptors.response.use(
 // ── Legacy fetch-based api() for backward compatibility ────────────
 let _sessionExpired = false;
 
-export async function api(path, { method = 'GET', body, token } = {}) {
+export async function api(path, { method = 'GET', body, token, idempotencyKey, queueOnNetworkError = false, username } = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers['Authorization'] = 'Bearer ' + token;
+  if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
 
-  const res = await fetch(path, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    credentials: 'same-origin',
-  });
+  const queue = async () => {
+    await queueOfflineRequest({ path, body, idempotencyKey, username });
+    return { queued: true, idempotencyKey };
+  };
+  if (queueOnNetworkError && idempotencyKey && typeof navigator !== 'undefined' && !navigator.onLine) return queue();
+
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      credentials: 'same-origin',
+    });
+  } catch (error) {
+    if (queueOnNetworkError && idempotencyKey) return queue();
+    throw error;
+  }
 
   if (!res.ok) {
+    if (queueOnNetworkError && idempotencyKey && [502, 503, 504].includes(res.status)) return queue();
     if (res.status === 401 && token && !_sessionExpired) {
       _sessionExpired = true;
       window.location.reload();
       return;
     }
-    const err = await res.json().catch(() => ({ detail: 'Network error' }));
-    throw new Error(err.detail || res.statusText);
+    const payload = await res.json().catch(() => ({ detail: 'Network error' }));
+    const error = new Error(payload.detail || res.statusText);
+    error.status = res.status;
+    throw error;
   }
 
   return res.json();
