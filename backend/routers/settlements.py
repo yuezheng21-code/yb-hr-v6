@@ -28,6 +28,7 @@ from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import export_service
 from backend.services import settings_store
 from backend.services.access import require_global_roles, require_roles, warehouse_scope_query
+from backend.services.verification_cases import timesheet_tripartite_verified_condition
 
 router = APIRouter(prefix="/api/v1/settlements", tags=["settlements"])
 
@@ -213,6 +214,7 @@ def generate_employee_settlements(
         )
         .where(
             Timesheet.approval_status == "booked",
+            timesheet_tripartite_verified_condition(),
             Timesheet.work_date >= date_from,
             Timesheet.work_date < date_to,
             Timesheet.source_type == "own",
@@ -420,6 +422,7 @@ def generate_supplier_settlements(
         )
         .where(
             Timesheet.approval_status == "booked",
+            timesheet_tripartite_verified_condition(),
             Timesheet.work_date >= date_from,
             Timesheet.work_date < date_to,
             Timesheet.source_type == "supplier",
@@ -608,6 +611,7 @@ def generate_project_settlements(
                 Timesheet.work_date >= date_from,
                 Timesheet.work_date < date_to,
                 Timesheet.approval_status == "booked",
+                timesheet_tripartite_verified_condition(),
                 Timesheet.source_type == "supplier",
                 Timesheet.warehouse_code == wh,
                 Timesheet.biz_line == biz,
