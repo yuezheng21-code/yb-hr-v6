@@ -833,6 +833,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
 INVOICE_TYPES = {"service_invoice", "standard_invoice", "export_invoice", "proforma", "advance_invoice", "final_invoice"}
 TAX_TREATMENTS = {"customer_default", "domestic_standard", "domestic_reduced", "reverse_charge",
                   "intra_community_zero", "export_zero", "exempt", "no_vat"}
+SUPPLY_TYPES = {"service", "goods"}
 EU_MEMBER_COUNTRY_CODES = {
     "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE",
     "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
@@ -861,6 +862,7 @@ class DraftIn(BaseModel):
     include: dict = {"hours": True, "containers": True, "operations": False}
     document_type: str = "service_invoice"
     tax_treatment: str = "customer_default"
+    supply_type: str = "service"
     tax_explanation: Optional[str] = Field(None, max_length=1000)
     delivery_country: Optional[str] = Field(None, min_length=2, max_length=2)
     export_reference: Optional[str] = Field(None, max_length=120)
@@ -899,13 +901,15 @@ def create_draft(body: DraftIn, user: User = Depends(get_current_user), db: Sess
     lines, warnings = build_invoice_lines(db, codes, body.period_from, body.period_to, body.include) if codes else ([], ["客户未关联仓库，请手工添加明细"])
     if body.document_type not in INVOICE_TYPES:
         raise HTTPException(400, "不支持的账单模板")
+    if body.supply_type not in SUPPLY_TYPES:
+        raise HTTPException(400, "不支持的交易类型")
     treatment = "no_vat" if body.document_type == "proforma" else body.tax_treatment
     if treatment not in TAX_TREATMENTS:
         raise HTTPException(400, "不支持的税务处理方式")
     treatment, vat_rate, reverse_charge = _tax_setup(treatment, c)
     inv = Invoice(customer_id=c.id, customer_name=c.name, customer_address=c.address, customer_vat_id=c.vat_id,
                   period_from=body.period_from, period_to=body.period_to, document_type=body.document_type,
-                  tax_treatment=treatment, tax_explanation=body.tax_explanation,
+                  supply_type=body.supply_type, tax_treatment=treatment, tax_explanation=body.tax_explanation,
                   delivery_country=(body.delivery_country or "").upper() or None,
                   export_reference=body.export_reference, purchase_order=body.purchase_order,
                   service_date=body.service_date, reverse_charge=reverse_charge, vat_rate=vat_rate,
@@ -923,6 +927,7 @@ class InvoiceUpdate(BaseModel):
     period_to: Optional[date] = None
     vat_rate: Optional[float] = Field(None, ge=0, le=0.5)
     document_type: Optional[str] = None
+    supply_type: Optional[str] = None
     tax_treatment: Optional[str] = None
     tax_explanation: Optional[str] = Field(None, max_length=1000)
     delivery_country: Optional[str] = Field(None, min_length=2, max_length=2)
@@ -963,6 +968,10 @@ def update_invoice(iid: int, body: InvoiceUpdate, user: User = Depends(get_curre
         inv.document_type = body.document_type
         if body.document_type == "proforma":
             inv.tax_treatment, inv.vat_rate, inv.reverse_charge = "no_vat", 0.0, False
+    if body.supply_type is not None:
+        if body.supply_type not in SUPPLY_TYPES:
+            raise HTTPException(400, "不支持的交易类型")
+        inv.supply_type = body.supply_type
     if body.tax_treatment is not None:
         if body.tax_treatment not in TAX_TREATMENTS:
             raise HTTPException(400, "不支持的税务处理方式")
@@ -1013,6 +1022,9 @@ def _next_invoice_no(db: Session, d: date, document_type: str = "service_invoice
 def _invoice_tax_missing(inv: Invoice, customer: Customer) -> list[str]:
     treatment = getattr(inv, "tax_treatment", None) or ("reverse_charge" if inv.reverse_charge else "domestic_standard")
     miss = []
+    supply_type = getattr(inv, "supply_type", "service") or "service"
+    if treatment in {"intra_community_zero", "export_zero"} and supply_type != "goods":
+        miss.append("欧盟/第三国零税率仅用于符合条件的货物交付；仓储、人力等服务应选择经财务核验的服务税务处理")
     if inv.document_type == "export_invoice" and not inv.delivery_country:
         miss.append("出口/交付国家")
     if treatment == "reverse_charge":
