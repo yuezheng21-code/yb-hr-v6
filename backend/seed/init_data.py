@@ -22,6 +22,7 @@ Environment variables (all optional):
 """
 from __future__ import annotations
 import os
+from datetime import date
 import bcrypt
 from sqlalchemy.orm import Session
 from sqlalchemy import select
@@ -31,7 +32,26 @@ from backend.models.warehouse import Warehouse
 from backend.models.employee import Employee
 from backend.models.operation import OperationType
 from backend.models.personnel import DocTemplate
+from backend.models.hr_management import MinimumWageRule, PositionGrade
 from backend.seed.templates import TEMPLATES
+
+POSITION_GRADE_SEED = [
+    {"code": "P1", "title": "新员工", "career_track": "物流现场", "level": 1, "competencies": "完成入职与安全培训；按岗位SOP作业"},
+    {"code": "P2", "title": "熟练工", "career_track": "物流现场", "level": 2, "competencies": "岗位技能核验通过；出勤与质量达标"},
+    {"code": "P3", "title": "高级熟练工", "career_track": "物流现场", "level": 3, "competencies": "可独立处理复杂工序并带教"},
+    {"code": "P4", "title": "组长", "career_track": "一线管理", "level": 4, "competencies": "班组交接、出勤和安全管理核验通过"},
+    {"code": "P5", "title": "高级组长", "career_track": "一线管理", "level": 5, "competencies": "可协调异常、替班和多岗位作业"},
+    {"code": "P6", "title": "主管", "career_track": "现场管理", "level": 6, "competencies": "负责仓库KPI、工时核验与人员管理"},
+    {"code": "P7", "title": "高级主管", "career_track": "现场管理", "level": 7, "competencies": "具备跨仓协调与持续改进能力"},
+    {"code": "P8", "title": "区域经理", "career_track": "区域管理", "level": 8, "competencies": "区域成本、客户服务与合规管理"},
+    {"code": "P9", "title": "运营负责人", "career_track": "经营管理", "level": 9, "competencies": "经营目标、组织能力和全区域风险管理"},
+]
+
+MINIMUM_WAGE_SEED = [
+    {"scope": "DE_GENERAL", "hourly_rate": 12.82, "effective_from": date(2025, 1, 1), "effective_until": date(2025, 12, 31)},
+    {"scope": "DE_GENERAL", "hourly_rate": 13.90, "effective_from": date(2026, 1, 1), "effective_until": date(2026, 12, 31)},
+    {"scope": "DE_GENERAL", "hourly_rate": 14.60, "effective_from": date(2027, 1, 1), "effective_until": None},
+]
 
 
 def _hash(pw: str) -> str:
@@ -295,6 +315,24 @@ def run_seed(db: Session) -> None:
     for t in OPERATION_TYPES:
         if db.scalar(select(OperationType).where(OperationType.code == t["code"])) is None:
             db.add(OperationType(**t))
+
+    # ── HR defaults (create once; HR-owned edits are never overwritten) ──
+    for grade in POSITION_GRADE_SEED:
+        if db.scalar(select(PositionGrade.id).where(PositionGrade.code == grade["code"])) is None:
+            db.add(PositionGrade(**grade, is_active=True, created_by="system"))
+    official_minimum_wage_url = "https://www.gesetze-im-internet.de/milog/"
+    for rule in MINIMUM_WAGE_SEED:
+        if db.scalar(select(MinimumWageRule.id).where(
+            MinimumWageRule.scope == rule["scope"],
+            MinimumWageRule.effective_from == rule["effective_from"],
+        )) is None:
+            db.add(MinimumWageRule(
+                **rule,
+                source_url=official_minimum_wage_url,
+                verified_on=date(2026, 10, 21),
+                notes="一般法定最低工资。AÜG / 行业 Tarif 等更高规则须按实际适用范围另行登记。",
+                created_by="system",
+            ))
 
     # ── Document templates (only created once; HR edits are never overwritten) ──
     for t in TEMPLATES:
