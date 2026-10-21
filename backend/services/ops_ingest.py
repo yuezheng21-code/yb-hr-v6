@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 import csv
+import hashlib
 import io
 import json
 from datetime import date, datetime, timedelta
@@ -21,6 +22,7 @@ from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from backend.models.employee import Employee
 from backend.models.operation import OperationLog, OperationType, OperatorAlias
+from backend.models.verification import VerificationCase
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.settlement_calc import compute_hours
 
@@ -240,13 +242,45 @@ def read_tabular_file(filename: str, content: bytes) -> list[dict]:
     return [{(k or "").strip(): v for k, v in row.items()} for row in reader if any((v or "").strip() for v in row.values())]
 
 
+def normalize_operator_mapping(mapping: Optional[dict[str, Any]]) -> dict[str, str]:
+    """Normalize source-specific WMS operator → employee-number mappings."""
+    if not mapping:
+        return {}
+    if not isinstance(mapping, dict):
+        raise ValueError("operator_mapping must be an object")
+    normalized: dict[str, str] = {}
+    for raw_alias, raw_emp_no in mapping.items():
+        alias = str(raw_alias or "").strip().casefold()
+        emp_no = str(raw_emp_no or "").strip()
+        if not alias or not emp_no:
+            raise ValueError("operator_mapping keys and employee numbers cannot be empty")
+        if alias in normalized and normalized[alias] != emp_no:
+            raise ValueError(f"operator_mapping contains a case-insensitive duplicate: {raw_alias}")
+        normalized[alias] = emp_no
+    return normalized
+
+
+def build_external_reference(namespace: str, external_ref: Any, *, max_length: int = 120) -> Optional[str]:
+    """Create a stable, warehouse-qualified idempotency key within the DB column limit."""
+    raw = str(external_ref or "").strip()
+    if not raw:
+        return None
+    ns = str(namespace or "generic").strip()[:60] or "generic"
+    candidate = f"{ns}:{raw}"
+    if len(candidate) <= max_length:
+        return candidate
+    prefix = ns[:max(1, max_length - 72)]
+    return f"{prefix}:sha256:{hashlib.sha256(raw.encode('utf-8')).hexdigest()}"
+
+
 # ── 匹配 ─────────────────────────────────────────────────────────────────
 class Matcher:
     """Per-batch cache for employee / operation-type resolution."""
 
-    def __init__(self, db: Session, system: str = "generic"):
+    def __init__(self, db: Session, system: str = "generic", operator_mapping: Optional[dict[str, Any]] = None):
         self.db = db
         self.system = system
+        self.operator_mapping = normalize_operator_mapping(operator_mapping)
         self._emp_cache: dict[tuple, Optional[Employee]] = {}
         self.op_types = db.scalars(select(OperationType).where(OperationType.is_active == True)).all()  # noqa: E712
 
@@ -255,6 +289,11 @@ class Matcher:
         if key in self._emp_cache:
             return self._emp_cache[key]
         db, emp = self.db, None
+        mapped_emp_no = self.operator_mapping.get(str(operator or "").strip().casefold())
+        if mapped_emp_no is not None:
+            emp = db.scalar(select(Employee).where(Employee.emp_no == mapped_emp_no))
+            self._emp_cache[key] = emp
+            return emp
         if emp_no:
             emp = db.scalar(select(Employee).where(Employee.emp_no == emp_no))
         if emp is None and operator:
@@ -317,6 +356,70 @@ def apply_match(log: OperationLog, matcher: Matcher) -> None:
         log.match_issue = None
 
 
+def ensure_operation_verification_cases(
+    db: Session, log: OperationLog, *, created_by: Optional[int] = None
+) -> int:
+    """Create immutable worker/client/employer cases for matched piece/hour operation data."""
+    if not log.id or not log.employee_id or not log.op_type_id or not log.warehouse_code:
+        return 0
+    employee = db.get(Employee, log.employee_id)
+    op_type = db.get(OperationType, log.op_type_id)
+    if employee is None or op_type is None:
+        return 0
+
+    kinds = []
+    if float(log.qty or 0) > 0 or float(log.hours or 0) <= 0:
+        kinds.append("piece")
+    if float(log.hours or 0) > 0:
+        kinds.append("time")
+
+    created = 0
+    for kind in kinds:
+        exists = db.scalar(select(VerificationCase.id).where(
+            VerificationCase.reference_type == "operation",
+            VerificationCase.reference_id == log.id,
+            VerificationCase.kind == kind,
+        ))
+        if exists:
+            continue
+        snapshot = {
+            "source_no": log.op_no,
+            "source_event_id": log.source_event_id or log.external_ref,
+            "task_ref": log.ref_no,
+            "operation": op_type.name,
+            "reported_qty": float(log.qty or 0),
+            "reported_hours": float(log.hours or 0),
+            "unit": op_type.unit,
+            "error_qty": float(log.error_qty or 0),
+            "reported_start_time": log.start_time,
+            "reported_end_time": log.end_time,
+        }
+        case_no = f"VFY-{log.work_date:%Y%m%d}-O{log.id}-{kind.upper()}-R1"
+        db.add(VerificationCase(
+            case_no=case_no,
+            reference_type="operation",
+            reference_id=log.id,
+            kind=kind,
+            revision_no=1,
+            employee_id=employee.id,
+            emp_no=employee.emp_no,
+            emp_name=employee.name,
+            supplier_id=employee.supplier_id,
+            biz_line=employee.biz_line,
+            warehouse_code=log.warehouse_code,
+            work_package_id=log.work_package_id,
+            work_assignment_id=log.work_assignment_id,
+            client_name=log.client,
+            work_date=log.work_date,
+            source_system=log.source_system or log.source,
+            source_event_id=(log.source_event_id or log.external_ref or log.op_no)[:120],
+            source_snapshot=snapshot,
+            created_by=created_by,
+        ))
+        created += 1
+    return created
+
+
 def ingest_records(
     db: Session,
     records: list[dict],
@@ -324,6 +427,10 @@ def ingest_records(
     source: str,
     system: str = "generic",
     field_mapping: Optional[dict] = None,
+    operator_mapping: Optional[dict[str, Any]] = None,
+    dedupe_namespace: Optional[str] = None,
+    ingest_source_id: Optional[int] = None,
+    verification_created_by: Optional[int] = None,
     default_warehouse: Optional[str] = None,
     default_client: Optional[str] = None,
     default_date: Optional[date] = None,
@@ -339,10 +446,11 @@ def ingest_records(
             if k not in headers:
                 headers.append(k)
     header_map = build_header_map(headers, system, field_mapping)
-    matcher = Matcher(db, system)
+    matcher = Matcher(db, system, operator_mapping=operator_mapping)
     allowed_ids = set(allowed_employee_ids) if allowed_employee_ids is not None else None
 
     created, duplicates, unmatched, errors, preview = 0, 0, 0, [], []
+    created_logs: list[OperationLog] = []
     seen_refs: set = set()
     next_no: Optional[str] = None
     for idx, raw in enumerate(records, start=1):
@@ -354,10 +462,12 @@ def ingest_records(
         if not (rec["emp_no"] or rec["operator"]):
             errors.append({"row": idx, "error": "缺少操作人/工号"})
             continue
-        ext = f"{system}:{rec['external_ref']}" if rec["external_ref"] else None
+        ext = build_external_reference(dedupe_namespace or system, rec["external_ref"])
+        legacy_ext = f"{system}:{str(rec['external_ref']).strip()}" if dedupe_namespace and rec["external_ref"] else None
+        duplicate_refs = [ref for ref in (ext, legacy_ext) if ref]
         if ext:
-            if ext in seen_refs or db.scalar(select(OperationLog.id).where(
-                    OperationLog.source == source, OperationLog.external_ref == ext)):
+            if ext in seen_refs or (legacy_ext and legacy_ext in seen_refs) or db.scalar(select(OperationLog.id).where(
+                    OperationLog.source == source, OperationLog.external_ref.in_(duplicate_refs))):
                 duplicates += 1
                 continue
             seen_refs.add(ext)
@@ -383,6 +493,8 @@ def ingest_records(
             source=source,
             source_system=system,
             external_ref=ext,
+            source_event_id=str(rec["external_ref"]).strip() if rec["external_ref"] not in (None, "") else None,
+            ingest_source_id=ingest_source_id,
             status="pending",
             created_by=created_by,
             notes=rec["notes"],
@@ -411,7 +523,16 @@ def ingest_records(
             prefix, seq = next_no.rsplit("-", 1)
             next_no = f"{prefix}-{int(seq) + 1:0{len(seq)}d}"
             db.add(log)
+            created_logs.append(log)
         created += 1
+
+    verification_cases_created = 0
+    if created_logs:
+        db.flush()
+        for log in created_logs:
+            verification_cases_created += ensure_operation_verification_cases(
+                db, log, created_by=verification_created_by
+            )
 
     return {
         "total": len(records),
@@ -422,6 +543,7 @@ def ingest_records(
         "errors": errors[:100],
         "header_map": header_map,
         "preview": preview if dry_run else None,
+        "verification_cases_created": verification_cases_created,
     }
 
 
