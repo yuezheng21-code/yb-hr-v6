@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
-import { ArrowLeft, CheckCircle2, ClipboardClock, LogOut, QrCode, ScanLine } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clock3, LogOut, QrCode, ScanLine } from 'lucide-react';
 
 const localDate = () => {
   const now = new Date();
@@ -172,7 +172,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
         </div>}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
           {tabButton('piece', '扫码计件', ScanLine)}
-          {tabButton('time', '班次工时录入', ClipboardClock)}
+          {tabButton('time', '班次工时录入', Clock3)}
         </div>
 
         <div className="crd" style={{ padding: 18 }}>
