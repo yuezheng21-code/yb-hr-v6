@@ -21,6 +21,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from backend.models.operation import OperationLog, OperationType, QualityEvent
 from backend.models.timesheet import Timesheet
+from backend.services.verification_cases import (
+    operation_tripartite_verified_condition,
+    timesheet_tripartite_verified_condition,
+)
 from backend.models.clock import ClockEvent
 from backend.models.employee import Employee
 from backend.models.supplier import Supplier
@@ -61,7 +65,8 @@ def _fallback_hours(db: Session, emp_ids: set, date_from: date, date_to: date) -
         return out
     for ts in db.scalars(select(Timesheet).where(
             Timesheet.employee_id.in_(emp_ids), Timesheet.work_date >= date_from,
-            Timesheet.work_date <= date_to, Timesheet.approval_status != "rejected")).all():
+            Timesheet.work_date <= date_to, Timesheet.approval_status == "booked",
+            timesheet_tripartite_verified_condition())).all():
         key = (ts.employee_id, ts.work_date)
         h = out.get(key, (0.0, "timesheet"))[0]
         out[key] = (h + (ts.hours or 0.0), "timesheet")
@@ -98,7 +103,8 @@ def compute_performance(
     statuses = ["confirmed"] if confirmed_only else ["confirmed", "pending"]
     stmt = select(OperationLog).where(
         OperationLog.work_date >= date_from, OperationLog.work_date <= date_to,
-        OperationLog.status.in_(statuses), OperationLog.employee_id.is_not(None))
+        OperationLog.status.in_(statuses), OperationLog.employee_id.is_not(None),
+        operation_tripartite_verified_condition())
     if isinstance(warehouse_code, (list, tuple, set)):
         stmt = stmt.where(OperationLog.warehouse_code.in_(list(warehouse_code) or [""]))
     elif warehouse_code:
