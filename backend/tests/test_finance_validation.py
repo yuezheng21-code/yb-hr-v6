@@ -47,9 +47,33 @@ class FinanceValidationTests(unittest.TestCase):
         )
         customer = SimpleNamespace(country="DE", vat_id=None)
         missing = _invoice_tax_missing(invoice, customer)
-        self.assertIn("客户国家必须为德国以外的欧盟国家", missing)
+        self.assertIn("客户国家必须为德国以外的欧盟成员国", missing)
         self.assertIn("客户 USt-IdNr.", missing)
         self.assertIn("免税/反向征收依据说明", missing)
+
+    def test_eu_zero_rate_rejects_a_non_eu_country_even_with_a_vat_id(self):
+        invoice = SimpleNamespace(
+            document_type="export_invoice",
+            tax_treatment="intra_community_zero",
+            reverse_charge=False,
+            tax_explanation="Cross-border treatment reviewed",
+            delivery_country="US",
+            export_reference=None,
+        )
+        customer = SimpleNamespace(country="US", vat_id="US-123")
+        self.assertIn("客户国家必须为德国以外的欧盟成员国", _invoice_tax_missing(invoice, customer))
+
+    def test_export_zero_rate_rejects_an_eu_destination(self):
+        invoice = SimpleNamespace(
+            document_type="export_invoice",
+            tax_treatment="export_zero",
+            reverse_charge=False,
+            tax_explanation="Evidence retained",
+            delivery_country="FR",
+            export_reference="REF-1",
+        )
+        customer = SimpleNamespace(country="DE", vat_id=None)
+        self.assertIn("出口零税率的交付国家必须为欧盟以外国家", _invoice_tax_missing(invoice, customer))
 
     def test_export_zero_rate_accepts_complete_country_evidence_and_reason(self):
         invoice = SimpleNamespace(
