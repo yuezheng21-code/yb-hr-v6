@@ -55,6 +55,7 @@ class Customer(Base):
     address: Mapped[Optional[str]] = mapped_column(Text)            # 多行：街道 / 邮编 城市 / 国家
     country: Mapped[str] = mapped_column(String(2), default="DE")
     vat_id: Mapped[Optional[str]] = mapped_column(String(30))
+    phone: Mapped[Optional[str]] = mapped_column(String(30))
     company_number: Mapped[Optional[str]] = mapped_column(String(80))
     legal_form: Mapped[Optional[str]] = mapped_column(String(80))
     registry_source: Mapped[Optional[str]] = mapped_column(String(80))
