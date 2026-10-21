@@ -488,7 +488,7 @@ def get_staff_scope_master_data(
     if user.role in {"mgr", "wh"}:
         scope_stmt = scope_stmt.where(StaffScopeAssignment.user_id == user.id)
     assignments = db.scalars(scope_stmt).all()
-    if visible is not None:
+    if visible is not None and user.role not in {"mgr", "wh"}:
         assignments = [
             item for item in assignments
             if (codes := _scope_target_codes(
