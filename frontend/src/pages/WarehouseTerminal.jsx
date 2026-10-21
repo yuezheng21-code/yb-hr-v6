@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
-import { ArrowLeft, CheckCircle2, Clock3, LogOut, QrCode, ScanLine } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clock3, HardHat, LogOut, QrCode, ScanLine } from 'lucide-react';
 
 const localDate = () => {
   const now = new Date();
@@ -158,7 +158,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
     <div className="warehouse-terminal" style={{ minHeight: '100dvh', background: 'var(--bg)', color: 'var(--tx)' }}>
       <header className="warehouse-terminal-header" style={{ position: 'sticky', top: 0, zIndex: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 18px', background: 'var(--bg)', borderBottom: '1px solid var(--bd)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{ width: 38, height: 38, borderRadius: 12, background: 'var(--ac)', color: '#fff', display: 'grid', placeItems: 'center' }}><QrCode size={20} /></div>
+          <div className="warehouse-terminal-mark" style={{ width: 38, height: 38, borderRadius: 12, background: 'var(--ac)', color: '#fff', display: 'grid', placeItems: 'center' }}><HardHat size={20} strokeWidth={2.4} /><QrCode className="warehouse-terminal-qr" size={11} /></div>
           <div><div style={{ fontWeight: 750 }}>仓库终端</div><div style={{ fontSize: 11, color: 'var(--tx3)' }}>{warehouse || '请选择仓库'} · 操作人 {user?.display_name}</div></div>
         </div>
         <div style={{ display: 'flex', gap: 6 }}>
