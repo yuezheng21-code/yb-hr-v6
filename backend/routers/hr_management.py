@@ -131,6 +131,39 @@ def _workday_count(start: date, end: date, workdays_per_week: int = 5) -> int:
     )
 
 
+def _pending_vacation_request_days(db, employee_ids: list[int], year: int,
+                                  workdays_by_employee: dict[int, int]) -> dict[int, float]:
+    if not employee_ids:
+        return {}
+    rows = db.scalars(select(PersonnelApproval).where(
+        PersonnelApproval.employee_id.in_(employee_ids),
+        PersonnelApproval.approval_type == "leave",
+        PersonnelApproval.status.in_(["pending", "requested"]),
+    )).all()
+    year_start, year_end = date(year, 1, 1), date(year, 12, 31)
+    totals: dict[int, float] = {}
+    for approval in rows:
+        payload = _json_or(approval.payload, {})
+        if not isinstance(payload, dict) or payload.get("leave_type") != "urlaub":
+            continue
+        try:
+            start = date.fromisoformat(str(payload["start_date"]))
+            end = date.fromisoformat(str(payload["end_date"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if end < year_start or start > year_end:
+            continue
+        workdays = max(1, min(6, int(workdays_by_employee.get(approval.employee_id, 5) or 5)))
+        total_workdays = _workday_count(start, end, workdays)
+        in_year_workdays = _workday_count(max(start, year_start), min(end, year_end), workdays)
+        requested_days = float(payload.get("days") or total_workdays)
+        days_for_year = requested_days if start >= year_start and end <= year_end else (
+            requested_days * in_year_workdays / total_workdays if total_workdays else 0.0
+        )
+        totals[approval.employee_id] = totals.get(approval.employee_id, 0.0) + days_for_year
+    return totals
+
+
 def _add_months(value: date, months: int) -> date:
     total = value.month - 1 + int(months)
     year = value.year + total // 12
@@ -368,6 +401,13 @@ def roster(
             bucket["pending"] += float(row.days or 0)
         elif row.leave_type in ("krank", "kind_krank") and row.status == "approved":
             bucket["sick"] += float(row.days or 0)
+    pending_requests = _pending_vacation_request_days(
+        db, ids, current_year,
+        {employee_id: int(contract.workdays_per_week or 5) for employee_id, contract in contract_by_employee.items()},
+    )
+    for employee_id, days in pending_requests.items():
+        bucket = leave_by_employee.setdefault(employee_id, {"used": 0.0, "pending": 0.0, "sick": 0.0})
+        bucket["pending"] += days
     adjustments = db.scalars(select(VacationBalanceAdjustment).where(
         VacationBalanceAdjustment.employee_id.in_(ids),
         VacationBalanceAdjustment.year == current_year,
@@ -922,6 +962,13 @@ def vacation_balances(
         status = "used" if leave.status == "approved" else "pending"
         bucket = leave_map.setdefault(key, {"used": 0.0, "pending": 0.0})
         bucket[status] += float(leave.days or 0)
+    pending_requests = _pending_vacation_request_days(
+        db, ids, year,
+        {employee_id: int(contract.workdays_per_week or 5) for employee_id, contract in contract_map.items()},
+    )
+    for employee_id, days in pending_requests.items():
+        bucket = leave_map.setdefault(employee_id, {"used": 0.0, "pending": 0.0})
+        bucket["pending"] += days
     adjustments = db.scalars(select(VacationBalanceAdjustment).where(
         VacationBalanceAdjustment.employee_id.in_(ids), VacationBalanceAdjustment.year == year,
         VacationBalanceAdjustment.status == "approved",
