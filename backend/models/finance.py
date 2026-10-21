@@ -55,6 +55,9 @@ class Customer(Base):
     address: Mapped[Optional[str]] = mapped_column(Text)            # 多行：街道 / 邮编 城市 / 国家
     country: Mapped[str] = mapped_column(String(2), default="DE")
     vat_id: Mapped[Optional[str]] = mapped_column(String(30))
+    company_number: Mapped[Optional[str]] = mapped_column(String(80))
+    legal_form: Mapped[Optional[str]] = mapped_column(String(80))
+    registry_source: Mapped[Optional[str]] = mapped_column(String(80))
     email: Mapped[Optional[str]] = mapped_column(String(120))
     contact: Mapped[Optional[str]] = mapped_column(String(100))
     payment_days: Mapped[Optional[int]] = mapped_column(Integer)
@@ -73,6 +76,13 @@ class Invoice(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     invoice_no: Mapped[Optional[str]] = mapped_column(String(30), unique=True, index=True)  # 开具时分配
     kind: Mapped[str] = mapped_column(String(10), default="invoice")  # invoice / storno
+    document_type: Mapped[str] = mapped_column(String(30), default="service_invoice")  # invoice template, independent of tax treatment
+    tax_treatment: Mapped[str] = mapped_column(String(30), default="domestic_standard")
+    tax_explanation: Mapped[Optional[str]] = mapped_column(Text)
+    delivery_country: Mapped[Optional[str]] = mapped_column(String(2))
+    export_reference: Mapped[Optional[str]] = mapped_column(String(120))  # customs / delivery evidence reference
+    purchase_order: Mapped[Optional[str]] = mapped_column(String(120))
+    service_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     cancels_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("invoices.id"), nullable=True)
     customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("customers.id"), nullable=False, index=True)
     # 开具时的客户抬头快照（主数据之后修改不影响已开发票）
@@ -97,5 +107,46 @@ class Invoice(Base):
     notes: Mapped[Optional[str]] = mapped_column(Text)        # 发票上显示的备注
     created_by: Mapped[Optional[str]] = mapped_column(String(100))
     issued_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
+
+class FinanceDocument(Base):
+    """Internal accounting vouchers and payment receipts; kept separate from customer invoices."""
+    __tablename__ = "finance_documents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_no: Mapped[Optional[str]] = mapped_column(String(35), unique=True, index=True)
+    doc_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    direction: Mapped[str] = mapped_column(String(16), default="payable")  # payable / receivable / internal
+    party_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    party_address: Mapped[Optional[str]] = mapped_column(Text)
+    party_country: Mapped[str] = mapped_column(String(2), default="DE")
+    party_vat_id: Mapped[Optional[str]] = mapped_column(String(30))
+    party_email: Mapped[Optional[str]] = mapped_column(String(120))
+    employee_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True, index=True)
+    related_invoice_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("invoices.id"), nullable=True, index=True)
+    source_doc_no: Mapped[Optional[str]] = mapped_column(String(100))
+    document_date: Mapped[date] = mapped_column(Date, nullable=False)
+    service_from: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    service_to: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    paid_at: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    category: Mapped[Optional[str]] = mapped_column(String(80))
+    payment_method: Mapped[Optional[str]] = mapped_column(String(30))
+    tax_treatment: Mapped[str] = mapped_column(String(30), default="standard")
+    lines: Mapped[Optional[str]] = mapped_column(Text)  # [{description, qty, unit, unit_price, vat_rate, amount, vat}]
+    net: Mapped[float] = mapped_column(Float, default=0.0)
+    vat: Mapped[float] = mapped_column(Float, default=0.0)
+    gross: Mapped[float] = mapped_column(Float, default=0.0)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    proof_explanation: Mapped[Optional[str]] = mapped_column(Text)
+    attachment_ids: Mapped[Optional[str]] = mapped_column(Text)  # JSON list of file_blobs IDs
+    file_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # generated voucher PDF
+    status: Mapped[str] = mapped_column(String(20), default="draft", index=True)  # draft / recorded / paid / cancelled
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    recorded_by: Mapped[Optional[str]] = mapped_column(String(100))
+    recorded_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
