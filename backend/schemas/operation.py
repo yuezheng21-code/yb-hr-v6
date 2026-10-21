@@ -135,6 +135,7 @@ class IngestSourceIn(BaseModel):
     default_warehouse: Optional[str] = None
     default_client: Optional[str] = None
     field_mapping: Optional[dict[str, Any]] = None
+    operator_mapping: Optional[dict[str, str]] = None
     auto_confirm: bool = False
     enabled: bool = True
     scopes: list[str] = ["ops:write"]
@@ -146,6 +147,7 @@ class IngestSourceUpdate(BaseModel):
     default_warehouse: Optional[str] = None
     default_client: Optional[str] = None
     field_mapping: Optional[dict[str, Any]] = None
+    operator_mapping: Optional[dict[str, str]] = None
     auto_confirm: Optional[bool] = None
     enabled: Optional[bool] = None
     scopes: Optional[list[str]] = None

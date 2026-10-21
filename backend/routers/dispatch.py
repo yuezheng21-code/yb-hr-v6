@@ -3,6 +3,7 @@
 /api/v1/dispatch and /api/v1/talent
 """
 from __future__ import annotations
+import json
 from datetime import datetime
 from typing import Optional, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Body
@@ -13,9 +14,81 @@ from backend.models.dispatch import DispatchDemand, TalentPool
 from backend.models.user import User
 from backend.middleware.auth import get_current_user
 from backend.services.sequence import next_sequence_no, make_prefix
+from backend.services.access import effective_warehouse_codes, require_warehouse_scope
 
 dispatch_router = APIRouter(prefix="/api/v1/dispatch", tags=["dispatch"])
 talent_router = APIRouter(prefix="/api/v1/talent", tags=["talent"])
+
+
+def _visible_warehouses(db: Session, user: User) -> Optional[set[str]]:
+    return effective_warehouse_codes(db, user)
+
+
+def _validate_demand_warehouse(db: Session, user: User, value: Optional[str]) -> Optional[str]:
+    code = (value or "").strip().upper() or None
+    visible = _visible_warehouses(db, user)
+    if visible is not None:
+        if not code:
+            raise HTTPException(422, "A warehouse is required for a scoped dispatch demand")
+        require_warehouse_scope(db, user, code)
+    return code
+
+
+def _require_demand_scope(db: Session, user: User, demand: DispatchDemand) -> None:
+    visible = _visible_warehouses(db, user)
+    code = (demand.warehouse_code or "").strip().upper()
+    if visible is not None and (not code or code not in visible):
+        raise HTTPException(404, "Dispatch demand not found")
+
+
+def _preferred_warehouse_codes(talent: TalentPool) -> set[str]:
+    raw = talent.preferred_warehouses or ""
+    try:
+        values = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError, json.JSONDecodeError):
+        values = [part.strip() for part in str(raw).split(",")]
+    if isinstance(values, str):
+        values = [part.strip() for part in values.split(",")]
+    if not isinstance(values, list):
+        return set()
+    return {str(value).strip().upper() for value in values if str(value).strip()}
+
+
+def _normalize_talent_scope(db: Session, user: User, payload: dict, *, required: bool = False) -> dict:
+    visible = _visible_warehouses(db, user)
+    if "preferred_warehouses" not in payload:
+        if visible is not None and required:
+            raise HTTPException(422, "Select at least one warehouse for a scoped talent record")
+        return payload
+    raw = payload.get("preferred_warehouses")
+    if raw is None:
+        codes = set()
+    elif isinstance(raw, list):
+        codes = {str(value).strip().upper() for value in raw if str(value).strip()}
+    else:
+        try:
+            values = json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            values = [part.strip() for part in str(raw).split(",")]
+        if isinstance(values, str):
+            values = [part.strip() for part in values.split(",")]
+        codes = {str(value).strip().upper() for value in values if str(value).strip()} if isinstance(values, list) else set()
+
+    if visible is not None:
+        if not codes:
+            raise HTTPException(422, "Select at least one warehouse for a scoped talent record")
+        if not codes.issubset(visible):
+            raise HTTPException(403, "Talent warehouse preference is outside the account's scope")
+    if "preferred_warehouses" in payload:
+        payload["preferred_warehouses"] = json.dumps(sorted(codes), ensure_ascii=False) if codes else None
+    return payload
+
+
+def _require_talent_scope(db: Session, user: User, talent: TalentPool) -> None:
+    visible = _visible_warehouses(db, user)
+    codes = _preferred_warehouse_codes(talent)
+    if visible is not None and (not codes or not codes.issubset(visible)):
+        raise HTTPException(404, "Talent not found")
 
 
 def _next_demand_no(db: Session) -> str:
@@ -36,6 +109,13 @@ def list_demands(
     if user.role not in {"admin", "hr", "mgr"}:
         raise HTTPException(403, "Forbidden")
     stmt = select(DispatchDemand).order_by(DispatchDemand.created_at.desc())
+    visible = _visible_warehouses(db, user)
+    if visible is not None:
+        stmt = stmt.where(
+            DispatchDemand.warehouse_code.in_(visible) if visible else DispatchDemand.id == -1
+        )
+    if warehouse_code and visible is not None and warehouse_code.strip().upper() not in visible:
+        raise HTTPException(403, "Warehouse scope violation")
     if status:
         stmt = stmt.where(DispatchDemand.status == status)
     if warehouse_code:
@@ -59,10 +139,12 @@ def create_demand(
         "start_date", "end_date", "shift_pattern", "client_settlement_type",
         "client_rate", "priority", "requester", "notes",
     }
+    payload = {k: v for k, v in body.items() if k in allowed}
+    payload["warehouse_code"] = _validate_demand_warehouse(db, user, payload.get("warehouse_code"))
     d = DispatchDemand(
         demand_no=_next_demand_no(db),
         created_by=user.username,
-        **{k: v for k, v in body.items() if k in allowed},
+        **payload,
     )
     db.add(d)
     db.commit()
@@ -82,11 +164,14 @@ def update_demand(
     d = db.get(DispatchDemand, demand_id)
     if not d:
         raise HTTPException(404, "Not found")
+    _require_demand_scope(db, user, d)
     allowed = {
         "biz_line", "warehouse_code", "position", "headcount",
         "start_date", "end_date", "shift_pattern", "client_settlement_type",
         "client_rate", "matched_count", "status", "priority", "requester", "notes",
     }
+    if "warehouse_code" in body:
+        body["warehouse_code"] = _validate_demand_warehouse(db, user, body["warehouse_code"])
     for k, v in body.items():
         if k in allowed:
             setattr(d, k, v)
@@ -118,18 +203,31 @@ def demand_stats(
     """Funnel stats for dispatch demands."""
     if user.role not in {"admin", "hr", "mgr"}:
         raise HTTPException(403, "Forbidden")
+    visible = _visible_warehouses(db, user)
+    scoped = select(DispatchDemand)
+    if visible is not None:
+        scoped = scoped.where(
+            DispatchDemand.warehouse_code.in_(visible) if visible else DispatchDemand.id == -1
+        )
     rows = db.execute(
         select(DispatchDemand.status, func.count(DispatchDemand.id).label("cnt"))
+        .where(DispatchDemand.id.in_(scoped.with_only_columns(DispatchDemand.id)))
         .group_by(DispatchDemand.status)
     ).all()
     status_counts = {r.status: r.cnt for r in rows}
     total_headcount = db.scalar(
         select(func.sum(DispatchDemand.headcount))
-        .where(DispatchDemand.status.in_(["open", "recruiting"]))
+        .where(
+            DispatchDemand.status.in_(["open", "recruiting"]),
+            DispatchDemand.id.in_(scoped.with_only_columns(DispatchDemand.id)),
+        )
     ) or 0
     matched = db.scalar(
         select(func.sum(DispatchDemand.matched_count))
-        .where(DispatchDemand.status.in_(["open", "recruiting", "filled"]))
+        .where(
+            DispatchDemand.status.in_(["open", "recruiting", "filled"]),
+            DispatchDemand.id.in_(scoped.with_only_columns(DispatchDemand.id)),
+        )
     ) or 0
     return {
         "by_status": status_counts,
@@ -150,6 +248,7 @@ def get_demand(
     d = db.get(DispatchDemand, demand_id)
     if not d:
         raise HTTPException(404, "Not found")
+    _require_demand_scope(db, user, d)
     return _demand_dict(d)
 
 
@@ -200,8 +299,16 @@ def list_talent(
         stmt = stmt.where(TalentPool.preferred_biz_line == biz_line)
     if q:
         stmt = stmt.where(TalentPool.name.ilike(f"%{q}%"))
-    rows = db.scalars(stmt.offset(skip).limit(limit)).all()
-    return [_talent_dict(r) for r in rows]
+    visible = _visible_warehouses(db, user)
+    if visible is not None:
+        rows = db.scalars(stmt).all()
+        rows = [
+            row for row in rows
+            if (codes := _preferred_warehouse_codes(row)) and codes.issubset(visible)
+        ][skip:skip + limit]
+    else:
+        rows = db.scalars(stmt.offset(skip).limit(limit)).all()
+    return [_talent_dict(row, visible) for row in rows]
 
 
 @talent_router.post("", status_code=201)
@@ -220,9 +327,11 @@ def create_talent(
         "expected_rate", "languages", "skills", "pool_status",
         "match_score", "referrer", "notes",
     }
+    payload = {k: v for k, v in body.items() if k in allowed}
+    payload = _normalize_talent_scope(db, user, payload, required=True)
     t = TalentPool(
         created_by=user.username,
-        **{k: v for k, v in body.items() if k in allowed},
+        **payload,
     )
     db.add(t)
     db.commit()
@@ -242,18 +351,21 @@ def update_talent(
     t = db.get(TalentPool, talent_id)
     if not t:
         raise HTTPException(404, "Not found")
+    _require_talent_scope(db, user, t)
     allowed = {
         "name", "phone", "nationality", "source_type", "supplier_id",
         "preferred_biz_line", "preferred_warehouses", "position",
         "expected_rate", "languages", "skills", "pool_status",
         "match_score", "referrer", "notes",
     }
-    for k, v in body.items():
+    payload = {k: v for k, v in body.items() if k in allowed}
+    payload = _normalize_talent_scope(db, user, payload)
+    for k, v in payload.items():
         if k in allowed:
             setattr(t, k, v)
     db.commit()
     db.refresh(t)
-    return _talent_dict(t)
+    return _talent_dict(t, _visible_warehouses(db, user))
 
 
 @talent_router.delete("/{talent_id}", status_code=204)
@@ -279,14 +391,17 @@ def talent_stats(
     """Funnel stats for talent pool."""
     if user.role not in {"admin", "hr", "mgr"}:
         raise HTTPException(403, "Forbidden")
-    rows = db.execute(
-        select(TalentPool.pool_status, func.count(TalentPool.id).label("cnt"))
-        .group_by(TalentPool.pool_status)
-    ).all()
-    return {
-        "by_status": {r.pool_status: r.cnt for r in rows},
-        "total": sum(r.cnt for r in rows),
-    }
+    rows = db.scalars(select(TalentPool)).all()
+    visible = _visible_warehouses(db, user)
+    if visible is not None:
+        rows = [
+            row for row in rows
+            if (codes := _preferred_warehouse_codes(row)) and codes.issubset(visible)
+        ]
+    by_status = {}
+    for row in rows:
+        by_status[row.pool_status] = by_status.get(row.pool_status, 0) + 1
+    return {"by_status": by_status, "total": len(rows)}
 
 
 @talent_router.post("/{talent_id}/match")
@@ -302,9 +417,16 @@ def match_talent_to_demand(
     t = db.get(TalentPool, talent_id)
     if not t:
         raise HTTPException(404, "Talent not found")
+    _require_talent_scope(db, user, t)
     demand_id = body.get("demand_id")
     if demand_id:
         d = db.get(DispatchDemand, demand_id)
+        if d is None:
+            raise HTTPException(404, "Dispatch demand not found")
+        _require_demand_scope(db, user, d)
+        preferred = _preferred_warehouse_codes(t)
+        if d.warehouse_code and preferred and d.warehouse_code.strip().upper() not in preferred:
+            raise HTTPException(422, "Talent is not available for the dispatch warehouse")
         if d:
             d.matched_count = (d.matched_count or 0) + 1
             if d.matched_count >= d.headcount:
@@ -325,10 +447,15 @@ def get_talent(
     t = db.get(TalentPool, talent_id)
     if not t:
         raise HTTPException(404, "Not found")
-    return _talent_dict(t)
+    _require_talent_scope(db, user, t)
+    return _talent_dict(t, _visible_warehouses(db, user))
 
 
-def _talent_dict(t: TalentPool) -> dict:
+def _talent_dict(t: TalentPool, visible: Optional[set[str]] = None) -> dict:
+    preferred = _preferred_warehouse_codes(t)
+    if visible is not None:
+        preferred &= visible
+    preferred_warehouses = json.dumps(sorted(preferred), ensure_ascii=False) if preferred else None
     return {
         "id": t.id,
         "name": t.name,
@@ -337,7 +464,7 @@ def _talent_dict(t: TalentPool) -> dict:
         "source_type": t.source_type,
         "supplier_id": t.supplier_id,
         "preferred_biz_line": t.preferred_biz_line,
-        "preferred_warehouses": t.preferred_warehouses,
+        "preferred_warehouses": preferred_warehouses if visible is not None else t.preferred_warehouses,
         "position": t.position,
         "expected_rate": t.expected_rate,
         "languages": t.languages,

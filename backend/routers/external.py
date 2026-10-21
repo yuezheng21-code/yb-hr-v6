@@ -19,7 +19,7 @@ from datetime import date, datetime
 from typing import Optional
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.models.employee import Employee
@@ -27,7 +27,7 @@ from backend.models.supplier import Supplier
 from backend.models.container import ContainerRecord
 from backend.models.operation import OperatorAlias
 from backend.routers.operations import authenticate_source, source_scopes, ingest, API_SCOPES
-from backend.services.ops_ingest import Matcher, SYSTEM_PRESETS
+from backend.services.ops_ingest import Matcher, SYSTEM_PRESETS, build_external_reference, normalize_operator_mapping
 from backend.services.sequence import next_sequence_no, make_prefix
 
 router = APIRouter(prefix="/api/v1/ext", tags=["external"])
@@ -106,6 +106,16 @@ def _g(r: dict, *keys):
     return None
 
 
+def _employee_assigned_to_warehouse(emp: Employee, warehouse_code: str) -> bool:
+    if emp.primary_warehouse == warehouse_code:
+        return True
+    try:
+        secondary = json.loads(emp.secondary_warehouses or "[]")
+    except (TypeError, json.JSONDecodeError):
+        secondary = []
+    return isinstance(secondary, list) and warehouse_code in secondary
+
+
 @router.post("/containers")
 def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] = Header(None),
                     dry_run: bool = Query(False), db: Session = Depends(get_db)):
@@ -116,7 +126,7 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
       container_type 20GP/40GP/40HC/45HC/LKW    load_type unload/load（默认 unload）
       start_time / end_time  HH:MM     workers  工号或该系统操作员账号的数组
       seal_no 封条号     video_recorded 是否录像     notes 备注
-    接入源勾选「推送后自动确认」时直接记为仓库已审批，否则进入卸柜记录待审批。
+    外部推送始终进入待审批；之后由工人、甲方和公司分别核对工时与计件。
     """
     src = authenticate_source(db, x_api_key, "containers:write")
     records = payload.get("records") if isinstance(payload, dict) else payload
@@ -124,18 +134,27 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
         raise HTTPException(400, "records must be a list of objects")
     if len(records) > MAX_CONTAINERS:
         raise HTTPException(413, f"单次最多 {MAX_CONTAINERS} 条")
-    matcher = Matcher(db, src.system)
+    try:
+        operator_mapping = normalize_operator_mapping(json.loads(src.operator_mapping or "{}"))
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(422, "接入源的操作员映射无效，请修正后再推送") from exc
+    matcher = Matcher(db, src.system, operator_mapping=operator_mapping)
     created, updated, skipped, errors, warnings = 0, 0, 0, [], []
     for idx, r in enumerate(records, 1):
         try:
-            ext = str(_g(r, "external_id", "id", "record_id") or "").strip()[:100]
+            raw_ext = str(_g(r, "external_id", "id", "record_id") or "").strip()
             cno = str(_g(r, "container_no", "柜号", "container") or "").strip()[:30]
-            if not ext or not cno:
+            if not raw_ext or not cno:
                 raise ValueError("缺少 external_id 或 container_no")
-            wh = str(_g(r, "warehouse_code", "warehouse") or src.default_warehouse or "").strip().upper()[:10]
+            requested_wh = str(_g(r, "warehouse_code", "warehouse") or "").strip().upper()[:10]
+            wh = (src.default_warehouse or "").strip().upper()
             if not wh:
-                raise ValueError("缺少 warehouse_code（或在接入源设置默认仓库）")
+                raise ValueError("接入源未绑定默认仓库")
+            if requested_wh and requested_wh != wh:
+                raise ValueError("记录仓库与接入源绑定仓库不符")
+            ext = build_external_reference(f"{src.id}:{src.system}:{wh}", raw_ext, max_length=100)
             fields = dict(
+                ingest_source_id=src.id,
                 container_no=cno, work_date=_date(_g(r, "work_date", "date")), warehouse_code=wh,
                 container_type=_container_type(_g(r, "container_type", "type") or "20GP"),
                 load_type=_load_type(_g(r, "load_type")), start_time=_time(_g(r, "start_time", "start")),
@@ -153,15 +172,30 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
                 emp = matcher.employee(str(key).strip(), str(key).strip()) if key not in (None, "") else None
                 if emp is None:
                     unknown.append(str(key))
+                elif not _employee_assigned_to_warehouse(emp, wh):
+                    raise ValueError(f"员工 {key} 不属于接入源绑定仓库")
                 elif emp.id not in ids:
                     ids.append(emp.id)
             if unknown:
                 warnings.append({"row": idx, "external_id": ext, "unmatched_workers": unknown})
             fields["worker_ids"] = json.dumps(ids)
-            fields["group_size"] = max(len(ids), 1)
+            fields["group_size"] = max(len(ids) + len(unknown), 1)
 
-            existing = db.scalar(select(ContainerRecord).where(ContainerRecord.source_system == src.system,
-                                                               ContainerRecord.external_ref == ext))
+            existing = db.scalar(select(ContainerRecord).where(
+                ContainerRecord.source_system == src.system,
+                ContainerRecord.warehouse_code == wh,
+                ContainerRecord.external_ref == ext,
+            ))
+            if existing is None:
+                # Adopt an older unqualified key once, preserving idempotency during rollout.
+                legacy = db.scalar(select(ContainerRecord).where(
+                    ContainerRecord.source_system == src.system,
+                    ContainerRecord.warehouse_code == wh,
+                    ContainerRecord.external_ref == raw_ext,
+                ))
+                if legacy is not None:
+                    legacy.external_ref = ext
+                    existing = legacy
             if existing is not None:
                 if existing.approval_status != "pending":
                     skipped += 1  # 已审批的记录不被外部覆盖
@@ -172,9 +206,7 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
             else:
                 cn = ContainerRecord(**fields, cn_no=next_sequence_no(db, ContainerRecord, ContainerRecord.cn_no, make_prefix("CN")),
                                      source_system=src.system, external_ref=ext,
-                                     approval_status="wh_approved" if src.auto_confirm else "pending")
-                if src.auto_confirm:
-                    cn.wh_approver, cn.wh_approved_at = f"API:{src.name}", datetime.utcnow()
+                                     approval_status="pending")
                 db.add(cn)
                 db.flush()
                 created += 1
@@ -205,11 +237,19 @@ def export_employees(
     db: Session = Depends(get_db),
 ):
     src = authenticate_source(db, x_api_key, "employees:read")
-    stmt = select(Employee).order_by(Employee.emp_no)
+    bound_warehouse = (src.default_warehouse or "").strip().upper()
+    if not bound_warehouse:
+        raise HTTPException(403, "接入源必须绑定一个有效仓库")
+    if warehouse and warehouse.strip().upper() != bound_warehouse:
+        raise HTTPException(403, "接入源不能读取其他仓库人员")
+    stmt = select(Employee).where(
+        or_(
+            Employee.primary_warehouse == bound_warehouse,
+            Employee.secondary_warehouses.like(f'%"{bound_warehouse}"%'),
+        )
+    ).order_by(Employee.emp_no)
     if status != "all":
         stmt = stmt.where(Employee.status == status)
-    if warehouse:
-        stmt = stmt.where(Employee.primary_warehouse == warehouse.upper())
     if updated_since:
         stmt = stmt.where(Employee.updated_at >= updated_since.replace(tzinfo=None))
     emps = db.scalars(stmt).all()
@@ -218,7 +258,7 @@ def export_employees(
     for a in db.scalars(select(OperatorAlias).where(OperatorAlias.system.in_([src.system, "*"]))).all():
         aliases.setdefault(a.employee_id, []).append(a.alias)
     rows = [{
-        "emp_no": e.emp_no, "name": e.name, "status": e.status, "warehouse_code": e.primary_warehouse,
+        "emp_no": e.emp_no, "name": e.name, "status": e.status, "warehouse_code": bound_warehouse,
         "position": e.position, "grade": e.grade, "biz_line": e.biz_line, "source_type": e.source_type,
         "supplier": suppliers.get(e.supplier_id) if e.supplier_id else None,
         "join_date": e.join_date.isoformat() if e.join_date else None,

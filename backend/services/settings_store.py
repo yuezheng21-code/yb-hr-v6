@@ -49,12 +49,15 @@ DEFAULTS: dict[str, Any] = {
     "datev_mandant_nr": "",
     "datev_skr": "03",
     "datev_fiscal_year_start": 1,    # 财年开始月份
+    "datev_account_length": 4,        # Sachkontenlänge from the DATEV mandate
     "datev_revenue_account": "8400",       # 19% 营业收入（SKR03 8400 / SKR04 4400）
     "datev_revenue_rc_account": "8337",    # § 13b 反向征收收入（SKR03 8337 / SKR04 4337）
     "datev_expense_account": "4780",       # 外包人工/劳务费用（SKR03 4780 / SKR04 6780）
     "datev_expense_bu": "9",               # 进项税 19% BU-Schlüssel
     "datev_debitor_start": 10000,
     "datev_kreditor_start": 70000,
+    # Separate voucher mappings stay empty until the company accountant supplies them.
+    "datev_finance_mappings": [],
     # DATEV LODAS 工资录入（Lohnarten 须与税务师的 Mandant 设置一致）
     "lodas_la_hours": "",
     "lodas_la_piece": "",
@@ -71,6 +74,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "zeitkonto_max_positive": (0, 1000), "zeitkonto_max_negative": (-1000, 0),
     "session_timeout_minutes": (5, 7 * 24 * 60),
     "vat_rate": (0, 0.5), "invoice_payment_days": (0, 365), "datev_fiscal_year_start": (1, 12),
+    "datev_account_length": (4, 8),
     "datev_debitor_start": (1, 99999999), "datev_kreditor_start": (1, 99999999),
 }
 
@@ -175,6 +179,10 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
         if k not in DEFAULTS:
             continue
         default = DEFAULTS[k]
+        if k == "datev_finance_mappings":
+            from backend.services.finance_exports import validate_datev_finance_mappings
+            clean[k] = validate_datev_finance_mappings(v)
+            continue
         if isinstance(default, str):
             if not isinstance(v, str) or (not v.strip() and k in _REQUIRED_TEXT):
                 raise ValueError(f"{k} 不能为空")

@@ -13,7 +13,7 @@ export function useTheme() {
     document.documentElement.setAttribute('data-theme', t);
     try { localStorage.setItem(KEY, t); } catch { /* storage unavailable */ }
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', t === 'light' ? '#ffffff' : '#0f1013');
+    if (meta) meta.setAttribute('content', t === 'light' ? '#f5f2e8' : '#182630');
     setThemeState(t);
   }, []);
   const toggle = useCallback(() => setTheme(current() === 'light' ? 'dark' : 'light'), [setTheme]);

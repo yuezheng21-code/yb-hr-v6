@@ -1,7 +1,6 @@
 /* ─────────────────────────────────────────────────────────────────────
-   Minimal admin UI — 后台看板 / 用户管理 / 系统设置
-   Flat surfaces, hairline borders, one accent, generous whitespace.
-   Uses the global theme tokens from index.html (--bg, --tx, --bd, --ac …).
+   Operations UI — 看板、用户管理、系统设置及现场终端组件
+   Uses the shared warehouse palette with clear status and touch states.
    ───────────────────────────────────────────────────────────────────── */
 .mz { max-width: 1240px; display: flex; flex-direction: column; gap: 20px; }
 .mz-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
@@ -136,4 +135,85 @@
   .lt-date { width: 128px; }
   .lt-actions { margin-left: 0; width: 100%; }
   .lt-sel { flex: 1; }
+}
+
+
+/* Industrial polish for the shared operations dashboard and department workspaces. */
+.mz-card, .lt-bar {
+  border-radius: 18px;
+  border-color: color-mix(in srgb, var(--bd) 86%, var(--accent-strong));
+  box-shadow: 0 5px 18px rgba(47, 58, 62, .045);
+}
+.mz-card { padding: 20px; }
+.mz-card-h { margin-bottom: 18px; }
+.mz-card-t { display: flex; align-items: center; gap: 9px; }
+.mz-card-t::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 3px 3px 3px 1px;
+  background: var(--accent-strong);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-strong) 18%, transparent);
+}
+.mz-kpi-v, .mz-stat-v { letter-spacing: -.025em; }
+.mz-tag { padding: 5px 9px; border-radius: 999px; background: var(--bg3); }
+.mz-bar { height: 7px; border-radius: 999px; }
+.mz-bar > div { border-radius: 999px; background: var(--accent-strong); }
+.mz-input, .mz-select { border-radius: 12px; background: var(--bg2); }
+.mz-input:focus, .mz-select:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-strong) 20%, transparent); }
+.mz-btn { min-height: 36px; border-radius: 12px; font-weight: 650; }
+.mz-btn-p { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--accent-ink); box-shadow: 0 3px 0 color-mix(in srgb, var(--accent-ink) 17%, transparent); }
+.mz-btn-p:hover { background: color-mix(in srgb, var(--accent-strong) 88%, #fff); }
+.mz-seg { border-radius: 13px; background: color-mix(in srgb, var(--bg3) 62%, transparent); }
+.mz-seg button { border-radius: 10px; }
+.mz-seg button.on { background: var(--bg2); box-shadow: 0 2px 6px rgba(41, 61, 74, .1); }
+.mz-table th { background: var(--bg3); }
+.mz-table tbody tr:hover td { background: color-mix(in srgb, var(--accent-strong) 8%, var(--bg2)); }
+.mz-drawer { border-radius: 22px 0 0 22px; box-shadow: -12px 0 36px rgba(32, 46, 54, .12); }
+.mz-role { border-radius: 12px; }
+.mz-role.on { background: color-mix(in srgb, var(--accent-strong) 18%, var(--bg2)); border-color: var(--accent-strong); }
+.mz-empty { background: color-mix(in srgb, var(--bg3) 50%, transparent); border-radius: 14px; }
+@media (max-width: 700px) {
+  .mz-card { padding: 16px; }
+  .mz-drawer { border-radius: 18px 18px 0 0; }
+}
+
+
+/* Touch-first portal surfaces share the same warehouse visual language. */
+.worker-shell { background: var(--bg) !important; }
+.worker-header { padding-left: max(16px, env(safe-area-inset-left)) !important; padding-right: max(16px, env(safe-area-inset-right)) !important; }
+.worker-tabs { scrollbar-width: none; }
+.worker-tabs::-webkit-scrollbar { display: none; }
+.worker-tab { min-height: 46px; border-radius: 14px !important; }
+.worker-nav { padding-left: max(8px, env(safe-area-inset-left)) !important; padding-right: max(8px, env(safe-area-inset-right)) !important; }
+.worker-nav button { min-height: 48px; border-radius: 12px; }
+.worker-content .cd, .worker-content .crd { border-radius: 18px; }
+.warehouse-terminal { background-image: radial-gradient(var(--grid-dot) .7px, transparent .7px); background-size: 18px 18px; min-height: 100dvh; }
+.warehouse-terminal-header { background: var(--bg2) !important; border-bottom-color: var(--bd) !important; box-shadow: 0 4px 16px rgba(41, 61, 74, .06); padding-left: max(16px, env(safe-area-inset-left)) !important; padding-right: max(16px, env(safe-area-inset-right)) !important; }
+.warehouse-terminal-header > div:first-child > div:first-child { box-shadow: 0 3px 0 color-mix(in srgb, var(--accent-ink) 18%, transparent); }
+.warehouse-terminal-content { width: 100%; }
+.warehouse-terminal-tab { min-width: 132px; justify-content: center; border-radius: 14px !important; cursor: pointer; }
+.warehouse-terminal-card, .warehouse-terminal .crd {
+  background: var(--bg2);
+  border: 1px solid color-mix(in srgb, var(--bd) 86%, var(--accent-strong));
+  border-radius: 20px;
+  box-shadow: 0 8px 22px rgba(47, 58, 62, .06);
+}
+.warehouse-terminal .fi, .warehouse-terminal .fsl { background: var(--bg2); }
+@media (max-width: 640px) {
+  .warehouse-terminal-content { padding: 14px 12px 40px !important; }
+  .warehouse-terminal-card { padding: 15px !important; }
+  .warehouse-terminal-tab { flex: 1; min-width: 0; }
+}
+
+.warehouse-terminal-mark { position: relative; color: var(--accent-ink); }
+.warehouse-terminal-qr {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  padding: 2px;
+  border-radius: 5px;
+  background: var(--bg2);
+  color: var(--tx);
+  box-shadow: 0 1px 4px rgba(41, 61, 74, .18);
 }

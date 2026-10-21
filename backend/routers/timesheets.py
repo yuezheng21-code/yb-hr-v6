@@ -14,12 +14,21 @@ from backend.database import get_db
 from backend.models.timesheet import Timesheet
 from backend.models.employee import Employee
 from backend.models.user import User
+from backend.models.verification import VerificationCase
 from backend.schemas.timesheet import TimesheetCreate, TimesheetUpdate, TimesheetOut, TimesheetRejectIn
 from backend.middleware.auth import get_current_user
 from backend.services.settlement_calc import calc_settlement, calc_shift_bonus_rate, compute_hours
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.compliance import ARBZG
-from backend.services.access import require_employee_access, require_permission, scoped_employee_related, scoped_employees
+from backend.services.access import (effective_warehouse_codes, require_employee_access,
+                                     require_employee_assignment_scope, require_permission,
+                                     scoped_employee_related, scoped_employees)
+from backend.services.verification_cases import (
+    ensure_timesheet_verification_cases,
+    fully_confirmed_reference_ids,
+    timesheet_verification_kinds,
+    timesheet_tripartite_verified_condition,
+)
 
 router = APIRouter(prefix="/api/v1/timesheets", tags=["timesheets"])
 
@@ -28,14 +37,20 @@ def _next_ts_no(db: Session) -> str:
     return next_sequence_no(db, Timesheet, Timesheet.ts_no, make_prefix("TS"))
 
 
-def _apply_row_filter(stmt, user: User):
-    """Use the same supplier, warehouse, business-line, and zone scope as employees."""
-    return scoped_employee_related(stmt, user, Timesheet.employee_id)
+def _apply_row_filter(stmt, user: User, db: Session):
+    """Scope rows by both employee ownership and the row's actual warehouse."""
+    stmt = scoped_employee_related(stmt, user, Timesheet.employee_id)
+    visible = effective_warehouse_codes(db, user)
+    if visible is not None:
+        stmt = stmt.where(
+            Timesheet.warehouse_code.in_(visible) if visible else Timesheet.id == -1
+        )
+    return stmt
 
 
 def _get_scoped_timesheet(db: Session, ts_id: int, user: User) -> Timesheet:
     require_permission(user, "employees.read")
-    ts = db.scalar(_apply_row_filter(select(Timesheet).where(Timesheet.id == ts_id), user))
+    ts = db.scalar(_apply_row_filter(select(Timesheet).where(Timesheet.id == ts_id), user, db))
     if ts is None:
         raise HTTPException(404, "Timesheet not found")
     return ts
@@ -68,6 +83,12 @@ def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = Fa
         setattr(ts, k, v)
 
 
+def _timesheet_fully_confirmed(db: Session, ts: Timesheet) -> bool:
+    return ts.id in fully_confirmed_reference_ids(
+        db, "timesheet", {ts.id: timesheet_verification_kinds(ts)}
+    )
+
+
 @router.get("", response_model=list[TimesheetOut])
 def list_timesheets(
     status: Optional[str] = Query(None),
@@ -82,7 +103,7 @@ def list_timesheets(
 ):
     require_permission(user, "employees.read")
     stmt = select(Timesheet).order_by(Timesheet.work_date.desc(), Timesheet.id.desc())
-    stmt = _apply_row_filter(stmt, user)
+    stmt = _apply_row_filter(stmt, user, db)
     if status:
         stmt = stmt.where(Timesheet.approval_status == status)
     if date_from:
@@ -108,8 +129,13 @@ def create_timesheet(
         raise HTTPException(403, "Forbidden")
 
     emp = require_employee_access(db, body.employee_id, user)
+    warehouse_code = body.warehouse_code or emp.primary_warehouse
+    require_employee_assignment_scope(
+        db, user, supplier_id=emp.supplier_id, warehouse=warehouse_code, biz_line=emp.biz_line
+    )
 
     data = body.model_dump()
+    data["warehouse_code"] = warehouse_code
     effective_rate = data.pop("base_rate", 0.0) or (emp.hourly_rate or 0.0)
     ts = Timesheet(
         **data,
@@ -145,6 +171,14 @@ def batch_create_timesheets(
         except HTTPException:
             continue
         bdata = body.model_dump()
+        warehouse_code = body.warehouse_code or emp.primary_warehouse
+        try:
+            require_employee_assignment_scope(
+                db, user, supplier_id=emp.supplier_id, warehouse=warehouse_code, biz_line=emp.biz_line
+            )
+        except HTTPException:
+            continue
+        bdata["warehouse_code"] = warehouse_code
         b_rate = bdata.pop("base_rate", 0.0) or (emp.hourly_rate or 0.0)
         ts = Timesheet(
             **bdata,
@@ -175,7 +209,9 @@ def batch_approve(
         raise HTTPException(403, "Forbidden")
     require_permission(user, "employees.read")
     count = 0
-    stmt = _apply_row_filter(select(Timesheet).where(Timesheet.id.in_(ids or [-1])), user)
+    blocked_unverified = 0
+    verification_cases_created = 0
+    stmt = _apply_row_filter(select(Timesheet).where(Timesheet.id.in_(ids or [-1])), user, db)
     for ts in db.scalars(stmt).all():
         now = datetime.utcnow()
         if ts.approval_status == "wh_pending" and user.role in {"admin", "wh", "mgr"}:
@@ -184,12 +220,17 @@ def batch_approve(
             ts.wh_approved_at = now
             count += 1
         elif ts.approval_status == "fin_pending" and user.role in {"admin", "fin"}:
+            verification_cases_created += ensure_timesheet_verification_cases(db, ts, created_by=user.id)
+            if not _timesheet_fully_confirmed(db, ts):
+                blocked_unverified += 1
+                continue
             ts.approval_status = "booked"
             ts.fin_approver = user.display_name
             ts.fin_approved_at = now
             count += 1
     db.commit()
-    return {"approved": count}
+    return {"approved": count, "blocked_unverified": blocked_unverified,
+            "verification_cases_created": verification_cases_created}
 
 
 @router.get("/zeitkonto-summary")
@@ -206,6 +247,7 @@ def zeitkonto_summary(
         raise HTTPException(403, "Forbidden")
     require_permission(user, "employees.read")
 
+    visible_warehouses = effective_warehouse_codes(db, user)
     stmt = (
         select(
             Employee.id.label("employee_id"),
@@ -217,7 +259,17 @@ def zeitkonto_summary(
             func.coalesce(func.max(Timesheet.hours), 0).label("daily_max"),
             func.count(Timesheet.id).label("shift_count"),
         )
-        .outerjoin(Timesheet, (Timesheet.employee_id == Employee.id) & (Timesheet.approval_status == "booked"))
+        .outerjoin(
+            Timesheet,
+            (Timesheet.employee_id == Employee.id)
+            & (Timesheet.approval_status == "booked")
+            & timesheet_tripartite_verified_condition()
+            & (
+                Timesheet.warehouse_code.in_(visible_warehouses)
+                if visible_warehouses is not None
+                else True
+            ),
+        )
         .where(Employee.status == "active")
         .group_by(Employee.id, Employee.name, Employee.grade, Employee.biz_line, Employee.primary_warehouse)
         .order_by(Employee.name)
@@ -269,7 +321,7 @@ def export_timesheets(
     require_permission(user, "employees.read")
 
     stmt = select(Timesheet).order_by(Timesheet.work_date.desc())
-    stmt = _apply_row_filter(stmt, user)
+    stmt = _apply_row_filter(stmt, user, db)
     if status:
         stmt = stmt.where(Timesheet.approval_status == status)
     if date_from:
@@ -339,9 +391,12 @@ def submit_timesheet(
     if user.role not in {"admin", "hr", "wh", "mgr"}:
         raise HTTPException(403, "Only admin, hr, wh, and mgr roles can submit timesheets")
     ts = _get_scoped_timesheet(db, ts_id, user)
-    if ts.approval_status != "draft":
-        raise HTTPException(400, "Only draft timesheets can be submitted")
+    if ts.approval_status not in {"draft", "rejected"}:
+        raise HTTPException(400, "Only draft or rejected timesheets can be submitted")
+    was_rejected = ts.approval_status == "rejected"
+    ensure_timesheet_verification_cases(db, ts, created_by=user.id, force_revision=was_rejected)
     ts.approval_status = "wh_pending"
+    ts.reject_reason = None
     ts.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(ts)
@@ -372,18 +427,16 @@ def approve_timesheet(
     elif ts.approval_status == "fin_pending":
         if user.role not in {"admin", "fin"}:
             raise HTTPException(403, "Only finance can approve at this step")
+        verification_cases_created = ensure_timesheet_verification_cases(db, ts, created_by=user.id)
+        if not _timesheet_fully_confirmed(db, ts):
+            if verification_cases_created:
+                db.commit()
+            raise HTTPException(409, "工人、甲方、公司三方核验尚未全部确认，完成核验后才能入账")
         ts.approval_status = "booked"
         ts.fin_approver = user.display_name
         ts.fin_approved_at = now
     elif ts.approval_status == "draft":
-        # Admin can fast-track
-        if user.role != "admin":
-            raise HTTPException(400, "Submit first before approving")
-        ts.approval_status = "booked"
-        ts.wh_approver = user.display_name
-        ts.wh_approved_at = now
-        ts.fin_approver = user.display_name
-        ts.fin_approved_at = now
+        raise HTTPException(409, "请先提交工时记录；需要完成工人、甲方、公司三方核验后才能入账")
     else:
         raise HTTPException(400, f"Cannot approve from status '{ts.approval_status}'")
 

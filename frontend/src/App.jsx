@@ -37,6 +37,8 @@ import Sop from './pages/Sop.jsx';
 import Landing from './pages/Landing.jsx';
 import Leads from './pages/Leads.jsx';
 import Finance from './pages/Finance.jsx';
+import DeliverySetup from './pages/DeliverySetup.jsx';
+import StaffingAssignments from './pages/StaffingAssignments.jsx';
 import MyPayslips from './pages/MyPayslips.jsx';
 import PersonnelChanges from './pages/PersonnelChanges.jsx';
 import WorkerMobilePortal from './pages/WorkerMobilePortal.jsx';
@@ -50,7 +52,7 @@ const PATH_TO_KEY = {
   '/commissions': 'commissions', '/suppliers': 'suppliers', '/warehouses': 'warehouses',
   '/logs': 'logs', '/dispatch': 'dispatch', '/talent': 'talent',
   '/recruit': 'recruit', '/messages': 'messages', '/integrations': 'integrations', '/admin': 'admin',
-  '/operations': 'operations', '/performance': 'performance',
+  '/operations': 'operations', '/performance': 'performance', '/delivery-setup': 'delivery_setup', '/staffing': 'staffing',
   '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/finance': 'finance', '/my-payslips': 'my_payslips',
   '/users': 'users', '/settings': 'settings',
   '/client-bi': 'client_bi', '/client-preview': 'client_preview',
@@ -147,6 +149,8 @@ export default function App() {
         <Route path="/employees/:id" element={<ProtectedRoute><PersonnelFile {...props} /></ProtectedRoute>} />
         <Route path="/personnel-changes" element={<ProtectedRoute><PersonnelChanges {...props} /></ProtectedRoute>} />
         <Route path="/finance" element={<ProtectedRoute><Finance {...props} /></ProtectedRoute>} />
+        <Route path="/delivery-setup" element={<ProtectedRoute><DeliverySetup {...props} /></ProtectedRoute>} />
+        <Route path="/staffing" element={<ProtectedRoute><StaffingAssignments {...props} /></ProtectedRoute>} />
         <Route path="/my-payslips" element={<ProtectedRoute><MyPayslips {...props} /></ProtectedRoute>} />
         <Route path="/leads" element={<ProtectedRoute><Leads {...props} /></ProtectedRoute>} />
         <Route path="/templates" element={<ProtectedRoute><Templates {...props} /></ProtectedRoute>} />

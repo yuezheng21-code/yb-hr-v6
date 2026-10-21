@@ -31,6 +31,8 @@ export const NAV_ITEMS = [
   { key: 'sop',             icon: BookOpen, labelKey: 'nav.sop',            roles: ['admin','hr','wh','fin','mgr','sup','worker'] },
   { sep: true },
   { key: 'leads',           icon: Inbox, labelKey: 'nav.leads',            roles: ['admin','hr','mgr','fin'] },
+  { key: 'delivery_setup',  icon: FileSignature, label: '客户合同与工作包', roles: ['admin','hr','mgr','fin'] },
+  { key: 'staffing',        icon: Users, label: '人员派工', roles: ['admin','hr','mgr','wh','sup'] },
   { key: 'quotations',      icon: FileText, labelKey: 'nav.quotations',       roles: ['admin','hr','mgr','fin'] },
   { key: 'referrals',       icon: Gift, labelKey: 'nav.referrals',        roles: ['admin','hr','mgr'] },
   { key: 'commissions',     icon: BadgePercent, labelKey: 'nav.commissions',      roles: ['admin','fin'] },

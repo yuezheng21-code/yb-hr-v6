@@ -4,6 +4,16 @@ import { useToast } from '../../context/ToastContext.jsx';
 import { Loading } from '../../components/Spinner.jsx';
 import { timeAgo } from './shared.js';
 
+const FINANCE_DATEV_TYPES = [
+  ['cash_receipt', '关联正式账单的现金收据（应收核销）'],
+  ['supplier_invoice', '供应商进项发票'], ['expense_voucher', '开支凭证'],
+  ['reimbursement_voucher', '员工报销'], ['commission_invoice', '佣金账单'],
+  ['commission_statement', '佣金结算'], ['customer_refund', '客户退款'],
+];
+const FINANCE_DATEV_TAXES = [
+  ['standard', '常规'], ['reverse_charge', '反向征收'], ['no_vat', '无 VAT'], ['mixed', '混合'],
+];
+
 const GROUPS = [
   { title: '公司', items: [
     ['company_name', '公司名称', 'text'],
@@ -28,10 +38,11 @@ const GROUPS = [
     ['datev_mandant_nr', 'Mandantennummer 客户编号', 'text'],
     ['datev_skr', '科目表 SKR（03 / 04）', 'text'],
     ['datev_fiscal_year_start', '财年开始月份', '月'],
-    ['datev_revenue_account', '收入科目 19%（SKR03 8400 / SKR04 4400）', 'text'],
-    ['datev_revenue_rc_account', '§ 13b 收入科目（SKR03 8337 / SKR04 4337）', 'text'],
-    ['datev_expense_account', '外包劳务费用科目（SKR03 4780 / SKR04 6780）', 'text'],
-    ['datev_expense_bu', '费用 BU-Schlüssel（19% 进项税 = 9）', 'text'],
+    ['datev_account_length', 'DATEV Sachkontenlänge（4–8）', '位'],
+    ['datev_revenue_account', '账单默认收入科目（请按税务师确认）', 'text'],
+    ['datev_revenue_rc_account', '§ 13b 收入科目（请按税务师确认）', 'text'],
+    ['datev_expense_account', '供应商结算费用科目（请按税务师确认）', 'text'],
+    ['datev_expense_bu', '供应商结算 BU-Schlüssel（税务师提供）', 'text'],
     ['datev_debitor_start', '债务人编号起始', ''],
     ['datev_kreditor_start', '债权人编号起始', ''],
     ['lodas_la_hours', 'LODAS Lohnart：工时', 'text'],
@@ -80,6 +91,20 @@ export default function Settings({ token, user }) {
     if (unit === '%' && v !== '') v = v / 100;
     setDirty({ ...dirty, [k]: v });
   };
+  const financeMappings = dirty.datev_finance_mappings ?? config.datev_finance_mappings ?? [];
+  const updateFinanceMapping = (index, key, value) => setDirty(prev => {
+    const current = prev.datev_finance_mappings ?? config.datev_finance_mappings ?? [];
+    return { ...prev, datev_finance_mappings: current.map((row, i) => i === index ? { ...row, [key]: value } : row) };
+  });
+  const addFinanceMapping = () => setDirty(prev => ({
+    ...prev,
+    datev_finance_mappings: [...(prev.datev_finance_mappings ?? config.datev_finance_mappings ?? []),
+      { doc_type: 'expense_voucher', direction: 'payable', tax_treatment: 'standard', vat_rate: 19, category: '', payment_method: '', account: '', bu: '' }],
+  }));
+  const removeFinanceMapping = index => setDirty(prev => ({
+    ...prev,
+    datev_finance_mappings: (prev.datev_finance_mappings ?? config.datev_finance_mappings ?? []).filter((_, i) => i !== index),
+  }));
   const save = async () => {
     const body = Object.fromEntries(Object.entries(dirty).filter(([, v]) => v !== '' && !Number.isNaN(v)));
     if (!Object.keys(body).length) return;
@@ -124,6 +149,45 @@ export default function Settings({ token, user }) {
           ))}
         </div>
       ))}
+      <div className="mz-card">
+        <div className="mz-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+          <div className="mz-card-t">DATEV 费用、收付款与佣金映射</div>
+          <button className="mz-btn mz-btn-s" onClick={addFinanceMapping}>添加规则</button>
+        </div>
+        <div className="mz-hint" style={{ marginBottom: 12 }}>
+          科目和 BU-Schlüssel 请由税务师确认后填写。规则按凭证类型、方向、税务标记和 VAT 税率匹配；费用类别可用于细分科目，留空时作为该类凭证的通用规则。客户退款和现金收据还要按实际资金方式配置银行/现金科目。已关联正式账单的现金收据会冲销客户应收并借记该收款科目，不重复记收入或 VAT；未关联账单的收据会阻止整期导出，需先关联账单或另行设计经复核的直接销售规则。导出期间只要有一条凭证缺少规则，DATEV 导出会停止并显示缺项。
+        </div>
+        {!financeMappings.length && <div className="mz-empty">尚无映射。添加税务师提供的规则后，收付款、费用、进项发票、报销和佣金凭证才能导出。</div>}
+        {financeMappings.map((row, index) => (
+          <div key={index} className="mz-card" style={{ padding: 10, margin: '10px 0', background: 'var(--bg2, transparent)' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 8 }}>
+              <label className="mz-field"><span>凭证类型</span><select className="mz-select" value={row.doc_type || 'expense_voucher'} onChange={e => {
+                const docType = e.target.value;
+                updateFinanceMapping(index, 'doc_type', docType);
+                if (docType === 'cash_receipt') updateFinanceMapping(index, 'direction', 'receivable');
+                else if (docType !== 'commission_statement') updateFinanceMapping(index, 'direction', 'payable');
+                if (docType === 'customer_refund') { updateFinanceMapping(index, 'direction', 'payable'); updateFinanceMapping(index, 'tax_treatment', 'no_vat'); updateFinanceMapping(index, 'vat_rate', 0); updateFinanceMapping(index, 'category', ''); updateFinanceMapping(index, 'payment_method', 'bank_transfer'); }
+                else if (docType === 'cash_receipt') { updateFinanceMapping(index, 'tax_treatment', 'no_vat'); updateFinanceMapping(index, 'vat_rate', 0); updateFinanceMapping(index, 'category', ''); updateFinanceMapping(index, 'payment_method', 'bank_transfer'); }
+                else updateFinanceMapping(index, 'payment_method', '');
+              }}>{FINANCE_DATEV_TYPES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+              <label className="mz-field"><span>收支方向</span><select className="mz-select" value={row.direction || 'payable'} disabled={row.doc_type !== 'commission_statement'} onChange={e => updateFinanceMapping(index, 'direction', e.target.value)}>
+                <option value="payable">应付</option><option value="receivable">应收</option>
+              </select></label>
+              <label className="mz-field"><span>税务标记</span><select className="mz-select" value={row.tax_treatment || 'standard'} disabled={['customer_refund', 'cash_receipt'].includes(row.doc_type)} onChange={e => updateFinanceMapping(index, 'tax_treatment', e.target.value)}>
+                {FINANCE_DATEV_TAXES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              </select></label>
+              <label className="mz-field"><span>VAT %</span><input className="mz-input" type="number" step="0.01" min="0" max="27" value={row.vat_rate ?? 0} disabled={['customer_refund', 'cash_receipt'].includes(row.doc_type)} onChange={e => updateFinanceMapping(index, 'vat_rate', e.target.value === '' ? '' : Number(e.target.value))} /></label>
+              <label className="mz-field"><span>费用类别（可选）</span><input className="mz-input" value={row.category || ''} disabled={['customer_refund', 'cash_receipt'].includes(row.doc_type)} placeholder="如：住宿" onChange={e => updateFinanceMapping(index, 'category', e.target.value)} /></label>
+              <label className="mz-field"><span>{row.doc_type === 'cash_receipt' ? '收款方式' : '退款付款方式'}</span><select className="mz-select" value={row.payment_method || ''} disabled={!['customer_refund', 'cash_receipt'].includes(row.doc_type)} onChange={e => updateFinanceMapping(index, 'payment_method', e.target.value)}>
+                <option value="">不适用</option><option value="bank_transfer">银行转账</option><option value="cash">现金</option><option value="card">银行卡</option><option value="other">其他</option>
+              </select></label>
+              <label className="mz-field"><span>{row.doc_type === 'cash_receipt' ? '收款账户（银行/现金）' : row.doc_type === 'customer_refund' ? '退款账户（银行/现金）' : '对方科目'}</span><input className="mz-input" inputMode="numeric" value={row.account || ''} placeholder="税务师提供" onChange={e => updateFinanceMapping(index, 'account', e.target.value)} /></label>
+              <label className="mz-field"><span>BU-Schlüssel</span><input className="mz-input" inputMode="numeric" maxLength={4} value={row.bu || ''} disabled={['customer_refund', 'cash_receipt'].includes(row.doc_type)} placeholder="4 位；无则留空" onChange={e => updateFinanceMapping(index, 'bu', e.target.value)} /></label>
+            </div>
+            <div className="mz-actions" style={{ justifyContent: 'flex-end', marginTop: 8 }}><button className="mz-btn mz-btn-s" onClick={() => removeFinanceMapping(index)}>删除规则</button></div>
+          </div>
+        ))}
+      </div>
       <div className="mz-hint">所有修改都会写入审计日志（修改前 → 修改后）。</div>
     </div>
   );

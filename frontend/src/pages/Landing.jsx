@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useLang } from '../context/LangContext.jsx';
+import { HardHat } from 'lucide-react';
 import '../styles/landing.css';
 
 /*
@@ -224,7 +225,7 @@ export default function Landing({ onLogin }) {
       <header className="lp-nav">
         <div className="lp-wrap lp-nav-in">
           <button className="lp-brand" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
-            <span className="lp-logo">{name.slice(0, 1)}</span><span>{name}</span>
+            <span className="lp-logo"><HardHat size={18} strokeWidth={2.3} /></span><span>{name}</span>
           </button>
           <nav className={`lp-links ${menu ? 'open' : ''}`}>
             {['services', 'approach', 'business', 'jobs'].map(k => <button key={k} onClick={() => go(k)}>{t.nav[k]}</button>)}
@@ -241,6 +242,28 @@ export default function Landing({ onLogin }) {
 
       <section className="lp-hero">
         <div className="lp-wrap">
+          <div className="lp-hero-sticker" aria-hidden="true">
+            <svg viewBox="0 0 220 190" role="presentation">
+              <ellipse cx="112" cy="171" rx="78" ry="10" fill="#263b49" opacity=".13" />
+              <rect x="22" y="126" width="46" height="40" rx="8" fill="#e8a244" stroke="#293d4a" strokeWidth="3" />
+              <path d="M44 127v38M24 141h42" fill="none" stroke="#fff5df" strokeWidth="4" />
+              <rect x="157" y="132" width="37" height="34" rx="7" fill="#d88935" stroke="#293d4a" strokeWidth="3" />
+              <path d="M175 133v32M159 145h33" fill="none" stroke="#fff5df" strokeWidth="3" />
+              <rect x="77" y="105" width="72" height="64" rx="22" fill="#365262" stroke="#293d4a" strokeWidth="4" />
+              <path d="M91 115l22 10 22-10 13 48H79z" fill="#f1b553" stroke="#293d4a" strokeWidth="3" strokeLinejoin="round" />
+              <path d="M93 141h40M96 151h34" stroke="#fff5df" strokeWidth="5" strokeLinecap="round" />
+              <rect x="83" y="46" width="62" height="75" rx="27" fill="#fff9ed" stroke="#293d4a" strokeWidth="4" />
+              <path d="M83 64c1-26 14-41 31-41s30 15 31 41" fill="#f1b553" stroke="#293d4a" strokeWidth="4" />
+              <path d="M74 63c20-8 72-8 91 0l-4 13c-26-6-57-6-83 0z" fill="#e69b3a" stroke="#293d4a" strokeWidth="4" strokeLinejoin="round" />
+              <circle cx="101" cy="88" r="3.6" fill="#293d4a" />
+              <circle cx="128" cy="88" r="3.6" fill="#293d4a" />
+              <path d="M104 100q10 10 21 0" fill="none" stroke="#293d4a" strokeWidth="3.5" strokeLinecap="round" />
+              <circle cx="92" cy="98" r="5" fill="#efb2a1" opacity=".75" />
+              <circle cx="138" cy="98" r="5" fill="#efb2a1" opacity=".75" />
+              <path d="M151 120l14-8 9 14-14 8z" fill="#fff9ed" stroke="#293d4a" strokeWidth="3" />
+            </svg>
+            <span>WAREHOUSE TEAM</span>
+          </div>
           <div className="lp-kicker">{t.hero.kicker}</div>
           <h1>{t.hero.title}</h1>
           <p>{t.hero.sub}</p>

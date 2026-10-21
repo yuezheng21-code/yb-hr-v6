@@ -434,15 +434,17 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
     try {
       let mapping = null;
       if (srcForm.field_mapping) mapping = JSON.parse(srcForm.field_mapping);
-      const body = { ...srcForm, field_mapping: mapping };
+      const operatorMapping = srcForm.operator_mapping ? JSON.parse(srcForm.operator_mapping) : null;
+      const body = { ...srcForm, field_mapping: mapping, operator_mapping: operatorMapping, auto_confirm: false };
       if (srcForm.id) {
         await api(`/api/v1/ops/sources/${srcForm.id}`, { method: 'PUT', body, token });
       } else {
         const r = await api('/api/v1/ops/sources', { method: 'POST', body, token });
         setNewKey(r.api_key);
       }
+      await api('/api/v1/ops/logs/rematch', { method: 'POST', token });
       setSrcForm(null); load();
-    } catch (e) { showToast(e.message.includes('JSON') ? '字段映射不是合法 JSON' : e.message, 'err'); }
+    } catch (e) { showToast(e.message.includes('JSON') ? '字段映射或操作员映射不是合法 JSON' : e.message, 'err'); }
   };
   const rotate = async (id) => {
     if (!window.confirm('重新生成密钥后旧密钥立即失效，确定？')) return;
@@ -451,7 +453,9 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
   };
   const delSource = async (id) => {
     if (!window.confirm('删除该接入源？')) return;
-    await api(`/api/v1/ops/sources/${id}`, { method: 'DELETE', token }); load();
+    try {
+      await api(`/api/v1/ops/sources/${id}`, { method: 'DELETE', token }); load();
+    } catch (e) { showToast(e.message, 'err'); }
   };
   const addAlias = async (preset) => {
     const body = preset || aliasForm;
@@ -467,7 +471,7 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
   const syncContainers = async () => {
     try {
       const r = await api('/api/v1/ops/sync/containers', { method: 'POST', body: syncRange, token });
-      showToast(`同步 ${r.containers} 个柜，新增 ${r.created} 条作业记录（已存在 ${r.skipped_existing}）`);
+      showToast(`同步 ${r.containers} 个柜，新增 ${r.created} 条作业记录、${r.verification_cases_created} 个待核验项（已存在 ${r.skipped_existing}，未完成员工映射 ${r.incomplete_worker_mappings || 0}）`);
     } catch (e) { showToast(e.message, 'err'); }
   };
 
@@ -493,12 +497,12 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
         <div className="cd" style={{ padding: 14, marginBottom: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
             <div className="fw6">外部系统接入（API Key）</div>
-            <button className="b bga xs ml" onClick={() => setSrcForm({ name: '', system: 'generic', default_warehouse: '', default_client: '', field_mapping: '', auto_confirm: false, enabled: true, scopes: ['ops:write'] })}>+ 新建接入源</button>
+            <button className="b bga xs ml" onClick={() => setSrcForm({ name: '', system: 'generic', default_warehouse: '', default_client: '', field_mapping: '', operator_mapping: '', enabled: true, scopes: ['ops:write'] })}>+ 新建接入源</button>
           </div>
           <div className="tm" style={{ fontSize: 11, lineHeight: 1.7, marginBottom: 8 }}>
             WMS 或中间件（马帮/领星/易仓 的开放 API 拉取后、或自建脚本、Zapier/Make）调用：<br />
-            <code>POST {origin}/api/v1/ops/ingest</code>　Header <code>X-API-Key: ybk_…</code>　Body <code>{'{"records":[{"task_id":"T1","operator":"zhang01","op_type":"拣货","qty":120,"date":"2026-10-08"}]}'}</code><br />
-            加 <code>?dry_run=true</code> 只校验不入库；以 task_id/作业单号 幂等去重。
+            <code>POST {origin}/api/v1/ops/ingest</code>　Header <code>X-API-Key: ybk_…</code>　Body <code>{'{"records":[{"external_ref":"T1","operator":"zhang01","op_type":"拣货","qty":120,"date":"2026-10-08"}]}'}</code><br />
+            加 <code>?dry_run=true</code> 只校验不入库；<code>external_ref</code> 必填并按接入源与仓库隔离去重。每条只导入待核验数据，工人、甲方、公司分别确认后才进入结算。
           </div>
           <details style={{ fontSize: 11, lineHeight: 1.8, marginBottom: 8 }}>
             <summary className="fw6" style={{ cursor: 'pointer' }}>对接 YBKPI（ybkpi.com）/ 卸柜记录软件：接口说明</summary>
@@ -508,7 +512,7 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
               · 推送作业记录（ops:write）：<code>POST {origin}/api/v1/ext/operations</code>，格式同上<br />
               · 推送装卸柜记录（containers:write）：<code>POST {origin}/api/v1/ext/containers</code><br />
               <code>{'{"records":[{"external_id":"C-1","container_no":"MSKU1234567","work_date":"2026-10-08","container_type":"40HC","load_type":"unload","start_time":"08:00","end_time":"10:30","workers":["YB-2026-001","zhang01"]}]}'}</code><br />
-              　workers 填工号或该系统的操作员账号（在下方「账号映射」中绑定）；同一 external_id 再推送会更新未审批的记录；勾选「自动确认」直接记为仓库已审批，之后可用「卸柜记录同步」转为作业记录。<br />
+              　workers 填工号或该接入源映射的操作员账号；同一接入源、同一仓库、同一 external_id 再推送会更新待审批记录。外部推送不会代替任何一方核验；仓库审批后用「卸柜记录同步」生成工人级工时/计件核验记录。<br />
               · 读取人员信息（employees:read）：<code>GET {origin}/api/v1/ext/employees?status=active&format=json|csv&updated_since=2026-10-01T00:00:00</code><br />
               　只返回工号、姓名、状态、仓库、岗位、等级、业务线、来源、供应商、入离职日期、该系统操作员账号；不含电话、证件、税号、银行与薪资。
             </div>
@@ -518,16 +522,16 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
             <button className="b bgh xs" style={{ marginLeft: 8 }} onClick={() => { navigator.clipboard?.writeText(newKey); showToast('已复制'); }}>复制</button>
           </div>}
           <div className="tw"><div className="ts"><table>
-            <thead><tr><th>名称</th><th>系统</th><th>权限</th><th>密钥前缀</th><th>默认仓库/客户</th><th>自动确认</th><th>累计接收</th><th>最近推送</th><th>状态</th><th></th></tr></thead>
+            <thead><tr><th>名称</th><th>系统</th><th>权限</th><th>密钥前缀</th><th>默认仓库/客户</th><th>核验方式</th><th>累计接收</th><th>最近推送</th><th>状态</th><th></th></tr></thead>
             <tbody>{sources.map(s => (
               <tr key={s.id}>
                 <td className="fw6">{s.name}</td><td>{systems[s.system] || s.system}</td>
                 <td style={{ fontSize: 11 }}>{(s.scopes || []).map(x => scopes[x] || x).join('、')}</td><td className="mn">{s.key_prefix}…</td>
-                <td>{s.default_warehouse || '—'} / {s.default_client || '—'}</td><td>{s.auto_confirm ? '✓' : '—'}</td>
+                <td>{s.default_warehouse || '—'} / {s.default_client || '—'}</td><td>工人 · 甲方 · 公司</td>
                 <td className="mn">{s.total_received}</td><td className="tm">{s.last_used_at ? s.last_used_at.slice(0, 16).replace('T', ' ') : '—'}</td>
                 <td style={{ color: s.enabled ? 'var(--gn)' : 'var(--rd)' }}>{s.enabled ? '启用' : '停用'}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>
-                  <button className="b bgh xs" onClick={() => setSrcForm({ ...s, field_mapping: s.field_mapping ? JSON.stringify(s.field_mapping) : '' })}>编辑</button>
+                  <button className="b bgh xs" onClick={() => setSrcForm({ ...s, field_mapping: s.field_mapping ? JSON.stringify(s.field_mapping) : '', operator_mapping: s.operator_mapping ? JSON.stringify(s.operator_mapping) : '' })}>编辑</button>
                   <button className="b bgh xs" onClick={() => rotate(s.id)}>↻ 密钥</button>
                   <button className="b bgh xs" onClick={() => delSource(s.id)}>删除</button>
                 </td>
@@ -539,8 +543,8 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
 
       {/* Alias mapping */}
       <div className="cd" style={{ padding: 14 }}>
-        <div className="fw6" style={{ marginBottom: 6 }}>WMS 操作员账号 ↔ 员工 映射</div>
-        <div className="tm" style={{ fontSize: 11, marginBottom: 8 }}>WMS 里的操作员账号（如 zhang01）与花名册员工不一致时，在此映射；保存后自动重新匹配历史未匹配记录。</div>
+        <div className="fw6" style={{ marginBottom: 6 }}>全局 WMS 操作员账号 ↔ 员工备用映射</div>
+        <div className="tm" style={{ fontSize: 11, marginBottom: 8 }}>接入源内配置的仓库专属映射优先；此处全局别名作为备用映射。保存后会重新匹配历史未匹配记录。</div>
         {unmatched.length > 0 && (
           <div className="alert alert-og" style={{ fontSize: 11, marginBottom: 8 }}>
             <div className="fw6" style={{ marginBottom: 4 }}>待映射账号（{unmatched.length}）</div>
@@ -600,6 +604,9 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
               <input className="fi" value={srcForm.default_client || ''} onChange={e => setSrcForm({ ...srcForm, default_client: e.target.value })} /></div>
             <div className="fg ful"><label className="fl">字段映射 JSON（可选）</label>
               <input className="fi" value={srcForm.field_mapping || ''} onChange={e => setSrcForm({ ...srcForm, field_mapping: e.target.value })} placeholder='{"operator":"opUser","qty":"pcs"}' /></div>
+            <div className="fg ful"><label className="fl">本接入源操作员映射 JSON（外部账号 → 员工工号，仅限默认仓库）</label>
+              <input className="fi" value={srcForm.operator_mapping || ''} onChange={e => setSrcForm({ ...srcForm, operator_mapping: e.target.value })} placeholder='{"wms_user_01":"YB-2026-001"}' />
+              <div className="tm" style={{ fontSize: 11, marginTop: 4 }}>此映射按接入源和仓库单独保存，优先于全局别名；修改后可重新匹配未匹配记录。</div></div>
             <div className="fg ful"><label className="fl">权限范围</label>
               <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
                 {Object.entries(scopes).map(([k, v]) => (
@@ -609,8 +616,7 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
                     {v} <span className="tm mn">{k}</span></label>
                 ))}
               </div></div>
-            <div className="fg"><label className="fl">
-              <input type="checkbox" checked={!!srcForm.auto_confirm} onChange={e => setSrcForm({ ...srcForm, auto_confirm: e.target.checked })} /> 推送后自动确认</label></div>
+            <div className="fg ful"><div className="alert alert-og" style={{ fontSize: 11, margin: 0 }}>数据推送后保持待核验状态。工人、甲方和公司分别确认；全部确认后才允许入账或计入客户结算。</div></div>
             <div className="fg"><label className="fl">
               <input type="checkbox" checked={!!srcForm.enabled} onChange={e => setSrcForm({ ...srcForm, enabled: e.target.checked })} /> 启用</label></div>
           </div>

@@ -1,8 +1,13 @@
 """Permission and employee row-scope checks shared by personnel endpoints."""
 from __future__ import annotations
+
 import json
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
+
 from backend.models.employee import Employee
 from backend.models.warehouse import Warehouse
 
@@ -18,6 +23,12 @@ ROLE_PERMISSIONS = {
 }
 
 APPROVAL_TYPES = {"leave", "salary", "termination"}
+WAREHOUSE_SCOPED_ROLES = {"mgr", "wh"}
+
+
+def business_date() -> date:
+    """Use the operational calendar used by German warehouse teams."""
+    return datetime.now(ZoneInfo("Europe/Berlin")).date()
 
 
 def permissions(user) -> set[str]:
@@ -36,6 +47,145 @@ def require_permission(user, permission: str) -> None:
     allowed = permissions(user)
     if "*" not in allowed and permission not in allowed:
         raise HTTPException(403, "Permission denied")
+
+
+def require_roles(user, allowed_roles: set[str], detail: str = "Forbidden") -> None:
+    """Reject a request unless its account role is explicitly allowed."""
+    if getattr(user, "role", None) not in allowed_roles:
+        raise HTTPException(403, detail)
+
+
+def _has_warehouse_constraints(user) -> bool:
+    return getattr(user, "role", None) in WAREHOUSE_SCOPED_ROLES or any(
+        getattr(user, field, None)
+        for field in ("bound_warehouse", "bound_biz_line", "bound_zone")
+    )
+
+
+def _active_staff_scope_filters(user):
+    from backend.models.domain import StaffScopeAssignment
+
+    today = business_date()
+    return (
+        StaffScopeAssignment.user_id == getattr(user, "id", -1),
+        StaffScopeAssignment.status == "active",
+        StaffScopeAssignment.effective_from <= today,
+        or_(StaffScopeAssignment.effective_until.is_(None), StaffScopeAssignment.effective_until >= today),
+    )
+
+
+def _bound_warehouse_filters(user):
+    filters = []
+    bound_warehouse = getattr(user, "bound_warehouse", None)
+    bound_biz_line = getattr(user, "bound_biz_line", None)
+    bound_zone = getattr(user, "bound_zone", None)
+    if bound_warehouse:
+        filters.append(Warehouse.code == bound_warehouse.strip().upper())
+    if bound_biz_line:
+        filters.append(Warehouse.biz_line == bound_biz_line)
+    if bound_zone:
+        filters.append(Warehouse.zone == bound_zone)
+    return filters
+
+
+def warehouse_scope_query(user):
+    """Return the effective warehouse codes, combining appointments and legacy bindings.
+
+    Active organizational appointments define a manager's warehouse scope. Legacy account
+    bindings are intersected with those appointments. If there is no active appointment,
+    legacy bindings remain the fallback; managers without either fail closed.
+    """
+    from backend.models.domain import CustomerWarehouseLink, StaffScopeAssignment
+
+    scope_filters = _active_staff_scope_filters(user)
+    has_active_appointment = select(StaffScopeAssignment.id).where(*scope_filters).exists()
+
+    region_codes = select(StaffScopeAssignment.region_code).where(
+        *scope_filters, StaffScopeAssignment.scope_type == "region"
+    )
+    customer_ids = select(StaffScopeAssignment.customer_id).where(
+        *scope_filters, StaffScopeAssignment.scope_type == "customer"
+    )
+    direct_warehouses = select(StaffScopeAssignment.warehouse_code).where(
+        *scope_filters, StaffScopeAssignment.scope_type == "warehouse"
+    )
+    assigned_codes = select(Warehouse.code).where(
+        or_(
+            Warehouse.zone.in_(region_codes),
+            Warehouse.code.in_(direct_warehouses),
+            Warehouse.code.in_(
+                select(CustomerWarehouseLink.warehouse_code).where(
+                    CustomerWarehouseLink.customer_id.in_(customer_ids)
+                )
+            ),
+        ),
+        *_bound_warehouse_filters(user),
+    )
+
+    legacy_codes = select(Warehouse.code)
+    legacy_filters = _bound_warehouse_filters(user)
+    if legacy_filters:
+        legacy_codes = legacy_codes.where(*legacy_filters)
+    else:
+        # No appointment and no legacy warehouse binding must never mean global access
+        # for warehouse or management accounts.
+        legacy_codes = legacy_codes.where(Warehouse.id == -1)
+
+    return select(Warehouse.code).where(
+        or_(
+            and_(has_active_appointment, Warehouse.code.in_(assigned_codes)),
+            and_(~has_active_appointment, Warehouse.code.in_(legacy_codes)),
+        )
+    )
+
+
+def effective_warehouse_codes(db, user) -> set[str] | None:
+    """Resolve a caller's effective warehouse scope; None means an unscoped global account."""
+    if not _has_warehouse_constraints(user):
+        return None
+    return {str(code).strip().upper() for code in db.scalars(warehouse_scope_query(user)).all()}
+
+
+def require_global_roles(user, allowed_roles: set[str]) -> None:
+    """Guard endpoints whose results are not filtered by warehouse/supplier/business line."""
+    require_roles(user, allowed_roles)
+    if user.role != "admin" and (
+        user.role in WAREHOUSE_SCOPED_ROLES
+        or any(
+            getattr(user, field, None)
+            for field in ("bound_supplier_id", "bound_warehouse", "bound_biz_line", "bound_zone")
+        )
+    ):
+        raise HTTPException(403, "Scoped account cannot access an unfiltered global endpoint")
+
+
+def require_warehouse_scope(db, user, warehouse_code: str) -> str:
+    """Validate a record warehouse against the caller's effective appointment and bindings."""
+    if not warehouse_code:
+        raise HTTPException(400, "Warehouse is required")
+    code = warehouse_code.strip().upper()
+    warehouse = db.scalar(select(Warehouse).where(Warehouse.code == code))
+    if warehouse is None:
+        raise HTTPException(400, "Unknown warehouse")
+
+    bound_warehouse = getattr(user, "bound_warehouse", None)
+    bound_zone = getattr(user, "bound_zone", None)
+    bound_biz_line = getattr(user, "bound_biz_line", None)
+    if bound_warehouse and code != bound_warehouse.strip().upper():
+        raise HTTPException(403, "Warehouse scope violation")
+    if bound_zone and warehouse.zone != bound_zone:
+        raise HTTPException(403, "Zone scope violation")
+    if bound_biz_line and warehouse.biz_line != bound_biz_line:
+        raise HTTPException(403, "Business-line scope violation")
+
+    if _has_warehouse_constraints(user) and not db.scalar(
+        select(Warehouse.code).where(
+            Warehouse.code == code,
+            Warehouse.code.in_(warehouse_scope_query(user)),
+        )
+    ):
+        raise HTTPException(403, "Warehouse scope violation")
+    return code
 
 
 def approval_types(user) -> set[str]:
@@ -59,28 +209,22 @@ def require_any_approval_permission(user) -> set[str]:
 
 
 def scoped_employees(stmt, user):
-    """Apply every configured account dimension; an unbound scoped role sees no rows."""
+    """Apply every configured account dimension; manager accounts fail closed without a scope."""
     if user.role in {"worker", "client"}:
         return stmt.where(Employee.id == -1)
 
     supplier_id = getattr(user, "bound_supplier_id", None)
-    warehouse = getattr(user, "bound_warehouse", None)
     biz_line = getattr(user, "bound_biz_line", None)
-    zone = getattr(user, "bound_zone", None)
 
     if user.role == "sup" and not supplier_id:
-        return stmt.where(Employee.id == -1)
-    if user.role == "wh" and not warehouse:
         return stmt.where(Employee.id == -1)
 
     if supplier_id:
         stmt = stmt.where(Employee.supplier_id == supplier_id)
-    if warehouse:
-        stmt = stmt.where(Employee.primary_warehouse == warehouse)
+    if _has_warehouse_constraints(user):
+        stmt = stmt.where(Employee.primary_warehouse.in_(warehouse_scope_query(user)))
     if biz_line:
         stmt = stmt.where(Employee.biz_line == biz_line)
-    if zone:
-        stmt = stmt.where(Employee.primary_warehouse.in_(select(Warehouse.code).where(Warehouse.zone == zone)))
     return stmt
 
 
@@ -102,27 +246,21 @@ def require_employee_assignment_scope(
         raise HTTPException(403, "Permission denied")
 
     bound_supplier_id = getattr(user, "bound_supplier_id", None)
-    bound_warehouse = getattr(user, "bound_warehouse", None)
     bound_biz_line = getattr(user, "bound_biz_line", None)
-    bound_zone = getattr(user, "bound_zone", None)
 
     if user.role == "sup" and not bound_supplier_id:
         raise HTTPException(403, "Supplier account is not bound")
-    if user.role == "wh" and not bound_warehouse:
-        raise HTTPException(403, "Warehouse account is not bound")
     if bound_supplier_id and supplier_id != bound_supplier_id:
         raise HTTPException(403, "Supplier scope violation")
-    if bound_warehouse and warehouse != bound_warehouse:
-        raise HTTPException(403, "Warehouse scope violation")
     if bound_biz_line and biz_line != bound_biz_line:
         raise HTTPException(403, "Business-line scope violation")
-    if bound_zone:
-        if not warehouse or not db.scalar(select(Warehouse.code).where(Warehouse.code == warehouse, Warehouse.zone == bound_zone)):
-            raise HTTPException(403, "Zone scope violation")
+    if warehouse:
+        require_warehouse_scope(db, user, warehouse)
+    elif _has_warehouse_constraints(user):
+        raise HTTPException(403, "Warehouse is outside the account's scope")
 
 
 def require_employee_access(db, employee_id: int, user, permission: str = "employees.read"):
-    from sqlalchemy import select
     require_permission(user, permission)
     employee = db.scalar(scoped_employees(select(Employee).where(Employee.id == employee_id), user))
     if employee is None:

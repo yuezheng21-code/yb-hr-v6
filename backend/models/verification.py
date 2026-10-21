@@ -32,6 +32,12 @@ class VerificationCase(Base):
     supplier_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)
     biz_line: Mapped[Optional[str]] = mapped_column(String(20), index=True)
     warehouse_code: Mapped[Optional[str]] = mapped_column(String(20), index=True)
+    work_package_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("work_packages.id"), nullable=True, index=True
+    )
+    work_assignment_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("work_assignments.id"), nullable=True, index=True
+    )
     client_name: Mapped[Optional[str]] = mapped_column(String(100))
     work_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     source_system: Mapped[Optional[str]] = mapped_column(String(40))

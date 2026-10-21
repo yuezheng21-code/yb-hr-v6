@@ -23,7 +23,7 @@ from backend.models.employee import Employee
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.schemas.clock import ClockPunchIn
-from backend.services.access import require_permission, scoped_employee_related
+from backend.services.access import effective_warehouse_codes, require_permission, scoped_employee_related
 
 router = APIRouter(prefix="/api/v1/clock", tags=["clock"])
 
@@ -231,6 +231,11 @@ def list_clock_records(
         .order_by(ClockEvent.work_date.desc(), ClockEvent.id.desc())
     )
     stmt = scoped_employee_related(stmt, user, ClockEvent.employee_id)
+    visible = effective_warehouse_codes(db, user)
+    if visible is not None:
+        stmt = stmt.where(
+            ClockEvent.warehouse_code.in_(visible) if visible else ClockEvent.id == -1
+        )
     if date_from:
         stmt = stmt.where(ClockEvent.work_date >= date_from)
     if date_to:

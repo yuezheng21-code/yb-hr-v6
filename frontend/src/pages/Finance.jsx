@@ -4,6 +4,7 @@ import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { openFile, saveFile } from './PersonnelFile.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
+import FinanceDocuments from './FinanceDocuments.jsx';
 
 const F = '/api/v1/finance';
 const eur = (v) => (v == null ? '—' : `€${Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -16,6 +17,7 @@ const TABS = [
   ['payslips', '工资条', ['admin', 'fin', 'hr']],
   ['suppliers', '供应商结算单', ['admin', 'fin', 'hr', 'mgr', 'sup']],
   ['invoices', '甲方账单', ['admin', 'fin', 'mgr']],
+  ['documents', '费用与票据', ['admin', 'fin']],
   ['customers', '客户', ['admin', 'fin', 'mgr']],
   ['datev', 'DATEV / 税务', ['admin', 'fin', 'hr']],
 ];
@@ -52,6 +54,7 @@ export default function Finance({ token, user }) {
       {tab === 'payslips' && <Payslips token={token} user={user} />}
       {tab === 'suppliers' && <SupplierStatements token={token} user={user} />}
       {tab === 'invoices' && <Invoices token={token} user={user} />}
+      {tab === 'documents' && <FinanceDocuments token={token} user={user} />}
       {tab === 'customers' && <Customers token={token} user={user} />}
       {tab === 'datev' && <Datev token={token} user={user} />}
     </div>
@@ -301,30 +304,90 @@ function Invoices({ token, user }) {
   const [customers, setCustomers] = useState([]);
   const [filter, setFilter] = useState('');
   const [newForm, setNewForm] = useState(null);
+  const [customerQuery, setCustomerQuery] = useState('');
+  const [customerLookup, setCustomerLookup] = useState(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [manualCustomer, setManualCustomer] = useState(null);
+  const [savingCustomer, setSavingCustomer] = useState(false);
   const [edit, setEdit] = useState(null);
   const canWrite = ['admin', 'fin'].includes(user.role);
   const load = () => api(`${F}/invoices`, { token }).then(setList).catch(e => showToast(e.message, 'err'));
   const lt = useListTools(list || [], { date: i => i.issue_date || (i.created_at || '').slice(0, 10) }, token);
   const COLS = [
-    { label: '发票号', value: i => i.invoice_no || `草稿 #${i.id}` }, { label: '类型', value: i => (i.kind === 'storno' ? '红字发票' : '发票') },
+    { label: '发票号', value: i => i.invoice_no || `草稿 #${i.id}` }, { label: '类型', value: i => (i.kind === 'storno' ? '红字发票' : ({ service_invoice: '服务账单', standard_invoice: '非出口账单', export_invoice: '出口账单', proforma: '形式发票', advance_invoice: '预付款账单', final_invoice: '结算账单' }[i.document_type] || '账单')) },
     { label: '客户', value: 'customer_name' }, { label: 'USt-IdNr.', value: 'customer_vat_id' },
     { label: '服务期间从', value: 'period_from', type: 'date' }, { label: '至', value: 'period_to', type: 'date' },
     { label: '开票日期', value: 'issue_date', type: 'date' }, { label: '到期', value: 'due_date', type: 'date' },
     { label: '净额', value: 'net', type: 'money', sum: true }, { label: '增值税', value: 'vat', type: 'money', sum: true }, { label: '含税', value: 'gross', type: 'money', sum: true },
-    { label: '状态', value: i => (i.overdue ? '逾期' : INV_STATUS[i.status][0]) }, { label: '收款日期', value: 'paid_at', type: 'date' }, { label: '收款金额', value: 'paid_amount', type: 'money', sum: true },
+    { label: '状态', value: i => (i.document_type === 'proforma' && i.status === 'issued' ? '形式发票已签发' : i.overdue ? '逾期' : INV_STATUS[i.status][0]) }, { label: '收款日期', value: 'paid_at', type: 'date' }, { label: '收款金额', value: 'paid_amount', type: 'money', sum: true },
   ];
   useEffect(() => { load(); api(`${F}/customers`, { token }).then(setCustomers).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const createDraft = async () => {
+  // Qonto-style company picker: show local matches immediately and debounce registry enrichment while typing.
+  useEffect(() => {
+    const q = customerQuery.trim();
+    if (!newForm || newForm.customer_id || manualCustomer || q.length < 3) {
+      setLookupBusy(false);
+      if (q.length < 3 || newForm?.customer_id) setCustomerLookup(null);
+      return undefined;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      setLookupBusy(true);
+      api(`${F}/customers/lookup?q=${encodeURIComponent(q)}`, { token })
+        .then(result => { if (active) setCustomerLookup(result); })
+        .catch(() => {})
+        .finally(() => { if (active) setLookupBusy(false); });
+    }, 450);
+    return () => { active = false; clearTimeout(timer); };
+  }, [customerQuery, Boolean(newForm), newForm?.customer_id, Boolean(manualCustomer), token]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const lookupCustomer = async () => {
+    const q = customerQuery.trim();
+    if (q.length < 2) { showToast('请输入至少 2 个字符的公司名称', 'err'); return; }
+    setLookupBusy(true);
+    try { setCustomerLookup(await api(`${F}/customers/lookup?q=${encodeURIComponent(q)}`, { token })); }
+    catch (e) { showToast(e.message, 'err'); }
+    finally { setLookupBusy(false); }
+  };
+  const chooseCustomer = (c) => {
+    setCustomerQuery(c.name);
+    setCustomerLookup(null);
+    setNewForm(prev => ({ ...prev, customer_id: c.id, tax_treatment: c.reverse_charge ? 'reverse_charge' : prev.tax_treatment }));
+    setManualCustomer(null);
+  };
+  const saveInlineCustomer = async () => {
+    if (!manualCustomer?.name?.trim()) { showToast('请填写公司法定名称', 'err'); return; }
+    setSavingCustomer(true);
     try {
-      const r = await api(`${F}/invoices/draft`, { method: 'POST', token, body: newForm });
+      const body = {
+        ...manualCustomer, name: manualCustomer.name.trim(),
+        address: manualCustomer.address?.trim() || null, country: (manualCustomer.country || 'DE').toUpperCase(),
+        vat_id: manualCustomer.vat_id?.trim() || null, email: manualCustomer.email?.trim() || null,
+        phone: manualCustomer.phone?.trim() || null, company_number: manualCustomer.company_number?.trim() || null,
+        legal_form: manualCustomer.legal_form?.trim() || null, registry_source: manualCustomer.registry_source || null,
+        payment_days: manualCustomer.payment_days === '' || manualCustomer.payment_days == null ? null : Number(manualCustomer.payment_days),
+        contact: null, reverse_charge: false, buyer_reference: null, warehouse_codes: [], datev_account: null, is_active: true, notes: null,
+      };
+      const c = await api(`${F}/customers`, { method: 'POST', token, body });
+      setCustomers(prev => [...prev, c]);
+      chooseCustomer(c);
+      showToast('客户档案已建立并选入账单');
+    } catch (e) { showToast(e.message, 'err'); }
+    finally { setSavingCustomer(false); }
+  };
+  const createDraft = async () => {
+    if (!newForm?.customer_id) { showToast('请先选择或建立客户档案', 'err'); return; }
+    try {
+      const payload = { ...newForm, service_date: newForm.service_date || null, delivery_country: newForm.delivery_country || null, export_reference: newForm.export_reference || null, purchase_order: newForm.purchase_order || null, tax_explanation: newForm.tax_explanation || null };
+      const r = await api(`${F}/invoices/draft`, { method: 'POST', token, body: payload });
       setNewForm(null); load(); setEdit({ ...r });
     } catch (e) { showToast(e.message, 'err'); }
   };
   const openInv = async (i) => { try { setEdit(await api(`${F}/invoices/${i.id}`, { token })); } catch (e) { showToast(e.message, 'err'); } };
   if (!list) return <Loading />;
   const shown = lt.rows.filter(i => !filter || (filter === 'overdue' ? i.overdue : i.status === filter));
-  const open = list.filter(i => i.status === 'issued' && i.kind === 'invoice');
+  const open = list.filter(i => i.status === 'issued' && i.kind === 'invoice' && i.document_type !== 'proforma');
   const [pf, pt] = monthRange(lastMonth());
   return (
     <>
@@ -341,8 +404,10 @@ function Invoices({ token, user }) {
               <button key={k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>{l}</button>
             ))}
           </div>
-          {canWrite && <button className="mz-btn mz-btn-p" disabled={!customers.length} title={customers.length ? '' : '请先在「客户」中添加甲方'}
-            onClick={() => setNewForm({ customer_id: customers.find(c => c.is_active)?.id, period_from: pf, period_to: pt, include: { hours: true, containers: true, operations: false } })}>新建账单</button>}
+          {canWrite && <button className="mz-btn mz-btn-p" onClick={() => {
+            setCustomerQuery(''); setCustomerLookup(null); setManualCustomer(null);
+            setNewForm({ customer_id: null, period_from: pf, period_to: pt, include: { hours: true, containers: true, operations: false }, document_type: 'service_invoice', supply_type: 'service', tax_treatment: 'domestic_standard', tax_explanation: '', delivery_country: '', export_reference: '', purchase_order: '', service_date: null });
+          }}>新建账单</button>}
         </div>
       </div>
       <ListToolbar lt={{ ...lt, rows: shown }} title="甲方账单" columns={COLS} token={token} dateLabel="开票日期"
@@ -360,7 +425,7 @@ function Invoices({ token, user }) {
                 <td className="mz-num">{i.issue_date || '—'}<div className="mz-muted" style={{ color: i.overdue ? 'var(--rd)' : undefined }}>{i.due_date ? `到期 ${i.due_date}` : ''}</div></td>
                 <td className="mz-num" style={{ textAlign: 'right' }}>{eur(i.net)}</td>
                 <td className="mz-num" style={{ textAlign: 'right', fontWeight: 600 }}>{eur(i.gross)}</td>
-                <td><Tag color={i.overdue ? 'var(--rd)' : INV_STATUS[i.status][1]}>{i.overdue ? '逾期' : INV_STATUS[i.status][0]}</Tag></td>
+                <td><Tag color={i.document_type === 'proforma' ? 'var(--tx3)' : i.overdue ? 'var(--rd)' : INV_STATUS[i.status][1]}>{i.document_type === 'proforma' && i.status === 'issued' ? '形式发票已签发' : i.overdue ? '逾期' : INV_STATUS[i.status][0]}</Tag></td>
                 <td style={{ textAlign: 'right' }}><button className="mz-btn mz-btn-s" onClick={e => { e.stopPropagation(); openFile(`${F}/invoices/${i.id}/pdf`, token).catch(x => showToast(x.message, 'err')); }}>PDF</button></td>
               </tr>
             ))}</tbody>
@@ -370,11 +435,70 @@ function Invoices({ token, user }) {
 
       {newForm && (
         <Drawer title="新建甲方账单" onClose={() => setNewForm(null)} width={460}
-          footer={<><button className="mz-btn" onClick={() => setNewForm(null)}>取消</button><button className="mz-btn mz-btn-p" onClick={createDraft}>生成草稿</button></>}>
-          <div className="mz-field"><label>客户</label>
-            <select className="mz-select" value={newForm.customer_id || ''} onChange={e => setNewForm({ ...newForm, customer_id: Number(e.target.value) })}>
-              {customers.filter(c => c.is_active).map(c => <option key={c.id} value={c.id}>{c.name}（{c.warehouse_codes.join(', ') || '未关联仓库'}）</option>)}
+          footer={<><button className="mz-btn" onClick={() => { setNewForm(null); setManualCustomer(null); setCustomerLookup(null); }}>取消</button><button className="mz-btn mz-btn-p" disabled={!newForm.customer_id} title={!newForm.customer_id ? '请先选择或建立客户档案' : ''} onClick={createDraft}>生成草稿</button></>}>
+          <div className="mz-field"><label>客户公司名称</label>
+            <div className="mz-actions">
+              <input className="mz-input" value={customerQuery} onChange={e => { setCustomerQuery(e.target.value); setCustomerLookup(null); setNewForm(prev => ({ ...prev, customer_id: null })); }} placeholder="输入法定公司名、公司登记号或 USt-IdNr." />
+              <button className="mz-btn" disabled={lookupBusy} onClick={lookupCustomer}>{lookupBusy ? '查找中…' : '查找公司信息'}</button>
+            </div>
+            {customers.filter(c => c.is_active && customerQuery.trim() && (c.name + ' ' + (c.vat_id || '') + ' ' + (c.company_number || '')).toLowerCase().includes(customerQuery.toLowerCase())).slice(0, 8).map(c =>
+              <button key={c.id} type="button" className="mz-row" style={{ width: '100%', border: 0, background: c.id === newForm.customer_id ? 'var(--bg3)' : 'transparent', padding: 8, textAlign: 'left' }}
+                onClick={() => chooseCustomer(c)}>
+                <span className="mz-grow"><b>{c.name}</b><small className="mz-muted" style={{ display: 'block' }}>{c.address?.replace(/\n/g, ', ')}{c.vat_id ? ' · ' + c.vat_id : ''}</small></span><span className="mz-muted">{c.warehouse_codes.join(', ') || '手工明细'}</span>
+              </button>)}
+            {customerLookup?.registry?.length > 0 && <div className="mz-card" style={{ padding: 8, marginTop: 6 }}>
+              <div className="mz-hint">企业登记匹配（核验后建立客户档案）</div>
+              {customerLookup.registry.map((x, i) => <div key={x.company_number || i} className="mz-row" style={{ padding: 8 }}>
+                <span className="mz-grow"><b>{x.name}</b><small className="mz-muted" style={{ display: 'block' }}>{x.address || '无登记地址'} · {x.company_number || '无登记号'}{x.legal_form ? ' · ' + x.legal_form : ''}</small></span>
+                <button className="mz-btn mz-btn-s" type="button" onClick={() => setManualCustomer({ name: x.name || customerQuery, address: x.address || '', country: x.country || 'DE', vat_id: '', email: '', phone: '', company_number: x.company_number || '', legal_form: x.legal_form || '', registry_source: x.registry_source || '', payment_days: '' })}>核对并建立</button>
+              </div>)}
+            </div>}
+            {customerLookup?.warning && <div className="mz-hint" style={{ color: 'var(--og)' }}>{customerLookup.warning}</div>}
+            {customerLookup && !customerLookup.registry_configured && <div className="mz-hint">企业登记服务未配置；可直接手工建立客户档案。登记服务只提供公开登记字段，USt-IdNr.、邮箱、电话和付款期需人工核验填写。</div>}
+            <button className="mz-btn mz-btn-s" style={{ marginTop: 8 }} type="button" onClick={() => setManualCustomer({ name: customerQuery.trim(), address: '', country: 'DE', vat_id: '', email: '', phone: '', company_number: '', legal_form: '', registry_source: '', payment_days: '' })}>手工录入新公司</button>
+            {manualCustomer && <div className="mz-card" style={{ padding: 10, marginTop: 8 }}>
+              <div className="mz-section">确认客户抬头资料</div>
+              <div className="mz-field"><label>法定公司名称 *</label><input className="mz-input" value={manualCustomer.name} onChange={e => setManualCustomer({ ...manualCustomer, name: e.target.value })} /></div>
+              <div className="mz-field"><label>地址</label><textarea className="mz-input" style={{ height: 58, padding: 8 }} value={manualCustomer.address} onChange={e => setManualCustomer({ ...manualCustomer, address: e.target.value })} /></div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div className="mz-field"><label>国家代码</label><input className="mz-input" maxLength={2} value={manualCustomer.country} onChange={e => setManualCustomer({ ...manualCustomer, country: e.target.value.toUpperCase() })} /></div>
+                <div className="mz-field"><label>USt-IdNr.（人工核验）</label><input className="mz-input" value={manualCustomer.vat_id} onChange={e => setManualCustomer({ ...manualCustomer, vat_id: e.target.value })} /></div>
+                <div className="mz-field"><label>邮箱</label><input className="mz-input" type="email" value={manualCustomer.email} onChange={e => setManualCustomer({ ...manualCustomer, email: e.target.value })} /></div>
+                <div className="mz-field"><label>电话</label><input className="mz-input" value={manualCustomer.phone} onChange={e => setManualCustomer({ ...manualCustomer, phone: e.target.value })} /></div>
+                <div className="mz-field"><label>公司登记号</label><input className="mz-input" value={manualCustomer.company_number} onChange={e => setManualCustomer({ ...manualCustomer, company_number: e.target.value })} /></div>
+                <div className="mz-field"><label>法律形式</label><input className="mz-input" value={manualCustomer.legal_form} onChange={e => setManualCustomer({ ...manualCustomer, legal_form: e.target.value })} /></div>
+                <div className="mz-field"><label>付款期（天）</label><input className="mz-input" type="number" min="0" max="365" value={manualCustomer.payment_days} onChange={e => setManualCustomer({ ...manualCustomer, payment_days: e.target.value })} /></div>
+              </div>
+              <div className="mz-actions"><button className="mz-btn mz-btn-p" type="button" disabled={savingCustomer} onClick={saveInlineCustomer}>{savingCustomer ? '保存中…' : '建立客户档案并选择'}</button><button className="mz-btn" type="button" onClick={() => setManualCustomer(null)}>取消</button></div>
+            </div>}
+            <div className="mz-hint">输入至少 3 个字符后会自动搜索已保存客户和登记来源；选择公司后先核对再保存。登记来源通常只提供法定名称、地址、登记号和法律形式；USt-IdNr.、邮箱、电话、付款期、Leitweg-ID 和仓库关联不能仅凭公司名可靠推断，需人工核验或补录。</div>
+          </div>
+          <div className="mz-field"><label>票据模板</label>
+            <select className="mz-select" value={newForm.document_type} onChange={e => setNewForm({ ...newForm, document_type: e.target.value, tax_treatment: e.target.value === 'proforma' ? 'no_vat' : newForm.tax_treatment })}>
+              <option value="service_invoice">服务账单 / Dienstleistungsrechnung</option>
+              <option value="standard_invoice">非出口账单 / Rechnung Inland</option>
+              <option value="export_invoice">出口/国际账单 / Auslandsrechnung</option>
+              <option value="proforma">形式发票 / Proformarechnung</option>
+              <option value="advance_invoice">预付款账单 / Anzahlungsrechnung</option>
+              <option value="final_invoice">结算账单 / Schlussrechnung</option>
             </select></div>
+          <div className="mz-field"><label>交易内容（税务校验）</label><select className="mz-select" value={newForm.supply_type} onChange={e => setNewForm({ ...newForm, supply_type: e.target.value })}>
+            <option value="service">服务（仓储、人力、处理等）</option><option value="goods">货物交付</option>
+          </select></div>
+          <div className="mz-field"><label>税务处理（不依据客户国家自动推断）</label>
+            <select className="mz-select" disabled={newForm.document_type === 'proforma'} value={newForm.tax_treatment} onChange={e => setNewForm({ ...newForm, tax_treatment: e.target.value })}>
+              <option value="domestic_standard">德国标准税率（系统当前税率）</option>
+              <option value="domestic_reduced">德国优惠税率（7%）</option>
+              <option value="reverse_charge">反向征收 / § 13b（需人工核验）</option>
+              <option value="intra_community_zero">欧盟货物跨境零税率（需人工核验）</option>
+              <option value="export_zero">第三国货物出口零税率（需证据）</option>
+              <option value="exempt">免税（填写依据）</option>
+              <option value="no_vat">不显示增值税（填写原因）</option>
+            </select></div>
+          {newForm.document_type === 'export_invoice' && <div className="mz-field"><label>交付/目的国家</label><input className="mz-input" maxLength={2} value={newForm.delivery_country || ''} onChange={e => setNewForm({ ...newForm, delivery_country: e.target.value.toUpperCase() })} placeholder="例如 CN" /></div>}
+          {['export_zero', 'intra_community_zero', 'exempt', 'no_vat', 'reverse_charge'].includes(newForm.tax_treatment) && newForm.document_type !== 'proforma' && <div className="mz-field"><label>税务依据 / 发票说明</label><textarea className="mz-input" style={{ height: 60, padding: 8 }} value={newForm.tax_explanation || ''} onChange={e => setNewForm({ ...newForm, tax_explanation: e.target.value })} /></div>}
+          {newForm.tax_treatment === 'export_zero' && <div className="mz-field"><label>出口或运输证据参考号</label><input className="mz-input" value={newForm.export_reference || ''} onChange={e => setNewForm({ ...newForm, export_reference: e.target.value })} /></div>}
+          <div className="mz-field"><label>客户采购订单号（可选）</label><input className="mz-input" value={newForm.purchase_order || ''} onChange={e => setNewForm({ ...newForm, purchase_order: e.target.value })} /></div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <div className="mz-field"><label>服务期间从</label><input className="mz-input" type="date" value={newForm.period_from} onChange={e => setNewForm({ ...newForm, period_from: e.target.value })} /></div>
             <div className="mz-field"><label>至</label><input className="mz-input" type="date" value={newForm.period_to} onChange={e => setNewForm({ ...newForm, period_to: e.target.value })} /></div>
@@ -395,22 +519,34 @@ function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
   const showToast = useToast();
   const [lines, setLines] = useState(inv.lines.map(l => ({ ...l })));
   const [notes, setNotes] = useState(inv.notes || '');
+  const initialMeta = {
+    document_type: inv.document_type || 'service_invoice',
+    supply_type: inv.supply_type || 'service',
+    tax_treatment: inv.tax_treatment || (inv.reverse_charge ? 'reverse_charge' : 'domestic_standard'),
+    tax_explanation: inv.tax_explanation || '', delivery_country: inv.delivery_country || '',
+    export_reference: inv.export_reference || '', purchase_order: inv.purchase_order || '',
+    service_date: inv.service_date || null,
+  };
+  const [meta, setMeta] = useState(initialMeta);
   const draft = inv.status === 'draft';
   const net = lines.reduce((a, l) => a + Math.round((Number(l.qty) || 0) * (Number(l.unit_price) || 0) * 100) / 100, 0);
-  const vat = inv.reverse_charge ? 0 : Math.round(net * inv.vat_rate * 100) / 100;
-  const dirty = JSON.stringify(lines) !== JSON.stringify(inv.lines) || notes !== (inv.notes || '');
+  const taxRate = meta.tax_treatment === 'domestic_reduced' ? 0.07 : (meta.tax_treatment === 'domestic_standard' ? inv.vat_rate : 0);
+  const reverseCharge = meta.tax_treatment === 'reverse_charge';
+  const vat = reverseCharge ? 0 : Math.round(net * taxRate * 100) / 100;
+  const docLabel = ({ service_invoice: '服务账单', standard_invoice: '非出口账单', export_invoice: '出口账单', proforma: '形式发票', advance_invoice: '预付款账单', final_invoice: '结算账单' })[meta.document_type] || '账单';
+  const dirty = JSON.stringify(lines) !== JSON.stringify(inv.lines) || notes !== (inv.notes || '') || JSON.stringify(meta) !== JSON.stringify(initialMeta);
   const call = async (path, body, msg) => {
-    try { const r = await api(`${F}/invoices/${inv.id}${path}`, { method: 'POST', token, body }); showToast(msg); onChange(r.storno ? null : r); }
+    try { const r = await api(`${F}/invoices/${inv.id}${path}`, { method: 'POST', token, body }); showToast(msg); onChange((r.storno || r.cancelled) ? null : r); }
     catch (e) { showToast(e.message, 'err'); }
   };
   const save = async () => {
-    try { const r = await api(`${F}/invoices/${inv.id}`, { method: 'PUT', token, body: { lines, notes } }); showToast('已保存'); onChange(r); }
+    try { const r = await api(`${F}/invoices/${inv.id}`, { method: 'PUT', token, body: { ...meta, service_date: meta.service_date || null, lines, notes } }); showToast('已保存'); onChange(r); }
     catch (e) { showToast(e.message, 'err'); }
   };
   const issue = async () => {
     if (dirty) { showToast('请先保存修改', 'err'); return; }
-    if (!window.confirm('开具后将分配正式发票号并锁定，之后只能通过红字发票作废。确定开具？')) return;
-    call('/issue', {}, '账单已开具');
+    if (!window.confirm(meta.document_type === 'proforma' ? '签发形式发票后将分配 PF 编号并锁定；该文件不进入应收和税务导出。确定签发？' : '正式开具后将分配发票号并锁定，纠错需要红字发票。请确认客户、明细、税务类型和证据均已核验。确定开具？')) return;
+    call('/issue', {}, meta.document_type === 'proforma' ? '形式发票已签发' : '账单已开具');
   };
   const del = async () => {
     if (!window.confirm('删除此草稿？')) return;
@@ -420,18 +556,35 @@ function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
   const paid = () => { const d = window.prompt('收款日期（YYYY-MM-DD）：', new Date().toISOString().slice(0, 10)); if (d) call('/paid', { paid_at: d }, '已登记收款'); };
   const set = (i, k, v) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
   return (
-    <Drawer width={860} title={inv.invoice_no ? `${inv.kind === 'storno' ? '红字发票' : '发票'} ${inv.invoice_no}` : `账单草稿 #${inv.id}`}
-      sub={`${inv.customer_name} · ${inv.period_from} → ${inv.period_to}${inv.reverse_charge ? ' · § 13b 反向征收' : ''}`} onClose={onClose}
+    <Drawer width={860} title={inv.invoice_no ? ((inv.kind === 'storno' ? '红字发票' : docLabel) + ' ' + inv.invoice_no) : (docLabel + '草稿 #' + inv.id)}
+      sub={inv.customer_name + ' · ' + inv.period_from + ' → ' + inv.period_to + (reverseCharge ? ' · § 13b 反向征收' : '')} onClose={onClose}
       footer={<>
         {draft && canWrite && <button className="mz-btn mz-btn-d" style={{ marginRight: 'auto' }} onClick={del}>删除草稿</button>}
-        {!draft && canWrite && inv.kind === 'invoice' && inv.status !== 'cancelled' && <button className="mz-btn mz-btn-d" style={{ marginRight: 'auto' }} onClick={cancel}>作废（红字发票）</button>}
+        {!draft && canWrite && inv.kind === 'invoice' && inv.status !== 'cancelled' && <button className="mz-btn mz-btn-d" style={{ marginRight: 'auto' }} onClick={cancel}>{meta.document_type === 'proforma' ? '撤销形式发票' : '作废（红字发票）'}</button>}
         <button className="mz-btn" onClick={() => openFile(`${F}/invoices/${inv.id}/pdf`, token).catch(e => showToast(e.message, 'err'))}>{draft ? '预览 PDF' : 'PDF'}</button>
-        {!draft && <button className="mz-btn" onClick={() => saveFile(`${F}/invoices/${inv.id}/xrechnung`, token, `${inv.invoice_no}_xrechnung.xml`).catch(e => showToast(e.message, 'err'))}>XRechnung</button>}
-        {!draft && canWrite && inv.status === 'issued' && inv.kind === 'invoice' && <button className="mz-btn mz-btn-p" onClick={paid}>登记收款</button>}
+        {!draft && meta.document_type !== 'proforma' && ['domestic_standard','domestic_reduced','reverse_charge'].includes(meta.tax_treatment) && <button className="mz-btn" onClick={() => saveFile(`${F}/invoices/${inv.id}/xrechnung`, token, `${inv.invoice_no}_xrechnung.xml`).catch(e => showToast(e.message, 'err'))}>XRechnung</button>}
+        {!draft && canWrite && inv.status === 'issued' && inv.kind === 'invoice' && meta.document_type !== 'proforma' && <button className="mz-btn mz-btn-p" onClick={paid}>登记收款</button>}
         {draft && canWrite && <button className="mz-btn" disabled={!dirty} onClick={save}>保存</button>}
-        {draft && canWrite && <button className="mz-btn mz-btn-p" onClick={issue}>开具</button>}
+        {draft && canWrite && <button className="mz-btn mz-btn-p" onClick={issue}>{meta.document_type === 'proforma' ? '签发形式发票' : '开具账单'}</button>}
       </>}>
       {inv.warnings?.length > 0 && <div className="mz-card" style={{ background: 'var(--bg3)', padding: 10 }}>{inv.warnings.map(w => <div key={w} className="mz-hint" style={{ color: 'var(--og)' }}>⚠ {w}</div>)}</div>}
+      {draft && <div className="mz-card" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12 }}>
+        <div className="mz-field"><label>票据模板</label><select className="mz-select" value={meta.document_type} onChange={e => setMeta({ ...meta, document_type: e.target.value, tax_treatment: e.target.value === 'proforma' ? 'no_vat' : meta.tax_treatment })}>
+          <option value="service_invoice">服务账单</option><option value="standard_invoice">非出口账单</option><option value="export_invoice">出口/国际账单</option><option value="proforma">形式发票</option><option value="advance_invoice">预付款账单</option><option value="final_invoice">结算账单</option>
+        </select></div>
+        <div className="mz-field"><label>交易内容（税务校验）</label><select className="mz-select" value={meta.supply_type} onChange={e => setMeta({ ...meta, supply_type: e.target.value })}>
+          <option value="service">服务（仓储、人力、处理等）</option><option value="goods">货物交付</option>
+        </select></div>
+        <div className="mz-field"><label>税务处理</label><select className="mz-select" disabled={meta.document_type === 'proforma'} value={meta.tax_treatment} onChange={e => setMeta({ ...meta, tax_treatment: e.target.value })}>
+          <option value="domestic_standard">德国标准税率</option><option value="domestic_reduced">德国 7%</option><option value="reverse_charge">§ 13b 反向征收</option><option value="intra_community_zero">欧盟货物跨境零税率</option><option value="export_zero">第三国货物出口零税率</option><option value="exempt">免税</option><option value="no_vat">不显示增值税</option>
+        </select></div>
+        {meta.document_type === 'export_invoice' && <div className="mz-field"><label>交付/目的国家</label><input className="mz-input" maxLength={2} value={meta.delivery_country} onChange={e => setMeta({ ...meta, delivery_country: e.target.value.toUpperCase() })} /></div>}
+        {meta.tax_treatment === 'export_zero' && <div className="mz-field"><label>出口/运输证据参考号</label><input className="mz-input" value={meta.export_reference} onChange={e => setMeta({ ...meta, export_reference: e.target.value })} /></div>}
+        {['export_zero','intra_community_zero','exempt','no_vat','reverse_charge'].includes(meta.tax_treatment) && meta.document_type !== 'proforma' && <div className="mz-field" style={{ gridColumn: '1 / -1' }}><label>税务依据说明（必填）</label><textarea className="mz-input" style={{ height: 54, padding: 8 }} value={meta.tax_explanation} onChange={e => setMeta({ ...meta, tax_explanation: e.target.value })} /></div>}
+        <div className="mz-field"><label>交付/服务日期</label><input className="mz-input" type="date" value={meta.service_date || ''} onChange={e => setMeta({ ...meta, service_date: e.target.value || null })} /></div>
+        <div className="mz-field"><label>客户采购订单号</label><input className="mz-input" value={meta.purchase_order} onChange={e => setMeta({ ...meta, purchase_order: e.target.value })} /></div>
+        <div className="mz-hint" style={{ gridColumn: '1 / -1' }}>跨境服务、出口免税与反向征收必须按实际交易判断并保存凭证；系统不会仅凭客户所在国家自动设为 0% VAT。</div>
+      </div>}
       <div className="mz-scroll"><table className="mz-table">
         <thead><tr><th>服务内容（发票上显示）</th><th style={{ width: 90, textAlign: 'right' }}>数量</th><th style={{ width: 80 }}>单位</th><th style={{ width: 100, textAlign: 'right' }}>单价 €</th><th style={{ width: 100, textAlign: 'right' }}>金额</th>{draft && <th style={{ width: 30 }} />}</tr></thead>
         <tbody>{lines.map((l, i) => (
@@ -448,8 +601,9 @@ function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
       {draft && <button className="mz-btn mz-btn-s" style={{ alignSelf: 'flex-start' }} onClick={() => setLines([...lines, { description: '', qty: 1, unit: 'pauschal', unit_price: 0, source: 'manual' }])}>+ 添加明细</button>}
       <div style={{ alignSelf: 'flex-end', minWidth: 260 }}>
         <div className="mz-row" style={{ padding: '3px 0' }}><span className="mz-grow">净额 Summe netto</span><span className="mz-num">{eur(net)}</span></div>
-        <div className="mz-row" style={{ padding: '3px 0' }}><span className="mz-grow">{inv.reverse_charge ? 'USt. 0 %（§ 13b）' : `USt. ${Math.round(inv.vat_rate * 100)} %`}</span><span className="mz-num">{eur(vat)}</span></div>
+        <div className="mz-row" style={{ padding: '3px 0' }}><span className="mz-grow">{reverseCharge ? 'USt. 0 %（§ 13b）' : `USt. ${Math.round(taxRate * 100)} %`}</span><span className="mz-num">{eur(vat)}</span></div>
         <div className="mz-row" style={{ padding: '3px 0', fontWeight: 700 }}><span className="mz-grow">合计 Rechnungsbetrag</span><span className="mz-num">{eur(net + vat)}</span></div>
+        {inv.status !== 'paid' && Number(inv.paid_amount || 0) > 0 && <div className="mz-hint" style={{ color: 'var(--ac)' }}>累计收款 {eur(inv.paid_amount)} · 尚余 {eur(Math.max(0, inv.gross - inv.paid_amount))}</div>}
         {inv.status === 'paid' && <div className="mz-hint" style={{ color: 'var(--gn)' }}>已于 {inv.paid_at} 收款 {eur(inv.paid_amount)}</div>}
       </div>
       <div className="mz-field"><label>发票备注（显示在发票上）</label>
@@ -459,27 +613,29 @@ function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-const EMPTY_CUST = { name: '', address: '', country: 'DE', vat_id: '', email: '', contact: '', payment_days: '', reverse_charge: false, buyer_reference: '', warehouse_codes: [], datev_account: '', is_active: true, notes: '' };
+const EMPTY_CUST = { name: '', address: '', country: 'DE', vat_id: '', phone: '', email: '', contact: '', company_number: '', legal_form: '', registry_source: '', payment_days: '', reverse_charge: false, buyer_reference: '', warehouse_codes: [], datev_account: '', is_active: true, notes: '' };
 
 function Customers({ token, user }) {
   const showToast = useToast();
   const [list, setList] = useState(null);
   const [whs, setWhs] = useState([]);
   const [form, setForm] = useState(null);
+  const [companyLookup, setCompanyLookup] = useState(null);
+  const [lookupLoading, setLookupLoading] = useState(false);
   const canWrite = ['admin', 'fin'].includes(user.role);
   const load = () => api(`${F}/customers`, { token }).then(setList).catch(e => showToast(e.message, 'err'));
   const lt = useListTools(list || [], { warehouse: c => (c.warehouse_codes || [])[0] }, token);
   const COLS = [
     { label: '客户', value: 'name' }, { label: '地址', value: c => (c.address || '').replace(/\n/g, ', ') }, { label: '国家', value: 'country' },
     { label: 'USt-IdNr.', value: 'vat_id' }, { label: '§13b', value: c => (c.reverse_charge ? '是' : '') }, { label: '邮箱', value: 'email' },
-    { label: '联系人', value: 'contact' }, { label: '仓库', value: c => (c.warehouse_codes || []).join(', ') },
+    { label: '联系人', value: 'contact' }, { label: '公司登记号', value: 'company_number' }, { label: '仓库', value: c => (c.warehouse_codes || []).join(', ') },
     { label: '付款期(天)', value: 'payment_days', type: 'int' }, { label: 'DATEV 债务人', value: 'debitor' }, { label: '状态', value: c => (c.is_active ? '启用' : '停用') },
   ];
   useEffect(() => { load(); api('/api/v1/warehouses', { token }).then(setWhs).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async () => {
     try {
       const body = { ...form, payment_days: form.payment_days === '' || form.payment_days == null ? null : Number(form.payment_days) };
-      ['vat_id', 'email', 'contact', 'buyer_reference', 'datev_account', 'address', 'notes'].forEach(k => { if (!body[k]) body[k] = null; });
+      ['vat_id', 'phone', 'email', 'contact', 'company_number', 'legal_form', 'registry_source', 'buyer_reference', 'datev_account', 'address', 'notes'].forEach(k => { if (!body[k]) body[k] = null; });
       await api(form.id ? `${F}/customers/${form.id}` : `${F}/customers`, { method: form.id ? 'PUT' : 'POST', token, body });
       showToast('已保存'); setForm(null); load();
     } catch (e) { showToast(e.message, 'err'); }
@@ -487,6 +643,13 @@ function Customers({ token, user }) {
   if (!list) return <Loading />;
   const f = form;
   const set = (k, v) => setForm({ ...form, [k]: v });
+  const lookupCompany = async () => {
+    if (!f?.name?.trim() || f.name.trim().length < 2) { showToast('请至少输入 2 个字符的公司名称', 'err'); return; }
+    setLookupLoading(true);
+    try { setCompanyLookup(await api(`${F}/customers/lookup?q=${encodeURIComponent(f.name.trim())}`, { token })); }
+    catch (e) { showToast(e.message, 'err'); }
+    finally { setLookupLoading(false); }
+  };
   return (
     <>
       {canWrite && <div className="mz-actions"><button className="mz-btn mz-btn-p" onClick={() => setForm({ ...EMPTY_CUST })}>添加客户</button></div>}
@@ -511,13 +674,28 @@ function Customers({ token, user }) {
       {f && (
         <Drawer title={f.id ? '编辑客户' : '添加客户'} onClose={() => setForm(null)}
           footer={<><button className="mz-btn" onClick={() => setForm(null)}>取消</button><button className="mz-btn mz-btn-p" onClick={save}>保存</button></>}>
-          <div className="mz-field"><label>公司名称（开票抬头）*</label><input className="mz-input" value={f.name} onChange={e => set('name', e.target.value)} /></div>
+          <div className="mz-field"><label>公司名称（开票抬头）*</label>
+            <div className="mz-actions"><input className="mz-input" value={f.name} onChange={e => { set('name', e.target.value); setCompanyLookup(null); }} placeholder="输入法定公司名称" />
+              <button className="mz-btn" disabled={lookupLoading} onClick={lookupCompany}>{lookupLoading ? '查找中…' : '查找公司'}</button></div>
+            {companyLookup?.customers?.length > 0 && <div className="mz-card" style={{ padding: 8, marginTop: 6 }}><div className="mz-hint">已保存的匹配客户</div>
+              {companyLookup.customers.map(x => <button key={x.id} type="button" className="mz-row" style={{ width: '100%', border: 0, background: 'transparent', padding: 6, textAlign: 'left' }}
+                onClick={() => { setForm({ ...EMPTY_CUST, ...x, payment_days: x.payment_days ?? '' }); setCompanyLookup(null); }}><span className="mz-grow">{x.name} · {x.vat_id || x.company_number || '无税号'}</span><span>打开档案</span></button>)}</div>}
+            {companyLookup?.registry?.length > 0 && <div className="mz-card" style={{ padding: 8, marginTop: 6 }}><div className="mz-hint">企业登记匹配（请核对后使用）</div>
+              {companyLookup.registry.map((x, i) => <button key={x.company_number || i} type="button" className="mz-row" style={{ width: '100%', border: 0, background: 'transparent', padding: 6, textAlign: 'left' }}
+                onClick={() => { setForm({ ...form, name: x.name || form.name, address: x.address || form.address, country: x.country || 'DE', company_number: x.company_number || '', legal_form: x.legal_form || '', registry_source: x.registry_source || '' }); setCompanyLookup(null); }}>
+                <span className="mz-grow"><b>{x.name}</b><small className="mz-muted" style={{ display: 'block' }}>{[x.legal_form, x.company_number, x.address, x.registry_status].filter(Boolean).join(' · ')}</small></span><span>带入</span></button>)}</div>}
+            {companyLookup?.warning && <div className="mz-hint" style={{ color: 'var(--og)' }}>{companyLookup.warning}</div>}
+            {companyLookup && !companyLookup.registry_configured && !companyLookup.registry?.length && <div className="mz-hint">外部企业登记服务未配置；可手动填写，保存后公司信息可供以后自动带入。</div>}
+          </div>
+          <div className="mz-field"><label>公司登记号 / HRB (可选)</label><input className="mz-input" value={f.company_number || ''} onChange={e => set('company_number', e.target.value)} /></div>
+          <div className="mz-field"><label>法律形式 / Rechtsform</label><input className="mz-input" value={f.legal_form || ''} onChange={e => set('legal_form', e.target.value)} /></div>
           <div className="mz-field"><label>地址（每行一项：街道门牌 / 邮编 城市）*</label>
             <textarea className="mz-input" style={{ height: 64, padding: 8 }} value={f.address || ''} onChange={e => set('address', e.target.value)} placeholder={'Kaltbandstraße 4\n44145 Dortmund'} /></div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <div className="mz-field"><label>国家代码</label><input className="mz-input" maxLength={2} value={f.country} onChange={e => set('country', e.target.value.toUpperCase())} /></div>
             <div className="mz-field"><label>USt-IdNr.</label><input className="mz-input" value={f.vat_id || ''} onChange={e => set('vat_id', e.target.value.toUpperCase())} /></div>
             <div className="mz-field"><label>账单邮箱</label><input className="mz-input" value={f.email || ''} onChange={e => set('email', e.target.value)} /></div>
+            <div className="mz-field"><label>电话</label><input className="mz-input" value={f.phone || ''} onChange={e => set('phone', e.target.value)} /></div>
             <div className="mz-field"><label>联系人</label><input className="mz-input" value={f.contact || ''} onChange={e => set('contact', e.target.value)} /></div>
             <div className="mz-field"><label>付款期限（天，空=系统默认）</label><input className="mz-input" type="number" value={f.payment_days} onChange={e => set('payment_days', e.target.value)} /></div>
             <div className="mz-field"><label>DATEV 债务人科目（空=自动）</label><input className="mz-input" value={f.datev_account || ''} onChange={e => set('datev_account', e.target.value)} /></div>
@@ -597,3 +775,4 @@ function Datev({ token, user }) {
     </>
   );
 }
+

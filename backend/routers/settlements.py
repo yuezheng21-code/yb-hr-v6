@@ -19,6 +19,7 @@ from backend.models.settlement import EmployeeSettlement, SupplierSettlement, Pr
 from backend.models.timesheet import Timesheet
 from backend.models.employee import Employee
 from backend.models.supplier import Supplier
+from backend.models.warehouse import Warehouse
 from backend.models.container import ContainerRecord
 from backend.models.user import User
 from backend.schemas.settlement import EmployeeSettlementOut, SupplierSettlementOut, ProjectSettlementOut
@@ -26,6 +27,11 @@ from backend.middleware.auth import get_current_user
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import export_service
 from backend.services import settings_store
+from backend.services.access import require_global_roles, require_roles, warehouse_scope_query
+from backend.services.verification_cases import (
+    fully_confirmed_container_record_ids,
+    timesheet_tripartite_verified_condition,
+)
 
 router = APIRouter(prefix="/api/v1/settlements", tags=["settlements"])
 
@@ -61,11 +67,14 @@ def _next_ps_no(db: Session) -> str:
 
 
 def _scoped_supplier_settlement(db: Session, settle_id: int, user: User) -> SupplierSettlement:
-    stmt = select(SupplierSettlement).where(SupplierSettlement.id == settle_id)
     if user.role == "sup":
         if not user.bound_supplier_id:
             raise HTTPException(404, "Settlement not found")
-        stmt = stmt.where(SupplierSettlement.supplier_id == user.bound_supplier_id)
+    else:
+        require_roles(user, {"admin", "hr", "fin"})
+    stmt = _scope_settlement_stmt(
+        select(SupplierSettlement).where(SupplierSettlement.id == settle_id), SupplierSettlement, user
+    )
     settlement = db.scalar(stmt)
     if settlement is None:
         raise HTTPException(404, "Settlement not found")
@@ -88,6 +97,59 @@ def _compute_costs(gross: float) -> dict:
     }
 
 
+def _scope_settlement_stmt(stmt, model, user: User):
+    """Apply the caller's warehouse, business-line and supplier scope to settlement rows."""
+    if user.role == "admin":
+        return stmt
+
+    bound_supplier_id = getattr(user, "bound_supplier_id", None)
+    bound_biz_line = getattr(user, "bound_biz_line", None)
+    warehouse_scoped = user.role in {"mgr", "wh"} or any(
+        getattr(user, field, None)
+        for field in ("bound_warehouse", "bound_biz_line", "bound_zone")
+    )
+
+    if warehouse_scoped:
+        warehouse_codes = warehouse_scope_query(user)
+        if hasattr(model, "warehouse_code"):
+            stmt = stmt.where(model.warehouse_code.in_(warehouse_codes))
+        elif hasattr(model, "employee_id"):
+            stmt = stmt.where(
+                model.employee_id.in_(
+                    select(Employee.id).where(Employee.primary_warehouse.in_(warehouse_codes))
+                )
+            )
+        else:
+            return stmt.where(model.id == -1)
+
+    if bound_biz_line:
+        if hasattr(model, "biz_line"):
+            stmt = stmt.where(model.biz_line == bound_biz_line)
+        elif hasattr(model, "employee_id"):
+            stmt = stmt.where(
+                model.employee_id.in_(
+                    select(Employee.id).where(Employee.biz_line == bound_biz_line)
+                )
+            )
+        else:
+            return stmt.where(model.id == -1)
+    if bound_supplier_id:
+        if hasattr(model, "supplier_id"):
+            stmt = stmt.where(model.supplier_id == bound_supplier_id)
+        elif hasattr(model, "employee_id"):
+            stmt = stmt.where(
+                model.employee_id.in_(
+                    select(Employee.id).where(Employee.supplier_id == bound_supplier_id)
+                )
+            )
+        else:
+            return stmt.where(model.id == -1)
+    elif user.role == "sup":
+        return stmt.where(model.id == -1)
+
+    return stmt
+
+
 # ── Employee Settlement ─────────────────────────────────────────────
 
 @router.get("/employee", response_model=list[EmployeeSettlementOut])
@@ -99,16 +161,15 @@ def list_employee_settlements(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    require_roles(user, {"admin", "hr", "fin"})
     stmt = select(EmployeeSettlement).order_by(EmployeeSettlement.period.desc(), EmployeeSettlement.emp_name)
+    stmt = _scope_settlement_stmt(stmt, EmployeeSettlement, user)
     if period:
         stmt = stmt.where(EmployeeSettlement.period == period)
     if status:
         stmt = stmt.where(EmployeeSettlement.status == status)
     if warehouse_code:
         stmt = stmt.where(EmployeeSettlement.warehouse_code == warehouse_code)
-    # Supplier users only see supplier settlements, not employee ones
-    if user.role == "sup":
-        return []
     return db.scalars(stmt.offset(skip).limit(limit)).all()
 
 
@@ -123,8 +184,7 @@ def generate_employee_settlements(
     Generate (or regenerate) employee monthly settlements from booked timesheets.
     period format: "2026-03"
     """
-    if user.role not in {"admin", "hr", "fin"}:
-        raise HTTPException(403, "Forbidden")
+    require_global_roles(user, {"admin", "hr", "fin"})
 
     date_from, date_to = _period_range(period)
 
@@ -157,6 +217,7 @@ def generate_employee_settlements(
         )
         .where(
             Timesheet.approval_status == "booked",
+            timesheet_tripartite_verified_condition(),
             Timesheet.work_date >= date_from,
             Timesheet.work_date < date_to,
             Timesheet.source_type == "own",
@@ -233,6 +294,7 @@ def export_employee_xlsx(
     if user.role not in {"admin", "fin", "hr"}:
         raise HTTPException(403, "Forbidden")
     stmt = select(EmployeeSettlement).order_by(EmployeeSettlement.emp_name)
+    stmt = _scope_settlement_stmt(stmt, EmployeeSettlement, user)
     if period:
         stmt = stmt.where(EmployeeSettlement.period == period)
     rows = db.scalars(stmt).all()
@@ -247,7 +309,10 @@ def export_employee_xlsx(
 
 @router.get("/employee/{settle_id}", response_model=EmployeeSettlementOut)
 def get_employee_settlement(settle_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    es = db.get(EmployeeSettlement, settle_id)
+    require_roles(user, {"admin", "hr", "fin"})
+    es = db.scalar(_scope_settlement_stmt(
+        select(EmployeeSettlement).where(EmployeeSettlement.id == settle_id), EmployeeSettlement, user
+    ))
     if es is None:
         raise HTTPException(404, "Settlement not found")
     return es
@@ -261,7 +326,9 @@ def confirm_employee_settlement(
 ):
     if user.role not in {"admin", "fin"}:
         raise HTTPException(403, "Forbidden")
-    es = db.get(EmployeeSettlement, settle_id)
+    es = db.scalar(_scope_settlement_stmt(
+        select(EmployeeSettlement).where(EmployeeSettlement.id == settle_id), EmployeeSettlement, user
+    ))
     if es is None:
         raise HTTPException(404, "Settlement not found")
     if es.status != "draft":
@@ -283,7 +350,9 @@ def mark_employee_paid(
 ):
     if user.role not in {"admin", "fin"}:
         raise HTTPException(403, "Forbidden")
-    es = db.get(EmployeeSettlement, settle_id)
+    es = db.scalar(_scope_settlement_stmt(
+        select(EmployeeSettlement).where(EmployeeSettlement.id == settle_id), EmployeeSettlement, user
+    ))
     if es is None:
         raise HTTPException(404, "Settlement not found")
     if es.status != "confirmed":
@@ -308,15 +377,17 @@ def list_supplier_settlements(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if user.role == "sup":
+        if not user.bound_supplier_id:
+            return []
+    else:
+        require_roles(user, {"admin", "hr", "fin"})
     stmt = select(SupplierSettlement).order_by(SupplierSettlement.period.desc(), SupplierSettlement.supplier_name)
+    stmt = _scope_settlement_stmt(stmt, SupplierSettlement, user)
     if period:
         stmt = stmt.where(SupplierSettlement.period == period)
     if status:
         stmt = stmt.where(SupplierSettlement.status == status)
-    if user.role == "sup":
-        if not user.bound_supplier_id:
-            return []
-        stmt = stmt.where(SupplierSettlement.supplier_id == user.bound_supplier_id)
     return db.scalars(stmt.offset(skip).limit(limit)).all()
 
 
@@ -328,8 +399,7 @@ def generate_supplier_settlements(
     db: Session = Depends(get_db),
 ):
     """Generate supplier settlements from booked timesheets for supplier employees."""
-    if user.role not in {"admin", "hr", "fin"}:
-        raise HTTPException(403, "Forbidden")
+    require_global_roles(user, {"admin", "hr", "fin"})
 
     date_from, date_to = _period_range(period)
 
@@ -355,6 +425,7 @@ def generate_supplier_settlements(
         )
         .where(
             Timesheet.approval_status == "booked",
+            timesheet_tripartite_verified_condition(),
             Timesheet.work_date >= date_from,
             Timesheet.work_date < date_to,
             Timesheet.source_type == "supplier",
@@ -414,6 +485,7 @@ def export_supplier_xlsx(
     if user.role not in {"admin", "fin", "hr"}:
         raise HTTPException(403, "Forbidden")
     stmt = select(SupplierSettlement).order_by(SupplierSettlement.supplier_name)
+    stmt = _scope_settlement_stmt(stmt, SupplierSettlement, user)
     if period:
         stmt = stmt.where(SupplierSettlement.period == period)
     rows = db.scalars(stmt).all()
@@ -442,7 +514,9 @@ def update_supplier_invoice(
 ):
     if user.role not in {"admin", "fin", "hr"}:
         raise HTTPException(403, "Forbidden")
-    ss = db.get(SupplierSettlement, settle_id)
+    ss = db.scalar(_scope_settlement_stmt(
+        select(SupplierSettlement).where(SupplierSettlement.id == settle_id), SupplierSettlement, user
+    ))
     if ss is None:
         raise HTTPException(404, "Settlement not found")
     ss.invoice_no = invoice_no
@@ -469,13 +543,13 @@ def list_project_settlements(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if user.role not in {"admin", "fin", "mgr"}:
-        raise HTTPException(403, "Forbidden")
+    require_roles(user, {"admin", "fin", "mgr"})
     stmt = select(ProjectSettlement).order_by(ProjectSettlement.period.desc(), ProjectSettlement.warehouse_code)
     if period:
         stmt = stmt.where(ProjectSettlement.period == period)
     if warehouse_code:
         stmt = stmt.where(ProjectSettlement.warehouse_code == warehouse_code)
+    stmt = _scope_settlement_stmt(stmt, ProjectSettlement, user)
     return db.scalars(stmt.offset(skip).limit(limit)).all()
 
 
@@ -490,8 +564,7 @@ def generate_project_settlements(
     Revenue = sum(container_records.client_revenue) for the period.
     Cost = sum(employee_settlements.total_cost) + sum(supplier timesheets.amount_total)
     """
-    if user.role not in {"admin", "fin"}:
-        raise HTTPException(403, "Forbidden")
+    require_global_roles(user, {"admin", "fin"})
 
     date_from, date_to = _period_range(period)
 
@@ -505,6 +578,12 @@ def generate_project_settlements(
         .group_by(EmployeeSettlement.warehouse_code, EmployeeSettlement.biz_line)
     ).mappings().all()
 
+    approved_containers = db.scalars(select(ContainerRecord).where(
+        ContainerRecord.work_date >= date_from,
+        ContainerRecord.work_date < date_to,
+        ContainerRecord.approval_status.in_(["wh_approved", "fin_approved"]),
+    )).all()
+    verified_container_ids = fully_confirmed_container_record_ids(db, approved_containers)
     revenue_rows = db.execute(
         select(
             ContainerRecord.warehouse_code,
@@ -512,6 +591,7 @@ def generate_project_settlements(
             func.sum(ContainerRecord.client_revenue).label("revenue"),
         )
         .where(
+            ContainerRecord.id.in_(verified_container_ids or [-1]),
             ContainerRecord.work_date >= date_from,
             ContainerRecord.work_date < date_to,
         )
@@ -541,6 +621,7 @@ def generate_project_settlements(
                 Timesheet.work_date >= date_from,
                 Timesheet.work_date < date_to,
                 Timesheet.approval_status == "booked",
+                timesheet_tripartite_verified_condition(),
                 Timesheet.source_type == "supplier",
                 Timesheet.warehouse_code == wh,
                 Timesheet.biz_line == biz,
@@ -594,6 +675,7 @@ def export_project_xlsx(
     if user.role not in {"admin", "fin"}:
         raise HTTPException(403, "Forbidden")
     stmt = select(ProjectSettlement).order_by(ProjectSettlement.warehouse_code)
+    stmt = _scope_settlement_stmt(stmt, ProjectSettlement, user)
     if period:
         stmt = stmt.where(ProjectSettlement.period == period)
     rows = db.scalars(stmt).all()
@@ -608,9 +690,10 @@ def export_project_xlsx(
 
 @router.get("/project/{settle_id}", response_model=ProjectSettlementOut)
 def get_project_settlement(settle_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if user.role not in {"admin", "fin", "mgr"}:
-        raise HTTPException(403, "Forbidden")
-    ps = db.get(ProjectSettlement, settle_id)
+    require_roles(user, {"admin", "fin", "mgr"})
+    ps = db.scalar(_scope_settlement_stmt(
+        select(ProjectSettlement).where(ProjectSettlement.id == settle_id), ProjectSettlement, user
+    ))
     if ps is None:
         raise HTTPException(404, "Settlement not found")
     return ps
@@ -625,16 +708,17 @@ def settlement_summary(
     db: Session = Depends(get_db),
 ):
     """Quick summary of all settlement types for the given period."""
+    require_global_roles(user, {"admin", "fin"})
     p = period or datetime.utcnow().strftime("%Y-%m")
-    emp_rows = db.scalars(
-        select(EmployeeSettlement).where(EmployeeSettlement.period == p)
-    ).all()
-    sup_rows = db.scalars(
-        select(SupplierSettlement).where(SupplierSettlement.period == p)
-    ).all()
-    proj_rows = db.scalars(
-        select(ProjectSettlement).where(ProjectSettlement.period == p)
-    ).all()
+    emp_rows = db.scalars(_scope_settlement_stmt(
+        select(EmployeeSettlement).where(EmployeeSettlement.period == p), EmployeeSettlement, user
+    )).all()
+    sup_rows = db.scalars(_scope_settlement_stmt(
+        select(SupplierSettlement).where(SupplierSettlement.period == p), SupplierSettlement, user
+    )).all()
+    proj_rows = db.scalars(_scope_settlement_stmt(
+        select(ProjectSettlement).where(ProjectSettlement.period == p), ProjectSettlement, user
+    )).all()
 
     return {
         "period": p,

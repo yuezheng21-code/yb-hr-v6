@@ -60,10 +60,32 @@ def _migrate_schema() -> None:
         # SQLite supports additive column migrations; skip only when the table is new.
         with engine.begin() as conn:
             inspector = inspect(conn)
-            if "employees" in inspector.get_table_names():
+            tables = set(inspector.get_table_names())
+            if "employees" in tables:
                 columns = {c["name"] for c in inspector.get_columns("employees")}
                 if "shoe_size" not in columns:
                     conn.execute(text("ALTER TABLE employees ADD COLUMN shoe_size VARCHAR(12)"))
+            additive = {
+                "customers": [
+                    ("company_number", "VARCHAR(80)"), ("legal_form", "VARCHAR(80)"),
+                    ("registry_source", "VARCHAR(80)"), ("phone", "VARCHAR(30)"),
+                ],
+                "invoices": [
+                    ("document_type", "VARCHAR(30) DEFAULT 'service_invoice'"),
+                    ("supply_type", "VARCHAR(20) DEFAULT 'service'"),
+                    ("tax_treatment", "VARCHAR(30) DEFAULT 'domestic_standard'"),
+                    ("tax_explanation", "TEXT"), ("delivery_country", "VARCHAR(2)"),
+                    ("export_reference", "VARCHAR(120)"), ("purchase_order", "VARCHAR(120)"),
+                    ("service_date", "DATE"),
+                ],
+            }
+            for table, columns_to_add in additive.items():
+                if table not in tables:
+                    continue
+                existing = {col["name"] for col in inspector.get_columns(table)}
+                for name, sql_type in columns_to_add:
+                    if name not in existing:
+                        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
         return  # SQLite does not support ALTER COLUMN TYPE; fresh DB is created from models
     with engine.begin() as conn:
         # ── 1. Fix employees.id TEXT → INTEGER (legacy V6 schema) ─────────────
@@ -171,6 +193,20 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "users", "avatar_color", "VARCHAR(20) DEFAULT '#4f6ef7'")
         # users.bound_biz_line — restrict user to a specific business line
         _add_column_if_missing(conn, "users", "bound_biz_line", "VARCHAR(10)")
+        # Customer legal identity used by the company lookup and invoice snapshot flow
+        _add_column_if_missing(conn, "customers", "company_number", "VARCHAR(80)")
+        _add_column_if_missing(conn, "customers", "legal_form", "VARCHAR(80)")
+        _add_column_if_missing(conn, "customers", "registry_source", "VARCHAR(80)")
+        _add_column_if_missing(conn, "customers", "phone", "VARCHAR(30)")
+        # Additive invoice-template and tax-context fields; existing issued invoices keep their snapshot
+        _add_column_if_missing(conn, "invoices", "document_type", "VARCHAR(30) DEFAULT 'service_invoice'")
+        _add_column_if_missing(conn, "invoices", "supply_type", "VARCHAR(20) DEFAULT 'service'")
+        _add_column_if_missing(conn, "invoices", "tax_treatment", "VARCHAR(30) DEFAULT 'domestic_standard'")
+        _add_column_if_missing(conn, "invoices", "tax_explanation", "TEXT")
+        _add_column_if_missing(conn, "invoices", "delivery_country", "VARCHAR(2)")
+        _add_column_if_missing(conn, "invoices", "export_reference", "VARCHAR(120)")
+        _add_column_if_missing(conn, "invoices", "purchase_order", "VARCHAR(120)")
+        _add_column_if_missing(conn, "invoices", "service_date", "DATE")
 
         print("✅ Schema migration complete")
 
@@ -294,10 +330,25 @@ def _sync_columns() -> None:
                 if col.name in db_cols or col.primary_key:
                     continue
                 ddl = f"ALTER TABLE {q(table.name)} ADD COLUMN {q(col.name)} {col.type.compile(dialect=engine.dialect)}"
+                # A nullable additive FK safely applies to existing rows; for a legacy
+                # NOT NULL column, defer constraint repair rather than inventing a value.
+                if col.nullable:
+                    for foreign_key in col.foreign_keys:
+                        target = foreign_key.column
+                        ddl += f" REFERENCES {q(target.table.name)} ({q(target.name)})"
+                        if foreign_key.ondelete:
+                            ddl += f" ON DELETE {foreign_key.ondelete}"
+                        if foreign_key.onupdate:
+                            ddl += f" ON UPDATE {foreign_key.onupdate}"
                 default = _column_default_sql(col)
                 if default is not None:
                     ddl += f" DEFAULT {default}"
                 conn.execute(text(ddl))
+                if col.index:
+                    index_name = q(f"ix_{table.name}_{col.name}")
+                    conn.execute(text(
+                        f"CREATE INDEX IF NOT EXISTS {index_name} ON {q(table.name)} ({q(col.name)})"
+                    ))
                 print(f"   added missing column {table.name}.{col.name}")
             if _is_sqlite:
                 continue  # SQLite cannot ALTER COLUMN; dev databases are always created fresh
@@ -350,14 +401,49 @@ def _ensure_employee_user_link_uniqueness() -> None:
             print("   added unique employee account link index")
 
 
+def _backfill_customer_warehouse_links() -> None:
+    """Copy legacy comma-separated client warehouse bindings into the normalized link table."""
+    existing = set(inspect(engine).get_table_names())
+    if not {"customers", "warehouses", "customer_warehouse_links"}.issubset(existing):
+        return
+
+    with engine.begin() as conn:
+        customer_rows = conn.execute(text(
+            "SELECT id, warehouse_codes FROM customers WHERE warehouse_codes IS NOT NULL"
+        )).fetchall()
+        known_codes = {
+            str(row[0]).strip().upper()
+            for row in conn.execute(text("SELECT code FROM warehouses")).fetchall()
+            if row[0] is not None
+        }
+        insert_sql = (
+            "INSERT OR IGNORE INTO customer_warehouse_links (customer_id, warehouse_code) "
+            "VALUES (:customer_id, :warehouse_code)"
+            if _is_sqlite
+            else "INSERT INTO customer_warehouse_links (customer_id, warehouse_code) "
+                 "VALUES (:customer_id, :warehouse_code) "
+                 "ON CONFLICT (customer_id, warehouse_code) DO NOTHING"
+        )
+        for customer_id, warehouse_codes in customer_rows:
+            for raw_code in str(warehouse_codes).replace(";", ",").split(","):
+                warehouse_code = raw_code.strip().upper()
+                if warehouse_code and warehouse_code in known_codes:
+                    conn.execute(
+                        text(insert_sql),
+                        {"customer_id": customer_id, "warehouse_code": warehouse_code},
+                    )
+
+
 def init_db() -> None:
     """Create all tables (if not exist) and reconcile existing ones. Called at startup."""
-    from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification  # noqa: F401
+    from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification, domain  # noqa: F401
     _migrate_schema()
     _archive_incompatible_tables()
+    # Create new referenced tables before adding nullable FK columns to legacy tables.
+    Base.metadata.create_all(bind=engine)
     _sync_columns()
     _ensure_employee_user_link_uniqueness()
-    Base.metadata.create_all(bind=engine)
+    _backfill_customer_warehouse_links()
 
 
 def seed_data() -> None:

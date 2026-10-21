@@ -16,8 +16,45 @@ from backend.schemas.referral import ReferralRecordOut, ReferralCreate
 from backend.middleware.auth import get_current_user
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import referral_engine
+from backend.services.access import business_date, effective_warehouse_codes, require_global_roles, scoped_employees
 
 router = APIRouter(prefix="/api/v1/referrals", tags=["referrals"])
+
+
+def _scope_referrals(stmt, user: User, db: Session):
+    if user.role == "worker":
+        employee = db.scalar(select(Employee).where(Employee.user_id == user.id))
+        return stmt.where(ReferralRecord.referrer_emp_id == employee.id) if employee else stmt.where(ReferralRecord.id == -1)
+    if (
+        user.role in {"admin", "hr", "fin"}
+        and effective_warehouse_codes(db, user) is None
+        and not getattr(user, "bound_supplier_id", None)
+    ):
+        return stmt
+    if user.role in {"admin", "hr", "fin", "mgr", "sup", "wh"}:
+        employee_ids = scoped_employees(select(Employee.id), user)
+        return stmt.where(ReferralRecord.referrer_emp_id.in_(employee_ids))
+    return stmt.where(ReferralRecord.id == -1)
+
+
+def _get_scoped_referral(db: Session, referral_id: int, user: User) -> ReferralRecord:
+    record = db.scalar(_scope_referrals(
+        select(ReferralRecord).where(ReferralRecord.id == referral_id), user, db
+    ))
+    if record is None:
+        raise HTTPException(404, "Not found")
+    return record
+
+
+def _require_referrer_scope(db: Session, user: User, employee_id: int) -> None:
+    if (
+        user.role in {"admin", "hr", "fin"}
+        and effective_warehouse_codes(db, user) is None
+        and not getattr(user, "bound_supplier_id", None)
+    ):
+        return
+    if db.scalar(scoped_employees(select(Employee.id).where(Employee.id == employee_id), user)) is None:
+        raise HTTPException(404, "推荐人员工不存在")
 
 
 def _next_ref_no(db: Session) -> str:
@@ -35,14 +72,8 @@ def list_referrals(
     stmt = select(ReferralRecord).order_by(ReferralRecord.submitted_at.desc())
     if status:
         stmt = stmt.where(ReferralRecord.status == status)
-    # Row-level: non-admin/hr users only see their own referrals
-    if user.role not in {"admin", "hr", "fin", "mgr"}:
-        emp = db.scalar(select(Employee).where(Employee.user_id == user.id))
-        if emp:
-            stmt = stmt.where(ReferralRecord.referrer_emp_id == emp.id)
-        else:
-            return []
-    elif referrer_emp_id:
+    stmt = _scope_referrals(stmt, user, db)
+    if referrer_emp_id:
         stmt = stmt.where(ReferralRecord.referrer_emp_id == referrer_emp_id)
     return db.scalars(stmt.offset(skip).limit(limit)).all()
 
@@ -58,6 +89,7 @@ def submit_referral(
         referrer = db.get(Employee, body.referrer_emp_id)
         if referrer is None:
             raise HTTPException(404, "推荐人员工不存在")
+        _require_referrer_scope(db, user, referrer.id)
     else:
         referrer = db.scalar(select(Employee).where(Employee.user_id == user.id))
     if referrer is None:
@@ -75,7 +107,7 @@ def submit_referral(
     tier = referral_engine._grade_to_tier(body.referee_target_grade)
     multiplier = referral_engine.get_rank_multiplier(db, referrer.id)
     batch_bonus = referral_engine.calculate_batch_bonus(
-        db, referrer.id, datetime.utcnow().strftime("%Y-%m")
+        db, referrer.id, business_date().strftime("%Y-%m")
     )
 
     record = ReferralRecord(
@@ -112,7 +144,7 @@ def verify_referral(
     """HR pre-approval."""
     if user.role not in {"admin", "hr"}:
         raise HTTPException(403, "Forbidden")
-    record = db.get(ReferralRecord, referral_id)
+    record = _get_scoped_referral(db, referral_id, user)
     if not record:
         raise HTTPException(404, "Not found")
     if record.status != "submitted":
@@ -135,13 +167,14 @@ def confirm_onboard(
     """Confirm referee has started employment."""
     if user.role not in {"admin", "hr"}:
         raise HTTPException(403, "Forbidden")
-    record = db.get(ReferralRecord, referral_id)
+    record = _get_scoped_referral(db, referral_id, user)
     if not record:
         raise HTTPException(404, "Not found")
     if record.status != "verified":
         raise HTTPException(400, "Only verified referrals can confirm onboard")
     record.onboard_date = date.fromisoformat(onboard_date)
     if referee_emp_id:
+        _require_referrer_scope(db, user, referee_emp_id)
         record.referee_emp_id = referee_emp_id
     record.status = "onboarded"
     db.commit()
@@ -158,7 +191,7 @@ def confirm_day14(
     """14-day confirmation — triggers onboard reward payout."""
     if user.role not in {"admin", "hr"}:
         raise HTTPException(403, "Forbidden")
-    record = db.get(ReferralRecord, referral_id)
+    record = _get_scoped_referral(db, referral_id, user)
     if not record:
         raise HTTPException(404, "Not found")
     if record.status != "onboarded":
@@ -169,7 +202,7 @@ def confirm_day14(
         raise HTTPException(400, reason)
 
     record.day14_confirmed = True
-    record.day14_confirmed_at = date.today()
+    record.day14_confirmed_at = business_date()
     record.status = "day14_confirmed"
     record.reward_total_paid = round(record.reward_total_paid + record.reward_onboard, 2)
     record.reward_total_pending = round(record.reward_total_pending - record.reward_onboard, 2)
@@ -188,7 +221,7 @@ def confirm_milestone(
     """Confirm a retention milestone and mark reward as paid."""
     if user.role not in {"admin", "hr", "fin"}:
         raise HTTPException(403, "Forbidden")
-    record = db.get(ReferralRecord, referral_id)
+    record = _get_scoped_referral(db, referral_id, user)
     if not record:
         raise HTTPException(404, "Not found")
 
@@ -219,8 +252,7 @@ def check_milestones(
     db: Session = Depends(get_db),
 ):
     """Batch check all pending referrals for milestone eligibility."""
-    if user.role not in {"admin", "hr"}:
-        raise HTTPException(403, "Forbidden")
+    require_global_roles(user, {"admin", "hr"})
     active = db.scalars(
         select(ReferralRecord).where(
             ReferralRecord.status.in_(["onboarded", "day14_confirmed", "month1", "month3", "month6"])
@@ -276,9 +308,8 @@ def anomaly_report(
     db: Session = Depends(get_db),
 ):
     """Fraud detection report for a month."""
-    if user.role not in {"admin", "hr"}:
-        raise HTTPException(403, "Forbidden")
-    period = month or datetime.utcnow().strftime("%Y-%m")
+    require_global_roles(user, {"admin", "hr"})
+    period = month or business_date().strftime("%Y-%m")
 
     year, mo = int(period[:4]), int(period[5:7])
     start = datetime(year, mo, 1)
@@ -302,8 +333,7 @@ def payout_summary(
     db: Session = Depends(get_db),
 ):
     """Monthly payout summary for finance."""
-    if user.role not in {"admin", "fin"}:
-        raise HTTPException(403, "Forbidden")
+    require_global_roles(user, {"admin", "fin"})
 
     pending = db.scalars(
         select(ReferralRecord).where(
@@ -336,7 +366,9 @@ def get_referral(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    record = db.get(ReferralRecord, referral_id)
+    record = db.scalar(_scope_referrals(
+        select(ReferralRecord).where(ReferralRecord.id == referral_id), user, db
+    ))
     if not record:
         raise HTTPException(404, "Not found")
     return record

@@ -4,6 +4,7 @@ Supports lookup by both integer ID and warehouse code string.
 """
 from __future__ import annotations
 import math
+import json
 from typing import Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query
 from backend.models.audit_log import AuditLog
@@ -12,11 +13,96 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 from backend.database import get_db
 from backend.models.warehouse import Warehouse
+from backend.models.employee import Employee
 from backend.models.user import User
 from backend.schemas.warehouse import WarehouseCreate, WarehouseUpdate, WarehouseOut
 from backend.middleware.auth import get_current_user
+from backend.services.access import effective_warehouse_codes
 
 router = APIRouter(prefix="/api/v1/warehouses", tags=["warehouses"])
+
+WAREHOUSE_READ_ROLES = {"admin", "hr", "fin", "mgr", "wh", "sup", "worker"}
+RATE_READ_ROLES = {"admin", "fin", "mgr"}
+
+
+def _employee_warehouse_codes(db: Session, *, user_id: Optional[int] = None,
+                              supplier_id: Optional[int] = None) -> set[str]:
+    stmt = select(Employee).where(Employee.status == "active")
+    if user_id is not None:
+        stmt = stmt.where(Employee.user_id == user_id)
+    if supplier_id is not None:
+        stmt = stmt.where(Employee.supplier_id == supplier_id)
+    codes: set[str] = set()
+    for employee in db.scalars(stmt).all():
+        if employee.primary_warehouse:
+            codes.add(employee.primary_warehouse.upper())
+        try:
+            secondary = json.loads(employee.secondary_warehouses or "[]")
+        except (TypeError, json.JSONDecodeError):
+            secondary = []
+        if isinstance(secondary, list):
+            codes.update(str(code).strip().upper() for code in secondary if str(code).strip())
+    return codes
+
+
+def _warehouse_scope_stmt(db: Session, user: User):
+    if user.role not in WAREHOUSE_READ_ROLES:
+        raise HTTPException(403, "Forbidden")
+    stmt = select(Warehouse)
+    permitted_codes: Optional[set[str]] = None
+
+    if user.role == "worker":
+        permitted_codes = _employee_warehouse_codes(db, user_id=user.id)
+    if user.role == "sup":
+        if not user.bound_supplier_id:
+            raise HTTPException(403, "Supplier account is not bound")
+        permitted_codes = _employee_warehouse_codes(db, supplier_id=user.bound_supplier_id)
+    elif user.bound_supplier_id:
+        supplier_codes = _employee_warehouse_codes(db, supplier_id=user.bound_supplier_id)
+        permitted_codes = supplier_codes if permitted_codes is None else permitted_codes & supplier_codes
+
+    effective_codes = effective_warehouse_codes(db, user)
+    if effective_codes is not None:
+        permitted_codes = effective_codes if permitted_codes is None else permitted_codes & effective_codes
+
+    if user.bound_warehouse:
+        bound_code = user.bound_warehouse.upper()
+        permitted_codes = {bound_code} if permitted_codes is None else permitted_codes & {bound_code}
+    if permitted_codes is not None:
+        stmt = stmt.where(Warehouse.code.in_(permitted_codes) if permitted_codes else Warehouse.id == -1)
+    if user.bound_biz_line:
+        stmt = stmt.where(Warehouse.biz_line == user.bound_biz_line)
+    if user.bound_zone:
+        stmt = stmt.where(Warehouse.zone == user.bound_zone)
+    return stmt
+
+
+def _warehouse_out(warehouse: Warehouse, user: User) -> dict:
+    data = {column.name: getattr(warehouse, column.name) for column in Warehouse.__table__.columns}
+    if user.role not in RATE_READ_ROLES:
+        for key in ("rate_hourly", "rate_load_20gp", "rate_unload_20gp", "rate_load_40gp",
+                    "rate_unload_40gp", "rate_45hc", "client_settlement_type"):
+            data[key] = None
+    if user.role != "admin":
+        data["client_export_profile"] = None
+        data["settlement_profile"] = None
+        data["notes"] = None
+        data["manager"] = None
+        data["phone"] = None
+    if user.role not in {"admin", "wh"}:
+        data["capture_profile"] = None
+    if user.role in {"sup"}:
+        data["latitude"] = None
+        data["longitude"] = None
+    return data
+
+
+def _get_scoped_by_id_or_code(db: Session, user: User, wh_ref: str) -> Optional[Warehouse]:
+    stmt = _warehouse_scope_stmt(db, user)
+    try:
+        return db.scalar(stmt.where(Warehouse.id == int(wh_ref)))
+    except ValueError:
+        return db.scalar(stmt.where(Warehouse.code == wh_ref.upper()))
 
 
 def _validate_geofence(latitude: Optional[float], longitude: Optional[float], radius_m: Optional[int]) -> None:
@@ -46,12 +132,12 @@ def list_warehouses(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Warehouse)
+    stmt = _warehouse_scope_stmt(db, user)
     if status:
         stmt = stmt.where(Warehouse.status == status)
     if biz_line:
         stmt = stmt.where(Warehouse.biz_line == biz_line)
-    return db.scalars(stmt).all()
+    return [_warehouse_out(warehouse, user) for warehouse in db.scalars(stmt).all()]
 
 
 @router.post("", response_model=WarehouseOut, status_code=201)
@@ -83,10 +169,10 @@ def get_warehouse(
     db: Session = Depends(get_db),
 ):
     """Look up a warehouse by integer ID or warehouse code (e.g. 'UNA')."""
-    wh = _get_by_id_or_code(db, wh_ref)
+    wh = _get_scoped_by_id_or_code(db, user, wh_ref)
     if wh is None:
         raise HTTPException(404, "Warehouse not found")
-    return wh
+    return _warehouse_out(wh, user)
 
 
 @router.put("/{wh_ref}", response_model=WarehouseOut)
