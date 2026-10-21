@@ -3,10 +3,58 @@ from types import SimpleNamespace
 
 from fastapi import HTTPException
 
-from backend.routers.finance import _finance_doc_lines, _invoice_tax_missing
+from backend.routers.finance import (
+    _finance_doc_lines,
+    _invoice_payment_values,
+    _invoice_tax_missing,
+    _storno_invoice_values,
+    _storno_lines,
+)
 
 
 class FinanceValidationTests(unittest.TestCase):
+    def test_storno_preserves_original_document_and_tax_context(self):
+        original = SimpleNamespace(
+            id=7, invoice_no="RE-2026-00007", issue_date=__import__("datetime").date(2026, 10, 1),
+            customer_id=4, customer_name="Kunde GmbH", customer_address="Musterstraße 1",
+            customer_vat_id="DE123456789", document_type="export_invoice", supply_type="goods",
+            tax_treatment="export_zero", tax_explanation="Ausfuhrlieferung", delivery_country="CN",
+            export_reference="MRN-123", purchase_order="PO-42",
+            service_date=__import__("datetime").date(2026, 9, 30),
+            period_from=__import__("datetime").date(2026, 9, 1),
+            period_to=__import__("datetime").date(2026, 9, 30),
+            vat_rate=0.0, reverse_charge=False,
+        )
+        values = _storno_invoice_values(original, "Doppelte Abrechnung", "Finance")
+        self.assertEqual(values["document_type"], "export_invoice")
+        self.assertEqual(values["supply_type"], "goods")
+        self.assertEqual(values["tax_treatment"], "export_zero")
+        self.assertEqual(values["delivery_country"], "CN")
+        self.assertEqual(values["export_reference"], "MRN-123")
+        self.assertIn("RE-2026-00007", values["notes"])
+        self.assertIn("Doppelte Abrechnung", values["notes"])
+
+    def test_storno_lines_reverse_the_original_amount(self):
+        lines = _storno_lines([{"description": "Warehouse service", "qty": 2, "unit_price": 19.5, "amount": 39.0}])
+        self.assertEqual(lines[0]["qty"], -2)
+        self.assertEqual(lines[0]["amount"], -39.0)
+        self.assertEqual(lines[0]["unit_price"], 19.5)
+
+    def test_partial_invoice_payments_accumulate_and_default_to_remaining_balance(self):
+        invoice = SimpleNamespace(gross=119.0, paid_amount=0.0)
+        paid, status = _invoice_payment_values(invoice, 30.0)
+        self.assertEqual((paid, status), (30.0, "issued"))
+        invoice.paid_amount = paid
+        paid, status = _invoice_payment_values(invoice, None)
+        self.assertEqual((paid, status), (119.0, "paid"))
+
+    def test_invoice_payment_rejects_overpayment_and_zero(self):
+        invoice = SimpleNamespace(gross=119.0, paid_amount=30.0)
+        for amount in (90.0, 0.0, -1.0, float("inf")):
+            with self.subTest(amount=amount), self.assertRaises(HTTPException) as raised:
+                _invoice_payment_values(invoice, amount)
+            self.assertEqual(raised.exception.status_code, 400)
+
     def test_invoice_document_lines_round_net_tax_and_gross(self):
         lines, net, tax, gross = _finance_doc_lines([
             {"description": "Warehouse service", "qty": 2, "unit_price": 19.50, "vat_rate": 19},
@@ -110,3 +158,4 @@ class FinanceValidationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

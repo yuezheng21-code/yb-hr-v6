@@ -323,6 +323,25 @@ function Invoices({ token, user }) {
   ];
   useEffect(() => { load(); api(`${F}/customers`, { token }).then(setCustomers).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Qonto-style company picker: show local matches immediately and debounce registry enrichment while typing.
+  useEffect(() => {
+    const q = customerQuery.trim();
+    if (!newForm || newForm.customer_id || manualCustomer || q.length < 3) {
+      setLookupBusy(false);
+      if (q.length < 3 || newForm?.customer_id) setCustomerLookup(null);
+      return undefined;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      setLookupBusy(true);
+      api(`${F}/customers/lookup?q=${encodeURIComponent(q)}`, { token })
+        .then(result => { if (active) setCustomerLookup(result); })
+        .catch(() => {})
+        .finally(() => { if (active) setLookupBusy(false); });
+    }, 450);
+    return () => { active = false; clearTimeout(timer); };
+  }, [customerQuery, Boolean(newForm), newForm?.customer_id, Boolean(manualCustomer), token]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const lookupCustomer = async () => {
     const q = customerQuery.trim();
     if (q.length < 2) { showToast('请输入至少 2 个字符的公司名称', 'err'); return; }
@@ -452,7 +471,7 @@ function Invoices({ token, user }) {
               </div>
               <div className="mz-actions"><button className="mz-btn mz-btn-p" type="button" disabled={savingCustomer} onClick={saveInlineCustomer}>{savingCustomer ? '保存中…' : '建立客户档案并选择'}</button><button className="mz-btn" type="button" onClick={() => setManualCustomer(null)}>取消</button></div>
             </div>}
-            <div className="mz-hint">已保存客户会自动带入发票抬头、地址、USt-IdNr. 和付款期。外部登记匹配需核验后保存；缺少的税号、联系方式和付款期可手工补录。</div>
+            <div className="mz-hint">输入至少 3 个字符后会自动搜索已保存客户和登记来源；选择公司后先核对再保存。登记来源通常只提供法定名称、地址、登记号和法律形式；USt-IdNr.、邮箱、电话、付款期、Leitweg-ID 和仓库关联不能仅凭公司名可靠推断，需人工核验或补录。</div>
           </div>
           <div className="mz-field"><label>票据模板</label>
             <select className="mz-select" value={newForm.document_type} onChange={e => setNewForm({ ...newForm, document_type: e.target.value, tax_treatment: e.target.value === 'proforma' ? 'no_vat' : newForm.tax_treatment })}>
@@ -756,3 +775,4 @@ function Datev({ token, user }) {
     </>
   );
 }
+

@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -1105,6 +1106,68 @@ def issue_invoice(iid: int, issue_date: Optional[date] = Body(None, embed=True),
     return _inv_dict(inv)
 
 
+def _storno_lines(original_lines: list[dict]) -> list[dict]:
+    """Return exact negative copies of each original line for a full invoice reversal."""
+    reversed_lines = []
+    for line in original_lines:
+        qty = abs(float(line.get("qty") or 0))
+        unit_price = float(line.get("unit_price") or 0)
+        reversed_lines.append({**line, "qty": -qty, "amount": _r(-qty * unit_price)})
+    return reversed_lines
+
+
+def _storno_invoice_values(inv: Invoice, reason: str, created_by: str) -> dict:
+    """Copy the original invoice's legal/tax context into its immutable correction document."""
+    issue_text = inv.issue_date.strftime("%d.%m.%Y") if inv.issue_date else "unbekannt"
+    return {
+        "kind": "storno",
+        "cancels_id": inv.id,
+        "customer_id": inv.customer_id,
+        "customer_name": inv.customer_name,
+        "customer_address": inv.customer_address,
+        "customer_vat_id": inv.customer_vat_id,
+        "document_type": getattr(inv, "document_type", None) or "service_invoice",
+        "supply_type": getattr(inv, "supply_type", None) or "service",
+        "tax_treatment": getattr(inv, "tax_treatment", None) or "domestic_standard",
+        "tax_explanation": getattr(inv, "tax_explanation", None),
+        "delivery_country": getattr(inv, "delivery_country", None),
+        "export_reference": getattr(inv, "export_reference", None),
+        "purchase_order": getattr(inv, "purchase_order", None),
+        "service_date": getattr(inv, "service_date", None),
+        "period_from": inv.period_from,
+        "period_to": inv.period_to,
+        "vat_rate": inv.vat_rate,
+        "reverse_charge": inv.reverse_charge,
+        "notes": f"Storno zur Rechnung {inv.invoice_no} vom {issue_text}. Grund: {reason.strip()}",
+        "created_by": created_by,
+    }
+
+
+def _invoice_payment_values(inv: Invoice, amount: Optional[float]) -> tuple[float, str]:
+    """Apply a payment without losing prior partial receipts or allowing overpayment."""
+    gross = _r(inv.gross)
+    paid_before = _r(inv.paid_amount or 0)
+    remaining = _r(gross - paid_before)
+    if remaining <= 0:
+        raise HTTPException(400, "该账单没有未收余额")
+    if amount is None:
+        received = remaining
+    else:
+        try:
+            raw_amount = float(amount)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "收款金额必须为正数")
+        if not math.isfinite(raw_amount) or raw_amount <= 0:
+            raise HTTPException(400, "收款金额必须为正数")
+        received = _r(raw_amount)
+        if received <= 0:
+            raise HTTPException(400, "收款金额小于最小货币单位")
+    if received > remaining + 0.009:
+        raise HTTPException(400, f"收款金额超过未收余额 {remaining:.2f} EUR")
+    total_paid = min(gross, _r(paid_before + received))
+    return total_paid, ("paid" if total_paid + 0.009 >= gross else "issued")
+
+
 @router.post("/invoices/{iid}/cancel")
 def cancel_invoice(iid: int, reason: str = Body(..., embed=True, min_length=2), user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
@@ -1119,12 +1182,8 @@ def cancel_invoice(iid: int, reason: str = Body(..., embed=True, min_length=2), 
         return {"cancelled": inv.invoice_no, "storno": None}
     if inv.kind != "invoice" or inv.status not in ("issued", "paid"):
         raise HTTPException(400, "只有已开具的账单可以作废")
-    lines = [{**l, "qty": -float(l.get("qty") or 0)} for l in json.loads(inv.lines or "[]")]
-    st = Invoice(kind="storno", cancels_id=inv.id, customer_id=inv.customer_id, customer_name=inv.customer_name,
-                 customer_address=inv.customer_address, customer_vat_id=inv.customer_vat_id, period_from=inv.period_from,
-                 period_to=inv.period_to, vat_rate=inv.vat_rate, reverse_charge=inv.reverse_charge,
-                 notes=f"Storno zur Rechnung {inv.invoice_no} vom {inv.issue_date:%d.%m.%Y}. Grund: {reason.strip()}",
-                 created_by=user.display_name)
+    lines = _storno_lines(json.loads(inv.lines or "[]"))
+    st = Invoice(**_storno_invoice_values(inv, reason, user.display_name))
     _totals(st, lines)
     db.add(st)
     db.flush()
@@ -1141,8 +1200,8 @@ def mark_paid(iid: int, paid_at: date = Body(..., embed=True), amount: Optional[
     inv = _get_inv(db, iid)
     if inv.status != "issued" or inv.kind != "invoice" or inv.document_type == "proforma":
         raise HTTPException(400, "只有正式已开具账单可以登记收款")
-    inv.paid_at, inv.paid_amount = paid_at, _r(amount if amount is not None else inv.gross)
-    inv.status = "paid"
+    inv.paid_amount, inv.status = _invoice_payment_values(inv, amount)
+    inv.paid_at = paid_at
     db.commit()
     return _inv_dict(inv)
 
@@ -1672,3 +1731,4 @@ def ustva(period: str = Query(...), user: User = Depends(get_current_user), db: 
             "other_rates_net": _r(other_net), "other_rates_tax": _r(other_tax), "kz66_input_tax": _r(kz66),
             "payable": _r(out_tax - kz66),
             "note": "预估值：仅包含本系统开具的账单与已开票的供应商结算，不含其他收入与费用；正式申报请以税务师/DATEV 为准。"}
+
