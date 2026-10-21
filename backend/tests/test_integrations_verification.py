@@ -2,9 +2,11 @@ import unittest
 from types import SimpleNamespace
 
 from backend.services.ops_ingest import build_external_reference, normalize_operator_mapping
+from backend.models.operation import OperationLog
 from backend.models.timesheet import Timesheet
 from backend.services.verification_cases import (
     case_is_fully_confirmed,
+    operation_tripartite_verified_condition,
     timesheet_tripartite_verified_condition,
     timesheet_verification_kinds,
 )
@@ -54,6 +56,17 @@ class TripartiteVerificationTests(unittest.TestCase):
         from sqlalchemy import select
 
         statement = select(Timesheet.id).where(timesheet_tripartite_verified_condition())
+        sql = str(statement.compile()).lower()
+        self.assertIn("verification_cases", sql)
+        self.assertIn("max(", sql)
+        self.assertIn("worker_status", sql)
+        self.assertIn("client_status", sql)
+        self.assertIn("employer_status", sql)
+
+    def test_operation_sql_gate_checks_required_time_and_piece_cases(self):
+        from sqlalchemy import select
+
+        statement = select(OperationLog.id).where(operation_tripartite_verified_condition())
         sql = str(statement.compile()).lower()
         self.assertIn("verification_cases", sql)
         self.assertIn("max(", sql)
