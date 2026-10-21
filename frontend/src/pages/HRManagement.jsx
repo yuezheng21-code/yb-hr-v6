@@ -13,7 +13,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 const money = (v) => v == null ? '—' : '€' + Number(v).toFixed(2);
 const number = (v, digits = 1) => v == null ? '—' : Number(v).toFixed(digits);
 const statusLabel = (v) => ({
-  valid: '有效', expired: '已过期', missing: '缺少记录', review: '待核验',
+  valid: '有效', expired: '已过期', missing: '缺少记录', not_recorded: '未记录 / 待核对', review: '待核验',
   no_contract: '无有效合同', incomplete_timesheets: '工时待补', review_below_contract: '低于合同工时',
   leave_in_week: '本周休假', ok: '正常',
 }[v] || v || '—');
