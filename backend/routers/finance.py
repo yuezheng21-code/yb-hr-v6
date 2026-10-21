@@ -672,7 +672,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             Timesheet.approval_status.in_(["fin_pending", "booked"]),
             Timesheet.settlement_type != "container",
         )).all()
-        timesheet_kinds = {row.id: {"time"} for row in timesheet_rows}
+        timesheet_kinds = {row.id: timesheet_verification_kinds(row) for row in timesheet_rows}
         verified_timesheets = fully_confirmed_reference_ids(db, "timesheet", timesheet_kinds)
         totals_by_warehouse: dict[str, dict] = {}
         for row in timesheet_rows:
