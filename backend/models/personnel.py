@@ -72,7 +72,7 @@ class EmployeeContract(Base):
     weekly_hours: Mapped[float] = mapped_column(Float, default=40.0)
     workdays_per_week: Mapped[int] = mapped_column(Integer, default=5)
     hourly_rate: Mapped[float] = mapped_column(Float, default=0.0)
-    vacation_days: Mapped[int] = mapped_column(Integer, default=24)
+    vacation_days: Mapped[int] = mapped_column(Integer, default=20)
     notice_period: Mapped[Optional[str]] = mapped_column(String(100))
     # draft / active / amended (superseded by a revision) / ended
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
