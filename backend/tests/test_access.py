@@ -63,6 +63,19 @@ class EmployeeAccessTests(unittest.TestCase):
         self.assertIn("employees.primary_warehouse IN (SELECT warehouses.code", compiled)
         self.assertIn("warehouses.id = -1", compiled)
 
+
+    def test_package_only_appointment_does_not_expand_to_whole_warehouse(self):
+        user = SimpleNamespace(
+            id=46,
+            role="mgr",
+            bound_warehouse=None,
+            bound_zone=None,
+            bound_biz_line=None,
+        )
+        compiled = str(warehouse_scope_query(user).compile(compile_kwargs={"literal_binds": True}))
+        self.assertNotIn("work_packages", compiled)
+        self.assertIn("staff_scope_assignments.scope_type = 'warehouse'", compiled)
+
     def test_supplier_scope_is_constrained_to_its_supplier(self):
         user = SimpleNamespace(role="sup", bound_supplier_id=12, bound_warehouse=None, bound_biz_line=None, permissions=None)
         statement = scoped_employees(select(Employee), user)
