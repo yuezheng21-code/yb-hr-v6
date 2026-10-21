@@ -861,6 +861,15 @@ def update_source(source_id: int, body: IngestSourceUpdate, user: User = Depends
     data = body.model_dump(exclude_unset=True)
     if "system" in data and data["system"] not in SYSTEM_PRESETS:
         raise HTTPException(400, f"未知系统: {data['system']}")
+    has_history = bool(
+        db.scalar(select(OperationLog.id).where(OperationLog.ingest_source_id == s.id).limit(1))
+        or db.scalar(select(ContainerRecord.id).where(ContainerRecord.ingest_source_id == s.id).limit(1))
+    )
+    if has_history and (
+        data.get("system", s.system) != s.system
+        or str(data.get("default_warehouse", s.default_warehouse) or "").strip().upper() != s.default_warehouse
+    ):
+        raise HTTPException(409, "已有历史记录，接入源的系统和默认仓库不可变；请为新仓库/系统另建接入源")
     if data.get("auto_confirm") is True:
         raise HTTPException(422, "WMS 推送不能代替工人、甲方和公司三方核验")
     default_warehouse = (data.get("default_warehouse", s.default_warehouse) or "").strip().upper()
