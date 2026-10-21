@@ -333,6 +333,8 @@ def create_talent(
         "match_score", "referrer", "notes",
     }
     payload = {k: v for k, v in body.items() if k in allowed}
+    if payload.get("pool_status") == "hired":
+        raise HTTPException(422, "Use the personnel hire workflow to create an employee record")
     for field in ("consent_recorded_on", "consent_expires_on", "availability_date"):
         if isinstance(payload.get(field), str) and payload[field]:
             payload[field] = date.fromisoformat(payload[field])
@@ -382,6 +384,8 @@ def update_talent(
         "match_score", "referrer", "notes",
     }
     payload = {k: v for k, v in body.items() if k in allowed}
+    if payload.get("pool_status") == "hired" and t.pool_status != "hired":
+        raise HTTPException(409, "Use the personnel hire workflow to create an employee record")
     for field in ("consent_recorded_on", "consent_expires_on", "availability_date"):
         if isinstance(payload.get(field), str) and payload[field]:
             payload[field] = date.fromisoformat(payload[field])
