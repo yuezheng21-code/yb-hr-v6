@@ -53,7 +53,10 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
     return employees.filter(employee => {
       const secondary = employee.secondary_warehouses;
       let extra = [];
-      try { extra = Array.isArray(secondary) ? secondary : JSON.parse(secondary || '[]'); } catch { extra = String(secondary || '').split(','); }
+      try {
+        const parsed = Array.isArray(secondary) ? secondary : JSON.parse(secondary || '[]');
+        extra = Array.isArray(parsed) ? parsed : typeof parsed === 'string' ? parsed.split(',') : [];
+      } catch { extra = String(secondary || '').split(','); }
       const assigned = [employee.primary_warehouse, ...extra].filter(Boolean).map(value => String(value).trim().toUpperCase());
       const inWarehouse = !warehouse || assigned.includes(warehouse.toUpperCase());
       const matches = !q || (employee.name + ' ' + employee.emp_no).toLowerCase().includes(q);
