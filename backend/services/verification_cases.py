@@ -68,7 +68,17 @@ def ensure_timesheet_verification_cases(
     created = []
     for kind in sorted(kinds):
         previous = latest.get(kind)
-        if previous and not force_revision and (previous.source_snapshot or {}) == snapshots[kind]:
+        same_scope = previous and (
+            previous.employee_id == row.employee_id
+            and previous.supplier_id == row.supplier_id
+            and previous.biz_line == row.biz_line
+            and previous.warehouse_code == row.warehouse_code
+            and previous.work_date == row.work_date
+            and previous.work_package_id == row.work_package_id
+            and previous.work_assignment_id == row.work_assignment_id
+        )
+        if (previous and same_scope and not force_revision
+                and (previous.source_snapshot or {}) == snapshots[kind]):
             continue
         revision_no = (previous.revision_no + 1) if previous else 1
         prefix = "T"
