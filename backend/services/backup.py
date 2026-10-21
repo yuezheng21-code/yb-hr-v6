@@ -165,20 +165,45 @@ def _verify(path: Path, kind: str) -> None:
         raise RuntimeError("PostgreSQL backup archive verification failed")
 
 
-def _upload_s3(path: Path, filename: str) -> None:
+def _s3_client():
     import boto3
 
-    bucket = os.environ["BACKUP_S3_BUCKET"]
     endpoint = os.getenv("BACKUP_S3_ENDPOINT") or None
     region = os.getenv("BACKUP_S3_REGION") or None
-    client = boto3.client(
+    return boto3.client(
         "s3", endpoint_url=endpoint, region_name=region,
         aws_access_key_id=os.getenv("BACKUP_S3_ACCESS_KEY_ID"),
         aws_secret_access_key=os.getenv("BACKUP_S3_SECRET_ACCESS_KEY"),
     )
+
+
+def _s3_prefix() -> str:
     prefix = os.getenv("BACKUP_S3_PREFIX", "yb-hr-backups").strip("/")
-    key = f"{prefix}/{filename}" if prefix else filename
-    client.upload_file(str(path), bucket, key)
+    return f"{prefix}/" if prefix else ""
+
+
+def _upload_s3(path: Path, filename: str) -> None:
+    client = _s3_client()
+    key = f"{_s3_prefix()}{filename}"
+    client.upload_file(str(path), os.environ["BACKUP_S3_BUCKET"], key)
+
+
+def _prune_s3() -> None:
+    """Keep a bounded number of encrypted snapshots in object storage."""
+    try:
+        retain = int(os.getenv("BACKUP_RETAIN_S3", os.getenv("BACKUP_RETAIN_LOCAL", "14")))
+    except (TypeError, ValueError):
+        retain = 14
+    retain = max(2, min(365, retain))
+    client = _s3_client()
+    bucket = os.environ["BACKUP_S3_BUCKET"]
+    paginator = client.get_paginator("list_objects_v2")
+    objects = []
+    for page in paginator.paginate(Bucket=bucket, Prefix=_s3_prefix()):
+        objects.extend(page.get("Contents", []))
+    objects.sort(key=lambda item: item.get("LastModified"), reverse=True)
+    for old in objects[retain:]:
+        client.delete_object(Bucket=bucket, Key=old["Key"])
 
 
 def perform_backup() -> dict:
@@ -230,6 +255,7 @@ def perform_backup() -> dict:
             final = encrypted_tmp
         if s3_ready:
             _upload_s3(final, filename)
+            _prune_s3()
         if destination:
             try:
                 retain = int(os.getenv("BACKUP_RETAIN_LOCAL", "14"))
