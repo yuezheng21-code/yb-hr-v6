@@ -5,12 +5,13 @@ import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 
-const STAGES = ['available', 'contacted', 'interviewing', 'hired', 'rejected'];
+const STAGES = ['available', 'contacted', 'interviewing', 'matched', 'hired', 'rejected'];
 
 const STAGE_LABELS = {
   available:    { zh: '待联系', en: 'Available',    de: 'Verfügbar',    tr: 'Mevcut',     pl: 'Dostępny',       ar: 'متاح',       hu: 'Elérhető',  vi: 'Sẵn sàng' },
   contacted:    { zh: '已联系', en: 'Contacted',    de: 'Kontaktiert',  tr: 'İletişime Geçildi', pl: 'Skontaktowany', ar: 'تم التواصل', hu: 'Megkeresett', vi: 'Đã liên hệ' },
   interviewing: { zh: '面试中', en: 'Interviewing', de: 'Im Gespräch',  tr: 'Mülakatta',  pl: 'W rozmowie',    ar: 'في المقابلة', hu: 'Interjúban', vi: 'Phỏng vấn' },
+  matched:     { zh: '已匹配需求', en: 'Matched',      de: 'Vorgeschlagen', tr: 'Eşleşti',    pl: 'Dopasowany',    ar: 'مطابق',      hu: 'Párosítva', vi: 'Đã khớp' },
   hired:        { zh: '已录用', en: 'Hired',        de: 'Eingestellt',  tr: 'İşe Alındı', pl: 'Zatrudniony',   ar: 'تم التوظيف', hu: 'Felvett',    vi: 'Đã tuyển' },
   rejected:     { zh: '已拒绝', en: 'Rejected',     de: 'Abgelehnt',    tr: 'Reddedildi', pl: 'Odrzucony',     ar: 'مرفوض',      hu: 'Elutasított', vi: 'Từ chối' },
 };
@@ -19,6 +20,7 @@ const STAGE_COLORS = {
   available:    '#10b981',
   contacted:    '#3b82f6',
   interviewing: '#f59e0b',
+  matched:     '#14b8a6',
   hired:        '#8b5cf6',
   rejected:     '#ef4444',
 };
@@ -250,7 +252,7 @@ export default function Recruit({ token, user }) {
                     }}
                   >
                     {STAGES.map(s => (
-                      <option key={s} value={s}>{stageLabel(s, lang)}</option>
+                      <option key={s} value={s} disabled={s === 'hired' && detailModal.pool_status !== 'hired'}>{stageLabel(s, lang)}</option>
                     ))}
                   </select>
                 </div>
