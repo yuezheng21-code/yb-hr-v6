@@ -31,7 +31,7 @@ from backend.services.access import (
 
 router = APIRouter(prefix="/api/v1/staffing", tags=["staffing"])
 
-READ_ROLES = {"admin", "hr", "mgr", "wh", "sup"}
+READ_ROLES = {"admin", "hr", "mgr", "wh", "sup", "worker"}
 WRITE_ROLES = {"admin", "hr", "mgr"}
 EMPLOYER_TYPES = Literal["our_company", "subcontractor"]
 PROJECT_DURATIONS = Literal["ongoing", "short_term"]
@@ -84,6 +84,18 @@ def _employee_in_scope(db: Session, user: User, employee_id: int) -> Employee:
 
 
 def _assignment_rows(db: Session, user: User) -> list[tuple[WorkAssignment, Employee, WorkPackage]]:
+    if user.role == "worker":
+        employee = db.scalar(select(Employee).where(Employee.user_id == user.id))
+        if employee is None:
+            return []
+        stmt = (
+            select(WorkAssignment, Employee, WorkPackage)
+            .join(Employee, Employee.id == WorkAssignment.employee_id)
+            .join(WorkPackage, WorkPackage.id == WorkAssignment.work_package_id)
+            .where(WorkAssignment.employee_id == employee.id)
+            .order_by(WorkAssignment.effective_from.desc(), WorkAssignment.id.desc())
+        )
+        return list(db.execute(stmt).all())
     employee_scope = scoped_employees(select(Employee.id), user)
     stmt = (
         select(WorkAssignment, Employee, WorkPackage)
@@ -172,8 +184,8 @@ def _validate_assignment_dates(
         raise HTTPException(422, "Assignment starts before the work package")
     if package.effective_until and (end is None or end > package.effective_until):
         raise HTTPException(422, "Assignment must end within the work package period")
-    if package.status in {"completed", "cancelled"}:
-        raise HTTPException(422, "Cannot assign staff to a completed or cancelled work package")
+    if package.status in {"completed", "cancelled"} and status in {"planned", "active"}:
+        raise HTTPException(422, "Cannot plan or activate staff on a completed or cancelled work package")
     if status == "active" and package.status != "active":
         raise HTTPException(422, "Activate the work package before activating the assignment")
 
@@ -234,10 +246,15 @@ def _apply_assignment(
         supplier = db.get(Supplier, body.supplier_id)
         if supplier is None or supplier.status != "active":
             raise HTTPException(422, "The selected subcontractor is inactive or missing")
-    if assignment.id and (
-        assignment.employee_id != body.employee_id
-        or assignment.work_package_id != body.work_package_id
-    ):
+    identity_changed = bool(assignment.id) and any((
+        assignment.employee_id != body.employee_id,
+        assignment.work_package_id != body.work_package_id,
+        assignment.employer_type != body.employer_type,
+        assignment.supplier_id != body.supplier_id,
+        assignment.effective_from != body.effective_from,
+        assignment.effective_until != body.effective_until,
+    ))
+    if identity_changed:
         referenced = any((
             db.scalar(select(Timesheet.id).where(Timesheet.work_assignment_id == assignment.id).limit(1)),
             db.scalar(select(ClockEvent.id).where(ClockEvent.work_assignment_id == assignment.id).limit(1)),
