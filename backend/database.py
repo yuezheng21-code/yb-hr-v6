@@ -60,10 +60,31 @@ def _migrate_schema() -> None:
         # SQLite supports additive column migrations; skip only when the table is new.
         with engine.begin() as conn:
             inspector = inspect(conn)
-            if "employees" in inspector.get_table_names():
+            tables = set(inspector.get_table_names())
+            if "employees" in tables:
                 columns = {c["name"] for c in inspector.get_columns("employees")}
                 if "shoe_size" not in columns:
                     conn.execute(text("ALTER TABLE employees ADD COLUMN shoe_size VARCHAR(12)"))
+            additive = {
+                "customers": [
+                    ("company_number", "VARCHAR(80)"), ("legal_form", "VARCHAR(80)"),
+                    ("registry_source", "VARCHAR(80)"),
+                ],
+                "invoices": [
+                    ("document_type", "VARCHAR(30) DEFAULT 'service_invoice'"),
+                    ("tax_treatment", "VARCHAR(30) DEFAULT 'domestic_standard'"),
+                    ("tax_explanation", "TEXT"), ("delivery_country", "VARCHAR(2)"),
+                    ("export_reference", "VARCHAR(120)"), ("purchase_order", "VARCHAR(120)"),
+                    ("service_date", "DATE"),
+                ],
+            }
+            for table, columns_to_add in additive.items():
+                if table not in tables:
+                    continue
+                existing = {col["name"] for col in inspector.get_columns(table)}
+                for name, sql_type in columns_to_add:
+                    if name not in existing:
+                        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
         return  # SQLite does not support ALTER COLUMN TYPE; fresh DB is created from models
     with engine.begin() as conn:
         # ── 1. Fix employees.id TEXT → INTEGER (legacy V6 schema) ─────────────
@@ -171,6 +192,18 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "users", "avatar_color", "VARCHAR(20) DEFAULT '#4f6ef7'")
         # users.bound_biz_line — restrict user to a specific business line
         _add_column_if_missing(conn, "users", "bound_biz_line", "VARCHAR(10)")
+        # Customer legal identity used by the company lookup and invoice snapshot flow
+        _add_column_if_missing(conn, "customers", "company_number", "VARCHAR(80)")
+        _add_column_if_missing(conn, "customers", "legal_form", "VARCHAR(80)")
+        _add_column_if_missing(conn, "customers", "registry_source", "VARCHAR(80)")
+        # Additive invoice-template and tax-context fields; existing issued invoices keep their snapshot
+        _add_column_if_missing(conn, "invoices", "document_type", "VARCHAR(30) DEFAULT 'service_invoice'")
+        _add_column_if_missing(conn, "invoices", "tax_treatment", "VARCHAR(30) DEFAULT 'domestic_standard'")
+        _add_column_if_missing(conn, "invoices", "tax_explanation", "TEXT")
+        _add_column_if_missing(conn, "invoices", "delivery_country", "VARCHAR(2)")
+        _add_column_if_missing(conn, "invoices", "export_reference", "VARCHAR(120)")
+        _add_column_if_missing(conn, "invoices", "purchase_order", "VARCHAR(120)")
+        _add_column_if_missing(conn, "invoices", "service_date", "DATE")
 
         print("✅ Schema migration complete")
 
