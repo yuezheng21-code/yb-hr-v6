@@ -649,7 +649,9 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
             if c.name not in ("id", "contract_no", "parent_id", "status", "created_at", "created_by", "change_summary",
                               "signed_date")}
     data.update({k: v for k, v in changes.items() if v is not None})
-    if body.workdays_per_week is not None and body.vacation_days is None:
+    if body.workdays_per_week is not None and (
+        body.vacation_days is None or body.vacation_days == old.vacation_days
+    ):
         old_days = max(1, int(old.workdays_per_week or 5))
         data["vacation_days"] = round(float(old.vacation_days or 0) * body.workdays_per_week / old_days)
     new = EmployeeContract(**data, contract_no=f"{old.contract_no}-N{db.scalar(select(func.count(EmployeeContract.id)).where(EmployeeContract.parent_id == old.id)) + 1}",
