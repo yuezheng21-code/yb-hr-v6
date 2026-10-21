@@ -300,7 +300,7 @@ def export_timesheets(
     require_permission(user, "employees.read")
 
     stmt = select(Timesheet).order_by(Timesheet.work_date.desc())
-    stmt = _apply_row_filter(stmt, user)
+    stmt = _apply_row_filter(stmt, user, db)
     if status:
         stmt = stmt.where(Timesheet.approval_status == status)
     if date_from:
