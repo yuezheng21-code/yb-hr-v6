@@ -19,7 +19,9 @@ from backend.middleware.auth import get_current_user
 from backend.services.settlement_calc import calc_settlement, calc_shift_bonus_rate, compute_hours
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.compliance import ARBZG
-from backend.services.access import require_employee_access, require_permission, scoped_employee_related, scoped_employees
+from backend.services.access import (effective_warehouse_codes, require_employee_access,
+                                     require_employee_assignment_scope, require_permission,
+                                     scoped_employee_related, scoped_employees)
 
 router = APIRouter(prefix="/api/v1/timesheets", tags=["timesheets"])
 
@@ -28,14 +30,20 @@ def _next_ts_no(db: Session) -> str:
     return next_sequence_no(db, Timesheet, Timesheet.ts_no, make_prefix("TS"))
 
 
-def _apply_row_filter(stmt, user: User):
-    """Use the same supplier, warehouse, business-line, and zone scope as employees."""
-    return scoped_employee_related(stmt, user, Timesheet.employee_id)
+def _apply_row_filter(stmt, user: User, db: Session):
+    """Scope rows by both employee ownership and the row's actual warehouse."""
+    stmt = scoped_employee_related(stmt, user, Timesheet.employee_id)
+    visible = effective_warehouse_codes(db, user)
+    if visible is not None:
+        stmt = stmt.where(
+            Timesheet.warehouse_code.in_(visible) if visible else Timesheet.id == -1
+        )
+    return stmt
 
 
 def _get_scoped_timesheet(db: Session, ts_id: int, user: User) -> Timesheet:
     require_permission(user, "employees.read")
-    ts = db.scalar(_apply_row_filter(select(Timesheet).where(Timesheet.id == ts_id), user))
+    ts = db.scalar(_apply_row_filter(select(Timesheet).where(Timesheet.id == ts_id), user, db))
     if ts is None:
         raise HTTPException(404, "Timesheet not found")
     return ts
@@ -82,7 +90,7 @@ def list_timesheets(
 ):
     require_permission(user, "employees.read")
     stmt = select(Timesheet).order_by(Timesheet.work_date.desc(), Timesheet.id.desc())
-    stmt = _apply_row_filter(stmt, user)
+    stmt = _apply_row_filter(stmt, user, db)
     if status:
         stmt = stmt.where(Timesheet.approval_status == status)
     if date_from:
@@ -108,8 +116,13 @@ def create_timesheet(
         raise HTTPException(403, "Forbidden")
 
     emp = require_employee_access(db, body.employee_id, user)
+    warehouse_code = body.warehouse_code or emp.primary_warehouse
+    require_employee_assignment_scope(
+        db, user, supplier_id=emp.supplier_id, warehouse=warehouse_code, biz_line=emp.biz_line
+    )
 
     data = body.model_dump()
+    data["warehouse_code"] = warehouse_code
     effective_rate = data.pop("base_rate", 0.0) or (emp.hourly_rate or 0.0)
     ts = Timesheet(
         **data,
@@ -145,6 +158,14 @@ def batch_create_timesheets(
         except HTTPException:
             continue
         bdata = body.model_dump()
+        warehouse_code = body.warehouse_code or emp.primary_warehouse
+        try:
+            require_employee_assignment_scope(
+                db, user, supplier_id=emp.supplier_id, warehouse=warehouse_code, biz_line=emp.biz_line
+            )
+        except HTTPException:
+            continue
+        bdata["warehouse_code"] = warehouse_code
         b_rate = bdata.pop("base_rate", 0.0) or (emp.hourly_rate or 0.0)
         ts = Timesheet(
             **bdata,
@@ -175,7 +196,7 @@ def batch_approve(
         raise HTTPException(403, "Forbidden")
     require_permission(user, "employees.read")
     count = 0
-    stmt = _apply_row_filter(select(Timesheet).where(Timesheet.id.in_(ids or [-1])), user)
+    stmt = _apply_row_filter(select(Timesheet).where(Timesheet.id.in_(ids or [-1])), user, db)
     for ts in db.scalars(stmt).all():
         now = datetime.utcnow()
         if ts.approval_status == "wh_pending" and user.role in {"admin", "wh", "mgr"}:
@@ -217,7 +238,13 @@ def zeitkonto_summary(
             func.coalesce(func.max(Timesheet.hours), 0).label("daily_max"),
             func.count(Timesheet.id).label("shift_count"),
         )
-        .outerjoin(Timesheet, (Timesheet.employee_id == Employee.id) & (Timesheet.approval_status == "booked"))
+        .outerjoin(Timesheet, (Timesheet.employee_id == Employee.id)
+                   & (Timesheet.approval_status == "booked")
+                   & (
+                       Timesheet.warehouse_code.in_(effective_warehouse_codes(db, user))
+                       if effective_warehouse_codes(db, user) is not None
+                       else True
+                   ))
         .where(Employee.status == "active")
         .group_by(Employee.id, Employee.name, Employee.grade, Employee.biz_line, Employee.primary_warehouse)
         .order_by(Employee.name)
