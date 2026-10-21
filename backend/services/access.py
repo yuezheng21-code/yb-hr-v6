@@ -95,7 +95,7 @@ def warehouse_scope_query(user):
     bindings are intersected with those appointments. If there is no active appointment,
     legacy bindings remain the fallback; managers without either fail closed.
     """
-    from backend.models.domain import CustomerWarehouseLink, StaffScopeAssignment, WorkPackage
+    from backend.models.domain import CustomerWarehouseLink, StaffScopeAssignment
 
     scope_filters = _active_staff_scope_filters(user)
     has_active_appointment = select(StaffScopeAssignment.id).where(*scope_filters).exists()
@@ -109,9 +109,6 @@ def warehouse_scope_query(user):
     direct_warehouses = select(StaffScopeAssignment.warehouse_code).where(
         *scope_filters, StaffScopeAssignment.scope_type == "warehouse"
     )
-    package_ids = select(StaffScopeAssignment.work_package_id).where(
-        *scope_filters, StaffScopeAssignment.scope_type == "work_package"
-    )
     assigned_codes = select(Warehouse.code).where(
         or_(
             Warehouse.zone.in_(region_codes),
@@ -120,9 +117,6 @@ def warehouse_scope_query(user):
                 select(CustomerWarehouseLink.warehouse_code).where(
                     CustomerWarehouseLink.customer_id.in_(customer_ids)
                 )
-            ),
-            Warehouse.code.in_(
-                select(WorkPackage.warehouse_code).where(WorkPackage.id.in_(package_ids))
             ),
         ),
         *_bound_warehouse_filters(user),
