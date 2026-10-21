@@ -319,12 +319,14 @@ def finance_document_pdf(company: dict, item, lines: list[dict], attachment_name
         d.para("Interner Erstattungsbeleg. Die steuerliche Behandlung richtet sich nach dem zugrunde liegenden Originalbeleg.", "small", 2)
     elif item.doc_type == "expense_voucher" and not attachment_names:
         d.para("Eigenbeleg: Es wurde kein externer Beleg angehängt. Die Begründung ist unten dokumentiert.", "small", 2)
-    d.table(["Pos.", "Beschreibung", "Menge", "Einheit", "Einzelpreis", "Netto"],
+    totals = ([("Erhaltene Zahlung", eur(item.gross), True)] if item.doc_type == "cash_receipt" else
+              [("Netto", eur(item.net), False),
+               (f"Vorsteuer / Umsatzsteuer {num(float(item.vat or 0) / float(item.net or 1) * 100, 2)} %", eur(item.vat), False),
+               ("Brutto", eur(item.gross), True)])
+    d.table(["Pos.", "Beschreibung", "Menge", "Einheit", "Einzelpreis", "Betrag"],
             [[str(i + 1), l.get("description"), num(l.get("qty")), l.get("unit") or "", eur(l.get("unit_price")), eur(l.get("amount"))]
              for i, l in enumerate(lines)],
-            [10, 70, 20, 17, 25, 28], right_cols=(2, 4, 5),
-            totals=[("Netto", eur(item.net), False), (f"Vorsteuer / Umsatzsteuer {num(float(item.vat or 0) / float(item.net or 1) * 100, 2)} %", eur(item.vat), False),
-                    ("Brutto", eur(item.gross), True)])
+            [10, 70, 20, 17, 25, 28], right_cols=(2, 4, 5), totals=totals)
     d.kv([("Kategorie", item.category), ("Steuerbehandlung", item.tax_treatment),
           ("Status", item.status), ("Interne Referenz", str(item.related_invoice_id or "")),
           ("Belegbegründung", item.proof_explanation), ("Hinweise", item.notes)])
