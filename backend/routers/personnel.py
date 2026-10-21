@@ -823,6 +823,20 @@ def create_leave(emp_id: int, body: LeaveIn, user: User = Depends(get_current_us
         LeaveRecord.start_date <= body.end_date, LeaveRecord.end_date >= body.start_date))
     if overlap:
         raise HTTPException(409, "与已有请假时间重叠")
+    pending_leaves = db.scalars(select(PersonnelApproval).where(
+        PersonnelApproval.employee_id == emp_id,
+        PersonnelApproval.approval_type == "leave",
+        PersonnelApproval.status.in_(PENDING_APPROVAL_STATUSES),
+    )).all()
+    for pending in pending_leaves:
+        pending_payload = _approval_payload(pending)
+        try:
+            pending_start = date.fromisoformat(pending_payload["start_date"])
+            pending_end = date.fromisoformat(pending_payload["end_date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if pending_start <= body.end_date and pending_end >= body.start_date:
+            raise HTTPException(409, "与待审批请假申请时间重叠")
     payload = body.model_dump(mode="json")
     payload.pop("status", None)
     active = _active_contract(db, emp.id)
