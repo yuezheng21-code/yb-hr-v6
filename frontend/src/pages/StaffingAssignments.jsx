@@ -107,7 +107,7 @@ function StaffScopeAssignmentsPanel({ token, user }) {
     ? [['region', '区域']]
     : form.staff_role === 'warehouse_manager'
       ? [['customer', '甲方客户'], ['warehouse', '仓库']]
-      : [['warehouse', '仓库'], ['work_package', '工作包']];
+      : [['warehouse', '仓库']];
   const targetOptions = form.scope_type === 'region'
     ? (data?.regions || []).map(item => [item.code, item.name])
     : form.scope_type === 'customer'
@@ -199,7 +199,7 @@ function StaffScopeAssignmentsPanel({ token, user }) {
               ? [['region', '区域']]
               : role === 'warehouse_manager'
                 ? [['customer', '甲方客户'], ['warehouse', '仓库']]
-                : [['warehouse', '仓库'], ['work_package', '工作包']];
+                : [['warehouse', '仓库']];
             setForm({ ...form, staff_role: role, scope_type: types[0][0], target: '' });
           }} options={[
             ['regional_manager', '区域经理'],
