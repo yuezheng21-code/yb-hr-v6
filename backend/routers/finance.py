@@ -833,6 +833,10 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
 INVOICE_TYPES = {"service_invoice", "standard_invoice", "export_invoice", "proforma", "advance_invoice", "final_invoice"}
 TAX_TREATMENTS = {"customer_default", "domestic_standard", "domestic_reduced", "reverse_charge",
                   "intra_community_zero", "export_zero", "exempt", "no_vat"}
+EU_MEMBER_COUNTRY_CODES = {
+    "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE",
+    "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
+}
 
 
 def _tax_setup(treatment: str, customer: Optional[Customer] = None) -> tuple[str, float, bool]:
@@ -1017,15 +1021,28 @@ def _invoice_tax_missing(inv: Invoice, customer: Customer) -> list[str]:
         if not (inv.tax_explanation or "").strip():
             miss.append("§ 13b/反向征收说明")
     elif treatment == "intra_community_zero":
-        if customer.country.upper() in {"DE", "GERMANY"}:
-            miss.append("客户国家必须为德国以外的欧盟国家")
+        customer_country = (customer.country or "").strip().upper()
+        if customer_country == "EL":
+            customer_country = "GR"
+        if customer_country == "GERMANY":
+            customer_country = "DE"
+        if customer_country not in EU_MEMBER_COUNTRY_CODES or customer_country == "DE":
+            miss.append("客户国家必须为德国以外的欧盟成员国")
         if not customer.vat_id:
             miss.append("客户 USt-IdNr.")
         if not (inv.tax_explanation or "").strip():
             miss.append("免税/反向征收依据说明")
     elif treatment == "export_zero":
-        if not inv.delivery_country or inv.delivery_country.upper() in {"DE", "GERMANY"}:
-            miss.append("德国以外的交付国家")
+        delivery_country = (inv.delivery_country or "").strip().upper()
+        if delivery_country == "EL":
+            delivery_country = "GR"
+        if delivery_country == "GERMANY":
+            delivery_country = "DE"
+        if not delivery_country:
+            if inv.document_type != "export_invoice":
+                miss.append("出口/交付国家")
+        elif delivery_country in EU_MEMBER_COUNTRY_CODES:
+            miss.append("出口零税率的交付国家必须为欧盟以外国家（请核验特殊税区）")
         if not (inv.export_reference or "").strip():
             miss.append("出口/运输证据参考号")
         if not (inv.tax_explanation or "").strip():
