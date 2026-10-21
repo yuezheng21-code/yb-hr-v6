@@ -1,0 +1,1023 @@
+"""Purpose-limited HR data services and lifecycle workflows."""
+from __future__ import annotations
+
+import json
+from calendar import monthrange
+from datetime import date, datetime, timedelta
+from typing import Optional
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+
+from backend.database import get_db
+from backend.middleware.auth import get_current_user
+from backend.models.user import User
+from backend.models.employee import Employee
+from backend.models.dispatch import DispatchDemand, TalentPool
+from backend.models.personnel import (
+    EmployeeContract, EmployeeDocument, EmployeeEvent,
+    LeaveRecord, PersonnelApproval, PersonnelApprovalAudit, FileBlob,
+)
+from backend.models.timesheet import Timesheet
+from backend.models.domain import WorkAssignment, WorkPackage
+from backend.models.hr_management import (
+    AuegComplianceRule, CompensationStructure, EmployeeCompensation,
+    EmployeeOnboardingTask, EmployeeTrainingRecord, HRDataAccessLog,
+    MinimumWageRule, PositionGrade, TalentDemandMatch, TalentSourceEvent,
+    TimeAccountEntry, VacationBalanceAdjustment,
+)
+from backend.services.access import (
+    business_date, effective_warehouse_codes, permissions, require_employee_access,
+    require_permission, scoped_employees,
+)
+from backend.services.hr_management import ensure_onboarding_tasks
+
+
+router = APIRouter(prefix="/api/v1/hr", tags=["hr-management"])
+RECRUITMENT_ROLES = {"admin", "hr", "mgr"}
+
+
+def _actor(user: User) -> str:
+    return user.display_name or user.username
+
+
+def _date_value(value):
+    return value.isoformat() if value else None
+
+
+def _active_contract(db, employee_id: int) -> Optional[EmployeeContract]:
+    return db.scalar(
+        select(EmployeeContract)
+        .where(EmployeeContract.employee_id == employee_id, EmployeeContract.status == "active")
+        .order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc())
+    )
+
+
+def _json_or(value, fallback):
+    try:
+        return json.loads(value) if value else fallback
+    except (TypeError, json.JSONDecodeError):
+        return fallback
+
+
+def _employee_scope(db, employee_id: int, user: User, permission: str):
+    return require_employee_access(db, employee_id, user, permission)
+
+
+def _record_access(db, user: User, department: str, purpose: str, fields: list[str], count: int) -> None:
+    db.add(HRDataAccessLog(
+        actor=_actor(user),
+        department=department,
+        purpose=purpose,
+        record_count=count,
+        fields_json=json.dumps(fields, ensure_ascii=False),
+    ))
+    db.commit()
+
+
+def _employees(db, user: User, status: Optional[str] = None) -> list[Employee]:
+    stmt = select(Employee).order_by(Employee.name, Employee.id)
+    if status:
+        stmt = stmt.where(Employee.status == status)
+    return db.scalars(scoped_employees(stmt, user)).all()
+
+
+def _workday_count(start: date, end: date, workdays_per_week: int = 5) -> int:
+    if end < start:
+        return 0
+    n = max(1, min(6, int(workdays_per_week or 5)))
+    return sum(
+        1 for offset in range((end - start).days + 1)
+        if (start + timedelta(days=offset)).weekday() < n
+    )
+
+
+def _add_months(value: date, months: int) -> date:
+    total = value.month - 1 + int(months)
+    year = value.year + total // 12
+    month = total % 12 + 1
+    return date(year, month, min(value.day, monthrange(year, month)[1]))
+
+
+def _aueg_episodes(db, user: User) -> list[dict]:
+    stmt = (
+        select(WorkAssignment, WorkPackage, Employee)
+        .join(WorkPackage, WorkPackage.id == WorkAssignment.work_package_id)
+        .join(Employee, Employee.id == WorkAssignment.employee_id)
+        .where(
+            WorkPackage.delivery_model == "aueg",
+            WorkAssignment.status.in_(["planned", "active", "completed"]),
+            Employee.status == "active",
+        )
+        .order_by(WorkAssignment.employee_id, WorkPackage.customer_id, WorkAssignment.effective_from)
+    )
+    rows = db.execute(scoped_employees(stmt, user)).all()
+    today = business_date()
+    grouped: dict[tuple[int, int], list[tuple[WorkAssignment, WorkPackage, Employee]]] = {}
+    for assignment, package, employee in rows:
+        grouped.setdefault((employee.id, package.customer_id), []).append((assignment, package, employee))
+
+    rule_ids = {package.customer_contract_id for _, package, _ in rows}
+    rules = {}
+    if rule_ids:
+        for rule in db.scalars(select(AuegComplianceRule).where(AuegComplianceRule.customer_contract_id.in_(rule_ids))).all():
+            rules[rule.customer_contract_id] = rule
+
+    output = []
+    for (employee_id, customer_id), placements in grouped.items():
+        placements.sort(key=lambda row: (row[0].effective_from, row[0].id))
+        episodes = []
+        for assignment, package, employee in placements:
+            end = assignment.effective_until or (today if assignment.status == "active" else assignment.effective_from)
+            if assignment.status == "planned" and assignment.effective_from > today:
+                continue
+            if not episodes or (assignment.effective_from - episodes[-1]["end"]).days > 92:
+                episodes.append({
+                    "start": assignment.effective_from,
+                    "end": end,
+                    "employee": employee,
+                    "package": package,
+                    "assignment": assignment,
+                    "count": 1,
+                })
+            else:
+                episodes[-1]["end"] = max(episodes[-1]["end"], end)
+                episodes[-1]["assignment"] = assignment
+                episodes[-1]["package"] = package
+                episodes[-1]["count"] += 1
+
+        for episode in episodes:
+            if episode["end"] < today - timedelta(days=92):
+                continue
+            package = episode["package"]
+            rule = rules.get(package.customer_contract_id)
+            max_months = rule.max_assignment_months if rule else 18
+            equal_months = rule.equal_pay_months if rule else 9
+            if rule and rule.extended_equal_pay_months:
+                equal_months = rule.extended_equal_pay_months
+            equal_due = _add_months(episode["start"], equal_months)
+            max_due = _add_months(episode["start"], max_months)
+            active = episode["end"] >= today
+            flags = []
+            if active and today >= max_due:
+                flags.append("assignment_limit_review")
+            elif active and max_due <= today + timedelta(days=45):
+                flags.append("assignment_limit_soon")
+            if active and today >= equal_due:
+                flags.append("equal_pay_review")
+            elif active and equal_due <= today + timedelta(days=45):
+                flags.append("equal_pay_soon")
+            if rule and rule.extended_equal_pay_months:
+                flags.append("tariff_basis_check")
+            output.append({
+                "employee_id": episode["employee"].id,
+                "emp_no": episode["employee"].emp_no,
+                "employee_name": episode["employee"].name,
+                "customer_id": customer_id,
+                "warehouse_code": episode["package"].warehouse_code,
+                "work_package_id": episode["package"].id,
+                "package_name": episode["package"].name,
+                "customer_contract_id": episode["package"].customer_contract_id,
+                "employer_type": episode["assignment"].employer_type,
+                "supplier_id": episode["assignment"].supplier_id,
+                "period_start": episode["start"].isoformat(),
+                "period_end": episode["end"].isoformat(),
+                "assignment_month_limit": max_months,
+                "equal_pay_month": equal_months,
+                "equal_pay_review_date": equal_due.isoformat(),
+                "max_duration_review_date": max_due.isoformat(),
+                "current": active,
+                "linked_periods": episode["count"],
+                "rule_basis": "customer_contract" if rule else "statutory_default_review",
+                "tariff_reference": rule.tariff_reference if rule else None,
+                "flags": flags,
+            })
+    return sorted(output, key=lambda row: (not row["flags"], row["period_start"]))
+
+
+@router.get("/overview")
+def overview(user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.management.read")
+    today = business_date()
+    employees = _employees(db, user, status="active")
+    ids = [employee.id for employee in employees]
+    if not ids:
+        return {"active_employees": 0, "open_demands": 0, "available_candidates": 0,
+                "pending_approvals": 0, "incomplete_onboarding": 0, "expiring_contracts": 0,
+                "expiring_documents": 0, "aueg_reviews": 0, "week_hours_to_check": 0}
+    pending_approvals = db.scalar(
+        select(func.count(PersonnelApproval.id)).where(
+            PersonnelApproval.employee_id.in_(ids),
+            PersonnelApproval.status.in_(["pending", "requested"]),
+        )
+    ) or 0
+    incomplete_onboarding = db.scalar(
+        select(func.count(EmployeeOnboardingTask.id)).where(
+            EmployeeOnboardingTask.employee_id.in_(ids),
+            EmployeeOnboardingTask.required.is_(True),
+            EmployeeOnboardingTask.status == "pending",
+        )
+    ) or 0
+    contracts = db.scalars(select(EmployeeContract).where(
+        EmployeeContract.employee_id.in_(ids), EmployeeContract.status == "active",
+        EmployeeContract.end_date.is_not(None),
+        EmployeeContract.end_date <= today + timedelta(days=60),
+    )).all()
+    documents = db.scalars(select(EmployeeDocument).where(
+        EmployeeDocument.employee_id.in_(ids), EmployeeDocument.is_deleted.is_(False),
+        EmployeeDocument.valid_until.is_not(None),
+        EmployeeDocument.valid_until <= today + timedelta(days=60),
+    )).all()
+    demands = db.scalar(select(func.count(DispatchDemand.id)).where(
+        DispatchDemand.status.in_(["open", "recruiting"])
+    )) or 0
+    candidates = db.scalar(select(func.count(TalentPool.id)).where(
+        TalentPool.pool_status.in_(["available", "contacted", "interviewing", "matched"])
+    )) or 0
+    aueg = _aueg_episodes(db, user)
+    return {
+        "as_of": today.isoformat(),
+        "active_employees": len(employees),
+        "open_demands": int(demands),
+        "available_candidates": int(candidates),
+        "pending_approvals": int(pending_approvals),
+        "incomplete_onboarding": int(incomplete_onboarding),
+        "expiring_contracts": len(contracts),
+        "expiring_documents": len(documents),
+        "aueg_reviews": sum(bool(row["flags"]) for row in aueg),
+        "week_hours_to_check": 0,
+    }
+
+
+@router.get("/roster")
+def roster(
+    status: Optional[str] = Query("active"),
+    year: Optional[int] = Query(None, ge=2000, le=2100),
+    user: User = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    require_permission(user, "hr.roster.read")
+    current_year = year or business_date().year
+    year_start, year_end = date(current_year, 1, 1), date(current_year, 12, 31)
+    today = business_date()
+    people = _employees(db, user, status=status)
+    ids = [person.id for person in people]
+    if not ids:
+        return []
+    contracts = db.scalars(select(EmployeeContract).where(
+        EmployeeContract.employee_id.in_(ids), EmployeeContract.status == "active"
+    ).order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc())).all()
+    contract_by_employee = {}
+    for contract in contracts:
+        contract_by_employee.setdefault(contract.employee_id, contract)
+    leave_rows = db.scalars(select(LeaveRecord).where(
+        LeaveRecord.employee_id.in_(ids), LeaveRecord.start_date <= year_end, LeaveRecord.end_date >= year_start
+    )).all()
+    leave_by_employee = {}
+    for row in leave_rows:
+        bucket = leave_by_employee.setdefault(row.employee_id, {"used": 0.0, "pending": 0.0, "sick": 0.0})
+        if row.leave_type == "urlaub" and row.status == "approved":
+            bucket["used"] += float(row.days or 0)
+        elif row.leave_type == "urlaub" and row.status == "pending":
+            bucket["pending"] += float(row.days or 0)
+        elif row.leave_type in ("krank", "kind_krank") and row.status == "approved":
+            bucket["sick"] += float(row.days or 0)
+    adjustments = db.scalars(select(VacationBalanceAdjustment).where(
+        VacationBalanceAdjustment.employee_id.in_(ids),
+        VacationBalanceAdjustment.year == current_year,
+        VacationBalanceAdjustment.status == "approved",
+    )).all()
+    vacation_adjustment = {}
+    for adjustment in adjustments:
+        vacation_adjustment[adjustment.employee_id] = vacation_adjustment.get(adjustment.employee_id, 0.0) + float(adjustment.days_delta or 0)
+    tasks = db.scalars(select(EmployeeOnboardingTask).where(EmployeeOnboardingTask.employee_id.in_(ids))).all()
+    task_counts = {}
+    for task in tasks:
+        row = task_counts.setdefault(task.employee_id, {"required": 0, "done": 0, "pending": 0})
+        if task.required:
+            row["required"] += 1
+            if task.status in ("completed", "not_applicable"):
+                row["done"] += 1
+            else:
+                row["pending"] += 1
+    training = db.scalars(select(EmployeeTrainingRecord).where(EmployeeTrainingRecord.employee_id.in_(ids))).all()
+    training_counts = {}
+    for record in training:
+        row = training_counts.setdefault(record.employee_id, {"total": 0, "expired": 0})
+        row["total"] += 1
+        if record.valid_until and record.valid_until < today:
+            row["expired"] += 1
+    expiring_docs = db.scalars(select(EmployeeDocument).where(
+        EmployeeDocument.employee_id.in_(ids), EmployeeDocument.is_deleted.is_(False),
+        EmployeeDocument.valid_until.is_not(None),
+        EmployeeDocument.valid_until <= today + timedelta(days=60),
+    )).all()
+    doc_counts = {}
+    for doc in expiring_docs:
+        doc_counts[doc.employee_id] = doc_counts.get(doc.employee_id, 0) + 1
+    time_entries = db.scalars(select(TimeAccountEntry).where(
+        TimeAccountEntry.employee_id.in_(ids), TimeAccountEntry.status == "approved",
+        TimeAccountEntry.entry_date <= today,
+    )).all()
+    time_by_employee = {}
+    for entry in time_entries:
+        time_by_employee[entry.employee_id] = time_by_employee.get(entry.employee_id, 0.0) + float(entry.hours_delta or 0)
+    week_start = today - timedelta(days=today.weekday() + 7)
+    week_end = week_start + timedelta(days=7)
+    ts_rows = db.execute(select(Timesheet.employee_id, Timesheet.work_date, func.sum(Timesheet.hours))
+                         .where(Timesheet.employee_id.in_(ids), Timesheet.approval_status == "booked",
+                                Timesheet.work_date >= week_start, Timesheet.work_date < week_end)
+                         .group_by(Timesheet.employee_id, Timesheet.work_date)).all()
+    week_hours, week_days = {}, {}
+    for employee_id, work_date, hours in ts_rows:
+        week_hours[employee_id] = week_hours.get(employee_id, 0.0) + float(hours or 0)
+        week_days[employee_id] = week_days.get(employee_id, 0) + 1
+    leave_week = db.scalars(select(LeaveRecord).where(
+        LeaveRecord.employee_id.in_(ids), LeaveRecord.status == "approved",
+        LeaveRecord.start_date < week_end, LeaveRecord.end_date >= week_start,
+    )).all()
+    leave_week_ids = {row.employee_id for row in leave_week}
+
+    output = []
+    for person in people:
+        contract = contract_by_employee.get(person.id)
+        vacation = leave_by_employee.get(person.id, {"used": 0.0, "pending": 0.0, "sick": 0.0})
+        task = task_counts.get(person.id, {"required": 0, "done": 0, "pending": 0})
+        train = training_counts.get(person.id, {"total": 0, "expired": 0})
+        target = float(contract.weekly_hours or 0) if contract else None
+        observed = week_hours.get(person.id, 0.0)
+        if not contract:
+            hours_status = "no_contract"
+        elif person.id in leave_week_ids:
+            hours_status = "leave_in_week"
+        elif week_days.get(person.id, 0) < int(contract.workdays_per_week or 5):
+            hours_status = "incomplete_timesheets"
+        elif observed + 0.25 < target:
+            hours_status = "review_below_contract"
+        else:
+            hours_status = "ok"
+        entitlement = float(contract.vacation_days or 0) if contract else None
+        adjustment = vacation_adjustment.get(person.id, 0.0)
+        output.append({
+            "id": person.id,
+            "emp_no": person.emp_no,
+            "name": person.name,
+            "phone": person.phone,
+            "email": person.email,
+            "source_type": person.source_type,
+            "supplier_id": person.supplier_id,
+            "biz_line": person.biz_line,
+            "warehouse": person.primary_warehouse,
+            "department": person.department,
+            "position": person.position,
+            "grade": person.grade,
+            "status": person.status,
+            "join_date": _date_value(person.join_date),
+            "leave_date": _date_value(person.leave_date),
+            "contract_type": contract.contract_type if contract else None,
+            "contract_start": _date_value(contract.start_date) if contract else None,
+            "contract_end": _date_value(contract.end_date) if contract else None,
+            "weekly_hours": float(contract.weekly_hours) if contract else None,
+            "workdays_per_week": int(contract.workdays_per_week or 5) if contract else None,
+            "hourly_rate": float(person.hourly_rate) if person.hourly_rate is not None and user.role in {"admin", "hr", "fin"} else None,
+            "vacation_entitlement": entitlement,
+            "vacation_adjustment": adjustment,
+            "vacation_used": round(vacation["used"], 2),
+            "vacation_pending": round(vacation["pending"], 2),
+            "vacation_remaining": round(entitlement + adjustment - vacation["used"], 2) if entitlement is not None else None,
+            "onboarding_required": task["required"],
+            "onboarding_done": task["done"],
+            "onboarding_pending": task["pending"],
+            "training_records": train["total"],
+            "training_expired": train["expired"],
+            "expiring_document_count": doc_counts.get(person.id, 0),
+            "last_complete_week_hours": round(observed, 2),
+            "last_complete_week_days": week_days.get(person.id, 0),
+            "contract_hours_review": hours_status,
+            "zeitkonto_manual_balance": round(time_by_employee.get(person.id, 0.0), 2),
+            "payroll_data_status": "complete" if person.tax_id and person.social_security_no and person.iban else "review" if user.role in {"admin", "hr", "fin"} else None,
+        })
+    return output
+
+
+@router.get("/feeds/{department}")
+def department_feed(department: str, user: User = Depends(get_current_user), db=Depends(get_db)):
+    if department == "operations":
+        require_permission(user, "hr.feed.operations.read")
+        fields = ["id", "emp_no", "name", "phone", "source_type", "supplier_id", "biz_line",
+                  "warehouse", "position", "grade", "skills", "languages", "status", "join_date"]
+    elif department == "finance":
+        require_permission(user, "hr.feed.finance.read")
+        fields = ["id", "emp_no", "name", "source_type", "supplier_id", "biz_line", "department",
+                  "warehouse", "position", "grade", "settlement_type", "hourly_rate", "tax_mode",
+                  "datev_pnr", "weekly_hours", "contract_start", "contract_end"]
+    else:
+        raise HTTPException(404, "Unknown department feed")
+    people = _employees(db, user, status="active")
+    items = []
+    for person in people:
+        contract = _active_contract(db, person.id)
+        base = {
+            "id": person.id, "emp_no": person.emp_no, "name": person.name,
+            "phone": person.phone, "source_type": person.source_type, "supplier_id": person.supplier_id,
+            "biz_line": person.biz_line, "department": person.department, "warehouse": person.primary_warehouse,
+            "position": person.position, "grade": person.grade, "skills": person.skills,
+            "languages": person.languages, "status": person.status,
+            "join_date": _date_value(person.join_date), "settlement_type": person.settlement_type,
+            "hourly_rate": float(person.hourly_rate) if person.hourly_rate is not None else None,
+            "tax_mode": person.tax_mode, "datev_pnr": person.datev_pnr,
+            "weekly_hours": float(contract.weekly_hours) if contract else None,
+            "contract_start": _date_value(contract.start_date) if contract else None,
+            "contract_end": _date_value(contract.end_date) if contract else None,
+        }
+        items.append({key: base.get(key) for key in fields})
+    _record_access(db, user, department, "active workforce feed", fields, len(items))
+    return {"department": department, "purpose": "active workforce planning / payroll preparation",
+            "count": len(items), "fields": fields, "items": items}
+
+
+@router.get("/access-logs")
+def access_logs(limit: int = Query(100, ge=1, le=500), user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.management.read")
+    rows = db.scalars(select(HRDataAccessLog).order_by(HRDataAccessLog.created_at.desc()).limit(limit)).all()
+    return [{
+        "id": row.id, "actor": row.actor, "department": row.department, "purpose": row.purpose,
+        "record_count": row.record_count, "fields": _json_or(row.fields_json, []),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    } for row in rows]
+
+
+@router.get("/employees/{employee_id}/onboarding")
+def get_onboarding(employee_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
+    _employee_scope(db, employee_id, user, "hr.onboarding.read")
+    tasks = db.scalars(select(EmployeeOnboardingTask)
+                       .where(EmployeeOnboardingTask.employee_id == employee_id)
+                       .order_by(EmployeeOnboardingTask.due_date, EmployeeOnboardingTask.id)).all()
+    return [{
+        "id": task.id, "employee_id": task.employee_id, "task_code": task.task_code,
+        "title": task.title, "category": task.category, "required": task.required,
+        "status": task.status, "due_date": _date_value(task.due_date),
+        "completed_at": task.completed_at.isoformat() if task.completed_at else None,
+        "completed_by": task.completed_by, "document_id": task.document_id, "notes": task.notes,
+    } for task in tasks]
+
+
+@router.post("/employees/{employee_id}/onboarding/initialize", status_code=201)
+def initialize_onboarding(employee_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
+    employee = _employee_scope(db, employee_id, user, "hr.onboarding.write")
+    tasks = ensure_onboarding_tasks(db, employee, _actor(user))
+    db.commit()
+    return {"employee_id": employee.id, "tasks_created_or_available": len(tasks)}
+
+
+class OnboardingTaskUpdate(BaseModel):
+    status: str
+    notes: Optional[str] = None
+    document_id: Optional[int] = None
+
+
+@router.patch("/onboarding-tasks/{task_id}")
+def update_onboarding_task(task_id: int, body: OnboardingTaskUpdate,
+                           user: User = Depends(get_current_user), db=Depends(get_db)):
+    if body.status not in {"pending", "completed", "not_applicable"}:
+        raise HTTPException(400, "无效的入职任务状态")
+    task = db.get(EmployeeOnboardingTask, task_id)
+    if task is None:
+        raise HTTPException(404, "入职任务不存在")
+    _employee_scope(db, task.employee_id, user, "hr.onboarding.write")
+    if body.document_id is not None:
+        doc = db.get(EmployeeDocument, body.document_id)
+        if doc is None or doc.employee_id != task.employee_id or doc.is_deleted:
+            raise HTTPException(404, "关联文件不存在")
+        task.document_id = doc.id
+    task.status = body.status
+    task.notes = body.notes
+    if body.status == "completed":
+        task.completed_at = datetime.utcnow()
+        task.completed_by = _actor(user)
+    else:
+        task.completed_at = None
+        task.completed_by = None
+    db.commit()
+    return {"ok": True, "id": task.id, "status": task.status}
+
+
+class TrainingIn(BaseModel):
+    title: str = Field(..., min_length=1, max_length=180)
+    category: str = "onboarding"
+    completed_on: date
+    valid_until: Optional[date] = None
+    trainer: Optional[str] = None
+    result: str = "completed"
+    document_id: Optional[int] = None
+    notes: Optional[str] = None
+
+
+@router.get("/employees/{employee_id}/training")
+def get_training(employee_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
+    _employee_scope(db, employee_id, user, "hr.training.read")
+    rows = db.scalars(select(EmployeeTrainingRecord)
+                      .where(EmployeeTrainingRecord.employee_id == employee_id)
+                      .order_by(EmployeeTrainingRecord.completed_on.desc(), EmployeeTrainingRecord.id.desc())).all()
+    return [{
+        "id": row.id, "employee_id": row.employee_id, "title": row.title, "category": row.category,
+        "completed_on": row.completed_on.isoformat(), "valid_until": _date_value(row.valid_until),
+        "trainer": row.trainer, "result": row.result, "document_id": row.document_id, "notes": row.notes,
+    } for row in rows]
+
+
+@router.post("/employees/{employee_id}/training", status_code=201)
+def create_training(employee_id: int, body: TrainingIn,
+                    user: User = Depends(get_current_user), db=Depends(get_db)):
+    employee = _employee_scope(db, employee_id, user, "hr.training.write")
+    if body.document_id:
+        doc = db.get(EmployeeDocument, body.document_id)
+        if doc is None or doc.employee_id != employee_id or doc.is_deleted:
+            raise HTTPException(404, "培训证明文件不存在")
+    record = EmployeeTrainingRecord(employee_id=employee_id, **body.model_dump(), created_by=_actor(user))
+    db.add(record)
+    if body.category in {"safety", "workplace_safety"}:
+        task_code = "workplace_safety"
+    elif body.category in {"sop", "site_sop"}:
+        task_code = "site_sop"
+    else:
+        task_code = None
+    if task_code:
+        task = db.scalar(select(EmployeeOnboardingTask).where(
+            EmployeeOnboardingTask.employee_id == employee_id,
+            EmployeeOnboardingTask.task_code == task_code,
+        ))
+        if task:
+            task.status = "completed"
+            task.completed_at = datetime.utcnow()
+            task.completed_by = _actor(user)
+    db.add(EmployeeEvent(
+        employee_id=employee_id, event_type="training", event_date=body.completed_on,
+        title=f"培训完成：{body.title}",
+        details=json.dumps({"category": body.category, "valid_until": _date_value(body.valid_until)}, ensure_ascii=False),
+        created_by=_actor(user),
+    ))
+    db.commit()
+    db.refresh(record)
+    return {"id": record.id, "employee_id": employee.id, "title": record.title, "completed_on": record.completed_on.isoformat()}
+
+
+class SourceEventIn(BaseModel):
+    channel: str = Field(..., min_length=1, max_length=40)
+    source_detail: Optional[str] = None
+    action: str = "registered"
+    occurred_on: date
+    next_action_on: Optional[date] = None
+    consent_status: str = "not_recorded"
+    consent_recorded_on: Optional[date] = None
+    consent_expires_on: Optional[date] = None
+    notes: Optional[str] = None
+
+
+@router.get("/candidates/{candidate_id}/source-events")
+def candidate_source_events(candidate_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
+    if user.role not in RECRUITMENT_ROLES:
+        raise HTTPException(403, "Forbidden")
+    candidate = db.get(TalentPool, candidate_id)
+    if candidate is None:
+        raise HTTPException(404, "候选人不存在")
+    rows = db.scalars(select(TalentSourceEvent).where(
+        TalentSourceEvent.candidate_id == candidate_id
+    ).order_by(TalentSourceEvent.occurred_on.desc(), TalentSourceEvent.id.desc())).all()
+    return [{
+        "id": row.id, "candidate_id": row.candidate_id, "channel": row.channel,
+        "source_detail": row.source_detail, "action": row.action, "occurred_on": row.occurred_on.isoformat(),
+        "next_action_on": _date_value(row.next_action_on), "consent_status": row.consent_status,
+        "consent_recorded_on": _date_value(row.consent_recorded_on),
+        "consent_expires_on": _date_value(row.consent_expires_on), "notes": row.notes,
+        "created_by": row.created_by,
+    } for row in rows]
+
+
+@router.post("/candidates/{candidate_id}/source-events", status_code=201)
+def add_candidate_source_event(candidate_id: int, body: SourceEventIn,
+                               user: User = Depends(get_current_user), db=Depends(get_db)):
+    if user.role not in RECRUITMENT_ROLES:
+        raise HTTPException(403, "Forbidden")
+    candidate = db.get(TalentPool, candidate_id)
+    if candidate is None:
+        raise HTTPException(404, "候选人不存在")
+    event = TalentSourceEvent(candidate_id=candidate_id, **body.model_dump(), created_by=_actor(user))
+    db.add(event)
+    candidate.source = body.channel
+    candidate.source_detail = body.source_detail
+    candidate.consent_status = body.consent_status
+    candidate.consent_recorded_on = body.consent_recorded_on
+    candidate.consent_expires_on = body.consent_expires_on
+    candidate.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(event)
+    return {"id": event.id, "candidate_id": candidate_id, "channel": event.channel, "action": event.action}
+
+
+@router.get("/demand-matches")
+def demand_matches(status: Optional[str] = Query(None), user: User = Depends(get_current_user), db=Depends(get_db)):
+    if user.role not in RECRUITMENT_ROLES:
+        raise HTTPException(403, "Forbidden")
+    stmt = select(TalentDemandMatch, TalentPool, DispatchDemand).join(
+        TalentPool, TalentPool.id == TalentDemandMatch.candidate_id
+    ).join(DispatchDemand, DispatchDemand.id == TalentDemandMatch.demand_id)
+    if status:
+        stmt = stmt.where(TalentDemandMatch.status == status)
+    stmt = stmt.order_by(TalentDemandMatch.created_at.desc())
+    return [{
+        "id": match.id, "candidate_id": candidate.id, "candidate_name": candidate.name,
+        "demand_id": demand.id, "demand_no": demand.demand_no, "warehouse_code": demand.warehouse_code,
+        "position": demand.position, "match_score": match.match_score,
+        "factors": _json_or(match.factors_json, []), "status": match.status,
+        "created_at": match.created_at.isoformat() if match.created_at else None,
+    } for match, candidate, demand in db.execute(stmt).all()]
+
+
+@router.get("/position-grades")
+def list_position_grades(user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.compensation.read")
+    rows = db.scalars(select(PositionGrade).order_by(PositionGrade.level, PositionGrade.code)).all()
+    return [{
+        "id": row.id, "code": row.code, "title": row.title, "career_track": row.career_track,
+        "level": row.level, "competencies": row.competencies,
+        "hourly_min": row.hourly_min, "hourly_max": row.hourly_max,
+        "effective_from": _date_value(row.effective_from), "effective_until": _date_value(row.effective_until),
+        "is_active": row.is_active, "notes": row.notes,
+    } for row in rows]
+
+
+class PositionGradeIn(BaseModel):
+    code: str = Field(..., min_length=1, max_length=30)
+    title: str = Field(..., min_length=1, max_length=120)
+    career_track: Optional[str] = None
+    level: int = Field(1, ge=1, le=30)
+    competencies: Optional[str] = None
+    hourly_min: Optional[float] = Field(None, ge=0)
+    hourly_max: Optional[float] = Field(None, ge=0)
+    effective_from: Optional[date] = None
+    effective_until: Optional[date] = None
+    is_active: bool = True
+    notes: Optional[str] = None
+
+
+@router.post("/position-grades", status_code=201)
+def create_position_grade(body: PositionGradeIn, user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.setup.write")
+    if body.hourly_min is not None and body.hourly_max is not None and body.hourly_min > body.hourly_max:
+        raise HTTPException(400, "薪酬区间下限不能高于上限")
+    if db.scalar(select(PositionGrade.id).where(PositionGrade.code == body.code)):
+        raise HTTPException(409, "职级编码已存在")
+    row = PositionGrade(**body.model_dump(), created_by=_actor(user))
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id, "code": row.code, "title": row.title}
+
+
+@router.put("/position-grades/{grade_id}")
+def update_position_grade(grade_id: int, body: PositionGradeIn,
+                          user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.setup.write")
+    row = db.get(PositionGrade, grade_id)
+    if row is None:
+        raise HTTPException(404, "职级不存在")
+    if body.hourly_min is not None and body.hourly_max is not None and body.hourly_min > body.hourly_max:
+        raise HTTPException(400, "薪酬区间下限不能高于上限")
+    for key, value in body.model_dump().items():
+        setattr(row, key, value)
+    row.updated_at = datetime.utcnow()
+    db.commit()
+    return {"ok": True, "id": row.id}
+
+
+@router.get("/compensation-structures")
+def list_compensation_structures(user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.compensation.read")
+    rows = db.scalars(select(CompensationStructure).order_by(
+        CompensationStructure.effective_from.desc(), CompensationStructure.code
+    )).all()
+    return [{
+        "id": row.id, "code": row.code, "name": row.name, "grade_code": row.grade_code,
+        "employment_type": row.employment_type, "currency": row.currency,
+        "base_hourly_rate": row.base_hourly_rate, "components": _json_or(row.components_json, []),
+        "tariff_reference": row.tariff_reference, "effective_from": row.effective_from.isoformat(),
+        "effective_until": _date_value(row.effective_until), "is_active": row.is_active, "notes": row.notes,
+    } for row in rows]
+
+
+class CompensationStructureIn(BaseModel):
+    code: str = Field(..., min_length=1, max_length=40)
+    name: str = Field(..., min_length=1, max_length=160)
+    grade_code: Optional[str] = None
+    employment_type: str = "hourly"
+    currency: str = "EUR"
+    base_hourly_rate: float = Field(..., gt=0)
+    components: list[dict] = Field(default_factory=list)
+    tariff_reference: Optional[str] = None
+    effective_from: date
+    effective_until: Optional[date] = None
+    is_active: bool = True
+    notes: Optional[str] = None
+
+
+@router.post("/compensation-structures", status_code=201)
+def create_compensation_structure(body: CompensationStructureIn,
+                                  user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.setup.write")
+    if body.effective_until and body.effective_until < body.effective_from:
+        raise HTTPException(400, "生效结束日期早于开始日期")
+    if db.scalar(select(CompensationStructure.id).where(CompensationStructure.code == body.code)):
+        raise HTTPException(409, "薪酬结构编码已存在")
+    data = body.model_dump(exclude={"components"})
+    data["components_json"] = json.dumps(body.components, ensure_ascii=False)
+    row = CompensationStructure(**data, created_by=_actor(user))
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id, "code": row.code, "name": row.name}
+
+
+@router.put("/compensation-structures/{structure_id}")
+def update_compensation_structure(structure_id: int, body: CompensationStructureIn,
+                                  user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.setup.write")
+    row = db.get(CompensationStructure, structure_id)
+    if row is None:
+        raise HTTPException(404, "薪酬结构不存在")
+    if body.effective_until and body.effective_until < body.effective_from:
+        raise HTTPException(400, "生效结束日期早于开始日期")
+    for key, value in body.model_dump(exclude={"components"}).items():
+        setattr(row, key, value)
+    row.components_json = json.dumps(body.components, ensure_ascii=False)
+    row.updated_at = datetime.utcnow()
+    db.commit()
+    return {"ok": True, "id": row.id}
+
+
+@router.get("/employees/{employee_id}/compensation")
+def employee_compensation(employee_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
+    _employee_scope(db, employee_id, user, "hr.compensation.read")
+    rows = db.scalars(select(EmployeeCompensation).where(
+        EmployeeCompensation.employee_id == employee_id
+    ).order_by(EmployeeCompensation.effective_from.desc(), EmployeeCompensation.id.desc())).all()
+    return [{
+        "id": row.id, "structure_id": row.structure_id, "approval_id": row.approval_id,
+        "grade_code": row.grade_code, "effective_from": row.effective_from.isoformat(),
+        "effective_until": _date_value(row.effective_until), "base_hourly_rate": row.base_hourly_rate,
+        "components": _json_or(row.components_json, []), "status": row.status,
+        "notes": row.notes, "created_by": row.created_by,
+    } for row in rows]
+
+
+@router.get("/vacation-balances")
+def vacation_balances(
+    year: Optional[int] = Query(None, ge=2000, le=2100),
+    employee_id: Optional[int] = None,
+    user: User = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    require_permission(user, "hr.vacation.read")
+    year = year or business_date().year
+    if employee_id:
+        people = [_employee_scope(db, employee_id, user, "hr.vacation.read")]
+    else:
+        people = _employees(db, user, status="active")
+    ids = [row.id for row in people]
+    if not ids:
+        return []
+    contracts = db.scalars(select(EmployeeContract).where(
+        EmployeeContract.employee_id.in_(ids), EmployeeContract.status == "active"
+    ).order_by(EmployeeContract.start_date.desc())).all()
+    contract_map = {}
+    for contract in contracts:
+        contract_map.setdefault(contract.employee_id, contract)
+    leaves = db.scalars(select(LeaveRecord).where(
+        LeaveRecord.employee_id.in_(ids), LeaveRecord.leave_type == "urlaub",
+        LeaveRecord.start_date <= date(year, 12, 31), LeaveRecord.end_date >= date(year, 1, 1),
+    )).all()
+    leave_map = {}
+    for leave in leaves:
+        key = leave.employee_id
+        status = "used" if leave.status == "approved" else "pending"
+        bucket = leave_map.setdefault(key, {"used": 0.0, "pending": 0.0})
+        bucket[status] += float(leave.days or 0)
+    adjustments = db.scalars(select(VacationBalanceAdjustment).where(
+        VacationBalanceAdjustment.employee_id.in_(ids), VacationBalanceAdjustment.year == year,
+        VacationBalanceAdjustment.status == "approved",
+    )).all()
+    adjust_map = {}
+    for row in adjustments:
+        adjust_map[row.employee_id] = adjust_map.get(row.employee_id, 0.0) + float(row.days_delta or 0)
+    return [{
+        "employee_id": person.id, "emp_no": person.emp_no, "name": person.name,
+        "warehouse": person.primary_warehouse, "year": year,
+        "entitlement": float(contract_map[person.id].vacation_days) if person.id in contract_map else None,
+        "adjustments": round(adjust_map.get(person.id, 0.0), 2),
+        "used": round(leave_map.get(person.id, {}).get("used", 0.0), 2),
+        "pending": round(leave_map.get(person.id, {}).get("pending", 0.0), 2),
+        "remaining": round(float(contract_map[person.id].vacation_days) + adjust_map.get(person.id, 0.0)
+                           - leave_map.get(person.id, {}).get("used", 0.0), 2)
+        if person.id in contract_map else None,
+    } for person in people]
+
+
+class VacationAdjustmentIn(BaseModel):
+    employee_id: int
+    year: int = Field(..., ge=2000, le=2100)
+    days_delta: float = Field(..., ne=0, ge=-60, le=60)
+    reason: str = Field(..., min_length=3, max_length=300)
+    adjustment_type: str = "correction"
+
+
+@router.post("/vacation-adjustments", status_code=201)
+def create_vacation_adjustment(body: VacationAdjustmentIn,
+                               user: User = Depends(get_current_user), db=Depends(get_db)):
+    employee = _employee_scope(db, body.employee_id, user, "hr.vacation.write")
+    row = VacationBalanceAdjustment(
+        **body.model_dump(), status="approved", approved_by=_actor(user), created_by=_actor(user)
+    )
+    db.add(row)
+    db.add(EmployeeEvent(
+        employee_id=employee.id, event_type="leave", event_date=business_date(),
+        title=f"{body.year} 年假账户调整 {body.days_delta:+g} 天",
+        details=json.dumps({"reason": body.reason, "adjustment_type": body.adjustment_type}, ensure_ascii=False),
+        created_by=_actor(user),
+    ))
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id, "employee_id": row.employee_id, "year": row.year, "days_delta": row.days_delta}
+
+
+@router.get("/time-account-entries")
+def time_account_entries(employee_id: Optional[int] = None, status: Optional[str] = None,
+                         user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.time.read")
+    stmt = select(TimeAccountEntry).order_by(TimeAccountEntry.entry_date.desc(), TimeAccountEntry.id.desc())
+    ids = [row.id for row in db.scalars(scoped_employees(select(Employee.id), user)).all()]
+    if employee_id:
+        _employee_scope(db, employee_id, user, "hr.time.read")
+        stmt = stmt.where(TimeAccountEntry.employee_id == employee_id)
+    else:
+        stmt = stmt.where(TimeAccountEntry.employee_id.in_(ids) if ids else TimeAccountEntry.id == -1)
+    if status:
+        stmt = stmt.where(TimeAccountEntry.status == status)
+    rows = db.scalars(stmt.limit(1000)).all()
+    by_id = {row.id: row for row in db.scalars(select(Employee).where(Employee.id.in_({r.employee_id for r in rows}))).all()}
+    return [{
+        "id": row.id, "employee_id": row.employee_id,
+        "employee_name": by_id[row.employee_id].name if row.employee_id in by_id else None,
+        "emp_no": by_id[row.employee_id].emp_no if row.employee_id in by_id else None,
+        "entry_date": row.entry_date.isoformat(), "entry_type": row.entry_type,
+        "hours_delta": row.hours_delta, "reason": row.reason, "status": row.status,
+        "created_by": row.created_by, "approved_by": row.approved_by,
+    } for row in rows]
+
+
+class TimeAccountEntryIn(BaseModel):
+    employee_id: int
+    entry_date: date
+    entry_type: str = "adjustment"
+    hours_delta: float = Field(..., ne=0, ge=-200, le=200)
+    reason: str = Field(..., min_length=3, max_length=300)
+
+
+@router.post("/time-account-entries", status_code=201)
+def create_time_account_entry(body: TimeAccountEntryIn,
+                              user: User = Depends(get_current_user), db=Depends(get_db)):
+    _employee_scope(db, body.employee_id, user, "hr.time.write")
+    row = TimeAccountEntry(**body.model_dump(), status="pending", created_by=_actor(user))
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id, "status": row.status}
+
+
+class TimeAccountDecisionIn(BaseModel):
+    status: str
+    reason: Optional[str] = None
+
+
+@router.post("/time-account-entries/{entry_id}/decision")
+def decide_time_account_entry(entry_id: int, body: TimeAccountDecisionIn,
+                              user: User = Depends(get_current_user), db=Depends(get_db)):
+    if body.status not in {"approved", "rejected"}:
+        raise HTTPException(400, "决策状态无效")
+    require_permission(user, "hr.time.approve")
+    row = db.get(TimeAccountEntry, entry_id)
+    if row is None:
+        raise HTTPException(404, "Zeitkonto 记录不存在")
+    _employee_scope(db, row.employee_id, user, "hr.time.approve")
+    if row.status != "pending":
+        raise HTTPException(409, "该记录已处理")
+    row.status = body.status
+    row.approved_by = _actor(user)
+    row.approved_at = datetime.utcnow()
+    if body.reason:
+        row.reason = f"{row.reason}；审批说明：{body.reason}"
+    db.commit()
+    return {"ok": True, "id": row.id, "status": row.status}
+
+
+@router.get("/compliance/aueg")
+def aueg_compliance(user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.aueg.read")
+    return _aueg_episodes(db, user)
+
+
+class AuegRuleIn(BaseModel):
+    customer_contract_id: int
+    max_assignment_months: int = Field(18, ge=1, le=36)
+    equal_pay_months: int = Field(9, ge=1, le=24)
+    extended_equal_pay_months: Optional[int] = Field(None, ge=9, le=36)
+    tariff_reference: Optional[str] = None
+    reviewed_on: Optional[date] = None
+    notes: Optional[str] = None
+
+
+@router.get("/compliance/aueg-rules")
+def list_aueg_rules(user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.aueg.read")
+    rows = db.scalars(select(AuegComplianceRule).order_by(AuegComplianceRule.customer_contract_id)).all()
+    return [{
+        "id": row.id, "customer_contract_id": row.customer_contract_id,
+        "max_assignment_months": row.max_assignment_months, "equal_pay_months": row.equal_pay_months,
+        "extended_equal_pay_months": row.extended_equal_pay_months,
+        "tariff_reference": row.tariff_reference, "reviewed_on": _date_value(row.reviewed_on),
+        "notes": row.notes, "updated_by": row.updated_by,
+    } for row in rows]
+
+
+@router.post("/compliance/aueg-rules", status_code=201)
+def save_aueg_rule(body: AuegRuleIn, user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.aueg.write")
+    if body.extended_equal_pay_months and (not body.tariff_reference or not body.reviewed_on or not body.notes):
+        raise HTTPException(400, "扩展 equal-pay 规则需记录 Tarifvertrag、复核日期和适用说明")
+    row = db.scalar(select(AuegComplianceRule).where(
+        AuegComplianceRule.customer_contract_id == body.customer_contract_id
+    ))
+    if row is None:
+        row = AuegComplianceRule(customer_contract_id=body.customer_contract_id)
+        db.add(row)
+    for key, value in body.model_dump(exclude={"customer_contract_id"}).items():
+        setattr(row, key, value)
+    row.updated_by = _actor(user)
+    row.updated_at = datetime.utcnow()
+    db.commit()
+    return {"id": row.id, "customer_contract_id": row.customer_contract_id}
+
+
+@router.get("/minimum-wages")
+def list_minimum_wages(user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.minimum_wage.read")
+    rows = db.scalars(select(MinimumWageRule).order_by(
+        MinimumWageRule.scope, MinimumWageRule.effective_from.desc()
+    )).all()
+    return [{
+        "id": row.id, "scope": row.scope, "hourly_rate": row.hourly_rate,
+        "effective_from": row.effective_from.isoformat(), "effective_until": _date_value(row.effective_until),
+        "source_url": row.source_url, "verified_on": _date_value(row.verified_on), "notes": row.notes,
+    } for row in rows]
+
+
+class MinimumWageRuleIn(BaseModel):
+    scope: str = "DE_GENERAL"
+    hourly_rate: float = Field(..., gt=0)
+    effective_from: date
+    effective_until: Optional[date] = None
+    source_url: Optional[str] = None
+    verified_on: Optional[date] = None
+    notes: Optional[str] = None
+
+
+@router.post("/minimum-wages", status_code=201)
+def create_minimum_wage_rule(body: MinimumWageRuleIn,
+                             user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.minimum_wage.write")
+    if body.effective_until and body.effective_until < body.effective_from:
+        raise HTTPException(400, "生效结束日期早于开始日期")
+    exists = db.scalar(select(MinimumWageRule.id).where(
+        MinimumWageRule.scope == body.scope,
+        MinimumWageRule.effective_from == body.effective_from,
+    ))
+    if exists:
+        raise HTTPException(409, "该适用范围和生效日期已有规则")
+    row = MinimumWageRule(**body.model_dump(), created_by=_actor(user))
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id, "scope": row.scope, "hourly_rate": row.hourly_rate}
+
+
+@router.put("/minimum-wages/{rule_id}")
+def update_minimum_wage_rule(rule_id: int, body: MinimumWageRuleIn,
+                             user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.minimum_wage.write")
+    row = db.get(MinimumWageRule, rule_id)
+    if row is None:
+        raise HTTPException(404, "工资底线规则不存在")
+    for key, value in body.model_dump().items():
+        setattr(row, key, value)
+    db.commit()
+    return {"ok": True, "id": row.id}
