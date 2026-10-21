@@ -733,6 +733,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             expected_refs = [f"container:{c.cn_no}:{worker_id}" for worker_id in worker_ids]
             if (not expected_refs or len(expected_refs) != expected_group_size
                     or any(ref not in op_by_external_ref
+                           or op_by_external_ref[ref].status != "confirmed"
                            or op_by_external_ref[ref].id not in verified_container_ops for ref in expected_refs)):
                 unverified_containers += 1
                 continue
