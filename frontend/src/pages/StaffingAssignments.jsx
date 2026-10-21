@@ -215,7 +215,7 @@ export default function StaffingAssignments({ token, user }) {
             <Select value={form.project_duration} required onChange={event => setForm({ ...form, project_duration: event.target.value })} options={[['ongoing', '长期项目'], ['short_term', '短期项目派工']]} />
           </Field>
           <Field label="派工开始日期"><Input type="date" value={form.effective_from} required onChange={event => setForm({ ...form, effective_from: event.target.value })} /></Field>
-          <Field label="派工结束日期（可空）"><Input type="date" value={form.effective_until} onChange={event => setForm({ ...form, effective_until: event.target.value })} /></Field>
+          <Field label={form.project_duration === "short_term" ? '派工结束日期（短期必填）' : '派工结束日期（可空）'}><Input type="date" value={form.effective_until} required={form.project_duration === "short_term"} onChange={event => setForm({ ...form, effective_until: event.target.value })} /></Field>
           <Field label="计划每周工时"><Input type="number" value={form.planned_weekly_hours} min="0" max="168" step="0.25" onChange={event => setForm({ ...form, planned_weekly_hours: event.target.value })} /></Field>
           <Field label="状态">
             <Select value={form.status} required onChange={event => setForm({ ...form, status: event.target.value })} options={statusOptions} />
