@@ -442,6 +442,7 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
         const r = await api('/api/v1/ops/sources', { method: 'POST', body, token });
         setNewKey(r.api_key);
       }
+      await api('/api/v1/ops/logs/rematch', { method: 'POST', token });
       setSrcForm(null); load();
     } catch (e) { showToast(e.message.includes('JSON') ? '字段映射或操作员映射不是合法 JSON' : e.message, 'err'); }
   };
