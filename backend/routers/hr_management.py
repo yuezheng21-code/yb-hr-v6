@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from backend.services.file_store import file_response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from backend.database import get_db
 from backend.middleware.auth import get_current_user
@@ -126,6 +126,20 @@ def _add_months(value: date, months: int) -> date:
     return date(year, month, min(value.day, monthrange(year, month)[1]))
 
 
+def _minimum_wage_floor(db, effective_date: date) -> float:
+    rule = db.scalar(select(MinimumWageRule).where(
+        MinimumWageRule.scope == "DE_GENERAL",
+        MinimumWageRule.effective_from <= effective_date,
+        or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= effective_date),
+    ).order_by(MinimumWageRule.effective_from.desc()))
+    if rule:
+        return float(rule.hourly_rate)
+    for start, rate in ((date(2027, 1, 1), 14.60), (date(2026, 1, 1), 13.90), (date(2025, 1, 1), 12.82)):
+        if effective_date >= start:
+            return rate
+    return 0.0
+
+
 def _aueg_episodes(db, user: User) -> list[dict]:
     stmt = (
         select(WorkAssignment, WorkPackage, Employee)
@@ -185,6 +199,11 @@ def _aueg_episodes(db, user: User) -> list[dict]:
             equal_due = _add_months(episode["start"], equal_months)
             max_due = _add_months(episode["start"], max_months)
             active = episode["end"] >= today
+            elapsed_to = min(episode["end"], today)
+            elapsed_months = (elapsed_to.year - episode["start"].year) * 12 + elapsed_to.month - episode["start"].month
+            if elapsed_to.day < episode["start"].day:
+                elapsed_months -= 1
+            elapsed_months = max(0, elapsed_months)
             flags = []
             if active and today >= max_due:
                 flags.append("assignment_limit_review")
@@ -209,8 +228,10 @@ def _aueg_episodes(db, user: User) -> list[dict]:
                 "supplier_id": episode["assignment"].supplier_id,
                 "period_start": episode["start"].isoformat(),
                 "period_end": episode["end"].isoformat(),
-                "assignment_month_limit": max_months,
-                "equal_pay_month": equal_months,
+                "assignment_months": elapsed_months,
+                "max_assignment_months": max_months,
+                "equal_pay_months_elapsed": elapsed_months,
+                "equal_pay_limit_months": equal_months,
                 "equal_pay_review_date": equal_due.isoformat(),
                 "max_duration_review_date": max_due.isoformat(),
                 "current": active,
@@ -262,6 +283,32 @@ def overview(user: User = Depends(get_current_user), db=Depends(get_db)):
         TalentPool.pool_status.in_(["available", "contacted", "interviewing", "matched"])
     )) or 0
     aueg = _aueg_episodes(db, user)
+    active_contracts = db.scalars(select(EmployeeContract).where(
+        EmployeeContract.employee_id.in_(ids), EmployeeContract.status == "active"
+    )).all()
+    contract_map = {row.employee_id: row for row in active_contracts}
+    week_start = today - timedelta(days=today.weekday() + 7)
+    week_end = week_start + timedelta(days=7)
+    week_rows = db.execute(select(Timesheet.employee_id, Timesheet.work_date, func.sum(Timesheet.hours))
+                           .where(Timesheet.employee_id.in_(ids), Timesheet.approval_status == "booked",
+                                  Timesheet.work_date >= week_start, Timesheet.work_date < week_end)
+                           .group_by(Timesheet.employee_id, Timesheet.work_date)).all()
+    week_hours, week_days = {}, {}
+    for employee_id, _, hours in week_rows:
+        week_hours[employee_id] = week_hours.get(employee_id, 0.0) + float(hours or 0)
+        week_days[employee_id] = week_days.get(employee_id, 0) + 1
+    leave_week = db.scalars(select(LeaveRecord.employee_id).where(
+        LeaveRecord.employee_id.in_(ids), LeaveRecord.status == "approved",
+        LeaveRecord.start_date < week_end, LeaveRecord.end_date >= week_start,
+    )).all()
+    leave_week_ids = set(leave_week)
+    week_hours_to_check = sum(
+        1 for employee in employees
+        if employee.id in contract_map and employee.id not in leave_week_ids and (
+            week_days.get(employee.id, 0) < int(contract_map[employee.id].workdays_per_week or 5)
+            or week_hours.get(employee.id, 0.0) + 0.25 < float(contract_map[employee.id].weekly_hours or 0)
+        )
+    )
     return {
         "as_of": today.isoformat(),
         "active_employees": len(employees),
@@ -272,7 +319,7 @@ def overview(user: User = Depends(get_current_user), db=Depends(get_db)):
         "expiring_contracts": len(contracts),
         "expiring_documents": len(documents),
         "aueg_reviews": sum(bool(row["flags"]) for row in aueg),
-        "week_hours_to_check": 0,
+        "week_hours_to_check": week_hours_to_check,
     }
 
 
@@ -770,6 +817,9 @@ def create_compensation_structure(body: CompensationStructureIn,
     require_permission(user, "hr.setup.write")
     if body.effective_until and body.effective_until < body.effective_from:
         raise HTTPException(400, "生效结束日期早于开始日期")
+    floor = _minimum_wage_floor(db, body.effective_from)
+    if body.base_hourly_rate < floor:
+        raise HTTPException(400, f"该生效日期的一般法定最低工资为 €{floor:.2f}/h")
     if db.scalar(select(CompensationStructure.id).where(CompensationStructure.code == body.code)):
         raise HTTPException(409, "薪酬结构编码已存在")
     data = body.model_dump(exclude={"components"})
@@ -790,6 +840,9 @@ def update_compensation_structure(structure_id: int, body: CompensationStructure
         raise HTTPException(404, "薪酬结构不存在")
     if body.effective_until and body.effective_until < body.effective_from:
         raise HTTPException(400, "生效结束日期早于开始日期")
+    floor = _minimum_wage_floor(db, body.effective_from)
+    if body.base_hourly_rate < floor:
+        raise HTTPException(400, f"该生效日期的一般法定最低工资为 €{floor:.2f}/h")
     for key, value in body.model_dump(exclude={"components"}).items():
         setattr(row, key, value)
     row.components_json = json.dumps(body.components, ensure_ascii=False)
@@ -1039,12 +1092,14 @@ def create_minimum_wage_rule(body: MinimumWageRuleIn,
     require_permission(user, "hr.minimum_wage.write")
     if body.effective_until and body.effective_until < body.effective_from:
         raise HTTPException(400, "生效结束日期早于开始日期")
-    exists = db.scalar(select(MinimumWageRule.id).where(
+    interval_end = body.effective_until or date.max
+    overlap = db.scalar(select(MinimumWageRule.id).where(
         MinimumWageRule.scope == body.scope,
-        MinimumWageRule.effective_from == body.effective_from,
+        MinimumWageRule.effective_from <= interval_end,
+        or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= body.effective_from),
     ))
-    if exists:
-        raise HTTPException(409, "该适用范围和生效日期已有规则")
+    if overlap:
+        raise HTTPException(409, "该适用范围的生效日期与现有规则重叠")
     row = MinimumWageRule(**body.model_dump(), created_by=_actor(user))
     db.add(row)
     db.commit()
@@ -1059,6 +1114,17 @@ def update_minimum_wage_rule(rule_id: int, body: MinimumWageRuleIn,
     row = db.get(MinimumWageRule, rule_id)
     if row is None:
         raise HTTPException(404, "工资底线规则不存在")
+    if body.effective_until and body.effective_until < body.effective_from:
+        raise HTTPException(400, "生效结束日期早于开始日期")
+    interval_end = body.effective_until or date.max
+    overlap = db.scalar(select(MinimumWageRule.id).where(
+        MinimumWageRule.scope == body.scope,
+        MinimumWageRule.id != row.id,
+        MinimumWageRule.effective_from <= interval_end,
+        or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= body.effective_from),
+    ))
+    if overlap:
+        raise HTTPException(409, "该适用范围的生效日期与现有规则重叠")
     for key, value in body.model_dump().items():
         setattr(row, key, value)
     db.commit()
