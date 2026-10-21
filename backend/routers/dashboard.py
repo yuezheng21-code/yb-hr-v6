@@ -16,6 +16,7 @@ from backend.models.settlement import ProjectSettlement
 from backend.models.referral import ReferralRecord
 from backend.models.commission import CommissionRecord, CommissionMonthly
 from backend.middleware.auth import get_current_user
+from backend.services.access import require_global_roles
 
 router = APIRouter(prefix="/api/v1/dashboard", tags=["dashboard"])
 
@@ -34,6 +35,7 @@ def _past_months(n: int) -> list[str]:
 
 @router.get("/stats")
 def dashboard_stats(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_global_roles(user, {"admin", "hr", "fin"})
     active_employees = db.scalar(select(func.count(Employee.id)).where(Employee.status == "active")) or 0
     total_suppliers = db.scalar(select(func.count(Supplier.id)).where(Supplier.status == "active")) or 0
     total_warehouses = db.scalar(select(func.count(Warehouse.id)).where(Warehouse.status == "active")) or 0
@@ -66,6 +68,7 @@ def dashboard_stats(user: User = Depends(get_current_user), db: Session = Depend
 
 @router.get("/charts")
 def dashboard_charts(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_global_roles(user, {"admin", "hr", "fin"})
     """Chart data: monthly hours/amount trends + warehouse & biz_line distributions."""
     months = _past_months(6)
 
@@ -125,6 +128,7 @@ def margin_analysis(
     db: Session = Depends(get_db),
 ):
     """Gross margin analysis from project settlements for the past N months."""
+    require_global_roles(user, {"admin", "fin"})
     periods = _past_months(months)
 
     rows = db.scalars(
@@ -182,6 +186,7 @@ def margin_analysis(
 
 @router.get("/referral-summary")
 def referral_summary(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_global_roles(user, {"admin", "hr", "fin"})
     """Referral program summary for dashboard."""
     total = db.scalar(select(func.count(ReferralRecord.id))) or 0
     active = db.scalar(
@@ -216,6 +221,7 @@ def referral_summary(user: User = Depends(get_current_user), db: Session = Depen
 
 @router.get("/commission-summary")
 def commission_summary(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_global_roles(user, {"admin", "hr", "fin"})
     """Commission agreements summary for dashboard."""
     total = db.scalar(select(func.count(CommissionRecord.id))) or 0
     active = db.scalar(
@@ -247,9 +253,7 @@ def commission_summary(user: User = Depends(get_current_user), db: Session = Dep
 def dispatch_summary(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Dispatch demand + talent funnel summary for dashboard."""
     from backend.models.dispatch import DispatchDemand, TalentPool
-    if user.role not in {"admin", "hr", "mgr", "fin"}:
-        from fastapi import HTTPException
-        raise HTTPException(403, "Forbidden")
+    require_global_roles(user, {"admin", "hr", "mgr", "fin"})
 
     # Demand stats
     demand_status = db.execute(
