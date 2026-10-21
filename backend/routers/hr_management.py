@@ -156,7 +156,7 @@ def _pending_vacation_request_days(db, employee_ids: list[int], year: int,
         workdays = max(1, min(6, int(workdays_by_employee.get(approval.employee_id, 5) or 5)))
         total_workdays = _workday_count(start, end, workdays)
         in_year_workdays = _workday_count(max(start, year_start), min(end, year_end), workdays)
-        requested_days = float(payload.get("days") or total_workdays)
+        requested_days = float(payload["days"]) if payload.get("days") is not None else float(total_workdays)
         days_for_year = requested_days if start >= year_start and end <= year_end else (
             requested_days * in_year_workdays / total_workdays if total_workdays else 0.0
         )
