@@ -5,10 +5,28 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from backend.models.employee import Employee
-from backend.services.access import require_global_roles, require_permission, scoped_employees
+from backend.services.access import (require_global_roles, require_permission,
+                                     require_warehouse_scope, scoped_employees)
 
 
 class EmployeeAccessTests(unittest.TestCase):
+    class WarehouseDB:
+        def __init__(self, zone):
+            self.zone = zone
+
+        def scalar(self, _statement):
+            return SimpleNamespace(code="UNA", zone=self.zone)
+
+    def test_warehouse_scope_blocks_wrong_warehouse(self):
+        user = SimpleNamespace(role="wh", bound_warehouse="UNA", bound_zone=None)
+        with self.assertRaises(HTTPException):
+            require_warehouse_scope(self.WarehouseDB("zone1"), user, "DBG")
+
+    def test_warehouse_scope_enforces_zone(self):
+        user = SimpleNamespace(role="mgr", bound_warehouse=None, bound_zone="zone1")
+        with self.assertRaises(HTTPException):
+            require_warehouse_scope(self.WarehouseDB("zone2"), user, "UNA")
+
     def test_supplier_scope_is_constrained_to_its_supplier(self):
         user = SimpleNamespace(role="sup", bound_supplier_id=12, bound_warehouse=None, bound_biz_line=None, permissions=None)
         statement = scoped_employees(select(Employee), user)
