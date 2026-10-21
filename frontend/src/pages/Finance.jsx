@@ -386,9 +386,8 @@ function Invoices({ token, user }) {
             ))}
           </div>
           {canWrite && <button className="mz-btn mz-btn-p" onClick={() => {
-            const first = customers.find(c => c.is_active);
-            setCustomerQuery(first?.name || ''); setCustomerLookup(null); setManualCustomer(null);
-            setNewForm({ customer_id: first?.id || null, period_from: pf, period_to: pt, include: { hours: true, containers: true, operations: false }, document_type: 'service_invoice', tax_treatment: first?.reverse_charge ? 'reverse_charge' : 'domestic_standard', tax_explanation: '', delivery_country: '', export_reference: '', purchase_order: '', service_date: null });
+            setCustomerQuery(''); setCustomerLookup(null); setManualCustomer(null);
+            setNewForm({ customer_id: null, period_from: pf, period_to: pt, include: { hours: true, containers: true, operations: false }, document_type: 'service_invoice', tax_treatment: 'domestic_standard', tax_explanation: '', delivery_country: '', export_reference: '', purchase_order: '', service_date: null });
           }}>新建账单</button>}
         </div>
       </div>
