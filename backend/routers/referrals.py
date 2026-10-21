@@ -25,7 +25,11 @@ def _scope_referrals(stmt, user: User, db: Session):
     if user.role == "worker":
         employee = db.scalar(select(Employee).where(Employee.user_id == user.id))
         return stmt.where(ReferralRecord.referrer_emp_id == employee.id) if employee else stmt.where(ReferralRecord.id == -1)
-    if user.role in {"admin", "hr", "fin"} and effective_warehouse_codes(db, user) is None:
+    if (
+        user.role in {"admin", "hr", "fin"}
+        and effective_warehouse_codes(db, user) is None
+        and not getattr(user, "bound_supplier_id", None)
+    ):
         return stmt
     if user.role in {"admin", "hr", "fin", "mgr", "sup", "wh"}:
         employee_ids = scoped_employees(select(Employee.id), user)
@@ -34,7 +38,11 @@ def _scope_referrals(stmt, user: User, db: Session):
 
 
 def _require_referrer_scope(db: Session, user: User, employee_id: int) -> None:
-    if user.role in {"admin", "hr", "fin"} and effective_warehouse_codes(db, user) is None:
+    if (
+        user.role in {"admin", "hr", "fin"}
+        and effective_warehouse_codes(db, user) is None
+        and not getattr(user, "bound_supplier_id", None)
+    ):
         return
     if db.scalar(scoped_employees(select(Employee.id).where(Employee.id == employee_id), user)) is None:
         raise HTTPException(404, "推荐人员工不存在")
