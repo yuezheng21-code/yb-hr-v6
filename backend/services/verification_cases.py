@@ -1,0 +1,137 @@
+"""Creation and strict gating helpers for auditable three-party verification."""
+from __future__ import annotations
+
+from typing import Optional
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.models.timesheet import Timesheet
+from backend.models.verification import VerificationCase
+
+
+def timesheet_verification_kinds(row: Timesheet) -> set[str]:
+    """Return the independent evidence types required before a timesheet can be booked."""
+    kinds = {"time"}
+    if row.pieces or row.settlement_type in {"piece", "hourly_kpi", "container"}:
+        kinds.add("piece")
+    return kinds
+
+
+def ensure_timesheet_verification_cases(
+    db: Session,
+    row: Timesheet,
+    *,
+    created_by: Optional[int] = None,
+    force_revision: bool = False,
+) -> int:
+    """Create or revise time/piece cases using the submitted timesheet as an immutable snapshot."""
+    kinds = timesheet_verification_kinds(row)
+    existing_rows = db.scalars(
+        select(VerificationCase)
+        .where(
+            VerificationCase.reference_type == "timesheet",
+            VerificationCase.reference_id == row.id,
+            VerificationCase.kind.in_(kinds),
+        )
+        .order_by(
+            VerificationCase.kind,
+            VerificationCase.revision_no.desc(),
+            VerificationCase.id.desc(),
+        )
+    ).all()
+    latest: dict[str, VerificationCase] = {}
+    for case in existing_rows:
+        latest.setdefault(case.kind, case)
+
+    snapshots: dict[str, dict] = {
+        "time": {
+            "source_no": row.ts_no,
+            "reported_start_time": row.start_time,
+            "reported_end_time": row.end_time,
+            "reported_hours": float(row.hours or 0),
+            "break_minutes": int(row.break_minutes or 0),
+        },
+        "piece": {
+            "source_no": row.ts_no,
+            "reported_qty": float(row.pieces or 0),
+            "unit": "柜" if row.settlement_type == "container" else "件",
+            "container_no": row.container_no,
+            "container_type": row.container_type,
+            "load_type": row.load_type,
+        },
+    }
+    created = []
+    for kind in sorted(kinds):
+        previous = latest.get(kind)
+        if previous and not force_revision and (previous.source_snapshot or {}) == snapshots[kind]:
+            continue
+        revision_no = (previous.revision_no + 1) if previous else 1
+        prefix = "T"
+        created.append(VerificationCase(
+            case_no=f"VFY-{row.work_date:%Y%m%d}-{prefix}{row.id}-{kind.upper()}-R{revision_no}",
+            reference_type="timesheet",
+            reference_id=row.id,
+            kind=kind,
+            revision_no=revision_no,
+            supersedes_id=previous.id if previous else None,
+            employee_id=row.employee_id,
+            emp_no=row.emp_no,
+            emp_name=row.emp_name,
+            supplier_id=row.supplier_id,
+            biz_line=row.biz_line,
+            warehouse_code=row.warehouse_code,
+            work_package_id=row.work_package_id,
+            work_assignment_id=row.work_assignment_id,
+            work_date=row.work_date,
+            source_system="yb-hr-v6",
+            source_event_id=row.ts_no,
+            source_snapshot=snapshots[kind],
+            created_by=created_by,
+        ))
+    if created:
+        db.add_all(created)
+        db.flush()
+    return len(created)
+
+
+def fully_confirmed_reference_ids(
+    db: Session,
+    reference_type: str,
+    required_kinds_by_id: dict[int, set[str]],
+) -> set[int]:
+    """Return references whose latest case for every required kind has three explicit confirmations."""
+    if not required_kinds_by_id:
+        return set()
+    reference_ids = list(required_kinds_by_id)
+    kinds = set().union(*required_kinds_by_id.values())
+    rows = db.scalars(
+        select(VerificationCase)
+        .where(
+            VerificationCase.reference_type == reference_type,
+            VerificationCase.reference_id.in_(reference_ids),
+            VerificationCase.kind.in_(kinds),
+        )
+        .order_by(
+            VerificationCase.reference_id,
+            VerificationCase.kind,
+            VerificationCase.revision_no.desc(),
+            VerificationCase.id.desc(),
+        )
+    ).all()
+    latest: dict[tuple[int, str], VerificationCase] = {}
+    for case in rows:
+        latest.setdefault((case.reference_id, case.kind), case)
+
+    confirmed = set()
+    for reference_id, required_kinds in required_kinds_by_id.items():
+        if all(
+            (case := latest.get((reference_id, kind))) is not None
+            and case.status == "closed"
+            and case.worker_status == "confirmed"
+            and case.client_status == "confirmed"
+            and case.employer_status == "confirmed"
+            for kind in required_kinds
+        ):
+            confirmed.add(reference_id)
+    return confirmed
