@@ -178,7 +178,7 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
             if unknown:
                 warnings.append({"row": idx, "external_id": ext, "unmatched_workers": unknown})
             fields["worker_ids"] = json.dumps(ids)
-            fields["group_size"] = max(len(ids), 1)
+            fields["group_size"] = max(len(ids) + len(unknown), 1)
 
             existing = db.scalar(select(ContainerRecord).where(
                 ContainerRecord.source_system == src.system,
