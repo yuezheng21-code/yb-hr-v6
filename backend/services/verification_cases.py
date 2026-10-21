@@ -56,9 +56,6 @@ def ensure_timesheet_verification_cases(
             "source_no": row.ts_no,
             "reported_qty": float(row.pieces or 0),
             "unit": "柜" if row.settlement_type == "container" else "件",
-            "container_no": row.container_no,
-            "container_type": row.container_type,
-            "load_type": row.load_type,
         },
     }
     created = []
