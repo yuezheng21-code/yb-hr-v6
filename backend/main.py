@@ -201,6 +201,7 @@ from backend.routers import personnel as personnel_v7
 from backend.routers import website as website_v7
 from backend.routers import external as external_v7
 from backend.routers import finance as finance_v7
+from backend.routers import delivery as delivery_v7
 from backend.routers import exports as exports_v7
 
 app.include_router(auth_v7.router)
@@ -229,6 +230,7 @@ app.include_router(website_v7.public_router)
 app.include_router(website_v7.leads_router)
 app.include_router(external_v7.router)
 app.include_router(finance_v7.router)
+app.include_router(delivery_v7.router)
 app.include_router(exports_v7.router)
 
 # ── Static files + catch-all ─────────────────────────────────────────
