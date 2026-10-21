@@ -38,8 +38,8 @@ from backend.services.ops_ingest import (
 from backend.services.performance import compute_performance, GROUP_BY_OPTIONS, QUALITY_POINTS
 from backend.services.settlement_calc import compute_hours
 from backend.routers.clock import _resolve_employee
-from backend.services.access import (require_employee_access, require_warehouse_scope,
-                                     scoped_employee_related, scoped_employees)
+from backend.services.access import (effective_warehouse_codes, require_employee_access,
+                                     require_warehouse_scope, scoped_employee_related, scoped_employees)
 
 router = APIRouter(prefix="/api/v1/ops", tags=["operations"])
 
@@ -69,13 +69,10 @@ def _scope_logs(stmt, user: User, db: Session):
         stmt = stmt.where(model.employee_id == emp.id)
     else:
         stmt = scoped_employee_related(stmt, user, model.employee_id)
-    if user.role == "wh" and not user.bound_warehouse:
-        return stmt.where(model.id == -1)
-    if user.bound_warehouse:
-        stmt = stmt.where(model.warehouse_code == user.bound_warehouse)
-    if user.bound_zone:
+    visible_codes = effective_warehouse_codes(db, user)
+    if visible_codes is not None:
         stmt = stmt.where(
-            model.warehouse_code.in_(select(Warehouse.code).where(Warehouse.zone == user.bound_zone))
+            model.warehouse_code.in_(visible_codes) if visible_codes else model.id == -1
         )
     return stmt
 
@@ -89,8 +86,8 @@ def _get_scoped_log(db: Session, log_id: int, user: User) -> OperationLog:
 
 def _check_wh(user: User, warehouse_code: Optional[str], db: Session) -> Optional[str]:
     if not warehouse_code:
-        if user.role == "wh" or user.bound_warehouse or user.bound_zone:
-            raise HTTPException(403, "Warehouse-bound account must specify its warehouse")
+        if effective_warehouse_codes(db, user) is not None:
+            raise HTTPException(403, "Warehouse-scoped account must specify its warehouse")
         return None
     return require_warehouse_scope(db, user, warehouse_code)
 
@@ -190,12 +187,8 @@ def list_types(active_only: bool = False, user: User = Depends(get_current_user)
     elif user.role == "sup":
         employees = db.scalars(scoped_employees(select(Employee), user)).all()
         allowed_warehouses = set().union(*(_employee_warehouses(emp) for emp in employees)) if employees else set()
-    elif user.role == "wh" and not user.bound_warehouse:
-        allowed_warehouses = set()
-    elif user.bound_warehouse:
-        allowed_warehouses = {user.bound_warehouse}
-    elif user.bound_zone:
-        allowed_warehouses = set(db.scalars(select(Warehouse.code).where(Warehouse.zone == user.bound_zone)).all())
+    else:
+        allowed_warehouses = effective_warehouse_codes(db, user)
     if allowed_warehouses is not None:
         stmt = stmt.where(
             or_(OperationType.warehouse_code.is_(None), OperationType.warehouse_code.in_(allowed_warehouses or [""]))
@@ -565,7 +558,7 @@ async def import_file(
     if wh:
         wh = _check_wh(user, wh, db)
     allowed_employee_ids = db.scalars(scoped_employees(select(Employee.id), user)).all()
-    if user.bound_warehouse or user.bound_zone or user.role == "wh":
+    if effective_warehouse_codes(db, user) is not None:
         headers = []
         for record in records[:50]:
             for key in record:
@@ -610,13 +603,10 @@ def sync_containers(body: SyncContainersIn, user: User = Depends(get_current_use
     stmt = select(ContainerRecord).where(
         ContainerRecord.work_date >= body.date_from, ContainerRecord.work_date <= body.date_to,
         ContainerRecord.approval_status.in_(["wh_approved", "fin_approved"]))
-    if user.role == "wh" and not user.bound_warehouse:
-        stmt = stmt.where(ContainerRecord.id == -1)
-    if user.bound_warehouse:
-        stmt = stmt.where(ContainerRecord.warehouse_code == user.bound_warehouse)
-    if user.bound_zone:
+    visible_codes = effective_warehouse_codes(db, user)
+    if visible_codes is not None:
         stmt = stmt.where(
-            ContainerRecord.warehouse_code.in_(select(Warehouse.code).where(Warehouse.zone == user.bound_zone))
+            ContainerRecord.warehouse_code.in_(visible_codes) if visible_codes else ContainerRecord.id == -1
         )
     matcher = Matcher(db, "*")
     allowed_employee_ids = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
@@ -968,12 +958,7 @@ def _perf(user: User, db: Session, date_from, date_to, group_by, warehouse_code,
         allowed_warehouses = _employee_warehouses(emp)
     else:
         employee_ids = db.scalars(scoped_employees(select(Employee.id), user)).all()
-        if user.role == "wh" and not user.bound_warehouse:
-            allowed_warehouses = set()
-        elif user.bound_warehouse:
-            allowed_warehouses = {user.bound_warehouse}
-        elif user.bound_zone:
-            allowed_warehouses = set(db.scalars(select(Warehouse.code).where(Warehouse.zone == user.bound_zone)).all())
+        allowed_warehouses = effective_warehouse_codes(db, user)
     if allowed_warehouses is not None:
         if warehouse_code and warehouse_code not in allowed_warehouses:
             raise HTTPException(403, "Warehouse scope violation")
