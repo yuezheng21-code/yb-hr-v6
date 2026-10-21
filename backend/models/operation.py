@@ -48,6 +48,12 @@ class OperationLog(Base):
     emp_name: Mapped[Optional[str]] = mapped_column(String(100))
     supplier_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)
     operator_ref: Mapped[Optional[str]] = mapped_column(String(100))  # WMS 原始操作员账号
+    work_package_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("work_packages.id"), nullable=True, index=True
+    )
+    work_assignment_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("work_assignments.id"), nullable=True, index=True
+    )
 
     op_type_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("operation_types.id"), nullable=True, index=True)
     op_code: Mapped[Optional[str]] = mapped_column(String(30))
