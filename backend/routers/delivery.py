@@ -209,7 +209,7 @@ def get_delivery_master_data(
             for customer in customers
         ],
         "warehouses": [
-            {"code": warehouse.code, "name": warehouse.name, "city": warehouse.city}
+            {"code": warehouse.code, "name": warehouse.name, "address": warehouse.address}
             for warehouse in warehouses
         ],
         "customer_warehouse_links": [
@@ -235,7 +235,9 @@ def create_customer_warehouse_link(
     _authorize(user, write=True)
     code = body.warehouse_code.strip().upper()
     _require_customer_access(db, user, body.customer_id)
-    _require_warehouse_access(db, user, code)
+    warehouse = _require_warehouse_access(db, user, code)
+    if warehouse.status != "active":
+        raise HTTPException(422, "Cannot link an inactive warehouse")
     existing = db.scalar(select(CustomerWarehouseLink).where(
         CustomerWarehouseLink.customer_id == body.customer_id,
         CustomerWarehouseLink.warehouse_code == code,
@@ -352,6 +354,12 @@ def _apply_package(
         raise HTTPException(404, "Contract not found")
     _require_customer_access(db, user, contract.customer_id)
     warehouse = _require_warehouse_access(db, user, body.warehouse_code)
+    if warehouse.status != "active":
+        raise HTTPException(422, "Cannot assign a work package to an inactive warehouse")
+    if contract.status in {"expired", "cancelled"}:
+        raise HTTPException(422, "Cannot create or update a package under an expired or cancelled contract")
+    if body.status == "active" and contract.status != "active":
+        raise HTTPException(422, "Activate the customer contract before activating its work package")
     code = warehouse.code.upper()
     linked = db.scalar(select(CustomerWarehouseLink.id).where(
         CustomerWarehouseLink.customer_id == contract.customer_id,
