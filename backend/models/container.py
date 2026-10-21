@@ -14,6 +14,9 @@ class ContainerRecord(Base):
     container_no: Mapped[str] = mapped_column(String(30), nullable=False)
     work_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     warehouse_code: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    work_package_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("work_packages.id"), nullable=True, index=True
+    )
     biz_line: Mapped[str] = mapped_column(String(10), default="渊博")
 
     container_type: Mapped[str] = mapped_column(String(10), default="20GP")  # 20GP/40GP/45HC/LKW
