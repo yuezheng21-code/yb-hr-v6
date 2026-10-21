@@ -21,6 +21,7 @@ from backend.models.user import User
 from backend.models.verification import VerificationAction, VerificationCase
 from backend.models.warehouse import Warehouse
 from backend.schemas.verification import EmployerDecisionIn, PartyConfirmationIn, VerificationGenerateIn
+from backend.services.access import effective_warehouse_codes
 from backend.services.verification_rules import next_case_status, reconciliation_signals, validate_payload
 
 router = APIRouter(prefix="/api/v1/verifications", tags=["three-party-verification"])
@@ -45,35 +46,21 @@ def _case_scope(stmt, user: User, db: Session):
         if not warehouses:
             raise HTTPException(403, "Client account has no warehouse scope")
         return stmt.where(VerificationCase.warehouse_code.in_(warehouses))
-    if user.role == "wh":
-        if not user.bound_warehouse:
-            raise HTTPException(403, "Warehouse account is not bound")
-        stmt = stmt.where(VerificationCase.warehouse_code == user.bound_warehouse)
-        if user.bound_biz_line:
-            stmt = stmt.where(VerificationCase.biz_line == user.bound_biz_line)
-        return stmt
-    if user.role == "sup":
-        if not user.bound_supplier_id:
-            return stmt.where(VerificationCase.id == -1)
-        stmt = stmt.where(VerificationCase.supplier_id == user.bound_supplier_id)
-        if user.bound_warehouse:
-            stmt = stmt.where(VerificationCase.warehouse_code == user.bound_warehouse)
-        if user.bound_biz_line:
-            stmt = stmt.where(VerificationCase.biz_line == user.bound_biz_line)
-        if user.bound_zone:
-            stmt = stmt.where(VerificationCase.warehouse_code.in_(select(Warehouse.code).where(Warehouse.zone == user.bound_zone)))
-        return stmt
     if user.role not in READ_ROLES:
         raise HTTPException(403, "Forbidden")
-    if user.role != "admin":
-        if user.bound_supplier_id:
-            stmt = stmt.where(VerificationCase.supplier_id == user.bound_supplier_id)
-        if user.bound_warehouse:
-            stmt = stmt.where(VerificationCase.warehouse_code == user.bound_warehouse)
-        if user.bound_biz_line:
-            stmt = stmt.where(VerificationCase.biz_line == user.bound_biz_line)
-        if user.bound_zone:
-            stmt = stmt.where(VerificationCase.warehouse_code.in_(select(Warehouse.code).where(Warehouse.zone == user.bound_zone)))
+
+    if user.role == "sup" and not user.bound_supplier_id:
+        return stmt.where(VerificationCase.id == -1)
+    if user.bound_supplier_id:
+        stmt = stmt.where(VerificationCase.supplier_id == user.bound_supplier_id)
+    if user.bound_biz_line:
+        stmt = stmt.where(VerificationCase.biz_line == user.bound_biz_line)
+
+    visible_codes = effective_warehouse_codes(db, user)
+    if visible_codes is not None:
+        stmt = stmt.where(
+            VerificationCase.warehouse_code.in_(visible_codes) if visible_codes else VerificationCase.id == -1
+        )
     return stmt
 
 
@@ -231,17 +218,13 @@ def generate_verification_cases(
         raise HTTPException(422, "date_to must not be earlier than date_from")
     if (body.date_to - body.date_from).days > 92:
         raise HTTPException(422, "Generate at most 93 days at a time")
-    warehouse = body.warehouse_code
-    if user.role == "wh":
-        if not user.bound_warehouse:
-            raise HTTPException(403, "Warehouse account is not bound")
-        if warehouse and warehouse != user.bound_warehouse:
+    warehouse = body.warehouse_code.strip().upper() if body.warehouse_code else None
+    visible_codes = effective_warehouse_codes(db, user)
+    if visible_codes is not None:
+        if warehouse and warehouse not in visible_codes:
             raise HTTPException(403, "Warehouse scope violation")
-        warehouse = user.bound_warehouse
-    elif user.role != "admin" and user.bound_warehouse:
-        if warehouse and warehouse != user.bound_warehouse:
-            raise HTTPException(403, "Warehouse scope violation")
-        warehouse = user.bound_warehouse
+        if warehouse is None and len(visible_codes) == 1:
+            warehouse = next(iter(visible_codes))
 
     existing = {
         (r[0], r[1], r[2])
@@ -256,6 +239,10 @@ def generate_verification_cases(
         stmt = select(Timesheet).where(Timesheet.work_date.between(body.date_from, body.date_to))
         if warehouse:
             stmt = stmt.where(Timesheet.warehouse_code == warehouse)
+        elif visible_codes is not None:
+            stmt = stmt.where(
+                Timesheet.warehouse_code.in_(visible_codes) if visible_codes else Timesheet.id == -1
+            )
         if user.role != "admin":
             if user.bound_supplier_id:
                 stmt = stmt.where(Timesheet.supplier_id == user.bound_supplier_id)
@@ -294,6 +281,10 @@ def generate_verification_cases(
         stmt = select(OperationLog).where(OperationLog.work_date.between(body.date_from, body.date_to))
         if warehouse:
             stmt = stmt.where(OperationLog.warehouse_code == warehouse)
+        elif visible_codes is not None:
+            stmt = stmt.where(
+                OperationLog.warehouse_code.in_(visible_codes) if visible_codes else OperationLog.id == -1
+            )
         if user.role != "admin":
             if user.bound_supplier_id:
                 stmt = stmt.where(OperationLog.supplier_id == user.bound_supplier_id)
