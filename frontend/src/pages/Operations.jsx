@@ -452,7 +452,9 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
   };
   const delSource = async (id) => {
     if (!window.confirm('删除该接入源？')) return;
-    await api(`/api/v1/ops/sources/${id}`, { method: 'DELETE', token }); load();
+    try {
+      await api(`/api/v1/ops/sources/${id}`, { method: 'DELETE', token }); load();
+    } catch (e) { showToast(e.message, 'err'); }
   };
   const addAlias = async (preset) => {
     const body = preset || aliasForm;
@@ -468,7 +470,7 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
   const syncContainers = async () => {
     try {
       const r = await api('/api/v1/ops/sync/containers', { method: 'POST', body: syncRange, token });
-      showToast(`同步 ${r.containers} 个柜，新增 ${r.created} 条待三方核验作业记录（已存在 ${r.skipped_existing}）`);
+      showToast(`同步 ${r.containers} 个柜，新增 ${r.created} 条待三方核验作业记录（已存在 ${r.skipped_existing}，未完成员工映射 ${r.incomplete_worker_mappings || 0}）`);
     } catch (e) { showToast(e.message, 'err'); }
   };
 
