@@ -16,12 +16,13 @@ from datetime import date, datetime
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Header, Body
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.middleware.auth import get_current_user
 from backend.models.user import User
 from backend.models.employee import Employee
+from backend.models.warehouse import Warehouse
 from backend.models.container import ContainerRecord
 from backend.models.operation import OperationType, OperationLog, QualityEvent, OperatorAlias, IngestSource
 from backend.schemas.operation import (
@@ -36,7 +37,8 @@ from backend.services.ops_ingest import (
 from backend.services.performance import compute_performance, GROUP_BY_OPTIONS, QUALITY_POINTS
 from backend.services.settlement_calc import compute_hours
 from backend.routers.clock import _resolve_employee
-from backend.services.access import require_employee_access, scoped_employee_related, scoped_employees
+from backend.services.access import (require_employee_access, require_warehouse_scope,
+                                     scoped_employee_related, scoped_employees)
 
 router = APIRouter(prefix="/api/v1/ops", tags=["operations"])
 
@@ -63,8 +65,18 @@ def _scope_logs(stmt, user: User, db: Session):
     model = stmt.column_descriptions[0]["entity"]
     if user.role == "worker":
         emp = _resolve_employee(user, db)
-        return stmt.where(model.employee_id == emp.id)
-    return scoped_employee_related(stmt, user, model.employee_id)
+        stmt = stmt.where(model.employee_id == emp.id)
+    else:
+        stmt = scoped_employee_related(stmt, user, model.employee_id)
+    if user.role == "wh" and not user.bound_warehouse:
+        return stmt.where(model.id == -1)
+    if user.bound_warehouse:
+        stmt = stmt.where(model.warehouse_code == user.bound_warehouse)
+    if user.bound_zone:
+        stmt = stmt.where(
+            model.warehouse_code.in_(select(Warehouse.code).where(Warehouse.zone == user.bound_zone))
+        )
+    return stmt
 
 
 def _get_scoped_log(db: Session, log_id: int, user: User) -> OperationLog:
@@ -74,9 +86,12 @@ def _get_scoped_log(db: Session, log_id: int, user: User) -> OperationLog:
     return log
 
 
-def _check_wh(user: User, warehouse_code: Optional[str]) -> None:
-    if user.role == "wh" and user.bound_warehouse and warehouse_code and warehouse_code != user.bound_warehouse:
-        raise HTTPException(403, "仓库管理员只能操作本仓库数据")
+def _check_wh(user: User, warehouse_code: Optional[str], db: Session) -> Optional[str]:
+    if not warehouse_code:
+        if user.role == "wh" or user.bound_warehouse or user.bound_zone:
+            raise HTTPException(403, "Warehouse-bound account must specify its warehouse")
+        return None
+    return require_warehouse_scope(db, user, warehouse_code)
 
 
 def _parse_date(s: Optional[str], default: date) -> date:
@@ -88,8 +103,23 @@ def _parse_date(s: Optional[str], default: date) -> date:
         raise HTTPException(400, f"日期格式错误: {s}")
 
 
-def _type_dict(t: OperationType) -> dict:
-    return {c.name: getattr(t, c.name) for c in OperationType.__table__.columns}
+def _type_dict(t: OperationType, *, include_client_rate: bool = True) -> dict:
+    data = {c.name: getattr(t, c.name) for c in OperationType.__table__.columns}
+    if not include_client_rate:
+        data.pop("client_rate", None)
+    return data
+
+
+def _employee_warehouses(emp: Employee) -> set[str]:
+    """Primary and secondary warehouses assigned to an employee."""
+    allowed = {emp.primary_warehouse} if emp.primary_warehouse else set()
+    try:
+        secondary = json.loads(emp.secondary_warehouses or "[]")
+    except (TypeError, json.JSONDecodeError):
+        secondary = []
+    if isinstance(secondary, list):
+        allowed.update(str(code) for code in secondary if code)
+    return allowed
 
 
 def _log_dict(l: OperationLog, types: Optional[dict] = None) -> dict:
@@ -148,10 +178,28 @@ def meta(user: User = Depends(get_current_user)):
 # ═════════════════════════════════════════════════════════════════════
 @router.get("/types")
 def list_types(active_only: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, READ_ROLES | {"worker"})
     stmt = select(OperationType).order_by(OperationType.category, OperationType.code)
-    if active_only:
+    allowed_warehouses = None
+    if user.role == "worker":
+        allowed_warehouses = _employee_warehouses(_resolve_employee(user, db))
+    elif user.role == "sup":
+        employees = db.scalars(scoped_employees(select(Employee), user)).all()
+        allowed_warehouses = set().union(*(_employee_warehouses(emp) for emp in employees)) if employees else set()
+    elif user.role == "wh" and not user.bound_warehouse:
+        allowed_warehouses = set()
+    elif user.bound_warehouse:
+        allowed_warehouses = {user.bound_warehouse}
+    elif user.bound_zone:
+        allowed_warehouses = set(db.scalars(select(Warehouse.code).where(Warehouse.zone == user.bound_zone)).all())
+    if allowed_warehouses is not None:
+        stmt = stmt.where(
+            or_(OperationType.warehouse_code.is_(None), OperationType.warehouse_code.in_(allowed_warehouses or [""]))
+        )
+    if active_only or user.role in {"worker", "sup", "wh"}:
         stmt = stmt.where(OperationType.is_active == True)  # noqa: E712
-    return [_type_dict(t) for t in db.scalars(stmt).all()]
+    reveal_client_rate = user.role in {"admin", "hr", "mgr", "fin"}
+    return [_type_dict(t, include_client_rate=reveal_client_rate) for t in db.scalars(stmt).all()]
 
 
 @router.post("/types", status_code=201)
@@ -277,10 +325,13 @@ def create_log(body: OperationLogIn, user: User = Depends(get_current_user), db:
     t = db.get(OperationType, body.op_type_id)
     if t is None:
         raise HTTPException(404, "员工或作业类型不存在")
-    _check_wh(user, body.warehouse_code or user.bound_warehouse)
+    wh = body.warehouse_code or user.bound_warehouse or emp.primary_warehouse
+    wh = _check_wh(user, wh, db)
+    if t.warehouse_code and t.warehouse_code != wh:
+        raise HTTPException(400, "Operation type belongs to another warehouse")
     log = _new_log(db, emp, t, work_date=body.work_date, qty=body.qty, hours=body.hours, error_qty=body.error_qty,
                    start_time=body.start_time, end_time=body.end_time,
-                   warehouse_code=body.warehouse_code or (user.bound_warehouse if user.role == "wh" else None),
+                   warehouse_code=wh,
                    client=body.client, ref_no=body.ref_no, notes=body.notes, user_name=user.display_name,
                    source="manual")
     db.commit()
@@ -293,8 +344,6 @@ def create_logs_batch(body: OperationBatchIn, user: User = Depends(get_current_u
     t = db.get(OperationType, body.op_type_id)
     if t is None:
         raise HTTPException(404, "作业类型不存在")
-    wh = body.warehouse_code or (user.bound_warehouse if user.role == "wh" else None)
-    _check_wh(user, wh)
     created = []
     for e in body.entries:
         if e.qty <= 0 and e.hours <= 0:
@@ -303,6 +352,10 @@ def create_logs_batch(body: OperationBatchIn, user: User = Depends(get_current_u
             emp = require_employee_access(db, e.employee_id, user)
         except HTTPException:
             continue
+        wh = body.warehouse_code or user.bound_warehouse or emp.primary_warehouse
+        wh = _check_wh(user, wh, db)
+        if t.warehouse_code and t.warehouse_code != wh:
+            raise HTTPException(400, "Operation type belongs to another warehouse")
         log = _new_log(db, emp, t, work_date=body.work_date, qty=e.qty, hours=e.hours, error_qty=e.error_qty,
                        warehouse_code=wh, client=body.client, ref_no=body.ref_no, user_name=user.display_name,
                        source="manual")
@@ -316,10 +369,11 @@ def update_log(log_id: int, body: OperationLogUpdate, user: User = Depends(get_c
                db: Session = Depends(get_db)):
     _require(user, WRITE_ROLES)
     log = _get_scoped_log(db, log_id, user)
-    _check_wh(user, log.warehouse_code)
+    _check_wh(user, log.warehouse_code, db)
     if log.status == "confirmed" and user.role not in {"admin", "mgr"}:
         raise HTTPException(400, "已确认记录仅管理员/运营经理可修改")
     data = body.model_dump(exclude_unset=True)
+    target_warehouse = _check_wh(user, data.get("warehouse_code", log.warehouse_code), db)
     if "employee_id" in data:
         emp = require_employee_access(db, data.pop("employee_id"), user)
         log.employee_id, log.emp_no, log.emp_name, log.supplier_id = emp.id, emp.emp_no, emp.name, emp.supplier_id
@@ -328,6 +382,10 @@ def update_log(log_id: int, body: OperationLogUpdate, user: User = Depends(get_c
         if t is None:
             raise HTTPException(404, "作业类型不存在")
         log.op_type_id, log.op_code = t.id, t.code
+    type_id = data.get("op_type_id", log.op_type_id)
+    t_for_log = db.get(OperationType, type_id) if type_id else None
+    if t_for_log and t_for_log.warehouse_code and t_for_log.warehouse_code != target_warehouse:
+        raise HTTPException(400, "Operation type belongs to another warehouse")
     for k, v in data.items():
         setattr(log, k, v)
     if ("start_time" in data or "end_time" in data) and "hours" not in data and log.start_time and log.end_time:
@@ -342,7 +400,7 @@ def update_log(log_id: int, body: OperationLogUpdate, user: User = Depends(get_c
 def delete_log(log_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require(user, WRITE_ROLES)
     log = _get_scoped_log(db, log_id, user)
-    _check_wh(user, log.warehouse_code)
+    _check_wh(user, log.warehouse_code, db)
     if log.status == "confirmed" and user.role not in {"admin", "mgr"}:
         raise HTTPException(400, "已确认记录仅管理员/运营经理可删除")
     db.delete(log)
@@ -399,12 +457,19 @@ def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(g
 # ═════════════════════════════════════════════════════════════════════
 @router.post("/report", status_code=201)
 def self_report(body: SelfReportIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, {"worker"})
     emp = _resolve_employee(user, db)
     t = db.get(OperationType, body.op_type_id)
     if t is None or not t.is_active:
         raise HTTPException(404, "作业类型不存在")
+    warehouse_code = body.warehouse_code or emp.primary_warehouse
+    if warehouse_code not in _employee_warehouses(emp):
+        raise HTTPException(403, "Worker is not assigned to this warehouse")
+    warehouse_code = _check_wh(user, warehouse_code, db)
+    if t.warehouse_code and t.warehouse_code != warehouse_code:
+        raise HTTPException(400, "Operation type belongs to another warehouse")
     log = _new_log(db, emp, t, work_date=date.today(), qty=body.qty, hours=body.hours, ref_no=body.ref_no,
-                   warehouse_code=body.warehouse_code, user_name=user.display_name, source="scan",
+                   warehouse_code=warehouse_code, user_name=user.display_name, source="scan",
                    notes="工人自助报工")
     db.commit()
     return _log_dict(log, {t.id: t})
@@ -412,6 +477,7 @@ def self_report(body: SelfReportIn, user: User = Depends(get_current_user), db: 
 
 @router.get("/my")
 def my_summary(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, {"worker"})
     emp = _resolve_employee(user, db)
     today = date.today()
     month_start = today.replace(day=1)
@@ -419,6 +485,8 @@ def my_summary(user: User = Depends(get_current_user), db: Session = Depends(get
     today_logs = db.scalars(select(OperationLog).where(
         OperationLog.employee_id == emp.id, OperationLog.work_date == today).order_by(OperationLog.id)).all()
     perf = compute_performance(db, month_start, today, group_by="employee", employee_id=emp.id)
+    if perf:
+        perf[0].pop("client_amount", None)
     return {
         "employee": {"id": emp.id, "name": emp.name, "emp_no": emp.emp_no},
         "today": [_log_dict(l, types) for l in today_logs],
@@ -438,7 +506,10 @@ def station_scan(body: StationScanIn, user: User = Depends(get_current_user), db
     t = m.op_type(body.op_code)
     if t is None:
         raise HTTPException(404, f"作业条码未识别: {body.op_code}")
-    wh = body.warehouse_code or (user.bound_warehouse if user.role == "wh" else None)
+    wh = body.warehouse_code or user.bound_warehouse or emp.primary_warehouse
+    wh = _check_wh(user, wh, db)
+    if t.warehouse_code and t.warehouse_code != wh:
+        raise HTTPException(400, "Operation type belongs to another warehouse")
     log = _new_log(db, emp, t, work_date=date.today(), qty=body.qty, ref_no=body.ref_no, warehouse_code=wh,
                    user_name=user.display_name, source="scan")
     db.commit()
@@ -787,8 +858,8 @@ def create_quality(body: QualityEventIn, user: User = Depends(get_current_user),
     if body.severity not in SEVERITIES:
         raise HTTPException(400, f"severity must be one of {SEVERITIES}")
     emp = require_employee_access(db, body.employee_id, user)
-    wh = body.warehouse_code or (user.bound_warehouse if user.role == "wh" else None)
-    _check_wh(user, wh)
+    wh = body.warehouse_code or user.bound_warehouse or emp.primary_warehouse
+    wh = _check_wh(user, wh, db)
     q = QualityEvent(**{**body.model_dump(), "warehouse_code": wh}, emp_name=emp.name,
                      supplier_id=emp.supplier_id, created_by=user.display_name)
     db.add(q)
@@ -816,10 +887,23 @@ def _perf(user: User, db: Session, date_from, date_to, group_by, warehouse_code,
     today = date.today()
     df = _parse_date(date_from, today.replace(day=1))
     dt = _parse_date(date_to, today)
+    allowed_warehouses = None
     if user.role == "worker":
-        employee_ids = [_resolve_employee(user, db).id]
+        emp = _resolve_employee(user, db)
+        employee_ids = [emp.id]
+        allowed_warehouses = _employee_warehouses(emp)
     else:
         employee_ids = db.scalars(scoped_employees(select(Employee.id), user)).all()
+        if user.role == "wh" and not user.bound_warehouse:
+            allowed_warehouses = set()
+        elif user.bound_warehouse:
+            allowed_warehouses = {user.bound_warehouse}
+        elif user.bound_zone:
+            allowed_warehouses = set(db.scalars(select(Warehouse.code).where(Warehouse.zone == user.bound_zone)).all())
+    if allowed_warehouses is not None:
+        if warehouse_code and warehouse_code not in allowed_warehouses:
+            raise HTTPException(403, "Warehouse scope violation")
+        warehouse_code = warehouse_code or list(allowed_warehouses)
     return compute_performance(
         db, df, dt, group_by=group_by, warehouse_code=warehouse_code, client=client, supplier_id=supplier_id,
         employee_id=employee_id, employee_ids=employee_ids, confirmed_only=confirmed_only,
@@ -837,23 +921,25 @@ def performance(
 ):
     rows = _perf(user, db, date_from, date_to, group_by, warehouse_code, client, supplier_id, employee_id,
                  confirmed_only, w_efficiency, w_quality)
+    hide_client_amount = user.role in {"worker", "sup", "wh"}
+    if hide_client_amount:
+        for row in rows:
+            row.pop("client_amount", None)
     scored = [r for r in rows if r["score"] is not None]
-    return {
-        "group_by": group_by,
-        "rows": rows,
-        "summary": {
-            "groups": len(rows),
-            "qty": round(sum(r["qty"] for r in rows), 2),
-            "total_hours": round(sum(r["total_hours"] for r in rows), 2),
-            "avg_efficiency": round(sum(r["earned_hours"] for r in rows) /
-                                    sum(r["measured_hours"] for r in rows) * 100, 1)
-            if sum(r["measured_hours"] for r in rows) > 0 else None,
-            "avg_score": round(sum(r["score"] for r in scored) / len(scored), 1) if scored else None,
-            "piece_amount": round(sum(r["piece_amount"] for r in rows), 2),
-            "client_amount": round(sum(r["client_amount"] for r in rows), 2),
-            "grades": {g: sum(1 for r in rows if r["grade"] == g) for g in ("A", "B", "C", "D", "-")},
-        },
+    summary = {
+        "groups": len(rows),
+        "qty": round(sum(r["qty"] for r in rows), 2),
+        "total_hours": round(sum(r["total_hours"] for r in rows), 2),
+        "avg_efficiency": round(sum(r["earned_hours"] for r in rows) /
+                                sum(r["measured_hours"] for r in rows) * 100, 1)
+        if sum(r["measured_hours"] for r in rows) > 0 else None,
+        "avg_score": round(sum(r["score"] for r in scored) / len(scored), 1) if scored else None,
+        "piece_amount": round(sum(r["piece_amount"] for r in rows), 2),
+        "grades": {g: sum(1 for r in rows if r["grade"] == g) for g in ("A", "B", "C", "D", "-")},
     }
+    if not hide_client_amount:
+        summary["client_amount"] = round(sum(r["client_amount"] for r in rows), 2)
+    return {"group_by": group_by, "rows": rows, "summary": summary}
 
 
 @router.get("/performance/export")
@@ -865,16 +951,24 @@ def performance_export(
 ):
     rows = _perf(user, db, date_from, date_to, group_by, warehouse_code, client, supplier_id, None,
                  confirmed_only, 0.7, 0.3)
+    hide_client_amount = user.role in {"worker", "sup", "wh"}
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["rank", "label", "emp_no", "supplier", "headcount", "days", "records", "qty", "error_qty",
-                "error_rate_%", "total_hours", "earned_hours", "uph", "efficiency_%", "quality_events",
-                "quality_score", "score", "grade", "piece_amount_€", "client_amount_€", "deductions_€", "ops"])
+    headers = ["rank", "label", "emp_no", "supplier", "headcount", "days", "records", "qty", "error_qty",
+               "error_rate_%", "total_hours", "earned_hours", "uph", "efficiency_%", "quality_events",
+               "quality_score", "score", "grade", "piece_amount_€"]
+    if not hide_client_amount:
+        headers.append("client_amount_€")
+    headers.extend(["deductions_€", "ops"])
+    w.writerow(headers)
     for r in rows:
-        w.writerow([r["rank"], r.get("label"), r.get("emp_no", ""), r.get("supplier_name", ""), r["headcount"],
-                    r["days"], r["records"], r["qty"], r["error_qty"], r["error_rate"], r["total_hours"],
-                    r["earned_hours"], r["uph"], r["efficiency"], r["quality_events"], r["quality_score"],
-                    r["score"], r["grade"], r["piece_amount"], r["client_amount"], r["deductions"],
-                    "; ".join(f"{k}={v}" for k, v in r["ops"].items())])
+        values = [r["rank"], r.get("label"), r.get("emp_no", ""), r.get("supplier_name", ""), r["headcount"],
+                  r["days"], r["records"], r["qty"], r["error_qty"], r["error_rate"], r["total_hours"],
+                  r["earned_hours"], r["uph"], r["efficiency"], r["quality_events"], r["quality_score"],
+                  r["score"], r["grade"], r["piece_amount"]]
+        if not hide_client_amount:
+            values.append(r["client_amount"])
+        values.extend([r["deductions"], "; ".join(f"{k}={v}" for k, v in r["ops"].items())])
+        w.writerow(values)
     return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
                              headers={"Content-Disposition": f"attachment; filename=performance_{group_by}.csv"})
