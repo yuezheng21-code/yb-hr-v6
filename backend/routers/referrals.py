@@ -16,7 +16,7 @@ from backend.schemas.referral import ReferralRecordOut, ReferralCreate
 from backend.middleware.auth import get_current_user
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import referral_engine
-from backend.services.access import effective_warehouse_codes, require_global_roles, scoped_employees
+from backend.services.access import business_date, effective_warehouse_codes, require_global_roles, scoped_employees
 
 router = APIRouter(prefix="/api/v1/referrals", tags=["referrals"])
 
@@ -107,7 +107,7 @@ def submit_referral(
     tier = referral_engine._grade_to_tier(body.referee_target_grade)
     multiplier = referral_engine.get_rank_multiplier(db, referrer.id)
     batch_bonus = referral_engine.calculate_batch_bonus(
-        db, referrer.id, datetime.utcnow().strftime("%Y-%m")
+        db, referrer.id, business_date().strftime("%Y-%m")
     )
 
     record = ReferralRecord(
@@ -202,7 +202,7 @@ def confirm_day14(
         raise HTTPException(400, reason)
 
     record.day14_confirmed = True
-    record.day14_confirmed_at = date.today()
+    record.day14_confirmed_at = business_date()
     record.status = "day14_confirmed"
     record.reward_total_paid = round(record.reward_total_paid + record.reward_onboard, 2)
     record.reward_total_pending = round(record.reward_total_pending - record.reward_onboard, 2)
@@ -309,7 +309,7 @@ def anomaly_report(
 ):
     """Fraud detection report for a month."""
     require_global_roles(user, {"admin", "hr"})
-    period = month or datetime.utcnow().strftime("%Y-%m")
+    period = month or business_date().strftime("%Y-%m")
 
     year, mo = int(period[:4]), int(period[5:7])
     start = datetime(year, mo, 1)
