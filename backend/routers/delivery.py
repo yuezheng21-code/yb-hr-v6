@@ -242,7 +242,9 @@ def create_customer_warehouse_link(
 ):
     _authorize(user, write=True)
     code = body.warehouse_code.strip().upper()
-    _require_customer_access(db, user, body.customer_id)
+    customer = _require_customer_access(db, user, body.customer_id)
+    if not customer.is_active:
+        raise HTTPException(422, "Cannot link an inactive customer")
     warehouse = _require_warehouse_access(db, user, code)
     if warehouse.status != "active":
         raise HTTPException(422, "Cannot link an inactive warehouse")
@@ -279,7 +281,7 @@ def delete_customer_warehouse_link(
         WorkPackage.warehouse_code == link.warehouse_code,
     ).limit(1))
     if package_exists:
-        raise HTTPException(409, "This link is used by a work package; close the package before removing the link")
+        raise HTTPException(409, "This link is referenced by a work package and must be kept for historical records")
     _audit(db, user, "delivery.link.delete", "customer_warehouse_links", link.id,
            f"customer_id={link.customer_id}; warehouse_code={link.warehouse_code}")
     db.delete(link)
@@ -360,7 +362,9 @@ def _apply_package(
     contract = db.get(CustomerContract, body.customer_contract_id)
     if contract is None:
         raise HTTPException(404, "Contract not found")
-    _require_customer_access(db, user, contract.customer_id)
+    customer = _require_customer_access(db, user, contract.customer_id)
+    if package.id is None and not customer.is_active:
+        raise HTTPException(422, "Cannot create a work package for an inactive customer")
     warehouse = _require_warehouse_access(db, user, body.warehouse_code)
     if warehouse.status != "active":
         raise HTTPException(422, "Cannot assign a work package to an inactive warehouse")
