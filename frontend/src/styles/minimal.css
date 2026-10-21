@@ -137,3 +137,44 @@
   .lt-actions { margin-left: 0; width: 100%; }
   .lt-sel { flex: 1; }
 }
+
+
+/* Industrial polish for the shared operations dashboard and department workspaces. */
+.mz-card, .lt-bar {
+  border-radius: 18px;
+  border-color: color-mix(in srgb, var(--bd) 86%, var(--accent-strong));
+  box-shadow: 0 5px 18px rgba(47, 58, 62, .045);
+}
+.mz-card { padding: 20px; }
+.mz-card-h { margin-bottom: 18px; }
+.mz-card-t { display: flex; align-items: center; gap: 9px; }
+.mz-card-t::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 3px 3px 3px 1px;
+  background: var(--accent-strong);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-strong) 18%, transparent);
+}
+.mz-kpi-v, .mz-stat-v { letter-spacing: -.025em; }
+.mz-tag { padding: 5px 9px; border-radius: 999px; background: var(--bg3); }
+.mz-bar { height: 7px; border-radius: 999px; }
+.mz-bar > div { border-radius: 999px; background: var(--accent-strong); }
+.mz-input, .mz-select { border-radius: 12px; background: var(--bg2); }
+.mz-input:focus, .mz-select:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-strong) 20%, transparent); }
+.mz-btn { min-height: 36px; border-radius: 12px; font-weight: 650; }
+.mz-btn-p { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--accent-ink); box-shadow: 0 3px 0 color-mix(in srgb, var(--accent-ink) 17%, transparent); }
+.mz-btn-p:hover { background: color-mix(in srgb, var(--accent-strong) 88%, #fff); }
+.mz-seg { border-radius: 13px; background: color-mix(in srgb, var(--bg3) 62%, transparent); }
+.mz-seg button { border-radius: 10px; }
+.mz-seg button.on { background: var(--bg2); box-shadow: 0 2px 6px rgba(41, 61, 74, .1); }
+.mz-table th { background: var(--bg3); }
+.mz-table tbody tr:hover td { background: color-mix(in srgb, var(--accent-strong) 8%, var(--bg2)); }
+.mz-drawer { border-radius: 22px 0 0 22px; box-shadow: -12px 0 36px rgba(32, 46, 54, .12); }
+.mz-role { border-radius: 12px; }
+.mz-role.on { background: color-mix(in srgb, var(--accent-strong) 18%, var(--bg2)); border-color: var(--accent-strong); }
+.mz-empty { background: color-mix(in srgb, var(--bg3) 50%, transparent); border-radius: 14px; }
+@media (max-width: 700px) {
+  .mz-card { padding: 16px; }
+  .mz-drawer { border-radius: 18px 18px 0 0; }
+}
