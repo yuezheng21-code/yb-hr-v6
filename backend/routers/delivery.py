@@ -17,7 +17,7 @@ from backend.models.domain import CustomerContract, CustomerWarehouseLink, WorkP
 from backend.models.finance import Customer
 from backend.models.warehouse import Warehouse
 from backend.models.user import User
-from backend.services.access import require_roles
+from backend.services.access import effective_warehouse_codes, require_roles
 
 router = APIRouter(prefix="/api/v1/delivery", tags=["delivery setup"])
 
@@ -69,22 +69,7 @@ def _authorize(user: User, *, write: bool = False) -> None:
 
 
 def _visible_warehouse_codes(db: Session, user: User) -> Optional[set[str]]:
-    bound_warehouse = getattr(user, "bound_warehouse", None)
-    bound_zone = getattr(user, "bound_zone", None)
-    bound_biz_line = getattr(user, "bound_biz_line", None)
-    has_scope = bool(bound_warehouse or bound_zone or bound_biz_line)
-    if not has_scope:
-        return None
-    stmt = select(Warehouse.code)
-    if bound_warehouse:
-        if user.role == "wh" and not bound_warehouse:
-            raise HTTPException(403, "Warehouse account is not bound")
-        stmt = stmt.where(Warehouse.code == bound_warehouse.upper())
-    if bound_zone:
-        stmt = stmt.where(Warehouse.zone == bound_zone)
-    if bound_biz_line:
-        stmt = stmt.where(Warehouse.biz_line == bound_biz_line)
-    return {code.upper() for code in db.scalars(stmt).all()}
+    return effective_warehouse_codes(db, user)
 
 
 def _require_warehouse_access(db: Session, user: User, warehouse_code: str) -> Warehouse:
