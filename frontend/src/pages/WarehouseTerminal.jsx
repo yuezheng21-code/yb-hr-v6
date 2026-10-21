@@ -27,6 +27,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
   const [refNo, setRefNo] = useState('');
   const [recent, setRecent] = useState([]);
   const [employees, setEmployees] = useState([]);
+  const [operationTypes, setOperationTypes] = useState([]);
   const [employeeQuery, setEmployeeQuery] = useState('');
   const [form, setForm] = useState({
     employee_id: '', work_date: localDate(), start_time: '', end_time: '',
@@ -38,6 +39,9 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
     api('/api/v1/employees?status=active&limit=1000', { token })
       .then(setEmployees)
       .catch(e => setError(e.message));
+    api('/api/v1/ops/types?active_only=true', { token })
+      .then(setOperationTypes)
+      .catch(e => setError(e.message));
   }, [token]);
 
   useEffect(() => {
@@ -47,7 +51,11 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
   const scopedEmployees = useMemo(() => {
     const q = employeeQuery.trim().toLowerCase();
     return employees.filter(employee => {
-      const inWarehouse = !warehouse || employee.primary_warehouse === warehouse;
+      const secondary = employee.secondary_warehouses;
+      let extra = [];
+      try { extra = Array.isArray(secondary) ? secondary : JSON.parse(secondary || '[]'); } catch { extra = String(secondary || '').split(','); }
+      const assigned = [employee.primary_warehouse, ...extra].filter(Boolean).map(value => String(value).trim().toUpperCase());
+      const inWarehouse = !warehouse || assigned.includes(warehouse.toUpperCase());
       const matches = !q || (employee.name + ' ' + employee.emp_no).toLowerCase().includes(q);
       return inWarehouse && matches;
     }).slice(0, 20);
@@ -84,12 +92,21 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
       showToast('请填写员工、日期、开始和结束时间', 'err');
       return;
     }
-    if (form.end_time <= form.start_time) {
-      showToast('结束时间需要晚于开始时间；跨日班次请拆成两条记录或走人工复核', 'err');
+    if (form.end_time === form.start_time) {
+      showToast('开始和结束时间不能相同', 'err');
       return;
     }
-    if (Number(form.break_minutes) < 0) {
-      showToast('休息分钟不能小于 0', 'err');
+    const startMinutes = Number(form.start_time.slice(0, 2)) * 60 + Number(form.start_time.slice(3, 5));
+    const endMinutes = Number(form.end_time.slice(0, 2)) * 60 + Number(form.end_time.slice(3, 5));
+    const durationMinutes = endMinutes > startMinutes ? endMinutes - startMinutes : endMinutes - startMinutes + 1440;
+    if (Number(form.break_minutes) < 0 || Number(form.break_minutes) > durationMinutes) {
+      showToast('休息分钟需在 0 与班次总时长之间', 'err');
+      return;
+    }
+    const selectedEmployee = employees.find(item => item.id === Number(form.employee_id));
+    const timeWarehouse = warehouse || selectedEmployee?.primary_warehouse || '';
+    if (!timeWarehouse) {
+      showToast('请先设置仓库代码', 'err');
       return;
     }
     setBusy(true);
@@ -99,7 +116,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
         body: {
           employee_id: Number(form.employee_id),
           work_date: form.work_date,
-          warehouse_code: warehouse || employees.find(item => item.id === Number(form.employee_id))?.primary_warehouse || '',
+          warehouse_code: timeWarehouse,
           start_time: form.start_time,
           end_time: form.end_time,
           hours: 0,
@@ -163,11 +180,11 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
                 扫工牌/员工号、作业条码后输入数量；每次提交都会生成独立记录。记录来源保留为仓库扫码，之后可进入三方核验。
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
-                <div className="fg"><label className="fl">工牌 / 员工号 *</label><input ref={badgeRef} className="fi" style={fieldStyle} autoComplete="off" value={badge} onChange={e => setBadge(e.target.value)} placeholder="扫描或输入" /></div>
-                <div className="fg"><label className="fl">作业条码 / 作业代码 *</label><input className="fi" style={fieldStyle} list="warehouse-terminal-opcodes" autoComplete="off" value={opCode} onChange={e => setOpCode(e.target.value)} placeholder="扫描或输入，如 PICK" />
-                  <datalist id="warehouse-terminal-opcodes"><option value="PICK" /><option value="PACK" /><option value="PUTAWAY" /><option value="INBOUND" /><option value="OUTBOUND" /></datalist>
+                <div className="fg"><label className="fl">工牌 / 员工号 *</label><input ref={badgeRef} className="fi" style={fieldStyle} autoComplete="off" value={badge} onChange={e => setBadge(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('warehouse-terminal-opcode')?.focus(); } }} placeholder="扫描或输入" /></div>
+                <div className="fg"><label className="fl">作业条码 / 作业代码 *</label><input id="warehouse-terminal-opcode" className="fi" style={fieldStyle} list="warehouse-terminal-opcodes" autoComplete="off" value={opCode} onChange={e => setOpCode(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('warehouse-terminal-qty')?.focus(); } }} placeholder="扫描或输入作业代码" />
+                  <datalist id="warehouse-terminal-opcodes">{operationTypes.map(type => <option key={type.id} value={type.code}>{type.name}</option>)}</datalist>
                 </div>
-                <div className="fg"><label className="fl">数量 *</label><input className="fi" style={fieldStyle} type="number" min="0.01" step="any" inputMode="decimal" value={qty} onChange={e => setQty(e.target.value)} placeholder="0" /></div>
+                <div className="fg"><label className="fl">数量 *</label><input id="warehouse-terminal-qty" className="fi" style={fieldStyle} type="number" min="0.01" step="any" inputMode="decimal" value={qty} onChange={e => setQty(e.target.value)} placeholder="0" /></div>
                 <div className="fg"><label className="fl">订单 / 波次 / 柜号</label><input className="fi" style={fieldStyle} autoComplete="off" value={refNo} onChange={e => setRefNo(e.target.value)} placeholder="可选" /></div>
               </div>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 16 }}>
@@ -179,7 +196,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
             <form onSubmit={submitTime}>
               <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>班次工时录入</h2>
               <div className="alert alert-ac" style={{ margin: '10px 0 16px', lineHeight: 1.7 }}>
-                这是班次结束后的工时草稿入口。员工手机打卡记录仍保留原始来源；此处录入不会覆盖手机打卡，也不会自动完成甲方确认或工资核算。
+                这是班次结束后的工时草稿入口。员工手机打卡记录仍保留原始来源；此处录入不会覆盖手机打卡，也不会自动完成甲方确认或工资核算。跨午夜班次按上班日期记录。
               </div>
               <div className="fr">
                 <div className="fg"><label className="fl">查找员工（姓名 / 工号）</label>
