@@ -27,7 +27,7 @@ const PACKAGE_STATUS = [
   ['cancelled', '已取消'],
 ];
 const dateText = value => value ? String(value).slice(0, 10) : '';
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => { const now = new Date(); return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-'); };
 const newContract = () => ({
   contract_no: '', customer_id: '', title: '', delivery_model: 'aueg',
   effective_from: today(), effective_until: '', settlement_cycle: 'monthly',
