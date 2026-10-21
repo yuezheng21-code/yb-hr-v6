@@ -4,49 +4,63 @@
    亮/暗两套色板：<html data-theme="light|dark">（index.html 启动脚本按系统偏好/本地选择设置）
    ───────────────────────────────────────────────────────────────────── */
 :root, :root[data-theme="dark"] {
-  --bg: #0f1013;
-  --bg2: #16171b;
-  --bg3: #1e2025;
-  --bd: #2a2c33;
-  --tx: #ececee;
-  --tx2: #a5a7ae;
-  --tx3: #70737c;
-  --ac: #6b7cff;
-  --ac2: #8f9cff;
-  --ac3: #5566e8;
-  --gn: #34d399;
-  --rd: #f87171;
-  --og: #fbbf24;
-  --pp: #a78bfa;
-  --cy: #38bdf8;
-  --shadow: 0 8px 30px rgba(0, 0, 0, .45);
-  --overlay: rgba(0, 0, 0, .5);
+  --bg: #182630;
+  --bg2: #22333f;
+  --bg3: #2c414e;
+  --bd: #405562;
+  --tx: #f5f0e5;
+  --tx2: #c3cdd1;
+  --tx3: #91a1a8;
+  --ac: #f2b45a;
+  --ac2: #ffd486;
+  --ac3: #dc913d;
+  --accent-strong: #f2b45a;
+  --accent-ink: #253743;
+  --gn: #59c792;
+  --rd: #f17d72;
+  --og: #ffc56d;
+  --pp: #c5a7ee;
+  --cy: #68c7d8;
+  --nav-bg: #192a34;
+  --nav-bd: #344b58;
+  --nav-tx: #f6f1e6;
+  --nav-tx2: #c7d1d4;
+  --nav-tx3: #93a5ac;
+  --shadow: 0 12px 32px rgba(8, 19, 25, .3);
+  --overlay: rgba(8, 19, 25, .62);
   color-scheme: dark;
 }
 :root[data-theme="light"] {
-  --bg: #f6f6f7;
-  --bg2: #ffffff;
-  --bg3: #f1f1f3;
-  --bd: #e5e5e9;
-  --tx: #18181b;
-  --tx2: #52525b;
-  --tx3: #8b8b94;
-  --ac: #4f5bd5;
-  --ac2: #4350c8;
-  --ac3: #3b46b0;
-  --gn: #16a34a;
-  --rd: #dc2626;
-  --og: #d97706;
-  --pp: #7c3aed;
-  --cy: #0284c7;
-  --shadow: 0 8px 30px rgba(24, 24, 27, .08);
-  --overlay: rgba(24, 24, 27, .28);
+  --bg: #f5f2e8;
+  --bg2: #fffdf8;
+  --bg3: #eee8da;
+  --bd: #ded5c3;
+  --tx: #293d4a;
+  --tx2: #5c6e79;
+  --tx3: #829098;
+  --ac: #ad5a19;
+  --ac2: #964912;
+  --ac3: #793a0e;
+  --accent-strong: #f1b553;
+  --accent-ink: #2b3d48;
+  --gn: #287650;
+  --rd: #ba453f;
+  --og: #a96318;
+  --pp: #72549a;
+  --cy: #26798c;
+  --nav-bg: #2a3e4b;
+  --nav-bd: #405765;
+  --nav-tx: #fff9ed;
+  --nav-tx2: #d0dadd;
+  --nav-tx3: #9cabb1;
+  --shadow: 0 12px 28px rgba(55, 48, 35, .09);
+  --overlay: rgba(31, 44, 52, .36);
   color-scheme: light;
 }
 :root {
-  --R1: 6px;
-  --R2: 8px;
-  --R3: 12px;
+  --R1: 9px;
+  --R2: 13px;
+  --R3: 18px;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -301,3 +315,103 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 
 /* Stat values stay neutral; add .keep to retain a semantic color (e.g. efficiency) */
 .sc .sv:not(.keep) { color: var(--tx) !important; }
+
+
+/* Q-cute industrial workspace skin: warm paper, warehouse steel and safety-orange cues. */
+:root {
+  --grid-dot: color-mix(in srgb, var(--tx3) 14%, transparent);
+}
+.ct {
+  background-image: radial-gradient(var(--grid-dot) .7px, transparent .7px);
+  background-size: 18px 18px;
+}
+.sidebar {
+  background: var(--nav-bg);
+  border-right-color: var(--nav-bd);
+  color: var(--nav-tx);
+}
+.sb-hd, .sb-ft { border-color: var(--nav-bd); }
+.sb-logo {
+  background: var(--accent-strong);
+  color: var(--accent-ink);
+  border-radius: 11px;
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--accent-ink) 22%, transparent);
+}
+.sb-t, .sb-user .un { color: var(--nav-tx); }
+.sb-s, .sidebar .ur { color: var(--nav-tx3); }
+.ni { height: 38px; border-radius: 12px; color: var(--nav-tx2); margin-bottom: 3px; }
+.ni-i { color: var(--nav-tx3); }
+.ni:hover { background: color-mix(in srgb, var(--nav-tx) 9%, transparent); color: var(--nav-tx); }
+.ni.on {
+  background: var(--accent-strong);
+  color: var(--accent-ink);
+  font-weight: 700;
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--accent-ink) 18%, transparent);
+}
+.ni.on .ni-i { color: var(--accent-ink); }
+.nsep { background: var(--nav-bd); margin: 10px 7px; }
+.sb-btn { color: var(--nav-tx2); border-radius: 11px; }
+.sb-btn:hover { background: color-mix(in srgb, var(--nav-tx) 9%, transparent); color: var(--nav-tx); }
+.sb-btn.dg:hover { background: color-mix(in srgb, var(--rd) 17%, transparent); color: #ffaaa2; }
+.sidebar .icon-btn { border-color: var(--nav-bd); color: var(--nav-tx2); border-radius: 10px; }
+.sidebar .icon-btn:hover { background: color-mix(in srgb, var(--nav-tx) 9%, transparent); color: var(--nav-tx); }
+.hdr, .mob-hdr { background: var(--bg2); }
+.hdr { box-shadow: 0 3px 12px rgba(41, 61, 74, .035); }
+.hdr h1::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin: 0 10px 1px 0;
+  border-radius: 4px 4px 4px 1px;
+  background: var(--accent-strong);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-strong) 20%, transparent);
+  vertical-align: middle;
+}
+.cd, .sc, .tw {
+  border-radius: 18px;
+  border-color: color-mix(in srgb, var(--bd) 84%, var(--accent-strong));
+  box-shadow: 0 5px 18px rgba(47, 58, 62, .045);
+}
+.cd, .sc { background: var(--bg2); }
+.sc { padding: 18px 20px; }
+.sv { letter-spacing: -.02em; }
+thead th { background: var(--bg3); }
+tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--bg2)); }
+.b { min-height: 36px; border-radius: 12px; font-weight: 650; }
+.bga {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: var(--accent-ink);
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--accent-ink) 17%, transparent);
+}
+.bga:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-strong) 88%, #fff); border-color: var(--accent-strong); }
+.bl { min-height: 46px; border-radius: 15px; }
+.fi, .fsl, .fta, .fs, .inp { border-radius: 12px; }
+.md { border-radius: 20px; }
+.md-h, .md-f { background: color-mix(in srgb, var(--bg2) 92%, var(--bg3)); }
+.alert { border-radius: 14px; }
+.bg { padding: 3px 9px; }
+:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent-strong) 70%, white); outline-offset: 2px; }
+.worker-header {
+  background: var(--bg2) !important;
+  border-bottom-color: var(--bd) !important;
+  box-shadow: 0 4px 16px rgba(41, 61, 74, .06);
+}
+.worker-logo {
+  background: var(--accent-strong) !important;
+  color: var(--accent-ink) !important;
+  border-radius: 14px !important;
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--accent-ink) 18%, transparent);
+}
+.worker-nav {
+  background: var(--bg2) !important;
+  border-top-color: var(--bd) !important;
+}
+.worker-tab { border-radius: 14px !important; }
+@media (max-width: 768px) {
+  .ni { height: 46px; }
+  .b { min-height: 42px; }
+  .sc { padding: 16px; }
+  .ct { background-size: 22px 22px; }
+}
