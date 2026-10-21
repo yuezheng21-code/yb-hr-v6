@@ -329,9 +329,9 @@ export default function HRManagement({ token, user }) {
             </table></div></div>
           </div>}
           {canTime && <div className="mz-card" style={{ padding: 14, marginBottom: 12 }}>
-            <strong>Zeitkonto（公司核准工时）</strong><div className="tm" style={{ margin: '5px 0 10px' }}>客户核验与客户结算单独处理；本表按合同工时和已入账工时计算。</div>
-            <div className="tw"><div className="ts"><table><thead><tr><th>员工</th><th>已核准</th><th>合同目标</th><th>调整</th><th>余额</th><th>日最高</th><th>&gt;10h 检查</th><th>合同状态</th></tr></thead>
-              <tbody>{zeitkonto.map(row => <tr key={row.employee_id}><td>{row.employee_name}</td><td>{number(row.total_hours)}h</td><td>{number(row.contract_target_hours)}h</td><td>{number(row.approved_adjustment_hours)}h</td><td><strong>{number(row.time_account_balance)}h</strong></td><td>{number(row.daily_max)}h</td><td>{row.over10_days || 0}</td><td>{row.needs_contract_review ? '待核合同' : row.balance_source}</td></tr>)}</tbody>
+            <strong>Zeitkonto（公司核准工时）</strong><div className="tm" style={{ margin: '5px 0 10px' }}>每个已入账工作日按合同平均日工时计算余额；缺失日期由花名册的完整工作周核查单独提示。客户核验只影响客户结算，不阻挡本公司工资入账。</div>
+            <div className="tw"><div className="ts"><table><thead><tr><th>员工</th><th>已核准</th><th>已入账天数</th><th>合同目标</th><th>调整</th><th>余额</th><th>日最高</th><th>&gt;10h 检查</th><th>合同状态</th></tr></thead>
+              <tbody>{zeitkonto.map(row => <tr key={row.employee_id}><td>{row.employee_name}</td><td>{number(row.total_hours)}h</td><td>{row.booked_days || 0}</td><td>{number(row.contract_target_hours)}h</td><td>{number(row.approved_adjustment_hours)}h</td><td><strong>{number(row.time_account_balance)}h</strong></td><td>{number(row.daily_max)}h</td><td>{row.over10_days || 0}</td><td>{row.needs_contract_review ? '待核合同' : row.balance_source}</td></tr>)}</tbody>
             </table></div></div>
           </div>}
           {canTime && <div className="mz-card" style={{ padding: 14 }}>
