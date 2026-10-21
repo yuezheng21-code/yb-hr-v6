@@ -104,10 +104,13 @@ def _parse_date(s: Optional[str], default: date) -> date:
         raise HTTPException(400, f"日期格式错误: {s}")
 
 
-def _type_dict(t: OperationType, *, include_client_rate: bool = True) -> dict:
+def _type_dict(t: OperationType, *, include_client_rate: bool = True,
+               include_piece_rate: bool = True) -> dict:
     data = {c.name: getattr(t, c.name) for c in OperationType.__table__.columns}
     if not include_client_rate:
         data.pop("client_rate", None)
+    if not include_piece_rate:
+        data.pop("piece_rate", None)
     return data
 
 
@@ -200,7 +203,9 @@ def list_types(active_only: bool = False, user: User = Depends(get_current_user)
     if active_only or user.role in {"worker", "sup", "wh"}:
         stmt = stmt.where(OperationType.is_active == True)  # noqa: E712
     reveal_client_rate = user.role in {"admin", "hr", "mgr", "fin"}
-    return [_type_dict(t, include_client_rate=reveal_client_rate) for t in db.scalars(stmt).all()]
+    reveal_piece_rate = user.role != "wh"
+    return [_type_dict(t, include_client_rate=reveal_client_rate,
+                       include_piece_rate=reveal_piece_rate) for t in db.scalars(stmt).all()]
 
 
 @router.post("/types", status_code=201)
@@ -991,9 +996,13 @@ def performance(
     rows = _perf(user, db, date_from, date_to, group_by, warehouse_code, client, supplier_id, employee_id,
                  confirmed_only, w_efficiency, w_quality)
     hide_client_amount = user.role in {"worker", "sup", "wh"}
-    if hide_client_amount:
-        for row in rows:
+    hide_employee_pay = user.role == "wh"
+    for row in rows:
+        if hide_client_amount:
             row.pop("client_amount", None)
+        if hide_employee_pay:
+            row.pop("piece_amount", None)
+            row.pop("deductions", None)
     scored = [r for r in rows if r["score"] is not None]
     summary = {
         "groups": len(rows),
@@ -1003,9 +1012,10 @@ def performance(
                                 sum(r["measured_hours"] for r in rows) * 100, 1)
         if sum(r["measured_hours"] for r in rows) > 0 else None,
         "avg_score": round(sum(r["score"] for r in scored) / len(scored), 1) if scored else None,
-        "piece_amount": round(sum(r["piece_amount"] for r in rows), 2),
         "grades": {g: sum(1 for r in rows if r["grade"] == g) for g in ("A", "B", "C", "D", "-")},
     }
+    if not hide_employee_pay:
+        summary["piece_amount"] = round(sum(r["piece_amount"] for r in rows), 2)
     if not hide_client_amount:
         summary["client_amount"] = round(sum(r["client_amount"] for r in rows), 2)
     return {"group_by": group_by, "rows": rows, "summary": summary}
@@ -1021,23 +1031,32 @@ def performance_export(
     rows = _perf(user, db, date_from, date_to, group_by, warehouse_code, client, supplier_id, None,
                  confirmed_only, 0.7, 0.3)
     hide_client_amount = user.role in {"worker", "sup", "wh"}
+    hide_employee_pay = user.role == "wh"
     buf = io.StringIO()
     w = csv.writer(buf)
     headers = ["rank", "label", "emp_no", "supplier", "headcount", "days", "records", "qty", "error_qty",
                "error_rate_%", "total_hours", "earned_hours", "uph", "efficiency_%", "quality_events",
-               "quality_score", "score", "grade", "piece_amount_€"]
+               "quality_score", "score", "grade"]
+    if not hide_employee_pay:
+        headers.append("piece_amount_€")
     if not hide_client_amount:
         headers.append("client_amount_€")
-    headers.extend(["deductions_€", "ops"])
+    if not hide_employee_pay:
+        headers.append("deductions_€")
+    headers.append("ops")
     w.writerow(headers)
     for r in rows:
         values = [r["rank"], r.get("label"), r.get("emp_no", ""), r.get("supplier_name", ""), r["headcount"],
                   r["days"], r["records"], r["qty"], r["error_qty"], r["error_rate"], r["total_hours"],
                   r["earned_hours"], r["uph"], r["efficiency"], r["quality_events"], r["quality_score"],
-                  r["score"], r["grade"], r["piece_amount"]]
+                  r["score"], r["grade"]]
+        if not hide_employee_pay:
+            values.append(r["piece_amount"])
         if not hide_client_amount:
             values.append(r["client_amount"])
-        values.extend([r["deductions"], "; ".join(f"{k}={v}" for k, v in r["ops"].items())])
+        if not hide_employee_pay:
+            values.append(r["deductions"])
+        values.append("; ".join(f"{k}={v}" for k, v in r["ops"].items()))
         w.writerow(values)
     return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
                              headers={"Content-Disposition": f"attachment; filename=performance_{group_by}.csv"})
