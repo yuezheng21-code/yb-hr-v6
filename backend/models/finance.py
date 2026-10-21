@@ -78,6 +78,7 @@ class Invoice(Base):
     invoice_no: Mapped[Optional[str]] = mapped_column(String(30), unique=True, index=True)  # 开具时分配
     kind: Mapped[str] = mapped_column(String(10), default="invoice")  # invoice / storno
     document_type: Mapped[str] = mapped_column(String(30), default="service_invoice")  # invoice template, independent of tax treatment
+    supply_type: Mapped[str] = mapped_column(String(20), default="service")  # service / goods; controls cross-border tax checks
     tax_treatment: Mapped[str] = mapped_column(String(30), default="domestic_standard")
     tax_explanation: Mapped[Optional[str]] = mapped_column(Text)
     delivery_country: Mapped[Optional[str]] = mapped_column(String(2))
