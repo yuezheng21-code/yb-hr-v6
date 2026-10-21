@@ -403,7 +403,7 @@ export default function HRManagement({ token, user }) {
           {field('生效日', structureForm.effective_from, v => setStructureForm({ ...structureForm, effective_from: v }), 'date')}
           {field('Tarifvertrag 引用', structureForm.tariff_reference, v => setStructureForm({ ...structureForm, tariff_reference: v }))}
         </div>
-        <label className="fg"><span className="fl">薪酬组成 JSON（示例：[{'"name":"夜班补贴","type":"allowance"}]'）</span>
+        <label className="fg"><span className="fl">薪酬组成 JSON 数组（例如津贴或奖金项目）</span>
           <textarea className="fi" rows={3} value={structureForm.components_json} onChange={e => setStructureForm({ ...structureForm, components_json: e.target.value })} /></label>
         <button className="mz-btn mz-btn-primary" disabled={saving} onClick={saveStructure}>保存结构</button>
       </Modal>}
