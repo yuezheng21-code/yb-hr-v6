@@ -560,6 +560,8 @@ def create_staff_scope_assignment(
     assigned_user = db.get(User, body.user_id)
     if assigned_user is None or not assigned_user.is_active or assigned_user.role not in {"mgr", "wh"}:
         raise HTTPException(422, "Select an active manager or warehouse account")
+    if body.staff_role == "regional_manager" and assigned_user.role != "mgr":
+        raise HTTPException(422, "Regional manager appointments require a management account")
     target_fields, _ = _scope_write_target(db, user, body)
     target_value = target_fields[SCOPE_TARGET_COLUMNS[body.scope_type]]
     if _scope_duplicate(
