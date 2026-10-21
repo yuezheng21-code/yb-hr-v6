@@ -294,10 +294,22 @@ def _sync_columns() -> None:
                 if col.name in db_cols or col.primary_key:
                     continue
                 ddl = f"ALTER TABLE {q(table.name)} ADD COLUMN {q(col.name)} {col.type.compile(dialect=engine.dialect)}"
+                for foreign_key in col.foreign_keys:
+                    target = foreign_key.column
+                    ddl += f" REFERENCES {q(target.table.name)} ({q(target.name)})"
+                    if foreign_key.ondelete:
+                        ddl += f" ON DELETE {foreign_key.ondelete}"
+                    if foreign_key.onupdate:
+                        ddl += f" ON UPDATE {foreign_key.onupdate}"
                 default = _column_default_sql(col)
                 if default is not None:
                     ddl += f" DEFAULT {default}"
                 conn.execute(text(ddl))
+                if col.index:
+                    index_name = q(f"ix_{table.name}_{col.name}")
+                    conn.execute(text(
+                        f"CREATE INDEX IF NOT EXISTS {index_name} ON {q(table.name)} ({q(col.name)})"
+                    ))
                 print(f"   added missing column {table.name}.{col.name}")
             if _is_sqlite:
                 continue  # SQLite cannot ALTER COLUMN; dev databases are always created fresh
@@ -388,9 +400,10 @@ def init_db() -> None:
     from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification, domain  # noqa: F401
     _migrate_schema()
     _archive_incompatible_tables()
+    # Create new referenced tables before adding nullable FK columns to legacy tables.
+    Base.metadata.create_all(bind=engine)
     _sync_columns()
     _ensure_employee_user_link_uniqueness()
-    Base.metadata.create_all(bind=engine)
     _backfill_customer_warehouse_links()
 
 
