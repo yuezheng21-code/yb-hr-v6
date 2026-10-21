@@ -103,6 +103,7 @@ class StationScanIn(BaseModel):
     qty: float = Field(default=1.0, gt=0)
     ref_no: Optional[str] = None
     warehouse_code: Optional[str] = None
+    work_date: Optional[date] = None
 
 
 class SyncContainersIn(BaseModel):
