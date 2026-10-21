@@ -2,6 +2,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -52,6 +53,33 @@ class EncryptedBackupTests(unittest.TestCase):
     def test_invalid_interval_falls_back_to_daily_schedule(self):
         with patch.dict(os.environ, {"BACKUP_INTERVAL_HOURS": "not-a-number"}, clear=False):
             self.assertEqual(backup.configuration()["interval_hours"], 24)
+
+    def test_object_storage_retention_deletes_only_snapshots_beyond_limit(self):
+        class FakePaginator:
+            def paginate(self, **kwargs):
+                now = datetime.now(timezone.utc)
+                return [{"Contents": [
+                    {"Key": "yb-hr-backups/new.dump.enc", "LastModified": now},
+                    {"Key": "yb-hr-backups/middle.dump.enc", "LastModified": now - timedelta(days=1)},
+                    {"Key": "yb-hr-backups/old.dump.enc", "LastModified": now - timedelta(days=2)},
+                ]}]
+
+        class FakeClient:
+            def __init__(self):
+                self.deleted = []
+
+            def get_paginator(self, name):
+                self.paginator_name = name
+                return FakePaginator()
+
+            def delete_object(self, **kwargs):
+                self.deleted.append(kwargs["Key"])
+
+        client = FakeClient()
+        env = {"BACKUP_S3_BUCKET": "bucket", "BACKUP_RETAIN_S3": "2"}
+        with patch.dict(os.environ, env, clear=False), patch.object(backup, "_s3_client", return_value=client):
+            backup._prune_s3()
+        self.assertEqual(client.deleted, ["yb-hr-backups/old.dump.enc"])
 
 
 if __name__ == "__main__":
