@@ -38,6 +38,58 @@ def require_permission(user, permission: str) -> None:
         raise HTTPException(403, "Permission denied")
 
 
+def require_roles(user, allowed_roles: set[str], detail: str = "Forbidden") -> None:
+    """Reject a request unless its account role is explicitly allowed."""
+    if getattr(user, "role", None) not in allowed_roles:
+        raise HTTPException(403, detail)
+
+
+def require_global_roles(user, allowed_roles: set[str]) -> None:
+    """Guard endpoints whose results are not filtered by warehouse/supplier/business line."""
+    require_roles(user, allowed_roles)
+    if user.role != "admin" and any(
+        getattr(user, field, None)
+        for field in ("bound_supplier_id", "bound_warehouse", "bound_biz_line", "bound_zone")
+    ):
+        raise HTTPException(403, "Scoped account cannot access an unfiltered global endpoint")
+
+
+def require_warehouse_scope(db, user, warehouse_code: str) -> str:
+    """Validate a record warehouse against the caller's bound warehouse or zone."""
+    if not warehouse_code:
+        raise HTTPException(400, "Warehouse is required")
+    bound_warehouse = getattr(user, "bound_warehouse", None)
+    bound_zone = getattr(user, "bound_zone", None)
+    if user.role == "wh" and not bound_warehouse:
+        raise HTTPException(403, "Warehouse account is not bound")
+    if bound_warehouse and warehouse_code != bound_warehouse:
+        raise HTTPException(403, "Warehouse scope violation")
+    warehouse = db.scalar(select(Warehouse).where(Warehouse.code == warehouse_code))
+    if warehouse is None:
+        raise HTTPException(400, "Unknown warehouse")
+    if bound_zone and warehouse.zone != bound_zone:
+        raise HTTPException(403, "Zone scope violation")
+    return warehouse_code
+
+
+def require_warehouse_scope(db, user, warehouse_code: str) -> str:
+    """Validate a record warehouse against the caller's bound warehouse or zone."""
+    if not warehouse_code:
+        raise HTTPException(400, "Warehouse is required")
+    bound_warehouse = getattr(user, "bound_warehouse", None)
+    bound_zone = getattr(user, "bound_zone", None)
+    if user.role == "wh" and not bound_warehouse:
+        raise HTTPException(403, "Warehouse account is not bound")
+    if bound_warehouse and warehouse_code != bound_warehouse:
+        raise HTTPException(403, "Warehouse scope violation")
+    warehouse = db.scalar(select(Warehouse).where(Warehouse.code == warehouse_code))
+    if warehouse is None:
+        raise HTTPException(400, "Unknown warehouse")
+    if bound_zone and warehouse.zone != bound_zone:
+        raise HTTPException(403, "Zone scope violation")
+    return warehouse_code
+
+
 def approval_types(user) -> set[str]:
     """Return the personnel approval types this account may decide."""
     allowed = permissions(user)
