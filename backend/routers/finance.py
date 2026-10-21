@@ -1414,6 +1414,12 @@ def record_finance_document(doc_id: int, user: User = Depends(get_current_user),
     lines = json.loads(item.lines or "[]")
     if not lines or item.gross <= 0:
         raise HTTPException(400, "凭证必须至少有一条金额大于零的明细")
+    if item.doc_type in {"cash_receipt", "supplier_invoice", "commission_invoice"} and not (item.party_name or "").strip():
+        raise HTTPException(400, "收据、进项发票和佣金账单必须填写对方名称")
+    if item.doc_type == "cash_receipt":
+        missing_company = _company_missing(_company())
+        if missing_company:
+            raise HTTPException(400, "开具收据前需补全公司抬头资料：" + "、".join(missing_company))
     if item.doc_type in {"supplier_invoice", "commission_invoice"} and not (item.source_doc_no or "").strip():
         raise HTTPException(400, "进项/佣金账单需要录入对方原始发票号")
     if item.doc_type == "reimbursement_voucher" and not item.employee_id:
