@@ -29,6 +29,7 @@ export default function HRManagement({ token, user }) {
   const [grades, setGrades] = useState([]);
   const [structures, setStructures] = useState([]);
   const [vacations, setVacations] = useState([]);
+  const [leaveApprovals, setLeaveApprovals] = useState([]);
   const [zeitkonto, setZeitkonto] = useState([]);
   const [timeEntries, setTimeEntries] = useState([]);
   const [auegEpisodes, setAuegEpisodes] = useState([]);
@@ -56,6 +57,7 @@ export default function HRManagement({ token, user }) {
   const canSetup = hasPermission(user, 'hr.setup.write');
   const canVacation = hasPermission(user, 'hr.vacation.read');
   const canAdjustVacation = hasPermission(user, 'hr.vacation.write');
+  const canApproveLeave = hasPermission(user, 'personnel.approve');
   const canTime = hasPermission(user, 'hr.time.read');
   const canAdjustTime = hasPermission(user, 'hr.time.write');
   const canApproveTime = hasPermission(user, 'hr.time.approve');
@@ -75,6 +77,7 @@ export default function HRManagement({ token, user }) {
     if (canSetup || canComp) requests.push(api(H + '/position-grades', { token }).then(setGrades).catch(() => setGrades([])));
     if (canComp) requests.push(api(H + '/compensation-structures', { token }).then(setStructures).catch(() => setStructures([])));
     if (canVacation) requests.push(api(H + '/vacation-balances?year=' + year, { token }).then(setVacations).catch(() => setVacations([])));
+    if (canApproveLeave) requests.push(api(P + '/approvals?status=pending', { token }).then(rows => setLeaveApprovals(rows.filter(row => row.approval_type === 'leave'))).catch(() => setLeaveApprovals([])));
     if (canTime) {
       requests.push(api('/api/v1/timesheets/zeitkonto-summary?year=' + year, { token }).then(setZeitkonto).catch(() => setZeitkonto([])));
       requests.push(api(H + '/time-account-entries', { token }).then(setTimeEntries).catch(() => setTimeEntries([])));
@@ -90,7 +93,7 @@ export default function HRManagement({ token, user }) {
     }
     await Promise.all(requests);
     setBusy(false);
-  }, [token, user, year, canRoster, canSetup, canComp, canVacation, canTime, canAueg, canMinimum, canHR]);
+  }, [token, user, year, canRoster, canSetup, canComp, canVacation, canApproveLeave, canTime, canAueg, canMinimum, canHR]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -132,6 +135,19 @@ export default function HRManagement({ token, user }) {
     try {
       await api(H + '/time-account-entries/' + entry.id + '/decision', { method: 'POST', body: { status }, token });
       toast(status === 'approved' ? 'Zeitkonto 调整已批准' : 'Zeitkonto 调整已驳回', 'ok');
+      await load();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const decideLeave = async (approval, status) => {
+    let note = null;
+    if (status === 'rejected') {
+      note = window.prompt('请填写请假申请的驳回意见');
+      if (note == null) return;
+      if (!note.trim()) { toast('驳回时必须填写审批意见', 'err'); return; }
+    }
+    try {
+      await api(P + '/approvals/' + approval.id + '/decision', { method: 'POST', body: { status, note }, token });
+      toast(status === 'approved' ? '请假申请已批准' : '请假申请已驳回', 'ok');
       await load();
     } catch (e) { toast(e.message, 'err'); }
   };
@@ -224,7 +240,7 @@ export default function HRManagement({ token, user }) {
           <div className="ab" style={{ flexWrap: 'wrap' }}>
             {[
               ['招聘 / 人才池', '/recruit'], ['需求与派工', '/dispatch'], ['劳动合同模板', '/templates'],
-              ['请假与审批', '/personnel-changes'], ['员工文件档案', '/employees'],
+              ['人员变更记录', '/personnel-changes'], ['员工文件档案', '/employees'],
             ].map(([label, path]) => <button key={path} className="mz-btn mz-btn-s" onClick={() => navigate(path)}>{label} →</button>)}
           </div>
         </section>}
@@ -286,9 +302,25 @@ export default function HRManagement({ token, user }) {
             <div className="ab">
               {canAdjustVacation && <button className="mz-btn mz-btn-s" onClick={() => { setVacationForm({ ...vacationForm, year, employee_id: '' }); setModal('vacation'); }}>调整年假账户</button>}
               {canAdjustTime && <button className="mz-btn mz-btn-s" onClick={() => setModal('time')}>提交 Zeitkonto 调整</button>}
-              <button className="mz-btn mz-btn-s" onClick={() => navigate('/personnel-changes')}>请假申请 / 批复 →</button>
+              <button className="mz-btn mz-btn-s" onClick={() => navigate('/personnel-changes')}>人员变更记录 →</button>
             </div>
           </div>
+          {canApproveLeave && <div className="mz-card" style={{ padding: 14, marginBottom: 12 }}>
+            <strong>待处理请假申请</strong>
+            {leaveApprovals.length === 0 ? <div className="tm" style={{ marginTop: 8 }}>目前没有待审批的请假申请。</div> :
+              <div className="tw"><div className="ts"><table><thead><tr><th>员工</th><th>类型</th><th>期间</th><th>天数</th><th>申请说明</th><th>提交时间</th><th>审批</th></tr></thead>
+                <tbody>{leaveApprovals.map(row => {
+                  const p = row.payload || {};
+                  return <tr key={row.id}>
+                    <td>{row.emp_no} · {row.employee_name}</td><td>{p.leave_type || '—'}</td>
+                    <td>{p.start_date || '—'} – {p.end_date || '—'}</td><td>{number(p.days)} 天</td>
+                    <td>{p.notes || '—'}</td><td>{row.requested_at?.slice(0, 16).replace('T', ' ') || '—'}</td>
+                    <td><button className="mz-btn mz-btn-s mz-btn-primary" onClick={() => decideLeave(row, 'approved')}>批准</button>{' '}
+                      <button className="mz-btn mz-btn-s" onClick={() => decideLeave(row, 'rejected')}>驳回</button></td>
+                  </tr>;
+                })}</tbody>
+              </table></div></div>}
+          </div>}
           {canVacation && <div className="mz-card" style={{ padding: 14, marginBottom: 12 }}>
             <strong>年假余额</strong>
             <div className="tw"><div className="ts"><table><thead><tr><th>员工</th><th>合同年额</th><th>调整</th><th>已批准</th><th>待审批</th><th>剩余</th></tr></thead>
