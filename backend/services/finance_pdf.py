@@ -240,14 +240,27 @@ def supplier_statement_pdf(company: dict, ss, supplier, workers: list, vat_rate:
 
 def invoice_pdf(company: dict, inv, lines: list, customer) -> bytes:
     storno = inv.kind == "storno"
-    title = ("Stornorechnung " if storno else "Rechnung ") + (inv.invoice_no or "ENTWURF")
+    doc_type = getattr(inv, "document_type", None) or "service_invoice"
+    labels = {
+        "service_invoice": "Dienstleistungsrechnung",
+        "standard_invoice": "Rechnung",
+        "export_invoice": "Ausfuhr-/Auslandsrechnung",
+        "proforma": "Proformarechnung",
+        "advance_invoice": "Anzahlungsrechnung",
+        "final_invoice": "Schlussrechnung",
+    }
+    title = (("Storno " if storno else "") + labels.get(doc_type, "Rechnung") + " "
+             + (inv.invoice_no or "ENTWURF"))
     d = DocBuilder(company, title)
     d.head([inv.customer_name, *(inv.customer_address or "").split("\n")],
            [("Rechnungsnummer", inv.invoice_no or "Entwurf"), ("Rechnungsdatum", de_date(inv.issue_date or date.today())),
             ("Leistungszeitraum", f"{de_date(inv.period_from)} – {de_date(inv.period_to)}"),
+            ("Leistungsdatum", de_date(getattr(inv, "service_date", None))),
             ("Kunden-Nr.", customer.datev_account if customer else ""), ("USt-IdNr. Kunde", inv.customer_vat_id),
-            ("Ihre Referenz", customer.buyer_reference if customer else ""), ("Fällig am", de_date(inv.due_date))])
-    if storno and inv.notes:
+            ("Ihre Referenz", customer.buyer_reference if customer else ""),
+            ("Bestellnummer", getattr(inv, "purchase_order", None)),
+            ("Lieferland", getattr(inv, "delivery_country", None)), ("Fällig am", de_date(inv.due_date))])
+    if (storno or doc_type == "proforma") and inv.notes:
         d.para(inv.notes, "base", 3)
     d.table(["Pos.", "Leistung", "Menge", "Einheit", "Einzelpreis", "Betrag"],
             [[str(i + 1), l.get("description"), num(l.get("qty")), l.get("unit") or "", eur(l.get("unit_price")), eur(l.get("amount"))]
@@ -258,13 +271,64 @@ def invoice_pdf(company: dict, inv, lines: list, customer) -> bytes:
                       else f"Umsatzsteuer {num(inv.vat_rate * 100, 0)} %"), eur(inv.vat), False),
                     ("Rechnungsbetrag", eur(inv.gross), True)])
     if inv.reverse_charge:
-        d.para("Steuerschuldnerschaft des Leistungsempfängers (Reverse Charge, § 13b UStG / Art. 196 MwStSystRL).", "base", 2)
-    if not storno:
+        d.para("Steuerschuldnerschaft des Leistungsempfängers (Reverse Charge, § 13b UStG).", "base", 2)
+    elif getattr(inv, "tax_explanation", None):
+        d.para(inv.tax_explanation, "base", 2)
+    if getattr(inv, "export_reference", None):
+        d.para(f"Nachweis-/Referenz: {inv.export_reference}", "small", 2)
+    if doc_type == "proforma":
+        d.para("Proforma-Dokument zur Vorabinformation. Kein Zahlungsbeleg und keine Aufforderung zur Zahlung.", "small", 3)
+    elif not storno:
         pay = f"Bitte überweisen Sie den Rechnungsbetrag bis zum {de_date(inv.due_date)}"
         if company.get("company_iban"):
             pay += f" auf das Konto IBAN {company['company_iban']}" + (f" (BIC {company['company_bic']})" if company.get("company_bic") else "")
         d.para(pay + f" unter Angabe der Rechnungsnummer {inv.invoice_no or ''}.", "base", 2)
-    if inv.notes and not storno:
+    if inv.notes and not storno and doc_type != "proforma":
         d.para(inv.notes, "base", 2)
-    d.para("Leistungsdatum entspricht dem angegebenen Leistungszeitraum.", "small")
+    d.para("Steuerliche Einordnung und erforderliche Nachweise sind vom Unternehmen vor Ausstellung zu prüfen.", "small")
+    return d.build()
+
+
+_FINANCE_DOC_TITLES = {
+    "cash_receipt": ("Quittung / 现金收据", "Quittung"),
+    "supplier_invoice": ("Eingangsrechnung / 供应商进项账单", "Eingangsbeleg"),
+    "expense_voucher": ("Ausgabenbeleg / 开支凭证", "Ausgabenbeleg"),
+    "reimbursement_voucher": ("Auslagenerstattung / 报销凭证", "Erstattungsbeleg"),
+    "commission_invoice": ("Provisionsbeleg / 佣金账单", "Provisionsbeleg"),
+    "commission_statement": ("Provisionsabrechnung / 佣金结算", "Provisionsabrechnung"),
+}
+
+
+def finance_document_pdf(company: dict, item, lines: list[dict], attachment_names: list[str] | None = None) -> bytes:
+    cn_title, de_title = _FINANCE_DOC_TITLES.get(item.doc_type, ("Finanzbeleg", "Finanzbeleg"))
+    d = DocBuilder(company, f"{de_title} {item.document_no or 'ENTWURF'}")
+    party = [item.party_name, *(item.party_address or "").split("\n"), item.party_email or ""]
+    d.head(party, [
+        ("Beleg-Nr.", item.document_no or "Entwurf"),
+        ("Belegdatum", de_date(item.document_date)),
+        ("Fremdbeleg-Nr.", item.source_doc_no),
+        ("Fällig am", de_date(item.due_date)),
+        ("Leistungszeitraum", f"{de_date(item.service_from)} – {de_date(item.service_to)}" if item.service_from or item.service_to else ""),
+        ("USt-IdNr.", item.party_vat_id),
+        ("Zahlungsart", item.payment_method),
+    ])
+    d.para(cn_title, "h", 2)
+    if item.doc_type == "cash_receipt":
+        d.para(f"Erhaltene Zahlung: {eur(item.gross)}. Diese Quittung dokumentiert den Zahlungseingang.", "base", 2)
+    elif item.doc_type == "reimbursement_voucher":
+        d.para("Interner Erstattungsbeleg. Die steuerliche Behandlung richtet sich nach dem zugrunde liegenden Originalbeleg.", "small", 2)
+    elif item.doc_type == "expense_voucher" and not attachment_names:
+        d.para("Eigenbeleg: Es wurde kein externer Beleg angehängt. Die Begründung ist unten dokumentiert.", "small", 2)
+    d.table(["Pos.", "Beschreibung", "Menge", "Einheit", "Einzelpreis", "Netto"],
+            [[str(i + 1), l.get("description"), num(l.get("qty")), l.get("unit") or "", eur(l.get("unit_price")), eur(l.get("amount"))]
+             for i, l in enumerate(lines)],
+            [10, 70, 20, 17, 25, 28], right_cols=(2, 4, 5),
+            totals=[("Netto", eur(item.net), False), (f"Vorsteuer / Umsatzsteuer {num(float(item.vat or 0) / float(item.net or 1) * 100, 2)} %", eur(item.vat), False),
+                    ("Brutto", eur(item.gross), True)])
+    d.kv([("Kategorie", item.category), ("Steuerbehandlung", item.tax_treatment),
+          ("Status", item.status), ("Interne Referenz", str(item.related_invoice_id or "")),
+          ("Belegbegründung", item.proof_explanation), ("Hinweise", item.notes)])
+    if attachment_names:
+        d.kv([("Anlagen", ", ".join(attachment_names))])
+    d.para("Interner Erfassungsbeleg; bitte Originalbelege und steuerliche Zuordnung im Rahmen der Buchhaltung prüfen.", "small")
     return d.build()
