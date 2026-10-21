@@ -25,6 +25,7 @@ from backend.models.user import User
 from backend.models.verification import VerificationCase
 from backend.models.warehouse import Warehouse
 from backend.services.access import (
+    business_date,
     effective_warehouse_codes,
     require_employee_assignment_scope,
     require_roles,
@@ -604,7 +605,7 @@ def update_staff_scope_assignment(
         raise HTTPException(422, "An end date is required to close an appointment")
     if body.effective_until and body.effective_until < assignment.effective_from:
         raise HTTPException(422, "Appointment end date must be on or after its start date")
-    if body.status == "ended" and body.effective_until and body.effective_until > date.today():
+    if body.status == "ended" and body.effective_until and body.effective_until > business_date():
         raise HTTPException(422, "An ended appointment cannot have a future end date")
     if body.status == "active" and _scope_duplicate(
         db, user_id=assignment.user_id, staff_role=assignment.staff_role,
