@@ -11,6 +11,8 @@ from backend.routers.finance import (
     _invoice_tax_missing,
     _storno_invoice_values,
     _storno_lines,
+    _sync_invoice_tax,
+    _totals,
     _validate_customer_refund,
 )
 from backend.services.finance_exports import (
@@ -20,6 +22,34 @@ from backend.services.finance_exports import (
 
 
 class FinanceValidationTests(unittest.TestCase):
+    def test_invoice_tax_fields_follow_selected_treatment_and_proforma_is_zero_vat(self):
+        invoice = SimpleNamespace(document_type="proforma", tax_treatment="domestic_standard",
+                                  vat_rate=0.19, reverse_charge=False)
+        _sync_invoice_tax(invoice)
+        self.assertEqual((invoice.tax_treatment, invoice.vat_rate, invoice.reverse_charge), ("no_vat", 0.0, False))
+        invoice.document_type = "standard_invoice"
+        invoice.tax_treatment = "no_vat"
+        invoice.vat_rate = 0.19
+        _sync_invoice_tax(invoice)
+        self.assertEqual((invoice.tax_treatment, invoice.vat_rate, invoice.reverse_charge), ("no_vat", 0.0, False))
+
+    def test_invoice_totals_reject_negative_quantities_and_invalid_numbers(self):
+        invalid_lines = [
+            {"description": "Storage", "qty": -1, "unit_price": 10},
+            {"description": "Storage", "qty": 1, "unit_price": -10},
+            {"description": "Storage", "qty": float("inf"), "unit_price": 10},
+            {"description": "Storage", "qty": 1, "unit_price": float("nan")},
+        ]
+        for line in invalid_lines:
+            invoice = SimpleNamespace(kind="invoice", vat_rate=0.19, reverse_charge=False)
+            with self.subTest(line=line), self.assertRaises(HTTPException):
+                _totals(invoice, [line])
+
+    def test_storno_invoice_totals_keep_negative_line_and_vat_sign(self):
+        invoice = SimpleNamespace(kind="storno", vat_rate=0.19, reverse_charge=False)
+        _totals(invoice, [{"description": "Storage", "qty": -1, "unit_price": 100}])
+        self.assertEqual((invoice.net, invoice.vat, invoice.gross), (-100.0, -19.0, -119.0))
+
     def test_storno_preserves_original_document_and_tax_context(self):
         original = SimpleNamespace(
             id=7, invoice_no="RE-2026-00007", issue_date=__import__("datetime").date(2026, 10, 1),
@@ -57,7 +87,7 @@ class FinanceValidationTests(unittest.TestCase):
 
     def test_invoice_payment_rejects_overpayment_and_zero(self):
         invoice = SimpleNamespace(gross=119.0, paid_amount=30.0)
-        for amount in (90.0, 0.0, -1.0, float("inf")):
+        for amount in (90.0, 0.0, -1.0, float("inf"), 1e308):
             with self.subTest(amount=amount), self.assertRaises(HTTPException) as raised:
                 _invoice_payment_values(invoice, amount)
             self.assertEqual(raised.exception.status_code, 400)
@@ -71,6 +101,9 @@ class FinanceValidationTests(unittest.TestCase):
         invoice = SimpleNamespace(kind="invoice", document_type="service_invoice", status="cancelled", paid_amount=90)
         with self.assertRaises(HTTPException) as raised:
             _validate_customer_refund(invoice, 35, 55.01)
+        self.assertEqual(raised.exception.status_code, 400)
+        with self.assertRaises(HTTPException) as raised:
+            _validate_customer_refund(invoice, 35, 1e308)
         self.assertEqual(raised.exception.status_code, 400)
         invoice.status = "paid"
         with self.assertRaises(HTTPException) as raised:
@@ -159,6 +192,12 @@ class FinanceValidationTests(unittest.TestCase):
                 {"description": "Invalid refund", "qty": -1, "unit_price": 5, "vat_rate": 19},
             ])
         self.assertEqual(raised.exception.status_code, 400)
+
+    def test_non_finite_finance_line_values_are_rejected(self):
+        for field, value in (("qty", float("inf")), ("unit_price", float("nan")), ("vat_rate", float("nan"))):
+            with self.subTest(field=field), self.assertRaises(HTTPException):
+                _finance_doc_lines([{"description": "Invalid value", "qty": 1, "unit_price": 5,
+                                     "vat_rate": 19, field: value}])
 
     def test_reverse_charge_requires_customer_vat_id_and_explanation(self):
         invoice = SimpleNamespace(

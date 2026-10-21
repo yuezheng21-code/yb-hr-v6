@@ -698,13 +698,45 @@ def _inv_dict(i: Invoice) -> dict:
 
 
 def _totals(inv: Invoice, lines: list[dict]) -> None:
-    for l in lines:
-        l["qty"] = round(float(l.get("qty") or 0), 4)
-        l["unit_price"] = round(float(l.get("unit_price") or 0), 4)
-        l["amount"] = _r(l["qty"] * l["unit_price"])
+    is_storno = getattr(inv, "kind", "invoice") == "storno"
+    for index, line in enumerate(lines, 1):
+        if not isinstance(line, dict):
+            raise HTTPException(400, f"第 {index} 条明细格式无效")
+        try:
+            qty_raw = float(line.get("qty") or 0)
+            price_raw = float(line.get("unit_price") or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"第 {index} 条明细的数量或单价无效")
+        if not math.isfinite(qty_raw) or not math.isfinite(price_raw) or price_raw < 0:
+            raise HTTPException(400, f"第 {index} 条明细不能包含非有限数值或负单价")
+        if (not is_storno and qty_raw < 0) or (is_storno and qty_raw > 0):
+            raise HTTPException(400, f"第 {index} 条明细的数量正负与票据方向不符")
+        desc = str(line.get("description") or "").strip()[:300]
+        if not desc:
+            raise HTTPException(400, f"第 {index} 条明细缺少服务/商品说明")
+        qty, unit_price = round(qty_raw, 4), round(price_raw, 4)
+        amount = qty * unit_price
+        if not math.isfinite(amount) or abs(amount) > 1_000_000_000_000:
+            raise HTTPException(400, f"第 {index} 条明细金额超出可处理范围")
+        line["description"] = desc
+        line["qty"] = qty
+        line["unit_price"] = unit_price
+        line["amount"] = _r(amount)
     inv.lines = json.dumps(lines, ensure_ascii=False)
-    inv.net = _r(sum(l["amount"] for l in lines))
-    inv.vat = 0.0 if inv.reverse_charge else _r(inv.net * inv.vat_rate)
+    net = sum(l["amount"] for l in lines)
+    if not math.isfinite(net) or abs(net) > 1_000_000_000_000:
+        raise HTTPException(400, "账单净额超出可处理范围")
+    inv.net = _r(net)
+    try:
+        rate = float(inv.vat_rate or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "账单 VAT 税率无效")
+    if not math.isfinite(rate) or not 0 <= rate <= 0.5:
+        raise HTTPException(400, "账单 VAT 税率超出允许范围")
+    vat = 0.0 if inv.reverse_charge else inv.net * rate
+    if not math.isfinite(vat):
+        raise HTTPException(400, "账单 VAT 金额超出可处理范围")
+    inv.vat = _r(vat)
     inv.gross = _r(inv.net + inv.vat)
 
 
@@ -857,6 +889,15 @@ def _tax_setup(treatment: str, customer: Optional[Customer] = None) -> tuple[str
     raise HTTPException(400, "不支持的税务处理方式")
 
 
+def _sync_invoice_tax(inv: Invoice, customer: Optional[Customer] = None) -> None:
+    """Keep the stored rate and reverse-charge flag derived from the selected tax treatment."""
+    if inv.document_type == "proforma":
+        inv.tax_treatment, inv.vat_rate, inv.reverse_charge = "no_vat", 0.0, False
+        return
+    treatment = inv.tax_treatment or ("reverse_charge" if inv.reverse_charge else "domestic_standard")
+    inv.tax_treatment, inv.vat_rate, inv.reverse_charge = _tax_setup(treatment, customer)
+
+
 class DraftIn(BaseModel):
     customer_id: int
     period_from: date
@@ -957,6 +998,8 @@ def update_invoice(iid: int, body: InvoiceUpdate, user: User = Depends(get_curre
     inv = _get_inv(db, iid)
     if inv.status != "draft":
         raise HTTPException(400, "已开具的账单不能修改，请作废后重开")
+    if body.vat_rate is not None:
+        raise HTTPException(400, "VAT 税率由所选税务处理和公司设置确定，不能单独覆盖")
     for k in ("notes", "period_from", "period_to", "tax_explanation", "delivery_country",
               "export_reference", "purchase_order", "service_date"):
         if k not in body.model_fields_set:
@@ -978,10 +1021,10 @@ def update_invoice(iid: int, body: InvoiceUpdate, user: User = Depends(get_curre
         if body.tax_treatment not in TAX_TREATMENTS:
             raise HTTPException(400, "不支持的税务处理方式")
         if inv.document_type != "proforma":
-            customer = db.get(Customer, inv.customer_id)
-            inv.tax_treatment, inv.vat_rate, inv.reverse_charge = _tax_setup(body.tax_treatment, customer)
-    if body.vat_rate is not None:
-        inv.vat_rate = body.vat_rate
+            inv.tax_treatment = body.tax_treatment
+    if inv.period_from and inv.period_to and inv.period_to < inv.period_from:
+        raise HTTPException(400, "服务期间结束日期不能早于开始日期")
+    _sync_invoice_tax(inv, db.get(Customer, inv.customer_id))
     lines = json.loads(inv.lines or "[]")
     if body.lines is not None:
         lines = []
@@ -1087,15 +1130,22 @@ def issue_invoice(iid: int, issue_date: Optional[date] = Body(None, embed=True),
     inv = _get_inv(db, iid)
     if inv.status != "draft":
         raise HTTPException(400, "账单已开具")
+    if inv.kind != "invoice":
+        raise HTTPException(400, "只有客户账单或形式发票草稿可以签发")
+    lines = json.loads(inv.lines or "[]")
+    c = db.get(Customer, inv.customer_id)
+    _sync_invoice_tax(inv, c)
+    _totals(inv, lines)
     lines = json.loads(inv.lines or "[]")
     if not lines or not inv.net:
         raise HTTPException(400, "账单没有金额，无法开具")
+    if any(float(l.get("qty") or 0) <= 0 for l in lines):
+        raise HTTPException(400, "每条账单明细的数量都必须大于 0")
     if any(not l.get("unit_price") for l in lines):
         raise HTTPException(400, "有明细行单价为 0，请补充单价或删除该行")
     miss = _company_missing(_company())
     if miss:
         raise HTTPException(400, f"发票必备信息缺失（系统设置 → 公司/财务）：{'、'.join(miss)}")
-    c = db.get(Customer, inv.customer_id)
     if not (c and c.address):
         raise HTTPException(400, "客户地址缺失（§ 14 UStG 要求完整地址）")
     tax_missing = [] if inv.document_type == "proforma" else _invoice_tax_missing(inv, c)
@@ -1160,6 +1210,8 @@ def _invoice_payment_values(inv: Invoice, amount: Optional[float]) -> tuple[floa
             raise HTTPException(400, "收款金额必须为正数")
         if not math.isfinite(raw_amount) or raw_amount <= 0:
             raise HTTPException(400, "收款金额必须为正数")
+        if raw_amount > remaining + 0.009:
+            raise HTTPException(400, f"收款金额超过未收余额 {remaining:.2f} EUR")
         received = _r(raw_amount)
         if received <= 0:
             raise HTTPException(400, "收款金额小于最小货币单位")
@@ -1187,6 +1239,8 @@ def _validate_customer_refund(inv: Invoice, already_refunded: float, amount: flo
         raise HTTPException(400, "退款金额必须为正数")
     if not math.isfinite(raw_amount) or raw_amount <= 0:
         raise HTTPException(400, "退款金额必须为正数")
+    if raw_amount > remaining + 0.009:
+        raise HTTPException(400, f"退款金额超过剩余可退金额 {remaining:.2f} EUR")
     refund = _r(raw_amount)
     if refund <= 0:
         raise HTTPException(400, "退款金额小于最小货币单位")
@@ -1320,15 +1374,21 @@ def _finance_doc_lines(raw_lines: list[dict]) -> tuple[list[dict], float, float,
             vat_rate = float(row.get("vat_rate") or 0)
         except (TypeError, ValueError):
             raise HTTPException(400, "数量、单价和税率必须为数字")
-        if qty < 0 or unit_price < 0 or vat_rate < 0 or vat_rate > 27:
+        if (not all(math.isfinite(value) for value in (qty, unit_price, vat_rate)) or
+                qty < 0 or unit_price < 0 or vat_rate < 0 or vat_rate > 27):
             raise HTTPException(400, "数量、单价或 VAT 税率超出允许范围")
-        amount = _r(qty * unit_price)
+        raw_amount = qty * unit_price
+        if not math.isfinite(raw_amount) or raw_amount > 1_000_000_000_000:
+            raise HTTPException(400, "明细金额超出可处理范围")
+        amount = _r(raw_amount)
         vat = _r(amount * vat_rate / 100)
         lines.append({"description": description, "qty": round(qty, 4),
                       "unit": str(row.get("unit") or "")[:20], "unit_price": round(unit_price, 4),
                       "vat_rate": round(vat_rate, 2), "amount": amount, "vat": vat})
         net += amount
         tax += vat
+    if not math.isfinite(net) or not math.isfinite(tax) or net > 1_000_000_000_000 or tax > 1_000_000_000_000:
+        raise HTTPException(400, "凭证金额超出可处理范围")
     net, tax = _r(net), _r(tax)
     return lines, net, tax, _r(net + tax)
 
