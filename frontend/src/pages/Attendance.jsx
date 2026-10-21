@@ -23,14 +23,22 @@ export default function Attendance({ token, user }) {
   const showToast = useToast();
 
   const canEdit = hasPermission(user, 'employees.write');
+  const canComp = hasPermission(user, 'hr.compensation.read');
+  const canVacation = hasPermission(user, 'hr.vacation.read');
+  const canLifecycle = hasPermission(user, 'hr.onboarding.read');
+  const canTime = hasPermission(user, 'hr.time.read');
   const lt = useListTools(emps, { date: 'join_date', warehouse: 'primary_warehouse', supplier: 'supplier_id' }, token);
   const COLS = [
     { label: '工号', value: 'emp_no' }, { label: '姓名', value: 'name' }, { label: '业务线', value: 'biz_line' },
     { label: '仓库', value: 'primary_warehouse' }, { label: '岗位', value: 'position' }, { label: '等级', value: 'grade' },
     { label: '来源', value: r => (r.source_type === 'supplier' ? lt.supName(r.supplier_id) || '供应商' : '自有') },
-    { label: '时薪', value: 'hourly_rate', type: 'money' }, { label: '状态', value: r => (r.status === 'active' ? '在职' : '离职') },
+    ...(canComp ? [{ label: '时薪', value: 'hourly_rate', type: 'money' }] : []),
+    { label: '状态', value: r => (r.status === 'active' ? '在职' : '离职') },
     { label: '入职', value: 'join_date', type: 'date' }, { label: '离职', value: 'leave_date', type: 'date' },
-    { label: '电话', value: 'phone' }, { label: '国籍', value: 'nationality' },
+    ...(canLifecycle ? [{ label: '入职待办', value: r => r.onboarding_pending ?? '—' }, { label: '培训过期', value: r => r.training_expired ?? '—' }] : []),
+    ...(canVacation ? [{ label: '年假余额', value: r => r.vacation_remaining == null ? '—' : r.vacation_remaining + ' 天' }] : []),
+    ...(canTime ? [{ label: '工时检查', value: r => r.contract_hours_review || '—' }] : []),
+    { label: '许可状态', value: r => r.work_authorization_status || '—' },
   ];
   const isHR = hasPermission(user, 'personnel.read');
   const navigate = useNavigate();
@@ -39,12 +47,21 @@ export default function Attendance({ token, user }) {
     if (isHR) api('/api/v1/personnel/reminders?days=45', { token }).then(setReminders).catch(() => {});
   }, [token, isHR]);
 
-  const load = useCallback(() => {
+  const load = useCallback(async () => {
     setLoading(true);
-    api(`/api/v1/employees?q=${encodeURIComponent(search)}&status=${encodeURIComponent(filterStatus)}&limit=5000`, { token })
-      .then(setEmps)
-      .finally(() => setLoading(false));
-  }, [token, search, filterStatus]);
+    try {
+      const rows = await api(`/api/v1/employees?q=${encodeURIComponent(search)}&status=${encodeURIComponent(filterStatus)}&limit=5000`, { token });
+      if (hasPermission(user, 'hr.roster.read')) {
+        const hrRows = await api(`/api/v1/hr/roster?status=${encodeURIComponent(filterStatus)}`, { token }).catch(() => []);
+        const extra = new Map(hrRows.map(row => [row.id, row]));
+        setEmps(rows.map(row => ({ ...row, ...(extra.get(row.id) || {}) })));
+      } else {
+        setEmps(rows);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [token, search, filterStatus, user]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -118,8 +135,12 @@ export default function Attendance({ token, user }) {
           <thead><tr>
             <th>{t('emp.col_id')}</th><th>{t('emp.col_name')}</th><th>{t('emp.col_biz')}</th>
             <th>{t('emp.col_wh')}</th><th>{t('emp.col_pos')}</th><th>{t('emp.col_grade')}</th>
-            <th>{t('emp.col_src')}</th><th>{t('emp.col_rate')}</th>
+            <th>{t('emp.col_src')}</th>{canComp && <th>{t('emp.col_rate')}</th>}
             <th>{t('emp.col_status')}</th><th>{t('emp.col_join')}</th>
+            {canLifecycle && <><th>入职待办</th><th>培训</th></>}
+            {canVacation && <th>年假余额</th>}
+            {canTime && <th>工时检查</th>}
+            <th>许可状态</th>
             {canEdit && <th></th>}
           </tr></thead>
           <tbody>{lt.rows.map(e => (
@@ -131,9 +152,13 @@ export default function Attendance({ token, user }) {
               <td>{e.position}</td>
               <td><span style={{ color:'var(--pp)',fontWeight:600 }}>{e.grade}</span></td>
               <td><StatusBadge value={e.source_type} /></td>
-              <td className="mn">€{fmt(e.hourly_rate)}/h</td>
+              {canComp && <td className="mn">€{fmt(e.hourly_rate)}/h</td>}
               <td><StatusBadge value={e.status} /></td>
               <td className="tm">{e.join_date}</td>
+              {canLifecycle && <><td>{e.onboarding_pending == null ? '—' : e.onboarding_pending + ' 项'}</td><td>{e.training_expired == null ? '—' : e.training_expired + ' 过期'}</td></>}
+              {canVacation && <td>{e.vacation_remaining == null ? '—' : e.vacation_remaining + ' 天'}</td>}
+              {canTime && <td>{e.contract_hours_review || '—'}</td>}
+              <td>{e.work_authorization_status || '—'}</td>
               {canEdit && <td style={{ whiteSpace:'nowrap' }}>
                 {isHR && <button className="b bgh" onClick={() => navigate(`/employees/${e.id}`)}>档案</button>}{' '}
                 <button className="b bgh" onClick={() => openEdit(e)}>{t('c.edit')}</button></td>}
