@@ -154,6 +154,7 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
                 raise ValueError("记录仓库与接入源绑定仓库不符")
             ext = build_external_reference(f"{src.id}:{src.system}:{wh}", raw_ext, max_length=100)
             fields = dict(
+                ingest_source_id=src.id,
                 container_no=cno, work_date=_date(_g(r, "work_date", "date")), warehouse_code=wh,
                 container_type=_container_type(_g(r, "container_type", "type") or "20GP"),
                 load_type=_load_type(_g(r, "load_type")), start_time=_time(_g(r, "start_time", "start")),
