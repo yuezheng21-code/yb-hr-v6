@@ -27,6 +27,7 @@ from backend.services.verification_cases import (
     ensure_timesheet_verification_cases,
     fully_confirmed_reference_ids,
     timesheet_verification_kinds,
+    timesheet_tripartite_verified_condition,
 )
 
 router = APIRouter(prefix="/api/v1/timesheets", tags=["timesheets"])
@@ -262,6 +263,7 @@ def zeitkonto_summary(
             Timesheet,
             (Timesheet.employee_id == Employee.id)
             & (Timesheet.approval_status == "booked")
+            & timesheet_tripartite_verified_condition()
             & (
                 Timesheet.warehouse_code.in_(visible_warehouses)
                 if visible_warehouses is not None
