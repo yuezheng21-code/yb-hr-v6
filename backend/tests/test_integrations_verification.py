@@ -2,7 +2,12 @@ import unittest
 from types import SimpleNamespace
 
 from backend.services.ops_ingest import build_external_reference, normalize_operator_mapping
-from backend.services.verification_cases import case_is_fully_confirmed, timesheet_verification_kinds
+from backend.models.timesheet import Timesheet
+from backend.services.verification_cases import (
+    case_is_fully_confirmed,
+    timesheet_tripartite_verified_condition,
+    timesheet_verification_kinds,
+)
 
 
 class WarehouseIntegrationTests(unittest.TestCase):
@@ -44,6 +49,17 @@ class TripartiteVerificationTests(unittest.TestCase):
         )
         self.assertTrue(case_is_fully_confirmed(confirmed))
         self.assertFalse(case_is_fully_confirmed(resolved))
+
+    def test_sql_gate_uses_latest_verification_revision(self):
+        from sqlalchemy import select
+
+        statement = select(Timesheet.id).where(timesheet_tripartite_verified_condition())
+        sql = str(statement.compile()).lower()
+        self.assertIn("verification_cases", sql)
+        self.assertIn("max(", sql)
+        self.assertIn("worker_status", sql)
+        self.assertIn("client_status", sql)
+        self.assertIn("employer_status", sql)
 
 
 if __name__ == "__main__":
