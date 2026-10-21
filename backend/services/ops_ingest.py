@@ -395,11 +395,28 @@ def ensure_operation_verification_cases(
         "reported_end_time": log.end_time,
         "work_package_id": log.work_package_id,
         "work_assignment_id": log.work_assignment_id,
+        "work_date": log.work_date.isoformat(),
+        "warehouse_code": log.warehouse_code,
+        "client_name": log.client,
+        "employee_id": employee.id,
+        "emp_no": employee.emp_no,
+        "biz_line": employee.biz_line,
+        "supplier_id": employee.supplier_id,
     }
     created = []
     for kind in kinds:
         previous = latest.get(kind)
-        if previous and (previous.source_snapshot or {}) == snapshot:
+        same_scope = previous and (
+            previous.employee_id == employee.id
+            and previous.supplier_id == employee.supplier_id
+            and previous.biz_line == employee.biz_line
+            and previous.warehouse_code == log.warehouse_code
+            and previous.client_name == log.client
+            and previous.work_date == log.work_date
+            and previous.work_package_id == log.work_package_id
+            and previous.work_assignment_id == log.work_assignment_id
+        )
+        if previous and same_scope and (previous.source_snapshot or {}) == snapshot:
             continue
         revision_no = previous.revision_no + 1 if previous else 1
         case_no = f"VFY-{log.work_date:%Y%m%d}-O{log.id}-{kind.upper()}-R{revision_no}"
