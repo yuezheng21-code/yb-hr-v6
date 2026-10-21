@@ -875,6 +875,14 @@ def update_source(source_id: int, body: IngestSourceUpdate, user: User = Depends
     has_history = bool(
         db.scalar(select(OperationLog.id).where(OperationLog.ingest_source_id == s.id).limit(1))
         or db.scalar(select(ContainerRecord.id).where(ContainerRecord.ingest_source_id == s.id).limit(1))
+        or db.scalar(select(OperationLog.id).where(
+            OperationLog.source == "api", OperationLog.source_system == s.system,
+            OperationLog.warehouse_code == s.default_warehouse,
+        ).limit(1))
+        or db.scalar(select(ContainerRecord.id).where(
+            ContainerRecord.source_system == s.system,
+            ContainerRecord.warehouse_code == s.default_warehouse,
+        ).limit(1))
     )
     if has_history and (
         data.get("system", s.system) != s.system
@@ -926,7 +934,15 @@ def delete_source(source_id: int, user: User = Depends(get_current_user), db: Se
         raise HTTPException(404, "Not found")
     has_operations = db.scalar(select(OperationLog.id).where(OperationLog.ingest_source_id == s.id).limit(1))
     has_containers = db.scalar(select(ContainerRecord.id).where(ContainerRecord.ingest_source_id == s.id).limit(1))
-    if has_operations or has_containers:
+    has_legacy_operations = db.scalar(select(OperationLog.id).where(
+        OperationLog.source == "api", OperationLog.source_system == s.system,
+        OperationLog.warehouse_code == s.default_warehouse,
+    ).limit(1))
+    has_legacy_containers = db.scalar(select(ContainerRecord.id).where(
+        ContainerRecord.source_system == s.system,
+        ContainerRecord.warehouse_code == s.default_warehouse,
+    ).limit(1))
+    if has_operations or has_containers or has_legacy_operations or has_legacy_containers:
         raise HTTPException(409, "该接入源已有作业或卸柜记录，请停用而非删除，以保留历史映射")
     db.delete(s)
     db.commit()
