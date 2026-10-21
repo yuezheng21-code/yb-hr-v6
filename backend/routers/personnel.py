@@ -22,7 +22,11 @@ from backend.models.user import User
 from backend.models.employee import Employee
 from backend.models.clock import ClockEvent
 from backend.models.timesheet import Timesheet
-from backend.models.dispatch import TalentPool
+from backend.models.dispatch import TalentPool, DispatchDemand
+from backend.models.hr_management import (
+    CompensationStructure, EmployeeCompensation, HRDataAccessLog,
+    MinimumWageRule, TalentDemandMatch, VacationBalanceAdjustment,
+)
 from backend.models.personnel import (
     FileBlob, EmployeeDocument, EmployeeContract, LeaveRecord, EmployeeEvent, PersonnelApproval, PersonnelApprovalAudit, DocTemplate, SopDocument, SopAck,
 )
@@ -117,10 +121,11 @@ def _event(db: Session, emp: Employee, event_type: str, title: str, user: User, 
     return ev
 
 
-def _workdays(start: date, end: date) -> float:
+def _workdays(start: date, end: date, workdays_per_week: int = 5) -> float:
     days, d = 0, start
+    workdays_per_week = max(1, min(6, int(workdays_per_week or 5)))
     while d <= end:
-        if d.weekday() < 5:
+        if d.weekday() < workdays_per_week:
             days += 1
         d += timedelta(days=1)
     return float(days)
@@ -310,7 +315,13 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
     year = date.today().year
     active = _active_contract(db, emp_id)
     used = sum(l.days for l in leaves if l.leave_type == "urlaub" and l.status == "approved" and l.start_date.year == year)
+    pending_vacation = sum(l.days for l in leaves if l.leave_type == "urlaub" and l.status == "pending" and l.start_date.year == year)
     sick = sum(l.days for l in leaves if l.leave_type in ("krank", "kind_krank") and l.status == "approved" and l.start_date.year == year)
+    vacation_adjustments = db.scalar(select(func.coalesce(func.sum(VacationBalanceAdjustment.days_delta), 0)).where(
+        VacationBalanceAdjustment.employee_id == emp_id,
+        VacationBalanceAdjustment.year == year,
+        VacationBalanceAdjustment.status == "approved",
+    )) or 0
     month_start = date.today().replace(day=1)
     perf = compute_performance(db, month_start, date.today(), group_by="employee", employee_id=emp_id)
     events_by_id = {}
@@ -325,8 +336,15 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
         "events": [{**_row(e), "details": json.loads(e.details) if e.details else None,
                     "documents": events_by_id.get(e.id, [])} for e in events],
         "leaves": [_row(l) for l in leaves],
-        "leave_summary": {"year": year, "vacation_entitlement": active.vacation_days if active else None,
-                          "vacation_used": used, "sick_days": sick},
+        "leave_summary": {
+            "year": year,
+            "vacation_entitlement": active.vacation_days if active else None,
+            "vacation_adjustment": float(vacation_adjustments),
+            "vacation_used": used,
+            "vacation_pending": pending_vacation,
+            "vacation_remaining": float(active.vacation_days + vacation_adjustments - used) if active else None,
+            "sick_days": sick,
+        },
         "performance_month": perf[0] if perf else None,
     }
 
@@ -402,7 +420,16 @@ def download_document(doc_id: int, inline: bool = False, user: User = Depends(ge
                       db: Session = Depends(get_db)):
     _hr(user)
     doc = _scoped_document(db, doc_id, user)
-    return file_response(db.get(FileBlob, doc.file_id), inline=inline)
+    blob = db.get(FileBlob, doc.file_id)
+    if blob is None:
+        raise HTTPException(404, "文件内容不存在")
+    db.add(HRDataAccessLog(
+        actor=user.display_name or user.username, department="personnel",
+        purpose=f"document_download:{doc.category}", record_count=1,
+        fields_json=json.dumps(["employee_document_id", "category", "title"], ensure_ascii=False),
+    ))
+    db.commit()
+    return file_response(blob, inline=inline)
 
 
 @router.delete("/documents/{doc_id}")
@@ -457,7 +484,23 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
     db.add(emp)
     db.flush()
     _create_employee_account(db, emp)
+    from backend.services.hr_management import ensure_onboarding_tasks
+    ensure_onboarding_tasks(db, emp, user.display_name)
     t.pool_status = "hired"
+    match = db.scalar(select(TalentDemandMatch).where(
+        TalentDemandMatch.candidate_id == t.id,
+        TalentDemandMatch.status.in_(["proposed", "accepted"]),
+    ).order_by(TalentDemandMatch.created_at.desc()))
+    if match:
+        match.status = "hired"
+        demand = db.get(DispatchDemand, match.demand_id)
+        if demand:
+            hired_matches = db.scalar(select(func.count(TalentDemandMatch.id)).where(
+                TalentDemandMatch.demand_id == demand.id,
+                TalentDemandMatch.status == "hired",
+            )) or 0
+            demand.matched_count = int(hired_matches)
+            demand.status = "filled" if hired_matches >= demand.headcount else "recruiting"
     t.notes = ((t.notes + "\n") if t.notes else "") + f"→ 员工 {emp.emp_no}（{date.today():%Y-%m-%d} {user.display_name}）"
     ev = _event(db, emp, "hired", "录用入职", user, event_date=body.join_date,
                 details={"from_talent_id": t.id, "referrer": t.referrer, "position": emp.position, "source": t.source})
@@ -477,6 +520,7 @@ class ContractIn(BaseModel):
     end_date: Optional[date] = None
     probation_end: Optional[date] = None
     weekly_hours: float = Field(40.0, gt=0, le=60)
+    workdays_per_week: int = Field(5, ge=1, le=6)
     hourly_rate: float = Field(..., gt=0)
     vacation_days: int = Field(24, ge=0, le=60)
     notice_period: Optional[str] = None
@@ -485,15 +529,31 @@ class ContractIn(BaseModel):
     notes: Optional[str] = None
 
 
-def _check_contract(body) -> None:
+def _minimum_wage_floor(db: Session, effective_date: date) -> float:
+    rule = db.scalar(select(MinimumWageRule).where(
+        MinimumWageRule.scope == "DE_GENERAL",
+        MinimumWageRule.effective_from <= effective_date,
+        or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= effective_date),
+    ).order_by(MinimumWageRule.effective_from.desc()))
+    if rule:
+        return float(rule.hourly_rate)
+    # Emergency fallback until the effective-dated official wage rules have been seeded.
+    for effective_from, hourly_rate in ((date(2027, 1, 1), 14.60), (date(2026, 1, 1), 13.90), (date(2025, 1, 1), 12.82)):
+        if effective_date >= effective_from:
+            return hourly_rate
+    return float(settings_store.get("p1_hourly_rate") or 0)
+
+
+def _check_contract(body, db: Session) -> None:
     if body.contract_type not in CONTRACT_TYPES:
         raise HTTPException(400, f"未知合同类型 {body.contract_type}")
     if body.end_date and body.end_date < body.start_date:
         raise HTTPException(400, "结束日期早于开始日期")
     if body.contract_type == "befristet" and not body.end_date:
         raise HTTPException(400, "定期合同需填写结束日期")
-    if body.hourly_rate < settings_store.get("p1_hourly_rate") * 0.9:
-        raise HTTPException(400, f"时薪 {body.hourly_rate} 低于系统设置的最低时薪参考，请核对（MiLoG）")
+    floor = _minimum_wage_floor(db, body.start_date)
+    if body.hourly_rate < floor:
+        raise HTTPException(400, f"合同起始日适用的已配置 DE_GENERAL 工资底线为 €{floor:.2f}/h，请核对适用工资规则")
 
 
 @router.post("/employees/{emp_id}/contracts", status_code=201)
@@ -501,7 +561,7 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     _hr(user)
     require_permission(user, "employees.write")
     emp = _scoped_emp(db, emp_id, user, "employees.write")
-    _check_contract(body)
+    _check_contract(body, db)
     if body.status not in ("draft", "active"):
         raise HTTPException(400, "status 只能是 draft 或 active")
     require_employee_assignment_scope(
@@ -530,6 +590,18 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
         emp.status = "active"
     db.add(c)
     db.flush()
+    if c.status == "active":
+        for old_comp in db.scalars(select(EmployeeCompensation).where(
+            EmployeeCompensation.employee_id == emp.id,
+            EmployeeCompensation.status == "active",
+        )).all():
+            old_comp.status = "ended"
+            old_comp.effective_until = c.start_date - timedelta(days=1)
+        db.add(EmployeeCompensation(
+            employee_id=emp.id, grade_code=emp.grade, effective_from=c.start_date,
+            base_hourly_rate=c.hourly_rate, components_json="[]", status="active",
+            notes="由生效劳动合同初始化", created_by=user.display_name,
+        ))
     ev = _event(db, emp, "contract", f"签订{'（草稿）' if c.status == 'draft' else ''}劳动合同 {c.contract_no}", user,
                 event_date=c.signed_date or c.start_date, contract_id=c.id,
                 details={"type": c.contract_type, "start": c.start_date, "end": c.end_date, "hourly_rate": c.hourly_rate,
@@ -594,6 +666,7 @@ class SalaryIn(BaseModel):
     new_rate: float = Field(..., gt=0)
     effective_date: date
     reason: Optional[str] = None
+    structure_id: Optional[int] = None
 
 
 def _request_approval(db: Session, emp: Employee, approval_type: str, payload: dict, user: User) -> PersonnelApproval:
@@ -673,7 +746,21 @@ def _approval_dict(
 @router.post("/employees/{emp_id}/salary", status_code=201)
 def salary_change(emp_id: int, body: SalaryIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     emp = _scoped_emp(db, emp_id, user, "personnel.request")
-    approval = _request_approval(db, emp, "salary", body.model_dump(mode="json"), user)
+    floor = _minimum_wage_floor(db, body.effective_date)
+    if body.new_rate < floor:
+        raise HTTPException(400, f"生效日期适用的已配置 DE_GENERAL 工资底线为 €{floor:.2f}/h")
+    payload = body.model_dump(mode="json")
+    if body.structure_id:
+        structure = db.get(CompensationStructure, body.structure_id)
+        if structure is None or not structure.is_active:
+            raise HTTPException(404, "薪酬结构不存在或已停用")
+        if body.effective_date < structure.effective_from or (structure.effective_until and body.effective_date > structure.effective_until):
+            raise HTTPException(400, "生效日期不在薪酬结构适用期间内")
+        if round(body.new_rate, 2) != round(structure.base_hourly_rate, 2):
+            raise HTTPException(409, "调薪时薪必须与所选薪酬结构一致")
+        payload["structure_components"] = json.loads(structure.components_json or "[]")
+        payload["grade_code"] = structure.grade_code
+    approval = _request_approval(db, emp, "salary", payload, user)
     db.commit()
     return {"ok": True, "approval_id": approval.id, "status": approval.status}
 
@@ -731,7 +818,9 @@ def create_leave(emp_id: int, body: LeaveIn, user: User = Depends(get_current_us
         raise HTTPException(409, "与已有请假时间重叠")
     payload = body.model_dump(mode="json")
     payload.pop("status", None)
-    payload["days"] = body.days if body.days is not None else _workdays(body.start_date, body.end_date)
+    active = _active_contract(db, emp.id)
+    workdays_per_week = int(active.workdays_per_week or 5) if active else 5
+    payload["days"] = body.days if body.days is not None else _workdays(body.start_date, body.end_date, workdays_per_week)
     approval = _request_approval(db, emp, "leave", payload, user)
     db.commit()
     return {"ok": True, "approval_id": approval.id, "status": approval.status}
@@ -895,13 +984,43 @@ def _execute_approval(db: Session, approval: PersonnelApproval, emp: Employee, u
     p = _approval_payload(approval)
     if approval.approval_type == "salary":
         old, new = emp.hourly_rate, float(p["new_rate"])
+        effective_date = date.fromisoformat(p["effective_date"])
         emp.hourly_rate = new
         active = _active_contract(db, emp.id)
+        if active:
+            active.hourly_rate = new
+            active.change_summary = ((active.change_summary + "；") if active.change_summary else "") + f"调薪审批 {effective_date.isoformat()}"
+        old_rows = db.scalars(select(EmployeeCompensation).where(
+            EmployeeCompensation.employee_id == emp.id,
+            EmployeeCompensation.status == "active",
+        )).all()
+        for old_row in old_rows:
+            old_row.status = "ended"
+            old_row.effective_until = effective_date - timedelta(days=1)
+        structure_id = p.get("structure_id")
+        structure = db.get(CompensationStructure, int(structure_id)) if structure_id else None
+        if structure_id and structure is None:
+            raise HTTPException(409, "薪酬结构已不存在，不能执行调薪")
+        if structure and structure.grade_code:
+            emp.grade = structure.grade_code
+        db.add(EmployeeCompensation(
+            employee_id=emp.id,
+            structure_id=structure.id if structure else None,
+            approval_id=approval.id,
+            grade_code=(structure.grade_code if structure else emp.grade),
+            effective_from=effective_date,
+            base_hourly_rate=new,
+            components_json=(structure.components_json if structure else json.dumps(p.get("structure_components", []), ensure_ascii=False)),
+            status="active",
+            notes=p.get("reason"),
+            created_by=_actor(user),
+        ))
         pct = round((new - old) / old * 100, 1) if old else None
         return _event(db, emp, "salary", f"调薪：{old or '—'} → {new} €/h", user,
-                      event_date=date.fromisoformat(p["effective_date"]), contract_id=active.id if active else None,
-                      details={"from": old, "to": new, "percent": pct, "reason": p.get("reason"), "approval_id": approval.id,
-                               "approval_status": "executed"})
+                      event_date=effective_date, contract_id=active.id if active else None,
+                      details={"from": old, "to": new, "percent": pct, "reason": p.get("reason"),
+                               "structure_id": structure.id if structure else None,
+                               "approval_id": approval.id, "approval_status": "executed"})
     if approval.approval_type == "leave":
         start, end = date.fromisoformat(p["start_date"]), date.fromisoformat(p["end_date"])
         overlap = db.scalar(select(LeaveRecord.id).where(LeaveRecord.employee_id == emp.id, LeaveRecord.status != "rejected",
