@@ -107,7 +107,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
       return;
     }
     const selectedEmployee = employees.find(item => item.id === Number(form.employee_id));
-    const timeWarehouse = warehouse || selectedEmployee?.primary_warehouse || '';
+    const timeWarehouse = String(warehouse || selectedEmployee?.primary_warehouse || '').trim().toUpperCase();
     if (!timeWarehouse) {
       showToast('请先设置仓库代码', 'err');
       return;
@@ -125,7 +125,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
           hours: 0,
           break_minutes: Number(form.break_minutes) || 0,
           settlement_type: form.settlement_type,
-          notes: (form.notes || '').trim() || '仓库终端录入，等待员工与甲方核验',
+          notes: '仓库终端录入人：' + (user?.display_name || '未识别') + '；待员工与甲方核验' + ((form.notes || '').trim() ? '；' + form.notes.trim() : ''),
         },
       });
       showToast('工时草稿 ' + result.ts_no + ' 已保存，尚未完成三方核验');
