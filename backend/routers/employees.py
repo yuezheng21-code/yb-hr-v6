@@ -27,18 +27,73 @@ from backend.services.access import (
 
 router = APIRouter(prefix="/api/v1/employees", tags=["employees"])
 
-_SENSITIVE = {"tax_id", "social_security_no", "iban"}
-_ALLOWED_ROLES_SENSITIVE = {"admin", "hr", "fin"}
-_ALLOWED_ROLES_PPE = {"admin", "hr", "wh", "mgr", "sup"}
+_FULL_EMPLOYEE_ROLES = {"admin", "hr"}
+_FINANCE_EMPLOYEE_FIELDS = {
+    "id", "emp_no", "name", "source_type", "biz_line", "department", "primary_warehouse",
+    "position", "grade", "settlement_type", "hourly_rate", "status", "join_date", "leave_date",
+    "health_insurance", "tax_mode", "tax_id", "social_security_no", "iban", "datev_pnr",
+    "created_at", "updated_at",
+}
+_OPERATIONAL_EMPLOYEE_FIELDS = {
+    "id", "emp_no", "name", "phone", "email", "source_type", "biz_line", "department",
+    "primary_warehouse", "secondary_warehouses", "position", "grade", "status", "languages",
+    "skills", "shoe_size", "join_date", "leave_date", "created_at", "updated_at",
+}
+_WAREHOUSE_EMPLOYEE_FIELDS = _OPERATIONAL_EMPLOYEE_FIELDS | {"shoe_size"}
+_MINIMAL_EMPLOYEE_FIELDS = {"id", "emp_no", "name", "status"}
 
 
 def _strip_sensitive(emp_dict: dict, role: str) -> dict:
-    if role not in _ALLOWED_ROLES_SENSITIVE:
-        for f in _SENSITIVE:
-            emp_dict[f] = None
-    if role not in _ALLOWED_ROLES_PPE:
-        emp_dict["shoe_size"] = None
+    """Keep employee profile fields to the minimum required by the caller's role."""
+    if role in _FULL_EMPLOYEE_ROLES:
+        return emp_dict
+    if role == "fin":
+        allowed = _FINANCE_EMPLOYEE_FIELDS
+    elif role == "wh":
+        allowed = _WAREHOUSE_EMPLOYEE_FIELDS
+    elif role in {"mgr", "sup"}:
+        allowed = _OPERATIONAL_EMPLOYEE_FIELDS
+    else:
+        allowed = _MINIMAL_EMPLOYEE_FIELDS
+    for field in emp_dict:
+        if field not in allowed:
+            emp_dict[field] = None
     return emp_dict
+
+
+_EXPORT_FIELDS_BY_ROLE = {
+    "admin": [
+        "emp_no", "name", "phone", "email", "address", "shoe_size", "nationality", "gender",
+        "birth_date", "id_type", "id_number", "biz_line", "primary_warehouse", "secondary_warehouses",
+        "position", "grade", "settlement_type", "hourly_rate", "status", "source_type", "join_date",
+        "leave_date", "department", "health_insurance", "whatsapp", "wechat", "tax_mode", "notes",
+        "tax_id", "social_security_no", "iban", "datev_pnr",
+    ],
+    "hr": [
+        "emp_no", "name", "phone", "email", "address", "shoe_size", "nationality", "gender",
+        "birth_date", "id_type", "id_number", "biz_line", "primary_warehouse", "secondary_warehouses",
+        "position", "grade", "settlement_type", "hourly_rate", "status", "source_type", "join_date",
+        "leave_date", "department", "health_insurance", "whatsapp", "wechat", "tax_mode", "notes",
+        "tax_id", "social_security_no", "iban", "datev_pnr",
+    ],
+    "fin": [
+        "emp_no", "name", "source_type", "biz_line", "department", "primary_warehouse", "position",
+        "grade", "settlement_type", "hourly_rate", "status", "join_date", "leave_date",
+        "health_insurance", "tax_mode", "tax_id", "social_security_no", "iban", "datev_pnr",
+    ],
+    "mgr": [
+        "emp_no", "name", "phone", "email", "biz_line", "primary_warehouse", "secondary_warehouses",
+        "position", "grade", "status", "source_type", "shoe_size",
+    ],
+    "wh": [
+        "emp_no", "name", "phone", "email", "primary_warehouse", "secondary_warehouses",
+        "position", "grade", "status", "source_type", "shoe_size",
+    ],
+    "sup": [
+        "emp_no", "name", "phone", "email", "biz_line", "primary_warehouse", "secondary_warehouses",
+        "position", "grade", "status", "source_type", "shoe_size",
+    ],
+}
 
 
 def _next_emp_no(db: Session) -> str:
@@ -147,7 +202,7 @@ def export_employees(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Export employee roster as CSV (admin/hr only)."""
+    """Export a role-filtered employee roster as CSV."""
     require_permission(user, "employees.export")
 
     stmt = select(Employee).order_by(Employee.emp_no)
@@ -161,31 +216,13 @@ def export_employees(
 
     employees = db.scalars(stmt).all()
 
-    # Build CSV
+    # Export only the columns approved for the caller's role.
     output = io.StringIO()
     writer = csv.writer(output)
-    headers = [
-        "emp_no", "name", "phone", "email", "nationality", "gender",
-        "biz_line", "primary_warehouse", "position", "grade",
-        "settlement_type", "hourly_rate", "status", "source_type",
-        "join_date", "leave_date", "department", "notes",
-    ]
-    # Sensitive fields only for admin/hr/fin
-    if user.role in _ALLOWED_ROLES_SENSITIVE:
-        headers += ["tax_id", "social_security_no", "iban"]
-
-    writer.writerow(headers)
+    fields = _EXPORT_FIELDS_BY_ROLE.get(user.role, ["emp_no", "name", "status"])
+    writer.writerow(fields)
     for emp in employees:
-        row = [
-            emp.emp_no, emp.name, emp.phone, emp.email, emp.nationality,
-            emp.gender, emp.biz_line, emp.primary_warehouse, emp.position,
-            emp.grade, emp.settlement_type, emp.hourly_rate, emp.status,
-            emp.source_type, emp.join_date, emp.leave_date, emp.department,
-            emp.notes,
-        ]
-        if user.role in _ALLOWED_ROLES_SENSITIVE:
-            row += [emp.tax_id, emp.social_security_no, emp.iban]
-        writer.writerow(row)
+        writer.writerow([getattr(emp, field, None) for field in fields])
 
     csv_data = output.getvalue().encode("utf-8-sig")
     period = datetime.utcnow().strftime("%Y%m%d")
