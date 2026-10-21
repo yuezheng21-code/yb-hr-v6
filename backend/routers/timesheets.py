@@ -227,6 +227,7 @@ def zeitkonto_summary(
         raise HTTPException(403, "Forbidden")
     require_permission(user, "employees.read")
 
+    visible_warehouses = effective_warehouse_codes(db, user)
     stmt = (
         select(
             Employee.id.label("employee_id"),
@@ -238,13 +239,16 @@ def zeitkonto_summary(
             func.coalesce(func.max(Timesheet.hours), 0).label("daily_max"),
             func.count(Timesheet.id).label("shift_count"),
         )
-        .outerjoin(Timesheet, (Timesheet.employee_id == Employee.id)
-                   & (Timesheet.approval_status == "booked")
-                   & (
-                       Timesheet.warehouse_code.in_(effective_warehouse_codes(db, user))
-                       if effective_warehouse_codes(db, user) is not None
-                       else True
-                   ))
+        .outerjoin(
+            Timesheet,
+            (Timesheet.employee_id == Employee.id)
+            & (Timesheet.approval_status == "booked")
+            & (
+                Timesheet.warehouse_code.in_(visible_warehouses)
+                if visible_warehouses is not None
+                else True
+            ),
+        )
         .where(Employee.status == "active")
         .group_by(Employee.id, Employee.name, Employee.grade, Employee.biz_line, Employee.primary_warehouse)
         .order_by(Employee.name)
