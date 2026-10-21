@@ -40,6 +40,10 @@ from backend.services.finance_exports import (
 )
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.access import require_global_roles
+from backend.services.verification_cases import (
+    fully_confirmed_reference_ids,
+    timesheet_verification_kinds,
+)
 
 router = APIRouter(prefix="/api/v1/finance", tags=["finance"])
 
@@ -663,19 +667,31 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
     lines, warnings = [], []
     whs = {w.code: w for w in db.scalars(select(Warehouse).where(Warehouse.code.in_(codes))).all()}
     if include.get("hours", True):
-        rows = db.execute(select(Timesheet.warehouse_code, func.sum(Timesheet.hours), func.count(Timesheet.id))
-                          .where(Timesheet.warehouse_code.in_(codes), Timesheet.work_date >= start, Timesheet.work_date <= end,
-                                 Timesheet.approval_status.in_(["fin_pending", "booked"]),
-                                 Timesheet.settlement_type != "container")
-                          .group_by(Timesheet.warehouse_code)).all()
-        for code, hours, n in rows:
+        timesheet_rows = db.scalars(select(Timesheet).where(
+            Timesheet.warehouse_code.in_(codes), Timesheet.work_date >= start, Timesheet.work_date <= end,
+            Timesheet.approval_status.in_(["fin_pending", "booked"]),
+            Timesheet.settlement_type != "container",
+        )).all()
+        timesheet_kinds = {row.id: {"time"} for row in timesheet_rows}
+        verified_timesheets = fully_confirmed_reference_ids(db, "timesheet", timesheet_kinds)
+        totals_by_warehouse: dict[str, dict] = {}
+        for row in timesheet_rows:
+            if row.id not in verified_timesheets:
+                continue
+            agg = totals_by_warehouse.setdefault(row.warehouse_code, {"hours": 0.0, "count": 0})
+            agg["hours"] += float(row.hours or 0)
+            agg["count"] += 1
+        for code, aggregate in totals_by_warehouse.items():
             w = whs.get(code)
             rate = float(w.rate_hourly or 0) if w else 0.0
             if not rate:
                 warnings.append(f"{code} 未配置客户时薪（仓库价格配置）")
-            lines.append({"description": f"Personaldienstleistung Lager {w.name if w else code} ({n} Einsätze)",
-                          "qty": round(float(hours or 0), 2), "unit": "Std.", "unit_price": rate, "source": "hours",
+            lines.append({"description": f"Personaldienstleistung Lager {w.name if w else code} ({aggregate['count']} Einsätze)",
+                          "qty": round(aggregate["hours"], 2), "unit": "Std.", "unit_price": rate, "source": "hours",
                           "warehouse": code})
+        unverified_timesheets = len(timesheet_rows) - len(verified_timesheets)
+        if unverified_timesheets:
+            warnings.append(f"另有 {unverified_timesheets} 条工时未完成工人、甲方、公司三方确认，未计入")
         pending = db.scalar(select(func.count(Timesheet.id)).where(
             Timesheet.warehouse_code.in_(codes), Timesheet.work_date >= start, Timesheet.work_date <= end,
             Timesheet.approval_status.in_(["draft", "wh_pending"])))
@@ -683,15 +699,47 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             warnings.append(f"另有 {pending} 条工时尚未经仓库审批，未计入")
     if include.get("containers", True):
         groups: dict[tuple, dict] = {}
-        for c in db.scalars(select(ContainerRecord).where(
-                ContainerRecord.warehouse_code.in_(codes), ContainerRecord.work_date >= start, ContainerRecord.work_date <= end,
-                ContainerRecord.approval_status.in_(["wh_approved", "fin_approved"]))).all():
+        container_rows = db.scalars(select(ContainerRecord).where(
+            ContainerRecord.warehouse_code.in_(codes), ContainerRecord.work_date >= start, ContainerRecord.work_date <= end,
+            ContainerRecord.approval_status.in_(["wh_approved", "fin_approved"]),
+        )).all()
+        container_ops = db.scalars(select(OperationLog).where(
+            OperationLog.source == "container",
+            OperationLog.warehouse_code.in_(codes),
+            OperationLog.work_date >= start,
+            OperationLog.work_date <= end,
+        )).all()
+        op_by_external_ref = {log.external_ref: log for log in container_ops if log.external_ref}
+        operation_kinds: dict[int, set[str]] = {}
+        for log in container_ops:
+            required = set()
+            if float(log.qty or 0) > 0 or not float(log.hours or 0):
+                required.add("piece")
+            if float(log.hours or 0) > 0:
+                required.add("time")
+            operation_kinds[log.id] = required or {"piece"}
+        verified_container_ops = fully_confirmed_reference_ids(db, "operation", operation_kinds)
+        unverified_containers = 0
+        for c in container_rows:
+            try:
+                worker_ids = json.loads(c.worker_ids or "[]")
+            except (TypeError, json.JSONDecodeError):
+                worker_ids = []
+            expected_group_size = max(int(c.group_size or 0), 1)
+            expected_refs = [f"container:{c.cn_no}:{worker_id}" for worker_id in worker_ids]
+            if (not expected_refs or len(expected_refs) != expected_group_size
+                    or any(ref not in op_by_external_ref
+                           or op_by_external_ref[ref].id not in verified_container_ops for ref in expected_refs)):
+                unverified_containers += 1
+                continue
             g = groups.setdefault((c.warehouse_code, c.container_type, c.load_type), {"n": 0, "sum": 0.0, "priced": 0})
             w = whs.get(c.warehouse_code)
             price = float(c.client_revenue or 0) or float(getattr(w, _CN_RATE.get((c.container_type, c.load_type), ""), 0) or 0) if w else float(c.client_revenue or 0)
             g["n"] += 1
             g["sum"] += price
             g["priced"] += 1 if price else 0
+        if unverified_containers:
+            warnings.append(f"另有 {unverified_containers} 个柜的工人、甲方、公司核验未全部完成或人员映射不完整，未计入")
         for (code, ctype, ltype), g in sorted(groups.items()):
             if g["priced"] < g["n"]:
                 warnings.append(f"{code} {ctype} {'装柜' if ltype == 'load' else '卸柜'}：{g['n'] - g['priced']} 个柜未配置单价")
@@ -699,16 +747,35 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                           "qty": g["n"], "unit": "Container", "unit_price": round(g["sum"] / g["n"], 4) if g["n"] else 0,
                           "source": "containers", "warehouse": code})
     if include.get("operations", False):
-        rows = db.execute(select(OperationLog.op_type_id, OperationLog.warehouse_code, func.sum(OperationLog.qty))
-                          .where(OperationLog.warehouse_code.in_(codes), OperationLog.work_date >= start,
-                                 OperationLog.work_date <= end, OperationLog.status == "confirmed",
-                                 OperationLog.source != "container", OperationLog.op_type_id.isnot(None))
-                          .group_by(OperationLog.op_type_id, OperationLog.warehouse_code)).all()
-        for tid, code, qty in rows:
-            t = db.get(OperationType, tid)
+        operation_rows = db.scalars(select(OperationLog).where(
+            OperationLog.warehouse_code.in_(codes), OperationLog.work_date >= start,
+            OperationLog.work_date <= end, OperationLog.status == "confirmed",
+            OperationLog.source != "container", OperationLog.op_type_id.isnot(None),
+        )).all()
+        operation_kinds: dict[int, set[str]] = {}
+        for log in operation_rows:
+            required = set()
+            if float(log.qty or 0) > 0 or not float(log.hours or 0):
+                required.add("piece")
+            if float(log.hours or 0) > 0:
+                required.add("time")
+            operation_kinds[log.id] = required or {"piece"}
+        verified_operations = fully_confirmed_reference_ids(db, "operation", operation_kinds)
+        unverified_operations = len(operation_rows) - len(verified_operations)
+        if unverified_operations:
+            warnings.append(f"另有 {unverified_operations} 条计件/工时作业未完成三方确认，未计入")
+        totals_by_type: dict[tuple[int, str], float] = {}
+        type_by_id = {item.id: item for item in db.scalars(select(OperationType)).all()}
+        for log in operation_rows:
+            if log.id not in verified_operations:
+                continue
+            key = (log.op_type_id, log.warehouse_code)
+            totals_by_type[key] = totals_by_type.get(key, 0.0) + float(log.qty or 0)
+        for (tid, code), qty in totals_by_type.items():
+            t = type_by_id.get(tid)
             if t is None or not t.client_rate:
                 continue
-            lines.append({"description": f"{t.name_de or t.name} – Lager {code}", "qty": round(float(qty or 0), 2),
+            lines.append({"description": f"{t.name_de or t.name} – Lager {code}", "qty": round(qty, 2),
                           "unit": t.unit or "Stk.", "unit_price": float(t.client_rate), "source": "operations", "warehouse": code})
     return lines, warnings
 
