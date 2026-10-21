@@ -44,7 +44,7 @@ export default function FinanceDocuments({ token, user }) {
   useEffect(() => {
     load();
     api(`${F}/employee-options`, { token }).then(setEmployees).catch(() => {});
-    api(`${F}/invoices`, { token }).then(items => setInvoices(items.filter(x => ['issued', 'paid'].includes(x.status) && x.document_type !== 'proforma'))).catch(() => {});
+    api(`${F}/invoices`, { token }).then(items => setInvoices(items.filter(x => ['issued', 'paid'].includes(x.status) && x.document_type !== 'proforma' && Number(x.gross || 0) - Number(x.paid_amount || 0) > 0.009))).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = useMemo(() => (rows || []).filter(r => !filter || r.doc_type === filter), [rows, filter]);
@@ -177,8 +177,8 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
           {draft && <div className="mz-card" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12 }}>
             <div className="mz-field" style={{ gridColumn: '1 / -1' }}><label>选择票据模板</label><select className="mz-select" value={meta.doc_type} onChange={e => {
               const type = e.target.value; const wasCash = meta.doc_type === 'cash_receipt'; updateMeta('doc_type', type); updateMeta('direction', type === 'cash_receipt' ? 'receivable' : 'payable');
-              if (type === 'cash_receipt') { updateMeta('payment_method', 'cash'); updateMeta('tax_treatment', 'no_vat'); setLines([initialLine(true)]); }
-              else if (wasCash) { updateMeta('payment_method', 'bank_transfer'); updateMeta('tax_treatment', 'standard'); setLines([initialLine(false)]); }
+              if (type === 'cash_receipt') { updateMeta('payment_method', 'cash'); updateMeta('tax_treatment', 'no_vat'); updateMeta('related_invoice_id', null); setLines([initialLine(true)]); }
+              else if (wasCash) { updateMeta('payment_method', 'bank_transfer'); updateMeta('tax_treatment', 'standard'); updateMeta('related_invoice_id', null); setLines([initialLine(false)]); }
             }}>{Object.entries(TYPES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div>
             <div className="mz-field"><label>{cash ? '付款方/收款方公司' : meta.doc_type === 'reimbursement_voucher' ? '报销员工' : '公司/供应商名称'}</label>
               {meta.doc_type === 'reimbursement_voucher'
