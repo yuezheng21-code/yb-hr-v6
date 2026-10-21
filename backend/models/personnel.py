@@ -70,6 +70,7 @@ class EmployeeContract(Base):
     end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     probation_end: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     weekly_hours: Mapped[float] = mapped_column(Float, default=40.0)
+    workdays_per_week: Mapped[int] = mapped_column(Integer, default=5)
     hourly_rate: Mapped[float] = mapped_column(Float, default=0.0)
     vacation_days: Mapped[int] = mapped_column(Integer, default=24)
     notice_period: Mapped[Optional[str]] = mapped_column(String(100))
