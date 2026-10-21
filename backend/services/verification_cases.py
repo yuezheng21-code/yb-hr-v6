@@ -109,6 +109,16 @@ def ensure_timesheet_verification_cases(
     return len(created)
 
 
+def case_is_fully_confirmed(case: VerificationCase) -> bool:
+    """A resolved dispute is auditable, but is not the same as three explicit confirmations."""
+    return (
+        case.status == "closed"
+        and case.worker_status == "confirmed"
+        and case.client_status == "confirmed"
+        and case.employer_status == "confirmed"
+    )
+
+
 def fully_confirmed_reference_ids(
     db: Session,
     reference_type: str,
@@ -141,10 +151,7 @@ def fully_confirmed_reference_ids(
     for reference_id, required_kinds in required_kinds_by_id.items():
         if all(
             (case := latest.get((reference_id, kind))) is not None
-            and case.status == "closed"
-            and case.worker_status == "confirmed"
-            and case.client_status == "confirmed"
-            and case.employer_status == "confirmed"
+            and case_is_fully_confirmed(case)
             for kind in required_kinds
         ):
             confirmed.add(reference_id)
