@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Clock3, ClipboardCheck, Receipt, LogOut } from 'lucide-react';
+import { Clock3, ClipboardCheck, HardHat, Receipt, LogOut } from 'lucide-react';
 import Clock from './Clock.jsx';
 import Verifications from './Verifications.jsx';
 import MyPayslips from './MyPayslips.jsx';
@@ -21,14 +21,14 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
       : <Clock token={token} user={user} />;
 
   return (
-    <div style={{ minHeight: '100dvh', background: 'var(--bg)', color: 'var(--tx)', paddingBottom: 84 }}>
-      <header style={{
+    <div className="worker-shell" style={{ minHeight: '100dvh', background: 'var(--bg)', color: 'var(--tx)', paddingBottom: 84 }}>
+      <header className="worker-header" style={{
         position: 'sticky', top: 0, zIndex: 20, display: 'flex', alignItems: 'center',
         justifyContent: 'space-between', gap: 12, padding: '12px 16px',
         background: 'var(--bg)', borderBottom: '1px solid var(--bd)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{ width: 34, height: 34, borderRadius: 11, display: 'grid', placeItems: 'center', background: 'var(--ac)', color: '#fff', fontWeight: 750 }}>渊</div>
+          <div className="worker-logo" style={{ width: 34, height: 34, borderRadius: 11, display: 'grid', placeItems: 'center', background: 'var(--ac)', color: '#fff', fontWeight: 750 }}><HardHat size={19} strokeWidth={2.4} /></div>
           <div>
             <div style={{ fontSize: 14, fontWeight: 700 }}>工人工作台</div>
             <div style={{ fontSize: 11, color: 'var(--tx3)' }}>{user?.display_name || '员工'} · {user?.role}</div>
@@ -39,13 +39,13 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
         </button>
       </header>
 
-      <main style={{ maxWidth: 760, margin: '0 auto', padding: '0 14px 24px' }}>
-        <div style={{ display: 'flex', gap: 6, overflowX: 'auto', padding: '12px 0 6px' }}>
+      <main className="worker-content" style={{ maxWidth: 760, margin: '0 auto', padding: '0 14px 24px' }}>
+        <div className="worker-tabs" style={{ display: 'flex', gap: 6, overflowX: 'auto', padding: '12px 0 6px' }}>
           {TABS.map(tab => {
             const Icon = tab.icon;
             const selected = tab.path === active.path;
             return (
-              <button key={tab.path} type="button" onClick={() => navigate(tab.path)}
+              <button key={tab.path} className="worker-tab" type="button" onClick={() => navigate(tab.path)}
                 style={{
                   flex: '0 0 auto', minHeight: 42, display: 'flex', alignItems: 'center', gap: 7,
                   border: '1px solid ' + (selected ? 'var(--ac)' : 'var(--bd)'),
@@ -63,7 +63,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
         </div>
       </main>
 
-      <nav aria-label="工人手机端导航" style={{
+      <nav className="worker-nav" aria-label="工人手机端导航" style={{
         position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 30,
         display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', padding: '8px 8px max(8px, env(safe-area-inset-bottom))',
         background: 'var(--bg)', borderTop: '1px solid var(--bd)', boxShadow: '0 -8px 24px rgba(0,0,0,.06)',
