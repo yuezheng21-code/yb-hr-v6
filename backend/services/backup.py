@@ -167,13 +167,20 @@ def _verify(path: Path, kind: str) -> None:
 
 def _s3_client():
     import boto3
+    from botocore.config import Config
 
     endpoint = os.getenv("BACKUP_S3_ENDPOINT") or None
     region = os.getenv("BACKUP_S3_REGION") or None
+    addressing_style = os.getenv("BACKUP_S3_URL_STYLE", "auto").strip().lower()
+    if addressing_style == "virtual-host":
+        addressing_style = "virtual"
+    if addressing_style not in {"auto", "path", "virtual"}:
+        addressing_style = "auto"
     return boto3.client(
         "s3", endpoint_url=endpoint, region_name=region,
         aws_access_key_id=os.getenv("BACKUP_S3_ACCESS_KEY_ID"),
         aws_secret_access_key=os.getenv("BACKUP_S3_SECRET_ACCESS_KEY"),
+        config=Config(s3={"addressing_style": addressing_style}),
     )
 
 
