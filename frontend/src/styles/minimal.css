@@ -1,7 +1,6 @@
 /* ─────────────────────────────────────────────────────────────────────
-   Minimal admin UI — 后台看板 / 用户管理 / 系统设置
-   Flat surfaces, hairline borders, one accent, generous whitespace.
-   Uses the global theme tokens from index.html (--bg, --tx, --bd, --ac …).
+   Operations UI — 看板、用户管理、系统设置及现场终端组件
+   Uses the shared warehouse palette with clear status and touch states.
    ───────────────────────────────────────────────────────────────────── */
 .mz { max-width: 1240px; display: flex; flex-direction: column; gap: 20px; }
 .mz-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
