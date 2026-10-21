@@ -39,6 +39,7 @@ from backend.services.finance_exports import (
     datev_buchungsstapel, lodas_ascii, xrechnung_xml, xrechnung_missing,
 )
 from backend.services.sequence import next_sequence_no, make_prefix
+from backend.services.access import require_global_roles
 
 router = APIRouter(prefix="/api/v1/finance", tags=["finance"])
 
@@ -50,8 +51,18 @@ PDF = "application/pdf"
 
 
 def _need(user: User, roles: set) -> None:
-    if user.role not in roles:
-        raise HTTPException(403, "Forbidden")
+    """Finance endpoints here expose company-wide records; bound accounts need row-scoped APIs."""
+    require_global_roles(user, roles)
+
+
+def _require_supplier_statement_access(user: User) -> None:
+    if user.role == "sup":
+        if not user.bound_supplier_id:
+            raise HTTPException(403, "Supplier account is not bound")
+        if user.bound_warehouse or user.bound_zone:
+            raise HTTPException(403, "Supplier statements cannot be filtered by warehouse or zone")
+        return
+    require_global_roles(user, FIN_ROLES | {"hr", "mgr"})
 
 
 def _period(period: str) -> tuple[date, date]:
@@ -202,16 +213,17 @@ def payslips_zip(period: str = Query(...), warehouse: Optional[str] = None, stat
 @router.get("/supplier-statements/zip")
 def supplier_statements_zip(period: str = Query(...), supplier_id: Optional[int] = None, user: User = Depends(get_current_user),
                             db: Session = Depends(get_db)):
-    if user.role not in FIN_ROLES | {"hr", "mgr", "sup"}:
-        raise HTTPException(403, "Forbidden")
+    _require_supplier_statement_access(user)
     stmt = select(SupplierSettlement).where(SupplierSettlement.period == period)
     if user.role == "sup":
         stmt = stmt.where(SupplierSettlement.supplier_id == user.bound_supplier_id)
+        if user.bound_biz_line:
+            stmt = stmt.where(SupplierSettlement.biz_line == user.bound_biz_line)
     elif supplier_id:
         stmt = stmt.where(SupplierSettlement.supplier_id == supplier_id)
     vat = float(settings_store.get("vat_rate") or 0)
     files = [(f"{_safe(ss.settle_no)}_{_safe(ss.supplier_name)}.pdf",
-              supplier_statement_pdf(_company(), ss, db.get(Supplier, ss.supplier_id), _supplier_workers(db, ss), vat))
+              supplier_statement_pdf(_company(), ss, db.get(Supplier, ss.supplier_id), _supplier_workers(db, ss, user), vat))
              for ss in db.scalars(stmt).all()]
     return _zip(files, f"Leistungsabrechnungen_{period}.zip")
 
@@ -483,17 +495,21 @@ def my_payslip_pdf(sid: int, user: User = Depends(get_current_user), db: Session
 # ═════════════════════════════════════════════════════════════════════
 def _supplier_scope(user: User, ss: SupplierSettlement) -> None:
     if user.role == "sup":
-        if ss.supplier_id != user.bound_supplier_id:
+        _require_supplier_statement_access(user)
+        if ss.supplier_id != user.bound_supplier_id or (user.bound_biz_line and ss.biz_line != user.bound_biz_line):
             raise HTTPException(404, "结算单不存在")
-    elif user.role not in FIN_ROLES | {"hr", "mgr"}:
-        raise HTTPException(403, "Forbidden")
+    else:
+        require_global_roles(user, FIN_ROLES | {"hr", "mgr"})
 
 
-def _supplier_workers(db: Session, ss: SupplierSettlement) -> list[dict]:
+def _supplier_workers(db: Session, ss: SupplierSettlement, user: User) -> list[dict]:
     start, end = _period(ss.period)
-    rows = db.scalars(select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
-                                              Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start,
-                                              Timesheet.work_date <= end)).all()
+    stmt = select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
+                                   Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start,
+                                   Timesheet.work_date <= end)
+    if user.role == "sup" and user.bound_biz_line:
+        stmt = stmt.where(Timesheet.biz_line == user.bound_biz_line)
+    rows = db.scalars(stmt).all()
     agg: dict[int, dict] = {}
     for t in rows:
         a = agg.setdefault(t.employee_id, {"emp_no": t.emp_no, "name": t.emp_name, "dates": set(), "hours": 0.0, "amount": 0.0})
@@ -506,11 +522,12 @@ def _supplier_workers(db: Session, ss: SupplierSettlement) -> list[dict]:
 
 @router.get("/supplier-statements")
 def list_supplier_statements(period: str = Query(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if user.role not in FIN_ROLES | {"hr", "mgr", "sup"}:
-        raise HTTPException(403, "Forbidden")
+    _require_supplier_statement_access(user)
     stmt = select(SupplierSettlement).where(SupplierSettlement.period == period).order_by(SupplierSettlement.supplier_name)
     if user.role == "sup":
         stmt = stmt.where(SupplierSettlement.supplier_id == user.bound_supplier_id)
+        if user.bound_biz_line:
+            stmt = stmt.where(SupplierSettlement.biz_line == user.bound_biz_line)
     vat = float(settings_store.get("vat_rate") or 0)
     return [{"id": s.id, "settle_no": s.settle_no, "period": s.period, "supplier_id": s.supplier_id,
              "supplier_name": s.supplier_name, "employee_count": s.employee_count, "total_hours": s.total_hours,
@@ -526,7 +543,7 @@ def supplier_statement(settle_id: int, user: User = Depends(get_current_user), d
         raise HTTPException(404, "结算单不存在")
     _supplier_scope(user, ss)
     return {"settle_no": ss.settle_no, "period": ss.period, "supplier_name": ss.supplier_name,
-            "total_amount": ss.total_amount, "total_hours": ss.total_hours, "workers": _supplier_workers(db, ss)}
+            "total_amount": ss.total_amount, "total_hours": ss.total_hours, "workers": _supplier_workers(db, ss, user)}
 
 
 @router.get("/supplier-statements/{settle_id}/pdf")
@@ -535,7 +552,7 @@ def supplier_statement_file(settle_id: int, user: User = Depends(get_current_use
     if ss is None:
         raise HTTPException(404, "结算单不存在")
     _supplier_scope(user, ss)
-    data = supplier_statement_pdf(_company(), ss, db.get(Supplier, ss.supplier_id), _supplier_workers(db, ss),
+    data = supplier_statement_pdf(_company(), ss, db.get(Supplier, ss.supplier_id), _supplier_workers(db, ss, user),
                                   float(settings_store.get("vat_rate") or 0))
     return _pdf_response(data, f"Leistungsabrechnung_{ss.settle_no}.pdf")
 
@@ -547,9 +564,12 @@ def supplier_statement_csv(settle_id: int, user: User = Depends(get_current_user
         raise HTTPException(404, "结算单不存在")
     _supplier_scope(user, ss)
     start, end = _period(ss.period)
-    rows = db.scalars(select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
-                                              Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start,
-                                              Timesheet.work_date <= end).order_by(Timesheet.work_date, Timesheet.emp_name)).all()
+    stmt = select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
+                                   Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start,
+                                   Timesheet.work_date <= end)
+    if user.role == "sup" and user.bound_biz_line:
+        stmt = stmt.where(Timesheet.biz_line == user.bound_biz_line)
+    rows = db.scalars(stmt.order_by(Timesheet.work_date, Timesheet.emp_name)).all()
     buf = io.StringIO()
     buf.write("﻿")
     w = csv.writer(buf, delimiter=";")
