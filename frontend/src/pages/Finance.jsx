@@ -387,7 +387,7 @@ function Invoices({ token, user }) {
           </div>
           {canWrite && <button className="mz-btn mz-btn-p" onClick={() => {
             setCustomerQuery(''); setCustomerLookup(null); setManualCustomer(null);
-            setNewForm({ customer_id: null, period_from: pf, period_to: pt, include: { hours: true, containers: true, operations: false }, document_type: 'service_invoice', tax_treatment: 'domestic_standard', tax_explanation: '', delivery_country: '', export_reference: '', purchase_order: '', service_date: null });
+            setNewForm({ customer_id: null, period_from: pf, period_to: pt, include: { hours: true, containers: true, operations: false }, document_type: 'service_invoice', supply_type: 'service', tax_treatment: 'domestic_standard', tax_explanation: '', delivery_country: '', export_reference: '', purchase_order: '', service_date: null });
           }}>新建账单</button>}
         </div>
       </div>
@@ -458,18 +458,21 @@ function Invoices({ token, user }) {
             <select className="mz-select" value={newForm.document_type} onChange={e => setNewForm({ ...newForm, document_type: e.target.value, tax_treatment: e.target.value === 'proforma' ? 'no_vat' : newForm.tax_treatment })}>
               <option value="service_invoice">服务账单 / Dienstleistungsrechnung</option>
               <option value="standard_invoice">非出口账单 / Rechnung Inland</option>
-              <option value="export_invoice">出口账单 / Auslandsrechnung</option>
+              <option value="export_invoice">出口/国际账单 / Auslandsrechnung</option>
               <option value="proforma">形式发票 / Proformarechnung</option>
               <option value="advance_invoice">预付款账单 / Anzahlungsrechnung</option>
               <option value="final_invoice">结算账单 / Schlussrechnung</option>
             </select></div>
+          <div className="mz-field"><label>交易内容（税务校验）</label><select className="mz-select" value={newForm.supply_type} onChange={e => setNewForm({ ...newForm, supply_type: e.target.value })}>
+            <option value="service">服务（仓储、人力、处理等）</option><option value="goods">货物交付</option>
+          </select></div>
           <div className="mz-field"><label>税务处理（不依据客户国家自动推断）</label>
             <select className="mz-select" disabled={newForm.document_type === 'proforma'} value={newForm.tax_treatment} onChange={e => setNewForm({ ...newForm, tax_treatment: e.target.value })}>
               <option value="domestic_standard">德国标准税率（系统当前税率）</option>
               <option value="domestic_reduced">德国优惠税率（7%）</option>
               <option value="reverse_charge">反向征收 / § 13b（需人工核验）</option>
-              <option value="intra_community_zero">欧盟跨境零税率（需人工核验）</option>
-              <option value="export_zero">第三国出口零税率（需出口证据）</option>
+              <option value="intra_community_zero">欧盟货物跨境零税率（需人工核验）</option>
+              <option value="export_zero">第三国货物出口零税率（需证据）</option>
               <option value="exempt">免税（填写依据）</option>
               <option value="no_vat">不显示增值税（填写原因）</option>
             </select></div>
@@ -499,6 +502,7 @@ function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
   const [notes, setNotes] = useState(inv.notes || '');
   const initialMeta = {
     document_type: inv.document_type || 'service_invoice',
+    supply_type: inv.supply_type || 'service',
     tax_treatment: inv.tax_treatment || (inv.reverse_charge ? 'reverse_charge' : 'domestic_standard'),
     tax_explanation: inv.tax_explanation || '', delivery_country: inv.delivery_country || '',
     export_reference: inv.export_reference || '', purchase_order: inv.purchase_order || '',
@@ -547,10 +551,13 @@ function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
       {inv.warnings?.length > 0 && <div className="mz-card" style={{ background: 'var(--bg3)', padding: 10 }}>{inv.warnings.map(w => <div key={w} className="mz-hint" style={{ color: 'var(--og)' }}>⚠ {w}</div>)}</div>}
       {draft && <div className="mz-card" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12 }}>
         <div className="mz-field"><label>票据模板</label><select className="mz-select" value={meta.document_type} onChange={e => setMeta({ ...meta, document_type: e.target.value, tax_treatment: e.target.value === 'proforma' ? 'no_vat' : meta.tax_treatment })}>
-          <option value="service_invoice">服务账单</option><option value="standard_invoice">非出口账单</option><option value="export_invoice">出口账单</option><option value="proforma">形式发票</option><option value="advance_invoice">预付款账单</option><option value="final_invoice">结算账单</option>
+          <option value="service_invoice">服务账单</option><option value="standard_invoice">非出口账单</option><option value="export_invoice">出口/国际账单</option><option value="proforma">形式发票</option><option value="advance_invoice">预付款账单</option><option value="final_invoice">结算账单</option>
+        </select></div>
+        <div className="mz-field"><label>交易内容（税务校验）</label><select className="mz-select" value={meta.supply_type} onChange={e => setMeta({ ...meta, supply_type: e.target.value })}>
+          <option value="service">服务（仓储、人力、处理等）</option><option value="goods">货物交付</option>
         </select></div>
         <div className="mz-field"><label>税务处理</label><select className="mz-select" disabled={meta.document_type === 'proforma'} value={meta.tax_treatment} onChange={e => setMeta({ ...meta, tax_treatment: e.target.value })}>
-          <option value="domestic_standard">德国标准税率</option><option value="domestic_reduced">德国 7%</option><option value="reverse_charge">§ 13b 反向征收</option><option value="intra_community_zero">欧盟跨境零税率</option><option value="export_zero">第三国出口零税率</option><option value="exempt">免税</option><option value="no_vat">不显示增值税</option>
+          <option value="domestic_standard">德国标准税率</option><option value="domestic_reduced">德国 7%</option><option value="reverse_charge">§ 13b 反向征收</option><option value="intra_community_zero">欧盟货物跨境零税率</option><option value="export_zero">第三国货物出口零税率</option><option value="exempt">免税</option><option value="no_vat">不显示增值税</option>
         </select></div>
         {meta.document_type === 'export_invoice' && <div className="mz-field"><label>交付/目的国家</label><input className="mz-input" maxLength={2} value={meta.delivery_country} onChange={e => setMeta({ ...meta, delivery_country: e.target.value.toUpperCase() })} /></div>}
         {meta.tax_treatment === 'export_zero' && <div className="mz-field"><label>出口/运输证据参考号</label><input className="mz-input" value={meta.export_reference} onChange={e => setMeta({ ...meta, export_reference: e.target.value })} /></div>}
