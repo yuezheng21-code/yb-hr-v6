@@ -31,7 +31,8 @@ from backend.schemas.operation import (
     IngestSourceUpdate,
 )
 from backend.services.ops_ingest import (
-    SYSTEM_PRESETS, FIELD_ALIASES, Matcher, apply_match, ingest_records, next_op_no, parse_mapping,
+    SYSTEM_PRESETS, FIELD_ALIASES, Matcher, apply_match, build_header_map, ingest_records,
+    next_op_no, normalize_record, parse_mapping,
     read_tabular_file,
 )
 from backend.services.performance import compute_performance, GROUP_BY_OPTIONS, QUALITY_POINTS
@@ -659,6 +660,10 @@ def authenticate_source(db: Session, x_api_key: Optional[str], scope: Optional[s
         raise HTTPException(401, "Invalid or disabled API key")
     if scope and scope not in source_scopes(src):
         raise HTTPException(403, f"API key 没有权限：{scope}")
+    if scope:
+        warehouse_code = (src.default_warehouse or "").strip().upper()
+        if not warehouse_code or not db.scalar(select(Warehouse.code).where(Warehouse.code == warehouse_code)):
+            raise HTTPException(403, "接入源必须绑定一个有效仓库")
     return src
 
 
@@ -680,10 +685,35 @@ def ingest(
         raise HTTPException(400, "records must be a list of objects")
     if len(records) > MAX_INGEST_RECORDS:
         raise HTTPException(413, f"单次最多 {MAX_INGEST_RECORDS} 条")
+    source_warehouse = src.default_warehouse.strip().upper()
+    headers = []
+    for record in records[:50]:
+        for key in record:
+            if key not in headers:
+                headers.append(key)
+    header_map = build_header_map(headers, src.system, parse_mapping(src.field_mapping))
+    matcher = Matcher(db, src.system)
+    for index, record in enumerate(records, 1):
+        normalized = normalize_record(record, header_map)
+        record_warehouse = normalized["warehouse_code"]
+        if record_warehouse and record_warehouse.strip().upper() != source_warehouse:
+            raise HTTPException(400, f"第 {index} 行仓库与接入源绑定仓库不符")
+        op_type = matcher.op_type(normalized["op"], normalized["client"])
+        if op_type and op_type.warehouse_code and op_type.warehouse_code != source_warehouse:
+            raise HTTPException(400, f"第 {index} 行作业类型不属于接入源绑定仓库")
+    allowed_employee_ids = db.scalars(
+        select(Employee.id).where(
+            or_(
+                Employee.primary_warehouse == source_warehouse,
+                Employee.secondary_warehouses.like(f'%"{source_warehouse}"%'),
+            )
+        )
+    ).all()
     result = ingest_records(
         db, records, source="api", system=src.system, field_mapping=parse_mapping(src.field_mapping),
-        default_warehouse=src.default_warehouse, default_client=src.default_client,
+        default_warehouse=source_warehouse, default_client=src.default_client,
         auto_confirm=src.auto_confirm, created_by=f"API:{src.name}", dry_run=dry_run,
+        allowed_employee_ids=allowed_employee_ids,
     )
     if dry_run:
         db.rollback()
@@ -719,8 +749,12 @@ def create_source(body: IngestSourceIn, user: User = Depends(get_current_user), 
     _require(user, {"admin"})
     if body.system not in SYSTEM_PRESETS:
         raise HTTPException(400, f"未知系统: {body.system}")
+    default_warehouse = (body.default_warehouse or "").strip().upper()
+    if not default_warehouse or not db.scalar(select(Warehouse.code).where(Warehouse.code == default_warehouse)):
+        raise HTTPException(400, "接入源必须绑定一个有效仓库")
     key = _new_key()
     data = body.model_dump()
+    data["default_warehouse"] = default_warehouse
     data["field_mapping"] = json.dumps(body.field_mapping, ensure_ascii=False) if body.field_mapping else None
     data["scopes"] = _scopes_str(body.scopes)
     s = IngestSource(**data, key_prefix=key[:10], key_hash=_hash_key(key))
@@ -740,6 +774,13 @@ def update_source(source_id: int, body: IngestSourceUpdate, user: User = Depends
     data = body.model_dump(exclude_unset=True)
     if "system" in data and data["system"] not in SYSTEM_PRESETS:
         raise HTTPException(400, f"未知系统: {data['system']}")
+    default_warehouse = (data.get("default_warehouse", s.default_warehouse) or "").strip().upper()
+    if data.get("enabled", s.enabled) and (
+        not default_warehouse or not db.scalar(select(Warehouse.code).where(Warehouse.code == default_warehouse))
+    ):
+        raise HTTPException(400, "启用的接入源必须绑定一个有效仓库")
+    if "default_warehouse" in data:
+        data["default_warehouse"] = default_warehouse
     if "field_mapping" in data:
         data["field_mapping"] = json.dumps(data["field_mapping"], ensure_ascii=False) if data["field_mapping"] else None
     if "scopes" in data:
