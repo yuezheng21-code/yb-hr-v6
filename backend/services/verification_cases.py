@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from typing import Optional
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, aliased
 
+from backend.models.operation import OperationLog
 from backend.models.timesheet import Timesheet
 from backend.models.verification import VerificationCase
 
@@ -108,6 +109,62 @@ def ensure_timesheet_verification_cases(
         db.flush()
     return len(created)
 
+
+
+def _latest_confirmed_case_exists(reference_type: str, reference_id, kind: str):
+    case = aliased(VerificationCase)
+    latest = aliased(VerificationCase)
+    latest_revision = (
+        select(func.max(latest.revision_no))
+        .where(
+            latest.reference_type == reference_type,
+            latest.reference_id == reference_id,
+            latest.kind == kind,
+        )
+        .correlate_except(latest)
+        .scalar_subquery()
+    )
+    return select(case.id).where(
+        case.reference_type == reference_type,
+        case.reference_id == reference_id,
+        case.kind == kind,
+        case.revision_no == latest_revision,
+        case.status == "closed",
+        case.worker_status == "confirmed",
+        case.client_status == "confirmed",
+        case.employer_status == "confirmed",
+    ).exists()
+
+
+def timesheet_tripartite_verified_condition():
+    """SQL condition for a latest, fully confirmed time case and required piece case."""
+    piece_required = or_(
+        Timesheet.pieces > 0,
+        Timesheet.settlement_type.in_({"piece", "hourly_kpi", "container"}),
+    )
+    return and_(
+        _latest_confirmed_case_exists("timesheet", Timesheet.id, "time"),
+        or_(
+            ~piece_required,
+            _latest_confirmed_case_exists("timesheet", Timesheet.id, "piece"),
+        ),
+    )
+
+
+def operation_tripartite_verified_condition():
+    """SQL condition for the latest required time/piece confirmations on an operation row."""
+    piece_required = or_(OperationLog.qty > 0, OperationLog.hours <= 0)
+    time_required = OperationLog.hours > 0
+    return and_(
+        or_(
+            ~piece_required,
+            _latest_confirmed_case_exists("operation", OperationLog.id, "piece"),
+        ),
+        or_(
+            ~time_required,
+            _latest_confirmed_case_exists("operation", OperationLog.id, "time"),
+        ),
+    )
 
 def case_is_fully_confirmed(case: VerificationCase) -> bool:
     """A resolved dispute is auditable, but is not the same as three explicit confirmations."""
