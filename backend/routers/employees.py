@@ -260,6 +260,8 @@ def create_employee(
         username=body.account_username,
         initial_secret=body.account_password,
     )
+    from backend.services.hr_management import ensure_onboarding_tasks
+    ensure_onboarding_tasks(db, emp, user.display_name)
 
     db.commit()
     db.refresh(emp)
