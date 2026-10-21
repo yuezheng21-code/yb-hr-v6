@@ -16,6 +16,12 @@ class ClockEvent(Base):
     clock_type: Mapped[str] = mapped_column(String(10), nullable=False)   # in/out
     clock_time: Mapped[str] = mapped_column(String(8), nullable=False)    # HH:MM:SS
     warehouse_code: Mapped[Optional[str]] = mapped_column(String(10))
+    work_package_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("work_packages.id"), nullable=True, index=True
+    )
+    work_assignment_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("work_assignments.id"), nullable=True, index=True
+    )
     latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     accuracy_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
