@@ -436,7 +436,7 @@ def _backfill_customer_warehouse_links() -> None:
 
 def init_db() -> None:
     """Create all tables (if not exist) and reconcile existing ones. Called at startup."""
-    from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification, domain, admin_workspace  # noqa: F401
+    from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification, domain, admin_workspace  # noqa: F401, hr_management
     _migrate_schema()
     _archive_incompatible_tables()
     # Create new referenced tables before adding nullable FK columns to legacy tables.
