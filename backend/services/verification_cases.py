@@ -1,11 +1,13 @@
 """Creation and strict gating helpers for auditable three-party verification."""
 from __future__ import annotations
 
+import json
 from typing import Optional
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
+from backend.models.container import ContainerRecord
 from backend.models.operation import OperationLog
 from backend.models.timesheet import Timesheet
 from backend.models.verification import VerificationCase
@@ -165,6 +167,52 @@ def operation_tripartite_verified_condition():
             _latest_confirmed_case_exists("operation", OperationLog.id, "time"),
         ),
     )
+
+
+def fully_confirmed_container_record_ids(db: Session, rows: list[ContainerRecord]) -> set[int]:
+    """Return approved container records with a mapped, confirmed, fully verified record for every worker."""
+    if not rows:
+        return set()
+    expected_refs_by_container: dict[int, list[str]] = {}
+    all_refs: set[str] = set()
+    for row in rows:
+        try:
+            worker_ids = json.loads(row.worker_ids or "[]")
+        except (TypeError, json.JSONDecodeError):
+            worker_ids = []
+        expected_count = max(int(row.group_size or 0), 1)
+        refs = [f"container:{row.cn_no}:{worker_id}" for worker_id in worker_ids]
+        if not refs or len(refs) != expected_count:
+            expected_refs_by_container[row.id] = []
+            continue
+        expected_refs_by_container[row.id] = refs
+        all_refs.update(refs)
+    if not all_refs:
+        return set()
+
+    logs = db.scalars(select(OperationLog).where(
+        OperationLog.source == "container",
+        OperationLog.external_ref.in_(all_refs),
+        OperationLog.status == "confirmed",
+    )).all()
+    logs_by_ref = {log.external_ref: log for log in logs if log.external_ref}
+    required_kinds: dict[int, set[str]] = {}
+    for log in logs:
+        kinds = set()
+        if float(log.qty or 0) > 0 or float(log.hours or 0) <= 0:
+            kinds.add("piece")
+        if float(log.hours or 0) > 0:
+            kinds.add("time")
+        required_kinds[log.id] = kinds or {"piece"}
+    verified_logs = fully_confirmed_reference_ids(db, "operation", required_kinds)
+    return {
+        container_id
+        for container_id, refs in expected_refs_by_container.items()
+        if refs and all(
+            ref in logs_by_ref and logs_by_ref[ref].id in verified_logs
+            for ref in refs
+        )
+    }
 
 def case_is_fully_confirmed(case: VerificationCase) -> bool:
     """A resolved dispute is auditable, but is not the same as three explicit confirmations."""
