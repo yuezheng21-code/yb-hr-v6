@@ -46,4 +46,7 @@ class ContainerRecord(Base):
     # 外部系统推送（卸柜记录软件 / ybkpi）：source_system + external_ref 幂等
     source_system: Mapped[Optional[str]] = mapped_column(String(20))
     external_ref: Mapped[Optional[str]] = mapped_column(String(100), index=True)
+    ingest_source_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("ingest_sources.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
