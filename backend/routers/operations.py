@@ -630,6 +630,7 @@ def sync_containers(body: SyncContainersIn, user: User = Depends(get_current_use
     matcher = Matcher(db, "*")
     allowed_employee_ids = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
     created, skipped, containers = 0, 0, 0
+    verification_cases_created = 0
     next_no = None
     for cn in db.scalars(stmt).all():
         try:
@@ -667,9 +668,12 @@ def sync_containers(body: SyncContainersIn, user: User = Depends(get_current_use
             )
             next_no = f"{prefix}-{int(seq) + 1:0{len(seq)}d}"
             db.add(log)
+            db.flush()
+            verification_cases_created += ensure_operation_verification_cases(db, log, created_by=user.id)
             created += 1
     db.commit()
-    return {"containers": containers, "created": created, "skipped_existing": skipped}
+    return {"containers": containers, "created": created, "skipped_existing": skipped,
+            "verification_cases_created": verification_cases_created}
 
 
 # ═════════════════════════════════════════════════════════════════════
