@@ -167,7 +167,7 @@ def confirm_onboard(
     """Confirm referee has started employment."""
     if user.role not in {"admin", "hr"}:
         raise HTTPException(403, "Forbidden")
-    record = db.get(ReferralRecord, referral_id)
+    record = _get_scoped_referral(db, referral_id, user)
     if not record:
         raise HTTPException(404, "Not found")
     if record.status != "verified":
@@ -191,7 +191,7 @@ def confirm_day14(
     """14-day confirmation — triggers onboard reward payout."""
     if user.role not in {"admin", "hr"}:
         raise HTTPException(403, "Forbidden")
-    record = db.get(ReferralRecord, referral_id)
+    record = _get_scoped_referral(db, referral_id, user)
     if not record:
         raise HTTPException(404, "Not found")
     if record.status != "onboarded":
@@ -221,7 +221,7 @@ def confirm_milestone(
     """Confirm a retention milestone and mark reward as paid."""
     if user.role not in {"admin", "hr", "fin"}:
         raise HTTPException(403, "Forbidden")
-    record = db.get(ReferralRecord, referral_id)
+    record = _get_scoped_referral(db, referral_id, user)
     if not record:
         raise HTTPException(404, "Not found")
 
