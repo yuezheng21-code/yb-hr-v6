@@ -25,6 +25,7 @@ import Talent from './pages/Talent.jsx';
 import Recruit from './pages/Recruit.jsx';
 import Messages from './pages/Messages.jsx';
 import AdminDashboard from './pages/admin/AdminDashboard.jsx';
+import AdminWorkspace from './pages/admin/AdminWorkspace.jsx';
 import Users from './pages/admin/Users.jsx';
 import Settings from './pages/admin/Settings.jsx';
 import Integrations from './pages/Integrations.jsx';
@@ -51,7 +52,7 @@ const PATH_TO_KEY = {
   '/referrals': 'referrals',
   '/commissions': 'commissions', '/suppliers': 'suppliers', '/warehouses': 'warehouses',
   '/logs': 'logs', '/dispatch': 'dispatch', '/talent': 'talent',
-  '/recruit': 'recruit', '/messages': 'messages', '/integrations': 'integrations', '/admin': 'admin',
+  '/recruit': 'recruit', '/messages': 'messages', '/integrations': 'integrations', '/admin': 'admin', '/admin-workspace': 'admin_workspace',
   '/operations': 'operations', '/performance': 'performance', '/delivery-setup': 'delivery_setup', '/staffing': 'staffing',
   '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/finance': 'finance', '/my-payslips': 'my_payslips',
   '/users': 'users', '/settings': 'settings',
@@ -178,6 +179,7 @@ export default function App() {
         <Route path="/operations" element={<ProtectedRoute><Operations {...props} /></ProtectedRoute>} />
         <Route path="/performance" element={<ProtectedRoute><Performance {...props} /></ProtectedRoute>} />
         <Route path="/admin" element={<ProtectedRoute><AdminDashboard {...props} /></ProtectedRoute>} />
+        <Route path="/admin-workspace" element={<ProtectedRoute><AdminWorkspace {...props} /></ProtectedRoute>} />
         <Route path="/users" element={<ProtectedRoute><Users {...props} /></ProtectedRoute>} />
         <Route path="/settings" element={<ProtectedRoute><Settings {...props} /></ProtectedRoute>} />
         <Route path="/login" element={<Navigate to="/" replace />} />
