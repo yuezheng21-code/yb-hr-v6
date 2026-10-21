@@ -106,9 +106,10 @@ export default function StaffingAssignments({ token, user }) {
   const suppliers = data?.suppliers || [];
   const assignments = data?.assignments || [];
   const employeeOptions = employees
-    .filter(employee => form.employer_type === 'our_company'
-      ? employee.source_type === 'own' && !employee.supplier_id
-      : employee.source_type === 'supplier' && Number(employee.supplier_id) === Number(form.supplier_id))
+    .filter(employee => (employee.status === 'active' || Number(form.employee_id) === employee.id)
+      && (form.employer_type === 'our_company'
+        ? employee.source_type === 'own' && !employee.supplier_id
+        : employee.source_type === 'supplier' && Number(employee.supplier_id) === Number(form.supplier_id)))
     .map(employee => [String(employee.id), employee.name + ' · ' + employee.emp_no]);
   const packageOptions = packages.map(item => [String(item.id), item.package_no + ' · ' + item.name + ' · ' + item.warehouse_code]);
 
