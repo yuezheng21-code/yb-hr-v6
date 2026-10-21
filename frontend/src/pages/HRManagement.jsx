@@ -12,6 +12,7 @@ const P = '/api/v1/personnel';
 const today = () => new Date().toISOString().slice(0, 10);
 const money = (v) => v == null ? '—' : '€' + Number(v).toFixed(2);
 const number = (v, digits = 1) => v == null ? '—' : Number(v).toFixed(digits);
+const leaveTypeLabel = (v) => ({ urlaub: '年假', krank: '病假', kind_krank: '儿童病假', unbezahlt: '无薪假', sonderurlaub: '特别假', elternzeit: '育儿假', sonstiges: '其他' }[v] || v || '—');
 const statusLabel = (v) => ({
   valid: '有效', expired: '已过期', missing: '缺少记录', not_recorded: '未记录 / 待核对', review: '待核验',
   no_contract: '无有效合同', incomplete_timesheets: '工时待补', review_below_contract: '低于合同工时',
@@ -312,7 +313,7 @@ export default function HRManagement({ token, user }) {
                 <tbody>{leaveApprovals.map(row => {
                   const p = row.payload || {};
                   return <tr key={row.id}>
-                    <td>{row.emp_no} · {row.employee_name}</td><td>{p.leave_type || '—'}</td>
+                    <td>{row.emp_no} · {row.employee_name}</td><td>{leaveTypeLabel(p.leave_type)}</td>
                     <td>{p.start_date || '—'} – {p.end_date || '—'}</td><td>{number(p.days)} 天</td>
                     <td>{p.notes || '—'}</td><td>{row.requested_at?.slice(0, 16).replace('T', ' ') || '—'}</td>
                     <td><button className="mz-btn mz-btn-s mz-btn-primary" onClick={() => decideLeave(row, 'approved')}>批准</button>{' '}
