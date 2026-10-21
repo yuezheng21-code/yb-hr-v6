@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from backend.services.file_store import file_response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
@@ -83,6 +84,31 @@ def _employees(db, user: User, status: Optional[str] = None) -> list[Employee]:
     return db.scalars(scoped_employees(stmt, user)).all()
 
 
+def _work_authorization_statuses(db, employee_ids: list[int], today: date) -> dict[int, str]:
+    if not employee_ids:
+        return {}
+    documents = db.scalars(select(EmployeeDocument).where(
+        EmployeeDocument.employee_id.in_(employee_ids),
+        EmployeeDocument.category == "work_permit",
+        EmployeeDocument.is_deleted.is_(False),
+    )).all()
+    rows: dict[int, list[EmployeeDocument]] = {}
+    for document in documents:
+        rows.setdefault(document.employee_id, []).append(document)
+    statuses = {}
+    for employee_id in employee_ids:
+        docs = rows.get(employee_id, [])
+        if not docs:
+            statuses[employee_id] = "missing"
+        elif any(doc.valid_until and doc.valid_until >= today for doc in docs):
+            statuses[employee_id] = "valid"
+        elif any(doc.valid_until is None for doc in docs):
+            statuses[employee_id] = "review"
+        else:
+            statuses[employee_id] = "expired"
+    return statuses
+
+
 def _workday_count(start: date, end: date, workdays_per_week: int = 5) -> int:
     if end < start:
         return 0
@@ -132,7 +158,7 @@ def _aueg_episodes(db, user: User) -> list[dict]:
             end = assignment.effective_until or (today if assignment.status == "active" else assignment.effective_from)
             if assignment.status == "planned" and assignment.effective_from > today:
                 continue
-            if not episodes or (assignment.effective_from - episodes[-1]["end"]).days > 92:
+            if not episodes or assignment.effective_from > _add_months(episodes[-1]["end"], 3):
                 episodes.append({
                     "start": assignment.effective_from,
                     "end": end,
@@ -308,6 +334,7 @@ def roster(
         row["total"] += 1
         if record.valid_until and record.valid_until < today:
             row["expired"] += 1
+    work_permit_statuses = _work_authorization_statuses(db, ids, today)
     expiring_docs = db.scalars(select(EmployeeDocument).where(
         EmployeeDocument.employee_id.in_(ids), EmployeeDocument.is_deleted.is_(False),
         EmployeeDocument.valid_until.is_not(None),
@@ -359,7 +386,7 @@ def roster(
             hours_status = "ok"
         entitlement = float(contract.vacation_days or 0) if contract else None
         adjustment = vacation_adjustment.get(person.id, 0.0)
-        output.append({
+        row = {
             "id": person.id,
             "emp_no": person.emp_no,
             "name": person.name,
@@ -397,7 +424,18 @@ def roster(
             "contract_hours_review": hours_status,
             "zeitkonto_manual_balance": round(time_by_employee.get(person.id, 0.0), 2),
             "payroll_data_status": "complete" if person.tax_id and person.social_security_no and person.iban else "review" if user.role in {"admin", "hr", "fin"} else None,
-        })
+            "work_authorization_status": work_permit_statuses.get(person.id, "missing"),
+        }
+        if user.role not in {"admin", "hr"}:
+            for key in ("phone", "email", "vacation_adjustment", "vacation_pending", "sick_days"):
+                row.pop(key, None)
+        if user.role not in {"admin", "hr", "fin"}:
+            for key in ("hourly_rate", "payroll_data_status", "vacation_entitlement", "vacation_used", "vacation_remaining", "zeitkonto_manual_balance"):
+                row.pop(key, None)
+        if user.role == "fin":
+            for key in ("onboarding_required", "onboarding_done", "onboarding_pending", "training_records", "training_expired", "expiring_document_count"):
+                row.pop(key, None)
+        output.append(row)
     return output
 
 
@@ -406,7 +444,8 @@ def department_feed(department: str, user: User = Depends(get_current_user), db=
     if department == "operations":
         require_permission(user, "hr.feed.operations.read")
         fields = ["id", "emp_no", "name", "phone", "source_type", "supplier_id", "biz_line",
-                  "warehouse", "position", "grade", "skills", "languages", "status", "join_date"]
+                  "warehouse", "position", "grade", "skills", "languages", "status", "join_date",
+                  "work_authorization_status"]
     elif department == "finance":
         require_permission(user, "hr.feed.finance.read")
         fields = ["id", "emp_no", "name", "source_type", "supplier_id", "biz_line", "department",
@@ -416,6 +455,7 @@ def department_feed(department: str, user: User = Depends(get_current_user), db=
         raise HTTPException(404, "Unknown department feed")
     people = _employees(db, user, status="active")
     items = []
+    work_permit_statuses = _work_authorization_statuses(db, [person.id for person in people], business_date())
     for person in people:
         contract = _active_contract(db, person.id)
         base = {
@@ -424,7 +464,9 @@ def department_feed(department: str, user: User = Depends(get_current_user), db=
             "biz_line": person.biz_line, "department": person.department, "warehouse": person.primary_warehouse,
             "position": person.position, "grade": person.grade, "skills": person.skills,
             "languages": person.languages, "status": person.status,
-            "join_date": _date_value(person.join_date), "settlement_type": person.settlement_type,
+            "join_date": _date_value(person.join_date),
+            "work_authorization_status": work_permit_statuses.get(person.id, "missing"),
+            "settlement_type": person.settlement_type,
             "hourly_rate": float(person.hourly_rate) if person.hourly_rate is not None else None,
             "tax_mode": person.tax_mode, "datev_pnr": person.datev_pnr,
             "weekly_hours": float(contract.weekly_hours) if contract else None,
@@ -1021,3 +1063,105 @@ def update_minimum_wage_rule(rule_id: int, body: MinimumWageRuleIn,
         setattr(row, key, value)
     db.commit()
     return {"ok": True, "id": row.id}
+
+DEPARTMENT_DOCUMENT_CATEGORIES = {
+    "operations": {"certificate", "training"},
+    "finance": {"contract", "amendment", "salary"},
+}
+
+
+def _department_document_permission(department: str) -> str:
+    if department not in DEPARTMENT_DOCUMENT_CATEGORIES:
+        raise HTTPException(404, "Unknown department document channel")
+    return "hr.feed.operations.read" if department == "operations" else "hr.feed.finance.read"
+
+
+@router.get("/employees/{employee_id}/documents")
+def department_employee_documents(
+    employee_id: int,
+    department: str = Query(..., pattern="^(operations|finance)$"),
+    user: User = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    permission = _department_document_permission(department)
+    employee = _employee_scope(db, employee_id, user, permission)
+    categories = DEPARTMENT_DOCUMENT_CATEGORIES[department]
+    rows = db.scalars(select(EmployeeDocument).where(
+        EmployeeDocument.employee_id == employee.id,
+        EmployeeDocument.category.in_(categories),
+        EmployeeDocument.is_deleted.is_(False),
+    ).order_by(EmployeeDocument.created_at.desc())).all()
+    _record_access(db, user, department, f"employee documents:{employee.id}",
+                   ["employee_document_id", "category", "title", "valid_until"], len(rows))
+    return [{
+        "id": row.id, "employee_id": employee.id, "emp_no": employee.emp_no,
+        "title": row.title, "category": row.category,
+        "valid_until": _date_value(row.valid_until),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "download_url": f"/api/v1/hr/documents/{row.id}/file?department={department}",
+    } for row in rows]
+
+
+@router.get("/documents/{document_id}/file")
+def download_department_document(
+    document_id: int,
+    department: str = Query(..., pattern="^(operations|finance)$"),
+    inline: bool = False,
+    user: User = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    permission = _department_document_permission(department)
+    document = db.get(EmployeeDocument, document_id)
+    if document is None or document.is_deleted:
+        raise HTTPException(404, "Document not found")
+    _employee_scope(db, document.employee_id, user, permission)
+    if document.category not in DEPARTMENT_DOCUMENT_CATEGORIES[department]:
+        raise HTTPException(403, "Document category is not available through this department channel")
+    blob = db.get(FileBlob, document.file_id)
+    if blob is None:
+        raise HTTPException(404, "File content not found")
+    _record_access(db, user, department, f"document download:{document.category}",
+                   ["employee_document_id", "category", "title"], 1)
+    return file_response(blob, inline=inline)
+
+
+@router.get("/documents/archive")
+def archived_documents(limit: int = Query(200, ge=1, le=1000),
+                       user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "personnel.read")
+    stmt = scoped_employees(
+        select(EmployeeDocument, Employee.emp_no, Employee.name)
+        .join(Employee, Employee.id == EmployeeDocument.employee_id)
+        .where(EmployeeDocument.is_deleted.is_(True))
+        .order_by(EmployeeDocument.deleted_at.desc(), EmployeeDocument.id.desc()),
+        user,
+    )
+    return [{
+        "id": document.id, "employee_id": document.employee_id, "emp_no": emp_no,
+        "employee_name": name, "category": document.category, "title": document.title,
+        "valid_until": _date_value(document.valid_until),
+        "deleted_by": document.deleted_by,
+        "deleted_at": document.deleted_at.isoformat() if document.deleted_at else None,
+    } for document, emp_no, name in db.execute(stmt.limit(limit)).all()]
+
+
+@router.post("/documents/{document_id}/restore")
+def restore_archived_document(document_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "personnel.read")
+    require_permission(user, "employees.write")
+    document = db.get(EmployeeDocument, document_id)
+    if document is None or not document.is_deleted:
+        raise HTTPException(404, "Archived document not found")
+    employee = _employee_scope(db, document.employee_id, user, "employees.write")
+    document.is_deleted = False
+    document.deleted_by = None
+    document.deleted_at = None
+    db.add(EmployeeEvent(
+        employee_id=employee.id, event_type="document", event_date=business_date(),
+        title=f"恢复归档文件：{document.title}",
+        details=json.dumps({"document_id": document.id}, ensure_ascii=False),
+        created_by=_actor(user),
+    ))
+    db.commit()
+    return {"ok": True, "id": document.id}
+
