@@ -43,6 +43,7 @@ from backend.services.access import require_global_roles
 from backend.services.verification_cases import (
     fully_confirmed_reference_ids,
     timesheet_verification_kinds,
+    timesheet_tripartite_verified_condition,
 )
 
 router = APIRouter(prefix="/api/v1/finance", tags=["finance"])
@@ -274,6 +275,7 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
     _need(user, PAYROLL_ROLES)
     start, end = _period(period)
     ts = db.scalars(select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "own",
+                                            timesheet_tripartite_verified_condition(),
                                             Timesheet.work_date >= start, Timesheet.work_date <= end)).all()
     by_emp: dict[int, list] = defaultdict(list)
     for t in ts:
@@ -507,6 +509,7 @@ def _supplier_scope(user: User, ss: SupplierSettlement) -> None:
 def _supplier_workers(db: Session, ss: SupplierSettlement, user: User) -> list[dict]:
     start, end = _period(ss.period)
     stmt = select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
+                                   timesheet_tripartite_verified_condition(),
                                    Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start,
                                    Timesheet.work_date <= end)
     rows = db.scalars(stmt).all()
@@ -563,6 +566,7 @@ def supplier_statement_csv(settle_id: int, user: User = Depends(get_current_user
     _supplier_scope(user, ss)
     start, end = _period(ss.period)
     stmt = select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
+                                   timesheet_tripartite_verified_condition(),
                                    Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start,
                                    Timesheet.work_date <= end)
     rows = db.scalars(stmt.order_by(Timesheet.work_date, Timesheet.emp_name)).all()
@@ -1050,6 +1054,7 @@ def datev_export(period: Optional[str] = None, date_from: Optional[date] = None,
 def _payroll_rows(db: Session, period: str) -> tuple[list[dict], list[dict]]:
     start, end = _period(period)
     ts = db.scalars(select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "own",
+                                            timesheet_tripartite_verified_condition(),
                                             Timesheet.work_date >= start, Timesheet.work_date <= end)).all()
     agg: dict[int, dict] = {}
     for t in ts:
