@@ -493,8 +493,14 @@ def ingest_records(
         legacy_ext = f"{system}:{str(rec['external_ref']).strip()}" if dedupe_namespace and rec["external_ref"] else None
         duplicate_refs = [ref for ref in (ext, legacy_ext) if ref]
         if ext:
-            if ext in seen_refs or (legacy_ext and legacy_ext in seen_refs) or db.scalar(select(OperationLog.id).where(
-                    OperationLog.source == source, OperationLog.external_ref.in_(duplicate_refs))):
+            record_warehouse = (rec["warehouse_code"] or default_warehouse or "").strip().upper()
+            duplicate_query = select(OperationLog.id).where(
+                OperationLog.source == source,
+                OperationLog.external_ref.in_(duplicate_refs),
+            )
+            if record_warehouse:
+                duplicate_query = duplicate_query.where(OperationLog.warehouse_code == record_warehouse)
+            if ext in seen_refs or (legacy_ext and legacy_ext in seen_refs) or db.scalar(duplicate_query):
                 duplicates += 1
                 continue
             seen_refs.add(ext)
