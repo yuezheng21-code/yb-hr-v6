@@ -6,7 +6,8 @@ from sqlalchemy import select
 
 from backend.models.employee import Employee
 from backend.services.access import (require_global_roles, require_permission,
-                                     require_warehouse_scope, scoped_employees)
+                                     require_warehouse_scope, scoped_employees,
+                                     warehouse_scope_query)
 from backend.routers.employees import _strip_sensitive
 
 
@@ -27,6 +28,40 @@ class EmployeeAccessTests(unittest.TestCase):
         user = SimpleNamespace(role="mgr", bound_warehouse=None, bound_zone="zone1")
         with self.assertRaises(HTTPException):
             require_warehouse_scope(self.WarehouseDB("zone2"), user, "UNA")
+
+
+    def test_manager_scope_uses_active_appointments_and_intersects_legacy_binding(self):
+        user = SimpleNamespace(
+            id=44,
+            role="mgr",
+            bound_warehouse="una",
+            bound_zone=None,
+            bound_biz_line=None,
+            bound_supplier_id=None,
+        )
+        statement = select(Employee.id).where(
+            Employee.primary_warehouse.in_(warehouse_scope_query(user))
+        )
+        compiled = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        self.assertIn("staff_scope_assignments.user_id = 44", compiled)
+        self.assertIn("staff_scope_assignments.status = 'active'", compiled)
+        self.assertIn("staff_scope_assignments.scope_type = 'region'", compiled)
+        self.assertIn("warehouses.code = 'UNA'", compiled)
+
+    def test_unassigned_manager_warehouse_query_fails_closed(self):
+        user = SimpleNamespace(
+            id=45,
+            role="wh",
+            bound_warehouse=None,
+            bound_zone=None,
+            bound_biz_line=None,
+        )
+        statement = select(Employee.id).where(
+            Employee.primary_warehouse.in_(warehouse_scope_query(user))
+        )
+        compiled = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        self.assertIn("employees.primary_warehouse IN (SELECT warehouses.code", compiled)
+        self.assertIn("warehouses.id = -1", compiled)
 
     def test_supplier_scope_is_constrained_to_its_supplier(self):
         user = SimpleNamespace(role="sup", bound_supplier_id=12, bound_warehouse=None, bound_biz_line=None, permissions=None)
