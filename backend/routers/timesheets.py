@@ -3,7 +3,7 @@
 /api/v1/timesheets
 """
 from __future__ import annotations
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Header
 from fastapi.responses import StreamingResponse
@@ -230,10 +230,9 @@ def batch_approve(
             ts.wh_approved_at = now
             count += 1
         elif ts.approval_status == "fin_pending" and user.role in {"admin", "fin"}:
+            # Client confirmation cases are maintained for settlement; they do not block
+            # employer approval of hours for the company's own payroll.
             verification_cases_created += ensure_timesheet_verification_cases(db, ts, created_by=user.id)
-            if not _timesheet_fully_confirmed(db, ts):
-                blocked_unverified += 1
-                continue
             ts.approval_status = "booked"
             ts.fin_approver = user.display_name
             ts.fin_approved_at = now
@@ -258,7 +257,7 @@ def zeitkonto_summary(
     period_start = date(selected_year, 1, 1)
     period_end = date(selected_year + 1, 1, 1)
     today = business_date()
-    query_end = min(period_end, today + __import__("datetime").timedelta(days=1))
+    query_end = min(period_end, today + timedelta(days=1))
 
     employee_stmt = select(Employee).where(
         Employee.status == "active",
