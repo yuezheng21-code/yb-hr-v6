@@ -101,9 +101,12 @@ export default function Timesheets({ token, user }) {
     );
     if (!pending.length) return;
     try {
-      await api('/api/v1/timesheets/batch-approve', { method: 'POST', body: { ids: pending.map(r => r.id) }, token });
+      const result = await api('/api/v1/timesheets/batch-approve', { method: 'POST', body: { ids: pending.map(r => r.id) }, token });
       load();
-      showToast(`已批量审批 ${pending.length} 条`);
+      const blocked = result.blocked_unverified || 0;
+      showToast(blocked
+        ? `已审批 ${result.approved} 条；${blocked} 条须完成工人、甲方、公司三方核验`
+        : `已批量审批 ${result.approved} 条`);
     } catch (e) { showToast(e.message, 'err'); }
   };
 
