@@ -9,9 +9,13 @@ import {
 
 export const NAV_ITEMS = [
   { key: 'client_bi',       icon: BarChart3, labelKey: 'nav.client_bi',      roles: ['client'] },
-  { key: 'dashboard',       icon: LayoutDashboard, labelKey: 'nav.dashboard',       roles: ['admin','hr','wh','fin','mgr','sup'] },
+  { key: 'dashboard',       icon: LayoutDashboard, labelKey: 'nav.dashboard',       roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  { key: 'executive', icon: Gauge, label: '集团董事长 / CEO', roles: ['admin','ceo','chair','operations_director'] },
+  { key: 'relationship_scorecards', icon: Star, label: '合作方 / 人员评分', roles: ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'employees',       icon: Users, labelKey: 'nav.employees',       roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'hr_management',   icon: UserCog, label: '人事管理', roles: ['admin','hr','wh','fin','mgr','sup'] },
+  { key: 'overtime_rewards', icon: Trophy, label: '加班奖励积分', roles: ['admin','hr','wh','mgr','warehouse_manager','team_leader'] },
+  { key: 'management_reports', icon: ScrollText, label: '周报 / 月报 / 通告', roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'personnel_changes', icon: ClipboardList, label: '工人变更汇总', roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'timesheets',      icon: Clock3, labelKey: 'nav.timesheets',       roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'verifications',   icon: ClipboardList, label: '三方核验', roles: ['admin','hr','wh','fin','mgr','sup','worker','client'] },
@@ -22,7 +26,7 @@ export const NAV_ITEMS = [
   { key: 'containers',      icon: Container, labelKey: 'nav.containers',       roles: ['admin','hr','wh','mgr'] },
   { key: 'operations',      icon: ClipboardList, labelKey: 'nav.operations',       roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'warehouse_terminal', icon: QrCode, label: '仓库终端', roles: ['admin','hr','wh','mgr'] },
-  { key: 'performance',     icon: Trophy, labelKey: 'nav.performance',      roles: ['admin','hr','wh','fin','mgr','sup','worker'] },
+  { key: 'performance',     icon: Trophy, labelKey: 'nav.performance',      roles: ['admin','hr','wh','fin','mgr','sup','worker','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'client_preview',  icon: BarChart3, labelKey: 'nav.client_preview', roles: ['admin','hr','mgr'] },
   { sep: true },
   { key: 'dispatch',        icon: Send, labelKey: 'nav.dispatch',         roles: ['admin','hr','mgr'] },

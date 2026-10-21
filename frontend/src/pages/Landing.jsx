@@ -14,12 +14,12 @@ const T = {
     hero: {
       kicker: 'IWO · Integrated Warehouse Operations',
       title: 'Lagerlogistik, die planbar liefert.',
-      sub: 'Personaldienstleistung und Betriebsführung für Amazon- und TEMU-Lager, Container-Be- und Entladung sowie Logistikprojekte – mit starkem Management, belastbaren Daten und einem verlässlichen Partnernetzwerk.',
+      sub: 'Flexible Teams und klare Abläufe für Fulfillment, Containerhandling und Lagerbetrieb.',
       cta1: 'Personal anfragen', cta2: 'Jetzt bewerben',
     },
     services: {
       title: 'Leistungen',
-      sub: 'Vom einzelnen Modul bis zur Betriebsführung vor Ort. Sie behalten Geschäftshoheit, Prognosen, Budget und Abnahme.',
+      sub: 'Lagerbetrieb, Containerhandling und flexible Teams – klar nach Leistungsumfang organisiert.',
       items: [
         ['Amazon & TEMU Lager', 'Wareneingang, Kommissionierung, Verpackung, FBA-Vorbereitung, Retouren – mit geschulten, mehrsprachigen Teams.'],
         ['Container Be- & Entladung', '20′/40′/45′ und LKW, lose oder palettiert, inkl. Sortierung und Palettierung. Abrechnung pro Container, Palette oder Stück.'],
@@ -31,7 +31,7 @@ const T = {
     },
     approach: {
       title: 'Unser Ansatz',
-      lead: 'Kunden kaufen bei uns keine Köpfe, sondern Betriebsfähigkeit: im vereinbarten Leistungsumfang stabil Qualität, Termintreue und Stückkostenziele erreichen.',
+      lead: 'Wir planen Teams, steuern Abläufe und messen Leistung und Qualität passend zum vereinbarten Modul.',
       flow: ['Bedarf', 'Arbeitsauftrag', 'Ressourcenplan', 'Ausführung & Nachweis', 'Abrechnung', 'Bessere Entscheidung'],
       pillars: [
         ['Starkes Management', 'Ein Team, das die Ausführung selbstständig organisiert: Site Manager, Teamleitung, Daten & Qualität, Einkauf/Partner.'],
@@ -46,7 +46,7 @@ const T = {
         ['Tag 31–60', 'Zeitstandards, Kosten und Kapazitäten berechnen, Einsatzplanung vorschlagen'],
         ['Tag 61–90', 'Verbesserungen erproben, Finanzen prüfen, SOP V2 und Übertragungsplan'],
       ],
-      compliance: 'Rechtssicher aufgestellt: Personalüberlassung und Werkvertrag werden je Modul getrennt geführt (tatsächliche Arbeitgeber- und Weisungsverhältnisse, § 1 AÜG). Personenbezogene Daten verarbeiten wir zweckgebunden und datensparsam nach DSGVO.',
+      compliance: 'Personalüberlassung und eigenständige Werkmodule werden getrennt nach tatsächlicher Durchführung dokumentiert.',
     },
     business: {
       title: 'Für Unternehmen', sub: 'Beschreiben Sie Ihren Bedarf – wir melden uns in der Regel innerhalb eines Werktags mit Rückfragen oder einem Angebot.',
@@ -76,12 +76,12 @@ const T = {
     hero: {
       kicker: 'IWO · 仓储运营整合',
       title: '强管理、强数据、强供应链',
-      sub: '为 Amazon、TEMU 仓库提供人力与驻场运营服务，承接装卸柜与仓储项目——从现场执行到可复制的交付能力。',
+      sub: '为仓库作业、装卸柜与驻场运营提供灵活团队和清晰交付。',
       cta1: '企业需求咨询', cta2: '我要求职',
     },
     services: {
       title: '服务范围',
-      sub: '从单一作业模块到整仓驻场管理。客户保留业务所有权、预测输入、预算审批和验收权。',
+      sub: '覆盖仓内作业、装卸柜与灵活用工，按约定范围组织交付。',
       items: [
         ['Amazon / TEMU 仓内作业', '收货、拣货、打包、FBA 备货、退货处理，培训上岗的多语言团队。'],
         ['装卸柜', '20/40/45 尺柜及 LKW，散装或托装，含分拣打托；可按柜、托或件计费。'],
@@ -93,7 +93,7 @@ const T = {
     },
     approach: {
       title: '我们的理念',
-      lead: '客户购买的不是人数，而是运营能力：在约定的业务范围、预测与资源条件下，稳定达到质量、时效和单位成本目标。',
+      lead: '我们按业务模块组织团队、现场流程、效率和质量数据，范围与结算口径清楚。',
       flow: ['需求', '工单', '资源计划', '执行与证据', '结算', '更好的决策'],
       pillars: [
         ['强管理', '能独立组织执行的管理团队：项目负责人、班组负责人、数据与质量负责人、采购/供应商接口。'],
@@ -108,7 +108,7 @@ const T = {
         ['第 31–60 天', '形成工时标准、成本与供应商容量，给出排产建议'],
         ['第 61–90 天', '改善实验、财务复核、SOP V2 与复制清单'],
       ],
-      compliance: '合规经营：人员派遣与独立承包按模块分别记录实际雇主与指挥关系（AÜG §1）；个人数据遵循 GDPR 目的限制与数据最小化原则。',
+      compliance: '人员派遣与独立承包模块按实际雇主、指挥关系和履约方式分别记录。',
     },
     business: {
       title: '企业合作', sub: '留下您的需求，我们通常在一个工作日内联系您，确认细节并提供报价。',
@@ -137,11 +137,11 @@ const T = {
     hero: {
       kicker: 'IWO · Integrated Warehouse Operations',
       title: 'Warehouse operations that deliver as planned.',
-      sub: 'Staffing and on-site operations for Amazon and TEMU warehouses, container loading and unloading, and logistics projects – built on strong management, reliable data and a dependable partner network.',
+      sub: 'Flexible teams and on-site operations for fulfilment, container handling and warehouse projects.',
       cta1: 'Request staff', cta2: 'Apply now',
     },
     services: {
-      title: 'Services', sub: 'From a single module to full on-site operations. You keep business ownership, forecasts, budget approval and acceptance.',
+      title: 'Services', sub: 'Warehouse operations, container handling and flexible teams within a clear scope.',
       items: [
         ['Amazon & TEMU warehouses', 'Receiving, picking, packing, FBA prep and returns – with trained, multilingual teams.'],
         ['Container loading & unloading', '20/40/45 ft and trucks, loose or palletised, incl. sorting and palletising. Billed per container, pallet or piece.'],
@@ -153,7 +153,7 @@ const T = {
     },
     approach: {
       title: 'Our approach',
-      lead: 'Clients do not buy headcount from us – they buy operational capability: consistently hitting quality, lead-time and unit-cost targets within the agreed scope.',
+      lead: 'We plan teams, run workflows and track service quality and output within the agreed scope.',
       flow: ['Demand', 'Work order', 'Resource plan', 'Execution & evidence', 'Settlement', 'Better decisions'],
       pillars: [
         ['Strong management', 'A team that runs execution independently: site manager, team leads, data & quality, purchasing/partners.'],
@@ -168,7 +168,7 @@ const T = {
         ['Day 31–60', 'Time standards, costs and capacity; resource plan proposals'],
         ['Day 61–90', 'Improvement trials, financial review, SOP V2 and roll-out plan'],
       ],
-      compliance: 'Compliant by design: staff leasing and contracted modules are recorded separately with actual employer and instruction relations (§ 1 AÜG). Personal data is processed purpose-bound and minimised under the GDPR.',
+      compliance: 'Staff leasing and independently managed service modules are documented separately by their actual delivery model.',
     },
     business: {
       title: 'For companies', sub: 'Tell us what you need – we usually get back to you within one business day with questions or a quote.',
@@ -272,7 +272,7 @@ export default function Landing({ onLogin }) {
             <button className="lp-btn" onClick={() => go('jobs')}>{t.hero.cta2}</button>
           </div>
           <div className="lp-flow">
-            {t.approach.flow.map((s, i) => <span key={s}>{s}{i < t.approach.flow.length - 1 && <em>→</em>}</span>)}
+            {t.approach.flow.slice(0, 4).map((s, i) => <span key={s}>{s}{i < Math.min(t.approach.flow.length, 4) - 1 && <em>→</em>}</span>)}
           </div>
         </div>
       </section>
@@ -281,7 +281,7 @@ export default function Landing({ onLogin }) {
         <div className="lp-wrap">
           <h2>{t.services.title}</h2><p className="lp-sub">{t.services.sub}</p>
           <div className="lp-grid3">
-            {t.services.items.map(([h, d], i) => (
+            {t.services.items.slice(0, 3).map(([h, d], i) => (
               <div key={h} className="lp-card"><div className="lp-num">0{i + 1}</div><h3>{h}</h3><p>{d}</p></div>
             ))}
           </div>
@@ -293,11 +293,7 @@ export default function Landing({ onLogin }) {
           <h2>{t.approach.title}</h2>
           <p className="lp-lead">{t.approach.lead}</p>
           <div className="lp-grid2">
-            {t.approach.pillars.map(([h, d]) => <div key={h} className="lp-pillar"><h3>{h}</h3><p>{d}</p></div>)}
-          </div>
-          <h3 className="lp-h3">{t.approach.pilotTitle}</h3>
-          <div className="lp-steps">
-            {t.approach.pilot.map(([d, s]) => <div key={d} className="lp-step"><div className="lp-step-d">{d}</div><div>{s}</div></div>)}
+            {t.approach.pillars.slice(0, 2).map(([h, d]) => <div key={h} className="lp-pillar"><h3>{h}</h3><p>{d}</p></div>)}
           </div>
           <p className="lp-note">{t.approach.compliance}</p>
         </div>

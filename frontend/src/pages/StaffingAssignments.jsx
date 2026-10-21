@@ -107,7 +107,7 @@ function StaffScopeAssignmentsPanel({ token, user }) {
     ? [['region', '区域']]
     : form.staff_role === 'warehouse_manager'
       ? [['customer', '甲方客户'], ['warehouse', '仓库']]
-      : [['warehouse', '仓库']];
+      : [['work_package', '工作包']];
   const targetOptions = form.scope_type === 'region'
     ? (data?.regions || []).map(item => [item.code, item.name])
     : form.scope_type === 'customer'
@@ -190,7 +190,7 @@ function StaffScopeAssignmentsPanel({ token, user }) {
       {notice && <div role="status" style={{ ...cardStyle, marginTop: 14, color: '#257044', borderColor: '#77b68c' }}>{notice}</div>}
       {canManage && <form onSubmit={submit} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginTop: 16 }}>
         <Field label="经理账号">
-          <Select value={form.user_id} required onChange={event => setForm({ ...form, user_id: event.target.value })} options={(data?.staff_users || []).map(item => [String(item.id), item.display_name + ' · ' + (item.role === 'wh' ? '仓库账号' : '管理账号')])} placeholder={data?.staff_users?.length ? '选择账号' : '暂无可任命账号'} />
+          <Select value={form.user_id} required onChange={event => setForm({ ...form, user_id: event.target.value })} options={(data?.staff_users || []).map(item => [String(item.id), item.display_name + ' · ' + ({ mgr: '运营经理', wh: '仓管', regional_manager: '区域经理', warehouse_manager: '驻仓经理', team_leader: '驻仓组长' }[item.role] || item.role)])} placeholder={data?.staff_users?.length ? '选择账号' : '暂无可任命账号'} />
         </Field>
         <Field label="组织职责">
           <Select value={form.staff_role} required onChange={event => {
@@ -199,7 +199,7 @@ function StaffScopeAssignmentsPanel({ token, user }) {
               ? [['region', '区域']]
               : role === 'warehouse_manager'
                 ? [['customer', '甲方客户'], ['warehouse', '仓库']]
-                : [['warehouse', '仓库']];
+                : [['work_package', '工作包']];
             setForm({ ...form, staff_role: role, scope_type: types[0][0], target: '' });
           }} options={[
             ['regional_manager', '区域经理'],

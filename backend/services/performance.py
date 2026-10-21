@@ -58,15 +58,18 @@ def _clock_hours(events: list[ClockEvent]) -> float:
     return round(total, 2)
 
 
-def _fallback_hours(db: Session, emp_ids: set, date_from: date, date_to: date) -> dict:
+def _fallback_hours(db: Session, emp_ids: set, date_from: date, date_to: date, *, tripartite_verified_only: bool = True) -> dict:
     """{(employee_id, date): (hours, source)} from timesheets, then clock events."""
     out: dict = {}
     if not emp_ids:
         return out
-    for ts in db.scalars(select(Timesheet).where(
-            Timesheet.employee_id.in_(emp_ids), Timesheet.work_date >= date_from,
-            Timesheet.work_date <= date_to, Timesheet.approval_status == "booked",
-            timesheet_tripartite_verified_condition())).all():
+    timesheet_stmt = select(Timesheet).where(
+        Timesheet.employee_id.in_(emp_ids), Timesheet.work_date >= date_from,
+        Timesheet.work_date <= date_to, Timesheet.approval_status == "booked",
+    )
+    if tripartite_verified_only:
+        timesheet_stmt = timesheet_stmt.where(timesheet_tripartite_verified_condition())
+    for ts in db.scalars(timesheet_stmt).all():
         key = (ts.employee_id, ts.work_date)
         h = out.get(key, (0.0, "timesheet"))[0]
         out[key] = (h + (ts.hours or 0.0), "timesheet")
@@ -97,6 +100,7 @@ def compute_performance(
     confirmed_only: bool = False,
     w_efficiency: float = 0.7,
     w_quality: float = 0.3,
+    tripartite_verified_only: bool = True,
 ) -> list[dict]:
     if group_by not in GROUP_BY_OPTIONS:
         group_by = "employee"
@@ -104,7 +108,9 @@ def compute_performance(
     stmt = select(OperationLog).where(
         OperationLog.work_date >= date_from, OperationLog.work_date <= date_to,
         OperationLog.status.in_(statuses), OperationLog.employee_id.is_not(None),
-        operation_tripartite_verified_condition())
+    )
+    if tripartite_verified_only:
+        stmt = stmt.where(operation_tripartite_verified_condition())
     if isinstance(warehouse_code, (list, tuple, set)):
         stmt = stmt.where(OperationLog.warehouse_code.in_(list(warehouse_code) or [""]))
     elif warehouse_code:
@@ -121,7 +127,7 @@ def compute_performance(
 
     types = {t.id: t for t in db.scalars(select(OperationType)).all()}
     emp_ids = {l.employee_id for l in logs}
-    fallback = _fallback_hours(db, emp_ids, date_from, date_to)
+    fallback = _fallback_hours(db, emp_ids, date_from, date_to, tripartite_verified_only=tripartite_verified_only)
 
     # ── 1. Allocate actual hours per log (employee-day level) ────────────
     by_day: dict = defaultdict(list)

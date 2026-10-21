@@ -217,3 +217,43 @@ class HRDataAccessLog(Base):
     record_count: Mapped[int] = mapped_column(Integer, default=0)
     fields_json: Mapped[str] = mapped_column(Text, default="[]")
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class OvertimeMonthlyRule(Base):
+    """Employee-specific contract-hours and internal reward multiplier for one month."""
+    __tablename__ = "overtime_monthly_rules"
+    __table_args__ = (UniqueConstraint("employee_id", "period", name="uq_overtime_monthly_rule"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    period: Mapped[str] = mapped_column(String(7), nullable=False, index=True)
+    contracted_hours: Mapped[float] = mapped_column(Float, nullable=False)
+    conversion_base: Mapped[float] = mapped_column(Float, nullable=False)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
+    updated_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
+class MonthlyRewardPointAccrual(Base):
+    """Approved-time snapshot converted to company-only reward points, never payroll."""
+    __tablename__ = "monthly_reward_point_accruals"
+    __table_args__ = (UniqueConstraint("employee_id", "period", name="uq_monthly_reward_points"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    period: Mapped[str] = mapped_column(String(7), nullable=False, index=True)
+    contracted_hours: Mapped[float] = mapped_column(Float, nullable=False)
+    approved_hours: Mapped[float] = mapped_column(Float, nullable=False)
+    overtime_hours: Mapped[float] = mapped_column(Float, nullable=False)
+    conversion_base: Mapped[float] = mapped_column(Float, nullable=False)
+    reward_points: Mapped[float] = mapped_column(Float, nullable=False)
+    source_timesheet_count: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    calculated_by: Mapped[Optional[str]] = mapped_column(String(100))
+    approved_by: Mapped[Optional[str]] = mapped_column(String(100))
+    approved_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    decision_note: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())

@@ -15,10 +15,19 @@
   "鹏"  / "志朋"           → SUP-003 (志朋组)
   ""   (无标记)            → SUP-005 (Kamal, 剩余结算)
 
-Environment variables (all optional):
-  ADMIN_PASSWORD    Override initial admin password (default: admin123)
-  FORCE_RESEED      Set to "1" to reset all seed user passwords on startup
-                    (only for development/test environments)
+Seeded login accounts are created only when their environment password is set.
+No default passwords are embedded here, and startup never resets an existing account password.
+
+Environment variables:
+  ADMIN_PASSWORD             Initial admin password; required to seed the admin login
+  SEED_PASSWORD_HR           Optional initial password for the HR demo login
+  SEED_PASSWORD_FINANCE      Optional initial password for the finance demo login
+  SEED_PASSWORD_WH_UNA       Optional initial password for the warehouse demo login
+  SEED_PASSWORD_SUP001       Optional initial password for the supplier demo login
+  SEED_PASSWORD_MGR          Optional initial password for the manager demo login
+  SEED_PASSWORD_ZHOUYANG     Optional initial password for the employee demo login
+  SEED_PASSWORD_TEST_RUHR_EAST / SEED_PASSWORD_TEST_SUP003
+                             Optional local/test demo login passwords
 """
 from __future__ import annotations
 import os
@@ -58,21 +67,36 @@ def _hash(pw: str) -> str:
     return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
 
 
-# Allow overriding the initial admin password via env var.
-_ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
+# Seed users are metadata only. An account is created only when its per-user
+# bootstrap secret is explicitly supplied; startup never resets an existing password.
+SEED_PASSWORD_ENV = {
+    "admin": "ADMIN_PASSWORD",
+    "hr": "SEED_PASSWORD_HR",
+    "finance": "SEED_PASSWORD_FINANCE",
+    "wh_una": "SEED_PASSWORD_WH_UNA",
+    "sup001": "SEED_PASSWORD_SUP001",
+    "mgr": "SEED_PASSWORD_MGR",
+    "zhouyang": "SEED_PASSWORD_ZHOUYANG",
+    "test_ruhr_east": "SEED_PASSWORD_TEST_RUHR_EAST",
+    "test_sup003": "SEED_PASSWORD_TEST_SUP003",
+}
 
 USERS = [
-    {"username": "admin",    "password": _ADMIN_PASSWORD, "display_name": "系统管理员",  "role": "admin"},
-    {"username": "hr",       "password": "hr123",          "display_name": "HR王芳",       "role": "hr"},
-    {"username": "finance",  "password": "fin123",         "display_name": "财务李梅",     "role": "fin"},
-    {"username": "wh_una",   "password": "una123",         "display_name": "UNA仓管李强",  "role": "wh",  "bound_warehouse": "UNA"},
-    {"username": "sup001",   "password": "sup123",         "display_name": "德信负责人",   "role": "sup"},
-    {"username": "mgr",      "password": "mgr123",         "display_name": "运营经理陈杰", "role": "mgr"},
-    # 周阳 — 小时工账号（用户名/密码登录后打卡）
-    {"username": "zhouyang", "password": "zy2026",         "display_name": "周阳",         "role": "worker", "account_category": "employee"},
-    {"username": "test_ruhr_east", "password": "test123", "display_name": "测试鲁尔东主管", "role": "mgr", "bound_zone": "鲁尔东"},
-    {"username": "test_sup003", "password": "test123", "display_name": "测试志朋供应商", "role": "sup", "bound_supplier_code": "SUP-003"},
+    {"username": "admin", "display_name": "系统管理员", "role": "admin"},
+    {"username": "hr", "display_name": "HR王芳", "role": "hr"},
+    {"username": "finance", "display_name": "财务李梅", "role": "fin"},
+    {"username": "wh_una", "display_name": "UNA仓管李强", "role": "wh", "bound_warehouse": "UNA"},
+    {"username": "sup001", "display_name": "德信负责人", "role": "sup"},
+    {"username": "mgr", "display_name": "运营经理陈杰", "role": "mgr"},
+    {"username": "zhouyang", "display_name": "周阳", "role": "worker", "account_category": "employee"},
+    {"username": "test_ruhr_east", "display_name": "测试鲁尔东主管", "role": "mgr", "bound_zone": "鲁尔东"},
+    {"username": "test_sup003", "display_name": "测试志朋供应商", "role": "sup", "bound_supplier_code": "SUP-003"},
 ]
+
+def _seed_password(username: str) -> str | None:
+    env_name = SEED_PASSWORD_ENV.get(username)
+    password = os.environ.get(env_name, "").strip() if env_name else ""
+    return password or None
 
 SUPPLIERS = [
     # ── 原有供应商 ────────────────────────────────────────────────────────────
@@ -226,16 +250,16 @@ OPERATION_TYPES = [
 
 
 def run_seed(db: Session) -> None:
-    force_reseed = os.environ.get("FORCE_RESEED", "").strip() == "1"
-
     # ── Users ────────────────────────────────────────────────────────────────
     for u in USERS:
+        initial_password = _seed_password(u["username"])
         existing = db.scalar(select(User).where(User.username == u["username"]))
         if existing is None:
-            pw_hash = _hash(u["password"])
+            if not initial_password:
+                continue
             user = User(
                 username=u["username"],
-                password_hash=pw_hash,
+                password_hash=_hash(initial_password),
                 display_name=u["display_name"],
                 role=u["role"],
                 account_category=u.get("account_category", "non_employee"),
@@ -244,16 +268,14 @@ def run_seed(db: Session) -> None:
             )
             db.add(user)
         else:
-            # Accounts left over from an older schema may lack a password hash / role / name
-            # (columns were just added by the migration). Repair them so they can log in.
-            if force_reseed or not existing.password_hash:
-                existing.password_hash = _hash(u["password"])
-                existing.is_active = True
-                existing.role = u["role"]
+            # Bootstrap credentials can repair an empty legacy hash once, but cannot
+            # reset passwords, reactivate accounts, or elevate roles on restart.
+            if not existing.password_hash and initial_password:
+                existing.password_hash = _hash(initial_password)
             if not existing.display_name:
                 existing.display_name = u["display_name"]
-            if u["username"] == "admin" and existing.role != "admin":
-                existing.role = "admin"
+            if not existing.role:
+                existing.role = u["role"]
             if existing.is_active is None:
                 existing.is_active = True
             if u.get("bound_warehouse") and not existing.bound_warehouse:
@@ -320,7 +342,7 @@ def run_seed(db: Session) -> None:
     for grade in POSITION_GRADE_SEED:
         if db.scalar(select(PositionGrade.id).where(PositionGrade.code == grade["code"])) is None:
             db.add(PositionGrade(**grade, is_active=True, created_by="system"))
-    official_minimum_wage_url = "https://www.gesetze-im-internet.de/milog/"
+    official_minimum_wage_url = "https://www.gesetze-im-internet.de/milov5/BJNR10C0A0025.html"
     for rule in MINIMUM_WAGE_SEED:
         if db.scalar(select(MinimumWageRule.id).where(
             MinimumWageRule.scope == rule["scope"],

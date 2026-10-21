@@ -22,6 +22,7 @@ from backend.models.operation import OperationLog
 from backend.models.supplier import Supplier
 from backend.models.timesheet import Timesheet
 from backend.models.user import User
+from backend.models.relationship_management import EntityRestriction
 from backend.models.verification import VerificationCase
 from backend.models.warehouse import Warehouse
 from backend.services.access import (
@@ -34,7 +35,7 @@ from backend.services.access import (
 
 router = APIRouter(prefix="/api/v1/staffing", tags=["staffing"])
 
-READ_ROLES = {"admin", "hr", "mgr", "wh", "sup", "worker"}
+READ_ROLES = {"admin", "hr", "mgr", "wh", "sup", "worker", "operations_director", "regional_manager", "warehouse_manager", "team_leader"}
 WRITE_ROLES = {"admin", "hr", "mgr"}
 EMPLOYER_TYPES = Literal["our_company", "subcontractor"]
 PROJECT_DURATIONS = Literal["ongoing", "short_term"]
@@ -256,6 +257,33 @@ def _apply_assignment(
         warehouse=package.warehouse_code,
         biz_line=employee.biz_line,
     )
+    if body.status in {"planned", "active"} and not closing_existing:
+        today = business_date()
+        customer_hold = db.scalar(select(EntityRestriction.id).where(
+            EntityRestriction.entity_type == "customer",
+            EntityRestriction.entity_id == package.customer_id,
+            EntityRestriction.status == "active",
+            EntityRestriction.effective_from <= today,
+            EntityRestriction.expires_on >= today,
+        ))
+        employee_hold = db.scalar(select(EntityRestriction.id).where(
+            EntityRestriction.entity_type == "employee",
+            EntityRestriction.entity_id == employee.id,
+            EntityRestriction.status == "active",
+            EntityRestriction.effective_from <= today,
+            EntityRestriction.expires_on >= today,
+        ))
+        supplier_hold = None
+        if body.employer_type == "subcontractor":
+            supplier_hold = db.scalar(select(EntityRestriction.id).where(
+                EntityRestriction.entity_type == "supplier",
+                EntityRestriction.entity_id == body.supplier_id,
+                EntityRestriction.status == "active",
+                EntityRestriction.effective_from <= today,
+                EntityRestriction.expires_on >= today,
+            ))
+        if customer_hold or employee_hold or supplier_hold:
+            raise HTTPException(409, "Active reviewed restriction prevents a new or continuing assignment; HR must clear the hold first")
     if body.employer_type == "subcontractor" and body.status in {"planned", "active"}:
         supplier = db.get(Supplier, body.supplier_id)
         if supplier is None or supplier.status != "active":
@@ -302,10 +330,11 @@ def _apply_assignment(
 
 
 
+SCOPE_MANAGED_ACCOUNT_ROLES = {"mgr", "wh", "regional_manager", "warehouse_manager", "team_leader"}
 SCOPE_TARGET_TYPES = {
     "regional_manager": {"region"},
     "warehouse_manager": {"customer", "warehouse"},
-    "team_leader": {"warehouse"},
+    "team_leader": {"work_package"},
 }
 SCOPE_TARGET_COLUMNS = {
     "region": "region_code",
@@ -316,7 +345,7 @@ SCOPE_TARGET_COLUMNS = {
 
 
 def _scope_authorize(user: User, *, write: bool = False) -> None:
-    roles = {"admin", "hr"} if write else {"admin", "hr", "mgr", "wh"}
+    roles = {"admin", "hr"} if write else {"admin", "hr", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager", "team_leader"}
     require_roles(user, roles)
     if user.role in {"admin", "hr"} and getattr(user, "bound_supplier_id", None):
         raise HTTPException(403, "Supplier-scoped accounts cannot manage staff appointments")
@@ -503,7 +532,7 @@ def get_staff_scope_master_data(
 
     if user.role in {"admin", "hr"}:
         staff_users = db.scalars(
-            select(User).where(User.is_active.is_(True), User.role.in_({"mgr", "wh"}))
+            select(User).where(User.is_active.is_(True), User.role.in_(SCOPE_MANAGED_ACCOUNT_ROLES))
             .order_by(User.display_name)
         ).all()
         users_payload = [
@@ -558,10 +587,15 @@ def create_staff_scope_assignment(
 ):
     _scope_authorize(user, write=True)
     assigned_user = db.get(User, body.user_id)
-    if assigned_user is None or not assigned_user.is_active or assigned_user.role not in {"mgr", "wh"}:
-        raise HTTPException(422, "Select an active manager or warehouse account")
-    if body.staff_role == "regional_manager" and assigned_user.role != "mgr":
-        raise HTTPException(422, "Regional manager appointments require a management account")
+    if assigned_user is None or not assigned_user.is_active or assigned_user.role not in SCOPE_MANAGED_ACCOUNT_ROLES:
+        raise HTTPException(422, "Select an active management account")
+    compatible_roles = {
+        "regional_manager": {"mgr", "regional_manager"},
+        "warehouse_manager": {"wh", "warehouse_manager"},
+        "team_leader": {"wh", "team_leader"},
+    }
+    if assigned_user.role not in compatible_roles[body.staff_role]:
+        raise HTTPException(422, "Appointment role must match the account's management role")
     target_fields, _ = _scope_write_target(db, user, body)
     target_value = target_fields[SCOPE_TARGET_COLUMNS[body.scope_type]]
     if _scope_duplicate(

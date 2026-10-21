@@ -6,7 +6,7 @@ import { NAV_ITEMS } from '../../router/index.jsx';
 import { useTheme } from '../../context/ThemeContext.jsx';
 import { HardHat, LogOut, Moon, Sun } from 'lucide-react';
 
-const ROLE_COLORS = { client:'#0ea5a4',admin:'#4f6ef7',hr:'#a78bfa',wh:'#f5a623',fin:'#2dd4a0',mgr:'#ff6b9d',sup:'#f0526c',worker:'#38bdf8' };
+const ROLE_COLORS = { client:'#0ea5a4',admin:'#4f6ef7',hr:'#a78bfa',wh:'#f5a623',fin:'#2dd4a0',mgr:'#ff6b9d',sup:'#f0526c',worker:'#38bdf8',chair:'#6d5ce8',ceo:'#7b61ff',operations_director:'#ef7b45',regional_manager:'#ef9a3d',warehouse_manager:'#dea336',team_leader:'#48a898' };
 const NAV_PERMISSION = { employees: 'employees.read', hr_management: 'hr.roster.read', personnel_changes: 'changes.read', templates: 'personnel.read' };
 
 function useUnreadCount(token, enabled = true) {

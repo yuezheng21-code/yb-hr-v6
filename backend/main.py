@@ -207,6 +207,9 @@ from backend.routers import operations as operations_v7
 from backend.routers import client_bi as client_bi_v7
 from backend.routers import personnel as personnel_v7
 from backend.routers import hr_management as hr_management_v1
+from backend.routers import management_reporting as management_reporting_v1
+from backend.routers import executive as executive_v1
+from backend.routers import relationship_management as relationship_management_v1
 from backend.routers import website as website_v7
 from backend.routers import external as external_v7
 from backend.routers import finance as finance_v7
@@ -240,6 +243,9 @@ app.include_router(operations_v7.router)
 app.include_router(client_bi_v7.router)
 app.include_router(personnel_v7.router)
 app.include_router(hr_management_v1.router)
+app.include_router(management_reporting_v1.router)
+app.include_router(executive_v1.router)
+app.include_router(relationship_management_v1.router)
 app.include_router(website_v7.public_router)
 app.include_router(website_v7.leads_router)
 app.include_router(external_v7.router)

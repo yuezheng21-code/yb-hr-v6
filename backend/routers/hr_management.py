@@ -27,6 +27,7 @@ from backend.models.hr_management import (
     EmployeeOnboardingTask, EmployeeTrainingRecord, HRDataAccessLog,
     MinimumWageRule, PositionGrade, TalentDemandMatch, TalentSourceEvent,
     TimeAccountEntry, VacationBalanceAdjustment,
+    OvertimeMonthlyRule, MonthlyRewardPointAccrual,
 )
 from backend.services.access import (
     business_date, effective_warehouse_codes, permissions, require_employee_access,
@@ -1315,3 +1316,282 @@ def restore_archived_document(document_id: int, user: User = Depends(get_current
     db.commit()
     return {"ok": True, "id": document.id}
 
+
+
+def _overtime_period_range(period: str) -> tuple[date, date]:
+    try:
+        year_text, month_text = period.split("-", 1)
+        year, month = int(year_text), int(month_text)
+        if len(year_text) != 4 or len(month_text) != 2 or not (2000 <= year <= 2100 and 1 <= month <= 12):
+            raise ValueError
+    except (AttributeError, TypeError, ValueError):
+        raise HTTPException(400, "月份格式必须为 YYYY-MM")
+    start = date(year, month, 1)
+    end = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    return start, end
+
+
+def _overtime_roster(db, user: User) -> list[Employee]:
+    require_permission(user, "hr.overtime.read")
+    rows = db.scalars(scoped_employees(select(Employee).where(Employee.source_type == "own"), user)
+                      .order_by(Employee.name, Employee.id)).all()
+    return rows
+
+
+def _overtime_hours(db, user: User, employee_ids: list[int], start: date, end: date) -> dict[int, tuple[float, int]]:
+    if not employee_ids:
+        return {}
+    stmt = select(
+        Timesheet.employee_id,
+        func.coalesce(func.sum(Timesheet.hours), 0.0),
+        func.count(Timesheet.id),
+    ).where(
+        Timesheet.employee_id.in_(employee_ids),
+        Timesheet.approval_status == "booked",
+        Timesheet.work_date >= start,
+        Timesheet.work_date < end,
+    )
+    visible = effective_warehouse_codes(db, user)
+    if visible is not None:
+        stmt = stmt.where(Timesheet.warehouse_code.in_(sorted(visible) or [""]))
+    return {
+        int(employee_id): (float(hours or 0), int(count or 0))
+        for employee_id, hours, count in db.execute(
+            stmt.group_by(Timesheet.employee_id)
+        ).all()
+    }
+
+
+class OvertimeMonthlyRuleIn(BaseModel):
+    employee_id: int
+    period: str = Field(..., min_length=7, max_length=7)
+    contracted_hours: float = Field(..., ge=0, le=400)
+    conversion_base: float = Field(..., ge=0, le=1000)
+    notes: Optional[str] = Field(None, max_length=1000)
+
+
+class OvertimeRewardDecisionIn(BaseModel):
+    status: str
+    reason: Optional[str] = Field(None, max_length=1000)
+
+
+@router.get("/overtime-rewards")
+def overtime_rewards(
+    period: str = Query(..., min_length=7, max_length=7),
+    user: User = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Internal reward points from booked overtime; separate from payroll and Zeitkonto hours."""
+    start, end = _overtime_period_range(period)
+    employees = _overtime_roster(db, user)
+    ids = [employee.id for employee in employees]
+    actual = _overtime_hours(db, user, ids, start, end)
+    rules = db.scalars(select(OvertimeMonthlyRule).where(
+        OvertimeMonthlyRule.employee_id.in_(ids or [-1]),
+        OvertimeMonthlyRule.period == period,
+    )).all()
+    rules_by_employee = {row.employee_id: row for row in rules}
+    accruals = db.scalars(select(MonthlyRewardPointAccrual).where(
+        MonthlyRewardPointAccrual.employee_id.in_(ids or [-1]),
+        MonthlyRewardPointAccrual.period == period,
+    )).all()
+    accrual_by_employee = {row.employee_id: row for row in accruals}
+    lifetime_rows = db.execute(select(
+        MonthlyRewardPointAccrual.employee_id,
+        func.coalesce(func.sum(MonthlyRewardPointAccrual.reward_points), 0.0),
+    ).where(
+        MonthlyRewardPointAccrual.employee_id.in_(ids or [-1]),
+        MonthlyRewardPointAccrual.status == "approved",
+    ).group_by(MonthlyRewardPointAccrual.employee_id)).all()
+    lifetime_points = {employee_id: float(points or 0) for employee_id, points in lifetime_rows}
+
+    contracts = db.scalars(select(EmployeeContract).where(
+        EmployeeContract.employee_id.in_(ids or [-1]),
+        EmployeeContract.start_date < end,
+        or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= start),
+        EmployeeContract.status.in_(["active", "amended", "ended"]),
+    ).order_by(EmployeeContract.employee_id, EmployeeContract.start_date.desc(), EmployeeContract.id.desc())).all()
+    contract_by_employee = {}
+    for contract in contracts:
+        contract_by_employee.setdefault(contract.employee_id, contract)
+
+    result = []
+    for employee in employees:
+        rule = rules_by_employee.get(employee.id)
+        accrual = accrual_by_employee.get(employee.id)
+        actual_hours, source_count = actual.get(employee.id, (0.0, 0))
+        contract = contract_by_employee.get(employee.id)
+        default_target = None
+        if contract:
+            month_days = (end - start).days
+            covered_start = max(start, contract.start_date)
+            covered_end = min(end, contract.end_date or (end - timedelta(days=1)))
+            if covered_end >= covered_start:
+                fraction = ((covered_end - covered_start).days + 1) / month_days
+                default_target = round(float(contract.weekly_hours or 0) * 52 / 12 * fraction, 2)
+        contracted = rule.contracted_hours if rule else None
+        base = rule.conversion_base if rule else None
+        overtime = max(0.0, actual_hours - contracted) if contracted is not None else None
+        preview_points = round(overtime * base, 2) if overtime is not None and base is not None else None
+        result.append({
+            "employee_id": employee.id,
+            "emp_no": employee.emp_no,
+            "employee_name": employee.name,
+            "warehouse": employee.primary_warehouse,
+            "period": period,
+            "default_contracted_hours": default_target,
+            "contracted_hours": contracted,
+            "conversion_base": base,
+            "actual_hours": round(actual_hours, 2),
+            "source_timesheet_count": source_count,
+            "overtime_hours": round(overtime, 2) if overtime is not None else None,
+            "reward_points": accrual.reward_points if accrual else preview_points,
+            "lifetime_reward_points": round(lifetime_points.get(employee.id, 0.0), 2),
+            "status": accrual.status if accrual else ("configured" if rule else "not_configured"),
+            "calculated_by": accrual.calculated_by if accrual else None,
+            "approved_by": accrual.approved_by if accrual else None,
+            "rule_notes": rule.notes if rule else None,
+            "decision_note": accrual.decision_note if accrual else None,
+        })
+    return result
+
+
+@router.put("/overtime-reward-rules")
+def save_overtime_reward_rule(
+    body: OvertimeMonthlyRuleIn,
+    user: User = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    require_permission(user, "hr.overtime.configure")
+    start, _ = _overtime_period_range(body.period)
+    employee = _employee_scope(db, body.employee_id, user, "hr.overtime.configure")
+    if employee.source_type != "own":
+        raise HTTPException(400, "公司奖励积分仅适用于本公司自有员工")
+    existing_accrual = db.scalar(select(MonthlyRewardPointAccrual).where(
+        MonthlyRewardPointAccrual.employee_id == employee.id,
+        MonthlyRewardPointAccrual.period == body.period,
+    ))
+    if existing_accrual and existing_accrual.status == "approved":
+        raise HTTPException(409, "已批准的月份已锁定；如需修正，请提交单独的冲正记录")
+    if existing_accrual and existing_accrual.status == "pending":
+        existing_accrual.status = "stale"
+        existing_accrual.decision_note = "本月规则已变更，需要重新计算后再审批"
+    row = db.scalar(select(OvertimeMonthlyRule).where(
+        OvertimeMonthlyRule.employee_id == employee.id,
+        OvertimeMonthlyRule.period == body.period,
+    ))
+    if row is None:
+        row = OvertimeMonthlyRule(
+            employee_id=employee.id,
+            period=body.period,
+            contracted_hours=body.contracted_hours,
+            conversion_base=body.conversion_base,
+            notes=body.notes,
+            created_by=_actor(user),
+            updated_by=_actor(user),
+        )
+        db.add(row)
+    else:
+        row.contracted_hours = body.contracted_hours
+        row.conversion_base = body.conversion_base
+        row.notes = body.notes
+        row.updated_by = _actor(user)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id, "employee_id": row.employee_id, "period": row.period,
+            "contracted_hours": row.contracted_hours, "conversion_base": row.conversion_base}
+
+
+@router.post("/overtime-rewards/calculate")
+def calculate_overtime_reward_points(
+    period: str = Query(..., min_length=7, max_length=7),
+    user: User = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    require_permission(user, "hr.overtime.calculate")
+    start, end = _overtime_period_range(period)
+    employees = _overtime_roster(db, user)
+    employee_by_id = {employee.id: employee for employee in employees}
+    ids = list(employee_by_id)
+    actual = _overtime_hours(db, user, ids, start, end)
+    rules = db.scalars(select(OvertimeMonthlyRule).where(
+        OvertimeMonthlyRule.employee_id.in_(ids or [-1]),
+        OvertimeMonthlyRule.period == period,
+    )).all()
+    updated = 0
+    for rule in rules:
+        accrual = db.scalar(select(MonthlyRewardPointAccrual).where(
+            MonthlyRewardPointAccrual.employee_id == rule.employee_id,
+            MonthlyRewardPointAccrual.period == period,
+        ))
+        if accrual and accrual.status == "approved":
+            continue
+        hours, count = actual.get(rule.employee_id, (0.0, 0))
+        overtime = max(0.0, hours - float(rule.contracted_hours))
+        points = round(overtime * float(rule.conversion_base), 2)
+        if accrual is None:
+            accrual = MonthlyRewardPointAccrual(
+                employee_id=rule.employee_id,
+                period=period,
+                contracted_hours=rule.contracted_hours,
+                approved_hours=hours,
+                overtime_hours=overtime,
+                conversion_base=rule.conversion_base,
+                reward_points=points,
+                source_timesheet_count=count,
+                status="pending",
+                calculated_by=_actor(user),
+            )
+            db.add(accrual)
+        else:
+            accrual.contracted_hours = rule.contracted_hours
+            accrual.approved_hours = hours
+            accrual.overtime_hours = overtime
+            accrual.conversion_base = rule.conversion_base
+            accrual.reward_points = points
+            accrual.source_timesheet_count = count
+            accrual.status = "pending"
+            accrual.calculated_by = _actor(user)
+            accrual.approved_by = None
+            accrual.approved_at = None
+            accrual.decision_note = None
+        updated += 1
+    db.commit()
+    return {"period": period, "calculated": updated, "status": "pending",
+            "points_are_payroll_or_zeitkonto_hours": False}
+
+
+@router.post("/overtime-rewards/{employee_id}/{period}/decision")
+def decide_overtime_reward_points(
+    employee_id: int,
+    period: str,
+    body: OvertimeRewardDecisionIn,
+    user: User = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    require_permission(user, "hr.overtime.approve")
+    _overtime_period_range(period)
+    if body.status not in {"approved", "rejected"}:
+        raise HTTPException(400, "决策状态必须为 approved 或 rejected")
+    if body.status == "rejected" and not (body.reason or "").strip():
+        raise HTTPException(400, "驳回时必须填写原因")
+    _employee_scope(db, employee_id, user, "hr.overtime.approve")
+    accrual = db.scalar(select(MonthlyRewardPointAccrual).where(
+        MonthlyRewardPointAccrual.employee_id == employee_id,
+        MonthlyRewardPointAccrual.period == period,
+    ))
+    if accrual is None:
+        raise HTTPException(404, "该员工该月尚无积分计算记录")
+    if accrual.status != "pending":
+        raise HTTPException(409, "该积分记录已处理或需要重新计算")
+    current_hours, current_count = _overtime_hours(db, user, [employee_id], *(_overtime_period_range(period))).get(employee_id, (0.0, 0))
+    if round(current_hours, 2) != round(float(accrual.approved_hours), 2) or current_count != accrual.source_timesheet_count:
+        raise HTTPException(409, "批准工时在计算后已变化，请重新计算积分")
+    if accrual.calculated_by == _actor(user):
+        raise HTTPException(403, "积分计算人不能审批自己的计算结果")
+    accrual.status = body.status
+    accrual.approved_by = _actor(user)
+    accrual.approved_at = datetime.utcnow()
+    accrual.decision_note = (body.reason or "").strip() or None
+    db.commit()
+    return {"ok": True, "employee_id": employee_id, "period": period, "status": accrual.status}
