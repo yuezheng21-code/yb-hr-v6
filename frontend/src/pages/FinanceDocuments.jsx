@@ -51,19 +51,10 @@ export default function FinanceDocuments({ token, user }) {
   const totals = useMemo(() => ({
     draft: (rows || []).filter(r => r.status === 'draft').length,
     payable: (rows || []).filter(r => ['recorded', 'paid'].includes(r.status) && r.direction === 'payable' && r.status !== 'paid').reduce((a, r) => a + Number(r.gross || 0), 0),
-    cash: (rows || []).filter(r => r.doc_type === 'cash_receipt').reduce((a, r) => a + Number(r.gross || 0), 0),
+    cash: (rows || []).filter(r => r.doc_type === 'cash_receipt' && r.status === 'recorded').reduce((a, r) => a + Number(r.gross || 0), 0),
   }), [rows]);
 
   const chooseType = (type) => setCreateForm(newDocument(type));
-  const create = async () => {
-    try {
-      const body = cleanPayload(createForm);
-      const doc = await api(`${F}/documents`, { method: 'POST', token, body });
-      setCreateForm(null);
-      await load();
-      setActive(doc);
-    } catch (e) { toast(e.message, 'err'); }
-  };
   if (!rows) return <Loading />;
 
   return (
@@ -106,7 +97,8 @@ export default function FinanceDocuments({ token, user }) {
       </div>
       {createForm && <DocumentDrawer
         title="新建费用/票据草稿" data={createForm} setData={setCreateForm} onClose={() => setCreateForm(null)}
-        onSave={create} onRecord={null} canWrite employees={employees} invoices={invoices} token={token} toast={toast} />}
+        onSave={true} onRecord={null} canWrite employees={employees} invoices={invoices} token={token} toast={toast}
+        onSaved={doc => { setCreateForm(null); setActive(doc); load(); }} />}
       {active && <DocumentDrawer
         key={active.id + '-' + active.status} title={TYPES[active.doc_type] || '财务凭证'} data={active} setData={setActive}
         onClose={() => setActive(null)} onSave={null} onRecord={active.status === 'draft' && canWrite ? async () => {
@@ -159,7 +151,7 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
     try {
       const response = await fetch(`${F}/documents/${data.id}/attachments`, { method: 'POST', headers, body: form, credentials: 'same-origin' });
       if (!response.ok) { const err = await response.json().catch(() => ({})); throw new Error(err.detail || '附件上传失败'); }
-      const doc = await response.json(); setData(doc); setMeta({ ...meta, lines: undefined }); toast('附件已上传');
+      const doc = await response.json(); setData(doc); toast('附件已上传');
     } catch (e) { toast(e.message, 'err'); }
   };
   const save = async () => {
@@ -174,10 +166,8 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
     } catch (e) { toast(e.message, 'err'); }
     finally { setSaving(false); }
   };
-  const uploadLabel = data.doc_type === 'cash_receipt' ? '收款凭证附件' : '发票/收据原件';
-  const receiptInvoice = invoices.find(x => x.id === Number(meta.related_invoice_id));
-  const cash = data.doc_type === 'cash_receipt';
-  const receiptAmount = cash ? (lines[0]?.unit_price || 0) : null;
+  const uploadLabel = meta.doc_type === 'cash_receipt' ? '收款凭证附件' : '发票/收据原件';
+  const cash = meta.doc_type === 'cash_receipt';
 
   return (
     <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
@@ -186,9 +176,9 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
         <div className="mz-drawer-b">
           {draft && <div className="mz-card" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12 }}>
             <div className="mz-field" style={{ gridColumn: '1 / -1' }}><label>选择票据模板</label><select className="mz-select" value={meta.doc_type} onChange={e => {
-              const type = e.target.value; updateMeta('doc_type', type); updateMeta('direction', type === 'cash_receipt' ? 'receivable' : 'payable');
+              const type = e.target.value; const wasCash = meta.doc_type === 'cash_receipt'; updateMeta('doc_type', type); updateMeta('direction', type === 'cash_receipt' ? 'receivable' : 'payable');
               if (type === 'cash_receipt') { updateMeta('payment_method', 'cash'); updateMeta('tax_treatment', 'no_vat'); setLines([initialLine(true)]); }
-              else if (data.doc_type === 'cash_receipt') { updateMeta('payment_method', 'bank_transfer'); updateMeta('tax_treatment', 'standard'); setLines([initialLine(false)]); }
+              else if (wasCash) { updateMeta('payment_method', 'bank_transfer'); updateMeta('tax_treatment', 'standard'); setLines([initialLine(false)]); }
             }}>{Object.entries(TYPES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div>
             <div className="mz-field"><label>{cash ? '付款方/收款方公司' : meta.doc_type === 'reimbursement_voucher' ? '报销员工' : '公司/供应商名称'}</label>
               {meta.doc_type === 'reimbursement_voucher'
@@ -208,15 +198,15 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
             <div className="mz-field"><label>付款/收款方式</label><select className="mz-select" value={meta.payment_method || ''} onChange={e => updateMeta('payment_method', e.target.value)}>
               <option value="bank_transfer">银行转账</option><option value="cash">现金</option><option value="card">银行卡</option><option value="other">其他</option>
             </select></div>
-            {data.doc_type !== 'cash_receipt' && <div className="mz-field"><label>税务标记（明细可逐项设置 VAT）</label><select className="mz-select" value={meta.tax_treatment || 'standard'} onChange={e => updateMeta('tax_treatment', e.target.value)}>
+            {meta.doc_type !== 'cash_receipt' && <div className="mz-field"><label>税务标记（明细可逐项设置 VAT）</label><select className="mz-select" value={meta.tax_treatment || 'standard'} onChange={e => updateMeta('tax_treatment', e.target.value)}>
               <option value="standard">常规进项/费用</option><option value="reverse_charge">反向征收（需会计核验）</option><option value="no_vat">无 VAT / 小票 / 不可抵扣</option><option value="mixed">混合税率</option>
             </select></div>}
             {cash && <div className="mz-field"><label>关联正式客户账单（可选）</label><select className="mz-select" value={meta.related_invoice_id || ''} onChange={e => {
               const invoice = invoices.find(x => x.id === Number(e.target.value));
               updateMeta('related_invoice_id', e.target.value ? Number(e.target.value) : null);
-              if (invoice) { updateMeta('party_name', invoice.customer_name); updateMeta('party_address', invoice.customer_address || ''); updateMeta('party_country', 'DE'); updateMeta('party_vat_id', invoice.customer_vat_id || ''); }
+              if (invoice) { updateMeta('party_name', invoice.customer_name); updateMeta('party_address', invoice.customer_address || ''); updateMeta('party_vat_id', invoice.customer_vat_id || ''); updateMeta('source_doc_no', invoice.invoice_no || ''); }
             }}><option value="">不关联</option>{invoices.map(i => <option key={i.id} value={i.id}>{i.invoice_no} · {i.customer_name} · 未收 {eur(Math.max(0, i.gross - i.paid_amount))}</option>)}</select></div>}
-            {data.doc_type === 'reimbursement_voucher' && <div className="mz-field"><label>服务起始日</label><input className="mz-input" type="date" value={meta.service_from || ''} onChange={e => updateMeta('service_from', e.target.value || null)} /></div>}
+            {meta.doc_type === 'reimbursement_voucher' && <div className="mz-field"><label>服务起始日</label><input className="mz-input" type="date" value={meta.service_from || ''} onChange={e => updateMeta('service_from', e.target.value || null)} /></div>}
           </div>}
           <div className="mz-section">明细与 VAT</div>
           <div className="mz-scroll"><table className="mz-table">
@@ -245,7 +235,7 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
         </div>
         <div className="mz-drawer-f">
           {draft && canWrite && <button className="mz-btn" style={{ marginRight: 'auto' }} onClick={save} disabled={saving}>{onSave ? '创建草稿' : '保存草稿'}</button>}
-          <button className="mz-btn" onClick={() => saveFile(`${F}/documents/${data.id}/export.csv`, token, 'Finanzbeleg.csv').catch(() => openFile(`${F}/documents/${data.id}/pdf`, token).catch(e => toast(e.message, 'err')))}>PDF</button>
+          {data.id && <button className="mz-btn" onClick={() => openFile(`${F}/documents/${data.id}/pdf`, token).catch(e => toast(e.message, 'err'))}>PDF</button>}
           {onPay && <button className="mz-btn mz-btn-p" onClick={onPay}>登记付款</button>}
           {onRecord && <button className="mz-btn mz-btn-p" onClick={onRecord}>{cash ? '签发收据并登记' : '登记凭证并锁定'}</button>}
           <button className="mz-btn" onClick={onClose}>关闭</button>
