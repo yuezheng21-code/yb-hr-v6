@@ -986,6 +986,13 @@ def _get_inv(db: Session, iid: int) -> Invoice:
     return i
 
 
+def _get_inv_for_update(db: Session, iid: int) -> Invoice:
+    i = db.scalar(select(Invoice).where(Invoice.id == iid).with_for_update())
+    if i is None:
+        raise HTTPException(404, "账单不存在")
+    return i
+
+
 @router.get("/invoices/{iid}")
 def get_invoice(iid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _need(user, CUSTOMER_READ)
@@ -995,7 +1002,7 @@ def get_invoice(iid: int, user: User = Depends(get_current_user), db: Session = 
 @router.put("/invoices/{iid}")
 def update_invoice(iid: int, body: InvoiceUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _need(user, FIN_ROLES)
-    inv = _get_inv(db, iid)
+    inv = _get_inv_for_update(db, iid)
     if inv.status != "draft":
         raise HTTPException(400, "已开具的账单不能修改，请作废后重开")
     if body.vat_rate is not None:
@@ -1043,7 +1050,7 @@ def update_invoice(iid: int, body: InvoiceUpdate, user: User = Depends(get_curre
 @router.delete("/invoices/{iid}")
 def delete_draft(iid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _need(user, FIN_ROLES)
-    inv = _get_inv(db, iid)
+    inv = _get_inv_for_update(db, iid)
     if inv.status != "draft":
         raise HTTPException(400, "只能删除草稿；已开具的账单请作废")
     db.delete(inv)
@@ -1127,7 +1134,7 @@ def issue_invoice(iid: int, issue_date: Optional[date] = Body(None, embed=True),
                   db: Session = Depends(get_db)):
     """正式账单分配 RE 编号；形式发票单独分配 PF 编号，签发后锁定并存档 PDF。"""
     _need(user, FIN_ROLES)
-    inv = _get_inv(db, iid)
+    inv = _get_inv_for_update(db, iid)
     if inv.status != "draft":
         raise HTTPException(400, "账单已开具")
     if inv.kind != "invoice":
@@ -1254,7 +1261,7 @@ def cancel_invoice(iid: int, reason: str = Body(..., embed=True, min_length=2), 
                    db: Session = Depends(get_db)):
     """作废：生成红字发票（Stornorechnung，金额取负、引用原发票号），原发票标记为已作废。"""
     _need(user, FIN_ROLES)
-    inv = _get_inv(db, iid)
+    inv = _get_inv_for_update(db, iid)
     if inv.document_type == "proforma":
         if inv.status != "issued":
             raise HTTPException(400, "只有已签发的形式发票可以撤销")
@@ -1278,7 +1285,7 @@ def cancel_invoice(iid: int, reason: str = Body(..., embed=True, min_length=2), 
 def mark_paid(iid: int, paid_at: date = Body(..., embed=True), amount: Optional[float] = Body(None, embed=True),
               user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _need(user, FIN_ROLES)
-    inv = _get_inv(db, iid)
+    inv = _get_inv_for_update(db, iid)
     if inv.status != "issued" or inv.kind != "invoice" or inv.document_type == "proforma":
         raise HTTPException(400, "只有正式已开具账单可以登记收款")
     inv.paid_amount, inv.status = _invoice_payment_values(inv, amount)
