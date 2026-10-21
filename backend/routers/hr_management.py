@@ -66,6 +66,18 @@ def _employee_scope(db, employee_id: int, user: User, permission: str):
     return require_employee_access(db, employee_id, user, permission)
 
 
+def _require_candidate_scope(db, user: User, candidate: TalentPool) -> None:
+    visible = effective_warehouse_codes(db, user)
+    if visible is None:
+        return
+    preferred = _json_or(candidate.preferred_warehouses, [])
+    if isinstance(preferred, str):
+        preferred = [part.strip() for part in preferred.split(",")]
+    codes = {str(code).strip().upper() for code in preferred if str(code).strip()} if isinstance(preferred, list) else set()
+    if not codes or not codes.issubset(visible):
+        raise HTTPException(404, "候选人不存在")
+
+
 def _record_access(db, user: User, department: str, purpose: str, fields: list[str], count: int) -> None:
     db.add(HRDataAccessLog(
         actor=_actor(user),
@@ -99,7 +111,7 @@ def _work_authorization_statuses(db, employee_ids: list[int], today: date) -> di
     for employee_id in employee_ids:
         docs = rows.get(employee_id, [])
         if not docs:
-            statuses[employee_id] = "missing"
+            statuses[employee_id] = "not_recorded"
         elif any(doc.valid_until and doc.valid_until >= today for doc in docs):
             statuses[employee_id] = "valid"
         elif any(doc.valid_until is None for doc in docs):
@@ -671,6 +683,7 @@ def candidate_source_events(candidate_id: int, user: User = Depends(get_current_
     candidate = db.get(TalentPool, candidate_id)
     if candidate is None:
         raise HTTPException(404, "候选人不存在")
+    _require_candidate_scope(db, user, candidate)
     rows = db.scalars(select(TalentSourceEvent).where(
         TalentSourceEvent.candidate_id == candidate_id
     ).order_by(TalentSourceEvent.occurred_on.desc(), TalentSourceEvent.id.desc())).all()
@@ -692,6 +705,7 @@ def add_candidate_source_event(candidate_id: int, body: SourceEventIn,
     candidate = db.get(TalentPool, candidate_id)
     if candidate is None:
         raise HTTPException(404, "候选人不存在")
+    _require_candidate_scope(db, user, candidate)
     event = TalentSourceEvent(candidate_id=candidate_id, **body.model_dump(), created_by=_actor(user))
     db.add(event)
     candidate.source = body.channel
@@ -714,14 +728,24 @@ def demand_matches(status: Optional[str] = Query(None), user: User = Depends(get
     ).join(DispatchDemand, DispatchDemand.id == TalentDemandMatch.demand_id)
     if status:
         stmt = stmt.where(TalentDemandMatch.status == status)
+    visible = effective_warehouse_codes(db, user)
+    if visible is not None:
+        stmt = stmt.where(DispatchDemand.warehouse_code.in_(visible) if visible else DispatchDemand.id == -1)
     stmt = stmt.order_by(TalentDemandMatch.created_at.desc())
-    return [{
-        "id": match.id, "candidate_id": candidate.id, "candidate_name": candidate.name,
-        "demand_id": demand.id, "demand_no": demand.demand_no, "warehouse_code": demand.warehouse_code,
-        "position": demand.position, "match_score": match.match_score,
-        "factors": _json_or(match.factors_json, []), "status": match.status,
-        "created_at": match.created_at.isoformat() if match.created_at else None,
-    } for match, candidate, demand in db.execute(stmt).all()]
+    output = []
+    for match, candidate, demand in db.execute(stmt).all():
+        try:
+            _require_candidate_scope(db, user, candidate)
+        except HTTPException:
+            continue
+        output.append({
+            "id": match.id, "candidate_id": candidate.id, "candidate_name": candidate.name,
+            "demand_id": demand.id, "demand_no": demand.demand_no, "warehouse_code": demand.warehouse_code,
+            "position": demand.position, "match_score": match.match_score,
+            "factors": _json_or(match.factors_json, []), "status": match.status,
+            "created_at": match.created_at.isoformat() if match.created_at else None,
+        })
+    return output
 
 
 @router.get("/position-grades")
