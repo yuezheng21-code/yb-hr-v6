@@ -27,7 +27,7 @@ from backend.models.supplier import Supplier
 from backend.models.container import ContainerRecord
 from backend.models.operation import OperatorAlias
 from backend.routers.operations import authenticate_source, source_scopes, ingest, API_SCOPES
-from backend.services.ops_ingest import Matcher, SYSTEM_PRESETS
+from backend.services.ops_ingest import Matcher, SYSTEM_PRESETS, build_external_reference, normalize_operator_mapping
 from backend.services.sequence import next_sequence_no, make_prefix
 
 router = APIRouter(prefix="/api/v1/ext", tags=["external"])
@@ -126,7 +126,7 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
       container_type 20GP/40GP/40HC/45HC/LKW    load_type unload/load（默认 unload）
       start_time / end_time  HH:MM     workers  工号或该系统操作员账号的数组
       seal_no 封条号     video_recorded 是否录像     notes 备注
-    接入源勾选「推送后自动确认」时直接记为仓库已审批，否则进入卸柜记录待审批。
+    外部推送始终进入待审批；之后由工人、甲方和公司分别核对工时与计件。
     """
     src = authenticate_source(db, x_api_key, "containers:write")
     records = payload.get("records") if isinstance(payload, dict) else payload
@@ -134,13 +134,17 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
         raise HTTPException(400, "records must be a list of objects")
     if len(records) > MAX_CONTAINERS:
         raise HTTPException(413, f"单次最多 {MAX_CONTAINERS} 条")
-    matcher = Matcher(db, src.system)
+    try:
+        operator_mapping = normalize_operator_mapping(json.loads(src.operator_mapping or "{}"))
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(422, "接入源的操作员映射无效，请修正后再推送") from exc
+    matcher = Matcher(db, src.system, operator_mapping=operator_mapping)
     created, updated, skipped, errors, warnings = 0, 0, 0, [], []
     for idx, r in enumerate(records, 1):
         try:
-            ext = str(_g(r, "external_id", "id", "record_id") or "").strip()[:100]
+            raw_ext = str(_g(r, "external_id", "id", "record_id") or "").strip()
             cno = str(_g(r, "container_no", "柜号", "container") or "").strip()[:30]
-            if not ext or not cno:
+            if not raw_ext or not cno:
                 raise ValueError("缺少 external_id 或 container_no")
             requested_wh = str(_g(r, "warehouse_code", "warehouse") or "").strip().upper()[:10]
             wh = (src.default_warehouse or "").strip().upper()
@@ -148,6 +152,7 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
                 raise ValueError("接入源未绑定默认仓库")
             if requested_wh and requested_wh != wh:
                 raise ValueError("记录仓库与接入源绑定仓库不符")
+            ext = build_external_reference(f"{src.id}:{src.system}:{wh}", raw_ext, max_length=100)
             fields = dict(
                 container_no=cno, work_date=_date(_g(r, "work_date", "date")), warehouse_code=wh,
                 container_type=_container_type(_g(r, "container_type", "type") or "20GP"),
@@ -175,8 +180,21 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
             fields["worker_ids"] = json.dumps(ids)
             fields["group_size"] = max(len(ids), 1)
 
-            existing = db.scalar(select(ContainerRecord).where(ContainerRecord.source_system == src.system,
-                                                               ContainerRecord.external_ref == ext))
+            existing = db.scalar(select(ContainerRecord).where(
+                ContainerRecord.source_system == src.system,
+                ContainerRecord.warehouse_code == wh,
+                ContainerRecord.external_ref == ext,
+            ))
+            if existing is None:
+                # Adopt an older unqualified key once, preserving idempotency during rollout.
+                legacy = db.scalar(select(ContainerRecord).where(
+                    ContainerRecord.source_system == src.system,
+                    ContainerRecord.warehouse_code == wh,
+                    ContainerRecord.external_ref == raw_ext,
+                ))
+                if legacy is not None:
+                    legacy.external_ref = ext
+                    existing = legacy
             if existing is not None:
                 if existing.approval_status != "pending":
                     skipped += 1  # 已审批的记录不被外部覆盖
@@ -187,9 +205,7 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
             else:
                 cn = ContainerRecord(**fields, cn_no=next_sequence_no(db, ContainerRecord, ContainerRecord.cn_no, make_prefix("CN")),
                                      source_system=src.system, external_ref=ext,
-                                     approval_status="wh_approved" if src.auto_confirm else "pending")
-                if src.auto_confirm:
-                    cn.wh_approver, cn.wh_approved_at = f"API:{src.name}", datetime.utcnow()
+                                     approval_status="pending")
                 db.add(cn)
                 db.flush()
                 created += 1
