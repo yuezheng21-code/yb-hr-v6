@@ -40,7 +40,8 @@ from backend.services import settings_store
 from backend.services.file_store import store_bytes, store_upload, file_response
 from backend.services.finance_pdf import payslip_pdf, supplier_statement_pdf, invoice_pdf, finance_document_pdf, STAT_LABELS
 from backend.services.finance_exports import (
-    datev_buchungsstapel, lodas_ascii, xrechnung_xml, xrechnung_missing,
+    datev_buchungsstapel, datev_finance_mapping, lodas_ascii, validate_datev_finance_mappings,
+    xrechnung_xml, xrechnung_missing,
 )
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.access import require_global_roles
@@ -1168,6 +1169,32 @@ def _invoice_payment_values(inv: Invoice, amount: Optional[float]) -> tuple[floa
     return total_paid, ("paid" if total_paid + 0.009 >= gross else "issued")
 
 
+def _customer_refund_remaining(inv: Invoice, already_refunded: float) -> float:
+    """Refund capacity is limited to receipts already recorded for a cancelled invoice."""
+    if inv.kind != "invoice" or inv.document_type == "proforma" or inv.status != "cancelled":
+        raise HTTPException(400, "客户退款凭证必须关联已作废的正式客户账单")
+    paid = _r(inv.paid_amount or 0)
+    if paid <= 0:
+        raise HTTPException(400, "该账单没有已登记收款，可退款金额为 0")
+    return max(0.0, _r(paid - _r(already_refunded or 0)))
+
+
+def _validate_customer_refund(inv: Invoice, already_refunded: float, amount: float) -> float:
+    remaining = _customer_refund_remaining(inv, already_refunded)
+    try:
+        raw_amount = float(amount)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "退款金额必须为正数")
+    if not math.isfinite(raw_amount) or raw_amount <= 0:
+        raise HTTPException(400, "退款金额必须为正数")
+    refund = _r(raw_amount)
+    if refund <= 0:
+        raise HTTPException(400, "退款金额小于最小货币单位")
+    if refund > remaining + 0.009:
+        raise HTTPException(400, f"退款金额超过剩余可退金额 {remaining:.2f} EUR")
+    return refund
+
+
 @router.post("/invoices/{iid}/cancel")
 def cancel_invoice(iid: int, reason: str = Body(..., embed=True, min_length=2), user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
@@ -1241,6 +1268,7 @@ def invoice_xrechnung(iid: int, user: User = Depends(get_current_user), db: Sess
 # ═════════════════════════════════════════════════════════════════════
 FINANCE_DOC_TYPES = {
     "cash_receipt": "Quittung / 现金收据",
+    "customer_refund": "Kundenrückzahlung / 客户退款凭证",
     "supplier_invoice": "Eingangsrechnung / 供应商进项账单",
     "expense_voucher": "Ausgabenbeleg / 开支凭证",
     "reimbursement_voucher": "Auslagenerstattung / 报销凭证",
@@ -1248,11 +1276,11 @@ FINANCE_DOC_TYPES = {
     "commission_statement": "Provisionsabrechnung / 佣金结算",
 }
 FINANCE_DOC_PREFIXES = {
-    "cash_receipt": "CR", "supplier_invoice": "AP", "expense_voucher": "EX",
+    "cash_receipt": "CR", "customer_refund": "RF", "supplier_invoice": "AP", "expense_voucher": "EX",
     "reimbursement_voucher": "RB", "commission_invoice": "CM", "commission_statement": "CS",
 }
 FINANCE_DOC_PAYABLE = {"supplier_invoice", "expense_voucher", "reimbursement_voucher",
-                       "commission_invoice", "commission_statement"}
+                       "commission_invoice", "commission_statement", "customer_refund"}
 
 
 class FinanceDocumentIn(BaseModel):
@@ -1321,6 +1349,41 @@ def _finance_doc_dict(item: FinanceDocument, db: Session) -> dict:
     return result
 
 
+def _recorded_customer_refunds(db: Session, invoice_id: int) -> float:
+    total = db.scalar(select(func.coalesce(func.sum(FinanceDocument.gross), 0)).where(
+        FinanceDocument.doc_type == "customer_refund",
+        FinanceDocument.related_invoice_id == invoice_id,
+        FinanceDocument.status.in_(("recorded", "paid")),
+    ))
+    return _r(total or 0)
+
+
+def _customer_refund_invoice(db: Session, invoice_id: Optional[int]) -> Invoice:
+    if not invoice_id:
+        raise HTTPException(400, "客户退款凭证必须关联已作废的正式客户账单")
+    invoice = db.get(Invoice, invoice_id)
+    if invoice is None:
+        raise HTTPException(404, "关联客户账单不存在")
+    if _customer_refund_remaining(invoice, _recorded_customer_refunds(db, invoice.id)) <= 0:
+        raise HTTPException(400, "该账单没有剩余可退金额")
+    return invoice
+
+
+def _refund_party_values(db: Session, invoice: Invoice) -> dict:
+    customer = db.get(Customer, invoice.customer_id)
+    return {
+        "party_name": invoice.customer_name,
+        "party_address": invoice.customer_address,
+        "party_country": (customer.country if customer else "DE") or "DE",
+        "party_vat_id": invoice.customer_vat_id,
+        "party_email": customer.email if customer else None,
+        "related_invoice_id": invoice.id,
+        "source_doc_no": invoice.invoice_no,
+        "direction": "payable",
+        "tax_treatment": "no_vat",
+    }
+
+
 @router.get("/employee-options")
 def finance_employee_options(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _need(user, FIN_ROLES)
@@ -1384,6 +1447,8 @@ def create_finance_document(body: FinanceDocumentIn, user: User = Depends(get_cu
         raise HTTPException(400, "收支方向无效")
     if body.doc_type == "cash_receipt":
         direction = "receivable"
+    elif body.doc_type == "customer_refund":
+        direction = "payable"
     else:
         direction = body.direction if body.doc_type == "commission_statement" else "payable"
     if body.employee_id and db.get(Employee, body.employee_id) is None:
@@ -1392,15 +1457,22 @@ def create_finance_document(body: FinanceDocumentIn, user: User = Depends(get_cu
         raise HTTPException(400, "报销凭证必须关联员工")
     if body.related_invoice_id and db.get(Invoice, body.related_invoice_id) is None:
         raise HTTPException(404, "关联客户账单不存在")
+    refund_invoice = _customer_refund_invoice(db, body.related_invoice_id) if body.doc_type == "customer_refund" else None
     lines, net, vat, gross = _finance_doc_lines(body.lines)
+    if refund_invoice and vat > 0:
+        raise HTTPException(400, "退款凭证只记录退款现金流；VAT 冲正由关联红字发票处理")
+    refund_party = _refund_party_values(db, refund_invoice) if refund_invoice else {}
     item = FinanceDocument(
-        doc_type=body.doc_type, direction=direction, party_name=body.party_name.strip(),
-        party_address=body.party_address, party_country=body.party_country.upper(),
-        party_vat_id=body.party_vat_id, party_email=body.party_email,
+        doc_type=body.doc_type, direction=direction, party_name=(refund_party.get("party_name") or body.party_name).strip(),
+        party_address=refund_party.get("party_address", body.party_address),
+        party_country=refund_party.get("party_country", body.party_country.upper()),
+        party_vat_id=refund_party.get("party_vat_id", body.party_vat_id),
+        party_email=refund_party.get("party_email", body.party_email),
         employee_id=body.employee_id, related_invoice_id=body.related_invoice_id,
-        source_doc_no=body.source_doc_no, document_date=body.document_date,
+        source_doc_no=refund_party.get("source_doc_no", body.source_doc_no), document_date=body.document_date,
         service_from=body.service_from, service_to=body.service_to, due_date=body.due_date,
-        category=body.category, payment_method=body.payment_method, tax_treatment=body.tax_treatment,
+        category=(body.category or "客户退款") if refund_invoice else body.category,
+        payment_method=body.payment_method, tax_treatment=refund_party.get("tax_treatment", body.tax_treatment),
         lines=json.dumps(lines, ensure_ascii=False), net=net, vat=vat, gross=gross,
         notes=body.notes, proof_explanation=body.proof_explanation,
         attachment_ids="[]", status="draft", created_by=user.display_name,
@@ -1436,15 +1508,23 @@ def update_finance_document(doc_id: int, body: FinanceDocumentIn, user: User = D
         raise HTTPException(404, "员工不存在")
     if body.related_invoice_id and db.get(Invoice, body.related_invoice_id) is None:
         raise HTTPException(404, "关联客户账单不存在")
+    refund_invoice = _customer_refund_invoice(db, body.related_invoice_id) if body.doc_type == "customer_refund" else None
     lines, net, vat, gross = _finance_doc_lines(body.lines)
+    if refund_invoice and vat > 0:
+        raise HTTPException(400, "退款凭证只记录退款现金流；VAT 冲正由关联红字发票处理")
     item.doc_type = body.doc_type
     item.direction = "receivable" if body.doc_type == "cash_receipt" else (
+        "payable" if body.doc_type == "customer_refund" else
         body.direction if body.doc_type == "commission_statement" else "payable")
     for key in ("party_name", "party_address", "party_vat_id", "party_email", "employee_id",
                 "related_invoice_id", "source_doc_no", "document_date", "service_from", "service_to",
                 "due_date", "category", "payment_method", "tax_treatment", "notes", "proof_explanation"):
         setattr(item, key, getattr(body, key))
     item.party_country = body.party_country.upper()
+    if refund_invoice:
+        for key, value in _refund_party_values(db, refund_invoice).items():
+            setattr(item, key, value)
+        item.category = body.category or "客户退款"
     item.lines, item.net, item.vat, item.gross = json.dumps(lines, ensure_ascii=False), net, vat, gross
     db.commit()
     return _finance_doc_dict(item, db)
@@ -1523,6 +1603,18 @@ def record_finance_document(doc_id: int, user: User = Depends(get_current_user),
         remaining = _r(linked_invoice.gross - float(linked_invoice.paid_amount or 0))
         if item.gross > remaining + 0.009:
             raise HTTPException(400, f"收款金额超过未收余额 {remaining:.2f} EUR")
+    refund_invoice = None
+    if item.doc_type == "customer_refund":
+        if item.tax_treatment != "no_vat" or item.vat > 0.009 or any(float(line.get("vat_rate") or 0) != 0 for line in lines):
+            raise HTTPException(400, "退款凭证只记录退款现金流；VAT 冲正由关联红字发票处理")
+        if item.payment_method not in {"bank_transfer", "cash", "card", "other"}:
+            raise HTTPException(400, "客户退款凭证必须选择退款付款方式")
+        if not item.related_invoice_id:
+            raise HTTPException(400, "客户退款凭证必须关联已作废的正式客户账单")
+        refund_invoice = db.scalar(select(Invoice).where(Invoice.id == item.related_invoice_id).with_for_update())
+        if refund_invoice is None:
+            raise HTTPException(404, "关联客户账单不存在")
+        _validate_customer_refund(refund_invoice, _recorded_customer_refunds(db, refund_invoice.id), item.gross)
     prefix = f"{FINANCE_DOC_PREFIXES[item.doc_type]}-{item.document_date.year}-"
     item.document_no = next_sequence_no(db, FinanceDocument, FinanceDocument.document_no, prefix, width=5)
     item.status, item.recorded_by, item.recorded_at = "recorded", user.display_name, datetime.utcnow()
@@ -1592,10 +1684,13 @@ def _range(period: Optional[str], date_from: Optional[date], date_to: Optional[d
     return date_from, date_to
 
 
-def _bookings(db: Session, start: date, end: date) -> tuple[list[dict], dict]:
+def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True) -> tuple[list[dict], dict]:
     s = settings_store.get_all()
     deb0, kred0 = int(s.get("datev_debitor_start") or 10000), int(s.get("datev_kreditor_start") or 70000)
-    out, counts = [], {"invoices": 0, "supplier_settlements": 0, "skipped_supplier_drafts": 0}
+    sach_len = int(s.get("datev_account_length") or len(str(s.get("datev_revenue_account") or "8400")))
+    out, counts = [], {"invoices": 0, "supplier_settlements": 0, "skipped_supplier_drafts": 0,
+                       "finance_documents": 0, "skipped_finance_drafts": 0, "skipped_cash_receipts": 0,
+                       "missing_finance_mappings": []}
     for inv in db.scalars(select(Invoice).where(Invoice.invoice_no.isnot(None), Invoice.document_type != "proforma",
                                                 Invoice.issue_date >= start, Invoice.issue_date <= end)
                           .order_by(Invoice.invoice_no)).all():
@@ -1618,6 +1713,86 @@ def _bookings(db: Session, start: date, end: date) -> tuple[list[dict], dict]:
                     "bu": s.get("datev_expense_bu") or "", "belegdatum": ss.invoice_date or p_end,
                     "beleg1": ss.invoice_no or ss.settle_no, "beleg2": "", "text": f"{ss.supplier_name} {ss.period}"})
         counts["supplier_settlements"] += 1
+    docs = db.scalars(select(FinanceDocument).where(
+        FinanceDocument.document_date >= start, FinanceDocument.document_date <= end,
+        FinanceDocument.status.in_(("recorded", "paid")),
+    ).order_by(FinanceDocument.document_date, FinanceDocument.id)).all()
+    counts["skipped_finance_drafts"] = int(db.scalar(select(func.count(FinanceDocument.id)).where(
+        FinanceDocument.document_date >= start, FinanceDocument.document_date <= end,
+        FinanceDocument.status == "draft",
+    )) or 0)
+    try:
+        mapping_rows = validate_datev_finance_mappings(s.get("datev_finance_mappings") or [])
+    except ValueError as exc:
+        raise HTTPException(400, f"DATEV 财务映射设置无效：{exc}")
+    missing = []
+    for doc in docs:
+        if doc.doc_type == "cash_receipt":
+            # A receipt linked to an invoice is a settlement event, not another revenue booking.
+            counts["skipped_cash_receipts"] += 1
+            continue
+        if doc.doc_type not in {"customer_refund", "supplier_invoice", "expense_voucher", "reimbursement_voucher",
+                                "commission_invoice", "commission_statement"}:
+            continue
+        if doc.direction not in {"payable", "receivable"}:
+            missing.append(f"{doc.document_no or doc.id}: unsupported direction {doc.direction}")
+            continue
+        try:
+            lines = json.loads(doc.lines or "[]")
+        except (TypeError, json.JSONDecodeError):
+            missing.append(f"{doc.document_no or doc.id}: invalid line data")
+            continue
+        grouped: dict[float, float] = defaultdict(float)
+        for line in lines:
+            try:
+                rate = float(line.get("vat_rate") or 0)
+                amount = _r(float(line.get("amount") or 0) + float(line.get("vat") or 0))
+            except (TypeError, ValueError):
+                missing.append(f"{doc.document_no or doc.id}: invalid line amount or VAT")
+                grouped = defaultdict(float)
+                break
+            grouped[rate] = _r(grouped[rate] + amount)
+        if not grouped:
+            missing.append(f"{doc.document_no or doc.id}: no exportable lines")
+            continue
+        for rate, gross in grouped.items():
+            mapping = datev_finance_mapping(mapping_rows, doc.doc_type, doc.direction, doc.tax_treatment,
+                                            rate, doc.category or "", doc.payment_method or "")
+            if mapping is None:
+                context = f"{doc.doc_type}|{doc.direction}|{doc.tax_treatment}|{rate:g}"
+                if doc.category:
+                    context += f"|{doc.category.strip()}"
+                if doc.doc_type == "customer_refund":
+                    context += f"|{doc.payment_method or '付款方式未填'}"
+                missing.append(f"{doc.document_no or doc.id}: {context}")
+                continue
+            if doc.doc_type == "customer_refund":
+                source_invoice = db.get(Invoice, doc.related_invoice_id) if doc.related_invoice_id else None
+                if source_invoice is None or source_invoice.kind != "invoice" or source_invoice.status != "cancelled":
+                    missing.append(f"{doc.document_no or doc.id}: linked invoice is missing")
+                    continue
+                customer = db.get(Customer, source_invoice.customer_id)
+                account = customer.datev_account if customer and customer.datev_account else deb0 + source_invoice.customer_id
+                counter_account, amount = mapping["account"], gross
+            elif doc.direction == "payable":
+                account, counter_account, amount = kred0 + doc.id, mapping["account"], -gross
+            else:
+                account, counter_account, amount = deb0 + doc.id, mapping["account"], gross
+            account_text, counter_text = str(account), str(counter_account)
+            if (any(not value.isascii() or not value.isdigit() or not 0 < int(value) <= 999999999
+                    for value in (account_text, counter_text)) or len(account_text) > sach_len + 1 or len(counter_text) > sach_len):
+                missing.append(f"{doc.document_no or doc.id}: invalid DATEV account number")
+                continue
+            out.append({"amount": amount, "konto": account_text, "gegenkonto": counter_text,
+                        "bu": mapping.get("bu") or "", "belegdatum": doc.document_date,
+                        "beleg1": doc.document_no or str(doc.id), "beleg2": doc.source_doc_no or "",
+                        "text": f"{doc.party_name} {doc.category or doc.doc_type}"})
+        counts["finance_documents"] += 1
+    counts["missing_finance_mappings"] = sorted(set(missing))
+    if missing and strict_mappings:
+        sample = "；".join(counts["missing_finance_mappings"][:10])
+        extra = f"；另有 {len(counts['missing_finance_mappings']) - 10} 项" if len(counts["missing_finance_mappings"]) > 10 else ""
+        raise HTTPException(400, "DATEV 导出已停止，以下财务凭证缺少有效科目/税码映射或数据：" + sample + extra)
     return out, counts
 
 
@@ -1671,7 +1846,7 @@ def datev_check(period: str = Query(...), user: User = Depends(get_current_user)
     s = settings_store.get_all()
     rows, missing = _payroll_rows(db, period)
     start, end = _period(period)
-    _, counts = _bookings(db, start, end)
+    _, counts = _bookings(db, start, end, strict_mappings=False)
     settings_missing = [k for k in ("datev_berater_nr", "datev_mandant_nr") if not s.get(k)]
     lodas_missing = [k for k in ("lodas_la_hours",) if not s.get(k)]
     return {"payroll_employees": len(rows) + len(missing),

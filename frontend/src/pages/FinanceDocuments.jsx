@@ -7,6 +7,7 @@ import { openFile, saveFile } from './PersonnelFile.jsx';
 const F = '/api/v1/finance';
 const TYPES = {
   cash_receipt: '现金收据 / Quittung',
+  customer_refund: '客户退款凭证 / Rückzahlung',
   supplier_invoice: '供应商进项发票 / Eingangsrechnung',
   expense_voucher: '开支凭证 / Ausgabenbeleg',
   reimbursement_voucher: '报销凭证 / Auslagenerstattung',
@@ -20,13 +21,14 @@ const initialLine = (cash = false) => ({ description: '', qty: 1, unit: 'pauscha
 
 function newDocument(type = 'expense_voucher') {
   const cash = type === 'cash_receipt';
+  const refund = type === 'customer_refund';
   return {
-    doc_type: type, direction: type === 'cash_receipt' ? 'receivable' : 'payable',
+    doc_type: type, direction: cash ? 'receivable' : 'payable',
     party_name: '', party_address: '', party_country: 'DE', party_vat_id: '', party_email: '',
     employee_id: null, related_invoice_id: null, source_doc_no: '', document_date: today(),
-    service_from: null, service_to: null, due_date: null, category: '',
-    payment_method: cash ? 'cash' : 'bank_transfer', tax_treatment: cash ? 'no_vat' : 'standard',
-    lines: [initialLine(cash)], notes: '', proof_explanation: '',
+    service_from: null, service_to: null, due_date: null, category: refund ? '客户退款' : '',
+    payment_method: cash ? 'cash' : 'bank_transfer', tax_treatment: cash || refund ? 'no_vat' : 'standard',
+    lines: [initialLine(cash || refund)], notes: '', proof_explanation: '',
   };
 }
 
@@ -44,7 +46,7 @@ export default function FinanceDocuments({ token, user }) {
   useEffect(() => {
     load();
     api(`${F}/employee-options`, { token }).then(setEmployees).catch(() => {});
-    api(`${F}/invoices`, { token }).then(items => setInvoices(items.filter(x => ['issued', 'paid'].includes(x.status) && x.document_type !== 'proforma' && Number(x.gross || 0) - Number(x.paid_amount || 0) > 0.009))).catch(() => {});
+    api(`${F}/invoices`, { token }).then(items => setInvoices(items.filter(x => x.kind === 'invoice' && ['issued', 'paid', 'cancelled'].includes(x.status) && x.document_type !== 'proforma'))).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = useMemo(() => (rows || []).filter(r => !filter || r.doc_type === filter), [rows, filter]);
@@ -74,7 +76,7 @@ export default function FinanceDocuments({ token, user }) {
             {canWrite && <button className="mz-btn mz-btn-p" onClick={() => chooseType('expense_voucher')}>新建费用/票据</button>}
           </div>
         </div>
-        <div className="mz-hint" style={{ marginTop: 8 }}>费用/报销/进项发票在此登记；这里的凭证不自动改变工资、供应商结算或 VAT/DATEV 申报。票据登记后锁定，付款状态单独记录。</div>
+        <div className="mz-hint" style={{ marginTop: 8 }}>费用、报销、进项发票、佣金和客户退款在此登记；配置税务师映射后可导出 DATEV。凭证不会自动改变工资、供应商结算或 UStVA，登记付款也不会触发银行转账。</div>
       </div>
       <div className="mz-card" style={{ padding: 0 }}>
         {!shown.length ? <div className="mz-empty">暂无凭证。点击“新建费用/票据”选择模板。</div> : (
@@ -97,7 +99,7 @@ export default function FinanceDocuments({ token, user }) {
       </div>
       {createForm && <DocumentDrawer
         title="新建费用/票据草稿" data={createForm} setData={setCreateForm} onClose={() => setCreateForm(null)}
-        onSave={true} onRecord={null} canWrite employees={employees} invoices={invoices} token={token} toast={toast}
+        onSave={true} onRecord={null} canWrite employees={employees} invoices={invoices} refundDocuments={rows || []} token={token} toast={toast}
         onSaved={doc => { setCreateForm(null); setActive(doc); load(); }} />}
       {active && <DocumentDrawer
         key={active.id + '-' + active.status} title={TYPES[active.doc_type] || '财务凭证'} data={active} setData={setActive}
@@ -111,7 +113,7 @@ export default function FinanceDocuments({ token, user }) {
           try { const doc = await api(`${F}/documents/${active.id}/paid`, { method: 'POST', token, body: { paid_at: paidAt } }); toast('已登记付款'); setActive(doc); load(); }
           catch (e) { toast(e.message, 'err'); }
         } : null}
-        canWrite={canWrite} employees={employees} invoices={invoices} token={token} toast={toast} onSaved={doc => { setActive(doc); load(); }} />}
+        canWrite={canWrite} employees={employees} invoices={invoices} refundDocuments={rows || []} token={token} toast={toast} onSaved={doc => { setActive(doc); load(); }} />}
     </>
   );
 }
@@ -128,7 +130,7 @@ function cleanPayload(data) {
   };
 }
 
-function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay, canWrite, employees, invoices, token, toast, onSaved }) {
+function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay, canWrite, employees, invoices, refundDocuments, token, toast, onSaved }) {
   const draft = data.status === undefined || data.status === 'draft';
   const [saving, setSaving] = useState(false);
   const items = data.lines || [];
@@ -142,6 +144,14 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
   const net = taxable.reduce((a, x) => a + x.net, 0);
   const vat = taxable.reduce((a, x) => a + x.vat, 0);
   const gross = net + vat;
+  const cash = meta.doc_type === 'cash_receipt';
+  const refund = meta.doc_type === 'customer_refund';
+  const refundRemaining = (invoice) => Math.max(0, Number(invoice.paid_amount || 0) - (refundDocuments || [])
+    .filter(r => r.doc_type === 'customer_refund' && r.related_invoice_id === invoice.id && ['recorded', 'paid'].includes(r.status))
+    .reduce((sum, r) => sum + Number(r.gross || 0), 0));
+  const invoiceOptions = invoices.filter(i => refund
+    ? i.status === 'cancelled' && refundRemaining(i) > 0.009
+    : cash && ['issued', 'paid'].includes(i.status) && Number(i.gross || 0) - Number(i.paid_amount || 0) > 0.009);
   const updateMeta = (key, value) => setMeta(prev => ({ ...prev, [key]: value }));
   const updateLine = (i, key, value) => setLines(prev => prev.map((line, j) => j === i ? { ...line, [key]: value } : line));
   const upload = async (file) => {
@@ -167,7 +177,6 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
     finally { setSaving(false); }
   };
   const uploadLabel = meta.doc_type === 'cash_receipt' ? '收款凭证附件' : '发票/收据原件';
-  const cash = meta.doc_type === 'cash_receipt';
 
   return (
     <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
@@ -178,7 +187,8 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
             <div className="mz-field" style={{ gridColumn: '1 / -1' }}><label>选择票据模板</label><select className="mz-select" value={meta.doc_type} onChange={e => {
               const type = e.target.value; const wasCash = meta.doc_type === 'cash_receipt'; updateMeta('doc_type', type); updateMeta('direction', type === 'cash_receipt' ? 'receivable' : 'payable');
               if (type === 'cash_receipt') { updateMeta('payment_method', 'cash'); updateMeta('tax_treatment', 'no_vat'); updateMeta('related_invoice_id', null); setLines([initialLine(true)]); }
-              else if (wasCash) { updateMeta('payment_method', 'bank_transfer'); updateMeta('tax_treatment', 'standard'); updateMeta('related_invoice_id', null); setLines([initialLine(false)]); }
+              else if (type === 'customer_refund') { updateMeta('payment_method', 'bank_transfer'); updateMeta('tax_treatment', 'no_vat'); updateMeta('category', '客户退款'); updateMeta('related_invoice_id', null); setLines([initialLine(true)]); }
+              else if (wasCash || refund) { updateMeta('payment_method', 'bank_transfer'); updateMeta('tax_treatment', 'standard'); updateMeta('related_invoice_id', null); setLines([initialLine(false)]); }
             }}>{Object.entries(TYPES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div>
             <div className="mz-field"><label>{cash ? '付款方/收款方公司' : meta.doc_type === 'reimbursement_voucher' ? '报销员工' : '公司/供应商名称'}</label>
               {meta.doc_type === 'reimbursement_voucher'
@@ -186,26 +196,29 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
                   const emp = employees.find(x => x.id === Number(e.target.value));
                   updateMeta('employee_id', e.target.value ? Number(e.target.value) : null); updateMeta('party_name', emp?.name || '');
                 }}><option value="">选择员工</option>{employees.map(e => <option key={e.id} value={e.id}>{e.name}（{e.emp_no}）</option>)}</select>
-                : <input className="mz-input" value={meta.party_name || ''} onChange={e => updateMeta('party_name', e.target.value)} placeholder="公司或个人名称" />}</div>
-            <div className="mz-field"><label>国家代码</label><input className="mz-input" maxLength={2} value={meta.party_country || 'DE'} onChange={e => updateMeta('party_country', e.target.value.toUpperCase())} /></div>
-            <div className="mz-field"><label>地址</label><textarea className="mz-input" style={{ height: 54, padding: 8 }} value={meta.party_address || ''} onChange={e => updateMeta('party_address', e.target.value)} /></div>
-            <div className="mz-field"><label>VAT ID</label><input className="mz-input" value={meta.party_vat_id || ''} onChange={e => updateMeta('party_vat_id', e.target.value.toUpperCase())} /></div>
-            <div className="mz-field"><label>邮箱</label><input className="mz-input" value={meta.party_email || ''} onChange={e => updateMeta('party_email', e.target.value)} /></div>
+                : <input className="mz-input" value={meta.party_name || ''} readOnly={refund} onChange={e => updateMeta('party_name', e.target.value)} placeholder="公司或个人名称" />}</div>
+            <div className="mz-field"><label>国家代码</label><input className="mz-input" maxLength={2} readOnly={refund} value={meta.party_country || 'DE'} onChange={e => updateMeta('party_country', e.target.value.toUpperCase())} /></div>
+            <div className="mz-field"><label>地址</label><textarea className="mz-input" readOnly={refund} style={{ height: 54, padding: 8 }} value={meta.party_address || ''} onChange={e => updateMeta('party_address', e.target.value)} /></div>
+            <div className="mz-field"><label>VAT ID</label><input className="mz-input" readOnly={refund} value={meta.party_vat_id || ''} onChange={e => updateMeta('party_vat_id', e.target.value.toUpperCase())} /></div>
+            <div className="mz-field"><label>邮箱</label><input className="mz-input" readOnly={refund} value={meta.party_email || ''} onChange={e => updateMeta('party_email', e.target.value)} /></div>
             <div className="mz-field"><label>凭证日期</label><input className="mz-input" type="date" value={meta.document_date || today()} onChange={e => updateMeta('document_date', e.target.value)} /></div>
-            <div className="mz-field"><label>原始发票/单据号码</label><input className="mz-input" value={meta.source_doc_no || ''} onChange={e => updateMeta('source_doc_no', e.target.value)} /></div>
+            <div className="mz-field"><label>原始发票/单据号码</label><input className="mz-input" readOnly={refund} value={meta.source_doc_no || ''} onChange={e => updateMeta('source_doc_no', e.target.value)} /></div>
             <div className="mz-field"><label>类别/科目</label><input className="mz-input" value={meta.category || ''} onChange={e => updateMeta('category', e.target.value)} placeholder="如：交通、PPE、住宿、招聘佣金" /></div>
             <div className="mz-field"><label>付款期限</label><input className="mz-input" type="date" value={meta.due_date || ''} onChange={e => updateMeta('due_date', e.target.value || null)} /></div>
             <div className="mz-field"><label>付款/收款方式</label><select className="mz-select" value={meta.payment_method || ''} onChange={e => updateMeta('payment_method', e.target.value)}>
               <option value="bank_transfer">银行转账</option><option value="cash">现金</option><option value="card">银行卡</option><option value="other">其他</option>
             </select></div>
-            {meta.doc_type !== 'cash_receipt' && <div className="mz-field"><label>税务标记（明细可逐项设置 VAT）</label><select className="mz-select" value={meta.tax_treatment || 'standard'} onChange={e => updateMeta('tax_treatment', e.target.value)}>
+            {meta.doc_type !== 'cash_receipt' && !refund && <div className="mz-field"><label>税务标记（明细可逐项设置 VAT）</label><select className="mz-select" value={meta.tax_treatment || 'standard'} onChange={e => updateMeta('tax_treatment', e.target.value)}>
               <option value="standard">常规进项/费用</option><option value="reverse_charge">反向征收（需会计核验）</option><option value="no_vat">无 VAT / 小票 / 不可抵扣</option><option value="mixed">混合税率</option>
             </select></div>}
-            {cash && <div className="mz-field"><label>关联正式客户账单（可选）</label><select className="mz-select" value={meta.related_invoice_id || ''} onChange={e => {
+            {(cash || refund) && <div className="mz-field" style={{ gridColumn: '1 / -1' }}><label>{refund ? '关联已作废账单（可退金额以已登记收款为限）' : '关联正式客户账单（可选）'}</label><select className="mz-select" value={meta.related_invoice_id || ''} onChange={e => {
               const invoice = invoices.find(x => x.id === Number(e.target.value));
               updateMeta('related_invoice_id', e.target.value ? Number(e.target.value) : null);
-              if (invoice) { updateMeta('party_name', invoice.customer_name); updateMeta('party_address', invoice.customer_address || ''); updateMeta('party_vat_id', invoice.customer_vat_id || ''); updateMeta('source_doc_no', invoice.invoice_no || ''); }
-            }}><option value="">不关联</option>{invoices.map(i => <option key={i.id} value={i.id}>{i.invoice_no} · {i.customer_name} · 未收 {eur(Math.max(0, i.gross - i.paid_amount))}</option>)}</select></div>}
+              if (invoice) {
+                updateMeta('party_name', invoice.customer_name); updateMeta('party_address', invoice.customer_address || ''); updateMeta('party_vat_id', invoice.customer_vat_id || ''); updateMeta('source_doc_no', invoice.invoice_no || '');
+                if (refund) { updateMeta('tax_treatment', 'no_vat'); updateMeta('category', '客户退款'); setLines([{ description: `退款：${invoice.invoice_no}`, qty: 1, unit: 'pauschal', unit_price: refundRemaining(invoice), vat_rate: 0 }]); }
+              }
+            }}><option value="">选择账单</option>{invoiceOptions.map(i => <option key={i.id} value={i.id}>{i.invoice_no} · {i.customer_name} · {refund ? `可退 ${eur(refundRemaining(i))}` : `未收 ${eur(Math.max(0, i.gross - i.paid_amount))}`}</option>)}</select></div>}
             {meta.doc_type === 'reimbursement_voucher' && <div className="mz-field"><label>服务起始日</label><input className="mz-input" type="date" value={meta.service_from || ''} onChange={e => updateMeta('service_from', e.target.value || null)} /></div>}
           </div>}
           <div className="mz-section">明细与 VAT</div>
@@ -216,11 +229,12 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
               <td>{draft ? <input className="mz-input" type="number" step="0.01" value={line.qty} onChange={e => updateLine(i, 'qty', e.target.value)} style={{ width: 72 }} /> : line.qty}</td>
               <td>{draft ? <input className="mz-input" value={line.unit || ''} onChange={e => updateLine(i, 'unit', e.target.value)} style={{ width: 70 }} /> : line.unit}</td>
               <td>{draft ? <input className="mz-input" type="number" step="0.01" value={line.unit_price} onChange={e => updateLine(i, 'unit_price', e.target.value)} style={{ width: 95 }} /> : eur(line.unit_price)}</td>
-              <td>{draft ? <select className="mz-select" value={line.vat_rate} onChange={e => updateLine(i, 'vat_rate', Number(e.target.value))}><option value={0}>0</option><option value={7}>7</option><option value={19}>19</option></select> : line.vat_rate}</td>
+              <td>{draft && !refund ? <select className="mz-select" value={line.vat_rate} onChange={e => updateLine(i, 'vat_rate', Number(e.target.value))}><option value={0}>0</option><option value={7}>7</option><option value={19}>19</option></select> : line.vat_rate}</td>
               {draft && <td><button className="mz-link" onClick={() => setLines(lines.filter((_, j) => j !== i))}>×</button></td>}
             </tr>)}</tbody>
           </table></div>
-          {draft && <button className="mz-btn mz-btn-s" onClick={() => setLines([...lines, initialLine(cash)])}>+ 添加明细</button>}
+          {draft && <button className="mz-btn mz-btn-s" onClick={() => setLines([...lines, initialLine(cash || refund)])}>+ 添加明细</button>}
+          {refund && <div className="mz-hint">退款凭证只记录向客户退回的金额，不改变已登记收款；关联红字发票负责原账单更正。登记时会重新核对剩余可退金额。</div>}
           {draft && <div className="mz-field"><label>说明/合同或业务背景</label><textarea className="mz-input" style={{ height: 54, padding: 8 }} value={meta.notes || ''} onChange={e => updateMeta('notes', e.target.value)} /></div>}
           {draft && ['expense_voucher','reimbursement_voucher'].includes(meta.doc_type) && <div className="mz-field"><label>无原始票据时填写 Eigenbeleg 原因</label><textarea className="mz-input" style={{ height: 54, padding: 8 }} value={meta.proof_explanation || ''} onChange={e => updateMeta('proof_explanation', e.target.value)} placeholder="若已上传原始发票/收据，可留空" /></div>}
           <div className="mz-row" style={{ justifyContent: 'flex-end', gap: 22, fontWeight: 600 }}>

@@ -291,6 +291,7 @@ def invoice_pdf(company: dict, inv, lines: list, customer) -> bytes:
 
 _FINANCE_DOC_TITLES = {
     "cash_receipt": ("Quittung / 现金收据", "Quittung"),
+    "customer_refund": ("Kundenrückzahlung / 客户退款凭证", "Kundenrückzahlung"),
     "supplier_invoice": ("Eingangsrechnung / 供应商进项账单", "Eingangsbeleg"),
     "expense_voucher": ("Ausgabenbeleg / 开支凭证", "Ausgabenbeleg"),
     "reimbursement_voucher": ("Auslagenerstattung / 报销凭证", "Erstattungsbeleg"),
@@ -315,6 +316,9 @@ def finance_document_pdf(company: dict, item, lines: list[dict], attachment_name
     d.para(cn_title, "h", 2)
     if item.doc_type == "cash_receipt":
         d.para(f"Erhaltene Zahlung: {eur(item.gross)}. Diese Quittung dokumentiert den Zahlungseingang.", "base", 2)
+    elif item.doc_type == "customer_refund":
+        d.para(f"Rückzahlung an den Kunden zur stornierten Rechnung {item.source_doc_no or '—'}: {eur(item.gross)}. "
+               "Dieser Beleg dokumentiert nur den Zahlungsabfluss; die Berichtigung der Originalrechnung wird in der separaten Stornorechnung dokumentiert.", "base", 2)
     elif item.doc_type == "reimbursement_voucher":
         d.para("Interner Erstattungsbeleg. Die steuerliche Behandlung richtet sich nach dem zugrunde liegenden Originalbeleg.", "small", 2)
     elif item.doc_type == "expense_voucher" and not attachment_names:
@@ -328,7 +332,7 @@ def finance_document_pdf(company: dict, item, lines: list[dict], attachment_name
              for i, l in enumerate(lines)],
             [10, 70, 20, 17, 25, 28], right_cols=(2, 4, 5), totals=totals)
     d.kv([("Kategorie", item.category), ("Steuerbehandlung", item.tax_treatment),
-          ("Status", item.status), ("Interne Referenz", str(item.related_invoice_id or "")),
+          ("Status", item.status), ("Interne Referenz", item.source_doc_no or str(item.related_invoice_id or "")),
           ("Belegbegründung", item.proof_explanation), ("Hinweise", item.notes)])
     if attachment_names:
         d.kv([("Anlagen", ", ".join(attachment_names))])

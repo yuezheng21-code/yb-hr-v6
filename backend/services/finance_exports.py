@@ -12,7 +12,7 @@
 from __future__ import annotations
 import re
 from datetime import date, datetime
-from typing import Optional
+from typing import Any, Optional
 from xml.sax.saxutils import escape as xesc
 
 
@@ -21,7 +21,121 @@ def _dnum(v: float) -> str:
 
 
 def _q(s) -> str:
-    return '"' + str(s or "").replace('"', "'").replace("\n", " ")[:60] + '"'
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(s or ""))[:60]
+    return '"' + text.replace('"', '""') + '"'
+
+
+_DATEV_FINANCE_TYPES = {
+    "customer_refund", "supplier_invoice", "expense_voucher", "reimbursement_voucher",
+    "commission_invoice", "commission_statement",
+}
+_DATEV_TAX_TREATMENTS = {"standard", "reverse_charge", "no_vat", "mixed"}
+_DATEV_DIRECTIONS = {"payable", "receivable"}
+_DATEV_PAYMENT_METHODS = {"bank_transfer", "cash", "card", "other"}
+
+
+def _datev_rate_text(value: Any) -> str:
+    try:
+        rate = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("DATEV VAT 税率必须为数字")
+    if not 0 <= rate <= 27:
+        raise ValueError("DATEV VAT 税率必须在 0 到 27 之间")
+    return f"{rate:.2f}".rstrip("0").rstrip(".") or "0"
+
+
+def validate_datev_finance_mappings(value: Any) -> list[dict[str, Any]]:
+    """Validate explicit voucher mappings supplied by the company's tax adviser."""
+    if not isinstance(value, list) or len(value) > 500:
+        raise ValueError("DATEV 财务凭证映射必须是最多 500 条规则的数组")
+    clean, seen = [], set()
+    for index, raw in enumerate(value, 1):
+        if not isinstance(raw, dict):
+            raise ValueError(f"DATEV 映射第 {index} 条必须是对象")
+        doc_type = str(raw.get("doc_type") or "").strip()
+        direction = str(raw.get("direction") or "").strip()
+        tax_treatment = str(raw.get("tax_treatment") or "").strip()
+        if doc_type not in _DATEV_FINANCE_TYPES:
+            raise ValueError(f"DATEV 映射第 {index} 条的凭证类型不支持")
+        if direction not in _DATEV_DIRECTIONS or (doc_type != "commission_statement" and direction != "payable"):
+            raise ValueError(f"DATEV 映射第 {index} 条的收支方向不支持")
+        if tax_treatment not in _DATEV_TAX_TREATMENTS:
+            raise ValueError(f"DATEV 映射第 {index} 条的税务标记不支持")
+        try:
+            rate = float(raw.get("vat_rate"))
+        except (TypeError, ValueError):
+            raise ValueError(f"DATEV 映射第 {index} 条的 VAT 税率必须为数字")
+        rate_text = _datev_rate_text(rate)
+        category = str(raw.get("category") or "").strip()[:80]
+        payment_method = str(raw.get("payment_method") or "").strip()
+        if doc_type == "customer_refund":
+            if direction != "payable" or tax_treatment != "no_vat" or rate != 0:
+                raise ValueError("客户退款映射只能使用应付、no_vat、0% VAT")
+            if payment_method not in _DATEV_PAYMENT_METHODS:
+                raise ValueError("客户退款映射必须指定退款付款方式")
+            if category:
+                raise ValueError("客户退款映射不使用费用类别")
+        elif payment_method:
+            raise ValueError("只有客户退款映射可以指定付款方式")
+        account = str(raw.get("account") or "").strip()
+        if not re.fullmatch(r"[1-9]\d{0,7}", account):
+            raise ValueError(f"DATEV 映射第 {index} 条必须填写 1 至 8 位有效总账科目号")
+        bu = str(raw.get("bu") or "").strip()
+        if bu and not re.fullmatch(r"\d{1,4}", bu):
+            raise ValueError(f"DATEV 映射第 {index} 条的 BU-Schlüssel 需为 1 至 4 位数字或留空")
+        if doc_type == "customer_refund" and bu:
+            raise ValueError("客户退款映射不得带 VAT BU-Schlüssel")
+        bu = bu.zfill(4) if bu else ""
+        key = (doc_type, direction, tax_treatment, rate_text, category.casefold(), payment_method)
+        if key in seen:
+            raise ValueError(f"DATEV 映射第 {index} 条与已有规则重复")
+        seen.add(key)
+        clean.append({"doc_type": doc_type, "direction": direction, "tax_treatment": tax_treatment,
+                      "vat_rate": rate, "category": category, "payment_method": payment_method,
+                      "account": account, "bu": bu})
+    return clean
+
+
+def datev_finance_mapping(mappings: Any, doc_type: str, direction: str, tax_treatment: str,
+                          vat_rate: Any, category: str = "", payment_method: str = "") -> Optional[dict]:
+    """Prefer category-specific rules, then fall back to a category-wide rule."""
+    if not isinstance(mappings, list):
+        return None
+    try:
+        rate = _datev_rate_text(vat_rate)
+    except ValueError:
+        return None
+    category_key = str(category or "").strip().casefold()
+    method_key = str(payment_method or "").strip()
+    matches = []
+    for row in mappings:
+        if not isinstance(row, dict):
+            continue
+        try:
+            row_rate = _datev_rate_text(row.get("vat_rate"))
+        except ValueError:
+            continue
+        if (row.get("doc_type") != doc_type or row.get("direction") != direction or
+                row.get("tax_treatment") != tax_treatment or row_rate != rate or
+                (str(row.get("payment_method") or "").strip() != method_key)):
+            continue
+        rule_category = str(row.get("category") or "").strip().casefold()
+        if rule_category in {category_key, ""}:
+            matches.append((bool(rule_category), row))
+    return max(matches, key=lambda x: x[0])[1] if matches else None
+
+
+def _datev_bu(value: Any) -> str:
+    bu = str(value or "").strip()
+    if not bu:
+        return '""'
+    if not re.fullmatch(r"\d{1,4}", bu):
+        raise ValueError("DATEV BU-Schlüssel must contain one to four digits")
+    return _q(bu.zfill(4))
+
+
+def _datev_ref(value: Any) -> str:
+    return re.sub(r"[^A-Za-z0-9_$&%*+./-]", "", str(value or ""))[:36]
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -37,7 +151,7 @@ def datev_buchungsstapel(settings: dict, bookings: list[dict], date_from: date, 
     amount > 0 → 'S' auf Konto, amount < 0 → 'H'."""
     fy_month = int(settings.get("datev_fiscal_year_start") or 1)
     fy_year = date_from.year if date_from.month >= fy_month else date_from.year - 1
-    sach_len = len(str(settings.get("datev_revenue_account") or "8400"))
+    sach_len = int(settings.get("datev_account_length") or len(str(settings.get("datev_revenue_account") or "8400")))
     header = ["EXTF", "700", "21", "Buchungsstapel", "13", datetime.now().strftime("%Y%m%d%H%M%S%f")[:17], "", "RE",
               "", "", str(settings.get("datev_berater_nr") or ""), str(settings.get("datev_mandant_nr") or ""),
               f"{fy_year}{fy_month:02d}01", str(sach_len), date_from.strftime("%Y%m%d"), date_to.strftime("%Y%m%d"),
@@ -52,8 +166,8 @@ def datev_buchungsstapel(settings: dict, bookings: list[dict], date_from: date, 
             continue
         lines.append(";".join([
             _dnum(amt), '"S"' if amt > 0 else '"H"', '"EUR"', "", "", "",
-            str(b["konto"]), str(b["gegenkonto"]), _q(b.get("bu") or ""), b["belegdatum"].strftime("%d%m"),
-            _q(re.sub(r"[^A-Za-z0-9$&%*+\-./]", "", str(b.get("beleg1") or ""))[:36]), _q(b.get("beleg2") or ""), "",
+            str(b["konto"]), str(b["gegenkonto"]), _datev_bu(b.get("bu")), b["belegdatum"].strftime("%d%m"),
+            _q(_datev_ref(b.get("beleg1"))), _q(_datev_ref(b.get("beleg2"))), "",
             _q(b.get("text") or ""),
         ]))
     return ("\r\n".join(lines) + "\r\n").encode("cp1252", errors="replace")

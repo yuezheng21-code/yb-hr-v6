@@ -4,12 +4,15 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 
 from backend.routers.finance import (
+    _customer_refund_remaining,
     _finance_doc_lines,
     _invoice_payment_values,
     _invoice_tax_missing,
     _storno_invoice_values,
     _storno_lines,
+    _validate_customer_refund,
 )
+from backend.services.finance_exports import datev_buchungsstapel, datev_finance_mapping, validate_datev_finance_mappings
 
 
 class FinanceValidationTests(unittest.TestCase):
@@ -54,6 +57,62 @@ class FinanceValidationTests(unittest.TestCase):
             with self.subTest(amount=amount), self.assertRaises(HTTPException) as raised:
                 _invoice_payment_values(invoice, amount)
             self.assertEqual(raised.exception.status_code, 400)
+
+    def test_customer_refund_balance_counts_only_prior_recorded_refunds(self):
+        invoice = SimpleNamespace(kind="invoice", document_type="service_invoice", status="cancelled", paid_amount=90)
+        self.assertEqual(_customer_refund_remaining(invoice, 35), 55)
+        self.assertEqual(_validate_customer_refund(invoice, 35, 55), 55)
+
+    def test_customer_refund_rejects_uncancelled_or_over_refunded_invoices(self):
+        invoice = SimpleNamespace(kind="invoice", document_type="service_invoice", status="cancelled", paid_amount=90)
+        with self.assertRaises(HTTPException) as raised:
+            _validate_customer_refund(invoice, 35, 55.01)
+        self.assertEqual(raised.exception.status_code, 400)
+        invoice.status = "paid"
+        with self.assertRaises(HTTPException) as raised:
+            _customer_refund_remaining(invoice, 0)
+        self.assertEqual(raised.exception.status_code, 400)
+
+    def test_datev_finance_mapping_requires_explicit_numeric_account_and_normalizes_bu(self):
+        clean = validate_datev_finance_mappings([{
+            "doc_type": "expense_voucher", "direction": "payable", "tax_treatment": "standard",
+            "vat_rate": 19, "category": "", "payment_method": "", "account": "4930", "bu": "9",
+        }])
+        self.assertEqual(clean[0]["bu"], "0009")
+        self.assertEqual(datev_finance_mapping(clean, "expense_voucher", "payable", "standard", 19, "Travel"), clean[0])
+        with self.assertRaises(ValueError):
+            validate_datev_finance_mappings([{
+                "doc_type": "expense_voucher", "direction": "payable", "tax_treatment": "standard",
+                "vat_rate": 19, "account": "", "bu": "9",
+            }])
+
+    def test_datev_finance_mapping_prefers_category_specific_rule(self):
+        mappings = validate_datev_finance_mappings([
+            {"doc_type": "expense_voucher", "direction": "payable", "tax_treatment": "standard", "vat_rate": 19,
+             "category": "", "account": "4930", "bu": "0009"},
+            {"doc_type": "expense_voucher", "direction": "payable", "tax_treatment": "standard", "vat_rate": 19,
+             "category": "Travel", "account": "4660", "bu": "0009"},
+        ])
+        self.assertEqual(datev_finance_mapping(mappings, "expense_voucher", "payable", "standard", 19, "travel")["account"], "4660")
+
+    def test_customer_refund_datev_mapping_requires_a_payment_method_and_no_vat_key(self):
+        base = {"doc_type": "customer_refund", "direction": "payable", "tax_treatment": "no_vat",
+                "vat_rate": 0, "category": "", "payment_method": "bank_transfer", "account": "1200", "bu": ""}
+        self.assertEqual(validate_datev_finance_mappings([base])[0]["payment_method"], "bank_transfer")
+        with self.assertRaises(ValueError):
+            validate_datev_finance_mappings([{**base, "payment_method": ""}])
+        with self.assertRaises(ValueError):
+            validate_datev_finance_mappings([{**base, "bu": "9"}])
+
+    def test_datev_export_writes_four_digit_bu_key(self):
+        data = datev_buchungsstapel(
+            {"datev_fiscal_year_start": 1, "datev_revenue_account": "8400", "datev_berater_nr": "1", "datev_mandant_nr": "1"},
+            [{"amount": -119, "konto": 70001, "gegenkonto": 4930, "bu": "9", "belegdatum": __import__("datetime").date(2026, 10, 1),
+              "beleg1": "EX-2026-00001", "beleg2": "INV-1", "text": "Supplier"}],
+            __import__("datetime").date(2026, 10, 1), __import__("datetime").date(2026, 10, 31),
+        )
+        row = data.decode("cp1252").splitlines()[2].split(";")
+        self.assertEqual(row[8], '"0009"')
 
     def test_invoice_document_lines_round_net_tax_and_gross(self):
         lines, net, tax, gross = _finance_doc_lines([
