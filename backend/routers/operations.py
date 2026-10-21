@@ -394,6 +394,7 @@ def update_log(log_id: int, body: OperationLogUpdate, user: User = Depends(get_c
         log.hours = compute_hours(log.start_time, log.end_time)
     if log.status == "unmatched" and log.employee_id and log.op_type_id:
         log.status, log.match_issue = "pending", None
+    ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
     return _log_dict(log, _types_map(db))
 
