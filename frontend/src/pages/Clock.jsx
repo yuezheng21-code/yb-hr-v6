@@ -232,8 +232,6 @@ export default function Clock({ token, user }) {
               )}
             </div>
           )}
-            </div>
-          )}
         </div>
       )}
 
