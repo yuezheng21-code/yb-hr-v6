@@ -7,7 +7,7 @@ import Verifications from './Verifications.jsx';
 import MyPayslips from './MyPayslips.jsx';
 
 const TABS = [
-  { path: '/clock', label: '打卡与报工', icon: Clock3 },
+  { path: '/clock', label: '考勤打卡', icon: Clock3 },
   { path: '/verifications', label: '工时/计件核验', icon: ClipboardCheck },
   { path: '/my-payslips', label: '工资条', icon: Receipt },
   { path: '/worker-feedback', label: '反馈组长', icon: ClipboardCheck },
