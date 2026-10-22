@@ -4,13 +4,14 @@
 """
 from __future__ import annotations
 import json
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Body
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 from backend.database import get_db
 from backend.models.dispatch import DispatchDemand, TalentPool
+from backend.models.hr_management import TalentDemandMatch, TalentSourceEvent
 from backend.models.user import User
 from backend.middleware.auth import get_current_user
 from backend.services.sequence import next_sequence_no, make_prefix
@@ -282,6 +283,7 @@ def _demand_dict(d: DispatchDemand) -> dict:
 def list_talent(
     pool_status: Optional[str] = Query(None),
     source_type: Optional[str] = Query(None),
+    source: Optional[str] = Query(None),
     biz_line: Optional[str] = Query(None),
     q: Optional[str] = Query(None),
     skip: int = 0, limit: int = 200,
@@ -295,6 +297,8 @@ def list_talent(
         stmt = stmt.where(TalentPool.pool_status == pool_status)
     if source_type:
         stmt = stmt.where(TalentPool.source_type == source_type)
+    if source:
+        stmt = stmt.where(TalentPool.source == source)
     if biz_line:
         stmt = stmt.where(TalentPool.preferred_biz_line == biz_line)
     if q:
@@ -322,18 +326,38 @@ def create_talent(
     if not body.get("name"):
         raise HTTPException(400, "name required")
     allowed = {
-        "name", "phone", "nationality", "source_type", "supplier_id",
-        "preferred_biz_line", "preferred_warehouses", "position",
+        "name", "phone", "email", "nationality", "source_type", "supplier_id",
+        "source", "source_detail", "consent_status", "consent_recorded_on", "consent_expires_on",
+        "availability_date", "preferred_shift", "preferred_biz_line", "preferred_warehouses", "position",
         "expected_rate", "languages", "skills", "pool_status",
         "match_score", "referrer", "notes",
     }
     payload = {k: v for k, v in body.items() if k in allowed}
+    if payload.get("pool_status") == "hired":
+        raise HTTPException(422, "Use the personnel hire workflow to create an employee record")
+    for field in ("consent_recorded_on", "consent_expires_on", "availability_date"):
+        if isinstance(payload.get(field), str) and payload[field]:
+            payload[field] = date.fromisoformat(payload[field])
+    if payload.get("consent_status") not in (None, "not_recorded", "granted", "withdrawn", "expired"):
+        raise HTTPException(422, "Invalid consent_status")
     payload = _normalize_talent_scope(db, user, payload, required=True)
     t = TalentPool(
         created_by=user.username,
         **payload,
     )
     db.add(t)
+    db.flush()
+    db.add(TalentSourceEvent(
+        candidate_id=t.id,
+        channel=t.source or "manual",
+        source_detail=t.source_detail,
+        action="registered",
+        occurred_on=date.today(),
+        consent_status=t.consent_status or "not_recorded",
+        consent_recorded_on=t.consent_recorded_on,
+        consent_expires_on=t.consent_expires_on,
+        created_by=user.username,
+    ))
     db.commit()
     db.refresh(t)
     return _talent_dict(t)
@@ -353,16 +377,37 @@ def update_talent(
         raise HTTPException(404, "Not found")
     _require_talent_scope(db, user, t)
     allowed = {
-        "name", "phone", "nationality", "source_type", "supplier_id",
-        "preferred_biz_line", "preferred_warehouses", "position",
+        "name", "phone", "email", "nationality", "source_type", "supplier_id",
+        "source", "source_detail", "consent_status", "consent_recorded_on", "consent_expires_on",
+        "availability_date", "preferred_shift", "preferred_biz_line", "preferred_warehouses", "position",
         "expected_rate", "languages", "skills", "pool_status",
         "match_score", "referrer", "notes",
     }
     payload = {k: v for k, v in body.items() if k in allowed}
+    if payload.get("pool_status") == "hired" and t.pool_status != "hired":
+        raise HTTPException(409, "Use the personnel hire workflow to create an employee record")
+    for field in ("consent_recorded_on", "consent_expires_on", "availability_date"):
+        if isinstance(payload.get(field), str) and payload[field]:
+            payload[field] = date.fromisoformat(payload[field])
+    if payload.get("consent_status") not in (None, "not_recorded", "granted", "withdrawn", "expired"):
+        raise HTTPException(422, "Invalid consent_status")
     payload = _normalize_talent_scope(db, user, payload)
+    old_source = (t.source, t.source_detail, t.consent_status)
     for k, v in payload.items():
         if k in allowed:
             setattr(t, k, v)
+    if old_source != (t.source, t.source_detail, t.consent_status):
+        db.add(TalentSourceEvent(
+            candidate_id=t.id,
+            channel=t.source or "manual",
+            source_detail=t.source_detail,
+            action="consent_updated" if old_source[2] != t.consent_status else "source_updated",
+            occurred_on=date.today(),
+            consent_status=t.consent_status or "not_recorded",
+            consent_recorded_on=t.consent_recorded_on,
+            consent_expires_on=t.consent_expires_on,
+            created_by=user.username,
+        ))
     db.commit()
     db.refresh(t)
     return _talent_dict(t, _visible_warehouses(db, user))
@@ -411,30 +456,91 @@ def match_talent_to_demand(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Mark a talent as matched to a dispatch demand."""
+    """Create or refresh a proposed candidate-to-demand match without hiring the candidate."""
     if user.role not in {"admin", "hr", "mgr"}:
         raise HTTPException(403, "Forbidden")
     t = db.get(TalentPool, talent_id)
     if not t:
         raise HTTPException(404, "Talent not found")
     _require_talent_scope(db, user, t)
-    demand_id = body.get("demand_id")
-    if demand_id:
-        d = db.get(DispatchDemand, demand_id)
-        if d is None:
-            raise HTTPException(404, "Dispatch demand not found")
-        _require_demand_scope(db, user, d)
-        preferred = _preferred_warehouse_codes(t)
-        if d.warehouse_code and preferred and d.warehouse_code.strip().upper() not in preferred:
-            raise HTTPException(422, "Talent is not available for the dispatch warehouse")
-        if d:
-            d.matched_count = (d.matched_count or 0) + 1
-            if d.matched_count >= d.headcount:
-                d.status = "filled"
-    t.pool_status = "hired"
-    db.commit()
-    return {"message": "matched", "talent_id": talent_id, "demand_id": demand_id}
+    if t.pool_status in {"hired", "rejected"}:
+        raise HTTPException(409, "This candidate cannot be matched in the current stage")
+    if t.consent_status in {"withdrawn", "expired"}:
+        raise HTTPException(409, "Candidate recruitment permission is withdrawn or expired")
+    if t.consent_status == "granted" and t.consent_expires_on and t.consent_expires_on < date.today():
+        raise HTTPException(409, "Candidate recruitment permission has expired; update the record before matching")
 
+    demand_id = body.get("demand_id")
+    if not demand_id:
+        raise HTTPException(422, "demand_id required")
+    demand = db.get(DispatchDemand, int(demand_id))
+    if demand is None:
+        raise HTTPException(404, "Dispatch demand not found")
+    _require_demand_scope(db, user, demand)
+    if demand.status in {"filled", "closed", "cancelled", "completed"}:
+        raise HTTPException(409, "Dispatch demand is no longer open")
+
+    preferred = _preferred_warehouse_codes(t)
+    demand_warehouse = (demand.warehouse_code or "").strip().upper()
+    if demand_warehouse and preferred and demand_warehouse not in preferred:
+        raise HTTPException(422, "Talent is not available for the dispatch warehouse")
+    if t.availability_date and getattr(demand, "start_date", None) and t.availability_date > demand.start_date:
+        raise HTTPException(422, "Candidate availability starts after the demand start date")
+
+    score = 0
+    factors = []
+    if demand_warehouse and demand_warehouse in preferred:
+        score += 35
+        factors.append({"key": "warehouse", "score": 35, "detail": demand_warehouse})
+    elif not demand_warehouse or not preferred:
+        score += 10
+        factors.append({"key": "warehouse", "score": 10, "detail": "未指定偏好"})
+    if t.preferred_biz_line and demand.biz_line and t.preferred_biz_line == demand.biz_line:
+        score += 20
+        factors.append({"key": "biz_line", "score": 20, "detail": t.preferred_biz_line})
+    desired_position = str(getattr(demand, "position", None) or getattr(demand, "role", None) or "").strip().lower()
+    candidate_position = str(t.position or "").strip().lower()
+    if desired_position and candidate_position and (desired_position in candidate_position or candidate_position in desired_position):
+        score += 25
+        factors.append({"key": "position", "score": 25, "detail": t.position})
+    required_skills = str(getattr(demand, "required_skills", None) or getattr(demand, "skills", None) or "").lower()
+    candidate_skills = str(t.skills or "").lower()
+    skill_hits = [word.strip() for word in required_skills.replace(";", ",").split(",") if word.strip() and word.strip() in candidate_skills]
+    if skill_hits:
+        points = min(20, 5 * len(skill_hits))
+        score += points
+        factors.append({"key": "skills", "score": points, "detail": skill_hits})
+    score = min(100, score)
+
+    match = db.scalar(select(TalentDemandMatch).where(
+        TalentDemandMatch.candidate_id == t.id,
+        TalentDemandMatch.demand_id == demand.id,
+    ))
+    if match and match.status == "hired":
+        raise HTTPException(409, "This candidate has already been hired for the demand")
+    if match is None:
+        match = TalentDemandMatch(
+            candidate_id=t.id,
+            demand_id=demand.id,
+            created_by=user.username,
+        )
+        db.add(match)
+    match.match_score = score
+    match.factors_json = json.dumps(factors, ensure_ascii=False)
+    match.status = "proposed"
+    t.match_score = score
+    if t.pool_status not in {"interviewing", "matched"}:
+        t.pool_status = "matched"
+    db.commit()
+    return {
+        "message": "match_proposed",
+        "talent_id": t.id,
+        "demand_id": demand.id,
+        "match_score": score,
+        "factors": factors,
+        "status": match.status,
+        "demand_matched_count": demand.matched_count,
+    }
 
 @talent_router.get("/{talent_id}")
 def get_talent(
@@ -460,8 +566,16 @@ def _talent_dict(t: TalentPool, visible: Optional[set[str]] = None) -> dict:
         "id": t.id,
         "name": t.name,
         "phone": t.phone,
+        "email": t.email,
         "nationality": t.nationality,
         "source_type": t.source_type,
+        "source": t.source,
+        "source_detail": t.source_detail,
+        "consent_status": t.consent_status,
+        "consent_recorded_on": t.consent_recorded_on.isoformat() if t.consent_recorded_on else None,
+        "consent_expires_on": t.consent_expires_on.isoformat() if t.consent_expires_on else None,
+        "availability_date": t.availability_date.isoformat() if t.availability_date else None,
+        "preferred_shift": t.preferred_shift,
         "supplier_id": t.supplier_id,
         "preferred_biz_line": t.preferred_biz_line,
         "preferred_warehouses": preferred_warehouses if visible is not None else t.preferred_warehouses,

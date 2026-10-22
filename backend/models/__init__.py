@@ -14,6 +14,7 @@ from backend.models.message import SystemMessage, MessageRead  # noqa: F401
 from backend.models.integration import IntegrationConfig  # noqa: F401
 from backend.models.audit_log import AuditLog  # noqa: F401
 from backend.models.system_setting import SystemSetting  # noqa: F401
+from backend.models.hr_management import (TalentSourceEvent, TalentDemandMatch, EmployeeOnboardingTask, EmployeeTrainingRecord, PositionGrade, CompensationStructure, EmployeeCompensation, VacationBalanceAdjustment, TimeAccountEntry, AuegComplianceRule, MinimumWageRule, HRDataAccessLog, OvertimeMonthlyRule, MonthlyRewardPointAccrual)  # noqa: F401
 from backend.models.personnel import FileBlob, EmployeeDocument, EmployeeContract, LeaveRecord, EmployeeEvent, DocTemplate, SopDocument, SopAck  # noqa: F401
 from backend.models.website import Lead  # noqa: F401
 from backend.models.finance import Payslip, Customer, Invoice, FinanceDocument  # noqa: F401
@@ -35,4 +36,12 @@ __all__ = [
     "VerificationCase", "VerificationAction",
     "CustomerWarehouseLink", "CustomerContract", "WorkPackage", "WorkAssignment",
     "StaffScopeAssignment", "WorkPackageRate",
+    "TalentSourceEvent", "TalentDemandMatch", "EmployeeOnboardingTask", "EmployeeTrainingRecord",
+    "PositionGrade", "CompensationStructure", "EmployeeCompensation", "VacationBalanceAdjustment",
+    "TimeAccountEntry", "AuegComplianceRule", "MinimumWageRule", "HRDataAccessLog", "OvertimeMonthlyRule", "MonthlyRewardPointAccrual",
 ]
+
+from backend.models.management_reporting import ManagementReport, ManagementReportRecipient  # noqa: F401
+from backend.models.executive import ExecutiveBriefing  # noqa: F401
+from backend.models.relationship_management import (EntityEvaluation, EntityRestriction, CustomerContractTerms, CustomerWarehouseProfile, PartnerComplianceDocument)  # noqa: F401
+__all__.extend(["ManagementReport", "ManagementReportRecipient", "ExecutiveBriefing", "EntityEvaluation", "EntityRestriction", "CustomerContractTerms", "CustomerWarehouseProfile", "PartnerComplianceDocument"])

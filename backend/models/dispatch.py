@@ -61,6 +61,12 @@ class TalentPool(Base):
     notes: Mapped[Optional[str]] = mapped_column(Text)
     email: Mapped[Optional[str]] = mapped_column(String(120))
     source: Mapped[Optional[str]] = mapped_column(String(20))  # website / manual / referral
+    source_detail: Mapped[Optional[str]] = mapped_column(String(200))
+    consent_status: Mapped[str] = mapped_column(String(20), default="not_recorded")
+    consent_recorded_on: Mapped[Optional[date]] = mapped_column(Date)
+    consent_expires_on: Mapped[Optional[date]] = mapped_column(Date)
+    availability_date: Mapped[Optional[date]] = mapped_column(Date)
+    preferred_shift: Mapped[Optional[str]] = mapped_column(String(50))
     cv_file_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # file_blobs.id（官网投递的简历）
     created_by: Mapped[Optional[str]] = mapped_column(String(50))
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())

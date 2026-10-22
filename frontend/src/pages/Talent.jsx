@@ -14,9 +14,10 @@ const STATUS_COLORS = {
 };
 const STATUS_LABELS = {
   available: '可用', contacted: '已联系', interviewing: '面试中',
-  hired: '已录用', rejected: '已拒绝',
+  matched: '已匹配需求', hired: '已录用', rejected: '已拒绝',
 };
-const SOURCE_LABELS = { own: '自有渠道', supplier: '供应商推荐' };
+const SOURCE_TYPE_LABELS = { own: '自有员工', supplier: '供应商人员' };
+const CHANNEL_LABELS = { website: '官网', job_board: '招聘网站', employee_referral: '员工推荐', agency: '介绍供应商', social: '社交媒体', direct: '主动联系', manual: '手工录入', other: '其他' };
 const BIZ_LABELS = { '9A': '出库', '9B': '入库', '9C': 'WLE', '9D': '卸柜' };
 
 const fmtE = v => v != null ? `€${Number(v).toFixed(2)}` : '-';
@@ -41,12 +42,16 @@ export default function Talent({ token, user }) {
   const [searchQ, setSearchQ] = useState('');
   const [demands, setDemands] = useState([]);
   const [matchDemandId, setMatchDemandId] = useState('');
+  const [sourceEvents, setSourceEvents] = useState([]);
+  const [eventForm, setEventForm] = useState({ action: 'contacted', occurred_on: new Date().toISOString().slice(0, 10), next_action_on: '' });
   const showToast = useToast();
 
   const canEdit = ['admin', 'hr', 'mgr'].includes(user?.role);
 
   const emptyForm = {
-    name: '', phone: '', nationality: '', source_type: 'own',
+    name: '', phone: '', email: '', nationality: '', source_type: 'own',
+    source: 'manual', source_detail: '', consent_status: 'not_recorded',
+    consent_recorded_on: '', consent_expires_on: '', availability_date: '', preferred_shift: '',
     preferred_biz_line: '', position: '', expected_rate: '',
     languages: '', skills: '', referrer: '', notes: '',
   };
@@ -71,12 +76,19 @@ export default function Talent({ token, user }) {
 
   const selT = talents.find(t => t.id === selId);
 
+  useEffect(() => {
+    if (!selId) { setSourceEvents([]); return; }
+    api(`/api/v1/hr/candidates/${selId}/source-events`, { token })
+      .then(setSourceEvents).catch(() => setSourceEvents([]));
+  }, [selId, token]);
+
   const createTalent = async () => {
     if (!form.name) { showToast('请填写姓名', 'err'); return; }
     try {
       const body = { ...form };
       if (body.expected_rate) body.expected_rate = parseFloat(body.expected_rate);
       else delete body.expected_rate;
+      ['consent_recorded_on', 'consent_expires_on', 'availability_date'].forEach(k => { if (!body[k]) delete body[k]; });
       await api('/api/v1/talent', { method: 'POST', body, token });
       showToast('人才已添加'); setAddModal(false); setForm(emptyForm); load();
     } catch (e) { showToast(e.message, 'err'); }
@@ -100,14 +112,39 @@ export default function Talent({ token, user }) {
   };
 
   const matchToDemand = async () => {
-    if (!selId) return;
+    if (!selId || !matchDemandId) { showToast('请先选择一个招聘需求', 'err'); return; }
     try {
-      await api(`/api/v1/talent/${selId}/match`, {
+      const result = await api(`/api/v1/talent/${selId}/match`, {
         method: 'POST',
-        body: { demand_id: matchDemandId ? parseInt(matchDemandId) : null },
+        body: { demand_id: parseInt(matchDemandId) },
         token,
       });
-      showToast('匹配成功'); setMatchModal(false); load();
+      showToast(`匹配建议已保存 · ${result.match_score}分；候选人尚未录用`);
+      setMatchModal(false); load();
+    } catch (e) { showToast(e.message, 'err'); }
+  };
+
+  const recordSourceEvent = async () => {
+    if (!selT || !eventForm.occurred_on) return;
+    try {
+      await api(`/api/v1/hr/candidates/${selT.id}/source-events`, {
+        method: 'POST',
+        token,
+        body: {
+          channel: selT.source || 'manual',
+          source_detail: selT.source_detail || null,
+          action: eventForm.action,
+          occurred_on: eventForm.occurred_on,
+          next_action_on: eventForm.next_action_on || null,
+          consent_status: selT.consent_status || 'not_recorded',
+          consent_recorded_on: selT.consent_recorded_on || null,
+          consent_expires_on: selT.consent_expires_on || null,
+        },
+      });
+      setEventForm({ ...eventForm, next_action_on: '' });
+      const rows = await api(`/api/v1/hr/candidates/${selT.id}/source-events`, { token });
+      setSourceEvents(rows);
+      showToast('招聘跟进已记录', 'ok');
     } catch (e) { showToast(e.message, 'err'); }
   };
 
@@ -118,7 +155,7 @@ export default function Talent({ token, user }) {
     setMatchModal(true);
   };
 
-  const funnelSteps = ['available', 'contacted', 'interviewing', 'hired'];
+  const funnelSteps = ['available', 'contacted', 'interviewing', 'matched', 'hired'];
 
   return (
     <div>
@@ -196,7 +233,7 @@ export default function Talent({ token, user }) {
                 {t.position || '-'} · {BIZ_LABELS[t.preferred_biz_line] || t.preferred_biz_line || '-'}
               </div>
               <div style={{ fontSize: 10, color: 'var(--tx3)' }}>
-                {SOURCE_LABELS[t.source_type] || t.source_type} · {t.nationality || '-'}
+                {SOURCE_TYPE_LABELS[t.source_type] || t.source_type} · {CHANNEL_LABELS[t.source] || t.source || '手工录入'} · {t.nationality || '-'}
                 {t.expected_rate && ` · ${fmtE(t.expected_rate)}/h`}
               </div>
             </div>
@@ -247,14 +284,18 @@ export default function Talent({ token, user }) {
                   ['电话', selT.phone || '-'],
                   ['邮箱', selT.email || '-'],
                   ['国籍', selT.nationality || '-'],
-                  ['来源', SOURCE_LABELS[selT.source_type] || selT.source_type],
+                  ['用工来源', SOURCE_TYPE_LABELS[selT.source_type] || selT.source_type],
+                  ['招聘渠道', `${CHANNEL_LABELS[selT.source] || selT.source || '手工录入'}${selT.source_detail ? ` · ${selT.source_detail}` : ''}`],
+                  ['隐私记录', selT.consent_status || '未记录'],
+                  ['可到岗日期', selT.availability_date || '-'],
+                  ['意向班次', selT.preferred_shift || '-'],
                   ['意向业务线', BIZ_LABELS[selT.preferred_biz_line] || selT.preferred_biz_line || '-'],
                   ['意向岗位', selT.position || '-'],
                   ['期望时薪', selT.expected_rate ? `${fmtE(selT.expected_rate)}/h` : '-'],
                   ['语言', selT.languages || '-'],
                   ['技能', selT.skills || '-'],
                   ['推荐人', selT.referrer || '-'],
-                  ['渠道', selT.source === 'website' ? '官网投递' : (selT.source || '手动录入')],
+                  
                   ['匹配评分', selT.match_score != null ? `${selT.match_score}分` : '-'],
                   ['创建人', selT.created_by || '-'],
                   ['创建时间', selT.created_at?.slice(0, 10) || '-'],
@@ -275,6 +316,23 @@ export default function Talent({ token, user }) {
                     <div style={{ fontSize: 12, color: 'var(--tx2)', whiteSpace: 'pre-wrap' }}>{selT.notes}</div>
                   </div>
                 )}
+                <div style={{ gridColumn: '1/-1', borderTop: '1px solid var(--bd)', paddingTop: 10, marginTop: 4 }}>
+                  <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 8 }}>来源与招聘跟进</div>
+                  {sourceEvents.slice(0, 5).map(ev => (
+                    <div key={ev.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 11, color: 'var(--tx2)', padding: '3px 0' }}>
+                      <span>{ev.occurred_on} · {ev.action} · {CHANNEL_LABELS[ev.channel] || ev.channel}</span>
+                      <span>{ev.next_action_on ? `下次：${ev.next_action_on}` : ev.consent_status}</span>
+                    </div>
+                  ))}
+                  {canEdit && <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
+                    <select className="inp" style={{ flex: 1, minWidth: 120 }} value={eventForm.action} onChange={e => setEventForm({ ...eventForm, action: e.target.value })}>
+                      <option value="contacted">已联系</option><option value="interview">面试</option><option value="availability_confirmed">确认可到岗</option><option value="offer">发出录用意向</option><option value="follow_up">后续跟进</option>
+                    </select>
+                    <input className="inp" style={{ width: 135 }} type="date" value={eventForm.occurred_on} onChange={e => setEventForm({ ...eventForm, occurred_on: e.target.value })} />
+                    <input className="inp" style={{ width: 135 }} type="date" title="下次跟进日期" value={eventForm.next_action_on} onChange={e => setEventForm({ ...eventForm, next_action_on: e.target.value })} />
+                    <button className="b bgs" onClick={recordSourceEvent}>记录</button>
+                  </div>}
+                </div>
               </div>
             </div>
           </div>
@@ -292,6 +350,7 @@ export default function Talent({ token, user }) {
             {[
               ['name', '姓名 *', 'text'],
               ['phone', '电话', 'text'],
+              ['email', '邮箱', 'email'],
               ['nationality', '国籍', 'text'],
               ['position', '意向岗位', 'text'],
               ['expected_rate', '期望时薪(€/h)', 'number'],
@@ -306,12 +365,39 @@ export default function Talent({ token, user }) {
               </div>
             ))}
             <div>
-              <label style={{ fontSize: 11, color: 'var(--tx3)' }}>来源</label>
+              <label style={{ fontSize: 11, color: 'var(--tx3)' }}>用工来源</label>
               <select className="inp" value={form.source_type} onChange={e => setForm({ ...form, source_type: e.target.value })}>
-                <option value="own">自有渠道</option>
-                <option value="supplier">供应商推荐</option>
+                <option value="own">自有员工</option>
+                <option value="supplier">供应商人员</option>
               </select>
             </div>
+            <div>
+              <label style={{ fontSize: 11, color: 'var(--tx3)' }}>招聘渠道</label>
+              <select className="inp" value={form.source} onChange={e => setForm({ ...form, source: e.target.value })}>
+                {Object.entries(CHANNEL_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              </select>
+            </div>
+            {[
+              ['source_detail', '渠道补充说明', 'text'],
+              ['availability_date', '可到岗日期', 'date'],
+              ['preferred_shift', '意向班次', 'text'],
+            ].map(([k, label, type]) => <div key={k}>
+              <label style={{ fontSize: 11, color: 'var(--tx3)' }}>{label}</label>
+              <input className="inp" type={type} value={form[k]} onChange={e => setForm({ ...form, [k]: e.target.value })} />
+            </div>)}
+            <div>
+              <label style={{ fontSize: 11, color: 'var(--tx3)' }}>数据使用记录</label>
+              <select className="inp" value={form.consent_status} onChange={e => setForm({ ...form, consent_status: e.target.value })}>
+                <option value="not_recorded">未记录</option><option value="granted">已记录许可</option><option value="withdrawn">已撤回</option>
+              </select>
+            </div>
+            {[
+              ['consent_recorded_on', '记录日期'],
+              ['consent_expires_on', '复核日期'],
+            ].map(([k, label]) => <div key={k}>
+              <label style={{ fontSize: 11, color: 'var(--tx3)' }}>{label}</label>
+              <input className="inp" type="date" value={form[k]} onChange={e => setForm({ ...form, [k]: e.target.value })} />
+            </div>)}
             <div>
               <label style={{ fontSize: 11, color: 'var(--tx3)' }}>意向业务线</label>
               <select className="inp" value={form.preferred_biz_line} onChange={e => setForm({ ...form, preferred_biz_line: e.target.value })}>
@@ -334,11 +420,11 @@ export default function Talent({ token, user }) {
 
       {/* Match modal */}
       {matchModal && selT && (
-        <Modal title={`录用匹配 — ${selT.name}`} onClose={() => setMatchModal(false)}>
+        <Modal title={`推荐给招聘需求 — ${selT.name}`} onClose={() => setMatchModal(false)}>
           <div style={{ marginBottom: 12 }}>
-            <label style={{ fontSize: 11, color: 'var(--tx3)' }}>关联派遣需求 (可选)</label>
+            <label style={{ fontSize: 11, color: 'var(--tx3)' }}>选择招聘需求</label>
             <select className="inp" value={matchDemandId} onChange={e => setMatchDemandId(e.target.value)}>
-              <option value="">不关联具体需求</option>
+              <option value="">选择需求</option>
               {demands.map(d => (
                 <option key={d.id} value={d.id}>
                   {d.demand_no} — {d.warehouse_code} {d.biz_line} ({d.matched_count}/{d.headcount}人)
@@ -348,7 +434,7 @@ export default function Talent({ token, user }) {
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button className="b bgs" onClick={() => setMatchModal(false)}>取消</button>
-            <button className="b bga" onClick={matchToDemand}>确认录用</button>
+            <button className="b bga" onClick={matchToDemand}>保存匹配建议</button>
           </div>
         </Modal>
       )}

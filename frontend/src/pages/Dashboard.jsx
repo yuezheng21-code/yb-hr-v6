@@ -18,20 +18,26 @@ export default function Dashboard({ token, user }) {
   const { t } = useLang();
 
   useEffect(() => {
-    Promise.all([
-      api('/api/v1/dashboard/stats', { token }),
-      api('/api/v1/dashboard/charts', { token }),
-      api('/api/v1/dashboard/margin-analysis?months=' + MARGIN_ANALYSIS_MONTHS, { token }),
-      api('/api/v1/dashboard/referral-summary', { token }),
-      api('/api/v1/dashboard/commission-summary', { token }),
-      ['admin', 'hr', 'mgr', 'fin'].includes(user?.role)
-        ? api('/api/v1/dashboard/dispatch-summary', { token }).catch(() => null)
-        : Promise.resolve(null),
-    ])
-      .then(([s, c, m, r, com, dis]) => { setStats(s); setCharts(c); setMargin(m); setReferralSummary(r); setCommissionSummary(com); setDispatchSummary(dis); })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [token]);
+    const role = user?.role;
+    const canFinance = ['admin', 'fin', 'ceo', 'chair'].includes(role);
+    const canReferral = ['admin', 'hr', 'fin'].includes(role);
+    const canCommission = ['admin', 'fin'].includes(role);
+    const canDispatch = ['admin', 'hr', 'mgr', 'fin'].includes(role);
+    const refresh = () => Promise.all([
+      api('/api/v1/dashboard/stats', { token }).catch(() => null),
+      api('/api/v1/dashboard/charts', { token }).catch(() => null),
+      canFinance ? api('/api/v1/dashboard/margin-analysis?months=' + MARGIN_ANALYSIS_MONTHS, { token }).catch(() => null) : Promise.resolve(null),
+      canReferral ? api('/api/v1/dashboard/referral-summary', { token }).catch(() => null) : Promise.resolve(null),
+      canCommission ? api('/api/v1/dashboard/commission-summary', { token }).catch(() => null) : Promise.resolve(null),
+      canDispatch ? api('/api/v1/dashboard/dispatch-summary', { token }).catch(() => null) : Promise.resolve(null),
+    ]).then(([s, c, m, r, com, dis]) => {
+      setStats(s); setCharts(c); setMargin(m); setReferralSummary(r);
+      setCommissionSummary(com); setDispatchSummary(dis);
+    }).finally(() => setLoading(false));
+    refresh();
+    const timer = window.setInterval(refresh, 60000);
+    return () => window.clearInterval(timer);
+  }, [token, user?.role]);
 
   if (loading) return <Loading />;
 
@@ -44,7 +50,7 @@ export default function Dashboard({ token, user }) {
         <div className="mz-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))' }}>
           <StatCard label={t('dash.employees')} value={stats.active_employees} />
           <StatCard label={t('dash.pending_ts')} value={stats.pending_timesheets} color={stats.pending_timesheets ? 'var(--og)' : undefined} />
-          <StatCard label={t('dash.total_hours')} value={(stats.current_month_hours ?? 0).toFixed(1) + 'h'} sub="当月已过账" />
+          <StatCard label={t('dash.total_hours')} value={(stats.current_month_hours ?? 0).toFixed(1) + 'h'} sub={stats.month_over_month_change_pct == null ? '当月已批准工时' : '较上月 ' + (stats.month_over_month_change_pct > 0 ? '+' : '') + stats.month_over_month_change_pct + '%'} />
           <StatCard label={t('nav.suppliers')} value={stats.total_suppliers} />
           <StatCard label={t('nav.warehouse_rates')} value={stats.total_warehouses} />
         </div>
@@ -52,8 +58,8 @@ export default function Dashboard({ token, user }) {
 
       {charts && (
         <div className="mz-grid mz-g2">
-          <Card title="近 6 月工时趋势"><Chart data={charts.monthly_hours} labelKey="label" valueKey="value" height={120} /></Card>
-          <Card title="近 6 月结算金额趋势"><Chart data={charts.monthly_amount} labelKey="label" valueKey="value" height={120} /></Card>
+          <Card title="近 6 月已批准工时趋势"><Chart data={charts.monthly_hours} labelKey="label" valueKey="value" height={120} /></Card>
+          {['admin', 'fin', 'ceo', 'chair'].includes(user?.role) && <Card title="近 6 月工时金额趋势"><Chart data={charts.monthly_amount} labelKey="label" valueKey="value" height={120} /></Card>}
         </div>
       )}
 
@@ -71,7 +77,7 @@ export default function Dashboard({ token, user }) {
           </Card>
         )}
 
-        {margin?.has_data ? (
+        {['admin', 'fin'].includes(user?.role) && (margin?.has_data ? (
           <Card title={`毛利分析（近 ${MARGIN_ANALYSIS_MONTHS} 月）`}>
             {margin.by_period.map((p, i) => (
               <div key={i} className="mz-row" style={{ fontSize: 12 }}>
@@ -87,7 +93,7 @@ export default function Dashboard({ token, user }) {
           <Card title="毛利分析">
             <div className="mz-empty">暂无已结算数据。完成月度结算后这里会显示收入、利润与毛利率。</div>
           </Card>
-        )}
+        ))}
       </div>
 
       {charts?.biz_line_distribution?.length > 0 && (

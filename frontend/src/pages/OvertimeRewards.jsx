@@ -1,0 +1,143 @@
+import { useCallback, useEffect, useState } from 'react';
+import { api } from '../services/api.js';
+import { Loading } from '../components/Spinner.jsx';
+import { useToast } from '../context/ToastContext.jsx';
+
+const H = '/api/v1/hr';
+const currentPeriod = () => new Date().toISOString().slice(0, 7);
+const actorName = (user) => user?.display_name || user?.username || '';
+
+export default function OvertimeRewards({ token, user }) {
+  const [period, setPeriod] = useState(currentPeriod());
+  const [rows, setRows] = useState([]);
+  const [forms, setForms] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const canConfigure = ['admin', 'hr'].includes(user?.role);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await api(H + '/overtime-rewards?period=' + encodeURIComponent(period), { token });
+      setRows(data);
+      setForms(Object.fromEntries(data.map(row => [row.employee_id, {
+        contracted_hours: row.contracted_hours ?? row.default_contracted_hours ?? '',
+        conversion_base: row.conversion_base ?? '',
+        notes: row.rule_notes ?? '',
+      }])));
+    } catch (e) {
+      setRows([]);
+      toast(e.message, 'err');
+    } finally {
+      setLoading(false);
+    }
+  }, [token, period]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const updateForm = (id, key, value) => setForms(prev => ({ ...prev, [id]: { ...prev[id], [key]: value } }));
+  const saveRule = async (row) => {
+    const f = forms[row.employee_id] || {};
+    if (f.contracted_hours === '' || f.conversion_base === '') {
+      toast('请填写该员工本月合同工时和折算基数', 'err');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api(H + '/overtime-reward-rules', { method: 'PUT', token, body: {
+        employee_id: row.employee_id, period,
+        contracted_hours: Number(f.contracted_hours),
+        conversion_base: Number(f.conversion_base),
+        notes: f.notes || null,
+      }});
+      toast('本月规则已保存', 'ok');
+      await load();
+    } catch (e) { toast(e.message, 'err'); }
+    finally { setBusy(false); }
+  };
+
+  const calculate = async () => {
+    setBusy(true);
+    try {
+      const result = await api(H + '/overtime-rewards/calculate?period=' + encodeURIComponent(period), { method: 'POST', token });
+      toast('已生成 ' + result.calculated + ' 条待审批积分记录', 'ok');
+      await load();
+    } catch (e) { toast(e.message, 'err'); }
+    finally { setBusy(false); }
+  };
+
+  const decide = async (row, status) => {
+    const reason = status === 'rejected' ? window.prompt('请填写驳回原因') : null;
+    if (status === 'rejected' && !reason?.trim()) return;
+    setBusy(true);
+    try {
+      await api(H + '/overtime-rewards/' + row.employee_id + '/' + period + '/decision', {
+        method: 'POST', token, body: { status, reason },
+      });
+      toast(status === 'approved' ? '积分已确认并进入奖励账户' : '积分计算已驳回', 'ok');
+      await load();
+    } catch (e) { toast(e.message, 'err'); }
+    finally { setBusy(false); }
+  };
+
+  const pendingPoints = rows.filter(row => row.status === 'pending').reduce((sum, row) => sum + Number(row.reward_points || 0), 0);
+  const approvedPoints = rows.filter(row => row.status === 'approved').reduce((sum, row) => sum + Number(row.reward_points || 0), 0);
+  const lifetimePoints = rows.reduce((sum, row) => sum + Number(row.lifetime_reward_points || 0), 0);
+  const actor = actorName(user);
+
+  return (
+    <div className="mz">
+      <div className="ab" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap' }}>
+        <div>
+          <h2 style={{ margin: 0 }}>加班奖励积分</h2>
+          <div className="tm" style={{ marginTop: 6 }}>每人每月独立设置合同工时与折算基数；只累计公司内部奖励积分，不计入工资或 Zeitkonto 小时。</div>
+        </div>
+        <div className="ab">
+          <input type="month" value={period} onChange={e => setPeriod(e.target.value)} />
+          <button className="mz-btn mz-btn-s" onClick={load}>刷新</button>
+          {canConfigure && <button className="mz-btn mz-btn-primary mz-btn-s" disabled={busy} onClick={calculate}>按已批准工时计算</button>}
+        </div>
+      </div>
+
+      <div className="mz-grid" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', marginBottom: 14 }}>
+        <div className="mz-card" style={{ padding: 14 }}><div className="tm">待审批积分</div><div className="pt">{pendingPoints.toLocaleString()}</div></div>
+        <div className="mz-card" style={{ padding: 14 }}><div className="tm">已确认积分（本月）</div><div className="pt">{approvedPoints.toLocaleString()}</div></div>
+        <div className="mz-card" style={{ padding: 14 }}><div className="tm">奖励账户累计积分</div><div className="pt">{lifetimePoints.toLocaleString()}</div></div>
+        <div className="mz-card" style={{ padding: 14 }}><div className="tm">计算口径</div><div style={{ marginTop: 5, fontSize: 13 }}>max(0, 实际已批准工时 − 合同月工时) × 员工当月折算基数</div></div>
+      </div>
+
+      <section className="mz-card" style={{ padding: 14 }}>
+        {loading ? <Loading /> : (
+          <div className="tw"><div className="ts"><table>
+            <thead><tr><th>员工 / 仓库</th><th>合同月工时</th><th>折算基数</th><th>已批准工时</th><th>加班时数</th><th>本月积分</th><th>累计积分</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody>{rows.map(row => {
+              const f = forms[row.employee_id] || {};
+              const frozen = row.status === 'approved';
+              const canDecision = row.status === 'pending' && canConfigure && row.calculated_by !== actor;
+              return <tr key={row.employee_id}>
+                <td><strong>{row.emp_no}</strong><br />{row.employee_name}<br /><span className="tm">{row.warehouse || '—'}</span></td>
+                <td>{canConfigure && !frozen
+                  ? <input type="number" min="0" max="400" step="0.01" value={f.contracted_hours} onChange={e => updateForm(row.employee_id, 'contracted_hours', e.target.value)} style={{ width: 100 }} />
+                  : row.contracted_hours ?? '未设置'}</td>
+                <td>{canConfigure && !frozen
+                  ? <input type="number" min="0" max="1000" step="0.01" value={f.conversion_base} onChange={e => updateForm(row.employee_id, 'conversion_base', e.target.value)} style={{ width: 90 }} />
+                  : row.conversion_base ?? '—'}</td>
+                <td>{Number(row.actual_hours || 0).toFixed(2)}h</td>
+                <td>{row.overtime_hours == null ? '—' : Number(row.overtime_hours).toFixed(2) + 'h'}</td>
+                <td><strong>{row.reward_points == null ? '—' : Number(row.reward_points).toLocaleString()}</strong></td>
+                <td>{Number(row.lifetime_reward_points || 0).toLocaleString()}</td>
+                <td>{({ not_configured: '待设置', configured: '待计算', pending: '待审批', approved: '已确认', rejected: '已驳回', stale: '规则变更待重算' })[row.status] || row.status}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  {canConfigure && !frozen && <button className="mz-btn mz-btn-s" disabled={busy} onClick={() => saveRule(row)}>保存规则</button>}
+                  {canDecision && <button className="mz-btn mz-btn-s mz-btn-primary" disabled={busy} onClick={() => decide(row, 'approved')}>批准</button>}
+                  {canDecision && <button className="mz-btn mz-btn-s" disabled={busy} onClick={() => decide(row, 'rejected')}>驳回</button>}
+                </td>
+              </tr>;
+            })}</tbody>
+          </table></div></div>
+        )}
+      </section>
+    </div>
+  );
+}

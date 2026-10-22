@@ -16,8 +16,7 @@ from backend.models.settlement import ProjectSettlement
 from backend.models.referral import ReferralRecord
 from backend.models.commission import CommissionRecord, CommissionMonthly
 from backend.middleware.auth import get_current_user
-from backend.services.access import require_global_roles
-from backend.services.verification_cases import timesheet_tripartite_verified_condition
+from backend.services.access import (business_date, effective_warehouse_codes, require_global_roles, require_roles, scoped_employees)
 
 router = APIRouter(prefix="/api/v1/dashboard", tags=["dashboard"])
 
@@ -34,85 +33,135 @@ def _past_months(n: int) -> list[str]:
     return result
 
 
+def _dashboard_roles(user: User) -> None:
+    require_roles(user, {"admin", "hr", "fin", "mgr", "wh", "sup", "operations_director", "regional_manager", "warehouse_manager", "team_leader", "ceo", "chair"})
+
+
+def _dashboard_timesheet_query(stmt, user: User, db: Session):
+    """Keep operations dashboards inside the user's warehouse and supplier scope."""
+    visible = effective_warehouse_codes(db, user)
+    if visible is not None:
+        stmt = stmt.where(Timesheet.warehouse_code.in_(sorted(visible) or [""]))
+    if user.role == "sup" or getattr(user, "bound_supplier_id", None) or getattr(user, "bound_biz_line", None):
+        stmt = stmt.where(Timesheet.employee_id.in_(scoped_employees(select(Employee.id), user)))
+    return stmt
+
+
 @router.get("/stats")
 def dashboard_stats(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    require_global_roles(user, {"admin", "hr", "fin"})
-    active_employees = db.scalar(select(func.count(Employee.id)).where(Employee.status == "active")) or 0
-    total_suppliers = db.scalar(select(func.count(Supplier.id)).where(Supplier.status == "active")) or 0
-    total_warehouses = db.scalar(select(func.count(Warehouse.id)).where(Warehouse.status == "active")) or 0
+    _dashboard_roles(user)
+    employee_rows = db.scalars(scoped_employees(
+        select(Employee.id).where(Employee.status == "active"), user
+    )).all()
+    active_employees = len(employee_rows)
+    visible = effective_warehouse_codes(db, user)
+    if visible is None and not getattr(user, "bound_supplier_id", None) and not getattr(user, "bound_biz_line", None):
+        total_suppliers = db.scalar(select(func.count(Supplier.id)).where(Supplier.status == "active")) or 0
+        total_warehouses = db.scalar(select(func.count(Warehouse.id)).where(Warehouse.status == "active")) or 0
+    else:
+        scope_ids = scoped_employees(select(Employee.id), user)
+        total_suppliers = db.scalar(
+            select(func.count(func.distinct(Employee.supplier_id)))
+            .where(Employee.supplier_id.is_not(None), Employee.id.in_(scope_ids))
+        ) or 0
+        if visible is not None:
+            total_warehouses = len(visible)
+        else:
+            warehouse_codes = db.scalars(scoped_employees(
+                select(Employee.primary_warehouse).where(Employee.primary_warehouse.is_not(None)).distinct(), user
+            )).all()
+            total_warehouses = len(warehouse_codes)
 
-    # Pending timesheets (wh_pending + fin_pending)
-    pending_timesheets = db.scalar(
-        select(func.count(Timesheet.id)).where(
-            Timesheet.approval_status.in_(["wh_pending", "fin_pending"])
-        )
-    ) or 0
+    pending_stmt = select(func.count(Timesheet.id)).where(
+        Timesheet.approval_status.in_(["wh_pending", "fin_pending"])
+    )
+    pending_timesheets = db.scalar(_dashboard_timesheet_query(pending_stmt, user, db)) or 0
 
-    # Current month total hours (booked timesheets)
-    now = datetime.utcnow()
-    first_day = now.replace(day=1).date()
-    current_month_hours = db.scalar(
-        select(func.sum(Timesheet.hours)).where(
-            Timesheet.approval_status == "booked",
-            Timesheet.work_date >= first_day,
-        )
-    ) or 0.0
+    today = business_date()
+    month_start = date(today.year, today.month, 1)
+    prev_start = date(today.year - 1, 12, 1) if today.month == 1 else date(today.year, today.month - 1, 1)
+    elapsed_days = (today - month_start).days + 1
+    prev_end = min(month_start, prev_start + timedelta(days=elapsed_days))
+
+    current_stmt = select(func.coalesce(func.sum(Timesheet.hours), 0.0)).where(
+        Timesheet.approval_status == "booked",
+        Timesheet.work_date >= month_start,
+        Timesheet.work_date <= today,
+    )
+    previous_stmt = select(func.coalesce(func.sum(Timesheet.hours), 0.0)).where(
+        Timesheet.approval_status == "booked",
+        Timesheet.work_date >= prev_start,
+        Timesheet.work_date < prev_end,
+    )
+    current_month_hours = float(db.scalar(_dashboard_timesheet_query(current_stmt, user, db)) or 0.0)
+    previous_month_hours = float(db.scalar(_dashboard_timesheet_query(previous_stmt, user, db)) or 0.0)
+    change = round((current_month_hours - previous_month_hours) / previous_month_hours * 100, 1) if previous_month_hours else None
 
     return {
         "active_employees": active_employees,
-        "total_suppliers": total_suppliers,
-        "total_warehouses": total_warehouses,
-        "pending_timesheets": pending_timesheets,
-        "current_month_hours": round(float(current_month_hours), 1),
+        "total_suppliers": int(total_suppliers),
+        "total_warehouses": int(total_warehouses),
+        "pending_timesheets": int(pending_timesheets),
+        "current_month_hours": round(current_month_hours, 1),
+        "previous_month_hours": round(previous_month_hours, 1),
+        "month_over_month_change_pct": change,
+        "scope": "global" if visible is None and not getattr(user, "bound_supplier_id", None) else "assigned",
     }
 
 
 @router.get("/charts")
 def dashboard_charts(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    require_global_roles(user, {"admin", "hr", "fin"})
-    """Chart data: monthly hours/amount trends + warehouse & biz_line distributions."""
+    _dashboard_roles(user)
+    """Chart data uses employer-approved booked hours; client confirmation remains for settlement."""
     months = _past_months(6)
-
+    can_view_amounts = user.role in {"admin", "fin", "ceo", "chair"}
     monthly_hours = []
     monthly_amount = []
+
     for period in months:
         year, month = int(period[:4]), int(period[5:7])
         date_from = date(year, month, 1)
         date_to = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
-
-        hours = db.scalar(
-            select(func.coalesce(func.sum(Timesheet.hours), 0.0))
-            .where(Timesheet.approval_status == "booked",
-                   timesheet_tripartite_verified_condition(),
-                   Timesheet.work_date >= date_from,
-                   Timesheet.work_date < date_to)
-        ) or 0.0
-        amount = db.scalar(
-            select(func.coalesce(func.sum(Timesheet.amount_total), 0.0))
-            .where(Timesheet.approval_status == "booked",
-                   timesheet_tripartite_verified_condition(),
-                   Timesheet.work_date >= date_from,
-                   Timesheet.work_date < date_to)
-        ) or 0.0
-
+        hour_stmt = select(func.coalesce(func.sum(Timesheet.hours), 0.0)).where(
+            Timesheet.approval_status == "booked",
+            Timesheet.work_date >= date_from,
+            Timesheet.work_date < date_to,
+        )
+        hours = db.scalar(_dashboard_timesheet_query(hour_stmt, user, db)) or 0.0
         monthly_hours.append({"label": period[5:7] + "/" + period[2:4], "value": round(float(hours), 1)})
-        monthly_amount.append({"label": period[5:7] + "/" + period[2:4], "value": round(float(amount), 2)})
+        if can_view_amounts:
+            amount_stmt = select(func.coalesce(func.sum(Timesheet.amount_total), 0.0)).where(
+                Timesheet.approval_status == "booked",
+                Timesheet.work_date >= date_from,
+                Timesheet.work_date < date_to,
+            )
+            amount = db.scalar(_dashboard_timesheet_query(amount_stmt, user, db)) or 0.0
+            monthly_amount.append({"label": period[5:7] + "/" + period[2:4], "value": round(float(amount), 2)})
 
-    first_day = datetime.utcnow().replace(day=1).date()
+    current = business_date()
+    first_day = date(current.year, current.month, 1)
+    wh_stmt = select(
+        Timesheet.warehouse_code, func.coalesce(func.sum(Timesheet.hours), 0.0).label("hours")
+    ).where(
+        Timesheet.approval_status == "booked",
+        Timesheet.work_date >= first_day,
+    )
     wh_rows = db.execute(
-        select(Timesheet.warehouse_code, func.coalesce(func.sum(Timesheet.hours), 0.0).label("hours"))
-        .where(Timesheet.approval_status == "booked",
-                   timesheet_tripartite_verified_condition(), Timesheet.work_date >= first_day)
+        _dashboard_timesheet_query(wh_stmt, user, db)
         .group_by(Timesheet.warehouse_code)
         .order_by(func.sum(Timesheet.hours).desc())
         .limit(10)
     ).all()
     warehouse_distribution = [{"label": r[0], "value": round(float(r[1]), 1)} for r in wh_rows]
 
+    biz_stmt = select(
+        Timesheet.biz_line, func.coalesce(func.sum(Timesheet.hours), 0.0).label("hours")
+    ).where(
+        Timesheet.approval_status == "booked",
+        Timesheet.work_date >= first_day,
+    )
     biz_rows = db.execute(
-        select(Timesheet.biz_line, func.coalesce(func.sum(Timesheet.hours), 0.0).label("hours"))
-        .where(Timesheet.approval_status == "booked",
-                   timesheet_tripartite_verified_condition(), Timesheet.work_date >= first_day)
+        _dashboard_timesheet_query(biz_stmt, user, db)
         .group_by(Timesheet.biz_line)
         .order_by(func.sum(Timesheet.hours).desc())
     ).all()
@@ -133,7 +182,7 @@ def margin_analysis(
     db: Session = Depends(get_db),
 ):
     """Gross margin analysis from project settlements for the past N months."""
-    require_global_roles(user, {"admin", "fin"})
+    require_global_roles(user, {"admin", "fin", "ceo", "chair"})
     periods = _past_months(months)
 
     rows = db.scalars(

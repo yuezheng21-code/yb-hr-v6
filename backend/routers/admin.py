@@ -26,7 +26,7 @@ from backend.services import settings_store
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 
-ROLES_ALLOWED = {"admin", "hr", "fin", "wh", "sup", "mgr", "worker", "client"}
+ROLES_ALLOWED = {"admin", "hr", "fin", "wh", "sup", "mgr", "worker", "client", "chair", "ceo", "operations_director", "regional_manager", "warehouse_manager", "team_leader"}
 
 
 def _admin_only(user: User):

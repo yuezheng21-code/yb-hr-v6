@@ -1,4 +1,6 @@
+import { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { api } from '../services/api.js';
 import { Clock3, ClipboardCheck, HardHat, Receipt, LogOut } from 'lucide-react';
 import Clock from './Clock.jsx';
 import Verifications from './Verifications.jsx';
@@ -8,7 +10,80 @@ const TABS = [
   { path: '/clock', label: '打卡与报工', icon: Clock3 },
   { path: '/verifications', label: '工时/计件核验', icon: ClipboardCheck },
   { path: '/my-payslips', label: '工资条', icon: Receipt },
+  { path: '/worker-feedback', label: '反馈组长', icon: ClipboardCheck },
 ];
+
+
+function WorkerFeedback({ token, user }) {
+  const [recipients, setRecipients] = useState([]);
+  const [recipientId, setRecipientId] = useState('');
+  const [title, setTitle] = useState('');
+  const [content, setContent] = useState('');
+  const [sent, setSent] = useState([]);
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    try {
+      const [options, outbox] = await Promise.all([
+        api('/api/v1/management/report-recipients?report_type=feedback', { token }),
+        api('/api/v1/management/reports?folder=outbox', { token }),
+      ]);
+      setRecipients(options);
+      setRecipientId(current => current || String(options[0]?.id || ''));
+      setSent(outbox);
+    } catch (error) {
+      setRecipients([]);
+      setSent([]);
+    }
+  };
+
+  useEffect(() => { load(); }, [token]);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!recipientId || title.trim().length < 2 || content.trim().length < 5) return;
+    setBusy(true);
+    try {
+      await api('/api/v1/management/reports', { method: 'POST', token, body: {
+        report_type: 'feedback', title: title.trim(), content: content.trim(),
+        priority: 'normal', recipient_user_ids: [Number(recipientId)],
+      }});
+      setTitle('');
+      setContent('');
+      await load();
+    } catch (error) {
+      window.alert(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const TYPE_STATUS = { unread: '未读', read: '已读', acknowledged: '已确认' };
+  return (
+    <section style={{ display: 'grid', gap: 12 }}>
+      <form className="mz-card" style={{ padding: 14 }} onSubmit={submit}>
+        <h3 style={{ marginTop: 0 }}>向组长反馈</h3>
+        <p className="tm">反馈只发送给当前岗位链中的组长或现场管理人员。</p>
+        <select value={recipientId} onChange={event => setRecipientId(event.target.value)} required>
+          {recipients.map(item => <option key={item.id} value={item.id}>{item.display_name} · {item.kind}</option>)}
+        </select>
+        <input value={title} onChange={event => setTitle(event.target.value)} placeholder="反馈主题" minLength={2} maxLength={180} required style={{ width: '100%', marginTop: 8 }} />
+        <textarea value={content} onChange={event => setContent(event.target.value)} placeholder="请写下工时、工作条件、建议或需要协助的事项" minLength={5} maxLength={10000} required style={{ width: '100%', minHeight: 110, marginTop: 8 }} />
+        <button className="mz-btn mz-btn-primary mz-btn-s" disabled={busy || !recipientId} style={{ marginTop: 8 }}>{busy ? '发送中…' : '提交反馈'}</button>
+      </form>
+      <div className="mz-card" style={{ padding: 14 }}>
+        <h3 style={{ marginTop: 0 }}>我的反馈</h3>
+        {sent.map(item => <article key={item.id} style={{ borderTop: '1px solid var(--bd)', padding: '10px 0' }}>
+          <strong>{item.title}</strong><span className="mz-badge" style={{ marginLeft: 8 }}>{TYPE_STATUS[item.status] || item.status}</span>
+          <p style={{ whiteSpace: 'pre-wrap', marginBottom: 4 }}>{item.content}</p>
+          {item.recipients?.map(row => <div className="tm" key={row.user_id}>{row.display_name} · {TYPE_STATUS[row.status] || row.status}{row.response ? ' · ' + row.response : ''}</div>)}
+        </article>)}
+        {!sent.length && <div className="tm">还没有提交反馈。</div>}
+        <button type="button" className="mz-btn mz-btn-s" onClick={load}>刷新</button>
+      </div>
+    </section>
+  );
+}
 
 export default function WorkerMobilePortal({ token, user, onLogout }) {
   const location = useLocation();
@@ -18,7 +93,9 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
     ? <Verifications token={token} user={user} />
     : active.path === '/my-payslips'
       ? <MyPayslips token={token} />
-      : <Clock token={token} user={user} />;
+      : active.path === '/worker-feedback'
+        ? <WorkerFeedback token={token} user={user} />
+        : <Clock token={token} user={user} />;
 
   return (
     <div className="worker-shell" style={{ minHeight: '100dvh', background: 'var(--bg)', color: 'var(--tx)', paddingBottom: 84 }}>
@@ -65,7 +142,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
 
       <nav className="worker-nav" aria-label="工人手机端导航" style={{
         position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 30,
-        display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', padding: '8px 8px max(8px, env(safe-area-inset-bottom))',
+        display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', padding: '8px 8px max(8px, env(safe-area-inset-bottom))',
         background: 'var(--bg)', borderTop: '1px solid var(--bd)', boxShadow: '0 -8px 24px rgba(0,0,0,.06)',
       }}>
         {TABS.map(tab => {
