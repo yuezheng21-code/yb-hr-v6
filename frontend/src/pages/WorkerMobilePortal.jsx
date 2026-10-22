@@ -5,12 +5,14 @@ import { Clock3, ClipboardCheck, HardHat, Receipt, LogOut } from 'lucide-react';
 import Clock from './Clock.jsx';
 import Verifications from './Verifications.jsx';
 import MyPayslips from './MyPayslips.jsx';
+import WarehouseTerminal from './WarehouseTerminal.jsx';
 
 const TABS = [
   { path: '/clock', label: '打卡与报工', icon: Clock3 },
   { path: '/verifications', label: '工时/计件核验', icon: ClipboardCheck },
   { path: '/my-payslips', label: '工资条', icon: Receipt },
   { path: '/worker-feedback', label: '反馈组长', icon: ClipboardCheck },
+  { path: '/warehouse-terminal', label: '仓库终端', icon: HardHat },
 ];
 
 
@@ -89,7 +91,9 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
   const location = useLocation();
   const navigate = useNavigate();
   const active = TABS.find(tab => tab.path === location.pathname) || TABS[0];
-  const content = active.path === '/verifications'
+  const content = active.path === '/warehouse-terminal'
+    ? <WarehouseTerminal token={token} user={user} onLogout={onLogout} />
+    : active.path === '/verifications'
     ? <Verifications token={token} user={user} />
     : active.path === '/my-payslips'
       ? <MyPayslips token={token} />
@@ -142,7 +146,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
 
       <nav className="worker-nav" aria-label="工人手机端导航" style={{
         position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 30,
-        display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', padding: '8px 8px max(8px, env(safe-area-inset-bottom))',
+        display: 'grid', gridTemplateColumns: `repeat(${TABS.length}, minmax(0, 1fr))`, padding: '8px 8px max(8px, env(safe-area-inset-bottom))',
         background: 'var(--bg)', borderTop: '1px solid var(--bd)', boxShadow: '0 -8px 24px rgba(0,0,0,.06)',
       }}>
         {TABS.map(tab => {
