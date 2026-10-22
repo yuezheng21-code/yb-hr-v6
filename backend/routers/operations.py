@@ -1234,7 +1234,7 @@ def my_summary(user: User = Depends(get_current_user), db: Session = Depends(get
     if perf:
         perf[0].pop("client_amount", None)
     return {
-        "employee": {"id": emp.id, "name": emp.name, "emp_no": emp.emp_no},
+        "employee": {"id": emp.id, "name": emp.name, "emp_no": emp.emp_no, "primary_warehouse": emp.primary_warehouse},
         "today": [_log_dict(l, types) for l in today_logs],
         "month": perf[0] if perf else None,
     }
