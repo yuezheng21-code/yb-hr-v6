@@ -1212,4 +1212,23 @@ def self_report(body: SelfReportIn, user: User = Depends(get_current_user), db: 
     db.commit()
     return _log_dict(log, {t.id: t})
 
+# Worker self-service summary route used by Clock.jsx.
+@router.get("/my")
+def my_summary(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, {"worker"})
+    emp = _resolve_employee(user, db)
+    today = date.today()
+    month_start = today.replace(day=1)
+    types = _types_map(db)
+    today_logs = db.scalars(select(OperationLog).where(
+        OperationLog.employee_id == emp.id, OperationLog.work_date == today).order_by(OperationLog.id)).all()
+    perf = compute_performance(db, month_start, today, group_by="employee", employee_id=emp.id)
+    if perf:
+        perf[0].pop("client_amount", None)
+    return {
+        "employee": {"id": emp.id, "name": emp.name, "emp_no": emp.emp_no},
+        "today": [_log_dict(l, types) for l in today_logs],
+        "month": perf[0] if perf else None,
+    }
+
 
