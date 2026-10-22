@@ -9,7 +9,7 @@ import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => today().slice(0, 8) + '01';
 
-const SOURCE_LABELS = { manual: '手工', scan: '扫码/报工', import: '导入', api: 'API推送', container: '卸柜同步' };
+const SOURCE_LABELS = { manual: '手工', worker_report: '工人个人报工', terminal_scan: '仓库终端扫码', scan: '扫码/报工（历史）', import: '导入', api: 'API推送', container: '卸柜同步' };
 const CATEGORY_LABELS = {
   inbound: '收货', putaway: '上架', picking: '拣货', packing: '打包', labeling: '贴标', outbound: '出库',
   returns: '退货', inventory: '盘点', container: '装卸柜', project: '项目', other: '其他',
@@ -42,6 +42,7 @@ export default function Operations({ token, user }) {
   const [emps, setEmps] = useState([]);
   const [meta, setMeta] = useState(null);
   const canWrite = ['admin', 'hr', 'mgr', 'wh'].includes(user?.role);
+  const canViewEfficiency = user?.role !== 'hr';
   const canConfig = ['admin', 'hr', 'mgr'].includes(user?.role);
 
   const loadTypes = () => api('/api/v1/ops/types', { token }).then(setTypes).catch(() => {});
@@ -54,7 +55,7 @@ export default function Operations({ token, user }) {
 
   const visibleTabs = TABS.filter(([k]) =>
     k === 'logs' || k === 'quality' || (canWrite && k !== 'types') || (k === 'types' && canWrite));
-  const shared = { token, user, types, emps, meta, canWrite, canConfig, reloadTypes: loadTypes };
+  const shared = { token, user, types, emps, meta, canWrite, canConfig, canViewEfficiency, reloadTypes: loadTypes };
 
   return (
     <div>
@@ -74,7 +75,7 @@ export default function Operations({ token, user }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-function LogsTab({ token, types, emps, canWrite }) {
+function LogsTab({ token, types, emps, canWrite, canViewEfficiency }) {
   const showToast = useToast();
   const [f, setF] = useState({ date_from: monthStart(), date_to: today(), status: '', op_type_id: '', source: '', q: '' });
   const [data, setData] = useState({ total: 0, items: [] });
@@ -90,8 +91,9 @@ function LogsTab({ token, types, emps, canWrite }) {
     { label: '数量', value: 'qty', type: 'num', sum: true }, { label: '单位', value: 'unit' }, { label: '工时', value: 'hours', type: 'num', sum: true },
     { label: 'UPH', value: 'uph', type: 'num' }, { label: '效率%', value: 'efficiency', type: 'pct' }, { label: '差错', value: 'error_qty', type: 'num', sum: true },
     { label: '仓库', value: 'warehouse_code' }, { label: '客户', value: 'client' }, { label: '单号', value: 'ref_no' },
-    { label: '来源', value: r => SOURCE_LABELS[r.source] || r.source }, { label: '状态', value: 'status' },
+    { label: '来源', value: r => r.source === 'scan' && (r.notes || '').includes('工人自助报工') ? '工人个人报工（历史）' : (SOURCE_LABELS[r.source] || r.source) }, { label: '状态', value: 'status' },
   ];
+  const visibleCols = canViewEfficiency ? COLS : COLS.filter(column => !['uph', 'efficiency'].includes(column.value));
 
   const qs = () => {
     const p = new URLSearchParams();
@@ -164,13 +166,13 @@ function LogsTab({ token, types, emps, canWrite }) {
         </div>
       </div>
 
-      <ListToolbar lt={lt} title="作业记录" columns={COLS} token={token} dateLabel="作业日期" />
+      <ListToolbar lt={lt} title="作业记录" columns={visibleCols} token={token} dateLabel="作业日期" />
       {loading ? <Loading /> : (
         <div className="tw"><div className="ts"><table>
           <thead><tr>
             <th>{canWrite && <input type="checkbox" checked={sel.length > 0 && sel.length === selectable.length}
               onChange={e => setSel(e.target.checked ? selectable.map(l => l.id) : [])} />}</th>
-            <th>日期</th><th>员工</th><th>作业</th><th>数量</th><th>工时</th><th>UPH</th><th>效率</th>
+            <th>日期</th><th>员工</th><th>作业</th><th>数量</th><th>工时</th>{canViewEfficiency && <><th>UPH</th><th>效率</th></>}
             <th>差错</th><th>仓库</th><th>客户</th><th>单号</th><th>来源</th><th>状态</th><th></th>
           </tr></thead>
           <tbody>{lt.rows.map(l => (
@@ -181,15 +183,17 @@ function LogsTab({ token, types, emps, canWrite }) {
               <td>{l.op_name || <span style={{ color: 'var(--rd)' }}>{l.op_label}</span>}</td>
               <td className="mn">{l.qty} <span className="tm">{l.unit || ''}</span></td>
               <td className="mn">{l.hours ? `${l.hours}h` : '—'}</td>
-              <td className="mn">{l.uph ?? '—'}</td>
-              <td className="mn" style={{ color: l.efficiency == null ? undefined : l.efficiency >= 100 ? 'var(--gn)' : l.efficiency >= 80 ? 'var(--og)' : 'var(--rd)' }}>
-                {l.efficiency != null ? `${l.efficiency}%` : '—'}
-              </td>
+              {canViewEfficiency && <>
+                <td className="mn">{l.uph ?? '—'}</td>
+                <td className="mn" style={{ color: l.efficiency == null ? undefined : l.efficiency >= 100 ? 'var(--gn)' : l.efficiency >= 80 ? 'var(--og)' : 'var(--rd)' }}>
+                  {l.efficiency != null ? `${l.efficiency}%` : '—'}
+                </td>
+              </>}
               <td className="mn">{l.error_qty || ''}</td>
               <td>{l.warehouse_code || '—'}</td>
               <td>{l.client || '—'}</td>
               <td className="tm">{l.ref_no || ''}</td>
-              <td className="tm">{SOURCE_LABELS[l.source] || l.source}{l.source_system && l.source_system !== 'generic' ? ` · ${l.source_system}` : ''}</td>
+              <td className="tm">{(l.source === 'scan' && (l.notes || '').includes('工人自助报工') ? '工人个人报工（历史）' : (SOURCE_LABELS[l.source] || l.source))}{l.source_system && l.source_system !== 'generic' ? ` · ${l.source_system}` : ''}</td>
               <td><StatusBadge value={l.status} />{l.match_issue && <div style={{ fontSize: 9, color: 'var(--rd)' }}>{l.match_issue}</div>}</td>
               <td style={{ whiteSpace: 'nowrap' }}>
                 {canWrite && <button className="b bgh xs" onClick={() => setEdit({
@@ -237,7 +241,7 @@ function LogsTab({ token, types, emps, canWrite }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-function EntryTab({ token, user, types, emps, onDone }) {
+function EntryTab({ token, user, types, emps, canViewEfficiency, onDone }) {
   const showToast = useToast();
   const [head, setHead] = useState({
     op_type_id: '', work_date: today(), warehouse_code: user?.bound_warehouse || '', client: '', ref_no: '',
@@ -291,10 +295,10 @@ function EntryTab({ token, user, types, emps, onDone }) {
           <input className="fi" value={filter} onChange={e => setFilter(e.target.value)} placeholder="姓名/工号/仓库代码" /></div>
       </div>
       {opType && <div className="tm" style={{ fontSize: 11, margin: '6px 0' }}>
-        单位：{opType.unit} · 标准UPH：{opType.standard_uph || '不计效率'} · 计件单价：€{opType.piece_rate}
+        单位：{opType.unit} · {canViewEfficiency && <>标准UPH：{opType.standard_uph || '不计效率'} · </>}计件单价：€{opType.piece_rate}
       </div>}
       <div className="tw"><div className="ts"><table>
-        <thead><tr><th>工号</th><th>姓名</th><th>主仓</th><th>数量</th><th>工时(h)</th><th>差错</th><th>预估效率</th></tr></thead>
+        <thead><tr><th>工号</th><th>姓名</th><th>主仓</th><th>数量</th><th>工时(h)</th><th>差错</th>{canViewEfficiency && <th>预估效率</th>}</tr></thead>
         <tbody>{list.map(e => {
           const r = rows[e.id] || {};
           const q = parseFloat(r.qty) || 0, h = parseFloat(r.hours) || 0;
@@ -305,7 +309,7 @@ function EntryTab({ token, user, types, emps, onDone }) {
               <td><input className="fi" type="number" step="any" style={{ width: 90 }} value={r.qty || ''} onChange={ev => setRow(e.id, 'qty', ev.target.value)} /></td>
               <td><input className="fi" type="number" step="0.25" style={{ width: 70 }} value={r.hours || ''} onChange={ev => setRow(e.id, 'hours', ev.target.value)} /></td>
               <td><input className="fi" type="number" step="any" style={{ width: 60 }} value={r.error_qty || ''} onChange={ev => setRow(e.id, 'error_qty', ev.target.value)} /></td>
-              <td className="mn" style={{ color: eff == null ? undefined : eff >= 100 ? 'var(--gn)' : 'var(--og)' }}>{eff != null ? `${eff}%` : '—'}</td>
+              {canViewEfficiency && <td className="mn" style={{ color: eff == null ? undefined : eff >= 100 ? 'var(--gn)' : 'var(--og)' }}>{eff != null ? `${eff}%` : '—'}</td>}
             </tr>
           );
         })}</tbody>

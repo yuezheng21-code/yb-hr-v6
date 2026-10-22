@@ -124,14 +124,15 @@ def _employee_warehouses(emp: Employee) -> set[str]:
     return allowed
 
 
-def _log_dict(l: OperationLog, types: Optional[dict] = None) -> dict:
+def _log_dict(l: OperationLog, types: Optional[dict] = None, *, include_efficiency: bool = True) -> dict:
     d = {c.name: getattr(l, c.name) for c in OperationLog.__table__.columns}
     t = (types or {}).get(l.op_type_id)
     if t:
         d["op_name"] = t.name
         d["unit"] = t.unit
-        d["uph"] = round(l.qty / l.hours, 1) if l.hours else None
-        d["efficiency"] = round(l.qty / l.hours / t.standard_uph * 100, 1) if (l.hours and t.standard_uph) else None
+        if include_efficiency:
+            d["uph"] = round(l.qty / l.hours, 1) if l.hours else None
+            d["efficiency"] = round(l.qty / l.hours / t.standard_uph * 100, 1) if (l.hours and t.standard_uph) else None
     return d
 
 
@@ -293,7 +294,7 @@ def performance_dashboard(
     db: Session = Depends(get_db),
 ):
     """Internal productivity view uses employer-confirmed ops and booked hours, not client settlement verification."""
-    _require(user, READ_ROLES | {"worker"})
+    _require(user, (READ_ROLES - {"hr"}) | {"worker"})
     start = _parse_date(date_from, date.today().replace(day=1))
     end = _parse_date(date_to, date.today())
     if end < start:
@@ -369,7 +370,7 @@ def list_logs(
     items = db.scalars(stmt.order_by(OperationLog.work_date.desc(), OperationLog.id.desc())
                        .offset(skip).limit(limit)).all()
     types = _types_map(db)
-    return {"total": total, "items": [_log_dict(l, types) for l in items]}
+    return {"total": total, "items": [_log_dict(l, types, include_efficiency=user.role != "hr") for l in items]}
 
 
 @router.get("/logs/export")
@@ -384,14 +385,20 @@ def export_logs(
     types = _types_map(db)
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["op_no", "work_date", "emp_no", "emp_name", "operator_ref", "op_code", "op_name", "unit", "qty",
-                "error_qty", "hours", "uph", "efficiency_%", "warehouse_code", "client", "ref_no", "source",
-                "source_system", "status", "notes"])
+    headers = ["op_no", "work_date", "emp_no", "emp_name", "operator_ref", "op_code", "op_name", "unit", "qty",
+               "error_qty", "hours"]
+    if user.role != "hr":
+        headers.extend(["uph", "efficiency_%"])
+    headers.extend(["warehouse_code", "client", "ref_no", "source", "source_system", "status", "notes"])
+    w.writerow(headers)
     for l in db.scalars(stmt.order_by(OperationLog.work_date, OperationLog.id)).all():
-        d = _log_dict(l, types)
-        w.writerow([l.op_no, l.work_date, l.emp_no, l.emp_name, l.operator_ref, l.op_code, d.get("op_name"),
-                    d.get("unit"), l.qty, l.error_qty, l.hours, d.get("uph"), d.get("efficiency"),
-                    l.warehouse_code, l.client, l.ref_no, l.source, l.source_system, l.status, l.notes])
+        d = _log_dict(l, types, include_efficiency=user.role != "hr")
+        values = [l.op_no, l.work_date, l.emp_no, l.emp_name, l.operator_ref, l.op_code, d.get("op_name"),
+                  d.get("unit"), l.qty, l.error_qty, l.hours]
+        if user.role != "hr":
+            values.extend([d.get("uph"), d.get("efficiency")])
+        values.extend([l.warehouse_code, l.client, l.ref_no, l.source, l.source_system, l.status, l.notes])
+        w.writerow(values)
     return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
                              headers={"Content-Disposition": "attachment; filename=operation_logs.csv"})
 
@@ -414,7 +421,7 @@ def create_log(body: OperationLogIn, user: User = Depends(get_current_user), db:
                    source="manual")
     ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
-    return _log_dict(log, {t.id: t})
+    return _log_dict(log, {t.id: t}, include_efficiency=user.role != "hr")
 
 
 @router.post("/logs/batch", status_code=201)
@@ -475,7 +482,7 @@ def update_log(log_id: int, body: OperationLogUpdate, user: User = Depends(get_c
         log.status, log.match_issue = "pending", None
     ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
-    return _log_dict(log, _types_map(db))
+    return _log_dict(log, _types_map(db), include_efficiency=user.role != "hr")
 
 
 def _hash_key(key: str) -> str:
@@ -765,7 +772,7 @@ def _container_op_code(container_type: str, load_type: str) -> str:
 
 def _perf(user: User, db: Session, date_from, date_to, group_by, warehouse_code, client, supplier_id, employee_id,
           confirmed_only, w_efficiency, w_quality):
-    _require(user, READ_ROLES | {"worker"})
+    _require(user, (READ_ROLES - {"hr"}) | {"worker"})
     today = date.today()
     df = _parse_date(date_from, today.replace(day=1))
     dt = _parse_date(date_to, today)
@@ -884,7 +891,7 @@ def station_scan(
     if t.warehouse_code and t.warehouse_code != wh:
         raise HTTPException(400, "Operation type belongs to another warehouse")
     log = _new_log(db, emp, t, work_date=body.work_date or date.today(), qty=body.qty, ref_no=body.ref_no, warehouse_code=wh,
-                   user_name=user.display_name, source="scan")
+                   user_name=user.display_name, source="terminal_scan")
     ensure_operation_verification_cases(db, log, created_by=user.id)
     response = {"ok": True, "emp_name": emp.name, "op_name": t.name, "qty": log.qty, "op_no": log.op_no}
     record_response(db, user.username, "ops.station", idempotency_key, payload, response)
@@ -1191,7 +1198,7 @@ def performance_export(
     return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
                              headers={"Content-Disposition": f"attachment; filename=performance_{group_by}.csv"})
 
-# Worker self-service operation submission route used by Clock.jsx.
+# 工人自助报工是单人产量与时效的主数据；仓库终端用于团体录入与补录。
 @router.post("/report", status_code=201)
 def self_report(body: SelfReportIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require(user, {"worker"})
@@ -1206,11 +1213,12 @@ def self_report(body: SelfReportIn, user: User = Depends(get_current_user), db: 
     if t.warehouse_code and t.warehouse_code != warehouse_code:
         raise HTTPException(400, "Operation type belongs to another warehouse")
     log = _new_log(db, emp, t, work_date=date.today(), qty=body.qty, hours=body.hours, ref_no=body.ref_no,
-                   warehouse_code=warehouse_code, user_name=user.display_name, source="scan",
+                   warehouse_code=warehouse_code, user_name=user.display_name, source="worker_report",
                    notes="工人自助报工")
     ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
     return _log_dict(log, {t.id: t})
+
 
 # Worker self-service summary route used by Clock.jsx.
 @router.get("/my")
