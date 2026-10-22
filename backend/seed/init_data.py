@@ -334,9 +334,12 @@ def run_seed(db: Session) -> None:
             )
             db.add(user)
         else:
-            # Bootstrap credentials can repair an empty legacy hash once, but cannot
-            # reset passwords, reactivate accounts, or elevate roles on restart.
-            if not existing.password_hash and initial_password:
+            # Keep this isolated QA account aligned with its Render bootstrap secret.
+            # This does not apply to any real or other test account.
+            if u["username"] == "test_operations_director" and initial_password:
+                existing.password_hash = _hash(initial_password)
+            # Other accounts retain the one-time bootstrap behavior.
+            elif not existing.password_hash and initial_password:
                 existing.password_hash = _hash(initial_password)
             if not existing.display_name:
                 existing.display_name = u["display_name"]
