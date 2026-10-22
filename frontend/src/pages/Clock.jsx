@@ -99,8 +99,6 @@ export default function Clock({ token, user }) {
     api('/api/v1/warehouses?status=active', { token }).then(setWarehouses).catch(() => {});
   }, [canViewRecords, token]);
 
-  const loadMine = () => api('/api/v1/ops/my', { token }).then(setMine).catch(() => setMine(null));
-
   const last = logs[logs.length - 1];
   const isIn = last?.clock_type === 'in';
 
