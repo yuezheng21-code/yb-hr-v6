@@ -736,3 +736,457 @@ def delete_source(source_id: int, user: User = Depends(get_current_user), db: Se
 # ═════════════════════════════════════════════════════════════════════
 #  操作员账号映射
 # ═════════════════════════════════════════════════════════════════════
+
+# UI-backed workflows restored from the last complete operations router.
+def _bulk_status(db: Session, user: User, ids: list[int], status: str, reason: Optional[str] = None) -> dict:
+    _require(user, WRITE_ROLES)
+    stmt = _scope_logs(select(OperationLog).where(OperationLog.id.in_(ids or [-1])), user, db)
+    n, skipped = 0, 0
+    for log in db.scalars(stmt).all():
+        if log.status == "unmatched":
+            skipped += 1
+            continue
+        log.status = status
+        log.confirmed_by = user.display_name
+        log.confirmed_at = datetime.utcnow()
+        if reason:
+            log.notes = ((log.notes + " | ") if log.notes else "") + f"驳回: {reason}"
+        n += 1
+    db.commit()
+    return {"updated": n, "skipped_unmatched": skipped}
+
+
+
+def _container_op_code(container_type: str, load_type: str) -> str:
+    size = {"20GP": "20", "40GP": "40", "40HC": "40", "45HC": "45", "LKW": "LKW"}.get(container_type, container_type)
+    return f"CNT_{'L' if load_type == 'load' else 'U'}{size}"
+
+
+
+def _perf(user: User, db: Session, date_from, date_to, group_by, warehouse_code, client, supplier_id, employee_id,
+          confirmed_only, w_efficiency, w_quality):
+    _require(user, READ_ROLES | {"worker"})
+    today = date.today()
+    df = _parse_date(date_from, today.replace(day=1))
+    dt = _parse_date(date_to, today)
+    allowed_warehouses = None
+    if user.role == "worker":
+        emp = _resolve_employee(user, db)
+        employee_ids = [emp.id]
+        allowed_warehouses = _employee_warehouses(emp)
+    else:
+        employee_ids = db.scalars(scoped_employees(select(Employee.id), user)).all()
+        allowed_warehouses = effective_warehouse_codes(db, user)
+    if allowed_warehouses is not None:
+        if warehouse_code and warehouse_code not in allowed_warehouses:
+            raise HTTPException(403, "Warehouse scope violation")
+        warehouse_code = warehouse_code or list(allowed_warehouses)
+    return compute_performance(
+        db, df, dt, group_by=group_by, warehouse_code=warehouse_code, client=client, supplier_id=supplier_id,
+        employee_id=employee_id, employee_ids=employee_ids, confirmed_only=confirmed_only,
+        w_efficiency=w_efficiency, w_quality=w_quality,
+    )
+
+
+
+@router.delete("/logs/{log_id}")
+def delete_log(log_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, WRITE_ROLES)
+    log = _get_scoped_log(db, log_id, user)
+    _check_wh(user, log.warehouse_code, db)
+    if log.status == "confirmed" and user.role not in {"admin", "mgr"}:
+        raise HTTPException(400, "已确认记录仅管理员/运营经理可删除")
+    db.delete(log)
+    db.commit()
+    return {"ok": True}
+
+
+
+@router.post("/logs/confirm")
+def confirm_logs(body: IdsIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _bulk_status(db, user, body.ids, "confirmed")
+
+
+
+@router.post("/logs/reject")
+def reject_logs(body: IdsIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _bulk_status(db, user, body.ids, "rejected", body.reason)
+
+
+
+@router.post("/logs/rematch")
+def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """补充员工映射/作业类型后，重新匹配所有 unmatched 记录"""
+    _require(user, WRITE_ROLES)
+    logs = db.scalars(_scope_logs(select(OperationLog).where(OperationLog.status == "unmatched"), user, db)).all()
+    matchers: dict = {}
+    sources: dict[int, IngestSource] = {}
+    fixed = 0
+    verification_cases_created = 0
+    for log in logs:
+        source_id = log.ingest_source_id
+        if source_id and source_id not in sources:
+            sources[source_id] = db.get(IngestSource, source_id)
+        source_config = sources.get(source_id) if source_id else None
+        operator_mapping = _source_operator_mapping(source_config) if source_config else None
+        cache_key = (log.source_system or "generic", source_id)
+        if cache_key not in matchers:
+            matchers[cache_key] = Matcher(
+                db, log.source_system or "generic", operator_mapping=operator_mapping
+            )
+        m = matchers[cache_key]
+        reported_emp_no = log.emp_no
+        apply_match(log, m)
+        if source_config and log.employee_id:
+            matched_employee = db.get(Employee, log.employee_id)
+            source_warehouse = (source_config.default_warehouse or "").strip().upper()
+            if not matched_employee or source_warehouse not in _employee_warehouses(matched_employee):
+                log.employee_id = None
+                log.emp_no = reported_emp_no
+                log.emp_name = None
+                log.supplier_id = None
+                log.status = "unmatched"
+                log.match_issue = "员工映射不属于接入源绑定仓库"
+        if log.status != "unmatched":
+            fixed += 1
+            verification_cases_created += ensure_operation_verification_cases(db, log, created_by=user.id)
+    db.commit()
+    return {"checked": len(logs), "matched": fixed, "still_unmatched": len(logs) - fixed,
+            "verification_cases_created": verification_cases_created}
+
+
+# ═════════════════════════════════════════════════════════════════════
+#  工人自助报工 / 扫码工位
+# ═════════════════════════════════════════════════════════════════════
+
+@router.post("/station", status_code=201)
+def station_scan(
+    body: StationScanIn,
+    idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key"),
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """扫码工位（平板/扫码枪）：班组长终端登录后连续扫 工牌 → 作业条码 → 数量"""
+    _require(user, WRITE_ROLES)
+    payload = body.model_dump(mode="json")
+    previous = existing_response(db, user.username, "ops.station", idempotency_key, payload)
+    if previous is not None:
+        return previous
+    m = Matcher(db, "*")
+    emp = m.employee(body.badge.strip(), body.badge.strip())
+    if emp is None:
+        raise HTTPException(404, f"工牌未识别: {body.badge}")
+    emp = require_employee_access(db, emp.id, user)
+    t = m.op_type(body.op_code)
+    if t is None:
+        raise HTTPException(404, f"作业条码未识别: {body.op_code}")
+    wh = body.warehouse_code or user.bound_warehouse or emp.primary_warehouse
+    wh = _check_wh(user, wh, db)
+    if t.warehouse_code and t.warehouse_code != wh:
+        raise HTTPException(400, "Operation type belongs to another warehouse")
+    log = _new_log(db, emp, t, work_date=body.work_date or date.today(), qty=body.qty, ref_no=body.ref_no, warehouse_code=wh,
+                   user_name=user.display_name, source="scan")
+    ensure_operation_verification_cases(db, log, created_by=user.id)
+    response = {"ok": True, "emp_name": emp.name, "op_name": t.name, "qty": log.qty, "op_no": log.op_no}
+    record_response(db, user.username, "ops.station", idempotency_key, payload, response)
+    db.commit()
+    return response
+
+
+# ═════════════════════════════════════════════════════════════════════
+#  导入 (Excel/CSV) & 卸柜同步
+# ═════════════════════════════════════════════════════════════════════
+
+@router.get("/import/template")
+def import_template(user: User = Depends(get_current_user)):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["日期", "工号", "操作员", "作业类型", "数量", "差错数", "开始时间", "结束时间", "工时", "仓库", "客户",
+                "单号", "作业单号", "备注"])
+    w.writerow([date.today().isoformat(), "", "张三", "PICK", "320", "0", "08:00", "12:00", "", "UNA", "Amazon",
+                "WAVE-001", "T-0001", ""])
+    return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
+                             headers={"Content-Disposition": "attachment; filename=ops_import_template.csv"})
+
+
+
+@router.post("/import")
+async def import_file(
+    file: UploadFile = File(...),
+    system: str = Form("generic"),
+    dry_run: bool = Form(True),
+    default_warehouse: Optional[str] = Form(None),
+    default_client: Optional[str] = Form(None),
+    default_date: Optional[str] = Form(None),
+    field_mapping: Optional[str] = Form(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require(user, WRITE_ROLES)
+    if system not in SYSTEM_PRESETS:
+        raise HTTPException(400, f"未知系统: {system}")
+    content = await file.read()
+    if len(content) > MAX_IMPORT_BYTES:
+        raise HTTPException(413, "文件过大（上限 10MB）")
+    try:
+        records = read_tabular_file(file.filename or "", content)
+    except Exception as exc:
+        raise HTTPException(400, f"文件解析失败: {exc}")
+    if not records:
+        raise HTTPException(400, "文件无数据行")
+    wh = (default_warehouse or user.bound_warehouse or "").strip().upper() or None
+    if wh:
+        wh = _check_wh(user, wh, db)
+    allowed_employee_ids = db.scalars(scoped_employees(select(Employee.id), user)).all()
+    if effective_warehouse_codes(db, user) is not None:
+        headers = []
+        for record in records[:50]:
+            for key in record:
+                if key not in headers:
+                    headers.append(key)
+        header_map = build_header_map(headers, system, parse_mapping(field_mapping))
+        matcher = Matcher(db, system)
+        checked_warehouses = set()
+        for index, record in enumerate(records, 1):
+            normalized = normalize_record(record, header_map)
+            row_warehouse = (normalized["warehouse_code"] or wh or "").strip().upper()
+            if not row_warehouse:
+                raise HTTPException(400, f"第 {index} 行缺少仓库")
+            if row_warehouse not in checked_warehouses:
+                _check_wh(user, row_warehouse, db)
+                checked_warehouses.add(row_warehouse)
+            op_type = matcher.op_type(normalized["op"], normalized["client"])
+            if op_type and op_type.warehouse_code and op_type.warehouse_code != row_warehouse:
+                raise HTTPException(400, f"第 {index} 行作业类型与仓库不匹配")
+    result = ingest_records(
+        db, records, source="import", system=system, field_mapping=parse_mapping(field_mapping),
+        default_warehouse=wh, default_client=default_client,
+        default_date=_parse_date(default_date, None) if default_date else None,
+        created_by=user.display_name, dry_run=dry_run, allowed_employee_ids=allowed_employee_ids,
+    )
+    if dry_run:
+        db.rollback()
+    else:
+        db.commit()
+    return result
+
+
+
+@router.post("/sync/containers")
+def sync_containers(body: SyncContainersIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """把已审批的卸柜记录按人头分摊为作业记录（每人 1/n 柜），幂等可重复执行"""
+    _require(user, WRITE_ROLES)
+    stmt = select(ContainerRecord).where(
+        ContainerRecord.work_date >= body.date_from, ContainerRecord.work_date <= body.date_to,
+        ContainerRecord.approval_status.in_(["wh_approved", "fin_approved"]))
+    visible_codes = effective_warehouse_codes(db, user)
+    if visible_codes is not None:
+        stmt = stmt.where(
+            ContainerRecord.warehouse_code.in_(visible_codes) if visible_codes else ContainerRecord.id == -1
+        )
+    matcher = Matcher(db, "*")
+    allowed_employee_ids = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
+    created, skipped, containers = 0, 0, 0
+    incomplete_worker_mappings = 0
+    verification_cases_created = 0
+    next_no = None
+    for cn in db.scalars(stmt).all():
+        try:
+            worker_ids = json.loads(cn.worker_ids or "[]")
+        except json.JSONDecodeError:
+            worker_ids = []
+        if not worker_ids or len(worker_ids) != max(int(cn.group_size or 0), 1):
+            incomplete_worker_mappings += 1
+            continue
+        if not set(worker_ids).issubset(allowed_employee_ids):
+            continue
+        containers += 1
+        code = _container_op_code(cn.container_type, cn.load_type)
+        t = matcher.op_type(code)
+        hours = compute_hours(cn.start_time, cn.end_time) if (cn.start_time and cn.end_time) else 0.0
+        for emp_id in worker_ids:
+            ext = f"container:{cn.cn_no}:{emp_id}"
+            if db.scalar(select(OperationLog.id).where(OperationLog.source == "container",
+                                                       OperationLog.external_ref == ext)):
+                skipped += 1
+                continue
+            emp = require_employee_access(db, emp_id, user)
+            if next_no is None:
+                next_no = next_op_no(db)
+            prefix, seq = next_no.rsplit("-", 1)
+            log = OperationLog(
+                op_no=next_no, employee_id=emp.id, emp_no=emp.emp_no, emp_name=emp.name,
+                supplier_id=emp.supplier_id, op_type_id=t.id if t else None, op_code=t.code if t else code,
+                op_label=f"{cn.container_type} {'装柜' if cn.load_type == 'load' else '卸柜'}",
+                work_date=cn.work_date, warehouse_code=cn.warehouse_code, ref_no=cn.container_no,
+                client=t.client if t else None, qty=round(1 / len(worker_ids), 4), hours=hours,
+                start_time=cn.start_time, end_time=cn.end_time, source="container", external_ref=ext,
+                status="confirmed" if t else "unmatched",
+                match_issue=None if t else f"作业类型未配置: {code}",
+                confirmed_by=cn.wh_approver, confirmed_at=cn.wh_approved_at, created_by=user.display_name,
+            )
+            next_no = f"{prefix}-{int(seq) + 1:0{len(seq)}d}"
+            db.add(log)
+            db.flush()
+            verification_cases_created += ensure_operation_verification_cases(db, log, created_by=user.id)
+            created += 1
+    db.commit()
+    return {"containers": containers, "created": created, "skipped_existing": skipped,
+            "incomplete_worker_mappings": incomplete_worker_mappings,
+            "verification_cases_created": verification_cases_created}
+
+
+# ═════════════════════════════════════════════════════════════════════
+#  WMS 推送接口（API Key）
+# ═════════════════════════════════════════════════════════════════════
+
+@router.get("/aliases")
+def list_aliases(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, WRITE_ROLES)
+    stmt = scoped_employees(
+        select(OperatorAlias, Employee.name, Employee.emp_no)
+        .join(Employee, Employee.id == OperatorAlias.employee_id)
+        .order_by(OperatorAlias.system, OperatorAlias.alias),
+        user,
+    )
+    rows = db.execute(stmt).all()
+    return [{"id": a.id, "system": a.system, "alias": a.alias, "employee_id": a.employee_id,
+             "emp_name": name, "emp_no": no} for a, name, no in rows]
+
+
+
+@router.get("/aliases/unmatched")
+def unmatched_operators(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """未识别的操作员账号（便于逐个映射）"""
+    _require(user, WRITE_ROLES)
+    stmt = _scope_logs(select(OperationLog).where(OperationLog.status == "unmatched",
+                                                  OperationLog.employee_id.is_(None)), user, db)
+    counts: dict = {}
+    for l in db.scalars(stmt).all():
+        k = (l.source_system or "generic", l.operator_ref or l.emp_no or "")
+        counts[k] = counts.get(k, 0) + 1
+    return [{"system": s, "alias": a, "records": n} for (s, a), n in sorted(counts.items(), key=lambda x: -x[1])]
+
+
+
+@router.post("/aliases", status_code=201)
+def create_alias(body: OperatorAliasIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, CONFIG_ROLES)
+    require_employee_access(db, body.employee_id, user)
+    alias = body.alias.strip()
+    existing = db.scalar(select(OperatorAlias).where(OperatorAlias.system == body.system,
+                                                     OperatorAlias.alias == alias))
+    if existing:
+        existing.employee_id = body.employee_id
+    else:
+        db.add(OperatorAlias(system=body.system, alias=alias, employee_id=body.employee_id))
+    db.commit()
+    return {"ok": True}
+
+
+
+@router.delete("/aliases/{alias_id}")
+def delete_alias(alias_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, CONFIG_ROLES)
+    a = db.scalar(scoped_employees(
+        select(OperatorAlias)
+        .join(Employee, Employee.id == OperatorAlias.employee_id)
+        .where(OperatorAlias.id == alias_id),
+        user,
+    ))
+    if a is None:
+        raise HTTPException(404, "Not found")
+    db.delete(a)
+    db.commit()
+    return {"ok": True}
+
+
+# ═════════════════════════════════════════════════════════════════════
+#  质量事件
+# ═════════════════════════════════════════════════════════════════════
+
+@router.get("/quality")
+def list_quality(date_from: Optional[str] = None, date_to: Optional[str] = None, employee_id: Optional[int] = None,
+                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    stmt = _scope_logs(select(QualityEvent), user, db)
+    if date_from:
+        stmt = stmt.where(QualityEvent.event_date >= _parse_date(date_from, date.today()))
+    if date_to:
+        stmt = stmt.where(QualityEvent.event_date <= _parse_date(date_to, date.today()))
+    if employee_id:
+        stmt = stmt.where(QualityEvent.employee_id == employee_id)
+    return [{c.name: getattr(q, c.name) for c in QualityEvent.__table__.columns}
+            for q in db.scalars(stmt.order_by(QualityEvent.event_date.desc(), QualityEvent.id.desc())
+                                .limit(500)).all()]
+
+
+
+@router.post("/quality", status_code=201)
+def create_quality(body: QualityEventIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, WRITE_ROLES)
+    if body.severity not in SEVERITIES:
+        raise HTTPException(400, f"severity must be one of {SEVERITIES}")
+    emp = require_employee_access(db, body.employee_id, user)
+    wh = body.warehouse_code or user.bound_warehouse or emp.primary_warehouse
+    wh = _check_wh(user, wh, db)
+    q = QualityEvent(**{**body.model_dump(), "warehouse_code": wh}, emp_name=emp.name,
+                     supplier_id=emp.supplier_id, created_by=user.display_name)
+    db.add(q)
+    db.commit()
+    return {"ok": True, "id": q.id}
+
+
+
+@router.delete("/quality/{event_id}")
+def delete_quality(event_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, CONFIG_ROLES)
+    q = db.scalar(_scope_logs(select(QualityEvent).where(QualityEvent.id == event_id), user, db))
+    if q is None:
+        raise HTTPException(404, "Not found")
+    db.delete(q)
+    db.commit()
+    return {"ok": True}
+
+
+# ═════════════════════════════════════════════════════════════════════
+#  绩效
+# ═════════════════════════════════════════════════════════════════════
+
+@router.get("/performance/export")
+def performance_export(
+    date_from: Optional[str] = None, date_to: Optional[str] = None, group_by: str = "employee",
+    warehouse_code: Optional[str] = None, client: Optional[str] = None, supplier_id: Optional[int] = None,
+    confirmed_only: bool = False,
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    rows = _perf(user, db, date_from, date_to, group_by, warehouse_code, client, supplier_id, None,
+                 confirmed_only, 0.7, 0.3)
+    hide_client_amount = user.role in {"worker", "sup", "wh"}
+    hide_employee_pay = user.role == "wh"
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    headers = ["rank", "label", "emp_no", "supplier", "headcount", "days", "records", "qty", "error_qty",
+               "error_rate_%", "total_hours", "earned_hours", "uph", "efficiency_%", "quality_events",
+               "quality_score", "score", "grade"]
+    if not hide_employee_pay:
+        headers.append("piece_amount_€")
+    if not hide_client_amount:
+        headers.append("client_amount_€")
+    if not hide_employee_pay:
+        headers.append("deductions_€")
+    headers.append("ops")
+    w.writerow(headers)
+    for r in rows:
+        values = [r["rank"], r.get("label"), r.get("emp_no", ""), r.get("supplier_name", ""), r["headcount"],
+                  r["days"], r["records"], r["qty"], r["error_qty"], r["error_rate"], r["total_hours"],
+                  r["earned_hours"], r["uph"], r["efficiency"], r["quality_events"], r["quality_score"],
+                  r["score"], r["grade"]]
+        if not hide_employee_pay:
+            values.append(r["piece_amount"])
+        if not hide_client_amount:
+            values.append(r["client_amount"])
+        if not hide_employee_pay:
+            values.append(r["deductions"])
+        values.append("; ".join(f"{k}={v}" for k, v in r["ops"].items()))
+        w.writerow(values)
+    return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
+                             headers={"Content-Disposition": f"attachment; filename=performance_{group_by}.csv"})
