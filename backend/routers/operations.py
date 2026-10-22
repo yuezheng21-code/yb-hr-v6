@@ -293,7 +293,7 @@ def performance_dashboard(
     db: Session = Depends(get_db),
 ):
     """Internal productivity view uses employer-confirmed ops and booked hours, not client settlement verification."""
-    _require(user, READ_ROLES | {"worker"})
+    _require(user, (READ_ROLES - {"hr"}) | {"worker"})
     start = _parse_date(date_from, date.today().replace(day=1))
     end = _parse_date(date_to, date.today())
     if end < start:
@@ -765,7 +765,7 @@ def _container_op_code(container_type: str, load_type: str) -> str:
 
 def _perf(user: User, db: Session, date_from, date_to, group_by, warehouse_code, client, supplier_id, employee_id,
           confirmed_only, w_efficiency, w_quality):
-    _require(user, READ_ROLES | {"worker"})
+    _require(user, (READ_ROLES - {"hr"}) | {"worker"})
     today = date.today()
     df = _parse_date(date_from, today.replace(day=1))
     dt = _parse_date(date_to, today)
