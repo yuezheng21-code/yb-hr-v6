@@ -1193,3 +1193,23 @@ def performance_export(
 
 # Worker self-service operation submission route used by Clock.jsx.
 @router.post("/report", status_code=201)
+def self_report(body: SelfReportIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, {"worker"})
+    emp = _resolve_employee(user, db)
+    t = db.get(OperationType, body.op_type_id)
+    if t is None or not t.is_active:
+        raise HTTPException(404, "作业类型不存在")
+    warehouse_code = body.warehouse_code or emp.primary_warehouse
+    if warehouse_code not in _employee_warehouses(emp):
+        raise HTTPException(403, "Worker is not assigned to this warehouse")
+    warehouse_code = _check_wh(user, warehouse_code, db)
+    if t.warehouse_code and t.warehouse_code != warehouse_code:
+        raise HTTPException(400, "Operation type belongs to another warehouse")
+    log = _new_log(db, emp, t, work_date=date.today(), qty=body.qty, hours=body.hours, ref_no=body.ref_no,
+                   warehouse_code=warehouse_code, user_name=user.display_name, source="scan",
+                   notes="工人自助报工")
+    ensure_operation_verification_cases(db, log, created_by=user.id)
+    db.commit()
+    return _log_dict(log, {t.id: t})
+
+
