@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { LogIn, LogOut } from 'lucide-react';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
@@ -35,6 +35,10 @@ export default function Clock({ token, user }) {
   const [ownError, setOwnError] = useState('');
   const [punching, setPunching] = useState(false);
   const [locationStatus, setLocationStatus] = useState('');
+  const [scannedWarehouse, setScannedWarehouse] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const videoRef = useRef(null);
+  const scanTimer = useRef(null);
   const [opTypes, setOpTypes] = useState([]);
   const [mine, setMine] = useState(null);
   const [rep, setRep] = useState({ op_type_id: '', qty: '', hours: '', ref_no: '' });
@@ -120,7 +124,54 @@ export default function Clock({ token, user }) {
   const last = logs[logs.length - 1];
   const isIn = last?.clock_type === 'in';
 
+  const stopScanner = () => {
+    if (scanTimer.current) window.clearInterval(scanTimer.current);
+    scanTimer.current = null;
+    const stream = videoRef.current?.srcObject;
+    stream?.getTracks().forEach(track => track.stop());
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setScanning(false);
+  };
+
+  useEffect(() => () => {
+    if (scanTimer.current) window.clearInterval(scanTimer.current);
+    videoRef.current?.srcObject?.getTracks().forEach(track => track.stop());
+  }, []);
+
+  const scanWarehouse = async () => {
+    if (!('BarcodeDetector' in window)) {
+      showToast('当前浏览器不支持二维码扫码，请手动输入仓库码', 'err');
+      return;
+    }
+    try {
+      const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      videoRef.current.srcObject = stream;
+      await videoRef.current.play();
+      setScanning(true);
+      scanTimer.current = window.setInterval(async () => {
+        try {
+          const codes = await detector.detect(videoRef.current);
+          const raw = codes?.[0]?.rawValue || '';
+          const match = raw.match(/^YBHR_CLOCK:([A-Z0-9_-]+)$/i);
+          if (match) {
+            setScannedWarehouse(match[1].toUpperCase());
+            showToast('已选择仓库 ' + match[1].toUpperCase());
+            stopScanner();
+          }
+        } catch (_) { /* wait for the next camera frame */ }
+      }, 350);
+    } catch (error) {
+      showToast(error.message || '无法开启摄像头，请检查浏览器权限', 'err');
+      stopScanner();
+    }
+  };
+
   const punch = async (clockType) => {
+    if (!scannedWarehouse) {
+      showToast('请先扫描仓库固定打卡码', 'err');
+      return;
+    }
     setPunching(true);
     setLocationStatus('正在获取高精度定位…');
     try {
@@ -129,7 +180,7 @@ export default function Clock({ token, user }) {
       setLocationStatus('正在验证打卡范围…');
       await api('/api/v1/clock', {
         method: 'POST',
-        body: { clock_type: clockType, latitude, longitude, accuracy_m: accuracy },
+        body: { clock_type: clockType, latitude, longitude, accuracy_m: accuracy, warehouse_code: scannedWarehouse },
         token,
       });
       await loadOwn();
@@ -153,6 +204,16 @@ export default function Clock({ token, user }) {
             {now.toLocaleDateString('de-DE')} · {user?.display_name}
           </div>
 
+          <div style={{ width:'100%',maxWidth:400,marginBottom:14,padding:14,border:'1px solid var(--bd)',borderRadius:12,background:'var(--bg2)' }}>
+            <div className="fw6" style={{ marginBottom:6 }}>先扫描当前仓库固定打卡码</div>
+            <div className="tm" style={{ fontSize:11,marginBottom:8 }}>跨仓支援请在每个仓库分别扫码，上下班记录会关联到对应仓库和有效派工。</div>
+            <div style={{ display:'flex',gap:8 }}>
+              <button className="b bga" type="button" onClick={scanWarehouse} disabled={scanning}>{scanning ? '正在扫码…' : '扫描仓库二维码'}</button>
+              <input className="fi" aria-label="仓库码" placeholder="仓库码" value={scannedWarehouse} onChange={e => setScannedWarehouse(e.target.value.toUpperCase())} />
+            </div>
+            {scanning && <div style={{ marginTop:10 }}><video ref={videoRef} muted playsInline style={{ width:'100%',maxHeight:220,objectFit:'cover',borderRadius:8 }} /><button className="b bgs" type="button" onClick={stopScanner}>停止扫码</button></div>}
+            {scannedWarehouse && <div className="tm" style={{ fontSize:11,marginTop:6 }}>当前选择：{scannedWarehouse} <button className="mz-link" type="button" onClick={() => setScannedWarehouse('')}>清除</button></div>}
+          </div>
           <button
             type="button"
             onClick={() => punch(isIn ? 'out' : 'in')}
@@ -258,6 +319,13 @@ export default function Clock({ token, user }) {
               <option value="">全部员工</option>
               {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.emp_no} · {employee.name}</option>)}
             </select>
+            {recordFilters.warehouse_code && <button className="b bgs" type="button" onClick={async () => {
+              try {
+                const res = await fetch('/api/v1/warehouses/' + encodeURIComponent(recordFilters.warehouse_code) + '/clock-qr', { headers: { Authorization: 'Bearer ' + token } });
+                if (!res.ok) { const body = await res.json().catch(() => ({})); throw new Error(body.detail || '无法生成打卡码'); }
+                const url = URL.createObjectURL(await res.blob()); const link = document.createElement('a'); link.href = url; link.download = recordFilters.warehouse_code + '-clock-qr.png'; link.click(); URL.revokeObjectURL(url);
+              } catch (error) { showToast(error.message, 'err'); }
+            }}>下载固定打卡码</button>}
           </div>
           <div className="tw"><div className="ts"><table>
             <thead><tr><th>日期</th><th>员工</th><th>类型</th><th>仓库</th><th>时间</th><th>距离</th><th>定位精度</th></tr></thead>
