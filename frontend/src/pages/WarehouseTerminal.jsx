@@ -176,6 +176,14 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
       showToast('请填写员工、日期、开始和结束时间', 'err');
       return;
     }
+    if (clockMatch?.loading) {
+      showToast('请等待个人打卡记录读取完成后再提交', 'err');
+      return;
+    }
+    if (!clockMatch?.singleShift && !String(form.notes || '').trim()) {
+      showToast('未检测到一组完整打卡，请在备注中说明漏打卡或异常原因', 'err');
+      return;
+    }
     if (form.end_time === form.start_time) {
       showToast('开始和结束时间不能相同', 'err');
       return;
@@ -314,7 +322,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
                 <div className="fg"><label className="fl">结算方式</label><select className="fsl" style={fieldStyle} value={form.settlement_type} onChange={e => setForm({ ...form, settlement_type: e.target.value })}>
                   <option value="hourly">计时</option><option value="piece">计件</option><option value="hourly_kpi">计时 + KPI</option><option value="container">按柜</option>
                 </select></div>
-                <div className="fg ful"><label className="fl">备注 / 异常原因</label><input className="fi" style={fieldStyle} value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="可选" /></div>
+                <div className="fg ful"><label className="fl">备注 / 异常原因{clockMatch?.singleShift ? '（可选）' : '（必填）'}</label><input className="fi" style={fieldStyle} value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="说明缺卡、异常或工时调整原因" /></div>
               </div>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 16 }}>
                 <button className="b bga" type="submit" disabled={busy} style={{ minHeight: 48, padding: '0 22px', fontSize: 14 }}>{busy ? '保存中…' : '保存为待核验草稿'}</button>
