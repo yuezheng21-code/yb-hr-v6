@@ -5,8 +5,10 @@ Supports lookup by both integer ID and warehouse code string.
 from __future__ import annotations
 import math
 import json
+from io import BytesIO
 from typing import Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from backend.models.audit_log import AuditLog
 from backend.services.warehouse_profiles import PROFILE_DEFAULTS, make_versioned_profile, validate_profile
 from sqlalchemy.orm import Session
@@ -160,6 +162,21 @@ def create_warehouse(
     db.commit()
     db.refresh(wh)
     return wh
+
+
+@router.get("/{wh_ref}/clock-qr")
+def warehouse_clock_qr(wh_ref: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Return a printable non-secret QR; attendance still requires assignment and live GPS."""
+    wh = _get_scoped_by_id_or_code(db, user, wh_ref)
+    if wh is None:
+        raise HTTPException(404, "Warehouse not found")
+    if wh.latitude is None or wh.longitude is None:
+        raise HTTPException(409, "请先根据仓库地址配置打卡坐标")
+    import qrcode
+    image = qrcode.make(f"YBHR_CLOCK:{wh.code.upper()}")
+    output = BytesIO()
+    image.save(output, format="PNG")
+    return Response(content=output.getvalue(), media_type="image/png", headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/{wh_ref}", response_model=WarehouseOut)
