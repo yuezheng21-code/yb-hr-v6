@@ -35,9 +35,7 @@ export default function Clock({ token, user }) {
   const [ownError, setOwnError] = useState('');
   const [punching, setPunching] = useState(false);
   const [locationStatus, setLocationStatus] = useState('');
-  const [opTypes, setOpTypes] = useState([]);
   const [mine, setMine] = useState(null);
-  const [rep, setRep] = useState({ op_type_id: '', qty: '', hours: '', ref_no: '' });
   const [records, setRecords] = useState([]);
   const [recordsLoading, setRecordsLoading] = useState(false);
   const [recordFilters, setRecordFilters] = useState({ date_from: today(), date_to: today(), warehouse_code: '', employee_id: '' });
@@ -88,7 +86,6 @@ export default function Clock({ token, user }) {
   useEffect(() => {
     if (!ownAvailable) return;
     api('/api/v1/ops/my', { token }).then(setMine).catch(() => setMine(null));
-    api('/api/v1/ops/types?active_only=true', { token }).then(setOpTypes).catch(() => {});
   }, [ownAvailable, token]);
 
   useEffect(() => {
@@ -103,19 +100,6 @@ export default function Clock({ token, user }) {
   }, [canViewRecords, token]);
 
   const loadMine = () => api('/api/v1/ops/my', { token }).then(setMine).catch(() => setMine(null));
-
-  const submitReport = async () => {
-    if (!rep.op_type_id || !(parseFloat(rep.qty) > 0)) { showToast('请选择作业并填写数量', 'err'); return; }
-    try {
-      await api('/api/v1/ops/report', {
-        method: 'POST', token,
-        body: { op_type_id: parseInt(rep.op_type_id), qty: parseFloat(rep.qty), hours: parseFloat(rep.hours) || 0, ref_no: rep.ref_no || null },
-      });
-      setRep({ ...rep, qty: '', hours: '', ref_no: '' });
-      showToast('报工成功');
-      loadMine();
-    } catch (error) { showToast(error.message, 'err'); }
-  };
 
   const last = logs[logs.length - 1];
   const isIn = last?.clock_type === 'in';
@@ -193,29 +177,14 @@ export default function Clock({ token, user }) {
 
           {mine && (
             <div style={{ marginTop:24,width:'100%',maxWidth:400 }}>
-              <div className="fw6" style={{ marginBottom:8 }}>报工（产量登记）</div>
-              <div style={{ display:'flex',flexDirection:'column',gap:6,padding:16,background:'var(--bg2)',border:'1px solid var(--bd)',borderRadius:12 }}>
-                <select className="fsl" value={rep.op_type_id} onChange={e => setRep({ ...rep, op_type_id: e.target.value })}>
-                  <option value="">选择作业 / Tätigkeit</option>
-                  {opTypes.map(operation => <option key={operation.id} value={operation.id}>{operation.name}{operation.name_de ? ` · ${operation.name_de}` : ''} ({operation.unit})</option>)}
-                </select>
-                <div style={{ display:'flex',gap:6 }}>
-                  <input className="fi" type="number" inputMode="decimal" placeholder="数量 Menge" value={rep.qty} onChange={e => setRep({ ...rep, qty: e.target.value })} />
-                  <input className="fi" type="number" inputMode="decimal" step="0.25" placeholder="工时 Std." value={rep.hours} onChange={e => setRep({ ...rep, hours: e.target.value })} />
+              <div className="fw6" style={{ marginBottom:6 }}>仓库扫码产量</div>
+              <div className="tm" style={{ fontSize:11,lineHeight:1.7,marginBottom:8 }}>个人端用于考勤打卡；产量由仓库终端统一扫码记录。如发现漏记或数量有误，请联系仓库主管核对补录。</div>
+              {mine.today.length > 0 ? mine.today.map(log => (
+                <div key={log.id} style={{ display:'flex',justifyContent:'space-between',padding:'8px 12px',background:'var(--bg2)',border:'1px solid var(--bd)',borderRadius:8,marginBottom:4,fontSize:12 }}>
+                  <span>{log.op_name || log.op_label}</span>
+                  <span className="mn">{log.qty} {log.unit}{log.hours ? ` · ${log.hours}h` : ''}</span>
                 </div>
-                <input className="fi" placeholder="单号/柜号（可选）" value={rep.ref_no} onChange={e => setRep({ ...rep, ref_no: e.target.value })} />
-                <button className="b bga" onClick={submitReport}>提交 / Senden</button>
-              </div>
-              {mine.today.length > 0 && (
-                <div style={{ marginTop:8 }}>
-                  {mine.today.map(log => (
-                    <div key={log.id} style={{ display:'flex',justifyContent:'space-between',padding:'8px 12px',background:'var(--bg2)',border:'1px solid var(--bd)',borderRadius:8,marginBottom:4,fontSize:12 }}>
-                      <span>{log.op_name || log.op_label}</span>
-                      <span className="mn">{log.qty} {log.unit}{log.hours ? ` · ${log.hours}h` : ''}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
+              )) : <div className="tm" style={{ fontSize:11 }}>今天还没有仓库扫码产量记录。</div>}
               {mine.month && (
                 <div style={{ marginTop:8,padding:16,background:'var(--bg2)',border:'1px solid var(--bd)',borderRadius:12,fontSize:12,display:'flex',justifyContent:'space-around',textAlign:'center' }}>
                   <div><div className="tm" style={{ fontSize:10 }}>本月效率</div><div className="fw6">{mine.month.efficiency != null ? `${mine.month.efficiency}%` : '—'}</div></div>
