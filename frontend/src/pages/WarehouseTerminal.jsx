@@ -31,6 +31,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
   const [refNo, setRefNo] = useState('');
   const [recent, setRecent] = useState([]);
   const [employees, setEmployees] = useState([]);
+  const [clockMatch, setClockMatch] = useState(null);
   const [operationTypes, setOperationTypes] = useState([]);
   const [employeeQuery, setEmployeeQuery] = useState('');
   const [form, setForm] = useState({
@@ -86,6 +87,38 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
       .then(setOperationTypes)
       .catch(e => setError(e.message));
   }, [token]);
+
+  useEffect(() => {
+    if (tab !== 'time' || !form.employee_id || !form.work_date) {
+      setClockMatch(null);
+      return;
+    }
+    let active = true;
+    setClockMatch({ loading: true, events: [] });
+    const query = new URLSearchParams({
+      date_from: form.work_date,
+      date_to: form.work_date,
+      employee_id: String(form.employee_id),
+      limit: '1000',
+    });
+    api('/api/v1/clock/records?' + query.toString(), { token })
+      .then(rows => {
+        if (!active) return;
+        const events = (rows || []).filter(row => row.work_date === form.work_date)
+          .sort((a, b) => a.id - b.id);
+        const singleShift = events.length === 2 && events[0].clock_type === 'in' && events[1].clock_type === 'out';
+        if (singleShift) {
+          setForm(current => current.employee_id === form.employee_id && current.work_date === form.work_date
+            ? { ...current, start_time: events[0].clock_time.slice(0, 5), end_time: events[1].clock_time.slice(0, 5) }
+            : current);
+        }
+        setClockMatch({ loading: false, events, singleShift });
+      })
+      .catch(error => {
+        if (active) setClockMatch({ loading: false, events: [], error: error.message });
+      });
+    return () => { active = false; };
+  }, [tab, form.employee_id, form.work_date, token]);
 
   useEffect(() => {
     if (tab === 'piece') badgeRef.current?.focus();
@@ -256,7 +289,11 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
             <form onSubmit={submitTime}>
               <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>班次工时录入</h2>
               <div className="alert alert-ac" style={{ margin: '10px 0 16px', lineHeight: 1.7 }}>
-                这是班次结束后的工时草稿入口。员工手机打卡记录仍保留原始来源；此处录入不会覆盖手机打卡，也不会自动完成甲方确认或工资核算。跨午夜班次按上班日期记录。
+                这是班次工时核对与异常补录入口，不是第二个打卡入口。选定员工和日期后会读取个人打卡；若当天恰好有一组上、下班打卡，将自动预填时间，请核对后再提交。无打卡或打卡不完整时才手工补录，并在备注说明原因。跨午夜班次按上班日期记录。
+                {clockMatch?.loading && <div>正在读取个人打卡记录…</div>}
+                {!clockMatch?.loading && clockMatch?.singleShift && <div>已按个人打卡预填：{clockMatch.events[0].clock_time.slice(0, 5)} – {clockMatch.events[1].clock_time.slice(0, 5)}；请核对休息时间后提交。</div>}
+                {!clockMatch?.loading && clockMatch?.events?.length > 0 && !clockMatch.singleShift && <div>当天有 {clockMatch.events.length} 条打卡，无法自动合并为单一班次。请先核对记录，再通过补录处理异常。</div>}
+                {!clockMatch?.loading && clockMatch && clockMatch.events?.length === 0 && <div>{clockMatch.error ? '暂时无法读取打卡；仍可手工补录，请在备注说明原因。' : '当天没有个人打卡记录；请确认属于漏打卡后再补录。'}</div>}
               </div>
               <div className="fr">
                 <div className="fg"><label className="fl">查找员工（姓名 / 工号）</label>
