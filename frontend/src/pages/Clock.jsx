@@ -209,7 +209,7 @@ export default function Clock({ token, user }) {
                 <input className="fi" placeholder="单号/柜号（可选）" value={rep.ref_no} onChange={e => setRep({ ...rep, ref_no: e.target.value })} />
                 <button className="b bga" type="button" onClick={submitReport}>提交个人报工</button>
               </div>
-              {mine.today.length > 0 && (
+              {mine.today.length > 0 ? (
                 <div style={{ marginTop:8 }}>
                   {mine.today.map(log => {
                     const personal = log.source === 'worker_report' || (log.source === 'scan' && (log.notes || '').includes('工人自助报工'));
