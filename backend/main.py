@@ -216,6 +216,7 @@ from backend.routers import finance as finance_v7
 from backend.routers import delivery as delivery_v7
 from backend.routers import staffing as staffing_v7
 from backend.routers import worker_tasks as worker_tasks_v1
+from backend.routers import staff_changes as staff_changes_v1
 from backend.routers import exports as exports_v7
 
 app.include_router(auth_v7.router)
@@ -254,6 +255,7 @@ app.include_router(finance_v7.router)
 app.include_router(delivery_v7.router)
 app.include_router(staffing_v7.router)
 app.include_router(worker_tasks_v1.router)
+app.include_router(staff_changes_v1.router)
 app.include_router(exports_v7.router)
 
 # ── Static files + catch-all ─────────────────────────────────────────
