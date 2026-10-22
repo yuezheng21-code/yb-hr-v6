@@ -399,7 +399,15 @@ def run_seed(db: Session) -> None:
             test_employee.primary_warehouse = warehouse_code
 
     # Seed accounts use the same explicit employee link required for attendance.
-    qa_role_accounts = {f"TEST-QA-ROLE-{i:02d}": username for i, username in enumerate([\n        "test_warehouse_leader", "test_warehouse_manager", "test_regional_manager", "test_chairman",\n        "test_ceo", "test_operations_director", "test_hr_director", "test_finance_director",\n        "test_hr_assistant", "test_finance_assistant", "test_admin_secretary", "test_tech_support", "test_worker",\n    ], start=1)}\n    for emp_no, username in {"EMP-ZY-001": "zhouyang", "TEST-QA-001": "qa_employee", **qa_role_accounts}.items():
+    qa_role_accounts = {
+        f"TEST-QA-ROLE-{i:02d}": username
+        for i, username in enumerate([
+            "test_warehouse_leader", "test_warehouse_manager", "test_regional_manager", "test_chairman",
+            "test_ceo", "test_operations_director", "test_hr_director", "test_finance_director",
+            "test_hr_assistant", "test_finance_assistant", "test_admin_secretary", "test_tech_support", "test_worker",
+        ], start=1)
+    }
+    for emp_no, username in {"EMP-ZY-001": "zhouyang", "TEST-QA-001": "qa_employee", **qa_role_accounts}.items():
         emp = db.scalar(select(Employee).where(Employee.emp_no == emp_no))
         account = db.scalar(select(User).where(User.username == username))
         if emp and account and emp.user_id is None and not db.scalar(
