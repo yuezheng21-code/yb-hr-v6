@@ -6,6 +6,7 @@ import { Modal } from '../components/Modal.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { hasPermission } from '../services/permissions.js';
 import { downloadUrl } from '../components/ListTools.jsx';
+import StaffChangeCenter from '../components/StaffChangeCenter.jsx';
 
 const H = '/api/v1/hr';
 const P = '/api/v1/personnel';
@@ -106,6 +107,7 @@ export default function HRManagement({ token, user }) {
     { id: 'pay', label: '职级与薪酬', show: canComp || canSetup },
     { id: 'compliance', label: 'AÜG / 合规', show: canAueg || canMinimum },
     { id: 'feeds', label: '部门读取与档案', show: canOpsFeed || canFinanceFeed || canHR },
+    { id: 'staff_changes', label: '运营调动确认', show: canHR },
   ].filter(x => x.show), [user, canRoster, canVacation, canTime, canComp, canSetup, canAueg, canMinimum, canOpsFeed, canFinanceFeed, canHR]);
 
   const openEmployee = (person) => { setSelectedEmployee(person); setTab('lifecycle'); };
@@ -383,6 +385,8 @@ export default function HRManagement({ token, user }) {
             </table></div></div>
           </div>
         </section>}
+
+        {tab === 'staff_changes' && <StaffChangeCenter token={token} user={user} />}
 
         {tab === 'feeds' && <section>
           <div className="ab" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
