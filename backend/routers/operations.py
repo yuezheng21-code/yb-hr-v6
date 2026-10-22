@@ -1190,3 +1190,6 @@ def performance_export(
         w.writerow(values)
     return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
                              headers={"Content-Disposition": f"attachment; filename=performance_{group_by}.csv"})
+
+# Worker self-service operation submission route used by Clock.jsx.
+@router.post("/report", status_code=201)
