@@ -70,7 +70,7 @@ class OperationLog(Base):
     end_time: Mapped[Optional[str]] = mapped_column(String(5))
     hours: Mapped[float] = mapped_column(Float, default=0.0)
 
-    # manual / scan / import / api / container
+    # manual / worker_report / terminal_scan / legacy scan / import / api / container
     source: Mapped[str] = mapped_column(String(20), default="manual", index=True)
     source_system: Mapped[Optional[str]] = mapped_column(String(20))  # mabang/lingxing/eccang/generic
     external_ref: Mapped[Optional[str]] = mapped_column(String(120))
