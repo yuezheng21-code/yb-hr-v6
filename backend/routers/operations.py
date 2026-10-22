@@ -476,3 +476,263 @@ def update_log(log_id: int, body: OperationLogUpdate, user: User = Depends(get_c
     ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
     return _log_dict(log, _types_map(db))
+
+
+def _hash_key(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+API_SCOPES = {"ops:write": "推送作业记录", "containers:write": "推送卸柜记录", "employees:read": "读取人员信息"}
+
+
+def source_scopes(s: IngestSource) -> list[str]:
+    return [x for x in (s.scopes or "ops:write").split(",") if x]
+
+
+def _source_operator_mapping(source: IngestSource) -> dict[str, str]:
+    try:
+        return normalize_operator_mapping(json.loads(source.operator_mapping or "{}"))
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(422, "接入源的操作员映射无效，请修正后再推送") from exc
+
+
+def _validate_operator_mapping(db: Session, warehouse_code: str, mapping) -> dict[str, str]:
+    try:
+        normalized = normalize_operator_mapping(mapping)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not normalized:
+        return {}
+    allowed_emp_nos = set(db.scalars(select(Employee.emp_no).where(
+        Employee.emp_no.is_not(None),
+        or_(
+            Employee.primary_warehouse == warehouse_code,
+            Employee.secondary_warehouses.like(f'%"{warehouse_code}"%'),
+        ),
+    )).all())
+    invalid = sorted(set(normalized.values()) - allowed_emp_nos)
+    if invalid:
+        raise HTTPException(422, "操作员映射员工必须属于接入源绑定仓库：" + ", ".join(invalid[:20]))
+    return normalized
+
+
+def _scopes_str(scopes: list[str]) -> str:
+    bad = [x for x in scopes if x not in API_SCOPES]
+    if bad or not scopes:
+        raise HTTPException(400, f"权限范围无效：{', '.join(bad) or '至少选择一项'}")
+    return ",".join(dict.fromkeys(scopes))
+
+
+def authenticate_source(db: Session, x_api_key: Optional[str], scope: Optional[str]) -> IngestSource:
+    """校验 X-API-Key 并检查权限范围（供 /ops/ingest 与 /api/v1/ext/* 共用）。"""
+    if not x_api_key:
+        raise HTTPException(401, "Missing X-API-Key")
+    src = db.scalar(select(IngestSource).where(IngestSource.key_hash == _hash_key(x_api_key)))
+    if src is None or not src.enabled:
+        raise HTTPException(401, "Invalid or disabled API key")
+    if scope and scope not in source_scopes(src):
+        raise HTTPException(403, f"API key 没有权限：{scope}")
+    if scope:
+        warehouse_code = (src.default_warehouse or "").strip().upper()
+        if not warehouse_code or not db.scalar(select(Warehouse.code).where(Warehouse.code == warehouse_code)):
+            raise HTTPException(403, "接入源必须绑定一个有效仓库")
+    return src
+
+
+@router.post("/ingest")
+def ingest(
+    payload: dict | list = Body(...),
+    x_api_key: Optional[str] = Header(None),
+    dry_run: bool = Query(False),
+    db: Session = Depends(get_db),
+):
+    """
+    外部系统推送作业记录。Header: X-API-Key: <key>
+    Body: {"records": [ {...}, ... ]} 或直接数组。字段名可用中/英/德常见列名，或在接入源上配置 field_mapping。
+    以 external_ref（作业单号/任务ID）做幂等，重复推送自动跳过。
+    """
+    src = authenticate_source(db, x_api_key, "ops:write")
+    records = payload.get("records") if isinstance(payload, dict) else payload
+    if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
+        raise HTTPException(400, "records must be a list of objects")
+    if len(records) > MAX_INGEST_RECORDS:
+        raise HTTPException(413, f"单次最多 {MAX_INGEST_RECORDS} 条")
+    source_warehouse = src.default_warehouse.strip().upper()
+    headers = []
+    for record in records[:50]:
+        for key in record:
+            if key not in headers:
+                headers.append(key)
+    header_map = build_header_map(headers, src.system, parse_mapping(src.field_mapping))
+    operator_mapping = _source_operator_mapping(src)
+    matcher = Matcher(db, src.system, operator_mapping=operator_mapping)
+    for index, record in enumerate(records, 1):
+        normalized = normalize_record(record, header_map)
+        if not normalized["external_ref"]:
+            raise HTTPException(422, f"第 {index} 行缺少稳定的 external_ref，无法安全去重")
+        record_warehouse = normalized["warehouse_code"]
+        if record_warehouse and record_warehouse.strip().upper() != source_warehouse:
+            raise HTTPException(400, f"第 {index} 行仓库与接入源绑定仓库不符")
+        op_type = matcher.op_type(normalized["op"], normalized["client"])
+        if op_type and op_type.warehouse_code and op_type.warehouse_code != source_warehouse:
+            raise HTTPException(400, f"第 {index} 行作业类型不属于接入源绑定仓库")
+    allowed_employee_ids = db.scalars(
+        select(Employee.id).where(
+            or_(
+                Employee.primary_warehouse == source_warehouse,
+                Employee.secondary_warehouses.like(f'%"{source_warehouse}"%'),
+            )
+        )
+    ).all()
+    result = ingest_records(
+        db, records, source="api", system=src.system, field_mapping=parse_mapping(src.field_mapping),
+        operator_mapping=operator_mapping, dedupe_namespace=f"{src.id}:{src.system}:{source_warehouse}",
+        ingest_source_id=src.id, default_warehouse=source_warehouse, default_client=src.default_client,
+        auto_confirm=False, created_by=f"API:{src.name}", dry_run=dry_run,
+        allowed_employee_ids=allowed_employee_ids,
+    )
+    if dry_run:
+        db.rollback()
+    else:
+        src.last_used_at = datetime.utcnow()
+        src.total_received = (src.total_received or 0) + result["created"]
+        db.commit()
+    return result
+
+
+def _source_dict(s: IngestSource) -> dict:
+    return {
+        "id": s.id, "name": s.name, "system": s.system, "key_prefix": s.key_prefix,
+        "default_warehouse": s.default_warehouse, "default_client": s.default_client,
+        "field_mapping": parse_mapping(s.field_mapping), "operator_mapping": _source_operator_mapping(s),
+        "auto_confirm": False, "enabled": s.enabled,
+        "last_used_at": s.last_used_at, "total_received": s.total_received, "created_at": s.created_at,
+        "scopes": source_scopes(s),
+    }
+
+
+def _new_key() -> str:
+    return "ybk_" + secrets.token_urlsafe(32)
+
+
+@router.get("/sources")
+def list_sources(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, {"admin"})
+    return [_source_dict(s) for s in db.scalars(select(IngestSource).order_by(IngestSource.id)).all()]
+
+
+@router.post("/sources", status_code=201)
+def create_source(body: IngestSourceIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, {"admin"})
+    if body.system not in SYSTEM_PRESETS:
+        raise HTTPException(400, f"未知系统: {body.system}")
+    default_warehouse = (body.default_warehouse or "").strip().upper()
+    if not default_warehouse or not db.scalar(select(Warehouse.code).where(Warehouse.code == default_warehouse)):
+        raise HTTPException(400, "接入源必须绑定一个有效仓库")
+    if body.auto_confirm:
+        raise HTTPException(422, "WMS 推送不能代替工人、甲方和公司三方核验")
+    operator_mapping = _validate_operator_mapping(db, default_warehouse, body.operator_mapping)
+    key = _new_key()
+    data = body.model_dump()
+    data["default_warehouse"] = default_warehouse
+    data["field_mapping"] = json.dumps(body.field_mapping, ensure_ascii=False) if body.field_mapping else None
+    data["operator_mapping"] = json.dumps(operator_mapping, ensure_ascii=False) if operator_mapping else None
+    data["auto_confirm"] = False
+    data["scopes"] = _scopes_str(body.scopes)
+    s = IngestSource(**data, key_prefix=key[:10], key_hash=_hash_key(key))
+    db.add(s)
+    db.commit()
+    db.refresh(s)
+    return {**_source_dict(s), "api_key": key}
+
+
+@router.put("/sources/{source_id}")
+def update_source(source_id: int, body: IngestSourceUpdate, user: User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    _require(user, {"admin"})
+    s = db.get(IngestSource, source_id)
+    if s is None:
+        raise HTTPException(404, "Not found")
+    data = body.model_dump(exclude_unset=True)
+    if "system" in data and data["system"] not in SYSTEM_PRESETS:
+        raise HTTPException(400, f"未知系统: {data['system']}")
+    has_history = bool(
+        db.scalar(select(OperationLog.id).where(OperationLog.ingest_source_id == s.id).limit(1))
+        or db.scalar(select(ContainerRecord.id).where(ContainerRecord.ingest_source_id == s.id).limit(1))
+        or db.scalar(select(OperationLog.id).where(
+            OperationLog.source == "api", OperationLog.source_system == s.system,
+            OperationLog.warehouse_code == s.default_warehouse,
+        ).limit(1))
+        or db.scalar(select(ContainerRecord.id).where(
+            ContainerRecord.source_system == s.system,
+            ContainerRecord.warehouse_code == s.default_warehouse,
+        ).limit(1))
+    )
+    if has_history and (
+        data.get("system", s.system) != s.system
+        or str(data.get("default_warehouse", s.default_warehouse) or "").strip().upper() != s.default_warehouse
+    ):
+        raise HTTPException(409, "已有历史记录，接入源的系统和默认仓库不可变；请为新仓库/系统另建接入源")
+    if data.get("auto_confirm") is True:
+        raise HTTPException(422, "WMS 推送不能代替工人、甲方和公司三方核验")
+    default_warehouse = (data.get("default_warehouse", s.default_warehouse) or "").strip().upper()
+    if data.get("enabled", s.enabled) and (
+        not default_warehouse or not db.scalar(select(Warehouse.code).where(Warehouse.code == default_warehouse))
+    ):
+        raise HTTPException(400, "启用的接入源必须绑定一个有效仓库")
+    if "default_warehouse" in data:
+        data["default_warehouse"] = default_warehouse
+    if "field_mapping" in data:
+        data["field_mapping"] = json.dumps(data["field_mapping"], ensure_ascii=False) if data["field_mapping"] else None
+    if "operator_mapping" in data or "default_warehouse" in data:
+        operator_mapping = _validate_operator_mapping(
+            db, default_warehouse, data.get("operator_mapping", _source_operator_mapping(s))
+        )
+        data["operator_mapping"] = json.dumps(operator_mapping, ensure_ascii=False) if operator_mapping else None
+    data["auto_confirm"] = False
+    if "scopes" in data:
+        data["scopes"] = _scopes_str(data["scopes"] or [])
+    for k, v in data.items():
+        setattr(s, k, v)
+    db.commit()
+    return _source_dict(s)
+
+
+@router.post("/sources/{source_id}/rotate")
+def rotate_source_key(source_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, {"admin"})
+    s = db.get(IngestSource, source_id)
+    if s is None:
+        raise HTTPException(404, "Not found")
+    key = _new_key()
+    s.key_prefix, s.key_hash = key[:10], _hash_key(key)
+    db.commit()
+    return {**_source_dict(s), "api_key": key}
+
+
+@router.delete("/sources/{source_id}")
+def delete_source(source_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, {"admin"})
+    s = db.get(IngestSource, source_id)
+    if s is None:
+        raise HTTPException(404, "Not found")
+    has_operations = db.scalar(select(OperationLog.id).where(OperationLog.ingest_source_id == s.id).limit(1))
+    has_containers = db.scalar(select(ContainerRecord.id).where(ContainerRecord.ingest_source_id == s.id).limit(1))
+    has_legacy_operations = db.scalar(select(OperationLog.id).where(
+        OperationLog.source == "api", OperationLog.source_system == s.system,
+        OperationLog.warehouse_code == s.default_warehouse,
+    ).limit(1))
+    has_legacy_containers = db.scalar(select(ContainerRecord.id).where(
+        ContainerRecord.source_system == s.system,
+        ContainerRecord.warehouse_code == s.default_warehouse,
+    ).limit(1))
+    if has_operations or has_containers or has_legacy_operations or has_legacy_containers:
+        raise HTTPException(409, "该接入源已有作业或卸柜记录，请停用而非删除，以保留历史映射")
+    db.delete(s)
+    db.commit()
+    return {"ok": True}
+
+
+# ═════════════════════════════════════════════════════════════════════
+#  操作员账号映射
+# ═════════════════════════════════════════════════════════════════════
