@@ -55,7 +55,7 @@ export default function Operations({ token, user }) {
 
   const visibleTabs = TABS.filter(([k]) =>
     k === 'logs' || k === 'quality' || (canWrite && k !== 'types') || (k === 'types' && canWrite));
-  const shared = { token, user, types, emps, meta, canWrite, canConfig, reloadTypes: loadTypes };
+  const shared = { token, user, types, emps, meta, canWrite, canConfig, canViewEfficiency, reloadTypes: loadTypes };
 
   return (
     <div>
@@ -75,7 +75,7 @@ export default function Operations({ token, user }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-function LogsTab({ token, types, emps, canWrite }) {
+function LogsTab({ token, types, emps, canWrite, canViewEfficiency }) {
   const showToast = useToast();
   const [f, setF] = useState({ date_from: monthStart(), date_to: today(), status: '', op_type_id: '', source: '', q: '' });
   const [data, setData] = useState({ total: 0, items: [] });
@@ -309,7 +309,7 @@ function EntryTab({ token, user, types, emps, onDone }) {
               <td><input className="fi" type="number" step="any" style={{ width: 90 }} value={r.qty || ''} onChange={ev => setRow(e.id, 'qty', ev.target.value)} /></td>
               <td><input className="fi" type="number" step="0.25" style={{ width: 70 }} value={r.hours || ''} onChange={ev => setRow(e.id, 'hours', ev.target.value)} /></td>
               <td><input className="fi" type="number" step="any" style={{ width: 60 }} value={r.error_qty || ''} onChange={ev => setRow(e.id, 'error_qty', ev.target.value)} /></td>
-              <td className="mn" style={{ color: eff == null ? undefined : eff >= 100 ? 'var(--gn)' : 'var(--og)' }}>{eff != null ? `${eff}%` : '—'}</td>
+              {canViewEfficiency && <td className="mn" style={{ color: eff == null ? undefined : eff >= 100 ? 'var(--gn)' : 'var(--og)' }}>{eff != null ? `${eff}%` : '—'}</td>}
             </tr>
           );
         })}</tbody>
