@@ -43,8 +43,8 @@ export default function ExceptionTickets({ token }) {
         </div>
         <div className="tm" style={{ marginTop: 5 }}>{row.scope_label || '未标注人员/仓库'} · {row.author_name} · {row.created_at?.slice(0, 16)} · 优先级 {PRIORITY[row.priority] || row.priority}</div>
         <p style={{ whiteSpace: 'pre-wrap', margin: '10px 0' }}>{row.content}</p>
-        {row.status !== 'resolved' && <textarea className="fi" rows="2" placeholder="处理记录；解决工单时必须填写" value={notes[row.id] ?? row.response ?? ''} onChange={e => setNotes({ ...notes, [row.id]: e.target.value })} />}
-        {row.response && row.status === 'resolved' && <div className="tm">解决记录：{row.response}</div>}
+        {row.response && <div className="tm" style={{ whiteSpace: 'pre-wrap', marginBottom: 8 }}>处理记录：\n{row.response}</div>}
+        {row.status !== 'resolved' && <textarea className="fi" rows="2" placeholder="新增处理记录；解决工单时必须填写" value={notes[row.id] || ''} onChange={e => setNotes({ ...notes, [row.id]: e.target.value })} />}
         {row.status !== 'resolved' && <div className="ab" style={{ gap: 8, marginTop: 8 }}>
           {row.status !== 'in_progress' && <button className="mz-btn mz-btn-s" onClick={() => update(row, 'in_progress')}>开始处理</button>}
           <button className="mz-btn mz-btn-primary mz-btn-s" onClick={() => update(row, 'resolved')}>记录结果并解决</button>
