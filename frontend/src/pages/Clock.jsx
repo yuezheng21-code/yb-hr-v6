@@ -211,7 +211,7 @@ export default function Clock({ token, user }) {
               <button className="b bga" type="button" onClick={scanWarehouse} disabled={scanning}>{scanning ? '正在扫码…' : '扫描仓库二维码'}</button>
               <input className="fi" aria-label="仓库码" placeholder="仓库码" value={scannedWarehouse} onChange={e => setScannedWarehouse(e.target.value.toUpperCase())} />
             </div>
-            {scanning && <div style={{ marginTop:10 }}><video ref={videoRef} muted playsInline style={{ width:'100%',maxHeight:220,objectFit:'cover',borderRadius:8 }} /><button className="b bgs" type="button" onClick={stopScanner}>停止扫码</button></div>}
+            <div style={{ marginTop:10,display:scanning ? 'block' : 'none' }}><video ref={videoRef} muted playsInline style={{ width:'100%',maxHeight:220,objectFit:'cover',borderRadius:8 }} /><button className="b bgs" type="button" onClick={stopScanner}>停止扫码</button></div>
             {scannedWarehouse && <div className="tm" style={{ fontSize:11,marginTop:6 }}>当前选择：{scannedWarehouse} <button className="mz-link" type="button" onClick={() => setScannedWarehouse('')}>清除</button></div>}
           </div>
           <button
@@ -323,7 +323,7 @@ export default function Clock({ token, user }) {
               try {
                 const res = await fetch('/api/v1/warehouses/' + encodeURIComponent(recordFilters.warehouse_code) + '/clock-qr', { headers: { Authorization: 'Bearer ' + token } });
                 if (!res.ok) { const body = await res.json().catch(() => ({})); throw new Error(body.detail || '无法生成打卡码'); }
-                const url = URL.createObjectURL(await res.blob()); const link = document.createElement('a'); link.href = url; link.download = recordFilters.warehouse_code + '-clock-qr.png'; link.click(); URL.revokeObjectURL(url);
+                const url = URL.createObjectURL(await res.blob()); const link = document.createElement('a'); link.href = url; link.download = recordFilters.warehouse_code + '-clock-qr.png'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
               } catch (error) { showToast(error.message, 'err'); }
             }}>下载固定打卡码</button>}
           </div>
