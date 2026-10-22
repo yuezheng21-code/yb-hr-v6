@@ -87,6 +87,7 @@ SEED_PASSWORD_ENV = {
     "qa_supplier": "QA_PASSWORD_SUPPLIER",
     "qa_employee": "QA_PASSWORD_EMPLOYEE",
     "qa_client": "QA_PASSWORD_CLIENT",
+    "qa_supplier_2": "QA_PASSWORD_SUPPLIER_2",
 }
 
 USERS = [
@@ -104,7 +105,8 @@ USERS = [
     {"username": "qa_finance", "display_name": "TEST 财务", "role": "fin"},
     {"username": "qa_warehouse", "display_name": "TEST 仓库终端", "role": "wh", "bound_warehouse": "QA1"},
     {"username": "qa_manager", "display_name": "TEST 运营经理", "role": "mgr", "bound_zone": "TEST"},
-    {"username": "qa_supplier", "display_name": "TEST 供应商", "role": "sup", "bound_supplier_code": "QA-SUP-001"},
+    {"username": "qa_supplier", "display_name": "TEST 供应商 A", "role": "sup", "bound_supplier_code": "QA-SUP-001"},
+    {"username": "qa_supplier_2", "display_name": "TEST 供应商 B", "role": "sup", "bound_supplier_code": "QA-SUP-002"},
     {"username": "qa_employee", "display_name": "TEST 员工", "role": "worker", "account_category": "employee"},
     {"username": "qa_client", "display_name": "TEST 客户", "role": "client", "account_category": "client", "client_warehouses": "QA1"},
 ]
@@ -139,6 +141,7 @@ SUPPLIERS = [
      "contact_person": "Oldi",  "phone": "+49-201-333333", "status": "active", "rating": "B"},
     {"code": "QA-SUP-001", "name": "TEST QA 供应商", "supplier_type": "labor", "biz_line": "QA",
      "contact_person": "TEST", "phone": "", "status": "active", "rating": "B", "notes": "仅用于功能测试"},
+    {"code": "QA-SUP-002", "name": "TEST QA 供应商 B", "supplier_type": "labor", "biz_line": "QA", "contact_person": "TEST B", "phone": "", "status": "active", "rating": "B", "notes": "仅用于供应商隔离测试"},
 ]
 
 WAREHOUSES = [
@@ -218,6 +221,8 @@ EMPLOYEES = [
     {"emp_no": "TEST-QA-001", "name": "TEST QA 员工", "source_type": "own", "biz_line": "QA",
      "settlement_type": "hourly", "grade": "P2", "primary_warehouse": "QA1", "position": "TEST 操作员",
      "hourly_rate": 17.50, "status": "active"},
+    {"emp_no": "TEST-QA-SUP-001", "name": "TEST QA 供应商 A 员工", "source_type": "supplier", "supplier_code": "QA-SUP-001", "biz_line": "QA", "settlement_type": "hourly", "grade": "P2", "primary_warehouse": "QA1", "position": "TEST 供应商作业员", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-SUP-002", "name": "TEST QA 供应商 B 员工", "source_type": "supplier", "supplier_code": "QA-SUP-002", "biz_line": "QA", "settlement_type": "hourly", "grade": "P2", "primary_warehouse": "QA1", "position": "TEST 供应商作业员", "hourly_rate": 19.00, "status": "active"},
 ]
 
 # ── 分组标记→供应商代码 参考表 (供前端/结算模块使用) ────────────────────────────
@@ -385,3 +390,97 @@ def run_seed(db: Session) -> None:
     for t in TEMPLATES:
         if db.scalar(select(DocTemplate).where(DocTemplate.code == t["code"])) is None:
             db.add(DocTemplate(**t, updated_by="system"))
+
+    seed_qa_activity(db)
+
+def seed_qa_activity(db: Session) -> None:
+    """Idempotently add TEST-only activity to the Render trial database."""
+    from datetime import datetime
+    from backend.models.clock import ClockEvent
+    from backend.models.container import ContainerRecord
+    from backend.models.operation import OperationLog, QualityEvent
+    from backend.models.timesheet import Timesheet
+    from backend.models.verification import VerificationCase
+
+    day = date.today()
+    prev = date.fromordinal(day.toordinal() - 1)
+    wh = "QA1"
+    own = db.scalar(select(Employee).where(Employee.emp_no == "TEST-QA-001"))
+    emp_a = db.scalar(select(Employee).where(Employee.emp_no == "TEST-QA-SUP-001"))
+    emp_b = db.scalar(select(Employee).where(Employee.emp_no == "TEST-QA-SUP-002"))
+    sup_a = db.scalar(select(Supplier).where(Supplier.code == "QA-SUP-001"))
+    sup_b = db.scalar(select(Supplier).where(Supplier.code == "QA-SUP-002"))
+    op_pack = db.scalar(select(OperationType).where(OperationType.code == "PACK"))
+    op_pick = db.scalar(select(OperationType).where(OperationType.code == "PICK"))
+    if not all((own, emp_a, emp_b, sup_a, sup_b, op_pack, op_pick)):
+        return
+
+    def add_op(ref, employee, operation, quantity, hours, workday, source, reference):
+        row = db.scalar(select(OperationLog).where(OperationLog.source == source, OperationLog.external_ref == ref))
+        if row is None:
+            row = OperationLog(
+                op_no=ref.replace("TEST-QA-", "TQA-")[:20], employee_id=employee.id,
+                emp_no=employee.emp_no, emp_name=employee.name, supplier_id=employee.supplier_id,
+                op_type_id=operation.id, op_code=operation.code, op_label=operation.name,
+                work_date=workday, warehouse_code=wh, client="TEST Amazon DE", ref_no=reference,
+                qty=quantity, error_qty=0, hours=hours, source=source, external_ref=ref,
+                status="confirmed", confirmed_by="TEST QA", confirmed_at=datetime.utcnow(),
+                created_by="TEST QA", notes="TEST：功能验证样本",
+            )
+            db.add(row)
+            db.flush()
+        return row
+
+    personal = add_op("TEST-QA-REPORT-001", own, op_pack, 160, 2, day, "worker_report", "TEST-QA-WAVE-001")
+    add_op("TEST-QA-TERMINAL-001", own, op_pack, 168, 2, day, "terminal_scan", "TEST-QA-WAVE-001")
+    add_op("TEST-QA-SUPA-001", emp_a, op_pick, 240, 2, day, "worker_report", "TEST-QA-ORDER-A-001")
+    add_op("TEST-QA-SUPB-001", emp_b, op_pick, 210, 2, prev, "worker_report", "TEST-QA-ORDER-B-001")
+    add_op("TEST-QA-REPORT-002", own, op_pick, 180, 2, prev, "worker_report", "TEST-QA-WAVE-000")
+
+    for kind, clock in (("in", "08:05:00"), ("out", "16:35:00")):
+        exists = db.scalar(select(ClockEvent.id).where(
+            ClockEvent.employee_id == own.id, ClockEvent.work_date == day,
+            ClockEvent.clock_type == kind, ClockEvent.clock_time == clock))
+        if exists is None:
+            db.add(ClockEvent(employee_id=own.id, emp_name=own.name, work_date=day,
+                clock_type=kind, clock_time=clock, warehouse_code=wh,
+                latitude=51.4556, longitude=7.0116, accuracy_m=18, distance_m=42))
+
+    ts_data = [
+        ("TEST-QA-TS-OWN-001", own, None, "booked", 17.50, 8.0, 140.0),
+        ("TEST-QA-TS-SUPA-001", emp_a, sup_a.id, "wh_pending", 18.00, 8.0, 144.0),
+        ("TEST-QA-TS-SUPB-001", emp_b, sup_b.id, "wh_pending", 19.00, 7.5, 142.5),
+    ]
+    for number, employee, supplier_id, state, rate, hours, amount in ts_data:
+        if db.scalar(select(Timesheet.id).where(Timesheet.ts_no == number)) is None:
+            db.add(Timesheet(ts_no=number, employee_id=employee.id, emp_no=employee.emp_no,
+                emp_name=employee.name, emp_grade=employee.grade, source_type=employee.source_type,
+                supplier_id=supplier_id, biz_line="QA", work_date=day, warehouse_code=wh,
+                start_time="08:00", end_time="16:30", hours=hours, break_minutes=30,
+                settlement_type="hourly", base_rate=rate, amount_hourly=amount, amount_total=amount,
+                approval_status=state, notes="TEST：工时审批流程样本"))
+
+    if db.scalar(select(ContainerRecord.id).where(ContainerRecord.cn_no == "TEST-QA-CN-001")) is None:
+        db.add(ContainerRecord(cn_no="TEST-QA-CN-001", container_no="TEST-ABCD1234567",
+            work_date=day, warehouse_code=wh, biz_line="QA", container_type="40GP", load_type="unload",
+            group_no="TEST-QA-GROUP-01", group_size=2, worker_ids=f"[{own.id},{emp_a.id}]",
+            start_time="08:15", end_time="10:15", client_revenue=420, group_pay=180,
+            split_method="equal", is_split_to_timesheet=False, approval_status="pending",
+            seal_no="TEST-SEAL-001", video_recorded=True, notes="TEST：班组卸柜样本"))
+
+    if db.scalar(select(QualityEvent.id).where(QualityEvent.ref_no == "TEST-QA-QUALITY-001")) is None:
+        db.add(QualityEvent(employee_id=emp_a.id, emp_name=emp_a.name, supplier_id=sup_a.id,
+            event_date=day, warehouse_code=wh, client="TEST Amazon DE", event_type="mispick",
+            severity="minor", qty=1, deduction=5, ref_no="TEST-QA-QUALITY-001",
+            description="TEST：1 件错拣复核事件，用于质量流程展示。", created_by="TEST QA"))
+
+    if db.scalar(select(VerificationCase.id).where(VerificationCase.case_no == "TEST-QA-VERIFY-001")) is None:
+        db.add(VerificationCase(case_no="TEST-QA-VERIFY-001", reference_type="operation",
+            reference_id=personal.id, kind="piece", revision_no=1, employee_id=own.id,
+            emp_no=own.emp_no, emp_name=own.name, biz_line="QA", warehouse_code=wh,
+            client_name="TEST Amazon DE", work_date=day, source_system="TEST",
+            source_event_id="TEST-QA-REPORT-001",
+            source_snapshot={"qty": 160, "unit": "件", "hours": 2, "source": "worker_report"},
+            worker_status="pending", client_status="pending", employer_status="pending",
+            status="pending"))
+    db.flush()
