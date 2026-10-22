@@ -417,11 +417,11 @@ def _backfill_customer_warehouse_links() -> None:
             if row[0] is not None
         }
         insert_sql = (
-            "INSERT OR IGNORE INTO customer_warehouse_links (customer_id, warehouse_code) "
-            "VALUES (:customer_id, :warehouse_code)"
+            "INSERT OR IGNORE INTO customer_warehouse_links (customer_id, warehouse_code, created_at) "
+            "VALUES (:customer_id, :warehouse_code, CURRENT_TIMESTAMP)"
             if _is_sqlite
-            else "INSERT INTO customer_warehouse_links (customer_id, warehouse_code) "
-                 "VALUES (:customer_id, :warehouse_code) "
+            else "INSERT INTO customer_warehouse_links (customer_id, warehouse_code, created_at) "
+                 "VALUES (:customer_id, :warehouse_code, CURRENT_TIMESTAMP) "
                  "ON CONFLICT (customer_id, warehouse_code) DO NOTHING"
         )
         for customer_id, warehouse_codes in customer_rows:
