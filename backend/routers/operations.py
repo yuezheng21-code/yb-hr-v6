@@ -1191,26 +1191,13 @@ def performance_export(
     return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
                              headers={"Content-Disposition": f"attachment; filename=performance_{group_by}.csv"})
 
-# Worker self-service operation submission route used by Clock.jsx.
-@router.post("/report", status_code=201)
-def self_report(body: SelfReportIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+# Production quantities are entered once through the warehouse scan terminal.
+# Keep this endpoint as a clear compatibility response for old employee clients.
+@router.post("/report", status_code=410)
+def self_report(user: User = Depends(get_current_user)):
     _require(user, {"worker"})
-    emp = _resolve_employee(user, db)
-    t = db.get(OperationType, body.op_type_id)
-    if t is None or not t.is_active:
-        raise HTTPException(404, "作业类型不存在")
-    warehouse_code = body.warehouse_code or emp.primary_warehouse
-    if warehouse_code not in _employee_warehouses(emp):
-        raise HTTPException(403, "Worker is not assigned to this warehouse")
-    warehouse_code = _check_wh(user, warehouse_code, db)
-    if t.warehouse_code and t.warehouse_code != warehouse_code:
-        raise HTTPException(400, "Operation type belongs to another warehouse")
-    log = _new_log(db, emp, t, work_date=date.today(), qty=body.qty, hours=body.hours, ref_no=body.ref_no,
-                   warehouse_code=warehouse_code, user_name=user.display_name, source="scan",
-                   notes="工人自助报工")
-    ensure_operation_verification_cases(db, log, created_by=user.id)
-    db.commit()
-    return _log_dict(log, {t.id: t})
+    raise HTTPException(410, "个人端只用于考勤打卡；产量请由仓库终端扫码记录，如漏记请联系仓库主管核对补录")
+
 
 # Worker self-service summary route used by Clock.jsx.
 @router.get("/my")
