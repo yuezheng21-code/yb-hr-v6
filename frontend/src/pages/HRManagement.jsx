@@ -22,7 +22,7 @@ const statusLabel = (v) => ({
 export default function HRManagement({ token, user }) {
   const navigate = useNavigate();
   const toast = useToast();
-  const [tab, setTab] = useState('overview');
+  const [tab, setTab] = useState(hasPermission(user, 'hr.roster.read') ? 'roster' : 'overview');
   const [year, setYear] = useState(new Date().getFullYear());
   const [busy, setBusy] = useState(true);
   const [overview, setOverview] = useState(null);
@@ -247,7 +247,8 @@ export default function HRManagement({ token, user }) {
         </section>}
 
         {tab === 'roster' && <section className="mz-card" style={{ padding: 14 }}>
-          <div className="ab" style={{ marginBottom: 10 }}>
+          <div className="ab" style={{ justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap' }}>
+            <strong>在职花名册 · {activeEmployees.length} 人</strong>
             <input className="si" placeholder="按姓名、工号、仓库筛选" value={search} onChange={e => setSearch(e.target.value)} />
           </div>
           <div className="tw"><div className="ts"><table><thead><tr>
@@ -267,7 +268,7 @@ export default function HRManagement({ token, user }) {
               {canOpsFeed && <button className="mz-btn mz-btn-s" onClick={() => loadDocs(row, 'operations')}>运营文件</button>}{' '}
               {canFinanceFeed && <button className="mz-btn mz-btn-s" onClick={() => loadDocs(row, 'finance')}>财务文件</button>}
             </td>
-          </tr>)}</tbody></table></div></div>
+          </tr>)}{visibleRoster.length === 0 && <tr><td colSpan={10} className="tm" style={{ textAlign: 'center', padding: 20 }}>当前筛选条件下没有在职员工。请检查筛选词、账号权限或测试数据初始化状态。</td></tr>}</tbody></table></div></div>
         </section>}
 
         {tab === 'lifecycle' && <section>
