@@ -123,6 +123,20 @@ USERS = [
     {"username": "qa_supplier_2", "display_name": "TEST 供应商 B", "role": "sup", "bound_supplier_code": "QA-SUP-002"},
     {"username": "qa_employee", "display_name": "TEST 员工", "role": "worker", "account_category": "employee"},
     {"username": "qa_client", "display_name": "TEST 客户", "role": "client", "account_category": "client", "client_warehouses": "QA1,QA2,QA3"},
+    # Role-based QA accounts are real login users, each linked below to its HR employee record.
+    {"username": "test_warehouse_leader", "display_name": "TEST 驻仓组长", "role": "team_leader", "account_category": "employee", "bound_warehouse": "QA1"},
+    {"username": "test_warehouse_manager", "display_name": "TEST 驻仓经理", "role": "warehouse_manager", "account_category": "employee", "bound_warehouse": "QA1"},
+    {"username": "test_regional_manager", "display_name": "TEST 区域经理", "role": "regional_manager", "account_category": "employee", "bound_zone": "TEST-鲁尔东"},
+    {"username": "test_chairman", "display_name": "TEST 董事长", "role": "chair", "account_category": "employee"},
+    {"username": "test_ceo", "display_name": "TEST CEO", "role": "ceo", "account_category": "employee"},
+    {"username": "test_operations_director", "display_name": "TEST 运营总监", "role": "operations_director", "account_category": "employee"},
+    {"username": "test_hr_director", "display_name": "TEST 人事总监", "role": "hr", "account_category": "employee"},
+    {"username": "test_finance_director", "display_name": "TEST 财务总监", "role": "fin", "account_category": "employee"},
+    {"username": "test_hr_assistant", "display_name": "TEST 人事助理", "role": "hr", "account_category": "employee"},
+    {"username": "test_finance_assistant", "display_name": "TEST 财务助理", "role": "fin", "account_category": "employee"},
+    {"username": "test_admin_secretary", "display_name": "TEST 行政秘书", "role": "worker", "account_category": "employee"},
+    {"username": "test_tech_support", "display_name": "TEST 技术支持", "role": "worker", "account_category": "employee"},
+    {"username": "test_worker", "display_name": "TEST 工人", "role": "worker", "account_category": "employee"},
 ]
 
 def _seed_password(username: str) -> str | None:
@@ -423,11 +437,20 @@ def run_seed(db: Session) -> None:
     for emp_no, username in {"EMP-ZY-001": "zhouyang", "TEST-QA-001": "qa_employee", **qa_role_accounts}.items():
         emp = db.scalar(select(Employee).where(Employee.emp_no == emp_no))
         account = db.scalar(select(User).where(User.username == username))
-        if emp and account and emp.user_id is None and not db.scalar(
+        if emp and account and not db.scalar(
             select(Employee.id).where(Employee.user_id == account.id)
         ):
-            emp.user_id = account.id
-            account.account_category = "employee"
+            linked_account = db.get(User, emp.user_id) if emp.user_id is not None else None
+            is_seeded_fallback = linked_account is not None and linked_account.username == f"employee_{emp.id}"
+            if emp.user_id is None or is_seeded_fallback:
+                # Earlier seed runs could create a random employee_* login before the
+                # named QA users were included. Retire that fallback and link the
+                # employee record to the explicitly seeded role account.
+                if is_seeded_fallback:
+                    linked_account.is_active = False
+                    linked_account.account_category = "unassigned"
+                emp.user_id = account.id
+                account.account_category = "employee"
     from backend.routers.employees import _create_employee_account
     for emp in db.scalars(select(Employee).where(Employee.user_id.is_(None))).all():
         _create_employee_account(db, emp)
