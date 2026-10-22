@@ -241,7 +241,7 @@ function LogsTab({ token, types, emps, canWrite, canViewEfficiency }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-function EntryTab({ token, user, types, emps, onDone }) {
+function EntryTab({ token, user, types, emps, canViewEfficiency, onDone }) {
   const showToast = useToast();
   const [head, setHead] = useState({
     op_type_id: '', work_date: today(), warehouse_code: user?.bound_warehouse || '', client: '', ref_no: '',
