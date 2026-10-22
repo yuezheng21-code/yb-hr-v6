@@ -31,6 +31,7 @@ Environment variables:
 """
 from __future__ import annotations
 import os
+import json
 from datetime import date
 import bcrypt
 from sqlalchemy.orm import Session
@@ -88,6 +89,19 @@ SEED_PASSWORD_ENV = {
     "qa_employee": "QA_PASSWORD_EMPLOYEE",
     "qa_client": "QA_PASSWORD_CLIENT",
     "qa_supplier_2": "QA_PASSWORD_SUPPLIER_2",
+    "test_warehouse_leader": "TEST_PASSWORD_WAREHOUSE_LEADER",
+    "test_warehouse_manager": "TEST_PASSWORD_WAREHOUSE_MANAGER",
+    "test_regional_manager": "TEST_PASSWORD_REGIONAL_MANAGER",
+    "test_chairman": "TEST_PASSWORD_CHAIRMAN",
+    "test_ceo": "TEST_PASSWORD_CEO",
+    "test_operations_director": "TEST_PASSWORD_OPERATIONS_DIRECTOR",
+    "test_hr_director": "TEST_PASSWORD_HR_DIRECTOR",
+    "test_finance_director": "TEST_PASSWORD_FINANCE_DIRECTOR",
+    "test_hr_assistant": "TEST_PASSWORD_HR_ASSISTANT",
+    "test_finance_assistant": "TEST_PASSWORD_FINANCE_ASSISTANT",
+    "test_admin_secretary": "TEST_PASSWORD_ADMIN_SECRETARY",
+    "test_tech_support": "TEST_PASSWORD_TECH_SUPPORT",
+    "test_worker": "TEST_PASSWORD_WORKER",
 }
 
 USERS = [
@@ -231,6 +245,19 @@ EMPLOYEES = [
     {"emp_no": "TEST-QA-SUP-002", "name": "TEST QA 供应商 B 员工", "source_type": "supplier", "supplier_code": "QA-SUP-002", "biz_line": "QA", "settlement_type": "hourly", "grade": "P2", "primary_warehouse": "QA3", "position": "TEST 供应商作业员", "hourly_rate": 19.00, "status": "active"},
     {"emp_no": "TEST-QA-002", "name": "TEST QA 自有员工 B", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P1", "primary_warehouse": "QA2", "position": "TEST 仓库工", "hourly_rate": 18.00, "status": "active"},
     {"emp_no": "TEST-QA-003", "name": "TEST QA 自有员工 C", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P2", "primary_warehouse": "QA3", "position": "TEST 组长", "hourly_rate": 19.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-01", "name": "TEST 组长", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P4", "primary_warehouse": "QA1", "position": "驻仓组长", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-02", "name": "TEST 经理", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P6", "primary_warehouse": "QA1", "position": "驻仓经理", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-03", "name": "TEST 区域", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P8", "primary_warehouse": "QA1", "position": "区域经理", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-04", "name": "TEST 董事长", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P9", "primary_warehouse": "QA1", "position": "董事长", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-05", "name": "TEST CEO", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P9", "primary_warehouse": "QA1", "position": "CEO", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-06", "name": "TEST 运营", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P9", "primary_warehouse": "QA1", "position": "运营总监", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-07", "name": "TEST 人事总监", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P9", "primary_warehouse": "QA1", "position": "人事总监", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-08", "name": "TEST 财务总监", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P9", "primary_warehouse": "QA1", "position": "财务总监", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-09", "name": "TEST 人事助理", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P3", "primary_warehouse": "QA1", "position": "人事助理", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-10", "name": "TEST 财务助理", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P3", "primary_warehouse": "QA1", "position": "财务助理", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-11", "name": "TEST 行政秘书", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P3", "primary_warehouse": "QA1", "position": "行政秘书", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-12", "name": "TEST 技术支持", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P3", "primary_warehouse": "QA1", "position": "技术支持", "hourly_rate": 18.00, "status": "active"},
+    {"emp_no": "TEST-QA-ROLE-13", "name": "TEST 工人", "source_type": "own", "biz_line": "QA", "settlement_type": "hourly", "grade": "P1", "primary_warehouse": "QA1", "position": "仓库工", "hourly_rate": 18.00, "status": "active"},
 ]
 
 # ── 分组标记→供应商代码 参考表 (供前端/结算模块使用) ────────────────────────────
@@ -303,6 +330,7 @@ def run_seed(db: Session) -> None:
                 bound_warehouse=u.get("bound_warehouse"),
                 bound_zone=u.get("bound_zone"),
                 client_warehouses=u.get("client_warehouses"),
+                permissions=json.dumps(u["permissions"]) if u.get("permissions") is not None else None,
             )
             db.add(user)
         else:
@@ -371,7 +399,7 @@ def run_seed(db: Session) -> None:
             test_employee.primary_warehouse = warehouse_code
 
     # Seed accounts use the same explicit employee link required for attendance.
-    for emp_no, username in {"EMP-ZY-001": "zhouyang", "TEST-QA-001": "qa_employee"}.items():
+    qa_role_accounts = {f"TEST-QA-ROLE-{i:02d}": username for i, username in enumerate([\n        "test_warehouse_leader", "test_warehouse_manager", "test_regional_manager", "test_chairman",\n        "test_ceo", "test_operations_director", "test_hr_director", "test_finance_director",\n        "test_hr_assistant", "test_finance_assistant", "test_admin_secretary", "test_tech_support", "test_worker",\n    ], start=1)}\n    for emp_no, username in {"EMP-ZY-001": "zhouyang", "TEST-QA-001": "qa_employee", **qa_role_accounts}.items():
         emp = db.scalar(select(Employee).where(Employee.emp_no == emp_no))
         account = db.scalar(select(User).where(User.username == username))
         if emp and account and emp.user_id is None and not db.scalar(
