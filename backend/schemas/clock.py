@@ -10,3 +10,4 @@ class ClockPunchIn(BaseModel):
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     accuracy_m: Optional[float] = None
+    warehouse_code: Optional[str] = None
