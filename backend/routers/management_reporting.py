@@ -37,7 +37,7 @@ class ManagementReportIn(BaseModel):
 
 
 class ManagementReportStatusIn(BaseModel):
-    status: Literal["read", "acknowledged"]
+    status: Literal["read", "acknowledged", "in_progress", "resolved"]
     response: Optional[str] = Field(None, max_length=2000)
 
 
@@ -254,6 +254,12 @@ def create_management_report(
     recipient_ids = list(dict.fromkeys(body.recipient_user_ids))
     if not recipient_ids or any(user_id not in allowed for user_id in recipient_ids):
         raise HTTPException(403, "收件人超出当前组织范围")
+    scope_label = body.scope_label.strip() if body.scope_label else None
+    if user.role == "worker" and body.report_type == "feedback":
+        employee = db.scalar(select(Employee).where(Employee.user_id == user.id))
+        if employee is None:
+            raise HTTPException(409, "工人账号未关联员工档案，无法创建异常工单")
+        scope_label = f"工号 {employee.emp_no} · {employee.name} · 仓库 {employee.primary_warehouse or '未分配'}"
     report = ManagementReport(
         author_user_id=user.id,
         author_name=_actor(user),
@@ -262,7 +268,7 @@ def create_management_report(
         title=body.title.strip(),
         content=body.content.strip(),
         priority=body.priority,
-        scope_label=body.scope_label.strip() if body.scope_label else None,
+        scope_label=scope_label,
         period_start=body.period_start,
         period_end=body.period_end,
     )
@@ -326,7 +332,18 @@ def update_management_report_status(
     ))
     if row is None:
         raise HTTPException(404, "报告不存在")
-    if body.status == "read":
+    if body.status in {"in_progress", "resolved"}:
+        report = db.get(ManagementReport, report_id)
+        if report is None or report.report_type != "feedback":
+            raise HTTPException(400, "只有异常反馈可以进入工单状态")
+        if body.status == "resolved" and not (body.response or row.response or "").strip():
+            raise HTTPException(400, "解决工单时请填写处理结果")
+        row.status = body.status
+        row.read_at = row.read_at or datetime.utcnow()
+        row.acknowledged_at = datetime.utcnow() if body.status == "resolved" else row.acknowledged_at
+        if body.response and body.response.strip():
+            row.response = body.response.strip()
+    elif body.status == "read":
         if row.status == "unread":
             row.status = "read"
             row.read_at = datetime.utcnow()
