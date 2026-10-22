@@ -11,6 +11,13 @@ const SEVERITY = { minor: '轻微', major: '严重', critical: '重大', positiv
 const fmt = (n, d = 0) => (n == null ? '—' : Number(n).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
 const effColor = (v) => (v == null ? 'var(--tx3)' : v >= 100 ? 'var(--gn)' : v >= 85 ? 'var(--og)' : 'var(--rd)');
 
+const periodChange = (current, previous) => {
+  if (previous == null || current == null) return '—';
+  if (Number(previous) === 0) return Number(current) === 0 ? '0%' : '新增';
+  const value = (Number(current) - Number(previous)) / Math.abs(Number(previous)) * 100;
+  return (value > 0 ? '+' : '') + value.toFixed(1) + '%';
+};
+
 /** Hover tooltip shared by the charts. */
 function useTip() {
   const [tip, setTip] = useState(null);
@@ -154,6 +161,7 @@ export default function ClientBI({ token, user }) {
   }, [wh, range, custom.from, custom.to]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const k = data?.kpi;
+  const comparison = data?.comparison?.kpi;
   const whLabel = wh ? (whs.find(w => w.code === wh)?.name || wh) : whs.map(w => w.name).join('、');
   const exportScopes = wh ? whs.filter(w => w.code === wh) : whs;
   const commonGranularities = ['summary','operation','daily_operation'].filter(key =>
@@ -217,6 +225,14 @@ export default function ClientBI({ token, user }) {
           <Tile label="差错率" value={`${fmt(k.error_rate, 2)}%`} note={`${k.quality_events} 起质量事件`} />
           <Tile label="装卸柜" value={fmt(k.containers)} note={k.client_amount ? `预估作业结算 €${fmt(k.client_amount, 2)}` : `${fmt(k.records)} 条作业记录`} />
         </div>
+        {comparison && <div className="mz-hint">
+          与上一同长度周期（{data.comparison.period.from} — {data.comparison.period.to}）相比：
+          工时 {periodChange(k.total_hours, comparison.total_hours)} · 作业量 {periodChange(
+            data.by_operation.reduce((sum, row) => sum + Number(row.qty || 0), 0), comparison.qty
+          )} · 效率 {k.efficiency == null || comparison.efficiency == null
+            ? '—'
+            : ((k.efficiency - comparison.efficiency) > 0 ? '+' : '') + (k.efficiency - comparison.efficiency).toFixed(1) + ' 个百分点'}
+        </div>}
         {k.pending_records > 0 && <div className="mz-hint">另有 {k.pending_records} 条作业记录正在核对，确认后计入。</div>}
 
         <div className="mz-grid mz-g2">

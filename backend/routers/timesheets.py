@@ -3,7 +3,7 @@
 /api/v1/timesheets
 """
 from __future__ import annotations
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Header
 from fastapi.responses import StreamingResponse
@@ -13,6 +13,8 @@ import csv, io, re
 from backend.database import get_db
 from backend.models.timesheet import Timesheet
 from backend.models.employee import Employee
+from backend.models.personnel import EmployeeContract
+from backend.models.hr_management import TimeAccountEntry
 from backend.models.user import User
 from backend.models.verification import VerificationCase
 from backend.schemas.timesheet import TimesheetCreate, TimesheetUpdate, TimesheetOut, TimesheetRejectIn
@@ -23,7 +25,7 @@ from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.compliance import ARBZG
 from backend.services.access import (effective_warehouse_codes, require_employee_access,
                                      require_employee_assignment_scope, require_permission,
-                                     scoped_employee_related, scoped_employees)
+                                     scoped_employee_related, scoped_employees, business_date)
 from backend.services.verification_cases import (
     ensure_timesheet_verification_cases,
     fully_confirmed_reference_ids,
@@ -228,10 +230,9 @@ def batch_approve(
             ts.wh_approved_at = now
             count += 1
         elif ts.approval_status == "fin_pending" and user.role in {"admin", "fin"}:
+            # Client confirmation cases are maintained for settlement; they do not block
+            # employer approval of hours for the company's own payroll.
             verification_cases_created += ensure_timesheet_verification_cases(db, ts, created_by=user.id)
-            if not _timesheet_fully_confirmed(db, ts):
-                blocked_unverified += 1
-                continue
             ts.approval_status = "booked"
             ts.fin_approver = user.display_name
             ts.fin_approved_at = now
@@ -243,74 +244,121 @@ def batch_approve(
 
 @router.get("/zeitkonto-summary")
 def zeitkonto_summary(
+    year: Optional[int] = Query(None, ge=2000, le=2100),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
-    Compute Zeitkonto balance per employee from booked timesheets.
-    Returns ArbZG compliance summary: plus_hours (overtime above 8h/day),
-    minus_hours, daily_max, over10_days.
+    Contract-based Zeitkonto for employer-approved hours.
+    Customer-side verification is a separate settlement workflow and does not gate payroll hours.
     """
-    if user.role not in {"admin", "hr", "mgr", "wh", "fin"}:
-        raise HTTPException(403, "Forbidden")
-    require_permission(user, "employees.read")
+    require_permission(user, "hr.time.read")
+    selected_year = year or business_date().year
+    period_start = date(selected_year, 1, 1)
+    period_end = date(selected_year + 1, 1, 1)
+    today = business_date()
+    query_end = min(period_end, today + timedelta(days=1))
+
+    employee_stmt = select(Employee).where(
+        Employee.status == "active",
+        Employee.source_type == "own",
+    ).order_by(Employee.name, Employee.id)
+    employees = db.scalars(scoped_employees(employee_stmt, user)).all()
+    employee_ids = [employee.id for employee in employees]
+    if not employee_ids:
+        return []
 
     visible_warehouses = effective_warehouse_codes(db, user)
-    stmt = (
-        select(
-            Employee.id.label("employee_id"),
-            Employee.name.label("employee_name"),
-            Employee.grade,
-            Employee.biz_line,
-            Employee.primary_warehouse.label("warehouse_code"),
-            func.coalesce(func.sum(Timesheet.hours), 0).label("total_hours"),
-            func.coalesce(func.max(Timesheet.hours), 0).label("daily_max"),
-            func.count(Timesheet.id).label("shift_count"),
-        )
-        .outerjoin(
-            Timesheet,
-            (Timesheet.employee_id == Employee.id)
-            & (Timesheet.approval_status == "booked")
-            & timesheet_tripartite_verified_condition()
-            & (
-                Timesheet.warehouse_code.in_(visible_warehouses)
-                if visible_warehouses is not None
-                else True
-            ),
-        )
-        .where(Employee.status == "active")
-        .group_by(Employee.id, Employee.name, Employee.grade, Employee.biz_line, Employee.primary_warehouse)
-        .order_by(Employee.name)
+    daily_stmt = select(
+        Timesheet.employee_id,
+        Timesheet.work_date,
+        func.sum(Timesheet.hours),
+    ).where(
+        Timesheet.employee_id.in_(employee_ids),
+        Timesheet.approval_status == "booked",
+        Timesheet.work_date >= period_start,
+        Timesheet.work_date < query_end,
     )
+    if visible_warehouses is not None:
+        daily_stmt = daily_stmt.where(Timesheet.warehouse_code.in_(visible_warehouses))
+    daily_rows = db.execute(
+        daily_stmt.group_by(Timesheet.employee_id, Timesheet.work_date)
+                  .order_by(Timesheet.employee_id, Timesheet.work_date)
+    ).all()
+    hours_by_employee = {}
+    for employee_id, work_date, hours in daily_rows:
+        hours_by_employee.setdefault(employee_id, []).append((work_date, float(hours or 0)))
 
-    stmt = scoped_employees(stmt, user)
+    contracts = db.scalars(select(EmployeeContract).where(
+        EmployeeContract.employee_id.in_(employee_ids),
+        EmployeeContract.status.in_(["active", "amended", "ended"]),
+        EmployeeContract.start_date < query_end,
+        (EmployeeContract.end_date.is_(None) | (EmployeeContract.end_date >= period_start)),
+    ).order_by(EmployeeContract.employee_id, EmployeeContract.start_date.desc(), EmployeeContract.id.desc())).all()
+    contracts_by_employee = {}
+    for contract in contracts:
+        contracts_by_employee.setdefault(contract.employee_id, []).append(contract)
 
-    rows = db.execute(stmt).mappings().all()
+    adjustments = db.scalars(select(TimeAccountEntry).where(
+        TimeAccountEntry.employee_id.in_(employee_ids),
+        TimeAccountEntry.status == "approved",
+        TimeAccountEntry.entry_date >= period_start,
+        TimeAccountEntry.entry_date < query_end,
+    )).all()
+    adjustment_by_employee = {}
+    for entry in adjustments:
+        adjustment_by_employee[entry.employee_id] = adjustment_by_employee.get(entry.employee_id, 0.0) + float(entry.hours_delta or 0)
 
-    standard_daily = ARBZG["daily_soft_limit"]   # 8h — standard shift hours
-    hard_daily_limit = ARBZG["daily_hard_limit"]  # 10h — ArbZG §3 absolute maximum
-
+    hard_daily_limit = float(ARBZG["daily_hard_limit"])
     result = []
-    for r in rows:
-        total_hours = float(r["total_hours"] or 0)
-        shift_count = int(r["shift_count"] or 0)
-        daily_max = float(r["daily_max"] or 0)
-        plus_hours = max(0, round(total_hours - shift_count * standard_daily, 1)) if shift_count > 0 else 0
-        minus_hours = max(0, round(shift_count * standard_daily - total_hours, 1)) if shift_count > 0 and total_hours < shift_count * standard_daily else 0
-        over10_days = 1 if daily_max > hard_daily_limit else 0
+    for employee in employees:
+        days = hours_by_employee.get(employee.id, [])
+        contract_rows = contracts_by_employee.get(employee.id, [])
+        total_hours = sum(hours for _, hours in days)
+        contract_target = 0.0
+        daily_balance = 0.0
+        daily_max = max((hours for _, hours in days), default=0.0)
+        over10_days = sum(1 for _, hours in days if hours > hard_daily_limit)
+        needs_contract_review = False
 
+        for work_date, hours in days:
+            contract = next((
+                row for row in contract_rows
+                if row.start_date <= work_date and (row.end_date is None or row.end_date >= work_date)
+            ), None)
+            if contract is None or not contract.weekly_hours:
+                needs_contract_review = True
+                continue
+            workdays = max(1, min(6, int(contract.workdays_per_week or 5)))
+            daily_target = float(contract.weekly_hours) / workdays
+            contract_target += daily_target
+            daily_balance += hours - daily_target
+
+        approved_adjustments = adjustment_by_employee.get(employee.id, 0.0)
+        balance = daily_balance + approved_adjustments
+        source = "contracted_hours" if contract_target > 0 else "manual_only"
+        if source == "manual_only":
+            needs_contract_review = True
         result.append({
-            "employee_id": r["employee_id"],
-            "employee_name": r["employee_name"],
-            "grade": r["grade"],
-            "biz_line": r["biz_line"],
-            "warehouse_code": r["warehouse_code"] or "",
-            "plus_hours": plus_hours,
-            "minus_hours": minus_hours,
-            "daily_max": daily_max,
+            "employee_id": employee.id,
+            "employee_name": employee.name,
+            "grade": employee.grade,
+            "biz_line": employee.biz_line,
+            "source_type": employee.source_type,
+            "warehouse_code": employee.primary_warehouse or "",
+            "period_year": selected_year,
+            "total_hours": round(total_hours, 2),
+            "contract_target_hours": round(contract_target, 2),
+            "approved_adjustment_hours": round(approved_adjustments, 2),
+            "time_account_balance": round(balance, 2),
+            "plus_hours": round(max(0.0, balance), 2),
+            "minus_hours": round(max(0.0, -balance), 2),
+            "daily_max": round(daily_max, 2),
             "over10_days": over10_days,
+            "booked_days": len(days),
+            "balance_source": source,
+            "needs_contract_review": needs_contract_review,
         })
-
     return result
 
 
@@ -420,7 +468,8 @@ def approve_timesheet(
     """
     Approval flow: wh_pending → wh approves → fin_pending → fin approves → booked
     wh role: approves wh_pending
-    fin role: approves fin_pending
+    fin role: approves fin_pending and books employer-approved payable hours
+    customer-side verification remains a separate settlement gate
     admin: can approve any step
     """
     ts = _get_scoped_timesheet(db, ts_id, user)
@@ -435,16 +484,14 @@ def approve_timesheet(
     elif ts.approval_status == "fin_pending":
         if user.role not in {"admin", "fin"}:
             raise HTTPException(403, "Only finance can approve at this step")
-        verification_cases_created = ensure_timesheet_verification_cases(db, ts, created_by=user.id)
-        if not _timesheet_fully_confirmed(db, ts):
-            if verification_cases_created:
-                db.commit()
-            raise HTTPException(409, "工人、甲方、公司三方核验尚未全部确认，完成核验后才能入账")
+        ensure_timesheet_verification_cases(db, ts, created_by=user.id)
+        # Payroll depends on employer approval. Client confirmation is enforced only by
+        # customer settlement queries, so a late client response cannot hold wages.
         ts.approval_status = "booked"
         ts.fin_approver = user.display_name
         ts.fin_approved_at = now
     elif ts.approval_status == "draft":
-        raise HTTPException(409, "请先提交工时记录；需要完成工人、甲方、公司三方核验后才能入账")
+        raise HTTPException(409, "请先提交工时记录并完成公司内部审批")
     else:
         raise HTTPException(400, f"Cannot approve from status '{ts.approval_status}'")
 

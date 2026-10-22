@@ -241,6 +241,186 @@ def _settlement_rows(db: Session, warehouse_codes: list[str], date_from: date, d
     return rows
 
 
+def _performance_totals(rows: list[dict]) -> dict:
+    totals = {
+        "records": 0, "qty": 0.0, "error_qty": 0.0, "total_hours": 0.0,
+        "earned_hours": 0.0, "measured_hours": 0.0, "client_amount": 0.0,
+        "quality_events": 0,
+    }
+    for row in rows:
+        for key in totals:
+            totals[key] += float(row.get(key) or 0)
+    totals["efficiency"] = round(totals["earned_hours"] / totals["measured_hours"] * 100, 1) \
+        if totals["measured_hours"] > 0 else None
+    totals["error_rate"] = round(totals["error_qty"] / totals["qty"] * 100, 2) if totals["qty"] > 0 else 0.0
+    return totals
+
+
+def _container_minutes(start: Optional[str], end: Optional[str]) -> Optional[float]:
+    try:
+        sh, sm = (int(part) for part in start.split(":"))
+        eh, em = (int(part) for part in end.split(":"))
+        minutes = (eh * 60 + em) - (sh * 60 + sm)
+        if minutes < 0:
+            minutes += 24 * 60
+        return float(minutes) if 0 < minutes <= 12 * 60 else None
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _build(user: User, db: Session, warehouse: Optional[str],
+           date_from: Optional[str], date_to: Optional[str]) -> dict:
+    """Build a client-safe operational summary from authorized warehouses only."""
+    warehouses = _scope(user, db, warehouse)
+    date_start, date_end = _range(date_from, date_to)
+    span_days = (date_end - date_start).days + 1
+
+    by_warehouse = compute_performance(
+        db, date_start, date_end, group_by="warehouse", warehouse_code=warehouses,
+        confirmed_only=True, tripartite_verified_only=True,
+    )
+    by_operation = compute_performance(
+        db, date_start, date_end, group_by="op_type", warehouse_code=warehouses,
+        confirmed_only=True, tripartite_verified_only=True,
+    )
+    by_client = compute_performance(
+        db, date_start, date_end, group_by="client", warehouse_code=warehouses,
+        confirmed_only=True, tripartite_verified_only=True,
+    )
+    by_date = compute_performance(
+        db, date_start, date_end, group_by="date", warehouse_code=warehouses,
+        confirmed_only=True, tripartite_verified_only=True,
+    )
+    totals = _performance_totals(by_warehouse)
+
+    # Count distinct people and workdays without returning employee IDs or names.
+    from backend.services.verification_cases import operation_tripartite_verified_condition
+    distinct_people = db.scalar(
+        select(func.count(func.distinct(OperationLog.employee_id))).where(
+            OperationLog.work_date >= date_start,
+            OperationLog.work_date <= date_end,
+            OperationLog.warehouse_code.in_(warehouses),
+            OperationLog.status == "confirmed",
+            OperationLog.employee_id.is_not(None),
+            operation_tripartite_verified_condition(),
+        )
+    ) or 0
+    working_days = db.scalar(
+        select(func.count(func.distinct(OperationLog.work_date))).where(
+            OperationLog.work_date >= date_start,
+            OperationLog.work_date <= date_end,
+            OperationLog.warehouse_code.in_(warehouses),
+            OperationLog.status == "confirmed",
+            OperationLog.employee_id.is_not(None),
+            operation_tripartite_verified_condition(),
+        )
+    ) or 0
+
+    pending_records = db.scalar(
+        select(func.count(OperationLog.id)).where(
+            OperationLog.work_date >= date_start,
+            OperationLog.work_date <= date_end,
+            OperationLog.warehouse_code.in_(warehouses),
+            OperationLog.status.in_(("pending", "unmatched")),
+        )
+    ) or 0
+
+    # Period comparison uses the immediately preceding interval with the same number of days.
+    previous_end = date_start - timedelta(days=1)
+    previous_start = previous_end - timedelta(days=span_days - 1)
+    previous_totals = _performance_totals(compute_performance(
+        db, previous_start, previous_end, group_by="warehouse", warehouse_code=warehouses,
+        confirmed_only=True, tripartite_verified_only=True,
+    ))
+
+    day_totals = {str(row.get("key")): row for row in by_date}
+    daily = []
+    day = date_start
+    while day <= date_end:
+        row = day_totals.get(str(day), {})
+        daily.append({
+            "date": str(day),
+            "hours": round(float(row.get("total_hours") or 0), 2),
+            "efficiency": row.get("efficiency"),
+            "headcount": int(row.get("headcount") or 0),
+        })
+        day += timedelta(days=1)
+
+    containers_query = select(ContainerRecord).where(
+        ContainerRecord.work_date >= date_start,
+        ContainerRecord.work_date <= date_end,
+        ContainerRecord.warehouse_code.in_(warehouses),
+        ContainerRecord.approval_status.in_(("wh_approved", "fin_approved")),
+    )
+    container_groups: dict[tuple[str, str], dict] = {}
+    for row in db.scalars(containers_query).all():
+        key = (row.container_type or "其他", row.load_type or "unload")
+        group = container_groups.setdefault(key, {"count": 0, "minutes": [], "team": []})
+        group["count"] += 1
+        duration = _container_minutes(row.start_time, row.end_time)
+        if duration is not None:
+            group["minutes"].append(duration)
+        if row.group_size and row.group_size > 0:
+            group["team"].append(row.group_size)
+    containers = [{
+        "type": f"{kind}（{'装' if load_type == 'load' else '卸'}）",
+        "count": value["count"],
+        "avg_minutes": round(sum(value["minutes"]) / len(value["minutes"]), 1) if value["minutes"] else None,
+        "avg_team": round(sum(value["team"]) / len(value["team"]), 1) if value["team"] else None,
+    } for (kind, load_type), value in sorted(container_groups.items())]
+
+    quality_stmt = select(QualityEvent).where(
+        QualityEvent.event_date >= date_start,
+        QualityEvent.event_date <= date_end,
+        QualityEvent.warehouse_code.in_(warehouses),
+    ).order_by(QualityEvent.event_date.desc(), QualityEvent.id.desc())
+    quality_rows = db.scalars(quality_stmt).all()
+    quality = []
+    for event in quality_rows[:500]:
+        description = (event.description or "").strip()
+        if event.emp_name:
+            description = description.replace(event.emp_name, "员工")
+        quality.append({
+            "date": str(event.event_date),
+            "type": EVENT_LABELS.get(event.event_type, event.event_type),
+            "severity": event.severity,
+            "client": event.client,
+            "ref_no": event.ref_no,
+            "description": description[:280] or None,
+        })
+
+    kpi = {
+        "total_hours": totals["total_hours"],
+        "working_days": int(working_days),
+        "headcount": int(distinct_people),
+        "efficiency": totals["efficiency"],
+        "error_rate": totals["error_rate"],
+        "quality_events": len(quality_rows),
+        "containers": sum(item["count"] for item in containers),
+        "client_amount": round(totals["client_amount"], 2),
+        "records": int(totals["records"]),
+        "pending_records": int(pending_records),
+    }
+    return {
+        "period": {"from": str(date_start), "to": str(date_end)},
+        "warehouses": warehouses,
+        "kpi": kpi,
+        "daily": daily,
+        "by_operation": [_public_row(row) for row in by_operation],
+        "by_client": [_public_row(row) for row in by_client],
+        "containers": containers,
+        "quality": quality,
+        "comparison": {
+            "period": {"from": str(previous_start), "to": str(previous_end)},
+            "kpi": {
+                "total_hours": previous_totals["total_hours"],
+                "qty": previous_totals["qty"],
+                "efficiency": previous_totals["efficiency"],
+            },
+        },
+    }
+
+
 @router.get("/overview")
 def overview(warehouse: Optional[str] = Query(None), date_from: Optional[str] = None, date_to: Optional[str] = None,
              user: User = Depends(get_current_user), db: Session = Depends(get_db)):

@@ -37,6 +37,7 @@ function EffBar({ value }) {
 export default function Performance({ token, user }) {
   const showToast = useToast();
   const isWorker = user?.role === 'worker';
+  const canViewMoney = ['admin', 'fin', 'ceo', 'chair'].includes(user?.role);
   const [f, setF] = useState({
     date_from: monthStart(), date_to: today(), group_by: 'employee', warehouse_code: '', client: '',
     supplier_id: '', confirmed_only: false, w_efficiency: 0.7,
@@ -55,6 +56,8 @@ export default function Performance({ token, user }) {
     { label: '计件€', value: 'piece_amount', type: 'money', sum: true }, { label: '客户€', value: 'client_amount', type: 'money', sum: true },
     { label: '扣款€', value: 'deductions', type: 'money', sum: true },
   ];
+
+  const visibleColumns = canViewMoney ? PCOLS : PCOLS.filter(col => !['piece_amount', 'client_amount', 'deductions'].includes(col.value));
 
   const qs = (extra = {}) => {
     const p = new URLSearchParams();
@@ -125,7 +128,7 @@ export default function Performance({ token, user }) {
               [`${s.total_hours}h`, '总工时', 'var(--pp)'],
               [s.avg_efficiency != null ? `${s.avg_efficiency}%` : '—', '整体效率', effColor(s.avg_efficiency)],
               [s.avg_score ?? '—', '平均综合分', 'var(--og)'],
-              [`€${s.piece_amount.toLocaleString()}`, '计件金额', 'var(--gn)'],
+              ...(canViewMoney ? [[`€${Number(s.piece_amount || 0).toLocaleString()}`, '计件金额', 'var(--gn)']] : []),
             ].map(([v, l, c], i) => (
               <div key={i} className="sc"><div className="sl">{l}</div><div className={`sv ${l === '整体效率' || l === '期间效率' || l === '等级' ? 'keep' : ''}`} style={{ color: c }}>{v}</div></div>
             ))}
@@ -146,7 +149,7 @@ export default function Performance({ token, user }) {
             </div>
           )}
 
-          <ListToolbar lt={lt} title="绩效看板" columns={PCOLS} token={token}
+          <ListToolbar lt={lt} title="绩效看板" columns={visibleColumns} token={token}
             subtitle={[`${f.date_from || '…'} → ${f.date_to || '…'}`, f.warehouse_code && `仓库 ${f.warehouse_code}`, f.supplier_id && `供应商 #${f.supplier_id}`, f.client && `客户 ${f.client}`].filter(Boolean).join(' · ')} />
           <div className="tw"><div className="ts"><table>
             <thead><tr>
@@ -155,7 +158,7 @@ export default function Performance({ token, user }) {
               {g === 'employee' && <th>供应商</th>}
               {g !== 'employee' && g !== 'date' && <th>人数</th>}
               <th>天数</th><th>产量</th><th>工时</th><th>UPH</th><th>效率</th><th>差错率</th>
-              <th>质量分</th><th>综合分</th><th>等级</th><th>计件€</th><th>客户€</th><th>扣款€</th>
+              <th>质量分</th><th>综合分</th><th>等级</th>{canViewMoney && <><th>计件€</th><th>客户€</th><th>扣款€</th></>}
               {g !== 'op_type' && <th>作业构成</th>}
             </tr></thead>
             <tbody>{rows.map(r => (
@@ -174,9 +177,11 @@ export default function Performance({ token, user }) {
                 <td className="mn">{r.quality_score}{r.quality_events > 0 && <span className="tm"> ({r.quality_events})</span>}</td>
                 <td className="mn fw6">{r.score ?? '—'}</td>
                 <td><span className="fw6" style={{ color: GRADE_COLORS[r.grade], fontSize: 14 }}>{r.grade}</span></td>
-                <td className="mn">{r.piece_amount ? `€${r.piece_amount}` : '—'}</td>
-                <td className="mn">{r.client_amount ? `€${r.client_amount}` : '—'}</td>
-                <td className="mn" style={{ color: r.deductions ? 'var(--rd)' : undefined }}>{r.deductions ? `€${r.deductions}` : '—'}</td>
+                {canViewMoney && <>
+                  <td className="mn">{r.piece_amount ? `€${r.piece_amount}` : '—'}</td>
+                  <td className="mn">{r.client_amount ? `€${r.client_amount}` : '—'}</td>
+                  <td className="mn" style={{ color: r.deductions ? 'var(--rd)' : undefined }}>{r.deductions ? `€${r.deductions}` : '—'}</td>
+                </>}
                 {g !== 'op_type' && <td className="tm" style={{ fontSize: 10, maxWidth: 220 }}>
                   {Object.entries(r.ops).map(([k, v]) => `${k} ${v}`).join(' · ')}
                 </td>}
