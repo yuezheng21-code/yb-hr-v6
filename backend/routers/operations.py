@@ -27,7 +27,7 @@ from backend.models.container import ContainerRecord
 from backend.models.operation import OperationType, OperationLog, QualityEvent, OperatorAlias, IngestSource
 from backend.schemas.operation import (
     OperationTypeIn, OperationTypeUpdate, OperationLogIn, OperationLogUpdate, OperationBatchIn, IdsIn,
-    SelfReportIn, StationScanIn, SyncContainersIn, QualityEventIn, OperatorAliasIn, IngestSourceIn,
+    StationScanIn, SyncContainersIn, QualityEventIn, OperatorAliasIn, IngestSourceIn,
     IngestSourceUpdate,
 )
 from backend.services.ops_ingest import (
