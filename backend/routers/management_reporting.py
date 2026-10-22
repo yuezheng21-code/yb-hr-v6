@@ -197,7 +197,8 @@ def _report_type_allowed(user: User, report_type: str) -> None:
 
 
 def _report_payload(db: Session, report: ManagementReport, status: Optional[str] = None,
-                    recipient_rows: Optional[list[ManagementReportRecipient]] = None) -> dict:
+                    recipient_rows: Optional[list[ManagementReportRecipient]] = None,
+                    response: Optional[str] = None) -> dict:
     author = db.get(User, report.author_user_id)
     payload = {
         "id": report.id,
@@ -212,6 +213,7 @@ def _report_payload(db: Session, report: ManagementReport, status: Optional[str]
         "author_role": report.author_role,
         "created_at": report.created_at.isoformat() if report.created_at else None,
         "status": status,
+        "response": response,
     }
     if recipient_rows is not None:
         ids = [row.user_id for row in recipient_rows]
@@ -303,7 +305,7 @@ def list_management_reports(
             ManagementReport.id.in_(report_ids or [-1])
         ).order_by(ManagementReport.created_at.desc())).all()
         row_by_report = {row.report_id: row for row in recipient_rows}
-        return [_report_payload(db, report, row_by_report[report.id].status)
+        return [_report_payload(db, report, row_by_report[report.id].status, response=row_by_report[report.id].response)
                 for report in reports if report.id in row_by_report]
 
     reports = db.scalars(select(ManagementReport).where(
@@ -341,8 +343,12 @@ def update_management_report_status(
         row.status = body.status
         row.read_at = row.read_at or datetime.utcnow()
         row.acknowledged_at = datetime.utcnow() if body.status == "resolved" else row.acknowledged_at
+        stamp = datetime.utcnow().isoformat(timespec="seconds")
+        entry = f"[{stamp}] {_actor(user)} · {'处理中' if body.status == 'in_progress' else '已解决'}"
         if body.response and body.response.strip():
-            row.response = body.response.strip()
+            entry += f"：{body.response.strip()}"
+        row.response = ((row.response + "\n") if row.response else "") + entry
+        row.response = row.response[-2000:]
     elif body.status == "read":
         if row.status == "unread":
             row.status = "read"
