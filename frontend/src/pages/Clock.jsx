@@ -35,7 +35,9 @@ export default function Clock({ token, user }) {
   const [ownError, setOwnError] = useState('');
   const [punching, setPunching] = useState(false);
   const [locationStatus, setLocationStatus] = useState('');
+  const [opTypes, setOpTypes] = useState([]);
   const [mine, setMine] = useState(null);
+  const [rep, setRep] = useState({ op_type_id: '', qty: '', hours: '', ref_no: '' });
   const [records, setRecords] = useState([]);
   const [recordsLoading, setRecordsLoading] = useState(false);
   const [recordFilters, setRecordFilters] = useState({ date_from: today(), date_to: today(), warehouse_code: '', employee_id: '' });
@@ -86,6 +88,7 @@ export default function Clock({ token, user }) {
   useEffect(() => {
     if (!ownAvailable) return;
     api('/api/v1/ops/my', { token }).then(setMine).catch(() => setMine(null));
+    api('/api/v1/ops/types?active_only=true', { token }).then(setOpTypes).catch(() => {});
   }, [ownAvailable, token]);
 
   useEffect(() => {
@@ -98,6 +101,21 @@ export default function Clock({ token, user }) {
     api('/api/v1/employees?status=active&limit=5000', { token }).then(setEmployees).catch(() => {});
     api('/api/v1/warehouses?status=active', { token }).then(setWarehouses).catch(() => {});
   }, [canViewRecords, token]);
+
+  const loadMine = () => api('/api/v1/ops/my', { token }).then(setMine).catch(() => setMine(null));
+
+  const submitReport = async () => {
+    if (!rep.op_type_id || !(parseFloat(rep.qty) > 0)) { showToast('请选择作业并填写数量', 'err'); return; }
+    try {
+      await api('/api/v1/ops/report', {
+        method: 'POST', token,
+        body: { op_type_id: parseInt(rep.op_type_id), qty: parseFloat(rep.qty), hours: parseFloat(rep.hours) || 0, ref_no: rep.ref_no || null },
+      });
+      setRep({ ...rep, qty: '', hours: '', ref_no: '' });
+      showToast('个人报工已提交');
+      await loadMine();
+    } catch (error) { showToast(error.message, 'err'); }
+  };
 
   const last = logs[logs.length - 1];
   const isIn = last?.clock_type === 'in';
@@ -175,14 +193,35 @@ export default function Clock({ token, user }) {
 
           {mine && (
             <div style={{ marginTop:24,width:'100%',maxWidth:400 }}>
-              <div className="fw6" style={{ marginBottom:6 }}>仓库扫码产量</div>
-              <div className="tm" style={{ fontSize:11,lineHeight:1.7,marginBottom:8 }}>个人端用于考勤打卡；产量由仓库终端统一扫码记录。如发现漏记或数量有误，请联系仓库主管核对补录。</div>
-              {mine.today.length > 0 ? mine.today.map(log => (
-                <div key={log.id} style={{ display:'flex',justifyContent:'space-between',padding:'8px 12px',background:'var(--bg2)',border:'1px solid var(--bd)',borderRadius:8,marginBottom:4,fontSize:12 }}>
-                  <span>{log.op_name || log.op_label}</span>
-                  <span className="mn">{log.qty} {log.unit}{log.hours ? ` · ${log.hours}h` : ''}</span>
+              <div className="fw6" style={{ marginBottom:6 }}>个人报工（单人产量与时效）</div>
+              <div className="tm" style={{ fontSize:11,lineHeight:1.7,marginBottom:8 }}>
+                请登记本人完成的作业和数量；仓库扫码终端用于班组录入或漏报补录。同一员工、日期和作业重复时，个人报工用于时效计算，终端记录保留核对追溯。
+              </div>
+              <div style={{ display:'flex',flexDirection:'column',gap:6,padding:16,background:'var(--bg2)',border:'1px solid var(--bd)',borderRadius:12 }}>
+                <select className="fsl" value={rep.op_type_id} onChange={e => setRep({ ...rep, op_type_id: e.target.value })}>
+                  <option value="">选择作业类型</option>
+                  {opTypes.map(operation => <option key={operation.id} value={operation.id}>{operation.name}{operation.name_de ? ` · ${operation.name_de}` : ''} (${operation.unit})</option>)}
+                </select>
+                <div style={{ display:'flex',gap:6 }}>
+                  <input className="fi" type="number" min="0.01" step="any" inputMode="decimal" placeholder="完成数量" value={rep.qty} onChange={e => setRep({ ...rep, qty: e.target.value })} />
+                  <input className="fi" type="number" min="0" max="24" step="0.25" inputMode="decimal" placeholder="作业工时（小时）" value={rep.hours} onChange={e => setRep({ ...rep, hours: e.target.value })} />
                 </div>
-              )) : <div className="tm" style={{ fontSize:11 }}>今天还没有仓库扫码产量记录。</div>}
+                <input className="fi" placeholder="单号/柜号（可选）" value={rep.ref_no} onChange={e => setRep({ ...rep, ref_no: e.target.value })} />
+                <button className="b bga" type="button" onClick={submitReport}>提交个人报工</button>
+              </div>
+              {mine.today.length > 0 && (
+                <div style={{ marginTop:8 }}>
+                  {mine.today.map(log => {
+                    const personal = log.source === 'worker_report' || (log.source === 'scan' && (log.notes || '').includes('工人自助报工'));
+                    return (
+                      <div key={log.id} style={{ display:'flex',justifyContent:'space-between',gap:8,padding:'8px 12px',background:'var(--bg2)',border:'1px solid var(--bd)',borderRadius:8,marginBottom:4,fontSize:12 }}>
+                        <span>{log.op_name || log.op_label}<span className="tm" style={{ marginLeft:6,fontSize:10 }}>{personal ? '个人报工' : '终端/辅助录入'}</span></span>
+                        <span className="mn">{log.qty} {log.unit}{log.hours ? ` · ${log.hours}h` : ''}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : <div className="tm" style={{ fontSize:11,marginTop:8 }}>今天还没有作业记录。</div>}
               {mine.month && (
                 <div style={{ marginTop:8,padding:16,background:'var(--bg2)',border:'1px solid var(--bd)',borderRadius:12,fontSize:12,display:'flex',justifyContent:'space-around',textAlign:'center' }}>
                   <div><div className="tm" style={{ fontSize:10 }}>本月效率</div><div className="fw6">{mine.month.efficiency != null ? `${mine.month.efficiency}%` : '—'}</div></div>
@@ -191,6 +230,8 @@ export default function Clock({ token, user }) {
                   <div><div className="tm" style={{ fontSize:10 }}>计件</div><div className="fw6">€{mine.month.piece_amount}</div></div>
                 </div>
               )}
+            </div>
+          )}
             </div>
           )}
         </div>
