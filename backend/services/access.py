@@ -27,7 +27,7 @@ ROLE_PERMISSIONS = {
             "relationship.scorecard.read", "relationship.scorecard.write", "relationship.restriction.read", "relationship.restriction.write",
             "relationship.documents.read"},
     "wh": {"employees.read", "changes.read", "hr.roster.read", "hr.onboarding.read", "hr.onboarding.write", "hr.training.read",
-           "hr.training.write", "hr.time.read", "hr.feed.operations.read", "hr.overtime.read", "management.report.read", "personnel.request",
+           "hr.training.write", "hr.time.read", "hr.feed.operations.read", "hr.overtime.read", "management.report.read",
            "relationship.scorecard.read", "relationship.scorecard.write", "relationship.restriction.read"},
     "sup": {"employees.read", "employees.export", "changes.read", "changes.export", "hr.roster.read", "hr.onboarding.read",
             "hr.training.read", "hr.time.read", "hr.feed.operations.read", "management.report.read", "management.report.write",
@@ -59,8 +59,7 @@ ROLE_PERMISSIONS = {
     "client": set(),
 }
 
-APPROVAL_TYPES = {"leave", "salary", "termination", "warehouse_transfer", "business_line"}
-HR_ONLY_APPROVAL_TYPES = {"warehouse_transfer", "business_line"}
+APPROVAL_TYPES = {"leave", "salary", "termination"}
 WAREHOUSE_SCOPED_ROLES = {"mgr", "wh", "regional_manager", "warehouse_manager", "team_leader"}
 
 
@@ -237,12 +236,8 @@ def approval_types(user) -> set[str]:
     """Return the personnel approval types this account may decide."""
     allowed = permissions(user)
     if "*" in allowed or "personnel.approve" in allowed:
-        result = set(APPROVAL_TYPES)
-    else:
-        result = {approval_type for approval_type in APPROVAL_TYPES if f"personnel.approve.{approval_type}" in allowed}
-    if getattr(user, "role", None) not in {"admin", "hr"}:
-        result -= HR_ONLY_APPROVAL_TYPES
-    return result
+        return set(APPROVAL_TYPES)
+    return {approval_type for approval_type in APPROVAL_TYPES if f"personnel.approve.{approval_type}" in allowed}
 
 
 def require_approval_permission(user, approval_type: str) -> None:
