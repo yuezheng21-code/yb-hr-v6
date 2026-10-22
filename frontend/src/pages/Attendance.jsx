@@ -186,11 +186,11 @@ export default function Attendance({ token, user }) {
             <div className="fg"><label className="fl">{t('emp.f_phone')}</label>
               <input className="fi" value={form.phone||''} onChange={e => setForm({...form,phone:e.target.value})} /></div>
             {editModal === 'new' && <>
-              <div className="fg"><label className="fl">登录用户名（可选）</label>
+              <div className="fg"><label className="fl">工人登录用户名 *</label>
                 <input className="fi" value={form.account_username||''} placeholder="设置员工登录用户名" required minLength={3} maxLength={50}
                   onChange={e => setForm({...form,account_username:e.target.value})} /></div>
               <div className="fg"><label className="fl">工人初始登录密码 *</label>
-                <input className="fi" type="password" value={form.account_password||''} placeholder="至少 6 位" required minLength={6}
+                <input className="fi" type="password" value={form.account_password||''} placeholder="至少 6 位" required minLength={6} maxLength={72}
                   onChange={e => setForm({...form,account_password:e.target.value})} /></div>
               <div className="fg ful mz-hint">人事在入职建档时设置用户名和初始密码；系统只保存密码哈希，员工账号会自动绑定到工号。</div>
             </>}
