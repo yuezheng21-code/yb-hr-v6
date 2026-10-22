@@ -27,7 +27,7 @@ from backend.models.container import ContainerRecord
 from backend.models.operation import OperationType, OperationLog, QualityEvent, OperatorAlias, IngestSource
 from backend.schemas.operation import (
     OperationTypeIn, OperationTypeUpdate, OperationLogIn, OperationLogUpdate, OperationBatchIn, IdsIn,
-    StationScanIn, SyncContainersIn, QualityEventIn, OperatorAliasIn, IngestSourceIn,
+    SelfReportIn, StationScanIn, SyncContainersIn, QualityEventIn, OperatorAliasIn, IngestSourceIn,
     IngestSourceUpdate,
 )
 from backend.services.ops_ingest import (
@@ -891,7 +891,7 @@ def station_scan(
     if t.warehouse_code and t.warehouse_code != wh:
         raise HTTPException(400, "Operation type belongs to another warehouse")
     log = _new_log(db, emp, t, work_date=body.work_date or date.today(), qty=body.qty, ref_no=body.ref_no, warehouse_code=wh,
-                   user_name=user.display_name, source="scan")
+                   user_name=user.display_name, source="terminal_scan")
     ensure_operation_verification_cases(db, log, created_by=user.id)
     response = {"ok": True, "emp_name": emp.name, "op_name": t.name, "qty": log.qty, "op_no": log.op_no}
     record_response(db, user.username, "ops.station", idempotency_key, payload, response)
@@ -1198,12 +1198,26 @@ def performance_export(
     return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
                              headers={"Content-Disposition": f"attachment; filename=performance_{group_by}.csv"})
 
-# Production quantities are entered once through the warehouse scan terminal.
-# Keep this endpoint as a clear compatibility response for old employee clients.
-@router.post("/report", status_code=410)
-def self_report(user: User = Depends(get_current_user)):
+# 工人自助报工是单人产量与时效的主数据；仓库终端用于团体录入与补录。
+@router.post("/report", status_code=201)
+def self_report(body: SelfReportIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require(user, {"worker"})
-    raise HTTPException(410, "个人端只用于考勤打卡；产量请由仓库终端扫码记录，如漏记请联系仓库主管核对补录")
+    emp = _resolve_employee(user, db)
+    t = db.get(OperationType, body.op_type_id)
+    if t is None or not t.is_active:
+        raise HTTPException(404, "作业类型不存在")
+    warehouse_code = body.warehouse_code or emp.primary_warehouse
+    if warehouse_code not in _employee_warehouses(emp):
+        raise HTTPException(403, "Worker is not assigned to this warehouse")
+    warehouse_code = _check_wh(user, warehouse_code, db)
+    if t.warehouse_code and t.warehouse_code != warehouse_code:
+        raise HTTPException(400, "Operation type belongs to another warehouse")
+    log = _new_log(db, emp, t, work_date=date.today(), qty=body.qty, hours=body.hours, ref_no=body.ref_no,
+                   warehouse_code=warehouse_code, user_name=user.display_name, source="worker_report",
+                   notes="工人自助报工")
+    ensure_operation_verification_cases(db, log, created_by=user.id)
+    db.commit()
+    return _log_dict(log, {t.id: t})
 
 
 # Worker self-service summary route used by Clock.jsx.
