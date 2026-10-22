@@ -5,6 +5,8 @@ import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
+import StaffChangeCenter from '../components/StaffChangeCenter.jsx';
+import ExceptionTickets from '../components/ExceptionTickets.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => today().slice(0, 8) + '01';
@@ -27,6 +29,8 @@ const TABS = [
   ['integration', '系统对接/账号映射'],
   ['types', '作业类型与工效标准'],
   ['quality', '质量事件'],
+  ['tickets', '异常工单'],
+  ['staffChanges', '员工调动/合同变更'],
 ];
 
 async function uploadForm(path, formData, token) {
@@ -44,6 +48,8 @@ export default function Operations({ token, user }) {
   const canWrite = ['admin', 'hr', 'mgr', 'wh'].includes(user?.role);
   const canViewEfficiency = user?.role !== 'hr';
   const canConfig = ['admin', 'hr', 'mgr'].includes(user?.role);
+  const canSeeTickets = ['admin', 'hr', 'mgr', 'wh', 'operations_director', 'regional_manager', 'warehouse_manager', 'team_leader'].includes(user?.role);
+  const canRequestStaffChanges = ['admin', 'hr', 'mgr', 'wh', 'operations_director', 'regional_manager', 'warehouse_manager'].includes(user?.role);
 
   const loadTypes = () => api('/api/v1/ops/types', { token }).then(setTypes).catch(() => {});
 
@@ -54,7 +60,8 @@ export default function Operations({ token, user }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const visibleTabs = TABS.filter(([k]) =>
-    k === 'logs' || k === 'quality' || (canWrite && k !== 'types') || (k === 'types' && canWrite));
+    k === 'logs' || k === 'quality' || (k === 'tickets' && canSeeTickets) || (k === 'staffChanges' && canRequestStaffChanges)
+      || (canWrite && k !== 'types' && k !== 'tickets' && k !== 'staffChanges') || (k === 'types' && canWrite));
   const shared = { token, user, types, emps, meta, canWrite, canConfig, canViewEfficiency, reloadTypes: loadTypes };
 
   return (
@@ -70,6 +77,8 @@ export default function Operations({ token, user }) {
       {tab === 'integration' && <IntegrationTab {...shared} />}
       {tab === 'types' && <TypesTab {...shared} />}
       {tab === 'quality' && <QualityTab {...shared} />}
+      {tab === 'tickets' && <ExceptionTickets token={token} />}
+      {tab === 'staffChanges' && <StaffChangeCenter token={token} user={user} />}
     </div>
   );
 }
