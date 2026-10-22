@@ -108,7 +108,7 @@ USERS = [
     {"username": "qa_supplier", "display_name": "TEST 供应商 A", "role": "sup", "bound_supplier_code": "QA-SUP-001"},
     {"username": "qa_supplier_2", "display_name": "TEST 供应商 B", "role": "sup", "bound_supplier_code": "QA-SUP-002"},
     {"username": "qa_employee", "display_name": "TEST 员工", "role": "worker", "account_category": "employee"},
-    {"username": "qa_client", "display_name": "TEST 客户", "role": "client", "account_category": "client", "client_warehouses": "QA1"},
+    {"username": "qa_client", "display_name": "TEST 客户", "role": "client", "account_category": "client", "client_warehouses": "QA1,QA2,QA3"},
 ]
 
 def _seed_password(username: str) -> str | None:
@@ -320,6 +320,8 @@ def run_seed(db: Session) -> None:
                 existing.bound_warehouse = u["bound_warehouse"]
             if u.get("bound_zone") and not existing.bound_zone:
                 existing.bound_zone = u["bound_zone"]
+            if u["username"] == "qa_client":
+                existing.client_warehouses = u.get("client_warehouses")
 
     # ── Suppliers ────────────────────────────────────────────────────────────
     for s in SUPPLIERS:
@@ -345,6 +347,10 @@ def run_seed(db: Session) -> None:
         if existing is None:
             wh = Warehouse(**w)
             db.add(wh)
+        elif w["code"].startswith("QA"):
+            # Keep synthetic QA site metadata aligned across repeat deploys.
+            for field, value in w.items():
+                setattr(existing, field, value)
 
     # ── Employees ────────────────────────────────────────────────────────────
     for e in EMPLOYEES:
@@ -357,6 +363,12 @@ def run_seed(db: Session) -> None:
             emp = Employee(**values)
             db.add(emp)
     db.flush()
+    # Synthetic supplier workers are assigned to separate test sites.
+    qa_employee_sites = {"TEST-QA-SUP-001": "QA2", "TEST-QA-SUP-002": "QA3"}
+    for emp_no, warehouse_code in qa_employee_sites.items():
+        test_employee = db.scalar(select(Employee).where(Employee.emp_no == emp_no))
+        if test_employee:
+            test_employee.primary_warehouse = warehouse_code
 
     # Seed accounts use the same explicit employee link required for attendance.
     for emp_no, username in {"EMP-ZY-001": "zhouyang", "TEST-QA-001": "qa_employee"}.items():
@@ -449,6 +461,22 @@ def seed_qa_activity(db: Session) -> None:
     def add_op(ref, employee, operation, quantity, hours, workday, source, reference, warehouse_code, client):
         row = db.scalar(select(OperationLog).where(
             OperationLog.source == source, OperationLog.external_ref == ref))
+        if row is not None:
+            row.employee_id = employee.id
+            row.emp_no = employee.emp_no
+            row.emp_name = employee.name
+            row.supplier_id = employee.supplier_id
+            row.op_type_id = operation.id
+            row.op_code = operation.code
+            row.op_label = operation.name
+            row.work_date = workday
+            row.warehouse_code = warehouse_code
+            row.client = client
+            row.ref_no = reference
+            row.qty = quantity
+            row.hours = hours
+            row.status = "confirmed"
+            row.notes = "TEST：功能验证样本"
         if row is None:
             row = OperationLog(
                 op_no=ref.replace("TEST-QA-", "TQA-")[:20], employee_id=employee.id,
@@ -502,7 +530,22 @@ def seed_qa_activity(db: Session) -> None:
         ("TEST-QA-TS-SUPB-001", emp_b, sup_b.id, "wh_pending", 19.00, 7.5, 142.5, "QA3"),
     ]
     for number, employee, supplier_id, state, rate, hours, amount, warehouse_code in timesheet_data:
-        if db.scalar(select(Timesheet.id).where(Timesheet.ts_no == number)) is None:
+        existing_sheet = db.scalar(select(Timesheet).where(Timesheet.ts_no == number))
+        if existing_sheet is not None:
+            existing_sheet.employee_id = employee.id
+            existing_sheet.emp_no = employee.emp_no
+            existing_sheet.emp_name = employee.name
+            existing_sheet.supplier_id = supplier_id
+            existing_sheet.source_type = employee.source_type
+            existing_sheet.biz_line = "QA"
+            existing_sheet.work_date = day
+            existing_sheet.warehouse_code = warehouse_code
+            existing_sheet.hours = hours
+            existing_sheet.base_rate = rate
+            existing_sheet.amount_hourly = amount
+            existing_sheet.amount_total = amount
+            existing_sheet.approval_status = state
+        else:
             db.add(Timesheet(ts_no=number, employee_id=employee.id, emp_no=employee.emp_no,
                 emp_name=employee.name, emp_grade=employee.grade, source_type=employee.source_type,
                 supplier_id=supplier_id, biz_line="QA", work_date=day, warehouse_code=warehouse_code,
