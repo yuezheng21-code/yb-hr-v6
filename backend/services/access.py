@@ -27,7 +27,7 @@ ROLE_PERMISSIONS = {
             "relationship.scorecard.read", "relationship.scorecard.write", "relationship.restriction.read", "relationship.restriction.write",
             "relationship.documents.read"},
     "wh": {"employees.read", "changes.read", "hr.roster.read", "hr.onboarding.read", "hr.onboarding.write", "hr.training.read",
-           "hr.training.write", "hr.time.read", "hr.feed.operations.read", "hr.overtime.read",
+           "hr.training.write", "hr.time.read", "hr.feed.operations.read", "hr.overtime.read", "management.report.read",
            "relationship.scorecard.read", "relationship.scorecard.write", "relationship.restriction.read"},
     "sup": {"employees.read", "employees.export", "changes.read", "changes.export", "hr.roster.read", "hr.onboarding.read",
             "hr.training.read", "hr.time.read", "hr.feed.operations.read", "management.report.read", "management.report.write",
@@ -59,7 +59,7 @@ ROLE_PERMISSIONS = {
     "client": set(),
 }
 
-APPROVAL_TYPES = {"leave", "salary", "termination"}
+APPROVAL_TYPES = {"leave", "salary", "termination", "warehouse_transfer", "business_line"}
 WAREHOUSE_SCOPED_ROLES = {"mgr", "wh", "regional_manager", "warehouse_manager", "team_leader"}
 
 
