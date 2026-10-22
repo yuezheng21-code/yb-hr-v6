@@ -124,14 +124,15 @@ def _employee_warehouses(emp: Employee) -> set[str]:
     return allowed
 
 
-def _log_dict(l: OperationLog, types: Optional[dict] = None) -> dict:
+def _log_dict(l: OperationLog, types: Optional[dict] = None, *, include_efficiency: bool = True) -> dict:
     d = {c.name: getattr(l, c.name) for c in OperationLog.__table__.columns}
     t = (types or {}).get(l.op_type_id)
     if t:
         d["op_name"] = t.name
         d["unit"] = t.unit
-        d["uph"] = round(l.qty / l.hours, 1) if l.hours else None
-        d["efficiency"] = round(l.qty / l.hours / t.standard_uph * 100, 1) if (l.hours and t.standard_uph) else None
+        if include_efficiency:
+            d["uph"] = round(l.qty / l.hours, 1) if l.hours else None
+            d["efficiency"] = round(l.qty / l.hours / t.standard_uph * 100, 1) if (l.hours and t.standard_uph) else None
     return d
 
 
@@ -369,7 +370,7 @@ def list_logs(
     items = db.scalars(stmt.order_by(OperationLog.work_date.desc(), OperationLog.id.desc())
                        .offset(skip).limit(limit)).all()
     types = _types_map(db)
-    return {"total": total, "items": [_log_dict(l, types) for l in items]}
+    return {"total": total, "items": [_log_dict(l, types, include_efficiency=user.role != "hr") for l in items]}
 
 
 @router.get("/logs/export")
@@ -384,14 +385,20 @@ def export_logs(
     types = _types_map(db)
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["op_no", "work_date", "emp_no", "emp_name", "operator_ref", "op_code", "op_name", "unit", "qty",
-                "error_qty", "hours", "uph", "efficiency_%", "warehouse_code", "client", "ref_no", "source",
-                "source_system", "status", "notes"])
+    headers = ["op_no", "work_date", "emp_no", "emp_name", "operator_ref", "op_code", "op_name", "unit", "qty",
+               "error_qty", "hours"]
+    if user.role != "hr":
+        headers.extend(["uph", "efficiency_%"])
+    headers.extend(["warehouse_code", "client", "ref_no", "source", "source_system", "status", "notes"])
+    w.writerow(headers)
     for l in db.scalars(stmt.order_by(OperationLog.work_date, OperationLog.id)).all():
-        d = _log_dict(l, types)
-        w.writerow([l.op_no, l.work_date, l.emp_no, l.emp_name, l.operator_ref, l.op_code, d.get("op_name"),
-                    d.get("unit"), l.qty, l.error_qty, l.hours, d.get("uph"), d.get("efficiency"),
-                    l.warehouse_code, l.client, l.ref_no, l.source, l.source_system, l.status, l.notes])
+        d = _log_dict(l, types, include_efficiency=user.role != "hr")
+        values = [l.op_no, l.work_date, l.emp_no, l.emp_name, l.operator_ref, l.op_code, d.get("op_name"),
+                  d.get("unit"), l.qty, l.error_qty, l.hours]
+        if user.role != "hr":
+            values.extend([d.get("uph"), d.get("efficiency")])
+        values.extend([l.warehouse_code, l.client, l.ref_no, l.source, l.source_system, l.status, l.notes])
+        w.writerow(values)
     return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
                              headers={"Content-Disposition": "attachment; filename=operation_logs.csv"})
 
@@ -414,7 +421,7 @@ def create_log(body: OperationLogIn, user: User = Depends(get_current_user), db:
                    source="manual")
     ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
-    return _log_dict(log, {t.id: t})
+    return _log_dict(log, {t.id: t}, include_efficiency=user.role != "hr")
 
 
 @router.post("/logs/batch", status_code=201)
@@ -475,7 +482,7 @@ def update_log(log_id: int, body: OperationLogUpdate, user: User = Depends(get_c
         log.status, log.match_issue = "pending", None
     ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
-    return _log_dict(log, _types_map(db))
+    return _log_dict(log, _types_map(db), include_efficiency=user.role != "hr")
 
 
 def _hash_key(key: str) -> str:
