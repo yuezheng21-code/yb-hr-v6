@@ -262,7 +262,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
         </div>}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
           {tabButton('piece', '扫码计件', ScanLine)}
-          {tabButton('time', '班次工时录入', Clock3)}
+          {tabButton('time', '工时核对补录', Clock3)}
         </div>
 
         <div className="crd warehouse-terminal-card" style={{ padding: 18 }}>
@@ -287,7 +287,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
             </form>
           ) : (
             <form onSubmit={submitTime}>
-              <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>班次工时录入</h2>
+              <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>工时核对与异常补录</h2>
               <div className="alert alert-ac" style={{ margin: '10px 0 16px', lineHeight: 1.7 }}>
                 这是班次工时核对与异常补录入口，不是第二个打卡入口。选定员工和日期后会读取个人打卡；若当天恰好有一组上、下班打卡，将自动预填时间，请核对后再提交。无打卡或打卡不完整时才手工补录，并在备注说明原因。跨午夜班次按上班日期记录。
                 {clockMatch?.loading && <div>正在读取个人打卡记录…</div>}
