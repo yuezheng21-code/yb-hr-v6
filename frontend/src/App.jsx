@@ -52,7 +52,7 @@ import WorkerMobilePortal from './pages/WorkerMobilePortal.jsx';
 import WarehouseTerminal from './pages/WarehouseTerminal.jsx';
 
 const PATH_TO_KEY = {
-  '/': 'dashboard', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
+  '/': 'dashboard', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
   '/schedules': 'schedules', '/clock': 'clock', '/settlements': 'settlements',
   '/containers': 'containers', '/quotations': 'quotations', '/cost-calc': 'cost_calc',
   '/referrals': 'referrals',
