@@ -350,6 +350,16 @@ def run_seed(db: Session) -> None:
                 existing.bound_zone = u["bound_zone"]
             if u["username"] == "qa_client":
                 existing.client_warehouses = u.get("client_warehouses")
+            if u["username"].startswith("test_"):
+                # QA profiles are intentionally updated on each test deploy so role
+                # and least-privilege permission changes reach already-created test accounts.
+                existing.role = u["role"]
+                existing.account_category = u.get("account_category", "employee")
+                existing.permissions = json.dumps(u["permissions"]) if u.get("permissions") is not None else None
+                if u.get("bound_warehouse"):
+                    existing.bound_warehouse = u["bound_warehouse"]
+                if u.get("bound_zone"):
+                    existing.bound_zone = u["bound_zone"]
 
     # ── Suppliers ────────────────────────────────────────────────────────────
     for s in SUPPLIERS:
