@@ -72,6 +72,10 @@ export default function Attendance({ token, user }) {
   const openEdit = (e) => { setForm({ ...e }); setEditModal(e.id); };
 
   const save = async () => {
+    if (editModal === 'new') {
+      if (!form.account_username?.trim()) { showToast('请设置工人登录用户名', 'err'); return; }
+      if (!form.account_password || form.account_password.length < 6) { showToast('初始密码至少 6 位', 'err'); return; }
+    }
     try {
       if (editModal === 'new') {
         await api('/api/v1/employees', { method:'POST', body:form, token });
@@ -83,7 +87,7 @@ export default function Attendance({ token, user }) {
       setEditModal(null);
       load();
       showToast(editModal === 'new'
-        ? (form.account_password ? '员工和登录账号已创建' : '员工和登录账号已创建；请在用户管理中设置初始密码')
+        ? '员工档案和工人登录账号已创建'
         : '员工已更新');
     } catch (e) {
       showToast(e.message, 'err');
@@ -183,12 +187,12 @@ export default function Attendance({ token, user }) {
               <input className="fi" value={form.phone||''} onChange={e => setForm({...form,phone:e.target.value})} /></div>
             {editModal === 'new' && <>
               <div className="fg"><label className="fl">登录用户名（可选）</label>
-                <input className="fi" value={form.account_username||''} placeholder="留空自动生成"
+                <input className="fi" value={form.account_username||''} placeholder="设置员工登录用户名" required minLength={3} maxLength={50}
                   onChange={e => setForm({...form,account_username:e.target.value})} /></div>
-              <div className="fg"><label className="fl">初始登录密码（可选）</label>
-                <input className="fi" type="password" value={form.account_password||''} placeholder="至少 6 位"
+              <div className="fg"><label className="fl">工人初始登录密码 *</label>
+                <input className="fi" type="password" value={form.account_password||''} placeholder="至少 6 位" required minLength={6}
                   onChange={e => setForm({...form,account_password:e.target.value})} /></div>
-              <div className="fg ful mz-hint">保存员工档案会自动创建并绑定一个员工账号。未填写用户名时系统自动生成；未填写密码时请管理员在「用户管理」中重置密码后再发给员工。</div>
+              <div className="fg ful mz-hint">人事在入职建档时设置用户名和初始密码；系统只保存密码哈希，员工账号会自动绑定到工号。</div>
             </>}
             <div className="fg"><label className="fl">{t('emp.f_biz')}</label>
               <select className="fsl" value={form.biz_line||'渊博'} onChange={e => setForm({...form,biz_line:e.target.value})}>
