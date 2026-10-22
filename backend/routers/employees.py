@@ -241,6 +241,10 @@ def create_employee(
     db: Session = Depends(get_db),
 ):
     require_permission(user, "employees.write")
+    if not body.account_username or not body.account_username.strip():
+        raise HTTPException(422, "新员工必须设置登录用户名")
+    if not body.account_password or len(body.account_password) < 6:
+        raise HTTPException(422, "新员工必须设置至少 6 位初始密码")
     require_employee_assignment_scope(
         db,
         user,
