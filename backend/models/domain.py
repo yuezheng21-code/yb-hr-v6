@@ -315,3 +315,47 @@ class WorkPackageRate(Base):
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class WarehouseTask(Base):
+    """A warehouse supervisor's task offer to one worker."""
+
+    __tablename__ = "warehouse_tasks"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('offered', 'accepted', 'declined', 'completed', 'cancelled')",
+            name="ck_warehouse_task_status",
+        ),
+        Index("ix_warehouse_task_worker_status_date", "employee_id", "status", "work_date"),
+        Index("ix_warehouse_task_warehouse_date", "warehouse_code", "work_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_no: Mapped[str] = mapped_column(String(30), unique=True, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(140), nullable=False)
+    instructions: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    warehouse_code: Mapped[str] = mapped_column(
+        String(10), ForeignKey("warehouses.code", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    employee_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    operation_type_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("operation_types.id", ondelete="RESTRICT"), nullable=False
+    )
+    reference_no: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    work_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    expected_qty: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    actual_qty: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    actual_hours: Mapped[Optional[Decimal]] = mapped_column(Numeric(8, 2), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="offered", index=True)
+    created_by_user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    operation_log_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("operation_logs.id", ondelete="RESTRICT"), nullable=True, unique=True
+    )
+    worker_note: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    accepted_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
