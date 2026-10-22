@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { flushOfflineQueue, listOfflineRequests, offlineQueueChangeEvent } from '../services/offlineQueue.js';
 import { useToast } from '../context/ToastContext.jsx';
-import { ArrowLeft, CheckCircle2, Clock3, HardHat, LogOut, QrCode, ScanLine } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clock3, HardHat, LogOut, QrCode, ScanLine, ClipboardList, Check, X } from 'lucide-react';
 
 const localDate = () => {
   const now = new Date();
@@ -15,7 +15,178 @@ const nowTime = () => {
 };
 const ALLOWED = ['admin', 'hr', 'mgr', 'wh'];
 
-export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
+function WorkerTaskTerminal({ token, user, onLogout, onBack }) {
+  const showToast = useToast();
+  const [identity, setIdentity] = useState(null);
+  const [tasks, setTasks] = useState([]);
+  const [values, setValues] = useState({});
+  const [busyId, setBusyId] = useState(null);
+  const [error, setError] = useState('');
+
+  const load = async () => {
+    try {
+      const [summary, rows] = await Promise.all([
+        api('/api/v1/ops/my', { token }),
+        api('/api/v1/worker-tasks/mine', { token }),
+      ]);
+      setIdentity(summary.employee);
+      setTasks(rows || []);
+      setError('');
+    } catch (e) { setError(e.message || '读取任务失败'); }
+  };
+  useEffect(() => { load(); }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const decide = async (task, action) => {
+    setBusyId(task.id);
+    try {
+      await api('/api/v1/worker-tasks/' + task.id + '/' + action, {
+        method: 'POST', token, body: action === 'decline' ? { note: '暂不接受' } : {},
+      });
+      showToast(action === 'accept' ? '已接受任务' : '已退回任务');
+      await load();
+    } catch (e) { showToast(e.message, 'err'); }
+    finally { setBusyId(null); }
+  };
+
+  const complete = async (event, task) => {
+    event.preventDefault();
+    const value = values[task.id] || {};
+    setBusyId(task.id);
+    try {
+      await api('/api/v1/worker-tasks/' + task.id + '/complete', {
+        method: 'POST', token, body: {
+          actual_qty: Number(value.qty), actual_hours: Number(value.hours), worker_note: value.note || null,
+        },
+      });
+      showToast('任务已完成，报工已提交待核验');
+      setValues(current => ({ ...current, [task.id]: {} }));
+      await load();
+    } catch (e) { showToast(e.message, 'err'); }
+    finally { setBusyId(null); }
+  };
+
+  const statusLabel = { offered: '待接受', accepted: '进行中', declined: '已退回', completed: '已完成', cancelled: '已取消' };
+  const field = { width: '100%', minHeight: 42, padding: '8px 10px', border: '1px solid var(--bd)', borderRadius: 9, background: 'var(--bg)', color: 'var(--tx)', font: 'inherit' };
+
+  return (
+    <div style={{ maxWidth: 760, margin: '0 auto', padding: '12px 14px 40px' }}>
+      <header className="mz-card" style={{ padding: 16, marginBottom: 14 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <div><div style={{ fontSize: 19, fontWeight: 750 }}>仓库终端 · 工人任务</div>
+            <div className="tm" style={{ marginTop: 5 }}>
+              {identity ? identity.name + ' · ' + identity.emp_no + ' · ' + (identity.primary_warehouse || '未分配仓库') : '正在核对工人身份…'}
+            </div>
+          </div>
+          <button className="mz-btn mz-btn-s" type="button" onClick={load}>刷新</button>
+        </div>
+        <div className="tm" style={{ marginTop: 8, fontSize: 12 }}>此终端根据当前登录账号自动绑定工号、姓名和所属仓库。</div>
+      </header>
+      {error && <div className="alert alert-er" role="alert">{error}</div>}
+      <div style={{ display: 'grid', gap: 12 }}>
+        {tasks.map(task => {
+          const value = values[task.id] || {};
+          return (
+            <article className="mz-card" key={task.id} style={{ padding: 15 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'start' }}>
+                <div><div style={{ fontWeight: 720, fontSize: 16 }}>{task.title}</div>
+                  <div className="tm" style={{ fontSize: 12, marginTop: 5 }}>{task.task_no} · {task.warehouse_code} · {task.work_date}</div>
+                </div>
+                <span className="mz-badge">{statusLabel[task.status] || task.status}</span>
+              </div>
+              <div style={{ marginTop: 10, fontSize: 13 }}>
+                {task.operation_name || task.operation_code}
+                {task.reference_no ? ' · 单号 ' + task.reference_no : ''}
+                {task.expected_qty != null ? ' · 目标 ' + task.expected_qty : ''}
+              </div>
+              {task.instructions && <p style={{ whiteSpace: 'pre-wrap', margin: '8px 0 0', color: 'var(--tx2)' }}>{task.instructions}</p>}
+              {task.status === 'offered' && <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                <button className="mz-btn mz-btn-primary mz-btn-s" disabled={busyId === task.id} onClick={() => decide(task, 'accept')}><Check size={15} />接受任务</button>
+                <button className="mz-btn mz-btn-s" disabled={busyId === task.id} onClick={() => decide(task, 'decline')}><X size={15} />退回</button>
+              </div>}
+              {task.status === 'accepted' && <form onSubmit={event => complete(event, task)} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8, marginTop: 12 }}>
+                <input style={field} type="number" min="0.01" step="any" required placeholder="完成数量" value={value.qty || ''} onChange={event => setValues(current => ({ ...current, [task.id]: { ...current[task.id], qty: event.target.value } }))} />
+                <input style={field} type="number" min="0.01" max="24" step="0.01" required placeholder="工时（小时）" value={value.hours || ''} onChange={event => setValues(current => ({ ...current, [task.id]: { ...current[task.id], hours: event.target.value } }))} />
+                <input style={field} maxLength="1000" placeholder="备注（可选）" value={value.note || ''} onChange={event => setValues(current => ({ ...current, [task.id]: { ...current[task.id], note: event.target.value } }))} />
+                <button className="mz-btn mz-btn-primary mz-btn-s" disabled={busyId === task.id}>提交完成报工</button>
+              </form>}
+              {task.status === 'completed' && <div className="tm" style={{ marginTop: 9 }}>完成 {task.actual_qty} · {task.actual_hours} 小时{task.operation_log_id ? ' · 待核验报工 #' + task.operation_log_id : ''}</div>}
+            </article>
+          );
+        })}
+        {!error && !tasks.length && <div className="mz-card tm" style={{ padding: 18, textAlign: 'center' }}>仓库主管还没有给你派发任务。</div>}
+      </div>
+    </div>
+  );
+}
+
+function TaskDispatchPanel({ token, warehouse, employees, operationTypes, showToast }) {
+  const [tasks, setTasks] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({ employee_id: '', operation_type_id: '', title: '', instructions: '', reference_no: '', work_date: localDate(), expected_qty: '' });
+  const field = { width: '100%', minHeight: 42, padding: '8px 10px', border: '1px solid var(--bd)', borderRadius: 9, background: 'var(--bg)', color: 'var(--tx)', font: 'inherit' };
+  const employeesInWarehouse = employees.filter(employee => {
+    const secondary = employee.secondary_warehouses;
+    let codes = [];
+    try { const parsed = Array.isArray(secondary) ? secondary : JSON.parse(secondary || '[]'); codes = Array.isArray(parsed) ? parsed : []; }
+    catch { codes = String(secondary || '').split(','); }
+    return !warehouse || [employee.primary_warehouse, ...codes].filter(Boolean).map(code => String(code).trim().toUpperCase()).includes(warehouse.toUpperCase());
+  });
+  const typesInWarehouse = operationTypes.filter(type => !type.warehouse_code || !warehouse || type.warehouse_code.toUpperCase() === warehouse.toUpperCase());
+
+  const load = async () => {
+    if (!warehouse) { setTasks([]); return; }
+    try { setTasks(await api('/api/v1/worker-tasks?warehouse_code=' + encodeURIComponent(warehouse), { token })); }
+    catch (e) { showToast(e.message, 'err'); }
+  };
+  useEffect(() => { load(); }, [token, warehouse]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const submit = async event => {
+    event.preventDefault();
+    if (!warehouse) { showToast('请先选择仓库', 'err'); return; }
+    setBusy(true);
+    try {
+      await api('/api/v1/worker-tasks', { method: 'POST', token, body: {
+        ...form, warehouse_code: warehouse, employee_id: Number(form.employee_id),
+        operation_type_id: Number(form.operation_type_id),
+        expected_qty: form.expected_qty ? Number(form.expected_qty) : null,
+      }});
+      showToast('任务已推送到工人终端');
+      setForm(current => ({ ...current, employee_id: '', operation_type_id: '', title: '', instructions: '', reference_no: '', expected_qty: '' }));
+      await load();
+    } catch (e) { showToast(e.message, 'err'); }
+    finally { setBusy(false); }
+  };
+
+  const statusLabel = { offered: '待接受', accepted: '已接受', declined: '已退回', completed: '已完成', cancelled: '已取消' };
+  return (
+    <div style={{ display: 'grid', gap: 14 }}>
+      <form onSubmit={submit}>
+        <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>向所属工人派发任务</h2>
+        <div className="tm" style={{ fontSize: 12, marginBottom: 14 }}>仅展示已分配到当前仓库的在职员工；任务只发送到指定员工自己的终端。</div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
+          <div className="fg"><label className="fl">员工 *</label><select style={field} required value={form.employee_id} onChange={e => setForm({ ...form, employee_id: e.target.value })}><option value="">选择员工</option>{employeesInWarehouse.map(employee => <option key={employee.id} value={employee.id}>{employee.name} · {employee.emp_no}</option>)}</select></div>
+          <div className="fg"><label className="fl">作业类型 *</label><select style={field} required value={form.operation_type_id} onChange={e => { const type = operationTypes.find(item => String(item.id) === e.target.value); setForm({ ...form, operation_type_id: e.target.value, title: form.title || type?.name || '' }); }}><option value="">选择作业</option>{typesInWarehouse.map(type => <option key={type.id} value={type.id}>{type.code} · {type.name}</option>)}</select></div>
+          <div className="fg"><label className="fl">任务名称 *</label><input style={field} required minLength={2} maxLength={140} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} placeholder="如：完成 A 区拣货" /></div>
+          <div className="fg"><label className="fl">工作日期 *</label><input style={field} type="date" required value={form.work_date} onChange={e => setForm({ ...form, work_date: e.target.value })} /></div>
+          <div className="fg"><label className="fl">目标数量</label><input style={field} type="number" min="0.01" step="any" value={form.expected_qty} onChange={e => setForm({ ...form, expected_qty: e.target.value })} /></div>
+          <div className="fg"><label className="fl">订单 / 波次 / 柜号</label><input style={field} maxLength={120} value={form.reference_no} onChange={e => setForm({ ...form, reference_no: e.target.value })} /></div>
+          <div className="fg" style={{ gridColumn: '1 / -1' }}><label className="fl">作业说明</label><textarea style={{ ...field, minHeight: 90 }} maxLength={2000} value={form.instructions} onChange={e => setForm({ ...form, instructions: e.target.value })} placeholder="说明库区、注意事项或交付要求" /></div>
+        </div>
+        <button className="b bga" disabled={busy || !employeesInWarehouse.length || !typesInWarehouse.length} style={{ marginTop: 14, minHeight: 44 }}>{busy ? '派发中…' : '推送任务给工人'}</button>
+        {!employeesInWarehouse.length && <span className="tm" style={{ marginLeft: 10 }}>该仓库没有已分配的在职工人。</span>}
+      </form>
+      <div style={{ borderTop: '1px solid var(--bd)', paddingTop: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><strong>最近派工</strong><button type="button" className="b bgh" onClick={load}>刷新</button></div>
+        {tasks.map(task => <div key={task.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', padding: '10px 0', borderBottom: '1px solid var(--bd)', fontSize: 12 }}>
+          <span><strong>{task.employee_name} · {task.emp_no}</strong> · {task.title} · {task.operation_name}</span><span className="tm">{task.work_date} · {statusLabel[task.status] || task.status}</span>
+        </div>)}
+        {!tasks.length && <div className="tm" style={{ marginTop: 8 }}>选择仓库后显示派工记录。</div>}
+      </div>
+    </div>
+  );
+}
+
+function WarehouseSupervisorTerminal({ token, user, onLogout, onBack }) {
   const navigate = useNavigate();
   const showToast = useToast();
   const [tab, setTab] = useState('piece');
@@ -271,6 +442,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
           {tabButton('piece', '扫码计件', ScanLine)}
           {tabButton('time', '工时核对补录', Clock3)}
+          {tabButton('tasks', '派发任务', ClipboardList)}
         </div>
 
         <div className="crd warehouse-terminal-card" style={{ padding: 18 }}>
@@ -293,7 +465,7 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
                 {error && <span className="tm">{error}</span>}
               </div>
             </form>
-          ) : (
+          ) : tab === 'time' ? (
             <form onSubmit={submitTime}>
               <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>工时核对与异常补录</h2>
               <div className="alert alert-ac" style={{ margin: '10px 0 16px', lineHeight: 1.7 }}>
@@ -328,6 +500,8 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
                 <button className="b bga" type="submit" disabled={busy} style={{ minHeight: 48, padding: '0 22px', fontSize: 14 }}>{busy ? '保存中…' : '保存为待核验草稿'}</button>
               </div>
             </form>
+          ) : (
+            <TaskDispatchPanel token={token} warehouse={warehouse} employees={scopedEmployees} operationTypes={operationTypes} showToast={showToast} />
           )}
         </div>
 
@@ -344,4 +518,10 @@ export default function WarehouseTerminal({ token, user, onLogout, onBack }) {
       </main>
     </div>
   );
+}
+
+export default function WarehouseTerminal(props) {
+  return props.user?.role === 'worker'
+    ? <WorkerTaskTerminal {...props} />
+    : <WarehouseSupervisorTerminal {...props} />;
 }
