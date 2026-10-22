@@ -17,8 +17,8 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date
 from typing import Optional
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import select, and_, or_
+from sqlalchemy.orm import Session, aliased
 from backend.models.operation import OperationLog, OperationType, QualityEvent
 from backend.models.timesheet import Timesheet
 from backend.services.verification_cases import (
@@ -109,6 +109,28 @@ def compute_performance(
         OperationLog.work_date >= date_from, OperationLog.work_date <= date_to,
         OperationLog.status.in_(statuses), OperationLog.employee_id.is_not(None),
     )
+    # One employee/date/job must contribute only one quantity source:
+    # worker self-reports are authoritative; terminal scans remain traceable
+    # but are performance fallback when no self-report exists for that key.
+    worker_report = aliased(OperationLog)
+    has_worker_report = select(worker_report.id).where(
+        worker_report.employee_id == OperationLog.employee_id,
+        worker_report.work_date == OperationLog.work_date,
+        worker_report.op_type_id == OperationLog.op_type_id,
+        worker_report.status.in_(statuses),
+        or_(
+            worker_report.source == "worker_report",
+            and_(
+                worker_report.source == "scan",
+                worker_report.notes.ilike("%工人自助报工%"),
+            ),
+        ),
+    ).exists()
+    stmt = stmt.where(or_(
+        ~OperationLog.source.in_(["scan", "terminal_scan"]),
+        OperationLog.notes.ilike("%工人自助报工%"),
+        ~has_worker_report,
+    ))
     if tripartite_verified_only:
         stmt = stmt.where(operation_tripartite_verified_condition())
     if isinstance(warehouse_code, (list, tuple, set)):
