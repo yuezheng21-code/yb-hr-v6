@@ -22,6 +22,7 @@ from backend.models.clock import ClockEvent
 from backend.models.employee import Employee
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
+from backend.models.domain import WorkAssignment
 from backend.schemas.clock import ClockPunchIn
 from backend.services.access import effective_warehouse_codes, require_permission, scoped_employee_related
 
@@ -90,19 +91,38 @@ def _distance_m(latitude: float, longitude: float, target_latitude: float, targe
     return EARTH_RADIUS_M * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1 - a)))
 
 
+def _active_assignments(db: Session, employee: Employee, work_date: date) -> list[WorkAssignment]:
+    return db.scalars(select(WorkAssignment).where(
+        WorkAssignment.employee_id == employee.id,
+        WorkAssignment.status.in_(("planned", "active")),
+        WorkAssignment.effective_from <= work_date,
+        (WorkAssignment.effective_until.is_(None) | (WorkAssignment.effective_until >= work_date)),
+    )).all()
+
+
 def _resolve_clock_warehouse(
     db: Session,
     employee: Employee,
     latitude: float,
     longitude: float,
+    requested_code: Optional[str] = None,
+    work_date: Optional[date] = None,
 ) -> tuple[Warehouse, float]:
     assigned_codes = _assigned_warehouse_codes(employee)
-    if not assigned_codes:
+    assignments = _active_assignments(db, employee, work_date or date.today())
+    assignment_codes = {row.warehouse_code.upper() for row in assignments}
+    allowed_codes = assigned_codes | assignment_codes
+    if requested_code:
+        requested_code = requested_code.strip().upper()
+        if requested_code not in allowed_codes:
+            raise HTTPException(403, "该仓库没有员工当前有效的派工或人员分配")
+        allowed_codes = {requested_code}
+    if not allowed_codes:
         raise HTTPException(409, "员工未分配打卡仓库，请先维护员工档案")
 
     warehouses = db.scalars(
         select(Warehouse).where(
-            Warehouse.code.in_(assigned_codes),
+            Warehouse.code.in_(allowed_codes),
             Warehouse.status == "active",
         )
     ).all()
@@ -180,9 +200,10 @@ def clock_punch(
         raise HTTPException(400, "打卡类型必须为 in 或 out")
     latitude, longitude, accuracy_m = _validate_location(body)
     employee = _resolve_employee(user, db, lock=True)
-    warehouse, distance_m = _resolve_clock_warehouse(db, employee, latitude, longitude)
-
     now = datetime.utcnow()
+    assignments = _active_assignments(db, employee, now.date())
+    requested_code = body.warehouse_code.strip().upper() if body.warehouse_code else None
+    warehouse, distance_m = _resolve_clock_warehouse(db, employee, latitude, longitude, requested_code, now.date())
     last_event = db.scalar(
         select(ClockEvent)
         .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
@@ -192,6 +213,14 @@ def clock_punch(
     if body.clock_type != expected_type:
         expected_label = "下班" if expected_type == "out" else "上班"
         raise HTTPException(409, f"当前打卡顺序无效，请先进行{expected_label}打卡")
+    if body.clock_type == "out" and last_event and last_event.warehouse_code != warehouse.code:
+        raise HTTPException(409, "下班打卡仓库必须与本次上班打卡仓库一致，请先在原仓库下班")
+
+    if body.clock_type == "in":
+        matching = [row for row in assignments if row.warehouse_code.upper() == warehouse.code.upper()]
+        assignment = sorted(matching, key=lambda row: (row.effective_from, row.id), reverse=True)[0] if matching else None
+    else:
+        assignment = db.get(WorkAssignment, last_event.work_assignment_id) if last_event and last_event.work_assignment_id else None
 
     event = ClockEvent(
         employee_id=employee.id,
@@ -200,6 +229,8 @@ def clock_punch(
         clock_type=body.clock_type,
         clock_time=now.strftime("%H:%M:%S"),
         warehouse_code=warehouse.code,
+        work_assignment_id=assignment.id if assignment else None,
+        work_package_id=assignment.work_package_id if assignment else None,
         latitude=latitude,
         longitude=longitude,
         accuracy_m=accuracy_m,
