@@ -79,6 +79,14 @@ SEED_PASSWORD_ENV = {
     "zhouyang": "SEED_PASSWORD_ZHOUYANG",
     "test_ruhr_east": "SEED_PASSWORD_TEST_RUHR_EAST",
     "test_sup003": "SEED_PASSWORD_TEST_SUP003",
+    "qa_admin": "QA_PASSWORD_ADMIN",
+    "qa_hr": "QA_PASSWORD_HR",
+    "qa_finance": "QA_PASSWORD_FINANCE",
+    "qa_warehouse": "QA_PASSWORD_WAREHOUSE",
+    "qa_manager": "QA_PASSWORD_MANAGER",
+    "qa_supplier": "QA_PASSWORD_SUPPLIER",
+    "qa_employee": "QA_PASSWORD_EMPLOYEE",
+    "qa_client": "QA_PASSWORD_CLIENT",
 }
 
 USERS = [
@@ -91,6 +99,14 @@ USERS = [
     {"username": "zhouyang", "display_name": "周阳", "role": "worker", "account_category": "employee"},
     {"username": "test_ruhr_east", "display_name": "测试鲁尔东主管", "role": "mgr", "bound_zone": "鲁尔东"},
     {"username": "test_sup003", "display_name": "测试志朋供应商", "role": "sup", "bound_supplier_code": "SUP-003"},
+    {"username": "qa_admin", "display_name": "TEST 管理员", "role": "admin"},
+    {"username": "qa_hr", "display_name": "TEST 人事", "role": "hr"},
+    {"username": "qa_finance", "display_name": "TEST 财务", "role": "fin"},
+    {"username": "qa_warehouse", "display_name": "TEST 仓库终端", "role": "wh", "bound_warehouse": "QA1"},
+    {"username": "qa_manager", "display_name": "TEST 运营经理", "role": "mgr", "bound_zone": "TEST"},
+    {"username": "qa_supplier", "display_name": "TEST 供应商", "role": "sup", "bound_supplier_code": "QA-SUP-001"},
+    {"username": "qa_employee", "display_name": "TEST 员工", "role": "worker", "account_category": "employee"},
+    {"username": "qa_client", "display_name": "TEST 客户", "role": "client", "account_category": "client", "client_warehouses": "QA1"},
 ]
 
 def _seed_password(username: str) -> str | None:
@@ -121,6 +137,8 @@ SUPPLIERS = [
      "notes": "工时单标记: 周 / 阳 / 周阳 → 本组。子分组 周K / 周L 归属本组独立结算。"},
     {"code": "SUP-008", "name": "Oldi团队", "supplier_type": "labor", "biz_line": "579",
      "contact_person": "Oldi",  "phone": "+49-201-333333", "status": "active", "rating": "B"},
+    {"code": "QA-SUP-001", "name": "TEST QA 供应商", "supplier_type": "labor", "biz_line": "QA",
+     "contact_person": "TEST", "phone": "", "status": "active", "rating": "B", "notes": "仅用于功能测试"},
 ]
 
 WAREHOUSES = [
@@ -167,6 +185,9 @@ WAREHOUSES = [
      "zone": "南部", "biz_line": "579",
      "rate_hourly": 17.00, "rate_load_20gp": 82.0,  "rate_unload_20gp": 72.0,
      "rate_load_40gp": 122.0, "rate_unload_40gp": 112.0, "rate_45hc": 142.0},
+    {"code": "QA1", "name": "TEST QA 仓库", "zone": "TEST", "biz_line": "QA",
+     "rate_hourly": 17.50, "rate_load_20gp": 0.0, "rate_unload_20gp": 0.0,
+     "rate_load_40gp": 0.0, "rate_unload_40gp": 0.0, "rate_45hc": 0.0},
 ]
 
 # ── 员工种子 (来源: 工时单 hourly_workers + daily_attendance) ─────────────────
@@ -194,6 +215,9 @@ EMPLOYEES = [
      "settlement_type": "hourly", "grade": "P1", "primary_warehouse": "UNA", "position": "仓库工", "hourly_rate": 17.5, "status": "active"},
     {"emp_no": "TEST-BOC-001", "name": "测试志朋 BOC", "source_type": "supplier", "supplier_code": "SUP-003", "biz_line": "579",
      "settlement_type": "hourly", "grade": "P3", "primary_warehouse": "BOC", "position": "组长", "hourly_rate": 18, "status": "active"},
+    {"emp_no": "TEST-QA-001", "name": "TEST QA 员工", "source_type": "own", "biz_line": "QA",
+     "settlement_type": "hourly", "grade": "P2", "primary_warehouse": "QA1", "position": "TEST 操作员",
+     "hourly_rate": 17.50, "status": "active"},
 ]
 
 # ── 分组标记→供应商代码 参考表 (供前端/结算模块使用) ────────────────────────────
@@ -265,6 +289,7 @@ def run_seed(db: Session) -> None:
                 account_category=u.get("account_category", "non_employee"),
                 bound_warehouse=u.get("bound_warehouse"),
                 bound_zone=u.get("bound_zone"),
+                client_warehouses=u.get("client_warehouses"),
             )
             db.add(user)
         else:
@@ -321,7 +346,7 @@ def run_seed(db: Session) -> None:
     db.flush()
 
     # Seed accounts use the same explicit employee link required for attendance.
-    for emp_no, username in {"EMP-ZY-001": "zhouyang"}.items():
+    for emp_no, username in {"EMP-ZY-001": "zhouyang", "TEST-QA-001": "qa_employee"}.items():
         emp = db.scalar(select(Employee).where(Employee.emp_no == emp_no))
         account = db.scalar(select(User).where(User.username == username))
         if emp and account and emp.user_id is None and not db.scalar(
