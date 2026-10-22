@@ -9,7 +9,7 @@ import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => today().slice(0, 8) + '01';
 
-const SOURCE_LABELS = { manual: '手工', scan: '扫码/报工', import: '导入', api: 'API推送', container: '卸柜同步' };
+const SOURCE_LABELS = { manual: '手工', worker_report: '工人个人报工', terminal_scan: '仓库终端扫码', scan: '扫码/报工（历史）', import: '导入', api: 'API推送', container: '卸柜同步' };
 const CATEGORY_LABELS = {
   inbound: '收货', putaway: '上架', picking: '拣货', packing: '打包', labeling: '贴标', outbound: '出库',
   returns: '退货', inventory: '盘点', container: '装卸柜', project: '项目', other: '其他',
@@ -91,7 +91,7 @@ function LogsTab({ token, types, emps, canWrite, canViewEfficiency }) {
     { label: '数量', value: 'qty', type: 'num', sum: true }, { label: '单位', value: 'unit' }, { label: '工时', value: 'hours', type: 'num', sum: true },
     { label: 'UPH', value: 'uph', type: 'num' }, { label: '效率%', value: 'efficiency', type: 'pct' }, { label: '差错', value: 'error_qty', type: 'num', sum: true },
     { label: '仓库', value: 'warehouse_code' }, { label: '客户', value: 'client' }, { label: '单号', value: 'ref_no' },
-    { label: '来源', value: r => SOURCE_LABELS[r.source] || r.source }, { label: '状态', value: 'status' },
+    { label: '来源', value: r => r.source === 'scan' && (r.notes || '').includes('工人自助报工') ? '工人个人报工（历史）' : (SOURCE_LABELS[r.source] || r.source) }, { label: '状态', value: 'status' },
   ];
   const visibleCols = canViewEfficiency ? COLS : COLS.filter(column => !['uph', 'efficiency'].includes(column.value));
 
@@ -193,7 +193,7 @@ function LogsTab({ token, types, emps, canWrite, canViewEfficiency }) {
               <td>{l.warehouse_code || '—'}</td>
               <td>{l.client || '—'}</td>
               <td className="tm">{l.ref_no || ''}</td>
-              <td className="tm">{SOURCE_LABELS[l.source] || l.source}{l.source_system && l.source_system !== 'generic' ? ` · ${l.source_system}` : ''}</td>
+              <td className="tm">{(l.source === 'scan' && (l.notes || '').includes('工人自助报工') ? '工人个人报工（历史）' : (SOURCE_LABELS[l.source] || l.source))}{l.source_system && l.source_system !== 'generic' ? ` · ${l.source_system}` : ''}</td>
               <td><StatusBadge value={l.status} />{l.match_issue && <div style={{ fontSize: 9, color: 'var(--rd)' }}>{l.match_issue}</div>}</td>
               <td style={{ whiteSpace: 'nowrap' }}>
                 {canWrite && <button className="b bgh xs" onClick={() => setEdit({
