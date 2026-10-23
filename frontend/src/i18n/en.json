@@ -1,5 +1,5 @@
 {
-  "login.title": "Staff Portal",
+  "login.title": "Unified system login",
   "login.admin": "Admin Login",
   "login.username": "Username",
   "login.password": "Password",
@@ -281,5 +281,6 @@
   "nav.leads": "Leads",
   "login.back_site": "Back to website",
   "nav.finance": "Finance",
-  "nav.my_payslips": "My Payslips"
+  "nav.my_payslips": "My Payslips",
+  "login.access_hint": "Employees, suppliers, clients and office users share this sign-in. After authentication, each account opens its permitted workspace."
 }
