@@ -5,6 +5,7 @@ import { useLang } from './context/LangContext.jsx';
 import { AppShell } from './components/layout/index.js';
 import { pollHealth } from './services/api.js';
 import { logout } from './services/auth.js';
+import { brandCompanyName, brandSystemName } from './brand.js';
 import Login from './pages/Login.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import ExecutiveDashboard from './pages/ExecutiveDashboard.jsx';
@@ -78,12 +79,16 @@ function ProtectedRoute({ children }) {
 
 export default function App() {
   const { token, user, setAuth, clearAuth } = useAuth();
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const navigate = useNavigate();
   const location = useLocation();
   const [srvReady, setSrvReady] = useState(false);
   const [srvStatus, setSrvStatus] = useState('');
   const [srvErrDetail, setSrvErrDetail] = useState('');
+
+  useEffect(() => {
+    document.title = `${brandCompanyName(lang)} · ${brandSystemName(lang)}`;
+  }, [lang]);
 
   const currentPage = PATH_TO_KEY[location.pathname]
     || PATH_TO_KEY['/' + location.pathname.split('/')[1]] || 'dashboard';
