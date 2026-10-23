@@ -63,10 +63,10 @@ body {
 .sidebar { background: var(--nav-bg); border-right-color: var(--nav-bd); }
 .sb-hd, .sb-ft { border-color: var(--nav-bd); }
 .sb-logo {
-  background: #f3b64e;
-  color: #16476f;
-  border-radius: 12px 12px 12px 5px;
-  box-shadow: 0 3px 0 rgba(0,0,0,.16);
+  background: transparent;
+  color: #b69b68;
+  border-radius: 0;
+  box-shadow: none;
 }
 .sb-t { color: var(--nav-tx); font-size: 14px; }
 .sb-s { color: var(--nav-tx3); font-size: 8.5px; letter-spacing: -.3px; white-space: nowrap; }
