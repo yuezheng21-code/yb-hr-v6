@@ -34,8 +34,8 @@ class StaffingValidationTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             _scope_authorize(SimpleNamespace(role="wh", bound_supplier_id=None), write=True)
 
-    def test_team_leader_appointments_are_limited_to_enforced_warehouse_scope(self):
-        self.assertEqual(SCOPE_TARGET_TYPES["team_leader"], {"warehouse"})
+    def test_team_leader_appointments_are_limited_to_work_package_scope(self):
+        self.assertEqual(SCOPE_TARGET_TYPES["team_leader"], {"work_package"})
 
     def test_internal_employee_cannot_be_booked_as_subcontractor_staff(self):
         employee = SimpleNamespace(source_type="own", supplier_id=None)

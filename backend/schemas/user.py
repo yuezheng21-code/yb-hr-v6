@@ -11,6 +11,8 @@ class UserBase(BaseModel):
     display_name: str
     role: str = "worker"
     account_category: str = "non_employee"
+    manager_user_id: Optional[int] = None
+    can_delegate_permissions: bool = False
     lang: str = "zh"
     avatar_color: str = "#4f6ef7"
     bound_supplier_id: Optional[int] = None
@@ -38,6 +40,8 @@ class UserUpdate(BaseModel):
     display_name: Optional[str] = None
     role: Optional[str] = None
     account_category: Optional[str] = None
+    manager_user_id: Optional[int] = None
+    can_delegate_permissions: Optional[bool] = None
     lang: Optional[str] = None
     avatar_color: Optional[str] = None
     bound_supplier_id: Optional[int] = None

@@ -27,6 +27,7 @@ from backend.services import settings_store
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 
 ROLES_ALLOWED = {"admin", "hr", "fin", "wh", "sup", "mgr", "worker", "client", "chair", "ceo", "operations_director", "regional_manager", "warehouse_manager", "team_leader"}
+DEPARTMENT_DELEGATOR_ROLES = {"hr", "fin", "operations_director"}
 
 
 def _admin_only(user: User):
@@ -70,6 +71,44 @@ def _set_employee_link(db: Session, target: User, employee_id: Optional[int]) ->
     employee.user_id = target.id
     if target.account_category in {"non_employee", "unassigned", "terminated"}:
         target.account_category = "employee"
+
+
+def _validate_user_org_settings(db: Session, target: User) -> None:
+    """Keep manager links inside a real employee department and reject cycles."""
+    target_employee = db.scalar(select(Employee).where(
+        Employee.user_id == target.id, Employee.status == "active"
+    ))
+    if target.can_delegate_permissions:
+        if target.role not in DEPARTMENT_DELEGATOR_ROLES:
+            raise HTTPException(400, "仅人事、财务和运营总监账号可被指定为部门权限负责人")
+        if target_employee is None or not (target_employee.department or "").strip():
+            raise HTTPException(400, "权限负责人必须关联在职员工并维护所属部门")
+
+    manager_id = target.manager_user_id
+    if manager_id is None:
+        return
+    if manager_id == target.id:
+        raise HTTPException(400, "员工不能将自己设为直属负责人")
+    manager = db.get(User, manager_id)
+    if manager is None or not manager.is_active or manager.role in {"client", "sup", "worker"}:
+        raise HTTPException(400, "直属负责人必须是启用的内部管理账号")
+    manager_employee = db.scalar(select(Employee).where(
+        Employee.user_id == manager.id, Employee.status == "active"
+    ))
+    if (target_employee is None or manager_employee is None
+            or not (target_employee.department or "").strip()
+            or (target_employee.department or "").strip() != (manager_employee.department or "").strip()):
+        raise HTTPException(400, "直属负责人与员工必须关联在职档案且属于同一部门")
+    seen = {target.id}
+    ancestor_id = manager.manager_user_id
+    while ancestor_id is not None:
+        if ancestor_id in seen:
+            raise HTTPException(400, "直属负责人关系不能形成循环")
+        seen.add(ancestor_id)
+        ancestor = db.get(User, ancestor_id)
+        if ancestor is None:
+            break
+        ancestor_id = ancestor.manager_user_id
 
 
 # ─── User Management ─────────────────────────────────────────────────────────
@@ -127,11 +166,14 @@ def create_user(
         bound_zone=body.bound_zone,
         client_warehouses=body.client_warehouses,
         permissions=json.dumps(body.permissions) if body.permissions is not None else None,
+        manager_user_id=body.manager_user_id,
+        can_delegate_permissions=body.can_delegate_permissions,
         is_active=body.is_active,
     )
     db.add(new_user)
     db.flush()
     _set_employee_link(db, new_user, body.employee_id)
+    _validate_user_org_settings(db, new_user)
     db.commit()
     db.refresh(new_user)
     return _user_dict(new_user, _employee_link_id(db, new_user.id))
@@ -166,6 +208,8 @@ def update_user(
         target.password_hash = bcrypt.hashpw(raw_password.encode(), bcrypt.gensalt()).decode()
     if employee_id is not employee_id_marker:
         _set_employee_link(db, target, employee_id)
+    if "manager_user_id" in update_data or "can_delegate_permissions" in update_data or employee_id is not employee_id_marker or "role" in update_data:
+        _validate_user_org_settings(db, target)
     db.commit()
     db.refresh(target)
     return _user_dict(target, _employee_link_id(db, target.id))
@@ -402,6 +446,8 @@ def _user_dict(u: User, employee_id: Optional[int] = None) -> dict:
         "display_name": u.display_name,
         "role": u.role,
         "account_category": u.account_category,
+        "manager_user_id": u.manager_user_id,
+        "can_delegate_permissions": u.can_delegate_permissions,
         "lang": u.lang,
         "avatar_color": u.avatar_color,
         "bound_supplier_id": u.bound_supplier_id,

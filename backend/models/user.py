@@ -27,6 +27,11 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(100), nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="worker")
     account_category: Mapped[str] = mapped_column(String(30), nullable=False, default="non_employee")
+    # Admin-managed reporting line. Permission delegation only follows this explicit tree.
+    manager_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    can_delegate_permissions: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     lang: Mapped[str] = mapped_column(String(5), default="zh")
     avatar_color: Mapped[str] = mapped_column(String(20), default="#4f6ef7")
     bound_supplier_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("suppliers.id"), nullable=True)
@@ -37,6 +42,8 @@ class User(Base):
     client_warehouses: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     # JSON array of permission keys. NULL keeps the role's safe default permissions.
     permissions: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    # Additive, time-bound grants. Kept separate from the legacy role-override field above.
+    permission_grants: Mapped[Optional[str]] = mapped_column(String(8000), nullable=True)
     # Legacy PIN data is retained for backward-compatible migrations but is not used for authentication.
     pin: Mapped[Optional[str]] = mapped_column(String(4), nullable=True, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

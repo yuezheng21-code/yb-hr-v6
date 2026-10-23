@@ -28,7 +28,7 @@ const PERMISSIONS = [
 ];
 
 const EMPTY = {
-  username: '', display_name: '', password: '', role: 'worker', account_category: 'unassigned', lang: 'zh',
+  username: '', display_name: '', password: '', role: 'worker', account_category: 'unassigned', manager_user_id: '', can_delegate_permissions: false, lang: 'zh',
   bound_warehouse: '', bound_supplier_id: '', bound_biz_line: '', bound_zone: '', client_warehouses: '', permissions: null, employee_id: '', is_active: true,
 };
 
@@ -116,6 +116,7 @@ export default function Users({ token, user }) {
     mode: 'edit',
     form: {
       ...EMPTY, ...u, password: '', employee_id: u.employee_id || '',
+      manager_user_id: u.manager_user_id || '',
       bound_warehouse: u.bound_warehouse || '', bound_supplier_id: u.bound_supplier_id || '', bound_biz_line: u.bound_biz_line || '', bound_zone: u.bound_zone || '',
       client_warehouses: u.client_warehouses || '',
     },
@@ -129,6 +130,8 @@ export default function Users({ token, user }) {
     if (f.role === 'wh' && !f.bound_warehouse) { showToast('仓管账号必须绑定仓库', 'err'); return; }
     const body = {
       display_name: f.display_name, role: f.role, account_category: f.account_category, lang: f.lang, is_active: f.is_active,
+      manager_user_id: f.manager_user_id ? parseInt(f.manager_user_id) : null,
+      can_delegate_permissions: !!f.can_delegate_permissions,
       bound_warehouse: f.bound_warehouse || null,
       bound_supplier_id: f.bound_supplier_id ? parseInt(f.bound_supplier_id) : null,
       bound_biz_line: f.bound_biz_line || null,
@@ -285,6 +288,13 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
   const f = drawer.form;
   const isNew = drawer.mode === 'new';
   const set = (k, v) => setDrawer({ ...drawer, form: { ...f, [k]: v } });
+  const linkedEmployee = employees.find(employee => String(employee.id) === String(f.employee_id));
+  const delegatorRoles = ['hr', 'fin', 'operations_director'];
+  const managers = users.filter(account => {
+    if (account.id === f.id || !account.is_active || ['client', 'sup', 'worker'].includes(account.role) || !account.employee_id) return false;
+    const managerEmployee = employees.find(employee => employee.id === account.employee_id);
+    return !!linkedEmployee?.department && managerEmployee?.department === linkedEmployee.department;
+  });
 
   return (
     <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) setDrawer(null); }}>
@@ -339,6 +349,22 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
               </button>
             ))}
           </div>
+
+          <div className="mz-section">组织关系与权限委派</div>
+          <div className="mz-field"><label>直属负责人</label>
+            <select className="mz-select" value={f.manager_user_id || ''} onChange={e => set('manager_user_id', e.target.value)} disabled={!linkedEmployee}>
+              <option value="">无直属负责人</option>
+              {managers.map(account => <option key={account.id} value={account.id}>{account.display_name} · {account.role}</option>)}
+            </select>
+            <span className="mz-hint">仅显示已关联员工档案、同部门的内部管理账号；没有部门或负责人关系时，不允许部门授权。</span>
+          </div>
+          {delegatorRoles.includes(f.role) && (
+            <label className="mz-switch">指定为本部门权限负责人
+              <input type="checkbox" checked={!!f.can_delegate_permissions} disabled={!linkedEmployee?.department || linkedEmployee.status !== 'active'}
+                onChange={e => set('can_delegate_permissions', e.target.checked)} />
+            </label>
+          )}
+          {f.can_delegate_permissions && <span className="mz-hint">该负责人只能给直属管理树内、同部门的在职员工授予低风险权限，授权最长 180 天；不能授权高风险权限或扩大数据范围。</span>}
 
           <div className="mz-section">数据范围</div>
           {f.role !== 'client' && (

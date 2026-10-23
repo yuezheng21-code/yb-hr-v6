@@ -50,6 +50,7 @@ import MyPayslips from './pages/MyPayslips.jsx';
 import PersonnelChanges from './pages/PersonnelChanges.jsx';
 import WorkerMobilePortal from './pages/WorkerMobilePortal.jsx';
 import WarehouseTerminal from './pages/WarehouseTerminal.jsx';
+import PermissionDelegation from './pages/PermissionDelegation.jsx';
 
 const PATH_TO_KEY = {
   '/': 'dashboard', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
@@ -62,6 +63,7 @@ const PATH_TO_KEY = {
   '/operations': 'operations', '/performance': 'performance', '/delivery-setup': 'delivery_setup', '/staffing': 'staffing',
   '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/finance': 'finance', '/my-payslips': 'my_payslips',
   '/users': 'users', '/settings': 'settings',
+  '/permission-delegation': 'permission_delegation',
   '/client-bi': 'client_bi', '/client-preview': 'client_preview',
   '/overtime-rewards': 'overtime_rewards', '/management-reports': 'management_reports', '/worker-feedback': 'worker_feedback', '/executive': 'executive', '/relationship-scorecards': 'relationship_scorecards',
 };
@@ -129,7 +131,7 @@ export default function App() {
     );
   }
 
-  if (user.role === 'worker') {
+  if (user.role === 'worker' && location.pathname !== '/clock') {
     return <WorkerMobilePortal token={token} user={user} onLogout={onLogout} />;
   }
 
@@ -172,6 +174,7 @@ export default function App() {
         <Route path="/verifications" element={<ProtectedRoute><Verifications {...props} /></ProtectedRoute>} />
         <Route path="/schedules" element={<ProtectedRoute><Schedules {...props} /></ProtectedRoute>} />
         <Route path="/clock" element={<ProtectedRoute><Clock {...props} /></ProtectedRoute>} />
+        <Route path="/permission-delegation" element={<ProtectedRoute><PermissionDelegation {...props} /></ProtectedRoute>} />
         <Route path="/settlements" element={<ProtectedRoute><Settlements {...props} /></ProtectedRoute>} />
         <Route path="/containers" element={<ProtectedRoute><Containers {...props} /></ProtectedRoute>} />
         <Route path="/quotations" element={<ProtectedRoute><Quotations {...props} /></ProtectedRoute>} />

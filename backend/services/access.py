@@ -148,12 +148,28 @@ def permissions(user) -> set[str]:
     if user.role == "admin":
         return {"*"}
     if user.permissions is None:
-        return ROLE_PERMISSIONS.get(user.role, set())
+        configured_permissions = set(ROLE_PERMISSIONS.get(user.role, set()))
+    else:
+        try:
+            configured = json.loads(user.permissions)
+            configured_permissions = {p for p in configured if isinstance(p, str)}
+        except (TypeError, json.JSONDecodeError):
+            configured_permissions = set()
     try:
-        configured = json.loads(user.permissions)
-        return {p for p in configured if isinstance(p, str)}
+        grants = json.loads(getattr(user, "permission_grants", None) or "[]")
     except (TypeError, json.JSONDecodeError):
-        return set()
+        grants = []
+    today = business_date().isoformat()
+    allowed_by_role = ROLE_PERMISSIONS.get(user.role, set())
+    for grant in grants if isinstance(grants, list) else []:
+        if not isinstance(grant, dict) or grant.get("revoked_at"):
+            continue
+        permission = grant.get("permission")
+        expires_at = grant.get("expires_at")
+        if (isinstance(permission, str) and permission in allowed_by_role
+                and (not expires_at or (isinstance(expires_at, str) and expires_at >= today))):
+            configured_permissions.add(permission)
+    return configured_permissions
 
 
 def require_permission(user, permission: str) -> None:
@@ -208,7 +224,7 @@ def warehouse_scope_query(user):
     bindings are intersected with those appointments. If there is no active appointment,
     legacy bindings remain the fallback; managers without either fail closed.
     """
-    from backend.models.domain import CustomerWarehouseLink, StaffScopeAssignment, WorkPackage
+    from backend.models.domain import CustomerWarehouseLink, StaffScopeAssignment
 
     scope_filters = _active_staff_scope_filters(user)
     has_active_appointment = select(StaffScopeAssignment.id).where(*scope_filters).exists()
@@ -222,17 +238,10 @@ def warehouse_scope_query(user):
     direct_warehouses = select(StaffScopeAssignment.warehouse_code).where(
         *scope_filters, StaffScopeAssignment.scope_type == "warehouse"
     )
-    work_package_ids = select(StaffScopeAssignment.work_package_id).where(
-        *scope_filters, StaffScopeAssignment.scope_type == "work_package"
-    )
-    package_warehouses = select(WorkPackage.warehouse_code).where(
-        WorkPackage.id.in_(work_package_ids)
-    )
     assigned_codes = select(Warehouse.code).where(
         or_(
             Warehouse.zone.in_(region_codes),
             Warehouse.code.in_(direct_warehouses),
-            Warehouse.code.in_(package_warehouses),
             Warehouse.code.in_(
                 select(CustomerWarehouseLink.warehouse_code).where(
                     CustomerWarehouseLink.customer_id.in_(customer_ids)
@@ -341,7 +350,10 @@ def scoped_employees(stmt, user):
 
     if supplier_id:
         stmt = stmt.where(Employee.supplier_id == supplier_id)
-    if _has_warehouse_constraints(user):
+    # Team leaders are scoped to the employees assigned to their work package
+    # below. Turning that package into a warehouse grant would expose unrelated
+    # work in the same building.
+    if _has_warehouse_constraints(user) and user.role != "team_leader":
         stmt = stmt.where(Employee.primary_warehouse.in_(warehouse_scope_query(user)))
     if biz_line:
         stmt = stmt.where(Employee.biz_line == biz_line)

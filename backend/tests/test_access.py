@@ -75,6 +75,7 @@ class EmployeeAccessTests(unittest.TestCase):
         compiled = str(warehouse_scope_query(user).compile(compile_kwargs={"literal_binds": True}))
         self.assertNotIn("work_packages", compiled)
         self.assertIn("staff_scope_assignments.scope_type = 'warehouse'", compiled)
+        self.assertIn("warehouses.id = -1", compiled)
 
     def test_supplier_scope_is_constrained_to_its_supplier(self):
         user = SimpleNamespace(role="sup", bound_supplier_id=12, bound_warehouse=None, bound_biz_line=None, permissions=None)
@@ -149,7 +150,7 @@ class EmployeeAccessTests(unittest.TestCase):
         )
         compiled = str(scoped_employees(select(Employee), user).compile(compile_kwargs={"literal_binds": True}))
         self.assertIn("employees.supplier_id = 12", compiled)
-        self.assertIn("employees.primary_warehouse = 'UNA'", compiled)
+        self.assertIn("warehouses.code = 'UNA'", compiled)
         self.assertIn("employees.biz_line = '579'", compiled)
 
 
