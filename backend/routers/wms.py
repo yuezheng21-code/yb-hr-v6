@@ -42,7 +42,7 @@ class TransitionIn(BaseModel):
 class ScanIn(BaseModel):
     action: str
     sku: Optional[str] = None
-    quantity: float = Field(default=1, gt=0)
+    quantity: float = Field(default=1, gt=0, le=10000000)
     lot_no: Optional[str] = None
     fnsku: Optional[str] = None
     from_bin: Optional[str] = None
@@ -50,6 +50,7 @@ class ScanIn(BaseModel):
     event_key: Optional[str] = Field(default=None, max_length=100)
     expected_quantity: Optional[float] = None
     note: Optional[str] = None
+    disposition: Optional[str] = None
 
 
 class VehicleIn(BaseModel):
@@ -72,7 +73,7 @@ class DockIn(BaseModel):
 class LabelIn(BaseModel):
     warehouse_code: str
     label_type: str = "carton"
-    code: str
+    code: str = Field(min_length=1, max_length=120)
     title: Optional[str] = None
     sku: Optional[str] = None
     fnsku: Optional[str] = None
@@ -207,9 +208,13 @@ def scan(doc_id: int, body: ScanIn, user: User = Depends(get_current_user), db: 
         old = db.scalar(select(WMSEvent).where(WMSEvent.event_key == body.event_key))
         if old:
             return {"ok": True, "duplicate": True, "event_id": old.id}
-    if action in {"receive","putaway","pick","transfer"} and not body.sku:
+    if action in {"receive","putaway","pick","transfer","inspect"} and not body.sku:
         raise HTTPException(422, "此扫码动作需要 SKU")
-    if body.sku and action in {"receive","putaway","pick","transfer"}:
+    if body.sku and action in {"receive","putaway","pick","transfer","inspect"} and doc.lines:
+        line_skus = {str(line.get("sku", "")).strip().casefold() for line in doc.lines if line.get("sku")}
+        if line_skus and body.sku.strip().casefold() not in line_skus:
+            raise HTTPException(409, "扫描 SKU 不在当前单据明细中")
+    if body.sku and action in {"receive","putaway","pick","transfer","inspect"}:
         inv = db.scalar(select(WMSInventory).where(
             WMSInventory.warehouse_code == doc.warehouse_code,
             WMSInventory.owner_code == doc.owner_code, WMSInventory.sku == body.sku,
@@ -236,6 +241,18 @@ def scan(doc_id: int, body: ScanIn, user: User = Depends(get_current_user), db: 
             if target: target.quantity += body.quantity
             else: db.add(WMSInventory(warehouse_code=doc.warehouse_code, owner_code=doc.owner_code, sku=body.sku,
                                       lot_no=body.lot_no, fnsku=body.fnsku, bin_code=body.to_bin, quantity=body.quantity))
+        elif action == "inspect":
+            if body.disposition not in {"restock","quarantine","damaged","dispose"}:
+                raise HTTPException(422, "退货质检必须选择上架、待处理、破损或报废去向")
+            if body.disposition in {"restock","quarantine"}:
+                bin_code = body.to_bin or ("RETURNS-RESTOCK" if body.disposition == "restock" else "RETURNS-HOLD")
+                target = db.scalar(select(WMSInventory).where(
+                    WMSInventory.warehouse_code == doc.warehouse_code, WMSInventory.owner_code == doc.owner_code,
+                    WMSInventory.sku == body.sku, WMSInventory.lot_no == body.lot_no, WMSInventory.bin_code == bin_code,
+                ).with_for_update())
+                if target: target.quantity += body.quantity
+                else: db.add(WMSInventory(warehouse_code=doc.warehouse_code, owner_code=doc.owner_code, sku=body.sku,
+                                          lot_no=body.lot_no, fnsku=body.fnsku, bin_code=bin_code, quantity=body.quantity))
         elif action == "transfer":
             if not inv or inv.quantity - inv.reserved < body.quantity:
                 raise HTTPException(409, "来源库位库存不足")
@@ -248,10 +265,12 @@ def scan(doc_id: int, body: ScanIn, user: User = Depends(get_current_user), db: 
             else: db.add(WMSInventory(warehouse_code=doc.warehouse_code, owner_code=doc.owner_code, sku=body.sku,
                                       lot_no=body.lot_no, fnsku=body.fnsku, bin_code=body.to_bin, quantity=body.quantity))
     discrepancy = body.expected_quantity is not None and body.expected_quantity != body.quantity
+    if action == "inspect" and body.disposition not in {"restock","quarantine","damaged","dispose"}:
+        raise HTTPException(422, "退货质检必须选择货物去向")
     db.add(WMSEvent(warehouse_code=doc.warehouse_code, document_id=doc.id, event_key=body.event_key,
                     event_type="discrepancy" if discrepancy else action, sku=body.sku, quantity=body.quantity,
                     from_bin=body.from_bin, to_bin=body.to_bin, reference=doc.doc_no,
-                    details={"expected_quantity": body.expected_quantity, "lot_no": body.lot_no, "fnsku": body.fnsku, "note": body.note},
+                    details={"expected_quantity": body.expected_quantity, "lot_no": body.lot_no, "fnsku": body.fnsku, "note": body.note, "disposition": body.disposition},
                     actor=_actor(user)))
     if doc.status == "planned": doc.status = "in_progress"
     try:
@@ -328,9 +347,10 @@ def report_vehicle(body: VehicleIn, user: User = Depends(get_current_user), db: 
 def assign_dock(vehicle_id: int, dock_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require(user, True)
     vehicle = db.get(WMSVehicle, vehicle_id)
-    dock = db.get(WMSDock, dock_id)
+    dock = db.scalar(select(WMSDock).where(WMSDock.id == dock_id).with_for_update())
     if not vehicle or not dock or vehicle.warehouse_code != dock.warehouse_code: raise HTTPException(404, "车辆或月台不存在")
     _warehouse(db, user, vehicle.warehouse_code)
+    if vehicle.status not in {"reported","waiting"}: raise HTTPException(409, "车辆当前状态不能分配月台")
     if dock.status != "available": raise HTTPException(409, "月台已被占用")
     if dock.dock_type not in {vehicle.direction, "both"}: raise HTTPException(409, "月台类型与车辆任务不匹配")
     dock.status = "occupied"
