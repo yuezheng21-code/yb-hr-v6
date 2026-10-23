@@ -13,12 +13,12 @@ from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.middleware.auth import get_current_user
 from backend.models.customer_project import CustomerProject, CustomerProjectEvent
-from backend.models.domain import CustomerContract, WorkPackage
+from backend.models.domain import CustomerContract, CustomerWarehouseLink, WorkPackage
 from backend.models.finance import Customer
 from backend.models.quotation import Quotation
 from backend.models.user import User
 from backend.models.website import Lead
-from backend.services.access import effective_warehouse_codes
+from backend.services.access import effective_warehouse_codes, require_warehouse_scope
 from backend.services.sequence import make_prefix, next_sequence_no
 
 router = APIRouter(prefix="/api/v1/customer-projects", tags=["customer-projects"])
@@ -48,6 +48,10 @@ class ProjectCreate(BaseModel):
     warehouse_code: Optional[str] = Field(default=None, max_length=10)
     service_line: Optional[str] = Field(default=None, max_length=60)
     target_start_date: Optional[date] = None
+
+
+class ProjectFromLead(BaseModel):
+    warehouse_code: Optional[str] = Field(default=None, max_length=10)
 
 
 class ProjectUpdate(BaseModel):
@@ -285,14 +289,12 @@ def create_project(body: ProjectCreate, user: User = Depends(get_current_user), 
 
 
 @router.post("/from-lead/{lead_id}")
-def create_from_lead(lead_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def create_from_lead(lead_id: int, body: Optional[ProjectFromLead] = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _authorize(user, write=True)
     lead = db.get(Lead, lead_id)
     if lead is None:
         raise HTTPException(404, "Lead not found")
-    visible = _visible_codes(db, user)
-    if visible is not None:
-        raise HTTPException(422, "请由有客户项目范围权限的负责人先分配目标仓库，再将线索转为项目")
+    warehouse_code = _validate_warehouse(db, user, body.warehouse_code if body else None)
     existing = db.scalar(select(CustomerProject).where(CustomerProject.lead_id == lead.id).limit(1))
     if existing:
         _scope_project(db, user, existing)
@@ -300,7 +302,7 @@ def create_from_lead(lead_id: int, user: User = Depends(get_current_user), db: S
     project = CustomerProject(
         project_no=next_sequence_no(db, CustomerProject, CustomerProject.project_no, make_prefix("CP")),
         title=f"{lead.company} · {(lead.location or '客户项目')}"[:180],
-        lead_id=lead.id, quotation_id=lead.quotation_id,
+        lead_id=lead.id, quotation_id=lead.quotation_id, warehouse_code=warehouse_code,
         client_name=lead.company, site_name=lead.location,
         service_line=lead.services, target_start_date=lead.start_date,
         stage="qualifying", owner_user_id=user.id, created_by_user_id=user.id,
