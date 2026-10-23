@@ -219,6 +219,7 @@ from backend.routers import worker_tasks as worker_tasks_v1
 from backend.routers import staff_changes as staff_changes_v1
 from backend.routers import permission_delegation as permission_delegation_v1
 from backend.routers import exports as exports_v7
+from backend.routers import customer_projects as customer_projects_v1
 
 app.include_router(auth_v7.router)
 app.include_router(employees_v7.router)
@@ -259,6 +260,7 @@ app.include_router(worker_tasks_v1.router)
 app.include_router(staff_changes_v1.router)
 app.include_router(permission_delegation_v1.router)
 app.include_router(exports_v7.router)
+app.include_router(customer_projects_v1.router)
 
 # ── Static files + catch-all ─────────────────────────────────────────
 _REPO_ROOT = os.path.dirname(os.path.dirname(__file__))
