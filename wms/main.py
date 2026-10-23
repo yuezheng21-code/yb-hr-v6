@@ -1,0 +1,536 @@
+"""Independent, multi-tenant warehouse service with an ERP event outbox."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import uuid
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Optional
+
+import httpx
+import jwt
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from passlib.context import CryptContext
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import (Boolean, DateTime, ForeignKey, Integer, String, Text,
+                        UniqueConstraint, create_engine, select, update)
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./wms.db")
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg://", 1)
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
+if DATABASE_URL.startswith("sqlite"):
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+else:
+    engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+JWT_SECRET = os.getenv("WMS_JWT_SECRET", "")
+ERP_INGEST_URL = os.getenv("ERP_INGEST_URL", "")
+FERNET_KEY = os.getenv("WMS_ENCRYPTION_KEY", "")
+pwd = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Tenant(Base):
+    __tablename__ = "wms_tenants"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    slug: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    erp_warehouse_code: Mapped[str] = mapped_column(String(80), default="")
+    erp_client_code: Mapped[str] = mapped_column(String(100), default="")
+    erp_key_ciphertext: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class User(Base):
+    __tablename__ = "wms_users"
+    __table_args__ = (UniqueConstraint("tenant_id", "username", name="uq_wms_tenant_username"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    username: Mapped[str] = mapped_column(String(100))
+    display_name: Mapped[str] = mapped_column(String(160))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(20))  # admin, client, worker
+    employee_no: Mapped[str] = mapped_column(String(80), default="")
+    client_code: Mapped[str] = mapped_column(String(100), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class SKU(Base):
+    __tablename__ = "wms_skus"
+    __table_args__ = (UniqueConstraint("tenant_id", "sku", name="uq_wms_tenant_sku"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    sku: Mapped[str] = mapped_column(String(120))
+    title: Mapped[str] = mapped_column(String(240), default="")
+    barcode: Mapped[str] = mapped_column(String(120), default="")
+    fnsku: Mapped[str] = mapped_column(String(120), default="")
+    client_code: Mapped[str] = mapped_column(String(100), default="")
+    location: Mapped[str] = mapped_column(String(120), default="RECEIVING")
+    on_hand: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Operation(Base):
+    __tablename__ = "wms_operations"
+    __table_args__ = (UniqueConstraint("tenant_id", "external_ref", name="uq_wms_event_ref"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    external_ref: Mapped[str] = mapped_column(String(160))
+    actor_id: Mapped[str] = mapped_column(ForeignKey("wms_users.id"), index=True)
+    employee_no: Mapped[str] = mapped_column(String(80), default="")
+    action: Mapped[str] = mapped_column(String(40), index=True)
+    sku: Mapped[str] = mapped_column(String(120), default="")
+    quantity: Mapped[int] = mapped_column(Integer, default=0)
+    error_qty: Mapped[int] = mapped_column(Integer, default=0)
+    doc_ref: Mapped[str] = mapped_column(String(160), default="")
+    client_code: Mapped[str] = mapped_column(String(100), default="")
+    location: Mapped[str] = mapped_column(String(120), default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class Outbox(Base):
+    __tablename__ = "wms_erp_outbox"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    operation_id: Mapped[str] = mapped_column(ForeignKey("wms_operations.id"), unique=True)
+    state: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Inbound(BaseModel):
+    tenant_slug: str = Field(min_length=2, max_length=80)
+    username: str
+    password: str
+
+
+class ScanIn(BaseModel):
+    event_id: str = Field(min_length=4, max_length=160)
+    action: str
+    sku: str = ""
+    quantity: int = 0
+    error_qty: int = Field(default=0, ge=0)
+    doc_ref: str = ""
+    client_code: str = ""
+    location: str = ""
+    notes: str = ""
+
+    @field_validator("action")
+    @classmethod
+    def action_supported(cls, value: str) -> str:
+        allowed = {"receipt", "putaway", "count", "count_adjust", "pick", "pack", "ship", "return", "transfer", "dock_in", "dock_out", "vehicle_checkin", "vehicle_dispatch", "exception"}
+        if value not in allowed:
+            raise ValueError("Unsupported warehouse action")
+        return value
+
+
+class SKUIn(BaseModel):
+    sku: str = Field(min_length=1, max_length=120)
+    title: str = ""
+    barcode: str = ""
+    fnsku: str = ""
+    client_code: str = ""
+    location: str = "RECEIVING"
+
+
+class UserIn(BaseModel):
+    username: str = Field(min_length=3, max_length=100)
+    display_name: str
+    password: str = Field(min_length=12, max_length=200)
+    role: str
+    employee_no: str = ""
+    client_code: str = ""
+
+
+class IntegrationIn(BaseModel):
+    api_key: str = Field(min_length=20, max_length=500)
+    warehouse_code: str = Field(min_length=1, max_length=80)
+    client_code: str = ""
+
+
+def db_session():
+    with SessionLocal() as db:
+        yield db
+
+
+def encrypt_key(value: str) -> str:
+    if not FERNET_KEY:
+        raise HTTPException(503, "WMS_ENCRYPTION_KEY is not configured")
+    return Fernet(FERNET_KEY.encode()).encrypt(value.encode()).decode()
+
+
+def decrypt_key(value: str) -> str:
+    if not value:
+        return ""
+    try:
+        return Fernet(FERNET_KEY.encode()).decrypt(value.encode()).decode()
+    except (InvalidToken, ValueError):
+        raise RuntimeError("ERP API key cannot be decrypted; check WMS_ENCRYPTION_KEY")
+
+
+def make_token(user: User) -> str:
+    if not JWT_SECRET:
+        raise HTTPException(503, "WMS_JWT_SECRET is not configured")
+    now = utcnow()
+    return jwt.encode({"sub": user.id, "tenant": user.tenant_id, "role": user.role,
+                       "iat": now, "exp": now + timedelta(hours=10)}, JWT_SECRET, algorithm="HS256")
+
+
+def current_user(authorization: str | None = Header(default=None), db: Session = Depends(db_session)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Sign in required", headers={"WWW-Authenticate": "Bearer"})
+    try:
+        payload = jwt.decode(authorization[7:], JWT_SECRET, algorithms=["HS256"])
+    except (jwt.PyJWTError, Exception):
+        raise HTTPException(401, "Invalid or expired session")
+    user = db.get(User, payload.get("sub"))
+    if not user or not user.active or user.tenant_id != payload.get("tenant"):
+        raise HTTPException(401, "Session is no longer valid")
+    return user
+
+
+def tenant_query(db: Session, model, user: User):
+    return db.scalars(select(model).where(model.tenant_id == user.tenant_id))
+
+
+def require_roles(*roles: str):
+    def check(user: User = Depends(current_user)):
+        if user.role not in roles:
+            raise HTTPException(403, "This action is not available for your role")
+        return user
+    return check
+
+
+async def flush_outbox_once() -> None:
+    if not ERP_INGEST_URL:
+        return
+    with SessionLocal() as db:
+        due = db.scalars(select(Outbox).where(Outbox.state == "pending", Outbox.next_attempt_at <= utcnow()).order_by(Outbox.next_attempt_at).limit(30)).all()
+        for item in due:
+            tenant = db.get(Tenant, item.tenant_id)
+            op = db.get(Operation, item.operation_id)
+            if not tenant or not op or not tenant.erp_key_ciphertext:
+                item.state = "blocked"
+                item.last_error = "ERP connection is not configured for this warehouse"
+                db.commit()
+                continue
+            try:
+                api_key = decrypt_key(tenant.erp_key_ciphertext)
+                data = {"records": [{"external_ref": f"wms:{tenant.slug}:{op.external_ref}",
+                    "emp_no": op.employee_no, "operator": op.employee_no or op.actor_id,
+                    "work_date": op.occurred_at.date().isoformat(), "op": op.action,
+                    "qty": op.quantity if op.action == "count_adjust" else abs(op.quantity), "error_qty": op.error_qty, "hours": 0,
+                    "warehouse_code": tenant.erp_warehouse_code,
+                    "client": op.client_code or tenant.erp_client_code,
+                    "ref_no": op.doc_ref, "notes": f"WMS event {op.id}; SKU={op.sku}; location={op.location}; {op.notes}"}]}
+                async with httpx.AsyncClient(timeout=15) as client:
+                    response = await client.post(ERP_INGEST_URL, json=data, headers={"X-API-Key": api_key})
+                if response.status_code < 300:
+                    item.state, item.sent_at, item.last_error = "sent", utcnow(), ""
+                elif response.status_code in (401, 403, 422):
+                    item.state, item.last_error = "blocked", f"ERP rejected event ({response.status_code}): {response.text[:400]}"
+                else:
+                    raise RuntimeError(f"ERP responded {response.status_code}: {response.text[:400]}")
+            except Exception as exc:
+                item.attempts += 1
+                item.last_error = str(exc)[:1000]
+                item.next_attempt_at = utcnow() + timedelta(seconds=min(3600, 15 * (2 ** min(item.attempts, 8))))
+            db.commit()
+
+
+async def outbox_loop():
+    while True:
+        await flush_outbox_once()
+        await asyncio.sleep(5)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(engine)
+    task = asyncio.create_task(outbox_loop())
+    yield
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
+app = FastAPI(title="Segen WMS", version="0.1.0", lifespan=lifespan,
+              description="Independent multi-tenant warehouse management with an ERP event connector.")
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def ui():
+    return FileResponse("static/index.html")
+
+
+@app.get("/healthz")
+def health():
+    return {"status": "ok", "service": "standalone-wms"}
+
+
+@app.post("/api/v1/auth/login")
+def login(body: Inbound, db: Session = Depends(db_session)):
+    tenant = db.scalar(select(Tenant).where(Tenant.slug == body.tenant_slug.strip().lower()))
+    users = db.scalars(select(User).where(User.username == body.username, User.active.is_(True), User.tenant_id == (tenant.id if tenant else ""))).all()
+    user = next((u for u in users if pwd.verify(body.password, u.password_hash)), None)
+    if not user:
+        raise HTTPException(401, "Username or password is incorrect")
+    return {"access_token": make_token(user), "token_type": "bearer", "user": {"username": user.username, "display_name": user.display_name, "role": user.role, "tenant": db.get(Tenant, user.tenant_id).name}}
+
+
+@app.get("/api/v1/me")
+def me(user: User = Depends(current_user), db: Session = Depends(db_session)):
+    return {"id": user.id, "username": user.username, "display_name": user.display_name, "role": user.role, "employee_no": user.employee_no, "tenant": db.get(Tenant, user.tenant_id).name}
+
+
+@app.get("/api/v1/dashboard")
+def dashboard(user: User = Depends(current_user), db: Session = Depends(db_session)):
+    sku_query = select(SKU).where(SKU.tenant_id == user.tenant_id)
+    event_query = select(Operation).where(Operation.tenant_id == user.tenant_id)
+    if user.role == "client":
+        sku_query = sku_query.where(SKU.client_code == user.client_code)
+        event_query = event_query.where(Operation.client_code == user.client_code)
+    elif user.role == "worker":
+        event_query = event_query.where(Operation.actor_id == user.id)
+    skus = db.scalars(sku_query).all()
+    events = db.scalars(event_query).all()
+    pending = 0 if user.role == "client" else len(db.scalars(select(Outbox).where(Outbox.tenant_id == user.tenant_id, Outbox.state == "pending")).all())
+    return {"sku_count": len(skus), "units_on_hand": sum(s.on_hand for s in skus), "today_scans": sum(e.occurred_at.date() == utcnow().date() for e in events), "pending_erp_sync": pending, "recent": [{"id": e.id, "action": e.action, "sku": e.sku, "quantity": e.quantity, "ref": e.doc_ref, "occurred_at": e.occurred_at.isoformat()} for e in sorted(events, key=lambda x: x.occurred_at, reverse=True)[:8]]}
+
+
+@app.get("/api/v1/inventory")
+def inventory(q: str = "", user: User = Depends(current_user), db: Session = Depends(db_session)):
+    statement = select(SKU).where(SKU.tenant_id == user.tenant_id)
+    if user.role == "client":
+        statement = statement.where(SKU.client_code == user.client_code)
+    if q:
+        pattern = f"%{q}%"
+        statement = statement.where((SKU.sku.ilike(pattern)) | (SKU.title.ilike(pattern)) | (SKU.barcode.ilike(pattern)) | (SKU.fnsku.ilike(pattern)))
+    return [{"id": x.id, "sku": x.sku, "title": x.title, "barcode": x.barcode, "fnsku": x.fnsku, "client_code": x.client_code, "location": x.location, "on_hand": x.on_hand} for x in db.scalars(statement.order_by(SKU.sku))]
+
+
+@app.post("/api/v1/inventory", status_code=201)
+def create_sku(body: SKUIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    sku = SKU(tenant_id=user.tenant_id, **body.model_dump())
+    db.add(sku)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(409, "SKU already exists in this warehouse")
+    return {"id": sku.id, "sku": sku.sku, "on_hand": sku.on_hand}
+
+
+@app.get("/api/v1/clients")
+def clients(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    return sorted({s.client_code for s in tenant_query(db, SKU, user).all() if s.client_code})
+
+
+@app.post("/api/v1/scans", status_code=201)
+def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    prior = db.scalar(select(Operation).where(Operation.tenant_id == user.tenant_id, Operation.external_ref == body.event_id))
+    if prior:
+        return {"id": prior.id, "duplicate": True, "inventory_delta": 0}
+    if body.quantity < 0 and body.action not in {"count_adjust"}:
+        raise HTTPException(422, "Use count adjustment for negative quantity")
+    if body.action in {"receipt", "return", "ship", "count_adjust"} and body.quantity == 0:
+        raise HTTPException(422, "Inventory-changing events require a non-zero quantity")
+    if body.action in {"dock_in", "dock_out"} and not body.location.strip():
+        raise HTTPException(422, "Dock events require a dock/location code")
+    if body.action in {"dock_in", "dock_out", "vehicle_checkin", "vehicle_dispatch"} and not body.doc_ref.strip():
+        raise HTTPException(422, "Vehicle/dock events require a vehicle or reference number")
+    if body.action in {"receipt", "putaway", "count", "count_adjust", "pick", "pack", "ship", "return", "transfer"} and not body.sku.strip():
+        raise HTTPException(422, "This operation requires a scanned SKU/barcode/FNSKU")
+    if body.action in {"putaway", "transfer"} and not body.location.strip():
+        raise HTTPException(422, "Putaway/transfer requires the destination location")
+    if body.action in {"pick", "pack", "transfer"} and body.quantity <= 0:
+        raise HTTPException(422, "This operation requires a positive quantity")
+    sku = None
+    if body.sku:
+        matches = db.scalars(select(SKU).where(SKU.tenant_id == user.tenant_id,
+            (SKU.sku == body.sku) | (SKU.barcode == body.sku) | (SKU.fnsku == body.sku))).all()
+        if len(matches) > 1:
+            raise HTTPException(409, "Scanned code matches more than one SKU; ask an admin to resolve duplicate barcodes")
+        sku = matches[0] if matches else None
+        if not sku:
+            raise HTTPException(404, "SKU not found in this warehouse")
+        if body.client_code and sku.client_code and body.client_code != sku.client_code:
+            raise HTTPException(403, "Client code does not match this SKU")
+    delta = body.quantity if body.action in {"receipt", "return"} else -body.quantity if body.action == "ship" else body.quantity if body.action == "count_adjust" else 0
+    event = Operation(tenant_id=user.tenant_id, external_ref=body.event_id, actor_id=user.id,
+        employee_no=user.employee_no, action=body.action, sku=sku.sku if sku else "", quantity=body.quantity,
+        error_qty=body.error_qty, doc_ref=body.doc_ref[:160], client_code=body.client_code or (sku.client_code if sku else ""),
+        location=body.location or (sku.location if sku else ""), notes=body.notes[:2000])
+    if body.action == "count" and sku:
+        event.notes = (event.notes + f"; counted={body.quantity}; variance={body.quantity - sku.on_hand}").strip("; ")
+    db.add(event)
+    location_change = sku and body.action in {"putaway", "transfer"} and body.location.strip()
+    if sku and (delta or location_change):
+        values = {"on_hand": SKU.on_hand + delta, "updated_at": utcnow()}
+        if location_change:
+            values["location"] = body.location.strip()[:120]
+        result = db.execute(update(SKU).where(SKU.id == sku.id, SKU.tenant_id == user.tenant_id,
+            SKU.on_hand + delta >= 0).values(**values).execution_options(synchronize_session=False))
+        if result.rowcount != 1:
+            db.rollback()
+            raise HTTPException(409, "Insufficient stock; negative inventory is blocked")
+    db.flush()
+    db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
+    event_id = event.id
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        prior = db.scalar(select(Operation).where(Operation.tenant_id == user.tenant_id, Operation.external_ref == body.event_id))
+        if prior:
+            return {"id": prior.id, "duplicate": True, "inventory_delta": 0}
+        raise
+    if sku:
+        db.refresh(sku)
+    return {"id": event_id, "duplicate": False, "inventory_delta": delta, "on_hand": sku.on_hand if sku else None}
+
+
+@app.get("/api/v1/operations")
+def operations(limit: int = Query(100, ge=1, le=500), user: User = Depends(current_user), db: Session = Depends(db_session)):
+    statement = select(Operation).where(Operation.tenant_id == user.tenant_id)
+    if user.role == "client":
+        statement = statement.where(Operation.client_code == user.client_code)
+    elif user.role == "worker":
+        statement = statement.where(Operation.actor_id == user.id)
+    rows = db.scalars(statement.order_by(Operation.occurred_at.desc()).limit(limit)).all()
+    return [{"id": r.id, "event_id": r.external_ref, "employee_no": r.employee_no, "action": r.action, "sku": r.sku, "quantity": r.quantity, "error_qty": r.error_qty, "doc_ref": r.doc_ref, "client_code": r.client_code, "location": r.location, "notes": r.notes, "occurred_at": r.occurred_at.isoformat()} for r in rows]
+
+
+@app.get("/api/v1/yard")
+def yard(user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    """Current dock/vehicle state is derived from immutable arrival/departure scans."""
+    statement = select(Operation).where(Operation.tenant_id == user.tenant_id,
+        Operation.action.in_(["dock_in", "dock_out", "vehicle_checkin", "vehicle_dispatch"]))
+    if user.role == "worker":
+        statement = statement.where(Operation.actor_id == user.id)
+    events = db.scalars(statement
+        .order_by(Operation.occurred_at.desc())).all()
+    docks, vehicles = {}, {}
+    for event in events:
+        if event.action in {"dock_in", "dock_out"} and event.location and event.location not in docks:
+            docks[event.location] = {"dock": event.location, "status": "occupied" if event.action == "dock_in" else "free", "vehicle": event.doc_ref, "last_event": event.occurred_at.isoformat()}
+        if event.doc_ref and event.doc_ref not in vehicles:
+            if event.action in {"vehicle_checkin", "vehicle_dispatch"}:
+                vehicles[event.doc_ref] = {"vehicle": event.doc_ref, "status": "on_site" if event.action == "vehicle_checkin" else "departed", "dock": event.location, "last_event": event.occurred_at.isoformat()}
+    return {"docks": list(docks.values()), "vehicles": list(vehicles.values())}
+
+
+@app.get("/api/v1/erp-sync")
+def erp_sync(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    rows = db.scalars(select(Outbox).where(Outbox.tenant_id == user.tenant_id).order_by(Outbox.next_attempt_at.desc()).limit(100)).all()
+    return [{"id": x.id, "operation_id": x.operation_id, "state": x.state, "attempts": x.attempts, "last_error": x.last_error, "sent_at": x.sent_at.isoformat() if x.sent_at else None} for x in rows]
+
+
+@app.post("/api/v1/erp-sync/{outbox_id}/retry")
+def retry_erp_sync(outbox_id: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    item = db.scalar(select(Outbox).where(Outbox.id == outbox_id, Outbox.tenant_id == user.tenant_id))
+    if not item:
+        raise HTTPException(404, "Sync event not found")
+    if item.state == "sent":
+        raise HTTPException(409, "This event was already accepted by ERP")
+    item.state, item.next_attempt_at, item.last_error = "pending", utcnow(), ""
+    db.commit()
+    return {"state": item.state}
+
+
+@app.put("/api/v1/settings/erp")
+def configure_erp(body: IntegrationIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    tenant = db.get(Tenant, user.tenant_id)
+    tenant.erp_warehouse_code = body.warehouse_code
+    tenant.erp_client_code = body.client_code
+    tenant.erp_key_ciphertext = encrypt_key(body.api_key)
+    blocked = db.scalars(select(Outbox).where(Outbox.tenant_id == user.tenant_id, Outbox.state == "blocked")).all()
+    for item in blocked:
+        item.state, item.next_attempt_at, item.last_error = "pending", utcnow(), ""
+    db.commit()
+    return {"connected": True, "warehouse_code": tenant.erp_warehouse_code, "client_code": tenant.erp_client_code, "ingest_url_configured": bool(ERP_INGEST_URL)}
+
+
+@app.post("/api/v1/users", status_code=201)
+def add_user(body: UserIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    if body.role not in {"admin", "client", "worker"}:
+        raise HTTPException(422, "role must be admin, client, or worker")
+    if body.role == "client" and not body.client_code.strip():
+        raise HTTPException(422, "client_code is required for client portal users")
+    record = User(tenant_id=user.tenant_id, username=body.username.strip(), display_name=body.display_name.strip(), password_hash=pwd.hash(body.password), role=body.role, employee_no=body.employee_no.strip(), client_code=body.client_code.strip())
+    db.add(record)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(409, "Username already exists for this warehouse")
+    return {"id": record.id, "username": record.username, "role": record.role, "employee_no": record.employee_no}
+
+
+@app.get("/api/v1/labels/{sku}")
+def label(sku: str, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    item = db.scalar(select(SKU).where(SKU.tenant_id == user.tenant_id, SKU.sku == sku))
+    if user.role == "client" and item and item.client_code != user.client_code:
+        item = None
+    if not item:
+        raise HTTPException(404, "SKU not found")
+    # Basic ZPL label (SKU, barcode/FNSKU, location). Barcode payload remains scanner-readable.
+    code = item.fnsku or item.barcode or item.sku
+    safe = lambda value: str(value).replace("^", " ").replace("~", " ")[:100]
+    zpl = f"^XA^PW600^LL320^FO30,25^A0N,36,36^FD{safe(item.title or item.sku)}^FS^FO30,80^A0N,28,28^FDSKU: {safe(item.sku)}^FS^FO30,125^A0N,24,24^FDLOC: {safe(item.location)}^FS^FO30,175^BY2,2,80^BCN,80,Y,N,N^FD{safe(code)}^FS^XZ"
+    return {"format": "ZPL", "label": zpl}
+
+
+@app.get("/api/v1/clients/overview")
+def client_overview(user: User = Depends(require_roles("client", "admin")), db: Session = Depends(db_session)):
+    if user.role == "client":
+        rows = db.scalars(select(SKU).where(SKU.tenant_id == user.tenant_id, SKU.client_code == user.client_code)).all()
+        return [{"sku": x.sku, "title": x.title, "location": x.location, "on_hand": x.on_hand, "client_code": x.client_code} for x in rows]
+    return inventory(user=user, db=db)
+
+
+def bootstrap() -> None:
+    """Create the first isolated warehouse admin once, only when explicitly configured."""
+    Base.metadata.create_all(engine)
+    slug, username, password = (os.getenv(k, "") for k in ("WMS_BOOTSTRAP_TENANT", "WMS_BOOTSTRAP_ADMIN", "WMS_BOOTSTRAP_PASSWORD"))
+    if not (slug and username and password):
+        return
+    if len(password) < 12:
+        raise RuntimeError("WMS_BOOTSTRAP_PASSWORD must be at least 12 characters")
+    with SessionLocal() as db:
+        if db.scalar(select(Tenant).where(Tenant.slug == slug.strip().lower())):
+            return
+        tenant = Tenant(slug=slug.strip().lower(), name=os.getenv("WMS_BOOTSTRAP_TENANT_NAME", slug))
+        db.add(tenant)
+        db.flush()
+        db.add(User(tenant_id=tenant.id, username=username, display_name="Warehouse administrator", password_hash=pwd.hash(password), role="admin"))
+        db.commit()
+
+
+bootstrap()
