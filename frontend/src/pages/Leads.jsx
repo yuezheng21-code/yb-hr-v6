@@ -72,12 +72,12 @@ export default function Leads({ token, user }) {
       </div>
 
       {sel && <LeadDrawer lead={sel} statuses={data.statuses} canWrite={canWrite} token={token}
-        onClose={() => setSel(null)} onChange={load} goQuote={() => navigate('/quotations')} goProject={id => navigate('/customer-projects?projectId=' + id)} />}
+        onClose={() => setSel(null)} onChange={load} goQuote={() => navigate('/quotations')} user={user} goProject={id => navigate('/customer-projects?projectId=' + id)} />}
     </div>
   );
 }
 
-function LeadDrawer({ lead, statuses, canWrite, token, onClose, onChange, goQuote, goProject }) {
+function LeadDrawer({ lead, statuses, canWrite, token, user, onClose, onChange, goQuote, goProject }) {
   const showToast = useToast();
   const [notes, setNotes] = useState(lead.notes || '');
   const [assigned, setAssigned] = useState(lead.assigned_to || '');
@@ -88,8 +88,13 @@ function LeadDrawer({ lead, statuses, canWrite, token, onClose, onChange, goQuot
     catch (e) { showToast(e.message, 'err'); }
   };
   const createProject = async () => {
+    let warehouse_code;
+    if (['mgr'].includes(user?.role) || user?.bound_warehouse || user?.bound_zone || user?.bound_biz_line) {
+      warehouse_code = window.prompt('请输入该项目所属的仓库代码（必须在你的管理范围内）');
+      if (warehouse_code === null) return;
+    }
     try {
-      const r = await api('/api/v1/customer-projects/from-lead/' + lead.id, { method: 'POST', token });
+      const r = await api('/api/v1/customer-projects/from-lead/' + lead.id, { method: 'POST', body: { warehouse_code: warehouse_code || null }, token });
       showToast('客户项目已关联到这条线索'); onChange(); goProject(r.id);
     } catch (e) { showToast(e.message, 'err'); }
   };
