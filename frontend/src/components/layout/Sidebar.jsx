@@ -44,7 +44,7 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
     <>
       <div className="sb-hd">
         <div className="sb-logo" aria-hidden="true"><HardHat size={17} strokeWidth={2.4} /></div>
-        <div><div className="sb-t">渊博+579</div><div className="sb-s">仓储运营系统</div></div>
+        <div><div className="sb-t">神益集团</div><div className="sb-s">高人有云：神赐无疆福，益济有缘人。</div></div>
       </div>
       <div className="nav">
         {navItems.map((n, i) => {

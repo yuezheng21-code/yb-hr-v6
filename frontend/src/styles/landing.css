@@ -239,3 +239,49 @@
   .lp-flow span { padding: 5px 8px; }
   .lp-card, .lp-pillar { padding: 20px; }
 }
+
+/* Shenyi Group: friendly industrial warehouse identity in blue */
+.lp {
+  --lp-bg: #e5f0fc;
+  --lp-bg2: #d5e8f8;
+  --lp-tx: #123552;
+  --lp-tx2: #365b78;
+  --lp-tx3: #66839d;
+  --lp-bd: #b6cde4;
+  --lp-ac: #2476c5;
+  --lp-ac2: #1763aa;
+  --lp-accent-fill: #378ce0;
+  --lp-accent-ink: #fff;
+  --lp-ok: #24835b;
+  --lp-err: #c84f55;
+  background-image:
+    linear-gradient(rgba(54,112,164,.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(54,112,164,.035) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+.lp-nav { background: color-mix(in srgb, var(--lp-bg) 92%, white); border-color: var(--lp-bd); }
+.lp-logo { background: #f3b64e; color: #16476f; border-radius: 12px 12px 12px 5px; box-shadow: 0 3px 0 rgba(0,0,0,.14); }
+.lp-brand-copy { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; line-height: 1.1; }
+.lp-brand-copy strong { font-size: 16px; }
+.lp-brand-copy small { color: var(--lp-tx3); font-size: 9px; font-weight: 650; }
+.lp-btn { min-height: 50px; height: auto; padding: 11px 22px; border-radius: 15px; font-weight: 750; box-shadow: 0 4px 0 color-mix(in srgb, var(--lp-tx) 12%, transparent); }
+.lp-btn-p { background: var(--lp-accent-fill); border-color: var(--lp-accent-fill); color: #fff; }
+.lp-btn-s { min-height: 46px; height: auto; padding: 9px 17px; font-size: 14px; }
+.lp-lang { min-height: 44px; border-radius: 12px; background: #f7fbff; border-color: var(--lp-bd); }
+.lp-hero { background-color: color-mix(in srgb, var(--lp-bg2) 55%, var(--lp-bg)); }
+.lp-card, .lp-pillar, .lp-steps, .lp-form, .lp-job { border-radius: 20px; box-shadow: 0 5px 0 rgba(36,118,197,.08), 0 14px 30px rgba(25,70,110,.10); }
+.lp-field input, .lp-field select, .lp-field textarea { min-height: 48px; border-radius: 13px; background: #f7fbff; border-color: var(--lp-bd); }
+.lp-field textarea { min-height: 100px; }
+.lp-chips button { min-height: 42px; height: auto; border-radius: 999px; padding: 7px 15px; }
+.lp-foot { background: #17476e; color: #f4f9ff; }
+.lp-foot p, .lp-foot button, .lp-foot .lp-muted { color: #d6e8f8; }
+@media (max-width: 720px) {
+  .lp-nav-in { height: 72px; }
+  .lp-brand-copy strong { font-size: 14px; }
+  .lp-brand-copy small { font-size: 8px; }
+  .lp-btn { min-height: 52px; width: 100%; }
+  .lp-nav-r .lp-btn { width: auto; }
+}
+
+.lp-motto { margin: 7px 0 6px; color: var(--lp-ac2); font-size: 14px; font-weight: 800; letter-spacing: .02em; }
+@media (max-width: 720px) { .lp-brand-copy small { display: none; } }
