@@ -51,7 +51,7 @@ export default function WMS({ token, user, mobileOnly = false }) {
     try {
       const lines = docForm.sku.trim() ? [{sku:docForm.sku.trim(), quantity:Number(docForm.quantity), bin_code:docForm.bin || null}] : [];
       const d=await api('/api/v1/wms/documents',{method:'POST',token,body:{doc_type:docForm.doc_type,business_type:docForm.business_type,warehouse_code:warehouse,owner_code:docForm.owner_code||null,source_channel:docForm.source_channel||null,external_ref:docForm.external_ref||null,lines}});
-      setSelected(d); setTab(mobileOnly?'pda':'documents'); toast('单据已创建'); await load();
+      setSelected(d); setScanForm(x=>({...x,action:({inbound:'receive',outbound:'pick',return:'inspect',count:'count',transfer:'putaway',fast_transfer:'pick'}[d.doc_type]||'receive')})); setTab(mobileOnly?'pda':'documents'); toast('单据已创建'); await load();
     } catch(e){toast(e.message,'err')} finally{setBusy(false)}
   };
   const scan = async ev => {
