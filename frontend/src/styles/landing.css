@@ -282,3 +282,6 @@
   .lp-btn { min-height: 52px; width: 100%; }
   .lp-nav-r .lp-btn { width: auto; }
 }
+
+.lp-motto { margin: 7px 0 6px; color: var(--lp-ac2); font-size: 14px; font-weight: 800; letter-spacing: .02em; }
+@media (max-width: 720px) { .lp-brand-copy small { display: none; } }
