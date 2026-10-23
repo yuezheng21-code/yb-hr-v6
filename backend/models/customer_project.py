@@ -1,7 +1,7 @@
 """Customer opportunity-to-delivery lifecycle orchestration."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
 from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, String, Text
@@ -32,7 +32,7 @@ class CustomerProject(Base):
     stage: Mapped[str] = mapped_column(String(24), nullable=False, default="qualifying", index=True)
     owner_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     delivery_model: Mapped[str] = mapped_column(String(24), nullable=False, default="unassessed")
-    target_start_date: Mapped[Optional[Date]] = mapped_column(Date, nullable=True)
+    target_start_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     qualification_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     survey_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     pilot_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
