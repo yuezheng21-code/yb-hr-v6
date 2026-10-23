@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.middleware.auth import get_current_user
 from backend.models.customer_project import CustomerProject, CustomerProjectEvent
-from backend.models.delivery import CustomerContract, WorkPackage
+from backend.models.domain import CustomerContract, WorkPackage
 from backend.models.finance import Customer
 from backend.models.quotation import Quotation
 from backend.models.user import User
@@ -290,6 +290,9 @@ def create_from_lead(lead_id: int, user: User = Depends(get_current_user), db: S
     lead = db.get(Lead, lead_id)
     if lead is None:
         raise HTTPException(404, "Lead not found")
+    visible = _visible_codes(db, user)
+    if visible is not None:
+        raise HTTPException(422, "请由有客户项目范围权限的负责人先分配目标仓库，再将线索转为项目")
     existing = db.scalar(select(CustomerProject).where(CustomerProject.lead_id == lead.id).limit(1))
     if existing:
         _scope_project(db, user, existing)
