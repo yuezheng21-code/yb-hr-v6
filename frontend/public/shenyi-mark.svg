@@ -1,14 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-labelledby="title">
-  <title id="title">Segen &amp; Wert Gruppe — received blessing, shared value</title>
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <!-- Quiet light above: blessing received -->
-    <path d="M48 9l2.5 5.5 5.5 2.5-5.5 2.5L48 25l-2.5-5.5L40 17l5.5-2.5z" fill="#b69b68" stroke="#b69b68" stroke-width="1"/>
-    <path d="M48 26v5" stroke="#b69b68" stroke-width="2.2"/>
-    <!-- A single value form assembled from two complementary halves -->
-    <path d="M48 32L69 44v23L48 79 27 67V44z" stroke="#17324d" stroke-width="2.5"/>
-    <path d="M48 32L27 44l21 12 21-12M48 56v23" stroke="#17324d" stroke-width="2.2"/>
-    <path d="M48 32L69 44v23L48 79V56" stroke="#b69b68" stroke-width="2.5"/>
-    <!-- A refined pallet line anchors the industrial reference -->
-    <path d="M31 83h34M36 87h24M38 79v4m10-4v4m10-4v4" stroke="#17324d" stroke-width="2.2"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">S&amp;W — Segen &amp; Wert Gruppe</title>
+  <circle cx="64" cy="64" r="57" fill="none" stroke="#b69b68" stroke-width="1.2"/>
+  <!-- A single point of light: blessing received -->
+  <path d="M64 17l2.3 5.1 5.1 2.3-5.1 2.3-2.3 5.1-2.3-5.1-5.1-2.3 5.1-2.3z" fill="#b69b68"/>
+  <path d="M64 33v8" stroke="#b69b68" stroke-width="1.2" stroke-linecap="round"/>
+  <!-- S and W joined by a gold ampersand: value made together -->
+  <text x="26" y="82" fill="#17324d" font-family="Bodoni 72, Didot, 'Times New Roman', serif" font-size="54" font-weight="400">S</text>
+  <text x="65" y="82" fill="#17324d" font-family="Bodoni 72, Didot, 'Times New Roman', serif" font-size="54" font-weight="400">W</text>
+  <text x="56" y="69" fill="#b69b68" font-family="Bodoni 72, Didot, 'Times New Roman', serif" font-size="22" font-weight="400">&amp;</text>
 </svg>
