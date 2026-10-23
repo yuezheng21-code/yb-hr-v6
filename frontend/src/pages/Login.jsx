@@ -49,8 +49,8 @@ export default function Login({ onLogin, srvReady = true, srvStatus = '', srvErr
         <div style={{ display:'flex',alignItems:'center',gap:12,marginBottom:24 }}>
           <div className="sb-logo" style={{ width:44,height:44 }}><img src="/shenyi-mark.svg" alt="" /></div>
           <div>
-            <div style={{ fontSize:17,fontWeight:600 }}>{t('login.title')}</div>
-            <div style={{ fontSize:11,color:'var(--tx3)' }}>{motto}</div>
+            <div style={{ fontSize:17,fontWeight:700 }}>神益集团</div>
+            <div style={{ fontSize:11,color:'var(--tx3)' }}>{t('login.title')} · {motto}</div>
           </div>
         </div>
 
