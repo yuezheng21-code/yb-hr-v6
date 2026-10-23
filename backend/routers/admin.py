@@ -415,3 +415,53 @@ def _user_dict(u: User, employee_id: Optional[int] = None) -> dict:
         "created_at": u.created_at.isoformat() if u.created_at else None,
         "last_login": u.last_login.isoformat() if u.last_login else None,
     }
+
+# ─── Editable Role Permission Matrix ─────────────────────────────────────────
+
+@router.get("/permission-matrix")
+def read_permission_matrix(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _admin_only(user)
+    from backend.services.access import get_permission_matrix
+    return get_permission_matrix(db)
+
+
+@router.put("/permission-matrix")
+def write_permission_matrix(
+    body: dict = Body(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _admin_only(user)
+    from backend.services.access import get_permission_matrix, normalize_permission_matrix, set_permission_matrix
+    try:
+        clean = normalize_permission_matrix(body.get("matrix"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    previous = get_permission_matrix(db)["matrix"]
+    from backend.models.system_setting import SystemSetting
+    key = "role_permission_matrix"
+    row = db.get(SystemSetting, key)
+    encoded = json.dumps(clean, ensure_ascii=False, sort_keys=True)
+    now = datetime.utcnow()
+    if row is None:
+        db.add(SystemSetting(key=key, value=encoded, updated_by=user.username, updated_at=now))
+    else:
+        row.value = encoded
+        row.updated_by = user.username
+        row.updated_at = now
+    changed = {
+        role: {"before": previous.get(role, []), "after": clean[role]}
+        for role in clean if previous.get(role, []) != clean[role]
+    }
+    if changed:
+        db.add(AuditLog(
+            username=user.username, user_display=user.display_name, action="update",
+            target_table="role_permission_matrix", target_id="roles",
+            detail=json.dumps(changed, ensure_ascii=False)[:4000],
+        ))
+    db.commit()
+    set_permission_matrix(clean)
+    return {"matrix": get_permission_matrix(db)["matrix"], "changed_roles": sorted(changed)}

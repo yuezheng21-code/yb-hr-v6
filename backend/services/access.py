@@ -62,6 +62,81 @@ ROLE_PERMISSIONS = {
 APPROVAL_TYPES = {"leave", "salary", "termination"}
 WAREHOUSE_SCOPED_ROLES = {"mgr", "wh", "regional_manager", "warehouse_manager", "team_leader"}
 
+# The editable role matrix is persisted in system_settings. Keep immutable base
+# permissions so validation can never introduce an unknown permission key.
+_BASE_ROLE_PERMISSIONS = {role: set(values) for role, values in ROLE_PERMISSIONS.items()}
+_PERMISSION_MATRIX_LOADED = False
+_PERMISSION_MATRIX_KEY = "role_permission_matrix"
+
+
+def _load_permission_matrix(db=None) -> None:
+    global _PERMISSION_MATRIX_LOADED
+    if _PERMISSION_MATRIX_LOADED:
+        return
+    _PERMISSION_MATRIX_LOADED = True
+    own_session = db is None
+    try:
+        if own_session:
+            from backend.database import SessionLocal
+            db = SessionLocal()
+        from backend.models.system_setting import SystemSetting
+        row = db.get(SystemSetting, _PERMISSION_MATRIX_KEY)
+        if row and row.value:
+            _apply_permission_matrix(json.loads(row.value))
+    except Exception:
+        # If settings cannot be read, keep safe code defaults; never fail open.
+        pass
+    finally:
+        if own_session and db is not None:
+            db.close()
+
+
+def _apply_permission_matrix(matrix: dict[str, list[str]]) -> None:
+    for role, base in _BASE_ROLE_PERMISSIONS.items():
+        if role == "admin":
+            ROLE_PERMISSIONS[role] = {"*"}
+        elif role in matrix:
+            ROLE_PERMISSIONS[role] = set(matrix[role])
+        else:
+            ROLE_PERMISSIONS[role] = set(base)
+
+
+def normalize_permission_matrix(matrix) -> dict[str, list[str]]:
+    if not isinstance(matrix, dict):
+        raise ValueError("权限矩阵格式错误")
+    expected = set(_BASE_ROLE_PERMISSIONS) - {"admin"}
+    if set(matrix) != expected:
+        raise ValueError("角色列表与系统角色不一致，请刷新后重试")
+    known = set().union(*_BASE_ROLE_PERMISSIONS.values()) - {"*"}
+    clean = {}
+    for role in sorted(expected):
+        values = matrix[role]
+        if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+            raise ValueError(f"{role} 权限必须是字符串列表")
+        unique = set(values)
+        if "*" in unique or not unique.issubset(known):
+            raise ValueError(f"{role} 包含未知或禁止授予的权限")
+        clean[role] = sorted(unique)
+    return clean
+
+
+def get_permission_matrix(db=None) -> dict:
+    _load_permission_matrix(db)
+    matrix = {role: sorted(values) for role, values in ROLE_PERMISSIONS.items()}
+    matrix["admin"] = ["*"]
+    keys = sorted(set().union(*_BASE_ROLE_PERMISSIONS.values()) - {"*"})
+    return {"matrix": matrix, "permission_keys": keys}
+
+
+def set_permission_matrix(matrix: dict) -> dict[str, list[str]]:
+    clean = normalize_permission_matrix(matrix)
+    _apply_permission_matrix(clean)
+    global _PERMISSION_MATRIX_LOADED
+    _PERMISSION_MATRIX_LOADED = True
+    return clean
+
+
+
 
 def business_date() -> date:
     """Use the operational calendar used by German warehouse teams."""
@@ -69,6 +144,7 @@ def business_date() -> date:
 
 
 def permissions(user) -> set[str]:
+    _load_permission_matrix()
     if user.role == "admin":
         return {"*"}
     if user.permissions is None:

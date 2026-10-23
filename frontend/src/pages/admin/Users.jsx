@@ -44,6 +44,11 @@ export default function Users({ token, user }) {
   const [warehouses, setWarehouses] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [employees, setEmployees] = useState([]);
+  const [permissionMatrix, setPermissionMatrix] = useState(null);
+  const [permissionKeys, setPermissionKeys] = useState([]);
+  const [matrixDraft, setMatrixDraft] = useState(null);
+  const [matrixSaving, setMatrixSaving] = useState(false);
+  const [matrixOpen, setMatrixOpen] = useState(true);
 
   const load = () => {
     setLoading(true);
@@ -56,9 +61,37 @@ export default function Users({ token, user }) {
     api('/api/v1/warehouses', { token }).then(setWarehouses).catch(() => {});
     api('/api/v1/suppliers', { token }).then(setSuppliers).catch(() => {});
     api('/api/v1/employees?limit=5000', { token }).then(setEmployees).catch(() => {});
+    api('/api/v1/admin/permission-matrix', { token }).then(data => {
+      setPermissionMatrix(data.matrix);
+      setMatrixDraft(data.matrix);
+      setPermissionKeys(data.permission_keys || []);
+    }).catch(e => showToast(e.message, 'err'));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const supName = useMemo(() => Object.fromEntries(suppliers.map(s => [s.id, s.name])), [suppliers]);
+  const matrixChanged = JSON.stringify(permissionMatrix) !== JSON.stringify(matrixDraft);
+  const toggleMatrixPermission = (roleName, permission) => setMatrixDraft(prev => ({
+    ...prev, [roleName]: prev[roleName].includes(permission)
+      ? prev[roleName].filter(value => value !== permission)
+      : [...prev[roleName], permission].sort(),
+  }));
+  const savePermissionMatrix = async () => {
+    setMatrixSaving(true);
+    try {
+      const result = await api('/api/v1/admin/permission-matrix', {
+        method: 'PUT', token, body: { matrix: matrixDraft },
+      });
+      setPermissionMatrix(result.matrix);
+      setMatrixDraft(result.matrix);
+      showToast('角色权限矩阵已保存并立即生效');
+    } catch (e) { showToast(e.message, 'err'); }
+    finally { setMatrixSaving(false); }
+  };
+  const matrixLabel = key => {
+    const known = PERMISSIONS.find(([permission]) => permission === key);
+    return known ? known[1] : key.replaceAll('.', ' · ');
+  };
+
   const employeeName = useMemo(
     () => Object.fromEntries(employees.map(e => [e.id, `${e.emp_no} · ${e.name}`])),
     [employees],
@@ -146,6 +179,41 @@ export default function Users({ token, user }) {
           <div className="mz-sub">{users.filter(u => u.is_active).length} 个启用账号 · {users.filter(u => !u.is_active).length} 个已停用</div>
         </div>
         <div className="mz-actions"><button className="mz-btn mz-btn-p" onClick={openNew}>新建用户</button></div>
+      </div>
+
+      <div className="mz-card">
+        <div className="mz-row" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <div className="mz-card-t" style={{ marginBottom: 4 }}>角色权限矩阵</div>
+            <div className="mz-muted">勾选角色可用功能；数据范围仍由账号的仓库、供应商、业务线和区域绑定控制。管理员权限固定。</div>
+          </div>
+          <div className="mz-actions">
+            <button className="mz-btn" onClick={() => setMatrixOpen(v => !v)}>{matrixOpen ? '收起矩阵' : '展开矩阵'}</button>
+            {matrixOpen && <button className="mz-btn" disabled={!matrixChanged || matrixSaving} onClick={() => setMatrixDraft(permissionMatrix)}>撤销</button>}
+            {matrixOpen && <button className="mz-btn mz-btn-p" disabled={!matrixChanged || matrixSaving} onClick={savePermissionMatrix}>{matrixSaving ? '保存中…' : '保存权限矩阵'}</button>}
+          </div>
+        </div>
+        {matrixOpen && (matrixDraft ? (
+          <div className="mz-scroll" style={{ maxHeight: '65vh', marginTop: 14 }}>
+            <table className="mz-table" style={{ minWidth: 900 }}>
+              <thead><tr><th style={{ minWidth: 210 }}>功能权限</th>{ROLES.map(r => <th key={r} style={{ minWidth: 100, textAlign: 'center' }}>{ROLE_META[r]?.label || r}</th>)}</tr></thead>
+              <tbody>
+                {permissionKeys.map(key => (
+                  <tr key={key}>
+                    <td><div style={{ fontWeight: 500 }}>{matrixLabel(key)}</div><div className="mz-muted">{key}</div></td>
+                    {ROLES.map(r => <td key={r} style={{ textAlign: 'center' }}>
+                      {r === 'admin' ? <span className="mz-muted">固定全部</span> : (
+                        <input aria-label={`${ROLE_META[r]?.label || r}：${key}`} type="checkbox"
+                          checked={matrixDraft[r]?.includes(key) || false}
+                          onChange={() => toggleMatrixPermission(r, key)} />
+                      )}
+                    </td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <Loading />)}
       </div>
 
       <div className="mz-card">
