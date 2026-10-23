@@ -26,7 +26,7 @@ Third-party WMS vendors can either post normalized events to the ERP's existing 
 - Idempotent ERP task intake for inbound, outbound, return, transfer and service jobs; task queue and release/accept/start/exception/complete transitions.
 - SKU, barcode, FNSKU, client code, location and stock balance.
 - Mobile-first scan UI for receiving, putaway, counts, picking, packing, shipment, returns, transfers, exceptions, vehicle check-in/dispatch and dock occupation/release.
-- Receipt and return increase inventory; shipment decreases inventory; negative stock is blocked. Counts and other work are recorded in the immutable operation history; a `count_adjust` event makes an explicit signed adjustment.
+- Receipt and return increase inventory; shipment decreases inventory; negative stock is blocked. Count variances enter a separate flow pool and do not change client book stock until a warehouse administrator reviews and explicitly submits them. The submitted adjustment is recorded in the immutable history and ERP outbox.
 - ZPL label generation for SKU / barcode / FNSKU and location.
 - Encrypted per-tenant ERP API keys, an asynchronous retryable outbox, and a sync status view for warehouse administrators.
 - No public sign-up; tenant creation is an offline operator command. Client accounts see only their assigned client code; workers only see their own operation history.
@@ -76,6 +76,8 @@ This repository change does not create a Render service or database. Those are s
 - `POST /api/v1/auth/login` — tenant slug + user credentials.
 - `POST /api/v1/integrations/erp/tasks` — ERP-issued task, authenticated with `X-API-Key` and `X-WMS-Tenant`.
 - `GET /api/v1/tasks`, `POST /api/v1/tasks/{id}/transition` — role-scoped task queue and worker execution transitions.
+- `GET /api/v1/flow-pool` — admin sees warehouse variances; each client sees only its own.
+- `POST /api/v1/flow-pool/{id}/review`, `POST /api/v1/flow-pool/{id}/submit` — admin-only review and explicit inventory posting.
 - `GET /api/v1/inventory`, `POST /api/v1/inventory` — tenant inventory; create is warehouse-admin only.
 - `POST /api/v1/scans` — worker/admin scan event; event IDs are idempotent.
 - `GET /api/v1/operations`, `GET /api/v1/yard` — warehouse or role-scoped views.
