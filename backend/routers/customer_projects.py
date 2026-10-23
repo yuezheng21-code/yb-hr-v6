@@ -334,6 +334,9 @@ def update_project(project_id: int, body: ProjectUpdate, user: User = Depends(ge
         values["warehouse_code"] = _validate_warehouse(db, user, values["warehouse_code"])
     if values.get("customer_id") and db.get(Customer, values["customer_id"]) is None:
         raise HTTPException(404, "Customer not found")
+    for required in ("title", "client_name"):
+        if required in values and (not isinstance(values[required], str) or not values[required].strip()):
+            raise HTTPException(422, f"{required} cannot be blank")
     if project.stage in {"live", "closed_won", "closed_lost"} and any(k in values for k in ("client_name", "site_name", "warehouse_code", "service_line")):
         raise HTTPException(409, "Live or closed project identity is locked")
     for key, value in values.items():
@@ -368,8 +371,10 @@ def update_links(project_id: int, body: LinkUpdate, user: User = Depends(get_cur
         quote = db.get(Quotation, values["quotation_id"])
         if quote is None:
             raise HTTPException(404, "Quotation not found")
-        if project.warehouse_code and quote.warehouse_code and project.warehouse_code != quote.warehouse_code:
-            raise HTTPException(422, "Quotation warehouse does not match the project")
+        if project.warehouse_code and quote.warehouse_code != project.warehouse_code:
+            raise HTTPException(422, "Quotation must be assigned to the project warehouse")
+        if quote.warehouse_code:
+            require_warehouse_scope(db, user, quote.warehouse_code)
         project.quotation_id = quote.id
     if "customer_contract_id" in values and values["customer_contract_id"] is not None:
         contract = db.get(CustomerContract, values["customer_contract_id"])
@@ -377,6 +382,11 @@ def update_links(project_id: int, body: LinkUpdate, user: User = Depends(get_cur
             raise HTTPException(404, "Customer contract not found")
         if project.customer_id and contract.customer_id != project.customer_id:
             raise HTTPException(422, "Contract customer does not match the project")
+        if project.warehouse_code and not db.scalar(select(CustomerWarehouseLink.id).where(
+            CustomerWarehouseLink.customer_id == contract.customer_id,
+            CustomerWarehouseLink.warehouse_code == project.warehouse_code,
+        )):
+            raise HTTPException(422, "Contract customer is not linked to the project warehouse")
         project.customer_contract_id = contract.id
         project.customer_id = project.customer_id or contract.customer_id
         project.delivery_model = contract.delivery_model
@@ -388,6 +398,7 @@ def update_links(project_id: int, body: LinkUpdate, user: User = Depends(get_cur
             raise HTTPException(422, "Work package customer does not match the project")
         if project.warehouse_code and package.warehouse_code != project.warehouse_code:
             raise HTTPException(422, "Work package warehouse does not match the project")
+        require_warehouse_scope(db, user, package.warehouse_code)
         project.work_package_id = package.id
         project.customer_id = project.customer_id or package.customer_id
         project.warehouse_code = project.warehouse_code or package.warehouse_code
