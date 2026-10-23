@@ -1,6 +1,6 @@
 """
-渊博579 HR V7 — FastAPI Backend (main entry point)
-PostgreSQL (Railway) / SQLite (本地开发) 自动切换
+Shenyi Group — Warehouse Operations & Workforce Services API
+PostgreSQL / SQLite automatic configuration
 """
 from __future__ import annotations
 import os, time, threading
@@ -96,7 +96,7 @@ def _init_db_background():
             start_backup_scheduler()
         except Exception as exc:
             print(f"⚠ Backup scheduler did not start: {type(exc).__name__}")
-        print("🚀 Application fully ready — V7.0")
+        print("🚀 Application fully ready — Shenyi Group operations platform")
     except Exception as exc:
         # Public summary only (shown on the login page); the full traceback is in the logs.
         err_msg = str(exc).strip().splitlines()[0][:200] if str(exc).strip() else type(exc).__name__
@@ -124,7 +124,7 @@ async def lifespan(application: FastAPI):
             _init_thread.join(timeout=30)
 
 
-app = FastAPI(title="神益集团 HR V7", version="7.0.0", lifespan=lifespan)
+app = FastAPI(title="神益集团 · 仓储运营与人力服务平台", version="7.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
