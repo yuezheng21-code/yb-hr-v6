@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Shenyi Group warehouse emblem</title>
+  <rect x="2" y="2" width="60" height="60" rx="18" fill="#17476e"/>
+  <path d="M9 23 31.8 10l23.2 13v5H9z" fill="#f3b64e" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M14 28h36v23a5 5 0 0 1-5 5H19a5 5 0 0 1-5-5z" fill="#f7fbff" stroke="#fff" stroke-width="2.5"/>
+  <path d="M21 37h7v7h-7zm15 0h7v7h-7z" fill="#9dc8e9"/>
+  <path d="M26 48h12v8H26z" fill="#2476c5"/>
+  <path d="M29 41q3 3 7 0" fill="none" stroke="#17476e" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M24 31q8-7 16 0" fill="none" stroke="#f3b64e" stroke-width="4" stroke-linecap="round"/>
+</svg>
