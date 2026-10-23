@@ -208,7 +208,7 @@ export default function Landing({ onLogin }) {
       <header className="lp-nav">
         <div className="lp-wrap lp-nav-in">
           <button className="lp-brand" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
-            <span className="lp-logo"><HardHat size={18} strokeWidth={2.3} /></span><span className="lp-brand-copy"><strong>{name}</strong><small>神赐无疆福，益济有缘人</small></span>
+            <span className="lp-logo"><HardHat size={18} strokeWidth={2.3} /></span><span className="lp-brand-copy"><strong>{name}</strong><small>高人有云：神赐无疆福，益济有缘人。</small></span>
           </button>
           <nav className={`lp-links ${menu ? 'open' : ''}`}>
             {['services', 'approach', 'business', 'jobs'].map(k => <button key={k} onClick={() => go(k)}>{t.nav[k]}</button>)}
