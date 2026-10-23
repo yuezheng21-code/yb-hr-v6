@@ -1,5 +1,5 @@
 {
-  "login.title": "Çalışan Portalı",
+  "login.title": "Birleşik sistem girişi",
   "login.admin": "Yönetici Girişi",
   "login.username": "Kullanıcı Adı",
   "login.password": "Şifre",
@@ -281,5 +281,6 @@
   "nav.leads": "Potansiyel Müşteriler",
   "login.back_site": "Web sitesine dön",
   "nav.finance": "Finans",
-  "nav.my_payslips": "Bordrolarım"
+  "nav.my_payslips": "Bordrolarım",
+  "login.access_hint": "Çalışanlar, tedarikçiler, müşteriler ve ofis kullanıcıları aynı giriş noktasını kullanır. Girişten sonra hesabın yetkili olduğu çalışma alanı açılır."
 }
