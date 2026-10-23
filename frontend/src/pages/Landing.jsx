@@ -248,6 +248,7 @@ export default function Landing({ onLogin }) {
             <span>WAREHOUSE TEAM</span>
           </div>
           <div className="lp-kicker">{t.hero.kicker}</div>
+          <div className="lp-motto">高人有云：神赐无疆福，益济有缘人。</div>
           <h1>{t.hero.title}</h1>
           <p>{t.hero.sub}</p>
           <div className="lp-cta">
