@@ -1,11 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
-  <title id="title">S&amp;Y — Segen &amp; Yi Gruppe</title>
-  <circle cx="64" cy="64" r="57" fill="none" stroke="#b69b68" stroke-width="1.2"/>
-  <!-- A single point of light: blessing received -->
-  <path d="M64 17l2.3 5.1 5.1 2.3-5.1 2.3-2.3 5.1-2.3-5.1-5.1-2.3 5.1-2.3z" fill="#b69b68"/>
-  <path d="M64 33v8" stroke="#b69b68" stroke-width="1.2" stroke-linecap="round"/>
-  <!-- Segen and Yi joined into one refined monogram; the gold ampersand is shared creation -->
-  <text x="26" y="82" fill="#17324d" font-family="Bodoni 72, Didot, 'Times New Roman', serif" font-size="54" font-weight="400">S</text>
-  <text x="65" y="82" fill="#17324d" font-family="Bodoni 72, Didot, 'Times New Roman', serif" font-size="54" font-weight="400">Y</text>
-  <text x="56" y="69" fill="#b69b68" font-family="Bodoni 72, Didot, 'Times New Roman', serif" font-size="22" font-weight="400">&amp;</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">S&amp;Y</title>
+  <desc id="desc">An interwoven S and Y: a received blessing meets at a golden point, then branches outward through shared creation.</desc>
+  <g fill="none" stroke="#142B46" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M87 27C77 18 59 17 47 24 32 33 34 45 49 52l25 11c17 8 18 21 5 31-12 9-30 9-42 0-4-3-7-7-8-11" stroke-width="5.2"/>
+    <path d="M35 27c11 10 21 20 29 28 8-8 18-18 29-28M64 55v44" stroke-width="4.4"/>
+  </g>
+  <path d="M64 47l5.2 8-5.2 8-5.2-8z" fill="#B69B68"/>
 </svg>
