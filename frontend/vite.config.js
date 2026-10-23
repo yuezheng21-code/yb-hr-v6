@@ -7,9 +7,9 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon-192.png', 'icon-512.png'],
+      includeAssets: ['icon-192.png', 'icon-512.png', 'shenyi-mark.svg'],
       manifest: {
-        name: '神益集团 · 仓储运营与人力服务',
+        name: '神益集团 · 仓储运营与人力服务平台',
         short_name: '神益集团',
         description: '神益集团仓储运营与人力服务平台',
         theme_color: '#17476e',
@@ -20,6 +20,7 @@ export default defineConfig({
         start_url: '/login',
         lang: 'zh-CN',
         icons: [
+          { src: '/shenyi-mark.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
           { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
           { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
         ],
