@@ -53,6 +53,7 @@ export default function Login({ onLogin, srvReady = true, srvStatus = '', srvErr
             <div style={{ fontSize:11,color:'var(--tx3)' }}>{t('login.title')} · {motto}</div>
           </div>
         </div>
+        <div style={{ margin:'-12px 0 18px',fontSize:12,color:'var(--tx2)',lineHeight:1.5 }}>{t('login.access_hint')}</div>
 
         {(!srvReady || isSrvError) && (
           <div style={{ marginBottom:16,padding:'8px 12px',background: isSrvError ? 'color-mix(in srgb, var(--rd) 8%, transparent)' : 'color-mix(in srgb, var(--og) 8%, transparent)',border:`1px solid ${isSrvError ? 'color-mix(in srgb, var(--rd) 25%, transparent)' : 'color-mix(in srgb, var(--og) 25%, transparent)'}`,borderRadius:'var(--R2)',display:'flex',alignItems:'center',gap:8 }}>
