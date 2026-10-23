@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useLang, LangSwitcher } from '../context/LangContext.jsx';
 import { Spinner } from '../components/Spinner.jsx';
 import { loginWithPassword } from '../services/auth.js';
-import { brandMotto } from '../brand.js';
+import { brandMotto, brandCompanyName } from '../brand.js';
 
 export default function Login({ onLogin, srvReady = true, srvStatus = '', srvErrDetail = '' }) {
   const [username, setUsername] = useState('');
@@ -11,6 +11,7 @@ export default function Login({ onLogin, srvReady = true, srvStatus = '', srvErr
   const [loading, setLoading] = useState(false);
   const { t, lang } = useLang();
   const motto = brandMotto(lang);
+  const companyName = brandCompanyName(lang);
 
   /** Translate raw db_status keys from pollHealth into localised text. */
   const statusLabel = (raw) => {
@@ -49,7 +50,7 @@ export default function Login({ onLogin, srvReady = true, srvStatus = '', srvErr
         <div style={{ display:'flex',alignItems:'center',gap:12,marginBottom:24 }}>
           <div className="sb-logo" style={{ width:44,height:44 }}><img src="/shenyi-mark.svg" alt="" /></div>
           <div>
-            <div style={{ fontSize:17,fontWeight:700 }}>神益集团</div>
+            <div style={{ fontSize:17,fontWeight:700 }}>{companyName}</div>
             <div style={{ fontSize:11,color:'var(--tx3)' }}>{t('login.title')} · {motto}</div>
           </div>
         </div>
