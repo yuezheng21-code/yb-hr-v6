@@ -47,6 +47,3 @@ from backend.models.management_reporting import ManagementReport, ManagementRepo
 from backend.models.executive import ExecutiveBriefing  # noqa: F401
 from backend.models.relationship_management import (EntityEvaluation, EntityRestriction, CustomerContractTerms, CustomerWarehouseProfile, PartnerComplianceDocument)  # noqa: F401
 __all__.extend(["ManagementReport", "ManagementReportRecipient", "ExecutiveBriefing", "EntityEvaluation", "EntityRestriction", "CustomerContractTerms", "CustomerWarehouseProfile", "PartnerComplianceDocument"])
-
-from backend.models.wms import WMSDocument, WMSInventory, WMSEvent, WMSDock, WMSVehicle  # noqa: F401
-__all__.extend(["WMSDocument", "WMSInventory", "WMSEvent", "WMSDock", "WMSVehicle"])
