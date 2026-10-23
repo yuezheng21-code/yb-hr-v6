@@ -48,7 +48,7 @@ export default function Login({ onLogin, srvReady = true, srvStatus = '', srvErr
           <div className="sb-logo" style={{ width:44,height:44,fontSize:20 }}>神</div>
           <div>
             <div style={{ fontSize:17,fontWeight:600 }}>{t('login.title')}</div>
-            <div style={{ fontSize:11,color:'var(--tx3)' }}>神赐无疆福，益济有缘人</div>
+            <div style={{ fontSize:11,color:'var(--tx3)' }}>高人有云：神赐无疆福，益济有缘人。</div>
           </div>
         </div>
 
