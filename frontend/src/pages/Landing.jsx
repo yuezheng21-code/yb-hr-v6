@@ -15,7 +15,7 @@ const T = {
       kicker: 'Personaldienstleistung · Lagerlogistik · Onsite-Management',
       title: 'Das passende Team für Ihren Lagerbetrieb.',
       sub: 'Personal und operative Unterstützung für E-Commerce, Lager und Containerabwicklung – flexibel nach Bedarf und klar organisiert.',
-      cta1: 'Unternehmen anfragen', cta2: 'Stellen ansehen',
+      cta1: 'Unternehmen anfragen', cta2: 'Stellen ansehen', cta3: 'Eigenständiges WMS',
     },
     audience: {
       title: 'Was suchen Sie?',
@@ -64,6 +64,8 @@ const T = {
     consent: 'Ich stimme der Verarbeitung meiner Angaben zur Bearbeitung meiner Anfrage zu (DSGVO). *',
     footer: { contact: 'Kontakt', staff: 'Systemzugang', imprint: 'Impressum', privacy: 'Datenschutz', rights: 'Alle Rechte vorbehalten.' },
     err: 'Senden fehlgeschlagen: ',
+    wmsMissing: 'Die eigenständige WMS-Adresse ist noch nicht konfiguriert.',
+    wmsInvalid: 'Die konfigurierte WMS-Adresse ist ungültig; HTTPS ist erforderlich.',
   },
   zh: {
     nav: { services: '服务范围', approach: '合作流程', business: '企业客户', jobs: '求职者', login: '系统登录' },
@@ -71,7 +73,7 @@ const T = {
       kicker: '仓储运营 · 人力服务 · 驻场管理',
       title: '为仓库运营匹配合适的人与团队。',
       sub: '面向电商仓、物流仓和装卸柜项目，提供派遣、项目承接及驻场运营支持。',
-      cta1: '企业需求咨询', cta2: '查看岗位',
+      cta1: '企业需求咨询', cta2: '查看岗位', cta3: 'WMS 仓储系统',
     },
     audience: {
       title: '您是企业客户，还是求职者？',
@@ -119,6 +121,8 @@ const T = {
     consent: '我同意贵公司为处理本次申请而使用我提交的信息（GDPR）。*',
     footer: { contact: '联系方式', staff: '系统登录', imprint: '法律声明', privacy: '隐私政策', rights: '版权所有。' },
     err: '提交失败：',
+    wmsMissing: '独立 WMS 地址尚未配置。',
+    wmsInvalid: 'WMS 地址无效；正式环境必须使用 HTTPS。',
   },
   en: {
     nav: { services: 'Services', approach: 'How it works', business: 'Companies', jobs: 'Candidates', login: 'System login' },
@@ -126,7 +130,7 @@ const T = {
       kicker: 'Staffing · Warehouse operations · On-site management',
       title: 'The right team for your warehouse operation.',
       sub: 'Flexible staffing and operational support for e-commerce, warehouse and container work.',
-      cta1: 'Talk to our team', cta2: 'View jobs',
+      cta1: 'Talk to our team', cta2: 'View jobs', cta3: 'WMS warehouse system',
     },
     audience: {
       title: 'What are you looking for?',
@@ -174,6 +178,8 @@ const T = {
     consent: 'I agree to the processing of my details to handle my request (GDPR). *',
     footer: { contact: 'Contact', staff: 'System access', imprint: 'Imprint', privacy: 'Privacy', rights: 'All rights reserved.' },
     err: 'Sending failed: ',
+    wmsMissing: 'The standalone WMS address is not configured yet.',
+    wmsInvalid: 'The WMS address is invalid; HTTPS is required.',
   },
 };
 const SVC_KEYS = ['amazon', 'temu', 'container', 'warehouse', 'project', 'leasing', 'operations'];
@@ -197,6 +203,17 @@ export default function Landing({ onLogin }) {
   const [info, setInfo] = useState(null);
   const [menu, setMenu] = useState(false);
   const [job, setJob] = useState(null);
+  const [wmsHint, setWmsHint] = useState('');
+  const openWms = () => {
+    const configured = import.meta.env.VITE_WMS_URL?.trim();
+    if (!configured) { setWmsHint(t.wmsMissing); return; }
+    try {
+      const target = new URL(configured);
+      if (target.protocol !== 'https:' && !(target.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(target.hostname))) throw new Error('invalid');
+      window.open(target.href, '_blank', 'noopener,noreferrer');
+      setWmsHint('');
+    } catch { setWmsHint(t.wmsInvalid); }
+  };
 
   useEffect(() => { fetch('/api/v1/public/info').then(r => (r.ok ? r.json() : null)).then(setInfo).catch(() => {}); }, []);
   useEffect(() => { document.title = `${brandCompanyName(lang)} · ${systemName}`; }, [systemName]);
@@ -256,7 +273,9 @@ export default function Landing({ onLogin }) {
           <div className="lp-cta">
             <button className="lp-btn lp-btn-p" onClick={() => go('business')}>{t.hero.cta1}</button>
             <button className="lp-btn" onClick={() => go('jobs')}>{t.hero.cta2}</button>
+            <button className="lp-btn lp-btn-p" onClick={openWms}>{t.hero.cta3} ↗</button>
           </div>
+          {wmsHint && <p className="lp-muted" role="status" style={{ marginTop: 12 }}>{wmsHint}</p>}
         </div>
       </section>
 
