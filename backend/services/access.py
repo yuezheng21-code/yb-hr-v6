@@ -21,12 +21,12 @@ ROLE_PERMISSIONS = {
            "management.report.read", "management.report.write", "relationship.scorecard.read", "relationship.scorecard.write",
            "relationship.restriction.read", "relationship.restriction.write", "relationship.restriction.review",
            "relationship.documents.read", "relationship.documents.write", "relationship.documents.verify", "relationship.documents.archive"},
-    "mgr": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate", "employees.read", "personnel.request", "personnel.approve", "changes.read", "changes.export", "hr.roster.read",
+    "mgr": {"employees.read", "personnel.request", "personnel.approve", "changes.read", "changes.export", "hr.roster.read",
             "hr.onboarding.read", "hr.onboarding.write", "hr.training.read", "hr.training.write", "hr.time.read", "hr.time.write",
             "hr.feed.operations.read", "hr.overtime.read", "management.report.read", "management.report.write",
             "relationship.scorecard.read", "relationship.scorecard.write", "relationship.restriction.read", "relationship.restriction.write",
             "relationship.documents.read"},
-    "wh": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate", "employees.read", "changes.read", "hr.roster.read", "hr.onboarding.read", "hr.onboarding.write", "hr.training.read",
+    "wh": {"employees.read", "changes.read", "hr.roster.read", "hr.onboarding.read", "hr.onboarding.write", "hr.training.read",
            "hr.training.write", "hr.time.read", "hr.feed.operations.read", "hr.overtime.read", "management.report.read",
            "relationship.scorecard.read", "relationship.scorecard.write", "relationship.restriction.read"},
     "sup": {"employees.read", "employees.export", "changes.read", "changes.export", "hr.roster.read", "hr.onboarding.read",
@@ -41,31 +41,22 @@ ROLE_PERMISSIONS = {
     "chair": {"dashboard.read", "dashboard.finance.read", "management.report.read", "management.report.write",
               "executive.briefing.read", "executive.briefing.write", "relationship.scorecard.read",
               "relationship.restriction.read", "relationship.documents.read"},
-    "operations_director": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate", "dashboard.read", "employees.read", "hr.roster.read", "hr.time.read",
+    "operations_director": {"dashboard.read", "employees.read", "hr.roster.read", "hr.time.read",
             "management.report.read", "management.report.write", "executive.briefing.read", "relationship.scorecard.read",
             "relationship.scorecard.write", "relationship.restriction.read", "relationship.restriction.write",
             "relationship.documents.read"},
-    "regional_manager": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate", "dashboard.read", "employees.read", "hr.roster.read", "hr.time.read",
+    "regional_manager": {"dashboard.read", "employees.read", "hr.roster.read", "hr.time.read",
             "management.report.read", "management.report.write", "relationship.scorecard.read", "relationship.scorecard.write",
             "relationship.restriction.read", "relationship.restriction.write", "relationship.documents.read"},
-    "warehouse_manager": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate", "dashboard.read", "employees.read", "hr.roster.read", "hr.time.read",
+    "warehouse_manager": {"dashboard.read", "employees.read", "hr.roster.read", "hr.time.read",
             "management.report.read", "management.report.write", "hr.overtime.read", "relationship.scorecard.read",
             "relationship.scorecard.write", "relationship.restriction.read", "relationship.restriction.write",
             "relationship.documents.read"},
-    "team_leader": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate", "dashboard.read", "employees.read", "hr.roster.read", "hr.time.read",
+    "team_leader": {"dashboard.read", "employees.read", "hr.roster.read", "hr.time.read",
             "management.report.read", "management.report.write", "hr.overtime.read", "relationship.scorecard.read",
             "relationship.scorecard.write", "relationship.restriction.read"},
     "worker": {"management.report.feedback", "management.report.read"},
     "client": set(),
-}
-
-WMS_ROLE_DEFAULTS = {
-    "mgr": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate"},
-    "wh": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate"},
-    "operations_director": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate"},
-    "regional_manager": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate"},
-    "warehouse_manager": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate"},
-    "team_leader": {"wms.read", "wms.write", "wms.inventory.adjust", "wms.yard.manage", "wms.labels.generate"},
 }
 
 APPROVAL_TYPES = {"leave", "salary", "termination"}
@@ -105,7 +96,7 @@ def _apply_permission_matrix(matrix: dict[str, list[str]]) -> None:
         if role == "admin":
             ROLE_PERMISSIONS[role] = {"*"}
         elif role in matrix:
-            ROLE_PERMISSIONS[role] = set(matrix[role]) | WMS_ROLE_DEFAULTS.get(role, set())
+            ROLE_PERMISSIONS[role] = set(matrix[role])
         else:
             ROLE_PERMISSIONS[role] = set(base)
 
