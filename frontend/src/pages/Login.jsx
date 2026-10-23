@@ -45,10 +45,10 @@ export default function Login({ onLogin, srvReady = true, srvStatus = '', srvErr
         <div style={{ position:'absolute',top:16,right:16 }}><LangSwitcher /></div>
         <a href="/" style={{ position:'absolute',top:-32,left:0,fontSize:12,color:'var(--tx3)',textDecoration:'none' }}>← {t('login.back_site')}</a>
         <div style={{ display:'flex',alignItems:'center',gap:12,marginBottom:24 }}>
-          <div className="sb-logo" style={{ width:44,height:44,fontSize:20 }}>渊</div>
+          <div className="sb-logo" style={{ width:44,height:44,fontSize:20 }}>神</div>
           <div>
             <div style={{ fontSize:17,fontWeight:600 }}>{t('login.title')}</div>
-            <div style={{ fontSize:11,color:'var(--tx3)' }}>HR Dispatch System</div>
+            <div style={{ fontSize:11,color:'var(--tx3)' }}>神赐无疆福，益济有缘人</div>
           </div>
         </div>
 
