@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import secrets
 from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -153,7 +154,7 @@ def create_document(body: DocumentIn, user: User = Depends(get_current_user), db
         raise HTTPException(422, "业务类型或单据类型无效")
     if not body.lines and body.doc_type != "count":
         raise HTTPException(422, "至少添加一个商品行")
-    doc = WMSDocument(doc_no=f"W{datetime.utcnow():%y%m%d%H%M%S}{datetime.utcnow().microsecond // 1000:03d}",
+    doc = WMSDocument(doc_no=f"W{datetime.utcnow():%y%m%d%H%M%S}{secrets.token_hex(3).upper()}",
                       doc_type=body.doc_type, business_type=body.business_type, warehouse_code=wh.code,
                       owner_code=body.owner_code, source_channel=body.source_channel, external_ref=body.external_ref,
                       lines=body.lines, notes=body.notes, created_by=_actor(user))
@@ -270,7 +271,7 @@ def scan(doc_id: int, body: ScanIn, user: User = Depends(get_current_user), db: 
     db.add(WMSEvent(warehouse_code=doc.warehouse_code, document_id=doc.id, event_key=body.event_key,
                     event_type="discrepancy" if discrepancy else action, sku=body.sku, quantity=body.quantity,
                     from_bin=body.from_bin, to_bin=body.to_bin, reference=doc.doc_no,
-                    details={"expected_quantity": body.expected_quantity, "lot_no": body.lot_no, "fnsku": body.fnsku, "note": body.note, "disposition": body.disposition},
+                    details={"expected_quantity": body.expected_quantity, "lot_no": body.lot_no, "fnsku": body.fnsku, "note": body.note, "disposition": body.disposition, "action": action},
                     actor=_actor(user)))
     if doc.status == "planned": doc.status = "in_progress"
     try:
@@ -346,7 +347,7 @@ def report_vehicle(body: VehicleIn, user: User = Depends(get_current_user), db: 
 @router.post("/yard/vehicles/{vehicle_id}/assign/{dock_id}")
 def assign_dock(vehicle_id: int, dock_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require(user, True)
-    vehicle = db.get(WMSVehicle, vehicle_id)
+    vehicle = db.scalar(select(WMSVehicle).where(WMSVehicle.id == vehicle_id).with_for_update())
     dock = db.scalar(select(WMSDock).where(WMSDock.id == dock_id).with_for_update())
     if not vehicle or not dock or vehicle.warehouse_code != dock.warehouse_code: raise HTTPException(404, "车辆或月台不存在")
     _warehouse(db, user, vehicle.warehouse_code)
