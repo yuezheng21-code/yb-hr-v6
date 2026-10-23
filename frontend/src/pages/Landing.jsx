@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useLang } from '../context/LangContext.jsx';
-import { brandMotto, brandSystemName } from '../brand.js';
+import { brandMotto, brandSystemName, brandCompanyName, brandShortName } from '../brand.js';
 import '../styles/landing.css';
 
 /*
@@ -199,11 +199,11 @@ export default function Landing({ onLogin }) {
   const [job, setJob] = useState(null);
 
   useEffect(() => { fetch('/api/v1/public/info').then(r => (r.ok ? r.json() : null)).then(setInfo).catch(() => {}); }, []);
-  useEffect(() => { document.title = `神益集团 · ${systemName}`; }, [systemName]);
+  useEffect(() => { document.title = `${brandCompanyName(lang)} · ${systemName}`; }, [systemName]);
 
   const go = (id) => { setMenu(false); document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' }); };
   const c = info?.company || {};
-  const name = '神益集团';
+  const name = brandShortName(lang);
 
   return (
     <div className="lp">
