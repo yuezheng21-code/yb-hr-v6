@@ -77,3 +77,42 @@ def test_scan_is_idempotent_and_shipment_cannot_make_stock_negative():
             tenant = db.scalar(select(main.Tenant).where(main.Tenant.slug == "warehouse-one"))
             assert len(db.scalars(select(main.Outbox).where(main.Outbox.tenant_id == tenant.id)).all()) == 1
 
+
+def test_erp_task_inbox_is_idempotent_and_client_scoped():
+    with TestClient(main.app) as client:
+        admin_token = token(client, "warehouse-one", "admin", "Admin-password-123!")
+        admin_headers = {"Authorization": f"Bearer {admin_token}"}
+        api_key = "warehouse-one-test-integration-key"
+        saved = client.put("/api/v1/settings/erp", headers=admin_headers,
+                           json={"api_key": api_key, "warehouse_code": "WH-ONE", "client_code": ""})
+        assert saved.status_code == 200
+        payload = {"external_ref": "ERP-IN-1001", "client_code": "CLIENT-A", "kind": "inbound",
+                   "priority": 10, "payload": {"asn": "ASN-1001", "lines": [{"sku": "SKU-A", "qty": 4}]}}
+        auth = {"X-API-Key": api_key, "X-WMS-Tenant": "warehouse-one"}
+        first = client.post("/api/v1/integrations/erp/tasks", headers=auth, json=payload)
+        duplicate = client.post("/api/v1/integrations/erp/tasks", headers=auth, json=payload)
+        assert first.status_code == 201 and first.json()["duplicate"] is False
+        assert duplicate.status_code == 201 and duplicate.json()["duplicate"] is True
+        assert client.post("/api/v1/integrations/erp/tasks", headers={**auth, "X-WMS-Tenant": "warehouse-two"}, json=payload).status_code == 401
+
+        client_token = token(client, "warehouse-one", "client", "Client-password-123!")
+        client_headers = {"Authorization": f"Bearer {client_token}"}
+        visible = client.get("/api/v1/tasks", headers=client_headers).json()
+        assert [x["external_ref"] for x in visible] == ["ERP-IN-1001"]
+        assert client.post(f"/api/v1/tasks/{first.json()['id']}/transition", headers=client_headers,
+                           json={"status": "accepted"}).status_code == 403
+
+        worker_token = token(client, "warehouse-one", "worker", "Worker-password-123!")
+        worker_headers = {"Authorization": f"Bearer {worker_token}"}
+        task_id = first.json()["id"]
+        accepted = client.post(f"/api/v1/tasks/{task_id}/transition", headers=worker_headers,
+                               json={"status": "accepted"})
+        assert accepted.status_code == 200 and accepted.json()["assigned_employee_no"] == "EMP-warehouse-one"
+        started = client.post(f"/api/v1/tasks/{task_id}/transition", headers=worker_headers,
+                              json={"status": "in_progress"})
+        completed = client.post(f"/api/v1/tasks/{task_id}/transition", headers=worker_headers,
+                                json={"status": "completed"})
+        assert started.status_code == 200 and completed.json()["status"] == "completed"
+        assert client.post(f"/api/v1/tasks/{task_id}/transition", headers=worker_headers,
+                           json={"status": "completed"}).status_code == 409
+
