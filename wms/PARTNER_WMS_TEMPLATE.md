@@ -19,7 +19,7 @@ All business lines use the same task lifecycle. A partner can enable or tailor a
 | Outbound | ERP order/task → stock reserve → wave/pick → verify/pack → carrier sort → load scan → dispatch | one-piece/FBA/Temu/TikTok/SHEIN rules, cut-off, wave size, label templates, carrier routing |
 | Returns | notice/claim → receive → identify owner → condition grade → restock/hold/dispose → close | FBA return stock, relabel, repair, photo evidence, fee rules |
 | Transfer / fast turn | transfer task → source pick → manifest/seal → in-transit → destination receipt → reconcile | cross-dock vs storage, pallet/carton handling, destination-specific labels |
-| Inventory control | bin/SKU/LPN ledger → cycle-count task → freeze affected stock → recount/review → approved adjustment | ABC frequency, blind count, tolerances, approval threshold |
+| Inventory control | bin/SKU/LPN ledger → cycle-count task → variance enters flow pool → recount/review → confirmed submission updates client book stock | ABC frequency, blind count, tolerances, approval threshold |
 | Yard / dock | appointment → vehicle check-in → dock assignment → unload/load → release → departure | slot capacity, dock map, detention rules, carrier and vehicle fields |
 | Value-added work | service task → labor/material scans → quality check → client confirmation → fee event | relabel, repack, assembly, photos, measured labor and charge codes |
 
@@ -28,6 +28,12 @@ All business lines use the same task lifecycle. A partner can enable or tailor a
 ERP/CRM sends one idempotent task per external reference to `POST /api/v1/integrations/erp/tasks`, using the warehouse-scoped API key and tenant slug. The body contains `external_ref`, `client_code`, `kind`, `priority`, `due_at` and a business-line-specific `payload`. The WMS owns warehouse execution state; ERP/CRM owns customer contracts, cross-warehouse planning, employee master data and consolidated reporting.
 
 The initial lifecycle is `released → accepted → in_progress → completed`. An active task may enter `exception`; a supervisor can return it to `in_progress` or cancel it. Worker acceptance binds the task to their ERP employee number. Each transition is recorded in the immutable operation history and queued for ERP sync. Inventory-changing scans remain separate events so an accepted task cannot silently change stock.
+
+## Count-variance flow pool
+
+A count is an observation, not an inventory adjustment. If the physical count differs from the book quantity, the signed variance is added to a warehouse flow-pool record with the client, SKU, location, book quantity, counted quantity, source event and operator. The client's book stock remains unchanged while the item is `pending_review` or `ready_to_submit`.
+
+A warehouse administrator reviews the evidence, may approve the recorded variance or a corrected amount with a reason, and then explicitly submits it. Only submission posts the adjustment to client inventory and creates the ERP `count_adjust` event. Rejected items never change stock. A repeated submission is blocked, and an adjustment that would make stock negative is rejected. Client portal users can see only their own variance records and cannot approve or submit them.
 
 ## Isolation rules
 
@@ -48,7 +54,7 @@ The initial lifecycle is `released → accepted → in_progress → completed`. 
 
 ## Current implementation boundary
 
-The template currently includes per-instance tenant pinning, isolated admin/client/worker roles, SKU inventory, scan events, ZPL item labels, ERP event outbox, task intake, task status transitions and a task center in the web UI. It is not yet a full-featured commercial WMS: reservations, detailed carton/LPN/pallet inventory, configurable workflow profiles, appointment scheduling, carrier label purchasing, marketplace-specific packing validation, guided wave optimization and an approval queue for stock discrepancies remain follow-on modules.
+The template currently includes per-instance tenant pinning, isolated admin/client/worker roles, SKU inventory, scan events, ZPL item labels, ERP event outbox, task intake, task status transitions, count-variance flow pool and a task center in the web UI. It is not yet a full-featured commercial WMS: reservations, detailed carton/LPN/pallet inventory, configurable workflow profiles, appointment scheduling, carrier label purchasing, marketplace-specific packing validation and guided wave optimization remain follow-on modules.
 
 ## Research basis
 
