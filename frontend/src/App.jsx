@@ -53,9 +53,10 @@ import PersonnelChanges from './pages/PersonnelChanges.jsx';
 import WorkerMobilePortal from './pages/WorkerMobilePortal.jsx';
 import WarehouseTerminal from './pages/WarehouseTerminal.jsx';
 import PermissionDelegation from './pages/PermissionDelegation.jsx';
+import WMS from './pages/WMS.jsx';
 
 const PATH_TO_KEY = {
-  '/': 'dashboard', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
+  '/': 'dashboard', '/wms': 'wms', '/wms-mobile': 'wms_mobile', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
   '/schedules': 'schedules', '/clock': 'clock', '/settlements': 'settlements',
   '/containers': 'containers', '/quotations': 'quotations', '/cost-calc': 'cost_calc',
   '/referrals': 'referrals',
@@ -199,6 +200,8 @@ export default function App() {
         <Route path="/client-bi" element={<ProtectedRoute><ClientBI {...props} /></ProtectedRoute>} />
         <Route path="/client-preview" element={<ProtectedRoute><ClientBI {...props} /></ProtectedRoute>} />
         <Route path="/operations" element={<ProtectedRoute><Operations {...props} /></ProtectedRoute>} />
+        <Route path="/wms" element={<ProtectedRoute><WMS {...props} /></ProtectedRoute>} />
+        <Route path="/wms-mobile" element={<ProtectedRoute><WMS {...props} mobileOnly /></ProtectedRoute>} />
         <Route path="/performance" element={<ProtectedRoute><Performance {...props} /></ProtectedRoute>} />
         <Route path="/admin" element={<ProtectedRoute><AdminDashboard {...props} /></ProtectedRoute>} />
         <Route path="/admin-workspace" element={<ProtectedRoute><AdminWorkspace {...props} /></ProtectedRoute>} />
