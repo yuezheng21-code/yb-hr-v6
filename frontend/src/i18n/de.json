@@ -1,5 +1,5 @@
 {
-  "login.title": "Mitarbeiterportal",
+  "login.title": "Einheitlicher Systemzugang",
   "login.admin": "Admin-Login",
   "login.username": "Benutzername",
   "login.password": "Passwort",
@@ -281,5 +281,6 @@
   "nav.leads": "Anfragen / Leads",
   "login.back_site": "Zur Website",
   "nav.finance": "Finanzen",
-  "nav.my_payslips": "Meine Abrechnungen"
+  "nav.my_payslips": "Meine Abrechnungen",
+  "login.access_hint": "Mitarbeiter, Lieferanten, Kunden und interne Bürokonten nutzen denselben Zugang. Nach der Anmeldung öffnet sich der jeweils berechtigte Arbeitsbereich."
 }
