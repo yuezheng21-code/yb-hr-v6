@@ -228,6 +228,9 @@ def _validate_transition(db: Session, project: CustomerProject, target: str, rea
     elif target == "contract_review":
         quote = db.get(Quotation, project.quotation_id) if project.quotation_id else None
         _need(quote is not None and quote.status in {"sent", "negotiating", "accepted"}, "关联报价需已发送或进入谈判")
+        if project.warehouse_code:
+            _need(quote.warehouse_code == project.warehouse_code, "报价仓库需与项目仓库一致")
+            require_warehouse_scope(db, user, quote.warehouse_code)
     elif target == "staffing_prep":
         _need(legal.get("review_status") == "approved", "合同/交付模式审核未通过")
         _need(project.delivery_model in {"aueg", "werkvertrag", "dienstvertrag"}, "交付模式尚未确认")
@@ -304,7 +307,7 @@ def create_from_lead(lead_id: int, body: Optional[ProjectFromLead] = None, user:
     project = CustomerProject(
         project_no=next_sequence_no(db, CustomerProject, CustomerProject.project_no, make_prefix("CP")),
         title=f"{lead.company} · {(lead.location or '客户项目')}"[:180],
-        lead_id=lead.id, quotation_id=lead.quotation_id, warehouse_code=warehouse_code,
+        lead_id=lead.id, quotation_id=lead.quotation_id if not warehouse_code else None, warehouse_code=warehouse_code,
         client_name=lead.company, site_name=lead.location,
         service_line=lead.services, target_start_date=lead.start_date,
         stage="qualifying", owner_user_id=user.id, created_by_user_id=user.id,
