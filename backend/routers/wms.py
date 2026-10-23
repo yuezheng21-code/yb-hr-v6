@@ -24,6 +24,14 @@ DOC_TYPES = {"inbound", "outbound", "return", "count", "transfer", "fast_transfe
 DOC_STATUSES = {"planned", "in_progress", "exception", "completed", "cancelled"}
 
 
+class DocumentLine(BaseModel):
+    sku: str = Field(min_length=1, max_length=120)
+    quantity: float = Field(gt=0, le=10000000)
+    fnsku: Optional[str] = None
+    lot_no: Optional[str] = None
+    bin_code: Optional[str] = None
+
+
 class DocumentIn(BaseModel):
     doc_type: str
     business_type: str
@@ -31,7 +39,7 @@ class DocumentIn(BaseModel):
     owner_code: Optional[str] = None
     source_channel: Optional[str] = None
     external_ref: Optional[str] = None
-    lines: list[dict[str, Any]] = Field(default_factory=list)
+    lines: list[DocumentLine] = Field(default_factory=list)
     notes: Optional[str] = None
 
 
@@ -169,7 +177,7 @@ def create_document(body: DocumentIn, user: User = Depends(get_current_user), db
     doc = WMSDocument(doc_no=f"W{datetime.utcnow():%y%m%d%H%M%S}{secrets.token_hex(3).upper()}",
                       doc_type=body.doc_type, business_type=body.business_type, warehouse_code=wh.code,
                       owner_code=body.owner_code, source_channel=body.source_channel, external_ref=body.external_ref,
-                      lines=body.lines, notes=body.notes, created_by=_actor(user))
+                      lines=[line.model_dump() for line in body.lines], notes=body.notes, created_by=_actor(user))
     db.add(doc)
     try:
         db.flush()
