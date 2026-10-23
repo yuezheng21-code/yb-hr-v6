@@ -24,6 +24,7 @@ export const NAV_ITEMS = [
   { key: 'finance',         icon: Banknote, labelKey: 'nav.finance',        roles: ['admin','hr','fin','sup','mgr'] },
   { key: 'my_payslips',     icon: Receipt, labelKey: 'nav.my_payslips',     roles: ['worker'] },
   { key: 'containers',      icon: Container, labelKey: 'nav.containers',       roles: ['admin','hr','wh','mgr'] },
+  { key: 'wms', icon: ScanLine, label: '仓储执行 WMS', roles: ['admin','mgr','wh','operations_director','regional_manager','warehouse_manager','team_leader'] },
   { key: 'operations',      icon: ClipboardList, labelKey: 'nav.operations',       roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'warehouse_terminal', icon: QrCode, label: '仓库终端', roles: ['admin','hr','wh','mgr'] },
   { key: 'performance',     icon: Trophy, labelKey: 'nav.performance',      roles: ['admin','wh','fin','mgr','sup','worker','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
