@@ -22,7 +22,7 @@
 .lp-nav { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--lp-bg) 88%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--lp-bd); }
 .lp-nav-in { display: flex; align-items: center; gap: 24px; height: 64px; }
 .lp-brand { display: flex; align-items: center; gap: 10px; background: none; border: none; color: var(--lp-tx); font-weight: 700; font-size: 16px; padding: 0; }
-.lp-logo { width: 32px; height: 32px; border-radius: 8px; background: var(--lp-tx); color: var(--lp-bg); display: grid; place-items: center; font-size: 15px; }
+.lp-logo { width: 32px; height: 32px; border-radius: 0; background: transparent; color: var(--lp-accent-fill); display: grid; place-items: center; font-size: 15px; }
 .lp-links { display: flex; gap: 4px; margin-left: 12px; }
 .lp-links button { background: none; border: none; color: var(--lp-tx2); padding: 8px 12px; border-radius: 6px; }
 .lp-links button:hover { color: var(--lp-tx); background: var(--lp-bg2); }
