@@ -69,7 +69,7 @@ body {
   box-shadow: 0 3px 0 rgba(0,0,0,.16);
 }
 .sb-t { color: var(--nav-tx); font-size: 14px; }
-.sb-s { color: var(--nav-tx3); font-size: 10px; white-space: nowrap; }
+.sb-s { color: var(--nav-tx3); font-size: 8.5px; letter-spacing: -.3px; white-space: nowrap; }
 .ni { min-height: 44px; height: auto; padding: 8px 11px; border-radius: 14px; color: var(--nav-tx2); }
 .ni:hover { background: rgba(255,255,255,.10); color: var(--nav-tx); }
 .ni.on {
