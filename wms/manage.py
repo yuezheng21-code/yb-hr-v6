@@ -16,6 +16,8 @@ if len(password) < 12:
     raise SystemExit("Password must contain at least 12 characters")
 with main.SessionLocal() as db:
     slug = args.slug.strip().lower()
+    if main.WMS_INSTANCE_SLUG and slug != main.WMS_INSTANCE_SLUG:
+        raise SystemExit("Tenant slug must match WMS_INSTANCE_SLUG for this warehouse instance")
     if db.scalar(select(main.Tenant).where(main.Tenant.slug == slug)):
         raise SystemExit("Tenant slug already exists")
     tenant = main.Tenant(slug=slug, name=args.name.strip())
