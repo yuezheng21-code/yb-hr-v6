@@ -1,8 +1,8 @@
 export const BRAND_MOTTOS = {
   zh: '神赐无疆福，益济有缘人。',
-  de: 'Segen ohne Grenzen – Hilfe für die Menschen, die uns begegnen.',
-  en: 'A blessing has no bounds; its measure is the good it brings.',
-  ar: 'بركةٌ بلا حدود، وخيرٌ يبلغ أهله.',
+  de: 'Empfangener Segen. Gemeinsam geschaffener Wert.',
+  en: 'Blessed from above; value created together.',
+  ar: 'بركةٌ نهبها الله لنا، وقيمةٌ نصنعها معًا.',
 };
 export const BRAND_SYSTEM_NAMES = {
   zh: '仓储运营与人力服务平台',
@@ -12,7 +12,7 @@ export const BRAND_SYSTEM_NAMES = {
 };
 const COMPANY_NAMES = {
   zh: '神益集团',
-  de: 'Segen & Hilfe Gruppe',
+  de: 'Segen & Wert Gruppe',
   en: 'Shenyi Group',
   ar: 'مجموعة شين يي',
   hu: 'Shenyi Csoport',
@@ -22,7 +22,7 @@ const COMPANY_NAMES = {
 };
 const SHORT_NAMES = {
   zh: '神益集团',
-  de: 'Segen & Hilfe',
+  de: 'Segen & Wert',
   en: 'Shenyi Group',
   ar: 'شين يي',
   hu: 'Shenyi',
