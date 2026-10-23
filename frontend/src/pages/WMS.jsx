@@ -23,7 +23,7 @@ export default function WMS({ token, user, mobileOnly = false }) {
   const [busy, setBusy] = useState(false);
   const [label, setLabel] = useState(null);
   const [docForm, setDocForm] = useState({ doc_type:'inbound', business_type:'drop_ship', owner_code:'', source_channel:'', external_ref:'', sku:'', quantity:'1', bin:'' });
-  const [scanForm, setScanForm] = useState({ action:'receive', sku:'', quantity:'1', lot_no:'', fnsku:'', from_bin:'', to_bin:'', expected_quantity:'', note:'' });
+  const [scanForm, setScanForm] = useState({ action:'receive', sku:'', quantity:'1', lot_no:'', fnsku:'', from_bin:'', to_bin:'', expected_quantity:'', note:'', disposition:'restock' });
   const [vehicleForm, setVehicleForm] = useState({ plate_no:'', carrier:'', driver_name:'', phone:'', direction:'inbound', appointment_ref:'' });
   const [dockCode, setDockCode] = useState('');
   const [labelForm, setLabelForm] = useState({ label_type:'carton', code:'', title:'神益集团', sku:'', fnsku:'', quantity:'', owner_code:'' });
@@ -99,7 +99,7 @@ export default function WMS({ token, user, mobileOnly = false }) {
   return <div style={{padding:mobileOnly?'12px 10px 28px':undefined}}>
     <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,flexWrap:'wrap',marginBottom:14}}>
       <div><h2 style={{margin:'0 0 4px',fontSize:mobileOnly?21:24}}>神益仓储执行中心</h2><div style={{color:'var(--tx3)',fontSize:12}}>一件代发 · FBA · Temu · TikTok · SHEIN · 快转 · 逆向</div></div>
-      <div style={{display:'flex',gap:8}}>{select(warehouse,e=>setWarehouse(e.target.value),meta.warehouses.map(w=>[w.code,w.name+' · '+w.code]))}<button className="b" onClick={()=>load().catch(e=>toast(e.message,'err'))} aria-label="刷新"><RefreshCw size={16}/></button></div>
+      <div style={{display:'flex',gap:8}}>{select(warehouse,e=>setWarehouse(e.target.value),meta.warehouses.map(w=>[w.code,w.name+' · '+w.code]))}<button className="b" onClick={()=>load().catch(e=>toast(e.message,'err'))} aria-label="刷新"><RefreshCw size={16}/></button><button className="b" onClick={()=>{window.location.href=mobileOnly?'/wms':'/wms-mobile'}}>{mobileOnly?'后台工作台':'手持作业端'}</button></div>
     </div>
     <div className="tb" style={{overflowX:'auto',marginBottom:14}}>{tabs.map(([key,name])=><button key={key} className={'tbn '+(tab===key?'on':'')} onClick={()=>setTab(key)}>{name}</button>)}</div>
     {tab==='overview'&&<div style={{display:'grid',gap:14}}>
@@ -113,10 +113,10 @@ export default function WMS({ token, user, mobileOnly = false }) {
       {selected&&<><div style={{...box,background:'var(--ac)',color:'#fff'}}><b style={{fontSize:20}}>{selected.doc_no}</b><div style={{marginTop:5}}>{DOC[selected.doc_type]} · {BUSINESS[selected.business_type]} · {selected.warehouse_code}</div><button className="b" style={{marginTop:10}} onClick={()=>setSelected(null)}>切换单据</button></div>
       <form onSubmit={scan} style={{...box,display:'grid',gap:12}}><h3 style={{margin:0}}><ScanLine size={19}/> 扫码作业</h3>
         {fieldEl('动作',select(scanForm.action,e=>setScanForm({...scanForm,action:e.target.value}),[['receive','收货'],['putaway','上架/移位'],['pick','拣货'],['pack','复核打包'],['ship','出库交接'],['inspect','退货质检'],['count','盘点'],['label','贴标'],['transfer','快转/转仓']]))}
-        {fieldEl('扫码 SKU / 箱号',<input autoFocus style={{...field,minHeight:54,fontSize:18}} value={scanForm.sku} onChange={e=>setScanForm({...scanForm,sku:e.target.value})} placeholder="扫描枪或输入编码" required={['receive','putaway','pick','transfer'].includes(scanForm.action)}/> )}
+        {fieldEl('扫码 SKU / 箱号',<input autoFocus style={{...field,minHeight:54,fontSize:18}} value={scanForm.sku} onChange={e=>setScanForm({...scanForm,sku:e.target.value})} placeholder="扫描枪或输入编码" required={['receive','putaway','pick','transfer','inspect'].includes(scanForm.action)}/> )}
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>{fieldEl('数量',<input style={field} type="number" min="0.01" step="any" value={scanForm.quantity} onChange={e=>setScanForm({...scanForm,quantity:e.target.value})}/>)}{fieldEl('批次',<input style={field} value={scanForm.lot_no} onChange={e=>setScanForm({...scanForm,lot_no:e.target.value})}/> )}</div>
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>{fieldEl('来源库位',<input style={field} value={scanForm.from_bin} onChange={e=>setScanForm({...scanForm,from_bin:e.target.value})}/>)}{fieldEl('目标库位',<input style={field} value={scanForm.to_bin} onChange={e=>setScanForm({...scanForm,to_bin:e.target.value})}/> )}</div>
-        {fieldEl('FNSKU / 期望数量',<div style={{display:'flex',gap:8}}><input style={field} placeholder="FNSKU" value={scanForm.fnsku} onChange={e=>setScanForm({...scanForm,fnsku:e.target.value})}/><input style={field} type="number" placeholder="应有数量" value={scanForm.expected_quantity} onChange={e=>setScanForm({...scanForm,expected_quantity:e.target.value})}/></div>)}
+        {scanForm.action==='inspect'&&fieldEl('退货质检去向',select(scanForm.disposition,e=>setScanForm({...scanForm,disposition:e.target.value}),[['restock','合格，重新上架'],['quarantine','待处理，隔离库位'],['damaged','破损，等待审批'],['dispose','报废，等待审批']]))}{fieldEl('FNSKU / 期望数量',<div style={{display:'flex',gap:8}}><input style={field} placeholder="FNSKU" value={scanForm.fnsku} onChange={e=>setScanForm({...scanForm,fnsku:e.target.value})}/><input style={field} type="number" placeholder="应有数量" value={scanForm.expected_quantity} onChange={e=>setScanForm({...scanForm,expected_quantity:e.target.value})}/></div>)}
         {fieldEl('差异备注',<input style={field} value={scanForm.note} onChange={e=>setScanForm({...scanForm,note:e.target.value})} placeholder="破损、短收、标签不符等"/> )}
         <button className="b bga" disabled={busy} style={{minHeight:52,fontSize:16}}>确认扫描并留痕</button>
         <div style={{display:'flex',gap:8}}>{selected.status==='planned'&&<button type="button" className="b" onClick={()=>status('in_progress')}>开始作业</button>}{['in_progress','exception'].includes(selected.status)&&<button type="button" className="b bga" onClick={()=>status('completed')}>完成单据</button>}<button type="button" className="b" onClick={()=>status('exception')}>标记异常</button></div>
