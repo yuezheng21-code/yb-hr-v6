@@ -9,9 +9,9 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['shenyi-mark.svg'],
       manifest: {
-        name: 'Segen & Wert Gruppe · Lagerbetrieb & Personallösungen',
-        short_name: 'Segen & Hilfe',
-        description: 'Lagerbetrieb und Personallösungen von Segen & Hilfe Gruppe',
+        name: 'Segen & Yi Gruppe · Lagerbetrieb & Personallösungen',
+        short_name: 'Segen & Yi',
+        description: 'Lagerbetrieb und Personallösungen von Segen & Yi Gruppe',
         theme_color: '#17476e',
         background_color: '#e5f0fc',
         display: 'standalone',

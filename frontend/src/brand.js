@@ -12,7 +12,7 @@ export const BRAND_SYSTEM_NAMES = {
 };
 const COMPANY_NAMES = {
   zh: '神益集团',
-  de: 'Segen & Wert Gruppe',
+  de: 'Segen & Yi Gruppe',
   en: 'Shenyi Group',
   ar: 'مجموعة شين يي',
   hu: 'Shenyi Csoport',
@@ -22,7 +22,7 @@ const COMPANY_NAMES = {
 };
 const SHORT_NAMES = {
   zh: '神益集团',
-  de: 'Segen & Wert',
+  de: 'Segen & Yi',
   en: 'Shenyi Group',
   ar: 'شين يي',
   hu: 'Shenyi',
