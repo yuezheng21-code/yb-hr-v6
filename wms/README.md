@@ -1,6 +1,6 @@
 # Segen WMS (standalone service)
 
-This directory is an independently deployable, multi-tenant warehouse application. It is not mounted inside the ERP/CRM. Each partner warehouse has a tenant, warehouse administrator, client portal accounts, worker accounts, inventory, operation history and ERP API credential. Clients are further isolated by client code.
+This directory is the reusable partner-warehouse WMS template. It is deployed as a separate service and database for each partner warehouse; it is not mounted inside the ERP/CRM. Each deployment has a warehouse administrator, client portal accounts, worker accounts, inventory, operation history and a warehouse-specific ERP API credential. Clients within that warehouse are isolated by client code. `WMS_INSTANCE_SLUG` pins a deployment to its assigned warehouse; application tenant checks remain as defense in depth.
 
 ## Architecture and data flow
 
@@ -9,11 +9,12 @@ Warehouse worker / client / warehouse admin
                  │
                  ▼
     Standalone WMS API + mobile-first web UI
-       ├── tenant-scoped inventory + event ledger
+       ├── ERP-issued warehouse task inbox
+       ├── warehouse/client-scoped inventory + event ledger
        └── retryable outbox ──X-API-Key──► ERP /api/v1/ops/ingest
 ```
 
-The WMS is the system of record for partner warehouse inventory and warehouse events. A worker scan changes the WMS ledger once and creates an outbox entry in the same database transaction. The outbox retries transient failures and sends a stable `external_ref` to the existing ERP ingestion API, which is idempotent. The worker does not enter the same operation a second time in the ERP.
+The WMS is the system of record for partner warehouse inventory and warehouse execution events. ERP/CRM can issue a warehouse task to the WMS task inbox; the warehouse owns its acceptance and execution state. A worker scan changes the WMS ledger once and creates an outbox entry in the same database transaction. The outbox retries transient failures and sends a stable `external_ref` to the existing ERP ingestion API, which is idempotent. The worker does not enter the same operation a second time in the ERP.
 
 An ERP employee number must be assigned to each worker account. Configure the WMS tenant with the ERP warehouse code and the warehouse-specific ERP API key. In the ERP, configure that key as an ingest source for the same warehouse and map worker identifiers / operation codes as needed. `receipt`, `putaway`, `count`, `pick`, `pack`, `ship`, `return`, `transfer`, `dock_in`, `dock_out`, `vehicle_checkin`, `vehicle_dispatch`, and `exception` are sent in the `op` field; create or map those operation types in the ERP for consistent reporting. Duration is reported as zero because individual scan duration is not inferred.
 
@@ -21,7 +22,8 @@ Third-party WMS vendors can either post normalized events to the ERP's existing 
 
 ## Included in this first standalone slice
 
-- Tenant-scoped warehouse admin, worker terminal, and client portal roles.
+- Per-warehouse instance pinning plus tenant-scoped warehouse admin, worker terminal, and client portal roles.
+- Idempotent ERP task intake for inbound, outbound, return, transfer and service jobs; task queue and release/accept/start/exception/complete transitions.
 - SKU, barcode, FNSKU, client code, location and stock balance.
 - Mobile-first scan UI for receiving, putaway, counts, picking, packing, shipment, returns, transfers, exceptions, vehicle check-in/dispatch and dock occupation/release.
 - Receipt and return increase inventory; shipment decreases inventory; negative stock is blocked. Counts and other work are recorded in the immutable operation history; a `count_adjust` event makes an explicit signed adjustment.
@@ -29,7 +31,7 @@ Third-party WMS vendors can either post normalized events to the ERP's existing 
 - Encrypted per-tenant ERP API keys, an asynchronous retryable outbox, and a sync status view for warehouse administrators.
 - No public sign-up; tenant creation is an offline operator command. Client accounts see only their assigned client code; workers only see their own operation history.
 
-This is a foundation for expansion. Full purchase-order/ASN orchestration, wave planning, packing rules per marketplace, carrier integrations, return disposition workflows, configurable dock appointments, and dedicated adapters for each external WMS vendor still need to be added before treating this as a mature production WMS. Dock and vehicle status here is derived from the latest scan event, not a dispatch scheduling/appointment engine.
+This is a reusable framework, not a finished commercial WMS. Reservations, carton/LPN/pallet inventory, full ASN/order-line orchestration, guided wave planning, marketplace packing rules, carrier label purchasing, return disposition, configurable dock appointments and dedicated adapters for each external WMS vendor remain follow-on modules. Dock and vehicle status here is derived from the latest scan event, not a dispatch scheduling/appointment engine. See [PARTNER_WMS_TEMPLATE.md](PARTNER_WMS_TEMPLATE.md) for the standard workflow and extension boundary.
 
 ## Local run
 
@@ -46,20 +48,20 @@ export WMS_BOOTSTRAP_TENANT=demo-warehouse
 export WMS_BOOTSTRAP_TENANT_NAME="Demo Warehouse"
 export WMS_BOOTSTRAP_ADMIN=admin
 export WMS_BOOTSTRAP_PASSWORD='change-this-demo-password'
+# For a dedicated partner deployment, pin it to its warehouse slug:
+export WMS_INSTANCE_SLUG=demo-warehouse
 uvicorn main:app --reload --port 8000
 ```
 
-Open `http://localhost:8000`. The login page requires the tenant slug, username and password. Bootstrap runs only when all three `WMS_BOOTSTRAP_*` values are set, and should be removed after the first administrator is created. To provision later warehouse tenants, set the production environment and run `python manage.py --slug ... --name ... --admin ... --admin-name ...`; the password is requested interactively.
+Open `http://localhost:8000`. For a dedicated warehouse instance, the login page reads the pinned slug from `WMS_INSTANCE_SLUG`; bootstrap must use that same slug. Bootstrap runs only when all three `WMS_BOOTSTRAP_*` values are set, and should be removed after the first administrator is created. Provision the dedicated warehouse tenant with `python manage.py --slug ... --name ... --admin ... --admin-name ...`; the password is requested interactively.
 
 For local-only use, SQLite is the default. Production must set a managed PostgreSQL `DATABASE_URL` and keep durable backups. Do not deploy with SQLite on an ephemeral container filesystem.
 
 ## Deploy as a separate Render service
 
-Create a **new Web Service** connected to this repository, set **Root Directory** to `wms`, and deploy its Dockerfile. Add a managed PostgreSQL database separately and set `DATABASE_URL` to its internal connection string. Set `WMS_JWT_SECRET`, `WMS_ENCRYPTION_KEY`, and `ERP_INGEST_URL` as secret environment values. Provision the first tenant/admin through a one-off shell/console command after deploy; remove the bootstrap credentials if you used them.
+For every partner warehouse, create a **new Web Service and a separate managed PostgreSQL database** connected to this repository, set **Root Directory** to `wms`, and deploy its Dockerfile. Set a unique `WMS_INSTANCE_SLUG`, `DATABASE_URL`, `WMS_JWT_SECRET`, and `WMS_ENCRYPTION_KEY` for that warehouse; set `ERP_INGEST_URL` to the ERP receiver. Provision the first tenant/admin through a one-off shell/console command after deploy. A sample variable file is in `.env.example`; do not use its placeholder values in production.
 
 This repository change does not create a Render service or database. Those are separate billable resources and should be provisioned after service size, region, and database plan are chosen.
-
-After the WMS gets its own HTTPS domain, set `VITE_WMS_URL` on the ERP/CRM web service and rebuild it. The ERP homepage then opens the independent WMS in a separate tab. The homepage entry is visible before configuration and reports that its address is not set yet.
 
 ## Security notes
 
@@ -72,6 +74,8 @@ After the WMS gets its own HTTPS domain, set `VITE_WMS_URL` on the ERP/CRM web s
 ## API surface
 
 - `POST /api/v1/auth/login` — tenant slug + user credentials.
+- `POST /api/v1/integrations/erp/tasks` — ERP-issued task, authenticated with `X-API-Key` and `X-WMS-Tenant`.
+- `GET /api/v1/tasks`, `POST /api/v1/tasks/{id}/transition` — role-scoped task queue and worker execution transitions.
 - `GET /api/v1/inventory`, `POST /api/v1/inventory` — tenant inventory; create is warehouse-admin only.
 - `POST /api/v1/scans` — worker/admin scan event; event IDs are idempotent.
 - `GET /api/v1/operations`, `GET /api/v1/yard` — warehouse or role-scoped views.
