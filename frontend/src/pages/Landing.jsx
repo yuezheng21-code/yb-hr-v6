@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useLang } from '../context/LangContext.jsx';
-import { HardHat } from 'lucide-react';
+import { brandMotto, brandSystemName } from '../brand.js';
 import '../styles/landing.css';
 
 /*
@@ -191,13 +191,15 @@ async function post(path, body, isForm) {
 export default function Landing({ onLogin }) {
   const { lang, setLang } = useLang();
   const L = lang === 'zh' ? 'zh' : lang === 'de' ? 'de' : 'en';
+  const motto = brandMotto(lang);
+  const systemName = brandSystemName(lang);
   const t = T[L];
   const [info, setInfo] = useState(null);
   const [menu, setMenu] = useState(false);
   const [job, setJob] = useState(null);
 
   useEffect(() => { fetch('/api/v1/public/info').then(r => (r.ok ? r.json() : null)).then(setInfo).catch(() => {}); }, []);
-  useEffect(() => { document.title = '神益集团 · 仓储运营与人力服务'; }, [info]);
+  useEffect(() => { document.title = `神益集团 · ${systemName}`; }, [systemName]);
 
   const go = (id) => { setMenu(false); document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' }); };
   const c = info?.company || {};
@@ -208,7 +210,7 @@ export default function Landing({ onLogin }) {
       <header className="lp-nav">
         <div className="lp-wrap lp-nav-in">
           <button className="lp-brand" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
-            <span className="lp-logo"><HardHat size={18} strokeWidth={2.3} /></span><span className="lp-brand-copy"><strong>{name}</strong><small>高人有云：神赐无疆福，益济有缘人。</small></span>
+            <span className="lp-logo"><img src="/shenyi-mark.svg" alt="" /></span><span className="lp-brand-copy"><strong>{name}</strong><small>{motto}</small></span>
           </button>
           <nav className={`lp-links ${menu ? 'open' : ''}`}>
             {['services', 'approach', 'business', 'jobs'].map(k => <button key={k} onClick={() => go(k)}>{t.nav[k]}</button>)}
@@ -248,7 +250,7 @@ export default function Landing({ onLogin }) {
             <span>WAREHOUSE TEAM</span>
           </div>
           <div className="lp-kicker">{t.hero.kicker}</div>
-          <div className="lp-motto">高人有云：神赐无疆福，益济有缘人。</div>
+          <div className="lp-motto">{motto}</div>
           <h1>{t.hero.title}</h1>
           <p>{t.hero.sub}</p>
           <div className="lp-cta">
