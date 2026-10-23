@@ -124,7 +124,7 @@ async def lifespan(application: FastAPI):
             _init_thread.join(timeout=30)
 
 
-app = FastAPI(title="渊博579 HR V7", version="7.0.0", lifespan=lifespan)
+app = FastAPI(title="神益集团 HR V7", version="7.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
