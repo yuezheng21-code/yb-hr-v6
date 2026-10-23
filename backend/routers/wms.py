@@ -361,5 +361,21 @@ def dispatch_vehicle(vehicle_id: int, user: User = Depends(get_current_user), db
 
 
 @router.post("/labels/generate")
-def generate_label(body: LabelIn, user: User = Depends(get_current_user)):
-    _warehouse(SessionNoop if False else None, user, body.warehouse_code)
+def generate_label(body: LabelIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _warehouse(db, user, body.warehouse_code)
+    if body.label_type not in {"sku","carton","pallet","return","fba","shipment"}:
+        raise HTTPException(422, "标签类型无效")
+    def clean(value: Optional[str]) -> str:
+        return (value or "").replace("^", " ").replace("~", " ").replace("\\", " ")[:80]
+    lines = [
+        "^XA", "^CI28", "^PW600", "^LL400",
+        "^FO30,25^A0N,32,32^FD" + clean(body.title or body.label_type.upper()) + "^FS",
+        "^FO30,75^A0N,26,26^FD" + clean(body.code) + "^FS",
+        "^FO30,120^BCN,90,Y,N,N^FD" + clean(body.code) + "^FS",
+    ]
+    if body.sku: lines.append("^FO30,245^A0N,22,22^FDSKU: " + clean(body.sku) + "^FS")
+    if body.fnsku: lines.append("^FO30,280^A0N,22,22^FDFNSKU: " + clean(body.fnsku) + "^FS")
+    if body.quantity is not None: lines.append("^FO30,315^A0N,22,22^FDQTY: " + clean(str(body.quantity)) + "^FS")
+    if body.owner_code: lines.append("^FO320,315^A0N,22,22^FDOWNER: " + clean(body.owner_code) + "^FS")
+    lines.append("^XZ")
+    return {"label_type": body.label_type, "code": body.code, "format": "ZPL", "zpl": "\n".join(lines)}
