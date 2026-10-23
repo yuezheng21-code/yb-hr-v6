@@ -7,22 +7,20 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon-192.png', 'icon-512.png', 'shenyi-mark.svg'],
+      includeAssets: ['shenyi-mark.svg'],
       manifest: {
-        name: '神益集团 · 仓储运营与人力服务平台',
-        short_name: '神益集团',
-        description: '神益集团仓储运营与人力服务平台',
+        name: 'Segen & Hilfe Gruppe · Lagerbetrieb & Personallösungen',
+        short_name: 'Segen & Hilfe',
+        description: 'Lagerbetrieb und Personallösungen von Segen & Hilfe Gruppe',
         theme_color: '#17476e',
         background_color: '#e5f0fc',
         display: 'standalone',
         orientation: 'portrait-primary',
         scope: '/',
         start_url: '/login',
-        lang: 'zh-CN',
+        lang: 'de',
         icons: [
           { src: '/shenyi-mark.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
-          { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
-          { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
         ],
       },
       workbox: {
