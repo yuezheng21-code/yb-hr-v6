@@ -39,7 +39,7 @@ from backend.services.performance import compute_performance, GROUP_BY_OPTIONS, 
 from backend.services.settlement_calc import compute_hours
 from backend.services.idempotency import existing_response, record_response
 from backend.routers.clock import _resolve_employee
-from backend.services.access import (effective_warehouse_codes, require_employee_access,
+from backend.services.access import (_active_staff_scope_filters, effective_warehouse_codes, require_employee_access,
                                      require_warehouse_scope, scoped_employee_related, scoped_employees)
 
 router = APIRouter(prefix="/api/v1/ops", tags=["operations"])
@@ -70,8 +70,20 @@ def _scope_logs(stmt, user: User, db: Session):
         stmt = stmt.where(model.employee_id == emp.id)
     else:
         stmt = scoped_employee_related(stmt, user, model.employee_id)
+    if user.role == "team_leader":
+        from backend.models.domain import StaffScopeAssignment
+        scope_filters = _active_staff_scope_filters(user)
+        assigned_packages = select(StaffScopeAssignment.work_package_id).where(
+            *scope_filters,
+            StaffScopeAssignment.staff_role == "team_leader",
+            StaffScopeAssignment.scope_type == "work_package",
+        )
+        if hasattr(model, "work_package_id"):
+            stmt = stmt.where(model.work_package_id.in_(assigned_packages))
+        else:
+            stmt = stmt.where(model.id == -1)
     visible_codes = effective_warehouse_codes(db, user)
-    if visible_codes is not None:
+    if visible_codes is not None and user.role != "team_leader":
         stmt = stmt.where(
             model.warehouse_code.in_(visible_codes) if visible_codes else model.id == -1
         )

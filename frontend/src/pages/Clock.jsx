@@ -50,6 +50,7 @@ export default function Clock({ token, user }) {
   const { t } = useLang();
   const showToast = useToast();
   const canViewRecords = hasPermission(user, 'employees.read');
+  const canReport = user?.role === 'worker';
   const ownAvailable = ownStatus === 'ready';
 
   const loadOwn = useCallback(async () => {
@@ -90,10 +91,10 @@ export default function Clock({ token, user }) {
   }, []);
 
   useEffect(() => {
-    if (!ownAvailable) return;
+    if (!ownAvailable || !canReport) return;
     api('/api/v1/ops/my', { token }).then(setMine).catch(() => setMine(null));
     api('/api/v1/ops/types?active_only=true', { token }).then(setOpTypes).catch(() => {});
-  }, [ownAvailable, token]);
+  }, [canReport, ownAvailable, token]);
 
   useEffect(() => {
     if (!canViewRecords) return;
@@ -252,7 +253,7 @@ export default function Clock({ token, user }) {
             </div>
           )}
 
-          {mine && (
+          {canReport && mine && (
             <div style={{ marginTop:24,width:'100%',maxWidth:400 }}>
               <div className="fw6" style={{ marginBottom:6 }}>个人报工（单人产量与时效）</div>
               <div className="tm" style={{ fontSize:11,lineHeight:1.7,marginBottom:8 }}>

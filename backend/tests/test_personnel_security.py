@@ -111,6 +111,7 @@ class PersonnelSecurityTests(unittest.TestCase):
             date(2026, 10, 1),
             group_by="employee",
             employee_ids={self.own.id},
+            tripartite_verified_only=False,
         )
 
         self.assertEqual([row["key"] for row in rows], [self.own.id])

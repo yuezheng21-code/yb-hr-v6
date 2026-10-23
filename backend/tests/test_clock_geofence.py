@@ -92,26 +92,23 @@ class ClockGeofenceTests(unittest.TestCase):
         self.assertIsNotNone(event.latitude)
         self.assertIsNotNone(event.distance_m)
 
-    def test_new_employee_without_credentials_gets_a_linked_account(self):
+    def test_new_employee_requires_hr_to_assign_login_credentials(self):
         admin = SimpleNamespace(
             role="admin",
+            display_name="System Admin",
             permissions=None,
             bound_supplier_id=None,
             bound_warehouse=None,
             bound_biz_line=None,
             bound_zone=None,
         )
-        response = create_employee(
-            EmployeeCreate(name="Generated Account", primary_warehouse="TEST"),
-            user=admin,
-            db=self.db,
-        )
-        employee = self.db.get(Employee, response["id"])
-        account = self.db.get(User, employee.user_id)
-
-        self.assertEqual(account.username, f"employee_{employee.id}")
-        self.assertEqual(account.account_category, "employee")
-        self.assertTrue(account.is_active)
+        with self.assertRaises(HTTPException) as error:
+            create_employee(
+                EmployeeCreate(name="Generated Account", primary_warehouse="TEST"),
+                user=admin,
+                db=self.db,
+            )
+        self.assertEqual(error.exception.status_code, 422)
 
     def test_employee_account_link_is_unique(self):
         duplicate = Employee(
@@ -229,6 +226,7 @@ class ClockGeofenceTests(unittest.TestCase):
     def test_new_employee_gets_bound_normal_login_account(self):
         admin = SimpleNamespace(
             role="admin",
+            display_name="System Admin",
             permissions=None,
             bound_supplier_id=None,
             bound_warehouse=None,

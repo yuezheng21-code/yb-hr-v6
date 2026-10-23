@@ -35,6 +35,7 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
   // Keep a separator only between two groups that both have visible items
   const navItems = user
     ? NAV_ITEMS.filter(n => n.sep || ((!n.roles || n.roles.includes(user.role)) &&
+        (n.key !== 'permission_delegation' || user.can_delegate_permissions) &&
         (!user.permissions || !NAV_PERMISSION[n.key] || user.permissions.includes(NAV_PERMISSION[n.key]))))
         .filter((n, i, arr) => !n.sep || (i > 0 && !arr[i - 1].sep && arr.slice(i + 1).some(x => !x.sep)))
     : [];

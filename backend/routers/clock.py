@@ -11,6 +11,7 @@ from datetime import date, datetime
 import json
 import math
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
@@ -30,6 +31,7 @@ router = APIRouter(prefix="/api/v1/clock", tags=["clock"])
 
 EARTH_RADIUS_M = 6_371_000.0
 MAX_LOCATION_ACCURACY_M = 200.0
+OPERATIONAL_TIMEZONE = ZoneInfo("Europe/Berlin")
 
 
 def _resolve_employee(user: User, db: Session, *, lock: bool = False) -> Employee:
@@ -183,7 +185,7 @@ def today_clocks(
     employee = _resolve_employee(user, db)
     events = db.scalars(
         select(ClockEvent)
-        .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == date.today())
+        .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == datetime.now(OPERATIONAL_TIMEZONE).date())
         .order_by(ClockEvent.id)
     ).all()
     return [_event_dict(event) for event in events]
@@ -200,7 +202,7 @@ def clock_punch(
         raise HTTPException(400, "打卡类型必须为 in 或 out")
     latitude, longitude, accuracy_m = _validate_location(body)
     employee = _resolve_employee(user, db, lock=True)
-    now = datetime.utcnow()
+    now = datetime.now(OPERATIONAL_TIMEZONE)
     assignments = _active_assignments(db, employee, now.date())
     requested_code = body.warehouse_code.strip().upper() if body.warehouse_code else None
     warehouse, distance_m = _resolve_clock_warehouse(db, employee, latitude, longitude, requested_code, now.date())
