@@ -110,6 +110,32 @@ class Operation(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class FlowPool(Base):
+    """Unposted cycle-count variance; client book stock changes only on submit."""
+    __tablename__ = "wms_flow_pool"
+    __table_args__ = (UniqueConstraint("tenant_id", "source_event_id", name="uq_wms_flow_source_event"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    sku_id: Mapped[str] = mapped_column(ForeignKey("wms_skus.id"), index=True)
+    sku: Mapped[str] = mapped_column(String(120), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), default="", index=True)
+    location: Mapped[str] = mapped_column(String(120), default="")
+    book_qty: Mapped[int] = mapped_column(Integer)
+    counted_qty: Mapped[int] = mapped_column(Integer)
+    variance_qty: Mapped[int] = mapped_column(Integer)
+    approved_qty: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    source_event_id: Mapped[str] = mapped_column(String(160))
+    doc_ref: Mapped[str] = mapped_column(String(160), default="")
+    status: Mapped[str] = mapped_column(String(24), default="pending_review", index=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(ForeignKey("wms_users.id"))
+    reviewed_by: Mapped[Optional[str]] = mapped_column(ForeignKey("wms_users.id"), nullable=True)
+    submitted_by: Mapped[Optional[str]] = mapped_column(ForeignKey("wms_users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class Outbox(Base):
     __tablename__ = "wms_erp_outbox"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -210,6 +236,19 @@ class TaskIn(BaseModel):
 class TaskTransitionIn(BaseModel):
     status: str
     note: str = Field(default="", max_length=2000)
+
+
+class FlowReviewIn(BaseModel):
+    decision: str
+    approved_qty: Optional[int] = None
+    note: str = Field(default="", max_length=2000)
+
+    @field_validator("decision")
+    @classmethod
+    def decision_supported(cls, value: str) -> str:
+        if value not in {"approve", "reject"}:
+            raise ValueError("decision must be approve or reject")
+        return value
 
 
 def db_session():
@@ -401,6 +440,97 @@ def clients(user: User = Depends(require_roles("admin")), db: Session = Depends(
     return sorted({s.client_code for s in tenant_query(db, SKU, user).all() if s.client_code})
 
 
+def flow_pool_dict(item: FlowPool) -> dict[str, Any]:
+    return {"id": item.id, "sku": item.sku, "client_code": item.client_code,
+            "location": item.location, "book_qty": item.book_qty,
+            "counted_qty": item.counted_qty, "variance_qty": item.variance_qty,
+            "approved_qty": item.approved_qty, "status": item.status,
+            "source_event_id": item.source_event_id, "doc_ref": item.doc_ref,
+            "reason": item.reason, "created_at": item.created_at.isoformat(),
+            "reviewed_at": item.reviewed_at.isoformat() if item.reviewed_at else None,
+            "submitted_at": item.submitted_at.isoformat() if item.submitted_at else None}
+
+
+@app.get("/api/v1/flow-pool")
+def list_flow_pool(status_filter: str = Query(default="", alias="status"),
+                   user: User = Depends(require_roles("admin", "client")),
+                   db: Session = Depends(db_session)):
+    statement = select(FlowPool).where(FlowPool.tenant_id == user.tenant_id)
+    if user.role == "client":
+        statement = statement.where(FlowPool.client_code == user.client_code)
+    if status_filter:
+        statement = statement.where(FlowPool.status == status_filter)
+    rows = db.scalars(statement.order_by(FlowPool.created_at.desc()).limit(500)).all()
+    return [flow_pool_dict(row) for row in rows]
+
+
+@app.post("/api/v1/flow-pool/{flow_id}/review")
+def review_flow_pool(flow_id: str, body: FlowReviewIn,
+                     user: User = Depends(require_roles("admin")),
+                     db: Session = Depends(db_session)):
+    item = db.scalar(select(FlowPool).where(FlowPool.id == flow_id,
+                                           FlowPool.tenant_id == user.tenant_id))
+    if not item:
+        raise HTTPException(404, "Flow-pool item not found")
+    if item.status != "pending_review":
+        raise HTTPException(409, "Only pending discrepancies can be reviewed")
+    if body.decision == "reject":
+        item.status = "rejected"
+        item.reason = body.note.strip() or "Discrepancy rejected after review"
+    else:
+        approved_qty = item.variance_qty if body.approved_qty is None else body.approved_qty
+        if approved_qty == 0:
+            raise HTTPException(422, "An approved adjustment cannot be zero; reject it if no change is needed")
+        if approved_qty != item.variance_qty and not body.note.strip():
+            raise HTTPException(422, "A reason is required when changing the counted variance")
+        item.approved_qty = approved_qty
+        item.reason = body.note.strip() or "Count variance verified"
+        item.status = "ready_to_submit"
+    item.reviewed_by = user.id
+    item.reviewed_at = utcnow()
+    db.commit()
+    db.refresh(item)
+    return flow_pool_dict(item)
+
+
+@app.post("/api/v1/flow-pool/{flow_id}/submit")
+def submit_flow_pool(flow_id: str, user: User = Depends(require_roles("admin")),
+                     db: Session = Depends(db_session)):
+    item = db.scalar(select(FlowPool).where(FlowPool.id == flow_id,
+                                           FlowPool.tenant_id == user.tenant_id))
+    if not item:
+        raise HTTPException(404, "Flow-pool item not found")
+    if item.status != "ready_to_submit" or item.approved_qty is None:
+        raise HTTPException(409, "Review and confirm this discrepancy before submitting")
+    delta = item.approved_qty
+    update_result = db.execute(update(SKU).where(
+        SKU.id == item.sku_id, SKU.tenant_id == user.tenant_id,
+        SKU.on_hand + delta >= 0
+    ).values(on_hand=SKU.on_hand + delta, updated_at=utcnow())
+      .execution_options(synchronize_session=False))
+    if update_result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Adjustment would make client stock negative or SKU no longer exists")
+    event = Operation(tenant_id=user.tenant_id,
+        external_ref=f"flow-submit:{item.id}", actor_id=user.id,
+        employee_no=user.employee_no, action="count_adjust", sku=item.sku,
+        quantity=delta, doc_ref=item.doc_ref or item.id, client_code=item.client_code,
+        location=item.location, notes=f"Submitted count variance {item.source_event_id}; {item.reason}")
+    db.add(event)
+    item.status = "submitted"
+    item.submitted_by = user.id
+    item.submitted_at = utcnow()
+    db.flush()
+    db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "This discrepancy was already submitted")
+    db.refresh(item)
+    return {**flow_pool_dict(item), "inventory_delta": delta}
+
+
 def task_dict(task: WorkTask) -> dict[str, Any]:
     try:
         payload = json.loads(task.payload or "{}")
@@ -513,6 +643,8 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
         raise HTTPException(422, "Putaway/transfer requires the destination location")
     if body.action in {"pick", "pack", "transfer"} and body.quantity <= 0:
         raise HTTPException(422, "This operation requires a positive quantity")
+    if body.action == "count" and body.quantity < 0:
+        raise HTTPException(422, "A physical count cannot be negative")
     sku = None
     if body.sku:
         matches = db.scalars(select(SKU).where(SKU.tenant_id == user.tenant_id,
@@ -524,13 +656,29 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
             raise HTTPException(404, "SKU not found in this warehouse")
         if body.client_code and sku.client_code and body.client_code != sku.client_code:
             raise HTTPException(403, "Client code does not match this SKU")
-    delta = body.quantity if body.action in {"receipt", "return"} else -body.quantity if body.action == "ship" else body.quantity if body.action == "count_adjust" else 0
+    count_value = body.quantity if body.action == "count" else sku.on_hand + body.quantity if sku and body.action == "count_adjust" else None
+    variance = count_value - sku.on_hand if sku and count_value is not None else 0
+    if body.action == "count_adjust" and count_value is not None and count_value < 0:
+        raise HTTPException(422, "The proposed physical count cannot be negative")
+    # A scan records the physical observation only. The client book balance is
+    # adjusted later through the reviewed and submitted flow-pool item.
+    event_action = "count" if body.action == "count_adjust" else body.action
+    event_quantity = count_value if body.action == "count_adjust" and count_value is not None else body.quantity
+    delta = body.quantity if body.action in {"receipt", "return"} else -body.quantity if body.action == "ship" else 0
     event = Operation(tenant_id=user.tenant_id, external_ref=body.event_id, actor_id=user.id,
-        employee_no=user.employee_no, action=body.action, sku=sku.sku if sku else "", quantity=body.quantity,
+        employee_no=user.employee_no, action=event_action, sku=sku.sku if sku else "", quantity=event_quantity,
         error_qty=body.error_qty, doc_ref=body.doc_ref[:160], client_code=body.client_code or (sku.client_code if sku else ""),
         location=body.location or (sku.location if sku else ""), notes=body.notes[:2000])
-    if body.action == "count" and sku:
-        event.notes = (event.notes + f"; counted={body.quantity}; variance={body.quantity - sku.on_hand}").strip("; ")
+    flow_item = None
+    if body.action in {"count", "count_adjust"} and sku:
+        event.notes = (event.notes + f"; book={sku.on_hand}; counted={count_value}; variance={variance}; client balance unchanged pending flow-pool submission").strip("; ")
+        if variance:
+            flow_item = FlowPool(tenant_id=user.tenant_id, sku_id=sku.id, sku=sku.sku,
+                client_code=sku.client_code or body.client_code, location=body.location or sku.location,
+                book_qty=sku.on_hand, counted_qty=count_value, variance_qty=variance,
+                source_event_id=body.event_id, doc_ref=body.doc_ref[:160], created_by=user.id,
+                reason=body.notes[:2000])
+            db.add(flow_item)
     db.add(event)
     location_change = sku and body.action in {"putaway", "transfer"} and body.location.strip()
     if sku and (delta or location_change):
@@ -555,7 +703,11 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
         raise
     if sku:
         db.refresh(sku)
-    return {"id": event_id, "duplicate": False, "inventory_delta": delta, "on_hand": sku.on_hand if sku else None}
+    return {"id": event_id, "duplicate": False, "inventory_delta": delta,
+            "on_hand": sku.on_hand if sku else None,
+            "pending_variance": variance,
+            "flow_pool_id": flow_item.id if flow_item else None,
+            "flow_pool_status": flow_item.status if flow_item else None}
 
 
 @app.get("/api/v1/operations")
