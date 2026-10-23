@@ -1,5 +1,5 @@
 {
-  "login.title": "Cổng nhân viên",
+  "login.title": "Đăng nhập hệ thống",
   "login.admin": "Đăng nhập Quản trị",
   "login.username": "Tên đăng nhập",
   "login.password": "Mật khẩu",
@@ -281,5 +281,6 @@
   "nav.leads": "Khách hàng tiềm năng",
   "login.back_site": "Về trang web",
   "nav.finance": "Tài chính",
-  "nav.my_payslips": "Phiếu lương của tôi"
+  "nav.my_payslips": "Phiếu lương của tôi",
+  "login.access_hint": "Nhân viên, nhà cung cấp, khách hàng và nhân sự văn phòng dùng chung một cổng đăng nhập. Sau khi xác thực, hệ thống mở không gian làm việc phù hợp với quyền của tài khoản."
 }
