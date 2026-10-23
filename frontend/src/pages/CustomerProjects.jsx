@@ -12,7 +12,7 @@ const STAGE_LABELS = {
 const NEXT = {
   qualifying: ['surveying'], surveying: ['pilot_planned', 'validated'], pilot_planned: ['pilot_running'],
   pilot_running: ['validated'], validated: ['quoting'], quoting: ['contract_review'],
-  contract_review: ['staffing_prep'], staffing_prep: ['launch_ready'], launch_ready: ['live'], live: ['closed_won'],
+  contract_review: ['staffing_prep'], staffing_prep: ['launch_ready'], launch_ready: ['live'],
   paused: ['qualifying', 'surveying', 'pilot_planned', 'pilot_running', 'validated', 'quoting', 'contract_review', 'staffing_prep', 'launch_ready', 'live'],
 };
 const SECTIONS = [
@@ -192,7 +192,7 @@ export default function CustomerProjects({ token, user }) {
             <div className="mz-grid" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(190px,1fr))', gap: 10 }}>
               {[['quotation_id', '报价单记录编号'], ['customer_contract_id', '客户合同记录编号'], ['work_package_id', '工作包记录编号']].map(([key, label]) =>
                 <form key={key} onSubmit={e => { e.preventDefault(); linkRecord(key, e.currentTarget.elements.linkid.value); }} className="mz-field">
-                  <label>{label}</label><div className="mz-row"><input className="mz-input" name="linkid" type="number" min="1" defaultValue={project[key] || ''} style={{ minWidth: 0 }} /><button className="mz-btn" disabled={busy}>关联</button></div>
+                  <label>{label}</label><div className="mz-row"><input className="mz-input" name="linkid" type="number" min="1" required defaultValue={project[key] || ''} style={{ minWidth: 0 }} /><button className="mz-btn" disabled={busy}>关联</button></div>
                 </form>)}
             </div>
           </div>}
