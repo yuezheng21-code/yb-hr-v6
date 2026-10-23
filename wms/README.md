@@ -57,7 +57,7 @@ For local-only use, SQLite is the default. Production must set a managed Postgre
 
 Create a **new Web Service** connected to this repository, set **Root Directory** to `wms`, and deploy its Dockerfile. Add a managed PostgreSQL database separately and set `DATABASE_URL` to its internal connection string. Set `WMS_JWT_SECRET`, `WMS_ENCRYPTION_KEY`, and `ERP_INGEST_URL` as secret environment values. Provision the first tenant/admin through a one-off shell/console command after deploy; remove the bootstrap credentials if you used them.
 
-This repository change does not create a Render service or database. Those are separate billable resources and should be provisioned after service size, region, and database plan are chosen.
+This repository change does not create a Render service or database. Those are separate billable resources and should be provisioned after service size, region, and database plan are chosen.\n\nAfter the WMS gets its own HTTPS domain, set `VITE_WMS_URL` on the ERP/CRM web service and rebuild it. The ERP homepage then opens the independent WMS in a separate tab. The homepage entry is visible before configuration and reports that its address is not set yet.
 
 ## Security notes
 
