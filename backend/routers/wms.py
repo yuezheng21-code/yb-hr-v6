@@ -14,10 +14,10 @@ from backend.middleware.auth import get_current_user
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.models.wms import WMSDocument, WMSInventory, WMSEvent, WMSDock, WMSVehicle
-from backend.services.access import effective_warehouse_codes
+from backend.services.access import effective_warehouse_codes, require_permission
 
 router = APIRouter(prefix="/api/v1/wms", tags=["wms"])
-WMS_ROLES = {"admin", "hr", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager", "team_leader"}
+WMS_ROLES = {"admin", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager", "team_leader"}
 WRITE_ROLES = {"admin", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager", "team_leader"}
 BUSINESS_TYPES = {"drop_ship", "fba", "temu", "tiktok", "shein", "fast_transfer", "general"}
 DOC_TYPES = {"inbound", "outbound", "return", "count", "transfer", "fast_transfer"}
@@ -52,6 +52,17 @@ class ScanIn(BaseModel):
     expected_quantity: Optional[float] = None
     note: Optional[str] = None
     disposition: Optional[str] = None
+
+
+class InventoryAdjustmentIn(BaseModel):
+    warehouse_code: str
+    sku: str = Field(min_length=1, max_length=120)
+    owner_code: Optional[str] = None
+    lot_no: Optional[str] = None
+    bin_code: Optional[str] = None
+    quantity_delta: float
+    reason: str = Field(min_length=5, max_length=500)
+    event_key: Optional[str] = Field(default=None, max_length=100)
 
 
 class VehicleIn(BaseModel):
@@ -89,6 +100,7 @@ def _actor(user: User) -> str:
 def _require(user: User, write: bool = False) -> None:
     if user.role not in (WRITE_ROLES if write else WMS_ROLES):
         raise HTTPException(403, "无权访问仓储作业模块")
+    require_permission(user, "wms.write" if write else "wms.read")
 
 
 def _warehouse(db: Session, user: User, code: str) -> Warehouse:
@@ -293,6 +305,37 @@ def inventory(warehouse_code: str, q: Optional[str] = None, user: User = Depends
             for x in db.scalars(stmt.order_by(WMSInventory.sku).limit(1000)).all()]
 
 
+@router.post("/inventory/adjust")
+def adjust_inventory(body: InventoryAdjustmentIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require(user, True)
+    require_permission(user, "wms.inventory.adjust")
+    wh = _warehouse(db, user, body.warehouse_code)
+    if not body.quantity_delta:
+        raise HTTPException(422, "调整数量不能为零")
+    if body.event_key:
+        previous = db.scalar(select(WMSEvent).where(WMSEvent.event_key == body.event_key))
+        if previous:
+            return {"ok": True, "duplicate": True, "event_id": previous.id}
+    inv = db.scalar(select(WMSInventory).where(
+        WMSInventory.warehouse_code == wh.code, WMSInventory.owner_code == body.owner_code,
+        WMSInventory.sku == body.sku, WMSInventory.lot_no == body.lot_no, WMSInventory.bin_code == body.bin_code,
+    ).with_for_update())
+    if body.quantity_delta < 0 and (not inv or inv.quantity + body.quantity_delta < inv.reserved):
+        raise HTTPException(409, "调整后库存会低于已预占数量")
+    if inv:
+        inv.quantity += body.quantity_delta
+    elif body.quantity_delta > 0:
+        inv = WMSInventory(warehouse_code=wh.code, owner_code=body.owner_code, sku=body.sku,
+                           lot_no=body.lot_no, bin_code=body.bin_code, quantity=body.quantity_delta)
+        db.add(inv)
+    db.add(WMSEvent(warehouse_code=wh.code, event_key=body.event_key, event_type="inventory_adjustment", sku=body.sku,
+                    quantity=body.quantity_delta, to_bin=body.bin_code if body.quantity_delta > 0 else None,
+                    from_bin=body.bin_code if body.quantity_delta < 0 else None,
+                    details={"reason": body.reason, "lot_no": body.lot_no, "owner_code": body.owner_code}, actor=_actor(user)))
+    db.commit()
+    return {"ok": True, "quantity": inv.quantity if inv else 0}
+
+
 @router.get("/events")
 def events(warehouse_code: str, document_id: Optional[int] = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _warehouse(db, user, warehouse_code)
@@ -318,6 +361,7 @@ def yard(warehouse_code: str, user: User = Depends(get_current_user), db: Sessio
 @router.post("/yard/docks", status_code=201)
 def create_dock(body: DockIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require(user, True)
+    require_permission(user, "wms.yard.manage")
     _warehouse(db, user, body.warehouse_code)
     if body.dock_type not in {"inbound","outbound","both"}: raise HTTPException(422, "月台类型无效")
     dock = WMSDock(warehouse_code=body.warehouse_code.upper(), dock_code=body.dock_code.strip().upper(), dock_type=body.dock_type)
@@ -331,6 +375,7 @@ def create_dock(body: DockIn, user: User = Depends(get_current_user), db: Sessio
 @router.post("/yard/vehicles", status_code=201)
 def report_vehicle(body: VehicleIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require(user, True)
+    require_permission(user, "wms.yard.manage")
     wh = _warehouse(db, user, body.warehouse_code)
     if body.direction not in {"inbound","outbound"}: raise HTTPException(422, "车辆方向无效")
     v = WMSVehicle(warehouse_code=wh.code, plate_no=body.plate_no.strip().upper(), carrier=body.carrier,
@@ -347,6 +392,7 @@ def report_vehicle(body: VehicleIn, user: User = Depends(get_current_user), db: 
 @router.post("/yard/vehicles/{vehicle_id}/assign/{dock_id}")
 def assign_dock(vehicle_id: int, dock_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require(user, True)
+    require_permission(user, "wms.yard.manage")
     vehicle = db.scalar(select(WMSVehicle).where(WMSVehicle.id == vehicle_id).with_for_update())
     dock = db.scalar(select(WMSDock).where(WMSDock.id == dock_id).with_for_update())
     if not vehicle or not dock or vehicle.warehouse_code != dock.warehouse_code: raise HTTPException(404, "车辆或月台不存在")
@@ -367,6 +413,7 @@ def assign_dock(vehicle_id: int, dock_id: int, user: User = Depends(get_current_
 @router.post("/yard/vehicles/{vehicle_id}/dispatch")
 def dispatch_vehicle(vehicle_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require(user, True)
+    require_permission(user, "wms.yard.manage")
     vehicle = db.get(WMSVehicle, vehicle_id)
     if not vehicle: raise HTTPException(404, "车辆不存在")
     _warehouse(db, user, vehicle.warehouse_code)
@@ -384,6 +431,7 @@ def dispatch_vehicle(vehicle_id: int, user: User = Depends(get_current_user), db
 @router.post("/labels/generate")
 def generate_label(body: LabelIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _warehouse(db, user, body.warehouse_code)
+    require_permission(user, "wms.labels.generate")
     if body.label_type not in {"sku","carton","pallet","return","fba","shipment"}:
         raise HTTPException(422, "标签类型无效")
     def clean(value: Optional[str]) -> str:
