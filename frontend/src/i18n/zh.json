@@ -1,5 +1,5 @@
 {
-  "login.title": "员工工作台",
+  "login.title": "统一系统登录",
   "login.admin": "管理员登录",
   "login.username": "用户名",
   "login.password": "密码",
@@ -281,5 +281,6 @@
   "nav.leads": "客户线索",
   "login.back_site": "返回官网",
   "nav.finance": "财务中心",
-  "nav.my_payslips": "我的工资条"
+  "nav.my_payslips": "我的工资条",
+  "login.access_hint": "员工、供应商、甲方及办公室账号共用此入口；登录后将按账号权限进入对应工作台。"
 }

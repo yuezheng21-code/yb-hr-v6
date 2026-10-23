@@ -10,7 +10,7 @@ import '../styles/landing.css';
 
 const T = {
   de: {
-    nav: { services: 'Leistungen', approach: 'Ablauf', business: 'Unternehmen', jobs: 'Bewerber', login: 'Login' },
+    nav: { services: 'Leistungen', approach: 'Ablauf', business: 'Unternehmen', jobs: 'Bewerber', login: 'Systemzugang' },
     hero: {
       kicker: 'Personaldienstleistung · Lagerlogistik · Onsite-Management',
       title: 'Das passende Team für Ihren Lagerbetrieb.',
@@ -62,11 +62,11 @@ const T = {
       done: 'Vielen Dank für Ihre Bewerbung! Wir melden uns telefonisch oder per WhatsApp.',
     },
     consent: 'Ich stimme der Verarbeitung meiner Angaben zur Bearbeitung meiner Anfrage zu (DSGVO). *',
-    footer: { contact: 'Kontakt', staff: 'Mitarbeiter-Login', imprint: 'Impressum', privacy: 'Datenschutz', rights: 'Alle Rechte vorbehalten.' },
+    footer: { contact: 'Kontakt', staff: 'Systemzugang', imprint: 'Impressum', privacy: 'Datenschutz', rights: 'Alle Rechte vorbehalten.' },
     err: 'Senden fehlgeschlagen: ',
   },
   zh: {
-    nav: { services: '服务范围', approach: '合作流程', business: '企业客户', jobs: '求职者', login: '员工登录' },
+    nav: { services: '服务范围', approach: '合作流程', business: '企业客户', jobs: '求职者', login: '系统登录' },
     hero: {
       kicker: '仓储运营 · 人力服务 · 驻场管理',
       title: '为仓库运营匹配合适的人与团队。',
@@ -117,11 +117,11 @@ const T = {
       done: '感谢投递！我们会通过电话或 WhatsApp 联系您。',
     },
     consent: '我同意贵公司为处理本次申请而使用我提交的信息（GDPR）。*',
-    footer: { contact: '联系方式', staff: '员工登录', imprint: '法律声明', privacy: '隐私政策', rights: '版权所有。' },
+    footer: { contact: '联系方式', staff: '系统登录', imprint: '法律声明', privacy: '隐私政策', rights: '版权所有。' },
     err: '提交失败：',
   },
   en: {
-    nav: { services: 'Services', approach: 'How it works', business: 'Companies', jobs: 'Candidates', login: 'Staff login' },
+    nav: { services: 'Services', approach: 'How it works', business: 'Companies', jobs: 'Candidates', login: 'System login' },
     hero: {
       kicker: 'Staffing · Warehouse operations · On-site management',
       title: 'The right team for your warehouse operation.',
@@ -172,7 +172,7 @@ const T = {
       done: 'Thank you for applying! We will contact you by phone or WhatsApp.',
     },
     consent: 'I agree to the processing of my details to handle my request (GDPR). *',
-    footer: { contact: 'Contact', staff: 'Staff login', imprint: 'Imprint', privacy: 'Privacy', rights: 'All rights reserved.' },
+    footer: { contact: 'Contact', staff: 'System access', imprint: 'Imprint', privacy: 'Privacy', rights: 'All rights reserved.' },
     err: 'Sending failed: ',
   },
 };

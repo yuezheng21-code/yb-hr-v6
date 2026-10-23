@@ -1,5 +1,5 @@
 {
-  "login.title": "Portal pracownika",
+  "login.title": "Jedno logowanie do systemu",
   "login.admin": "Logowanie Admina",
   "login.username": "Nazwa użytkownika",
   "login.password": "Hasło",
@@ -281,5 +281,6 @@
   "nav.leads": "Leady",
   "login.back_site": "Powrót do strony",
   "nav.finance": "Finanse",
-  "nav.my_payslips": "Moje paski płac"
+  "nav.my_payslips": "Moje paski płac",
+  "login.access_hint": "Pracownicy, dostawcy, klienci i użytkownicy biurowi korzystają z jednego logowania. Po zalogowaniu otwiera się obszar roboczy zgodny z uprawnieniami konta."
 }

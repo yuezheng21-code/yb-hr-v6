@@ -1,5 +1,5 @@
 {
-  "login.title": "Munkatársi portál",
+  "login.title": "Egységes rendszerbejelentkezés",
   "login.admin": "Rendszergazda bejelentkezés",
   "login.username": "Felhasználónév",
   "login.password": "Jelszó",
@@ -281,5 +281,6 @@
   "nav.leads": "Érdeklődők",
   "login.back_site": "Vissza a weboldalra",
   "nav.finance": "Pénzügy",
-  "nav.my_payslips": "Bérjegyzékeim"
+  "nav.my_payslips": "Bérjegyzékeim",
+  "login.access_hint": "A munkatársak, beszállítók, ügyfelek és irodai felhasználók ugyanazt a belépési pontot használják. Bejelentkezés után a fiók jogosultságainak megfelelő munkaterület nyílik meg."
 }
