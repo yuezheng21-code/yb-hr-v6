@@ -18,10 +18,9 @@ export default defineConfig({
         orientation: 'portrait-primary',
         scope: '/',
         start_url: '/login',
-        lang: 'zh-CN',
+        lang: 'de',
         icons: [
           { src: '/shenyi-mark.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
-          
         ],
       },
       workbox: {
