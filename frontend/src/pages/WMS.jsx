@@ -50,7 +50,7 @@ export default function WMS({ token, user, mobileOnly = false }) {
   const createDocument = async ev => {
     ev.preventDefault(); setBusy(true);
     try {
-      const lines = docForm.lines.trim() ? docForm.lines.split('\\n').map(row=>row.split(',').map(x=>x.trim())).filter(row=>row[0]).map(row=>({sku:row[0],quantity:Number(row[1]||1),bin_code:row[2]||null})) : (docForm.sku.trim() ? [{sku:docForm.sku.trim(), quantity:Number(docForm.quantity), bin_code:docForm.bin || null}] : []);\n      if (lines.some(line=>!Number.isFinite(line.quantity)||line.quantity<=0)) throw new Error('商品明细数量必须大于零');
+      const lines = docForm.lines.trim() ? docForm.lines.split('\n').map(row=>row.split(',').map(x=>x.trim())).filter(row=>row[0]).map(row=>({sku:row[0],quantity:Number(row[1]||1),bin_code:row[2]||null})) : (docForm.sku.trim() ? [{sku:docForm.sku.trim(), quantity:Number(docForm.quantity), bin_code:docForm.bin || null}] : []);\n      if (lines.some(line=>!Number.isFinite(line.quantity)||line.quantity<=0)) throw new Error('商品明细数量必须大于零');
       const d=await api('/api/v1/wms/documents',{method:'POST',token,body:{doc_type:docForm.doc_type,business_type:docForm.business_type,warehouse_code:warehouse,owner_code:docForm.owner_code||null,source_channel:docForm.source_channel||null,external_ref:docForm.external_ref||null,lines}});
       setSelected(d); setScanForm(x=>({...x,action:({inbound:'receive',outbound:'pick',return:'inspect',count:'count',transfer:'putaway',fast_transfer:'pick'}[d.doc_type]||'receive')})); setTab(mobileOnly?'pda':'documents'); toast('单据已创建'); await load();
     } catch(e){toast(e.message,'err')} finally{setBusy(false)}
@@ -92,8 +92,7 @@ export default function WMS({ token, user, mobileOnly = false }) {
     {fieldEl('客户 / 货主编码',<input style={field} value={docForm.owner_code} onChange={e=>setDocForm({...docForm,owner_code:e.target.value})} placeholder="按客户/货主隔离"/> )}
     {fieldEl('平台/来源',<input style={field} value={docForm.source_channel} onChange={e=>setDocForm({...docForm,source_channel:e.target.value})} placeholder="Amazon / Temu / TikTok / SHEIN"/> )}
     {fieldEl('外部单号',<input style={field} value={docForm.external_ref} onChange={e=>setDocForm({...docForm,external_ref:e.target.value})}/> )}
-    {fieldEl('SKU（首行）',<input style={field} value={docForm.sku} onChange={e=>setDocForm({...docForm,sku:e.target.value})} placeholder="盘点单可留空"/> )}
-    {fieldEl('数量',<input style={field} type="number" min="0.01" step="any" value={docForm.quantity} onChange={e=>setDocForm({...docForm,quantity:e.target.value})}/> )}
+    {fieldEl('商品明细（SKU,数量,库位；每行一条）',<textarea style={{...field,minHeight:80}} value={docForm.lines} onChange={e=>setDocForm({...docForm,lines:e.target.value})} placeholder={'SKU-001,12,A-01-01\\nSKU-002,3,B-02-04'}/>)}
     {fieldEl('目标库位',<input style={field} value={docForm.bin} onChange={e=>setDocForm({...docForm,bin:e.target.value})}/> )}
     <button className="b bga" disabled={busy} style={{alignSelf:'end',minHeight:42}}>创建作业单</button>
   </form>;
