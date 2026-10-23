@@ -197,18 +197,18 @@ export default function Landing({ onLogin }) {
   const [job, setJob] = useState(null);
 
   useEffect(() => { fetch('/api/v1/public/info').then(r => (r.ok ? r.json() : null)).then(setInfo).catch(() => {}); }, []);
-  useEffect(() => { document.title = (info?.company?.name || 'IWO') + ' · Integrated Warehouse Operations'; }, [info]);
+  useEffect(() => { document.title = '神益集团 · 仓储运营与人力服务'; }, [info]);
 
   const go = (id) => { setMenu(false); document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' }); };
   const c = info?.company || {};
-  const name = c.name || 'IWO';
+  const name = '神益集团';
 
   return (
     <div className="lp">
       <header className="lp-nav">
         <div className="lp-wrap lp-nav-in">
           <button className="lp-brand" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
-            <span className="lp-logo"><HardHat size={18} strokeWidth={2.3} /></span><span>{name}</span>
+            <span className="lp-logo"><HardHat size={18} strokeWidth={2.3} /></span><span className="lp-brand-copy"><strong>{name}</strong><small>神赐无疆福，益济有缘人</small></span>
           </button>
           <nav className={`lp-links ${menu ? 'open' : ''}`}>
             {['services', 'approach', 'business', 'jobs'].map(k => <button key={k} onClick={() => go(k)}>{t.nav[k]}</button>)}
