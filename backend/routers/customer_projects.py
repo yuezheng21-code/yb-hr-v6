@@ -103,6 +103,8 @@ def _validate_warehouse(db: Session, user: User, value: Optional[str]) -> Option
     visible = _visible_codes(db, user)
     if visible is not None and (not code or code not in visible):
         raise HTTPException(403, "A warehouse in your assigned scope is required")
+    if code:
+        return require_warehouse_scope(db, user, code)
     return code
 
 
