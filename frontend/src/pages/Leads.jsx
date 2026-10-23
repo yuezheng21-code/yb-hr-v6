@@ -72,12 +72,12 @@ export default function Leads({ token, user }) {
       </div>
 
       {sel && <LeadDrawer lead={sel} statuses={data.statuses} canWrite={canWrite} token={token}
-        onClose={() => setSel(null)} onChange={load} goQuote={() => navigate('/quotations')} />}
+        onClose={() => setSel(null)} onChange={load} goQuote={() => navigate('/quotations')} goProject={id => navigate('/customer-projects?projectId=' + id)} />}
     </div>
   );
 }
 
-function LeadDrawer({ lead, statuses, canWrite, token, onClose, onChange, goQuote }) {
+function LeadDrawer({ lead, statuses, canWrite, token, onClose, onChange, goQuote, goProject }) {
   const showToast = useToast();
   const [notes, setNotes] = useState(lead.notes || '');
   const [assigned, setAssigned] = useState(lead.assigned_to || '');
@@ -86,6 +86,12 @@ function LeadDrawer({ lead, statuses, canWrite, token, onClose, onChange, goQuot
   const update = async (body) => {
     try { await api(`/api/v1/leads/${lead.id}`, { method: 'PUT', body, token }); showToast('已更新'); onChange(); }
     catch (e) { showToast(e.message, 'err'); }
+  };
+  const createProject = async () => {
+    try {
+      const r = await api('/api/v1/customer-projects/from-lead/' + lead.id, { method: 'POST', token });
+      showToast('客户项目已关联到这条线索'); onChange(); goProject(r.id);
+    } catch (e) { showToast(e.message, 'err'); }
   };
   const quote = async () => {
     try {
@@ -123,6 +129,7 @@ function LeadDrawer({ lead, statuses, canWrite, token, onClose, onChange, goQuot
         {canWrite && (
           <div className="mz-drawer-f">
             <button className="mz-btn" disabled={notes === (lead.notes || '')} onClick={() => update({ notes })}>保存记录</button>
+            <button className="mz-btn" onClick={createProject}>创建客户项目</button>
             {lead.quotation_id
               ? <button className="mz-btn mz-btn-p" onClick={goQuote}>查看报价单</button>
               : <button className="mz-btn mz-btn-p" onClick={quote}>生成报价单</button>}
