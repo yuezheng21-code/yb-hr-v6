@@ -43,6 +43,7 @@ SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 JWT_SECRET = os.getenv("WMS_JWT_SECRET", "")
 ERP_INGEST_URL = os.getenv("ERP_INGEST_URL", "")
 FERNET_KEY = os.getenv("WMS_ENCRYPTION_KEY", "")
+WMS_INSTANCE_SLUG = os.getenv("WMS_INSTANCE_SLUG", "").strip().lower()
 pwd = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
 
@@ -121,6 +122,24 @@ class Outbox(Base):
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class WorkTask(Base):
+    """ERP-issued warehouse work; each deployed instance can serve one partner warehouse."""
+    __tablename__ = "wms_work_tasks"
+    __table_args__ = (UniqueConstraint("tenant_id", "external_ref", name="uq_wms_task_external_ref"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    external_ref: Mapped[str] = mapped_column(String(160))
+    client_code: Mapped[str] = mapped_column(String(100), default="", index=True)
+    kind: Mapped[str] = mapped_column(String(40), index=True)  # inbound, outbound, return, transfer, service
+    status: Mapped[str] = mapped_column(String(24), default="released", index=True)
+    priority: Mapped[int] = mapped_column(Integer, default=50)
+    assigned_employee_no: Mapped[str] = mapped_column(String(80), default="")
+    payload: Mapped[str] = mapped_column(Text, default="{}")
+    due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class Inbound(BaseModel):
     tenant_slug: str = Field(min_length=2, max_length=80)
     username: str
@@ -169,6 +188,28 @@ class IntegrationIn(BaseModel):
     api_key: str = Field(min_length=20, max_length=500)
     warehouse_code: str = Field(min_length=1, max_length=80)
     client_code: str = ""
+
+
+class TaskIn(BaseModel):
+    external_ref: str = Field(min_length=1, max_length=160)
+    client_code: str = Field(default="", max_length=100)
+    kind: str
+    priority: int = Field(default=50, ge=1, le=100)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    due_at: Optional[datetime] = None
+
+    @field_validator("kind")
+    @classmethod
+    def task_kind_supported(cls, value: str) -> str:
+        allowed = {"inbound", "outbound", "return", "transfer", "service"}
+        if value not in allowed:
+            raise ValueError("kind must be inbound, outbound, return, transfer, or service")
+        return value
+
+
+class TaskTransitionIn(BaseModel):
+    status: str
+    note: str = Field(default="", max_length=2000)
 
 
 def db_session():
@@ -294,9 +335,17 @@ def health():
     return {"status": "ok", "service": "standalone-wms"}
 
 
+@app.get("/api/v1/instance")
+def instance_info():
+    return {"service": "standalone-wms", "tenant_slug": WMS_INSTANCE_SLUG or ""}
+
+
 @app.post("/api/v1/auth/login")
 def login(body: Inbound, db: Session = Depends(db_session)):
-    tenant = db.scalar(select(Tenant).where(Tenant.slug == body.tenant_slug.strip().lower()))
+    requested_slug = body.tenant_slug.strip().lower()
+    if WMS_INSTANCE_SLUG and requested_slug != WMS_INSTANCE_SLUG:
+        raise HTTPException(401, "This WMS instance is assigned to another warehouse")
+    tenant = db.scalar(select(Tenant).where(Tenant.slug == requested_slug))
     users = db.scalars(select(User).where(User.username == body.username, User.active.is_(True), User.tenant_id == (tenant.id if tenant else ""))).all()
     user = next((u for u in users if pwd.verify(body.password, u.password_hash)), None)
     if not user:
@@ -350,6 +399,99 @@ def create_sku(body: SKUIn, user: User = Depends(require_roles("admin")), db: Se
 @app.get("/api/v1/clients")
 def clients(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     return sorted({s.client_code for s in tenant_query(db, SKU, user).all() if s.client_code})
+
+
+def task_dict(task: WorkTask) -> dict[str, Any]:
+    try:
+        payload = json.loads(task.payload or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    return {"id": task.id, "external_ref": task.external_ref, "client_code": task.client_code,
+            "kind": task.kind, "status": task.status, "priority": task.priority,
+            "assigned_employee_no": task.assigned_employee_no, "payload": payload,
+            "due_at": task.due_at.isoformat() if task.due_at else None,
+            "created_at": task.created_at.isoformat(), "updated_at": task.updated_at.isoformat()}
+
+
+@app.post("/api/v1/integrations/erp/tasks", status_code=201)
+def create_erp_task(body: TaskIn, x_api_key: str | None = Header(default=None),
+                    x_wms_tenant: str | None = Header(default=None), db: Session = Depends(db_session)):
+    """Accept an idempotent task from ERP into this warehouse's work queue."""
+    if not x_api_key or not x_wms_tenant:
+        raise HTTPException(401, "Warehouse API credentials required")
+    slug = x_wms_tenant.strip().lower()
+    if WMS_INSTANCE_SLUG and slug != WMS_INSTANCE_SLUG:
+        raise HTTPException(403, "Tenant does not match this WMS instance")
+    tenant = db.scalar(select(Tenant).where(Tenant.slug == slug))
+    if not tenant or not tenant.erp_key_ciphertext:
+        raise HTTPException(401, "Warehouse integration is not configured")
+    expected = decrypt_key(tenant.erp_key_ciphertext)
+    if not hmac.compare_digest(expected, x_api_key):
+        raise HTTPException(401, "Invalid warehouse API key")
+    existing = db.scalar(select(WorkTask).where(WorkTask.tenant_id == tenant.id,
+                                               WorkTask.external_ref == body.external_ref))
+    if existing:
+        return {**task_dict(existing), "duplicate": True}
+    task = WorkTask(tenant_id=tenant.id, external_ref=body.external_ref,
+                    client_code=body.client_code, kind=body.kind, priority=body.priority,
+                    payload=json.dumps(body.payload, ensure_ascii=False), due_at=body.due_at)
+    db.add(task)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = db.scalar(select(WorkTask).where(WorkTask.tenant_id == tenant.id,
+                                                   WorkTask.external_ref == body.external_ref))
+        if existing:
+            return {**task_dict(existing), "duplicate": True}
+        raise
+    db.refresh(task)
+    return {**task_dict(task), "duplicate": False}
+
+
+@app.get("/api/v1/tasks")
+def list_tasks(status_filter: str = Query(default="", alias="status"),
+               user: User = Depends(current_user), db: Session = Depends(db_session)):
+    statement = select(WorkTask).where(WorkTask.tenant_id == user.tenant_id)
+    if user.role == "client":
+        statement = statement.where(WorkTask.client_code == user.client_code)
+    elif user.role == "worker":
+        statement = statement.where((WorkTask.assigned_employee_no == "") |
+                                   (WorkTask.assigned_employee_no == user.employee_no))
+    if status_filter:
+        statement = statement.where(WorkTask.status == status_filter)
+    rows = db.scalars(statement.order_by(WorkTask.priority.asc(), WorkTask.created_at.asc()).limit(500)).all()
+    return [task_dict(row) for row in rows]
+
+
+@app.post("/api/v1/tasks/{task_id}/transition")
+def transition_task(task_id: str, body: TaskTransitionIn,
+                    user: User = Depends(require_roles("admin", "worker")),
+                    db: Session = Depends(db_session)):
+    task = db.scalar(select(WorkTask).where(WorkTask.id == task_id, WorkTask.tenant_id == user.tenant_id))
+    if not task:
+        raise HTTPException(404, "Task not found")
+    if user.role == "worker" and task.assigned_employee_no and task.assigned_employee_no != user.employee_no:
+        raise HTTPException(403, "Task is assigned to another worker")
+    transitions = {"released": {"accepted", "cancelled"}, "accepted": {"in_progress", "cancelled"},
+                   "in_progress": {"completed", "exception"}, "exception": {"in_progress", "cancelled"}}
+    if body.status not in transitions.get(task.status, set()):
+        raise HTTPException(409, f"Transition {task.status} → {body.status} is not allowed")
+    if body.status == "accepted" and user.role == "worker":
+        task.assigned_employee_no = user.employee_no
+    task.status = body.status
+    task.updated_at = utcnow()
+    action = {"accepted": "task_accept", "in_progress": "task_start", "completed": "task_complete",
+              "exception": "task_exception", "cancelled": "task_cancel"}[body.status]
+    event = Operation(tenant_id=user.tenant_id, external_ref=f"task:{task.external_ref}:{uuid.uuid4()}",
+        actor_id=user.id, employee_no=user.employee_no, action=action, doc_ref=task.external_ref,
+        client_code=task.client_code, notes=body.note[:2000])
+    db.add(event)
+    db.flush()
+    db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
+    db.commit()
+    db.refresh(task)
+    return task_dict(task)
 
 
 @app.post("/api/v1/scans", status_code=201)
@@ -523,6 +665,8 @@ def bootstrap() -> None:
         return
     if len(password) < 12:
         raise RuntimeError("WMS_BOOTSTRAP_PASSWORD must be at least 12 characters")
+    if WMS_INSTANCE_SLUG and slug.strip().lower() != WMS_INSTANCE_SLUG:
+        raise RuntimeError("WMS_BOOTSTRAP_TENANT must match WMS_INSTANCE_SLUG for this warehouse instance")
     with SessionLocal() as db:
         if db.scalar(select(Tenant).where(Tenant.slug == slug.strip().lower())):
             return
