@@ -134,13 +134,13 @@ function SopReader({ sop, token, onClose, onAck }) {
         {sop.description && <div className="mz-muted">{sop.description}</div>}
         {sop.file && <button className="mz-btn" style={{ alignSelf: 'flex-start' }} onClick={() => openFile(`${P}/sop/${sop.id}/file`, token).catch(e => showToast(e.message, 'err'))}>打开附件：{sop.file.filename}</button>}
         {body.intro && <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: 13 }}>{body.intro}</div>}
+        <MediaGallery items={(sop.media || []).filter(x => !x.step_key)} sopId={sop.id} token={token} />
         {body.flowchart?.length > 0 && <FlowDiagram nodes={body.flowchart} />}
         {body.steps?.map((step, i) => <section key={step.key || i} className="mz-card" style={{ padding: 14 }}>
           <div style={{ fontWeight: 700, marginBottom: 6 }}>步骤 {i + 1}：{step.title}</div><div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.65 }}>{step.instruction}</div>
           <MediaGallery items={(sop.media || []).filter(x => x.step_key === step.key)} sopId={sop.id} token={token} />
           {step.check && <div className="mz-hint"><b>检查点：</b>{step.check}</div>}{step.evidence && <div className="mz-muted"><b>完成凭证：</b>{step.evidence}</div>}
         </section>)}
-        <MediaGallery items={(sop.media || []).filter(x => !x.step_key)} sopId={sop.id} token={token} />
       </div>
       <div className="mz-drawer-f">
         {sop.acked ? <span style={{ color: 'var(--gn)', marginRight: 'auto', fontSize: 12 }}>✓ 你已确认学习此版本</span>
