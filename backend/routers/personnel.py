@@ -28,7 +28,7 @@ from backend.models.hr_management import (
     MinimumWageRule, TalentDemandMatch, VacationBalanceAdjustment,
 )
 from backend.models.personnel import (
-    FileBlob, EmployeeDocument, EmployeeContract, LeaveRecord, EmployeeEvent, PersonnelApproval, PersonnelApprovalAudit, DocTemplate, SopDocument, SopAck,
+    FileBlob, EmployeeDocument, EmployeeContract, LeaveRecord, EmployeeEvent, PersonnelApproval, PersonnelApprovalAudit, DocTemplate, SopDocument, SopAck, SopMedia,
 )
 from backend.models.audit_log import AuditLog
 from backend.services import settings_store
@@ -1297,8 +1297,12 @@ def list_sop(user: User = Depends(get_current_user), db: Session = Depends(get_d
     for s in sops:
         blob = db.get(FileBlob, s.file_id) if s.file_id else None
         body = _sop_body(s)
-        out.append({**_row(s), "file": blob_meta(blob), "acked": (s.id, s.version) in mine,
-                    "audience_roles": body.get("audience_roles", []), "steps": body.get("steps", []), "intro": body.get("intro", ""),
+        media = []
+        for item in db.scalars(select(SopMedia).where(SopMedia.sop_id == s.id).order_by(SopMedia.created_at)).all():
+            media.append({**_row(item), "file": blob_meta(db.get(FileBlob, item.file_id))})
+        out.append({**_row(s), "file": blob_meta(blob), "media": media, "acked": (s.id, s.version) in mine,
+                    "audience_roles": body.get("audience_roles", []), "steps": body.get("steps", []),
+                    "flowchart": body.get("flowchart", []), "intro": body.get("intro", ""),
                     "ack_count": counts.get((s.id, s.version), 0) if user.role in SOP_EDIT_ROLES else None})
     return out
 
@@ -1371,6 +1375,69 @@ def sop_file(sop_id: int, inline: bool = False, user: User = Depends(get_current
     if s is None or not _sop_visible_to(s, user) or not s.file_id or (not s.is_active and user.role not in SOP_EDIT_ROLES):
         raise HTTPException(404, "文件不存在")
     return file_response(db.get(FileBlob, s.file_id), inline=inline)
+
+
+@router.post("/sop/{sop_id}/media", status_code=201)
+async def upload_sop_media(
+    sop_id: int,
+    step_key: Optional[str] = Form(None),
+    caption: Optional[str] = Form(None),
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if user.role not in SOP_EDIT_ROLES:
+        raise HTTPException(403, "Forbidden")
+    sop = db.get(SopDocument, sop_id)
+    if sop is None:
+        raise HTTPException(404, "SOP 不存在")
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(400, "这里只能上传图片")
+    if step_key:
+        keys = {str(step.get("key")) for step in _sop_body(sop).get("steps", []) if isinstance(step, dict)}
+        if step_key not in keys:
+            raise HTTPException(400, "图片关联的步骤不存在")
+    blob = await store_upload(db, file, user.display_name)
+    media = SopMedia(sop_id=sop_id, file_id=blob.id, step_key=step_key or None,
+                     caption=(caption or "").strip()[:200] or None, uploaded_by=user.display_name)
+    db.add(media)
+    db.commit()
+    return {**_row(media), "file": blob_meta(blob)}
+
+
+@router.delete("/sop/{sop_id}/media/{media_id}")
+def delete_sop_media(
+    sop_id: int,
+    media_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if user.role not in SOP_EDIT_ROLES:
+        raise HTTPException(403, "Forbidden")
+    media = db.scalar(select(SopMedia).where(SopMedia.id == media_id, SopMedia.sop_id == sop_id))
+    if media is None:
+        raise HTTPException(404, "图片不存在")
+    db.delete(media)
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/sop/{sop_id}/media/{media_id}")
+def get_sop_media(
+    sop_id: int,
+    media_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _sop_reader(user)
+    sop = db.get(SopDocument, sop_id)
+    media = db.scalar(select(SopMedia).where(SopMedia.id == media_id, SopMedia.sop_id == sop_id))
+    if sop is None or media is None or not sop.is_active and user.role not in SOP_EDIT_ROLES or not _sop_visible_to(sop, user):
+        raise HTTPException(404, "图片不存在")
+    blob = db.get(FileBlob, media.file_id)
+    if blob is None:
+        raise HTTPException(404, "图片不存在")
+    return file_response(blob, inline=True)
 
 
 @router.post("/sop/{sop_id}/ack")
