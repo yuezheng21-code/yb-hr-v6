@@ -57,6 +57,7 @@ TERMINATION_TYPES = ["ordentlich", "fristlos", "aufhebung", "befristung_ende", "
 TEMPLATE_CATEGORIES = ["contract", "amendment", "warning", "termination", "certificate", "other"]
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 SOP_CATEGORIES = ["safety", "process", "quality", "client", "onboarding", "other"]
+SOP_TARGET_ROLES = {"worker", "team_leader", "warehouse_manager", "regional_manager", "operations_director", "wh", "sup", "mgr", "hr", "finance_director", "hr_director", "hr_assistant", "finance_assistant", "administrative_secretary", "technical_support", "ceo", "chair", "admin"}
 
 
 def _hr(user: User) -> None:
@@ -1264,13 +1265,28 @@ def _sop_reader(user: User) -> None:
         raise HTTPException(403, "Forbidden")
 
 
+def _sop_body(s: SopDocument) -> dict:
+    try:
+        body = json.loads(s.content or "")
+        return body if isinstance(body, dict) and body.get("format") == "shenyisop-v1" else {}
+    except (TypeError, json.JSONDecodeError):
+        return {}
+
+
+def _sop_visible_to(s: SopDocument, user: User) -> bool:
+    body = _sop_body(s)
+    # Legacy SOPs had no audience field and remain visible to all internal users.
+    roles = body.get("audience_roles")
+    return not roles or user.role in roles
+
+
 @router.get("/sop")
 def list_sop(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _sop_reader(user)
     stmt = select(SopDocument).order_by(SopDocument.required.desc(), SopDocument.category, SopDocument.title)
     if user.role not in SOP_EDIT_ROLES:
         stmt = stmt.where(SopDocument.is_active == True)  # noqa: E712
-    sops = db.scalars(stmt).all()
+    sops = [s for s in db.scalars(stmt).all() if _sop_visible_to(s, user)]
     mine = {(a.sop_id, a.version) for a in db.scalars(select(SopAck).where(SopAck.user_id == user.id)).all()}
     # 只统计当前版本的确认人数（SOP 更新版本后需重新学习）
     counts = {(sid, ver): n for sid, ver, n in db.execute(
@@ -1278,7 +1294,9 @@ def list_sop(user: User = Depends(get_current_user), db: Session = Depends(get_d
     out = []
     for s in sops:
         blob = db.get(FileBlob, s.file_id) if s.file_id else None
+        body = _sop_body(s)
         out.append({**_row(s), "file": blob_meta(blob), "acked": (s.id, s.version) in mine,
+                    "audience_roles": body.get("audience_roles", []), "steps": body.get("steps", []), "intro": body.get("intro", ""),
                     "ack_count": counts.get((s.id, s.version), 0) if user.role in SOP_EDIT_ROLES else None})
     return out
 
@@ -1292,8 +1310,19 @@ async def _sop_save(db: Session, user: User, s: SopDocument, title, category, la
     s.description, s.content, s.version, s.required = description, content, (version or "1.0")[:20], required
     if file is not None and file.filename:
         s.file_id = (await store_upload(db, file, user.display_name)).id
+    body = _sop_body(s)
+    if body:
+        roles = body.get("audience_roles")
+        steps = body.get("steps")
+        if not isinstance(roles, list) or not roles or any(role not in SOP_TARGET_ROLES for role in roles):
+            raise HTTPException(400, "请选择至少一个有效适用岗位")
+        if not isinstance(steps, list) or not steps:
+            raise HTTPException(400, "SOP 至少需要一个操作步骤")
+        for item in steps:
+            if not isinstance(item, dict) or not str(item.get("title", "")).strip() or not str(item.get("instruction", "")).strip():
+                raise HTTPException(400, "每个步骤都必须填写名称和具体操作")
     if not s.file_id and not (s.content or "").strip():
-        raise HTTPException(400, "请上传文件或填写正文")
+        raise HTTPException(400, "请填写 SOP 正文")
 
 
 @router.post("/sop", status_code=201)
@@ -1337,7 +1366,7 @@ async def update_sop(
 def sop_file(sop_id: int, inline: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _sop_reader(user)
     s = db.get(SopDocument, sop_id)
-    if s is None or not s.file_id or (not s.is_active and user.role not in SOP_EDIT_ROLES):
+    if s is None or not _sop_visible_to(s, user) or not s.file_id or (not s.is_active and user.role not in SOP_EDIT_ROLES):
         raise HTTPException(404, "文件不存在")
     return file_response(db.get(FileBlob, s.file_id), inline=inline)
 
@@ -1347,7 +1376,7 @@ def ack_sop(sop_id: int, user: User = Depends(get_current_user), db: Session = D
     """确认已学习（按版本记录；SOP 更新版本后需重新确认）。"""
     _sop_reader(user)
     s = db.get(SopDocument, sop_id)
-    if s is None or not s.is_active:
+    if s is None or not s.is_active or not _sop_visible_to(s, user):
         raise HTTPException(404, "SOP 不存在")
     exists = db.scalar(select(SopAck.id).where(SopAck.sop_id == sop_id, SopAck.user_id == user.id, SopAck.version == s.version))
     if not exists:
