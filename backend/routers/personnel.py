@@ -1321,13 +1321,19 @@ async def _sop_save(db: Session, user: User, s: SopDocument, title, category, la
     if body:
         roles = body.get("audience_roles")
         steps = body.get("steps")
-        if not isinstance(roles, list) or not roles or any(role not in SOP_TARGET_ROLES for role in roles):
+        if not isinstance(roles, list) or not roles or any(not isinstance(role, str) or role not in SOP_TARGET_ROLES for role in roles):
             raise HTTPException(400, "请选择至少一个有效适用岗位")
-        if not isinstance(steps, list) or not steps:
-            raise HTTPException(400, "SOP 至少需要一个操作步骤")
+        if not isinstance(steps, list) or not steps or len(steps) > 100:
+            raise HTTPException(400, "SOP 需要 1 至 100 个操作步骤")
         for item in steps:
             if not isinstance(item, dict) or not str(item.get("title", "")).strip() or not str(item.get("instruction", "")).strip():
                 raise HTTPException(400, "每个步骤都必须填写名称和具体操作")
+        nodes = body.get("flowchart", [])
+        if not isinstance(nodes, list) or len(nodes) > 100:
+            raise HTTPException(400, "流程图节点不能超过 100 个")
+        for node in nodes:
+            if not isinstance(node, dict) or node.get("type") not in {"start", "action", "decision", "end"} or not str(node.get("label", "")).strip():
+                raise HTTPException(400, "流程图节点类型和名称无效")
     if not s.file_id and not (s.content or "").strip():
         raise HTTPException(400, "请填写 SOP 正文")
 
