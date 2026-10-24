@@ -202,7 +202,7 @@ function SopEditor({ init, token, onClose, onSaved }) {
   const updateStep = (i, key, value) => set('steps', f.steps.map((s, idx) => idx === i ? { ...s, [key]: value } : s));
   const updateFlow = (i, key, value) => set('flowchart', f.flowchart.map((n, idx) => idx === i ? { ...n, [key]: value } : n));
   const removeMedia = async (media) => {
-    try { await api(`${P}/sop/${f.id}/media/${media.id}`, { method: 'DELETE', token }); set('media', (f.media || []).filter(x => x.id !== media.id)); }
+    try { await api(`${P}/sop/${f.id}/media/${media.id}`, { method: 'DELETE', token }); setF(x => ({ ...x, media: (x.media || []).filter(item => item.id !== media.id) })); }
     catch (e) { showToast(e.message, 'err'); }
   };
   const deleteStep = async (index) => {
