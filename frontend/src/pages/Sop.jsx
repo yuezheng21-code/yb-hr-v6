@@ -333,7 +333,8 @@ function SopEditor({ init, token, onClose, onSaved }) {
           {f.flowchart.length > 0 && <><b>流程图预览</b><FlowDiagram nodes={f.flowchart} /></>}
           <b>操作步骤（{f.steps.length}）</b>
           {f.steps.map((s, i) => <div key={s.key || i}><b>{i + 1}. {s.title}</b><div style={{ whiteSpace: 'pre-wrap' }}>{s.instruction}</div>{s.check && <div className="mz-muted">检查：{s.check}</div>}{s.evidence && <div className="mz-muted">凭证：{s.evidence}</div>}
-            {(f.stagedImages?.[s.key] || []).map((img, j) => <div className="mz-muted" key={j}>{img.name} · 待上传</div>)}</div>)}
+            {(stagedImages[s.key] || []).map((img, j) => <div className="mz-muted" key={j}>{img.name} · 待上传</div>)}</div>)}
+          {(stagedImages[''] || []).map((img, i) => <div className="mz-muted" key={i}>流程图图片：{img.name} · 待上传</div>)}
           <div><b>发布岗位：</b>{f.audience_roles.map(r => ROLE_NAMES[r] || r).join('、') || '未选择'}</div>
           <div>{f.required ? '必学，需确认学习' : '普通学习资料'}{file ? ` · 新附件：${file.name}` : ''}</div>
         </div>}
