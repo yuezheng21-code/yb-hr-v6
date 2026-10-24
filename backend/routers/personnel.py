@@ -1276,7 +1276,8 @@ def _sop_body(s: SopDocument) -> dict:
 def _sop_visible_to(s: SopDocument, user: User) -> bool:
     body = _sop_body(s)
     # Legacy SOPs had no audience field and remain visible to all internal users.
-    if not body:
+    # SOP editors can review all documents so they can maintain assignments.
+    if not body or user.role in SOP_EDIT_ROLES:
         return True
     roles = body.get("audience_roles")
     return isinstance(roles, list) and user.role in roles
