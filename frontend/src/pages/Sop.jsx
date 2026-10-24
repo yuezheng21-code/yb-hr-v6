@@ -53,7 +53,7 @@ export default function Sop({ token, user }) {
   const startEdit = (s) => {
     const body = decode(s.content);
     setEdit({ ...EMPTY, ...s, warehouse_code: s.warehouse_code || '', description: s.description || '',
-      intro: body.intro || '', steps: body.steps?.length ? body.steps : [EMPTY_STEP()],
+      intro: body.intro || '',
       audience_roles: s.audience_roles?.length ? s.audience_roles : (body.audience_roles?.length ? body.audience_roles : ALL_ROLE_KEYS),
       steps: (body.steps?.length ? body.steps : []).map((item, i) => ({ ...item, key: item.key || `legacy-step-${i}` })).length
         ? body.steps.map((item, i) => ({ ...item, key: item.key || `legacy-step-${i}` })) : [EMPTY_STEP()],
@@ -202,8 +202,14 @@ function SopEditor({ init, token, onClose, onSaved }) {
   const updateStep = (i, key, value) => set('steps', f.steps.map((s, idx) => idx === i ? { ...s, [key]: value } : s));
   const updateFlow = (i, key, value) => set('flowchart', f.flowchart.map((n, idx) => idx === i ? { ...n, [key]: value } : n));
   const removeMedia = async (media) => {
-    try { await api(`${P}/sop/${f.id}/media/${media.id}`, { method: 'DELETE', token }); set('media', f.media.filter(x => x.id !== media.id)); }
+    try { await api(`${P}/sop/${f.id}/media/${media.id}`, { method: 'DELETE', token }); set('media', (f.media || []).filter(x => x.id !== media.id)); }
     catch (e) { showToast(e.message, 'err'); }
+  };
+  const deleteStep = async (index) => {
+    const key = f.steps[index]?.key;
+    for (const media of (f.media || []).filter(x => x.step_key === key)) await removeMedia(media);
+    set('steps', f.steps.filter((_, i) => i !== index));
+    setStagedImages(x => { const next = { ...x }; delete next[key]; return next; });
   };
   const toggleRole = (role) => set('audience_roles', f.audience_roles.includes(role) ? f.audience_roles.filter(x => x !== role) : [...f.audience_roles, role]);
   const next = () => {
@@ -273,7 +279,7 @@ function SopEditor({ init, token, onClose, onSaved }) {
             <div className="mz-actions" style={{ justifyContent: 'space-between' }}><b>步骤 {i + 1}</b><div className="mz-actions">
               <button className="mz-btn mz-btn-s" disabled={i === 0} onClick={() => { const a = [...f.steps]; [a[i - 1], a[i]] = [a[i], a[i - 1]]; set('steps', a); }}>上移</button>
               <button className="mz-btn mz-btn-s" disabled={i === f.steps.length - 1} onClick={() => { const a = [...f.steps]; [a[i + 1], a[i]] = [a[i], a[i + 1]]; set('steps', a); }}>下移</button>
-              <button className="mz-btn mz-btn-s" disabled={f.steps.length <= 1} onClick={() => set('steps', f.steps.filter((_, j) => j !== i))}>删除</button>
+              <button className="mz-btn mz-btn-s" disabled={f.steps.length <= 1} onClick={() => deleteStep(i)}>删除</button>
             </div></div>
             <div className="mz-field"><label>步骤名称 *</label><input className="mz-input" value={s.title} onChange={e => updateStep(i, 'title', e.target.value)} /></div>
             <div className="mz-field"><label>具体操作 *</label><textarea className="mz-input" style={{ height: 90, padding: 10 }} value={s.instruction} onChange={e => updateStep(i, 'instruction', e.target.value)} /></div>
