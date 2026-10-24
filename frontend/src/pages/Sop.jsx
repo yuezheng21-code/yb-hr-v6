@@ -16,8 +16,10 @@ const ROLES = [
 ];
 const ROLE_NAMES = Object.fromEntries(ROLES);
 const ALL_ROLE_KEYS = ROLES.map(([key]) => key);
-const EMPTY_STEP = () => ({ title: '', instruction: '', check: '', evidence: '' });
-const EMPTY = { title: '', category: 'process', language: 'zh', warehouse_code: '', description: '', version: '1.0', required: false, is_active: true, intro: '', steps: [EMPTY_STEP()], audience_roles: ['worker'] };
+const newKey = (prefix = 'node') => prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+const EMPTY_STEP = () => ({ key: newKey('step'), title: '', instruction: '', check: '', evidence: '' });
+const EMPTY_FLOW_NODE = () => ({ key: newKey('flow'), type: 'action', label: '', yes: '', no: '' });
+const EMPTY = { title: '', category: 'process', language: 'zh', warehouse_code: '', description: '', version: '1.0', required: false, is_active: true, intro: '', steps: [EMPTY_STEP()], flowchart: [], media: [], audience_roles: ['worker'] };
 const decode = (content) => {
   try {
     const parsed = JSON.parse(content || '');
@@ -52,7 +54,11 @@ export default function Sop({ token, user }) {
     const body = decode(s.content);
     setEdit({ ...EMPTY, ...s, warehouse_code: s.warehouse_code || '', description: s.description || '',
       intro: body.intro || '', steps: body.steps?.length ? body.steps : [EMPTY_STEP()],
-      audience_roles: s.audience_roles?.length ? s.audience_roles : (body.audience_roles?.length ? body.audience_roles : ALL_ROLE_KEYS) });
+      audience_roles: s.audience_roles?.length ? s.audience_roles : (body.audience_roles?.length ? body.audience_roles : ALL_ROLE_KEYS),
+      steps: (body.steps?.length ? body.steps : []).map((item, i) => ({ ...item, key: item.key || `legacy-step-${i}` })).length
+        ? body.steps.map((item, i) => ({ ...item, key: item.key || `legacy-step-${i}` })) : [EMPTY_STEP()],
+      flowchart: (body.flowchart || []).map((item, i) => ({ ...item, key: item.key || `legacy-flow-${i}` })),
+      media: s.media || [] });
   };
 
   return (
@@ -128,10 +134,13 @@ function SopReader({ sop, token, onClose, onAck }) {
         {sop.description && <div className="mz-muted">{sop.description}</div>}
         {sop.file && <button className="mz-btn" style={{ alignSelf: 'flex-start' }} onClick={() => openFile(`${P}/sop/${sop.id}/file`, token).catch(e => showToast(e.message, 'err'))}>打开附件：{sop.file.filename}</button>}
         {body.intro && <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: 13 }}>{body.intro}</div>}
-        {body.steps?.map((step, i) => <section key={i} className="mz-card" style={{ padding: 14 }}>
+        {body.flowchart?.length > 0 && <FlowDiagram nodes={body.flowchart} />}
+        {body.steps?.map((step, i) => <section key={step.key || i} className="mz-card" style={{ padding: 14 }}>
           <div style={{ fontWeight: 700, marginBottom: 6 }}>步骤 {i + 1}：{step.title}</div><div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.65 }}>{step.instruction}</div>
+          <MediaGallery items={(sop.media || []).filter(x => x.step_key === step.key)} sopId={sop.id} token={token} />
           {step.check && <div className="mz-hint"><b>检查点：</b>{step.check}</div>}{step.evidence && <div className="mz-muted"><b>完成凭证：</b>{step.evidence}</div>}
         </section>)}
+        <MediaGallery items={(sop.media || []).filter(x => !x.step_key)} sopId={sop.id} token={token} />
       </div>
       <div className="mz-drawer-f">
         {sop.acked ? <span style={{ color: 'var(--gn)', marginRight: 'auto', fontSize: 12 }}>✓ 你已确认学习此版本</span>
@@ -143,14 +152,59 @@ function SopReader({ sop, token, onClose, onAck }) {
   </div>;
 }
 
+function SopImage({ sopId, mediaId, token, filename }) {
+  const [src, setSrc] = useState('');
+  useEffect(() => {
+    let objectUrl;
+    fetch(`${P}/sop/${sopId}/media/${mediaId}`, { headers: { Authorization: 'Bearer ' + token } })
+      .then(r => { if (!r.ok) throw new Error('image'); return r.blob(); })
+      .then(blob => { objectUrl = URL.createObjectURL(blob); setSrc(objectUrl); })
+      .catch(() => {});
+    return () => { if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [sopId, mediaId, token]);
+  return src ? <img src={src} alt={filename || 'SOP 图片'} style={{ maxWidth: '100%', maxHeight: 360, objectFit: 'contain', borderRadius: 10 }} /> : <span className="mz-muted">图片加载中…</span>;
+}
+
+function MediaGallery({ items = [], sopId, token }) {
+  if (!items.length || !sopId) return null;
+  return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 8 }}>
+    {items.map(item => <figure key={item.id} style={{ margin: 0, display: 'grid', gap: 4 }}>
+      <SopImage sopId={sopId} mediaId={item.id} token={token} filename={item.file?.filename} />
+      {item.caption && <figcaption className="mz-muted">{item.caption}</figcaption>}
+    </figure>)}
+  </div>;
+}
+
+function FlowDiagram({ nodes = [] }) {
+  const titles = { start: '开始', action: '操作', decision: '判断', end: '结束' };
+  if (!nodes.length) return null;
+  return <div className="mz-card" style={{ display: 'grid', justifyItems: 'center', gap: 6, padding: 14 }}>
+    {nodes.map((node, i) => <div key={node.key || i} style={{ width: '100%', display: 'grid', justifyItems: 'center', gap: 6 }}>
+      <div style={{ minWidth: 190, maxWidth: '90%', textAlign: 'center', padding: '10px 18px', border: '2px solid var(--br)', background: 'var(--bg2)', borderRadius: node.type === 'start' || node.type === 'end' ? 30 : 8, clipPath: node.type === 'decision' ? 'polygon(50% 0, 100% 50%, 50% 100%, 0 50%)' : undefined, minHeight: node.type === 'decision' ? 86 : undefined, display: 'grid', alignContent: 'center' }}>
+        <small className="mz-muted">{titles[node.type] || '操作'}</small><b>{node.label || '未命名节点'}</b>
+      </div>
+      {node.type === 'decision' && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, width: 'min(100%, 500px)' }}>
+        <div className="mz-tag" style={{ whiteSpace: 'normal' }}>是：{node.yes || '继续'}</div><div className="mz-tag" style={{ whiteSpace: 'normal' }}>否：{node.no || '返回处理'}</div>
+      </div>}
+      {i < nodes.length - 1 && <div aria-hidden="true" style={{ color: 'var(--tx3)', fontSize: 20 }}>↓</div>}
+    </div>)}
+  </div>;
+}
+
 function SopEditor({ init, token, onClose, onSaved }) {
   const showToast = useToast();
   const [f, setF] = useState(init);
   const [step, setStep] = useState(0);
   const [file, setFile] = useState(null);
+  const [stagedImages, setStagedImages] = useState({});
   const [busy, setBusy] = useState(false);
   const set = (k, v) => setF(x => ({ ...x, [k]: v }));
   const updateStep = (i, key, value) => set('steps', f.steps.map((s, idx) => idx === i ? { ...s, [key]: value } : s));
+  const updateFlow = (i, key, value) => set('flowchart', f.flowchart.map((n, idx) => idx === i ? { ...n, [key]: value } : n));
+  const removeMedia = async (media) => {
+    try { await api(`${P}/sop/${f.id}/media/${media.id}`, { method: 'DELETE', token }); set('media', f.media.filter(x => x.id !== media.id)); }
+    catch (e) { showToast(e.message, 'err'); }
+  };
   const toggleRole = (role) => set('audience_roles', f.audience_roles.includes(role) ? f.audience_roles.filter(x => x !== role) : [...f.audience_roles, role]);
   const next = () => {
     if (step === 0 && !f.title.trim()) return showToast('先填写 SOP 名称', 'err');
@@ -166,14 +220,31 @@ function SopEditor({ init, token, onClose, onSaved }) {
     try {
       const fd = new FormData();
       ['title', 'category', 'language', 'warehouse_code', 'description', 'version'].forEach(k => fd.append(k, f[k] ?? ''));
-      fd.append('content', JSON.stringify({ format: 'shenyisop-v1', intro: f.intro || '', steps: f.steps, audience_roles: f.audience_roles }));
+      fd.append('content', JSON.stringify({ format: 'shenyisop-v1', intro: f.intro || '', steps: f.steps, flowchart: f.flowchart || [], audience_roles: f.audience_roles }));
       fd.append('required', f.required ? 'true' : 'false');
       if (f.id) fd.append('is_active', f.is_active ? 'true' : 'false');
       if (file) fd.append('file', file);
       const res = await fetch(f.id ? `${P}/sop/${f.id}` : `${P}/sop`, { method: f.id ? 'PUT' : 'POST', headers: { Authorization: 'Bearer ' + token }, body: fd });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || res.statusText);
-      showToast('SOP 已保存并发布到所选岗位'); onSaved();
+      const sopId = f.id || data.id;
+      if (!f.id && sopId) set('id', sopId);
+      for (const [stepKey, images] of Object.entries(stagedImages)) {
+        for (const image of images) {
+          const mediaForm = new FormData();
+          mediaForm.append('step_key', stepKey);
+          mediaForm.append('file', image);
+          const upload = await fetch(`${P}/sop/${sopId}/media`, { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: mediaForm });
+          const result = await upload.json().catch(() => ({}));
+          if (!upload.ok) throw new Error(result.detail || '图片上传失败');
+          setStagedImages(current => {
+            const next = { ...current, [stepKey]: (current[stepKey] || []).filter(x => x !== image) };
+            if (!next[stepKey].length) delete next[stepKey];
+            return next;
+          });
+        }
+      }
+      showToast('SOP 已保存，图文流程已发布到所选岗位'); onSaved();
     } catch (e) { showToast(e.message, 'err'); }
     setBusy(false);
   };
@@ -198,7 +269,7 @@ function SopEditor({ init, token, onClose, onSaved }) {
         </>}
         {step === 1 && <>
           <div className="mz-hint">按现场实际执行顺序填写。每步需有明确动作；检查点和完成凭证可选。</div>
-          {f.steps.map((s, i) => <div key={i} className="mz-card" style={{ display: 'grid', gap: 9 }}>
+          {f.steps.map((s, i) => <div key={s.key || i} className="mz-card" style={{ display: 'grid', gap: 9 }}>
             <div className="mz-actions" style={{ justifyContent: 'space-between' }}><b>步骤 {i + 1}</b><div className="mz-actions">
               <button className="mz-btn mz-btn-s" disabled={i === 0} onClick={() => { const a = [...f.steps]; [a[i - 1], a[i]] = [a[i], a[i - 1]]; set('steps', a); }}>上移</button>
               <button className="mz-btn mz-btn-s" disabled={i === f.steps.length - 1} onClick={() => { const a = [...f.steps]; [a[i + 1], a[i]] = [a[i], a[i + 1]]; set('steps', a); }}>下移</button>
@@ -208,8 +279,37 @@ function SopEditor({ init, token, onClose, onSaved }) {
             <div className="mz-field"><label>具体操作 *</label><textarea className="mz-input" style={{ height: 90, padding: 10 }} value={s.instruction} onChange={e => updateStep(i, 'instruction', e.target.value)} /></div>
             <div className="mz-field"><label>检查点 / 风险控制</label><input className="mz-input" value={s.check} onChange={e => updateStep(i, 'check', e.target.value)} /></div>
             <div className="mz-field"><label>完成凭证</label><input className="mz-input" value={s.evidence} onChange={e => updateStep(i, 'evidence', e.target.value)} /></div>
+            <div className="mz-field"><label>步骤图片（现场照片、示意图）</label><input className="mz-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style={{ height: 'auto', padding: 8 }} onChange={e => setStagedImages(x => ({ ...x, [s.key]: [...(x[s.key] || []), ...Array.from(e.target.files || [])] }))} />
+              <MediaGallery items={(f.media || []).filter(x => x.step_key === s.key)} sopId={f.id} token={token} />
+              {(stagedImages[s.key] || []).map((img, n) => <div key={n} className="mz-muted">{img.name} · 待上传</div>)}
+              {(f.media || []).filter(x => x.step_key === s.key).map(img => <button key={img.id} className="mz-link" onClick={() => removeMedia(img)}>删除：{img.file?.filename || '图片'}</button>)}
+            </div>
           </div>)}
           <button className="mz-btn" onClick={() => set('steps', [...f.steps, EMPTY_STEP()])}>＋ 添加一步</button>
+          <div className="mz-card" style={{ display: 'grid', gap: 10 }}>
+            <div><b>流程图</b><div className="mz-muted">按节点顺序连接；判断节点可标注“是 / 否”分支，后续节点为汇合后的流程。</div></div>
+            {f.flowchart.length > 0 && <FlowDiagram nodes={f.flowchart} />}
+            {f.flowchart.map((node, i) => <div key={node.key || i} className="mz-row" style={{ flexWrap: 'wrap' }}>
+              <select className="mz-select" value={node.type} onChange={e => updateFlow(i, 'type', e.target.value)}>
+                <option value="start">开始</option><option value="action">操作</option><option value="decision">判断</option><option value="end">结束</option>
+              </select>
+              <input className="mz-input mz-grow" placeholder="节点内容" value={node.label} onChange={e => updateFlow(i, 'label', e.target.value)} />
+              <button className="mz-btn mz-btn-s" disabled={i === 0} onClick={() => { const a = [...f.flowchart]; [a[i - 1], a[i]] = [a[i], a[i - 1]]; set('flowchart', a); }}>↑</button>
+              <button className="mz-btn mz-btn-s" disabled={i === f.flowchart.length - 1} onClick={() => { const a = [...f.flowchart]; [a[i + 1], a[i]] = [a[i], a[i + 1]]; set('flowchart', a); }}>↓</button>
+              <button className="mz-btn mz-btn-s" onClick={() => set('flowchart', f.flowchart.filter((_, j) => j !== i))}>删除</button>
+              {node.type === 'decision' && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, width: '100%' }}>
+                <input className="mz-input" placeholder="是 → 后续动作" value={node.yes} onChange={e => updateFlow(i, 'yes', e.target.value)} />
+                <input className="mz-input" placeholder="否 → 后续动作" value={node.no} onChange={e => updateFlow(i, 'no', e.target.value)} />
+              </div>}
+            </div>)}
+            <button className="mz-btn" onClick={() => set('flowchart', [...f.flowchart, EMPTY_FLOW_NODE()])}>＋ 添加流程节点</button>
+            <div className="mz-field"><label>流程图图片（可选，可上传 Visio / draw.io 导出的图片）</label>
+              <input className="mz-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style={{ height: 'auto', padding: 8 }} onChange={e => setStagedImages(x => ({ ...x, '': [...(x[''] || []), ...Array.from(e.target.files || [])] }))} />
+              <MediaGallery items={(f.media || []).filter(x => !x.step_key)} sopId={f.id} token={token} />
+              {(f.media || []).filter(x => !x.step_key).map(img => <button key={img.id} className="mz-link" onClick={() => removeMedia(img)}>删除：{img.file?.filename || '流程图图片'}</button>)}
+              {(stagedImages[''] || []).map((img, n) => <div key={n} className="mz-muted">{img.name} · 待上传</div>)}
+            </div>
+          </div>
         </>}
         {step === 2 && <>
           <div className="mz-hint">员工仅能看到服务端判定为适用的岗位内容。必学 SOP 会要求员工逐版本确认。</div>
@@ -224,8 +324,10 @@ function SopEditor({ init, token, onClose, onSaved }) {
         {step === 3 && <div className="mz-card" style={{ display: 'grid', gap: 10 }}>
           <h3 style={{ margin: 0 }}>{f.title || '未命名 SOP'} · v{f.version}</h3><div>{CAT[f.category]} · {LANG[f.language]} · {f.warehouse_code || '所有仓库'}</div>
           {f.description && <div>{f.description}</div>}{f.intro && <div style={{ whiteSpace: 'pre-wrap' }}>{f.intro}</div>}
+          {f.flowchart.length > 0 && <><b>流程图预览</b><FlowDiagram nodes={f.flowchart} /></>}
           <b>操作步骤（{f.steps.length}）</b>
-          {f.steps.map((s, i) => <div key={i}><b>{i + 1}. {s.title}</b><div style={{ whiteSpace: 'pre-wrap' }}>{s.instruction}</div>{s.check && <div className="mz-muted">检查：{s.check}</div>}{s.evidence && <div className="mz-muted">凭证：{s.evidence}</div>}</div>)}
+          {f.steps.map((s, i) => <div key={s.key || i}><b>{i + 1}. {s.title}</b><div style={{ whiteSpace: 'pre-wrap' }}>{s.instruction}</div>{s.check && <div className="mz-muted">检查：{s.check}</div>}{s.evidence && <div className="mz-muted">凭证：{s.evidence}</div>}
+            {(f.stagedImages?.[s.key] || []).map((img, j) => <div className="mz-muted" key={j}>{img.name} · 待上传</div>)}</div>)}
           <div><b>发布岗位：</b>{f.audience_roles.map(r => ROLE_NAMES[r] || r).join('、') || '未选择'}</div>
           <div>{f.required ? '必学，需确认学习' : '普通学习资料'}{file ? ` · 新附件：${file.name}` : ''}</div>
         </div>}
