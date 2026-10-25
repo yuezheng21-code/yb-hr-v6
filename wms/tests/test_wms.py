@@ -357,3 +357,150 @@ def test_marketplace_fulfilled_codes_cannot_enter_partner_warehouse_pick_wave():
         assert partner_order.json()["fulfillment_mode"] == "partner_warehouse"
         assert client.post(f"/api/v1/oms/orders/{partner_order.json()['id']}/release", headers=headers).status_code == 200
 
+
+def test_erp_outbox_exports_workforce_allowlist_only(monkeypatch):
+    import asyncio
+
+    captured = {}
+
+    class Response:
+        status_code = 202
+        text = "accepted"
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def post(self, url, json, headers):
+            captured.update(payload=json, headers=headers)
+            return Response()
+
+    monkeypatch.setattr(main, "ERP_INGEST_URL", "https://erp.example.test/api/v1/ops/ingest")
+    monkeypatch.setattr(main.httpx, "AsyncClient", lambda **kwargs: FakeClient())
+    with main.SessionLocal() as db:
+        tenant = db.scalar(select(main.Tenant).where(main.Tenant.slug == "warehouse-one"))
+        worker = db.scalar(select(main.User).where(main.User.tenant_id == tenant.id, main.User.role == "worker"))
+        tenant.erp_warehouse_code = "WH-WORK-SCOPE"
+        tenant.erp_client_code = "MUST-NEVER-LEAVE-WMS"
+        tenant.erp_key_ciphertext = main.encrypt_key("warehouse-one-test-integration-key")
+        event = main.Operation(tenant_id=tenant.id, external_ref="internal-order-DO-NOT-EXPORT",
+            actor_id=worker.id, employee_no=worker.employee_no, action="pick", sku="PRIVATE-SKU-999",
+            quantity=7, error_qty=1, doc_ref="PRIVATE-ORDER-888", client_code="PRIVATE-CLIENT-777",
+            location="PRIVATE-BIN-A-01", notes="PRIVATE-RECIPIENT and tracking 123456")
+        db.add(event)
+        db.flush()
+        db.add(main.Outbox(tenant_id=tenant.id, operation_id=event.id))
+        db.commit()
+
+    asyncio.run(main.flush_outbox_once())
+
+    record = captured["payload"]["records"][0]
+    assert set(record) == {"external_ref", "emp_no", "operator", "work_date", "op", "qty", "error_qty", "hours", "warehouse_code"}
+    assert record["warehouse_code"] == "WH-WORK-SCOPE"
+    assert record["emp_no"] == "EMP-warehouse-one"
+    assert record["qty"] == 7 and record["error_qty"] == 1
+    serialized = str(captured["payload"])
+    for private_value in ("PRIVATE-SKU-999", "PRIVATE-ORDER-888", "PRIVATE-CLIENT-777", "PRIVATE-BIN-A-01", "PRIVATE-RECIPIENT", "123456", "MUST-NEVER-LEAVE-WMS", "internal-order-DO-NOT-EXPORT"):
+        assert private_value not in serialized
+
+
+def test_inbound_appointment_arrival_dock_assignment_and_release_are_consistent():
+    from datetime import datetime, timedelta, timezone
+
+    with TestClient(main.app) as client:
+        admin_headers = {"Authorization": f"Bearer {token(client, 'warehouse-one', 'admin', 'Admin-password-123!')}"}
+        worker_headers = {"Authorization": f"Bearer {token(client, 'warehouse-one', 'worker', 'Worker-password-123!')}"}
+        for code in ("DOCK-APPT-01", "DOCK-APPT-02"):
+            created_dock = client.post("/api/v1/locations", headers=admin_headers, json={
+                "code": code, "name": f"Test dock {code[-2:]}", "zone_type": "dock", "pick_sequence": 1})
+            assert created_dock.status_code == 201
+
+        start = datetime.now(timezone.utc) + timedelta(days=1)
+        body = {"vehicle_no": "K-TEST 100", "container_no": "MSKU-TEST-01", "carrier_name": "Test Carrier",
+            "expected_pallets": 24, "scheduled_start": start.isoformat(),
+            "scheduled_end": (start + timedelta(hours=2)).isoformat()}
+        first = client.post("/api/v1/yard/appointments", headers=admin_headers, json=body)
+        assert first.status_code == 201 and first.json()["status"] == "scheduled"
+        appointment_id = first.json()["id"]
+        listed = client.get("/api/v1/yard/appointments", headers=admin_headers,
+            params={"from_at": (start - timedelta(minutes=1)).isoformat(), "to_at": (start + timedelta(hours=3)).isoformat()})
+        assert listed.status_code == 200 and len(listed.json()) == 1
+        assert client.post(f"/api/v1/yard/appointments/{appointment_id}/assign-dock", headers=worker_headers,
+            json={"dock_code": "DOCK-APPT-01"}).status_code == 409
+
+        arrived = client.post(f"/api/v1/yard/appointments/{appointment_id}/arrive", headers=worker_headers)
+        assert arrived.status_code == 200 and arrived.json()["status"] == "arrived"
+        assigned = client.post(f"/api/v1/yard/appointments/{appointment_id}/assign-dock", headers=worker_headers,
+            json={"dock_code": "DOCK-APPT-01"})
+        assert assigned.status_code == 200 and assigned.json()["status"] == "unloading"
+        yard = client.get("/api/v1/yard", headers=admin_headers).json()
+        occupied = next(x for x in yard["docks"] if x["dock"] == "DOCK-APPT-01")
+        assert occupied["status"] == "occupied" and occupied["container"] == "MSKU-TEST-01"
+
+        second_body = {**body, "vehicle_no": "K-TEST 200", "container_no": "MSKU-TEST-02"}
+        second = client.post("/api/v1/yard/appointments", headers=admin_headers, json=second_body).json()
+        client.post(f"/api/v1/yard/appointments/{second['id']}/arrive", headers=worker_headers)
+        conflict = client.post(f"/api/v1/yard/appointments/{second['id']}/assign-dock", headers=worker_headers,
+            json={"dock_code": "DOCK-APPT-01"})
+        assert conflict.status_code == 409
+        third = client.post("/api/v1/yard/appointments", headers=admin_headers, json={
+            **body, "vehicle_no": "K-TEST 300", "container_no": "MSKU-TEST-03"})
+        assert third.status_code == 201
+        overbooked = client.post("/api/v1/yard/appointments", headers=admin_headers, json={
+            **body, "vehicle_no": "K-TEST 400", "container_no": "MSKU-TEST-04"})
+        assert overbooked.status_code == 409 and "capacity" in overbooked.json()["detail"]
+        completed = client.post(f"/api/v1/yard/appointments/{appointment_id}/complete", headers=worker_headers)
+        assert completed.status_code == 200 and completed.json()["status"] == "completed"
+        free_dock = next(x for x in client.get("/api/v1/yard", headers=admin_headers).json()["docks"] if x["dock"] == "DOCK-APPT-01")
+        assert free_dock["status"] == "free"
+        assert client.post(f"/api/v1/yard/appointments/{second['id']}/assign-dock", headers=worker_headers,
+            json={"dock_code": "DOCK-APPT-01"}).status_code == 200
+
+
+def test_department_bulk_csv_preview_commit_error_export_and_department_export():
+    with TestClient(main.app) as client:
+        headers = {"Authorization": f"Bearer {token(client, 'warehouse-one', 'admin', 'Admin-password-123!')}"}
+        modules = client.get("/api/v1/bulk/modules", headers=headers)
+        assert modules.status_code == 200 and len(modules.json()) == 10
+        template = client.get("/api/v1/bulk/templates/putaway.csv", headers=headers)
+        assert template.status_code == 200 and "target_location" in template.text
+
+        csv_text = (
+            "work_ref,client_code,priority,due_at,assigned_employee_no,notes,sku,lot_code,quantity,source_location,target_location\n"
+            "BULK-PUT-001,CLIENT-A,20,,EMP-warehouse-one,fragile handling,SKU-A,LOT-A,10,RCV-01,PICK-A01\n"
+            "BULK-PUT-002,CLIENT-A,25,,,,,LOT-B,abc,RCV-01,\n"
+        )
+        preview = client.post("/api/v1/bulk/imports/preview", headers=headers, json={
+            "module_code": "putaway", "file_name": "putaway.csv", "csv_text": csv_text})
+        assert preview.status_code == 200
+        result = preview.json()
+        assert result["total_rows"] == 2 and result["valid_rows"] == 1 and result["rejected_rows"] == 1
+        assert result["row_results"][1]["result"] == "rejected"
+        failed = client.get(f"/api/v1/bulk/imports/{result['id']}/errors.csv", headers=headers)
+        assert failed.status_code == 200 and "import_result" in failed.text and "BULK-PUT-002" in failed.text
+        repaired_preview = client.post("/api/v1/bulk/imports/preview", headers=headers, json={
+            "module_code": "putaway", "file_name": "putaway_errors.csv", "csv_text": failed.text})
+        assert repaired_preview.status_code == 200 and repaired_preview.json()["rejected_rows"] == 1
+
+        committed = client.post(f"/api/v1/bulk/imports/{result['id']}/commit", headers=headers, json={"confirm": True})
+        assert committed.status_code == 200 and committed.json()["status"] == "committed"
+        tasks = client.get("/api/v1/tasks", headers=headers).json()
+        imported = next(x for x in tasks if x["external_ref"] == "BULK-PUT-001")
+        assert imported["payload"]["department_code"] == "putaway"
+        assert imported["payload"]["custom_fields"]["target_location"] == "PICK-A01"
+        assert imported["payload"]["notes"] == "fragile handling"
+        assert client.post(f"/api/v1/bulk/imports/{result['id']}/commit", headers=headers,
+            json={"confirm": True}).status_code == 409
+
+        exported = client.get("/api/v1/bulk/exports/putaway.csv", headers=headers)
+        assert exported.status_code == 200 and "BULK-PUT-001" in exported.text
+        assert "fragile handling" in exported.text
+        assert "BULK-PUT-002" not in exported.text
+        datasets = {item["dataset"] for module in modules.json() for item in module["exports"]}
+        for dataset in datasets:
+            exported_data = client.get(f"/api/v1/bulk/data-exports/{dataset}.csv", headers=headers)
+            assert exported_data.status_code == 200, dataset
+

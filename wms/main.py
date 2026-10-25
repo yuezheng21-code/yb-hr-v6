@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
 import hmac
 import html
+import io
 import json
+import math
 import os
 import secrets
 import uuid
@@ -17,7 +20,7 @@ import httpx
 import jwt
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from passlib.context import CryptContext
 from pydantic import BaseModel, Field, field_validator
@@ -29,6 +32,13 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def as_utc(value: datetime) -> datetime:
+    """SQLite drops timezone metadata; treat naive persisted timestamps as UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./wms.db")
@@ -111,6 +121,34 @@ class Operation(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class DockAppointment(Base):
+    """Inbound vehicle/container appointment and dock assignment timeline."""
+    __tablename__ = "wms_dock_appointments"
+    __table_args__ = (UniqueConstraint("tenant_id", "appointment_no", name="uq_wms_dock_appointment_no"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    appointment_no: Mapped[str] = mapped_column(String(80), index=True)
+    vehicle_no: Mapped[str] = mapped_column(String(80), default="")
+    container_no: Mapped[str] = mapped_column(String(80), default="")
+    carrier_name: Mapped[str] = mapped_column(String(120), default="")
+    cargo_type: Mapped[str] = mapped_column(String(40), default="container")
+    expected_pallets: Mapped[int] = mapped_column(Integer, default=0)
+    scheduled_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    scheduled_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    actual_arrival: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    arrived_by: Mapped[Optional[str]] = mapped_column(ForeignKey("wms_users.id"), nullable=True)
+    dock_assigned_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    dock_assigned_by: Mapped[Optional[str]] = mapped_column(ForeignKey("wms_users.id"), nullable=True)
+    actual_departure: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_by: Mapped[Optional[str]] = mapped_column(ForeignKey("wms_users.id"), nullable=True)
+    dock_code: Mapped[str] = mapped_column(String(80), default="", index=True)
+    status: Mapped[str] = mapped_column(String(24), default="scheduled", index=True)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(ForeignKey("wms_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class FlowPool(Base):
     """Unposted cycle-count variance; client book stock changes only on submit."""
     __tablename__ = "wms_flow_pool"
@@ -147,6 +185,24 @@ class Outbox(Base):
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_error: Mapped[str] = mapped_column(Text, default="")
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class BulkImportJob(Base):
+    """Preview/commit ledger for department-specific CSV task imports."""
+    __tablename__ = "wms_bulk_import_jobs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    module_code: Mapped[str] = mapped_column(String(40), index=True)
+    file_name: Mapped[str] = mapped_column(String(180), default="import.csv")
+    status: Mapped[str] = mapped_column(String(24), default="previewed", index=True)
+    total_rows: Mapped[int] = mapped_column(Integer, default=0)
+    valid_rows: Mapped[int] = mapped_column(Integer, default=0)
+    rejected_rows: Mapped[int] = mapped_column(Integer, default=0)
+    valid_payload_json: Mapped[str] = mapped_column(Text, default="[]")
+    row_results_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_by: Mapped[str] = mapped_column(ForeignKey("wms_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    committed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class WorkTask(Base):
@@ -363,6 +419,64 @@ class Inbound(BaseModel):
     password: str
 
 
+BULK_MODULES: dict[str, dict[str, Any]] = {
+    "headhaul": {"department": "头程运输", "title": "头程运输作业", "kind": "transfer",
+        "fields": ["container_no", "carrier", "service", "origin", "destination", "eta", "package_count", "weight_kg"],
+        "required": ["container_no", "origin", "destination"]},
+    "customs": {"department": "清关", "title": "清关协同作业", "kind": "service",
+        "fields": ["container_no", "clearance_type", "broker_ref", "customs_status", "release_status", "planned_release_at", "package_count"],
+        "required": ["container_no", "clearance_type"]},
+    "inbound": {"department": "入库收货", "title": "入库收货作业", "kind": "inbound",
+        "fields": ["appointment_no", "container_no", "expected_packages", "actual_packages", "dock_code"],
+        "required": ["appointment_no"]},
+    "putaway": {"department": "上架", "title": "上架作业", "kind": "inbound",
+        "fields": ["sku", "lot_code", "quantity", "source_location", "target_location"],
+        "required": ["sku", "quantity", "target_location"]},
+    "inventory": {"department": "理库与盘点", "title": "理库/盘点作业", "kind": "service",
+        "fields": ["sku", "location_code", "expected_qty", "counted_qty", "reason"],
+        "required": ["sku", "location_code"]},
+    "picking": {"department": "拣货", "title": "拣货作业", "kind": "outbound",
+        "fields": ["order_ref", "sku", "quantity", "wave_no", "pick_zone"],
+        "required": ["order_ref", "sku", "quantity"]},
+    "outbound": {"department": "出库交运", "title": "出库交运作业", "kind": "outbound",
+        "fields": ["order_ref", "carrier", "service", "package_count", "cutoff_at"],
+        "required": ["order_ref"]},
+    "returns": {"department": "退货逆向", "title": "退货逆向作业", "kind": "return",
+        "fields": ["return_ref", "channel", "sku", "quantity", "condition", "disposition"],
+        "required": ["return_ref", "sku", "quantity", "condition"]},
+    "destruction": {"department": "销毁处理", "title": "销毁处理作业", "kind": "service",
+        "fields": ["disposal_ref", "sku", "quantity", "reason", "approved_by", "scheduled_at"],
+        "required": ["disposal_ref", "sku", "quantity", "reason", "approved_by"]},
+    "claims": {"department": "售后理赔", "title": "售后理赔跟进", "kind": "service",
+        "fields": ["claim_ref", "claim_type", "source_ref", "sku", "quantity", "claim_amount", "currency", "deadline", "reason"],
+        "required": ["claim_ref", "claim_type", "source_ref", "reason"]},
+}
+BULK_COMMON_FIELDS = ["work_ref", "client_code", "priority", "due_at", "assigned_employee_no", "notes"]
+BULK_OUTPUT_FIELDS = ["task_status", "created_at", "updated_at"]
+BULK_DATA_EXPORTS = {
+    "headhaul": [("appointments", "预约 / 垛口记录")],
+    "customs": [],
+    "inbound": [("operations_receipt", "收货扫描记录")],
+    "putaway": [("operations_putaway", "上架扫描记录"), ("inventory_lots", "批次 / 库位库存")],
+    "inventory": [("inventory", "产品库存"), ("inventory_lots", "批次 / 库位库存"), ("flow_pool", "盘点流转池")],
+    "picking": [("pick_allocations", "波次拣货明细")],
+    "outbound": [("oms_orders", "OMS 出库订单"), ("shipments", "发运 / 运单记录")],
+    "returns": [("operations_returns", "退货扫描记录")],
+    "destruction": [],
+    "claims": [("billing_documents", "账单 / 费用记录")],
+}
+
+
+class BulkImportPreviewIn(BaseModel):
+    module_code: str = Field(min_length=2, max_length=40)
+    file_name: str = Field(default="import.csv", max_length=180)
+    csv_text: str = Field(min_length=1, max_length=5_000_000)
+
+
+class BulkImportCommitIn(BaseModel):
+    confirm: bool
+
+
 class ScanIn(BaseModel):
     event_id: str = Field(min_length=4, max_length=160)
     action: str
@@ -406,7 +520,6 @@ class UserIn(BaseModel):
 class IntegrationIn(BaseModel):
     api_key: str = Field(min_length=20, max_length=500)
     warehouse_code: str = Field(min_length=1, max_length=80)
-    client_code: str = ""
 
 
 class TaskIn(BaseModel):
@@ -447,6 +560,28 @@ class LocationIn(BaseModel):
         if value not in allowed:
             raise ValueError("Unsupported warehouse zone type")
         return value
+
+
+class DockAppointmentIn(BaseModel):
+    vehicle_no: str = Field(min_length=1, max_length=80)
+    container_no: str = Field(default="", max_length=80)
+    carrier_name: str = Field(default="", max_length=120)
+    cargo_type: str = Field(default="container", max_length=40)
+    expected_pallets: int = Field(default=0, ge=0, le=10000)
+    scheduled_start: datetime
+    scheduled_end: datetime
+    notes: str = Field(default="", max_length=1000)
+
+    @field_validator("cargo_type")
+    @classmethod
+    def supported_cargo_type(cls, value: str) -> str:
+        if value not in {"container", "truck", "parcel", "pallet", "other"}:
+            raise ValueError("Unsupported inbound vehicle type")
+        return value
+
+
+class DockAssignmentIn(BaseModel):
+    dock_code: str = Field(min_length=1, max_length=80)
 
 
 class LotIn(BaseModel):
@@ -666,13 +801,13 @@ async def flush_outbox_once() -> None:
                 continue
             try:
                 api_key = decrypt_key(tenant.erp_key_ciphertext)
-                data = {"records": [{"external_ref": f"wms:{tenant.slug}:{op.external_ref}",
+                # Strict work-scope allowlist: never export customer, cargo, bin, shipment,
+                # order, or free-text note fields from a partner WMS into the ERP.
+                data = {"records": [{"external_ref": f"wms:{tenant.erp_warehouse_code}:{op.id}",
                     "emp_no": op.employee_no, "operator": op.employee_no or op.actor_id,
                     "work_date": op.occurred_at.date().isoformat(), "op": op.action,
                     "qty": op.quantity if op.action == "count_adjust" else abs(op.quantity), "error_qty": op.error_qty, "hours": 0,
-                    "warehouse_code": tenant.erp_warehouse_code,
-                    "client": op.client_code or tenant.erp_client_code,
-                    "ref_no": op.doc_ref, "notes": f"WMS event {op.id}; SKU={op.sku}; location={op.location}; {op.notes}"}]}
+                    "warehouse_code": tenant.erp_warehouse_code}]}
                 async with httpx.AsyncClient(timeout=15) as client:
                     response = await client.post(ERP_INGEST_URL, json=data, headers={"X-API-Key": api_key})
                 if response.status_code < 300:
@@ -888,6 +1023,362 @@ def task_dict(task: WorkTask) -> dict[str, Any]:
             "assigned_employee_no": task.assigned_employee_no, "payload": payload,
             "due_at": task.due_at.isoformat() if task.due_at else None,
             "created_at": task.created_at.isoformat(), "updated_at": task.updated_at.isoformat()}
+
+
+def bulk_module_headers(module_code: str) -> list[str]:
+    return BULK_COMMON_FIELDS + BULK_MODULES[module_code]["fields"]
+
+
+def bulk_csv_response(rows: list[dict[str, Any]], headers: list[str], filename: str) -> Response:
+    stream = io.StringIO(newline="")
+    writer = csv.DictWriter(stream, fieldnames=headers, extrasaction="ignore", lineterminator="\r\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return Response(content="\ufeff" + stream.getvalue(), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def bulk_job_dict(job: BulkImportJob) -> dict[str, Any]:
+    return {"id": job.id, "module_code": job.module_code, "file_name": job.file_name,
+        "status": job.status, "total_rows": job.total_rows, "valid_rows": job.valid_rows,
+        "rejected_rows": job.rejected_rows, "created_at": job.created_at.isoformat(),
+        "committed_at": job.committed_at.isoformat() if job.committed_at else None,
+        "row_results": json.loads(job.row_results_json or "[]")}
+
+
+@app.get("/api/v1/bulk/modules")
+def list_bulk_modules(user: User = Depends(require_roles("admin"))):
+    return [{"code": code, "department": spec["department"], "title": spec["title"],
+        "kind": spec["kind"], "headers": bulk_module_headers(code),
+        "required": ["work_ref", "client_code", *spec["required"]],
+        "exports": [{"dataset": dataset, "title": title} for dataset, title in BULK_DATA_EXPORTS.get(code, [])]}
+        for code, spec in BULK_MODULES.items()]
+
+
+@app.get("/api/v1/bulk/templates/{module_code}.csv")
+def download_bulk_template(module_code: str, user: User = Depends(require_roles("admin"))):
+    if module_code not in BULK_MODULES:
+        raise HTTPException(404, "Bulk module was not found")
+    return bulk_csv_response([], bulk_module_headers(module_code), f"{module_code}_template.csv")
+
+
+@app.get("/api/v1/bulk/exports/{module_code}.csv")
+def export_bulk_module(module_code: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    if module_code not in BULK_MODULES:
+        raise HTTPException(404, "Bulk module was not found")
+    tasks = db.scalars(select(WorkTask).where(WorkTask.tenant_id == user.tenant_id)
+        .order_by(WorkTask.created_at.desc()).limit(10000)).all()
+    headers = bulk_module_headers(module_code) + BULK_OUTPUT_FIELDS
+    output = []
+    for task in tasks:
+        try:
+            payload = json.loads(task.payload or "{}")
+        except json.JSONDecodeError:
+            payload = {}
+        if payload.get("department_code") != module_code:
+            continue
+        custom = payload.get("custom_fields") or {}
+        output.append({"work_ref": task.external_ref, "client_code": task.client_code,
+            "priority": task.priority, "due_at": task.due_at.isoformat() if task.due_at else "",
+            "assigned_employee_no": task.assigned_employee_no, "notes": payload.get("notes", ""),
+            **{field: custom.get(field, "") for field in BULK_MODULES[module_code]["fields"]},
+            "task_status": task.status, "created_at": task.created_at.isoformat(),
+            "updated_at": task.updated_at.isoformat()})
+    return bulk_csv_response(output, headers, f"{module_code}_work_tasks.csv")
+
+
+@app.get("/api/v1/bulk/data-exports/{dataset}.csv")
+def export_bulk_dataset(dataset: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    headers: list[str]
+    output: list[dict[str, Any]] = []
+    if dataset == "inventory":
+        headers = ["sku", "title", "client_code", "location", "on_hand", "barcode", "fnsku", "updated_at"]
+        for x in db.scalars(select(SKU).where(SKU.tenant_id == user.tenant_id).order_by(SKU.sku).limit(10000)).all():
+            output.append({"sku": x.sku, "title": x.title, "client_code": x.client_code, "location": x.location,
+                "on_hand": x.on_hand, "barcode": x.barcode, "fnsku": x.fnsku, "updated_at": as_utc(x.updated_at).isoformat()})
+    elif dataset == "inventory_lots":
+        headers = ["sku", "client_code", "location_code", "lot_code", "received_at", "quantity", "reserved_qty", "stock_status"]
+        rows = db.execute(select(InventoryLot, SKU, WarehouseLocation)
+            .join(SKU, SKU.id == InventoryLot.sku_id).join(WarehouseLocation, WarehouseLocation.id == InventoryLot.location_id)
+            .where(InventoryLot.tenant_id == user.tenant_id).order_by(InventoryLot.received_at).limit(10000)).all()
+        for lot, sku, loc in rows:
+            output.append({"sku": sku.sku, "client_code": sku.client_code, "location_code": loc.code,
+                "lot_code": lot.lot_code, "received_at": as_utc(lot.received_at).isoformat(),
+                "quantity": lot.quantity, "reserved_qty": lot.reserved_qty, "stock_status": lot.stock_status})
+    elif dataset.startswith("operations_"):
+        action_map = {"operations_receipt": ["receipt"], "operations_putaway": ["putaway"],
+            "operations_returns": ["return"], "operations_inventory": ["count", "count_adjust", "transfer"],
+            "operations_picking": ["pick"], "operations_outbound": ["pack", "ship"]}
+        if dataset not in action_map:
+            raise HTTPException(404, "Bulk data export was not found")
+        headers = ["event_id", "work_date", "employee_no", "action", "sku", "quantity", "error_qty",
+            "client_code", "document_ref", "location", "notes", "occurred_at"]
+        rows = db.scalars(select(Operation).where(Operation.tenant_id == user.tenant_id,
+            Operation.action.in_(action_map[dataset])).order_by(Operation.occurred_at.desc()).limit(10000)).all()
+        output = [{"event_id": x.external_ref, "work_date": as_utc(x.occurred_at).date().isoformat(),
+            "employee_no": x.employee_no, "action": x.action, "sku": x.sku, "quantity": x.quantity,
+            "error_qty": x.error_qty, "client_code": x.client_code, "document_ref": x.doc_ref,
+            "location": x.location, "notes": x.notes, "occurred_at": as_utc(x.occurred_at).isoformat()} for x in rows]
+    elif dataset == "flow_pool":
+        headers = ["sku", "client_code", "location", "book_qty", "counted_qty", "variance_qty",
+            "approved_qty", "status", "source_event_id", "reason", "created_at"]
+        rows = db.scalars(select(FlowPool).where(FlowPool.tenant_id == user.tenant_id)
+            .order_by(FlowPool.created_at.desc()).limit(10000)).all()
+        output = [{"sku": x.sku, "client_code": x.client_code, "location": x.location,
+            "book_qty": x.book_qty, "counted_qty": x.counted_qty, "variance_qty": x.variance_qty,
+            "approved_qty": x.approved_qty if x.approved_qty is not None else "",
+            "status": x.status, "source_event_id": x.source_event_id, "reason": x.reason,
+            "created_at": as_utc(x.created_at).isoformat()} for x in rows]
+    elif dataset == "appointments":
+        headers = ["appointment_no", "vehicle_no", "container_no", "carrier_name", "cargo_type",
+            "expected_pallets", "scheduled_start", "scheduled_end", "actual_arrival", "actual_departure",
+            "dock_code", "status", "notes"]
+        rows = db.scalars(select(DockAppointment).where(DockAppointment.tenant_id == user.tenant_id)
+            .order_by(DockAppointment.scheduled_start.desc()).limit(10000)).all()
+        output = [{"appointment_no": x.appointment_no, "vehicle_no": x.vehicle_no, "container_no": x.container_no,
+            "carrier_name": x.carrier_name, "cargo_type": x.cargo_type, "expected_pallets": x.expected_pallets,
+            "scheduled_start": as_utc(x.scheduled_start).isoformat(), "scheduled_end": as_utc(x.scheduled_end).isoformat(),
+            "actual_arrival": as_utc(x.actual_arrival).isoformat() if x.actual_arrival else "",
+            "actual_departure": as_utc(x.actual_departure).isoformat() if x.actual_departure else "",
+            "dock_code": x.dock_code, "status": x.status, "notes": x.notes} for x in rows]
+    elif dataset == "pick_allocations":
+        headers = ["wave_no", "wave_status", "order_ref", "client_code", "sku", "lot_code",
+            "location_code", "quantity", "picked_qty"]
+        allocations = db.scalars(select(PickAllocation).join(PickWave, PickWave.id == PickAllocation.wave_id)
+            .where(PickWave.tenant_id == user.tenant_id).order_by(PickWave.created_at.desc()).limit(10000)).all()
+        for x in allocations:
+            wave, order, line = db.get(PickWave, x.wave_id), db.get(OMSOrder, x.order_id), db.get(OMSOrderLine, x.order_line_id)
+            lot, loc = db.get(InventoryLot, x.lot_id), db.get(WarehouseLocation, x.location_id)
+            output.append({"wave_no": wave.wave_no, "wave_status": wave.status, "order_ref": order.external_ref,
+                "client_code": order.client_code, "sku": line.sku, "lot_code": lot.lot_code,
+                "location_code": loc.code, "quantity": x.quantity, "picked_qty": x.picked_qty})
+    elif dataset == "oms_orders":
+        headers = ["order_ref", "client_code", "channel", "platform_service", "operation_type",
+            "fulfillment_mode", "status", "destination_country", "tracking_no", "lines_json", "created_at"]
+        orders = db.scalars(select(OMSOrder).where(OMSOrder.tenant_id == user.tenant_id)
+            .order_by(OMSOrder.created_at.desc()).limit(10000)).all()
+        for x in orders:
+            profile = db.scalar(select(OrderServiceProfile).where(OrderServiceProfile.order_id == x.id))
+            lines = db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == x.id)).all()
+            output.append({"order_ref": x.external_ref, "client_code": x.client_code, "channel": x.channel,
+                "platform_service": profile.platform_service if profile else "standard",
+                "operation_type": profile.operation_type if profile else "parcel_outbound",
+                "fulfillment_mode": profile.fulfillment_mode if profile else "warehouse", "status": x.status,
+                "destination_country": x.ship_to_country, "tracking_no": x.tracking_no,
+                "lines_json": json.dumps([{"sku": row.sku, "quantity": row.quantity} for row in lines], ensure_ascii=False),
+                "created_at": as_utc(x.created_at).isoformat()})
+    elif dataset == "shipments":
+        headers = ["shipment_ref", "order_ref", "client_code", "carrier", "carrier_service", "state",
+            "tracking_no", "label_format", "print_count", "created_at"]
+        rows = db.execute(select(ShipmentRecord, OMSOrder).join(OMSOrder, OMSOrder.id == ShipmentRecord.order_id)
+            .where(ShipmentRecord.tenant_id == user.tenant_id).order_by(ShipmentRecord.created_at.desc()).limit(10000)).all()
+        output = [{"shipment_ref": s.shipment_ref, "order_ref": o.external_ref, "client_code": o.client_code,
+            "carrier": s.carrier, "carrier_service": s.carrier_service, "state": s.state,
+            "tracking_no": s.tracking_no, "label_format": s.label_format, "print_count": s.print_count,
+            "created_at": as_utc(s.created_at).isoformat()} for s, o in rows]
+    elif dataset == "billing_documents":
+        headers = ["document_no", "order_ref", "client_code", "currency", "subtotal_minor",
+            "tax_minor", "total_minor", "state", "issued_at", "lines_json"]
+        rows = db.execute(select(BillingDocument, OMSOrder).join(OMSOrder, OMSOrder.id == BillingDocument.order_id)
+            .where(BillingDocument.tenant_id == user.tenant_id).order_by(BillingDocument.created_at.desc()).limit(10000)).all()
+        output = [{"document_no": b.document_no, "order_ref": o.external_ref, "client_code": o.client_code,
+            "currency": b.currency, "subtotal_minor": b.subtotal_minor, "tax_minor": b.tax_minor,
+            "total_minor": b.total_minor, "state": b.state,
+            "issued_at": as_utc(b.issued_at).isoformat() if b.issued_at else "",
+            "lines_json": b.lines_json} for b, o in rows]
+    else:
+        raise HTTPException(404, "Bulk data export was not found")
+    return bulk_csv_response(output, headers, f"{dataset}.csv")
+
+
+def _parse_bulk_datetime(value: str) -> datetime:
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        parsed_date = date.fromisoformat(value)
+        return datetime.combine(parsed_date, datetime.min.time(), tzinfo=timezone.utc)
+
+
+@app.post("/api/v1/bulk/imports/preview")
+def preview_bulk_import(body: BulkImportPreviewIn, user: User = Depends(require_roles("admin")),
+                        db: Session = Depends(db_session)):
+    module_code = body.module_code.strip().lower()
+    if module_code not in BULK_MODULES:
+        raise HTTPException(422, "Unknown department import module")
+    if len(body.csv_text.encode("utf-8")) > 5_000_000:
+        raise HTTPException(413, "CSV file exceeds the 5 MB limit")
+    try:
+        reader = csv.DictReader(io.StringIO(body.csv_text.lstrip("\ufeff")))
+        if not reader.fieldnames:
+            raise ValueError("CSV header row is missing")
+        headers = [x.strip() for x in reader.fieldnames]
+        required_headers = bulk_module_headers(module_code)
+        if len(headers) != len(set(headers)):
+            raise ValueError("CSV has duplicate column names")
+        missing = sorted(set(required_headers) - set(headers))
+        allowed_output = set(BULK_OUTPUT_FIELDS) | {"import_result"}
+        unexpected = sorted(set(headers) - set(required_headers) - allowed_output)
+        if missing or unexpected:
+            raise ValueError(f"Column mismatch; missing={missing}; unexpected={unexpected}")
+        parsed_rows = []
+        for raw in reader:
+            if not raw or all(not (value or "").strip() for value in raw.values()):
+                continue
+            parsed_rows.append({(key or "").strip(): (value or "").strip()
+                for key, value in raw.items() if (key or "").strip() in required_headers})
+    except (csv.Error, ValueError) as exc:
+        raise HTTPException(422, f"CSV cannot be read: {exc}")
+    if not parsed_rows:
+        raise HTTPException(422, "CSV contains no data rows")
+    if len(parsed_rows) > 5000:
+        raise HTTPException(413, "A single import is limited to 5,000 rows")
+
+    all_refs = list({row.get("work_ref", "") for row in parsed_rows if row.get("work_ref", "")})
+    existing_refs = set()
+    for offset in range(0, len(all_refs), 500):
+        existing_refs.update(db.scalars(select(WorkTask.external_ref).where(
+            WorkTask.tenant_id == user.tenant_id,
+            WorkTask.external_ref.in_(all_refs[offset:offset + 500]))).all())
+    employee_nos = {row.get("assigned_employee_no", "") for row in parsed_rows if row.get("assigned_employee_no", "")}
+    active_employees = set()
+    if employee_nos:
+        active_employees.update(db.scalars(select(User.employee_no).where(
+            User.tenant_id == user.tenant_id, User.role == "worker", User.active.is_(True),
+            User.employee_no.in_(list(employee_nos)))).all())
+
+    integer_fields = {"package_count", "expected_packages", "actual_packages", "quantity", "expected_qty", "counted_qty"}
+    decimal_fields = {"weight_kg", "claim_amount"}
+    datetime_fields = {"due_at", "eta", "planned_release_at", "scheduled_at", "cutoff_at", "deadline"}
+    valid_rows, row_results, seen_refs = [], [], set()
+    for row_num, row in enumerate(parsed_rows, start=2):
+        problems = []
+        work_ref = row.get("work_ref", "")
+        if not work_ref:
+            problems.append("work_ref is required")
+        elif len(work_ref) > 160:
+            problems.append("work_ref exceeds 160 characters")
+        if not row.get("client_code", ""):
+            problems.append("client_code is required")
+        elif len(row["client_code"]) > 100:
+            problems.append("client_code exceeds 100 characters")
+        if work_ref in seen_refs:
+            problems.append("work_ref is duplicated in this file")
+        if work_ref in existing_refs:
+            problems.append("work_ref already exists in this warehouse")
+        seen_refs.add(work_ref)
+        for field in BULK_MODULES[module_code]["required"]:
+            if not row.get(field, ""):
+                problems.append(f"{field} is required")
+        try:
+            priority = int(row.get("priority") or "50")
+            if not 1 <= priority <= 100:
+                problems.append("priority must be between 1 and 100")
+        except ValueError:
+            priority = 50
+            problems.append("priority must be an integer")
+        employee_no = row.get("assigned_employee_no", "")
+        if len(employee_no) > 80:
+            problems.append("assigned_employee_no exceeds 80 characters")
+        if employee_no and employee_no not in active_employees:
+            problems.append("assigned_employee_no is not an active worker in this warehouse")
+        for field in integer_fields & set(BULK_MODULES[module_code]["fields"]):
+            value = row.get(field, "")
+            if value:
+                try:
+                    if int(value) < 0:
+                        problems.append(f"{field} cannot be negative")
+                except ValueError:
+                    problems.append(f"{field} must be an integer")
+        for field in decimal_fields & set(BULK_MODULES[module_code]["fields"]):
+            value = row.get(field, "")
+            if value:
+                try:
+                    numeric_value = float(value)
+                    if not math.isfinite(numeric_value):
+                        problems.append(f"{field} must be a finite number")
+                    elif numeric_value < 0:
+                        problems.append(f"{field} cannot be negative")
+                except ValueError:
+                    problems.append(f"{field} must be numeric")
+        for field in datetime_fields & (set(BULK_MODULES[module_code]["fields"]) | {"due_at"}):
+            value = row.get(field, "")
+            if value:
+                try:
+                    _parse_bulk_datetime(value)
+                except ValueError:
+                    problems.append(f"{field} must use ISO date/time format")
+        for field, value in row.items():
+            if len(value) > 1000:
+                problems.append(f"{field} exceeds 1,000 characters")
+        result = {"row": row_num, "work_ref": work_ref,
+            "result": "rejected" if problems else "ready", "message": "; ".join(problems), "source": row}
+        row_results.append(result)
+        if not problems:
+            normalized = dict(row)
+            normalized["priority"] = str(priority)
+            valid_rows.append(normalized)
+
+    job = BulkImportJob(tenant_id=user.tenant_id, module_code=module_code,
+        file_name=body.file_name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1][:180] or "import.csv",
+        total_rows=len(parsed_rows), valid_rows=len(valid_rows), rejected_rows=len(parsed_rows) - len(valid_rows),
+        valid_payload_json=json.dumps(valid_rows, ensure_ascii=False),
+        row_results_json=json.dumps(row_results, ensure_ascii=False), created_by=user.id)
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return bulk_job_dict(job)
+
+
+@app.post("/api/v1/bulk/imports/{job_id}/commit")
+def commit_bulk_import(job_id: str, body: BulkImportCommitIn,
+                       user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    if not body.confirm:
+        raise HTTPException(422, "Explicit confirmation is required to create the work tasks")
+    job = db.scalar(select(BulkImportJob).where(
+        BulkImportJob.id == job_id, BulkImportJob.tenant_id == user.tenant_id).with_for_update())
+    if not job:
+        raise HTTPException(404, "Bulk import job not found")
+    if job.status != "previewed":
+        raise HTTPException(409, "This import job has already been committed")
+    rows = json.loads(job.valid_payload_json or "[]")
+    if not rows:
+        raise HTTPException(409, "There are no valid rows to import")
+    spec = BULK_MODULES[job.module_code]
+    result_by_ref = {x["work_ref"]: x for x in json.loads(job.row_results_json or "[]") if x["result"] == "ready"}
+    for row in rows:
+        due_at = _parse_bulk_datetime(row["due_at"]) if row.get("due_at") else None
+        payload = {"department_code": job.module_code, "department": spec["department"],
+            "work_type": spec["title"],
+            "custom_fields": {field: row.get(field, "") for field in spec["fields"]},
+            "notes": row.get("notes", ""),
+            "import_job_id": job.id, "source_file": job.file_name,
+            "source_row": result_by_ref.get(row["work_ref"], {}).get("row")}
+        db.add(WorkTask(tenant_id=user.tenant_id, external_ref=row["work_ref"],
+            client_code=row["client_code"], kind=spec["kind"], priority=int(row["priority"]),
+            assigned_employee_no=row.get("assigned_employee_no", ""),
+            payload=json.dumps(payload, ensure_ascii=False), due_at=due_at, status="released"))
+    job.status = "committed"
+    job.committed_at = utcnow()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "A work reference was created after preview; preview the file again")
+    db.refresh(job)
+    return bulk_job_dict(job)
+
+
+@app.get("/api/v1/bulk/imports/{job_id}/errors.csv")
+def export_bulk_import_errors(job_id: str, user: User = Depends(require_roles("admin")),
+                              db: Session = Depends(db_session)):
+    job = db.scalar(select(BulkImportJob).where(
+        BulkImportJob.id == job_id, BulkImportJob.tenant_id == user.tenant_id))
+    if not job:
+        raise HTTPException(404, "Bulk import job not found")
+    failed = [x for x in json.loads(job.row_results_json or "[]") if x["result"] == "rejected"]
+    headers = bulk_module_headers(job.module_code) + ["import_result"]
+    rows = [{**x["source"], "import_result": f"row {x['row']}: {x['message']}"} for x in failed]
+    return bulk_csv_response(rows, headers, f"{job.module_code}_import_errors.csv")
 
 
 @app.post("/api/v1/integrations/erp/tasks", status_code=201)
@@ -1148,21 +1639,193 @@ def operations(limit: int = Query(100, ge=1, le=500), user: User = Depends(curre
 
 @app.get("/api/v1/yard")
 def yard(user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
-    """Current dock/vehicle state is derived from immutable arrival/departure scans."""
+    """Current dock state combines appointments with ad-hoc arrival/departure scans."""
     statement = select(Operation).where(Operation.tenant_id == user.tenant_id,
         Operation.action.in_(["dock_in", "dock_out", "vehicle_checkin", "vehicle_dispatch"]))
     if user.role == "worker":
         statement = statement.where(Operation.actor_id == user.id)
     events = db.scalars(statement
         .order_by(Operation.occurred_at.desc())).all()
-    docks, vehicles = {}, {}
+    latest_dock_events, vehicles = {}, {}
     for event in events:
-        if event.action in {"dock_in", "dock_out"} and event.location and event.location not in docks:
-            docks[event.location] = {"dock": event.location, "status": "occupied" if event.action == "dock_in" else "free", "vehicle": event.doc_ref, "last_event": event.occurred_at.isoformat()}
+        if event.action in {"dock_in", "dock_out"} and event.location and event.location not in latest_dock_events:
+            latest_dock_events[event.location] = event
         if event.doc_ref and event.doc_ref not in vehicles:
             if event.action in {"vehicle_checkin", "vehicle_dispatch"}:
                 vehicles[event.doc_ref] = {"vehicle": event.doc_ref, "status": "on_site" if event.action == "vehicle_checkin" else "departed", "dock": event.location, "last_event": event.occurred_at.isoformat()}
-    return {"docks": list(docks.values()), "vehicles": list(vehicles.values())}
+    appointments = db.scalars(select(DockAppointment).where(
+        DockAppointment.tenant_id == user.tenant_id,
+        DockAppointment.status.in_(["scheduled", "arrived", "unloading"])
+    ).order_by(DockAppointment.scheduled_start)).all()
+    for appointment in appointments:
+        if appointment.status in {"arrived", "unloading"} and appointment.vehicle_no:
+            vehicles[appointment.vehicle_no] = {"vehicle": appointment.vehicle_no,
+                "status": "on_site" if appointment.status == "arrived" else "at_dock",
+                "dock": appointment.dock_code, "last_event": (appointment.actual_arrival or appointment.updated_at).isoformat()}
+    locations = db.scalars(select(WarehouseLocation).where(
+        WarehouseLocation.tenant_id == user.tenant_id,
+        WarehouseLocation.zone_type == "dock", WarehouseLocation.active.is_(True)
+    ).order_by(WarehouseLocation.pick_sequence, WarehouseLocation.code)).all()
+    assigned = {a.dock_code: a for a in appointments if a.status == "unloading" and a.dock_code}
+    docks = []
+    for loc in locations:
+        appointment = assigned.get(loc.code)
+        scan = latest_dock_events.get(loc.code)
+        scan_occupied = bool(scan and scan.action == "dock_in")
+        docks.append({"dock": loc.code, "name": loc.name,
+            "status": "occupied" if appointment or scan_occupied else "free",
+            "vehicle": appointment.vehicle_no if appointment else (scan.doc_ref if scan_occupied else ""),
+            "container": appointment.container_no if appointment else "",
+            "appointment_no": appointment.appointment_no if appointment else "",
+            "since": appointment.actual_arrival.isoformat() if appointment and appointment.actual_arrival else (scan.occurred_at.isoformat() if scan_occupied else "")})
+    return {"docks": docks, "vehicles": list(vehicles.values()),
+        "appointments": [_dock_appointment_dict(a) for a in appointments]}
+
+
+def _dock_appointment_dict(item: DockAppointment) -> dict[str, Any]:
+    return {"id": item.id, "appointment_no": item.appointment_no, "vehicle_no": item.vehicle_no,
+        "container_no": item.container_no, "carrier_name": item.carrier_name, "cargo_type": item.cargo_type,
+        "expected_pallets": item.expected_pallets, "scheduled_start": as_utc(item.scheduled_start).isoformat(),
+        "scheduled_end": as_utc(item.scheduled_end).isoformat(),
+        "actual_arrival": as_utc(item.actual_arrival).isoformat() if item.actual_arrival else None,
+        "dock_assigned_at": as_utc(item.dock_assigned_at).isoformat() if item.dock_assigned_at else None,
+        "actual_departure": as_utc(item.actual_departure).isoformat() if item.actual_departure else None,
+        "dock_code": item.dock_code, "status": item.status, "notes": item.notes}
+
+
+@app.get("/api/v1/yard/appointments")
+def list_dock_appointments(from_at: datetime = Query(...), to_at: datetime = Query(...),
+    user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    if from_at >= to_at:
+        raise HTTPException(422, "to_at must be later than from_at")
+    rows = db.scalars(select(DockAppointment).where(
+        DockAppointment.tenant_id == user.tenant_id,
+        DockAppointment.scheduled_start < to_at,
+        DockAppointment.scheduled_end > from_at
+    ).order_by(DockAppointment.scheduled_start)).all()
+    return [_dock_appointment_dict(x) for x in rows]
+
+
+@app.post("/api/v1/yard/appointments", status_code=201)
+def create_dock_appointment(body: DockAppointmentIn,
+    user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    if body.scheduled_start >= body.scheduled_end:
+        raise HTTPException(422, "scheduled_end must be later than scheduled_start")
+    if body.scheduled_end - body.scheduled_start > timedelta(hours=24):
+        raise HTTPException(422, "An appointment cannot reserve more than 24 hours")
+    if not body.vehicle_no.strip():
+        raise HTTPException(422, "vehicle_no is required")
+    appointment_no = f"APT-{body.scheduled_start:%Y%m%d}-{uuid.uuid4().hex[:6].upper()}"
+    item = DockAppointment(tenant_id=user.tenant_id, appointment_no=appointment_no,
+        vehicle_no=body.vehicle_no.strip().upper(), container_no=body.container_no.strip().upper(),
+        carrier_name=body.carrier_name.strip(), cargo_type=body.cargo_type,
+        expected_pallets=body.expected_pallets, scheduled_start=body.scheduled_start,
+        scheduled_end=body.scheduled_end, notes=body.notes.strip(), created_by=user.id)
+    active_docks = db.scalars(select(WarehouseLocation).where(
+        WarehouseLocation.tenant_id == user.tenant_id, WarehouseLocation.zone_type == "dock",
+        WarehouseLocation.active.is_(True)).with_for_update()).all()
+    if not active_docks:
+        raise HTTPException(409, "Configure at least one active dock before booking inbound appointments")
+    overlapping = db.scalars(select(DockAppointment).where(
+        DockAppointment.tenant_id == user.tenant_id,
+        DockAppointment.status.in_(["scheduled", "arrived", "unloading"]),
+        DockAppointment.scheduled_start < body.scheduled_end,
+        DockAppointment.scheduled_end > body.scheduled_start)).all()
+    points = [(body.scheduled_start, 1), (body.scheduled_end, -1)]
+    for existing in overlapping:
+        existing_start, existing_end = as_utc(existing.scheduled_start), as_utc(existing.scheduled_end)
+        points.extend(((max(body.scheduled_start, existing_start), 1),
+            (min(body.scheduled_end, existing_end), -1)))
+    concurrent = peak = 0
+    for _, delta in sorted(points, key=lambda point: (point[0], point[1])):
+        concurrent += delta
+        peak = max(peak, concurrent)
+    if peak > len(active_docks):
+        raise HTTPException(409, f"This time window exceeds active dock capacity ({len(active_docks)})")
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return _dock_appointment_dict(item)
+
+
+@app.post("/api/v1/yard/appointments/{appointment_id}/arrive")
+def confirm_dock_arrival(appointment_id: str,
+    user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    item = db.scalar(select(DockAppointment).where(
+        DockAppointment.id == appointment_id, DockAppointment.tenant_id == user.tenant_id).with_for_update())
+    if not item:
+        raise HTTPException(404, "Inbound appointment not found")
+    if item.status != "scheduled":
+        raise HTTPException(409, "Only scheduled appointments can be checked in")
+    item.status = "arrived"
+    item.actual_arrival = utcnow()
+    item.arrived_by = user.id
+    db.commit()
+    db.refresh(item)
+    return _dock_appointment_dict(item)
+
+
+@app.post("/api/v1/yard/appointments/{appointment_id}/assign-dock")
+def assign_appointment_dock(appointment_id: str, body: DockAssignmentIn,
+    user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    item = db.scalar(select(DockAppointment).where(
+        DockAppointment.id == appointment_id, DockAppointment.tenant_id == user.tenant_id).with_for_update())
+    if not item:
+        raise HTTPException(404, "Inbound appointment not found")
+    if item.status != "arrived":
+        raise HTTPException(409, "Confirm actual arrival before assigning a dock")
+    dock = db.scalar(select(WarehouseLocation).where(
+        WarehouseLocation.tenant_id == user.tenant_id, WarehouseLocation.code == body.dock_code.strip(),
+        WarehouseLocation.zone_type == "dock", WarehouseLocation.active.is_(True)).with_for_update())
+    if not dock:
+        raise HTTPException(404, "Active dock was not found")
+    occupied_appointment = db.scalar(select(DockAppointment).where(
+        DockAppointment.tenant_id == user.tenant_id, DockAppointment.dock_code == dock.code,
+        DockAppointment.status == "unloading", DockAppointment.id != item.id).limit(1))
+    latest_scan = db.scalar(select(Operation).where(
+        Operation.tenant_id == user.tenant_id, Operation.location == dock.code,
+        Operation.action.in_(["dock_in", "dock_out"])).order_by(Operation.occurred_at.desc()).limit(1))
+    if occupied_appointment or (latest_scan and latest_scan.action == "dock_in"):
+        raise HTTPException(409, "Dock is currently occupied")
+    item.dock_code = dock.code
+    item.status = "unloading"
+    item.dock_assigned_at = utcnow()
+    item.dock_assigned_by = user.id
+    db.commit()
+    db.refresh(item)
+    return _dock_appointment_dict(item)
+
+
+@app.post("/api/v1/yard/appointments/{appointment_id}/complete")
+def complete_dock_appointment(appointment_id: str,
+    user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    item = db.scalar(select(DockAppointment).where(
+        DockAppointment.id == appointment_id, DockAppointment.tenant_id == user.tenant_id).with_for_update())
+    if not item:
+        raise HTTPException(404, "Inbound appointment not found")
+    if item.status != "unloading":
+        raise HTTPException(409, "Only an assigned active unload can be completed")
+    item.status = "completed"
+    item.actual_departure = utcnow()
+    item.completed_by = user.id
+    db.commit()
+    db.refresh(item)
+    return _dock_appointment_dict(item)
+
+
+@app.post("/api/v1/yard/appointments/{appointment_id}/cancel")
+def cancel_dock_appointment(appointment_id: str,
+    user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    item = db.scalar(select(DockAppointment).where(
+        DockAppointment.id == appointment_id, DockAppointment.tenant_id == user.tenant_id).with_for_update())
+    if not item:
+        raise HTTPException(404, "Inbound appointment not found")
+    if item.status not in {"scheduled", "arrived"}:
+        raise HTTPException(409, "Only a scheduled or arrived appointment can be cancelled")
+    item.status = "cancelled"
+    db.commit()
+    db.refresh(item)
+    return _dock_appointment_dict(item)
 
 
 @app.get("/api/v1/erp-sync")
@@ -1187,13 +1850,14 @@ def retry_erp_sync(outbox_id: str, user: User = Depends(require_roles("admin")),
 def configure_erp(body: IntegrationIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     tenant = db.get(Tenant, user.tenant_id)
     tenant.erp_warehouse_code = body.warehouse_code
-    tenant.erp_client_code = body.client_code
+    # ERP scope is a warehouse/worksite only. Do not bind a partner client here.
+    tenant.erp_client_code = ""
     tenant.erp_key_ciphertext = encrypt_key(body.api_key)
     blocked = db.scalars(select(Outbox).where(Outbox.tenant_id == user.tenant_id, Outbox.state == "blocked")).all()
     for item in blocked:
         item.state, item.next_attempt_at, item.last_error = "pending", utcnow(), ""
     db.commit()
-    return {"connected": True, "warehouse_code": tenant.erp_warehouse_code, "client_code": tenant.erp_client_code, "ingest_url_configured": bool(ERP_INGEST_URL)}
+    return {"connected": True, "warehouse_code": tenant.erp_warehouse_code, "scope": "warehouse_workforce_only", "ingest_url_configured": bool(ERP_INGEST_URL)}
 
 
 @app.post("/api/v1/users", status_code=201)
@@ -2015,6 +2679,19 @@ def seed_demo_data(user: User = Depends(require_roles("admin")), db: Session = D
             db.add(row)
             db.flush()
         locations[code] = row
+    demo_appointment = db.scalar(select(DockAppointment).where(
+        DockAppointment.tenant_id == tenant_id, DockAppointment.appointment_no == "DEMO-APT-001"))
+    if not demo_appointment:
+        slot_start = utcnow() + timedelta(hours=2)
+        demo_appointment = DockAppointment(tenant_id=tenant_id, appointment_no="DEMO-APT-001",
+            vehicle_no="DEMO-TRUCK-01", container_no="DEMO-CNTR-001", carrier_name="演示承运商",
+            cargo_type="container", expected_pallets=16, scheduled_start=slot_start,
+            scheduled_end=slot_start + timedelta(hours=2), status="scheduled", notes="DEMO test appointment",
+            created_by=user.id)
+        db.add(demo_appointment)
+    elif demo_appointment.status == "scheduled" and as_utc(demo_appointment.scheduled_end) < utcnow():
+        demo_appointment.scheduled_start = utcnow() + timedelta(hours=2)
+        demo_appointment.scheduled_end = demo_appointment.scheduled_start + timedelta(hours=2)
     sku = db.scalar(select(SKU).where(SKU.tenant_id == tenant_id, SKU.sku == "DEMO-FIFO-001"))
     if not sku:
         sku = SKU(tenant_id=tenant_id, sku="DEMO-FIFO-001", title="演示咖啡滤纸 100 片",
@@ -2078,6 +2755,7 @@ def seed_demo_data(user: User = Depends(require_roles("admin")), db: Session = D
                 config_json=json.dumps({"demo": True, "mapping_review_required": True}, ensure_ascii=False)))
     db.commit()
     return {"created": True, "demo_prefix": "DEMO-", "sku": sku.sku,
+        "appointment": demo_appointment.appointment_no,
         "orders": [order.external_ref, *service_orders], "locations": list(locations),
         "demo_connectors": [x[0] for x in connector_specs],
         "service_codes": ["快转", "FBA", "FBC", "FBE", "MSF", "MCF", "VC", "VFLEX"],

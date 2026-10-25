@@ -18,20 +18,22 @@ The WMS is the system of record for partner warehouse inventory and warehouse ex
 
 OMS keeps the sales channel separate from the fulfillment program and warehouse operation type. Each platform/carrier connection is tenant-scoped; connector secrets are encrypted, and inbound order events use a connector key plus an idempotency key. Outbound order updates are durably queued and visible in the event log. Platform-specific polling, OAuth signing, label purchasing and shipment reporting require a provider adapter and that provider's authorized app credentials; the generic connector template is not represented as a live marketplace integration.
 
-An ERP employee number must be assigned to each worker account. Configure the WMS tenant with the ERP warehouse code and the warehouse-specific ERP API key. In the ERP, configure that key as an ingest source for the same warehouse and map worker identifiers / operation codes as needed. `receipt`, `putaway`, `count`, `pick`, `pack`, `ship`, `return`, `transfer`, `dock_in`, `dock_out`, `vehicle_checkin`, `vehicle_dispatch`, and `exception` are sent in the `op` field; create or map those operation types in the ERP for consistent reporting. Duration is reported as zero because individual scan duration is not inferred.
+An ERP employee number must be assigned to each worker account. Configure the WMS tenant with the ERP worksite code and the warehouse-specific ERP API key. In the ERP, configure that key as a warehouse-scoped ingest source and map worker identifiers / generic operation codes as needed. The outbound allowlist contains only an opaque event ID, employee number, work date, operation code, operational quantity/error count, duration field and worksite code. `receipt`, `putaway`, `count`, `pick`, `pack`, `ship`, `return`, `transfer`, `dock_in`, `dock_out`, `vehicle_checkin`, `vehicle_dispatch`, and `exception` are sent in the `op` field. Customer, order, SKU, stock, bin, address, tracking, customs and free-text note fields stay in the partner WMS. Duration is currently sent as zero and is not a measured duration; replace it with validated elapsed work time before using time-based productivity or billing.
 
 Third-party WMS vendors can either post normalized events to the ERP's existing authenticated ingest API or use a vendor adapter that maps their scan events to that API. This standalone service does not couple their inventory databases to the ERP. Each vendor/warehouse receives a distinct API key and warehouse scope in the ERP.
 
 ## Included in this first standalone slice
 
 - Per-warehouse instance pinning plus tenant-scoped warehouse admin, worker terminal, and client portal roles.
-- Idempotent ERP task intake for inbound, outbound, return, transfer and service jobs; task queue and release/accept/start/exception/complete transitions.
+- Idempotent task intake for inbound, outbound, return, transfer and service work instructions; task queue and release/accept/start/exception/complete transitions. Shenyi ERP instructions must contain only work scope and must not contain commercial order or inventory detail.
 - SKU, barcode, FNSKU, client code, location and stock balance.
 - Warehouse zone/bin master with location type, capacity, putaway priority and pick-path sequence; stock lots retain receipt date, bin, quality status and reserved quantity.
 - Storage/pick separation: OMS release checks pick-zone availability only; shortages become replenishment work. Replenishment moves the oldest available storage lots into a pick bin without changing total stock.
 - FIFO lot allocation to manually generated pick waves, deterministic aisle/bin route ordering, worker pick confirmation, and guarded shipment posting.
 - A first OMS order lifecycle with separate channel and service codes; the test set includes standard, 快转, FBA, FBC, FBE, MSF, MCF, VC and VFLEX profiles without assuming identical meanings across providers.
 - Mobile-first scan UI for receiving, putaway, counts, picking, packing, shipment, returns, transfers, exceptions, vehicle check-in/dispatch and dock occupation/release.
+- Inbound appointment week calendar with local date/time booking, actual arrival confirmation, overlapping-slot capacity control, live dock assignment, occupied/free dock board, unloading completion and automatic dock release.
+- Department-specific CSV templates, preview/validation, explicit commit, failed-row exports and work-task exports for headhaul, customs, inbound, putaway, inventory control, picking, outbound, returns, destruction and claims. Imports create work instructions; physical inventory changes still require the warehouse scan/approval workflow.
 - Repeatable, tenant-scoped `DEMO-` test dataset, added from the warehouse-admin UI. It includes storage and pick bins, dated stock lots, replenishment settings, eight service-code orders, and an OMS order designed to exercise the shortage → replenish → FIFO pick → shipment path.
 - Receipt and return increase inventory; shipment decreases inventory; negative stock is blocked. Count variances enter a separate flow pool and do not change client book stock until a warehouse administrator reviews and explicitly submits them. The submitted adjustment is recorded in the immutable history and ERP outbox.
 - ZPL label generation for SKU / barcode / FNSKU and location.
@@ -41,7 +43,7 @@ Third-party WMS vendors can either post normalized events to the ERP's existing 
 - Encrypted per-tenant ERP API keys, an asynchronous retryable outbox, and a sync status view for warehouse administrators.
 - No public sign-up; tenant creation is an offline operator command. Client accounts see only their assigned client code; workers only see their own operation history.
 
-This is a reusable framework, not a finished commercial WMS. The connector inbox accepts normalized orders and the outbox records status updates, but dedicated production adapters for marketplace OAuth/polling, carrier label purchase/tracking, platform-specific returns, carton/LPN/pallet inventory, complete ASN disposition, configurable dock appointments and labor optimization remain follow-on work. A saved label is returned to the client for its printer workflow; the server does not install or control a warehouse printer driver. Billing supports auditable drafts and issue gates; legal invoice numbering, VAT obligations, seller identity and accounting exports still need configuration for the billing entity and jurisdiction. Dock and vehicle status here is derived from the latest scan event, not a dispatch scheduling/appointment engine. See [PARTNER_WMS_TEMPLATE.md](PARTNER_WMS_TEMPLATE.md) for the standard workflow and extension boundary.
+This is a reusable framework, not a finished commercial WMS. The connector inbox accepts normalized orders and the outbox records status updates, but dedicated production adapters for marketplace OAuth/polling, carrier label purchase/tracking, platform-specific returns, carton/LPN/pallet inventory, complete ASN disposition, advanced yard dispatch, and labor optimization remain follow-on work. A saved label is returned to the client for its printer workflow; the server does not install or control a warehouse printer driver. Billing supports auditable drafts and issue gates; legal invoice numbering, VAT obligations, seller identity and accounting exports still need configuration for the billing entity and jurisdiction. Appointment and dock records provide a warehouse-local schedule and live occupancy workflow; they do not replace a full TMS or carrier appointment integration. See [PARTNER_WMS_TEMPLATE.md](PARTNER_WMS_TEMPLATE.md) for the standard workflow and extension boundary.
 
 ## Local run
 
@@ -90,6 +92,8 @@ This repository change does not create a Render service or database. Those are s
 - `POST /api/v1/flow-pool/{id}/review`, `POST /api/v1/flow-pool/{id}/submit` — admin-only review and explicit inventory posting.
 - `GET /api/v1/inventory`, `POST /api/v1/inventory` — tenant inventory; create is warehouse-admin only.
 - `GET/POST /api/v1/locations`, `PUT /api/v1/locations/{id}` — warehouse bin master and adjustable priority/capacity/pick sequence.
+- `GET /api/v1/yard/appointments?from_at=...&to_at=...`, `POST /api/v1/yard/appointments` — time-window appointment calendar and dock-capacity guarded booking.
+- `POST /api/v1/yard/appointments/{id}/arrive`, `/assign-dock`, `/complete`, `/cancel`, `GET /api/v1/yard` — actual arrival, available-dock assignment, live occupancy, dock release and appointment cancellation.
 - `GET /api/v1/inventory/lots`, `POST /api/v1/inventory/lots` — lot, quality, location and reservation balances.
 - `GET /api/v1/putaway/suggestions` — capacity-aware storage-bin recommendations ranked by priority.
 - `POST /api/v1/replenishment/rules`, `GET /api/v1/replenishment/suggestions`, `POST /api/v1/replenishment/{sku}/execute` — min/max replenishment with FIFO source lots.
@@ -100,6 +104,9 @@ This repository change does not create a Render service or database. Those are s
 - `GET /api/v1/oms/analytics` — service and status counts used by the operations chart.
 - `POST /api/v1/oms/orders/{id}/shipments`, `POST /api/v1/shipments/{id}/print`, `GET /api/v1/shipments`, `GET /api/v1/print-records` — shipment labels and print history.
 - `POST /api/v1/oms/orders/{id}/billing-documents`, `POST /api/v1/billing/documents/{id}/issue`, `POST /api/v1/billing/documents/{id}/print`, `GET /api/v1/billing/documents` — auditable billing drafts, shipment-gated issue, and print output.
+- `GET /api/v1/bulk/modules`, `GET /api/v1/bulk/templates/{module}.csv`, `GET /api/v1/bulk/exports/{module}.csv` — department-specific import templates and work-task exports.
+- `GET /api/v1/bulk/data-exports/{dataset}.csv` — department-linked operational records for appointments, receiving/putaway/count/picking/outbound/returns scans, inventory/lots/flow pool, OMS orders, shipments, pick allocations and billing documents. Customs and destruction currently export their department work queues because those workflows do not yet have separate domain ledgers.
+- `POST /api/v1/bulk/imports/preview`, `POST /api/v1/bulk/imports/{id}/commit`, `GET /api/v1/bulk/imports/{id}/errors.csv` — row validation, explicit task creation and downloadable rejected rows.
 - `POST /api/v1/admin/demo-data` — admin-only, idempotent demo dataset creation for a tenant.
 - `POST /api/v1/scans` — worker/admin scan event; event IDs are idempotent.
 - `GET /api/v1/operations`, `GET /api/v1/yard` — warehouse or role-scoped views.
