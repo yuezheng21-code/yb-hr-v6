@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import html
 import json
 import os
 import secrets
@@ -20,7 +21,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from passlib.context import CryptContext
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import (Boolean, DateTime, ForeignKey, Integer, String, Text,
+from sqlalchemy import (BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text,
                         UniqueConstraint, create_engine, select, update)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -232,6 +233,107 @@ class OMSOrderLine(Base):
     picked_qty: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class OrderServiceProfile(Base):
+    """Service and operation codes are warehouse-configurable, not channel aliases."""
+    __tablename__ = "wms_order_service_profiles"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    order_id: Mapped[str] = mapped_column(ForeignKey("wms_oms_orders.id"), unique=True, index=True)
+    platform_service: Mapped[str] = mapped_column(String(40), default="standard")
+    operation_type: Mapped[str] = mapped_column(String(40), default="parcel_outbound")
+    fulfillment_mode: Mapped[str] = mapped_column(String(40), default="warehouse")
+    service_notes: Mapped[str] = mapped_column(Text, default="")
+
+
+class ChannelConnector(Base):
+    """Tenant-scoped platform connection metadata; credentials are encrypted at rest."""
+    __tablename__ = "wms_channel_connectors"
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_wms_connector_name"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    provider: Mapped[str] = mapped_column(String(60), index=True)
+    service_types_json: Mapped[str] = mapped_column(Text, default="[]")
+    sync_modes_json: Mapped[str] = mapped_column(Text, default='["pull","push"]')
+    credential_ciphertext: Mapped[str] = mapped_column(Text, default="")
+    config_json: Mapped[str] = mapped_column(Text, default="{}")
+    state: Mapped[str] = mapped_column(String(24), default="configured", index=True)
+    last_sync_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ChannelSyncEvent(Base):
+    """Immutable-ish connector inbox/outbox record with idempotency per connector."""
+    __tablename__ = "wms_channel_sync_events"
+    __table_args__ = (UniqueConstraint("tenant_id", "connector_id", "idempotency_key", name="uq_wms_channel_event_key"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    connector_id: Mapped[str] = mapped_column(ForeignKey("wms_channel_connectors.id"), index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(160))
+    direction: Mapped[str] = mapped_column(String(12), index=True)
+    event_type: Mapped[str] = mapped_column(String(40))
+    external_ref: Mapped[str] = mapped_column(String(160), default="")
+    state: Mapped[str] = mapped_column(String(24), default="accepted", index=True)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class ShipmentRecord(Base):
+    __tablename__ = "wms_shipments"
+    __table_args__ = (UniqueConstraint("tenant_id", "shipment_ref", name="uq_wms_shipment_ref"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("wms_oms_orders.id"), index=True)
+    shipment_ref: Mapped[str] = mapped_column(String(160))
+    carrier: Mapped[str] = mapped_column(String(60), default="manual")
+    carrier_service: Mapped[str] = mapped_column(String(80), default="standard")
+    state: Mapped[str] = mapped_column(String(24), default="label_ready", index=True)
+    tracking_no: Mapped[str] = mapped_column(String(160), default="")
+    label_format: Mapped[str] = mapped_column(String(12), default="zpl")
+    label_content: Mapped[str] = mapped_column(Text, default="")
+    print_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PrintRecord(Base):
+    __tablename__ = "wms_print_records"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    shipment_id: Mapped[str] = mapped_column(ForeignKey("wms_shipments.id"), index=True)
+    document_type: Mapped[str] = mapped_column(String(32), default="shipping_label")
+    label_format: Mapped[str] = mapped_column(String(12), default="zpl")
+    copies: Mapped[int] = mapped_column(Integer, default=1)
+    actor_id: Mapped[str] = mapped_column(ForeignKey("wms_users.id"))
+    printed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BillingPrintRecord(Base):
+    __tablename__ = "wms_billing_print_records"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    billing_document_id: Mapped[str] = mapped_column(ForeignKey("wms_billing_documents.id"), index=True)
+    copies: Mapped[int] = mapped_column(Integer, default=1)
+    actor_id: Mapped[str] = mapped_column(ForeignKey("wms_users.id"))
+    printed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BillingDocument(Base):
+    __tablename__ = "wms_billing_documents"
+    __table_args__ = (UniqueConstraint("tenant_id", "document_no", name="uq_wms_billing_doc_no"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("wms_oms_orders.id"), index=True)
+    document_no: Mapped[str] = mapped_column(String(100))
+    currency: Mapped[str] = mapped_column(String(3), default="EUR")
+    subtotal_minor: Mapped[int] = mapped_column(BigInteger, default=0)
+    tax_minor: Mapped[int] = mapped_column(BigInteger, default=0)
+    total_minor: Mapped[int] = mapped_column(BigInteger, default=0)
+    lines_json: Mapped[str] = mapped_column(Text, default="[]")
+    state: Mapped[str] = mapped_column(String(20), default="draft", index=True)
+    issued_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class PickWave(Base):
     __tablename__ = "wms_pick_waves"
     __table_args__ = (UniqueConstraint("tenant_id", "wave_no", name="uq_wms_wave_no"),)
@@ -380,7 +482,72 @@ class OMSOrderIn(BaseModel):
     channel: str = "manual"
     ship_to_name: str = ""
     ship_to_country: str = Field(default="DE", min_length=2, max_length=2)
+    platform_service: str = Field(default="standard", max_length=40)
+    operation_type: str = Field(default="parcel_outbound", max_length=40)
+    fulfillment_mode: str = Field(default="warehouse", max_length=40)
+    service_notes: str = Field(default="", max_length=1000)
     lines: list[OMSLineIn] = Field(min_length=1, max_length=100)
+
+
+class ConnectorIn(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    provider: str = Field(min_length=2, max_length=60)
+    service_types: list[str] = Field(default_factory=list, max_length=40)
+    sync_modes: list[str] = Field(default_factory=lambda: ["pull", "push"])
+    credential: str = Field(default="", max_length=4000)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("sync_modes")
+    @classmethod
+    def supported_sync_modes(cls, value: list[str]) -> list[str]:
+        if not value or any(x not in {"pull", "push", "webhook"} for x in value):
+            raise ValueError("sync_modes supports pull, push, and webhook")
+        return sorted(set(value))
+
+    @field_validator("config")
+    @classmethod
+    def config_has_no_secrets(cls, value: dict[str, Any]) -> dict[str, Any]:
+        blocked = ("secret", "password", "token", "api_key", "authorization")
+        if any(any(fragment in key.lower() for fragment in blocked) for key in value):
+            raise ValueError("Put credentials in the encrypted credential field, not config")
+        return value
+
+
+class ChannelInboundOrderIn(OMSOrderIn):
+    idempotency_key: str = Field(min_length=4, max_length=160)
+
+
+class ShipmentIn(BaseModel):
+    shipment_ref: str = Field(min_length=1, max_length=160)
+    carrier: str = Field(default="manual", max_length=60)
+    carrier_service: str = Field(default="standard", max_length=80)
+    tracking_no: str = Field(default="", max_length=160)
+    label_format: str = Field(default="zpl", max_length=12)
+    label_content: str = Field(default="", max_length=250000)
+
+    @field_validator("label_format")
+    @classmethod
+    def supported_label_format(cls, value: str) -> str:
+        if value.lower() not in {"zpl", "pdf", "png", "epl", "html"}:
+            raise ValueError("label_format must be zpl, pdf, png, epl, or html")
+        return value.lower()
+
+
+class PrintIn(BaseModel):
+    copies: int = Field(default=1, ge=1, le=20)
+
+
+class InvoiceLineIn(BaseModel):
+    description: str = Field(min_length=1, max_length=200)
+    quantity: int = Field(gt=0, le=1000000)
+    unit_price_minor: int = Field(ge=0, le=100000000)
+    tax_rate_bps: int = Field(default=0, ge=0, le=10000)
+
+
+class InvoiceIn(BaseModel):
+    document_no: str = Field(min_length=1, max_length=100)
+    currency: str = Field(default="EUR", min_length=3, max_length=3)
+    lines: list[InvoiceLineIn] = Field(min_length=1, max_length=100)
 
 
 class WaveIn(BaseModel):
@@ -1272,9 +1439,14 @@ def execute_replenishment(sku_code: str, quantity: int = Query(gt=0),
 
 def order_dict(order: OMSOrder, db: Session) -> dict[str, Any]:
     lines = db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == order.id)).all()
+    service = db.scalar(select(OrderServiceProfile).where(OrderServiceProfile.order_id == order.id))
     return {"id": order.id, "external_ref": order.external_ref, "client_code": order.client_code,
         "channel": order.channel, "status": order.status, "ship_to_name": order.ship_to_name,
         "ship_to_country": order.ship_to_country, "tracking_no": order.tracking_no,
+        "platform_service": service.platform_service if service else "standard",
+        "operation_type": service.operation_type if service else "parcel_outbound",
+        "fulfillment_mode": service.fulfillment_mode if service else "warehouse",
+        "service_notes": service.service_notes if service else "",
         "wave_id": order.wave_id, "created_at": order.created_at.isoformat(),
         "lines": [{"id": x.id, "sku": x.sku, "quantity": x.quantity, "picked_qty": x.picked_qty} for x in lines]}
 
@@ -1310,9 +1482,335 @@ def create_oms_order(body: OMSOrderIn, user: User = Depends(require_roles("admin
     for line in body.lines:
         db.add(OMSOrderLine(order_id=order.id, sku_id=sku_by_code[line.sku].id,
             sku=line.sku, quantity=line.quantity))
+    db.add(OrderServiceProfile(order_id=order.id, platform_service=body.platform_service.upper()[:40],
+        operation_type=body.operation_type[:40], fulfillment_mode=body.fulfillment_mode[:40],
+        service_notes=body.service_notes[:1000]))
     db.commit()
     db.refresh(order)
     return {**order_dict(order, db), "duplicate": False}
+
+
+def connector_dict(row: ChannelConnector) -> dict[str, Any]:
+    return {"id": row.id, "name": row.name, "provider": row.provider,
+        "service_types": json.loads(row.service_types_json or "[]"),
+        "sync_modes": json.loads(row.sync_modes_json or "[]"), "has_credential": bool(row.credential_ciphertext),
+        "config": json.loads(row.config_json or "{}"), "state": row.state,
+        "last_sync_at": row.last_sync_at.isoformat() if row.last_sync_at else None}
+
+
+def channel_event_dict(row: ChannelSyncEvent) -> dict[str, Any]:
+    return {"id": row.id, "connector_id": row.connector_id, "idempotency_key": row.idempotency_key,
+        "direction": row.direction, "event_type": row.event_type, "external_ref": row.external_ref,
+        "state": row.state, "error": row.error, "created_at": row.created_at.isoformat(),
+        "payload": json.loads(row.payload_json or "{}")}
+
+
+def shipment_dict(row: ShipmentRecord) -> dict[str, Any]:
+    return {"id": row.id, "order_id": row.order_id, "shipment_ref": row.shipment_ref,
+        "carrier": row.carrier, "carrier_service": row.carrier_service, "state": row.state,
+        "tracking_no": row.tracking_no, "label_format": row.label_format,
+        "label_content": row.label_content, "print_count": row.print_count,
+        "created_at": row.created_at.isoformat()}
+
+
+def invoice_dict(row: BillingDocument) -> dict[str, Any]:
+    return {"id": row.id, "order_id": row.order_id, "document_no": row.document_no,
+        "currency": row.currency, "subtotal_minor": row.subtotal_minor, "tax_minor": row.tax_minor,
+        "total_minor": row.total_minor, "lines": json.loads(row.lines_json or "[]"),
+        "state": row.state, "issued_at": row.issued_at.isoformat() if row.issued_at else None}
+
+
+@app.get("/api/v1/connectors")
+def list_channel_connectors(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    rows = db.scalars(select(ChannelConnector).where(ChannelConnector.tenant_id == user.tenant_id)
+        .order_by(ChannelConnector.provider, ChannelConnector.name)).all()
+    return [connector_dict(x) for x in rows]
+
+
+@app.post("/api/v1/connectors", status_code=201)
+def create_channel_connector(body: ConnectorIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    existing = db.scalar(select(ChannelConnector).where(ChannelConnector.tenant_id == user.tenant_id,
+        ChannelConnector.name == body.name))
+    if existing:
+        raise HTTPException(409, "Connector name already exists in this warehouse")
+    ciphertext = encrypt_key(body.credential) if body.credential else ""
+    row = ChannelConnector(tenant_id=user.tenant_id, name=body.name.strip(), provider=body.provider.lower().strip(),
+        service_types_json=json.dumps(sorted({x.strip().upper() for x in body.service_types if x.strip()})),
+        sync_modes_json=json.dumps(body.sync_modes), credential_ciphertext=ciphertext,
+        config_json=json.dumps(body.config, ensure_ascii=False))
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return connector_dict(row)
+
+
+@app.delete("/api/v1/connectors/{connector_id}")
+def disable_channel_connector(connector_id: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    row = db.scalar(select(ChannelConnector).where(ChannelConnector.id == connector_id,
+        ChannelConnector.tenant_id == user.tenant_id))
+    if not row:
+        raise HTTPException(404, "Connector not found")
+    row.state = "disabled"
+    row.credential_ciphertext = ""
+    db.commit()
+    return {"id": row.id, "state": row.state}
+
+
+@app.get("/api/v1/connectors/events")
+def list_channel_events(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    rows = db.scalars(select(ChannelSyncEvent).where(ChannelSyncEvent.tenant_id == user.tenant_id)
+        .order_by(ChannelSyncEvent.created_at.desc()).limit(300)).all()
+    return [channel_event_dict(x) for x in rows]
+
+
+@app.post("/api/v1/connectors/{connector_id}/orders/inbound", status_code=201)
+def receive_channel_order(connector_id: str, body: ChannelInboundOrderIn,
+        x_connector_key: str = Header(default=""), db: Session = Depends(db_session)):
+    """Normalized platform push/pull ingestion endpoint; each vendor adapter maps its payload here."""
+    connector = db.get(ChannelConnector, connector_id)
+    if not connector or connector.state != "configured" or not connector.credential_ciphertext:
+        raise HTTPException(404, "Active connector with an inbound credential was not found")
+    if "pull" not in json.loads(connector.sync_modes_json or "[]") and "webhook" not in json.loads(connector.sync_modes_json or "[]"):
+        raise HTTPException(409, "Inbound order sync is not enabled for this connector")
+    try:
+        expected = decrypt_key(connector.credential_ciphertext)
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc))
+    if not hmac.compare_digest(expected, x_connector_key):
+        raise HTTPException(401, "Invalid connector key")
+    existing_event = db.scalar(select(ChannelSyncEvent).where(ChannelSyncEvent.tenant_id == connector.tenant_id,
+        ChannelSyncEvent.connector_id == connector.id, ChannelSyncEvent.idempotency_key == body.idempotency_key))
+    if existing_event:
+        order = db.scalar(select(OMSOrder).where(OMSOrder.tenant_id == connector.tenant_id,
+            OMSOrder.external_ref == existing_event.external_ref))
+        return {"duplicate": True, "event": channel_event_dict(existing_event),
+            "order": order_dict(order, db) if order else None}
+    tenant_user = db.scalar(select(User).where(User.tenant_id == connector.tenant_id, User.role == "admin", User.active.is_(True)))
+    if not tenant_user:
+        raise HTTPException(409, "Connector tenant has no active warehouse administrator")
+    if connector.provider and body.channel.lower() not in {connector.provider, "manual"}:
+        raise HTTPException(422, "Order channel does not match this connector provider")
+    configured_services = {str(x).upper() for x in json.loads(connector.service_types_json or "[]")}
+    if configured_services and body.platform_service.upper() not in configured_services:
+        raise HTTPException(422, "Order service code is not enabled on this connector")
+    order_body = OMSOrderIn(**body.model_dump(exclude={"idempotency_key"}))
+    event = ChannelSyncEvent(tenant_id=connector.tenant_id, connector_id=connector.id,
+        idempotency_key=body.idempotency_key, direction="inbound", event_type="order.created",
+        external_ref=body.external_ref, state="accepted", payload_json=json.dumps(body.model_dump(exclude={"idempotency_key"}), ensure_ascii=False))
+    db.add(event)
+    db.flush()
+    # Use the same validation and tenant rules as the admin order entry without an HTTP round trip.
+    existing = db.scalar(select(OMSOrder).where(OMSOrder.tenant_id == connector.tenant_id,
+        OMSOrder.external_ref == order_body.external_ref))
+    if existing:
+        event.state = "duplicate_order_ref"
+        db.commit()
+        return {"duplicate": True, "event": channel_event_dict(event), "order": order_dict(existing, db)}
+    sku_by_code = {}
+    for line in order_body.lines:
+        item = db.scalar(select(SKU).where(SKU.tenant_id == connector.tenant_id, SKU.sku == line.sku))
+        if not item:
+            db.rollback()
+            raise HTTPException(404, f"SKU {line.sku} was not found")
+        if item.client_code and item.client_code != order_body.client_code:
+            db.rollback()
+            raise HTTPException(403, f"SKU {line.sku} belongs to another client")
+        sku_by_code[line.sku] = item
+    order = OMSOrder(tenant_id=connector.tenant_id, external_ref=order_body.external_ref,
+        client_code=order_body.client_code, channel=connector.provider[:40], ship_to_name=order_body.ship_to_name[:160],
+        ship_to_country=order_body.ship_to_country.upper())
+    db.add(order)
+    db.flush()
+    for line in order_body.lines:
+        db.add(OMSOrderLine(order_id=order.id, sku_id=sku_by_code[line.sku].id, sku=line.sku, quantity=line.quantity))
+    db.add(OrderServiceProfile(order_id=order.id, platform_service=order_body.platform_service.upper()[:40],
+        operation_type=order_body.operation_type[:40], fulfillment_mode=order_body.fulfillment_mode[:40],
+        service_notes=order_body.service_notes[:1000]))
+    connector.last_sync_at = utcnow()
+    db.commit()
+    db.refresh(order)
+    return {"duplicate": False, "event": channel_event_dict(event), "order": order_dict(order, db)}
+
+
+@app.post("/api/v1/connectors/{connector_id}/orders/{order_id}/push", status_code=202)
+def queue_channel_order_push(connector_id: str, order_id: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    connector = db.scalar(select(ChannelConnector).where(ChannelConnector.id == connector_id,
+        ChannelConnector.tenant_id == user.tenant_id, ChannelConnector.state == "configured"))
+    order = db.scalar(select(OMSOrder).where(OMSOrder.id == order_id, OMSOrder.tenant_id == user.tenant_id))
+    if not connector or not order:
+        raise HTTPException(404, "Connector or order not found in this warehouse")
+    if "push" not in json.loads(connector.sync_modes_json or "[]"):
+        raise HTTPException(409, "Outbound order sync is not enabled for this connector")
+    key = f"push:{order.external_ref}:{order.status}"
+    event = db.scalar(select(ChannelSyncEvent).where(ChannelSyncEvent.tenant_id == user.tenant_id,
+        ChannelSyncEvent.connector_id == connector.id, ChannelSyncEvent.idempotency_key == key))
+    if event:
+        return {"duplicate": True, "event": channel_event_dict(event), "adapter_state": "queued_for_provider_adapter"}
+    event = ChannelSyncEvent(tenant_id=user.tenant_id, connector_id=connector.id, idempotency_key=key,
+        direction="outbound", event_type="order.status", external_ref=order.external_ref,
+        state="queued_for_provider_adapter", payload_json=json.dumps(order_dict(order, db), ensure_ascii=False))
+    db.add(event)
+    db.commit()
+    db.refresh(event)
+    return {"duplicate": False, "event": channel_event_dict(event), "adapter_state": "queued_for_provider_adapter"}
+
+
+@app.get("/api/v1/shipments")
+def list_shipments(user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    rows = db.scalars(select(ShipmentRecord).where(ShipmentRecord.tenant_id == user.tenant_id)
+        .order_by(ShipmentRecord.created_at.desc()).limit(300)).all()
+    return [shipment_dict(x) for x in rows]
+
+
+@app.post("/api/v1/oms/orders/{order_id}/shipments", status_code=201)
+def create_shipment(order_id: str, body: ShipmentIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    order = db.scalar(select(OMSOrder).where(OMSOrder.id == order_id, OMSOrder.tenant_id == user.tenant_id))
+    if not order:
+        raise HTTPException(404, "OMS order not found")
+    if order.status not in {"picked", "shipped"}:
+        raise HTTPException(409, "Shipment label can be created after picking is complete")
+    duplicate = db.scalar(select(ShipmentRecord).where(ShipmentRecord.tenant_id == user.tenant_id,
+        ShipmentRecord.shipment_ref == body.shipment_ref))
+    if duplicate:
+        if duplicate.order_id != order.id:
+            raise HTTPException(409, "Shipment reference is already assigned to another order")
+        return {**shipment_dict(duplicate), "duplicate": True}
+    content = body.label_content
+    if not content and body.label_format == "zpl":
+        content = f"^XA^PW800^LL400^FO40,40^A0N,38,38^FD{order.external_ref[:38]}^FS^FO40,110^A0N,28,28^FD{order.ship_to_name[:38]}^FS^FO40,160^A0N,24,24^FD{order.ship_to_country}^FS^FO40,230^BY3^BCN,90,Y,N,N^FD{body.tracking_no or body.shipment_ref}^FS^XZ"
+    row = ShipmentRecord(tenant_id=user.tenant_id, order_id=order.id, shipment_ref=body.shipment_ref,
+        carrier=body.carrier.lower(), carrier_service=body.carrier_service, tracking_no=body.tracking_no,
+        label_format=body.label_format, label_content=content, state="label_ready")
+    db.add(row)
+    if body.tracking_no:
+        order.tracking_no = body.tracking_no
+    db.commit()
+    db.refresh(row)
+    return {**shipment_dict(row), "duplicate": False}
+
+
+@app.post("/api/v1/shipments/{shipment_id}/print")
+def print_shipment_label(shipment_id: str, body: PrintIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    row = db.scalar(select(ShipmentRecord).where(ShipmentRecord.id == shipment_id,
+        ShipmentRecord.tenant_id == user.tenant_id))
+    if not row:
+        raise HTTPException(404, "Shipment not found")
+    if not row.label_content:
+        raise HTTPException(409, "Carrier label content is not available")
+    row.print_count += body.copies
+    db.add(PrintRecord(tenant_id=user.tenant_id, shipment_id=row.id, document_type="shipping_label",
+        label_format=row.label_format, copies=body.copies, actor_id=user.id))
+    db.commit()
+    return {"shipment": shipment_dict(row), "print_job": {"format": row.label_format,
+        "copies": body.copies, "content": row.label_content, "printer_submission": "client_print_required"}}
+
+
+@app.get("/api/v1/print-records")
+def list_print_records(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    rows = db.scalars(select(PrintRecord).where(PrintRecord.tenant_id == user.tenant_id)
+        .order_by(PrintRecord.printed_at.desc()).limit(300)).all()
+    records = [{"id": x.id, "shipment_id": x.shipment_id, "document_type": x.document_type,
+        "label_format": x.label_format, "copies": x.copies, "actor": db.get(User, x.actor_id).display_name,
+        "printed_at": x.printed_at.isoformat()} for x in rows]
+    billing_rows = db.scalars(select(BillingPrintRecord).where(BillingPrintRecord.tenant_id == user.tenant_id)
+        .order_by(BillingPrintRecord.printed_at.desc()).limit(300)).all()
+    records.extend({"id": x.id, "shipment_id": x.billing_document_id, "document_type": "billing_document",
+        "label_format": "html", "copies": x.copies, "actor": db.get(User, x.actor_id).display_name,
+        "printed_at": x.printed_at.isoformat()} for x in billing_rows)
+    return sorted(records, key=lambda x: x["printed_at"], reverse=True)[:300]
+
+
+@app.get("/api/v1/billing/documents")
+def list_billing_documents(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    rows = db.scalars(select(BillingDocument).where(BillingDocument.tenant_id == user.tenant_id)
+        .order_by(BillingDocument.created_at.desc()).limit(300)).all()
+    return [invoice_dict(x) for x in rows]
+
+
+@app.post("/api/v1/oms/orders/{order_id}/billing-documents", status_code=201)
+def create_billing_document(order_id: str, body: InvoiceIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    order = db.scalar(select(OMSOrder).where(OMSOrder.id == order_id, OMSOrder.tenant_id == user.tenant_id))
+    if not order:
+        raise HTTPException(404, "OMS order not found")
+    if db.scalar(select(BillingDocument).where(BillingDocument.tenant_id == user.tenant_id,
+        BillingDocument.document_no == body.document_no)):
+        raise HTTPException(409, "Billing document number already exists")
+    lines = []
+    subtotal = tax = 0
+    for line in body.lines:
+        net = line.quantity * line.unit_price_minor
+        tax_amount = (net * line.tax_rate_bps + 5000) // 10000
+        subtotal += net
+        tax += tax_amount
+        lines.append({**line.model_dump(), "net_minor": net, "tax_minor": tax_amount})
+    row = BillingDocument(tenant_id=user.tenant_id, order_id=order.id, document_no=body.document_no,
+        currency=body.currency.upper(), subtotal_minor=subtotal, tax_minor=tax,
+        total_minor=subtotal + tax, lines_json=json.dumps(lines, ensure_ascii=False), state="draft")
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return invoice_dict(row)
+
+
+@app.post("/api/v1/billing/documents/{document_id}/issue")
+def issue_billing_document(document_id: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    row = db.scalar(select(BillingDocument).where(BillingDocument.id == document_id,
+        BillingDocument.tenant_id == user.tenant_id))
+    if not row:
+        raise HTTPException(404, "Billing document not found")
+    if row.state != "draft":
+        raise HTTPException(409, "Only draft billing documents can be issued")
+    order = db.get(OMSOrder, row.order_id)
+    if not order or order.status != "shipped":
+        raise HTTPException(409, "Issue billing document after the order ships")
+    row.state, row.issued_at = "issued", utcnow()
+    db.commit()
+    return invoice_dict(row)
+
+
+@app.post("/api/v1/billing/documents/{document_id}/print")
+def print_billing_document(document_id: str, body: PrintIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    row = db.scalar(select(BillingDocument).where(BillingDocument.id == document_id,
+        BillingDocument.tenant_id == user.tenant_id))
+    if not row:
+        raise HTTPException(404, "Billing document not found")
+    if row.state not in {"draft", "issued"}:
+        raise HTTPException(409, "Billing document cannot be printed in its current state")
+    order = db.get(OMSOrder, row.order_id)
+    items = json.loads(row.lines_json or "[]")
+    line_html = "".join(f"<tr><td>{html.escape(str(x['description']))}</td><td>{int(x['quantity'])}</td><td>{int(x['net_minor']) / 100:.2f}</td><td>{int(x['tax_minor']) / 100:.2f}</td></tr>" for x in items)
+    content = ("<!doctype html><meta charset='utf-8'><title>Billing document</title>"
+        "<style>body{font:14px sans-serif;margin:32px;color:#182a3c}table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}</style>"
+        f"<h1>{'Invoice' if row.state == 'issued' else 'Billing draft'}</h1><p>{html.escape(row.document_no)} · {row.currency}</p>"
+        f"<p>Order: {html.escape(order.external_ref if order else '')}</p>"
+        f"<table><thead><tr><th>Item</th><th>Qty</th><th>Net</th><th>Tax</th></tr></thead><tbody>{line_html}</tbody></table>"
+        f"<h2>Total: {row.total_minor / 100:.2f} {row.currency}</h2>")
+    db.add(BillingPrintRecord(tenant_id=user.tenant_id, billing_document_id=row.id,
+        copies=body.copies, actor_id=user.id))
+    db.commit()
+    return {"document": invoice_dict(row), "print_job": {"format": "html", "copies": body.copies,
+        "content": content, "printer_submission": "client_print_required"}}
+
+
+@app.get("/api/v1/oms/analytics")
+def oms_analytics(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    orders = db.scalars(select(OMSOrder).where(OMSOrder.tenant_id == user.tenant_id)).all()
+    services = {}
+    statuses = {}
+    for order in orders:
+        profile = db.scalar(select(OrderServiceProfile).where(OrderServiceProfile.order_id == order.id))
+        key = profile.platform_service if profile else "standard"
+        services[key] = services.get(key, 0) + 1
+        statuses[order.status] = statuses.get(order.status, 0) + 1
+    connector_counts = {state: len(db.scalars(select(ChannelConnector).where(ChannelConnector.tenant_id == user.tenant_id,
+        ChannelConnector.state == state)).all()) for state in ("configured", "disabled")}
+    pending_events = len(db.scalars(select(ChannelSyncEvent).where(ChannelSyncEvent.tenant_id == user.tenant_id,
+        ChannelSyncEvent.state.in_(["queued_for_provider_adapter", "failed"]))).all())
+    return {"orders_total": len(orders), "services": services, "statuses": statuses,
+        "connectors": connector_counts, "pending_adapter_events": pending_events,
+        "shipments_total": len(db.scalars(select(ShipmentRecord).where(ShipmentRecord.tenant_id == user.tenant_id)).all()),
+        "invoices_draft": len(db.scalars(select(BillingDocument).where(BillingDocument.tenant_id == user.tenant_id,
+            BillingDocument.state == "draft")).all())}
 
 
 @app.post("/api/v1/oms/orders/{order_id}/release")
@@ -1513,12 +2011,46 @@ def seed_demo_data(user: User = Depends(require_roles("admin")), db: Session = D
         db.add(order)
         db.flush()
         db.add(OMSOrderLine(order_id=order.id, sku_id=sku.id, sku=sku.sku, quantity=8))
+    if not db.scalar(select(OrderServiceProfile).where(OrderServiceProfile.order_id == order.id)):
+        db.add(OrderServiceProfile(order_id=order.id, platform_service="FBA", operation_type="inbound_replenishment",
+            fulfillment_mode="marketplace_fulfilled", service_notes="DEMO profile; confirm marketplace mapping before live use"))
+    service_orders = []
+    for service in ["快转", "FBC", "FBE", "MSF", "MCF", "VC", "VFLEX"]:
+        ref = f"DEMO-SVC-{service.upper()}-001"
+        sample = db.scalar(select(OMSOrder).where(OMSOrder.tenant_id == tenant_id, OMSOrder.external_ref == ref))
+        if not sample:
+            sample = OMSOrder(tenant_id=tenant_id, external_ref=ref, client_code="DEMO-CLIENT",
+                channel="manual", ship_to_name="Demo Recipient", ship_to_country="DE")
+            db.add(sample)
+            db.flush()
+            db.add(OMSOrderLine(order_id=sample.id, sku_id=sku.id, sku=sku.sku, quantity=1))
+        if not db.scalar(select(OrderServiceProfile).where(OrderServiceProfile.order_id == sample.id)):
+            db.add(OrderServiceProfile(order_id=sample.id, platform_service=service.upper()[:40],
+                operation_type="demo_outbound", fulfillment_mode="warehouse",
+                service_notes="DEMO only; confirm exact platform/service mapping before live use"))
+        service_orders.append(ref)
+    connector_specs = [
+        ("DEMO Amazon", "amazon", ["FBA", "MCF", "VC", "VFLEX"]),
+        ("DEMO Marketplace Services", "generic_marketplace", ["FBC", "FBE", "MSF"]),
+        ("DEMO Parcel Carrier", "generic_carrier", ["快转", "parcel", "return"]),
+    ]
+    for name, provider, service_types in connector_specs:
+        connector = db.scalar(select(ChannelConnector).where(ChannelConnector.tenant_id == tenant_id,
+            ChannelConnector.name == name))
+        if not connector:
+            db.add(ChannelConnector(tenant_id=tenant_id, name=name, provider=provider,
+                service_types_json=json.dumps(service_types, ensure_ascii=False),
+                sync_modes_json=json.dumps(["pull", "push", "webhook"]), state="demo_unconnected",
+                config_json=json.dumps({"demo": True, "mapping_review_required": True}, ensure_ascii=False)))
     db.commit()
     return {"created": True, "demo_prefix": "DEMO-", "sku": sku.sku,
-        "orders": [order.external_ref], "locations": list(locations),
+        "orders": [order.external_ref, *service_orders], "locations": list(locations),
+        "demo_connectors": [x[0] for x in connector_specs],
+        "service_codes": ["快转", "FBA", "FBC", "FBE", "MSF", "MCF", "VC", "VFLEX"],
         "instructions": ["释放 DEMO-OMS-10001；6 件拣选库存会提示补货。",
             "执行补货建议，将最早批次从 RES-A01 补到 PICK-A01。",
-            "再次释放订单、生成波次、按路径拣货并出库。"]}
+            "再次释放订单、生成波次、按路径拣货并出库。",
+            "DEMO connectors are templates only; add each provider's real credentials and mapping before live sync."]}
 
 
 def bootstrap() -> None:
