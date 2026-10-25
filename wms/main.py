@@ -577,6 +577,27 @@ class FlowReviewIn(BaseModel):
         return value
 
 
+SERVICE_DEFAULTS = {
+    "FBA": ("fba_inbound_prep", "warehouse_to_marketplace"),
+    "FBC": ("external_fulfillment_order", "marketplace_fulfilled"),
+    "FBE": ("external_fulfillment_order", "marketplace_fulfilled"),
+    "MCF": ("mcf_fulfillment_request", "marketplace_fulfilled"),
+    "VC": ("vendor_purchase_order", "vendor_direct"),
+    "MSF": ("msf_last_mile_order", "partner_warehouse"),
+    "VFLEX": ("seller_flex_order", "partner_warehouse"),
+    "快转": ("cross_dock_transfer", "warehouse"),
+}
+
+
+def resolve_service_profile(service: str, operation: str, mode: str, notes: str = "") -> tuple[str, str, str]:
+    """Apply conservative defaults while allowing a partner's explicit mapping to override them."""
+    key = service.strip().upper()
+    default_operation, default_mode = SERVICE_DEFAULTS.get(key, (operation, mode))
+    if operation == "parcel_outbound" and mode == "warehouse" and key in SERVICE_DEFAULTS:
+        return default_operation, default_mode, notes
+    return operation, mode, notes
+
+
 def db_session():
     with SessionLocal() as db:
         yield db
@@ -1482,9 +1503,11 @@ def create_oms_order(body: OMSOrderIn, user: User = Depends(require_roles("admin
     for line in body.lines:
         db.add(OMSOrderLine(order_id=order.id, sku_id=sku_by_code[line.sku].id,
             sku=line.sku, quantity=line.quantity))
+    operation_type, fulfillment_mode, service_notes = resolve_service_profile(body.platform_service,
+        body.operation_type, body.fulfillment_mode, body.service_notes)
     db.add(OrderServiceProfile(order_id=order.id, platform_service=body.platform_service.upper()[:40],
-        operation_type=body.operation_type[:40], fulfillment_mode=body.fulfillment_mode[:40],
-        service_notes=body.service_notes[:1000]))
+        operation_type=operation_type[:40], fulfillment_mode=fulfillment_mode[:40],
+        service_notes=service_notes[:1000]))
     db.commit()
     db.refresh(order)
     return {**order_dict(order, db), "duplicate": False}
@@ -1623,9 +1646,11 @@ def receive_channel_order(connector_id: str, body: ChannelInboundOrderIn,
     db.flush()
     for line in order_body.lines:
         db.add(OMSOrderLine(order_id=order.id, sku_id=sku_by_code[line.sku].id, sku=line.sku, quantity=line.quantity))
+    operation_type, fulfillment_mode, service_notes = resolve_service_profile(order_body.platform_service,
+        order_body.operation_type, order_body.fulfillment_mode, order_body.service_notes)
     db.add(OrderServiceProfile(order_id=order.id, platform_service=order_body.platform_service.upper()[:40],
-        operation_type=order_body.operation_type[:40], fulfillment_mode=order_body.fulfillment_mode[:40],
-        service_notes=order_body.service_notes[:1000]))
+        operation_type=operation_type[:40], fulfillment_mode=fulfillment_mode[:40],
+        service_notes=service_notes[:1000]))
     connector.last_sync_at = utcnow()
     db.commit()
     db.refresh(order)
@@ -1820,6 +1845,9 @@ def release_oms_order(order_id: str, user: User = Depends(require_roles("admin")
         raise HTTPException(404, "OMS order not found")
     if order.status not in {"pending_review", "awaiting_replenishment"}:
         raise HTTPException(409, "Only unreleased orders can be checked and released")
+    service_profile = db.scalar(select(OrderServiceProfile).where(OrderServiceProfile.order_id == order.id))
+    if service_profile and service_profile.fulfillment_mode not in {"warehouse", "partner_warehouse"}:
+        raise HTTPException(409, f"{service_profile.platform_service} / {service_profile.operation_type} routes to {service_profile.fulfillment_mode}; use its inbound/vendor/platform workflow instead of a warehouse pick wave")
     pick_locs = db.scalars(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
         WarehouseLocation.zone_type == "pick", WarehouseLocation.active.is_(True))).all()
     pick_ids = [x.id for x in pick_locs]
@@ -2011,11 +2039,14 @@ def seed_demo_data(user: User = Depends(require_roles("admin")), db: Session = D
         db.add(order)
         db.flush()
         db.add(OMSOrderLine(order_id=order.id, sku_id=sku.id, sku=sku.sku, quantity=8))
-    if not db.scalar(select(OrderServiceProfile).where(OrderServiceProfile.order_id == order.id)):
-        db.add(OrderServiceProfile(order_id=order.id, platform_service="FBA", operation_type="inbound_replenishment",
-            fulfillment_mode="marketplace_fulfilled", service_notes="DEMO profile; confirm marketplace mapping before live use"))
+    demo_profile = db.scalar(select(OrderServiceProfile).where(OrderServiceProfile.order_id == order.id))
+    if not demo_profile:
+        demo_profile = OrderServiceProfile(order_id=order.id, platform_service="standard")
+        db.add(demo_profile)
+    demo_profile.platform_service, demo_profile.operation_type, demo_profile.fulfillment_mode = "standard", "parcel_outbound", "warehouse"
+    demo_profile.service_notes = "DEMO warehouse pick-wave exercise"
     service_orders = []
-    for service in ["快转", "FBC", "FBE", "MSF", "MCF", "VC", "VFLEX"]:
+    for service in ["FBA", "快转", "FBC", "FBE", "MSF", "MCF", "VC", "VFLEX"]:
         ref = f"DEMO-SVC-{service.upper()}-001"
         sample = db.scalar(select(OMSOrder).where(OMSOrder.tenant_id == tenant_id, OMSOrder.external_ref == ref))
         if not sample:
@@ -2024,10 +2055,13 @@ def seed_demo_data(user: User = Depends(require_roles("admin")), db: Session = D
             db.add(sample)
             db.flush()
             db.add(OMSOrderLine(order_id=sample.id, sku_id=sku.id, sku=sku.sku, quantity=1))
-        if not db.scalar(select(OrderServiceProfile).where(OrderServiceProfile.order_id == sample.id)):
-            db.add(OrderServiceProfile(order_id=sample.id, platform_service=service.upper()[:40],
-                operation_type="demo_outbound", fulfillment_mode="warehouse",
-                service_notes="DEMO only; confirm exact platform/service mapping before live use"))
+        profile = db.scalar(select(OrderServiceProfile).where(OrderServiceProfile.order_id == sample.id))
+        if not profile:
+            profile = OrderServiceProfile(order_id=sample.id, platform_service=service.upper()[:40])
+            db.add(profile)
+        operation_type, fulfillment_mode, _ = resolve_service_profile(service, "parcel_outbound", "warehouse")
+        profile.operation_type, profile.fulfillment_mode = operation_type, fulfillment_mode
+        profile.service_notes = "DEMO only; confirm exact platform/service mapping before live use"
         service_orders.append(ref)
     connector_specs = [
         ("DEMO Amazon", "amazon", ["FBA", "MCF", "VC", "VFLEX"]),
