@@ -337,3 +337,23 @@ def test_channel_connector_inbox_outbox_shipping_printing_and_billing():
         assert invoice_print.status_code == 200 and "DEMO-BILL-001" in invoice_print.json()["print_job"]["content"]
         assert len(client.get("/api/v1/print-records", headers=admin_headers).json()) == 2
 
+
+def test_marketplace_fulfilled_codes_cannot_enter_partner_warehouse_pick_wave():
+    with TestClient(main.app) as client:
+        headers = {"Authorization": f"Bearer {token(client, 'warehouse-one', 'admin', 'Admin-password-123!')}"}
+        assert client.post("/api/v1/admin/demo-data", headers=headers).status_code == 200
+        created = client.post("/api/v1/oms/orders", headers=headers, json={
+            "external_ref": "SERVICE-ROUTE-MCF-001", "client_code": "DEMO-CLIENT", "channel": "amazon",
+            "platform_service": "MCF", "lines": [{"sku": "DEMO-FIFO-001", "quantity": 1}]})
+        assert created.status_code == 201
+        assert created.json()["operation_type"] == "mcf_fulfillment_request"
+        assert created.json()["fulfillment_mode"] == "marketplace_fulfilled"
+        assert client.post(f"/api/v1/oms/orders/{created.json()['id']}/release", headers=headers).status_code == 409
+
+        partner_order = client.post("/api/v1/oms/orders", headers=headers, json={
+            "external_ref": "SERVICE-ROUTE-MSF-001", "client_code": "DEMO-CLIENT", "channel": "amazon",
+            "platform_service": "MSF", "lines": [{"sku": "DEMO-FIFO-001", "quantity": 1}]})
+        assert partner_order.status_code == 201
+        assert partner_order.json()["fulfillment_mode"] == "partner_warehouse"
+        assert client.post(f"/api/v1/oms/orders/{partner_order.json()['id']}/release", headers=headers).status_code == 200
+
