@@ -170,3 +170,85 @@ def test_count_variances_stay_out_of_client_stock_until_reviewed_submission():
         assert next(x["on_hand"] for x in client.get("/api/v1/inventory", headers=admin_headers).json()
                     if x["sku"] == "OTHER-warehouse-one") == book_gain + 3
 
+
+def test_demo_warehouse_replenishment_fifo_wave_route_and_ship_flow():
+    with TestClient(main.app) as client:
+        admin_token = token(client, "warehouse-one", "admin", "Admin-password-123!")
+        headers = {"Authorization": f"Bearer {admin_token}"}
+        seed = client.post("/api/v1/admin/demo-data", headers=headers)
+        assert seed.status_code == 200
+        assert seed.json()["sku"] == "DEMO-FIFO-001"
+        assert client.post("/api/v1/admin/demo-data", headers=headers).status_code == 200
+        assert len([x for x in client.get("/api/v1/locations", headers=headers).json()
+                    if x["code"] == "PICK-A01"]) == 1
+
+        order = client.get("/api/v1/oms/orders", headers=headers).json()
+        order = next(x for x in order if x["external_ref"] == "DEMO-OMS-10001")
+        released = client.post(f"/api/v1/oms/orders/{order['id']}/release", headers=headers)
+        assert released.status_code == 200
+        assert released.json()["status"] == "awaiting_replenishment"
+        assert released.json()["shortages"] == [{"sku": "DEMO-FIFO-001", "required": 8,
+            "pick_available": 6, "shortage": 2}]
+
+        suggestions = client.get("/api/v1/replenishment/suggestions", headers=headers).json()
+        assert suggestions[0]["suggested_qty"] == 14
+        replenished = client.post("/api/v1/replenishment/DEMO-FIFO-001/execute?quantity=14&target_location=PICK-A01",
+            headers=headers)
+        assert replenished.status_code == 200
+        assert replenished.json()["fifo_moves"] == [{"lot_code": "DEMO-LOT-2026-09", "quantity": 14}]
+
+        released_again = client.post(f"/api/v1/oms/orders/{order['id']}/release", headers=headers)
+        assert released_again.json()["status"] == "ready_to_wave"
+        wave = client.post("/api/v1/oms/waves", headers=headers, json={"order_ids": [order["id"]]})
+        assert wave.status_code == 201
+        wave_data = wave.json()
+        assert wave_data["route"][0]["code"] == "PICK-A01"
+        assert {x["lot_code"] for x in wave_data["allocations"]} == {"DEMO-LOT-2026-09"}
+        for allocation in wave_data["allocations"]:
+            picked = client.post(f"/api/v1/oms/waves/{wave_data['id']}/pick", headers=headers,
+                json={"allocation_id": allocation["id"], "quantity": allocation["quantity"]})
+            assert picked.status_code == 200
+        assert picked.json()["status"] == "picked"
+        shipped = client.post(f"/api/v1/oms/orders/{order['id']}/ship", headers=headers,
+            json={"tracking_no": "DEMO-TRACK-001"})
+        assert shipped.status_code == 200 and shipped.json()["status"] == "shipped"
+        assert shipped.json()["tracking_no"] == "DEMO-TRACK-001"
+        lots = client.get("/api/v1/inventory/lots?sku=DEMO-FIFO-001", headers=headers).json()
+        assert sum(x["quantity"] for x in lots) == 53
+        assert sum(x["reserved_qty"] for x in lots) == 0
+
+
+def test_client_cannot_read_other_clients_lots_orders_or_pick_waves():
+    with TestClient(main.app) as client:
+        admin_headers = {"Authorization": f"Bearer {token(client, 'warehouse-one', 'admin', 'Admin-password-123!')}"}
+        client_headers = {"Authorization": f"Bearer {token(client, 'warehouse-one', 'client', 'Client-password-123!')}"}
+        assert client.post("/api/v1/admin/demo-data", headers=admin_headers).status_code == 200
+        assert client.get("/api/v1/inventory/lots", headers=client_headers).json() == []
+        assert client.get("/api/v1/oms/orders", headers=client_headers).json() == []
+        assert client.get("/api/v1/oms/waves", headers=client_headers).status_code == 403
+
+
+def test_receiving_and_putaway_scans_keep_lot_stock_at_the_right_bins():
+    with TestClient(main.app) as client:
+        admin_headers = {"Authorization": f"Bearer {token(client, 'warehouse-two', 'admin', 'Admin-password-123!')}"}
+        worker_headers = {"Authorization": f"Bearer {token(client, 'warehouse-two', 'worker', 'Worker-password-123!')}"}
+        for code, zone, sequence in [("RCV-T1", "receiving", 0), ("RES-T1", "storage", 0)]:
+            created = client.post("/api/v1/locations", headers=admin_headers, json={
+                "code": code, "name": code, "zone_type": zone, "pick_sequence": sequence,
+                "priority": 50, "capacity_units": 100})
+            assert created.status_code == 201
+        assert client.post("/api/v1/inventory", headers=admin_headers, json={
+            "sku": "SCAN-LOT-001", "title": "Scanned lot", "client_code": "CLIENT-B",
+            "location": "RCV-T1"}).status_code == 201
+        receipt = client.post("/api/v1/scans", headers=worker_headers, json={
+            "event_id": "scan-lot-receipt-001", "action": "receipt", "sku": "SCAN-LOT-001",
+            "quantity": 20, "location": "RCV-T1", "lot_code": "LOT-SCAN-001"})
+        assert receipt.status_code == 201 and receipt.json()["on_hand"] == 20
+        putaway = client.post("/api/v1/scans", headers=worker_headers, json={
+            "event_id": "scan-lot-putaway-001", "action": "putaway", "sku": "SCAN-LOT-001",
+            "quantity": 15, "from_location": "RCV-T1", "location": "RES-T1"})
+        assert putaway.status_code == 201 and putaway.json()["on_hand"] == 20
+        lots = client.get("/api/v1/inventory/lots?sku=SCAN-LOT-001", headers=admin_headers).json()
+        assert {(x["location_code"], x["lot_code"], x["quantity"]) for x in lots} == {
+            ("RCV-T1", "LOT-SCAN-001", 5), ("RES-T1", "LOT-SCAN-001", 15)}
+
