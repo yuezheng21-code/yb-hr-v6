@@ -25,9 +25,9 @@ All business lines use the same task lifecycle. A partner can enable or tailor a
 
 ## Task contract
 
-ERP/CRM sends one idempotent task per external reference to `POST /api/v1/integrations/erp/tasks`, using the warehouse-scoped API key and tenant slug. The body contains `external_ref`, `client_code`, `kind`, `priority`, `due_at` and a business-line-specific `payload`. The WMS owns warehouse execution state; ERP/CRM owns customer contracts, cross-warehouse planning, employee master data and consolidated reporting.
+Shenyi ERP sends only a minimal, idempotent work instruction to `POST /api/v1/integrations/erp/tasks`, using the warehouse-scoped API key and tenant slug: opaque task token, work category, priority/due window and any agreed labor estimate or SOP version. It must not include a customer, order, SKU, stock, location, address, carrier or shipment record. The partner WMS joins the opaque task to its own client/order/inventory records locally. The WMS owns warehouse execution state; Shenyi ERP owns workforce, assignment, attendance and service-scope reporting.
 
-The initial lifecycle is `released → accepted → in_progress → completed`. An active task may enter `exception`; a supervisor can return it to `in_progress` or cancel it. Worker acceptance binds the task to their ERP employee number. Each transition is recorded in the immutable operation history and queued for ERP sync. Inventory-changing scans remain separate events so an accepted task cannot silently change stock.
+The initial lifecycle is `released → accepted → in_progress → completed`. An active task may enter `exception`; a supervisor can return it to `in_progress` or cancel it. Worker acceptance binds the task to their ERP employee number. The ERP outbox contains only an opaque event ID, worker number, work date, generic operation code, work quantity/error count and warehouse worksite code. Task status and labor measures may be returned if configured. Inventory-changing scans remain separate events; neither stock deltas nor count results are exported to Shenyi ERP. Free-text notes and evidence remain in the partner WMS.
 
 ## Count-variance flow pool
 
