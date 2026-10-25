@@ -7,6 +7,7 @@ import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 import StaffChangeCenter from '../components/StaffChangeCenter.jsx';
 import ExceptionTickets from '../components/ExceptionTickets.jsx';
+import Sop from './Sop.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => today().slice(0, 8) + '01';
@@ -31,6 +32,7 @@ const TABS = [
   ['quality', '质量事件'],
   ['tickets', '异常工单'],
   ['staffChanges', '员工调动/合同变更'],
+  ['sop', 'SOP 流程与岗位发布'],
 ];
 
 async function uploadForm(path, formData, token) {
@@ -60,7 +62,7 @@ export default function Operations({ token, user }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const visibleTabs = TABS.filter(([k]) =>
-    k === 'logs' || k === 'quality' || (k === 'tickets' && canSeeTickets) || (k === 'staffChanges' && canRequestStaffChanges)
+    k === 'logs' || k === 'quality' || (k === 'tickets' && canSeeTickets) || (k === 'staffChanges' && canRequestStaffChanges) || (k === 'sop' && canConfig)
       || (canWrite && k !== 'types' && k !== 'tickets' && k !== 'staffChanges') || (k === 'types' && canWrite));
   const shared = { token, user, types, emps, meta, canWrite, canConfig, canViewEfficiency, reloadTypes: loadTypes };
 
@@ -79,6 +81,7 @@ export default function Operations({ token, user }) {
       {tab === 'quality' && <QualityTab {...shared} />}
       {tab === 'tickets' && <ExceptionTickets token={token} />}
       {tab === 'staffChanges' && <StaffChangeCenter token={token} user={user} />}
+      {tab === 'sop' && <Sop token={token} user={user} />}
     </div>
   );
 }

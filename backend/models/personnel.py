@@ -200,3 +200,16 @@ class SopAck(Base):
     display_name: Mapped[str] = mapped_column(String(100), nullable=False)
     version: Mapped[str] = mapped_column(String(20), nullable=False)
     acked_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class SopMedia(Base):
+    """Image assets embedded in SOPs, optionally attached to a stable step key."""
+    __tablename__ = "sop_media"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sop_id: Mapped[int] = mapped_column(Integer, ForeignKey("sop_documents.id"), nullable=False, index=True)
+    file_id: Mapped[int] = mapped_column(Integer, ForeignKey("file_blobs.id"), nullable=False, index=True)
+    step_key: Mapped[Optional[str]] = mapped_column(String(40), nullable=True, index=True)
+    caption: Mapped[Optional[str]] = mapped_column(String(200))
+    uploaded_by: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
