@@ -272,3 +272,68 @@ def test_wave_does_not_double_allocate_pick_stock_across_orders():
         lots = client.get("/api/v1/inventory/lots?sku=DEMO-FIFO-001", headers=headers).json()
         assert sum(x["reserved_qty"] for x in lots) == 0
 
+
+def test_channel_connector_inbox_outbox_shipping_printing_and_billing():
+    with TestClient(main.app) as client:
+        admin_headers = {"Authorization": f"Bearer {token(client, 'warehouse-one', 'admin', 'Admin-password-123!')}"}
+        other_admin_headers = {"Authorization": f"Bearer {token(client, 'warehouse-two', 'admin', 'Admin-password-123!')}"}
+        assert client.post("/api/v1/admin/demo-data", headers=admin_headers).status_code == 200
+        made = client.post("/api/v1/connectors", headers=admin_headers, json={
+            "name": "Test Amazon connector", "provider": "amazon", "service_types": ["MCF"],
+            "sync_modes": ["pull", "push", "webhook"], "credential": "channel-integration-secret-001",
+            "config": {"marketplace": "DE"}})
+        assert made.status_code == 201
+        connector = made.json()
+        assert connector["has_credential"] is True
+        assert "credential" not in connector and "secret" not in str(connector).lower()
+        connector_id = connector["id"]
+        other_connectors = client.get("/api/v1/connectors", headers=other_admin_headers).json()
+        assert all(x["name"].startswith("DEMO ") for x in other_connectors)
+        assert client.get("/api/v1/connectors/events", headers=other_admin_headers).json() == []
+
+        payload = {"idempotency_key": "amazon-pull-order-001", "external_ref": "AMZ-MCF-001",
+            "client_code": "DEMO-CLIENT", "channel": "amazon", "platform_service": "MCF",
+            "operation_type": "parcel_outbound", "fulfillment_mode": "marketplace_fulfilled",
+            "ship_to_name": "Test Recipient", "ship_to_country": "DE",
+            "lines": [{"sku": "DEMO-FIFO-001", "quantity": 1}]}
+        denied = client.post(f"/api/v1/connectors/{connector_id}/orders/inbound", json=payload)
+        assert denied.status_code == 401
+        inbound_headers = {"X-Connector-Key": "channel-integration-secret-001"}
+        first = client.post(f"/api/v1/connectors/{connector_id}/orders/inbound", headers=inbound_headers, json=payload)
+        duplicate = client.post(f"/api/v1/connectors/{connector_id}/orders/inbound", headers=inbound_headers, json=payload)
+        assert first.status_code == 201 and first.json()["duplicate"] is False
+        assert first.json()["order"]["platform_service"] == "MCF"
+        assert duplicate.status_code == 201 and duplicate.json()["duplicate"] is True
+        order_id = first.json()["order"]["id"]
+        pushed = client.post(f"/api/v1/connectors/{connector_id}/orders/{order_id}/push", headers=admin_headers)
+        assert pushed.status_code == 202 and pushed.json()["adapter_state"] == "queued_for_provider_adapter"
+        assert client.post(f"/api/v1/connectors/{connector_id}/orders/{order_id}/push", headers=admin_headers).json()["duplicate"] is True
+
+        assert client.post(f"/api/v1/oms/orders/{order_id}/shipments", headers=admin_headers,
+            json={"shipment_ref": "AMZ-MCF-001-SHIP", "carrier": "dhl", "carrier_service": "parcel",
+                "tracking_no": "TRACK-001"}).status_code == 409
+        with main.SessionLocal() as db:
+            order = db.get(main.OMSOrder, order_id)
+            order.status = "shipped"
+            db.commit()
+        shipment = client.post(f"/api/v1/oms/orders/{order_id}/shipments", headers=admin_headers,
+            json={"shipment_ref": "AMZ-MCF-001-SHIP", "carrier": "dhl", "carrier_service": "parcel",
+                "tracking_no": "TRACK-001"})
+        assert shipment.status_code == 201 and "^XA" in shipment.json()["label_content"]
+        printed = client.post(f"/api/v1/shipments/{shipment.json()['id']}/print", headers=admin_headers,
+            json={"copies": 2})
+        assert printed.status_code == 200 and printed.json()["print_job"]["copies"] == 2
+        assert printed.json()["shipment"]["print_count"] == 2
+
+        draft = client.post(f"/api/v1/oms/orders/{order_id}/billing-documents", headers=admin_headers, json={
+            "document_no": "DEMO-BILL-001", "currency": "EUR", "lines": [
+                {"description": "Pick fee", "quantity": 2, "unit_price_minor": 250, "tax_rate_bps": 1900}]})
+        assert draft.status_code == 201
+        assert draft.json()["subtotal_minor"] == 500 and draft.json()["tax_minor"] == 95
+        issued = client.post(f"/api/v1/billing/documents/{draft.json()['id']}/issue", headers=admin_headers)
+        assert issued.status_code == 200 and issued.json()["state"] == "issued"
+        invoice_print = client.post(f"/api/v1/billing/documents/{draft.json()['id']}/print", headers=admin_headers,
+            json={"copies": 1})
+        assert invoice_print.status_code == 200 and "DEMO-BILL-001" in invoice_print.json()["print_job"]["content"]
+        assert len(client.get("/api/v1/print-records", headers=admin_headers).json()) == 2
+

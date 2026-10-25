@@ -16,6 +16,8 @@ Warehouse worker / client / warehouse admin
 
 The WMS is the system of record for partner warehouse inventory and warehouse execution events. ERP/CRM can issue a warehouse task to the WMS task inbox; the warehouse owns its acceptance and execution state. A worker scan changes the WMS ledger once and creates an outbox entry in the same database transaction. The outbox retries transient failures and sends a stable `external_ref` to the existing ERP ingestion API, which is idempotent. The worker does not enter the same operation a second time in the ERP.
 
+OMS keeps the sales channel separate from the fulfillment program and warehouse operation type. Each platform/carrier connection is tenant-scoped; connector secrets are encrypted, and inbound order events use a connector key plus an idempotency key. Outbound order updates are durably queued and visible in the event log. Platform-specific polling, OAuth signing, label purchasing and shipment reporting require a provider adapter and that provider's authorized app credentials; the generic connector template is not represented as a live marketplace integration.
+
 An ERP employee number must be assigned to each worker account. Configure the WMS tenant with the ERP warehouse code and the warehouse-specific ERP API key. In the ERP, configure that key as an ingest source for the same warehouse and map worker identifiers / operation codes as needed. `receipt`, `putaway`, `count`, `pick`, `pack`, `ship`, `return`, `transfer`, `dock_in`, `dock_out`, `vehicle_checkin`, `vehicle_dispatch`, and `exception` are sent in the `op` field; create or map those operation types in the ERP for consistent reporting. Duration is reported as zero because individual scan duration is not inferred.
 
 Third-party WMS vendors can either post normalized events to the ERP's existing authenticated ingest API or use a vendor adapter that maps their scan events to that API. This standalone service does not couple their inventory databases to the ERP. Each vendor/warehouse receives a distinct API key and warehouse scope in the ERP.
@@ -28,15 +30,18 @@ Third-party WMS vendors can either post normalized events to the ERP's existing 
 - Warehouse zone/bin master with location type, capacity, putaway priority and pick-path sequence; stock lots retain receipt date, bin, quality status and reserved quantity.
 - Storage/pick separation: OMS release checks pick-zone availability only; shortages become replenishment work. Replenishment moves the oldest available storage lots into a pick bin without changing total stock.
 - FIFO lot allocation to manually generated pick waves, deterministic aisle/bin route ordering, worker pick confirmation, and guarded shipment posting.
-- A first OMS order lifecycle for manual/test orders across Amazon, FBA, Temu, TikTok, SHEIN and manual channels: review, pick-stock check, replenishment, wave, pick and ship.
+- A first OMS order lifecycle with separate channel and service codes; the test set includes standard, 快转, FBA, FBC, FBE, MSF, MCF, VC and VFLEX profiles without assuming identical meanings across providers.
 - Mobile-first scan UI for receiving, putaway, counts, picking, packing, shipment, returns, transfers, exceptions, vehicle check-in/dispatch and dock occupation/release.
-- Repeatable, tenant-scoped `DEMO-` test dataset, added from the warehouse-admin UI. It includes storage and pick bins, dated stock lots, replenishment settings and one OMS order designed to exercise the shortage → replenish → FIFO pick → shipment path.
+- Repeatable, tenant-scoped `DEMO-` test dataset, added from the warehouse-admin UI. It includes storage and pick bins, dated stock lots, replenishment settings, eight service-code orders, and an OMS order designed to exercise the shortage → replenish → FIFO pick → shipment path.
 - Receipt and return increase inventory; shipment decreases inventory; negative stock is blocked. Count variances enter a separate flow pool and do not change client book stock until a warehouse administrator reviews and explicitly submits them. The submitted adjustment is recorded in the immutable history and ERP outbox.
 - ZPL label generation for SKU / barcode / FNSKU and location.
+- Platform connector templates for inbound order normalization (webhook/API push), idempotent sync history, and outbound order status queueing; service types and operation mappings can be configured per connector.
+- Shipment records that store tracking numbers and carrier-returned ZPL, PDF, PNG, EPL or HTML content; label print/reprint actions and copies are audited.
+- Billing documents with line items, currency in minor units, explicit tax rates and draft/issue states; issue is blocked until shipment. Invoice printing is audited.
 - Encrypted per-tenant ERP API keys, an asynchronous retryable outbox, and a sync status view for warehouse administrators.
 - No public sign-up; tenant creation is an offline operator command. Client accounts see only their assigned client code; workers only see their own operation history.
 
-This is a reusable framework, not a finished commercial WMS. OMS marketplace imports and credentials, carton/LPN/pallet inventory, full ASN/returns disposition, carrier label purchasing, configurable dock appointments, labor task optimization and dedicated adapters for each external WMS vendor remain follow-on modules. Dock and vehicle status here is derived from the latest scan event, not a dispatch scheduling/appointment engine. See [PARTNER_WMS_TEMPLATE.md](PARTNER_WMS_TEMPLATE.md) for the standard workflow and extension boundary.
+This is a reusable framework, not a finished commercial WMS. The connector inbox accepts normalized orders and the outbox records status updates, but dedicated production adapters for marketplace OAuth/polling, carrier label purchase/tracking, platform-specific returns, carton/LPN/pallet inventory, complete ASN disposition, configurable dock appointments and labor optimization remain follow-on work. A saved label is returned to the client for its printer workflow; the server does not install or control a warehouse printer driver. Billing supports auditable drafts and issue gates; legal invoice numbering, VAT obligations, seller identity and accounting exports still need configuration for the billing entity and jurisdiction. Dock and vehicle status here is derived from the latest scan event, not a dispatch scheduling/appointment engine. See [PARTNER_WMS_TEMPLATE.md](PARTNER_WMS_TEMPLATE.md) for the standard workflow and extension boundary.
 
 ## Local run
 
@@ -89,11 +94,19 @@ This repository change does not create a Render service or database. Those are s
 - `GET /api/v1/putaway/suggestions` — capacity-aware storage-bin recommendations ranked by priority.
 - `POST /api/v1/replenishment/rules`, `GET /api/v1/replenishment/suggestions`, `POST /api/v1/replenishment/{sku}/execute` — min/max replenishment with FIFO source lots.
 - `POST /api/v1/oms/orders`, `POST /api/v1/oms/orders/{id}/release`, `POST /api/v1/oms/waves`, `POST /api/v1/oms/waves/{id}/pick`, `POST /api/v1/oms/orders/{id}/ship` — first OMS-to-warehouse fulfillment loop.
+- `GET/POST /api/v1/connectors`, `GET /api/v1/connectors/events` — tenant connector templates and auditable pull/push/webhook events.
+- `POST /api/v1/connectors/{id}/orders/inbound` — normalized order intake using `X-Connector-Key` and `idempotency_key`; external apps should map their native payload to the WMS order schema.
+- `POST /api/v1/connectors/{id}/orders/{order_id}/push` — idempotently queue an outbound state update for its provider adapter.
+- `GET /api/v1/oms/analytics` — service and status counts used by the operations chart.
+- `POST /api/v1/oms/orders/{id}/shipments`, `POST /api/v1/shipments/{id}/print`, `GET /api/v1/shipments`, `GET /api/v1/print-records` — shipment labels and print history.
+- `POST /api/v1/oms/orders/{id}/billing-documents`, `POST /api/v1/billing/documents/{id}/issue`, `POST /api/v1/billing/documents/{id}/print`, `GET /api/v1/billing/documents` — auditable billing drafts, shipment-gated issue, and print output.
 - `POST /api/v1/admin/demo-data` — admin-only, idempotent demo dataset creation for a tenant.
 - `POST /api/v1/scans` — worker/admin scan event; event IDs are idempotent.
 - `GET /api/v1/operations`, `GET /api/v1/yard` — warehouse or role-scoped views.
 - `GET /api/v1/labels/{sku}` — ZPL label payload.
 - `PUT /api/v1/settings/erp`, `GET /api/v1/erp-sync` — admin-only ERP connector.
 - `POST /api/v1/users` — warehouse-admin account provisioning.
+
+Service-code mapping note: Amazon documents MCF as fulfilling orders placed outside Amazon; FBE is eMAG's integrated fulfillment service; MSF refers to Amazon India's Multi-Seller Flex program; and VC refers to a vendor relationship/account, not itself a warehouse operation. `VFLEX` and any internal use of `FBC` should be mapped to the partner's actual program and workflow at connection setup. Store these as configurable codes and keep their platform operations distinct. See Amazon [SP-API Orders](https://developer-docs.amazon.com/sp-api/reference/getorders), [MCF API](https://developer.amazonservices.com/amazon-multi-channel-fulfillment-mcf-api), [eMAG FBE](https://marketplace.emag.ro/infocenter/grow-your-business/fbe/?lang=en), [TikTok Shop order/fulfillment integration guide](https://partner.tiktokshop.com/docv2/page/ct1jsxkb), [SHEIN fulfillment API portal](https://openapi-portal.sheincorp.com/), and [Cdiscount Fulfillment](https://marketplace.cdiscount.com/service/octopia-fulfillment/).
 
 OpenAPI documentation is available at `/docs`.
