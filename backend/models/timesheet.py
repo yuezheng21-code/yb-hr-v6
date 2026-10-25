@@ -1,9 +1,31 @@
 from __future__ import annotations
-from datetime import date, datetime
+from datetime import date, datetime, time as dt_time
 from typing import Optional
-from sqlalchemy import String, Integer, Float, Boolean, Text, Date, ForeignKey, Index
+from sqlalchemy import String, Integer, Float, Boolean, Text, Date, Time, ForeignKey, Index
+from sqlalchemy.types import TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.database import Base
+
+
+class TimeText(TypeDecorator):
+    """Store clock strings as SQL TIME values and return HH:MM for existing API clients."""
+    impl = Time
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None or isinstance(value, dt_time):
+            return value
+        try:
+            return dt_time.fromisoformat(str(value))
+        except ValueError as exc:
+            raise ValueError(f"Invalid time value: {value!r}") from exc
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        if isinstance(value, dt_time):
+            return value.strftime("%H:%M")
+        return str(value)
 
 
 class Timesheet(Base):
@@ -34,8 +56,8 @@ class Timesheet(Base):
     # Work info
     work_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     warehouse_code: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
-    start_time: Mapped[Optional[str]] = mapped_column(String(5))   # "08:00"
-    end_time: Mapped[Optional[str]] = mapped_column(String(5))     # "16:00"
+    start_time: Mapped[Optional[str]] = mapped_column(TimeText())  # "08:00", stored as SQL TIME
+    end_time: Mapped[Optional[str]] = mapped_column(TimeText())    # "16:00", stored as SQL TIME
     hours: Mapped[float] = mapped_column(Float, default=0.0)
     break_minutes: Mapped[int] = mapped_column(Integer, default=0)
 
