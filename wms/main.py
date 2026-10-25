@@ -166,6 +166,95 @@ class WorkTask(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class WarehouseLocation(Base):
+    """Physical bin master. Pick and reserve zones are intentionally distinct."""
+    __tablename__ = "wms_locations"
+    __table_args__ = (UniqueConstraint("tenant_id", "code", name="uq_wms_location_code"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    code: Mapped[str] = mapped_column(String(80), index=True)
+    name: Mapped[str] = mapped_column(String(160), default="")
+    zone_type: Mapped[str] = mapped_column(String(24), index=True)  # receiving, storage, pick, packing, shipping, returns, quarantine, dock
+    pick_sequence: Mapped[int] = mapped_column(Integer, default=0)
+    priority: Mapped[int] = mapped_column(Integer, default=50)
+    capacity_units: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class InventoryLot(Base):
+    """Lot/location stock with an explicit reservation balance for FIFO picking."""
+    __tablename__ = "wms_inventory_lots"
+    __table_args__ = (UniqueConstraint("tenant_id", "sku_id", "location_id", "lot_code", name="uq_wms_lot_location"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    sku_id: Mapped[str] = mapped_column(ForeignKey("wms_skus.id"), index=True)
+    location_id: Mapped[str] = mapped_column(ForeignKey("wms_locations.id"), index=True)
+    lot_code: Mapped[str] = mapped_column(String(120), index=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    quantity: Mapped[int] = mapped_column(Integer, default=0)
+    reserved_qty: Mapped[int] = mapped_column(Integer, default=0)
+    stock_status: Mapped[str] = mapped_column(String(24), default="available")
+
+
+class ReplenishmentRule(Base):
+    __tablename__ = "wms_replenishment_rules"
+    __table_args__ = (UniqueConstraint("tenant_id", "sku_id", name="uq_wms_replenishment_sku"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    sku_id: Mapped[str] = mapped_column(ForeignKey("wms_skus.id"), index=True)
+    pick_min: Mapped[int] = mapped_column(Integer, default=0)
+    pick_max: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class OMSOrder(Base):
+    __tablename__ = "wms_oms_orders"
+    __table_args__ = (UniqueConstraint("tenant_id", "external_ref", name="uq_wms_oms_external_ref"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    external_ref: Mapped[str] = mapped_column(String(160), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), index=True)
+    channel: Mapped[str] = mapped_column(String(40), default="manual")
+    status: Mapped[str] = mapped_column(String(32), default="pending_review", index=True)
+    ship_to_name: Mapped[str] = mapped_column(String(160), default="")
+    ship_to_country: Mapped[str] = mapped_column(String(2), default="DE")
+    tracking_no: Mapped[str] = mapped_column(String(160), default="")
+    wave_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class OMSOrderLine(Base):
+    __tablename__ = "wms_oms_order_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    order_id: Mapped[str] = mapped_column(ForeignKey("wms_oms_orders.id"), index=True)
+    sku_id: Mapped[str] = mapped_column(ForeignKey("wms_skus.id"), index=True)
+    sku: Mapped[str] = mapped_column(String(120), index=True)
+    quantity: Mapped[int] = mapped_column(Integer)
+    picked_qty: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class PickWave(Base):
+    __tablename__ = "wms_pick_waves"
+    __table_args__ = (UniqueConstraint("tenant_id", "wave_no", name="uq_wms_wave_no"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    wave_no: Mapped[str] = mapped_column(String(80), index=True)
+    status: Mapped[str] = mapped_column(String(24), default="released", index=True)
+    route_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PickAllocation(Base):
+    __tablename__ = "wms_pick_allocations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    wave_id: Mapped[str] = mapped_column(ForeignKey("wms_pick_waves.id"), index=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("wms_oms_orders.id"), index=True)
+    order_line_id: Mapped[str] = mapped_column(ForeignKey("wms_oms_order_lines.id"), index=True)
+    lot_id: Mapped[str] = mapped_column(ForeignKey("wms_inventory_lots.id"), index=True)
+    location_id: Mapped[str] = mapped_column(ForeignKey("wms_locations.id"), index=True)
+    quantity: Mapped[int] = mapped_column(Integer)
+    picked_qty: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class Inbound(BaseModel):
     tenant_slug: str = Field(min_length=2, max_length=80)
     username: str
@@ -181,6 +270,8 @@ class ScanIn(BaseModel):
     doc_ref: str = ""
     client_code: str = ""
     location: str = ""
+    from_location: str = ""
+    lot_code: str = ""
     notes: str = ""
 
     @field_validator("action")
@@ -236,6 +327,74 @@ class TaskIn(BaseModel):
 class TaskTransitionIn(BaseModel):
     status: str
     note: str = Field(default="", max_length=2000)
+
+
+class LocationIn(BaseModel):
+    code: str = Field(min_length=1, max_length=80)
+    name: str = Field(default="", max_length=160)
+    zone_type: str
+    pick_sequence: int = Field(default=0, ge=0)
+    priority: int = Field(default=50, ge=1, le=100)
+    capacity_units: int = Field(default=0, ge=0)
+    active: bool = True
+
+    @field_validator("zone_type")
+    @classmethod
+    def valid_zone_type(cls, value: str) -> str:
+        allowed = {"receiving", "storage", "pick", "packing", "shipping", "returns", "quarantine", "dock"}
+        if value not in allowed:
+            raise ValueError("Unsupported warehouse zone type")
+        return value
+
+
+class LotIn(BaseModel):
+    sku: str = Field(min_length=1, max_length=120)
+    location_code: str = Field(min_length=1, max_length=80)
+    lot_code: str = Field(min_length=1, max_length=120)
+    quantity: int = Field(gt=0)
+    received_at: Optional[datetime] = None
+    stock_status: str = "available"
+
+    @field_validator("stock_status")
+    @classmethod
+    def valid_stock_status(cls, value: str) -> str:
+        if value not in {"available", "hold", "damaged"}:
+            raise ValueError("stock_status must be available, hold, or damaged")
+        return value
+
+
+class ReplenishmentRuleIn(BaseModel):
+    sku: str
+    pick_min: int = Field(ge=0)
+    pick_max: int = Field(gt=0)
+
+
+class OMSLineIn(BaseModel):
+    sku: str = Field(min_length=1, max_length=120)
+    quantity: int = Field(gt=0)
+
+
+class OMSOrderIn(BaseModel):
+    external_ref: str = Field(min_length=1, max_length=160)
+    client_code: str = Field(min_length=1, max_length=100)
+    channel: str = "manual"
+    ship_to_name: str = ""
+    ship_to_country: str = Field(default="DE", min_length=2, max_length=2)
+    lines: list[OMSLineIn] = Field(min_length=1, max_length=100)
+
+
+class WaveIn(BaseModel):
+    order_ids: list[str] = Field(min_length=1, max_length=500)
+    wave_no: str = Field(default="", max_length=80)
+
+
+class PickIn(BaseModel):
+    allocation_id: str
+    quantity: int = Field(gt=0)
+
+
+class ShipOrderIn(BaseModel):
+    tracking_no: str = Field(default="", max_length=160)
 
 
 class FlowReviewIn(BaseModel):
@@ -665,10 +824,88 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
     event_action = "count" if body.action == "count_adjust" else body.action
     event_quantity = count_value if body.action == "count_adjust" and count_value is not None else body.quantity
     delta = body.quantity if body.action in {"receipt", "return"} else -body.quantity if body.action == "ship" else 0
+    tracked_lots = bool(sku and db.scalar(select(InventoryLot.id).where(
+        InventoryLot.tenant_id == user.tenant_id, InventoryLot.sku_id == sku.id).limit(1)))
+    movement_location = body.location.strip()
+    if sku and body.action in {"receipt", "return"}:
+        default_code = "RCV-01" if body.action == "receipt" else "RET-01"
+        if not movement_location:
+            movement_location = default_code if db.scalar(select(WarehouseLocation.id).where(
+                WarehouseLocation.tenant_id == user.tenant_id, WarehouseLocation.code == default_code)) else sku.location
+        target_loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
+            WarehouseLocation.code == movement_location, WarehouseLocation.active.is_(True)))
+        if target_loc and target_loc.zone_type in {"receiving", "returns", "storage", "pick", "quarantine"}:
+            lot_code = body.lot_code.strip()[:120] or body.doc_ref.strip()[:120] or body.event_id[:120]
+            lot = db.scalar(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id,
+                InventoryLot.sku_id == sku.id, InventoryLot.location_id == target_loc.id,
+                InventoryLot.lot_code == lot_code))
+            if lot:
+                lot.quantity += body.quantity
+            else:
+                db.add(InventoryLot(tenant_id=user.tenant_id, sku_id=sku.id, location_id=target_loc.id,
+                    lot_code=lot_code, quantity=body.quantity))
+            tracked_lots = True
+            movement_location = target_loc.code
+    if sku and body.action in {"putaway", "transfer"} and tracked_lots:
+        source_loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
+            WarehouseLocation.code == body.from_location.strip(), WarehouseLocation.active.is_(True))) if body.from_location.strip() else None
+        target_loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
+            WarehouseLocation.code == movement_location, WarehouseLocation.active.is_(True)))
+        if not source_loc or not target_loc or source_loc.id == target_loc.id:
+            raise HTTPException(422, "Tracked stock movement requires different active source and target locations")
+        if source_loc.zone_type not in {"receiving", "storage", "pick", "returns", "quarantine"} or target_loc.zone_type not in {"storage", "pick", "returns", "quarantine"}:
+            raise HTTPException(422, "Stock movement source/target must be physical stock locations")
+        if target_loc.capacity_units:
+            occupied = sum(x.quantity for x in db.scalars(select(InventoryLot).where(
+                InventoryLot.tenant_id == user.tenant_id, InventoryLot.location_id == target_loc.id)))
+            if occupied + body.quantity > target_loc.capacity_units:
+                raise HTTPException(409, "Target location capacity would be exceeded")
+        source_lots = db.scalars(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id,
+            InventoryLot.sku_id == sku.id, InventoryLot.location_id == source_loc.id,
+            InventoryLot.stock_status == "available", InventoryLot.quantity > InventoryLot.reserved_qty
+        ).order_by(InventoryLot.received_at, InventoryLot.lot_code).with_for_update()).all()
+        if sum(x.quantity - x.reserved_qty for x in source_lots) < body.quantity:
+            raise HTTPException(409, "Insufficient unreserved stock at the source location")
+        remaining = body.quantity
+        for source_lot in source_lots:
+            moved_qty = min(remaining, source_lot.quantity - source_lot.reserved_qty)
+            if moved_qty <= 0:
+                continue
+            source_lot.quantity -= moved_qty
+            dest_lot = db.scalar(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id,
+                InventoryLot.sku_id == sku.id, InventoryLot.location_id == target_loc.id,
+                InventoryLot.lot_code == source_lot.lot_code))
+            if dest_lot:
+                dest_lot.quantity += moved_qty
+            else:
+                db.add(InventoryLot(tenant_id=user.tenant_id, sku_id=sku.id, location_id=target_loc.id,
+                    lot_code=source_lot.lot_code, received_at=source_lot.received_at,
+                    quantity=moved_qty, stock_status=source_lot.stock_status))
+            remaining -= moved_qty
+            if remaining == 0:
+                break
+        movement_location = target_loc.code
+    if sku and body.action == "ship" and tracked_lots:
+        pick_locations = db.scalars(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
+            WarehouseLocation.zone_type == "pick", WarehouseLocation.active.is_(True))).all()
+        pick_ids = [x.id for x in pick_locations]
+        pick_lots = db.scalars(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id,
+            InventoryLot.sku_id == sku.id, InventoryLot.location_id.in_(pick_ids or ["other"]),
+            InventoryLot.stock_status == "available", InventoryLot.quantity > InventoryLot.reserved_qty
+        ).order_by(InventoryLot.received_at, InventoryLot.lot_code).with_for_update()).all()
+        if sum(x.quantity - x.reserved_qty for x in pick_lots) < body.quantity:
+            raise HTTPException(409, "Shipment requires sufficient unreserved stock in the pick zone")
+        remaining = body.quantity
+        for lot in pick_lots:
+            used = min(remaining, lot.quantity - lot.reserved_qty)
+            lot.quantity -= used
+            remaining -= used
+            if not remaining:
+                break
     event = Operation(tenant_id=user.tenant_id, external_ref=body.event_id, actor_id=user.id,
         employee_no=user.employee_no, action=event_action, sku=sku.sku if sku else "", quantity=event_quantity,
         error_qty=body.error_qty, doc_ref=body.doc_ref[:160], client_code=body.client_code or (sku.client_code if sku else ""),
-        location=body.location or (sku.location if sku else ""), notes=body.notes[:2000])
+        location=movement_location or (sku.location if sku else ""), notes=body.notes[:2000])
     flow_item = None
     if body.action in {"count", "count_adjust"} and sku:
         event.notes = (event.notes + f"; book={sku.on_hand}; counted={count_value}; variance={variance}; client balance unchanged pending flow-pool submission").strip("; ")
@@ -807,6 +1044,479 @@ def client_overview(user: User = Depends(require_roles("client", "admin")), db: 
         rows = db.scalars(select(SKU).where(SKU.tenant_id == user.tenant_id, SKU.client_code == user.client_code)).all()
         return [{"sku": x.sku, "title": x.title, "location": x.location, "on_hand": x.on_hand, "client_code": x.client_code} for x in rows]
     return inventory(user=user, db=db)
+
+
+def location_dict(row: WarehouseLocation) -> dict[str, Any]:
+    return {"id": row.id, "code": row.code, "name": row.name, "zone_type": row.zone_type,
+            "pick_sequence": row.pick_sequence, "priority": row.priority,
+            "capacity_units": row.capacity_units, "active": row.active}
+
+
+@app.get("/api/v1/locations")
+def list_locations(zone_type: str = "", user: User = Depends(current_user), db: Session = Depends(db_session)):
+    statement = select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id)
+    if zone_type:
+        statement = statement.where(WarehouseLocation.zone_type == zone_type)
+    return [location_dict(x) for x in db.scalars(statement.order_by(WarehouseLocation.zone_type, WarehouseLocation.pick_sequence, WarehouseLocation.code))]
+
+
+@app.post("/api/v1/locations", status_code=201)
+def create_location(body: LocationIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    row = WarehouseLocation(tenant_id=user.tenant_id, **body.model_dump())
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Location code already exists in this warehouse")
+    db.refresh(row)
+    return location_dict(row)
+
+
+@app.put("/api/v1/locations/{location_id}")
+def update_location(location_id: str, body: LocationIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    row = db.scalar(select(WarehouseLocation).where(WarehouseLocation.id == location_id,
+        WarehouseLocation.tenant_id == user.tenant_id))
+    if not row:
+        raise HTTPException(404, "Location not found")
+    duplicate = db.scalar(select(WarehouseLocation.id).where(WarehouseLocation.tenant_id == user.tenant_id,
+        WarehouseLocation.code == body.code, WarehouseLocation.id != row.id))
+    if duplicate:
+        raise HTTPException(409, "Location code already exists in this warehouse")
+    occupied = sum(x.quantity for x in db.scalars(select(InventoryLot).where(
+        InventoryLot.tenant_id == user.tenant_id, InventoryLot.location_id == row.id)))
+    if body.capacity_units and occupied > body.capacity_units:
+        raise HTTPException(409, "New capacity is below current stock at this location")
+    if occupied and body.zone_type not in {"receiving", "storage", "pick", "returns", "quarantine"}:
+        raise HTTPException(409, "A location containing stock cannot be changed to a non-stock zone")
+    for key, value in body.model_dump().items():
+        setattr(row, key, value)
+    db.commit()
+    db.refresh(row)
+    return location_dict(row)
+
+
+@app.get("/api/v1/putaway/suggestions")
+def putaway_suggestions(sku: str, quantity: int = Query(default=1, gt=0),
+    user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    item = db.scalar(select(SKU).where(SKU.tenant_id == user.tenant_id, SKU.sku == sku))
+    if not item:
+        raise HTTPException(404, "SKU not found")
+    locations = db.scalars(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
+        WarehouseLocation.zone_type == "storage", WarehouseLocation.active.is_(True))).all()
+    suggestions = []
+    for loc in locations:
+        used = sum(x.quantity for x in db.scalars(select(InventoryLot).where(
+            InventoryLot.tenant_id == user.tenant_id, InventoryLot.location_id == loc.id)))
+        remaining_capacity = max(0, loc.capacity_units - used) if loc.capacity_units else quantity
+        if remaining_capacity >= quantity:
+            suggestions.append({"location_code": loc.code, "name": loc.name, "priority": loc.priority,
+                "capacity_remaining": remaining_capacity, "suggested": True})
+    return sorted(suggestions, key=lambda x: (-x["priority"], x["location_code"]))
+
+
+def lot_dict(lot: InventoryLot, db: Session) -> dict[str, Any]:
+    loc = db.get(WarehouseLocation, lot.location_id)
+    return {"id": lot.id, "sku_id": lot.sku_id, "sku": db.get(SKU, lot.sku_id).sku,
+            "location_code": loc.code if loc else "", "zone_type": loc.zone_type if loc else "unknown",
+            "lot_code": lot.lot_code, "received_at": lot.received_at.isoformat(),
+            "quantity": lot.quantity, "reserved_qty": lot.reserved_qty,
+            "available_qty": lot.quantity - lot.reserved_qty, "stock_status": lot.stock_status}
+
+
+@app.get("/api/v1/inventory/lots")
+def list_inventory_lots(sku: str = "", location_code: str = "", user: User = Depends(current_user), db: Session = Depends(db_session)):
+    statement = select(InventoryLot).join(SKU, InventoryLot.sku_id == SKU.id).where(InventoryLot.tenant_id == user.tenant_id)
+    if user.role == "client":
+        statement = statement.where(SKU.client_code == user.client_code)
+    if sku:
+        item = db.scalar(select(SKU).where(SKU.tenant_id == user.tenant_id, SKU.sku == sku))
+        if not item:
+            return []
+        statement = statement.where(InventoryLot.sku_id == item.id)
+        if user.role == "client" and item.client_code != user.client_code:
+            return []
+    if location_code:
+        loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id, WarehouseLocation.code == location_code))
+        if not loc:
+            return []
+        statement = statement.where(InventoryLot.location_id == loc.id)
+    return [lot_dict(x, db) for x in db.scalars(statement.order_by(InventoryLot.received_at, InventoryLot.lot_code))]
+
+
+@app.post("/api/v1/inventory/lots", status_code=201)
+def receive_lot(body: LotIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    sku = db.scalar(select(SKU).where(SKU.tenant_id == user.tenant_id, SKU.sku == body.sku))
+    loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
+        WarehouseLocation.code == body.location_code, WarehouseLocation.active.is_(True)))
+    if not sku or not loc:
+        raise HTTPException(404, "SKU or active location not found")
+    if loc.zone_type not in {"receiving", "storage", "pick", "returns", "quarantine"}:
+        raise HTTPException(422, "Stock can only be received into a stock-bearing location")
+    existing = db.scalar(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id,
+        InventoryLot.sku_id == sku.id, InventoryLot.location_id == loc.id, InventoryLot.lot_code == body.lot_code))
+    if existing:
+        raise HTTPException(409, "Lot already exists at this location; use a stock movement")
+    if loc.capacity_units:
+        current = sum(x.quantity for x in db.scalars(select(InventoryLot).where(
+            InventoryLot.location_id == loc.id, InventoryLot.tenant_id == user.tenant_id)))
+        if current + body.quantity > loc.capacity_units:
+            raise HTTPException(409, "Location capacity would be exceeded")
+    lot = InventoryLot(tenant_id=user.tenant_id, sku_id=sku.id, location_id=loc.id,
+        lot_code=body.lot_code, received_at=body.received_at or utcnow(), quantity=body.quantity,
+        stock_status=body.stock_status)
+    sku.on_hand += body.quantity
+    sku.location = loc.code
+    db.add(lot)
+    db.commit()
+    db.refresh(lot)
+    return lot_dict(lot, db)
+
+
+@app.post("/api/v1/replenishment/rules", status_code=201)
+def save_replenishment_rule(body: ReplenishmentRuleIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    if body.pick_max < body.pick_min:
+        raise HTTPException(422, "Pick maximum must be greater than or equal to pick minimum")
+    sku = db.scalar(select(SKU).where(SKU.tenant_id == user.tenant_id, SKU.sku == body.sku))
+    if not sku:
+        raise HTTPException(404, "SKU not found")
+    rule = db.scalar(select(ReplenishmentRule).where(ReplenishmentRule.tenant_id == user.tenant_id,
+        ReplenishmentRule.sku_id == sku.id))
+    if not rule:
+        rule = ReplenishmentRule(tenant_id=user.tenant_id, sku_id=sku.id)
+        db.add(rule)
+    rule.pick_min, rule.pick_max = body.pick_min, body.pick_max
+    db.commit()
+    return {"sku": sku.sku, "pick_min": rule.pick_min, "pick_max": rule.pick_max}
+
+
+@app.get("/api/v1/replenishment/suggestions")
+def replenishment_suggestions(user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    rules = db.scalars(select(ReplenishmentRule).where(ReplenishmentRule.tenant_id == user.tenant_id)).all()
+    output = []
+    for rule in rules:
+        sku = db.get(SKU, rule.sku_id)
+        if not sku:
+            continue
+        lots = db.scalars(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id,
+            InventoryLot.sku_id == sku.id, InventoryLot.stock_status == "available")).all()
+        loc_by_id = {loc.id: loc for loc in db.scalars(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id))}
+        pick_qty = sum(x.quantity - x.reserved_qty for x in lots if loc_by_id.get(x.location_id) and loc_by_id[x.location_id].zone_type == "pick")
+        reserve_qty = sum(x.quantity - x.reserved_qty for x in lots if loc_by_id.get(x.location_id) and loc_by_id[x.location_id].zone_type == "storage")
+        if pick_qty < rule.pick_min and reserve_qty:
+            output.append({"sku": sku.sku, "client_code": sku.client_code, "pick_available": pick_qty,
+                "storage_available": reserve_qty, "pick_min": rule.pick_min, "pick_max": rule.pick_max,
+                "suggested_qty": min(max(0, rule.pick_max - pick_qty), reserve_qty)})
+    return output
+
+
+@app.post("/api/v1/replenishment/{sku_code}/execute")
+def execute_replenishment(sku_code: str, quantity: int = Query(gt=0),
+    source_location: str = "", target_location: str = "", user: User = Depends(require_roles("admin", "worker")),
+    db: Session = Depends(db_session)):
+    sku = db.scalar(select(SKU).where(SKU.tenant_id == user.tenant_id, SKU.sku == sku_code))
+    if not sku:
+        raise HTTPException(404, "SKU not found")
+    pick_target = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
+        WarehouseLocation.code == target_location, WarehouseLocation.zone_type == "pick", WarehouseLocation.active.is_(True)))
+    if not pick_target:
+        raise HTTPException(422, "Target must be an active pick location")
+    if source_location:
+        source = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
+            WarehouseLocation.code == source_location, WarehouseLocation.zone_type == "storage"))
+        if not source:
+            raise HTTPException(422, "Source must be a storage location")
+    else:
+        source = None
+    target_used = sum(x.quantity for x in db.scalars(select(InventoryLot).where(
+        InventoryLot.tenant_id == user.tenant_id, InventoryLot.location_id == pick_target.id)))
+    if pick_target.capacity_units and target_used + quantity > pick_target.capacity_units:
+        raise HTTPException(409, "Replenishment would exceed pick-location capacity")
+    statement = select(InventoryLot).join(WarehouseLocation, InventoryLot.location_id == WarehouseLocation.id).where(
+        InventoryLot.tenant_id == user.tenant_id, InventoryLot.sku_id == sku.id,
+        InventoryLot.stock_status == "available", WarehouseLocation.zone_type == "storage",
+        InventoryLot.quantity > InventoryLot.reserved_qty)
+    if source:
+        statement = statement.where(InventoryLot.location_id == source.id)
+    source_lots = db.scalars(statement.order_by(InventoryLot.received_at, InventoryLot.lot_code).with_for_update()).all()
+    if sum(x.quantity - x.reserved_qty for x in source_lots) < quantity:
+        raise HTTPException(409, "Insufficient unreserved storage stock for replenishment")
+    left, moves = quantity, []
+    for lot in source_lots:
+        qty = min(left, lot.quantity - lot.reserved_qty)
+        if qty <= 0:
+            continue
+        lot.quantity -= qty
+        target_lot = db.scalar(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id,
+            InventoryLot.sku_id == sku.id, InventoryLot.location_id == pick_target.id, InventoryLot.lot_code == lot.lot_code))
+        if target_lot:
+            target_lot.quantity += qty
+        else:
+            target_lot = InventoryLot(tenant_id=user.tenant_id, sku_id=sku.id, location_id=pick_target.id,
+                lot_code=lot.lot_code, received_at=lot.received_at, quantity=qty, stock_status=lot.stock_status)
+            db.add(target_lot)
+        moves.append({"lot_code": lot.lot_code, "quantity": qty})
+        left -= qty
+        if left == 0:
+            break
+    event = Operation(tenant_id=user.tenant_id, external_ref=f"replenish:{uuid.uuid4()}", actor_id=user.id,
+        employee_no=user.employee_no, action="replenishment", sku=sku.sku, quantity=quantity,
+        client_code=sku.client_code, location=pick_target.code,
+        notes=json.dumps(moves, ensure_ascii=False))
+    db.add(event)
+    db.flush()
+    db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
+    db.commit()
+    return {"sku": sku.sku, "quantity": quantity, "target_location": pick_target.code, "fifo_moves": moves}
+
+
+def order_dict(order: OMSOrder, db: Session) -> dict[str, Any]:
+    lines = db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == order.id)).all()
+    return {"id": order.id, "external_ref": order.external_ref, "client_code": order.client_code,
+        "channel": order.channel, "status": order.status, "ship_to_name": order.ship_to_name,
+        "ship_to_country": order.ship_to_country, "tracking_no": order.tracking_no,
+        "wave_id": order.wave_id, "created_at": order.created_at.isoformat(),
+        "lines": [{"id": x.id, "sku": x.sku, "quantity": x.quantity, "picked_qty": x.picked_qty} for x in lines]}
+
+
+@app.get("/api/v1/oms/orders")
+def list_oms_orders(status_filter: str = Query(default="", alias="status"), user: User = Depends(current_user), db: Session = Depends(db_session)):
+    statement = select(OMSOrder).where(OMSOrder.tenant_id == user.tenant_id)
+    if user.role == "client":
+        statement = statement.where(OMSOrder.client_code == user.client_code)
+    if status_filter:
+        statement = statement.where(OMSOrder.status == status_filter)
+    rows = db.scalars(statement.order_by(OMSOrder.created_at.desc()).limit(500)).all()
+    return [order_dict(x, db) for x in rows]
+
+
+@app.post("/api/v1/oms/orders", status_code=201)
+def create_oms_order(body: OMSOrderIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    existing = db.scalar(select(OMSOrder).where(OMSOrder.tenant_id == user.tenant_id, OMSOrder.external_ref == body.external_ref))
+    if existing:
+        return {**order_dict(existing, db), "duplicate": True}
+    sku_by_code = {}
+    for line in body.lines:
+        item = db.scalar(select(SKU).where(SKU.tenant_id == user.tenant_id, SKU.sku == line.sku))
+        if not item:
+            raise HTTPException(404, f"SKU {line.sku} was not found")
+        if item.client_code and item.client_code != body.client_code:
+            raise HTTPException(403, f"SKU {line.sku} belongs to another client")
+        sku_by_code[line.sku] = item
+    order = OMSOrder(tenant_id=user.tenant_id, external_ref=body.external_ref, client_code=body.client_code,
+        channel=body.channel[:40], ship_to_name=body.ship_to_name[:160], ship_to_country=body.ship_to_country.upper())
+    db.add(order)
+    db.flush()
+    for line in body.lines:
+        db.add(OMSOrderLine(order_id=order.id, sku_id=sku_by_code[line.sku].id,
+            sku=line.sku, quantity=line.quantity))
+    db.commit()
+    db.refresh(order)
+    return {**order_dict(order, db), "duplicate": False}
+
+
+@app.post("/api/v1/oms/orders/{order_id}/release")
+def release_oms_order(order_id: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    order = db.scalar(select(OMSOrder).where(OMSOrder.id == order_id, OMSOrder.tenant_id == user.tenant_id))
+    if not order:
+        raise HTTPException(404, "OMS order not found")
+    if order.status not in {"pending_review", "awaiting_replenishment"}:
+        raise HTTPException(409, "Only unreleased orders can be checked and released")
+    pick_locs = db.scalars(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
+        WarehouseLocation.zone_type == "pick", WarehouseLocation.active.is_(True))).all()
+    pick_ids = [x.id for x in pick_locs]
+    lines = db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == order.id)).all()
+    shortages = []
+    for line in lines:
+        lots = db.scalars(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id,
+            InventoryLot.sku_id == line.sku_id, InventoryLot.location_id.in_(pick_ids or [""]),
+            InventoryLot.stock_status == "available")).all()
+        available = sum(x.quantity - x.reserved_qty for x in lots)
+        if available < line.quantity:
+            shortages.append({"sku": line.sku, "required": line.quantity, "pick_available": available,
+                "shortage": line.quantity - available})
+    if shortages:
+        order.status = "awaiting_replenishment"
+        db.commit()
+        return {**order_dict(order, db), "shortages": shortages}
+    order.status = "ready_to_wave"
+    db.commit()
+    return {**order_dict(order, db), "shortages": []}
+
+
+def wave_dict(wave: PickWave, db: Session) -> dict[str, Any]:
+    route = json.loads(wave.route_json or "[]")
+    allocations = db.scalars(select(PickAllocation).where(PickAllocation.wave_id == wave.id)).all()
+    return {"id": wave.id, "wave_no": wave.wave_no, "status": wave.status, "route": route,
+        "allocations": [{"id": x.id, "order_id": x.order_id,
+            "order_ref": db.get(OMSOrder, x.order_id).external_ref,
+            "sku": db.get(OMSOrderLine, x.order_line_id).sku,
+            "location": db.get(WarehouseLocation, x.location_id).code,
+            "lot_code": db.get(InventoryLot, x.lot_id).lot_code,
+            "quantity": x.quantity, "picked_qty": x.picked_qty} for x in allocations]}
+
+
+@app.post("/api/v1/oms/waves", status_code=201)
+def create_pick_wave(body: WaveIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    orders = db.scalars(select(OMSOrder).where(OMSOrder.tenant_id == user.tenant_id,
+        OMSOrder.id.in_(body.order_ids), OMSOrder.status == "ready_to_wave").order_by(OMSOrder.created_at, OMSOrder.external_ref).with_for_update()).all()
+    if len(orders) != len(set(body.order_ids)):
+        raise HTTPException(409, "Every order must exist in this warehouse and be ready to wave")
+    by_id = {x.id: x for x in orders}
+    all_lines = {o.id: db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == o.id)).all() for o in orders}
+    plans = []
+    for order in orders:
+        for line in all_lines[order.id]:
+            lots = db.scalars(select(InventoryLot).join(WarehouseLocation, InventoryLot.location_id == WarehouseLocation.id).where(
+                InventoryLot.tenant_id == user.tenant_id, InventoryLot.sku_id == line.sku_id,
+                InventoryLot.stock_status == "available", InventoryLot.quantity > InventoryLot.reserved_qty,
+                WarehouseLocation.zone_type == "pick").order_by(InventoryLot.received_at, InventoryLot.lot_code).with_for_update()).all()
+            remaining = line.quantity
+            for lot in lots:
+                qty = min(remaining, lot.quantity - lot.reserved_qty)
+                if qty:
+                    plans.append((order, line, lot, qty))
+                    remaining -= qty
+                if not remaining:
+                    break
+            if remaining:
+                raise HTTPException(409, f"Pick stock for {line.sku} changed; release/replenish the order again")
+    wave_no = body.wave_no.strip() or f"W-{datetime.now(timezone.utc):%Y%m%d}-{uuid.uuid4().hex[:6].upper()}"
+    wave = PickWave(tenant_id=user.tenant_id, wave_no=wave_no, status="released")
+    db.add(wave)
+    db.flush()
+    route_ids = {loc.id for _, _, lot, _ in plans for loc in [db.get(WarehouseLocation, lot.location_id)]}
+    route = [location_dict(x) for x in sorted((db.get(WarehouseLocation, x) for x in route_ids), key=lambda x: (x.pick_sequence, x.code))]
+    wave.route_json = json.dumps(route, ensure_ascii=False)
+    for order, line, lot, qty in plans:
+        lot.reserved_qty += qty
+        db.add(PickAllocation(wave_id=wave.id, order_id=order.id, order_line_id=line.id,
+            lot_id=lot.id, location_id=lot.location_id, quantity=qty))
+        order.status, order.wave_id = "picking", wave.id
+    db.commit()
+    db.refresh(wave)
+    return wave_dict(wave, db)
+
+
+@app.get("/api/v1/oms/waves")
+def list_pick_waves(user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    rows = db.scalars(select(PickWave).where(PickWave.tenant_id == user.tenant_id).order_by(PickWave.created_at.desc()).limit(200)).all()
+    return [wave_dict(x, db) for x in rows]
+
+
+@app.post("/api/v1/oms/waves/{wave_id}/pick")
+def confirm_pick(wave_id: str, body: PickIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    wave = db.scalar(select(PickWave).where(PickWave.id == wave_id, PickWave.tenant_id == user.tenant_id))
+    if not wave or wave.status not in {"released", "picking"}:
+        raise HTTPException(404 if not wave else 409, "Pick wave is not open")
+    allocation = db.scalar(select(PickAllocation).where(PickAllocation.id == body.allocation_id,
+        PickAllocation.wave_id == wave.id))
+    if not allocation:
+        raise HTTPException(404, "Pick allocation not found in this wave")
+    if allocation.picked_qty + body.quantity > allocation.quantity:
+        raise HTTPException(409, "Picked quantity exceeds the reserved allocation")
+    allocation.picked_qty += body.quantity
+    line = db.get(OMSOrderLine, allocation.order_line_id)
+    line.picked_qty += body.quantity
+    wave.status = "picking"
+    db.flush()
+    allocations = db.scalars(select(PickAllocation).where(PickAllocation.wave_id == wave.id)).all()
+    if all(x.picked_qty == x.quantity for x in allocations):
+        wave.status = "picked"
+        for order in db.scalars(select(OMSOrder).where(OMSOrder.wave_id == wave.id)).all():
+            order.status = "picked"
+    db.commit()
+    db.refresh(wave)
+    return wave_dict(wave, db)
+
+
+@app.post("/api/v1/oms/orders/{order_id}/ship")
+def ship_oms_order(order_id: str, body: ShipOrderIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    order = db.scalar(select(OMSOrder).where(OMSOrder.id == order_id, OMSOrder.tenant_id == user.tenant_id).with_for_update())
+    if not order:
+        raise HTTPException(404, "OMS order not found")
+    if order.status != "picked":
+        raise HTTPException(409, "All wave allocations must be picked before shipment")
+    allocations = db.scalars(select(PickAllocation).where(PickAllocation.order_id == order.id).with_for_update()).all()
+    for allocation in allocations:
+        if allocation.picked_qty != allocation.quantity:
+            raise HTTPException(409, "Order has unpicked items")
+    for allocation in allocations:
+        lot = db.scalar(select(InventoryLot).where(InventoryLot.id == allocation.lot_id,
+            InventoryLot.tenant_id == user.tenant_id).with_for_update())
+        line = db.get(OMSOrderLine, allocation.order_line_id)
+        if not lot or lot.quantity < allocation.quantity or lot.reserved_qty < allocation.quantity:
+            raise HTTPException(409, "Reserved FIFO stock changed; shipment stopped")
+        lot.quantity -= allocation.quantity
+        lot.reserved_qty -= allocation.quantity
+        event = Operation(tenant_id=user.tenant_id, external_ref=f"oms-ship:{order.id}:{allocation.id}",
+            actor_id=user.id, employee_no=user.employee_no, action="ship", sku=line.sku,
+            quantity=-allocation.quantity, doc_ref=order.external_ref, client_code=order.client_code,
+            location=db.get(WarehouseLocation, allocation.location_id).code,
+            notes=f"OMS {order.channel}; tracking={body.tracking_no}")
+        db.add(event)
+        db.flush()
+        db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
+    total = sum(db.get(OMSOrderLine, x.order_line_id).quantity for x in allocations)
+    for line in db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == order.id)).all():
+        sku = db.get(SKU, line.sku_id)
+        if sku.on_hand < line.quantity:
+            raise HTTPException(409, f"Insufficient total stock for {line.sku}")
+        sku.on_hand -= line.quantity
+    order.status, order.tracking_no = "shipped", body.tracking_no
+    db.commit()
+    return {**order_dict(order, db), "shipped_units": total}
+
+
+@app.post("/api/v1/admin/demo-data")
+def seed_demo_data(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    """Idempotently add clearly named, removable WMS/OMS exercise data to this tenant."""
+    tenant_id = user.tenant_id
+    locations_data = [
+        ("RCV-01", "收货暂存位", "receiving", 0), ("RES-A01", "储存区 A 01", "storage", 0),
+        ("RES-A02", "储存区 A 02", "storage", 0), ("PICK-A01", "拣选区 A 01", "pick", 10),
+        ("PICK-A02", "拣选区 A 02", "pick", 20), ("PACK-01", "复核打包位", "packing", 0),
+        ("SHIP-01", "出库交接位", "shipping", 0), ("RET-01", "退货待检位", "returns", 0),
+        ("QUAR-01", "质检隔离位", "quarantine", 0), ("DOCK-01", "车辆泊位 01", "dock", 0)]
+    locations = {}
+    for code, name, zone, sequence in locations_data:
+        row = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == tenant_id, WarehouseLocation.code == code))
+        if not row:
+            row = WarehouseLocation(tenant_id=tenant_id, code=code, name=name, zone_type=zone,
+                pick_sequence=sequence, priority=50, capacity_units=500)
+            db.add(row)
+            db.flush()
+        locations[code] = row
+    sku = db.scalar(select(SKU).where(SKU.tenant_id == tenant_id, SKU.sku == "DEMO-FIFO-001"))
+    if not sku:
+        sku = SKU(tenant_id=tenant_id, sku="DEMO-FIFO-001", title="演示咖啡滤纸 100 片",
+            barcode="DEMO-1000001", fnsku="DEMO-FNSKU-001", client_code="DEMO-CLIENT",
+            location="PICK-A01", on_hand=0)
+        db.add(sku)
+        db.flush()
+        for code, lot_code, received, qty in [
+            ("PICK-A01", "DEMO-LOT-PICK-OLD", utcnow() - timedelta(days=32), 6),
+            ("RES-A01", "DEMO-LOT-2026-09", utcnow() - timedelta(days=40), 20),
+            ("RES-A02", "DEMO-LOT-2026-10", utcnow() - timedelta(days=12), 35)]:
+            db.add(InventoryLot(tenant_id=tenant_id, sku_id=sku.id, location_id=locations[code].id,
+                lot_code=lot_code, received_at=received, quantity=qty))
+            sku.on_hand += qty
+    rule = db.scalar(select(ReplenishmentRule).where(ReplenishmentRule.tenant_id == tenant_id, ReplenishmentRule.sku_id == sku.id))
+    if not rule:
+        db.add(ReplenishmentRule(tenant_id=tenant_id, sku_id=sku.id, pick_min=10, pick_max=20))
+    order = db.scalar(select(OMSOrder).where(OMSOrder.tenant_id == tenant_id, OMSOrder.external_ref == "DEMO-OMS-10001"))
+    if not order:
+        order = OMSOrder(tenant_id=tenant_id, external_ref="DEMO-OMS-10001", client_code="DEMO-CLIENT",
+            channel="amazon", ship_to_name="Demo Customer", ship_to_country="DE")
+        db.add(order)
+        db.flush()
+        db.add(OMSOrderLine(order_id=order.id, sku_id=sku.id, sku=sku.sku, quantity=8))
+    db.commit()
+    return {"created": True, "demo_prefix": "DEMO-", "sku": sku.sku,
+        "orders": [order.external_ref], "locations": list(locations),
+        "instructions": ["释放 DEMO-OMS-10001；6 件拣选库存会提示补货。",
+            "执行补货建议，将最早批次从 RES-A01 补到 PICK-A01。",
+            "再次释放订单、生成波次、按路径拣货并出库。"]}
 
 
 def bootstrap() -> None:

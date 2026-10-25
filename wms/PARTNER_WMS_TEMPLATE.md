@@ -54,7 +54,7 @@ A warehouse administrator reviews the evidence, may approve the recorded varianc
 
 ## Current implementation boundary
 
-The template currently includes per-instance tenant pinning, isolated admin/client/worker roles, SKU inventory, scan events, ZPL item labels, ERP event outbox, task intake, task status transitions, count-variance flow pool and a task center in the web UI. It is not yet a full-featured commercial WMS: reservations, detailed carton/LPN/pallet inventory, configurable workflow profiles, appointment scheduling, carrier label purchasing, marketplace-specific packing validation and guided wave optimization remain follow-on modules.
+The template currently includes per-instance tenant pinning, isolated admin/client/worker roles, SKU and dated lot inventory, stock/pick bin setup, location capacities and priorities, putaway recommendations, FIFO replenishment and allocation, sequenced pick paths, wave picking, an initial OMS order lifecycle, scan events, ZPL item labels, ERP event outbox, task intake, task status transitions, count-variance flow pool and a task center in the web UI. It is not yet a full-featured commercial WMS: OMS marketplace imports and credentials, detailed carton/LPN/pallet inventory, configurable workflow profiles, appointment scheduling, carrier label purchasing, marketplace-specific packing validation and optimized multi-wave batching remain follow-on modules.
 
 ## Research basis
 

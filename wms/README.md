@@ -25,13 +25,18 @@ Third-party WMS vendors can either post normalized events to the ERP's existing 
 - Per-warehouse instance pinning plus tenant-scoped warehouse admin, worker terminal, and client portal roles.
 - Idempotent ERP task intake for inbound, outbound, return, transfer and service jobs; task queue and release/accept/start/exception/complete transitions.
 - SKU, barcode, FNSKU, client code, location and stock balance.
+- Warehouse zone/bin master with location type, capacity, putaway priority and pick-path sequence; stock lots retain receipt date, bin, quality status and reserved quantity.
+- Storage/pick separation: OMS release checks pick-zone availability only; shortages become replenishment work. Replenishment moves the oldest available storage lots into a pick bin without changing total stock.
+- FIFO lot allocation to manually generated pick waves, deterministic aisle/bin route ordering, worker pick confirmation, and guarded shipment posting.
+- A first OMS order lifecycle for manual/test orders across Amazon, FBA, Temu, TikTok, SHEIN and manual channels: review, pick-stock check, replenishment, wave, pick and ship.
 - Mobile-first scan UI for receiving, putaway, counts, picking, packing, shipment, returns, transfers, exceptions, vehicle check-in/dispatch and dock occupation/release.
+- Repeatable, tenant-scoped `DEMO-` test dataset, added from the warehouse-admin UI. It includes storage and pick bins, dated stock lots, replenishment settings and one OMS order designed to exercise the shortage → replenish → FIFO pick → shipment path.
 - Receipt and return increase inventory; shipment decreases inventory; negative stock is blocked. Count variances enter a separate flow pool and do not change client book stock until a warehouse administrator reviews and explicitly submits them. The submitted adjustment is recorded in the immutable history and ERP outbox.
 - ZPL label generation for SKU / barcode / FNSKU and location.
 - Encrypted per-tenant ERP API keys, an asynchronous retryable outbox, and a sync status view for warehouse administrators.
 - No public sign-up; tenant creation is an offline operator command. Client accounts see only their assigned client code; workers only see their own operation history.
 
-This is a reusable framework, not a finished commercial WMS. Reservations, carton/LPN/pallet inventory, full ASN/order-line orchestration, guided wave planning, marketplace packing rules, carrier label purchasing, return disposition, configurable dock appointments and dedicated adapters for each external WMS vendor remain follow-on modules. Dock and vehicle status here is derived from the latest scan event, not a dispatch scheduling/appointment engine. See [PARTNER_WMS_TEMPLATE.md](PARTNER_WMS_TEMPLATE.md) for the standard workflow and extension boundary.
+This is a reusable framework, not a finished commercial WMS. OMS marketplace imports and credentials, carton/LPN/pallet inventory, full ASN/returns disposition, carrier label purchasing, configurable dock appointments, labor task optimization and dedicated adapters for each external WMS vendor remain follow-on modules. Dock and vehicle status here is derived from the latest scan event, not a dispatch scheduling/appointment engine. See [PARTNER_WMS_TEMPLATE.md](PARTNER_WMS_TEMPLATE.md) for the standard workflow and extension boundary.
 
 ## Local run
 
@@ -79,6 +84,12 @@ This repository change does not create a Render service or database. Those are s
 - `GET /api/v1/flow-pool` — admin sees warehouse variances; each client sees only its own.
 - `POST /api/v1/flow-pool/{id}/review`, `POST /api/v1/flow-pool/{id}/submit` — admin-only review and explicit inventory posting.
 - `GET /api/v1/inventory`, `POST /api/v1/inventory` — tenant inventory; create is warehouse-admin only.
+- `GET/POST /api/v1/locations`, `PUT /api/v1/locations/{id}` — warehouse bin master and adjustable priority/capacity/pick sequence.
+- `GET /api/v1/inventory/lots`, `POST /api/v1/inventory/lots` — lot, quality, location and reservation balances.
+- `GET /api/v1/putaway/suggestions` — capacity-aware storage-bin recommendations ranked by priority.
+- `POST /api/v1/replenishment/rules`, `GET /api/v1/replenishment/suggestions`, `POST /api/v1/replenishment/{sku}/execute` — min/max replenishment with FIFO source lots.
+- `POST /api/v1/oms/orders`, `POST /api/v1/oms/orders/{id}/release`, `POST /api/v1/oms/waves`, `POST /api/v1/oms/waves/{id}/pick`, `POST /api/v1/oms/orders/{id}/ship` — first OMS-to-warehouse fulfillment loop.
+- `POST /api/v1/admin/demo-data` — admin-only, idempotent demo dataset creation for a tenant.
 - `POST /api/v1/scans` — worker/admin scan event; event IDs are idempotent.
 - `GET /api/v1/operations`, `GET /api/v1/yard` — warehouse or role-scoped views.
 - `GET /api/v1/labels/{sku}` — ZPL label payload.
