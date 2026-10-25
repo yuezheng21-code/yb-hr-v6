@@ -252,3 +252,23 @@ def test_receiving_and_putaway_scans_keep_lot_stock_at_the_right_bins():
         assert {(x["location_code"], x["lot_code"], x["quantity"]) for x in lots} == {
             ("RCV-T1", "LOT-SCAN-001", 5), ("RES-T1", "LOT-SCAN-001", 15)}
 
+
+def test_wave_does_not_double_allocate_pick_stock_across_orders():
+    with TestClient(main.app) as client:
+        headers = {"Authorization": f"Bearer {token(client, 'warehouse-two', 'admin', 'Admin-password-123!')}"}
+        assert client.post("/api/v1/admin/demo-data", headers=headers).status_code == 200
+        order_ids = []
+        for ref in ("DEMO-SHARED-STOCK-A", "DEMO-SHARED-STOCK-B"):
+            made = client.post("/api/v1/oms/orders", headers=headers, json={
+                "external_ref": ref, "client_code": "DEMO-CLIENT", "channel": "temu",
+                "lines": [{"sku": "DEMO-FIFO-001", "quantity": 4}]})
+            assert made.status_code == 201
+            order_id = made.json()["id"]
+            order_ids.append(order_id)
+            released = client.post(f"/api/v1/oms/orders/{order_id}/release", headers=headers)
+            assert released.json()["status"] == "ready_to_wave"
+        wave = client.post("/api/v1/oms/waves", headers=headers, json={"order_ids": order_ids})
+        assert wave.status_code == 409
+        lots = client.get("/api/v1/inventory/lots?sku=DEMO-FIFO-001", headers=headers).json()
+        assert sum(x["reserved_qty"] for x in lots) == 0
+
