@@ -1364,7 +1364,7 @@ def create_pick_wave(body: WaveIn, user: User = Depends(require_roles("admin")),
         raise HTTPException(409, "Every order must exist in this warehouse and be ready to wave")
     by_id = {x.id: x for x in orders}
     all_lines = {o.id: db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == o.id)).all() for o in orders}
-    plans = []
+    plans, planned_by_lot = [], {}
     for order in orders:
         for line in all_lines[order.id]:
             lots = db.scalars(select(InventoryLot).join(WarehouseLocation, InventoryLot.location_id == WarehouseLocation.id).where(
@@ -1373,9 +1373,11 @@ def create_pick_wave(body: WaveIn, user: User = Depends(require_roles("admin")),
                 WarehouseLocation.zone_type == "pick").order_by(InventoryLot.received_at, InventoryLot.lot_code).with_for_update()).all()
             remaining = line.quantity
             for lot in lots:
-                qty = min(remaining, lot.quantity - lot.reserved_qty)
+                available = lot.quantity - lot.reserved_qty - planned_by_lot.get(lot.id, 0)
+                qty = min(remaining, available)
                 if qty:
                     plans.append((order, line, lot, qty))
+                    planned_by_lot[lot.id] = planned_by_lot.get(lot.id, 0) + qty
                     remaining -= qty
                 if not remaining:
                     break
