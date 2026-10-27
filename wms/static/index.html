@@ -47,7 +47,7 @@
         <div class="card"><h2>对接神益运营 ERP</h2><p class="muted">仅同步本仓工人作业事件：工号、操作类型、作业日期、件数与异常数。客户、订单、SKU、库存、库位、地址、物流单号和备注不出仓库系统。</p><div class="row"><div class="field"><label>ERP 作业仓编码</label><input id="erpWarehouse"></div></div><div class="field"><label>该仓库专用 API Key</label><input id="erpKey" type="password" autocomplete="new-password"></div><button id="saveIntegration">保存连接</button><div id="integrationResult" class="muted" style="margin-top:10px"></div></div>
         <div class="card" style="margin-top:14px"><h2>仓库用户</h2><div class="row"><div class="field"><label>用户名</label><input id="userName"></div><div class="field"><label>姓名</label><input id="displayName"></div><div class="field"><label>角色</label><select id="userRole"><option value="worker">工人</option><option value="client">客户门户</option><option value="admin">仓库管理员</option></select></div></div><div class="row"><div class="field"><label>临时密码（至少 12 位）</label><input id="userPassword" type="password"></div><div class="field"><label>ERP 工号映射</label><input id="employeeNo"></div><div class="field"><label>客户编码（客户门户必填）</label><input id="clientCode"></div></div><button id="createUser">创建用户</button><div id="userResult" class="muted" style="margin-top:10px"></div></div>
         <div class="card" style="margin-top:14px"><h2>ERP 同步队列</h2><div id="syncTable" class="table-wrap"></div></div>
-      </div><div id="clientInfo" class="card hide"><h2>客户数据空间</h2><p class="muted">此账号的数据按客户编码隔离，只可查看分配给自己的库存和作业记录。</p></div>
+      </div><div id="clientInfo" class="card hide"><h2>客户数据空间</h2><p class="muted">此账号的数据按客户编码隔离，只可查看分配给自己的库存和作业记录。</p></div></section>
         </main>
       </div>
     </section>
