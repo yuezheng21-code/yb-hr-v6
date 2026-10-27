@@ -981,4 +981,4 @@ def seed_qa_lifecycle_data(db: Session, day: date, own_a: Employee, own_b: Emplo
         )
         db.add(invoice)
     db.flush()
-
+    print(f"TEST QA lifecycle seed completed for period {period}: trial-to-formal contracts, onboarding, training, PPE, 25 linked timesheets, settlements, project margin and invoice.")
