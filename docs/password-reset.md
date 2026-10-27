@@ -1,6 +1,6 @@
 # HR account email password recovery
 
-The password reset flow only sends a link to an email already associated with a user. It does not reveal whether an email exists in the system. Links expire after 30 minutes and are invalidated after the account email or password changes.
+The password reset flow only sends a link to an email already associated with a user. It does not reveal whether an email exists in the system. Links expire after 30 minutes and are invalidated after the account email or password changes. Reset tokens are placed in the URL fragment so they are not sent in HTTP requests.
 
 ## Railway variables
 
