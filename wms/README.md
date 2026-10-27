@@ -14,6 +14,18 @@ Warehouse worker / client / warehouse admin
        └── retryable outbox ──X-API-Key──► ERP /api/v1/ops/ingest
 ```
 
+## Architecture layers mapped to the WMS workspace
+
+| Layer | WMS implementation |
+|---|---|
+| Business systems | ERP work tasks and approved warehouse work scope; third-party client order/inventory records remain isolated inside the partner WMS; OMS handles channel orders and fulfillment programs. |
+| System interfaces | ERP task inbox and minimal execution outbox; tenant-scoped connector events; appointment and return records; warehouse-local order and stock status. Inventory counts, stock deltas, customer orders and inventory records are not sent to the ERP. |
+| Warehouse management | Inbound appointments/receipts/putaway; staffing task dispatch and reports; warehouse/client/product/location data; returns; transfer and FIFO replenishment; inventory, labels and count-variance flow pool; task execution and audit history. |
+| Inventory flow pool | Count observation → pending review → approved amount/reason → explicit submit. Until submit, the inventory ledger and client book balance stay unchanged. Submission updates stock once and records an immutable operation/outbox event. Rejected variances do not change stock. |
+| Device and shop-floor control | Browser/PDA scan workflows and label output are supported. PLC, conveyor, RGV/AGV and RFID integrations remain adapter/infrastructure work and are not shown as active controls. |
+
+The left navigation follows the warehouse workflow and groups the flow pool under **库存管理**. The home page links directly to it; the flow page summarizes pending review, pending submission, and submitted adjustments.
+
 The WMS is the system of record for partner warehouse inventory and warehouse execution events. ERP/CRM can issue a warehouse task to the WMS task inbox; the warehouse owns its acceptance and execution state. A worker scan changes the WMS ledger once and creates an outbox entry in the same database transaction. The outbox retries transient failures and sends a stable `external_ref` to the existing ERP ingestion API, which is idempotent. The worker does not enter the same operation a second time in the ERP.
 
 OMS keeps the sales channel separate from the fulfillment program and warehouse operation type. Each platform/carrier connection is tenant-scoped; connector secrets are encrypted, and inbound order events use a connector key plus an idempotency key. Outbound order updates are durably queued and visible in the event log. Platform-specific polling, OAuth signing, label purchasing and shipment reporting require a provider adapter and that provider's authorized app credentials; the generic connector template is not represented as a live marketplace integration.
