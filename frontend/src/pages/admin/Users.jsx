@@ -317,8 +317,8 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
             <input className="mz-input" value={f.display_name} onChange={e => set('display_name', e.target.value)} />
           </div>
           <div className="mz-field"><label>关联邮箱（用于找回密码）</label>
-            <input className="mz-input" type="email" value={f.email || ''} onChange={e => set('email', e.target.value)} placeholder="name@example.com" />
-            <span className="mz-hint">密码重置链接只发送到此账号关联的邮箱。</span>
+            <input className="mz-input" type="email" value={f.email || ''} onChange={e => set('email', e.target.value)} placeholder="name@example.com" disabled={f.username === 'admin'} />
+            <span className="mz-hint">{f.username === 'admin' ? '管理员邮箱由 Railway 变量 ADMIN_RECOVERY_EMAIL 管理。' : '密码重置链接只发送到此账号关联的邮箱。'}</span>
           </div>
           <div className="mz-field"><label>{isNew ? '密码' : '重置密码'}</label>
             <input className="mz-input" type="password" value={f.password} placeholder={isNew ? '至少 6 位' : '留空则不修改'}
