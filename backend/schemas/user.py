@@ -52,6 +52,20 @@ class UserCreate(UserBase):
 
 class UserUpdate(BaseModel):
     display_name: Optional[str] = None
+    email: Optional[str] = None
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        clean = value.strip().lower()
+        if not clean:
+            return None
+        if len(clean) > 254 or not re.fullmatch("[^@\\s]+@[^@\\s]+\\.[^@\\s]+", clean):
+            raise ValueError("请输入有效的邮箱地址")
+        return clean
+
     role: Optional[str] = None
     account_category: Optional[str] = None
     manager_user_id: Optional[int] = None
