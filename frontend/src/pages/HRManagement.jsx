@@ -535,7 +535,7 @@ function OnboardingPanel({ employee, token, toast }) {
     <strong>入职任务</strong>
     {tasks.length === 0 ? <div className="tm">尚未建立任务清单。</div> : tasks.map(task => <div key={task.id} className="ab" style={{ justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--bd)' }}>
       <span>{task.title} {task.required ? '· 必需' : ''} {task.due_date ? '· 截止 ' + task.due_date : ''}</span>
-      {task.task_code === 'work_authorization' && <input className="si" placeholder="工作资格核验说明（不适用时必填）" value={task.notes || ''} onChange={e => setTasks(rows => rows.map(row => row.id === task.id ? { ...row, notes: e.target.value } : row))} />}
+      {task.task_code === 'work_authorization' && <input className="si" placeholder="工作资格核验说明（不适用时必填）" value={task.notes || ''} onChange={e => setTasks(rows => rows.map(row => row.id === task.id ? { ...row, notes: e.target.value } : row))} onBlur={async e => { try { await api('/api/v1/hr/onboarding-tasks/' + task.id, { method: 'PATCH', body: { status: task.status, notes: e.target.value }, token }); await load(); } catch (err) { toast(err.message, 'err'); } }} />}
       <select className="si" value={task.status} onChange={async e => {
         try { await api('/api/v1/hr/onboarding-tasks/' + task.id, { method: 'PATCH', body: { status: e.target.value, notes: task.notes || null }, token }); await load(); }
         catch (err) { toast(err.message, 'err'); }
