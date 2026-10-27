@@ -143,14 +143,30 @@ def create_user(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _admin_only(user)
-    if body.role not in ROLES_ALLOWED:
+    is_admin = user.role == "admin"
+    employee = None
+    if not is_admin:
+        if user.role != "hr":
+            raise HTTPException(403, "仅管理员或人事可创建账号")
+        if body.role != "worker" or body.account_category not in {"employee", "temporary_worker", "probationary_worker"}:
+            raise HTTPException(403, "人事只能创建员工、临时工或试用工账号")
+        if not body.employee_id:
+            raise HTTPException(400, "员工账号必须关联在职员工档案")
+        employee = db.get(Employee, body.employee_id)
+        if employee is None or employee.status != "active":
+            raise HTTPException(400, "只能为在职员工档案创建登录账号")
+        if employee.user_id is not None:
+            raise HTTPException(409, "该员工已经关联登录账号")
+    elif body.role not in ROLES_ALLOWED:
         raise HTTPException(400, f"Invalid role: {body.role}")
     existing = db.scalar(select(User).where(User.username == body.username))
     if existing:
         raise HTTPException(409, f"Username '{body.username}' already exists")
-    if len(body.password) < 6:
-        raise HTTPException(400, "密码至少 6 位")
+    password_length = len(body.password.encode("utf-8"))
+    if len(body.password) < (12 if not is_admin else 6):
+        raise HTTPException(400, "人事创建的初始密码至少 12 位" if not is_admin else "密码至少 6 位")
+    if password_length > 72:
+        raise HTTPException(400, "密码不能超过 72 个 UTF-8 字节")
     if body.email and db.scalar(select(User.id).where(func.lower(User.email) == body.email)):
         raise HTTPException(409, "该邮箱已关联其他账号")
     hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
@@ -163,15 +179,15 @@ def create_user(
         account_category=body.account_category,
         lang=body.lang,
         avatar_color=body.avatar_color,
-        bound_supplier_id=body.bound_supplier_id,
-        bound_warehouse=body.bound_warehouse,
-        bound_biz_line=body.bound_biz_line,
-        bound_zone=body.bound_zone,
-        client_warehouses=body.client_warehouses,
-        permissions=json.dumps(body.permissions) if body.permissions is not None else None,
-        manager_user_id=body.manager_user_id,
-        can_delegate_permissions=body.can_delegate_permissions,
-        is_active=body.is_active,
+        bound_supplier_id=body.bound_supplier_id if is_admin else None,
+        bound_warehouse=body.bound_warehouse if is_admin else (employee.primary_warehouse if employee else None),
+        bound_biz_line=body.bound_biz_line if is_admin else None,
+        bound_zone=body.bound_zone if is_admin else None,
+        client_warehouses=body.client_warehouses if is_admin else None,
+        permissions=json.dumps(body.permissions) if is_admin and body.permissions is not None else None,
+        manager_user_id=body.manager_user_id if is_admin else None,
+        can_delegate_permissions=body.can_delegate_permissions if is_admin else False,
+        is_active=body.is_active if is_admin else True,
     )
     db.add(new_user)
     db.flush()
