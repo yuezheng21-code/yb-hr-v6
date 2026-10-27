@@ -119,10 +119,11 @@ export default function App() {
     return <Landing onLogin={() => navigate(token && user ? '/' : '/login')} />;
   }
 
+  if (location.pathname === '/forgot-password' || location.pathname === '/reset-password') {
+    return <PasswordRecovery />;
+  }
+
   if (!token || !user) {
-    if (location.pathname === '/forgot-password' || location.pathname === '/reset-password') {
-      return <PasswordRecovery />;
-    }
     return <Login onLogin={onLogin} srvReady={srvReady} srvStatus={srvStatus} srvErrDetail={srvErrDetail} />;
   }
 
