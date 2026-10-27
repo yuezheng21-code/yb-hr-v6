@@ -353,7 +353,7 @@ def run_seed(db: Session) -> None:
         else:
             if u["username"] == "admin":
                 recovery_email = os.environ.get("ADMIN_RECOVERY_EMAIL", "").strip().lower()
-                if recovery_email and not existing.email:
+                if recovery_email:
                     existing.email = recovery_email
             # An explicit, temporary password rotation flag allows a one-time admin password rotation.
             # Turn the flag back off and redeploy immediately after the rotation.
