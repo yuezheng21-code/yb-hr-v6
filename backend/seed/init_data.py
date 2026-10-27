@@ -16,10 +16,12 @@
   ""   (无标记)            → SUP-005 (Kamal, 剩余结算)
 
 Seeded login accounts are created only when their environment password is set.
-No default passwords are embedded here, and startup never resets an existing account password.
+No default passwords are embedded here. Existing account passwords are not reset unless the
+one-time ADMIN_PASSWORD_RESET_ONCE flag is explicitly enabled for an admin rotation.
 
 Environment variables:
   ADMIN_PASSWORD             Initial admin password; required to seed the admin login
+  ADMIN_PASSWORD_RESET_ONCE  Set to 1 for one deployment to rotate the existing admin password
   SEED_PASSWORD_HR           Optional initial password for the HR demo login
   SEED_PASSWORD_FINANCE      Optional initial password for the finance demo login
   SEED_PASSWORD_WH_UNA       Optional initial password for the warehouse demo login
@@ -348,9 +350,13 @@ def run_seed(db: Session) -> None:
             )
             db.add(user)
         else:
+            # An explicit, temporary Render flag allows a one-time admin password rotation.
+            # Turn the flag back off and redeploy immediately after the rotation.
+            if u["username"] == "admin" and initial_password and os.environ.get("ADMIN_PASSWORD_RESET_ONCE") == "1":
+                existing.password_hash = _hash(initial_password)
             # Keep this isolated QA account aligned with its Render bootstrap secret.
             # This does not apply to any real or other test account.
-            if u["username"] == "test_operations_director" and initial_password:
+            elif u["username"] == "test_operations_director" and initial_password:
                 existing.password_hash = _hash(initial_password)
             # Other accounts retain the one-time bootstrap behavior.
             elif not existing.password_hash and initial_password:
