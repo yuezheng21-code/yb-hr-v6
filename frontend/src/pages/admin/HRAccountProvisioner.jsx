@@ -24,13 +24,13 @@ export default function HRAccountProvisioner({ token }) {
   }));
 
   useEffect(() => {
-    api('/api/v1/employees?status=active&limit=5000', { token })
+    api('/api/v1/admin/users/employee-options', { token })
       .then(setEmployees)
       .catch(error => showToast(error.message, 'err'))
       .finally(() => setLoading(false));
   }, [token, showToast]);
 
-  const availableEmployees = useMemo(() => employees.filter(employee => !employee.user_id), [employees]);
+  const availableEmployees = useMemo(() => employees, [employees]);
   const chooseEmployee = value => {
     const employee = availableEmployees.find(item => String(item.id) === value);
     const suggestedUsername = employee?.emp_no
