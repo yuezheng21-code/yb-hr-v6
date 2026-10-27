@@ -239,6 +239,7 @@ def _apply_assignment(
     activating = body.status == "active" and (
         assignment.status != "active"
         or assignment.employee_id != body.employee_id
+        or assignment.work_package_id != body.work_package_id
         or assignment.effective_from != body.effective_from
     )
     if activating and not closing_existing:
