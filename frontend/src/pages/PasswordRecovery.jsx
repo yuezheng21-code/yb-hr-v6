@@ -36,7 +36,7 @@ export default function PasswordRecovery() {
   const { lang } = useLang();
   const text = COPY[lang] || COPY.en;
   const isReset = location.pathname === '/reset-password';
-  const token = params.get('token') || '';
+  const token = params.get('token') || new URLSearchParams(location.hash.slice(1)).get('token') || '';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
