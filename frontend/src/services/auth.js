@@ -43,6 +43,16 @@ export async function loginWithPassword(username, password) {
   return { token: data.access_token, user: data.user };
 }
 
+/** Request a password reset link for an associated email address. */
+export async function requestPasswordReset(email) {
+  return api('/api/v1/auth/password-reset/request', { method: 'POST', body: { email } });
+}
+
+/** Confirm a password reset using the one-time email token. */
+export async function confirmPasswordReset(token, newPassword) {
+  return api('/api/v1/auth/password-reset/confirm', { method: 'POST', body: { token, new_password: newPassword } });
+}
+
 /** Logout — best-effort server call; always clears the in-memory session. */
 export async function logout(token) {
   try {
