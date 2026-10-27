@@ -1,7 +1,7 @@
 from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 
 class SupplierBase(BaseModel):
@@ -46,5 +46,11 @@ class SupplierUpdate(BaseModel):
 class SupplierOut(SupplierBase):
     id: int
     created_at: datetime
+
+    @field_validator("settlement_cycle", mode="before")
+    @classmethod
+    def default_legacy_settlement_cycle(cls, value):
+        # Legacy supplier rows may contain NULL despite the API default.
+        return value or "monthly"
 
     model_config = {"from_attributes": True}
