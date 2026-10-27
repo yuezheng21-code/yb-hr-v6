@@ -2785,4 +2785,28 @@ def bootstrap() -> None:
         db.commit()
 
 
+
+def seed_qa_data_on_boot() -> None:
+    """Load the isolated TEST WMS exercise set once when explicitly enabled."""
+    if os.getenv("WMS_SEED_DEMO_DATA_ON_BOOT") != "1":
+        return
+    slug = (WMS_INSTANCE_SLUG or os.getenv("WMS_BOOTSTRAP_TENANT", "")).strip().lower()
+    if not slug:
+        print("TEST WMS data not loaded: set WMS_INSTANCE_SLUG to target one tenant.")
+        return
+    with SessionLocal() as db:
+        tenant = db.scalar(select(Tenant).where(Tenant.slug == slug))
+        if tenant is None:
+            print(f"TEST WMS data not loaded: tenant '{slug}' does not exist.")
+            return
+        admin = db.scalar(select(User).where(
+            User.tenant_id == tenant.id, User.role == "admin"
+        ).order_by(User.created_at.asc()))
+        if admin is None:
+            print(f"TEST WMS data not loaded: tenant '{slug}' has no admin.")
+            return
+        result = seed_demo_data(admin, db)
+        print(f"TEST WMS demo data seeded for tenant '{slug}': {len(result['orders'])} orders, {len(result['locations'])} locations.")
+
 bootstrap()
+seed_qa_data_on_boot()
