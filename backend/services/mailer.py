@@ -16,6 +16,8 @@ def send_password_reset_email(to_email: str | None, reset_url: str) -> None:
     password = os.environ.get("SMTP_PASSWORD", "")
     use_ssl = os.environ.get("SMTP_USE_SSL", "").strip().lower() in {"1", "true", "yes"}
     use_starttls = os.environ.get("SMTP_STARTTLS", "true").strip().lower() in {"1", "true", "yes"}
+    if username and password and not (use_ssl or use_starttls):
+        raise RuntimeError("SMTP authentication requires SSL or STARTTLS")
     message = EmailMessage()
     message["Subject"] = "HR 系统管理员密码重置"
     message["From"] = sender
