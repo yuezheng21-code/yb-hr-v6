@@ -21,7 +21,7 @@ one-time ADMIN_PASSWORD_RESET_ONCE flag is explicitly enabled for an admin rotat
 
 Environment variables:
   ADMIN_PASSWORD             Initial admin password; required to seed the admin login
-  ADMIN_PASSWORD_RESET_ONCE  Set to 1 for one deployment to rotate the existing admin password
+  ADMIN_RECOVERY_EMAIL       Email address linked to the admin account for password recovery\n  ADMIN_PASSWORD_RESET_ONCE  Set to 1 for one deployment to rotate the existing admin password
   SEED_PASSWORD_HR           Optional initial password for the HR demo login
   SEED_PASSWORD_FINANCE      Optional initial password for the finance demo login
   SEED_PASSWORD_WH_UNA       Optional initial password for the warehouse demo login
@@ -341,6 +341,7 @@ def run_seed(db: Session) -> None:
                 username=u["username"],
                 password_hash=_hash(initial_password),
                 display_name=u["display_name"],
+                email=(os.environ.get("ADMIN_RECOVERY_EMAIL", "").strip().lower() or None) if u["username"] == "admin" else None,
                 role=u["role"],
                 account_category=u.get("account_category", "non_employee"),
                 bound_warehouse=u.get("bound_warehouse"),
@@ -350,7 +351,11 @@ def run_seed(db: Session) -> None:
             )
             db.add(user)
         else:
-            # An explicit, temporary Render flag allows a one-time admin password rotation.
+            if u["username"] == "admin":
+                recovery_email = os.environ.get("ADMIN_RECOVERY_EMAIL", "").strip().lower()
+                if recovery_email:
+                    existing.email = recovery_email
+            # An explicit, temporary password rotation flag allows a one-time admin password rotation.
             # Turn the flag back off and redeploy immediately after the rotation.
             if u["username"] == "admin" and initial_password and os.environ.get("ADMIN_PASSWORD_RESET_ONCE") == "1":
                 existing.password_hash = _hash(initial_password)
