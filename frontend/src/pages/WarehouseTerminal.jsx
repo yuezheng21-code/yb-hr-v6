@@ -4,6 +4,7 @@ import { api } from '../services/api.js';
 import { flushOfflineQueue, listOfflineRequests, offlineQueueChangeEvent } from '../services/offlineQueue.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { ArrowLeft, CheckCircle2, Clock3, HardHat, LogOut, QrCode, ScanLine, ClipboardList, Check, X } from 'lucide-react';
+import CameraScanButton from '../components/CameraScanButton.jsx';
 
 const localDate = () => {
   const now = new Date();
@@ -169,7 +170,7 @@ function TaskDispatchPanel({ token, warehouse, employees, operationTypes, showTo
           <div className="fg"><label className="fl">任务名称 *</label><input style={field} required minLength={2} maxLength={140} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} placeholder="如：完成 A 区拣货" /></div>
           <div className="fg"><label className="fl">工作日期 *</label><input style={field} type="date" required value={form.work_date} onChange={e => setForm({ ...form, work_date: e.target.value })} /></div>
           <div className="fg"><label className="fl">目标数量</label><input style={field} type="number" min="0.01" step="any" value={form.expected_qty} onChange={e => setForm({ ...form, expected_qty: e.target.value })} /></div>
-          <div className="fg"><label className="fl">订单 / 波次 / 柜号</label><input style={field} maxLength={120} value={form.reference_no} onChange={e => setForm({ ...form, reference_no: e.target.value })} /></div>
+          <div className="fg"><label className="fl">订单 / 波次 / 柜号</label><div style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input style={{ ...field, flex: 1, minWidth: 0 }} maxLength={120} value={form.reference_no} onChange={e => setForm({ ...form, reference_no: e.target.value })} /><CameraScanButton title="扫描订单/波次/柜号" onScan={value => setForm(current => ({ ...current, reference_no: value }))} /></div></div>
           <div className="fg" style={{ gridColumn: '1 / -1' }}><label className="fl">作业说明</label><textarea style={{ ...field, minHeight: 90 }} maxLength={2000} value={form.instructions} onChange={e => setForm({ ...form, instructions: e.target.value })} placeholder="说明库区、注意事项或交付要求" /></div>
         </div>
         <button className="b bga" disabled={busy || !employeesInWarehouse.length || !typesInWarehouse.length} style={{ marginTop: 14, minHeight: 44 }}>{busy ? '派发中…' : '推送任务给工人'}</button>
@@ -481,12 +482,12 @@ function WarehouseSupervisorTerminal({ token, user, onLogout, onBack }) {
                 扫工牌/员工号、作业条码后输入数量；每次提交都会生成独立记录。记录来源保留为仓库扫码，之后可进入三方核验。
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
-                <div className="fg"><label className="fl">工牌 / 员工号 *</label><input ref={badgeRef} className="fi" style={fieldStyle} autoComplete="off" value={badge} onChange={e => setBadge(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('warehouse-terminal-opcode')?.focus(); } }} placeholder="扫描或输入" /></div>
-                <div className="fg"><label className="fl">作业条码 / 作业代码 *</label><input id="warehouse-terminal-opcode" className="fi" style={fieldStyle} list="warehouse-terminal-opcodes" autoComplete="off" value={opCode} onChange={e => setOpCode(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('warehouse-terminal-qty')?.focus(); } }} placeholder="扫描或输入作业代码" />
+                <div className="fg"><label className="fl">工牌 / 员工号 *</label><div style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input ref={badgeRef} className="fi" style={{ ...fieldStyle, flex: 1, minWidth: 0 }} autoComplete="off" value={badge} onChange={e => setBadge(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('warehouse-terminal-opcode')?.focus(); } }} placeholder="扫描或输入" /><CameraScanButton title="扫描工牌/员工号" onScan={setBadge} /></div></div>
+                <div className="fg"><label className="fl">作业条码 / 作业代码 *</label><div style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input id="warehouse-terminal-opcode" className="fi" style={{ ...fieldStyle, flex: 1, minWidth: 0 }} list="warehouse-terminal-opcodes" autoComplete="off" value={opCode} onChange={e => setOpCode(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('warehouse-terminal-qty')?.focus(); } }} placeholder="扫描或输入作业代码" /><CameraScanButton title="扫描作业条码" onScan={setOpCode} /></div>
                   <datalist id="warehouse-terminal-opcodes">{operationTypes.map(type => <option key={type.id} value={type.code}>{type.name}</option>)}</datalist>
                 </div>
                 <div className="fg"><label className="fl">数量 *</label><input id="warehouse-terminal-qty" className="fi" style={fieldStyle} type="number" min="0.01" step="any" inputMode="decimal" value={qty} onChange={e => setQty(e.target.value)} placeholder="0" /></div>
-                <div className="fg"><label className="fl">订单 / 波次 / 柜号</label><input className="fi" style={fieldStyle} autoComplete="off" value={refNo} onChange={e => setRefNo(e.target.value)} placeholder="可选" /></div>
+                <div className="fg"><label className="fl">订单 / 波次 / 柜号</label><div style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input className="fi" style={{ ...fieldStyle, flex: 1, minWidth: 0 }} autoComplete="off" value={refNo} onChange={e => setRefNo(e.target.value)} placeholder="可选" /><CameraScanButton title="扫描订单/波次/柜号" onScan={setRefNo} /></div></div>
               </div>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 16 }}>
                 <button className="b bga" type="submit" disabled={busy} style={{ minHeight: 48, padding: '0 22px', fontSize: 14 }}>{busy ? '保存中…' : '提交本次计件'}</button>
@@ -505,7 +506,7 @@ function WarehouseSupervisorTerminal({ token, user, onLogout, onBack }) {
               </div>
               <div className="fr">
                 <div className="fg"><label className="fl">查找员工（姓名 / 工号）</label>
-                  <input className="fi" style={fieldStyle} value={employeeQuery} onChange={e => { setEmployeeQuery(e.target.value); setForm(current => ({ ...current, employee_id: '' })); }} placeholder="输入姓名或扫描工号" />
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input className="fi" style={{ ...fieldStyle, flex: 1, minWidth: 0 }} value={employeeQuery} onChange={e => { setEmployeeQuery(e.target.value); setForm(current => ({ ...current, employee_id: '' })); }} placeholder="输入姓名或扫描工号" /><CameraScanButton title="扫描员工工号" onScan={value => { setEmployeeQuery(value); setForm(current => ({ ...current, employee_id: '' })); }} /></div>
                   {employeeQuery && !form.employee_id && <div style={{ maxHeight: 180, overflowY: 'auto', border: '1px solid var(--bd)', borderRadius: 10, marginTop: 5 }}>
                     {scopedEmployees.map(employee => <button type="button" key={employee.id} onClick={() => { setForm(current => ({ ...current, employee_id: employee.id })); setEmployeeQuery(employee.name + ' · ' + employee.emp_no); }}
                       style={{ display: 'block', width: '100%', textAlign: 'left', border: 0, borderBottom: '1px solid var(--bd)', background: 'var(--bg2)', padding: 11, color: 'var(--tx)', font: 'inherit' }}>
