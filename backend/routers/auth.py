@@ -8,6 +8,7 @@ POST /api/v1/auth/refresh  — (placeholder)
 from __future__ import annotations
 from datetime import datetime
 import base64
+import binascii
 import hashlib
 import hmac
 import logging
@@ -69,7 +70,7 @@ def _read_reset_token(token: str) -> tuple[int, str]:
         if int(expires) < int(time.time()):
             raise ValueError("token expired")
         return int(user_id), fingerprint
-    except (ValueError, TypeError, UnicodeDecodeError):
+    except (ValueError, TypeError, UnicodeDecodeError, binascii.Error):
         raise HTTPException(status_code=400, detail="重置链接无效或已过期")
 
 def _is_secure_request(request: Request) -> bool:
@@ -141,7 +142,7 @@ def request_password_reset(body: PasswordResetRequest, request: Request, db: Ses
             token = _make_reset_token(account)
             configured_url = os.environ.get("PASSWORD_RESET_URL", "").strip()
             reset_page = configured_url or f"{str(request.base_url).rstrip('/')}/reset-password"
-            send_password_reset_email(account.email, f"{reset_page}?token={token}")
+            send_password_reset_email(account.email, f"{reset_page}#token={token}")
         except Exception:
             # Do not expose account state or mail transport details to anonymous callers.
             logger.exception("Password reset email could not be sent")
