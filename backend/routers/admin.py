@@ -113,6 +113,26 @@ def _validate_user_org_settings(db: Session, target: User) -> None:
 
 # ─── User Management ─────────────────────────────────────────────────────────
 
+@router.get("/users/employee-options")
+def list_employee_account_options(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if user.role not in {"admin", "hr"}:
+        raise HTTPException(403, "仅管理员或人事可访问")
+    rows = db.scalars(
+        select(Employee)
+        .where(Employee.status == "active", Employee.user_id.is_(None))
+        .order_by(Employee.emp_no)
+        .limit(5000)
+    ).all()
+    return [
+        {"id": employee.id, "emp_no": employee.emp_no, "name": employee.name,
+         "primary_warehouse": employee.primary_warehouse}
+        for employee in rows
+    ]
+
+
 @router.get("/users")
 def list_users(
     role: Optional[str] = Query(None),
