@@ -15,7 +15,7 @@ import logging
 import os
 import time
 import bcrypt
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 from sqlalchemy import func, select
 import backend.config as cfg
@@ -129,8 +129,20 @@ def change_password(
     return {"message": "密码已修改"}
 
 
+def _deliver_password_reset_email(to_email: str, reset_url: str) -> None:
+    try:
+        send_password_reset_email(to_email, reset_url)
+    except Exception:
+        logger.exception("Password reset email could not be sent")
+
+
 @router.post("/password-reset/request")
-def request_password_reset(body: PasswordResetRequest, request: Request, db: Session = Depends(get_db)):
+def request_password_reset(
+    body: PasswordResetRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     # Limit requests by source IP. The response stays identical for known and unknown emails.
     key = f"password-reset:{login_guard.client_ip(request)}"
     login_guard.check(key)
@@ -142,10 +154,10 @@ def request_password_reset(body: PasswordResetRequest, request: Request, db: Ses
             token = _make_reset_token(account)
             configured_url = os.environ.get("PASSWORD_RESET_URL", "").strip()
             reset_page = configured_url or f"{str(request.base_url).rstrip('/')}/reset-password"
-            send_password_reset_email(account.email, f"{reset_page}#token={token}")
+            background_tasks.add_task(_deliver_password_reset_email, account.email, f"{reset_page}#token={token}")
         except Exception:
             # Do not expose account state or mail transport details to anonymous callers.
-            logger.exception("Password reset email could not be sent")
+            logger.exception("Could not prepare password reset email")
     return {"message": "如果该邮箱已关联到有效账号，重置链接将发送至该邮箱。"}
 
 
