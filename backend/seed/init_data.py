@@ -848,9 +848,9 @@ def seed_qa_lifecycle_data(db: Session, day: date, own_a: Employee, own_b: Emplo
 
     # ── Customer agreements, warehouse links, packages, and assignments ──────
     customer_specs = [
-        (customers["TEST Amazon DE"], "QA1", "TEST-QA-CUST-CONTRACT-AUEG-001", "aueg", own_a, "our_company", None),
-        (customers["TEST TEMU DE"], "QA2", "TEST-QA-CUST-CONTRACT-WERK-001", "werkvertrag", emp_a, "subcontractor", sup_a.id),
-        (customers["TEST Zalando DE"], "QA3", "TEST-QA-CUST-CONTRACT-DIENST-001", "dienstvertrag", emp_b, "subcontractor", sup_b.id),
+        (customers["TEST Amazon DE"], "QA1", "TEST-QA-CC-AUEG-001", "aueg", own_a, "our_company", None),
+        (customers["TEST TEMU DE"], "QA2", "TEST-QA-CC-WERK-001", "werkvertrag", emp_a, "subcontractor", sup_a.id),
+        (customers["TEST Zalando DE"], "QA3", "TEST-QA-CC-DIENST-001", "dienstvertrag", emp_b, "subcontractor", sup_b.id),
     ]
     for customer, warehouse_code in [
         (customers["TEST Amazon DE"], "QA1"), (customers["TEST Amazon DE"], "QA2"),
@@ -947,7 +947,7 @@ def seed_qa_lifecycle_data(db: Session, day: date, own_a: Employee, own_b: Emplo
             invoice_date=previous_month_end, invoice_amount=1152,
             status="invoiced", notes="TEST-only supplier invoice and settlement sample.",
         ))
-    project_no = f"TEST-QA-PROJECT-{period.replace('-', '')}-001"
+    project_no = f"TQA-PROJ-{period.replace('-', '')}-001"
     if db.scalar(select(ProjectSettlement.id).where(ProjectSettlement.settle_no == project_no)) is None:
         revenue, own_cost, supplier_cost = 15000.0, 5040.0, 1152.0
         total_cost = own_cost + supplier_cost
