@@ -2805,13 +2805,6 @@ def seed_qa_data_on_boot() -> None:
         if admin is None:
             print(f"TEST WMS data not loaded: tenant '{slug}' has no admin.")
             return
-        exists = db.scalar(select(OMSOrder.id).where(
-            OMSOrder.tenant_id == tenant.id,
-            OMSOrder.external_ref == "DEMO-OMS-10001",
-        ))
-        if exists is not None:
-            print(f"TEST WMS demo data already present for tenant '{slug}'; skipped.")
-            return
         result = seed_demo_data(admin, db)
         print(f"TEST WMS demo data seeded for tenant '{slug}': {len(result['orders'])} orders, {len(result['locations'])} locations.")
 
