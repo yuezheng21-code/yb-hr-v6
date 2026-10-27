@@ -13,6 +13,7 @@ ACCOUNT_CATEGORIES = {
     "supplier",
     "applicant",
     "probationary_worker",
+    "temporary_worker",
     "unassigned",
     "terminated",
 }
