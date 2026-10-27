@@ -8,7 +8,12 @@ from __future__ import annotations
 import hashlib
 import mimetypes
 import os
+import re
+import unicodedata
+from datetime import datetime
 from typing import Optional
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import Response
 from urllib.parse import quote
@@ -30,20 +35,35 @@ _MAGIC = {
 }
 
 
+def normalize_upload_filename(name: str) -> str:
+    """Build a safe, collision-resistant, Europe/Berlin timestamped upload name."""
+    base = os.path.basename((name or "file").replace("\\", "/")).strip() or "file"
+    suffix = os.path.splitext(base)[1].lower()
+    stem = os.path.splitext(base)[0]
+    stem = unicodedata.normalize("NFKC", stem)
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]+', "_", stem)
+    stem = re.sub(r"\s+", "_", stem)
+    stem = re.sub(r"[^\w.-]+", "_", stem, flags=re.UNICODE)
+    stem = re.sub(r"_+", "_", stem).strip(" ._-")[:100] or "file"
+    timestamp = datetime.now(ZoneInfo("Europe/Berlin")).strftime("%Y%m%d_%H%M%S")
+    return f"{timestamp}_{stem}_{uuid4().hex[:8]}{suffix}"
+
+
 def _clean_name(name: str) -> str:
     base = os.path.basename(name or "file").replace("\\", "_").strip() or "file"
     return base[:200]
 
 
-def store_bytes(db: Session, data: bytes, filename: str, content_type: Optional[str], user_name: str) -> FileBlob:
+def store_bytes(db: Session, data: bytes, filename: str, content_type: Optional[str], user_name: str,
+                max_bytes: int = MAX_BYTES) -> FileBlob:
     name = _clean_name(filename)
     ext = os.path.splitext(name)[1].lower()
     if ext not in ALLOWED_EXT:
         raise HTTPException(400, f"不支持的文件类型 {ext or '(无扩展名)'}；允许：PDF、图片、Office 文档、CSV/TXT、视频")
     if not data:
         raise HTTPException(400, "文件为空")
-    if len(data) > MAX_BYTES:
-        raise HTTPException(413, f"文件过大（上限 {MAX_BYTES // 1024 // 1024}MB）")
+    if len(data) > max_bytes:
+        raise HTTPException(413, f"文件过大（上限 {max_bytes // 1024 // 1024}MB）")
     sigs = _MAGIC.get(ext)
     if sigs and not any(data.startswith(s) for s in sigs):
         raise HTTPException(400, f"文件内容与扩展名 {ext} 不符")
@@ -57,7 +77,7 @@ def store_bytes(db: Session, data: bytes, filename: str, content_type: Optional[
 
 async def store_upload(db: Session, upload: UploadFile, user_name: str) -> FileBlob:
     data = await upload.read(MAX_BYTES + 1)
-    return store_bytes(db, data, upload.filename or "file", upload.content_type, user_name)
+    return store_bytes(db, data, normalize_upload_filename(upload.filename or "file"), upload.content_type, user_name)
 
 
 def file_response(blob: FileBlob, inline: bool = False) -> Response:

@@ -1,7 +1,6 @@
 """Scoped customer, supplier and employee evaluation, restriction and compliance workflows."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from datetime import date, datetime
@@ -30,6 +29,7 @@ from backend.models.timesheet import Timesheet
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.services.access import business_date, effective_warehouse_codes, scoped_employees
+from backend.services.file_store import normalize_upload_filename, store_bytes
 
 
 router = APIRouter(prefix="/api/v1/relationships", tags=["relationship-management"])
@@ -789,14 +789,11 @@ async def upload_partner_document(
     content_type = (file.content_type or "").lower()
     if content_type not in ALLOWED_MIME:
         raise HTTPException(400, "仅支持 PDF、JPG、PNG、DOCX 或 XLSX 文件")
-    filename = os.path.basename(file.filename or "document").strip()[:255] or "document"
     data = await file.read(20 * 1024 * 1024 + 1)
     if not data or len(data) > 20 * 1024 * 1024:
         raise HTTPException(413, "材料文件必须在 1 字节到 20 MB 之间")
-    blob = FileBlob(filename=filename, content_type=content_type, size=len(data),
-                    sha256=hashlib.sha256(data).hexdigest(), data=data, uploaded_by=_actor(user))
-    db.add(blob)
-    db.flush()
+    stored_name = normalize_upload_filename(file.filename or "document")
+    blob = store_bytes(db, data, stored_name, content_type, _actor(user), max_bytes=20 * 1024 * 1024)
     row = PartnerComplianceDocument(
         entity_type=entity_type, entity_id=entity_id, category=category, title=title.strip(),
         file_id=blob.id, valid_until=valid_until, verification_status="pending",
