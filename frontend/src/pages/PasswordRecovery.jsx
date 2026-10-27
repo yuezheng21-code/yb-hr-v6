@@ -77,7 +77,7 @@ export default function PasswordRecovery() {
         {isReset && !complete ? (
           <form onSubmit={submit}>
             <label className="fl" style={{ display:'block', margin:'14px 0 6px' }}>{text.password}</label>
-            <input className="fi" type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} required />
+            <input className="fi" type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} maxLength={72} required />
             <label className="fl" style={{ display:'block', margin:'14px 0 6px' }}>{text.confirm}</label>
             <input className="fi" type="password" autoComplete="new-password" value={confirm} onChange={e => setConfirm(e.target.value)} required />
             <button className="b bga bl" style={{ width:'100%', marginTop:18 }} disabled={busy}>{busy ? '…' : text.save}</button>
