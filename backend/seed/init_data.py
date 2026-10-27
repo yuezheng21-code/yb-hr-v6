@@ -400,6 +400,7 @@ def run_seed(db: Session) -> None:
             sup = Supplier(**sup_fields)
             db.add(sup)
     db.flush()
+    seed_qa_lifecycle_data(db, day, own_a, own_b, own_c, emp_a, emp_b, sup_a, sup_b, customers)
     for u in USERS:
         if u.get("bound_supplier_code"):
             account = db.scalar(select(User).where(User.username == u["username"]))
@@ -667,3 +668,316 @@ def seed_qa_activity(db: Session) -> None:
             worker_status="pending", client_status="pending", employer_status="pending",
             status="pending"))
     db.flush()
+
+def seed_qa_lifecycle_data(db: Session, day: date, own_a: Employee, own_b: Employee, own_c: Employee,
+                           emp_a: Employee, emp_b: Employee, sup_a: Supplier, sup_b: Supplier,
+                           customers: dict) -> None:
+    """Create linked, TEST-only onboarding, contract, work, and settlement scenarios."""
+    from datetime import datetime, timedelta
+    from backend.models.domain import CustomerContract, CustomerWarehouseLink, WorkAssignment, WorkPackage
+    from backend.models.finance import Invoice
+    from backend.models.hr_management import (
+        CompensationStructure, EmployeeCompensation, EmployeeOnboardingTask,
+        EmployeePPEIssue, EmployeeTrainingRecord, MonthlyRewardPointAccrual,
+        OvertimeMonthlyRule, TimeAccountEntry,
+    )
+    from backend.models.personnel import EmployeeContract, EmployeeEvent
+    from backend.models.settlement import EmployeeSettlement, ProjectSettlement, SupplierSettlement
+    from backend.services.hr_management import ensure_onboarding_tasks
+
+    now = datetime.utcnow()
+    actor = "TEST QA seed"
+    previous_month_end = date(day.year, day.month, 1) - timedelta(days=1)
+    period_start = previous_month_end.replace(day=1)
+    period = period_start.strftime("%Y-%m")
+
+    # ── Employment path: trial contract -> formal contract ───────────────────
+    trial_no = "TEST-QA-CONTRACT-TRIAL-001"
+    trial = db.scalar(select(EmployeeContract).where(EmployeeContract.contract_no == trial_no))
+    if trial is None:
+        trial = EmployeeContract(
+            employee_id=own_a.id, contract_no=trial_no, contract_type="befristet",
+            position=own_a.position, warehouse_code="QA1", start_date=day - timedelta(days=120),
+            end_date=day - timedelta(days=106), probation_end=day - timedelta(days=106),
+            weekly_hours=40, workdays_per_week=5, hourly_rate=17.5, vacation_days=24,
+            notice_period="TEST: 2 Wochen in der Probezeit", status="ended",
+            signed_date=day - timedelta(days=120), notes="TEST-only trial contract; no legal effect.",
+            created_by=actor,
+        )
+        db.add(trial)
+        db.flush()
+    formal_no = "TEST-QA-CONTRACT-REGULAR-001"
+    formal = db.scalar(select(EmployeeContract).where(EmployeeContract.contract_no == formal_no))
+    if formal is None:
+        formal = EmployeeContract(
+            employee_id=own_a.id, contract_no=formal_no, parent_id=trial.id,
+            contract_type="unbefristet", position=own_a.position, warehouse_code="QA1",
+            start_date=day - timedelta(days=105), probation_end=day - timedelta(days=21),
+            weekly_hours=40, workdays_per_week=5, hourly_rate=17.5, vacation_days=24,
+            notice_period="TEST: 4 Wochen zum Monatsende", status="active",
+            signed_date=day - timedelta(days=105), notes="TEST-only regular contract following trial.",
+            created_by=actor,
+        )
+        db.add(formal)
+        db.flush()
+    if db.scalar(select(EmployeeEvent.id).where(EmployeeEvent.contract_id == formal.id)) is None:
+        db.add(EmployeeEvent(
+            employee_id=own_a.id, event_type="contract", event_date=day - timedelta(days=105),
+            title="TEST：试工期通过，转签正式合同",
+            details=json.dumps({"trial_contract": trial_no, "formal_contract": formal_no}, ensure_ascii=False),
+            contract_id=formal.id, created_by=actor,
+        ))
+
+    draft_no = "TEST-QA-CONTRACT-DRAFT-002"
+    if db.scalar(select(EmployeeContract.id).where(EmployeeContract.contract_no == draft_no)) is None:
+        db.add(EmployeeContract(
+            employee_id=own_b.id, contract_no=draft_no, contract_type="befristet",
+            position=own_b.position, warehouse_code="QA2", start_date=day,
+            end_date=day + timedelta(days=90), probation_end=day + timedelta(days=30),
+            weekly_hours=35, workdays_per_week=5, hourly_rate=18, vacation_days=24,
+            notice_period="TEST: Entwurf", status="draft",
+            notes="TEST-only draft awaiting signature.", created_by=actor,
+        ))
+
+    # ── Readiness: one worker ready, one still blocked on key steps ──────────
+    ensure_onboarding_tasks(db, own_a, actor)
+    ensure_onboarding_tasks(db, own_b, actor)
+    ready_codes = {"employment_terms", "work_authorization", "workplace_safety",
+                   "site_sop", "clocking_training", "ppe_setup", "payroll_setup"}
+    tasks_a = db.scalars(select(EmployeeOnboardingTask).where(
+        EmployeeOnboardingTask.employee_id == own_a.id)).all()
+    for task in tasks_a:
+        if task.task_code in ready_codes and task.status == "pending":
+            task.status, task.completed_at, task.completed_by = "completed", now, actor
+
+    # ── Required induction and protective equipment ─────────────────────────
+    training_specs = [
+        (own_a, "TEST QA 职业安全与现场培训", "safety", day - timedelta(days=20), day + timedelta(days=345)),
+        (own_a, "TEST QA 仓库 SOP 与工时培训", "onboarding", day - timedelta(days=18), day + timedelta(days=347)),
+        (own_c, "TEST QA 高处作业复训", "safety", day - timedelta(days=400), day - timedelta(days=35)),
+    ]
+    for employee, title, category, completed_on, valid_until in training_specs:
+        if db.scalar(select(EmployeeTrainingRecord.id).where(
+            EmployeeTrainingRecord.employee_id == employee.id,
+            EmployeeTrainingRecord.title == title,
+        )) is None:
+            db.add(EmployeeTrainingRecord(
+                employee_id=employee.id, title=title, category=category,
+                completed_on=completed_on, valid_until=valid_until,
+                trainer="TEST QA 培训员", result="completed",
+                notes="TEST-only training record for readiness and expiry screens.",
+                created_by=actor,
+            ))
+
+    ppe_specs = [
+        (own_a, "SAFETY-SHOES", "安全鞋", "42", "issued", True),
+        (own_a, "HI-VIS-VEST", "高可视背心", "L", "issued", True),
+        (own_b, "SAFETY-SHOES", "安全鞋", "41", "issued", False),
+        (own_c, "EAR-PROTECTOR", "听力防护用品", None, "damaged", False),
+    ]
+    for employee, item_code, item_name, size, status, acknowledged in ppe_specs:
+        row = db.scalar(select(EmployeePPEIssue).where(
+            EmployeePPEIssue.employee_id == employee.id,
+            EmployeePPEIssue.item_code == item_code,
+        ))
+        if row is None:
+            db.add(EmployeePPEIssue(
+                employee_id=employee.id, item_code=item_code, item_name=item_name, size=size,
+                quantity=1, warehouse_code=employee.primary_warehouse, issued_on=day - timedelta(days=5),
+                status=status, required=True,
+                acknowledged_at=now if acknowledged else None,
+                acknowledged_by=employee.name if acknowledged else None,
+                issued_by=actor, notes="TEST-only PPE lifecycle record.",
+            ))
+
+    # ── Compensation, time account, and the 173h × 200h reward example ──────
+    structure_code = "TEST-QA-HOURLY-001"
+    structure = db.scalar(select(CompensationStructure).where(CompensationStructure.code == structure_code))
+    if structure is None:
+        structure = CompensationStructure(
+            code=structure_code, name="TEST QA Stundenlohn P2",
+            grade_code="P2", employment_type="hourly", currency="EUR",
+            base_hourly_rate=17.5, components_json="[]", tariff_reference="TEST only",
+            effective_from=day - timedelta(days=180), is_active=True,
+            notes="TEST-only compensation structure.", created_by=actor,
+        )
+        db.add(structure)
+        db.flush()
+    if db.scalar(select(EmployeeCompensation.id).where(
+        EmployeeCompensation.employee_id == own_a.id,
+        EmployeeCompensation.structure_id == structure.id,
+    )) is None:
+        db.add(EmployeeCompensation(
+            employee_id=own_a.id, structure_id=structure.id, grade_code="P2",
+            effective_from=day - timedelta(days=105), base_hourly_rate=17.5,
+            components_json="[]", status="active", notes="TEST-only assigned compensation.",
+            created_by=actor,
+        ))
+
+    overtime_rule = db.scalar(select(OvertimeMonthlyRule).where(
+        OvertimeMonthlyRule.employee_id == own_a.id, OvertimeMonthlyRule.period == period,
+    ))
+    if overtime_rule is None:
+        db.add(OvertimeMonthlyRule(
+            employee_id=own_a.id, period=period, contracted_hours=173,
+            conversion_base=12, notes="TEST: 200 approved hours; 27 overtime hours × 12 points.",
+            created_by=actor, updated_by=actor,
+        ))
+    reward = db.scalar(select(MonthlyRewardPointAccrual).where(
+        MonthlyRewardPointAccrual.employee_id == own_a.id,
+        MonthlyRewardPointAccrual.period == period,
+    ))
+    if reward is None:
+        db.add(MonthlyRewardPointAccrual(
+            employee_id=own_a.id, period=period, contracted_hours=173,
+            approved_hours=200, overtime_hours=27, conversion_base=12,
+            reward_points=324, source_timesheet_count=25, status="approved",
+            calculated_by=actor, approved_by=actor, approved_at=now,
+            decision_note="TEST-only; internal reward points, never payroll.",
+        ))
+    if db.scalar(select(TimeAccountEntry.id).where(
+        TimeAccountEntry.employee_id == own_a.id,
+        TimeAccountEntry.reason == f"TEST-QA overtime {period}",
+    )) is None:
+        db.add(TimeAccountEntry(
+            employee_id=own_a.id, entry_date=day, entry_type="overtime",
+            hours_delta=27, reason=f"TEST-QA overtime {period}",
+            status="approved", created_by=actor, approved_by=actor, approved_at=now,
+        ))
+
+    # ── Customer agreements, warehouse links, packages, and assignments ──────
+    customer_specs = [
+        (customers["TEST Amazon DE"], "QA1", "TEST-QA-CUST-CONTRACT-AUEG-001", "aueg", own_a, "our_company", None),
+        (customers["TEST TEMU DE"], "QA2", "TEST-QA-CUST-CONTRACT-WERK-001", "werkvertrag", emp_a, "subcontractor", sup_a.id),
+        (customers["TEST Zalando DE"], "QA3", "TEST-QA-CUST-CONTRACT-DIENST-001", "dienstvertrag", emp_b, "subcontractor", sup_b.id),
+    ]
+    for customer, warehouse_code in [
+        (customers["TEST Amazon DE"], "QA1"), (customers["TEST Amazon DE"], "QA2"),
+        (customers["TEST TEMU DE"], "QA2"), (customers["TEST TEMU DE"], "QA3"),
+        (customers["TEST Zalando DE"], "QA3"),
+    ]:
+        if db.scalar(select(CustomerWarehouseLink.id).where(
+            CustomerWarehouseLink.customer_id == customer.id,
+            CustomerWarehouseLink.warehouse_code == warehouse_code,
+        )) is None:
+            db.add(CustomerWarehouseLink(customer_id=customer.id, warehouse_code=warehouse_code))
+    db.flush()
+
+    for customer, warehouse_code, contract_no, model, employee, employer_type, supplier_id in customer_specs:
+        contract = db.scalar(select(CustomerContract).where(CustomerContract.contract_no == contract_no))
+        if contract is None:
+            contract = CustomerContract(
+                contract_no=contract_no, customer_id=customer.id,
+                title=f"TEST QA {model.upper()} service agreement",
+                delivery_model=model, effective_from=period_start,
+                settlement_cycle="monthly", payment_terms_days=30, currency="EUR",
+                status="active", notes="TEST-only agreement; no legal or commercial effect.",
+            )
+            db.add(contract)
+            db.flush()
+        package_no = contract_no.replace("CONTRACT", "PACKAGE")
+        package = db.scalar(select(WorkPackage).where(WorkPackage.package_no == package_no))
+        if package is None:
+            package = WorkPackage(
+                package_no=package_no, customer_contract_id=contract.id, customer_id=customer.id,
+                warehouse_code=warehouse_code, name=f"TEST QA {warehouse_code} warehouse operations",
+                service_line="warehouse_ops", delivery_model=model, effective_from=period_start,
+                status="active", external_project_key=package_no,
+                notes="TEST-only work package.", capture_profile={}, client_reporting_profile={},
+            )
+            db.add(package)
+            db.flush()
+        assignment = db.scalar(select(WorkAssignment).where(
+            WorkAssignment.employee_id == employee.id,
+            WorkAssignment.work_package_id == package.id,
+        ))
+        if assignment is None:
+            assignment = WorkAssignment(
+                employee_id=employee.id, work_package_id=package.id, warehouse_code=warehouse_code,
+                employer_type=employer_type, supplier_id=supplier_id,
+                project_duration="ongoing", effective_from=period_start,
+                planned_weekly_hours=40, status="active",
+                notes="TEST-only assignment linked to customer contract and warehouse.",
+            )
+            db.add(assignment)
+            db.flush()
+
+        # A month of linked, approved time records makes settlement and reporting usable.
+        if employee.id == own_a.id:
+            for index in range(25):
+                ts_no = f"TQA{period_start.strftime('%y%m')}{index + 1:02d}"
+                if db.scalar(select(Timesheet.id).where(Timesheet.ts_no == ts_no)) is None:
+                    workday = period_start + timedelta(days=index)
+                    db.add(Timesheet(
+                        ts_no=ts_no, employee_id=employee.id, emp_no=employee.emp_no,
+                        emp_name=employee.name, emp_grade=employee.grade,
+                        source_type="own", supplier_id=None, biz_line="QA",
+                        work_package_id=package.id, work_assignment_id=assignment.id,
+                        work_date=workday, warehouse_code=warehouse_code,
+                        start_time="08:00", end_time="16:30", hours=8, break_minutes=30,
+                        settlement_type="hourly", base_rate=17.5,
+                        amount_hourly=140, amount_total=140,
+                        approval_status="booked", wh_approver=actor, wh_approved_at=now,
+                        fin_approver=actor, fin_approved_at=now,
+                        notes="TEST-only approved 8h timesheet.",
+                    ))
+
+    db.flush()
+
+    # ── Finance and settlement records based on the test work package ─────────
+    emp_settle_no = f"TEST-QA-EMP-{period.replace('-', '')}-001"
+    if db.scalar(select(EmployeeSettlement.id).where(EmployeeSettlement.settle_no == emp_settle_no)) is None:
+        db.add(EmployeeSettlement(
+            settle_no=emp_settle_no, period=period, employee_id=own_a.id,
+            emp_no=own_a.emp_no, emp_name=own_a.name, grade=own_a.grade,
+            biz_line="QA", warehouse_code="QA1", settlement_type="hourly",
+            timesheet_count=25, total_hours=200, total_pieces=0,
+            base_pay=3500, bonus_pay=0, deduction=0, gross_pay=3500,
+            social_cost=735, vacation_cost=350, sick_cost=175, mgmt_cost=280,
+            total_cost=5040, status="draft", notes="TEST-only 25 approved shifts.",
+        ))
+    sup_settle_no = f"TEST-QA-SUP-{period.replace('-', '')}-001"
+    if db.scalar(select(SupplierSettlement.id).where(SupplierSettlement.settle_no == sup_settle_no)) is None:
+        db.add(SupplierSettlement(
+            settle_no=sup_settle_no, period=period, supplier_id=sup_a.id,
+            supplier_name=sup_a.name, biz_line="QA", employee_count=1,
+            timesheet_count=8, total_hours=64, total_amount=1152,
+            invoice_no=f"TEST-QA-SUP-INV-{period.replace('-', '')}",
+            invoice_date=previous_month_end, invoice_amount=1152,
+            status="invoiced", notes="TEST-only supplier invoice and settlement sample.",
+        ))
+    project_no = f"TEST-QA-PROJECT-{period.replace('-', '')}-001"
+    if db.scalar(select(ProjectSettlement.id).where(ProjectSettlement.settle_no == project_no)) is None:
+        revenue, own_cost, supplier_cost = 15000.0, 5040.0, 1152.0
+        total_cost = own_cost + supplier_cost
+        db.add(ProjectSettlement(
+            settle_no=project_no, period=period, warehouse_code="QA1", biz_line="QA",
+            client_revenue=revenue, own_labor_cost=own_cost, supplier_labor_cost=supplier_cost,
+            total_labor_cost=total_cost, gross_profit=revenue - total_cost,
+            gross_margin=(revenue - total_cost) / revenue,
+            status="draft", notes="TEST-only project margin linked to QA activity.",
+        ))
+
+    customer = customers["TEST Amazon DE"]
+    invoice = db.scalar(select(Invoice).where(Invoice.purchase_order == f"TEST-QA-PO-{period.replace('-', '')}"))
+    if invoice is None:
+        net = 15000.0
+        invoice = Invoice(
+            customer_id=customer.id, customer_name=customer.name,
+            customer_address="TEST Straße 1, 45127 Essen, Deutschland",
+            customer_vat_id="TEST-DE000000000", period_from=period_start,
+            period_to=previous_month_end, issue_date=None, due_date=None,
+            purchase_order=f"TEST-QA-PO-{period.replace('-', '')}",
+            document_type="service_invoice", supply_type="service",
+            tax_treatment="domestic_standard", delivery_country="DE",
+            lines=json.dumps([{"description": "TEST warehouse operations", "qty": 1,
+                               "unit": "month", "unit_price": net, "amount": net,
+                               "source": "TEST-QA", "warehouse": "QA1"}], ensure_ascii=False),
+            net=net, vat_rate=0.19, vat=net * 0.19, gross=net * 1.19,
+            reverse_charge=False, status="draft",
+            notes="TEST-only draft invoice; not a payable customer document.",
+            created_by=actor,
+        )
+        db.add(invoice)
+    db.flush()
+
