@@ -683,6 +683,7 @@ def seed_qa_lifecycle_data(db: Session, day: date, own_a: Employee, own_b: Emplo
     )
     from backend.models.personnel import EmployeeContract, EmployeeEvent
     from backend.models.settlement import EmployeeSettlement, ProjectSettlement, SupplierSettlement
+    from backend.models.timesheet import Timesheet
     from backend.services.hr_management import ensure_onboarding_tasks
 
     now = datetime.utcnow()
