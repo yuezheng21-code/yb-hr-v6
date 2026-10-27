@@ -31,11 +31,6 @@ export default function HRAccountProvisioner({ token }) {
   }, [token, showToast]);
 
   const availableEmployees = useMemo(() => employees.filter(employee => !employee.user_id), [employees]);
-  const selectedEmployee = useMemo(
-    () => availableEmployees.find(employee => String(employee.id) === String(form.employee_id)),
-    [availableEmployees, form.employee_id],
-  );
-
   const chooseEmployee = value => {
     const employee = availableEmployees.find(item => String(item.id) === value);
     const suggestedUsername = employee?.emp_no
