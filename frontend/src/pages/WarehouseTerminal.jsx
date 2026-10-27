@@ -196,6 +196,8 @@ function WarehouseSupervisorTerminal({ token, user, onLogout, onBack }) {
   const [offlineFailure, setOfflineFailure] = useState('');
   const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
   const [warehouse, setWarehouse] = useState(user?.bound_warehouse || '');
+  const [warehouses, setWarehouses] = useState([]);
+  const [warehousesLoading, setWarehousesLoading] = useState(false);
   const [badge, setBadge] = useState('');
   const [opCode, setOpCode] = useState('');
   const [qty, setQty] = useState('');
@@ -260,6 +262,18 @@ function WarehouseSupervisorTerminal({ token, user, onLogout, onBack }) {
   }, [token]);
 
   useEffect(() => {
+    if (user?.bound_warehouse) return;
+    let active = true;
+    setWarehousesLoading(true);
+    api('/api/v1/warehouses?status=active', { token })
+      .then(rows => { if (active) setWarehouses(rows || []); })
+      .catch(e => { if (active) setError(e.message); })
+      .finally(() => { if (active) setWarehousesLoading(false); });
+    return () => { active = false; };
+  }, [token, user?.bound_warehouse]);
+
+
+  useEffect(() => {
     if (tab !== 'time' || !form.employee_id || !form.work_date) {
       setClockMatch(null);
       return;
@@ -313,6 +327,10 @@ function WarehouseSupervisorTerminal({ token, user, onLogout, onBack }) {
 
   const submitPiece = async (event) => {
     event.preventDefault();
+    if (!warehouse) {
+      showToast('请先选择仓库', 'err');
+      return;
+    }
     if (!badge.trim() || !opCode.trim() || !(Number(qty) > 0)) {
       showToast('请扫描工牌、作业条码并填写有效数量', 'err');
       return;
@@ -343,6 +361,10 @@ function WarehouseSupervisorTerminal({ token, user, onLogout, onBack }) {
 
   const submitTime = async (event) => {
     event.preventDefault();
+    if (!warehouse) {
+      showToast('请先选择仓库', 'err');
+      return;
+    }
     if (!form.employee_id || !form.work_date || !form.start_time || !form.end_time) {
       showToast('请填写员工、日期、开始和结束时间', 'err');
       return;
@@ -436,8 +458,14 @@ function WarehouseSupervisorTerminal({ token, user, onLogout, onBack }) {
         {!online ? '当前离线。新增计件和工时会暂存在本机。' : '网络已恢复，现场记录正在同步。'}{offlinePending > 0 ? ` 暂存 ${offlinePending} 条。` : ''}{offlineFailure ? ` 最近一次同步未通过：${offlineFailure}。请检查记录后重试。` : ''}
       </div>}
       <main className="warehouse-terminal-content" style={{ maxWidth: 1120, margin: '0 auto', padding: '20px 16px 50px' }}>
-        {!user?.bound_warehouse && <div className="fg" style={{ maxWidth: 360, marginBottom: 14 }}>
-          <label className="fl">仓库代码</label><input className="fi" style={fieldStyle} value={warehouse} onChange={e => setWarehouse(e.target.value.toUpperCase())} placeholder="输入仓库代码" />
+        {!user?.bound_warehouse && <div className="fg" style={{ maxWidth: 420, marginBottom: 14 }}>
+          <label className="fl" htmlFor="warehouse-terminal-warehouse">仓库</label>
+          <select id="warehouse-terminal-warehouse" className="fi" style={fieldStyle} value={warehouse}
+            onChange={e => setWarehouse(e.target.value)} required disabled={warehousesLoading || warehouses.length === 0}>
+            <option value="">{warehousesLoading ? '正在加载仓库…' : warehouses.length ? '请选择仓库' : '没有可用仓库'}</option>
+            {warehouses.map(item => <option key={item.id} value={item.code}>{item.code} · {item.name}</option>)}
+          </select>
+          {!warehousesLoading && !warehouses.length && <div className="tm" style={{ fontSize: 12, marginTop: 5 }}>当前账号没有可选择的启用仓库，请联系管理员检查仓库权限。</div>}
         </div>}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
           {tabButton('piece', '扫码计件', ScanLine)}
