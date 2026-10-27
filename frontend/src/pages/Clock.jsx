@@ -4,6 +4,7 @@ import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { hasPermission } from '../services/permissions.js';
+import CameraScanButton from '../components/CameraScanButton.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -268,7 +269,7 @@ export default function Clock({ token, user }) {
                   <input className="fi" type="number" min="0.01" step="any" inputMode="decimal" placeholder="完成数量" value={rep.qty} onChange={e => setRep({ ...rep, qty: e.target.value })} />
                   <input className="fi" type="number" min="0" max="24" step="0.25" inputMode="decimal" placeholder="作业工时（小时）" value={rep.hours} onChange={e => setRep({ ...rep, hours: e.target.value })} />
                 </div>
-                <input className="fi" placeholder="单号/柜号（可选）" value={rep.ref_no} onChange={e => setRep({ ...rep, ref_no: e.target.value })} />
+                <div style={{ display:'flex',gap:6,alignItems:'center' }}><input className="fi" style={{ flex:1,minWidth:0 }} placeholder="单号/柜号（可选）" value={rep.ref_no} onChange={e => setRep({ ...rep, ref_no: e.target.value })} /><CameraScanButton title="扫描单号/柜号" onScan={value => setRep(current => ({ ...current, ref_no: value }))} /></div>
                 <button className="b bga" type="button" onClick={submitReport}>提交个人报工</button>
               </div>
               {mine.today.length > 0 ? (
