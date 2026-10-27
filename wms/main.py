@@ -2801,7 +2801,7 @@ def seed_qa_data_on_boot() -> None:
             return
         admin = db.scalar(select(User).where(
             User.tenant_id == tenant.id, User.role == "admin"
-        ).order_by(User.created_at.asc()))
+        ).limit(1))
         if admin is None:
             print(f"TEST WMS data not loaded: tenant '{slug}' has no admin.")
             return
