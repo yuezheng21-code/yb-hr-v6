@@ -54,9 +54,14 @@ def employee_assignment_readiness(db, employee_id: int, assignment_date: date) -
                 blockers.append("工作资格与证件尚未核验")
             else:
                 document = db.get(EmployeeDocument, task.document_id) if task.document_id else None
-                if (not document or document.employee_id != employee_id or document.is_deleted
-                    or document.category != "work_permit"
-                    or (document.valid_until and document.valid_until < assignment_date)):
+                if not document or document.employee_id != employee_id or document.is_deleted or document.category != "work_permit":
+                    document = db.scalar(select(EmployeeDocument).where(
+                        EmployeeDocument.employee_id == employee_id,
+                        EmployeeDocument.category == "work_permit",
+                        EmployeeDocument.is_deleted.is_(False),
+                        (EmployeeDocument.valid_until.is_(None) | (EmployeeDocument.valid_until >= assignment_date)),
+                    ).order_by(EmployeeDocument.created_at.desc()))
+                if not document or (document.valid_until and document.valid_until < assignment_date):
                     blockers.append("需关联派工日期有效的工作许可文件，或记录不适用及核验说明")
         elif task.status != "completed":
             blockers.append(f"入职任务未完成：{label}")
