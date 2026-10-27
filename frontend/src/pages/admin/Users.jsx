@@ -28,7 +28,7 @@ const PERMISSIONS = [
 ];
 
 const EMPTY = {
-  username: '', display_name: '', password: '', role: 'worker', account_category: 'unassigned', manager_user_id: '', can_delegate_permissions: false, lang: 'zh',
+  username: '', display_name: '', email: '', password: '', role: 'worker', account_category: 'unassigned', manager_user_id: '', can_delegate_permissions: false, lang: 'zh',
   bound_warehouse: '', bound_supplier_id: '', bound_biz_line: '', bound_zone: '', client_warehouses: '', permissions: null, employee_id: '', is_active: true,
 };
 
@@ -129,7 +129,7 @@ export default function Users({ token, user }) {
     if (f.role === 'client' && !f.client_warehouses) { showToast('甲方账号至少选择一个仓库', 'err'); return; }
     if (f.role === 'wh' && !f.bound_warehouse) { showToast('仓管账号必须绑定仓库', 'err'); return; }
     const body = {
-      display_name: f.display_name, role: f.role, account_category: f.account_category, lang: f.lang, is_active: f.is_active,
+      display_name: f.display_name, email: f.email?.trim() || null, role: f.role, account_category: f.account_category, lang: f.lang, is_active: f.is_active,
       manager_user_id: f.manager_user_id ? parseInt(f.manager_user_id) : null,
       can_delegate_permissions: !!f.can_delegate_permissions,
       bound_warehouse: f.bound_warehouse || null,
@@ -315,6 +315,10 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
           )}
           <div className="mz-field"><label>显示名称</label>
             <input className="mz-input" value={f.display_name} onChange={e => set('display_name', e.target.value)} />
+          </div>
+          <div className="mz-field"><label>关联邮箱（用于找回密码）</label>
+            <input className="mz-input" type="email" value={f.email || ''} onChange={e => set('email', e.target.value)} placeholder="name@example.com" disabled={f.username === 'admin'} />
+            <span className="mz-hint">{f.username === 'admin' ? '管理员邮箱由 Railway 变量 ADMIN_RECOVERY_EMAIL 管理。' : '密码重置链接只发送到此账号关联的邮箱。'}</span>
           </div>
           <div className="mz-field"><label>{isNew ? '密码' : '重置密码'}</label>
             <input className="mz-input" type="password" value={f.password} placeholder={isNew ? '至少 6 位' : '留空则不修改'}

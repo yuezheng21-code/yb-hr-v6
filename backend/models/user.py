@@ -25,6 +25,7 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(50), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(200), nullable=False)
     display_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    email: Mapped[Optional[str]] = mapped_column(String(254), nullable=True, index=True)
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="worker")
     account_category: Mapped[str] = mapped_column(String(30), nullable=False, default="non_employee")
     # Admin-managed reporting line. Permission delegation only follows this explicit tree.

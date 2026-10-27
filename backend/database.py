@@ -66,6 +66,7 @@ def _migrate_schema() -> None:
                 if "shoe_size" not in columns:
                     conn.execute(text("ALTER TABLE employees ADD COLUMN shoe_size VARCHAR(12)"))
             additive = {
+                "users": [("email", "VARCHAR(254)")],
                 "customers": [
                     ("company_number", "VARCHAR(80)"), ("legal_form", "VARCHAR(80)"),
                     ("registry_source", "VARCHAR(80)"), ("phone", "VARCHAR(30)"),
@@ -185,6 +186,8 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "employees", "referrer_emp_id", "INTEGER")
         # suppliers.tax_handle — supplier tax-handling mode
         _add_column_if_missing(conn, "suppliers", "tax_handle", "VARCHAR(50)")
+        # users.email — account recovery address
+        _add_column_if_missing(conn, "users", "email", "VARCHAR(254)")
         # users.pin — retained legacy data; no longer used for login or attendance
         _add_column_if_missing(conn, "users", "pin", "VARCHAR(4)")
         # users.lang — user interface language preference

@@ -2,13 +2,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional, Any
 import json
-from pydantic import BaseModel, field_validator
+import re
+from pydantic import BaseModel, Field, field_validator
 from backend.models.user import ACCOUNT_CATEGORIES
 
 
 class UserBase(BaseModel):
     username: str
     display_name: str
+    email: Optional[str] = None
     role: str = "worker"
     account_category: str = "non_employee"
     manager_user_id: Optional[int] = None
@@ -22,6 +24,18 @@ class UserBase(BaseModel):
     client_warehouses: Optional[str] = None
     permissions: Optional[list[str]] = None
     is_active: bool = True
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        clean = value.strip().lower()
+        if not clean:
+            return None
+        if len(clean) > 254 or not re.fullmatch("[^@\\s]+@[^@\\s]+\\.[^@\\s]+", clean):
+            raise ValueError("请输入有效的邮箱地址")
+        return clean
 
     @field_validator("account_category")
     @classmethod
@@ -38,6 +52,20 @@ class UserCreate(UserBase):
 
 class UserUpdate(BaseModel):
     display_name: Optional[str] = None
+    email: Optional[str] = None
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        clean = value.strip().lower()
+        if not clean:
+            return None
+        if len(clean) > 254 or not re.fullmatch("[^@\\s]+@[^@\\s]+\\.[^@\\s]+", clean):
+            raise ValueError("请输入有效的邮箱地址")
+        return clean
+
     role: Optional[str] = None
     account_category: Optional[str] = None
     manager_user_id: Optional[int] = None
@@ -94,3 +122,27 @@ class LoginIn(BaseModel):
 class ChangePasswordIn(BaseModel):
     old_password: str
     new_password: str
+
+
+class PasswordResetRequest(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        clean = value.strip().lower()
+        if len(clean) > 254 or not re.fullmatch("[^@\\s]+@[^@\\s]+\\.[^@\\s]+", clean):
+            raise ValueError("请输入有效的邮箱地址")
+        return clean
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str
+    new_password: str = Field(min_length=12, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_bcrypt_password_length(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("密码不能超过 72 字节")
+        return value

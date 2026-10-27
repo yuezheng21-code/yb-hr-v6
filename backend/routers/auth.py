@@ -7,18 +7,28 @@ POST /api/v1/auth/refresh  — (placeholder)
 """
 from __future__ import annotations
 from datetime import datetime
+import base64
+import binascii
+import hashlib
+import hmac
+import logging
+import os
+import time
 import bcrypt
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import func, select
 import backend.config as cfg
 from backend.database import get_db
 from backend.models.user import User
-from backend.schemas.user import LoginIn, TokenOut, UserOut, ChangePasswordIn
+from backend.schemas.user import LoginIn, TokenOut, UserOut, ChangePasswordIn, PasswordResetRequest, PasswordResetConfirm
+from backend.services.mailer import send_password_reset_email
 from backend.middleware.auth import SESSION_COOKIE_NAME, create_access_token, get_current_user
 from backend.services import login_guard
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+logger = logging.getLogger("yb_hr.auth")
+PASSWORD_RESET_TTL_SECONDS = int(os.environ.get("PASSWORD_RESET_TTL_SECONDS", "1800"))
 
 
 def _password_ok(user: User, password: str) -> bool:
@@ -30,6 +40,38 @@ def _password_ok(user: User, password: str) -> bool:
     except ValueError:
         return False
 
+
+def _reset_fingerprint(user: User) -> str:
+    material = f"{user.password_hash}:{(user.email or '').strip().lower()}"
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+def _make_reset_token(user: User) -> str:
+    expires = int(time.time()) + PASSWORD_RESET_TTL_SECONDS
+    payload = f"{user.id}:{expires}:{_reset_fingerprint(user)}"
+    signature = hmac.new(cfg.JWT_SECRET.encode(), payload.encode(), hashlib.sha256).digest()
+    body = base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+    sig = base64.urlsafe_b64encode(signature).decode().rstrip("=")
+    return f"{body}.{sig}"
+
+
+def _read_reset_token(token: str) -> tuple[int, str]:
+    try:
+        if len(token) > 2048:
+            raise ValueError("token too long")
+        body, encoded_sig = token.split(".", 1)
+        payload_bytes = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+        signature = base64.urlsafe_b64decode(encoded_sig + "=" * (-len(encoded_sig) % 4))
+        payload = payload_bytes.decode()
+        expected = hmac.new(cfg.JWT_SECRET.encode(), payload_bytes, hashlib.sha256).digest()
+        if not hmac.compare_digest(signature, expected):
+            raise ValueError("signature mismatch")
+        user_id, expires, fingerprint = payload.split(":", 2)
+        if int(expires) < int(time.time()):
+            raise ValueError("token expired")
+        return int(user_id), fingerprint
+    except (ValueError, TypeError, UnicodeDecodeError, binascii.Error):
+        raise HTTPException(status_code=400, detail="重置链接无效或已过期")
 
 def _is_secure_request(request: Request) -> bool:
     forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
@@ -86,6 +128,49 @@ def change_password(
     db.commit()
     return {"message": "密码已修改"}
 
+
+def _deliver_password_reset_email(to_email: str, reset_url: str) -> None:
+    try:
+        send_password_reset_email(to_email, reset_url)
+    except Exception:
+        logger.exception("Password reset email could not be sent")
+
+
+@router.post("/password-reset/request")
+def request_password_reset(
+    body: PasswordResetRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    # Limit requests by source IP. The response stays identical for known and unknown emails.
+    key = f"password-reset:{login_guard.client_ip(request)}"
+    login_guard.check(key)
+    login_guard.fail(key)
+    matches = db.scalars(select(User).where(func.lower(User.email) == body.email, User.is_active == True)).all()  # noqa: E712
+    if len(matches) == 1:
+        account = matches[0]
+        try:
+            token = _make_reset_token(account)
+            configured_url = os.environ.get("PASSWORD_RESET_URL", "").strip()
+            reset_page = configured_url or f"{str(request.base_url).rstrip('/')}/reset-password"
+            background_tasks.add_task(_deliver_password_reset_email, account.email, f"{reset_page}#token={token}")
+        except Exception:
+            # Do not expose account state or mail transport details to anonymous callers.
+            logger.exception("Could not prepare password reset email")
+    return {"message": "如果该邮箱已关联到有效账号，重置链接将发送至该邮箱。"}
+
+
+@router.post("/password-reset/confirm")
+def confirm_password_reset(body: PasswordResetConfirm, db: Session = Depends(get_db)):
+    user_id, fingerprint = _read_reset_token(body.token)
+    account = db.get(User, user_id)
+    if (account is None or not account.is_active
+            or not hmac.compare_digest(_reset_fingerprint(account), fingerprint)):
+        raise HTTPException(status_code=400, detail="重置链接无效或已过期")
+    account.password_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
+    db.commit()
+    return {"message": "密码已重置，请使用新密码登录。"}
 
 @router.post("/refresh")
 def refresh_token(

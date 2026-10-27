@@ -7,6 +7,7 @@ import { pollHealth } from './services/api.js';
 import { logout } from './services/auth.js';
 import { brandCompanyName, brandSystemName } from './brand.js';
 import Login from './pages/Login.jsx';
+import PasswordRecovery from './pages/PasswordRecovery.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import ExecutiveDashboard from './pages/ExecutiveDashboard.jsx';
 import RelationshipScorecards from './pages/RelationshipScorecards.jsx';
@@ -116,6 +117,10 @@ export default function App() {
   const isPublicPath = location.pathname === '/site' || (location.pathname === '/' && (!token || !user));
   if (isPublicPath) {
     return <Landing onLogin={() => navigate(token && user ? '/' : '/login')} />;
+  }
+
+  if (location.pathname === '/forgot-password' || location.pathname === '/reset-password') {
+    return <PasswordRecovery />;
   }
 
   if (!token || !user) {
