@@ -6,7 +6,7 @@ The password reset flow only sends a link to an email already associated with a 
 
 Set these on the HR service (`yb`) in the production environment:
 
-- `ADMIN_RECOVERY_EMAIL`: the recovery mailbox to associate with the `admin` account. When set, the startup seed process links the admin account to this address.
+- `ADMIN_RECOVERY_EMAIL`: the recovery mailbox to associate with the `admin` account. The startup seed process sets the admin account email to this address. Change this variable to change the admin recovery mailbox.
 - `SMTP_HOST`: SMTP server hostname.
 - `SMTP_PORT`: usually `587` for STARTTLS or `465` for SSL.
 - `SMTP_USER` and `SMTP_PASSWORD`: SMTP authentication credentials.
