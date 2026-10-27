@@ -25,6 +25,7 @@ from backend.models.user import User
 from backend.models.relationship_management import EntityRestriction
 from backend.models.verification import VerificationCase
 from backend.models.warehouse import Warehouse
+from backend.services.hr_readiness import employee_assignment_readiness
 from backend.services.access import (
     business_date,
     effective_warehouse_codes,
@@ -235,6 +236,16 @@ def _apply_assignment(
     closing_existing = same_employee_record and body.status in {"completed", "cancelled"}
     if employee.status != "active" and not closing_existing:
         raise HTTPException(422, "Only active employees can receive or continue an assignment")
+    activating = body.status == "active" and (
+        assignment.status != "active"
+        or assignment.employee_id != body.employee_id
+        or assignment.work_package_id != body.work_package_id
+        or assignment.effective_from != body.effective_from
+    )
+    if activating and not closing_existing:
+        readiness = employee_assignment_readiness(db, employee.id, body.effective_from)
+        if not readiness["ready"]:
+            raise HTTPException(422, {"message": "员工尚未满足上岗条件", "blockers": readiness["blockers"]})
     package = db.get(WorkPackage, body.work_package_id)
     if package is None:
         raise HTTPException(404, "Work package not found")

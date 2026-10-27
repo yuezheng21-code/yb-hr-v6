@@ -24,7 +24,7 @@ from backend.models.timesheet import Timesheet
 from backend.models.domain import WorkAssignment, WorkPackage
 from backend.models.hr_management import (
     AuegComplianceRule, CompensationStructure, EmployeeCompensation,
-    EmployeeOnboardingTask, EmployeeTrainingRecord, HRDataAccessLog,
+    EmployeeOnboardingTask, EmployeeTrainingRecord, EmployeePPEIssue, HRDataAccessLog,
     MinimumWageRule, PositionGrade, TalentDemandMatch, TalentSourceEvent,
     TimeAccountEntry, VacationBalanceAdjustment,
     OvertimeMonthlyRule, MonthlyRewardPointAccrual,
@@ -34,6 +34,7 @@ from backend.services.access import (
     require_permission, scoped_employees,
 )
 from backend.services.hr_management import ensure_onboarding_tasks
+from backend.services.hr_readiness import employee_assignment_readiness
 
 
 router = APIRouter(prefix="/api/v1/hr", tags=["hr-management"])
@@ -624,6 +625,87 @@ def initialize_onboarding(employee_id: int, user: User = Depends(get_current_use
     return {"employee_id": employee.id, "tasks_created_or_available": len(tasks)}
 
 
+@router.get("/employees/{employee_id}/readiness")
+def get_employee_readiness(employee_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
+    employee = _employee_scope(db, employee_id, user, "hr.onboarding.read")
+    return employee_assignment_readiness(db, employee.id, business_date())
+
+
+class PPEIssueIn(BaseModel):
+    item_code: str = Field(..., min_length=1, max_length=40)
+    item_name: str = Field(..., min_length=1, max_length=120)
+    size: Optional[str] = Field(default=None, max_length=30)
+    quantity: int = Field(default=1, ge=1, le=1000)
+    warehouse_code: Optional[str] = Field(default=None, max_length=10)
+    issued_on: date
+    required: bool = True
+    notes: Optional[str] = None
+
+
+class PPEIssueStatusIn(BaseModel):
+    status: str
+
+
+@router.get("/employees/{employee_id}/ppe-issues")
+def get_ppe_issues(employee_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
+    _employee_scope(db, employee_id, user, "hr.onboarding.read")
+    rows = db.scalars(select(EmployeePPEIssue).where(
+        EmployeePPEIssue.employee_id == employee_id
+    ).order_by(EmployeePPEIssue.issued_on.desc(), EmployeePPEIssue.id.desc())).all()
+    return [{
+        "id": row.id, "item_code": row.item_code, "item_name": row.item_name,
+        "size": row.size, "quantity": row.quantity, "warehouse_code": row.warehouse_code,
+        "issued_on": _date_value(row.issued_on), "status": row.status, "required": row.required,
+        "acknowledged_at": row.acknowledged_at.isoformat() if row.acknowledged_at else None,
+        "acknowledged_by": row.acknowledged_by, "issued_by": row.issued_by, "notes": row.notes,
+    } for row in rows]
+
+
+@router.post("/employees/{employee_id}/ppe-issues", status_code=201)
+def issue_ppe(employee_id: int, body: PPEIssueIn, user: User = Depends(get_current_user), db=Depends(get_db)):
+    _employee_scope(db, employee_id, user, "hr.onboarding.write")
+    row = EmployeePPEIssue(employee_id=employee_id, **body.model_dump(), status="issued", issued_by=_actor(user))
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id, "status": row.status}
+
+
+@router.patch("/ppe-issues/{issue_id}")
+def update_ppe_issue(issue_id: int, body: PPEIssueStatusIn,
+                     user: User = Depends(get_current_user), db=Depends(get_db)):
+    if body.status not in {"issued", "returned", "damaged", "lost", "replaced"}:
+        raise HTTPException(400, "无效的安全用品状态")
+    row = db.get(EmployeePPEIssue, issue_id)
+    if row is None:
+        raise HTTPException(404, "安全用品记录不存在")
+    _employee_scope(db, row.employee_id, user, "hr.onboarding.write")
+    row.status = body.status
+    if body.status != "issued":
+        row.acknowledged_at = None
+        row.acknowledged_by = None
+    db.commit()
+    return {"ok": True, "id": row.id, "status": row.status}
+
+
+@router.post("/ppe-issues/{issue_id}/acknowledge")
+def acknowledge_ppe(issue_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
+    row = db.get(EmployeePPEIssue, issue_id)
+    if row is None:
+        raise HTTPException(404, "安全用品记录不存在")
+    employee = db.get(Employee, row.employee_id)
+    if user.role in {"admin", "hr", "mgr"}:
+        _employee_scope(db, row.employee_id, user, "hr.onboarding.write")
+    elif not employee or employee.user_id != user.id:
+        raise HTTPException(403, "仅员工本人或 HR 可以确认签收")
+    if row.status != "issued":
+        raise HTTPException(409, "只有当前已发放的安全用品可以签收")
+    row.acknowledged_at = datetime.utcnow()
+    row.acknowledged_by = _actor(user)
+    db.commit()
+    return {"ok": True, "id": row.id, "acknowledged_at": row.acknowledged_at.isoformat()}
+
+
 class OnboardingTaskUpdate(BaseModel):
     status: str
     notes: Optional[str] = None
@@ -690,21 +772,25 @@ def create_training(employee_id: int, body: TrainingIn,
             raise HTTPException(404, "培训证明文件不存在")
     record = EmployeeTrainingRecord(employee_id=employee_id, **body.model_dump(), created_by=_actor(user))
     db.add(record)
-    if body.category in {"safety", "workplace_safety"}:
+    normalized_category = body.category.lower()
+    if normalized_category in {"safety", "workplace_safety"}:
         task_code = "workplace_safety"
-    elif body.category in {"sop", "site_sop"}:
+    elif normalized_category in {"sop", "site_sop"}:
         task_code = "site_sop"
+    elif normalized_category in {"clocking", "timekeeping", "zeitkonto"}:
+        task_code = "clocking_training"
     else:
         task_code = None
+    passed = body.result.lower() in {"passed", "pass", "completed", "bestanden"}
     if task_code:
         task = db.scalar(select(EmployeeOnboardingTask).where(
             EmployeeOnboardingTask.employee_id == employee_id,
             EmployeeOnboardingTask.task_code == task_code,
         ))
         if task:
-            task.status = "completed"
-            task.completed_at = datetime.utcnow()
-            task.completed_by = _actor(user)
+            task.status = "completed" if passed else "pending"
+            task.completed_at = datetime.utcnow() if passed else None
+            task.completed_by = _actor(user) if passed else None
     db.add(EmployeeEvent(
         employee_id=employee_id, event_type="training", event_date=body.completed_on,
         title=f"培训完成：{body.title}",

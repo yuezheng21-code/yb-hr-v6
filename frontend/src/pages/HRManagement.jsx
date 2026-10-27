@@ -509,21 +509,33 @@ export default function HRManagement({ token, user }) {
 function OnboardingPanel({ employee, token, toast }) {
   const [tasks, setTasks] = useState([]);
   const [training, setTraining] = useState([]);
+  const [ppe, setPpe] = useState([]);
+  const [readiness, setReadiness] = useState({ ready: false, blockers: [] });
   const [loading, setLoading] = useState(true);
+  const [trainingForm, setTrainingForm] = useState({ title: '', category: 'safety', completed_on: new Date().toISOString().slice(0, 10), valid_until: '', result: 'passed', trainer: '' });
+  const [ppeForm, setPpeForm] = useState({ item_code: '', item_name: '', size: employee.shoe_size || '', quantity: 1, warehouse_code: employee.warehouse || '', issued_on: new Date().toISOString().slice(0, 10), required: true });
   const load = useCallback(async () => {
     setLoading(true);
-    const [a, b] = await Promise.all([
+    const [a, b, p, ready] = await Promise.all([
       api('/api/v1/hr/employees/' + employee.id + '/onboarding', { token }).catch(() => []),
       api('/api/v1/hr/employees/' + employee.id + '/training', { token }).catch(() => []),
+      api('/api/v1/hr/employees/' + employee.id + '/ppe-issues', { token }).catch(() => []),
+      api('/api/v1/hr/employees/' + employee.id + '/readiness', { token }).catch(() => ({ ready: false, blockers: [] })),
     ]);
-    setTasks(a); setTraining(b); setLoading(false);
+    setTasks(a); setTraining(b); setPpe(p); setReadiness(ready); setLoading(false);
   }, [employee.id, token]);
   useEffect(() => { load(); }, [load]);
   if (loading) return <Loading />;
+  const inputStyle = { marginRight: 8, marginBottom: 8 };
   return <div>
+    <div className="ab" style={{ justifyContent: 'space-between', padding: 10, marginBottom: 12, background: readiness.ready ? '#e8f5e9' : '#fff3e0', borderRadius: 6 }}>
+      <strong>{readiness.ready ? '上岗就绪' : '尚未达到上岗条件'}</strong>
+      {!readiness.ready && <span>{(readiness.blockers || []).join('；')}</span>}
+    </div>
     <strong>入职任务</strong>
     {tasks.length === 0 ? <div className="tm">尚未建立任务清单。</div> : tasks.map(task => <div key={task.id} className="ab" style={{ justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--bd)' }}>
       <span>{task.title} {task.required ? '· 必需' : ''} {task.due_date ? '· 截止 ' + task.due_date : ''}</span>
+      {task.task_code === 'work_authorization' && <input className="si" placeholder="工作资格核验说明（不适用时必填）" value={task.notes || ''} onChange={e => setTasks(rows => rows.map(row => row.id === task.id ? { ...row, notes: e.target.value } : row))} onBlur={async e => { try { await api('/api/v1/hr/onboarding-tasks/' + task.id, { method: 'PATCH', body: { status: task.status, notes: e.target.value }, token }); await load(); } catch (err) { toast(err.message, 'err'); } }} />}
       <select className="si" value={task.status} onChange={async e => {
         try { await api('/api/v1/hr/onboarding-tasks/' + task.id, { method: 'PATCH', body: { status: e.target.value, notes: task.notes || null }, token }); await load(); }
         catch (err) { toast(err.message, 'err'); }
@@ -532,8 +544,44 @@ function OnboardingPanel({ employee, token, toast }) {
       </select>
     </div>)}
     <strong style={{ display: 'block', marginTop: 14 }}>培训记录</strong>
+    <form className="ab" style={{ flexWrap: 'wrap', margin: '8px 0' }} onSubmit={async e => {
+      e.preventDefault();
+      try {
+        await api('/api/v1/hr/employees/' + employee.id + '/training', { method: 'POST', body: { ...trainingForm, valid_until: trainingForm.valid_until || null }, token });
+        setTrainingForm({ ...trainingForm, title: '', trainer: '' }); toast('培训记录已保存'); await load();
+      } catch (err) { toast(err.message, 'err'); }
+    }}>
+      <input className="si" style={inputStyle} required placeholder="培训名称" value={trainingForm.title} onChange={e => setTrainingForm({ ...trainingForm, title: e.target.value })} />
+      <select className="si" style={inputStyle} value={trainingForm.category} onChange={e => setTrainingForm({ ...trainingForm, category: e.target.value })}>
+        <option value="safety">职业安全</option><option value="site_sop">现场 SOP</option><option value="clocking">工时记录</option>
+      </select>
+      <input className="si" style={inputStyle} type="date" required value={trainingForm.completed_on} onChange={e => setTrainingForm({ ...trainingForm, completed_on: e.target.value })} />
+      <input className="si" style={inputStyle} type="date" aria-label="有效期至" value={trainingForm.valid_until} onChange={e => setTrainingForm({ ...trainingForm, valid_until: e.target.value })} />
+      <input className="si" style={inputStyle} placeholder="培训人" value={trainingForm.trainer} onChange={e => setTrainingForm({ ...trainingForm, trainer: e.target.value })} />
+      <select className="si" style={inputStyle} value={trainingForm.result} onChange={e => setTrainingForm({ ...trainingForm, result: e.target.value })}><option value="passed">通过</option><option value="failed">未通过</option></select>
+      <button className="btn" type="submit">记录培训</button>
+    </form>
     {training.length === 0 ? <div className="tm">暂无培训记录。</div> : training.map(row => <div key={row.id} className="ab" style={{ justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--bd)' }}>
       <span>{row.title} · {row.completed_on} {row.valid_until ? '· 有效至 ' + row.valid_until : ''}</span><span>{row.result}</span>
+    </div>)}
+    <strong style={{ display: 'block', marginTop: 14 }}>安全用品发放与签收</strong>
+    <form className="ab" style={{ flexWrap: 'wrap', margin: '8px 0' }} onSubmit={async e => {
+      e.preventDefault();
+      try { await api('/api/v1/hr/employees/' + employee.id + '/ppe-issues', { method: 'POST', body: { ...ppeForm, quantity: Number(ppeForm.quantity), warehouse_code: ppeForm.warehouse_code || null, size: ppeForm.size || null }, token }); setPpeForm({ ...ppeForm, item_code: '', item_name: '' }); toast('安全用品已登记'); await load(); }
+      catch (err) { toast(err.message, 'err'); }
+    }}>
+      <input className="si" style={inputStyle} required placeholder="用品编码" value={ppeForm.item_code} onChange={e => setPpeForm({ ...ppeForm, item_code: e.target.value })} />
+      <input className="si" style={inputStyle} required placeholder="用品名称" value={ppeForm.item_name} onChange={e => setPpeForm({ ...ppeForm, item_name: e.target.value })} />
+      <input className="si" style={inputStyle} placeholder="尺码" value={ppeForm.size} onChange={e => setPpeForm({ ...ppeForm, size: e.target.value })} />
+      <input className="si" style={inputStyle} type="number" min="1" required value={ppeForm.quantity} onChange={e => setPpeForm({ ...ppeForm, quantity: e.target.value })} />
+      <input className="si" style={inputStyle} type="date" required value={ppeForm.issued_on} onChange={e => setPpeForm({ ...ppeForm, issued_on: e.target.value })} />
+      <label style={inputStyle}><input type="checkbox" checked={ppeForm.required} onChange={e => setPpeForm({ ...ppeForm, required: e.target.checked })} /> 必需</label>
+      <button className="btn" type="submit">登记发放</button>
+    </form>
+    {ppe.length === 0 ? <div className="tm">暂无安全用品发放记录。</div> : ppe.map(row => <div key={row.id} className="ab" style={{ justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--bd)' }}>
+      <span>{row.item_name} ({row.item_code}) · {row.size || '无尺码'} × {row.quantity} · {row.issued_on} · {row.status}{row.acknowledged_at ? ' · 已签收 ' + row.acknowledged_by : ''}</span>
+      <span>{row.status === 'issued' && !row.acknowledged_at && <button className="btn" onClick={async () => { try { await api('/api/v1/hr/ppe-issues/' + row.id + '/acknowledge', { method: 'POST', token }); await load(); } catch (err) { toast(err.message, 'err'); } }}>确认签收</button>}
+      {row.status === 'issued' && <button className="btn" style={{ marginLeft: 6 }} onClick={async () => { try { await api('/api/v1/hr/ppe-issues/' + row.id, { method: 'PATCH', body: { status: 'returned' }, token }); await load(); } catch (err) { toast(err.message, 'err'); } }}>登记归还</button>}</span>
     </div>)}
   </div>;
 }

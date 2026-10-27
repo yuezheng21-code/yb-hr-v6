@@ -257,3 +257,24 @@ class MonthlyRewardPointAccrual(Base):
     decision_note: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
+class EmployeePPEIssue(Base):
+    """Traceable issue and acknowledgement record for employee protective equipment."""
+    __tablename__ = "employee_ppe_issues"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    item_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    item_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    size: Mapped[Optional[str]] = mapped_column(String(30))
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    warehouse_code: Mapped[Optional[str]] = mapped_column(String(10))
+    issued_on: Mapped[date] = mapped_column(Date, nullable=False, default=date.today)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="issued", index=True)
+    required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    acknowledged_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    acknowledged_by: Mapped[Optional[str]] = mapped_column(String(100))
+    issued_by: Mapped[Optional[str]] = mapped_column(String(100))
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
