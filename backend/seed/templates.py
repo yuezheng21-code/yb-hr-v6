@@ -178,4 +178,82 @@ ______________________________
 {{company.representative}}
 """,
     },
+    {
+        "code": "AV_PROBEARBEIT",
+        "name": "Befristeter Probearbeitsvertrag（有薪限期试工合同）",
+        "category": "contract",
+        "language": "de",
+        "description": "用于候选人实际执行生产性工作或接受排班管理的有薪限期劳动合同。须在开工前完成书面签署、核验适用工资及社保申报；固定期限、提前解约条款及适用集体协议应经专业审核。" + LEGAL_NOTE,
+        "body": """# Befristeter Arbeitsvertrag zur Erprobung
+
+Zwischen **{{company.name}}**, {{company.address}}, vertreten durch {{company.representative}} – nachfolgend „Arbeitgeber“ –
+
+und
+
+**{{employee.name}}**, geboren am {{employee.birth_date}}, wohnhaft in {{employee.address}} – nachfolgend „Arbeitnehmer/in“ –
+
+wird folgender befristeter Arbeitsvertrag geschlossen:
+
+## § 1 Beginn und Befristung
+Das Arbeitsverhältnis beginnt am **{{contract.start_date}}** und endet mit Ablauf des **{{contract.end_date}}**, ohne dass es einer Kündigung bedarf. Die Befristung erfolgt zum Zweck der Erprobung gemäß § 14 Abs. 1 Nr. 5 TzBfG. Die Vertragsparteien bestätigen, dass sie die rechtlichen Voraussetzungen der Befristung vor Unterzeichnung geprüft haben.
+
+**Wichtig:** Dieser Vertrag muss vor Aufnahme der Arbeit von beiden Parteien in der gesetzlich erforderlichen Form unterzeichnet sein. Die vereinbarte Befristung ist ohne wirksame Form möglicherweise unwirksam.
+
+## § 2 Tätigkeit und Einsatzort
+Der/Die Arbeitnehmer/in wird befristet als **{{contract.position}}** beschäftigt. Einsatzort ist **{{contract.warehouse_code}} / {{einsatzort|vollständige Anschrift des Lagers}}**. Zu den Aufgaben gehören: **{{aufgaben|konkrete Tätigkeitsbeschreibung}}**. Änderungen des Einsatzes bedürfen der arbeitsvertraglichen und gesetzlichen Zulässigkeit.
+
+## § 3 Arbeitszeit
+Die regelmäßige Arbeitszeit beträgt **{{contract.weekly_hours}} Stunden pro Woche**. Die Lage der Arbeitszeit und Pausen richten sich nach dem vorab bekanntgegebenen Schichtplan und den gesetzlichen Vorgaben. Beginn und Ende jeder Arbeitszeit sind vollständig zu erfassen. Überstunden dürfen nur nach vorheriger Anordnung oder Genehmigung geleistet werden und werden nach den anwendbaren gesetzlichen, tariflichen und vertraglichen Regeln vergütet oder ausgeglichen.
+
+## § 4 Vergütung
+Der/Die Arbeitnehmer/in erhält **{{contract.hourly_rate}} EUR brutto je Arbeitsstunde**. Der Arbeitgeber prüft vor Vertragsabschluss, dass mindestens der am Beschäftigungsort und Beschäftigungsdatum geltende gesetzliche Mindestlohn sowie gegebenenfalls ein höherer Branchen- oder Tariflohn gezahlt wird. Die Abrechnung erfolgt monatlich; Auszahlung auf das vom/von der Arbeitnehmer/in benannte Konto.
+
+## § 5 Probezeit und Kündigung während der Befristung
+Die Parteien vereinbaren für dieses kurze Erprobungsarbeitsverhältnis eine Probezeit vom **{{probezeit_von|Beginn}}** bis **{{probezeit_bis|Ende}}**. Dauer und Kündigungsfrist müssen zur Vertragsdauer und Tätigkeit passen. Die Parteien vereinbaren ausdrücklich, dass das Arbeitsverhältnis während der Befristung ordentlich gekündigt werden kann. Es gelten die hierfür anwendbaren gesetzlichen oder tariflichen Kündigungsfristen: **{{kuendigungsfrist|konkrete Frist nach Prüfung}}**. Das Recht zur außerordentlichen Kündigung aus wichtigem Grund bleibt unberührt.
+
+## § 6 Urlaub, Arbeitsverhinderung und weitere Bedingungen
+Der Urlaubsanspruch richtet sich nach dem Bundesurlaubsgesetz und gegebenenfalls anwendbaren Tarifregelungen und wird für die Beschäftigungsdauer anteilig berechnet. Arbeitsverhinderung ist unverzüglich mitzuteilen. Weitere wesentliche Arbeitsbedingungen: **{{weitere_bedingungen|Angaben oder „keine“}}**.
+
+## § 7 Sicherheit und Arbeitsaufnahme
+Vor Aufnahme der jeweiligen Tätigkeit erhält der/die Arbeitnehmer/in die erforderliche arbeitsplatz- und tätigkeitsbezogene Sicherheitsunterweisung in einer verständlichen Sprache. Erforderliche persönliche Schutzausrüstung wird bereitgestellt; Erhalt und Einweisung werden dokumentiert. Tätigkeiten, für die eine Qualifikation oder gesonderte betriebliche Freigabe erforderlich ist, dürfen erst nach deren Nachweis und Freigabe ausgeübt werden. Die Unterweisungs- und Ausrüstungsnachweise werden zusätzlich im betrieblichen Onboarding dokumentiert.
+
+## § 8 Schlussbestimmungen
+Auf das Arbeitsverhältnis finden folgende Tarifverträge, Betriebsvereinbarungen oder sonstige Regelungen Anwendung: **{{tarifregelungen|konkrete Bezeichnung oder „keine“}}**. Änderungen und Ergänzungen bedürfen der gesetzlich erforderlichen Form. Im Übrigen gelten die gesetzlichen Vorschriften.
+
+{{company.address}}, den {{today}}
+
+______________________________          ______________________________
+Arbeitgeber                                        Arbeitnehmer/in ({{employee.name}})
+
+**HR-Prüfpunkte vor Ausgabe:** Parteien und Arbeitgeberrolle; Befristungsgrund und Vorbeschäftigung; Einsatzort und Tätigkeit; konkrete Arbeitszeit und Vergütung; Tarif-/AÜG-Anwendbarkeit; anteiliger Urlaub; wirksame Befristungsform; Kündigungsregelung; Sozialversicherung/Sofortmeldung; Mindestlohn am tatsächlichen Arbeitsdatum. Dieser Mustervertrag ersetzt keine Einzelfallprüfung.
+""",
+    },
+    {
+        "code": "SCHNUPPERTAG",
+        "name": "Bestätigung Schnuppertag / Einfühlungsverhältnis（岗位了解日确认单）",
+        "category": "other",
+        "language": "de",
+        "description": "仅适用于观察、参观、问答等非生产性岗位了解活动；不得安排实际产出、顶岗或纳入正常排班。实际劳动须改用有薪合同。" + LEGAL_NOTE,
+        "body": """# Bestätigung eines Schnuppertags / Einfühlungsverhältnisses
+
+Unternehmen: **{{company.name}}**, {{company.address}}
+Interessent/in: **{{employee.name}}**, wohnhaft in {{employee.address}}
+Bereich / Lager: **{{warehouse|Lager und vollständige Anschrift}}
+Ansprechperson: **{{ansprechperson|Name und Funktion}}
+Datum und Zeit: **{{datum_uhrzeit|Datum, Beginn und Ende}}
+
+Der Schnuppertag dient ausschließlich dazu, den Betrieb, das Team und das Tätigkeitsumfeld kennenzulernen. Es wird kein Arbeitsverhältnis begründet und keine Verpflichtung zur Erbringung einer Arbeitsleistung vereinbart. Die Teilnahme umfasst ausschließlich Beobachtung, Erläuterungen, Fragen und – soweit freigegeben – eine begleitete Besichtigung.
+
+Es werden keine produktiven Aufgaben, keine reguläre Schicht, keine Vertretung und keine Tätigkeiten mit Arbeitsoutput übernommen. Der/die Interessent/in erhält keine Weisungen zur Erledigung betrieblicher Aufträge. Sobald eine produktive Arbeitsleistung, Eingliederung in den Arbeitsablauf oder Schichtarbeit erforderlich wäre, wird die Tätigkeit unterbrochen und vorab ein gesonderter bezahlter Arbeitsvertrag geschlossen.
+
+Vor dem Betreten betrieblicher Gefahrenbereiche werden die örtlichen Sicherheitsregeln erklärt. Vorgeschriebene Besucherschutzausrüstung wird für die Dauer des Besuchs ausgegeben und dokumentiert; der/die Interessent/in bleibt begleitet. Die Teilnahme an der Besichtigung ersetzt keine Unterweisung für eine spätere Beschäftigung.
+
+Eine freiwillige Erstattung notwendiger Fahrt- oder Verpflegungskosten ist keine Vergütung für Arbeitsleistung: **{{kostenerstattung|keine / Art und Höchstbetrag}}**.
+
+______________________________          ______________________________
+Unternehmen / Ansprechperson             Interessent/in
+
+Datum: ______________________
+""",
+    },
 ]
