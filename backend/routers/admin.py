@@ -151,11 +151,14 @@ def create_user(
         raise HTTPException(409, f"Username '{body.username}' already exists")
     if len(body.password) < 6:
         raise HTTPException(400, "密码至少 6 位")
+    if body.email and db.scalar(select(User.id).where(func.lower(User.email) == body.email)):
+        raise HTTPException(409, "该邮箱已关联其他账号")
     hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
     new_user = User(
         username=body.username,
         password_hash=hashed,
         display_name=body.display_name,
+        email=body.email,
         role=body.role,
         account_category=body.account_category,
         lang=body.lang,
@@ -195,6 +198,12 @@ def update_user(
     if user_id == user.id and (body.is_active is False or (body.role is not None and body.role != "admin")):
         raise HTTPException(400, "不能停用自己或修改自己的管理员角色")
     update_data = body.model_dump(exclude_unset=True)
+    if update_data.get("email"):
+        duplicate_email = db.scalar(select(User.id).where(
+            func.lower(User.email) == update_data["email"], User.id != user_id
+        ))
+        if duplicate_email:
+            raise HTTPException(409, "该邮箱已关联其他账号")
     raw_password = update_data.pop("password", None)
     employee_id_marker = object()
     employee_id = update_data.pop("employee_id", employee_id_marker)
@@ -444,6 +453,7 @@ def _user_dict(u: User, employee_id: Optional[int] = None) -> dict:
         "id": u.id,
         "username": u.username,
         "display_name": u.display_name,
+        "email": u.email,
         "role": u.role,
         "account_category": u.account_category,
         "manager_user_id": u.manager_user_id,
