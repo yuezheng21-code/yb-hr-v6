@@ -4,6 +4,7 @@ import { useToast } from '../../context/ToastContext.jsx';
 import { Loading } from '../../components/Spinner.jsx';
 import { useListTools, ListToolbar } from '../../components/ListTools.jsx';
 import { ROLE_META, ROLES, initials, timeAgo } from './shared.js';
+import HRAccountProvisioner from './HRAccountProvisioner.jsx';
 
 const LANGS = [['zh', '中文'], ['en', 'English'], ['de', 'Deutsch'], ['tr', 'Türkçe'], ['ar', 'العربية'],
   ['hu', 'Magyar'], ['vi', 'Tiếng Việt'], ['pl', 'Polski']];
@@ -16,6 +17,7 @@ const ACCOUNT_CATEGORIES = [
   ['supplier', '供应商'],
   ['applicant', '应聘者'],
   ['probationary_worker', '试用工'],
+  ['temporary_worker', '临时工'],
   ['unassigned', '待分配'],
   ['terminated', '已离职'],
 ];
@@ -109,7 +111,8 @@ export default function Users({ token, user }) {
     { label: '创建', value: 'created_at', type: 'date' },
   ];
 
-  if (user?.role !== 'admin') return <div className="mz-empty">仅管理员可访问</div>;
+  if (user?.role === 'hr') return <HRAccountProvisioner token={token} />;
+  if (user?.role !== 'admin') return <div className="mz-empty">仅管理员或人事可访问</div>;
 
   const openNew = () => setDrawer({ mode: 'new', form: { ...EMPTY } });
   const openEdit = (u) => setDrawer({

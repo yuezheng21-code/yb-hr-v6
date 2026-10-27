@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { LogIn, LogOut } from 'lucide-react';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { hasPermission } from '../services/permissions.js';
+import CameraScanButton from '../components/CameraScanButton.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -36,9 +37,6 @@ export default function Clock({ token, user }) {
   const [punching, setPunching] = useState(false);
   const [locationStatus, setLocationStatus] = useState('');
   const [scannedWarehouse, setScannedWarehouse] = useState('');
-  const [scanning, setScanning] = useState(false);
-  const videoRef = useRef(null);
-  const scanTimer = useRef(null);
   const [opTypes, setOpTypes] = useState([]);
   const [mine, setMine] = useState(null);
   const [rep, setRep] = useState({ op_type_id: '', qty: '', hours: '', ref_no: '' });
@@ -125,49 +123,6 @@ export default function Clock({ token, user }) {
   const last = logs[logs.length - 1];
   const isIn = last?.clock_type === 'in';
 
-  const stopScanner = () => {
-    if (scanTimer.current) window.clearInterval(scanTimer.current);
-    scanTimer.current = null;
-    const stream = videoRef.current?.srcObject;
-    stream?.getTracks().forEach(track => track.stop());
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setScanning(false);
-  };
-
-  useEffect(() => () => {
-    if (scanTimer.current) window.clearInterval(scanTimer.current);
-    videoRef.current?.srcObject?.getTracks().forEach(track => track.stop());
-  }, []);
-
-  const scanWarehouse = async () => {
-    if (!('BarcodeDetector' in window)) {
-      showToast('当前浏览器不支持二维码扫码，请手动输入仓库码', 'err');
-      return;
-    }
-    try {
-      const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-      videoRef.current.srcObject = stream;
-      await videoRef.current.play();
-      setScanning(true);
-      scanTimer.current = window.setInterval(async () => {
-        try {
-          const codes = await detector.detect(videoRef.current);
-          const raw = codes?.[0]?.rawValue || '';
-          const match = raw.match(/^YBHR_CLOCK:([A-Z0-9_-]+)$/i);
-          if (match) {
-            setScannedWarehouse(match[1].toUpperCase());
-            showToast('已选择仓库 ' + match[1].toUpperCase());
-            stopScanner();
-          }
-        } catch (_) { /* wait for the next camera frame */ }
-      }, 350);
-    } catch (error) {
-      showToast(error.message || '无法开启摄像头，请检查浏览器权限', 'err');
-      stopScanner();
-    }
-  };
-
   const punch = async (clockType) => {
     if (!scannedWarehouse) {
       showToast('请先扫描仓库固定打卡码', 'err');
@@ -208,11 +163,10 @@ export default function Clock({ token, user }) {
           <div style={{ width:'100%',maxWidth:400,marginBottom:14,padding:14,border:'1px solid var(--bd)',borderRadius:12,background:'var(--bg2)' }}>
             <div className="fw6" style={{ marginBottom:6 }}>先扫描当前仓库固定打卡码</div>
             <div className="tm" style={{ fontSize:11,marginBottom:8 }}>跨仓支援请在每个仓库分别扫码，上下班记录会关联到对应仓库和有效派工。</div>
-            <div style={{ display:'flex',gap:8 }}>
-              <button className="b bga" type="button" onClick={scanWarehouse} disabled={scanning}>{scanning ? '正在扫码…' : '扫描仓库二维码'}</button>
+            <div style={{ display:'flex',gap:8,alignItems:'center' }}>
+              <CameraScanButton title="扫描仓库二维码" onScan={raw => { const match = String(raw).trim().match(/^YBHR_CLOCK:([A-Z0-9_-]+)$/i); if (!match) { showToast('二维码不是有效的仓库打卡码', 'err'); return; } setScannedWarehouse(match[1].toUpperCase()); showToast('已选择仓库 ' + match[1].toUpperCase()); }} />
               <input className="fi" aria-label="仓库码" placeholder="仓库码" value={scannedWarehouse} onChange={e => setScannedWarehouse(e.target.value.toUpperCase())} />
             </div>
-            <div style={{ marginTop:10,display:scanning ? 'block' : 'none' }}><video ref={videoRef} muted playsInline style={{ width:'100%',maxHeight:220,objectFit:'cover',borderRadius:8 }} /><button className="b bgs" type="button" onClick={stopScanner}>停止扫码</button></div>
             {scannedWarehouse && <div className="tm" style={{ fontSize:11,marginTop:6 }}>当前选择：{scannedWarehouse} <button className="mz-link" type="button" onClick={() => setScannedWarehouse('')}>清除</button></div>}
           </div>
           <button
@@ -268,7 +222,7 @@ export default function Clock({ token, user }) {
                   <input className="fi" type="number" min="0.01" step="any" inputMode="decimal" placeholder="完成数量" value={rep.qty} onChange={e => setRep({ ...rep, qty: e.target.value })} />
                   <input className="fi" type="number" min="0" max="24" step="0.25" inputMode="decimal" placeholder="作业工时（小时）" value={rep.hours} onChange={e => setRep({ ...rep, hours: e.target.value })} />
                 </div>
-                <input className="fi" placeholder="单号/柜号（可选）" value={rep.ref_no} onChange={e => setRep({ ...rep, ref_no: e.target.value })} />
+                <div style={{ display:'flex',gap:6,alignItems:'center' }}><input className="fi" style={{ flex:1,minWidth:0 }} placeholder="单号/柜号（可选）" value={rep.ref_no} onChange={e => setRep({ ...rep, ref_no: e.target.value })} /><CameraScanButton title="扫描单号/柜号" onScan={value => setRep(current => ({ ...current, ref_no: value }))} /></div>
                 <button className="b bga" type="button" onClick={submitReport}>提交个人报工</button>
               </div>
               {mine.today.length > 0 ? (

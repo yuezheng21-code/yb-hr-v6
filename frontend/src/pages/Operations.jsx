@@ -8,6 +8,7 @@ import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 import StaffChangeCenter from '../components/StaffChangeCenter.jsx';
 import ExceptionTickets from '../components/ExceptionTickets.jsx';
 import Sop from './Sop.jsx';
+import CameraScanButton from '../components/CameraScanButton.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => today().slice(0, 8) + '01';
@@ -302,9 +303,9 @@ function EntryTab({ token, user, types, emps, canViewEfficiency, onDone }) {
         <div className="fg"><label className="fl">客户</label>
           <input className="fi" value={head.client} onChange={e => setHead({ ...head, client: e.target.value })} placeholder="Amazon / TEMU / ..." /></div>
         <div className="fg"><label className="fl">单号/波次/柜号/项目号</label>
-          <input className="fi" value={head.ref_no} onChange={e => setHead({ ...head, ref_no: e.target.value })} /></div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input className="fi" style={{ flex: 1, minWidth: 0 }} value={head.ref_no} onChange={e => setHead({ ...head, ref_no: e.target.value })} /><CameraScanButton title="扫描单号/波次/柜号" onScan={value => setHead(current => ({ ...current, ref_no: value }))} /></div></div>
         <div className="fg"><label className="fl">筛选员工</label>
-          <input className="fi" value={filter} onChange={e => setFilter(e.target.value)} placeholder="姓名/工号/仓库代码" /></div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input className="fi" style={{ flex: 1, minWidth: 0 }} value={filter} onChange={e => setFilter(e.target.value)} placeholder="姓名/工号/仓库代码" /><CameraScanButton title="扫描员工工号/仓库码" onScan={setFilter} /></div></div>
       </div>
       {opType && <div className="tm" style={{ fontSize: 11, margin: '6px 0' }}>
         单位：{opType.unit} · {canViewEfficiency && <>标准UPH：{opType.standard_uph || '不计效率'} · </>}计件单价：€{opType.piece_rate}

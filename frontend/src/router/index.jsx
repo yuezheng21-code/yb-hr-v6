@@ -56,6 +56,6 @@ export const NAV_ITEMS = [
   { key: 'admin_flows', icon: FileText, label: '部门流转 / 行政协调', roles: ['admin','hr','fin','mgr','wh'] },
   { key: 'admin_workspace', icon: ClipboardList, label: '行政工作台',        roles: ['admin'] },
   { key: 'admin',           icon: Gauge, labelKey: 'nav.admin',            roles: ['admin'] },
-  { key: 'users',           icon: UserCog, labelKey: 'nav.users',            roles: ['admin'] },
+  { key: 'users',           icon: UserCog, labelKey: 'nav.users',            roles: ['admin','hr'] },
   { key: 'settings',        icon: Settings, labelKey: 'nav.settings',         roles: ['admin'] },
 ];

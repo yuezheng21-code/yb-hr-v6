@@ -6,6 +6,7 @@ import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
+import CameraScanButton from '../components/CameraScanButton.jsx';
 
 function parseWorkerCount(worker_ids) {
   if (!worker_ids) return 0;
@@ -164,7 +165,7 @@ export default function Containers({ token, user }) {
         >
           <div className="fr">
             <div className="fg"><label className="fl">{t('ct.f_no')}</label>
-              <input className="fi" value={form.container_no} onChange={e => setForm({ ...form, container_no: e.target.value })} autoFocus />
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input className="fi" style={{ flex: 1, minWidth: 0 }} value={form.container_no} onChange={e => setForm({ ...form, container_no: e.target.value })} autoFocus /><CameraScanButton title="扫描柜号" onScan={value => setForm(current => ({ ...current, container_no: value }))} /></div>
             </div>
             <div className="fg"><label className="fl">{t('ct.f_type')}</label>
               <select className="fsl" value={form.container_type} onChange={e => setForm({ ...form, container_type: e.target.value })}>
