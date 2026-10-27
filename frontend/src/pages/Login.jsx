@@ -82,6 +82,7 @@ export default function Login({ onLogin, srvReady = true, srvStatus = '', srvErr
           {loading ? <Spinner /> : t('login.btn')}
         </button>
         <div style={{ marginTop:10,fontSize:11,color:'var(--tx3)',textAlign:'center' }}>{t('login.hint')}</div>
+        <div style={{ marginTop:8,fontSize:12,textAlign:'center' }}><a href="/forgot-password" style={{ color:'var(--ac)',textDecoration:'none' }}>忘记密码？通过关联邮箱重置</a></div>
 
         {err && <div style={{ marginTop:8,fontSize:11,color:'var(--rd)',textAlign:'center' }}>{err}</div>}
       </div>
