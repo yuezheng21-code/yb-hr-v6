@@ -177,8 +177,7 @@ ______________________________
 {{company.name}}
 {{company.representative}}
 """,
-    },,
-
+    },
     {
         "code": "AV_PROBEARBEIT",
         "name": "Befristeter Probearbeitsvertrag（有薪限期试工合同）",
