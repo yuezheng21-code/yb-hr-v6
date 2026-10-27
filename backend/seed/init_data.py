@@ -400,7 +400,6 @@ def run_seed(db: Session) -> None:
             sup = Supplier(**sup_fields)
             db.add(sup)
     db.flush()
-    seed_qa_lifecycle_data(db, day, own_a, own_b, own_c, emp_a, emp_b, sup_a, sup_b, customers)
     for u in USERS:
         if u.get("bound_supplier_code"):
             account = db.scalar(select(User).where(User.username == u["username"]))
@@ -668,6 +667,7 @@ def seed_qa_activity(db: Session) -> None:
             worker_status="pending", client_status="pending", employer_status="pending",
             status="pending"))
     db.flush()
+    seed_qa_lifecycle_data(db, day, own_a, own_b, own_c, emp_a, emp_b, sup_a, sup_b, customers)
 
 def seed_qa_lifecycle_data(db: Session, day: date, own_a: Employee, own_b: Employee, own_c: Employee,
                            emp_a: Employee, emp_b: Employee, sup_a: Supplier, sup_b: Supplier,
