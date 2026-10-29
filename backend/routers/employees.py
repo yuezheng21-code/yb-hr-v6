@@ -161,7 +161,7 @@ def _apply_row_filter(stmt, user: User):
     return scoped_employees(stmt, user)
 
 
-@router.get("", response_model=list[EmployeeOut])
+@router.get("")  # role-minimised EmployeeOut dicts (see _strip_sensitive)
 def list_employees(
     status: Optional[str] = Query(None),
     biz_line: Optional[str] = Query(None),
@@ -234,7 +234,7 @@ def export_employees(
     )
 
 
-@router.post("", response_model=EmployeeOut, status_code=201)
+@router.post("", status_code=201)
 def create_employee(
     body: EmployeeCreate,
     user: User = Depends(get_current_user),
@@ -274,7 +274,7 @@ def create_employee(
     return _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
 
 
-@router.get("/{emp_id}", response_model=EmployeeOut)
+@router.get("/{emp_id}")
 def get_employee(
     emp_id: int,
     user: User = Depends(get_current_user),
@@ -285,7 +285,7 @@ def get_employee(
     return _strip_sensitive(d, user.role)
 
 
-@router.put("/{emp_id}", response_model=EmployeeOut)
+@router.put("/{emp_id}")
 def update_employee(
     emp_id: int,
     body: EmployeeUpdate,

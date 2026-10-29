@@ -15,10 +15,10 @@ const INV_STATUS = { draft: ['草稿', 'var(--tx3)'], issued: ['已开具', 'var
 
 const TABS = [
   ['payslips', '工资条', ['admin', 'fin', 'hr']],
-  ['suppliers', '供应商结算单', ['admin', 'fin', 'hr', 'mgr', 'sup']],
-  ['invoices', '甲方账单', ['admin', 'fin', 'mgr']],
+  ['suppliers', '供应商结算单', ['admin', 'fin', 'hr', 'sup']],
+  ['invoices', '甲方账单', ['admin', 'fin']],
   ['documents', '费用与票据', ['admin', 'fin']],
-  ['customers', '客户', ['admin', 'fin', 'mgr']],
+  ['customers', '客户', ['admin', 'fin']],
   ['datev', 'DATEV / 税务', ['admin', 'fin', 'hr']],
 ];
 

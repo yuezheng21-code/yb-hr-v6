@@ -23,7 +23,8 @@ from backend.services.access import effective_warehouse_codes
 
 router = APIRouter(prefix="/api/v1/warehouses", tags=["warehouses"])
 
-WAREHOUSE_READ_ROLES = {"admin", "hr", "fin", "mgr", "wh", "sup", "worker"}
+WAREHOUSE_READ_ROLES = {"admin", "hr", "fin", "mgr", "wh", "sup", "worker",
+                        "operations_director", "regional_manager", "warehouse_manager", "team_leader"}
 RATE_READ_ROLES = {"admin", "fin", "mgr"}
 
 

@@ -17,9 +17,9 @@ from datetime import date
 
 
 def _time_to_minutes(t: str) -> int:
-    """'HH:MM' → minutes from midnight."""
+    """'HH:MM' or 'HH:MM:SS' → minutes from midnight."""
     try:
-        h, m = t.split(":")
+        h, m = str(t).strip().split(":")[:2]  # accepts "HH:MM" and "HH:MM:SS"
         return int(h) * 60 + int(m)
     except Exception:
         return 0
@@ -50,6 +50,8 @@ def calc_shift_bonus_rate(work_date: date, start_time: str = "08:00", end_time: 
     night_start = 22 * 60           # 22:00
     night_end = 6 * 60 + 24 * 60   # 06:00 next day = 30*60
     overlap = min(end_m, night_end) - max(start_m, night_start)
+    # shifts starting after midnight overlap the early part of the night window (00:00–06:00)
+    overlap = max(overlap, min(end_m, 6 * 60) - start_m)
     if overlap > 0:
         bonus += 0.25  # +25%
 
@@ -60,7 +62,9 @@ def compute_hours(start_time: str, end_time: str, break_minutes: int = 0) -> flo
     """Compute effective work hours from start/end times."""
     start_m = _time_to_minutes(start_time)
     end_m = _time_to_minutes(end_time)
-    if end_m <= start_m:
+    if end_m == start_m:
+        return 0.0  # identical start/end is a data-entry error, not a 24h shift
+    if end_m < start_m:
         end_m += 24 * 60  # overnight shift
     net_minutes = end_m - start_m - break_minutes
     return round(max(0.0, net_minutes / 60), 2)

@@ -6,7 +6,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -299,22 +299,28 @@ def _apply_assignment(
         supplier = db.get(Supplier, body.supplier_id)
         if supplier is None or supplier.status != "active":
             raise HTTPException(422, "The selected subcontractor is inactive or missing")
+    # Who/what/from-when is fixed once operational records point at the assignment; the end date,
+    # duration and planned hours stay editable so an assignment can be ended or extended.
     identity_changed = bool(assignment.id) and any((
         assignment.employee_id != body.employee_id,
         assignment.work_package_id != body.work_package_id,
         assignment.employer_type != body.employer_type,
         assignment.supplier_id != body.supplier_id,
         assignment.effective_from != body.effective_from,
-        assignment.effective_until != body.effective_until,
-        assignment.project_duration != body.project_duration,
-        float(assignment.planned_weekly_hours or 0) != body.planned_weekly_hours,
     ))
+    if assignment.id and body.effective_until and body.effective_until != assignment.effective_until:
+        last_used = max([d for d in (
+            db.scalar(select(func.max(Timesheet.work_date)).where(Timesheet.work_assignment_id == assignment.id)),
+            db.scalar(select(func.max(ClockEvent.work_date)).where(ClockEvent.work_assignment_id == assignment.id)),
+            db.scalar(select(func.max(OperationLog.work_date)).where(OperationLog.work_assignment_id == assignment.id)),
+        ) if d], default=None)
+        if last_used and body.effective_until < last_used:
+            raise HTTPException(409, f"End date cannot be before the last recorded work day ({last_used.isoformat()})")
     if identity_changed:
         referenced = any((
             db.scalar(select(Timesheet.id).where(Timesheet.work_assignment_id == assignment.id).limit(1)),
             db.scalar(select(ClockEvent.id).where(ClockEvent.work_assignment_id == assignment.id).limit(1)),
             db.scalar(select(OperationLog.id).where(OperationLog.work_assignment_id == assignment.id).limit(1)),
-            db.scalar(select(ContainerRecord.id).where(ContainerRecord.work_assignment_id == assignment.id).limit(1)),
             db.scalar(select(VerificationCase.id).where(VerificationCase.work_assignment_id == assignment.id).limit(1)),
         ))
         if referenced:
@@ -390,7 +396,7 @@ def _scope_target_label(db: Session, assignment: StaffScopeAssignment) -> str:
         customer = db.get(Customer, assignment.customer_id)
         return customer.name if customer else "客户 #" + str(assignment.customer_id)
     if assignment.scope_type == "warehouse":
-        warehouse = db.get(Warehouse, assignment.warehouse_code)
+        warehouse = db.scalar(select(Warehouse).where(Warehouse.code == assignment.warehouse_code))
         return (warehouse.name + " · " + warehouse.code) if warehouse else str(assignment.warehouse_code)
     package = db.get(WorkPackage, assignment.work_package_id)
     return (package.package_no + " · " + package.name) if package else "工作包 #" + str(assignment.work_package_id)

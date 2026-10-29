@@ -52,6 +52,12 @@ DEFAULTS: dict[str, Any] = {
     "datev_account_length": 4,        # Sachkontenlänge from the DATEV mandate
     "datev_revenue_account": "8400",       # 19% 营业收入（SKR03 8400 / SKR04 4400）
     "datev_revenue_rc_account": "8337",    # § 13b 反向征收收入（SKR03 8337 / SKR04 4337）
+    # Revenue accounts per invoice tax treatment; empty = not configured → EXTF export refuses those invoices.
+    "datev_revenue_reduced_account": "8300",   # 7% 营业收入（SKR03 8300 / SKR04 4300）
+    "datev_revenue_ic_account": "",            # 欧盟内免税交付（e.g. SKR03 8125 / SKR04 4125）
+    "datev_revenue_export_account": "",        # 出口免税交付（e.g. SKR03 8120 / SKR04 4120）
+    "datev_revenue_exempt_account": "",        # 其他免税收入（§ 4 UStG，请按税务师确认）
+    "datev_revenue_no_vat_account": "",        # 不征税收入（nicht steuerbar，请按税务师确认）
     "datev_expense_account": "4780",       # 外包人工/劳务费用（SKR03 4780 / SKR04 6780）
     "datev_expense_bu": "9",               # 进项税 19% BU-Schlüssel
     "datev_debitor_start": 10000,

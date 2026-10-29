@@ -1057,7 +1057,12 @@ def vacation_balances(
     leave_map = {}
     for leave in leaves:
         key = leave.employee_id
-        status = "used" if leave.status == "approved" else "pending"
+        if leave.status == "approved":
+            status = "used"
+        elif leave.status in {"requested", "pending"}:
+            status = "pending"
+        else:
+            continue  # rejected / cancelled requests don't reduce the balance
         bucket = leave_map.setdefault(key, {"used": 0.0, "pending": 0.0})
         bucket[status] += float(leave.days or 0)
     pending_requests = _pending_vacation_request_days(
@@ -1119,7 +1124,7 @@ def time_account_entries(employee_id: Optional[int] = None, status: Optional[str
                          user: User = Depends(get_current_user), db=Depends(get_db)):
     require_permission(user, "hr.time.read")
     stmt = select(TimeAccountEntry).order_by(TimeAccountEntry.entry_date.desc(), TimeAccountEntry.id.desc())
-    ids = [row.id for row in db.scalars(scoped_employees(select(Employee.id), user)).all()]
+    ids = list(db.scalars(scoped_employees(select(Employee.id), user)).all())
     if employee_id:
         _employee_scope(db, employee_id, user, "hr.time.read")
         stmt = stmt.where(TimeAccountEntry.employee_id == employee_id)

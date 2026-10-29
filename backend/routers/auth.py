@@ -7,6 +7,7 @@ POST /api/v1/auth/refresh  — (placeholder)
 """
 from __future__ import annotations
 from datetime import datetime
+from typing import Optional
 import base64
 import binascii
 import hashlib
@@ -23,7 +24,7 @@ from backend.database import get_db
 from backend.models.user import User
 from backend.schemas.user import LoginIn, TokenOut, UserOut, ChangePasswordIn, PasswordResetRequest, PasswordResetConfirm
 from backend.services.mailer import send_password_reset_email
-from backend.middleware.auth import SESSION_COOKIE_NAME, create_access_token, get_current_user
+from backend.middleware.auth import SESSION_COOKIE_NAME, SESSION_MAX_AGE_SECONDS, get_current_user, token_for
 from backend.services import login_guard
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -73,6 +74,14 @@ def _read_reset_token(token: str) -> tuple[int, str]:
     except (ValueError, TypeError, UnicodeDecodeError, binascii.Error):
         raise HTTPException(status_code=400, detail="重置链接无效或已过期")
 
+def _user_out(user: User) -> UserOut:
+    """The frontend gates UI on `permissions`: send the effective set (role matrix + delegated grants)."""
+    from backend.services.access import permissions as effective_permissions
+    out = UserOut.model_validate(user)
+    out.permissions = sorted(effective_permissions(user))
+    return out
+
+
 def _is_secure_request(request: Request) -> bool:
     forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
     return request.url.scheme == "https" or forwarded_proto == "https"
@@ -106,14 +115,14 @@ def login(
     login_guard.success(key)
     user.last_login = datetime.utcnow()
     db.commit()
-    token = create_access_token({"sub": str(user.id), "role": user.role})
+    token = token_for(user)
     _set_session_cookie(response, request, token)
-    return TokenOut(access_token=token, user=UserOut.model_validate(user))
+    return TokenOut(access_token=token, user=_user_out(user))
 
 
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)):
-    return UserOut.model_validate(user)
+    return _user_out(user)
 
 
 @router.put("/password")
@@ -124,9 +133,21 @@ def change_password(
 ):
     if not _password_ok(user, body.old_password):
         raise HTTPException(status_code=400, detail="旧密码错误")
+    if len(body.new_password or "") < 8 or len(body.new_password.encode()) > 72:
+        raise HTTPException(status_code=400, detail="新密码长度需为 8–72 字节")
     user.password_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
     db.commit()
     return {"message": "密码已修改"}
+
+
+def _reset_page_url() -> Optional[str]:
+    """Public reset page. Never derived from the request Host header (an attacker controls it)."""
+    configured = os.environ.get("PASSWORD_RESET_URL", "").strip()
+    if configured:
+        return configured
+    origins = [o for o in (cfg.CORS_ORIGINS if isinstance(cfg.CORS_ORIGINS, (list, tuple)) else str(cfg.CORS_ORIGINS).split(","))
+               if o.strip() and o.strip() != "*"]
+    return f"{origins[0].strip().rstrip('/')}/reset-password" if origins else None
 
 
 def _deliver_password_reset_email(to_email: str, reset_url: str) -> None:
@@ -152,9 +173,11 @@ def request_password_reset(
         account = matches[0]
         try:
             token = _make_reset_token(account)
-            configured_url = os.environ.get("PASSWORD_RESET_URL", "").strip()
-            reset_page = configured_url or f"{str(request.base_url).rstrip('/')}/reset-password"
-            background_tasks.add_task(_deliver_password_reset_email, account.email, f"{reset_page}#token={token}")
+            reset_page = _reset_page_url()
+            if reset_page:
+                background_tasks.add_task(_deliver_password_reset_email, account.email, f"{reset_page}#token={token}")
+            else:
+                logger.error("Password reset email not sent: set PASSWORD_RESET_URL (or CORS_ORIGINS) to the public site URL")
         except Exception:
             # Do not expose account state or mail transport details to anonymous callers.
             logger.exception("Could not prepare password reset email")
@@ -178,7 +201,10 @@ def refresh_token(
     response: Response,
     user: User = Depends(get_current_user),
 ):
-    token = create_access_token({"sub": str(user.id), "role": user.role})
+    auth_time = getattr(request.state, "auth_time", None) or int(time.time())
+    if time.time() - auth_time > SESSION_MAX_AGE_SECONDS:
+        raise HTTPException(status_code=401, detail="会话已超过最长期限，请重新登录")
+    token = token_for(user, auth_time)
     _set_session_cookie(response, request, token)
     return {"access_token": token, "token_type": "bearer"}
 

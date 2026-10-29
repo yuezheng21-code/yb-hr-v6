@@ -426,8 +426,11 @@ def update_timesheet(
     ts = _get_scoped_timesheet(db, ts_id, user)
     if ts.approval_status not in {"draft", "rejected"}:
         raise HTTPException(400, "Only draft/rejected timesheets can be edited")
-    for k, v in body.model_dump(exclude_unset=True).items():
+    changes = body.model_dump(exclude_unset=True)
+    for k, v in changes.items():
         setattr(ts, k, v)
+    if "hours" not in changes and {"start_time", "end_time", "break_minutes"} & changes.keys():
+        ts.hours = 0.0  # recomputed from the new clock times below
     emp = db.get(Employee, ts.employee_id)
     if emp:
         _compute_and_set_amounts(ts, emp)

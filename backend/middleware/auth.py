@@ -3,6 +3,8 @@
 """
 from __future__ import annotations
 from datetime import datetime, timedelta
+import hashlib
+import time
 from typing import Optional
 import jwt
 from fastapi import Depends, HTTPException, Request, status
@@ -26,6 +28,20 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     expire = datetime.utcnow() + (expires_delta or timedelta(minutes=cfg.ACCESS_TOKEN_EXPIRE_MINUTES))
     to_encode["exp"] = expire
     return jwt.encode(to_encode, cfg.JWT_SECRET, algorithm=cfg.JWT_ALGORITHM)
+
+
+# A session can be refreshed, but never beyond this age since the original login.
+SESSION_MAX_AGE_SECONDS = 7 * 24 * 3600
+
+
+def password_fingerprint(user: User) -> str:
+    """Short digest of the stored password hash: changing/resetting the password invalidates old tokens."""
+    return hashlib.sha256((user.password_hash or "").encode()).hexdigest()[:16]
+
+
+def token_for(user: User, auth_time: Optional[int] = None) -> str:
+    return create_access_token({"sub": str(user.id), "role": user.role, "pv": password_fingerprint(user),
+                                "auth_time": int(auth_time or time.time())})
 
 
 def _decode_token(token: str) -> dict:
@@ -52,6 +68,10 @@ def get_current_user(
     user = db.get(User, int(user_id))
     if user is None or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
+    # Tokens issued before this check existed carry no "pv"; they simply expire within the session timeout.
+    if "pv" in payload and payload["pv"] != password_fingerprint(user):
+        raise HTTPException(status_code=401, detail="Session ended after a password change")
+    request.state.auth_time = int(payload.get("auth_time") or payload.get("iat") or time.time())
     if user.role == "client" and not request.url.path.startswith(CLIENT_ALLOWED_PREFIXES):
         raise HTTPException(status_code=403, detail="Client accounts can only access the warehouse dashboard")
     return user

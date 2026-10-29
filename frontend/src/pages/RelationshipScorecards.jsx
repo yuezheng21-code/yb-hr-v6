@@ -41,8 +41,9 @@ function UploadCard({ item, token, user, documents, refresh, toast }) {
   const [category, setCategory] = useState('aueg_permit');
   const [title, setTitle] = useState('');
   const [validUntil, setValidUntil] = useState('');
-  const canUpload = ['admin', 'hr', 'fin'].includes(user?.role);
-  const canReview = ['admin', 'hr', 'fin'].includes(user?.role);
+  // must match backend relationship.documents.write
+  const canUpload = ['admin', 'hr'].includes(user?.role);
+  const canReview = ['admin', 'hr'].includes(user?.role);
 
   const upload = async event => {
     event.preventDefault();
@@ -156,8 +157,9 @@ export default function RelationshipScorecards({ token, user }) {
   const canAssess = ['admin','hr','mgr','wh','operations_director','regional_manager','warehouse_manager','team_leader'].includes(user?.role);
   const canRequestRestriction = ['admin','hr','operations_director','regional_manager','warehouse_manager'].includes(user?.role);
   const canReviewRestriction = ['admin','hr'].includes(user?.role);
-  const canEditCustomerData = ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager'].includes(user?.role);
+  const canEditCustomerData = ['admin','hr','mgr','wh','operations_director','regional_manager','warehouse_manager'].includes(user?.role);
   const financeVisible = ['admin','fin','ceo','chair'].includes(user?.role);
+  const documentsVisible = ['admin','hr','fin','ceo','chair','mgr','operations_director','regional_manager','warehouse_manager'].includes(user?.role);
   const keyFor = item => item.entity_type + ':' + item.entity_id;
 
   const loadDocuments = useCallback(async item => {
@@ -350,7 +352,7 @@ export default function RelationshipScorecards({ token, user }) {
               <h4 style={{ margin: '0 0 8px' }}>合同、CO、SLA 与报价信息</h4>
               {item.metrics.contracts.map(contract => <div key={contract.id} style={{ borderTop: '1px solid var(--bd)', padding: '8px 0' }}>
                 <strong>{contract.contract_no} · {contract.title}</strong><span className="tm"> · {contract.status} · {contract.delivery_model} · {contract.settlement_cycle} · 付款 {contract.payment_terms_days ?? '—'} 天</span>
-                {['admin','hr','fin','mgr','operations_director','regional_manager'].includes(user?.role) && <form className="ab" style={{ flexWrap: 'wrap', marginTop: 8 }} onSubmit={event => saveTerms(event, contract)}>
+                {['admin','hr','mgr','operations_director','regional_manager'].includes(user?.role) && <form className="ab" style={{ flexWrap: 'wrap', marginTop: 8 }} onSubmit={event => saveTerms(event, contract)}>
                   <input name="co_reference" defaultValue={contract.co_reference || ''} placeholder="CO / 订单引用" />
                   <input name="sla_target" defaultValue={contract.sla_target || ''} placeholder="SLA目标" />
                   <input name="sla_measurement" defaultValue={contract.sla_measurement || ''} placeholder="SLA计算方式" />
@@ -378,11 +380,11 @@ export default function RelationshipScorecards({ token, user }) {
               </div>)}
               {!item.metrics.warehouses.length && <div className="tm">当前范围没有关联仓库。</div>}
             </section>
-            {financeVisible && <UploadCard item={item} token={token} user={user} documents={docItems[key] || []} refresh={() => loadDocuments(item)} toast={toast} />}
+            {documentsVisible && <UploadCard item={item} token={token} user={user} documents={docItems[key] || []} refresh={() => loadDocuments(item)} toast={toast} />}
           </div>}
           {expanded && entityType === 'supplier' && <div style={{ marginTop: 12 }}>
             <div className="tm">供应商佣金沿用佣金与结算模块；此处汇总供人、工时、人效、质量与合规材料。</div>
-            {financeVisible && <UploadCard item={item} token={token} user={user} documents={docItems[key] || []} refresh={() => loadDocuments(item)} toast={toast} />}
+            {documentsVisible && <UploadCard item={item} token={token} user={user} documents={docItems[key] || []} refresh={() => loadDocuments(item)} toast={toast} />}
           </div>}
         </article>;
       })}

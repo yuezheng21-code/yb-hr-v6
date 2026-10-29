@@ -238,6 +238,15 @@ def demand_stats(
     }
 
 
+@dispatch_router.get("/arbzg-rules")
+def arbzg_rules(user: User = Depends(get_current_user)):
+    """Return current ArbZG thresholds and Zeitkonto limits."""
+    if user.role not in {"admin", "hr", "mgr", "fin"}:
+        raise HTTPException(403, "Forbidden")
+    from backend.services.compliance import ARBZG, ZEITKONTO
+    return {"arbzg": ARBZG, "zeitkonto": ZEITKONTO}
+
+
 @dispatch_router.get("/{demand_id}")
 def get_demand(
     demand_id: int,
@@ -587,8 +596,6 @@ def _talent_dict(t: TalentPool, visible: Optional[set[str]] = None) -> dict:
         "match_score": t.match_score,
         "referrer": t.referrer,
         "notes": t.notes,
-        "email": t.email,
-        "source": t.source,
         "cv_file_id": t.cv_file_id,
         "created_by": t.created_by,
         "created_at": t.created_at.isoformat() if t.created_at else None,
@@ -630,12 +637,3 @@ def compliance_check(
         zeitkonto_balance=zeitkonto_balance,
     )
     return result
-
-
-@dispatch_router.get("/arbzg-rules")
-def arbzg_rules(user: User = Depends(get_current_user)):
-    """Return current ArbZG thresholds and Zeitkonto limits."""
-    if user.role not in {"admin", "hr", "mgr", "fin"}:
-        raise HTTPException(403, "Forbidden")
-    from backend.services.compliance import ARBZG, ZEITKONTO
-    return {"arbzg": ARBZG, "zeitkonto": ZEITKONTO}

@@ -250,7 +250,7 @@ export default function Verifications({ token, user }) {
             </div>
           )) : <div className="tm" style={{ fontSize: 11 }}>尚无确认记录</div>}
           <div className="tm" style={{ fontSize: 10, marginTop: 8 }}>各方确认状态独立保存；“公司已处理”不代表未回复的一方已同意。核验结论不会改写原始工时或 WMS 作业记录。</div>
-          {selected.status === 'closed' && side === 'employer' && <button className="b bgh" style={{ marginTop: 9 }} onClick={reopen}>来源记录更正后，创建新的核验版本</button>}
+          {selected.status === 'closed' && side === 'employer' && user?.role !== 'sup' && <button className="b bgh" style={{ marginTop: 9 }} onClick={reopen}>来源记录更正后，创建新的核验版本</button>}
         </Modal>
       )}
     </div>

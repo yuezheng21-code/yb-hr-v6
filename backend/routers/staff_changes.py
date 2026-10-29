@@ -168,22 +168,21 @@ def _amend_contract(db: Session, row: StaffChangeRequest, employee: Employee, us
     if active is None:
         return None
     effective_date = row.effective_date
+    original_end = active.end_date  # a fixed-term contract keeps its agreed end date in the revision
     active.status = "amended"
     active.end_date = effective_date.fromordinal(effective_date.toordinal() - 1)
-    if row.change_type == "warehouse_transfer":
-        active.warehouse_code = row.to_value
-    elif row.change_type == "business_line":
-        # Business line changes are recorded as a signed contract revision even if warehouse stays the same.
-        pass
+    # The old contract keeps its historical warehouse; only the revision carries the new one.
+    # Business line changes are recorded as a signed contract revision even if warehouse stays the same.
+    new_warehouse = row.to_value if row.change_type == "warehouse_transfer" else active.warehouse_code
     revision = EmployeeContract(
         employee_id=active.employee_id,
         contract_no=f"{active.contract_no[:19]}-S{row.id}",
         parent_id=active.id,
         contract_type=active.contract_type,
         position=active.position,
-        warehouse_code=active.warehouse_code,
+        warehouse_code=new_warehouse,
         start_date=effective_date,
-        end_date=None,
+        end_date=original_end,
         probation_end=active.probation_end,
         weekly_hours=active.weekly_hours,
         workdays_per_week=active.workdays_per_week,

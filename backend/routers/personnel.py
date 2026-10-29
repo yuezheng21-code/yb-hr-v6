@@ -37,6 +37,7 @@ from backend.services.file_store import store_upload, store_bytes, file_response
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.performance import compute_performance
 from backend.services.access import (
+    business_date,
     approval_types,
     require_approval_permission,
     require_employee_access,
@@ -1059,13 +1060,17 @@ def _execute_approval(db: Session, approval: PersonnelApproval, emp: Employee, u
     if approval.approval_type == "termination":
         last_day = date.fromisoformat(p["last_day"])
         emp.leave_date = last_day
-        if last_day <= date.today():
+        effective_now = last_day <= business_date()
+        if effective_now:
             emp.status = "inactive"
+        # During the notice period the contract keeps running until the last day; the hourly
+        # termination job (services/terminations.py) ends it and the login once the day has passed.
         for contract in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id, EmployeeContract.status == "active")):
-            contract.status = "ended"
             if not contract.end_date or contract.end_date > last_day:
                 contract.end_date = last_day
-        if emp.user_id and last_day <= date.today():
+            if effective_now:
+                contract.status = "ended"
+        if emp.user_id and effective_now:
             linked = db.get(User, emp.user_id)
             if linked:
                 if p.get("deactivate_login"):

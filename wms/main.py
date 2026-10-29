@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from passlib.context import CryptContext
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import (BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text,
-                        UniqueConstraint, create_engine, select, update)
+                        UniqueConstraint, create_engine, inspect, or_, select, text, true, update)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -55,6 +55,19 @@ JWT_SECRET = os.getenv("WMS_JWT_SECRET", "")
 ERP_INGEST_URL = os.getenv("ERP_INGEST_URL", "")
 FERNET_KEY = os.getenv("WMS_ENCRYPTION_KEY", "")
 WMS_INSTANCE_SLUG = os.getenv("WMS_INSTANCE_SLUG", "").strip().lower()
+# Explicit opt-out for local development/tests only; never set in a deployed warehouse.
+WMS_ALLOW_INSECURE_DEV = os.getenv("WMS_ALLOW_INSECURE_DEV", "") == "1"
+if len(JWT_SECRET.encode()) < 32 and not WMS_ALLOW_INSECURE_DEV:
+    raise RuntimeError("WMS_JWT_SECRET must be set to at least 32 bytes (set WMS_ALLOW_INSECURE_DEV=1 only for local development)")
+if FERNET_KEY:
+    try:
+        Fernet(FERNET_KEY.encode())
+    except (ValueError, TypeError):
+        raise RuntimeError("WMS_ENCRYPTION_KEY is not a valid Fernet key")
+elif not WMS_ALLOW_INSECURE_DEV:
+    raise RuntimeError("WMS_ENCRYPTION_KEY must be set (set WMS_ALLOW_INSECURE_DEV=1 only for local development)")
+# event_id / external_ref prefixes the service writes itself; client scans may not use them.
+RESERVED_EVENT_PREFIXES = ("flow-submit:", "task:", "oms-ship:", "replenish:")
 pwd = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
 
@@ -308,6 +321,9 @@ class ChannelConnector(Base):
     tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
     name: Mapped[str] = mapped_column(String(100))
     provider: Mapped[str] = mapped_column(String(60), index=True)
+    # Inbound orders through this connector may only be created for this client.
+    # Nullable for connectors created before the column existed (not enforced for those).
+    client_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     service_types_json: Mapped[str] = mapped_column(Text, default="[]")
     sync_modes_json: Mapped[str] = mapped_column(Text, default='["pull","push"]')
     credential_ciphertext: Mapped[str] = mapped_column(Text, default="")
@@ -413,6 +429,19 @@ class PickAllocation(Base):
     picked_qty: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class RequestDedupe(Base):
+    """Client-supplied event IDs for retryable non-scan actions (pick confirm, replenishment)."""
+    __tablename__ = "wms_request_dedupe"
+    __table_args__ = (UniqueConstraint("tenant_id", "scope", "event_id", name="uq_wms_request_dedupe"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    scope: Mapped[str] = mapped_column(String(40))
+    event_id: Mapped[str] = mapped_column(String(160))
+    fingerprint: Mapped[str] = mapped_column(String(64), default="")
+    result_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Inbound(BaseModel):
     tenant_slug: str = Field(min_length=2, max_length=80)
     username: str
@@ -489,6 +518,13 @@ class ScanIn(BaseModel):
     from_location: str = ""
     lot_code: str = ""
     notes: str = ""
+
+    @field_validator("event_id")
+    @classmethod
+    def event_id_not_reserved(cls, value: str) -> str:
+        if value.lower().startswith(RESERVED_EVENT_PREFIXES):
+            raise ValueError("event_id uses a prefix reserved for system events")
+        return value
 
     @field_validator("action")
     @classmethod
@@ -627,6 +663,7 @@ class OMSOrderIn(BaseModel):
 class ConnectorIn(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     provider: str = Field(min_length=2, max_length=60)
+    client_code: str = Field(min_length=1, max_length=100)
     service_types: list[str] = Field(default_factory=list, max_length=40)
     sync_modes: list[str] = Field(default_factory=lambda: ["pull", "push"])
     credential: str = Field(default="", max_length=4000)
@@ -693,6 +730,8 @@ class WaveIn(BaseModel):
 class PickIn(BaseModel):
     allocation_id: str
     quantity: int = Field(gt=0)
+    # Optional but recommended: a client-generated ID that makes retries of the same pick safe.
+    event_id: str = Field(default="", max_length=160)
 
 
 class ShipOrderIn(BaseModel):
@@ -784,6 +823,105 @@ def require_roles(*roles: str):
             raise HTTPException(403, "This action is not available for your role")
         return user
     return check
+
+
+def zpl_safe(value: Any, limit: int = 100) -> str:
+    """Strip ZPL command/control prefixes so data fields cannot inject printer commands."""
+    return str(value).replace("^", " ").replace("~", " ")[:limit]
+
+
+def keys_match(expected: str, supplied: str) -> bool:
+    return hmac.compare_digest(expected.encode("utf-8"), (supplied or "").encode("utf-8"))
+
+
+def adjust_lot_quantity(db: Session, lot_id: str, delta: int) -> None:
+    """Atomic lot balance change; a decrease never goes below the reserved quantity."""
+    statement = update(InventoryLot).where(InventoryLot.id == lot_id)
+    if delta < 0:
+        statement = statement.where(InventoryLot.quantity - InventoryLot.reserved_qty >= -delta)
+    result = db.execute(statement.values(quantity=InventoryLot.quantity + delta))
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Lot stock changed while this operation was running; retry it")
+
+
+STOCK_ZONES = {"receiving", "storage", "pick", "returns", "quarantine"}
+OPEN_FLOW_STATUSES = ("pending_review", "ready_to_submit")
+
+
+def sku_has_lots(db: Session, tenant_id: str, sku_id: str) -> bool:
+    return bool(db.scalar(select(InventoryLot.id).where(
+        InventoryLot.tenant_id == tenant_id, InventoryLot.sku_id == sku_id).limit(1)))
+
+
+def count_book(db: Session, tenant_id: str, sku: SKU, scope_location: str, lock: bool = False) -> int:
+    """Book quantity a count is compared with: lots at the counted bin, or the SKU total."""
+    if not scope_location:
+        return sku.on_hand
+    loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == tenant_id,
+        WarehouseLocation.code == scope_location))
+    if not loc:
+        raise HTTPException(422, "Count location is not a known warehouse location")
+    statement = select(InventoryLot).where(InventoryLot.tenant_id == tenant_id,
+        InventoryLot.sku_id == sku.id, InventoryLot.location_id == loc.id)
+    if lock:
+        statement = statement.with_for_update()
+    return sum(x.quantity for x in db.scalars(statement).all())
+
+
+def post_count_delta_to_lots(db: Session, tenant_id: str, sku: SKU, scope_location: str,
+                             delta: int, lot_ref: str) -> None:
+    """Keep lot balances consistent with an approved count adjustment of SKU.on_hand."""
+    if not delta or not sku_has_lots(db, tenant_id, sku.id):
+        return
+    loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == tenant_id,
+        WarehouseLocation.code == scope_location)) if scope_location else None
+    if delta < 0:
+        statement = select(InventoryLot).where(InventoryLot.tenant_id == tenant_id,
+            InventoryLot.sku_id == sku.id, InventoryLot.quantity > InventoryLot.reserved_qty)
+        if loc:
+            statement = statement.where(InventoryLot.location_id == loc.id)
+        lots = db.scalars(statement.order_by(InventoryLot.received_at, InventoryLot.lot_code).with_for_update()).all()
+        if sum(x.quantity - x.reserved_qty for x in lots) < -delta:
+            db.rollback()
+            raise HTTPException(409, "Count loss exceeds unreserved lot stock at the counted location; release pick reservations first")
+        remaining = -delta
+        for lot in lots:
+            used = min(remaining, lot.quantity - lot.reserved_qty)
+            if used <= 0:
+                continue
+            adjust_lot_quantity(db, lot.id, -used)
+            remaining -= used
+            if not remaining:
+                break
+        return
+    if not loc:
+        loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == tenant_id,
+            WarehouseLocation.code == sku.location, WarehouseLocation.zone_type.in_(STOCK_ZONES)))
+    if not loc:
+        newest = db.scalar(select(InventoryLot).where(InventoryLot.tenant_id == tenant_id,
+            InventoryLot.sku_id == sku.id).order_by(InventoryLot.received_at.desc()).limit(1))
+        loc = db.get(WarehouseLocation, newest.location_id)
+    target = db.scalar(select(InventoryLot).where(InventoryLot.tenant_id == tenant_id,
+        InventoryLot.sku_id == sku.id, InventoryLot.location_id == loc.id)
+        .order_by(InventoryLot.received_at.desc()).limit(1))
+    if target:
+        adjust_lot_quantity(db, target.id, delta)
+    else:
+        db.add(InventoryLot(tenant_id=tenant_id, sku_id=sku.id, location_id=loc.id,
+            lot_code=f"COUNT-{lot_ref}"[:120], quantity=delta))
+
+
+def request_fingerprint(*parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def find_dedupe(db: Session, tenant_id: str, scope: str, event_id: str, fingerprint: str) -> Optional[RequestDedupe]:
+    row = db.scalar(select(RequestDedupe).where(RequestDedupe.tenant_id == tenant_id,
+        RequestDedupe.scope == scope, RequestDedupe.event_id == event_id))
+    if row and row.fingerprint != fingerprint:
+        raise HTTPException(409, "event_id was already used for a different request")
+    return row
 
 
 async def flush_outbox_once() -> None:
@@ -954,7 +1092,8 @@ def review_flow_pool(flow_id: str, body: FlowReviewIn,
                                            FlowPool.tenant_id == user.tenant_id))
     if not item:
         raise HTTPException(404, "Flow-pool item not found")
-    if item.status != "pending_review":
+    # An approved item can still be rejected (e.g. stock moved before submission and it must be recounted).
+    if item.status != "pending_review" and not (item.status == "ready_to_submit" and body.decision == "reject"):
         raise HTTPException(409, "Only pending discrepancies can be reviewed")
     if body.decision == "reject":
         item.status = "rejected"
@@ -979,32 +1118,44 @@ def review_flow_pool(flow_id: str, body: FlowReviewIn,
 def submit_flow_pool(flow_id: str, user: User = Depends(require_roles("admin")),
                      db: Session = Depends(db_session)):
     item = db.scalar(select(FlowPool).where(FlowPool.id == flow_id,
-                                           FlowPool.tenant_id == user.tenant_id))
+                                           FlowPool.tenant_id == user.tenant_id).with_for_update())
     if not item:
         raise HTTPException(404, "Flow-pool item not found")
     if item.status != "ready_to_submit" or item.approved_qty is None:
         raise HTTPException(409, "Review and confirm this discrepancy before submitting")
+    sku = db.scalar(select(SKU).where(SKU.id == item.sku_id, SKU.tenant_id == user.tenant_id).with_for_update())
+    if not sku:
+        raise HTTPException(409, "SKU no longer exists")
+    # The approved variance is relative to the book quantity at count time. If the book
+    # moved since then (another adjustment, receipt, pick...), posting it would not land
+    # stock on the counted value, so the item must be rejected and recounted.
+    current_book = count_book(db, user.tenant_id, sku, item.location, lock=True)
+    if current_book != item.book_qty:
+        db.rollback()
+        raise HTTPException(409, f"Book stock changed since this count (was {item.book_qty}, now {current_book}); reject this item and recount")
     delta = item.approved_qty
-    update_result = db.execute(update(SKU).where(
-        SKU.id == item.sku_id, SKU.tenant_id == user.tenant_id,
-        SKU.on_hand + delta >= 0
-    ).values(on_hand=SKU.on_hand + delta, updated_at=utcnow())
+    guard = [SKU.id == item.sku_id, SKU.tenant_id == user.tenant_id, SKU.on_hand + delta >= 0]
+    if not item.location:
+        guard.append(SKU.on_hand == item.book_qty)
+    update_result = db.execute(update(SKU).where(*guard)
+      .values(on_hand=SKU.on_hand + delta, updated_at=utcnow())
       .execution_options(synchronize_session=False))
     if update_result.rowcount != 1:
         db.rollback()
-        raise HTTPException(409, "Adjustment would make client stock negative or SKU no longer exists")
+        raise HTTPException(409, "Adjustment would make client stock negative or book stock changed; recount")
+    post_count_delta_to_lots(db, user.tenant_id, sku, item.location, delta, item.id[:8])
     event = Operation(tenant_id=user.tenant_id,
         external_ref=f"flow-submit:{item.id}", actor_id=user.id,
         employee_no=user.employee_no, action="count_adjust", sku=item.sku,
         quantity=delta, doc_ref=item.doc_ref or item.id, client_code=item.client_code,
-        location=item.location, notes=f"Submitted count variance {item.source_event_id}; {item.reason}")
+        location=item.location or sku.location, notes=f"Submitted count variance {item.source_event_id}; {item.reason}")
     db.add(event)
     item.status = "submitted"
     item.submitted_by = user.id
     item.submitted_at = utcnow()
-    db.flush()
-    db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
     try:
+        db.flush()
+        db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -1029,11 +1180,28 @@ def bulk_module_headers(module_code: str) -> list[str]:
     return BULK_COMMON_FIELDS + BULK_MODULES[module_code]["fields"]
 
 
+CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula injection in exported text cells."""
+    if isinstance(value, str) and value.startswith(CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
+def csv_unescape_cell(value: str) -> str:
+    """Undo csv_safe_cell so an exported error file can be re-imported unchanged."""
+    if value.startswith("'") and value[1:].startswith(CSV_FORMULA_PREFIXES):
+        return value[1:]
+    return value
+
+
 def bulk_csv_response(rows: list[dict[str, Any]], headers: list[str], filename: str) -> Response:
     stream = io.StringIO(newline="")
     writer = csv.DictWriter(stream, fieldnames=headers, extrasaction="ignore", lineterminator="\r\n")
     writer.writeheader()
-    writer.writerows(rows)
+    writer.writerows([{key: csv_safe_cell(value) for key, value in row.items()} for row in rows])
     return Response(content="\ufeff" + stream.getvalue(), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
@@ -1222,9 +1390,11 @@ def preview_bulk_import(body: BulkImportPreviewIn, user: User = Depends(require_
             raise ValueError(f"Column mismatch; missing={missing}; unexpected={unexpected}")
         parsed_rows = []
         for raw in reader:
+            if None in raw:
+                raise ValueError(f"line {reader.line_num} has more columns than the header row")
             if not raw or all(not (value or "").strip() for value in raw.values()):
                 continue
-            parsed_rows.append({(key or "").strip(): (value or "").strip()
+            parsed_rows.append({(key or "").strip(): csv_unescape_cell((value or "").strip())
                 for key, value in raw.items() if (key or "").strip() in required_headers})
     except (csv.Error, ValueError) as exc:
         raise HTTPException(422, f"CSV cannot be read: {exc}")
@@ -1393,8 +1563,11 @@ def create_erp_task(body: TaskIn, x_api_key: str | None = Header(default=None),
     tenant = db.scalar(select(Tenant).where(Tenant.slug == slug))
     if not tenant or not tenant.erp_key_ciphertext:
         raise HTTPException(401, "Warehouse integration is not configured")
-    expected = decrypt_key(tenant.erp_key_ciphertext)
-    if not hmac.compare_digest(expected, x_api_key):
+    try:
+        expected = decrypt_key(tenant.erp_key_ciphertext)
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc))
+    if not keys_match(expected, x_api_key):
         raise HTTPException(401, "Invalid warehouse API key")
     existing = db.scalar(select(WorkTask).where(WorkTask.tenant_id == tenant.id,
                                                WorkTask.external_ref == body.external_ref))
@@ -1439,12 +1612,17 @@ def transition_task(task_id: str, body: TaskTransitionIn,
     task = db.scalar(select(WorkTask).where(WorkTask.id == task_id, WorkTask.tenant_id == user.tenant_id))
     if not task:
         raise HTTPException(404, "Task not found")
+    if user.role == "worker" and not user.employee_no:
+        raise HTTPException(403, "Worker account has no employee number; ask an administrator to assign one")
     if user.role == "worker" and task.assigned_employee_no and task.assigned_employee_no != user.employee_no:
         raise HTTPException(403, "Task is assigned to another worker")
     transitions = {"released": {"accepted", "cancelled"}, "accepted": {"in_progress", "cancelled"},
                    "in_progress": {"completed", "exception"}, "exception": {"in_progress", "cancelled"}}
     if body.status not in transitions.get(task.status, set()):
         raise HTTPException(409, f"Transition {task.status} → {body.status} is not allowed")
+    # Cancelling work and resuming a task from exception are supervisor (admin) decisions.
+    if user.role != "admin" and (body.status == "cancelled" or task.status == "exception"):
+        raise HTTPException(403, "Only a warehouse administrator can cancel a task or resume it from exception")
     if body.status == "accepted" and user.role == "worker":
         task.assigned_employee_no = user.employee_no
     task.status = body.status
@@ -1494,8 +1672,21 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
             raise HTTPException(404, "SKU not found in this warehouse")
         if body.client_code and sku.client_code and body.client_code != sku.client_code:
             raise HTTPException(403, "Client code does not match this SKU")
-    count_value = body.quantity if body.action == "count" else sku.on_hand + body.quantity if sku and body.action == "count_adjust" else None
-    variance = count_value - sku.on_hand if sku and count_value is not None else 0
+    count_scope, book = "", sku.on_hand if sku else 0
+    if sku and body.action in {"count", "count_adjust"}:
+        # Serialize counts per SKU so two open variances cannot be created concurrently.
+        db.execute(select(SKU.id).where(SKU.id == sku.id).with_for_update())
+        # A bin count of a lot-tracked SKU is compared with that bin's lots; otherwise with the SKU total.
+        if body.location.strip() and sku_has_lots(db, user.tenant_id, sku.id):
+            count_scope = body.location.strip()[:120]
+        book = count_book(db, user.tenant_id, sku, count_scope)
+        overlap = or_(FlowPool.location == "", FlowPool.location == count_scope) if count_scope else true()
+        open_item = db.scalar(select(FlowPool.id).where(FlowPool.tenant_id == user.tenant_id,
+            FlowPool.sku_id == sku.id, FlowPool.status.in_(OPEN_FLOW_STATUSES), overlap).limit(1))
+        if open_item:
+            raise HTTPException(409, "This SKU/location already has a count variance awaiting review or submission; submit or reject it before counting again")
+    count_value = body.quantity if body.action == "count" else book + body.quantity if sku and body.action == "count_adjust" else None
+    variance = count_value - book if sku and count_value is not None else 0
     if body.action == "count_adjust" and count_value is not None and count_value < 0:
         raise HTTPException(422, "The proposed physical count cannot be negative")
     # A scan records the physical observation only. The client book balance is
@@ -1519,7 +1710,7 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
                 InventoryLot.sku_id == sku.id, InventoryLot.location_id == target_loc.id,
                 InventoryLot.lot_code == lot_code))
             if lot:
-                lot.quantity += body.quantity
+                adjust_lot_quantity(db, lot.id, body.quantity)
             else:
                 db.add(InventoryLot(tenant_id=user.tenant_id, sku_id=sku.id, location_id=target_loc.id,
                     lot_code=lot_code, quantity=body.quantity))
@@ -1550,12 +1741,12 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
             moved_qty = min(remaining, source_lot.quantity - source_lot.reserved_qty)
             if moved_qty <= 0:
                 continue
-            source_lot.quantity -= moved_qty
+            adjust_lot_quantity(db, source_lot.id, -moved_qty)
             dest_lot = db.scalar(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id,
                 InventoryLot.sku_id == sku.id, InventoryLot.location_id == target_loc.id,
                 InventoryLot.lot_code == source_lot.lot_code))
             if dest_lot:
-                dest_lot.quantity += moved_qty
+                adjust_lot_quantity(db, dest_lot.id, moved_qty)
             else:
                 db.add(InventoryLot(tenant_id=user.tenant_id, sku_id=sku.id, location_id=target_loc.id,
                     lot_code=source_lot.lot_code, received_at=source_lot.received_at,
@@ -1577,7 +1768,7 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
         remaining = body.quantity
         for lot in pick_lots:
             used = min(remaining, lot.quantity - lot.reserved_qty)
-            lot.quantity -= used
+            adjust_lot_quantity(db, lot.id, -used)
             remaining -= used
             if not remaining:
                 break
@@ -1587,11 +1778,12 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
         location=movement_location or (sku.location if sku else ""), notes=body.notes[:2000])
     flow_item = None
     if body.action in {"count", "count_adjust"} and sku:
-        event.notes = (event.notes + f"; book={sku.on_hand}; counted={count_value}; variance={variance}; client balance unchanged pending flow-pool submission").strip("; ")
+        event.notes = (event.notes + f"; book={book}; counted={count_value}; variance={variance}; client balance unchanged pending flow-pool submission").strip("; ")
         if variance:
+            # location is the count scope: a bin for lot-tracked bin counts, "" for the SKU total.
             flow_item = FlowPool(tenant_id=user.tenant_id, sku_id=sku.id, sku=sku.sku,
-                client_code=sku.client_code or body.client_code, location=body.location or sku.location,
-                book_qty=sku.on_hand, counted_qty=count_value, variance_qty=variance,
+                client_code=sku.client_code or body.client_code, location=count_scope,
+                book_qty=book, counted_qty=count_value, variance_qty=variance,
                 source_event_id=body.event_id, doc_ref=body.doc_ref[:160], created_by=user.id,
                 reason=body.notes[:2000])
             db.add(flow_item)
@@ -1866,6 +2058,8 @@ def add_user(body: UserIn, user: User = Depends(require_roles("admin")), db: Ses
         raise HTTPException(422, "role must be admin, client, or worker")
     if body.role == "client" and not body.client_code.strip():
         raise HTTPException(422, "client_code is required for client portal users")
+    if body.role == "worker" and not body.employee_no.strip():
+        raise HTTPException(422, "employee_no is required for worker accounts")
     record = User(tenant_id=user.tenant_id, username=body.username.strip(), display_name=body.display_name.strip(), password_hash=pwd.hash(body.password), role=body.role, employee_no=body.employee_no.strip(), client_code=body.client_code.strip())
     db.add(record)
     try:
@@ -1885,7 +2079,7 @@ def label(sku: str, user: User = Depends(current_user), db: Session = Depends(db
         raise HTTPException(404, "SKU not found")
     # Basic ZPL label (SKU, barcode/FNSKU, location). Barcode payload remains scanner-readable.
     code = item.fnsku or item.barcode or item.sku
-    safe = lambda value: str(value).replace("^", " ").replace("~", " ")[:100]
+    safe = zpl_safe
     zpl = f"^XA^PW600^LL320^FO30,25^A0N,36,36^FD{safe(item.title or item.sku)}^FS^FO30,80^A0N,28,28^FDSKU: {safe(item.sku)}^FS^FO30,125^A0N,24,24^FDLOC: {safe(item.location)}^FS^FO30,175^BY2,2,80^BCN,80,Y,N,N^FD{safe(code)}^FS^XZ"
     return {"format": "ZPL", "label": zpl}
 
@@ -2017,10 +2211,14 @@ def receive_lot(body: LotIn, user: User = Depends(require_roles("admin")), db: S
     lot = InventoryLot(tenant_id=user.tenant_id, sku_id=sku.id, location_id=loc.id,
         lot_code=body.lot_code, received_at=body.received_at or utcnow(), quantity=body.quantity,
         stock_status=body.stock_status)
-    sku.on_hand += body.quantity
-    sku.location = loc.code
+    db.execute(update(SKU).where(SKU.id == sku.id, SKU.tenant_id == user.tenant_id)
+        .values(on_hand=SKU.on_hand + body.quantity, location=loc.code, updated_at=utcnow()))
     db.add(lot)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Lot already exists at this location; use a stock movement")
     db.refresh(lot)
     return lot_dict(lot, db)
 
@@ -2064,8 +2262,13 @@ def replenishment_suggestions(user: User = Depends(require_roles("admin", "worke
 
 @app.post("/api/v1/replenishment/{sku_code}/execute")
 def execute_replenishment(sku_code: str, quantity: int = Query(gt=0),
-    source_location: str = "", target_location: str = "", user: User = Depends(require_roles("admin", "worker")),
-    db: Session = Depends(db_session)):
+    source_location: str = "", target_location: str = "", event_id: str = Query(default="", max_length=160),
+    user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    fingerprint = request_fingerprint(sku_code, quantity, source_location, target_location)
+    if event_id:
+        prior = find_dedupe(db, user.tenant_id, "replenish", event_id, fingerprint)
+        if prior:
+            return {**json.loads(prior.result_json or "{}"), "duplicate": True}
     sku = db.scalar(select(SKU).where(SKU.tenant_id == user.tenant_id, SKU.sku == sku_code))
     if not sku:
         raise HTTPException(404, "SKU not found")
@@ -2098,11 +2301,11 @@ def execute_replenishment(sku_code: str, quantity: int = Query(gt=0),
         qty = min(left, lot.quantity - lot.reserved_qty)
         if qty <= 0:
             continue
-        lot.quantity -= qty
+        adjust_lot_quantity(db, lot.id, -qty)
         target_lot = db.scalar(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id,
             InventoryLot.sku_id == sku.id, InventoryLot.location_id == pick_target.id, InventoryLot.lot_code == lot.lot_code))
         if target_lot:
-            target_lot.quantity += qty
+            adjust_lot_quantity(db, target_lot.id, qty)
         else:
             target_lot = InventoryLot(tenant_id=user.tenant_id, sku_id=sku.id, location_id=pick_target.id,
                 lot_code=lot.lot_code, received_at=lot.received_at, quantity=qty, stock_status=lot.stock_status)
@@ -2118,8 +2321,19 @@ def execute_replenishment(sku_code: str, quantity: int = Query(gt=0),
     db.add(event)
     db.flush()
     db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
-    db.commit()
-    return {"sku": sku.sku, "quantity": quantity, "target_location": pick_target.code, "fifo_moves": moves}
+    result = {"sku": sku.sku, "quantity": quantity, "target_location": pick_target.code, "fifo_moves": moves}
+    if event_id:
+        db.add(RequestDedupe(tenant_id=user.tenant_id, scope="replenish", event_id=event_id,
+            fingerprint=fingerprint, result_json=json.dumps(result, ensure_ascii=False)))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        prior = find_dedupe(db, user.tenant_id, "replenish", event_id, fingerprint) if event_id else None
+        if prior:
+            return {**json.loads(prior.result_json or "{}"), "duplicate": True}
+        raise
+    return {**result, "duplicate": False}
 
 
 def order_dict(order: OMSOrder, db: Session) -> dict[str, Any]:
@@ -2178,7 +2392,7 @@ def create_oms_order(body: OMSOrderIn, user: User = Depends(require_roles("admin
 
 
 def connector_dict(row: ChannelConnector) -> dict[str, Any]:
-    return {"id": row.id, "name": row.name, "provider": row.provider,
+    return {"id": row.id, "name": row.name, "provider": row.provider, "client_code": row.client_code,
         "service_types": json.loads(row.service_types_json or "[]"),
         "sync_modes": json.loads(row.sync_modes_json or "[]"), "has_credential": bool(row.credential_ciphertext),
         "config": json.loads(row.config_json or "{}"), "state": row.state,
@@ -2220,8 +2434,11 @@ def create_channel_connector(body: ConnectorIn, user: User = Depends(require_rol
         ChannelConnector.name == body.name))
     if existing:
         raise HTTPException(409, "Connector name already exists in this warehouse")
+    if not body.client_code.strip():
+        raise HTTPException(422, "client_code is required: a connector may only create orders for one client")
     ciphertext = encrypt_key(body.credential) if body.credential else ""
     row = ChannelConnector(tenant_id=user.tenant_id, name=body.name.strip(), provider=body.provider.lower().strip(),
+        client_code=body.client_code.strip(),
         service_types_json=json.dumps(sorted({x.strip().upper() for x in body.service_types if x.strip()})),
         sync_modes_json=json.dumps(body.sync_modes), credential_ciphertext=ciphertext,
         config_json=json.dumps(body.config, ensure_ascii=False))
@@ -2263,7 +2480,7 @@ def receive_channel_order(connector_id: str, body: ChannelInboundOrderIn,
         expected = decrypt_key(connector.credential_ciphertext)
     except RuntimeError as exc:
         raise HTTPException(503, str(exc))
-    if not hmac.compare_digest(expected, x_connector_key):
+    if not keys_match(expected, x_connector_key):
         raise HTTPException(401, "Invalid connector key")
     existing_event = db.scalar(select(ChannelSyncEvent).where(ChannelSyncEvent.tenant_id == connector.tenant_id,
         ChannelSyncEvent.connector_id == connector.id, ChannelSyncEvent.idempotency_key == body.idempotency_key))
@@ -2277,6 +2494,8 @@ def receive_channel_order(connector_id: str, body: ChannelInboundOrderIn,
         raise HTTPException(409, "Connector tenant has no active warehouse administrator")
     if connector.provider and body.channel.lower() not in {connector.provider, "manual"}:
         raise HTTPException(422, "Order channel does not match this connector provider")
+    if connector.client_code and body.client_code != connector.client_code:
+        raise HTTPException(403, "This connector is not authorized to create orders for that client")
     configured_services = {str(x).upper() for x in json.loads(connector.service_types_json or "[]")}
     if configured_services and body.platform_service.upper() not in configured_services:
         raise HTTPException(422, "Order service code is not enabled on this connector")
@@ -2366,7 +2585,7 @@ def create_shipment(order_id: str, body: ShipmentIn, user: User = Depends(requir
         return {**shipment_dict(duplicate), "duplicate": True}
     content = body.label_content
     if not content and body.label_format == "zpl":
-        content = f"^XA^PW800^LL400^FO40,40^A0N,38,38^FD{order.external_ref[:38]}^FS^FO40,110^A0N,28,28^FD{order.ship_to_name[:38]}^FS^FO40,160^A0N,24,24^FD{order.ship_to_country}^FS^FO40,230^BY3^BCN,90,Y,N,N^FD{body.tracking_no or body.shipment_ref}^FS^XZ"
+        content = f"^XA^PW800^LL400^FO40,40^A0N,38,38^FD{zpl_safe(order.external_ref, 38)}^FS^FO40,110^A0N,28,28^FD{zpl_safe(order.ship_to_name, 38)}^FS^FO40,160^A0N,24,24^FD{zpl_safe(order.ship_to_country)}^FS^FO40,230^BY3^BCN,90,Y,N,N^FD{zpl_safe(body.tracking_no or body.shipment_ref, 160)}^FS^XZ"
     row = ShipmentRecord(tenant_id=user.tenant_id, order_id=order.id, shipment_ref=body.shipment_ref,
         carrier=body.carrier.lower(), carrier_service=body.carrier_service, tracking_no=body.tracking_no,
         label_format=body.label_format, label_content=content, state="label_ready")
@@ -2599,17 +2818,27 @@ def list_pick_waves(user: User = Depends(require_roles("admin", "worker")), db: 
 @app.post("/api/v1/oms/waves/{wave_id}/pick")
 def confirm_pick(wave_id: str, body: PickIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     wave = db.scalar(select(PickWave).where(PickWave.id == wave_id, PickWave.tenant_id == user.tenant_id))
-    if not wave or wave.status not in {"released", "picking"}:
-        raise HTTPException(404 if not wave else 409, "Pick wave is not open")
+    if not wave:
+        raise HTTPException(404, "Pick wave is not open")
+    fingerprint = request_fingerprint(wave.id, body.allocation_id, body.quantity)
+    if body.event_id and find_dedupe(db, user.tenant_id, "pick", body.event_id, fingerprint):
+        return {**wave_dict(wave, db), "duplicate": True}
+    if wave.status not in {"released", "picking"}:
+        raise HTTPException(409, "Pick wave is not open")
     allocation = db.scalar(select(PickAllocation).where(PickAllocation.id == body.allocation_id,
         PickAllocation.wave_id == wave.id))
     if not allocation:
         raise HTTPException(404, "Pick allocation not found in this wave")
-    if allocation.picked_qty + body.quantity > allocation.quantity:
+    picked = db.execute(update(PickAllocation).where(PickAllocation.id == allocation.id,
+        PickAllocation.picked_qty + body.quantity <= PickAllocation.quantity)
+        .values(picked_qty=PickAllocation.picked_qty + body.quantity))
+    if picked.rowcount != 1:
+        db.rollback()
         raise HTTPException(409, "Picked quantity exceeds the reserved allocation")
-    allocation.picked_qty += body.quantity
-    line = db.get(OMSOrderLine, allocation.order_line_id)
-    line.picked_qty += body.quantity
+    db.execute(update(OMSOrderLine).where(OMSOrderLine.id == allocation.order_line_id)
+        .values(picked_qty=OMSOrderLine.picked_qty + body.quantity))
+    if body.event_id:
+        db.add(RequestDedupe(tenant_id=user.tenant_id, scope="pick", event_id=body.event_id, fingerprint=fingerprint))
     wave.status = "picking"
     db.flush()
     allocations = db.scalars(select(PickAllocation).where(PickAllocation.wave_id == wave.id)).all()
@@ -2617,9 +2846,16 @@ def confirm_pick(wave_id: str, body: PickIn, user: User = Depends(require_roles(
         wave.status = "picked"
         for order in db.scalars(select(OMSOrder).where(OMSOrder.wave_id == wave.id)).all():
             order.status = "picked"
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if body.event_id and find_dedupe(db, user.tenant_id, "pick", body.event_id, fingerprint):
+            db.refresh(wave)
+            return {**wave_dict(wave, db), "duplicate": True}
+        raise
     db.refresh(wave)
-    return wave_dict(wave, db)
+    return {**wave_dict(wave, db), "duplicate": False}
 
 
 @app.post("/api/v1/oms/orders/{order_id}/ship")
@@ -2629,18 +2865,27 @@ def ship_oms_order(order_id: str, body: ShipOrderIn, user: User = Depends(requir
         raise HTTPException(404, "OMS order not found")
     if order.status != "picked":
         raise HTTPException(409, "All wave allocations must be picked before shipment")
+    # Claim the order atomically so two concurrent ship requests cannot both post stock.
+    claimed = db.execute(update(OMSOrder).where(OMSOrder.id == order.id, OMSOrder.status == "picked")
+        .values(status="shipped", tracking_no=body.tracking_no))
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "All wave allocations must be picked before shipment")
     allocations = db.scalars(select(PickAllocation).where(PickAllocation.order_id == order.id).with_for_update()).all()
     for allocation in allocations:
         if allocation.picked_qty != allocation.quantity:
+            db.rollback()
             raise HTTPException(409, "Order has unpicked items")
     for allocation in allocations:
-        lot = db.scalar(select(InventoryLot).where(InventoryLot.id == allocation.lot_id,
-            InventoryLot.tenant_id == user.tenant_id).with_for_update())
         line = db.get(OMSOrderLine, allocation.order_line_id)
-        if not lot or lot.quantity < allocation.quantity or lot.reserved_qty < allocation.quantity:
+        posted = db.execute(update(InventoryLot).where(InventoryLot.id == allocation.lot_id,
+            InventoryLot.tenant_id == user.tenant_id, InventoryLot.quantity >= allocation.quantity,
+            InventoryLot.reserved_qty >= allocation.quantity).values(
+            quantity=InventoryLot.quantity - allocation.quantity,
+            reserved_qty=InventoryLot.reserved_qty - allocation.quantity))
+        if posted.rowcount != 1:
+            db.rollback()
             raise HTTPException(409, "Reserved FIFO stock changed; shipment stopped")
-        lot.quantity -= allocation.quantity
-        lot.reserved_qty -= allocation.quantity
         event = Operation(tenant_id=user.tenant_id, external_ref=f"oms-ship:{order.id}:{allocation.id}",
             actor_id=user.id, employee_no=user.employee_no, action="ship", sku=line.sku,
             quantity=-allocation.quantity, doc_ref=order.external_ref, client_code=order.client_code,
@@ -2651,12 +2896,16 @@ def ship_oms_order(order_id: str, body: ShipOrderIn, user: User = Depends(requir
         db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
     total = sum(db.get(OMSOrderLine, x.order_line_id).quantity for x in allocations)
     for line in db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == order.id)).all():
-        sku = db.get(SKU, line.sku_id)
-        if sku.on_hand < line.quantity:
+        result = db.execute(update(SKU).where(SKU.id == line.sku_id, SKU.on_hand >= line.quantity)
+            .values(on_hand=SKU.on_hand - line.quantity, updated_at=utcnow()))
+        if result.rowcount != 1:
+            db.rollback()
             raise HTTPException(409, f"Insufficient total stock for {line.sku}")
-        sku.on_hand -= line.quantity
-    order.status, order.tracking_no = "shipped", body.tracking_no
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "This order was already shipped")
     return {**order_dict(order, db), "shipped_units": total}
 
 
@@ -2749,7 +2998,7 @@ def seed_demo_data(user: User = Depends(require_roles("admin")), db: Session = D
         connector = db.scalar(select(ChannelConnector).where(ChannelConnector.tenant_id == tenant_id,
             ChannelConnector.name == name))
         if not connector:
-            db.add(ChannelConnector(tenant_id=tenant_id, name=name, provider=provider,
+            db.add(ChannelConnector(tenant_id=tenant_id, name=name, provider=provider, client_code="DEMO-CLIENT",
                 service_types_json=json.dumps(service_types, ensure_ascii=False),
                 sync_modes_json=json.dumps(["pull", "push", "webhook"]), state="demo_unconnected",
                 config_json=json.dumps({"demo": True, "mapping_review_required": True}, ensure_ascii=False)))
@@ -2765,9 +3014,18 @@ def seed_demo_data(user: User = Depends(require_roles("admin")), db: Session = D
             "DEMO connectors are templates only; add each provider's real credentials and mapping before live sync."]}
 
 
+def ensure_added_columns() -> None:
+    """create_all does not alter existing tables; add nullable columns introduced later."""
+    columns = {x["name"] for x in inspect(engine).get_columns("wms_channel_connectors")}
+    if "client_code" not in columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE wms_channel_connectors ADD COLUMN client_code VARCHAR(100)"))
+
+
 def bootstrap() -> None:
     """Create the first isolated warehouse admin once, only when explicitly configured."""
     Base.metadata.create_all(engine)
+    ensure_added_columns()
     slug, username, password = (os.getenv(k, "") for k in ("WMS_BOOTSTRAP_TENANT", "WMS_BOOTSTRAP_ADMIN", "WMS_BOOTSTRAP_PASSWORD"))
     if not (slug and username and password):
         return

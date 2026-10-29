@@ -92,6 +92,11 @@ def _init_db_background():
             _db_ready = True
             _db_status = "ok"
         try:
+            from backend.services.terminations import start_termination_job
+            start_termination_job()
+        except Exception as exc:
+            print(f"⚠ Termination job did not start: {type(exc).__name__}")
+        try:
             from backend.services.backup_jobs import start_backup_scheduler
             start_backup_scheduler()
         except Exception as exc:
@@ -128,7 +133,8 @@ app = FastAPI(title="神益集团 · 仓储运营与人力服务平台", version
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_credentials=True,
+    # With a wildcard origin, credentialed (cookie) cross-origin requests must not be allowed.
+    allow_credentials=CORS_ORIGINS != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )

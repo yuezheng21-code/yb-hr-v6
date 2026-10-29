@@ -355,11 +355,44 @@ def _sync_columns() -> None:
                 print(f"   added missing column {table.name}.{col.name}")
             if _is_sqlite:
                 continue  # SQLite cannot ALTER COLUMN; dev databases are always created fresh
+            _align_column_types(conn, table, db_cols, q)
             model_cols = {c.name for c in table.columns}
             for name, info in db_cols.items():
                 if name not in model_cols and not info.get("nullable", True) and info.get("default") is None:
                     conn.execute(text(f"ALTER TABLE {q(table.name)} ALTER COLUMN {q(name)} DROP NOT NULL"))
                     print(f"   relaxed NOT NULL on legacy column {table.name}.{name}")
+
+
+def _align_column_types(conn, table, db_cols: dict, q) -> None:
+    """Bring existing PostgreSQL columns in line with model type changes that are safe to apply in place.
+
+    · text/varchar → TIME when the model now stores a SQL TIME (e.g. timesheets.start_time, previously
+      VARCHAR(5) "08:00"); unparseable legacy strings become NULL instead of failing the migration.
+    · VARCHAR(n) → VARCHAR(m) when the model widened the column (never narrows).
+    """
+    from sqlalchemy import String, Time
+    for col in table.columns:
+        info = db_cols.get(col.name)
+        if info is None:
+            continue
+        db_type = info["type"]
+        db_is_text = isinstance(db_type, String)
+        model_impl = getattr(col.type, "impl", col.type)
+        model_impl = model_impl() if isinstance(model_impl, type) else model_impl
+        if isinstance(model_impl, Time) and db_is_text:
+            c = q(col.name)
+            conn.execute(text(
+                f"ALTER TABLE {q(table.name)} ALTER COLUMN {c} TYPE TIME USING "
+                f"CASE WHEN btrim({c}) ~ '^([01]?[0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$' "
+                f"THEN btrim({c})::time ELSE NULL END"
+            ))
+            print(f"   converted {table.name}.{col.name} to TIME")
+            continue
+        model_len = getattr(model_impl, "length", None) if isinstance(model_impl, String) else None
+        db_len = getattr(db_type, "length", None)
+        if model_len and db_is_text and db_len and db_len < model_len:
+            conn.execute(text(f"ALTER TABLE {q(table.name)} ALTER COLUMN {q(col.name)} TYPE VARCHAR({int(model_len)})"))
+            print(f"   widened {table.name}.{col.name} to VARCHAR({model_len})")
 
 
 def _ensure_employee_user_link_uniqueness() -> None:

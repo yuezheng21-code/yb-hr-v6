@@ -492,14 +492,14 @@ def ingest_records(
         ext = build_external_reference(dedupe_namespace or system, rec["external_ref"])
         legacy_ext = f"{system}:{str(rec['external_ref']).strip()}" if dedupe_namespace and rec["external_ref"] else None
         duplicate_refs = [ref for ref in (ext, legacy_ext) if ref]
+        record_warehouse = (rec["warehouse_code"] or default_warehouse or "").strip().upper() or None
         if ext:
-            record_warehouse = (rec["warehouse_code"] or default_warehouse or "").strip().upper()
+            # Must match the unique constraint uq_oplog_source_ref (source, external_ref) exactly —
+            # a narrower lookup (e.g. per warehouse) misses rows the constraint still rejects.
             duplicate_query = select(OperationLog.id).where(
                 OperationLog.source == source,
                 OperationLog.external_ref.in_(duplicate_refs),
             )
-            if record_warehouse:
-                duplicate_query = duplicate_query.where(OperationLog.warehouse_code == record_warehouse)
             if ext in seen_refs or (legacy_ext and legacy_ext in seen_refs) or db.scalar(duplicate_query):
                 duplicates += 1
                 continue
@@ -515,7 +515,7 @@ def ingest_records(
             op_label=rec["op"],
             op_code=rec["op"][:30] if rec["op"] else None,
             work_date=wd,
-            warehouse_code=(rec["warehouse_code"] or default_warehouse or None),
+            warehouse_code=record_warehouse,
             client=rec["client"] or default_client,
             ref_no=rec["ref_no"],
             qty=rec["qty"],
