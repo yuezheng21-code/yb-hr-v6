@@ -7,6 +7,7 @@ DB.close()
 os.environ["DATABASE_URL"] = f"sqlite:///{DB.name}"
 os.environ["WMS_JWT_SECRET"] = "test-signing-secret-with-at-least-thirty-two-bytes"
 os.environ["WMS_ENCRYPTION_KEY"] = "xwzV7jz3fZ0y4S-PwWz4a5mC_BPM2Ry2fQbqE3mR9o0="
+os.environ["WMS_DISABLE_MONITOR"] = "1"
 
 from fastapi.testclient import TestClient
 import main

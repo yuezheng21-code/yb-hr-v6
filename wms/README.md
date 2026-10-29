@@ -57,6 +57,35 @@ Third-party WMS vendors can either post normalized events to the ERP's existing 
 
 This is a reusable framework, not a finished commercial WMS. The connector inbox accepts normalized orders and the outbox records status updates, but dedicated production adapters for marketplace OAuth/polling, carrier label purchase/tracking, platform-specific returns, carton/LPN/pallet inventory, complete ASN disposition, advanced yard dispatch, and labor optimization remain follow-on work. A saved label is returned to the client for its printer workflow; the server does not install or control a warehouse printer driver. Billing supports auditable drafts and issue gates; legal invoice numbering, VAT obligations, seller identity and accounting exports still need configuration for the billing entity and jurisdiction. Appointment and dock records provide a warehouse-local schedule and live occupancy workflow; they do not replace a full TMS or carrier appointment integration. See [PARTNER_WMS_TEMPLATE.md](PARTNER_WMS_TEMPLATE.md) for the standard workflow and extension boundary.
 
+## Overseas-warehouse extension (`/api/v2`, `ext/`)
+
+Modelled on the scope of Lingxing / Ecang-style 3PL overseas-warehouse systems. Four front ends share one backend:
+
+| Page | Who | Purpose |
+|---|---|---|
+| `/console` | admin, worker | Desktop admin console: dashboard, exception centre, ASN/receiving, putaway, order review & waves, pack station, carrier handover, returns, VAS, stock, counts, reports, clients/balances, prices & carrier channels, fees & statements, SKU master |
+| `/pda` | admin, worker | Handheld scan flows: receive, putaway, pick (bin + product verified), pack check, truck loading, move, blind count, return receipt/inspection, universal scan lookup. Wrong scans beep and vibrate. |
+| `/oms` | client (admin can preview) | Client portal: balance & fees, products, inbound ASN, orders (single + CSV batch), address edit, cancel/intercept, return advice & unknown-parcel claim, VAS requests, stock/age/expiry, statements, replies to exceptions |
+| `/` | all | Original v1 workspace |
+
+Business types: parcel / pallet / container (ISO 6346 check digit) inbound; B2C dropship; B2B, FBA, WFS, TEMU replenishment (carton labels required); transfer; self pickup; returns incl. unknown parcels; relabel / kitting / dekitting / photo / inspection / repack; cycle counts; holds and destruction; prepaid billing with storage tiers.
+
+Error-proofing (each enforced server-side, not only in the UI):
+
+- **Inbound**: ASN must be submitted and arrived before receiving; box-count and seal mismatches raise exceptions; receipts are idempotent by `event_id`; over-receipt needs an admin and a reason; lot/expiry mandatory for controlled SKUs; short shelf life and goods not on the ASN go to quarantine on hold; damaged units are received as damaged; another client's goods are refused; discrepancies are reported to the client on finish.
+- **Putaway**: the scanned product must match the task; target must be a storage/pick bin, not frozen, within capacity and respecting single-SKU bins.
+- **Order review**: address/postcode check per country, carrier channel coverage and weight limit, client balance + credit, total stock; failures put the order on hold with the reason instead of failing later.
+- **Picking**: bin and product scans must match the allocation; intercepted orders cannot be picked; short picks release the reservation, reallocate FEFO from other bins, open a count task and an exception.
+- **Packing**: only ordered items, never more than ordered; parcel weight compared with the SKU master (±15 % or 150 g; admin override with reason); carrier max weight; duplicate tracking numbers refused; FBA/WFS/TEMU cartons need a box label.
+- **Handover**: a parcel can only be loaded onto a manifest of its own carrier; intercepted orders are refused at the truck; orders ship (stock out + fees) only when all their parcels are handed over.
+- **Cancel / intercept**: before picking releases stock; after picking marks the order intercepted and raises a put-back exception; shipped orders must use a return.
+- **Returns**: return quantities validated against what was shipped; grade C/D cannot be restocked; unknown parcels are logged and can be claimed by tracking number (clients see limited fields).
+- **Inventory**: frozen bins during counts; blind count, recount by a different person, agreed variances go to the review flow pool (no silent stock change); holds cannot cover reserved stock; expired stock cannot be released; destruction only for held/damaged stock with a client approval reference.
+- **Billing**: every automatic fee has an idempotency key; fees deduct from the prepaid balance; voids refund and are blocked once on an issued statement; daily storage accrual by m³ × age tier; SKUs without dimensions are flagged.
+- **Monitors** (every 10 minutes, or `POST /api/v2/monitors/run`): orders past cut-off, ASNs not received after 48 h, putaway older than 24 h, expiry warnings and auto-hold of expired lots, stale waves, low balances, book-vs-lot mismatches, over-capacity bins, unclaimed returns > 30 days, yard no-shows, blocked ERP outbox. Set `WMS_DISABLE_MONITOR=1` to switch the loop off.
+
+Stock always moves through `ext/common.py` (`stock_in`, `stock_out_lot`, `move_stock`), which keeps `SKU.on_hand`, lots and the operation ledger in step. Schema upgrades are additive and automatic at start-up (new columns are added, and VARCHAR columns are widened on PostgreSQL).
+
 ## Local run
 
 Python 3.12 is recommended.

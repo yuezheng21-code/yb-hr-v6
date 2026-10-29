@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#10253f"><title>Segen WMS · PDA</title>
+<link rel="stylesheet" href="/static/v2.css">
+<style>
+body{font-size:16px}.top{padding:10px 14px}.pda{padding:12px;max-width:640px;margin:auto}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px}.tiles button{padding:22px 8px;font-size:17px;border-radius:14px;background:#fff}
+input,select{font-size:18px;padding:13px}button{padding:13px 16px;font-size:16px}.big{width:100%;margin-top:8px}
+.step{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.step.cur{border:2px solid #1f5f99}.hint{font-size:22px;font-weight:750;color:#15395d;margin:6px 0}.hint small{display:block;font-size:13px;color:var(--muted);font-weight:500}
+.flash-bad{animation:fb .5s}@keyframes fb{0%{background:#fde7e1}100%{background:#fff}}
+.list .it{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:8px}.list .it b{font-size:17px}
+.back{background:transparent;color:#fff;border:0;font-size:22px;padding:0 10px 0 0}
+</style>
+</head>
+<body>
+<div class="top"><div><button class="back hide" id="back">‹</button><b id="ttl">PDA</b></div><div><span id="who" class="muted" style="color:#a9bfd9;font-size:12px"></span> <button id="logout" class="sm">退出</button></div></div>
+<div class="pda" id="root"></div>
+<script src="/static/v2.js"></script>
+<script>
+const {$, $$, esc, get, post, run, uid, beep, toast} = W;
+const root = () => $('#root');
+let home;
+
+/* Each flow is a list of scan steps; Enter moves to the next. A failed API call keeps the operator on the step. */
+function screen(title, html) { $('#ttl').textContent = title; $('#back').classList.toggle('hide', title === 'PDA'); root().innerHTML = html; const f = $('input:not([readonly])', root()); if (f) f.focus(); }
+function onEnter(sel, fn) { const el = $(sel); if (el) el.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); fn(el.value.trim(), el); } }; }
+function fail(el, msg) { if (msg) toast(msg, false); beep(false); if (el) { el.select(); el.parentElement.classList.add('flash-bad'); setTimeout(() => el.parentElement.classList.remove('flash-bad'), 600); } }
+
+const flows = {
+  receive: {t: '收货', fn: receive}, putaway: {t: '上架', fn: putaway}, pick: {t: '拣货', fn: pick}, pack: {t: '打包复核', fn: pack},
+  load: {t: '装车交接', fn: load}, move: {t: '移库', fn: move}, count: {t: '盘点', fn: count}, ret: {t: '退件签收/质检', fn: ret}, look: {t: '扫码查询', fn: look},
+};
+home = () => screen('PDA', '<div class="tiles">' + Object.entries(flows).map(([k, f]) => `<button data-f="${k}">${f.t}</button>`).join('') + '</div>');
+
+/* ── 收货 ── */
+async function receive() {
+  screen('收货', `<div class="step cur"><div class="hint">扫描入库单 / 柜号 / 快递单</div><input id="ref"></div>`);
+  onEnter('#ref', async (v, el) => {
+    const a = await run(() => get('/api/v2/inbound/by-ref/' + encodeURIComponent(v))); if (!a) return fail(el);
+    if (!['arrived', 'receiving'].includes(a.status)) return fail(el, `入库单 ${a.asn_no} 状态为 ${a.status}，需先在后台登记到货`);
+    receiveLine(a);
+  });
+}
+function receiveLine(a) {
+  const done = a.lines.map(l => `${esc(l.sku)} ${l.received_qty}/${l.expected_qty}`).join(' · ');
+  screen('收货 ' + a.asn_no, `<p class="muted">${done}</p>
+  <div class="step"><div class="hint">① 扫商品</div><input id="sku"></div>
+  <div class="step"><div class="hint">② 良品数量</div><input id="qty" type="number" inputmode="numeric"></div>
+  <div class="step"><div class="hint">③ 破损数量 <small>没有可留空</small></div><input id="dmg" type="number" inputmode="numeric"></div>
+  <div class="step hide" id="lotBox"><div class="hint">批次 / 效期 <small>该商品启用批次或效期管理，必填</small></div><input id="lot" placeholder="批次号"><input id="exp" type="date" style="margin-top:8px"></div>
+  <div class="step"><div class="hint">箱号 <small>可选</small></div><input id="box"></div>
+  <button class="primary big" id="go">确认收货</button><button class="big" id="fin">本单收货完成</button>`);
+  onEnter('#sku', async (v, el) => {
+    const r = await run(() => get('/api/v2/scan/' + encodeURIComponent(v))); if (!r || r.type !== 'sku') return fail(el, r ? '不是商品条码' : null);
+    $('#lotBox').classList.toggle('hide', !(r.lot_control || r.expiry_control)); el.value = r.sku; $('#qty').focus();
+  });
+  onEnter('#qty', () => $('#dmg').focus()); onEnter('#dmg', () => $('#lotBox').classList.contains('hide') ? $('#box').focus() : $('#lot').focus());
+  $('#go').onclick = async () => {
+    const body = {event_id: uid(), sku: $('#sku').value.trim(), quantity: Number($('#qty').value || 0), damaged_qty: Number($('#dmg').value || 0), lot_code: $('#lot').value.trim(), box_no: $('#box').value.trim()};
+    if ($('#exp').value) body.expiry_date = $('#exp').value;
+    if (!body.sku || (body.quantity + body.damaged_qty) <= 0) return fail($('#qty'), '请扫商品并填写数量');
+    const r = await run(() => post(`/api/v2/inbound/${a.id}/receive`, body), x => x.held ? '⚠ 已收货但已隔离冻结，请放到隔离区' : '已收货 → 建议上架 ' + (x.suggested_location || ''));
+    if (r) receiveLine(await get('/api/v2/inbound/' + a.id));
+  };
+  $('#fin').onclick = async () => { if (!confirm('确认本单收货完成？未收部分将记为差异')) return; const r = await run(() => post(`/api/v2/inbound/${a.id}/finish`), x => x.discrepancies.length ? '已完成，差异 ' + x.discrepancies.length + ' 项已通知客户' : '已完成，无差异'); if (r) home(); };
+}
+
+/* ── 上架 ── */
+async function putaway() {
+  const tasks = await get('/api/v2/putaway/tasks');
+  screen('上架', `<div class="step cur"><div class="hint">扫商品选择上架任务</div><input id="sku"></div><div class="list">${tasks.map(t => `<div class="it" data-id="${t.id}"><b>${esc(t.sku)}</b> × ${t.remaining}<div class="muted">${esc(t.source_no)} · ${esc(t.from_location)} → 建议 ${esc(t.suggested_location || '-')}</div></div>`).join('') || '<div class="empty">没有待上架任务</div>'}</div>`);
+  $$('.it').forEach(x => x.onclick = () => putawayTask(tasks.find(t => t.id === x.dataset.id)));
+  onEnter('#sku', async (v, el) => {
+    const r = await run(() => get('/api/v2/scan/' + encodeURIComponent(v))); const t = r && tasks.find(t => t.sku === r.sku);
+    if (!t) return fail(el, '没有该商品的上架任务'); putawayTask(t, r.sku);
+  });
+}
+function putawayTask(t, scanned) {
+  screen('上架', `<div class="step"><div class="hint">${esc(t.sku)} × ${t.remaining}<small>${esc(t.title)} · 建议库位 ${esc(t.suggested_location || '无')}</small></div></div>
+  <div class="step"><div class="hint">① 扫商品确认</div><input id="sku" value="${esc(scanned || '')}"></div>
+  <div class="step"><div class="hint">② 扫目标库位</div><input id="loc"></div><div class="step"><div class="hint">③ 数量</div><input id="qty" type="number" value="${t.remaining}"></div><button class="primary big" id="go">确认上架</button>`);
+  if (scanned) $('#loc').focus();
+  onEnter('#sku', () => $('#loc').focus()); onEnter('#loc', (v, el) => { if (t.suggested_location && v !== t.suggested_location && !confirm(`与建议库位 ${t.suggested_location} 不同，确认放到 ${v}？`)) return fail(el); $('#qty').focus(); }); onEnter('#qty', () => $('#go').click());
+  $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/putaway/tasks/${t.id}/confirm`, {event_id: uid(), sku: $('#sku').value.trim(), location_code: $('#loc').value.trim(), quantity: Number($('#qty').value)}), '已上架'); if (r) putaway(); else fail($('#sku')); };
+}
+
+/* ── 拣货 ── */
+async function pick() {
+  const waves = (await get('/api/v1/oms/waves')).filter(w => w.allocations.some(a => a.picked_qty < a.quantity) && !['completed', 'cancelled'].includes(w.status));
+  screen('拣货', `<div class="list">${waves.map(w => { const left = w.allocations.filter(a => a.picked_qty < a.quantity).length; return `<div class="it" data-id="${w.id}"><b>${esc(w.wave_no)}</b><div class="muted">${left} 个拣货位待拣 · ${new Set(w.allocations.map(a => a.order_ref)).size} 单</div></div>`; }).join('') || '<div class="empty">没有待拣波次</div>'}</div>`);
+  $$('.it').forEach(x => x.onclick = () => pickWave(x.dataset.id));
+}
+async function pickWave(id) {
+  const w = (await get('/api/v1/oms/waves')).find(x => x.id === id);
+  const order = (w.route || []).map(r => r.code);
+  const todo = w.allocations.filter(a => a.picked_qty < a.quantity).sort((a, b) => (order.indexOf(a.location) - order.indexOf(b.location)) || a.location.localeCompare(b.location));
+  if (!todo.length) { toast('该波次已拣完，请送打包台', true); beep(true); return pick(); }
+  const a = todo[0], need = a.quantity - a.picked_qty;
+  screen('拣货 ' + w.wave_no, `<p class="muted">剩余 ${todo.length} 个拣货位</p><div class="step"><div class="hint">去 ${esc(a.location)}<small>订单 ${esc(a.order_ref)} · 批次 ${esc(a.lot_code)}</small></div><div class="hint">${esc(a.sku)} × ${need}</div></div>
+  <div class="step"><div class="hint">① 扫库位</div><input id="loc"></div><div class="step"><div class="hint">② 扫商品</div><input id="sku"></div><div class="step"><div class="hint">③ 数量</div><input id="qty" type="number" value="${need}"></div>
+  <button class="primary big" id="go">确认拣货</button><button class="danger big" id="short">库位缺货 / 数量不够</button>`);
+  onEnter('#loc', (v, el) => v.toUpperCase() === a.location.toUpperCase() ? $('#sku').focus() : fail(el, `库位错误：应为 ${a.location}`));
+  onEnter('#sku', () => $('#qty').focus()); onEnter('#qty', () => $('#go').click());
+  $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/waves/${w.id}/scan-pick`, {event_id: uid(), allocation_id: a.id, location_code: $('#loc').value.trim(), sku: $('#sku').value.trim(), quantity: Number($('#qty').value)}), '✓'); if (r) pickWave(id); else fail($('#sku')); };
+  $('#short').onclick = async () => { const f = prompt(`${a.location} 实际找到 ${a.sku} 多少件？`, '0'); if (f === null) return; const r = await run(() => post(`/api/v2/waves/${w.id}/short-pick`, {allocation_id: a.id, location_code: a.location, found_qty: Number(f)}), x => `已登记缺货 ${x.short_qty}，补分配 ${x.reallocated_qty}`); if (r) pickWave(id); };
+}
+
+/* ── 打包复核 ── */
+function pack() {
+  screen('打包复核', `<div class="step cur"><div class="hint">扫订单号</div><input id="ord"></div>`);
+  onEnter('#ord', async (v, el) => { const o = await run(() => get('/api/v2/pack/order/' + encodeURIComponent(v))); if (!o) return fail(el); packOrder(o); });
+}
+function packOrder(o) {
+  const left = o.lines.reduce((s, l) => s + l.quantity - l.packed_qty, 0);
+  const label = ['fba', 'wfs', 'temu'].includes(o.order_type);
+  screen('打包 ' + o.external_ref, `<div class="list">${o.lines.map(l => `<div class="it"><b>${esc(l.sku)}</b> ${l.packed_qty}/${l.quantity} ${l.packed_qty >= l.quantity ? '✓' : ''}</div>`).join('')}</div>
+  ${left ? `<div class="step cur"><div class="hint">逐件扫商品 <small>还差 ${left} 件</small></div><input id="sku"></div>` : `
+  <div class="step"><div class="hint">称重 g</div><input id="wt" type="number" inputmode="numeric"></div><div class="step"><div class="hint">扫面单 / 运单号</div><input id="trk"></div>
+  ${label ? '<div class="step"><div class="hint">扫箱标（FBA/WFS/TEMU 必填）</div><input id="lbl"></div>' : ''}<button class="primary big" id="go">生成包裹</button>`}<button class="big" id="re">重新打包</button>`);
+  onEnter('#sku', async (v, el) => { const r = await run(() => post(`/api/v2/orders/${o.id}/pack-scan`, {event_id: uid(), sku: v})); if (!r) return fail(el); packOrder(r); });
+  onEnter('#wt', () => $('#trk').focus()); onEnter('#trk', () => label ? $('#lbl').focus() : $('#go').click());
+  if ($('#go')) $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/orders/${o.id}/packages`, {tracking_no: $('#trk').value.trim(), weight_g: Number($('#wt').value || 0), box_label: label ? $('#lbl').value.trim() : '', last_package: true}), '包裹完成，放到交接区'); if (r) pack(); else fail($('#wt')); };
+  $('#re').onclick = async () => { if (confirm('清空已扫商品，重新打包？') && await run(() => post(`/api/v2/orders/${o.id}/repack`), '已清空')) packOrder(await get('/api/v2/pack/order/' + encodeURIComponent(o.external_ref))); };
+}
+
+/* ── 装车交接 ── */
+async function load() {
+  const ms = await get('/api/v2/manifests?status=open');
+  screen('装车交接', `<div class="list">${ms.map(m => `<div class="it" data-id="${m.id}"><b>${esc(m.carrier)}</b> ${esc(m.manifest_no)}<div class="muted">已扫 ${m.packages.length} · 待扫 ${m.not_yet_scanned.length}</div></div>`).join('')}</div>
+  <div class="step"><div class="hint">新建交接单：承运商</div><input id="car" placeholder="dhl / gls / dpd / ups"></div>`);
+  $$('.it').forEach(x => x.onclick = () => loadScan(x.dataset.id));
+  onEnter('#car', async v => { const m = await run(() => post('/api/v2/manifests', {carrier: v})); if (m) loadScan(m.id); });
+}
+async function loadScan(id) {
+  const m = (await get('/api/v2/manifests?status=open')).find(x => x.id === id); if (!m) return load();
+  screen('装车 ' + m.carrier, `<div class="hint">已扫 ${m.packages.length} · 待扫 ${m.not_yet_scanned.length}</div><div class="step cur"><div class="hint">扫运单号</div><input id="trk"></div><button class="primary big" id="close">交接完成（确认发货）</button>`);
+  onEnter('#trk', async (v, el) => { const r = await run(() => post(`/api/v2/manifests/${id}/scan`, {tracking_no: v}), '✓ 已装车'); if (!r) return fail(el, null); loadScan(id); });
+  $('#close').onclick = async () => { if (m.not_yet_scanned.length && !confirm(`还有 ${m.not_yet_scanned.length} 个包裹未扫，仍然关闭？未扫的订单不会发货`)) return; const r = await run(() => post(`/api/v2/manifests/${id}/close`), x => `已发货 ${x.shipped_orders.length} 单`); if (r) load(); };
+}
+
+/* ── 移库 ── */
+function move() {
+  screen('移库', `<div class="step"><div class="hint">① 扫源库位</div><input id="from"></div><div class="step"><div class="hint">② 扫商品</div><input id="sku"></div><div class="step"><div class="hint">③ 数量</div><input id="qty" type="number"></div><div class="step"><div class="hint">④ 扫目标库位</div><input id="to"></div><button class="primary big" id="go">确认移库</button>`);
+  onEnter('#from', () => $('#sku').focus()); onEnter('#sku', () => $('#qty').focus()); onEnter('#qty', () => $('#to').focus()); onEnter('#to', () => $('#go').click());
+  $('#go').onclick = async () => { const r = await run(() => post('/api/v2/inventory/move', {event_id: uid(), from_location: $('#from').value.trim(), sku: $('#sku').value.trim(), quantity: Number($('#qty').value), to_location: $('#to').value.trim()}), '已移库'); if (r) move(); };
+}
+
+/* ── 盘点 ── */
+async function count() {
+  const tasks = (await get('/api/v2/counts')).filter(t => t.status !== 'closed');
+  screen('盘点', `<div class="list">${tasks.map(t => `<div class="it" data-id="${t.id}"><b>${esc(t.count_no)}</b><div class="muted">${t.lines.filter(l => ['open', 'recount'].includes(l.status)).length} 项待盘 · ${esc(t.reason)}</div></div>`).join('') || '<div class="empty">没有盘点任务</div>'}</div>`);
+  $$('.it').forEach(x => x.onclick = () => countTask(x.dataset.id));
+}
+async function countTask(id) {
+  const t = (await get('/api/v2/counts')).find(x => x.id === id); const open = t.lines.filter(l => ['open', 'recount'].includes(l.status));
+  screen('盘点 ' + t.count_no, `<p class="muted">待盘：${open.map(l => esc(l.location_code) + (l.status === 'recount' ? '（复盘）' : '')).join('，') || '无'}</p>
+  <div class="step"><div class="hint">① 扫库位</div><input id="loc"></div><div class="step"><div class="hint">② 扫商品</div><input id="sku"></div><div class="step"><div class="hint">③ 实盘数量 <small>盲盘，不显示账面</small></div><input id="qty" type="number" inputmode="numeric"></div><button class="primary big" id="go">提交</button>`);
+  onEnter('#loc', () => $('#sku').focus()); onEnter('#sku', () => $('#qty').focus()); onEnter('#qty', () => $('#go').click());
+  $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/counts/${id}/count`, {location_code: $('#loc').value.trim(), sku: $('#sku').value.trim(), counted_qty: Number($('#qty').value)}), x => { const l = x.lines.find(l => l.location_code.toUpperCase() === $('#loc').value.trim().toUpperCase()); return l && l.status === 'recount' ? '与账面不符，需另一人复盘' : '已提交'; }); if (r) countTask(id); };
+}
+
+/* ── 退件 ── */
+function ret() {
+  screen('退件', `<div class="step cur"><div class="hint">扫退件运单号 / RMA</div><input id="code"></div>`);
+  onEnter('#code', async (v, el) => { const r = await run(() => post('/api/v2/returns/receive', {code: v}), x => x.matched ? '已签收 ' + x.return.rma_no : '⚠ 无主件，已登记 ' + x.return.rma_no + '，放到无主件区等待认领'); if (!r) return fail(el); if (r.matched) inspect(r.return); else ret(); });
+}
+function inspect(rt) {
+  screen('质检 ' + rt.rma_no, `<p class="muted">预报：${(rt.lines || []).map(l => esc(l.sku) + '×' + l.expected_qty).join('，') || '无'}</p>
+  <div class="step"><div class="hint">扫商品</div><input id="sku"></div><div class="step"><div class="hint">数量</div><input id="qty" type="number" value="1"></div>
+  <div class="step"><div class="hint">等级</div><select id="grade"><option value="A">A 全新可售</option><option value="B">B 需重新包装</option><option value="C">C 破损</option><option value="D">D 报废</option></select>
+  <div class="hint">处置</div><select id="disp"><option value="restock">上架可售</option><option value="quarantine">隔离</option><option value="return_to_client">退回客户</option><option value="destroy">销毁</option></select></div>
+  <button class="primary big" id="go">记录</button><button class="big" id="done">质检完成</button>`);
+  $('#grade').onchange = () => { if (['C', 'D'].includes($('#grade').value) && $('#disp').value === 'restock') $('#disp').value = 'quarantine'; };
+  onEnter('#sku', () => $('#qty').focus());
+  $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/returns/${rt.id}/inspect`, {sku: $('#sku').value.trim(), quantity: Number($('#qty').value), grade: $('#grade').value, disposition: $('#disp').value}), '已记录'); if (r) inspect(r.return || r); };
+  $('#done').onclick = async () => { if (await run(() => post(`/api/v2/returns/${rt.id}/complete`), '质检完成')) ret(); };
+}
+
+/* ── 查询 ── */
+function look() {
+  screen('扫码查询', `<div class="step cur"><div class="hint">扫任意码</div><input id="code"></div><div id="out"></div>`);
+  onEnter('#code', async (v, el) => {
+    const r = await run(() => get('/api/v2/scan/' + encodeURIComponent(v))); el.select(); if (!r) return;
+    const o = r.order;
+    $('#out').innerHTML = '<div class="step">' + (r.type === 'order' ? `<div class="hint">订单 ${esc(o.external_ref)} <small>${esc(o.status)} ${o.intercept_status !== 'none' ? '· 已拦截！' : ''}</small></div>${o.lines.map(l => esc(l.sku) + '×' + l.quantity).join('<br>')}`
+      : `<div class="hint">${esc({location: '库位', sku: '商品', inbound: '入库单', return: '退件'}[r.type] || r.type)}</div><pre class="mono" style="white-space:pre-wrap;font-size:13px">${esc(JSON.stringify(r, null, 1))}</pre>`) + '</div>';
+  });
+}
+
+(async () => {
+  const me = await W.boot(root(), ['admin', 'worker'], 'Segen WMS · PDA');
+  $('#who').textContent = me.display_name; $('#logout').onclick = W.logout; $('#back').onclick = () => home();
+  root().addEventListener('click', e => { const f = e.target.closest('[data-f]'); if (f) Promise.resolve().then(() => flows[f.dataset.f].fn()).catch(err => toast(err.message, false)); });
+  home();
+})();
+</script>
+</body>
+</html>

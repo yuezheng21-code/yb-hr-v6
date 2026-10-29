@@ -1,0 +1,129 @@
+/* Shared helpers for the console, PDA and client portal (/api/v2). No build step, no dependencies. */
+(function () {
+  const W = {};
+  const tokenKey = 'segen_wms_session';
+  W.token = sessionStorage.getItem(tokenKey) || '';
+  W.me = null;
+  W.$ = (s, r) => (r || document).querySelector(s);
+  W.$$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+  W.esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+  W.uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+  W.money = (minor, cur) => ((Number(minor || 0) / 100).toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' ' + (cur || 'EUR'));
+  W.sum = o => Object.values(o || {}).reduce((s, n) => s + Number(n || 0), 0);
+  W.dt = v => v ? new Date(v).toLocaleString('zh-CN', {hour12: false}) : '';
+
+  W.api = async function (path, opt) {
+    opt = opt || {};
+    const headers = Object.assign({'Content-Type': 'application/json'}, W.token ? {Authorization: 'Bearer ' + W.token} : {}, opt.headers || {});
+    const body = opt.body !== undefined && typeof opt.body !== 'string' ? JSON.stringify(opt.body) : opt.body;
+    const res = await fetch(path, Object.assign({}, opt, {headers, body}));
+    if (res.status === 401 && W.token) { W.logout(); throw new Error('登录已过期，请重新登录'); }
+    const type = res.headers.get('content-type') || '';
+    const data = type.includes('json') ? await res.json() : await res.text();
+    if (!res.ok) {
+      let msg = data && data.detail !== undefined ? data.detail : data;
+      if (Array.isArray(msg)) msg = msg.map(x => (x.loc ? x.loc.slice(1).join('.') + ': ' : '') + x.msg).join('；');
+      throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    }
+    return data;
+  };
+  W.get = p => W.api(p);
+  W.post = (p, b) => W.api(p, {method: 'POST', body: b === undefined ? {} : b});
+  W.put = (p, b) => W.api(p, {method: 'PUT', body: b});
+
+  let audio;
+  W.beep = function (ok) {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = ok ? 1320 : 220; o.type = ok ? 'sine' : 'square';
+      g.gain.value = .15; o.connect(g); g.connect(audio.destination); o.start();
+      o.stop(audio.currentTime + (ok ? .09 : .45));
+    } catch (e) { /* audio unavailable */ }
+    if (!ok && navigator.vibrate) navigator.vibrate([180, 80, 180]);
+  };
+  W.toast = function (msg, ok) {
+    let el = W.$('#toast');
+    if (!el) { el = document.createElement('div'); el.id = 'toast'; document.body.appendChild(el); }
+    el.className = ok === false ? 'toast bad' : 'toast good';
+    el.textContent = msg; el.style.display = 'block';
+    clearTimeout(W._t); W._t = setTimeout(() => { el.style.display = 'none'; }, ok === false ? 6000 : 2600);
+  };
+  /* Run an action, report success / failure with sound. Returns the result or undefined on failure. */
+  W.run = async function (fn, okMsg) {
+    try { const r = await fn(); if (okMsg) W.toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, true); W.beep(true); return r; }
+    catch (e) { W.toast(e.message || String(e), false); W.beep(false); return undefined; }
+  };
+
+  W.table = function (rows, cols, opts) {
+    opts = opts || {};
+    if (!rows || !rows.length) return '<div class="empty">' + (opts.empty || '暂无数据') + '</div>';
+    const head = cols.map(c => '<th>' + W.esc(c[1]) + '</th>').join('');
+    const body = rows.map((r, i) => '<tr>' + cols.map(c => {
+      const v = typeof c[0] === 'function' ? c[0](r, i) : W.esc(r[c[0]]);
+      return '<td>' + (v ?? '') + '</td>';
+    }).join('') + '</tr>').join('');
+    return '<div class="tbl"><table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>';
+  };
+  W.badge = (v, map) => '<span class="badge ' + W.esc((map && map[v]) || '') + '">' + W.esc(v) + '</span>';
+  W.form = sel => {
+    const out = {};
+    W.$$('[name]', W.$(sel)).forEach(el => {
+      if (el.type === 'checkbox') out[el.name] = el.checked;
+      else if (el.type === 'number') { if (el.value !== '') out[el.name] = Number(el.value); }
+      else out[el.name] = el.value.trim();
+    });
+    return out;
+  };
+  W.csv = function (text) {
+    const rows = []; let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) { if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c; }
+      else if (c === '"') q = true;
+      else if (c === ',' || c === ';') { row.push(cell); cell = ''; }
+      else if (c === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+      else if (c !== '\r') cell += c;
+    }
+    if (cell || row.length) { row.push(cell); rows.push(row); }
+    const head = (rows.shift() || []).map(h => h.trim());
+    return rows.filter(r => r.some(x => x.trim())).map(r => Object.fromEntries(head.map((h, i) => [h, (r[i] || '').trim()])));
+  };
+  W.download = async function (path, name) {
+    const res = await fetch(path, {headers: {Authorization: 'Bearer ' + W.token}});
+    if (!res.ok) throw new Error('下载失败 ' + res.status);
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url);
+  };
+
+  W.logout = function () { W.token = ''; sessionStorage.removeItem(tokenKey); location.reload(); };
+  /* Render a login box into `root` unless already signed in; resolves with /api/v1/me. */
+  W.boot = async function (root, allowedRoles, title) {
+    if (W.token) {
+      try { W.me = await W.get('/api/v1/me'); } catch (e) { W.token = ''; sessionStorage.removeItem(tokenKey); }
+    }
+    if (W.me && allowedRoles.includes(W.me.role)) return W.me;
+    if (W.me) { root.innerHTML = '<div class="login card"><h2>' + W.esc(title) + '</h2><p>当前账号角色（' + W.esc(W.me.role) + '）无权使用本端。</p><button id="lo">切换账号</button></div>'; W.$('#lo').onclick = W.logout; return new Promise(() => {}); }
+    root.innerHTML = '<div class="login card"><h2>' + W.esc(title) + '</h2>' +
+      '<label>仓库代码<input id="lt" autocomplete="organization"></label><label>用户名<input id="lu" autocomplete="username"></label>' +
+      '<label>密码<input id="lp" type="password" autocomplete="current-password"></label><button id="lb" class="primary">登录</button><p class="muted" id="lm"></p></div>';
+    fetch('/api/v1/instance').then(r => r.json()).then(d => { if (d.tenant_slug) { W.$('#lt').value = d.tenant_slug; W.$('#lt').readOnly = true; } }).catch(() => {});
+    return new Promise(resolve => {
+      const go = async () => {
+        try {
+          const d = await W.post('/api/v1/auth/login', {tenant_slug: W.$('#lt').value.trim().toLowerCase(), username: W.$('#lu').value.trim(), password: W.$('#lp').value});
+          W.token = d.access_token; sessionStorage.setItem(tokenKey, W.token);
+          W.me = await W.get('/api/v1/me');
+          if (!allowedRoles.includes(W.me.role)) { W.$('#lm').textContent = '该账号角色无权使用本端'; W.token = ''; sessionStorage.removeItem(tokenKey); return; }
+          resolve(W.me);
+        } catch (e) { W.$('#lm').textContent = e.message; W.beep(false); }
+      };
+      W.$('#lb').onclick = go; W.$('#lp').onkeydown = e => { if (e.key === 'Enter') go(); };
+    });
+  };
+  W.statusMap = {draft: '', submitted: 'info', arrived: 'info', receiving: 'warn', received: 'info', closed: 'ok', cancelled: 'mute',
+    pending: '', on_hold: 'bad', ready_to_wave: 'info', picking: 'warn', picked: 'info', packing: 'warn', packed: 'info', shipped: 'ok',
+    short_pick: 'bad', open: 'warn', resolved: 'ok', critical: 'bad', high: 'bad', medium: 'warn', low: '', posted: 'ok', voided: 'mute',
+    expected: '', inspected: 'info', completed: 'ok', unclaimed: 'bad', intercepted: 'bad', handed_over: 'ok', issued: 'ok', matched: 'ok', recount: 'warn'};
+  window.W = W;
+})();
