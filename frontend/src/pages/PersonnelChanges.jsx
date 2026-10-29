@@ -9,7 +9,7 @@ const TYPE_LABELS = {
   hired: '入职', contract: '合同', amendment: '合同修订', salary: '调薪',
   leave: '请假', performance: '绩效', warning: '警告', termination: '离职',
 };
-const STATUS_LABELS = { pending: '待审批', requested: '待审批', approved: '已批准', executed: '已执行', rejected: '已驳回' };
+const STATUS_LABELS = { pending: '待审批', requested: '待审批', approved: '已批准', scheduled: '已批准待生效', executed: '已执行', rejected: '已驳回' };
 
 function queryString(filters) {
   const params = new URLSearchParams();

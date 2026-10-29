@@ -211,18 +211,28 @@ function ChangeSummary({ changes, employeeId, token }) {
 
 function Approvals({ approvals, token, user, onChange }) {
   const showToast = useToast();
-  const decide = async (id, status) => {
-    const note = window.prompt(status === 'approved' ? '审批意见（可选）' : '驳回原因（必填）') ?? '';
-    if (status === 'rejected' && !note.trim()) return;
-    try { await api(`${P}/approvals/${id}/decision`, { method: 'POST', token, body: { status, note } }); showToast(status === 'approved' ? '已批准并执行' : '已驳回'); onChange(); }
+  const decide = async (a, status) => {
+    const note = window.prompt(status === 'approved' ? '审批意见（可选）' : '驳回原因（必填）');
+    if (note == null || (status === 'rejected' && !note.trim())) return;
+    const body = { status, note };
+    if (status === 'approved' && a.approval_type === 'salary') {
+      const requested = a.payload?.effective_date || '';
+      const eff = window.prompt('生效日期（YYYY-MM-DD）。可修改；未来日期将在当天自动生效', requested);
+      if (eff == null) return;
+      if (eff && eff !== requested) body.effective_date = eff;
+    }
+    try {
+      const r = await api(`${P}/approvals/${a.id}/decision`, { method: 'POST', token, body });
+      showToast(status === 'rejected' ? '已驳回' : r.status === 'scheduled' ? `已批准，将于 ${r.payload?.effective_date} 生效` : '已批准并执行'); onChange();
+    }
     catch (e) { showToast(e.message, 'err'); }
   };
   if (!approvals.length) return <div className="mz-empty">没有待审批申请，或您没有审批权限。</div>;
   return <div className="mz-scroll"><table className="mz-table"><thead><tr><th>类型</th><th>申请人</th><th>申请时间</th><th>内容</th><th /></tr></thead><tbody>
-    {approvals.map(a => <tr key={a.id}><td>{a.approval_type}</td><td>{a.requested_by}</td><td>{a.requested_at?.slice(0, 16)}</td><td><div>{a.payload?.reason || a.payload?.notes || '—'}</div>
+    {approvals.map(a => <tr key={a.id}><td>{a.approval_type}</td><td>{a.requested_by}</td><td>{a.requested_at?.slice(0, 16)}</td><td>{a.approval_type === 'salary' && <div>€{a.payload?.new_rate}/h · 申请生效 {a.payload?.effective_date}</div>}<div>{a.payload?.reason || a.payload?.notes || '—'}</div>
       {a.attachments?.map(file => <button key={file.id} className="mz-link" style={{ color: 'var(--ac2)', marginTop: 4 }}
         onClick={() => openFile(`${P}/approvals/${a.id}/attachments/${file.id}/file`, token).catch(e => showToast(e.message, 'err'))}>📎 {file.title}</button>)}</td>
-      <td>{canApprove(user, a.approval_type) && <><button className="mz-btn mz-btn-s" onClick={() => decide(a.id, 'approved')}>批准</button><button className="mz-btn mz-btn-d mz-btn-s" onClick={() => decide(a.id, 'rejected')}>驳回</button></>}</td></tr>)}
+      <td>{canApprove(user, a.approval_type) && <><button className="mz-btn mz-btn-s" onClick={() => decide(a, 'approved')}>批准</button><button className="mz-btn mz-btn-d mz-btn-s" onClick={() => decide(a, 'rejected')}>驳回</button></>}</td></tr>)}
   </tbody></table></div>;
 }
 

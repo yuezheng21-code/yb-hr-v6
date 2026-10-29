@@ -82,17 +82,27 @@ class PermissionDelegationTests(unittest.TestCase):
         self.assertNotIn("hr.compensation.read", effective)
         self.assertIn("management.report.feedback", effective)
 
-    def test_cannot_grant_permission_outside_worker_role_template(self):
+    def test_delegation_adds_new_low_risk_permission_until_expiry(self):
+        expires_at = (access.business_date() + timedelta(days=30)).isoformat()
+        self.assertNotIn("hr.training.read", access.permissions(self.worker))
+        update_delegated_permissions(
+            self.worker.id,
+            {"permissions": ["hr.training.read"], "expires_at": expires_at, "reason": "training coordinator cover"},
+            user=self.director,
+            db=self.db,
+        )
+        self.assertIn("hr.training.read", access.permissions(self.worker))
+
+    def test_cannot_grant_permission_outside_delegatable_set(self):
         expires_at = (access.business_date() + timedelta(days=30)).isoformat()
         with self.assertRaises(HTTPException) as error:
             update_delegated_permissions(
                 self.worker.id,
-                {"permissions": ["hr.training.read"], "expires_at": expires_at, "reason": "not allowed by role"},
+                {"permissions": ["hr.compensation.read"], "expires_at": expires_at, "reason": "payroll data stays with admin"},
                 user=self.director,
                 db=self.db,
             )
         self.assertEqual(error.exception.status_code, 403)
-
 
 if __name__ == "__main__":
     unittest.main()

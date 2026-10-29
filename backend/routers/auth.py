@@ -106,13 +106,17 @@ def login(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    key = f"pw:{login_guard.client_ip(request)}:{body.username.lower()}"
+    username = body.username.lower()
+    key = f"pw:{login_guard.client_ip(request)}:{username}"
     login_guard.check(key)
+    login_guard.check_account(username)
     user = db.scalar(select(User).where(User.username == body.username))
     if user is None or not user.is_active or not _password_ok(user, body.password):
         login_guard.fail(key)
+        login_guard.fail(f"acct:{username}")
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     login_guard.success(key)
+    login_guard.success(f"acct:{username}")
     user.last_login = datetime.utcnow()
     db.commit()
     token = token_for(user)

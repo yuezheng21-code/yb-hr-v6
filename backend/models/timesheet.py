@@ -98,5 +98,8 @@ class Timesheet(Base):
     reject_reason: Mapped[Optional[str]] = mapped_column(Text)
 
     notes: Mapped[Optional[str]] = mapped_column(Text)
+    # ArbZG findings recorded with the entry (JSON list) and the reason given when saving anyway
+    arbzg_flags: Mapped[Optional[str]] = mapped_column(Text)
+    arbzg_ack_reason: Mapped[Optional[str]] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())

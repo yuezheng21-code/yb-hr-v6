@@ -1,0 +1,171 @@
+"""
+Statutory checks applied when working time is recorded or paid.
+
+· Mindestlohn (MiLoG): effective-dated floor from minimum_wage_rules. The general scope
+  DE_GENERAL always applies; further scopes (e.g. a Zeitarbeit tariff floor) are added via
+  the system setting ``minimum_wage_scopes`` and the highest applicable rate wins.
+· ArbZG: §3 daily maximum (10 h), §4 breaks (30 min > 6 h, 45 min > 9 h), §5 rest period
+  (11 h), §9 Sunday/public-holiday work (warning only; §10 exceptions are case-by-case).
+
+Violations never silently change the hours: the record has to show what was really worked.
+Errors must be acknowledged with a reason, are stored on the timesheet and show up in the
+compliance overview so the cause can be addressed.
+"""
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, timedelta
+from typing import Optional
+
+from sqlalchemy import or_, select
+
+from backend.services import settings_store
+from backend.services.compliance import ARBZG
+
+# Used only until the effective-dated official rules have been seeded (Fünfte MiLoV).
+_FALLBACK_MINIMUM_WAGE = ((date(2027, 1, 1), 14.60), (date(2026, 1, 1), 13.90), (date(2025, 1, 1), 12.82))
+
+
+def minimum_wage_scopes() -> list[str]:
+    raw = str(settings_store.get("minimum_wage_scopes") or "")
+    extra = [part.strip().upper() for part in raw.split(",") if part.strip()]
+    return ["DE_GENERAL", *[scope for scope in extra if scope != "DE_GENERAL"]]
+
+
+def minimum_wage_floor(db, on_date: date) -> float:
+    """Highest hourly minimum that applies on ``on_date`` across the configured scopes."""
+    from backend.models.hr_management import MinimumWageRule
+
+    rates = db.scalars(select(MinimumWageRule.hourly_rate).where(
+        MinimumWageRule.scope.in_(minimum_wage_scopes()),
+        MinimumWageRule.effective_from <= on_date,
+        or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= on_date),
+    )).all()
+    if rates:
+        return float(max(rates))
+    for effective_from, rate in _FALLBACK_MINIMUM_WAGE:
+        if on_date >= effective_from:
+            return rate
+    return 0.0
+
+
+# ── ArbZG ───────────────────────────────────────────────────────────────────
+
+def _parse_time(value) -> Optional[tuple[int, int]]:
+    if not value:
+        return None
+    try:
+        h, m = str(value).strip().split(":")[:2]
+        return int(h), int(m)
+    except (TypeError, ValueError):
+        return None
+
+
+def shift_window(work_date: date, start_time, end_time) -> Optional[tuple[datetime, datetime]]:
+    start, end = _parse_time(start_time), _parse_time(end_time)
+    if start is None or end is None or start == end:
+        return None
+    begin = datetime.combine(work_date, datetime.min.time()).replace(hour=start[0], minute=start[1])
+    finish = datetime.combine(work_date, datetime.min.time()).replace(hour=end[0], minute=end[1])
+    if finish <= begin:
+        finish += timedelta(days=1)
+    return begin, finish
+
+
+def _easter(year: int) -> date:
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    return date(year, month, (h + l - 7 * m + 114) % 31 + 1)
+
+
+# State-specific public holidays (Bundesland codes); nationwide ones are always included.
+_STATE_FIXED = {"BW": [(1, 6), (11, 1)], "BY": [(1, 6), (8, 15), (11, 1)], "BE": [(3, 8)], "BB": [(10, 31)],
+                "HB": [(10, 31)], "HH": [(10, 31)], "MV": [(3, 8), (10, 31)], "NI": [(10, 31)], "NW": [(11, 1)],
+                "RP": [(11, 1)], "SL": [(8, 15), (11, 1)], "SN": [(10, 31)], "ST": [(1, 6), (10, 31)],
+                "SH": [(10, 31)], "TH": [(9, 20), (10, 31)]}
+_CORPUS_CHRISTI = {"BW", "BY", "HE", "NW", "RP", "SL"}
+
+
+def public_holidays(year: int, state: Optional[str] = None) -> set[date]:
+    state = (state or str(settings_store.get("holiday_state") or "NW")).upper()
+    easter = _easter(year)
+    days = {date(year, 1, 1), date(year, 5, 1), date(year, 10, 3), date(year, 12, 25), date(year, 12, 26),
+            easter - timedelta(days=2), easter + timedelta(days=1), easter + timedelta(days=39),
+            easter + timedelta(days=50)}
+    if state in _CORPUS_CHRISTI:
+        days.add(easter + timedelta(days=60))
+    days.update(date(year, m, d) for m, d in _STATE_FIXED.get(state, []))
+    return days
+
+
+def is_public_holiday(day: date) -> bool:
+    return day in public_holidays(day.year)
+
+
+def arbzg_violations(db, *, employee_id: int, work_date: date, start_time, end_time, hours: float,
+                     break_minutes: int, exclude_id: Optional[int] = None) -> list[dict]:
+    """Check one shift against the employee's other recorded shifts (rejected rows are ignored)."""
+    from backend.models.timesheet import Timesheet
+
+    others = db.scalars(select(Timesheet).where(
+        Timesheet.employee_id == employee_id,
+        Timesheet.work_date >= work_date - timedelta(days=1),
+        Timesheet.work_date <= work_date + timedelta(days=1),
+        Timesheet.approval_status != "rejected",
+        *( [Timesheet.id != exclude_id] if exclude_id else [] ),
+    )).all()
+    same_day = [row for row in others if row.work_date == work_date]
+    day_hours = round(float(hours or 0) + sum(float(row.hours or 0) for row in same_day), 2)
+    day_breaks = int(break_minutes or 0) + sum(int(row.break_minutes or 0) for row in same_day)
+    limit = float(ARBZG["daily_hard_limit"])
+    out: list[dict] = []
+    if day_hours > limit:
+        out.append({"code": "daily_max", "severity": "error", "law": "ArbZG §3",
+                    "message": f"{work_date}: 当日工时 {day_hours}h 超过上限 {limit:g}h"})
+    required_break = 45 if day_hours > 9 else 30 if day_hours > 6 else 0
+    if day_breaks < required_break:
+        out.append({"code": "break", "severity": "error", "law": "ArbZG §4",
+                    "message": f"{work_date}: 工作 {day_hours}h 至少需休息 {required_break} 分钟，已记录 {day_breaks} 分钟"})
+
+    window = shift_window(work_date, start_time, end_time)
+    if window:
+        begin, finish = window
+        min_rest = timedelta(hours=float(ARBZG["rest_min_hours"]))
+        for row in others:
+            other = shift_window(row.work_date, row.start_time, row.end_time)
+            if not other:
+                continue
+            if other[0] < finish and begin < other[1]:
+                out.append({"code": "overlap", "severity": "error", "law": "Arbeitszeitnachweis",
+                            "message": f"与 {row.ts_no}（{row.work_date} {row.start_time}–{row.end_time}）时间重叠"})
+                continue
+            gap = begin - other[1] if other[1] <= begin else other[0] - finish
+            # Several entries on the same day (e.g. split shift, two warehouses) are not a rest period.
+            if row.work_date != work_date and timedelta(0) <= gap < min_rest:
+                out.append({"code": "rest", "severity": "error", "law": "ArbZG §5",
+                            "message": f"与 {row.ts_no}（{row.work_date}）之间休息 {gap.total_seconds() / 3600:.1f}h，不足 {min_rest.total_seconds() / 3600:g}h"})
+    if work_date.weekday() == 6 or is_public_holiday(work_date):
+        out.append({"code": "sunday_holiday", "severity": "warning", "law": "ArbZG §9/§10/§11",
+                    "message": f"{work_date} 为周日/法定节假日：须有 §10 例外依据，并在两周（节假日八周）内安排补休日"})
+    return out
+
+
+def enforce_arbzg(violations: list[dict], ack_reason: Optional[str]) -> Optional[str]:
+    """Raise unless every error is acknowledged; returns the JSON to store on the record."""
+    from fastapi import HTTPException
+
+    if not violations:
+        return None
+    errors = [v for v in violations if v["severity"] == "error"]
+    if errors and not (ack_reason or "").strip():
+        raise HTTPException(422, {"code": "arbzg", "message": "；".join(v["message"] for v in errors)
+                                  + "。如实际确实如此，请填写原因后确认保存（记录将进入合规清单）。",
+                                  "violations": violations})
+    return json.dumps(violations, ensure_ascii=False)

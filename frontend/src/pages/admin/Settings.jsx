@@ -66,6 +66,8 @@ const GROUPS = [
   { title: '工时合规（ArbZG / Zeitkonto）', items: [
     ['arbzg_daily_limit', '每日工时上限', 'h'],
     ['arbzg_weekly_limit', '每周工时上限', 'h'],
+    ['holiday_state', '法定节假日所在联邦州（如 NW、BY、HE）', 'text'],
+    ['minimum_wage_scopes', '额外适用的最低工资范围（逗号分隔，如 ZEITARBEIT；DE_GENERAL 始终适用）', 'text'],
     ['zeitkonto_max_positive', '时间账户上限', 'h'],
     ['zeitkonto_max_negative', '时间账户下限', 'h'],
   ] },

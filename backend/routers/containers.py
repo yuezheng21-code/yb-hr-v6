@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 from backend.database import get_db
+from backend.services.labor_law import arbzg_violations
 from backend.models.container import ContainerRecord
 from backend.models.timesheet import Timesheet
 from backend.models.employee import Employee
@@ -229,7 +230,12 @@ def split_to_timesheets(
             amount_total=per_worker_pay,
             approval_status="wh_pending",
         )
+        # Record (not block) ArbZG findings: the container was already worked.
+        findings = arbzg_violations(db, employee_id=emp.id, work_date=ts.work_date, start_time=ts.start_time,
+                                    end_time=ts.end_time, hours=ts.hours, break_minutes=0)
+        ts.arbzg_flags = json.dumps(findings, ensure_ascii=False) if findings else None
         db.add(ts)
+        db.flush()
         created_ts.append(ts_no)
 
     cn.is_split_to_timesheet = True

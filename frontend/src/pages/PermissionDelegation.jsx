@@ -94,7 +94,7 @@ export default function PermissionDelegation({ token, user }) {
         <div>
           <div className="mz-section">{selectedUser ? `为 ${selectedUser.display_name} 设定权限` : '选择员工'}</div>
           {selectedUser && <>
-            <div className="mz-hint" style={{ marginBottom: 10 }}>只增加岗位模板允许的低风险权限；数据范围仍由员工岗位、部门和仓库绑定决定。取消勾选会撤销你此前授予的权限。</div>
+            <div className="mz-hint" style={{ marginBottom: 10 }}>在员工本身岗位权限之外，临时增加你拥有的低风险权限（周报/通告、培训、人事申请），到期自动失效；数据范围仍由员工岗位、部门和仓库绑定决定。取消勾选会撤销你此前授予的权限。</div>
             <div style={{ display: 'grid', gap: 8 }}>
               {data.permission_keys.map(permission => (
                 <label key={permission} className="mz-switch" style={{ justifyContent: 'flex-start', gap: 10 }}>

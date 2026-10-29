@@ -13,20 +13,10 @@ from backend.middleware.auth import get_current_user
 from backend.models.audit_log import AuditLog
 from backend.models.employee import Employee
 from backend.models.user import User
-from backend.services.access import ROLE_PERMISSIONS, business_date, permissions
+from backend.services.access import DELEGATABLE_PERMISSIONS, business_date, permissions
 
 router = APIRouter(prefix="/api/v1/permission-delegation", tags=["permission delegation"])
 
-# Deliberately small, low-risk set. PII, payroll, approvals, exports and account
-# administration stay under the system administrator's control.
-DELEGATABLE_PERMISSIONS = {
-    "management.report.read",
-    "management.report.write",
-    "management.report.feedback",
-    "hr.training.read",
-    "hr.training.write",
-    "personnel.request",
-}
 EMPLOYEE_CATEGORIES = {"employee", "probationary_worker"}
 
 
@@ -132,18 +122,11 @@ def update_delegated_permissions(
     requested_set = set(requested)
     if len(requested_set) != len(requested):
         raise HTTPException(400, "权限列表不能重复")
-    grantable = DELEGATABLE_PERMISSIONS.intersection(permissions(user))
-    role_ceiling = ROLE_PERMISSIONS.get(target.role, set())
-    if target.permissions:
-        try:
-            target_legacy_permissions = set(json.loads(target.permissions))
-        except (TypeError, json.JSONDecodeError):
-            target_legacy_permissions = set()
-    else:
-        target_legacy_permissions = role_ceiling
-    allowed = grantable.intersection(role_ceiling).intersection(target_legacy_permissions)
+    # A director can hand out only delegatable keys they hold themselves; the grant then adds
+    # them on top of the employee's own role permissions until it expires.
+    allowed = DELEGATABLE_PERMISSIONS.intersection(permissions(user))
     if not requested_set.issubset(allowed):
-        raise HTTPException(403, "只能授予你有权委派且员工岗位模板允许的权限")
+        raise HTTPException(403, "只能授予你自己拥有且属于可委派范围的权限")
     try:
         expiry = datetime.strptime(str(expires_at), "%Y-%m-%d").date()
     except (TypeError, ValueError):

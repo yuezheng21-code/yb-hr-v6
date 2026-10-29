@@ -4,6 +4,7 @@ Apply terminations whose last working day has passed.
 A termination approved with a future last day keeps the employee active and the contract running
 until that day (notice period). This job — run at startup and hourly — then marks the employee
 inactive, ends the contracts and, if requested at approval time, deactivates the login.
+The same loop applies salary changes that were approved with a future effective date.
 """
 from __future__ import annotations
 import json
@@ -54,6 +55,10 @@ def _loop() -> None:
                 n = apply_due_terminations(db)
                 if n:
                     print(f"   applied {n} due termination(s)")
+                from backend.routers.personnel import apply_due_salary_changes
+                n = apply_due_salary_changes(db)
+                if n:
+                    print(f"   applied {n} due salary change(s)")
         except Exception as exc:  # never kill the process over a housekeeping job
             print(f"⚠ Termination job failed: {type(exc).__name__}: {exc}")
         time.sleep(3600)

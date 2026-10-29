@@ -72,6 +72,7 @@ def get_current_user(
     if "pv" in payload and payload["pv"] != password_fingerprint(user):
         raise HTTPException(status_code=401, detail="Session ended after a password change")
     request.state.auth_time = int(payload.get("auth_time") or payload.get("iat") or time.time())
+    db.info["actor"] = (user.username, user.role)  # attributed in the working-time journal
     if user.role == "client" and not request.url.path.startswith(CLIENT_ALLOWED_PREFIXES):
         raise HTTPException(status_code=403, detail="Client accounts can only access the warehouse dashboard")
     return user

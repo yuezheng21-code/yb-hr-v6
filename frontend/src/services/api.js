@@ -71,9 +71,10 @@ export async function api(path, { method = 'GET', body, token, idempotencyKey, q
     const payload = await res.json().catch(() => ({ detail: 'Network error' }));
     const detail = Array.isArray(payload.detail)
       ? payload.detail.map(d => [(d.loc || []).filter(x => x !== 'body').join('.'), d.msg].filter(Boolean).join(': ')).join('；')
-      : payload.detail;
+      : (payload.detail && typeof payload.detail === 'object' ? payload.detail.message || JSON.stringify(payload.detail) : payload.detail);
     const error = new Error(detail || res.statusText);
     error.status = res.status;
+    if (payload.detail && typeof payload.detail === 'object' && !Array.isArray(payload.detail)) error.detail = payload.detail;
     throw error;
   }
 

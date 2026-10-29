@@ -230,12 +230,16 @@ class OpsIngestDuplicateTests(DbTestCase):
         retry = ingest_records(self.db, body, source="api", dedupe_namespace="1:generic:WH1", default_warehouse="WH1")
         self.assertEqual((retry["created"], retry["duplicates"]), (0, 1))
 
-        # /ops/import: the same ref in a later file (other warehouse) is a duplicate, not an IntegrityError.
+        # /ops/import keys are namespaced per warehouse: the same WMS ref in another warehouse is a
+        # different record, while re-importing the same warehouse's file is a duplicate.
         ingest_records(self.db, [dict(body[0], warehouse="WH1")], source="import")
         self.db.commit()
-        later = ingest_records(self.db, [dict(body[0], warehouse="WH2")], source="import")
+        other = ingest_records(self.db, [dict(body[0], warehouse="WH2")], source="import")
         self.db.commit()
-        self.assertEqual((later["created"], later["duplicates"]), (0, 1))
+        self.assertEqual((other["created"], other["duplicates"]), (1, 0))
+        again = ingest_records(self.db, [dict(body[0], warehouse="wh1")], source="import")
+        self.db.commit()
+        self.assertEqual((again["created"], again["duplicates"]), (0, 1))
 
 
 class BackupRecoveryTests(DbTestCase):

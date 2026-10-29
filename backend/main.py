@@ -88,6 +88,14 @@ def _init_db_background():
                 else:
                     raise  # re-raise on final attempt
 
+        try:
+            from backend.services.time_audit import ensure_baseline
+            with database.SessionLocal() as audit_db:
+                n = ensure_baseline(audit_db)
+            if n:
+                print(f"   journaled {n} existing working-time record(s) as baseline")
+        except Exception as exc:
+            print(f"⚠ Working-time journal baseline failed: {type(exc).__name__}: {exc}")
         with _db_lock:
             _db_ready = True
             _db_status = "ok"

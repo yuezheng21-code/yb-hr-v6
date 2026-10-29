@@ -80,7 +80,7 @@ function Payslips({ token, user }) {
   useEffect(() => { load(); }, [period]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const generate = async () => {
-    try { const r = await api(`${F}/payslips/generate`, { method: 'POST', body: { period }, token }); showToast(`新建 ${r.created}，更新 ${r.updated}，已签发未改动 ${r.skipped_issued}`); load(); }
+    try { const r = await api(`${F}/payslips/generate`, { method: 'POST', body: { period }, token }); showToast(`新建 ${r.created}，更新 ${r.updated}，已签发未改动 ${r.skipped_issued}${r.unverified_timesheets ? `；${r.unverified_timesheets} 条已入账工时尚未三方确认，未计入` : ''}`); load(); }
     catch (e) { showToast(e.message, 'err'); }
   };
   const issue = async (ids) => {
@@ -735,12 +735,13 @@ function Datev({ token, user }) {
         <div className="mz-actions"><input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: 150 }} />
           <span className="mz-muted">导出文件交给税务师（Steuerberater）导入 DATEV；科目与 Lohnart 在「系统设置 → 财务 / DATEV」中配置。</span></div>
       </div>
-      {check && (check.settings_missing.length > 0 || check.company_missing.length > 0 || check.missing_pnr.length > 0 || check.lodas_missing.length > 0) && (
+      {check && (check.settings_missing.length > 0 || check.company_missing.length > 0 || check.missing_pnr.length > 0 || check.lodas_missing.length > 0 || check.unverified_timesheets > 0) && (
         <div className="mz-card" style={{ background: 'var(--bg3)' }}>
           <div className="mz-section" style={{ color: 'var(--og)' }}>需要补充</div>
           {check.company_missing.length > 0 && <div className="mz-hint">公司开票信息：{check.company_missing.join('、')}</div>}
           {check.settings_missing.length > 0 && <div className="mz-hint">DATEV：Beraternummer / Mandantennummer 未填写</div>}
           {check.lodas_missing.length > 0 && <div className="mz-hint">LODAS：工时 Lohnart 未配置</div>}
+          {check.unverified_timesheets > 0 && <div className="mz-hint">本月有 {check.unverified_timesheets} 条已入账工时尚未完成员工/客户/雇主三方确认，工资条与 LODAS 不计入，请先在「核对」中处理</div>}
           {check.missing_pnr.length > 0 && <div className="mz-hint">以下员工没有 DATEV 人员编号（在员工档案 → 个人信息中填写），LODAS 导出将跳过：{check.missing_pnr.map(m => `${m.name}（${m.emp_no}）`).join('、')}</div>}
         </div>
       )}

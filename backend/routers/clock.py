@@ -292,7 +292,7 @@ def list_clock_records(
         .join(Employee, Employee.id == ClockEvent.employee_id)
         .order_by(ClockEvent.work_date.desc(), ClockEvent.id.desc())
     )
-    stmt = scoped_employee_related(stmt, user, ClockEvent.employee_id)
+    stmt = scoped_employee_related(stmt, user, ClockEvent.employee_id, ClockEvent.warehouse_code)
     visible = effective_warehouse_codes(db, user)
     if visible is not None:
         stmt = stmt.where(

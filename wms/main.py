@@ -322,7 +322,8 @@ class ChannelConnector(Base):
     name: Mapped[str] = mapped_column(String(100))
     provider: Mapped[str] = mapped_column(String(60), index=True)
     # Inbound orders through this connector may only be created for this client.
-    # Nullable for connectors created before the column existed (not enforced for those).
+    # Nullable for connectors created before the column existed; those reject inbound orders
+    # until an administrator binds them (PUT /api/v1/connectors/{id}/client).
     client_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     service_types_json: Mapped[str] = mapped_column(Text, default="[]")
     sync_modes_json: Mapped[str] = mapped_column(Text, default='["pull","push"]')
@@ -2393,6 +2394,7 @@ def create_oms_order(body: OMSOrderIn, user: User = Depends(require_roles("admin
 
 def connector_dict(row: ChannelConnector) -> dict[str, Any]:
     return {"id": row.id, "name": row.name, "provider": row.provider, "client_code": row.client_code,
+        "needs_client_binding": not row.client_code,
         "service_types": json.loads(row.service_types_json or "[]"),
         "sync_modes": json.loads(row.sync_modes_json or "[]"), "has_credential": bool(row.credential_ciphertext),
         "config": json.loads(row.config_json or "{}"), "state": row.state,
@@ -2448,6 +2450,26 @@ def create_channel_connector(body: ConnectorIn, user: User = Depends(require_rol
     return connector_dict(row)
 
 
+class ConnectorClientIn(BaseModel):
+    client_code: str = Field(min_length=1, max_length=100)
+
+
+@app.put("/api/v1/connectors/{connector_id}/client")
+def bind_channel_connector_client(connector_id: str, body: ConnectorClientIn, user: User = Depends(require_roles("admin")),
+        db: Session = Depends(db_session)):
+    """Bind a legacy connector to its client once; a bound connector's client cannot be changed."""
+    row = db.scalar(select(ChannelConnector).where(ChannelConnector.id == connector_id,
+        ChannelConnector.tenant_id == user.tenant_id).with_for_update())
+    if not row:
+        raise HTTPException(404, "Connector not found")
+    code = body.client_code.strip()
+    if row.client_code and row.client_code != code:
+        raise HTTPException(409, "Connector is already bound to another client; create a new connector instead")
+    row.client_code = code
+    db.commit()
+    return connector_dict(row)
+
+
 @app.delete("/api/v1/connectors/{connector_id}")
 def disable_channel_connector(connector_id: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     row = db.scalar(select(ChannelConnector).where(ChannelConnector.id == connector_id,
@@ -2494,7 +2516,10 @@ def receive_channel_order(connector_id: str, body: ChannelInboundOrderIn,
         raise HTTPException(409, "Connector tenant has no active warehouse administrator")
     if connector.provider and body.channel.lower() not in {connector.provider, "manual"}:
         raise HTTPException(422, "Order channel does not match this connector provider")
-    if connector.client_code and body.client_code != connector.client_code:
+    if not connector.client_code:
+        # Connectors created before client binding existed must be bound before they may create orders.
+        raise HTTPException(409, "Connector is not bound to a client; an administrator must set its client_code first")
+    if body.client_code != connector.client_code:
         raise HTTPException(403, "This connector is not authorized to create orders for that client")
     configured_services = {str(x).upper() for x in json.loads(connector.service_types_json or "[]")}
     if configured_services and body.platform_service.upper() not in configured_services:

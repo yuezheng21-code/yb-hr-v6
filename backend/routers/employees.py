@@ -6,7 +6,7 @@ import csv
 import io
 import re
 import secrets
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -234,6 +234,17 @@ def export_employees(
     )
 
 
+@router.get("/minimum-wage")
+def current_minimum_wage(on: Optional[date] = Query(None), user: User = Depends(get_current_user),
+                         db: Session = Depends(get_db)):
+    """Applicable statutory hourly minimum (used as the default rate for new employees)."""
+    require_permission(user, "employees.read")
+    from backend.services.access import business_date
+    from backend.services.labor_law import minimum_wage_floor
+    day = on or business_date()
+    return {"date": day.isoformat(), "hourly_rate": minimum_wage_floor(db, day)}
+
+
 @router.post("", status_code=201)
 def create_employee(
     body: EmployeeCreate,
@@ -254,6 +265,14 @@ def create_employee(
         warehouse=body.primary_warehouse,
         biz_line=body.biz_line,
     )
+
+    if (body.source_type or "own") == "own" and body.hourly_rate is not None:
+        from backend.services.access import business_date
+        from backend.services.labor_law import minimum_wage_floor
+        start = body.join_date or business_date()
+        floor = minimum_wage_floor(db, max(start, business_date()))
+        if body.hourly_rate < floor:
+            raise HTTPException(400, f"时薪 €{body.hourly_rate:.2f} 低于适用的最低工资 €{floor:.2f}/h（MiLoG）")
 
     emp_no = _next_emp_no(db)
     emp_data = body.model_dump(exclude={"account_username", "account_password"})

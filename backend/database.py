@@ -472,12 +472,16 @@ def _backfill_customer_warehouse_links() -> None:
 
 def init_db() -> None:
     """Create all tables (if not exist) and reconcile existing ones. Called at startup."""
-    from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification, domain, admin_workspace, staff_change  # noqa: F401, hr_management
+    from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification, domain, admin_workspace, staff_change, time_audit  # noqa: F401, hr_management
+    from backend.services import time_audit as time_audit_service
     _migrate_schema()
     _archive_incompatible_tables()
     # Create new referenced tables before adding nullable FK columns to legacy tables.
     Base.metadata.create_all(bind=engine)
     _sync_columns()
+    # Working-time records are journaled from here on (append-only, hash-chained).
+    time_audit_service.install_db_guards(engine)
+    time_audit_service.register()
     _ensure_employee_user_link_uniqueness()
     _backfill_customer_warehouse_links()
 

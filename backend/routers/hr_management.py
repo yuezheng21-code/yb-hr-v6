@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from backend.services.labor_law import minimum_wage_floor
 from backend.services.file_store import file_response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
@@ -174,17 +175,7 @@ def _add_months(value: date, months: int) -> date:
 
 
 def _minimum_wage_floor(db, effective_date: date) -> float:
-    rule = db.scalar(select(MinimumWageRule).where(
-        MinimumWageRule.scope == "DE_GENERAL",
-        MinimumWageRule.effective_from <= effective_date,
-        or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= effective_date),
-    ).order_by(MinimumWageRule.effective_from.desc()))
-    if rule:
-        return float(rule.hourly_rate)
-    for start, rate in ((date(2027, 1, 1), 14.60), (date(2026, 1, 1), 13.90), (date(2025, 1, 1), 12.82)):
-        if effective_date >= start:
-            return rate
-    return 0.0
+    return minimum_wage_floor(db, effective_date)
 
 
 def _aueg_episodes(db, user: User) -> list[dict]:

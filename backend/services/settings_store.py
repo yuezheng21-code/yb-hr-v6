@@ -43,6 +43,8 @@ DEFAULTS: dict[str, Any] = {
     "company_iban": "",
     "company_bic": "",
     "vat_rate": 0.19,
+    "minimum_wage_scopes": "",
+    "holiday_state": "NW",
     "invoice_payment_days": 14,
     # DATEV Buchungsstapel（EXTF）— 科目按税务师的 Kontenrahmen 配置
     "datev_berater_nr": "",
@@ -86,7 +88,8 @@ _RANGES: dict[str, tuple[float, float]] = {
 
 PRICE_MATRIX_KEY = "price_matrix"  # quotation price matrix override (JSON), see quotation_builder
 
-_REQUIRED_TEXT = {"company_name", "company_timezone"}
+_REQUIRED_TEXT = {"company_name", "company_timezone", "holiday_state"}
+_BUNDESLAENDER = {"BW", "BY", "BE", "BB", "HB", "HH", "HE", "MV", "NI", "NW", "RP", "SL", "SN", "ST", "SH", "TH"}
 
 _lock = threading.Lock()
 _cache: dict[str, Any] = dict(DEFAULTS)
@@ -192,7 +195,9 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
         if isinstance(default, str):
             if not isinstance(v, str) or (not v.strip() and k in _REQUIRED_TEXT):
                 raise ValueError(f"{k} 不能为空")
-            clean[k] = v.strip()
+            if k == "holiday_state" and v.strip().upper() not in _BUNDESLAENDER:
+                raise ValueError("holiday_state 须为联邦州代码，如 NW、BY、HE")
+            clean[k] = v.strip().upper() if k in {"holiday_state", "minimum_wage_scopes"} else v.strip()
             continue
         try:
             num = float(v)

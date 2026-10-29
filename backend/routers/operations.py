@@ -69,7 +69,7 @@ def _scope_logs(stmt, user: User, db: Session):
         emp = _resolve_employee(user, db)
         stmt = stmt.where(model.employee_id == emp.id)
     else:
-        stmt = scoped_employee_related(stmt, user, model.employee_id)
+        stmt = scoped_employee_related(stmt, user, model.employee_id, getattr(model, "warehouse_code", None))
     if user.role == "team_leader":
         from backend.models.domain import StaffScopeAssignment
         scope_filters = _active_staff_scope_filters(user)
