@@ -27,7 +27,7 @@ from backend.middleware.auth import get_current_user
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import export_service
 from backend.services import settings_store
-from backend.services.access import require_global_roles, require_roles, warehouse_scope_query
+from backend.services.access import business_date, require_global_roles, require_roles, warehouse_scope_query
 from backend.services.verification_cases import (
     fully_confirmed_container_record_ids,
     timesheet_tripartite_verified_condition,
@@ -366,7 +366,7 @@ def mark_employee_paid(
         raise HTTPException(400, "Only confirmed settlements can be marked paid")
     es.status = "paid"
     try:
-        es.paid_at = date.fromisoformat(paid_at) if paid_at else date.today()
+        es.paid_at = date.fromisoformat(paid_at) if paid_at else business_date()
     except ValueError:
         raise HTTPException(400, f"Invalid date format '{paid_at}'. Expected YYYY-MM-DD.")
     db.commit()

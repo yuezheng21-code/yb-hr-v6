@@ -15,7 +15,7 @@ from backend.models.hr_management import TalentDemandMatch, TalentSourceEvent
 from backend.models.user import User
 from backend.middleware.auth import get_current_user
 from backend.services.sequence import next_sequence_no, make_prefix
-from backend.services.access import effective_warehouse_codes, require_warehouse_scope
+from backend.services.access import business_date, effective_warehouse_codes, require_warehouse_scope
 
 dispatch_router = APIRouter(prefix="/api/v1/dispatch", tags=["dispatch"])
 talent_router = APIRouter(prefix="/api/v1/talent", tags=["talent"])
@@ -127,6 +127,44 @@ def list_demands(
     return [_demand_dict(r) for r in rows]
 
 
+DEMAND_STATUSES = {"open", "recruiting", "filled", "closed", "cancelled", "completed"}
+
+
+def _clean_demand_payload(payload: dict, current: Optional[DispatchDemand] = None) -> dict:
+    """Type-check the free-form demand body before it reaches the ORM (dates, counts, rates, status)."""
+    out = dict(payload)
+    for key in ("start_date", "end_date"):
+        if key in out and out[key] not in (None, ""):
+            try:
+                out[key] = out[key] if isinstance(out[key], date) else date.fromisoformat(str(out[key])[:10])
+            except ValueError:
+                raise HTTPException(422, f"{key} 日期格式应为 YYYY-MM-DD")
+        elif key in out:
+            out[key] = None
+    for key, minimum in (("headcount", 1), ("matched_count", 0)):
+        if key in out and out[key] is not None:
+            try:
+                out[key] = int(out[key])
+            except (TypeError, ValueError):
+                raise HTTPException(422, f"{key} 必须是整数")
+            if out[key] < minimum:
+                raise HTTPException(422, f"{key} 不能小于 {minimum}")
+    if out.get("client_rate") not in (None, ""):
+        try:
+            out["client_rate"] = float(out["client_rate"])
+        except (TypeError, ValueError):
+            raise HTTPException(422, "client_rate 必须是数字")
+        if out["client_rate"] < 0:
+            raise HTTPException(422, "client_rate 不能为负")
+    if "status" in out and out["status"] not in DEMAND_STATUSES:
+        raise HTTPException(422, "未知需求状态")
+    start = out.get("start_date", current.start_date if current else None)
+    end = out.get("end_date", current.end_date if current else None)
+    if start and end and end < start:
+        raise HTTPException(422, "结束日期早于开始日期")
+    return out
+
+
 @dispatch_router.post("", status_code=201)
 def create_demand(
     body: dict = Body(...),
@@ -140,7 +178,7 @@ def create_demand(
         "start_date", "end_date", "shift_pattern", "client_settlement_type",
         "client_rate", "priority", "requester", "notes",
     }
-    payload = {k: v for k, v in body.items() if k in allowed}
+    payload = _clean_demand_payload({k: v for k, v in body.items() if k in allowed})
     payload["warehouse_code"] = _validate_demand_warehouse(db, user, payload.get("warehouse_code"))
     d = DispatchDemand(
         demand_no=_next_demand_no(db),
@@ -171,11 +209,11 @@ def update_demand(
         "start_date", "end_date", "shift_pattern", "client_settlement_type",
         "client_rate", "matched_count", "status", "priority", "requester", "notes",
     }
+    body = _clean_demand_payload({k: v for k, v in body.items() if k in allowed}, d)
     if "warehouse_code" in body:
         body["warehouse_code"] = _validate_demand_warehouse(db, user, body["warehouse_code"])
     for k, v in body.items():
-        if k in allowed:
-            setattr(d, k, v)
+        setattr(d, k, v)
     db.commit()
     db.refresh(d)
     return _demand_dict(d)
@@ -361,7 +399,7 @@ def create_talent(
         channel=t.source or "manual",
         source_detail=t.source_detail,
         action="registered",
-        occurred_on=date.today(),
+        occurred_on=business_date(),
         consent_status=t.consent_status or "not_recorded",
         consent_recorded_on=t.consent_recorded_on,
         consent_expires_on=t.consent_expires_on,
@@ -411,7 +449,7 @@ def update_talent(
             channel=t.source or "manual",
             source_detail=t.source_detail,
             action="consent_updated" if old_source[2] != t.consent_status else "source_updated",
-            occurred_on=date.today(),
+            occurred_on=business_date(),
             consent_status=t.consent_status or "not_recorded",
             consent_recorded_on=t.consent_recorded_on,
             consent_expires_on=t.consent_expires_on,
@@ -476,7 +514,7 @@ def match_talent_to_demand(
         raise HTTPException(409, "This candidate cannot be matched in the current stage")
     if t.consent_status in {"withdrawn", "expired"}:
         raise HTTPException(409, "Candidate recruitment permission is withdrawn or expired")
-    if t.consent_status == "granted" and t.consent_expires_on and t.consent_expires_on < date.today():
+    if t.consent_status == "granted" and t.consent_expires_on and t.consent_expires_on < business_date():
         raise HTTPException(409, "Candidate recruitment permission has expired; update the record before matching")
 
     demand_id = body.get("demand_id")

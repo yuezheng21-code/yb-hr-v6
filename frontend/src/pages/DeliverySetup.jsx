@@ -65,9 +65,9 @@ function Field({ label, children }) {
 function TextInput({ value, onChange, type = 'text', required = false, placeholder = '' }) {
   return <input style={fieldStyle} type={type} value={value ?? ''} onChange={onChange} required={required} placeholder={placeholder} />;
 }
-function SelectInput({ value, onChange, options, required = false, placeholder = '请选择' }) {
+function SelectInput({ value, onChange, options, required = false, disabled = false, placeholder = '请选择' }) {
   return (
-    <select style={fieldStyle} value={value ?? ''} onChange={onChange} required={required}>
+    <select style={fieldStyle} value={value ?? ''} onChange={onChange} required={required} disabled={disabled}>
       <option value="">{placeholder}</option>
       {options.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
     </select>
@@ -391,12 +391,13 @@ export default function DeliverySetup({ token, user }) {
             const nextWarehouse = linked.some(link => link.warehouse_code === packageForm.warehouse_code)
               ? packageForm.warehouse_code
               : linked[0]?.warehouse_code || '';
-            setPackageForm({ ...packageForm, customer_contract_id: value, warehouse_code: nextWarehouse });
+            setPackageForm({ ...packageForm, customer_contract_id: value, warehouse_code: nextWarehouse,
+              delivery_model: contract?.delivery_model || packageForm.delivery_model });
           }} options={contracts.filter(c => !['expired', 'cancelled'].includes(c.status)).map(c => [String(c.id), c.contract_no + ' · ' + c.title])} /></Field>
           <Field label="仓库"><SelectInput value={packageForm.warehouse_code} required onChange={e => setPackageForm({ ...packageForm, warehouse_code: e.target.value })} options={packageWarehouses.map(w => [w.code, w.name + ' · ' + w.code])} placeholder="先选择合同" /></Field>
           <Field label="工作包名称"><TextInput value={packageForm.name} required onChange={e => setPackageForm({ ...packageForm, name: e.target.value })} /></Field>
           <Field label="服务线"><TextInput value={packageForm.service_line} required onChange={e => setPackageForm({ ...packageForm, service_line: e.target.value })} placeholder="如 inbound / container / returns" /></Field>
-          <Field label="履约模式"><SelectInput value={packageForm.delivery_model} required onChange={e => setPackageForm({ ...packageForm, delivery_model: e.target.value })} options={DELIVERY_OPTIONS} placeholder="选择履约模式" /></Field>
+          <Field label="履约模式（随合同）"><SelectInput value={packageForm.delivery_model} required disabled={!!packageForm.customer_contract_id} onChange={e => setPackageForm({ ...packageForm, delivery_model: e.target.value })} options={DELIVERY_OPTIONS} placeholder="选择履约模式" /></Field>
           <Field label="开始日期"><TextInput type="date" value={packageForm.effective_from} required onChange={e => setPackageForm({ ...packageForm, effective_from: e.target.value })} /></Field>
           <Field label="结束日期（可空）"><TextInput type="date" value={packageForm.effective_until} onChange={e => setPackageForm({ ...packageForm, effective_until: e.target.value })} /></Field>
           <Field label="状态"><SelectInput value={packageForm.status} required onChange={e => setPackageForm({ ...packageForm, status: e.target.value })} options={PACKAGE_STATUS} placeholder="选择状态" /></Field>

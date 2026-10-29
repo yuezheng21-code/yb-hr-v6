@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from backend.services.labor_law import minimum_wage_floor
 from backend.services.file_store import file_response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_, select
 
 from backend.database import get_db
@@ -176,6 +176,37 @@ def _add_months(value: date, months: int) -> date:
 
 def _minimum_wage_floor(db, effective_date: date) -> float:
     return minimum_wage_floor(db, effective_date)
+
+
+def _full_months(start: date, end: date) -> int:
+    """Number of complete months of employment between start and end (inclusive)."""
+    months = 0
+    while _add_months(start, months + 1) - timedelta(days=1) <= end:
+        months += 1
+    return months
+
+
+def _prorated_vacation(annual: float, employee, year: int) -> float:
+    """Entitlement for the calendar year under § 5 BUrlG: one twelfth per full month when the
+    employee joins during the year or leaves in its first half; fractions of at least half a day
+    are rounded up to a full day (§ 5 Abs. 2)."""
+    year_start, year_end = date(year, 1, 1), date(year, 12, 31)
+    join = employee.join_date
+    leave = employee.leave_date
+    start = max(year_start, join) if join else year_start
+    end = min(year_end, leave) if leave else year_end
+    if end < start:
+        return 0.0
+    full_year = start == year_start and end == year_end
+    if full_year:
+        return annual
+    # Leaving in the second half after the six-month waiting period keeps the full entitlement.
+    if leave and year_start <= leave <= year_end and leave >= date(year, 7, 1) and start == year_start \
+            and (join is None or _full_months(join, leave) >= 6):
+        return annual
+    days = annual * _full_months(start, end) / 12
+    whole = int(days)
+    return float(whole + 1) if days - whole >= 0.5 else float(whole) if days == whole else round(days, 2)
 
 
 def _aueg_episodes(db, user: User) -> list[dict]:
@@ -1070,14 +1101,17 @@ def vacation_balances(
     adjust_map = {}
     for row in adjustments:
         adjust_map[row.employee_id] = adjust_map.get(row.employee_id, 0.0) + float(row.days_delta or 0)
+    entitlement = {person.id: _prorated_vacation(float(contract_map[person.id].vacation_days or 0), person, year)
+                   for person in people if person.id in contract_map}
     return [{
         "employee_id": person.id, "emp_no": person.emp_no, "name": person.name,
         "warehouse": person.primary_warehouse, "year": year,
-        "entitlement": float(contract_map[person.id].vacation_days) if person.id in contract_map else None,
+        "annual_entitlement": float(contract_map[person.id].vacation_days) if person.id in contract_map else None,
+        "entitlement": entitlement.get(person.id),
         "adjustments": round(adjust_map.get(person.id, 0.0), 2),
         "used": round(leave_map.get(person.id, {}).get("used", 0.0), 2),
         "pending": round(leave_map.get(person.id, {}).get("pending", 0.0), 2),
-        "remaining": round(float(contract_map[person.id].vacation_days) + adjust_map.get(person.id, 0.0)
+        "remaining": round(entitlement[person.id] + adjust_map.get(person.id, 0.0)
                            - leave_map.get(person.id, {}).get("used", 0.0), 2)
         if person.id in contract_map else None,
     } for person in people]
@@ -1086,9 +1120,16 @@ def vacation_balances(
 class VacationAdjustmentIn(BaseModel):
     employee_id: int
     year: int = Field(..., ge=2000, le=2100)
-    days_delta: float = Field(..., ne=0, ge=-60, le=60)
+    days_delta: float = Field(..., ge=-60, le=60)
     reason: str = Field(..., min_length=3, max_length=300)
     adjustment_type: str = "correction"
+
+    @field_validator("days_delta")
+    @classmethod
+    def _non_zero(cls, value: float) -> float:
+        if value == 0:
+            raise ValueError("调整天数不能为 0")
+        return value
 
 
 @router.post("/vacation-adjustments", status_code=201)
@@ -1139,8 +1180,15 @@ class TimeAccountEntryIn(BaseModel):
     employee_id: int
     entry_date: date
     entry_type: str = "adjustment"
-    hours_delta: float = Field(..., ne=0, ge=-200, le=200)
+    hours_delta: float = Field(..., ge=-200, le=200)
     reason: str = Field(..., min_length=3, max_length=300)
+
+    @field_validator("hours_delta")
+    @classmethod
+    def _non_zero(cls, value: float) -> float:
+        if value == 0:
+            raise ValueError("调整小时数不能为 0")
+        return value
 
 
 @router.post("/time-account-entries", status_code=201)
@@ -1244,7 +1292,13 @@ def list_minimum_wages(user: User = Depends(get_current_user), db=Depends(get_db
 
 
 class MinimumWageRuleIn(BaseModel):
-    scope: str = "DE_GENERAL"
+    scope: str = Field("DE_GENERAL", min_length=2, max_length=40)
+
+    @field_validator("scope")
+    @classmethod
+    def _upper_scope(cls, value: str) -> str:
+        return value.strip().upper()
+
     hourly_rate: float = Field(..., gt=0)
     effective_from: date
     effective_until: Optional[date] = None
@@ -1433,9 +1487,8 @@ def _overtime_hours(db, user: User, employee_ids: list[int], start: date, end: d
         Timesheet.work_date >= start,
         Timesheet.work_date < end,
     )
-    visible = effective_warehouse_codes(db, user)
-    if visible is not None:
-        stmt = stmt.where(Timesheet.warehouse_code.in_(sorted(visible) or [""]))
+    # Points belong to the (already scoped) employee's whole month, so the calculating and the
+    # approving user always see the same hours regardless of their own warehouse scope.
     return {
         int(employee_id): (float(hours or 0), int(count or 0))
         for employee_id, hours, count in db.execute(

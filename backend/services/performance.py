@@ -47,13 +47,15 @@ def grade_for(score: Optional[float]) -> str:
 
 def _clock_hours(events: list[ClockEvent]) -> float:
     total, start = 0.0, None
-    for e in sorted(events, key=lambda x: x.clock_time):
+    for e in sorted(events, key=lambda x: (x.id or 0, x.clock_time)):  # booking order handles overnight shifts
         h, m, *rest = (int(p) for p in e.clock_time.split(":"))
         minutes = h * 60 + m
         if e.clock_type == "in":
             start = minutes
         elif e.clock_type == "out" and start is not None:
-            total += max(0, minutes - start) / 60
+            if minutes < start:
+                minutes += 24 * 60  # night shift: the clock-out belongs to the shift date
+            total += (minutes - start) / 60
             start = None
     return round(total, 2)
 

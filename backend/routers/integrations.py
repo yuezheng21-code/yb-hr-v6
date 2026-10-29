@@ -214,6 +214,26 @@ def list_integrations(
     return result
 
 
+WEBHOOK_HOSTS = {
+    "wechat_work": {"qyapi.weixin.qq.com"},
+    "feishu": {"open.feishu.cn", "open.larksuite.com"},
+}
+
+
+def _checked_webhook(platform: str, url) -> Optional[str]:
+    """Webhooks must be HTTPS URLs on the platform's own host, so the server cannot be pointed at
+    internal addresses (SSRF) or leak message content to third parties."""
+    if not url:
+        return None
+    from urllib.parse import urlparse
+    parsed = urlparse(str(url).strip())
+    allowed = WEBHOOK_HOSTS.get(platform)
+    if parsed.scheme != "https" or not parsed.hostname or (allowed and parsed.hostname.lower() not in allowed):
+        hint = "、".join(sorted(allowed)) if allowed else "平台官方域名"
+        raise HTTPException(400, f"Webhook 必须是 {hint} 的 https 地址")
+    return str(url).strip()
+
+
 @router.put("/{platform}")
 def upsert_integration(
     platform: str,
@@ -239,7 +259,7 @@ def upsert_integration(
 
     # Only update fields if provided and not masked
     if "webhook_url" in body:
-        cfg.webhook_url = body["webhook_url"] or None
+        cfg.webhook_url = _checked_webhook(platform, body["webhook_url"])
     if "access_token" in body and body["access_token"] != "***":
         cfg.access_token = body["access_token"] or None
     if "app_id" in body:

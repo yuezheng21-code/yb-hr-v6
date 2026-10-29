@@ -27,7 +27,10 @@ def calc_hourly_cost(
     """
     grade = grade.upper()
     coeff = cfg.COEFFICIENTS.get(grade, 1.0)
-    p1 = float(settings_store.get("p1_hourly_rate"))
+    # The configured P1 rate never undercuts the statutory minimum that applies today.
+    from backend.services.access import business_date
+    from backend.services.labor_law import statutory_minimum_wage
+    p1 = max(float(settings_store.get("p1_hourly_rate")), statutory_minimum_wage(business_date()))
     gross = round(p1 * coeff, 4)
 
     soc = social_rate if social_rate is not None else settings_store.get("social_rate")

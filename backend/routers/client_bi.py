@@ -31,6 +31,7 @@ from backend.models.operation import OperationLog, QualityEvent
 from backend.services.performance import compute_performance
 from backend.services.settlement_calc import compute_hours
 from backend.services.warehouse_profiles import profile_settings
+from backend.services.access import business_date
 
 router = APIRouter(prefix="/api/v1/client-bi", tags=["client-bi"])
 
@@ -64,7 +65,7 @@ def _scope(user: User, db: Session, warehouse: Optional[str]) -> list[str]:
 
 
 def _range(date_from: Optional[str], date_to: Optional[str]) -> tuple[date, date]:
-    today = date.today()
+    today = business_date()
     try:
         dt = date.fromisoformat(date_to) if date_to else today
         df = date.fromisoformat(date_from) if date_from else dt - timedelta(days=29)

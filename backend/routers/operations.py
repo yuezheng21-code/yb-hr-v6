@@ -39,7 +39,7 @@ from backend.services.performance import compute_performance, GROUP_BY_OPTIONS, 
 from backend.services.settlement_calc import compute_hours
 from backend.services.idempotency import existing_response, record_response
 from backend.routers.clock import _resolve_employee
-from backend.services.access import (_active_staff_scope_filters, effective_warehouse_codes, require_employee_access,
+from backend.services.access import (_active_staff_scope_filters, business_date, effective_warehouse_codes, require_employee_access,
                                      require_warehouse_scope, scoped_employee_related, scoped_employees)
 
 router = APIRouter(prefix="/api/v1/ops", tags=["operations"])
@@ -215,13 +215,24 @@ def list_types(active_only: bool = False, user: User = Depends(get_current_user)
                        include_piece_rate=reveal_piece_rate) for t in db.scalars(stmt).all()]
 
 
+def _check_type_scope(db: Session, user: User, warehouse_code: Optional[str]) -> Optional[str]:
+    """Warehouse-scoped managers may only configure types of their own warehouses (not global ones)."""
+    code = (warehouse_code or "").strip().upper() or None
+    if effective_warehouse_codes(db, user) is not None:
+        if not code:
+            raise HTTPException(403, "仓库账号只能配置本仓库的作业类型")
+        require_warehouse_scope(db, user, code)
+    return code
+
+
 @router.post("/types", status_code=201)
 def create_type(body: OperationTypeIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require(user, CONFIG_ROLES)
+    warehouse_code = _check_type_scope(db, user, body.warehouse_code)
     code = body.code.strip().upper()
     if db.scalar(select(OperationType).where(OperationType.code == code)):
         raise HTTPException(400, f"作业代码已存在: {code}")
-    t = OperationType(**{**body.model_dump(), "code": code})
+    t = OperationType(**{**body.model_dump(), "code": code, "warehouse_code": warehouse_code})
     db.add(t)
     db.commit()
     db.refresh(t)
@@ -235,7 +246,11 @@ def update_type(type_id: int, body: OperationTypeUpdate, user: User = Depends(ge
     t = db.get(OperationType, type_id)
     if t is None:
         raise HTTPException(404, "Not found")
-    for k, v in body.model_dump(exclude_unset=True).items():
+    _check_type_scope(db, user, t.warehouse_code)
+    data = body.model_dump(exclude_unset=True)
+    if "warehouse_code" in data:
+        data["warehouse_code"] = _check_type_scope(db, user, data["warehouse_code"])
+    for k, v in data.items():
         setattr(t, k, v)
     db.commit()
     db.refresh(t)
@@ -248,6 +263,7 @@ def delete_type(type_id: int, user: User = Depends(get_current_user), db: Sessio
     t = db.get(OperationType, type_id)
     if t is None:
         raise HTTPException(404, "Not found")
+    _check_type_scope(db, user, t.warehouse_code)
     used = db.scalar(select(func.count(OperationLog.id)).where(OperationLog.op_type_id == type_id)) or 0
     if used:
         t.is_active = False  # keep history intact
@@ -266,9 +282,9 @@ def _filtered_logs_stmt(user, db, date_from, date_to, status, employee_id, op_ty
     stmt = select(OperationLog)
     stmt = _scope_logs(stmt, user, db)
     if date_from:
-        stmt = stmt.where(OperationLog.work_date >= _parse_date(date_from, date.today()))
+        stmt = stmt.where(OperationLog.work_date >= _parse_date(date_from, business_date()))
     if date_to:
-        stmt = stmt.where(OperationLog.work_date <= _parse_date(date_to, date.today()))
+        stmt = stmt.where(OperationLog.work_date <= _parse_date(date_to, business_date()))
     if status:
         stmt = stmt.where(OperationLog.status == status)
     if employee_id:
@@ -307,8 +323,8 @@ def performance_dashboard(
 ):
     """Internal productivity view uses employer-confirmed ops and booked hours, not client settlement verification."""
     _require(user, (READ_ROLES - {"hr"}) | {"worker"})
-    start = _parse_date(date_from, date.today().replace(day=1))
-    end = _parse_date(date_to, date.today())
+    start = _parse_date(date_from, business_date().replace(day=1))
+    end = _parse_date(date_to, business_date())
     if end < start:
         raise HTTPException(400, "结束日期不能早于开始日期")
     if (end - start).days > 370:
@@ -481,7 +497,7 @@ def update_log(log_id: int, body: OperationLogUpdate, user: User = Depends(get_c
         t = db.get(OperationType, data.pop("op_type_id"))
         if t is None:
             raise HTTPException(404, "作业类型不存在")
-        log.op_type_id, log.op_code = t.id, t.code
+        log.op_type_id, log.op_code, log.op_label = t.id, t.code, t.name
     type_id = data.get("op_type_id", log.op_type_id)
     t_for_log = db.get(OperationType, type_id) if type_id else None
     if t_for_log and t_for_log.warehouse_code and t_for_log.warehouse_code != target_warehouse:
@@ -758,21 +774,32 @@ def delete_source(source_id: int, user: User = Depends(get_current_user), db: Se
 
 # UI-backed workflows restored from the last complete operations router.
 def _bulk_status(db: Session, user: User, ids: list[int], status: str, reason: Optional[str] = None) -> dict:
+    """Confirm or reject operation logs. Unmatched rows cannot be decided; a confirmed row can only be
+    rejected by admin/operations management and with a reason; nobody confirms rows they entered."""
     _require(user, WRITE_ROLES)
+    if status == "rejected" and not (reason or "").strip():
+        raise HTTPException(400, "驳回必须填写原因")
     stmt = _scope_logs(select(OperationLog).where(OperationLog.id.in_(ids or [-1])), user, db)
-    n, skipped = 0, 0
+    n, skipped, blocked = 0, 0, 0
     for log in db.scalars(stmt).all():
-        if log.status == "unmatched":
+        if log.status == "unmatched" or log.status == status:
             skipped += 1
+            continue
+        if log.status == "confirmed" and user.role not in {"admin", "mgr"}:
+            blocked += 1
+            continue
+        if status == "confirmed" and log.created_by and log.created_by == user.display_name \
+                and log.source in {"manual", "terminal_scan"}:
+            blocked += 1  # four-eyes: the person who entered the row does not confirm it
             continue
         log.status = status
         log.confirmed_by = user.display_name
         log.confirmed_at = datetime.utcnow()
         if reason:
-            log.notes = ((log.notes + " | ") if log.notes else "") + f"驳回: {reason}"
+            log.notes = ((log.notes + " | ") if log.notes else "") + f"驳回: {reason.strip()}"
         n += 1
     db.commit()
-    return {"updated": n, "skipped_unmatched": skipped}
+    return {"updated": n, "skipped_unmatched": skipped, "blocked": blocked}
 
 
 
@@ -785,7 +812,7 @@ def _container_op_code(container_type: str, load_type: str) -> str:
 def _perf(user: User, db: Session, date_from, date_to, group_by, warehouse_code, client, supplier_id, employee_id,
           confirmed_only, w_efficiency, w_quality):
     _require(user, (READ_ROLES - {"hr"}) | {"worker"})
-    today = date.today()
+    today = business_date()
     df = _parse_date(date_from, today.replace(day=1))
     dt = _parse_date(date_to, today)
     allowed_warehouses = None
@@ -813,8 +840,8 @@ def delete_log(log_id: int, user: User = Depends(get_current_user), db: Session 
     _require(user, WRITE_ROLES)
     log = _get_scoped_log(db, log_id, user)
     _check_wh(user, log.warehouse_code, db)
-    if log.status == "confirmed" and user.role not in {"admin", "mgr"}:
-        raise HTTPException(400, "已确认记录仅管理员/运营经理可删除")
+    if log.status == "confirmed":
+        raise HTTPException(409, "已确认记录不能删除，请驳回并注明原因（保留留痕）")
     db.delete(log)
     db.commit()
     return {"ok": True}
@@ -902,7 +929,7 @@ def station_scan(
     wh = _check_wh(user, wh, db)
     if t.warehouse_code and t.warehouse_code != wh:
         raise HTTPException(400, "Operation type belongs to another warehouse")
-    log = _new_log(db, emp, t, work_date=body.work_date or date.today(), qty=body.qty, ref_no=body.ref_no, warehouse_code=wh,
+    log = _new_log(db, emp, t, work_date=body.work_date or business_date(), qty=body.qty, ref_no=body.ref_no, warehouse_code=wh,
                    user_name=user.display_name, source="terminal_scan")
     ensure_operation_verification_cases(db, log, created_by=user.id)
     response = {"ok": True, "emp_name": emp.name, "op_name": t.name, "qty": log.qty, "op_no": log.op_no}
@@ -921,7 +948,7 @@ def import_template(user: User = Depends(get_current_user)):
     w = csv.writer(buf)
     w.writerow(["日期", "工号", "操作员", "作业类型", "数量", "差错数", "开始时间", "结束时间", "工时", "仓库", "客户",
                 "单号", "作业单号", "备注"])
-    w.writerow([date.today().isoformat(), "", "张三", "PICK", "320", "0", "08:00", "12:00", "", "UNA", "Amazon",
+    w.writerow([business_date().isoformat(), "", "张三", "PICK", "320", "0", "08:00", "12:00", "", "UNA", "Amazon",
                 "WAVE-001", "T-0001", ""])
     return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
                              headers={"Content-Disposition": "attachment; filename=ops_import_template.csv"})
@@ -1128,9 +1155,9 @@ def list_quality(date_from: Optional[str] = None, date_to: Optional[str] = None,
                  user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     stmt = _scope_logs(select(QualityEvent), user, db)
     if date_from:
-        stmt = stmt.where(QualityEvent.event_date >= _parse_date(date_from, date.today()))
+        stmt = stmt.where(QualityEvent.event_date >= _parse_date(date_from, business_date()))
     if date_to:
-        stmt = stmt.where(QualityEvent.event_date <= _parse_date(date_to, date.today()))
+        stmt = stmt.where(QualityEvent.event_date <= _parse_date(date_to, business_date()))
     if employee_id:
         stmt = stmt.where(QualityEvent.employee_id == employee_id)
     return [{c.name: getattr(q, c.name) for c in QualityEvent.__table__.columns}
@@ -1224,7 +1251,7 @@ def self_report(body: SelfReportIn, user: User = Depends(get_current_user), db: 
     warehouse_code = _check_wh(user, warehouse_code, db)
     if t.warehouse_code and t.warehouse_code != warehouse_code:
         raise HTTPException(400, "Operation type belongs to another warehouse")
-    log = _new_log(db, emp, t, work_date=date.today(), qty=body.qty, hours=body.hours, ref_no=body.ref_no,
+    log = _new_log(db, emp, t, work_date=business_date(), qty=body.qty, hours=body.hours, ref_no=body.ref_no,
                    warehouse_code=warehouse_code, user_name=user.display_name, source="worker_report",
                    notes="工人自助报工")
     ensure_operation_verification_cases(db, log, created_by=user.id)
@@ -1237,7 +1264,7 @@ def self_report(body: SelfReportIn, user: User = Depends(get_current_user), db: 
 def my_summary(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require(user, {"worker"})
     emp = _resolve_employee(user, db)
-    today = date.today()
+    today = business_date()
     month_start = today.replace(day=1)
     types = _types_map(db)
     today_logs = db.scalars(select(OperationLog).where(

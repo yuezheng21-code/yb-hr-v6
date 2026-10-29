@@ -289,6 +289,10 @@ def _apply_contract(db: Session, user: User, contract: CustomerContract, body: C
         )).all()
         if packages and contract.customer_id != body.customer_id:
             raise HTTPException(409, "Contract customer cannot change while work packages exist")
+        if body.status in {"expired", "cancelled"} and any(p.status == "active" for p in packages):
+            raise HTTPException(409, "Complete or pause the contract's active work packages before ending it")
+        if any(p.delivery_model != body.delivery_model for p in packages):
+            raise HTTPException(409, "Delivery model cannot change while work packages use the current model")
         for package in packages:
             if package.effective_from < body.effective_from:
                 raise HTTPException(409, "Contract start date would invalidate an existing work package")
@@ -355,6 +359,10 @@ def _apply_package(
         raise HTTPException(422, "Cannot assign a work package to an inactive warehouse")
     if contract.status in {"expired", "cancelled"}:
         raise HTTPException(422, "Cannot create or update a package under an expired or cancelled contract")
+    if body.delivery_model != contract.delivery_model:
+        # A Werkvertrag package staffed like temporary agency work (or vice versa) risks
+        # covert labour leasing (verdeckte Arbeitnehmerüberlassung, § 9 AÜG).
+        raise HTTPException(422, "Work package delivery model must match the customer contract")
     if body.status == "active" and contract.status != "active":
         raise HTTPException(422, "Activate the customer contract before activating its work package")
     code = warehouse.code.upper()

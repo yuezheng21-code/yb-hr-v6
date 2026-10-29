@@ -182,6 +182,18 @@ def confirm_onboard(
     return record
 
 
+def _require_referee_still_employed(db: Session, record: ReferralRecord, milestone: str) -> None:
+    """A retention reward is only due if the referee is still employed at the milestone date."""
+    if not record.referee_emp_id:
+        return
+    referee = db.get(Employee, record.referee_emp_id)
+    days = {"day14": 14, "month1": 30, "month3": 91, "month6": 183, "month12": 365}[milestone]
+    from datetime import timedelta
+    due = record.onboard_date + timedelta(days=days) if record.onboard_date else None
+    if referee is None or (referee.leave_date and due and referee.leave_date < due):
+        raise HTTPException(409, "被推荐人在该里程碑前已离职，奖励不再发放")
+
+
 @router.put("/{referral_id}/confirm-day14", response_model=ReferralRecordOut)
 def confirm_day14(
     referral_id: int,
@@ -201,11 +213,13 @@ def confirm_day14(
     if not ok:
         raise HTTPException(400, reason)
 
+    _require_referee_still_employed(db, record, "day14")
+    amount = referral_engine.milestone_payout(record, "day14")
     record.day14_confirmed = True
     record.day14_confirmed_at = business_date()
     record.status = "day14_confirmed"
-    record.reward_total_paid = round(record.reward_total_paid + record.reward_onboard, 2)
-    record.reward_total_pending = round(record.reward_total_pending - record.reward_onboard, 2)
+    record.reward_total_paid = round(record.reward_total_paid + amount, 2)
+    record.reward_total_pending = round(record.reward_total_pending - amount, 2)
     db.commit()
     db.refresh(record)
     return record
@@ -225,17 +239,16 @@ def confirm_milestone(
     if not record:
         raise HTTPException(404, "Not found")
 
+    if milestone not in {"month1", "month3", "month6", "month12"}:
+        raise HTTPException(400, "里程碑必须是 month1 / month3 / month6 / month12")
+    if record.status != referral_engine.STATUS_BEFORE[milestone]:
+        raise HTTPException(409, f"须先完成上一个里程碑（当前状态 {record.status}）")
     ok, reason = referral_engine.check_milestone(record, milestone)
     if not ok:
         raise HTTPException(400, reason)
+    _require_referee_still_employed(db, record, milestone)
 
-    reward_map = {
-        "month1": record.reward_month1,
-        "month3": record.reward_month3,
-        "month6": record.reward_month6,
-        "month12": record.reward_month12,
-    }
-    amount = reward_map.get(milestone, 0.0)
+    amount = referral_engine.milestone_payout(record, milestone)
     record.status = milestone
     record.reward_total_paid = round(record.reward_total_paid + amount, 2)
     record.reward_total_pending = round(max(0, record.reward_total_pending - amount), 2)

@@ -35,6 +35,7 @@ from backend.models.personnel import FileBlob
 from backend.services import settings_store
 from backend.services.file_store import store_upload, file_response
 from backend.services.sequence import next_sequence_no, make_prefix
+from backend.services.access import business_date
 
 public_router = APIRouter(prefix="/api/v1/public", tags=["public"])
 leads_router = APIRouter(prefix="/api/v1/leads", tags=["leads"])
@@ -178,7 +179,7 @@ async def submit_application(
         raise HTTPException(422, "邮箱格式不正确 / Ungültige E-Mail-Adresse")
     _throttle(request, "apply")
     job = db.get(DispatchDemand, job_id) if job_id else None
-    lines = [f"官网投递 {date.today():%Y-%m-%d}"]
+    lines = [f"官网投递 {business_date():%Y-%m-%d}"]
     if job:
         lines.append(f"应聘岗位：{job.demand_no} {job.position or ''} {job.warehouse_code or ''}")
     for label, v in (("期望地点", location), ("可到岗", available_from), ("工作许可", work_permit),

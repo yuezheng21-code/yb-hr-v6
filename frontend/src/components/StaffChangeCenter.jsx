@@ -4,7 +4,7 @@ import { useToast } from '../context/ToastContext.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const LABELS = { warehouse_transfer: '长期调仓', business_line: '业务线/合同变更' };
-const STATUS = { pending: '待人事确认', executed: '已生效', rejected: '已驳回' };
+const STATUS = { pending: '待人事确认', scheduled: '已确认待生效', executed: '已生效', rejected: '已驳回' };
 
 export default function StaffChangeCenter({ token, user }) {
   const toast = useToast();

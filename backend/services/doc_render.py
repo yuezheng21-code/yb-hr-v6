@@ -12,6 +12,7 @@ from __future__ import annotations
 import html
 import io
 import re
+from backend.services.access import business_date
 from datetime import date
 from typing import Optional
 
@@ -57,7 +58,7 @@ def fields_of(body: str) -> list[dict]:
 
 
 def build_context(employee, contract, settings: dict) -> dict:
-    ctx = {"today": fmt_value(date.today())}
+    ctx = {"today": fmt_value(business_date())}
     for k in ("name", "emp_no", "birth_date", "nationality", "address", "phone", "tax_id", "social_security_no",
               "iban", "position", "grade", "hourly_rate", "primary_warehouse", "join_date", "leave_date"):
         ctx[f"employee.{k}"] = fmt_value(getattr(employee, k, None)) if employee is not None else ""
