@@ -103,6 +103,17 @@ export default function Timesheets({ token, user }) {
     } catch (e) { showToast(e.message, 'err'); }
   };
 
+  const draftFromClock = async () => {
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    const from = window.prompt('从哪天开始（YYYY-MM-DD，截至昨天）', new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10));
+    if (!from) return;
+    try {
+      const r = await api('/api/v1/timesheets/from-clock', { method: 'POST', body: { date_from: from, date_to: yesterday }, token });
+      showToast(`已生成 ${r.created} 条草稿${r.skipped_existing ? `，${r.skipped_existing} 天已有工时跳过` : ''}${r.incomplete_days ? `，${r.incomplete_days} 天打卡不完整需手工处理` : ''}`);
+      load();
+    } catch (e) { showToast(e.message, 'err'); }
+  };
+
   const batchApprove = async () => {
     const pending = ts.filter(r =>
       (r.approval_status === 'wh_pending' && canApproveWH) ||
@@ -145,6 +156,9 @@ export default function Timesheets({ token, user }) {
             </button>
           )}
           {canCreate && (
+            <button className="b bgh" onClick={draftFromClock} title="按已完成的打卡记录生成工时草稿（已有工时的日期跳过）">从打卡生成草稿</button>
+          )}
+          {canCreate && (
             <button className="b bga" onClick={() => setAddModal(true)}>{t('ts.add')}</button>
           )}
         </div>
@@ -161,7 +175,7 @@ export default function Timesheets({ token, user }) {
           </tr></thead>
           <tbody>{lt.rows.map(row => (
             <tr key={row.id}>
-              <td className="mn tm">{row.ts_no}</td>
+              <td className="mn tm">{row.ts_no}{row.origin === 'clock' && <span title={row.notes || '由打卡记录生成'} style={{ marginLeft: 4, fontSize: 9, color: 'var(--ac2)' }}>打卡</span>}</td>
               <td className="fw6">{row.emp_name}</td>
               <td style={{ color: 'var(--pp)', fontWeight: 600 }}>{row.emp_grade || row.biz_line || '—'}</td>
               <td>{row.warehouse_code}</td>

@@ -239,6 +239,7 @@ def split_to_timesheets(
             amount_hourly=per_worker_pay,
             amount_total=per_worker_pay,
             approval_status="wh_pending",
+            origin="container",
         )
         # Record (not block) ArbZG findings: the container was already worked.
         findings = arbzg_violations(db, employee_id=emp.id, work_date=ts.work_date, start_time=ts.start_time,

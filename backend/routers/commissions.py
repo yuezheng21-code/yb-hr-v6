@@ -63,6 +63,7 @@ def create_commission(
         referrer_tax_id=body.referrer_tax_id,
         client_name=body.client_name,
         client_warehouse=body.client_warehouse,
+        customer_id=body.customer_id,
         contract_no=body.contract_no,
         contract_start=body.contract_start,
         tier=body.tier,
@@ -129,16 +130,31 @@ def get_monthly_details(
     ).all()
 
 
+@router.get("/invoice-amounts/{period}")
+def preview_invoice_amounts(period: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Net invoiced amount per active commission agreement for a month, with the invoices used."""
+    if user.role not in {"admin", "fin"}:
+        raise HTTPException(403, "Forbidden")
+    if not PERIOD_RE.match(period):
+        raise HTTPException(400, "期间格式应为 YYYY-MM")
+    out = []
+    for record in db.scalars(select(CommissionRecord).where(CommissionRecord.status.in_(["active", "pending"]))).all():
+        amount, invoice_nos = commission_engine.invoiced_net(db, record, period)
+        out.append({"commission_id": record.id, "client_name": record.client_name, "customer_id": record.customer_id,
+                    "invoice_amount": amount, "invoices": invoice_nos})
+    return out
+
+
 @router.post("/calculate/{period}")
 def calculate_period(
     period: str,
-    invoice_amounts: dict = Body(...),  # {commission_id: invoice_amount}
+    invoice_amounts: dict = Body(default_factory=dict),  # optional {commission_id: amount} overrides
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
-    Calculate monthly commissions for a period.
-    Body: {"1": 12000.0, "2": 35000.0}  (commission_id → invoice amount)
+    Calculate monthly commissions for a period. The client's net invoiced amount is taken from the
+    issued invoices of the month; Body {"1": 12000.0} optionally overrides it per commission_id.
     """
     if user.role not in {"admin", "fin"}:
         raise HTTPException(403, "Forbidden")
@@ -146,17 +162,32 @@ def calculate_period(
         raise HTTPException(400, "期间格式应为 YYYY-MM")
     period_start = date.fromisoformat(period + "-01")
 
-    results = []
-    for commission_id_str, invoice_amount in invoice_amounts.items():
+    # Amounts not given explicitly are taken from the client's issued invoices of the month.
+    manual = {}
+    for key, value in (invoice_amounts or {}).items():
         try:
-            record = db.get(CommissionRecord, int(commission_id_str))
-            invoice_amount = float(invoice_amount)
+            manual[int(key)] = float(value)
         except (TypeError, ValueError):
-            raise HTTPException(400, f"无效的佣金记录或金额：{commission_id_str}")
-        if invoice_amount < 0 or invoice_amount != invoice_amount:
-            raise HTTPException(400, "开票金额不能为负")
-        if not record or record.status not in ("active", "pending"):
-            continue
+            raise HTTPException(400, f"无效的佣金记录或金额：{key}")
+    candidates = db.scalars(select(CommissionRecord).where(CommissionRecord.status.in_(["active", "pending"]))).all()
+    work = []
+    for record in candidates:
+        if record.id in manual:
+            work.append((record, manual[record.id], "manual", []))
+        else:
+            amount, invoice_nos = commission_engine.invoiced_net(db, record, period)
+            work.append((record, amount, "invoices", invoice_nos))
+
+    results = []
+    for record, invoice_amount, amount_source, invoice_nos in work:
+        if amount_source == "manual" and (invoice_amount < 0 or invoice_amount != invoice_amount):
+            raise HTTPException(400, f"{record.commission_no} 开票金额不能为负")
+        if amount_source == "invoices":
+            if record.status == "pending" and invoice_amount <= 0:
+                # Not billed yet: the agreement (and its validity period) starts with the first invoice.
+                results.append({"commission_no": record.commission_no, "status": "no_invoices"})
+                continue
+            invoice_amount = max(0.0, invoice_amount)  # a month dominated by cancellations earns nothing
         if record.status == "pending":
             record.status = "active"
             # The agreement runs for validity_months from the first billed month.
@@ -184,6 +215,9 @@ def calculate_period(
             continue
 
         cm = commission_engine.calculate_monthly(db, record, invoice_amount, period)
+        source_note = ("手工录入开票金额" if amount_source == "manual"
+                       else "按已开发票汇总：" + (", ".join(invoice_nos) if invoice_nos else "本月无发票"))
+        cm.notes = f"{cm.notes}；{source_note}" if cm.notes else source_note
 
         # Check for tier upgrade/downgrade
         new_tier = commission_engine.check_upgrade(db, record)
@@ -202,6 +236,8 @@ def calculate_period(
             "commission_no": record.commission_no,
             "period": period,
             "invoice_amount": invoice_amount,
+            "amount_source": amount_source,
+            "invoices": invoice_nos,
             "commission_amount": cm.commission_amount,
             "tier": record.tier,
         })

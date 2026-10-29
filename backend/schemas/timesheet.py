@@ -74,6 +74,7 @@ class TimesheetOut(TimesheetBase):
     reject_reason: Optional[str]
     arbzg_flags: Optional[str] = None
     arbzg_ack_reason: Optional[str] = None
+    origin: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

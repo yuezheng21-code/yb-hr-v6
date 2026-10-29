@@ -40,6 +40,8 @@ export default function Commissions({ token, user }) {
   const [monthlyData, setMonthlyData] = useState([]);
   const [calcPeriod, setCalcPeriod] = useState(new Date().toISOString().slice(0,7));
   const [invoiceInputs, setInvoiceInputs] = useState({});
+  const [invoiceSources, setInvoiceSources] = useState({});
+  const [customers, setCustomers] = useState([]);
   const showToast = useToast();
   const lt = useListTools(commissions, { date: 'created_at', warehouse: 'client_warehouse' }, token);
   const COLS = [
@@ -55,7 +57,7 @@ export default function Commissions({ token, user }) {
 
   const [form, setForm] = useState({
     referrer_name:'', referrer_type:'individual', referrer_contact:'',
-    referrer_iban:'', referrer_tax_id:'', client_name:'', client_warehouse:'',
+    referrer_iban:'', referrer_tax_id:'', client_name:'', client_warehouse:'', customer_id:'',
     contract_no:'', contract_start:'', tier:'bronze', notes:'',
   });
 
@@ -67,7 +69,20 @@ export default function Commissions({ token, user }) {
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { load(); }, []); // eslint-disable-line
+  useEffect(() => {
+    load();
+    api('/api/v1/finance/customers', { token }).then(setCustomers).catch(() => {});
+  }, []); // eslint-disable-line
+
+  // Prefill each agreement with the client's net invoiced amount of the month (issued invoices).
+  const loadInvoiceAmounts = async () => {
+    try {
+      const rows = await api(`/api/v1/commissions/invoice-amounts/${calcPeriod}`, { token });
+      setInvoiceInputs(Object.fromEntries(rows.map(r => [r.commission_id, String(r.invoice_amount)])));
+      setInvoiceSources(Object.fromEntries(rows.map(r => [r.commission_id, r.invoices])));
+      showToast('已按本月已开发票汇总，可手工修改');
+    } catch (e) { showToast(e.message, 'err'); }
+  };
 
   const loadMonthly = (id) => {
     api(`/api/v1/commissions/${id}/monthly`, { token })
@@ -85,10 +100,12 @@ export default function Commissions({ token, user }) {
       showToast('请填写推荐人和客户名称', 'err'); return;
     }
     try {
-      await api('/api/v1/commissions', { method:'POST', body: form, token });
+      const body = { ...form, customer_id: form.customer_id ? Number(form.customer_id) : null,
+        contract_start: form.contract_start || null };
+      await api('/api/v1/commissions', { method:'POST', body, token });
       setCreateModal(false);
       setForm({ referrer_name:'', referrer_type:'individual', referrer_contact:'',
-        referrer_iban:'', referrer_tax_id:'', client_name:'', client_warehouse:'',
+        referrer_iban:'', referrer_tax_id:'', client_name:'', client_warehouse:'', customer_id:'',
         contract_no:'', contract_start:'', tier:'bronze', notes:'' });
       load(); showToast('返佣协议已创建');
     } catch (e) { showToast(e.message, 'err'); }
@@ -120,13 +137,15 @@ export default function Commissions({ token, user }) {
       const parsed = parseFloat(amt);
       if (amt !== '' && amt != null && !isNaN(parsed)) body[String(c.id)] = parsed;
     });
-    if (Object.keys(body).length === 0) { showToast('请先填写发票金额', 'err'); return; }
+    // Agreements without a typed amount use the client's issued invoices of the month.
     try {
       const r = await api(`/api/v1/commissions/calculate/${calcPeriod}`, {
         method:'POST', body, token,
       });
-      showToast(`已计算 ${r.results?.length} 条`);
+      const done = (r.results || []).filter(x => x.commission_amount !== undefined).length;
+      showToast(`已计算 ${done} 条${r.results?.length > done ? `，${r.results.length - done} 条跳过（无发票/已计算/不在有效期）` : ''}`);
       setInvoiceInputs({});
+      setInvoiceSources({});
       load();
       if (detailId) loadMonthly(detailId);
     } catch (e) { showToast(e.message, 'err'); }
@@ -156,15 +175,17 @@ export default function Commissions({ token, user }) {
             {commissions.filter(c => ['active','pending'].includes(c.status)).map(c => (
               <div key={c.id} className="fg" style={{ minWidth:160 }}>
                 <label className="fl" style={{ fontSize:10 }}>{c.client_name} ({c.tier})</label>
-                <input className="fi" type="number" placeholder="发票金额(€)"
+                <input className="fi" type="number" placeholder="留空=按已开发票"
+                  title={invoiceSources[c.id] ? `发票：${invoiceSources[c.id].join(', ') || '本月无'}` : ''}
                   value={invoiceInputs[c.id] || ''}
                   onChange={e => setInvoiceInputs({...invoiceInputs, [c.id]:e.target.value})} />
               </div>
             ))}
           </div>
-          {canView && (
+          {canView && (<>
+            <button className="b bgh" onClick={loadInvoiceAmounts}>从已开发票汇总</button>
             <button className="b bga" onClick={calculatePeriod}>计算返佣</button>
-          )}
+          </>)}
         </div>
       </div>
 
@@ -247,6 +268,15 @@ export default function Commissions({ token, user }) {
             <div className="fg"><label className="fl">税号</label>
               <input className="fi" value={form.referrer_tax_id}
                 onChange={e => setForm({...form, referrer_tax_id:e.target.value})} /></div>
+            <div className="fg"><label className="fl">客户（用于自动汇总发票）</label>
+              <select className="fi" value={form.customer_id}
+                onChange={e => {
+                  const c = customers.find(x => String(x.id) === e.target.value);
+                  setForm({...form, customer_id: e.target.value, client_name: c ? c.name : form.client_name});
+                }}>
+                <option value="">— 按名称匹配 —</option>
+                {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select></div>
             <div className="fg"><label className="fl">客户名称 *</label>
               <input className="fi" value={form.client_name}
                 onChange={e => setForm({...form, client_name:e.target.value})} /></div>

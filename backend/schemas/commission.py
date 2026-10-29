@@ -14,6 +14,7 @@ class CommissionRecordOut(BaseModel):
     referrer_tax_id: Optional[str]
     client_name: str
     client_warehouse: Optional[str]
+    customer_id: Optional[int] = None
     contract_no: Optional[str]
     contract_start: Optional[date]
     tier: str
@@ -54,6 +55,7 @@ class CommissionCreate(BaseModel):
     referrer_tax_id: Optional[str] = None
     client_name: str
     client_warehouse: Optional[str] = None
+    customer_id: Optional[int] = None
     contract_no: Optional[str] = None
     contract_start: Optional[date] = None
     tier: str

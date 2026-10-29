@@ -70,6 +70,8 @@ const GROUPS = [
     ['minimum_wage_scopes', '额外适用的最低工资范围（逗号分隔，如 ZEITARBEIT；DE_GENERAL 始终适用）', 'text'],
     ['timesheet_four_eyes', '工时审批四眼原则（录入人/上一级审批人不能审批）', 'bool'],
     ['clock_location_retention_days', '打卡定位坐标保存天数（0 = 不删除；打卡记录本身保留）', '天'],
+    ['clock_auto_timesheets', '每天由打卡记录自动生成工时草稿', 'bool'],
+    ['auto_break_policy', '打卡未记录休息时：statutory = 按法定最低休息计；recorded = 按实际打卡', 'text'],
     ['zeitkonto_max_positive', '时间账户上限', 'h'],
     ['zeitkonto_max_negative', '时间账户下限', 'h'],
   ] },
