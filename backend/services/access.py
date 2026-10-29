@@ -60,6 +60,17 @@ ROLE_PERMISSIONS = {
 }
 
 APPROVAL_TYPES = {"leave", "salary", "termination"}
+# Deliberately small, low-risk set that department directors may delegate for a limited time.
+# PII, payroll, approvals, exports and account administration stay with the administrator.
+DELEGATABLE_PERMISSIONS = {
+    "management.report.read",
+    "management.report.write",
+    "management.report.feedback",
+    "hr.training.read",
+    "hr.training.write",
+    "personnel.request",
+}
+
 WAREHOUSE_SCOPED_ROLES = {"mgr", "wh", "regional_manager", "warehouse_manager", "team_leader"}
 
 # The editable role matrix is persisted in system_settings. Keep immutable base
@@ -160,7 +171,9 @@ def permissions(user) -> set[str]:
     except (TypeError, json.JSONDecodeError):
         grants = []
     today = business_date().isoformat()
-    allowed_by_role = ROLE_PERMISSIONS.get(user.role, set())
+    # Time-bound grants add role-template permissions, or one of the low-risk delegatable keys
+    # a department director handed out (see routers/permission_delegation.py).
+    allowed_by_role = ROLE_PERMISSIONS.get(user.role, set()) | DELEGATABLE_PERMISSIONS
     for grant in grants if isinstance(grants, list) else []:
         if not isinstance(grant, dict) or grant.get("revoked_at"):
             continue
@@ -354,7 +367,18 @@ def scoped_employees(stmt, user):
     # below. Turning that package into a warehouse grant would expose unrelated
     # work in the same building.
     if _has_warehouse_constraints(user) and user.role != "team_leader":
-        stmt = stmt.where(Employee.primary_warehouse.in_(warehouse_scope_query(user)))
+        from backend.models.domain import WorkAssignment
+        scope_codes = warehouse_scope_query(user)
+        today = business_date()
+        # Cross-warehouse support: the host warehouse also manages employees currently
+        # placed there, while their records stay filtered to the host's own warehouse rows.
+        placed_here = select(WorkAssignment.employee_id).where(
+            WorkAssignment.warehouse_code.in_(scope_codes),
+            WorkAssignment.status.in_(["planned", "active"]),
+            WorkAssignment.effective_from <= today,
+            or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= today),
+        )
+        stmt = stmt.where(or_(Employee.primary_warehouse.in_(scope_codes), Employee.id.in_(placed_here)))
     if biz_line:
         stmt = stmt.where(Employee.biz_line == biz_line)
     if user.role == "team_leader":
@@ -376,9 +400,28 @@ def scoped_employees(stmt, user):
     return stmt
 
 
-def scoped_employee_related(stmt, user, employee_id_column):
-    """Restrict an employee-linked resource through the canonical employee scope."""
-    return stmt.where(employee_id_column.in_(scoped_employees(select(Employee.id), user)))
+def scoped_employee_related(stmt, user, employee_id_column, warehouse_column=None):
+    """Restrict an employee-linked resource through the canonical employee scope.
+
+    With ``warehouse_column`` a warehouse-scoped manager also sees rows recorded in one of
+    their warehouses by visiting (cross-warehouse support) employees, still limited by the
+    account's supplier and business-line bindings.
+    """
+    in_scope = employee_id_column.in_(scoped_employees(select(Employee.id), user))
+    if warehouse_column is None or user.role in {"worker", "client", "team_leader"} \
+            or not _has_warehouse_constraints(user):
+        return stmt.where(in_scope)
+    visitors = select(Employee.id)
+    supplier_id = getattr(user, "bound_supplier_id", None)
+    biz_line = getattr(user, "bound_biz_line", None)
+    if user.role == "sup" and not supplier_id:
+        return stmt.where(in_scope)
+    if supplier_id:
+        visitors = visitors.where(Employee.supplier_id == supplier_id)
+    if biz_line:
+        visitors = visitors.where(Employee.biz_line == biz_line)
+    hosted = and_(warehouse_column.in_(warehouse_scope_query(user)), employee_id_column.in_(visitors))
+    return stmt.where(or_(in_scope, hosted))
 
 
 def require_employee_assignment_scope(

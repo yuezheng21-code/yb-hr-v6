@@ -18,7 +18,7 @@ import io
 import json
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Optional
-from sqlalchemy import select, func
+from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.orm import Session
 from backend.models.employee import Employee
 from backend.models.operation import OperationLog, OperationType, OperatorAlias
@@ -489,17 +489,23 @@ def ingest_records(
         if not (rec["emp_no"] or rec["operator"]):
             errors.append({"row": idx, "error": "缺少操作人/工号"})
             continue
-        ext = build_external_reference(dedupe_namespace or system, rec["external_ref"])
-        legacy_ext = f"{system}:{str(rec['external_ref']).strip()}" if dedupe_namespace and rec["external_ref"] else None
-        duplicate_refs = [ref for ref in (ext, legacy_ext) if ref]
+        record_warehouse = (rec["warehouse_code"] or default_warehouse or "").strip().upper() or None
+        namespace = dedupe_namespace
+        if namespace is None and source == "import":
+            # File imports from different warehouses often reuse the same WMS line numbers:
+            # qualify the key with the row's warehouse so they do not swallow each other.
+            namespace = f"{system}:{record_warehouse or '-'}"
+        ext = build_external_reference(namespace or system, rec["external_ref"])
+        legacy_ext = f"{system}:{str(rec['external_ref']).strip()}" if namespace and rec["external_ref"] else None
         if ext:
-            record_warehouse = (rec["warehouse_code"] or default_warehouse or "").strip().upper()
+            # Must match the unique constraint uq_oplog_source_ref (source, external_ref) exactly.
+            # Legacy (un-namespaced) keys only count as duplicates for the same warehouse.
+            legacy_match = and_(OperationLog.external_ref == legacy_ext,
+                                OperationLog.warehouse_code == record_warehouse) if legacy_ext else false()
             duplicate_query = select(OperationLog.id).where(
                 OperationLog.source == source,
-                OperationLog.external_ref.in_(duplicate_refs),
+                or_(OperationLog.external_ref == ext, legacy_match),
             )
-            if record_warehouse:
-                duplicate_query = duplicate_query.where(OperationLog.warehouse_code == record_warehouse)
             if ext in seen_refs or (legacy_ext and legacy_ext in seen_refs) or db.scalar(duplicate_query):
                 duplicates += 1
                 continue
@@ -515,7 +521,7 @@ def ingest_records(
             op_label=rec["op"],
             op_code=rec["op"][:30] if rec["op"] else None,
             work_date=wd,
-            warehouse_code=(rec["warehouse_code"] or default_warehouse or None),
+            warehouse_code=record_warehouse,
             client=rec["client"] or default_client,
             ref_no=rec["ref_no"],
             qty=rec["qty"],

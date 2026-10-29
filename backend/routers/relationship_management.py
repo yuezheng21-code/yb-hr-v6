@@ -467,7 +467,7 @@ def list_relationship_scorecards(
                 db.scalars(select(CustomerWarehouseLink.warehouse_code).where(CustomerWarehouseLink.customer_id == entity_id)).all()
             ), financial)
             profile = {"name": entity.name, "address": entity.address, "country": entity.country,
-                       "vat_id": entity.vat_id, "contact": entity.contact, "email": entity.email, "phone": entity.phone,
+                       "vat_id": entity.vat_id, "contact": entity.contact_person, "email": entity.email, "phone": entity.phone,
                        "legal_form": entity.legal_form, "company_number": entity.company_number}
             if not financial:
                 for key in ("invoiced_gross", "paid_gross", "profit_eur", "payment_timeliness_pct"):
@@ -482,7 +482,7 @@ def list_relationship_scorecards(
                 db, entity, period, visible_warehouses,
                 getattr(user, "bound_biz_line", None), include_supplier_financials,
             )
-            profile = {"name": entity.name, "code": entity.code, "contact": entity.contact,
+            profile = {"name": entity.name, "code": entity.code, "contact": entity.contact_person,
                        "phone": entity.phone, "email": entity.email, "biz_line": entity.biz_line,
                        "contract_no": entity.contract_no, "contract_start": entity.contract_start.isoformat() if entity.contract_start else None,
                        "contract_end": entity.contract_end.isoformat() if entity.contract_end else None,

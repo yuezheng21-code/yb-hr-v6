@@ -23,6 +23,7 @@ from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Upload
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.middleware.auth import get_current_user
@@ -36,6 +37,8 @@ from backend.models.operation import OperationLog, OperationType
 from backend.models.settlement import SupplierSettlement
 from backend.models.finance import Payslip, Customer, Invoice, FinanceDocument
 from backend.models.personnel import EmployeeDocument, FileBlob
+from backend.services.performance import single_quantity_source_condition
+from backend.services.labor_law import minimum_wage_floor
 from backend.services import settings_store
 from backend.services.file_store import store_bytes, store_upload, file_response
 from backend.services.finance_pdf import payslip_pdf, supplier_statement_pdf, invoice_pdf, finance_document_pdf, STAT_LABELS
@@ -47,6 +50,7 @@ from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.access import require_global_roles
 from backend.services.verification_cases import (
     fully_confirmed_reference_ids,
+    timesheet_tripartite_verified_condition,
     timesheet_verification_kinds,
 )
 
@@ -127,6 +131,22 @@ def _recalc(s: Payslip) -> None:
     s.statutory_total = _r(sum(float(stat.get(k) or 0) for k in STAT_KEYS))
     s.net = _r(s.gross - s.statutory_total)
     s.payout = _r(s.net - sum(float(o.get("amount") or 0) for o in other))
+
+
+def _minimum_wage_top_up(db: Session, rows: list[Timesheet]) -> float:
+    """Shortfall against the statutory minimum for the month (§§ 1, 2 MiLoG).
+    Piece, container and KPI pay count towards the minimum; night/Sunday/holiday surcharges do not."""
+    floor_cache: dict = {}
+    owed = paid = 0.0
+    for t in rows:
+        hours = float(t.hours or 0)
+        if hours <= 0:
+            continue
+        if t.work_date not in floor_cache:
+            floor_cache[t.work_date] = minimum_wage_floor(db, t.work_date)
+        owed += hours * floor_cache[t.work_date]
+        paid += float(t.amount_hourly or 0) + float(t.amount_piece or 0) + float(t.amount_kpi or 0)
+    return _r(owed - paid) if owed - paid >= 0.01 else 0.0
 
 
 def _earnings_from_timesheets(rows: list[Timesheet]) -> tuple[list, list, float, int]:
@@ -272,14 +292,28 @@ def list_payslips(period: str = Query(...), user: User = Depends(get_current_use
     return [_slip_dict(s, emps.get(s.employee_id)) for s in slips]
 
 
+def _payroll_timesheet_filter(start, end) -> tuple:
+    """Own-employee hours that payroll may use: booked and confirmed by worker, client and employer
+    (same rule as employee settlements)."""
+    return (Timesheet.approval_status == "booked", Timesheet.source_type == "own",
+            timesheet_tripartite_verified_condition(),
+            Timesheet.work_date >= start, Timesheet.work_date <= end)
+
+
+def _unverified_payroll_count(db: Session, start, end) -> int:
+    return int(db.scalar(select(func.count(Timesheet.id)).where(
+        Timesheet.approval_status == "booked", Timesheet.source_type == "own",
+        Timesheet.work_date >= start, Timesheet.work_date <= end,
+        ~timesheet_tripartite_verified_condition())) or 0)
+
+
 @router.post("/payslips/generate")
 def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(get_current_user),
                       db: Session = Depends(get_db)):
     """按已入账（booked）的自有员工工时生成工资条草稿；已签发的不动，草稿保留已录入的法定扣款与手工扣款。"""
     _need(user, PAYROLL_ROLES)
     start, end = _period(period)
-    ts = db.scalars(select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "own",
-                                            Timesheet.work_date >= start, Timesheet.work_date <= end)).all()
+    ts = db.scalars(select(Timesheet).where(*_payroll_timesheet_filter(start, end))).all()
     by_emp: dict[int, list] = defaultdict(list)
     for t in ts:
         by_emp[t.employee_id].append(t)
@@ -289,6 +323,9 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
         if emp is None:
             continue
         earnings, auto_other, hours, days = _earnings_from_timesheets(rows)
+        top_up = _minimum_wage_top_up(db, rows)
+        if top_up > 0:
+            earnings.append({"label": "Mindestlohn-Differenz (MiLoG)", "qty": None, "unit": "", "rate": None, "amount": top_up})
         s = db.scalar(select(Payslip).where(Payslip.period == period, Payslip.employee_id == emp_id))
         if s is not None and s.status != "draft":
             skipped += 1
@@ -309,7 +346,8 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
         s.total_hours, s.work_days = hours, days
         _recalc(s)
     db.commit()
-    return {"period": period, "created": created, "updated": updated, "skipped_issued": skipped, "employees": len(by_emp)}
+    return {"period": period, "created": created, "updated": updated, "skipped_issued": skipped, "employees": len(by_emp),
+            "unverified_timesheets": _unverified_payroll_count(db, start, end)}
 
 
 class SlipUpdate(BaseModel):
@@ -467,8 +505,13 @@ def revoke_payslip(sid: int, user: User = Depends(get_current_user), db: Session
 
 
 def _my_employee(user: User, db: Session) -> Employee:
-    emp = db.scalar(select(Employee).where(Employee.user_id == user.id)) or \
-        db.scalar(select(Employee).where(Employee.name == user.display_name))
+    emp = db.scalar(select(Employee).where(Employee.user_id == user.id))
+    if emp is None and user.role == "worker" and user.display_name:
+        # Legacy fallback for unlinked worker accounts only; never for sup/wh/fin/... accounts
+        # that merely share a display name with an employee.
+        matches = db.scalars(select(Employee).where(Employee.name == user.display_name,
+                                                    Employee.user_id.is_(None)).limit(2)).all()
+        emp = matches[0] if len(matches) == 1 else None
     if emp is None:
         raise HTTPException(404, "账号未关联员工档案")
     return emp
@@ -509,13 +552,20 @@ def _supplier_scope(user: User, ss: SupplierSettlement) -> None:
         require_global_roles(user, FIN_ROLES | {"hr", "mgr"})
 
 
-def _supplier_workers(db: Session, ss: SupplierSettlement, user: User) -> list[dict]:
+def _supplier_statement_timesheets(ss: SupplierSettlement):
+    """Timesheets behind one supplier settlement — same filter/grouping as settlements.generate (supplier + biz_line)."""
     start, end = _period(ss.period)
     stmt = select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
                                    timesheet_tripartite_verified_condition(),
                                    Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start,
                                    Timesheet.work_date <= end)
-    rows = db.scalars(stmt).all()
+    if ss.biz_line is None:
+        return stmt.where(Timesheet.biz_line.is_(None))
+    return stmt.where(Timesheet.biz_line == ss.biz_line)
+
+
+def _supplier_workers(db: Session, ss: SupplierSettlement, user: User) -> list[dict]:
+    rows = db.scalars(_supplier_statement_timesheets(ss)).all()
     agg: dict[int, dict] = {}
     for t in rows:
         a = agg.setdefault(t.employee_id, {"emp_no": t.emp_no, "name": t.emp_name, "dates": set(), "hours": 0.0, "amount": 0.0})
@@ -567,11 +617,7 @@ def supplier_statement_csv(settle_id: int, user: User = Depends(get_current_user
     if ss is None:
         raise HTTPException(404, "结算单不存在")
     _supplier_scope(user, ss)
-    start, end = _period(ss.period)
-    stmt = select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
-                                   timesheet_tripartite_verified_condition(),
-                                   Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start,
-                                   Timesheet.work_date <= end)
+    stmt = _supplier_statement_timesheets(ss)
     rows = db.scalars(stmt.order_by(Timesheet.work_date, Timesheet.emp_name)).all()
     buf = io.StringIO()
     buf.write("﻿")
@@ -695,6 +741,38 @@ def _inv_dict(i: Invoice) -> dict:
     return d
 
 
+def _apply_advance_deductions(db: Session, inv: Invoice, lines: list[dict]) -> list[dict]:
+    """A final invoice (Schlussrechnung) must deduct the advance invoices already issued for the same
+    customer and service period, showing their net amounts and VAT (§ 14 Abs. 5 UStG).
+    Deduction lines are always rebuilt here; client-supplied ones are discarded."""
+    lines = [l for l in lines if l.get("source") != "advance_deduction"]
+    if inv.document_type != "final_invoice" or getattr(inv, "kind", "invoice") != "invoice":
+        return lines
+    cancelled = select(Invoice.cancels_id).where(Invoice.cancels_id.is_not(None))
+    advances = db.scalars(select(Invoice).where(
+        Invoice.customer_id == inv.customer_id, Invoice.document_type == "advance_invoice", Invoice.kind == "invoice",
+        Invoice.invoice_no.is_not(None), Invoice.status.in_(["issued", "paid"]), Invoice.id.not_in(cancelled),
+        Invoice.period_from <= inv.period_to, Invoice.period_to >= inv.period_from,
+    ).order_by(Invoice.issue_date, Invoice.id)).all()
+    if not advances:
+        return lines
+    # An advance invoice is deducted once: skip those already used by another live final invoice.
+    used: set[int] = set()
+    for other in db.scalars(select(Invoice).where(
+            Invoice.document_type == "final_invoice", Invoice.kind == "invoice", Invoice.id != inv.id,
+            Invoice.customer_id == inv.customer_id, Invoice.status != "cancelled", Invoice.id.not_in(cancelled))).all():
+        used.update(l.get("advance_invoice_id") for l in json.loads(other.lines or "[]") if l.get("source") == "advance_deduction")
+    for adv in advances:
+        if adv.id in used:
+            continue
+        issued = f" vom {adv.issue_date:%d.%m.%Y}" if adv.issue_date else ""
+        lines.append({"description": f"abzüglich Abschlagsrechnung {adv.invoice_no}{issued} "
+                                     f"(netto {adv.net:.2f} €, USt {adv.vat:.2f} €)",
+                      "qty": -1, "unit": "", "unit_price": float(adv.net or 0), "source": "advance_deduction",
+                      "advance_invoice_id": adv.id, "warehouse": None})
+    return lines
+
+
 def _totals(inv: Invoice, lines: list[dict]) -> None:
     is_storno = getattr(inv, "kind", "invoice") == "storno"
     for index, line in enumerate(lines, 1):
@@ -707,7 +785,8 @@ def _totals(inv: Invoice, lines: list[dict]) -> None:
             raise HTTPException(400, f"第 {index} 条明细的数量或单价无效")
         if not math.isfinite(qty_raw) or not math.isfinite(price_raw) or price_raw < 0:
             raise HTTPException(400, f"第 {index} 条明细不能包含非有限数值或负单价")
-        if (not is_storno and qty_raw < 0) or (is_storno and qty_raw > 0):
+        advance_deduction = line.get("source") == "advance_deduction"  # server-generated, see _apply_advance_deductions
+        if (not is_storno and qty_raw < 0 and not advance_deduction) or (is_storno and qty_raw > 0):
             raise HTTPException(400, f"第 {index} 条明细的数量正负与票据方向不符")
         desc = str(line.get("description") or "").strip()[:300]
         if not desc:
@@ -833,6 +912,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             OperationLog.warehouse_code.in_(codes), OperationLog.work_date >= start,
             OperationLog.work_date <= end, OperationLog.status == "confirmed",
             OperationLog.source != "container", OperationLog.op_type_id.isnot(None),
+            single_quantity_source_condition(["confirmed"]),
         )).all()
         operation_kinds: dict[int, set[str]] = {}
         for log in operation_rows:
@@ -955,6 +1035,9 @@ def create_draft(body: DraftIn, user: User = Depends(get_current_user), db: Sess
                   export_reference=body.export_reference, purchase_order=body.purchase_order,
                   service_date=body.service_date, reverse_charge=reverse_charge, vat_rate=vat_rate,
                   status="draft", created_by=user.display_name)
+    lines = _apply_advance_deductions(db, inv, lines)
+    if any(l.get("source") == "advance_deduction" for l in lines):
+        warnings.append("已自动扣除本期已开具的预付款发票（Abschlagsrechnung）")
     _totals(inv, lines)
     db.add(inv)
     db.commit()
@@ -1040,6 +1123,7 @@ def update_invoice(iid: int, body: InvoiceUpdate, user: User = Depends(get_curre
             lines.append({"description": desc, "qty": l.get("qty") or 0, "unit": str(l.get("unit") or "")[:20],
                           "unit_price": l.get("unit_price") or 0, "source": l.get("source") or "manual",
                           "warehouse": l.get("warehouse")})
+    lines = _apply_advance_deductions(db, inv, lines)
     _totals(inv, lines)
     db.commit()
     return _inv_dict(inv)
@@ -1064,9 +1148,52 @@ def _company_missing(company: dict) -> list[str]:
     return miss
 
 
+def _invoice_series_prefix(d: date, document_type: str = "service_invoice") -> str:
+    return f"PF-{d.year}-" if document_type == "proforma" else f"RE-{d.year}-"
+
+
 def _next_invoice_no(db: Session, d: date, document_type: str = "service_invoice") -> str:
-    prefix = f"PF-{d.year}-" if document_type == "proforma" else f"RE-{d.year}-"
-    return next_sequence_no(db, Invoice, Invoice.invoice_no, prefix, width=5)
+    return next_sequence_no(db, Invoice, Invoice.invoice_no, _invoice_series_prefix(d, document_type), width=5)
+
+
+INVOICE_NO_ATTEMPTS = 3
+
+
+def _assign_invoice_no(db: Session, inv: Invoice, issue_date: date) -> None:
+    """Assign the next number of the series; numbers must follow the issue-date order (GoBD/§ 14 UStG).
+
+    A concurrent issuer can take the same number between MAX() and INSERT; the unique index then
+    rejects ours, so retry inside a savepoint and finally answer 409 instead of a 500.
+    """
+    document_type = inv.document_type or "service_invoice"
+    prefix = _invoice_series_prefix(issue_date, document_type)
+    latest = db.scalar(select(func.max(Invoice.issue_date)).where(
+        Invoice.invoice_no.like(f"{prefix}%"), Invoice.id != inv.id))
+    if latest and issue_date < latest:
+        raise HTTPException(400, f"开票日期 {issue_date:%d.%m.%Y} 早于该编号序列最近一张发票的日期 "
+                                 f"{latest:%d.%m.%Y}；发票编号必须按开票日期连续")
+    db.flush()  # persist every other pending change outside the savepoint
+    for _ in range(INVOICE_NO_ATTEMPTS):
+        try:
+            with db.begin_nested():
+                inv.invoice_no = _next_invoice_no(db, issue_date, document_type)
+                db.flush()
+            return
+        except IntegrityError:
+            continue  # savepoint rolled back; inv is expired and reloads without the number
+    raise HTTPException(409, "发票编号分配冲突（并发开票），请重试")
+
+
+def _issue(db: Session, inv: Invoice, user: User, issue_date: date, customer: Optional[Customer]) -> None:
+    _assign_invoice_no(db, inv, issue_date)
+    inv.issue_date = issue_date
+    days = (customer.payment_days if customer and customer.payment_days is not None
+            else int(settings_store.get("invoice_payment_days") or 14))
+    inv.due_date = issue_date + timedelta(days=days) if inv.kind == "invoice" and inv.document_type != "proforma" else None
+    inv.status = "issued"
+    inv.issued_by = user.display_name
+    data = invoice_pdf(_company(), inv, json.loads(inv.lines or "[]"), customer)
+    inv.file_id = store_bytes(db, data, f"{inv.invoice_no}.pdf", PDF, user.display_name).id
 
 
 def _invoice_tax_missing(inv: Invoice, customer: Customer) -> list[str]:
@@ -1115,18 +1242,6 @@ def _invoice_tax_missing(inv: Invoice, customer: Customer) -> list[str]:
     return miss
 
 
-def _issue(db: Session, inv: Invoice, user: User, issue_date: date, customer: Optional[Customer]) -> None:
-    inv.invoice_no = _next_invoice_no(db, issue_date, inv.document_type or "service_invoice")
-    inv.issue_date = issue_date
-    days = (customer.payment_days if customer and customer.payment_days is not None
-            else int(settings_store.get("invoice_payment_days") or 14))
-    inv.due_date = issue_date + timedelta(days=days) if inv.kind == "invoice" and inv.document_type != "proforma" else None
-    inv.status = "issued"
-    inv.issued_by = user.display_name
-    data = invoice_pdf(_company(), inv, json.loads(inv.lines or "[]"), customer)
-    inv.file_id = store_bytes(db, data, f"{inv.invoice_no}.pdf", PDF, user.display_name).id
-
-
 @router.post("/invoices/{iid}/issue")
 def issue_invoice(iid: int, issue_date: Optional[date] = Body(None, embed=True), user: User = Depends(get_current_user),
                   db: Session = Depends(get_db)):
@@ -1140,11 +1255,13 @@ def issue_invoice(iid: int, issue_date: Optional[date] = Body(None, embed=True),
     lines = json.loads(inv.lines or "[]")
     c = db.get(Customer, inv.customer_id)
     _sync_invoice_tax(inv, c)
-    _totals(inv, lines)
+    _totals(inv, _apply_advance_deductions(db, inv, lines))
     lines = json.loads(inv.lines or "[]")
     if not lines or not inv.net:
         raise HTTPException(400, "账单没有金额，无法开具")
-    if any(float(l.get("qty") or 0) <= 0 for l in lines):
+    if inv.net < 0:
+        raise HTTPException(400, "预付款扣除后金额为负，请核对预付款发票或改开贷项凭证")
+    if any(float(l.get("qty") or 0) <= 0 and l.get("source") != "advance_deduction" for l in lines):
         raise HTTPException(400, "每条账单明细的数量都必须大于 0")
     if any(not l.get("unit_price") for l in lines):
         raise HTTPException(400, "有明细行单价为 0，请补充单价或删除该行")
@@ -1752,6 +1869,27 @@ def _range(period: Optional[str], date_from: Optional[date], date_to: Optional[d
     return date_from, date_to
 
 
+# Invoice tax treatment → settings key of its revenue (Erlös) account in the EXTF export.
+DATEV_REVENUE_ACCOUNT_KEYS = {
+    "domestic_standard": "datev_revenue_account",
+    "domestic_reduced": "datev_revenue_reduced_account",
+    "reverse_charge": "datev_revenue_rc_account",
+    "intra_community_zero": "datev_revenue_ic_account",
+    "export_zero": "datev_revenue_export_account",
+    "exempt": "datev_revenue_exempt_account",
+    "no_vat": "datev_revenue_no_vat_account",
+}
+
+
+def _invoice_revenue_account(inv: Invoice, s: dict) -> Optional[str]:
+    treatment = inv.tax_treatment
+    if not treatment or treatment == "customer_default":
+        treatment = "reverse_charge" if inv.reverse_charge else "domestic_standard"
+    key = DATEV_REVENUE_ACCOUNT_KEYS.get(treatment)
+    account = str(s.get(key) or "").strip() if key else ""
+    return account or None
+
+
 def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True) -> tuple[list[dict], dict]:
     s = settings_store.get_all()
     deb0, kred0 = int(s.get("datev_debitor_start") or 10000), int(s.get("datev_kreditor_start") or 70000)
@@ -1759,15 +1897,24 @@ def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True)
     out, counts = [], {"invoices": 0, "supplier_settlements": 0, "skipped_supplier_drafts": 0,
                        "finance_documents": 0, "cash_receipts": 0, "skipped_finance_drafts": 0,
                        "missing_finance_mappings": []}
+    unmapped_invoices: list[str] = []
     for inv in db.scalars(select(Invoice).where(Invoice.invoice_no.isnot(None), Invoice.document_type != "proforma",
                                                 Invoice.issue_date >= start, Invoice.issue_date <= end)
                           .order_by(Invoice.invoice_no)).all():
+        revenue_account = _invoice_revenue_account(inv, s)
+        if revenue_account is None:
+            unmapped_invoices.append(f"{inv.invoice_no}（{inv.tax_treatment or '-'}）")
+            continue
         c = db.get(Customer, inv.customer_id)
         out.append({"amount": inv.gross, "konto": (c.datev_account if c and c.datev_account else deb0 + inv.customer_id),
-                    "gegenkonto": s["datev_revenue_rc_account"] if inv.reverse_charge else s["datev_revenue_account"],
+                    "gegenkonto": revenue_account,
                     "bu": "", "belegdatum": inv.issue_date, "beleg1": inv.invoice_no,
                     "beleg2": inv.due_date.strftime("%d%m%y") if inv.due_date else "", "text": inv.customer_name})
         counts["invoices"] += 1
+    counts["unmapped_revenue_invoices"] = unmapped_invoices
+    if unmapped_invoices and strict_mappings:
+        raise HTTPException(400, "DATEV 导出已停止，以下账单的税务处理未配置收入科目（系统设置 → DATEV "
+                                 "datev_revenue_*_account）：" + "、".join(unmapped_invoices))
     vat = float(s.get("vat_rate") or 0)
     for ss in db.scalars(select(SupplierSettlement)).all():
         p_start, p_end = _period(ss.period)
@@ -1908,12 +2055,12 @@ def datev_export(period: Optional[str] = None, date_from: Optional[date] = None,
 
 def _payroll_rows(db: Session, period: str) -> tuple[list[dict], list[dict]]:
     start, end = _period(period)
-    ts = db.scalars(select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "own",
-                                            Timesheet.work_date >= start, Timesheet.work_date <= end)).all()
+    ts = db.scalars(select(Timesheet).where(*_payroll_timesheet_filter(start, end))).all()
     agg: dict[int, dict] = {}
     for t in ts:
         a = agg.setdefault(t.employee_id, {"hours": 0.0, "piece": 0.0, "bonus": 0.0, "deduction": 0.0, "gross": 0.0,
-                                           "wh": defaultdict(float)})
+                                           "wh": defaultdict(float), "rows": []})
+        a["rows"].append(t)
         if t.settlement_type == "container":
             a["piece"] += float(t.amount_hourly or 0) + float(t.amount_piece or 0)
         else:
@@ -1928,6 +2075,9 @@ def _payroll_rows(db: Session, period: str) -> tuple[list[dict], list[dict]]:
         e = db.get(Employee, emp_id)
         if e is None:
             continue
+        top_up = _minimum_wage_top_up(db, a["rows"])  # paid as an allowance so the month reaches MiLoG
+        a["bonus"] += top_up
+        a["gross"] += top_up
         r = {"pnr": e.datev_pnr, "emp_no": e.emp_no, "name": e.name, "hours": round(a["hours"], 2), "piece": _r(a["piece"]),
              "bonus": _r(a["bonus"]), "deduction": _r(a["deduction"]), "gross": _r(a["gross"]),
              "kostenstelle": max(a["wh"], key=a["wh"].get) if a["wh"] else ""}
@@ -1947,6 +2097,7 @@ def datev_check(period: str = Query(...), user: User = Depends(get_current_user)
     return {"payroll_employees": len(rows) + len(missing),
             "missing_pnr": [{"emp_no": m["emp_no"], "name": m["name"]} for m in missing],
             "settings_missing": settings_missing, "lodas_missing": lodas_missing, "bookings": counts,
+            "unverified_timesheets": _unverified_payroll_count(db, start, end),
             "company_missing": _company_missing(s)}
 
 

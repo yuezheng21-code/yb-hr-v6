@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -195,8 +196,18 @@ def _upload_s3(path: Path, filename: str) -> None:
     client.upload_file(str(path), os.environ["BACKUP_S3_BUCKET"], key)
 
 
+BACKUP_FILE_PATTERN = re.compile(r"^yb-backup-\d{8}T\d{6}Z\.dump\.enc$")
+
+
 def _prune_s3() -> None:
-    """Keep a bounded number of encrypted snapshots in object storage."""
+    """Keep a bounded number of encrypted snapshots in object storage.
+
+    Only objects named like the snapshots perform_backup() writes are candidates; with an empty
+    prefix the bucket may hold unrelated data, so pruning is skipped entirely.
+    """
+    prefix = _s3_prefix()
+    if not prefix:
+        return
     try:
         retain = int(os.getenv("BACKUP_RETAIN_S3", os.getenv("BACKUP_RETAIN_LOCAL", "14")))
     except (TypeError, ValueError):
@@ -206,8 +217,12 @@ def _prune_s3() -> None:
     bucket = os.environ["BACKUP_S3_BUCKET"]
     paginator = client.get_paginator("list_objects_v2")
     objects = []
-    for page in paginator.paginate(Bucket=bucket, Prefix=_s3_prefix()):
-        objects.extend(page.get("Contents", []))
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+        for item in page.get("Contents", []):
+            key = item.get("Key") or ""
+            # Direct children of the prefix only — not objects in nested "folders".
+            if key.startswith(prefix) and BACKUP_FILE_PATTERN.match(key[len(prefix):]):
+                objects.append(item)
     objects.sort(key=lambda item: item.get("LastModified"), reverse=True)
     for old in objects[retain:]:
         client.delete_object(Bucket=bucket, Key=old["Key"])

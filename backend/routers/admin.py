@@ -288,8 +288,8 @@ def reset_password(
     if not target:
         raise HTTPException(404, "User not found")
     new_pwd = body.get("new_password", "")
-    if len(new_pwd) < 6:
-        raise HTTPException(400, "Password must be at least 6 characters")
+    if not isinstance(new_pwd, str) or len(new_pwd) < 8 or len(new_pwd.encode()) > 72:
+        raise HTTPException(400, "Password must be 8–72 bytes")
     target.password_hash = bcrypt.hashpw(new_pwd.encode(), bcrypt.gensalt()).decode()
     db.commit()
     return {"message": "密码已重置"}

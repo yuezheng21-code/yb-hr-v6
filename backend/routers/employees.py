@@ -6,7 +6,7 @@ import csv
 import io
 import re
 import secrets
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -161,7 +161,7 @@ def _apply_row_filter(stmt, user: User):
     return scoped_employees(stmt, user)
 
 
-@router.get("", response_model=list[EmployeeOut])
+@router.get("")  # role-minimised EmployeeOut dicts (see _strip_sensitive)
 def list_employees(
     status: Optional[str] = Query(None),
     biz_line: Optional[str] = Query(None),
@@ -234,7 +234,18 @@ def export_employees(
     )
 
 
-@router.post("", response_model=EmployeeOut, status_code=201)
+@router.get("/minimum-wage")
+def current_minimum_wage(on: Optional[date] = Query(None), user: User = Depends(get_current_user),
+                         db: Session = Depends(get_db)):
+    """Applicable statutory hourly minimum (used as the default rate for new employees)."""
+    require_permission(user, "employees.read")
+    from backend.services.access import business_date
+    from backend.services.labor_law import minimum_wage_floor
+    day = on or business_date()
+    return {"date": day.isoformat(), "hourly_rate": minimum_wage_floor(db, day)}
+
+
+@router.post("", status_code=201)
 def create_employee(
     body: EmployeeCreate,
     user: User = Depends(get_current_user),
@@ -255,6 +266,14 @@ def create_employee(
         biz_line=body.biz_line,
     )
 
+    if (body.source_type or "own") == "own" and body.hourly_rate is not None:
+        from backend.services.access import business_date
+        from backend.services.labor_law import minimum_wage_floor
+        start = body.join_date or business_date()
+        floor = minimum_wage_floor(db, max(start, business_date()))
+        if body.hourly_rate < floor:
+            raise HTTPException(400, f"时薪 €{body.hourly_rate:.2f} 低于适用的最低工资 €{floor:.2f}/h（MiLoG）")
+
     emp_no = _next_emp_no(db)
     emp_data = body.model_dump(exclude={"account_username", "account_password"})
     emp = Employee(**emp_data, emp_no=emp_no)
@@ -274,7 +293,7 @@ def create_employee(
     return _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
 
 
-@router.get("/{emp_id}", response_model=EmployeeOut)
+@router.get("/{emp_id}")
 def get_employee(
     emp_id: int,
     user: User = Depends(get_current_user),
@@ -285,7 +304,7 @@ def get_employee(
     return _strip_sensitive(d, user.role)
 
 
-@router.put("/{emp_id}", response_model=EmployeeOut)
+@router.put("/{emp_id}")
 def update_employee(
     emp_id: int,
     body: EmployeeUpdate,

@@ -15,9 +15,15 @@ class TimeText(TypeDecorator):
     def process_bind_param(self, value, dialect):
         if value is None or isinstance(value, dt_time):
             return value
+        text_value = str(value).strip()
+        if not text_value:
+            return None  # a cleared <input type="time"> sends ""
+        parts = text_value.split(":")
         try:
-            return dt_time.fromisoformat(str(value))
-        except ValueError as exc:
+            hour, minute = int(parts[0]), int(parts[1])
+            second = int(parts[2]) if len(parts) > 2 else 0
+            return dt_time(hour, minute, second)
+        except (ValueError, IndexError) as exc:
             raise ValueError(f"Invalid time value: {value!r}") from exc
 
     def process_result_value(self, value, dialect):
@@ -92,5 +98,8 @@ class Timesheet(Base):
     reject_reason: Mapped[Optional[str]] = mapped_column(Text)
 
     notes: Mapped[Optional[str]] = mapped_column(Text)
+    # ArbZG findings recorded with the entry (JSON list) and the reason given when saving anyway
+    arbzg_flags: Mapped[Optional[str]] = mapped_column(Text)
+    arbzg_ack_reason: Mapped[Optional[str]] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())

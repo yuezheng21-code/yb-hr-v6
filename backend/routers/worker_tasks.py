@@ -212,6 +212,11 @@ def complete_task(task_id: int, body: TaskComplete, user: User = Depends(get_cur
     task = _own_task(db, user, task_id)
     if task.status != "accepted":
         raise HTTPException(409, "请先接受任务，且任务只能完成一次")
+    # Lock the row so a double tap / offline retry waits and then sees "completed" instead of
+    # creating a second paid operation log.
+    task = db.scalar(select(WarehouseTask).where(WarehouseTask.id == task.id).with_for_update())
+    if task.status != "accepted":
+        raise HTTPException(409, "请先接受任务，且任务只能完成一次")
     employee = _resolve_employee(user, db)
     operation = db.get(OperationType, task.operation_type_id)
     if operation is None:

@@ -7,7 +7,7 @@ the employee's assigned warehouse geofence.
 """
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import json
 import math
 from typing import Optional
@@ -176,6 +176,27 @@ def _event_dict(event: ClockEvent, *, employee: Optional[Employee] = None) -> di
     return item
 
 
+NIGHT_SHIFT_MAX_HOURS = 16
+
+
+def _open_previous_day_in(db: Session, employee_id: int, now: datetime) -> Optional["ClockEvent"]:
+    """A clock-in from yesterday that has no clock-out yet and is recent enough to be the current night shift."""
+    yesterday = now.date() - timedelta(days=1)
+    last = db.scalar(
+        select(ClockEvent)
+        .where(ClockEvent.employee_id == employee_id, ClockEvent.work_date == yesterday)
+        .order_by(ClockEvent.id.desc())
+    )
+    if last is None or last.clock_type != "in":
+        return None
+    try:
+        started = datetime.combine(yesterday, datetime.strptime(str(last.clock_time)[:8], "%H:%M:%S").time(),
+                                   tzinfo=now.tzinfo)
+    except ValueError:
+        return None
+    return last if now - started <= timedelta(hours=NIGHT_SHIFT_MAX_HOURS) else None
+
+
 @router.get("/today")
 def today_clocks(
     user: User = Depends(get_current_user),
@@ -183,12 +204,14 @@ def today_clocks(
 ):
     """Get today's attendance events for the authenticated employee account."""
     employee = _resolve_employee(user, db)
+    now = datetime.now(OPERATIONAL_TIMEZONE)
     events = db.scalars(
         select(ClockEvent)
-        .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == datetime.now(OPERATIONAL_TIMEZONE).date())
+        .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
         .order_by(ClockEvent.id)
     ).all()
-    return [_event_dict(event) for event in events]
+    open_night = _open_previous_day_in(db, employee.id, now) if not events else None
+    return [_event_dict(event) for event in ([open_night] if open_night else []) + list(events)]
 
 
 @router.post("")
@@ -203,6 +226,8 @@ def clock_punch(
     latitude, longitude, accuracy_m = _validate_location(body)
     employee = _resolve_employee(user, db, lock=True)
     now = datetime.now(OPERATIONAL_TIMEZONE)
+    if employee.leave_date and employee.leave_date < now.date() and body.clock_type == "in":
+        raise HTTPException(403, "劳动关系已结束，不能再打卡上班")
     assignments = _active_assignments(db, employee, now.date())
     requested_code = body.warehouse_code.strip().upper() if body.warehouse_code else None
     warehouse, distance_m = _resolve_clock_warehouse(db, employee, latitude, longitude, requested_code, now.date())
@@ -211,6 +236,10 @@ def clock_punch(
         .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
         .order_by(ClockEvent.id.desc())
     )
+    if last_event is None:
+        # Night shift: clocked in yesterday evening, clocking out after midnight.
+        last_event = _open_previous_day_in(db, employee.id, now)
+    shift_date = last_event.work_date if (body.clock_type == "out" and last_event and last_event.clock_type == "in") else now.date()
     expected_type = "out" if last_event and last_event.clock_type == "in" else "in"
     if body.clock_type != expected_type:
         expected_label = "下班" if expected_type == "out" else "上班"
@@ -227,7 +256,7 @@ def clock_punch(
     event = ClockEvent(
         employee_id=employee.id,
         emp_name=employee.name,
-        work_date=now.date(),
+        work_date=shift_date,
         clock_type=body.clock_type,
         clock_time=now.strftime("%H:%M:%S"),
         warehouse_code=warehouse.code,
@@ -237,7 +266,7 @@ def clock_punch(
         longitude=longitude,
         accuracy_m=accuracy_m,
         distance_m=distance_m,
-        created_at=now,
+        created_at=now.astimezone(timezone.utc).replace(tzinfo=None),
     )
     db.add(event)
     db.commit()
@@ -263,7 +292,7 @@ def list_clock_records(
         .join(Employee, Employee.id == ClockEvent.employee_id)
         .order_by(ClockEvent.work_date.desc(), ClockEvent.id.desc())
     )
-    stmt = scoped_employee_related(stmt, user, ClockEvent.employee_id)
+    stmt = scoped_employee_related(stmt, user, ClockEvent.employee_id, ClockEvent.warehouse_code)
     visible = effective_warehouse_codes(db, user)
     if visible is not None:
         stmt = stmt.where(

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Body, Header
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
-import csv, io, re
+import csv, io, json, re
 from backend.database import get_db
 from backend.models.timesheet import Timesheet
 from backend.models.employee import Employee
@@ -23,6 +23,7 @@ from backend.services.settlement_calc import calc_settlement, calc_shift_bonus_r
 from backend.services.idempotency import existing_response, record_response
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.compliance import ARBZG
+from backend.services.labor_law import arbzg_violations, enforce_arbzg, is_public_holiday, minimum_wage_floor
 from backend.services.access import (effective_warehouse_codes, require_employee_access,
                                      require_employee_assignment_scope, require_permission,
                                      scoped_employee_related, scoped_employees, business_date)
@@ -42,7 +43,7 @@ def _next_ts_no(db: Session) -> str:
 
 def _apply_row_filter(stmt, user: User, db: Session):
     """Scope rows by both employee ownership and the row's actual warehouse."""
-    stmt = scoped_employee_related(stmt, user, Timesheet.employee_id)
+    stmt = scoped_employee_related(stmt, user, Timesheet.employee_id, Timesheet.warehouse_code)
     visible = effective_warehouse_codes(db, user)
     if visible is not None:
         stmt = stmt.where(
@@ -70,7 +71,7 @@ def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = Fa
         ts.work_date,
         ts.start_time or "08:00",
         ts.end_time or "16:00",
-        is_holiday=is_holiday,
+        is_holiday=is_holiday or is_public_holiday(ts.work_date),
     )
 
     amounts = calc_settlement(
@@ -84,6 +85,19 @@ def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = Fa
     )
     for k, v in amounts.items():
         setattr(ts, k, v)
+
+
+def _check_statutory(db: Session, ts: Timesheet, ack_reason: Optional[str]) -> None:
+    """MiLoG floor for own employees' hourly rates and ArbZG limits for every recorded shift."""
+    if ts.source_type == "own" and ts.settlement_type in {"hourly", "hourly_kpi"}:
+        floor = minimum_wage_floor(db, ts.work_date)
+        if float(ts.base_rate or 0) < floor:
+            raise HTTPException(400, f"{ts.work_date} 适用的最低工资为 €{floor:.2f}/h，时薪 €{float(ts.base_rate or 0):.2f} 不合规")
+    violations = arbzg_violations(db, employee_id=ts.employee_id, work_date=ts.work_date, start_time=ts.start_time,
+                                  end_time=ts.end_time, hours=ts.hours, break_minutes=ts.break_minutes,
+                                  exclude_id=ts.id)
+    ts.arbzg_flags = enforce_arbzg(violations, ack_reason)
+    ts.arbzg_ack_reason = (ack_reason or "").strip()[:500] or None if ts.arbzg_flags else None
 
 
 def _timesheet_fully_confirmed(db: Session, ts: Timesheet) -> bool:
@@ -122,6 +136,41 @@ def list_timesheets(
     return db.scalars(stmt.offset(skip).limit(limit)).all()
 
 
+@router.get("/audit/verify")
+def verify_time_journal(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Recompute the working-time journal hash chain and compare every record with its last entry."""
+    if user.role not in {"admin", "hr", "fin"}:
+        raise HTTPException(403, "Forbidden")
+    from backend.services.time_audit import verify_chain
+    return verify_chain(db)
+
+
+@router.get("/{ts_id}/history")
+def timesheet_history(ts_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Who changed what and when (from the append-only journal)."""
+    _get_scoped_timesheet(db, ts_id, user)
+    from backend.services.time_audit import history
+    return history(db, "timesheet", ts_id)
+
+
+@router.get("/arbzg-findings")
+def arbzg_findings(
+    date_from: Optional[date] = Query(None), date_to: Optional[date] = Query(None),
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Timesheets saved with ArbZG findings (compliance follow-up list)."""
+    require_permission(user, "employees.read")
+    stmt = _apply_row_filter(select(Timesheet).where(Timesheet.arbzg_flags.is_not(None)), user, db)
+    if date_from:
+        stmt = stmt.where(Timesheet.work_date >= date_from)
+    if date_to:
+        stmt = stmt.where(Timesheet.work_date <= date_to)
+    rows = db.scalars(stmt.order_by(Timesheet.work_date.desc()).limit(2000)).all()
+    return [{"id": t.id, "ts_no": t.ts_no, "emp_no": t.emp_no, "emp_name": t.emp_name, "warehouse_code": t.warehouse_code,
+             "work_date": t.work_date.isoformat(), "start_time": t.start_time, "end_time": t.end_time, "hours": t.hours,
+             "findings": json.loads(t.arbzg_flags or "[]"), "ack_reason": t.arbzg_ack_reason} for t in rows]
+
+
 @router.post("", response_model=TimesheetOut, status_code=201)
 def create_timesheet(
     body: TimesheetCreate,
@@ -143,6 +192,7 @@ def create_timesheet(
         return previous
 
     data = body.model_dump()
+    ack_reason = data.pop("arbzg_ack_reason", None)
     data["warehouse_code"] = warehouse_code
     effective_rate = data.pop("base_rate", 0.0) or (emp.hourly_rate or 0.0)
     ts = Timesheet(
@@ -158,6 +208,7 @@ def create_timesheet(
         approval_status="draft",
     )
     _compute_and_set_amounts(ts, emp)
+    _check_statutory(db, ts, ack_reason)
     db.add(ts)
     db.flush()
     response = TimesheetOut.model_validate(ts, from_attributes=True).model_dump(mode="json")
@@ -175,6 +226,7 @@ def batch_create_timesheets(
     if user.role not in {"admin", "hr"}:
         raise HTTPException(403, "Forbidden")
     created = []
+    skipped: list[dict] = []
     for body in items:
         try:
             emp = require_employee_access(db, body.employee_id, user)
@@ -189,6 +241,7 @@ def batch_create_timesheets(
         except HTTPException:
             continue
         bdata["warehouse_code"] = warehouse_code
+        b_ack = bdata.pop("arbzg_ack_reason", None)
         b_rate = bdata.pop("base_rate", 0.0) or (emp.hourly_rate or 0.0)
         ts = Timesheet(
             **bdata,
@@ -203,10 +256,17 @@ def batch_create_timesheets(
             approval_status="draft",
         )
         _compute_and_set_amounts(ts, emp)
+        try:
+            _check_statutory(db, ts, b_ack)
+        except HTTPException as exc:
+            detail = exc.detail.get("message") if isinstance(exc.detail, dict) else exc.detail
+            skipped.append({"employee_id": body.employee_id, "work_date": body.work_date.isoformat(), "reason": detail})
+            continue
         db.add(ts)
+        db.flush()  # later rows of the same batch see this shift in the ArbZG check
         created.append(ts)
     db.commit()
-    return {"created": len(created)}
+    return {"created": len(created), "skipped": skipped}
 
 
 @router.post("/batch-approve")
@@ -426,11 +486,16 @@ def update_timesheet(
     ts = _get_scoped_timesheet(db, ts_id, user)
     if ts.approval_status not in {"draft", "rejected"}:
         raise HTTPException(400, "Only draft/rejected timesheets can be edited")
-    for k, v in body.model_dump(exclude_unset=True).items():
+    changes = body.model_dump(exclude_unset=True)
+    ack_reason = changes.pop("arbzg_ack_reason", None)
+    for k, v in changes.items():
         setattr(ts, k, v)
+    if "hours" not in changes and {"start_time", "end_time", "break_minutes"} & changes.keys():
+        ts.hours = 0.0  # recomputed from the new clock times below
     emp = db.get(Employee, ts.employee_id)
     if emp:
         _compute_and_set_amounts(ts, emp)
+    _check_statutory(db, ts, ack_reason or ts.arbzg_ack_reason)
     ts.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(ts)

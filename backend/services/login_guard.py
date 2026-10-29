@@ -1,28 +1,46 @@
 """
 渊博579 HR V7 — 登录失败限流（进程内）
 
-防止用户名密码暴力尝试：同一来源在窗口期内失败次数达到上限后，
-暂时拒绝登录（HTTP 429）。成功登录会清除该来源的失败记录。
-Railway 等反向代理会把真实客户端地址追加到 X-Forwarded-For 末尾（前面的部分可被客户端伪造），
-因此取最后一个地址识别来源。
+防止用户名密码暴力尝试：
+· 同一来源 IP + 用户名在窗口期内失败 10 次后暂时拒绝（HTTP 429）；
+· 同一用户名不论来源累计失败 30 次后也暂时拒绝，防止换 IP 的分布式猜密码。
+成功登录会清除该来源的失败记录。
+
+来源 IP：X-Forwarded-For 的前面部分可由客户端任意伪造。只有在部署于可信反向代理之后
+（环境变量 TRUSTED_PROXY_HOPS，默认 1 = Railway 的一层代理）才读取该头，并取从右往左
+第 N 个地址（即最外层可信代理看到的客户端地址）；TRUSTED_PROXY_HOPS=0 时只用 TCP 对端地址。
 """
 from __future__ import annotations
+import os
 import threading
 import time
 from fastapi import HTTPException, Request
 
 WINDOW_SECONDS = 15 * 60
 MAX_FAILURES = 10
+MAX_FAILURES_PER_ACCOUNT = 30
+MAX_TRACKED_KEYS = 50_000
 
 _lock = threading.Lock()
 _failures: dict[str, list[float]] = {}
 
 
+def _trusted_hops() -> int:
+    try:
+        return max(0, int(os.getenv("TRUSTED_PROXY_HOPS", "1")))
+    except ValueError:
+        return 1
+
+
 def client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        return fwd.split(",")[-1].strip()
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+    hops = _trusted_hops()
+    fwd = request.headers.get("x-forwarded-for", "") if hops else ""
+    parts = [p.strip() for p in fwd.split(",") if p.strip()]
+    if not parts:
+        return peer
+    # Each trusted proxy appends the address it received the request from.
+    return parts[-hops] if len(parts) >= hops else parts[0]
 
 
 def _recent(key: str, now: float) -> list[float]:
@@ -44,8 +62,22 @@ def check(key: str) -> None:
 
 
 def fail(key: str) -> None:
+    now = time.time()
     with _lock:
-        _failures.setdefault(key, []).append(time.time())
+        if len(_failures) > MAX_TRACKED_KEYS:
+            for stale in [k for k, hits in _failures.items() if not hits or now - hits[-1] >= WINDOW_SECONDS]:
+                _failures.pop(stale, None)
+        _failures.setdefault(key, []).append(now)
+
+
+def check_account(username: str) -> None:
+    """Account-wide limit across all source addresses."""
+    now = time.time()
+    with _lock:
+        hits = _recent(f"acct:{username}", now)
+        if len(hits) >= MAX_FAILURES_PER_ACCOUNT:
+            wait = int(WINDOW_SECONDS - (now - hits[0])) // 60 + 1
+            raise HTTPException(status_code=429, detail=f"该账号登录失败次数过多，请 {wait} 分钟后再试")
 
 
 def success(key: str) -> None:

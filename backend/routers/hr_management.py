@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from backend.services.labor_law import minimum_wage_floor
 from backend.services.file_store import file_response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
@@ -174,17 +175,7 @@ def _add_months(value: date, months: int) -> date:
 
 
 def _minimum_wage_floor(db, effective_date: date) -> float:
-    rule = db.scalar(select(MinimumWageRule).where(
-        MinimumWageRule.scope == "DE_GENERAL",
-        MinimumWageRule.effective_from <= effective_date,
-        or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= effective_date),
-    ).order_by(MinimumWageRule.effective_from.desc()))
-    if rule:
-        return float(rule.hourly_rate)
-    for start, rate in ((date(2027, 1, 1), 14.60), (date(2026, 1, 1), 13.90), (date(2025, 1, 1), 12.82)):
-        if effective_date >= start:
-            return rate
-    return 0.0
+    return minimum_wage_floor(db, effective_date)
 
 
 def _aueg_episodes(db, user: User) -> list[dict]:
@@ -1057,7 +1048,12 @@ def vacation_balances(
     leave_map = {}
     for leave in leaves:
         key = leave.employee_id
-        status = "used" if leave.status == "approved" else "pending"
+        if leave.status == "approved":
+            status = "used"
+        elif leave.status in {"requested", "pending"}:
+            status = "pending"
+        else:
+            continue  # rejected / cancelled requests don't reduce the balance
         bucket = leave_map.setdefault(key, {"used": 0.0, "pending": 0.0})
         bucket[status] += float(leave.days or 0)
     pending_requests = _pending_vacation_request_days(
@@ -1119,7 +1115,7 @@ def time_account_entries(employee_id: Optional[int] = None, status: Optional[str
                          user: User = Depends(get_current_user), db=Depends(get_db)):
     require_permission(user, "hr.time.read")
     stmt = select(TimeAccountEntry).order_by(TimeAccountEntry.entry_date.desc(), TimeAccountEntry.id.desc())
-    ids = [row.id for row in db.scalars(scoped_employees(select(Employee.id), user)).all()]
+    ids = list(db.scalars(scoped_employees(select(Employee.id), user)).all())
     if employee_id:
         _employee_scope(db, employee_id, user, "hr.time.read")
         stmt = stmt.where(TimeAccountEntry.employee_id == employee_id)

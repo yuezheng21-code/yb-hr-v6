@@ -57,14 +57,24 @@ def check_daily_hours(date_str: str, hours: float) -> list[dict]:
 def check_weekly_hours(week_label: str, weekly_total: float) -> list[dict]:
     """Check weekly total against ArbZG §3 limit."""
     violations = []
-    if weekly_total > ARBZG["weekly_limit"]:
+    # §3 ArbZG: 48 h is the 6-month average; a single week may reach 6 × 10 h = 60 h.
+    if weekly_total > 60:
         violations.append({
-            "type": "weekly_limit",
+            "type": "weekly_max",
             "severity": "error",
             "week": week_label,
             "hours": weekly_total,
+            "limit": 60.0,
+            "message": f"{week_label}: {weekly_total}h 超过单周最高 60h (ArbZG §3)",
+        })
+    elif weekly_total > ARBZG["weekly_limit"]:
+        violations.append({
+            "type": "weekly_limit",
+            "severity": "warning",
+            "week": week_label,
+            "hours": weekly_total,
             "limit": ARBZG["weekly_limit"],
-            "message": f"{week_label}: {weekly_total}h 超过周上限 {ARBZG['weekly_limit']}h (ArbZG §3)",
+            "message": f"{week_label}: {weekly_total}h 超过 {ARBZG['weekly_limit']}h，须在 6 个月内平均回到每周 48h (ArbZG §3)",
         })
     return violations
 

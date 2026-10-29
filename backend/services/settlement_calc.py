@@ -7,60 +7,71 @@ Business rules:
   hourly_kpi:  amount = base_rate × hours × (1 + kpi_ratio)
   container:   amount = group_pay / group_size (equal) or by coefficient/hours
 
-Shift bonuses (on top of base):
+Shift bonuses (on top of base, pro rata for the minutes inside each window):
   Night   (22:00–06:00): +25%
   Weekend (Sat/Sun):     +50%
-  Holiday:               +100%   (stored in is_holiday flag)
+  Holiday:               +100%   (whole shift)
 """
 from __future__ import annotations
 from datetime import date
 
 
 def _time_to_minutes(t: str) -> int:
-    """'HH:MM' → minutes from midnight."""
+    """'HH:MM' or 'HH:MM:SS' → minutes from midnight."""
     try:
-        h, m = t.split(":")
+        h, m = str(t).strip().split(":")[:2]  # accepts "HH:MM" and "HH:MM:SS"
         return int(h) * 60 + int(m)
     except Exception:
         return 0
 
 
+NIGHT_BONUS = 0.25     # 22:00–06:00
+WEEKEND_BONUS = 0.5    # Saturday / Sunday
+HOLIDAY_BONUS = 1.0    # public holiday (replaces the other bonuses)
+
+
 def calc_shift_bonus_rate(work_date: date, start_time: str = "08:00", end_time: str = "16:00",
                           is_holiday: bool = False) -> float:
     """
-    Returns additional bonus rate (0.0 = no bonus, 0.25 = +25%, etc.).
-    Weekend and night bonuses stack (e.g. Saturday night = +75%).
-    Holiday takes precedence over all other bonuses and returns +100% immediately.
+    Effective bonus rate for the whole shift, weighted by the minutes that actually fall into
+    each bonus window (e.g. 18:00–02:00 → 4 of 8 hours at night → +12.5 %).
+    Night and weekend bonuses stack minute by minute; a public holiday on the shift date
+    returns +100 % for the shift.
     """
-    bonus = 0.0
     if is_holiday:
-        bonus += 1.0   # +100%
-        return bonus   # holiday always highest — skip others
-
-    weekday = work_date.weekday()   # 0=Mon, 6=Sun
-    if weekday >= 5:   # Saturday or Sunday
-        bonus += 0.5   # +50%
-
-    # Night shift: any overlap with 22:00-06:00 (next day)
+        return HOLIDAY_BONUS
     start_m = _time_to_minutes(start_time)
     end_m = _time_to_minutes(end_time)
-    # Treat end < start as overnight
-    if end_m <= start_m:
+    if end_m == start_m:
+        return 0.0
+    if end_m < start_m:
         end_m += 24 * 60
-    night_start = 22 * 60           # 22:00
-    night_end = 6 * 60 + 24 * 60   # 06:00 next day = 30*60
-    overlap = min(end_m, night_end) - max(start_m, night_start)
-    if overlap > 0:
-        bonus += 0.25  # +25%
-
-    return bonus
+    total = end_m - start_m
+    weighted = 0.0
+    # Walk the shift in segments split at 06:00, 22:00 and midnight.
+    minute = start_m
+    while minute < end_m:
+        day_offset, clock = divmod(minute, 24 * 60)
+        boundaries = [b for b in (6 * 60, 22 * 60, 24 * 60) if b > clock]
+        segment_end = min(end_m, day_offset * 24 * 60 + boundaries[0])
+        length = segment_end - minute
+        rate = 0.0
+        if clock < 6 * 60 or clock >= 22 * 60:
+            rate += NIGHT_BONUS
+        if (work_date.weekday() + day_offset) % 7 >= 5:
+            rate += WEEKEND_BONUS
+        weighted += rate * length
+        minute = segment_end
+    return round(weighted / total, 4)
 
 
 def compute_hours(start_time: str, end_time: str, break_minutes: int = 0) -> float:
     """Compute effective work hours from start/end times."""
     start_m = _time_to_minutes(start_time)
     end_m = _time_to_minutes(end_time)
-    if end_m <= start_m:
+    if end_m == start_m:
+        return 0.0  # identical start/end is a data-entry error, not a 24h shift
+    if end_m < start_m:
         end_m += 24 * 60  # overnight shift
     net_minutes = end_m - start_m - break_minutes
     return round(max(0.0, net_minutes / 60), 2)

@@ -54,6 +54,11 @@ def _period_range(period: str) -> Tuple[date, date]:
     return date_from, date_to
 
 
+def _col_eq(column, value):
+    """Equality filter that also matches NULL group keys (GROUP BY treats NULLs as one group)."""
+    return column.is_(None) if value is None else column == value
+
+
 # ── Helper: sequence numbers ─────────────────────────────────────────
 
 def _next_es_no(db: Session) -> str:
@@ -234,7 +239,9 @@ def generate_employee_settlements(
             select(EmployeeSettlement).where(
                 EmployeeSettlement.period == period,
                 EmployeeSettlement.employee_id == row["employee_id"],
-                EmployeeSettlement.warehouse_code == row["warehouse_code"],
+                _col_eq(EmployeeSettlement.warehouse_code, row["warehouse_code"]),
+                _col_eq(EmployeeSettlement.biz_line, row["biz_line"]),
+                _col_eq(EmployeeSettlement.settlement_type, row["settlement_type"]),
             )
         )
         if existing and existing.status != "draft":
@@ -444,6 +451,7 @@ def generate_supplier_settlements(
             select(SupplierSettlement).where(
                 SupplierSettlement.period == period,
                 SupplierSettlement.supplier_id == row["supplier_id"],
+                _col_eq(SupplierSettlement.biz_line, row["biz_line"]),
             )
         )
         if existing and existing.status != "draft":
@@ -455,6 +463,8 @@ def generate_supplier_settlements(
             existing.timesheet_count = int(row["ts_count"] or 0)
             existing.total_hours = round(float(row["total_hours"] or 0), 2)
             existing.total_amount = total_amount
+            # Still a draft: no real invoice recorded yet, keep the expected amount in sync.
+            existing.invoice_amount = total_amount
         else:
             ss = SupplierSettlement(
                 settle_no=_next_ss_no(db),
@@ -608,25 +618,35 @@ def generate_project_settlements(
         (row["warehouse_code"], row["biz_line"]): float(row["own_cost"] or 0)
         for row in emp_costs
     }
-    all_keys = set(emp_cost_map.keys()) | set(rev_map.keys())
+    # Supplier cost per (warehouse, biz_line), so pairs staffed only by supplier
+    # workers are analysed too.
+    sup_cost_rows = db.execute(
+        select(
+            Timesheet.warehouse_code,
+            Timesheet.biz_line,
+            func.sum(Timesheet.amount_total).label("sup_cost"),
+        )
+        .where(
+            Timesheet.work_date >= date_from,
+            Timesheet.work_date < date_to,
+            Timesheet.approval_status == "booked",
+            timesheet_tripartite_verified_condition(),
+            Timesheet.source_type == "supplier",
+        )
+        .group_by(Timesheet.warehouse_code, Timesheet.biz_line)
+    ).mappings().all()
+    sup_cost_map: dict[tuple, float] = {
+        (row["warehouse_code"], row["biz_line"]): float(row["sup_cost"] or 0)
+        for row in sup_cost_rows
+    }
+    all_keys = set(emp_cost_map.keys()) | set(rev_map.keys()) | set(sup_cost_map.keys())
 
     created = 0
     for (wh, biz) in all_keys:
         own_cost = emp_cost_map.get((wh, biz), 0.0)
         revenue = rev_map.get((wh, biz), 0.0)
 
-        sup_cost = db.scalar(
-            select(func.sum(Timesheet.amount_total))
-            .where(
-                Timesheet.work_date >= date_from,
-                Timesheet.work_date < date_to,
-                Timesheet.approval_status == "booked",
-                timesheet_tripartite_verified_condition(),
-                Timesheet.source_type == "supplier",
-                Timesheet.warehouse_code == wh,
-                Timesheet.biz_line == biz,
-            )
-        ) or 0.0
+        sup_cost = sup_cost_map.get((wh, biz), 0.0)
 
         total_cost = round(own_cost + float(sup_cost), 2)
         gross_profit = round(revenue - total_cost, 2)

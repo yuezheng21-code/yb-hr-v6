@@ -86,8 +86,16 @@ export default function Timesheets({ token, user }) {
   const addTS = async () => {
     if (!form.employee_id) { showToast('请选择员工', 'err'); return; }
     if (!form.warehouse_code) { showToast('请填写仓库', 'err'); return; }
+    const post = (body) => api('/api/v1/timesheets', { method: 'POST', body, token });
     try {
-      await api('/api/v1/timesheets', { method: 'POST', body: form, token });
+      try { await post(form); }
+      catch (e) {
+        if (e.detail?.code !== 'arbzg') throw e;
+        // ArbZG: the record must show what was really worked; saving it anyway needs a reason.
+        const reason = window.prompt(`${e.message}\n\n原因：`);
+        if (!reason || !reason.trim()) return;
+        await post({ ...form, arbzg_ack_reason: reason.trim() });
+      }
       setAddModal(false);
       load();
       showToast('工时已录入');
@@ -161,7 +169,12 @@ export default function Timesheets({ token, user }) {
                   {row.settlement_type || 'hourly'}
                 </span>
               </td>
-              <td className="mn fw6">{row.hours}h</td>
+              <td className="mn fw6">{row.hours}h{row.arbzg_flags && (() => {
+                const flags = (() => { try { return JSON.parse(row.arbzg_flags); } catch { return []; } })();
+                const err = flags.some(f => f.severity === 'error');
+                return flags.length > 0 && <span title={flags.map(f => `${f.law}: ${f.message}`).join('\n') + (row.arbzg_ack_reason ? `\n原因：${row.arbzg_ack_reason}` : '')}
+                  style={{ marginLeft: 4, color: err ? 'var(--rd)' : 'var(--og)', cursor: 'help' }}>⚠</span>;
+              })()}</td>
               <td className="mn tm">€{(row.base_rate || 0).toFixed(2)}</td>
               <td className="mn" style={{ color: row.amount_bonus > 0 ? 'var(--og)' : 'var(--tx3)' }}>
                 {row.amount_bonus > 0 ? `+€${row.amount_bonus.toFixed(2)}` : '—'}

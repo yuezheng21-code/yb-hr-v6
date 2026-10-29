@@ -11,6 +11,10 @@ from backend.database import SessionLocal, engine
 from backend.models.admin_workspace import AdminBackupRun
 from backend.services.backup import configuration, perform_backup
 
+# A backup run still queued/running after this long was orphaned by a crash/restart: pg_dump is
+# capped at 6 h (backup.py) plus verification/upload, so no live run can be this old.
+STALE_RUN_AFTER = timedelta(hours=8)
+
 _LOCAL_LOCK = threading.Lock()
 _SCHEDULER_LOCK = threading.Lock()
 _SCHEDULER_STARTED = False
@@ -45,6 +49,22 @@ def _backup_lock():
             _LOCAL_LOCK.release()
 
 
+def fail_stale_backup_runs(db, now: datetime | None = None) -> int:
+    """Mark orphaned queued/running runs as failed so they no longer block new backups."""
+    cutoff = (now or datetime.utcnow()) - STALE_RUN_AFTER
+    stale = db.scalars(select(AdminBackupRun).where(
+        AdminBackupRun.status.in_(["queued", "running"]),
+        AdminBackupRun.started_at < cutoff,
+    )).all()
+    for run in stale:
+        run.status = "failed"
+        run.error_summary = "备份任务超时未完成（进程重启或中断），已自动标记为失败"
+        run.completed_at = datetime.utcnow()
+    if stale:
+        db.commit()
+    return len(stale)
+
+
 def execute_backup_run(run_id: int) -> None:
     with _backup_lock() as acquired:
         db = SessionLocal()
@@ -56,6 +76,7 @@ def execute_backup_run(run_id: int) -> None:
                 # Leave the row queued; the active backup or scheduler will pick it up.
                 return
             run.status = "running"
+            run.started_at = datetime.utcnow()  # stale detection measures from the actual start
             db.commit()
             try:
                 result = perform_backup()
@@ -84,6 +105,7 @@ def execute_backup_run(run_id: int) -> None:
 
 
 def queue_backup(db, destination: str = "configured") -> AdminBackupRun:
+    fail_stale_backup_runs(db)
     active = db.scalar(select(AdminBackupRun).where(AdminBackupRun.status.in_(["queued", "running"])))
     if active is not None:
         return active
@@ -133,6 +155,7 @@ def _scheduler_loop() -> None:
             try:
                 db = SessionLocal()
                 try:
+                    fail_stale_backup_runs(db)
                     active = db.scalar(select(AdminBackupRun).where(AdminBackupRun.status.in_(["queued", "running"]))
                                        .order_by(AdminBackupRun.started_at.asc()).limit(1))
                     last_success = db.scalar(select(AdminBackupRun).where(
@@ -164,4 +187,12 @@ def start_backup_scheduler() -> None:
     if _SCHEDULER_STARTED or not configuration()["enabled"]:
         return
     _SCHEDULER_STARTED = True
+    try:
+        db = SessionLocal()
+        try:
+            fail_stale_backup_runs(db)
+        finally:
+            db.close()
+    except Exception as exc:
+        print(f"⚠ Stale backup run cleanup failed: {type(exc).__name__}")
     threading.Thread(target=_scheduler_loop, name="yb-encrypted-backup", daemon=True).start()

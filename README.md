@@ -56,6 +56,8 @@
 | `JWT_SECRET` | **生产必须设置** — 不设置则每次重启/重新部署后所有用户需重新登录 | 每次启动随机生成 |
 | `ADMIN_PASSWORD` | 首次部署时 admin 账号的初始密码（之后在「用户管理」修改） | `admin123` |
 | `CORS_ORIGINS` | 允许的前端域名，逗号分隔 | `*`（全放行，仅开发用） |
+| `TRUSTED_PROXY_HOPS` | 应用前面的可信反向代理层数，用于从 `X-Forwarded-For` 识别真实客户端 IP（登录限流、表单防刷）。直接对外暴露、无代理时设为 `0` | `1`（Railway） |
+| `PASSWORD_RESET_URL` | 密码重置邮件中的页面地址 | 第一个 CORS 域名 + `/reset-password` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | 登录有效期初始值（之后以「系统设置 → 会话超时」为准） | `480` |
 | `FORCE_RESEED` | 设为 `1` 则每次启动重置所有默认账号密码（**仅测试环境**） | 空 |
 

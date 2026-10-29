@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../services/api.js';
+import { hasPermission } from '../services/permissions.js';
 import { Loading } from '../components/Spinner.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 
 const M = '/api/v1/management';
 const TYPE_LABEL = { weekly: '周报', monthly: '月报', ad_hoc: '临时汇报', notice: '通告', feedback: '工人反馈' };
-const STATUS_LABEL = { unread: '未读', read: '已读', acknowledged: '已确认' };
+const STATUS_LABEL = { unread: '未读', read: '已读', acknowledged: '已确认', in_progress: '处理中', resolved: '已解决' };
 const PRIORITY_LABEL = { low: '低', normal: '普通', high: '高', urgent: '紧急' };
 
 export default function ManagementReports({ token, user }) {
@@ -91,7 +92,7 @@ export default function ManagementReports({ token, user }) {
         </div>
       </div>
 
-      {user?.role !== 'worker' && <form className="mz-card" style={{ padding: 14, marginBottom: 14 }} onSubmit={submit}>
+      {hasPermission(user, 'management.report.write') && <form className="mz-card" style={{ padding: 14, marginBottom: 14 }} onSubmit={submit}>
         <div className="ab" style={{ flexWrap: 'wrap', marginBottom: 10 }}>
           <select value={type} onChange={e => setType(e.target.value)}>
             <option value="weekly">周报</option><option value="monthly">月报</option>
@@ -133,7 +134,7 @@ export default function ManagementReports({ token, user }) {
             <p style={{ whiteSpace: 'pre-wrap', margin: '8px 0' }}>{row.content}</p>
             {folder === 'outbox' && <div className="tm">收件情况：{(row.recipients || []).map(item => item.display_name + '（' + (STATUS_LABEL[item.status] || item.status) + '）').join('、')}</div>}
             {folder === 'inbox' && row.status === 'unread' && <button className="mz-btn mz-btn-s" onClick={() => mark(row, 'read')}>标记已读</button>}
-            {folder === 'inbox' && row.status !== 'acknowledged' && <button className="mz-btn mz-btn-s mz-btn-primary" style={{ marginLeft: 6 }} onClick={() => mark(row, 'acknowledged')}>确认收到</button>}
+            {folder === 'inbox' && !['acknowledged', 'resolved'].includes(row.status) && <button className="mz-btn mz-btn-s mz-btn-primary" style={{ marginLeft: 6 }} onClick={() => mark(row, 'acknowledged')}>确认收到</button>}
           </article>)}
           {!reports.length && <div className="mz-card" style={{ padding: 18, color: 'var(--tx3)' }}>暂无记录。</div>}
         </div>

@@ -208,6 +208,7 @@ def margin_analysis(
             "cost": round(v["cost"], 2),
             "profit": round(v["profit"], 2),
             "margin": round(v["profit"] / v["revenue"] * 100, 1) if v["revenue"] > 0 else 0.0,
+            "has_data": v["count"] > 0,
         }
         for p, v in sorted(period_summary.items())
     ]

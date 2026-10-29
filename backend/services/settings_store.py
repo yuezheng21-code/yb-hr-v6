@@ -43,6 +43,8 @@ DEFAULTS: dict[str, Any] = {
     "company_iban": "",
     "company_bic": "",
     "vat_rate": 0.19,
+    "minimum_wage_scopes": "",
+    "holiday_state": "NW",
     "invoice_payment_days": 14,
     # DATEV Buchungsstapel（EXTF）— 科目按税务师的 Kontenrahmen 配置
     "datev_berater_nr": "",
@@ -52,6 +54,12 @@ DEFAULTS: dict[str, Any] = {
     "datev_account_length": 4,        # Sachkontenlänge from the DATEV mandate
     "datev_revenue_account": "8400",       # 19% 营业收入（SKR03 8400 / SKR04 4400）
     "datev_revenue_rc_account": "8337",    # § 13b 反向征收收入（SKR03 8337 / SKR04 4337）
+    # Revenue accounts per invoice tax treatment; empty = not configured → EXTF export refuses those invoices.
+    "datev_revenue_reduced_account": "8300",   # 7% 营业收入（SKR03 8300 / SKR04 4300）
+    "datev_revenue_ic_account": "",            # 欧盟内免税交付（e.g. SKR03 8125 / SKR04 4125）
+    "datev_revenue_export_account": "",        # 出口免税交付（e.g. SKR03 8120 / SKR04 4120）
+    "datev_revenue_exempt_account": "",        # 其他免税收入（§ 4 UStG，请按税务师确认）
+    "datev_revenue_no_vat_account": "",        # 不征税收入（nicht steuerbar，请按税务师确认）
     "datev_expense_account": "4780",       # 外包人工/劳务费用（SKR03 4780 / SKR04 6780）
     "datev_expense_bu": "9",               # 进项税 19% BU-Schlüssel
     "datev_debitor_start": 10000,
@@ -80,7 +88,8 @@ _RANGES: dict[str, tuple[float, float]] = {
 
 PRICE_MATRIX_KEY = "price_matrix"  # quotation price matrix override (JSON), see quotation_builder
 
-_REQUIRED_TEXT = {"company_name", "company_timezone"}
+_REQUIRED_TEXT = {"company_name", "company_timezone", "holiday_state"}
+_BUNDESLAENDER = {"BW", "BY", "BE", "BB", "HB", "HH", "HE", "MV", "NI", "NW", "RP", "SL", "SN", "ST", "SH", "TH"}
 
 _lock = threading.Lock()
 _cache: dict[str, Any] = dict(DEFAULTS)
@@ -186,7 +195,9 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
         if isinstance(default, str):
             if not isinstance(v, str) or (not v.strip() and k in _REQUIRED_TEXT):
                 raise ValueError(f"{k} 不能为空")
-            clean[k] = v.strip()
+            if k == "holiday_state" and v.strip().upper() not in _BUNDESLAENDER:
+                raise ValueError("holiday_state 须为联邦州代码，如 NW、BY、HE")
+            clean[k] = v.strip().upper() if k in {"holiday_state", "minimum_wage_scopes"} else v.strip()
             continue
         try:
             num = float(v)

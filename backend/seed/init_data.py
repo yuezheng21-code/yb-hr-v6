@@ -33,8 +33,9 @@ Environment variables:
 """
 from __future__ import annotations
 import os
+import hashlib
 import json
-from datetime import date
+from datetime import date, datetime
 import bcrypt
 from sqlalchemy.orm import Session
 from sqlalchemy import select
@@ -45,6 +46,7 @@ from backend.models.employee import Employee
 from backend.models.operation import OperationType
 from backend.models.personnel import DocTemplate
 from backend.models.hr_management import MinimumWageRule, PositionGrade
+from backend.models.system_setting import SystemSetting
 from backend.seed.templates import TEMPLATES
 
 POSITION_GRADE_SEED = [
@@ -358,7 +360,17 @@ def run_seed(db: Session) -> None:
             # An explicit, temporary password rotation flag allows a one-time admin password rotation.
             # Turn the flag back off and redeploy immediately after the rotation.
             if u["username"] == "admin" and initial_password and os.environ.get("ADMIN_PASSWORD_RESET_ONCE") == "1":
-                existing.password_hash = _hash(initial_password)
+                # Rotate once per distinct ADMIN_PASSWORD value: a later password reset by the admin is not
+                # silently undone on the next restart while the flag is still set.
+                marker = hashlib.sha256(("admin-rotation:" + initial_password).encode()).hexdigest()
+                done = db.get(SystemSetting, "admin_password_rotation")
+                if done is None or done.value != json.dumps(marker):
+                    existing.password_hash = _hash(initial_password)
+                    if done is None:
+                        db.add(SystemSetting(key="admin_password_rotation", value=json.dumps(marker),
+                                             updated_by="system", updated_at=datetime.utcnow()))
+                    else:
+                        done.value = json.dumps(marker)
             # Keep this isolated QA account aligned with its Render bootstrap secret.
             # This does not apply to any real or other test account.
             elif u["username"] == "test_operations_director" and initial_password:

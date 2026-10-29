@@ -19,9 +19,9 @@ Warehouse worker / client / warehouse admin
 | Layer | WMS implementation |
 |---|---|
 | Business systems | ERP work tasks and approved warehouse work scope; third-party client order/inventory records remain isolated inside the partner WMS; OMS handles channel orders and fulfillment programs. |
-| System interfaces | ERP task inbox and minimal execution outbox; tenant-scoped connector events; appointment and return records; warehouse-local order and stock status. Inventory counts, stock deltas, customer orders and inventory records are not sent to the ERP. |
+| System interfaces | ERP task inbox and minimal execution outbox; tenant-scoped connector events; appointment and return records; warehouse-local order and stock status. Customer orders, SKU/client/bin identifiers and inventory records are not sent to the ERP; each outbox event carries only an operation code and its quantity (for `count` the counted quantity, for `count_adjust` the signed submitted adjustment). |
 | Warehouse management | Inbound appointments/receipts/putaway; staffing task dispatch and reports; warehouse/client/product/location data; returns; transfer and FIFO replenishment; inventory, labels and count-variance flow pool; task execution and audit history. |
-| Inventory flow pool | Count observation → pending review → approved amount/reason → explicit submit. Until submit, the inventory ledger and client book balance stay unchanged. Submission updates stock once and records an immutable operation/outbox event. Rejected variances do not change stock. |
+| Inventory flow pool | Count observation → pending review → approved amount/reason → explicit submit. Until submit, the inventory ledger and client book balance stay unchanged. Only one open variance may exist per SKU/bin; a bin count of a lot-tracked SKU is compared with that bin's lots. Submission is refused if the book changed since the count (reject and recount), otherwise it updates SKU stock and the lots once and records an immutable operation/outbox event. Rejected variances do not change stock. |
 | Device and shop-floor control | Browser/PDA scan workflows and label output are supported. PLC, conveyor, RGV/AGV and RFID integrations remain adapter/infrastructure work and are not shown as active controls. |
 
 The left navigation follows the warehouse workflow and groups the flow pool under **库存管理**. The home page links directly to it; the flow page summarizes pending review, pending submission, and submitted adjustments.
@@ -30,7 +30,7 @@ The WMS is the system of record for partner warehouse inventory and warehouse ex
 
 OMS keeps the sales channel separate from the fulfillment program and warehouse operation type. Each platform/carrier connection is tenant-scoped; connector secrets are encrypted, and inbound order events use a connector key plus an idempotency key. Outbound order updates are durably queued and visible in the event log. Platform-specific polling, OAuth signing, label purchasing and shipment reporting require a provider adapter and that provider's authorized app credentials; the generic connector template is not represented as a live marketplace integration.
 
-An ERP employee number must be assigned to each worker account. Configure the WMS tenant with the ERP worksite code and the warehouse-specific ERP API key. In the ERP, configure that key as a warehouse-scoped ingest source and map worker identifiers / generic operation codes as needed. The outbound allowlist contains only an opaque event ID, employee number, work date, operation code, operational quantity/error count, duration field and worksite code. `receipt`, `putaway`, `count`, `pick`, `pack`, `ship`, `return`, `transfer`, `dock_in`, `dock_out`, `vehicle_checkin`, `vehicle_dispatch`, and `exception` are sent in the `op` field. Customer, order, SKU, stock, bin, address, tracking, customs and free-text note fields stay in the partner WMS. Duration is currently sent as zero and is not a measured duration; replace it with validated elapsed work time before using time-based productivity or billing.
+An ERP employee number must be assigned to each worker account. Configure the WMS tenant with the ERP worksite code and the warehouse-specific ERP API key. In the ERP, configure that key as a warehouse-scoped ingest source and map worker identifiers / generic operation codes as needed. The outbound allowlist contains only an opaque event ID, employee number, work date, operation code, operational quantity/error count, duration field and worksite code. `receipt`, `putaway`, `count`, `count_adjust`, `pick`, `pack`, `ship`, `return`, `transfer`, `dock_in`, `dock_out`, `vehicle_checkin`, `vehicle_dispatch`, and `exception` are sent in the `op` field. The `qty` field is the operation quantity: for `count` it is the physically counted quantity and for `count_adjust` it is the signed approved adjustment, so count results and stock deltas do reach the ERP as bare numbers. Customer, order, SKU, bin, address, tracking, customs and free-text note fields stay in the partner WMS. Duration is currently sent as zero and is not a measured duration; replace it with validated elapsed work time before using time-based productivity or billing.
 
 Third-party WMS vendors can either post normalized events to the ERP's existing authenticated ingest API or use a vendor adapter that maps their scan events to that API. This standalone service does not couple their inventory databases to the ERP. Each vendor/warehouse receives a distinct API key and warehouse scope in the ERP.
 
@@ -90,6 +90,7 @@ This repository change does not create a Render service or database. Those are s
 ## Security notes
 
 - JWT sessions expire after ten hours and are held in browser session storage.
+- Startup fails unless `WMS_JWT_SECRET` (at least 32 bytes) and a valid Fernet `WMS_ENCRYPTION_KEY` are set; `WMS_ALLOW_INSECURE_DEV=1` relaxes this for local development only.
 - Passwords are PBKDF2-hashed. ERP API keys are encrypted at rest with Fernet; losing `WMS_ENCRYPTION_KEY` makes stored keys unreadable.
 - Keep the WMS and ERP behind HTTPS. Use a long random JWT secret and a backed-up encryption key; do not commit secrets or `.env` files.
 - Tenant is selected by slug at login and is bound into the signed token. Every warehouse query filters by token tenant; client reads also filter by client code.
@@ -109,8 +110,8 @@ This repository change does not create a Render service or database. Those are s
 - `GET /api/v1/inventory/lots`, `POST /api/v1/inventory/lots` — lot, quality, location and reservation balances.
 - `GET /api/v1/putaway/suggestions` — capacity-aware storage-bin recommendations ranked by priority.
 - `POST /api/v1/replenishment/rules`, `GET /api/v1/replenishment/suggestions`, `POST /api/v1/replenishment/{sku}/execute` — min/max replenishment with FIFO source lots.
-- `POST /api/v1/oms/orders`, `POST /api/v1/oms/orders/{id}/release`, `POST /api/v1/oms/waves`, `POST /api/v1/oms/waves/{id}/pick`, `POST /api/v1/oms/orders/{id}/ship` — first OMS-to-warehouse fulfillment loop.
-- `GET/POST /api/v1/connectors`, `GET /api/v1/connectors/events` — tenant connector templates and auditable pull/push/webhook events.
+- `POST /api/v1/oms/orders`, `POST /api/v1/oms/orders/{id}/release`, `POST /api/v1/oms/waves`, `POST /api/v1/oms/waves/{id}/pick`, `POST /api/v1/oms/orders/{id}/ship` — first OMS-to-warehouse fulfillment loop. Send a client-generated `event_id` with pick confirmations (and `?event_id=` on replenishment execute) so retries are not applied twice.
+- `GET/POST /api/v1/connectors`, `GET /api/v1/connectors/events` — tenant connector templates and auditable pull/push/webhook events. Each new connector must name the one `client_code` it may create orders for; other client codes are rejected with 403 (connectors created before this field existed are not restricted until recreated).
 - `POST /api/v1/connectors/{id}/orders/inbound` — normalized order intake using `X-Connector-Key` and `idempotency_key`; external apps should map their native payload to the WMS order schema.
 - `POST /api/v1/connectors/{id}/orders/{order_id}/push` — idempotently queue an outbound state update for its provider adapter.
 - `GET /api/v1/oms/analytics` — service and status counts used by the operations chart.
@@ -120,7 +121,7 @@ This repository change does not create a Render service or database. Those are s
 - `GET /api/v1/bulk/data-exports/{dataset}.csv` — department-linked operational records for appointments, receiving/putaway/count/picking/outbound/returns scans, inventory/lots/flow pool, OMS orders, shipments, pick allocations and billing documents. Customs and destruction currently export their department work queues because those workflows do not yet have separate domain ledgers.
 - `POST /api/v1/bulk/imports/preview`, `POST /api/v1/bulk/imports/{id}/commit`, `GET /api/v1/bulk/imports/{id}/errors.csv` — row validation, explicit task creation and downloadable rejected rows.
 - `POST /api/v1/admin/demo-data` — admin-only, idempotent demo dataset creation for a tenant.
-- `POST /api/v1/scans` — worker/admin scan event; event IDs are idempotent.
+- `POST /api/v1/scans` — worker/admin scan event; event IDs are idempotent. IDs starting with the system prefixes `flow-submit:`, `task:`, `oms-ship:` or `replenish:` are rejected.
 - `GET /api/v1/operations`, `GET /api/v1/yard` — warehouse or role-scoped views.
 - `GET /api/v1/labels/{sku}` — ZPL label payload.
 - `PUT /api/v1/settings/erp`, `GET /api/v1/erp-sync` — admin-only ERP connector.

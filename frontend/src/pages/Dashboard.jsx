@@ -22,7 +22,7 @@ export default function Dashboard({ token, user }) {
     const canFinance = ['admin', 'fin', 'ceo', 'chair'].includes(role);
     const canReferral = ['admin', 'hr', 'fin'].includes(role);
     const canCommission = ['admin', 'fin'].includes(role);
-    const canDispatch = ['admin', 'hr', 'mgr', 'fin'].includes(role);
+    const canDispatch = ['admin', 'hr', 'fin'].includes(role);
     const refresh = () => Promise.all([
       api('/api/v1/dashboard/stats', { token }).catch(() => null),
       api('/api/v1/dashboard/charts', { token }).catch(() => null),

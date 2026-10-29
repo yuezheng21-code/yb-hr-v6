@@ -169,12 +169,37 @@ def _need(condition: bool, message: str) -> None:
         raise HTTPException(409, message)
 
 
-def _validate_transition(db: Session, project: CustomerProject, target: str, reason: Optional[str]) -> None:
+CLOSED_STAGES = {"closed_won", "closed_lost"}
+
+
+def _stage_before_pause(db: Session, project: CustomerProject) -> Optional[str]:
+    """The stage the project was paused from, taken from the append-only stage-transition log."""
+    event = db.scalar(
+        select(CustomerProjectEvent).where(
+            CustomerProjectEvent.project_id == project.id,
+            CustomerProjectEvent.event_type == "stage_transition",
+            CustomerProjectEvent.to_stage == "paused",
+        ).order_by(CustomerProjectEvent.created_at.desc(), CustomerProjectEvent.id.desc()).limit(1)
+    )
+    if event is None or event.from_stage in (None, "paused") or event.from_stage in CLOSED_STAGES:
+        return None
+    return event.from_stage
+
+
+def _validate_transition(db: Session, user: User, project: CustomerProject, target: str, reason: Optional[str]) -> None:
     current = project.stage
     if target not in STAGES:
         raise HTTPException(422, "Unknown project stage")
+    _need(current not in CLOSED_STAGES, "项目已关闭，不能再变更阶段")
     if target in {"paused", "closed_lost"}:
+        _need(not (target == "paused" and current == "paused"), "项目已暂停")
         _need(bool((reason or "").strip()), "暂停或流失必须填写原因")
+        return
+    if current == "paused":
+        # Resume only to the stage the project was paused from; that stage's gate was already passed.
+        # Legacy pauses without a recorded stage restart from qualifying.
+        resume_to = _stage_before_pause(db, project) or "qualifying"
+        _need(target == resume_to, f"暂停的项目只能恢复到暂停前的阶段“{resume_to}”")
         return
     if target == "closed_won":
         _need(current == "live", "项目上线后才能标记为已交付")
@@ -191,7 +216,6 @@ def _validate_transition(db: Session, project: CustomerProject, target: str, rea
         "contract_review": {"staffing_prep"},
         "staffing_prep": {"launch_ready"},
         "launch_ready": {"live"},
-        "paused": {"qualifying", "surveying", "pilot_planned", "pilot_running", "validated", "quoting", "contract_review", "staffing_prep", "launch_ready", "live"},
     }
     _need(target in next_stage.get(current, set()), f"不能从“{current}”进入“{target}”")
 
@@ -416,7 +440,7 @@ def update_links(project_id: int, body: LinkUpdate, user: User = Depends(get_cur
 def transition_project(project_id: int, body: TransitionIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _authorize(user, write=True)
     project = _find_project(db, user, project_id)
-    _validate_transition(db, project, body.to_stage, body.reason)
+    _validate_transition(db, user, project, body.to_stage, body.reason)
     previous = project.stage
     project.stage = body.to_stage
     _event(db, user, project, "stage_transition", {"reason": body.reason or ""}, previous, body.to_stage)

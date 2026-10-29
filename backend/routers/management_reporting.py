@@ -334,6 +334,8 @@ def update_management_report_status(
     ))
     if row is None:
         raise HTTPException(404, "报告不存在")
+    if row.status == "resolved" and body.status not in {"resolved", "read"}:
+        raise HTTPException(409, "工单已解决，不能退回其他状态")
     if body.status in {"in_progress", "resolved"}:
         report = db.get(ManagementReport, report_id)
         if report is None or report.report_type != "feedback":
@@ -357,6 +359,10 @@ def update_management_report_status(
         row.status = "acknowledged"
         row.read_at = row.read_at or datetime.utcnow()
         row.acknowledged_at = datetime.utcnow()
-        row.response = body.response.strip() if body.response else None
+        if body.response and body.response.strip():
+            # Append like the work-order states; never discard earlier responses.
+            stamp = datetime.utcnow().isoformat(timespec="seconds")
+            entry = f"[{stamp}] {_actor(user)} · 已确认：{body.response.strip()}"
+            row.response = (((row.response + "\n") if row.response else "") + entry)[-2000:]
     db.commit()
     return {"ok": True, "report_id": report_id, "status": row.status}

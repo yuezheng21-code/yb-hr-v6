@@ -60,8 +60,8 @@ _lock = threading.Lock()
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    return (fwd.split(",")[0].strip() if fwd else "") or (request.client.host if request.client else "?")
+    from backend.services.login_guard import client_ip
+    return client_ip(request)
 
 
 def _throttle(request: Request, bucket: str) -> None:

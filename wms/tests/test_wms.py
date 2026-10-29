@@ -279,7 +279,7 @@ def test_channel_connector_inbox_outbox_shipping_printing_and_billing():
         other_admin_headers = {"Authorization": f"Bearer {token(client, 'warehouse-two', 'admin', 'Admin-password-123!')}"}
         assert client.post("/api/v1/admin/demo-data", headers=admin_headers).status_code == 200
         made = client.post("/api/v1/connectors", headers=admin_headers, json={
-            "name": "Test Amazon connector", "provider": "amazon", "service_types": ["MCF"],
+            "name": "Test Amazon connector", "provider": "amazon", "client_code": "DEMO-CLIENT", "service_types": ["MCF"],
             "sync_modes": ["pull", "push", "webhook"], "credential": "channel-integration-secret-001",
             "config": {"marketplace": "DE"}})
         assert made.status_code == 201
@@ -504,3 +504,203 @@ def test_department_bulk_csv_preview_commit_error_export_and_department_export()
             exported_data = client.get(f"/api/v1/bulk/data-exports/{dataset}.csv", headers=headers)
             assert exported_data.status_code == 200, dataset
 
+
+
+def _hdr(client, tenant, role):
+    passwords = {"admin": "Admin-password-123!", "worker": "Worker-password-123!", "client": "Client-password-123!"}
+    return {"Authorization": f"Bearer {token(client, tenant, role, passwords[role])}"}
+
+
+def _sku_state(sku_code):
+    with main.SessionLocal() as db:
+        sku = db.scalar(select(main.SKU).where(main.SKU.sku == sku_code))
+        lots = db.scalars(select(main.InventoryLot).where(main.InventoryLot.sku_id == sku.id)).all()
+        return sku.on_hand, sum(x.quantity for x in lots)
+
+
+def test_second_open_count_for_same_sku_is_blocked_and_stock_lands_on_count():
+    with TestClient(main.app) as client:
+        admin, worker = _hdr(client, "warehouse-two", "admin"), _hdr(client, "warehouse-two", "worker")
+        assert client.post("/api/v1/inventory", headers=admin, json={"sku": "REG-DBL-1", "client_code": "CLIENT-B"}).status_code == 201
+        assert client.post("/api/v1/scans", headers=worker, json={"event_id": "reg-dbl-rcv", "action": "receipt",
+            "sku": "REG-DBL-1", "quantity": 10, "location": "NO-SUCH-BIN"}).status_code == 201
+        first = client.post("/api/v1/scans", headers=worker, json={"event_id": "reg-dbl-c1", "action": "count", "sku": "REG-DBL-1", "quantity": 8})
+        assert first.status_code == 201 and first.json()["pending_variance"] == -2
+        second = client.post("/api/v1/scans", headers=worker, json={"event_id": "reg-dbl-c2", "action": "count", "sku": "REG-DBL-1", "quantity": 8})
+        assert second.status_code == 409 and "already has a count variance" in second.json()["detail"]
+        fid = first.json()["flow_pool_id"]
+        client.post(f"/api/v1/flow-pool/{fid}/review", headers=admin, json={"decision": "approve"})
+        # Book moved after the count: submitting the stale variance is refused.
+        client.post("/api/v1/scans", headers=worker, json={"event_id": "reg-dbl-rcv2", "action": "receipt",
+            "sku": "REG-DBL-1", "quantity": 1, "location": "NO-SUCH-BIN"})
+        assert client.post(f"/api/v1/flow-pool/{fid}/submit", headers=admin).status_code == 409
+        assert _sku_state("REG-DBL-1")[0] == 11
+        # The stale item can be rejected, after which a recount is allowed and lands on the count.
+        assert client.post(f"/api/v1/flow-pool/{fid}/review", headers=admin, json={"decision": "reject"}).json()["status"] == "rejected"
+        recount = client.post("/api/v1/scans", headers=worker, json={"event_id": "reg-dbl-c3", "action": "count", "sku": "REG-DBL-1", "quantity": 8}).json()
+        client.post(f"/api/v1/flow-pool/{recount['flow_pool_id']}/review", headers=admin, json={"decision": "approve"})
+        assert client.post(f"/api/v1/flow-pool/{recount['flow_pool_id']}/submit", headers=admin).status_code == 200
+        assert _sku_state("REG-DBL-1")[0] == 8
+
+
+def test_bin_count_compares_with_bin_lots_and_submission_updates_lots():
+    with TestClient(main.app) as client:
+        admin, worker = _hdr(client, "warehouse-two", "admin"), _hdr(client, "warehouse-two", "worker")
+        client.post("/api/v1/inventory", headers=admin, json={"sku": "REG-BIN-1", "client_code": "CLIENT-B"})
+        for code, zone in (("REG-PK1", "pick"), ("REG-ST1", "storage")):
+            client.post("/api/v1/locations", headers=admin, json={"code": code, "zone_type": zone})
+        client.post("/api/v1/inventory/lots", headers=admin, json={"sku": "REG-BIN-1", "location_code": "REG-PK1", "lot_code": "L1", "quantity": 10})
+        client.post("/api/v1/inventory/lots", headers=admin, json={"sku": "REG-BIN-1", "location_code": "REG-ST1", "lot_code": "L2", "quantity": 5})
+        exact = client.post("/api/v1/scans", headers=worker, json={"event_id": "reg-bin-c1", "action": "count",
+            "sku": "REG-BIN-1", "quantity": 10, "location": "REG-PK1"}).json()
+        assert exact["pending_variance"] == 0 and exact["flow_pool_id"] is None
+        loss = client.post("/api/v1/scans", headers=worker, json={"event_id": "reg-bin-c2", "action": "count",
+            "sku": "REG-BIN-1", "quantity": 7, "location": "REG-PK1"}).json()
+        assert loss["pending_variance"] == -3
+        # A different bin of the same SKU can be counted in parallel; the same bin cannot.
+        assert client.post("/api/v1/scans", headers=worker, json={"event_id": "reg-bin-c3", "action": "count",
+            "sku": "REG-BIN-1", "quantity": 1, "location": "REG-PK1"}).status_code == 409
+        gain = client.post("/api/v1/scans", headers=worker, json={"event_id": "reg-bin-c4", "action": "count",
+            "sku": "REG-BIN-1", "quantity": 6, "location": "REG-ST1"}).json()
+        assert gain["pending_variance"] == 1
+        for item in (loss, gain):
+            client.post(f"/api/v1/flow-pool/{item['flow_pool_id']}/review", headers=admin, json={"decision": "approve"})
+            assert client.post(f"/api/v1/flow-pool/{item['flow_pool_id']}/submit", headers=admin).status_code == 200
+        assert _sku_state("REG-BIN-1") == (13, 13)
+        lots = {x["location_code"]: x["quantity"] for x in client.get("/api/v1/inventory/lots?sku=REG-BIN-1", headers=admin).json()}
+        assert lots == {"REG-PK1": 7, "REG-ST1": 6}
+
+
+def test_pick_and_replenishment_retries_with_event_id_apply_once():
+    with TestClient(main.app) as client:
+        admin, worker = _hdr(client, "warehouse-two", "admin"), _hdr(client, "warehouse-two", "worker")
+        client.post("/api/v1/inventory", headers=admin, json={"sku": "REG-PICK-1", "client_code": "CLIENT-B"})
+        client.post("/api/v1/locations", headers=admin, json={"code": "REG-PK2", "zone_type": "pick"})
+        client.post("/api/v1/locations", headers=admin, json={"code": "REG-ST2", "zone_type": "storage"})
+        client.post("/api/v1/inventory/lots", headers=admin, json={"sku": "REG-PICK-1", "location_code": "REG-PK2", "lot_code": "P1", "quantity": 10})
+        client.post("/api/v1/inventory/lots", headers=admin, json={"sku": "REG-PICK-1", "location_code": "REG-ST2", "lot_code": "P2", "quantity": 10})
+        url = "/api/v1/replenishment/REG-PICK-1/execute?quantity=3&target_location=REG-PK2&event_id=reg-repl-1"
+        assert client.post(url, headers=worker).json()["duplicate"] is False
+        assert client.post(url, headers=worker).json()["duplicate"] is True
+        lots = {(x["location_code"], x["lot_code"]): x["quantity"] for x in client.get("/api/v1/inventory/lots?sku=REG-PICK-1", headers=admin).json()}
+        assert lots == {("REG-PK2", "P1"): 10, ("REG-PK2", "P2"): 3, ("REG-ST2", "P2"): 7}
+
+        order = client.post("/api/v1/oms/orders", headers=admin, json={"external_ref": "REG-PICK-O1", "client_code": "CLIENT-B",
+            "lines": [{"sku": "REG-PICK-1", "quantity": 4}]}).json()
+        client.post(f"/api/v1/oms/orders/{order['id']}/release", headers=admin)
+        wave = client.post("/api/v1/oms/waves", headers=admin, json={"order_ids": [order["id"]]}).json()
+        allocation = wave["allocations"][0]["id"]
+        body = {"allocation_id": allocation, "quantity": 2, "event_id": "reg-pick-evt-1"}
+        first = client.post(f"/api/v1/oms/waves/{wave['id']}/pick", headers=worker, json=body)
+        retry = client.post(f"/api/v1/oms/waves/{wave['id']}/pick", headers=worker, json=body)
+        assert first.status_code == retry.status_code == 200 and retry.json()["duplicate"] is True
+        assert retry.json()["status"] == "picking" and retry.json()["allocations"][0]["picked_qty"] == 2
+        assert client.post(f"/api/v1/oms/waves/{wave['id']}/pick", headers=worker,
+            json={**body, "quantity": 1}).status_code == 409
+        client.post(f"/api/v1/oms/waves/{wave['id']}/pick", headers=worker, json={**body, "event_id": "reg-pick-evt-2"})
+        assert client.post(f"/api/v1/oms/orders/{order['id']}/ship", headers=admin, json={}).status_code == 200
+        assert client.post(f"/api/v1/oms/orders/{order['id']}/ship", headers=admin, json={}).status_code == 409
+        assert _sku_state("REG-PICK-1") == (16, 16)
+
+
+def test_connector_is_bound_to_its_client_code():
+    with TestClient(main.app) as client:
+        admin = _hdr(client, "warehouse-two", "admin")
+        assert client.post("/api/v1/connectors", headers=admin, json={"name": "reg-no-client", "provider": "shopify",
+            "credential": "reg-connector-key-0001", "sync_modes": ["webhook"]}).status_code == 422
+        made = client.post("/api/v1/connectors", headers=admin, json={"name": "reg-client-b", "provider": "shopify",
+            "client_code": "CLIENT-B", "credential": "reg-connector-key-0001", "sync_modes": ["webhook"]}).json()
+        assert made["client_code"] == "CLIENT-B"
+        payload = {"idempotency_key": "reg-conn-1", "external_ref": "REG-CONN-1", "client_code": "OTHER-CLIENT",
+            "channel": "shopify", "lines": [{"sku": "OTHER-warehouse-two", "quantity": 1}]}
+        headers = {"X-Connector-Key": "reg-connector-key-0001"}
+        assert client.post(f"/api/v1/connectors/{made['id']}/orders/inbound", headers=headers, json=payload).status_code == 403
+        ok = client.post(f"/api/v1/connectors/{made['id']}/orders/inbound", headers=headers, json={**payload,
+            "client_code": "CLIENT-B", "lines": [{"sku": "SKU-warehouse-two", "quantity": 1}]})
+        assert ok.status_code == 201
+        # Non-ASCII key material is rejected cleanly instead of raising in compare_digest.
+        assert client.post(f"/api/v1/connectors/{made['id']}/orders/inbound",
+            headers={"X-Connector-Key": "schl\xfcssel".encode("latin-1")}, json=payload).status_code == 401
+
+
+def test_workers_cannot_cancel_or_resume_tasks_and_need_employee_numbers():
+    with TestClient(main.app) as client:
+        admin, worker = _hdr(client, "warehouse-two", "admin"), _hdr(client, "warehouse-two", "worker")
+        with main.SessionLocal() as db:
+            tenant = db.scalar(select(main.Tenant).where(main.Tenant.slug == "warehouse-two"))
+            task = main.WorkTask(tenant_id=tenant.id, external_ref="REG-TASK-1", kind="inbound")
+            db.add(task)
+            db.commit()
+            task_id = task.id
+        move = lambda h, s: client.post(f"/api/v1/tasks/{task_id}/transition", headers=h, json={"status": s})
+        assert move(worker, "cancelled").status_code == 403
+        assert move(worker, "accepted").status_code == 200
+        assert move(worker, "in_progress").status_code == 200
+        assert move(worker, "exception").status_code == 200
+        assert move(worker, "in_progress").status_code == 403
+        assert move(admin, "cancelled").status_code == 200
+        assert client.post("/api/v1/users", headers=admin, json={"username": "reg-worker", "display_name": "W",
+            "password": "Worker-password-123!", "role": "worker"}).status_code == 422
+
+
+def test_reserved_event_prefix_rejected_and_submit_conflict_is_409():
+    with TestClient(main.app) as client:
+        admin, worker = _hdr(client, "warehouse-two", "admin"), _hdr(client, "warehouse-two", "worker")
+        client.post("/api/v1/inventory", headers=admin, json={"sku": "REG-SQUAT-1", "client_code": "CLIENT-B"})
+        count = client.post("/api/v1/scans", headers=worker, json={"event_id": "reg-squat-c1", "action": "count",
+            "sku": "REG-SQUAT-1", "quantity": 4}).json()
+        fid = count["flow_pool_id"]
+        for prefix in ("flow-submit:", "task:", "oms-ship:", "replenish:"):
+            assert client.post("/api/v1/scans", headers=worker, json={"event_id": f"{prefix}{fid}",
+                "action": "exception"}).status_code == 422
+        # Even if such a row exists (e.g. legacy data), submit reports a conflict instead of a 500.
+        with main.SessionLocal() as db:
+            tenant = db.scalar(select(main.Tenant).where(main.Tenant.slug == "warehouse-two"))
+            user = db.scalar(select(main.User).where(main.User.tenant_id == tenant.id, main.User.role == "worker"))
+            db.add(main.Operation(tenant_id=tenant.id, external_ref=f"flow-submit:{fid}", actor_id=user.id, action="exception"))
+            db.commit()
+        client.post(f"/api/v1/flow-pool/{fid}/review", headers=admin, json={"decision": "approve"})
+        assert client.post(f"/api/v1/flow-pool/{fid}/submit", headers=admin).status_code == 409
+        assert _sku_state("REG-SQUAT-1")[0] == 0
+
+
+def test_startup_requires_strong_jwt_secret_and_valid_encryption_key(tmp_path):
+    import subprocess
+    import sys
+    wms_dir = Path(main.__file__).resolve().parent
+    base = {k: v for k, v in os.environ.items() if not k.startswith("WMS_")}
+    base["DATABASE_URL"] = f"sqlite:///{tmp_path / 'startup.db'}"
+    def boots(**env):
+        return subprocess.run([sys.executable, "-c", "import main"], cwd=wms_dir, env={**base, **env},
+            capture_output=True, text=True).returncode == 0
+    key = os.environ["WMS_ENCRYPTION_KEY"]
+    assert not boots(WMS_ENCRYPTION_KEY=key)
+    assert not boots(WMS_JWT_SECRET="short-secret", WMS_ENCRYPTION_KEY=key)
+    assert not boots(WMS_JWT_SECRET="x" * 40, WMS_ENCRYPTION_KEY="not-a-fernet-key")
+    assert not boots(WMS_JWT_SECRET="x" * 40)
+    assert boots(WMS_JWT_SECRET="x" * 40, WMS_ENCRYPTION_KEY=key)
+    assert boots(WMS_ALLOW_INSECURE_DEV="1")
+
+
+def test_labels_and_csv_exports_neutralize_injection_and_extra_columns_are_rejected():
+    with TestClient(main.app) as client:
+        admin = _hdr(client, "warehouse-two", "admin")
+        order = client.post("/api/v1/oms/orders", headers=admin, json={"external_ref": "REG-ZPL^XZ~JA",
+            "client_code": "CLIENT-B", "ship_to_name": "=HYPERLINK(\"x\")^FS",
+            "lines": [{"sku": "SKU-warehouse-two", "quantity": 1}]}).json()
+        with main.SessionLocal() as db:
+            db.get(main.OMSOrder, order["id"]).status = "picked"
+            db.commit()
+        shipment = client.post(f"/api/v1/oms/orders/{order['id']}/shipments", headers=admin,
+            json={"shipment_ref": "REG-ZPL-SHIP", "tracking_no": "T^XZ"}).json()
+        content = shipment["label_content"]
+        assert content.count("^XA") == 1 and content.count("^XZ") == 1 and "~" not in content
+        csv_text = ("work_ref,client_code,priority,due_at,assigned_employee_no,notes,sku,lot_code,quantity,source_location,target_location\n"
+            "REG-CSV-1,CLIENT-B,20,,,=cmd|' /C calc'!A0,SKU-A,,1,,PICK-A01\n")
+        preview = client.post("/api/v1/bulk/imports/preview", headers=admin, json={"module_code": "putaway", "csv_text": csv_text}).json()
+        client.post(f"/api/v1/bulk/imports/{preview['id']}/commit", headers=admin, json={"confirm": True})
+        exported = client.get("/api/v1/bulk/exports/putaway.csv", headers=admin).text
+        assert "'=cmd|" in exported
+        extra = csv_text + "REG-CSV-2,CLIENT-B,20,,,,SKU-A,,1,,PICK-A01,EXTRA,MORE\n"
+        response = client.post("/api/v1/bulk/imports/preview", headers=admin, json={"module_code": "putaway", "csv_text": extra})
+        assert response.status_code == 422 and "more columns" in response.json()["detail"]

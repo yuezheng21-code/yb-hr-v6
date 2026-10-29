@@ -65,8 +65,10 @@ export default function Attendance({ token, user }) {
 
   useEffect(() => { load(); }, [load]);
 
-  const openNew = () => {
-    setForm({ biz_line:'渊博',source_type:'own',grade:'P1',settlement_type:'hourly',hourly_rate:13,status:'active',account_username:'',account_password:'' });
+  const openNew = async () => {
+    // Default to the statutory minimum wage that applies today (MiLoG); never hard-code it.
+    const floor = await api('/api/v1/employees/minimum-wage', { token }).then(r => r.hourly_rate).catch(() => 13.9);
+    setForm({ biz_line:'渊博',source_type:'own',grade:'P1',settlement_type:'hourly',hourly_rate:floor,min_wage:floor,status:'active',account_username:'',account_password:'' });
     setEditModal('new');
   };
   const openEdit = (e) => { setForm({ ...e }); setEditModal(e.id); };
@@ -215,7 +217,7 @@ export default function Attendance({ token, user }) {
               </select></div>
             <div className="fg"><label className="fl">{t('emp.f_rate')}</label>
               {editModal === 'new'
-                ? <input className="fi" type="number" step="0.5" value={form.hourly_rate||13}
+                ? <input className="fi" type="number" step="0.5" value={form.hourly_rate||''} min={form.min_wage||0}
                   onChange={e => setForm({...form,hourly_rate:+e.target.value})} />
                 : <div className="mz-hint" style={{ paddingTop: 9 }}>€{fmt(form.hourly_rate)}/h（请通过人事档案中的调薪审批变更）</div>}
             </div>

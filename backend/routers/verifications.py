@@ -78,6 +78,24 @@ def _clean_payload(kind: str, side: str, payload: dict) -> dict:
         raise HTTPException(422, str(exc)) from exc
 
 
+# Source-snapshot fields a client may see: what was reported and where — never worker or
+# supplier identity (employee_id, emp_no, supplier_id, biz_line) and never wage/cost data.
+CLIENT_SNAPSHOT_KEYS = frozenset({
+    "source_no", "source_event_id", "task_ref", "operation", "unit",
+    "reported_qty", "reported_hours", "error_qty", "reported_start_time", "reported_end_time", "break_minutes",
+    "qty", "hours",
+    "work_date", "warehouse_code", "client_name", "work_package_id", "work_assignment_id",
+    "container_no", "container_type", "load_type",
+})
+
+
+def _snapshot_for(case: VerificationCase, is_client: bool) -> dict:
+    snapshot = case.source_snapshot or {}
+    if not is_client:
+        return snapshot
+    return {k: v for k, v in snapshot.items() if k in CLIENT_SNAPSHOT_KEYS}
+
+
 def _case_dict(case: VerificationCase, user: User, db: Session, actions: Optional[list[VerificationAction]] = None) -> dict:
     is_client = user.role == "client"
     is_worker = user.role == "worker"
@@ -93,11 +111,10 @@ def _case_dict(case: VerificationCase, user: User, db: Session, actions: Optiona
         "status": case.status,
         "work_date": case.work_date,
         "warehouse_code": case.warehouse_code,
-        "biz_line": case.biz_line,
         "client_name": case.client_name,
         "source_system": case.source_system,
         "source_event_id": case.source_event_id,
-        "source_snapshot": case.source_snapshot or {},
+        "source_snapshot": _snapshot_for(case, is_client),
         "worker_status": case.worker_status,
         "client_status": case.client_status,
         "employer_status": case.employer_status,
@@ -108,7 +125,8 @@ def _case_dict(case: VerificationCase, user: User, db: Session, actions: Optiona
         "updated_at": case.updated_at,
     }
     if not is_client:
-        result.update({"employee_id": case.employee_id, "emp_no": case.emp_no, "emp_name": case.emp_name})
+        result.update({"employee_id": case.employee_id, "emp_no": case.emp_no, "emp_name": case.emp_name,
+                       "biz_line": case.biz_line})
     # Worker sees client acceptance values; client does not see worker statements or identity.
     if not is_client:
         result.update({"worker_payload": case.worker_payload, "worker_comment": case.worker_comment})

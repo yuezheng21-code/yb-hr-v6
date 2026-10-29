@@ -59,9 +59,11 @@ class EncryptedBackupTests(unittest.TestCase):
             def paginate(self, **kwargs):
                 now = datetime.now(timezone.utc)
                 return [{"Contents": [
-                    {"Key": "yb-hr-backups/new.dump.enc", "LastModified": now},
-                    {"Key": "yb-hr-backups/middle.dump.enc", "LastModified": now - timedelta(days=1)},
-                    {"Key": "yb-hr-backups/old.dump.enc", "LastModified": now - timedelta(days=2)},
+                    {"Key": "yb-hr-backups/yb-backup-20261003T020000Z.dump.enc", "LastModified": now},
+                    {"Key": "yb-hr-backups/yb-backup-20261002T020000Z.dump.enc", "LastModified": now - timedelta(days=1)},
+                    {"Key": "yb-hr-backups/yb-backup-20261001T020000Z.dump.enc", "LastModified": now - timedelta(days=2)},
+                    # Not a snapshot written by perform_backup(): never pruned, however old.
+                    {"Key": "yb-hr-backups/manual-export.dump.enc", "LastModified": now - timedelta(days=30)},
                 ]}]
 
         class FakeClient:
@@ -79,7 +81,7 @@ class EncryptedBackupTests(unittest.TestCase):
         env = {"BACKUP_S3_BUCKET": "bucket", "BACKUP_RETAIN_S3": "2"}
         with patch.dict(os.environ, env, clear=False), patch.object(backup, "_s3_client", return_value=client):
             backup._prune_s3()
-        self.assertEqual(client.deleted, ["yb-hr-backups/old.dump.enc"])
+        self.assertEqual(client.deleted, ["yb-hr-backups/yb-backup-20261001T020000Z.dump.enc"])
 
 
 if __name__ == "__main__":

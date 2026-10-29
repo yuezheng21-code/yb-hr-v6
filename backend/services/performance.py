@@ -86,6 +86,31 @@ def _fallback_hours(db: Session, emp_ids: set, date_from: date, date_to: date, *
     return out
 
 
+def single_quantity_source_condition(statuses):
+    """One employee/date/job must contribute only one quantity source: worker self-reports are
+    authoritative; terminal scans stay traceable but only count when no self-report exists.
+    Shared by BI and invoicing so both bill/report the same quantities."""
+    worker_report = aliased(OperationLog)
+    has_worker_report = select(worker_report.id).where(
+        worker_report.employee_id == OperationLog.employee_id,
+        worker_report.work_date == OperationLog.work_date,
+        worker_report.op_type_id == OperationLog.op_type_id,
+        worker_report.status.in_(statuses),
+        or_(
+            worker_report.source == "worker_report",
+            and_(
+                worker_report.source == "scan",
+                worker_report.notes.ilike("%工人自助报工%"),
+            ),
+        ),
+    ).exists()
+    return or_(
+        ~OperationLog.source.in_(["scan", "terminal_scan"]),
+        OperationLog.notes.ilike("%工人自助报工%"),
+        ~has_worker_report,
+    )
+
+
 def compute_performance(
     db: Session,
     date_from: date,
@@ -109,28 +134,7 @@ def compute_performance(
         OperationLog.work_date >= date_from, OperationLog.work_date <= date_to,
         OperationLog.status.in_(statuses), OperationLog.employee_id.is_not(None),
     )
-    # One employee/date/job must contribute only one quantity source:
-    # worker self-reports are authoritative; terminal scans remain traceable
-    # but are performance fallback when no self-report exists for that key.
-    worker_report = aliased(OperationLog)
-    has_worker_report = select(worker_report.id).where(
-        worker_report.employee_id == OperationLog.employee_id,
-        worker_report.work_date == OperationLog.work_date,
-        worker_report.op_type_id == OperationLog.op_type_id,
-        worker_report.status.in_(statuses),
-        or_(
-            worker_report.source == "worker_report",
-            and_(
-                worker_report.source == "scan",
-                worker_report.notes.ilike("%工人自助报工%"),
-            ),
-        ),
-    ).exists()
-    stmt = stmt.where(or_(
-        ~OperationLog.source.in_(["scan", "terminal_scan"]),
-        OperationLog.notes.ilike("%工人自助报工%"),
-        ~has_worker_report,
-    ))
+    stmt = stmt.where(single_quantity_source_condition(statuses))
     if tripartite_verified_only:
         stmt = stmt.where(operation_tripartite_verified_condition())
     if isinstance(warehouse_code, (list, tuple, set)):

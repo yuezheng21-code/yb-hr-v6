@@ -26,7 +26,7 @@ class TimesheetBase(BaseModel):
 
 
 class TimesheetCreate(TimesheetBase):
-    pass
+    arbzg_ack_reason: Optional[str] = None
 
 
 class TimesheetUpdate(BaseModel):
@@ -40,6 +40,7 @@ class TimesheetUpdate(BaseModel):
     pieces: Optional[int] = None
     piece_rate: Optional[float] = None
     notes: Optional[str] = None
+    arbzg_ack_reason: Optional[str] = None
 
 
 class TimesheetApproveIn(BaseModel):
@@ -71,6 +72,8 @@ class TimesheetOut(TimesheetBase):
     fin_approver: Optional[str]
     fin_approved_at: Optional[datetime]
     reject_reason: Optional[str]
+    arbzg_flags: Optional[str] = None
+    arbzg_ack_reason: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
