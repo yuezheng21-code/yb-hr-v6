@@ -3,7 +3,8 @@
 /api/v1/commissions
 """
 from __future__ import annotations
-from datetime import date, datetime
+import re
+from datetime import date, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Body
 from sqlalchemy.orm import Session
@@ -16,8 +17,13 @@ from backend.middleware.auth import get_current_user
 from fastapi.responses import StreamingResponse
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import commission_engine, export_service
+from backend.services.access import business_date
 
 router = APIRouter(prefix="/api/v1/commissions", tags=["commissions"])
+
+
+COMMISSION_STATUSES = {"pending", "active", "expired", "terminated"}
+PERIOD_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
 def _next_com_no(db: Session) -> str:
@@ -94,6 +100,8 @@ def update_commission(
         record.validity_months = tier_info["months"]
         record.first_payout_delay = tier_info["delay"]
     if status:
+        if status not in COMMISSION_STATUSES:
+            raise HTTPException(400, f"状态必须是 {', '.join(sorted(COMMISSION_STATUSES))}")
         record.status = status
     if notes is not None:
         record.notes = notes
@@ -134,14 +142,36 @@ def calculate_period(
     """
     if user.role not in {"admin", "fin"}:
         raise HTTPException(403, "Forbidden")
+    if not PERIOD_RE.match(period):
+        raise HTTPException(400, "期间格式应为 YYYY-MM")
+    period_start = date.fromisoformat(period + "-01")
 
     results = []
     for commission_id_str, invoice_amount in invoice_amounts.items():
-        record = db.get(CommissionRecord, int(commission_id_str))
+        try:
+            record = db.get(CommissionRecord, int(commission_id_str))
+            invoice_amount = float(invoice_amount)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"无效的佣金记录或金额：{commission_id_str}")
+        if invoice_amount < 0 or invoice_amount != invoice_amount:
+            raise HTTPException(400, "开票金额不能为负")
         if not record or record.status not in ("active", "pending"):
             continue
         if record.status == "pending":
             record.status = "active"
+            # The agreement runs for validity_months from the first billed month.
+            if record.validity_start is None:
+                record.validity_start = period_start
+            if record.validity_end is None and record.validity_months:
+                record.validity_end = commission_engine._add_months(record.validity_start, record.validity_months) \
+                    - timedelta(days=1)
+        if record.validity_start and period_start < record.validity_start.replace(day=1):
+            results.append({"commission_no": record.commission_no, "status": "before_validity"})
+            continue
+        if record.validity_end and period_start > record.validity_end:
+            record.status = "expired"
+            results.append({"commission_no": record.commission_no, "status": "expired"})
+            continue
 
         existing = db.scalar(
             select(CommissionMonthly).where(
@@ -195,7 +225,7 @@ def mark_monthly_paid(
     if cm.payment_status == "paid":
         raise HTTPException(400, "Already paid")
     cm.payment_status = "paid"
-    cm.payment_date = date.fromisoformat(payment_date) if payment_date else date.today()
+    cm.payment_date = date.fromisoformat(payment_date) if payment_date else business_date()
 
     parent = db.get(CommissionRecord, cm.commission_id)
     if parent:

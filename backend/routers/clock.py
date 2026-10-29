@@ -25,7 +25,7 @@ from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.models.domain import WorkAssignment
 from backend.schemas.clock import ClockPunchIn
-from backend.services.access import effective_warehouse_codes, require_permission, scoped_employee_related
+from backend.services.access import business_date, effective_warehouse_codes, require_permission, scoped_employee_related
 
 router = APIRouter(prefix="/api/v1/clock", tags=["clock"])
 
@@ -111,7 +111,7 @@ def _resolve_clock_warehouse(
     work_date: Optional[date] = None,
 ) -> tuple[Warehouse, float]:
     assigned_codes = _assigned_warehouse_codes(employee)
-    assignments = _active_assignments(db, employee, work_date or date.today())
+    assignments = _active_assignments(db, employee, work_date or business_date())
     assignment_codes = {row.warehouse_code.upper() for row in assignments}
     allowed_codes = assigned_codes | assignment_codes
     if requested_code:

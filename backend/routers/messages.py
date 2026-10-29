@@ -88,6 +88,10 @@ def unread_count(
     return {"unread": max(0, total - read), "total": total}
 
 
+MSG_TYPES = {"notice", "task", "alert", "system"}
+PRIORITIES = {"low", "normal", "high", "urgent"}
+
+
 @router.post("", status_code=201)
 def send_message(
     body: dict = Body(...),
@@ -100,12 +104,20 @@ def send_message(
     if not body.get("body"):
         raise HTTPException(400, "body required")
 
-    is_broadcast = body.get("is_broadcast", False)
+    is_broadcast = bool(body.get("is_broadcast", False))
     recipient_role = body.get("recipient_role") or None
     recipient = body.get("recipient") or None
 
-    if user.role not in {"admin", "hr"} and is_broadcast:
-        raise HTTPException(403, "Broadcast requires admin or hr role")
+    if user.role not in {"admin", "hr"} and (is_broadcast or recipient_role):
+        raise HTTPException(403, "Broadcast and role messages require admin or hr role")
+    if not (is_broadcast or recipient_role or recipient):
+        raise HTTPException(400, "请选择收件人、收件角色或全员广播")
+    if recipient and not db.scalar(select(User.id).where(User.username == recipient, User.is_active == True)):  # noqa: E712
+        raise HTTPException(404, "收件人账号不存在或已停用")
+    if len(str(body.get("subject") or "")) > 200 or len(str(body["body"])) > 10_000:
+        raise HTTPException(400, "主题最多 200 字，正文最多 10000 字")
+    if body.get("msg_type", "notice") not in MSG_TYPES or body.get("priority", "normal") not in PRIORITIES:
+        raise HTTPException(400, "消息类型或优先级无效")
 
     msg = SystemMessage(
         sender=user.username,

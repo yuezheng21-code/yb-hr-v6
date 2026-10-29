@@ -26,6 +26,14 @@ from backend.services.compliance import ARBZG
 _FALLBACK_MINIMUM_WAGE = ((date(2027, 1, 1), 14.60), (date(2026, 1, 1), 13.90), (date(2025, 1, 1), 12.82))
 
 
+def statutory_minimum_wage(on_date: date) -> float:
+    """General statutory minimum (MiLoV schedule) without a database lookup."""
+    for effective_from, rate in _FALLBACK_MINIMUM_WAGE:
+        if on_date >= effective_from:
+            return rate
+    return 0.0
+
+
 def minimum_wage_scopes() -> list[str]:
     raw = str(settings_store.get("minimum_wage_scopes") or "")
     extra = [part.strip().upper() for part in raw.split(",") if part.strip()]

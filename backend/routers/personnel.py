@@ -116,7 +116,7 @@ def _approval_payload(approval: PersonnelApproval) -> dict:
 
 def _event(db: Session, emp: Employee, event_type: str, title: str, user: User, event_date: Optional[date] = None,
            details: Optional[dict] = None, contract_id=None, leave_id=None) -> EmployeeEvent:
-    ev = EmployeeEvent(employee_id=emp.id, event_type=event_type, event_date=event_date or date.today(), title=title[:200],
+    ev = EmployeeEvent(employee_id=emp.id, event_type=event_type, event_date=event_date or business_date(), title=title[:200],
                        details=json.dumps(details, ensure_ascii=False, default=str) if details else None,
                        contract_id=contract_id, leave_id=leave_id, created_by=user.display_name)
     db.add(ev)
@@ -321,7 +321,7 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
                         .order_by(EmployeeEvent.event_date.desc(), EmployeeEvent.id.desc())).all()
     leaves = db.scalars(select(LeaveRecord).where(LeaveRecord.employee_id == emp_id)
                         .order_by(LeaveRecord.start_date.desc())).all()
-    year = date.today().year
+    year = business_date().year
     active = _active_contract(db, emp_id)
     used = sum(l.days for l in leaves if l.leave_type == "urlaub" and l.status == "approved" and l.start_date.year == year)
     pending_vacation = sum(l.days for l in leaves if l.leave_type == "urlaub" and l.status == "pending" and l.start_date.year == year)
@@ -331,8 +331,8 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
         VacationBalanceAdjustment.year == year,
         VacationBalanceAdjustment.status == "approved",
     )) or 0
-    month_start = date.today().replace(day=1)
-    perf = compute_performance(db, month_start, date.today(), group_by="employee", employee_id=emp_id)
+    month_start = business_date().replace(day=1)
+    perf = compute_performance(db, month_start, business_date(), group_by="employee", employee_id=emp_id)
     events_by_id = {}
     for d, b in docs:
         if d.event_id:
@@ -362,7 +362,7 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
 def reminders(days: int = Query(60, ge=1, le=365), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """即将到期：合同结束、试用期结束、证件/工作许可到期。"""
     _hr(user)
-    today = date.today()
+    today = business_date()
     horizon = today + timedelta(days=days)
     employees = db.scalars(scoped_employees(select(Employee), user)).all()
     names = {e.id: (e.name, e.emp_no) for e in employees}
@@ -485,10 +485,17 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
     if t.pool_status == "hired" and "→ 员工" in (t.notes or ""):
         raise HTTPException(400, "该候选人已转为员工")
     from backend.routers.employees import _create_employee_account, _next_emp_no
+    rate = body.hourly_rate or t.expected_rate
+    if (body.source_type or "own") == "own":
+        floor = minimum_wage_floor(db, max(body.join_date or business_date(), business_date()))
+        if rate is None:
+            rate = floor
+        elif rate < floor:
+            raise HTTPException(400, f"时薪 €{rate:.2f} 低于适用的最低工资 €{floor:.2f}/h（MiLoG）")
     emp = Employee(emp_no=_next_emp_no(db), name=t.name, phone=t.phone, nationality=t.nationality,
                    languages=t.languages, skills=t.skills, position=body.position or t.position,
                    primary_warehouse=body.primary_warehouse, grade=body.grade,
-                   hourly_rate=body.hourly_rate or t.expected_rate, source_type=body.source_type,
+                   hourly_rate=rate, source_type=body.source_type,
                    supplier_id=body.supplier_id, biz_line=body.biz_line, status="active", join_date=body.join_date)
     db.add(emp)
     db.flush()
@@ -510,7 +517,7 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
             )) or 0
             demand.matched_count = int(hired_matches)
             demand.status = "filled" if hired_matches >= demand.headcount else "recruiting"
-    t.notes = ((t.notes + "\n") if t.notes else "") + f"→ 员工 {emp.emp_no}（{date.today():%Y-%m-%d} {user.display_name}）"
+    t.notes = ((t.notes + "\n") if t.notes else "") + f"→ 员工 {emp.emp_no}（{business_date():%Y-%m-%d} {user.display_name}）"
     ev = _event(db, emp, "hired", "录用入职", user, event_date=body.join_date,
                 details={"from_talent_id": t.id, "referrer": t.referrer, "position": emp.position, "source": t.source})
     if t.cv_file_id:  # 官网投递的简历归入员工档案
@@ -1088,7 +1095,7 @@ def _execute_approval(db: Session, approval: PersonnelApproval, emp: Employee, u
                     linked.is_active = False
                 linked.account_category = "terminated"
         return _event(db, emp, "termination", f"离职（{p['termination_type']}），最后工作日 {last_day:%Y-%m-%d}", user,
-                      event_date=date.fromisoformat(p["notice_date"]) if p.get("notice_date") else date.today(),
+                      event_date=date.fromisoformat(p["notice_date"]) if p.get("notice_date") else business_date(),
                       details={**p, "approval_id": approval.id, "approval_status": "executed"})
     raise HTTPException(400, "未知审批类型")
 
@@ -1297,7 +1304,7 @@ def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_curren
         return {"html": to_html(text), "missing": missing, "title": title,
                 "fields": [{**f, "value": values.get(f["key"]) or ctx.get(f["key"], "")} for f in fields_of(t.body)]}
     data = to_docx(text, title)
-    fname = f"{t.code}_{emp.emp_no}_{date.today():%Y%m%d}.docx"
+    fname = f"{t.code}_{emp.emp_no}_{business_date():%Y%m%d}.docx"
     if body.mode == "docx":
         return Response(content=data, media_type=DOCX_MIME,
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}",

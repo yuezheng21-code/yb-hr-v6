@@ -324,7 +324,7 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
             <span className="mz-hint">{f.username === 'admin' ? '管理员邮箱由 Railway 变量 ADMIN_RECOVERY_EMAIL 管理。' : '密码重置链接只发送到此账号关联的邮箱。'}</span>
           </div>
           <div className="mz-field"><label>{isNew ? '密码' : '重置密码'}</label>
-            <input className="mz-input" type="password" value={f.password} placeholder={isNew ? '至少 6 位' : '留空则不修改'}
+            <input className="mz-input" type="password" value={f.password} placeholder={isNew ? '至少 8 位' : '留空则不修改'}
               onChange={e => set('password', e.target.value)} /></div>
           <div className="mz-field"><label>账号分类</label>
             <select className="mz-select" value={f.account_category} onChange={e => set('account_category', e.target.value)}>

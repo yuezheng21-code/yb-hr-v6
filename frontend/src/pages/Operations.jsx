@@ -122,10 +122,10 @@ function LogsTab({ token, types, emps, canWrite, canViewEfficiency }) {
   const bulk = async (action) => {
     if (!sel.length) return;
     let reason;
-    if (action === 'reject') { reason = window.prompt('驳回原因'); if (reason === null) return; }
+    if (action === 'reject') { reason = window.prompt('驳回原因（必填）'); if (!reason || !reason.trim()) return; }
     try {
       const r = await api(`/api/v1/ops/logs/${action}`, { method: 'POST', body: { ids: sel, reason }, token });
-      showToast(`已处理 ${r.updated} 条${r.skipped_unmatched ? `，${r.skipped_unmatched} 条未匹配已跳过` : ''}`);
+      showToast(`已处理 ${r.updated} 条${r.skipped_unmatched ? `，${r.skipped_unmatched} 条未匹配或无需处理` : ''}${r.blocked ? `，${r.blocked} 条须由他人确认或仅管理员可改` : ''}`);
       load();
     } catch (e) { showToast(e.message, 'err'); }
   };

@@ -151,8 +151,12 @@ def update_container(
     cn = _get_scoped_container(db, cn_id, user)
     if cn.is_split_to_timesheet:
         raise HTTPException(400, "Container already split to timesheets; cannot edit")
-    for k, v in body.model_dump(exclude_unset=True).items():
+    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if getattr(cn, k) != v}
+    for k, v in changes.items():
         setattr(cn, k, v)
+    if changes.keys() - {"notes"} and cn.approval_status in {"wh_approved", "fin_approved"}:
+        # Approved figures changed: the warehouse has to approve the record again.
+        cn.approval_status, cn.wh_approver, cn.wh_approved_at = "pending", None, None
     db.commit()
     db.refresh(cn)
     return cn
@@ -167,8 +171,12 @@ def approve_container(
     if user.role not in {"admin", "wh", "mgr"}:
         raise HTTPException(403, "Forbidden")
     cn = _get_scoped_container(db, cn_id, user)
+    if cn.approval_status not in {"pending", "rejected"}:
+        raise HTTPException(409, "Container record is already approved")
     if body.end_time:
         cn.end_time = body.end_time
+    if not cn.end_time:
+        raise HTTPException(422, "Record the end time before approving the container")
     cn.video_recorded = body.video_recorded
     cn.approval_status = "wh_approved"
     cn.wh_approver = user.display_name
@@ -193,6 +201,8 @@ def split_to_timesheets(
     cn = _get_scoped_container(db, cn_id, user)
     if cn.is_split_to_timesheet:
         raise HTTPException(400, "Already split")
+    if cn.approval_status not in {"wh_approved", "fin_approved"}:
+        raise HTTPException(409, "Approve the container record before splitting it into timesheets")
 
     worker_ids = _worker_ids(cn)
 

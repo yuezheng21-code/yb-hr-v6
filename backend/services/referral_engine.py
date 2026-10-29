@@ -20,6 +20,7 @@ from sqlalchemy import select, func
 from backend.models.referral import ReferralRecord
 from backend.models.employee import Employee
 import backend.config as cfg
+from backend.services.access import business_date
 
 # Eligibility grade range for referral bonus (P6+ is management, excluded from bonus)
 ELIGIBLE_REFERRER_GRADES = {"P1", "P2", "P3", "P4", "P5"}
@@ -44,7 +45,7 @@ def check_eligibility(referrer: Employee) -> Tuple[bool, str]:
         return False, f"推荐人职级 {referrer.grade} 不在奖励范围 (仅P1-P5)"
     # Check probation: join_date must be >3 months ago
     if referrer.join_date:
-        min_join_date = date.today() - timedelta(days=90)
+        min_join_date = business_date() - timedelta(days=90)
         if referrer.join_date > min_join_date:
             return False, "推荐人试用期未满 (需满3个月)"
     return True, "ok"
@@ -166,7 +167,7 @@ def check_milestone(record: ReferralRecord, milestone: str) -> Tuple[bool, str]:
     if not record.onboard_date:
         return False, "尚未入职"
 
-    today = date.today()
+    today = business_date()
     deltas = {
         "day14": 14,
         "month1": 30,
@@ -174,10 +175,30 @@ def check_milestone(record: ReferralRecord, milestone: str) -> Tuple[bool, str]:
         "month6": 183,
         "month12": 365,
     }
-    required_days = deltas.get(milestone, 0)
+    if milestone not in deltas:
+        return False, "未知的里程碑"
+    required_days = deltas[milestone]
     if (today - record.onboard_date).days < required_days:
         return False, f"{milestone} 时间未到"
     return True, "ok"
+
+
+MILESTONE_ORDER = ["day14", "month1", "month3", "month6", "month12"]
+STATUS_BEFORE = {"day14": "onboarded", "month1": "day14_confirmed", "month3": "month1",
+                 "month6": "month3", "month12": "month6"}
+
+
+def milestone_payout(record: ReferralRecord, milestone: str) -> float:
+    """Amount released at a milestone: the milestone's base reward × rank multiplier; the special and
+    batch bonuses are released with the 14-day confirmation. Never more than what is still pending,
+    so the sum of payouts equals the capped total."""
+    component = {"day14": record.reward_onboard + record.reward_special_bonus + record.reward_batch_bonus,
+                 "month1": record.reward_month1, "month3": record.reward_month3,
+                 "month6": record.reward_month6, "month12": record.reward_month12}.get(milestone, 0.0)
+    amount = round(float(component or 0) * float(record.reward_rank_multiplier or 1), 2)
+    if milestone == "month12":
+        amount = float(record.reward_total_pending or 0)  # final milestone releases the remainder
+    return round(max(0.0, min(amount, float(record.reward_total_pending or 0))), 2)
 
 
 def detect_anomaly(db: Session, referrer_id: int, month: str) -> dict:

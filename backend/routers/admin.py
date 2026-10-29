@@ -30,6 +30,13 @@ ROLES_ALLOWED = {"admin", "hr", "fin", "wh", "sup", "mgr", "worker", "client", "
 DEPARTMENT_DELEGATOR_ROLES = {"hr", "fin", "operations_director"}
 
 
+def _audit_account(db: Session, actor: User, action: str, target: User, detail: str = "") -> None:
+    """Security-relevant account changes are always audit-logged (never the password itself)."""
+    db.add(AuditLog(username=actor.username, user_display=actor.display_name, action=action,
+                    target_table="users", target_id=str(target.id),
+                    detail=f"{target.username}: {detail}"[:1000]))
+
+
 def _admin_only(user: User):
     if user.role != "admin":
         raise HTTPException(403, "Admin only")
@@ -183,8 +190,8 @@ def create_user(
     if existing:
         raise HTTPException(409, f"Username '{body.username}' already exists")
     password_length = len(body.password.encode("utf-8"))
-    if len(body.password) < (12 if not is_admin else 6):
-        raise HTTPException(400, "人事创建的初始密码至少 12 位" if not is_admin else "密码至少 6 位")
+    if len(body.password) < (12 if not is_admin else 8):
+        raise HTTPException(400, "人事创建的初始密码至少 12 位" if not is_admin else "密码至少 8 位")
     if password_length > 72:
         raise HTTPException(400, "密码不能超过 72 个 UTF-8 字节")
     if body.email and db.scalar(select(User.id).where(func.lower(User.email) == body.email)):
@@ -213,6 +220,7 @@ def create_user(
     db.flush()
     _set_employee_link(db, new_user, body.employee_id)
     _validate_user_org_settings(db, new_user)
+    _audit_account(db, user, "user_created", new_user, f"role={new_user.role}")
     db.commit()
     db.refresh(new_user)
     return _user_dict(new_user, _employee_link_id(db, new_user.id))
@@ -243,8 +251,8 @@ def update_user(
     raw_password = update_data.pop("password", None)
     employee_id_marker = object()
     employee_id = update_data.pop("employee_id", employee_id_marker)
-    if raw_password and len(raw_password) < 6:
-        raise HTTPException(400, "密码至少 6 位")
+    if raw_password and (len(raw_password) < 8 or len(raw_password.encode()) > 72):
+        raise HTTPException(400, "密码须为 8–72 字节")
     if "permissions" in update_data:
         update_data["permissions"] = json.dumps(update_data["permissions"]) if update_data["permissions"] is not None else None
     for k, v in update_data.items():
@@ -255,6 +263,10 @@ def update_user(
         _set_employee_link(db, target, employee_id)
     if "manager_user_id" in update_data or "can_delegate_permissions" in update_data or employee_id is not employee_id_marker or "role" in update_data:
         _validate_user_org_settings(db, target)
+    changed_fields = sorted(update_data) + (["password"] if raw_password else []) + \
+        (["employee_id"] if employee_id is not employee_id_marker else [])
+    _audit_account(db, user, "user_updated", target, "fields=" + ",".join(changed_fields)
+                   + (f"; role={target.role}" if "role" in update_data else ""))
     db.commit()
     db.refresh(target)
     return _user_dict(target, _employee_link_id(db, target.id))
@@ -273,6 +285,7 @@ def deactivate_user(
     if not target:
         raise HTTPException(404, "User not found")
     target.is_active = False
+    _audit_account(db, user, "user_deactivated", target)
     db.commit()
 
 
@@ -291,6 +304,7 @@ def reset_password(
     if not isinstance(new_pwd, str) or len(new_pwd) < 8 or len(new_pwd.encode()) > 72:
         raise HTTPException(400, "Password must be 8–72 bytes")
     target.password_hash = bcrypt.hashpw(new_pwd.encode(), bcrypt.gensalt()).decode()
+    _audit_account(db, user, "password_reset_by_admin", target)
     db.commit()
     return {"message": "密码已重置"}
 
@@ -302,7 +316,7 @@ def get_audit_logs(
     action: Optional[str] = Query(None),
     username: Optional[str] = Query(None),
     table: Optional[str] = Query(None),
-    skip: int = 0, limit: int = 500,
+    skip: int = Query(0, ge=0), limit: int = Query(500, ge=1, le=5000),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):

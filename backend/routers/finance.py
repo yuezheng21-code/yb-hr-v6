@@ -47,7 +47,7 @@ from backend.services.finance_exports import (
     xrechnung_xml, xrechnung_missing,
 )
 from backend.services.sequence import next_sequence_no, make_prefix
-from backend.services.access import require_global_roles
+from backend.services.access import business_date, require_global_roles
 from backend.services.verification_cases import (
     fully_confirmed_reference_ids,
     timesheet_tripartite_verified_condition,
@@ -280,7 +280,7 @@ def invoices_zip(date_from: Optional[date] = None, date_to: Optional[date] = Non
         data = db.get(FileBlob, i.file_id).data if i.file_id else invoice_pdf(_company(), i, json.loads(i.lines or "[]"), db.get(Customer, i.customer_id))
         files.append((f"{i.invoice_no}_{_safe(i.customer_name)}.pdf", data))
     span = f"_{date_from}_{date_to}" if (date_from or date_to) else ""
-    return _zip(files, f"Rechnungen{span}_{date.today():%Y%m%d}.zip")
+    return _zip(files, f"Rechnungen{span}_{business_date():%Y%m%d}.zip")
 
 
 @router.get("/payslips")
@@ -1000,7 +1000,7 @@ def list_invoices(status: Optional[str] = None, customer_id: Optional[int] = Non
         stmt = stmt.where(Invoice.status == status)
     if customer_id:
         stmt = stmt.where(Invoice.customer_id == customer_id)
-    today = date.today()
+    today = business_date()
     out = []
     for i in db.scalars(stmt).all():
         d = _inv_dict(i)
@@ -1274,7 +1274,7 @@ def issue_invoice(iid: int, issue_date: Optional[date] = Body(None, embed=True),
     if tax_missing:
         raise HTTPException(400, f"所选税务处理还缺少资料：{'、'.join(tax_missing)}；出口/跨境税务请由财务或税务师核验")
     inv.customer_name, inv.customer_address, inv.customer_vat_id = c.name, c.address, c.vat_id
-    _issue(db, inv, user, issue_date or date.today(), c)
+    _issue(db, inv, user, issue_date or business_date(), c)
     db.commit()
     return _inv_dict(inv)
 
@@ -1390,7 +1390,7 @@ def cancel_invoice(iid: int, reason: str = Body(..., embed=True, min_length=2), 
     _totals(st, lines)
     db.add(st)
     db.flush()
-    _issue(db, st, user, date.today(), db.get(Customer, inv.customer_id))
+    _issue(db, st, user, business_date(), db.get(Customer, inv.customer_id))
     inv.status = "cancelled"
     db.commit()
     return {"cancelled": inv.invoice_no, "storno": _inv_dict(st)}

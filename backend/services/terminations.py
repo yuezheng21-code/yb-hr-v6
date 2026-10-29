@@ -70,10 +70,12 @@ def purge_clock_locations(db) -> int:
 
 def _run_due_jobs(db) -> None:
     from backend.routers.personnel import apply_due_salary_changes
+    from backend.routers.staff_changes import apply_due_staff_changes
     from backend.services.time_anchor import anchor_if_due
     from backend.services.time_statements import generate_due_statements
 
     jobs = (("termination(s)", apply_due_terminations), ("salary change(s)", apply_due_salary_changes),
+            ("staff change(s)", apply_due_staff_changes),
             ("journal anchor", anchor_if_due), ("working-time statement(s)", generate_due_statements),
             ("clock location(s) purged", purge_clock_locations))
     for label, job in jobs:

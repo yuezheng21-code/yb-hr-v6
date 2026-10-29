@@ -121,6 +121,10 @@ def update_quotation(
     if not q:
         raise HTTPException(404, "Not found")
     _scope_quotation(db, user, q)
+    if q.status == "accepted" and user.role != "admin":
+        raise HTTPException(409, "已批准的报价不能修改；如需变更请新建报价")
+    if body.get("status") in {"accepted", "approved"}:
+        raise HTTPException(409, "报价只能通过审批接口批准")
     if "warehouse_code" in body:
         body["warehouse_code"] = _validate_quotation_warehouse(db, user, body["warehouse_code"])
     allowed = {
@@ -223,6 +227,12 @@ def approve_quotation(
     if not q:
         raise HTTPException(404, "Not found")
     _scope_quotation(db, user, q)
+    if q.status == "accepted":
+        raise HTTPException(409, "报价已批准")
+    if q.created_by == user.username and user.role != "admin":
+        raise HTTPException(403, "报价创建人不能审批自己的报价（四眼原则）")
+    if q.cost_total_per_hour and q.quote_hourly_rate and q.quote_hourly_rate < q.cost_total_per_hour and user.role != "admin":
+        raise HTTPException(409, "报价时薪低于综合成本，需管理员审批")
     # Large-value restriction (>€50k monthly)
     if q.total_monthly_estimate and q.total_monthly_estimate > 50000:
         if user.role != "admin":

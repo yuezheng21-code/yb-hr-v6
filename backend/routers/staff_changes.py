@@ -18,7 +18,7 @@ from backend.models.personnel import EmployeeContract, EmployeeEvent
 from backend.models.staff_change import StaffChangeRequest
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
-from backend.services.access import effective_warehouse_codes, scoped_employees
+from backend.services.access import business_date, effective_warehouse_codes, scoped_employees
 
 router = APIRouter(prefix="/api/v1/staff-changes", tags=["staff-changes"])
 REQUEST_ROLES = {"admin", "hr", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager"}
@@ -84,7 +84,7 @@ def create_staff_change(body: StaffChangeIn, user: User = Depends(get_current_us
     employee = _visible_employee(db, body.employee_id, user)
     if employee.status != "active":
         raise HTTPException(409, "只能为在职员工发起调动")
-    if body.effective_date < date.today():
+    if body.effective_date < business_date():
         raise HTTPException(400, "生效日期不能早于今天")
 
     target_value = body.target_value.strip()
@@ -163,7 +163,7 @@ def _active_contract(db: Session, employee_id: int) -> Optional[EmployeeContract
     ).order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc()))
 
 
-def _amend_contract(db: Session, row: StaffChangeRequest, employee: Employee, user: User) -> Optional[EmployeeContract]:
+def _amend_contract(db: Session, row: StaffChangeRequest, employee: Employee, actor: str) -> Optional[EmployeeContract]:
     active = _active_contract(db, employee.id)
     if active is None:
         return None
@@ -193,11 +193,73 @@ def _amend_contract(db: Session, row: StaffChangeRequest, employee: Employee, us
         signed_date=effective_date,
         change_summary=f"{row.change_type}: {row.from_value or '—'} → {row.to_value}；{row.reason}",
         notes=active.notes,
-        created_by=_name(user),
+        created_by=actor,
     )
     db.add(revision)
     db.flush()
     return revision
+
+
+def _execute_staff_change(db: Session, row: StaffChangeRequest, employee: Employee, actor: str) -> None:
+    if row.change_type == "warehouse_transfer":
+        target = db.scalar(select(Warehouse).where(Warehouse.code == row.to_value, Warehouse.status == "active"))
+        if target is None:
+            raise HTTPException(409, "目标仓库已停用，无法执行调仓")
+        previous = employee.primary_warehouse
+        employee.primary_warehouse = target.code
+        if target.biz_line:
+            employee.biz_line = target.biz_line
+        try:
+            extra = json.loads(employee.secondary_warehouses or "[]")
+        except (TypeError, json.JSONDecodeError):
+            extra = []
+        if isinstance(extra, list):
+            keep = [str(code).upper() for code in extra if str(code).upper() not in {target.code.upper(), (previous or "").upper()}]
+            employee.secondary_warehouses = json.dumps(keep, ensure_ascii=False)
+    else:
+        if not db.scalar(select(Warehouse.id).where(Warehouse.biz_line == row.to_value, Warehouse.status == "active")):
+            raise HTTPException(409, "目标业务线已无启用仓库，无法执行变更")
+        employee.biz_line = row.to_value
+    revision = _amend_contract(db, row, employee, actor)
+    row.contract_id = revision.id if revision else None
+    row.status = "executed"
+    row.executed_at = datetime.utcnow()
+    event = EmployeeEvent(
+        employee_id=employee.id,
+        event_type="amendment",
+        event_date=row.effective_date,
+        title=("长期调仓已确认生效" if row.change_type == "warehouse_transfer" else "业务线及合同变更已确认生效"),
+        details=json.dumps({"staff_change_request_id": row.id, "from": row.from_value, "to": row.to_value,
+                            "reason": row.reason, "decision_note": row.decision_note,
+                            "contract_id": row.contract_id, "status": "executed"}, ensure_ascii=False),
+        contract_id=row.contract_id,
+        created_by=actor,
+    )
+    db.add(event)
+    db.flush()
+    row.event_id = event.id
+
+
+def apply_due_staff_changes(db: Session) -> int:
+    """Execute HR-confirmed changes whose effective date has arrived (scheduled HR job)."""
+    done = 0
+    for row in db.scalars(select(StaffChangeRequest).where(StaffChangeRequest.status == "scheduled",
+                                                            StaffChangeRequest.effective_date <= business_date())).all():
+        employee = db.get(Employee, row.employee_id)
+        if employee is None:
+            continue
+        try:
+            with db.begin_nested():
+                _execute_staff_change(db, row, employee, "系统（定时生效）")
+        except HTTPException as exc:  # e.g. target warehouse disabled meanwhile
+            row.status = "pending"
+            row.decision_note = ((row.decision_note + "；") if row.decision_note else "") + f"定时生效失败：{exc.detail}"
+        db.add(AuditLog(username="system", user_display="系统（定时生效）", action=f"staff_change_{row.status}",
+                        target_table="staff_change_requests", target_id=str(row.id), detail=row.change_type))
+        done += 1
+    if done:
+        db.commit()
+    return done
 
 
 @router.post("/{request_id}/decision")
@@ -224,46 +286,11 @@ def decide_staff_change(request_id: int, body: StaffChangeDecisionIn,
     row.decision_note = body.note.strip() if body.note else None
     if body.decision == "rejected":
         row.status = "rejected"
+    elif row.effective_date > business_date():
+        # Confirmed ahead of time: the scheduled HR job applies it on the effective date.
+        row.status = "scheduled"
     else:
-        if row.effective_date > date.today():
-            raise HTTPException(409, "请在生效日期当天或之后确认，确保员工归属在系统中准时变更")
-        if row.change_type == "warehouse_transfer":
-            target = db.scalar(select(Warehouse).where(Warehouse.code == row.to_value, Warehouse.status == "active"))
-            if target is None:
-                raise HTTPException(409, "目标仓库已停用，无法执行调仓")
-            previous = employee.primary_warehouse
-            employee.primary_warehouse = target.code
-            if target.biz_line:
-                employee.biz_line = target.biz_line
-            try:
-                extra = json.loads(employee.secondary_warehouses or "[]")
-            except (TypeError, json.JSONDecodeError):
-                extra = []
-            if isinstance(extra, list):
-                keep = [str(code).upper() for code in extra if str(code).upper() not in {target.code.upper(), (previous or "").upper()}]
-                employee.secondary_warehouses = json.dumps(keep, ensure_ascii=False)
-        else:
-            if not db.scalar(select(Warehouse.id).where(Warehouse.biz_line == row.to_value, Warehouse.status == "active")):
-                raise HTTPException(409, "目标业务线已无启用仓库，无法执行变更")
-            employee.biz_line = row.to_value
-        revision = _amend_contract(db, row, employee, user)
-        row.contract_id = revision.id if revision else None
-        row.status = "executed"
-        row.executed_at = datetime.utcnow()
-        event = EmployeeEvent(
-            employee_id=employee.id,
-            event_type="amendment",
-            event_date=row.effective_date,
-            title=("长期调仓已确认生效" if row.change_type == "warehouse_transfer" else "业务线及合同变更已确认生效"),
-            details=json.dumps({"staff_change_request_id": row.id, "from": row.from_value, "to": row.to_value,
-                                "reason": row.reason, "decision_note": row.decision_note,
-                                "contract_id": row.contract_id, "status": "executed"}, ensure_ascii=False),
-            contract_id=row.contract_id,
-            created_by=_name(user),
-        )
-        db.add(event)
-        db.flush()
-        row.event_id = event.id
+        _execute_staff_change(db, row, employee, _name(user))
     db.add(AuditLog(username=user.username, user_display=user.display_name, action=f"staff_change_{row.status}",
                     target_table="staff_change_requests", target_id=str(row.id),
                     detail=f"{row.change_type}: employee={employee.emp_no}; {row.decision_note or ''}"))

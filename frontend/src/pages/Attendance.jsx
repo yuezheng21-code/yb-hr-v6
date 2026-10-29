@@ -76,7 +76,7 @@ export default function Attendance({ token, user }) {
   const save = async () => {
     if (editModal === 'new') {
       if (!form.account_username?.trim()) { showToast('请设置工人登录用户名', 'err'); return; }
-      if (!form.account_password || form.account_password.length < 6) { showToast('初始密码至少 6 位', 'err'); return; }
+      if (!form.account_password || form.account_password.length < 8) { showToast('初始密码至少 8 位', 'err'); return; }
     }
     try {
       if (editModal === 'new') {
@@ -192,7 +192,7 @@ export default function Attendance({ token, user }) {
                 <input className="fi" value={form.account_username||''} placeholder="设置员工登录用户名" required minLength={3} maxLength={50}
                   onChange={e => setForm({...form,account_username:e.target.value})} /></div>
               <div className="fg"><label className="fl">工人初始登录密码 *</label>
-                <input className="fi" type="password" value={form.account_password||''} placeholder="至少 6 位" required minLength={6} maxLength={72}
+                <input className="fi" type="password" value={form.account_password||''} placeholder="至少 8 位" required minLength={8} maxLength={72}
                   onChange={e => setForm({...form,account_password:e.target.value})} /></div>
               <div className="fg ful mz-hint">人事在入职建档时设置用户名和初始密码；系统只保存密码哈希，员工账号会自动绑定到工号。</div>
             </>}

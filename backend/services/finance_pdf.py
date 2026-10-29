@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import os
 import re
+from backend.services.access import business_date
 from datetime import date, datetime
 from typing import Iterable, Optional
 from xml.sax.saxutils import escape
@@ -223,7 +224,7 @@ def supplier_statement_pdf(company: dict, ss, supplier, workers: list, vat_rate:
     d = DocBuilder(company, f"Leistungsabrechnung {m}/{y}")
     d.head([supplier.name if supplier else ss.supplier_name, supplier.contact_person if supplier else "",
             supplier.email if supplier else ""],
-           [("Abrechnung-Nr.", ss.settle_no), ("Zeitraum", f"{m}/{y}"), ("Datum", de_date(date.today())),
+           [("Abrechnung-Nr.", ss.settle_no), ("Zeitraum", f"{m}/{y}"), ("Datum", de_date(business_date())),
             ("Lieferant-Nr.", supplier.code if supplier else ""), ("Ihre Rechnung-Nr.", ss.invoice_no)])
     d.para("Für die im Abrechnungszeitraum von Ihren Mitarbeitern erbrachten und von uns bestätigten Leistungen "
            "rechnen wir wie folgt ab. Bitte stellen Sie eine Rechnung in dieser Höhe aus bzw. prüfen Sie die Aufstellung.", "base", 3)
@@ -253,7 +254,7 @@ def invoice_pdf(company: dict, inv, lines: list, customer) -> bytes:
              + (inv.invoice_no or "ENTWURF"))
     d = DocBuilder(company, title)
     d.head([inv.customer_name, *(inv.customer_address or "").split("\n")],
-           [("Rechnungsnummer", inv.invoice_no or "Entwurf"), ("Rechnungsdatum", de_date(inv.issue_date or date.today())),
+           [("Rechnungsnummer", inv.invoice_no or "Entwurf"), ("Rechnungsdatum", de_date(inv.issue_date or business_date())),
             ("Leistungszeitraum", f"{de_date(inv.period_from)} – {de_date(inv.period_to)}"),
             ("Leistungsdatum", de_date(getattr(inv, "service_date", None))),
             ("Kunden-Nr.", customer.datev_account if customer else ""), ("USt-IdNr. Kunde", inv.customer_vat_id),

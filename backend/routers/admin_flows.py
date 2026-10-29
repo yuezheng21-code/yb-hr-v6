@@ -298,6 +298,9 @@ def _allowed_actions(row: AdminWorkflowRequest, user: User) -> list[str]:
     if row.current_owner_role != user.role:
         return []
     if row.current_stage in {"regional_review", "operations_review", "hr_review", "finance_review"}:
+        # Review stages need a second person: the requester cannot approve their own request.
+        if getattr(row, "requested_by", None) == user.username and user.role != "admin":
+            return []
         return ["approve", "return", "reject"]
     if row.current_stage == "operations_forward":
         return ["forward", "return"]
