@@ -68,6 +68,8 @@ const GROUPS = [
     ['arbzg_weekly_limit', '每周工时上限', 'h'],
     ['holiday_state', '法定节假日所在联邦州（如 NW、BY、HE）', 'text'],
     ['minimum_wage_scopes', '额外适用的最低工资范围（逗号分隔，如 ZEITARBEIT；DE_GENERAL 始终适用）', 'text'],
+    ['timesheet_four_eyes', '工时审批四眼原则（录入人/上一级审批人不能审批）', 'bool'],
+    ['clock_location_retention_days', '打卡定位坐标保存天数（0 = 不删除；打卡记录本身保留）', '天'],
     ['zeitkonto_max_positive', '时间账户上限', 'h'],
     ['zeitkonto_max_negative', '时间账户下限', 'h'],
   ] },
@@ -147,10 +149,13 @@ export default function Settings({ token, user }) {
                 {dirty[k] !== undefined && <span className="mz-dot" style={{ background: 'var(--ac)', marginLeft: 8 }} />}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input className="mz-input" style={{ width: unit === 'text' ? 240 : 120, textAlign: unit === 'text' ? 'left' : 'right' }}
-                  type={unit === 'text' ? 'text' : 'number'} step="any"
-                  value={value(k, unit)} onChange={e => change(k, unit, e.target.value)} />
-                {unit !== 'text' && <span className="mz-muted" style={{ width: 32 }}>{unit}</span>}
+                {unit === 'bool'
+                  ? <input type="checkbox" checked={!!(dirty[k] !== undefined ? dirty[k] : config[k])}
+                      onChange={e => setDirty({ ...dirty, [k]: e.target.checked })} />
+                  : <input className="mz-input" style={{ width: unit === 'text' ? 240 : 120, textAlign: unit === 'text' ? 'left' : 'right' }}
+                      type={unit === 'text' ? 'text' : 'number'} step="any"
+                      value={value(k, unit)} onChange={e => change(k, unit, e.target.value)} />}
+                {unit !== 'text' && unit !== 'bool' && <span className="mz-muted" style={{ width: 32 }}>{unit}</span>}
               </div>
             </div>
           ))}

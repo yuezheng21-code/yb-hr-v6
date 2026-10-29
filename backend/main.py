@@ -234,7 +234,9 @@ from backend.routers import staff_changes as staff_changes_v1
 from backend.routers import permission_delegation as permission_delegation_v1
 from backend.routers import exports as exports_v7
 from backend.routers import customer_projects as customer_projects_v1
+from backend.routers import work_time as work_time_v1
 
+app.include_router(work_time_v1.router)
 app.include_router(auth_v7.router)
 app.include_router(employees_v7.router)
 app.include_router(suppliers_v7.router)

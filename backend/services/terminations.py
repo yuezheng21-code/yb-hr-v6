@@ -4,7 +4,8 @@ Apply terminations whose last working day has passed.
 A termination approved with a future last day keeps the employee active and the contract running
 until that day (notice period). This job — run at startup and hourly — then marks the employee
 inactive, ends the contracts and, if requested at approval time, deactivates the login.
-The same loop applies salary changes that were approved with a future effective date.
+The same loop applies salary changes that were approved with a future effective date, anchors
+the working-time journal once a day and issues last month's working-time statements.
 """
 from __future__ import annotations
 import json
@@ -47,20 +48,52 @@ def apply_due_terminations(db) -> int:
     return changed
 
 
+def purge_clock_locations(db) -> int:
+    """Data minimisation: drop booking coordinates after ``clock_location_retention_days``;
+    the booking itself (time, warehouse) is kept for the statutory retention period."""
+    from datetime import timedelta
+    from backend.models.clock import ClockEvent
+    from backend.services import settings_store
+
+    days = int(settings_store.get("clock_location_retention_days") or 0)
+    if days <= 0:
+        return 0
+    cutoff = business_date() - timedelta(days=days)
+    rows = db.scalars(select(ClockEvent).where(ClockEvent.work_date < cutoff,
+                                               ClockEvent.latitude.is_not(None)).limit(5000)).all()
+    for row in rows:
+        row.latitude = row.longitude = row.accuracy_m = None
+    if rows:
+        db.commit()
+    return len(rows)
+
+
+def _run_due_jobs(db) -> None:
+    from backend.routers.personnel import apply_due_salary_changes
+    from backend.services.time_anchor import anchor_if_due
+    from backend.services.time_statements import generate_due_statements
+
+    jobs = (("termination(s)", apply_due_terminations), ("salary change(s)", apply_due_salary_changes),
+            ("journal anchor", anchor_if_due), ("working-time statement(s)", generate_due_statements),
+            ("clock location(s) purged", purge_clock_locations))
+    for label, job in jobs:
+        try:  # one failing job must not stop the others
+            n = job(db)
+            if n:
+                print(f"   HR job: {label} → {n}")
+        except Exception as exc:
+            db.rollback()
+            print(f"⚠ HR job {label} failed: {type(exc).__name__}: {exc}")
+
+
 def _loop() -> None:
     from backend.database import SessionLocal
     while True:
         try:
             with SessionLocal() as db:
-                n = apply_due_terminations(db)
-                if n:
-                    print(f"   applied {n} due termination(s)")
-                from backend.routers.personnel import apply_due_salary_changes
-                n = apply_due_salary_changes(db)
-                if n:
-                    print(f"   applied {n} due salary change(s)")
+                _run_due_jobs(db)
         except Exception as exc:  # never kill the process over a housekeeping job
-            print(f"⚠ Termination job failed: {type(exc).__name__}: {exc}")
+            print(f"⚠ HR job loop failed: {type(exc).__name__}: {exc}")
         time.sleep(3600)
 
 

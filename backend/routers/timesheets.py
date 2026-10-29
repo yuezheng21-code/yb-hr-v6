@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Body, Header
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
-import csv, io, json, re
+import csv, io, json, os, re
 from backend.database import get_db
 from backend.models.timesheet import Timesheet
 from backend.models.employee import Employee
@@ -141,8 +141,48 @@ def verify_time_journal(user: User = Depends(get_current_user), db: Session = De
     """Recompute the working-time journal hash chain and compare every record with its last entry."""
     if user.role not in {"admin", "hr", "fin"}:
         raise HTTPException(403, "Forbidden")
+    from backend.services.time_anchor import verify_anchors
     from backend.services.time_audit import verify_chain
-    return verify_chain(db)
+    result = verify_chain(db)
+    result["anchors_missing"] = verify_anchors(db)
+    result["ok"] = result["ok"] and not result["anchors_missing"]
+    return result
+
+
+@router.get("/audit/anchors")
+def list_time_anchors(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Daily external anchors of the journal head (RFC 3161 timestamp / e-mail)."""
+    if user.role not in {"admin", "hr", "fin"}:
+        raise HTTPException(403, "Forbidden")
+    from backend.models.time_audit import TimeAuditAnchor
+    from backend.services.time_anchor import anchor_dict
+    rows = db.scalars(select(TimeAuditAnchor).order_by(TimeAuditAnchor.anchor_date.desc()).limit(400)).all()
+    return {"configured": {"tsa": bool(os.getenv("TSA_URL")), "email": bool(os.getenv("ANCHOR_EMAIL_TO"))},
+            "anchors": [anchor_dict(a) for a in rows]}
+
+
+@router.post("/audit/anchors")
+def create_time_anchor(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Anchor the current journal head now (new anchor if the head moved since the last one)."""
+    if user.role != "admin":
+        raise HTTPException(403, "Forbidden")
+    from backend.services.time_anchor import anchor_dict, create_anchor
+    return anchor_dict(create_anchor(db, manual=True))
+
+
+@router.get("/audit/anchors/{anchor_id}/token")
+def download_time_anchor_token(anchor_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """RFC 3161 reply (.tsr) for offline verification with `openssl ts -verify`."""
+    if user.role not in {"admin", "hr", "fin"}:
+        raise HTTPException(403, "Forbidden")
+    import base64
+    from backend.models.time_audit import TimeAuditAnchor
+    anchor = db.get(TimeAuditAnchor, anchor_id)
+    if anchor is None or not anchor.tsa_token:
+        raise HTTPException(404, "No timestamp token for this anchor")
+    name = f"journal-{anchor.anchor_date:%Y%m%d}-{anchor.head_hash[:12]}.tsr"
+    return StreamingResponse(io.BytesIO(base64.b64decode(anchor.tsa_token)), media_type="application/timestamp-reply",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/{ts_id}/history")
@@ -269,6 +309,26 @@ def batch_create_timesheets(
     return {"created": len(created), "skipped": skipped}
 
 
+def _four_eyes_violation(db: Session, ts: Timesheet, user: User) -> Optional[str]:
+    """Separation of duties for approvals (GoBD / evidential value): nobody approves hours they
+    entered themselves or their own hours, and the two approval levels are different people."""
+    from backend.models.time_audit import TimeRecordAudit
+    from backend.services import settings_store
+    if not settings_store.get("timesheet_four_eyes"):
+        return None
+    employee = db.get(Employee, ts.employee_id)
+    if employee is not None and employee.user_id == user.id:
+        return "不能审批自己的工时"
+    creator = db.scalar(select(TimeRecordAudit.actor).where(
+        TimeRecordAudit.record_type == "timesheet", TimeRecordAudit.record_id == ts.id,
+        TimeRecordAudit.action == "create").order_by(TimeRecordAudit.id).limit(1))
+    if creator and creator == user.username:
+        return "录入人不能审批自己录入的工时（四眼原则）"
+    if ts.approval_status == "fin_pending" and ts.wh_approver and ts.wh_approver == user.display_name:
+        return "仓库审批与财务审批须由不同人员完成（四眼原则）"
+    return None
+
+
 @router.post("/batch-approve")
 def batch_approve(
     ids: List[int] = Body(..., embed=True),
@@ -282,8 +342,12 @@ def batch_approve(
     blocked_unverified = 0
     verification_cases_created = 0
     stmt = _apply_row_filter(select(Timesheet).where(Timesheet.id.in_(ids or [-1])), user, db)
+    blocked_four_eyes = 0
     for ts in db.scalars(stmt).all():
         now = datetime.utcnow()
+        if ts.approval_status in {"wh_pending", "fin_pending"} and _four_eyes_violation(db, ts, user):
+            blocked_four_eyes += 1
+            continue
         if ts.approval_status == "wh_pending" and user.role in {"admin", "wh", "mgr"}:
             ts.approval_status = "fin_pending"
             ts.wh_approver = user.display_name
@@ -298,7 +362,7 @@ def batch_approve(
             ts.fin_approved_at = now
             count += 1
     db.commit()
-    return {"approved": count, "blocked_unverified": blocked_unverified,
+    return {"approved": count, "blocked_unverified": blocked_unverified, "blocked_four_eyes": blocked_four_eyes,
             "verification_cases_created": verification_cases_created}
 
 
@@ -538,6 +602,10 @@ def approve_timesheet(
     admin: can approve any step
     """
     ts = _get_scoped_timesheet(db, ts_id, user)
+    if ts.approval_status in {"wh_pending", "fin_pending"}:
+        violation = _four_eyes_violation(db, ts, user)
+        if violation:
+            raise HTTPException(403, violation)
 
     now = datetime.utcnow()
     if ts.approval_status == "wh_pending":

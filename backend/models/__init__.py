@@ -21,7 +21,7 @@ from backend.models.customer_project import CustomerProject, CustomerProjectEven
 from backend.models.finance import Payslip, Customer, Invoice, FinanceDocument  # noqa: F401
 from backend.models.operation import OperationType, OperationLog, QualityEvent, OperatorAlias, IngestSource  # noqa: F401
 from backend.models.verification import VerificationCase, VerificationAction  # noqa: F401
-from backend.models.time_audit import TimeRecordAudit  # noqa: F401
+from backend.models.time_audit import TimeRecordAudit, TimeAuditAnchor, WorkTimeStatement  # noqa: F401
 from backend.models.domain import CustomerWarehouseLink, CustomerContract, WorkPackage, WorkAssignment, StaffScopeAssignment, WorkPackageRate, WarehouseTask  # noqa: F401
 
 __all__ = [
@@ -36,7 +36,7 @@ __all__ = [
     "IntegrationConfig",
     "AuditLog",
     "OperationType", "OperationLog", "QualityEvent", "OperatorAlias", "IngestSource",
-    "VerificationCase", "VerificationAction", "TimeRecordAudit",
+    "VerificationCase", "VerificationAction", "TimeRecordAudit", "TimeAuditAnchor", "WorkTimeStatement",
     "CustomerWarehouseLink", "CustomerContract", "WorkPackage", "WorkAssignment",
     "StaffScopeAssignment", "WorkPackageRate", "WarehouseTask",
     "TalentSourceEvent", "TalentDemandMatch", "EmployeeOnboardingTask", "EmployeeTrainingRecord", "EmployeePPEIssue",

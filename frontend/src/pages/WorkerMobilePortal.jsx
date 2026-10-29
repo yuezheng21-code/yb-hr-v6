@@ -1,15 +1,17 @@
 import { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
-import { Clock3, ClipboardCheck, HardHat, Receipt, LogOut } from 'lucide-react';
+import { Clock3, ClipboardCheck, CalendarCheck, HardHat, Receipt, LogOut } from 'lucide-react';
 import Clock from './Clock.jsx';
 import Verifications from './Verifications.jsx';
 import MyPayslips from './MyPayslips.jsx';
+import MyWorkTime from './MyWorkTime.jsx';
 import WarehouseTerminal from './WarehouseTerminal.jsx';
 
 const TABS = [
   { path: '/clock', label: '打卡与报工', icon: Clock3 },
   { path: '/verifications', label: '工时/计件核验', icon: ClipboardCheck },
+  { path: '/my-work-time', label: '工时单', icon: CalendarCheck },
   { path: '/my-payslips', label: '工资条', icon: Receipt },
   { path: '/worker-feedback', label: '反馈组长', icon: ClipboardCheck },
   { path: '/warehouse-terminal', label: '仓库终端', icon: HardHat },
@@ -95,6 +97,8 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
     ? <WarehouseTerminal token={token} user={user} onLogout={onLogout} />
     : active.path === '/verifications'
     ? <Verifications token={token} user={user} />
+    : active.path === '/my-work-time'
+    ? <MyWorkTime token={token} />
     : active.path === '/my-payslips'
       ? <MyPayslips token={token} />
       : active.path === '/worker-feedback'

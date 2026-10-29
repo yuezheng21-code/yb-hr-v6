@@ -45,6 +45,10 @@ DEFAULTS: dict[str, Any] = {
     "vat_rate": 0.19,
     "minimum_wage_scopes": "",
     "holiday_state": "NW",
+    # Approvals: entering person ≠ approver, warehouse ≠ finance approver, nobody approves own hours.
+    "timesheet_four_eyes": True,
+    # Booking coordinates are removed after this many days (0 = keep); distance to the site is kept.
+    "clock_location_retention_days": 90,
     "invoice_payment_days": 14,
     # DATEV Buchungsstapel（EXTF）— 科目按税务师的 Kontenrahmen 配置
     "datev_berater_nr": "",
@@ -81,6 +85,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "arbzg_daily_limit": (1, 24), "arbzg_weekly_limit": (1, 168),
     "zeitkonto_max_positive": (0, 1000), "zeitkonto_max_negative": (-1000, 0),
     "session_timeout_minutes": (5, 7 * 24 * 60),
+    "clock_location_retention_days": (0, 3650),
     "vat_rate": (0, 0.5), "invoice_payment_days": (0, 365), "datev_fiscal_year_start": (1, 12),
     "datev_account_length": (4, 8),
     "datev_debitor_start": (1, 99999999), "datev_kreditor_start": (1, 99999999),
@@ -191,6 +196,11 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
         if k == "datev_finance_mappings":
             from backend.services.finance_exports import validate_datev_finance_mappings
             clean[k] = validate_datev_finance_mappings(v)
+            continue
+        if isinstance(default, bool):
+            if not isinstance(v, bool):
+                raise ValueError(f"{k} 必须是 true/false")
+            clean[k] = v
             continue
         if isinstance(default, str):
             if not isinstance(v, str) or (not v.strip() and k in _REQUIRED_TEXT):
