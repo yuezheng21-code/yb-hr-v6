@@ -1,0 +1,33 @@
+"""Overseas-warehouse extension: master data & billing, inbound, outbound for all order types,
+returns, value-added services, inventory control, exception centre and the PDA / console / client
+portal pages. Routers live under /api/v2; the original /api/v1 endpoints stay unchanged."""
+from __future__ import annotations
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+
+from ext import models  # noqa: F401  (register tables before create_all)
+from ext import billing, inbound, inventory, master, monitor, outbound, returns, vas
+
+ROUTERS = [master.router, inbound.router, outbound.router, returns.router, vas.router, inventory.router,
+           billing.router, monitor.router]
+
+
+def register(app: FastAPI) -> None:
+    for router in ROUTERS:
+        app.include_router(router)
+
+    @app.get("/pda", include_in_schema=False)
+    def pda_page():
+        return FileResponse("static/pda.html")
+
+    @app.get("/console", include_in_schema=False)
+    def console_page():
+        return FileResponse("static/console.html")
+
+    @app.get("/oms", include_in_schema=False)
+    def oms_page():
+        return FileResponse("static/oms.html")
+
+
+monitor_loop = monitor.monitor_loop

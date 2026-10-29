@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from passlib.context import CryptContext
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import (BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text,
+from sqlalchemy import (BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, Text,
                         UniqueConstraint, create_engine, inspect, or_, select, text, true, update)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -113,6 +113,19 @@ class SKU(Base):
     location: Mapped[str] = mapped_column(String(120), default="RECEIVING")
     on_hand: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    # Product master (overseas-warehouse grade): dimensions drive storage fees and pack checks,
+    # lot/expiry control drive receiving and FEFO allocation.
+    weight_g: Mapped[int] = mapped_column(Integer, default=0)
+    length_mm: Mapped[int] = mapped_column(Integer, default=0)
+    width_mm: Mapped[int] = mapped_column(Integer, default=0)
+    height_mm: Mapped[int] = mapped_column(Integer, default=0)
+    lot_control: Mapped[bool] = mapped_column(Boolean, default=False)
+    expiry_control: Mapped[bool] = mapped_column(Boolean, default=False)
+    min_shelf_life_days: Mapped[int] = mapped_column(Integer, default=0)
+    is_kit: Mapped[bool] = mapped_column(Boolean, default=False)
+    hazmat: Mapped[bool] = mapped_column(Boolean, default=False)
+    declared_value_minor: Mapped[int] = mapped_column(BigInteger, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
 class Operation(Base):
@@ -249,6 +262,9 @@ class WarehouseLocation(Base):
     priority: Mapped[int] = mapped_column(Integer, default=50)
     capacity_units: Mapped[int] = mapped_column(Integer, default=0)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # False = one SKU per bin (putaway into an occupied bin of another SKU is blocked).
+    allow_mixed_sku: Mapped[bool] = mapped_column(Boolean, default=True)
+    frozen: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class InventoryLot(Base):
@@ -264,6 +280,8 @@ class InventoryLot(Base):
     quantity: Mapped[int] = mapped_column(Integer, default=0)
     reserved_qty: Mapped[int] = mapped_column(Integer, default=0)
     stock_status: Mapped[str] = mapped_column(String(24), default="available")
+    expiry_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
+    hold_reason: Mapped[str] = mapped_column(String(240), default="")
 
 
 class ReplenishmentRule(Base):
@@ -290,6 +308,26 @@ class OMSOrder(Base):
     tracking_no: Mapped[str] = mapped_column(String(160), default="")
     wave_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    # b2c (一件代发) / b2b / fba / wfs / temu / transfer / self_pickup
+    order_type: Mapped[str] = mapped_column(String(20), default="b2c", index=True)
+    ship_to_street: Mapped[str] = mapped_column(String(240), default="")
+    ship_to_city: Mapped[str] = mapped_column(String(120), default="")
+    ship_to_zip: Mapped[str] = mapped_column(String(20), default="")
+    ship_to_state: Mapped[str] = mapped_column(String(80), default="")
+    ship_to_phone: Mapped[str] = mapped_column(String(40), default="")
+    ship_to_email: Mapped[str] = mapped_column(String(160), default="")
+    carrier_channel: Mapped[str] = mapped_column(String(60), default="")
+    platform_shipment_id: Mapped[str] = mapped_column(String(120), default="")  # FBA / WFS shipment id
+    priority: Mapped[int] = mapped_column(Integer, default=50)
+    intercept_status: Mapped[str] = mapped_column(String(20), default="none", index=True)  # none/requested/intercepted
+    hold_reason: Mapped[str] = mapped_column(String(240), default="")
+    cancel_reason: Mapped[str] = mapped_column(String(240), default="")
+    cutoff_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    packed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    shipped_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    expected_weight_g: Mapped[int] = mapped_column(Integer, default=0)
+    actual_weight_g: Mapped[int] = mapped_column(Integer, default=0)
+    box_count: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class OMSOrderLine(Base):
@@ -300,6 +338,7 @@ class OMSOrderLine(Base):
     sku: Mapped[str] = mapped_column(String(120), index=True)
     quantity: Mapped[int] = mapped_column(Integer)
     picked_qty: Mapped[int] = mapped_column(Integer, default=0)
+    packed_qty: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class OrderServiceProfile(Base):
@@ -345,7 +384,7 @@ class ChannelSyncEvent(Base):
     direction: Mapped[str] = mapped_column(String(12), index=True)
     event_type: Mapped[str] = mapped_column(String(40))
     external_ref: Mapped[str] = mapped_column(String(160), default="")
-    state: Mapped[str] = mapped_column(String(24), default="accepted", index=True)
+    state: Mapped[str] = mapped_column(String(40), default="accepted", index=True)
     payload_json: Mapped[str] = mapped_column(Text, default="{}")
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
@@ -971,13 +1010,18 @@ async def outbox_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(engine)
-    task = asyncio.create_task(outbox_loop())
+    ensure_added_columns()
+    tasks = [asyncio.create_task(outbox_loop())]
+    if os.getenv("WMS_DISABLE_MONITOR") != "1":
+        import ext
+        tasks.append(asyncio.create_task(ext.monitor_loop()))
     yield
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    for task in tasks:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="Segen WMS", version="0.1.0", lifespan=lifespan,
@@ -1015,7 +1059,7 @@ def login(body: Inbound, db: Session = Depends(db_session)):
 
 @app.get("/api/v1/me")
 def me(user: User = Depends(current_user), db: Session = Depends(db_session)):
-    return {"id": user.id, "username": user.username, "display_name": user.display_name, "role": user.role, "employee_no": user.employee_no, "tenant": db.get(Tenant, user.tenant_id).name}
+    return {"id": user.id, "username": user.username, "display_name": user.display_name, "role": user.role, "employee_no": user.employee_no, "client_code": user.client_code, "tenant": db.get(Tenant, user.tenant_id).name}
 
 
 @app.get("/api/v1/dashboard")
@@ -2870,7 +2914,10 @@ def confirm_pick(wave_id: str, body: PickIn, user: User = Depends(require_roles(
     if all(x.picked_qty == x.quantity for x in allocations):
         wave.status = "picked"
         for order in db.scalars(select(OMSOrder).where(OMSOrder.wave_id == wave.id)).all():
-            order.status = "picked"
+            # An order is picked only when every line is complete (a short-picked order stays in exception).
+            lines = db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == order.id)).all()
+            if order.status == "picking" and all(line.picked_qty >= line.quantity for line in lines):
+                order.status = "picked"
     try:
         db.commit()
     except IntegrityError:
@@ -2890,6 +2937,8 @@ def ship_oms_order(order_id: str, body: ShipOrderIn, user: User = Depends(requir
         raise HTTPException(404, "OMS order not found")
     if order.status != "picked":
         raise HTTPException(409, "All wave allocations must be picked before shipment")
+    if (order.intercept_status or "none") != "none":
+        raise HTTPException(409, "The client asked to intercept this order; do not ship it")
     # Claim the order atomically so two concurrent ship requests cannot both post stock.
     claimed = db.execute(update(OMSOrder).where(OMSOrder.id == order.id, OMSOrder.status == "picked")
         .values(status="shipped", tracking_no=body.tracking_no))
@@ -3039,12 +3088,44 @@ def seed_demo_data(user: User = Depends(require_roles("admin")), db: Session = D
             "DEMO connectors are templates only; add each provider's real credentials and mapping before live sync."]}
 
 
+def _sql_default(column, dialect_name: str) -> str:
+    default = column.default
+    if default is None or not getattr(default, "is_scalar", False):
+        return ""
+    value = default.arg
+    if isinstance(value, bool):
+        literal = ("1" if value else "0") if dialect_name == "sqlite" else ("TRUE" if value else "FALSE")
+    elif isinstance(value, (int, float)):
+        literal = str(value)
+    elif isinstance(value, str):
+        literal = "'" + value.replace("'", "''") + "'"
+    else:
+        return ""
+    return f" DEFAULT {literal}"
+
+
 def ensure_added_columns() -> None:
-    """create_all does not alter existing tables; add nullable columns introduced later."""
-    columns = {x["name"] for x in inspect(engine).get_columns("wms_channel_connectors")}
-    if "client_code" not in columns:
-        with engine.begin() as connection:
-            connection.execute(text("ALTER TABLE wms_channel_connectors ADD COLUMN client_code VARCHAR(100)"))
+    """create_all does not alter existing tables: add every column introduced later as a
+    nullable column with its scalar default, so existing warehouses upgrade in place."""
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            continue
+        present = {x["name"]: x for x in inspector.get_columns(table.name)}
+        for column in table.columns:
+            if column.name in present:
+                # Widen VARCHAR columns the model has since enlarged (only ever grows; SQLite ignores lengths).
+                old_len = getattr(present[column.name]["type"], "length", None)
+                new_len = getattr(column.type, "length", None)
+                if engine.dialect.name == "postgresql" and isinstance(column.type, String) and old_len and new_len and new_len > old_len:
+                    with engine.begin() as connection:
+                        connection.execute(text(f'ALTER TABLE {table.name} ALTER COLUMN {column.name} TYPE VARCHAR({new_len})'))
+                continue
+            column_type = column.type.compile(dialect=engine.dialect)
+            ddl = f'ALTER TABLE {table.name} ADD COLUMN {column.name} {column_type}{_sql_default(column, engine.dialect.name)}'
+            with engine.begin() as connection:
+                connection.execute(text(ddl))
 
 
 def bootstrap() -> None:
@@ -3090,6 +3171,9 @@ def seed_qa_data_on_boot() -> None:
             return
         result = seed_demo_data(admin, db)
         print(f"TEST WMS demo data seeded for tenant '{slug}': {len(result['orders'])} orders, {len(result['locations'])} locations.")
+
+import ext  # noqa: E402  (overseas-warehouse extension: /api/v2, PDA, console, client portal)
+ext.register(app)
 
 bootstrap()
 seed_qa_data_on_boot()
