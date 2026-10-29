@@ -27,6 +27,8 @@ class CommissionRecord(Base):
     # Client
     client_name: Mapped[str] = mapped_column(String(100), nullable=False)
     client_warehouse: Mapped[Optional[str]] = mapped_column(String(10))
+    # Customer master record whose issued invoices drive the monthly commission (name match as fallback).
+    customer_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("customers.id"), nullable=True, index=True)
     contract_no: Mapped[Optional[str]] = mapped_column(String(50))
     contract_start: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
 

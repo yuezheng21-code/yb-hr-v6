@@ -49,6 +49,10 @@ DEFAULTS: dict[str, Any] = {
     "timesheet_four_eyes": True,
     # Booking coordinates are removed after this many days (0 = keep); distance to the site is kept.
     "clock_location_retention_days": 90,
+    # Draft timesheets from complete clock-in/out days; breaks below § 4 ArbZG are booked at the
+    # statutory minimum ("statutory") or as recorded ("recorded").
+    "clock_auto_timesheets": True,
+    "auto_break_policy": "statutory",
     "invoice_payment_days": 14,
     # DATEV Buchungsstapel（EXTF）— 科目按税务师的 Kontenrahmen 配置
     "datev_berater_nr": "",
@@ -205,6 +209,8 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
         if isinstance(default, str):
             if not isinstance(v, str) or (not v.strip() and k in _REQUIRED_TEXT):
                 raise ValueError(f"{k} 不能为空")
+            if k == "auto_break_policy" and v.strip() not in {"statutory", "recorded"}:
+                raise ValueError("auto_break_policy 须为 statutory 或 recorded")
             if k == "holiday_state" and v.strip().upper() not in _BUNDESLAENDER:
                 raise ValueError("holiday_state 须为联邦州代码，如 NW、BY、HE")
             clean[k] = v.strip().upper() if k in {"holiday_state", "minimum_wage_scopes"} else v.strip()

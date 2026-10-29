@@ -148,3 +148,25 @@ def calculate_monthly(
     db.add(cm)
     record.total_pending = round(record.total_pending + amount, 2)
     return cm
+
+
+def invoiced_net(db: Session, record: CommissionRecord, period: str) -> tuple[float, list[str]]:
+    """Net amount invoiced to the referred client in a month (by issue date): issued and paid
+    invoices plus cancellations (Storno with negative net) and cancelled originals, so a
+    cancelled invoice nets to zero; pro-forma invoices are excluded."""
+    from backend.models.finance import Invoice
+
+    year, month = int(period[:4]), int(period[5:7])
+    start = date(year, month, 1)
+    end = _add_months(start, 1)
+    stmt = select(Invoice).where(
+        Invoice.invoice_no.is_not(None), Invoice.document_type != "proforma",
+        Invoice.status.in_(["issued", "paid", "cancelled"]),
+        Invoice.issue_date >= start, Invoice.issue_date < end,
+    )
+    if record.customer_id:
+        stmt = stmt.where(Invoice.customer_id == record.customer_id)
+    else:
+        stmt = stmt.where(func.lower(func.trim(Invoice.customer_name)) == (record.client_name or "").strip().lower())
+    invoices = db.scalars(stmt.order_by(Invoice.issue_date, Invoice.id)).all()
+    return round(sum(float(i.net or 0) for i in invoices), 2), [i.invoice_no for i in invoices]

@@ -98,6 +98,8 @@ class Timesheet(Base):
     reject_reason: Mapped[Optional[str]] = mapped_column(Text)
 
     notes: Mapped[Optional[str]] = mapped_column(Text)
+    # How the row came into being: manual / clock (drafted from clock bookings) / container
+    origin: Mapped[Optional[str]] = mapped_column(String(20), default="manual")
     # ArbZG findings recorded with the entry (JSON list) and the reason given when saving anyway
     arbzg_flags: Mapped[Optional[str]] = mapped_column(Text)
     arbzg_ack_reason: Mapped[Optional[str]] = mapped_column(String(500))

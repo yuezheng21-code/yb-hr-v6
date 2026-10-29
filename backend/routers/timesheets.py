@@ -8,6 +8,7 @@ from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Header
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
+from pydantic import BaseModel
 from sqlalchemy import select, func
 import csv, io, json, os, re
 from backend.database import get_db
@@ -134,6 +135,25 @@ def list_timesheets(
     if biz_line:
         stmt = stmt.where(Timesheet.biz_line == biz_line)
     return db.scalars(stmt.offset(skip).limit(limit)).all()
+
+
+class FromClockIn(BaseModel):
+    date_from: date
+    date_to: date
+
+
+@router.post("/from-clock")
+def drafts_from_clock(body: FromClockIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Create draft timesheets from complete clock-in/out days (employees in the caller's scope)."""
+    if user.role not in {"admin", "hr", "wh", "mgr"}:
+        raise HTTPException(403, "Forbidden")
+    if body.date_to < body.date_from or (body.date_to - body.date_from).days > 62:
+        raise HTTPException(400, "日期范围无效（最长 62 天）")
+    if body.date_to >= business_date():
+        raise HTTPException(400, "只能为已结束的日期生成（截至昨天）")
+    from backend.services.clock_drafts import draft_from_clock
+    ids = list(db.scalars(scoped_employees(select(Employee.id), user)).all())
+    return draft_from_clock(db, body.date_from, body.date_to, employee_ids=ids, actor=user.username)
 
 
 @router.get("/audit/verify")
