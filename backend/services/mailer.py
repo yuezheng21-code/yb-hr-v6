@@ -6,7 +6,9 @@ import smtplib
 from email.message import EmailMessage
 
 
-def send_password_reset_email(to_email: str | None, reset_url: str) -> None:
+def send_email(to_email: str | None, subject: str, body: str,
+               attachments: list[tuple[str, bytes, str]] | None = None) -> None:
+    """Send a plain-text e-mail; attachments are (filename, content, mime type)."""
     host = os.environ.get("SMTP_HOST", "").strip()
     sender = os.environ.get("SMTP_FROM", "").strip() or os.environ.get("SMTP_USER", "").strip()
     if not host or not sender or not to_email:
@@ -19,15 +21,13 @@ def send_password_reset_email(to_email: str | None, reset_url: str) -> None:
     if username and password and not (use_ssl or use_starttls):
         raise RuntimeError("SMTP authentication requires SSL or STARTTLS")
     message = EmailMessage()
-    message["Subject"] = "HR 系统管理员密码重置"
+    message["Subject"] = subject
     message["From"] = sender
     message["To"] = to_email
-    message.set_content(
-        "您好，\n\n"
-        "我们收到了 HR 系统密码重置请求。请在 30 分钟内打开以下链接设置新密码：\n"
-        f"{reset_url}\n\n"
-        "如果这不是您发起的请求，请忽略此邮件。\n"
-    )
+    message.set_content(body)
+    for filename, content, mime in attachments or []:
+        maintype, _, subtype = mime.partition("/")
+        message.add_attachment(content, maintype=maintype, subtype=subtype or "octet-stream", filename=filename)
     smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
     with smtp_cls(host, port, timeout=20) as smtp:
         if use_starttls and not use_ssl:
@@ -35,3 +35,14 @@ def send_password_reset_email(to_email: str | None, reset_url: str) -> None:
         if username:
             smtp.login(username, password)
         smtp.send_message(message)
+
+
+def send_password_reset_email(to_email: str | None, reset_url: str) -> None:
+    send_email(
+        to_email,
+        "HR 系统管理员密码重置",
+        "您好，\n\n"
+        "我们收到了 HR 系统密码重置请求。请在 30 分钟内打开以下链接设置新密码：\n"
+        f"{reset_url}\n\n"
+        "如果这不是您发起的请求，请忽略此邮件。\n",
+    )

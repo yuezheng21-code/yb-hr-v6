@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import WorkTimeEvidence from '../components/WorkTimeEvidence.jsx';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -112,9 +113,10 @@ export default function Timesheets({ token, user }) {
       const result = await api('/api/v1/timesheets/batch-approve', { method: 'POST', body: { ids: pending.map(r => r.id) }, token });
       load();
       const blocked = result.blocked_unverified || 0;
-      showToast(blocked
-        ? `已审批 ${result.approved} 条；${blocked} 条须完成工人、甲方、公司三方核验`
-        : `已批量审批 ${result.approved} 条`);
+      const fourEyes = result.blocked_four_eyes || 0;
+      showToast(`已审批 ${result.approved} 条`
+        + (blocked ? `；${blocked} 条须完成工人、甲方、公司三方核验` : '')
+        + (fourEyes ? `；${fourEyes} 条为本人录入或本人已做上一级审批，须由其他人审批（四眼原则）` : ''));
     } catch (e) { showToast(e.message, 'err'); }
   };
 
@@ -272,6 +274,8 @@ export default function Timesheets({ token, user }) {
           </div>
         </Modal>
       )}
+
+      {['admin', 'hr', 'fin', 'mgr', 'wh'].includes(user?.role) && <WorkTimeEvidence token={token} user={user} />}
     </div>
   );
 }
