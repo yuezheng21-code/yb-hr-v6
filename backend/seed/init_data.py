@@ -833,7 +833,8 @@ def seed_qa_lifecycle_data(db: Session, day: date, own_a: Employee, own_b: Emplo
     if overtime_rule is None:
         db.add(OvertimeMonthlyRule(
             employee_id=own_a.id, period=period, contracted_hours=173,
-            conversion_base=12, notes="TEST: 200 approved hours; 27 overtime hours × 12 points.",
+            settlement="points", conversion_base=12,
+            notes="TEST: 200 approved hours; 27 hours beyond the contract × 12 points.",
             created_by=actor, updated_by=actor,
         ))
     reward = db.scalar(select(MonthlyRewardPointAccrual).where(
@@ -848,13 +849,14 @@ def seed_qa_lifecycle_data(db: Session, day: date, own_a: Employee, own_b: Emplo
             calculated_by=actor, approved_by=actor, approved_at=now,
             decision_note="TEST-only; internal reward points, never payroll.",
         ))
+    # The 27 hours paid out as points leave the Zeitkonto, as an approval in the app would book it.
     if db.scalar(select(TimeAccountEntry.id).where(
         TimeAccountEntry.employee_id == own_a.id,
-        TimeAccountEntry.reason == f"TEST-QA overtime {period}",
+        TimeAccountEntry.reason == f"TEST-QA points conversion {period}",
     )) is None:
         db.add(TimeAccountEntry(
-            employee_id=own_a.id, entry_date=day, entry_type="overtime",
-            hours_delta=27, reason=f"TEST-QA overtime {period}",
+            employee_id=own_a.id, entry_date=day, entry_type="points_conversion",
+            hours_delta=-27, reason=f"TEST-QA points conversion {period}",
             status="approved", created_by=actor, approved_by=actor, approved_at=now,
         ))
 
