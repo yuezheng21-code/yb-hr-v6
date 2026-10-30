@@ -125,6 +125,10 @@ Environment for integrations: `WMS_PUBLIC_URL` (OAuth redirect `<url>/api/v2/pla
 
 The carrier and platform adapters follow the providers' published API contracts and are tested against recorded request / response shapes; each still needs a first run with real sandbox credentials before going live.
 
+### Full demo data and functional self-test
+
+Console → 账号 / ERP / 演示数据 → **灌入全量演示数据并自检** (`POST /api/v2/admin/demo-full`, admin) walks every business flow through the real API as admin, two workers and two clients, checks the error-proofing rules on the way (about 30 wrong actions that must be refused), leaves data in every state for demos and training, and finally verifies that book stock equals lot stock. All data belongs to the clients DEMO-EC / DEMO-TL, DEMO- locations and demo.* users (fresh passwords shown once per run), so real clients, default prices and stock are not touched. It can be run repeatedly; each run uses new document numbers.
+
 Stock always moves through `ext/common.py` (`stock_in`, `stock_out_lot`, `move_stock`), which keeps `SKU.on_hand`, lots and the operation ledger in step. Schema upgrades are additive and automatic at start-up (new columns are added, and VARCHAR columns are widened on PostgreSQL).
 
 ## Local run

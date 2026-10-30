@@ -188,6 +188,6 @@
     pending: '', on_hold: 'bad', ready_to_wave: 'info', picking: 'warn', picked: 'info', packing: 'warn', packed: 'info', shipped: 'ok',
     short_pick: 'bad', open: 'warn', resolved: 'ok', critical: 'bad', high: 'bad', medium: 'warn', low: '', posted: 'ok', voided: 'mute',
     expected: '', inspected: 'info', completed: 'ok', unclaimed: 'bad', intercepted: 'bad', handed_over: 'ok', issued: 'ok', matched: 'ok', recount: 'warn',
-    forecast: '', gated_in: 'warn', created: '', loaded: 'ok', void: 'mute', loading: 'warn', done: 'ok', active: 'warn', in_progress: 'warn', requested: ''};
+    forecast: '', gated_in: 'warn', pending_review: '', awaiting_replenishment: 'warn', released: 'info', created: '', loaded: 'ok', void: 'mute', loading: 'warn', done: 'ok', active: 'warn', in_progress: 'warn', requested: ''};
   window.W = W;
 })();

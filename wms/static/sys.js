@@ -111,7 +111,17 @@
       [u => act(u.active ? '停用' : '启用', async () => { if (await run(() => put(`/api/v2/users/${u.id}/active`, {active: !u.active}), '已更新')) SYS.settings(); }, u.active ? 'danger' : ''), '']])}</div>
     <div class="card"><h2>上游 ERP 连接</h2><p class="muted">ERP 下发作业指令用 X-API-Key；仓库作业事件通过同步队列回传 ERP。</p><div class="row" id="erpF"><label>ERP 仓库编码<input name="warehouse_code"></label><label>API Key（至少 20 位，加密保存）<input name="api_key" type="password"></label></div>${act('保存 ERP 连接', async () => { await run(() => put('/api/v1/settings/erp', form('#erpF')), '已保存'); })}
     <h3>同步队列（最近）</h3>${table(sync.slice(0, 200), [['operation_id', '事件'], [r => badge(r.state, {x: r.state === 'sent' ? 'ok' : r.state === 'blocked' ? 'bad' : 'warn'}), '状态'], ['attempts', '次数'], ['last_error', '错误'], [r => dt(r.sent_at), '发送'], [r => r.state !== 'sent' ? act('重试', async () => { if (await run(() => post(`/api/v1/erp-sync/${r.id}/retry`), '已重新排队')) SYS.settings(); }) : '', '']], {empty: '队列为空'})}</div>
-    <div class="card"><h2>演示数据</h2><p class="muted">在当前仓库添加带 DEMO- 前缀的练习数据（库位、批次、订单），可重复执行。</p>${act('添加演示数据', () => run(() => post('/api/v1/admin/demo-data'), '已添加'))}</div>`;
+    <div class="card"><h2>全量演示数据 + 功能自检</h2><p class="muted">按真实业务流程走一遍全部功能（入库、上架、各类订单、实时面单、交接、拦截、缺货、退货、换标、盘点、快拆、月台、开放 API、标签、计费、监控），并把各状态的数据留在系统里供演示和培训。全部数据属于客户 DEMO-EC / DEMO-TL、DEMO- 库位和 demo.* 账号，不影响真实客户、报价和库存；可重复执行。约需 10–60 秒。</p>
+    ${act('灌入全量演示数据并自检', SYS.demoFull, 'primary')} ${act('仅旧版练习数据', () => run(() => post('/api/v1/admin/demo-data'), '已添加'))}<div id="demoOut"></div></div>`;
+  };
+  SYS.demoFull = async () => {
+    if (!confirm('将在当前仓库创建 DEMO 客户、库位、账号和单据，并重置 demo.* 账号密码。继续？')) return;
+    $('#demoOut').innerHTML = '<div class="empty">正在执行全流程自检…</div>';
+    const r = await run(() => post('/api/v2/admin/demo-full'), x => `自检完成：通过 ${x.passed}，失败 ${x.failed}（${x.seconds}s）`);
+    if (!r) { $('#demoOut').innerHTML = ''; return; }
+    $('#demoOut').innerHTML = `<h3>结果：${badge('通过 ' + r.passed, {x: 'ok'})} ${r.failed ? badge('失败 ' + r.failed, {x: 'bad'}) : ''} <span class="muted">批次 ${esc(r.run_id)} · ${r.seconds}s</span></h3>`
+      + table(r.steps, [['group', '模块'], ['name', '检查项'], [x => x.ok ? badge('通过', {x: 'ok'}) : badge('失败', {x: 'bad'}), '结果'], ['detail', '说明'], [x => x.ms + ' ms', '耗时']])
+      + '<h3>演示账号（密码只显示这一次）</h3>' + table(r.accounts, [['username', '用户名'], ['role', '角色'], ['client_code', '客户'], [x => `<code style="user-select:all">${esc(x.password)}</code>`, '密码']]);
   };
   SYS.newUser = () => {
     modal(`<h3>新建账号</h3><div class="row" id="usF"><label>用户名<input name="username"></label><label>姓名<input name="display_name"></label><label>初始密码（至少 12 位）<input name="password" type="password"></label><label>角色<select name="role"><option value="worker">仓库员工（PDA）</option><option value="admin">管理员</option><option value="client">客户（OMS）</option></select></label><label>工号（员工必填）<input name="employee_no"></label><label>客户代码（客户账号必填）<input name="client_code"></label></div><button class="primary" id="usGo">创建</button>`);
