@@ -88,12 +88,16 @@ async function uploadApprovalAttachment(token, approvalId, file, fields) {
 function lifecycle(e, d, left, setTab) {
   const today = new Date().toISOString().slice(0, 10);
   const hasContract = d.contracts.length > 0, joined = !!e.join_date && e.join_date <= today;
+  const active = e.status === 'active' && !left;
   return [
     { label: '建档', state: 'done', sub: e.emp_no },
-    { label: '签合同', state: hasContract ? 'done' : 'cur', sub: hasContract ? `${d.contracts.length} 份` : '待签订', onClick: () => setTab('contracts') },
-    { label: '入职', state: joined ? 'done' : (hasContract || e.status === 'active') ? 'cur' : 'todo', sub: e.join_date || '入职日期未填', onClick: () => setTab('timeline') },
-    { label: '在职', state: left ? 'done' : (joined || e.status === 'active') ? 'cur' : 'todo', sub: d.active_contract ? `合同至 ${d.active_contract.end_date || '无固定期限'}` : (joined && !left ? '无生效合同' : ''), onClick: () => setTab('leaves') },
-    { label: '离职', state: left ? 'bad' : 'todo', sub: e.leave_date || '', onClick: () => setTab('timeline') },
+    // 断点: someone working without a contract, or an active record without a join date.
+    hasContract ? { label: '签合同', state: 'done', sub: `${d.contracts.length} 份`, onClick: () => setTab('contracts') }
+      : { label: '签合同', state: active ? 'bad' : 'cur', sub: active ? '在岗但无合同' : '待签订', onClick: () => setTab('contracts') },
+    joined ? { label: '入职', state: 'done', sub: e.join_date, onClick: () => setTab('timeline') }
+      : { label: '入职', state: active ? 'bad' : hasContract ? 'cur' : 'todo', sub: e.join_date || '入职日期未填', tag: active && !e.join_date ? '缺资料' : undefined, onClick: () => setTab('basic') },
+    { label: '在职', state: left ? 'done' : active ? 'cur' : 'todo', sub: d.active_contract ? `合同至 ${d.active_contract.end_date || '无固定期限'}` : '', onClick: () => setTab('leaves') },
+    { label: '离职', state: left ? 'done' : 'todo', sub: e.leave_date || '', onClick: () => setTab('timeline') },
   ];
 }
 

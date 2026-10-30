@@ -7,7 +7,7 @@
 </head>
 <body>
 <div class="top"><div><b>Segen WMS</b><small>海外仓管理后台 · 电脑端</small></div>
-  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#a9bfd9"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/oms" style="color:#fff;font-size:13px">客户 OMS</a><button id="logout" class="sm">退出</button></div></div>
+  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#9a9ea5"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/oms" style="color:#fff;font-size:13px">客户 OMS</a><button id="logout" class="sm">退出</button></div></div>
 <div id="root"></div>
 <template id="app">
 <div class="layout">
@@ -17,6 +17,7 @@
 </template>
 <dialog id="dlg"><div id="dlgBody"></div><div class="bar" style="justify-content:flex-end;margin:14px 0 0"><button onclick="dlg.close()">关闭</button></div></dialog>
 <script src="/static/v2.js"></script>
+<script src="/static/icons.js"></script>
 <script src="/static/tl.js"></script>
 <script src="/static/sys.js"></script>
 <script src="/static/int.js"></script>
@@ -41,9 +42,9 @@ views.dash = async () => {
   const m = (k, v) => `<div class="metric"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
   const o = d.orders || {};
   const i = d.inbound || {}, node = (label, n, v, extra = {}) => ({label, n: n || 0, v, state: n ? 'cur' : 'todo', ...extra});
-  main().innerHTML = `<div class="card"><div class="bar" style="margin:0"><h3 class="grow" style="margin:0">入库流程</h3><span class="muted">数字 = 停在这一步的单据，点节点去处理</span></div>
+  main().innerHTML = `<div class="card"><div class="bar" style="margin:0"><h3 class="grow" style="margin:0">入库流程</h3><span class="muted">数字 = 停在这一步的单据 · <b class="lg-jam">堵点</b> 积压最多 · <b class="lg-bad">断点</b> 已卡住 · 点节点去处理</span></div>
   ${W.flow([node('已预报', i.submitted, 'inbound'), node('已到货', i.arrived, 'inbound'), node('收货中', i.receiving, 'inbound'), node('待上架', d.putaway_open, 'putaway'), {label: '已完成', state: 'done', v: 'inbound', sub: (i.received || 0) + (i.closed || 0) + ' 单'}])}
-  <h3>出库流程</h3>${W.flow([node('待审', (o.pending || 0) + (o.on_hold || 0), 'orders', o.on_hold ? {state: 'bad', sub: '暂停 ' + o.on_hold} : {}), node('待拣货', (o.ready_to_wave || 0) + (o.picking || 0), 'waves'), node('待打包', d.to_pack, 'pack'), node('待交接', d.to_handover, 'manifest'), {label: '今日发货', state: 'done', v: 'orders', sub: d.shipped_today + ' 单'}])}</div>
+  <h3>出库流程</h3>${W.flow([node('待审', (o.pending || 0) + (o.on_hold || 0), 'orders', o.on_hold ? {state: 'bad', sub: '暂停 ' + o.on_hold} : {}), node('待拣货', (o.ready_to_wave || 0) + (o.picking || 0), 'waves', o.short_pick ? {state: 'bad', sub: '缺货 ' + o.short_pick} : {}), node('待打包', d.to_pack, 'pack'), node('待交接', d.to_handover, 'manifest'), {label: '今日发货', state: 'done', v: 'orders', sub: d.shipped_today + ' 单'}])}</div>
   <div class="metrics">${m('待审/暂停', (o.pending || 0) + ' / ' + (o.on_hold || 0))}${m('待拣货', (o.ready_to_wave || 0) + (o.picking || 0))}${m('待打包', d.to_pack ?? 0)}${m('待交接', d.to_handover ?? 0)}${m('今日发货', d.shipped_today)}${m('缺货', o.short_pick || 0)}${m('待上架任务', d.putaway_open ?? 0)}${m('未结异常', W.sum(d.exceptions_open))}</div>
   <div class="card"><div class="bar"><h3 style="margin:0" class="grow">各环节数量</h3>${admin ? act('立即运行监控巡检', async () => { const r = await run(() => post('/api/v2/monitors/run'), r => '巡检完成：' + JSON.stringify(r)); if (r) views.dash(); }) : ''}</div>
   ${table(Object.entries({订单: d.orders, 入库: d.inbound, 退货: d.returns, 增值: d.vas, 异常: d.exceptions_open}).flatMap(([k, v]) => Object.entries(v || {}).map(([s, n]) => ({k, s, n}))), [['k', '类型'], [r => badge(r.s, S), '状态'], ['n', '数量']])}</div>`;

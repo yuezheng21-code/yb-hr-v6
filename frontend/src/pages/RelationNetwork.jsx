@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../services/api.js';
+import { Building2, FileText, Handshake, Warehouse } from 'lucide-react';
 import { Loading } from '../components/Spinner.jsx';
 
 const KINDS = {
-  customer: { label: '客户', color: '#2563eb', col: 0, icon: '🏢' },
-  contract: { label: '合同 / 项目', color: '#7c3aed', col: 1, icon: '📄' },
-  warehouse: { label: '仓库', color: '#059669', col: 2, icon: '🏭' },
-  supplier: { label: '供应商（第三方用工）', color: '#ea580c', col: 3, icon: '🤝' },
+  customer: { label: '客户', color: '#3d5f86', col: 0, Icon: Building2 },
+  contract: { label: '合同 / 项目', color: '#6b5b95', col: 1, Icon: FileText },
+  warehouse: { label: '仓库', color: '#3f7d5a', col: 2, Icon: Warehouse },
+  supplier: { label: '供应商（第三方用工）', color: '#a8864f', col: 3, Icon: Handshake },
 };
 const COL_W = 250, ROW_H = 74, NODE_W = 200, NODE_H = 54;
 
@@ -64,7 +65,7 @@ export default function RelationNetwork({ token }) {
       {!data.nodes.length ? <div className="mz-empty">还没有客户、仓库或供应商数据</div> : (
         <div className="net-wrap">
           <div className="net" style={{ height, width: 4 * COL_W }} onPointerMove={onMove}>
-            {Object.entries(KINDS).map(([k, v]) => <div key={k} className="net-col" style={{ left: 20 + v.col * COL_W, color: v.color }}>{v.icon} {v.label}</div>)}
+            {Object.entries(KINDS).map(([k, v]) => <div key={k} className="net-col" style={{ left: 20 + v.col * COL_W }}>{v.label.toUpperCase()}</div>)}
             <svg className="net-svg" width={4 * COL_W} height={height}>
               {data.edges.map((e, i) => {
                 const a = pos[e.from], b = pos[e.to];
@@ -86,7 +87,7 @@ export default function RelationNetwork({ token }) {
                 <div key={n.id} className={`net-n${related && !related.has(n.id) ? ' dim' : ''}${focus === n.id ? ' focus' : ''}`}
                      style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H, '--c': k.color }}
                      onPointerDown={e => onDown(e, n.id)} onPointerUp={() => onUp(n.id)} title={n.label}>
-                  <span className="net-i">{k.icon}</span>
+                  <span className="net-i"><k.Icon size={18} strokeWidth={1.6} /></span>
                   <span className="net-t"><b>{n.label}</b>
                     <small>{n.kind === 'warehouse' ? `自有员工 ${n.own_staff || 0} 人` : n.kind === 'supplier'
                       ? `派驻 ${data.edges.filter(e => e.from === n.id).reduce((t, e) => t + (e.weight || 0), 0)} 人` : n.status || k.label}</small></span>

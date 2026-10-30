@@ -4,16 +4,15 @@
   const {$, $$, esc, get, put, run} = W;
   // [view, label, icon, adminOnly]
   const MODULES = [
-    ['总览', [['home', '应用中心', '🏠'], ['dash', '数据看板', '📊'], ['exc', '异常中心', '🚨']]],
-    ['入库', [['bookings', '入仓预约', '📅'], ['yard', '月台实时监控', '🚛'], ['inbound', '入库单 / 收货', '📥'], ['unplanned', '无预报来货', '❓'], ['putaway', '上架任务', '⬆️']]],
-    ['快拆 / 转运', [['tl', '快拆柜', '🚢'], ['tlplans', '出库计划', '🗺️'], ['tlloads', '装车记录', '🚚'], ['tlstats', '统计对比', '📈']]],
-    ['出库', [['orders', '订单 / 审单', '🧾'], ['waves', '波次拣货', '🛒'], ['pack', '打包复核', '📦'], ['manifest', '出库交接', '🤝']]],
-    ['逆向 & 增值', [['returns', '退货 / 无主件', '↩️'], ['vas', '增值服务', '🏷️']]],
-    ['库存', [['locmap', '库位架构图', '🏗️'], ['stock', '库存查询', '🔎'], ['invops', '移库 / 冻结 / 销毁', '🔀'], ['counts', '盘点', '📋'], ['flow', '盘点差异审核', '⚖️'], ['replenish', '拣货位补货', '🔁'], ['locations', '库位管理', '🗄️'], ['reports', '库龄 / 效期 / 流水', '⏳']]],
-    ['计费 & 主数据', [['clients', '客户 / 余额', '👥', 1], ['billing', '费用 / 账单', '💶', 1], ['prices', '报价 / 物流渠道', '💲', 1], ['skus', '商品资料', '🧸'], ['labels', '标签 / 打印机', '🖨️']]],
-    ['系统 / 集成', [['integrations', '物流商 / 平台 / 开放 API', '🔌', 1], ['tasks', 'ERP 作业指令', '📨'], ['bulk', '批量导入导出', '📤', 1], ['history', '作业记录', '🕘'], ['settings', '账号 / ERP / 演示数据', '⚙️', 1]]],
+    ['总览', [['home', '应用中心', 'layout-grid'], ['dash', '数据看板', 'chart-column'], ['exc', '异常中心', 'triangle-alert']]],
+    ['入库', [['bookings', '入仓预约', 'calendar-clock'], ['yard', '月台实时监控', 'truck'], ['inbound', '入库单 / 收货', 'package-plus'], ['unplanned', '无预报来货', 'circle-help'], ['putaway', '上架任务', 'arrow-up-to-line']]],
+    ['快拆 / 转运', [['tl', '快拆柜', 'container'], ['tlplans', '出库计划', 'route'], ['tlloads', '装车记录', 'forklift'], ['tlstats', '统计对比', 'chart-line']]],
+    ['出库', [['orders', '订单 / 审单', 'clipboard-list'], ['waves', '波次拣货', 'shopping-cart'], ['pack', '打包复核', 'package-check'], ['manifest', '出库交接', 'handshake']]],
+    ['逆向 & 增值', [['returns', '退货 / 无主件', 'undo-2'], ['vas', '增值服务', 'tag']]],
+    ['库存', [['locmap', '库位架构图', 'warehouse'], ['stock', '库存查询', 'search'], ['invops', '移库 / 冻结 / 销毁', 'arrow-left-right'], ['counts', '盘点', 'clipboard-check'], ['flow', '盘点差异审核', 'scale'], ['replenish', '拣货位补货', 'refresh-cw'], ['locations', '库位管理', 'layers'], ['reports', '库龄 / 效期 / 流水', 'hourglass']]],
+    ['计费 & 主数据', [['clients', '客户 / 余额', 'users', 1], ['billing', '费用 / 账单', 'receipt', 1], ['prices', '报价 / 物流渠道', 'badge-euro', 1], ['skus', '商品资料', 'box'], ['labels', '标签 / 打印机', 'printer']]],
+    ['系统 / 集成', [['integrations', '物流商 / 平台 / 开放 API', 'plug', 1], ['tasks', 'ERP 作业指令', 'send'], ['bulk', '批量导入导出', 'file-spreadsheet', 1], ['history', '作业记录', 'history'], ['settings', '账号 / ERP / 演示数据', 'settings', 1]]],
   ];
-  const COLORS = ['#2563eb', '#0891b2', '#7c3aed', '#ea580c', '#db2777', '#059669', '#ca8a04', '#64748b'];
   const BY_VIEW = Object.fromEntries(MODULES.flatMap(([, items]) => items.map(([v, label, icon, adminOnly]) => [v, {v, label, icon, adminOnly: !!adminOnly}])));
   let admin = false, show = null, saved = null, draft = null, dragging = null;
 
@@ -39,8 +38,8 @@
     const cur = location.hash.slice(1).split('?')[0], collapsed = getCollapsed();
     $('#side').innerHTML = visible(saved).map((g, gi) => {
       const open = g.items.includes(cur) || !collapsed[g.group] || window.innerWidth <= 820;
-      return `<div class="sgrp${open ? ' open' : ''}" style="--c:${COLORS[gi % COLORS.length]}"><button class="cap" data-g="${esc(g.group)}"><i></i>${esc(g.group)}<span>${g.items.length}</span><b>▾</b></button>` +
-        (open ? g.items.map(v => `<a data-v="${v}" class="${v === cur ? 'on' : ''}"><span class="ico">${BY_VIEW[v].icon}</span>${esc(BY_VIEW[v].label)}</a>`).join('') : '') + '</div>';
+      return `<div class="sgrp${open ? ' open' : ''}"><button class="cap" data-g="${esc(g.group)}"><i></i>${esc(g.group)}<span>${g.items.length}</span><b>▾</b></button>` +
+        (open ? g.items.map(v => `<a data-v="${v}" class="${v === cur ? 'on' : ''}"><span class="ico">${W.icon(BY_VIEW[v].icon, 16)}</span>${esc(BY_VIEW[v].label)}</a>`).join('') : '') + '</div>';
     }).join('');
     $$('#side a').forEach(a => a.onclick = () => show(a.dataset.v));
     $$('#side .cap').forEach(b => b.onclick = () => {
@@ -63,20 +62,20 @@
     const d = await get('/api/v2/dashboard').catch(() => ({}));
     const counts = badges(d), editing = draft !== null;
     const groups = editing ? draft : visible(saved);
-    const tile = (v, color) => {
+    const tile = (v) => {
       const m = BY_VIEW[v], n = counts[v];
-      return `<button class="tile25" style="--c:${color}" data-v="${v}" draggable="${editing}">
-        <span class="t-face"><span class="t-ico">${m.icon}</span>${n ? `<span class="t-badge${v === 'exc' ? ' bad' : ''}">${n}</span>` : ''}</span>
+      return `<button class="tile25" data-v="${v}" draggable="${editing}">
+        <span class="t-face">${W.icon(m.icon, 26)}${n ? `<span class="t-badge${v === 'exc' ? ' bad' : ''}">${n}</span>` : ''}</span>
         <span class="t-label">${esc(m.label)}</span></button>`;
     };
     $('#main').innerHTML = `<div class="bar"><div class="grow"><h2 style="margin:0">应用中心</h2>
       <div class="muted">${editing ? '把图标拖到别的分组或位置，保存后全仓库的菜单同步更新。' : admin ? '管理员可见全部功能，数字 = 正在等待处理的数量。' : '点图标进入，数字 = 正在等待处理的数量。'}</div></div>
       ${admin ? (editing ? `<button id="lgAdd">+ 新分组</button><button id="lgReset">恢复默认</button><button id="lgCancel">取消</button><button class="primary" id="lgSave">保存布局</button>`
         : `<button class="primary" id="lgEdit">编辑布局</button>`) : ''}</div>
-      ${groups.map((g, gi) => `<section class="tgroup${editing ? ' editing' : ''}" style="--c:${COLORS[gi % COLORS.length]}" data-g="${gi}">
+      ${groups.map((g, gi) => `<section class="tgroup${editing ? ' editing' : ''}" data-g="${gi}">
         <div class="tg-head">${editing ? `<input class="tg-name" data-g="${gi}" value="${esc(g.group)}" maxlength="20"><button class="sm" data-up="${gi}">↑</button><button class="sm" data-down="${gi}">↓</button>${g.items.length ? '' : `<button class="sm" data-del="${gi}">删除空分组</button>`}`
           : `<b>${esc(g.group)}</b>`}<span class="muted">${g.items.length} 项</span></div>
-        <div class="tgrid">${g.items.map(v => tile(v, COLORS[gi % COLORS.length])).join('')}${editing && !g.items.length ? '<div class="empty">把图标拖到这里</div>' : ''}</div></section>`).join('')}`;
+        <div class="tgrid">${g.items.map(v => tile(v)).join('')}${editing && !g.items.length ? '<div class="empty">把图标拖到这里</div>' : ''}</div></section>`).join('')}`;
     $$('#main .tile25').forEach(b => {
       b.onclick = () => { if (draft === null) show(b.dataset.v); };
       b.ondragstart = () => { dragging = b.dataset.v; b.classList.add('dragging'); };

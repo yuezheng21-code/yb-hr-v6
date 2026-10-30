@@ -189,12 +189,25 @@
     short_pick: 'bad', open: 'warn', resolved: 'ok', critical: 'bad', high: 'bad', medium: 'warn', low: '', posted: 'ok', voided: 'mute',
     expected: '', inspected: 'info', completed: 'ok', unclaimed: 'bad', intercepted: 'bad', handed_over: 'ok', issued: 'ok', matched: 'ok', recount: 'warn',
     forecast: '', gated_in: 'warn', pending_review: '', awaiting_replenishment: 'warn', released: 'info', created: '', loaded: 'ok', void: 'mute', loading: 'warn', done: 'ok', active: 'warn', in_progress: 'warn', requested: ''};
-  /* Flowchart: connected step nodes. steps = [{label, n?, sub?, state: 'done'|'cur'|'todo'|'bad', v?}]
+  /* Flowchart: every step is a node, connected left to right.
+     steps = [{label, n?, sub?, state: 'done'|'cur'|'todo'|'bad'|'jam', tag?, v?}]
+     done = passed · cur = work waiting here · bad = 断点 (flow stopped) · jam = 堵点 (work piling up).
      A node with `v` is clickable (data-flow-v) so a page can jump to the matching list. */
-  W.flow = function (steps) {
-    return '<div class="wflow">' + steps.map((st, i) => `${i ? `<div class="wf-link ${steps[i - 1].state === 'done' ? 'done' : ''}"></div>` : ''}
+  W.flow = function (steps, opts = {}) {
+    steps = W.markJam(steps, opts.jamAt);
+    return '<div class="wflow">' + steps.map((st, i) => {
+      const prev = steps[i - 1], tag = st.tag || (st.state === 'bad' ? '断点' : st.state === 'jam' ? '堵点' : '');
+      return `${i ? `<div class="wf-link ${prev.state === 'done' ? 'done' : ''} ${st.state === 'bad' ? 'broken' : ''}"><i></i></div>` : ''}
       <div class="wf-node ${st.state || 'todo'}${st.v ? ' click' : ''}" ${st.v ? `data-flow-v="${W.esc(st.v)}"` : ''}>
-        <div class="wf-dot">${st.state === 'done' ? '✓' : st.n != null ? W.esc(st.n) : i + 1}</div><div class="wf-l">${W.esc(st.label)}</div>${st.sub ? `<div class="wf-s">${W.esc(st.sub)}</div>` : ''}</div>`).join('') + '</div>';
+        <div class="wf-dot">${st.state === 'done' && st.n == null ? '✓' : st.n != null ? W.esc(st.n) : i + 1}</div>
+        <div class="wf-l">${W.esc(st.label)}</div>${st.sub ? `<div class="wf-s">${W.esc(st.sub)}</div>` : ''}${tag ? `<div class="wf-tag">${W.esc(tag)}</div>` : ''}</div>`;
+    }).join('') + '</div>';
+  };
+  // 堵点: among nodes with work waiting, the one holding the most (and at least jamAt, default 5) is marked.
+  W.markJam = function (steps, jamAt = 5) {
+    let max = -1, at = -1;
+    steps.forEach((st, i) => { if (st.state === 'cur' && Number(st.n) > max) { max = Number(st.n); at = i; } });
+    return steps.map((st, i) => i === at && max >= jamAt ? {...st, state: 'jam'} : st);
   };
   // Status → flow for a document whose statuses run in order.
   W.statusFlow = function (order, labels, current, bad) {
