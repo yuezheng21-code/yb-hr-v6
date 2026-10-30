@@ -459,6 +459,8 @@ def close_container(cid: str, body: CloseIn, user: User = Depends(require_roles(
             p.status = "void"
     c.status, c.closed_at, c.closed_by = "closed", utcnow(), user.id
     t = stats["total"]
+    from ext.openapi import emit
+    emit(db, user.tenant_id, c.client_code, "transload.closed", {"container_no": c.container_no, "by_dest": stats["by_dest"]})
     charge(db, user.tenant_id, c.client_code, "transload_pallet_in", t["received"], dedupe_key=f"tl-pallet-in:{c.id}",
            ref_type="transload", ref_id=c.id, ref_no=c.container_no, actor_id=user.id)
     charge(db, user.tenant_id, c.client_code, "transload_box", t["boxes_received"], dedupe_key=f"tl-box:{c.id}",
@@ -998,6 +1000,10 @@ def finish_loading(lid: str, body: FinishIn, user: User = Depends(require_roles(
         db.delete(pi)  # not loaded: free again for a later plan
     ld.status, ld.ended_at = "done", now
     plan.status, plan.done_at = "done", now
+    from ext.openapi import emit
+    emit(db, user.tenant_id, plan.client_code, "transload.loaded", {"load_no": ld.load_no, "plan_no": plan.plan_no, "dest": ld.dest,
+         "dock": ld.dock, "vehicle_no": ld.vehicle_no, "pallets": [db.get(HandlingUnit, i.hu_id).code for i in items],
+         "boxes": sum(i.boxes for i in items)})
     charge(db, user.tenant_id, plan.client_code, "transload_pallet_out", len(items), dedupe_key=f"tl-out:{ld.id}",
            ref_type="loading", ref_id=ld.id, ref_no=ld.load_no, actor_id=user.id)
     db.commit()

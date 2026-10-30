@@ -140,6 +140,9 @@ class CarrierChannel(Base):
     max_weight_g: Mapped[int] = mapped_column(Integer, default=31500)
     countries: Mapped[str] = mapped_column(String(400), default="")  # comma list, empty = any
     label_mode: Mapped[str] = mapped_column(String(20), default="upload")  # upload / generated / api
+    account_id: Mapped[str] = mapped_column(String(36), default="")  # carrier account used for live labels
+    service_code: Mapped[str] = mapped_column(String(80), default="")  # carrier product / service for that account
+    label_format: Mapped[str] = mapped_column(String(8), default="zpl")  # zpl / pdf
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -254,6 +257,8 @@ class Package(Base):
     height_mm: Mapped[int] = mapped_column(Integer, default=0)
     box_label: Mapped[str] = mapped_column(String(160), default="")  # FBA/WFS carton label id
     status: Mapped[str] = mapped_column(String(16), default="packed", index=True)  # packed / handed_over / voided
+    tracking_status: Mapped[str] = mapped_column(String(20), default="")  # carrier status (in_transit / delivered …)
+    tracked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     manifest_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -583,6 +588,147 @@ class LabelPrintJob(Base):
     reprint: Mapped[bool] = mapped_column(Boolean, default=False)
     reason: Mapped[str] = mapped_column(String(300), default="")
     created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Carrier integration (物流商对接) ────────────────────────────────────────────
+
+class CarrierAccount(Base):
+    __tablename__ = "wms_carrier_accounts"
+    __table_args__ = (UniqueConstraint("tenant_id", "code", name="uq_wms_carrier_account"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    code: Mapped[str] = mapped_column(String(60))
+    name: Mapped[str] = mapped_column(String(120), default="")
+    adapter: Mapped[str] = mapped_column(String(30))
+    client_code: Mapped[str] = mapped_column(String(100), default="")  # '' = warehouse account; else the client's own contract
+    environment: Mapped[str] = mapped_column(String(12), default="sandbox")  # sandbox / production
+    credentials_enc: Mapped[str] = mapped_column(Text, default="")
+    settings_json: Mapped[str] = mapped_column(Text, default="{}")
+    sender_json: Mapped[str] = mapped_column(Text, default="{}")  # ship-from address
+    bill_postage: Mapped[bool] = mapped_column(Boolean, default=True)  # re-bill postage to the client
+    markup_pct: Mapped[float] = mapped_column(Float, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_test_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_test_result: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LabelPurchase(Base):
+    """One live label request; the reference makes retries reuse a bought label instead of buying again."""
+    __tablename__ = "wms_label_purchases"
+    __table_args__ = (UniqueConstraint("tenant_id", "reference", name="uq_wms_label_ref"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    account_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_id: Mapped[str] = mapped_column(String(36), index=True)
+    package_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    reference: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)  # pending / bought / voided / failed / void_failed
+    tracking_no: Mapped[str] = mapped_column(String(160), default="")
+    carrier_shipment_id: Mapped[str] = mapped_column(String(160), default="")
+    label_format: Mapped[str] = mapped_column(String(8), default="")
+    cost_minor: Mapped[int] = mapped_column(BigInteger, default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TrackingEvent(Base):
+    __tablename__ = "wms_tracking_events"
+    __table_args__ = (UniqueConstraint("package_id", "at", "description", name="uq_wms_track_event"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    package_id: Mapped[str] = mapped_column(String(36), index=True)
+    at: Mapped[str] = mapped_column(String(40), default="")
+    status: Mapped[str] = mapped_column(String(20), default="")
+    description: Mapped[str] = mapped_column(String(300), default="")
+    location: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Open API for ERPs / webhooks (开放 API) ───────────────────────────────────
+
+class ApiKey(Base):
+    """Per-client API key; only a SHA-256 hash is stored. Calls run as the key's service user."""
+    __tablename__ = "wms_api_keys"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), index=True)
+    name: Mapped[str] = mapped_column(String(120), default="")
+    prefix: Mapped[str] = mapped_column(String(16), index=True)
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    service_user_id: Mapped[str] = mapped_column(String(36))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WebhookSubscription(Base):
+    __tablename__ = "wms_webhook_subscriptions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), index=True)
+    url: Mapped[str] = mapped_column(String(500))
+    events: Mapped[str] = mapped_column(String(1000), default="*")  # comma list or *
+    secret_enc: Mapped[str] = mapped_column(Text, default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WebhookDelivery(Base):
+    __tablename__ = "wms_webhook_deliveries"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    subscription_id: Mapped[str] = mapped_column(String(36), index=True)
+    event: Mapped[str] = mapped_column(String(60))
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)  # pending / sent / failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    response_code: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# ── Marketplace / shop connections (平台店铺授权) ──────────────────────────────
+
+class PlatformConnection(Base):
+    __tablename__ = "wms_platform_connections"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), index=True)
+    platform: Mapped[str] = mapped_column(String(30))
+    shop_name: Mapped[str] = mapped_column(String(160), default="")
+    region: Mapped[str] = mapped_column(String(40), default="")  # marketplace / site / shop domain
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending / active / error / disabled
+    credentials_enc: Mapped[str] = mapped_column(Text, default="")  # app keys, tokens (encrypted JSON)
+    settings_json: Mapped[str] = mapped_column(Text, default="{}")  # channel code, order types, sync options
+    oauth_state: Mapped[str] = mapped_column(String(80), default="", index=True)
+    token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    sync_cursor: Mapped[str] = mapped_column(String(80), default="")
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PlatformTask(Base):
+    """Outbound sync to a platform (shipment confirmation with tracking), retried with backoff."""
+    __tablename__ = "wms_platform_tasks"
+    __table_args__ = (UniqueConstraint("connection_id", "kind", "order_id", name="uq_wms_platform_task"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    connection_id: Mapped[str] = mapped_column(String(36), index=True)
+    kind: Mapped[str] = mapped_column(String(30))  # confirm_shipment / cancel
+    order_id: Mapped[str] = mapped_column(String(36), index=True)
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)  # pending / done / failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 def _apply_scalar_defaults(target, args, kwargs):

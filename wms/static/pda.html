@@ -33,7 +33,8 @@ const flows = {
   receive: {t: '收货', fn: receive}, putaway: {t: '上架', fn: putaway}, pick: {t: '拣货', fn: pick}, pack: {t: '打包复核', fn: pack},
   load: {t: '装车交接', fn: load}, move: {t: '移库', fn: move}, count: {t: '盘点', fn: count}, ret: {t: '退件签收/质检', fn: ret},
   tlgate: {t: '快拆 收柜/结柜', fn: tlGate}, tlrecv: {t: '快拆 扫码收货/上架', fn: tlRecv}, tlload: {t: '快拆 装车出库', fn: tlLoad},
-  unplanned: {t: '无预报来货登记', fn: unplanned}, look: {t: '扫码查询', fn: look},
+  unplanned: {t: '无预报来货登记', fn: unplanned}, yard: {t: '车辆到场 / 垛口', fn: yardFlow}, tasks: {t: 'ERP 作业指令', fn: tasksFlow},
+  look: {t: '扫码查询', fn: look},
 };
 home = () => screen('PDA', '<div class="tiles">' + Object.entries(flows).map(([k, f]) => `<button data-f="${k}">${f.t}</button>`).join('') + '</div>');
 
@@ -173,11 +174,11 @@ function packOrder(o) {
   const label = ['fba', 'wfs', 'temu'].includes(o.order_type);
   screen('打包 ' + o.external_ref, `<div class="list">${o.lines.map(l => `<div class="it"><b>${esc(l.sku)}</b> ${l.packed_qty}/${l.quantity} ${l.packed_qty >= l.quantity ? '✓' : ''}</div>`).join('')}</div>
   ${left ? `<div class="step cur"><div class="hint">逐件扫商品 <small>还差 ${left} 件</small></div><input id="sku"></div>` : `
-  <div class="step"><div class="hint">称重 g</div><input id="wt" type="number" inputmode="numeric"></div><div class="step"><div class="hint">扫面单 / 运单号</div><input id="trk"></div>
+  <div class="step"><div class="hint">称重 g</div><input id="wt" type="number" inputmode="numeric"></div><div class="step"><div class="hint">扫面单 / 运单号 <small>实时面单渠道留空，系统自动下单打印</small></div><input id="trk"></div>
   ${label ? '<div class="step"><div class="hint">扫箱标（FBA/WFS/TEMU 必填）</div><input id="lbl"></div>' : ''}<button class="primary big" id="go">生成包裹</button>`}<button class="big" id="re">重新打包</button>`);
   onEnter('#sku', async (v, el) => { const r = await run(() => post(`/api/v2/orders/${o.id}/pack-scan`, {event_id: uid(), sku: v})); if (!r) return fail(el); packOrder(r); });
   onEnter('#wt', () => $('#trk').focus()); onEnter('#trk', () => label ? $('#lbl').focus() : $('#go').click());
-  if ($('#go')) $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/orders/${o.id}/packages`, {tracking_no: $('#trk').value.trim(), weight_g: Number($('#wt').value || 0), box_label: label ? $('#lbl').value.trim() : '', last_package: true}), '包裹完成，放到交接区'); if (r) pack(); else fail($('#wt')); };
+  if ($('#go')) $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/orders/${o.id}/packages`, {tracking_no: $('#trk').value.trim(), weight_g: Number($('#wt').value || 0), box_label: label ? $('#lbl').value.trim() : '', last_package: true}), x => '包裹完成 ' + (x.packages.filter(p => p.status !== 'voided').pop()?.tracking_no || '') + '，放到交接区'); if (r) { const p = r.packages.filter(x => x.status !== 'voided').pop(); if (p && !$('#trk').value.trim()) await run(() => W.printLabels(`/api/v2/packages/${p.id}/label`, {name: p.tracking_no})); pack(); } else fail($('#wt')); };
   $('#re').onclick = async () => { if (confirm('清空已扫商品，重新打包？') && await run(() => post(`/api/v2/orders/${o.id}/repack`), '已清空')) packOrder(await get('/api/v2/pack/order/' + encodeURIComponent(o.external_ref))); };
 }
 
@@ -352,6 +353,27 @@ function unplanned() {
     const ids = await photosFor([['unplanned', '来货照片（含面单/唛头）']]); if (!ids) return;
     if (await run(() => post('/api/v2/inbound/unplanned', {reference: $('#ref').value.trim(), carrier: $('#car').value.trim(), boxes: Number($('#bx').value || 0), pallets: Number($('#pl').value || 0), notes: $('#nt').value.trim(), photo_ids: ids}), x => '已登记 ' + x.asn_no)) home();
   };
+}
+
+/* ── 车辆到场 / 垛口 ── */
+async function yardFlow() {
+  const from = new Date(); from.setHours(0, 0, 0, 0); const to = new Date(from); to.setDate(to.getDate() + 2);
+  const appts = (await get(`/api/v1/yard/appointments?from_at=${encodeURIComponent(from.toISOString())}&to_at=${encodeURIComponent(to.toISOString())}`)).filter(a => ['scheduled', 'arrived', 'unloading'].includes(a.status));
+  const next = {scheduled: ['arrive', '登记到场'], arrived: ['assign', '分配垛口'], unloading: ['complete', '卸货完成 / 释放垛口']};
+  screen('车辆到场 / 垛口', `<div class="list">${appts.map(a => `<div class="it" data-id="${a.id}" data-s="${a.status}"><b>${esc(a.vehicle_no)}</b> ${esc(a.container_no)}<div class="muted">${esc(a.appointment_no)} · ${new Date(a.scheduled_start).toLocaleString('zh-CN', {hour12: false})} · ${esc(a.status)} ${esc(a.dock_code || '')}</div><button class="sm primary" style="margin-top:6px">${next[a.status][1]}</button></div>`).join('') || '<div class="empty">今天和明天没有待处理的预约</div>'}</div>`);
+  $$('.it').forEach(x => x.querySelector('button').onclick = async () => {
+    const step = next[x.dataset.s][0];
+    if (step === 'assign') { const d = prompt('扫描 / 输入垛口编码'); if (!d) return; if (await run(() => post(`/api/v1/yard/appointments/${x.dataset.id}/assign-dock`, {dock_code: d.trim()}), '已分配垛口')) yardFlow(); return; }
+    if (await run(() => post(`/api/v1/yard/appointments/${x.dataset.id}/${step}`), '已更新')) yardFlow();
+  });
+}
+
+/* ── ERP 作业指令 ── */
+async function tasksFlow() {
+  const rows = (await get('/api/v1/tasks')).filter(t => !['completed', 'cancelled'].includes(t.status));
+  const next = {released: [['accepted', '接单']], accepted: [['in_progress', '开始']], in_progress: [['completed', '完成'], ['exception', '报异常']]};
+  screen('ERP 作业指令', `<div class="list">${rows.map(t => `<div class="it"><b>${esc(t.external_ref)}</b> ${esc(t.kind)} · ${esc(t.status)}<div class="muted">${esc(t.client_code)} · 优先级 ${t.priority}${t.due_at ? ' · 截止 ' + new Date(t.due_at).toLocaleString('zh-CN', {hour12: false}) : ''}</div><div class="bar" style="margin:6px 0 0">${(next[t.status] || []).map(([s, l]) => `<button class="sm" data-t="${t.id}" data-s="${s}">${l}</button>`).join('')}</div></div>`).join('') || '<div class="empty">没有待办指令</div>'}</div>`);
+  $$('[data-t]').forEach(b => b.onclick = async () => { const note = b.dataset.s === 'exception' ? prompt('异常原因') : ''; if (note === null) return; if (await run(() => post(`/api/v1/tasks/${b.dataset.t}/transition`, {status: b.dataset.s, note: note || ''}), '已更新')) tasksFlow(); });
 }
 
 (async () => {

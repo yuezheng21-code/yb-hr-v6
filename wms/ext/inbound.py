@@ -258,6 +258,8 @@ def arrive_inbound(inbound_id: str, body: ArriveIn, user: User = Depends(require
         raise_exception(db, user.tenant_id, "inbound_seal", f"{row.asn_no}: seal {body.seal_no or '?'} broken on arrival",
             dedupe_key=f"inbound-seal:{row.id}", ref_type="inbound", ref_id=row.id, ref_no=row.asn_no,
             client_code=row.client_code, needs_client=True, severity="critical")
+    from ext.openapi import emit
+    emit(db, user.tenant_id, row.client_code, "inbound.arrived", {"asn_no": row.asn_no, "boxes_received": row.boxes_received})
     if row.inbound_type == "container":
         fee = {"20GP": "inbound_container_20", "45HQ": "inbound_container_45"}.get(row.container_size, "inbound_container_40")
         charge(db, user.tenant_id, row.client_code, fee, 1, dedupe_key=f"inbound-container:{row.id}",
@@ -428,6 +430,9 @@ def finish_receiving(inbound_id: str, body: Optional[FinishIn] = None, user: Use
         charge(db, user.tenant_id, row.client_code, "inbound_box", row.boxes_received, dedupe_key=f"inbound-box:{row.id}",
                ref_type="inbound", ref_id=row.id, ref_no=row.asn_no, actor_id=user.id)
     _close_if_put_away(db, row)
+    from ext.openapi import emit
+    emit(db, user.tenant_id, row.client_code, "inbound.received", {"asn_no": row.asn_no, "discrepancies": report,
+         "lines": [{"sku": x.sku, "expected": x.expected_qty, "received": x.received_qty, "damaged": x.damaged_qty} for x in lines]})
     db.commit()
     return {**inbound_dict(db, row, detail=True), "discrepancies": report}
 
@@ -439,6 +444,8 @@ def _close_if_put_away(db: Session, row: InboundOrder) -> None:
         PutawayTask.source_id == row.id, PutawayTask.status == "open").limit(1))
     if not open_tasks:
         row.status, row.closed_at = "closed", utcnow()
+        from ext.openapi import emit
+        emit(db, row.tenant_id, row.client_code, "inbound.closed", {"asn_no": row.asn_no})
 
 
 # ── Putaway (上架) ────────────────────────────────────────────────────────────

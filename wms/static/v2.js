@@ -105,6 +105,11 @@
       opt.body ? {'Content-Type': 'application/json'} : {}), body: opt.body ? JSON.stringify(opt.body) : undefined});
     if (!res.ok) { let m = res.status; try { const d = await res.json(); m = d.detail || m; } catch (e) { /* not json */ } throw new Error(typeof m === 'string' ? m : JSON.stringify(m)); }
     const type = res.headers.get('content-type') || '';
+    if (/application\/pdf|image\//.test(type)) {  // carrier labels: open for printing with the OS driver
+      const w = window.open(URL.createObjectURL(await res.blob()), '_blank');
+      if (!w) throw new Error('浏览器拦截了弹窗，请允许本站弹出窗口后重试');
+      return 'html';
+    }
     const text = await res.text();
     if (type.includes('text/html')) {
       const w = window.open(URL.createObjectURL(new Blob([text], {type: 'text/html'})), '_blank');

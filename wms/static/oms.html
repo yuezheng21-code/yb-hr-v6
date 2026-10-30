@@ -13,6 +13,7 @@
 <nav class="side" id="side">
   <div class="cap">总览</div><a data-v="dash">首页 / 余额</a><a data-v="exc">待我处理</a>
   <div class="cap">业务</div><a data-v="products">商品</a><a data-v="inbound">入库预报</a><a data-v="orders">出库订单</a><a data-v="unplanned">无预报来货认领</a><a data-v="returns">退货 / 认领</a><a data-v="vas">增值服务</a>
+  <div class="cap">对接</div><a data-v="shops">店铺授权</a><a data-v="openapi">ERP / 开放 API</a><a data-v="carriers">自有物流账号</a>
   <div class="cap">快拆 / 转运</div><a data-v="tl">快拆柜预报</a><a data-v="tlplans">出库计划</a><a data-v="tlloads">装车记录</a><a data-v="tlstats">统计对比</a>
   <div class="cap">库存 & 账务</div><a data-v="stock">库存 / 库龄 / 效期</a><a data-v="fees">费用 / 账单</a>
 </nav>
@@ -22,6 +23,7 @@
 <dialog id="dlg"><div id="dlgBody"></div><div class="bar" style="justify-content:flex-end;margin:14px 0 0"><button onclick="dlg.close()">关闭</button></div></dialog>
 <script src="/static/v2.js"></script>
 <script src="/static/tl.js"></script>
+<script src="/static/int.js"></script>
 <script>
 const {$, $$, esc, get, post, put, run, table, badge, form, money, dt, uid} = W;
 const S = W.statusMap;
@@ -104,6 +106,9 @@ function claimUnplanned(x) {
     if (await run(() => post(`/api/v2/inbound/unplanned/${x.id}/claim`, {reference: $('#cuR').value, lines}), '已认领，仓库将开始收货')) { dlg.close(); views.unplanned(); }
   };
 }
+views.shops = () => INT.page('shops');
+views.openapi = () => INT.page('api');
+views.carriers = () => INT.page('carriers');
 views.tl = () => TL.containers();
 views.tlplans = () => TL.plans();
 views.tlloads = () => TL.loads();
@@ -213,7 +218,8 @@ async function show(v) {
   const me = await W.boot($('#root'), ['client', 'admin'], 'Segen OMS 客户门户');
   $('#root').innerHTML = $('#app').innerHTML; $('#who').textContent = me.display_name + (me.client_code ? ' · ' + me.client_code : '');
   $$('#side a').forEach(a => a.onclick = () => show(a.dataset.v)); $('#logout').onclick = W.logout;
-  show(views[location.hash.slice(1)] ? location.hash.slice(1) : 'dash');
+  const h = location.hash.slice(1).split('?')[0];
+  show(views[h] ? h : 'dash');
 })();
 </script>
 </body>

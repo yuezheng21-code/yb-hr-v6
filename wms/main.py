@@ -125,6 +125,8 @@ class SKU(Base):
     is_kit: Mapped[bool] = mapped_column(Boolean, default=False)
     hazmat: Mapped[bool] = mapped_column(Boolean, default=False)
     declared_value_minor: Mapped[int] = mapped_column(BigInteger, default=0)
+    hs_code: Mapped[str] = mapped_column(String(20), default="")  # customs tariff number for non-EU labels
+    origin_country: Mapped[str] = mapped_column(String(2), default="")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -319,6 +321,9 @@ class OMSOrder(Base):
     carrier_channel: Mapped[str] = mapped_column(String(60), default="")
     platform_shipment_id: Mapped[str] = mapped_column(String(120), default="")  # FBA / WFS shipment id
     priority: Mapped[int] = mapped_column(Integer, default=50)
+    source_connection_id: Mapped[str] = mapped_column(String(36), default="", index=True)  # platform shop it came from
+    platform_order_id: Mapped[str] = mapped_column(String(120), default="")  # order id on that platform
+    platform_meta: Mapped[str] = mapped_column(Text, default="")  # platform line ids / marketplace for the shipment confirmation
     intercept_status: Mapped[str] = mapped_column(String(20), default="none", index=True)  # none/requested/intercepted
     hold_reason: Mapped[str] = mapped_column(String(240), default="")
     cancel_reason: Mapped[str] = mapped_column(String(240), default="")
@@ -1015,6 +1020,7 @@ async def lifespan(app: FastAPI):
     if os.getenv("WMS_DISABLE_MONITOR") != "1":
         import ext
         tasks.append(asyncio.create_task(ext.monitor_loop()))
+        tasks.append(asyncio.create_task(ext.integration_loop()))
     yield
     for task in tasks:
         task.cancel()
@@ -1031,7 +1037,8 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 
 @app.get("/", include_in_schema=False)
 def ui():
-    return FileResponse("static/index.html")
+    """Single sign-in for the integrated system; each role is sent to its front end."""
+    return FileResponse("static/home.html")
 
 
 @app.get("/healthz")
@@ -2975,6 +2982,15 @@ def ship_oms_order(order_id: str, body: ShipOrderIn, user: User = Depends(requir
         if result.rowcount != 1:
             db.rollback()
             raise HTTPException(409, f"Insufficient total stock for {line.sku}")
+    # Same downstream effects as the v2 handover: outbound fee, upstream event, platform tracking push.
+    from ext.common import charge
+    from ext.openapi import emit
+    from ext.platforms import queue_shipment_confirmation
+    charge(db, user.tenant_id, order.client_code, "outbound_order", 1, dedupe_key=f"outbound-order:{order.id}",
+           ref_type="order", ref_id=order.id, ref_no=order.external_ref, actor_id=user.id)
+    emit(db, user.tenant_id, order.client_code, "order.shipped", {"order_ref": order.external_ref, "status": "shipped",
+         "parcels": [{"tracking_no": body.tracking_no, "carrier": ""}] if body.tracking_no else []})
+    queue_shipment_confirmation(db, order)
     try:
         db.commit()
     except IntegrityError:

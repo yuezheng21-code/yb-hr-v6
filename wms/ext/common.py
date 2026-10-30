@@ -242,6 +242,10 @@ def raise_exception(db: Session, tenant_id: str, category: str, message: str, *,
         needs_client=needs_client)
     db.add(row)
     db.flush()
+    if needs_client and client_code:
+        from ext.openapi import emit
+        emit(db, tenant_id, client_code, "exception.created", {"id": row.id, "category": category, "ref_no": ref_no,
+             "message": message[:1000], "severity": severity})
     return row
 
 
@@ -264,6 +268,7 @@ FEE_CODES = {
     "transload_container_40": "快拆 40尺柜拆柜费", "transload_container_45": "快拆 45尺柜拆柜费",
     "transload_pallet_in": "快拆入库费 / 托", "transload_box": "快拆入库费 / 箱", "transload_pallet_out": "快拆装车费 / 托",
     "transload_pallet_day": "快拆仓租 / 托·天（超免堆期）", "vas_label": "贴标费 / 张",
+    "carrier_postage": "物流运费（面单）",
 }
 
 

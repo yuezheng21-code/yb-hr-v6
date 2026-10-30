@@ -7,18 +7,19 @@
 </head>
 <body>
 <div class="top"><div><b>Segen WMS</b><small>海外仓管理后台 · 电脑端</small></div>
-  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#a9bfd9"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/" style="color:#fff;font-size:13px">旧版</a><button id="logout" class="sm">退出</button></div></div>
+  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#a9bfd9"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/oms" style="color:#fff;font-size:13px">客户 OMS</a><button id="logout" class="sm">退出</button></div></div>
 <div id="root"></div>
 <template id="app">
 <div class="layout">
 <nav class="side" id="side">
   <div class="cap">总览</div><a data-v="dash">看板</a><a data-v="exc">异常中心</a>
-  <div class="cap">入库</div><a data-v="inbound">入库单 / 收货</a><a data-v="unplanned">无预报来货</a><a data-v="putaway">上架任务</a>
+  <div class="cap">入库</div><a data-v="inbound">入库单 / 收货</a><a data-v="unplanned">无预报来货</a><a data-v="putaway">上架任务</a><a data-v="yard">月台 / 车辆预约</a>
   <div class="cap">快拆 / 转运</div><a data-v="tl">快拆柜</a><a data-v="tlplans">出库计划</a><a data-v="tlloads">装车记录</a><a data-v="tlstats">统计对比</a>
   <div class="cap">出库</div><a data-v="orders">订单 / 审单</a><a data-v="waves">波次拣货</a><a data-v="pack">打包复核</a><a data-v="manifest">出库交接</a>
   <div class="cap">逆向 & 增值</div><a data-v="returns">退货 / 无主件</a><a data-v="vas">增值服务</a>
-  <div class="cap">库存</div><a data-v="stock">库存查询</a><a data-v="invops">移库 / 冻结 / 销毁</a><a data-v="counts">盘点</a><a data-v="reports">库龄 / 效期 / 流水</a>
+  <div class="cap">库存</div><a data-v="stock">库存查询</a><a data-v="invops">移库 / 冻结 / 销毁</a><a data-v="counts">盘点</a><a data-v="flow">盘点差异审核</a><a data-v="replenish">拣货位补货</a><a data-v="locations">库位管理</a><a data-v="reports">库龄 / 效期 / 流水</a>
   <div class="cap admin-only">计费 & 主数据</div><a data-v="clients" class="admin-only">客户 / 余额</a><a data-v="billing" class="admin-only">费用 / 账单</a><a data-v="prices" class="admin-only">报价 / 物流渠道</a><a data-v="skus">商品资料</a><a data-v="labels">标签 / 打印机</a>
+  <div class="cap">系统 / 集成</div><a data-v="integrations" class="admin-only">物流商 / 平台 / 开放 API</a><a data-v="tasks">ERP 作业指令</a><a data-v="bulk" class="admin-only">批量导入导出</a><a data-v="history">作业记录</a><a data-v="settings" class="admin-only">账号 / ERP / 演示数据</a>
 </nav>
 <main id="main"></main>
 </div>
@@ -26,6 +27,8 @@
 <dialog id="dlg"><div id="dlgBody"></div><div class="bar" style="justify-content:flex-end;margin:14px 0 0"><button onclick="dlg.close()">关闭</button></div></dialog>
 <script src="/static/v2.js"></script>
 <script src="/static/tl.js"></script>
+<script src="/static/sys.js"></script>
+<script src="/static/int.js"></script>
 <script>
 const {$, $$, esc, api, get, post, put, run, table, badge, form, money, dt, uid} = W;
 const S = W.statusMap;
@@ -189,11 +192,11 @@ async function loadPack() {
   $('#pkBody').innerHTML = `<h3>${esc(o.external_ref)} ${badge(o.status, S)} · ${esc(o.order_type)} · ${esc(o.carrier_channel)}</h3>
   ${table(o.lines, [['sku', 'SKU'], ['quantity', '应装'], ['packed_qty', '已扫'], [l => l.packed_qty >= l.quantity ? badge('✓', {x: 'ok'}) : badge('差 ' + (l.quantity - l.packed_qty), {x: 'warn'}), '']])}
   <div class="bar" style="margin-top:12px"><input id="pkSku" placeholder="逐件扫描商品条码" class="grow"><input id="pkQty" type="number" value="1" style="width:90px;min-width:0"></div>
-  <div class="row" id="pkgF" style="margin-top:8px"><label>运单号<input name="tracking_no"></label><label>重量 g（称重）<input name="weight_g" type="number"></label><label>长 mm<input name="length_mm" type="number"></label><label>宽 mm<input name="width_mm" type="number"></label><label>高 mm<input name="height_mm" type="number"></label>${needsLabel ? '<label>箱标（FBA/WFS/TEMU 必填）<input name="box_label"></label>' : ''}<label>超重放行原因（管理员）<input name="weight_override_reason"></label><label class="chk"><input type="checkbox" name="last_package" checked>最后一箱</label></div>
+  <div class="row" id="pkgF" style="margin-top:8px"><label>运单号（实时面单渠道留空）<input name="tracking_no"></label><label>重量 g（称重）<input name="weight_g" type="number"></label><label>长 mm<input name="length_mm" type="number"></label><label>宽 mm<input name="width_mm" type="number"></label><label>高 mm<input name="height_mm" type="number"></label>${needsLabel ? '<label>箱标（FBA/WFS/TEMU 必填）<input name="box_label"></label>' : ''}<label>超重放行原因（管理员）<input name="weight_override_reason"></label><label class="chk"><input type="checkbox" name="last_package" checked>最后一箱</label></div>
   <div class="bar">${act(left ? `还差 ${left} 件` : '生成包裹 / 打印面单', makePkg, 'primary')}${act('重新打包', async () => { if (await run(() => post(`/api/v2/orders/${o.id}/repack`), '已清空，请重新扫描')) loadPack(); })}</div><pre id="pkZpl" class="mono muted" style="white-space:pre-wrap"></pre>`;
   $('#pkSku').focus();
   $('#pkSku').onkeydown = async e => { if (e.key !== 'Enter') return; const r = await run(() => post(`/api/v2/orders/${o.id}/pack-scan`, {event_id: uid(), sku: $('#pkSku').value.trim(), quantity: Number($('#pkQty').value || 1)})); $('#pkSku').value = ''; if (r) loadPack(); };
-  async function makePkg() { const b = form('#pkgF'); if (!b.weight_override_reason) delete b.weight_override_reason; const r = await run(() => post(`/api/v2/orders/${o.id}/packages`, b), '包裹已生成'); if (r) { const p = r.packages[r.packages.length - 1]; $('#pkZpl').textContent = p?.label_content || ''; } }
+  async function makePkg() { const b = form('#pkgF'); if (!b.weight_override_reason) delete b.weight_override_reason; const r = await run(() => post(`/api/v2/orders/${o.id}/packages`, b), x => '包裹已生成 ' + (x.packages[x.packages.length - 1]?.tracking_no || '')); if (r) { const p = r.packages.filter(x => x.status !== 'voided').pop(); if (p) await run(() => W.printLabels(`/api/v2/packages/${p.id}/label`, {name: p.tracking_no})); loadPack(); } }
 }
 
 /* ── manifest / handover ── */
@@ -269,6 +272,15 @@ views.labels = async () => {
     $('#prB').onchange = sync; sync();
   }
 };
+views.integrations = () => INT.page();
+views.yard = () => SYS.yard();
+views.locations = () => SYS.locations();
+views.replenish = () => SYS.replenish();
+views.flow = () => SYS.flow();
+views.tasks = () => SYS.tasks();
+views.bulk = () => SYS.bulk();
+views.history = () => SYS.history();
+views.settings = () => SYS.settings();
 views.tl = () => TL.containers();
 views.tlplans = () => TL.plans();
 views.tlloads = () => TL.loads();
@@ -281,7 +293,7 @@ views.stock = async () => {
 };
 views.invops = () => {
   const f = (id, fields, btn, path, msg) => `<div class="card"><h3>${btn}</h3><div class="row" id="${id}">${fields.map(([n, l, t]) => `<label>${l}<input name="${n}" ${t ? `type="${t}"` : ''}></label>`).join('')}</div><button class="primary" data-path="${path}" data-form="${id}" data-msg="${msg}">${btn}</button></div>`;
-  main().innerHTML = f('mvF', [['sku', '商品'], ['from_location', '源库位'], ['to_location', '目标库位'], ['quantity', '数量', 'number'], ['lot_code', '批次（可空）']], '移库', '/api/v2/inventory/move', '已移库')
+  main().innerHTML = (admin ? `<div class="card"><div class="bar"><h3 class="grow" style="margin:0">期初 / 补录库存</h3>${act('录入', () => SYS.openingStock())}</div></div>` : '') + f('mvF', [['sku', '商品'], ['from_location', '源库位'], ['to_location', '目标库位'], ['quantity', '数量', 'number'], ['lot_code', '批次（可空）']], '移库', '/api/v2/inventory/move', '已移库')
     + f('hdF', [['sku', '商品'], ['location_code', '库位'], ['lot_code', '批次'], ['reason', '原因']], '冻结库存', '/api/v2/inventory/hold', '已冻结')
     + f('rhF', [['sku', '商品'], ['location_code', '库位'], ['lot_code', '批次'], ['reason', '原因']], '解冻库存', '/api/v2/inventory/release-hold', '已解冻')
     + (admin ? f('dsF', [['sku', '商品'], ['location_code', '库位'], ['lot_code', '批次'], ['quantity', '数量', 'number'], ['reason', '原因'], ['client_approval_ref', '客户书面授权编号']], '销毁（仅冻结/破损品）', '/api/v2/inventory/destroy', '已销毁') : '');
@@ -325,14 +337,15 @@ function manualFee() {
   $('#mfGo').onclick = async () => { if (await run(() => post('/api/v2/fees/manual', form('#mfF')), '已记账')) { dlg.close(); views.billing(); } };
 }
 views.prices = async () => {
-  const [codes, items, chans] = await Promise.all([get('/api/v2/fee-codes'), get('/api/v2/price-items'), get('/api/v2/carrier-channels')]);
+  const [codes, items, chans, accounts] = await Promise.all([get('/api/v2/fee-codes'), get('/api/v2/price-items'), get('/api/v2/carrier-channels'), get('/api/v2/carrier-accounts')]);
   const codeList = Array.isArray(codes) ? codes : Object.entries(codes).map(([code, label]) => ({code, label}));
   main().innerHTML = `<div class="card"><h2>报价</h2><div class="row" id="piF"><label>客户（空=默认价）<input name="client_code"></label><label>费用<select name="fee_code">${codeList.map(c => `<option value="${esc(c.code)}">${esc(c.code)} ${esc(c.label)}</option>`).join('')}</select></label><label>单价（分）<input name="price_minor" type="number"></label><label>阶梯（JSON，可空）<input id="piTiers" placeholder='[{"from_day":91,"price_minor":100}]'></label></div>
   ${act('保存报价', async () => { const b = form('#piF'); try { b.tiers = JSON.parse($('#piTiers').value || '[]'); } catch (e) { return W.toast('阶梯格式错误', false); } if (await run(() => put('/api/v2/price-items', b), '已保存')) views.prices(); }, 'primary')}
   ${table(items, [[r => esc(r.client_code || '默认'), '客户'], ['fee_code', '费用'], ['unit', '单位'], [r => money(r.price_minor), '单价'], [r => esc(r.tiers_json || ''), '阶梯']])}</div>
-  <div class="card"><h2>物流渠道</h2><div class="row" id="chF"><label>渠道代码<input name="code"></label><label>名称<input name="name"></label><label>承运商<input name="carrier"></label><label>服务<input name="service"></label><label>截单时间<input name="cutoff_time" placeholder="16:00"></label><label>限重 g<input name="max_weight_g" type="number"></label><label>可达国家（逗号）<input name="countries"></label></div>
+  <div class="card"><h2>物流渠道</h2><div class="row" id="chF"><label>渠道代码<input name="code"></label><label>名称<input name="name"></label><label>承运商<input name="carrier"></label><label>服务<input name="service"></label><label>截单时间<input name="cutoff_time" placeholder="16:00"></label><label>限重 g<input name="max_weight_g" type="number"></label><label>可达国家（逗号）<input name="countries"></label><label>面单方式<select name="label_mode"><option value="upload">扫描/上传面单</option><option value="generated">系统生成 ZPL</option><option value="api">实时面单（物流商 API）</option></select></label>
+  <label>物流商账号<select name="account_id"><option value=""></option>${accounts.map(a => `<option value="${a.id}">${esc(a.code)} · ${esc(a.adapter)}</option>`).join('')}</select></label><label>物流产品/服务代码<input name="service_code" placeholder="V01PAK / 11 / UPS:Ground"></label><label>面单格式<select name="label_format"><option value="zpl">ZPL 热敏</option><option value="pdf">PDF</option></select></label></div>
   ${act('保存渠道', async () => { if (await run(() => put('/api/v2/carrier-channels', form('#chF')), '已保存')) views.prices(); }, 'primary')}
-  ${table(chans, [['code', '代码'], ['name', '名称'], ['carrier', '承运商'], ['cutoff_time', '截单'], ['max_weight_g', '限重g'], ['countries', '国家'], [r => r.active ? '启用' : '停用', '']])}</div>`;
+  ${table(chans, [['code', '代码'], ['name', '名称'], ['carrier', '承运商'], ['cutoff_time', '截单'], ['max_weight_g', '限重g'], ['countries', '国家'], [r => r.label_mode === 'api' ? badge('实时面单 ' + (accounts.find(a => a.id === r.account_id)?.code || ''), {x: 'info'}) : r.label_mode, '面单'], [r => r.active ? '启用' : '停用', '']])}</div>`;
 };
 views.skus = async () => {
   const rows = await get('/api/v2/skus?q=' + encodeURIComponent($('#skQ')?.value || ''));
@@ -373,7 +386,8 @@ async function show(v) {
     if (r.type.startsWith('inbound_')) return asnDetail(r.container_id);
     modal('<h3>扫描结果</h3><pre class="mono" style="white-space:pre-wrap">' + esc(JSON.stringify(r, null, 2)) + '</pre>');
   };
-  show(views[location.hash.slice(1)] ? location.hash.slice(1) : 'dash');
+  const h = location.hash.slice(1).split('?')[0];
+  show(views[h] ? h : 'dash');
 })();
 </script>
 </body>
