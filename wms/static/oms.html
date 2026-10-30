@@ -40,10 +40,24 @@ views.dash = async () => {
   const d = await get('/api/v2/dashboard'); cur = d.currency || 'EUR';
   const m = (k, v, warn) => `<div class="metric"><span>${esc(k)}</span><b style="${warn ? 'color:#a3361b' : ''}">${esc(v)}</b></div>`;
   const o = d.orders || {};
-  main().innerHTML = `<div class="metrics">${m('账户余额', money(d.balance_minor, cur), d.balance_minor < 0)}${m('信用额度', money(d.credit_limit_minor, cur))}${m('本月费用', money(d.fees_this_month_minor, cur))}${m('待我处理', W.sum(d.exceptions_open), W.sum(d.exceptions_open) > 0)}
+  const avail = d.balance_minor + d.credit_limit_minor, used = Math.max(0, -d.balance_minor), lim = Math.max(1, d.credit_limit_minor);
+  const tiles = [['inbound', '📥', '入库预报', '#0891b2'], ['bookings', '📅', '入仓预约', '#2563eb'], ['orders', '🧾', '下单发货', '#ea580c'], ['stock', '📦', '查库存', '#059669'],
+    ['fees', '💶', '看账单', '#7c3aed'], ['exc', '🚨', '待我处理', '#dc2626']];
+  const exc = W.sum(d.exceptions_open);
+  main().innerHTML = `<div class="card"><div class="tgrid">${tiles.map(([v, ico, l, c]) => `<button class="tile25" style="--c:${c}" data-go="${v}"><span class="t-face"><span class="t-ico">${ico}</span>${v === 'exc' && exc ? `<span class="t-badge bad">${exc}</span>` : ''}</span><span class="t-label">${l}</span></button>`).join('')}</div></div>
+  <div class="card"><div class="bar" style="margin:0"><h3 class="grow" style="margin:0">订单进度</h3><span class="muted">点节点看对应订单</span></div>
+  ${W.flow([{label: '待处理', n: (o.pending || 0) + (o.on_hold || 0), sub: o.on_hold ? '暂停 ' + o.on_hold : '', state: o.on_hold ? 'bad' : (o.pending ? 'cur' : 'todo'), v: 'orders'},
+    {label: '拣货中', n: (o.ready_to_wave || 0) + (o.picking || 0), state: (o.ready_to_wave || o.picking) ? 'cur' : 'todo', v: 'orders'},
+    {label: '打包中', n: (o.picked || 0) + (o.packing || 0), state: (o.picked || o.packing) ? 'cur' : 'todo', v: 'orders'},
+    {label: '待交接', n: o.packed || 0, state: o.packed ? 'cur' : 'todo', v: 'orders'},
+    {label: '今日发货', n: d.shipped_today || 0, state: 'done', sub: d.shipped_today + ' 单', v: 'orders'}])}</div>
+  <div class="card"><h3 style="margin-top:0">账户额度</h3><div class="gauge"><i style="width:${Math.min(100, Math.round(Math.max(0, avail) / Math.max(1, d.balance_minor > 0 ? d.balance_minor + lim : lim) * 100))}%;background:${avail <= 0 ? '#dc2626' : avail < lim * .2 ? '#f59e0b' : '#16a34a'}"></i></div>
+  <div class="muted" style="margin-top:6px">可用 ${money(avail, cur)} · 余额 ${money(d.balance_minor, cur)} · 信用额度 ${money(d.credit_limit_minor, cur)}${used ? ' · 已用信用 ' + money(used, cur) : ''}</div></div>
+  <div class="metrics">${m('账户余额', money(d.balance_minor, cur), d.balance_minor < 0)}${m('信用额度', money(d.credit_limit_minor, cur))}${m('本月费用', money(d.fees_this_month_minor, cur))}${m('待我处理', W.sum(d.exceptions_open), W.sum(d.exceptions_open) > 0)}
   ${m('待处理订单', (o.pending || 0) + (o.on_hold || 0))}${m('作业中', (o.ready_to_wave || 0) + (o.picking || 0) + (o.picked || 0) + (o.packing || 0) + (o.packed || 0))}${m('今日发货', d.shipped_today)}${m('缺货', o.short_pick || 0, o.short_pick)}</div>
   ${d.balance_minor + d.credit_limit_minor <= 0 ? '<div class="card"><p class="badge bad">余额不足：新订单将被暂停，不会发货。请尽快充值。</p></div>' : ''}
   <div class="card"><h3>订单状态</h3>${table(Object.entries(o).map(([s, n]) => ({s, n})), [[r => badge(r.s, S), '状态'], ['n', '数量']])}</div>`;
+  $$('#main [data-go], #main [data-flow-v]').forEach(b => b.onclick = () => show(b.dataset.go || b.dataset.flowV));
 };
 
 views.exc = async () => {
@@ -213,6 +227,7 @@ views.fees = async () => {
 
 async function show(v) {
   $$('#side a').forEach(a => a.classList.toggle('on', a.dataset.v === v)); location.hash = v;
+  W.sideGroups($('#side'), 'oms_nav_collapsed');
   main().innerHTML = '<div class="empty">加载中…</div>';
   try { await views[v](); } catch (e) { main().innerHTML = `<div class="card"><p class="badge bad">${esc(e.message)}</p></div>`; }
 }

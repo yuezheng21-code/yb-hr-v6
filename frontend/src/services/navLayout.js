@@ -9,6 +9,7 @@ import { NAV_ITEMS } from '../router/index.jsx';
 import { hasPermission } from './permissions.js';
 
 const NAV_PERMISSION = { employees: 'employees.read', org_chart: 'employees.read', hr_management: 'hr.roster.read', personnel_changes: 'changes.read', templates: 'personnel.read' };
+export const GROUP_COLORS = ['#2563eb', '#ea580c', '#7c3aed', '#059669', '#64748b', '#db2777', '#0891b2', '#ca8a04'];
 const ITEM_BY_KEY = Object.fromEntries(NAV_ITEMS.filter(n => n.key).map(n => [n.key, n]));
 
 export function defaultLayout() {

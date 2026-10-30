@@ -2,9 +2,9 @@ import { useState, useEffect } from 'react';
 import { useLang, LangSwitcher } from '../../context/LangContext.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { api } from '../../services/api.js';
-import { buildMenu, useNavLayout } from '../../services/navLayout.js';
+import { GROUP_COLORS, buildMenu, useNavLayout } from '../../services/navLayout.js';
 import { useTheme } from '../../context/ThemeContext.jsx';
-import { LogOut, Moon, Sun } from 'lucide-react';
+import { ChevronDown, LogOut, Moon, Sun } from 'lucide-react';
 import { brandMotto, brandCompanyName } from '../../brand.js';
 
 const ROLE_COLORS = { client:'#0ea5a4',admin:'#4f6ef7',hr:'#a78bfa',wh:'#f5a623',fin:'#2dd4a0',mgr:'#ff6b9d',sup:'#f0526c',worker:'#38bdf8',chair:'#6d5ce8',ceo:'#7b61ff',operations_director:'#ef7b45',regional_manager:'#ef9a3d',warehouse_manager:'#dea336',team_leader:'#48a898' };
@@ -35,7 +35,16 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
   const { theme, toggle } = useTheme();
 
   const layout = useNavLayout(token);
-  const navItems = user ? buildMenu(user, layout).flatMap(g => [{ group: g.group }, ...g.items]) : [];
+  const groups = user ? buildMenu(user, layout) : [];
+  // Collapsed groups are remembered per browser; the group holding the current page always stays open.
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('nav_collapsed') || '{}'); } catch { return {}; }
+  });
+  const toggleGroup = (name) => setCollapsed(prev => {
+    const next = { ...prev, [name]: !prev[name] };
+    try { localStorage.setItem('nav_collapsed', JSON.stringify(next)); } catch { /* storage unavailable */ }
+    return next;
+  });
 
   return (
     <>
@@ -44,17 +53,28 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
         <div><div className="sb-t" lang={lang}>{companyName}</div><div className="sb-s">{motto}</div></div>
       </div>
       <div className="nav">
-        {navItems.map((n, i) => {
-          if (n.group) return <div key={i} className="ngrp">{n.group}</div>;
-          const Icon = n.icon;
+        {groups.map((g, gi) => {
+          const active = g.items.some(n => n.key === currentPage);
+          const isOpen = active || !collapsed[g.group];
           return (
-            <button key={n.key} className={`ni ${currentPage === n.key ? 'on' : ''}`} onClick={() => onNavigate(n.key)}>
-              <span className="ni-i">{Icon && <Icon size={16} strokeWidth={1.75} />}</span>
-              <span style={{ flex: 1 }}>{n.label || t(n.labelKey)}</span>
-              {n.key === 'messages' && unreadCount > 0 && (
-                <span className="ni-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>
-              )}
-            </button>
+            <div key={g.group} className={`ngrp-box${isOpen ? ' open' : ''}`} style={{ '--gc': GROUP_COLORS[gi % GROUP_COLORS.length] }}>
+              <button className="ngrp" onClick={() => toggleGroup(g.group)} aria-expanded={isOpen}>
+                <span className="ngrp-dot" />{g.group}<span className="ngrp-n">{g.items.length}</span>
+                <ChevronDown size={14} className="ngrp-chev" />
+              </button>
+              {isOpen && g.items.map(n => {
+                const Icon = n.icon;
+                return (
+                  <button key={n.key} className={`ni ${currentPage === n.key ? 'on' : ''}`} onClick={() => onNavigate(n.key)}>
+                    <span className="ni-i">{Icon && <Icon size={16} strokeWidth={1.75} />}</span>
+                    <span style={{ flex: 1 }}>{n.label || t(n.labelKey)}</span>
+                    {n.key === 'messages' && unreadCount > 0 && (
+                      <span className="ni-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           );
         })}
       </div>

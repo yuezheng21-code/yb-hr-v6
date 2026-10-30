@@ -5,7 +5,7 @@
  */
 
 import {
-  BadgePercent, LayoutGrid, Network, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
+  BadgePercent, LayoutGrid, Network, Share2, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
@@ -14,6 +14,7 @@ export const NAV_ITEMS = [
   { key: 'dashboard',       icon: LayoutDashboard, labelKey: 'nav.dashboard',       roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'executive', icon: Gauge, label: '集团董事长 / CEO', roles: ['admin','ceo','chair','operations_director'] },
   { key: 'management_reports', icon: ScrollText, label: '周报 / 月报 / 通告', roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  { key: 'relation_network', icon: Share2, label: '关系网',          roles: ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'relationship_scorecards', icon: Star, label: '合作方 / 人员评分', roles: ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { group: '运营' },
   { key: 'operations',      icon: ClipboardList, labelKey: 'nav.operations',       roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader'] },

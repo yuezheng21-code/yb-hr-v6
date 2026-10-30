@@ -21,8 +21,9 @@
     return {cls: pct >= 90 ? 'full' : pct >= 60 ? 'busy' : 'used', pct};
   }
 
+  let mapMode = 'racks', floorDraft = null;
   async function locations() {
-    const rows = await get('/api/v2/location-map');
+    const [rows, floor] = await Promise.all([get('/api/v2/location-map'), mapMode === 'floor' ? get('/api/v2/ui-layout/floor').catch(() => ({})) : null]);
     const q = ($('#lmQ') || {}).value || '';
     const zones = {};
     for (const l of rows) (zones[l.zone_type] ||= []).push(l);
@@ -40,21 +41,74 @@
         `<div class="bay"><div class="bay-stack">${ls.sort((a, b) => parse(b.code).level.localeCompare(parse(a.code).level, undefined, {numeric: true})).map(cell).join('')}</div><div class="bay-no">${esc(bay)}</div></div>`).join('')}</div></div>`;
     };
     $('#main').innerHTML = `<div class="bar"><div class="grow"><h2 style="margin:0">库位架构图</h2><div class="muted">共 ${total} 个库位 · 有货 ${used} · 停用/冻结 ${frozen}。颜色 = 占用程度，点格子看里面的货。</div></div>
+      <button id="lmRacks" class="${mapMode === 'racks' ? 'primary' : ''}">🗄️ 货架视图</button><button id="lmFloor" class="${mapMode === 'floor' ? 'primary' : ''}">🗺️ 平面图</button>
       <input id="lmQ" placeholder="找库位 / 扫库位码" value="${esc(q)}" style="max-width:220px"><button id="lmGo">定位</button>
       <span class="legend"><i class="bin empty"></i>空 <i class="bin used"></i>有货 <i class="bin busy"></i>60%+ <i class="bin full"></i>90%+ <i class="bin frozen"></i>停用/冻结</span></div>
-      <div class="zones">${ZONE_ORDER.concat(Object.keys(zones).filter(z => !ZONE_ORDER.includes(z))).filter(z => zones[z]).map(z => {
+      ${mapMode === 'floor' ? floorHtml(rows, zones, (floor || {}).layout || {}, hit) : `<div class="zones">${ZONE_ORDER.concat(Object.keys(zones).filter(z => !ZONE_ORDER.includes(z))).filter(z => zones[z]).map(z => {
         const aisles = {};
         for (const l of zones[z]) (aisles[parse(l.code).aisle] ||= []).push(l);
         const [name, icon] = ZONES[z] || [z, '📍'];
         return `<section class="zone zone-${z}"><div class="zone-h">${icon} ${esc(name)} <span class="muted">${zones[z].length} 个库位</span></div>
           <div class="zone-body">${Object.entries(aisles).sort(([a], [b]) => a.localeCompare(b, undefined, {numeric: true})).map(([a, ls]) => rack(a, ls)).join('')}</div></section>`;
-      }).join('') || '<div class="empty">还没有库位，到「库位管理」新增</div>'}</div>`;
+      }).join('') || '<div class="empty">还没有库位，到「库位管理」新增</div>'}</div>`}`;
     $('#lmGo').onclick = locations;
+    $('#lmRacks').onclick = () => { mapMode = 'racks'; floorDraft = null; locations(); };
+    $('#lmFloor').onclick = () => { mapMode = 'floor'; locations(); };
+    if (mapMode === 'floor') wireFloor(rows, zones, rack);
     $('#lmQ').onkeydown = e => e.key === 'Enter' && locations();
     $$('#main .bin[data-code]').forEach(b => b.onclick = () => binDetail(b.dataset.code));
     const first = $('#main .bin.hit');
     if (first) first.scrollIntoView({block: 'center'});
   }
+  /* Floor plan: one block per aisle at its position on the warehouse floor; the admin drags blocks into place. */
+  const blockKey = (z, aisle) => z + '|' + aisle;
+  function floorBlocks(zones) {
+    const out = [];
+    for (const z of ZONE_ORDER.concat(Object.keys(zones).filter(z => !ZONE_ORDER.includes(z))).filter(z => zones[z])) {
+      const aisles = {};
+      for (const l of zones[z]) (aisles[parse(l.code).aisle] ||= []).push(l);
+      for (const [a, ls] of Object.entries(aisles).sort(([x], [y]) => x.localeCompare(y, undefined, {numeric: true}))) out.push({key: blockKey(z, a), zone: z, aisle: a, bins: ls});
+    }
+    return out;
+  }
+  function floorHtml(rows, zones, saved, hit) {
+    const blocks = floorBlocks(zones), pos = floorDraft || saved;
+    const editing = floorDraft !== null, isAdmin = typeof admin !== 'undefined' && admin;
+    let maxX = 900, maxY = 420;
+    const html = blocks.map((b, i) => {
+      const p = pos[b.key] || {x: 20 + (i % 5) * 210, y: 20 + Math.floor(i / 5) * 160};
+      maxX = Math.max(maxX, p.x + 220); maxY = Math.max(maxY, p.y + 170);
+      const [zname, icon] = ZONES[b.zone] || [b.zone, '📍'];
+      const units = b.bins.reduce((t, l) => t + l.qty, 0);
+      return `<div class="fblock z-${b.zone}${b.bins.some(hit) ? ' hit' : ''}" data-key="${esc(b.key)}" style="left:${p.x}px;top:${p.y}px">
+        <div class="fb-h">${icon} ${esc(b.aisle)}</div><div class="fb-cells">${b.bins.map(l => `<i class="bin ${fill(l).cls}" title="${esc(l.code)} · ${l.qty}"></i>`).join('')}</div>
+        <div class="fb-f">${esc(zname)} · ${b.bins.length} 位 · ${units} 件</div></div>`;
+    }).join('');
+    return `<div class="bar" style="margin:10px 0">${isAdmin ? (editing ? `<span class="muted grow">按住方块拖到仓库里的真实位置，保存后所有人看到同一张平面图。</span><button id="flReset">恢复自动排列</button><button id="flCancel">取消</button><button class="primary" id="flSave">保存平面图</button>`
+      : `<span class="muted grow">点方块看货架明细。</span><button class="primary" id="flEdit">编辑平面图（拖拽摆位）</button>`) : '<span class="muted">点方块看货架明细。</span>'}</div>
+      <div class="floor${editing ? ' editing' : ''}" style="height:${maxY}px;min-width:${maxX}px"><div class="floor-door">🚪 月台侧</div>${html || '<div class="empty">还没有库位</div>'}</div>`;
+  }
+  function wireFloor(rows, zones, rack) {
+    const blocks = Object.fromEntries(floorBlocks(zones).map(b => [b.key, b]));
+    const editBtn = $('#flEdit');
+    if (editBtn) editBtn.onclick = async () => { floorDraft = {...(((await get('/api/v2/ui-layout/floor').catch(() => ({}))).layout) || {})}; locations(); };
+    if ($('#flCancel')) $('#flCancel').onclick = () => { floorDraft = null; locations(); };
+    if ($('#flReset')) $('#flReset').onclick = async () => { if (confirm('恢复自动排列？') && await run(() => W.put('/api/v2/ui-layout/floor', {layout: null}), '已恢复自动排列')) { floorDraft = null; locations(); } };
+    if ($('#flSave')) $('#flSave').onclick = async () => {
+      $$('#main .fblock').forEach(el => { floorDraft[el.dataset.key] = {x: parseInt(el.style.left, 10), y: parseInt(el.style.top, 10)}; });
+      if (await run(() => W.put('/api/v2/ui-layout/floor', {layout: floorDraft}), '平面图已保存')) { floorDraft = null; locations(); }
+    };
+    $$('#main .fblock').forEach(el => {
+      if (floorDraft === null) { el.onclick = () => { const b = blocks[el.dataset.key]; modal(`<h3>${esc(b.aisle)}</h3><div class="zone-body">${rack(b.aisle, b.bins)}</div>`); $$('#dlgBody .bin[data-code]').forEach(x => x.onclick = () => binDetail(x.dataset.code)); }; return; }
+      el.onpointerdown = e => {
+        e.preventDefault(); el.setPointerCapture(e.pointerId);
+        const sx = e.clientX - parseInt(el.style.left, 10), sy = e.clientY - parseInt(el.style.top, 10);
+        el.onpointermove = m => { el.style.left = Math.max(0, Math.round((m.clientX - sx) / 10) * 10) + 'px'; el.style.top = Math.max(0, Math.round((m.clientY - sy) / 10) * 10) + 'px'; };
+        el.onpointerup = () => { el.onpointermove = null; floorDraft[el.dataset.key] = {x: parseInt(el.style.left, 10), y: parseInt(el.style.top, 10)}; };
+      };
+    });
+  }
+
   async function binDetail(code) {
     const r = await run(() => get('/api/v2/scan/' + encodeURIComponent(code)));
     if (!r) return;

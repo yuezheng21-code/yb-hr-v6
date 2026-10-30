@@ -32,11 +32,22 @@
   }
   const visible = layout => normalize(layout).map(g => ({group: g.group, items: g.items.filter(v => admin || !BY_VIEW[v].adminOnly)})).filter(g => g.items.length);
 
+  // Collapsible groups, remembered per browser; the group with the open page always stays open.
+  const collapsedKey = 'wms_nav_collapsed';
+  const getCollapsed = () => { try { return JSON.parse(localStorage.getItem(collapsedKey) || '{}'); } catch (e) { return {}; } };
   function renderSide() {
-    const cur = location.hash.slice(1).split('?')[0];
-    $('#side').innerHTML = visible(saved).map(g => `<div class="cap">${esc(g.group)}</div>` +
-      g.items.map(v => `<a data-v="${v}" class="${v === cur ? 'on' : ''}"><span class="ico">${BY_VIEW[v].icon}</span>${esc(BY_VIEW[v].label)}</a>`).join('')).join('');
+    const cur = location.hash.slice(1).split('?')[0], collapsed = getCollapsed();
+    $('#side').innerHTML = visible(saved).map((g, gi) => {
+      const open = g.items.includes(cur) || !collapsed[g.group] || window.innerWidth <= 820;
+      return `<div class="sgrp${open ? ' open' : ''}" style="--c:${COLORS[gi % COLORS.length]}"><button class="cap" data-g="${esc(g.group)}"><i></i>${esc(g.group)}<span>${g.items.length}</span><b>▾</b></button>` +
+        (open ? g.items.map(v => `<a data-v="${v}" class="${v === cur ? 'on' : ''}"><span class="ico">${BY_VIEW[v].icon}</span>${esc(BY_VIEW[v].label)}</a>`).join('') : '') + '</div>';
+    }).join('');
     $$('#side a').forEach(a => a.onclick = () => show(a.dataset.v));
+    $$('#side .cap').forEach(b => b.onclick = () => {
+      const c = getCollapsed(); c[b.dataset.g] = !c[b.dataset.g];
+      try { localStorage.setItem(collapsedKey, JSON.stringify(c)); } catch (e) { /* storage unavailable */ }
+      renderSide();
+    });
   }
 
   // Live numbers on tiles: what is waiting where.

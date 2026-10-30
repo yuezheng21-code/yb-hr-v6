@@ -189,5 +189,52 @@
     short_pick: 'bad', open: 'warn', resolved: 'ok', critical: 'bad', high: 'bad', medium: 'warn', low: '', posted: 'ok', voided: 'mute',
     expected: '', inspected: 'info', completed: 'ok', unclaimed: 'bad', intercepted: 'bad', handed_over: 'ok', issued: 'ok', matched: 'ok', recount: 'warn',
     forecast: '', gated_in: 'warn', pending_review: '', awaiting_replenishment: 'warn', released: 'info', created: '', loaded: 'ok', void: 'mute', loading: 'warn', done: 'ok', active: 'warn', in_progress: 'warn', requested: ''};
+  /* Flowchart: connected step nodes. steps = [{label, n?, sub?, state: 'done'|'cur'|'todo'|'bad', v?}]
+     A node with `v` is clickable (data-flow-v) so a page can jump to the matching list. */
+  W.flow = function (steps) {
+    return '<div class="wflow">' + steps.map((st, i) => `${i ? `<div class="wf-link ${steps[i - 1].state === 'done' ? 'done' : ''}"></div>` : ''}
+      <div class="wf-node ${st.state || 'todo'}${st.v ? ' click' : ''}" ${st.v ? `data-flow-v="${W.esc(st.v)}"` : ''}>
+        <div class="wf-dot">${st.state === 'done' ? '✓' : st.n != null ? W.esc(st.n) : i + 1}</div><div class="wf-l">${W.esc(st.label)}</div>${st.sub ? `<div class="wf-s">${W.esc(st.sub)}</div>` : ''}</div>`).join('') + '</div>';
+  };
+  // Status → flow for a document whose statuses run in order.
+  W.statusFlow = function (order, labels, current, bad) {
+    const at = order.indexOf(current);
+    return W.flow(order.map((s, i) => ({label: labels[s] || s, state: bad && current === bad ? (i <= Math.max(at, 0) ? 'bad' : 'todo') : i < at ? 'done' : i === at ? 'cur' : 'todo'})));
+  };
+  /* Sidebar groups: turns `.cap` headings + links into colored, collapsible groups (remembered per browser);
+     the group holding the open page stays open. Call again after the page changes. */
+  W.sideGroups = function (nav, storeKey) {
+    const colors = ['#2563eb', '#0891b2', '#7c3aed', '#ea580c', '#db2777', '#059669', '#ca8a04', '#64748b'];
+    if (!nav.dataset.grouped) {
+      const parts = [];
+      for (const el of [...nav.children]) {
+        if (el.classList.contains('cap')) parts.push({title: el.textContent, cls: el.className, links: []});
+        else if (parts.length) parts[parts.length - 1].links.push(el);
+      }
+      nav.innerHTML = '';
+      parts.forEach((p, i) => {
+        const box = document.createElement('div');
+        box.className = 'sgrp ' + p.cls.replace('cap', '').trim();
+        box.style.setProperty('--c', colors[i % colors.length]);
+        box.innerHTML = `<button class="cap" data-g="${W.esc(p.title)}"><i></i>${W.esc(p.title)}<span>${p.links.length}</span><b>▾</b></button>`;
+        p.links.forEach(l => box.appendChild(l));
+        nav.appendChild(box);
+        box.querySelector('.cap').onclick = () => {
+          const c = JSON.parse(localStorage.getItem(storeKey) || '{}'); c[p.title] = !c[p.title];
+          try { localStorage.setItem(storeKey, JSON.stringify(c)); } catch (e) { /* storage unavailable */ }
+          W.sideGroups(nav, storeKey);
+        };
+      });
+      nav.dataset.grouped = '1';
+    }
+    let collapsed = {};
+    try { collapsed = JSON.parse(localStorage.getItem(storeKey) || '{}'); } catch (e) { /* ignore */ }
+    nav.querySelectorAll('.sgrp').forEach(box => {
+      const title = box.querySelector('.cap').dataset.g;
+      const open = !!box.querySelector('a.on') || !collapsed[title] || window.innerWidth <= 820;
+      box.classList.toggle('open', open);
+      box.querySelectorAll('a').forEach(a => a.classList.toggle('hide', !open));
+    });
+  };
   window.W = W;
 })();

@@ -6,7 +6,13 @@
 <link rel="stylesheet" href="/static/v2.css">
 <style>
 body{font-size:16px}.top{padding:10px 14px}.pda{padding:12px;max-width:640px;margin:auto}
-.tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px}.tiles button{padding:22px 8px;font-size:17px;border-radius:14px;background:#fff}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.pg{background:#fff;border-radius:16px;border-top:4px solid var(--c);padding:10px 10px 14px;margin-bottom:12px}.pg-h{font-weight:800;color:var(--c);margin:0 0 8px 4px}
+.ptile{display:flex;flex-direction:column;align-items:center;gap:8px;border:0;background:none;padding:6px 2px;font-size:14px;color:#173c5f}
+.ptile .pt-face{position:relative;width:64px;height:64px;border-radius:18px;display:grid;place-items:center;font-size:30px;background:linear-gradient(145deg,color-mix(in srgb,var(--c) 65%,#fff),var(--c));
+  box-shadow:0 6px 0 color-mix(in srgb,var(--c) 60%,#000),0 12px 16px color-mix(in srgb,var(--c) 30%,transparent);transform:perspective(300px) rotateX(14deg)}
+.ptile:active .pt-face{transform:perspective(300px) rotateX(14deg) translateY(4px);box-shadow:0 2px 0 color-mix(in srgb,var(--c) 60%,#000)}
+.ptile .pt-n{position:absolute;top:-8px;right:-10px;min-width:26px;height:26px;padding:0 6px;border-radius:13px;background:#dc2626;color:#fff;font-size:13px;font-weight:800;display:grid;place-items:center;border:2px solid #fff}
 input,select{font-size:18px;padding:13px}button{padding:13px 16px;font-size:16px}.big{width:100%;margin-top:8px}
 .step{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
 .step.cur{border:2px solid #1f5f99}.hint{font-size:22px;font-weight:750;color:#15395d;margin:6px 0}.hint small{display:block;font-size:13px;color:var(--muted);font-weight:500}
@@ -36,7 +42,24 @@ const flows = {
   unplanned: {t: '无预报来货登记', fn: unplanned}, yard: {t: '门卫报到 / 月台调度', fn: yardFlow}, tasks: {t: 'ERP 作业指令', fn: tasksFlow},
   look: {t: '扫码查询', fn: look},
 };
-home = () => screen('PDA', '<div class="tiles">' + Object.entries(flows).map(([k, f]) => `<button data-f="${k}">${f.t}</button>`).join('') + '</div>');
+// Home: big colored buttons grouped by work type; the number = what is waiting for this job.
+const PDA_GROUPS = [
+  ['入库', '#0891b2', [['receive', '📥'], ['putaway', '⬆️'], ['unplanned', '❓']]],
+  ['出库', '#ea580c', [['pick', '🛒'], ['pack', '📦'], ['load', '🚚']]],
+  ['库存', '#059669', [['move', '🔀'], ['count', '📋'], ['ret', '↩️']]],
+  ['快拆', '#7c3aed', [['tlgate', '🚢'], ['tlrecv', '🏷️'], ['tlload', '🚛']]],
+  ['现场 / 查询', '#2563eb', [['yard', '🚦'], ['tasks', '📨'], ['look', '🔎']]],
+];
+home = async () => {
+  screen('PDA', '<div class="empty">加载中…</div>');
+  const d = await get('/api/v2/dashboard').catch(() => ({}));
+  const o = d.orders || {}, i = d.inbound || {};
+  const n = {receive: (i.submitted || 0) + (i.arrived || 0) + (i.receiving || 0), putaway: d.putaway_open || 0,
+    pick: (o.ready_to_wave || 0) + (o.picking || 0), pack: d.to_pack || 0, load: d.to_handover || 0, ret: (d.returns || {}).received || 0};
+  if ($('#ttl').textContent !== 'PDA') return;
+  root().innerHTML = PDA_GROUPS.map(([g, c, items]) => `<div class="pg" style="--c:${c}"><div class="pg-h">${g}</div><div class="tiles">${items.map(([k, ico]) =>
+    `<button class="ptile" data-f="${k}"><span class="pt-face">${ico}${n[k] ? `<span class="pt-n">${n[k]}</span>` : ''}</span><span>${flows[k].t}</span></button>`).join('')}</div></div>`).join('');
+};
 
 /* ── 收货 ── */
 async function receive() {
