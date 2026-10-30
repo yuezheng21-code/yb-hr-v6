@@ -27,6 +27,7 @@ class OperationType(Base):
     client: Mapped[Optional[str]] = mapped_column(String(50))     # Amazon / TEMU / 空=通用
     warehouse_code: Mapped[Optional[str]] = mapped_column(String(10))  # 空=全部仓库
     standard_uph: Mapped[float] = mapped_column(Float, default=0.0)  # 标准每小时产量；0=不计效率
+    sla_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # 时效：开工后多少分钟内须完成；空=不限
     piece_rate: Mapped[float] = mapped_column(Float, default=0.0)    # 员工计件单价 €/unit
     client_rate: Mapped[float] = mapped_column(Float, default=0.0)   # 客户结算单价 €/unit
     keywords: Mapped[Optional[str]] = mapped_column(Text)  # 导入匹配关键词，逗号分隔

@@ -1,0 +1,116 @@
+"""Live work: QR clocking, crew jobs with sessions and time limits, pay records, task-only live board."""
+import unittest
+from datetime import datetime, timedelta
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import backend.models  # noqa: F401
+from backend.database import Base
+from backend.models.clock import ClockEvent
+from backend.models.employee import Employee
+from backend.models.operation import OperationLog, OperationType
+from backend.models.user import User
+from backend.models.warehouse import Warehouse
+from backend.models.work_job import WorkJob, WorkSession
+from backend.routers import clock, work_jobs as wj
+
+
+class LiveWorkTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(self.engine)
+        db = self.db = sessionmaker(bind=self.engine)()
+        self.mgr = User(username="mgr", password_hash="x", display_name="Site Manager", role="admin")
+        self.u1 = User(username="w1", password_hash="x", display_name="Ann", role="worker")
+        self.u2 = User(username="w2", password_hash="x", display_name="Ben", role="worker")
+        db.add_all([self.mgr, self.u1, self.u2,
+                    Warehouse(code="W1", name="Essen", latitude=51.45, longitude=7.01, clock_radius_m=300),
+                    Warehouse(code="W2", name="Köln")])
+        db.flush()
+        self.e1 = Employee(emp_no="E1", name="Ann", status="active", source_type="own", primary_warehouse="W1", user_id=self.u1.id)
+        self.e2 = Employee(emp_no="E2", name="Ben", status="active", source_type="own", primary_warehouse="W1", user_id=self.u2.id)
+        self.op = OperationType(code="UNLOAD40", name="40HC 卸柜", unit="箱", standard_uph=300, sla_minutes=120, is_active=True)
+        db.add_all([self.e1, self.e2, self.op])
+        db.commit()
+        self.qr = clock.create_qr_code(clock.QrCodeIn(warehouse_code="W1", label="门口"), self.mgr, db)["token"]
+
+    def tearDown(self):
+        self.db.close()
+        self.engine.dispose()
+
+    def scan(self, user, **gps):
+        return clock.qr_punch(clock.QrPunchIn(token=self.qr, **gps), user, self.db)
+
+    def test_qr_clock_toggles_and_refuses_far_away_or_unassigned(self):
+        self.assertEqual(clock.qr_info(self.qr, self.u1, self.db)["next"], "in")
+        r = self.scan(self.u1)
+        self.assertEqual((r["clock_type"], r["warehouse_code"]), ("in", "W1"))
+        with self.assertRaises(HTTPException):  # phone 5 km away
+            self.scan(self.u2, latitude=51.50, longitude=7.01, accuracy_m=20)
+        self.scan(self.u2, latitude=51.4501, longitude=7.0101, accuracy_m=20)
+        methods = {e.employee_id: e.clock_method for e in self.db.scalars(select(ClockEvent)).all()}
+        self.assertEqual(methods, {self.e1.id: "qr", self.e2.id: "qr_gps"})
+        self.assertEqual(self.scan(self.u1)["clock_type"], "out")
+        self.e2.primary_warehouse = "W2"
+        self.db.commit()
+        with self.assertRaises(HTTPException):
+            self.scan(self.u2)
+        clock.deactivate_qr_code(1, self.mgr, self.db)
+        with self.assertRaises(HTTPException):
+            clock.qr_info(self.qr, self.u1, self.db)
+
+    def test_crew_job_flow_time_limit_pay_records_and_board(self):
+        job = wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=self.op.id, reference_no="MSKU1234565",
+                                     planned_qty=1000, employee_ids=[self.e1.id]), self.mgr, self.db)
+        with self.assertRaises(HTTPException):  # not clocked in yet
+            wj.start(job["id"], self.u1, self.db)
+        self.scan(self.u1)
+        self.scan(self.u2)
+        self.assertEqual([j["id"] for j in wj.my_jobs(self.u2, self.db)["jobs"]], [job["id"]])  # self-pick at his site
+        wj.start(job["id"], self.u1, self.db)
+        v = wj.start(job["id"], self.u2, self.db)
+        self.assertEqual((v["status"], v["crew_working"], v["crew_total"]), ("in_progress", 2, 2))
+        self.assertTrue(v["due_at"])  # 120 min from the first start
+        wj.progress(job["id"], wj.ProgressIn(qty=300), self.u1, self.db)
+        wj.pause(job["id"], wj.PauseIn(reason="wait_goods", qty=100), self.u2, self.db)
+        # pretend the job started 3 hours ago: over the time limit
+        row = self.db.get(WorkJob, job["id"])
+        row.started_at = datetime.utcnow() - timedelta(hours=3)
+        self.db.commit()
+        board = wj.live_board(None, self.mgr, self.db)["warehouses"]
+        w1 = next(w for w in board if w["warehouse_code"] == "W1")
+        self.assertEqual((w1["on_site"], w1["working"], w1["idle"], w1["risk"]["overdue"]), (2, 1, 1, 1))
+        self.assertNotIn("members", w1["jobs"][0])  # big screen: no names
+        self.assertEqual(w1["jobs"][0]["done_qty"], 400)
+        # clocking out ends the open session
+        self.scan(self.u1)
+        self.assertIsNone(self.db.scalar(select(WorkSession).where(WorkSession.employee_id == self.e1.id, WorkSession.ended_at.is_(None))))
+        wj.start(job["id"], self.u2, self.db)
+        done = wj.finish(job["id"], wj.FinishIn(qty=600, finish_job=True), self.u2, self.db)
+        self.assertEqual((done["status"], done["done_qty"], done["risk"]), ("done", 1000, "late"))
+        logs = {l.employee_id: l for l in self.db.scalars(select(OperationLog)).all()}
+        self.assertEqual(set(logs), {self.e1.id, self.e2.id})
+        self.assertAlmostEqual(logs[self.e1.id].qty + logs[self.e2.id].qty, 1000, places=1)
+        self.assertEqual(logs[self.e2.id].qty, 700)  # 100 at the pause + 600 at the finish
+        with self.assertRaises(HTTPException):
+            wj.start(job["id"], self.u2, self.db)
+
+    def test_assigned_only_jobs_and_manager_rights(self):
+        job = wj.create_job(wj.JobIn(warehouse_code="W1", title="TEMU 打包", self_pick=False, employee_ids=[self.e1.id]), self.mgr, self.db)
+        self.scan(self.u2)
+        self.assertEqual(wj.my_jobs(self.u2, self.db)["jobs"], [])
+        with self.assertRaises(HTTPException):
+            wj.start(job["id"], self.u2, self.db)
+        with self.assertRaises(HTTPException):  # workers cannot dispatch
+            wj.create_job(wj.JobIn(warehouse_code="W1", title="x"), self.u1, self.db)
+        with self.assertRaises(HTTPException):  # Ben is not assigned to W2
+            wj.create_job(wj.JobIn(warehouse_code="W2", title="y", employee_ids=[self.e2.id]), self.mgr, self.db)
+        wj.cancel(job["id"], wj.CancelIn(reason="客户取消"), self.mgr, self.db)
+        self.assertEqual(self.db.get(WorkJob, job["id"]).status, "cancelled")
+
+
+if __name__ == "__main__":
+    unittest.main()

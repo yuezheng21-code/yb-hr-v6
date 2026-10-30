@@ -68,6 +68,8 @@ def _migrate_schema() -> None:
             additive = {
                 "users": [("email", "VARCHAR(254)")],
                 "overtime_monthly_rules": [("settlement", "VARCHAR(20) NOT NULL DEFAULT 'points'")],
+                "clock_events": [("clock_method", "VARCHAR(10)")],
+                "operation_types": [("sla_minutes", "INTEGER")],
                 "customers": [
                     ("company_number", "VARCHAR(80)"), ("legal_form", "VARCHAR(80)"),
                     ("registry_source", "VARCHAR(80)"), ("phone", "VARCHAR(30)"),
@@ -213,6 +215,10 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "invoices", "service_date", "DATE")
         # overtime_monthly_rules.settlement — hours beyond the contract to Zeitkonto or reward points
         _add_column_if_missing(conn, "overtime_monthly_rules", "settlement", "VARCHAR(20) NOT NULL DEFAULT 'points'")
+        # clock_events.clock_method — gps / qr / qr_gps
+        _add_column_if_missing(conn, "clock_events", "clock_method", "VARCHAR(10)")
+        # operation_types.sla_minutes — default time limit for jobs of this type
+        _add_column_if_missing(conn, "operation_types", "sla_minutes", "INTEGER")
 
         print("✅ Schema migration complete")
 

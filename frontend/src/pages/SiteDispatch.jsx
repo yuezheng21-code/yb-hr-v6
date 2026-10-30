@@ -1,0 +1,145 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Printer, QrCode, UserPlus, X } from 'lucide-react';
+import { api, apiClient } from '../services/api.js';
+import { useToast } from '../context/ToastContext.jsx';
+import { JobBars } from './MyJobs.jsx';
+
+const RISK = { overdue: ['已超时', 'bad'], risk: ['有风险', 'warn'], stalled: ['停滞', 'warn'], waiting: ['待开工', ''], ok: ['进行中', 'ok'], done: ['完成', 'ok'], late: ['超时完成', 'bad'], cancelled: ['已取消', ''] };
+const EMPTY = { operation_type_id: '', title: '', reference_no: '', client: '', planned_qty: '', unit: '', sla_minutes: '', due_at: '', self_pick: true, employee_ids: [] };
+
+/** 现场派工: the site manager creates jobs, assigns workers and watches each crew; also prints the clock-in QR. */
+export default function SiteDispatch({ token }) {
+  const toast = useToast();
+  const [warehouses, setWarehouses] = useState([]);
+  const [wh, setWh] = useState('');
+  const [types, setTypes] = useState([]);
+  const [people, setPeople] = useState([]);
+  const [jobs, setJobs] = useState([]);
+  const [form, setForm] = useState(EMPTY);
+  const [qrs, setQrs] = useState([]);
+  const [showQr, setShowQr] = useState(false);
+
+  useEffect(() => {
+    api('/api/v1/warehouses?status=active', { token }).then(list => { setWarehouses(list); if (list[0]) setWh(w => w || list[0].code); }).catch(e => toast(e.message, 'err'));
+    api('/api/v1/ops/types?active_only=true', { token }).then(setTypes).catch(() => {});
+  }, [token]);
+  const load = useCallback(() => {
+    if (!wh) return;
+    api(`/api/v1/work-jobs?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setJobs).catch(e => toast(e.message, 'err'));
+  }, [wh, token]);
+  useEffect(() => { load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
+  useEffect(() => { if (wh) api(`/api/v1/work-jobs/people?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setPeople).catch(() => setPeople([])); }, [wh, token]);
+  const loadQr = useCallback(() => wh && api(`/api/v1/clock/qr-codes?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setQrs).catch(() => {}), [wh, token]);
+  useEffect(() => { if (showQr) loadQr(); }, [showQr, loadQr]);
+
+  const sitePeople = people;
+  const siteTypes = types.filter(t => !t.warehouse_code || t.warehouse_code.toUpperCase() === wh);
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const create = async () => {
+    try {
+      await api('/api/v1/work-jobs', { method: 'POST', token, body: {
+        warehouse_code: wh, operation_type_id: form.operation_type_id ? Number(form.operation_type_id) : null, title: form.title,
+        reference_no: form.reference_no || null, client: form.client || null, planned_qty: form.planned_qty ? Number(form.planned_qty) : null,
+        unit: form.unit, sla_minutes: form.sla_minutes ? Number(form.sla_minutes) : null, due_at: form.due_at || null,
+        self_pick: form.self_pick, employee_ids: form.employee_ids.map(Number),
+      } });
+      setForm(EMPTY);
+      toast('任务已创建，工人手机上可以看到', 'ok');
+      load();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const call = async (path, body, msg) => {
+    try { await api(path, { method: 'POST', token, body: body || {} }); if (msg) toast(msg, 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
+  };
+  const printQr = async (q) => {
+    try {
+      const r = await apiClient.get(`/api/v1/clock/qr-codes/${q.id}/png`, { responseType: 'blob', headers: { Authorization: `Bearer ${token}` } });
+      const url = URL.createObjectURL(r.data);
+      const w = window.open('', '_blank');
+      w.document.write(`<title>打卡二维码 ${wh}</title><div style="font-family:sans-serif;text-align:center;padding:40px"><h1 style="letter-spacing:.2em">${wh} · 上下班打卡</h1><img src="${url}" style="width:360px"><p style="font-size:20px">用手机扫码 → 登录自己的账号 → 确认上班 / 下班</p><p style="color:#888">${q.label}</p></div>`);
+      w.document.close();
+      setTimeout(() => w.print(), 400);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+
+  const selectedType = types.find(t => String(t.id) === String(form.operation_type_id));
+  return (
+    <div className="mz">
+      <div className="ab" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+        <div><h2 style={{ margin: 0 }}>现场派工</h2><div className="tm" style={{ marginTop: 6 }}>建任务 → 分配工人（或允许本仓工人自己领）→ 工人在手机上开工 / 暂停 / 完成，进度和时效实时更新。</div></div>
+        <div className="ab" style={{ gap: 8 }}>
+          <select className="mz-select" value={wh} onChange={e => setWh(e.target.value)}>{warehouses.map(w => <option key={w.code} value={w.code}>{w.code} · {w.name}</option>)}</select>
+          <button className="mz-btn" onClick={() => setShowQr(s => !s)}><QrCode size={16} /> 打卡二维码</button>
+        </div>
+      </div>
+
+      {showQr && (
+        <div className="mz-card" style={{ padding: 14, marginBottom: 14 }}>
+          <div className="ab" style={{ justifyContent: 'space-between' }}><b>{wh} 打卡二维码</b>
+            <button className="mz-btn mz-btn-s" onClick={async () => { const label = window.prompt('贴在哪里？（如 正门 / 2 号门）', '正门'); if (label !== null) { await call('/api/v1/clock/qr-codes', { warehouse_code: wh, label }, '已生成新二维码'); loadQr(); } }}>+ 生成二维码</button></div>
+          <div className="tm" style={{ margin: '6px 0 10px' }}>打印贴在仓库入口。手机扫码后用自己的账号确认上班 / 下班；手机给出位置时，人不在仓库范围内会被拒绝。二维码外流就停用，再打印一张新的。</div>
+          {qrs.map(q => (
+            <div key={q.id} className="ab" style={{ gap: 8, padding: '6px 0', borderTop: '1px solid var(--bd)' }}>
+              <span style={{ flex: 1 }}>{q.label} {!q.active && <span className="tm">（已停用）</span>}</span>
+              {q.active && <button className="mz-btn mz-btn-s" onClick={() => printQr(q)}><Printer size={14} /> 打印</button>}
+              {q.active && <button className="mz-btn mz-btn-s" onClick={async () => { if (window.confirm('停用后这张二维码立即失效')) { await call(`/api/v1/clock/qr-codes/${q.id}/deactivate`, {}, '已停用'); loadQr(); } }}>停用</button>}
+            </div>
+          ))}
+          {!qrs.length && <div className="tm">还没有二维码</div>}
+        </div>
+      )}
+
+      <div className="mz-card" style={{ padding: 14, marginBottom: 14 }}>
+        <b>新任务</b>
+        <div className="sd-form">
+          <label>作业类型<select className="mz-select" value={form.operation_type_id} onChange={e => { const t = types.find(x => String(x.id) === e.target.value); setForm(f => ({ ...f, operation_type_id: e.target.value, unit: t?.unit || f.unit })); }}>
+            <option value="">— 不选（只记时间）—</option>{siteTypes.map(t => <option key={t.id} value={t.id}>{t.name}{t.sla_minutes ? ` · 时效 ${t.sla_minutes} 分` : ''}</option>)}</select></label>
+          <label>任务名称<input className="mz-input" value={form.title} placeholder={selectedType ? `默认：${selectedType.name} + 单号` : '如 TEMU 出库打包'} onChange={e => set('title', e.target.value)} /></label>
+          <label>柜号 / 单号<input className="mz-input" value={form.reference_no} onChange={e => set('reference_no', e.target.value)} /></label>
+          <label>客户<input className="mz-input" value={form.client} onChange={e => set('client', e.target.value)} /></label>
+          <label>计划数量<input className="mz-input" type="number" min="0" value={form.planned_qty} onChange={e => set('planned_qty', e.target.value)} /></label>
+          <label>单位<input className="mz-input" value={form.unit} placeholder="箱 / 托 / 件" onChange={e => set('unit', e.target.value)} /></label>
+          <label>时效（分钟，开工起算）<input className="mz-input" type="number" min="1" value={form.sla_minutes} placeholder={selectedType?.sla_minutes ? `默认 ${selectedType.sla_minutes}` : '不限'} onChange={e => set('sla_minutes', e.target.value)} /></label>
+          <label>或截止时间<input className="mz-input" type="datetime-local" value={form.due_at} onChange={e => set('due_at', e.target.value)} /></label>
+        </div>
+        <div className="sd-people">{sitePeople.map(p => (
+          <button key={p.id} type="button" className={`sd-person${form.employee_ids.includes(p.id) ? ' on' : ''}`}
+                  onClick={() => set('employee_ids', form.employee_ids.includes(p.id) ? form.employee_ids.filter(x => x !== p.id) : [...form.employee_ids, p.id])}>{p.name}</button>
+        ))}{!sitePeople.length && <span className="tm">该仓库还没有分配员工</span>}</div>
+        <div className="ab" style={{ gap: 10, marginTop: 10 }}>
+          <label className="ab" style={{ gap: 6 }}><input type="checkbox" checked={form.self_pick} onChange={e => set('self_pick', e.target.checked)} />本仓已上班的工人可以自己领</label>
+          <button className="mz-btn mz-btn-p" onClick={create}>创建任务</button>
+        </div>
+      </div>
+
+      <div className="sd-jobs">
+        {jobs.map(j => (
+          <div key={j.id} className={`mz-card sd-job risk-${j.risk}`}>
+            <div className="ab" style={{ justifyContent: 'space-between', gap: 8 }}>
+              <div><b>{j.title}</b><div className="tm">{[j.op_label, j.reference_no, j.client, j.job_no].filter(Boolean).join(' · ')}</div></div>
+              <span className={`mj-tag ${RISK[j.risk]?.[1] || ''}`}>{RISK[j.risk]?.[0] || j.status}</span>
+            </div>
+            <JobBars job={j} />
+            <div className="sd-crew">
+              {(j.members || []).map(m => (
+                <span key={m.employee_id} className={`sd-member${m.working ? ' working' : ''}`} title={`${m.minutes} 分钟`}>
+                  {m.name} · {m.minutes}′
+                  <button onClick={() => window.confirm(`把 ${m.name} 从任务中移出？`) && call(`/api/v1/work-jobs/${j.id}/unassign/${m.employee_id}`)}><X size={12} /></button>
+                </span>
+              ))}
+              <select className="mz-select sd-add" value="" onChange={e => e.target.value && call(`/api/v1/work-jobs/${j.id}/assign`, { employee_ids: [Number(e.target.value)] }, '已分配')}>
+                <option value="">+ 加人</option>{sitePeople.filter(p => !(j.members || []).some(m => m.employee_id === p.id)).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <UserPlus size={14} className="tm" />
+            </div>
+            <div className="ab" style={{ gap: 6, marginTop: 8 }}>
+              <button className="mz-btn mz-btn-s" onClick={() => window.confirm('确认这个任务已完成？会给参与的工人生成作业记录') && call(`/api/v1/work-jobs/${j.id}/close`, {}, '任务已完结')}>完结</button>
+              <button className="mz-btn mz-btn-s" onClick={() => { const r = window.prompt('取消原因'); if (r) call(`/api/v1/work-jobs/${j.id}/cancel`, { reason: r }, '已取消'); }}>取消</button>
+            </div>
+          </div>
+        ))}
+        {!jobs.length && <div className="mz-empty">该仓库没有进行中的任务</div>}
+      </div>
+    </div>
+  );
+}
