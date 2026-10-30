@@ -8,11 +8,11 @@ from fastapi.responses import FileResponse
 
 from ext import models  # noqa: F401  (register tables before create_all)
 from ext import (billing, demo, inbound, inventory, labels, master, monitor, openapi, outbound, photos, platforms, returns, shipping,
-                 transload, units, vas)
+                 transload, units, vas, yard)
 
 ROUTERS = [master.router, inbound.router, outbound.router, returns.router, vas.router, inventory.router,
            billing.router, monitor.router, photos.router, labels.router, transload.router, units.router, shipping.router,
-           openapi.router, openapi.open_router, platforms.router, demo.router]
+           openapi.router, openapi.open_router, platforms.router, demo.router, yard.router]
 
 
 def register(app: FastAPI) -> None:
@@ -26,6 +26,10 @@ def register(app: FastAPI) -> None:
     @app.get("/console", include_in_schema=False)
     def console_page():
         return FileResponse("static/console.html")
+
+    @app.get("/driver", include_in_schema=False)
+    def driver_page():
+        return FileResponse("static/driver.html")
 
     @app.get("/oms", include_in_schema=False)
     def oms_page():

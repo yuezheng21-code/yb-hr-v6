@@ -33,7 +33,7 @@ const flows = {
   receive: {t: '收货', fn: receive}, putaway: {t: '上架', fn: putaway}, pick: {t: '拣货', fn: pick}, pack: {t: '打包复核', fn: pack},
   load: {t: '装车交接', fn: load}, move: {t: '移库', fn: move}, count: {t: '盘点', fn: count}, ret: {t: '退件签收/质检', fn: ret},
   tlgate: {t: '快拆 收柜/结柜', fn: tlGate}, tlrecv: {t: '快拆 扫码收货/上架', fn: tlRecv}, tlload: {t: '快拆 装车出库', fn: tlLoad},
-  unplanned: {t: '无预报来货登记', fn: unplanned}, yard: {t: '车辆到场 / 垛口', fn: yardFlow}, tasks: {t: 'ERP 作业指令', fn: tasksFlow},
+  unplanned: {t: '无预报来货登记', fn: unplanned}, yard: {t: '门卫报到 / 月台调度', fn: yardFlow}, tasks: {t: 'ERP 作业指令', fn: tasksFlow},
   look: {t: '扫码查询', fn: look},
 };
 home = () => screen('PDA', '<div class="tiles">' + Object.entries(flows).map(([k, f]) => `<button data-f="${k}">${f.t}</button>`).join('') + '</div>');
@@ -44,7 +44,7 @@ async function receive() {
   onEnter('#ref', async (v, el) => {
     if (v.includes('|')) return receiveCarton(v, null, el);
     const a = await run(() => get('/api/v2/inbound/by-ref/' + encodeURIComponent(v))); if (!a) return fail(el);
-    if (a.status === 'submitted') return arriveAsn(a);
+    if (a.status === 'submitted' && !(a.parcels && a.parcels.advised)) return arriveAsn(a);
     if (!['arrived', 'receiving'].includes(a.status)) return fail(el, `入库单 ${a.asn_no} 状态为 ${a.status}`);
     receiveLine(a);
   });
@@ -101,7 +101,8 @@ async function receiveCarton(code, a, el) {
 function receiveLine(a) {
   const done = a.lines.map(l => `${esc(l.sku)} ${l.received_qty}/${l.expected_qty}`).join(' · ');
   screen('收货 ' + a.asn_no, `<p class="muted">${done}</p>
-  <div class="step cur"><div class="hint">扫箱唛整箱收货 <small>没有箱唛时用下面逐件收货</small></div><input id="carton"></div>
+  ${a.parcels && a.parcels.advised ? `<div class="step cur"><div class="hint">扫包裹物流单号核对 <small>已到 ${a.parcels.scanned}/${a.parcels.advised}${a.parcels.not_advised.length ? ' · 预报外 ' + a.parcels.not_advised.length : ''}</small></div><input id="parcel"></div>` : ''}
+  <div class="step${a.parcels && a.parcels.advised ? '' : ' cur'}"><div class="hint">扫箱唛整箱收货 <small>没有箱唛时用下面逐件收货</small></div><input id="carton"></div>
   <div class="step"><div class="hint">① 扫商品</div><input id="sku"></div>
   <div class="step"><div class="hint">② 良品数量</div><input id="qty" type="number" inputmode="numeric"></div>
   <div class="step"><div class="hint">③ 破损数量 <small>没有可留空</small></div><input id="dmg" type="number" inputmode="numeric"></div>
@@ -113,6 +114,7 @@ function receiveLine(a) {
     $('#lotBox').classList.toggle('hide', !(r.lot_control || r.expiry_control)); el.value = r.sku; $('#qty').focus();
   });
   onEnter('#carton', (v, el) => receiveCarton(v, a, el));
+  onEnter('#parcel', async (v, el) => { try { const r = await post(`/api/v2/inbound/${a.id}/parcel-scan`, {tracking_no: v}); toast(r.warning || `包裹 ${r.scanned}/${r.advised} 已核对`, !r.warning); beep(!r.warning); receiveLine(await get('/api/v2/inbound/' + a.id)); } catch (e) { fail(el, e.message); } });
   onEnter('#qty', () => $('#dmg').focus()); onEnter('#dmg', () => $('#lotBox').classList.contains('hide') ? $('#box').focus() : $('#lot').focus());
   $('#go').onclick = async () => {
     const body = {event_id: uid(), sku: $('#sku').value.trim(), quantity: Number($('#qty').value || 0), damaged_qty: Number($('#dmg').value || 0), lot_code: $('#lot').value.trim(), box_no: $('#box').value.trim()};
@@ -355,16 +357,32 @@ function unplanned() {
   };
 }
 
-/* ── 车辆到场 / 垛口 ── */
+/* ── 门卫报到 / 月台调度 ── */
 async function yardFlow() {
-  const from = new Date(); from.setHours(0, 0, 0, 0); const to = new Date(from); to.setDate(to.getDate() + 2);
-  const appts = (await get(`/api/v1/yard/appointments?from_at=${encodeURIComponent(from.toISOString())}&to_at=${encodeURIComponent(to.toISOString())}`)).filter(a => ['scheduled', 'arrived', 'unloading'].includes(a.status));
-  const next = {scheduled: ['arrive', '登记到场'], arrived: ['assign', '分配垛口'], unloading: ['complete', '卸货完成 / 释放垛口']};
-  screen('车辆到场 / 垛口', `<div class="list">${appts.map(a => `<div class="it" data-id="${a.id}" data-s="${a.status}"><b>${esc(a.vehicle_no)}</b> ${esc(a.container_no)}<div class="muted">${esc(a.appointment_no)} · ${new Date(a.scheduled_start).toLocaleString('zh-CN', {hour12: false})} · ${esc(a.status)} ${esc(a.dock_code || '')}</div><button class="sm primary" style="margin-top:6px">${next[a.status][1]}</button></div>`).join('') || '<div class="empty">今天和明天没有待处理的预约</div>'}</div>`);
-  $$('.it').forEach(x => x.querySelector('button').onclick = async () => {
-    const step = next[x.dataset.s][0];
-    if (step === 'assign') { const d = prompt('扫描 / 输入垛口编码'); if (!d) return; if (await run(() => post(`/api/v1/yard/appointments/${x.dataset.id}/assign-dock`, {dock_code: d.trim()}), '已分配垛口')) yardFlow(); return; }
-    if (await run(() => post(`/api/v1/yard/appointments/${x.dataset.id}/${step}`), '已更新')) yardFlow();
+  const d = await get('/api/v2/yard/board');
+  const free = d.docks.filter(k => k.status === 'free').map(k => k.dock);
+  const onsite = [...d.waiting, ...d.docks.flatMap(k => k.visits), ...d.done.filter(v => !d.docks.some(k => k.visits.some(x => x.id === v.id)))];
+  const row = v => `<div class="it" data-v="${v.id}"><b>${esc(v.vehicle_no || v.container_no || v.description)}</b> ${esc(v.container_no && v.vehicle_no ? v.container_no : '')} · ${esc({waiting: '等待区', at_dock: '月台 ' + (v.dock || ''), done: '已完成待签出', dropped: '甩柜 ' + (v.dock || '')}[v.status] || v.status)}
+    <div class="muted">${esc(v.booking_no || v.kind)} · ${v.minutes} 分钟${v.progress ? ` · ${esc(v.progress.ref)} ${v.progress.done}/${v.progress.total}` : ''}</div>
+    <div class="bar" style="margin:6px 0 0">${v.status === 'waiting' ? `<button class="sm primary" data-a="assign">分配月台${free.length ? '（空闲 ' + esc(free.join(',')) + '）' : ''}</button>` : ''}${v.status === 'at_dock' ? '<button class="sm primary" data-a="done">作业完成·通知司机</button><button class="sm" data-a="drop">甩柜</button>' : ''}${v.status === 'done' ? '<button class="sm primary" data-a="check-out">司机签出</button><button class="sm" data-a="drop">甩柜</button>' : ''}</div></div>`;
+  screen('门卫 / 月台', `<div class="step cur"><div class="hint">到仓报到 <small>扫预约号 / 柜号 / 车牌</small></div><input id="ci"></div>
+  <div class="bar"><button id="pk">提柜报到</button><button id="wk">无预约 / 出库提货</button></div>
+  <p class="muted">月台：${d.docks.map(k => `${esc(k.dock)} ${k.status === 'free' ? '空' : k.status === 'blocked' ? '停' : '占'}`).join(' · ')}</p>
+  <div class="list">${onsite.map(row).join('') || '<div class="empty">场内没有车辆</div>'}</div>`);
+  onEnter('#ci', async (v, el) => {
+    const isBooking = /^BK-/i.test(v);
+    const body = isBooking ? {booking_no: v} : (/^[A-Z]{4}\d{7}$/i.test(v.replace(/\s/g, '')) ? {container_no: v} : {vehicle_no: v});
+    const r = await run(() => post('/api/v2/yard/check-in', {kind: 'delivery', ...body}), x => x.message); if (!r) return fail(el);
+    if (confirm('打印司机单（二维码）？')) window.open(`/api/v2/yard/visits/${r.id}/slip`);
+    yardFlow();
+  });
+  $('#pk').onclick = async () => { const c = prompt('要提的柜号'); if (!c) return; const plate = prompt('提柜车牌') || ''; const r = await run(() => post('/api/v2/yard/check-in', {kind: 'pickup', container_no: c, vehicle_no: plate}), x => x.message); if (r) yardFlow(); };
+  $('#wk').onclick = async () => { const plate = prompt('车牌'); if (!plate) return; const kind = confirm('出库提货？（确定=出库提货，取消=无预约送货，需管理员）') ? 'outbound' : 'delivery'; const r = await run(() => post('/api/v2/yard/check-in', {kind, vehicle_no: plate}), x => x.message); if (r) yardFlow(); };
+  $$('[data-v] [data-a]').forEach(b => b.onclick = async () => {
+    const id = b.closest('[data-v]').dataset.v, a = b.dataset.a;
+    if (a === 'assign') { const dock = prompt('扫描月台编码', free[0] || ''); if (!dock) return; if (await run(() => post(`/api/v2/yard/visits/${id}/assign`, {dock_code: dock.trim()}), '已分配月台')) yardFlow(); return; }
+    if (a === 'drop') { const empty = confirm('留下的是空柜？（确定=空柜，取消=重柜）'); const desc = prompt('柜子 / 挂车描述') || ''; if (await run(() => post(`/api/v2/yard/visits/${id}/drop`, {empty, description: desc}), '已甩柜，月台仍占用')) yardFlow(); return; }
+    if (await run(() => post(`/api/v2/yard/visits/${id}/${a}`), x => x.warning ? '⚠ ' + x.warning : (a === 'done' ? '已通知司机' : '已签出，月台释放'))) yardFlow();
   });
 }
 

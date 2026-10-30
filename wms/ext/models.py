@@ -731,6 +731,99 @@ class PlatformTask(Base):
     last_error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+
+# ── Inbound booking (入仓预约) ────────────────────────────────────────────────
+
+class SlotRule(Base):
+    """Receiving capacity per weekday time window (warehouse local time)."""
+    __tablename__ = "wms_slot_rules"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    weekday: Mapped[int] = mapped_column(Integer)  # 0 = Monday
+    start: Mapped[str] = mapped_column(String(5))  # "08:00"
+    end: Mapped[str] = mapped_column(String(5))
+    cargo_type: Mapped[str] = mapped_column(String(12), default="any")  # container / truck / any
+    capacity: Mapped[int] = mapped_column(Integer, default=1)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class InboundBooking(Base):
+    __tablename__ = "wms_inbound_bookings"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    booking_no: Mapped[str] = mapped_column(String(40), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), index=True)
+    requester_type: Mapped[str] = mapped_column(String(16), default="client")  # client / shipping_line / trucker / warehouse
+    requester_name: Mapped[str] = mapped_column(String(160), default="")
+    requester_contact: Mapped[str] = mapped_column(String(200), default="")
+    cargo_type: Mapped[str] = mapped_column(String(12), default="container")  # container / truck / van
+    container_no: Mapped[str] = mapped_column(String(60), default="", index=True)
+    container_size: Mapped[str] = mapped_column(String(10), default="")
+    vehicle_no: Mapped[str] = mapped_column(String(40), default="", index=True)
+    inbound_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    transload_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    expected_pallets: Mapped[int] = mapped_column(Integer, default=0)
+    expected_boxes: Mapped[int] = mapped_column(Integer, default=0)
+    requested_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    requested_window: Mapped[str] = mapped_column(String(20), default="")  # wish, e.g. "08:00-10:00" or "AM"
+    slot_start: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    slot_end: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="requested", index=True)
+    # requested → scheduled (waiting for confirmation) → confirmed → arrived → completed ; rejected / cancelled / no_show
+    capacity_override: Mapped[str] = mapped_column(String(300), default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    confirmed_by: Mapped[str] = mapped_column(String(120), default="")
+    scheduled_by: Mapped[str] = mapped_column(String(36), default="")
+    cancel_reason: Mapped[str] = mapped_column(String(300), default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class InboundParcel(Base):
+    """Parcel arrival check (包裹入仓扫描核实) against the tracking numbers forecast on the ASN."""
+    __tablename__ = "wms_inbound_parcels"
+    __table_args__ = (UniqueConstraint("inbound_id", "tracking_no", name="uq_wms_inbound_parcel"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    inbound_id: Mapped[str] = mapped_column(ForeignKey("wms_inbound_orders.id"), index=True)
+    tracking_no: Mapped[str] = mapped_column(String(120))
+    advised: Mapped[bool] = mapped_column(Boolean, default=True)
+    scanned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    scanned_by: Mapped[str] = mapped_column(String(36), default="")
+
+
+# ── Yard / dock scheduling (月台调度) ──────────────────────────────────────────
+
+class YardVisit(Base):
+    """A vehicle or container on site: waiting area → dock → done → checked out; or dropped at a dock /
+    parked in the yard and later collected by a pickup visit."""
+    __tablename__ = "wms_yard_visits"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    visit_no: Mapped[str] = mapped_column(String(40), index=True)
+    token: Mapped[str] = mapped_column(String(64), unique=True)  # driver status link
+    booking_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    client_code: Mapped[str] = mapped_column(String(100), default="", index=True)
+    kind: Mapped[str] = mapped_column(String(12), default="delivery")  # delivery / pickup / outbound
+    vehicle_no: Mapped[str] = mapped_column(String(40), default="", index=True)
+    container_no: Mapped[str] = mapped_column(String(60), default="", index=True)
+    description: Mapped[str] = mapped_column(String(300), default="")  # trailer / empty container description
+    driver_name: Mapped[str] = mapped_column(String(120), default="")
+    driver_phone: Mapped[str] = mapped_column(String(40), default="")
+    status: Mapped[str] = mapped_column(String(14), default="waiting", index=True)
+    # waiting / at_dock / done / dropped / parked / checked_out / collected / cancelled
+    dock_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    empty_container: Mapped[bool] = mapped_column(Boolean, default=False)
+    pickup_of: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)  # pickup visit → dropped visit
+    late_minutes: Mapped[int] = mapped_column(Integer, default=0)  # vs. booked slot (negative = early)
+    checked_in_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    docked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    done_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    dropped_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    checked_out_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+
 def _apply_scalar_defaults(target, args, kwargs):
     """Column defaults normally apply only at INSERT; fill scalar ones at construction so code can
     do `row.qty += n` on a freshly created row before the session flushes."""

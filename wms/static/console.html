@@ -13,7 +13,7 @@
 <div class="layout">
 <nav class="side" id="side">
   <div class="cap">总览</div><a data-v="dash">看板</a><a data-v="exc">异常中心</a>
-  <div class="cap">入库</div><a data-v="inbound">入库单 / 收货</a><a data-v="unplanned">无预报来货</a><a data-v="putaway">上架任务</a><a data-v="yard">月台 / 车辆预约</a>
+  <div class="cap">入库</div><a data-v="inbound">入库单 / 收货</a><a data-v="unplanned">无预报来货</a><a data-v="putaway">上架任务</a><a data-v="bookings">入仓预约</a><a data-v="yard">月台调度看板</a>
   <div class="cap">快拆 / 转运</div><a data-v="tl">快拆柜</a><a data-v="tlplans">出库计划</a><a data-v="tlloads">装车记录</a><a data-v="tlstats">统计对比</a>
   <div class="cap">出库</div><a data-v="orders">订单 / 审单</a><a data-v="waves">波次拣货</a><a data-v="pack">打包复核</a><a data-v="manifest">出库交接</a>
   <div class="cap">逆向 & 增值</div><a data-v="returns">退货 / 无主件</a><a data-v="vas">增值服务</a>
@@ -29,6 +29,7 @@
 <script src="/static/tl.js"></script>
 <script src="/static/sys.js"></script>
 <script src="/static/int.js"></script>
+<script src="/static/yard.js"></script>
 <script>
 const {$, $$, esc, api, get, post, put, run, table, badge, form, money, dt, uid} = W;
 const S = W.statusMap;
@@ -273,7 +274,8 @@ views.labels = async () => {
   }
 };
 views.integrations = () => INT.page();
-views.yard = () => SYS.yard();
+views.yard = () => YD.board();
+views.bookings = () => YD.bookings();
 views.locations = () => SYS.locations();
 views.replenish = () => SYS.replenish();
 views.flow = () => SYS.flow();

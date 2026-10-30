@@ -8,22 +8,6 @@
   const isAdmin = () => W.me && W.me.role === 'admin';
   const enc = encodeURIComponent;
 
-  /* ── 月台预约 / 车辆 ── */
-  SYS.yard = async () => {
-    const from = new Date(); from.setHours(0, 0, 0, 0); const to = new Date(from); to.setDate(to.getDate() + 7);
-    const [yard, appts] = await Promise.all([get('/api/v1/yard'), get(`/api/v1/yard/appointments?from_at=${enc(from.toISOString())}&to_at=${enc(to.toISOString())}`)]);
-    main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">月台 / 车辆预约</h2>${act('新建预约', SYS.newAppt, 'primary')}</div>
-    <h3>垛口占用</h3>${table(yard.docks, [['dock', '垛口'], [d => badge(d.status === 'free' ? '空闲' : '占用', {x: d.status === 'free' ? 'ok' : 'warn'}), '状态'], ['vehicle', '车辆'], ['container', '柜号'], ['appointment_no', '预约'], [d => dt(d.since), '开始']], {empty: '未配置垛口库位（库位类型 dock）'})}
-    <h3>未来 7 天预约</h3>${table(appts, [['appointment_no', '预约号'], ['vehicle_no', '车牌'], ['container_no', '柜号'], ['carrier_name', '承运商'], ['cargo_type', '类型'], ['expected_pallets', '托数'], [a => dt(a.scheduled_start) + ' – ' + new Date(a.scheduled_end).toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'}), '时段'], [a => badge(a.status, S), '状态'], ['dock_code', '垛口'],
-      [a => (a.status === 'scheduled' ? act('到场', () => SYS.apptStep(a, 'arrive')) + (isAdmin() ? act('取消', () => SYS.apptStep(a, 'cancel'), 'danger') : '') : '') + (a.status === 'arrived' ? act('分配垛口', async () => { const d = prompt('垛口库位编码'); if (d && await run(() => post(`/api/v1/yard/appointments/${a.id}/assign-dock`, {dock_code: d}), '已分配')) SYS.yard(); }, 'primary') : '') + (a.status === 'unloading' ? act('卸货完成 / 释放垛口', () => SYS.apptStep(a, 'complete')) : ''), '']], {empty: '暂无预约'})}</div>`;
-  };
-  SYS.apptStep = async (a, step) => { if (await run(() => post(`/api/v1/yard/appointments/${a.id}/${step}`), '已更新')) SYS.yard(); };
-  SYS.newAppt = () => {
-    modal(`<h3>新建到货预约</h3><div class="row" id="apF"><label>车牌<input name="vehicle_no"></label><label>柜号<input name="container_no"></label><label>承运商<input name="carrier_name"></label><label>类型<select name="cargo_type"><option value="container">整柜</option><option value="truck">卡车</option><option value="pallet">托盘</option><option value="parcel">快递</option><option value="other">其他</option></select></label>
-    <label>预计托数<input name="expected_pallets" type="number" value="0"></label><label>开始<input name="scheduled_start" type="datetime-local"></label><label>结束<input name="scheduled_end" type="datetime-local"></label><label>备注<input name="notes"></label></div><p class="muted">系统按垛口容量校验时段重叠。</p><button class="primary" id="apGo">预约</button>`);
-    $('#apGo').onclick = async () => { const b = form('#apF'); b.scheduled_start = new Date(b.scheduled_start).toISOString(); b.scheduled_end = new Date(b.scheduled_end).toISOString(); if (await run(() => post('/api/v1/yard/appointments', b), '已预约')) { dlg.close(); SYS.yard(); } };
-  };
-
   /* ── 库位管理 ── */
   SYS.locations = async () => {
     const rows = await get('/api/v1/locations');

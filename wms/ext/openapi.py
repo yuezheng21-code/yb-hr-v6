@@ -48,7 +48,7 @@ EVENTS = {
     "order.packed": "订单已打包（含运单号）", "order.shipped": "订单已出库交接", "order.cancelled": "订单已取消/拦截",
     "parcel.tracking": "物流轨迹更新", "inbound.arrived": "入库单到货", "inbound.received": "入库收货完成（含差异）",
     "inbound.closed": "入库单已上架关闭", "return.received": "退件签收", "return.completed": "退货质检完成",
-    "transload.closed": "快拆柜已结柜", "transload.loaded": "快拆装车出库", "exception.created": "需要客户处理的异常",
+    "booking.scheduled": "入仓预约已排期（待确认）", "transload.closed": "快拆柜已结柜", "transload.loaded": "快拆装车出库", "exception.created": "需要客户处理的异常",
 }
 BACKOFF = [60, 300, 1800, 7200, 21600, 86400]
 HTTP_CLIENT: Optional[httpx.Client] = None  # tests inject a mock transport

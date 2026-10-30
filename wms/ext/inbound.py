@@ -108,6 +108,8 @@ def inbound_dict(db: Session, row: InboundOrder, *, detail: bool = False) -> dic
                         "units_open": sum(t.quantity - t.done_qty for t in tasks if t.status == "open")}
         from ext.photos import photo_list
         d["photos"] = photo_list(db, "inbound", row.id)
+        from ext.yard import parcel_status
+        d["parcels"] = parcel_status(db, row)
         units = db.scalars(select(HandlingUnit).where(HandlingUnit.container_type == "inbound",
                                                       HandlingUnit.container_id == row.id, HandlingUnit.status != "void")).all()
         d["units"] = {"cartons": sum(u.hu_type == "carton" for u in units), "pallets": sum(u.hu_type == "pallet" for u in units),
@@ -154,6 +156,13 @@ def find_inbound(ref: str, user: User = Depends(require_roles("admin", "worker")
     row = db.scalar(select(InboundOrder).where(InboundOrder.tenant_id == user.tenant_id,
         (InboundOrder.asn_no == ref) | (InboundOrder.container_no == ref),
         InboundOrder.status.in_(["submitted", "arrived", "receiving"])).order_by(InboundOrder.created_at.desc()))
+    if row is None and len(ref) >= 6:  # a parcel tracking number forecast on an ASN
+        from ext.yard import advised_parcels
+        for cand in db.scalars(select(InboundOrder).where(InboundOrder.tenant_id == user.tenant_id,
+                InboundOrder.tracking_nos.contains(ref), InboundOrder.status.in_(["submitted", "arrived", "receiving"]))).all():
+            if ref in advised_parcels(cand):
+                row = cand
+                break
     if row is None:
         bad(404, f"No open inbound order for {ref}")
     return inbound_dict(db, row, detail=True)
@@ -430,6 +439,8 @@ def finish_receiving(inbound_id: str, body: Optional[FinishIn] = None, user: Use
         charge(db, user.tenant_id, row.client_code, "inbound_box", row.boxes_received, dedupe_key=f"inbound-box:{row.id}",
                ref_type="inbound", ref_id=row.id, ref_no=row.asn_no, actor_id=user.id)
     _close_if_put_away(db, row)
+    from ext.yard import report_missing_parcels
+    report_missing_parcels(db, row)
     from ext.openapi import emit
     emit(db, user.tenant_id, row.client_code, "inbound.received", {"asn_no": row.asn_no, "discrepancies": report,
          "lines": [{"sku": x.sku, "expected": x.expected_qty, "received": x.received_qty, "damaged": x.damaged_qty} for x in lines]})
