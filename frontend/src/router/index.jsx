@@ -5,7 +5,7 @@
  */
 
 import {
-  BadgePercent, LayoutGrid, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
+  BadgePercent, LayoutGrid, Network, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
@@ -27,6 +27,7 @@ export const NAV_ITEMS = [
   { key: 'warehouses',      icon: Warehouse, labelKey: 'nav.warehouse_rates',  roles: ['admin','hr','mgr','wh'] },
   { group: '人事' },
   { key: 'employees',       icon: Users, labelKey: 'nav.employees',       roles: ['admin','hr','wh','fin','mgr','sup'] },
+  { key: 'org_chart',       icon: Network, label: '组织架构图',      roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'hr_management',   icon: UserCog, label: '人事管理', roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'personnel_changes', icon: ClipboardList, label: '工人变更汇总', roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'overtime_rewards', icon: Trophy, label: '奖励积分', roles: ['admin','hr','wh','mgr','warehouse_manager','team_leader'] },

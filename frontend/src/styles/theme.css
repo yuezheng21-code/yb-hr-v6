@@ -424,10 +424,45 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .app-center .ac-name { font-size: 15px; font-weight: 700; padding: 4px 8px; border: 1px solid var(--bd); border-radius: 8px; width: 160px; }
 .app-center .ac-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; min-height: 40px; }
 .app-center .ac-tile { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 6px 12px; border: 1px solid transparent; border-radius: 14px; background: transparent; cursor: pointer; color: inherit; font: inherit; }
-.app-center .ac-tile:hover { background: color-mix(in srgb, var(--ac) 8%, transparent); border-color: color-mix(in srgb, var(--ac) 25%, transparent); }
-.app-center .ac-icon { width: 54px; height: 54px; border-radius: 16px; display: grid; place-items: center; color: #fff; background: var(--ac); box-shadow: 0 6px 14px color-mix(in srgb, var(--ac) 30%, transparent); }
+.app-center .ac-tile:hover { background: transparent; }
+.app-center .ac-icon { width: 60px; height: 60px; border-radius: 18px; display: grid; place-items: center; color: #fff;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--ac) 65%, #fff), var(--ac));
+  box-shadow: 0 7px 0 color-mix(in srgb, var(--ac) 60%, #000), 0 14px 18px color-mix(in srgb, var(--ac) 35%, transparent);
+  transform: perspective(300px) rotateX(14deg); transition: transform .15s, box-shadow .15s; }
+.app-center .ac-tile:hover .ac-icon { transform: perspective(300px) rotateX(14deg) translateY(-4px); box-shadow: 0 11px 0 color-mix(in srgb, var(--ac) 60%, #000), 0 20px 24px color-mix(in srgb, var(--ac) 35%, transparent); }
+.app-center .ac-tile:active .ac-icon { transform: perspective(300px) rotateX(14deg) translateY(4px); box-shadow: 0 3px 0 color-mix(in srgb, var(--ac) 60%, #000); }
 .app-center .ac-label { font-size: 13px; text-align: center; line-height: 1.3; }
 .app-center .ac-editing .ac-tile { cursor: grab; border: 1px dashed var(--bd); }
 .app-center .ac-editing .ac-tile.ac-drag { opacity: .4; }
 .app-center .ac-empty { grid-column: 1 / -1; border: 2px dashed var(--bd); border-radius: 12px; padding: 18px; text-align: center; color: var(--tx3, #8a94a6); }
 @media (max-width: 640px) { .app-center .ac-grid { grid-template-columns: repeat(3, 1fr); } .app-center .ac-icon { width: 46px; height: 46px; } }
+
+/* 组织架构图: classic top-down tree with connector lines */
+.org { overflow-x: auto; padding: 8px 0 24px; }
+.org ul { display: flex; justify-content: center; padding: 22px 0 0; margin: 0; position: relative; }
+.org li { list-style: none; position: relative; padding: 22px 8px 0; display: flex; flex-direction: column; align-items: center; }
+.org li::before, .org li::after { content: ''; position: absolute; top: 0; right: 50%; width: 50%; height: 22px; border-top: 2px solid var(--bd); }
+.org li::after { right: auto; left: 50%; border-left: 2px solid var(--bd); }
+.org li:only-child::before, .org li:only-child::after { display: none; }
+.org li:only-child { padding-top: 0; }
+.org li:first-child::before, .org li:last-child::after { border: 0; }
+.org li:last-child::before { border-right: 2px solid var(--bd); border-radius: 0 8px 0 0; }
+.org li:first-child::after { border-radius: 8px 0 0 0; }
+.org ul ul::before { content: ''; position: absolute; top: 0; left: 50%; height: 22px; border-left: 2px solid var(--bd); }
+.org > ul { padding-top: 0; width: max-content; min-width: 100%; }
+.org-node { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 130px; padding: 10px 14px; border-radius: 14px; background: var(--card, #fff); border: 1px solid var(--bd); box-shadow: 4px 5px 0 color-mix(in srgb, var(--c, #94a3b8) 25%, transparent); }
+.org-node b { font-size: 14px; } .org-node span, .org-node small { font-size: 12px; color: var(--tx3, #8a94a6); }
+.org-root { --c: #10253f; background: #10253f; color: #fff; border: 0; min-width: 220px; } .org-root span { color: #c7d5e6; }
+.org-branch { cursor: pointer; border-top: 5px solid var(--c); } .org-branch:hover { transform: translateY(-2px); }
+.org-branch .org-count { font-size: 20px; font-weight: 800; color: var(--c); }
+.org-split { width: 100%; height: 6px; border-radius: 4px; background: #f59e0b; overflow: hidden; } .org-split i { display: block; height: 100%; background: #2563eb; }
+.org-drop { outline: 2px dashed var(--c); outline-offset: 3px; }
+.org-pos { min-width: 110px; padding: 6px 10px; border-left: 4px solid var(--c); }
+.org-people { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; max-height: 260px; overflow-y: auto; padding: 2px; }
+.org-person { display: flex; align-items: center; gap: 6px; padding: 4px 10px 4px 4px; border-radius: 999px; border: 1px solid var(--bd); background: var(--card, #fff); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; color: inherit; }
+.org-person .org-av { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 11px; }
+.org-person.own .org-av { background: #2563eb; } .org-person.ext .org-av { background: #ea580c; }
+.org-person[draggable="true"] { cursor: grab; } .org-person.hit { outline: 2px solid #2563eb; background: #dbeafe; }
+.app-center .ac-icon { position: relative; }
+.app-center .ac-badge { position: absolute; top: -8px; right: -10px; min-width: 24px; height: 24px; padding: 0 6px; border-radius: 12px; background: #f59e0b; color: #fff; font-size: 12px; font-weight: 800; display: grid; place-items: center; border: 2px solid #fff; }
+.app-center .ac-badge.info { background: #2563eb; }

@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { api } from '../services/api.js';
 import { useNavigate } from 'react-router-dom';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -17,8 +18,18 @@ export default function AppCenter({ token, user, keyToPath }) {
   const [draft, setDraft] = useState(null);
   const [drag, setDrag] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [counts, setCounts] = useState({});
   const isAdmin = user?.role === 'admin';
   const editing = draft !== null;
+
+  // Live numbers on tiles: what is waiting where (admin overview).
+  useEffect(() => {
+    if (!isAdmin) return;
+    api('/api/v1/admin/overview', { token }).then(o => {
+      const d = o.data || {};
+      setCounts({ timesheets: d.timesheets_pending, operations: (d.ops_pending || 0) + (d.ops_unmatched || 0), employees: d.employees });
+    }).catch(() => {});
+  }, [token, isAdmin]);
 
   const groups = useMemo(() => editing
     ? draft.map(g => ({ group: g.group, items: g.items.map(k => ITEM_BY_KEY[k]).filter(Boolean) }))
@@ -103,7 +114,8 @@ export default function AppCenter({ token, user, keyToPath }) {
                           onDragStart={() => setDrag(item.key)} onDragEnd={() => setDrag(null)}
                           onDragOver={e => editing && e.preventDefault()} onDrop={editing ? onDrop(gi, item.key) : undefined}
                           onClick={() => !editing && navigate(keyToPath[item.key] || '/')}>
-                    <span className="ac-icon">{Icon && <Icon size={26} strokeWidth={1.8} />}</span>
+                    <span className="ac-icon">{Icon && <Icon size={26} strokeWidth={1.8} />}
+                      {counts[item.key] > 0 && <span className={`ac-badge${item.key === 'employees' ? ' info' : ''}`}>{counts[item.key]}</span>}</span>
                     <span className="ac-label">{label(item)}</span>
                   </button>
                 );

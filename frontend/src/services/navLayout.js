@@ -8,7 +8,7 @@ import { api } from './api.js';
 import { NAV_ITEMS } from '../router/index.jsx';
 import { hasPermission } from './permissions.js';
 
-const NAV_PERMISSION = { employees: 'employees.read', hr_management: 'hr.roster.read', personnel_changes: 'changes.read', templates: 'personnel.read' };
+const NAV_PERMISSION = { employees: 'employees.read', org_chart: 'employees.read', hr_management: 'hr.roster.read', personnel_changes: 'changes.read', templates: 'personnel.read' };
 const ITEM_BY_KEY = Object.fromEntries(NAV_ITEMS.filter(n => n.key).map(n => [n.key, n]));
 
 export function defaultLayout() {
