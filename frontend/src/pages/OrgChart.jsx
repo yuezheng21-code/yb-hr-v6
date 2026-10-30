@@ -75,7 +75,7 @@ export default function OrgChart({ token, user }) {
         <div>
           <h2 style={{ margin: 0 }}>组织架构图</h2>
           <div className="tm" style={{ marginTop: 6 }}>
-            点分支展开职位和人员，点人员打开档案{d.movable && canMove ? '；把人员拖到另一个分支即可调整其' + d.label.slice(1) : ''}。蓝色 = 自有员工，橙色 = 第三方。
+            点分支展开职位和人员，点人员打开档案{d.movable && canMove ? '；把人员拖到另一个分支即可调整其' + d.label.slice(1) : ''}。深色 = 自有员工，金色 = 第三方；分支下的细条 = 自有 / 第三方比例。
           </div>
         </div>
         <div className="ab" style={{ gap: 8 }}>

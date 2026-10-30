@@ -44,7 +44,7 @@
     const c = await get('/api/v2/transload/containers/' + id);
     const st = c.stats;
     const canEdit = !['closed', 'cancelled'].includes(c.status);
-    modal(`<h3>${esc(c.container_no)} ${badge(c.status, S)} <span class="muted">${esc(c.client_code)} · ${esc(c.container_size)} · 到柜 ${esc(c.arrival_date || '-')}</span></h3>
+    modal(`${W.statusFlow(['forecast', 'gated_in', 'closed'], {forecast: '预报', gated_in: '已收柜 · 卸柜中', closed: '已结柜'}, c.status === 'cancelled' ? 'forecast' : c.status, c.status === 'cancelled' ? 'forecast' : null)}<h3>${esc(c.container_no)} ${badge(c.status, S)} <span class="muted">${esc(c.client_code)} · ${esc(c.container_size)} · 到柜 ${esc(c.arrival_date || '-')}</span></h3>
     <div class="bar">${act('打印未打印托唛', async () => { if (await TL.print(c.id)) TL.detail(id); }, 'primary')}${act('补打选中托唛', async () => {
       const codes = $$('.tlsel').filter(x => x.checked).map(x => x.value); if (!codes.length) return W.toast('先勾选托唛', false);
       const reason = prompt('补打原因（必填，例如：标签破损）'); if (!reason) return; if (await TL.print(c.id, codes, reason)) TL.detail(id);

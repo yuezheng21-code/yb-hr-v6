@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import WorkTimeEvidence from '../components/WorkTimeEvidence.jsx';
+import Flow from '../components/Flow.jsx';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -44,11 +45,16 @@ export default function Timesheets({ token, user }) {
   const canApproveFin = ['admin', 'fin'].includes(user?.role);
   const canCreate = ['admin', 'hr', 'wh', 'mgr'].includes(user?.role);
 
+  const [counts, setCounts] = useState(null);
   const load = () => {
     setLoading(true);
     const q = `${lt.from ? `&date_from=${lt.from}` : ''}${lt.to ? `&date_to=${lt.to}` : ''}`;
     api(`/api/v1/timesheets?status=${encodeURIComponent(filterStatus)}&limit=5000${q}`, { token })
-      .then(setTS)
+      .then(rows => {
+        setTS(rows);
+        // Unfiltered loads also feed the approval flowchart counts.
+        if (!filterStatus) setCounts(rows.reduce((c, r) => ({ ...c, [r.approval_status]: (c[r.approval_status] || 0) + 1 }), {}));
+      })
       .finally(() => setLoading(false));
   };
 
@@ -141,8 +147,19 @@ export default function Timesheets({ token, user }) {
     ['fin_pending', 'ts.status_fin_pending'], ['booked', 'ts.status_booked'], ['rejected', 'ts.status_rejected'],
   ];
 
+  const node = (status, label) => ({
+    label, n: counts ? counts[status] || 0 : undefined,
+    state: filterStatus === status ? 'cur' : status === 'booked' ? 'done' : (counts?.[status] ? 'cur' : 'todo'),
+    onClick: () => setFilterStatus(filterStatus === status ? '' : status),
+  });
   return (
     <div>
+      <div className="mz-card" style={{ padding: '10px 10px 4px', marginBottom: 10 }}>
+        <Flow steps={[
+          { ...node('draft', '录入 / 草稿'), sub: counts?.rejected ? `被拒 ${counts.rejected}` : '' },
+          node('wh_pending', '仓库审批'), node('fin_pending', '财务审批'), { ...node('booked', '已入账'), state: 'done' },
+        ]} />
+      </div>
       <div className="ab">
         {statusFilters.map(([s, labelKey]) => (
           <button key={s} className={`fb ${filterStatus === s ? 'on' : ''}`} onClick={() => setFilterStatus(s)}>

@@ -2,23 +2,30 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
-<meta name="theme-color" content="#10253f"><title>Segen WMS · PDA</title>
+<meta name="theme-color" content="#16191e"><title>Segen WMS · PDA</title>
 <link rel="stylesheet" href="/static/v2.css">
 <style>
 body{font-size:16px}.top{padding:10px 14px}.pda{padding:12px;max-width:640px;margin:auto}
-.tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px}.tiles button{padding:22px 8px;font-size:17px;border-radius:14px;background:#fff}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.pg{background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px 10px 14px;margin-bottom:10px}.pg-h{font-size:12px;font-weight:700;letter-spacing:.12em;color:#1c2430;margin:2px 0 10px 4px}
+.pg-h::before{content:'';display:inline-block;width:14px;height:1px;background:var(--brass);vertical-align:middle;margin-right:8px}
+.ptile{display:flex;flex-direction:column;align-items:center;gap:8px;border:0;background:none;padding:6px 2px;font-size:13.5px;font-weight:600;color:#1c2430}
+.ptile .pt-face{position:relative;width:62px;height:62px;border:1.5px solid #1c2430;border-radius:10px;display:grid;place-items:center;color:#1c2430;background:#fff}
+.ptile:active .pt-face{background:#1c2430;color:#fff}
+.ptile .pt-n{position:absolute;top:-9px;right:-12px;min-width:24px;height:22px;padding:0 6px;border-radius:11px;background:var(--brass);color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center}
 input,select{font-size:18px;padding:13px}button{padding:13px 16px;font-size:16px}.big{width:100%;margin-top:8px}
-.step{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
-.step.cur{border:2px solid #1f5f99}.hint{font-size:22px;font-weight:750;color:#15395d;margin:6px 0}.hint small{display:block;font-size:13px;color:var(--muted);font-weight:500}
+.step{background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px}
+.step.cur{border:2px solid #1c2430}.hint{font-size:22px;font-weight:700;color:#1c2430;margin:6px 0}.hint small{display:block;font-size:13px;color:var(--muted);font-weight:500}
 .flash-bad{animation:fb .5s}@keyframes fb{0%{background:#fde7e1}100%{background:#fff}}
 .list .it{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:8px}.list .it b{font-size:17px}
 .back{background:transparent;color:#fff;border:0;font-size:22px;padding:0 10px 0 0}
 </style>
 </head>
 <body>
-<div class="top"><div><button class="back hide" id="back">‹</button><b id="ttl">PDA</b></div><div><span id="who" class="muted" style="color:#a9bfd9;font-size:12px"></span> <button id="logout" class="sm">退出</button></div></div>
+<div class="top"><div><button class="back hide" id="back">‹</button><b id="ttl">PDA</b></div><div><span id="who" class="muted" style="color:#9a9ea5;font-size:12px"></span> <button id="logout" class="sm">退出</button></div></div>
 <div class="pda" id="root"></div>
 <script src="/static/v2.js"></script>
+<script src="/static/icons.js"></script>
 <script>
 const {$, $$, esc, get, post, run, uid, beep, toast} = W;
 const root = () => $('#root');
@@ -36,7 +43,24 @@ const flows = {
   unplanned: {t: '无预报来货登记', fn: unplanned}, yard: {t: '门卫报到 / 月台调度', fn: yardFlow}, tasks: {t: 'ERP 作业指令', fn: tasksFlow},
   look: {t: '扫码查询', fn: look},
 };
-home = () => screen('PDA', '<div class="tiles">' + Object.entries(flows).map(([k, f]) => `<button data-f="${k}">${f.t}</button>`).join('') + '</div>');
+// Home: big colored buttons grouped by work type; the number = what is waiting for this job.
+const PDA_GROUPS = [
+  ['入库', [['receive', 'package-plus'], ['putaway', 'arrow-up-to-line'], ['unplanned', 'circle-help']]],
+  ['出库', [['pick', 'shopping-cart'], ['pack', 'package-check'], ['load', 'truck']]],
+  ['库存', [['move', 'arrow-left-right'], ['count', 'clipboard-check'], ['ret', 'undo-2']]],
+  ['快拆', [['tlgate', 'container'], ['tlrecv', 'scan-barcode'], ['tlload', 'forklift']]],
+  ['现场 / 查询', [['yard', 'traffic-cone'], ['tasks', 'send'], ['look', 'scan-line']]],
+];
+home = async () => {
+  screen('PDA', '<div class="empty">加载中…</div>');
+  const d = await get('/api/v2/dashboard').catch(() => ({}));
+  const o = d.orders || {}, i = d.inbound || {};
+  const n = {receive: (i.submitted || 0) + (i.arrived || 0) + (i.receiving || 0), putaway: d.putaway_open || 0,
+    pick: (o.ready_to_wave || 0) + (o.picking || 0), pack: d.to_pack || 0, load: d.to_handover || 0, ret: (d.returns || {}).received || 0};
+  if ($('#ttl').textContent !== 'PDA') return;
+  root().innerHTML = PDA_GROUPS.map(([g, items]) => `<div class="pg"><div class="pg-h">${g}</div><div class="tiles">${items.map(([k, ico]) =>
+    `<button class="ptile" data-f="${k}"><span class="pt-face">${W.icon(ico, 28)}${n[k] ? `<span class="pt-n">${n[k]}</span>` : ''}</span><span>${flows[k].t}</span></button>`).join('')}</div></div>`).join('');
+};
 
 /* ── 收货 ── */
 async function receive() {

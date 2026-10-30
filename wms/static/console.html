@@ -7,7 +7,7 @@
 </head>
 <body>
 <div class="top"><div><b>Segen WMS</b><small>海外仓管理后台 · 电脑端</small></div>
-  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#a9bfd9"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/oms" style="color:#fff;font-size:13px">客户 OMS</a><button id="logout" class="sm">退出</button></div></div>
+  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#9a9ea5"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/oms" style="color:#fff;font-size:13px">客户 OMS</a><button id="logout" class="sm">退出</button></div></div>
 <div id="root"></div>
 <template id="app">
 <div class="layout">
@@ -17,6 +17,7 @@
 </template>
 <dialog id="dlg"><div id="dlgBody"></div><div class="bar" style="justify-content:flex-end;margin:14px 0 0"><button onclick="dlg.close()">关闭</button></div></dialog>
 <script src="/static/v2.js"></script>
+<script src="/static/icons.js"></script>
 <script src="/static/tl.js"></script>
 <script src="/static/sys.js"></script>
 <script src="/static/int.js"></script>
@@ -40,9 +41,14 @@ views.dash = async () => {
   const d = await get('/api/v2/dashboard');
   const m = (k, v) => `<div class="metric"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
   const o = d.orders || {};
-  main().innerHTML = `<div class="metrics">${m('待审/暂停', (o.pending || 0) + ' / ' + (o.on_hold || 0))}${m('待拣货', (o.ready_to_wave || 0) + (o.picking || 0))}${m('待打包', d.to_pack ?? 0)}${m('待交接', d.to_handover ?? 0)}${m('今日发货', d.shipped_today)}${m('缺货', o.short_pick || 0)}${m('待上架任务', d.putaway_open ?? 0)}${m('未结异常', W.sum(d.exceptions_open))}</div>
+  const i = d.inbound || {}, node = (label, n, v, extra = {}) => ({label, n: n || 0, v, state: n ? 'cur' : 'todo', ...extra});
+  main().innerHTML = `<div class="card"><div class="bar" style="margin:0"><h3 class="grow" style="margin:0">入库流程</h3><span class="muted">数字 = 停在这一步的单据 · <b class="lg-jam">堵点</b> 积压最多 · <b class="lg-bad">断点</b> 已卡住 · 点节点去处理</span></div>
+  ${W.flow([node('已预报', i.submitted, 'inbound'), node('已到货', i.arrived, 'inbound'), node('收货中', i.receiving, 'inbound'), node('待上架', d.putaway_open, 'putaway'), {label: '已完成', state: 'done', v: 'inbound', sub: (i.received || 0) + (i.closed || 0) + ' 单'}])}
+  <h3>出库流程</h3>${W.flow([node('待审', (o.pending || 0) + (o.on_hold || 0), 'orders', o.on_hold ? {state: 'bad', sub: '暂停 ' + o.on_hold} : {}), node('待拣货', (o.ready_to_wave || 0) + (o.picking || 0), 'waves', o.short_pick ? {state: 'bad', sub: '缺货 ' + o.short_pick} : {}), node('待打包', d.to_pack, 'pack'), node('待交接', d.to_handover, 'manifest'), {label: '今日发货', state: 'done', v: 'orders', sub: d.shipped_today + ' 单'}])}</div>
+  <div class="metrics">${m('待审/暂停', (o.pending || 0) + ' / ' + (o.on_hold || 0))}${m('待拣货', (o.ready_to_wave || 0) + (o.picking || 0))}${m('待打包', d.to_pack ?? 0)}${m('待交接', d.to_handover ?? 0)}${m('今日发货', d.shipped_today)}${m('缺货', o.short_pick || 0)}${m('待上架任务', d.putaway_open ?? 0)}${m('未结异常', W.sum(d.exceptions_open))}</div>
   <div class="card"><div class="bar"><h3 style="margin:0" class="grow">各环节数量</h3>${admin ? act('立即运行监控巡检', async () => { const r = await run(() => post('/api/v2/monitors/run'), r => '巡检完成：' + JSON.stringify(r)); if (r) views.dash(); }) : ''}</div>
   ${table(Object.entries({订单: d.orders, 入库: d.inbound, 退货: d.returns, 增值: d.vas, 异常: d.exceptions_open}).flatMap(([k, v]) => Object.entries(v || {}).map(([s, n]) => ({k, s, n}))), [['k', '类型'], [r => badge(r.s, S), '状态'], ['n', '数量']])}</div>`;
+  $$('#main [data-flow-v]').forEach(b => b.onclick = () => show(b.dataset.flowV));
 };
 
 /* ── exceptions ── */
@@ -77,7 +83,7 @@ function newAsn() {
 }
 async function asnDetail(id) {
   const r = await get('/api/v2/inbound/' + id);
-  modal(`<h3>${esc(r.asn_no)} ${badge(r.status, S)}</h3><p class="muted">${esc(r.client_code)} · ${esc(r.inbound_type)} ${esc(r.container_no)} · 预计箱数 ${r.boxes_expected} / 实到 ${r.boxes_received ?? '-'}</p>
+  modal(`<h3>${esc(r.asn_no)} ${badge(r.status, S)}</h3>${W.statusFlow(['draft', 'submitted', 'arrived', 'receiving', 'received', 'closed'], {draft: '草稿', submitted: '已预报', arrived: '已到货', receiving: '收货中', received: '收货完成', closed: '已关闭'}, r.status === 'cancelled' ? 'draft' : r.status, r.status === 'cancelled' ? 'draft' : null)}<p class="muted">${esc(r.client_code)} · ${esc(r.inbound_type)} ${esc(r.container_no)} · 预计箱数 ${r.boxes_expected} / 实到 ${r.boxes_received ?? '-'}</p>
   <div class="bar">${r.status === 'draft' ? act('提交', () => step('submit')) : ''}${['submitted'].includes(r.status) ? act('到货登记', arrive, 'primary') : ''}${['arrived', 'receiving'].includes(r.status) ? act('收货完成', () => step('finish'), 'primary') : ''}${['draft', 'submitted'].includes(r.status) ? act('取消', () => step('cancel'), 'danger') : ''}</div>
   ${table(r.lines, [['sku', 'SKU'], ['expected_qty', '预报'], ['received_qty', '实收'], ['damaged_qty', '破损'], [x => x.unexpected ? badge('预报外', {x: 'bad'}) : '', '']])}
   ${['arrived', 'receiving'].includes(r.status) ? `<h3>收货（电脑端；现场建议用 PDA）</h3><div class="row" id="rcvF"><label>SKU/条码<input name="sku"></label><label>良品数量<input name="quantity" type="number"></label><label>破损数量<input name="damaged_qty" type="number"></label><label>批次<input name="lot_code"></label><label>效期<input name="expiry_date" type="date"></label><label>箱号<input name="box_no"></label><label>超收原因（管理员）<input name="override_reason"></label></div>${act('确认收货', receive, 'primary')}` : ''}
@@ -149,7 +155,9 @@ async function makeWave() {
 }
 async function orderDetail(id) {
   const o = await get('/api/v2/orders/' + id);
-  modal(`<h3>${esc(o.external_ref)} ${badge(o.status, S)} ${o.intercept_status !== 'none' ? badge('已拦截', {x: 'bad'}) : ''}</h3>
+  const oflow = ['pending', 'ready_to_wave', 'picking', 'picked', 'packing', 'packed', 'shipped'];
+  modal(`${W.statusFlow(oflow, {pending: '待审', ready_to_wave: '待拣货', picking: '拣货中', picked: '已拣', packing: '打包中', packed: '已打包', shipped: '已发货'},
+    ['on_hold', 'short_pick', 'cancelled'].includes(o.status) ? 'pending' : o.status, ['on_hold', 'short_pick', 'cancelled'].includes(o.status) ? 'pending' : null)}<h3>${esc(o.external_ref)} ${badge(o.status, S)} ${o.intercept_status !== 'none' ? badge('已拦截', {x: 'bad'}) : ''}</h3>
   <p class="muted">${esc(o.client_code)} · ${esc(o.order_type)} · 渠道 ${esc(o.carrier_channel || '-')} · 截单 ${dt(o.cutoff_at) || '-'} · 预计重量 ${o.expected_weight_g || 0} g</p>
   ${o.hold_reason ? `<p class="badge bad">${esc(o.hold_reason)}</p>` : ''}${o.address_problems?.length ? `<p class="badge warn">地址问题：${esc(o.address_problems.join('；'))}</p>` : ''}
   <div class="bar">${['pending', 'on_hold'].includes(o.status) ? act('审单放行', () => doAct('release'), 'primary') : ''}${o.status === 'short_pick' ? act('重新分配库存', () => doAct('reallocate')) : ''}${['packing', 'packed'].includes(o.status) ? act('重新打包', () => doAct('repack')) : ''}${!['shipped', 'cancelled'].includes(o.status) ? act('取消/拦截', cancel, 'danger') : ''}</div>
@@ -360,8 +368,8 @@ function editSku(s) {
 
 /* ── shell ── */
 async function show(v) {
-  $$('#side a').forEach(a => a.classList.toggle('on', a.dataset.v === v));
   location.hash = v;
+  LAUNCH.renderSide();
   main().innerHTML = '<div class="empty">加载中…</div>';
   try { await views[v](); } catch (e) { main().innerHTML = `<div class="card"><p class="badge bad">${esc(e.message)}</p></div>`; }
 }

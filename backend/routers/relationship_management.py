@@ -865,3 +865,59 @@ def archive_partner_document(
     row.archived_by = _actor(user)
     db.commit()
     return {"ok": True, "archived": True}
+
+
+@router.get("/network")
+def relationship_network(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """关系网: customers → contracts → warehouses ← suppliers / own staff, with head counts.
+    People are aggregated per warehouse and supplier so the picture stays readable."""
+    _require_roles(user, READ_ROLES)
+    from backend.services.access import require_permission
+    require_permission(user, "relationship.scorecard.read")
+    visible = effective_warehouse_codes(db, user)
+    nodes, edges = {}, []
+
+    def node(key, kind, label, **extra):
+        nodes.setdefault(key, {"id": key, "kind": kind, "label": label, **extra})
+
+    for w in db.scalars(select(Warehouse)).all():
+        if visible is None or w.code in visible:
+            node(f"w:{w.code}", "warehouse", f"{w.code} · {w.name}", code=w.code)
+    staff = db.execute(scoped_employees(select(Employee.primary_warehouse, Employee.source_type, Employee.supplier_id,
+                                               func.count(Employee.id)).where(Employee.status == "active"), user)
+                       .group_by(Employee.primary_warehouse, Employee.source_type, Employee.supplier_id)).all()
+    suppliers = {s.id: s.name for s in db.scalars(select(Supplier)).all()}
+    for wh, source, supplier_id, n in staff:
+        if not wh or f"w:{wh}" not in nodes:
+            continue
+        if source == "supplier" and supplier_id:
+            node(f"s:{supplier_id}", "supplier", suppliers.get(supplier_id, f"供应商 {supplier_id}"))
+            edges.append({"from": f"s:{supplier_id}", "to": f"w:{wh}", "label": f"{n} 人", "weight": int(n)})
+        else:
+            nodes[f"w:{wh}"]["own_staff"] = nodes[f"w:{wh}"].get("own_staff", 0) + int(n)
+    customers = {c.id: c.name for c in db.scalars(select(Customer)).all()}
+    contracts = {c.id: c for c in db.scalars(select(CustomerContract).where(CustomerContract.status != "terminated")).all()}
+    linked, seen = set(), set()  # (customer, warehouse) already connected; edges already drawn
+
+    def edge(a, b, label):
+        if (a, b) not in seen:
+            seen.add((a, b))
+            edges.append({"from": a, "to": b, "label": label, "weight": 1})
+
+    for p in db.scalars(select(WorkPackage)).all():
+        if f"w:{p.warehouse_code}" not in nodes:
+            continue
+        node(f"c:{p.customer_id}", "customer", customers.get(p.customer_id, f"客户 {p.customer_id}"))
+        linked.add((p.customer_id, p.warehouse_code))
+        contract = contracts.get(p.customer_contract_id)
+        if contract:
+            node(f"k:{contract.id}", "contract", contract.title or contract.contract_no, status=contract.status)
+            edge(f"c:{p.customer_id}", f"k:{contract.id}", contract.contract_no)
+            edge(f"k:{contract.id}", f"w:{p.warehouse_code}", p.name)
+        else:
+            edge(f"c:{p.customer_id}", f"w:{p.warehouse_code}", p.name)
+    for link in db.scalars(select(CustomerWarehouseLink)).all():
+        if f"w:{link.warehouse_code}" in nodes and (link.customer_id, link.warehouse_code) not in linked:
+            node(f"c:{link.customer_id}", "customer", customers.get(link.customer_id, f"客户 {link.customer_id}"))
+            edge(f"c:{link.customer_id}", f"w:{link.warehouse_code}", "服务仓库")
+    return {"nodes": list(nodes.values()), "edges": edges}

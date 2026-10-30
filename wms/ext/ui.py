@@ -14,7 +14,7 @@ from ext.models import UiLayout
 
 router = APIRouter(prefix="/api/v2", tags=["wms visual console"])
 
-LAYOUT_KEYS = ("console",)
+LAYOUT_KEYS = ("console", "floor")  # floor: {block: {x, y}} positions on the floor plan
 
 
 @router.get("/ui-layout/{key}")
@@ -39,6 +39,19 @@ def save_layout(key: str, body: dict = Body(...), user: User = Depends(require_r
             db.delete(row)
         db.commit()
         return {"layout": None, "updated_by": None}
+    if key == "floor":
+        if not isinstance(layout, dict) or len(layout) > 2000:
+            bad(400, "平面图布局无效")
+        clean = {}
+        for block, pos in layout.items():
+            try:
+                x, y = float(pos["x"]), float(pos["y"])
+            except (TypeError, KeyError, ValueError):
+                bad(400, "平面图坐标无效")
+            if not isinstance(block, str) or len(block) > 80 or not (0 <= x <= 5000 and 0 <= y <= 5000):
+                bad(400, "平面图坐标无效")
+            clean[block] = {"x": round(x), "y": round(y)}
+        return _store(db, user, key, row, clean)
     if not isinstance(layout, list) or not 1 <= len(layout) <= 20:
         bad(400, "布局须为 1–20 个分组")
     seen, clean = set(), []
@@ -52,12 +65,16 @@ def save_layout(key: str, body: dict = Body(...), user: User = Depends(require_r
                 bad(400, "功能键无效或重复")
             seen.add(item)
         clean.append({"group": name, "items": items})
+    return _store(db, user, key, row, clean)
+
+
+def _store(db: Session, user: User, key: str, row, value) -> dict:
     if row is None:
         row = UiLayout(tenant_id=user.tenant_id, key=key)
         db.add(row)
-    row.value_json, row.updated_by = json.dumps(clean, ensure_ascii=False), user.display_name or user.username
+    row.value_json, row.updated_by = json.dumps(value, ensure_ascii=False), user.display_name or user.username
     db.commit()
-    return {"layout": clean, "updated_by": row.updated_by}
+    return {"layout": value, "updated_by": row.updated_by}
 
 
 @router.get("/location-map")

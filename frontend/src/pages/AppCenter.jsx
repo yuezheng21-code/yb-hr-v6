@@ -3,11 +3,10 @@ import { api } from '../services/api.js';
 import { useNavigate } from 'react-router-dom';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
-import { buildMenu, normalizeLayout, saveNavLayout, useNavLayout } from '../services/navLayout.js';
+import { GROUP_COLORS, buildMenu, normalizeLayout, saveNavLayout, useNavLayout } from '../services/navLayout.js';
 import { NAV_ITEMS } from '../router/index.jsx';
 
 const ITEM_BY_KEY = Object.fromEntries(NAV_ITEMS.filter(n => n.key).map(n => [n.key, n]));
-const GROUP_COLORS = ['#2563eb', '#ea580c', '#7c3aed', '#059669', '#64748b', '#db2777', '#0891b2', '#ca8a04'];
 
 /** One tile per module, grouped by department; admin can drag tiles between groups for everyone. */
 export default function AppCenter({ token, user, keyToPath }) {

@@ -173,3 +173,12 @@ def test_ui_layout_and_location_map():
     bins = {b["code"]: b for b in api("GET", "/api/v2/location-map", "gate")}
     assert {"D1", "D2", "RCV"} <= set(bins) and bins["D1"]["zone_type"] == "dock" and bins["RCV"]["qty"] >= 0
     api("GET", "/api/v2/location-map", "client", expect=403)
+
+
+def test_floor_plan_positions():
+    api("PUT", "/api/v2/ui-layout/floor", json={"layout": {"storage|A-01": {"x": 120.4, "y": 40}}})
+    assert api("GET", "/api/v2/ui-layout/floor", "gate")["layout"] == {"storage|A-01": {"x": 120, "y": 40}}
+    api("PUT", "/api/v2/ui-layout/floor", json={"layout": {"storage|A-01": {"x": -5, "y": 40}}}, expect=400)
+    api("PUT", "/api/v2/ui-layout/floor", json={"layout": [{"group": "x", "items": []}]}, expect=400)
+    api("PUT", "/api/v2/ui-layout/floor", "gate", json={"layout": {}}, expect=403)
+    api("PUT", "/api/v2/ui-layout/floor", json={"layout": None})

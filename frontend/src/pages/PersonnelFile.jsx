@@ -5,6 +5,7 @@ import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { initials } from './admin/shared.js';
 import { canApprove, hasPermission } from '../services/permissions.js';
+import Flow from '../components/Flow.jsx';
 
 const P = '/api/v1/personnel';
 const today = () => new Date().toISOString().slice(0, 10);
@@ -83,6 +84,23 @@ async function uploadApprovalAttachment(token, approvalId, file, fields) {
   return data;
 }
 
+// Employee lifecycle as a flowchart: 建档 → 合同 → 入职 → 在职 → 离职.
+function lifecycle(e, d, left, setTab) {
+  const today = new Date().toISOString().slice(0, 10);
+  const hasContract = d.contracts.length > 0, joined = !!e.join_date && e.join_date <= today;
+  const active = e.status === 'active' && !left;
+  return [
+    { label: '建档', state: 'done', sub: e.emp_no },
+    // 断点: someone working without a contract, or an active record without a join date.
+    hasContract ? { label: '签合同', state: 'done', sub: `${d.contracts.length} 份`, onClick: () => setTab('contracts') }
+      : { label: '签合同', state: active ? 'bad' : 'cur', sub: active ? '在岗但无合同' : '待签订', onClick: () => setTab('contracts') },
+    joined ? { label: '入职', state: 'done', sub: e.join_date, onClick: () => setTab('timeline') }
+      : { label: '入职', state: active ? 'bad' : hasContract ? 'cur' : 'todo', sub: e.join_date || '入职日期未填', tag: active && !e.join_date ? '缺资料' : undefined, onClick: () => setTab('basic') },
+    { label: '在职', state: left ? 'done' : active ? 'cur' : 'todo', sub: d.active_contract ? `合同至 ${d.active_contract.end_date || '无固定期限'}` : '', onClick: () => setTab('leaves') },
+    { label: '离职', state: left ? 'done' : 'todo', sub: e.leave_date || '', onClick: () => setTab('timeline') },
+  ];
+}
+
 export default function PersonnelFile({ token, user }) {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -154,6 +172,10 @@ export default function PersonnelFile({ token, user }) {
           {canWrite && <button className="mz-btn" onClick={() => setAction({ kind: 'upload' })}>上传文件</button>}
           <button className="mz-btn mz-btn-p" onClick={() => setGen({})}>生成文书</button>
         </div>
+      </div>
+
+      <div className="mz-card" style={{ padding: '12px 12px 6px' }}>
+        <Flow steps={lifecycle(e, d, left, setTab)} />
       </div>
 
       <div className="mz-card" style={{ padding: 12 }}>
