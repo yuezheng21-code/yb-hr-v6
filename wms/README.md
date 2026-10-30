@@ -162,6 +162,8 @@ uvicorn main:app --reload --port 8000
 
 Open `http://localhost:8000`. For a dedicated warehouse instance, the login page reads the pinned slug from `WMS_INSTANCE_SLUG`; bootstrap must use that same slug. Bootstrap runs only when all three `WMS_BOOTSTRAP_*` values are set, and should be removed after the first administrator is created. Provision the dedicated warehouse tenant with `python manage.py --slug ... --name ... --admin ... --admin-name ...`; the password is requested interactively.
 
+**Forgotten admin password.** Set `WMS_ADMIN_RESET_ONCE=1` and `WMS_ADMIN_RESET_PASSWORD` (12+ characters) on the service and redeploy: the admin named in `WMS_ADMIN_RESET_USER` (default: `WMS_BOOTSTRAP_ADMIN`) of the instance's warehouse gets that password and is re-activated. Remove both variables after logging in; while they are set, every restart puts that password back.
+
 For local-only use, SQLite is the default. Production must set a managed PostgreSQL `DATABASE_URL` and keep durable backups. Do not deploy with SQLite on an ephemeral container filesystem.
 
 ## Deploy as a separate Render service

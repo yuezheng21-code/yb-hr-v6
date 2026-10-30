@@ -836,3 +836,16 @@ def _apply_scalar_defaults(target, args, kwargs):
 for _cls in list(Base.registry._class_registry.values()):
     if isinstance(_cls, type) and getattr(_cls, "__module__", "") == __name__ and hasattr(_cls, "__table__"):
         event.listen(_cls, "init", _apply_scalar_defaults)
+
+
+# ── UI layout (应用中心 / menu arrangement chosen by the warehouse admin) ─────────
+
+class UiLayout(Base):
+    __tablename__ = "wms_ui_layouts"
+    __table_args__ = (UniqueConstraint("tenant_id", "key", name="uq_wms_ui_layout"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    key: Mapped[str] = mapped_column(String(40))
+    value_json: Mapped[str] = mapped_column(Text, default="[]")
+    updated_by: Mapped[str] = mapped_column(String(100), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

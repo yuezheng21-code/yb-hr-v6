@@ -158,3 +158,18 @@ def test_no_show_monitor():
     api("POST", "/api/v2/monitors/run")
     assert next(x for x in api("GET", "/api/v2/bookings?status=no_show", "client") if x["id"] == b["id"])
     assert "yard_no_show" in {e["category"] for e in api("GET", "/api/v2/exceptions", "client")}
+
+
+def test_ui_layout_and_location_map():
+    """Admin arranges the console modules for the warehouse; workers read it; the rack map lists every bin."""
+    assert api("GET", "/api/v2/ui-layout/console", "gate")["layout"] is None
+    layout = [{"group": " 现场 ", "items": ["yard", "locmap"]}, {"group": "总览", "items": ["home"]}]
+    api("PUT", "/api/v2/ui-layout/console", json={"layout": layout})
+    assert api("GET", "/api/v2/ui-layout/console", "gate")["layout"][0] == {"group": "现场", "items": ["yard", "locmap"]}
+    api("PUT", "/api/v2/ui-layout/console", "gate", json={"layout": layout}, expect=403)
+    api("PUT", "/api/v2/ui-layout/console", json={"layout": [{"group": "A", "items": ["x"]}, {"group": "B", "items": ["x"]}]}, expect=400)
+    api("PUT", "/api/v2/ui-layout/console", json={"layout": None})
+    assert api("GET", "/api/v2/ui-layout/console")["layout"] is None
+    bins = {b["code"]: b for b in api("GET", "/api/v2/location-map", "gate")}
+    assert {"D1", "D2", "RCV"} <= set(bins) and bins["D1"]["zone_type"] == "dock" and bins["RCV"]["qty"] >= 0
+    api("GET", "/api/v2/location-map", "client", expect=403)

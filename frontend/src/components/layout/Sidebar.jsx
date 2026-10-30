@@ -2,13 +2,12 @@ import { useState, useEffect } from 'react';
 import { useLang, LangSwitcher } from '../../context/LangContext.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { api } from '../../services/api.js';
-import { NAV_ITEMS } from '../../router/index.jsx';
+import { buildMenu, useNavLayout } from '../../services/navLayout.js';
 import { useTheme } from '../../context/ThemeContext.jsx';
 import { LogOut, Moon, Sun } from 'lucide-react';
 import { brandMotto, brandCompanyName } from '../../brand.js';
 
 const ROLE_COLORS = { client:'#0ea5a4',admin:'#4f6ef7',hr:'#a78bfa',wh:'#f5a623',fin:'#2dd4a0',mgr:'#ff6b9d',sup:'#f0526c',worker:'#38bdf8',chair:'#6d5ce8',ceo:'#7b61ff',operations_director:'#ef7b45',regional_manager:'#ef9a3d',warehouse_manager:'#dea336',team_leader:'#48a898' };
-const NAV_PERMISSION = { employees: 'employees.read', hr_management: 'hr.roster.read', personnel_changes: 'changes.read', templates: 'personnel.read' };
 
 function useUnreadCount(token, enabled = true) {
   const [count, setCount] = useState(0);
@@ -35,13 +34,8 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
   const unreadCount = useUnreadCount(token, user?.role !== 'client');
   const { theme, toggle } = useTheme();
 
-  // Keep a separator only between two groups that both have visible items
-  const navItems = user
-    ? NAV_ITEMS.filter(n => n.sep || ((!n.roles || n.roles.includes(user.role)) &&
-        (n.key !== 'permission_delegation' || user.can_delegate_permissions) &&
-        (!user.permissions || !NAV_PERMISSION[n.key] || user.permissions.includes(NAV_PERMISSION[n.key]))))
-        .filter((n, i, arr) => !n.sep || (i > 0 && !arr[i - 1].sep && arr.slice(i + 1).some(x => !x.sep)))
-    : [];
+  const layout = useNavLayout(token);
+  const navItems = user ? buildMenu(user, layout).flatMap(g => [{ group: g.group }, ...g.items]) : [];
 
   return (
     <>
@@ -51,7 +45,7 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
       </div>
       <div className="nav">
         {navItems.map((n, i) => {
-          if (n.sep) return <div key={i} className="nsep" />;
+          if (n.group) return <div key={i} className="ngrp">{n.group}</div>;
           const Icon = n.icon;
           return (
             <button key={n.key} className={`ni ${currentPage === n.key ? 'on' : ''}`} onClick={() => onNavigate(n.key)}>

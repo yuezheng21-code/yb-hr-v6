@@ -3166,6 +3166,32 @@ def bootstrap() -> None:
 
 
 
+def reset_admin_password_on_boot() -> None:
+    """Recovery: set a warehouse admin's password from the environment while WMS_ADMIN_RESET_ONCE=1.
+
+    Remove both variables after logging in; while they stay set, every restart puts this password back.
+    """
+    if os.getenv("WMS_ADMIN_RESET_ONCE") != "1":
+        return
+    password = os.getenv("WMS_ADMIN_RESET_PASSWORD", "")
+    username = (os.getenv("WMS_ADMIN_RESET_USER") or os.getenv("WMS_BOOTSTRAP_ADMIN", "")).strip()
+    slug = (WMS_INSTANCE_SLUG or os.getenv("WMS_BOOTSTRAP_TENANT", "")).strip().lower()
+    if len(password) < 12 or not username or not slug:
+        print("Admin password not reset: WMS_ADMIN_RESET_PASSWORD (12+ characters), the admin username and the warehouse slug are required.")
+        return
+    with SessionLocal() as db:
+        tenant = db.scalar(select(Tenant).where(Tenant.slug == slug))
+        user = tenant and db.scalar(select(User).where(
+            User.tenant_id == tenant.id, User.username == username, User.role == "admin"))
+        if not user:
+            print(f"Admin password not reset: no admin '{username}' in warehouse '{slug}'.")
+            return
+        if not pwd.verify(password, user.password_hash) or not user.active:
+            user.password_hash, user.active = pwd.hash(password), True
+            db.commit()
+            print(f"Admin password reset for '{username}' in warehouse '{slug}'. Remove WMS_ADMIN_RESET_ONCE and WMS_ADMIN_RESET_PASSWORD now.")
+
+
 def seed_qa_data_on_boot() -> None:
     """Load the isolated TEST WMS exercise set once when explicitly enabled."""
     if os.getenv("WMS_SEED_DEMO_DATA_ON_BOOT") != "1":
@@ -3192,4 +3218,5 @@ import ext  # noqa: E402  (overseas-warehouse extension: /api/v2, PDA, console, 
 ext.register(app)
 
 bootstrap()
+reset_admin_password_on_boot()
 seed_qa_data_on_boot()
