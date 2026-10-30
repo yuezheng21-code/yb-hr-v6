@@ -18,9 +18,10 @@ from backend.models.employee import Employee
 from backend.models.operation import OperationType
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
-from backend.models.work_job import WorkJob, WorkJobMember, WorkSession
+from backend.models.work_job import LiveIssue, WorkJob, WorkJobMember, WorkSession
 from backend.routers.clock import OPERATIONAL_TIMEZONE, _assigned_warehouse_codes, _open_previous_day_in, _resolve_employee
 from backend.services.access import effective_warehouse_codes, require_warehouse_scope
+from backend.services.live_issues import invalidate
 from backend.services.work_jobs import (PAUSE_REASONS, end_open_sessions, job_view, open_sessions, refresh_status,
                                         to_decimal, utcnow, worked_hours)
 
@@ -116,6 +117,7 @@ def create_job(body: JobIn, user: User = Depends(get_current_user), db: Session 
     db.flush()
     _assign(db, job, people, _actor(user))
     db.commit()
+    invalidate()
     return job_view(db, job, with_names=True)
 
 
@@ -147,6 +149,7 @@ def assign(job_id: int, body: AssignIn, user: User = Depends(get_current_user), 
         raise HTTPException(409, "任务已结束")
     _assign(db, job, _employees_for(db, job.warehouse_code, body.employee_ids), _actor(user))
     db.commit()
+    invalidate()
     return job_view(db, job, with_names=True)
 
 
@@ -163,6 +166,7 @@ def unassign(job_id: int, employee_id: int, user: User = Depends(get_current_use
         db.delete(m)
     refresh_status(db, job)
     db.commit()
+    invalidate()
     return job_view(db, job, with_names=True)
 
 
@@ -181,6 +185,7 @@ def cancel(job_id: int, body: CancelIn, user: User = Depends(get_current_user), 
         s.ended_at, s.end_kind = utcnow(), "closed"
     job.status, job.finished_at, job.finished_by = "cancelled", utcnow(), f"{_actor(user)}：{body.reason.strip()}"
     db.commit()
+    invalidate()
     return job_view(db, job, with_names=True)
 
 
@@ -231,6 +236,7 @@ def close_job(job_id: int, user: User = Depends(get_current_user), db: Session =
         raise HTTPException(409, "任务已结束")
     _complete(db, job, user)
     db.commit()
+    invalidate()
     return job_view(db, job, with_names=True)
 
 
@@ -261,6 +267,7 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
     if not isinstance(rows, list) or len(rows) > 500:
         raise HTTPException(400, "jobs must be a list of at most 500 objects")
     actor = f"接入源 {src.name}"
+    src.last_used_at = utcnow()
     created = updated = closed = 0
     for raw in rows:
         item = ExternalJobIn.model_validate(raw)
@@ -299,6 +306,7 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             job.status, job.finished_at, job.finished_by = "cancelled", utcnow(), actor
             closed += 1
     db.commit()
+    invalidate()
     return {"created": created, "updated": updated, "closed": closed}
 
 
@@ -355,6 +363,7 @@ def start(job_id: int, user: User = Depends(get_current_user), db: Session = Dep
     job.started_at = job.started_at or now
     job.status = "in_progress"
     db.commit()
+    invalidate()
     return job_view(db, job)
 
 
@@ -386,6 +395,7 @@ def pause(job_id: int, body: PauseIn, user: User = Depends(get_current_user), db
     session.ended_at, session.end_kind, session.pause_reason = utcnow(), "pause", body.reason
     refresh_status(db, job)
     db.commit()
+    invalidate()
     return job_view(db, job)
 
 
@@ -426,6 +436,7 @@ def finish(job_id: int, body: FinishIn, user: User = Depends(get_current_user), 
     else:
         refresh_status(db, job)
     db.commit()
+    invalidate()
     return job_view(db, job)
 
 
@@ -477,3 +488,185 @@ def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_cu
                     "risk": {k: sum(1 for v in active if v["risk"] == k) for k in ("overdue", "risk", "stalled")},
                     "jobs": views})
     return {"generated_at": now.isoformat() + "Z", "warehouses": out}
+
+
+# ── problem monitor ─────────────────────────────────────────────────────────
+
+def _issue_dict(row: LiveIssue, screen: bool) -> dict:
+    from backend.services.live_issues import CATEGORY_LABELS
+    return {"id": row.id, "category": row.category, "category_label": CATEGORY_LABELS.get(row.category, row.category),
+            "severity": row.severity, "warehouse_code": row.warehouse_code, "title": row.title, "detail": row.detail,
+            "person": None if screen else row.person, "job_id": row.job_id, "status": row.status, "owner": row.owner,
+            "note": row.note, "escalation": row.escalation,
+            "first_seen": row.first_seen.isoformat() + "Z", "last_seen": row.last_seen.isoformat() + "Z",
+            "acked_by": row.acked_by, "closed_by": row.closed_by,
+            "closed_at": row.closed_at.isoformat() + "Z" if row.closed_at else None}
+
+
+@router.get("/issues")
+def list_issues(status: str = Query("open"), screen: bool = False, user: User = Depends(get_current_user),
+                db: Session = Depends(get_db)):
+    """Open problems (open + acknowledged) or today's closed ones. screen=1 hides names for a wall display."""
+    from backend.services.live_issues import scan
+    if user.role not in BOARD_ROLES:
+        raise HTTPException(403, "无权查看问题监控")
+    scan(db)
+    visible = effective_warehouse_codes(db, user)
+    stmt = select(LiveIssue)
+    if status == "open":
+        stmt = stmt.where(LiveIssue.status.in_(["open", "acked"]))
+    else:
+        stmt = stmt.where(LiveIssue.status.in_(["resolved", "auto_closed"]), LiveIssue.closed_at >= utcnow() - timedelta(days=1))
+    rows = [r for r in db.scalars(stmt.order_by(LiveIssue.first_seen.desc()).limit(500)).all()
+            if visible is None or r.warehouse_code in visible]
+    rank = {"bad": 0, "warn": 1}
+    rows.sort(key=lambda r: (r.status != "open", rank.get(r.severity, 2), r.first_seen))
+    return [_issue_dict(r, screen) for r in rows]
+
+
+class IssueActionIn(BaseModel):
+    action: str = Field(pattern=r"^(ack|assign|resolve)$")
+    owner: Optional[str] = Field(default=None, max_length=100)
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+@router.post("/issues/{issue_id}")
+def act_on_issue(issue_id: int, body: IssueActionIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _dispatcher(user)
+    row = db.get(LiveIssue, issue_id)
+    if row is None:
+        raise HTTPException(404, "问题不存在")
+    if row.warehouse_code:
+        require_warehouse_scope(db, user, row.warehouse_code)
+    if row.status in ("resolved", "auto_closed"):
+        raise HTTPException(409, "问题已关闭")
+    now = utcnow()
+    if body.note:
+        row.note = body.note.strip()
+    if body.action in ("ack", "assign") and row.status == "open":
+        row.status, row.acked_by, row.acked_at = "acked", _actor(user), now
+    if body.action == "assign":
+        if not (body.owner or "").strip():
+            raise HTTPException(400, "请填写负责人")
+        row.owner = body.owner.strip()
+    if body.action == "resolve":
+        if not (body.note or "").strip():
+            raise HTTPException(400, "请写明处理结果")
+        row.status, row.closed_by, row.closed_at = "resolved", _actor(user), now
+    db.commit()
+    return _issue_dict(row, False)
+
+
+# ── statistics ──────────────────────────────────────────────────────────────
+
+@router.get("/stats")
+def work_stats(date_from: Optional[date] = None, date_to: Optional[date] = None, warehouse_code: Optional[str] = None,
+               user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Team level, no individual ranking: jobs, on-time rate, quantity, units per hour vs standard,
+    job hours vs clocked hours (utilization), pause reasons, per warehouse / operation / day."""
+    from backend.services.live_issues import _clock_utc
+    from backend.services.work_jobs import PAUSE_REASONS, deadline
+    if user.role not in BOARD_ROLES:
+        raise HTTPException(403, "无权查看统计看板")
+    today = datetime.now(OPERATIONAL_TIMEZONE).date()
+    date_to = date_to or today
+    date_from = date_from or date_to
+    if date_from > date_to or (date_to - date_from).days > 92:
+        raise HTTPException(400, "日期范围无效（最多 93 天）")
+    visible = effective_warehouse_codes(db, user)
+    codes = None if visible is None else set(visible)
+    if warehouse_code:
+        code = warehouse_code.strip().upper()
+        if codes is not None and code not in codes:
+            raise HTTPException(403, "无权查看该仓库")
+        codes = {code}
+    start = datetime.combine(date_from, datetime.min.time(), tzinfo=OPERATIONAL_TIMEZONE).astimezone(timezone.utc).replace(tzinfo=None)
+    end = datetime.combine(date_to + timedelta(days=1), datetime.min.time(), tzinfo=OPERATIONAL_TIMEZONE).astimezone(timezone.utc).replace(tzinfo=None)
+    local_day = lambda dt: dt.replace(tzinfo=timezone.utc).astimezone(OPERATIONAL_TIMEZONE).date().isoformat()  # noqa: E731
+    in_scope = (lambda c: True) if codes is None else (lambda c: c in codes)  # noqa: E731
+
+    jobs = [j for j in db.scalars(select(WorkJob).where(WorkJob.status == "done", WorkJob.finished_at >= start, WorkJob.finished_at < end)).all()
+            if in_scope(j.warehouse_code)]
+    sessions = db.execute(select(WorkSession, WorkJob).join(WorkJob, WorkJob.id == WorkSession.job_id)
+                          .where(WorkSession.started_at < end, (WorkSession.ended_at.is_(None)) | (WorkSession.ended_at > start))).all()
+    sessions = [(s, j) for s, j in sessions if in_scope(j.warehouse_code)]
+    now = utcnow()
+    hours_of = lambda s: max(0.0, (min(s.ended_at or now, end) - max(s.started_at, start)).total_seconds() / 3600)  # noqa: E731
+
+    by_wh: dict[str, dict] = {}
+    by_op: dict[str, dict] = {}
+    by_day: dict[str, dict] = {}
+    blank = lambda: {"jobs_done": 0, "on_time": 0, "with_limit": 0, "qty": 0.0, "job_hours": 0.0, "clock_hours": 0.0}  # noqa: E731
+    std = {}
+    for j in jobs:
+        due = deadline(db, j)
+        for bucket in (by_wh.setdefault(j.warehouse_code, blank()), by_op.setdefault(j.op_label or "其他作业", blank()),
+                       by_day.setdefault(local_day(j.finished_at), blank())):
+            bucket["jobs_done"] += 1
+            bucket["qty"] += float(j.done_qty or 0)
+            if due:
+                bucket["with_limit"] += 1
+                bucket["on_time"] += 1 if j.finished_at <= due else 0
+        if j.operation_type_id and (j.op_label or "其他作业") not in std:
+            op = db.get(OperationType, j.operation_type_id)
+            std[j.op_label or "其他作业"] = op.standard_uph if op else 0
+    for s, j in sessions:
+        h = hours_of(s)
+        by_wh.setdefault(j.warehouse_code, blank())["job_hours"] += h
+        by_op.setdefault(j.op_label or "其他作业", blank())["job_hours"] += h
+        by_day.setdefault(local_day(max(s.started_at, start)), blank())["job_hours"] += h
+    # clocked hours: in → out pairs (an open shift counts up to now)
+    events = db.scalars(select(ClockEvent).where(ClockEvent.work_date >= date_from - timedelta(days=1), ClockEvent.work_date <= date_to)
+                        .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.id)).all()
+    open_in: dict[int, ClockEvent] = {}
+    for e in events:
+        if e.clock_type == "in":
+            open_in[e.employee_id] = e
+        elif e.employee_id in open_in:
+            i = open_in.pop(e.employee_id)
+            if in_scope(i.warehouse_code) and date_from <= i.work_date <= date_to:
+                h = max(0.0, (_clock_utc(e) - _clock_utc(i)).total_seconds() / 3600)
+                by_wh.setdefault(i.warehouse_code, blank())["clock_hours"] += h
+                by_day.setdefault(i.work_date.isoformat(), blank())["clock_hours"] += h
+    for i in open_in.values():
+        if in_scope(i.warehouse_code) and date_from <= i.work_date <= date_to:
+            h = max(0.0, (now - _clock_utc(i)).total_seconds() / 3600)
+            by_wh.setdefault(i.warehouse_code, blank())["clock_hours"] += h
+            by_day.setdefault(i.work_date.isoformat(), blank())["clock_hours"] += h
+    # pause reasons: gap from a pause to the same worker's next session (capped at 4 h)
+    pauses: dict[str, dict] = {}
+    by_emp: dict[int, list] = {}
+    for s, _ in sessions:
+        by_emp.setdefault(s.employee_id, []).append(s)
+    for items in by_emp.values():
+        items.sort(key=lambda x: x.started_at)
+        for a, b in zip(items, items[1:] + [None]):
+            if a.end_kind == "pause" and a.ended_at:
+                gap = ((b.started_at if b else min(now, a.ended_at + timedelta(hours=4))) - a.ended_at).total_seconds() / 60
+                p = pauses.setdefault(a.pause_reason or "other", {"reason": PAUSE_REASONS.get(a.pause_reason or "other", a.pause_reason), "count": 0, "minutes": 0.0})
+                p["count"] += 1
+                p["minutes"] += max(0.0, min(gap, 240))
+
+    def finish(d: dict, key_name: str, extra=None) -> list[dict]:
+        rows = []
+        for k, v in sorted(d.items()):
+            row = {key_name: k, **{x: round(y, 1) if isinstance(y, float) else y for x, y in v.items()},
+                   "on_time_rate": round(v["on_time"] / v["with_limit"], 3) if v["with_limit"] else None,
+                   "utilization": round(v["job_hours"] / v["clock_hours"], 3) if v["clock_hours"] else None,
+                   # under 6 minutes of recorded work a rate is noise (e.g. a job closed right after starting)
+                   "uph": round(v["qty"] / v["job_hours"], 1) if v["job_hours"] >= 0.1 else None}
+            if extra:
+                row.update(extra(k))
+            rows.append(row)
+        return rows
+
+    total = blank()
+    for v in by_wh.values():
+        for k in total:
+            total[k] += v[k]
+    return {"date_from": date_from.isoformat(), "date_to": date_to.isoformat(),
+            "total": finish({"all": total}, "key")[0],
+            "warehouses": finish(by_wh, "warehouse_code"),
+            "operations": finish(by_op, "operation", lambda k: {"standard_uph": std.get(k) or None}),
+            "days": finish(by_day, "day"),
+            "pauses": sorted(({**p, "minutes": round(p["minutes"])} for p in pauses.values()), key=lambda p: -p["minutes"])}

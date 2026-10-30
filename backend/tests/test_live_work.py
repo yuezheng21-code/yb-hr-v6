@@ -142,5 +142,49 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual(row.status, "done")
 
 
+    def test_problem_monitor_rules_escalation_and_stats(self):
+        from backend.models.message import SystemMessage
+        from backend.models.work_job import LiveIssue
+        from backend.services import live_issues
+        job = wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=self.op.id, planned_qty=1000,
+                                     employee_ids=[self.e1.id]), self.mgr, self.db)
+        self.scan(self.u1)
+        self.scan(self.u2)
+        wj.start(job["id"], self.u1, self.db)
+        row = self.db.get(WorkJob, job["id"])
+        row.started_at = datetime.utcnow() - timedelta(hours=3)  # past its 120-minute limit
+        self.db.scalar(select(WorkSession).where(WorkSession.employee_id == self.e1.id)).started_at = row.started_at
+        idle_clock = self.db.scalar(select(ClockEvent).where(ClockEvent.employee_id == self.e2.id))
+        idle_clock.clock_time = (datetime.now(clock.OPERATIONAL_TIMEZONE) - timedelta(minutes=40)).strftime("%H:%M:%S")
+        self.db.commit()
+        live_issues.scan(self.db, force=True)
+        issues = {i["category"]: i for i in wj.list_issues("open", False, self.mgr, self.db)}
+        self.assertEqual(issues["job_overdue"]["severity"], "bad")
+        self.assertEqual(issues["idle"]["person"], "Ben")
+        self.assertIsNone(next(i for i in wj.list_issues("open", True, self.mgr, self.db) if i["category"] == "idle")["person"])
+        # nobody reacts for 20 minutes → the site manager role is messaged
+        self.db.add(User(username="sitemgr", password_hash="x", display_name="Site", role="warehouse_manager", bound_warehouse="W1"))
+        for r in self.db.scalars(select(LiveIssue)).all():
+            r.first_seen = datetime.utcnow() - timedelta(minutes=20)
+        self.db.commit()
+        live_issues.scan(self.db, force=True)
+        self.assertTrue(self.db.scalar(select(SystemMessage).where(SystemMessage.recipient == "sitemgr")))
+        overdue = next(i for i in wj.list_issues("open", False, self.mgr, self.db) if i["category"] == "job_overdue")
+        with self.assertRaises(HTTPException):
+            wj.act_on_issue(overdue["id"], wj.IssueActionIn(action="resolve"), self.mgr, self.db)  # needs a note
+        self.assertEqual(wj.act_on_issue(overdue["id"], wj.IssueActionIn(action="assign", owner="组长 Tom"), self.mgr, self.db)["status"], "acked")
+        # Ben starts working: the idle finding closes itself
+        wj.start(job["id"], self.u2, self.db)
+        live_issues.scan(self.db, force=True)
+        self.assertNotIn("idle", {i["category"] for i in wj.list_issues("open", False, self.mgr, self.db)})
+        wj.finish(job["id"], wj.FinishIn(qty=1000, finish_job=True), self.u2, self.db)
+        stats = wj.work_stats(None, None, None, self.mgr, self.db)
+        self.assertEqual((stats["total"]["jobs_done"], stats["total"]["on_time_rate"], stats["total"]["qty"]), (1, 0.0, 1000.0))
+        self.assertEqual(stats["operations"][0]["standard_uph"], 300)
+        self.assertGreater(stats["total"]["job_hours"], 2.9)
+        with self.assertRaises(HTTPException):
+            wj.work_stats(None, None, None, self.u1, self.db)
+
+
 if __name__ == "__main__":
     unittest.main()

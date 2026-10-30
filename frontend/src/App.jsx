@@ -58,11 +58,13 @@ import AppCenter from './pages/AppCenter.jsx';
 import OrgChart from './pages/OrgChart.jsx';
 import LiveBoard from './pages/LiveBoard.jsx';
 import SiteDispatch from './pages/SiteDispatch.jsx';
+import IssueMonitor from './pages/IssueMonitor.jsx';
+import WorkStats from './pages/WorkStats.jsx';
 import QrClock from './components/QrClock.jsx';
 import RelationNetwork from './pages/RelationNetwork.jsx';
 
 const PATH_TO_KEY = {
-  '/': 'dashboard', '/apps': 'apps', '/live-board': 'live_board', '/site-dispatch': 'site_dispatch', '/org-chart': 'org_chart', '/relation-network': 'relation_network', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
+  '/': 'dashboard', '/apps': 'apps', '/live-board': 'live_board', '/site-dispatch': 'site_dispatch', '/issue-monitor': 'issue_monitor', '/work-stats': 'work_stats', '/org-chart': 'org_chart', '/relation-network': 'relation_network', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
   '/schedules': 'schedules', '/clock': 'clock', '/settlements': 'settlements',
   '/containers': 'containers', '/quotations': 'quotations', '/cost-calc': 'cost_calc',
   '/referrals': 'referrals',
@@ -199,6 +201,8 @@ export default function App() {
         <Route path="/staffing" element={<ProtectedRoute><StaffingAssignments {...props} /></ProtectedRoute>} />
         <Route path="/relation-network" element={<ProtectedRoute><RelationNetwork {...props} /></ProtectedRoute>} />
         <Route path="/live-board" element={<ProtectedRoute><LiveBoard {...props} /></ProtectedRoute>} />
+        <Route path="/issue-monitor" element={<ProtectedRoute><IssueMonitor {...props} /></ProtectedRoute>} />
+        <Route path="/work-stats" element={<ProtectedRoute><WorkStats {...props} /></ProtectedRoute>} />
         <Route path="/site-dispatch" element={<ProtectedRoute><SiteDispatch {...props} /></ProtectedRoute>} />
         <Route path="/org-chart" element={<ProtectedRoute><OrgChart {...props} /></ProtectedRoute>} />
         <Route path="/apps" element={<ProtectedRoute><AppCenter {...props} keyToPath={KEY_TO_PATH} /></ProtectedRoute>} />

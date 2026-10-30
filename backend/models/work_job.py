@@ -69,3 +69,31 @@ class WorkSession(Base):
     end_kind: Mapped[Optional[str]] = mapped_column(String(20))
     pause_reason: Mapped[Optional[str]] = mapped_column(String(40))
     qty: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2))
+
+
+class LiveIssue(Base):
+    """A problem found on the live data (overdue job, idle worker, long shift, silent data feed…).
+    Recomputed continuously: it closes itself when the cause is gone; people acknowledge, assign, resolve."""
+    __tablename__ = "live_issues"
+    __table_args__ = (Index("ix_live_issue_status", "status", "warehouse_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    key: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(10), nullable=False, default="warn")  # warn / bad
+    warehouse_code: Mapped[Optional[str]] = mapped_column(String(10), index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    detail: Mapped[Optional[str]] = mapped_column(String(500))
+    person: Mapped[Optional[str]] = mapped_column(String(100))  # hidden in screen mode
+    job_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # open → acked → resolved; auto_closed when the cause disappears
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
+    owner: Mapped[Optional[str]] = mapped_column(String(100))
+    note: Mapped[Optional[str]] = mapped_column(String(500))
+    escalation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    first_seen: Mapped[datetime] = mapped_column(nullable=False)
+    last_seen: Mapped[datetime] = mapped_column(nullable=False)
+    acked_by: Mapped[Optional[str]] = mapped_column(String(100))
+    acked_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    closed_by: Mapped[Optional[str]] = mapped_column(String(100))
+    closed_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)

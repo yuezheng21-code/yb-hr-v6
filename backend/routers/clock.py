@@ -286,6 +286,8 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
         from backend.services.work_jobs import end_open_sessions
         end_open_sessions(db, employee.id, "clock_out")
     db.commit()
+    from backend.services.live_issues import invalidate
+    invalidate()
     db.refresh(event)
     return _event_dict(event)
 
