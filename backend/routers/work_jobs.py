@@ -6,7 +6,7 @@ import secrets
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -190,7 +190,7 @@ class FinishIn(BaseModel):
     note: Optional[str] = Field(default=None, max_length=500)
 
 
-def _complete(db: Session, job: WorkJob, user: User) -> None:
+def _complete(db: Session, job: WorkJob, user: Optional[User], actor: Optional[str] = None) -> None:
     """Close the job; each worker gets one operation record (hours on the job, their quantity) for pay and performance."""
     from backend.routers.operations import _new_log
     from backend.services.ops_ingest import ensure_operation_verification_cases
@@ -198,9 +198,12 @@ def _complete(db: Session, job: WorkJob, user: User) -> None:
     for s in open_sessions(db, job_id=job.id):
         s.ended_at, s.end_kind = now, "closed"
     db.flush()
-    job.status, job.finished_at, job.finished_by = "done", now, _actor(user)
+    actor = actor or _actor(user)
+    job.status, job.finished_at, job.finished_by = "done", now, actor
     op = db.get(OperationType, job.operation_type_id) if job.operation_type_id else None
-    if not op:
+    # WMS jobs: every scan already reaches HR as an operation record (/ops/ingest), so closing the
+    # job must not create pay records a second time; it only closes the time on it.
+    if not op or job.source == "wms":
         return
     shares = worked_hours(db, job)
     reported = sum(q for _, q in shares.values())
@@ -213,9 +216,9 @@ def _complete(db: Session, job: WorkJob, user: User) -> None:
             continue
         log = _new_log(db, employee, op, work_date=job.started_at.date() if job.started_at else date.today(), qty=qty_total,
                        hours=round(hours, 2), ref_no=job.reference_no or job.job_no, warehouse_code=job.warehouse_code,
-                       client=job.client, user_name=_actor(user), source="work_job",
+                       client=job.client, user_name=actor, source="work_job",
                        notes=f"作业任务 {job.job_no} {job.title}")
-        ensure_operation_verification_cases(db, log, created_by=user.id)
+        ensure_operation_verification_cases(db, log, created_by=user.id if user else None)
 
 
 @router.post("/{job_id}/close")
@@ -229,6 +232,74 @@ def close_job(job_id: int, user: User = Depends(get_current_user), db: Session =
     _complete(db, job, user)
     db.commit()
     return job_view(db, job, with_names=True)
+
+
+# ── jobs from our WMS / a client system ─────────────────────────────────────
+
+class ExternalJobIn(BaseModel):
+    external_ref: str = Field(min_length=1, max_length=120)
+    op_code: Optional[str] = Field(default=None, max_length=30)
+    title: str = Field(min_length=1, max_length=160)
+    reference_no: Optional[str] = Field(default=None, max_length=120)
+    planned_qty: Optional[float] = Field(default=None, ge=0, le=10_000_000)
+    done_qty: Optional[float] = Field(default=None, ge=0, le=10_000_000)  # absolute, as counted by the source
+    unit: str = Field(default="", max_length=20)
+    due_at: Optional[datetime] = None
+    status: str = Field(default="open", pattern=r"^(open|done|cancelled)$")
+    self_pick: bool = True
+
+
+@router.post("/ingest")
+def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(None), db: Session = Depends(get_db)):
+    """Jobs pushed by our WMS (or a client system) with the warehouse's ingest key (scope ops:write).
+    Upserts by external_ref; quantities come from the source's scans; done / cancelled closes the job.
+    Who works on a job and for how long stays in HR (site manager assigns, workers start on their phone)."""
+    from backend.routers.operations import authenticate_source
+    src = authenticate_source(db, x_api_key, "ops:write")
+    code = src.default_warehouse.strip().upper()
+    rows = payload.get("jobs") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or len(rows) > 500:
+        raise HTTPException(400, "jobs must be a list of at most 500 objects")
+    actor = f"接入源 {src.name}"
+    created = updated = closed = 0
+    for raw in rows:
+        item = ExternalJobIn.model_validate(raw)
+        job = db.scalar(select(WorkJob).where(WorkJob.source == "wms", WorkJob.external_ref == item.external_ref).with_for_update())
+        op = db.scalar(select(OperationType).where(OperationType.code == item.op_code.strip().upper())) if item.op_code else None
+        due = None
+        if item.due_at:
+            local = item.due_at if item.due_at.tzinfo else item.due_at.replace(tzinfo=OPERATIONAL_TIMEZONE)
+            due = local.astimezone(timezone.utc).replace(tzinfo=None)
+        if job is None:
+            if item.status != "open":
+                continue  # finished before HR ever saw it: nothing to schedule
+            job = WorkJob(job_no=f"JOB-{secrets.token_hex(4).upper()}", warehouse_code=code, source="wms",
+                          external_ref=item.external_ref, status="open", created_by=actor)
+            db.add(job)
+            created += 1
+        elif job.warehouse_code != code:
+            raise HTTPException(403, "该任务属于其他仓库")
+        else:
+            updated += 1
+        if job.status in ("done", "cancelled"):
+            continue
+        job.title, job.reference_no, job.unit, job.self_pick = item.title.strip(), item.reference_no, item.unit, item.self_pick
+        job.operation_type_id, job.op_label = (op.id, op.name) if op else (job.operation_type_id, job.op_label or "")
+        job.planned_qty = item.planned_qty
+        if item.done_qty is not None:
+            job.done_qty = to_decimal(item.done_qty)
+        job.due_at = due or job.due_at
+        db.flush()
+        if item.status == "done":
+            _complete(db, job, None, actor)
+            closed += 1
+        elif item.status == "cancelled":
+            for s in open_sessions(db, job_id=job.id):
+                s.ended_at, s.end_kind = utcnow(), "closed"
+            job.status, job.finished_at, job.finished_by = "cancelled", utcnow(), actor
+            closed += 1
+    db.commit()
+    return {"created": created, "updated": updated, "closed": closed}
 
 
 # ── workers (own phone, own account) ────────────────────────────────────────

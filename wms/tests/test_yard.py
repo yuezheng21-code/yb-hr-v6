@@ -182,3 +182,33 @@ def test_floor_plan_positions():
     api("PUT", "/api/v2/ui-layout/floor", json={"layout": [{"group": "x", "items": []}]}, expect=400)
     api("PUT", "/api/v2/ui-layout/floor", "gate", json={"layout": {}}, expect=403)
     api("PUT", "/api/v2/ui-layout/floor", json={"layout": None})
+
+
+def test_hr_job_push(monkeypatch):
+    """Active work becomes HR jobs with scanned quantities; unchanged jobs are not resent; finished work closes the job."""
+    from ext import hrjobs
+    from ext.models import InboundLine, InboundOrder
+    with main.SessionLocal() as db:
+        tenant = db.scalar(select(main.Tenant).where(main.Tenant.slug == SLUG))
+        tenant.erp_warehouse_code, tenant.erp_key_ciphertext = "YW1", main.encrypt_key("hr-ingest-key")
+        asn = InboundOrder(tenant_id=tenant.id, asn_no="ASN-HR-1", client_code="YC1", inbound_type="container", container_no="MSKU1234565", status="receiving")
+        db.add(asn)
+        db.flush()
+        sku = db.scalar(select(main.SKU).where(main.SKU.tenant_id == tenant.id, main.SKU.sku == "Y-A"))
+        db.add(InboundLine(inbound_id=asn.id, sku_id=sku.id, sku="Y-A", expected_qty=100, received_qty=40))
+        db.commit()
+        sent = []
+        monkeypatch.setattr(main, "ERP_INGEST_URL", "https://hr.example/api/v1/ops/ingest")
+        monkeypatch.setattr(hrjobs.httpx, "post", lambda url, json, headers, timeout: sent.append((url, json, headers)) or type("R", (), {"status_code": 200, "text": ""})())
+        hrjobs._sent.clear()
+        assert hrjobs.push_jobs(db, tenant)["sent"] >= 1
+        url, body, headers = sent[-1]
+        job = next(j for j in body["jobs"] if j["reference_no"] == "MSKU1234565")
+        assert url == "https://hr.example/api/v1/work-jobs/ingest" and headers["X-API-Key"] == "hr-ingest-key"
+        assert (job["op_code"], job["planned_qty"], job["done_qty"], job["status"]) == ("WMS_UNLOAD", 100, 40, "open")
+        assert "client_code" not in job and "YC1" not in str(job)  # work fields only
+        assert hrjobs.push_jobs(db, tenant) == {"sent": 0}  # nothing changed
+        asn.status, asn.received_at = "received", main.utcnow()
+        db.commit()
+        hrjobs.push_jobs(db, tenant)
+        assert next(j for j in sent[-1][1]["jobs"] if j["reference_no"] == "MSKU1234565")["status"] == "done"

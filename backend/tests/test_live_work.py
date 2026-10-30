@@ -112,5 +112,35 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual(self.db.get(WorkJob, job["id"]).status, "cancelled")
 
 
+    def test_wms_jobs_upsert_progress_and_close(self):
+        from backend.models.operation import IngestSource
+        from backend.routers.operations import _hash_key
+        self.db.add(IngestSource(name="Segen WMS", system="wms", key_prefix="k", key_hash=_hash_key("wms-key-123"),
+                                 default_warehouse="W1", enabled=True, scopes="ops:write"))
+        self.db.commit()
+        job = {"external_ref": "wms:W1:transload:7", "op_code": "unload40", "title": "卸柜 MSKU1234565",
+               "reference_no": "MSKU1234565", "planned_qty": 900, "done_qty": 0, "unit": "箱"}
+        self.assertEqual(wj.ingest_jobs({"jobs": [job]}, "wms-key-123", self.db), {"created": 1, "updated": 0, "closed": 0})
+        with self.assertRaises(HTTPException):
+            wj.ingest_jobs({"jobs": [job]}, "wrong-key", self.db)
+        row = self.db.scalar(select(WorkJob).where(WorkJob.external_ref == "wms:W1:transload:7"))
+        self.assertEqual((row.source, row.warehouse_code, row.op_label, row.status), ("wms", "W1", "40HC 卸柜", "open"))
+        self.scan(self.u1)
+        wj.start(row.id, self.u1, self.db)  # assigned in HR, quantity counted by the WMS scans
+        wj.ingest_jobs({"jobs": [{**job, "done_qty": 450}]}, "wms-key-123", self.db)
+        self.assertEqual(wj.my_jobs(self.u1, self.db)["jobs"][0]["done_qty"], 450)
+        self.assertEqual(wj.ingest_jobs({"jobs": [{**job, "done_qty": 900, "status": "done"}]}, "wms-key-123", self.db)["closed"], 1)
+        self.db.refresh(row)
+        self.assertEqual(row.status, "done")
+        # pay records for WMS work come from the scan feed (/ops/ingest), not from closing the job
+        self.assertIsNone(self.db.scalar(select(OperationLog).where(OperationLog.employee_id == self.e1.id)))
+        self.assertIsNotNone(self.db.scalar(select(WorkSession).where(WorkSession.job_id == row.id, WorkSession.end_kind == "closed")))
+        # a job the WMS finished before HR saw it is not created; a closed job is not reopened
+        self.assertEqual(wj.ingest_jobs({"jobs": [{**job, "external_ref": "wms:W1:x", "status": "done"}, {**job, "status": "open"}]},
+                                        "wms-key-123", self.db)["created"], 0)
+        self.db.refresh(row)
+        self.assertEqual(row.status, "done")
+
+
 if __name__ == "__main__":
     unittest.main()
