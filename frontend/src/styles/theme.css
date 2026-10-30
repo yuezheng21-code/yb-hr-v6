@@ -117,6 +117,8 @@ body {
 .ni.on .ni-i { color: var(--ac); }
 .ni-badge { background: var(--rd); color: #fff; border-radius: 9px; font-size: 10px; font-weight: 600; padding: 0 6px; line-height: 16px; }
 .nsep { height: 1px; background: var(--bd); margin: 8px 6px; }
+.ngrp { margin: 14px 8px 6px; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--nav-tx2); opacity: .7; }
+.ngrp:first-child { margin-top: 4px; }
 .sb-ft { padding: 10px; border-top: 1px solid var(--bd); display: flex; flex-direction: column; gap: 6px; }
 .sb-user { display: flex; align-items: center; gap: 10px; padding: 6px 8px; }
 .sb-tools { display: flex; align-items: center; gap: 6px; padding: 0 4px; }

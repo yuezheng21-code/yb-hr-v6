@@ -6,6 +6,7 @@ import { NAV_ITEMS } from '../../router/index.jsx';
 import { useTheme } from '../../context/ThemeContext.jsx';
 import { LogOut, Moon, Sun } from 'lucide-react';
 import { brandMotto, brandCompanyName } from '../../brand.js';
+import { hasPermission } from '../../services/permissions.js';
 
 const ROLE_COLORS = { client:'#0ea5a4',admin:'#4f6ef7',hr:'#a78bfa',wh:'#f5a623',fin:'#2dd4a0',mgr:'#ff6b9d',sup:'#f0526c',worker:'#38bdf8',chair:'#6d5ce8',ceo:'#7b61ff',operations_director:'#ef7b45',regional_manager:'#ef9a3d',warehouse_manager:'#dea336',team_leader:'#48a898' };
 const NAV_PERMISSION = { employees: 'employees.read', hr_management: 'hr.roster.read', personnel_changes: 'changes.read', templates: 'personnel.read' };
@@ -35,12 +36,12 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
   const unreadCount = useUnreadCount(token, user?.role !== 'client');
   const { theme, toggle } = useTheme();
 
-  // Keep a separator only between two groups that both have visible items
+  // Keep a group heading only when at least one of its items is visible
   const navItems = user
-    ? NAV_ITEMS.filter(n => n.sep || ((!n.roles || n.roles.includes(user.role)) &&
+    ? NAV_ITEMS.filter(n => n.group || ((!n.roles || n.roles.includes(user.role)) &&
         (n.key !== 'permission_delegation' || user.can_delegate_permissions) &&
-        (!user.permissions || !NAV_PERMISSION[n.key] || user.permissions.includes(NAV_PERMISSION[n.key]))))
-        .filter((n, i, arr) => !n.sep || (i > 0 && !arr[i - 1].sep && arr.slice(i + 1).some(x => !x.sep)))
+        (!user.permissions || !NAV_PERMISSION[n.key] || hasPermission(user, NAV_PERMISSION[n.key]))))
+        .filter((n, i, arr) => !n.group || (i + 1 < arr.length && !arr[i + 1].group))
     : [];
 
   return (
@@ -51,7 +52,7 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
       </div>
       <div className="nav">
         {navItems.map((n, i) => {
-          if (n.sep) return <div key={i} className="nsep" />;
+          if (n.group) return <div key={i} className="ngrp">{n.group}</div>;
           const Icon = n.icon;
           return (
             <button key={n.key} className={`ni ${currentPage === n.key ? 'on' : ''}`} onClick={() => onNavigate(n.key)}>
