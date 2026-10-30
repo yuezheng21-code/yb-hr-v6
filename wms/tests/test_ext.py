@@ -28,6 +28,13 @@ def ev() -> str:
     return "ev-" + uuid.uuid4().hex
 
 
+JPEG = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q=="
+
+
+def photo(kind: str, who: str = "worker") -> str:
+    return api("POST", "/api/v2/photos", who, json={"kind": kind, "data_url": JPEG}, expect=201)["id"]
+
+
 def valid_container() -> str:
     for digit in range(10):
         number = f"MSKU123456{digit}"
@@ -111,7 +118,8 @@ def test_full_warehouse_flow():
     api("POST", f"/api/v2/inbound/{asn['id']}/receive", "worker", expect=409,
         json={"event_id": ev(), "sku": "SKU-A", "quantity": 1})          # not arrived yet
     api("POST", f"/api/v2/inbound/{asn['id']}/submit", "client")
-    api("POST", f"/api/v2/inbound/{asn['id']}/arrive", "worker", json={"boxes_received": 9})
+    api("POST", f"/api/v2/inbound/{asn['id']}/arrive", "worker", expect=422, json={"boxes_received": 9})  # gate-in photo missing
+    api("POST", f"/api/v2/inbound/{asn['id']}/arrive", "worker", json={"boxes_received": 9, "photo_ids": [photo("gate_in")]})
     e1 = ev()
     r = api("POST", f"/api/v2/inbound/{asn['id']}/receive", "worker", json={"event_id": e1, "sku": "ALT-A", "quantity": 60})
     assert r["putaway_task"] and r["suggested_location"]
@@ -131,7 +139,8 @@ def test_full_warehouse_flow():
     unexpected = api("POST", f"/api/v2/inbound/{asn['id']}/receive", "worker",
                      json={"event_id": ev(), "sku": "SKU-C", "quantity": 4})
     assert unexpected["unexpected"] is True
-    done = api("POST", f"/api/v2/inbound/{asn['id']}/finish", "worker")
+    api("POST", f"/api/v2/inbound/{asn['id']}/finish", "worker", expect=422)                       # empty-container photo missing
+    done = api("POST", f"/api/v2/inbound/{asn['id']}/finish", "worker", json={"photo_ids": [photo("empty")]})
     assert any(d["sku"] == "SKU-B" and d["difference"] == -10 for d in done["discrepancies"])
     exc = {x["category"] for x in api("GET", "/api/v2/exceptions", "client")}
     assert {"inbound_box_count", "inbound_short_shelf_life", "inbound_unexpected_sku", "inbound_short"} <= exc
@@ -244,7 +253,15 @@ def test_full_warehouse_flow():
               "target_sku": "SKU-C", "quantity": 5})
     api("POST", f"/api/v2/vas/{vas['id']}/complete", "worker", expect=409, json={"done_qty": 5, "location_code": "A-01"})
     api("POST", f"/api/v2/vas/{vas['id']}/start", "worker")
-    api("POST", f"/api/v2/vas/{vas['id']}/complete", "worker", json={"done_qty": 5, "location_code": "A-01"})
+    api("POST", f"/api/v2/vas/{vas['id']}/complete", "worker", expect=409, json={"done_qty": 5, "location_code": "A-01"})  # labels not printed
+    api("POST", f"/api/v2/vas/{vas['id']}/labels", "worker", expect=422, json={"template": "fnsku"})  # SKU-C has no FNSKU
+    label = client.post(f"/api/v2/vas/{vas['id']}/labels", headers=H["worker"], json={"template": "sku", "language": "zpl"})
+    assert label.status_code == 200 and label.text.count("^XA") == 1 and "^PQ6" in label.text   # 5 + 2 % spare → 6
+    api("POST", f"/api/v2/vas/{vas['id']}/labels", "worker", expect=409, json={"template": "sku"})  # reprint needs a reason
+    api("POST", f"/api/v2/vas/{vas['id']}/complete", "worker", expect=409,
+        json={"done_qty": 5, "location_code": "A-01", "verify_codes": ["SKU-C", "SKU-A", "SKU-C"]})  # old label found
+    api("POST", f"/api/v2/vas/{vas['id']}/complete", "worker",
+        json={"done_qty": 5, "location_code": "A-01", "verify_codes": ["SKU-C", "SKU-C", "SKU-C"]})
     stock_consistent()
 
     # ── cycle count: blind, independent recount, variance to the review flow ──

@@ -176,6 +176,9 @@ class ChannelIn(BaseModel):
     max_weight_g: int = Field(default=31500, ge=1, le=10**7)
     countries: str = Field(default="", max_length=400)
     label_mode: str = "upload"
+    account_id: str = Field(default="", max_length=36)
+    service_code: str = Field(default="", max_length=80)
+    label_format: str = Field(default="zpl", pattern=r"^(zpl|pdf)$")
     active: bool = True
 
     @field_validator("label_mode")
@@ -198,6 +201,11 @@ def save_channel(body: ChannelIn, user: User = Depends(require_roles("admin")), 
     if row is None:
         row = CarrierChannel(tenant_id=user.tenant_id, code=body.code)
         db.add(row)
+    if body.label_mode == "api":
+        from ext.models import CarrierAccount
+        acct = db.scalar(select(CarrierAccount).where(CarrierAccount.id == body.account_id, CarrierAccount.tenant_id == user.tenant_id))
+        if acct is None:
+            bad(422, "Live labels (api) need a carrier account for this channel")
     for key, value in body.model_dump().items():
         setattr(row, key, value.upper() if key == "countries" else value)
     db.commit()
@@ -221,6 +229,8 @@ class SkuMasterIn(BaseModel):
     min_shelf_life_days: int = Field(default=0, ge=0, le=3650)
     hazmat: bool = False
     declared_value_minor: int = Field(default=0, ge=0, le=10**10)
+    hs_code: str = Field(default="", max_length=20)
+    origin_country: str = Field(default="", max_length=2)
     extra_barcodes: list[str] = Field(default_factory=list, max_length=20)
     kit_components: list[dict] = Field(default_factory=list, max_length=50)  # [{"sku": "...", "quantity": 2}]
 
@@ -228,7 +238,7 @@ class SkuMasterIn(BaseModel):
 def sku_dict(db: Session, sku: SKU) -> dict:
     d = {k: getattr(sku, k) for k in ("id", "sku", "title", "client_code", "barcode", "fnsku", "location", "on_hand",
          "weight_g", "length_mm", "width_mm", "height_mm", "lot_control", "expiry_control", "min_shelf_life_days",
-         "is_kit", "hazmat", "declared_value_minor", "active")}
+         "is_kit", "hazmat", "declared_value_minor", "hs_code", "origin_country", "active")}
     d["volume_m3"] = round((sku.length_mm or 0) * (sku.width_mm or 0) * (sku.height_mm or 0) / 1e9, 6)
     d["extra_barcodes"] = [x.code for x in db.scalars(select(SkuBarcode).where(SkuBarcode.sku_id == sku.id)).all()]
     comps = db.scalars(select(KitComponent).where(KitComponent.kit_sku_id == sku.id)).all()
@@ -265,7 +275,7 @@ def save_sku(body: SkuMasterIn, user: User = Depends(require_roles("admin", "cli
         bad(403, "SKU belongs to another client")
     # Switching lot/expiry control on applies to future receipts; existing stock keeps its lots.
     for key in ("title", "barcode", "fnsku", "weight_g", "length_mm", "width_mm", "height_mm", "lot_control",
-                "expiry_control", "min_shelf_life_days", "hazmat", "declared_value_minor"):
+                "expiry_control", "min_shelf_life_days", "hazmat", "declared_value_minor", "hs_code", "origin_country"):
         setattr(sku, key, getattr(body, key))
     sku.client_code = client_code
     db.flush()
@@ -317,3 +327,31 @@ def location_flags(code: str, body: LocationFlagsIn, user: User = Depends(requir
         setattr(loc, key, value)
     db.commit()
     return {"code": loc.code, "allow_mixed_sku": loc.allow_mixed_sku, "frozen": loc.frozen}
+
+
+# ── Users (账号管理) ───────────────────────────────────────────────────────────
+
+@router.get("/users")
+def list_users(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    rows = db.scalars(select(User).where(User.tenant_id == user.tenant_id).order_by(User.role, User.username)).all()
+    return [{"id": u.id, "username": u.username, "display_name": u.display_name, "role": u.role, "employee_no": u.employee_no,
+             "client_code": u.client_code, "active": u.active} for u in rows]
+
+
+class UserActiveIn(BaseModel):
+    active: bool
+
+
+@router.put("/users/{user_id}/active")
+def set_user_active(user_id: str, body: UserActiveIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    row = db.scalar(select(User).where(User.id == user_id, User.tenant_id == user.tenant_id))
+    if row is None:
+        bad(404, "User not found")
+    if row.id == user.id and not body.active:
+        bad(409, "You cannot deactivate your own account")
+    if not body.active and row.role == "admin" and not db.scalar(select(User.id).where(
+            User.tenant_id == user.tenant_id, User.role == "admin", User.active.is_(True), User.id != row.id).limit(1)):
+        bad(409, "At least one active administrator is required")
+    row.active = body.active
+    db.commit()
+    return {"id": row.id, "active": row.active}

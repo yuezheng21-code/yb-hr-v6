@@ -130,6 +130,8 @@ def receive_return(body: ReceiveReturnIn, user: User = Depends(require_roles("ad
     if row.status not in {"expected"}:
         bad(409, f"Return {row.rma_no} is already {row.status}")
     row.status, row.received_at = "received", utcnow()
+    from ext.openapi import emit
+    emit(db, user.tenant_id, row.client_code, "return.received", {"rma_no": row.rma_no, "tracking_no": row.tracking_no})
     db.commit()
     return {"matched": True, "return": return_dict(db, row)}
 
@@ -244,6 +246,10 @@ def complete_return(return_id: str, user: User = Depends(require_roles("admin", 
     charge(db, user.tenant_id, row.client_code, "return_unit", sum(received.values()), dedupe_key=f"return-unit:{row.id}",
            ref_type="return", ref_id=row.id, ref_no=row.rma_no, actor_id=user.id)
     row.status, row.completed_at = "completed", utcnow()
+    from ext.openapi import emit
+    emit(db, user.tenant_id, row.client_code, "return.completed", {"rma_no": row.rma_no, "differences": diffs,
+         "lines": [as_dict(x, "sku", "expected_qty", "received_qty", "grade", "disposition") for x in
+                   db.scalars(select(ReturnLine).where(ReturnLine.return_id == row.id)).all()]})
     db.commit()
     return {**return_dict(db, row), "differences": diffs}
 

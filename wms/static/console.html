@@ -7,23 +7,28 @@
 </head>
 <body>
 <div class="top"><div><b>Segen WMS</b><small>海外仓管理后台 · 电脑端</small></div>
-  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#a9bfd9"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/" style="color:#fff;font-size:13px">旧版</a><button id="logout" class="sm">退出</button></div></div>
+  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#a9bfd9"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/oms" style="color:#fff;font-size:13px">客户 OMS</a><button id="logout" class="sm">退出</button></div></div>
 <div id="root"></div>
 <template id="app">
 <div class="layout">
 <nav class="side" id="side">
   <div class="cap">总览</div><a data-v="dash">看板</a><a data-v="exc">异常中心</a>
-  <div class="cap">入库</div><a data-v="inbound">入库单 / 收货</a><a data-v="putaway">上架任务</a>
+  <div class="cap">入库</div><a data-v="inbound">入库单 / 收货</a><a data-v="unplanned">无预报来货</a><a data-v="putaway">上架任务</a><a data-v="yard">月台 / 车辆预约</a>
+  <div class="cap">快拆 / 转运</div><a data-v="tl">快拆柜</a><a data-v="tlplans">出库计划</a><a data-v="tlloads">装车记录</a><a data-v="tlstats">统计对比</a>
   <div class="cap">出库</div><a data-v="orders">订单 / 审单</a><a data-v="waves">波次拣货</a><a data-v="pack">打包复核</a><a data-v="manifest">出库交接</a>
   <div class="cap">逆向 & 增值</div><a data-v="returns">退货 / 无主件</a><a data-v="vas">增值服务</a>
-  <div class="cap">库存</div><a data-v="stock">库存查询</a><a data-v="invops">移库 / 冻结 / 销毁</a><a data-v="counts">盘点</a><a data-v="reports">库龄 / 效期 / 流水</a>
-  <div class="cap admin-only">计费 & 主数据</div><a data-v="clients" class="admin-only">客户 / 余额</a><a data-v="billing" class="admin-only">费用 / 账单</a><a data-v="prices" class="admin-only">报价 / 物流渠道</a><a data-v="skus">商品资料</a>
+  <div class="cap">库存</div><a data-v="stock">库存查询</a><a data-v="invops">移库 / 冻结 / 销毁</a><a data-v="counts">盘点</a><a data-v="flow">盘点差异审核</a><a data-v="replenish">拣货位补货</a><a data-v="locations">库位管理</a><a data-v="reports">库龄 / 效期 / 流水</a>
+  <div class="cap admin-only">计费 & 主数据</div><a data-v="clients" class="admin-only">客户 / 余额</a><a data-v="billing" class="admin-only">费用 / 账单</a><a data-v="prices" class="admin-only">报价 / 物流渠道</a><a data-v="skus">商品资料</a><a data-v="labels">标签 / 打印机</a>
+  <div class="cap">系统 / 集成</div><a data-v="integrations" class="admin-only">物流商 / 平台 / 开放 API</a><a data-v="tasks">ERP 作业指令</a><a data-v="bulk" class="admin-only">批量导入导出</a><a data-v="history">作业记录</a><a data-v="settings" class="admin-only">账号 / ERP / 演示数据</a>
 </nav>
 <main id="main"></main>
 </div>
 </template>
 <dialog id="dlg"><div id="dlgBody"></div><div class="bar" style="justify-content:flex-end;margin:14px 0 0"><button onclick="dlg.close()">关闭</button></div></dialog>
 <script src="/static/v2.js"></script>
+<script src="/static/tl.js"></script>
+<script src="/static/sys.js"></script>
+<script src="/static/int.js"></script>
 <script>
 const {$, $$, esc, api, get, post, put, run, table, badge, form, money, dt, uid} = W;
 const S = W.statusMap;
@@ -68,7 +73,7 @@ views.inbound = async () => {
     [r => act('详情', () => asnDetail(r.id)), '']])}</div>`;
 };
 function newAsn() {
-  modal(`<h3>新建入库单</h3><div class="row" id="asnF"><label>客户代码<input name="client_code"></label><label>类型<select name="inbound_type"><option value="parcel">快递/小包</option><option value="pallet">托盘</option><option value="container">整柜（拆柜）</option><option value="transfer">调拨</option></select></label>
+  modal(`<h3>新建入库单</h3><div class="row" id="asnF"><label>客户代码<input name="client_code"></label><label>类型<select name="inbound_type"><option value="parcel">快递箱</option><option value="pallet">托盘</option><option value="ltl">散货零担 LTL</option><option value="container">整柜（拆柜）</option><option value="mixed_carton">混装箱</option><option value="fba_return">FBA 退仓</option><option value="removal">移除订单</option><option value="transfer">调拨</option><option value="walk_in">自送货</option></select></label>
   <label>柜号<input name="container_no" placeholder="MSKU1234565"></label><label>柜型<select name="container_size"><option></option><option>20GP</option><option>40GP</option><option>40HQ</option><option>45HQ</option></select></label><label>承运商<input name="carrier"></label><label>预计箱数<input name="boxes_expected" type="number"></label><label>预计托数<input name="pallets_expected" type="number"></label></div>
   <label>明细（每行：SKU,数量[,每箱数量]）<textarea id="asnLines" rows="6" placeholder="SKU-A,100,10"></textarea></label><button class="primary" id="asnGo">保存草稿</button>`);
   $('#asnGo').onclick = async () => {
@@ -83,11 +88,33 @@ async function asnDetail(id) {
   ${table(r.lines, [['sku', 'SKU'], ['expected_qty', '预报'], ['received_qty', '实收'], ['damaged_qty', '破损'], [x => x.unexpected ? badge('预报外', {x: 'bad'}) : '', '']])}
   ${['arrived', 'receiving'].includes(r.status) ? `<h3>收货（电脑端；现场建议用 PDA）</h3><div class="row" id="rcvF"><label>SKU/条码<input name="sku"></label><label>良品数量<input name="quantity" type="number"></label><label>破损数量<input name="damaged_qty" type="number"></label><label>批次<input name="lot_code"></label><label>效期<input name="expiry_date" type="date"></label><label>箱号<input name="box_no"></label><label>超收原因（管理员）<input name="override_reason"></label></div>${act('确认收货', receive, 'primary')}` : ''}
   <h3>收货记录</h3>${table(r.receipts, [[x => dt(x.created_at), '时间'], ['sku', 'SKU'], ['quantity', '良品'], ['damaged_qty', '破损'], ['lot_code', '批次'], ['expiry_date', '效期'], ['box_no', '箱号']])}
-  <p class="muted">上架：${r.putaway ? `${r.putaway.open} 个任务未完成，${r.putaway.units_open} 件` : ''}</p>`);
-  async function step(s) { if (await run(() => post(`/api/v2/inbound/${id}/${s}`), r => s === 'finish' && r.discrepancies?.length ? '收货完成，差异：' + r.discrepancies.map(d => d.sku + ' ' + d.difference).join('，') : '完成')) { asnDetail(id); views.inbound(); } }
+  <p class="muted">上架：${r.putaway ? `${r.putaway.open} 个任务未完成，${r.putaway.units_open} 件` : ''}</p>
+  <h3>箱唛 / 托唛 <span class="muted">箱唛 ${r.units?.cartons || 0}（已收 ${r.units?.cartons_received || 0}）· 托唛 ${r.units?.pallets || 0}</span></h3>
+  <div class="bar">${!['received', 'closed', 'cancelled'].includes(r.status) ? act('按每箱数量生成箱唛', async () => { if (await run(() => post(`/api/v2/inbound/${id}/cartons/generate`), x => `生成 ${x.created} 个` + (x.skipped.length ? '；跳过：' + x.skipped.join('；') : ''))) asnDetail(id); }) + act('混装箱唛', mixedMarks) + act('托唛', async () => { const n = prompt('托唛数量'); if (n && await run(() => post(`/api/v2/inbound/${id}/pallets`, {count: Number(n)}), '已生成')) asnDetail(id); }) : ''}
+  ${act('打印未打印箱唛', () => printMarks('carton'))}${act('打印未打印托唛', () => printMarks('pallet'))}${act('查看/补打', unitList)}</div>
+  <h3>照片</h3><div>${W.photoStrip(r.photos) || '<span class="muted">暂无</span>'}</div>`);
+  W.loadPhotos($('#dlgBody'));
+  async function printMarks(kind) { const how = await run(() => W.printLabels(`/api/v2/inbound/${id}/labels?kind=${kind}`, {name: r.asn_no + '-' + kind})); if (how) asnDetail(id); }
+  function mixedMarks() {
+    modal(`<h3>混装箱唛 ${esc(r.asn_no)}</h3><label>每箱内容（每行：SKU,数量）<textarea id="mxT" rows="5"></textarea></label><label>相同的箱数<input id="mxN" type="number" value="1"></label><button class="primary" id="mxGo">生成</button>`);
+    $('#mxGo').onclick = async () => { const items = $('#mxT').value.split('\n').map(l => l.split(/[,;\t]/).map(x => x.trim())).filter(x => x[0]).map(([sku, q]) => ({sku, quantity: Number(q)})); if (await run(() => post(`/api/v2/inbound/${id}/cartons/mixed`, {items, count: Number($('#mxN').value || 1)}), '已生成')) asnDetail(id); };
+  }
+  async function unitList() {
+    const units = await get(`/api/v2/inbound/${id}/units`);
+    modal(`<h3>${esc(r.asn_no)} 箱唛 / 托唛</h3>${table(units, [[u => u.status === 'void' ? '' : `<input type="checkbox" class="usel" value="${esc(u.code)}" data-k="${u.hu_type}">`, ''], ['seq_no', '编号'], ['hu_type', '类型'], ['code', '码'], ['expected_qty', '预报件数'], ['received_qty', '实收'], [u => badge(u.status, S) + (u.sample_check ? ' ' + badge('抽检箱', {x: 'warn'}) : ''), '状态'], ['print_count', '打印']])}
+    <button class="primary" id="ulGo">补打选中</button>`);
+    $('#ulGo').onclick = async () => { const sel = $$('.usel').filter(x => x.checked); if (!sel.length) return W.toast('请勾选', false); const kinds = new Set(sel.map(x => x.dataset.k)); if (kinds.size > 1) return W.toast('箱唛和托唛请分开补打', false); const reason = prompt('补打原因'); if (!reason) return; await run(() => W.printLabels(`/api/v2/inbound/${id}/labels?kind=${[...kinds][0]}&codes=${encodeURIComponent(sel.map(x => x.value).join(','))}&reason=${encodeURIComponent(reason)}`, {name: 'marks'})); };
+  }
+  async function step(s) {
+    let body = {};
+    if (s === 'finish' && r.inbound_type === 'container') { if (!confirm('整柜结柜需要拍空柜照')) return; const pid = await W.takePhoto('empty').catch(e => W.toast(e.message, false)); if (!pid) return; body = {photo_ids: [pid]}; }
+    if (await run(() => post(`/api/v2/inbound/${id}/${s}`, body), r => s === 'finish' && r.discrepancies?.length ? '收货完成，差异：' + r.discrepancies.map(d => d.sku + ' ' + d.difference).join('，') : '完成')) { asnDetail(id); views.inbound(); } }
   function arrive() {
-    modal(`<h3>到货登记 ${esc(r.asn_no)}</h3><div class="row" id="arrF"><label>实到箱数<input name="boxes_received" type="number" value="${r.boxes_expected || ''}"></label><label>封条号<input name="seal_no"></label><label class="chk"><input name="seal_intact" type="checkbox" checked>封条完好</label><label>备注<input name="notes"></label></div><button class="primary" id="arrGo">确认到货</button>`);
-    $('#arrGo').onclick = async () => { if (await run(() => post(`/api/v2/inbound/${id}/arrive`, form('#arrF')), '已登记到货')) asnDetail(id); };
+    const photos = [];
+    modal(`<h3>到货登记 ${esc(r.asn_no)}</h3><div class="row" id="arrF"><label>实到箱数<input name="boxes_received" type="number" value="${r.boxes_expected || ''}"></label><label>封条号<input name="seal_no"></label><label class="chk"><input name="seal_intact" type="checkbox" checked>封条完好</label><label>备注<input name="notes"></label></div>
+    <div class="bar"><button id="arrPh">拍收柜照${r.inbound_type === 'container' ? '（整柜必拍）' : '（可选）'}</button><span id="arrN" class="muted">0 张</span></div><button class="primary" id="arrGo">确认到货</button>`);
+    $('#arrPh').onclick = async () => { const pid = await W.takePhoto('gate_in').catch(e => W.toast(e.message, false)); if (pid) { photos.push(pid); $('#arrN').textContent = photos.length + ' 张'; } };
+    $('#arrGo').onclick = async () => { const b = form('#arrF'); b.photo_ids = photos; if (await run(() => post(`/api/v2/inbound/${id}/arrive`, b), '已登记到货')) asnDetail(id); };
   }
   async function receive() { const b = form('#rcvF'); b.event_id = uid(); if (!b.expiry_date) delete b.expiry_date; if (await run(() => post(`/api/v2/inbound/${id}/receive`, b), x => x.held ? '已收货，但已隔离冻结（预报外或效期不足，见异常中心）' : '已收货，建议上架 ' + (x.suggested_location || ''))) asnDetail(id); }
 }
@@ -165,11 +192,11 @@ async function loadPack() {
   $('#pkBody').innerHTML = `<h3>${esc(o.external_ref)} ${badge(o.status, S)} · ${esc(o.order_type)} · ${esc(o.carrier_channel)}</h3>
   ${table(o.lines, [['sku', 'SKU'], ['quantity', '应装'], ['packed_qty', '已扫'], [l => l.packed_qty >= l.quantity ? badge('✓', {x: 'ok'}) : badge('差 ' + (l.quantity - l.packed_qty), {x: 'warn'}), '']])}
   <div class="bar" style="margin-top:12px"><input id="pkSku" placeholder="逐件扫描商品条码" class="grow"><input id="pkQty" type="number" value="1" style="width:90px;min-width:0"></div>
-  <div class="row" id="pkgF" style="margin-top:8px"><label>运单号<input name="tracking_no"></label><label>重量 g（称重）<input name="weight_g" type="number"></label><label>长 mm<input name="length_mm" type="number"></label><label>宽 mm<input name="width_mm" type="number"></label><label>高 mm<input name="height_mm" type="number"></label>${needsLabel ? '<label>箱标（FBA/WFS/TEMU 必填）<input name="box_label"></label>' : ''}<label>超重放行原因（管理员）<input name="weight_override_reason"></label><label class="chk"><input type="checkbox" name="last_package" checked>最后一箱</label></div>
+  <div class="row" id="pkgF" style="margin-top:8px"><label>运单号（实时面单渠道留空）<input name="tracking_no"></label><label>重量 g（称重）<input name="weight_g" type="number"></label><label>长 mm<input name="length_mm" type="number"></label><label>宽 mm<input name="width_mm" type="number"></label><label>高 mm<input name="height_mm" type="number"></label>${needsLabel ? '<label>箱标（FBA/WFS/TEMU 必填）<input name="box_label"></label>' : ''}<label>超重放行原因（管理员）<input name="weight_override_reason"></label><label class="chk"><input type="checkbox" name="last_package" checked>最后一箱</label></div>
   <div class="bar">${act(left ? `还差 ${left} 件` : '生成包裹 / 打印面单', makePkg, 'primary')}${act('重新打包', async () => { if (await run(() => post(`/api/v2/orders/${o.id}/repack`), '已清空，请重新扫描')) loadPack(); })}</div><pre id="pkZpl" class="mono muted" style="white-space:pre-wrap"></pre>`;
   $('#pkSku').focus();
   $('#pkSku').onkeydown = async e => { if (e.key !== 'Enter') return; const r = await run(() => post(`/api/v2/orders/${o.id}/pack-scan`, {event_id: uid(), sku: $('#pkSku').value.trim(), quantity: Number($('#pkQty').value || 1)})); $('#pkSku').value = ''; if (r) loadPack(); };
-  async function makePkg() { const b = form('#pkgF'); if (!b.weight_override_reason) delete b.weight_override_reason; const r = await run(() => post(`/api/v2/orders/${o.id}/packages`, b), '包裹已生成'); if (r) { const p = r.packages[r.packages.length - 1]; $('#pkZpl').textContent = p?.label_content || ''; } }
+  async function makePkg() { const b = form('#pkgF'); if (!b.weight_override_reason) delete b.weight_override_reason; const r = await run(() => post(`/api/v2/orders/${o.id}/packages`, b), x => '包裹已生成 ' + (x.packages[x.packages.length - 1]?.tracking_no || '')); if (r) { const p = r.packages.filter(x => x.status !== 'voided').pop(); if (p) await run(() => W.printLabels(`/api/v2/packages/${p.id}/label`, {name: p.tracking_no})); loadPack(); } }
 }
 
 /* ── manifest / handover ── */
@@ -201,10 +228,63 @@ function inspect(r) {
 views.vas = async () => {
   const rows = await get('/api/v2/vas');
   main().innerHTML = `<div class="card"><h2>增值服务</h2>${table(rows, [['vas_no', '单号'], ['client_code', '客户'], ['service_type', '服务'], ['sku', 'SKU'], ['target_sku', '目标SKU'], ['quantity', '数量'], ['done_qty', '完成'], [r => badge(r.status, S), '状态'], ['instructions', '要求'],
-    [r => (r.status === 'requested' ? act('开始', () => vasDo(r, 'start')) + act('取消', () => vasDo(r, 'cancel'), 'danger') : '') + (r.status === 'in_progress' ? act('完工', () => vasDone(r), 'primary') : ''), '']])}</div>`;
+    [r => (r.service_type === 'relabel' && ['requested', 'in_progress'].includes(r.status) ? act('打印新标签', () => vasLabels(r)) : '') + (r.status === 'requested' ? act('开始', () => vasDo(r, 'start')) + act('取消', () => vasDo(r, 'cancel'), 'danger') : '') + (r.status === 'in_progress' ? act('完工', () => vasDone(r), 'primary') : ''), '']])}</div>`;
 };
+function vasLabels(r) {
+  modal(`<h3>换标标签 ${esc(r.vas_no)}：${esc(r.sku)} → ${esc(r.target_sku)}</h3><div class="row" id="vlF"><label>标签模板<select name="template"><option value="fnsku">Amazon FNSKU</option><option value="ean13">EAN-13</option><option value="upca">UPC-A</option><option value="wfs">Walmart WFS (GTIN)</option><option value="temu">TEMU 商品标</option><option value="sku">SKU Code128</option></select></label>
+  <label>备损比例 %<input name="spare_pct" type="number" value="2"></label><label>产地文字（可选）<input name="origin" placeholder="Made in China"></label><label>补打原因（再次打印必填）<input name="reason"></label></div><p class="muted">张数 = 待完成数量 + 备损；使用默认打印机配置（未配置则用系统打印窗口）。</p><button class="primary" id="vlGo">打印</button>`);
+  $('#vlGo').onclick = async () => { const b = form('#vlF'); if (await run(() => W.printLabels(`/api/v2/vas/${r.id}/labels`, {method: 'POST', body: b, name: r.vas_no}), '已打印')) dlg.close(); };
+}
 async function vasDo(r, a) { if (await run(() => post(`/api/v2/vas/${r.id}/${a}`), '完成')) views.vas(); }
-async function vasDone(r) { const loc = prompt('成品放入库位'); if (!loc) return; const n = prompt('完成数量', r.quantity); if (n === null) return; if (await run(() => post(`/api/v2/vas/${r.id}/complete`, {done_qty: Number(n), location_code: loc}), '已完工')) views.vas(); }
+async function vasDone(r) {
+  const loc = prompt('成品放入库位'); if (!loc) return; const n = prompt('完成数量', r.quantity - r.done_qty); if (n === null) return;
+  const verify = [];
+  if (r.service_type === 'relabel') for (let i = 0; i < Math.min(3, Number(n)); i++) { const c = prompt(`抽检第 ${i + 1} 件：扫描贴好的新标签`); if (!c) return; verify.push(c.trim()); }
+  if (await run(() => post(`/api/v2/vas/${r.id}/complete`, {done_qty: Number(n), location_code: loc, verify_codes: verify}), '已完工')) views.vas();
+}
+
+/* ── unplanned arrivals ── */
+views.unplanned = async () => {
+  const rows = await get('/api/v2/inbound/unplanned/list');
+  main().innerHTML = `<div class="card"><h2>无预报来货</h2><p class="muted">PDA 拍照登记后停在收货区，客户在 OMS 凭完整单号认领并填写明细后才能收货；管理员也可以代客户认领。</p>
+  ${table(rows, [['asn_no', '登记号'], ['tracking_nos', '单号/柜号'], ['carrier', '承运商'], ['boxes_received', '箱数'], [x => dt(x.arrived_at), '到货'], [x => W.photoStrip(x.photos), '照片'],
+    [x => admin ? act('代客户认领', () => claimFor(x)) : '', '']], {empty: '没有待认领的来货'})}</div>`;
+  W.loadPhotos(main());
+};
+function claimFor(x) {
+  modal(`<h3>代客户认领 ${esc(x.asn_no)}</h3><div class="row" id="cfF"><label>客户代码<input name="client_code"></label><label>完整单号<input name="reference" value="${esc(x.tracking_nos)}"></label></div><label>明细（每行：SKU,数量）<textarea id="cfL" rows="4"></textarea></label><button class="primary" id="cfGo">认领</button>`);
+  $('#cfGo').onclick = async () => { const b = form('#cfF'); b.lines = $('#cfL').value.split('\n').map(l => l.split(/[,;\t]/).map(v => v.trim())).filter(v => v[0]).map(([sku, q]) => ({sku, expected_qty: Number(q)})); if (await run(() => post(`/api/v2/inbound/unplanned/${x.id}/claim`, b), '已认领，可以收货')) { dlg.close(); views.unplanned(); } };
+}
+
+/* ── labels & printers ── */
+views.labels = async () => {
+  const [meta, printers] = await Promise.all([get('/api/v2/labels/meta'), get('/api/v2/printers')]);
+  main().innerHTML = `<div class="card"><h2>打印机配置</h2><p class="muted">按品牌选择打印语言：ZPL（Zebra 及 Honeywell/SATO/Citizen/Godex/TEC/Printronix 的 ZPL 仿真）、TSPL（TSC、佳博、芯烨、汉印等）、EPL2（老款 Zebra/Godex）、DPL（Datamax/Honeywell）、HTML（任何装了系统驱动的打印机，如 Brother QL、DYMO、激光 A4）。设为默认的打印机用于所有标签打印。</p>
+  ${admin ? `<div class="row" id="prF"><label>名称<input name="name"></label><label>品牌<select name="brand" id="prB">${meta.brands.map(b => `<option value="${b.code}">${b.code}</option>`).join('')}</select></label><label>型号<input name="model"></label><label>语言<select name="language" id="prL"></select></label><label>分辨率<select name="dpi">${meta.dpi.map(d => `<option>${d}</option>`).join('')}</select></label><label>浓度（0=默认）<input name="darkness" type="number" value="0"></label><label class="chk"><input type="checkbox" name="is_default">设为默认</label></div><p class="muted" id="prNote"></p>${act('保存打印机', async () => { const b = form('#prF'); b.dpi = Number(b.dpi); if (await run(() => put('/api/v2/printers', b), '已保存')) views.labels(); }, 'primary')}` : ''}
+  ${table(printers, [['name', '名称'], ['brand', '品牌'], ['model', '型号'], ['language', '语言'], ['dpi', 'dpi'], [p => p.is_default ? badge('默认', {x: 'ok'}) : '', '']], {empty: '未配置打印机：将使用系统打印窗口（HTML）'})}</div>
+  <div class="card"><h2>测试打印 / 商品标签</h2><div class="row" id="tpF"><label>模板<select name="template">${meta.templates.map(t => `<option value="${t.code}">${esc(t.name)}</option>`).join('')}</select></label><label>语言（空=默认打印机）<select name="language"><option value=""></option>${meta.languages.map(l => `<option value="${l.code}">${esc(l.name)}</option>`).join('')}</select></label><label>条码内容<input name="code" value="X001ABCDEF"></label><label>品名<input name="title" value="Test product"></label><label>张数<input name="copies" type="number" value="1"></label></div>
+  ${act('测试打印', async () => { const b = form('#tpF'); const p = printers.find(x => x.is_default); await run(() => W.printLabels('/api/v2/labels/preview', {method: 'POST', body: {template: b.template, language: b.language || (p ? p.language : 'html'), dpi: p ? p.dpi : 203, copies: b.copies || 1, data: {code: b.code, title: b.title, dest: 'FRA1', pallet: 'FRA1-P01', container: 'MSKU1234565', sku: 'SKU-A', qty: '10'}}, name: 'test'})); })}
+  <div class="row" id="slF" style="margin-top:12px"><label>按 SKU 打印商品标<input name="sku"></label><label>模板<select name="template"><option value="fnsku">FNSKU</option><option value="ean13">EAN-13</option><option value="upca">UPC-A</option><option value="wfs">WFS</option><option value="temu">TEMU</option><option value="sku">SKU</option></select></label><label>张数<input name="quantity" type="number" value="1"></label></div>
+  ${act('打印商品标', async () => { const b = form('#slF'); await run(() => W.printLabels('/api/v2/labels/sku', {method: 'POST', body: b, name: b.sku})); })}
+  ${admin ? `<div class="row" style="margin-top:12px"><label>库位标（逗号分隔）<input id="llC"></label></div>${act('打印库位标', async () => { await run(() => W.printLabels('/api/v2/labels/locations', {method: 'POST', body: {codes: $('#llC').value.split(/[,\s]+/).filter(Boolean)}, name: 'locations'})); })}` : ''}</div>`;
+  if (admin) {
+    const sync = () => { const b = meta.brands.find(x => x.code === $('#prB').value); $('#prL').innerHTML = b.languages.map(l => `<option>${l}</option>`).join(''); $('#prNote').textContent = b.note; };
+    $('#prB').onchange = sync; sync();
+  }
+};
+views.integrations = () => INT.page();
+views.yard = () => SYS.yard();
+views.locations = () => SYS.locations();
+views.replenish = () => SYS.replenish();
+views.flow = () => SYS.flow();
+views.tasks = () => SYS.tasks();
+views.bulk = () => SYS.bulk();
+views.history = () => SYS.history();
+views.settings = () => SYS.settings();
+views.tl = () => TL.containers();
+views.tlplans = () => TL.plans();
+views.tlloads = () => TL.loads();
+views.tlstats = () => TL.stats();
 
 /* ── stock ── */
 views.stock = async () => {
@@ -213,7 +293,7 @@ views.stock = async () => {
 };
 views.invops = () => {
   const f = (id, fields, btn, path, msg) => `<div class="card"><h3>${btn}</h3><div class="row" id="${id}">${fields.map(([n, l, t]) => `<label>${l}<input name="${n}" ${t ? `type="${t}"` : ''}></label>`).join('')}</div><button class="primary" data-path="${path}" data-form="${id}" data-msg="${msg}">${btn}</button></div>`;
-  main().innerHTML = f('mvF', [['sku', '商品'], ['from_location', '源库位'], ['to_location', '目标库位'], ['quantity', '数量', 'number'], ['lot_code', '批次（可空）']], '移库', '/api/v2/inventory/move', '已移库')
+  main().innerHTML = (admin ? `<div class="card"><div class="bar"><h3 class="grow" style="margin:0">期初 / 补录库存</h3>${act('录入', () => SYS.openingStock())}</div></div>` : '') + f('mvF', [['sku', '商品'], ['from_location', '源库位'], ['to_location', '目标库位'], ['quantity', '数量', 'number'], ['lot_code', '批次（可空）']], '移库', '/api/v2/inventory/move', '已移库')
     + f('hdF', [['sku', '商品'], ['location_code', '库位'], ['lot_code', '批次'], ['reason', '原因']], '冻结库存', '/api/v2/inventory/hold', '已冻结')
     + f('rhF', [['sku', '商品'], ['location_code', '库位'], ['lot_code', '批次'], ['reason', '原因']], '解冻库存', '/api/v2/inventory/release-hold', '已解冻')
     + (admin ? f('dsF', [['sku', '商品'], ['location_code', '库位'], ['lot_code', '批次'], ['quantity', '数量', 'number'], ['reason', '原因'], ['client_approval_ref', '客户书面授权编号']], '销毁（仅冻结/破损品）', '/api/v2/inventory/destroy', '已销毁') : '');
@@ -257,14 +337,15 @@ function manualFee() {
   $('#mfGo').onclick = async () => { if (await run(() => post('/api/v2/fees/manual', form('#mfF')), '已记账')) { dlg.close(); views.billing(); } };
 }
 views.prices = async () => {
-  const [codes, items, chans] = await Promise.all([get('/api/v2/fee-codes'), get('/api/v2/price-items'), get('/api/v2/carrier-channels')]);
+  const [codes, items, chans, accounts] = await Promise.all([get('/api/v2/fee-codes'), get('/api/v2/price-items'), get('/api/v2/carrier-channels'), get('/api/v2/carrier-accounts')]);
   const codeList = Array.isArray(codes) ? codes : Object.entries(codes).map(([code, label]) => ({code, label}));
   main().innerHTML = `<div class="card"><h2>报价</h2><div class="row" id="piF"><label>客户（空=默认价）<input name="client_code"></label><label>费用<select name="fee_code">${codeList.map(c => `<option value="${esc(c.code)}">${esc(c.code)} ${esc(c.label)}</option>`).join('')}</select></label><label>单价（分）<input name="price_minor" type="number"></label><label>阶梯（JSON，可空）<input id="piTiers" placeholder='[{"from_day":91,"price_minor":100}]'></label></div>
   ${act('保存报价', async () => { const b = form('#piF'); try { b.tiers = JSON.parse($('#piTiers').value || '[]'); } catch (e) { return W.toast('阶梯格式错误', false); } if (await run(() => put('/api/v2/price-items', b), '已保存')) views.prices(); }, 'primary')}
   ${table(items, [[r => esc(r.client_code || '默认'), '客户'], ['fee_code', '费用'], ['unit', '单位'], [r => money(r.price_minor), '单价'], [r => esc(r.tiers_json || ''), '阶梯']])}</div>
-  <div class="card"><h2>物流渠道</h2><div class="row" id="chF"><label>渠道代码<input name="code"></label><label>名称<input name="name"></label><label>承运商<input name="carrier"></label><label>服务<input name="service"></label><label>截单时间<input name="cutoff_time" placeholder="16:00"></label><label>限重 g<input name="max_weight_g" type="number"></label><label>可达国家（逗号）<input name="countries"></label></div>
+  <div class="card"><h2>物流渠道</h2><div class="row" id="chF"><label>渠道代码<input name="code"></label><label>名称<input name="name"></label><label>承运商<input name="carrier"></label><label>服务<input name="service"></label><label>截单时间<input name="cutoff_time" placeholder="16:00"></label><label>限重 g<input name="max_weight_g" type="number"></label><label>可达国家（逗号）<input name="countries"></label><label>面单方式<select name="label_mode"><option value="upload">扫描/上传面单</option><option value="generated">系统生成 ZPL</option><option value="api">实时面单（物流商 API）</option></select></label>
+  <label>物流商账号<select name="account_id"><option value=""></option>${accounts.map(a => `<option value="${a.id}">${esc(a.code)} · ${esc(a.adapter)}</option>`).join('')}</select></label><label>物流产品/服务代码<input name="service_code" placeholder="V01PAK / 11 / UPS:Ground"></label><label>面单格式<select name="label_format"><option value="zpl">ZPL 热敏</option><option value="pdf">PDF</option></select></label></div>
   ${act('保存渠道', async () => { if (await run(() => put('/api/v2/carrier-channels', form('#chF')), '已保存')) views.prices(); }, 'primary')}
-  ${table(chans, [['code', '代码'], ['name', '名称'], ['carrier', '承运商'], ['cutoff_time', '截单'], ['max_weight_g', '限重g'], ['countries', '国家'], [r => r.active ? '启用' : '停用', '']])}</div>`;
+  ${table(chans, [['code', '代码'], ['name', '名称'], ['carrier', '承运商'], ['cutoff_time', '截单'], ['max_weight_g', '限重g'], ['countries', '国家'], [r => r.label_mode === 'api' ? badge('实时面单 ' + (accounts.find(a => a.id === r.account_id)?.code || ''), {x: 'info'}) : r.label_mode, '面单'], [r => r.active ? '启用' : '停用', '']])}</div>`;
 };
 views.skus = async () => {
   const rows = await get('/api/v2/skus?q=' + encodeURIComponent($('#skQ')?.value || ''));
@@ -301,9 +382,12 @@ async function show(v) {
     if (!r) return;
     if (r.type === 'order') return orderDetail(r.order.id);
     if (r.type === 'inbound') return asnDetail(r.id);
+    if (r.type === 'transload_pallet') return TL.detail(r.container_id);
+    if (r.type.startsWith('inbound_')) return asnDetail(r.container_id);
     modal('<h3>扫描结果</h3><pre class="mono" style="white-space:pre-wrap">' + esc(JSON.stringify(r, null, 2)) + '</pre>');
   };
-  show(views[location.hash.slice(1)] ? location.hash.slice(1) : 'dash');
+  const h = location.hash.slice(1).split('?')[0];
+  show(views[h] ? h : 'dash');
 })();
 </script>
 </body>

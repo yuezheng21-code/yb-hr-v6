@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#10253f"><title>Segen 海外仓</title>
+<link rel="stylesheet" href="/static/v2.css">
+<style>.ends{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;max-width:760px;margin:24px auto;padding:0 16px}.ends a{display:block;background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;color:#15395d;text-decoration:none}.ends a b{display:block;font-size:17px;margin-bottom:6px}.ends a span{color:var(--muted);font-size:13px}</style>
+</head>
+<body>
+<div class="top"><div><b>Segen 海外仓</b><small>WMS · OMS · PDA · 物流 / 平台 / ERP 集成</small></div></div>
+<div id="root"></div>
+<script src="/static/v2.js"></script>
+<script>
+/* One sign-in for the whole system: clients go to the OMS portal, warehouse staff to the PDA on
+   handhelds and to the console on desktops; staff can still switch from the choices below. */
+(async () => {
+  const me = await W.boot(W.$('#root'), ['admin', 'worker', 'client'], 'Segen 海外仓 登录');
+  const handheld = matchMedia('(max-width: 820px)').matches || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  const target = me.role === 'client' ? '/oms' : (handheld && me.role === 'worker' ? '/pda' : '/console');
+  if (new URLSearchParams(location.search).get('choose') !== '1') { location.replace(target); return; }
+  W.$('#root').innerHTML = `<div class="ends">${me.role === 'client' ? '' : '<a href="/console"><b>仓库后台（电脑端）</b><span>入库、出库、快拆、库存、计费、集成配置</span></a><a href="/pda"><b>PDA 作业端</b><span>扫码收货、上架、拣货、打包、装车、盘点</span></a>'}<a href="/oms"><b>客户 OMS</b><span>预报、下单、库存、账单、店铺与 API 对接</span></a></div>`;
+})();
+</script>
+</body>
+</html>

@@ -7,7 +7,8 @@ from datetime import date, datetime
 from typing import Optional
 
 from sqlalchemy import event
-from sqlalchemy import BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text,
+                        UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from main import Base, utcnow
@@ -32,6 +33,7 @@ class Client(Base):
     credit_limit_minor: Mapped[int] = mapped_column(BigInteger, default=0)
     contact_email: Mapped[str] = mapped_column(String(160), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
+    transload_free_days: Mapped[int] = mapped_column(Integer, default=14)  # 快拆免堆期（天）
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -138,6 +140,9 @@ class CarrierChannel(Base):
     max_weight_g: Mapped[int] = mapped_column(Integer, default=31500)
     countries: Mapped[str] = mapped_column(String(400), default="")  # comma list, empty = any
     label_mode: Mapped[str] = mapped_column(String(20), default="upload")  # upload / generated / api
+    account_id: Mapped[str] = mapped_column(String(36), default="")  # carrier account used for live labels
+    service_code: Mapped[str] = mapped_column(String(80), default="")  # carrier product / service for that account
+    label_format: Mapped[str] = mapped_column(String(8), default="zpl")  # zpl / pdf
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -160,6 +165,7 @@ class InboundOrder(Base):
     boxes_received: Mapped[int] = mapped_column(Integer, default=0)
     pallets_expected: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
+    source: Mapped[str] = mapped_column(String(16), default="asn")  # asn / unplanned (无预报来货)
     # draft → submitted → arrived → receiving → received → closed ; cancelled
     notes: Mapped[str] = mapped_column(Text, default="")
     discrepancy_json: Mapped[str] = mapped_column(Text, default="[]")
@@ -251,6 +257,8 @@ class Package(Base):
     height_mm: Mapped[int] = mapped_column(Integer, default=0)
     box_label: Mapped[str] = mapped_column(String(160), default="")  # FBA/WFS carton label id
     status: Mapped[str] = mapped_column(String(16), default="packed", index=True)  # packed / handed_over / voided
+    tracking_status: Mapped[str] = mapped_column(String(20), default="")  # carrier status (in_transit / delivered …)
+    tracked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     manifest_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -392,6 +400,336 @@ class ShortPick(Base):
     actor_id: Mapped[str] = mapped_column(String(36))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+
+
+# ── Photos (收柜/结柜/装车/异常照片) ─────────────────────────────────────────────
+
+class Photo(Base):
+    __tablename__ = "wms_photos"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), default="", index=True)
+    ref_type: Mapped[str] = mapped_column(String(30), default="", index=True)
+    ref_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    kind: Mapped[str] = mapped_column(String(30), default="")  # gate_in / empty / plate / dock / full / damage / unplanned
+    content_type: Mapped[str] = mapped_column(String(40), default="image/jpeg")
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Handling units: the container → pallet → carton hierarchy (托唛 / 箱唛) ─────
+
+class HandlingUnit(Base):
+    """A pallet or carton with a printed mark. ``code`` is exactly what the QR / barcode carries:
+    pallet ``<container>|<destination>|P01`` and carton ``<ASN>|C001|<SKU or MIX>|<qty>``."""
+    __tablename__ = "wms_handling_units"
+    __table_args__ = (UniqueConstraint("tenant_id", "code", name="uq_wms_hu_code"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    code: Mapped[str] = mapped_column(String(200))
+    hu_type: Mapped[str] = mapped_column(String(12))  # pallet / carton
+    container_type: Mapped[str] = mapped_column(String(12))  # transload / inbound
+    container_id: Mapped[str] = mapped_column(String(36), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), default="", index=True)
+    dest: Mapped[str] = mapped_column(String(60), default="")  # 目的仓 (transload) / client or STOCK (dropship)
+    seq_no: Mapped[str] = mapped_column(String(20), default="")  # P01 / P01R / C001
+    parent_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    sku_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    contents_json: Mapped[str] = mapped_column(Text, default="[]")  # carton: [{"sku":..,"quantity":..}]
+    expected_qty: Mapped[int] = mapped_column(Integer, default=0)  # carton units on the label
+    cbm: Mapped[float] = mapped_column(Float, default=0)
+    actual_boxes: Mapped[int] = mapped_column(Integer, default=0)  # pallet: boxes received
+    received_qty: Mapped[int] = mapped_column(Integer, default=0)  # carton: units received
+    receive_mode: Mapped[str] = mapped_column(String(12), default="")  # manual / scan / label
+    status: Mapped[str] = mapped_column(String(16), default="created", index=True)
+    # created → received → (putaway) → loaded ; void ; carton: created → received
+    location_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    needs_return: Mapped[bool] = mapped_column(Boolean, default=False)  # taken off a truck, must be confirmed back
+    remainder_of: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    loading_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    print_count: Mapped[int] = mapped_column(Integer, default=0)
+    received_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    received_by: Mapped[str] = mapped_column(String(36), default="")
+    putaway_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    loaded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Transload / cross-dock (快拆 / 转运) ──────────────────────────────────────
+
+class TransloadContainer(Base):
+    __tablename__ = "wms_transload_containers"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    container_no: Mapped[str] = mapped_column(String(60), index=True)  # container / B/L / seal number
+    client_code: Mapped[str] = mapped_column(String(100), index=True)
+    container_size: Mapped[str] = mapped_column(String(10), default="")
+    arrival_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="forecast", index=True)  # forecast / gated_in / closed / cancelled
+    seal_no: Mapped[str] = mapped_column(String(60), default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    gate_in_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    gate_in_by: Mapped[str] = mapped_column(String(36), default="")
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_by: Mapped[str] = mapped_column(String(36), default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class TransloadDest(Base):
+    """Forecast per destination warehouse; totals (boxes) are the comparison basis."""
+    __tablename__ = "wms_transload_dests"
+    __table_args__ = (UniqueConstraint("container_id", "dest", name="uq_wms_tl_dest"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    container_id: Mapped[str] = mapped_column(ForeignKey("wms_transload_containers.id"), index=True)
+    dest: Mapped[str] = mapped_column(String(60))
+    pallets_forecast: Mapped[int] = mapped_column(Integer, default=0)
+    boxes_forecast: Mapped[int] = mapped_column(Integer, default=0)
+    cbm_forecast: Mapped[float] = mapped_column(Float, default=0)
+
+
+class TransloadBox(Base):
+    """Advised box list (箱号清单) and boxes scanned onto pallets; a box code is unique per container."""
+    __tablename__ = "wms_transload_boxes"
+    __table_args__ = (UniqueConstraint("container_id", "box_code", name="uq_wms_tl_box"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    container_id: Mapped[str] = mapped_column(ForeignKey("wms_transload_containers.id"), index=True)
+    box_code: Mapped[str] = mapped_column(String(120))
+    advised_dest: Mapped[str] = mapped_column(String(60), default="")  # from the box list ('' = not advised)
+    advised: Mapped[bool] = mapped_column(Boolean, default=False)
+    pallet_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    scanned_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    scanned_by: Mapped[str] = mapped_column(String(36), default="")
+
+
+class OutboundPlan(Base):
+    __tablename__ = "wms_outbound_plans"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    plan_no: Mapped[str] = mapped_column(String(40), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), default="", index=True)
+    dest: Mapped[str] = mapped_column(String(60))  # target warehouse
+    status: Mapped[str] = mapped_column(String(12), default="open", index=True)  # open / loading / done / cancelled
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    done_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PlanItem(Base):
+    __tablename__ = "wms_outbound_plan_items"
+    __table_args__ = (UniqueConstraint("plan_id", "hu_id", name="uq_wms_plan_item"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    plan_id: Mapped[str] = mapped_column(ForeignKey("wms_outbound_plans.id"), index=True)
+    hu_id: Mapped[str] = mapped_column(String(36), index=True)
+    temp_added: Mapped[bool] = mapped_column(Boolean, default=False)  # 临时增补 at the truck
+    reason: Mapped[str] = mapped_column(String(300), default="")
+    added_by: Mapped[str] = mapped_column(String(36), default="")
+
+
+class Loading(Base):
+    __tablename__ = "wms_loadings"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    load_no: Mapped[str] = mapped_column(String(40), index=True)
+    plan_id: Mapped[str] = mapped_column(String(36), index=True)
+    dest: Mapped[str] = mapped_column(String(60), default="")
+    dock: Mapped[str] = mapped_column(String(40))
+    vehicle_no: Mapped[str] = mapped_column(String(40), default="")
+    status: Mapped[str] = mapped_column(String(12), default="active", index=True)  # active / done / cancelled
+    started_by: Mapped[str] = mapped_column(String(36), default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class LoadingItem(Base):
+    __tablename__ = "wms_loading_items"
+    __table_args__ = (UniqueConstraint("loading_id", "hu_id", name="uq_wms_loading_item"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    loading_id: Mapped[str] = mapped_column(ForeignKey("wms_loadings.id"), index=True)
+    hu_id: Mapped[str] = mapped_column(String(36), index=True)
+    boxes: Mapped[int] = mapped_column(Integer, default=0)
+    split_from_boxes: Mapped[int] = mapped_column(Integer, default=0)  # >0: tail pallet split (尾托)
+    remainder_hu_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    scanned_by: Mapped[str] = mapped_column(String(36), default="")
+    scanned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Label printing (标签 / 打印机) ────────────────────────────────────────────
+
+class PrinterProfile(Base):
+    __tablename__ = "wms_printer_profiles"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    brand: Mapped[str] = mapped_column(String(30))
+    model: Mapped[str] = mapped_column(String(80), default="")
+    language: Mapped[str] = mapped_column(String(10))  # zpl / tspl / epl / dpl / html
+    dpi: Mapped[int] = mapped_column(Integer, default=203)
+    darkness: Mapped[int] = mapped_column(Integer, default=0)  # 0 = printer default
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LabelPrintJob(Base):
+    __tablename__ = "wms_label_print_jobs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    ref_type: Mapped[str] = mapped_column(String(30), index=True)
+    ref_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    template: Mapped[str] = mapped_column(String(30))
+    code: Mapped[str] = mapped_column(String(200), default="")  # barcode value printed
+    language: Mapped[str] = mapped_column(String(10))
+    dpi: Mapped[int] = mapped_column(Integer, default=203)
+    labels: Mapped[int] = mapped_column(Integer, default=1)
+    reprint: Mapped[bool] = mapped_column(Boolean, default=False)
+    reason: Mapped[str] = mapped_column(String(300), default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Carrier integration (物流商对接) ────────────────────────────────────────────
+
+class CarrierAccount(Base):
+    __tablename__ = "wms_carrier_accounts"
+    __table_args__ = (UniqueConstraint("tenant_id", "code", name="uq_wms_carrier_account"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    code: Mapped[str] = mapped_column(String(60))
+    name: Mapped[str] = mapped_column(String(120), default="")
+    adapter: Mapped[str] = mapped_column(String(30))
+    client_code: Mapped[str] = mapped_column(String(100), default="")  # '' = warehouse account; else the client's own contract
+    environment: Mapped[str] = mapped_column(String(12), default="sandbox")  # sandbox / production
+    credentials_enc: Mapped[str] = mapped_column(Text, default="")
+    settings_json: Mapped[str] = mapped_column(Text, default="{}")
+    sender_json: Mapped[str] = mapped_column(Text, default="{}")  # ship-from address
+    bill_postage: Mapped[bool] = mapped_column(Boolean, default=True)  # re-bill postage to the client
+    markup_pct: Mapped[float] = mapped_column(Float, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_test_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_test_result: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LabelPurchase(Base):
+    """One live label request; the reference makes retries reuse a bought label instead of buying again."""
+    __tablename__ = "wms_label_purchases"
+    __table_args__ = (UniqueConstraint("tenant_id", "reference", name="uq_wms_label_ref"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    account_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_id: Mapped[str] = mapped_column(String(36), index=True)
+    package_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    reference: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)  # pending / bought / voided / failed / void_failed
+    tracking_no: Mapped[str] = mapped_column(String(160), default="")
+    carrier_shipment_id: Mapped[str] = mapped_column(String(160), default="")
+    label_format: Mapped[str] = mapped_column(String(8), default="")
+    cost_minor: Mapped[int] = mapped_column(BigInteger, default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TrackingEvent(Base):
+    __tablename__ = "wms_tracking_events"
+    __table_args__ = (UniqueConstraint("package_id", "at", "description", name="uq_wms_track_event"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    package_id: Mapped[str] = mapped_column(String(36), index=True)
+    at: Mapped[str] = mapped_column(String(40), default="")
+    status: Mapped[str] = mapped_column(String(20), default="")
+    description: Mapped[str] = mapped_column(String(300), default="")
+    location: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Open API for ERPs / webhooks (开放 API) ───────────────────────────────────
+
+class ApiKey(Base):
+    """Per-client API key; only a SHA-256 hash is stored. Calls run as the key's service user."""
+    __tablename__ = "wms_api_keys"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), index=True)
+    name: Mapped[str] = mapped_column(String(120), default="")
+    prefix: Mapped[str] = mapped_column(String(16), index=True)
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    service_user_id: Mapped[str] = mapped_column(String(36))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WebhookSubscription(Base):
+    __tablename__ = "wms_webhook_subscriptions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), index=True)
+    url: Mapped[str] = mapped_column(String(500))
+    events: Mapped[str] = mapped_column(String(1000), default="*")  # comma list or *
+    secret_enc: Mapped[str] = mapped_column(Text, default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WebhookDelivery(Base):
+    __tablename__ = "wms_webhook_deliveries"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    subscription_id: Mapped[str] = mapped_column(String(36), index=True)
+    event: Mapped[str] = mapped_column(String(60))
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)  # pending / sent / failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    response_code: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# ── Marketplace / shop connections (平台店铺授权) ──────────────────────────────
+
+class PlatformConnection(Base):
+    __tablename__ = "wms_platform_connections"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), index=True)
+    platform: Mapped[str] = mapped_column(String(30))
+    shop_name: Mapped[str] = mapped_column(String(160), default="")
+    region: Mapped[str] = mapped_column(String(40), default="")  # marketplace / site / shop domain
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending / active / error / disabled
+    credentials_enc: Mapped[str] = mapped_column(Text, default="")  # app keys, tokens (encrypted JSON)
+    settings_json: Mapped[str] = mapped_column(Text, default="{}")  # channel code, order types, sync options
+    oauth_state: Mapped[str] = mapped_column(String(80), default="", index=True)
+    token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    sync_cursor: Mapped[str] = mapped_column(String(80), default="")
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PlatformTask(Base):
+    """Outbound sync to a platform (shipment confirmation with tracking), retried with backoff."""
+    __tablename__ = "wms_platform_tasks"
+    __table_args__ = (UniqueConstraint("connection_id", "kind", "order_id", name="uq_wms_platform_task"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    connection_id: Mapped[str] = mapped_column(String(36), index=True)
+    kind: Mapped[str] = mapped_column(String(30))  # confirm_shipment / cancel
+    order_id: Mapped[str] = mapped_column(String(36), index=True)
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)  # pending / done / failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 def _apply_scalar_defaults(target, args, kwargs):
     """Column defaults normally apply only at INSERT; fill scalar ones at construction so code can

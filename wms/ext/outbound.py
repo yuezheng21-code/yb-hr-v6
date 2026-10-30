@@ -17,12 +17,14 @@ Error-proofing:
 """
 from __future__ import annotations
 
+import base64
+
 import re
 from datetime import datetime, time, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -198,6 +200,7 @@ def create_order(body: OrderIn, user: User = Depends(require_roles("admin", "cli
         fulfillment_mode="warehouse", service_notes=body.notes))
     db.flush()
     order.expected_weight_g = expected_weight(db, order)
+    _emit(db, order, "order.created")
     db.commit()
     return {**order_view(db, order), "duplicate": False}
 
@@ -281,8 +284,15 @@ def update_address(order_id: str, body: AddressIn, user: User = Depends(require_
 
 # ── Release ──────────────────────────────────────────────────────────────────
 
+def _emit(db: Session, order: OMSOrder, event: str, **extra) -> None:
+    from ext.openapi import emit
+    emit(db, order.tenant_id, order.client_code, event, {"order_ref": order.external_ref, "status": order.status,
+         "platform_order_id": order.platform_order_id or "", **extra})
+
+
 def _hold(db: Session, order: OMSOrder, category: str, reason: str, needs_client: bool = True) -> dict:
     order.status, order.hold_reason = "on_hold", reason[:240]
+    _emit(db, order, "order.on_hold", reason=reason)
     raise_exception(db, order.tenant_id, category, f"{order.external_ref}: {reason}", dedupe_key=f"{category}:{order.id}",
         ref_type="order", ref_id=order.id, ref_no=order.external_ref, client_code=order.client_code,
         needs_client=needs_client)
@@ -322,6 +332,7 @@ def release_order(order_id: str, user: User = Depends(require_roles("admin")), d
     db.flush()
     result = main.release_oms_order(order.id, user, db)
     resolve_exceptions(db, user.tenant_id, "order", order.id, "released", user.id)
+    _emit(db, order, "order.released")
     db.commit()
     return {"released": result["status"] == "ready_to_wave", "status": result["status"],
             "shortages": result.get("shortages", []), "order": order_view(db, order)}
@@ -522,7 +533,7 @@ def pack_scan(order_id: str, body: PackScanIn, user: User = Depends(require_role
 
 
 class PackageIn(BaseModel):
-    tracking_no: str = Field(min_length=3, max_length=160)
+    tracking_no: str = Field(default="", max_length=160)  # empty on live-label channels: the label is bought here
     carrier: str = Field(default="", max_length=60)
     weight_g: int = Field(gt=0, le=10**7)
     length_mm: int = Field(default=0, ge=0, le=10**5)
@@ -546,12 +557,18 @@ def add_package(order_id: str, body: PackageIn, user: User = Depends(require_rol
         missing = [f"{x.sku} {x.packed_qty}/{x.quantity}" for x in lines if x.packed_qty != x.quantity]
         bad(409, "Parcel incomplete: " + ", ".join(missing))
     tracking = body.tracking_no.strip().upper()
-    other = db.scalar(select(Package).where(Package.tenant_id == user.tenant_id, Package.tracking_no == tracking))
-    if other:
-        bad(409, f"Tracking number {tracking} is already used on {'this' if other.order_id == order.id else 'another'} order")
     if order.order_type in PLATFORM_TYPES and not body.box_label.strip():
         bad(422, f"{order.order_type.upper()} cartons need the platform carton label (box label) scanned")
     channel = _channel(db, user.tenant_id, order.carrier_channel) if order.carrier_channel else None
+    live = bool(channel and channel.label_mode == "api")
+    if live and tracking:
+        bad(409, f"Channel {channel.code} buys labels live; do not type a tracking number (the label is created with the weighed parcel)")
+    if not live and len(tracking) < 3:
+        bad(422, "Scan the tracking number of the parcel label")
+    if tracking:
+        other = db.scalar(select(Package).where(Package.tenant_id == user.tenant_id, Package.tracking_no == tracking))
+        if other:
+            bad(409, f"Tracking number {tracking} is already used on {'this' if other.order_id == order.id else 'another'} order")
     carrier = (body.carrier or (channel.carrier if channel else "")).strip().lower()
     if not carrier:
         bad(422, "Carrier is required")
@@ -568,25 +585,43 @@ def add_package(order_id: str, body: PackageIn, user: User = Depends(require_rol
             raise_exception(db, user.tenant_id, "pack_weight", f"{order.external_ref}: {actual} g vs {order.expected_weight_g} g "
                             f"({body.weight_override_reason})", dedupe_key=f"pack-weight:{order.id}", ref_type="order",
                             ref_id=order.id, ref_no=order.external_ref, client_code=order.client_code)
+    purchase = None
+    if live:
+        from ext.carriers import Parcel
+        from ext.shipping import buy_label, label_from_record
+        purchase = buy_label(db, user, order, channel, f"{order.external_ref}-{len(previous) + 1}"[:120],
+                             Parcel(body.weight_g, body.length_mm, body.width_mm, body.height_mm))
+        order = _order(db, user, order_id, lock=True)  # buy_label committed; take the lock again
+        if order.status != "packing":
+            bad(409, f"Order changed to {order.status} while the label was bought; the label stays reusable")
+        tracking = purchase.tracking_no
+        live_label, live_format = label_from_record(db, purchase), purchase.label_format
     pkg = Package(tenant_id=user.tenant_id, order_id=order.id, package_no=f"{order.external_ref}-{len(previous) + 1}"[:80],
                   tracking_no=tracking, carrier=carrier, weight_g=body.weight_g, length_mm=body.length_mm,
                   width_mm=body.width_mm, height_mm=body.height_mm, box_label=body.box_label.strip())
     db.add(pkg)
     label = body.label_content
-    if not label and body.label_format == "zpl":
+    label_format = body.label_format.lower()
+    if purchase is not None:
+        label_format = live_format
+        label = base64.b64decode(live_label).decode("utf-8", "replace") if live_format == "zpl" else live_label
+        db.flush()
+        purchase.package_id = pkg.id
+    elif not label and body.label_format == "zpl":
         label = (f"^XA^PW800^LL600^FO40,40^A0N,36,36^FD{zpl_safe(order.ship_to_name, 38)}^FS"
                  f"^FO40,90^A0N,28,28^FD{zpl_safe(order.ship_to_street, 45)}^FS"
                  f"^FO40,130^A0N,28,28^FD{zpl_safe(order.ship_to_zip)} {zpl_safe(order.ship_to_city, 30)} {zpl_safe(order.ship_to_country)}^FS"
                  f"^FO40,190^A0N,24,24^FD{zpl_safe(carrier)} {zpl_safe(order.external_ref, 40)}^FS"
                  f"^FO40,240^BY3^BCN,120,Y,N,N^FD{zpl_safe(tracking, 60)}^FS^XZ")
     db.add(ShipmentRecord(tenant_id=user.tenant_id, order_id=order.id, shipment_ref=f"{order.external_ref}:{tracking}"[:160],
-        carrier=carrier, tracking_no=tracking, label_format=body.label_format.lower(), label_content=label,
+        carrier=carrier, tracking_no=tracking, label_format=label_format, label_content=label,
         state="label_ready"))
     order.tracking_no = order.tracking_no or tracking
     if body.last_package:
         order.status, order.packed_at = "packed", utcnow()
         order.actual_weight_g = body.weight_g + sum(p.weight_g for p in previous)
         order.box_count = len(previous) + 1
+        _emit(db, order, "order.packed", tracking_nos=[p.tracking_no for p in previous] + [tracking], carrier=carrier)
     try:
         db.commit()
     except IntegrityError:
@@ -603,7 +638,10 @@ def repack(order_id: str, user: User = Depends(require_roles("admin")), db: Sess
         bad(409, "Only packing/packed orders can be repacked")
     if db.scalar(select(Package.id).where(Package.order_id == order.id, Package.status == "handed_over").limit(1)):
         bad(409, "A parcel was already handed to the carrier")
-    for pkg in db.scalars(select(Package).where(Package.order_id == order.id, Package.status == "packed")).all():
+    from ext.shipping import void_labels
+    packed = db.scalars(select(Package).where(Package.order_id == order.id, Package.status == "packed")).all()
+    void_labels(db, user, order, list(packed))
+    for pkg in packed:
         pkg.status = "voided"
         pkg.tracking_no = f"{pkg.tracking_no}#VOID-{pkg.id[:6]}"
     for line in db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == order.id)).all():
@@ -658,6 +696,10 @@ def ship_order(db: Session, user: User, order: OMSOrder) -> int:
         charge(db, user.tenant_id, order.client_code, "b2b_carton", max(1, order.box_count),
                dedupe_key=f"outbound-carton:{order.id}", ref_type="order", ref_id=order.id,
                ref_no=order.external_ref, actor_id=user.id)
+    parcels = db.scalars(select(Package).where(Package.order_id == order.id, Package.status != "voided")).all()
+    _emit(db, order, "order.shipped", parcels=[{"tracking_no": p.tracking_no, "carrier": p.carrier, "weight_g": p.weight_g} for p in parcels])
+    from ext.platforms import queue_shipment_confirmation
+    queue_shipment_confirmation(db, order)
     return units
 
 
@@ -776,11 +818,15 @@ def cancel_order(order_id: str, body: CancelIn, user: User = Depends(require_rol
             restock.append(f"{db.get(OMSOrderLine, allocation.order_line_id).sku} × {allocation.picked_qty} → {loc.code}")
         allocation.quantity = allocation.picked_qty = 0
     in_process = order.status in {"picking", "picked", "packing", "packed", "short_pick"}
-    for pkg in db.scalars(select(Package).where(Package.order_id == order.id, Package.status == "packed")).all():
+    from ext.shipping import void_labels
+    packed = db.scalars(select(Package).where(Package.order_id == order.id, Package.status == "packed")).all()
+    void_labels(db, user, order, list(packed))
+    for pkg in packed:
         pkg.status = "voided"
         pkg.tracking_no = f"{pkg.tracking_no}#VOID-{pkg.id[:6]}"
     order.intercept_status = "intercepted" if in_process else "none"
     order.status, order.cancel_reason = "cancelled", body.reason
+    _emit(db, order, "order.cancelled", reason=body.reason, intercepted=in_process)
     if restock:
         raise_exception(db, user.tenant_id, "restock_after_intercept",
                         f"{order.external_ref} intercepted: put back " + "; ".join(restock),
@@ -795,9 +841,23 @@ def cancel_order(order_id: str, body: CancelIn, user: User = Depends(require_rol
 @router.get("/scan/{code}")
 def what_is(code: str, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     """Identify any scanned code: bin, product, order, parcel, ASN / container, return."""
-    from ext.models import InboundOrder, ReturnOrder
+    from ext.models import HandlingUnit, InboundOrder, ReturnOrder
     code = code.strip()
     up = code.upper()
+    if "|" in code:  # pallet mark (托唛) or carton mark (箱唛)
+        hu = db.scalar(select(HandlingUnit).where(HandlingUnit.tenant_id == user.tenant_id,
+                                                  func.upper(HandlingUnit.code) == up))
+        if hu is None and up.count("|") >= 1:
+            from ext.transload import find_pallet
+            try:
+                hu = find_pallet(db, user, code)
+            except HTTPException:
+                hu = None
+        if hu is None:
+            bad(404, f"Unknown mark {code}")
+        return {"type": f"{hu.container_type}_{hu.hu_type}", "code": hu.code, "status": hu.status,
+                "container_id": hu.container_id, "dest": hu.dest, "seq_no": hu.seq_no, "boxes": hu.actual_boxes,
+                "expected_qty": hu.expected_qty}
     loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
                                                     func.upper(WarehouseLocation.code) == up))
     if loc:

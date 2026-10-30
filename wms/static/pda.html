@@ -31,22 +31,77 @@ function fail(el, msg) { if (msg) toast(msg, false); beep(false); if (el) { el.s
 
 const flows = {
   receive: {t: '收货', fn: receive}, putaway: {t: '上架', fn: putaway}, pick: {t: '拣货', fn: pick}, pack: {t: '打包复核', fn: pack},
-  load: {t: '装车交接', fn: load}, move: {t: '移库', fn: move}, count: {t: '盘点', fn: count}, ret: {t: '退件签收/质检', fn: ret}, look: {t: '扫码查询', fn: look},
+  load: {t: '装车交接', fn: load}, move: {t: '移库', fn: move}, count: {t: '盘点', fn: count}, ret: {t: '退件签收/质检', fn: ret},
+  tlgate: {t: '快拆 收柜/结柜', fn: tlGate}, tlrecv: {t: '快拆 扫码收货/上架', fn: tlRecv}, tlload: {t: '快拆 装车出库', fn: tlLoad},
+  unplanned: {t: '无预报来货登记', fn: unplanned}, yard: {t: '车辆到场 / 垛口', fn: yardFlow}, tasks: {t: 'ERP 作业指令', fn: tasksFlow},
+  look: {t: '扫码查询', fn: look},
 };
 home = () => screen('PDA', '<div class="tiles">' + Object.entries(flows).map(([k, f]) => `<button data-f="${k}">${f.t}</button>`).join('') + '</div>');
 
 /* ── 收货 ── */
 async function receive() {
-  screen('收货', `<div class="step cur"><div class="hint">扫描入库单 / 柜号 / 快递单</div><input id="ref"></div>`);
+  screen('收货', `<div class="step cur"><div class="hint">扫描入库单 / 柜号 / 快递单 / 箱唛</div><input id="ref"></div>`);
   onEnter('#ref', async (v, el) => {
+    if (v.includes('|')) return receiveCarton(v, null, el);
     const a = await run(() => get('/api/v2/inbound/by-ref/' + encodeURIComponent(v))); if (!a) return fail(el);
-    if (!['arrived', 'receiving'].includes(a.status)) return fail(el, `入库单 ${a.asn_no} 状态为 ${a.status}，需先在后台登记到货`);
+    if (a.status === 'submitted') return arriveAsn(a);
+    if (!['arrived', 'receiving'].includes(a.status)) return fail(el, `入库单 ${a.asn_no} 状态为 ${a.status}`);
     receiveLine(a);
   });
+}
+async function photosFor(kinds) {
+  const ids = [];
+  for (const [kind, label] of kinds) {
+    toast('请拍：' + label, true);
+    const pid = await W.takePhoto(kind).catch(e => { toast(e.message, false); return null; });
+    if (!pid) return null;
+    ids.push(pid);
+  }
+  return ids;
+}
+function arriveAsn(a) {
+  const container = a.inbound_type === 'container';
+  screen('到货登记 ' + a.asn_no, `<div class="step"><div class="hint">${esc(a.client_code)} · ${esc(a.inbound_type)} ${esc(a.container_no)}<small>预报箱数 ${a.boxes_expected}</small></div></div>
+  <div class="step"><div class="hint">实到箱数</div><input id="bx" type="number" value="${a.boxes_expected || ''}"></div>
+  <div class="step"><div class="hint">封条号 <small>整柜填写</small></div><input id="seal"></div>
+  <button class="primary big" id="go">${container ? '拍收柜照并确认到货' : '确认到货'}</button>`);
+  $('#go').onclick = async () => {
+    const ids = container ? await photosFor([['gate_in', '收柜照（开门/柜内）']]) : [];
+    if (container && !ids) return;
+    const intact = !container || confirm('封条完好吗？（确定=完好，取消=破损）');
+    const r = await run(() => post(`/api/v2/inbound/${a.id}/arrive`, {boxes_received: Number($('#bx').value || 0), seal_no: $('#seal').value.trim(), seal_intact: intact, photo_ids: ids}), '已到货，开始收货');
+    if (r) receiveLine(await get('/api/v2/inbound/' + a.id));
+  };
+}
+/* 箱唛收货: one scan receives the carton; sample / mixed cartons must be opened and counted. */
+async function receiveCarton(code, a, el) {
+  const u = await run(() => get('/api/v2/units/' + encodeURIComponent(code))); if (!u) return fail(el);
+  if (u.hu_type !== 'carton') return fail(el, '这是托唛，请扫箱唛');
+  if (u.status === 'received') return fail(el, `箱 ${u.seq_no} 已收过，重复扫描不计数`);
+  const body = {code: u.code};
+  if (u.code.split('|')[2] === 'MIX') {
+    body.items = [];
+    for (const c of u.contents) { const n = prompt(`混装箱 ${u.seq_no}：开箱清点 ${c.sku}（预报 ${c.quantity}）`, ''); if (n === null) return; body.items.push({sku: c.sku, quantity: Number(n)}); }
+  } else if (u.sample_check) {
+    const n = prompt(`抽检箱 ${u.seq_no}：请开箱点数（箱唛 ${u.expected_qty} 件）`, ''); if (n === null) return; body.counted_qty = Number(n);
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const r = await post('/api/v2/inbound/receive-carton', body);
+      const diff = Object.entries(r.differences || {}).map(([k, d]) => `${k} ${d > 0 ? '+' : ''}${d}`).join('，');
+      toast(`箱 ${u.seq_no} 已收货` + (diff ? `（差异：${diff}，已通知客户）` : ''), !diff); beep(!diff);
+      const asn = await get('/api/v2/inbound/' + u.asn.id); return receiveLine(asn);
+    } catch (e) {
+      if (/lot/i.test(e.message)) { const v = prompt('该商品需要批次号：'); if (!v) return; body.lot_code = v; continue; }
+      if (/expiry/i.test(e.message)) { const v = prompt('该商品需要效期（YYYY-MM-DD）：'); if (!v) return; body.expiry_date = v; continue; }
+      return fail(el, e.message);
+    }
+  }
 }
 function receiveLine(a) {
   const done = a.lines.map(l => `${esc(l.sku)} ${l.received_qty}/${l.expected_qty}`).join(' · ');
   screen('收货 ' + a.asn_no, `<p class="muted">${done}</p>
+  <div class="step cur"><div class="hint">扫箱唛整箱收货 <small>没有箱唛时用下面逐件收货</small></div><input id="carton"></div>
   <div class="step"><div class="hint">① 扫商品</div><input id="sku"></div>
   <div class="step"><div class="hint">② 良品数量</div><input id="qty" type="number" inputmode="numeric"></div>
   <div class="step"><div class="hint">③ 破损数量 <small>没有可留空</small></div><input id="dmg" type="number" inputmode="numeric"></div>
@@ -57,6 +112,7 @@ function receiveLine(a) {
     const r = await run(() => get('/api/v2/scan/' + encodeURIComponent(v))); if (!r || r.type !== 'sku') return fail(el, r ? '不是商品条码' : null);
     $('#lotBox').classList.toggle('hide', !(r.lot_control || r.expiry_control)); el.value = r.sku; $('#qty').focus();
   });
+  onEnter('#carton', (v, el) => receiveCarton(v, a, el));
   onEnter('#qty', () => $('#dmg').focus()); onEnter('#dmg', () => $('#lotBox').classList.contains('hide') ? $('#box').focus() : $('#lot').focus());
   $('#go').onclick = async () => {
     const body = {event_id: uid(), sku: $('#sku').value.trim(), quantity: Number($('#qty').value || 0), damaged_qty: Number($('#dmg').value || 0), lot_code: $('#lot').value.trim(), box_no: $('#box').value.trim()};
@@ -65,7 +121,7 @@ function receiveLine(a) {
     const r = await run(() => post(`/api/v2/inbound/${a.id}/receive`, body), x => x.held ? '⚠ 已收货但已隔离冻结，请放到隔离区' : '已收货 → 建议上架 ' + (x.suggested_location || ''));
     if (r) receiveLine(await get('/api/v2/inbound/' + a.id));
   };
-  $('#fin').onclick = async () => { if (!confirm('确认本单收货完成？未收部分将记为差异')) return; const r = await run(() => post(`/api/v2/inbound/${a.id}/finish`), x => x.discrepancies.length ? '已完成，差异 ' + x.discrepancies.length + ' 项已通知客户' : '已完成，无差异'); if (r) home(); };
+  $('#fin').onclick = async () => { if (!confirm('确认本单收货完成？未收部分将记为差异')) return; let body = {}; if (a.inbound_type === 'container') { const ids = await photosFor([['empty', '空柜照']]); if (!ids) return; body = {photo_ids: ids}; } const r = await run(() => post(`/api/v2/inbound/${a.id}/finish`, body), x => x.discrepancies.length ? '已完成，差异 ' + x.discrepancies.length + ' 项已通知客户' : '已完成，无差异'); if (r) home(); };
 }
 
 /* ── 上架 ── */
@@ -118,11 +174,11 @@ function packOrder(o) {
   const label = ['fba', 'wfs', 'temu'].includes(o.order_type);
   screen('打包 ' + o.external_ref, `<div class="list">${o.lines.map(l => `<div class="it"><b>${esc(l.sku)}</b> ${l.packed_qty}/${l.quantity} ${l.packed_qty >= l.quantity ? '✓' : ''}</div>`).join('')}</div>
   ${left ? `<div class="step cur"><div class="hint">逐件扫商品 <small>还差 ${left} 件</small></div><input id="sku"></div>` : `
-  <div class="step"><div class="hint">称重 g</div><input id="wt" type="number" inputmode="numeric"></div><div class="step"><div class="hint">扫面单 / 运单号</div><input id="trk"></div>
+  <div class="step"><div class="hint">称重 g</div><input id="wt" type="number" inputmode="numeric"></div><div class="step"><div class="hint">扫面单 / 运单号 <small>实时面单渠道留空，系统自动下单打印</small></div><input id="trk"></div>
   ${label ? '<div class="step"><div class="hint">扫箱标（FBA/WFS/TEMU 必填）</div><input id="lbl"></div>' : ''}<button class="primary big" id="go">生成包裹</button>`}<button class="big" id="re">重新打包</button>`);
   onEnter('#sku', async (v, el) => { const r = await run(() => post(`/api/v2/orders/${o.id}/pack-scan`, {event_id: uid(), sku: v})); if (!r) return fail(el); packOrder(r); });
   onEnter('#wt', () => $('#trk').focus()); onEnter('#trk', () => label ? $('#lbl').focus() : $('#go').click());
-  if ($('#go')) $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/orders/${o.id}/packages`, {tracking_no: $('#trk').value.trim(), weight_g: Number($('#wt').value || 0), box_label: label ? $('#lbl').value.trim() : '', last_package: true}), '包裹完成，放到交接区'); if (r) pack(); else fail($('#wt')); };
+  if ($('#go')) $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/orders/${o.id}/packages`, {tracking_no: $('#trk').value.trim(), weight_g: Number($('#wt').value || 0), box_label: label ? $('#lbl').value.trim() : '', last_package: true}), x => '包裹完成 ' + (x.packages.filter(p => p.status !== 'voided').pop()?.tracking_no || '') + '，放到交接区'); if (r) { const p = r.packages.filter(x => x.status !== 'voided').pop(); if (p && !$('#trk').value.trim()) await run(() => W.printLabels(`/api/v2/packages/${p.id}/label`, {name: p.tracking_no})); pack(); } else fail($('#wt')); };
   $('#re').onclick = async () => { if (confirm('清空已扫商品，重新打包？') && await run(() => post(`/api/v2/orders/${o.id}/repack`), '已清空')) packOrder(await get('/api/v2/pack/order/' + encodeURIComponent(o.external_ref))); };
 }
 
@@ -188,6 +244,136 @@ function look() {
     $('#out').innerHTML = '<div class="step">' + (r.type === 'order' ? `<div class="hint">订单 ${esc(o.external_ref)} <small>${esc(o.status)} ${o.intercept_status !== 'none' ? '· 已拦截！' : ''}</small></div>${o.lines.map(l => esc(l.sku) + '×' + l.quantity).join('<br>')}`
       : `<div class="hint">${esc({location: '库位', sku: '商品', inbound: '入库单', return: '退件'}[r.type] || r.type)}</div><pre class="mono" style="white-space:pre-wrap;font-size:13px">${esc(JSON.stringify(r, null, 1))}</pre>`) + '</div>';
   });
+}
+
+/* ── 快拆：收柜 / 结柜 ── */
+async function tlGate() {
+  const cs = (await get('/api/v2/transload/containers')).filter(c => ['forecast', 'gated_in'].includes(c.status));
+  screen('快拆 收柜/结柜', `<div class="list">${cs.map(c => `<div class="it" data-id="${c.id}"><b>${esc(c.container_no)}</b> ${esc(c.status === 'forecast' ? '待收柜' : '收货中')}<div class="muted">${esc(c.client_code)} · 托 ${c.stats.total.received}/${c.stats.total.pallets} · 箱 ${c.stats.total.boxes_received}/${c.stats.total.boxes_forecast}</div></div>`).join('') || '<div class="empty">没有待收或收货中的柜</div>'}</div>`);
+  $$('.it').forEach(x => x.onclick = async () => {
+    const c = cs.find(y => y.id === x.dataset.id);
+    if (c.status === 'forecast') {
+      const ids = await photosFor([['gate_in', '收柜照（开门/柜内）'], ['seal', '封条照']]); if (!ids) return;
+      const seal = prompt('封条号（可空）', '') || ''; const intact = confirm('封条完好吗？（确定=完好，取消=破损）');
+      if (await run(() => post(`/api/v2/transload/containers/${c.id}/gate-in`, {photo_ids: ids, seal_no: seal, seal_intact: intact}), '已收柜，可以扫码收货')) tlGate();
+    } else {
+      const left = c.stats.total.pallets - c.stats.total.received;
+      if (left && !confirm(`还有 ${left} 托未收货，仍要结柜？结柜后不能再收货`)) return;
+      const ids = await photosFor([['empty', '空柜照']]); if (!ids) return;
+      if (await run(() => post(`/api/v2/transload/containers/${c.id}/close`, {photo_ids: ids, confirm_incomplete: !!left}), '已结柜')) tlGate();
+    }
+  });
+}
+
+/* ── 快拆：扫码收货 / 上架 ── */
+function tlRecv() {
+  screen('快拆 收货', `<div class="step cur"><div class="hint">扫托唛 <small>柜号|仓|托盘号</small></div><input id="pl"></div>`);
+  onEnter('#pl', async (v, el) => { const p = await run(() => get('/api/v2/transload/pallets/' + encodeURIComponent(v))); if (!p) return fail(el); tlPallet(p); });
+}
+function tlPallet(p, boxMode) {
+  const prog = p.progress.by_dest.find(d => d.dest === p.dest) || {};
+  const head = `<div class="step"><div class="hint" style="font-size:30px">${esc(p.dest)}-${esc(p.seq_no)}<small>${esc(p.container_no)} · ${esc(p.status)} · ${esc(p.dest)} 实收 ${prog.boxes_received || 0}/${prog.boxes_forecast || 0} 箱</small></div></div>`;
+  if (p.status === 'void') { beep(false); return screen('快拆 收货', head + '<div class="empty">该托唛已废弃，不能收货</div><button class="big" id="nx">扫下一托</button>'), $('#nx').onclick = tlRecv; }
+  if (p.status === 'received' || p.status === 'loaded') {
+    screen('快拆 收货', head + `<div class="step"><div class="hint">已收 ${p.actual_boxes} 箱 · 库位 ${esc(p.location || '未上架')}</div></div>
+    ${p.status === 'received' ? '<div class="step"><div class="hint">上架 / 移位：扫库位</div><input id="loc"></div><button class="big" id="ed">修改实收箱数</button>' : ''}<button class="big" id="nx">扫下一托</button>`);
+    onEnter('#loc', async v => { if (await run(() => post(`/api/v2/transload/pallets/${encodeURIComponent(p.code)}/putaway`, {location_code: v}), '已上架')) tlRecv(); });
+    if ($('#ed')) $('#ed').onclick = async () => { const n = prompt('正确箱数'); if (!n) return; const reason = prompt('修改原因'); if (!reason) return; if (await run(() => post(`/api/v2/transload/pallets/${encodeURIComponent(p.code)}/edit-boxes`, {boxes: Number(n), reason}), '已修改')) tlRecv(); };
+    $('#nx').onclick = tlRecv; return;
+  }
+  boxMode = boxMode || p.scanned_boxes > 0;
+  screen('快拆 收货', head + (boxMode
+    ? `<div class="step cur"><div class="hint">逐箱扫码 <small>已扫 ${p.scanned_boxes} 箱；同一箱码整柜只能扫一次</small></div><input id="bx"></div><div class="bar"><button id="undo">撤销上一箱</button><button id="clr" class="danger">清空</button><button id="man">改为手填箱数</button></div>`
+    : `<div class="step cur"><div class="hint">本托实收箱数（必填）</div><input id="n" type="number" inputmode="numeric"></div><button class="big" id="bm">改为逐箱扫码计数</button>`)
+    + `<div class="step"><div class="hint">库位 <small>可选，填了即同时上架</small></div><input id="loc"></div><button class="primary big" id="go">确认收货</button>`);
+  const reload = async () => tlPallet(await get('/api/v2/transload/pallets/' + encodeURIComponent(p.code)), boxMode);
+  onEnter('#bx', async (v, el) => { try { const r = await post(`/api/v2/transload/pallets/${encodeURIComponent(p.code)}/boxes`, {box_code: v}); toast(`第 ${r.scanned_boxes} 箱` + (r.warning ? '｜⚠ ' + r.warning : ''), !r.warning); beep(!r.warning); reload(); } catch (e) { fail(el, e.message); } });
+  if ($('#undo')) { $('#undo').onclick = async () => { await run(() => post(`/api/v2/transload/pallets/${encodeURIComponent(p.code)}/boxes/undo`)); reload(); }; $('#clr').onclick = async () => { if (confirm('清空本托已扫箱码？')) { await run(() => post(`/api/v2/transload/pallets/${encodeURIComponent(p.code)}/boxes/undo?clear=true`)); reload(); } }; $('#man').onclick = () => p.scanned_boxes ? toast('已有扫码记录，先清空再改为手填', false) : tlPallet(p, false); }
+  if ($('#bm')) $('#bm').onclick = () => tlPallet(p, true);
+  onEnter('#n', () => $('#loc').focus()); onEnter('#loc', () => $('#go').click());
+  $('#go').onclick = async () => {
+    const body = boxMode ? {use_scanned: true} : {boxes: Number($('#n').value || 0)};
+    body.location_code = $('#loc').value.trim();
+    if (!boxMode && !body.boxes) return fail($('#n'), '请录入本托实收箱数');
+    if (await run(() => post(`/api/v2/transload/pallets/${encodeURIComponent(p.code)}/receive`, body), x => `${x.label} 收货 ${x.actual_boxes} 箱` + (x.location ? `，已上架 ${x.location}` : ''))) tlRecv();
+  };
+}
+
+/* ── 快拆：装车出库 ── */
+async function tlLoad() {
+  const [active, plans] = await Promise.all([get('/api/v2/transload/loadings?status=active'), get('/api/v2/transload/plans?status=open')]);
+  screen('快拆 装车', `${active.length ? '<h3>进行中的装车</h3>' : ''}<div class="list">${active.map(l => `<div class="it" data-l="${l.id}"><b>${esc(l.load_no)}</b> → ${esc(l.dest)}<div class="muted">垛口 ${esc(l.dock)} · 已装 ${l.pallets} 托 / ${l.boxes} 箱</div></div>`).join('')}</div>
+  <h3>开始新装车</h3><div class="step"><div class="hint">垛口号（必填）</div><input id="dock"></div><div class="step"><div class="hint">车牌</div><input id="veh"></div>
+  <div class="list">${plans.map(p => `<div class="it" data-p="${p.id}"><b>${esc(p.plan_no)}</b> → ${esc(p.dest)}<div class="muted">${p.pallet_count} 托 / ${p.boxes} 箱 · ${esc(p.client_code)}</div></div>`).join('') || '<div class="empty">没有待装车的出库计划（后台「出库计划」创建）</div>'}</div>
+  <div class="step"><div class="hint">退回托盘确认 <small>从车上拉回的托盘，扫托唛确认已回库位</small></div><input id="ret"></div>`);
+  $$('[data-l]').forEach(x => x.onclick = () => tlLoading(x.dataset.l));
+  $$('[data-p]').forEach(x => x.onclick = async () => {
+    if (!$('#dock').value.trim()) return fail($('#dock'), '先填垛口号');
+    const ids = await photosFor([['plate', '车牌照'], ['dock', '垛口照']]); if (!ids) return;
+    const l = await run(() => post('/api/v2/transload/loadings', {plan_id: x.dataset.p, dock: $('#dock').value.trim(), vehicle_no: $('#veh').value.trim(), photo_ids: ids}), x => '装车单 ' + x.load_no + ' 已开始');
+    if (l) tlLoading(l.id);
+  });
+  onEnter('#ret', async (v, el) => { const loc = prompt('放回的库位（留空=原库位）', '') || ''; if (await run(() => post('/api/v2/transload/pallets/confirm-return', {code: v, location_code: loc}), '已确认回库')) el.value = ''; else fail(el); });
+}
+async function tlLoading(id) {
+  const l = await get('/api/v2/transload/loadings/' + id);
+  screen('装车 ' + l.load_no, `<div class="hint">${esc(l.dest)} · 垛口 ${esc(l.dock)} · 已装 ${l.pallets} 托 / ${l.boxes} 箱 · 计划内未装 ${l.not_loaded.length}</div>
+  ${l.pending_returns.length ? `<div class="step" style="border-color:#a3361b"><div class="hint">待回库确认：${l.pending_returns.map(p => esc(p.label)).join('，')}<small>拉回原库位后扫托唛确认，否则不能结束装车</small></div><input id="ret"></div>` : ''}
+  <div class="step cur"><div class="hint">扫托唛装车 <small>只有计划内的托唛能装</small></div><input id="pl"></div>
+  <div class="list">${l.items.map(i => `<div class="it" data-c="${esc(i.code)}"><b>${esc(i.label)}</b> ${i.boxes} 箱 ${i.split_from_boxes ? `（尾托，余 ${i.split_from_boxes - i.boxes} 箱）` : ''}<div class="bar" style="margin:6px 0 0"><button class="sm" data-split>✂ 尾托</button><button class="sm danger" data-unbind>解除绑定</button></div></div>`).join('')}</div>
+  <button class="primary big" id="fin">拍柜满照并结束装车</button><button class="big" id="cx">取消装车</button>`);
+  const again = () => tlLoading(id);
+  onEnter('#pl', async (v, el) => {
+    try { await post(`/api/v2/transload/loadings/${id}/scan`, {code: v}); beep(true); return again(); } catch (e) {
+      if (/not in plan/.test(e.message) && confirm('不在出库计划内，禁止装车。\n确定要临时增补本托到出库单吗？')) {
+        const reason = prompt('临时增补原因（必填）'); if (!reason) return fail(el);
+        if (await run(() => post(`/api/v2/transload/loadings/${id}/temp-add`, {code: v, reason}), '已临时增补并装车')) return again();
+      }
+      fail(el, e.message);
+    }
+  });
+  onEnter('#ret', async (v, el) => { if (await run(() => post('/api/v2/transload/pallets/confirm-return', {code: v}), '已确认回库')) again(); else fail(el); });
+  $$('[data-split]').forEach(b => b.onclick = async () => { const code = b.closest('[data-c]').dataset.c; const it = l.items.find(i => i.code === code); const n = prompt(`尾托：${it.label} 共 ${it.boxes} 箱，本次实际装车箱数（1 ~ ${it.boxes - 1}）？余量回原库位`); if (!n) return; const r = await run(() => post(`/api/v2/transload/loadings/${id}/split`, {code, loaded_boxes: Number(n)}), x => `余托 ${x.remainder.label} ${x.remainder.boxes} 箱 → ${x.remainder.location || '原位'}，请打印新托唛`); if (r) { if (confirm('现在打印余托托唛？')) { const info = await get('/api/v2/scan/' + encodeURIComponent(r.remainder.code)); await run(() => W.printLabels(`/api/v2/transload/containers/${info.container_id}/labels?codes=${encodeURIComponent(r.remainder.code)}`, {name: 'remainder'})); } again(); } });
+  $$('[data-unbind]').forEach(b => b.onclick = async () => { const code = b.closest('[data-c]').dataset.c; if (confirm('解除绑定后该托必须拉回原库位并扫码确认，继续？') && await run(() => post(`/api/v2/transload/loadings/${id}/unbind`, {code}), '已解除，请拉回原库位')) again(); });
+  $('#fin').onclick = async () => {
+    if (l.not_loaded.length && !confirm(`计划中还有 ${l.not_loaded.length} 托未装，结束后它们留在库内。继续？`)) return;
+    const ids = await photosFor([['full', '柜满照']]); if (!ids) return;
+    if (await run(() => post(`/api/v2/transload/loadings/${id}/finish`, {photo_ids: ids}), x => `装车完成：${x.pallets} 托 / ${x.boxes} 箱已出库`)) tlLoad();
+  };
+  $('#cx').onclick = async () => { if (confirm('取消装车？已装托盘都要拉回并确认') && await run(() => post(`/api/v2/transload/loadings/${id}/cancel`), '已取消')) tlLoad(); };
+}
+
+/* ── 无预报来货 ── */
+function unplanned() {
+  screen('无预报来货', `<div class="step cur"><div class="hint">货上的单号 / 柜号（必填）</div><input id="ref"></div><div class="step"><div class="hint">承运商</div><input id="car"></div>
+  <div class="step"><div class="hint">箱数 / 托数</div><input id="bx" type="number" placeholder="箱数"><input id="pl" type="number" placeholder="托数" style="margin-top:8px"></div><div class="step"><div class="hint">备注</div><input id="nt"></div>
+  <button class="primary big" id="go">拍照并登记</button><p class="muted">登记后货物留在收货区，客户认领并填写明细后才能收货。</p>`);
+  $('#go').onclick = async () => {
+    if ($('#ref').value.trim().length < 3) return fail($('#ref'), '请扫或输入货上的单号');
+    const ids = await photosFor([['unplanned', '来货照片（含面单/唛头）']]); if (!ids) return;
+    if (await run(() => post('/api/v2/inbound/unplanned', {reference: $('#ref').value.trim(), carrier: $('#car').value.trim(), boxes: Number($('#bx').value || 0), pallets: Number($('#pl').value || 0), notes: $('#nt').value.trim(), photo_ids: ids}), x => '已登记 ' + x.asn_no)) home();
+  };
+}
+
+/* ── 车辆到场 / 垛口 ── */
+async function yardFlow() {
+  const from = new Date(); from.setHours(0, 0, 0, 0); const to = new Date(from); to.setDate(to.getDate() + 2);
+  const appts = (await get(`/api/v1/yard/appointments?from_at=${encodeURIComponent(from.toISOString())}&to_at=${encodeURIComponent(to.toISOString())}`)).filter(a => ['scheduled', 'arrived', 'unloading'].includes(a.status));
+  const next = {scheduled: ['arrive', '登记到场'], arrived: ['assign', '分配垛口'], unloading: ['complete', '卸货完成 / 释放垛口']};
+  screen('车辆到场 / 垛口', `<div class="list">${appts.map(a => `<div class="it" data-id="${a.id}" data-s="${a.status}"><b>${esc(a.vehicle_no)}</b> ${esc(a.container_no)}<div class="muted">${esc(a.appointment_no)} · ${new Date(a.scheduled_start).toLocaleString('zh-CN', {hour12: false})} · ${esc(a.status)} ${esc(a.dock_code || '')}</div><button class="sm primary" style="margin-top:6px">${next[a.status][1]}</button></div>`).join('') || '<div class="empty">今天和明天没有待处理的预约</div>'}</div>`);
+  $$('.it').forEach(x => x.querySelector('button').onclick = async () => {
+    const step = next[x.dataset.s][0];
+    if (step === 'assign') { const d = prompt('扫描 / 输入垛口编码'); if (!d) return; if (await run(() => post(`/api/v1/yard/appointments/${x.dataset.id}/assign-dock`, {dock_code: d.trim()}), '已分配垛口')) yardFlow(); return; }
+    if (await run(() => post(`/api/v1/yard/appointments/${x.dataset.id}/${step}`), '已更新')) yardFlow();
+  });
+}
+
+/* ── ERP 作业指令 ── */
+async function tasksFlow() {
+  const rows = (await get('/api/v1/tasks')).filter(t => !['completed', 'cancelled'].includes(t.status));
+  const next = {released: [['accepted', '接单']], accepted: [['in_progress', '开始']], in_progress: [['completed', '完成'], ['exception', '报异常']]};
+  screen('ERP 作业指令', `<div class="list">${rows.map(t => `<div class="it"><b>${esc(t.external_ref)}</b> ${esc(t.kind)} · ${esc(t.status)}<div class="muted">${esc(t.client_code)} · 优先级 ${t.priority}${t.due_at ? ' · 截止 ' + new Date(t.due_at).toLocaleString('zh-CN', {hour12: false}) : ''}</div><div class="bar" style="margin:6px 0 0">${(next[t.status] || []).map(([s, l]) => `<button class="sm" data-t="${t.id}" data-s="${s}">${l}</button>`).join('')}</div></div>`).join('') || '<div class="empty">没有待办指令</div>'}</div>`);
+  $$('[data-t]').forEach(b => b.onclick = async () => { const note = b.dataset.s === 'exception' ? prompt('异常原因') : ''; if (note === null) return; if (await run(() => post(`/api/v1/tasks/${b.dataset.t}/transition`, {status: b.dataset.s, note: note || ''}), '已更新')) tasksFlow(); });
 }
 
 (async () => {

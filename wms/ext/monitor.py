@@ -36,6 +36,12 @@ CATEGORY_LABELS = {
     "expired_stock": "过期已冻结", "stale_reservation": "预占超时", "stock_mismatch": "账实不符(系统)",
     "location_over_capacity": "库位超容", "yard_no_show": "车辆未到", "erp_sync_blocked": "ERP 同步阻塞",
     "sku_dimensions_missing": "缺少尺寸(无法计费)", "unknown_return_overdue": "无主件超期",
+    "transload_box_difference": "快拆箱数差异", "transload_unreceived": "结柜未收托盘", "transload_mixed": "快拆混货",
+    "transload_sla": "快拆结柜超时", "loading_sla": "装车超时", "pallet_return_pending": "退回托盘未确认",
+    "transload_free_days": "免堆期将满", "inbound_unplanned": "无预报来货", "carton_qty_mismatch": "箱唛数量不符",
+    "label_reprint": "标签补打", "label_failed": "面单下单失败", "label_void_failed": "面单作废失败",
+    "parcel_exception": "物流异常", "webhook_failing": "Webhook 推送失败", "platform_sku_unmapped": "平台 SKU 未匹配",
+    "platform_order_rejected": "平台订单导入失败", "platform_sync_failed": "店铺同步失败", "platform_push_failed": "运单回传平台失败",
 }
 
 
@@ -156,6 +162,8 @@ def run_monitors(db: Session, tenant_id: str) -> int:
     blocked = db.scalar(select(func.count(Outbox.id)).where(Outbox.tenant_id == tenant_id, Outbox.state == "blocked")) or 0
     if blocked:
         flag("erp_sync_blocked", f"{blocked} ERP sync event(s) are blocked – check the ERP connection", f"erp-blocked:{today}")
+    from ext.transload import transload_monitors
+    transload_monitors(db, tenant_id, now, flag)
     db.commit()
     return opened
 
@@ -179,6 +187,34 @@ async def monitor_loop(interval_seconds: int = 600) -> None:
                         last_accrual[tenant.id] = yesterday
         except Exception as exc:  # never stop the loop
             print(f"WMS monitor failed: {type(exc).__name__}: {exc}")
+        await asyncio.sleep(interval_seconds)
+
+
+def run_integrations_once(include_tracking: bool = False) -> None:
+    """Webhook deliveries, shop order pull + shipment confirmations, and (less often) carrier tracking.
+    Runs in a worker thread: these jobs call external HTTP APIs and must not block request handling."""
+    from ext.openapi import deliver_webhooks
+    from ext.platforms import sync_due
+    from ext.shipping import poll_tracking
+    with main.SessionLocal() as db:
+        for tenant in db.scalars(select(Tenant)).all():
+            for job in (lambda: deliver_webhooks(db, tenant.id), lambda: sync_due(db, tenant.id),
+                        *([lambda: poll_tracking(db, tenant.id)] if include_tracking else [])):
+                try:
+                    job()
+                except Exception as exc:  # one failing integration must not stop the others
+                    db.rollback()
+                    print(f"WMS integration job failed: {type(exc).__name__}: {exc}")
+
+
+async def integration_loop(interval_seconds: int = 60) -> None:
+    rounds = 0
+    while True:
+        try:
+            await asyncio.to_thread(run_integrations_once, rounds % 30 == 0)
+        except Exception as exc:  # never stop the loop
+            print(f"WMS integration loop failed: {type(exc).__name__}: {exc}")
+        rounds += 1
         await asyncio.sleep(interval_seconds)
 
 

@@ -124,6 +124,8 @@ def accrue_storage(db: Session, tenant_id: str, day: date) -> dict:
                   dedupe_key=f"storage:{client_code}:{day.isoformat()}:{price}", ref_type="storage",
                   ref_no=day.isoformat(), on=day, note=f"{m3:.4f} m³ @ tier {price}"):
             posted += 1
+    from ext.transload import accrue_transload_storage
+    posted += accrue_transload_storage(db, tenant_id, day)
     for client_code, skus in missing.items():
         raise_exception(db, tenant_id, "sku_dimensions_missing",
                         f"Storage cannot be billed for {len(skus)} SKU(s) without dimensions: {', '.join(sorted(skus)[:20])}",

@@ -63,10 +63,10 @@ Modelled on the scope of Lingxing / Ecang-style 3PL overseas-warehouse systems. 
 
 | Page | Who | Purpose |
 |---|---|---|
-| `/console` | admin, worker | Desktop admin console: dashboard, exception centre, ASN/receiving, putaway, order review & waves, pack station, carrier handover, returns, VAS, stock, counts, reports, clients/balances, prices & carrier channels, fees & statements, SKU master |
+| `/console` | admin, worker | Desktop admin console (the former v1 workspace is merged in: dock appointments, locations, replenishment, count-variance review, ERP work tasks, bulk import/export, operation history, accounts / ERP connection / demo data): dashboard, exception centre, ASN/receiving, putaway, order review & waves, pack station, carrier handover, returns, VAS, stock, counts, reports, clients/balances, prices & carrier channels, fees & statements, SKU master |
 | `/pda` | admin, worker | Handheld scan flows: receive, putaway, pick (bin + product verified), pack check, truck loading, move, blind count, return receipt/inspection, universal scan lookup. Wrong scans beep and vibrate. |
 | `/oms` | client (admin can preview) | Client portal: balance & fees, products, inbound ASN, orders (single + CSV batch), address edit, cancel/intercept, return advice & unknown-parcel claim, VAS requests, stock/age/expiry, statements, replies to exceptions |
-| `/` | all | Original v1 workspace |
+| `/` | all | Single sign-in: clients go to `/oms`, workers on handhelds to `/pda`, staff to `/console` (`/?choose=1` shows the choice) |
 
 Business types: parcel / pallet / container (ISO 6346 check digit) inbound; B2C dropship; B2B, FBA, WFS, TEMU replenishment (carton labels required); transfer; self pickup; returns incl. unknown parcels; relabel / kitting / dekitting / photo / inspection / repack; cycle counts; holds and destruction; prepaid billing with storage tiers.
 
@@ -83,6 +83,47 @@ Error-proofing (each enforced server-side, not only in the UI):
 - **Inventory**: frozen bins during counts; blind count, recount by a different person, agreed variances go to the review flow pool (no silent stock change); holds cannot cover reserved stock; expired stock cannot be released; destruction only for held/damaged stock with a client approval reference.
 - **Billing**: every automatic fee has an idempotency key; fees deduct from the prepaid balance; voids refund and are blocked once on an issued statement; daily storage accrual by m³ × age tier; SKUs without dimensions are flagged.
 - **Monitors** (every 10 minutes, or `POST /api/v2/monitors/run`): orders past cut-off, ASNs not received after 48 h, putaway older than 24 h, expiry warnings and auto-hold of expired lots, stale waves, low balances, book-vs-lot mismatches, over-capacity bins, unclaimed returns > 30 days, yard no-shows, blocked ERP outbox. Set `WMS_DISABLE_MONITOR=1` to switch the loop off.
+
+### Containers, pallet / carton marks, transload and labels
+
+**Transload / cross-dock (快拆, `/api/v2/transload`)** — modelled on the standalone CDW unloading tool, with every rule enforced server-side:
+forecast per destination warehouse (pasted from Excel) → pallet marks with QR `container|destination|P01` (numbers continue when marks are appended, unused marks can be voided) → gate-in with photos (open door + seal) → per-pallet receipt with the box count typed or scanned box by box (each box code once per container; boxes missing from the advised list or belonging to another destination are flagged) → putaway → close with the empty-container photo (unreceived marks need confirmation and become a client exception; box differences per destination are reported) → outbound plan (received pallets only, matching destination, one open plan per pallet) → loading with plate + dock photos, plan-only scanning, temporary additions with a reason, tail-pallet split into `P01R` (keeps the original receipt date), pallets taken off the truck must be confirmed back, full-truck photo to finish → statistics per container × destination and CSV export.
+Fees: unloading per container size at gate-in, per pallet and per box at close, per pallet at loading, and per pallet-day after the client's free days (`transload_free_days`, default **14**; day 1 is the receipt day, charging starts on day 15).
+
+**Dropship arrivals as containers (一件代发来货)** — every ASN is a container. Arrival types: container, pallet, LTL, parcel, mixed carton, FBA return, removal order, transfer, walk-in, plus unplanned arrivals. Carton marks `ASN|C001|SKU|qty` are generated from units per box (mixed cartons `ASN|C001|MIX|n` carry a contents list) and pallet marks `ASN|CLIENT|P01`. Scanning a carton mark receives the whole carton; about 1 in 10 cartons (stable per code) is a sample that must be opened and counted, mixed cartons are always counted, and differences become client exceptions. Container ASNs need the gate-in photo on arrival and the empty-container photo on finish. Unplanned goods are logged with photos, cannot be received, and are claimed by the client with the full reference and the contents.
+
+**Labels and printers (`ext/labels.py`)** — templates for FNSKU, EAN-13, UPC-A, Walmart WFS (GTIN), TEMU, SKU Code 128, suffocation warning, pallet mark, carton mark and location label, rendered as ZPL (Zebra and the ZPL emulations of Honeywell, SATO, Citizen, Godex, Toshiba TEC, Printronix, Brother TD-4), TSPL (TSC, Gprinter, Xprinter, HPRT, iDPRT, Munbyn), EPL2 (legacy Zebra / Godex), DPL (Datamax / Honeywell) or HTML for any printer with an OS driver (Brother QL, DYMO, Rollo, A4 laser). 203 / 300 / 600 dpi. Codes are validated before printing (FNSKU format, GTIN check digits). Printer profiles are set per warehouse; the browser opens HTML in a print window, sends ZPL to a running Zebra Browser Print, or downloads a `.prn` file. Reprints need a reason and every print is recorded.
+Relabel VAS orders print the target SKU's label (quantity still to do + spare %), and cannot be completed until the labels were printed and a sample of applied labels (3 units) scans as the target SKU — never the old one.
+EPL2 and DPL output is generated from the printer manuals but has not been tested on physical printers; check the first print on each model.
+
+Photos (`/api/v2/photos`) are compressed in the browser and stored in the database.
+
+### One integrated system, upstream and downstream
+
+The old v1 page is gone; every v1 function lives in the console / PDA, and the v1 API stays available for existing integrations (the v1 ship endpoint now books the same fee, event and platform push as the v2 handover). Data flows end to end:
+
+```
+shops (Amazon, Shopify, eBay, Walmart, TEMU, TikTok, WooCommerce) ──pull orders──┐
+client ERP (领星, 易仓, 马帮, 积加, 通途 … via /openapi/v1 + API key) ──push──────┤
+client portal /oms ───────────────────────────────────────────────────────────────┤
+                                                                                  ▼
+                        OMS review → wave → scan pick → pack check → live carrier label
+                                                                                  │
+carrier APIs (Sendcloud, EasyPost, Shippo, ShipStation, DHL Paket, DHL Express,   │
+UPS, FedEx, GLS, PostNL, any REST carrier by config) ◄──── buy / void / track ────┤
+                                                                                  ▼
+             handover → stock out + fees → webhooks to the ERP → tracking pushed back to the shop
+```
+
+**Carriers (`ext/carriers.py`, `ext/shipping.py`)** — one adapter interface (create label, cancel, track, test). Accounts are per warehouse or per client (the client's own contract), credentials encrypted, sandbox / production. A channel in "live label" mode buys the label at the pack station from the weighed parcel: hand-typed tracking numbers are refused, a retry reuses a label already bought (reference `<order>-<parcel>`), carrier errors stop packing with the carrier's message, repack / cancel void labels at the carrier, non-EU parcels require HS code and declared value, postage is re-billed with an optional markup, tracking of handed-over parcels is polled and stored. Carriers without a built-in adapter are configured with the `generic_rest` JSON template (URL, auth, body placeholders, response paths) — no code change.
+
+**ERP / open API (`ext/openapi.py`)** — per-client API keys (`X-Api-Key`, only the hash is stored), endpoints under `/openapi/v1` for products, inbound orders, orders (single / batch), cancel, address change, stock, returns and tracking — running the same business logic as the portal. Webhooks for 15 event types (order created / on hold / released / packed / shipped / cancelled, parcel tracking, inbound arrived / received / closed, returns, transload closed / loaded, client exceptions) are signed `X-Segen-Signature: sha256=HMAC(secret, timestamp + "." + body)`, sent only to public HTTPS endpoints, retried with backoff (1 min … 24 h) and reported when they keep failing.
+
+**Shops (`ext/platforms.py`)** — OAuth authorisation (Amazon SP-API, Shopify, eBay, TikTok Shop) or API keys (Walmart, TEMU, WooCommerce). Orders are pulled every 15 minutes (configurable) and created through the normal order intake (deduplicated by platform order id; orders with unmapped SKUs stop with a client exception instead of becoming partial); after handover the tracking number is pushed back with retries. Amazon reads the shipping address with a restricted data token, which requires the developer app to be approved for PII.
+
+Environment for integrations: `WMS_PUBLIC_URL` (OAuth redirect `<url>/api/v2/platform-oauth/callback`), optional `WMS_APP_<PLATFORM>_CLIENT_ID` / `_CLIENT_SECRET` (and `_APPLICATION_ID`, `_RU_NAME`, `_SERVICE_ID`, `_APP_KEY`, `_APP_SECRET`) for a shared developer app. Background jobs (webhooks, shop sync, platform push every minute; tracking every 30 minutes) run in a worker thread so external APIs never block requests.
+
+The carrier and platform adapters follow the providers' published API contracts and are tested against recorded request / response shapes; each still needs a first run with real sandbox credentials before going live.
 
 Stock always moves through `ext/common.py` (`stock_in`, `stock_out_lot`, `move_stock`), which keeps `SKU.on_hand`, lots and the operation ledger in step. Schema upgrades are additive and automatic at start-up (new columns are added, and VARCHAR columns are widened on PostgreSQL).
 

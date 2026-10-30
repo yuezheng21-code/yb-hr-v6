@@ -242,6 +242,10 @@ def raise_exception(db: Session, tenant_id: str, category: str, message: str, *,
         needs_client=needs_client)
     db.add(row)
     db.flush()
+    if needs_client and client_code:
+        from ext.openapi import emit
+        emit(db, tenant_id, client_code, "exception.created", {"id": row.id, "category": category, "ref_no": ref_no,
+             "message": message[:1000], "severity": severity})
     return row
 
 
@@ -260,6 +264,11 @@ FEE_CODES = {
     "return_unknown": "无主件处理费 / 件", "vas_relabel": "换标费 / 件", "vas_kitting": "组套费 / 套",
     "vas_dekitting": "拆套费 / 套", "vas_photo": "拍照费 / 次", "vas_inspection": "质检费 / 件", "vas_repack": "重新包装费 / 件",
     "destroy_unit": "销毁费 / 件", "label_print": "面单打印费 / 张", "manual": "手工费用",
+    "inbound_container_45": "45尺柜卸柜费", "transload_container_20": "快拆 20尺柜拆柜费",
+    "transload_container_40": "快拆 40尺柜拆柜费", "transload_container_45": "快拆 45尺柜拆柜费",
+    "transload_pallet_in": "快拆入库费 / 托", "transload_box": "快拆入库费 / 箱", "transload_pallet_out": "快拆装车费 / 托",
+    "transload_pallet_day": "快拆仓租 / 托·天（超免堆期）", "vas_label": "贴标费 / 张",
+    "carrier_postage": "物流运费（面单）",
 }
 
 
