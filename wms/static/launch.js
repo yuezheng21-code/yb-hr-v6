@@ -1,0 +1,115 @@
+/* 应用中心: one module list drives the sidebar and the tile home page.
+   Admin sees everything and can drag tiles between groups; the layout is shared by the warehouse. */
+(function () {
+  const {$, $$, esc, get, put, run} = W;
+  // [view, label, icon, adminOnly]
+  const MODULES = [
+    ['总览', [['home', '应用中心', '🏠'], ['dash', '数据看板', '📊'], ['exc', '异常中心', '🚨']]],
+    ['入库', [['bookings', '入仓预约', '📅'], ['yard', '月台实时监控', '🚛'], ['inbound', '入库单 / 收货', '📥'], ['unplanned', '无预报来货', '❓'], ['putaway', '上架任务', '⬆️']]],
+    ['快拆 / 转运', [['tl', '快拆柜', '🚢'], ['tlplans', '出库计划', '🗺️'], ['tlloads', '装车记录', '🚚'], ['tlstats', '统计对比', '📈']]],
+    ['出库', [['orders', '订单 / 审单', '🧾'], ['waves', '波次拣货', '🛒'], ['pack', '打包复核', '📦'], ['manifest', '出库交接', '🤝']]],
+    ['逆向 & 增值', [['returns', '退货 / 无主件', '↩️'], ['vas', '增值服务', '🏷️']]],
+    ['库存', [['locmap', '库位架构图', '🏗️'], ['stock', '库存查询', '🔎'], ['invops', '移库 / 冻结 / 销毁', '🔀'], ['counts', '盘点', '📋'], ['flow', '盘点差异审核', '⚖️'], ['replenish', '拣货位补货', '🔁'], ['locations', '库位管理', '🗄️'], ['reports', '库龄 / 效期 / 流水', '⏳']]],
+    ['计费 & 主数据', [['clients', '客户 / 余额', '👥', 1], ['billing', '费用 / 账单', '💶', 1], ['prices', '报价 / 物流渠道', '💲', 1], ['skus', '商品资料', '🧸'], ['labels', '标签 / 打印机', '🖨️']]],
+    ['系统 / 集成', [['integrations', '物流商 / 平台 / 开放 API', '🔌', 1], ['tasks', 'ERP 作业指令', '📨'], ['bulk', '批量导入导出', '📤', 1], ['history', '作业记录', '🕘'], ['settings', '账号 / ERP / 演示数据', '⚙️', 1]]],
+  ];
+  const COLORS = ['#2563eb', '#0891b2', '#7c3aed', '#ea580c', '#db2777', '#059669', '#ca8a04', '#64748b'];
+  const BY_VIEW = Object.fromEntries(MODULES.flatMap(([, items]) => items.map(([v, label, icon, adminOnly]) => [v, {v, label, icon, adminOnly: !!adminOnly}])));
+  let admin = false, show = null, saved = null, draft = null, dragging = null;
+
+  const defaults = () => MODULES.map(([group, items]) => ({group, items: items.map(i => i[0])}));
+  function normalize(layout) {
+    if (!Array.isArray(layout) || !layout.length) return defaults();
+    const groups = layout.map(g => ({group: g.group, items: (g.items || []).filter(v => BY_VIEW[v])}));
+    const placed = new Set(groups.flatMap(g => g.items));
+    for (const g of defaults()) for (const v of g.items) {
+      if (placed.has(v)) continue;
+      let target = groups.find(x => x.group === g.group);
+      if (!target) groups.push(target = {group: g.group, items: []});
+      target.items.push(v);
+    }
+    return groups;
+  }
+  const visible = layout => normalize(layout).map(g => ({group: g.group, items: g.items.filter(v => admin || !BY_VIEW[v].adminOnly)})).filter(g => g.items.length);
+
+  function renderSide() {
+    const cur = location.hash.slice(1).split('?')[0];
+    $('#side').innerHTML = visible(saved).map(g => `<div class="cap">${esc(g.group)}</div>` +
+      g.items.map(v => `<a data-v="${v}" class="${v === cur ? 'on' : ''}"><span class="ico">${BY_VIEW[v].icon}</span>${esc(BY_VIEW[v].label)}</a>`).join('')).join('');
+    $$('#side a').forEach(a => a.onclick = () => show(a.dataset.v));
+  }
+
+  // Live numbers on tiles: what is waiting where.
+  function badges(d) {
+    const o = d.orders || {}, i = d.inbound || {}, sum = x => Object.values(x || {}).reduce((a, b) => a + b, 0);
+    return {exc: sum(d.exceptions_open), orders: (o.pending || 0) + (o.on_hold || 0), waves: (o.ready_to_wave || 0) + (o.picking || 0),
+      pack: d.to_pack || 0, manifest: d.to_handover || 0, putaway: d.putaway_open || 0,
+      inbound: (i.submitted || 0) + (i.arrived || 0) + (i.receiving || 0), returns: (d.returns || {}).received || 0,
+      vas: (d.vas || {}).requested || 0};
+  }
+
+  async function home() {
+    const d = await get('/api/v2/dashboard').catch(() => ({}));
+    const counts = badges(d), editing = draft !== null;
+    const groups = editing ? draft : visible(saved);
+    const tile = (v, color) => {
+      const m = BY_VIEW[v], n = counts[v];
+      return `<button class="tile25" style="--c:${color}" data-v="${v}" draggable="${editing}">
+        <span class="t-face"><span class="t-ico">${m.icon}</span>${n ? `<span class="t-badge${v === 'exc' ? ' bad' : ''}">${n}</span>` : ''}</span>
+        <span class="t-label">${esc(m.label)}</span></button>`;
+    };
+    $('#main').innerHTML = `<div class="bar"><div class="grow"><h2 style="margin:0">应用中心</h2>
+      <div class="muted">${editing ? '把图标拖到别的分组或位置，保存后全仓库的菜单同步更新。' : admin ? '管理员可见全部功能，数字 = 正在等待处理的数量。' : '点图标进入，数字 = 正在等待处理的数量。'}</div></div>
+      ${admin ? (editing ? `<button id="lgAdd">+ 新分组</button><button id="lgReset">恢复默认</button><button id="lgCancel">取消</button><button class="primary" id="lgSave">保存布局</button>`
+        : `<button class="primary" id="lgEdit">编辑布局</button>`) : ''}</div>
+      ${groups.map((g, gi) => `<section class="tgroup${editing ? ' editing' : ''}" style="--c:${COLORS[gi % COLORS.length]}" data-g="${gi}">
+        <div class="tg-head">${editing ? `<input class="tg-name" data-g="${gi}" value="${esc(g.group)}" maxlength="20"><button class="sm" data-up="${gi}">↑</button><button class="sm" data-down="${gi}">↓</button>${g.items.length ? '' : `<button class="sm" data-del="${gi}">删除空分组</button>`}`
+          : `<b>${esc(g.group)}</b>`}<span class="muted">${g.items.length} 项</span></div>
+        <div class="tgrid">${g.items.map(v => tile(v, COLORS[gi % COLORS.length])).join('')}${editing && !g.items.length ? '<div class="empty">把图标拖到这里</div>' : ''}</div></section>`).join('')}`;
+    $$('#main .tile25').forEach(b => {
+      b.onclick = () => { if (draft === null) show(b.dataset.v); };
+      b.ondragstart = () => { dragging = b.dataset.v; b.classList.add('dragging'); };
+      b.ondragend = () => { dragging = null; };
+      b.ondragover = e => e.preventDefault();
+      b.ondrop = e => { e.preventDefault(); e.stopPropagation(); drop(+b.closest('.tgroup').dataset.g, b.dataset.v); };
+    });
+    $$('#main .tgroup').forEach(s => { s.ondragover = e => draft && e.preventDefault(); s.ondrop = e => { e.preventDefault(); drop(+s.dataset.g, null); }; });
+    if (!admin) return;
+    if (!editing) { $('#lgEdit').onclick = () => { draft = normalize(saved); home(); }; return; }
+    $$('#main .tg-name').forEach(x => x.oninput = () => { draft[+x.dataset.g].group = x.value; });
+    $$('#main [data-up]').forEach(x => x.onclick = () => swap(+x.dataset.up, -1));
+    $$('#main [data-down]').forEach(x => x.onclick = () => swap(+x.dataset.down, 1));
+    $$('#main [data-del]').forEach(x => x.onclick = () => { draft.splice(+x.dataset.del, 1); home(); });
+    $('#lgAdd').onclick = () => { draft.push({group: '新分组', items: []}); home(); };
+    $('#lgCancel').onclick = () => { draft = null; home(); };
+    $('#lgReset').onclick = () => confirm('恢复默认的分组和顺序？') && save(null);
+    $('#lgSave').onclick = () => draft.some(g => !g.group.trim()) ? W.toast('分组名称不能为空', false) : save(draft.map(g => ({group: g.group.trim(), items: g.items})));
+  }
+  function drop(gi, beforeV) {
+    if (!draft || !dragging || dragging === beforeV) return;
+    draft.forEach(g => { g.items = g.items.filter(v => v !== dragging); });
+    const items = draft[gi].items, at = beforeV ? items.indexOf(beforeV) : -1;
+    items.splice(at < 0 ? items.length : at, 0, dragging);
+    dragging = null;
+    home();
+  }
+  function swap(i, step) {
+    const j = i + step;
+    if (j < 0 || j >= draft.length) return;
+    [draft[i], draft[j]] = [draft[j], draft[i]];
+    home();
+  }
+  async function save(layout) {
+    const r = await run(() => put('/api/v2/ui-layout/console', {layout}), layout ? '布局已保存，全仓库菜单同步更新' : '已恢复默认布局');
+    if (!r) return;
+    saved = r.layout; draft = null;
+    renderSide(); home();
+  }
+
+  async function init(isAdmin, showFn) {
+    admin = isAdmin; show = showFn;
+    saved = (await get('/api/v2/ui-layout/console').catch(() => ({}))).layout || null;
+    renderSide();
+  }
+  window.LAUNCH = {init, home, renderSide, modules: BY_VIEW};
+})();

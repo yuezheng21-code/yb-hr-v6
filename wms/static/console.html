@@ -11,16 +11,7 @@
 <div id="root"></div>
 <template id="app">
 <div class="layout">
-<nav class="side" id="side">
-  <div class="cap">总览</div><a data-v="dash">看板</a><a data-v="exc">异常中心</a>
-  <div class="cap">入库</div><a data-v="inbound">入库单 / 收货</a><a data-v="unplanned">无预报来货</a><a data-v="putaway">上架任务</a><a data-v="bookings">入仓预约</a><a data-v="yard">月台调度看板</a>
-  <div class="cap">快拆 / 转运</div><a data-v="tl">快拆柜</a><a data-v="tlplans">出库计划</a><a data-v="tlloads">装车记录</a><a data-v="tlstats">统计对比</a>
-  <div class="cap">出库</div><a data-v="orders">订单 / 审单</a><a data-v="waves">波次拣货</a><a data-v="pack">打包复核</a><a data-v="manifest">出库交接</a>
-  <div class="cap">逆向 & 增值</div><a data-v="returns">退货 / 无主件</a><a data-v="vas">增值服务</a>
-  <div class="cap">库存</div><a data-v="stock">库存查询</a><a data-v="invops">移库 / 冻结 / 销毁</a><a data-v="counts">盘点</a><a data-v="flow">盘点差异审核</a><a data-v="replenish">拣货位补货</a><a data-v="locations">库位管理</a><a data-v="reports">库龄 / 效期 / 流水</a>
-  <div class="cap admin-only">计费 & 主数据</div><a data-v="clients" class="admin-only">客户 / 余额</a><a data-v="billing" class="admin-only">费用 / 账单</a><a data-v="prices" class="admin-only">报价 / 物流渠道</a><a data-v="skus">商品资料</a><a data-v="labels">标签 / 打印机</a>
-  <div class="cap">系统 / 集成</div><a data-v="integrations" class="admin-only">物流商 / 平台 / 开放 API</a><a data-v="tasks">ERP 作业指令</a><a data-v="bulk" class="admin-only">批量导入导出</a><a data-v="history">作业记录</a><a data-v="settings" class="admin-only">账号 / ERP / 演示数据</a>
-</nav>
+<nav class="side" id="side"></nav>
 <main id="main"></main>
 </div>
 </template>
@@ -30,6 +21,8 @@
 <script src="/static/sys.js"></script>
 <script src="/static/int.js"></script>
 <script src="/static/yard.js"></script>
+<script src="/static/launch.js"></script>
+<script src="/static/maps.js"></script>
 <script>
 const {$, $$, esc, api, get, post, put, run, table, badge, form, money, dt, uid} = W;
 const S = W.statusMap;
@@ -274,6 +267,8 @@ views.labels = async () => {
   }
 };
 views.integrations = () => INT.page();
+views.home = () => LAUNCH.home();
+views.locmap = () => MAPS.locations();
 views.yard = () => YD.board();
 views.bookings = () => YD.bookings();
 views.locations = () => SYS.locations();
@@ -375,8 +370,7 @@ async function show(v) {
   admin = me.role === 'admin';
   $('#root').innerHTML = $('#app').innerHTML;
   $('#who').textContent = me.display_name + ' · ' + me.role;
-  if (!admin) $$('.admin-only').forEach(x => x.classList.add('hide'));
-  $$('#side a').forEach(a => a.onclick = () => show(a.dataset.v));
+  await LAUNCH.init(admin, show);
   $('#logout').onclick = W.logout;
   $('#scanAll').onkeydown = async e => {
     if (e.key !== 'Enter' || !e.target.value.trim()) return;
@@ -389,7 +383,7 @@ async function show(v) {
     modal('<h3>扫描结果</h3><pre class="mono" style="white-space:pre-wrap">' + esc(JSON.stringify(r, null, 2)) + '</pre>');
   };
   const h = location.hash.slice(1).split('?')[0];
-  show(views[h] ? h : 'dash');
+  show(views[h] ? h : 'home');
 })();
 </script>
 </body>
