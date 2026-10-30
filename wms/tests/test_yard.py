@@ -239,3 +239,41 @@ def test_live_work_board():
     api("PUT", "/api/v2/ui-layout/sla", "gate", json={"layout": {"unload": 60}}, expect=403)
     api("PUT", "/api/v2/ui-layout/sla", json={"layout": None})
     api("GET", "/api/v2/live-work", "client", expect=403)
+
+
+def test_sso_from_hr(monkeypatch):
+    """HR-signed one-time token signs the person in (account follows HR); replay, expiry, wrong secret refused; revoke works."""
+    import jwt as pyjwt
+    import uuid as _uuid
+    secret = "s" * 40
+    monkeypatch.setenv("WMS_SSO_SECRET", secret)
+
+    def token(**kw):
+        base = {"iss": "yb-hr", "aud": SLUG, "sub": "77", "jti": _uuid.uuid4().hex, "iat": datetime.utcnow(),
+                "exp": datetime.utcnow() + timedelta(seconds=60), "name": "Ann Worker", "username": "ann",
+                "role": "worker", "employee_no": "E-77", "target": "pda"}
+        base.update(kw)
+        return pyjwt.encode(base, secret, algorithm="HS256")
+
+    t = token()
+    r = client.get("/sso", params={"t": t})
+    assert r.status_code == 200 and "segen_wms_session" in r.text and "/pda" in r.text
+    session = r.text.split("sessionStorage.setItem('segen_wms_session', \"")[1].split('"')[0]
+    me = client.get("/api/v1/me", headers={"Authorization": "Bearer " + session}).json()
+    assert (me["role"], me["employee_no"], me["display_name"]) == ("worker", "E-77", "Ann Worker")
+    assert client.get("/sso", params={"t": t}).status_code == 401  # one-time
+    expired = pyjwt.encode({"iss": "yb-hr", "aud": SLUG, "sub": "77", "jti": "x1", "iat": datetime.utcnow() - timedelta(minutes=5),
+                            "exp": datetime.utcnow() - timedelta(minutes=4), "role": "worker"}, secret, algorithm="HS256")
+    assert client.get("/sso", params={"t": expired}).status_code == 401
+    forged = pyjwt.encode({"iss": "yb-hr", "aud": SLUG, "sub": "77", "jti": "x2", "iat": datetime.utcnow(),
+                           "exp": datetime.utcnow() + timedelta(seconds=60), "role": "admin"}, "w" * 40, algorithm="HS256")
+    assert client.get("/sso", params={"t": forged}).status_code == 401
+    # role follows HR on the next sign-on; revoke disables the account at once
+    client.get("/sso", params={"t": token(role="admin", target="console")})
+    with main.SessionLocal() as db:
+        u = db.scalar(select(main.User).where(main.User.hr_user_id == "77"))
+        assert (u.role, u.username) == ("admin", "hr:ann")
+    rv = client.post("/api/v2/sso/revoke", json={"token": token(action="revoke")})
+    assert rv.json() == {"revoked": 1}
+    assert client.get("/api/v1/me", headers={"Authorization": "Bearer " + session}).status_code == 401
+    assert client.get("/sso", params={"t": token(role="client")}).status_code == 403  # client needs a client code

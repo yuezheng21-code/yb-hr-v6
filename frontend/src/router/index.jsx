@@ -5,7 +5,7 @@
  */
 
 import {
-  BadgePercent, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
+  BadgePercent, Boxes, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
@@ -21,6 +21,7 @@ export const NAV_ITEMS = [
   { key: 'issue_monitor',   icon: Siren, label: '问题监控',           roles: ['admin','hr','mgr','wh','fin','warehouse_manager','team_leader','operations_director','regional_manager','ceo','chair'] },
   { key: 'work_stats',      icon: ChartColumn, label: '统计看板',     roles: ['admin','hr','mgr','wh','fin','warehouse_manager','team_leader','operations_director','regional_manager','ceo','chair'] },
   { key: 'site_dispatch',   icon: ListChecks, label: '现场派工',         roles: ['admin','hr','mgr','wh','warehouse_manager','team_leader','operations_director','regional_manager'] },
+  { key: 'wms_links',       icon: Boxes, label: '客户仓 WMS',       roles: ['admin','mgr','wh','warehouse_manager','team_leader','operations_director','regional_manager','worker','client'] },
   { key: 'operations',      icon: ClipboardList, labelKey: 'nav.operations',       roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader'] },
   { key: 'containers',      icon: Container, labelKey: 'nav.containers',       roles: ['admin','hr','wh','mgr'] },
   { key: 'staffing',        icon: Users, label: '人员派工', roles: ['admin','hr','mgr','wh','sup'] },

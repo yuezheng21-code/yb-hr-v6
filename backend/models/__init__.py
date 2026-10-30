@@ -50,3 +50,4 @@ from backend.models.relationship_management import (EntityEvaluation, EntityRest
 __all__.extend(["ManagementReport", "ManagementReportRecipient", "ExecutiveBriefing", "EntityEvaluation", "EntityRestriction", "CustomerContractTerms", "CustomerWarehouseProfile", "PartnerComplianceDocument"])
 from backend.models.work_job import LiveIssue, WorkJob, WorkJobMember, WorkSession  # noqa: F401
 from backend.models.clock import ClockQrCode  # noqa: F401
+from backend.models.wms_link import WmsInstance, WmsUserLink  # noqa: F401

@@ -98,6 +98,8 @@ class User(Base):
     employee_no: Mapped[str] = mapped_column(String(80), default="")
     client_code: Mapped[str] = mapped_column(String(100), default="")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # set for accounts that come from the HR system by single sign-on (no own password)
+    hr_user_id: Mapped[str] = mapped_column(String(40), default="", index=True)
 
 
 class SKU(Base):

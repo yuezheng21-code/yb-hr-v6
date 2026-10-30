@@ -611,3 +611,15 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .sd-person.roll { display: inline-flex; align-items: center; gap: 6px; }
 .sd-person .sd-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line2); }
 .sd-person.here .sd-dot { background: var(--ok); }
+
+/* 客户仓 WMS: one card per deployment, three entrances */
+.wl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.wl-card { border: 1px solid var(--line2); border-top: 2px solid var(--tx, var(--ink)); border-radius: 4px; padding: 16px 18px; background: var(--card, transparent); }
+.wl-card.off { opacity: .55; border-top-color: var(--line2); }
+.wl-h { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 14px; }
+.wl-h b { display: block; font-size: 15px; letter-spacing: .02em; }
+.wl-h .tm { font-size: 12px; }
+.wl-tools { display: flex; gap: 6px; }
+.wl-doors { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.wl .ac-tile:disabled { opacity: .28; cursor: not-allowed; }
+.wl .ac-tile:disabled:hover .ac-icon { background: transparent; color: var(--tx, var(--ink)); }

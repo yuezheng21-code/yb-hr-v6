@@ -269,6 +269,9 @@ def update_user(
                    + (f"; role={target.role}" if "role" in update_data else ""))
     db.commit()
     db.refresh(target)
+    if {"is_active", "role", "bound_warehouse", "bound_zone"} & set(update_data):
+        from backend.services.wms_sso import revoke_lost
+        revoke_lost(db, target)  # lost WMS access ends there too
     return _user_dict(target, _employee_link_id(db, target.id))
 
 
@@ -287,6 +290,8 @@ def deactivate_user(
     target.is_active = False
     _audit_account(db, user, "user_deactivated", target)
     db.commit()
+    from backend.services.wms_sso import revoke_everywhere
+    revoke_everywhere(db, target.id)  # client-warehouse WMS accounts end with the HR account
 
 
 @router.post("/users/{user_id}/reset-password")
