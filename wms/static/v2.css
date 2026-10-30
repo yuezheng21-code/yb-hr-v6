@@ -9,7 +9,7 @@ label{display:block;font-size:12px;color:var(--muted);font-weight:600;margin:0 0
 label.chk{display:flex;align-items:center;gap:6px}label.chk input{width:auto;margin:0}
 h2{margin:0 0 14px;font-size:20px;font-weight:650;letter-spacing:.01em}h3{margin:18px 0 10px;font-size:14px;color:#1c2430;letter-spacing:.04em}
 .card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:18px;margin-bottom:16px}
-.login{max-width:400px;margin:10vh auto}.muted{color:var(--muted);font-size:13px}
+.login{max-width:400px;margin:10vh auto;border-radius:2px;border-top:2px solid var(--ink,#1c2430)}.login h2::before{content:"";display:block;width:24px;height:1px;background:#a8864f;margin-bottom:14px}.login .sso{display:block;margin-top:12px;padding:11px;text-align:center;border:1px solid currentColor;color:var(--ink,#1c2430);text-decoration:none;letter-spacing:.03em}.login .sso:hover{background:var(--ink,#1c2430);color:#fff}.muted{color:var(--muted);font-size:13px}
 .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0 12px}
 .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}.bar>input,.bar>select{width:auto;min-width:150px}
 .tbl{overflow:auto;border:1px solid var(--line);border-radius:6px}table{border-collapse:collapse;width:100%;font-size:13px}

@@ -185,6 +185,7 @@ This repository change does not create a Render service or database. Those are s
 HR (yb-hr-v6) is the account source. In HR, an admin adds this deployment under **客户仓 WMS** (address, tenant slug, shared secret); people then enter with one click, without a WMS password.
 
 - Set `WMS_SSO_SECRET` (at least 32 characters) here and enter the same value in HR. Without it, `/sso` is off.
+- Optionally set `WMS_HR_URL` (the HR address, https). The WMS login page then shows **用集团账号登录**, which opens HR at the WMS entrance.
 - HR signs a one-time link valid for 60 seconds (`/sso?t=…`, HS256, issuer `yb-hr`, audience = tenant slug). Each link works once.
 - The first entry creates the WMS user `hr:<username>`, linked by HR user id. Name, role, employee number and client code are refreshed from HR on every entry.
 - Roles: HR admin and warehouse / operations managers → `admin`; team leaders and workers → `worker` (only for the HR warehouse the deployment is assigned to); client accounts only when HR names their client code.
