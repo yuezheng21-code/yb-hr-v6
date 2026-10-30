@@ -125,6 +125,10 @@ Environment for integrations: `WMS_PUBLIC_URL` (OAuth redirect `<url>/api/v2/pla
 
 The carrier and platform adapters follow the providers' published API contracts and are tested against recorded request / response shapes; each still needs a first run with real sandbox credentials before going live.
 
+### Jobs on the HR live board
+
+Our WMS is one of the job sources of the HR live board (the others: jobs a site manager creates in HR, a client's system). Every integration round (60 s) the warehouse's active work — inbound being received, transload containers being unloaded, pick waves — plus work finished in the last day is sent to HR's `/api/v1/work-jobs/ingest` with the warehouse's ERP key (URL derived from `ERP_INGEST_URL`, or `HR_JOBS_URL`); only changed jobs are resent. HR upserts by reference, takes the quantity from our scans and closes the job when the work is finished here. Who works on a job and for how long is recorded in HR (site manager assigns, workers start / pause on their phone). Only work fields are sent: document number, planned and scanned quantity, status — no customer names, SKUs, addresses or notes. Pay records for this work keep coming from the scan feed (`/ops/ingest`); closing a WMS job does not create them a second time.
+
 ### Inbound booking (入仓预约) and dock scheduling (月台调度)
 
 Two separate processes, linked on the day:

@@ -10,22 +10,26 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 import json
 import math
+import secrets as _secrets
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.middleware.auth import get_current_user
-from backend.models.clock import ClockEvent
+from backend.models.clock import ClockEvent, ClockQrCode
 from backend.models.employee import Employee
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.models.domain import WorkAssignment
 from backend.schemas.clock import ClockPunchIn
-from backend.services.access import business_date, effective_warehouse_codes, require_permission, scoped_employee_related
+from backend.services.access import (business_date, effective_warehouse_codes, require_permission, require_warehouse_scope,
+                                     scoped_employee_related)
 
 router = APIRouter(prefix="/api/v1/clock", tags=["clock"])
 
@@ -231,6 +235,14 @@ def clock_punch(
     assignments = _active_assignments(db, employee, now.date())
     requested_code = body.warehouse_code.strip().upper() if body.warehouse_code else None
     warehouse, distance_m = _resolve_clock_warehouse(db, employee, latitude, longitude, requested_code, now.date())
+    return _punch(db, employee, body.clock_type, warehouse, assignments, now,
+                  latitude=latitude, longitude=longitude, accuracy_m=accuracy_m, distance_m=distance_m, method="gps")
+
+
+def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehouse, assignments: list, now: datetime, *,
+           latitude: Optional[float], longitude: Optional[float], accuracy_m: Optional[float], distance_m: Optional[float],
+           method: str) -> dict:
+    """Shared by GPS and QR clocking: sequence checks, night shifts, assignment link; clocking out ends open work."""
     last_event = db.scalar(
         select(ClockEvent)
         .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
@@ -239,15 +251,15 @@ def clock_punch(
     if last_event is None:
         # Night shift: clocked in yesterday evening, clocking out after midnight.
         last_event = _open_previous_day_in(db, employee.id, now)
-    shift_date = last_event.work_date if (body.clock_type == "out" and last_event and last_event.clock_type == "in") else now.date()
+    shift_date = last_event.work_date if (clock_type == "out" and last_event and last_event.clock_type == "in") else now.date()
     expected_type = "out" if last_event and last_event.clock_type == "in" else "in"
-    if body.clock_type != expected_type:
+    if clock_type != expected_type:
         expected_label = "下班" if expected_type == "out" else "上班"
         raise HTTPException(409, f"当前打卡顺序无效，请先进行{expected_label}打卡")
-    if body.clock_type == "out" and last_event and last_event.warehouse_code != warehouse.code:
+    if clock_type == "out" and last_event and last_event.warehouse_code != warehouse.code:
         raise HTTPException(409, "下班打卡仓库必须与本次上班打卡仓库一致，请先在原仓库下班")
 
-    if body.clock_type == "in":
+    if clock_type == "in":
         matching = [row for row in assignments if row.warehouse_code.upper() == warehouse.code.upper()]
         assignment = sorted(matching, key=lambda row: (row.effective_from, row.id), reverse=True)[0] if matching else None
     else:
@@ -257,7 +269,7 @@ def clock_punch(
         employee_id=employee.id,
         emp_name=employee.name,
         work_date=shift_date,
-        clock_type=body.clock_type,
+        clock_type=clock_type,
         clock_time=now.strftime("%H:%M:%S"),
         warehouse_code=warehouse.code,
         work_assignment_id=assignment.id if assignment else None,
@@ -266,10 +278,16 @@ def clock_punch(
         longitude=longitude,
         accuracy_m=accuracy_m,
         distance_m=distance_m,
+        clock_method=method,
         created_at=now.astimezone(timezone.utc).replace(tzinfo=None),
     )
     db.add(event)
+    if clock_type == "out":
+        from backend.services.work_jobs import end_open_sessions
+        end_open_sessions(db, employee.id, "clock_out")
     db.commit()
+    from backend.services.live_issues import invalidate
+    invalidate()
     db.refresh(event)
     return _event_dict(event)
 
@@ -308,3 +326,133 @@ def list_clock_records(
         stmt = stmt.where(ClockEvent.employee_id == employee_id)
     rows = db.execute(stmt.offset(skip).limit(limit)).all()
     return [_event_dict(event, employee=employee) for event, employee in rows]
+
+
+# ── fixed site QR codes ──────────────────────────────────────────────────────
+# A printed QR at the site entrance opens <app>/clock?qr=<token> on the worker's phone (logged in
+# with their own account); confirming clocks them in or out there. If the phone also shares its
+# position and the warehouse has coordinates, a position outside the fence is refused.
+
+
+QR_ADMIN_ROLES = {"admin", "hr", "mgr", "wh", "warehouse_manager", "operations_director", "regional_manager"}
+
+
+def _qr(db: Session, token: str) -> ClockQrCode:
+    row = db.scalar(select(ClockQrCode).where(ClockQrCode.token == (token or "").strip(), ClockQrCode.active.is_(True)))
+    if row is None:
+        raise HTTPException(404, "二维码无效或已停用，请联系驻仓经理")
+    return row
+
+
+def _next_type(db: Session, employee: Employee, now: datetime) -> str:
+    last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
+                     .order_by(ClockEvent.id.desc())) or _open_previous_day_in(db, employee.id, now)
+    return "out" if last and last.clock_type == "in" else "in"
+
+
+@router.get("/qr/{token}")
+def qr_info(token: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """What scanning this code will do for the signed-in worker (shown before they confirm)."""
+    code = _qr(db, token)
+    employee = _resolve_employee(user, db)
+    warehouse = db.scalar(select(Warehouse).where(Warehouse.code == code.warehouse_code))
+    return {"warehouse_code": code.warehouse_code, "warehouse_name": warehouse.name if warehouse else code.warehouse_code,
+            "label": code.label, "next": _next_type(db, employee, datetime.now(OPERATIONAL_TIMEZONE)),
+            "employee": employee.name}
+
+
+class QrPunchIn(BaseModel):
+    token: str = Field(min_length=8, max_length=64)
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    accuracy_m: Optional[float] = None
+
+
+@router.post("/qr")
+def qr_punch(body: QrPunchIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    code = _qr(db, body.token)
+    employee = _resolve_employee(user, db, lock=True)
+    now = datetime.now(OPERATIONAL_TIMEZONE)
+    clock_type = _next_type(db, employee, now)
+    if employee.leave_date and employee.leave_date < now.date() and clock_type == "in":
+        raise HTTPException(403, "劳动关系已结束，不能再打卡上班")
+    warehouse = db.scalar(select(Warehouse).where(Warehouse.code == code.warehouse_code, Warehouse.status == "active"))
+    if warehouse is None:
+        raise HTTPException(409, "该仓库已停用")
+    assignments = _active_assignments(db, employee, now.date())
+    allowed = _assigned_warehouse_codes(employee) | {a.warehouse_code.upper() for a in assignments}
+    if warehouse.code.upper() not in allowed:
+        raise HTTPException(403, f"你没有被分配到 {warehouse.code}，不能在这里打卡")
+    latitude = longitude = accuracy_m = distance_m = None
+    method = "qr"
+    if body.latitude is not None and body.longitude is not None:
+        latitude, longitude = float(body.latitude), float(body.longitude)
+        accuracy_m = float(body.accuracy_m) if body.accuracy_m is not None else None
+        if warehouse.latitude is not None and warehouse.longitude is not None:
+            distance_m = _distance_m(latitude, longitude, float(warehouse.latitude), float(warehouse.longitude))
+            slack = (warehouse.clock_radius_m or 1000) + min(accuracy_m or 0, MAX_LOCATION_ACCURACY_M)
+            if distance_m > slack:
+                raise HTTPException(403, f"当前位置距离 {warehouse.code} 约 {round(distance_m)} 米，不在打卡范围内")
+            method = "qr_gps"
+    result = _punch(db, employee, clock_type, warehouse, assignments, now, latitude=latitude, longitude=longitude,
+                    accuracy_m=accuracy_m, distance_m=distance_m, method=method)
+    return {**result, "warehouse_name": warehouse.name}
+
+
+class QrCodeIn(BaseModel):
+    warehouse_code: str = Field(min_length=1, max_length=10)
+    label: str = Field(default="", max_length=80)
+
+
+def _qr_admin(user: User) -> None:
+    if user.role not in QR_ADMIN_ROLES:
+        raise HTTPException(403, "只有驻仓经理及授权管理人员可以管理打卡二维码")
+
+
+@router.get("/qr-codes")
+def list_qr_codes(warehouse_code: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _qr_admin(user)
+    code = require_warehouse_scope(db, user, warehouse_code)
+    rows = db.scalars(select(ClockQrCode).where(ClockQrCode.warehouse_code == code).order_by(ClockQrCode.id.desc())).all()
+    return [{"id": r.id, "warehouse_code": r.warehouse_code, "label": r.label, "active": r.active, "token": r.token,
+             "created_by": r.created_by, "created_at": r.created_at.isoformat() if r.created_at else None} for r in rows]
+
+
+@router.post("/qr-codes", status_code=201)
+def create_qr_code(body: QrCodeIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _qr_admin(user)
+    code = require_warehouse_scope(db, user, body.warehouse_code)
+    row = ClockQrCode(warehouse_code=code, label=body.label.strip() or "入口", token=_secrets.token_urlsafe(18),
+                      created_by=user.display_name or user.username)
+    db.add(row)
+    db.commit()
+    return {"id": row.id, "warehouse_code": row.warehouse_code, "label": row.label, "active": True, "token": row.token}
+
+
+@router.post("/qr-codes/{qr_id}/deactivate")
+def deactivate_qr_code(qr_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """A code that was photographed or replaced stops working at once; print a new one."""
+    _qr_admin(user)
+    row = db.get(ClockQrCode, qr_id)
+    if row is None:
+        raise HTTPException(404, "二维码不存在")
+    require_warehouse_scope(db, user, row.warehouse_code)
+    row.active = False
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/qr-codes/{qr_id}/png")
+def qr_code_png(qr_id: int, request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    import io
+    import qrcode
+    _qr_admin(user)
+    row = db.get(ClockQrCode, qr_id)
+    if row is None:
+        raise HTTPException(404, "二维码不存在")
+    require_warehouse_scope(db, user, row.warehouse_code)
+    origin = request.headers.get("origin") or str(request.base_url).rstrip("/")
+    img = qrcode.make(f"{origin}/clock?qr={row.token}", box_size=12, border=2)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return Response(buf.getvalue(), media_type="image/png")

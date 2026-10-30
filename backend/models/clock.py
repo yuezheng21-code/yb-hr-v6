@@ -1,7 +1,7 @@
 from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
-from sqlalchemy import String, Integer, Float, Date, ForeignKey
+from sqlalchemy import Boolean, String, Integer, Float, Date, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.database import Base
 
@@ -26,4 +26,19 @@ class ClockEvent(Base):
     longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     accuracy_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     distance_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # gps = geofence; qr = fixed site QR (qr_gps when the phone also sent a position inside the fence)
+    clock_method: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class ClockQrCode(Base):
+    """Fixed QR code posted at a site; scanning it with the logged-in phone clocks in or out there."""
+    __tablename__ = "clock_qr_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    warehouse_code: Mapped[str] = mapped_column(String(10), ForeignKey("warehouses.code"), nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())

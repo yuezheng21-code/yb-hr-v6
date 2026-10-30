@@ -56,10 +56,15 @@ import WarehouseTerminal from './pages/WarehouseTerminal.jsx';
 import PermissionDelegation from './pages/PermissionDelegation.jsx';
 import AppCenter from './pages/AppCenter.jsx';
 import OrgChart from './pages/OrgChart.jsx';
+import LiveBoard from './pages/LiveBoard.jsx';
+import SiteDispatch from './pages/SiteDispatch.jsx';
+import IssueMonitor from './pages/IssueMonitor.jsx';
+import WorkStats from './pages/WorkStats.jsx';
+import QrClock from './components/QrClock.jsx';
 import RelationNetwork from './pages/RelationNetwork.jsx';
 
 const PATH_TO_KEY = {
-  '/': 'dashboard', '/apps': 'apps', '/org-chart': 'org_chart', '/relation-network': 'relation_network', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
+  '/': 'dashboard', '/apps': 'apps', '/live-board': 'live_board', '/site-dispatch': 'site_dispatch', '/issue-monitor': 'issue_monitor', '/work-stats': 'work_stats', '/org-chart': 'org_chart', '/relation-network': 'relation_network', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
   '/schedules': 'schedules', '/clock': 'clock', '/settlements': 'settlements',
   '/containers': 'containers', '/quotations': 'quotations', '/cost-calc': 'cost_calc',
   '/referrals': 'referrals',
@@ -105,8 +110,16 @@ export default function App() {
     );
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const qrParam = new URLSearchParams(location.search).get('qr');
+  useEffect(() => {
+    if (qrParam) { try { sessionStorage.setItem('pending_qr', qrParam); } catch { /* storage unavailable */ } }
+  }, [qrParam]);
+
   const onLogin = (tk, u) => {
     setAuth(tk, u);
+    let pendingQr = null;
+    try { pendingQr = sessionStorage.getItem('pending_qr'); } catch { /* storage unavailable */ }
+    if (pendingQr) { navigate('/clock?qr=' + encodeURIComponent(pendingQr)); return; }
     navigate(u.role === 'worker' ? '/worker' : u.role === 'wh' ? '/warehouse-terminal' : u.role === 'client' ? '/client-bi' : u.role === 'admin' ? '/apps' : ['ceo','chair','operations_director'].includes(u.role) ? '/executive' : '/');
   };
 
@@ -145,6 +158,12 @@ export default function App() {
     );
   }
 
+  // Site QR scanned with the phone camera: confirm clock-in / clock-out, then go to the worker's jobs.
+  if (location.pathname === '/clock' && qrParam) {
+    const done = () => { try { sessionStorage.removeItem('pending_qr'); } catch { /* ignore */ } navigate(user.role === 'worker' ? '/my-jobs' : '/'); };
+    return <div style={{ minHeight: '100dvh', background: 'var(--bg)', padding: 16 }}><QrClock token={token} qr={qrParam} onDone={done} onCancel={done} /></div>;
+  }
+
   if (user.role === 'worker' && location.pathname !== '/clock') {
     return <WorkerMobilePortal token={token} user={user} onLogout={onLogout} />;
   }
@@ -181,6 +200,10 @@ export default function App() {
         <Route path="/delivery-setup" element={<ProtectedRoute><DeliverySetup {...props} /></ProtectedRoute>} />
         <Route path="/staffing" element={<ProtectedRoute><StaffingAssignments {...props} /></ProtectedRoute>} />
         <Route path="/relation-network" element={<ProtectedRoute><RelationNetwork {...props} /></ProtectedRoute>} />
+        <Route path="/live-board" element={<ProtectedRoute><LiveBoard {...props} /></ProtectedRoute>} />
+        <Route path="/issue-monitor" element={<ProtectedRoute><IssueMonitor {...props} /></ProtectedRoute>} />
+        <Route path="/work-stats" element={<ProtectedRoute><WorkStats {...props} /></ProtectedRoute>} />
+        <Route path="/site-dispatch" element={<ProtectedRoute><SiteDispatch {...props} /></ProtectedRoute>} />
         <Route path="/org-chart" element={<ProtectedRoute><OrgChart {...props} /></ProtectedRoute>} />
         <Route path="/apps" element={<ProtectedRoute><AppCenter {...props} keyToPath={KEY_TO_PATH} /></ProtectedRoute>} />
         <Route path="/my-payslips" element={<ProtectedRoute><MyPayslips {...props} /></ProtectedRoute>} />

@@ -1,0 +1,81 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Maximize2 } from 'lucide-react';
+import { api } from '../services/api.js';
+import { useToast } from '../context/ToastContext.jsx';
+
+const ago = iso => { const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)} 小时 ${m % 60} 分`; };
+
+/** 问题监控: every problem found on the live data, worst first; acknowledge, assign, resolve. */
+export default function IssueMonitor({ token }) {
+  const toast = useToast();
+  const [rows, setRows] = useState(null);
+  const [tab, setTab] = useState('open');
+  const [screen, setScreen] = useState(false);
+  const [filter, setFilter] = useState({ wh: '', cat: '' });
+  const box = useRef(null);
+
+  const load = useCallback(() => api(`/api/v1/work-jobs/issues?status=${tab}${screen ? '&screen=1' : ''}`, { token })
+    .then(setRows).catch(e => toast(e.message, 'err')), [token, tab, screen]);
+  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+
+  const act = async (row, action) => {
+    const body = { action };
+    if (action === 'assign') { const owner = window.prompt('交给谁处理？'); if (!owner) return; body.owner = owner; }
+    if (action === 'resolve') { const note = window.prompt('怎么处理的？'); if (!note) return; body.note = note; }
+    try { await api(`/api/v1/work-jobs/issues/${row.id}`, { method: 'POST', token, body }); load(); } catch (e) { toast(e.message, 'err'); }
+  };
+  const toggleScreen = () => {
+    if (document.fullscreenElement) { document.exitFullscreen(); setScreen(false); } else { box.current?.requestFullscreen?.(); setScreen(true); }
+  };
+
+  if (!rows) return <div className="tm">加载中…</div>;
+  const cats = [...new Map(rows.map(r => [r.category, r.category_label])).entries()];
+  const whs = [...new Set(rows.map(r => r.warehouse_code).filter(Boolean))].sort();
+  const shown = rows.filter(r => (!filter.wh || r.warehouse_code === filter.wh) && (!filter.cat || r.category === filter.cat));
+  const open = rows.filter(r => r.status === 'open');
+  return (
+    <div className={`mz im${screen ? ' im-screen' : ''}`} ref={box}>
+      <div className="ab" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+        <div><h2 style={{ margin: 0 }}>问题监控</h2><div className="tm" style={{ marginTop: 6 }}>每 15 秒检查：超时、停滞、无人开工、在岗未作业、工时上限、漏打卡、数据中断。原因消失会自动关闭；15 分钟没人认领会通知驻仓经理，45 分钟升级到区域经理。</div></div>
+        <div className="ab" style={{ gap: 8 }}>
+          <button className={`mz-btn mz-btn-s${tab === 'open' ? ' mz-btn-p' : ''}`} onClick={() => setTab('open')}>进行中</button>
+          <button className={`mz-btn mz-btn-s${tab === 'closed' ? ' mz-btn-p' : ''}`} onClick={() => setTab('closed')}>今天已关闭</button>
+          <button className="mz-btn mz-btn-s" onClick={toggleScreen}><Maximize2 size={14} /> 大屏（隐藏姓名）</button>
+        </div>
+      </div>
+
+      {tab === 'open' && <div className="lb-kpis">
+        <div className={rows.some(r => r.severity === 'bad') ? 'bad' : ''}><span>严重</span><b>{rows.filter(r => r.severity === 'bad').length}</b></div>
+        <div className={rows.some(r => r.severity === 'warn') ? 'warn' : ''}><span>警告</span><b>{rows.filter(r => r.severity === 'warn').length}</b></div>
+        <div className={open.length ? 'warn' : ''}><span>没人认领</span><b>{open.length}</b></div>
+        <div className={rows.some(r => r.escalation) ? 'bad' : ''}><span>已升级</span><b>{rows.filter(r => r.escalation).length}</b></div>
+        <div><span>处理中</span><b>{rows.filter(r => r.status === 'acked').length}</b></div>
+      </div>}
+
+      <div className="im-filters">
+        <button className={`sd-person${!filter.cat ? ' on' : ''}`} onClick={() => setFilter(f => ({ ...f, cat: '' }))}>全部类型</button>
+        {cats.map(([k, label]) => <button key={k} className={`sd-person${filter.cat === k ? ' on' : ''}`} onClick={() => setFilter(f => ({ ...f, cat: f.cat === k ? '' : k }))}>{label} {rows.filter(r => r.category === k).length}</button>)}
+        {whs.length > 1 && <select className="mz-select" value={filter.wh} onChange={e => setFilter(f => ({ ...f, wh: e.target.value }))}><option value="">全部仓库</option>{whs.map(w => <option key={w} value={w}>{w}</option>)}</select>}
+      </div>
+
+      {!shown.length && <div className="mz-empty">{tab === 'open' ? '现在没有问题' : '今天还没有关闭的问题'}</div>}
+      <div className="im-list">
+        {shown.map(r => (
+          <div key={r.id} className={`im-row sev-${r.severity} st-${r.status}`}>
+            <div className="im-main">
+              <div className="im-h"><span className={`mj-tag ${r.severity === 'bad' ? 'bad' : 'warn'}`}>{r.category_label}</span><b>{r.title}</b>
+                {r.escalation > 0 && <span className="mj-tag bad">已升级{r.escalation > 1 ? ' ×2' : ''}</span>}{r.status === 'acked' && <span className="mj-tag ok">处理中</span>}</div>
+              <div className="tm">{[r.warehouse_code, r.person, r.detail].filter(Boolean).join(' · ')}</div>
+              <div className="tm">{tab === 'open' ? `已持续 ${ago(r.first_seen)}` : `${r.status === 'auto_closed' ? '自动关闭' : '已处理'} · ${r.closed_by || ''}`}{r.owner ? ` · 负责人 ${r.owner}` : ''}{r.acked_by ? ` · ${r.acked_by} 认领` : ''}{r.note ? ` · ${r.note}` : ''}</div>
+            </div>
+            {tab === 'open' && !screen && <div className="im-actions">
+              {r.status === 'open' && <button className="mz-btn mz-btn-s" onClick={() => act(r, 'ack')}>认领</button>}
+              <button className="mz-btn mz-btn-s" onClick={() => act(r, 'assign')}>指派</button>
+              <button className="mz-btn mz-btn-s mz-btn-p" onClick={() => act(r, 'resolve')}>处理完</button>
+            </div>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

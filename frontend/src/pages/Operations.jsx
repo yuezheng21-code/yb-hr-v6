@@ -647,13 +647,14 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
 function TypesTab({ token, types, meta, canConfig, reloadTypes }) {
   const showToast = useToast();
   const [form, setForm] = useState(null);
-  const empty = { code: '', name: '', name_de: '', category: 'picking', unit: '件', client: '', warehouse_code: '', standard_uph: 0, piece_rate: 0, client_rate: 0, keywords: '', is_active: true };
+  const empty = { code: '', name: '', name_de: '', category: 'picking', unit: '件', client: '', warehouse_code: '', standard_uph: 0, sla_minutes: '', piece_rate: 0, client_rate: 0, keywords: '', is_active: true };
 
   const save = async () => {
     try {
       const body = { ...form };
       ['standard_uph', 'piece_rate', 'client_rate'].forEach(k => { body[k] = parseFloat(body[k]) || 0; });
       ['client', 'warehouse_code', 'name_de', 'keywords'].forEach(k => { if (!body[k]) body[k] = null; });
+      body.sla_minutes = parseInt(body.sla_minutes, 10) || null;
       if (form.id) await api(`/api/v1/ops/types/${form.id}`, { method: 'PUT', body, token });
       else await api('/api/v1/ops/types', { method: 'POST', body, token });
       setForm(null); reloadTypes(); showToast('已保存');
@@ -716,6 +717,8 @@ function TypesTab({ token, types, meta, canConfig, reloadTypes }) {
               <input className="fi" value={form.warehouse_code} onChange={e => setForm({ ...form, warehouse_code: e.target.value.toUpperCase() })} /></div>
             <div className="fg"><label className="fl">标准UPH（{form.unit}/人·时）</label>
               <input className="fi" type="number" step="any" value={form.standard_uph} onChange={e => setForm({ ...form, standard_uph: e.target.value })} /></div>
+            <div className="fg"><label className="fl">时效（分钟，开工起算；空 = 不限）</label>
+              <input className="fi" type="number" min="1" value={form.sla_minutes ?? ''} onChange={e => setForm({ ...form, sla_minutes: e.target.value })} placeholder="如 20GP 卸柜 120" /></div>
             <div className="fg"><label className="fl">员工计件单价 €/{form.unit}</label>
               <input className="fi" type="number" step="any" value={form.piece_rate} onChange={e => setForm({ ...form, piece_rate: e.target.value })} /></div>
             <div className="fg"><label className="fl">客户结算单价 €/{form.unit}</label>

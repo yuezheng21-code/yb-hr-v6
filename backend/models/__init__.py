@@ -48,3 +48,5 @@ from backend.models.management_reporting import ManagementReport, ManagementRepo
 from backend.models.executive import ExecutiveBriefing  # noqa: F401
 from backend.models.relationship_management import (EntityEvaluation, EntityRestriction, CustomerContractTerms, CustomerWarehouseProfile, PartnerComplianceDocument)  # noqa: F401
 __all__.extend(["ManagementReport", "ManagementReportRecipient", "ExecutiveBriefing", "EntityEvaluation", "EntityRestriction", "CustomerContractTerms", "CustomerWarehouseProfile", "PartnerComplianceDocument"])
+from backend.models.work_job import LiveIssue, WorkJob, WorkJobMember, WorkSession  # noqa: F401
+from backend.models.clock import ClockQrCode  # noqa: F401

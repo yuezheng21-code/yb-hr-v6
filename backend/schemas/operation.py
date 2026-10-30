@@ -13,6 +13,7 @@ class OperationTypeIn(BaseModel):
     client: Optional[str] = None
     warehouse_code: Optional[str] = None
     standard_uph: float = 0.0
+    sla_minutes: Optional[int] = Field(default=None, gt=0, le=7 * 24 * 60)
     piece_rate: float = 0.0
     client_rate: float = 0.0
     keywords: Optional[str] = None
@@ -28,6 +29,7 @@ class OperationTypeUpdate(BaseModel):
     client: Optional[str] = None
     warehouse_code: Optional[str] = None
     standard_uph: Optional[float] = None
+    sla_minutes: Optional[int] = Field(default=None, gt=0, le=7 * 24 * 60)
     piece_rate: Optional[float] = None
     client_rate: Optional[float] = None
     keywords: Optional[str] = None
