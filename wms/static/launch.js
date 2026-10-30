@@ -4,7 +4,7 @@
   const {$, $$, esc, get, put, run} = W;
   // [view, label, icon, adminOnly]
   const MODULES = [
-    ['总览', [['home', '应用中心', 'layout-grid'], ['dash', '数据看板', 'chart-column'], ['exc', '异常中心', 'triangle-alert']]],
+    ['总览', [['home', '应用中心', 'layout-grid'], ['live', '实时作业看板', 'chart-line'], ['dash', '数据看板', 'chart-column'], ['exc', '异常中心', 'triangle-alert']]],
     ['入库', [['bookings', '入仓预约', 'calendar-clock'], ['yard', '月台实时监控', 'truck'], ['inbound', '入库单 / 收货', 'package-plus'], ['unplanned', '无预报来货', 'circle-help'], ['putaway', '上架任务', 'arrow-up-to-line']]],
     ['快拆 / 转运', [['tl', '快拆柜', 'container'], ['tlplans', '出库计划', 'route'], ['tlloads', '装车记录', 'forklift'], ['tlstats', '统计对比', 'chart-line']]],
     ['出库', [['orders', '订单 / 审单', 'clipboard-list'], ['waves', '波次拣货', 'shopping-cart'], ['pack', '打包复核', 'package-check'], ['manifest', '出库交接', 'handshake']]],

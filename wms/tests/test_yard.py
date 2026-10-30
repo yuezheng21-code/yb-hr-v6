@@ -212,3 +212,30 @@ def test_hr_job_push(monkeypatch):
         db.commit()
         hrjobs.push_jobs(db, tenant)
         assert next(j for j in sent[-1][1]["jobs"] if j["reference_no"] == "MSKU1234565")["status"] == "done"
+
+
+def test_live_work_board():
+    """Documents in progress with progress against the time limit and operators scanning (a count)."""
+    from ext.models import InboundLine, InboundOrder
+    with main.SessionLocal() as db:
+        tenant = db.scalar(select(main.Tenant).where(main.Tenant.slug == SLUG))
+        sku = db.scalar(select(main.SKU).where(main.SKU.tenant_id == tenant.id, main.SKU.sku == "Y-A"))
+        asn = InboundOrder(tenant_id=tenant.id, asn_no="ASN-LIVE-1", client_code="YC1", inbound_type="container", container_no="TGHU1234567",
+                           status="receiving", arrived_at=main.utcnow() - timedelta(hours=4))
+        db.add(asn)
+        db.flush()
+        db.add(InboundLine(inbound_id=asn.id, sku_id=sku.id, sku="Y-A", expected_qty=200, received_qty=50))
+        db.add(main.Operation(tenant_id=tenant.id, external_ref="live-test-1", actor_id="x", employee_no="G-1", action="receipt",
+                              sku="Y-A", quantity=5, doc_ref="ASN-LIVE-1", occurred_at=main.utcnow() - timedelta(minutes=3)))
+        db.commit()
+    d = api("GET", "/api/v2/live-work", "gate")
+    c = next(x for x in d["cards"] if x["ref"] == "ASN-LIVE-1")
+    assert (c["lane"], c["planned_qty"], c["done_qty"], c["operators"], c["risk"]) == ("unload", 200, 50, 1, "overdue")  # 4 h > 180 min
+    assert "employee_no" not in str(c) and "G-1" not in str(c)
+    assert d["kpi"]["active_operators"] >= 1 and d["kpi"]["overdue"] >= 1
+    api("PUT", "/api/v2/ui-layout/sla", json={"layout": {"unload": 300}})
+    assert next(x for x in api("GET", "/api/v2/live-work", "gate")["cards"] if x["ref"] == "ASN-LIVE-1")["risk"] != "overdue"
+    api("PUT", "/api/v2/ui-layout/sla", json={"layout": {"unload": 1}}, expect=400)
+    api("PUT", "/api/v2/ui-layout/sla", "gate", json={"layout": {"unload": 60}}, expect=403)
+    api("PUT", "/api/v2/ui-layout/sla", json={"layout": None})
+    api("GET", "/api/v2/live-work", "client", expect=403)
