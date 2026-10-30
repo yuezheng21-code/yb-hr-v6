@@ -18,6 +18,8 @@ export default function SiteDispatch({ token }) {
   const [form, setForm] = useState(EMPTY);
   const [qrs, setQrs] = useState([]);
   const [showQr, setShowQr] = useState(false);
+  const [picked, setPicked] = useState([]);
+  const [rollAt, setRollAt] = useState('');
 
   useEffect(() => {
     api('/api/v1/warehouses?status=active', { token }).then(list => { setWarehouses(list); if (list[0]) setWh(w => w || list[0].code); }).catch(e => toast(e.message, 'err'));
@@ -28,7 +30,8 @@ export default function SiteDispatch({ token }) {
     api(`/api/v1/work-jobs?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setJobs).catch(e => toast(e.message, 'err'));
   }, [wh, token]);
   useEffect(() => { load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
-  useEffect(() => { if (wh) api(`/api/v1/work-jobs/people?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setPeople).catch(() => setPeople([])); }, [wh, token]);
+  const loadPeople = useCallback(() => { if (wh) api(`/api/v1/work-jobs/people?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setPeople).catch(() => setPeople([])); }, [wh, token]);
+  useEffect(() => { loadPeople(); setPicked([]); }, [loadPeople]);
   const loadQr = useCallback(() => wh && api(`/api/v1/clock/qr-codes?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setQrs).catch(() => {}), [wh, token]);
   useEffect(() => { if (showQr) loadQr(); }, [showQr, loadQr]);
 
@@ -47,6 +50,43 @@ export default function SiteDispatch({ token }) {
       toast('任务已创建，工人手机上可以看到', 'ok');
       load();
     } catch (e) { toast(e.message, 'err'); }
+  };
+  // Results that list who worked and who was refused (roll call, crew actions).
+  const report = (r, verb) => {
+    const ok = (r.done || []).map(d => d.name).join('、');
+    const bad = (r.failed || []).map(f => `${f.name || f.employee_id}：${f.error}`).join('\n');
+    if (ok) toast(`${verb}：${ok}`, 'ok');
+    if (bad) window.alert(`未完成：\n${bad}`);
+  };
+  const rollCall = async (clockType) => {
+    if (!picked.length) { toast('先勾选人员', 'err'); return; }
+    try {
+      report(await api('/api/v1/clock/roll-call', { method: 'POST', token, body: { warehouse_code: wh, employee_ids: picked, clock_type: clockType, at: rollAt || null } }),
+        clockType === 'in' ? '已代为上班打卡' : '已代为下班打卡');
+      setPicked([]); loadPeople(); load();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const crew = async (job, action) => {
+    const ids = (job.members || []).map(m => m.employee_id);
+    if (!ids.length) { toast('先给任务加人', 'err'); return; }
+    const body = { action, employee_ids: ids };
+    if (action === 'pause') {
+      const reasons = { wait_goods: '等货', wait_truck: '等车 / 等柜', equipment: '设备故障', break: '休息', other_job: '调去别的任务', waiting_instruction: '等指令', other: '其他' };
+      const pick = window.prompt(`暂停原因（输入编号）：\n${Object.values(reasons).map((r, i) => `${i + 1}. ${r}`).join('\n')}`, '1');
+      const key = Object.keys(reasons)[Number(pick) - 1];
+      if (!key) return;
+      body.reason = key;
+      const q = window.prompt(`这段全组完成了多少${job.unit || ''}？（没有可留空）`, '');
+      if (q) body.qty = Number(q);
+    }
+    if (action === 'record') {
+      const start = window.prompt('补录：开始时间（HH:MM，今天）', ''); if (!start) return;
+      const end = window.prompt('补录：结束时间（HH:MM）', ''); if (!end) return;
+      const q = window.prompt(`这段全组完成了多少${job.unit || ''}？（没有可留空）`, '');
+      Object.assign(body, { start_at: start, end_at: end, qty: q ? Number(q) : null });
+    }
+    try { report(await api(`/api/v1/work-jobs/${job.id}/crew`, { method: 'POST', token, body }), { start: '已开工', pause: '已暂停', record: '已补录' }[action]); load(); }
+    catch (e) { toast(e.message, 'err'); }
   };
   const call = async (path, body, msg) => {
     try { await api(path, { method: 'POST', token, body: body || {} }); if (msg) toast(msg, 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
@@ -88,6 +128,25 @@ export default function SiteDispatch({ token }) {
           {!qrs.length && <div className="tm">还没有二维码</div>}
         </div>
       )}
+
+      <div className="mz-card" style={{ padding: 14, marginBottom: 14 }}>
+        <div className="ab" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <div><b>今日点名</b><div className="tm">没有手机的工人由组长代为上下班打卡；记录会写明是谁代打的，工人在工时单里能看到并可以提出异议。</div></div>
+          <div className="ab" style={{ gap: 6 }}>
+            <input className="mz-input" type="time" value={rollAt} onChange={e => setRollAt(e.target.value)} title="留空 = 现在；最多补 3 小时内" style={{ width: 120 }} />
+            <button className="mz-btn mz-btn-s" onClick={() => rollCall('in')}>勾选的人 上班</button>
+            <button className="mz-btn mz-btn-s" onClick={() => rollCall('out')}>勾选的人 下班</button>
+          </div>
+        </div>
+        <div className="sd-people" style={{ marginTop: 10 }}>{sitePeople.map(p => (
+          <button key={p.id} type="button" className={`sd-person roll${picked.includes(p.id) ? ' on' : ''}${p.on_site ? ' here' : ''}`}
+                  onClick={() => setPicked(x => x.includes(p.id) ? x.filter(i => i !== p.id) : [...x, p.id])}
+                  title={p.on_site ? `${p.since} 上班${p.recorded_by ? `（${p.recorded_by} 代打）` : ''}` : p.on_site_elsewhere ? `在 ${p.on_site_elsewhere} 上班` : '今天未上班'}>
+            <i className="sd-dot" />{p.name}{p.on_site ? ` · ${p.since}` : p.on_site_elsewhere ? ` · 在${p.on_site_elsewhere}` : ''}
+          </button>
+        ))}</div>
+        <div className="tm" style={{ marginTop: 6 }}>绿点 = 今天已在本仓上班 · 已上班 {sitePeople.filter(p => p.on_site).length} / {sitePeople.length}</div>
+      </div>
 
       <div className="mz-card" style={{ padding: 14, marginBottom: 14 }}>
         <b>新任务</b>
@@ -133,6 +192,9 @@ export default function SiteDispatch({ token }) {
               <UserPlus size={14} className="tm" />
             </div>
             <div className="ab" style={{ gap: 6, marginTop: 8 }}>
+              <button className="mz-btn mz-btn-s" onClick={() => crew(j, 'start')}>全组开工</button>
+              <button className="mz-btn mz-btn-s" onClick={() => crew(j, 'pause')}>全组暂停</button>
+              <button className="mz-btn mz-btn-s" onClick={() => crew(j, 'record')}>补录</button>
               <button className="mz-btn mz-btn-s" onClick={() => window.confirm('确认这个任务已完成？会给参与的工人生成作业记录') && call(`/api/v1/work-jobs/${j.id}/close`, {}, '任务已完结')}>完结</button>
               <button className="mz-btn mz-btn-s" onClick={() => { const r = window.prompt('取消原因'); if (r) call(`/api/v1/work-jobs/${j.id}/cancel`, { reason: r }, '已取消'); }}>取消</button>
             </div>

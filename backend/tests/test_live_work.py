@@ -186,5 +186,47 @@ class LiveWorkTests(unittest.TestCase):
             wj.work_stats(None, None, None, self.u1, self.db)
 
 
+    def test_team_leader_roll_call_and_crew(self):
+        leader = User(username="lead", password_hash="x", display_name="Leader Tom", role="team_leader", bound_warehouse="W1")
+        self.db.add(leader)
+        self.db.commit()
+        job = wj.create_job(wj.JobIn(warehouse_code="W1", title="TEMU 打包", planned_qty=600), leader, self.db)
+        # Ben has no attendance yet: the crew start refuses him, Ann is clocked in by the leader's roll call
+        r = clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e1.id], clock_type="in"), leader, self.db)
+        self.assertEqual([d["name"] for d in r["done"]], ["Ann"])
+        ev = self.db.scalar(select(ClockEvent).where(ClockEvent.employee_id == self.e1.id))
+        self.assertEqual((ev.clock_method, ev.recorded_by), ("leader", "Leader Tom"))
+        people = {p["name"]: p for p in wj.site_people("W1", leader, self.db)}
+        self.assertEqual((people["Ann"]["on_site"], people["Ann"]["recorded_by"], people["Ben"]["on_site"]), (True, "Leader Tom", False))
+        res = wj.crew(job["id"], wj.CrewIn(action="start", employee_ids=[self.e1.id, self.e2.id]), leader, self.db)
+        self.assertEqual(([d["name"] for d in res["done"]], [f["name"] for f in res["failed"]]), (["Ann"], ["Ben"]))
+        self.assertEqual(res["job"]["crew_working"], 1)
+        # the roll call refuses a second clock-in and times outside the 3-hour window
+        self.assertEqual(len(clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e1.id], clock_type="in"), leader, self.db)["failed"]), 1)
+        too_early = (datetime.now(clock.OPERATIONAL_TIMEZONE) - timedelta(hours=4)).strftime("%H:%M")
+        if datetime.now(clock.OPERATIONAL_TIMEZONE).hour >= 4:
+            with self.assertRaises(HTTPException):
+                clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e2.id], clock_type="in", at=too_early), leader, self.db)
+        res = wj.crew(job["id"], wj.CrewIn(action="pause", employee_ids=[self.e1.id], reason="wait_goods", qty=200), leader, self.db)
+        self.assertEqual((res["job"]["status"], res["job"]["done_qty"]), ("paused", 200))
+        # recording work afterwards needs attendance covering the whole period
+        clock_in = self.db.scalar(select(ClockEvent).where(ClockEvent.employee_id == self.e1.id))
+        local_in = datetime.now(clock.OPERATIONAL_TIMEZONE) - timedelta(minutes=50)
+        if local_in.date() == datetime.now(clock.OPERATIONAL_TIMEZONE).date():
+            clock_in.clock_time = local_in.strftime("%H:%M:%S")
+            self.db.commit()
+            start_at = (local_in + timedelta(minutes=5)).strftime("%H:%M")
+            end_at = (local_in + timedelta(minutes=35)).strftime("%H:%M")
+            before = (local_in - timedelta(minutes=30)).strftime("%H:%M")
+            if before < start_at:
+                res = wj.crew(job["id"], wj.CrewIn(action="record", employee_ids=[self.e1.id], start_at=before, end_at=end_at), leader, self.db)
+                self.assertEqual(len(res["failed"]), 1)
+            res = wj.crew(job["id"], wj.CrewIn(action="record", employee_ids=[self.e1.id, self.e2.id], start_at=start_at, end_at=end_at, qty=100), leader, self.db)
+            self.assertEqual(([d["name"] for d in res["done"]], [f["name"] for f in res["failed"]]), (["Ann"], ["Ben"]))
+            self.assertEqual(res["job"]["done_qty"], 300)
+        with self.assertRaises(HTTPException):  # workers cannot run a crew
+            wj.crew(job["id"], wj.CrewIn(action="start", employee_ids=[self.e1.id]), self.u2, self.db)
+
+
 if __name__ == "__main__":
     unittest.main()

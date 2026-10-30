@@ -607,3 +607,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .ws-lg { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 10px; vertical-align: middle; }
 .ws-pause { display: flex; align-items: center; gap: 10px; font-size: 13px; padding: 4px 0; } .ws-pause span:first-child { width: 110px; } .ws-pause em { font-style: normal; color: var(--tx3); font-size: 12px; white-space: nowrap; }
 @media (max-width: 760px) { .ws-grid { grid-template-columns: 1fr; } .im-row { flex-direction: column; align-items: stretch; } }
+
+.sd-person.roll { display: inline-flex; align-items: center; gap: 6px; }
+.sd-person .sd-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line2); }
+.sd-person.here .sd-dot { background: var(--ok); }
