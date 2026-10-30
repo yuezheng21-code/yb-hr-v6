@@ -14,7 +14,7 @@ from ext.models import UiLayout
 
 router = APIRouter(prefix="/api/v2", tags=["wms visual console"])
 
-LAYOUT_KEYS = ("console", "floor")  # floor: {block: {x, y}} positions on the floor plan
+LAYOUT_KEYS = ("console", "floor", "sla")  # floor: {block: {x, y}} positions on the floor plan; sla: {lane: minutes}
 
 
 @router.get("/ui-layout/{key}")
@@ -39,6 +39,16 @@ def save_layout(key: str, body: dict = Body(...), user: User = Depends(require_r
             db.delete(row)
         db.commit()
         return {"layout": None, "updated_by": None}
+    if key == "sla":
+        from ext.livework import SLA_DEFAULTS
+        if not isinstance(layout, dict):
+            bad(400, "时效设置无效")
+        clean = {}
+        for lane, minutes in layout.items():
+            if lane not in SLA_DEFAULTS or not isinstance(minutes, (int, float)) or not 5 <= minutes <= 7 * 24 * 60:
+                bad(400, f"时效 {lane} 须为 5–10080 分钟")
+            clean[lane] = int(minutes)
+        return _store(db, user, key, row, clean)
     if key == "floor":
         if not isinstance(layout, dict) or len(layout) > 2000:
             bad(400, "平面图布局无效")

@@ -24,6 +24,7 @@
 <script src="/static/yard.js"></script>
 <script src="/static/launch.js"></script>
 <script src="/static/maps.js"></script>
+<script src="/static/live.js"></script>
 <script>
 const {$, $$, esc, api, get, post, put, run, table, badge, form, money, dt, uid} = W;
 const S = W.statusMap;
@@ -276,6 +277,7 @@ views.labels = async () => {
 };
 views.integrations = () => INT.page();
 views.home = () => LAUNCH.home();
+views.live = () => LIVE.board();
 views.locmap = () => MAPS.locations();
 views.yard = () => YD.board();
 views.bookings = () => YD.bookings();
