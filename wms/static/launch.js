@@ -72,7 +72,7 @@
       <div class="muted">${editing ? '把图标拖到别的分组或位置，保存后全仓库的菜单同步更新。' : admin ? '管理员可见全部功能，数字 = 正在等待处理的数量。' : '点图标进入，数字 = 正在等待处理的数量。'}</div></div>
       ${admin ? (editing ? `<button id="lgAdd">+ 新分组</button><button id="lgReset">恢复默认</button><button id="lgCancel">取消</button><button class="primary" id="lgSave">保存布局</button>`
         : `<button class="primary" id="lgEdit">编辑布局</button>`) : ''}</div>
-      ${groups.map((g, gi) => `<section class="tgroup${editing ? ' editing' : ''}" data-g="${gi}">
+      ${groups.map((g, gi) => `<section class="tgroup${editing ? ' editing' : ''}" data-g="${gi}" data-name="${esc(g.group)}">
         <div class="tg-head">${editing ? `<input class="tg-name" data-g="${gi}" value="${esc(g.group)}" maxlength="20"><button class="sm" data-up="${gi}">↑</button><button class="sm" data-down="${gi}">↓</button>${g.items.length ? '' : `<button class="sm" data-del="${gi}">删除空分组</button>`}`
           : `<b>${esc(g.group)}</b>`}<span class="muted">${g.items.length} 项</span></div>
         <div class="tgrid">${g.items.map(v => tile(v)).join('')}${editing && !g.items.length ? '<div class="empty">把图标拖到这里</div>' : ''}</div></section>`).join('')}`;
@@ -121,5 +121,6 @@
     saved = (await get('/api/v2/ui-layout/console').catch(() => ({}))).layout || null;
     renderSide();
   }
-  window.LAUNCH = {init, home, renderSide, modules: BY_VIEW};
+  const groupOf = v => (visible(saved).find(g => g.items.includes(v)) || {}).group;
+  window.LAUNCH = {init, home, renderSide, groupOf, modules: BY_VIEW};
 })();

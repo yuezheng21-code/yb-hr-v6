@@ -233,6 +233,8 @@ def test_live_work_board():
     assert (c["lane"], c["planned_qty"], c["done_qty"], c["operators"], c["risk"]) == ("unload", 200, 50, 1, "overdue")  # 4 h > 180 min
     assert "employee_no" not in str(c) and "G-1" not in str(c)
     assert d["kpi"]["active_operators"] >= 1 and d["kpi"]["overdue"] >= 1
+    receipts = next(p for p in d["pulse"] if p["group"] == "in")["points"]
+    assert len(receipts) == 18 and receipts[-1] >= 1  # the scan 3 minutes ago beats in the last slot
     api("PUT", "/api/v2/ui-layout/sla", json={"layout": {"unload": 300}})
     assert next(x for x in api("GET", "/api/v2/live-work", "gate")["cards"] if x["ref"] == "ASN-LIVE-1")["risk"] != "overdue"
     api("PUT", "/api/v2/ui-layout/sla", json={"layout": {"unload": 1}}, expect=400)

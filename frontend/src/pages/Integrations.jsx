@@ -3,6 +3,8 @@ import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
+import { useNavigate } from 'react-router-dom';
+import { Architecture } from '../components/viz/index.jsx';
 
 const STATUS_COLORS = { ok: '#10b981', fail: '#f0526c', null: '#94a3b8' };
 const STATUS_LABELS = { ok: '连接成功', fail: '连接失败', null: '未测试' };
@@ -80,6 +82,9 @@ export default function Integrations({ token, user }) {
   const [sendModal, setSendModal] = useState(null);
   const showToast = useToast();
   const isAdmin = user?.role === 'admin';
+  const navigate = useNavigate();
+  const [wms, setWms] = useState([]);
+  useEffect(() => { if (isAdmin) api('/api/v1/wms/instances', { token }).then(setWms).catch(() => {}); }, [token, isAdmin]);
 
   // Hooks MUST be called before any conditional return (React Rules of Hooks).
   const load = useCallback(() => {
@@ -185,6 +190,31 @@ export default function Integrations({ token, user }) {
       <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--tx3)' }}>
         在此配置与外部平台的集成。所有密钥保存后均以加密形式存储，界面显示 ***。
       </div>
+
+      <section className="vz-card" style={{ marginBottom: 16 }}>
+        <h3>构架图 · 系统之间怎么连</h3>
+        <div className="vz-note">绿 = 已连通，黄 = 已启用但未测试，红 = 测试失败，空心 = 未接入。点节点去配置。</div>
+        <Architecture layers={[
+          { label: '客户系统', nodes: [
+            { label: '易仓 WMS', sub: '待接入 · 需对方 API 文档' }, { label: '领星 ERP', sub: '待接入 · 需对方 API 文档' },
+            { label: '客户自有 WMS', sub: '不开放时用我们的 WMS 承接' },
+          ] },
+          { label: '我们的 WMS', link: '推单 ↓ · 回传库存 / 结果 ↑', nodes: wms.length
+            ? wms.map(i => ({ label: i.name, sub: i.warehouse_code || '全部仓库', state: i.active ? 'ok' : '', ours: true, onClick: () => navigate('/wms-links') }))
+            : [{ label: '还没有接入客户仓 WMS', sub: '点这里接入', ours: true, onClick: () => navigate('/wms-links') }] },
+          { label: '神益 HR 平台', link: '作业 / 工时 ↓ · 单点登录 ↑', nodes: [
+            { label: '人事 · 花名册', ours: true, state: 'ok', onClick: () => navigate('/employees') },
+            { label: '打卡 · 工时', ours: true, state: 'ok', onClick: () => navigate('/timesheets') },
+            { label: '派工 · 实时看板', ours: true, state: 'ok', onClick: () => navigate('/live-board') },
+            { label: '结算 · 财务', ours: true, state: 'ok', onClick: () => navigate('/settlements') },
+          ] },
+          { label: '通讯 · 文档', link: '通知 ↓', nodes: catalogue.map(p => {
+            const c = configs[p.platform] || {};
+            return { label: p.label, sub: !c.enabled ? '未启用' : STATUS_LABELS[c.last_test_status ?? 'null'],
+              state: !c.enabled ? '' : c.last_test_status === 'ok' ? 'ok' : c.last_test_status === 'fail' ? 'bad' : 'warn', onClick: () => openEdit(p.platform) };
+          }) },
+        ]} />
+      </section>
 
       {/* Platform cards grid */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 12 }}>

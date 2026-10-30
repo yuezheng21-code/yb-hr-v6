@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, Users } from 'lucide-react';
 import { api } from '../services/api.js';
 import { JobBars } from './MyJobs.jsx';
+import { Pulse } from '../components/viz/index.jsx';
 
 const RISK = { overdue: ['已超时', 'bad'], risk: ['有风险', 'warn'], stalled: ['停滞', 'warn'], ok: ['进行中', 'ok'], waiting: ['待开工', ''], done: ['已完成', 'ok'], late: ['超时完成', 'bad'] };
 const ORDER = ['overdue', 'risk', 'stalled', 'ok', 'waiting', 'late', 'done'];
@@ -49,6 +50,14 @@ export default function LiveBoard({ token }) {
           </button>
         ))}
       </div>
+
+      <section className="vz-card" style={{ marginBottom: 16 }}>
+        <h3>心电图 · 近 3 小时在作业人数</h3>
+        <div className="vz-note">每 10 分钟一个点。线变平 = 现场停了，红色标出；点仓库只看该仓。</div>
+        <Pulse unit="人" labels={[-180, -120, -60, 0].map(m => hhmm(new Date(new Date(d.generated_at).getTime() + m * 60000).toISOString()))}
+          series={d.warehouses.filter(w => (!wh || w.warehouse_code === wh) && ((w.pulse || []).some(v => v) || w.on_site)).map(w => ({ label: w.warehouse_code, sub: w.name, points: w.pulse || [], onClick: () => setWh(w.warehouse_code === wh ? '' : w.warehouse_code) }))} />
+        {!d.warehouses.some(w => (!wh || w.warehouse_code === wh) && ((w.pulse || []).some(v => v) || w.on_site)) && <div className="vz-empty">近 3 小时没有作业，也没有人在岗</div>}
+      </section>
 
       {!Object.keys(lanes).length && <div className="mz-empty">现在没有作业任务</div>}
       <div className="lb-lanes">

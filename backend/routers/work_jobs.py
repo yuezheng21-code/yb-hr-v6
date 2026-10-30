@@ -551,6 +551,9 @@ def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: 
 
 # ── live board (task progress only) ─────────────────────────────────────────
 
+PULSE_SLOTS = 18  # 3 hours of 10-minute slots
+
+
 @router.get("/live")
 def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Per warehouse: people on site / working / idle and every active job with progress against its time limit.
@@ -586,6 +589,17 @@ def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_cu
                                             (WorkJob.finished_at >= now - timedelta(hours=12)))
                       .order_by(WorkJob.created_at)).all()
     names = {w.code: w.name for w in db.scalars(select(Warehouse).where(Warehouse.code.in_(codes or ["-"]))).all()}
+    # 心电图: people working in each 10-minute slot of the last 3 hours (a flat line = work stopped)
+    slots = [now - timedelta(minutes=10 * (PULSE_SLOTS - i)) for i in range(PULSE_SLOTS)]
+    pulse: dict[str, list[set]] = {c: [set() for _ in slots] for c in codes}
+    for emp_id, code, started, ended in db.execute(
+            select(WorkSession.employee_id, WorkJob.warehouse_code, WorkSession.started_at, WorkSession.ended_at)
+            .join(WorkJob, WorkJob.id == WorkSession.job_id)
+            .where(WorkJob.warehouse_code.in_(codes or ["-"]), WorkSession.started_at < now,
+                   (WorkSession.ended_at.is_(None)) | (WorkSession.ended_at > slots[0]))).all():
+        for i, slot_start in enumerate(slots):
+            if started < slot_start + timedelta(minutes=10) and (ended is None or ended > slot_start):
+                pulse[code][i].add(emp_id)
     out = []
     for code in codes:
         views = [job_view(db, j, now) for j in jobs if j.warehouse_code == code]
@@ -595,8 +609,9 @@ def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_cu
                     "idle": len(on_site.get(code, set()) - working.get(code, set())),
                     "jobs_active": len(active), "jobs_done": sum(1 for v in views if v["status"] == "done"),
                     "risk": {k: sum(1 for v in active if v["risk"] == k) for k in ("overdue", "risk", "stalled")},
+                    "pulse": [len(x) for x in pulse.get(code, [])],
                     "jobs": views})
-    return {"generated_at": now.isoformat() + "Z", "warehouses": out}
+    return {"generated_at": now.isoformat() + "Z", "pulse_from": slots[0].isoformat() + "Z", "warehouses": out}
 
 
 # ── problem monitor ─────────────────────────────────────────────────────────

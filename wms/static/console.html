@@ -4,6 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Segen WMS · 仓库管理后台</title>
 <link rel="stylesheet" href="/static/v2.css">
+<link rel="stylesheet" href="/static/viz.css">
 </head>
 <body>
 <div class="top"><div><b>Segen WMS</b><small>海外仓管理后台 · 电脑端</small></div>
@@ -12,12 +13,13 @@
 <template id="app">
 <div class="layout">
 <nav class="side" id="side"></nav>
-<main id="main"></main>
+<div class="maincol"><div id="crumbs" class="crumbs"></div><main id="main"></main></div>
 </div>
 </template>
 <dialog id="dlg"><div id="dlgBody"></div><div class="bar" style="justify-content:flex-end;margin:14px 0 0"><button onclick="dlg.close()">关闭</button></div></dialog>
 <script src="/static/v2.js"></script>
 <script src="/static/icons.js"></script>
+<script src="/static/viz.js"></script>
 <script src="/static/tl.js"></script>
 <script src="/static/sys.js"></script>
 <script src="/static/int.js"></script>
@@ -49,17 +51,44 @@ views.dash = async () => {
   <div class="metrics">${m('待审/暂停', (o.pending || 0) + ' / ' + (o.on_hold || 0))}${m('待拣货', (o.ready_to_wave || 0) + (o.picking || 0))}${m('待打包', d.to_pack ?? 0)}${m('待交接', d.to_handover ?? 0)}${m('今日发货', d.shipped_today)}${m('缺货', o.short_pick || 0)}${m('待上架任务', d.putaway_open ?? 0)}${m('未结异常', W.sum(d.exceptions_open))}</div>
   <div class="card"><div class="bar"><h3 style="margin:0" class="grow">各环节数量</h3>${admin ? act('立即运行监控巡检', async () => { const r = await run(() => post('/api/v2/monitors/run'), r => '巡检完成：' + JSON.stringify(r)); if (r) views.dash(); }) : ''}</div>
   ${table(Object.entries({订单: d.orders, 入库: d.inbound, 退货: d.returns, 增值: d.vas, 异常: d.exceptions_open}).flatMap(([k, v]) => Object.entries(v || {}).map(([s, n]) => ({k, s, n}))), [['k', '类型'], [r => badge(r.s, S), '状态'], ['n', '数量']])}</div>`;
+  const ZONE_LABEL = {pick: '拣货位', storage: '存储位', bulk: '整托存储', quarantine: '隔离区', receiving: '收货区', returns: '退货区', pack: '打包区', packing: '打包区', shipping: '发货区', staging: '暂存区', dock: '月台'};
+  const ORDER_LABEL = {pending: '待审', pending_review: '待人工审单', on_hold: '暂停', short_pick: '缺货', ready_to_wave: '待拣', picking: '拣货中', picked: '待打包', packing: '打包中', packed: '待交接', shipped: '已发', cancelled: '已取消'};
+  const openOrders = Object.entries(o).filter(([k, n]) => n && !['shipped', 'cancelled'].includes(k));
+  main().querySelector('.card').insertAdjacentHTML('afterend', `<div class="vz-grid2" style="margin:0 0 14px">
+    <section class="vz-card"><h3>环形分配图 · 未发订单停在哪一步</h3>${openOrders.length ? W.ring(openOrders.map(([k, n]) => ({key: k, label: ORDER_LABEL[k] || k, value: n, color: ['on_hold', 'short_pick'].includes(k) ? '#b4432f' : undefined})), null, '未发订单', ' 单') : '<div class="vz-empty">没有未发订单</div>'}</section>
+    <section class="vz-card"><h3>拼接图 · 库存件数按客户</h3><div class="vz-note">面积 = 在库件数。点一块看该客户库存。</div>${W.mosaic(Object.entries(d.stock_by_client || {}).map(([k, v]) => ({key: k, label: k, value: v})), 220, ' 件')}</section>
+    <section class="vz-card"><h3>拼接图 · 库存件数按库区</h3>${W.mosaic(Object.entries(d.stock_by_zone || {}).map(([k, v]) => ({label: ZONE_LABEL[k] || k, value: v})), 220, ' 件')}</section></div>`);
   $$('#main [data-flow-v]').forEach(b => b.onclick = () => show(b.dataset.flowV));
+  $$('#main .vz-ring [data-vz]').forEach(b => b.onclick = () => show(['pending', 'pending_review', 'on_hold'].includes(b.dataset.vz) ? 'orders' : ['picked', 'packing'].includes(b.dataset.vz) ? 'pack' : b.dataset.vz === 'packed' ? 'manifest' : 'waves'));
+  $$('#main .vz-mosaic [data-vz]').forEach(b => b.onclick = () => show('stock'));
 };
 
 /* ── exceptions ── */
+// 鱼骨图 of the exception centre: each exception type sits on the bone of the process it comes from
+const EXC_BONES = [['in', '来货 / 上架', c => c.startsWith('inbound_') || ['carton_qty_mismatch', 'parcel_not_advised', 'parcels_missing', 'putaway_sla'].includes(c)],
+  ['stock', '库存', c => ['count_variance', 'expiry_warning', 'expired_stock', 'stale_reservation', 'stock_mismatch', 'location_over_capacity', 'sku_dimensions_missing'].includes(c)],
+  ['out', '订单 / 出库', c => c.startsWith('order_') || c.startsWith('label_') || ['short_pick', 'intercept_hit', 'pack_weight', 'handover_incomplete', 'restock_after_intercept', 'parcel_exception'].includes(c)],
+  ['yard', '快拆 / 月台', c => c.startsWith('transload_') || c.startsWith('yard_') || ['loading_sla', 'pallet_return_pending', 'booking_off_slot', 'walk_in_no_booking', 'container_dropped_long'].includes(c)],
+  ['ret', '退货', c => c.startsWith('unknown_return') || c === 'return_difference'],
+  ['sys', '客户 / 系统', () => true]];
+let excPick = null;
 views.exc = async () => {
   const st = $('#excSt')?.value || 'open';
-  const rows = await get('/api/v2/exceptions?status=' + st);
-  main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">异常中心</h2><select id="excSt"><option value="open">未处理</option><option value="resolved">已处理</option><option value="">全部</option></select></div>
+  const all = await get('/api/v2/exceptions?status=' + st);
+  const boneOf = c => EXC_BONES.find(([, , f]) => f(c))[0];
+  const bones = EXC_BONES.map(([key, label]) => {
+    const cats = {};
+    all.filter(r => boneOf(r.category) === key).forEach(r => { const x = cats[r.category] ||= {key: r.category, label: r.label, n: 0, sev: 'warn'}; x.n++; if (['critical', 'high'].includes(r.severity)) x.sev = 'bad'; });
+    return {key, label, items: Object.values(cats).sort((a, b) => b.n - a.n).slice(0, 6)};
+  });
+  const rows = all.filter(r => !excPick || r.category === excPick || boneOf(r.category) === excPick);
+  main().innerHTML = `<section class="vz-card" style="margin-bottom:14px"><h3>鱼骨图 · 异常出在哪个环节</h3><div class="vz-note">鱼头是结果，每根鱼骨是一个环节，点鱼骨或类型只看那一类，再点一次取消。</div>
+    ${W.fish(all.length + ' 个异常', st === 'open' ? '未处理' : '已处理', bones, excPick)}</section>
+    <div class="card"><div class="bar"><h2 class="grow" style="margin:0">异常中心</h2><select id="excSt"><option value="open">未处理</option><option value="resolved">已处理</option><option value="">全部</option></select></div>
   ${table(rows, [[r => dt(r.created_at), '时间'], [r => badge(r.severity, S), '级别'], ['label', '类型'], ['client_code', '客户'], ['ref_no', '单号'], [r => esc(r.message) + (r.resolution ? '<div class="muted">处理：' + esc(r.resolution) + '</div>' : ''), '说明'], [r => r.needs_client ? badge('需客户确认', {x: 'warn'}) : '', ''],
     [r => r.status === 'open' ? act('处理', () => resolveExc(r)) : badge(r.status, S), '']], {empty: '没有异常'})}</div>`;
   $('#excSt').value = st; $('#excSt').onchange = views.exc;
+  $$('#main .vz-fish [data-vz]').forEach(b => b.onclick = () => { excPick = excPick === b.dataset.vz ? null : b.dataset.vz; views.exc(); });
 };
 function resolveExc(r) {
   modal(`<h3>处理异常：${esc(r.label)}</h3><p>${esc(r.message)}</p><label>处理结果（必填）<textarea id="resTxt" rows="3"></textarea></label><button class="primary" id="resGo">确认处理</button>`);
@@ -369,11 +398,31 @@ function editSku(s) {
 }
 
 /* ── shell ── */
-async function show(v) {
-  location.hash = v;
+/* One navigation rule: ← 返回 goes to the previous page (browser back works too), the breadcrumb
+   names 应用中心 › 分组 › 页面, ▦ always returns to the app center. */
+let current = null;
+const trail = [];  // pages visited in this tab, newest last
+function renderCrumbs(v) {
+  const m = LAUNCH.modules[v], g = LAUNCH.groupOf(v), home = v === 'home';
+  $('#crumbs').innerHTML = home ? '' : `<button class="nav-back" id="navBack">${W.icon('arrow-left', 15)} 返回</button>
+    <nav><a data-go="home">应用中心</a>${g ? ` › <a data-go="home" data-g="${esc(g)}">${esc(g)}</a>` : ''} › <b>${esc(m ? m.label : v)}</b></nav>
+    <button class="nav-home" id="navHome" title="应用中心">${W.icon('layout-grid', 15)}</button>`;
+  if (home) return;
+  $('#navBack').onclick = () => { trail.pop(); show(trail.pop() || 'home'); };
+  $('#navHome').onclick = () => show('home');
+  $$('#crumbs [data-go]').forEach(a => a.onclick = () => show('home', a.dataset.g));
+}
+window.addEventListener('hashchange', () => { const h = location.hash.slice(1).split('?')[0]; if (views[h] && h !== current) show(h); });
+async function show(v, group) {
+  current = v;
+  if (trail[trail.length - 1] !== v) trail.push(v);
+  if (trail.length > 30) trail.shift();
+  if (location.hash.slice(1).split('?')[0] !== v) location.hash = v;
+  renderCrumbs(v);
   LAUNCH.renderSide();
   main().innerHTML = '<div class="empty">加载中…</div>';
   try { await views[v](); } catch (e) { main().innerHTML = `<div class="card"><p class="badge bad">${esc(e.message)}</p></div>`; }
+  if (group) document.querySelector(`#main .tgroup[data-name="${CSS.escape(group)}"]`)?.scrollIntoView({behavior: 'smooth'});
 }
 (async () => {
   const me = await W.boot($('#root'), ['admin', 'worker'], 'Segen WMS 管理后台');

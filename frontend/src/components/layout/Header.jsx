@@ -1,14 +1,53 @@
+import { useLocation, useNavigate } from 'react-router-dom';
+import { ArrowLeft, ChevronRight, LayoutGrid, Menu } from 'lucide-react';
 import { useLang } from '../../context/LangContext.jsx';
+import { useAuth } from '../../context/AuthContext.jsx';
 import { NAV_ITEMS } from '../../router/index.jsx';
-import { Menu } from 'lucide-react';
+import { normalizeLayout, useNavLayout } from '../../services/navLayout.js';
 
 const ROLE_COLORS = { client:'#0ea5a4',admin:'#4f6ef7',hr:'#a78bfa',wh:'#f5a623',fin:'#2dd4a0',mgr:'#ff6b9d',sup:'#f0526c',worker:'#38bdf8' };
+const HOME = '/apps';
+
+/**
+ * One navigation rule for every page:
+ *   ← 返回  a detail page goes up to its list; otherwise one step back in this app, or to the app center
+ *   应用中心 › 分组 › 页面 [› 详情]  every level is clickable; the group opens the app center at that group
+ *   ▦ always back to the app center
+ */
+export function useBack() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const parts = location.pathname.split('/').filter(Boolean);
+  return () => {
+    if (parts.length > 1) navigate('/' + parts[0]);
+    else if ((window.history.state?.idx ?? 0) > 0) navigate(-1);
+    else navigate(HOME);
+  };
+}
 
 export default function Header({ user, currentPage, onMobileMenuOpen }) {
   const { t } = useLang();
+  const { token } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const back = useBack();
+  const layout = useNavLayout(token);
   const roleColor = user ? (ROLE_COLORS[user.role] || '#6a7498') : '#6a7498';
   const navItem = NAV_ITEMS.find(n => n.key === currentPage);
   const pageLabel = navItem?.label || (navItem?.labelKey ? t(navItem.labelKey) : currentPage);
+  const group = normalizeLayout(layout).find(g => g.items.includes(currentPage))?.group;
+  const depth = location.pathname.split('/').filter(Boolean).length;
+  const atHome = location.pathname === HOME;
+  const pagePath = '/' + (location.pathname.split('/')[1] || '');
+
+  const crumbs = (
+    <nav className="crumbs" aria-label="位置">
+      <button type="button" onClick={() => navigate(HOME)}>应用中心</button>
+      {group && !atHome && <><ChevronRight size={12} /><button type="button" onClick={() => navigate(`${HOME}?g=${encodeURIComponent(group)}`)}>{group}</button></>}
+      {!atHome && <><ChevronRight size={12} />{depth > 1 ? <button type="button" onClick={() => navigate(pagePath)}>{pageLabel}</button> : <b>{pageLabel}</b>}</>}
+      {depth > 1 && <><ChevronRight size={12} /><b>详情</b></>}
+    </nav>
+  );
 
   return (
     <>
@@ -20,11 +59,20 @@ export default function Header({ user, currentPage, onMobileMenuOpen }) {
           // even where tap→click conversion is unreliable, without firing twice.
           onTouchEnd={e => { e.preventDefault(); onMobileMenuOpen(); }}
         ><Menu size={20} strokeWidth={1.75} /></button>
-        <h1 style={{ fontSize:14,fontWeight:600 }}>{pageLabel}</h1>
+        {!atHome && <button type="button" className="nav-back" aria-label="返回" onClick={back}><ArrowLeft size={18} strokeWidth={1.75} /></button>}
+        <h1 style={{ fontSize:14,fontWeight:600 }}>{depth > 1 ? `${pageLabel} · 详情` : pageLabel}</h1>
+        {!atHome && <button type="button" className="nav-home" aria-label="应用中心" onClick={() => navigate(HOME)}><LayoutGrid size={18} strokeWidth={1.6} /></button>}
       </div>
       <div className="hdr">
-        <h1>{pageLabel}</h1>
+        <div className="hdr-l">
+          {!atHome && <button type="button" className="nav-back" onClick={back} title="返回上一级"><ArrowLeft size={16} strokeWidth={1.75} /> 返回</button>}
+          <div>
+            {crumbs}
+            <h1>{depth > 1 ? `${pageLabel} · 详情` : pageLabel}</h1>
+          </div>
+        </div>
         <div className="hdr-r">
+          {!atHome && <button type="button" className="nav-home" onClick={() => navigate(HOME)} title="应用中心"><LayoutGrid size={16} strokeWidth={1.6} /></button>}
           <div className="uc">
             <div className="ua" style={{ background:roleColor }}>{user?.display_name?.[0]}</div>
             <div>

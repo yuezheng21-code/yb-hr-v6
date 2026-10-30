@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../services/api.js';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { MindMap } from '../components/viz/index.jsx';
+import { brandShortName } from '../brand.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { GROUP_COLORS, buildMenu, normalizeLayout, saveNavLayout, useNavLayout } from '../services/navLayout.js';
@@ -10,9 +12,13 @@ const ITEM_BY_KEY = Object.fromEntries(NAV_ITEMS.filter(n => n.key).map(n => [n.
 
 /** One tile per module, grouped by department; admin can drag tiles between groups for everyone. */
 export default function AppCenter({ token, user, keyToPath }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const toast = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
+  const focusGroup = new URLSearchParams(location.search).get('g');
+  const [view, setView] = useState(() => { try { return localStorage.getItem('ac_view') || 'tiles'; } catch { return 'tiles'; } });
+  const pickView = v => { setView(v); try { localStorage.setItem('ac_view', v); } catch { /* storage unavailable */ } };
   const saved = useNavLayout(token);
   const [draft, setDraft] = useState(null);
   const [drag, setDrag] = useState(null);
@@ -29,6 +35,12 @@ export default function AppCenter({ token, user, keyToPath }) {
       setCounts({ timesheets: d.timesheets_pending, operations: (d.ops_pending || 0) + (d.ops_unmatched || 0), employees: d.employees });
     }).catch(() => {});
   }, [token, isAdmin]);
+
+  useEffect(() => {
+    if (!focusGroup) return;
+    const el = document.getElementById(`ac-g-${focusGroup}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [focusGroup, saved]);
 
   const groups = useMemo(() => editing
     ? draft.map(g => ({ group: g.group, items: g.items.map(k => ITEM_BY_KEY[k]).filter(Boolean) }))
@@ -77,8 +89,12 @@ export default function AppCenter({ token, user, keyToPath }) {
               : isAdmin ? '管理员可见全部功能。点「编辑布局」可拖拽调整分类和顺序。' : '点击图标进入对应功能。'}
           </div>
         </div>
+        {!editing && <div className="vz-switch" role="tablist" aria-label="视图">
+          <button className={view === 'tiles' ? 'on' : ''} onClick={() => pickView('tiles')}>磁贴</button>
+          <button className={view === 'mind' ? 'on' : ''} onClick={() => pickView('mind')}>脑图</button>
+        </div>}
         {isAdmin && <div className="ab" style={{ gap: 8 }}>
-          {!editing && <button className="mz-btn mz-btn-primary" onClick={() => setDraft(normalizeLayout(saved))}>编辑布局</button>}
+          {!editing && <button className="mz-btn mz-btn-primary" onClick={() => { pickView('tiles'); setDraft(normalizeLayout(saved)); }}>编辑布局</button>}
           {editing && <>
             <button className="mz-btn" disabled={busy} onClick={() => setDraft(prev => [...prev, { group: '新分组', items: [] }])}>+ 新分组</button>
             <button className="mz-btn" disabled={busy} onClick={() => window.confirm('恢复系统默认的分组和顺序？') && save(null)}>恢复默认</button>
@@ -88,10 +104,13 @@ export default function AppCenter({ token, user, keyToPath }) {
         </div>}
       </div>
 
-      {groups.map((g, gi) => {
+      {!editing && view === 'mind' && <div className="vz-card"><MindMap center={brandShortName(lang)}
+        branches={groups.map(g => ({ label: g.group, children: g.items.map(item => ({ key: item.key, label: label(item), icon: item.icon, n: counts[item.key], onClick: () => navigate(keyToPath[item.key] || '/') })) }))} /></div>}
+
+      {(editing || view === 'tiles') && groups.map((g, gi) => {
         const color = GROUP_COLORS[gi % GROUP_COLORS.length];
         return (
-          <section key={gi} className={`ac-group${editing ? ' ac-editing' : ''}`} style={{ '--ac': color }}
+          <section key={gi} id={`ac-g-${g.group}`} className={`ac-group${focusGroup === g.group ? ' ac-focus' : ''}${editing ? ' ac-editing' : ''}`} style={{ '--ac': color }}
                    onDragOver={e => editing && e.preventDefault()} onDrop={editing ? onDrop(gi, null) : undefined}>
             <div className="ac-head">
               {editing

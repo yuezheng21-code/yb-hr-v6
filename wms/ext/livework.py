@@ -25,6 +25,8 @@ SLA_DEFAULTS = {"receive": 240, "unload": 180, "transload": 180, "putaway": 120,
 SLA_LABELS = {"receive": "包裹 / 托盘收货", "unload": "整柜卸柜收货", "transload": "快拆卸柜", "putaway": "上架",
               "pick": "波次拣货（无截单时间时）", "vas": "增值服务", "returns": "退件质检"}
 ACTIVE_MIN, STALL_MIN = 10, 15
+PULSE_SLOTS = 18
+PULSE_GROUPS = {"in": "收货", "put": "上架 / 移库", "out": "拣货 / 打包 / 发货", "vas": "增值服务"}
 
 
 def _group(action: str) -> str:
@@ -87,9 +89,14 @@ def live_work(user: User = Depends(require_roles("admin", "worker")), db: Sessio
     sla = sla_minutes(db, t)
     # scans of the last 12 hours by document: who (counted, not named) and when
     activity: dict[str, dict] = {}
+    # 心电图: scans per 10-minute slot over the last 3 hours, per process group
+    pulse_start = now - timedelta(minutes=10 * PULSE_SLOTS)
+    pulse = {g: [0] * PULSE_SLOTS for g in PULSE_GROUPS}
     for doc, action, who, at in db.execute(select(Operation.doc_ref, Operation.action, func.coalesce(func.nullif(Operation.employee_no, ""), Operation.actor_id),
                                                   Operation.occurred_at).where(Operation.tenant_id == t, Operation.occurred_at >= now - timedelta(hours=12))).all():
         at = _aware(at)
+        if at >= pulse_start:
+            pulse[_group(action)][min(PULSE_SLOTS - 1, int((at - pulse_start).total_seconds() // 600))] += 1
         a = activity.setdefault(f"{_group(action)}:{doc or ''}", {"ops": set(), "last": at})
         a["last"] = max(a["last"], at)
         if now - at <= timedelta(minutes=ACTIVE_MIN):
@@ -168,6 +175,7 @@ def live_work(user: User = Depends(require_roles("admin", "worker")), db: Sessio
         active_ops |= a["ops"]
     scans_hour = db.scalar(select(func.count(Operation.id)).where(Operation.tenant_id == t, Operation.occurred_at >= now - timedelta(hours=1))) or 0
     return {"generated_at": now.isoformat(), "sla": sla, "sla_labels": SLA_LABELS,
+            "pulse": [{"group": g, "label": PULSE_GROUPS[g], "points": pts} for g, pts in pulse.items()],
             "kpi": {"active_operators": len(active_ops), "scans_last_hour": scans_hour,
                     "in_progress": sum(1 for c in cards if c["risk"] != "waiting"),
                     "overdue": sum(1 for c in cards if c["risk"] == "overdue"),
