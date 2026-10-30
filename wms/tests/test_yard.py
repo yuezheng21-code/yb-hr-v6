@@ -1,0 +1,160 @@
+"""Inbound booking (slots, capacity, binding, confirmation), parcel scan check, and the yard:
+check-in → waiting → dock → done → check-out, drop / park / pickup, driver status, monitors."""
+import os
+import tempfile
+from datetime import datetime, timedelta
+
+if "DATABASE_URL" not in os.environ:
+    _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    _db.close()
+    os.environ["DATABASE_URL"] = f"sqlite:///{_db.name}"
+os.environ.setdefault("WMS_JWT_SECRET", "test-signing-secret-with-at-least-thirty-two-bytes")
+os.environ.setdefault("WMS_ENCRYPTION_KEY", "xwzV7jz3fZ0y4S-PwWz4a5mC_BPM2Ry2fQbqE3mR9o0=")
+os.environ["WMS_DISABLE_MONITOR"] = "1"
+
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import select  # noqa: E402
+
+import main  # noqa: E402
+from ext.inbound import container_check_digit_ok  # noqa: E402
+from ext.outbound import WAREHOUSE_TZ  # noqa: E402
+
+SLUG = "yard-warehouse"
+client = TestClient(main.app)
+H: dict[str, dict] = {}
+
+
+def api(method, path, who="admin", expect=200, **kw):
+    r = client.request(method, path, headers=H[who], **kw)
+    assert r.status_code == expect, (method, path, r.status_code, r.text)
+    return r.json() if r.content and r.headers.get("content-type", "").startswith("application/json") else r
+
+
+def cno(prefix):
+    for d in range(10):
+        if container_check_digit_ok(prefix + str(d)):
+            return prefix + str(d)
+
+
+def setup_module():
+    main.Base.metadata.create_all(main.engine)
+    with main.SessionLocal() as db:
+        if not db.scalar(select(main.Tenant).where(main.Tenant.slug == SLUG)):
+            t = main.Tenant(slug=SLUG, name="Yard WH")
+            db.add(t)
+            db.flush()
+            for username, role, emp, code in [("admin", "admin", "", ""), ("gate", "worker", "G-1", ""), ("client", "client", "", "YC1"),
+                                              ("client2", "client", "", "YC2")]:
+                db.add(main.User(tenant_id=t.id, username=username, display_name=username, password_hash=main.pwd.hash("Password-123456!"),
+                                 role=role, employee_no=emp, client_code=code))
+            for code, zone in [("D1", "dock"), ("D2", "dock"), ("RCV", "receiving")]:
+                db.add(main.WarehouseLocation(tenant_id=t.id, code=code, name=code, zone_type=zone, capacity_units=0, pick_sequence=1))
+            db.commit()
+    for name in ("admin", "gate", "client", "client2"):
+        r = client.post("/api/v1/auth/login", json={"tenant_slug": SLUG, "username": name, "password": "Password-123456!"})
+        H[name] = {"Authorization": "Bearer " + r.json()["access_token"]}
+    for code in ("YC1", "YC2"):
+        api("POST", "/api/v2/clients", json={"code": code, "name": code}, expect=201)
+    api("PUT", "/api/v2/skus", "client", json={"sku": "Y-A", "title": "A"})
+
+
+def test_booking_to_dock_and_drop_pickup():
+    today = datetime.now(WAREHOUSE_TZ).date()
+    wd = today.weekday()
+    api("PUT", "/api/v2/booking-slot-rules", expect=422, json=[{"weekday": wd, "start": "08:00", "end": "12:00", "capacity": 1},
+                                                              {"weekday": wd, "start": "11:00", "end": "13:00", "capacity": 1}])  # overlap
+    api("PUT", "/api/v2/booking-slot-rules", json=[{"weekday": wd, "start": "00:00", "end": "23:59", "cargo_type": "container", "capacity": 1},
+                                                   {"weekday": wd, "start": "00:00", "end": "23:59", "cargo_type": "truck", "capacity": 2}])
+    c1 = cno("MSKU765432")
+    asn = api("POST", "/api/v2/inbound", "client", expect=201, json={"inbound_type": "container", "container_no": c1, "container_size": "40HQ",
+              "lines": [{"sku": "Y-A", "expected_qty": 10}]})
+    api("POST", "/api/v2/bookings", "client2", expect=404, json={"asn_no": asn["asn_no"], "requested_date": today.isoformat()})  # not their ASN
+    api("POST", "/api/v2/bookings", "client", expect=409, json={"asn_no": asn["asn_no"], "container_no": cno("TCLU123456"),
+        "requested_date": today.isoformat()})                                                         # container ≠ ASN
+    b = api("POST", "/api/v2/bookings", "client", expect=201, json={"asn_no": asn["asn_no"], "requested_date": today.isoformat(),
+            "requested_window": "AM"})
+    assert b["container_no"] == c1 and b["status"] == "requested"
+    api("POST", "/api/v2/bookings", "client", expect=409, json={"asn_no": asn["asn_no"], "requested_date": today.isoformat()})   # duplicate
+    api("POST", f"/api/v2/bookings/{b['id']}/schedule", expect=409, json={"day": today.isoformat(), "start": "07:00"})           # no window
+    b = api("POST", f"/api/v2/bookings/{b['id']}/schedule", json={"day": today.isoformat(), "start": "00:00"})
+    assert b["status"] == "scheduled"
+    slots = api("GET", f"/api/v2/booking-slots?day={today.isoformat()}&cargo_type=container", "client")
+    assert slots[0]["free"] == 0                                                                       # capacity 1 used
+    other = api("POST", "/api/v2/bookings", "client", expect=201, json={"cargo_type": "container", "container_no": cno("TCLU123456"),
+                "requested_date": today.isoformat()})
+    api("POST", f"/api/v2/bookings/{other['id']}/schedule", expect=409, json={"day": today.isoformat(), "start": "00:00"})       # full
+    api("POST", f"/api/v2/bookings/{other['id']}/schedule", json={"day": today.isoformat(), "start": "00:00", "override_reason": "extra crew"})
+    # check-in needs the requester's confirmation
+    api("POST", "/api/v2/yard/check-in", "gate", expect=409, json={"booking_no": b["booking_no"]})
+    api("POST", f"/api/v2/bookings/{b['id']}/confirm", expect=422, json={})                          # staff must say who confirmed
+    api("POST", f"/api/v2/bookings/{b['id']}/confirm", "client", json={})
+    api("POST", "/api/v2/yard/check-in", "gate", expect=409, json={"booking_no": b["booking_no"], "container_no": cno("TCLU123456")})  # wrong box
+    v = api("POST", "/api/v2/yard/check-in", "gate", expect=201, json={"booking_no": b["booking_no"], "vehicle_no": "K-AB 1", "driver_name": "Ivan"})
+    assert v["status"] == "waiting" and v["container_no"] == c1
+    api("POST", "/api/v2/yard/check-in", "gate", expect=409, json={"kind": "outbound", "vehicle_no": "kab1"})                      # same truck twice
+    token = v["driver_link"].split("t=")[1]
+    assert client.get(f"/api/v2/driver/{token}").json()["status"] == "waiting"
+    board = api("GET", "/api/v2/yard/board", "gate")
+    assert board["waiting"][0]["booking_no"] == b["booking_no"] and all(d["status"] == "free" for d in board["docks"])
+    api("POST", f"/api/v2/yard/visits/{v['id']}/assign", "gate", json={"dock_code": "D1"})
+    # a second vehicle cannot take an occupied dock
+    walk = api("POST", "/api/v2/yard/check-in", "gate", expect=201, json={"kind": "outbound", "vehicle_no": "B-XY 9"})
+    api("POST", f"/api/v2/yard/visits/{walk['id']}/assign", "gate", expect=409, json={"dock_code": "D1"})
+    api("POST", "/api/v2/yard/check-in", "gate", expect=409, json={"vehicle_no": "NO-BOOK 1"})                  # walk-in delivery needs admin
+    assert client.get(f"/api/v2/driver/{token}").json()["dock"] == "D1"
+    board = api("GET", "/api/v2/yard/board", "gate")
+    d1 = next(d for d in board["docks"] if d["dock"] == "D1")
+    assert d1["status"] == "occupied" and d1["visits"][0]["progress"]["total"] == 10
+    api("POST", f"/api/v2/yard/visits/{v['id']}/check-out", "gate", expect=409)                               # work not done
+    done = api("POST", f"/api/v2/yard/visits/{v['id']}/done", "gate")
+    assert "0/10" in done["warning"]
+    assert client.get(f"/api/v2/driver/{token}").json()["status"] == "done"
+    # driver leaves, empty container stays (甩柜): dock still occupied
+    api("POST", f"/api/v2/yard/visits/{v['id']}/drop", "gate", json={"empty": True, "description": "blue 40HQ"})
+    assert next(d for d in api("GET", "/api/v2/yard/board", "gate")["docks"] if d["dock"] == "D1")["status"] == "occupied"
+    assert api("GET", "/api/v2/bookings", "client")[-1]["status"] in ("completed", "scheduled", "requested")
+    # pickup driver goes straight to D1; checkout releases it
+    pk = api("POST", "/api/v2/yard/check-in", "gate", expect=201, json={"kind": "pickup", "container_no": c1, "vehicle_no": "HH-PK 2"})
+    assert pk["status"] == "at_dock" and pk["dock"] == "D1" and "D1" in pk["message"]
+    api("POST", f"/api/v2/yard/visits/{pk['id']}/done", "gate")
+    api("POST", f"/api/v2/yard/visits/{pk['id']}/check-out", "gate")
+    board = api("GET", "/api/v2/yard/board", "gate")
+    assert next(d for d in board["docks"] if d["dock"] == "D1")["status"] == "free" and not board["dropped"]
+    # park a dropped container in the yard frees the dock
+    api("POST", f"/api/v2/yard/visits/{walk['id']}/assign", "gate", json={"dock_code": "D2"})
+    api("POST", f"/api/v2/yard/visits/{walk['id']}/drop", "gate", json={"description": "trailer HH-T 7"})
+    api("POST", f"/api/v2/yard/visits/{walk['id']}/park", "gate", json={"spot": "Y-03"})
+    assert next(d for d in api("GET", "/api/v2/yard/board", "gate")["docks"] if d["dock"] == "D2")["status"] == "free"
+    slip = api("GET", f"/api/v2/yard/visits/{v['id']}/slip", "gate")
+    assert "<svg" in slip.text and v["visit_no"] in slip.text
+
+
+def test_parcels_forecast_and_scan_check():
+    asn = api("POST", "/api/v2/inbound", "client", expect=201, json={"inbound_type": "parcel", "tracking_nos": "1Z111111, 1Z222222\n1Z333333",
+              "lines": [{"sku": "Y-A", "expected_qty": 3}]})
+    api("POST", f"/api/v2/inbound/{asn['id']}/submit", "client")
+    found = api("GET", "/api/v2/inbound/by-ref/1z222222", "gate")
+    assert found["asn_no"] == asn["asn_no"] and found["parcels"]["advised"] == 3
+    r = api("POST", f"/api/v2/inbound/{asn['id']}/parcel-scan", "gate", json={"tracking_no": "1z111111"})
+    assert r["is_advised"] and r["scanned"] == 1
+    api("POST", f"/api/v2/inbound/{asn['id']}/parcel-scan", "gate", expect=409, json={"tracking_no": "1Z111111"})   # duplicate
+    r = api("POST", f"/api/v2/inbound/{asn['id']}/parcel-scan", "gate", json={"tracking_no": "1Z999999"})
+    assert not r["is_advised"] and r["not_advised"] == ["1Z999999"]
+    api("POST", f"/api/v2/inbound/{asn['id']}/receive", "gate", json={"event_id": "yard-p-1", "sku": "Y-A", "quantity": 1})
+    api("POST", f"/api/v2/inbound/{asn['id']}/finish", "gate")
+    cats = {e["category"] for e in api("GET", "/api/v2/exceptions", "client")}
+    assert {"parcel_not_advised", "parcels_missing"} <= cats
+
+
+def test_no_show_monitor():
+    today = datetime.now(WAREHOUSE_TZ).date()
+    b = api("POST", "/api/v2/bookings", "client", expect=201, json={"cargo_type": "truck", "vehicle_no": "LATE 1", "requested_date": today.isoformat()})
+    api("POST", f"/api/v2/bookings/{b['id']}/schedule", json={"day": today.isoformat(), "start": "00:00"})
+    from ext.models import InboundBooking
+    with main.SessionLocal() as db:
+        row = db.get(InboundBooking, b["id"])
+        row.slot_start, row.slot_end = main.utcnow() - timedelta(hours=5), main.utcnow() - timedelta(hours=3)
+        db.commit()
+    api("POST", "/api/v2/monitors/run")
+    assert next(x for x in api("GET", "/api/v2/bookings?status=no_show", "client") if x["id"] == b["id"])
+    assert "yard_no_show" in {e["category"] for e in api("GET", "/api/v2/exceptions", "client")}

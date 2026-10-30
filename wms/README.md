@@ -125,6 +125,15 @@ Environment for integrations: `WMS_PUBLIC_URL` (OAuth redirect `<url>/api/v2/pla
 
 The carrier and platform adapters follow the providers' published API contracts and are tested against recorded request / response shapes; each still needs a first run with real sandbox credentials before going live.
 
+### Inbound booking (入仓预约) and dock scheduling (月台调度)
+
+Two separate processes, linked on the day:
+
+- **Inbound booking** = planning. A client (OMS), shipping line or haulier (entered by staff) requests a receiving slot, bound to the ASN, the transload container, the container number and / or the plate. The warehouse defines its receiving capacity per weekday window and cargo type (container / truck), schedules the booking into a window with free capacity (admin override with reason when full) and issues the booking number; the requester confirms (staff record who confirmed for shipping lines / hauliers) or declines with a new wish. Parcels do not book slots: their tracking numbers are forecast on the ASN, scanning one at receiving finds the ASN, every parcel is checked against the list (duplicates refused, parcels not forecast flagged), and forecast parcels that never arrived are reported when receiving is finished.
+- **Dock scheduling** = the live yard (console board, PDA gate flow). Today's bookings appear on the board; a vehicle checks in at the gate (confirmed booking for today, matching container — otherwise admin override; arrivals outside the slot and walk-ins are flagged) and waits in the waiting area until a free dock is assigned; the dock card shows the vehicle, the booking and the ASN / transload progress; "work done" tells the driver (status page `/driver?t=…`, QR on the printed gate slip) to check out, and checking out releases the dock. A dropped container (full or empty, plate / description recorded) keeps its dock occupied or is moved to a yard spot; a pickup driver is sent straight to that dock and the dock is released when the driver checks out. Monitors flag no-shows, waits over 2 h, finished vehicles not checked out after 1 h and containers dropped for more than 48 h.
+
+The old v1 dock-appointment API stays available for existing integrations; the console and PDA use the new flow.
+
 ### Full demo data and functional self-test
 
 Console → 账号 / ERP / 演示数据 → **灌入全量演示数据并自检** (`POST /api/v2/admin/demo-full`, admin) walks every business flow through the real API as admin, two workers and two clients, checks the error-proofing rules on the way (about 30 wrong actions that must be refused), leaves data in every state for demos and training, and finally verifies that book stock equals lot stock. All data belongs to the clients DEMO-EC / DEMO-TL, DEMO- locations and demo.* users (fresh passwords shown once per run), so real clients, default prices and stock are not touched. It can be run repeatedly; each run uses new document numbers.

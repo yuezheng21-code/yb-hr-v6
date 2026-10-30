@@ -8,7 +8,8 @@ client portal call it — and leaves realistic data in every state behind:
   intercepted, packed, shipped with a live sandbox label and handover) · FBA / B2B / TEMU / batch /
   open-API orders · returns and an unknown parcel · relabel (printed labels + scan check) and kitting
   · move, hold, blind count with independent recount → variance review → posting · replenishment
-  · transload (closed with split loading, partly received, forecast) · dock appointment · ERP task ·
+  · transload (closed with split loading, partly received, forecast) · inbound booking → slot → client
+  confirmation → gate check-in → dock → done → drop empty container → pickup · ERP task ·
   storage billing, monitors, tracking, dashboards — and checks book stock = lot stock at the end.
 
 Everything belongs to the clients DEMO-EC (e-commerce) and DEMO-TL (transload) and to DEMO-
@@ -227,9 +228,11 @@ def scenario(r: Runner, run: str) -> None:  # noqa: C901 - one long, linear scri
         r.call("POST", "/api/v2/inbound/receive-carton", "w1", 409, json={"code": mixed["code"]})            # must be opened
         res = r.call("POST", "/api/v2/inbound/receive-carton", "w1", json={"code": mixed["code"],
                      "items": [{"sku": "DEMO-MUG", "quantity": 6}, {"sku": "DEMO-BULK", "quantity": 3}]})
+        r.call("POST", f"/api/v2/inbound/{asn['id']}/parcel-scan", "w1", json={"tracking_no": f"1ZDEMO{run}"})
+        r.call("POST", f"/api/v2/inbound/{asn['id']}/parcel-scan", "w1", 409, json={"tracking_no": f"1ZDEMO{run}"})   # duplicate parcel
         r.call("POST", "/api/v2/inbound", "ec", 201, json={"inbound_type": "pallet", "lines": [{"sku": "DEMO-TEA", "expected_qty": 50}]})
         return f"mixed carton counted, difference {res['differences']}; a draft pallet ASN left open"
-    r.step("入库", "快递来货混装箱（必须开箱清点）+ 草稿预报", parcel_asn)
+    r.step("入库", "快递来货：物流单号扫描核对（重复拦截）+ 混装箱必须开箱清点 + 草稿预报", parcel_asn)
 
     def unplanned():
         ref = f"DEMOUNP{run}"
@@ -451,14 +454,50 @@ def scenario(r: Runner, run: str) -> None:  # noqa: C901 - one long, linear scri
     r.step("快拆", "收货中的柜 + 未到柜预报", transload_open)
 
     # ── yard / ERP / integrations ──
-    def yard():
-        start = utcnow() + timedelta(hours=1)
-        appt = r.call("POST", "/api/v1/yard/appointments", "admin", 201, json={"vehicle_no": f"K-DEMO-{run[-3:]}", "container_no": c["asn1"]["container_no"],
-                      "carrier_name": "Demo Spedition", "cargo_type": "container", "expected_pallets": 20,
-                      "scheduled_start": start.isoformat(), "scheduled_end": (start + timedelta(hours=1)).isoformat()})
-        r.call("POST", f"/api/v1/yard/appointments/{appt['id']}/arrive", "w1")
-        return f"appointment {appt['appointment_no']} arrived"
-    r.step("月台", "到货预约 → 车辆到场", yard)
+    def booking():
+        from ext.outbound import WAREHOUSE_TZ
+        from datetime import datetime as _dt
+        rules = r.call("GET", "/api/v2/booking-slot-rules")
+        note = ""
+        if not rules:
+            plan = [{"weekday": d, "start": a, "end": b, "cargo_type": t, "capacity": n} for d in range(7)
+                    for a, b in (("06:00", "10:00"), ("10:00", "14:00"), ("14:00", "18:00"), ("18:00", "23:59"))
+                    for t, n in (("container", 3), ("truck", 4))]
+            r.call("PUT", "/api/v2/booking-slot-rules", json=plan)
+            note = "default slot plan created (4 windows/day, 3 containers + 4 trucks); "
+        cont = r.call("POST", "/api/v2/transload/containers", "tl", 201, json={"container_no": _container_no("DMTU"), "container_size": "40HQ",
+                      "dests": [{"dest": "BER1", "pallets": 2, "boxes": 30}]})
+        today = _dt.now(WAREHOUSE_TZ).date()
+        bk = r.call("POST", "/api/v2/bookings", "tl", 201, json={"transload_no": cont["container_no"], "requested_date": today.isoformat(),
+                    "requested_window": "asap", "vehicle_no": f"HH-DM {run[-3:]}"})
+        slot = None
+        for day in (today, today + timedelta(days=1)):
+            free = [x for x in r.call("GET", f"/api/v2/booking-slots?day={day.isoformat()}&cargo_type=container") if not x["past"]]
+            if free:
+                slot = (day, next((x for x in free if x["free"] > 0), free[0]))
+                break
+        if slot is None:
+            return note + "no future receiving window configured today/tomorrow – booking left requested"
+        day, w = slot
+        r.call("POST", f"/api/v2/bookings/{bk['id']}/schedule", json={"day": day.isoformat(), "start": w["start"],
+               **({"override_reason": "demo"} if w["free"] <= 0 else {})})
+        r.call("POST", "/api/v2/yard/check-in", "w1", 409, json={"booking_no": bk["booking_no"]})       # not confirmed yet
+        r.call("POST", f"/api/v2/bookings/{bk['id']}/confirm", "tl", json={})
+        who, extra = ("w1", {}) if day == today else ("admin", {"override_reason": "demo: slot is tomorrow"})
+        v = r.call("POST", "/api/v2/yard/check-in", who, 201, json={"booking_no": bk["booking_no"], "driver_name": "Demo Fahrer", **extra})
+        board = r.call("GET", "/api/v2/yard/board", "w1")
+        free_docks = [d["dock"] for d in board["docks"] if d["status"] == "free"]
+        assert free_docks, "no free dock"
+        r.call("POST", f"/api/v2/yard/visits/{v['id']}/assign", "w1", json={"dock_code": free_docks[0]})
+        r.call("POST", f"/api/v2/yard/visits/{v['id']}/check-out", "w1", 409)                           # work not done yet
+        r.call("POST", f"/api/v2/yard/visits/{v['id']}/done", "w1")
+        r.call("POST", f"/api/v2/yard/visits/{v['id']}/drop", "w1", json={"empty": True, "description": "Leercontainer"})
+        pk = r.call("POST", "/api/v2/yard/check-in", "w1", 201, json={"kind": "pickup", "container_no": cont["container_no"], "vehicle_no": f"HH-PK {run[-3:]}"})
+        assert pk["dock"] == free_docks[0], pk
+        r.call("POST", f"/api/v2/yard/visits/{pk['id']}/done", "w1")
+        r.call("POST", f"/api/v2/yard/visits/{pk['id']}/check-out", "w1")
+        return note + f"booking {bk['booking_no']} → slot {w['start']} → confirmed → dock {free_docks[0]} → empty dropped → collected"
+    r.step("入仓预约 / 月台", "预约 → 排期（作业能力）→ 客户确认 → 报到 → 分配月台 → 完成 → 甩空柜 → 提柜签出", booking)
 
     def api_key():
         key = r.call("POST", "/api/v2/api-keys", "ec", 201, json={"name": f"Demo ERP {run}"})["api_key"]

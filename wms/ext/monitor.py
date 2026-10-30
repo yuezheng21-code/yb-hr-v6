@@ -42,6 +42,9 @@ CATEGORY_LABELS = {
     "label_reprint": "标签补打", "label_failed": "面单下单失败", "label_void_failed": "面单作废失败",
     "parcel_exception": "物流异常", "webhook_failing": "Webhook 推送失败", "platform_sku_unmapped": "平台 SKU 未匹配",
     "platform_order_rejected": "平台订单导入失败", "platform_sync_failed": "店铺同步失败", "platform_push_failed": "运单回传平台失败",
+    "booking_off_slot": "未按预约时段到仓", "walk_in_no_booking": "无预约到仓", "yard_waiting": "等待月台超时",
+    "yard_not_checked_out": "作业完成未签出", "container_dropped_long": "甩柜超时", "parcel_not_advised": "包裹不在预报内",
+    "parcels_missing": "预报包裹未到",
 }
 
 
@@ -163,7 +166,9 @@ def run_monitors(db: Session, tenant_id: str) -> int:
     if blocked:
         flag("erp_sync_blocked", f"{blocked} ERP sync event(s) are blocked – check the ERP connection", f"erp-blocked:{today}")
     from ext.transload import transload_monitors
+    from ext.yard import yard_monitors
     transload_monitors(db, tenant_id, now, flag)
+    yard_monitors(db, tenant_id, now, flag)
     db.commit()
     return opened
 
