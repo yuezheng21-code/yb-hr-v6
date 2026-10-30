@@ -3,11 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../../services/api.js';
 import { Loading } from '../../components/Spinner.jsx';
 import { ROLE_META, ROLES, initials, timeAgo } from './shared.js';
+import { useLang } from '../../context/LangContext.jsx';
+import { brandCompanyName } from '../../brand.js';
 
 export default function AdminDashboard({ token, user }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
   const navigate = useNavigate();
+  const { lang } = useLang();
 
   const load = () => {
     setErr('');
@@ -29,7 +32,7 @@ export default function AdminDashboard({ token, user }) {
     <div className="mz">
       <div className="mz-head">
         <div>
-          <div className="mz-sub">{d.system.company} · V{d.system.version} · {d.system.database}</div>
+          <div className="mz-sub">{brandCompanyName(lang)} · V{d.system.version} · {d.system.database}</div>
         </div>
         <div className="mz-actions">
           <button className="mz-btn" onClick={load}>刷新</button>

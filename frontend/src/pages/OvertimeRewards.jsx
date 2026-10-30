@@ -40,7 +40,7 @@ export default function OvertimeRewards({ token, user }) {
   const saveRule = async (row) => {
     const f = forms[row.employee_id] || {};
     if (f.contracted_hours === '' || f.conversion_base === '') {
-      toast('请填写该员工本月合同工时和折算基数', 'err');
+      toast('请填写该员工本月合同工时和积分转化系数', 'err');
       return;
     }
     setBusy(true);
@@ -90,8 +90,8 @@ export default function OvertimeRewards({ token, user }) {
     <div className="mz">
       <div className="ab" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap' }}>
         <div>
-          <h2 style={{ margin: 0 }}>加班奖励积分</h2>
-          <div className="tm" style={{ marginTop: 6 }}>每人每月独立设置合同工时与折算基数；只累计公司内部奖励积分，不计入工资或 Zeitkonto 小时。</div>
+          <h2 style={{ margin: 0 }}>合同外工时奖励积分</h2>
+          <div className="tm" style={{ marginTop: 6 }}>超出合同月工时的已批准工时（合同外工时）按积分转化系数换算成积分，作为公司内部奖励发放给员工；每人每月单独设置合同工时与转化系数，积分不计入工资或 Zeitkonto 小时。</div>
         </div>
         <div className="ab">
           <input type="month" value={period} onChange={e => setPeriod(e.target.value)} />
@@ -104,13 +104,13 @@ export default function OvertimeRewards({ token, user }) {
         <div className="mz-card" style={{ padding: 14 }}><div className="tm">待审批积分</div><div className="pt">{pendingPoints.toLocaleString()}</div></div>
         <div className="mz-card" style={{ padding: 14 }}><div className="tm">已确认积分（本月）</div><div className="pt">{approvedPoints.toLocaleString()}</div></div>
         <div className="mz-card" style={{ padding: 14 }}><div className="tm">奖励账户累计积分</div><div className="pt">{lifetimePoints.toLocaleString()}</div></div>
-        <div className="mz-card" style={{ padding: 14 }}><div className="tm">计算口径</div><div style={{ marginTop: 5, fontSize: 13 }}>max(0, 实际已批准工时 − 合同月工时) × 员工当月折算基数</div></div>
+        <div className="mz-card" style={{ padding: 14 }}><div className="tm">计算口径</div><div style={{ marginTop: 5, fontSize: 13 }}>合同外工时 = max(0, 已批准工时 − 合同月工时)；积分 = 合同外工时 × 积分转化系数（积分/小时）</div></div>
       </div>
 
       <section className="mz-card" style={{ padding: 14 }}>
         {loading ? <Loading /> : (
           <div className="tw"><div className="ts"><table>
-            <thead><tr><th>员工 / 仓库</th><th>合同月工时</th><th>折算基数</th><th>已批准工时</th><th>加班时数</th><th>本月积分</th><th>累计积分</th><th>状态</th><th>操作</th></tr></thead>
+            <thead><tr><th>员工 / 仓库</th><th>合同月工时</th><th>积分转化系数<br /><span className="tm">积分/小时</span></th><th>已批准工时</th><th>合同外工时</th><th>本月积分</th><th>累计积分</th><th>状态</th><th>操作</th></tr></thead>
             <tbody>{rows.map(row => {
               const f = forms[row.employee_id] || {};
               const frozen = row.status === 'approved';
