@@ -54,9 +54,10 @@ import PersonnelChanges from './pages/PersonnelChanges.jsx';
 import WorkerMobilePortal from './pages/WorkerMobilePortal.jsx';
 import WarehouseTerminal from './pages/WarehouseTerminal.jsx';
 import PermissionDelegation from './pages/PermissionDelegation.jsx';
+import AppCenter from './pages/AppCenter.jsx';
 
 const PATH_TO_KEY = {
-  '/': 'dashboard', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
+  '/': 'dashboard', '/apps': 'apps', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
   '/schedules': 'schedules', '/clock': 'clock', '/settlements': 'settlements',
   '/containers': 'containers', '/quotations': 'quotations', '/cost-calc': 'cost_calc',
   '/referrals': 'referrals',
@@ -104,7 +105,7 @@ export default function App() {
 
   const onLogin = (tk, u) => {
     setAuth(tk, u);
-    navigate(u.role === 'worker' ? '/worker' : u.role === 'wh' ? '/warehouse-terminal' : u.role === 'client' ? '/client-bi' : ['ceo','chair','operations_director'].includes(u.role) ? '/executive' : '/');
+    navigate(u.role === 'worker' ? '/worker' : u.role === 'wh' ? '/warehouse-terminal' : u.role === 'client' ? '/client-bi' : u.role === 'admin' ? '/apps' : ['ceo','chair','operations_director'].includes(u.role) ? '/executive' : '/');
   };
 
   const onLogout = async () => {
@@ -177,6 +178,7 @@ export default function App() {
         <Route path="/finance" element={<ProtectedRoute><Finance {...props} /></ProtectedRoute>} />
         <Route path="/delivery-setup" element={<ProtectedRoute><DeliverySetup {...props} /></ProtectedRoute>} />
         <Route path="/staffing" element={<ProtectedRoute><StaffingAssignments {...props} /></ProtectedRoute>} />
+        <Route path="/apps" element={<ProtectedRoute><AppCenter {...props} keyToPath={KEY_TO_PATH} /></ProtectedRoute>} />
         <Route path="/my-payslips" element={<ProtectedRoute><MyPayslips {...props} /></ProtectedRoute>} />
         <Route path="/leads" element={<ProtectedRoute><Leads {...props} /></ProtectedRoute>} />
         <Route path="/customer-projects" element={<ProtectedRoute><CustomerProjects {...props} /></ProtectedRoute>} />

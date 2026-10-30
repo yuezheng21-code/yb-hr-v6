@@ -381,6 +381,66 @@ def update_system_config(
     return {"updated": {k: new for k, (_, new) in changed.items()}, "config": settings_store.get_all()}
 
 
+# ─── Menu layout (groups and order of the sidebar / app center) ───────────────
+
+NAV_LAYOUT_KEY = "nav_layout"
+
+
+@router.get("/nav-layout")
+def get_nav_layout(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Shared menu layout set by the admin; null = built-in default. Visibility stays per role."""
+    from backend.models.system_setting import SystemSetting
+    row = db.get(SystemSetting, NAV_LAYOUT_KEY)
+    try:
+        layout = json.loads(row.value) if row else None
+    except (TypeError, ValueError):
+        layout = None
+    return {"layout": layout, "updated_by": row.updated_by if row else None,
+            "updated_at": row.updated_at.isoformat() if row and row.updated_at else None}
+
+
+def _clean_nav_layout(layout) -> list[dict]:
+    if not isinstance(layout, list) or not 1 <= len(layout) <= 20:
+        raise HTTPException(400, "菜单布局须为 1–20 个分组")
+    seen, groups = set(), []
+    for group in layout:
+        name = str((group or {}).get("group") or "").strip() if isinstance(group, dict) else ""
+        items = group.get("items") if isinstance(group, dict) else None
+        if not 1 <= len(name) <= 20 or not isinstance(items, list):
+            raise HTTPException(400, "每个分组需要 1–20 字的名称和功能列表")
+        keys = []
+        for key in items:
+            if not isinstance(key, str) or not key or len(key) > 60 or key in seen:
+                raise HTTPException(400, "功能键无效或重复")
+            seen.add(key)
+            keys.append(key)
+        groups.append({"group": name, "items": keys})
+    return groups
+
+
+@router.put("/nav-layout")
+def save_nav_layout(body: dict = Body(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Admin arranges the menu for everyone; {"layout": null} restores the default."""
+    from backend.models.system_setting import SystemSetting
+    _admin_only(user)
+    layout = body.get("layout")
+    row = db.get(SystemSetting, NAV_LAYOUT_KEY)
+    if layout is None:
+        if row:
+            db.delete(row)
+    else:
+        value = json.dumps(_clean_nav_layout(layout), ensure_ascii=False)
+        if row is None:
+            db.add(SystemSetting(key=NAV_LAYOUT_KEY, value=value, updated_by=user.display_name or user.username))
+        else:
+            row.value, row.updated_by = value, user.display_name or user.username
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="update",
+                    target_table="system_settings", target_id=NAV_LAYOUT_KEY,
+                    detail="菜单布局已恢复默认" if layout is None else "菜单布局已更新"))
+    db.commit()
+    return get_nav_layout(user, db)
+
+
 # ─── Admin Dashboard ──────────────────────────────────────────────────────────
 
 def _count(db: Session, stmt) -> int:

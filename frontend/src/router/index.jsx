@@ -5,11 +5,12 @@
  */
 
 import {
-  BadgePercent, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
+  BadgePercent, LayoutGrid, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
   { group: '公司' },
+  { key: 'apps',            icon: LayoutGrid, label: '应用中心',        roles: ['admin','hr','wh','fin','mgr','sup','worker','client','chair','ceo','operations_director','regional_manager','warehouse_manager','team_leader'] },
   { key: 'dashboard',       icon: LayoutDashboard, labelKey: 'nav.dashboard',       roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'executive', icon: Gauge, label: '集团董事长 / CEO', roles: ['admin','ceo','chair','operations_director'] },
   { key: 'management_reports', icon: ScrollText, label: '周报 / 月报 / 通告', roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
