@@ -705,3 +705,32 @@ def test_labels_and_csv_exports_neutralize_injection_and_extra_columns_are_rejec
         extra = csv_text + "REG-CSV-2,CLIENT-B,20,,,,SKU-A,,1,,PICK-A01,EXTRA,MORE\n"
         response = client.post("/api/v1/bulk/imports/preview", headers=admin, json={"module_code": "putaway", "csv_text": extra})
         assert response.status_code == 422 and "more columns" in response.json()["detail"]
+
+
+def test_admin_password_reset_on_boot(monkeypatch):
+    """Recovery flag sets the admin password (and re-activates the admin) only while WMS_ADMIN_RESET_ONCE=1."""
+    slug = "reset-warehouse"
+    with main.SessionLocal() as db:
+        tenant = main.Tenant(slug=slug, name="Reset WH")
+        db.add(tenant)
+        db.flush()
+        db.add(main.User(tenant_id=tenant.id, username="wms-admin", display_name="Admin",
+                         password_hash=main.pwd.hash("Old-password-123"), role="admin", active=False))
+        db.commit()
+
+    def can_login(password):
+        with TestClient(main.app) as client:
+            return client.post("/api/v1/auth/login", json={"tenant_slug": slug, "username": "wms-admin", "password": password}).status_code == 200
+
+    monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", slug)
+    monkeypatch.setenv("WMS_BOOTSTRAP_ADMIN", "wms-admin")
+    monkeypatch.setenv("WMS_ADMIN_RESET_PASSWORD", "New-password-456")
+    main.reset_admin_password_on_boot()  # flag not set: nothing happens
+    assert not can_login("New-password-456")
+    monkeypatch.setenv("WMS_ADMIN_RESET_ONCE", "1")
+    monkeypatch.setenv("WMS_ADMIN_RESET_PASSWORD", "short")
+    main.reset_admin_password_on_boot()  # too short: refused
+    assert not can_login("short")
+    monkeypatch.setenv("WMS_ADMIN_RESET_PASSWORD", "New-password-456")
+    main.reset_admin_password_on_boot()
+    assert can_login("New-password-456") and not can_login("Old-password-123")
