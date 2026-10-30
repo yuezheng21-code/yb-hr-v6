@@ -12,7 +12,8 @@
 <div class="layout">
 <nav class="side" id="side">
   <div class="cap">总览</div><a data-v="dash">首页 / 余额</a><a data-v="exc">待我处理</a>
-  <div class="cap">业务</div><a data-v="products">商品</a><a data-v="inbound">入库预报</a><a data-v="orders">出库订单</a><a data-v="returns">退货 / 认领</a><a data-v="vas">增值服务</a>
+  <div class="cap">业务</div><a data-v="products">商品</a><a data-v="inbound">入库预报</a><a data-v="orders">出库订单</a><a data-v="unplanned">无预报来货认领</a><a data-v="returns">退货 / 认领</a><a data-v="vas">增值服务</a>
+  <div class="cap">快拆 / 转运</div><a data-v="tl">快拆柜预报</a><a data-v="tlplans">出库计划</a><a data-v="tlloads">装车记录</a><a data-v="tlstats">统计对比</a>
   <div class="cap">库存 & 账务</div><a data-v="stock">库存 / 库龄 / 效期</a><a data-v="fees">费用 / 账单</a>
 </nav>
 <main id="main"></main>
@@ -20,6 +21,7 @@
 </template>
 <dialog id="dlg"><div id="dlgBody"></div><div class="bar" style="justify-content:flex-end;margin:14px 0 0"><button onclick="dlg.close()">关闭</button></div></dialog>
 <script src="/static/v2.js"></script>
+<script src="/static/tl.js"></script>
 <script>
 const {$, $$, esc, get, post, put, run, table, badge, form, money, dt, uid} = W;
 const S = W.statusMap;
@@ -55,7 +57,7 @@ views.products = async () => {
   const rows = await get('/api/v2/skus?q=' + encodeURIComponent($('#pq')?.value || ''));
   main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">商品</h2><input id="pq" placeholder="SKU/条码/品名"><button id="pgo">查询</button>${act('新建/修改商品', () => editSku({}), 'primary')}</div>
   <p class="muted">请务必填写重量和尺寸：用于仓租计算、渠道限重和打包称重校验。启用效期管理的商品收货时必须登记效期。</p>
-  ${table(rows, [['sku', 'SKU'], ['title', '品名'], ['barcode', '条码'], ['fnsku', 'FNSKU'], [r => r.weight_g && r.length_mm ? `${r.weight_g}g ${r.length_mm}×${r.width_mm}×${r.height_mm}` : badge('缺重量尺寸', {x: 'warn'}), '重量/尺寸'], ['available_qty', '可用'], [r => act('编辑', () => editSku(r)), '']])}</div>`;
+  ${table(rows, [['sku', 'SKU'], ['title', '品名'], ['barcode', '条码'], ['fnsku', 'FNSKU'], [r => r.weight_g && r.length_mm ? `${r.weight_g}g ${r.length_mm}×${r.width_mm}×${r.height_mm}` : badge('缺重量尺寸', {x: 'warn'}), '重量/尺寸'], ['available_qty', '可用'], [r => act('编辑', () => editSku(r)) + act('打印商品标', () => skuLabel(r)), '']])}</div>`;
   $('#pgo').onclick = views.products;
 };
 function editSku(s) {
@@ -72,9 +74,42 @@ views.inbound = async () => {
   ${table(rows, [['asn_no', '预报单号'], ['inbound_type', '类型'], ['container_no', '柜号'], [r => badge(r.status, S), '状态'], [r => `${r.totals.received}/${r.totals.expected}` + (r.totals.damaged ? ` 破损${r.totals.damaged}` : ''), '实收/预报'], [r => dt(r.expected_at), '预计到仓'],
     [r => (r.status === 'draft' ? act('提交', async () => { if (await run(() => post(`/api/v2/inbound/${r.id}/submit`), '已提交，仓库可收货')) views.inbound(); }, 'primary') : '') + (['draft', 'submitted'].includes(r.status) ? act('取消', async () => { if (confirm('取消该预报？') && await run(() => post(`/api/v2/inbound/${r.id}/cancel`), '已取消')) views.inbound(); }, 'danger') : '') + act('明细', () => asnLines(r)), '']])}</div>`;
 };
-function asnLines(r) { modal(`<h3>${esc(r.asn_no)}</h3>` + table(r.lines, [['sku', 'SKU'], ['expected_qty', '预报'], ['received_qty', '实收'], ['damaged_qty', '破损'], [x => x.unexpected ? '预报外' : '', '']])); }
+async function asnLines(r) {
+  const units = await get(`/api/v2/inbound/${r.id}/units`);
+  const open = !['received', 'closed', 'cancelled'].includes(r.status);
+  modal(`<h3>${esc(r.asn_no)} ${badge(r.status, S)}</h3>` + table(r.lines, [['sku', 'SKU'], ['expected_qty', '预报'], ['units_per_box', '每箱'], ['received_qty', '实收'], ['damaged_qty', '破损'], [x => x.unexpected ? '预报外' : '', '']])
+  + `<h3>箱唛 / 托唛</h3><p class="muted">按每箱数量生成单品箱唛（码：预报号|箱号|SKU|数量），贴在每个箱子上：仓库扫一下即可整箱收货，约 1/10 的箱子会被开箱抽检。一箱多个 SKU 用混装箱唛。整柜或托盘来货再加托唛。</p>
+  <div class="bar">${open ? act('生成单品箱唛', async () => { if (await run(() => post(`/api/v2/inbound/${r.id}/cartons/generate`), x => `生成 ${x.created} 个` + (x.skipped.length ? '；' + x.skipped.join('；') : ''))) asnLines(r); }) + act('混装箱唛', () => mixed(r)) + act('托唛', async () => { const n = prompt('托唛数量'); if (n && await run(() => post(`/api/v2/inbound/${r.id}/pallets`, {count: Number(n)}), '已生成')) asnLines(r); }) : ''}
+  ${act('打印箱唛', () => run(() => W.printLabels(`/api/v2/inbound/${r.id}/labels?kind=carton&language=html`, {name: r.asn_no})).then(() => asnLines(r)))}${act('打印托唛', () => run(() => W.printLabels(`/api/v2/inbound/${r.id}/labels?kind=pallet&language=html`, {name: r.asn_no})).then(() => asnLines(r)))}</div>`
+  + table(units, [['seq_no', '编号'], ['hu_type', '类型'], ['code', '码'], ['expected_qty', '件数'], ['received_qty', '实收'], [u => badge(u.status, S), '状态'], ['print_count', '已打印'],
+    [u => u.status === 'created' ? act('作废', async () => { if (await run(() => post(`/api/v2/units/${encodeURIComponent(u.code)}/void`), '已作废')) asnLines(r); }, 'danger') : '', '']], {empty: '还没有箱唛'}));
+}
+function mixed(r) {
+  modal(`<h3>混装箱唛 ${esc(r.asn_no)}</h3><label>每箱内容（每行：SKU,数量）<textarea id="mxT" rows="5"></textarea></label><label>相同内容的箱数<input id="mxN" type="number" value="1"></label><button class="primary" id="mxGo">生成</button>`);
+  $('#mxGo').onclick = async () => { if (await run(() => post(`/api/v2/inbound/${r.id}/cartons/mixed`, {items: parseLines($('#mxT').value, 'quantity'), count: Number($('#mxN').value || 1)}), '已生成')) asnLines(r); };
+}
+function skuLabel(s) {
+  modal(`<h3>打印商品标 ${esc(s.sku)}</h3><div class="row" id="slF"><label>模板<select name="template"><option value="fnsku">Amazon FNSKU</option><option value="ean13">EAN-13</option><option value="upca">UPC-A</option><option value="wfs">Walmart WFS</option><option value="temu">TEMU</option><option value="sku">SKU Code128</option></select></label><label>张数<input name="quantity" type="number" value="1"></label><label>产地文字<input name="origin" placeholder="Made in China"></label></div><button class="primary" id="slGo">打印（系统打印窗口）</button>`);
+  $('#slGo').onclick = async () => { const b = W.form('#slF'); b.sku = s.sku; b.language = 'html'; await run(() => W.printLabels('/api/v2/labels/sku', {method: 'POST', body: b, name: s.sku})); };
+}
+views.unplanned = async () => {
+  const rows = await get('/api/v2/inbound/unplanned/list');
+  main().innerHTML = `<div class="card"><h2>无预报来货认领</h2><p class="muted">仓库收到但没有预报的货物。输入货上完整的单号/柜号并填写明细即可认领，认领后仓库开始收货。</p>
+  ${table(rows, [['asn_no', '登记号'], [x => esc(String(x.reference).slice(0, 4)) + '••••' + esc(String(x.reference).slice(-3)), '单号（部分隐藏）'], ['carrier', '承运商'], ['boxes', '箱数'], [x => dt(x.arrived_at), '到仓'], [x => act('认领', () => claimUnplanned(x), 'primary'), '']], {empty: '暂无无预报来货'})}</div>`;
+};
+function claimUnplanned(x) {
+  modal(`<h3>认领 ${esc(x.asn_no)}</h3><label>完整单号 / 柜号<input id="cuR"></label><label>货物明细（每行：SKU,数量[,每箱数量]）<textarea id="cuL" rows="5"></textarea></label><button class="primary" id="cuGo">认领</button>`);
+  $('#cuGo').onclick = async () => {
+    const lines = $('#cuL').value.split('\n').map(l => l.split(/[,;\t]/).map(v => v.trim())).filter(v => v[0]).map(([sku, q, u]) => ({sku, expected_qty: Number(q), units_per_box: Number(u || 0)}));
+    if (await run(() => post(`/api/v2/inbound/unplanned/${x.id}/claim`, {reference: $('#cuR').value, lines}), '已认领，仓库将开始收货')) { dlg.close(); views.unplanned(); }
+  };
+}
+views.tl = () => TL.containers();
+views.tlplans = () => TL.plans();
+views.tlloads = () => TL.loads();
+views.tlstats = () => TL.stats();
 function newAsn() {
-  modal(`<h3>新建入库预报</h3><div class="row" id="asnF"><label>类型<select name="inbound_type"><option value="parcel">快递/小包</option><option value="pallet">托盘</option><option value="container">整柜</option></select></label><label>柜号（整柜必填，含校验位）<input name="container_no"></label>
+  modal(`<h3>新建入库预报</h3><div class="row" id="asnF"><label>类型<select name="inbound_type"><option value="parcel">快递箱</option><option value="pallet">托盘</option><option value="ltl">散货零担 LTL</option><option value="container">整柜</option><option value="mixed_carton">混装箱</option><option value="fba_return">FBA 退仓</option><option value="removal">移除订单</option><option value="transfer">调拨</option><option value="walk_in">自送货</option></select></label><label>柜号（整柜必填，含校验位）<input name="container_no"></label>
   <label>柜型<select name="container_size"><option></option><option>20GP</option><option>40GP</option><option>40HQ</option><option>45HQ</option></select></label><label>承运商<input name="carrier"></label><label>快递单号（逗号）<input name="tracking_nos"></label><label>预计到仓<input name="expected_at" type="datetime-local"></label><label>箱数<input name="boxes_expected" type="number"></label><label>托数<input name="pallets_expected" type="number"></label></div>
   <label>明细（每行：SKU,数量,每箱数量）<textarea id="asnL" rows="6"></textarea></label><button class="primary" id="asnGo">保存草稿</button>`);
   $('#asnGo').onclick = async () => {

@@ -96,6 +96,64 @@
     const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url);
   };
 
+  /* Label output: HTML opens a print window (any printer with an OS driver); ZPL is sent to a local
+     Zebra Browser Print if it is running, otherwise every printer language downloads as a .prn file
+     for the printer's own utility / raw port. */
+  W.printLabels = async function (path, opt) {
+    opt = opt || {};
+    const res = await fetch(path, {method: opt.method || 'GET', headers: Object.assign({Authorization: 'Bearer ' + W.token},
+      opt.body ? {'Content-Type': 'application/json'} : {}), body: opt.body ? JSON.stringify(opt.body) : undefined});
+    if (!res.ok) { let m = res.status; try { const d = await res.json(); m = d.detail || m; } catch (e) { /* not json */ } throw new Error(typeof m === 'string' ? m : JSON.stringify(m)); }
+    const type = res.headers.get('content-type') || '';
+    const text = await res.text();
+    if (type.includes('text/html')) {
+      const w = window.open(URL.createObjectURL(new Blob([text], {type: 'text/html'})), '_blank');
+      if (!w) throw new Error('浏览器拦截了弹窗，请允许本站弹出窗口后重试');
+      return 'html';
+    }
+    if (text.startsWith('^XA')) {
+      try {
+        const ctl = new AbortController(); setTimeout(() => ctl.abort(), 1500);
+        const dev = await (await fetch('http://localhost:9100/default?type=printer', {signal: ctl.signal})).json();
+        await fetch('http://localhost:9100/write', {method: 'POST', body: JSON.stringify({device: dev, data: text})});
+        return 'browserprint';
+      } catch (e) { /* Browser Print not running: fall back to file */ }
+    }
+    const url = URL.createObjectURL(new Blob([text], {type: 'application/octet-stream'}));
+    const a = document.createElement('a'); a.href = url; a.download = (opt.name || 'labels') + '.prn'; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    return 'file';
+  };
+
+  /* Camera / file photo → compressed JPEG → uploaded; resolves with the photo id (or null if cancelled). */
+  W.takePhoto = function (kind) {
+    return new Promise((resolve, reject) => {
+      const input = document.createElement('input');
+      input.type = 'file'; input.accept = 'image/*'; input.capture = 'environment';
+      input.onchange = () => {
+        const file = input.files[0]; if (!file) return resolve(null);
+        const img = new Image();
+        img.onload = async () => {
+          const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+          const c = document.createElement('canvas'); c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          URL.revokeObjectURL(img.src);
+          try { const r = await W.post('/api/v2/photos', {kind, data_url: c.toDataURL('image/jpeg', 0.72)}); resolve(r.id); } catch (e) { reject(e); }
+        };
+        img.onerror = () => reject(new Error('无法读取图片'));
+        img.src = URL.createObjectURL(file);
+      };
+      input.click();
+    });
+  };
+  /* Photo thumbnails need the auth header, so they are fetched as blobs. */
+  W.loadPhotos = function (root) {
+    W.$$('img[data-photo]', root).forEach(async img => {
+      try { const r = await fetch('/api/v2/photos/' + img.dataset.photo, {headers: {Authorization: 'Bearer ' + W.token}}); if (r.ok) img.src = URL.createObjectURL(await r.blob()); } catch (e) { /* ignore */ }
+    });
+  };
+  W.photoStrip = (photos) => (photos || []).map(p => `<a title="${W.esc(p.kind)}"><img data-photo="${W.esc(p.id)}" alt="${W.esc(p.kind)}" style="width:96px;height:72px;object-fit:cover;border-radius:6px;margin:0 6px 6px 0;background:#eee;cursor:zoom-in" onclick="window.open(this.src)"></a>`).join('');
+
   W.logout = function () { W.token = ''; sessionStorage.removeItem(tokenKey); location.reload(); };
   /* Render a login box into `root` unless already signed in; resolves with /api/v1/me. */
   W.boot = async function (root, allowedRoles, title) {
@@ -124,6 +182,7 @@
   W.statusMap = {draft: '', submitted: 'info', arrived: 'info', receiving: 'warn', received: 'info', closed: 'ok', cancelled: 'mute',
     pending: '', on_hold: 'bad', ready_to_wave: 'info', picking: 'warn', picked: 'info', packing: 'warn', packed: 'info', shipped: 'ok',
     short_pick: 'bad', open: 'warn', resolved: 'ok', critical: 'bad', high: 'bad', medium: 'warn', low: '', posted: 'ok', voided: 'mute',
-    expected: '', inspected: 'info', completed: 'ok', unclaimed: 'bad', intercepted: 'bad', handed_over: 'ok', issued: 'ok', matched: 'ok', recount: 'warn'};
+    expected: '', inspected: 'info', completed: 'ok', unclaimed: 'bad', intercepted: 'bad', handed_over: 'ok', issued: 'ok', matched: 'ok', recount: 'warn',
+    forecast: '', gated_in: 'warn', created: '', loaded: 'ok', void: 'mute', loading: 'warn', done: 'ok', active: 'warn', in_progress: 'warn', requested: ''};
   window.W = W;
 })();

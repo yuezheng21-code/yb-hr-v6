@@ -130,6 +130,31 @@ def cancel_vas(vas_id: str, user: User = Depends(require_roles("admin", "client"
 class VasCompleteIn(BaseModel):
     done_qty: int = Field(gt=0, le=100000)
     location_code: str = Field(min_length=1, max_length=80)  # bin where the result is stored
+    verify_codes: list[str] = Field(default_factory=list, max_length=200)  # relabel: sample scans of applied labels
+
+
+RELABEL_SAMPLE = 3
+
+
+def verify_relabel(db: Session, user: User, row: VasOrder, body: VasCompleteIn) -> None:
+    """Relabel error-proofing: new labels must have been printed for this order, and a sample of the
+    applied labels must scan as the target SKU (never as the old one)."""
+    from ext.models import LabelPrintJob
+    if not db.scalar(select(LabelPrintJob.id).where(LabelPrintJob.tenant_id == user.tenant_id, LabelPrintJob.ref_type == "vas",
+                                                    LabelPrintJob.ref_id == row.id).limit(1)):
+        bad(409, "Print the new labels for this relabel order first (换标标签未打印)")
+    need = min(body.done_qty, RELABEL_SAMPLE)
+    if len(body.verify_codes) < need:
+        bad(409, f"Scan {need} relabelled unit(s) to verify the new label before completing (抽检扫码)")
+    target, source = db.get(SKU, row.target_sku_id), db.get(SKU, row.sku_id)
+    for code in body.verify_codes:
+        try:
+            found = resolve_sku(db, user.tenant_id, code, row.client_code)
+        except Exception:  # noqa: BLE001 - report as a failed verification
+            found = None
+        if found is None or found.id != target.id:
+            what = "the OLD label" if found is not None and found.id == source.id else (found.sku if found else "nothing")
+            bad(409, f"Verification failed: {code} scans as {what}, expected {target.sku}. Check the labels")
 
 
 @router.post("/vas/{vas_id}/complete")
@@ -140,6 +165,8 @@ def complete_vas(vas_id: str, body: VasCompleteIn, user: User = Depends(require_
     if row.done_qty + body.done_qty > row.quantity:
         bad(409, f"Only {row.quantity - row.done_qty} remain on this VAS order")
     sku = db.get(SKU, row.sku_id)
+    if row.service_type == "relabel":
+        verify_relabel(db, user, row, body)
     if row.service_type in STOCK_SERVICES:
         target_loc = get_location(db, user.tenant_id, body.location_code, {"storage", "pick"})
         for need_sku, need_qty in _needs(db, row, body.done_qty):

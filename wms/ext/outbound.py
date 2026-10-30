@@ -22,7 +22,7 @@ from datetime import datetime, time, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -795,9 +795,23 @@ def cancel_order(order_id: str, body: CancelIn, user: User = Depends(require_rol
 @router.get("/scan/{code}")
 def what_is(code: str, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     """Identify any scanned code: bin, product, order, parcel, ASN / container, return."""
-    from ext.models import InboundOrder, ReturnOrder
+    from ext.models import HandlingUnit, InboundOrder, ReturnOrder
     code = code.strip()
     up = code.upper()
+    if "|" in code:  # pallet mark (托唛) or carton mark (箱唛)
+        hu = db.scalar(select(HandlingUnit).where(HandlingUnit.tenant_id == user.tenant_id,
+                                                  func.upper(HandlingUnit.code) == up))
+        if hu is None and up.count("|") >= 1:
+            from ext.transload import find_pallet
+            try:
+                hu = find_pallet(db, user, code)
+            except HTTPException:
+                hu = None
+        if hu is None:
+            bad(404, f"Unknown mark {code}")
+        return {"type": f"{hu.container_type}_{hu.hu_type}", "code": hu.code, "status": hu.status,
+                "container_id": hu.container_id, "dest": hu.dest, "seq_no": hu.seq_no, "boxes": hu.actual_boxes,
+                "expected_qty": hu.expected_qty}
     loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
                                                     func.upper(WarehouseLocation.code) == up))
     if loc:

@@ -36,6 +36,10 @@ CATEGORY_LABELS = {
     "expired_stock": "过期已冻结", "stale_reservation": "预占超时", "stock_mismatch": "账实不符(系统)",
     "location_over_capacity": "库位超容", "yard_no_show": "车辆未到", "erp_sync_blocked": "ERP 同步阻塞",
     "sku_dimensions_missing": "缺少尺寸(无法计费)", "unknown_return_overdue": "无主件超期",
+    "transload_box_difference": "快拆箱数差异", "transload_unreceived": "结柜未收托盘", "transload_mixed": "快拆混货",
+    "transload_sla": "快拆结柜超时", "loading_sla": "装车超时", "pallet_return_pending": "退回托盘未确认",
+    "transload_free_days": "免堆期将满", "inbound_unplanned": "无预报来货", "carton_qty_mismatch": "箱唛数量不符",
+    "label_reprint": "标签补打",
 }
 
 
@@ -156,6 +160,8 @@ def run_monitors(db: Session, tenant_id: str) -> int:
     blocked = db.scalar(select(func.count(Outbox.id)).where(Outbox.tenant_id == tenant_id, Outbox.state == "blocked")) or 0
     if blocked:
         flag("erp_sync_blocked", f"{blocked} ERP sync event(s) are blocked – check the ERP connection", f"erp-blocked:{today}")
+    from ext.transload import transload_monitors
+    transload_monitors(db, tenant_id, now, flag)
     db.commit()
     return opened
 

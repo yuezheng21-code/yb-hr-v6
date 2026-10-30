@@ -25,11 +25,11 @@ from main import SKU, InventoryLot, User, WarehouseLocation, current_user, db_se
 from ext.common import (PUTAWAY_ZONES, as_dict, bad, charge, check_location_accepts, client_scope, get_client,
                         get_location, location_units, move_stock, new_no, raise_exception, resolve_exceptions,
                         resolve_sku, stock_in)
-from ext.models import InboundLine, InboundOrder, PutawayTask, ReceiptRecord
+from ext.models import HandlingUnit, InboundLine, InboundOrder, PutawayTask, ReceiptRecord
 
 router = APIRouter(prefix="/api/v2", tags=["wms inbound"])
 
-INBOUND_TYPES = {"container", "pallet", "parcel", "fba_return", "transfer"}
+INBOUND_TYPES = {"container", "pallet", "ltl", "parcel", "mixed_carton", "fba_return", "removal", "transfer", "walk_in"}
 CONTAINER_SIZES = {"", "20GP", "40GP", "40HQ", "45HQ"}
 
 
@@ -106,6 +106,12 @@ def inbound_dict(db: Session, row: InboundOrder, *, detail: bool = False) -> dic
         tasks = db.scalars(select(PutawayTask).where(PutawayTask.source_type == "inbound", PutawayTask.source_id == row.id)).all()
         d["putaway"] = {"tasks": len(tasks), "open": sum(t.status == "open" for t in tasks),
                         "units_open": sum(t.quantity - t.done_qty for t in tasks if t.status == "open")}
+        from ext.photos import photo_list
+        d["photos"] = photo_list(db, "inbound", row.id)
+        units = db.scalars(select(HandlingUnit).where(HandlingUnit.container_type == "inbound",
+                                                      HandlingUnit.container_id == row.id, HandlingUnit.status != "void")).all()
+        d["units"] = {"cartons": sum(u.hu_type == "carton" for u in units), "pallets": sum(u.hu_type == "pallet" for u in units),
+                      "cartons_received": sum(u.hu_type == "carton" and u.status == "received" for u in units)}
     return d
 
 
@@ -223,6 +229,7 @@ def cancel_inbound(inbound_id: str, user: User = Depends(require_roles("admin", 
 
 class ArriveIn(BaseModel):
     boxes_received: int = Field(default=0, ge=0, le=10**6)
+    photo_ids: list[str] = Field(default_factory=list, max_length=20)
     seal_no: str = Field(default="", max_length=60)
     seal_intact: bool = True
     notes: str = Field(default="", max_length=1000)
@@ -233,6 +240,12 @@ def arrive_inbound(inbound_id: str, body: ArriveIn, user: User = Depends(require
     row = _inbound(db, user, inbound_id, lock=True)
     if row.status != "submitted":
         bad(409, f"Inbound is {row.status}; only submitted advices can be checked in")
+    if not row.client_code:
+        bad(409, "Unplanned arrival: the client has to claim it first")
+    if row.inbound_type == "container" or body.photo_ids:
+        from ext.photos import attach_photos
+        attach_photos(db, user, body.photo_ids, ref_type="inbound", ref_id=row.id, client_code=row.client_code,
+                      required_kinds=("gate_in",) if row.inbound_type == "container" else ())
     row.status, row.arrived_at, row.boxes_received = "arrived", utcnow(), body.boxes_received
     if body.notes:
         row.notes = (row.notes + "\n" if row.notes else "") + body.notes
@@ -246,7 +259,7 @@ def arrive_inbound(inbound_id: str, body: ArriveIn, user: User = Depends(require
             dedupe_key=f"inbound-seal:{row.id}", ref_type="inbound", ref_id=row.id, ref_no=row.asn_no,
             client_code=row.client_code, needs_client=True, severity="critical")
     if row.inbound_type == "container":
-        fee = "inbound_container_20" if row.container_size == "20GP" else "inbound_container_40"
+        fee = {"20GP": "inbound_container_20", "45HQ": "inbound_container_45"}.get(row.container_size, "inbound_container_40")
         charge(db, user.tenant_id, row.client_code, fee, 1, dedupe_key=f"inbound-container:{row.id}",
                ref_type="inbound", ref_id=row.id, ref_no=row.asn_no, actor_id=user.id)
     db.commit()
@@ -303,6 +316,8 @@ def receive(inbound_id: str, body: ReceiveIn, user: User = Depends(require_roles
     if body.quantity + body.damaged_qty <= 0:
         bad(422, "Enter the received quantity")
     row = _inbound(db, user, inbound_id, lock=True)
+    if not row.client_code:
+        bad(409, "Unplanned arrival: the client has to claim it before it can be received")
     if row.status not in {"arrived", "receiving"}:
         bad(409, f"Inbound is {row.status}; check the vehicle in (arrive) before receiving")
     sku = resolve_sku(db, user.tenant_id, body.sku, row.client_code)
@@ -376,12 +391,22 @@ def receive(inbound_id: str, body: ReceiveIn, user: User = Depends(require_roles
             if created_task and created_task.suggested_location_id else None}
 
 
+class FinishIn(BaseModel):
+    photo_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
 @router.post("/inbound/{inbound_id}/finish")
-def finish_receiving(inbound_id: str, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
-    """End of unloading: book discrepancies and receiving fees; the ASN closes once put away."""
+def finish_receiving(inbound_id: str, body: Optional[FinishIn] = None, user: User = Depends(require_roles("admin", "worker")),
+                     db: Session = Depends(db_session)):
+    """End of unloading: book discrepancies and receiving fees; the ASN closes once put away.
+    A container needs the empty-container photo (空柜照) as proof that nothing was left inside."""
     row = _inbound(db, user, inbound_id, lock=True)
     if row.status != "receiving":
         bad(409, "Nothing has been received on this inbound yet")
+    if row.inbound_type == "container" or (body and body.photo_ids):
+        from ext.photos import attach_photos
+        attach_photos(db, user, body.photo_ids if body else [], ref_type="inbound", ref_id=row.id,
+                      client_code=row.client_code, required_kinds=("empty",) if row.inbound_type == "container" else ())
     lines = db.scalars(select(InboundLine).where(InboundLine.inbound_id == row.id)).all()
     report = []
     for line in lines:
