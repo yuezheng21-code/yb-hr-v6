@@ -241,8 +241,8 @@ def clock_punch(
 
 def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehouse, assignments: list, now: datetime, *,
            latitude: Optional[float], longitude: Optional[float], accuracy_m: Optional[float], distance_m: Optional[float],
-           method: str) -> dict:
-    """Shared by GPS and QR clocking: sequence checks, night shifts, assignment link; clocking out ends open work."""
+           method: str, recorded_by: Optional[str] = None) -> dict:
+    """Shared by GPS, QR and team-leader clocking: sequence checks, night shifts, assignment link; clocking out ends open work."""
     last_event = db.scalar(
         select(ClockEvent)
         .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
@@ -279,6 +279,7 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
         accuracy_m=accuracy_m,
         distance_m=distance_m,
         clock_method=method,
+        recorded_by=recorded_by,
         created_at=now.astimezone(timezone.utc).replace(tzinfo=None),
     )
     db.add(event)
@@ -456,3 +457,56 @@ def qr_code_png(qr_id: int, request: Request, user: User = Depends(get_current_u
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return Response(buf.getvalue(), media_type="image/png")
+
+
+# ── team leader roll call ────────────────────────────────────────────────────
+# Workers without a phone (or without data) are clocked in / out by their team leader on site.
+# The record names who entered it; the worker sees it in their working-time statement and can dispute it.
+
+ROLL_CALL_ROLES = {"admin", "hr", "mgr", "wh", "warehouse_manager", "team_leader", "operations_director", "regional_manager"}
+ROLL_CALL_BACKDATE_HOURS = 3
+
+
+class RollCallIn(BaseModel):
+    warehouse_code: str = Field(min_length=1, max_length=10)
+    employee_ids: list[int] = Field(min_length=1, max_length=200)
+    clock_type: str = Field(pattern=r"^(in|out)$")
+    at: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")  # warehouse local time today; empty = now
+
+
+@router.post("/roll-call")
+def roll_call(body: RollCallIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Team leader clocks a group in or out. Each worker is checked on their own; the result lists who failed and why."""
+    if user.role not in ROLL_CALL_ROLES:
+        raise HTTPException(403, "只有组长、驻仓经理及授权管理人员可以代为打卡")
+    code = require_warehouse_scope(db, user, body.warehouse_code)
+    warehouse = db.scalar(select(Warehouse).where(Warehouse.code == code, Warehouse.status == "active"))
+    if warehouse is None:
+        raise HTTPException(409, "该仓库已停用")
+    real_now = datetime.now(OPERATIONAL_TIMEZONE)
+    when = real_now
+    if body.at:
+        hh, mm = (int(x) for x in body.at.split(":"))
+        when = real_now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if when > real_now + timedelta(minutes=5) or real_now - when > timedelta(hours=ROLL_CALL_BACKDATE_HOURS):
+            raise HTTPException(400, f"代打卡时间只能是现在或 {ROLL_CALL_BACKDATE_HOURS} 小时内")
+    actor = user.display_name or user.username
+    done, failed = [], []
+    for employee_id in dict.fromkeys(body.employee_ids):
+        employee = db.scalar(select(Employee).where(Employee.id == employee_id, Employee.status == "active").with_for_update())
+        if employee is None:
+            failed.append({"employee_id": employee_id, "error": "员工不存在或已停用"})
+            continue
+        assignments = _active_assignments(db, employee, when.date())
+        allowed = _assigned_warehouse_codes(employee) | {a.warehouse_code.upper() for a in assignments}
+        if code not in allowed:
+            failed.append({"employee_id": employee_id, "name": employee.name, "error": f"未分配到 {code}"})
+            continue
+        try:
+            event = _punch(db, employee, body.clock_type, warehouse, assignments, when, latitude=None, longitude=None,
+                           accuracy_m=None, distance_m=None, method="leader", recorded_by=actor)
+            done.append({"employee_id": employee_id, "name": employee.name, "clock_time": event["clock_time"]})
+        except HTTPException as exc:
+            db.rollback()
+            failed.append({"employee_id": employee_id, "name": employee.name, "error": exc.detail})
+    return {"clock_type": body.clock_type, "done": done, "failed": failed}

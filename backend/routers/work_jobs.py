@@ -69,12 +69,18 @@ def _assign(db: Session, job: WorkJob, people: list[Employee], by: Optional[str]
 
 @router.get("/people")
 def site_people(warehouse_code: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Who can be assigned at this site: name and number only (dispatchers need no personnel data)."""
+    """Who can be assigned at this site, with today's attendance: name and number only (no personnel data)."""
     _dispatcher(user)
     code = require_warehouse_scope(db, user, warehouse_code)
-    return [{"id": e.id, "name": e.name, "emp_no": e.emp_no, "source_type": e.source_type}
-            for e in db.scalars(select(Employee).where(Employee.status == "active").order_by(Employee.name)).all()
-            if code in _assigned_warehouse_codes(e)]
+    out = []
+    for e in db.scalars(select(Employee).where(Employee.status == "active").order_by(Employee.name)).all():
+        if code not in _assigned_warehouse_codes(e):
+            continue
+        clock = _on_site(db, e)
+        out.append({"id": e.id, "name": e.name, "emp_no": e.emp_no, "source_type": e.source_type,
+                    "on_site": bool(clock and clock.warehouse_code == code), "on_site_elsewhere": clock.warehouse_code if clock and clock.warehouse_code != code else None,
+                    "since": clock.clock_time[:5] if clock else None, "recorded_by": clock.recorded_by if clock else None})
+    return out
 
 
 class JobIn(BaseModel):
@@ -438,6 +444,109 @@ def finish(job_id: int, body: FinishIn, user: User = Depends(get_current_user), 
     db.commit()
     invalidate()
     return job_view(db, job)
+
+
+# ── team leader runs a crew (workers without phones) ───────────────────────
+
+class CrewIn(BaseModel):
+    action: str = Field(pattern=r"^(start|pause|record)$")
+    employee_ids: list[int] = Field(min_length=1, max_length=100)
+    reason: Optional[str] = None          # pause
+    qty: Optional[float] = Field(default=None, ge=0, le=10_000_000)  # total for the crew, split evenly
+    start_at: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")  # record: warehouse local time today
+    end_at: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+
+
+def _attendance_intervals(db: Session, employee_id: int, code: str, day: date, now_utc: datetime) -> list[tuple[datetime, datetime]]:
+    """Today's clocked periods at this site, in UTC; an open clock-in runs until now."""
+    from backend.services.live_issues import _clock_utc
+    events = db.scalars(select(ClockEvent).where(ClockEvent.employee_id == employee_id, ClockEvent.work_date == day)
+                        .order_by(ClockEvent.id)).all()
+    out, start = [], None
+    for e in events:
+        if e.clock_type == "in" and e.warehouse_code == code:
+            start = _clock_utc(e)
+        elif e.clock_type == "out" and start is not None:
+            out.append((start, _clock_utc(e)))
+            start = None
+    if start is not None:
+        out.append((start, now_utc))
+    return out
+
+
+@router.post("/{job_id}/crew")
+def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The team leader starts / pauses the job for several workers, or records finished work afterwards.
+    Every worker must have attendance at this site today (own clock-in or the leader's roll call);
+    for a recorded period it must cover the whole period. Each worker is checked on their own."""
+    _dispatcher(user)
+    job = _job(db, job_id, lock=True)
+    code = require_warehouse_scope(db, user, job.warehouse_code)
+    if job.status in ("done", "cancelled"):
+        raise HTTPException(409, "任务已结束")
+    if body.action == "pause" and body.reason not in PAUSE_REASONS:
+        raise HTTPException(400, "请选择暂停原因")
+    now = utcnow()
+    local_now = datetime.now(OPERATIONAL_TIMEZONE)
+    window = None
+    if body.action == "record":
+        if not body.start_at or not body.end_at:
+            raise HTTPException(400, "补录需要开始和结束时间")
+        to_utc = lambda hhmm: local_now.replace(hour=int(hhmm[:2]), minute=int(hhmm[3:]), second=0, microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)  # noqa: E731
+        window = (to_utc(body.start_at), to_utc(body.end_at))
+        if window[1] <= window[0] or window[1] > now + timedelta(minutes=5):
+            raise HTTPException(400, "补录时间段无效（结束须晚于开始，且不能在将来）")
+    people = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_(body.employee_ids), Employee.status == "active")).all()}
+    done, failed = [], []
+    for employee_id in dict.fromkeys(body.employee_ids):
+        e = people.get(employee_id)
+        if e is None:
+            failed.append({"employee_id": employee_id, "error": "员工不存在或已停用"})
+            continue
+        intervals = _attendance_intervals(db, e.id, code, local_now.date(), now)
+        if body.action == "start":
+            if not any(end >= now - timedelta(minutes=1) for _, end in intervals):
+                failed.append({"employee_id": e.id, "name": e.name, "error": "今天没有在本仓上班的记录，请先打卡或点名"})
+                continue
+            if not db.scalar(select(WorkJobMember.id).where(WorkJobMember.job_id == job.id, WorkJobMember.employee_id == e.id)):
+                db.add(WorkJobMember(job_id=job.id, employee_id=e.id, assigned_by=_actor(user)))
+            if not open_sessions(db, employee_id=e.id, job_id=job.id):
+                end_open_sessions(db, e.id, "switch", "other_job")
+                db.add(WorkSession(job_id=job.id, employee_id=e.id, started_at=now))
+            job.started_at = job.started_at or now
+            done.append({"employee_id": e.id, "name": e.name})
+        elif body.action == "pause":
+            sessions = open_sessions(db, employee_id=e.id, job_id=job.id)
+            if not sessions:
+                failed.append({"employee_id": e.id, "name": e.name, "error": "没有在做这个任务"})
+                continue
+            for s in sessions:
+                s.ended_at, s.end_kind, s.pause_reason = now, "pause", body.reason
+            done.append({"employee_id": e.id, "name": e.name})
+        else:
+            if not any(a <= window[0] + timedelta(minutes=1) and b >= window[1] - timedelta(minutes=1) for a, b in intervals):
+                failed.append({"employee_id": e.id, "name": e.name, "error": f"{body.start_at}–{body.end_at} 不在其今天的上班时间内"})
+                continue
+            if not db.scalar(select(WorkJobMember.id).where(WorkJobMember.job_id == job.id, WorkJobMember.employee_id == e.id)):
+                db.add(WorkJobMember(job_id=job.id, employee_id=e.id, assigned_by=_actor(user)))
+            db.add(WorkSession(job_id=job.id, employee_id=e.id, started_at=window[0], ended_at=window[1], end_kind="finish"))
+            job.started_at = min(job.started_at, window[0]) if job.started_at else window[0]
+            done.append({"employee_id": e.id, "name": e.name})
+    db.flush()
+    if body.qty and done and body.action in ("pause", "record"):
+        share = body.qty / len(done)
+        ids = [d["employee_id"] for d in done]
+        latest = {}
+        for s in db.scalars(select(WorkSession).where(WorkSession.job_id == job.id, WorkSession.employee_id.in_(ids))
+                            .order_by(WorkSession.id)).all():
+            latest[s.employee_id] = s
+        for s in latest.values():
+            s.qty = to_decimal(float(s.qty or 0) + share)
+        job.done_qty = to_decimal(float(job.done_qty or 0) + body.qty)
+    refresh_status(db, job)
+    db.commit()
+    invalidate()
+    return {"done": done, "failed": failed, "job": job_view(db, job, with_names=True)}
 
 
 # ── live board (task progress only) ─────────────────────────────────────────

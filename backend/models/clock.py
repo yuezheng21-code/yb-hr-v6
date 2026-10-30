@@ -26,8 +26,9 @@ class ClockEvent(Base):
     longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     accuracy_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     distance_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
-    # gps = geofence; qr = fixed site QR (qr_gps when the phone also sent a position inside the fence)
+    # gps = geofence; qr = fixed site QR (qr_gps with a position inside the fence); leader = recorded by the team leader
     clock_method: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    recorded_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # set when someone else recorded it
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
 
 
