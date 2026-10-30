@@ -1183,6 +1183,13 @@ class TimeAccountEntryIn(BaseModel):
     hours_delta: float = Field(..., ge=-200, le=200)
     reason: str = Field(..., min_length=3, max_length=300)
 
+    @field_validator("entry_type")
+    @classmethod
+    def _not_points_conversion(cls, value: str) -> str:
+        if value == POINTS_CONVERSION_ENTRY:
+            raise ValueError("积分转换记录只能由奖励积分审批自动生成")
+        return value
+
     @field_validator("hours_delta")
     @classmethod
     def _non_zero(cls, value: float) -> float:
@@ -1497,12 +1504,25 @@ def _overtime_hours(db, user: User, employee_ids: list[int], start: date, end: d
     }
 
 
+OVERTIME_SETTLEMENTS = ("zeitkonto", "points")
+POINTS_CONVERSION_ENTRY = "points_conversion"
+
+
 class OvertimeMonthlyRuleIn(BaseModel):
     employee_id: int
     period: str = Field(..., min_length=7, max_length=7)
     contracted_hours: float = Field(..., ge=0, le=400)
-    conversion_base: float = Field(..., ge=0, le=1000)
+    # Each employee chooses per month: hours beyond the contract stay in the Zeitkonto or become points.
+    settlement: str = "points"
+    conversion_base: Optional[float] = Field(None, ge=0, le=1000)
     notes: Optional[str] = Field(None, max_length=1000)
+
+    @field_validator("settlement")
+    @classmethod
+    def _settlement(cls, value: str) -> str:
+        if value not in OVERTIME_SETTLEMENTS:
+            raise ValueError("结算方式必须为 zeitkonto 或 points")
+        return value
 
 
 class OvertimeRewardDecisionIn(BaseModel):
@@ -1516,7 +1536,7 @@ def overtime_rewards(
     user: User = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Internal reward points from booked overtime; separate from payroll and Zeitkonto hours."""
+    """Reward points from hours beyond the contract; per month either points or Zeitkonto, never both."""
     start, end = _overtime_period_range(period)
     employees = _overtime_roster(db, user)
     ids = [employee.id for employee in employees]
@@ -1526,6 +1546,12 @@ def overtime_rewards(
         OvertimeMonthlyRule.period == period,
     )).all()
     rules_by_employee = {row.employee_id: row for row in rules}
+    previous_rules = {}
+    for row in db.scalars(select(OvertimeMonthlyRule).where(
+        OvertimeMonthlyRule.employee_id.in_(ids or [-1]),
+        OvertimeMonthlyRule.period < period,
+    ).order_by(OvertimeMonthlyRule.period.desc())).all():
+        previous_rules.setdefault(row.employee_id, row)
     accruals = db.scalars(select(MonthlyRewardPointAccrual).where(
         MonthlyRewardPointAccrual.employee_id.in_(ids or [-1]),
         MonthlyRewardPointAccrual.period == period,
@@ -1564,10 +1590,18 @@ def overtime_rewards(
             if covered_end >= covered_start:
                 fraction = ((covered_end - covered_start).days + 1) / month_days
                 default_target = round(float(contract.weekly_hours or 0) * 52 / 12 * fraction, 2)
+        previous = previous_rules.get(employee.id)
         contracted = rule.contracted_hours if rule else None
-        base = rule.conversion_base if rule else None
+        settlement = rule.settlement if rule else None
+        base = rule.conversion_base if rule and settlement == "points" else None
         overtime = max(0.0, actual_hours - contracted) if contracted is not None else None
         preview_points = round(overtime * base, 2) if overtime is not None and base is not None else None
+        if accrual and accrual.status != "cancelled":
+            status = accrual.status
+        elif rule:
+            status = "zeitkonto" if settlement == "zeitkonto" else "configured"
+        else:
+            status = "not_configured"
         result.append({
             "employee_id": employee.id,
             "emp_no": employee.emp_no,
@@ -1577,12 +1611,15 @@ def overtime_rewards(
             "default_contracted_hours": default_target,
             "contracted_hours": contracted,
             "conversion_base": base,
+            "settlement": settlement,
+            "default_settlement": previous.settlement if previous else "zeitkonto",
+            "default_conversion_base": previous.conversion_base if previous and previous.settlement == "points" else None,
             "actual_hours": round(actual_hours, 2),
             "source_timesheet_count": source_count,
             "overtime_hours": round(overtime, 2) if overtime is not None else None,
-            "reward_points": accrual.reward_points if accrual else preview_points,
+            "reward_points": accrual.reward_points if accrual and accrual.status != "cancelled" else preview_points,
             "lifetime_reward_points": round(lifetime_points.get(employee.id, 0.0), 2),
-            "status": accrual.status if accrual else ("configured" if rule else "not_configured"),
+            "status": status,
             "calculated_by": accrual.calculated_by if accrual else None,
             "approved_by": accrual.approved_by if accrual else None,
             "rule_notes": rule.notes if rule else None,
@@ -1608,7 +1645,13 @@ def save_overtime_reward_rule(
     ))
     if existing_accrual and existing_accrual.status == "approved":
         raise HTTPException(409, "已批准的月份已锁定；如需修正，请提交单独的冲正记录")
-    if existing_accrual and existing_accrual.status == "pending":
+    if body.settlement == "points" and body.conversion_base is None:
+        raise HTTPException(400, "选择奖励积分时必须填写积分转化系数")
+    conversion_base = body.conversion_base if body.settlement == "points" else 0.0
+    if existing_accrual and existing_accrual.status in ("pending", "stale", "rejected") and body.settlement == "zeitkonto":
+        existing_accrual.status = "cancelled"
+        existing_accrual.decision_note = "本月改为计入 Zeitkonto，不发放积分"
+    elif existing_accrual and existing_accrual.status == "pending":
         existing_accrual.status = "stale"
         existing_accrual.decision_note = "本月规则已变更，需要重新计算后再审批"
     row = db.scalar(select(OvertimeMonthlyRule).where(
@@ -1620,7 +1663,8 @@ def save_overtime_reward_rule(
             employee_id=employee.id,
             period=body.period,
             contracted_hours=body.contracted_hours,
-            conversion_base=body.conversion_base,
+            settlement=body.settlement,
+            conversion_base=conversion_base,
             notes=body.notes,
             created_by=_actor(user),
             updated_by=_actor(user),
@@ -1628,13 +1672,15 @@ def save_overtime_reward_rule(
         db.add(row)
     else:
         row.contracted_hours = body.contracted_hours
-        row.conversion_base = body.conversion_base
+        row.settlement = body.settlement
+        row.conversion_base = conversion_base
         row.notes = body.notes
         row.updated_by = _actor(user)
     db.commit()
     db.refresh(row)
     return {"id": row.id, "employee_id": row.employee_id, "period": row.period,
-            "contracted_hours": row.contracted_hours, "conversion_base": row.conversion_base}
+            "contracted_hours": row.contracted_hours, "settlement": row.settlement,
+            "conversion_base": row.conversion_base}
 
 
 @router.post("/overtime-rewards/calculate")
@@ -1652,6 +1698,7 @@ def calculate_overtime_reward_points(
     rules = db.scalars(select(OvertimeMonthlyRule).where(
         OvertimeMonthlyRule.employee_id.in_(ids or [-1]),
         OvertimeMonthlyRule.period == period,
+        OvertimeMonthlyRule.settlement == "points",
     )).all()
     updated = 0
     for rule in rules:
@@ -1724,9 +1771,24 @@ def decide_overtime_reward_points(
         raise HTTPException(409, "批准工时在计算后已变化，请重新计算积分")
     if accrual.calculated_by == _actor(user):
         raise HTTPException(403, "积分计算人不能审批自己的计算结果")
+    rule = db.scalar(select(OvertimeMonthlyRule).where(
+        OvertimeMonthlyRule.employee_id == employee_id, OvertimeMonthlyRule.period == period,
+    ))
+    if body.status == "approved" and (rule is None or rule.settlement != "points"):
+        raise HTTPException(409, "该员工本月合同外工时计入 Zeitkonto，不能再发放积分")
     accrual.status = body.status
     accrual.approved_by = _actor(user)
     accrual.approved_at = datetime.utcnow()
     accrual.decision_note = (body.reason or "").strip() or None
+    if body.status == "approved" and accrual.overtime_hours > 0:
+        # The converted hours leave the Zeitkonto in the same transaction, so no hour counts twice.
+        _, end = _overtime_period_range(period)
+        db.add(TimeAccountEntry(
+            employee_id=employee_id, entry_date=end - timedelta(days=1),
+            entry_type=POINTS_CONVERSION_ENTRY, hours_delta=-round(float(accrual.overtime_hours), 2),
+            reason=f"{period} 合同外工时 {accrual.overtime_hours:g}h 已转为奖励积分 {accrual.reward_points:g} 分",
+            status="approved", created_by=accrual.calculated_by,
+            approved_by=_actor(user), approved_at=accrual.approved_at,
+        ))
     db.commit()
     return {"ok": True, "employee_id": employee_id, "period": period, "status": accrual.status}

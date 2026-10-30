@@ -229,6 +229,8 @@ class OvertimeMonthlyRule(Base):
     period: Mapped[str] = mapped_column(String(7), nullable=False, index=True)
     contracted_hours: Mapped[float] = mapped_column(Float, nullable=False)
     conversion_base: Mapped[float] = mapped_column(Float, nullable=False)
+    # Hours beyond the contract go either to the Zeitkonto or into reward points, never both.
+    settlement: Mapped[str] = mapped_column(String(20), nullable=False, default="points")
     notes: Mapped[Optional[str]] = mapped_column(Text)
     created_by: Mapped[Optional[str]] = mapped_column(String(100))
     updated_by: Mapped[Optional[str]] = mapped_column(String(100))

@@ -8,7 +8,7 @@ export default function Header({ user, currentPage, onMobileMenuOpen }) {
   const { t } = useLang();
   const roleColor = user ? (ROLE_COLORS[user.role] || '#6a7498') : '#6a7498';
   const navItem = NAV_ITEMS.find(n => n.key === currentPage);
-  const pageLabel = navItem?.labelKey ? t(navItem.labelKey) : currentPage;
+  const pageLabel = navItem?.label || (navItem?.labelKey ? t(navItem.labelKey) : currentPage);
 
   return (
     <>

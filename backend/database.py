@@ -67,6 +67,7 @@ def _migrate_schema() -> None:
                     conn.execute(text("ALTER TABLE employees ADD COLUMN shoe_size VARCHAR(12)"))
             additive = {
                 "users": [("email", "VARCHAR(254)")],
+                "overtime_monthly_rules": [("settlement", "VARCHAR(20) NOT NULL DEFAULT 'points'")],
                 "customers": [
                     ("company_number", "VARCHAR(80)"), ("legal_form", "VARCHAR(80)"),
                     ("registry_source", "VARCHAR(80)"), ("phone", "VARCHAR(30)"),
@@ -210,6 +211,8 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "invoices", "export_reference", "VARCHAR(120)")
         _add_column_if_missing(conn, "invoices", "purchase_order", "VARCHAR(120)")
         _add_column_if_missing(conn, "invoices", "service_date", "DATE")
+        # overtime_monthly_rules.settlement — hours beyond the contract to Zeitkonto or reward points
+        _add_column_if_missing(conn, "overtime_monthly_rules", "settlement", "VARCHAR(20) NOT NULL DEFAULT 'points'")
 
         print("✅ Schema migration complete")
 
