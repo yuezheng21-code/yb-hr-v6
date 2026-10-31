@@ -388,7 +388,8 @@ def update_payslip(sid: int, body: SlipUpdate, user: User = Depends(get_current_
             label = str(o.get("label") or "").strip()[:100]
             amt = float(o.get("amount") or 0)
             if label and amt:
-                clean.append({"label": label, "amount": _r(amt), **({"auto": True} if o.get("auto") else {})})
+                clean.append({"label": label, "amount": _r(amt), **({"auto": True} if o.get("auto") else {}),
+                              **({"advance": True} if o.get("advance") else {})})
         s.other_deductions = json.dumps(clean, ensure_ascii=False)
     if body.notes is not None:
         s.notes = body.notes.strip() or None
@@ -1753,8 +1754,19 @@ def finance_document_attachment(doc_id: int, file_id: int, user: User = Depends(
     return file_response(blob, inline=True)
 
 
+def _cash_box_choice(db: Session, cash_box_id: Optional[int]) -> Optional[int]:
+    """Cash moves through a cash box once the company keeps one: refuse a cash payment that names none."""
+    from backend.models.cash import CashBox
+    if cash_box_id:
+        return cash_box_id
+    if db.scalar(select(CashBox.id).where(CashBox.status == "active").limit(1)):
+        raise HTTPException(400, "现金收付请选择现金箱（会自动记进现金账）")
+    return None
+
+
 @router.post("/documents/{doc_id}/record")
-def record_finance_document(doc_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def record_finance_document(doc_id: int, cash_box_id: Optional[int] = Body(None, embed=True),
+                            user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _need(user, FIN_ROLES)
     item = db.get(FinanceDocument, doc_id)
     if item is None:
@@ -1819,12 +1831,18 @@ def record_finance_document(doc_id: int, user: User = Depends(get_current_user),
     attachment_names = [blob.filename for fid in ids if (blob := db.get(FileBlob, fid))]
     pdf = finance_document_pdf(_company(), item, lines, attachment_names)
     item.file_id = store_bytes(db, pdf, f"{item.document_no}.pdf", PDF, user.display_name).id
+    if item.doc_type == "cash_receipt" and item.payment_method == "cash":
+        box_id = _cash_box_choice(db, cash_box_id)
+        if box_id:
+            from backend.services.cash import book_document
+            book_document(db, box_id, item, item.document_date, user.display_name)
     db.commit()
     return _finance_doc_dict(item, db)
 
 
 @router.post("/documents/{doc_id}/paid")
 def mark_finance_document_paid(doc_id: int, paid_at: date = Body(..., embed=True),
+                               cash_box_id: Optional[int] = Body(None, embed=True),
                                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _need(user, FIN_ROLES)
     item = db.get(FinanceDocument, doc_id)
@@ -1832,6 +1850,12 @@ def mark_finance_document_paid(doc_id: int, paid_at: date = Body(..., embed=True
         raise HTTPException(404, "财务凭证不存在")
     if item.status != "recorded" or item.direction != "payable":
         raise HTTPException(400, "只有已登记的应付凭证可以登记付款")
+    if item.payment_method == "cash" or cash_box_id:
+        box_id = _cash_box_choice(db, cash_box_id)
+        if box_id:
+            from backend.services.cash import book_document
+            item.payment_method = "cash"
+            book_document(db, box_id, item, paid_at, user.display_name)
     item.status, item.paid_at = "paid", paid_at
     db.commit()
     return _finance_doc_dict(item, db)
@@ -2031,6 +2055,10 @@ def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True)
                         "beleg1": doc.document_no or str(doc.id), "beleg2": doc.source_doc_no or "",
                         "text": f"{doc.party_name} {doc.category or doc.doc_type}"})
         counts["finance_documents"] += 1
+    from backend.services.cash import datev_cash_bookings
+    cash_rows, cash_missing, counts["cash_entries"] = datev_cash_bookings(db, start, end, s.get("datev_cash_accounts") or {}, kred0)
+    out.extend(cash_rows)
+    missing.extend(cash_missing)
     counts["missing_finance_mappings"] = sorted(set(missing))
     if missing and strict_mappings:
         sample = "；".join(counts["missing_finance_mappings"][:10])

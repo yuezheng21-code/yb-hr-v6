@@ -237,6 +237,7 @@ from backend.routers import relationship_management as relationship_management_v
 from backend.routers import website as website_v7
 from backend.routers import external as external_v7
 from backend.routers import finance as finance_v7
+from backend.routers import cash as cash_v1
 from backend.routers import delivery as delivery_v7
 from backend.routers import staffing as staffing_v7
 from backend.routers import worker_tasks as worker_tasks_v1
@@ -280,6 +281,7 @@ app.include_router(website_v7.public_router)
 app.include_router(website_v7.leads_router)
 app.include_router(external_v7.router)
 app.include_router(finance_v7.router)
+app.include_router(cash_v1.router)
 app.include_router(delivery_v7.router)
 app.include_router(staffing_v7.router)
 app.include_router(worker_tasks_v1.router)
