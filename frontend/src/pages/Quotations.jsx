@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import DataModal from '../components/DataModal.jsx';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -26,6 +27,7 @@ const fmtPct = v => v != null ? `${(Number(v)*100).toFixed(1)}%` : '-';
 const TIER_COLORS = { standard:'#94a3b8', bronze:'#cd7f32', silver:'#9ca3af', gold:'#f59e0b' };
 
 export default function Quotations({ token, user }) {
+  const [dm, setDm] = useState(null);  // 只读数据窗口：等级成本表
   const [quotes, setQuotes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selId, setSelId] = useState(null);
@@ -166,8 +168,10 @@ export default function Quotations({ token, user }) {
             <div style={{ fontWeight:700, fontSize:16 }}>{s.value}</div>
           </div>
         ))}
+        <button className="b bgh" style={{ marginLeft:'auto', alignSelf:'center' }} onClick={() => setDm({ title: '等级成本表 P1–P9', path: '/api/v1/cost-calculations/grades-table',
+          labels: { grade: '等级', gross_hourly: '时薪（毛）€', total_cost_per_hour: '每小时总成本 €', suggested_rate_20pct: '建议报价 €/h' }, hint: '内部资料：含工资与雇主成本，不要发给客户。' })}>等级成本表</button>
         {canEdit && (
-          <button className="b bga" style={{ marginLeft:'auto', alignSelf:'center' }} onClick={() => setAddModal(true)}>
+          <button className="b bga" style={{ alignSelf:'center' }} onClick={() => setAddModal(true)}>
             + 新建报价单
           </button>
         )}
@@ -588,6 +592,7 @@ export default function Quotations({ token, user }) {
           </div>
         </Modal>
       )}
+      {dm && <DataModal token={token} {...dm} onClose={() => setDm(null)} />}
     </div>
   );
 }

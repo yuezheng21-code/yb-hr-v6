@@ -110,6 +110,8 @@ def _init_db_background():
         try:
             from backend.services.terminations import start_termination_job
             start_termination_job()
+            from backend.services.live_issues import start_monitor_loop
+            start_monitor_loop()
         except Exception as exc:
             print(f"⚠ Termination job did not start: {type(exc).__name__}")
         try:

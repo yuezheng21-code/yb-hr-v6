@@ -259,19 +259,13 @@ def confirm_milestone(
     return record
 
 
-@router.post("/check-milestones")
-def check_milestones(
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Batch check all pending referrals for milestone eligibility."""
-    require_global_roles(user, {"admin", "hr"})
+def due_milestones(db: Session) -> list[dict]:
+    """Referrals whose next milestone (14 days, 1 / 3 / 6 / 12 months) is reached and waits for HR to confirm."""
     active = db.scalars(
         select(ReferralRecord).where(
             ReferralRecord.status.in_(["onboarded", "day14_confirmed", "month1", "month3", "month6"])
         )
     ).all()
-
     status_to_next = {
         "onboarded": "day14",
         "day14_confirmed": "month1",
@@ -286,7 +280,41 @@ def check_milestones(
             ok, _ = referral_engine.check_milestone(record, next_m)
             if ok:
                 eligible.append({"id": record.id, "referral_no": record.referral_no, "next_milestone": next_m})
+    return eligible
 
+
+def remind_due_milestones(db: Session) -> int:
+    """Hourly job: one message a day to HR while referral milestones wait for confirmation."""
+    from datetime import date as _date
+    from backend.models.message import SystemMessage
+    due = due_milestones(db)
+    if not due:
+        return 0
+    subject = f"推荐奖励：{len(due)} 个里程碑待确认（{_date.today().isoformat()}）"
+    if db.scalar(select(SystemMessage.id).where(SystemMessage.subject.like(f"推荐奖励：% 个里程碑待确认（{_date.today().isoformat()}）"))):
+        return 0
+    db.add(SystemMessage(sender="system", sender_display="推荐奖励", recipient_role="hr", subject=subject[:200],
+                         body="以下推荐已达到下一个里程碑，请在「推荐奖励」页确认后发放：\n" + "\n".join(f"{d['referral_no']} → {d['next_milestone']}" for d in due[:50]),
+                         msg_type="task", priority="normal"))
+    db.commit()
+    return len(due)
+
+
+@router.get("/check-milestones-due")
+def milestones_due(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The same list as check-milestones, for showing on the page."""
+    require_global_roles(user, {"admin", "hr"})
+    return due_milestones(db)
+
+
+@router.post("/check-milestones")
+def check_milestones(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Batch check all pending referrals for milestone eligibility."""
+    require_global_roles(user, {"admin", "hr"})
+    eligible = due_milestones(db)
     return {"eligible_count": len(eligible), "eligible": eligible}
 
 

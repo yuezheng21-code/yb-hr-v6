@@ -128,6 +128,9 @@ def _notify(db: Session, issue: LiveIssue, level: int) -> None:
         for role in ("regional_manager", "operations_director"):
             db.add(SystemMessage(sender="system", sender_display="问题监控", recipient_role=role, subject=f"[升级·{label}] {issue.title}"[:200],
                                  body=body, msg_type="alert", priority="urgent"))
+    # the team chat (飞书 / 企业微信) too: the site manager may not have the system open
+    from backend.services.notify import push_channels
+    push_channels(db, f"{'【升级】' if level > 1 else ''}【问题监控·{label}】{issue.title}\n{body}")
 
 
 def invalidate() -> None:
@@ -165,3 +168,28 @@ def scan(db: Session, force: bool = False) -> None:
                 row.escalation = 2
                 _notify(db, row, 2)
     db.commit()
+
+
+_LOOP_STARTED = False
+
+
+def start_monitor_loop(interval_seconds: int = 60) -> None:
+    """Find problems and escalate unhandled ones every minute, whether or not anyone has the monitor open."""
+    import threading
+    import time
+    global _LOOP_STARTED
+    if _LOOP_STARTED:
+        return
+    _LOOP_STARTED = True
+
+    def loop():
+        from backend.database import SessionLocal
+        while True:
+            try:
+                with SessionLocal() as db:
+                    scan(db, force=True)
+            except Exception as exc:  # never kill the process over the monitor
+                print(f"⚠ problem monitor loop failed: {type(exc).__name__}: {exc}")
+            time.sleep(interval_seconds)
+
+    threading.Thread(target=loop, name="yb-live-issues", daemon=True).start()

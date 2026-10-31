@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import DataModal from '../components/DataModal.jsx';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
@@ -13,6 +14,7 @@ const GRADES = ['P1','P2','P3','P4','P5','P6','P7','P8','P9'];
 const WHS = ['UNA','DHL','BGK','ESN','DBG','BOC','KLN','DUS','WPT','MGL'];
 
 export default function Attendance({ token, user }) {
+  const [dm, setDm] = useState(null);  // 只读数据窗口：出勤成本、晋升标准
   const [emps, setEmps] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -106,7 +108,12 @@ export default function Attendance({ token, user }) {
             {t(tk)}
           </button>
         ))}
-        <div className="ml">
+        <div className="ml" style={{ display: 'flex', gap: 6 }}>
+          <button className="b bgh" onClick={() => { const m = new Date().toISOString().slice(0, 7); setDm({ title: `出勤与缺勤成本 · ${m}`, path: `/api/v1/personnel/attendance-cost?month=${m}`,
+            labels: { month: '月份', counted_until: '统计到', employees: '每个人', summary: '合计', employee_id: null, employee: '姓名', emp_no: '工号', warehouse: '仓库', grade: '等级', scheduled_days: '应出勤', attended_days: '出勤', no_show_days: '缺勤', attendance_rate: '出勤率 %', paid_absence_cost: '缺勤成本 €', late_paperwork_days: '漏工时单天数' },
+            hint: '本月到今天为止：应出勤天数、实际打卡、无请假缺勤及按时薪估算的成本；漏工时单 = 打了卡但没有工时记录。' }); }}>出勤成本</button>
+          <button className="b bgh" onClick={() => setDm({ title: '晋升标准 P1–P9', path: '/api/v1/personnel/promotion-standards', keyLabel: '等级',
+            labels: { title: '岗位', minimum_months: '最短任职（月）', requirements: '条件' } })}>晋升标准</button>
           {canEdit && <button className="b bga" onClick={openNew}>{t('emp.new')}</button>}
         </div>
       </div>
@@ -245,6 +252,7 @@ export default function Attendance({ token, user }) {
           </div>
         </Modal>
       )}
+      {dm && <DataModal token={token} {...dm} onClose={() => setDm(null)} />}
     </div>
   );
 }

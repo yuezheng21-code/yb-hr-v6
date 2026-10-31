@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import DataModal from '../components/DataModal.jsx';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -33,6 +34,7 @@ function RefBadge({ status }) {
 }
 
 export default function Referrals({ token, user }) {
+  const [dm, setDm] = useState(null);  // 只读数据窗口：里程碑、防作弊、发放汇总
   const [referrals, setReferrals] = useState([]);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -156,7 +158,11 @@ export default function Referrals({ token, user }) {
             {STATUS_ORDER.map(s => <option key={s} value={s}>{s}</option>)}
           </select>
         </div>
-        <div className="ml">
+        <div className="ml" style={{ display: 'flex', gap: 6 }}>
+          <button className="b bgh" onClick={() => setDm({ title: '待确认的里程碑', path: '/api/v1/referrals/check-milestones-due',
+            labels: { id: null, referral_no: '推荐编号', next_milestone: '下一个里程碑' }, hint: '这些推荐已达到下一个里程碑，确认后才会发放奖励。系统每天也会在消息里提醒人事。' })}>待确认里程碑</button>
+          <button className="b bgh" onClick={() => setDm({ title: '本月防作弊检查', path: '/api/v1/referrals/anomaly-report', hint: '同一 IP / 设备、自荐、短期离职等可疑推荐。' })}>防作弊检查</button>
+          <button className="b bgh" onClick={() => { const p = new Date().toISOString().slice(0, 7); setDm({ title: `发放汇总 · ${p}`, path: `/api/v1/referrals/payout-summary/${p}`, hint: '给财务的本月推荐奖励发放汇总。' }); }}>本月发放汇总</button>
           <button className="b bga" onClick={() => setAddModal(true)}>+ 提交推荐</button>
         </div>
       </div>
@@ -296,6 +302,7 @@ export default function Referrals({ token, user }) {
           </div>
         </Modal>
       )}
+      {dm && <DataModal token={token} {...dm} onClose={() => setDm(null)} />}
     </div>
   );
 }

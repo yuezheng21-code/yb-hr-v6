@@ -82,7 +82,9 @@ def my_records(date_from: Optional[date] = Query(None), date_to: Optional[date] 
                         "break_minutes": t.break_minutes, "hours": t.hours, "approval_status": t.approval_status,
                         "reject_reason": t.reject_reason} for t in timesheets],
         "clock_events": [{"id": e.id, "work_date": e.work_date.isoformat(), "clock_type": e.clock_type,
-                          "clock_time": e.clock_time, "warehouse_code": e.warehouse_code} for e in punches],
+                          "clock_time": e.clock_time, "warehouse_code": e.warehouse_code,
+                          # how it was recorded, so the worker sees bookings made for them (组长代打 / 平板)
+                          "clock_method": e.clock_method, "recorded_by": e.recorded_by} for e in punches],
     }
 
 

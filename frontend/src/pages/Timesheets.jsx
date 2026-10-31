@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import DataModal from '../components/DataModal.jsx';
 import WorkTimeEvidence from '../components/WorkTimeEvidence.jsx';
 import Flow from '../components/Flow.jsx';
 import { api } from '../services/api.js';
@@ -10,6 +11,7 @@ import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 
 export default function Timesheets({ token, user }) {
+  const [dm, setDm] = useState(null);  // 只读数据窗口：ArbZG 检查、修改历史
   const [ts, setTS] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filterStatus, setFilterStatus] = useState('');
@@ -172,6 +174,8 @@ export default function Timesheets({ token, user }) {
               {t('ts.batch')} ({pendingCount})
             </button>
           )}
+          <button className="b bgh" onClick={() => setDm({ title: 'ArbZG 合规检查', path: '/api/v1/timesheets/arbzg-findings',
+            hint: '保存时违反《工作时间法》的工时记录（超 10 小时、休息不足 11 小时、超 6 天连续工作等），需要跟进处理。' })}>ArbZG 检查</button>
           {canCreate && (
             <button className="b bgh" onClick={draftFromClock} title="按已完成的打卡记录生成工时草稿（已有工时的日期跳过）">从打卡生成草稿</button>
           )}
@@ -216,6 +220,8 @@ export default function Timesheets({ token, user }) {
               <td><StatusBadge value={row.approval_status} /></td>
               <td>
                 <div style={{ display: 'flex', gap: 4, flexWrap: 'nowrap' }}>
+                  <button className="b bgh" style={{ fontSize: 9 }} title="谁在什么时候改了什么" onClick={() => setDm({ title: `修改历史 · ${row.ts_id || row.id}`, path: `/api/v1/timesheets/${row.id}/history`,
+                    labels: { id: null, entry_hash: null, action: '操作', actor: '操作人', actor_role: '角色', recorded_at: '时间', changes: '改动' } })}>历史</button>
                   {row.approval_status === 'draft' && canCreate && (
                     <button className="b bgn" style={{ fontSize: 9 }} onClick={() => submit(row.id)}>提交</button>
                   )}
@@ -307,6 +313,7 @@ export default function Timesheets({ token, user }) {
       )}
 
       {['admin', 'hr', 'fin', 'mgr', 'wh'].includes(user?.role) && <WorkTimeEvidence token={token} user={user} />}
+      {dm && <DataModal token={token} {...dm} onClose={() => setDm(null)} />}
     </div>
   );
 }
