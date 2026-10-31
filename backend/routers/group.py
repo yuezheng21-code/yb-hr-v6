@@ -44,7 +44,10 @@ def meta(user: User = Depends(get_current_user)):
     require_global_roles(user, READ)
     return {"roles": ROLES, "can_write": user.role in WRITE, "today": business_date(),
             "intercompany_markup": settings_store.get("intercompany_markup"),
-            "intercompany_tax_treatment": settings_store.get("intercompany_tax_treatment")}
+            "intercompany_tax_treatment": settings_store.get("intercompany_tax_treatment"),
+            # sisters = independent GmbHs under one brand (no parent company) · holding = a holding company owns them
+            "group_structure": settings_store.get("group_structure") or "sisters",
+            "group_brand": settings_store.get("group_brand") or ""}
 
 
 @router.get("/entities")
@@ -200,7 +203,8 @@ def _entity_ctx(prefix: str, e: Optional[LegalEntity]) -> dict:
                                                          (f", gültig bis {e.aueg_permit_until:%d.%m.%Y}" if e.aueg_permit_until else ""))
     return {f"{prefix}.name": e.name, f"{prefix}.address": (e.address or "").replace("\n", ", "), f"{prefix}.register": e.register or "",
             f"{prefix}.representative": e.representative or "", f"{prefix}.vat_id": e.vat_id or "", f"{prefix}.aueg_permit": permit,
-            f"{prefix}.iban": e.iban or "", f"{prefix}.bic": e.bic or ""}
+            f"{prefix}.iban": e.iban or "", f"{prefix}.bic": e.bic or "", f"{prefix}.bank": e.bank or "",
+            f"{prefix}.tax_number": e.tax_number or ""}
 
 
 def _customer_ctx(c: Optional[Customer]) -> dict:
@@ -218,7 +222,14 @@ def templates(user: User = Depends(get_current_user), db: Session = Depends(get_
                       .order_by(DocTemplate.name)).all()
     return [{"id": t.id, "code": t.code, "name": t.name, "description": t.description, "version": t.version,
              "fields": [f for f in fields_of(t.body) if not f["auto"]],
-             "counterparty": "entity" if t.code.startswith("KONZERN_") else "customer"} for t in rows]
+             "counterparty": _counterparty_kind(t.code)} for t in rows]
+
+
+def _counterparty_kind(code: str) -> str:
+    """KONZERN_* → another group company; KUNDE_* → a customer; internal rules and letters to authorities → none."""
+    if code in ("KONZERN_RICHTLINIE",) or code.startswith("FINANZAMT_"):
+        return "none"
+    return "entity" if code.startswith("KONZERN_") else "customer"
 
 
 class RenderIn(BaseModel):

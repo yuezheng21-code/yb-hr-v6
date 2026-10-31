@@ -512,7 +512,8 @@ def run_seed(db: Session) -> None:
 
     # ── Document templates (only created once; HR edits are never overwritten) ──
     from backend.seed.group_templates import TEMPLATES as GROUP_TEMPLATES
-    for t in [*TEMPLATES, *GROUP_TEMPLATES]:
+    from backend.seed.ops_templates import TEMPLATES as OPS_TEMPLATES
+    for t in [*TEMPLATES, *GROUP_TEMPLATES, *OPS_TEMPLATES]:
         if db.scalar(select(DocTemplate).where(DocTemplate.code == t["code"])) is None:
             db.add(DocTemplate(**t, updated_by="system"))
 

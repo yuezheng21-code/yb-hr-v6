@@ -10,11 +10,21 @@
 
   TL.containers = async () => {
     const rows = await get('/api/v2/transload/containers');
-    main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">快拆柜（预报 · 托唛 · 收柜/结柜）</h2>${act('新建柜子预报', TL.newContainer, 'primary')}</div>
+    const n = x => rows.filter(r => r.status === x).length, diff = rows.filter(r => r.status !== 'closed' && r.stats.total.boxes_difference).length;
+    main().innerHTML = W.guide({title: '快拆柜的流程', page: '快拆柜', jamAt: 5, facts: {预报中: n('forecast'), 卸柜中: n('gated_in'), 已结柜: n('closed'), 箱数有差异: diff},
+      warnings: diff ? [`${diff} 个柜子实收箱数和预报不一致`] : [],
+      steps: [{label: '柜子预报 + 托唛', n: n('forecast'), state: n('forecast') ? 'cur' : 'done', help: '客户 / 仓库「新建柜子预报」：粘贴每个目的仓的托数、箱数、方数 → 生成托唛打印贴托。托数可以追加。'},
+        {label: '入仓预约', state: 'done', v: 'bookings', help: '整柜到仓前做预约并确认时段；到仓在月台报到。'},
+        {label: '收柜 · 逐托收货', n: n('gated_in'), state: n('gated_in') ? 'cur' : 'done', help: '收柜拍闭门 / 开门 / 铅封照（客户要求时录开柜视频）；每托扫托唛录实收箱数，混货箱按箱号清单识别。'},
+        {label: '箱数差异', n: diff, state: diff ? 'bad' : 'done', help: '实收 ≠ 预报的目的仓先核对再结柜；差异自动通知客户。'},
+        {label: '结柜', state: n('gated_in') ? 'todo' : 'done', help: '全部托收完「结柜」：拆柜费记账，托盘进「发运计划」。'},
+        {label: '装车出库', state: 'todo', v: 'tlloads', help: '按目的仓建发运计划 → 扫托唛装车 → 发运；统计在「快拆统计」。'}]})
+    + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">快拆柜（预报 · 托唛 · 收柜/结柜）</h2>${act('新建柜子预报', TL.newContainer, 'primary')}</div>
     ${table(rows, [['container_no', '柜号'], ['client_code', '客户'], ['container_size', '柜型'], ['arrival_date', '到柜日期'], [r => badge(r.status, S), '状态'],
       [r => `${r.stats.total.received}/${r.stats.total.pallets}`, '已收/托'], [r => `${r.stats.total.boxes_received}/${r.stats.total.boxes_forecast}`, '实收/预报箱'],
       [r => r.stats.total.boxes_difference ? badge((r.stats.total.boxes_difference > 0 ? '+' : '') + r.stats.total.boxes_difference, {x: 'bad'}) : '', '差异'],
       [r => `${r.stats.total.loaded}`, '已出库托'], [r => act('详情', () => TL.detail(r.id)), '']], {empty: '还没有快拆柜预报'})}</div>`;
+    W.guideBind(main(), v => show(v));
   };
 
   TL.newContainer = () => {

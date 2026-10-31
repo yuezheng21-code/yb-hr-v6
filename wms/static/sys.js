@@ -42,9 +42,16 @@
   /* ── 盘点差异审核（流程池） ── */
   SYS.flow = async () => {
     const rows = await get('/api/v1/flow-pool');
-    main().innerHTML = `<div class="card"><h2>盘点差异审核</h2><p class="muted">盘点差异不直接改库存：审核通过后再提交，才会调整账面并写入 ERP 同步。</p>
+    const n = x => rows.filter(r => r.status === x).length;
+    main().innerHTML = W.guide({title: '盘点差异审核的流程', page: '盘点差异审核', jamAt: 10, facts: {待审核: n('pending_review'), 待提交: n('ready_to_submit'), 已提交: n('submitted'), 已驳回: n('rejected')},
+      steps: [{label: '盘点产生差异', state: 'done', help: 'PDA 初盘 + 另一人复盘一致、且和账面不符 → 差异自动进这里。库存此时还没变。'},
+        {label: '管理员审核', n: n('pending_review'), state: n('pending_review') ? 'cur' : 'done', help: '核对原因（漏收、拣错、破损…）→ 「通过」填批准数量，或「驳回」重盘。'},
+        {label: '提交调整', n: n('ready_to_submit'), state: n('ready_to_submit') ? 'cur' : 'done', help: '「提交调整」才改账面并写 ERP 同步；账面在盘点后又变过的会被拒绝，需要重盘。'},
+        {label: '已入账', n: n('submitted'), state: 'done', help: '调整记入不可改的操作历史；客户在 OMS 看到库存变化。'}]})
+    + `<div class="card"><h2>盘点差异审核</h2><p class="muted">盘点差异不直接改库存：审核通过后再提交，才会调整账面并写入 ERP 同步。</p>
     ${table(rows, [[r => dt(r.created_at), '时间'], ['sku', 'SKU'], ['client_code', '客户'], ['location', '库位'], ['book_qty', '账面'], ['counted_qty', '实盘'], [r => badge((r.variance_qty > 0 ? '+' : '') + r.variance_qty, {x: r.variance_qty ? 'warn' : 'ok'}), '差异'], ['reason', '原因'], [r => badge(r.status, S), '状态'],
       [r => isAdmin() ? (r.status === 'pending_review' ? act('通过', () => SYS.review(r, 'approve'), 'primary') + act('驳回', () => SYS.review(r, 'reject'), 'danger') : '') + (r.status === 'ready_to_submit' ? act('提交调整', async () => { if (await run(() => post(`/api/v1/flow-pool/${r.id}/submit`), '已提交，库存已调整')) SYS.flow(); }, 'primary') : '') : '', '']], {empty: '没有差异'})}</div>`;
+    W.guideBind(main(), v => show(v));
   };
   SYS.review = async (r, decision) => {
     const note = prompt(decision === 'approve' ? '审核意见' : '驳回原因', ''); if (note === null) return;

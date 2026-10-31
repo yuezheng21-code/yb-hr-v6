@@ -5,7 +5,7 @@ import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { saveFile } from './PersonnelFile.jsx';
 import ProcessGuide from '../components/ProcessGuide.jsx';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 
 const A = '/api/v1/group';
 const eur = v => (v == null ? '—' : `€${Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -16,7 +16,10 @@ const lastMonth = () => { const d = new Date(); d.setDate(0); return d.toISOStri
 export default function Group({ token, user }) {
   const toast = useToast();
   const [meta, setMeta] = useState(null);
-  const [tab, setTab] = useState('entities');
+  const [params, setParams] = useSearchParams();
+  const wanted = params.get('tab');
+  const tab = ['entities', 'intercompany', 'templates'].includes(wanted) ? wanted : 'entities';
+  const setTab = k => setParams(k === 'entities' ? {} : { tab: k });
   useEffect(() => { api(`${A}/meta`, { token }).then(setMeta).catch(e => toast(e.message, 'err')); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (!meta) return <Loading />;
   return (
@@ -44,7 +47,11 @@ function Entities({ token, meta, user, toast, onTab }) {
   const incomplete = active.filter(e => !e.address || !e.register_no || !e.vat_id || !e.datev_mandant_nr);
   const noPermit = active.filter(e => e.roles.includes('aueg') && !e.aueg_permit_valid);
   const staffed = active.reduce((a, e) => a + (e.employees || 0), 0), contracts = active.reduce((a, e) => a + (e.contracts || 0), 0);
+  const holding = meta.group_structure === 'holding';
+  const hasHolding = active.some(e => e.roles.includes('holding'));
   const steps = [
+    { label: holding ? '控股结构' : '姐妹公司（无集团主体）', sub: holding ? (hasHolding ? '已登记控股公司' : '还没登记控股公司') : `${active.length} 家独立 GmbH`, state: holding && !hasHolding ? 'bad' : 'done',
+      help: holding ? '控股公司持有三家股权：在这里「新增公司」勾选角色 holding，并请税务师评估税务集团（合规项 GROUP_ORGANSCHAFT）。' : '「集团」只是品牌：对外签字、开票、合同一律用具体 GmbH；三家靠书面协议 + 月度结算 + 发票往来。什么时候值得设控股见知识库《集团没有法律主体：怎么处理》。', onClick: () => navigate('/research?doc=group_no_entity') },
     { label: '公司资料', sub: incomplete.length ? `${incomplete.length} 家缺资料` : `${active.length} 家齐全`, state: incomplete.length ? 'bad' : 'done', help: '点「编辑」补全地址、商业登记、USt-IdNr.、银行、发票前缀、DATEV 客户号——发票、工资条、凭证的抬头和编号都用它。红字就是缺的。' },
     { label: '派遣许可', sub: noPermit.length ? `${noPermit.map(e => e.short_name || e.code).join('、')} 缺许可` : '有效', state: noPermit.length ? 'bad' : 'done', help: '做派遣的公司（Rental 579）登记派遣许可号和有效期；没有有效许可，系统不让它签派遣合同、出借员工。' },
     { label: '员工归属', sub: staffed ? `${staffed} 人已归属` : '还没有', state: staffed ? 'done' : 'cur', help: '在「财务中心 › 工资月 › 薪资方式」给每个员工选雇主公司；没有雇主公司的员工不进内部结算和按公司拆分的导出。', onClick: () => navigate('/finance?tab=payroll') },
@@ -224,9 +231,9 @@ function Templates({ token, toast }) {
           <div className="cb-wide mz-muted" style={{ fontSize: 12 }}>{sel.description}</div>
           <label>我方公司{suggested.length < entities.length && <span className="mz-muted">（按业务角色推荐）</span>}<select className="mz-select" value={entityId} onChange={e => setEntityId(e.target.value)}>
             <option value="">请选择</option>{(suggested.length ? suggested : entities).map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label>
-          <label>{sel.counterparty === 'entity' ? '对方公司（集团内）' : '对方客户'}<select className="mz-select" value={other} onChange={e => setOther(e.target.value)}>
-            <option value="">{sel.code === 'KONZERN_RICHTLINIE' ? '（内部文件，不需要）' : '请选择'}</option>
-            {(sel.counterparty === 'entity' ? entities.filter(e => String(e.id) !== entityId) : customers.filter(c => !c.group_entity_id)).map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+          <label>{sel.counterparty === 'entity' ? '对方公司（集团内）' : sel.counterparty === 'none' ? '对方' : '对方客户'}<select className="mz-select" value={other} disabled={sel.counterparty === 'none'} onChange={e => setOther(e.target.value)}>
+            <option value="">{sel.counterparty === 'none' ? '（内部文件或对机关，不需要选对方）' : '请选择'}</option>
+            {(sel.counterparty === 'entity' ? entities.filter(e => String(e.id) !== entityId) : sel.counterparty === 'none' ? [] : customers.filter(c => !c.group_entity_id)).map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
           {sel.fields.map(f => <label key={f.key} className={f.label.length > 40 ? 'cb-wide' : ''}>{f.label}{f.optional && <span className="mz-muted">（可选）</span>}
             <input className="mz-input" value={values[f.key] || ''} onChange={e => setValues(p => ({ ...p, [f.key]: e.target.value }))} /></label>)}
           <div className="cb-wide cb-actions">

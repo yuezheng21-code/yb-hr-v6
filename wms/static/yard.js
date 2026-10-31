@@ -14,7 +14,14 @@
   YD.bookings = async () => {
     const day = $('#bkDay')?.value || '', st = $('#bkSt')?.value ?? (staff() ? 'requested,scheduled,confirmed,arrived' : '');
     const rows = await get(`/api/v2/bookings?${day ? 'day=' + day + '&' : ''}status=${encodeURIComponent(st)}`);
-    main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">入仓预约</h2><input type="date" id="bkDay" value="${esc(day)}" style="width:auto">
+    const n = x => rows.filter(b => b.status === x).length;
+    main().innerHTML = W.guide({title: '入仓预约的流程', page: '入仓预约', jamAt: 8, facts: {待排期: n('requested'), 待确认: n('scheduled'), 已确认: n('confirmed'), 已到仓: n('arrived')},
+      steps: [{label: '申请', n: n('requested'), state: n('requested') ? (staff() ? 'cur' : 'done') : 'done', help: '客户 / 船司 / 车行「新建预约」：货物类型、柜号或车牌、期望日期和时段，关联入库单或快拆柜。包裹入仓不需要预约。'},
+        {label: '仓库排期', n: n('requested'), state: n('requested') && staff() ? 'cur' : 'done', help: '仓库按「时段作业能力」排时段并生成预约号；超能力要写原因。'},
+        {label: '申请方确认', n: n('scheduled'), state: n('scheduled') ? 'cur' : 'done', help: '申请方「确认时段」，或「时段不行」退回重排。电话确认的由仓库代确认并写明谁确认。'},
+        {label: '到仓报到', n: n('confirmed'), state: n('confirmed') ? 'todo' : 'done', help: '当天司机到仓在「月台实时监控」报到；无预约、非当天、未确认的需要管理员写放行原因。'},
+        {label: '月台作业', state: 'todo', v: 'yard', help: '分配月台 → 卸货 / 装货 → 作业完成通知司机 → 司机签出；甩柜的移到堆场。'}]})
+    + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">入仓预约</h2><input type="date" id="bkDay" value="${esc(day)}" style="width:auto">
     <select id="bkSt"><option value="requested,scheduled,confirmed,arrived">进行中</option><option value="requested">待排期</option><option value="scheduled">待确认</option><option value="confirmed">已确认</option><option value="">全部</option></select><button id="bkGo">查询</button>
     ${act('新建预约', YD.newBooking, 'primary')}${W.me.role === 'admin' ? act('时段作业能力', YD.rules) : ''}</div>
     <p class="muted">客户 / 船司 / 车行申请 → 仓库按作业能力排时段并生成预约号 → 申请方确认 → 到仓当天出现在月台实时监控图。包裹入仓无需预约：在入库单预报物流单号，到货逐个扫描核对。</p>
@@ -24,6 +31,7 @@
       [b => (W.me.role === 'admin' && ['requested', 'scheduled', 'confirmed'].includes(b.status) ? act(b.status === 'requested' ? '排期' : '改期', () => YD.schedule(b), b.status === 'requested' ? 'primary' : '') : '')
         + (b.status === 'scheduled' ? act(staff() ? '代确认' : '确认时段', () => YD.confirm(b), 'primary') + act('时段不行', () => YD.decline(b)) : '')
         + (['requested', 'scheduled', 'confirmed'].includes(b.status) ? act(staff() && b.status === 'requested' ? '拒绝' : '取消', async () => { const reason = prompt('原因'); if (reason && await run(() => post(`/api/v2/bookings/${b.id}/cancel`, {reason}), '已更新')) YD.bookings(); }, 'danger') : ''), '']], {empty: '没有预约'})}</div>`;
+    W.guideBind(main(), v => show(v));
     $('#bkSt').value = st; $('#bkGo').onclick = YD.bookings;
   };
 
@@ -84,7 +92,15 @@
       <div class="muted">${esc(v.client_code)} ${esc(v.booking_no)} · ${v.minutes} 分钟${v.late_minutes > 0 ? ' · 超出预约时段 ' + v.late_minutes + ' 分' : v.late_minutes < -60 ? ' · 提前 ' + (-v.late_minutes) + ' 分' : ''}</div>
       ${v.progress ? `<div class="muted">${esc(v.progress.ref)}：${v.progress.done}/${v.progress.total} ${esc(v.progress.unit)}</div><div style="height:6px;background:#eef2f6;border-radius:4px"><div style="height:6px;border-radius:4px;background:#1c2430;width:${Math.min(100, v.progress.total ? Math.round(v.progress.done / v.progress.total * 100) : 0)}%"></div></div>` : ''}
       <div class="bar" style="margin:6px 0 0">${v.status === 'at_dock' ? act('作业完成·通知司机', () => YD.act(v, 'done'), 'primary') + act('甩柜', () => YD.drop(v)) : ''}${v.status === 'done' ? act('司机签出', () => YD.act(v, 'check-out'), 'primary') + act('甩柜', () => YD.drop(v)) : ''}${v.status === 'dropped' ? act('移到堆场', () => YD.park(v)) + (v.empty_container ? '' : act('已卸空', () => YD.act(v, 'empty'))) : ''}${act('司机单', () => window.open(`/api/v2/yard/visits/${v.id}/slip`), '')}</div></div>`;
-    main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">月台实时监控 <span class="muted">${esc(d.date)} · 今日已签出 ${d.checked_out_today}</span></h2>${act('报到（无预约/出库提货）', () => YD.checkIn({}), '')}${act('提柜报到', () => YD.checkIn({kind: 'pickup'}))}${act('刷新', YD.board)}</div>
+    const atDock = d.docks.filter(k => k.status !== 'free').length, late = d.expected.filter(b => b.late).length;
+    main().innerHTML = W.guide({title: '月台的流程', page: '月台实时监控', jamAt: 4, facts: {等待区: d.waiting.length, 占用月台: atDock, 今日预约未到: d.expected.length, 已过时段: late, 甩柜_堆场: d.dropped.length, 今日签出: d.checked_out_today},
+      warnings: [late ? `${late} 个预约已过时段还没到` : '', d.dropped.filter(v => v.status === 'dropped').length ? `${d.dropped.filter(v => v.status === 'dropped').length} 个甩柜还占着月台，移到堆场` : ''].filter(Boolean),
+      steps: [{label: '报到', n: d.expected.length, state: d.expected.length ? 'cur' : 'done', help: '司机到仓按预约号「到仓报到」；无预约 / 提柜用对应按钮。报到后打印司机单（二维码），司机手机能看进度。'},
+        {label: '等待区', n: d.waiting.length, state: d.waiting.length ? 'cur' : 'done', help: '有空月台就点「→ 月台」分配；按预约时段先后，到得早不插队。'},
+        {label: '月台作业', n: atDock, state: atDock ? 'cur' : 'done', help: '卸货 / 装货，进度在卡片上。做完点「作业完成·通知司机」。'},
+        {label: '签出', state: 'todo', help: '司机取单离场「司机签出」，月台释放。'},
+        {label: '甩柜 / 堆场', n: d.dropped.length, state: d.dropped.some(v => v.status === 'dropped') ? 'bad' : 'done', help: '甩柜先「移到堆场」释放月台；重柜卸空后点「已卸空」，提柜走「提柜报到」。'}]})
+    + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">月台实时监控 <span class="muted">${esc(d.date)} · 今日已签出 ${d.checked_out_today}</span></h2>${act('报到（无预约/出库提货）', () => YD.checkIn({}), '')}${act('提柜报到', () => YD.checkIn({kind: 'pickup'}))}${act('刷新', YD.board)}</div>
     ${MAPS.yardPlan(d)}</div>
     <div class="card"><h3 style="margin-top:0">等待区（${d.waiting.length}）</h3>${table(d.waiting, [['visit_no', '到访'], [v => esc(KIND[v.kind] || v.kind), '类型'], ['vehicle_no', '车牌'], ['container_no', '柜号'], ['client_code', '客户'], ['booking_no', '预约'], [v => v.minutes + ' 分钟', '已等'],
       [v => d.docks.filter(k => k.status === 'free').map(k => `<button class="sm" data-as="${v.id}" data-dock="${esc(k.dock)}">→ ${esc(k.dock)}</button>`).join(' ') || '<span class="muted">无空闲月台</span>', '分配月台'], [v => act('离场', () => YD.cancel(v), 'danger'), '']], {empty: '无车辆等待'})}</div>
@@ -93,6 +109,7 @@
       [v => (v.status === 'parked' ? d.docks.filter(k => k.status === 'free').slice(0, 3).map(k => `<button class="sm" data-as="${v.id}" data-dock="${esc(k.dock)}">回月台 ${esc(k.dock)}</button>`).join(' ') : ''), '']], {empty: '无甩柜'})}</div>`;
     MAPS.wireYard(d, card, YD.board);
     $$('[data-as]').forEach(b => b.onclick = async () => { if (await run(() => post(`/api/v2/yard/visits/${b.dataset.as}/assign`, {dock_code: b.dataset.dock}), `已分配 ${b.dataset.dock}`)) YD.board(); });
+    W.guideBind(main(), v => show(v));
     YD._t = setTimeout(() => { if ($('#side a.on')?.dataset.v === 'yard' && !dlg.open) YD.board().catch(() => {}); }, 20000);
   };
   YD.act = async (v, a) => { if (dlg.open) dlg.close(); const r = await run(() => post(`/api/v2/yard/visits/${v.id}/${a}`), x => x.warning ? '⚠ ' + x.warning : '已更新'); if (r) YD.board(); };

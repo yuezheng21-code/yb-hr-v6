@@ -33,6 +33,10 @@ DEFAULTS: dict[str, Any] = {
     "intercompany_tax_treatment": "domestic_standard",
     # 智能助手（每个流程页的「问助手」）：关掉后只给规则回答，不调用 AI；密钥 ANTHROPIC_API_KEY 只放在运行环境
     "assistant_enabled": True,
+    # 集团结构：sisters = 三家独立 GmbH、同一批股东、没有集团主体（现状）；holding = 已设控股公司持有三家股权
+    "group_structure": "sisters",
+    # 品牌名（例如「神益集团」）：只用于内部显示和信头上的 "Ein Unternehmen der … Gruppe"，不是法律名称
+    "group_brand": "",
     "session_timeout_minutes": cfg.ACCESS_TOKEN_EXPIRE_MINUTES,
     "company_name": "渊博579 GmbH",
     "company_address": "",
@@ -231,6 +235,8 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("intercompany_tax_treatment 须为 domestic_standard 或 no_vat")
             if k == "auto_break_policy" and v.strip() not in {"statutory", "recorded"}:
                 raise ValueError("auto_break_policy 须为 statutory 或 recorded")
+            if k == "group_structure" and v.strip() not in {"sisters", "holding"}:
+                raise ValueError("group_structure 须为 sisters（姐妹公司，无集团主体）或 holding（控股）")
             if k == "holiday_state" and v.strip().upper() not in _BUNDESLAENDER:
                 raise ValueError("holiday_state 须为联邦州代码，如 NW、BY、HE")
             clean[k] = v.strip().upper() if k in {"holiday_state", "minimum_wage_scopes"} else v.strip()

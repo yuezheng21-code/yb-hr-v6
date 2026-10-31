@@ -353,6 +353,66 @@
     steps.forEach((st, i) => { if (st.state === 'cur' && Number(st.n) > max) { max = Number(st.n); at = i; } });
     return steps.map((st, i) => i === at && max >= jamAt ? {...st, state: 'jam'} : st);
   };
+  /* Process block — the same block as on every HR process page: title · 怎么做 · ✦ 问助手 · the flow ·
+     现在做什么 (the how-to of the step that is up). steps = flow steps plus `help` (plain-language how-to).
+     W.guide({title, page, note, steps, jamAt, facts, warnings, go}) → html; call W.guideBind(root, go) after inserting.
+     `go(v)` opens the page a node's `v` points at (default: set the location hash). */
+  W._guides = {};
+  W.guide = function (o) {
+    const steps = W.markJam(o.steps || [], o.jamAt);
+    const now = steps.find(s => s.state === 'bad') || steps.find(s => s.state === 'jam') || steps.find(s => s.state === 'cur');
+    const finished = steps.length > 0 && steps.every(s => s.state === 'done');
+    const word = now ? (now.state === 'bad' ? '断点' : now.state === 'jam' ? '堵点' : '现在做') : '';
+    const id = 'g' + W.uid().replace(/-/g, '').slice(0, 10);
+    W._guides[id] = Object.assign({}, o, {steps});
+    return `<div class="card wguide" data-guide="${id}"><div class="bar wg-h"><b class="wg-t">${W.esc(o.title || '流程')}</b>${o.note ? `<span class="muted">${W.esc(o.note)}</span>` : ''}<span class="grow"></span><button class="sm wg-how" type="button">怎么做</button><button class="sm wg-ask" type="button">✦ 问助手</button></div>
+      ${W.flow(steps, {jamAt: Infinity})}
+      ${now ? `<div class="wg-now ${now.state}"><b>${word}：${W.esc(now.label)}</b>${now.sub ? `<span class="muted">${W.esc(now.sub)}</span>` : ''}${now.v ? `<button class="sm" type="button" data-flow-v="${W.esc(now.v)}">去处理</button>` : ''}${now.help ? `<div class="wg-help">${W.esc(now.help)}</div>` : ''}</div>` : finished ? '<div class="wg-now done">这个流程本期已经走完。</div>' : ''}
+      <ol class="wg-steps" hidden>${steps.map(s => `<li class="${s.state || 'todo'}"><b>${W.esc(s.label)}</b>${s.sub ? ` <span class="muted">· ${W.esc(s.sub)}</span>` : ''}${s.help ? `<div class="wg-help">${W.esc(s.help)}</div>` : ''}</li>`).join('')}</ol></div>`;
+  };
+  W.guideBind = function (root, go) {
+    W.$$('.wguide', root).forEach(box => {
+      const g = W._guides[box.dataset.guide]; if (!g) return;
+      const jump = g.go || go || (v => { location.hash = v; });
+      const how = W.$('.wg-how', box), list = W.$('.wg-steps', box);
+      how.onclick = () => { list.hidden = !list.hidden; how.textContent = list.hidden ? '怎么做' : '收起说明'; };
+      W.$('.wg-ask', box).onclick = () => W.askAssistant(g);
+      W.$$('[data-flow-v]', box).forEach(b => b.onclick = e => { e.stopPropagation(); jump(b.dataset.flowV); });
+    });
+  };
+  /* 问助手: fixed skills, never free chat. Answers come from Claude when the server has a key, otherwise from the
+     flow's own step texts (规则回答). Only what the page already shows is sent. */
+  W.askAssistant = async function (g) {
+    let dlg = W.$('#asDlg');
+    if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'asDlg'; document.body.appendChild(dlg); }
+    let meta = null; try { meta = await W.get('/api/v2/assistant/meta'); } catch (e) { meta = {skills: [], mode: 'rules', reason: e.message}; }
+    let skill = 'next_step';
+    const NEEDS = {explain: '把页面上的提示原文或数字粘到这里', draft_message: '写消息的目的和事实：给谁、为什么、日期、数量……'};
+    const render = () => {
+      dlg.innerHTML = `<h3 style="margin:0 0 10px">问助手 · ${W.esc(g.page || g.title || '流程')}</h3>
+        <div class="as-chips">${(meta.skills || []).map(s => `<button type="button" class="as-chip${s.key === skill ? ' on' : ''}" data-k="${s.key}" title="${W.esc(s.hint || '')}">${W.esc(s.label)}</button>`).join('')}</div>
+        <textarea id="asQ" rows="3" placeholder="${W.esc(NEEDS[skill] || '可以不填：直接点「提问」，助手按流程图的当前位置回答。也可以补充你的情况。')}"></textarea>
+        <p class="muted" style="margin:6px 0">${meta.mode === 'claude' ? `AI 模式（${W.esc(meta.model)}）：只发送这个页面显示的流程状态和你写的文字。` : `规则模式：${W.esc(meta.reason || '')}。答案来自流程图每一步的说明。`}</p>
+        <div id="asOut"></div>
+        <div class="bar" style="justify-content:flex-end;margin:12px 0 0"><button type="button" id="asCopy" class="sm" hidden>复制答案</button><button type="button" id="asClose" class="sm">关闭</button><button type="button" id="asGo" class="primary sm">提问</button></div>`;
+      W.$$('.as-chip', dlg).forEach(b => b.onclick = () => { skill = b.dataset.k; render(); });
+      W.$('#asClose', dlg).onclick = () => dlg.close();
+      W.$('#asGo', dlg).onclick = async () => {
+        const q = W.$('#asQ', dlg).value.trim();
+        if (NEEDS[skill] && q.length < 2) return W.toast(NEEDS[skill], false);
+        W.$('#asGo', dlg).disabled = true; W.$('#asGo', dlg).textContent = '思考中…';
+        try {
+          const ctx = {page: g.page || g.title, path: location.pathname + location.hash, steps: g.steps.map(s => ({label: s.label, sub: s.sub, state: s.state, help: s.help})), facts: g.facts || {}, warnings: g.warnings || []};
+          const r = await W.post('/api/v2/assistant/ask', {skill, page: g.page || g.title || '', question: q, context: ctx});
+          W.$('#asOut', dlg).innerHTML = `<div class="bar" style="margin:8px 0 4px"><span class="badge ${r.source === 'claude' ? 'ok' : ''}">${r.source === 'claude' ? 'AI · ' + W.esc(r.model) : '规则回答'}</span>${r.note ? `<span class="muted">${W.esc(r.note)}</span>` : ''}</div><div class="as-answer">${W.esc(r.answer)}</div><p class="muted" style="margin:6px 0 0">${W.esc(r.disclaimer || '')}</p>`;
+          const c = W.$('#asCopy', dlg); c.hidden = false; c.onclick = () => { try { navigator.clipboard.writeText(r.answer); W.toast('已复制', true); } catch (e) { /* clipboard blocked */ } };
+        } catch (e) { W.$('#asOut', dlg).innerHTML = `<p class="badge bad">${W.esc(e.message)}</p>`; }
+        W.$('#asGo', dlg).disabled = false; W.$('#asGo', dlg).textContent = '提问';
+      };
+    };
+    render();
+    if (!dlg.open) dlg.showModal();
+  };
   // Status → flow for a document whose statuses run in order.
   W.statusFlow = function (order, labels, current, bad) {
     const at = order.indexOf(current);
