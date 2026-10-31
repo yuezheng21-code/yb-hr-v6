@@ -2,7 +2,7 @@
 because the WMS is deployed on its own.
 
 · Fixed skills, not free chat: 我现在该做什么 / 解释这个提示 / 检查清单 / 写一条消息（中 / 英 / 德）/ 哪里会出错.
-· With ANTHROPIC_API_KEY in the environment the official SDK calls Claude with the page's flow state as context;
+· With GEMINI_API_KEY (free tier) or ANTHROPIC_API_KEY in the environment the model (ext/ai_provider) answers from the page's flow state;
   without a key, or when the call fails, is refused or the per-user hourly limit is reached, the answer is built
   from the flow steps' own how-to texts (规则回答) — the button always answers.
 · Only the flow state the page already shows is sent; keys that look like addresses, phones, e-mails, tracking
@@ -23,12 +23,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from main import User, current_user
+from ext import ai_provider
 
 router = APIRouter(prefix="/api/v2/assistant", tags=["assistant"])
 log = logging.getLogger("wms.assistant")
 
-MODEL = os.environ.get("ASSISTANT_MODEL", "claude-opus-5-5")
-EFFORT = os.environ.get("ASSISTANT_EFFORT", "medium")
 MAX_CONTEXT_CHARS = 10_000
 RATE_LIMIT = (30, 3600)
 DISCLAIMER = "⚠ 系统提示：按仓库的作业规则和页面状态给出，具体以客户 SOP 和主管确认为准。"
@@ -44,6 +43,9 @@ SKILLS = {
                       "ask": "根据我说的目的和事实写一条简短、礼貌、正式的消息，先中文，再英文，再德文（Sie），不要编造事实。"},
     "risk": {"label": "这里会出什么错？", "hint": "按断点 / 堵点指出会出错的地方和防错点。",
              "ask": "根据流程状态（尤其是断点和堵点）指出这里容易出错的地方、后果和系统已有的防错点，每条说清楚该怎么做。"},
+    "translate": {"label": "翻译（中 / 英 / 德 / 阿）", "hint": "把粘进来的文字翻成另外三种语言，术语不变。",
+                  "ask": "把用户粘贴的文字翻译成另外三种语言：简体中文、English、Deutsch、العربية（原文是哪种就省略哪种）。"
+                         "保留 SKU、ASN、FBA、TEMU、PDA 等术语和数字；每种语言前用【中文】【English】【Deutsch】【العربية】标出；不要解释。"},
 }
 
 SYSTEM = """你是一家德国海外仓（3PL：Amazon FBA / TEMU / B2B 备货、一件代发、快拆柜、退货）仓库管理系统里的操作助手。
@@ -63,13 +65,8 @@ _recent: dict[str, deque] = {}
 
 
 def mode() -> tuple[str, str]:
-    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
-        return "rules", "运行环境没有设置 ANTHROPIC_API_KEY；现在只给规则回答"
-    try:
-        import anthropic  # noqa: F401
-    except ImportError:
-        return "rules", "服务器没有安装 anthropic 包"
-    return "claude", ""
+    p, reason = ai_provider.provider()
+    return ("rules", reason) if p is None else (("gemini" if p == "gemini" else "claude"), "")
 
 
 def sanitize(value: Any, depth: int = 0) -> Any:
@@ -139,6 +136,8 @@ def rules_answer(skill: str, question: str, ctx: dict) -> str:
             out.append(f"相关步骤「{s.get('label')}」：{s.get('help') or '见流程图'}")
         if not out:
             out.append("把页面上的提示原文或数字粘到问题里，我按流程说明解释；更细的解释需要管理员开启 AI 助手。")
+    elif skill == "translate":
+        out.append("翻译需要 AI 供应商：请管理员在运行环境设置 GEMINI_API_KEY（免费额度）或 ANTHROPIC_API_KEY。")
     elif skill == "draft_message":
         out.append("（规则模板，请替换〔〕里的内容）")
         out.append(f"中文：您好〔称呼〕，关于{page}：{question or '〔事由〕'}。请在〔日期〕前〔需要对方做的事〕。谢谢！")
@@ -150,23 +149,17 @@ def rules_answer(skill: str, question: str, ctx: dict) -> str:
     return "\n".join(out) if out else "没有可以依据的流程状态。"
 
 
-def claude_answer(skill: str, question: str, ctx: dict) -> tuple[str, Optional[str]]:
-    import anthropic
-    text = (f"页面：{ctx.get('page') or '—'}（{ctx.get('path') or ''}）\n任务：{SKILLS[skill]['ask']}\n"
-            f"用户的问题 / 补充：{(question or '').strip() or '（无）'}\n\n流程状态（JSON）：\n"
-            + json.dumps(sanitize(ctx), ensure_ascii=False, default=str)[:MAX_CONTEXT_CHARS])
-    client = anthropic.Anthropic(timeout=45.0, max_retries=1)
+def ai_answer(skill: str, question: str, ctx: dict) -> tuple[str, Optional[str]]:
+    if skill == "translate":
+        text = f"任务：{SKILLS[skill]['ask']}\n\n要翻译的文字：\n{(question or '').strip()}"
+    else:
+        text = (f"页面：{ctx.get('page') or '—'}（{ctx.get('path') or ''}）\n任务：{SKILLS[skill]['ask']}\n"
+                f"用户的问题 / 补充：{(question or '').strip() or '（无）'}\n\n流程状态（JSON）：\n"
+                + json.dumps(sanitize(ctx), ensure_ascii=False, default=str)[:MAX_CONTEXT_CHARS])
     try:
-        resp = client.beta.messages.create(model=MODEL, max_tokens=2048,
-                                           system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
-                                           messages=[{"role": "user", "content": text}], output_config={"effort": EFFORT},
-                                           betas=["server-side-fallback-2026-07-01"], fallbacks="default")
-    except anthropic.BadRequestError:
-        resp = client.messages.create(model=MODEL, max_tokens=2048, system=SYSTEM, messages=[{"role": "user", "content": text}],
-                                      output_config={"effort": EFFORT})
-    if resp.stop_reason == "refusal":
+        return ai_provider.complete(SYSTEM, text, max_tokens=2048)
+    except ai_provider.Refused:
         return "", None
-    return "\n".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip(), getattr(resp, "model", MODEL)
 
 
 def ask(user: User, skill: str, question: str, ctx: dict) -> dict:
@@ -175,15 +168,15 @@ def ask(user: User, skill: str, question: str, ctx: dict) -> dict:
     question = (question or "")[:2000]
     m, reason = mode()
     source, model, note, answer = "rules", None, reason, ""
-    if m == "claude":
+    if m != "rules":
         if not _allow(user.username):
             note = f"这一小时的提问次数已达 {RATE_LIMIT[0]} 次，先给规则回答"
         else:
             try:
-                answer, model = claude_answer(skill, question, ctx)
-                source, note = ("claude", "") if answer else ("rules", "AI 拒绝了这个问题，改为规则回答")
+                answer, model = ai_answer(skill, question, ctx)
+                source, note = (m, "") if answer else ("rules", "AI 拒绝了这个问题，改为规则回答")
             except Exception as exc:  # the page must still answer
-                note = f"AI 暂时不可用（{type(exc).__name__}），改为规则回答"
+                note = f"AI 暂时不可用（{exc if isinstance(exc, ai_provider.ProviderError) else type(exc).__name__}），改为规则回答"
     if not answer:
         answer = rules_answer(skill, question, ctx)
     log.info("assistant %s %s %s %s", user.tenant_id, user.username, skill, source)
@@ -193,12 +186,12 @@ def ask(user: User, skill: str, question: str, ctx: dict) -> dict:
 @router.get("/meta")
 def meta(user: User = Depends(current_user)):
     m, reason = mode()
-    return {"mode": m, "reason": reason, "model": MODEL if m == "claude" else None,
+    return {"mode": m, "reason": reason, "model": ai_provider.model_name() if m != "rules" else None,
             "skills": [{"key": k, "label": v["label"], "hint": v["hint"]} for k, v in SKILLS.items()], "disclaimer": DISCLAIMER}
 
 
 class AskIn(BaseModel):
-    skill: str = Field(..., pattern=r"^(next_step|explain|checklist|draft_message|risk)$")
+    skill: str = Field(..., pattern=r"^(next_step|explain|checklist|draft_message|risk|translate)$")
     page: str = Field("", max_length=120)
     question: str = Field("", max_length=2000)
     context: Optional[dict[str, Any]] = None
@@ -206,7 +199,7 @@ class AskIn(BaseModel):
 
 @router.post("/ask")
 def ask_endpoint(body: AskIn, user: User = Depends(current_user)):
-    if body.skill in ("explain", "draft_message") and len(body.question.strip()) < 2:
+    if body.skill in ("explain", "draft_message", "translate") and len(body.question.strip()) < 2:
         raise HTTPException(400, "请先写下要解释的提示 / 数字，或消息的目的和事实")
     ctx = dict(body.context or {})
     ctx.setdefault("page", body.page)

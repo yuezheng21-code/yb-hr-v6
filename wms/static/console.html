@@ -9,7 +9,7 @@
 </head>
 <body>
 <div class="top"><div><b>Segen WMS</b><small>海外仓管理后台 · 电脑端</small></div>
-  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#9a9ea5"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/oms" style="color:#fff;font-size:13px">客户 OMS</a><button id="logout" class="sm">退出</button></div></div>
+  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#9a9ea5"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/oms" style="color:#fff;font-size:13px">客户 OMS</a><span id="langSlot"></span><button id="logout" class="sm">退出</button></div></div>
 <div id="root"></div>
 <template id="app">
 <div class="layout">
@@ -544,7 +544,7 @@ async function show(v, group) {
   $('#root').innerHTML = $('#app').innerHTML;
   $('#who').textContent = me.display_name + ' · ' + me.role;
   await LAUNCH.init(admin, show);
-  $('#logout').onclick = W.logout;
+  $('#logout').onclick = W.logout; $('#langSlot').innerHTML = W.langSelect(); W.bindLang();
   $('#scanAll').onkeydown = async e => {
     if (e.key !== 'Enter' || !e.target.value.trim()) return;
     const r = await run(() => get('/api/v2/scan/' + encodeURIComponent(e.target.value.trim()))); e.target.value = '';

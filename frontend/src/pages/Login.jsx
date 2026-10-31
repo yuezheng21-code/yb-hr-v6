@@ -58,13 +58,14 @@ export default function Login({ onLogin, srvReady = true, srvStatus = '' }) {
             const [title, sub] = entranceText(e, L);
             const Icon = e.icon;
             return (
-              <button key={e.id} type="button" className={`lg-door${entry === e.id ? ' on' : ''}`} onClick={() => setEntry(entry === e.id ? '' : e.id)}>
+              <div key={e.id} className="lg-door" style={{ cursor: 'default' }}>
                 <span className="lg-ic"><Icon size={20} strokeWidth={1.5} /></span>
                 <span className="lg-dt"><b>{title}</b><small>{sub}</small></span>
-              </button>
+              </div>
             );
           })}
         </div>
+        <div className="lg-cap" style={{ marginTop: 10 }}>{L === 'de' ? 'Ein Zugang – das System öffnet nach der Anmeldung den Bereich Ihrer Rolle.' : L === 'en' ? 'One sign-in – after login the system opens the area of your role.' : '一个入口——登录后系统按账号角色自动进入对应界面。'}</div>
         <div className="lg-motto">{brandMotto(lang)}</div>
       </aside>
 

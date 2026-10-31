@@ -213,3 +213,5 @@ dialog{border:1px solid var(--line);border-radius:10px;padding:20px;max-width:mi
 .as-chip{height:28px;padding:0 10px;border-radius:99px;border:1px solid var(--line);background:#fff;color:#4a5058;font:inherit;font-size:12px;cursor:pointer}
 .as-chip.on{background:#1c2430;border-color:#1c2430;color:#fff}
 .as-answer{white-space:pre-wrap;background:#f3f1ec;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.7;max-height:50vh;overflow:auto}
+
+.lang-sel{background:transparent;color:#fff;border:1px solid #ffffff44;border-radius:7px;padding:5px 6px;font-size:12px;width:auto;min-width:0}.lang-sel option{color:#1c2430}

@@ -35,8 +35,8 @@ class AssistantTests(unittest.TestCase):
         mock.patch("backend.services.settings_store.get", side_effect=lambda k: SETTINGS.get(k)).start()
         mock.patch("backend.services.settings_store.get_all", return_value=SETTINGS).start()
         mock.patch.dict(os.environ, {}, clear=False).start()
-        os.environ.pop("ANTHROPIC_API_KEY", None)
-        os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
+        for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "ASSISTANT_PROVIDER"):
+            os.environ.pop(k, None)
         A._recent.clear()
         self.user = User(username="fin", password_hash="x", display_name="Fin", role="fin")
         self.db.add(self.user)
@@ -50,7 +50,7 @@ class AssistantTests(unittest.TestCase):
     def test_rules_mode_without_key(self):
         m = A.meta()
         self.assertEqual(m["mode"], "rules")
-        self.assertIn("ANTHROPIC_API_KEY", m["reason"])
+        self.assertIn("API_KEY", m["reason"])
         self.assertEqual([s["key"] for s in m["skills"]], list(A.SKILLS))
         r = A.ask(self.db, self.user, "next_step", "", CONTEXT, page="工资月")
         self.assertEqual(r["source"], "rules")
@@ -71,6 +71,7 @@ class AssistantTests(unittest.TestCase):
         self.assertIn("Sehr geehrte", msg)
         self.assertIn("工资 10 号发", msg)
         self.assertIn("已经走完", A.rules_answer("next_step", "", {"steps": [{"label": "a", "state": "done"}]}))
+        self.assertIn("GEMINI_API_KEY", A.rules_answer("translate", "保存", {}))
 
     def test_sanitize_drops_personal_and_bank_keys(self):
         clean = A.sanitize(CONTEXT)
@@ -84,35 +85,34 @@ class AssistantTests(unittest.TestCase):
             self.assertEqual(A.mode()[0], "rules")
             self.assertIn("关闭", A.mode()[1])
 
-    def test_claude_path_and_fallbacks(self):
-        resp = SimpleNamespace(stop_reason="end_turn", model="claude-opus-5-5",
-                               content=[SimpleNamespace(type="thinking", text=""), SimpleNamespace(type="text", text="现在做：补月薪。")])
-        client = mock.Mock()
-        client.beta.messages.create.return_value = resp
-        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}), mock.patch.object(A, "_client", return_value=client):
+    def test_ai_path_and_fallbacks(self):
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}), \
+                mock.patch("backend.services.ai_provider.complete", return_value=("现在做：补月薪。", "claude-opus-5-5")) as complete:
             self.assertEqual(A.mode()[0], "claude")
             r = A.ask(self.db, self.user, "next_step", "", CONTEXT, page="工资月")
             self.assertEqual((r["source"], r["model"], r["answer"]), ("claude", "claude-opus-5-5", "现在做：补月薪。"))
-            kwargs = client.beta.messages.create.call_args.kwargs
-            self.assertEqual(kwargs["model"], A.MODEL)
-            self.assertEqual(kwargs["fallbacks"], "default")
-            self.assertNotIn("DE12", kwargs["messages"][0]["content"])  # sanitized context
-            self.assertIn("工资条", kwargs["messages"][0]["content"])
+            user_text = complete.call_args.args[1]
+            self.assertNotIn("DE12", user_text)       # sanitized context
+            self.assertIn("工资条", user_text)
             # a refusal falls back to the rules answer
-            client.beta.messages.create.return_value = SimpleNamespace(stop_reason="refusal", model="m", content=[])
+            complete.side_effect = A.ai_provider.Refused("refusal")
             r = A.ask(self.db, self.user, "risk", "", CONTEXT)
             self.assertEqual(r["source"], "rules")
             self.assertIn("拒绝", r["note"])
-            # an API error too — the page must still answer
-            client.beta.messages.create.side_effect = RuntimeError("boom")
+            # a provider error too — the page must still answer, with the readable reason
+            complete.side_effect = A.ai_provider.ProviderError("Gemini 429 quota")
             r = A.ask(self.db, self.user, "checklist", "", CONTEXT)
             self.assertEqual(r["source"], "rules")
-            self.assertIn("RuntimeError", r["note"])
+            self.assertIn("429", r["note"])
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "g"}), \
+                mock.patch("backend.services.ai_provider.complete", return_value=("【English】Save", "gemini-2.5-flash")) as complete:
+            self.assertEqual(A.mode()[0], "gemini")
+            r = A.ask(self.db, self.user, "translate", "保存", {})
+            self.assertEqual(r["source"], "gemini")
+            self.assertIn("要翻译的文字", complete.call_args.args[1])
 
     def test_rate_limit_falls_back_to_rules(self):
-        client = mock.Mock()
-        client.beta.messages.create.return_value = SimpleNamespace(stop_reason="end_turn", model="m", content=[SimpleNamespace(type="text", text="ok")])
-        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}), mock.patch.object(A, "_client", return_value=client), \
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}), mock.patch("backend.services.ai_provider.complete", return_value=("ok", "m")), \
                 mock.patch.object(A, "RATE_LIMIT", (2, 3600)):
             self.assertEqual(A.ask(self.db, self.user, "next_step", "", CONTEXT)["source"], "claude")
             self.assertEqual(A.ask(self.db, self.user, "next_step", "", CONTEXT)["source"], "claude")

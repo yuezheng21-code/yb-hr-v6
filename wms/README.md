@@ -239,3 +239,7 @@ OpenAPI documentation is available at `/docs`.
 ## Process blocks and 问助手 (same as the HR side)
 
 Every process page of the console and the client portal starts with one block (`W.guide`): the flow as a 串联图 (done / up now / 断点 / 堵点, numbers = documents waiting at that step), "现在做什么" with the plain-language how-to of the step that is up, 怎么做 (every step) and ✦ 问助手. The assistant (`/api/v2/assistant`) has five fixed skills (what to do now / explain / checklist / draft a message zh-en-de / what can go wrong). With `ANTHROPIC_API_KEY` set on the service it answers with Claude from the page's flow state (sanitised, no addresses, phones, tracking numbers or credentials); without it, when the call fails or after 30 questions per user and hour it answers from the step texts, so the button always works. Optional env: `ASSISTANT_MODEL`, `ASSISTANT_EFFORT`.
+
+## Languages
+
+Chinese is the source language of the pages. The language select in the top bar (console, PDA, client portal) switches the interface at run time: Chinese text is replaced from the warehouse's dictionary (`/api/v2/i18n/{lang}`, built-in core for menus and common words plus what the admin translated), everything rendered later is translated too, Arabic is right-to-left, and Chinese without a translation is reported back. The warehouse admin translates what is missing in 系统设置 › 界面翻译 with the AI provider (`GEMINI_API_KEY` free tier or `ANTHROPIC_API_KEY`), corrects entries by hand, exports / imports JSON. Dictionaries are per tenant.

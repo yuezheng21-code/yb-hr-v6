@@ -103,7 +103,33 @@
     <div class="card"><h2>上游 ERP 连接</h2><p class="muted">ERP 下发作业指令用 X-API-Key；仓库作业事件通过同步队列回传 ERP。</p><div class="row" id="erpF"><label>ERP 仓库编码<input name="warehouse_code"></label><label>API Key（至少 20 位，加密保存）<input name="api_key" type="password"></label></div>${act('保存 ERP 连接', async () => { await run(() => put('/api/v1/settings/erp', form('#erpF')), '已保存'); })}
     <h3>同步队列（最近）</h3>${table(sync.slice(0, 200), [['operation_id', '事件'], [r => badge(r.state, {x: r.state === 'sent' ? 'ok' : r.state === 'blocked' ? 'bad' : 'warn'}), '状态'], ['attempts', '次数'], ['last_error', '错误'], [r => dt(r.sent_at), '发送'], [r => r.state !== 'sent' ? act('重试', async () => { if (await run(() => post(`/api/v1/erp-sync/${r.id}/retry`), '已重新排队')) SYS.settings(); }) : '', '']], {empty: '队列为空'})}</div>
     <div class="card"><h2>全量演示数据 + 功能自检</h2><p class="muted">按真实业务流程走一遍全部功能（入库、上架、各类订单、实时面单、交接、拦截、缺货、退货、换标、盘点、快拆、月台、开放 API、标签、计费、监控），并把各状态的数据留在系统里供演示和培训。全部数据属于客户 DEMO-EC / DEMO-TL、DEMO- 库位和 demo.* 账号，不影响真实客户、报价和库存；可重复执行。约需 10–60 秒。</p>
-    ${act('灌入全量演示数据并自检', SYS.demoFull, 'primary')} ${act('仅旧版练习数据', () => run(() => post('/api/v1/admin/demo-data'), '已添加'))}<div id="demoOut"></div></div>`;
+    ${act('灌入全量演示数据并自检', SYS.demoFull, 'primary')} ${act('仅旧版练习数据', () => run(() => post('/api/v1/admin/demo-data'), '已添加'))}<div id="demoOut"></div></div>
+    <div class="card" id="i18nCard"><h2>界面翻译</h2><div class="empty">加载中…</div></div>`;
+    SYS.i18nCard();
+  };
+  /* ── 界面翻译：中文是源语言；顶栏切语言后页面实时替换；没翻译的报回来，管理员在这里用 AI 批量翻译并核对 ── */
+  SYS.i18nCard = async () => {
+    const box = $('#i18nCard'); if (!box) return;
+    let st; try { st = await get('/api/v2/i18n/admin/stats'); } catch (e) { box.innerHTML = `<h2>界面翻译</h2><p class="badge bad">${esc(e.message)}</p>`; return; }
+    const langs = [['en', 'English'], ['de', 'Deutsch'], ['ar', 'العربية'], ['pl', 'Polski'], ['tr', 'Türkçe']];
+    box.innerHTML = `<div class="bar"><h2 class="grow" style="margin:0">界面翻译</h2><span class="muted">${st.provider ? `AI：${esc(st.provider)} · ${esc(st.model)}` : esc(st.provider_reason)}</span></div>
+    <p class="muted">顶栏切换语言后，页面上的中文按词典实时替换（内置菜单和常用词），没翻译的自动报回到这里。点「翻译缺失」用 AI 补齐（Gemini 免费额度用完会停下，稍后再点），再按语言抽查修正。</p>
+    <div class="metrics">${langs.map(([l, n]) => `<div class="metric"><span>${n}</span><b>${st.languages[l].translated + st.languages[l].core}<small class="muted" style="font-size:12px;margin-left:6px">缺 ${st.languages[l].missing}</small></b></div>`).join('')}</div>
+    <div class="bar">${act('翻译缺失（英 / 德 / 阿）', () => SYS.i18nTranslate(['en', 'de', 'ar']), 'primary')}<select id="i18nLang">${langs.map(([l, n]) => `<option value="${l}">${n}</option>`).join('')}</select><input id="i18nQ" placeholder="搜中文或译文">${act('查看 / 修改', SYS.i18nList)}${act('导出 JSON', () => W.download('/api/v2/i18n/admin/export?lang=' + $('#i18nLang').value, 'ui_' + $('#i18nLang').value + '.json'))}</div>
+    <div id="i18nList"></div>`;
+    if (!st.provider) $$('#i18nCard button')[0].disabled = true;
+  };
+  SYS.i18nTranslate = async (langs) => {
+    if (!confirm('用 AI 翻译缺失的界面文字（' + langs.join(' / ') + '，每种最多 300 条）？')) return;
+    const r = await run(() => post('/api/v2/i18n/admin/translate', {langs, limit: 300}), x => '已翻译：' + Object.entries(x.done).map(([l, n]) => l + ' ' + n).join('，') + (x.note ? '；' + x.note : ''));
+    if (r) { SYS.i18nCard(); if (W.lang() !== 'zh') W.setLanguage(W.lang()); }
+  };
+  SYS.i18nList = async () => {
+    const lang = $('#i18nLang').value, q = $('#i18nQ').value.trim();
+    const rows = await get(`/api/v2/i18n/admin/entries?lang=${lang}&q=${enc(q)}&limit=200`);
+    $('#i18nList').innerHTML = table(rows, [[r => `<span data-no-i18n>${esc(r.source)}</span>`, '中文'], [r => `<input data-no-i18n class="i18nIn" data-id="${r.id}" value="${esc(r.text || '')}" placeholder="（没有翻译）" style="min-width:260px" ${lang === 'ar' ? 'dir="rtl"' : ''}>`, lang],
+      [r => `${r.hits} 次${r.page ? ' · ' + esc(r.page) : ''}`, '出现'], [r => r.text == null ? badge('缺', {x: 'warn'}) : r.approved ? badge('已核', {x: 'ok'}) : badge(r.provider || 'ai', {x: 'info'}), '状态'],
+      [r => act('保存', async () => { const v = $(`.i18nIn[data-id="${r.id}"]`).value.trim(); if (!v) return W.toast('译文不能为空', false); if (await run(() => put('/api/v2/i18n/admin/entries', {id: r.id, lang, text: v}), '已保存')) SYS.i18nCard(); }), '']], {empty: '没有记录：切换到外语浏览几页，没翻译的文字会自动报回来'});
   };
   SYS.demoFull = async () => {
     if (!confirm('将在当前仓库创建 DEMO 客户、库位、账号和单据，并重置 demo.* 账号密码。继续？')) return;

@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 from backend.routers import knowledge as K
 from backend.seed.group_templates import TEMPLATES as GROUP
+from backend.seed.customer_templates import TEMPLATES as CUSTOMER
 from backend.seed.ops_templates import TEMPLATES as OPS
 from backend.seed.templates import TEMPLATES as HR
 from backend.services.doc_render import fields_of, fill
@@ -71,8 +72,9 @@ class KnowledgeTests(unittest.TestCase):
             K.catalogue(None, mock.Mock(role="worker"))
 
     def test_catalogue_templates_exist(self):
-        codes = {t["code"] for t in [*HR, *GROUP, *OPS]}
-        self.assertEqual(len(codes), len(HR) + len(GROUP) + len(OPS), "template codes must be unique")
+        codes = {t["code"] for t in [*HR, *GROUP, *OPS, *CUSTOMER]}
+        self.assertEqual(len(codes), len(HR) + len(GROUP) + len(OPS) + len(CUSTOMER), "template codes must be unique")
+        self.assertTrue(all(t["category"] == "group" and t["code"].startswith("KUNDE_") for t in CUSTOMER))
         for c in K.CATALOG:
             for code in c[6]:
                 self.assertIn(code, codes, f"{c[0]} refers to unknown template {code}")

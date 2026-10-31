@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/static/v2.css">
 </head>
 <body>
-<div class="top"><div><b>Segen OMS</b><small>海外仓客户门户</small></div><div class="bar" style="margin:0"><span id="who" class="muted" style="color:#9a9ea5"></span><button id="logout" class="sm">退出</button></div></div>
+<div class="top"><div><b>Segen OMS</b><small>海外仓客户门户</small></div><div class="bar" style="margin:0"><span id="who" class="muted" style="color:#9a9ea5"></span><span id="langSlot"></span><button id="logout" class="sm">退出</button></div></div>
 <div id="root"></div>
 <template id="app">
 <div class="layout">
@@ -273,7 +273,7 @@ async function show(v) {
 (async () => {
   const me = await W.boot($('#root'), ['client', 'admin'], 'Segen OMS 客户门户');
   $('#root').innerHTML = $('#app').innerHTML; $('#who').textContent = me.display_name + (me.client_code ? ' · ' + me.client_code : '');
-  $$('#side a').forEach(a => a.onclick = () => show(a.dataset.v)); $('#logout').onclick = W.logout;
+  $$('#side a').forEach(a => a.onclick = () => show(a.dataset.v)); $('#logout').onclick = W.logout; $('#langSlot').innerHTML = W.langSelect(); W.bindLang();
   const h = location.hash.slice(1).split('?')[0];
   show(views[h] ? h : 'dash');
 })();

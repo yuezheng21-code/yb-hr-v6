@@ -22,6 +22,7 @@ from backend.models.finance import Payslip, Customer, Invoice, FinanceDocument, 
 from backend.models.cash import CashBox, CashEntry, CashCount  # noqa: F401
 from backend.models.compliance import ExternalAdvisor, ComplianceObligation, ComplianceEvent  # noqa: F401
 from backend.models.group import LegalEntity  # noqa: F401
+from backend.models.ui_translation import UiSource, UiTranslation  # noqa: F401
 from backend.models.operation import OperationType, OperationLog, QualityEvent, OperatorAlias, IngestSource  # noqa: F401
 from backend.models.verification import VerificationCase, VerificationAction  # noqa: F401
 from backend.models.time_audit import TimeRecordAudit, TimeAuditAnchor, WorkTimeStatement  # noqa: F401

@@ -12,6 +12,8 @@ os.environ.setdefault("WMS_JWT_SECRET", "test-signing-secret-with-at-least-thirt
 os.environ.setdefault("WMS_ENCRYPTION_KEY", "xwzV7jz3fZ0y4S-PwWz4a5mC_BPM2Ry2fQbqE3mR9o0=")
 os.environ["WMS_DISABLE_MONITOR"] = "1"
 os.environ.pop("ANTHROPIC_API_KEY", None)
+os.environ.pop("GEMINI_API_KEY", None)
+os.environ.pop("ASSISTANT_PROVIDER", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import select  # noqa: E402
@@ -46,7 +48,7 @@ def test_meta_rules_mode_without_key():
     r = client.get("/api/v2/assistant/meta", headers=H["admin"])
     assert r.status_code == 200
     body = r.json()
-    assert body["mode"] == "rules" and "ANTHROPIC_API_KEY" in body["reason"]
+    assert body["mode"] == "rules" and "API_KEY" in body["reason"]
     assert [s["key"] for s in body["skills"]] == list(A.SKILLS)
     assert client.get("/api/v2/assistant/meta").status_code == 401
 
@@ -74,6 +76,7 @@ def test_sanitize_and_claude_path():
     fake = mock.Mock()
     fake.Anthropic.return_value.beta.messages.create.return_value = resp
     fake.BadRequestError = type("BadRequestError", (Exception,), {})
+    fake.APIError = type("APIError", (Exception,), {})
     with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}), mock.patch.dict("sys.modules", {"anthropic": fake}):
         A._recent.clear()
         r = client.post("/api/v2/assistant/ask", headers=H["admin"], json={"skill": "risk", "context": CTX})
