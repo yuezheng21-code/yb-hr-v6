@@ -72,22 +72,15 @@
     $('#blGo').onclick = async () => { const lines = parseTab($('#blT').value).map(([code, dest]) => ({code, dest: dest || ''})); if (await run(() => post(`/api/v2/transload/containers/${c.id}/box-list`, {lines}), r => `新增 ${r.added}，更新 ${r.updated}`)) TL.detail(c.id); };
   };
 
-  TL.photos = async (kinds) => {
-    const ids = [];
-    for (const [kind, label] of kinds) {
-      if (!confirm(`请拍「${label}」`)) return null;
-      const pid = await W.takePhoto(kind).catch(e => { W.toast(e.message, false); return null; });
-      if (!pid) return null;
-      ids.push(pid);
-    }
-    return ids;
+  TL.photos = async (kinds, title) => {
+    const r = await W.photoSheet(title || '拍照', kinds);
+    return r ? r.ids : null;
   };
 
   TL.gateIn = async (c) => {
-    const ids = await TL.photos([['gate_in', '收柜照（开门/柜内）'], ['seal', '封条照']]); if (!ids) return;
-    const seal = prompt('封条号（可空）', '') || '';
-    const intact = confirm('封条完好吗？（确定 = 完好，取消 = 有破损）');
-    if (await run(() => post(`/api/v2/transload/containers/${c.id}/gate-in`, {photo_ids: ids, seal_no: seal, seal_intact: intact}), '已收柜，可以开始扫码收货')) TL.detail(c.id);
+    const r = await W.photoSheet('收柜 ' + c.container_no, [['gate_in', '收柜照（开门/柜内）'], ['seal', '封条照']],
+      [{name: 'seal_no', label: '封条号（可空）'}, {name: 'seal_intact', label: '封条完好', type: 'check', value: true}]); if (!r) return;
+    if (await run(() => post(`/api/v2/transload/containers/${c.id}/gate-in`, {photo_ids: r.ids, seal_no: r.values.seal_no, seal_intact: r.values.seal_intact}), '已收柜，可以开始扫码收货')) TL.detail(c.id);
   };
 
   TL.close = async (c) => {

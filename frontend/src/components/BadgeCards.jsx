@@ -6,7 +6,7 @@ import { Modal } from './Modal.jsx';
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 /** Opens a print window: credit-card size badges (85.6 × 54 mm), 10 per A4 sheet, with cut marks. */
-export function printBadges(cards, company = '神益集团') {
+export function printBadges(cards, company = '神益集团', target = null) {
   const card = c => `<div class="card">
       <div class="band"><span>${esc(company)}</span><span>现场工牌</span></div>
       <div class="body">
@@ -50,12 +50,16 @@ export default function BadgeCards({ token, warehouse, onClose }) {
 
   const go = async reissue => {
     if (reissue && !window.confirm(`给选中的 ${picked.length} 人补发新工牌？他们手上的旧卡会立刻失效。`)) return;
+    const win = window.open('', '_blank');  // open on the tap: after the server call the browser would block it
+    if (!win) { toast('浏览器拦截了打印窗口，请允许本站弹出窗口后重试', 'err'); return; }
+    win.document.write('<p style="font-family:sans-serif;padding:24px">正在生成工牌…</p>');
     setBusy(true);
     try {
       const cards = await api('/api/v1/badges/cards', { method: 'POST', token, body: { employee_ids: picked, reissue } });
-      printBadges(cards);
+      win.document.open();
+      printBadges(cards, '神益集团', win);
       setPicked([]); load();
-    } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
+    } catch (e) { win.close(); toast(e.message, 'err'); } finally { setBusy(false); }
   };
   const revoke = async r => {
     if (!window.confirm(`作废 ${r.name} 的工牌？作废后这张卡不能再打卡，可以随时补发新卡。`)) return;

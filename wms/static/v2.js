@@ -106,14 +106,12 @@
     if (!res.ok) { let m = res.status; try { const d = await res.json(); m = d.detail || m; } catch (e) { /* not json */ } throw new Error(typeof m === 'string' ? m : JSON.stringify(m)); }
     const type = res.headers.get('content-type') || '';
     if (/application\/pdf|image\//.test(type)) {  // carrier labels: open for printing with the OS driver
-      const w = window.open(URL.createObjectURL(await res.blob()), '_blank');
-      if (!w) throw new Error('浏览器拦截了弹窗，请允许本站弹出窗口后重试');
+      W.openUrl(URL.createObjectURL(await res.blob()), '打印面单');
       return 'html';
     }
     const text = await res.text();
     if (type.includes('text/html')) {
-      const w = window.open(URL.createObjectURL(new Blob([text], {type: 'text/html'})), '_blank');
-      if (!w) throw new Error('浏览器拦截了弹窗，请允许本站弹出窗口后重试');
+      W.openUrl(URL.createObjectURL(new Blob([text], {type: 'text/html'})), '打印标签');
       return 'html';
     }
     if (text.startsWith('^XA')) {
@@ -130,27 +128,104 @@
     return 'file';
   };
 
-  /* Camera / file photo → compressed JPEG → uploaded; resolves with the photo id (or null if cancelled). */
-  W.takePhoto = function (kind) {
+  /* Camera / file → compressed JPEG data URL. Must be called straight from a tap (browsers block the
+     camera otherwise). Resolves null when the picker is closed without a photo. */
+  W.pickImage = function () {
     return new Promise((resolve, reject) => {
       const input = document.createElement('input');
       input.type = 'file'; input.accept = 'image/*'; input.capture = 'environment';
+      input.addEventListener('cancel', () => resolve(null));
       input.onchange = () => {
         const file = input.files[0]; if (!file) return resolve(null);
         const img = new Image();
-        img.onload = async () => {
+        img.onload = () => {
           const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
           const c = document.createElement('canvas'); c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
           c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
           URL.revokeObjectURL(img.src);
-          try { const r = await W.post('/api/v2/photos', {kind, data_url: c.toDataURL('image/jpeg', 0.72)}); resolve(r.id); } catch (e) { reject(e); }
+          resolve(c.toDataURL('image/jpeg', 0.72));
         };
-        img.onerror = () => reject(new Error('无法读取图片'));
+        img.onerror = () => reject(new Error('无法读取这张图片，请重拍'));
         img.src = URL.createObjectURL(file);
       };
       input.click();
     });
   };
+
+  /* One photo, with feedback: 上传中… then ✓. Resolves with the photo id (null if cancelled). */
+  W.takePhoto = async function (kind) {
+    const dataUrl = await W.pickImage();
+    if (!dataUrl) return null;
+    W.toast('照片上传中…', true);
+    const r = await W.post('/api/v2/photos', {kind, data_url: dataUrl});
+    W.toast('照片已上传 ✓', true);
+    return r.id;
+  };
+
+  /* 拍照清单: every required photo has its own button (a fresh tap each time, so the camera always
+     opens), shows 待拍 / 上传中 / ✓ with a thumbnail, and can be retaken. Optional fields (e.g. seal)
+     sit on the same sheet. Resolves {ids, values} when confirmed, null when cancelled.
+     kinds: [[kind, label], …]; fields: [{name, label, type: 'text' | 'check', value}] */
+  W.photoSheet = function (title, kinds, fields = []) {
+    return new Promise(resolve => {
+      const ids = {}, box = document.createElement('div');
+      box.className = 'cam-ov';
+      box.innerHTML = `<div class="cam-box ps"><div class="cam-h"><b>${W.esc(title)}</b><button type="button" class="cam-x">✕</button></div>
+        ${kinds.map(([k, label]) => `<div class="ps-row" data-k="${W.esc(k)}"><span class="ps-thumb"></span><span class="ps-l"><b>${W.esc(label)}</b><em>待拍</em></span><button type="button" class="ps-shot">拍照</button></div>`).join('')}
+        ${fields.map(f => f.type === 'check'
+          ? `<label class="ps-f chk"><input type="checkbox" data-f="${W.esc(f.name)}" ${f.value ? 'checked' : ''}> ${W.esc(f.label)}</label>`
+          : `<label class="ps-f">${W.esc(f.label)}<input data-f="${W.esc(f.name)}" value="${W.esc(f.value || '')}"></label>`).join('')}
+        <button type="button" class="primary big ps-ok" disabled>确认</button></div>`;
+      document.body.appendChild(box);
+      const ok = box.querySelector('.ps-ok');
+      const done = v => { box.remove(); resolve(v); };
+      const refresh = () => {
+        const left = kinds.filter(([k]) => !ids[k]).length;
+        ok.disabled = left > 0;
+        ok.textContent = left ? `还差 ${left} 张照片` : '确认';
+      };
+      box.querySelector('.cam-x').onclick = () => done(null);
+      box.querySelectorAll('.ps-row').forEach(row => {
+        const k = row.dataset.k, state = row.querySelector('em'), btn = row.querySelector('.ps-shot');
+        btn.onclick = async () => {
+          let dataUrl;
+          try { dataUrl = await W.pickImage(); } catch (e) { state.textContent = e.message; row.className = 'ps-row bad'; return; }
+          if (!dataUrl) return;  // closed without a photo: nothing changes
+          row.querySelector('.ps-thumb').style.backgroundImage = `url(${dataUrl})`;
+          row.className = 'ps-row busy'; state.textContent = '上传中…'; btn.disabled = true; delete ids[k]; refresh();
+          try {
+            ids[k] = (await W.post('/api/v2/photos', {kind: k, data_url: dataUrl})).id;
+            row.className = 'ps-row ok'; state.textContent = '✓ 已上传'; btn.textContent = '重拍';
+          } catch (e) {
+            row.className = 'ps-row bad'; state.textContent = '上传失败：' + e.message; btn.textContent = '重拍';
+          }
+          btn.disabled = false; refresh();
+        };
+      });
+      ok.onclick = () => {
+        const values = {};
+        box.querySelectorAll('[data-f]').forEach(i => { values[i.dataset.f] = i.type === 'checkbox' ? i.checked : i.value.trim(); });
+        done({ids: kinds.map(([k]) => ids[k]), values});
+      };
+      refresh();
+    });
+  };
+
+  /* Opens a page / file in a new tab. After a wait (download, server call) browsers block pop-ups:
+     then a button appears that opens it with the next tap instead of failing silently. */
+  W.openUrl = function (url, label) {
+    const w = window.open(url, '_blank');
+    if (w) return true;
+    const box = document.createElement('div');
+    box.className = 'cam-ov';
+    box.innerHTML = `<div class="cam-box"><div class="cam-h"><b>${W.esc(label || '打开')}</b><button type="button" class="cam-x">✕</button></div>
+      <p class="cam-st">已准备好，点下面的按钮打开。</p><a class="primary big" href="${url}" target="_blank" rel="noopener" style="display:block;text-align:center;padding:12px;text-decoration:none">打开</a></div>`;
+    box.querySelector('.cam-x').onclick = () => box.remove();
+    box.querySelector('a').onclick = () => setTimeout(() => box.remove(), 300);
+    document.body.appendChild(box);
+    return false;
+  };
+
   /* Photo thumbnails need the auth header, so they are fetched as blobs. */
   W.loadPhotos = function (root) {
     W.$$('img[data-photo]', root).forEach(async img => {
