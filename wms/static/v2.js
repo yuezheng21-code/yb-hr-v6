@@ -130,6 +130,39 @@
 
   /* Camera / file → compressed JPEG data URL. Must be called straight from a tap (browsers block the
      camera otherwise). Resolves null when the picker is closed without a photo. */
+  /* Overlays go into an open <dialog> when there is one: a modal dialog sits in the browser's top
+     layer and would otherwise cover them. */
+  W.overlayHost = () => document.querySelector('dialog[open]') || document.body;
+
+  W.pickFile = function (accept) {
+    return new Promise(resolve => {
+      const input = document.createElement('input');
+      input.type = 'file'; input.accept = accept; input.capture = 'environment';
+      input.addEventListener('cancel', () => resolve(null));
+      input.onchange = () => resolve(input.files[0] || null);
+      input.click();
+    });
+  };
+
+  /* A recorded video, uploaded in 4 MB pieces (a weak signal only repeats one piece); onProgress(0..1). */
+  W.uploadVideo = async function (kind, file, onProgress) {
+    const v = await W.post('/api/v2/videos', {kind, size_bytes: file.size, content_type: file.type || 'video/mp4'});
+    const n = Math.ceil(file.size / v.chunk_bytes);
+    for (let i = 0; i < n; i++) {
+      const piece = file.slice(i * v.chunk_bytes, (i + 1) * v.chunk_bytes);
+      for (let attempt = 1; ; attempt++) {
+        const r = await fetch(`/api/v2/videos/${v.id}/chunks/${i}`, {method: 'PUT', body: piece,
+          headers: {Authorization: 'Bearer ' + W.token, 'Content-Type': 'application/octet-stream'}}).catch(() => null);
+        if (r && r.ok) break;
+        if (attempt >= 4) throw new Error('网络不稳，视频上传中断，请点重录或稍后重试');
+        await new Promise(ok => setTimeout(ok, 1500 * attempt));
+      }
+      if (onProgress) onProgress((i + 1) / n);
+    }
+    await W.post(`/api/v2/videos/${v.id}/finish`, {});
+    return v.id;
+  };
+
   W.pickImage = function () {
     return new Promise((resolve, reject) => {
       const input = document.createElement('input');
@@ -167,26 +200,45 @@
      sit on the same sheet. Resolves {ids, values} when confirmed, null when cancelled.
      kinds: [[kind, label], …]; fields: [{name, label, type: 'text' | 'check', value}] */
   W.photoSheet = function (title, kinds, fields = []) {
+    kinds = kinds.map(k => (Array.isArray(k) ? k : [k.kind, k.label, {video: k.video}]));
     return new Promise(resolve => {
       const ids = {}, box = document.createElement('div');
       box.className = 'cam-ov';
       box.innerHTML = `<div class="cam-box ps"><div class="cam-h"><b>${W.esc(title)}</b><button type="button" class="cam-x">✕</button></div>
-        ${kinds.map(([k, label]) => `<div class="ps-row" data-k="${W.esc(k)}"><span class="ps-thumb"></span><span class="ps-l"><b>${W.esc(label)}</b><em>待拍</em></span><button type="button" class="ps-shot">拍照</button></div>`).join('')}
+        ${kinds.map(([k, label, o]) => `<div class="ps-row${o && o.video ? ' video' : ''}" data-k="${W.esc(k)}"><span class="ps-thumb"></span><span class="ps-l"><b>${W.esc(label)}</b><em>${o && o.video ? '待录（从开门到看清货物）' : '待拍'}</em></span><button type="button" class="ps-shot">${o && o.video ? '录像' : '拍照'}</button></div>`).join('')}
         ${fields.map(f => f.type === 'check'
           ? `<label class="ps-f chk"><input type="checkbox" data-f="${W.esc(f.name)}" ${f.value ? 'checked' : ''}> ${W.esc(f.label)}</label>`
           : `<label class="ps-f">${W.esc(f.label)}<input data-f="${W.esc(f.name)}" value="${W.esc(f.value || '')}"></label>`).join('')}
         <button type="button" class="primary big ps-ok" disabled>确认</button></div>`;
-      document.body.appendChild(box);
+      W.overlayHost().appendChild(box);
       const ok = box.querySelector('.ps-ok');
       const done = v => { box.remove(); resolve(v); };
       const refresh = () => {
         const left = kinds.filter(([k]) => !ids[k]).length;
         ok.disabled = left > 0;
-        ok.textContent = left ? `还差 ${left} 张照片` : '确认';
+        ok.textContent = left ? `还差 ${left} 项` : '确认';
       };
       box.querySelector('.cam-x').onclick = () => done(null);
       box.querySelectorAll('.ps-row').forEach(row => {
         const k = row.dataset.k, state = row.querySelector('em'), btn = row.querySelector('.ps-shot');
+        if (row.classList.contains('video')) {
+          btn.onclick = async () => {
+            const file = await W.pickFile('video/*');
+            if (!file) return;
+            const thumb = row.querySelector('.ps-thumb');
+            thumb.innerHTML = `<video src="${URL.createObjectURL(file)}" muted playsinline preload="metadata"></video>`;
+            row.className = 'ps-row video busy'; btn.disabled = true; delete ids[k]; refresh();
+            const mb = (file.size / 1e6).toFixed(0);
+            try {
+              ids[k] = await W.uploadVideo(k, file, p => { state.textContent = `上传中 ${Math.round(p * 100)}% · ${mb} MB`; });
+              row.className = 'ps-row video ok'; state.textContent = `✓ 已上传 · ${mb} MB`; btn.textContent = '重录';
+            } catch (e) {
+              row.className = 'ps-row video bad'; state.textContent = '上传失败：' + e.message; btn.textContent = '重录';
+            }
+            btn.disabled = false; refresh();
+          };
+          return;
+        }
         btn.onclick = async () => {
           let dataUrl;
           try { dataUrl = await W.pickImage(); } catch (e) { state.textContent = e.message; row.className = 'ps-row bad'; return; }
@@ -222,7 +274,7 @@
       <p class="cam-st">已准备好，点下面的按钮打开。</p><a class="primary big" href="${url}" target="_blank" rel="noopener" style="display:block;text-align:center;padding:12px;text-decoration:none">打开</a></div>`;
     box.querySelector('.cam-x').onclick = () => box.remove();
     box.querySelector('a').onclick = () => setTimeout(() => box.remove(), 300);
-    document.body.appendChild(box);
+    W.overlayHost().appendChild(box);
     return false;
   };
 
@@ -232,7 +284,20 @@
       try { const r = await fetch('/api/v2/photos/' + img.dataset.photo, {headers: {Authorization: 'Bearer ' + W.token}}); if (r.ok) img.src = URL.createObjectURL(await r.blob()); } catch (e) { /* ignore */ }
     });
   };
-  W.photoStrip = (photos) => (photos || []).map(p => `<a title="${W.esc(p.kind)}"><img data-photo="${W.esc(p.id)}" alt="${W.esc(p.kind)}" style="width:96px;height:72px;object-fit:cover;border-radius:6px;margin:0 6px 6px 0;background:#eee;cursor:zoom-in" onclick="window.open(this.src)"></a>`).join('');
+  W.PHOTO_LABELS = {door_closed: '闭门照（柜号）', doors_open: '双开门照', seal: '铅封照', gate_in: '收柜照', empty: '空柜照', plate: '车牌照',
+    dock: '垛口照', full: '柜满照', unplanned: '来货照片', damage: '破损照', unload_video: '开柜视频'};
+  W.playVideo = async function (id) {
+    const r = await W.get(`/api/v2/media/${id}/link`);
+    const box = document.createElement('div');
+    box.className = 'cam-ov';
+    box.innerHTML = `<div class="cam-box"><div class="cam-h"><b>开柜全过程视频</b><button type="button" class="cam-x">✕</button></div>
+      <video src="${r.url}" controls playsinline autoplay style="width:100%;max-height:70vh;background:#111"></video></div>`;
+    box.querySelector('.cam-x').onclick = () => box.remove();
+    W.overlayHost().appendChild(box);
+  };
+  W.photoStrip = (photos) => (photos || []).map(p => p.video
+    ? `<a class="ps-vid" title="${W.esc(W.PHOTO_LABELS[p.kind] || p.kind)}" onclick="W.playVideo('${W.esc(p.id)}').catch(e => W.toast(e.message, false))">▶<small>${W.esc(W.PHOTO_LABELS[p.kind] || p.kind)}</small></a>`
+    : `<a title="${W.esc(W.PHOTO_LABELS[p.kind] || p.kind)}"><img data-photo="${W.esc(p.id)}" alt="${W.esc(p.kind)}" style="width:96px;height:72px;object-fit:cover;border-radius:6px;margin:0 6px 6px 0;background:#eee;cursor:zoom-in" onclick="window.open(this.src)"></a>`).join('');
 
   W.logout = function () { W.token = ''; sessionStorage.removeItem(tokenKey); location.reload(); };
   /* Render a login box into `root` unless already signed in; resolves with /api/v1/me. */

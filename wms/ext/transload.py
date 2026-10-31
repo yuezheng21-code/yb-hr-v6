@@ -41,7 +41,7 @@ from ext.inbound import container_check_digit_ok
 from ext.labels import label_response, record_print, render, resolve_output
 from ext.models import (HandlingUnit, Loading, LoadingItem, OutboundPlan, PlanItem, TransloadBox, TransloadContainer,
                         TransloadDest)
-from ext.photos import attach_photos, photo_list
+from ext.photos import attach_photos, container_in_kinds, photo_list
 
 router = APIRouter(prefix="/api/v2/transload", tags=["wms transload"])
 
@@ -411,7 +411,7 @@ def gate_in(cid: str, body: GateInIn, user: User = Depends(require_roles("admin"
     if c.status != "forecast":
         bad(409, f"Container is already {c.status}")
     attach_photos(db, user, body.photo_ids, ref_type="transload", ref_id=c.id, client_code=c.client_code,
-                  required_kinds=("gate_in",))
+                  required_kinds=container_in_kinds(db, user.tenant_id, c.client_code))
     c.status, c.gate_in_at, c.gate_in_by, c.seal_no = "gated_in", utcnow(), user.id, body.seal_no
     if body.notes:
         c.notes = (c.notes + "\n" if c.notes else "") + body.notes

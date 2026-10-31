@@ -119,7 +119,7 @@ def test_full_warehouse_flow():
         json={"event_id": ev(), "sku": "SKU-A", "quantity": 1})          # not arrived yet
     api("POST", f"/api/v2/inbound/{asn['id']}/submit", "client")
     api("POST", f"/api/v2/inbound/{asn['id']}/arrive", "worker", expect=422, json={"boxes_received": 9})  # gate-in photo missing
-    api("POST", f"/api/v2/inbound/{asn['id']}/arrive", "worker", json={"boxes_received": 9, "photo_ids": [photo("gate_in")]})
+    api("POST", f"/api/v2/inbound/{asn['id']}/arrive", "worker", json={"boxes_received": 9, "photo_ids": [photo(k) for k in ("door_closed", "doors_open", "seal")]})
     e1 = ev()
     r = api("POST", f"/api/v2/inbound/{asn['id']}/receive", "worker", json={"event_id": e1, "sku": "ALT-A", "quantity": 60})
     assert r["putaway_task"] and r["suggested_location"]

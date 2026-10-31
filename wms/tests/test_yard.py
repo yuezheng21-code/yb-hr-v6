@@ -297,3 +297,42 @@ def test_installable_app_and_scanning_assets():
     for page in ("/pda", "/console", "/oms"):
         html = client.get(page).text
         assert 'rel="manifest"' in html and "/static/scan.js" in html
+
+
+def test_container_photos_and_unload_video():
+    """At the door: number with doors shut, doors open, seal; clients who ask also get the opening on video."""
+    import base64
+    jpeg = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff" + b"0" * 200).decode()
+    shot = lambda k: api("POST", "/api/v2/photos", "gate", json={"kind": k, "data_url": jpeg}, expect=201)["id"]  # noqa: E731
+    need = api("GET", "/api/v2/photo-requirements?step=container_in&client_code=YC1", "gate")
+    assert [r["kind"] for r in need] == ["door_closed", "doors_open", "seal"] and not any(r["video"] for r in need)
+    api("PUT", "/api/v2/clients/YC1", json={"require_unload_video": True})
+    need = api("GET", "/api/v2/photo-requirements?step=container_in&client_code=YC1", "gate")
+    assert [r["kind"] for r in need][-1] == "unload_video" and need[-1]["video"]
+
+    c = api("POST", "/api/v2/transload/containers", "client", json={"container_no": cno("TGHU765431"), "client_code": "YC1",
+                                                                     "dests": [{"dest": "FRA1", "pallets": 1, "boxes": 10}]}, expect=201)
+    photos = [shot(k) for k in ("door_closed", "doors_open", "seal")]
+    r = api("POST", f"/api/v2/transload/containers/{c['id']}/gate-in", "gate", json={"photo_ids": photos}, expect=422)
+    assert "开柜全过程视频" in r["detail"]
+
+    # the video comes in pieces; it counts only when complete
+    blob = bytes(range(256)) * 20000  # 5.12 MB → two pieces
+    v = api("POST", "/api/v2/videos", "gate", json={"kind": "unload_video", "size_bytes": len(blob), "content_type": "video/mp4"}, expect=201)
+    step = v["chunk_bytes"]
+    api("PUT", f"/api/v2/videos/{v['id']}/chunks/0", "gate", content=blob[:step])
+    api("POST", f"/api/v2/videos/{v['id']}/finish", "gate", expect=409)  # second piece missing
+    api("POST", f"/api/v2/transload/containers/{c['id']}/gate-in", "gate", json={"photo_ids": photos + [v["id"]]}, expect=409)
+    api("PUT", f"/api/v2/videos/{v['id']}/chunks/1", "gate", content=blob[step:])
+    api("POST", f"/api/v2/videos/{v['id']}/finish", "gate")
+    api("POST", f"/api/v2/transload/containers/{c['id']}/gate-in", "gate", json={"photo_ids": photos + [v["id"]], "seal_no": "S1"})
+
+    # playback: a short-lived link, with byte ranges; the client sees its own video, nobody else's
+    link = api("GET", f"/api/v2/media/{v['id']}/link", "client")["url"]
+    full = client.get(link)
+    assert full.status_code == 200 and full.content == blob
+    part = client.get(link, headers={"Range": f"bytes={step - 10}-{step + 9}"})
+    assert part.status_code == 206 and part.content == blob[step - 10:step + 10] and part.headers["content-range"] == f"bytes {step - 10}-{step + 9}/{len(blob)}"
+    api("GET", f"/api/v2/media/{v['id']}/link", "client2", expect=404)
+    assert client.get(link.replace("sig=", "sig=0")).status_code == 403
+    api("PUT", "/api/v2/clients/YC1", json={"require_unload_video": False})

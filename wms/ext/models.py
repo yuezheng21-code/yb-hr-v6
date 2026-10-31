@@ -34,6 +34,7 @@ class Client(Base):
     contact_email: Mapped[str] = mapped_column(String(160), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
     transload_free_days: Mapped[int] = mapped_column(Integer, default=14)  # 快拆免堆期（天）
+    require_unload_video: Mapped[bool] = mapped_column(Boolean, default=False)  # 开柜全过程视频（客户要求时必录）
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -417,6 +418,17 @@ class Photo(Base):
     data: Mapped[bytes] = mapped_column(LargeBinary)
     created_by: Mapped[str] = mapped_column(String(36), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    status: Mapped[str] = mapped_column(String(12), default="ready")  # videos: uploading → ready
+
+
+class MediaChunk(Base):
+    """A video is uploaded in pieces (progress, retry of one piece on a weak signal) and kept in the
+    database like the photos, so evidence needs no extra storage service."""
+    __tablename__ = "wms_media_chunks"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    photo_id: Mapped[str] = mapped_column(ForeignKey("wms_photos.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 # ── Handling units: the container → pallet → carton hierarchy (托唛 / 箱唛) ─────

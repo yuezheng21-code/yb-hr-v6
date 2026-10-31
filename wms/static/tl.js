@@ -78,8 +78,9 @@
   };
 
   TL.gateIn = async (c) => {
-    const r = await W.photoSheet('收柜 ' + c.container_no, [['gate_in', '收柜照（开门/柜内）'], ['seal', '封条照']],
-      [{name: 'seal_no', label: '封条号（可空）'}, {name: 'seal_intact', label: '封条完好', type: 'check', value: true}]); if (!r) return;
+    const need = await W.get(`/api/v2/photo-requirements?step=container_in&client_code=${encodeURIComponent(c.client_code || '')}`);
+    const r = await W.photoSheet('收柜 ' + c.container_no, need,
+      [{name: 'seal_no', label: '铅封号（可空）'}, {name: 'seal_intact', label: '铅封完好', type: 'check', value: true}]); if (!r) return;
     if (await run(() => post(`/api/v2/transload/containers/${c.id}/gate-in`, {photo_ids: r.ids, seal_no: r.values.seal_no, seal_intact: r.values.seal_intact}), '已收柜，可以开始扫码收货')) TL.detail(c.id);
   };
 
