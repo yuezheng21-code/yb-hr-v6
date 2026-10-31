@@ -76,6 +76,7 @@ def _migrate_schema() -> None:
                               ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER")],
                 "timesheets": [("paid_period", "VARCHAR(7)")],
                 "payslips": [("timesheet_ids", "TEXT")],
+                "minimum_wage_rules": [("applies_to", "VARCHAR(10) DEFAULT 'all'")],
                 "operation_types": [("sla_minutes", "INTEGER")],
                 "customers": [
                     ("company_number", "VARCHAR(80)"), ("legal_form", "VARCHAR(80)"),
@@ -241,6 +242,8 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "employees", "weekly_hours", "FLOAT")
         _add_column_if_missing(conn, "employees", "workdays_per_week", "INTEGER")
         _add_column_if_missing(conn, "payslips", "timesheet_ids", "TEXT")
+        # minimum_wage_rules.applies_to — tariff floors (GVP) only for agency workers on AÜG assignments
+        _add_column_if_missing(conn, "minimum_wage_rules", "applies_to", "VARCHAR(10) DEFAULT 'all'")
         if (conn.execute(text("SELECT 1 FROM information_schema.tables WHERE table_name='timesheets'")).first()
                 and not conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_name='timesheets' AND column_name='paid_period'")).first()):
             _add_column_if_missing(conn, "timesheets", "paid_period", "VARCHAR(7)")

@@ -1292,7 +1292,7 @@ def list_minimum_wages(user: User = Depends(get_current_user), db=Depends(get_db
         MinimumWageRule.scope, MinimumWageRule.effective_from.desc()
     )).all()
     return [{
-        "id": row.id, "scope": row.scope, "hourly_rate": row.hourly_rate,
+        "id": row.id, "scope": row.scope, "applies_to": row.applies_to or "all", "hourly_rate": row.hourly_rate,
         "effective_from": row.effective_from.isoformat(), "effective_until": _date_value(row.effective_until),
         "source_url": row.source_url, "verified_on": _date_value(row.verified_on), "notes": row.notes,
     } for row in rows]
@@ -1306,6 +1306,8 @@ class MinimumWageRuleIn(BaseModel):
     def _upper_scope(cls, value: str) -> str:
         return value.strip().upper()
 
+    # all: every employee (statutory MiLoG); aueg: agency workers only, on AÜG assignment days (GVP tariff grade)
+    applies_to: str = Field("all", pattern=r"^(all|aueg)$")
     hourly_rate: float = Field(..., gt=0)
     effective_from: date
     effective_until: Optional[date] = None
@@ -1314,10 +1316,18 @@ class MinimumWageRuleIn(BaseModel):
     notes: Optional[str] = None
 
 
+def _check_wage_scope(body: MinimumWageRuleIn) -> None:
+    if body.applies_to == "aueg" and body.scope == "DE_GENERAL":
+        raise HTTPException(400, "仅派遣适用的规则（集体合同工资）请用自己的范围名，例如 GVP_EG1；DE_GENERAL 是法定最低工资")
+    if body.applies_to == "all" and body.scope.startswith("GVP"):
+        raise HTTPException(400, "GVP 集体合同只适用于派遣员工，请把适用对象选为「仅派遣」")
+
+
 @router.post("/minimum-wages", status_code=201)
 def create_minimum_wage_rule(body: MinimumWageRuleIn,
                              user: User = Depends(get_current_user), db=Depends(get_db)):
     require_permission(user, "hr.minimum_wage.write")
+    _check_wage_scope(body)
     if body.effective_until and body.effective_until < body.effective_from:
         raise HTTPException(400, "生效结束日期早于开始日期")
     interval_end = body.effective_until or date.max
@@ -1342,6 +1352,7 @@ def update_minimum_wage_rule(rule_id: int, body: MinimumWageRuleIn,
     row = db.get(MinimumWageRule, rule_id)
     if row is None:
         raise HTTPException(404, "工资底线规则不存在")
+    _check_wage_scope(body)
     if body.effective_until and body.effective_until < body.effective_from:
         raise HTTPException(400, "生效结束日期早于开始日期")
     interval_end = body.effective_until or date.max

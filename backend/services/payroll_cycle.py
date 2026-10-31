@@ -150,7 +150,7 @@ def salary_minimum_wage_top_up(db: Session, e: Employee, period: str, salary: fl
     overtime = max(0.0, ist + target["credit"] - soll)
     to_account = min(overtime, 0.5 * soll)
     must_pay_hours = max(0.0, ist - to_account)
-    owed = must_pay_hours * minimum_wage_floor(db, end)
+    owed = must_pay_hours * minimum_wage_floor(db, end, e.id)
     top_up = round(owed - salary, 2) if owed - salary >= 0.01 else 0.0
     return top_up, {"ist": ist, "overtime": round(overtime, 2), "to_account": round(to_account, 2),
                     "over_cap": round(overtime - to_account, 2)}

@@ -109,8 +109,9 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                 note += f"；未打卡记录休息，按 § 4 ArbZG 计 {brk} 分钟，请核实"
             settlement = employee.settlement_type if employee.settlement_type in {"hourly", "hourly_kpi"} else "hourly"
             rate = float(employee.hourly_rate or 0)
-            if employee.source_type == "own" and rate < minimum_wage_floor(db, work_date):
-                rate = minimum_wage_floor(db, work_date)
+            floor = minimum_wage_floor(db, work_date, employee.id)
+            if employee.source_type == "own" and rate < floor:
+                rate = floor
                 note += f"；员工档案时薪缺失或低于最低工资，暂按 €{rate:.2f}/h 计，请补全档案"
             ts = Timesheet(
                 ts_no=_next_ts_no(db), employee_id=employee.id, emp_no=employee.emp_no, emp_name=employee.name,

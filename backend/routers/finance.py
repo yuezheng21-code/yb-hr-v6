@@ -145,9 +145,10 @@ def _minimum_wage_top_up(db: Session, rows: list[Timesheet]) -> float:
         hours = float(t.hours or 0)
         if hours <= 0:
             continue
-        if t.work_date not in floor_cache:
-            floor_cache[t.work_date] = minimum_wage_floor(db, t.work_date)
-        owed += hours * floor_cache[t.work_date]
+        key = (t.work_date, t.employee_id)  # GVP grades only on AÜG assignment days
+        if key not in floor_cache:
+            floor_cache[key] = minimum_wage_floor(db, t.work_date, t.employee_id)
+        owed += hours * floor_cache[key]
         paid += float(t.amount_hourly or 0) + float(t.amount_piece or 0) + float(t.amount_kpi or 0)
     return _r(owed - paid) if owed - paid >= 0.01 else 0.0
 

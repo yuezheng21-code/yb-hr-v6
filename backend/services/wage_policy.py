@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from backend.models.employee import Employee
 from backend.models.hr_management import MinimumWageRule
 from backend.models.personnel import DocTemplate, EmployeeContract, EmployeeDocument, PersonnelApproval
+from backend.models.domain import WorkPackage
 from backend.models.warehouse import Warehouse
 from backend.services import settings_store
 from backend.services.labor_law import minimum_wage_floor, minimum_wage_scopes
@@ -43,19 +44,37 @@ def _de(v: float) -> str:
     return f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def _relevant(scopes):
+    """Rules that matter: general ones in an enabled scope, and every AÜG-only rule."""
+    return or_(MinimumWageRule.applies_to == "aueg",
+               (MinimumWageRule.scope.in_(scopes)) & or_(MinimumWageRule.applies_to.is_(None), MinimumWageRule.applies_to == "all"))
+
+
+def aueg_floor(db: Session, on: date) -> float:
+    """Floor for an agency worker on an AÜG assignment: the general floor or a higher AÜG-only (GVP) rule."""
+    rates = db.scalars(select(MinimumWageRule.hourly_rate).where(
+        MinimumWageRule.applies_to == "aueg", MinimumWageRule.effective_from <= on,
+        or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= on))).all()
+    return max([minimum_wage_floor(db, on), *rates])
+
+
 def upcoming_changes(db: Session, today: date, horizon_days: int = 400) -> list[dict]:
-    """Dates within the horizon on which the applicable floor rises."""
+    """Dates within the horizon on which the statutory floor (everyone) or the AÜG tariff floor (agency workers) rises."""
     scopes = minimum_wage_scopes()
     dates = set(db.scalars(select(MinimumWageRule.effective_from).where(
-        MinimumWageRule.scope.in_(scopes), MinimumWageRule.effective_from > today,
+        _relevant(scopes), MinimumWageRule.effective_from > today,
         MinimumWageRule.effective_from <= today + timedelta(days=horizon_days))).all())
     out = []
     for d in sorted(dates):
-        new, old = minimum_wage_floor(db, d), minimum_wage_floor(db, d - timedelta(days=1))
-        if new > old + 0.001:
-            rules = db.scalars(select(MinimumWageRule).where(MinimumWageRule.scope.in_(scopes), MinimumWageRule.effective_from == d)).all()
-            out.append({"effective_from": d, "old_floor": old, "new_floor": new, "days_left": (d - today).days,
-                        "scopes": [r.scope for r in rules], "source_url": next((r.source_url for r in rules if r.source_url), None),
+        prev = d - timedelta(days=1)
+        new, old = minimum_wage_floor(db, d), minimum_wage_floor(db, prev)
+        a_new, a_old = aueg_floor(db, d), aueg_floor(db, prev)
+        if new > old + 0.001 or a_new > a_old + 0.001:
+            rules = db.scalars(select(MinimumWageRule).where(_relevant(scopes), MinimumWageRule.effective_from == d)).all()
+            out.append({"effective_from": d, "old_floor": old, "new_floor": new, "aueg_old_floor": a_old, "aueg_new_floor": a_new,
+                        "general_change": new > old + 0.001, "aueg_change": a_new > a_old + 0.001, "days_left": (d - today).days,
+                        "scopes": [f"{r.scope}{' (nur AÜ)' if r.applies_to == 'aueg' else ''}" for r in rules],
+                        "source_url": next((r.source_url for r in rules if r.source_url), None),
                         "old_minijob_limit": minijob_limit(old), "new_minijob_limit": minijob_limit(new)})
     return out
 
@@ -88,6 +107,7 @@ def _document(db: Session, emp_id: int, effective: date) -> Optional[EmployeeDoc
 
 def impact(db: Session, effective: date) -> dict:
     new, old = minimum_wage_floor(db, effective), minimum_wage_floor(db, effective - timedelta(days=1))
+    a_new = aueg_floor(db, effective)
     s = settings_store.get_all()
     employees = db.scalars(select(Employee).where(Employee.status == "active", Employee.source_type == "own",
                                                   or_(Employee.leave_date.is_(None), Employee.leave_date >= effective))
@@ -95,10 +115,12 @@ def impact(db: Session, effective: date) -> dict:
     hourly, salaried, minijob, piece = [], [], [], []
     for e in employees:
         c = _contract(db, e.id)
-        base = {"employee_id": e.id, "name": e.name, "emp_no": e.emp_no, "contract_no": c.contract_no if c else None}
+        floor = minimum_wage_floor(db, effective, e.id)  # GVP grade only for agency workers on an AÜG assignment
+        basis = "GVP/Tarif (AÜ)" if floor > new + 0.001 else "MiLoG"
+        base = {"employee_id": e.id, "name": e.name, "emp_no": e.emp_no, "contract_no": c.contract_no if c else None, "basis": basis}
         if (e.pay_type or "hourly") == "salary" and e.monthly_salary:
             weekly = float(c.weekly_hours) if c and c.weekly_hours else float(e.weekly_hours or 40)
-            minimum = round(new * weekly * 13 / 3, 2)
+            minimum = round(floor * weekly * 13 / 3, 2)
             if float(e.monthly_salary) < minimum - 0.004:
                 salaried.append({**base, "monthly_salary": e.monthly_salary, "weekly_hours": weekly, "minimum_salary": minimum,
                                  "document_id": (d.id if (d := _document(db, e.id, effective)) else None)})
@@ -107,35 +129,45 @@ def impact(db: Session, effective: date) -> dict:
         crate = float(c.hourly_rate or 0) if c else 0.0
         if (e.settlement_type or "hourly") in {"piece", "container"}:
             piece.append({**base, "settlement_type": e.settlement_type})
-        if rate < new - 0.004 or (c and crate and crate < new - 0.004):
+        if rate < floor - 0.004 or (c and crate and crate < floor - 0.004):
             a = _approval(db, e.id, effective)
             d = _document(db, e.id, effective)
-            hourly.append({**base, "hourly_rate": rate or None, "contract_rate": crate or None, "new_rate": new,
+            hourly.append({**base, "hourly_rate": rate or None, "contract_rate": crate or None, "new_rate": floor,
                            "approval_id": a.id if a else None, "approval_status": a.status if a else None,
                            "document_id": d.id if d else None})
         if c and c.contract_type == "minijob":
             hours_month = float(c.weekly_hours or 0) * 13 / 3
-            pay = round(hours_month * max(rate, crate, new), 2)
-            limit = minijob_limit(new)
+            pay_rate = max(rate, crate, floor)
+            pay = round(hours_month * pay_rate, 2)
+            limit = minijob_limit(new)  # the Minijob limit follows the statutory minimum wage only
             if pay > limit:
                 minijob.append({**base, "monthly_hours": round(hours_month, 2), "monthly_pay": pay, "limit": limit,
-                                "max_hours": math.floor(limit / new * 100) / 100})
+                                "max_hours": math.floor(limit / pay_rate * 100) / 100})
     factor = 1 + float(s.get("social_rate") or 0) + float(s.get("vacation_rate") or 0) + float(s.get("sick_rate") or 0)
     cost = round(new * factor, 2)
     target = float(s.get("default_margin") or 0.2)
+    aueg_sites = set(db.scalars(select(WorkPackage.warehouse_code).where(
+        WorkPackage.delivery_model == "aueg", WorkPackage.status.in_(["draft", "active", "paused"]),
+        WorkPackage.effective_from <= effective,
+        or_(WorkPackage.effective_until.is_(None), WorkPackage.effective_until >= effective))).all())
     prices = []
     for w in db.scalars(select(Warehouse).where(Warehouse.status == "active", Warehouse.rate_hourly.is_not(None))).all():
+        # sites with AÜG work: the agency workers' tariff floor is the wage cost; Werkvertrag sites: MiLoG
+        site_floor = a_new if w.code in aueg_sites else new
+        site_cost = round(site_floor * factor, 2)
         price = float(w.rate_hourly or 0)
-        margin = (price - cost) / price if price else -1
+        margin = (price - site_cost) / price if price else -1
         if margin < target - 0.0001:
-            prices.append({"warehouse_code": w.code, "name": w.name, "price": price, "cost": cost,
-                           "margin": round(margin, 3), "suggested_price": round(cost / (1 - target), 2)})
+            prices.append({"warehouse_code": w.code, "name": w.name, "price": price, "cost": site_cost,
+                           "basis": "GVP/Tarif (AÜ)" if w.code in aueg_sites and a_new > new + 0.001 else "MiLoG",
+                           "margin": round(margin, 3), "suggested_price": round(site_cost / (1 - target), 2)})
     settings_issues = []
     if float(s.get("p1_hourly_rate") or 0) < new:
         settings_issues.append({"key": "p1_hourly_rate", "value": s.get("p1_hourly_rate"), "required": new,
                                 "label": "报价计算用的 P1 时薪低于新最低工资"})
     return {
-        "effective_from": effective, "old_floor": old, "new_floor": new, "cost_per_hour": cost, "cost_factor": round(factor, 3),
+        "effective_from": effective, "old_floor": old, "new_floor": new, "aueg_new_floor": a_new,
+        "cost_per_hour": cost, "cost_factor": round(factor, 3),
         "target_margin": target, "old_minijob_limit": minijob_limit(old), "new_minijob_limit": minijob_limit(new),
         "hourly": hourly, "salaried": salaried, "minijob": minijob, "piece": piece, "prices": prices, "settings": settings_issues,
         "open": {"approvals": sum(1 for h in hourly if not h["approval_id"]),
@@ -155,14 +187,16 @@ def prepare(db: Session, effective: date, user, employee_ids: Optional[list[int]
     tpl = db.scalar(select(DocTemplate).where(DocTemplate.code == TEMPLATE_CODE, DocTemplate.is_active == True))  # noqa: E712
     s = settings_store.get_all()
     made = {"approvals": 0, "documents": 0, "skipped": []}
-    anlass = (f"Anpassung des gesetzlichen Mindestlohns bzw. des anwendbaren Mindest-/Tarifentgelts auf "
-              f"{_de(data['new_floor'])} EUR brutto je Stunde ab {effective:%d.%m.%Y}")
+    def anlass(basis: str, rate: float) -> str:
+        what = ("Anpassung des Tarifentgelts nach den Tarifverträgen der Zeitarbeit (GVP–DGB) für die Zeit der Überlassung"
+                if basis.startswith("GVP") else "Anpassung des gesetzlichen Mindestlohns (Mindestlohnanpassungsverordnung)")
+        return f"{what} auf {_de(rate)} EUR brutto je Stunde ab {effective:%d.%m.%Y}"
 
-    def document(emp: Employee, contract, neue: str, bisher: str, approval_id: Optional[int]) -> None:
+    def document(emp: Employee, contract, neue: str, bisher: str, approval_id: Optional[int], basis: str, rate: float) -> None:
         if tpl is None or _document(db, emp.id, effective):
             return
         ctx = build_context(emp, contract, s)
-        text, missing = fill(tpl.body, ctx, {"anlass": anlass, "gueltig_ab": effective.strftime("%d.%m.%Y"),
+        text, missing = fill(tpl.body, ctx, {"anlass": anlass(basis, rate), "gueltig_ab": effective.strftime("%d.%m.%Y"),
                                              "neue_verguetung": neue, "bisherige_verguetung": bisher})
         if missing:
             made["skipped"].append({"employee_id": emp.id, "name": emp.name, "missing": missing})
@@ -182,19 +216,20 @@ def prepare(db: Session, effective: date, user, employee_ids: Optional[list[int]
         contract = _contract(db, emp.id)
         approval = db.get(PersonnelApproval, row["approval_id"]) if row["approval_id"] else None
         if approval is None:
+            label = "GVP 集体合同工资（派遣）" if row["basis"].startswith("GVP") else "最低工资"
             approval = _request_approval(db, emp, "salary", {
-                "new_rate": data["new_floor"], "effective_date": effective.isoformat(),
-                "reason": f"最低工资联动：{effective:%d.%m.%Y} 起 {_de(data['new_floor'])} €/h（原 {_de(row['hourly_rate'] or 0)} €/h）",
+                "new_rate": row["new_rate"], "effective_date": effective.isoformat(),
+                "reason": f"{label}联动：{effective:%d.%m.%Y} 起 {_de(row['new_rate'])} €/h（原 {_de(row['hourly_rate'] or 0)} €/h）",
                 "source": "wage_policy"}, user)
             made["approvals"] += 1
         bisher = _de(row["contract_rate"] or row["hourly_rate"] or 0) + " EUR brutto je Stunde"
-        document(emp, contract, f"{_de(data['new_floor'])} EUR brutto je Stunde", bisher, approval.id)
+        document(emp, contract, f"{_de(row['new_rate'])} EUR brutto je Stunde", bisher, approval.id, row["basis"], row["new_rate"])
     for row in data["salaried"]:
         if wanted and row["employee_id"] not in wanted:
             continue
         emp = db.get(Employee, row["employee_id"])
         document(emp, _contract(db, emp.id), f"{_de(row['minimum_salary'])} EUR brutto monatlich",
-                 f"{_de(row['monthly_salary'])} EUR brutto monatlich", None)
+                 f"{_de(row['monthly_salary'])} EUR brutto monatlich", None, row["basis"], data["new_floor"])
     db.commit()
     return made
 
@@ -209,15 +244,18 @@ def remind_due(db: Session) -> int:
         milestone = next((m for m in REMIND_DAYS if ch["days_left"] <= m), None)
         if milestone is None:
             continue
-        subject = f"最低工资 {ch['effective_from']:%d.%m.%Y} 起 {_de(ch['new_floor'])} €：还剩 {milestone} 天内"
+        what = (f"最低工资 {_de(ch['new_floor'])} €" if ch["general_change"] else "") + \
+               (("、" if ch["general_change"] else "") + f"派遣（GVP）{_de(ch['aueg_new_floor'])} €" if ch["aueg_change"] else "")
+        subject = f"工资底线 {ch['effective_from']:%d.%m.%Y} 起 {what}：还剩 {milestone} 天内"
         if db.scalar(select(SystemMessage.id).where(SystemMessage.subject == subject[:200])):
             continue
         data = impact(db, ch["effective_from"])
         o = data["open"]
         if not any(o.values()):
             continue
-        body = (f"{ch['effective_from']:%d.%m.%Y} 起最低工资从 {_de(ch['old_floor'])} € 调整为 {_de(ch['new_floor'])} €/小时"
-                f"（Minijob 上限 {ch['old_minijob_limit']} → {ch['new_minijob_limit']} €）。还没处理的：\n"
+        body = (f"{ch['effective_from']:%d.%m.%Y} 起：法定最低工资 {_de(ch['old_floor'])} → {_de(ch['new_floor'])} €/小时"
+                f"（Minijob 上限 {ch['old_minijob_limit']} → {ch['new_minijob_limit']} €）；派遣员工（AÜG 派工期间）工资底线 "
+                f"{_de(ch['aueg_old_floor'])} → {_de(ch['aueg_new_floor'])} €/小时。承揽 / 服务合同的员工只适用法定最低工资。还没处理的：\n"
                 f"· 需要调薪审批：{o['approvals']} 人\n· 需要书面通知 / 补充协议：{o['documents']} 份\n"
                 f"· Minijob 会超过上限：{o['minijob']} 人\n· 客户价格利润率低于目标：{o['prices']} 个仓库\n"
                 f"· 系统设置：{o['settings']} 项\n请到「人事 › 政策变更」一键准备。")
