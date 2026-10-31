@@ -5,7 +5,7 @@
  */
 
 import {
-  BadgePercent, Boxes, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
+  BadgePercent, Boxes, Coins, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
@@ -44,6 +44,7 @@ export const NAV_ITEMS = [
   { group: '财务' },
   { key: 'settlements',     icon: Wallet, labelKey: 'nav.settlement',       roles: ['admin','hr','fin','sup','mgr'] },
   { key: 'finance',         icon: Banknote, labelKey: 'nav.finance',        roles: ['admin','hr','fin','sup','mgr'] },
+  { key: 'cash_book',       icon: Coins, label: '现金账',           roles: ['admin','fin','hr','mgr','wh','warehouse_manager','operations_director','regional_manager'] },
   { key: 'commissions',     icon: BadgePercent, labelKey: 'nav.commissions',      roles: ['admin','fin'] },
   { key: 'suppliers',       icon: Building2, labelKey: 'nav.suppliers',        roles: ['admin','hr','mgr'] },
   { group: '行政' },

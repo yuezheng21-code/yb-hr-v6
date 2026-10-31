@@ -42,9 +42,22 @@ export default function FinanceDocuments({ token, user }) {
   const [filter, setFilter] = useState('');
   const canWrite = ['admin', 'fin'].includes(user?.role);
 
+  const [cashBoxes, setCashBoxes] = useState([]);
   const load = () => api(`${F}/documents`, { token }).then(setRows).catch(e => toast(e.message, 'err'));
+  /** Cash goes through a cash box (现金账): one box → that one, several → ask. undefined = cancelled. */
+  const pickBox = (doc, force = false) => {
+    const open = cashBoxes.filter(b => b.status === 'active');
+    if (!open.length || (!force && doc.payment_method !== 'cash')) return null;
+    if (open.length === 1) return open[0].id;
+    const code = window.prompt(`现金从哪个现金箱收付？输入编号：\n${open.map(b => `${b.code}  ${b.name}（余额 €${b.balance}）`).join('\n')}`, open[0].code);
+    if (!code) return undefined;
+    const b = open.find(x => x.code === code.trim().toUpperCase());
+    if (!b) { toast('没有这个现金箱', 'err'); return undefined; }
+    return b.id;
+  };
   useEffect(() => {
     load();
+    api('/api/v1/cash/boxes', { token }).then(setCashBoxes).catch(() => {});
     api(`${F}/employee-options`, { token }).then(setEmployees).catch(() => {});
     api(`${F}/invoices`, { token }).then(items => setInvoices(items.filter(x => x.kind === 'invoice' && ['issued', 'paid', 'cancelled'].includes(x.status) && x.document_type !== 'proforma'))).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -104,13 +117,17 @@ export default function FinanceDocuments({ token, user }) {
       {active && <DocumentDrawer
         key={active.id + '-' + active.status} title={TYPES[active.doc_type] || '财务凭证'} data={active} setData={setActive}
         onClose={() => setActive(null)} onSave={null} onRecord={active.status === 'draft' && canWrite ? async () => {
-          try { const doc = await api(`${F}/documents/${active.id}/record`, { method: 'POST', token, body: {} }); toast('凭证已登记'); setActive(doc); load(); }
+          const cashBox = active.doc_type === 'cash_receipt' ? pickBox(active) : null;
+          if (cashBox === undefined) return;
+          try { const doc = await api(`${F}/documents/${active.id}/record`, { method: 'POST', token, body: { cash_box_id: cashBox } }); toast(cashBox ? '凭证已登记，现金已记进现金账' : '凭证已登记'); setActive(doc); load(); }
           catch (e) { toast(e.message, 'err'); }
         } : null}
         onPay={active.status === 'recorded' && active.direction === 'payable' && canWrite ? async () => {
           const paidAt = window.prompt('付款日期（YYYY-MM-DD）', today());
           if (!paidAt) return;
-          try { const doc = await api(`${F}/documents/${active.id}/paid`, { method: 'POST', token, body: { paid_at: paidAt } }); toast('已登记付款'); setActive(doc); load(); }
+          const cashBox = pickBox(active);
+          if (cashBox === undefined) return;
+          try { const doc = await api(`${F}/documents/${active.id}/paid`, { method: 'POST', token, body: { paid_at: paidAt, cash_box_id: cashBox } }); toast(cashBox ? '已付款，现金账已扣' : '已登记付款'); setActive(doc); load(); }
           catch (e) { toast(e.message, 'err'); }
         } : null}
         canWrite={canWrite} employees={employees} invoices={invoices} refundDocuments={rows || []} token={token} toast={toast} onSaved={doc => { setActive(doc); load(); }} />}

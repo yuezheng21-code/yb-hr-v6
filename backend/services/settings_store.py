@@ -74,6 +74,9 @@ DEFAULTS: dict[str, Any] = {
     "datev_kreditor_start": 70000,
     # Separate voucher mappings stay empty until the company accountant supplies them.
     "datev_finance_mappings": [],
+    # 现金账科目：{类别: 科目号}，由税务师给出（例 SKR03：advance 1340, bank_deposit/bank_withdrawal 1360,
+    # wage_cash 1755, difference 2150/2450）。现金箱自己的科目（SKR03 1000 / SKR04 1600）在现金箱上设置。
+    "datev_cash_accounts": {},
     # DATEV LODAS 工资录入（Lohnarten 须与税务师的 Mandant 设置一致）
     "lodas_la_hours": "",
     "lodas_la_piece": "",
@@ -200,6 +203,10 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
         if k == "datev_finance_mappings":
             from backend.services.finance_exports import validate_datev_finance_mappings
             clean[k] = validate_datev_finance_mappings(v)
+            continue
+        if k == "datev_cash_accounts":
+            from backend.services.cash import validate_cash_accounts
+            clean[k] = validate_cash_accounts(v)
             continue
         if isinstance(default, bool):
             if not isinstance(v, bool):

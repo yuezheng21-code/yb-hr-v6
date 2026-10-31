@@ -19,6 +19,7 @@ from backend.models.personnel import FileBlob, EmployeeDocument, EmployeeContrac
 from backend.models.website import Lead  # noqa: F401
 from backend.models.customer_project import CustomerProject, CustomerProjectEvent  # noqa: F401
 from backend.models.finance import Payslip, Customer, Invoice, FinanceDocument  # noqa: F401
+from backend.models.cash import CashBox, CashEntry, CashCount  # noqa: F401
 from backend.models.operation import OperationType, OperationLog, QualityEvent, OperatorAlias, IngestSource  # noqa: F401
 from backend.models.verification import VerificationCase, VerificationAction  # noqa: F401
 from backend.models.time_audit import TimeRecordAudit, TimeAuditAnchor, WorkTimeStatement  # noqa: F401

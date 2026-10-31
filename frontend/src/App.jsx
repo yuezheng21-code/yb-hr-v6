@@ -47,6 +47,7 @@ import Landing from './pages/Landing.jsx';
 import Leads from './pages/Leads.jsx';
 import CustomerProjects from './pages/CustomerProjects.jsx';
 import Finance from './pages/Finance.jsx';
+import CashBook from './pages/CashBook.jsx';
 import DeliverySetup from './pages/DeliverySetup.jsx';
 import StaffingAssignments from './pages/StaffingAssignments.jsx';
 import MyPayslips from './pages/MyPayslips.jsx';
@@ -74,7 +75,7 @@ const PATH_TO_KEY = {
   '/logs': 'logs', '/dispatch': 'dispatch', '/talent': 'talent',
   '/recruit': 'recruit', '/messages': 'messages', '/integrations': 'integrations', '/admin': 'admin', '/admin-workspace': 'admin_workspace', '/admin-flows': 'admin_flows',
   '/operations': 'operations', '/performance': 'performance', '/delivery-setup': 'delivery_setup', '/staffing': 'staffing',
-  '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/customer-projects': 'customer_projects', '/finance': 'finance', '/my-payslips': 'my_payslips',
+  '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/customer-projects': 'customer_projects', '/finance': 'finance', '/cash-book': 'cash_book', '/my-payslips': 'my_payslips',
   '/users': 'users', '/settings': 'settings',
   '/permission-delegation': 'permission_delegation',
   '/client-bi': 'client_bi', '/client-preview': 'client_preview',
@@ -202,6 +203,7 @@ export default function App() {
         <Route path="/employees/:id" element={<ProtectedRoute><PersonnelFile {...props} /></ProtectedRoute>} />
         <Route path="/personnel-changes" element={<ProtectedRoute><PersonnelChanges {...props} /></ProtectedRoute>} />
         <Route path="/finance" element={<ProtectedRoute><Finance {...props} /></ProtectedRoute>} />
+        <Route path="/cash-book" element={<ProtectedRoute><CashBook {...props} /></ProtectedRoute>} />
         <Route path="/delivery-setup" element={<ProtectedRoute><DeliverySetup {...props} /></ProtectedRoute>} />
         <Route path="/staffing" element={<ProtectedRoute><StaffingAssignments {...props} /></ProtectedRoute>} />
         <Route path="/relation-network" element={<ProtectedRoute><RelationNetwork {...props} /></ProtectedRoute>} />
