@@ -257,3 +257,327 @@ Datum: ______________________
 """,
     },
 ]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 工人合同模板组（2026-10）：派遣 / 固定月薪 + Zeitkonto / 随叫随到 / 框架协议 + 单次用工 / Minijob /
+# Zeitkonto 补充协议 / 最低工资调整。共同条款放在下面的常量里，保证各模板一致。
+# ─────────────────────────────────────────────────────────────────────────────
+_PARTIES = """Zwischen **{{company.name}}**, {{company.address}}, vertreten durch {{company.representative}} – nachfolgend „Arbeitgeber“ –
+
+und
+
+**{{employee.name}}**, geboren am {{employee.birth_date}}, wohnhaft in {{employee.address}} – nachfolgend „Arbeitnehmer/in“ –"""
+
+_SIGN = """{{company.address}}, den {{today}}
+
+______________________________          ______________________________
+Arbeitgeber                                        Arbeitnehmer/in ({{employee.name}})
+
+Der/Die Arbeitnehmer/in bestätigt, eine von beiden Seiten unterschriebene Ausfertigung dieses Vertrages erhalten zu haben.
+
+______________________________
+Arbeitnehmer/in"""
+
+_KUENDIGUNG = """Die Kündigung bedarf der Schriftform (§ 623 BGB); eine Kündigung per E-Mail, SMS oder Messenger ist unwirksam. Will der/die Arbeitnehmer/in geltend machen, dass eine Kündigung sozial ungerechtfertigt oder aus anderen Gründen unwirksam ist, muss er/sie innerhalb von **drei Wochen** nach Zugang der schriftlichen Kündigung Klage beim Arbeitsgericht erheben (§ 4 KSchG)."""
+
+_AUSSCHLUSS = """## Ausschlussfrist
+Ansprüche aus dem Arbeitsverhältnis verfallen, wenn sie nicht innerhalb von drei Monaten nach Fälligkeit in Textform gegenüber der anderen Vertragspartei geltend gemacht werden. Dies gilt **nicht** für Ansprüche auf den gesetzlichen Mindestlohn (MiLoG) oder auf ein tarifliches bzw. gesetzlich festgesetztes Mindestentgelt, für Ansprüche aus der Verletzung des Lebens, des Körpers oder der Gesundheit, für Ansprüche aus vorsätzlichen oder grob fahrlässigen Pflichtverletzungen sowie für sonstige Ansprüche, die kraft Gesetzes nicht ausgeschlossen werden können."""
+
+_PFLICHTEN = """## Ausweis- und Mitwirkungspflichten
+Der/Die Arbeitnehmer/in ist verpflichtet, bei der Arbeit einen gültigen Personalausweis, Pass oder Ersatzdokument mitzuführen und auf Verlangen vorzulegen (§ 2a SchwarzArbG – Logistikgewerbe). Beginn und Ende der Arbeitszeit sind über das betriebliche Zeiterfassungssystem (Stempeln per App, Tablet oder Ausweis) vollständig zu erfassen. Arbeitsunfähigkeit ist unverzüglich mitzuteilen; ab dem vierten Kalendertag ist eine ärztliche Feststellung vorzulegen bzw. die elektronische AU abrufbar zu machen."""
+
+_SCHLUSS = """## Schlussbestimmungen
+Dieser Vertrag wird schriftlich in zwei Exemplaren ausgefertigt; jede Partei erhält ein unterschriebenes Exemplar. Änderungen und Ergänzungen bedürfen mindestens der Textform; die Befristung eines Arbeitsverhältnisses bedarf stets der Schriftform (§ 14 Abs. 4 TzBfG). Übersetzungen dienen nur dem Verständnis; maßgeblich ist die deutsche Fassung. Sollte eine Bestimmung unwirksam sein, bleibt der Vertrag im Übrigen wirksam. {{besondere_vereinbarungen|Besondere Vereinbarungen (optional)}}"""
+
+_MINDESTLOHN_DYNAMISCH = """Liegt der vereinbarte Stundenlohn zu irgendeinem Zeitpunkt unter dem jeweils geltenden gesetzlichen Mindestlohn oder einem auf das Arbeitsverhältnis anwendbaren höheren Mindest- bzw. Tarifentgelt, gilt ab diesem Zeitpunkt automatisch dieses höhere Entgelt als vereinbart. Der Arbeitgeber teilt die Änderung spätestens am Tag ihres Wirksamwerdens schriftlich mit (§ 3 NachwG)."""
+
+TEMPLATES += [
+    {
+        "code": "AV_AUEG",
+        "name": "Arbeitsvertrag Arbeitnehmerüberlassung（派遣员工劳动合同·适用 GVP 集体合同）",
+        "category": "contract",
+        "language": "de",
+        "description": "派遣（AÜG）员工的无固定期限劳动合同，按 § 8 Abs. 4 AÜG 整体引用 GVP–DGB 派遣集体合同。"
+                       "不适用集体合同时须删除 § 3 并从第一天起同工同酬。必须附上联邦劳动局给派遣员工的说明页（Merkblatt，母语版）。" + LEGAL_NOTE,
+        "body": """# Arbeitsvertrag für Arbeitnehmer/innen in der Arbeitnehmerüberlassung
+
+""" + _PARTIES + """
+
+wird folgender unbefristeter Arbeitsvertrag geschlossen:
+
+## § 1 Arbeitnehmerüberlassung
+Der Arbeitgeber besitzt die Erlaubnis zur Arbeitnehmerüberlassung nach § 1 AÜG, erteilt von der Bundesagentur für Arbeit, {{erlaubnis_behoerde|Erteilende Regionaldirektion der BA}}, am {{erlaubnis_datum|Datum der Erlaubnis}}. Der Arbeitgeber wird den Wegfall der Erlaubnis unverzüglich mitteilen.
+Der/Die Arbeitnehmer/in wird als Leiharbeitnehmer/in eingestellt und ist damit einverstanden, bei Kunden (Entleihern) eingesetzt zu werden. Vor jeder Überlassung wird er/sie in Textform darüber informiert, dass er/sie als Leiharbeitnehmer/in tätig wird, sowie über Entleiher, Einsatzort und Tätigkeit (§ 11 Abs. 2 AÜG). Das Merkblatt der Bundesagentur für Arbeit für Leiharbeitnehmer/innen wurde in der Sprache {{merkblatt_sprache|Sprache des Merkblatts}} ausgehändigt.
+
+## § 2 Tätigkeit, Einsatzort, Höchstüberlassungsdauer
+Der/Die Arbeitnehmer/in wird als **{{contract.position}}** beschäftigt (Lager-, Umschlag- und Logistiktätigkeiten, z. B. Be- und Entladen von Containern, Kommissionierung, Verpackung). Die Einsätze erfolgen im Raum {{einsatzgebiet|Einsatzgebiet, z. B. Großraum Düsseldorf / NRW}}. Ein Einsatz bei demselben Entleiher dauert höchstens 18 aufeinanderfolgende Monate, soweit nicht ein Tarifvertrag der Einsatzbranche eine andere Dauer zulässt (§ 1 Abs. 1b AÜG). Bei einem bestreikten Entleiher wird der/die Arbeitnehmer/in nicht eingesetzt (§ 11 Abs. 5 AÜG).
+
+## § 3 Anwendbare Tarifverträge
+Auf das Arbeitsverhältnis finden die zwischen dem **Gesamtverband der Personaldienstleister e. V. (GVP)** und den Mitgliedsgewerkschaften des DGB abgeschlossenen Tarifverträge der Zeitarbeit (Manteltarifvertrag, Entgeltrahmen-, Entgelt- und Branchenzuschlagstarifverträge) in ihrer jeweils gültigen Fassung **in vollem Umfang** Anwendung (§ 8 Abs. 4 AÜG). Soweit dieser Vertrag günstigere Regelungen enthält, gehen diese vor. Spätestens nach neun Monaten Überlassung an denselben Entleiher erhält der/die Arbeitnehmer/in das gleiche Arbeitsentgelt wie vergleichbare Stammbeschäftigte (Equal Pay), soweit nicht ein Branchenzuschlagstarifvertrag nach § 8 Abs. 4 Satz 2 AÜG eine stufenweise Heranführung vorsieht.
+
+## § 4 Arbeitszeit und Arbeitszeitkonto
+Die regelmäßige monatliche Arbeitszeit beträgt **{{monatsstunden|Monatsstunden lt. Tarif, z. B. 151,67}} Stunden** (wöchentlich {{contract.weekly_hours}} Stunden). Lage und Verteilung richten sich nach den Arbeitszeiten beim jeweiligen Entleiher. Abweichungen werden auf einem Arbeitszeitkonto nach den Regeln des Manteltarifvertrages erfasst. **Einsatzfreie Zeiten werden vergütet**; das Arbeitszeitkonto darf hierfür nur im tariflich zulässigen Rahmen herangezogen werden, das Beschäftigungsrisiko trägt der Arbeitgeber (§ 11 Abs. 4 Satz 2 AÜG).
+
+## § 5 Vergütung
+Der/Die Arbeitnehmer/in ist in die **Entgeltgruppe {{entgeltgruppe|Entgeltgruppe (EG)}}** eingruppiert. Der Stundenlohn beträgt derzeit **{{contract.hourly_rate}} EUR brutto** zuzüglich der tariflichen Zuschläge und Branchenzuschläge. """ + _MINDESTLOHN_DYNAMISCH + """
+Die Vergütung wird monatlich abgerechnet und spätestens am {{faelligkeit|Fälligkeit, z. B. 15. des Folgemonats}} auf das Konto {{employee.iban}} gezahlt. Zuschläge und sonstige variable Bestandteile eines Monats werden mit der Abrechnung des Folgemonats ausgezahlt.
+
+## § 6 Urlaub
+Der Urlaubsanspruch richtet sich nach dem Manteltarifvertrag und beträgt mindestens {{contract.vacation_days}} Arbeitstage pro Kalenderjahr bei einer Fünf-Tage-Woche.
+
+## § 7 Probezeit und Kündigung
+Die ersten sechs Monate gelten als Probezeit. Die Kündigungsfristen richten sich nach dem Manteltarifvertrag, im Übrigen nach § 622 BGB ({{contract.notice_period}}). """ + _KUENDIGUNG + """
+
+""" + _PFLICHTEN + """
+
+""" + _AUSSCHLUSS + """
+
+""" + _SCHLUSS + """
+
+""" + _SIGN,
+    },
+    {
+        "code": "AV_FESTGEHALT_ZEITKONTO",
+        "name": "Arbeitsvertrag Festgehalt mit Arbeitszeitkonto（固定月薪 + Zeitkonto 劳动合同）",
+        "category": "contract",
+        "language": "de",
+        "description": "自营仓库作业 / 承揽项目员工：固定月薪，超出或不足的工时进 Zeitkonto（MiLoG § 2 Abs. 2：每月最多合同工时的 50 %，12 个月内结清）。"
+                       "与系统的工资月 / Zeitkonto 流程一致。" + LEGAL_NOTE,
+        "body": """# Arbeitsvertrag (Festgehalt mit Arbeitszeitkonto)
+
+""" + _PARTIES + """
+
+wird folgender Arbeitsvertrag geschlossen:
+
+## § 1 Beginn, Dauer, Probezeit
+Das Arbeitsverhältnis beginnt am {{contract.start_date}}. {{befristung|Befristung (optional), z. B. „Es ist nach § 14 Abs. 2 TzBfG befristet bis zum …“}} Die ersten sechs Monate gelten als Probezeit; in dieser Zeit beträgt die Kündigungsfrist zwei Wochen.
+
+## § 2 Tätigkeit und Arbeitsort
+Der/Die Arbeitnehmer/in wird als **{{contract.position}}** beschäftigt. Arbeitsort ist {{contract.warehouse_code}} / {{einsatzort|Anschrift des Lagers}}. Der Arbeitgeber kann im Rahmen des Zumutbaren andere gleichwertige Tätigkeiten und Einsatzorte im Umkreis von {{umkreis_km|Umkreis in km}} km zuweisen.
+
+## § 3 Arbeitszeit
+Die regelmäßige wöchentliche Arbeitszeit beträgt **{{contract.weekly_hours}} Stunden** an {{arbeitstage|Arbeitstage, z. B. Montag bis Freitag}}, im Schichtbetrieb nach Schichtplan. Pausen richten sich nach § 4 ArbZG. Der Arbeitgeber kann aus betrieblichen Gründen Mehrarbeit anordnen; Mehrarbeit wird nur auf Anordnung oder mit Billigung geleistet.
+
+## § 4 Vergütung
+Der/Die Arbeitnehmer/in erhält ein festes monatliches Bruttogehalt von **{{monatsgehalt|Monatsgehalt brutto (EUR)}} EUR**, unabhängig von der Zahl der Arbeitstage im Monat. """ + _MINDESTLOHN_DYNAMISCH + """
+Zuschläge für Nacht-, Sonntags- und Feiertagsarbeit werden nach der jeweils geltenden betrieblichen Regelung gezahlt. Variable Bestandteile (Zuschläge, Prämien, Akkord) eines Monats werden mit der Abrechnung des Folgemonats ausgezahlt. Das Gehalt ist zum Monatsende fällig und wird auf das Konto {{employee.iban}} überwiesen.
+
+## § 5 Arbeitszeitkonto
+(1) Die Differenz zwischen der tatsächlich geleisteten und der vertraglichen Arbeitszeit wird auf einem Arbeitszeitkonto erfasst. Bezahlter Urlaub, Arbeitsunfähigkeit und gesetzliche Feiertage gelten als mit der vertraglichen Arbeitszeit erfüllt.
+(2) Das Konto darf höchstens **{{zk_plus|Höchstes Plus in Stunden, z. B. 120}} Plusstunden** und **{{zk_minus|Höchstes Minus in Stunden, z. B. 40}} Minusstunden** aufweisen. In einem Kalendermonat dürfen höchstens 50 % der vertraglichen Monatsarbeitszeit eingestellt werden (§ 2 Abs. 2 MiLoG); darüber hinausgehende Stunden werden mit der Abrechnung des Folgemonats vergütet.
+(3) Plusstunden werden spätestens innerhalb von zwölf Kalendermonaten nach ihrer Erfassung durch bezahlte Freizeit oder durch Auszahlung ausgeglichen. Den Zeitpunkt des Freizeitausgleichs legen die Parteien einvernehmlich fest, wobei die Wünsche des/der Arbeitnehmer/in angemessen berücksichtigt werden.
+(4) Minusstunden entstehen nur, wenn der Arbeitgeber Arbeit angeboten hat und der/die Arbeitnehmer/in sie nicht leistet, oder auf Wunsch des/der Arbeitnehmer/in. Fehlt Arbeit aus Gründen, die der Arbeitgeber zu vertreten hat, entstehen keine Minusstunden.
+(5) Der Kontostand wird monatlich mitgeteilt. Bei Beendigung des Arbeitsverhältnisses werden Plusstunden ausgezahlt; Minusstunden im Sinne von Abs. 4 werden mit der letzten Vergütung verrechnet, soweit die Pfändungsfreigrenzen dies zulassen.
+
+## § 6 Urlaub
+Der Urlaubsanspruch beträgt {{contract.vacation_days}} Arbeitstage pro Kalenderjahr bei einer Fünf-Tage-Woche.
+
+## § 7 Kündigung
+Nach der Probezeit gelten die gesetzlichen Kündigungsfristen des § 622 BGB ({{contract.notice_period}}). """ + _KUENDIGUNG + """
+
+""" + _PFLICHTEN + """
+
+""" + _AUSSCHLUSS + """
+
+""" + _SCHLUSS + """
+
+""" + _SIGN,
+    },
+    {
+        "code": "AV_ABRUF",
+        "name": "Teilzeitvertrag mit Arbeit auf Abruf（随叫随到·有最低工时的兼职合同）",
+        "category": "contract",
+        "language": "de",
+        "description": "§ 12 TzBfG：必须约定每周最低工时（不约定则按 20 小时/周计），可多叫最多 25 %；每次至少连续 3 小时，至少提前 4 天通知。"
+                       "最低工时即使没叫也要付钱。只用于自营业务，不用于派遣员工（派遣员工的空档期风险由公司承担）。" + LEGAL_NOTE,
+        "body": """# Teilzeitarbeitsvertrag mit Arbeit auf Abruf (§ 12 TzBfG)
+
+""" + _PARTIES + """
+
+wird folgender Arbeitsvertrag geschlossen:
+
+## § 1 Beginn und Tätigkeit
+Das Arbeitsverhältnis beginnt am {{contract.start_date}}. Der/Die Arbeitnehmer/in wird als **{{contract.position}}** in {{contract.warehouse_code}} / {{einsatzort|Anschrift des Lagers}} beschäftigt. Dieser Vertrag gilt nicht für eine Überlassung an Dritte.
+
+## § 2 Arbeit auf Abruf
+(1) Die Arbeitsleistung ist entsprechend dem Arbeitsanfall zu erbringen. Die **wöchentliche Mindestarbeitszeit beträgt {{mindeststunden|Mindeststunden pro Woche}} Stunden**. Der Arbeitgeber darf zusätzlich bis zu 25 % dieser Mindestarbeitszeit abrufen.
+(2) Der Arbeitgeber teilt die Lage der Arbeitszeit jeweils **mindestens vier Tage im Voraus** mit (Einsatzplan per App oder Messenger). Erfolgt die Mitteilung später, ist der/die Arbeitnehmer/in nicht zur Arbeitsleistung verpflichtet.
+(3) Jeder Abruf umfasst mindestens **drei aufeinanderfolgende Stunden**.
+(4) Ruft der Arbeitgeber in einer Woche weniger als die Mindestarbeitszeit ab, wird die Mindestarbeitszeit dennoch vergütet.
+(5) Die tägliche Arbeitszeit wird mit Beginn und Ende erfasst; Grundlage der Abrechnung sind die bestätigten Stunden.
+
+## § 3 Vergütung
+Der Stundenlohn beträgt **{{contract.hourly_rate}} EUR brutto**. """ + _MINDESTLOHN_DYNAMISCH + """
+Die Abrechnung erfolgt monatlich; Stunden, die erst nach dem Abrechnungsstichtag bestätigt werden, werden mit dem Folgemonat abgerechnet. Zahlung auf das Konto {{employee.iban}}.
+
+## § 4 Urlaub und Entgeltfortzahlung
+Der Urlaubsanspruch beträgt anteilig {{contract.vacation_days}} Arbeitstage im Kalenderjahr bezogen auf die durchschnittliche Zahl der Arbeitstage pro Woche. Für Urlaub, Arbeitsunfähigkeit und Feiertage wird die Vergütung nach dem Durchschnitt der letzten drei Monate fortgezahlt (§ 12 Abs. 4, 5 TzBfG).
+
+## § 5 Probezeit und Kündigung
+Die ersten sechs Monate gelten als Probezeit mit einer Kündigungsfrist von zwei Wochen. Danach gelten die gesetzlichen Fristen des § 622 BGB. """ + _KUENDIGUNG + """
+
+""" + _PFLICHTEN + """
+
+""" + _AUSSCHLUSS + """
+
+""" + _SCHLUSS + """
+
+""" + _SIGN,
+    },
+    {
+        "code": "RAHMEN_KURZFRISTIG",
+        "name": "Rahmenvereinbarung für kurzfristige Einsätze（临时用工框架协议·不产生劳动关系）",
+        "category": "contract",
+        "language": "de",
+        "description": "临时邀约用：本身不是劳动合同，双方都没有义务；每次实际上岗前另签一份《单次用工合同》（EINSATZ_KURZFRISTIG）。"
+                       "短期用工（kurzfristige Beschäftigung）每个日历年最多 3 个月或 70 个工作日，且不能是以此为业的人。只用于自营业务，不用于派遣。" + LEGAL_NOTE,
+        "body": """# Rahmenvereinbarung über kurzfristige Arbeitseinsätze
+
+""" + _PARTIES + """
+
+## § 1 Gegenstand
+(1) Der Arbeitgeber bietet bei Bedarf (z. B. Containerentladung, Saisonspitzen, Projekte) kurzfristige Arbeitseinsätze an. Diese Rahmenvereinbarung regelt nur die Bedingungen solcher Einsätze. **Sie begründet kein Arbeitsverhältnis.** Weder ist der Arbeitgeber verpflichtet, Einsätze anzubieten, noch ist der/die Beschäftigte verpflichtet, angebotene Einsätze anzunehmen.
+(2) Für jeden angenommenen Einsatz wird **vor Arbeitsbeginn** ein gesonderter, schriftlich unterzeichneter befristeter Arbeitsvertrag (Einsatzvertrag) geschlossen. Ohne unterschriebenen Einsatzvertrag findet kein Einsatz statt. Ein Arbeitsverhältnis besteht nur für die Dauer des jeweiligen Einsatzes.
+
+## § 2 Bedingungen der Einsätze
+(1) Stundenlohn: **{{contract.hourly_rate}} EUR brutto**, mindestens der jeweils geltende gesetzliche Mindestlohn.
+(2) Einsatzorte: Lager im Raum {{einsatzgebiet|Einsatzgebiet}}. Tätigkeiten: Lager- und Umschlagstätigkeiten.
+(3) Die Arbeitszeit wird mit Beginn und Ende erfasst. Abrechnung monatlich; Zahlung auf das Konto {{employee.iban}}.
+(4) Für die Dauer eines Einsatzes gelten die gesetzlichen Regeln zu Urlaub (anteilig, ggf. Abgeltung), Entgeltfortzahlung und Arbeitsschutz.
+
+## § 3 Kurzfristige Beschäftigung (§ 8 Abs. 1 Nr. 2 SGB IV)
+(1) Die Einsätze sollen als kurzfristige Beschäftigung ausgestaltet sein: im Kalenderjahr insgesamt höchstens **drei Monate oder 70 Arbeitstage**, und nicht berufsmäßig.
+(2) Der/Die Beschäftigte erklärt vor dem ersten Einsatz jedes Kalenderjahres schriftlich, welche kurzfristigen Beschäftigungen er/sie im laufenden Jahr bereits ausgeübt hat, und teilt weitere unverzüglich mit. Unrichtige Angaben können zur Nachforderung von Sozialversicherungsbeiträgen führen.
+(3) Wird die Grenze erreicht, werden keine weiteren Einsätze nach dieser Vereinbarung angeboten; eine Beschäftigung ist dann nur nach einem anderen Vertragsmodell möglich.
+
+## § 4 Kontakt und Einsatzangebote
+Einsatzangebote erfolgen über {{kanal|Kanal, z. B. WhatsApp-Gruppe / App}}. Ein Angebot gilt erst mit Unterzeichnung des Einsatzvertrages als angenommen.
+
+## § 5 Laufzeit
+Diese Rahmenvereinbarung gilt bis zum {{rahmen_ende|Ende der Rahmenvereinbarung, z. B. 31.12. des Jahres}} und kann von beiden Seiten jederzeit ohne Frist in Textform beendet werden; bereits geschlossene Einsatzverträge bleiben unberührt.
+
+""" + _PFLICHTEN + """
+
+""" + _SCHLUSS + """
+
+""" + _SIGN,
+    },
+    {
+        "code": "EINSATZ_KURZFRISTIG",
+        "name": "Einsatzvertrag – befristeter Arbeitsvertrag für einen Einsatz（单次用工合同）",
+        "category": "contract",
+        "language": "de",
+        "description": "每次上岗前签署（书面签字，§ 14 Abs. 4 TzBfG），配合框架协议使用。同一个人第一次可以不写理由（sachgrundlos），"
+                       "以后每次都需要实际理由（例如某个项目、旺季的临时需求），请如实填写。" + LEGAL_NOTE,
+        "body": """# Einsatzvertrag (befristeter Arbeitsvertrag)
+
+""" + _PARTIES + """
+
+wird auf Grundlage der Rahmenvereinbarung vom {{rahmen_datum|Datum der Rahmenvereinbarung}} folgender befristeter Arbeitsvertrag geschlossen:
+
+## § 1 Einsatz und Befristung
+(1) Das Arbeitsverhältnis beginnt am **{{einsatz_von|Erster Einsatztag}}** und endet mit Ablauf des **{{einsatz_bis|Letzter Einsatztag}}**, ohne dass es einer Kündigung bedarf.
+(2) Die Befristung erfolgt {{befristungsgrund|Befristungsgrund: „ohne Sachgrund nach § 14 Abs. 2 TzBfG“ (nur bei erster Beschäftigung) oder Sachgrund, z. B. „wegen vorübergehenden Mehrbedarfs für das Projekt … (§ 14 Abs. 1 Nr. 1 TzBfG)“}}.
+(3) Einsatzort: **{{einsatzort|Lager / Anschrift}}**. Tätigkeit: **{{taetigkeit|Tätigkeit, z. B. Entladen von Containern}}**.
+(4) Geplante Arbeitszeit: {{arbeitszeit|Arbeitszeiten, z. B. 07:00–15:30 Uhr, 30 Min. Pause}}. Die tatsächliche Arbeitszeit wird mit Beginn und Ende erfasst und vergütet.
+
+## § 2 Vergütung
+Stundenlohn **{{contract.hourly_rate}} EUR brutto**, mindestens der gesetzliche Mindestlohn. Die Abrechnung erfolgt mit der nächsten Monatsabrechnung.
+
+## § 3 Sozialversicherung
+Der Einsatz ist als kurzfristige Beschäftigung vorgesehen. Der/Die Arbeitnehmer/in bestätigt: Im laufenden Kalenderjahr wurden einschließlich dieses Einsatzes bisher **{{tage_bisher|Bisherige Arbeitstage im Jahr inkl. dieses Einsatzes}} Arbeitstage** in kurzfristigen Beschäftigungen geleistet; er/sie übt die Tätigkeit nicht berufsmäßig aus.
+
+## § 4 Im Übrigen
+Im Übrigen gelten die Bedingungen der Rahmenvereinbarung. Eine Kündigung während des Einsatzes ist mit der gesetzlichen Frist möglich (§ 15 Abs. 4 TzBfG). """ + _KUENDIGUNG + """
+
+""" + _SIGN,
+    },
+    {
+        "code": "AV_MINIJOB",
+        "name": "Arbeitsvertrag Minijob（Minijob 劳动合同）",
+        "category": "contract",
+        "language": "de",
+        "description": "月收入不超过当年 Minijob 上限（随最低工资变化，2026 年 603 €）。合同写固定月工时，系统在最低工资调整时会检查是否超限。"
+                       "养老保险默认缴纳，员工可书面申请免除。" + LEGAL_NOTE,
+        "body": """# Arbeitsvertrag für eine geringfügig entlohnte Beschäftigung (Minijob)
+
+""" + _PARTIES + """
+
+wird folgender Arbeitsvertrag geschlossen:
+
+## § 1 Beginn und Tätigkeit
+Das Arbeitsverhältnis beginnt am {{contract.start_date}}. Der/Die Arbeitnehmer/in wird als **{{contract.position}}** in {{contract.warehouse_code}} beschäftigt. Die ersten sechs Monate gelten als Probezeit mit einer Kündigungsfrist von zwei Wochen.
+
+## § 2 Arbeitszeit
+Die Arbeitszeit beträgt **{{monatsstunden|Stunden pro Monat}} Stunden pro Monat**; die Lage wird nach Einsatzplan mindestens vier Tage im Voraus festgelegt.
+
+## § 3 Vergütung und Verdienstgrenze
+Der Stundenlohn beträgt **{{contract.hourly_rate}} EUR brutto**. """ + _MINDESTLOHN_DYNAMISCH + """
+Die Parteien gehen davon aus, dass das regelmäßige monatliche Arbeitsentgelt die **jeweils geltende Geringfügigkeitsgrenze** nicht übersteigt. Würde sie durch eine Lohnerhöhung überschritten, passen die Parteien die Monatsstunden einvernehmlich an oder führen das Arbeitsverhältnis als sozialversicherungspflichtige Beschäftigung fort.
+
+## § 4 Rentenversicherung und weitere Beschäftigungen
+Der/Die Arbeitnehmer/in ist in der Rentenversicherung versicherungspflichtig und kann sich auf schriftlichen Antrag befreien lassen; das Merkblatt der Minijob-Zentrale wurde ausgehändigt. Weitere Beschäftigungen (auch Minijobs) sind dem Arbeitgeber vor Aufnahme und laufend mitzuteilen.
+
+## § 5 Urlaub, Entgeltfortzahlung
+Es gelten die gesetzlichen Regeln wie für Vollzeitbeschäftigte, anteilig nach Arbeitstagen ({{contract.vacation_days}} Arbeitstage bezogen auf eine Fünf-Tage-Woche).
+
+## § 6 Kündigung
+Nach der Probezeit gelten die Fristen des § 622 BGB. """ + _KUENDIGUNG + """
+
+""" + _PFLICHTEN + """
+
+""" + _AUSSCHLUSS + """
+
+""" + _SCHLUSS + """
+
+""" + _SIGN,
+    },
+    {
+        "code": "ZUSATZ_ZEITKONTO",
+        "name": "Zusatzvereinbarung Arbeitszeitkonto（Zeitkonto 补充协议·给现有合同补签）",
+        "category": "amendment",
+        "language": "de",
+        "description": "给已有合同（没有 Zeitkonto 条款的）补签，内容与系统 Zeitkonto 规则一致。" + LEGAL_NOTE,
+        "body": """# Zusatzvereinbarung zum Arbeitsvertrag: Arbeitszeitkonto
+
+zwischen **{{company.name}}** und **{{employee.name}}** (Personalnummer {{employee.emp_no}}) zum Arbeitsvertrag Nr. {{contract.contract_no}} vom {{contract.start_date}}.
+
+Mit Wirkung zum **{{gueltig_ab|Gültig ab}}** wird ein Arbeitszeitkonto eingerichtet:
+
+(1) Die Differenz zwischen geleisteter und vertraglicher Arbeitszeit ({{contract.weekly_hours}} Stunden/Woche) wird monatlich auf dem Arbeitszeitkonto erfasst. Bezahlter Urlaub, Arbeitsunfähigkeit und Feiertage gelten als mit der vertraglichen Arbeitszeit erfüllt.
+(2) Grenzen: höchstens {{zk_plus|Höchstes Plus in Stunden}} Plusstunden und {{zk_minus|Höchstes Minus in Stunden}} Minusstunden. Je Kalendermonat werden höchstens 50 % der vertraglichen Monatsarbeitszeit eingestellt (§ 2 Abs. 2 MiLoG); darüber hinausgehende Stunden werden mit der Abrechnung des Folgemonats vergütet.
+(3) Plusstunden werden innerhalb von zwölf Kalendermonaten durch bezahlte Freizeit oder Auszahlung ausgeglichen.
+(4) Minusstunden entstehen nur bei angebotener, aber nicht geleisteter Arbeit oder auf Wunsch des/der Arbeitnehmer/in, nicht bei fehlender Arbeit aus Gründen des Arbeitgebers.
+(5) Der Kontostand wird monatlich mitgeteilt. Bei Beendigung werden Plusstunden ausgezahlt; Minusstunden nach Abs. 4 werden im Rahmen der Pfändungsfreigrenzen verrechnet.
+(6) Variable Vergütungsbestandteile eines Monats werden mit der Abrechnung des Folgemonats ausgezahlt.
+
+Alle übrigen Bestimmungen des Arbeitsvertrages bleiben unverändert.
+
+""" + _SIGN,
+    },
+    {
+        "code": "AENDERUNG_MINDESTLOHN",
+        "name": "Mitteilung / Änderung der Vergütung – Mindestlohn oder Tarif（最低工资 / 集体合同调薪通知与补充协议）",
+        "category": "amendment",
+        "language": "de",
+        "description": "最低工资或集体合同工资上调时由系统批量生成（政策变更联动），同时满足书面告知义务（§ 3 NachwG，最晚在生效当天）。"
+                       "合同里已有自动跟随最低工资条款的员工，签字只是确认收到。" + LEGAL_NOTE,
+        "body": """# Mitteilung über die Änderung der Vergütung und Änderungsvereinbarung
+
+zwischen **{{company.name}}** und **{{employee.name}}** (Personalnummer {{employee.emp_no}}) zum Arbeitsvertrag Nr. {{contract.contract_no}} vom {{contract.start_date}}.
+
+## § 1 Anlass
+{{anlass|Anlass, z. B. „Erhöhung des gesetzlichen Mindestlohns durch die Fünfte Mindestlohnanpassungsverordnung“}}.
+
+## § 2 Neue Vergütung
+Mit Wirkung zum **{{gueltig_ab|Gültig ab}}** beträgt die Vergütung **{{neue_verguetung|Neue Vergütung, z. B. „14,60 EUR brutto je Stunde“}}** (bisher {{bisherige_verguetung|Bisherige Vergütung}}).
+Liegt die vereinbarte Vergütung künftig unter dem jeweils geltenden gesetzlichen Mindestlohn oder einem anwendbaren höheren Mindest- bzw. Tarifentgelt, gilt automatisch dieses höhere Entgelt als vereinbart; der Arbeitgeber teilt die Änderung schriftlich mit.
+
+## § 3 Sonstiges
+{{weitere_aenderungen|Weitere Änderungen (optional), z. B. Anpassung der Monatsstunden bei Minijob}}
+Alle übrigen Bestimmungen des Arbeitsvertrages bleiben unverändert. Diese Mitteilung erfüllt zugleich die Pflicht nach § 3 NachwG.
+
+""" + _SIGN,
+    },
+]
