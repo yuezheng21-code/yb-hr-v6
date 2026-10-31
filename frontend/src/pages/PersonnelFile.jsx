@@ -22,7 +22,7 @@ const EVENT = {
   leave: ['请假', 'var(--og)'], termination: ['离职', 'var(--rd)'], document: ['文件', 'var(--tx3)'], note: ['备注', 'var(--tx3)'],
 };
 const LEAVE = { urlaub: '年假 Urlaub', krank: '病假 Krank', kind_krank: '子女病假', unbezahlt: '无薪假', sonderurlaub: '特别假', elternzeit: '育儿假', sonstiges: '其他' };
-const CONTRACT = { befristet: '定期 befristet', unbefristet: '无固定期 unbefristet', minijob: 'Minijob', werkstudent: 'Werkstudent', aushilfe: '临时工 Aushilfe' };
+const CONTRACT = { befristet: '定期 befristet', unbefristet: '无固定期 unbefristet', minijob: 'Minijob', werkstudent: 'Werkstudent', aushilfe: '临时工 Aushilfe', kurzfristig: '短期用工框架 kurzfristig' };
 const CONTRACT_STATUS = { draft: '草稿', active: '生效中', amended: '已修订', ended: '已结束' };
 const TERM = { ordentlich: '普通解雇', fristlos: '即时解雇', aufhebung: '协议解除', befristung_ende: '合同到期', eigenkuendigung: '员工辞职', probezeit: '试用期解除' };
 const LEAVE_STATUS = { pending: '待审批', requested: '待审批', approved: '已批准', rejected: '已拒绝' };
@@ -645,6 +645,7 @@ export function GenerateDrawer({ init, emp, templates, token, canWrite, onClose,
                   <input className="mz-input" value={values[x.key] || ''} onChange={e => setValues({ ...values, [x.key]: e.target.value })} /></div>
               ))}
             </>}
+            {preview?.warnings?.map((w, i) => <div key={i} className="mz-hint" style={{ color: 'var(--rd)' }}>{w}</div>)}
             {preview && preview.missing.length === 0 && <div className="mz-hint" style={{ color: 'var(--gn)' }}>所有字段已填写，可以生成。</div>}
           </div>
           <div style={{ overflowY: 'auto', background: 'var(--bg3)', padding: 24 }}>

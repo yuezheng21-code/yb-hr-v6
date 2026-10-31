@@ -243,3 +243,7 @@
 .pm-checks li { padding: 8px 12px; border-radius: 8px; font-size: 13px; line-height: 1.6; background: var(--bg3); }
 .pm-checks li.bad { background: color-mix(in srgb, var(--rd) 12%, transparent); }
 .pm-checks li.ok { background: color-mix(in srgb, var(--gn) 12%, transparent); }
+
+/* 临时用工 */
+.st-bar { height: 4px; background: var(--bg3); border-radius: 99px; margin-top: 4px; min-width: 60px; overflow: hidden; }
+.st-bar i { display: block; height: 100%; border-radius: 99px; }

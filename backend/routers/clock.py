@@ -268,6 +268,8 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
         raise HTTPException(409, "下班打卡仓库必须与本次上班打卡仓库一致，请先在原仓库下班")
 
     if clock_type == "in":
+        from backend.services.short_term import check_new_day
+        check_new_day(db, employee, shift_date)  # short-term workers: no new day beyond 70 working days
         matching = [row for row in assignments if row.warehouse_code.upper() == warehouse.code.upper()]
         assignment = sorted(matching, key=lambda row: (row.effective_from, row.id), reverse=True)[0] if matching else None
     else:
