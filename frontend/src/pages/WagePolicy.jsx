@@ -54,7 +54,7 @@ export default function WagePolicy({ token, user }) {
         {!!meta.changes.length && <div className="cb-actions" style={{ marginTop: 12 }}>
           {meta.changes.map(c => (
             <button key={c.effective_from} className={`mz-btn${sel === c.effective_from ? ' mz-btn-p' : ''}`} onClick={() => setSel(c.effective_from)}>
-              {de(c.effective_from)}：{eur(c.old_floor)} → {eur(c.new_floor)}（还有 {c.days_left} 天）
+              {de(c.effective_from)}：{c.general_change ? `最低工资 ${eur(c.old_floor)} → ${eur(c.new_floor)}` : ''}{c.general_change && c.aueg_change ? '；' : ''}{c.aueg_change ? `派遣 ${eur(c.aueg_old_floor)} → ${eur(c.aueg_new_floor)}` : ''}（还有 {c.days_left} 天）
             </button>
           ))}
         </div>}
@@ -63,7 +63,7 @@ export default function WagePolicy({ token, user }) {
       {sel && (!data ? <Loading /> : <>
         <div className="mz-card" style={{ marginTop: 14 }}>
           <div className="cb-actions">
-            <b>{de(data.effective_from)} 起 {eur(data.new_floor)}/小时 · Minijob 上限 {eur(data.old_minijob_limit)} → {eur(data.new_minijob_limit)}</b>
+            <b>{de(data.effective_from)} 起：法定最低工资 {eur(data.new_floor)}/h{data.aueg_new_floor > data.new_floor ? ` · 派遣期间（GVP）${eur(data.aueg_new_floor)}/h` : ''} · Minijob 上限 {eur(data.old_minijob_limit)} → {eur(data.new_minijob_limit)}</b>
             <span className="mz-grow" />
             {canWrite && <button className="mz-btn mz-btn-p" disabled={busy || (!data.open.approvals && !data.open.documents)} onClick={prepare}>一键准备调薪审批和书面通知</button>}
           </div>
@@ -75,9 +75,10 @@ export default function WagePolicy({ token, user }) {
             <li className={data.open.settings ? 'bad' : 'ok'}>系统设置需要更新：{data.open.settings} 项</li>
           </ul>
         </div>
-        <Section title={`按小时计薪：时薪低于 ${eur(data.new_floor)}`} rows={data.hourly} empty="没有人低于新底线"
-          head={['员工', '现在时薪', '合同时薪', '新时薪', '调薪审批', '书面通知']}
-          cells={r => [<>{r.name} <span className="mz-muted">{r.emp_no}</span></>, eur(r.hourly_rate), eur(r.contract_rate), eur(r.new_rate),
+        <Section title="按小时计薪：时薪低于自己适用的新底线" rows={data.hourly} empty="没有人低于新底线"
+          note="派遣员工（派到 AÜG 工作包期间）按 GVP 集体合同工资；承揽、服务合同和没有派工的员工只按法定最低工资。依据是「驻场编制」里工作包的交付模式。"
+          head={['员工', '依据', '现在时薪', '合同时薪', '新时薪', '调薪审批', '书面通知']}
+          cells={r => [<>{r.name} <span className="mz-muted">{r.emp_no}</span></>, r.basis, eur(r.hourly_rate), eur(r.contract_rate), eur(r.new_rate),
             r.approval_id ? STATUS[r.approval_status] || r.approval_status : <span className="mj-tag warn">未创建</span>,
             r.document_id ? '已生成（人事档案）' : <span className="mj-tag warn">未生成</span>]} />
         <Section title="固定月薪：月薪低于 新最低时薪 × 周工时 × 13/3" rows={data.salaried} empty="没有固定月薪员工低于新底线"
@@ -88,10 +89,10 @@ export default function WagePolicy({ token, user }) {
           note="二选一：减少合同工时到最多可做的小时数（补充协议），或转为正式的 Midijob / 全职合同。"
           head={['员工', '月工时', '新月收入', '新上限', '最多可做']}
           cells={r => [r.name, `${r.monthly_hours} h`, eur(r.monthly_pay), eur(r.limit), `${r.max_hours} h/月`]} />
-        <Section title={`客户价格：成本价 ${eur(data.cost_per_hour)}/h（最低工资 × ${data.cost_factor}，含社保、休假、病假）`} rows={data.prices} empty="所有仓库的小时价利润率都够"
-          note="请按客户合同里的调价条款，至少提前通知客户；没有调价条款的，下次续约时加上。"
-          head={['仓库', '现在小时价', '利润率', '建议小时价']}
-          cells={r => [`${r.warehouse_code} ${r.name}`, eur(r.price), `${Math.round(r.margin * 100)} %`, eur(r.suggested_price)]} />
+        <Section title={`客户价格：成本价 = 工资底线 × ${data.cost_factor}（含社保、休假、病假）`} rows={data.prices} empty="所有仓库的小时价利润率都够"
+          note="有派遣工作包的仓库按派遣工资底线算成本，其他按法定最低工资。请按客户合同里的调价条款提前通知客户；没有调价条款的，下次续约时加上。"
+          head={['仓库', '依据', '成本价', '现在小时价', '利润率', '建议小时价']}
+          cells={r => [`${r.warehouse_code} ${r.name}`, r.basis, eur(r.cost), eur(r.price), `${Math.round(r.margin * 100)} %`, eur(r.suggested_price)]} />
         <Section title="计件 / 卸柜结算的员工" rows={data.piece} empty="没有"
           note="单价不变；每月工资低于最低工资时系统自动补差额。请复核单价，否则补差额会越来越多。"
           head={['员工', '结算方式']} cells={r => [r.name, r.settlement_type === 'container' ? '卸柜' : '计件']} />

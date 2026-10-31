@@ -52,7 +52,7 @@ export default function HRManagement({ token, user }) {
   const [timeForm, setTimeForm] = useState({ employee_id: '', entry_date: today(), entry_type: 'adjustment', hours_delta: '', reason: '' });
   const [trainingForm, setTrainingForm] = useState({ employee_id: '', title: '', category: 'onboarding', completed_on: today(), valid_until: '', trainer: '', result: 'completed' });
   const [auegForm, setAuegForm] = useState({ customer_contract_id: '', max_assignment_months: 18, equal_pay_months: 9, extended_equal_pay_months: '', tariff_reference: '', reviewed_on: '', notes: '' });
-  const [wageForm, setWageForm] = useState({ scope: 'DE_GENERAL', hourly_rate: '', effective_from: today(), effective_until: '', source_url: '', verified_on: today(), notes: '' });
+  const [wageForm, setWageForm] = useState({ scope: 'DE_GENERAL', applies_to: 'all', hourly_rate: '', effective_from: today(), effective_until: '', source_url: '', verified_on: today(), notes: '' });
 
   const canRoster = hasPermission(user, 'hr.roster.read');
   const canHR = ['admin', 'hr'].includes(user?.role);
@@ -378,10 +378,10 @@ export default function HRManagement({ token, user }) {
             {auegRules.length > 0 && <div className="tm" style={{ marginTop: 8 }}>已配置规则：{auegRules.map(x => '合同 ' + x.customer_contract_id + ' (' + x.max_assignment_months + ' 月)').join('、')}</div>}
           </div>
           <div className="mz-card" style={{ padding: 14 }}>
-            <div className="ab" style={{ justifyContent: 'space-between' }}><strong>法定最低工资（按生效日）</strong>
+            <div className="ab" style={{ justifyContent: 'space-between' }}><strong>工资底线（按生效日）：法定最低工资适用全部员工；GVP 等集体合同工资只适用派遣期间</strong>
               {canEditMinimum && <button className="mz-btn mz-btn-s" onClick={() => setModal('wage')}>新增规则</button>}</div>
             <div className="tw"><div className="ts"><table><thead><tr><th>范围</th><th>€/h</th><th>生效日期</th><th>来源</th><th>核验日期</th><th>说明</th></tr></thead>
-              <tbody>{minimumWages.map(row => <tr key={row.id}><td>{row.scope}</td><td>{money(row.hourly_rate)}</td><td>{row.effective_from} – {row.effective_until || '持续'}</td><td>{row.source_url ? <a href={row.source_url} target="_blank" rel="noreferrer">官方来源</a> : '—'}</td><td>{row.verified_on || '—'}</td><td>{row.notes}</td></tr>)}</tbody>
+              <tbody>{minimumWages.map(row => <tr key={row.id}><td>{row.scope}{row.applies_to === 'aueg' && <span className="mj-tag" style={{ marginLeft: 6 }}>仅派遣</span>}</td><td>{money(row.hourly_rate)}</td><td>{row.effective_from} – {row.effective_until || '持续'}</td><td>{row.source_url ? <a href={row.source_url} target="_blank" rel="noreferrer">官方来源</a> : '—'}</td><td>{row.verified_on || '—'}</td><td>{row.notes}</td></tr>)}</tbody>
             </table></div></div>
           </div>
         </section>}
@@ -488,7 +488,12 @@ export default function HRManagement({ token, user }) {
       </Modal>}
       {modal === 'wage' && <Modal title="新增最低工资规则" onClose={() => setModal('')}>
         <div className="fr">
-          {field('适用范围', wageForm.scope, v => setWageForm({ ...wageForm, scope: v }))}
+          {field('范围名称（法定：DE_GENERAL；集体合同：例如 GVP_EG1）', wageForm.scope, v => setWageForm({ ...wageForm, scope: v.toUpperCase(), applies_to: v.toUpperCase().startsWith('GVP') ? 'aueg' : wageForm.applies_to }))}
+          <label className="fg"><span className="fl">适用对象</span>
+            <select className="fi" value={wageForm.applies_to} onChange={e => setWageForm({ ...wageForm, applies_to: e.target.value })}>
+              <option value="all">全部员工（法定最低工资）</option>
+              <option value="aueg">仅派遣员工（派到 AÜG 工作包期间，例如 GVP 工资等级）</option>
+            </select></label>
           {field('时薪 €/h', wageForm.hourly_rate, v => setWageForm({ ...wageForm, hourly_rate: v }), 'number')}
           {field('生效日期', wageForm.effective_from, v => setWageForm({ ...wageForm, effective_from: v }), 'date')}
           {field('结束日期', wageForm.effective_until, v => setWageForm({ ...wageForm, effective_until: v }), 'date')}

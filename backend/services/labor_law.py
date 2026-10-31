@@ -40,21 +40,38 @@ def minimum_wage_scopes() -> list[str]:
     return ["DE_GENERAL", *[scope for scope in extra if scope != "DE_GENERAL"]]
 
 
-def minimum_wage_floor(db, on_date: date) -> float:
-    """Highest hourly minimum that applies on ``on_date`` across the configured scopes."""
+def is_aueg_on(db, employee_id: int, on_date: date) -> bool:
+    """Is the employee working as a temporary agency worker that day: assigned (驻场编制) to a work package
+    whose delivery model is Arbeitnehmerüberlassung."""
+    from backend.models.domain import WorkAssignment, WorkPackage
+
+    return db.scalar(select(WorkAssignment.id).join(WorkPackage, WorkPackage.id == WorkAssignment.work_package_id).where(
+        WorkAssignment.employee_id == employee_id, WorkPackage.delivery_model == "aueg",
+        WorkAssignment.status.in_(["planned", "active", "completed"]),
+        WorkAssignment.effective_from <= on_date,
+        or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= on_date),
+    ).limit(1)) is not None
+
+
+def minimum_wage_floor(db, on_date: date, employee_id: Optional[int] = None) -> float:
+    """Highest hourly minimum that applies on ``on_date``.
+
+    Without an employee: the floor for everyone (statutory minimum and any scope enabled in
+    ``minimum_wage_scopes`` for all employees). With an employee who is on an AÜG assignment that day,
+    rules marked ``applies_to = "aueg"`` (e.g. GVP tariff grades) count as well; employees on
+    Werkvertrag / Dienstvertrag work or without assignment only get the general floor (MiLoG)."""
     from backend.models.hr_management import MinimumWageRule
 
-    rates = db.scalars(select(MinimumWageRule.hourly_rate).where(
+    active = (MinimumWageRule.effective_from <= on_date,
+              or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= on_date))
+    rates = list(db.scalars(select(MinimumWageRule.hourly_rate).where(
         MinimumWageRule.scope.in_(minimum_wage_scopes()),
-        MinimumWageRule.effective_from <= on_date,
-        or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= on_date),
-    )).all()
-    if rates:
-        return float(max(rates))
-    for effective_from, rate in _FALLBACK_MINIMUM_WAGE:
-        if on_date >= effective_from:
-            return rate
-    return 0.0
+        or_(MinimumWageRule.applies_to.is_(None), MinimumWageRule.applies_to == "all"), *active)).all())
+    if not rates:  # official rules not seeded yet: the statutory schedule
+        rates = [statutory_minimum_wage(on_date)]
+    if employee_id is not None and is_aueg_on(db, employee_id, on_date):
+        rates += db.scalars(select(MinimumWageRule.hourly_rate).where(MinimumWageRule.applies_to == "aueg", *active)).all()
+    return float(max(rates))
 
 
 # ── ArbZG ───────────────────────────────────────────────────────────────────

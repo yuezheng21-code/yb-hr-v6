@@ -92,7 +92,7 @@ def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = Fa
 def _check_statutory(db: Session, ts: Timesheet, ack_reason: Optional[str]) -> None:
     """MiLoG floor for own employees' hourly rates and ArbZG limits for every recorded shift."""
     if ts.source_type == "own" and ts.settlement_type in {"hourly", "hourly_kpi"}:
-        floor = minimum_wage_floor(db, ts.work_date)
+        floor = minimum_wage_floor(db, ts.work_date, ts.employee_id)
         if float(ts.base_rate or 0) < floor:
             raise HTTPException(400, f"{ts.work_date} 适用的最低工资为 €{floor:.2f}/h，时薪 €{float(ts.base_rate or 0):.2f} 不合规")
     violations = arbzg_violations(db, employee_id=ts.employee_id, work_date=ts.work_date, start_time=ts.start_time,

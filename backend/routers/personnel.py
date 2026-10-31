@@ -54,7 +54,7 @@ SOP_EDIT_ROLES = {"admin", "hr", "mgr"}
 DOC_CATEGORIES = ["id_doc", "work_permit", "application", "contract", "amendment", "salary", "performance",
                   "leave", "warning", "termination", "certificate", "training", "other"]
 LEAVE_TYPES = ["urlaub", "krank", "kind_krank", "unbezahlt", "sonderurlaub", "elternzeit", "sonstiges"]
-CONTRACT_TYPES = ["befristet", "unbefristet", "minijob", "werkstudent", "aushilfe"]
+CONTRACT_TYPES = ["befristet", "unbefristet", "minijob", "werkstudent", "aushilfe", "kurzfristig"]
 TERMINATION_TYPES = ["ordentlich", "fristlos", "aufhebung", "befristung_ende", "eigenkuendigung", "probezeit"]
 TEMPLATE_CATEGORIES = ["contract", "amendment", "warning", "termination", "certificate", "other"]
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -545,20 +545,27 @@ class ContractIn(BaseModel):
     notes: Optional[str] = None
 
 
-def _minimum_wage_floor(db, effective_date: date) -> float:
-    return minimum_wage_floor(db, effective_date)
+def _minimum_wage_floor(db, effective_date: date, employee_id: Optional[int] = None) -> float:
+    return minimum_wage_floor(db, effective_date, employee_id)
 
 
-def _check_contract(body, db: Session) -> None:
+def _check_contract(body, db: Session, employee_id: Optional[int] = None) -> None:
     if body.contract_type not in CONTRACT_TYPES:
         raise HTTPException(400, f"未知合同类型 {body.contract_type}")
     if body.end_date and body.end_date < body.start_date:
         raise HTTPException(400, "结束日期早于开始日期")
     if body.contract_type == "befristet" and not body.end_date:
         raise HTTPException(400, "定期合同需填写结束日期")
-    floor = _minimum_wage_floor(db, body.start_date)
+    if body.contract_type == "kurzfristig":
+        # framework agreement for short-term assignments: at most one year, otherwise the
+        # assignments are no longer treated as short-term employment
+        if not body.end_date:
+            raise HTTPException(400, "短期用工框架协议需填写结束日期（最长 1 年）")
+        if (body.end_date - body.start_date).days >= 366:
+            raise HTTPException(400, "短期用工框架协议最长 1 年；到期后重新签")
+    floor = _minimum_wage_floor(db, body.start_date, employee_id)
     if body.hourly_rate < floor:
-        raise HTTPException(400, f"合同起始日适用的已配置 DE_GENERAL 工资底线为 €{floor:.2f}/h，请核对适用工资规则")
+        raise HTTPException(400, f"合同起始日适用的工资底线（法定最低工资；派遣期间含集体合同工资）为 €{floor:.2f}/h，请核对适用工资规则")
 
 
 @router.post("/employees/{emp_id}/contracts", status_code=201)
@@ -566,7 +573,7 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     _hr(user)
     require_permission(user, "employees.write")
     emp = _scoped_emp(db, emp_id, user, "employees.write")
-    _check_contract(body, db)
+    _check_contract(body, db, emp.id)
     if body.status not in ("draft", "active"):
         raise HTTPException(400, "status 只能是 draft 或 active")
     require_employee_assignment_scope(
@@ -758,9 +765,9 @@ def _approval_dict(
 @router.post("/employees/{emp_id}/salary", status_code=201)
 def salary_change(emp_id: int, body: SalaryIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     emp = _scoped_emp(db, emp_id, user, "personnel.request")
-    floor = _minimum_wage_floor(db, body.effective_date)
+    floor = _minimum_wage_floor(db, body.effective_date, emp.id)
     if body.new_rate < floor:
-        raise HTTPException(400, f"生效日期适用的已配置 DE_GENERAL 工资底线为 €{floor:.2f}/h")
+        raise HTTPException(400, f"生效日期适用的工资底线（法定最低工资；派遣期间含集体合同工资）为 €{floor:.2f}/h")
     payload = body.model_dump(mode="json")
     if body.structure_id:
         structure = db.get(CompensationStructure, body.structure_id)
@@ -1104,9 +1111,9 @@ def _override_salary_effective_date(db: Session, approval: PersonnelApproval, ef
     p = _approval_payload(approval)
     if p.get("effective_date") == effective_date.isoformat():
         return
-    floor = _minimum_wage_floor(db, effective_date)
+    floor = _minimum_wage_floor(db, effective_date, approval.employee_id)
     if float(p["new_rate"]) < floor:
-        raise HTTPException(400, f"所定生效日期适用的法定最低工资为 €{floor:.2f}/h")
+        raise HTTPException(400, f"所定生效日期适用的工资底线（法定最低工资；派遣期间含集体合同工资）为 €{floor:.2f}/h")
     if p.get("structure_id"):
         structure = db.get(CompensationStructure, int(p["structure_id"]))
         if structure and (effective_date < structure.effective_from
@@ -1298,10 +1305,26 @@ def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_curren
         raise HTTPException(400, "合同不属于该员工")
     ctx = build_context(emp, contract, settings_store.get_all())
     values = {k: str(v) for k, v in (body.values or {}).items() if v not in (None, "")}
+    warnings: list[str] = []
+    if t.code == "EINSATZ_KURZFRISTIG":
+        from backend.services import short_term
+        von, bis = short_term.parse_day(values.get("einsatz_von", "")), short_term.parse_day(values.get("einsatz_bis", ""))
+        if von and bis:
+            st = short_term.assignment_check(db, emp, von, bis)
+            values.setdefault("tage_bisher", str(st["total"]))
+            warnings += st["warnings"]
+            if st["total"] > short_term.LIMIT_DAYS:
+                msg = (f"加上这次（{st['planned']} 个工作日）今年短期用工共 {st['total']} 天，超过 {short_term.LIMIT_DAYS} 天上限："
+                       "不能再签单次用工合同，请改用其他合同。")
+                if body.mode != "preview":
+                    raise HTTPException(400, msg)
+                warnings.insert(0, msg)
+        else:
+            warnings.append("填好第一个和最后一个用工日后，系统自动计算今年累计天数")
     text, missing = fill(t.body, ctx, values)
     title = (body.title or f"{t.name.split('（')[0]} – {emp.name}")[:200]
     if body.mode == "preview":
-        return {"html": to_html(text), "missing": missing, "title": title,
+        return {"html": to_html(text), "missing": missing, "title": title, "warnings": warnings,
                 "fields": [{**f, "value": values.get(f["key"]) or ctx.get(f["key"], "")} for f in fields_of(t.body)]}
     data = to_docx(text, title)
     fname = f"{t.code}_{emp.emp_no}_{business_date():%Y%m%d}.docx"

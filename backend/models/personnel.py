@@ -83,6 +83,23 @@ class EmployeeContract(Base):
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
 
 
+class ShortTermYear(Base):
+    """短期用工（kurzfristige Beschäftigung，§ 8 Abs. 1 Nr. 2 SGB IV）每人每年的申报：今年在其他雇主那里已做的
+    短期用工天数（要合并计算），以及确认不是以此为生（nicht berufsmäßig）。"""
+    __tablename__ = "short_term_years"
+    __table_args__ = (UniqueConstraint("employee_id", "year", name="uq_short_term_year"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    year: Mapped[int] = mapped_column(Integer, nullable=False)
+    prior_days: Mapped[int] = mapped_column(Integer, default=0)
+    not_professional: Mapped[bool] = mapped_column(Boolean, default=False)
+    status_note: Mapped[Optional[str]] = mapped_column(String(200))  # 例如 学生 / 退休 / 有主业
+    declared_on: Mapped[Optional[date]] = mapped_column(Date)
+    recorded_by: Mapped[Optional[str]] = mapped_column(String(100))
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
 class LeaveRecord(Base):
     __tablename__ = "leave_records"
 
