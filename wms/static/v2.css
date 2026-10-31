@@ -185,3 +185,13 @@ dialog{border:1px solid var(--line);border-radius:10px;padding:20px;max-width:mi
 .cam-st{font-size:13px;color:#5a6472;margin:8px 0}
 .cam-man{display:flex;gap:6px}.cam-man input{flex:1;min-width:0}
 .w-install{border-color:#a8864f;color:#a8864f;background:transparent}.w-install:hover{background:#a8864f;color:#fff}
+/* 拍照清单 (W.photoSheet) */
+.ps .ps-row{display:grid;grid-template-columns:56px 1fr auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.ps-thumb{width:56px;height:56px;background:#e9e6df center/cover no-repeat;border:1px dashed #b9bcc2}
+.ps-l{display:flex;flex-direction:column;min-width:0}.ps-l b{font-size:15px}.ps-l em{font-style:normal;font-size:12px;color:var(--muted)}
+.ps-row.busy .ps-l em{color:#b7791f}.ps-row.ok .ps-l em{color:#3f7d5a;font-weight:600}.ps-row.ok .ps-thumb{border:2px solid #3f7d5a}
+.ps-row.bad .ps-l em{color:#b4432f}.ps-row.bad .ps-thumb{border:2px solid #b4432f}
+.ps-shot{min-height:48px;padding:0 18px}
+.ps-f{display:grid;gap:4px;margin:10px 0 0;font-size:13px}.ps-f.chk{display:flex;gap:8px;align-items:center}
+.ps-ok{width:100%;margin-top:14px}.ps-ok:disabled{opacity:.45}
+.cam-box.ps{max-height:90vh;overflow:auto}

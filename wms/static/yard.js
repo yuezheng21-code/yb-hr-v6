@@ -106,7 +106,7 @@
     $('#ciGo').onclick = async () => {
       const r = await run(() => post('/api/v2/yard/check-in', form('#ciF')), x => x.message); if (!r) return;
       $('#ciOut').innerHTML = `<p class="badge ok">${esc(r.message)}</p><p>司机状态页：<a href="${esc(r.driver_link)}" target="_blank">${esc(location.origin + r.driver_link)}</a></p><button id="ciSlip">打印司机单（二维码）</button>`;
-      $('#ciSlip').onclick = () => window.open(`/api/v2/yard/visits/${r.id}/slip`);
+      $('#ciSlip').onclick = () => W.openUrl(`/api/v2/yard/visits/${r.id}/slip`, '司机单');
     };
   };
 

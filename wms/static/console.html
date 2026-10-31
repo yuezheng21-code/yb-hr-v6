@@ -139,13 +139,13 @@ async function asnDetail(id) {
   }
   async function step(s) {
     let body = {};
-    if (s === 'finish' && r.inbound_type === 'container') { if (!confirm('整柜结柜需要拍空柜照')) return; const pid = await W.takePhoto('empty').catch(e => W.toast(e.message, false)); if (!pid) return; body = {photo_ids: [pid]}; }
+    if (s === 'finish' && r.inbound_type === 'container') { const p = await W.photoSheet('整柜收货完成', [['empty', '空柜照']]); if (!p) return; body = {photo_ids: p.ids}; }
     if (await run(() => post(`/api/v2/inbound/${id}/${s}`, body), r => s === 'finish' && r.discrepancies?.length ? '收货完成，差异：' + r.discrepancies.map(d => d.sku + ' ' + d.difference).join('，') : '完成')) { asnDetail(id); views.inbound(); } }
   function arrive() {
     const photos = [];
     modal(`<h3>到货登记 ${esc(r.asn_no)}</h3><div class="row" id="arrF"><label>实到箱数<input name="boxes_received" type="number" value="${r.boxes_expected || ''}"></label><label>封条号<input name="seal_no"></label><label class="chk"><input name="seal_intact" type="checkbox" checked>封条完好</label><label>备注<input name="notes"></label></div>
     <div class="bar"><button id="arrPh">拍收柜照${r.inbound_type === 'container' ? '（整柜必拍）' : '（可选）'}</button><span id="arrN" class="muted">0 张</span></div><button class="primary" id="arrGo">确认到货</button>`);
-    $('#arrPh').onclick = async () => { const pid = await W.takePhoto('gate_in').catch(e => W.toast(e.message, false)); if (pid) { photos.push(pid); $('#arrN').textContent = photos.length + ' 张'; } };
+    $('#arrPh').onclick = async () => { const pid = await W.takePhoto('gate_in').catch(e => { W.toast(e.message, false); return null; }); if (pid) { photos.push(pid); $('#arrN').textContent = photos.length + ' 张'; } };
     $('#arrGo').onclick = async () => { const b = form('#arrF'); b.photo_ids = photos; if (await run(() => post(`/api/v2/inbound/${id}/arrive`, b), '已登记到货')) asnDetail(id); };
   }
   async function receive() { const b = form('#rcvF'); b.event_id = uid(); if (!b.expiry_date) delete b.expiry_date; if (await run(() => post(`/api/v2/inbound/${id}/receive`, b), x => x.held ? '已收货，但已隔离冻结（预报外或效期不足，见异常中心）' : '已收货，建议上架 ' + (x.suggested_location || ''))) asnDetail(id); }

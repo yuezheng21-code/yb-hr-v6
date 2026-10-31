@@ -104,14 +104,15 @@ export default function SiteDispatch({ token }) {
     try { await api(path, { method: 'POST', token, body: body || {} }); if (msg) toast(msg, 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
   };
   const printQr = async (q) => {
+    const w = window.open('', '_blank');  // open on the tap: after the download the browser would block it
+    if (!w) { toast('浏览器拦截了打印窗口，请允许本站弹出窗口后重试', 'err'); return; }
     try {
       const r = await apiClient.get(`/api/v1/clock/qr-codes/${q.id}/png`, { responseType: 'blob', headers: { Authorization: `Bearer ${token}` } });
       const url = URL.createObjectURL(r.data);
-      const w = window.open('', '_blank');
       w.document.write(`<title>打卡二维码 ${wh}</title><div style="font-family:sans-serif;text-align:center;padding:40px"><h1 style="letter-spacing:.2em">${wh} · 上下班打卡</h1><img src="${url}" style="width:360px"><p style="font-size:20px">用手机扫码 → 登录自己的账号 → 确认上班 / 下班</p><p style="color:#888">${q.label}</p></div>`);
       w.document.close();
       setTimeout(() => w.print(), 400);
-    } catch (e) { toast(e.message, 'err'); }
+    } catch (e) { w.close(); toast(e.message, 'err'); }
   };
 
   const selectedType = types.find(t => String(t.id) === String(form.operation_type_id));

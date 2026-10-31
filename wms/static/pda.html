@@ -75,15 +75,10 @@ async function receive() {
     receiveLine(a);
   });
 }
-async function photosFor(kinds) {
-  const ids = [];
-  for (const [kind, label] of kinds) {
-    toast('请拍：' + label, true);
-    const pid = await W.takePhoto(kind).catch(e => { toast(e.message, false); return null; });
-    if (!pid) return null;
-    ids.push(pid);
-  }
-  return ids;
+/* Required photos as a checklist (see W.photoSheet): ids in order, or null when cancelled. */
+async function photosFor(kinds, title) {
+  const r = await W.photoSheet(title || '拍照', kinds);
+  return r ? r.ids : null;
 }
 function arriveAsn(a) {
   const container = a.inbound_type === 'container';
@@ -281,13 +276,13 @@ async function tlGate() {
   $$('.it').forEach(x => x.onclick = async () => {
     const c = cs.find(y => y.id === x.dataset.id);
     if (c.status === 'forecast') {
-      const ids = await photosFor([['gate_in', '收柜照（开门/柜内）'], ['seal', '封条照']]); if (!ids) return;
-      const seal = prompt('封条号（可空）', '') || ''; const intact = confirm('封条完好吗？（确定=完好，取消=破损）');
-      if (await run(() => post(`/api/v2/transload/containers/${c.id}/gate-in`, {photo_ids: ids, seal_no: seal, seal_intact: intact}), '已收柜，可以扫码收货')) tlGate();
+      const r = await W.photoSheet('收柜 ' + c.container_no, [['gate_in', '收柜照（开门/柜内）'], ['seal', '封条照']],
+        [{name: 'seal_no', label: '封条号（可空）'}, {name: 'seal_intact', label: '封条完好', type: 'check', value: true}]); if (!r) return;
+      if (await run(() => post(`/api/v2/transload/containers/${c.id}/gate-in`, {photo_ids: r.ids, seal_no: r.values.seal_no, seal_intact: r.values.seal_intact}), '已收柜，可以扫码收货')) tlGate();
     } else {
       const left = c.stats.total.pallets - c.stats.total.received;
       if (left && !confirm(`还有 ${left} 托未收货，仍要结柜？结柜后不能再收货`)) return;
-      const ids = await photosFor([['empty', '空柜照']]); if (!ids) return;
+      const ids = await photosFor([['empty', '空柜照']], '结柜 ' + c.container_no); if (!ids) return;
       if (await run(() => post(`/api/v2/transload/containers/${c.id}/close`, {photo_ids: ids, confirm_incomplete: !!left}), '已结柜')) tlGate();
     }
   });
@@ -337,7 +332,7 @@ async function tlLoad() {
   $$('[data-l]').forEach(x => x.onclick = () => tlLoading(x.dataset.l));
   $$('[data-p]').forEach(x => x.onclick = async () => {
     if (!$('#dock').value.trim()) return fail($('#dock'), '先填垛口号');
-    const ids = await photosFor([['plate', '车牌照'], ['dock', '垛口照']]); if (!ids) return;
+    const ids = await photosFor([['plate', '车牌照'], ['dock', '垛口照']], '开始装车'); if (!ids) return;
     const l = await run(() => post('/api/v2/transload/loadings', {plan_id: x.dataset.p, dock: $('#dock').value.trim(), vehicle_no: $('#veh').value.trim(), photo_ids: ids}), x => '装车单 ' + x.load_no + ' 已开始');
     if (l) tlLoading(l.id);
   });
@@ -365,7 +360,7 @@ async function tlLoading(id) {
   $$('[data-unbind]').forEach(b => b.onclick = async () => { const code = b.closest('[data-c]').dataset.c; if (confirm('解除绑定后该托必须拉回原库位并扫码确认，继续？') && await run(() => post(`/api/v2/transload/loadings/${id}/unbind`, {code}), '已解除，请拉回原库位')) again(); });
   $('#fin').onclick = async () => {
     if (l.not_loaded.length && !confirm(`计划中还有 ${l.not_loaded.length} 托未装，结束后它们留在库内。继续？`)) return;
-    const ids = await photosFor([['full', '柜满照']]); if (!ids) return;
+    const ids = await photosFor([['full', '柜满照']], '装车完成'); if (!ids) return;
     if (await run(() => post(`/api/v2/transload/loadings/${id}/finish`, {photo_ids: ids}), x => `装车完成：${x.pallets} 托 / ${x.boxes} 箱已出库`)) tlLoad();
   };
   $('#cx').onclick = async () => { if (confirm('取消装车？已装托盘都要拉回并确认') && await run(() => post(`/api/v2/transload/loadings/${id}/cancel`), '已取消')) tlLoad(); };
@@ -378,7 +373,7 @@ function unplanned() {
   <button class="primary big" id="go">拍照并登记</button><p class="muted">登记后货物留在收货区，客户认领并填写明细后才能收货。</p>`);
   $('#go').onclick = async () => {
     if ($('#ref').value.trim().length < 3) return fail($('#ref'), '请扫或输入货上的单号');
-    const ids = await photosFor([['unplanned', '来货照片（含面单/唛头）']]); if (!ids) return;
+    const ids = await photosFor([['unplanned', '来货照片（含面单/唛头）']], '无预报来货'); if (!ids) return;
     if (await run(() => post('/api/v2/inbound/unplanned', {reference: $('#ref').value.trim(), carrier: $('#car').value.trim(), boxes: Number($('#bx').value || 0), pallets: Number($('#pl').value || 0), notes: $('#nt').value.trim(), photo_ids: ids}), x => '已登记 ' + x.asn_no)) home();
   };
 }
@@ -399,7 +394,7 @@ async function yardFlow() {
     const isBooking = /^BK-/i.test(v);
     const body = isBooking ? {booking_no: v} : (/^[A-Z]{4}\d{7}$/i.test(v.replace(/\s/g, '')) ? {container_no: v} : {vehicle_no: v});
     const r = await run(() => post('/api/v2/yard/check-in', {kind: 'delivery', ...body}), x => x.message); if (!r) return fail(el);
-    if (confirm('打印司机单（二维码）？')) window.open(`/api/v2/yard/visits/${r.id}/slip`);
+    if (confirm('打印司机单（二维码）？')) W.openUrl(`/api/v2/yard/visits/${r.id}/slip`, '司机单');
     yardFlow();
   });
   $('#pk').onclick = async () => { const c = prompt('要提的柜号'); if (!c) return; const plate = prompt('提柜车牌') || ''; const r = await run(() => post('/api/v2/yard/check-in', {kind: 'pickup', container_no: c, vehicle_no: plate}), x => x.message); if (r) yardFlow(); };
