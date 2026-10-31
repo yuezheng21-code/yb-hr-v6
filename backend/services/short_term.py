@@ -28,10 +28,20 @@ MILESTONES = (50, 60, 65, 70)
 
 
 def contract_on(db: Session, employee_id: int, day: date) -> Optional[EmployeeContract]:
-    return db.scalar(select(EmployeeContract).where(
+    """The short-term framework covering the day — unless a later contract of another type has started since
+    (the worker was switched to Minijob / a regular contract; older data may still carry the original end date)."""
+    c = db.scalar(select(EmployeeContract).where(
         EmployeeContract.employee_id == employee_id, EmployeeContract.contract_type == CONTRACT_TYPE,
         EmployeeContract.status.in_(["active", "amended", "ended"]), EmployeeContract.start_date <= day,
-        or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= day)).limit(1))
+        or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= day))
+        .order_by(EmployeeContract.start_date.desc()).limit(1))
+    if c is None:
+        return None
+    superseded = db.scalar(select(EmployeeContract.id).where(
+        EmployeeContract.employee_id == employee_id, EmployeeContract.contract_type != CONTRACT_TYPE,
+        EmployeeContract.status.in_(["active", "amended", "ended"]), EmployeeContract.start_date > c.start_date,
+        EmployeeContract.start_date <= day).limit(1))
+    return None if superseded else c
 
 
 def short_term_employee_ids(db: Session, year: int) -> list[int]:
