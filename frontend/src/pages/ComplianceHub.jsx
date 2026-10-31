@@ -40,9 +40,10 @@ export default function ComplianceHub({ token, user }) {
     <div className="mz">
       <div className="mz-head"><div><div className="mz-title">外部顾问与合规</div>
         <div className="mz-sub">财税、劳动法、外国人、劳动安全、企业医生、数据保护、保险、协会——每一项必须做的事、谁负责、对接哪家、什么时候到期；有问题直接转行政对接</div></div></div>
-      <div className="tb">{[['obligations', '必须项'], ['advisors', '服务商'], ['guide', '去哪找 · 怎么选']].map(([k, l]) =>
+      <div className="tb">{[['obligations', '必须项'], ['playbooks', '应急流程'], ['advisors', '服务商'], ['guide', '去哪找 · 怎么选']].map(([k, l]) =>
         <button key={k} className={`tbn ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{l}</button>)}</div>
       {tab === 'obligations' && <Obligations token={token} meta={meta} toast={toast} />}
+      {tab === 'playbooks' && <Playbooks token={token} meta={meta} toast={toast} />}
       {tab === 'advisors' && <Advisors token={token} meta={meta} toast={toast} />}
       {tab === 'guide' && <Guide meta={meta} />}
     </div>
@@ -278,4 +279,67 @@ function Guide({ meta }) {
       {!!c.red_flags.length && <div className="mz-muted">危险信号：{c.red_flags.join('；')}</div>}
     </div>
   ));
+}
+
+function Contact({ c }) {
+  if (!c) return null;
+  if (c.missing) return <span className="mj-tag warn">未指定{c.category_label}</span>;
+  return <span>{c.category_label}：{c.firm}{c.contact_person ? ` · ${c.contact_person}` : ''}
+    {c.phone && <> · <a href={`tel:${c.phone}`}>{c.phone}</a></>}{c.email && <> · <a href={`mailto:${c.email}`}>{c.email}</a></>}</span>;
+}
+
+/** 应急流程：检查、事故、罢工、工资晚发、临时加量、理赔、回款拖延时的报税缴税——每一步谁做、找谁（当前主责）、系统入口。 */
+function Playbooks({ token, meta, toast }) {
+  const [rows, setRows] = useState(null);
+  const [open, setOpen] = useState('');
+  const [ask, setAsk] = useState(null);
+  useEffect(() => { api(`${A}/playbooks`, { token }).then(setRows).catch(e => toast(e.message, 'err')); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!rows) return <Loading />;
+  return (
+    <>
+      <div className="mz-card"><p className="mz-muted" style={{ margin: 0, lineHeight: 1.7 }}>
+        出事时打开对应的流程，按步骤做。每一步的「对接」显示当前主责顾问的电话和邮件；还没指定的，请行政在「服务商」里设主责。
+        建议把这一页打印出来放进每个现场的检查应急夹。⚠ 这是概要，具体以顾问意见为准。</p></div>
+      {rows.map(p => (
+        <div key={p.key} className="mz-card" style={{ marginTop: 14 }}>
+          <div className="cb-actions" style={{ cursor: 'pointer' }} onClick={() => setOpen(open === p.key ? '' : p.key)}>
+            <b>{p.title}</b><span className="mz-muted">{p.when}</span><span className="mz-grow" /><span className="mz-muted">{open === p.key ? '收起' : '展开'}</span>
+          </div>
+          {open === p.key && <div style={{ marginTop: 10 }}>
+            <ul className="pm-checks"><li className="info"><b>原则：</b>{p.principle}</li></ul>
+            {!!p.contacts.length && <div style={{ margin: '10px 0', display: 'grid', gap: 4, fontSize: 13, justifyItems: 'start' }}><b>找谁</b>{p.contacts.map(c => <Contact key={c.category} c={c} />)}</div>}
+            <b style={{ fontSize: 13 }}>要知道的</b>
+            <ul style={{ margin: '4px 0 10px', paddingLeft: 18, lineHeight: 1.7 }}>{p.facts.map((f, i) => <li key={i} dangerouslySetInnerHTML={{ __html: f.replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch])).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>') }} />)}</ul>
+            <div className="mz-scroll"><table className="ws-t" style={{ width: '100%' }}>
+              <thead><tr><th>阶段</th><th>谁</th><th>做什么</th><th>对接 / 系统</th></tr></thead>
+              <tbody>{p.steps.map((st, i) => <tr key={i}>
+                <td style={{ whiteSpace: 'nowrap' }}>{st.phase}</td><td style={{ whiteSpace: 'nowrap' }}>{st.who}</td><td>{st.action}</td>
+                <td style={{ fontSize: 12 }}><Contact c={st.advisor} />{st.link && <div><a href={st.link.path}>{st.link.label} →</a></div>}</td>
+              </tr>)}</tbody>
+            </table></div>
+            <div className="cb-form" style={{ marginTop: 10 }}>
+              <div><b style={{ fontSize: 13 }}>不要做</b><ul style={{ margin: '4px 0', paddingLeft: 18 }}>{p.donts.map((d, i) => <li key={i}>{d}</li>)}</ul></div>
+              <div><b style={{ fontSize: 13 }}>要留存</b><ul style={{ margin: '4px 0', paddingLeft: 18 }}>{p.keep.map((d, i) => <li key={i}>{d}</li>)}</ul></div>
+            </div>
+            <div className="cb-actions" style={{ marginTop: 8 }}>
+              <span className="mz-muted">依据：{p.legal.join('；')}</span><span className="mz-grow" />
+              {meta.can_ask && <button className="mz-btn mz-btn-p" onClick={() => setAsk({ playbook: p.key, title: p.title, category: p.contacts[0]?.category || 'labor_law', question: '' })}>向行政提问 / 报告事件</button>}
+            </div>
+          </div>}
+        </div>
+      ))}
+      {ask && <Modal title={`向行政报告：${ask.title}`} onClose={() => setAsk(null)}
+        footer={<><button className="mz-btn" onClick={() => setAsk(null)}>取消</button><button className="mz-btn mz-btn-p" disabled={ask.question.trim().length < 2} onClick={async () => {
+          try { const r = await api(`${A}/ask`, { method: 'POST', token, body: { playbook: ask.playbook, category: ask.category, title: ask.title, question: ask.question, priority: 'urgent' } });
+            toast(`已转行政：${r.request_no}`, 'ok'); setAsk(null); } catch (e) { toast(e.message, 'err'); }
+        }}>提交（紧急）</button></>}>
+        <div className="cb-form">
+          <label className="cb-wide">要对接的顾问<select className="mz-select" value={ask.category} onChange={e => setAsk(p => ({ ...p, category: e.target.value }))}>
+            {Object.entries(meta.categories).map(([k, c]) => <option key={k} value={k}>{c.label}</option>)}</select></label>
+          <label className="cb-wide">发生了什么（时间、地点、人员、目前状况）<textarea className="mz-input" rows="5" value={ask.question} onChange={e => setAsk(p => ({ ...p, question: e.target.value }))} /></label>
+          <p className="mz-muted cb-wide">提交后行政会收到紧急流转单，带上该顾问的联系方式。人身安全的紧急情况先拨打 112。</p>
+        </div>
+      </Modal>}
+    </>
+  );
 }

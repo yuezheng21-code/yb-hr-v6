@@ -128,6 +128,27 @@ class ComplianceHubTests(unittest.TestCase):
         self.assertEqual(r["status"], "na")
 
 
+class PlaybookTests(ComplianceHubTests):
+    def test_playbooks_carry_live_contacts_and_report_to_admin(self):
+        rows = R.playbooks(self.admin, self.db)
+        self.assertEqual({p["key"] for p in rows}, {"late_receivables_tax", "fks_inspection", "drv_audit", "tax_audit", "accident",
+                                                    "strike", "late_wages", "extra_workload", "claims"})
+        fks = next(p for p in rows if p["key"] == "fks_inspection")
+        self.assertTrue(all(c["missing"] for c in fks["contacts"]))  # nobody appointed yet
+        a = R.create_advisor(R.AdvisorIn(category="labor_law", firm="Kanzlei Arbeitsrecht", status="contracted", phone="0211 3"),
+                             self.admin, self.db)
+        R.set_primary(a["id"], self.admin, self.db)
+        fks = next(p for p in R.playbooks(self.wh, self.db) if p["key"] == "fks_inspection")
+        self.assertEqual(next(c for c in fks["contacts"] if c["category"] == "labor_law")["phone"], "0211 3")
+        r = R.ask(R.AskIn(playbook="fks_inspection", category="labor_law", title="Zoll im Lager W1", question="4 Beamte, prüfen Ausweise",
+                          priority="urgent"), self.wh, self.db)
+        req = self.db.get(AdminWorkflowRequest, r["request_id"])
+        self.assertEqual((req.priority, r["advisor"]["firm"]), ("urgent", "Kanzlei Arbeitsrecht"))
+        self.assertTrue(req.summary.startswith("【应急流程：海关反黑工（FKS）检查】"))
+        with self.assertRaises(HTTPException):
+            R.ask(R.AskIn(playbook="nope", category="tax", title="xx", question="yy"), self.wh, self.db)
+
+
 class SimpleOb:
     def __init__(self, frequency, next_due):
         self.frequency, self.next_due = frequency, next_due

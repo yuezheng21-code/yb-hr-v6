@@ -68,6 +68,32 @@ def seed(db: Session, today: date) -> int:
     return n
 
 
+def primary_for(db: Session, category: str) -> Optional[ExternalAdvisor]:
+    return db.scalar(select(ExternalAdvisor).where(ExternalAdvisor.category == category, ExternalAdvisor.is_primary == True,  # noqa: E712
+                                                   ExternalAdvisor.status != "ended").limit(1))
+
+
+def playbooks(db: Session) -> list[dict]:
+    """Emergency and exception procedures, each step with the current primary advisor's contact."""
+    from backend.seed.playbooks import PLAYBOOKS
+    cards: dict[str, dict] = {}
+
+    def card(cat: Optional[str]) -> Optional[dict]:
+        if not cat:
+            return None
+        if cat not in cards:
+            cards[cat] = contact_card(primary_for(db, cat), cat)
+        return cards[cat]
+
+    out = []
+    for p in PLAYBOOKS:
+        steps = [{"phase": ph, "who": who, "action": act, "advisor": card(cat),
+                  "link": {"label": link[0], "path": link[1]} if link else None} for ph, who, act, cat, link in p["steps"]]
+        contacts = list({c["category"]: c for c in (s["advisor"] for s in steps) if c}.values())
+        out.append({**{k: v for k, v in p.items() if k != "steps"}, "steps": steps, "contacts": contacts})
+    return out
+
+
 def advisor_for(db: Session, o: ComplianceObligation) -> Optional[ExternalAdvisor]:
     """The firm responsible for an obligation: the one set on it, else the primary of its advisor category."""
     if o.advisor_id:
@@ -76,8 +102,7 @@ def advisor_for(db: Session, o: ComplianceObligation) -> Optional[ExternalAdviso
             return a
     if not o.advisor_category:
         return None
-    return db.scalar(select(ExternalAdvisor).where(ExternalAdvisor.category == o.advisor_category, ExternalAdvisor.is_primary == True,  # noqa: E712
-                                                   ExternalAdvisor.status != "ended").limit(1))
+    return primary_for(db, o.advisor_category)
 
 
 def contact_card(a: Optional[ExternalAdvisor], category: Optional[str]) -> dict:
