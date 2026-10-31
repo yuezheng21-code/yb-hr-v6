@@ -181,7 +181,9 @@ function StaffScopeAssignmentsPanel({ token, user }) {
         <div>
           <h2 style={{ margin: '0 0 5px', color: 'var(--tx)', fontSize: 17 }}>组织任命与数据范围</h2>
           <div style={{ color: 'var(--tx2)', fontSize: 12 }}>
-            区域经理、驻仓经理和组长的有效任命会约束其可见人员、仓库与工作包；多个任命按范围合并，并与账号旧绑定取交集。
+            区域经理管区域、驻仓经理管客户或仓库、组长管工作包；多个任命按范围合并，并与账号旧绑定取交集；没有有效任命时按账号绑定，两者都没有则看不到任何仓库。
+            组长在工作包所在的仓库做现场操作（点名、派工、现场平板、工牌、看板），但只能操作派驻到自己工作包的人和这个工作包的任务。
+            任命变化当天生效，结束后进入客户仓 WMS 的权限会一并收回。
           </div>
         </div>
         <button style={secondaryStyle} type="button" onClick={reload} disabled={loading}>刷新任命</button>

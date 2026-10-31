@@ -50,9 +50,9 @@ def _clock_utc(event: ClockEvent) -> datetime:
 def findings(db: Session, now: datetime) -> list[dict]:
     out: list[dict] = []
 
-    def add(key, category, severity, warehouse, title, detail="", person=None, job_id=None):
+    def add(key, category, severity, warehouse, title, detail="", person=None, job_id=None, employee_id=None):
         out.append({"key": key, "category": category, "severity": severity, "warehouse_code": warehouse,
-                    "title": title, "detail": detail, "person": person, "job_id": job_id})
+                    "title": title, "detail": detail, "person": person, "job_id": job_id, "employee_id": employee_id})
 
     hhmm = lambda dt: dt.replace(tzinfo=timezone.utc).astimezone(_tz()).strftime("%H:%M") if dt else ""  # noqa: E731
     active = db.scalars(select(WorkJob).where(WorkJob.status.in_(["open", "in_progress", "paused"]))).all()
@@ -90,19 +90,19 @@ def findings(db: Session, now: datetime) -> list[dict]:
             mine = [s for s in sessions if s.employee_id == emp_id and s.started_at >= since - timedelta(minutes=1)]
             hours = (now - since).total_seconds() / 3600
             if hours >= 14:
-                add(f"missing_clock_out:{e.id}", "missing_clock_out", "bad", e.warehouse_code, "漏打下班卡", f"{e.work_date} {e.clock_time[:5]} 上班后一直没有下班打卡", person=name)
+                add(f"missing_clock_out:{e.id}", "missing_clock_out", "bad", e.warehouse_code, "漏打下班卡", f"{e.work_date} {e.clock_time[:5]} 上班后一直没有下班打卡", person=name, employee_id=emp_id)
                 continue
             if hours >= 9.5:
                 add(f"long_shift:{e.id}", "long_shift", "bad" if hours >= 10 else "warn", e.warehouse_code,
-                    "已到每日 10 小时上限" if hours >= 10 else "工时接近每日 10 小时上限", f"{e.clock_time[:5]} 上班，已 {hours:.1f} 小时", person=name)
+                    "已到每日 10 小时上限" if hours >= 10 else "工时接近每日 10 小时上限", f"{e.clock_time[:5]} 上班，已 {hours:.1f} 小时", person=name, employee_id=emp_id)
             if hours >= 6 and not any(s.pause_reason == "break" for s in mine):
-                add(f"no_break:{e.id}", "no_break", "warn", e.warehouse_code, "超过 6 小时未登记休息", f"{e.clock_time[:5]} 上班，已 {hours:.1f} 小时", person=name)
+                add(f"no_break:{e.id}", "no_break", "warn", e.warehouse_code, "超过 6 小时未登记休息", f"{e.clock_time[:5]} 上班，已 {hours:.1f} 小时", person=name, employee_id=emp_id)
             working = any(s.ended_at is None for s in mine)
             if e.warehouse_code in job_sites and not working:
                 idle_since = max([since] + [s.ended_at for s in mine if s.ended_at])
                 idle = (now - idle_since).total_seconds() / 60
                 if idle >= 15:
-                    add(f"idle:{e.id}:{idle_since:%H%M}", "idle", "warn", e.warehouse_code, "在岗未作业", f"已 {int(idle)} 分钟没有开工任何任务", person=name)
+                    add(f"idle:{e.id}:{idle_since:%H%M}", "idle", "warn", e.warehouse_code, "在岗未作业", f"已 {int(idle)} 分钟没有开工任何任务", person=name, employee_id=emp_id)
     # data breaks
     for code, n in db.execute(select(OperationLog.warehouse_code, func.count(OperationLog.id)).where(
             OperationLog.status == "unmatched", OperationLog.work_date == today).group_by(OperationLog.warehouse_code)).all():
@@ -116,12 +116,29 @@ def findings(db: Session, now: datetime) -> list[dict]:
     return out
 
 
+def site_leads(db: Session, issue: LiveIssue) -> list:
+    """Who runs this site by appointment (or by the account's warehouse binding): its warehouse
+    managers, and the team leaders whose work package the problem is about."""
+    from backend.services.access import site_warehouse_codes, team_leader_scope
+    out = []
+    for u in db.scalars(select(User).where(User.is_active.is_(True), User.role.in_(["warehouse_manager", "team_leader"]))).all():
+        codes = site_warehouse_codes(db, u)
+        if codes is not None and issue.warehouse_code not in codes:
+            continue
+        scope = team_leader_scope(db, u)
+        if scope is not None:
+            job = db.get(WorkJob, issue.job_id) if issue.job_id else None
+            if not ((job and job.work_package_id in scope["packages"]) or issue.employee_id in scope["employee_ids"]):
+                continue
+        out.append(u)
+    return out
+
+
 def _notify(db: Session, issue: LiveIssue, level: int) -> None:
     label = CATEGORY_LABELS.get(issue.category, issue.category)
     body = f"{issue.title}\n{issue.detail or ''}\n仓库 {issue.warehouse_code or '—'} · 发现于 {issue.first_seen:%H:%M} UTC，仍未处理。请到「问题监控」认领。"
     if level == 1:
-        for u in db.scalars(select(User).where(User.is_active.is_(True), User.role.in_(["warehouse_manager", "team_leader"]),
-                                               User.bound_warehouse == issue.warehouse_code)).all():
+        for u in site_leads(db, issue):
             db.add(SystemMessage(sender="system", sender_display="问题监控", recipient=u.username, subject=f"[{label}] {issue.title}"[:200],
                                  body=body, msg_type="alert", priority="high"))
     else:
@@ -155,7 +172,7 @@ def scan(db: Session, force: bool = False) -> None:
             continue
         if row.status == "auto_closed":  # came back
             row.status, row.first_seen, row.escalation, row.closed_at, row.closed_by = "open", now, 0, None, None
-        row.last_seen, row.severity, row.title, row.detail, row.person = now, f["severity"], f["title"], f["detail"], f["person"]
+        row.last_seen, row.severity, row.title, row.detail, row.person, row.employee_id = now, f["severity"], f["title"], f["detail"], f["person"], f["employee_id"]
     for row in db.scalars(select(LiveIssue).where(LiveIssue.status.in_(["open", "acked"]))).all():
         if row.key not in current:
             row.status, row.closed_at, row.closed_by = "auto_closed", now, "系统（原因已消失）"

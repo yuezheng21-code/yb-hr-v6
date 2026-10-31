@@ -28,7 +28,7 @@ from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.models.domain import WorkAssignment
 from backend.schemas.clock import ClockPunchIn
-from backend.services.access import (business_date, effective_warehouse_codes, require_permission, require_warehouse_scope,
+from backend.services.access import (business_date, effective_warehouse_codes, require_permission, require_site_scope, require_team_member,
                                      scoped_employee_related)
 
 router = APIRouter(prefix="/api/v1/clock", tags=["clock"])
@@ -95,6 +95,14 @@ def _distance_m(latitude: float, longitude: float, target_latitude: float, targe
     dlat, dlon = lat2 - lat1, lon2 - lon1
     a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
     return EARTH_RADIUS_M * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1 - a)))
+
+
+def employee_site_codes(db: Session, employee: Employee, work_date: Optional[date] = None) -> set[str]:
+    """Sites this person may work at on a day: home warehouses plus the warehouses of their current
+    work-package placements (驻场编制). Clocking, roll call, site dispatch, the tablet and badges all
+    use this one rule."""
+    day = work_date or datetime.now(OPERATIONAL_TIMEZONE).date()
+    return _assigned_warehouse_codes(employee) | {a.warehouse_code.upper() for a in _active_assignments(db, employee, day)}
 
 
 def _active_assignments(db: Session, employee: Employee, work_date: date) -> list[WorkAssignment]:
@@ -438,7 +446,7 @@ def _qr_admin(user: User) -> None:
 @router.get("/qr-codes")
 def list_qr_codes(warehouse_code: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _qr_admin(user)
-    code = require_warehouse_scope(db, user, warehouse_code)
+    code = require_site_scope(db, user, warehouse_code)
     rows = db.scalars(select(ClockQrCode).where(ClockQrCode.warehouse_code == code).order_by(ClockQrCode.id.desc())).all()
     return [{"id": r.id, "warehouse_code": r.warehouse_code, "label": r.label, "active": r.active, "token": r.token,
              "created_by": r.created_by, "created_at": r.created_at.isoformat() if r.created_at else None} for r in rows]
@@ -447,7 +455,7 @@ def list_qr_codes(warehouse_code: str, user: User = Depends(get_current_user), d
 @router.post("/qr-codes", status_code=201)
 def create_qr_code(body: QrCodeIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _qr_admin(user)
-    code = require_warehouse_scope(db, user, body.warehouse_code)
+    code = require_site_scope(db, user, body.warehouse_code)
     row = ClockQrCode(warehouse_code=code, label=body.label.strip() or "入口", token=_secrets.token_urlsafe(18),
                       created_by=user.display_name or user.username)
     db.add(row)
@@ -462,7 +470,7 @@ def deactivate_qr_code(qr_id: int, user: User = Depends(get_current_user), db: S
     row = db.get(ClockQrCode, qr_id)
     if row is None:
         raise HTTPException(404, "二维码不存在")
-    require_warehouse_scope(db, user, row.warehouse_code)
+    require_site_scope(db, user, row.warehouse_code)
     row.active = False
     db.commit()
     return {"ok": True}
@@ -476,7 +484,7 @@ def qr_code_png(qr_id: int, request: Request, user: User = Depends(get_current_u
     row = db.get(ClockQrCode, qr_id)
     if row is None:
         raise HTTPException(404, "二维码不存在")
-    require_warehouse_scope(db, user, row.warehouse_code)
+    require_site_scope(db, user, row.warehouse_code)
     origin = request.headers.get("origin") or str(request.base_url).rstrip("/")
     img = qrcode.make(f"{origin}/clock?qr={row.token}", box_size=12, border=2)
     buf = io.BytesIO()
@@ -504,7 +512,7 @@ def roll_call(body: RollCallIn, user: User = Depends(get_current_user), db: Sess
     """Team leader clocks a group in or out. Each worker is checked on their own; the result lists who failed and why."""
     if user.role not in ROLL_CALL_ROLES:
         raise HTTPException(403, "只有组长、驻仓经理及授权管理人员可以代为打卡")
-    code = require_warehouse_scope(db, user, body.warehouse_code)
+    code = require_site_scope(db, user, body.warehouse_code)
     warehouse = db.scalar(select(Warehouse).where(Warehouse.code == code, Warehouse.status == "active"))
     if warehouse is None:
         raise HTTPException(409, "该仓库已停用")
@@ -515,6 +523,7 @@ def roll_call(body: RollCallIn, user: User = Depends(get_current_user), db: Sess
         when = real_now.replace(hour=hh, minute=mm, second=0, microsecond=0)
         if when > real_now + timedelta(minutes=5) or real_now - when > timedelta(hours=ROLL_CALL_BACKDATE_HOURS):
             raise HTTPException(400, f"代打卡时间只能是现在或 {ROLL_CALL_BACKDATE_HOURS} 小时内")
+    require_team_member(db, user, body.employee_ids)
     actor = user.display_name or user.username
     done, failed = [], []
     for employee_id in dict.fromkeys(body.employee_ids):
@@ -545,7 +554,7 @@ def roll_call(body: RollCallIn, user: User = Depends(get_current_user), db: Sess
 def _kiosk_code(db: Session, user: User, warehouse_code: str) -> ClockQrCode:
     if user.role not in ROLL_CALL_ROLES:
         raise HTTPException(403, "现场平板需要用驻仓经理、组长或仓库账号登录")
-    code = require_warehouse_scope(db, user, warehouse_code)
+    code = require_site_scope(db, user, warehouse_code)
     row = db.scalar(select(ClockQrCode).where(ClockQrCode.warehouse_code == code, ClockQrCode.label == "现场平板",
                                              ClockQrCode.active.is_(True)))
     if row is None:
@@ -595,6 +604,7 @@ def kiosk_badge(body: KioskBadgeIn, user: User = Depends(get_current_user), db: 
     if warehouse is None:
         raise HTTPException(409, "该仓库已停用")
     employee = kiosk_employee(db, body.badge)
+    require_team_member(db, user, [employee.id])
     employee = db.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
     now = datetime.now(OPERATIONAL_TIMEZONE)
     assignments = _active_assignments(db, employee, now.date())

@@ -1,5 +1,6 @@
 """Permission and employee row-scope checks shared by personnel endpoints."""
 from __future__ import annotations
+from typing import Optional
 
 import json
 from datetime import date, datetime
@@ -328,6 +329,73 @@ def require_warehouse_scope(db, user, warehouse_code: str) -> str:
     ):
         raise HTTPException(403, "Warehouse scope violation")
     return code
+
+
+# ── site operations (现场) ─────────────────────────────────────────────────────
+# A team leader is appointed to a work package, not to a warehouse. Their data scope stays the people
+# placed on that package (see scoped_employees), but they run the site where the package is done:
+# roll call, jobs, the site tablet, badges, the live board. These helpers give that site scope while
+# keeping people and jobs limited to the package.
+
+
+def team_leader_scope(db, user) -> Optional[dict]:
+    """For a team leader appointed to work packages: those packages, their warehouses and the people
+    placed on them today. None for every other role, and for a team leader without a package
+    appointment (then the account's warehouse binding applies, no extra limit)."""
+    if getattr(user, "role", None) != "team_leader":
+        return None
+    from backend.models.domain import StaffScopeAssignment, WorkAssignment, WorkPackage
+    package_ids = select(StaffScopeAssignment.work_package_id).where(
+        *_active_staff_scope_filters(user),
+        StaffScopeAssignment.staff_role == "team_leader",
+        StaffScopeAssignment.scope_type == "work_package",
+    )
+    packages = db.execute(select(WorkPackage.id, WorkPackage.warehouse_code).where(WorkPackage.id.in_(package_ids))).all()
+    if not packages:
+        # not appointed to a package (yet): the account's warehouse binding applies, as for every
+        # manager without an active appointment
+        return None
+    bound = (getattr(user, "bound_warehouse", None) or "").strip().upper()
+    packages = [(pid, code.strip().upper()) for pid, code in packages if code and (not bound or code.strip().upper() == bound)]
+    ids = {pid for pid, _ in packages}
+    today = business_date()
+    members = set(db.scalars(select(WorkAssignment.employee_id).where(
+        WorkAssignment.work_package_id.in_(ids or [-1]),
+        WorkAssignment.status.in_(["planned", "active"]),
+        WorkAssignment.effective_from <= today,
+        or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= today),
+    )).all())
+    return {"packages": ids, "warehouses": {code for _, code in packages}, "employee_ids": members}
+
+
+def site_warehouse_codes(db, user) -> Optional[set[str]]:
+    """Warehouses where this account may run site work; None means every warehouse."""
+    base = effective_warehouse_codes(db, user)
+    scope = team_leader_scope(db, user)
+    if scope is None:
+        return base
+    return (base or set()) | scope["warehouses"]
+
+
+def require_site_scope(db, user, warehouse_code: str) -> str:
+    """Like require_warehouse_scope, but a team leader may also act at their work packages' sites."""
+    scope = team_leader_scope(db, user)
+    code = (warehouse_code or "").strip().upper()
+    if scope is not None and code in scope["warehouses"]:
+        if db.scalar(select(Warehouse.code).where(Warehouse.code == code)) is None:
+            raise HTTPException(400, "Unknown warehouse")
+        return code
+    return require_warehouse_scope(db, user, warehouse_code)
+
+
+def require_team_member(db, user, employee_ids) -> None:
+    """A team leader acts only for the people placed on their work packages."""
+    scope = team_leader_scope(db, user)
+    if scope is None:
+        return
+    outside = set(employee_ids) - scope["employee_ids"]
+    if outside:
+        raise HTTPException(403, "只能操作派驻到你负责工作包的人员")
 
 
 def approval_types(user) -> set[str]:

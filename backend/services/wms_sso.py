@@ -55,8 +55,8 @@ def access_for(db: Session, user: User, inst: WmsInstance) -> tuple[Optional[str
     if user.role == "admin":
         return "admin", None
     if inst.warehouse_code:
-        from backend.services.access import effective_warehouse_codes
-        visible = effective_warehouse_codes(db, user)
+        from backend.services.access import site_warehouse_codes
+        visible = site_warehouse_codes(db, user)  # a team leader works at their packages' sites
         if visible is not None and inst.warehouse_code not in visible:
             return None, None
     if user.role in WMS_ADMIN_ROLES:
