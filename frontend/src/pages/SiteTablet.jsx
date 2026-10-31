@@ -188,7 +188,7 @@ function JobDesk({ token, wh }) {
           {open.map(j => (
             <button key={j.id} className={`st-job r-${j.risk}${job?.id === j.id ? ' on' : ''}`} onClick={() => setJob(job?.id === j.id ? null : j)}>
               <div className="st-job-h"><b>{j.title}</b><span className={`mj-tag ${RISK[j.risk]?.[1] || ''}`}>{RISK[j.risk]?.[0] || j.status}</span></div>
-              <div className="tm">{[j.reference_no, j.client].filter(Boolean).join(' · ')}</div>
+              <div className="tm">{[j.package_no, j.reference_no, j.client].filter(Boolean).join(' · ')}</div>
               <JobBars job={j} />
               <div className="tm"><Users size={12} /> {j.crew_working || 0} 人在做</div>
             </button>

@@ -635,6 +635,8 @@ def create_staff_scope_assignment(
     _audit_scope(db, user, "staffing.scope.create", assignment)
     _commit(db)
     db.refresh(assignment)
+    from backend.services.wms_sso import revoke_lost
+    revoke_lost(db, db.get(User, assignment.user_id))  # a narrower scope ends client-WMS access it no longer covers
     return _scope_payload(db, assignment)
 
 
@@ -671,6 +673,8 @@ def update_staff_scope_assignment(
     _audit_scope(db, user, "staffing.scope.update", assignment)
     _commit(db)
     db.refresh(assignment)
+    from backend.services.wms_sso import revoke_lost
+    revoke_lost(db, db.get(User, assignment.user_id))  # a narrower scope ends client-WMS access it no longer covers
     return _scope_payload(db, assignment)
 
 

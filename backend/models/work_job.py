@@ -27,6 +27,9 @@ class WorkJob(Base):
     op_label: Mapped[str] = mapped_column(String(100), nullable=False, default="")
     title: Mapped[str] = mapped_column(String(160), nullable=False)
     reference_no: Mapped[Optional[str]] = mapped_column(String(120))
+    # which client contract's work package this belongs to: ties the job to the customer and limits a
+    # team leader to their own package's jobs (None = site work not tied to one package)
+    work_package_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("work_packages.id"), nullable=True, index=True)
     # manual = created by the site manager; wms = our WMS; client = a client's system
     source: Mapped[str] = mapped_column(String(20), nullable=False, default="manual")
     external_ref: Mapped[Optional[str]] = mapped_column(String(120))
@@ -86,6 +89,7 @@ class LiveIssue(Base):
     detail: Mapped[Optional[str]] = mapped_column(String(500))
     person: Mapped[Optional[str]] = mapped_column(String(100))  # hidden in screen mode
     job_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    employee_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # problems about one person (no screen display)
     # open → acked → resolved; auto_closed when the cause disappears
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
     owner: Mapped[Optional[str]] = mapped_column(String(100))

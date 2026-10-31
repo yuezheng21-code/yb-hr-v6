@@ -345,5 +345,111 @@ class LiveWorkTests(unittest.TestCase):
             badges.employee_by_badge(self.db, mine["badge_code"])
 
 
+    def _package(self, no, warehouse, employee_ids):
+        from datetime import date
+        from backend.models.domain import CustomerContract, WorkAssignment, WorkPackage
+        from backend.models.finance import Customer
+        customer = Customer(name=f"Kunde {no}")
+        self.db.add(customer)
+        self.db.flush()
+        contract = CustomerContract(contract_no=f"C-{no}", customer_id=customer.id, title=no, delivery_model="werkvertrag", effective_from=date(2026, 1, 1))
+        self.db.add(contract)
+        self.db.flush()
+        pkg = WorkPackage(package_no=no, customer_contract_id=contract.id, customer_id=customer.id, warehouse_code=warehouse, name=no,
+                          delivery_model="werkvertrag", effective_from=date(2026, 1, 1))
+        self.db.add(pkg)
+        self.db.flush()
+        for eid in employee_ids:
+            self.db.add(WorkAssignment(employee_id=eid, work_package_id=pkg.id, warehouse_code=warehouse, effective_from=date(2026, 1, 1)))
+        self.db.commit()
+        return pkg
+
+    def test_team_leader_runs_the_site_of_their_package_for_their_people_only(self):
+        from datetime import date
+        from backend.models.domain import StaffScopeAssignment
+        from backend.routers import badges
+        from backend.services.access import effective_warehouse_codes, site_warehouse_codes
+        temu = self._package("WP-TEMU", "W1", [self.e1.id])      # Ann on TEMU
+        other = self._package("WP-OTHER", "W1", [self.e2.id])    # Ben on another client's package
+        leader = User(username="lead", password_hash="x", display_name="Leader Tom", role="team_leader")
+        self.db.add(leader)
+        self.db.flush()
+        self.db.add(StaffScopeAssignment(user_id=leader.id, staff_role="team_leader", scope_type="work_package", work_package_id=temu.id,
+                                         effective_from=date(2026, 1, 1), status="active", granted_by_user_id=self.mgr.id))
+        self.db.commit()
+        # data scope stays the package, the site scope is the package's warehouse
+        self.assertEqual((effective_warehouse_codes(self.db, leader), site_warehouse_codes(self.db, leader)), (set(), {"W1"}))
+        self.assertEqual([p["name"] for p in wj.site_people("W1", leader, self.db)], ["Ann"])
+        self.assertEqual([p["id"] for p in wj.site_packages("W1", leader, self.db)], [temu.id])
+        # roll call and badges: only his people
+        clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e1.id], clock_type="in"), leader, self.db)
+        with self.assertRaises(HTTPException):
+            clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e2.id], clock_type="in"), leader, self.db)
+        self.assertEqual([r["name"] for r in badges.badge_list("W1", leader, self.db)], ["Ann"])
+        with self.assertRaises(HTTPException):
+            badges.print_cards(badges.CardsIn(employee_ids=[self.e2.id]), leader, self.db)
+        # a job he creates belongs to his package (picked automatically); he cannot put Ben on it
+        job = wj.create_job(wj.JobIn(warehouse_code="W1", title="TEMU 打包", operation_type_id=self.op.id), leader, self.db)
+        self.assertEqual(self.db.get(WorkJob, job["id"]).work_package_id, temu.id)
+        with self.assertRaises(HTTPException):
+            wj.assign(job["id"], wj.AssignIn(employee_ids=[self.e2.id]), leader, self.db)
+        wj.crew(job["id"], wj.CrewIn(action="start", employee_ids=[self.e1.id]), leader, self.db)
+        # the other package's job is not his: not listed, not on his board, cannot be run
+        theirs = wj.create_job(wj.JobIn(warehouse_code="W1", title="别家卸柜", work_package_id=other.id), self.mgr, self.db)
+        self.assertEqual([j["id"] for j in wj.list_jobs("W1", "active", 1, leader, self.db)], [job["id"]])
+        board = wj.live_board(None, leader, self.db)["warehouses"]
+        self.assertEqual([j["id"] for w in board for j in w["jobs"]], [job["id"]])
+        with self.assertRaises(HTTPException):
+            wj.crew(theirs["id"], wj.CrewIn(action="start", employee_ids=[self.e1.id]), leader, self.db)
+        with self.assertRaises(HTTPException):
+            wj.create_job(wj.JobIn(warehouse_code="W1", title="x", work_package_id=other.id), leader, self.db)
+        # the site manager still sees everything at the site
+        self.assertEqual(len(wj.list_jobs("W1", "active", 1, self.mgr, self.db)), 2)
+        # contracts do not mix: Ben (other package) cannot be put on the TEMU job, even by the manager,
+        # and cannot pick it himself; Ann cannot pick the other client's job
+        with self.assertRaises(HTTPException):
+            wj.assign(job["id"], wj.AssignIn(employee_ids=[self.e2.id]), self.mgr, self.db)
+        self.db.get(WorkJob, job["id"]).self_pick = True
+        self.db.get(WorkJob, theirs["id"]).self_pick = True
+        self.db.commit()
+        self.scan(self.u2)
+        self.assertEqual([j["id"] for j in wj.my_jobs(self.u2, self.db)["jobs"]], [theirs["id"]])
+        with self.assertRaises(HTTPException):
+            wj.start(job["id"], self.u2, self.db)
+        # the pay record of the TEMU job points to its contract and Ann's placement
+        from backend.models.domain import WorkAssignment
+        wj.crew(job["id"], wj.CrewIn(action="qty", employee_ids=[self.e1.id], qty=50), leader, self.db)
+        wj.close_job(job["id"], leader, self.db)
+        log = self.db.scalar(select(OperationLog).where(OperationLog.employee_id == self.e1.id))
+        placed = self.db.scalar(select(WorkAssignment).where(WorkAssignment.employee_id == self.e1.id))
+        self.assertEqual((log.work_package_id, log.work_assignment_id), (temu.id, placed.id))
+
+
+    def test_alerts_reach_appointed_site_leads(self):
+        from datetime import date
+        from backend.models.domain import StaffScopeAssignment
+        from backend.models.work_job import LiveIssue
+        from backend.services.live_issues import site_leads
+        temu = self._package("WP-T", "W1", [self.e1.id])
+        other = self._package("WP-O", "W1", [self.e2.id])
+        wm = User(username="wm", password_hash="x", display_name="Site Manager W1", role="warehouse_manager")  # appointed, no binding
+        tl = User(username="tl", password_hash="x", display_name="TEMU Leader", role="team_leader")
+        wm2 = User(username="wm2", password_hash="x", display_name="Other site", role="warehouse_manager", bound_warehouse="W2")
+        self.db.add_all([wm, tl, wm2])
+        self.db.flush()
+        self.db.add_all([StaffScopeAssignment(user_id=wm.id, staff_role="warehouse_manager", scope_type="warehouse", warehouse_code="W1",
+                                              effective_from=date(2026, 1, 1), status="active", granted_by_user_id=self.mgr.id),
+                         StaffScopeAssignment(user_id=tl.id, staff_role="team_leader", scope_type="work_package", work_package_id=temu.id,
+                                              effective_from=date(2026, 1, 1), status="active", granted_by_user_id=self.mgr.id)])
+        self.db.commit()
+        mine = wj.create_job(wj.JobIn(warehouse_code="W1", title="TEMU", work_package_id=temu.id), self.mgr, self.db)
+        theirs = wj.create_job(wj.JobIn(warehouse_code="W1", title="Other", work_package_id=other.id), self.mgr, self.db)
+        about = lambda job_id=None, employee_id=None: LiveIssue(key="k", category="job_overdue", severity="bad", warehouse_code="W1",
+                                                                title="t", job_id=job_id, employee_id=employee_id)  # noqa: E731
+        self.assertEqual({u.username for u in site_leads(self.db, about(job_id=mine["id"]))}, {"wm", "tl"})
+        self.assertEqual({u.username for u in site_leads(self.db, about(job_id=theirs["id"]))}, {"wm"})
+        self.assertEqual({u.username for u in site_leads(self.db, about(employee_id=self.e1.id))}, {"wm", "tl"})
+
+
 if __name__ == "__main__":
     unittest.main()

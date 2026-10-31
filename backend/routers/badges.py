@@ -21,8 +21,8 @@ from backend.middleware.auth import get_current_user
 from backend.models.audit_log import AuditLog
 from backend.models.employee import Employee
 from backend.models.user import User
-from backend.routers.clock import _assigned_warehouse_codes, _resolve_employee
-from backend.services.access import effective_warehouse_codes, require_warehouse_scope
+from backend.routers.clock import _resolve_employee, employee_site_codes
+from backend.services.access import require_site_scope, require_team_member, site_warehouse_codes, team_leader_scope
 
 router = APIRouter(prefix="/api/v1/badges", tags=["badges"])
 
@@ -65,9 +65,10 @@ def _staff(user: User) -> None:
 
 
 def _in_scope(db: Session, user: User, employee: Employee) -> None:
-    visible = effective_warehouse_codes(db, user)
-    if visible is not None and not (_assigned_warehouse_codes(employee) & set(visible)):
+    visible = site_warehouse_codes(db, user)
+    if visible is not None and not (employee_site_codes(db, employee) & set(visible)):
         raise HTTPException(403, f"{employee.name} 不在你负责的仓库")
+    require_team_member(db, user, [employee.id])
 
 
 def card(e: Employee) -> dict:
@@ -92,9 +93,10 @@ def _issue(db: Session, e: Employee) -> None:
 def badge_list(warehouse_code: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Who at this site has a badge (and which card number), who still needs one."""
     _staff(user)
-    code = require_warehouse_scope(db, user, warehouse_code)
+    code = require_site_scope(db, user, warehouse_code)
+    scope = team_leader_scope(db, user)
     rows = [e for e in db.scalars(select(Employee).where(Employee.status == "active").order_by(Employee.name)).all()
-            if code in _assigned_warehouse_codes(e)]
+            if code in employee_site_codes(db, e) and (scope is None or e.id in scope["employee_ids"])]
     return [{"employee_id": e.id, "name": e.name, "emp_no": e.emp_no, "has_badge": bool(e.badge_code),
              "badge_seq": e.badge_seq, "issued_at": e.badge_issued_at.isoformat() if e.badge_issued_at else None} for e in rows]
 
@@ -152,9 +154,10 @@ def resolve(warehouse_code: str, badge: str = Query(min_length=1, max_length=80)
             db: Session = Depends(get_db)):
     """Site tablet: whose badge is this, and are they at work here today."""
     _staff(user)
-    code = require_warehouse_scope(db, user, warehouse_code)
+    code = require_site_scope(db, user, warehouse_code)
     e = employee_by_badge(db, badge)
-    if code not in _assigned_warehouse_codes(e):
+    require_team_member(db, user, [e.id])
+    if code not in employee_site_codes(db, e):
         raise HTTPException(403, f"{e.name} 没有被分配到 {code}")
     from backend.routers.work_jobs import _on_site
     clock = _on_site(db, e)

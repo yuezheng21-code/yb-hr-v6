@@ -9,7 +9,7 @@ import BadgeCards from '../components/BadgeCards.jsx';
 import CameraScanButton from '../components/CameraScanButton.jsx';
 
 const RISK = { overdue: ['已超时', 'bad'], risk: ['有风险', 'warn'], stalled: ['停滞', 'warn'], waiting: ['待开工', ''], ok: ['进行中', 'ok'], done: ['完成', 'ok'], late: ['超时完成', 'bad'], cancelled: ['已取消', ''] };
-const EMPTY = { operation_type_id: '', title: '', reference_no: '', client: '', planned_qty: '', unit: '', sla_minutes: '', due_at: '', self_pick: true, employee_ids: [] };
+const EMPTY = { operation_type_id: '', title: '', reference_no: '', client: '', planned_qty: '', unit: '', sla_minutes: '', due_at: '', self_pick: true, work_package_id: '', employee_ids: [] };
 
 /** 现场派工: the site manager creates jobs, assigns workers and watches each crew; also prints the clock-in QR. */
 export default function SiteDispatch({ token }) {
@@ -17,6 +17,7 @@ export default function SiteDispatch({ token }) {
   const [warehouses, setWarehouses] = useState([]);
   const [wh, setWh] = useState('');
   const [types, setTypes] = useState([]);
+  const [packages, setPackages] = useState([]);
   const [people, setPeople] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [form, setForm] = useState(EMPTY);
@@ -37,6 +38,9 @@ export default function SiteDispatch({ token }) {
     api(`/api/v1/work-jobs?warehouse_code=${encodeURIComponent(wh)}${showDone ? '&status=done&days=14' : ''}`, { token }).then(setJobs).catch(e => toast(e.message, 'err'));
   }, [wh, token, showDone]);
   useEffect(() => { load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
+  useEffect(() => {
+    if (wh) api(`/api/v1/work-jobs/packages?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setPackages).catch(() => setPackages([]));
+  }, [wh, token]);
   const loadPeople = useCallback(() => { if (wh) api(`/api/v1/work-jobs/people?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setPeople).catch(() => setPeople([])); }, [wh, token]);
   useEffect(() => { loadPeople(); setPicked([]); }, [loadPeople]);
   const loadQr = useCallback(() => wh && api(`/api/v1/clock/qr-codes?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setQrs).catch(() => {}), [wh, token]);
@@ -52,6 +56,7 @@ export default function SiteDispatch({ token }) {
         reference_no: form.reference_no || null, client: form.client || null, planned_qty: form.planned_qty ? Number(form.planned_qty) : null,
         unit: form.unit, sla_minutes: form.sla_minutes ? Number(form.sla_minutes) : null, due_at: form.due_at || null,
         self_pick: form.self_pick, employee_ids: form.employee_ids.map(Number),
+        work_package_id: form.work_package_id ? Number(form.work_package_id) : null,
       } });
       setForm(EMPTY);
       toast('任务已创建，工人手机上可以看到', 'ok');
@@ -163,6 +168,9 @@ export default function SiteDispatch({ token }) {
             <option value="">— 不选（只记时间）—</option>{siteTypes.map(t => <option key={t.id} value={t.id}>{t.name}{t.sla_minutes ? ` · 时效 ${t.sla_minutes} 分` : ''}</option>)}</select></label>
           <label>任务名称<input className="mz-input" value={form.title} placeholder={selectedType ? `默认：${selectedType.name} + 单号` : '如 TEMU 出库打包'} onChange={e => set('title', e.target.value)} /></label>
           <label>柜号 / 单号<span className="sd-scan"><input className="mz-input" value={form.reference_no} onChange={e => set('reference_no', e.target.value)} /><CameraScanButton title="扫柜号 / 单号" onScan={v => set('reference_no', v)} /></span></label>
+          <label>工作包（客户合同）<select className="mz-select" value={form.work_package_id} onChange={e => set('work_package_id', e.target.value)}>
+            <option value="">{packages.length === 1 ? '— 只有一个，自动选 —' : '— 不属于某个合同 —'}</option>
+            {packages.map(p => <option key={p.id} value={p.id}>{p.package_no} · {p.name}</option>)}</select></label>
           <label>客户<input className="mz-input" value={form.client} onChange={e => set('client', e.target.value)} /></label>
           <label>计划数量<input className="mz-input" type="number" min="0" value={form.planned_qty} onChange={e => set('planned_qty', e.target.value)} /></label>
           <label>单位<input className="mz-input" value={form.unit} placeholder="箱 / 托 / 件" onChange={e => set('unit', e.target.value)} /></label>
@@ -198,7 +206,7 @@ export default function SiteDispatch({ token }) {
         {jobs.map(j => (
           <div key={j.id} id={`sd-job-${j.id}`} className={`mz-card sd-job risk-${j.risk}`}>
             <div className="ab" style={{ justifyContent: 'space-between', gap: 8 }}>
-              <div><b>{j.title}</b><div className="tm">{[j.op_label, j.reference_no, j.client, j.job_no].filter(Boolean).join(' · ')}</div></div>
+              <div><b>{j.title}</b><div className="tm">{[j.package_no, j.op_label, j.reference_no, j.client, j.job_no].filter(Boolean).join(' · ')}</div></div>
               <span className={`mj-tag ${RISK[j.risk]?.[1] || ''}`}>{RISK[j.risk]?.[0] || j.status}</span>
             </div>
             <JobBars job={j} />

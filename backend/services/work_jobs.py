@@ -76,6 +76,14 @@ def expected_minutes(db: Session, job: WorkJob, crew: int) -> Optional[float]:
     return float(job.planned_qty) / (float(op.standard_uph) * max(1, crew)) * 60
 
 
+def _package_no(db, package_id):
+    if not package_id:
+        return None
+    from backend.models.domain import WorkPackage
+    package = db.get(WorkPackage, package_id)
+    return f"{package.package_no} · {package.name}" if package else None
+
+
 def job_view(db: Session, job: WorkJob, now: Optional[datetime] = None, *, with_names: bool = False) -> dict:
     """Progress, time used against the limit and a risk level. Names only for managers, never for the big screen."""
     from backend.models.employee import Employee
@@ -119,6 +127,7 @@ def job_view(db: Session, job: WorkJob, now: Optional[datetime] = None, *, with_
         "id": job.id, "job_no": job.job_no, "warehouse_code": job.warehouse_code, "client": job.client,
         "operation_type_id": job.operation_type_id, "op_label": job.op_label, "title": job.title,
         "reference_no": job.reference_no, "source": job.source, "external_ref": job.external_ref,
+        "work_package_id": job.work_package_id, "package_no": _package_no(db, job.work_package_id),
         "planned_qty": planned, "done_qty": done, "unit": job.unit, "status": job.status,
         "sla_minutes": job.sla_minutes, "due_at": due.isoformat() + "Z" if due else None,
         "self_pick": job.self_pick, "created_at": job.created_at.isoformat() + "Z" if job.created_at else None,

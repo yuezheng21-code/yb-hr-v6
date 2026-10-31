@@ -19,8 +19,9 @@ from backend.models.operation import OperationLog, OperationType
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.models.work_job import LiveIssue, WorkJob, WorkJobMember, WorkSession
-from backend.routers.clock import OPERATIONAL_TIMEZONE, _assigned_warehouse_codes, _open_previous_day_in, _resolve_employee
-from backend.services.access import effective_warehouse_codes, require_warehouse_scope
+from backend.routers.clock import OPERATIONAL_TIMEZONE, _open_previous_day_in, _resolve_employee, employee_site_codes
+from backend.services.access import (require_site_scope, require_team_member, require_warehouse_scope, site_warehouse_codes,
+                                     team_leader_scope)
 from backend.services.live_issues import invalidate
 from backend.services.work_jobs import (PAUSE_REASONS, end_open_sessions, job_view, open_sessions, refresh_status,
                                         to_decimal, utcnow, worked_hours)
@@ -48,13 +49,56 @@ def _job(db: Session, job_id: int, lock: bool = False) -> WorkJob:
     return job
 
 
-def _employees_for(db: Session, warehouse_code: str, ids: list[int]) -> list[Employee]:
+def _job_for(db: Session, user: User, job_id: int, lock: bool = False) -> WorkJob:
+    """A job this account may run: its site in scope, and for a team leader one of their work packages."""
+    job = _job(db, job_id, lock=lock)
+    require_site_scope(db, user, job.warehouse_code)
+    scope = team_leader_scope(db, user)
+    if scope is not None and job.work_package_id not in scope["packages"]:
+        raise HTTPException(403, "这个任务不属于你负责的工作包")
+    return job
+
+
+def _team_filter(db: Session, user: User):
+    """(job filter, person filter) for lists and boards; both accept everything except for a team leader."""
+    scope = team_leader_scope(db, user)
+    if scope is None:
+        return (lambda job: True), (lambda employee_id: True)
+    return (lambda job: job.work_package_id in scope["packages"]), (lambda employee_id: employee_id in scope["employee_ids"])
+
+
+def placement(db: Session, employee_id: int, package_id: Optional[int]):
+    """The person's current placement (驻场编制) on this work package, or None."""
+    from backend.models.domain import WorkAssignment
+    if not package_id:
+        return None
+    today = datetime.now(OPERATIONAL_TIMEZONE).date()
+    return db.scalar(select(WorkAssignment).where(
+        WorkAssignment.employee_id == employee_id, WorkAssignment.work_package_id == package_id,
+        WorkAssignment.status.in_(["planned", "active"]), WorkAssignment.effective_from <= today,
+        (WorkAssignment.effective_until.is_(None)) | (WorkAssignment.effective_until >= today)).order_by(WorkAssignment.id.desc()))
+
+
+def _require_placed(db: Session, people, package_id: Optional[int]) -> None:
+    """Work under a client contract is done by the people placed on it (AÜG and Werkvertrag must not mix)."""
+    if not package_id:
+        return
+    missing = [e.name for e in people if placement(db, e.id, package_id) is None]
+    if missing:
+        raise HTTPException(400, f"{'、'.join(missing)} 没有派驻到这个任务的工作包，请先在「驻场编制」里派驻")
+
+
+def _employees_for(db: Session, warehouse_code: str, ids: list[int], user: Optional[User] = None,
+                   package_id: Optional[int] = None) -> list[Employee]:
+    if user is not None:
+        require_team_member(db, user, ids)
     people = db.scalars(select(Employee).where(Employee.id.in_(ids or [-1]), Employee.status == "active")).all()
     if len(people) != len(set(ids)):
         raise HTTPException(404, "有员工不存在或已停用")
     for e in people:
-        if warehouse_code not in _assigned_warehouse_codes(e):
-            raise HTTPException(400, f"{e.name} 未分配到仓库 {warehouse_code}")
+        if warehouse_code not in employee_site_codes(db, e):
+            raise HTTPException(400, f"{e.name} 未分配到仓库 {warehouse_code}，也没有派驻到这里的工作包")
+    _require_placed(db, people, package_id)
     return list(people)
 
 
@@ -71,10 +115,11 @@ def _assign(db: Session, job: WorkJob, people: list[Employee], by: Optional[str]
 def site_people(warehouse_code: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Who can be assigned at this site, with today's attendance: name and number only (no personnel data)."""
     _dispatcher(user)
-    code = require_warehouse_scope(db, user, warehouse_code)
+    code = require_site_scope(db, user, warehouse_code)
+    _, person_ok = _team_filter(db, user)
     out = []
     for e in db.scalars(select(Employee).where(Employee.status == "active").order_by(Employee.name)).all():
-        if code not in _assigned_warehouse_codes(e):
+        if code not in employee_site_codes(db, e) or not person_ok(e.id):
             continue
         clock = _on_site(db, e)
         out.append({"id": e.id, "name": e.name, "emp_no": e.emp_no, "source_type": e.source_type,
@@ -95,12 +140,48 @@ class JobIn(BaseModel):
     due_at: Optional[datetime] = None
     self_pick: bool = True
     employee_ids: list[int] = []
+    work_package_id: Optional[int] = None  # the client contract's work package; a team leader's jobs always have one
+
+
+def _package_for_job(db: Session, user: User, code: str, package_id: Optional[int]) -> Optional[int]:
+    """The job's work package must be at the job's site; a team leader must use one of theirs (picked
+    automatically when they have only one there)."""
+    from backend.models.domain import WorkPackage
+    scope = team_leader_scope(db, user)
+    if scope is not None and package_id is None:
+        mine = [pid for pid in scope["packages"] if (db.get(WorkPackage, pid).warehouse_code or "").upper() == code]
+        if len(mine) != 1:
+            raise HTTPException(400, "请选择这个任务属于你负责的哪个工作包")
+        package_id = mine[0]
+    if package_id is None:
+        return None
+    package = db.get(WorkPackage, package_id)
+    if package is None or (package.warehouse_code or "").upper() != code:
+        raise HTTPException(400, "工作包不存在或不在这个仓库")
+    if package.status in ("completed", "cancelled"):
+        raise HTTPException(409, "这个工作包已结束，不能再建任务")
+    if scope is not None and package_id not in scope["packages"]:
+        raise HTTPException(403, "这个工作包不是你负责的")
+    return package_id
+
+
+@router.get("/packages")
+def site_packages(warehouse_code: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Work packages done at this site (a team leader: only theirs), to tie a job to its client contract."""
+    from backend.models.domain import WorkPackage
+    _dispatcher(user)
+    code = require_site_scope(db, user, warehouse_code)
+    scope = team_leader_scope(db, user)
+    rows = db.scalars(select(WorkPackage).where(func.upper(WorkPackage.warehouse_code) == code).order_by(WorkPackage.package_no)).all()
+    return [{"id": p.id, "package_no": p.package_no, "name": p.name} for p in rows
+            if (scope is None or p.id in scope["packages"]) and p.status not in ("completed", "cancelled")]
 
 
 @router.post("", status_code=201)
 def create_job(body: JobIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _dispatcher(user)
-    code = require_warehouse_scope(db, user, body.warehouse_code)
+    code = require_site_scope(db, user, body.warehouse_code)
+    package_id = _package_for_job(db, user, code, body.work_package_id)
     op = db.get(OperationType, body.operation_type_id) if body.operation_type_id else None
     if body.operation_type_id and (op is None or not op.is_active):
         raise HTTPException(400, "作业类型不存在或已停用")
@@ -113,8 +194,8 @@ def create_job(body: JobIn, user: User = Depends(get_current_user), db: Session 
     if body.due_at:  # a time without zone is warehouse local time; stored as UTC
         local = body.due_at if body.due_at.tzinfo else body.due_at.replace(tzinfo=OPERATIONAL_TIMEZONE)
         due = local.astimezone(timezone.utc).replace(tzinfo=None)
-    people = _employees_for(db, code, body.employee_ids)
-    job = WorkJob(job_no=f"JOB-{secrets.token_hex(4).upper()}", warehouse_code=code, client=body.client or (op.client if op else None),
+    people = _employees_for(db, code, body.employee_ids, user, package_id)
+    job = WorkJob(work_package_id=package_id, job_no=f"JOB-{secrets.token_hex(4).upper()}", warehouse_code=code, client=body.client or (op.client if op else None),
                   operation_type_id=op.id if op else None, op_label=op.name if op else "", title=title,
                   reference_no=(body.reference_no or "").strip() or None, source="manual", planned_qty=body.planned_qty,
                   unit=body.unit or (op.unit if op and op.unit else ""), sla_minutes=body.sla_minutes, due_at=due,
@@ -133,8 +214,11 @@ def list_jobs(warehouse_code: str, status: str = Query("active"), days: int = Qu
     """Jobs of one warehouse for the site manager: active (not finished), or those finished in the last
     `days` days (so a finished job can still be checked and corrected)."""
     _dispatcher(user)
-    code = require_warehouse_scope(db, user, warehouse_code)
+    code = require_site_scope(db, user, warehouse_code)
     stmt = select(WorkJob).where(WorkJob.warehouse_code == code)
+    scope = team_leader_scope(db, user)
+    if scope is not None:
+        stmt = stmt.where(WorkJob.work_package_id.in_(scope["packages"] or [-1]))
     if status == "active":
         stmt = stmt.where(WorkJob.status.in_(["open", "in_progress", "paused"]))
     else:
@@ -150,11 +234,10 @@ class AssignIn(BaseModel):
 @router.post("/{job_id}/assign")
 def assign(job_id: int, body: AssignIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _dispatcher(user)
-    job = _job(db, job_id, lock=True)
-    require_warehouse_scope(db, user, job.warehouse_code)
+    job = _job_for(db, user, job_id, lock=True)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
-    _assign(db, job, _employees_for(db, job.warehouse_code, body.employee_ids), _actor(user))
+    _assign(db, job, _employees_for(db, job.warehouse_code, body.employee_ids, user, job.work_package_id), _actor(user))
     db.commit()
     invalidate()
     return job_view(db, job, with_names=True)
@@ -163,8 +246,7 @@ def assign(job_id: int, body: AssignIn, user: User = Depends(get_current_user), 
 @router.post("/{job_id}/unassign/{employee_id}")
 def unassign(job_id: int, employee_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _dispatcher(user)
-    job = _job(db, job_id, lock=True)
-    require_warehouse_scope(db, user, job.warehouse_code)
+    job = _job_for(db, user, job_id, lock=True)
     for s in open_sessions(db, employee_id=employee_id, job_id=job.id):
         s.ended_at, s.end_kind = utcnow(), "closed"
     m = db.scalar(select(WorkJobMember).where(WorkJobMember.job_id == job.id, WorkJobMember.employee_id == employee_id))
@@ -184,8 +266,7 @@ class CancelIn(BaseModel):
 @router.post("/{job_id}/cancel")
 def cancel(job_id: int, body: CancelIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _dispatcher(user)
-    job = _job(db, job_id, lock=True)
-    require_warehouse_scope(db, user, job.warehouse_code)
+    job = _job_for(db, user, job_id, lock=True)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
     for s in open_sessions(db, job_id=job.id):
@@ -247,6 +328,11 @@ def _write_logs(db: Session, job: WorkJob, user: Optional[User], actor: str) -> 
                            hours=round(hours, 2), ref_no=job.reference_no or job.job_no, warehouse_code=job.warehouse_code,
                            client=job.client, user_name=actor, source="work_job",
                            notes=f"作业任务 {job.job_no} {job.title}")
+        # ties the pay record to the client contract and the person's placement (settlement, customer billing)
+        placed = placement(db, employee_id, job.work_package_id)
+        log.work_package_id = job.work_package_id
+        log.work_assignment_id = placed.id if placed else None
+        db.flush()
         ensure_operation_verification_cases(db, log, created_by=user.id if user else None)
     for log in existing.values():
         log.qty, log.hours, log.status = 0, 0, "rejected"
@@ -259,8 +345,7 @@ def _write_logs(db: Session, job: WorkJob, user: Optional[User], actor: str) -> 
 def close_job(job_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Manager closes a job (e.g. the last worker forgot)."""
     _dispatcher(user)
-    job = _job(db, job_id, lock=True)
-    require_warehouse_scope(db, user, job.warehouse_code)
+    job = _job_for(db, user, job_id, lock=True)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
     _complete(db, job, user)
@@ -275,8 +360,7 @@ def close_job(job_id: int, user: User = Depends(get_current_user), db: Session =
 def job_sessions(job_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Every work period on the job (who, from, to, quantity) for checking and correcting."""
     _dispatcher(user)
-    job = _job(db, job_id)
-    require_warehouse_scope(db, user, job.warehouse_code)
+    job = _job_for(db, user, job_id)
     names = {e.id: e.name for e in db.scalars(select(Employee).join(WorkSession, WorkSession.employee_id == Employee.id)
                                                .where(WorkSession.job_id == job.id)).all()}
     local = lambda dt: dt.replace(tzinfo=timezone.utc).astimezone(OPERATIONAL_TIMEZONE).strftime("%H:%M") if dt else None  # noqa: E731
@@ -308,8 +392,7 @@ def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_u
     confirmed record is corrected in 作业记录, where its approval is undone)."""
     from backend.models.audit_log import AuditLog
     _dispatcher(user)
-    job = _job(db, job_id, lock=True)
-    require_warehouse_scope(db, user, job.warehouse_code)
+    job = _job_for(db, user, job_id, lock=True)
     logs = _job_logs(db, job) if job.status == "done" else []
     if any(l.status == "confirmed" for l in logs):
         raise HTTPException(409, "这个任务的作业记录已确认，请在「作业记录」里更正（需管理员或经理）")
@@ -450,7 +533,8 @@ def my_jobs(user: User = Depends(get_current_user), db: Session = Depends(get_db
     mine = {m.job_id for m in db.scalars(select(WorkJobMember).where(WorkJobMember.employee_id == employee.id)).all()}
     stmt = select(WorkJob).where(WorkJob.status.in_(["open", "in_progress", "paused"]))
     jobs = [j for j in db.scalars(stmt.order_by(WorkJob.created_at)).all()
-            if j.id in mine or (clock and j.self_pick and j.warehouse_code == clock.warehouse_code)]
+            if j.id in mine or (clock and j.self_pick and j.warehouse_code == clock.warehouse_code
+                                and (not j.work_package_id or placement(db, employee.id, j.work_package_id)))]
     active = db.scalar(select(WorkSession).where(WorkSession.employee_id == employee.id, WorkSession.ended_at.is_(None)))
     now = utcnow()
     return {"on_site": {"warehouse_code": clock.warehouse_code, "since": clock.clock_time} if clock else None,
@@ -476,6 +560,8 @@ def start(job_id: int, user: User = Depends(get_current_user), db: Session = Dep
     if not member:
         if not job.self_pick:
             raise HTTPException(403, "这个任务需要驻仓经理分配")
+        if job.work_package_id and placement(db, employee.id, job.work_package_id) is None:
+            raise HTTPException(403, "这个任务属于别的客户合同，你没有派驻在这里")
         db.add(WorkJobMember(job_id=job.id, employee_id=employee.id, assigned_by=None))
     current = open_sessions(db, employee_id=employee.id)
     if any(s.job_id == job.id for s in current):
@@ -597,8 +683,11 @@ def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: 
     Every worker must have attendance at this site today (own clock-in or the leader's roll call);
     for a recorded period it must cover the whole period. Each worker is checked on their own."""
     _dispatcher(user)
-    job = _job(db, job_id, lock=True)
-    code = require_warehouse_scope(db, user, job.warehouse_code)
+    job = _job_for(db, user, job_id, lock=True)
+    code = job.warehouse_code
+    require_team_member(db, user, body.employee_ids)
+    if body.action in ("start", "record"):
+        _require_placed(db, db.scalars(select(Employee).where(Employee.id.in_(body.employee_ids))).all(), job.work_package_id)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
     if body.action == "pause" and body.reason not in PAUSE_REASONS:
@@ -691,7 +780,7 @@ def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_cu
     No names: the board can hang on a screen in the warehouse."""
     if user.role not in BOARD_ROLES:
         raise HTTPException(403, "无权查看实时作业看板")
-    visible = effective_warehouse_codes(db, user)
+    visible = site_warehouse_codes(db, user)
     codes = [w.code for w in db.scalars(select(Warehouse).where(Warehouse.status == "active").order_by(Warehouse.code)).all()
              if visible is None or w.code in visible]
     if warehouse_code:
@@ -732,6 +821,8 @@ def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_cu
             if started < slot_start + timedelta(minutes=10) and (ended is None or ended > slot_start):
                 pulse[code][i].add(emp_id)
     out = []
+    job_ok, _ = _team_filter(db, user)
+    jobs = [j for j in jobs if job_ok(j)]
     for code in codes:
         views = [job_view(db, j, now) for j in jobs if j.warehouse_code == code]
         active = [v for v in views if v["status"] in ("open", "in_progress", "paused")]
@@ -758,6 +849,18 @@ def _issue_dict(row: LiveIssue, screen: bool) -> dict:
             "closed_at": row.closed_at.isoformat() + "Z" if row.closed_at else None}
 
 
+def _issue_visible(db: Session, user: User, row: LiveIssue) -> bool:
+    """A team leader sees problems of their packages' jobs and of the people placed on them; site-wide
+    problems (data feed) stay with the site manager."""
+    scope = team_leader_scope(db, user)
+    if scope is None:
+        return True
+    if row.job_id:
+        job = db.get(WorkJob, row.job_id)
+        return bool(job and job.work_package_id in scope["packages"])
+    return row.employee_id in scope["employee_ids"]
+
+
 @router.get("/issues")
 def list_issues(status: str = Query("open"), screen: bool = False, user: User = Depends(get_current_user),
                 db: Session = Depends(get_db)):
@@ -766,14 +869,14 @@ def list_issues(status: str = Query("open"), screen: bool = False, user: User = 
     if user.role not in BOARD_ROLES:
         raise HTTPException(403, "无权查看问题监控")
     scan(db)
-    visible = effective_warehouse_codes(db, user)
+    visible = site_warehouse_codes(db, user)
     stmt = select(LiveIssue)
     if status == "open":
         stmt = stmt.where(LiveIssue.status.in_(["open", "acked"]))
     else:
         stmt = stmt.where(LiveIssue.status.in_(["resolved", "auto_closed"]), LiveIssue.closed_at >= utcnow() - timedelta(days=1))
     rows = [r for r in db.scalars(stmt.order_by(LiveIssue.first_seen.desc()).limit(500)).all()
-            if visible is None or r.warehouse_code in visible]
+            if (visible is None or r.warehouse_code in visible) and _issue_visible(db, user, r)]
     rank = {"bad": 0, "warn": 1}
     rows.sort(key=lambda r: (r.status != "open", rank.get(r.severity, 2), r.first_seen))
     return [_issue_dict(r, screen) for r in rows]
@@ -792,7 +895,7 @@ def act_on_issue(issue_id: int, body: IssueActionIn, user: User = Depends(get_cu
     if row is None:
         raise HTTPException(404, "问题不存在")
     if row.warehouse_code:
-        require_warehouse_scope(db, user, row.warehouse_code)
+        require_site_scope(db, user, row.warehouse_code)
     if row.status in ("resolved", "auto_closed"):
         raise HTTPException(409, "问题已关闭")
     now = utcnow()
@@ -828,7 +931,7 @@ def work_stats(date_from: Optional[date] = None, date_to: Optional[date] = None,
     date_from = date_from or date_to
     if date_from > date_to or (date_to - date_from).days > 92:
         raise HTTPException(400, "日期范围无效（最多 93 天）")
-    visible = effective_warehouse_codes(db, user)
+    visible = site_warehouse_codes(db, user)
     codes = None if visible is None else set(visible)
     if warehouse_code:
         code = warehouse_code.strip().upper()
@@ -840,11 +943,12 @@ def work_stats(date_from: Optional[date] = None, date_to: Optional[date] = None,
     local_day = lambda dt: dt.replace(tzinfo=timezone.utc).astimezone(OPERATIONAL_TIMEZONE).date().isoformat()  # noqa: E731
     in_scope = (lambda c: True) if codes is None else (lambda c: c in codes)  # noqa: E731
 
+    job_ok, person_ok = _team_filter(db, user)
     jobs = [j for j in db.scalars(select(WorkJob).where(WorkJob.status == "done", WorkJob.finished_at >= start, WorkJob.finished_at < end)).all()
-            if in_scope(j.warehouse_code)]
+            if in_scope(j.warehouse_code) and job_ok(j)]
     sessions = db.execute(select(WorkSession, WorkJob).join(WorkJob, WorkJob.id == WorkSession.job_id)
                           .where(WorkSession.started_at < end, (WorkSession.ended_at.is_(None)) | (WorkSession.ended_at > start))).all()
-    sessions = [(s, j) for s, j in sessions if in_scope(j.warehouse_code)]
+    sessions = [(s, j) for s, j in sessions if in_scope(j.warehouse_code) and job_ok(j)]
     now = utcnow()
     hours_of = lambda s: max(0.0, (min(s.ended_at or now, end) - max(s.started_at, start)).total_seconds() / 3600)  # noqa: E731
 
@@ -879,12 +983,12 @@ def work_stats(date_from: Optional[date] = None, date_to: Optional[date] = None,
             open_in[e.employee_id] = e
         elif e.employee_id in open_in:
             i = open_in.pop(e.employee_id)
-            if in_scope(i.warehouse_code) and date_from <= i.work_date <= date_to:
+            if in_scope(i.warehouse_code) and person_ok(i.employee_id) and date_from <= i.work_date <= date_to:
                 h = max(0.0, (_clock_utc(e) - _clock_utc(i)).total_seconds() / 3600)
                 by_wh.setdefault(i.warehouse_code, blank())["clock_hours"] += h
                 by_day.setdefault(i.work_date.isoformat(), blank())["clock_hours"] += h
     for i in open_in.values():
-        if in_scope(i.warehouse_code) and date_from <= i.work_date <= date_to:
+        if in_scope(i.warehouse_code) and person_ok(i.employee_id) and date_from <= i.work_date <= date_to:
             h = max(0.0, (now - _clock_utc(i)).total_seconds() / 3600)
             by_wh.setdefault(i.warehouse_code, blank())["clock_hours"] += h
             by_day.setdefault(i.work_date.isoformat(), blank())["clock_hours"] += h
