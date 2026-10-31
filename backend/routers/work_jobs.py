@@ -15,7 +15,7 @@ from backend.database import get_db
 from backend.middleware.auth import get_current_user
 from backend.models.clock import ClockEvent
 from backend.models.employee import Employee
-from backend.models.operation import OperationType
+from backend.models.operation import OperationLog, OperationType
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.models.work_job import LiveIssue, WorkJob, WorkJobMember, WorkSession
@@ -128,16 +128,17 @@ def create_job(body: JobIn, user: User = Depends(get_current_user), db: Session 
 
 
 @router.get("")
-def list_jobs(warehouse_code: str, status: str = Query("active"), user: User = Depends(get_current_user),
-              db: Session = Depends(get_db)):
-    """Jobs of one warehouse for the site manager: active (not finished) or today's finished ones."""
+def list_jobs(warehouse_code: str, status: str = Query("active"), days: int = Query(1, ge=1, le=31),
+              user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Jobs of one warehouse for the site manager: active (not finished), or those finished in the last
+    `days` days (so a finished job can still be checked and corrected)."""
     _dispatcher(user)
     code = require_warehouse_scope(db, user, warehouse_code)
     stmt = select(WorkJob).where(WorkJob.warehouse_code == code)
     if status == "active":
         stmt = stmt.where(WorkJob.status.in_(["open", "in_progress", "paused"]))
     else:
-        stmt = stmt.where(WorkJob.status.in_(["done", "cancelled"]), WorkJob.finished_at >= utcnow() - timedelta(days=1))
+        stmt = stmt.where(WorkJob.status.in_(["done", "cancelled"]), WorkJob.finished_at >= utcnow() - timedelta(days=days))
     now = utcnow()
     return [job_view(db, j, now, with_names=True) for j in db.scalars(stmt.order_by(WorkJob.created_at.desc()).limit(300)).all()]
 
@@ -203,14 +204,23 @@ class FinishIn(BaseModel):
 
 def _complete(db: Session, job: WorkJob, user: Optional[User], actor: Optional[str] = None) -> None:
     """Close the job; each worker gets one operation record (hours on the job, their quantity) for pay and performance."""
-    from backend.routers.operations import _new_log
-    from backend.services.ops_ingest import ensure_operation_verification_cases
     now = utcnow()
     for s in open_sessions(db, job_id=job.id):
         s.ended_at, s.end_kind = now, "closed"
     db.flush()
     actor = actor or _actor(user)
     job.status, job.finished_at, job.finished_by = "done", now, actor
+    _write_logs(db, job, user, actor)
+
+
+def _job_logs(db: Session, job: WorkJob) -> list[OperationLog]:
+    return db.scalars(select(OperationLog).where(OperationLog.source == "work_job",
+                                                 OperationLog.notes.like(f"作业任务 {job.job_no} %"))).all()
+
+
+def _write_logs(db: Session, job: WorkJob, user: Optional[User], actor: str) -> None:
+    from backend.routers.operations import _new_log
+    from backend.services.ops_ingest import ensure_operation_verification_cases
     op = db.get(OperationType, job.operation_type_id) if job.operation_type_id else None
     # WMS jobs: every scan already reaches HR as an operation record (/ops/ingest), so closing the
     # job must not create pay records a second time; it only closes the time on it.
@@ -220,15 +230,28 @@ def _complete(db: Session, job: WorkJob, user: Optional[User], actor: Optional[s
     reported = sum(q for _, q in shares.values())
     rest = max(0.0, float(job.done_qty or 0) - reported)
     total_hours = sum(h for h, _ in shares.values()) or 1.0
+    # one record per worker; a correction updates the existing records (the verification cases get
+    # a new revision) instead of deleting them, and zeroes the record of someone no longer on the job
+    existing = {l.employee_id: l for l in _job_logs(db, job)}
     for employee_id, (hours, qty) in shares.items():
         employee = db.get(Employee, employee_id)
         qty_total = round(qty + rest * hours / total_hours, 2)
         if not employee or (qty_total <= 0 and hours < 0.01):
             continue
-        log = _new_log(db, employee, op, work_date=job.started_at.date() if job.started_at else date.today(), qty=qty_total,
-                       hours=round(hours, 2), ref_no=job.reference_no or job.job_no, warehouse_code=job.warehouse_code,
-                       client=job.client, user_name=actor, source="work_job",
-                       notes=f"作业任务 {job.job_no} {job.title}")
+        log = existing.pop(employee_id, None)
+        if log is not None:
+            log.qty, log.hours, log.status = qty_total, round(hours, 2), "pending"
+            db.flush()
+        else:
+            log = _new_log(db, employee, op, work_date=job.started_at.date() if job.started_at else date.today(), qty=qty_total,
+                           hours=round(hours, 2), ref_no=job.reference_no or job.job_no, warehouse_code=job.warehouse_code,
+                           client=job.client, user_name=actor, source="work_job",
+                           notes=f"作业任务 {job.job_no} {job.title}")
+        ensure_operation_verification_cases(db, log, created_by=user.id if user else None)
+    for log in existing.values():
+        log.qty, log.hours, log.status = 0, 0, "rejected"
+        log.match_issue = "更正后不再参与该任务"
+        db.flush()
         ensure_operation_verification_cases(db, log, created_by=user.id if user else None)
 
 
@@ -244,6 +267,100 @@ def close_job(job_id: int, user: User = Depends(get_current_user), db: Session =
     db.commit()
     invalidate()
     return job_view(db, job, with_names=True)
+
+
+# ── corrections: anything recorded can be put right later, with a reason ────
+
+@router.get("/{job_id}/sessions")
+def job_sessions(job_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Every work period on the job (who, from, to, quantity) for checking and correcting."""
+    _dispatcher(user)
+    job = _job(db, job_id)
+    require_warehouse_scope(db, user, job.warehouse_code)
+    names = {e.id: e.name for e in db.scalars(select(Employee).join(WorkSession, WorkSession.employee_id == Employee.id)
+                                               .where(WorkSession.job_id == job.id)).all()}
+    local = lambda dt: dt.replace(tzinfo=timezone.utc).astimezone(OPERATIONAL_TIMEZONE).strftime("%H:%M") if dt else None  # noqa: E731
+    return [{"id": s.id, "employee_id": s.employee_id, "name": names.get(s.employee_id, ""), "start": local(s.started_at),
+             "end": local(s.ended_at), "end_kind": s.end_kind, "pause_reason": s.pause_reason, "qty": float(s.qty or 0)}
+            for s in db.scalars(select(WorkSession).where(WorkSession.job_id == job.id).order_by(WorkSession.started_at)).all()]
+
+
+class SessionFix(BaseModel):
+    id: int
+    qty: Optional[float] = Field(default=None, ge=0, le=10_000_000)
+    start: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")  # warehouse local time on the session's day
+    end: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    delete: bool = False
+
+
+class CorrectIn(BaseModel):
+    reason: str = Field(min_length=2, max_length=300)
+    done_qty: Optional[float] = Field(default=None, ge=0, le=10_000_000)
+    planned_qty: Optional[float] = Field(default=None, ge=0, le=10_000_000)
+    title: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    sessions: list[SessionFix] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/{job_id}/correct")
+def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Fix quantities, titles and work periods at any time; the reason and the before / after go to the
+    audit log. A finished job's pay records are rebuilt, unless one was already confirmed (then the
+    confirmed record is corrected in 作业记录, where its approval is undone)."""
+    from backend.models.audit_log import AuditLog
+    _dispatcher(user)
+    job = _job(db, job_id, lock=True)
+    require_warehouse_scope(db, user, job.warehouse_code)
+    logs = _job_logs(db, job) if job.status == "done" else []
+    if any(l.status == "confirmed" for l in logs):
+        raise HTTPException(409, "这个任务的作业记录已确认，请在「作业记录」里更正（需管理员或经理）")
+    changes = []
+    if body.title is not None and body.title.strip() != job.title:
+        changes.append(f"名称 {job.title} → {body.title.strip()}")
+        job.title = body.title.strip()
+    if body.planned_qty is not None and float(job.planned_qty or 0) != body.planned_qty:
+        changes.append(f"计划 {float(job.planned_qty or 0):g} → {body.planned_qty:g}")
+        job.planned_qty = to_decimal(body.planned_qty)
+    for fix in body.sessions:
+        s = db.get(WorkSession, fix.id)
+        if s is None or s.job_id != job.id:
+            raise HTTPException(404, f"作业时段 {fix.id} 不属于这个任务")
+        who = db.get(Employee, s.employee_id)
+        label = f"{who.name if who else s.employee_id} 时段#{s.id}"
+        if fix.delete:
+            changes.append(f"{label} 删除")
+            db.delete(s)
+            continue
+        day = s.started_at.replace(tzinfo=timezone.utc).astimezone(OPERATIONAL_TIMEZONE)
+        at = lambda hhmm: day.replace(hour=int(hhmm[:2]), minute=int(hhmm[3:]), second=0, microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)  # noqa: E731
+        start = at(fix.start) if fix.start else s.started_at
+        end = at(fix.end) if fix.end else s.ended_at
+        if end is not None and end <= start:
+            raise HTTPException(400, f"{label}：结束须晚于开始")
+        if end is not None and end > utcnow() + timedelta(minutes=5):
+            raise HTTPException(400, f"{label}：结束时间不能在将来")
+        if (start, end) != (s.started_at, s.ended_at):
+            changes.append(f"{label} 时间更正")
+            s.started_at, s.ended_at = start, end
+            if end is not None and s.end_kind is None:
+                s.end_kind = "finish"
+        if fix.qty is not None and float(s.qty or 0) != fix.qty:
+            changes.append(f"{label} 数量 {float(s.qty or 0):g} → {fix.qty:g}")
+            s.qty = to_decimal(fix.qty)
+    db.flush()
+    if body.done_qty is not None and float(job.done_qty or 0) != body.done_qty:
+        changes.append(f"完成量 {float(job.done_qty or 0):g} → {body.done_qty:g}")
+        job.done_qty = to_decimal(body.done_qty)
+    if not changes:
+        raise HTTPException(400, "没有需要更正的内容")
+    if job.status == "done":
+        _write_logs(db, job, user, _actor(user))
+    else:
+        refresh_status(db, job)
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="work_job_corrected", target_table="work_jobs",
+                    target_id=str(job.id), detail=f"{job.job_no}：{'；'.join(changes)}。原因：{body.reason.strip()}"))
+    db.commit()
+    invalidate()
+    return {"changes": changes, "job": job_view(db, job, with_names=True)}
 
 
 # ── jobs from our WMS / a client system ─────────────────────────────────────
@@ -449,7 +566,7 @@ def finish(job_id: int, body: FinishIn, user: User = Depends(get_current_user), 
 # ── team leader runs a crew (workers without phones) ───────────────────────
 
 class CrewIn(BaseModel):
-    action: str = Field(pattern=r"^(start|pause|record)$")
+    action: str = Field(pattern=r"^(start|pause|record|qty|finish)$")  # qty: report quantity, keep working; finish: stop for the day
     employee_ids: list[int] = Field(min_length=1, max_length=100)
     reason: Optional[str] = None          # pause
     qty: Optional[float] = Field(default=None, ge=0, le=10_000_000)  # total for the crew, split evenly
@@ -523,6 +640,18 @@ def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: 
             for s in sessions:
                 s.ended_at, s.end_kind, s.pause_reason = now, "pause", body.reason
             done.append({"employee_id": e.id, "name": e.name})
+        elif body.action in ("qty", "finish"):
+            sessions = open_sessions(db, employee_id=e.id, job_id=job.id)
+            if body.action == "finish":
+                if not sessions:
+                    failed.append({"employee_id": e.id, "name": e.name, "error": "没有在做这个任务"})
+                    continue
+                for s in sessions:
+                    s.ended_at, s.end_kind = now, "finish"
+            elif not sessions and not db.scalar(select(WorkSession.id).where(WorkSession.job_id == job.id, WorkSession.employee_id == e.id)):
+                failed.append({"employee_id": e.id, "name": e.name, "error": "没有参与这个任务"})
+                continue
+            done.append({"employee_id": e.id, "name": e.name})
         else:
             if not any(a <= window[0] + timedelta(minutes=1) and b >= window[1] - timedelta(minutes=1) for a, b in intervals):
                 failed.append({"employee_id": e.id, "name": e.name, "error": f"{body.start_at}–{body.end_at} 不在其今天的上班时间内"})
@@ -533,7 +662,9 @@ def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: 
             job.started_at = min(job.started_at, window[0]) if job.started_at else window[0]
             done.append({"employee_id": e.id, "name": e.name})
     db.flush()
-    if body.qty and done and body.action in ("pause", "record"):
+    if body.action == "qty" and not body.qty:
+        raise HTTPException(400, "请填写数量")
+    if body.qty and done and body.action in ("pause", "record", "qty", "finish"):
         share = body.qty / len(done)
         ids = [d["employee_id"] for d in done]
         latest = {}

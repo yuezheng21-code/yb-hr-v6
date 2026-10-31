@@ -4,6 +4,8 @@ import { api, apiClient } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { JobBars } from './MyJobs.jsx';
 import { Parallel } from '../components/viz/index.jsx';
+import JobCorrection from '../components/JobCorrection.jsx';
+import CameraScanButton from '../components/CameraScanButton.jsx';
 
 const RISK = { overdue: ['已超时', 'bad'], risk: ['有风险', 'warn'], stalled: ['停滞', 'warn'], waiting: ['待开工', ''], ok: ['进行中', 'ok'], done: ['完成', 'ok'], late: ['超时完成', 'bad'], cancelled: ['已取消', ''] };
 const EMPTY = { operation_type_id: '', title: '', reference_no: '', client: '', planned_qty: '', unit: '', sla_minutes: '', due_at: '', self_pick: true, employee_ids: [] };
@@ -21,6 +23,8 @@ export default function SiteDispatch({ token }) {
   const [showQr, setShowQr] = useState(false);
   const [picked, setPicked] = useState([]);
   const [rollAt, setRollAt] = useState('');
+  const [fixJob, setFixJob] = useState(null);
+  const [showDone, setShowDone] = useState(false);
 
   useEffect(() => {
     api('/api/v1/warehouses?status=active', { token }).then(list => { setWarehouses(list); if (list[0]) setWh(w => w || list[0].code); }).catch(e => toast(e.message, 'err'));
@@ -28,8 +32,8 @@ export default function SiteDispatch({ token }) {
   }, [token]);
   const load = useCallback(() => {
     if (!wh) return;
-    api(`/api/v1/work-jobs?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setJobs).catch(e => toast(e.message, 'err'));
-  }, [wh, token]);
+    api(`/api/v1/work-jobs?warehouse_code=${encodeURIComponent(wh)}${showDone ? '&status=done&days=14' : ''}`, { token }).then(setJobs).catch(e => toast(e.message, 'err'));
+  }, [wh, token, showDone]);
   useEffect(() => { load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
   const loadPeople = useCallback(() => { if (wh) api(`/api/v1/work-jobs/people?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setPeople).catch(() => setPeople([])); }, [wh, token]);
   useEffect(() => { loadPeople(); setPicked([]); }, [loadPeople]);
@@ -155,7 +159,7 @@ export default function SiteDispatch({ token }) {
           <label>作业类型<select className="mz-select" value={form.operation_type_id} onChange={e => { const t = types.find(x => String(x.id) === e.target.value); setForm(f => ({ ...f, operation_type_id: e.target.value, unit: t?.unit || f.unit })); }}>
             <option value="">— 不选（只记时间）—</option>{siteTypes.map(t => <option key={t.id} value={t.id}>{t.name}{t.sla_minutes ? ` · 时效 ${t.sla_minutes} 分` : ''}</option>)}</select></label>
           <label>任务名称<input className="mz-input" value={form.title} placeholder={selectedType ? `默认：${selectedType.name} + 单号` : '如 TEMU 出库打包'} onChange={e => set('title', e.target.value)} /></label>
-          <label>柜号 / 单号<input className="mz-input" value={form.reference_no} onChange={e => set('reference_no', e.target.value)} /></label>
+          <label>柜号 / 单号<span className="sd-scan"><input className="mz-input" value={form.reference_no} onChange={e => set('reference_no', e.target.value)} /><CameraScanButton title="扫柜号 / 单号" onScan={v => set('reference_no', v)} /></span></label>
           <label>客户<input className="mz-input" value={form.client} onChange={e => set('client', e.target.value)} /></label>
           <label>计划数量<input className="mz-input" type="number" min="0" value={form.planned_qty} onChange={e => set('planned_qty', e.target.value)} /></label>
           <label>单位<input className="mz-input" value={form.unit} placeholder="箱 / 托 / 件" onChange={e => set('unit', e.target.value)} /></label>
@@ -172,7 +176,7 @@ export default function SiteDispatch({ token }) {
         </div>
       </div>
 
-      {jobs.length > 0 && <section className="vz-card" style={{ marginBottom: 14 }}>
+      {jobs.length > 0 && !showDone && <section className="vz-card" style={{ marginBottom: 14 }}>
         <h3>并联图 · 今天的人分在哪些任务上</h3>
         <div className="vz-note">左边是今天到岗的人，中间同时进行的任务（条 = 完成进度，红 = 超时，黄 = 有风险 / 停滞，虚线 = 没开工），右边是已完成。点任务跳到它的卡片。</div>
         <Parallel from={{ label: `到岗 ${sitePeople.filter(p => p.on_site).length} 人`, sub: wh }}
@@ -183,6 +187,10 @@ export default function SiteDispatch({ token }) {
           onPick={b => document.getElementById(`sd-job-${b.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />
       </section>}
 
+      <div className="vz-switch" style={{ marginBottom: 10 }}>
+        <button className={!showDone ? 'on' : ''} onClick={() => setShowDone(false)}>进行中</button>
+        <button className={showDone ? 'on' : ''} onClick={() => setShowDone(true)}>已完成（近 14 天，可更正）</button>
+      </div>
       <div className="sd-jobs">
         {jobs.map(j => (
           <div key={j.id} id={`sd-job-${j.id}`} className={`mz-card sd-job risk-${j.risk}`}>
@@ -204,16 +212,20 @@ export default function SiteDispatch({ token }) {
               <UserPlus size={14} className="tm" />
             </div>
             <div className="ab" style={{ gap: 6, marginTop: 8 }}>
+              {!showDone && <>
               <button className="mz-btn mz-btn-s" onClick={() => crew(j, 'start')}>全组开工</button>
               <button className="mz-btn mz-btn-s" onClick={() => crew(j, 'pause')}>全组暂停</button>
               <button className="mz-btn mz-btn-s" onClick={() => crew(j, 'record')}>补录</button>
               <button className="mz-btn mz-btn-s" onClick={() => window.confirm('确认这个任务已完成？会给参与的工人生成作业记录') && call(`/api/v1/work-jobs/${j.id}/close`, {}, '任务已完结')}>完结</button>
               <button className="mz-btn mz-btn-s" onClick={() => { const r = window.prompt('取消原因'); if (r) call(`/api/v1/work-jobs/${j.id}/cancel`, { reason: r }, '已取消'); }}>取消</button>
+              </>}
+              <button className="mz-btn mz-btn-s" onClick={() => setFixJob(j)}>更正</button>
             </div>
           </div>
         ))}
-        {!jobs.length && <div className="mz-empty">该仓库没有进行中的任务</div>}
+        {!jobs.length && <div className="mz-empty">{showDone ? '近 14 天没有完成的任务' : '该仓库没有进行中的任务'}</div>}
       </div>
+      {fixJob && <JobCorrection token={token} job={fixJob} onClose={() => setFixJob(null)} onDone={load} />}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { Spinner } from '../components/Spinner.jsx';
 import { loginWithPassword } from '../services/auth.js';
 import { brandMotto, brandCompanyName, brandSystemName } from '../brand.js';
 import { ENTRANCES, entranceText } from '../services/entrances.js';
+import InstallApp from '../components/InstallApp.jsx';
 import '../styles/landing.css';
 
 const COPY = {
@@ -89,7 +90,7 @@ export default function Login({ onLogin, srvReady = true, srvStatus = '' }) {
             {loading ? <Spinner /> : <>{t('login.btn')}{entry && ` · ${entranceText(ENTRANCES.find(x => x.id === entry) || ENTRANCES[0], L)[0]}`}<ArrowRight size={16} strokeWidth={1.6} /></>}
           </button>
           {err && <div className="lg-err">{err}</div>}
-          <div className="lg-links"><span>{t('login.hint')}</span><a href="/forgot-password">{recoveryLabel}</a></div>
+          <div className="lg-links"><span>{t('login.hint')}</span><a href="/forgot-password">{recoveryLabel}</a><InstallApp className="lg-install" /></div>
         </form>
       </main>
     </div>

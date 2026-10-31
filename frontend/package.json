@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@zxing/library": "^0.21.3",
     "axios": "^1.7.0",
     "i18next": "^23.0.0",
     "lucide-react": "0.460.0",

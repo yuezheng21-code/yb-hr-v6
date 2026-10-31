@@ -1,23 +1,35 @@
 import { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
-import { Clock3, ClipboardCheck, CalendarCheck, HardHat, Receipt, LogOut, ListChecks } from 'lucide-react';
+import { CalendarCheck, HardHat, Receipt, LogOut, ListChecks, MessageSquare } from 'lucide-react';
 import Clock from './Clock.jsx';
 import Verifications from './Verifications.jsx';
 import MyPayslips from './MyPayslips.jsx';
 import MyWorkTime from './MyWorkTime.jsx';
-import WarehouseTerminal from './WarehouseTerminal.jsx';
 import MyJobs from './MyJobs.jsx';
+import InstallApp from '../components/InstallApp.jsx';
 
+// Four doors for a worker: what to do today, my hours, my pay, talk to the leader.
 const TABS = [
-  { path: '/my-jobs', label: '我的作业', icon: ListChecks },
-  { path: '/clock', label: '定位打卡', icon: Clock3 },
-  { path: '/verifications', label: '工时/计件核验', icon: ClipboardCheck },
-  { path: '/my-work-time', label: '工时单', icon: CalendarCheck },
+  { path: '/my-jobs', label: '我的作业', icon: ListChecks, also: ['/clock'] },
+  { path: '/my-work-time', label: '我的工时', icon: CalendarCheck, also: ['/verifications'] },
   { path: '/my-payslips', label: '工资条', icon: Receipt },
-  { path: '/worker-feedback', label: '反馈组长', icon: ClipboardCheck },
-  { path: '/warehouse-terminal', label: '仓库终端', icon: HardHat },
+  { path: '/worker-feedback', label: '反馈组长', icon: MessageSquare },
 ];
+
+/** 我的工时: the monthly time statement and the per-record checks in one place. */
+function MyHours({ token, user }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const checks = location.pathname === '/verifications';
+  return <>
+    <div className="vz-switch" style={{ marginBottom: 12 }}>
+      <button className={!checks ? 'on' : ''} onClick={() => navigate('/my-work-time')}>工时单</button>
+      <button className={checks ? 'on' : ''} onClick={() => navigate('/verifications')}>逐条核对</button>
+    </div>
+    {checks ? <Verifications token={token} user={user} /> : <MyWorkTime token={token} />}
+  </>;
+}
 
 
 function WorkerFeedback({ token, user }) {
@@ -94,20 +106,16 @@ function WorkerFeedback({ token, user }) {
 export default function WorkerMobilePortal({ token, user, onLogout }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const active = TABS.find(tab => tab.path === location.pathname) || TABS[0];
-  const content = active.path === '/my-jobs'
+  const active = TABS.find(tab => tab.path === location.pathname || (tab.also || []).includes(location.pathname)) || TABS[0];
+  const content = location.pathname === '/clock'
+    ? <Clock token={token} user={user} />
+    : active.path === '/my-jobs'
     ? <MyJobs token={token} user={user} />
-    : active.path === '/warehouse-terminal'
-    ? <WarehouseTerminal token={token} user={user} onLogout={onLogout} />
-    : active.path === '/verifications'
-    ? <Verifications token={token} user={user} />
     : active.path === '/my-work-time'
-    ? <MyWorkTime token={token} />
+    ? <MyHours token={token} user={user} />
     : active.path === '/my-payslips'
       ? <MyPayslips token={token} />
-      : active.path === '/worker-feedback'
-        ? <WorkerFeedback token={token} user={user} />
-        : <Clock token={token} user={user} />;
+      : <WorkerFeedback token={token} user={user} />;
 
   return (
     <div className="worker-shell" style={{ minHeight: '100dvh', background: 'var(--bg)', color: 'var(--tx)', paddingBottom: 84 }}>
@@ -123,6 +131,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
             <div style={{ fontSize: 11, color: 'var(--tx3)' }}>{user?.display_name || '员工'} · {user?.role}</div>
           </div>
         </div>
+        <InstallApp compact />
         <button type="button" className="b bgh" onClick={onLogout} aria-label="退出登录" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <LogOut size={15} />退出
         </button>
@@ -132,7 +141,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
         <div className="worker-tabs" style={{ display: 'flex', gap: 6, overflowX: 'auto', padding: '12px 0 6px' }}>
           {TABS.map(tab => {
             const Icon = tab.icon;
-            const selected = tab.path === active.path;
+            const selected = tab === active;
             return (
               <button key={tab.path} className="worker-tab" type="button" onClick={() => navigate(tab.path)}
                 style={{
@@ -147,9 +156,9 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
           })}
         </div>
         <div style={{ paddingTop: 8 }}>{content}</div>
-        <div style={{ margin: '18px 2px 0', fontSize: 11, lineHeight: 1.6, color: 'var(--tx3)' }}>
+        {active.path === '/my-work-time' && <div style={{ margin: '18px 2px 0', fontSize: 11, lineHeight: 1.6, color: 'var(--tx3)' }}>
           确认表示你已查看这条记录；如工时或数量不符，请选择“提出异议”并写明原因。
-        </div>
+        </div>}
       </main>
 
       <nav className="worker-nav" aria-label="工人手机端导航" style={{
@@ -159,7 +168,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
       }}>
         {TABS.map(tab => {
           const Icon = tab.icon;
-          const selected = tab.path === active.path;
+          const selected = tab === active;
           return (
             <button key={tab.path} type="button" onClick={() => navigate(tab.path)}
               style={{ border: 0, background: 'transparent', color: selected ? 'var(--ac)' : 'var(--tx3)', display: 'grid', justifyItems: 'center', gap: 3, padding: '4px 2px', font: 'inherit', fontSize: 10, fontWeight: selected ? 700 : 500 }}>

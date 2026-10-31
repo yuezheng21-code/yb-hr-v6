@@ -155,3 +155,28 @@ def worked_hours(db: Session, job: WorkJob) -> dict[int, tuple[float, float]]:
 
 def to_decimal(value) -> Decimal:
     return Decimal(str(value)).quantize(Decimal("0.01"))
+
+
+def migrate_worker_tasks(db) -> int:
+    """The old one-person task offers (仓库终端 · 派发任务) become crew jobs: one job per open offer,
+    its worker assigned. The offer is closed with a note pointing to the job. Safe to run repeatedly."""
+    import secrets
+    from sqlalchemy import select
+    from backend.models.domain import WarehouseTask
+    from backend.models.operation import OperationType
+    from backend.models.work_job import WorkJob, WorkJobMember
+    moved = 0
+    for t in db.scalars(select(WarehouseTask).where(WarehouseTask.status.in_(["offered", "accepted"]))).all():
+        op = db.get(OperationType, t.operation_type_id)
+        job = WorkJob(job_no=f"JOB-{secrets.token_hex(4).upper()}", warehouse_code=t.warehouse_code, client=op.client if op else None,
+                      operation_type_id=t.operation_type_id, op_label=op.name if op else "", title=t.title,
+                      reference_no=t.reference_no, source="manual", planned_qty=t.expected_qty,
+                      unit=op.unit if op and op.unit else "", self_pick=False, status="open", created_by=f"转自 {t.task_no}")
+        db.add(job)
+        db.flush()
+        db.add(WorkJobMember(job_id=job.id, employee_id=t.employee_id, assigned_by=f"转自 {t.task_no}"))
+        t.status = "cancelled"
+        t.worker_note = ((t.worker_note or "") + f" 已转入作业任务 {job.job_no}").strip()[:1000]
+        moved += 1
+    db.commit()
+    return moved

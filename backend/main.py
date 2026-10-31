@@ -79,6 +79,14 @@ def _init_db_background():
             try:
                 database.seed_data()
                 print("✅ Seed data applied")
+                try:
+                    from backend.services.work_jobs import migrate_worker_tasks
+                    with database.SessionLocal() as _db:
+                        moved = migrate_worker_tasks(_db)
+                    if moved:
+                        print(f"✅ {moved} open warehouse task offers moved into work jobs")
+                except Exception as exc:  # never block start-up on this
+                    print(f"⚠  Moving warehouse task offers failed: {exc}")
                 break
             except Exception as exc:
                 print(f"⚠  Seed failed (attempt {attempt}/{_INIT_MAX_RETRIES}): {exc}")

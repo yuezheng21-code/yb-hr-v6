@@ -1,0 +1,25 @@
+{
+  "id": "/pda",
+  "name": "Segen WMS · 海外仓",
+  "short_name": "Segen WMS",
+  "description": "PDA 作业、仓库后台、客户门户",
+  "start_url": "/?source=app",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "theme_color": "#1c2430",
+  "background_color": "#f6f5f2",
+  "lang": "zh-CN",
+  "categories": ["business", "productivity"],
+  "icons": [
+    {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/static/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ],
+  "shortcuts": [
+    {"name": "PDA 作业", "short_name": "PDA", "url": "/pda?source=app", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192"}]},
+    {"name": "仓库后台", "short_name": "后台", "url": "/console?source=app", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192"}]},
+    {"name": "客户门户", "short_name": "OMS", "url": "/oms?source=app", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192"}]}
+  ]
+}

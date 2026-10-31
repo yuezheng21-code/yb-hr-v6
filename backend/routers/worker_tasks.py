@@ -93,38 +93,9 @@ def _task_dict(db: Session, task: WarehouseTask) -> dict:
 
 
 @router.post("", status_code=201)
-def create_task(body: TaskCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if user.role not in DISPATCH_ROLES:
-        raise HTTPException(403, "只有仓库主管及授权管理人员可以派发任务")
-    warehouse_code = require_warehouse_scope(db, user, body.warehouse_code)
-    employee = db.scalar(select(Employee).where(Employee.id == body.employee_id, Employee.status == "active"))
-    if employee is None:
-        raise HTTPException(404, "员工不存在或已停用")
-    if warehouse_code not in _assigned_warehouses(employee):
-        raise HTTPException(400, "该员工未分配到所选仓库")
-    operation = db.get(OperationType, body.operation_type_id)
-    if operation is None or not operation.is_active:
-        raise HTTPException(400, "作业类型不存在或已停用")
-    if operation.warehouse_code and operation.warehouse_code.strip().upper() != warehouse_code:
-        raise HTTPException(400, "作业类型不属于所选仓库")
-
-    task = WarehouseTask(
-        task_no=f"WT-{secrets.token_hex(5).upper()}",
-        title=body.title.strip(),
-        instructions=body.instructions.strip() if body.instructions else None,
-        warehouse_code=warehouse_code,
-        employee_id=employee.id,
-        operation_type_id=operation.id,
-        reference_no=body.reference_no.strip() if body.reference_no else None,
-        work_date=body.work_date,
-        expected_qty=body.expected_qty,
-        status="offered",
-        created_by_user_id=user.id,
-    )
-    db.add(task)
-    db.commit()
-    db.refresh(task)
-    return _task_dict(db, task)
+def create_task(body: TaskCreate, user: User = Depends(get_current_user)):
+    """Retired: tasks are crew jobs now (现场派工 / 现场平板); open offers were moved there at start-up."""
+    raise HTTPException(410, "派发任务已并入「现场派工」，请在那里建任务")
 
 
 @router.get("")

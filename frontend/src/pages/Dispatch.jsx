@@ -132,7 +132,7 @@ export default function Dispatch({ token, user }) {
           {canEdit && (
             <button className="b bga" style={{ marginLeft: 'auto', alignSelf: 'center' }}
               onClick={() => setAddModal(true)}>
-              + 新建派遣需求
+              + 新建用工需求
             </button>
           )}
         </div>
@@ -150,12 +150,12 @@ export default function Dispatch({ token, user }) {
         </select>
         {!stats && canEdit && (
           <button className="b bga" style={{ marginLeft: 'auto' }} onClick={() => setAddModal(true)}>
-            + 新建派遣需求
+            + 新建用工需求
           </button>
         )}
       </div>
 
-      <ListToolbar lt={lt} title="派遣需求" columns={COLS} token={token} dateLabel="开始日期" />
+      <ListToolbar lt={lt} title="用工需求" columns={COLS} token={token} dateLabel="开始日期" />
       <div style={{ display: 'flex', gap: 12, height: 'calc(100vh - 320px)', overflow: 'hidden' }}>
         {/* List */}
         <div style={{ width: 300, flexShrink: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -193,7 +193,7 @@ export default function Dispatch({ token, user }) {
             </div>
           ))}
           {!loading && demands.length === 0 && (
-            <div style={{ textAlign: 'center', padding: 20, color: 'var(--tx3)', fontSize: 11 }}>暂无派遣需求</div>
+            <div style={{ textAlign: 'center', padding: 20, color: 'var(--tx3)', fontSize: 11 }}>暂无用工需求</div>
           )}
         </div>
 
@@ -364,7 +364,7 @@ export default function Dispatch({ token, user }) {
 
       {/* Add modal */}
       {addModal && (
-        <Modal title="新建派遣需求" onClose={() => setAddModal(false)}>
+        <Modal title="新建用工需求" onClose={() => setAddModal(false)}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             {[
               ['warehouse_code', '仓库代码', 'text'],

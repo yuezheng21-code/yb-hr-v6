@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LogIn, LogOut } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -30,6 +31,7 @@ function getCurrentPosition() {
 }
 
 export default function Clock({ token, user }) {
+  const navigate = useNavigate();
   const [now, setNow] = useState(new Date());
   const [logs, setLogs] = useState([]);
   const [ownStatus, setOwnStatus] = useState('loading');
@@ -37,9 +39,7 @@ export default function Clock({ token, user }) {
   const [punching, setPunching] = useState(false);
   const [locationStatus, setLocationStatus] = useState('');
   const [scannedWarehouse, setScannedWarehouse] = useState('');
-  const [opTypes, setOpTypes] = useState([]);
   const [mine, setMine] = useState(null);
-  const [rep, setRep] = useState({ op_type_id: '', qty: '', hours: '', ref_no: '' });
   const [records, setRecords] = useState([]);
   const [recordsLoading, setRecordsLoading] = useState(false);
   const [recordFilters, setRecordFilters] = useState({ date_from: today(), date_to: today(), warehouse_code: '', employee_id: '' });
@@ -91,7 +91,6 @@ export default function Clock({ token, user }) {
   useEffect(() => {
     if (!ownAvailable || !canReport) return;
     api('/api/v1/ops/my', { token }).then(setMine).catch(() => setMine(null));
-    api('/api/v1/ops/types?active_only=true', { token }).then(setOpTypes).catch(() => {});
   }, [canReport, ownAvailable, token]);
 
   useEffect(() => {
@@ -104,21 +103,6 @@ export default function Clock({ token, user }) {
     api('/api/v1/employees?status=active&limit=5000', { token }).then(setEmployees).catch(() => {});
     api('/api/v1/warehouses?status=active', { token }).then(setWarehouses).catch(() => {});
   }, [canViewRecords, token]);
-
-  const loadMine = () => api('/api/v1/ops/my', { token }).then(setMine).catch(() => setMine(null));
-
-  const submitReport = async () => {
-    if (!rep.op_type_id || !(parseFloat(rep.qty) > 0)) { showToast('请选择作业并填写数量', 'err'); return; }
-    try {
-      await api('/api/v1/ops/report', {
-        method: 'POST', token,
-        body: { op_type_id: parseInt(rep.op_type_id), qty: parseFloat(rep.qty), hours: parseFloat(rep.hours) || 0, ref_no: rep.ref_no || null },
-      });
-      setRep({ ...rep, qty: '', hours: '', ref_no: '' });
-      showToast('个人报工已提交');
-      await loadMine();
-    } catch (error) { showToast(error.message, 'err'); }
-  };
 
   const last = logs[logs.length - 1];
   const isIn = last?.clock_type === 'in';
@@ -161,10 +145,10 @@ export default function Clock({ token, user }) {
           </div>
 
           <div style={{ width:'100%',maxWidth:400,marginBottom:14,padding:14,border:'1px solid var(--bd)',borderRadius:12,background:'var(--bg2)' }}>
-            <div className="fw6" style={{ marginBottom:6 }}>先扫描当前仓库固定打卡码</div>
+            <div className="fw6" style={{ marginBottom:6 }}>先扫仓库门口的打卡码</div>
             <div className="tm" style={{ fontSize:11,marginBottom:8 }}>跨仓支援请在每个仓库分别扫码，上下班记录会关联到对应仓库和有效派工。</div>
             <div style={{ display:'flex',gap:8,alignItems:'center' }}>
-              <CameraScanButton title="扫描仓库二维码" onScan={raw => { const match = String(raw).trim().match(/^YBHR_CLOCK:([A-Z0-9_-]+)$/i); if (!match) { showToast('二维码不是有效的仓库打卡码', 'err'); return; } setScannedWarehouse(match[1].toUpperCase()); showToast('已选择仓库 ' + match[1].toUpperCase()); }} />
+              <CameraScanButton title="扫描仓库二维码" onScan={raw => { const text = String(raw).trim(); const site = (() => { try { return new URL(text).searchParams.get('qr'); } catch { return null; } })(); if (site) { navigate('/clock?qr=' + encodeURIComponent(site)); return; } const match = text.match(/^YBHR_CLOCK:([A-Z0-9_-]+)$/i); if (!match) { showToast('二维码不是有效的仓库打卡码', 'err'); return; } setScannedWarehouse(match[1].toUpperCase()); showToast('已选择仓库 ' + match[1].toUpperCase()); }} />
               <input className="fi" aria-label="仓库码" placeholder="仓库码" value={scannedWarehouse} onChange={e => setScannedWarehouse(e.target.value.toUpperCase())} />
             </div>
             {scannedWarehouse && <div className="tm" style={{ fontSize:11,marginTop:6 }}>当前选择：{scannedWarehouse} <button className="mz-link" type="button" onClick={() => setScannedWarehouse('')}>清除</button></div>}
@@ -209,22 +193,8 @@ export default function Clock({ token, user }) {
 
           {canReport && mine && (
             <div style={{ marginTop:24,width:'100%',maxWidth:400 }}>
-              <div className="fw6" style={{ marginBottom:6 }}>个人报工（单人产量与时效）</div>
-              <div className="tm" style={{ fontSize:11,lineHeight:1.7,marginBottom:8 }}>
-                请登记本人完成的作业和数量；仓库扫码终端用于班组录入或漏报补录。同一员工、日期和作业重复时，个人报工用于时效计算，终端记录保留核对追溯。
-              </div>
-              <div style={{ display:'flex',flexDirection:'column',gap:6,padding:16,background:'var(--bg2)',border:'1px solid var(--bd)',borderRadius:12 }}>
-                <select className="fsl" value={rep.op_type_id} onChange={e => setRep({ ...rep, op_type_id: e.target.value })}>
-                  <option value="">选择作业类型</option>
-                  {opTypes.map(operation => <option key={operation.id} value={operation.id}>{operation.name}{operation.name_de ? ` · ${operation.name_de}` : ''} (${operation.unit})</option>)}
-                </select>
-                <div style={{ display:'flex',gap:6 }}>
-                  <input className="fi" type="number" min="0.01" step="any" inputMode="decimal" placeholder="完成数量" value={rep.qty} onChange={e => setRep({ ...rep, qty: e.target.value })} />
-                  <input className="fi" type="number" min="0" max="24" step="0.25" inputMode="decimal" placeholder="作业工时（小时）" value={rep.hours} onChange={e => setRep({ ...rep, hours: e.target.value })} />
-                </div>
-                <div style={{ display:'flex',gap:6,alignItems:'center' }}><input className="fi" style={{ flex:1,minWidth:0 }} placeholder="单号/柜号（可选）" value={rep.ref_no} onChange={e => setRep({ ...rep, ref_no: e.target.value })} /><CameraScanButton title="扫描单号/柜号" onScan={value => setRep(current => ({ ...current, ref_no: value }))} /></div>
-                <button className="b bga" type="button" onClick={submitReport}>提交个人报工</button>
-              </div>
+              <div className="fw6" style={{ marginBottom:6 }}>今天的作业记录</div>
+              <div className="tm" style={{ fontSize:11,lineHeight:1.7,marginBottom:8 }}>数量在「我的作业」里报：开工、报数量、完成，系统按任务记录。</div>
               {mine.today.length > 0 ? (
                 <div style={{ marginTop:8 }}>
                   {mine.today.map(log => {
@@ -274,13 +244,7 @@ export default function Clock({ token, user }) {
               <option value="">全部员工</option>
               {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.emp_no} · {employee.name}</option>)}
             </select>
-            {recordFilters.warehouse_code && <button className="b bgs" type="button" onClick={async () => {
-              try {
-                const res = await fetch('/api/v1/warehouses/' + encodeURIComponent(recordFilters.warehouse_code) + '/clock-qr', { headers: { Authorization: 'Bearer ' + token } });
-                if (!res.ok) { const body = await res.json().catch(() => ({})); throw new Error(body.detail || '无法生成打卡码'); }
-                const url = URL.createObjectURL(await res.blob()); const link = document.createElement('a'); link.href = url; link.download = recordFilters.warehouse_code + '-clock-qr.png'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-              } catch (error) { showToast(error.message, 'err'); }
-            }}>下载固定打卡码</button>}
+            <span className="tm" style={{ fontSize:11 }}>打卡二维码在「现场派工」打印，或用「现场平板」显示会变的码</span>
           </div>
           <div className="tw"><div className="ts"><table>
             <thead><tr><th>日期</th><th>员工</th><th>类型</th><th>仓库</th><th>时间</th><th>距离</th><th>定位精度</th></tr></thead>

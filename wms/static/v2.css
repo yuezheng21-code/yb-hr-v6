@@ -174,3 +174,14 @@ dialog{border:1px solid var(--line);border-radius:10px;padding:20px;max-width:mi
 .nav-back:hover{background:var(--ink);color:#fff}
 .nav-home{width:30px;height:30px;display:grid;place-items:center;padding:0;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:2px}
 .nav-home:hover{border-color:var(--brass);color:var(--brass)}
+/* camera scanning (scan.js) */
+.cam-wrap{display:flex;gap:6px;align-items:stretch;width:100%;min-width:0}.cam-wrap>input{flex:1;min-width:0}
+.cam-btn{flex:none;width:44px;padding:0;display:grid;place-items:center;border:1px solid var(--ink,#1c2430);background:transparent;color:var(--ink,#1c2430);border-radius:2px}
+.cam-btn:hover{background:var(--ink,#1c2430);color:#fff}
+.cam-ov{position:fixed;inset:0;z-index:1000;background:rgba(10,14,20,.8);display:flex;align-items:center;justify-content:center;padding:14px}
+.cam-box{width:min(520px,100%);background:#f6f5f2;color:#1c2430;padding:14px;border-top:2px solid #a8864f}
+.cam-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.cam-x{padding:4px 10px}
+.cam-box video{width:100%;max-height:55vh;object-fit:cover;background:#111;display:block}
+.cam-st{font-size:13px;color:#5a6472;margin:8px 0}
+.cam-man{display:flex;gap:6px}.cam-man input{flex:1;min-width:0}
+.w-install{border-color:#a8864f;color:#a8864f;background:transparent}.w-install:hover{background:#a8864f;color:#fff}

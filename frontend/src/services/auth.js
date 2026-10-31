@@ -61,5 +61,8 @@ export async function logout(token) {
     // ignore errors
   } finally {
     clearSession();
+    // the offline copy of API answers belongs to this person: a shared phone or the site tablet
+    // must not show it to the next one who signs in
+    try { if (typeof caches !== 'undefined') await caches.delete('api-cache-v1'); } catch { /* no cache storage */ }
   }
 }
