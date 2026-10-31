@@ -37,6 +37,7 @@ class Employee(Base):
     settlement_type: Mapped[str] = mapped_column(String(20), default="hourly")
     hourly_rate: Mapped[Optional[float]] = mapped_column(Float)
     # 薪资方式：hourly 按小时计薪（派遣/计时）；salary 固定月薪（工时只进 Zeitkonto）
+    entity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=True, index=True)  # 雇主公司
     pay_type: Mapped[Optional[str]] = mapped_column(String(10), default="hourly")
     monthly_salary: Mapped[Optional[float]] = mapped_column(Float)
     weekly_hours: Mapped[Optional[float]] = mapped_column(Float)       # 合同周工时，默认 40

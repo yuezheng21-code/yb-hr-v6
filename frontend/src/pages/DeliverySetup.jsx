@@ -29,7 +29,7 @@ const PACKAGE_STATUS = [
 const dateText = value => value ? String(value).slice(0, 10) : '';
 const today = () => { const now = new Date(); return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-'); };
 const newContract = () => ({
-  contract_no: '', customer_id: '', title: '', delivery_model: 'aueg',
+  contract_no: '', entity_id: '', customer_id: '', title: '', delivery_model: 'aueg',
   effective_from: today(), effective_until: '', settlement_cycle: 'monthly',
   payment_terms_days: '', currency: 'EUR', status: 'draft', notes: '',
 });
@@ -102,6 +102,8 @@ export default function DeliverySetup({ token, user }) {
   const [notice, setNotice] = useState('');
   const [linkForm, setLinkForm] = useState({ customer_id: '', warehouse_code: '' });
   const [contractForm, setContractForm] = useState(newContract());
+  const [entities, setEntities] = useState([]);
+  useEffect(() => { api('/api/v1/group/entities', { token }).then(setEntities).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [packageForm, setPackageForm] = useState(newPackage());
   const [editingContractId, setEditingContractId] = useState(null);
   const [editingPackageId, setEditingPackageId] = useState(null);
@@ -216,6 +218,7 @@ export default function DeliverySetup({ token, user }) {
     const body = {
       ...contractForm,
       customer_id: Number(contractForm.customer_id),
+      entity_id: contractForm.entity_id ? Number(contractForm.entity_id) : null,
       payment_terms_days: contractForm.payment_terms_days === '' ? null : Number(contractForm.payment_terms_days),
       effective_until: contractForm.effective_until || null,
       notes: contractForm.notes || null,
@@ -343,6 +346,7 @@ export default function DeliverySetup({ token, user }) {
         </div>
         {canWrite && <form onSubmit={submitContract} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12, margin: '16px 0' }}>
           <Field label="合同编号"><TextInput value={contractForm.contract_no} required onChange={e => setContractForm({ ...contractForm, contract_no: e.target.value })} placeholder="例如 K-2026-001" /></Field>
+          {entities.length > 0 && <Field label="签约的集团公司"><SelectInput value={contractForm.entity_id} required onChange={e => setContractForm({ ...contractForm, entity_id: e.target.value })} options={entities.filter(e => e.status === 'active').map(e => [String(e.id), `${e.name}（${e.role_labels.join('、')}）`])} /></Field>}
           <Field label="甲方"><SelectInput value={contractForm.customer_id} required onChange={e => setContractForm({ ...contractForm, customer_id: e.target.value })} options={customers.filter(c => c.is_active || Number(contractForm.customer_id) === c.id).map(c => [String(c.id), c.name])} /></Field>
           <Field label="合同标题"><TextInput value={contractForm.title} required onChange={e => setContractForm({ ...contractForm, title: e.target.value })} /></Field>
           <Field label="合同模式"><SelectInput value={contractForm.delivery_model} required onChange={e => setContractForm({ ...contractForm, delivery_model: e.target.value })} options={DELIVERY_OPTIONS} placeholder="选择履约模式" /></Field>

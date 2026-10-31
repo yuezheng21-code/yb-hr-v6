@@ -316,18 +316,20 @@ function Invoices({ token, user }) {
   const [manualCustomer, setManualCustomer] = useState(null);
   const [savingCustomer, setSavingCustomer] = useState(false);
   const [edit, setEdit] = useState(null);
+  const [entities, setEntities] = useState([]);
+  const entityName = id => entities.find(e => e.id === id)?.short_name || entities.find(e => e.id === id)?.name || '';
   const canWrite = ['admin', 'fin'].includes(user.role);
   const load = () => api(`${F}/invoices`, { token }).then(setList).catch(e => showToast(e.message, 'err'));
   const lt = useListTools(list || [], { date: i => i.issue_date || (i.created_at || '').slice(0, 10) }, token);
   const COLS = [
-    { label: '发票号', value: i => i.invoice_no || `草稿 #${i.id}` }, { label: '类型', value: i => (i.kind === 'storno' ? '红字发票' : ({ service_invoice: '服务账单', standard_invoice: '非出口账单', export_invoice: '出口账单', proforma: '形式发票', advance_invoice: '预付款账单', final_invoice: '结算账单' }[i.document_type] || '账单')) },
+    { label: '发票号', value: i => i.invoice_no || `草稿 #${i.id}` }, { label: '开票公司', value: i => entityName(i.entity_id) }, { label: '类型', value: i => (i.kind === 'storno' ? '红字发票' : ({ service_invoice: '服务账单', standard_invoice: '非出口账单', export_invoice: '出口账单', proforma: '形式发票', advance_invoice: '预付款账单', final_invoice: '结算账单' }[i.document_type] || '账单')) },
     { label: '客户', value: 'customer_name' }, { label: 'USt-IdNr.', value: 'customer_vat_id' },
     { label: '服务期间从', value: 'period_from', type: 'date' }, { label: '至', value: 'period_to', type: 'date' },
     { label: '开票日期', value: 'issue_date', type: 'date' }, { label: '到期', value: 'due_date', type: 'date' },
     { label: '净额', value: 'net', type: 'money', sum: true }, { label: '增值税', value: 'vat', type: 'money', sum: true }, { label: '含税', value: 'gross', type: 'money', sum: true },
     { label: '状态', value: i => (i.document_type === 'proforma' && i.status === 'issued' ? '形式发票已签发' : i.overdue ? '逾期' : INV_STATUS[i.status][0]) }, { label: '收款日期', value: 'paid_at', type: 'date' }, { label: '收款金额', value: 'paid_amount', type: 'money', sum: true },
   ];
-  useEffect(() => { load(); api(`${F}/customers`, { token }).then(setCustomers).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); api(`${F}/customers`, { token }).then(setCustomers).catch(() => {}); api('/api/v1/group/entities', { token }).then(setEntities).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Qonto-style company picker: show local matches immediately and debounce registry enrichment while typing.
   useEffect(() => {
@@ -385,7 +387,7 @@ function Invoices({ token, user }) {
   const createDraft = async () => {
     if (!newForm?.customer_id) { showToast('请先选择或建立客户档案', 'err'); return; }
     try {
-      const payload = { ...newForm, service_date: newForm.service_date || null, delivery_country: newForm.delivery_country || null, export_reference: newForm.export_reference || null, purchase_order: newForm.purchase_order || null, tax_explanation: newForm.tax_explanation || null };
+      const payload = { ...newForm, entity_id: newForm.entity_id ? Number(newForm.entity_id) : null, service_date: newForm.service_date || null, delivery_country: newForm.delivery_country || null, export_reference: newForm.export_reference || null, purchase_order: newForm.purchase_order || null, tax_explanation: newForm.tax_explanation || null };
       const r = await api(`${F}/invoices/draft`, { method: 'POST', token, body: payload });
       setNewForm(null); load(); setEdit({ ...r });
     } catch (e) { showToast(e.message, 'err'); }
@@ -412,7 +414,7 @@ function Invoices({ token, user }) {
           </div>
           {canWrite && <button className="mz-btn mz-btn-p" onClick={() => {
             setCustomerQuery(''); setCustomerLookup(null); setManualCustomer(null);
-            setNewForm({ customer_id: null, period_from: pf, period_to: pt, include: { hours: true, containers: true, operations: false }, document_type: 'service_invoice', supply_type: 'service', tax_treatment: 'domestic_standard', tax_explanation: '', delivery_country: '', export_reference: '', purchase_order: '', service_date: null });
+            setNewForm({ customer_id: null, entity_id: '', period_from: pf, period_to: pt, include: { hours: true, containers: true, operations: false }, document_type: 'service_invoice', supply_type: 'service', tax_treatment: 'domestic_standard', tax_explanation: '', delivery_country: '', export_reference: '', purchase_order: '', service_date: null });
           }}>新建账单</button>}
         </div>
       </div>
@@ -480,6 +482,8 @@ function Invoices({ token, user }) {
             <div className="mz-hint">输入至少 3 个字符后会自动搜索已保存客户和登记来源；选择公司后先核对再保存。登记来源通常只提供法定名称、地址、登记号和法律形式；USt-IdNr.、邮箱、电话、付款期、Leitweg-ID 和仓库关联不能仅凭公司名可靠推断，需人工核验或补录。</div>
           </div>
           <div className="mz-field"><label>票据模板</label>
+            {entities.length > 0 && <select className="mz-select" value={newForm.entity_id} onChange={e => setNewForm({ ...newForm, entity_id: e.target.value })} style={{ marginBottom: 6 }}>
+              <option value="">开票公司：按客户合同自动</option>{entities.filter(e => e.status === 'active').map(e => <option key={e.id} value={e.id}>开票公司：{e.name}</option>)}</select>}
             <select className="mz-select" value={newForm.document_type} onChange={e => setNewForm({ ...newForm, document_type: e.target.value, tax_treatment: e.target.value === 'proforma' ? 'no_vat' : newForm.tax_treatment })}>
               <option value="service_invoice">服务账单 / Dienstleistungsrechnung</option>
               <option value="standard_invoice">非出口账单 / Rechnung Inland</option>

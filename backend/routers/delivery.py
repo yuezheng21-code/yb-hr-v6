@@ -36,6 +36,7 @@ class CustomerWarehouseLinkIn(BaseModel):
 
 class ContractIn(BaseModel):
     contract_no: str = Field(min_length=1, max_length=30)
+    entity_id: Optional[int] = Field(default=None, gt=0)  # 签约的集团公司
     customer_id: int = Field(gt=0)
     title: str = Field(min_length=2, max_length=160)
     delivery_model: DELIVERY_MODELS
@@ -280,6 +281,15 @@ def _apply_contract(db: Session, user: User, contract: CustomerContract, body: C
     if not customer.is_active and contract.id is None:
         raise HTTPException(422, "Cannot create a contract for an inactive customer")
     data = body.model_dump()
+    from backend.services import group as G
+    entity = db.get(G.LegalEntity, body.entity_id) if body.entity_id else None
+    if body.entity_id and entity is None:
+        raise HTTPException(404, "集团公司不存在")
+    if entity is None and G.has_entities(db):
+        raise HTTPException(422, "请选择签约的集团公司（派遣合同只能由有派遣许可的公司签，承揽合同由承揽公司签）")
+    problem = G.check_contract_model(entity, body.delivery_model)
+    if problem:
+        raise HTTPException(422, problem)
     data["contract_no"] = body.contract_no.strip().upper()
     data["title"] = body.title.strip()
     data["currency"] = body.currency.upper()

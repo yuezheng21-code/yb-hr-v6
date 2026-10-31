@@ -30,6 +30,11 @@ AUTO_FIELDS = {
     "contract.notice_period": "解约期", "contract.signed_date": "签署日期",
     "company.name": "公司名称", "company.address": "公司地址", "company.representative": "公司代表",
     "today": "今天日期",
+    # 集团文书：签约公司与对方
+    "entity.name": "我方公司", "entity.address": "我方地址", "entity.register": "我方商业登记", "entity.representative": "我方代表",
+    "entity.vat_id": "我方 USt-IdNr.", "entity.aueg_permit": "我方派遣许可", "entity.iban": "我方 IBAN", "entity.bic": "我方 BIC",
+    "counterparty.name": "对方公司", "counterparty.address": "对方地址", "counterparty.register": "对方商业登记",
+    "counterparty.representative": "对方代表", "counterparty.vat_id": "对方 USt-IdNr.",
 }
 
 

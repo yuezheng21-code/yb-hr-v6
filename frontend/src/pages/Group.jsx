@@ -1,0 +1,209 @@
+import { useEffect, useMemo, useState } from 'react';
+import { api } from '../services/api.js';
+import { useToast } from '../context/ToastContext.jsx';
+import { Loading } from '../components/Spinner.jsx';
+import { Modal } from '../components/Modal.jsx';
+import { saveFile } from './PersonnelFile.jsx';
+
+const A = '/api/v1/group';
+const eur = v => (v == null ? '—' : `€${Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+const de = d => (d ? new Date(d).toLocaleDateString('de-DE') : '—');
+const lastMonth = () => { const d = new Date(); d.setDate(0); return d.toISOString().slice(0, 7); };
+
+/** 集团：三家公司各自的抬头 / 许可 / 编号序列；公司之间的派遣工时和共享服务按月结算；集团和客户合同模板。 */
+export default function Group({ token, user }) {
+  const toast = useToast();
+  const [meta, setMeta] = useState(null);
+  const [tab, setTab] = useState('entities');
+  useEffect(() => { api(`${A}/meta`, { token }).then(setMeta).catch(e => toast(e.message, 'err')); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!meta) return <Loading />;
+  return (
+    <div className="mz">
+      <div className="mz-head"><div><div className="mz-title">集团</div>
+        <div className="mz-sub">Yuan Bo（承揽）· Rental 579（派遣、租车）· CDW Projekt（售后服务、学徒）——每家公司自己的抬头、税号、发票序列和许可；公司之间按成本加成结算</div></div></div>
+      <div className="tb">{[['entities', '公司'], ['intercompany', '内部结算'], ['templates', '合同模板']].map(([k, l]) =>
+        <button key={k} className={`tbn ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{l}</button>)}</div>
+      {tab === 'entities' && <Entities token={token} meta={meta} user={user} toast={toast} />}
+      {tab === 'intercompany' && <Intercompany token={token} meta={meta} toast={toast} />}
+      {tab === 'templates' && <Templates token={token} toast={toast} />}
+    </div>
+  );
+}
+
+function Entities({ token, meta, user, toast }) {
+  const [rows, setRows] = useState(null);
+  const [edit, setEdit] = useState(null);
+  const load = () => api(`${A}/entities`, { token }).then(setRows).catch(e => toast(e.message, 'err'));
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!rows) return <Loading />;
+  const isAdmin = user?.role === 'admin';
+  return (
+    <>
+      <div className="cb-boxes">{rows.map(e => (
+        <div key={e.id} className={`cb-box${e.status !== 'active' ? ' off' : ''}`} style={{ cursor: 'default' }}>
+          <div className="cb-box-h"><b>{e.name}</b><span className="mz-muted">{e.code}</span></div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, margin: '6px 0' }}>{e.role_labels.map(l => <span key={l} className="mj-tag">{l}</span>)}</div>
+          <div className="mz-muted" style={{ fontSize: 12, lineHeight: 1.7 }}>
+            {e.address || <span style={{ color: 'var(--rd)' }}>地址未填</span>}<br />
+            {e.register_no || <span style={{ color: 'var(--rd)' }}>商业登记未填</span>} · {e.vat_id ? `USt-IdNr. ${e.vat_id}` : <span style={{ color: 'var(--rd)' }}>USt-IdNr. 未填</span>}<br />
+            发票前缀 {e.invoice_prefix || '—'} · DATEV 客户号 {e.datev_mandant_nr || <span style={{ color: 'var(--rd)' }}>未填</span>}
+            {e.roles.includes('aueg') && <><br />派遣许可：{e.aueg_permit_valid ? <span className="mj-tag ok">{e.aueg_permit_no}{e.aueg_permit_unlimited ? ' · 无期限' : ` · 至 ${de(e.aueg_permit_until)}`}</span> : <span className="mj-tag bad">缺少或已过期</span>}</>}
+            {e.roles.includes('ausbildung') && <><br />IHK 培训企业：{e.ihk_training_registered ? <span className="mj-tag ok">已登记</span> : <span className="mj-tag warn">未登记</span>}</>}
+            {e.shared_service_fee_monthly > 0 && <><br />共享服务费 {eur(e.shared_service_fee_monthly)}/月</>}
+          </div>
+          <div className="cb-box-f"><span>{e.employees || 0} 名在职员工 · {e.contracts} 份客户合同</span>
+            {isAdmin && <button className="mz-btn mz-btn-s" onClick={() => setEdit(e)}>编辑</button>}</div>
+        </div>
+      ))}
+      {isAdmin && <button className="cb-box" style={{ justifyContent: 'center', alignItems: 'center', display: 'flex', minHeight: 120 }}
+        onClick={() => setEdit({ code: '', name: '', legal_form: 'GmbH', roles: [], status: 'active' })}>+ 新增公司（例如控股）</button>}</div>
+      <div className="mz-card" style={{ marginTop: 14 }}><p className="mz-muted" style={{ margin: 0, lineHeight: 1.7 }}>
+        每家公司的抬头、税号、银行、发票前缀会用在它开出的发票、工资条和财务凭证上；派遣许可决定它能不能签派遣合同和出借员工。
+        员工的雇主公司在「财务中心 › 工资月 › 薪资方式」里设置；客户合同的签约公司在「客户合同与工作包」里选。
+        红字是还没填的必填资料。</p></div>
+      {edit && <EntityForm data={edit} meta={meta} token={token} toast={toast} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />}
+    </>
+  );
+}
+
+function EntityForm({ data, meta, token, toast, onClose, onSaved }) {
+  const [v, setV] = useState({ ...data, roles: data.roles || [], aueg_permit_unlimited: !!data.aueg_permit_unlimited, ihk_training_registered: !!data.ihk_training_registered });
+  const set = (k, x) => setV(p => ({ ...p, [k]: x }));
+  const toggle = r => set('roles', v.roles.includes(r) ? v.roles.filter(x => x !== r) : [...v.roles, r]);
+  const F = (k, label, props = {}) => <label>{label}<input className="mz-input" value={v[k] ?? ''} onChange={e => set(k, e.target.value)} {...props} /></label>;
+  const save = async () => {
+    const body = { ...v, shared_service_fee_monthly: v.shared_service_fee_monthly === '' || v.shared_service_fee_monthly == null ? null : Number(v.shared_service_fee_monthly),
+      gewerbesteuer_hebesatz: v.gewerbesteuer_hebesatz ? Number(v.gewerbesteuer_hebesatz) : null, aueg_permit_until: v.aueg_permit_until || null };
+    ['id', 'role_labels', 'aueg_permit_valid', 'employees', 'contracts', 'register', 'created_at', 'updated_at'].forEach(k => delete body[k]);
+    try { await api(v.id ? `${A}/entities/${v.id}` : `${A}/entities`, { method: v.id ? 'PUT' : 'POST', token, body }); toast('已保存', 'ok'); onSaved(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  return (
+    <Modal wide title={v.id ? `公司资料 · ${v.code}` : '新增公司'} onClose={onClose}
+      footer={<><button className="mz-btn" onClick={onClose}>取消</button><button className="mz-btn mz-btn-p" disabled={!v.code || (v.name || '').length < 2} onClick={save}>保存</button></>}>
+      <div className="cb-form">
+        {F('code', '代码（大写字母数字）')}{F('name', '公司全称（含 GmbH）')}{F('short_name', '简称')}{F('legal_form', '法律形式')}
+        <div className="cb-wide"><span className="mz-muted">业务角色</span><div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+          {Object.entries(meta.roles).map(([k, l]) => <label key={k} style={{ display: 'flex', gap: 4, alignItems: 'center', fontSize: 13 }}><input type="checkbox" checked={v.roles.includes(k)} onChange={() => toggle(k)} />{l}</label>)}</div></div>
+        <label className="cb-wide">地址（街道、邮编 城市）<input className="mz-input" value={v.address ?? ''} onChange={e => set('address', e.target.value)} /></label>
+        {F('register_no', '商业登记（Amtsgericht … HRB …）')}{F('representative', '总经理 / 签字人')}
+        {F('tax_number', 'Steuernummer')}{F('vat_id', 'USt-IdNr.')}{F('email', '邮箱')}{F('phone', '电话')}
+        {F('bank', '开户银行')}{F('iban', 'IBAN')}{F('bic', 'BIC')}{F('invoice_prefix', '发票前缀（如 YB → YB-RE-2026-00001）')}
+        {F('datev_mandant_nr', 'DATEV 客户号（Mandant）')}{F('gewerbesteuer_hebesatz', '所在地营业税率 Hebesatz（%）', { inputMode: 'numeric' })}
+        {v.roles.includes('aueg') && <>{F('aueg_permit_no', '派遣许可编号')}
+          <label>许可有效期<input className="mz-input" type="date" value={v.aueg_permit_until ?? ''} disabled={v.aueg_permit_unlimited} onChange={e => set('aueg_permit_until', e.target.value)} />
+            <span style={{ fontSize: 12 }}><input type="checkbox" checked={v.aueg_permit_unlimited} onChange={e => set('aueg_permit_unlimited', e.target.checked)} /> 无期限（满 3 年后取得）</span></label></>}
+        {!v.roles.includes('shared_services') && F('shared_service_fee_monthly', '付给共享服务公司的月费 €（成本加成，需书面协议）', { inputMode: 'decimal' })}
+        {v.roles.includes('ausbildung') && <label className="cb-wide" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><input type="checkbox" checked={v.ihk_training_registered} onChange={e => set('ihk_training_registered', e.target.checked)} />已在 IHK 登记为培训企业</label>}
+        <label>状态<select className="mz-select" value={v.status} onChange={e => set('status', e.target.value)}><option value="active">经营中</option><option value="closed">已停用</option></select></label>
+        <label className="cb-wide">备注<input className="mz-input" value={v.notes ?? ''} onChange={e => set('notes', e.target.value)} /></label>
+      </div>
+    </Modal>
+  );
+}
+
+function Intercompany({ token, meta, toast }) {
+  const [period, setPeriod] = useState(lastMonth());
+  const [st, setSt] = useState(null);
+  const load = () => { setSt(null); api(`${A}/intercompany/${period}`, { token }).then(setSt).catch(e => toast(e.message, 'err')); };
+  useEffect(load, [period]); // eslint-disable-line react-hooks/exhaustive-deps
+  const invoice = async (lender_id, borrower_id, shared) => {
+    if (!window.confirm(shared ? '为这个月的共享服务费生成内部发票草稿？' : '为这个月的集团内派遣生成内部发票草稿（出借方开给借用方，成本加成）？')) return;
+    try { const r = await api(`${A}/intercompany/${period}/invoice`, { method: 'POST', token, body: { lender_id, borrower_id, shared } }); toast(`已生成发票草稿 #${r.invoice_id}（${eur(r.gross)}），在财务中心 › 甲方账单里开具`, 'ok'); load(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  return (
+    <div className="mz-card">
+      <div className="cb-actions">
+        <span className="mz-muted">月份</span><input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: 160 }} />
+        <span className="mz-grow" />
+        <button className="mz-btn" onClick={() => saveFile(`${A}/intercompany/${period}/csv`, token, `Konzernverrechnung_${period}.csv`).catch(e => toast(e.message, 'err'))}>导出 CSV</button>
+      </div>
+      <p className="mz-muted" style={{ lineHeight: 1.7 }}>
+        一家公司的员工在另一家公司的工作包上干活 = 集团内派遣：出借方必须有派遣许可，按「工资 × (1 + 雇主附加成本率 {st ? st.cost_factor : '…'}) × (1 + 加成 {st ? Math.round(st.markup * 100) : '…'} %)」结算；
+        第 9 个月起同工同酬、18 个月上限同样适用。增值税：{meta.intercompany_tax_treatment === 'no_vat' ? '不征税内部交易（税务集团）' : '各公司独立纳税，内部发票含增值税'}（系统设置 intercompany_tax_treatment）。
+      </p>
+      {!st ? <Loading /> : <>
+        {!st.pairs.length && <div className="mz-empty">这个月没有集团内派遣工时（员工的雇主公司和工作包的签约公司一致，或还没给员工设雇主公司）</div>}
+        {st.pairs.map((p, i) => (
+          <div key={i} className="mz-card" style={{ marginTop: 10 }}>
+            <div className="cb-actions"><b>{p.lender?.short_name || '?'} → {p.borrower?.short_name || '?'}</b>
+              <span className="mz-muted">{p.hours} h · 工资 {eur(p.wage)} · 全成本 {eur(p.cost)} · <b>结算 {eur(p.charge)}</b></span><span className="mz-grow" />
+              {p.invoice_id ? <span className="mj-tag ok">已开发票 #{p.invoice_id}</span> : meta.can_write && <button className="mz-btn mz-btn-p mz-btn-s" onClick={() => invoice(p.lender.id, p.borrower.id, false)}>生成内部发票</button>}</div>
+            {p.warnings.map((w, j) => <div key={j} className="mj-tag bad" style={{ whiteSpace: 'normal', margin: '6px 0' }}>{w}</div>)}
+            <table className="ws-t" style={{ width: '100%', marginTop: 6 }}>
+              <thead><tr><th>员工</th><th style={{ textAlign: 'right' }}>小时</th><th style={{ textAlign: 'right' }}>工资</th><th style={{ textAlign: 'right' }}>结算</th><th style={{ textAlign: 'right' }}>€/h</th><th>派驻自</th><th>月数</th></tr></thead>
+              <tbody>{p.lines.map(l => <tr key={l.employee_id}><td>{l.name} <span className="mz-muted">{l.emp_no}</span></td><td style={{ textAlign: 'right' }}>{l.hours}</td>
+                <td style={{ textAlign: 'right' }}>{eur(l.wage)}</td><td style={{ textAlign: 'right' }}>{eur(l.charge)}</td><td style={{ textAlign: 'right' }}>{eur(l.rate)}</td>
+                <td>{de(l.since)}</td><td>{l.months}{l.max_duration_due ? <span className="mj-tag bad" style={{ marginLeft: 4 }}>超 18 个月</span> : l.equal_pay_due ? <span className="mj-tag warn" style={{ marginLeft: 4 }}>Equal Pay</span> : ''}</td></tr>)}</tbody>
+            </table>
+          </div>
+        ))}
+        {!!st.shared_services.length && <div className="mz-card" style={{ marginTop: 10 }}><b>共享服务费</b>
+          <table className="ws-t" style={{ width: '100%', marginTop: 6 }}><tbody>{st.shared_services.map((f, i) => <tr key={i}>
+            <td>{f.provider.short_name} → {f.payer.short_name}</td><td style={{ textAlign: 'right' }}>{eur(f.fee)}</td>
+            <td>{f.invoice_id ? <span className="mj-tag ok">已开发票 #{f.invoice_id}</span> : meta.can_write && <button className="mz-btn mz-btn-s" onClick={() => invoice(f.provider.id, f.payer.id, true)}>生成内部发票</button>}</td></tr>)}</tbody></table></div>}
+        {!!st.entities_without_staff.length && <p className="mz-muted" style={{ marginTop: 10 }}>还没有员工归属的公司：{st.entities_without_staff.map(e => e.short_name).join('、')}——在「薪资方式」里给员工设雇主公司后，内部结算才完整。</p>}
+      </>}
+    </div>
+  );
+}
+
+function Templates({ token, toast }) {
+  const [list, setList] = useState(null);
+  const [entities, setEntities] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [sel, setSel] = useState(null);
+  const [entityId, setEntityId] = useState('');
+  const [other, setOther] = useState('');
+  const [values, setValues] = useState({});
+  const [preview, setPreview] = useState(null);
+  useEffect(() => {
+    api(`${A}/templates`, { token }).then(setList).catch(e => toast(e.message, 'err'));
+    api(`${A}/entities`, { token }).then(setEntities).catch(() => {});
+    api('/api/v1/finance/customers', { token }).then(setCustomers).catch(() => {});
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const body = mode => ({ entity_id: Number(entityId), ...(sel?.counterparty === 'entity' ? { counterparty_entity_id: other ? Number(other) : null } : { customer_id: other ? Number(other) : null }), values, mode });
+  useEffect(() => {
+    if (!sel || !entityId) { setPreview(null); return; }
+    const t = setTimeout(() => api(`${A}/templates/${sel.code}/render`, { method: 'POST', token, body: body('preview') }).then(setPreview).catch(e => toast(e.message, 'err')), 400);
+    return () => clearTimeout(t);
+  }, [sel, entityId, other, values]); // eslint-disable-line react-hooks/exhaustive-deps
+  const suggested = useMemo(() => {
+    if (!sel) return [];
+    if (sel.code.startsWith('KUNDE_AUE')) return entities.filter(e => e.roles.includes('aueg'));
+    if (sel.code === 'KUNDE_WERKVERTRAG') return entities.filter(e => e.roles.includes('werkvertrag'));
+    if (sel.code === 'KUNDE_DIENSTVERTRAG_SERVICE') return entities.filter(e => e.roles.includes('dienstvertrag'));
+    if (sel.code === 'KONZERN_AUE') return entities.filter(e => e.roles.includes('aueg'));
+    if (sel.code === 'KONZERN_DIENSTLEISTUNG') return entities.filter(e => e.roles.includes('shared_services'));
+    if (sel.code === 'KONZERN_FAHRZEUGMIETE') return entities.filter(e => e.roles.includes('rental'));
+    return entities;
+  }, [sel, entities]);
+  if (!list) return <Loading />;
+  return (
+    <div className="mz-card">
+      <p className="mz-muted" style={{ marginTop: 0, lineHeight: 1.7 }}>选模板、我方公司和对方，填空后下载 Word 文件。模板正式使用前请律师审核一次；修改模板内容在「文书模板」页（类别 group）。</p>
+      <div className="cb-form">
+        <label className="cb-wide">模板<select className="mz-select" value={sel?.code || ''} onChange={e => { const t = list.find(x => x.code === e.target.value); setSel(t); setValues({}); setOther(''); }}>
+          <option value="">请选择</option>{list.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}</select></label>
+        {sel && <>
+          <div className="cb-wide mz-muted" style={{ fontSize: 12 }}>{sel.description}</div>
+          <label>我方公司{suggested.length < entities.length && <span className="mz-muted">（按业务角色推荐）</span>}<select className="mz-select" value={entityId} onChange={e => setEntityId(e.target.value)}>
+            <option value="">请选择</option>{(suggested.length ? suggested : entities).map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label>
+          <label>{sel.counterparty === 'entity' ? '对方公司（集团内）' : '对方客户'}<select className="mz-select" value={other} onChange={e => setOther(e.target.value)}>
+            <option value="">{sel.code === 'KONZERN_RICHTLINIE' ? '（内部文件，不需要）' : '请选择'}</option>
+            {(sel.counterparty === 'entity' ? entities.filter(e => String(e.id) !== entityId) : customers.filter(c => !c.group_entity_id)).map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+          {sel.fields.map(f => <label key={f.key} className={f.label.length > 40 ? 'cb-wide' : ''}>{f.label}{f.optional && <span className="mz-muted">（可选）</span>}
+            <input className="mz-input" value={values[f.key] || ''} onChange={e => setValues(p => ({ ...p, [f.key]: e.target.value }))} /></label>)}
+          <div className="cb-wide cb-actions">
+            <span className="mz-muted">{preview ? (preview.missing.length ? `还有 ${preview.missing.length} 个字段未填（预览中以 [方括号] 显示）` : '所有字段已填写') : ''}</span><span className="mz-grow" />
+            <button className="mz-btn mz-btn-p" disabled={!entityId || !preview || preview.missing.length > 0}
+              onClick={() => saveFile(`${A}/templates/${sel.code}/render`, token, `${sel.code}_${entities.find(e => String(e.id) === entityId)?.code || ''}.docx`,
+                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body('docx')) }).catch(e => toast(e.message, 'err'))}>下载 Word</button>
+          </div>
+        </>}
+      </div>
+      {preview && <div className="mz-card" style={{ marginTop: 12, maxHeight: 520, overflow: 'auto', fontSize: 13 }} dangerouslySetInnerHTML={{ __html: preview.html }} />}
+    </div>
+  );
+}

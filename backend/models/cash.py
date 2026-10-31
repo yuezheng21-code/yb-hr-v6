@@ -27,6 +27,7 @@ class CashBox(Base):
     code: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     warehouse_code: Mapped[Optional[str]] = mapped_column(String(20), index=True)
+    entity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=True, index=True)
     custodian_username: Mapped[Optional[str]] = mapped_column(String(100), index=True)
     datev_account: Mapped[Optional[str]] = mapped_column(String(8))  # SKR03 1000 / SKR04 1600
     opening_balance: Mapped[float] = mapped_column(Float, default=0.0)

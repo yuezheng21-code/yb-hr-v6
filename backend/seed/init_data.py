@@ -501,13 +501,18 @@ def run_seed(db: Session) -> None:
                 created_by="system",
             ))
 
+    # ── Group companies (created once; 行政 completes registry data in 集团 › 公司) ──
+    from backend.services.group import seed as seed_entities
+    seed_entities(db)
+
     # ── Compliance obligations (only created once; 行政 edits are never overwritten) ──
     from backend.services.compliance_hub import seed as seed_compliance
     from backend.services.access import business_date as _bd
     seed_compliance(db, _bd())
 
     # ── Document templates (only created once; HR edits are never overwritten) ──
-    for t in TEMPLATES:
+    from backend.seed.group_templates import TEMPLATES as GROUP_TEMPLATES
+    for t in [*TEMPLATES, *GROUP_TEMPLATES]:
         if db.scalar(select(DocTemplate).where(DocTemplate.code == t["code"])) is None:
             db.add(DocTemplate(**t, updated_by="system"))
 

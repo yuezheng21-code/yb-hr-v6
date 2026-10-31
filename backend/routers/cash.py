@@ -64,7 +64,7 @@ def _box_dict(db: Session, b: CashBox) -> dict:
     last = db.scalar(select(CashCount).where(CashCount.box_id == b.id).order_by(CashCount.count_date.desc()).limit(1))
     bal = C.balance(db, b)
     custodian = db.scalar(select(User.display_name).where(User.username == b.custodian_username)) if b.custodian_username else None
-    return {"id": b.id, "code": b.code, "name": b.name, "warehouse_code": b.warehouse_code,
+    return {"id": b.id, "code": b.code, "name": b.name, "warehouse_code": b.warehouse_code, "entity_id": b.entity_id,
             "custodian_username": b.custodian_username, "custodian_name": custodian, "datev_account": b.datev_account,
             "opening_balance": b.opening_balance, "opening_date": b.opening_date, "max_balance": b.max_balance,
             "status": b.status, "balance": bal, "over_limit": bool(b.max_balance and bal > b.max_balance),
@@ -115,6 +115,7 @@ def list_boxes(user: User = Depends(get_current_user), db: Session = Depends(get
 
 class BoxIn(BaseModel):
     code: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9_-]+$")
+    entity_id: Optional[int] = None  # 哪家公司的现金
     name: str = Field(min_length=1, max_length=100)
     warehouse_code: Optional[str] = Field(None, max_length=20)
     custodian_username: Optional[str] = Field(None, max_length=100)
@@ -137,7 +138,7 @@ def create_box(body: BoxIn, user: User = Depends(get_current_user), db: Session 
     code = body.code.strip().upper()
     if db.scalar(select(CashBox.id).where(CashBox.code == code)):
         raise HTTPException(400, f"编号 {code} 已存在")
-    box = CashBox(code=code, name=body.name.strip(), warehouse_code=(body.warehouse_code or "").strip().upper() or None,
+    box = CashBox(code=code, entity_id=body.entity_id, name=body.name.strip(), warehouse_code=(body.warehouse_code or "").strip().upper() or None,
                   custodian_username=_check_custodian(db, body.custodian_username), datev_account=body.datev_account,
                   opening_balance=round(body.opening_balance, 2), opening_date=body.opening_date or business_date(),
                   max_balance=body.max_balance, created_by=user.display_name)
@@ -150,6 +151,7 @@ def create_box(body: BoxIn, user: User = Depends(get_current_user), db: Session 
 
 class BoxUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
+    entity_id: Optional[int] = None
     warehouse_code: Optional[str] = Field(None, max_length=20)
     custodian_username: Optional[str] = Field(None, max_length=100)
     datev_account: Optional[str] = Field(None, pattern=r"^([1-9]\d{0,7})?$")
@@ -174,6 +176,8 @@ def update_box(box_id: int, body: BoxUpdate, user: User = Depends(get_current_us
             box.custodian_username = new
     if body.datev_account is not None:
         box.datev_account = body.datev_account or None
+    if body.entity_id is not None:
+        box.entity_id = body.entity_id or None
     if body.max_balance is not None:
         box.max_balance = body.max_balance or None
     if body.status and body.status != box.status:
