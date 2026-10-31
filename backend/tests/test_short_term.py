@@ -110,6 +110,24 @@ class ShortTermTests(unittest.TestCase):
         _check_contract(SimpleNamespace(contract_type="kurzfristig", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31),
                                         hourly_rate=20), self.db)
 
+    def test_switch_to_minijob_lifts_the_limit(self):
+        from backend.routers.personnel import create_contract, ContractIn
+        self.work(self.temp, self.tuesdays_and_thursdays(70))
+        self.temp.hourly_rate = 14.0  # same rate: no salary approval needed for the new contract
+        self.db.commit()
+        with self.assertRaises(HTTPException):
+            S.check_new_day(self.db, self.temp, date(2026, 11, 3))
+        body = ContractIn(contract_type="minijob", start_date=date(2026, 11, 1), hourly_rate=14, weekly_hours=8,
+                          workdays_per_week=2, status="active", position="Lagerhelfer", warehouse_code="W1")
+        with mock.patch("backend.routers.personnel._hr"), mock.patch("backend.routers.personnel.require_permission"), \
+                mock.patch("backend.routers.personnel._scoped_emp", return_value=self.temp), \
+                mock.patch("backend.routers.personnel.require_employee_assignment_scope"):
+            create_contract(self.temp.id, body, self.hr, self.db)
+        framework = self.db.scalar(select(EmployeeContract).where(EmployeeContract.contract_no == "R1"))
+        self.assertEqual((framework.status, framework.end_date), ("ended", date(2026, 10, 31)))
+        S.check_new_day(self.db, self.temp, date(2026, 11, 3))  # Minijob now: no short-term limit
+        self.assertNotIn(self.temp.id, [r["employee_id"] for r in R.overview(2027, self.hr, self.db)["rows"]])
+
     def test_reminder_once_per_milestone(self):
         self.work(self.temp, self.tuesdays_and_thursdays(61))
         self.assertEqual(S.remind_due(self.db), 1)

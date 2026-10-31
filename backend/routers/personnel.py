@@ -596,6 +596,9 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
         for old in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id,
                                                              EmployeeContract.status == "active")).all():
             old.status = "ended"
+            # a superseded contract ends the day before the new one starts (e.g. framework → Minijob mid-year)
+            if old.start_date < c.start_date and (old.end_date is None or old.end_date >= c.start_date):
+                old.end_date = c.start_date - timedelta(days=1)
         emp.hourly_rate = c.hourly_rate
         emp.position = c.position or emp.position
         emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
