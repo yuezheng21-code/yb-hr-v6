@@ -338,8 +338,33 @@ def list_clock_records(
 QR_ADMIN_ROLES = {"admin", "hr", "mgr", "wh", "warehouse_manager", "operations_director", "regional_manager"}
 
 
+LIVE_QR_SECONDS = 90  # a code shown on the site tablet changes every 30 s and is accepted for 90 s
+
+
+def _live_sig(base: str, ts: int) -> str:
+    import hashlib
+    import hmac
+    import backend.config as cfg
+    return hmac.new(("live-qr:" + cfg.JWT_SECRET).encode(), f"{base}.{ts}".encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def live_qr_token(base: str) -> str:
+    ts = int(datetime.now(timezone.utc).timestamp())
+    return f"{base}.{ts}.{_live_sig(base, ts)}"
+
+
 def _qr(db: Session, token: str) -> ClockQrCode:
-    row = db.scalar(select(ClockQrCode).where(ClockQrCode.token == (token or "").strip(), ClockQrCode.active.is_(True)))
+    token = (token or "").strip()
+    if token.count(".") == 2:
+        # changing code from the site tablet: a photo of it forwarded to someone at home is useless
+        import hmac
+        base, ts, sig = token.split(".")
+        if not ts.isdigit() or not hmac.compare_digest(sig, _live_sig(base, int(ts))):
+            raise HTTPException(404, "二维码无效，请扫现场平板上的码")
+        if abs(datetime.now(timezone.utc).timestamp() - int(ts)) > LIVE_QR_SECONDS:
+            raise HTTPException(410, "二维码已过期，请重新扫现场平板上的码")
+        token = base
+    row = db.scalar(select(ClockQrCode).where(ClockQrCode.token == token, ClockQrCode.active.is_(True)))
     if row is None:
         raise HTTPException(404, "二维码无效或已停用，请联系驻仓经理")
     return row
@@ -363,7 +388,7 @@ def qr_info(token: str, user: User = Depends(get_current_user), db: Session = De
 
 
 class QrPunchIn(BaseModel):
-    token: str = Field(min_length=8, max_length=64)
+    token: str = Field(min_length=8, max_length=80)
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     accuracy_m: Optional[float] = None
@@ -510,3 +535,76 @@ def roll_call(body: RollCallIn, user: User = Depends(get_current_user), db: Sess
             db.rollback()
             failed.append({"employee_id": employee_id, "name": employee.name, "error": exc.detail})
     return {"clock_type": body.clock_type, "done": done, "failed": failed}
+
+
+# ── site tablet (现场平板) ────────────────────────────────────────────────────
+# A tablet at the warehouse shows a changing clock-in code for phones and takes badge scans from
+# workers without a phone. It runs under a site account (warehouse / team leader roles).
+
+
+def _kiosk_code(db: Session, user: User, warehouse_code: str) -> ClockQrCode:
+    if user.role not in ROLL_CALL_ROLES:
+        raise HTTPException(403, "现场平板需要用驻仓经理、组长或仓库账号登录")
+    code = require_warehouse_scope(db, user, warehouse_code)
+    row = db.scalar(select(ClockQrCode).where(ClockQrCode.warehouse_code == code, ClockQrCode.label == "现场平板",
+                                             ClockQrCode.active.is_(True)))
+    if row is None:
+        row = ClockQrCode(warehouse_code=code, label="现场平板", token=_secrets.token_urlsafe(18),
+                          created_by=user.display_name or user.username)
+        db.add(row)
+        db.commit()
+    return row
+
+
+@router.get("/kiosk/qr")
+def kiosk_qr(warehouse_code: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The code the tablet shows right now; the tablet asks again every 30 seconds."""
+    row = _kiosk_code(db, user, warehouse_code)
+    return {"warehouse_code": row.warehouse_code, "token": live_qr_token(row.token), "refresh_seconds": 30}
+
+
+@router.get("/kiosk/qr.png")
+def kiosk_qr_png(warehouse_code: str, request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The tablet's current code as an image: phones scan it with the camera and land on /clock."""
+    import io
+    import qrcode
+    row = _kiosk_code(db, user, warehouse_code)
+    origin = request.headers.get("origin") or str(request.base_url).rstrip("/")
+    img = qrcode.make(f"{origin}/clock?qr={live_qr_token(row.token)}", box_size=10, border=2)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+class KioskBadgeIn(BaseModel):
+    warehouse_code: str = Field(min_length=1, max_length=10)
+    badge: str = Field(min_length=1, max_length=60)
+
+
+def kiosk_employee(db: Session, badge: str) -> Employee:
+    """Only an issued badge counts (see routers/badges.py); a typed employee number is refused."""
+    from backend.routers.badges import employee_by_badge
+    return employee_by_badge(db, badge)
+
+
+@router.post("/kiosk/badge")
+def kiosk_badge(body: KioskBadgeIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Badge scan at the tablet: clocks in, or out if already in. Recorded as 平板打卡 by the site account."""
+    code = _kiosk_code(db, user, body.warehouse_code).warehouse_code
+    warehouse = db.scalar(select(Warehouse).where(Warehouse.code == code, Warehouse.status == "active"))
+    if warehouse is None:
+        raise HTTPException(409, "该仓库已停用")
+    employee = kiosk_employee(db, body.badge)
+    employee = db.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
+    now = datetime.now(OPERATIONAL_TIMEZONE)
+    assignments = _active_assignments(db, employee, now.date())
+    allowed = _assigned_warehouse_codes(employee) | {a.warehouse_code.upper() for a in assignments}
+    if code not in allowed:
+        raise HTTPException(403, f"{employee.name} 没有被分配到 {code}")
+    clock_type = _next_type(db, employee, now)
+    if employee.leave_date and employee.leave_date < now.date() and clock_type == "in":
+        raise HTTPException(403, "劳动关系已结束，不能再打卡上班")
+    event = _punch(db, employee, clock_type, warehouse, assignments, now, latitude=None, longitude=None,
+                   accuracy_m=None, distance_m=None, method="kiosk", recorded_by=f"现场平板 · {user.display_name or user.username}")
+    return {"employee_id": employee.id, "name": employee.name, "emp_no": employee.emp_no, "clock_type": clock_type,
+            "clock_time": event["clock_time"]}

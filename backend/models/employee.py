@@ -16,6 +16,11 @@ class Employee(Base):
     email: Mapped[Optional[str]] = mapped_column(String(100))
     address: Mapped[Optional[str]] = mapped_column(String(300))
     shoe_size: Mapped[Optional[str]] = mapped_column(String(12))  # PPE 配发；如 EU 42
+    # 工牌: random code printed as QR on the card (not the employee number, which is guessable);
+    # a new card replaces the code, so a lost card stops working at once
+    badge_code: Mapped[Optional[str]] = mapped_column(String(24), index=True)
+    badge_issued_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    badge_seq: Mapped[Optional[int]] = mapped_column(Integer)  # how many cards this person has had
     nationality: Mapped[Optional[str]] = mapped_column(String(50))
     gender: Mapped[Optional[str]] = mapped_column(String(10))
     birth_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)

@@ -341,7 +341,7 @@ export default function StaffingAssignments({ token, user }) {
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, alignItems: 'flex-start', flexWrap: 'wrap', marginBottom: 18 }}>
         <div>
           <div style={{ color: 'var(--ac)', fontSize: 11, fontWeight: 900, letterSpacing: 1.5 }}>PEOPLE · PACKAGE · SCOPE</div>
-          <h1 style={{ margin: '6px 0', color: 'var(--tx)', fontSize: 25 }}>人员派工</h1>
+          <h1 style={{ margin: '6px 0', color: 'var(--tx)', fontSize: 25 }}>驻场编制</h1>
           <div style={{ color: 'var(--tx2)', fontSize: 13 }}>派工归属到合同工作包；短期项目派工与员工雇佣类别分开记录。</div>
         </div>
         <button style={secondaryStyle} onClick={reload} disabled={loading}>刷新数据</button>

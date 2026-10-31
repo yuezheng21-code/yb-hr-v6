@@ -15,6 +15,9 @@ const monthRange = (month) => {
 };
 
 // Employee self-service: monthly statements to confirm, plus every own record (view + CSV export).
+// how a clock booking was made; bookings made for the worker show who made them (they can dispute the timesheet)
+const METHOD = { gps: '定位打卡', qr: '扫码', qr_gps: '扫码 + 定位', leader: '组长代打', kiosk: '平板刷工牌' };
+
 export default function MyWorkTime({ token }) {
   const showToast = useToast();
   const [statements, setStatements] = useState(null);
@@ -97,9 +100,10 @@ export default function MyWorkTime({ token }) {
           <div className="mz-card-t" style={{ marginTop: 12 }}>打卡记录</div>
           {!records.clock_events.length ? <div className="mz-empty">本月没有打卡记录</div> : (
             <div className="mz-scroll"><table className="mz-table">
-              <thead><tr><th>日期</th><th>类型</th><th>时间</th><th>仓库</th></tr></thead>
+              <thead><tr><th>日期</th><th>类型</th><th>时间</th><th>仓库</th><th>方式</th></tr></thead>
               <tbody>{records.clock_events.map(e => (
-                <tr key={e.id}><td>{e.work_date}</td><td>{e.clock_type === 'in' ? '上班' : '下班'}</td><td className="mn">{e.clock_time}</td><td>{e.warehouse_code || '—'}</td></tr>
+                <tr key={e.id}><td>{e.work_date}</td><td>{e.clock_type === 'in' ? '上班' : '下班'}</td><td className="mn">{e.clock_time}</td><td>{e.warehouse_code || '—'}</td>
+                  <td>{METHOD[e.clock_method] || '自己打卡'}{e.recorded_by ? <span className="tm"> · {e.recorded_by}</span> : ''}</td></tr>
               ))}</tbody>
             </table></div>
           )}

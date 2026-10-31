@@ -52,7 +52,7 @@ import StaffingAssignments from './pages/StaffingAssignments.jsx';
 import MyPayslips from './pages/MyPayslips.jsx';
 import PersonnelChanges from './pages/PersonnelChanges.jsx';
 import WorkerMobilePortal from './pages/WorkerMobilePortal.jsx';
-import WarehouseTerminal from './pages/WarehouseTerminal.jsx';
+import SiteTablet from './pages/SiteTablet.jsx';
 import PermissionDelegation from './pages/PermissionDelegation.jsx';
 import AppCenter from './pages/AppCenter.jsx';
 import OrgChart from './pages/OrgChart.jsx';
@@ -80,6 +80,7 @@ const PATH_TO_KEY = {
   '/client-bi': 'client_bi', '/client-preview': 'client_preview',
   '/overtime-rewards': 'overtime_rewards', '/management-reports': 'management_reports', '/worker-feedback': 'worker_feedback', '/executive': 'executive', '/relationship-scorecards': 'relationship_scorecards',
 };
+const SITE_TABLET_ROLES = ['admin', 'hr', 'mgr', 'wh', 'warehouse_manager', 'team_leader', 'operations_director', 'regional_manager'];
 const KEY_TO_PATH = Object.fromEntries(Object.entries(PATH_TO_KEY).map(([p, k]) => [k, p]));
 
 function ProtectedRoute({ children }) {
@@ -172,9 +173,9 @@ export default function App() {
     return <WorkerMobilePortal token={token} user={user} onLogout={onLogout} />;
   }
 
-  if (location.pathname === '/warehouse-terminal') {
-    if (!['admin', 'hr', 'mgr', 'wh'].includes(user.role)) return <Navigate to="/" replace />;
-    return <WarehouseTerminal token={token} user={user} onLogout={onLogout} onBack={() => navigate('/operations')} />;
+  if (location.pathname === '/warehouse-terminal' || location.pathname === '/site-tablet') {
+    if (!SITE_TABLET_ROLES.includes(user.role)) return <Navigate to="/" replace />;
+    return <SiteTablet token={token} user={user} onLogout={onLogout} onBack={() => navigate(user.role === 'wh' ? '/site-dispatch' : '/apps')} />;
   }
 
   // External client accounts only have the warehouse dashboard and scoped verification page.

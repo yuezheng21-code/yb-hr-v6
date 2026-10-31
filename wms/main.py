@@ -1041,6 +1041,18 @@ app = FastAPI(title="Segen WMS", version="0.1.0", lifespan=lifespan,
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def web_manifest():
+    """Install as an app (Android / desktop Chrome, iPhone via 添加到主屏幕)."""
+    return FileResponse("static/manifest.webmanifest", media_type="application/manifest+json")
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    # served from the root so it covers /pda, /console and /oms; never cached itself
+    return FileResponse("static/sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+
 @app.get("/", include_in_schema=False)
 def ui():
     """Single sign-in for the integrated system; each role is sent to its front end."""

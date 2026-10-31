@@ -7,24 +7,41 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['shenyi-mark.svg'],
+      includeAssets: ['shenyi-mark.svg', 'apple-touch-icon.png'],
+      // Installed from the browser it opens like an app: own icon, own window, no address bar,
+      // and long-press shortcuts to the screens used most on site.
       manifest: {
-        name: 'Segen & Yi Gruppe · Lagerbetrieb & Personallösungen',
-        short_name: 'Segen & Yi',
-        description: 'Lagerbetrieb und Personallösungen von Segen & Yi Gruppe',
-        theme_color: '#17476e',
-        background_color: '#e5f0fc',
+        id: '/apps',
+        name: '神益工作台 · Segen & Yi',
+        short_name: '神益工作台',
+        description: '打卡、作业、现场派工、实时看板与人事管理',
+        theme_color: '#1c2430',
+        background_color: '#f6f5f2',
         display: 'standalone',
-        orientation: 'portrait-primary',
+        display_override: ['standalone', 'minimal-ui'],
+        orientation: 'any',
         scope: '/',
-        start_url: '/login',
-        lang: 'de',
+        start_url: '/apps?source=app',
+        lang: 'zh-CN',
+        categories: ['business', 'productivity'],
         icons: [
+          { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: '/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
           { src: '/shenyi-mark.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
+        ],
+        shortcuts: [
+          { name: '我的作业 / 打卡', short_name: '打卡', url: '/my-jobs?source=app', icons: [{ src: '/icon-192.png', sizes: '192x192' }] },
+          { name: '现场平板', short_name: '现场平板', url: '/site-tablet?source=app', icons: [{ src: '/icon-192.png', sizes: '192x192' }] },
+          { name: '实时作业看板', short_name: '看板', url: '/live-board?source=app', icons: [{ src: '/icon-192.png', sizes: '192x192' }] },
+          { name: '应用中心', short_name: '应用', url: '/apps?source=app', icons: [{ src: '/icon-192.png', sizes: '192x192' }] },
         ],
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        // the app shell opens offline; API calls and server pages are never answered with it
+        navigateFallback: '/index.html',
+        navigateFallbackDenylist: [/^\/api\//, /^\/health/, /^\/docs/, /^\/static\//],
         runtimeCaching: [
           {
             // Cache all API GET requests with network-first strategy (fresh data preferred,

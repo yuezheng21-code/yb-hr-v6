@@ -255,3 +255,32 @@
   };
   window.W = W;
 })();
+
+/* Installed like an app: service worker for the pages, and an 安装 button in the top bar where the
+   browser offers installing (iPhone: explains 分享 → 添加到主屏幕). */
+(function () {
+  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let deferred = null;
+  function button() {
+    const top = document.querySelector('.top');
+    if (!top || installed() || document.getElementById('wInstall') || (!deferred && !ios)) return;
+    const b = document.createElement('button');
+    b.id = 'wInstall'; b.className = 'sm w-install'; b.textContent = '安装 App';
+    b.onclick = async () => {
+      if (deferred) { deferred.prompt(); await deferred.userChoice; deferred = null; b.remove(); return; }
+      const d = document.createElement('div');
+      d.className = 'cam-ov';
+      d.innerHTML = '<div class="cam-box"><div class="cam-h"><b>安装到 iPhone / iPad 主屏幕</b><button type="button" class="cam-x">✕</button></div>' +
+        '<ol style="line-height:2;padding-left:20px"><li>用 Safari 打开本页，点底部的「分享」按钮</li><li>点「添加到主屏幕」→「添加」</li></ol>' +
+        '<p class="cam-st">之后从主屏幕的「Segen WMS」图标打开，全屏使用，像普通 App 一样。</p></div>';
+      d.querySelector('.cam-x').onclick = () => d.remove();
+      document.body.appendChild(d);
+    };
+    (top.querySelector('.bar') || top.lastElementChild || top).prepend(b);
+  }
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; button(); });
+  window.addEventListener('appinstalled', () => { const b = document.getElementById('wInstall'); if (b) b.remove(); });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', button); else button();
+})();

@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -227,6 +227,122 @@ class LiveWorkTests(unittest.TestCase):
             self.assertEqual(res["job"]["done_qty"], 300)
         with self.assertRaises(HTTPException):  # workers cannot run a crew
             wj.crew(job["id"], wj.CrewIn(action="start", employee_ids=[self.e1.id]), self.u2, self.db)
+
+
+    def test_site_tablet_live_code_badge_clock_and_crew_quantity(self):
+        live = clock.kiosk_qr("W1", self.mgr, self.db)["token"]
+        self.assertEqual(live.count("."), 2)
+        r = clock.qr_punch(clock.QrPunchIn(token=live), self.u1, self.db)  # a phone scans the tablet
+        self.assertEqual(r["clock_type"], "in")
+        base, ts, sig = live.split(".")
+        with self.assertRaises(HTTPException):  # forged
+            clock.qr_punch(clock.QrPunchIn(token=f"{base}.{ts}.{'0' * 16}"), self.u2, self.db)
+        old = int(ts) - clock.LIVE_QR_SECONDS - 5
+        with self.assertRaises(HTTPException):  # a forwarded photo is too old by the time it is used
+            clock.qr_punch(clock.QrPunchIn(token=f"{base}.{old}.{clock._live_sig(base, old)}"), self.u2, self.db)
+        # Ben has no phone: his printed badge at the tablet clocks him in
+        from backend.routers import badges
+        with self.assertRaises(HTTPException):  # no badge issued yet; his employee number is not a badge
+            clock.kiosk_badge(clock.KioskBadgeIn(warehouse_code="W1", badge="E2"), self.mgr, self.db)
+        ben_card = badges.print_cards(badges.CardsIn(employee_ids=[self.e2.id]), self.mgr, self.db)[0]
+        b = clock.kiosk_badge(clock.KioskBadgeIn(warehouse_code="W1", badge="SYB:" + ben_card["badge_code"]), self.mgr, self.db)
+        self.assertEqual((b["name"], b["clock_type"]), ("Ben", "in"))
+        ev = self.db.scalar(select(ClockEvent).where(ClockEvent.employee_id == self.e2.id))
+        self.assertEqual(ev.clock_method, "kiosk")
+        with self.assertRaises(HTTPException):
+            clock.kiosk_badge(clock.KioskBadgeIn(warehouse_code="W1", badge="NOPE"), self.mgr, self.db)
+        with self.assertRaises(HTTPException):  # a worker account cannot run the tablet
+            clock.kiosk_qr("W1", self.u1, self.db)
+        job = wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=self.op.id, planned_qty=100), self.mgr, self.db)
+        wj.crew(job["id"], wj.CrewIn(action="start", employee_ids=[self.e1.id, self.e2.id]), self.mgr, self.db)
+        res = wj.crew(job["id"], wj.CrewIn(action="qty", employee_ids=[self.e1.id], qty=30), self.mgr, self.db)
+        self.assertEqual((res["job"]["done_qty"], res["job"]["crew_working"]), (30, 2))  # reporting keeps them working
+        res = wj.crew(job["id"], wj.CrewIn(action="finish", employee_ids=[self.e2.id], qty=20), self.mgr, self.db)
+        self.assertEqual((res["job"]["done_qty"], res["job"]["crew_working"]), (50, 1))
+        with self.assertRaises(HTTPException):
+            wj.crew(job["id"], wj.CrewIn(action="qty", employee_ids=[self.e1.id]), self.mgr, self.db)
+
+    def test_corrections_with_reason_rebuild_pay_records(self):
+        from backend.models.audit_log import AuditLog
+        self.scan(self.u1)
+        self.scan(self.u2)
+        job = wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=self.op.id, planned_qty=100), self.mgr, self.db)
+        wj.crew(job["id"], wj.CrewIn(action="start", employee_ids=[self.e1.id, self.e2.id]), self.mgr, self.db)
+        wj.crew(job["id"], wj.CrewIn(action="qty", employee_ids=[self.e1.id, self.e2.id], qty=80), self.mgr, self.db)
+        wj.close_job(job["id"], self.mgr, self.db)
+        logs = {l.employee_id: l for l in self.db.scalars(select(OperationLog)).all()}
+        self.assertEqual((logs[self.e1.id].qty, logs[self.e2.id].qty), (40, 40))
+        sessions = wj.job_sessions(job["id"], self.mgr, self.db)
+        ben = next(s for s in sessions if s["employee_id"] == self.e2.id)
+        from pydantic import ValidationError
+        with self.assertRaises(ValidationError):  # a reason is required
+            wj.CorrectIn(reason="", done_qty=1)
+        r = wj.correct_job(job["id"], wj.CorrectIn(reason="Ben 实际只做了 10 箱", done_qty=90,
+                                                   sessions=[wj.SessionFix(id=ben["id"], qty=10)]), self.mgr, self.db)
+        self.assertEqual(r["job"]["done_qty"], 90)
+        logs = {l.employee_id: l for l in self.db.scalars(select(OperationLog)).all()}
+        # 90 done: 40 + 10 reported, the other 40 shared by hours worked; same records, updated
+        self.assertEqual((logs[self.e1.id].qty, logs[self.e2.id].qty), (60, 30))
+        self.assertIn("Ben 实际只做了 10 箱", self.db.scalar(select(AuditLog.detail).where(AuditLog.action == "work_job_corrected")))
+        # removing Ben's period zeroes his record instead of deleting it
+        wj.correct_job(job["id"], wj.CorrectIn(reason="Ben 没参与", sessions=[wj.SessionFix(id=ben["id"], delete=True)]), self.mgr, self.db)
+        self.assertEqual(self.db.get(OperationLog, logs[self.e2.id].id).status, "rejected")
+        logs[self.e1.id].status = "confirmed"
+        self.db.commit()
+        with self.assertRaises(HTTPException):  # confirmed records are corrected in 作业记录
+            wj.correct_job(job["id"], wj.CorrectIn(reason="再改", done_qty=95), self.mgr, self.db)
+
+    def test_old_task_offers_move_into_jobs(self):
+        from backend.models.domain import WarehouseTask
+        from backend.routers import worker_tasks
+        from backend.services.work_jobs import migrate_worker_tasks
+        self.db.add(WarehouseTask(task_no="WT-1", title="贴标", warehouse_code="W1", employee_id=self.e1.id, operation_type_id=self.op.id,
+                                  work_date=datetime.now().date(), status="offered", created_by_user_id=self.mgr.id, expected_qty=50))
+        self.db.commit()
+        self.assertEqual(migrate_worker_tasks(self.db), 1)
+        self.assertEqual(migrate_worker_tasks(self.db), 0)
+        job = self.db.scalar(select(WorkJob).where(WorkJob.title == "贴标"))
+        self.assertEqual((float(job.planned_qty), job.self_pick), (50.0, False))
+        self.assertEqual([j["id"] for j in wj.my_jobs(self.u1, self.db)["jobs"]], [job.id])  # Ann sees it on her phone
+        with self.assertRaises(HTTPException):
+            worker_tasks.create_task(None, self.mgr)
+
+
+    def test_badges_issue_print_reissue_revoke(self):
+        from backend.models.audit_log import AuditLog
+        from backend.routers import badges
+        self.assertEqual([r["has_badge"] for r in badges.badge_list("W1", self.mgr, self.db)], [False, False])
+        cards = badges.print_cards(badges.CardsIn(employee_ids=[self.e1.id, self.e2.id]), self.mgr, self.db)
+        ann = next(c for c in cards if c["employee_id"] == self.e1.id)
+        self.assertRegex(ann["badge_code"], r"^[A-Z2-7WXYZ]{5}-[A-Z2-7WXYZ]{5}$")
+        self.assertNotIn("E1", ann["badge_code"])
+        self.assertIn("<svg", ann["qr_svg"])
+        self.assertEqual(ann["badge_seq"], 1)
+        # printing again does not change the card; any spelling of the printed code works
+        again = badges.print_cards(badges.CardsIn(employee_ids=[self.e1.id]), self.mgr, self.db)[0]
+        self.assertEqual(again["badge_code"], ann["badge_code"])
+        for spelled in ("SYB:" + ann["badge_code"], ann["badge_code"].lower().replace("-", ""), " " + ann["badge_code"] + " "):
+            self.assertEqual(badges.employee_by_badge(self.db, spelled).id, self.e1.id)
+        # lost card: the new card works, the old one does not
+        new = badges.print_cards(badges.CardsIn(employee_ids=[self.e1.id], reissue=True), self.mgr, self.db)[0]
+        self.assertEqual(new["badge_seq"], 2)
+        with self.assertRaises(HTTPException):
+            badges.employee_by_badge(self.db, ann["badge_code"])
+        self.assertEqual(badges.resolve("W1", new["badge_code"], self.mgr, self.db)["name"], "Ann")
+        badges.revoke(self.e1.id, self.mgr, self.db)
+        with self.assertRaises(HTTPException):
+            badges.employee_by_badge(self.db, new["badge_code"])
+        self.assertEqual(self.db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action.like("badge_%"))), 4)
+        # the worker sees the same badge on the phone; a worker cannot print badges
+        mine = badges.my_badge(self.u2, self.db)
+        self.assertEqual(mine["badge_code"], next(c for c in cards if c["employee_id"] == self.e2.id)["badge_code"])
+        with self.assertRaises(HTTPException):
+            badges.print_cards(badges.CardsIn(employee_ids=[self.e1.id]), self.u2, self.db)
+        # someone who left: the card stops working
+        self.e2.status = "inactive"
+        self.db.commit()
+        with self.assertRaises(HTTPException):
+            badges.employee_by_badge(self.db, mine["badge_code"])
 
 
 if __name__ == "__main__":

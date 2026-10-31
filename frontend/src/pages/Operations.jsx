@@ -13,7 +13,7 @@ import CameraScanButton from '../components/CameraScanButton.jsx';
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => today().slice(0, 8) + '01';
 
-const SOURCE_LABELS = { manual: '手工', worker_report: '工人个人报工', terminal_scan: '仓库终端扫码', scan: '扫码/报工（历史）', import: '导入', api: 'API推送', container: '卸柜同步' };
+const SOURCE_LABELS = { manual: '手工', worker_report: '工人个人报工', terminal_scan: '仓库终端扫码（历史）', work_job: '现场作业任务', wms: '我们的 WMS', scan: '扫码/报工（历史）', import: '导入', api: 'API推送', container: '卸柜同步' };
 const CATEGORY_LABELS = {
   inbound: '收货', putaway: '上架', picking: '拣货', packing: '打包', labeling: '贴标', outbound: '出库',
   returns: '退货', inventory: '盘点', container: '装卸柜', project: '项目', other: '其他',

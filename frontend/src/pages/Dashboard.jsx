@@ -136,7 +136,7 @@ export default function Dashboard({ token, user }) {
       )}
 
       {dispatchSummary && (
-        <Card title="派遣需求与人才储备">
+        <Card title="用工需求与人才储备">
           <div className="mz-grid mz-g2">
             <div>
               <div className="mz-muted" style={{ marginBottom: 10 }}>需求状态</div>

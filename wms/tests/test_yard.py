@@ -279,3 +279,21 @@ def test_sso_from_hr(monkeypatch):
     assert rv.json() == {"revoked": 1}
     assert client.get("/api/v1/me", headers={"Authorization": "Bearer " + session}).status_code == 401
     assert client.get("/sso", params={"t": token(role="client")}).status_code == 403  # client needs a client code
+
+
+def test_installable_app_and_scanning_assets():
+    """Manifest and service worker at the root (so they cover /pda, /console, /oms); scanner library served."""
+    m = client.get("/manifest.webmanifest")
+    assert m.status_code == 200 and m.headers["content-type"].startswith("application/manifest+json")
+    data = m.json()
+    assert data["display"] == "standalone" and {s["url"].split("?")[0] for s in data["shortcuts"]} == {"/pda", "/console", "/oms"}
+    for icon in data["icons"]:
+        assert client.get(icon["src"]).status_code == 200
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200 and "javascript" in sw.headers["content-type"] and sw.headers["cache-control"] == "no-cache"
+    assert "/api/" in sw.text  # API calls are never answered from the cache
+    for path in ("/static/scan.js", "/static/vendor/zxing.min.js"):
+        assert client.get(path).status_code == 200
+    for page in ("/pda", "/console", "/oms"):
+        html = client.get(page).text
+        assert 'rel="manifest"' in html and "/static/scan.js" in html

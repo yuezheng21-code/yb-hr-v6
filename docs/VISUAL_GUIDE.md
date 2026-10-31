@@ -30,3 +30,31 @@ Rules: every diagram is clickable where it makes sense (filter the list below it
 - WMS console: the same bar above every page. Browser back and forward work (the page is in the URL hash).
 - Dialogs keep their own 关闭 / ×. Esc closes them, and they never navigate away.
 - On a phone the header row is ☰ · ← · title · ▦.
+
+## Scanning, site tablet, correcting, app
+
+- **Scanning**: every field for a code has a camera button. In HR that is the 扫码 button; in the WMS (PDA, console) it is added to every field that says 扫. The camera uses the browser's own decoder or ZXing (also on iPhone). A scanner gun keeps working as a keyboard.
+- **现场平板** (`/site-tablet`, menu 前端 › 现场平板), signed in with a site account:
+  - **打卡**: a QR code that changes every 30 s, for phones; a badge scan for workers without a phone, recorded as 平板打卡.
+  - **作业台**: scan one or more badges → tap the job → 开工 / 报数量 / 暂停（原因）/ 下工.
+  - **看板**: the live board.
+- **工牌** (现场派工 › 工牌):
+  - Each worker gets a card with a QR of a random code (`SYB:XXXXX-XXXXX`, also printed for typing), never the employee number: an employee number can be guessed, a card has to be held.
+  - The site tablet accepts only issued badges. A typed employee number is refused with "这是工号，不是工牌"; people without their card go through the leader's roll call.
+  - Printing an existing badge keeps its code. 补发 issues a new code, so the old card stops working at once. 作废 stops a lost card before a new one is printed.
+  - Badges stop working when the person leaves. Every issue, reissue and void is in the audit log.
+  - Cards are credit-card size (85.6 × 54 mm), 10 per A4 sheet; print at actual size and laminate.
+  - Workers see the same badge on their phone (我的作业 › 我的工牌), to show at the tablet.
+- **One task system**: site jobs (`work_jobs`). The old 派发任务 (`worker_tasks`) is retired; its open offers move into jobs at start-up.
+- **One quantity path**: quantities are entered on the job (worker phone, site tablet, or crew actions in 现场派工). The job's pay records are written when it closes.
+- **Correcting at any time**:
+  - In 现场平板 and in 现场派工 (including 已完成, last 14 days), every job has 更正: name, plan, done quantity, and each person's period and quantity, or deleting a period.
+  - A reason is required; the before and after go to the audit log.
+  - A finished job's pay records are updated in place, and the verification cases get a new revision.
+  - Records that are already confirmed are corrected in 作业记录 (admin / manager).
+- **Worker phone**: 4 tabs — 我的作业 (with QR clock-in; 定位打卡 as a fallback), 我的工时 (工时单 + 逐条核对), 工资条, 反馈组长.
+- **As an app**:
+  - HR installs as 神益工作台 and the WMS as Segen WMS, each with its own icon and a full-screen window.
+  - Long-pressing the icon offers shortcuts (打卡, 现场平板, 看板 / PDA, 后台, 客户门户).
+  - The 安装 App button appears where the browser allows installing; on iPhone it explains 分享 → 添加到主屏幕.
+  - Logging out clears the offline copy of API answers, so a shared phone or tablet shows nothing of the previous person.

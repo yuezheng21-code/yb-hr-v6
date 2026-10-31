@@ -79,6 +79,14 @@ def _init_db_background():
             try:
                 database.seed_data()
                 print("✅ Seed data applied")
+                try:
+                    from backend.services.work_jobs import migrate_worker_tasks
+                    with database.SessionLocal() as _db:
+                        moved = migrate_worker_tasks(_db)
+                    if moved:
+                        print(f"✅ {moved} open warehouse task offers moved into work jobs")
+                except Exception as exc:  # never block start-up on this
+                    print(f"⚠  Moving warehouse task offers failed: {exc}")
                 break
             except Exception as exc:
                 print(f"⚠  Seed failed (attempt {attempt}/{_INIT_MAX_RETRIES}): {exc}")
@@ -102,6 +110,8 @@ def _init_db_background():
         try:
             from backend.services.terminations import start_termination_job
             start_termination_job()
+            from backend.services.live_issues import start_monitor_loop
+            start_monitor_loop()
         except Exception as exc:
             print(f"⚠ Termination job did not start: {type(exc).__name__}")
         try:
@@ -281,6 +291,8 @@ from backend.routers import work_jobs as work_jobs_v1  # noqa: E402
 app.include_router(work_jobs_v1.router)
 from backend.routers import wms_links as wms_links_v1  # noqa: E402
 app.include_router(wms_links_v1.router)
+from backend.routers import badges as badges_v1  # noqa: E402
+app.include_router(badges_v1.router)
 
 # ── Static files + catch-all ─────────────────────────────────────────
 _REPO_ROOT = os.path.dirname(os.path.dirname(__file__))

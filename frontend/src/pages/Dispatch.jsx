@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import DataModal from '../components/DataModal.jsx';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -16,6 +17,7 @@ const PRIORITY_LABELS = { high:'高', medium:'中', low:'低' };
 const BIZ_LABELS = { '9A':'出库', '9B':'入库', '9C':'WLE', '9D':'卸柜' };
 
 export default function Dispatch({ token, user }) {
+  const [dm, setDm] = useState(null);  // 只读数据窗口：人才匹配、工时规则
   const [demands, setDemands] = useState([]);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -132,7 +134,7 @@ export default function Dispatch({ token, user }) {
           {canEdit && (
             <button className="b bga" style={{ marginLeft: 'auto', alignSelf: 'center' }}
               onClick={() => setAddModal(true)}>
-              + 新建派遣需求
+              + 新建用工需求
             </button>
           )}
         </div>
@@ -148,14 +150,20 @@ export default function Dispatch({ token, user }) {
           <option value="">全部优先级</option>
           {Object.entries(PRIORITY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </select>
+        <button className="b bgh" style={{ marginLeft: 'auto' }} onClick={() => setDm({ title: '人才匹配', path: '/api/v1/hr/demand-matches',
+          labels: { id: null, candidate_id: null, demand_id: null, candidate_name: '候选人', demand_no: '需求', warehouse_code: '仓库', position: '岗位', match_score: '匹配分', factors: '匹配因素', status: '状态', created_at: '时间' },
+          hint: '人才库里的人和用工需求的匹配建议（在「人才储备」里发起匹配）。' })}>人才匹配</button>
+        <button className="b bgh" onClick={() => setDm({ title: '工时法与工时账户规则', path: '/api/v1/dispatch/arbzg-rules',
+          labels: { arbzg: '工作时间法（ArbZG）', zeitkonto: '工时账户（Zeitkonto）', daily_soft_limit: '每日标准（小时）', daily_hard_limit: '每日上限', weekly_limit: '每周上限', rest_min_hours: '最短休息', max_consecutive_days: '最多连续天数',
+            max_positive_balance: '工时账户上限', max_negative_balance: '工时账户下限', alert_positive: '超过即提醒', alert_negative: '低于即提醒' }, keyLabel: '规则' })}>工时规则</button>
         {!stats && canEdit && (
-          <button className="b bga" style={{ marginLeft: 'auto' }} onClick={() => setAddModal(true)}>
-            + 新建派遣需求
+          <button className="b bga" onClick={() => setAddModal(true)}>
+            + 新建用工需求
           </button>
         )}
       </div>
 
-      <ListToolbar lt={lt} title="派遣需求" columns={COLS} token={token} dateLabel="开始日期" />
+      <ListToolbar lt={lt} title="用工需求" columns={COLS} token={token} dateLabel="开始日期" />
       <div style={{ display: 'flex', gap: 12, height: 'calc(100vh - 320px)', overflow: 'hidden' }}>
         {/* List */}
         <div style={{ width: 300, flexShrink: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -193,7 +201,7 @@ export default function Dispatch({ token, user }) {
             </div>
           ))}
           {!loading && demands.length === 0 && (
-            <div style={{ textAlign: 'center', padding: 20, color: 'var(--tx3)', fontSize: 11 }}>暂无派遣需求</div>
+            <div style={{ textAlign: 'center', padding: 20, color: 'var(--tx3)', fontSize: 11 }}>暂无用工需求</div>
           )}
         </div>
 
@@ -364,7 +372,7 @@ export default function Dispatch({ token, user }) {
 
       {/* Add modal */}
       {addModal && (
-        <Modal title="新建派遣需求" onClose={() => setAddModal(false)}>
+        <Modal title="新建用工需求" onClose={() => setAddModal(false)}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             {[
               ['warehouse_code', '仓库代码', 'text'],
@@ -411,6 +419,7 @@ export default function Dispatch({ token, user }) {
           </div>
         </Modal>
       )}
+      {dm && <DataModal token={token} {...dm} onClose={() => setDm(null)} />}
     </div>
   );
 }

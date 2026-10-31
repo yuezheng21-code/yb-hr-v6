@@ -159,7 +159,7 @@ def statement_dict(db: Session, st: Statement, *, lines: bool = False) -> dict:
 def generate_statements(body: StatementIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     start = date.fromisoformat(body.period + "-01")
     end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
-    if end > utcnow().date() + timedelta(days=1):
+    if end > utcnow().date():  # only from the 1st of the next month: the last day still books fees
         bad(422, "The month is not over yet")
     clients = [body.client_code] if body.client_code else sorted({x.client_code for x in db.scalars(select(FeeEntry).where(
         FeeEntry.tenant_id == user.tenant_id, FeeEntry.occurred_on >= start, FeeEntry.occurred_on < end)).all()})

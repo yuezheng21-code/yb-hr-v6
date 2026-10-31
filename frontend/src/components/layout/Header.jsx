@@ -4,6 +4,7 @@ import { useLang } from '../../context/LangContext.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { NAV_ITEMS } from '../../router/index.jsx';
 import { normalizeLayout, useNavLayout } from '../../services/navLayout.js';
+import InstallApp from '../InstallApp.jsx';
 
 const ROLE_COLORS = { client:'#0ea5a4',admin:'#4f6ef7',hr:'#a78bfa',wh:'#f5a623',fin:'#2dd4a0',mgr:'#ff6b9d',sup:'#f0526c',worker:'#38bdf8' };
 const HOME = '/apps';
@@ -61,6 +62,7 @@ export default function Header({ user, currentPage, onMobileMenuOpen }) {
         ><Menu size={20} strokeWidth={1.75} /></button>
         {!atHome && <button type="button" className="nav-back" aria-label="返回" onClick={back}><ArrowLeft size={18} strokeWidth={1.75} /></button>}
         <h1 style={{ fontSize:14,fontWeight:600 }}>{depth > 1 ? `${pageLabel} · 详情` : pageLabel}</h1>
+        <InstallApp compact />
         {!atHome && <button type="button" className="nav-home" aria-label="应用中心" onClick={() => navigate(HOME)}><LayoutGrid size={18} strokeWidth={1.6} /></button>}
       </div>
       <div className="hdr">
@@ -72,6 +74,7 @@ export default function Header({ user, currentPage, onMobileMenuOpen }) {
           </div>
         </div>
         <div className="hdr-r">
+          <InstallApp />
           {!atHome && <button type="button" className="nav-home" onClick={() => navigate(HOME)} title="应用中心"><LayoutGrid size={16} strokeWidth={1.6} /></button>}
           <div className="uc">
             <div className="ua" style={{ background:roleColor }}>{user?.display_name?.[0]}</div>
