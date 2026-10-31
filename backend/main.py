@@ -240,6 +240,7 @@ from backend.routers import finance as finance_v7
 from backend.routers import cash as cash_v1
 from backend.routers import wage_policy as wage_policy_v1
 from backend.routers import short_term as short_term_v1
+from backend.routers import compliance_hub as compliance_hub_v1
 from backend.routers import delivery as delivery_v7
 from backend.routers import staffing as staffing_v7
 from backend.routers import worker_tasks as worker_tasks_v1
@@ -286,6 +287,7 @@ app.include_router(finance_v7.router)
 app.include_router(cash_v1.router)
 app.include_router(wage_policy_v1.router)
 app.include_router(short_term_v1.router)
+app.include_router(compliance_hub_v1.router)
 app.include_router(delivery_v7.router)
 app.include_router(staffing_v7.router)
 app.include_router(worker_tasks_v1.router)

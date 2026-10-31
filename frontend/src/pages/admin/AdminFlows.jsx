@@ -8,7 +8,7 @@ const TYPE_LABELS = {
   material_requisition: '仓库物料 / 服务申请', customer_collection: '客户催款通知',
   company_info_change: '公司信息变更通知', price_change_notice: '涨价通知',
   employee_warning: '员工书面警告', employee_termination: '员工解约 / 离职文书',
-  other_external_letter: '其他对外文书',
+  other_external_letter: '其他对外文书', advisor_consultation: '外部顾问咨询（行政对接）',
 };
 const STAGE_LABELS = {
   regional_review: '大区运营经理审批', operations_forward: '运营转交行政',
@@ -316,6 +316,16 @@ export default function AdminFlows({ token, user }) {
         <div style={{ ...boxStyle, width: 'min(760px, 96vw)', maxHeight: '90vh', overflow: 'auto', display: 'grid', gap: 12, background: 'var(--bg)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}><div><h2 style={{ margin: 0, fontSize: 18 }}>{selected.title}</h2><div style={{ color: 'var(--tx3)', fontSize: 12, marginTop: 5 }}>{selected.request_no} · {TYPE_LABELS[selected.request_type]} · {STAGE_LABELS[selected.current_stage] || selected.current_stage}</div></div><button className="b bga" onClick={() => setSelected(null)}>关闭</button></div>
           {selected.summary && <div style={{ ...boxStyle, whiteSpace: 'pre-wrap', fontSize: 13 }}>{selected.summary}</div>}
+          {selected.request_type === 'advisor_consultation' && selected.details?.advisor && <div style={{ ...boxStyle, display: 'grid', gap: 4, fontSize: 13 }}>
+            <b>对接：{selected.details.advisor.category_label || '外部顾问'}{selected.details.obligation ? ` · 必须项「${selected.details.obligation.title}」` : ''}</b>
+            {selected.details.advisor.missing ? <span style={{ color: 'var(--rd)' }}>{selected.details.advisor.hint}</span> : <>
+              <span>{selected.details.advisor.firm}{selected.details.advisor.contact_person ? ` · ${selected.details.advisor.contact_person}` : ''}</span>
+              {selected.details.advisor.phone && <a href={`tel:${selected.details.advisor.phone}`}>{selected.details.advisor.phone}</a>}
+              {selected.details.advisor.email && <a href={`mailto:${selected.details.advisor.email}?subject=${encodeURIComponent(selected.title)}&body=${encodeURIComponent(selected.summary || '')}`}>{selected.details.advisor.email}</a>}
+              {selected.details.advisor.languages && <span style={{ color: 'var(--tx3)' }}>语言：{selected.details.advisor.languages}</span>}
+            </>}
+            <span style={{ color: 'var(--tx3)', fontSize: 12 }}>行政联系顾问后，把答复写在「完成」的说明里（或上传顾问的回复邮件），提问人会收到通知。</span>
+          </div>}
           {selected.details?.lines?.length > 0 && <div style={{ ...boxStyle, display: 'grid', gap: 6 }}>{selected.details.lines.map((line, i) => <div key={i}>{line.name} · {line.quantity} {line.unit || ''} · {line.specification || ''}</div>)}</div>}
           <div style={{ ...boxStyle, display: 'grid', gap: 8 }}><div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}><b style={{ fontSize: 13 }}>支撑文件</b><label className="b bga" style={{ cursor: 'pointer' }}>＋ 上传<input type="file" onChange={uploadAttachment} style={{ display: 'none' }} /></label></div>
             {(selected.attachments || []).map(file => <button type="button" key={file.id} onClick={() => downloadAttachment(file)} style={{ border: 0, background: 'none', color: 'var(--ac)', cursor: 'pointer', textAlign: 'left', padding: 3 }}>{file.label || file.filename || `附件 ${file.id}`} · {file.uploaded_by || ''}</button>)}
@@ -333,8 +343,11 @@ export default function AdminFlows({ token, user }) {
               if (!window.confirm('请确认文书已由授权人员通过公司渠道实际发出。此操作只登记发出状态，不会自动发送邮件或信件。')) return;
               return transition(action, { document_subject: selected.document_subject || '', document_body: selected.document_body || '', recipient: selected.recipient || '' });
             }
-            const note = ['approve', 'forward', 'return', 'reject'].includes(action) ? window.prompt('可填写处理说明（选填）') : null;
-            if (note !== null || !['approve', 'forward', 'return', 'reject'].includes(action)) transition(action, { note: note || '' });
+            const answer = action === 'complete' && selected.request_type === 'advisor_consultation';
+            const asks = answer || ['approve', 'forward', 'return', 'reject'].includes(action);
+            const note = asks ? window.prompt(answer ? '顾问的答复（会发给提问人）' : '可填写处理说明（选填）') : null;
+            if (answer && !(note || '').trim()) return;
+            if (note !== null || !asks) transition(action, { note: note || '' });
           }}>{ACTION_LABELS[action] || action}</button>)}</div>}
         </div>
       </div>}

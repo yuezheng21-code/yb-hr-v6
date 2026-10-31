@@ -37,6 +37,7 @@ FLOW_TYPES = {
     "employee_warning": "员工书面警告",
     "employee_termination": "员工解约/离职文书",
     "other_external_letter": "其他对外文书",
+    "advisor_consultation": "外部顾问咨询（行政对接）",
 }
 FLOW_STEPS = {
     "material_requisition": ["regional_review", "operations_forward", "admin_processing", "completed"],
@@ -46,6 +47,8 @@ FLOW_STEPS = {
     "employee_warning": ["hr_review", "finance_review", "admin_draft", "sent"],
     "employee_termination": ["hr_review", "finance_review", "admin_draft", "sent"],
     "other_external_letter": ["admin_draft", "sent"],
+    # any department asks; 行政 contacts the responsible external advisor and records the answer
+    "advisor_consultation": ["admin_processing", "completed"],
 }
 STAGE_ROLE = {
     "regional_review": "mgr", "operations_forward": "mgr", "operations_review": "mgr",
@@ -371,6 +374,7 @@ def _validate_creator(request_type: str, role: str) -> None:
         "employee_warning": {"mgr", "admin"},
         "employee_termination": {"mgr", "admin"},
         "other_external_letter": {"mgr", "hr", "fin", "admin"},
+        "advisor_consultation": {"wh", "mgr", "hr", "fin", "admin"},
     }[request_type]
     if role not in allowed:
         raise HTTPException(403, "当前角色不能发起此类流转")
@@ -380,11 +384,11 @@ def _creator_types(role: str) -> list[str]:
     if role == "admin":
         return list(FLOW_TYPES)
     allowed = {
-        "wh": {"material_requisition"},
+        "wh": {"material_requisition", "advisor_consultation"},
         "mgr": {"company_info_change", "price_change_notice",
-                "employee_warning", "employee_termination", "other_external_letter"},
-        "fin": {"customer_collection", "company_info_change", "other_external_letter"},
-        "hr": {"company_info_change", "other_external_letter"},
+                "employee_warning", "employee_termination", "other_external_letter", "advisor_consultation"},
+        "fin": {"customer_collection", "company_info_change", "other_external_letter", "advisor_consultation"},
+        "hr": {"company_info_change", "other_external_letter", "advisor_consultation"},
     }.get(role, set())
     return [key for key in FLOW_TYPES if key in allowed]
 
@@ -561,6 +565,9 @@ def transition_workflow_request(
     _notify(db, user, row.current_owner_role, row, f"上一步已由{_actor(user)}处理：{body.action}")
     if body.action in {"return", "reject"}:
         _notify_requester(db, user, row, "流程已退回" if body.action == "return" else "流程已驳回")
+    elif body.action == "complete" and row.request_type == "advisor_consultation":
+        # the person who asked gets the advisor's answer as recorded by 行政
+        _notify_requester(db, user, row, "行政已对接顾问并答复：" + ((body.note or "").strip() or "请查看流转记录"))
     db.commit()
     db.refresh(row)
     return _flow_dict(row, user)
