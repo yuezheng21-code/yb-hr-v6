@@ -37,6 +37,9 @@
       <div class="lv-kpis"><div><span>10 分钟内在扫</span><b>${k.active_operators}</b></div><div><span>近 1 小时扫码</span><b>${k.scans_last_hour}</b></div>
         <div><span>进行中</span><b>${k.in_progress}</b></div><div class="${k.overdue ? 'bad' : ''}"><span>已超时</span><b>${k.overdue}</b></div>
         <div class="${k.risk ? 'warn' : ''}"><span>有风险 / 停滞</span><b>${k.risk}</b></div></div>
+      <section class="vz-card" style="margin-bottom:14px"><h3>心电图 · 近 3 小时扫码次数</h3><div class="vz-note">每 10 分钟一个点，按环节分开；线变平 = 这个环节停了，红色标出。</div>
+        ${W.pulse((d.pulse || []).filter(p => p.points.some(v => v)).map(p => ({label: p.label, points: p.points})), [-180, -120, -60, 0].map(m => hhmm(new Date(new Date(d.generated_at).getTime() + m * 60000).toISOString())), '次')}
+        ${(d.pulse || []).some(p => p.points.some(v => v)) ? '' : '<div class="vz-empty">近 3 小时没有扫码</div>'}</section>
       ${lanes.length ? `<div class="lv-lanes">${lanes.map(([key, label, icon, cards]) => `<section class="lv-lane"><div class="lv-lane-h">${W.icon(icon, 15)} ${esc(label)}<span>${cards.length}</span></div>${cards.map(cardHtml).join('')}</section>`).join('')}</div>`
         : '<div class="empty">现在没有进行中的作业</div>'}</div>`;
     $('#lvFull').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : $('#lvBox').requestFullscreen && $('#lvBox').requestFullscreen());

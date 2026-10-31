@@ -8,11 +8,11 @@ from fastapi.responses import FileResponse
 
 from ext import models  # noqa: F401  (register tables before create_all)
 from ext import (billing, demo, inbound, inventory, labels, master, monitor, openapi, outbound, photos, platforms, returns, shipping,
-                 livework, transload, ui, units, vas, yard)
+                 livework, sso, transload, ui, units, vas, yard)
 
 ROUTERS = [master.router, inbound.router, outbound.router, returns.router, vas.router, inventory.router,
            billing.router, monitor.router, photos.router, labels.router, transload.router, units.router, shipping.router,
-           openapi.router, openapi.open_router, platforms.router, demo.router, yard.router, ui.router, livework.router]
+           openapi.router, openapi.open_router, platforms.router, demo.router, yard.router, ui.router, livework.router, sso.router]
 
 
 def register(app: FastAPI) -> None:

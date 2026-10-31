@@ -3,6 +3,7 @@ import { Printer, QrCode, UserPlus, X } from 'lucide-react';
 import { api, apiClient } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { JobBars } from './MyJobs.jsx';
+import { Parallel } from '../components/viz/index.jsx';
 
 const RISK = { overdue: ['已超时', 'bad'], risk: ['有风险', 'warn'], stalled: ['停滞', 'warn'], waiting: ['待开工', ''], ok: ['进行中', 'ok'], done: ['完成', 'ok'], late: ['超时完成', 'bad'], cancelled: ['已取消', ''] };
 const EMPTY = { operation_type_id: '', title: '', reference_no: '', client: '', planned_qty: '', unit: '', sla_minutes: '', due_at: '', self_pick: true, employee_ids: [] };
@@ -171,9 +172,20 @@ export default function SiteDispatch({ token }) {
         </div>
       </div>
 
+      {jobs.length > 0 && <section className="vz-card" style={{ marginBottom: 14 }}>
+        <h3>并联图 · 今天的人分在哪些任务上</h3>
+        <div className="vz-note">左边是今天到岗的人，中间同时进行的任务（条 = 完成进度，红 = 超时，黄 = 有风险 / 停滞，虚线 = 没开工），右边是已完成。点任务跳到它的卡片。</div>
+        <Parallel from={{ label: `到岗 ${sitePeople.filter(p => p.on_site).length} 人`, sub: wh }}
+          to={{ label: `完成 ${jobs.filter(j => ['done', 'late'].includes(j.risk)).length}`, sub: `共 ${jobs.length} 个任务` }}
+          branches={jobs.map(j => ({ key: j.id, label: j.title, sub: `${j.crew_working || 0} 人在做${j.planned_qty ? ` · ${Math.round((j.done_qty || 0) / j.planned_qty * 100)}%` : ''}`,
+            progress: j.planned_qty ? (j.done_qty || 0) / j.planned_qty : (['done', 'late'].includes(j.risk) ? 1 : null),
+            state: { overdue: 'bad', late: 'bad', risk: 'warn', stalled: 'warn', waiting: 'wait', done: 'done' }[j.risk] || '' }))}
+          onPick={b => document.getElementById(`sd-job-${b.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />
+      </section>}
+
       <div className="sd-jobs">
         {jobs.map(j => (
-          <div key={j.id} className={`mz-card sd-job risk-${j.risk}`}>
+          <div key={j.id} id={`sd-job-${j.id}`} className={`mz-card sd-job risk-${j.risk}`}>
             <div className="ab" style={{ justifyContent: 'space-between', gap: 8 }}>
               <div><b>{j.title}</b><div className="tm">{[j.op_label, j.reference_no, j.client, j.job_no].filter(Boolean).join(' · ')}</div></div>
               <span className={`mj-tag ${RISK[j.risk]?.[1] || ''}`}>{RISK[j.risk]?.[0] || j.status}</span>

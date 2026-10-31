@@ -2,6 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
+import { Fishbone } from '../components/viz/index.jsx';
+
+// 鱼骨图: every problem type sits on the bone of its cause
+const BONES = [
+  ['time', '时效', ['job_overdue', 'job_risk', 'job_stalled']],
+  ['people', '人员', ['job_unstaffed', 'idle']],
+  ['hours', '工时合规', ['long_shift', 'no_break', 'missing_clock_out']],
+  ['data', '数据', ['ops_unmatched', 'feed_silent']],
+];
+const SHORT = { job_overdue: '超时', job_risk: '有超时风险', job_stalled: '停滞', job_unstaffed: '无人开工', idle: '在岗未作业',
+  long_shift: '接近上限', no_break: '6 小时未休', missing_clock_out: '漏打下班卡', ops_unmatched: '记录未匹配', feed_silent: '数据中断' };
 
 const ago = iso => { const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)} 小时 ${m % 60} 分`; };
 
@@ -31,7 +42,14 @@ export default function IssueMonitor({ token }) {
   if (!rows) return <div className="tm">加载中…</div>;
   const cats = [...new Map(rows.map(r => [r.category, r.category_label])).entries()];
   const whs = [...new Set(rows.map(r => r.warehouse_code).filter(Boolean))].sort();
-  const shown = rows.filter(r => (!filter.wh || r.warehouse_code === filter.wh) && (!filter.cat || r.category === filter.cat));
+  const boneCats = Object.fromEntries(BONES.map(([k, , cs]) => [k, cs]));
+  const catMatch = r => !filter.cat || r.category === filter.cat || (boneCats[filter.cat] || []).includes(r.category);
+  const shown = rows.filter(r => (!filter.wh || r.warehouse_code === filter.wh) && catMatch(r));
+  const inWh = rows.filter(r => !filter.wh || r.warehouse_code === filter.wh);
+  const bones = BONES.map(([key, label, cs]) => ({ key, label, items: cs.map(c => {
+    const hit = inWh.filter(r => r.category === c);
+    return { key: c, label: SHORT[c] || c, n: hit.length, sev: hit.some(r => r.severity === 'bad') ? 'bad' : 'warn' };
+  }) }));
   const open = rows.filter(r => r.status === 'open');
   return (
     <div className={`mz im${screen ? ' im-screen' : ''}`} ref={box}>
@@ -51,6 +69,12 @@ export default function IssueMonitor({ token }) {
         <div className={rows.some(r => r.escalation) ? 'bad' : ''}><span>已升级</span><b>{rows.filter(r => r.escalation).length}</b></div>
         <div><span>处理中</span><b>{rows.filter(r => r.status === 'acked').length}</b></div>
       </div>}
+
+      {tab === 'open' && <section className="vz-card" style={{ marginBottom: 14 }}>
+        <h3>鱼骨图 · 问题出在哪</h3>
+        <div className="vz-note">鱼头是结果，每根鱼骨是一类原因；点鱼骨或原因只看那一类，再点一次取消。</div>
+        <Fishbone effect={`${inWh.length} 个问题`} sub={filter.wh || '全部仓库'} bones={bones} active={filter.cat} onPick={k => setFilter(f => ({ ...f, cat: k || '' }))} />
+      </section>}
 
       <div className="im-filters">
         <button className={`sd-person${!filter.cat ? ' on' : ''}`} onClick={() => setFilter(f => ({ ...f, cat: '' }))}>全部类型</button>

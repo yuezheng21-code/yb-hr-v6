@@ -60,11 +60,13 @@ import LiveBoard from './pages/LiveBoard.jsx';
 import SiteDispatch from './pages/SiteDispatch.jsx';
 import IssueMonitor from './pages/IssueMonitor.jsx';
 import WorkStats from './pages/WorkStats.jsx';
+import WmsLinks from './pages/WmsLinks.jsx';
+import { entrancePath } from './services/entrances.js';
 import QrClock from './components/QrClock.jsx';
 import RelationNetwork from './pages/RelationNetwork.jsx';
 
 const PATH_TO_KEY = {
-  '/': 'dashboard', '/apps': 'apps', '/live-board': 'live_board', '/site-dispatch': 'site_dispatch', '/issue-monitor': 'issue_monitor', '/work-stats': 'work_stats', '/org-chart': 'org_chart', '/relation-network': 'relation_network', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
+  '/': 'dashboard', '/apps': 'apps', '/live-board': 'live_board', '/site-dispatch': 'site_dispatch', '/issue-monitor': 'issue_monitor', '/work-stats': 'work_stats', '/wms-links': 'wms_links', '/org-chart': 'org_chart', '/relation-network': 'relation_network', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
   '/schedules': 'schedules', '/clock': 'clock', '/settlements': 'settlements',
   '/containers': 'containers', '/quotations': 'quotations', '/cost-calc': 'cost_calc',
   '/referrals': 'referrals',
@@ -115,12 +117,14 @@ export default function App() {
     if (qrParam) { try { sessionStorage.setItem('pending_qr', qrParam); } catch { /* storage unavailable */ } }
   }, [qrParam]);
 
-  const onLogin = (tk, u) => {
+  const onLogin = (tk, u, entrance) => {
     setAuth(tk, u);
     let pendingQr = null;
     try { pendingQr = sessionStorage.getItem('pending_qr'); } catch { /* storage unavailable */ }
     if (pendingQr) { navigate('/clock?qr=' + encodeURIComponent(pendingQr)); return; }
-    navigate(u.role === 'worker' ? '/worker' : u.role === 'wh' ? '/warehouse-terminal' : u.role === 'client' ? '/client-bi' : u.role === 'admin' ? '/apps' : ['ceo','chair','operations_director'].includes(u.role) ? '/executive' : '/');
+    const door = entrance && entrancePath(entrance, u);
+    if (door) { navigate(door); return; }
+    navigate(u.role === 'worker' ? '/worker' : u.role === 'wh' ? '/warehouse-terminal' : u.role === 'client' ? '/client-bi' : ['ceo','chair','operations_director'].includes(u.role) ? '/executive' : '/apps');
   };
 
   const onLogout = async () => {
@@ -132,7 +136,7 @@ export default function App() {
   // Public website: '/' for visitors, '/site' always
   const isPublicPath = location.pathname === '/site' || (location.pathname === '/' && (!token || !user));
   if (isPublicPath) {
-    return <Landing onLogin={() => navigate(token && user ? '/' : '/login')} />;
+    return <Landing onLogin={(entrance) => navigate(token && user ? (entrancePath(entrance, user) || '/') : `/login${entrance ? `?entry=${entrance}` : ''}`)} />;
   }
 
   if (location.pathname === '/forgot-password' || location.pathname === '/reset-password') {
@@ -202,6 +206,7 @@ export default function App() {
         <Route path="/relation-network" element={<ProtectedRoute><RelationNetwork {...props} /></ProtectedRoute>} />
         <Route path="/live-board" element={<ProtectedRoute><LiveBoard {...props} /></ProtectedRoute>} />
         <Route path="/issue-monitor" element={<ProtectedRoute><IssueMonitor {...props} /></ProtectedRoute>} />
+        <Route path="/wms-links" element={<ProtectedRoute><WmsLinks {...props} /></ProtectedRoute>} />
         <Route path="/work-stats" element={<ProtectedRoute><WorkStats {...props} /></ProtectedRoute>} />
         <Route path="/site-dispatch" element={<ProtectedRoute><SiteDispatch {...props} /></ProtectedRoute>} />
         <Route path="/org-chart" element={<ProtectedRoute><OrgChart {...props} /></ProtectedRoute>} />
@@ -239,7 +244,7 @@ export default function App() {
         <Route path="/admin-flows" element={<ProtectedRoute><AdminFlows {...props} /></ProtectedRoute>} />
         <Route path="/users" element={<ProtectedRoute><Users {...props} /></ProtectedRoute>} />
         <Route path="/settings" element={<ProtectedRoute><Settings {...props} /></ProtectedRoute>} />
-        <Route path="/login" element={<Navigate to="/" replace />} />
+        <Route path="/login" element={<Navigate to={entrancePath(new URLSearchParams(location.search).get('entry'), user) || '/'} replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </AppShell>

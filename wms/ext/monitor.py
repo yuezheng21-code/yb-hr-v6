@@ -261,6 +261,13 @@ def dashboard(user: User = Depends(current_user), db: Session = Depends(db_sessi
                                                                                     PutawayTask.status == "open"))
         data["to_pack"] = orders.get("picked", 0) + orders.get("packing", 0)
         data["to_handover"] = orders.get("packed", 0)
+        # 拼接图 on the data board: units in stock per client and per zone type
+        data["stock_by_client"] = {k or "—": int(v or 0) for k, v in db.execute(
+            select(SKU.client_code, func.sum(InventoryLot.quantity)).join(SKU, SKU.id == InventoryLot.sku_id)
+            .where(InventoryLot.tenant_id == t, InventoryLot.quantity > 0).group_by(SKU.client_code)).all()}
+        data["stock_by_zone"] = {k or "—": int(v or 0) for k, v in db.execute(
+            select(WarehouseLocation.zone_type, func.sum(InventoryLot.quantity)).join(WarehouseLocation, WarehouseLocation.id == InventoryLot.location_id)
+            .where(InventoryLot.tenant_id == t, InventoryLot.quantity > 0).group_by(WarehouseLocation.zone_type)).all()}
     else:
         c = db.scalar(select(Client).where(Client.tenant_id == t, Client.code == client))
         data["balance_minor"] = c.balance_minor if c else 0

@@ -849,3 +849,10 @@ class UiLayout(Base):
     value_json: Mapped[str] = mapped_column(Text, default="[]")
     updated_by: Mapped[str] = mapped_column(String(100), default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class SsoNonce(Base):
+    """One-time HR sign-on tokens already used (replay protection)."""
+    __tablename__ = "wms_sso_nonces"
+    jti: Mapped[str] = mapped_column(String(64), primary_key=True)
+    used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)

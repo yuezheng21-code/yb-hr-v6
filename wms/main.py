@@ -55,6 +55,10 @@ JWT_SECRET = os.getenv("WMS_JWT_SECRET", "")
 ERP_INGEST_URL = os.getenv("ERP_INGEST_URL", "")
 FERNET_KEY = os.getenv("WMS_ENCRYPTION_KEY", "")
 WMS_INSTANCE_SLUG = os.getenv("WMS_INSTANCE_SLUG", "").strip().lower()
+# HR (account source) address: the login page offers "sign in with the group account" when set
+WMS_HR_URL = os.getenv("WMS_HR_URL", "").strip().rstrip("/")
+if WMS_HR_URL and not (WMS_HR_URL.startswith("https://") or WMS_HR_URL.startswith("http://localhost")):
+    WMS_HR_URL = ""
 # Explicit opt-out for local development/tests only; never set in a deployed warehouse.
 WMS_ALLOW_INSECURE_DEV = os.getenv("WMS_ALLOW_INSECURE_DEV", "") == "1"
 if len(JWT_SECRET.encode()) < 32 and not WMS_ALLOW_INSECURE_DEV:
@@ -98,6 +102,8 @@ class User(Base):
     employee_no: Mapped[str] = mapped_column(String(80), default="")
     client_code: Mapped[str] = mapped_column(String(100), default="")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # set for accounts that come from the HR system by single sign-on (no own password)
+    hr_user_id: Mapped[str] = mapped_column(String(40), default="", index=True)
 
 
 class SKU(Base):
@@ -1048,7 +1054,8 @@ def health():
 
 @app.get("/api/v1/instance")
 def instance_info():
-    return {"service": "standalone-wms", "tenant_slug": WMS_INSTANCE_SLUG or ""}
+    return {"service": "standalone-wms", "tenant_slug": WMS_INSTANCE_SLUG or "",
+            "hr_login_url": f"{WMS_HR_URL}/login?entry=wms" if WMS_HR_URL and os.getenv("WMS_SSO_SECRET") else ""}
 
 
 @app.post("/api/v1/auth/login")

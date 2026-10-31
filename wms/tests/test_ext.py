@@ -283,6 +283,9 @@ def test_full_warehouse_flow():
     assert not [x for x in api("GET", "/api/v2/exceptions") if x["category"] == "stock_mismatch"]
     dash = api("GET", "/api/v2/dashboard", "client")
     assert "balance_minor" in dash and dash["orders"].get("shipped") == 1
+    assert "stock_by_client" not in dash  # a client sees no other clients' stock
+    staff = api("GET", "/api/v2/dashboard")
+    assert sum(staff["stock_by_client"].values()) == sum(staff["stock_by_zone"].values()) > 0
     acc = api("POST", "/api/v2/billing/storage-accrual", json=None)
     assert acc["entries"] >= 1
     api("POST", "/api/v2/statements/generate", json={"period": date.today().strftime("%Y-%m")}, expect=422)

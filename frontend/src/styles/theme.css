@@ -611,3 +611,33 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .sd-person.roll { display: inline-flex; align-items: center; gap: 6px; }
 .sd-person .sd-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line2); }
 .sd-person.here .sd-dot { background: var(--ok); }
+
+/* 客户仓 WMS: one card per deployment, three entrances */
+.wl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.wl-card { border: 1px solid var(--line2); border-top: 2px solid var(--tx, var(--ink)); border-radius: 4px; padding: 16px 18px; background: var(--card, transparent); }
+.wl-card.off { opacity: .55; border-top-color: var(--line2); }
+.wl-h { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 14px; }
+.wl-h b { display: block; font-size: 15px; letter-spacing: .02em; }
+.wl-h .tm { font-size: 12px; }
+.wl-tools { display: flex; gap: 6px; }
+.wl-doors { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.wl .ac-tile:disabled { opacity: .28; cursor: not-allowed; }
+.wl .ac-tile:disabled:hover .ac-icon { background: transparent; color: var(--tx, var(--ink)); }
+
+/* Navigation on every page: ← 返回 · breadcrumbs · ▦ app center */
+.hdr-l { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.hdr h1 { margin: 0; line-height: 1.2; }
+.crumbs { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--tx3); line-height: 1.2; margin-bottom: 2px; flex-wrap: wrap; }
+.crumbs button { background: none; border: none; padding: 0; font: inherit; color: var(--tx3); cursor: pointer; }
+.crumbs button:hover { color: var(--tx); text-decoration: underline; text-underline-offset: 2px; }
+.crumbs b { font-weight: 500; color: var(--tx2, var(--tx)); }
+.nav-back { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px 0 8px; border: 1px solid var(--tx, #1c2430); background: transparent; color: var(--tx, #1c2430); font: inherit; font-size: 12px; cursor: pointer; border-radius: 2px; }
+.nav-back:hover { background: var(--tx, #1c2430); color: var(--bg2, #fff); }
+.nav-home { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid var(--line2, var(--bd)); background: transparent; color: var(--tx); cursor: pointer; border-radius: 2px; }
+.nav-home:hover { border-color: var(--brass, #a8864f); color: var(--brass, #a8864f); }
+@media (max-width: 768px) {
+  .mob-hdr .nav-back { width: 40px; height: 40px; padding: 0; justify-content: center; border-color: transparent; }
+  .mob-hdr h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mob-hdr .nav-home { width: 40px; height: 40px; border: none; }
+}
+.app-center .ac-group.ac-focus .ac-head h3 { color: var(--brass, #a8864f); }

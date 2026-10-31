@@ -1,0 +1,107 @@
+"""Single sign-on from the HR system (HR is the account source).
+
+HR signs a 60-second, one-time token with the secret shared with this deployment (WMS_SSO_SECRET):
+iss "yb-hr", aud = warehouse slug, sub = HR user id, plus name, role (admin / worker / client),
+employee_no, client_code and the target page. /sso checks it, creates or updates the matching
+account (no password of its own) and opens the page signed in. HR calls /api/v2/sso/revoke when
+someone is deactivated, so their account here stops working at once."""
+from __future__ import annotations
+
+import html
+import json
+import os
+import secrets
+from datetime import timedelta
+
+import jwt
+from fastapi import APIRouter, Body, Depends
+from fastapi.responses import HTMLResponse
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+import main
+from main import Tenant, User, db_session, utcnow
+from ext.common import bad
+from ext.models import SsoNonce
+
+router = APIRouter(tags=["wms single sign-on"])
+TARGETS = {"console": "/console", "pda": "/pda", "oms": "/oms"}
+ROLES = {"admin", "worker", "client"}
+
+
+def _secret() -> str:
+    secret = os.getenv("WMS_SSO_SECRET", "")
+    if len(secret) < 32:
+        bad(503, "Single sign-on is not configured (WMS_SSO_SECRET, 32+ characters)")
+    return secret
+
+
+def _verify(db: Session, token: str, expect_action: str) -> tuple[dict, Tenant]:
+    secret = _secret()
+    try:
+        aud = jwt.decode(token, options={"verify_signature": False}).get("aud", "")
+    except jwt.PyJWTError:
+        bad(401, "Invalid sign-on token")
+    slug = str(aud or "").strip().lower()
+    if main.WMS_INSTANCE_SLUG and slug != main.WMS_INSTANCE_SLUG:
+        bad(403, "This sign-on is for another warehouse")
+    tenant = db.scalar(select(Tenant).where(Tenant.slug == slug))
+    if tenant is None:
+        bad(404, "Unknown warehouse")
+    try:
+        claims = jwt.decode(token, secret, algorithms=["HS256"], audience=slug, issuer="yb-hr",
+                            options={"require": ["exp", "iat", "jti", "sub"]})
+    except jwt.PyJWTError:
+        bad(401, "Invalid or expired sign-on token")
+    if claims.get("action", "login") != expect_action:
+        bad(400, "Wrong sign-on action")
+    db.execute(delete(SsoNonce).where(SsoNonce.used_at < utcnow() - timedelta(hours=1)))
+    if db.get(SsoNonce, str(claims["jti"])[:64]):
+        bad(401, "Sign-on token already used")
+    db.add(SsoNonce(jti=str(claims["jti"])[:64]))
+    return claims, tenant
+
+
+@router.get("/sso", include_in_schema=False, response_class=HTMLResponse)
+def sso_login(t: str, db: Session = Depends(db_session)):
+    claims, tenant = _verify(db, t, "login")
+    role = claims.get("role")
+    if role not in ROLES:
+        bad(403, "No access to this warehouse")
+    if role == "client" and not claims.get("client_code"):
+        bad(403, "Client access needs a client code")
+    hr_id = str(claims["sub"])[:40]
+    user = db.scalar(select(User).where(User.tenant_id == tenant.id, User.hr_user_id == hr_id))
+    if user is None:
+        username = f"hr:{claims.get('username') or hr_id}"[:100]
+        if db.scalar(select(User).where(User.tenant_id == tenant.id, User.username == username)):
+            username = f"hr:{hr_id}"
+        user = User(tenant_id=tenant.id, username=username, password_hash=main.pwd.hash(secrets.token_urlsafe(32)),
+                    hr_user_id=hr_id, display_name="", role=role)
+        db.add(user)
+    # HR is the source: name, role, employee number and client follow HR on every sign-on
+    user.display_name = str(claims.get("name") or user.display_name or user.username)[:160]
+    user.role, user.active = role, True
+    user.employee_no = str(claims.get("employee_no") or "")[:80]
+    user.client_code = str(claims.get("client_code") or "")[:100] if role == "client" else ""
+    db.commit()
+    db.refresh(user)
+    target = TARGETS.get(claims.get("target"), "/oms" if role == "client" else "/console")
+    if role == "client":
+        target = "/oms"
+    session = main.make_token(user)
+    return HTMLResponse(f"""<!doctype html><meta charset="utf-8"><title>Segen WMS</title>
+<body style="font-family:sans-serif;background:#f6f5f2;color:#1c2430;display:grid;place-items:center;height:100vh">正在进入 {html.escape(tenant.name)}…
+<script>sessionStorage.setItem('segen_wms_session', {json.dumps(session)}); location.replace({json.dumps(target)});</script></body>""",
+                        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@router.post("/api/v2/sso/revoke")
+def sso_revoke(body: dict = Body(...), db: Session = Depends(db_session)):
+    """HR deactivated someone (or removed their access here): the account stops working immediately."""
+    claims, tenant = _verify(db, str(body.get("token") or ""), "revoke")
+    rows = db.scalars(select(User).where(User.tenant_id == tenant.id, User.hr_user_id == str(claims["sub"])[:40])).all()
+    for user in rows:
+        user.active = False
+    db.commit()
+    return {"revoked": len(rows)}

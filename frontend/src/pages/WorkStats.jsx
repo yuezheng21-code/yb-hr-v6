@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
+import { Mosaic, Ring } from '../components/viz/index.jsx';
 
 const iso = d => d.toISOString().slice(0, 10);
 const RANGES = {
@@ -28,7 +29,6 @@ export default function WorkStats({ token }) {
   if (!d) return <div className="tm">加载中…</div>;
   const t = d.total;
   const maxDay = Math.max(1, ...d.days.map(x => x.job_hours), ...d.days.map(x => x.clock_hours));
-  const maxPause = Math.max(1, ...d.pauses.map(p => p.minutes));
   return (
     <div className="mz ws">
       <div className="ab" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
@@ -48,6 +48,18 @@ export default function WorkStats({ token }) {
       </div>
 
       <div className="ws-grid">
+        <section className="vz-card">
+          <h3>拼接图 · 各仓库作业工时</h3>
+          <div className="vz-note">面积 = 作业工时；红 = 工时利用率低于 60%，黄 = 低于 75%。点一块只看该仓。</div>
+          <Mosaic unit=" h" height={220} items={d.warehouses.map(w => ({ label: w.warehouse_code, value: w.job_hours, sub: `利用率 ${pct(w.utilization)}`,
+            tone: w.utilization == null ? '' : w.utilization < 0.6 ? 'bad' : w.utilization < 0.75 ? 'warn' : '', onClick: () => setWh(wh === w.warehouse_code ? '' : w.warehouse_code) }))} />
+        </section>
+
+        <section className="vz-card">
+          <h3>环形分配图 · 工时花在哪类作业</h3>
+          <Ring unit=" h" center={num(t.job_hours)} centerSub="作业工时" parts={d.operations.map(o => ({ label: o.operation, value: o.job_hours }))} />
+        </section>
+
         <section className="mz-card ws-card">
           <h3>各仓库</h3>
           <table className="ws-t"><thead><tr><th>仓库</th><th>完成</th><th>准时率</th><th>完成量</th><th>利用率</th></tr></thead>
@@ -80,7 +92,8 @@ export default function WorkStats({ token }) {
 
         <section className="mz-card ws-card">
           <h3>暂停原因（堵在哪里）</h3>
-          {d.pauses.map(p => <div key={p.reason} className="ws-pause"><span>{p.reason}</span><span className="ws-bar wide"><i style={{ width: `${p.minutes / maxPause * 100}%` }} /></span><em>{p.minutes} 分 · {p.count} 次</em></div>)}
+          {d.pauses.length > 0 && <div style={{ marginBottom: 12 }}><Ring size={128} unit=" 分" center={d.pauses.reduce((n, p) => n + p.minutes, 0)} centerSub="暂停分钟"
+            parts={d.pauses.map((p, i) => ({ label: p.reason, value: p.minutes, color: i === 0 ? '#b4432f' : undefined }))} /></div>}
           {!d.pauses.length && <div className="tm">这段时间没有暂停</div>}
         </section>
       </div>

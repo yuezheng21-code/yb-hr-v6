@@ -3,6 +3,21 @@ import { useSearchParams } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
+import Flow from '../components/Flow.jsx';
+
+// 串联图: the project's stages one after another (a pilot is optional)
+const MAIN_STAGES = ['qualifying', 'surveying', 'pilot_planned', 'pilot_running', 'validated', 'quoting', 'contract_review', 'staffing_prep', 'launch_ready', 'live', 'closed_won'];
+function stageSteps(stage, history = []) {  // history: stage events, newest first
+  // paused / not won: the flow breaks after the last stage the project reached (断点)
+  const reached = MAIN_STAGES.includes(stage) ? stage : history.find(e => e.to_stage === stage && MAIN_STAGES.includes(e.from_stage))?.from_stage;
+  const at = MAIN_STAGES.indexOf(reached);
+  const stopped = !MAIN_STAGES.includes(stage);
+  return MAIN_STAGES.map((k, i) => ({
+    label: STAGE_LABELS[k],
+    state: i < at ? 'done' : i === at ? (k === 'closed_won' ? 'done' : stopped ? 'done' : 'cur') : stopped && i === at + 1 ? 'bad' : 'todo',
+    tag: stopped && i === at + 1 ? STAGE_LABELS[stage] : undefined,
+  }));
+}
 
 const STAGE_LABELS = {
   qualifying: '客户初筛', surveying: '现场勘察', pilot_planned: '试跑准备', pilot_running: '试跑执行',
@@ -179,6 +194,7 @@ export default function CustomerProjects({ token, user }) {
               <div><div className="mz-title">{project.title}</div><div className="mz-sub">{project.project_no} · {project.client_name}{project.site_name ? ` · ${project.site_name}` : ''}</div></div>
               <span className="mz-pill">{STAGE_LABELS[project.stage] || project.stage}</span>
             </div>
+            <div style={{ marginTop: 14, overflowX: 'auto' }}><Flow steps={stageSteps(project.stage, project.events || [])} jamAt={Infinity} /></div>
             <div className="mz-row" style={{ flexWrap: 'wrap', gap: 8, marginTop: 14 }}>
               {project.lead_id && <span className="mz-pill">线索 #{project.lead_id}</span>}
               {project.quotation_id && <span className="mz-pill">报价 #{project.quotation_id}</span>}

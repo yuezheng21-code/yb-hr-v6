@@ -85,6 +85,7 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual((w1["on_site"], w1["working"], w1["idle"], w1["risk"]["overdue"]), (2, 1, 1, 1))
         self.assertNotIn("members", w1["jobs"][0])  # big screen: no names
         self.assertEqual(w1["jobs"][0]["done_qty"], 400)
+        self.assertEqual((len(w1["pulse"]), w1["pulse"][-1], max(w1["pulse"])), (wj.PULSE_SLOTS, 2, 2))  # both worked in the last 10 minutes
         # clocking out ends the open session
         self.scan(self.u1)
         self.assertIsNone(self.db.scalar(select(WorkSession).where(WorkSession.employee_id == self.e1.id, WorkSession.ended_at.is_(None))))

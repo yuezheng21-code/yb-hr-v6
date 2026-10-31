@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { useLang } from '../context/LangContext.jsx';
 import { brandMotto, brandSystemName, brandCompanyName, brandShortName } from '../brand.js';
+import { ArrowRight } from 'lucide-react';
+import { ENTRANCES, entranceText } from '../services/entrances.js';
 import '../styles/landing.css';
 
 /*
@@ -15,7 +17,7 @@ const T = {
       kicker: 'Personaldienstleistung · Lagerlogistik · Onsite-Management',
       title: 'Das passende Team für Ihren Lagerbetrieb.',
       sub: 'Personal und operative Unterstützung für E-Commerce, Lager und Containerabwicklung – flexibel nach Bedarf und klar organisiert.',
-      cta1: 'Unternehmen anfragen', cta2: 'Stellen ansehen', cta3: 'Eigenständiges WMS',
+      cta1: 'Unternehmen anfragen', cta2: 'Stellen ansehen',
     },
     audience: {
       title: 'Was suchen Sie?',
@@ -64,8 +66,6 @@ const T = {
     consent: 'Ich stimme der Verarbeitung meiner Angaben zur Bearbeitung meiner Anfrage zu (DSGVO). *',
     footer: { contact: 'Kontakt', staff: 'Systemzugang', imprint: 'Impressum', privacy: 'Datenschutz', rights: 'Alle Rechte vorbehalten.' },
     err: 'Senden fehlgeschlagen: ',
-    wmsMissing: 'Die eigenständige WMS-Adresse ist noch nicht konfiguriert.',
-    wmsInvalid: 'Die konfigurierte WMS-Adresse ist ungültig; HTTPS ist erforderlich.',
   },
   zh: {
     nav: { services: '服务范围', approach: '合作流程', business: '企业客户', jobs: '求职者', login: '系统登录' },
@@ -73,7 +73,7 @@ const T = {
       kicker: '仓储运营 · 人力服务 · 驻场管理',
       title: '为仓库运营匹配合适的人与团队。',
       sub: '面向电商仓、物流仓和装卸柜项目，提供派遣、项目承接及驻场运营支持。',
-      cta1: '企业需求咨询', cta2: '查看岗位', cta3: 'WMS 仓储系统',
+      cta1: '企业需求咨询', cta2: '查看岗位',
     },
     audience: {
       title: '您是企业客户，还是求职者？',
@@ -121,8 +121,6 @@ const T = {
     consent: '我同意贵公司为处理本次申请而使用我提交的信息（GDPR）。*',
     footer: { contact: '联系方式', staff: '系统登录', imprint: '法律声明', privacy: '隐私政策', rights: '版权所有。' },
     err: '提交失败：',
-    wmsMissing: '独立 WMS 地址尚未配置。',
-    wmsInvalid: 'WMS 地址无效；正式环境必须使用 HTTPS。',
   },
   en: {
     nav: { services: 'Services', approach: 'How it works', business: 'Companies', jobs: 'Candidates', login: 'System login' },
@@ -130,7 +128,7 @@ const T = {
       kicker: 'Staffing · Warehouse operations · On-site management',
       title: 'The right team for your warehouse operation.',
       sub: 'Flexible staffing and operational support for e-commerce, warehouse and container work.',
-      cta1: 'Talk to our team', cta2: 'View jobs', cta3: 'WMS warehouse system',
+      cta1: 'Talk to our team', cta2: 'View jobs',
     },
     audience: {
       title: 'What are you looking for?',
@@ -178,8 +176,6 @@ const T = {
     consent: 'I agree to the processing of my details to handle my request (GDPR). *',
     footer: { contact: 'Contact', staff: 'System access', imprint: 'Imprint', privacy: 'Privacy', rights: 'All rights reserved.' },
     err: 'Sending failed: ',
-    wmsMissing: 'The standalone WMS address is not configured yet.',
-    wmsInvalid: 'The WMS address is invalid; HTTPS is required.',
   },
 };
 const SVC_KEYS = ['amazon', 'temu', 'container', 'warehouse', 'project', 'leasing', 'operations'];
@@ -203,18 +199,6 @@ export default function Landing({ onLogin }) {
   const [info, setInfo] = useState(null);
   const [menu, setMenu] = useState(false);
   const [job, setJob] = useState(null);
-  const [wmsHint, setWmsHint] = useState('');
-  const openWms = () => {
-    const configured = import.meta.env.VITE_WMS_URL?.trim();
-    if (!configured) { setWmsHint(t.wmsMissing); return; }
-    try {
-      const target = new URL(configured);
-      if (target.protocol !== 'https:' && !(target.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(target.hostname))) throw new Error('invalid');
-      window.open(target.href, '_blank', 'noopener,noreferrer');
-      setWmsHint('');
-    } catch { setWmsHint(t.wmsInvalid); }
-  };
-
   useEffect(() => { fetch('/api/v1/public/info').then(r => (r.ok ? r.json() : null)).then(setInfo).catch(() => {}); }, []);
   useEffect(() => { document.title = `${brandCompanyName(lang)} · ${systemName}`; }, [systemName]);
 
@@ -236,46 +220,38 @@ export default function Landing({ onLogin }) {
             <select className="lp-lang" value={L} onChange={e => setLang(e.target.value)} aria-label="Language">
               <option value="de">DE</option><option value="en">EN</option><option value="zh">中文</option>
             </select>
-            <button className="lp-btn lp-btn-s" onClick={onLogin}>{t.nav.login}</button>
+            <button className="lp-btn lp-btn-s" onClick={() => onLogin()}>{t.nav.login}</button>
             <button className="lp-burger" aria-label="Menu" onClick={() => setMenu(!menu)}>☰</button>
           </div>
         </div>
       </header>
 
       <section className="lp-hero">
-        <div className="lp-wrap">
-          <div className="lp-hero-sticker" aria-hidden="true">
-            <svg viewBox="0 0 220 190" role="presentation">
-              <ellipse cx="112" cy="171" rx="78" ry="10" fill="#263b49" opacity=".13" />
-              <rect x="22" y="126" width="46" height="40" rx="8" fill="#e8a244" stroke="#293d4a" strokeWidth="3" />
-              <path d="M44 127v38M24 141h42" fill="none" stroke="#fff5df" strokeWidth="4" />
-              <rect x="157" y="132" width="37" height="34" rx="7" fill="#d88935" stroke="#293d4a" strokeWidth="3" />
-              <path d="M175 133v32M159 145h33" fill="none" stroke="#fff5df" strokeWidth="3" />
-              <rect x="77" y="105" width="72" height="64" rx="22" fill="#365262" stroke="#293d4a" strokeWidth="4" />
-              <path d="M91 115l22 10 22-10 13 48H79z" fill="#f1b553" stroke="#293d4a" strokeWidth="3" strokeLinejoin="round" />
-              <path d="M93 141h40M96 151h34" stroke="#fff5df" strokeWidth="5" strokeLinecap="round" />
-              <rect x="83" y="46" width="62" height="75" rx="27" fill="#fff9ed" stroke="#293d4a" strokeWidth="4" />
-              <path d="M83 64c1-26 14-41 31-41s30 15 31 41" fill="#f1b553" stroke="#293d4a" strokeWidth="4" />
-              <path d="M74 63c20-8 72-8 91 0l-4 13c-26-6-57-6-83 0z" fill="#e69b3a" stroke="#293d4a" strokeWidth="4" strokeLinejoin="round" />
-              <circle cx="101" cy="88" r="3.6" fill="#293d4a" />
-              <circle cx="128" cy="88" r="3.6" fill="#293d4a" />
-              <path d="M104 100q10 10 21 0" fill="none" stroke="#293d4a" strokeWidth="3.5" strokeLinecap="round" />
-              <circle cx="92" cy="98" r="5" fill="#efb2a1" opacity=".75" />
-              <circle cx="138" cy="98" r="5" fill="#efb2a1" opacity=".75" />
-              <path d="M151 120l14-8 9 14-14 8z" fill="#fff9ed" stroke="#293d4a" strokeWidth="3" />
-            </svg>
-            <span>WAREHOUSE TEAM</span>
+        <div className="lp-wrap lp-hero-in">
+          <div className="lp-hero-copy">
+            <div className="lp-kicker">{t.hero.kicker}</div>
+            <div className="lp-motto">{motto}</div>
+            <h1>{t.hero.title}</h1>
+            <p>{t.hero.sub}</p>
+            <div className="lp-cta">
+              <button className="lp-btn lp-btn-p" onClick={() => go('business')}>{t.hero.cta1}</button>
+              <button className="lp-btn" onClick={() => go('jobs')}>{t.hero.cta2}</button>
+            </div>
           </div>
-          <div className="lp-kicker">{t.hero.kicker}</div>
-          <div className="lp-motto">{motto}</div>
-          <h1>{t.hero.title}</h1>
-          <p>{t.hero.sub}</p>
-          <div className="lp-cta">
-            <button className="lp-btn lp-btn-p" onClick={() => go('business')}>{t.hero.cta1}</button>
-            <button className="lp-btn" onClick={() => go('jobs')}>{t.hero.cta2}</button>
-            <button className="lp-btn lp-btn-p" onClick={openWms}>{t.hero.cta3} ↗</button>
+          <div className="lp-doors" aria-label={t.nav.login}>
+            <div className="lp-doors-cap">{t.nav.login}</div>
+            {ENTRANCES.map(e => {
+              const [title, sub] = entranceText(e, L);
+              const Icon = e.icon;
+              return (
+                <button key={e.id} className="lp-door" onClick={() => onLogin(e.id)}>
+                  <span className="lp-door-ic"><Icon size={20} strokeWidth={1.5} /></span>
+                  <span className="lp-door-t"><b>{title}</b><small>{sub}</small></span>
+                  <ArrowRight className="lp-door-go" size={16} strokeWidth={1.5} />
+                </button>
+              );
+            })}
           </div>
-          {wmsHint && <p className="lp-muted" role="status" style={{ marginTop: 12 }}>{wmsHint}</p>}
         </div>
       </section>
 
@@ -360,7 +336,7 @@ export default function Landing({ onLogin }) {
         <div className="lp-wrap lp-foot-in">
           <div><b>{name}</b>{c.address && <div>{c.address}</div>}{c.phone && <div>{c.phone}</div>}{c.email && <div>{c.email}</div>}</div>
           <div className="lp-foot-links">
-            <button onClick={onLogin}>{t.footer.staff}</button>
+            <button onClick={() => onLogin()}>{t.footer.staff}</button>
             <button onClick={() => go('business')}>{t.footer.contact}</button>
           </div>
           <div className="lp-muted">© {new Date().getFullYear()} {name}. {t.footer.rights}</div>

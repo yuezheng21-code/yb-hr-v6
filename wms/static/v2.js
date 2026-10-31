@@ -169,8 +169,12 @@
     if (W.me) { root.innerHTML = '<div class="login card"><h2>' + W.esc(title) + '</h2><p>当前账号角色（' + W.esc(W.me.role) + '）无权使用本端。</p><button id="lo">切换账号</button></div>'; W.$('#lo').onclick = W.logout; return new Promise(() => {}); }
     root.innerHTML = '<div class="login card"><h2>' + W.esc(title) + '</h2>' +
       '<label>仓库代码<input id="lt" autocomplete="organization"></label><label>用户名<input id="lu" autocomplete="username"></label>' +
-      '<label>密码<input id="lp" type="password" autocomplete="current-password"></label><button id="lb" class="primary">登录</button><p class="muted" id="lm"></p></div>';
-    fetch('/api/v1/instance').then(r => r.json()).then(d => { if (d.tenant_slug) { W.$('#lt').value = d.tenant_slug; W.$('#lt').readOnly = true; } }).catch(() => {});
+      '<label>密码<input id="lp" type="password" autocomplete="current-password"></label><button id="lb" class="primary">登录</button>' +
+      '<a id="lhr" class="sso" hidden>用集团账号登录 →</a><p class="muted" id="lm"></p></div>';
+    fetch('/api/v1/instance').then(r => r.json()).then(d => {
+      if (d.tenant_slug) { W.$('#lt').value = d.tenant_slug; W.$('#lt').readOnly = true; }
+      if (d.hr_login_url) { W.$('#lhr').href = d.hr_login_url; W.$('#lhr').hidden = false; }
+    }).catch(() => {});
     return new Promise(resolve => {
       const go = async () => {
         try {
