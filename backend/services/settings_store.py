@@ -82,6 +82,10 @@ DEFAULTS: dict[str, Any] = {
     "lodas_la_piece": "",
     "lodas_la_bonus": "",
     "lodas_la_deduction": "",
+    # § 3b EStG: shift bonus parts — steuer- und SV-frei (Grundlohn ≤ 25 €) / steuerfrei, SV-pflichtig (25–50 €).
+    # Empty = exported with the taxable bonus (safe default until the Steuerbüro sets up the wage types).
+    "lodas_la_sfn_free": "",
+    "lodas_la_sfn_sv": "",
 }
 
 # (min, max) for numeric keys; strings must be non-empty

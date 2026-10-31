@@ -39,6 +39,7 @@ from backend.models.finance import Payslip, Customer, Invoice, FinanceDocument
 from backend.models.personnel import EmployeeDocument, FileBlob
 from backend.services.performance import single_quantity_source_condition
 from backend.services.labor_law import minimum_wage_floor
+from backend.services.sfn import split_bonus, summarize as sfn_summarize
 from backend.services import settings_store
 from backend.services.file_store import store_bytes, store_upload, file_response
 from backend.services.finance_pdf import payslip_pdf, supplier_statement_pdf, invoice_pdf, finance_document_pdf, STAT_LABELS
@@ -175,12 +176,25 @@ def _earnings_from_timesheets(rows: list[Timesheet]) -> tuple[list, list, float,
             g = groups.setdefault(("kpi",), {"label": "Leistungsprämie (KPI)", "qty": None, "unit": "", "rate": None, "amount": 0})
             g["amount"] += float(t.amount_kpi)
         if t.amount_bonus:
-            g = groups.setdefault(("bonus",), {"label": "Zulagen / Schichtbonus", "qty": None, "unit": "", "rate": None, "amount": 0})
-            g["amount"] += float(t.amount_bonus)
+            # § 3b EStG: the part of the shift bonus for Sunday/holiday/night work is tax-free (and up to a 25 € base
+            # also contribution-free); the rest (Saturday, above the caps, no proven times) stays taxable.
+            part = split_bonus(t)
+            if part["tax_free"]:
+                g = groups.setdefault(("sfn",), {"label": "SFN-Zuschläge § 3b EStG (steuerfrei)", "qty": None, "unit": "",
+                                                 "rate": None, "amount": 0, "tax_free": 0, "sv_free": 0})
+                g["amount"] += part["tax_free"]
+                g["tax_free"] += part["tax_free"]
+                g["sv_free"] += part["sv_free"]
+            if part["taxable"]:
+                g = groups.setdefault(("bonus",), {"label": "Schichtzulage (steuerpflichtig)", "qty": None, "unit": "", "rate": None, "amount": 0})
+                g["amount"] += part["taxable"]
         deduction += float(t.amount_deduction or 0)
     earnings = []
     for g in groups.values():
         g["amount"] = _r(g["amount"])
+        for k in ("tax_free", "sv_free"):
+            if k in g:
+                g[k] = _r(g[k])
         if g["qty"] is not None:
             g["qty"] = round(g["qty"], 2)
         if g["amount"]:
@@ -1883,6 +1897,58 @@ def finance_document_file(doc_id: int, user: User = Depends(get_current_user), d
 
 
 # ═════════════════════════════════════════════════════════════════════
+#  § 3b 夜班 / 周日 / 节假日补贴：免税部分和优化空间
+# ═════════════════════════════════════════════════════════════════════
+@router.get("/sfn/report")
+def sfn_report(period: str = Query(..., pattern=r"^\d{4}-\d{2}$"), employer_sv_rate: float = Query(0.21, ge=0, le=0.5),
+               employee_sv_rate: float = Query(0.21, ge=0, le=0.5), tax_rate: float = Query(0.15, ge=0, le=0.6),
+               user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Per employee: shift bonus paid, the § 3b tax-free / contribution-free part, and what that saves.
+    Rates are estimates for the overview (the payroll office computes the real figures)."""
+    _need(user, PAYROLL_ROLES)
+    start, end = _period(period)
+    ts = db.scalars(select(Timesheet).where(*_payroll_timesheet_filter(start, end))).all()
+    by_emp: dict[int, list] = defaultdict(list)
+    for t in ts:
+        by_emp[t.employee_id].append(t)
+    rows = []
+    for emp_id, items in by_emp.items():
+        sm = sfn_summarize(items)
+        if not (sm["bonus"] or sm["hours"]["night_unpaid_20_22"]):
+            continue
+        e = db.get(Employee, emp_id)
+        rows.append({"employee_id": emp_id, "name": e.name if e else str(emp_id), "emp_no": e.emp_no if e else "", **sm})
+    total = sfn_summarize(ts)
+    saved_employer = _r(total["sv_free"] * employer_sv_rate)
+    saved_employee = _r(total["sv_free"] * employee_sv_rate + total["tax_free"] * tax_rate)
+    s = settings_store.get_all()
+    return {
+        "period": period, "rows": sorted(rows, key=lambda r: -r["tax_free"]), "total": total,
+        "estimate": {"employer_sv_saved": saved_employer, "employee_net_gain": saved_employee,
+                     "employer_sv_saved_year": _r(saved_employer * 12), "employee_net_gain_year": _r(saved_employee * 12),
+                     "rates": {"employer_sv": employer_sv_rate, "employee_sv": employee_sv_rate, "tax": tax_rate}},
+        "lodas_ready": bool(s.get("lodas_la_sfn_free") and s.get("lodas_la_sfn_sv")),
+        "hints": _sfn_hints(total, employer_sv_rate),
+    }
+
+
+def _sfn_hints(total: dict, er: float) -> list[str]:
+    out = []
+    if total["unproven"]:
+        out.append(f"有 {total['unproven']:.2f} € 补贴的工时记录没有上下班时间，无法证明是夜间/周日/节假日工作，只能全额计税："
+                   "请用打卡记录补全时间。")
+    if total["unpaid_20_22_value"] >= 1:
+        out.append(f"法律上 20:00 起就算夜班，现在 22:00 才开始发夜班补贴。本月 20–22 点共 {total['hours']['night_unpaid_20_22']:.1f} 小时；"
+                   f"如果这段也发 25 %，约多发 {total['unpaid_20_22_value']:.2f} €，全部免税免社保——"
+                   f"比同样金额加在基本工资上，公司少付约 {total['unpaid_20_22_value'] * er:.2f} € 社保，工人到手更多。"
+                   "适合用在下次调薪。")
+    if total["hours"]["saturday"] and total["taxable"]:
+        out.append(f"周六补贴（{total['hours']['saturday']:.1f} 小时）不在 § 3b 范围内，要全额交税和社保。"
+                   "下次调薪时，可以把预算更多地放在夜班 / 周日补贴上，而不是周六。")
+    return out
+
+
+# ═════════════════════════════════════════════════════════════════════
 #  DATEV / 税务
 # ═════════════════════════════════════════════════════════════════════
 def _range(period: Optional[str], date_from: Optional[date], date_to: Optional[date]) -> tuple[date, date]:
@@ -2086,7 +2152,7 @@ def _payroll_rows(db: Session, period: str) -> tuple[list[dict], list[dict]]:
     ts = db.scalars(select(Timesheet).where(*_payroll_timesheet_filter(start, end))).all()
     agg: dict[int, dict] = {}
     for t in ts:
-        a = agg.setdefault(t.employee_id, {"hours": 0.0, "piece": 0.0, "bonus": 0.0, "deduction": 0.0, "gross": 0.0,
+        a = agg.setdefault(t.employee_id, {"hours": 0.0, "piece": 0.0, "bonus": 0.0, "sfn_free": 0.0, "sfn_sv": 0.0, "deduction": 0.0, "gross": 0.0,
                                            "wh": defaultdict(float), "rows": []})
         a["rows"].append(t)
         if t.settlement_type == "container":
@@ -2094,7 +2160,10 @@ def _payroll_rows(db: Session, period: str) -> tuple[list[dict], list[dict]]:
         else:
             a["hours"] += float(t.hours or 0)
             a["piece"] += float(t.amount_piece or 0)
-        a["bonus"] += float(t.amount_bonus or 0) + float(t.amount_kpi or 0)
+        part = split_bonus(t)
+        a["bonus"] += part["taxable"] + float(t.amount_kpi or 0)
+        a["sfn_free"] += part["sv_free"]
+        a["sfn_sv"] += part["tax_free"] - part["sv_free"]
         a["deduction"] += float(t.amount_deduction or 0)
         a["gross"] += float(t.amount_total or 0)
         a["wh"][t.warehouse_code] += float(t.hours or 0)
@@ -2107,7 +2176,8 @@ def _payroll_rows(db: Session, period: str) -> tuple[list[dict], list[dict]]:
         a["bonus"] += top_up
         a["gross"] += top_up
         r = {"pnr": e.datev_pnr, "emp_no": e.emp_no, "name": e.name, "hours": round(a["hours"], 2), "piece": _r(a["piece"]),
-             "bonus": _r(a["bonus"]), "deduction": _r(a["deduction"]), "gross": _r(a["gross"]),
+             "bonus": _r(a["bonus"]), "sfn_free": _r(a["sfn_free"]), "sfn_sv": _r(a["sfn_sv"]),
+             "deduction": _r(a["deduction"]), "gross": _r(a["gross"]),
              "kostenstelle": max(a["wh"], key=a["wh"].get) if a["wh"] else ""}
         (rows if e.datev_pnr else missing).append(r)
     return sorted(rows, key=lambda r: str(r["pnr"])), missing
@@ -2122,6 +2192,8 @@ def datev_check(period: str = Query(...), user: User = Depends(get_current_user)
     _, counts = _bookings(db, start, end, strict_mappings=False)
     settings_missing = [k for k in ("datev_berater_nr", "datev_mandant_nr") if not s.get(k)]
     lodas_missing = [k for k in ("lodas_la_hours",) if not s.get(k)]
+    if any(r.get("sfn_free") or r.get("sfn_sv") for r in rows):
+        lodas_missing += [k for k in ("lodas_la_sfn_free", "lodas_la_sfn_sv") if not s.get(k)]
     return {"payroll_employees": len(rows) + len(missing),
             "missing_pnr": [{"emp_no": m["emp_no"], "name": m["name"]} for m in missing],
             "settings_missing": settings_missing, "lodas_missing": lodas_missing, "bookings": counts,
@@ -2148,11 +2220,12 @@ def payroll_csv(period: str = Query(...), user: User = Depends(get_current_user)
     buf = io.StringIO()
     buf.write("﻿")
     w = csv.writer(buf, delimiter=";")
-    w.writerow(["Personalnummer DATEV", "Pers.-Nr.", "Name", "Zeitraum", "Stunden", "Stück-/Containerlohn", "Zulagen/Prämien",
+    w.writerow(["Personalnummer DATEV", "Pers.-Nr.", "Name", "Zeitraum", "Stunden", "Stück-/Containerlohn", "Zulagen/Prämien (stpfl.)",
+                "SFN § 3b steuer-/SV-frei", "SFN § 3b steuerfrei, SV-pflichtig",
                 "Abzüge", "Brutto lt. Zeiterfassung", "Kostenstelle"])
     for r in rows + missing:
         w.writerow([r["pnr"] or "", r["emp_no"], r["name"], period, *[f"{r[k]:.2f}".replace(".", ",") for k in
-                    ("hours", "piece", "bonus", "deduction", "gross")], r["kostenstelle"]])
+                    ("hours", "piece", "bonus", "sfn_free", "sfn_sv", "deduction", "gross")], r["kostenstelle"]])
     return _file(buf.getvalue().encode("utf-8"), f"Lohnvorerfassung_{period}.csv", "text/csv; charset=utf-8")
 
 
