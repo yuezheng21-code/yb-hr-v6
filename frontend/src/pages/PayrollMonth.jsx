@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import DataModal from '../components/DataModal.jsx';
@@ -30,8 +32,28 @@ export default function PayrollMonth({ token, user }) {
     } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
   };
   const closed = ov?.status === 'closed';
+  const navigate = useNavigate();
+  const issues = ov ? (ov.salary_missing?.length ? 1 : 0) + (ov.too_old_unpaid ? 1 : 0) : 0;
+  const steps = ov ? [
+    { label: '工时确认', sub: ov.not_yet_booked_this_month ? `本月在审 ${ov.not_yet_booked_this_month} 条` : '本月没有在审的', state: closed ? 'done' : ov.not_yet_booked_this_month ? 'cur' : 'done',
+      help: '仓库和财务在「工时记录」里审批本月工时。不用等全部到齐：锁定后才确认的工时自动进下个月。', onClick: () => navigate('/timesheets') },
+    { label: '生成工资条', sub: ov.payslips ? `${ov.payslips} 张` : '还没生成', state: ov.payslips ? 'done' : 'cur',
+      help: '点「① 生成 / 重新生成工资条」。开放月可以反复生成，直到锁定。' },
+    { label: '核对', sub: issues ? `${issues} 项要处理` : '没有异常', state: issues ? 'bad' : ov.payslips ? 'done' : 'todo',
+      help: '处理下面的红色提示：固定月薪没填月薪的员工（在「薪资方式」补上）、超过补发期限的旧工时（人工核对）。处理完再锁定。' },
+    { label: '锁定本月', sub: closed ? `${ov.closed_by || ''}` : '', state: closed ? 'done' : ov.payslips && !issues ? 'cur' : 'todo',
+      help: '点「② 锁定本月」。锁定后这些工时标记为已结算，固定月薪员工的 Zeitkonto 自动记账；要按月份顺序锁定。' },
+    { label: '导出给税务师', state: closed ? (ov.issued ? 'done' : 'cur') : 'todo',
+      help: '到「DATEV / 税务」页导出 LODAS 工资数据发给税务师（三家公司各自的 Mandant）。', onClick: () => navigate('/finance?tab=datev') },
+    { label: '签发工资条', sub: ov.payslips ? `已签发 ${ov.issued} / ${ov.payslips}` : '', state: ov.payslips && ov.issued >= ov.payslips ? 'done' : closed ? 'cur' : 'todo',
+      help: '税务师回传法定扣款后，在「工资条」页录入并签发；工人在手机端立刻看到。', onClick: () => navigate('/finance?tab=payslips') },
+  ] : null;
   return (
     <div>
+      {steps && <ProcessGuide title={`工资月 ${period}`} page="工资月" path="/finance?tab=payroll" token={token} steps={steps}
+        facts={{ 工资条: ov.payslips, 已签发: ov.issued, 本次结算工时: ov.timesheets_in_run, 迟到工时: ov.late_from_earlier_months, 在审工时: ov.not_yet_booked_this_month, 固定月薪员工: ov.salaried_employees, 状态: closed ? '已锁定' : '开放' }}
+        warnings={[ov.too_old_unpaid ? `有 ${ov.too_old_unpaid} 条超过 ${ov.carryover_months} 个月没结算的工时` : '', ov.salary_missing?.length ? `固定月薪未填月薪：${ov.salary_missing.map(e => e.name).join('、')}` : '', !ov.previous_closed ? '上个月还没锁定' : ''].filter(Boolean)}
+        note="每月固定一天出全部工资单，迟到的工时进下个月" />}
       <div className="mz-card">
         <div className="cb-actions">
           <span className="mz-muted">工资月</span>

@@ -54,14 +54,16 @@ export default function Schedules({ token, user }) {
     setFzModal(null); load();
   };
 
+  // the verdict comes from the server (系统设置 zeitkonto_max_positive / _negative, § 3 ArbZG) — the same one 工资月 uses
   const getStatus = (z) => {
-    if (z.plus_hours > 200 || z.daily_max > 10) return { c: 'var(--rd)', label: '违规' };
-    if (z.plus_hours > 150) return { c: 'var(--og)', label: '⚠ 预警' };
-    if (z.minus_hours > 20) return { c: 'var(--pp)', label: '⚠ 亏时' };
+    if (z.zk_status === 'arbzg' || z.zk_status === 'over') return { c: 'var(--rd)', label: '违规' };
+    if (z.zk_status === 'warn') return { c: 'var(--og)', label: '⚠ 预警' };
+    if (z.zk_status === 'minus') return { c: 'var(--pp)', label: '⚠ 亏时' };
     return { c: 'var(--gn)', label: '✓ 合规' };
   };
 
-  const alerts = zk.filter(z => z.plus_hours > 150 || z.daily_max > 10);
+  const alerts = zk.filter(z => ['arbzg', 'over', 'warn'].includes(z.zk_status));
+  const limits = zk[0] || {};
   const selRow = zk.find(z => z.employee_id === sel);
 
   return (
@@ -69,18 +71,16 @@ export default function Schedules({ token, user }) {
       {alerts.length > 0 && (
         <div style={{ marginBottom: 12 }}>
           {alerts.map((z, i) => (
-            <div key={i} className={`alert ${z.daily_max > 10 || z.plus_hours > 200 ? 'alert-rd' : 'alert-og'}`}>
+            <div key={i} className={`alert ${z.zk_status === 'arbzg' || z.zk_status === 'over' ? 'alert-rd' : 'alert-og'}`}>
               <b>{z.employee_name}</b>:{' '}
-              {z.plus_hours > 200 ? `Zeitkonto超上限 +${z.plus_hours}h`
-                : z.daily_max > 10 ? `日工时超法定上限 ${z.daily_max}h (§4 ArbZG)`
-                : `需安排Freizeitausgleich +${z.plus_hours}h`}
+              {z.zk_label}{z.zk_status === 'over' || z.zk_status === 'warn' ? `（+${z.plus_hours}h）` : z.zk_status === 'arbzg' ? `（最高 ${z.daily_max}h/日）` : ''}
             </div>
           ))}
         </div>
       )}
 
       <div style={{ display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:10 }}>
-        <div className="tm" style={{ fontSize:10 }}>§4 ArbZG: 10h/日上限 · Zeitkonto上限+200h · MTV DGB/GVP 2026</div>
+        <div className="tm" style={{ fontSize:10 }}>§ 3 ArbZG：{limits.daily_hard_limit ?? 10}h/日上限 · 时间账户上限 +{limits.limit_plus ?? '…'}h / 下限 {limits.limit_minus ?? '…'}h（系统设置）· 固定月薪员工的余额来自「工资月」的记账</div>
         {canEdit && <button className="b bga" onClick={() => setAddModal(true)}>{t('zk.add')}</button>}
       </div>
 
@@ -105,7 +105,7 @@ export default function Schedules({ token, user }) {
                 <td style={{ color: z.daily_max>10?'var(--rd)':z.daily_max>9?'var(--og)':'var(--tx)', fontVariantNumeric:'tabular-nums' }}>{z.daily_max||'—'}h</td>
                 <td><span className="bg" style={{ background:s.c+'22',color:s.c,border:`1px solid ${s.c}44` }}>{s.label}</span></td>
                 <td>
-                  {z.plus_hours > 150 && canEdit && (
+                  {['warn', 'over'].includes(z.zk_status) && canEdit && (
                     <button className="b bgo" style={{ fontSize:9 }}
                       onClick={e => { e.stopPropagation(); setFzModal({ id:z.employee_id, plusHours:z.plus_hours }); setFzHours(''); }}>
                       {t('zk.arrange_rest')}
@@ -134,9 +134,10 @@ export default function Schedules({ token, user }) {
               </div>
             ))}
           </div>
-          {selRow.plus_hours > 200 && <div className="alert alert-rd">违规：超过+200h上限。须立即安排强制休息，否则违反 MTV DGB/GVP 规定。</div>}
-          {selRow.plus_hours > 150 && selRow.plus_hours <= 200 && <div className="alert alert-og">⚠ 预警：超过+150h，须主动安排 Freizeitausgleich，不可等员工申请。</div>}
-          {selRow.daily_max > 10 && <div className="alert alert-rd">发现日工时 {selRow.daily_max}h 超过法定10h（§4 ArbZG），雇主须主动阻止，违规罚款最高€30,000。</div>}
+          {selRow.zk_status === 'over' && <div className="alert alert-rd">违规：{selRow.zk_label}（上限 +{selRow.limit_plus}h，系统设置）。须立即安排补休，§ 2 Abs. 2 MiLoG 要求 12 个月内结清。</div>}
+          {selRow.zk_status === 'warn' && <div className="alert alert-og">⚠ 预警：{selRow.zk_label}，须主动安排 Freizeitausgleich，不可等员工申请。</div>}
+          {selRow.zk_status === 'minus' && <div className="alert alert-og">⚠ 亏时：{selRow.zk_label}，请核对排班和合同工时。</div>}
+          {selRow.zk_status === 'arbzg' && <div className="alert alert-rd">{selRow.zk_label}：日工时最高 {selRow.daily_max}h，雇主须主动阻止，违规罚款最高 €30,000。</div>}
           <div className="tw"><table>
             <thead><tr><th>日期</th><th>类型</th><th>工时</th><th>原因</th><th>录入人</th></tr></thead>
             <tbody>{logs.map((l, i) => (

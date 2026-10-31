@@ -247,3 +247,28 @@
 /* 临时用工 */
 .st-bar { height: 4px; background: var(--bg3); border-radius: 99px; margin-top: 4px; min-width: 60px; overflow: hidden; }
 .st-bar i { display: block; height: 100%; border-radius: 99px; }
+
+/* ── ProcessGuide: the flow block on every process page ─────────────────── */
+.pg { padding: 12px 14px 10px; margin-bottom: 14px; }
+.pg-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 2px; }
+.pg-t { font-size: 13px; font-weight: 600; color: var(--tx); }
+.pg-now { margin-top: 6px; padding: 8px 12px; border-radius: 8px; background: var(--bg3); font-size: 13px; line-height: 1.6;
+  display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.pg-now.bad { background: color-mix(in srgb, var(--rd) 12%, transparent); }
+.pg-now.jam { background: color-mix(in srgb, var(--am, #c98a1b) 16%, transparent); }
+.pg-now.done { background: color-mix(in srgb, var(--gn) 12%, transparent); }
+.pg-help { flex-basis: 100%; color: var(--tx2); font-size: 12px; line-height: 1.6; }
+.pg-steps { margin: 8px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.7; }
+.pg-steps li { padding: 2px 0; }
+.pg-steps li.done > b { color: var(--tx3); font-weight: 500; }
+.pg-steps li.bad > b { color: var(--rd); }
+.pg-steps li.jam > b { color: var(--am, #c98a1b); }
+.pg-steps li.cur > b { text-decoration: underline; text-underline-offset: 3px; }
+/* 问助手 */
+.as-btn { border-color: var(--ac); color: var(--ac); }
+.as-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.as-chip { height: 28px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--bd); background: transparent; color: var(--tx2); font: inherit; font-size: 12px; cursor: pointer; }
+.as-chip:hover { background: var(--bg3); }
+.as-chip.on { background: var(--ac); border-color: var(--ac); color: #fff; }
+.as-q { width: 100%; height: auto; padding: 8px 12px; resize: vertical; box-sizing: border-box; margin-bottom: 8px; font: inherit; font-size: 13px; }
+.as-answer { white-space: pre-wrap; background: var(--bg3); border-radius: 8px; padding: 10px 12px; font-size: 13px; line-height: 1.7; max-height: 50vh; overflow: auto; }

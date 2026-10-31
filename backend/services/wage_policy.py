@@ -29,6 +29,7 @@ from backend.models.personnel import DocTemplate, EmployeeContract, EmployeeDocu
 from backend.models.domain import WorkPackage
 from backend.models.warehouse import Warehouse
 from backend.services import settings_store
+from backend.services.cost_calculator import employer_cost_factor
 from backend.services.labor_law import minimum_wage_floor, minimum_wage_scopes
 
 REMIND_DAYS = (90, 60, 30, 14, 7, 1)
@@ -143,7 +144,7 @@ def impact(db: Session, effective: date) -> dict:
             if pay > limit:
                 minijob.append({**base, "monthly_hours": round(hours_month, 2), "monthly_pay": pay, "limit": limit,
                                 "max_hours": math.floor(limit / pay_rate * 100) / 100})
-    factor = 1 + float(s.get("social_rate") or 0) + float(s.get("vacation_rate") or 0) + float(s.get("sick_rate") or 0)
+    factor = employer_cost_factor()
     cost = round(new * factor, 2)
     target = float(s.get("default_margin") or 0.2)
     aueg_sites = set(db.scalars(select(WorkPackage.warehouse_code).where(

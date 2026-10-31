@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../services/api.js';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { openFile, saveFile } from './PersonnelFile.jsx';
@@ -46,7 +48,11 @@ function Drawer({ title, sub, width = 560, onClose, footer, children }) {
 
 export default function Finance({ token, user }) {
   const tabs = TABS.filter(([, , roles]) => roles.includes(user?.role));
-  const [tab, setTab] = useState(tabs[0]?.[0]);
+  // ?tab=payroll|payslips|… so flow steps on other pages can jump straight to a tab
+  const [params, setParams] = useSearchParams();
+  const wanted = params.get('tab');
+  const tab = tabs.some(([k]) => k === wanted) ? wanted : tabs[0]?.[0];
+  const setTab = k => setParams(k === tabs[0]?.[0] ? {} : { tab: k });
   if (!tabs.length) return <div className="mz-empty">无权访问财务中心</div>;
   return (
     <div className="mz">
@@ -397,8 +403,20 @@ function Invoices({ token, user }) {
   const shown = lt.rows.filter(i => !filter || (filter === 'overdue' ? i.overdue : i.status === filter));
   const open = list.filter(i => i.status === 'issued' && i.kind === 'invoice' && i.document_type !== 'proforma');
   const [pf, pt] = monthRange(lastMonth());
+  const drafts = list.filter(i => i.status === 'draft'), overdue = list.filter(i => i.overdue), paid = list.filter(i => i.status === 'paid');
+  const steps = [
+    { label: '草稿', sub: drafts.length ? `${drafts.length} 张` : '没有', state: drafts.length ? 'cur' : 'done', help: '「新建账单」按客户和月份从已入账工时 / 柜量生成草稿，选开票公司；草稿可以改行项目。', onClick: () => setFilter('draft') },
+    { label: '开具', sub: `${list.filter(i => i.invoice_no).length} 张已开具`, state: list.some(i => i.invoice_no) ? 'done' : 'todo', help: '打开草稿 › 开具：生成正式发票号、PDF 和 XRechnung，之后不能改，只能红字冲销重开。' },
+    { label: '发送客户', state: open.length || paid.length ? 'done' : 'todo', help: '把 PDF 或 XRechnung（客户要求电子发票时）发给客户，或「打包下载发票 PDF」。' },
+    { label: '待收款', sub: open.length ? `${open.length} 张 · ${eur(open.reduce((a, i) => a + i.gross, 0))}` : '没有', n: open.length, state: open.length ? 'cur' : 'done', help: '到期日前后看银行到账；收到款项打开发票登记收款日期和金额。', onClick: () => setFilter('issued') },
+    { label: '逾期催收', sub: overdue.length ? `${overdue.length} 张逾期` : '无', state: overdue.length ? 'bad' : 'done', help: '逾期的先电话，再用「行政流转 › 客户催款通知」发书面催款；回款长期拖延考虑保理或信用保险（见指导书）。', onClick: () => setFilter('overdue') },
+    { label: '已收款', sub: paid.length ? `${paid.length} 张` : '', state: paid.length ? 'done' : 'todo', help: '收款登记后发票进入已收款；DATEV 导出时随记账凭证给税务师。' },
+  ];
   return (
     <>
+      <ProcessGuide title="甲方账单的流程" page="甲方账单" path="/finance?tab=invoices" token={token} steps={steps} jamAt={8}
+        facts={{ 草稿: drafts.length, 待收款: open.length, 待收款金额: open.reduce((a, i) => a + i.gross, 0), 逾期: overdue.length, 已收款: paid.length }}
+        warnings={overdue.slice(0, 8).map(i => `${i.invoice_no} ${i.customer_name} 逾期（到期 ${i.due_date}）`)} />
       <div className="mz-grid mz-g4">
         <div className="mz-card"><div className="mz-kpi-l">待收款</div><div className="mz-kpi-v" style={{ fontSize: 22 }}>{eur(open.reduce((a, i) => a + i.gross, 0))}</div><div className="mz-kpi-n">{open.length} 张</div></div>
         <div className="mz-card"><div className="mz-kpi-l">已逾期</div><div className="mz-kpi-v" style={{ fontSize: 22, color: list.some(i => i.overdue) ? 'var(--rd)' : undefined }}>{eur(list.filter(i => i.overdue).reduce((a, i) => a + i.gross, 0))}</div><div className="mz-kpi-n">{list.filter(i => i.overdue).length} 张</div></div>

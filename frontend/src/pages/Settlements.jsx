@@ -5,6 +5,7 @@ import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { StatusBadge, fmtE } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 
 const TABS = ['employee', 'supplier', 'project'];
 
@@ -91,9 +92,29 @@ function SettlementTab({ tab, period, token, user, t, showToast }) {
   };
 
   const sumData = summary?.[tab];
+  const count = st => data.filter(r => r.status === st).length;
+  const steps = loading ? null : tab === 'employee' ? [
+    { label: '工时入账', state: 'done', help: '先在「工时记录」把本月工时审批到「已入账」并完成三方核验；只有入账的工时进结算。' },
+    { label: '生成结算单', sub: data.length ? `${data.length} 份` : '还没生成', state: data.length ? 'done' : 'cur', help: '点「生成结算」：每个员工一份，含基础工资、奖金、扣款、综合成本（社保 / 休假 / 病假 / 管理费按系统设置）。可以重复生成覆盖草稿。' },
+    { label: '确认', sub: count('draft') ? `${count('draft')} 份待确认` : '', n: count('draft'), state: count('draft') ? 'cur' : data.length ? 'done' : 'todo', help: '逐份核对后点「确认」。确认后的数据进「工资月」出工资条。' },
+    { label: '付款', sub: count('confirmed') ? `${count('confirmed')} 份已确认待付` : count('paid') ? `${count('paid')} 份已付` : '', state: count('confirmed') ? 'cur' : count('paid') ? 'done' : 'todo', help: '工资发出后点「标记付款」，和工资条、银行记录对得上。' },
+  ] : tab === 'supplier' ? [
+    { label: '供应商工时入账', state: 'done', help: '外包工人的工时同样在「工时记录」审批入账（来源 = 供应商）。' },
+    { label: '生成结算单', sub: data.length ? `${data.length} 份` : '还没生成', state: data.length ? 'done' : 'cur', help: '点「生成结算」：每家供应商一份，列人数、工时、应付金额。' },
+    { label: '对账并通知供应商', sub: count('draft') ? `${count('draft')} 份草稿` : '', n: count('draft'), state: count('draft') ? 'cur' : data.length ? 'done' : 'todo', help: '导出 Excel 发给供应商对账；供应商按结算单金额开发票给我们。' },
+    { label: '收到发票登记', sub: count('invoiced') ? `${count('invoiced')} 份已收发票` : '', state: count('invoiced') ? 'done' : count('draft') ? 'todo' : 'todo', help: '收到供应商发票后填发票号和日期（可在「费用与票据」录进项发票）。' },
+    { label: '付款', sub: count('paid') ? `${count('paid')} 份已付` : '', state: count('paid') ? 'done' : 'todo', help: '付款后标记已付；供应商结算随 DATEV 导出给税务师。' },
+  ] : [
+    { label: '客户收入', state: 'done', help: '客户收入来自已开具的甲方账单（按仓库 / 业务线）。' },
+    { label: '生成项目结算', sub: data.length ? `${data.length} 份` : '还没生成', state: data.length ? 'done' : 'cur', help: '点「生成结算」：每个仓库一份，收入 − 自有成本 − 供应商成本 = 毛利。' },
+    { label: '看毛利', sub: data.length ? `${data.filter(r => r.gross_margin < 0.15).length} 个仓库毛利率 < 15 %` : '', state: data.some(r => r.gross_margin < 0.15) ? 'bad' : data.length ? 'done' : 'todo', help: '毛利率低的仓库：核对客户小时价是否过低（政策变更页有建议价）、工时是否超出报价。' },
+    { label: '确认', sub: count('draft') ? `${count('draft')} 份待确认` : '', state: count('draft') ? 'cur' : data.length ? 'done' : 'todo', help: '财务确认后作为月报数据。' },
+  ];
 
   return (
     <div>
+      {steps && <ProcessGuide title={`${period} ${tab === 'employee' ? '员工' : tab === 'supplier' ? '供应商' : '项目'}结算的流程`} page="结算" path="/settlements" token={token} steps={steps} jamAt={15}
+        facts={sumData || {}} />}
       {/* Summary cards */}
       {sumData && (
         <div className="sr" style={{ marginBottom: 12 }}>

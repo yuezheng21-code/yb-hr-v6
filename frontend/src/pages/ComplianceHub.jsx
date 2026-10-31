@@ -4,6 +4,7 @@ import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { openFile } from './PersonnelFile.jsx';
+import ProcessGuide, { phaseSteps } from '../components/ProcessGuide.jsx';
 
 const A = '/api/v1/compliance-hub';
 const de = d => (d ? new Date(d).toLocaleDateString('de-DE') : '—');
@@ -64,8 +65,18 @@ function Obligations({ token, meta, toast }) {
   }, [data]);
   if (!data) return <Loading />;
   const s = data.summary;
+  const steps = [
+    { label: '清单与负责人', sub: `${s.total - s.na} 项适用`, state: 'done', help: '系统已经列好必须做的事（财税、劳动法、外国人、劳动安全、企业医生、数据保护、保险、协会、集团），每项有负责部门。不适用的标「不适用」并写原因。' },
+    { label: '指定对接顾问', sub: s.no_advisor ? `${s.no_advisor} 项没有顾问` : '已指定', state: s.no_advisor ? 'bad' : 'done', help: '在「服务商」登记律所 / 税务师 / 安全员等并设为主责，每项必须项自动带上联系人，应急流程里也直接显示电话。' },
+    { label: '设定到期日', sub: s.not_set_up ? `${s.not_set_up} 项还没做过` : '已设置', state: s.not_set_up ? 'cur' : 'done', help: '点「打开 › 设置」填下次到期日。做过一次后系统按频率（月 / 季 / 年）自动推算下一次。' },
+    { label: '到期提醒', sub: s.due_30 ? `${s.due_30} 项 30 天内到期` : '近期没有', state: s.due_30 ? 'cur' : 'done', help: '到期前 30 / 14 / 7 / 0 天给负责部门和行政发站内消息，不用自己盯日历。' },
+    { label: '完成并留凭证', sub: s.overdue ? `${s.overdue} 项逾期` : '', state: s.overdue ? 'bad' : 'done', help: '做完点「完成」并上传凭证（申报回执、证书、保单、会议纪要）。有疑问点「向行政提问」，行政带着顾问联系方式去对接。' },
+  ];
   return (
     <>
+      <ProcessGuide title="合规必须项的流程" page="外部顾问与合规" path="/compliance-hub" token={token} steps={steps}
+        facts={{ 适用项: s.total - s.na, 逾期: s.overdue, 三十天内到期: s.due_30, 未设置: s.not_set_up, 未指定顾问: s.no_advisor }}
+        warnings={data.rows.filter(r => r.status !== 'na' && r.days_left != null && r.days_left < 0).map(r => `${r.title} 逾期 ${-r.days_left} 天`).slice(0, 10)} />
       <div className="mz-card">
         <div className="mz-stats">
           <div className="mz-stat"><div className="mz-stat-v">{s.total - s.na}</div><div className="mz-stat-l">适用的必须项</div></div>
@@ -288,6 +299,17 @@ function Contact({ c }) {
     {c.phone && <> · <a href={`tel:${c.phone}`}>{c.phone}</a></>}{c.email && <> · <a href={`mailto:${c.email}`}>{c.email}</a></>}</span>;
 }
 
+/** One flow node per phase of a playbook: who acts, and the first action as the how-to. */
+function playbookPhases(steps) {
+  const out = [];
+  steps.forEach(st => {
+    const last = out[out.length - 1];
+    if (last && last.label === st.phase) { last.help += `；${st.who}：${st.action}`; return; }
+    out.push({ label: st.phase, sub: st.who, help: `${st.who}：${st.action}` });
+  });
+  return out;
+}
+
 /** 应急流程：检查、事故、罢工、工资晚发、临时加量、理赔、回款拖延时的报税缴税——每一步谁做、找谁（当前主责）、系统入口。 */
 function Playbooks({ token, meta, toast }) {
   const [rows, setRows] = useState(null);
@@ -306,6 +328,8 @@ function Playbooks({ token, meta, toast }) {
             <b>{p.title}</b><span className="mz-muted">{p.when}</span><span className="mz-grow" /><span className="mz-muted">{open === p.key ? '收起' : '展开'}</span>
           </div>
           {open === p.key && <div style={{ marginTop: 10 }}>
+            <ProcessGuide title="流程图" page={p.title} path="/compliance-hub" token={token} note={p.when}
+              steps={phaseSteps(playbookPhases(p.steps))} facts={{ 原则: p.principle }} warnings={p.donts} />
             <ul className="pm-checks"><li className="info"><b>原则：</b>{p.principle}</li></ul>
             {!!p.contacts.length && <div style={{ margin: '10px 0', display: 'grid', gap: 4, fontSize: 13, justifyItems: 'start' }}><b>找谁</b>{p.contacts.map(c => <Contact key={c.category} c={c} />)}</div>}
             <b style={{ fontSize: 13 }}>要知道的</b>

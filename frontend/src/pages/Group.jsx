@@ -4,6 +4,8 @@ import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { saveFile } from './PersonnelFile.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
+import { useNavigate } from 'react-router-dom';
 
 const A = '/api/v1/group';
 const eur = v => (v == null ? '—' : `€${Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -23,22 +25,37 @@ export default function Group({ token, user }) {
         <div className="mz-sub">Yuan Bo（承揽）· Rental 579（派遣、租车）· CDW Projekt（售后服务、学徒）——每家公司自己的抬头、税号、发票序列和许可；公司之间按成本加成结算</div></div></div>
       <div className="tb">{[['entities', '公司'], ['intercompany', '内部结算'], ['templates', '合同模板']].map(([k, l]) =>
         <button key={k} className={`tbn ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{l}</button>)}</div>
-      {tab === 'entities' && <Entities token={token} meta={meta} user={user} toast={toast} />}
+      {tab === 'entities' && <Entities token={token} meta={meta} user={user} toast={toast} onTab={setTab} />}
       {tab === 'intercompany' && <Intercompany token={token} meta={meta} toast={toast} />}
       {tab === 'templates' && <Templates token={token} toast={toast} />}
     </div>
   );
 }
 
-function Entities({ token, meta, user, toast }) {
+function Entities({ token, meta, user, toast, onTab }) {
   const [rows, setRows] = useState(null);
   const [edit, setEdit] = useState(null);
+  const navigate = useNavigate();
   const load = () => api(`${A}/entities`, { token }).then(setRows).catch(e => toast(e.message, 'err'));
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (!rows) return <Loading />;
   const isAdmin = user?.role === 'admin';
+  const active = rows.filter(e => e.status === 'active');
+  const incomplete = active.filter(e => !e.address || !e.register_no || !e.vat_id || !e.datev_mandant_nr);
+  const noPermit = active.filter(e => e.roles.includes('aueg') && !e.aueg_permit_valid);
+  const staffed = active.reduce((a, e) => a + (e.employees || 0), 0), contracts = active.reduce((a, e) => a + (e.contracts || 0), 0);
+  const steps = [
+    { label: '公司资料', sub: incomplete.length ? `${incomplete.length} 家缺资料` : `${active.length} 家齐全`, state: incomplete.length ? 'bad' : 'done', help: '点「编辑」补全地址、商业登记、USt-IdNr.、银行、发票前缀、DATEV 客户号——发票、工资条、凭证的抬头和编号都用它。红字就是缺的。' },
+    { label: '派遣许可', sub: noPermit.length ? `${noPermit.map(e => e.short_name || e.code).join('、')} 缺许可` : '有效', state: noPermit.length ? 'bad' : 'done', help: '做派遣的公司（Rental 579）登记派遣许可号和有效期；没有有效许可，系统不让它签派遣合同、出借员工。' },
+    { label: '员工归属', sub: staffed ? `${staffed} 人已归属` : '还没有', state: staffed ? 'done' : 'cur', help: '在「财务中心 › 工资月 › 薪资方式」给每个员工选雇主公司；没有雇主公司的员工不进内部结算和按公司拆分的导出。', onClick: () => navigate('/finance?tab=payroll') },
+    { label: '客户合同选签约公司', sub: contracts ? `${contracts} 份` : '', state: contracts ? 'done' : 'cur', help: '「客户合同与工作包」里每份合同选签约公司；系统拒绝不匹配的模式（Yuan Bo 不能签派遣，没许可不能签派遣）。', onClick: () => navigate('/delivery-setup') },
+    { label: '月度内部结算', state: 'todo', help: '每月在「内部结算」页看集团内派遣和共享服务费，一键生成内部发票，再到甲方账单开具。', onClick: () => onTab && onTab('intercompany') },
+  ];
   return (
     <>
+      <ProcessGuide title="集团公司设置的流程" page="集团 › 公司" path="/group" token={token} steps={steps}
+        facts={{ 公司数: active.length, 在职员工已归属: staffed, 客户合同: contracts }}
+        warnings={[...incomplete.map(e => `${e.name} 资料不全`), ...noPermit.map(e => `${e.name} 缺派遣许可`)]} />
       <div className="cb-boxes">{rows.map(e => (
         <div key={e.id} className={`cb-box${e.status !== 'active' ? ' off' : ''}`} style={{ cursor: 'default' }}>
           <div className="cb-box-h"><b>{e.name}</b><span className="mz-muted">{e.code}</span></div>
@@ -112,8 +129,25 @@ function Intercompany({ token, meta, toast }) {
     try { const r = await api(`${A}/intercompany/${period}/invoice`, { method: 'POST', token, body: { lender_id, borrower_id, shared } }); toast(`已生成发票草稿 #${r.invoice_id}（${eur(r.gross)}），在财务中心 › 甲方账单里开具`, 'ok'); load(); }
     catch (e) { toast(e.message, 'err'); }
   };
+  const navigate = useNavigate();
+  const steps = st ? (() => {
+    const all = [...st.pairs, ...st.shared_services];
+    const invoiced = all.filter(x => x.invoice_id).length;
+    const warnings = st.pairs.reduce((a, p) => a + p.warnings.length, 0);
+    return [
+      { label: '员工设雇主公司', sub: st.entities_without_staff.length ? `${st.entities_without_staff.map(e => e.short_name).join('、')} 没有员工` : '已设置', state: st.entities_without_staff.length ? 'cur' : 'done', help: '「工资月 › 薪资方式」给每个员工选雇主公司。', onClick: () => navigate('/finance?tab=payroll') },
+      { label: '跨公司派工', sub: st.pairs.length ? `${st.pairs.length} 对公司` : '本月没有', state: st.pairs.length ? 'done' : 'todo', help: '「驻场编制」把一家公司的员工派到另一家公司的工作包上，系统按工时自动识别为集团内派遣。出借方必须有派遣许可。' },
+      { label: '月度结算', sub: st.pairs.length ? `结算 ${eur(st.pairs.reduce((a, p) => a + p.charge, 0))}` : '', state: st.pairs.length ? 'done' : 'todo', help: `工资 × 成本系数 ${st.cost_factor} × (1 + 加成 ${Math.round(st.markup * 100)} %)；共享服务费按公司资料里的月费。` },
+      { label: '处理提醒', sub: warnings ? `${warnings} 条` : '无', state: warnings ? 'bad' : 'done', help: '红色提醒：出借方没有许可、第 9 个月同工同酬、18 个月上限——先处理再开票。' },
+      { label: '生成内部发票', sub: all.length ? `${invoiced} / ${all.length}` : '', state: !all.length ? 'todo' : invoiced < all.length ? 'cur' : 'done', help: '点「生成内部发票」：出借方（或共享服务公司）开给对方的草稿，走它自己的发票序列。' },
+      { label: '开具并导出', state: invoiced ? 'cur' : 'todo', help: '在「财务中心 › 甲方账单」打开草稿并开具；DATEV 导出时按开票公司分开给税务师。', onClick: () => navigate('/finance?tab=invoices') },
+    ];
+  })() : null;
   return (
     <div className="mz-card">
+      {steps && <ProcessGuide title={`${period} 内部结算的流程`} page="集团 › 内部结算" path="/group" token={token} steps={steps}
+        facts={{ 成本系数: st.cost_factor, 加成: st.markup, 增值税处理: meta.intercompany_tax_treatment }}
+        warnings={st.pairs.flatMap(p => p.warnings).slice(0, 10)} />}
       <div className="cb-actions">
         <span className="mz-muted">月份</span><input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: 160 }} />
         <span className="mz-grow" />

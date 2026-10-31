@@ -27,10 +27,12 @@ DEFAULTS: dict[str, Any] = {
     "arbzg_weekly_limit": 48.0,
     "zeitkonto_max_positive": 120.0,
     "zeitkonto_max_negative": -40.0,
-    "payroll_carryover_months": 3,
+    "payroll_carryover_months": 3,          # 迟到的工时最多往回补几个月；更早的未结算工时只提示，人工核对
     # 集团内部结算：成本加成率；增值税处理 domestic_standard（各公司独立纳税）或 no_vat（已成立增值税税务集团 Organschaft）
     "intercompany_markup": 0.05,
-    "intercompany_tax_treatment": "domestic_standard",   # 迟到的工时最多往回补几个月；更早的未结算工时只提示，人工核对
+    "intercompany_tax_treatment": "domestic_standard",
+    # 智能助手（每个流程页的「问助手」）：关掉后只给规则回答，不调用 AI；密钥 ANTHROPIC_API_KEY 只放在运行环境
+    "assistant_enabled": True,
     "session_timeout_minutes": cfg.ACCESS_TOKEN_EXPIRE_MINUTES,
     "company_name": "渊博579 GmbH",
     "company_address": "",

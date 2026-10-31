@@ -404,6 +404,7 @@ def workflow_meta(user: User = Depends(get_current_user), db: Session = Depends(
         warehouses = [w for w in warehouses if w.zone == user.bound_zone]
     return {
         "types": {key: FLOW_TYPES[key] for key in types},
+        "steps": FLOW_STEPS,
         "warehouses": [{"code": w.code, "name": w.name, "zone": w.zone} for w in warehouses],
         "today": datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat(),
     }

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../services/api.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Loading } from '../../components/Spinner.jsx';
+import ProcessGuide from '../../components/ProcessGuide.jsx';
+import Flow from '../../components/Flow.jsx';
 
 const API = '/api/v1/admin-workspace';
 const TYPE_LABELS = {
@@ -40,6 +42,32 @@ function freshFlow(requestType = 'other_external_letter') {
     request_type: requestType, title: '', summary: '', priority: 'normal', due_date: '',
     warehouse_code: '', related_employee_id: '', lines: [{ name: '', quantity: 1, unit: '件', specification: '' }],
   };
+}
+
+const REVIEW_STAGES = ['regional_review', 'operations_forward', 'operations_review', 'hr_review', 'finance_review'];
+const ADMIN_STAGES = ['admin_draft', 'admin_processing'];
+const DONE_STAGES = ['sent', 'completed'];
+
+/** The whole in-tray as one flow: how many items wait in each kind of stage. */
+function flowSteps(rows) {
+  const open = rows.filter(r => r.status === 'open' || !DONE_STAGES.includes(r.current_stage));
+  const reviewing = open.filter(r => REVIEW_STAGES.includes(r.current_stage)).length;
+  const adminWork = open.filter(r => ADMIN_STAGES.includes(r.current_stage)).length;
+  const back = rows.filter(r => ['rejected', 'returned'].includes(r.current_stage)).length;
+  const done = rows.filter(r => DONE_STAGES.includes(r.current_stage)).length;
+  return [
+    { label: '发起', sub: `${rows.length} 项${back ? ` · ${back} 项退回 / 驳回` : ''}`, state: rows.length ? 'done' : 'cur', help: '「＋ 新建流转事项」选类型（物料申请、催款、涨价通知、警告、解约、顾问咨询…），写清事实和要求，系统自动派给下一处理人并发消息。' },
+    { label: '部门审核', sub: reviewing ? `${reviewing} 项在审` : '无', n: reviewing, state: reviewing ? 'cur' : 'done', help: '大区运营 / 人事 / 财务按类型依次审核：通过、退回补充或驳回。每一步谁做在事项里显示。' },
+    { label: '行政起草 / 办理', sub: adminWork ? `${adminWork} 项在办` : '无', n: adminWork, state: adminWork ? 'cur' : 'done', help: '行政起草对外文书（用模板）、对接外部顾问或采购物料；顾问咨询把答复写在「完成」说明里。' },
+    { label: '发出 / 完成', sub: done ? `${done} 项` : '', state: done ? 'done' : 'todo', help: '文书登记「已发出」并留存 PDF；申请人收到通知。所有记录可追溯。' },
+  ];
+}
+
+/** One request's own stages, with the stage it is at now. */
+function requestSteps(stages, current) {
+  const idx = stages.indexOf(current);
+  const stopped = ['rejected', 'returned'].includes(current);
+  return stages.map((st, i) => ({ label: STAGE_LABELS[st] || st, state: stopped ? (i === 0 ? 'bad' : 'todo') : i < idx ? 'done' : i === idx ? 'cur' : 'todo', tag: stopped && i === 0 ? STAGE_LABELS[current] : undefined }));
 }
 
 function Status({ children, tone = 'normal' }) {
@@ -229,6 +257,8 @@ export default function AdminFlows({ token, user }) {
       </nav>}
 
       {tab === 'flow' && <>
+        <ProcessGuide title="部门流转的流程" page="部门流转 / 行政协调" path="/admin-flows" token={token} steps={flowSteps(visibleRows)} jamAt={8}
+          facts={{ 可见事项: visibleRows.length, 我的待办: visibleRows.filter(row => row.allowed_actions?.length).length }} />
         <div style={{ ...boxStyle, display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
           <div><b>协作规则</b><div style={{ marginTop: 5, fontSize: 12, color: 'var(--tx3)' }}>仓库物料申请 → 大区运营审批 → 运营转行政；员工警告 / 解约 → 人事落实 → 财务确认 → 行政起草并登记发出。</div></div>
           <div style={{ fontSize: 12, color: 'var(--tx3)' }}>当前待办 {visibleRows.filter(row => row.allowed_actions?.length).length} 项</div>
@@ -315,6 +345,7 @@ export default function AdminFlows({ token, user }) {
       {selected && <div role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, zIndex: 110, background: '#0008', display: 'grid', placeItems: 'center', padding: 16 }}>
         <div style={{ ...boxStyle, width: 'min(760px, 96vw)', maxHeight: '90vh', overflow: 'auto', display: 'grid', gap: 12, background: 'var(--bg)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}><div><h2 style={{ margin: 0, fontSize: 18 }}>{selected.title}</h2><div style={{ color: 'var(--tx3)', fontSize: 12, marginTop: 5 }}>{selected.request_no} · {TYPE_LABELS[selected.request_type]} · {STAGE_LABELS[selected.current_stage] || selected.current_stage}</div></div><button className="b bga" onClick={() => setSelected(null)}>关闭</button></div>
+          <div style={{ ...boxStyle, padding: '6px 10px 2px', overflowX: 'auto' }}><Flow steps={requestSteps(meta?.steps?.[selected.request_type] || [], selected.current_stage)} jamAt={Infinity} /></div>
           {selected.summary && <div style={{ ...boxStyle, whiteSpace: 'pre-wrap', fontSize: 13 }}>{selected.summary}</div>}
           {selected.request_type === 'advisor_consultation' && selected.details?.advisor && <div style={{ ...boxStyle, display: 'grid', gap: 4, fontSize: 13 }}>
             <b>对接：{selected.details.advisor.category_label || '外部顾问'}{selected.details.obligation ? ` · 必须项「${selected.details.obligation.title}」` : ''}</b>

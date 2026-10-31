@@ -24,6 +24,7 @@ from backend.services import payroll_cycle
 from backend.services.settlement_calc import calc_settlement, calc_shift_bonus_rate, compute_hours
 from backend.services.idempotency import existing_response, record_response
 from backend.services.sequence import next_sequence_no, make_prefix
+from backend.services import settings_store
 from backend.services.compliance import ARBZG
 from backend.services.labor_law import arbzg_violations, enforce_arbzg, is_public_holiday, minimum_wage_floor
 from backend.services.access import (effective_warehouse_codes, require_employee_access,
@@ -455,6 +456,8 @@ def zeitkonto_summary(
         adjustment_by_employee[entry.employee_id] = adjustment_by_employee.get(entry.employee_id, 0.0) + float(entry.hours_delta or 0)
 
     hard_daily_limit = float(ARBZG["daily_hard_limit"])
+    limit_plus = float(settings_store.get("zeitkonto_max_positive") or 0)
+    limit_minus = float(settings_store.get("zeitkonto_max_negative") or 0)
     result = []
     for employee in employees:
         days = hours_by_employee.get(employee.id, [])
@@ -489,7 +492,20 @@ def zeitkonto_summary(
             source, needs_contract_review = "payroll_ledger", False
         if source == "manual_only":
             needs_contract_review = True
+        # one verdict for every page that shows the account (系统设置 zeitkonto_max_positive / _negative, § 3 ArbZG)
+        if over10_days:
+            zk_status, zk_label = "arbzg", f"{over10_days} 天超过 {hard_daily_limit:g} 小时（§ 3 ArbZG）"
+        elif limit_plus and balance > limit_plus:
+            zk_status, zk_label = "over", f"超过时间账户上限 +{limit_plus:g} h，安排补休"
+        elif limit_minus and balance < limit_minus:
+            zk_status, zk_label = "minus", f"低于时间账户下限 {limit_minus:g} h"
+        elif limit_plus and balance > limit_plus * 0.75:
+            zk_status, zk_label = "warn", f"接近上限（+{limit_plus:g} h），开始安排补休"
+        else:
+            zk_status, zk_label = "ok", "合规"
         result.append({
+            "limit_plus": limit_plus, "limit_minus": limit_minus, "daily_hard_limit": hard_daily_limit,
+            "zk_status": zk_status, "zk_label": zk_label,
             "employee_id": employee.id,
             "employee_name": employee.name,
             "grade": employee.grade,
