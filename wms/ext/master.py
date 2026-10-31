@@ -33,6 +33,7 @@ class ClientUpdate(BaseModel):
     credit_limit_minor: Optional[int] = Field(default=None, ge=0, le=10**10)
     contact_email: Optional[str] = Field(default=None, max_length=160)
     notes: Optional[str] = Field(default=None, max_length=2000)
+    require_unload_video: Optional[bool] = None  # 开柜全过程视频
 
     @field_validator("status")
     @classmethod

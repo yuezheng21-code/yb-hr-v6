@@ -195,3 +195,7 @@ dialog{border:1px solid var(--line);border-radius:10px;padding:20px;max-width:mi
 .ps-f{display:grid;gap:4px;margin:10px 0 0;font-size:13px}.ps-f.chk{display:flex;gap:8px;align-items:center}
 .ps-ok{width:100%;margin-top:14px}.ps-ok:disabled{opacity:.45}
 .cam-box.ps{max-height:90vh;overflow:auto}
+.ps-row.video .ps-thumb{display:grid;place-items:center;overflow:hidden}.ps-row.video .ps-thumb video{width:100%;height:100%;object-fit:cover}
+.ps-row.video .ps-thumb:empty::after{content:'▶';color:#8a909a;font-size:20px}
+.ps-vid{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;width:96px;height:72px;margin:0 6px 6px 0;background:#1c2430;color:#fff;font-size:22px;cursor:pointer;border-radius:6px;vertical-align:top}
+.ps-vid small{font-size:10px;margin-top:2px}

@@ -124,7 +124,8 @@ def test_transload_end_to_end():
     p1, p2, p3, d1 = (q(x) for x in ("MSKU1234565|FRA1|P01", "MSKU1234565|FRA1|P02", "MSKU1234565|FRA1|P03", "MSKU1234565|DTM2|P01"))
     api("POST", f"/api/v2/transload/pallets/{p1}/receive", "worker", expect=409, json={"boxes": 30})   # not gated in
     api("POST", f"/api/v2/transload/containers/{cid}/gate-in", "worker", expect=422, json={"photo_ids": [photo("empty")]})
-    api("POST", f"/api/v2/transload/containers/{cid}/gate-in", "worker", json={"photo_ids": [photo("gate_in"), photo("seal")]})
+    api("POST", f"/api/v2/transload/containers/{cid}/gate-in", "worker", expect=422, json={"photo_ids": [photo("door_closed"), photo("seal")]})  # doors open missing
+    api("POST", f"/api/v2/transload/containers/{cid}/gate-in", "worker", json={"photo_ids": [photo(k) for k in ("door_closed", "doors_open", "seal")]})
 
     # box-by-box counting with duplicate and mixed detection
     assert api("POST", f"/api/v2/transload/pallets/{p1}/boxes", "worker", json={"box_code": "BX-1"})["warning"] == ""

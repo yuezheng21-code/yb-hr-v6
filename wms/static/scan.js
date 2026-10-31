@@ -22,7 +22,7 @@
       box.innerHTML = `<div class="cam-box"><div class="cam-h"><b>${W.esc(title || '扫码')}</b><button type="button" class="cam-x">✕</button></div>
         <video playsinline muted autoplay></video><p class="cam-st">正在打开摄像头…</p>
         <form class="cam-man"><input placeholder="扫不出来？手动输入"><button>确认</button></form></div>`;
-      document.body.appendChild(box);
+      (document.querySelector('dialog[open]') || document.body).appendChild(box);
       const video = box.querySelector('video'), st = box.querySelector('.cam-st');
       let stream = null, timer = null, reader = null, done = false;
       const finish = v => {

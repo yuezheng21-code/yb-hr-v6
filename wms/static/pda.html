@@ -75,22 +75,29 @@ async function receive() {
     receiveLine(a);
   });
 }
+/* What the server asks for at the container door (3 photos, plus the opening video for clients who want it). */
+const containerIn = code => get(`/api/v2/photo-requirements?step=container_in&client_code=${encodeURIComponent(code || '')}`);
 /* Required photos as a checklist (see W.photoSheet): ids in order, or null when cancelled. */
 async function photosFor(kinds, title) {
   const r = await W.photoSheet(title || '拍照', kinds);
   return r ? r.ids : null;
 }
-function arriveAsn(a) {
+async function arriveAsn(a) {
   const container = a.inbound_type === 'container';
   screen('到货登记 ' + a.asn_no, `<div class="step"><div class="hint">${esc(a.client_code)} · ${esc(a.inbound_type)} ${esc(a.container_no)}<small>预报箱数 ${a.boxes_expected}</small></div></div>
   <div class="step"><div class="hint">实到箱数</div><input id="bx" type="number" value="${a.boxes_expected || ''}"></div>
-  <div class="step"><div class="hint">封条号 <small>整柜填写</small></div><input id="seal"></div>
-  <button class="primary big" id="go">${container ? '拍收柜照并确认到货' : '确认到货'}</button>`);
+  ${container ? '' : '<div class="step"><div class="hint">封条号</div><input id="seal"></div>'}
+  <button class="primary big" id="go">${container ? '拍照并确认到货' : '确认到货'}</button>`);
+  const need = container ? await containerIn(a.client_code) : [];
   $('#go').onclick = async () => {
-    const ids = container ? await photosFor([['gate_in', '收柜照（开门/柜内）']]) : [];
-    if (container && !ids) return;
-    const intact = !container || confirm('封条完好吗？（确定=完好，取消=破损）');
-    const r = await run(() => post(`/api/v2/inbound/${a.id}/arrive`, {boxes_received: Number($('#bx').value || 0), seal_no: $('#seal').value.trim(), seal_intact: intact, photo_ids: ids}), '已到货，开始收货');
+    let ids = [], seal = $('#seal') ? $('#seal').value.trim() : '', intact = true;
+    if (container) {
+      const p = await W.photoSheet('到货 ' + (a.container_no || a.asn_no), need,
+        [{name: 'seal_no', label: '铅封号（可空）'}, {name: 'seal_intact', label: '铅封完好', type: 'check', value: true}]);
+      if (!p) return;
+      ids = p.ids; seal = p.values.seal_no; intact = p.values.seal_intact;
+    }
+    const r = await run(() => post(`/api/v2/inbound/${a.id}/arrive`, {boxes_received: Number($('#bx').value || 0), seal_no: seal, seal_intact: intact, photo_ids: ids}), '已到货，开始收货');
     if (r) receiveLine(await get('/api/v2/inbound/' + a.id));
   };
 }
@@ -276,8 +283,8 @@ async function tlGate() {
   $$('.it').forEach(x => x.onclick = async () => {
     const c = cs.find(y => y.id === x.dataset.id);
     if (c.status === 'forecast') {
-      const r = await W.photoSheet('收柜 ' + c.container_no, [['gate_in', '收柜照（开门/柜内）'], ['seal', '封条照']],
-        [{name: 'seal_no', label: '封条号（可空）'}, {name: 'seal_intact', label: '封条完好', type: 'check', value: true}]); if (!r) return;
+      const r = await W.photoSheet('收柜 ' + c.container_no, await containerIn(c.client_code),
+        [{name: 'seal_no', label: '铅封号（可空）'}, {name: 'seal_intact', label: '铅封完好', type: 'check', value: true}]); if (!r) return;
       if (await run(() => post(`/api/v2/transload/containers/${c.id}/gate-in`, {photo_ids: r.ids, seal_no: r.values.seal_no, seal_intact: r.values.seal_intact}), '已收柜，可以扫码收货')) tlGate();
     } else {
       const left = c.stats.total.pallets - c.stats.total.received;

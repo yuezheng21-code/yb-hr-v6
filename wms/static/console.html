@@ -144,8 +144,14 @@ async function asnDetail(id) {
   function arrive() {
     const photos = [];
     modal(`<h3>到货登记 ${esc(r.asn_no)}</h3><div class="row" id="arrF"><label>实到箱数<input name="boxes_received" type="number" value="${r.boxes_expected || ''}"></label><label>封条号<input name="seal_no"></label><label class="chk"><input name="seal_intact" type="checkbox" checked>封条完好</label><label>备注<input name="notes"></label></div>
-    <div class="bar"><button id="arrPh">拍收柜照${r.inbound_type === 'container' ? '（整柜必拍）' : '（可选）'}</button><span id="arrN" class="muted">0 张</span></div><button class="primary" id="arrGo">确认到货</button>`);
-    $('#arrPh').onclick = async () => { const pid = await W.takePhoto('gate_in').catch(e => { W.toast(e.message, false); return null; }); if (pid) { photos.push(pid); $('#arrN').textContent = photos.length + ' 张'; } };
+    <div class="bar"><button id="arrPh">${r.inbound_type === 'container' ? '拍闭门 / 开门 / 铅封照（整柜必拍）' : '拍到货照（可选）'}</button><span id="arrN" class="muted">0 张</span></div><button class="primary" id="arrGo">确认到货</button>`);
+    $('#arrPh').onclick = async () => {
+      if (r.inbound_type === 'container') {  // the container door set (and video when the client asks for it)
+        const need = await get(`/api/v2/photo-requirements?step=container_in&client_code=${encodeURIComponent(r.client_code || '')}`);
+        const p = await W.photoSheet('到货 ' + (r.container_no || r.asn_no), need); if (!p) return;
+        photos.splice(0, photos.length, ...p.ids); $('#arrN').textContent = `✓ ${p.ids.length} 项已上传`; return;
+      }
+      const pid = await W.takePhoto('gate_in').catch(e => { W.toast(e.message, false); return null; }); if (pid) { photos.push(pid); $('#arrN').textContent = photos.length + ' 张'; } };
     $('#arrGo').onclick = async () => { const b = form('#arrF'); b.photo_ids = photos; if (await run(() => post(`/api/v2/inbound/${id}/arrive`, b), '已登记到货')) asnDetail(id); };
   }
   async function receive() { const b = form('#rcvF'); b.event_id = uid(); if (!b.expiry_date) delete b.expiry_date; if (await run(() => post(`/api/v2/inbound/${id}/receive`, b), x => x.held ? '已收货，但已隔离冻结（预报外或效期不足，见异常中心）' : '已收货，建议上架 ' + (x.suggested_location || ''))) asnDetail(id); }
@@ -355,7 +361,7 @@ views.clients = async () => {
   const rows = await get('/api/v2/clients');
   main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">客户 / 预付余额</h2></div><div class="row" id="clF"><label>客户代码<input name="code"></label><label>名称<input name="name"></label><label>币种<input name="currency" value="EUR"></label><label>信用额度（分）<input name="credit_limit_minor" type="number" value="0"></label><label>邮箱<input name="contact_email"></label></div>${act('新建客户', async () => { if (await run(() => post('/api/v2/clients', form('#clF')), '已创建')) views.clients(); }, 'primary')}
   <h3>客户列表</h3>${table(rows, [['code', '代码'], ['name', '名称'], [r => badge(r.status, {active: 'ok', frozen: 'bad'}), '状态'], [r => money(r.balance_minor, r.currency), '余额'], [r => money(r.credit_limit_minor, r.currency), '信用额度'],
-    [r => act('充值/扣减', () => recharge(r)) + act('流水', () => txns(r)) + act(r.status === 'active' ? '冻结' : '解冻', async () => { if (await run(() => put('/api/v2/clients/' + r.code, {status: r.status === 'active' ? 'frozen' : 'active'}), '已更新')) views.clients(); }), '']])}</div>`;
+    [r => act('充值/扣减', () => recharge(r)) + act('流水', () => txns(r)) + act(r.require_unload_video ? '开柜录像：要求 ✓' : '开柜录像：不要求', async () => { if (await run(() => put('/api/v2/clients/' + r.code, {require_unload_video: !r.require_unload_video}), r.require_unload_video ? '已取消开柜录像要求' : '已要求：收柜时必须录开柜全过程视频')) views.clients(); }) + act(r.status === 'active' ? '冻结' : '解冻', async () => { if (await run(() => put('/api/v2/clients/' + r.code, {status: r.status === 'active' ? 'frozen' : 'active'}), '已更新')) views.clients(); }), '']])}</div>`;
 };
 function recharge(c) {
   modal(`<h3>${esc(c.code)} 余额调整</h3><div class="row" id="rcF"><label>金额（分，负数为扣减）<input name="amount_minor" type="number"></label><label>凭证/银行流水号（必填）<input name="reference"></label></div><button class="primary" id="rcGo">确认</button>`);

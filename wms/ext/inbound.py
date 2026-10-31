@@ -252,9 +252,9 @@ def arrive_inbound(inbound_id: str, body: ArriveIn, user: User = Depends(require
     if not row.client_code:
         bad(409, "Unplanned arrival: the client has to claim it first")
     if row.inbound_type == "container" or body.photo_ids:
-        from ext.photos import attach_photos
+        from ext.photos import attach_photos, container_in_kinds
         attach_photos(db, user, body.photo_ids, ref_type="inbound", ref_id=row.id, client_code=row.client_code,
-                      required_kinds=("gate_in",) if row.inbound_type == "container" else ())
+                      required_kinds=container_in_kinds(db, user.tenant_id, row.client_code) if row.inbound_type == "container" else ())
     row.status, row.arrived_at, row.boxes_received = "arrived", utcnow(), body.boxes_received
     if body.notes:
         row.notes = (row.notes + "\n" if row.notes else "") + body.notes

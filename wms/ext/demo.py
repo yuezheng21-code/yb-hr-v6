@@ -89,6 +89,10 @@ class Runner:
     def photo(self, kind: str) -> str:
         return self.call("POST", "/api/v2/photos", "w1", 201, json={"kind": kind, "data_url": JPEG})["id"]
 
+    def container_in(self) -> list[str]:
+        """The three photos at the door: number with doors shut, both doors open, the seal."""
+        return [self.photo(k) for k in ("door_closed", "doors_open", "seal")]
+
     def eid(self) -> str:
         return "demo-" + secrets.token_hex(8)
 
@@ -167,7 +171,7 @@ def scenario(r: Runner, run: str) -> None:  # noqa: C901 - one long, linear scri
         r.call("GET", f"/api/v2/inbound/{asn['id']}/labels?kind=carton&language=zpl", "ec")
         r.call("POST", f"/api/v2/inbound/{asn['id']}/submit", "ec")
         r.call("POST", f"/api/v2/inbound/{asn['id']}/arrive", "w1", 422, json={"boxes_received": 13})          # gate-in photo missing
-        r.call("POST", f"/api/v2/inbound/{asn['id']}/arrive", "w1", json={"boxes_received": 12, "photo_ids": [r.photo("gate_in")]})
+        r.call("POST", f"/api/v2/inbound/{asn['id']}/arrive", "w1", json={"boxes_received": 12, "photo_ids": r.container_in()})
         short = 0
         for i, u in enumerate(gen["units"]):
             body = {"code": u["code"]}
@@ -420,7 +424,7 @@ def scenario(r: Runner, run: str) -> None:  # noqa: C901 - one long, linear scri
         r.call("GET", f"/api/v2/transload/containers/{cont['id']}/labels?language=html", "tl")
         p = lambda d, n: f"{no}|{d}|P0{n}".upper()  # noqa: E731
         r.call("POST", f"/api/v2/transload/pallets/{q(p('FRA1', 1))}/receive", "w1", 409, json={"boxes": 20})  # before gate-in
-        r.call("POST", f"/api/v2/transload/containers/{cont['id']}/gate-in", "w1", json={"photo_ids": [r.photo("gate_in"), r.photo("seal")], "seal_no": "SEAL1"})
+        r.call("POST", f"/api/v2/transload/containers/{cont['id']}/gate-in", "w1", json={"photo_ids": r.container_in(), "seal_no": "SEAL1"})
         for i in (1, 2):
             r.call("POST", f"/api/v2/transload/pallets/{q(p('FRA1', 1))}/boxes", "w1", json={"box_code": f"BX{run}-{i}"})
         r.call("POST", f"/api/v2/transload/pallets/{q(p('FRA1', 1))}/boxes", "w1", 409, json={"box_code": f"BX{run}-1"})  # duplicate
@@ -446,7 +450,7 @@ def scenario(r: Runner, run: str) -> None:  # noqa: C901 - one long, linear scri
     def transload_open():
         no = f"DEMO-BL-{run}B"
         cont = r.call("POST", "/api/v2/transload/containers", "tl", 201, json={"container_no": no, "dests": [{"dest": "LEJ1", "pallets": 3, "boxes": 60}]})
-        r.call("POST", f"/api/v2/transload/containers/{cont['id']}/gate-in", "w1", json={"photo_ids": [r.photo("gate_in")]})
+        r.call("POST", f"/api/v2/transload/containers/{cont['id']}/gate-in", "w1", json={"photo_ids": r.container_in()})
         r.call("POST", f"/api/v2/transload/pallets/{q(f'{no}|LEJ1|P01'.upper())}/receive", "w1", json={"boxes": 20, "location_code": "BUF-DEMO-02"})
         r.call("POST", "/api/v2/transload/containers", "tl", 201, json={"container_no": f"DEMO-BL-{run}C", "arrival_date": (date.today() + timedelta(days=3)).isoformat(),
                "dests": [{"dest": "CGN1", "pallets": 4, "boxes": 80}]})
