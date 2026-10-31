@@ -82,6 +82,13 @@ def meta(user: User = Depends(get_current_user)):
             "is_admin": user.role == "admin", "can_ask": user.role in ASK, "today": business_date()}
 
 
+@router.get("/playbooks")
+def playbooks(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """应急流程: what to do in an inspection, accident, strike, late wages, extra workload, a claim, late customer payments."""
+    _read(user)
+    return H.playbooks(db)
+
+
 @router.get("/obligations")
 def obligations(category: Optional[str] = None, dept: Optional[str] = None, user: User = Depends(get_current_user),
                 db: Session = Depends(get_db)):
@@ -355,6 +362,7 @@ def set_primary(aid: int, user: User = Depends(get_current_user), db: Session = 
 # ── 向行政提问 ─────────────────────────────────────────────────────────────
 class AskIn(BaseModel):
     obligation_id: Optional[int] = None
+    playbook: Optional[str] = Field(None, max_length=40)
     category: Optional[str] = None
     title: str = Field(min_length=2, max_length=200)
     question: str = Field(min_length=2, max_length=8000)
@@ -371,7 +379,14 @@ def ask(body: AskIn, user: User = Depends(get_current_user), db: Session = Depen
     category = (o.advisor_category if o else body.category) or ""
     if category not in ADVISOR_CATEGORIES:
         raise HTTPException(400, "请选择问题类别（税务、劳动法、保险……）")
-    row, card = H.ask_admin(db, user, o, category, body.title, body.question, body.priority, body.due_date)
+    question = body.question
+    if body.playbook:
+        from backend.seed.playbooks import PLAYBOOKS
+        p = next((x for x in PLAYBOOKS if x["key"] == body.playbook), None)
+        if p is None:
+            raise HTTPException(400, "未知的应急流程")
+        question = f"【应急流程：{p['title']}】\n{question}"
+    row, card = H.ask_admin(db, user, o, category, body.title, question, body.priority, body.due_date)
     if o:
         _log(db, user, o, "ask", f"向行政提问 {row.request_no}：{body.title}", request_id=row.id)
     db.commit()
