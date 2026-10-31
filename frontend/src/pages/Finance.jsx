@@ -6,6 +6,7 @@ import { openFile, saveFile } from './PersonnelFile.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 import FinanceDocuments from './FinanceDocuments.jsx';
 import SfnReport from './SfnReport.jsx';
+import PayrollMonth from './PayrollMonth.jsx';
 
 const F = '/api/v1/finance';
 const eur = (v) => (v == null ? '—' : `€${Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -15,6 +16,7 @@ const STAT = [['lst', 'Lohnsteuer 工资税'], ['soli', 'Soli 团结税'], ['kis
 const INV_STATUS = { draft: ['草稿', 'var(--tx3)'], issued: ['已开具', 'var(--ac)'], paid: ['已收款', 'var(--gn)'], cancelled: ['已作废', 'var(--rd)'] };
 
 const TABS = [
+  ['payroll', '工资月 / Zeitkonto', ['admin', 'fin', 'hr']],
   ['payslips', '工资条', ['admin', 'fin', 'hr']],
   ['sfn', '免税补贴 §3b', ['admin', 'fin', 'hr']],
   ['suppliers', '供应商结算单', ['admin', 'fin', 'hr', 'sup']],
@@ -54,6 +56,7 @@ export default function Finance({ token, user }) {
       </div>
       <div className="tb">{tabs.map(([k, l]) => <button key={k} className={`tbn ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{l}</button>)}</div>
       {tab === 'payslips' && <Payslips token={token} user={user} />}
+      {tab === 'payroll' && <PayrollMonth token={token} user={user} />}
       {tab === 'sfn' && <SfnReport token={token} />}
       {tab === 'suppliers' && <SupplierStatements token={token} user={user} />}
       {tab === 'invoices' && <Invoices token={token} user={user} />}

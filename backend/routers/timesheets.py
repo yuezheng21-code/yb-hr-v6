@@ -20,6 +20,7 @@ from backend.models.user import User
 from backend.models.verification import VerificationCase
 from backend.schemas.timesheet import TimesheetCreate, TimesheetUpdate, TimesheetOut, TimesheetRejectIn
 from backend.middleware.auth import get_current_user
+from backend.services import payroll_cycle
 from backend.services.settlement_calc import calc_settlement, calc_shift_bonus_rate, compute_hours
 from backend.services.idempotency import existing_response, record_response
 from backend.services.sequence import next_sequence_no, make_prefix
@@ -481,6 +482,11 @@ def zeitkonto_summary(
         approved_adjustments = adjustment_by_employee.get(employee.id, 0.0)
         balance = daily_balance + approved_adjustments
         source = "contracted_hours" if contract_target > 0 else "manual_only"
+        if payroll_cycle.is_salaried(employee):
+            # Salaried staff: the monthly payroll close posts Ist − Soll into the account itself, so the
+            # balance is the ledger — adding the daily comparison again would count every hour twice.
+            balance = payroll_cycle.balance(db, employee.id, query_end - timedelta(days=1))
+            source, needs_contract_review = "payroll_ledger", False
         if source == "manual_only":
             needs_contract_review = True
         result.append({

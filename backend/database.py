@@ -71,7 +71,11 @@ def _migrate_schema() -> None:
                 "clock_events": [("clock_method", "VARCHAR(10)"), ("recorded_by", "VARCHAR(100)")],
                 "work_jobs": [("work_package_id", "INTEGER")],
                 "live_issues": [("employee_id", "INTEGER")],
-                "employees": [("badge_code", "VARCHAR(24)"), ("badge_issued_at", "TIMESTAMP"), ("badge_seq", "INTEGER")],
+                "employees": [("badge_code", "VARCHAR(24)"), ("badge_issued_at", "TIMESTAMP"), ("badge_seq", "INTEGER"),
+                              ("pay_type", "VARCHAR(10) DEFAULT 'hourly'"), ("monthly_salary", "FLOAT"),
+                              ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER")],
+                "timesheets": [("paid_period", "VARCHAR(7)")],
+                "payslips": [("timesheet_ids", "TEXT")],
                 "operation_types": [("sla_minutes", "INTEGER")],
                 "customers": [
                     ("company_number", "VARCHAR(80)"), ("legal_form", "VARCHAR(80)"),
@@ -93,6 +97,8 @@ def _migrate_schema() -> None:
                 for name, sql_type in columns_to_add:
                     if name not in existing:
                         conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
+                        if (table, name) == ("timesheets", "paid_period") and "payslips" in tables:
+                            _backfill_paid_period(conn, "sqlite")
         return  # SQLite does not support ALTER COLUMN TYPE; fresh DB is created from models
     with engine.begin() as conn:
         # ── 1. Fix employees.id TEXT → INTEGER (legacy V6 schema) ─────────────
@@ -229,10 +235,30 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "employees", "badge_code", "VARCHAR(24)")
         _add_column_if_missing(conn, "employees", "badge_issued_at", "TIMESTAMP")
         _add_column_if_missing(conn, "employees", "badge_seq", "INTEGER")
+        # payroll cycle: pay model, which payroll month paid a timesheet, which timesheets a payslip paid
+        _add_column_if_missing(conn, "employees", "pay_type", "VARCHAR(10) DEFAULT 'hourly'")
+        _add_column_if_missing(conn, "employees", "monthly_salary", "FLOAT")
+        _add_column_if_missing(conn, "employees", "weekly_hours", "FLOAT")
+        _add_column_if_missing(conn, "employees", "workdays_per_week", "INTEGER")
+        _add_column_if_missing(conn, "payslips", "timesheet_ids", "TEXT")
+        if (conn.execute(text("SELECT 1 FROM information_schema.tables WHERE table_name='timesheets'")).first()
+                and not conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_name='timesheets' AND column_name='paid_period'")).first()):
+            _add_column_if_missing(conn, "timesheets", "paid_period", "VARCHAR(7)")
+            if conn.execute(text("SELECT 1 FROM information_schema.tables WHERE table_name='payslips'")).first():
+                _backfill_paid_period(conn, "postgresql")
         # operation_types.sla_minutes — default time limit for jobs of this type
         _add_column_if_missing(conn, "operation_types", "sla_minutes", "INTEGER")
 
         print("✅ Schema migration complete")
+
+
+def _backfill_paid_period(conn, dialect: str) -> None:
+    """Timesheets of months that already have a payslip were paid in that month: mark them, so the
+    carry-over of late hours only picks up hours that were really never paid."""
+    month = "to_char(timesheets.work_date, 'YYYY-MM')" if dialect == "postgresql" else "strftime('%Y-%m', timesheets.work_date)"
+    conn.execute(text(
+        f"UPDATE timesheets SET paid_period = {month} WHERE paid_period IS NULL AND source_type = 'own' "
+        f"AND EXISTS (SELECT 1 FROM payslips p WHERE p.employee_id = timesheets.employee_id AND p.period = {month})"))
 
 
 def _add_column_if_missing(conn, table: str, column: str, col_type: str) -> None:

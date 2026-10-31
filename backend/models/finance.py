@@ -43,7 +43,34 @@ class Payslip(Base):
     issued_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
     document_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # employee_documents.id
     notes: Mapped[Optional[str]] = mapped_column(Text)
+    timesheet_ids: Mapped[Optional[str]] = mapped_column(Text)  # JSON：这张工资条结算了哪些工时
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
+class PayrollPeriod(Base):
+    """工资月：open（可以反复生成草稿）→ closed（锁定：工时标记已结算、Zeitkonto 记账，之后的变化进下个月）。"""
+    __tablename__ = "payroll_periods"
+
+    period: Mapped[str] = mapped_column(String(7), primary_key=True)
+    status: Mapped[str] = mapped_column(String(10), default="open")
+    closed_by: Mapped[Optional[str]] = mapped_column(String(100))
+    closed_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    summary: Mapped[Optional[str]] = mapped_column(Text)  # JSON：锁定时的统计
+
+
+class ZeitkontoMonth(Base):
+    """固定工资员工每月的应工作时数 / 实际工时，以及已经记进 Zeitkonto 的部分（迟到工时据此补记差额）。"""
+    __tablename__ = "zeitkonto_months"
+    __table_args__ = (UniqueConstraint("employee_id", "period", name="uq_zeitkonto_month"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    period: Mapped[str] = mapped_column(String(7), nullable=False, index=True)
+    soll: Mapped[float] = mapped_column(Float, default=0.0)
+    absence_credit: Mapped[float] = mapped_column(Float, default=0.0)  # 带薪假 / 病假按应工作时数计
+    ist_posted: Mapped[float] = mapped_column(Float, default=0.0)
+    posted_delta: Mapped[float] = mapped_column(Float, default=0.0)
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
 
 

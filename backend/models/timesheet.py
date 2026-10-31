@@ -81,6 +81,8 @@ class Timesheet(Base):
     amount_bonus: Mapped[float] = mapped_column(Float, default=0.0)    # shift bonus
     amount_deduction: Mapped[float] = mapped_column(Float, default=0.0)
     amount_total: Mapped[float] = mapped_column(Float, default=0.0)
+    # 在哪个月的工资里结算了（月度锁定时写入）；空 = 还没结算，迟到的工时自动进下一个开放的月份
+    paid_period: Mapped[Optional[str]] = mapped_column(String(7), index=True)
 
     # Container reference (optional)
     container_no: Mapped[Optional[str]] = mapped_column(String(30))
