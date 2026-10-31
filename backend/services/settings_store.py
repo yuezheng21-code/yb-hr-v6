@@ -27,7 +27,10 @@ DEFAULTS: dict[str, Any] = {
     "arbzg_weekly_limit": 48.0,
     "zeitkonto_max_positive": 120.0,
     "zeitkonto_max_negative": -40.0,
-    "payroll_carryover_months": 3,   # 迟到的工时最多往回补几个月；更早的未结算工时只提示，人工核对
+    "payroll_carryover_months": 3,
+    # 集团内部结算：成本加成率；增值税处理 domestic_standard（各公司独立纳税）或 no_vat（已成立增值税税务集团 Organschaft）
+    "intercompany_markup": 0.05,
+    "intercompany_tax_treatment": "domestic_standard",   # 迟到的工时最多往回补几个月；更早的未结算工时只提示，人工核对
     "session_timeout_minutes": cfg.ACCESS_TOKEN_EXPIRE_MINUTES,
     "company_name": "渊博579 GmbH",
     "company_address": "",
@@ -96,7 +99,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "mgmt_overhead": (0, 1), "default_margin": (0, 0.95),
     "arbzg_daily_limit": (1, 24), "arbzg_weekly_limit": (1, 168),
     "zeitkonto_max_positive": (0, 1000), "zeitkonto_max_negative": (-1000, 0),
-    "payroll_carryover_months": (1, 12),
+    "payroll_carryover_months": (1, 12), "intercompany_markup": (0, 0.5),
     "session_timeout_minutes": (5, 7 * 24 * 60),
     "clock_location_retention_days": (0, 3650),
     "vat_rate": (0, 0.5), "invoice_payment_days": (0, 365), "datev_fiscal_year_start": (1, 12),
@@ -222,6 +225,8 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
         if isinstance(default, str):
             if not isinstance(v, str) or (not v.strip() and k in _REQUIRED_TEXT):
                 raise ValueError(f"{k} 不能为空")
+            if k == "intercompany_tax_treatment" and v.strip() not in {"domestic_standard", "no_vat"}:
+                raise ValueError("intercompany_tax_treatment 须为 domestic_standard 或 no_vat")
             if k == "auto_break_policy" and v.strip() not in {"statutory", "recorded"}:
                 raise ValueError("auto_break_policy 须为 statutory 或 recorded")
             if k == "holiday_state" and v.strip().upper() not in _BUNDESLAENDER:

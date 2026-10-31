@@ -1,0 +1,177 @@
+"""集团: three companies with their own letterhead and invoice series; contracts only in the right company;
+intra-group leasing is detected, priced at cost plus markup and can be invoiced; group templates render."""
+import json
+import unittest
+from datetime import date
+from unittest import mock
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import backend.models  # noqa: F401
+from backend.database import Base
+from backend.models.domain import CustomerContract, WorkAssignment, WorkPackage
+from backend.models.employee import Employee
+from backend.models.finance import Customer, Invoice
+from backend.models.group import LegalEntity
+from backend.models.personnel import DocTemplate
+from backend.models.timesheet import Timesheet
+from backend.models.user import User
+from backend.routers import finance as F
+from backend.routers import group as R
+from backend.seed.group_templates import TEMPLATES
+from backend.services import group as G
+
+SETTINGS = {"company_name": "Gruppe", "company_address": "Zentrale 1", "company_representative": "GF", "social_rate": 0.21,
+            "vacation_rate": 0.10, "sick_rate": 0.05, "intercompany_markup": 0.05, "intercompany_tax_treatment": "domestic_standard",
+            "vat_rate": 0.19, "invoice_payment_days": 14, "company_timezone": "Europe/Berlin", "holiday_state": "NW"}
+
+
+class GroupTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(self.engine)
+        self.db = sessionmaker(bind=self.engine)()
+        mock.patch("backend.services.settings_store.get_all", return_value=SETTINGS).start()
+        mock.patch("backend.services.settings_store.get", side_effect=lambda k: SETTINGS.get(k)).start()
+        self.admin = User(username="adm", password_hash="x", display_name="行政", role="admin")
+        self.fin = User(username="fin", password_hash="x", display_name="Fin", role="fin")
+        self.db.add_all([self.admin, self.fin])
+        self.db.commit()
+        self.assertEqual(G.seed(self.db), 3)
+        self.db.commit()
+        self.yb = self.db.scalar(select(LegalEntity).where(LegalEntity.code == "YUANBO"))
+        self.r579 = self.db.scalar(select(LegalEntity).where(LegalEntity.code == "RENTAL579"))
+        self.cdw = self.db.scalar(select(LegalEntity).where(LegalEntity.code == "CDW"))
+        self.r579.aueg_permit_no, self.r579.aueg_permit_unlimited = "AÜG-1", True
+        self.yb.address, self.yb.vat_id, self.yb.tax_number = "Yuanstr. 1, 40210 Düsseldorf", "DE111", "133/1"
+        self.r579.address, self.r579.vat_id = "Rentalstr. 2, 40210 Düsseldorf", "DE222"
+        for t in TEMPLATES:
+            self.db.add(DocTemplate(**t))
+        self.db.commit()
+
+    def tearDown(self):
+        mock.patch.stopall()
+        self.db.close()
+        self.engine.dispose()
+
+    def test_letterhead_and_invoice_series_per_company(self):
+        c = G.company_for(self.db, self.yb.id)
+        self.assertEqual((c["company_name"], c["company_vat_id"], c["company_address"]), ("Yuan Bo GmbH", "DE111", "Yuanstr. 1, 40210 Düsseldorf"))
+        self.assertEqual(G.company_for(self.db, None)["company_name"], "Gruppe")
+        self.assertEqual(G.invoice_prefix(self.yb, date(2026, 11, 3), "service_invoice"), "YB-RE-2026-")
+        self.assertEqual(G.invoice_prefix(self.yb, date(2026, 11, 3), "proforma"), "YB-PF-2026-")
+        self.assertEqual(G.invoice_prefix(None, date(2026, 11, 3), "service_invoice"), "RE-2026-")
+
+    def test_contract_model_must_match_company(self):
+        self.assertIsNone(G.check_contract_model(self.yb, "werkvertrag"))
+        self.assertIn("不签", G.check_contract_model(self.yb, "aueg"))
+        self.assertIsNone(G.check_contract_model(self.r579, "aueg"))
+        self.r579.aueg_permit_unlimited, self.r579.aueg_permit_until = False, date(2025, 1, 1)
+        self.assertIn("派遣许可", G.check_contract_model(self.r579, "aueg"))
+        self.assertIsNone(G.check_contract_model(self.cdw, "dienstvertrag"))
+
+    def _leasing_setup(self):
+        cust = Customer(name="Amazon EU", address="Lagerweg 1, 40210 Düsseldorf", country="DE", is_active=True)
+        self.db.add(cust)
+        self.db.commit()
+        contract = CustomerContract(contract_no="C-YB-1", entity_id=self.yb.id, customer_id=cust.id, title="Container", delivery_model="werkvertrag",
+                                    effective_from=date(2026, 1, 1), status="active")
+        self.db.add(contract)
+        self.db.commit()
+        from backend.models.warehouse import Warehouse
+        self.db.add(Warehouse(code="W1", name="Lager 1", status="active"))
+        self.db.commit()
+        pkg = WorkPackage(package_no="P1", customer_contract_id=contract.id, customer_id=cust.id, warehouse_code="W1", name="Entladung",
+                          delivery_model="werkvertrag", effective_from=date(2026, 1, 1), status="active")
+        self.db.add(pkg)
+        self.db.commit()
+        emp = Employee(emp_no="R1", name="Rental Worker", status="active", source_type="own", entity_id=self.r579.id, hourly_rate=15)
+        own = Employee(emp_no="Y1", name="Own Worker", status="active", source_type="own", entity_id=self.yb.id, hourly_rate=15)
+        self.db.add_all([emp, own])
+        self.db.commit()
+        self.db.add(WorkAssignment(employee_id=emp.id, work_package_id=pkg.id, warehouse_code="W1", effective_from=date(2026, 1, 15), status="active"))
+        for n, e in ((1, emp), (2, own)):
+            self.db.add(Timesheet(ts_no=f"T{n}", employee_id=e.id, emp_no=e.emp_no, emp_name=e.name, work_date=date(2026, 10, 5), warehouse_code="W1",
+                                  hours=8, base_rate=15, amount_hourly=120, amount_total=120, settlement_type="hourly", approval_status="booked",
+                                  source_type="own", work_package_id=pkg.id))
+        self.db.commit()
+        return emp, pkg
+
+    def test_intercompany_statement_and_invoice(self):
+        emp, _ = self._leasing_setup()
+        st = G.statement(self.db, "2026-10")
+        self.assertEqual(len(st["pairs"]), 1)  # only the Rental worker on a Yuan Bo package; the own worker is not leased
+        pair = st["pairs"][0]
+        self.assertEqual((pair["lender"]["code"], pair["borrower"]["code"], pair["hours"]), ("RENTAL579", "YUANBO", 8.0))
+        self.assertEqual(pair["cost"], round(120 * 1.36, 2))
+        self.assertEqual(pair["charge"], round(120 * 1.36 * 1.05, 2))
+        self.assertEqual(pair["lines"][0]["months"], 9)  # since 15.01. → October: equal pay due
+        self.assertTrue(pair["lines"][0]["equal_pay_due"])
+        self.assertTrue(any("Equal Pay" in w for w in pair["warnings"]))
+        inv = G.create_intercompany_invoice(self.db, "2026-10", self.r579.id, self.yb.id, self.fin)
+        self.db.commit()
+        self.assertEqual((inv.entity_id, inv.customer_name, inv.status), (self.r579.id, "Yuan Bo GmbH", "draft"))
+        self.assertAlmostEqual(inv.net, pair["charge"], places=1)
+        self.assertEqual(inv.vat_rate, 0.19)
+        self.assertEqual(G.statement(self.db, "2026-10")["pairs"][0]["invoice_id"], inv.id)
+        with self.assertRaises(ValueError):
+            G.create_intercompany_invoice(self.db, "2026-10", self.r579.id, self.yb.id, self.fin)
+        # issuing uses Rental 579's own series and letterhead
+        self.r579.tax_number = "133/2"
+        self.db.commit()
+        with mock.patch.object(F, "invoice_pdf", return_value=b"%PDF"), mock.patch.object(F, "store_bytes") as sb:
+            sb.return_value.id = 1
+            F.issue_invoice(inv.id, date(2026, 11, 3), self.fin, self.db)
+        self.assertTrue(inv.invoice_no.startswith("R579-RE-2026-"))
+
+    def test_lender_without_permit_is_flagged(self):
+        emp, _ = self._leasing_setup()
+        self.r579.aueg_permit_no = None
+        self.db.commit()
+        st = G.statement(self.db, "2026-10")
+        self.assertTrue(any("派遣许可" in w for w in st["pairs"][0]["warnings"]))
+
+    def test_issue_requires_a_company_when_the_group_has_several(self):
+        cust = Customer(name="Kunde", address="Weg 1, 40210 Düsseldorf", country="DE", is_active=True)
+        self.db.add(cust)
+        self.db.commit()
+        inv = Invoice(customer_id=cust.id, customer_name=cust.name, customer_address=cust.address, period_from=date(2026, 10, 1),
+                      period_to=date(2026, 10, 31), lines=json.dumps([{"description": "x", "qty": 1, "unit": "pauschal", "unit_price": 100}]),
+                      net=100, vat=19, gross=119, status="draft")
+        self.db.add(inv)
+        self.db.commit()
+        with self.assertRaises(HTTPException) as cm:
+            F.issue_invoice(inv.id, date(2026, 11, 3), self.fin, self.db)
+        self.assertIn("开票公司", cm.exception.detail)
+        self.assertIsNone(G.default_entity_for_customer(self.db, cust.id))
+
+    def test_group_template_render(self):
+        r = R.render("KONZERN_AUE", R.RenderIn(entity_id=self.r579.id, counterparty_entity_id=self.yb.id, values={"rolle_wir": "Verleiher", "rolle_gegen": "Entleiher"}),
+                     self.admin, self.db)
+        self.assertIn("Rental 579 GmbH", r["html"])
+        self.assertIn("Yuan Bo GmbH", r["html"])
+        self.assertIn("Erlaubnis Nr. AÜG-1", r["html"])
+        self.assertIn("aufschlag", r["missing"])
+        with self.assertRaises(HTTPException):
+            R.render("KONZERN_AUE", R.RenderIn(entity_id=self.r579.id, counterparty_entity_id=self.r579.id), self.admin, self.db)
+        listed = R.templates(self.admin, self.db)
+        self.assertEqual({t["code"] for t in listed}, {t["code"] for t in TEMPLATES})
+        self.assertEqual(next(t for t in listed if t["code"] == "KUNDE_WERKVERTRAG")["counterparty"], "customer")
+
+    def test_entity_update_validation(self):
+        body = R.EntityIn(code="YUANBO", name="Yuan Bo GmbH", roles=["werkvertrag"], aueg_permit_no="X")
+        with self.assertRaises(HTTPException):
+            R.update_entity(self.yb.id, body, self.admin, self.db)
+        body = R.EntityIn(code="YUANBO", name="Yuan Bo GmbH", roles=["werkvertrag", "shared_services"], register_no="AG Düsseldorf HRB 1",
+                          iban="de12 3456 7890")
+        d = R.update_entity(self.yb.id, body, self.admin, self.db)
+        self.assertEqual((d["register_no"], d["iban"]), ("AG Düsseldorf HRB 1", "DE1234567890"))
+        with self.assertRaises(HTTPException):
+            R.update_entity(self.yb.id, body, self.fin, self.db)
+
+
+if __name__ == "__main__":
+    unittest.main()

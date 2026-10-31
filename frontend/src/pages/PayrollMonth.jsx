@@ -106,13 +106,14 @@ function PayModels({ token }) {
   const toast = useToast();
   const [rows, setRows] = useState(null);
   const [edit, setEdit] = useState({});
+  const [entities, setEntities] = useState([]);
   const load = () => api(`${F}/pay-models`, { token }).then(setRows).catch(e => toast(e.message, 'err'));
-  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); api('/api/v1/group/entities', { token }).then(setEntities).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async r => {
     const v = { ...r, ...edit[r.id] };
     try {
       await api(`${F}/pay-models/${r.id}`, { method: 'PUT', token, body: { pay_type: v.pay_type, monthly_salary: v.monthly_salary ? Number(v.monthly_salary) : null,
-        weekly_hours: Number(v.weekly_hours) || 40, workdays_per_week: Number(v.workdays_per_week) || 5 } });
+        weekly_hours: Number(v.weekly_hours) || 40, workdays_per_week: Number(v.workdays_per_week) || 5, entity_id: v.entity_id ? Number(v.entity_id) : null } });
       toast(`${r.name} 已保存`, 'ok'); setEdit(p => ({ ...p, [r.id]: undefined })); load();
     } catch (e) { toast(e.message, 'err'); }
   };
@@ -125,10 +126,12 @@ function PayModels({ token }) {
         改了以后从下一次生成工资条起生效；DATEV 里的月薪请税务师同步改（固定工资在 DATEV 人员主数据里）。
       </p>
       <div className="mz-scroll"><table className="ws-t" style={{ width: '100%' }}>
-        <thead><tr><th>员工</th><th>薪资方式</th><th>月薪 €</th><th>周工时</th><th>每周工作日</th><th>时薪</th><th /></tr></thead>
+        <thead><tr><th>员工</th>{entities.length > 0 && <th>雇主公司</th>}<th>薪资方式</th><th>月薪 €</th><th>周工时</th><th>每周工作日</th><th>时薪</th><th /></tr></thead>
         <tbody>{rows.map(r => { const v = { ...r, ...(edit[r.id] || {}) }; return (
           <tr key={r.id}>
             <td>{r.name} <span className="mz-muted">{r.emp_no}</span></td>
+            {entities.length > 0 && <td><select className="mz-select" value={v.entity_id || ''} onChange={e => set(r.id, 'entity_id', e.target.value)}>
+              <option value="">未设置</option>{entities.filter(e => e.status === 'active').map(e => <option key={e.id} value={e.id}>{e.short_name || e.name}</option>)}</select></td>}
             <td><select className="mz-select" value={v.pay_type} onChange={e => set(r.id, 'pay_type', e.target.value)}><option value="hourly">按小时</option><option value="salary">固定月薪</option></select></td>
             <td><input className="mz-input" style={{ width: 100 }} disabled={v.pay_type !== 'salary'} value={v.monthly_salary ?? ''} onChange={e => set(r.id, 'monthly_salary', e.target.value)} /></td>
             <td><input className="mz-input" style={{ width: 70 }} disabled={r.from_contract} title={r.from_contract ? '来自劳动合同，在人事档案的合同里修改' : ''} value={v.weekly_hours} onChange={e => set(r.id, 'weekly_hours', e.target.value)} /></td>

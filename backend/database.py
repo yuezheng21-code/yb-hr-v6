@@ -73,10 +73,15 @@ def _migrate_schema() -> None:
                 "live_issues": [("employee_id", "INTEGER")],
                 "employees": [("badge_code", "VARCHAR(24)"), ("badge_issued_at", "TIMESTAMP"), ("badge_seq", "INTEGER"),
                               ("pay_type", "VARCHAR(10) DEFAULT 'hourly'"), ("monthly_salary", "FLOAT"),
-                              ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER")],
+                              ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER"), ("entity_id", "INTEGER")],
                 "timesheets": [("paid_period", "VARCHAR(7)")],
                 "payslips": [("timesheet_ids", "TEXT")],
                 "minimum_wage_rules": [("applies_to", "VARCHAR(10) DEFAULT 'all'")],
+                "customer_contracts": [("entity_id", "INTEGER")],
+                "invoices": [("entity_id", "INTEGER")],
+                "customers": [("group_entity_id", "INTEGER")],
+                "finance_documents": [("entity_id", "INTEGER")],
+                "cash_boxes": [("entity_id", "INTEGER")],
                 "operation_types": [("sla_minutes", "INTEGER")],
                 "customers": [
                     ("company_number", "VARCHAR(80)"), ("legal_form", "VARCHAR(80)"),
@@ -244,6 +249,10 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "payslips", "timesheet_ids", "TEXT")
         # minimum_wage_rules.applies_to — tariff floors (GVP) only for agency workers on AÜG assignments
         _add_column_if_missing(conn, "minimum_wage_rules", "applies_to", "VARCHAR(10) DEFAULT 'all'")
+        # group companies: which GmbH employs, contracts, invoices, holds the cash
+        for table in ("employees", "customer_contracts", "invoices", "finance_documents", "cash_boxes"):
+            _add_column_if_missing(conn, table, "entity_id", "INTEGER")
+        _add_column_if_missing(conn, "customers", "group_entity_id", "INTEGER")
         if (conn.execute(text("SELECT 1 FROM information_schema.tables WHERE table_name='timesheets'")).first()
                 and not conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_name='timesheets' AND column_name='paid_period'")).first()):
             _add_column_if_missing(conn, "timesheets", "paid_period", "VARCHAR(7)")

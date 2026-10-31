@@ -93,6 +93,7 @@ class Customer(Base):
     buyer_reference: Mapped[Optional[str]] = mapped_column(String(100))   # XRechnung BT-10 / Leitweg-ID
     warehouse_codes: Mapped[Optional[str]] = mapped_column(String(200))   # 逗号分隔
     datev_account: Mapped[Optional[str]] = mapped_column(String(10))      # 债务人科目（Debitor）
+    group_entity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=True)  # 本集团公司作为客户（内部结算）
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     notes: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
@@ -113,6 +114,7 @@ class Invoice(Base):
     purchase_order: Mapped[Optional[str]] = mapped_column(String(120))
     service_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     cancels_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("invoices.id"), nullable=True)
+    entity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=True, index=True)  # 开票公司
     customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("customers.id"), nullable=False, index=True)
     # 开具时的客户抬头快照（主数据之后修改不影响已开发票）
     customer_name: Mapped[str] = mapped_column(String(150), nullable=False)
@@ -147,6 +149,7 @@ class FinanceDocument(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     document_no: Mapped[Optional[str]] = mapped_column(String(35), unique=True, index=True)
+    entity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=True, index=True)
     doc_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     direction: Mapped[str] = mapped_column(String(16), default="payable")  # payable / receivable / internal
     party_name: Mapped[str] = mapped_column(String(150), nullable=False)

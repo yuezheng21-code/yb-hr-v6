@@ -96,8 +96,10 @@ def _r(v) -> float:
     return float(Decimal(str(float(v or 0))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
-def _company() -> dict:
-    return settings_store.get_all()
+def _company(db: Optional[Session] = None, entity_id: Optional[int] = None) -> dict:
+    """Letterhead and tax data of the issuing group company (falls back to the global settings)."""
+    from backend.services.group import company_for
+    return company_for(db, entity_id)
 
 
 def _pdf_response(data: bytes, filename: str, inline: bool = True) -> Response:
@@ -298,7 +300,7 @@ def invoices_zip(date_from: Optional[date] = None, date_to: Optional[date] = Non
         raise HTTPException(413, f"单次最多打包 {MAX_ZIP} 张")
     files = []
     for i in invs:
-        data = db.get(FileBlob, i.file_id).data if i.file_id else invoice_pdf(_company(), i, json.loads(i.lines or "[]"), db.get(Customer, i.customer_id))
+        data = db.get(FileBlob, i.file_id).data if i.file_id else invoice_pdf(_company(db, i.entity_id), i, json.loads(i.lines or "[]"), db.get(Customer, i.customer_id))
         files.append((f"{i.invoice_no}_{_safe(i.customer_name)}.pdf", data))
     span = f"_{date_from}_{date_to}" if (date_from or date_to) else ""
     return _zip(files, f"Rechnungen{span}_{business_date():%Y%m%d}.zip")
@@ -533,7 +535,8 @@ def _render_slip(db: Session, s: Payslip) -> bytes:
         d = db.get(EmployeeDocument, s.document_id)
         if d is not None:
             return db.get(FileBlob, d.file_id).data
-    return payslip_pdf(_company(), s, db.get(Employee, s.employee_id), json.loads(s.earnings or "[]"),
+    emp = db.get(Employee, s.employee_id)
+    return payslip_pdf(_company(db, emp.entity_id if emp else None), s, emp, json.loads(s.earnings or "[]"),
                        json.loads(s.statutory or "{}"), json.loads(s.other_deductions or "[]"))
 
 
@@ -549,7 +552,7 @@ def issue_payslips(ids: list[int] = Body(..., embed=True), user: User = Depends(
             continue
         s.status, s.issued_by, s.issued_at = "issued", user.display_name, datetime.utcnow()
         emp = db.get(Employee, s.employee_id)
-        data = payslip_pdf(_company(), s, emp, json.loads(s.earnings or "[]"), json.loads(s.statutory or "{}"),
+        data = payslip_pdf(_company(db, emp.entity_id), s, emp, json.loads(s.earnings or "[]"), json.loads(s.statutory or "{}"),
                            json.loads(s.other_deductions or "[]"))
         blob = store_bytes(db, data, f"Entgeltabrechnung_{s.emp_no}_{s.period}.pdf", PDF, user.display_name)
         doc = EmployeeDocument(employee_id=s.employee_id, category="salary", title=f"Entgeltabrechnung {s.period}",
@@ -813,6 +816,25 @@ def _inv_dict(i: Invoice) -> dict:
     return d
 
 
+class InvoiceEntityIn(BaseModel):
+    entity_id: int
+
+
+@router.put("/invoices/{iid}/entity")
+def set_invoice_entity(iid: int, body: InvoiceEntityIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Draft only: which group company issues this invoice (letterhead, VAT ID, number series)."""
+    _need(user, FIN_ROLES)
+    from backend.models.group import LegalEntity
+    inv = _get_inv(db, iid)
+    if inv.status != "draft":
+        raise HTTPException(400, "已开具的账单不能改开票公司")
+    if db.get(LegalEntity, body.entity_id) is None:
+        raise HTTPException(404, "公司不存在")
+    inv.entity_id = body.entity_id
+    db.commit()
+    return _inv_dict(inv)
+
+
 def _apply_advance_deductions(db: Session, inv: Invoice, lines: list[dict]) -> list[dict]:
     """A final invoice (Schlussrechnung) must deduct the advance invoices already issued for the same
     customer and service period, showing their net amounts and VAT (§ 14 Abs. 5 UStG).
@@ -1050,6 +1072,7 @@ def _sync_invoice_tax(inv: Invoice, customer: Optional[Customer] = None) -> None
 
 class DraftIn(BaseModel):
     customer_id: int
+    entity_id: Optional[int] = None  # 开票公司；不填时按客户合同推断
     period_from: date
     period_to: date
     include: dict = {"hours": True, "containers": True, "operations": False}
@@ -1100,7 +1123,13 @@ def create_draft(body: DraftIn, user: User = Depends(get_current_user), db: Sess
     if treatment not in TAX_TREATMENTS:
         raise HTTPException(400, "不支持的税务处理方式")
     treatment, vat_rate, reverse_charge = _tax_setup(treatment, c)
-    inv = Invoice(customer_id=c.id, customer_name=c.name, customer_address=c.address, customer_vat_id=c.vat_id,
+    from backend.services import group as G
+    entity_id = body.entity_id or G.default_entity_for_customer(db, c.id)
+    if body.entity_id and db.get(G.LegalEntity, body.entity_id) is None:
+        raise HTTPException(404, "开票公司不存在")
+    if entity_id is None and G.has_entities(db):
+        warnings.append("没能推断开票公司（客户有多家集团公司的合同或没有合同）：开具前请选择")
+    inv = Invoice(entity_id=entity_id, customer_id=c.id, customer_name=c.name, customer_address=c.address, customer_vat_id=c.vat_id,
                   period_from=body.period_from, period_to=body.period_to, document_type=body.document_type,
                   supply_type=body.supply_type, tax_treatment=treatment, tax_explanation=body.tax_explanation,
                   delivery_country=(body.delivery_country or "").upper() or None,
@@ -1220,12 +1249,14 @@ def _company_missing(company: dict) -> list[str]:
     return miss
 
 
-def _invoice_series_prefix(d: date, document_type: str = "service_invoice") -> str:
-    return f"PF-{d.year}-" if document_type == "proforma" else f"RE-{d.year}-"
+def _invoice_series_prefix(d: date, document_type: str = "service_invoice", entity=None) -> str:
+    """Each group company has its own consecutive series (§ 14 UStG): <prefix>-RE-<year>-."""
+    from backend.services.group import invoice_prefix
+    return invoice_prefix(entity, d, document_type)
 
 
-def _next_invoice_no(db: Session, d: date, document_type: str = "service_invoice") -> str:
-    return next_sequence_no(db, Invoice, Invoice.invoice_no, _invoice_series_prefix(d, document_type), width=5)
+def _next_invoice_no(db: Session, d: date, document_type: str = "service_invoice", entity=None) -> str:
+    return next_sequence_no(db, Invoice, Invoice.invoice_no, _invoice_series_prefix(d, document_type, entity), width=5)
 
 
 INVOICE_NO_ATTEMPTS = 3
@@ -1237,8 +1268,10 @@ def _assign_invoice_no(db: Session, inv: Invoice, issue_date: date) -> None:
     A concurrent issuer can take the same number between MAX() and INSERT; the unique index then
     rejects ours, so retry inside a savepoint and finally answer 409 instead of a 500.
     """
+    from backend.models.group import LegalEntity
     document_type = inv.document_type or "service_invoice"
-    prefix = _invoice_series_prefix(issue_date, document_type)
+    entity = db.get(LegalEntity, inv.entity_id) if inv.entity_id else None
+    prefix = _invoice_series_prefix(issue_date, document_type, entity)
     latest = db.scalar(select(func.max(Invoice.issue_date)).where(
         Invoice.invoice_no.like(f"{prefix}%"), Invoice.id != inv.id))
     if latest and issue_date < latest:
@@ -1248,7 +1281,7 @@ def _assign_invoice_no(db: Session, inv: Invoice, issue_date: date) -> None:
     for _ in range(INVOICE_NO_ATTEMPTS):
         try:
             with db.begin_nested():
-                inv.invoice_no = _next_invoice_no(db, issue_date, document_type)
+                inv.invoice_no = _next_invoice_no(db, issue_date, document_type, entity)
                 db.flush()
             return
         except IntegrityError:
@@ -1264,7 +1297,7 @@ def _issue(db: Session, inv: Invoice, user: User, issue_date: date, customer: Op
     inv.due_date = issue_date + timedelta(days=days) if inv.kind == "invoice" and inv.document_type != "proforma" else None
     inv.status = "issued"
     inv.issued_by = user.display_name
-    data = invoice_pdf(_company(), inv, json.loads(inv.lines or "[]"), customer)
+    data = invoice_pdf(_company(db, inv.entity_id), inv, json.loads(inv.lines or "[]"), customer)
     inv.file_id = store_bytes(db, data, f"{inv.invoice_no}.pdf", PDF, user.display_name).id
 
 
@@ -1337,9 +1370,15 @@ def issue_invoice(iid: int, issue_date: Optional[date] = Body(None, embed=True),
         raise HTTPException(400, "每条账单明细的数量都必须大于 0")
     if any(not l.get("unit_price") for l in lines):
         raise HTTPException(400, "有明细行单价为 0，请补充单价或删除该行")
-    miss = _company_missing(_company())
+    from backend.services import group as G
+    if inv.entity_id is None and G.has_entities(db):
+        inv.entity_id = G.default_entity_for_customer(db, inv.customer_id)
+        if inv.entity_id is None:
+            raise HTTPException(400, "请先选择开票公司（集团里有多家公司，每家有自己的发票编号序列和抬头）")
+    miss = _company_missing(_company(db, inv.entity_id))
     if miss:
-        raise HTTPException(400, f"发票必备信息缺失（系统设置 → 公司/财务）：{'、'.join(miss)}")
+        where = "集团 › 公司" if inv.entity_id else "系统设置 → 公司/财务"
+        raise HTTPException(400, f"发票必备信息缺失（{where}）：{'、'.join(miss)}")
     if not (c and c.address):
         raise HTTPException(400, "客户地址缺失（§ 14 UStG 要求完整地址）")
     tax_missing = [] if inv.document_type == "proforma" else _invoice_tax_missing(inv, c)
@@ -1487,7 +1526,7 @@ def invoice_file(iid: int, user: User = Depends(get_current_user), db: Session =
     inv = _get_inv(db, iid)
     if inv.file_id:
         return _pdf_response(db.get(FileBlob, inv.file_id).data, f"{inv.invoice_no}.pdf")
-    data = invoice_pdf(_company(), inv, json.loads(inv.lines or "[]"), db.get(Customer, inv.customer_id))
+    data = invoice_pdf(_company(db, inv.entity_id), inv, json.loads(inv.lines or "[]"), db.get(Customer, inv.customer_id))
     return _pdf_response(data, f"Rechnung_Entwurf_{inv.id}.pdf")
 
 
@@ -1502,11 +1541,11 @@ def invoice_xrechnung(iid: int, user: User = Depends(get_current_user), db: Sess
     if inv.tax_treatment not in {"domestic_standard", "domestic_reduced", "reverse_charge"}:
         raise HTTPException(400, "当前 XRechnung 模板尚未映射此跨境/免税 VAT 类别；请导出 PDF 并由税务师确认后处理")
     c = db.get(Customer, inv.customer_id)
-    miss = xrechnung_missing(_company(), inv, c)
+    miss = xrechnung_missing(_company(db, inv.entity_id), inv, c)
     if miss:
         raise HTTPException(400, f"XRechnung 缺少必填信息：{'、'.join(miss)}")
     orig = db.get(Invoice, inv.cancels_id).invoice_no if inv.cancels_id else None
-    return _file(xrechnung_xml(_company(), inv, json.loads(inv.lines or "[]"), c, orig), f"{inv.invoice_no}_xrechnung.xml",
+    return _file(xrechnung_xml(_company(db, inv.entity_id), inv, json.loads(inv.lines or "[]"), c, orig), f"{inv.invoice_no}_xrechnung.xml",
                  "application/xml")
 
 
@@ -1533,6 +1572,7 @@ FINANCE_DOC_PAYABLE = {"supplier_invoice", "expense_voucher", "reimbursement_vou
 
 class FinanceDocumentIn(BaseModel):
     doc_type: str
+    entity_id: Optional[int] = None
     direction: str = "payable"
     party_name: str = Field(..., min_length=2, max_length=150)
     party_address: Optional[str] = Field(None, max_length=500)
@@ -1717,7 +1757,7 @@ def create_finance_document(body: FinanceDocumentIn, user: User = Depends(get_cu
         raise HTTPException(400, "退款凭证只记录退款现金流；VAT 冲正由关联红字发票处理")
     refund_party = _refund_party_values(db, refund_invoice) if refund_invoice else {}
     item = FinanceDocument(
-        doc_type=body.doc_type, direction=direction, party_name=(refund_party.get("party_name") or body.party_name).strip(),
+        entity_id=body.entity_id, doc_type=body.doc_type, direction=direction, party_name=(refund_party.get("party_name") or body.party_name).strip(),
         party_address=refund_party.get("party_address", body.party_address),
         party_country=refund_party.get("party_country", body.party_country.upper()),
         party_vat_id=refund_party.get("party_vat_id", body.party_vat_id),
@@ -1850,7 +1890,7 @@ def record_finance_document(doc_id: int, cash_box_id: Optional[int] = Body(None,
     if item.doc_type in {"cash_receipt", "supplier_invoice", "commission_invoice"} and not (item.party_name or "").strip():
         raise HTTPException(400, "收据、进项发票和佣金账单必须填写对方名称")
     if item.doc_type == "cash_receipt":
-        missing_company = _company_missing(_company())
+        missing_company = _company_missing(_company(db, item.entity_id))
         if missing_company:
             raise HTTPException(400, "开具收据前需补全公司抬头资料：" + "、".join(missing_company))
         if item.payment_method not in {"bank_transfer", "cash", "card", "other"}:
@@ -1900,7 +1940,7 @@ def record_finance_document(doc_id: int, cash_box_id: Optional[int] = Body(None,
     except (TypeError, json.JSONDecodeError):
         ids = []
     attachment_names = [blob.filename for fid in ids if (blob := db.get(FileBlob, fid))]
-    pdf = finance_document_pdf(_company(), item, lines, attachment_names)
+    pdf = finance_document_pdf(_company(db, item.entity_id), item, lines, attachment_names)
     item.file_id = store_bytes(db, pdf, f"{item.document_no}.pdf", PDF, user.display_name).id
     if item.doc_type == "cash_receipt" and item.payment_method == "cash":
         box_id = _cash_box_choice(db, cash_box_id)
@@ -1948,7 +1988,7 @@ def finance_document_file(doc_id: int, user: User = Depends(get_current_user), d
     except (TypeError, json.JSONDecodeError):
         lines, ids = [], []
     names = [blob.filename for fid in ids if (blob := db.get(FileBlob, fid))]
-    return Response(finance_document_pdf(_company(), item, lines, names), media_type=PDF,
+    return Response(finance_document_pdf(_company(db, item.entity_id), item, lines, names), media_type=PDF,
                     headers={"Content-Disposition": f'inline; filename="Finanzbeleg_{item.id}.pdf"',
                              "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
@@ -2048,7 +2088,7 @@ def pay_models(user: User = Depends(get_current_user), db: Session = Depends(get
     for e in db.scalars(select(Employee).where(Employee.status == "active", Employee.source_type == "own").order_by(Employee.name)).all():
         contracts = payroll_cycle.contracts_for(db, e.id, today, today)
         weekly, days = payroll_cycle.hours_on(e, contracts, today)
-        out.append({"id": e.id, "emp_no": e.emp_no, "name": e.name, "pay_type": e.pay_type or "hourly", "monthly_salary": e.monthly_salary,
+        out.append({"id": e.id, "emp_no": e.emp_no, "name": e.name, "pay_type": e.pay_type or "hourly", "monthly_salary": e.monthly_salary, "entity_id": e.entity_id,
                     "weekly_hours": weekly, "workdays_per_week": days, "from_contract": bool(contracts), "hourly_rate": e.hourly_rate,
                     "source_type": e.source_type, "join_date": e.join_date, "leave_date": e.leave_date})
     return out
@@ -2056,6 +2096,7 @@ def pay_models(user: User = Depends(get_current_user), db: Session = Depends(get
 
 class PayModelIn(BaseModel):
     pay_type: str = Field(pattern=r"^(hourly|salary)$")
+    entity_id: Optional[int] = None  # 雇主公司
     monthly_salary: Optional[float] = Field(None, ge=0, le=100000)
     weekly_hours: Optional[float] = Field(None, gt=0, le=60)
     workdays_per_week: Optional[int] = Field(None, ge=1, le=6)
@@ -2072,6 +2113,11 @@ def update_pay_model(employee_id: int, body: PayModelIn, user: User = Depends(ge
     before = f"{e.pay_type or 'hourly'} {e.monthly_salary or ''} {e.weekly_hours or ''}h"
     e.pay_type, e.monthly_salary = body.pay_type, body.monthly_salary if body.pay_type == "salary" else e.monthly_salary
     e.weekly_hours, e.workdays_per_week = body.weekly_hours or e.weekly_hours or 40, body.workdays_per_week or e.workdays_per_week or 5
+    if body.entity_id is not None:
+        from backend.models.group import LegalEntity
+        if db.get(LegalEntity, body.entity_id) is None:
+            raise HTTPException(404, "公司不存在")
+        e.entity_id = body.entity_id
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="pay_model_changed", target_table="employees",
                     target_id=str(e.id), detail=f"{e.emp_no} {before} → {e.pay_type} {e.monthly_salary or ''} {e.weekly_hours}h"))
     db.commit()
