@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Pause, Play, Plus, CheckCheck, Flag, ScanLine } from 'lucide-react';
+import { Pause, Play, Plus, CheckCheck, Flag, ScanLine, IdCard, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
@@ -18,6 +18,8 @@ export default function MyJobs({ token }) {
   const navigate = useNavigate();
   const [d, setD] = useState(null);
   const [qr, setQr] = useState(null);
+  const [badge, setBadge] = useState(null);
+  const showBadge = () => api('/api/v1/badges/me', { token }).then(setBadge).catch(e => toast(e.message, 'err'));
   const [pauseFor, setPauseFor] = useState(null);
   const [, tick] = useState(0);
 
@@ -51,7 +53,17 @@ export default function MyJobs({ token }) {
         </div>
         <CameraScanButton big label={d.on_site ? '扫码下班' : '扫码上班'} title={d.on_site ? '扫码下班' : '扫码上班'} onScan={v => setQr(qrTokenFrom(v))} />
       </div>
-      <div className="mj-alt">门口没有二维码？<button type="button" className="mj-link" onClick={() => navigate('/clock')}>用定位打卡</button></div>
+      <div className="mj-alt">门口没有二维码？<button type="button" className="mj-link" onClick={() => navigate('/clock')}>用定位打卡</button>
+        <span> · </span><button type="button" className="mj-link" onClick={showBadge}><IdCard size={13} /> 我的工牌</button></div>
+      {badge && <div className="mj-badge" onClick={() => setBadge(null)}>
+        <div className="mj-badge-card" onClick={e => e.stopPropagation()}>
+          <button type="button" className="mj-badge-x" onClick={() => setBadge(null)} aria-label="关闭"><X size={20} /></button>
+          <b>{badge.name}</b><span>工号 {badge.emp_no}</span>
+          <div className="mj-badge-qr" dangerouslySetInnerHTML={{ __html: badge.qr_svg.replace(/<\?xml[^>]*>/, '') }} />
+          <code>{badge.badge_code}</code>
+          <p>在现场平板上把屏幕对准摄像头，或让组长扫。屏幕调亮一点更好扫。和纸质工牌是同一张，补发后旧码一起失效。</p>
+        </div>
+      </div>}
 
       {active && (
         <div className="mj-active">

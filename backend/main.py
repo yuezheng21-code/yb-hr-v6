@@ -289,6 +289,8 @@ from backend.routers import work_jobs as work_jobs_v1  # noqa: E402
 app.include_router(work_jobs_v1.router)
 from backend.routers import wms_links as wms_links_v1  # noqa: E402
 app.include_router(wms_links_v1.router)
+from backend.routers import badges as badges_v1  # noqa: E402
+app.include_router(badges_v1.router)
 
 # ── Static files + catch-all ─────────────────────────────────────────
 _REPO_ROOT = os.path.dirname(os.path.dirname(__file__))

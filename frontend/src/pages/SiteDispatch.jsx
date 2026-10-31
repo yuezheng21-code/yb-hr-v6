@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Printer, QrCode, UserPlus, X } from 'lucide-react';
+import { IdCard, Printer, QrCode, UserPlus, X } from 'lucide-react';
 import { api, apiClient } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { JobBars } from './MyJobs.jsx';
 import { Parallel } from '../components/viz/index.jsx';
 import JobCorrection from '../components/JobCorrection.jsx';
+import BadgeCards from '../components/BadgeCards.jsx';
 import CameraScanButton from '../components/CameraScanButton.jsx';
 
 const RISK = { overdue: ['已超时', 'bad'], risk: ['有风险', 'warn'], stalled: ['停滞', 'warn'], waiting: ['待开工', ''], ok: ['进行中', 'ok'], done: ['完成', 'ok'], late: ['超时完成', 'bad'], cancelled: ['已取消', ''] };
@@ -25,6 +26,7 @@ export default function SiteDispatch({ token }) {
   const [rollAt, setRollAt] = useState('');
   const [fixJob, setFixJob] = useState(null);
   const [showDone, setShowDone] = useState(false);
+  const [showBadges, setShowBadges] = useState(false);
 
   useEffect(() => {
     api('/api/v1/warehouses?status=active', { token }).then(list => { setWarehouses(list); if (list[0]) setWh(w => w || list[0].code); }).catch(e => toast(e.message, 'err'));
@@ -115,6 +117,7 @@ export default function SiteDispatch({ token }) {
         <div className="ab" style={{ gap: 8 }}>
           <select className="mz-select" value={wh} onChange={e => setWh(e.target.value)}>{warehouses.map(w => <option key={w.code} value={w.code}>{w.code} · {w.name}</option>)}</select>
           <button className="mz-btn" onClick={() => setShowQr(s => !s)}><QrCode size={16} /> 打卡二维码</button>
+          <button className="mz-btn" disabled={!wh} onClick={() => setShowBadges(true)}><IdCard size={16} /> 工牌</button>
         </div>
       </div>
 
@@ -225,6 +228,7 @@ export default function SiteDispatch({ token }) {
         ))}
         {!jobs.length && <div className="mz-empty">{showDone ? '近 14 天没有完成的任务' : '该仓库没有进行中的任务'}</div>}
       </div>
+      {showBadges && <BadgeCards token={token} warehouse={wh} onClose={() => setShowBadges(false)} />}
       {fixJob && <JobCorrection token={token} job={fixJob} onClose={() => setFixJob(null)} onDone={load} />}
     </div>
   );

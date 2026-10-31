@@ -38,6 +38,13 @@ Rules: every diagram is clickable where it makes sense (filter the list below it
   - **打卡**: a QR code that changes every 30 s, for phones; a badge scan for workers without a phone, recorded as 平板打卡.
   - **作业台**: scan one or more badges → tap the job → 开工 / 报数量 / 暂停（原因）/ 下工.
   - **看板**: the live board.
+- **工牌** (现场派工 › 工牌):
+  - Each worker gets a card with a QR of a random code (`SYB:XXXXX-XXXXX`, also printed for typing), never the employee number: an employee number can be guessed, a card has to be held.
+  - The site tablet accepts only issued badges. A typed employee number is refused with "这是工号，不是工牌"; people without their card go through the leader's roll call.
+  - Printing an existing badge keeps its code. 补发 issues a new code, so the old card stops working at once. 作废 stops a lost card before a new one is printed.
+  - Badges stop working when the person leaves. Every issue, reissue and void is in the audit log.
+  - Cards are credit-card size (85.6 × 54 mm), 10 per A4 sheet; print at actual size and laminate.
+  - Workers see the same badge on their phone (我的作业 › 我的工牌), to show at the tablet.
 - **One task system**: site jobs (`work_jobs`). The old 派发任务 (`worker_tasks`) is retired; its open offers move into jobs at start-up.
 - **One quantity path**: quantities are entered on the job (worker phone, site tablet, or crew actions in 现场派工). The job's pay records are written when it closes.
 - **Correcting at any time**:

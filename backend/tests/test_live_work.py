@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -240,8 +240,12 @@ class LiveWorkTests(unittest.TestCase):
         old = int(ts) - clock.LIVE_QR_SECONDS - 5
         with self.assertRaises(HTTPException):  # a forwarded photo is too old by the time it is used
             clock.qr_punch(clock.QrPunchIn(token=f"{base}.{old}.{clock._live_sig(base, old)}"), self.u2, self.db)
-        # Ben has no phone: his badge at the tablet clocks him in, then out
-        b = clock.kiosk_badge(clock.KioskBadgeIn(warehouse_code="W1", badge="e2"), self.mgr, self.db)
+        # Ben has no phone: his printed badge at the tablet clocks him in
+        from backend.routers import badges
+        with self.assertRaises(HTTPException):  # no badge issued yet; his employee number is not a badge
+            clock.kiosk_badge(clock.KioskBadgeIn(warehouse_code="W1", badge="E2"), self.mgr, self.db)
+        ben_card = badges.print_cards(badges.CardsIn(employee_ids=[self.e2.id]), self.mgr, self.db)[0]
+        b = clock.kiosk_badge(clock.KioskBadgeIn(warehouse_code="W1", badge="SYB:" + ben_card["badge_code"]), self.mgr, self.db)
         self.assertEqual((b["name"], b["clock_type"]), ("Ben", "in"))
         ev = self.db.scalar(select(ClockEvent).where(ClockEvent.employee_id == self.e2.id))
         self.assertEqual(ev.clock_method, "kiosk")
@@ -302,6 +306,43 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual([j["id"] for j in wj.my_jobs(self.u1, self.db)["jobs"]], [job.id])  # Ann sees it on her phone
         with self.assertRaises(HTTPException):
             worker_tasks.create_task(None, self.mgr)
+
+
+    def test_badges_issue_print_reissue_revoke(self):
+        from backend.models.audit_log import AuditLog
+        from backend.routers import badges
+        self.assertEqual([r["has_badge"] for r in badges.badge_list("W1", self.mgr, self.db)], [False, False])
+        cards = badges.print_cards(badges.CardsIn(employee_ids=[self.e1.id, self.e2.id]), self.mgr, self.db)
+        ann = next(c for c in cards if c["employee_id"] == self.e1.id)
+        self.assertRegex(ann["badge_code"], r"^[A-Z2-7WXYZ]{5}-[A-Z2-7WXYZ]{5}$")
+        self.assertNotIn("E1", ann["badge_code"])
+        self.assertIn("<svg", ann["qr_svg"])
+        self.assertEqual(ann["badge_seq"], 1)
+        # printing again does not change the card; any spelling of the printed code works
+        again = badges.print_cards(badges.CardsIn(employee_ids=[self.e1.id]), self.mgr, self.db)[0]
+        self.assertEqual(again["badge_code"], ann["badge_code"])
+        for spelled in ("SYB:" + ann["badge_code"], ann["badge_code"].lower().replace("-", ""), " " + ann["badge_code"] + " "):
+            self.assertEqual(badges.employee_by_badge(self.db, spelled).id, self.e1.id)
+        # lost card: the new card works, the old one does not
+        new = badges.print_cards(badges.CardsIn(employee_ids=[self.e1.id], reissue=True), self.mgr, self.db)[0]
+        self.assertEqual(new["badge_seq"], 2)
+        with self.assertRaises(HTTPException):
+            badges.employee_by_badge(self.db, ann["badge_code"])
+        self.assertEqual(badges.resolve("W1", new["badge_code"], self.mgr, self.db)["name"], "Ann")
+        badges.revoke(self.e1.id, self.mgr, self.db)
+        with self.assertRaises(HTTPException):
+            badges.employee_by_badge(self.db, new["badge_code"])
+        self.assertEqual(self.db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action.like("badge_%"))), 4)
+        # the worker sees the same badge on the phone; a worker cannot print badges
+        mine = badges.my_badge(self.u2, self.db)
+        self.assertEqual(mine["badge_code"], next(c for c in cards if c["employee_id"] == self.e2.id)["badge_code"])
+        with self.assertRaises(HTTPException):
+            badges.print_cards(badges.CardsIn(employee_ids=[self.e1.id]), self.u2, self.db)
+        # someone who left: the card stops working
+        self.e2.status = "inactive"
+        self.db.commit()
+        with self.assertRaises(HTTPException):
+            badges.employee_by_badge(self.db, mine["badge_code"])
 
 
 if __name__ == "__main__":

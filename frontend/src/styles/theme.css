@@ -708,3 +708,11 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .install-sheet p { color: #5a6472; font-size: 13px; margin: 0; }
 .install-x { position: absolute; top: 10px; right: 10px; border: none; background: none; cursor: pointer; color: inherit; }
 @media (max-width: 760px) { .worker-tabs { display: none !important; } }  /* the bottom bar is the navigation on phones */
+.mj-badge { position: fixed; inset: 0; z-index: 2000; background: rgba(10, 14, 20, .7); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.mj-badge-card { position: relative; width: min(360px, 100%); background: #fff; color: #1c2430; padding: 22px; display: flex; flex-direction: column; align-items: center; gap: 4px; border-top: 3px solid #a8864f; }
+.mj-badge-card b { font-size: 22px; } .mj-badge-card span { color: #5a6472; }
+.mj-badge-qr { width: 100%; max-width: 280px; margin: 10px 0 4px; } .mj-badge-qr svg { width: 100%; height: auto; display: block; }
+.mj-badge-card code { font: 600 18px/1.2 ui-monospace, monospace; letter-spacing: 2px; }
+.mj-badge-card p { font-size: 12px; color: #5a6472; text-align: center; margin: 10px 0 0; line-height: 1.6; }
+.mj-badge-x { position: absolute; top: 8px; right: 8px; border: none; background: none; cursor: pointer; color: inherit; }
+.mj-link svg { vertical-align: -2px; }

@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
@@ -582,12 +582,9 @@ class KioskBadgeIn(BaseModel):
 
 
 def kiosk_employee(db: Session, badge: str) -> Employee:
-    """A badge carries the employee number (printed card, QR or barcode); a scanned URL or prefix is tolerated."""
-    raw = badge.strip().rsplit("/", 1)[-1].rsplit("=", 1)[-1].strip().upper()
-    employee = db.scalar(select(Employee).where(func.upper(Employee.emp_no) == raw, Employee.status == "active"))
-    if employee is None:
-        raise HTTPException(404, f"工牌 {raw} 不认识，请找组长")
-    return employee
+    """Only an issued badge counts (see routers/badges.py); a typed employee number is refused."""
+    from backend.routers.badges import employee_by_badge
+    return employee_by_badge(db, badge)
 
 
 @router.post("/kiosk/badge")

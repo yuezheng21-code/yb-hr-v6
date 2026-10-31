@@ -123,8 +123,8 @@ function ClockWall({ token, wh }) {
       </section>
       <section className="st-side">
         <h2>没手机：扫工牌</h2>
-        <BadgeInput onBadge={badge} placeholder="扫工牌或输入工号，回车" />
-        <p className="tm">第一次扫是上班，再扫是下班；记录标为「平板打卡」。</p>
+        <BadgeInput onBadge={badge} placeholder="扫工牌，回车" />
+        <p className="tm">第一次扫是上班，再扫是下班；记录标为「平板打卡」。只认工牌，输入工号无效；没带工牌找组长点名。工牌在「现场派工 › 工牌」打印。</p>
         <ul className="st-log">
           {log.map((r, i) => (
             <li key={i} className={r.ok ? (r.clock_type === 'in' ? 'in' : 'out') : 'bad'}>
@@ -141,7 +141,6 @@ function ClockWall({ token, wh }) {
 function JobDesk({ token, wh }) {
   const toast = useToast();
   const [jobs, setJobs] = useState([]);
-  const [people, setPeople] = useState([]);
   const [crew, setCrew] = useState([]);  // employees scanned for the next action
   const [job, setJob] = useState(null);
   const [qty, setQty] = useState('');
@@ -149,17 +148,16 @@ function JobDesk({ token, wh }) {
 
   const load = useCallback(() => {
     api(`/api/v1/work-jobs?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setJobs).catch(e => toast(e.message, 'err'));
-    api(`/api/v1/work-jobs/people?warehouse_code=${encodeURIComponent(wh)}`, { token }).then(setPeople).catch(() => {});
   }, [token, wh]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
 
-  const addBadge = raw => {
-    const key = String(raw).trim().split(/[/=]/).pop().toUpperCase();
-    const p = people.find(x => String(x.emp_no).toUpperCase() === key);
-    if (!p) { toast(`工牌 ${key} 不在本仓名单里`, 'err'); return; }
-    if (!p.on_site) toast(`${p.name} 今天还没在本仓打卡，开工会被拒绝`, 'err');
-    scanFeedback();
-    setCrew(c => (c.some(x => x.id === p.id) ? c : [...c, p]));
+  const addBadge = async raw => {
+    try {
+      const p = await api(`/api/v1/badges/resolve?warehouse_code=${encodeURIComponent(wh)}&badge=${encodeURIComponent(raw)}`, { token });
+      if (!p.on_site) toast(`${p.name} 今天还没在本仓打卡，开工会被拒绝`, 'err');
+      scanFeedback();
+      setCrew(c => (c.some(x => x.id === p.id) ? c : [...c, p]));
+    } catch (e) { toast(e.message, 'err'); }
   };
 
   const act = async (action, extra = {}) => {
