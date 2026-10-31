@@ -207,7 +207,14 @@ def lodas_ascii(settings: dict, period: str, rows: list[dict]) -> bytes:
     """rows: [{pnr, hours, piece, bonus, deduction, kostenstelle}] → LODAS Bewegungsdaten."""
     y, m = period.split("-")
     first = f"01/{m}/{y}"
-    la = {k: str(settings.get(f"lodas_la_{k}") or "").strip() for k in ("hours", "piece", "bonus", "deduction")}
+    la = {k: str(settings.get(f"lodas_la_{k}") or "").strip() for k in ("hours", "piece", "bonus", "deduction", "sfn_free", "sfn_sv")}
+    # § 3b parts without their own wage type go back into the taxable bonus: never tax-free by accident.
+    rows = [dict(r) for r in rows]
+    for r in rows:
+        for key in ("sfn_free", "sfn_sv"):
+            if not la[key] and r.get(key):
+                r["bonus"] = float(r.get("bonus") or 0) + float(r[key])
+                r[key] = 0
     out = ["[Allgemein]", "Ziel=LODAS", "Version_SST=1.0",
            f"BeraterNr={settings.get('datev_berater_nr') or ''}", f"MandantNr={settings.get('datev_mandant_nr') or ''}",
            "Datumsformat=TT/MM/JJJJ", "Feldtrennzeichen=;", "Zahlenkomma=,", "Kommentarzeichen=*", "",
@@ -217,7 +224,7 @@ def lodas_ascii(settings: dict, period: str, rows: list[dict]) -> bytes:
            "", "[Bewegungsdaten]"]
     # Bearbeitungsschlüssel: 1 = Stunden, 4 = Betrag (LODAS-Standard für eigene Lohnarten mit Wert)
     for r in rows:
-        for key, bs in (("hours", "1"), ("piece", "4"), ("bonus", "4"), ("deduction", "4")):
+        for key, bs in (("hours", "1"), ("piece", "4"), ("bonus", "4"), ("sfn_free", "4"), ("sfn_sv", "4"), ("deduction", "4")):
             val = float(r.get(key) or 0)
             if round(val, 2) == 0 or not la[key]:
                 continue

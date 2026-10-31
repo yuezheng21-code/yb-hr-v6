@@ -36,6 +36,11 @@ class Employee(Base):
     grade: Mapped[str] = mapped_column(String(5), default="P1")
     settlement_type: Mapped[str] = mapped_column(String(20), default="hourly")
     hourly_rate: Mapped[Optional[float]] = mapped_column(Float)
+    # 薪资方式：hourly 按小时计薪（派遣/计时）；salary 固定月薪（工时只进 Zeitkonto）
+    pay_type: Mapped[Optional[str]] = mapped_column(String(10), default="hourly")
+    monthly_salary: Mapped[Optional[float]] = mapped_column(Float)
+    weekly_hours: Mapped[Optional[float]] = mapped_column(Float)       # 合同周工时，默认 40
+    workdays_per_week: Mapped[Optional[int]] = mapped_column(Integer)  # 默认 5（周一到周五）
     languages: Mapped[Optional[str]] = mapped_column(String(100))
     skills: Mapped[Optional[str]] = mapped_column(String(200))
     status: Mapped[str] = mapped_column(String(20), default="active")

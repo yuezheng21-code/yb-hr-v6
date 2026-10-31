@@ -237,3 +237,9 @@
 .cb-denoms { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
 .cb-denoms label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--tx3); }
 @media (max-width: 640px) { .cb-form { grid-template-columns: 1fr; } }
+
+/* 工资月 */
+.pm-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.pm-checks li { padding: 8px 12px; border-radius: 8px; font-size: 13px; line-height: 1.6; background: var(--bg3); }
+.pm-checks li.bad { background: color-mix(in srgb, var(--rd) 12%, transparent); }
+.pm-checks li.ok { background: color-mix(in srgb, var(--gn) 12%, transparent); }

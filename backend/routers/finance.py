@@ -35,10 +35,13 @@ from backend.models.container import ContainerRecord
 from backend.models.warehouse import Warehouse
 from backend.models.operation import OperationLog, OperationType
 from backend.models.settlement import SupplierSettlement
-from backend.models.finance import Payslip, Customer, Invoice, FinanceDocument
+from backend.models.finance import Payslip, Customer, Invoice, FinanceDocument, PayrollPeriod, ZeitkontoMonth
+from backend.models.audit_log import AuditLog
 from backend.models.personnel import EmployeeDocument, FileBlob
 from backend.services.performance import single_quantity_source_condition
 from backend.services.labor_law import minimum_wage_floor
+from backend.services.sfn import split_bonus, summarize as sfn_summarize
+from backend.services import payroll_cycle
 from backend.services import settings_store
 from backend.services.file_store import store_bytes, store_upload, file_response
 from backend.services.finance_pdf import payslip_pdf, supplier_statement_pdf, invoice_pdf, finance_document_pdf, STAT_LABELS
@@ -149,17 +152,21 @@ def _minimum_wage_top_up(db: Session, rows: list[Timesheet]) -> float:
     return _r(owed - paid) if owed - paid >= 0.01 else 0.0
 
 
-def _earnings_from_timesheets(rows: list[Timesheet]) -> tuple[list, list, float, int]:
+def _earnings_from_timesheets(rows: list[Timesheet], salaried: bool = False) -> tuple[list, list, float, int]:
+    """salaried: the fixed salary already pays the hours (and the container shift) — only piece, KPI and
+    shift bonuses are paid on top."""
     groups: dict[tuple, dict] = {}
     deduction = 0.0
     for t in rows:
-        if t.settlement_type == "container":
+        if salaried and t.settlement_type == "container":
+            pass
+        elif t.settlement_type == "container":
             g = groups.setdefault(("container", t.warehouse_code, None), {"label": f"Container-Akkord {t.warehouse_code}",
                                                                           "qty": 0, "unit": "Einsätze", "rate": None, "amount": 0})
             g["qty"] += 1
             g["amount"] += float(t.amount_hourly or 0) + float(t.amount_piece or 0)
         else:
-            if t.amount_hourly:
+            if t.amount_hourly and not salaried:
                 g = groups.setdefault(("hourly", t.warehouse_code, round(t.base_rate or 0, 2)),
                                       {"label": f"Grundlohn {t.warehouse_code}", "qty": 0, "unit": "Std.",
                                        "rate": round(t.base_rate or 0, 2), "amount": 0})
@@ -175,12 +182,25 @@ def _earnings_from_timesheets(rows: list[Timesheet]) -> tuple[list, list, float,
             g = groups.setdefault(("kpi",), {"label": "Leistungsprämie (KPI)", "qty": None, "unit": "", "rate": None, "amount": 0})
             g["amount"] += float(t.amount_kpi)
         if t.amount_bonus:
-            g = groups.setdefault(("bonus",), {"label": "Zulagen / Schichtbonus", "qty": None, "unit": "", "rate": None, "amount": 0})
-            g["amount"] += float(t.amount_bonus)
+            # § 3b EStG: the part of the shift bonus for Sunday/holiday/night work is tax-free (and up to a 25 € base
+            # also contribution-free); the rest (Saturday, above the caps, no proven times) stays taxable.
+            part = split_bonus(t)
+            if part["tax_free"]:
+                g = groups.setdefault(("sfn",), {"label": "SFN-Zuschläge § 3b EStG (steuerfrei)", "qty": None, "unit": "",
+                                                 "rate": None, "amount": 0, "tax_free": 0, "sv_free": 0})
+                g["amount"] += part["tax_free"]
+                g["tax_free"] += part["tax_free"]
+                g["sv_free"] += part["sv_free"]
+            if part["taxable"]:
+                g = groups.setdefault(("bonus",), {"label": "Schichtzulage (steuerpflichtig)", "qty": None, "unit": "", "rate": None, "amount": 0})
+                g["amount"] += part["taxable"]
         deduction += float(t.amount_deduction or 0)
     earnings = []
     for g in groups.values():
         g["amount"] = _r(g["amount"])
+        for k in ("tax_free", "sv_free"):
+            if k in g:
+                g[k] = _r(g[k])
         if g["qty"] is not None:
             g["qty"] = round(g["qty"], 2)
         if g["amount"]:
@@ -307,25 +327,73 @@ def _unverified_payroll_count(db: Session, start, end) -> int:
         ~timesheet_tripartite_verified_condition())) or 0)
 
 
+def _prefix(items: list[dict], text: str) -> list[dict]:
+    return [{**g, "label": f"{text}: {g['label']}"} for g in items]
+
+
+def _slip_lines(db: Session, emp: Employee, period: str, rows: list[Timesheet]) -> tuple[list, list, float, int, list[str]]:
+    """Earnings of one payslip. Hourly: this month's rows as usual, earlier months' late rows as Nachberechnung.
+    Salaried: the fixed salary, plus the variable pay of earlier months; the hours themselves go to the Zeitkonto."""
+    notes: list[str] = []
+    by_month: dict[str, list] = defaultdict(list)
+    for t in rows:
+        by_month[t.work_date.strftime("%Y-%m")].append(t)
+    earnings, other = [], []
+    if payroll_cycle.is_salaried(emp):
+        salary, target = payroll_cycle.salary_for_month(db, emp, period)
+        label = "Festgehalt" + ("" if abs(salary - float(emp.monthly_salary or 0)) < 0.01 else
+                                f" (anteilig {target['soll']:.1f}/{target['full']:.1f} Soll-Std.)")
+        earnings.append({"label": label, "qty": None, "unit": "", "rate": None, "amount": salary})
+        for month in sorted(by_month):
+            e, o, _, _ = _earnings_from_timesheets(by_month[month], salaried=True)
+            earnings += _prefix(e, f"Variable Bezüge {payroll_cycle.label_month(month)}")
+            other += _prefix(o, payroll_cycle.label_month(month))
+        top_up, info = payroll_cycle.salary_minimum_wage_top_up(db, emp, period, salary, target)
+        if top_up > 0:
+            earnings.append({"label": "Mindestlohn-Differenz (MiLoG)", "qty": None, "unit": "", "rate": None, "amount": top_up})
+        if info["over_cap"] > 0:
+            notes.append(f"{emp.name}: {info['over_cap']:.1f} h über 50 % der Sollzeit — nicht ins Zeitkonto, Mindestlohn-Prüfung beachtet")
+        return earnings, other, info["ist"], len({t.work_date for t in rows}), notes
+    for month in sorted(by_month):
+        e, o, _, _ = _earnings_from_timesheets(by_month[month])
+        top_up = _minimum_wage_top_up(db, by_month[month])
+        if top_up > 0:
+            e.append({"label": "Mindestlohn-Differenz (MiLoG)", "qty": None, "unit": "", "rate": None, "amount": top_up})
+        if month != period:
+            e, o = _prefix(e, f"Nachberechnung {payroll_cycle.label_month(month)}"), _prefix(o, payroll_cycle.label_month(month))
+        earnings += e
+        other += o
+    current = by_month.get(period, [])
+    return earnings, other, round(sum(float(t.hours or 0) for t in current), 2), len({t.work_date for t in current}), notes
+
+
 @router.post("/payslips/generate")
 def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(get_current_user),
                       db: Session = Depends(get_db)):
-    """按已入账（booked）的自有员工工时生成工资条草稿；已签发的不动，草稿保留已录入的法定扣款与手工扣款。"""
+    """生成本月工资条草稿（可以反复生成，直到锁定）：
+    按小时计薪 → 本月已确认工时 + 以前月份迟到的工时（Nachberechnung）；
+    固定月薪 → 固定工资 + 上月及以前的变动部分（§3b 补贴、计件、KPI）；工时进 Zeitkonto。
+    已签发的不动；草稿保留已录入的法定扣款与手工扣款。"""
     _need(user, PAYROLL_ROLES)
     start, end = _period(period)
-    ts = db.scalars(select(Timesheet).where(*_payroll_timesheet_filter(start, end))).all()
+    if payroll_cycle.is_closed(db, period):
+        raise HTTPException(400, f"{period} 已锁定，不能再重新生成；之后的变化会自动进下个月")
+    ts, too_old = payroll_cycle.payroll_timesheets(db, period)
     by_emp: dict[int, list] = defaultdict(list)
     for t in ts:
         by_emp[t.employee_id].append(t)
+    # salaried staff get their fixed salary even in a month without variable pay
+    for e in db.scalars(select(Employee).where(Employee.pay_type == "salary", Employee.status == "active")).all():
+        if payroll_cycle.is_salaried(e) and (not e.join_date or e.join_date <= end):
+            by_emp.setdefault(e.id, [])
     created = updated = skipped = 0
+    notes: list[str] = []
     for emp_id, rows in by_emp.items():
         emp = db.get(Employee, emp_id)
         if emp is None:
             continue
-        earnings, auto_other, hours, days = _earnings_from_timesheets(rows)
-        top_up = _minimum_wage_top_up(db, rows)
-        if top_up > 0:
-            earnings.append({"label": "Mindestlohn-Differenz (MiLoG)", "qty": None, "unit": "", "rate": None, "amount": top_up})
+        earnings, auto_other, hours, days, n = _slip_lines(db, emp, period, rows)
+        notes += n
         s = db.scalar(select(Payslip).where(Payslip.period == period, Payslip.employee_id == emp_id))
         if s is not None and s.status != "draft":
             skipped += 1
@@ -342,11 +410,13 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
             updated += 1
         s.emp_name = emp.name
         s.earnings = json.dumps(earnings, ensure_ascii=False)
-        s.other_deductions = json.dumps(auto_other + manual, ensure_ascii=False)
+        s.other_deductions = json.dumps([{**o, "auto": True} for o in auto_other] + manual, ensure_ascii=False)
         s.total_hours, s.work_days = hours, days
+        s.timesheet_ids = json.dumps(sorted(t.id for t in rows))
         _recalc(s)
     db.commit()
     return {"period": period, "created": created, "updated": updated, "skipped_issued": skipped, "employees": len(by_emp),
+            "late_from_earlier_months": sum(1 for t in ts if t.work_date < start), "too_old_unpaid": too_old, "notes": notes,
             "unverified_timesheets": _unverified_payroll_count(db, start, end)}
 
 
@@ -1883,6 +1953,218 @@ def finance_document_file(doc_id: int, user: User = Depends(get_current_user), d
 
 
 # ═════════════════════════════════════════════════════════════════════
+#  工资月：概览 → 生成 → 锁定（Zeitkonto 记账，之后的变化进下个月）
+# ═════════════════════════════════════════════════════════════════════
+@router.get("/payroll/{period}/overview")
+def payroll_overview(period: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _need(user, PAYROLL_ROLES)
+    start, end = _period(period)
+    p = db.get(PayrollPeriod, period)
+    ts, too_old = payroll_cycle.payroll_timesheets(db, period)
+    slips = db.scalars(select(Payslip).where(Payslip.period == period)).all()
+    salaried = [e for e in db.scalars(select(Employee).where(Employee.pay_type == "salary", Employee.status == "active")).all()
+                if payroll_cycle.is_salaried(e)]
+    incomplete = [e for e in db.scalars(select(Employee).where(Employee.pay_type == "salary", Employee.status == "active")).all()
+                  if not e.monthly_salary]
+    pending = int(db.scalar(select(func.count(Timesheet.id)).where(
+        Timesheet.source_type == "own", Timesheet.work_date >= start, Timesheet.work_date <= end,
+        Timesheet.approval_status.not_in(["booked", "rejected"]))) or 0)
+    return {
+        "period": period, "status": p.status if p else "open", "closed_by": p.closed_by if p else None,
+        "closed_at": p.closed_at if p else None, "previous_closed": payroll_cycle.is_closed(db, payroll_cycle.shift_month(period, -1)),
+        "payslips": len(slips), "issued": sum(1 for x in slips if x.status == "issued"),
+        "timesheets_in_run": len(ts), "late_from_earlier_months": sum(1 for t in ts if t.work_date < start),
+        "too_old_unpaid": too_old, "carryover_months": payroll_cycle.carry_months(),
+        "not_yet_booked_this_month": pending, "unverified_timesheets": _unverified_payroll_count(db, start, end),
+        "salaried_employees": len(salaried), "salary_missing": [{"id": e.id, "name": e.name, "emp_no": e.emp_no} for e in incomplete],
+    }
+
+
+@router.post("/payroll/{period}/close")
+def close_payroll(period: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """锁定：工资条结算过的工时标记为已结算（以后不会再算一次），固定工资员工的 Zeitkonto 记账。
+    锁定后迟到或更正的工时自动进下一个开放月份。"""
+    _need(user, PAYROLL_ROLES)
+    _period(period)
+    p = db.get(PayrollPeriod, period) or PayrollPeriod(period=period)
+    if p.status == "closed":
+        raise HTTPException(400, f"{period} 已经锁定")
+    prev = payroll_cycle.shift_month(period, -1)
+    # months from before this process have no timesheet list on their payslips and never need closing
+    if (db.scalar(select(Payslip.id).where(Payslip.period == prev, Payslip.timesheet_ids.is_not(None)).limit(1))
+            and not payroll_cycle.is_closed(db, prev)):
+        raise HTTPException(400, f"请先锁定上个月 {prev}")
+    slips = db.scalars(select(Payslip).where(Payslip.period == period)).all()
+    if not slips:
+        raise HTTPException(400, "这个月还没有生成工资条")
+    ids = [i for x in slips for i in json.loads(x.timesheet_ids or "[]")]
+    for t in db.scalars(select(Timesheet).where(Timesheet.id.in_(ids))).all() if ids else []:
+        if t.paid_period and t.paid_period != period:
+            raise HTTPException(409, f"工时 {t.ts_no} 已在 {t.paid_period} 结算过，请重新生成本月工资条")
+        t.paid_period = period
+    posted = payroll_cycle.post_zeitkonto(db, period, user.display_name)
+    p.status, p.closed_by, p.closed_at = "closed", user.display_name, datetime.utcnow()
+    p.summary = json.dumps({"payslips": len(slips), "timesheets": len(ids), "zeitkonto": len(posted)})
+    db.merge(p)
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="payroll_closed", target_table="payroll_periods",
+                    target_id=period, detail=f"{len(slips)} 张工资条，{len(ids)} 条工时，Zeitkonto {len(posted)} 笔"))
+    db.commit()
+    return {"period": period, "payslips": len(slips), "timesheets": len(ids), "zeitkonto_postings": posted}
+
+
+@router.post("/payroll/{period}/reopen")
+def reopen_payroll(period: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Only before anything left the house: no payslip issued, next month not closed."""
+    require_global_roles(user, {"admin"})
+    p = db.get(PayrollPeriod, period)
+    if not p or p.status != "closed":
+        raise HTTPException(400, "这个月没有锁定")
+    if db.scalar(select(Payslip.id).where(Payslip.period == period, Payslip.status == "issued").limit(1)):
+        raise HTTPException(400, "已经有工资条签发，不能解锁；请在下个月更正")
+    if payroll_cycle.is_closed(db, payroll_cycle.shift_month(period, 1)):
+        raise HTTPException(400, "下个月已经锁定，不能解锁")
+    for t in db.scalars(select(Timesheet).where(Timesheet.paid_period == period)).all():
+        t.paid_period = None
+    _, end = _period(period)
+    from backend.models.hr_management import TimeAccountEntry
+    for x in db.scalars(select(TimeAccountEntry).where(TimeAccountEntry.entry_date == end,
+                                                       TimeAccountEntry.entry_type.in_(["monthly", "late_hours"]))).all():
+        db.delete(x)
+    for zm in db.scalars(select(ZeitkontoMonth).where(ZeitkontoMonth.period == period)).all():
+        db.delete(zm)
+    p.status = "open"
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="payroll_reopened",
+                    target_table="payroll_periods", target_id=period, detail="解锁"))
+    db.commit()
+    return {"period": period, "status": "open"}
+
+
+@router.get("/pay-models")
+def pay_models(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _need(user, PAYROLL_ROLES)
+    today = date.today()
+    out = []
+    for e in db.scalars(select(Employee).where(Employee.status == "active", Employee.source_type == "own").order_by(Employee.name)).all():
+        contracts = payroll_cycle.contracts_for(db, e.id, today, today)
+        weekly, days = payroll_cycle.hours_on(e, contracts, today)
+        out.append({"id": e.id, "emp_no": e.emp_no, "name": e.name, "pay_type": e.pay_type or "hourly", "monthly_salary": e.monthly_salary,
+                    "weekly_hours": weekly, "workdays_per_week": days, "from_contract": bool(contracts), "hourly_rate": e.hourly_rate,
+                    "source_type": e.source_type, "join_date": e.join_date, "leave_date": e.leave_date})
+    return out
+
+
+class PayModelIn(BaseModel):
+    pay_type: str = Field(pattern=r"^(hourly|salary)$")
+    monthly_salary: Optional[float] = Field(None, ge=0, le=100000)
+    weekly_hours: Optional[float] = Field(None, gt=0, le=60)
+    workdays_per_week: Optional[int] = Field(None, ge=1, le=6)
+
+
+@router.put("/pay-models/{employee_id}")
+def update_pay_model(employee_id: int, body: PayModelIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _need(user, PAYROLL_ROLES)
+    e = db.get(Employee, employee_id)
+    if e is None:
+        raise HTTPException(404, "员工不存在")
+    if body.pay_type == "salary" and not body.monthly_salary:
+        raise HTTPException(400, "固定月薪员工请填写月薪")
+    before = f"{e.pay_type or 'hourly'} {e.monthly_salary or ''} {e.weekly_hours or ''}h"
+    e.pay_type, e.monthly_salary = body.pay_type, body.monthly_salary if body.pay_type == "salary" else e.monthly_salary
+    e.weekly_hours, e.workdays_per_week = body.weekly_hours or e.weekly_hours or 40, body.workdays_per_week or e.workdays_per_week or 5
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="pay_model_changed", target_table="employees",
+                    target_id=str(e.id), detail=f"{e.emp_no} {before} → {e.pay_type} {e.monthly_salary or ''} {e.weekly_hours}h"))
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/zeitkonto/{period}")
+def zeitkonto_month(period: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """固定月薪员工：本月应工作 / 假期抵扣 / 实际 / 记入（锁定前是预估）/ 余额 / 提醒。"""
+    _need(user, PAYROLL_ROLES)
+    _, end = _period(period)
+    out = []
+    for e in db.scalars(select(Employee).where(Employee.pay_type == "salary").order_by(Employee.name)).all():
+        if not payroll_cycle.is_salaried(e) or (e.join_date and e.join_date > end) or (e.status != "active" and not e.leave_date):
+            continue
+        zm = db.scalar(select(ZeitkontoMonth).where(ZeitkontoMonth.employee_id == e.id, ZeitkontoMonth.period == period))
+        if zm:
+            soll, credit, ist, delta, posted = zm.soll, zm.absence_credit, zm.ist_posted, zm.posted_delta, True
+        else:
+            t = payroll_cycle.target_hours(db, e, period)
+            soll, credit, ist, posted = t["soll"], t["credit"], payroll_cycle.worked_hours(db, e.id, period), False
+            delta = round(ist + credit - soll, 2)
+        bal = payroll_cycle.balance(db, e.id, end) + (0 if posted else delta)
+        out.append({"employee_id": e.id, "name": e.name, "emp_no": e.emp_no, "soll": soll, "absence_credit": credit, "ist": ist,
+                    "delta": delta, "posted": posted, "balance": round(bal, 2),
+                    "warnings": payroll_cycle.zeitkonto_checks(db, e, period, delta, soll)})
+    return out
+
+
+@router.get("/zeitkonto/{employee_id}/statement")
+def zeitkonto_statement(employee_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Kontoauszug: every posting with its reason and the running balance."""
+    _need(user, PAYROLL_ROLES)
+    from backend.models.hr_management import TimeAccountEntry
+    rows, run = [], 0.0
+    for x in db.scalars(select(TimeAccountEntry).where(TimeAccountEntry.employee_id == employee_id, TimeAccountEntry.status == "approved")
+                        .order_by(TimeAccountEntry.entry_date, TimeAccountEntry.id)).all():
+        run = round(run + float(x.hours_delta), 2)
+        rows.append({"date": x.entry_date, "type": x.entry_type, "hours": x.hours_delta, "reason": x.reason, "balance": run})
+    return rows
+
+
+# ═════════════════════════════════════════════════════════════════════
+#  § 3b 夜班 / 周日 / 节假日补贴：免税部分和优化空间
+# ═════════════════════════════════════════════════════════════════════
+@router.get("/sfn/report")
+def sfn_report(period: str = Query(..., pattern=r"^\d{4}-\d{2}$"), employer_sv_rate: float = Query(0.21, ge=0, le=0.5),
+               employee_sv_rate: float = Query(0.21, ge=0, le=0.5), tax_rate: float = Query(0.15, ge=0, le=0.6),
+               user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Per employee: shift bonus paid, the § 3b tax-free / contribution-free part, and what that saves.
+    Rates are estimates for the overview (the payroll office computes the real figures)."""
+    _need(user, PAYROLL_ROLES)
+    ts, _ = payroll_cycle.payroll_timesheets(db, period)
+    by_emp: dict[int, list] = defaultdict(list)
+    for t in ts:
+        by_emp[t.employee_id].append(t)
+    rows = []
+    for emp_id, items in by_emp.items():
+        sm = sfn_summarize(items)
+        if not (sm["bonus"] or sm["hours"]["night_unpaid_20_22"]):
+            continue
+        e = db.get(Employee, emp_id)
+        rows.append({"employee_id": emp_id, "name": e.name if e else str(emp_id), "emp_no": e.emp_no if e else "", **sm})
+    total = sfn_summarize(ts)
+    saved_employer = _r(total["sv_free"] * employer_sv_rate)
+    saved_employee = _r(total["sv_free"] * employee_sv_rate + total["tax_free"] * tax_rate)
+    s = settings_store.get_all()
+    return {
+        "period": period, "rows": sorted(rows, key=lambda r: -r["tax_free"]), "total": total,
+        "estimate": {"employer_sv_saved": saved_employer, "employee_net_gain": saved_employee,
+                     "employer_sv_saved_year": _r(saved_employer * 12), "employee_net_gain_year": _r(saved_employee * 12),
+                     "rates": {"employer_sv": employer_sv_rate, "employee_sv": employee_sv_rate, "tax": tax_rate}},
+        "lodas_ready": bool(s.get("lodas_la_sfn_free") and s.get("lodas_la_sfn_sv")),
+        "hints": _sfn_hints(total, employer_sv_rate),
+    }
+
+
+def _sfn_hints(total: dict, er: float) -> list[str]:
+    out = []
+    if total["unproven"]:
+        out.append(f"有 {total['unproven']:.2f} € 补贴的工时记录没有上下班时间，无法证明是夜间/周日/节假日工作，只能全额计税："
+                   "请用打卡记录补全时间。")
+    if total["unpaid_20_22_value"] >= 1:
+        out.append(f"法律上 20:00 起就算夜班，现在 22:00 才开始发夜班补贴。本月 20–22 点共 {total['hours']['night_unpaid_20_22']:.1f} 小时；"
+                   f"如果这段也发 25 %，约多发 {total['unpaid_20_22_value']:.2f} €，全部免税免社保——"
+                   f"比同样金额加在基本工资上，公司少付约 {total['unpaid_20_22_value'] * er:.2f} € 社保，工人到手更多。"
+                   "适合用在下次调薪。")
+    if total["hours"]["saturday"] and total["taxable"]:
+        out.append(f"周六补贴（{total['hours']['saturday']:.1f} 小时）不在 § 3b 范围内，要全额交税和社保。"
+                   "下次调薪时，可以把预算更多地放在夜班 / 周日补贴上，而不是周六。")
+    return out
+
+
+# ═════════════════════════════════════════════════════════════════════
 #  DATEV / 税务
 # ═════════════════════════════════════════════════════════════════════
 def _range(period: Optional[str], date_from: Optional[date], date_to: Optional[date]) -> tuple[date, date]:
@@ -2082,32 +2364,47 @@ def datev_export(period: Optional[str] = None, date_from: Optional[date] = None,
 
 
 def _payroll_rows(db: Session, period: str) -> tuple[list[dict], list[dict]]:
-    start, end = _period(period)
-    ts = db.scalars(select(Timesheet).where(*_payroll_timesheet_filter(start, end))).all()
+    """Wage-type rows for LODAS / Lohnvorerfassung, built from the payslips of the month, so DATEV gets
+    exactly what the payslips show (fixed salary stays in the DATEV master data; late hours are included)."""
+    ts, _ = payroll_cycle.payroll_timesheets(db, period)
     agg: dict[int, dict] = {}
+    emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_({t.employee_id for t in ts}))).all()} if ts else {}
     for t in ts:
-        a = agg.setdefault(t.employee_id, {"hours": 0.0, "piece": 0.0, "bonus": 0.0, "deduction": 0.0, "gross": 0.0,
-                                           "wh": defaultdict(float), "rows": []})
+        e = emps.get(t.employee_id)
+        salaried = bool(e and payroll_cycle.is_salaried(e))
+        a = agg.setdefault(t.employee_id, {"hours": 0.0, "piece": 0.0, "bonus": 0.0, "sfn_free": 0.0, "sfn_sv": 0.0, "deduction": 0.0,
+                                           "gross": 0.0, "wh": defaultdict(float), "rows": [], "salaried": salaried})
         a["rows"].append(t)
-        if t.settlement_type == "container":
+        if salaried:
+            a["piece"] += float(t.amount_piece or 0) if t.settlement_type != "container" else 0.0
+        elif t.settlement_type == "container":
             a["piece"] += float(t.amount_hourly or 0) + float(t.amount_piece or 0)
         else:
             a["hours"] += float(t.hours or 0)
             a["piece"] += float(t.amount_piece or 0)
-        a["bonus"] += float(t.amount_bonus or 0) + float(t.amount_kpi or 0)
+        part = split_bonus(t)
+        a["bonus"] += part["taxable"] + float(t.amount_kpi or 0)
+        a["sfn_free"] += part["sv_free"]
+        a["sfn_sv"] += part["tax_free"] - part["sv_free"]
         a["deduction"] += float(t.amount_deduction or 0)
-        a["gross"] += float(t.amount_total or 0)
         a["wh"][t.warehouse_code] += float(t.hours or 0)
     rows, missing = [], []
     for emp_id, a in agg.items():
         e = db.get(Employee, emp_id)
         if e is None:
             continue
-        top_up = _minimum_wage_top_up(db, a["rows"])  # paid as an allowance so the month reaches MiLoG
-        a["bonus"] += top_up
-        a["gross"] += top_up
+        if a["salaried"]:  # variable pay only; the fixed salary is in the DATEV master data
+            gross = a["piece"] + a["bonus"] + a["sfn_free"] + a["sfn_sv"] - a["deduction"]
+        else:
+            by_month: dict[str, list] = defaultdict(list)
+            for t in a["rows"]:
+                by_month[t.work_date.strftime("%Y-%m")].append(t)
+            top_up = sum(_minimum_wage_top_up(db, rs) for rs in by_month.values())  # allowance up to MiLoG
+            a["bonus"] += top_up
+            gross = sum(float(t.amount_total or 0) for t in a["rows"]) + top_up
         r = {"pnr": e.datev_pnr, "emp_no": e.emp_no, "name": e.name, "hours": round(a["hours"], 2), "piece": _r(a["piece"]),
-             "bonus": _r(a["bonus"]), "deduction": _r(a["deduction"]), "gross": _r(a["gross"]),
+             "bonus": _r(a["bonus"]), "sfn_free": _r(a["sfn_free"]), "sfn_sv": _r(a["sfn_sv"]),
+             "deduction": _r(a["deduction"]), "gross": _r(gross), "salaried": a["salaried"],
              "kostenstelle": max(a["wh"], key=a["wh"].get) if a["wh"] else ""}
         (rows if e.datev_pnr else missing).append(r)
     return sorted(rows, key=lambda r: str(r["pnr"])), missing
@@ -2122,6 +2419,8 @@ def datev_check(period: str = Query(...), user: User = Depends(get_current_user)
     _, counts = _bookings(db, start, end, strict_mappings=False)
     settings_missing = [k for k in ("datev_berater_nr", "datev_mandant_nr") if not s.get(k)]
     lodas_missing = [k for k in ("lodas_la_hours",) if not s.get(k)]
+    if any(r.get("sfn_free") or r.get("sfn_sv") for r in rows):
+        lodas_missing += [k for k in ("lodas_la_sfn_free", "lodas_la_sfn_sv") if not s.get(k)]
     return {"payroll_employees": len(rows) + len(missing),
             "missing_pnr": [{"emp_no": m["emp_no"], "name": m["name"]} for m in missing],
             "settings_missing": settings_missing, "lodas_missing": lodas_missing, "bookings": counts,
@@ -2148,11 +2447,12 @@ def payroll_csv(period: str = Query(...), user: User = Depends(get_current_user)
     buf = io.StringIO()
     buf.write("﻿")
     w = csv.writer(buf, delimiter=";")
-    w.writerow(["Personalnummer DATEV", "Pers.-Nr.", "Name", "Zeitraum", "Stunden", "Stück-/Containerlohn", "Zulagen/Prämien",
+    w.writerow(["Personalnummer DATEV", "Pers.-Nr.", "Name", "Zeitraum", "Stunden", "Stück-/Containerlohn", "Zulagen/Prämien (stpfl.)",
+                "SFN § 3b steuer-/SV-frei", "SFN § 3b steuerfrei, SV-pflichtig",
                 "Abzüge", "Brutto lt. Zeiterfassung", "Kostenstelle"])
     for r in rows + missing:
         w.writerow([r["pnr"] or "", r["emp_no"], r["name"], period, *[f"{r[k]:.2f}".replace(".", ",") for k in
-                    ("hours", "piece", "bonus", "deduction", "gross")], r["kostenstelle"]])
+                    ("hours", "piece", "bonus", "sfn_free", "sfn_sv", "deduction", "gross")], r["kostenstelle"]])
     return _file(buf.getvalue().encode("utf-8"), f"Lohnvorerfassung_{period}.csv", "text/csv; charset=utf-8")
 
 

@@ -54,6 +54,8 @@ const GROUPS = [
     ['lodas_la_piece', 'LODAS Lohnart：计件/卸柜金额', 'text'],
     ['lodas_la_bonus', 'LODAS Lohnart：奖金/津贴', 'text'],
     ['lodas_la_deduction', 'LODAS Lohnart：扣款', 'text'],
+    ['lodas_la_sfn_free', 'LODAS Lohnart：夜班/周日/节假日补贴 §3b 免税免社保（基数≤25€）', 'text'],
+    ['lodas_la_sfn_sv', 'LODAS Lohnart：§3b 免税但交社保（基数25–50€）', 'text'],
   ] },
   { title: '薪资与成本', items: [
     ['p1_hourly_rate', 'P1 基础时薪', '€'],

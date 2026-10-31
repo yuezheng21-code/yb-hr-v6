@@ -27,6 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "arbzg_weekly_limit": 48.0,
     "zeitkonto_max_positive": 120.0,
     "zeitkonto_max_negative": -40.0,
+    "payroll_carryover_months": 3,   # 迟到的工时最多往回补几个月；更早的未结算工时只提示，人工核对
     "session_timeout_minutes": cfg.ACCESS_TOKEN_EXPIRE_MINUTES,
     "company_name": "渊博579 GmbH",
     "company_address": "",
@@ -82,6 +83,10 @@ DEFAULTS: dict[str, Any] = {
     "lodas_la_piece": "",
     "lodas_la_bonus": "",
     "lodas_la_deduction": "",
+    # § 3b EStG: shift bonus parts — steuer- und SV-frei (Grundlohn ≤ 25 €) / steuerfrei, SV-pflichtig (25–50 €).
+    # Empty = exported with the taxable bonus (safe default until the Steuerbüro sets up the wage types).
+    "lodas_la_sfn_free": "",
+    "lodas_la_sfn_sv": "",
 }
 
 # (min, max) for numeric keys; strings must be non-empty
@@ -91,6 +96,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "mgmt_overhead": (0, 1), "default_margin": (0, 0.95),
     "arbzg_daily_limit": (1, 24), "arbzg_weekly_limit": (1, 168),
     "zeitkonto_max_positive": (0, 1000), "zeitkonto_max_negative": (-1000, 0),
+    "payroll_carryover_months": (1, 12),
     "session_timeout_minutes": (5, 7 * 24 * 60),
     "clock_location_retention_days": (0, 3650),
     "vat_rate": (0, 0.5), "invoice_payment_days": (0, 365), "datev_fiscal_year_start": (1, 12),
