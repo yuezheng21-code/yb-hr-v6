@@ -77,6 +77,7 @@ def _run_due_jobs(db) -> None:
     from backend.routers.referrals import remind_due_milestones
     from backend.services.wage_policy import remind_due as remind_wage_policy
     from backend.services.short_term import remind_due as remind_short_term
+    from backend.services.compliance_hub import remind_due as remind_compliance
 
     jobs = (("termination(s)", apply_due_terminations), ("salary change(s)", apply_due_salary_changes),
             ("staff change(s)", apply_due_staff_changes),
@@ -85,7 +86,8 @@ def _run_due_jobs(db) -> None:
             ("clock location(s) purged", purge_clock_locations),
             ("referral milestone(s) waiting", remind_due_milestones),
             ("wage policy reminder(s)", remind_wage_policy),
-            ("short-term limit reminder(s)", remind_short_term))
+            ("short-term limit reminder(s)", remind_short_term),
+            ("compliance reminder(s)", remind_compliance))
     for label, job in jobs:
         try:  # one failing job must not stop the others
             n = job(db)
