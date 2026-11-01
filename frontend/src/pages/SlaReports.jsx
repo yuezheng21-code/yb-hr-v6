@@ -183,11 +183,12 @@ export default function SlaReports({ token }) {
               <div style={{ marginBottom: 6 }}>{report.shortfall.state === 'short' ? <span className="mj-tag warn">需补差</span> : report.shortfall.state === 'no_price' ? <span className="mj-tag bad">缺单价</span> : report.shortfall.state === 'no_volume' ? <span className="mj-tag bad">作业量待核对 · 不算补差</span> : report.shortfall.state === 'ok' ? <span className="mj-tag ok">达到承诺量</span> : <span className="mj-tag">不计算</span>} {report.shortfall.text}</div>
               {report.shortfall.notes.length > 0 && <ul style={{ margin: '4px 0 8px', paddingLeft: 18 }}>{report.shortfall.notes.map(n => <li key={n} className="tm">{n}</li>)}</ul>}
               {report.shortfall.unlinked_jobs?.length > 0 && <div style={{ margin: '6px 0 8px' }}>
-                <div className="tm"><b>挡住补差的任务（没挂工作包，或挂的工作包在完成那天不生效）</b>：在「现场派工」打开任务点「更正」选完成那天有效的所属工作包（要有现场派工权限），改好后重新打开这份月报。</div>
-                <table className="ws-t"><thead><tr><th>任务</th><th>日期</th><th>完成量</th><th>现挂工作包</th><th /></tr></thead>
+                <div className="tm"><b>挡住补差的任务（原因见每行）</b>：在「现场派工」打开任务点「更正」选那天有效的所属工作包，或取消挂接、按客户和日期自动归属（要有现场派工权限）；原因是「当天没有有效的工作包」的，先在「客户合同与工作包」核对工作包的生效日期。改好后重新打开这份月报。</div>
+                <table className="ws-t"><thead><tr><th>任务</th><th>日期</th><th>完成量</th><th>现挂工作包</th><th>原因</th><th /></tr></thead>
                   <tbody>{report.shortfall.unlinked_jobs.map(j => <tr key={j.id}>
                     <td>{j.job_no} {j.title}{j.source === 'wms' && <span className="mj-tag" style={{ marginLeft: 4 }}>WMS</span>}</td><td>{j.day || '—'}</td><td>{num(j.done_qty)} {j.unit}</td>
                     <td>{j.package_no ? <span className="mj-tag bad">{j.package_no} · 那天不生效</span> : '—'}</td>
+                    <td>{j.reason_text || '—'}</td>
                     <td><button className="mz-btn mz-btn-s" onClick={() => navigate(`/site-dispatch?warehouse=${encodeURIComponent(j.warehouse_code)}`, { state: { fixJob: j } })}>去「现场派工」挂工作包</button></td>
                   </tr>)}</tbody></table>
                 {report.shortfall.unlinked_total > report.shortfall.unlinked_jobs.length && <div className="tm">还有 {report.shortfall.unlinked_total - report.shortfall.unlinked_jobs.length} 条没有列出（只列前 {report.shortfall.unlinked_jobs.length} 条）：先改好这些，重新打开这份月报会列出下一批。</div>}

@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.database import Base
@@ -30,6 +30,12 @@ class WorkJob(Base):
     # which client contract's work package this belongs to: ties the job to the customer and limits a
     # team leader to their own package's jobs (None = site work not tied to one package)
     work_package_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("work_packages.id"), nullable=True, index=True)
+    # True = the package was picked by the system at WMS ingest (at a site with several customers, the client names one
+    # package valid on the push day), not by a person: finishing re-resolves it for the finish day, and on a day the
+    # package does not count the SLA month attributes the work by that package's customer. A link made by hand (create /
+    # 更正) never moves. Nullable with a default: a database whose column came from create_all of b2b9083 (NOT NULL, no
+    # default) and one where the migration added it (DEFAULT 0 / FALSE) both take inserts; None reads as False.
+    package_auto: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=False, server_default=false())
     # manual = created by the site manager; wms = our WMS; client = a client's system
     source: Mapped[str] = mapped_column(String(20), nullable=False, default="manual")
     external_ref: Mapped[Optional[str]] = mapped_column(String(120))

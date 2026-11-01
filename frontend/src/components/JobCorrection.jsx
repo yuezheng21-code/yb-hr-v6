@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 import { Modal } from './Modal.jsx';
+
+const UNLINK = 'none';   // select value: take the job off its package (sent as work_package_id null)
 
 /**
  * 更正: anything recorded on a job can be put right later — quantity, plan, name, each person's
@@ -10,6 +13,8 @@ import { Modal } from './Modal.jsx';
  */
 export default function JobCorrection({ token, job, onClose, onDone }) {
   const toast = useToast();
+  const { user } = useAuth();
+  const canUnlink = !!job.work_package_id && user?.role !== 'team_leader';   // a team leader's jobs stay on their packages
   const [rows, setRows] = useState(null);
   const [form, setForm] = useState({ title: job.title, planned_qty: job.planned_qty ?? '', done_qty: job.done_qty ?? '', reason: '',
     work_package_id: job.work_package_id ? String(job.work_package_id) : '' });
@@ -33,7 +38,8 @@ export default function JobCorrection({ token, job, onClose, onDone }) {
     if (form.title !== job.title) body.title = form.title;
     if (String(form.planned_qty) !== String(job.planned_qty ?? '') && form.planned_qty !== '') body.planned_qty = Number(form.planned_qty);
     if (String(form.done_qty) !== String(job.done_qty ?? '') && form.done_qty !== '') body.done_qty = Number(form.done_qty);
-    if (form.work_package_id && Number(form.work_package_id) !== (job.work_package_id || null)) body.work_package_id = Number(form.work_package_id);
+    if (form.work_package_id === UNLINK) { if (job.work_package_id) body.work_package_id = null; }
+    else if (form.work_package_id && Number(form.work_package_id) !== (job.work_package_id || null)) body.work_package_id = Number(form.work_package_id);
     setBusy(true);
     try {
       const r = await api(`/api/v1/work-jobs/${job.id}/correct`, { method: 'POST', token, body });
@@ -56,8 +62,10 @@ export default function JobCorrection({ token, job, onClose, onDone }) {
         {packageOptions.length > 0 && <div className="jc-row">
           <label>工作包（客户合同）<select className="mz-select" value={form.work_package_id} onChange={e => setForm(f => ({ ...f, work_package_id: e.target.value }))}>
             {!job.work_package_id && <option value="">— 没挂工作包 —</option>}
-            {packageOptions.map(p => <option key={p.id} value={String(p.id)}>{p.package_no}{p.name ? ` · ${p.name}` : ''}</option>)}</select></label>
+            {packageOptions.map(p => <option key={p.id} value={String(p.id)}>{p.package_no}{p.name ? ` · ${p.name}` : ''}</option>)}
+            {canUnlink && <option value={UNLINK}>— 取消挂接（按客户和日期自动归属）—</option>}</select></label>
           {!job.work_package_id && <div className="mz-hint">仓库有几个工作包时，没挂工作包的已完成任务不知道算哪个客户的作业量，SLA 月报的最低承诺量补差会被挡住：选这个任务属于的工作包（要在任务那天有效）。</div>}
+          {form.work_package_id === UNLINK && <div className="mz-hint">取消挂接后任务仍算这个工作包的客户（任务没写客户时写上客户名）；SLA 月报按客户和作业那天归到当天有效的工作包，跨合同年的工时任务两边都能算。不再要求派驻在这个工作包上。</div>}
         </div>}
         <h4>每个人的作业时段</h4>
         {!rows ? <div className="tm">加载中…</div> : !rows.length ? <div className="tm">还没有人做过这个任务</div> : (

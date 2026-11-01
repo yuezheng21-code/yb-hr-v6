@@ -297,6 +297,39 @@ def _contract_before(db: Session, emp_id: int, start: date) -> Optional[Employee
     return contract_on(covers, last) if last else None
 
 
+def _replaced_before_start(old: EmployeeContract, start: date, today: date) -> bool:
+    """An active contract that a new active one from ``start`` replaces before its first day (e.g. a training or an
+    Übernahme signed ahead): create_contract cancels it, so it never takes effect, never covers a day and its pay switch
+    never runs. Every other active contract is superseded ('ended')."""
+    return old.status == "active" and today < old.start_date and start <= old.start_date
+
+
+def _contract_in_force(db: Session, emp_id: int, day: date, skip: set[int]) -> Optional[EmployeeContract]:
+    """The contract in force on ``day`` (services/contract_coverage) before a new contract is added, without the versions
+    in ``skip`` (the ones the new contract cancels). Unlike _contract_before it also finds a training that has started on
+    ``day`` itself, i.e. the training a new contract replaces from its own first day (HR correcting the contract type)."""
+    from backend.services.contract_coverage import contract_on, coverage
+    return contract_on([x for x in coverage(db, emp_id, start=day, end=day) if x.contract.id not in skip], day)
+
+
+def _rate_set_by_salary_approval(db: Session, c: EmployeeContract) -> bool:
+    """Was the rate of this contract (any version of its chain) set by an executed salary approval (_apply_salary)."""
+    ids, cur, seen = [], c, set()
+    while cur is not None and cur.id not in seen:
+        seen.add(cur.id)
+        ids.append(cur.id)
+        cur = db.get(EmployeeContract, cur.parent_id) if cur.parent_id else None
+    for raw in db.scalars(select(EmployeeEvent.details).where(EmployeeEvent.contract_id.in_(ids),
+                                                              EmployeeEvent.event_type == "salary")).all():
+        try:
+            d = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            continue
+        if d.get("approval_id") and d.get("approval_status") == "executed":
+            return True
+    return False
+
+
 def _doc_dict(d: EmployeeDocument, blob: Optional[FileBlob]) -> dict:
     return {**_row(d), "file": blob_meta(blob)}
 
@@ -642,10 +675,29 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     # the contract in force up to the new start, not one this contract replaces before its first day (cancelled below)
     previous = _contract_before(db, emp.id, body.start_date)
     training = body.contract_type == "ausbildung"
-    # an apprenticeship is paid its allowance and the Übernahme after it sets the first wage (MiLoG floor checked above)
-    if (body.status == "active" and active_contract and not training
-            and (previous or active_contract).contract_type != "ausbildung" and body.hourly_rate != emp.hourly_rate):
-        raise HTTPException(409, "已有生效合同的调薪必须先提交并执行调薪审批")
+    today = business_date()
+    replaced_ahead = [] if body.status != "active" else [
+        o for o in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id,
+                                                             EmployeeContract.status == "active")).all()
+        if _replaced_before_start(o, body.start_date, today)]
+    skip = {o.id for o in replaced_ahead}
+    # what this contract replaces from its first day (a training that has started, corrected from its own start date),
+    # else the one it follows without a gap; across a gap (a rehire) neither
+    in_force = _contract_in_force(db, emp.id, body.start_date, skip)
+    reference = in_force or _contract_in_force(db, emp.id, body.start_date - timedelta(days=1), skip)
+    # a rate set through a salary approval is only changed through one, even on a contract that has not started yet
+    approved = next((o for o in replaced_ahead if o.contract_type != "ausbildung" and _rate_set_by_salary_approval(db, o)), None)
+    if body.status == "active" and not training:
+        if approved and body.hourly_rate != approved.hourly_rate:
+            raise HTTPException(409, f"被替换的合同 {approved.contract_no} 还没开始，但它的时薪 €{approved.hourly_rate:.2f} 是经调薪审批定的："
+                                     "改成别的时薪必须先提交并执行调薪审批。未经调薪审批的转正合同（培训期间签的）由合同本身定首份工资，"
+                                     "可以直接换成新时薪")
+        # an apprenticeship is paid its allowance and the contract after it (or replacing it) sets the first wage
+        # (MiLoG floor checked above); a rehire after a gap sets a new first wage
+        if (active_contract and reference and reference.contract_type != "ausbildung"
+                and body.hourly_rate != emp.hourly_rate):
+            raise HTTPException(409, "合同起始日有在用合同（或紧接着上一份合同）时，改时薪必须先提交并执行调薪审批。"
+                                     "不需要调薪审批的：培训合同之后或替换培训合同的合同（定首份工资），中断后重新入职的合同")
     data = {**body.model_dump(), **checked}
     data["vacation_days"] = data["vacation_days"] if data["vacation_days"] is not None else round(24 * body.workdays_per_week / 6)
     data["probation_end"] = data["probation_end"] or (body.start_date + timedelta(days=182))  # default: 6 months
@@ -653,34 +705,48 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
                          contract_no=next_sequence_no(db, EmployeeContract, EmployeeContract.contract_no, make_prefix("AV")),
                          **data)
     if c.status == "active":
-        today = business_date()
         for old in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id,
                                                              EmployeeContract.status == "active")).all():
-            if today < old.start_date and c.start_date <= old.start_date:
+            if old.id in skip:
                 # replaced before its first day (e.g. a training signed ahead, then a contract that starts earlier):
                 # it never takes effect, never covers a day and its pay switch never runs
                 old.status, old.pay_switch_pending = "cancelled", False
                 continue
+            if old.start_date > c.start_date:
+                # the new contract starts before this one and replaces it entirely (e.g. backdated from 01.10 over a
+                # training that starts 02.11): it covers no day and its pay switch never runs
+                old.status, old.pay_switch_pending = "cancelled", False
+                continue
             old.status = "ended"
-            # a superseded contract ends the day before the new one starts (e.g. framework → Minijob mid-year)
-            if old.start_date < c.start_date and (old.end_date is None or old.end_date >= c.start_date):
+            if old.start_date >= c.start_date:
+                # replaced from its own first day once it has started (e.g. HR correcting a training entered with the
+                # wrong type): a pay switch still due today must not run after this one
+                old.pay_switch_pending = False
+            # a superseded contract ends the day before the new one starts (e.g. framework → Minijob mid-year); one
+            # replaced from its own first day then covers no day at all (contract_coverage), also not after a shorter
+            # replacement ends
+            if old.start_date <= c.start_date and (old.end_date is None or old.end_date >= c.start_date):
                 old.end_date = c.start_date - timedelta(days=1)
         emp.position = c.position or emp.position
         emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
         emp.join_date = emp.join_date or c.start_date
         emp.status = "active"
-        # coming from a training only when a training is in force up to the new start (a cancelled one never paid an
-        # allowance; a running one does until the new start even when its signed-ahead follow-up is replaced)
-        from_training = bool(previous and previous.contract_type == "ausbildung")
-        if (training or from_training) and c.start_date > today:
-            # signed ahead: the current contract keeps paying until the start date (§ 17 Abs. 1, § 18 Abs. 1 BBiG);
-            # the scheduled HR job (apply_due_contract_pay) switches the pay model on that day
+        # coming from a training when a training is in force up to the new start (a cancelled one never paid an
+        # allowance; a running one does until the new start even when its signed-ahead follow-up is replaced), or when
+        # it replaces a training that has started from that training's own first day (HR correcting the contract type)
+        from_training = any(x is not None and x.contract_type == "ausbildung" for x in (previous, in_force))
+        if c.start_date > today:
+            # signed ahead: the current contract keeps paying until the start date (for a training § 17 Abs. 1, § 18
+            # Abs. 1 BBiG); the scheduled HR job (apply_due_contract_pay) switches pay model and rate on that day, so a
+            # new rate never reaches hours worked before the contract starts
             c.pay_switch_pending = True
             warnings.append(
                 f"培训合同 {c.start_date:%d.%m.%Y} 才开始：在那之前照旧按现在的合同和时薪发工资；到开始那天系统自动改成按月发培训津贴"
                 "（§ 17 Abs. 1、§ 18 Abs. 1 BBiG）" if training else
                 f"正式合同 {c.start_date:%d.%m.%Y} 才开始：培训结束前照发培训津贴（§ 17 Abs. 1、§ 18 Abs. 1 BBiG，上职业学校的时间照付，"
-                "§ 15 BBiG）；到开始那天系统自动改回按小时计薪。签的是固定月薪的，请在那天以后到员工档案改成固定月薪")
+                "§ 15 BBiG）；到开始那天系统自动改回按小时计薪。签的是固定月薪的，请在那天以后到员工档案改成固定月薪" if from_training else
+                f"新合同 {c.start_date:%d.%m.%Y} 才开始：在那之前照旧按现在的合同和时薪 €{emp.hourly_rate or 0:.2f} 发工资；"
+                f"到开始那天系统自动启用新时薪 €{c.hourly_rate:.2f}")
         else:
             warnings += _apply_contract_pay(emp, c, from_training, today)
     db.add(c)
@@ -1288,7 +1354,11 @@ def apply_due_contract_pay(db: Session) -> int:
         if emp is None or (c.end_date is not None and c.end_date < today):
             continue
         before = f"{emp.pay_type or 'hourly'} {emp.monthly_salary or emp.hourly_rate or '—'}"
-        _apply_contract_pay(emp, c, c.contract_type != "ausbildung", today)
+        # back to hourly only when this contract follows a training (a fixed-salary employee's ordinary follow-up
+        # contract keeps the salary pay model; it only brings its hourly rate)
+        prev = _contract_in_force(db, emp.id, c.start_date - timedelta(days=1), {c.id})
+        from_training = c.contract_type != "ausbildung" and prev is not None and prev.contract_type == "ausbildung"
+        _apply_contract_pay(emp, c, from_training, today)
         after = (f"每月培训津贴 {emp.monthly_salary} €" if c.contract_type == "ausbildung" else
                  f"按小时计薪 {emp.hourly_rate} €/h" if emp.pay_type != "salary" else f"固定月薪 {emp.monthly_salary} €")
         _event(db, emp, "salary", f"合同 {c.contract_no} 开始，薪资方式自动生效：{after}", _SystemActor(),
