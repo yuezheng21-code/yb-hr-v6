@@ -263,14 +263,24 @@ function CountForm({ box, meta, token, toast, onClose, onDone }) {
 
 function BoxForm({ data, token, toast, onClose, onSaved }) {
   const isNew = !data.id;
-  const [v, setV] = useState({ ...data, max_balance: data.max_balance ?? '' });
+  const [v, setV] = useState({ ...data, max_balance: data.max_balance ?? '', entity_id: data.entity_id || '' });
   const set = (k, x) => setV(p => ({ ...p, [k]: x }));
+  // 集团公司: the box's cash entries go into that company's DATEV Buchungsstapel; several companies → must be chosen
+  const [entities, setEntities] = useState([]);
+  useEffect(() => { api('/api/v1/group/entities', { token }).then(setEntities).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const activeEntities = entities.filter(e => e.status === 'active');
+  const multiEntity = activeEntities.length > 1;
+  const onlyEntityId = activeEntities.length === 1 ? activeEntities[0].id : null;
+  useEffect(() => { if (onlyEntityId) setV(p => (p.entity_id ? p : { ...p, entity_id: onlyEntityId })); }, [onlyEntityId]);
+  const needEntity = multiEntity && !v.entity_id;
   const save = async (extra = {}) => {
+    if (needEntity && !extra.status) { toast('请先选「公司」：这个现金箱是哪家公司的现金（有多家公司时必须选，否则现金流水不会进 DATEV）', 'err'); return; }
     try {
+      const entity_id = v.entity_id ? Number(v.entity_id) : null;
       const body = isNew
-        ? { code: v.code, name: v.name, warehouse_code: v.warehouse_code || null, custodian_username: v.custodian_username || null, datev_account: v.datev_account || null,
+        ? { code: v.code, name: v.name, entity_id, warehouse_code: v.warehouse_code || null, custodian_username: v.custodian_username || null, datev_account: v.datev_account || null,
             opening_balance: Number(v.opening_balance || 0), opening_date: v.opening_date, max_balance: v.max_balance ? Number(v.max_balance) : null }
-        : { name: v.name, warehouse_code: v.warehouse_code || '', custodian_username: v.custodian_username || '', datev_account: v.datev_account || '', max_balance: v.max_balance ? Number(v.max_balance) : 0, ...extra };
+        : { name: v.name, ...(entity_id ? { entity_id } : {}), warehouse_code: v.warehouse_code || '', custodian_username: v.custodian_username || '', datev_account: v.datev_account || '', max_balance: v.max_balance ? Number(v.max_balance) : 0, ...extra };
       const b = await api(isNew ? `${A}/boxes` : `${A}/boxes/${data.id}`, { method: isNew ? 'POST' : 'PUT', token, body });
       toast('已保存', 'ok'); onSaved(b);
     } catch (e) { toast(e.message, 'err'); }
@@ -283,6 +293,13 @@ function BoxForm({ data, token, toast, onClose, onSaved }) {
       <div className="cb-form">
         {isNew && <label>编号<input className="mz-input" value={v.code} onChange={e => set('code', e.target.value.toUpperCase())} placeholder="HQ / DUS1" /></label>}
         <label>名称<input className="mz-input" value={v.name} onChange={e => set('name', e.target.value)} placeholder="公司保险柜 / 杜塞仓备用金" /></label>
+        {entities.length > 0 && <label>公司（谁的现金）{multiEntity && <span style={{ color: 'var(--bad)' }}> *必选</span>}
+          <select className="mz-select" value={v.entity_id || ''} onChange={e => set('entity_id', e.target.value ? Number(e.target.value) : '')} style={needEntity ? { borderColor: 'var(--bad)' } : undefined}>
+            <option value="">{multiEntity ? '请选择公司' : '不指定公司'}</option>
+            {activeEntities.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+            {v.entity_id && !activeEntities.some(e => e.id === v.entity_id) && <option value={v.entity_id}>{entities.find(e => e.id === v.entity_id)?.name || `#${v.entity_id}`}（已停用）</option>}
+          </select></label>}
+        {needEntity && <p className="cb-wide" style={{ color: 'var(--bad)', margin: 0 }}>有 {activeEntities.length} 家公司，每家公司的现金账分开交给税务师：没选公司的现金箱，流水不会进任何一家公司的 DATEV。{!isNew && '已有流水的现金箱选定公司后不能再换。'}</p>}
         <label>所在仓库代码<input className="mz-input" value={v.warehouse_code || ''} onChange={e => set('warehouse_code', e.target.value.toUpperCase())} /></label>
         <label>保管人账号<input className="mz-input" value={v.custodian_username || ''} onChange={e => set('custodian_username', e.target.value)} placeholder="登录用户名" /></label>
         <label>DATEV 现金科目<input className="mz-input" value={v.datev_account || ''} onChange={e => set('datev_account', e.target.value)} placeholder="SKR03 1000 / SKR04 1600" /></label>

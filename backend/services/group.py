@@ -58,12 +58,27 @@ def roles_of(e: Optional[LegalEntity]) -> list[str]:
         return []
 
 
+def missing_fields(e: LegalEntity) -> list[str]:
+    """Registry data a company's letterhead (invoice, payslip, letter) needs and that is not filled in yet.
+    With several companies nothing is borrowed from the global settings (company_for), so these stay empty on paper."""
+    blank = lambda v: not str(v or "").strip()  # noqa: E731
+    miss = [label for value, label in ((e.name, "公司名称"), (e.address, "地址"), (e.register, "商业登记"),
+                                       (e.representative, "总经理"))
+            if blank(value)]
+    if blank(e.tax_number) and blank(e.vat_id):
+        miss.append("Steuernummer 或 USt-IdNr.")
+    if blank(e.iban):
+        miss.append("IBAN")
+    return miss
+
+
 def entity_dict(e: LegalEntity) -> dict:
     d = {c.name: getattr(e, c.name) for c in LegalEntity.__table__.columns}
     d["register_no"] = e.register
     d["roles"] = roles_of(e)
     d["role_labels"] = [ROLES[r] for r in d["roles"]]
     d["aueg_permit_valid"] = bool(e.aueg_permit_no and (e.aueg_permit_unlimited or (e.aueg_permit_until and e.aueg_permit_until >= date.today())))
+    d["missing_fields"] = missing_fields(e)
     return d
 
 
@@ -77,7 +92,11 @@ def has_entities(db: Session) -> bool:
 
 def company_for(db: Optional[Session], entity_id: Optional[int]) -> dict:
     """Letterhead / tax data as the finance code expects it (company_* keys): the entity's data where set,
-    the global settings for everything else (time zone, DATEV adviser number, wage types …)."""
+    the global settings for everything else (time zone, DATEV adviser number, wage types …).
+    The company's own fields (name, address, tax number, bank …) fall back to the global settings only while there is
+    at most one active company (and it is this one) — the global company data is then that company's. With several companies an empty
+    field stays empty: never another GmbH's address, tax number or IBAN on this company's payslip, invoice or letter
+    (the Group page shows 资料不全 and invoices / receipts refuse to issue until it is filled in)."""
     base = settings_store.get_all()
     if db is None or not entity_id:
         return base
@@ -85,12 +104,17 @@ def company_for(db: Optional[Session], entity_id: Optional[int]) -> dict:
     if e is None:
         return base
     out = dict(base)
+    actives = active_entities(db)
+    # at most one active company and it is this one (a closed GmbH next to the active one does not get its data either)
+    borrow = not actives or (len(actives) == 1 and actives[0].id == e.id)
     for key, value in (("company_name", e.name), ("company_address", e.address), ("company_representative", e.representative),
                        ("company_email", e.email), ("company_phone", e.phone), ("company_tax_number", e.tax_number),
                        ("company_vat_id", e.vat_id), ("company_register", e.register), ("company_bank", e.bank),
                        ("company_iban", e.iban), ("company_bic", e.bic), ("datev_mandant_nr", e.datev_mandant_nr)):
         if value:
             out[key] = value
+        elif not borrow:
+            out[key] = ""
     out["entity_id"], out["entity_code"] = e.id, e.code
     return out
 

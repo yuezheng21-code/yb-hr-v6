@@ -74,6 +74,38 @@ export default function Finance({ token, user }) {
   );
 }
 
+/** 导入税/社保扣款 CSV — each GmbH is its own DATEV Mandant and PNRs repeat between companies: with several companies
+ *  the file is imported for one company and only its employees are matched; a PNR that is still ambiguous is not applied. */
+function StatutoryImport({ token, period, showToast, onDone }) {
+  const [entities, setEntities] = useState([]);
+  const [entityId, setEntityId] = useState('');
+  useEffect(() => { api('/api/v1/group/entities', { token }).then(setEntities).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const active = entities.filter(e => e.status === 'active');
+  const multi = active.length > 1;
+  const chosen = entityId || (active.length === 1 ? String(active[0].id) : '');
+  const importCsv = async (file) => {
+    const fd = new FormData(); fd.append('file', file);
+    const q = new URLSearchParams({ period, ...(chosen ? { entity_id: chosen } : {}) });
+    const res = await fetch(`${F}/payslips/import-statutory?${q}`, { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: fd, credentials: 'same-origin' });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(r.detail || '导入失败', 'err'); return; }
+    const ambiguous = r.ambiguous || [];
+    const msg = `已导入 ${r.matched} 人${r.unmatched?.length ? `；未匹配：${r.unmatched.join(', ')}` : ''}${r.skipped_issued ? `；已签发未改动 ${r.skipped_issued} 张` : ''}`
+      + (ambiguous.length ? `；人员编号重复、没有导入：${ambiguous.join(', ')}（同一个 PNR 对应多名员工——到「工资月 › 薪资方式」核对 DATEV PNR，或在 CSV 里改用工号 emp_no）` : '');
+    showToast(msg, ambiguous.length || r.unmatched?.length ? 'err' : undefined); onDone();
+  };
+  const pick = e => { if (multi && !entityId) { e.preventDefault(); showToast('先选公司：每家公司在 DATEV 是单独的 Mandant，人员编号会重复。请选这份工资核算结果是哪家公司的', 'err'); } };
+  return (
+    <>
+      {multi && <select className="mz-select" value={entityId} onChange={e => setEntityId(e.target.value)} title="这份 CSV 是哪家公司的工资核算结果（每家公司一个 DATEV Mandant）"
+        style={{ width: 200, ...(!entityId ? { borderColor: 'var(--bad)' } : {}) }}>
+        <option value="">导入哪家公司？</option>{active.map(e => <option key={e.id} value={e.id}>{e.short_name || e.name}</option>)}</select>}
+      <label className="mz-btn" style={{ cursor: 'pointer' }} onClick={pick}>导入税/社保扣款 CSV{multi && entityId ? `（${active.find(e => String(e.id) === entityId)?.short_name || ''}）` : ''}
+        <input type="file" accept=".csv,.txt" style={{ display: 'none' }} onChange={e => { if (e.target.files[0]) importCsv(e.target.files[0]); e.target.value = ''; }} /></label>
+    </>
+  );
+}
+
 // ─────────────────────────────────────────────────────────────────────
 function Payslips({ token, user }) {
   const showToast = useToast();
@@ -102,13 +134,6 @@ function Payslips({ token, user }) {
     try { const r = await api(`${F}/payslips/issue`, { method: 'POST', body: { ids }, token }); showToast(`已签发 ${r.issued} 张`); load(); }
     catch (e) { showToast(e.message, 'err'); }
   };
-  const importCsv = async (file) => {
-    const fd = new FormData(); fd.append('file', file);
-    const res = await fetch(`${F}/payslips/import-statutory?period=${period}`, { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: fd });
-    const r = await res.json().catch(() => ({}));
-    if (!res.ok) { showToast(r.detail || '导入失败', 'err'); return; }
-    showToast(`已导入 ${r.matched} 人${r.unmatched.length ? `，未匹配：${r.unmatched.join(', ')}` : ''}`); load();
-  };
   if (!list) return <Loading />;
   const drafts = list.filter(s => s.status === 'draft');
   const sum = (k) => lt.rows.reduce((a, s) => a + (s[k] || 0), 0);
@@ -118,8 +143,7 @@ function Payslips({ token, user }) {
         <div className="mz-actions" style={{ flexWrap: 'wrap' }}>
           <input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: 150 }} />
           <button className="mz-btn mz-btn-p" onClick={generate}>从已入账工时生成</button>
-          <label className="mz-btn" style={{ cursor: 'pointer' }}>导入税/社保扣款 CSV
-            <input type="file" accept=".csv,.txt" style={{ display: 'none' }} onChange={e => { if (e.target.files[0]) importCsv(e.target.files[0]); e.target.value = ''; }} /></label>
+          <StatutoryImport token={token} period={period} showToast={showToast} onDone={load} />
           <button className="mz-btn" disabled={!checked.length} onClick={() => issue(checked)}>签发所选 {checked.length || ''}</button>
           <button className="mz-btn" disabled={!drafts.length} onClick={() => issue(drafts.map(s => s.id))}>全部签发 {drafts.length || ''}</button>
         </div>

@@ -257,16 +257,23 @@ def _volume(kpis: dict, unit: Optional[str]) -> tuple[float, str, str]:
     return float(kpis.get("op_qty") or 0), "op_qty", "作业记录量"
 
 
+def rate_basis_for_unit(unit: Optional[str]) -> str:
+    """The price basis a package unit is billed with: hour for h / Std / 小时, container for 柜, piece otherwise."""
+    key = unit_key(unit)
+    return "hour" if key == "h" else "container" if key == "container" else "piece"
+
+
 def customer_rate(db: Session, package: WorkPackage, first: date, last: date) -> Optional[WorkPackageRate]:
-    """The active customer rate of the package valid in the month whose unit matches the package unit
-    (an hourly rate for hours, a container rate for containers); the one valid at month end wins."""
+    """The active customer rate of the package valid in the month whose basis matches the package unit
+    (an hourly rate for hours, a container rate for containers, a piece rate in the same counting unit otherwise —
+    never an hourly / shift / day rate for pieces); the one valid at month end wins."""
     key = unit_key(package.min_volume_unit)
+    basis = rate_basis_for_unit(package.min_volume_unit)
     rows = db.scalars(select(WorkPackageRate).where(
         WorkPackageRate.work_package_id == package.id, WorkPackageRate.rate_kind == "customer_receivable",
         WorkPackageRate.status == "active", WorkPackageRate.effective_from <= last,
         or_(WorkPackageRate.effective_until.is_(None), WorkPackageRate.effective_until >= first))).all()
-    matches = [r for r in rows if r.rate_basis != "fixed" and (
-        unit_key(r.unit_code) == key or (key == "h" and r.rate_basis == "hour") or (key == "container" and r.rate_basis == "container"))]
+    matches = [r for r in rows if r.rate_basis == basis and (basis != "piece" or unit_key(r.unit_code) == key)]
     if not matches:
         return None
     at_end = [r for r in matches if r.effective_until is None or r.effective_until >= last]

@@ -125,6 +125,17 @@ class BoxIn(BaseModel):
     max_balance: Optional[float] = Field(None, gt=0, le=1_000_000)
 
 
+def _check_entity(db: Session, entity_id: Optional[int]):
+    """Whose cash this is (its entries go into that company's DATEV Buchungsstapel): an active group company or None."""
+    if not entity_id:
+        return None
+    from backend.models.group import LegalEntity
+    entity = db.get(LegalEntity, entity_id)
+    if entity is None or entity.status != "active":
+        raise HTTPException(404, "所选公司不存在或已停用")
+    return entity
+
+
 def _check_custodian(db: Session, username: Optional[str]) -> Optional[str]:
     username = (username or "").strip() or None
     if username and not db.scalar(select(User.id).where(User.username == username)):
@@ -138,7 +149,8 @@ def create_box(body: BoxIn, user: User = Depends(get_current_user), db: Session 
     code = body.code.strip().upper()
     if db.scalar(select(CashBox.id).where(CashBox.code == code)):
         raise HTTPException(400, f"编号 {code} 已存在")
-    box = CashBox(code=code, entity_id=body.entity_id, name=body.name.strip(), warehouse_code=(body.warehouse_code or "").strip().upper() or None,
+    entity = _check_entity(db, body.entity_id)
+    box = CashBox(code=code, entity_id=entity.id if entity else None, name=body.name.strip(), warehouse_code=(body.warehouse_code or "").strip().upper() or None,
                   custodian_username=_check_custodian(db, body.custodian_username), datev_account=body.datev_account,
                   opening_balance=round(body.opening_balance, 2), opening_date=body.opening_date or business_date(),
                   max_balance=body.max_balance, created_by=user.display_name)
@@ -176,8 +188,16 @@ def update_box(box_id: int, body: BoxUpdate, user: User = Depends(get_current_us
             box.custodian_username = new
     if body.datev_account is not None:
         box.datev_account = body.datev_account or None
-    if body.entity_id is not None:
-        box.entity_id = body.entity_id or None
+    if body.entity_id is not None and (body.entity_id or None) != box.entity_id:
+        entity = _check_entity(db, body.entity_id)
+        if box.entity_id and db.scalar(select(CashEntry.id).where(CashEntry.box_id == box.id).limit(1)):
+            # its entries are already in that company's cash book and DATEV export
+            raise HTTPException(409, "这个现金箱已经有流水，属于原来那家公司的账，不能改公司；另一家公司的现金请新建一个现金箱")
+        from backend.models.group import LegalEntity
+        old = db.get(LegalEntity, box.entity_id) if box.entity_id else None
+        name = lambda e: (e.short_name or e.name) if e else "未指定"  # noqa: E731
+        changes.append(f"公司 {name(old)} → {name(entity)}")
+        box.entity_id = entity.id if entity else None
     if body.max_balance is not None:
         box.max_balance = body.max_balance or None
     if body.status and body.status != box.status:

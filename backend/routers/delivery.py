@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+import math
+from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,7 +16,7 @@ from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.middleware.auth import get_current_user
 from backend.models.audit_log import AuditLog
-from backend.models.domain import CustomerContract, CustomerWarehouseLink, WorkPackage
+from backend.models.domain import CustomerContract, CustomerWarehouseLink, WorkPackage, WorkPackageRate
 from backend.models.finance import Customer
 from backend.models.warehouse import Warehouse
 from backend.models.user import User
@@ -488,3 +490,351 @@ def update_work_package(
     _commit(db)
     db.refresh(package)
     return _package_dict(package)
+
+
+# ── 价格: versioned price components of a work package (WorkPackageRate) ─────────────────────────────
+# One price line = kind + basis (+ the counting unit of a 每件 price, + the operation of an operation-only price).
+# A new version of a line ends the running one the day before it starts; it must start after the latest version.
+# Employee hourly pay is checked against the statutory minimum wage on the start day (MiLoG). Same roles and
+# warehouse scope as the work package itself: admin / hr / mgr write, fin reads.
+RATE_KINDS = {
+    "customer_receivable": "客户单价（应收）",
+    "employee_payable": "员工工资",
+    "subcontractor_payable": "分包价",
+    "referral_commission": "推荐佣金",
+}
+RATE_BASES = {"hour": "每小时", "piece": "每件", "container": "每柜", "shift": "每班", "day": "每天", "fixed": "固定"}
+RATE_BASIS_UNITS = {"hour": "h", "container": "柜", "shift": "班", "day": "天", "fixed": "固定"}  # 每件 keeps its own unit
+WAGE_MODELS = {"hourly": "按小时", "piece": "计件", "guaranteed_piece": "计件 + 保底时薪", "hourly_plus_piece": "小时 + 计件奖励"}
+RATE_STATES = {"current": "生效中", "upcoming": "将生效", "ended": "已结束", "draft": "草稿（不生效）"}
+_RATE_MAX = Decimal("99999999.9999")   # Numeric(12, 4)
+_CENT = Decimal("0.01")
+
+
+class RateIn(BaseModel):
+    """A new price version. Checked in Python (not by pydantic) so every refusal says in Chinese what to fix."""
+    rate_kind: str = ""
+    rate_basis: str = ""
+    rate_amount: Optional[float] = None
+    effective_from: date
+    effective_until: Optional[date] = None
+    unit_code: Optional[str] = None            # 每件 only: the counting unit (箱 / 托 / 件); empty = the package's unit
+    operation_code: Optional[str] = None       # optional: a price for one operation only
+    currency: Optional[str] = "EUR"
+    wage_model: Optional[str] = None           # 员工工资 only
+    guaranteed_hourly_floor: Optional[float] = None   # 员工工资 only: guaranteed hourly pay of a piece wage
+
+
+class RateEndIn(BaseModel):
+    effective_until: date   # the last day the price is valid
+
+
+def _eur(value) -> str:
+    return f"{float(value):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") + " €"
+
+
+def _money(value, what: str) -> Optional[Decimal]:
+    if value is None:
+        return None
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        raise HTTPException(422, f"{what}要填数字")
+    if not amount.is_finite():
+        raise HTTPException(422, f"{what}要填数字")
+    if amount < 0:
+        raise HTTPException(422, f"{what}不能是负数")
+    if amount > _RATE_MAX:
+        raise HTTPException(422, f"{what}太大了，请检查是不是多输了几个 0")
+    return amount.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+
+
+def _rate_package(db: Session, user: User, package_id: int, *, write: bool = False) -> WorkPackage:
+    _authorize(user, write=write)
+    package = db.get(WorkPackage, package_id)
+    if package is None:
+        raise HTTPException(404, "工作包不存在")
+    _require_warehouse_access(db, user, package.warehouse_code)
+    return package
+
+
+def _rate_line(kind: str, basis: str, unit_code: Optional[str], operation_code: Optional[str]) -> tuple:
+    from backend.services.sla_report import unit_key
+    return kind, basis, unit_key(unit_code) if basis == "piece" else "", (operation_code or "").strip().lower()
+
+
+def _line_of(rate: WorkPackageRate) -> tuple:
+    return _rate_line(rate.rate_kind, rate.rate_basis, rate.unit_code, rate.operation_code)
+
+
+def _line_versions(db: Session, package_id: int, line: tuple) -> list[WorkPackageRate]:
+    """The active versions of one price line (drafts never count)."""
+    rows = db.scalars(select(WorkPackageRate).where(
+        WorkPackageRate.work_package_id == package_id, WorkPackageRate.status == "active",
+        WorkPackageRate.rate_kind == line[0], WorkPackageRate.rate_basis == line[1])).all()
+    return [row for row in rows if _line_of(row) == line]
+
+
+def _rate_state(rate: WorkPackageRate, on: date) -> str:
+    if rate.status != "active":
+        return "draft" if rate.status == "draft" else rate.status
+    if rate.effective_from > on:
+        return "upcoming"
+    if rate.effective_until is not None and rate.effective_until < on:
+        return "ended"
+    return "current"
+
+
+def _hourly_pay(kind: str, basis: str, amount, floor) -> Optional[Decimal]:
+    """The hourly pay an employee wage promises: the hourly rate, or the guaranteed floor of a piece wage."""
+    if kind != "employee_payable":
+        return None
+    value = amount if basis == "hour" else floor
+    return None if value is None else Decimal(str(value))
+
+
+def _minimum_wage_hint(db: Session, hourly: Optional[Decimal], start: date, until: Optional[date]) -> Optional[str]:
+    """Non-blocking: the first day (from ``start`` while the price is valid) the minimum wage is above the hourly pay."""
+    if hourly is None:
+        return None
+    from backend.models.hr_management import MinimumWageRule
+    from backend.services.labor_law import minimum_wage_floor
+
+    end = until or date(start.year + 2, 12, 31)
+    days = {start} | {date(year, 1, 1) for year in range(start.year + 1, end.year + 1)}
+    days |= set(db.scalars(select(MinimumWageRule.effective_from).where(
+        MinimumWageRule.effective_from > start, MinimumWageRule.effective_from <= end)).all())
+    for day in sorted(days):
+        legal = Decimal(str(minimum_wage_floor(db, day)))
+        if legal > hourly:
+            return (f"{day.isoformat()} 起法定最低工资是 {_eur(legal)} / 小时（MiLoG），比这条工资高："
+                    f"请录一条从 {day.isoformat()} 起的新价格")
+    return None
+
+
+def _rate_dict(db: Session, rate: WorkPackageRate, on: date, names: dict) -> dict:
+    out = {column.name: getattr(rate, column.name) for column in WorkPackageRate.__table__.columns}
+    out["rate_amount"] = float(rate.rate_amount)
+    out["guaranteed_hourly_floor"] = None if rate.guaranteed_hourly_floor is None else float(rate.guaranteed_hourly_floor)
+    state = _rate_state(rate, on)
+    warning = None
+    if state in ("current", "upcoming"):
+        warning = _minimum_wage_hint(db, _hourly_pay(rate.rate_kind, rate.rate_basis, rate.rate_amount, rate.guaranteed_hourly_floor),
+                                     max(rate.effective_from, on), rate.effective_until)
+    out.update(kind_label=RATE_KINDS.get(rate.rate_kind, rate.rate_kind), basis_label=RATE_BASES.get(rate.rate_basis, rate.rate_basis),
+               wage_model_label=WAGE_MODELS.get(rate.wage_model) if rate.wage_model else None, state=state,
+               state_label=RATE_STATES.get(state, state), created_by=names.get(rate.created_by_user_id), warning=warning)
+    return out
+
+
+def _hourly_margin(rates: list[WorkPackageRate], on: date, factor: float) -> dict:
+    """客户价 − 员工时薪 × 雇主成本系数 = 毛利 / 小时, from the hourly rates valid on ``on``."""
+    def pick(kind: str) -> Optional[WorkPackageRate]:
+        rows = [r for r in rates if r.rate_kind == kind and r.rate_basis == "hour" and _rate_state(r, on) == "current"]
+        # a package-wide price (no operation) wins over an operation-only one, then the newest version
+        return max(rows, key=lambda r: (not (r.operation_code or "").strip(), r.effective_from, r.id)) if rows else None
+
+    customer, wage = pick("customer_receivable"), pick("employee_payable")
+    missing = [label for row, label in ((customer, "客户单价（应收）· 每小时"), (wage, "员工工资 · 每小时")) if row is None]
+    if missing:
+        return {"available": False, "text": "算每小时毛利还缺今天生效的：" + "、".join(missing)}
+    if (customer.currency or "EUR") != (wage.currency or "EUR"):
+        return {"available": False, "text": "客户价和员工工资的币种不同，不能直接相减"}
+    price = Decimal(str(customer.rate_amount)).quantize(_CENT, rounding=ROUND_HALF_UP)
+    hourly = Decimal(str(wage.rate_amount))
+    cost = (hourly * Decimal(str(factor))).quantize(_CENT, rounding=ROUND_HALF_UP)
+    margin = price - cost
+    factor_text = f"{factor:.4f}".rstrip("0").rstrip(".").replace(".", ",")
+    return {"available": True, "currency": customer.currency or "EUR",
+            "customer_rate": float(price), "customer_rate_id": customer.id,
+            "hourly_wage": float(hourly), "employee_rate_id": wage.id,
+            "employer_cost_factor": factor, "employer_cost": float(cost), "margin_per_hour": float(margin),
+            "margin_pct": float((margin / price).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)) if price else None,
+            "loss": margin <= 0,
+            "text": f"{_eur(price)} − {_eur(hourly)} × {factor_text} = {_eur(margin)} 毛利 / 小时"}
+
+
+def _clean_rate(db: Session, package: WorkPackage, body: RateIn) -> dict:
+    """The model's check constraints (plus MiLoG) in Python, so a refusal says in Chinese what to fix."""
+    kind, basis = (body.rate_kind or "").strip(), (body.rate_basis or "").strip()
+    if kind not in RATE_KINDS:
+        raise HTTPException(422, "价格类型不对：只能选 " + " / ".join(RATE_KINDS.values()))
+    if basis not in RATE_BASES:
+        raise HTTPException(422, "计价方式不对：只能选 " + " / ".join(RATE_BASES.values()))
+    amount = _money(body.rate_amount, "金额")
+    if amount is None:
+        raise HTTPException(422, "请填金额（数字，例如 28.50）")
+    floor = _money(body.guaranteed_hourly_floor, "保底时薪")
+    currency = (body.currency or "EUR").strip().upper()
+    if len(currency) != 3 or not currency.isalpha():
+        raise HTTPException(422, "币种填 3 个英文字母，例如 EUR")
+    start, until = body.effective_from, body.effective_until
+    if until is not None and until < start:
+        raise HTTPException(422, f"结束日 {until} 不能早于开始日 {start}")
+    if start < package.effective_from:
+        raise HTTPException(422, f"工作包 {package.effective_from} 才开始，价格不能比这一天更早生效")
+    if package.effective_until is not None and start > package.effective_until:
+        raise HTTPException(422, f"工作包 {package.effective_until} 就结束了，价格不能在这之后才生效")
+    unit = RATE_BASIS_UNITS.get(basis) or (body.unit_code or "").strip() or (package.min_volume_unit or "").strip() or "件"
+    if len(unit) > 20:
+        raise HTTPException(422, "计件单位最多 20 个字")
+    operation = (body.operation_code or "").strip() or None
+    if operation and len(operation) > 50:
+        raise HTTPException(422, "作业代码最多 50 个字")
+    wage_model = (body.wage_model or "").strip() or None
+    if kind != "employee_payable":
+        if wage_model or floor is not None:
+            raise HTTPException(422, "只有「员工工资」才填工资方式和保底时薪")
+    else:
+        wage_model = wage_model or ("hourly" if basis == "hour" else "piece" if basis in ("piece", "container") else None)
+        if wage_model is not None and wage_model not in WAGE_MODELS:
+            raise HTTPException(422, "工资方式不对：只能选 " + " / ".join(WAGE_MODELS.values()))
+        if wage_model == "hourly" and basis != "hour":
+            raise HTTPException(422, "工资方式「按小时」的计价方式要选「每小时」")
+        if wage_model in ("piece", "guaranteed_piece") and basis not in ("piece", "container"):
+            raise HTTPException(422, "计件工资的计价方式要选「每件」或「每柜」")
+        if wage_model == "guaranteed_piece" and floor is None:
+            raise HTTPException(422, "「计件 + 保底时薪」要填保底时薪（每小时至少拿多少）")
+        from backend.services.labor_law import minimum_wage_floor
+
+        legal = Decimal(str(minimum_wage_floor(db, start)))
+        if basis == "hour" and amount < legal:
+            raise HTTPException(422, f"员工时薪 {_eur(amount)} 低于 {start} 当天的法定最低工资 {_eur(legal)} / 小时"
+                                     f"（MiLoG § 1 Mindestlohngesetz）：不能保存，时薪至少填 {_eur(legal)}")
+        if floor is not None and floor < legal:
+            raise HTTPException(422, f"保底时薪 {_eur(floor)} 低于 {start} 当天的法定最低工资 {_eur(legal)} / 小时"
+                                     f"（MiLoG § 1 Mindestlohngesetz）：计件也要保证每小时至少 {_eur(legal)}")
+    return {"rate_kind": kind, "rate_basis": basis, "unit_code": unit, "operation_code": operation, "rate_amount": amount,
+            "currency": currency, "wage_model": wage_model, "guaranteed_hourly_floor": floor,
+            "effective_from": start, "effective_until": until}
+
+
+def _user_names(db: Session, rates) -> dict:
+    ids = {rate.created_by_user_id for rate in rates if rate.created_by_user_id}
+    if not ids:
+        return {}
+    return {u.id: u.display_name or u.username for u in db.scalars(select(User).where(User.id.in_(ids))).all()}
+
+
+@router.get("/packages/{package_id}/rates")
+def list_package_rates(
+    package_id: int,
+    on: Optional[date] = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Every price version of the work package (newest first) with its state on ``on`` (default today), the
+    employer cost factor, the hourly margin and which customer price the SLA shortfall billing uses."""
+    package = _rate_package(db, user, package_id)
+    from backend.services import cost_calculator, sla_report
+    from backend.services.access import business_date
+    from backend.services.labor_law import minimum_wage_floor
+
+    day = on or business_date()
+    rates = db.scalars(select(WorkPackageRate).where(WorkPackageRate.work_package_id == package.id)
+                       .order_by(WorkPackageRate.effective_from.desc(), WorkPackageRate.id.desc())).all()
+    names = _user_names(db, rates)
+    factor = cost_calculator.employer_cost_factor()
+    try:
+        _authorize(user, write=True)
+        can_write = True
+    except HTTPException:
+        can_write = False
+    shortfall = None
+    if package.min_monthly_volume:
+        unit = (package.min_volume_unit or "").strip()
+        basis = sla_report.rate_basis_for_unit(unit)
+        found = sla_report.customer_rate(db, package, day, day) if unit else None
+        label = "客户单价（应收）· " + RATE_BASES[basis] + (f" · 单位「{unit}」" if basis == "piece" else "")
+        text = (f"月报的最低承诺量补差用：{label}" + ("" if found else "——现在没有生效的这种价格，月报会显示「缺单价」")
+                if unit else "工作包填了最低承诺量但没填承诺量单位：先在上面填「承诺量单位」，月报才知道用哪种价格")
+        shortfall = {"basis": basis, "basis_label": RATE_BASES[basis], "unit": unit, "rate_id": found.id if found else None, "text": text}
+    return {
+        "package": {"id": package.id, "package_no": package.package_no, "name": package.name,
+                    "warehouse_code": package.warehouse_code, "delivery_model": package.delivery_model,
+                    "effective_from": package.effective_from, "effective_until": package.effective_until,
+                    "min_monthly_volume": package.min_monthly_volume, "min_volume_unit": package.min_volume_unit},
+        "as_of": day,
+        "rates": [_rate_dict(db, rate, day, names) for rate in rates],
+        "employer_cost_factor": factor,
+        "minimum_wage": minimum_wage_floor(db, day),
+        "margin": _hourly_margin(rates, day, factor),
+        "shortfall_price": shortfall,
+        "can_write": can_write,
+    }
+
+
+@router.post("/packages/{package_id}/rates", status_code=201)
+def create_package_rate(
+    package_id: int,
+    body: RateIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """A new price version from a start day; the running version of the same price line ends the day before."""
+    package = _rate_package(db, user, package_id, write=True)
+    data = _clean_rate(db, package, body)
+    versions = _line_versions(db, package.id, _rate_line(data["rate_kind"], data["rate_basis"], data["unit_code"], data["operation_code"]))
+    label = f"{RATE_KINDS[data['rate_kind']]} · {RATE_BASES[data['rate_basis']]}" + (
+        f" · {data['unit_code']}" if data["rate_basis"] == "piece" else "") + (f" · 作业 {data['operation_code']}" if data["operation_code"] else "")
+    if versions:
+        latest = max(versions, key=lambda r: (r.effective_from, r.id))
+        if data["effective_from"] <= latest.effective_from:
+            raise HTTPException(422, f"「{label}」已经有一版从 {latest.effective_from} 起的价格：新价格的开始日必须晚于 "
+                                     f"{latest.effective_from}（同一天或更早都不行，历史价格不能改写）")
+    cut = data["effective_from"] - timedelta(days=1)
+    closed = []
+    for row in versions:
+        if row.effective_until is None or row.effective_until >= data["effective_from"]:
+            closed.append({"id": row.id, "effective_from": row.effective_from, "previous_until": row.effective_until, "effective_until": cut})
+            row.effective_until = cut
+    rate = WorkPackageRate(work_package_id=package.id, status="active", created_by_user_id=user.id, **data)
+    db.add(rate)
+    _flush(db)
+    closed_text = ", ".join(f"#{c['id']} until {c['effective_until']}" for c in closed) or "-"
+    _audit(db, user, "delivery.rate.create", "work_package_rates", rate.id,
+           f"package_no={package.package_no}; kind={rate.rate_kind}; basis={rate.rate_basis}; unit={rate.unit_code}; "
+           f"amount={rate.rate_amount} {rate.currency}; from={rate.effective_from}; until={rate.effective_until or '-'}; closed={closed_text}")
+    _commit(db)
+    db.refresh(rate)
+    from backend.services.access import business_date
+
+    hint = _minimum_wage_hint(db, _hourly_pay(rate.rate_kind, rate.rate_basis, rate.rate_amount, rate.guaranteed_hourly_floor),
+                              rate.effective_from, rate.effective_until)
+    return {"rate": _rate_dict(db, rate, business_date(), _user_names(db, [rate])), "closed": closed,
+            "warnings": [hint] if hint else []}
+
+
+@router.post("/rates/{rate_id}/end")
+def end_package_rate(
+    rate_id: int,
+    body: RateEndIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Let a price version end on a day (its last valid day); it stays in the history."""
+    _authorize(user, write=True)
+    rate = db.get(WorkPackageRate, rate_id)
+    if rate is None:
+        raise HTTPException(404, "价格不存在")
+    package = _rate_package(db, user, rate.work_package_id, write=True)
+    if rate.status != "active":
+        raise HTTPException(422, "这条价格不是生效状态，不需要结束")
+    until = body.effective_until
+    if until < rate.effective_from:
+        raise HTTPException(422, f"结束日 {until} 不能早于这条价格的开始日 {rate.effective_from}（结束日是最后有效的一天）")
+    later = sorted((r for r in _line_versions(db, package.id, _line_of(rate))
+                    if r.id != rate.id and r.effective_from > rate.effective_from), key=lambda r: r.effective_from)
+    if later and until >= later[0].effective_from:
+        raise HTTPException(422, f"{later[0].effective_from} 起已经有新一版价格，这一版最晚只能到 "
+                                 f"{later[0].effective_from - timedelta(days=1)}")
+    previous = rate.effective_until
+    rate.effective_until = until
+    _audit(db, user, "delivery.rate.end", "work_package_rates", rate.id,
+           f"package_no={package.package_no}; kind={rate.rate_kind}; basis={rate.rate_basis}; amount={rate.rate_amount} {rate.currency}; "
+           f"from={rate.effective_from}; until {previous or '-'} -> {until}")
+    _commit(db)
+    db.refresh(rate)
+    from backend.services.access import business_date
+
+    return _rate_dict(db, rate, business_date(), _user_names(db, [rate]))

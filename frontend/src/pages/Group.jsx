@@ -44,7 +44,9 @@ function Entities({ token, meta, user, toast, onTab }) {
   if (!rows) return <Loading />;
   const isAdmin = user?.role === 'admin';
   const active = rows.filter(e => e.status === 'active');
-  const incomplete = active.filter(e => !e.address || !e.register_no || !e.vat_id || !e.datev_mandant_nr);
+  const missingOf = e => e.missing_fields || [];   // computed by the server (name, address, register, GF, St.-Nr./USt-IdNr., IBAN)
+  const incomplete = active.filter(e => missingOf(e).length || !e.datev_mandant_nr);
+  const multi = active.length > 1;   // several companies: nothing is borrowed from 系统设置 → an empty field stays empty on paper
   const noPermit = active.filter(e => e.roles.includes('aueg') && !e.aueg_permit_valid);
   const staffed = active.reduce((a, e) => a + (e.employees || 0), 0), contracts = active.reduce((a, e) => a + (e.contracts || 0), 0);
   const holding = meta.group_structure === 'holding';
@@ -62,11 +64,17 @@ function Entities({ token, meta, user, toast, onTab }) {
     <>
       <ProcessGuide title="集团公司设置的流程" page="集团 › 公司" path="/group" token={token} steps={steps}
         facts={{ 公司数: active.length, 在职员工已归属: staffed, 客户合同: contracts }}
-        warnings={[...incomplete.map(e => `${e.name} 资料不全`), ...noPermit.map(e => `${e.name} 缺派遣许可`)]} />
+        warnings={[...incomplete.map(e => `${e.name} 资料不全：${[...missingOf(e), ...(e.datev_mandant_nr ? [] : ['DATEV 客户号'])].join('、')}`), ...noPermit.map(e => `${e.name} 缺派遣许可`)]} />
       <div className="cb-boxes">{rows.map(e => (
         <div key={e.id} className={`cb-box${e.status !== 'active' ? ' off' : ''}`} style={{ cursor: 'default' }}>
           <div className="cb-box-h"><b>{e.name}</b><span className="mz-muted">{e.code}</span></div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, margin: '6px 0' }}>{e.role_labels.map(l => <span key={l} className="mj-tag">{l}</span>)}</div>
+          {e.status === 'active' && missingOf(e).length > 0 && <div style={{ margin: '0 0 6px' }}>
+            <span className="mj-tag bad" style={{ whiteSpace: 'normal' }} title={multi ? '有多家公司时，系统不会用「系统设置」里的公司资料补空格（那可能是另一家公司的）：这些空着的地方在发票、工资条、信函上就是空的，发票和收据开不出来。' : '只有一家公司时，空着的项目暂时用「系统设置 → 公司」里的资料；以后加第二家公司就不会再补。'}>
+              资料不全：{missingOf(e).join('、')}</span>
+            {isAdmin && <> <button className="mz-link" onClick={() => setEdit(e)}>去补全</button></>}
+            {multi && <div className="mz-muted" style={{ fontSize: 12, marginTop: 2 }}>多家公司时不会借用系统设置里的资料，发票 / 工资条 / 信函上这些项目会是空的</div>}
+          </div>}
           <div className="mz-muted" style={{ fontSize: 12, lineHeight: 1.7 }}>
             {e.address || <span style={{ color: 'var(--rd)' }}>地址未填</span>}<br />
             {e.register_no || <span style={{ color: 'var(--rd)' }}>商业登记未填</span>} · {e.vat_id ? `USt-IdNr. ${e.vat_id}` : <span style={{ color: 'var(--rd)' }}>USt-IdNr. 未填</span>}<br />
@@ -98,7 +106,7 @@ function EntityForm({ data, meta, token, toast, onClose, onSaved }) {
   const save = async () => {
     const body = { ...v, shared_service_fee_monthly: v.shared_service_fee_monthly === '' || v.shared_service_fee_monthly == null ? null : Number(v.shared_service_fee_monthly),
       gewerbesteuer_hebesatz: v.gewerbesteuer_hebesatz ? Number(v.gewerbesteuer_hebesatz) : null, aueg_permit_until: v.aueg_permit_until || null };
-    ['id', 'role_labels', 'aueg_permit_valid', 'employees', 'contracts', 'register', 'created_at', 'updated_at'].forEach(k => delete body[k]);
+    ['id', 'role_labels', 'aueg_permit_valid', 'missing_fields', 'employees', 'contracts', 'register', 'created_at', 'updated_at'].forEach(k => delete body[k]);
     try { await api(v.id ? `${A}/entities/${v.id}` : `${A}/entities`, { method: v.id ? 'PUT' : 'POST', token, body }); toast('已保存', 'ok'); onSaved(); }
     catch (e) { toast(e.message, 'err'); }
   };

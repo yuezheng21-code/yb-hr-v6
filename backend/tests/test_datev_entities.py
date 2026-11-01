@@ -344,5 +344,152 @@ class PayslipLetterheadTests(DatevFixture):
         self.assertEqual(pdf.call_args[0][0]["company_name"], "Global Settings GmbH")
 
 
+class DocumentEntityTests(DatevFixture):
+    """费用与票据 / 现金箱: which GmbH's Buchungsstapel a voucher or a cash box belongs to is chosen in the form;
+    a voucher's company can change while it is a draft, never after it is recorded (its number and booking are that company's)."""
+
+    def doc_body(self, **kw):
+        base = dict(doc_type="expense_voucher", party_name="Bürobedarf", document_date=date(2026, 10, 9), proof_explanation="Kassenbon verloren",
+                    lines=[{"description": "Papier", "qty": 1, "unit_price": 10, "vat_rate": 19}])
+        return F.FinanceDocumentIn(**{**base, **kw})
+
+    def test_document_entity_changes_only_while_draft_and_is_audited(self):
+        from backend.models.audit_log import AuditLog
+        from backend.models.finance import FinanceDocument
+        doc = F.create_finance_document(self.doc_body(entity_id=self.a.id), self.fin, self.db)
+        self.assertEqual(doc["entity_id"], self.a.id)
+        changed = F.update_finance_document(doc["id"], self.doc_body(entity_id=self.b.id), self.fin, self.db)
+        self.assertEqual(changed["entity_id"], self.b.id)
+        log = self.db.query(AuditLog).filter_by(action="finance_document_entity_changed", target_id=str(doc["id"])).one()
+        self.assertIn("Yuan Bo → Rental 579", log.detail)
+        # an older caller that does not send entity_id keeps the company (and writes no audit row)
+        kept = F.update_finance_document(doc["id"], F.FinanceDocumentIn(**self.doc_body().model_dump(exclude={"entity_id"})), self.fin, self.db)
+        self.assertEqual(kept["entity_id"], self.b.id)
+        self.assertEqual(self.db.query(AuditLog).filter_by(action="finance_document_entity_changed").count(), 1)
+        # only an active company
+        closed = LegalEntity(code="CDW", name="CDW Projekt GmbH", status="closed")
+        self.db.add(closed)
+        self.db.commit()
+        for bad in (closed.id, 999):
+            with self.assertRaises(HTTPException) as refused:
+                F.update_finance_document(doc["id"], self.doc_body(entity_id=bad), self.fin, self.db)
+            self.assertEqual(refused.exception.status_code, 404)
+            with self.assertRaises(HTTPException):
+                F.create_finance_document(self.doc_body(entity_id=bad), self.fin, self.db)
+        self.assertEqual(self.db.get(FinanceDocument, doc["id"]).entity_id, self.b.id)
+        # recorded: the company is fixed
+        self.db.get(FinanceDocument, doc["id"]).status = "recorded"
+        self.db.commit()
+        with self.assertRaises(HTTPException) as locked:
+            F.update_finance_document(doc["id"], self.doc_body(entity_id=self.a.id), self.fin, self.db)
+        self.assertEqual((locked.exception.status_code, locked.exception.detail), (409, "已入账的票据不能改公司"))
+        with self.assertRaises(HTTPException) as other:  # other edits of a recorded voucher: refused as before
+            F.update_finance_document(doc["id"], self.doc_body(entity_id=self.b.id), self.fin, self.db)
+        self.assertEqual(other.exception.status_code, 400)
+        self.assertEqual(self.db.get(FinanceDocument, doc["id"]).entity_id, self.b.id)
+
+    def test_draft_without_company_gets_one_and_lands_in_that_buchungsstapel(self):
+        from backend.models.finance import FinanceDocument
+        self.settings["datev_finance_mappings"] = [{"doc_type": "expense_voucher", "direction": "payable",
+                                                    "tax_treatment": "standard", "vat_rate": 19, "account": "4900", "bu": "9"}]
+        doc = F.create_finance_document(self.doc_body(), self.fin, self.db)
+        self.assertIsNone(doc["entity_id"])
+        F.update_finance_document(doc["id"], self.doc_body(entity_id=self.b.id), self.fin, self.db)
+        item = self.db.get(FinanceDocument, doc["id"])
+        item.status, item.document_no = "recorded", "EX-2026-00001"
+        self.db.commit()
+        self.assertIn("EX-2026-00001", self.body(self.buchungsstapel(self.b.id)))
+        self.assertNotIn("EX-2026-00001", self.body(self.buchungsstapel(self.a.id)))
+
+    def test_cash_box_company_is_validated_and_fixed_once_it_has_entries(self):
+        from backend.models.cash import CashEntry
+        from backend.routers import cash as R
+        with self.assertRaises(HTTPException) as unknown:
+            R.create_box(R.BoxIn(code="KX", name="Kasse X", entity_id=999), self.fin, self.db)
+        self.assertEqual(unknown.exception.status_code, 404)
+        box = R.create_box(R.BoxIn(code="KU", name="Kasse ohne Firma", datev_account="1000", opening_date=date(2026, 1, 1)), self.fin, self.db)
+        self.assertIsNone(box["entity_id"])
+        self.db.add(CashEntry(box_id=box["id"], seq=1, entry_no="KB-KU-00001", entry_date=date(2026, 10, 8), direction="out",
+                              amount=10, category="expense", description="Porto"))
+        self.db.commit()
+        # a box without a company may get one (its entries then go into that company's export) …
+        self.assertEqual(R.update_box(box["id"], R.BoxUpdate(entity_id=self.a.id), self.fin, self.db)["entity_id"], self.a.id)
+        self.assertEqual(R.update_box(box["id"], R.BoxUpdate(entity_id=self.a.id, name="Kasse A"), self.fin, self.db)["entity_id"], self.a.id)
+        # … but booked cash never moves to another company's books
+        with self.assertRaises(HTTPException) as moved:
+            R.update_box(box["id"], R.BoxUpdate(entity_id=self.b.id), self.fin, self.db)
+        self.assertEqual(moved.exception.status_code, 409)
+        empty = R.create_box(R.BoxIn(code="KB", name="Kasse B", entity_id=self.a.id), self.fin, self.db)
+        self.assertEqual(R.update_box(empty["id"], R.BoxUpdate(entity_id=self.b.id), self.fin, self.db)["entity_id"], self.b.id)
+
+
+class ImportStatutoryTests(DatevFixture):
+    """工资核算结果导入: PNRs repeat between the companies (each its own DATEV Mandant), so the file is imported for one
+    company and only matches its employees; a PNR that still maps to two people is reported, never guessed."""
+
+    def setUp(self):
+        super().setUp()
+        # Bea in Rental 579 has the same DATEV PNR as Anna in Yuan Bo; two Yuan Bo people share PNR 555 by mistake
+        self.twin = Employee(emp_no="B2", name="Bea B", hourly_rate=15, status="active", source_type="own", datev_pnr="101", entity_id=self.b.id)
+        self.dup1 = Employee(emp_no="A3", name="Arne A", hourly_rate=15, status="active", source_type="own", datev_pnr="555", entity_id=self.a.id)
+        self.dup2 = Employee(emp_no="A4", name="Alma A", hourly_rate=15, status="active", source_type="own", datev_pnr="555", entity_id=self.a.id)
+        self.db.add_all([self.twin, self.dup1, self.dup2])
+        self.db.commit()
+        self.slips = {}
+        for emp in (self.ea, self.eb, self.eu, self.twin, self.dup1, self.dup2):
+            s = Payslip(slip_no=f"LA-{emp.emp_no}", period=PERIOD, employee_id=emp.id, emp_no=emp.emp_no, emp_name=emp.name,
+                        earnings='[{"label": "Grundlohn", "qty": 8, "unit": "Std.", "rate": 15, "amount": 1000}]',
+                        statutory="{}", other_deductions="[]", gross=1000, net=1000, payout=1000, status="draft")
+            self.db.add(s)
+            self.slips[emp.emp_no] = s
+        self.db.commit()
+
+    def run_import(self, csv_text, entity_id):
+        import asyncio
+        from fastapi import UploadFile
+        upload = UploadFile(io.BytesIO(csv_text.encode("utf-8")), filename="abrechnung.csv")
+        return asyncio.run(F.import_statutory(PERIOD, upload, entity_id, self.hr, self.db))
+
+    def lst(self, emp_no):
+        self.db.refresh(self.slips[emp_no])
+        import json
+        return json.loads(self.slips[emp_no].statutory or "{}").get("lst")
+
+    def test_several_companies_need_a_company(self):
+        with self.assertRaises(HTTPException) as refused:
+            self.run_import("pnr;lst\n101;100\n", None)
+        self.assertEqual((refused.exception.status_code, refused.exception.detail), (400, F.DATEV_PICK_ENTITY))
+        self.assertIsNone(self.lst("A1"))
+
+    def test_pnr_matches_only_the_chosen_company(self):
+        out = self.run_import("pnr;lst;kv\n101;100,50;50\n201;10;5\n", self.a.id)
+        self.assertEqual((out["matched"], out["unmatched"], out["ambiguous"], out["entity_code"]), (1, ["201"], [], "YUANBO"))
+        self.assertEqual(self.lst("A1"), 100.5)
+        self.assertIsNone(self.lst("B2"))  # same PNR, other company: untouched
+        self.assertIsNone(self.lst("B1"))
+        out_b = self.run_import("pnr;lst\n101;20\n201;30\n", self.b.id)
+        self.assertEqual((out_b["matched"], out_b["unmatched"]), (2, []))
+        self.assertEqual((self.lst("B2"), self.lst("B1"), self.lst("A1")), (20.0, 30.0, 100.5))
+
+    def test_ambiguous_pnr_is_reported_and_never_applied_emp_no_still_works(self):
+        out = self.run_import("pnr;emp_no;lst\n555;;99\n;A3;11\n;B1;12\n", self.a.id)
+        self.assertEqual(out["ambiguous"], ["555"])
+        self.assertEqual(out["matched"], 1)       # A3 by emp_no
+        self.assertEqual(out["unmatched"], ["B1"])  # emp_no of another company's employee
+        self.assertEqual(self.lst("A3"), 11.0)
+        self.assertIsNone(self.lst("A4"))
+        self.assertIsNone(self.lst("B1"))
+        self.db.refresh(self.slips["A4"])
+        self.assertEqual(self.slips["A4"].statutory_source or "none", "none")
+
+    def test_one_active_company_needs_no_choice_and_ignores_the_closed_one(self):
+        self.b.status = "closed"
+        self.db.commit()
+        out = self.run_import("pnr;lst\n101;7\n301;8\n", None)
+        self.assertEqual((out["matched"], out["ambiguous"]), (2, []))  # Anna (Yuan Bo) and Uwe (no company yet)
+        self.assertEqual((self.lst("A1"), self.lst("U1")), (7.0, 8.0))
+        self.assertIsNone(self.lst("B2"))
+
+
 if __name__ == "__main__":
     unittest.main()

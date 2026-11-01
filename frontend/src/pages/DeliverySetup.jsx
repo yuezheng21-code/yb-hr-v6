@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../services/api.js';
 import { Loading } from '../components/Spinner.jsx';
 import ProcessGuide from '../components/ProcessGuide.jsx';
@@ -109,6 +109,215 @@ function DataTable({ columns, rows, onSelect, empty }) {
   );
 }
 
+// ── 价格：工作包的分版本价格（客户单价 / 员工工资 / 分包价 / 推荐佣金），每一版「从某日起」生效 ──
+const RATE_KINDS = [
+  ['customer_receivable', '客户单价（应收）'],
+  ['employee_payable', '员工工资'],
+  ['subcontractor_payable', '分包价'],
+  ['referral_commission', '推荐佣金'],
+];
+const RATE_BASES = [['hour', '每小时'], ['piece', '每件'], ['container', '每柜'], ['shift', '每班'], ['day', '每天'], ['fixed', '固定']];
+const WAGE_MODELS = [['hourly', '按小时'], ['piece', '计件'], ['guaranteed_piece', '计件 + 保底时薪'], ['hourly_plus_piece', '小时 + 计件奖励']];
+const RATE_STATE_TAG = { current: 'ok', upcoming: 'warn' };
+const eur = v => (v == null || v === '' ? '—' : Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) + ' €');
+const basisText = r => r.basis_label + (r.rate_basis === 'piece' && r.unit_code ? `（${r.unit_code}）` : '');
+const blankRate = info => ({
+  rate_kind: 'customer_receivable', rate_basis: info?.shortfall_price?.basis || 'hour', rate_amount: '',
+  effective_from: today(), effective_until: '', unit_code: info?.package?.min_volume_unit || '',
+  wage_model: '', guaranteed_hourly_floor: '', currency: 'EUR',
+});
+
+function EndRateControl({ rate, ending, setEnding, onEnd, saving }) {
+  if (ending?.id === rate.id) {
+    return (
+      <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12, color: 'var(--tx2)' }}>最后有效日</span>
+        <input type="date" style={{ ...fieldStyle, minHeight: 32, width: 150, padding: '4px 8px' }} value={ending.date}
+          onChange={e => setEnding({ id: rate.id, date: e.target.value })} />
+        <button type="button" style={{ ...secondaryStyle, minHeight: 30 }} disabled={saving || !ending.date} onClick={() => onEnd(rate, ending.date)}>确认结束</button>
+        <button type="button" style={{ ...secondaryStyle, minHeight: 30 }} onClick={() => setEnding(null)}>取消</button>
+      </span>
+    );
+  }
+  const start = dateText(rate.effective_from);
+  const suggestion = dateText(rate.effective_until) || (today() > start ? today() : start);
+  return <button type="button" style={{ ...secondaryStyle, minHeight: 30 }} onClick={() => setEnding({ id: rate.id, date: suggestion })}>结束这一版</button>;
+}
+
+function PackageRates({ token, packageId, onClose }) {
+  const [info, setInfo] = useState(null);
+  const [form, setForm] = useState(blankRate(null));
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [ending, setEnding] = useState(null);
+
+  async function load(resetForm = false) {
+    try {
+      const result = await api(`/api/v1/delivery/packages/${packageId}/rates`, { token });
+      setInfo(result);
+      if (resetForm) setForm(blankRate(result));
+      setError('');
+    } catch (err) {
+      setError(err.message || '读取价格失败');
+    }
+  }
+  useEffect(() => { setInfo(null); setNotice(''); setEnding(null); load(true); }, [packageId, token]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function submit(event) {
+    event.preventDefault();
+    if (form.rate_amount === '' || Number.isNaN(Number(form.rate_amount))) { setError('请填金额（数字，例如 28.50）'); return; }
+    const isWage = form.rate_kind === 'employee_payable';
+    const body = {
+      rate_kind: form.rate_kind, rate_basis: form.rate_basis, rate_amount: Number(form.rate_amount),
+      effective_from: form.effective_from, effective_until: form.effective_until || null,
+      unit_code: form.rate_basis === 'piece' ? (form.unit_code.trim() || null) : null,
+      currency: form.currency || 'EUR',
+      wage_model: isWage ? (form.wage_model || null) : null,
+      guaranteed_hourly_floor: isWage && form.guaranteed_hourly_floor !== '' ? Number(form.guaranteed_hourly_floor) : null,
+    };
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      const out = await api(`/api/v1/delivery/packages/${packageId}/rates`, { method: 'POST', token, body });
+      const closed = (out.closed || []).map(c => dateText(c.effective_until));
+      setNotice('新价格已保存，从 ' + dateText(out.rate.effective_from) + ' 起生效'
+        + (closed.length ? `；上一版已自动结束到 ${closed.join('、')}` : '')
+        + ((out.warnings || []).length ? '。注意：' + out.warnings.join('；') : ''));
+      await load(true);
+    } catch (err) {
+      setError(err.message || '价格保存失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function endRate(rate, until) {
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      await api(`/api/v1/delivery/rates/${rate.id}/end`, { method: 'POST', token, body: { effective_until: until } });
+      setEnding(null);
+      setNotice(`「${rate.kind_label} · ${basisText(rate)}」${eur(rate.rate_amount)} 最后有效到 ${until}`);
+      await load();
+    } catch (err) {
+      setError(err.message || '结束价格失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const boxStyle = { border: '1px solid var(--bd)', borderRadius: 14, padding: 16, margin: '0 0 16px', background: 'var(--bg)' };
+  if (!info) return <div style={boxStyle}>{error ? <span role="alert" style={{ color: '#a43521' }}>{error}</span> : '读取价格…'}</div>;
+  const rates = info.rates || [];
+  const live = rates.filter(r => r.state === 'current' || r.state === 'upcoming');
+  const m = info.margin || {};
+  const factor = Number(info.employer_cost_factor || 0).toLocaleString('de-DE', { maximumFractionDigits: 4 });
+  const isWage = form.rate_kind === 'employee_payable';
+  const pkgUnit = info.package.min_volume_unit || '';
+  const canEnd = r => info.can_write && r.status === 'active' && (r.state === 'current' || r.state === 'upcoming');
+  const endProps = { ending, setEnding, onEnd: endRate, saving };
+
+  return (
+    <div style={boxStyle}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        <div>
+          <h3 style={{ margin: '0 0 4px', fontSize: 16, color: 'var(--tx)' }}>价格 · {info.package.package_no} {info.package.name}</h3>
+          <p style={{ margin: 0, color: 'var(--tx2)', fontSize: 12 }}>每种价格按「从某日起」分版本保存：录新价格时，同一种价格的上一版自动结束到前一天，历史价格不会被改写。</p>
+        </div>
+        <button type="button" style={secondaryStyle} onClick={onClose}>关闭价格</button>
+      </div>
+      {error && <div role="alert" style={{ color: '#a43521', margin: '10px 0 0', fontSize: 13 }}>{error}</div>}
+      {notice && <div role="status" style={{ color: '#257044', margin: '10px 0 0', fontSize: 13 }}>{notice}</div>}
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, margin: '14px 0' }}>
+        {RATE_KINDS.map(([kind, label]) => {
+          const rows = live.filter(r => r.rate_kind === kind);
+          return (
+            <div key={kind} style={{ border: '1px solid var(--bd)', borderRadius: 12, padding: 12, background: 'var(--bg2)' }}>
+              <div style={{ fontSize: 12, color: 'var(--tx2)', fontWeight: 700, marginBottom: 6 }}>{label}</div>
+              {rows.length === 0 ? <div style={{ color: 'var(--tx3)', fontSize: 13 }}>还没有</div> : rows.map(r => (
+                <div key={r.id} style={{ padding: '6px 0', borderTop: '1px dashed var(--bd)' }}>
+                  <div><b style={{ fontSize: 16, color: 'var(--tx)' }}>{eur(r.rate_amount)}</b> <span style={{ color: 'var(--tx2)', fontSize: 13 }}>{basisText(r)}</span>{' '}
+                    <span className={'mj-tag ' + (RATE_STATE_TAG[r.state] || '')}>{r.state_label}</span></div>
+                  <div style={{ fontSize: 12, color: 'var(--tx2)' }}>
+                    {dateText(r.effective_from)} 起{r.effective_until ? `，到 ${dateText(r.effective_until)}` : '，长期'}
+                    {r.wage_model_label ? ' · ' + r.wage_model_label : ''}
+                    {r.guaranteed_hourly_floor != null ? ` · 保底 ${eur(r.guaranteed_hourly_floor)} / 小时` : ''}
+                    {r.operation_code ? ' · 作业 ' + r.operation_code : ''}
+                  </div>
+                  {r.warning && <div style={{ fontSize: 12, color: '#a43521', marginTop: 3 }}>{r.warning}</div>}
+                  {canEnd(r) && <div style={{ marginTop: 5 }}><EndRateControl rate={r} {...endProps} /></div>}
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+
+      <div style={{ border: '1px solid var(--bd)', borderRadius: 12, padding: 12, background: 'var(--bg2)', marginBottom: 10 }}>
+        {m.available ? (
+          <div style={{ fontSize: 14, color: 'var(--tx)' }}>
+            每小时毛利：客户价 {eur(m.customer_rate)} − 员工时薪 {eur(m.hourly_wage)} × 雇主成本系数 {factor} = <b>{eur(m.margin_per_hour)}</b> 毛利 / 小时{' '}
+            {m.loss ? <span className="mj-tag bad">亏本：客户价不够付工资和雇主成本</span>
+              : <span className="mj-tag ok">毛利率 {m.margin_pct == null ? '—' : (m.margin_pct * 100).toLocaleString('de-DE', { maximumFractionDigits: 1 }) + ' %'}</span>}
+          </div>
+        ) : <div style={{ fontSize: 13, color: 'var(--tx2)' }}>每小时毛利：{m.text || '—'}</div>}
+        <div style={{ fontSize: 12, color: 'var(--tx3)', marginTop: 4 }}>
+          雇主成本系数 {factor} = 1 + 社保率 + 年假准备金率 + 病假准备金率（管理员在「系统设置」里改）；按今天（{dateText(info.as_of)}）生效的每小时价格计算。今天的法定最低工资 {eur(info.minimum_wage)} / 小时。
+        </div>
+        {info.shortfall_price && <div style={{ fontSize: 12, color: info.shortfall_price.rate_id ? 'var(--tx2)' : '#a43521', marginTop: 4 }}>{info.shortfall_price.text}</div>}
+      </div>
+
+      {info.can_write && (
+        <form onSubmit={submit} style={{ border: '1px solid var(--bd)', borderRadius: 12, padding: 12, background: 'var(--bg2)', marginBottom: 10 }}>
+          <div style={{ fontWeight: 800, color: 'var(--tx)', marginBottom: 4 }}>新价格（从某日起）</div>
+          <div style={{ fontSize: 12, color: 'var(--tx2)', marginBottom: 10 }}>
+            价格涨了 / 降了：在这里录新的一版，填从哪天起生效。旧的一版会自动结束到前一天，以前月份的月报和账单仍按旧价格算。新价格的开始日必须晚于这种价格最近一版的开始日。
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, alignItems: 'end' }}>
+            <Field label="价格类型"><SelectInput value={form.rate_kind} required onChange={e => setForm({ ...form, rate_kind: e.target.value, wage_model: '', guaranteed_hourly_floor: '', rate_basis: e.target.value === 'employee_payable' ? 'hour' : form.rate_basis })} options={RATE_KINDS} placeholder="选择价格类型" /></Field>
+            <Field label="计价方式"><SelectInput value={form.rate_basis} required onChange={e => setForm({ ...form, rate_basis: e.target.value })} options={RATE_BASES} placeholder="选择计价方式" /></Field>
+            <Field label={`金额（${form.currency || 'EUR'}）`}><TextInput type="number" step="0.01" value={form.rate_amount} required onChange={e => setForm({ ...form, rate_amount: e.target.value })} placeholder="例如 28.50" /></Field>
+            {form.rate_basis === 'piece' && <Field label="计件单位"><TextInput value={form.unit_code} onChange={e => setForm({ ...form, unit_code: e.target.value })} placeholder={pkgUnit || '件 / 箱 / 托'} /></Field>}
+            {isWage && <Field label="工资方式"><SelectInput value={form.wage_model} onChange={e => setForm({ ...form, wage_model: e.target.value })} options={WAGE_MODELS} placeholder="自动（按计价方式）" /></Field>}
+            {isWage && form.rate_basis !== 'hour' && <Field label="保底时薪（€ / 小时，可空）"><TextInput type="number" step="0.01" value={form.guaranteed_hourly_floor} onChange={e => setForm({ ...form, guaranteed_hourly_floor: e.target.value })} placeholder={'至少 ' + eur(info.minimum_wage)} /></Field>}
+            <Field label="从哪天起生效"><TextInput type="date" value={form.effective_from} required onChange={e => setForm({ ...form, effective_from: e.target.value })} /></Field>
+            <Field label="到哪天（可空 = 长期）"><TextInput type="date" value={form.effective_until} onChange={e => setForm({ ...form, effective_until: e.target.value })} /></Field>
+            <button style={primaryStyle} disabled={saving}>{saving ? '保存中…' : '保存新价格'}</button>
+          </div>
+          {form.rate_basis === 'piece' && pkgUnit && form.unit_code.trim() && form.unit_code.trim() !== pkgUnit && form.rate_kind === 'customer_receivable' && (
+            <div style={{ fontSize: 12, color: '#a43521', marginTop: 8 }}>注意：计件单位「{form.unit_code.trim()}」和工作包的承诺量单位「{pkgUnit}」不一样，月报的最低承诺量补差不会用这条价格。</div>
+          )}
+          {isWage && form.rate_basis === 'hour' && <div style={{ fontSize: 12, color: 'var(--tx2)', marginTop: 8 }}>员工时薪不能低于生效当天的法定最低工资（MiLoG，今天是 {eur(info.minimum_wage)} / 小时），否则系统拒绝保存。</div>}
+        </form>
+      )}
+
+      <button type="button" style={secondaryStyle} onClick={() => setShowHistory(!showHistory)}>{showHistory ? '收起历史' : `历史价格（全部 ${rates.length} 版）`}</button>
+      {showHistory && (
+        <div style={{ marginTop: 10 }}>
+          <DataTable
+            columns={[
+              { key: 'kind_label', label: '类型' },
+              { key: 'basis', label: '计价方式', render: basisText },
+              { key: 'rate_amount', label: '金额', render: r => eur(r.rate_amount) },
+              { key: 'period', label: '有效期', render: r => dateText(r.effective_from) + ' — ' + (dateText(r.effective_until) || '长期') },
+              { key: 'state', label: '状态', render: r => <span className={'mj-tag ' + (RATE_STATE_TAG[r.state] || '')}>{r.state_label}</span> },
+              { key: 'created_by', label: '录入人', render: r => (r.created_by || '—') + ' · ' + dateText(r.created_at) },
+              { key: 'actions', label: '操作', render: r => (canEnd(r) ? <EndRateControl rate={r} {...endProps} /> : '—') },
+            ]}
+            rows={rates}
+            empty="还没有价格"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function DeliverySetup({ token, user }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -122,7 +331,13 @@ export default function DeliverySetup({ token, user }) {
   const [packageForm, setPackageForm] = useState(newPackage());
   const [editingContractId, setEditingContractId] = useState(null);
   const [editingPackageId, setEditingPackageId] = useState(null);
+  const [pricePackageId, setPricePackageId] = useState(null);   // 工作包的「价格」面板
+  const priceRef = useRef(null);
   const canWrite = ['admin', 'hr', 'mgr'].includes(user?.role);
+  function openPrices(packageId) {
+    setPricePackageId(packageId);
+    window.setTimeout(() => priceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+  }
 
   async function reload() {
     setLoading(true);
@@ -272,6 +487,7 @@ export default function DeliverySetup({ token, user }) {
       })),
     });
     setEditingPackageId(workPackage.id);
+    setPricePackageId(workPackage.id);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -470,6 +686,9 @@ export default function DeliverySetup({ token, user }) {
             {editingPackageId && <button type="button" style={secondaryStyle} onClick={resetPackage}>取消</button>}
           </div>
         </form>}
+        <div ref={priceRef}>
+          {pricePackageId && <PackageRates token={token} packageId={pricePackageId} onClose={() => setPricePackageId(null)} />}
+        </div>
         <DataTable
           columns={[
             { key: 'package_no', label: '工作包编号' },
@@ -480,9 +699,10 @@ export default function DeliverySetup({ token, user }) {
             { key: 'service_line', label: '服务线' },
             { key: 'period', label: '有效期', render: row => dateText(row.effective_from) + ' — ' + (dateText(row.effective_until) || '长期') },
             { key: 'status', label: '状态', render: row => PACKAGE_STATUS.find(x => x[0] === row.status)?.[1] || row.status },
+            { key: 'prices', label: '价格', render: row => <button type="button" style={{ ...secondaryStyle, minHeight: 30 }} onClick={event => { event.stopPropagation(); openPrices(row.id); }}>{pricePackageId === row.id ? '价格（已打开）' : '价格'}</button> },
           ]}
           rows={workPackages}
-          onSelect={canWrite ? editPackage : undefined}
+          onSelect={canWrite ? editPackage : row => openPrices(row.id)}
           empty="还没有工作包"
         />
       </section>

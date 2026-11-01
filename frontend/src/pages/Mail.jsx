@@ -107,10 +107,19 @@ function Compose({ token, meta, toast, onSent }) {
 }
 
 function Outbox({ token, toast }) {
+  const [params, setParams] = useSearchParams();   // ?tab=outbox&open=<id> from 往来记录 / 待办中心: open that mail
+  const want = Number(params.get('open')) || null;
   const [rows, setRows] = useState(null);
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(null);
   useEffect(() => { const t = setTimeout(() => api(`${A}/outbox?q=${encodeURIComponent(q)}`, { token }).then(setRows).catch(e => toast(e.message, 'err')), q ? 300 : 0); return () => clearTimeout(t); }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!want || !rows) return;
+    const hit = rows.find(m => m.id === want);
+    if (hit) setOpen(hit);
+    else if (!q) toast(`找不到这封已发送的邮件（#${want}）：可能不是你能看的部门邮箱发的，或不在最近 200 封里`, 'err');
+    setParams(p => { const n = new URLSearchParams(p); n.delete('open'); return n; }, { replace: true });
+  }, [rows, want]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="mz-card">
       <div className="cb-actions"><input className="mz-input" placeholder="搜主题、收件人、关联…" value={q} onChange={e => setQ(e.target.value)} style={{ width: 260 }} /></div>
@@ -134,8 +143,16 @@ function Outbox({ token, toast }) {
 const BLANK_LETTER = { recipient_name: '', recipient_address: '', country: 'DE', subject: '', kind: 'einschreiben_einwurf', provider: 'manual', attachment: '', requires_wet_signature: false, notes: '' };
 
 function Letters({ token, meta, toast }) {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const [rows, setRows] = useState(null);
+  const [view, setView] = useState(null);   // the letter whose detail is open (?tab=letters&open=<id> from 往来记录 / 待办中心)
+  const want = Number(params.get('open')) || null;
+  useEffect(() => {
+    if (!want || !rows) return;
+    const hit = rows.find(l => l.id === want);
+    if (hit) setView(hit); else toast(`找不到这封信函（#${want}）：可能不在最近 300 封里`, 'err');
+    setParams(p => { const n = new URLSearchParams(p); n.delete('open'); return n; }, { replace: true });
+  }, [rows, want]); // eslint-disable-line react-hooks/exhaustive-deps
   // 模板页「生成并建信函」跳过来：?new=1&attach=document:12&recipient_name=…&recipient_address=…&subject=…&wet=1（解约 / 警告默认亲笔签名原件）
   const [form, setForm] = useState(() => (params.get('new') === '1' ? { ...BLANK_LETTER, recipient_name: params.get('recipient_name') || '', recipient_address: params.get('recipient_address') || '', subject: params.get('subject') || '',
     attachment: refsFromParams(params)[0] || '', _label: params.get('attach_name') || '', requires_wet_signature: params.get('wet') === '1',
@@ -162,7 +179,7 @@ function Letters({ token, meta, toast }) {
           <div className="mz-scroll" style={{ marginTop: 10 }}><table className="ws-t" style={{ width: '100%' }}>
             <thead><tr><th>编号</th><th>收件人</th><th>主题</th><th>方式</th><th>状态</th><th>单号</th><th>回执</th><th>创建</th><th /></tr></thead>
             <tbody>{rows.map(l => <tr key={l.id}>
-              <td className="mz-muted">{l.letter_no}</td><td style={{ whiteSpace: 'normal' }}>{l.recipient_name}<div className="mz-muted" style={{ whiteSpace: 'pre-line' }}>{l.recipient_address}</div></td>
+              <td><button type="button" className="mz-link" title="看详情" onClick={() => setView(l)}>{l.letter_no}</button></td><td style={{ whiteSpace: 'normal' }}>{l.recipient_name}<div className="mz-muted" style={{ whiteSpace: 'pre-line' }}>{l.recipient_address}</div></td>
               <td style={{ whiteSpace: 'normal' }}>{l.subject}{l.requires_wet_signature && <div className="mj-tag warn">亲笔签名原件</div>}</td><td>{l.kind_label}<div className="mz-muted">{meta.providers[l.provider]?.label.split('（')[0]}</div></td>
               <td><span className={`mj-tag ${l.status === 'delivered' ? 'ok' : l.status === 'returned' || l.status === 'failed' ? 'bad' : ''}`}>{meta.letter_statuses[l.status]}</span></td>
               <td className="mz-muted">{l.tracking_no || '—'}</td><td>{l.proof_file_id ? <button className="mz-btn mz-btn-s" onClick={() => openFile(`${A}/letters/${l.id}/file?proof=true`, token).catch(e => toast(e.message, 'err'))}>看回执</button> : '—'}</td>
@@ -185,6 +202,24 @@ function Letters({ token, meta, toast }) {
             <input className="mz-input" style={{ width: 200 }} placeholder="或 invoice:123" value={form.attachment} onChange={e => setForm(p => ({ ...p, attachment: e.target.value }))} />{form._label && <span className="mj-tag ok">{form._label}</span>}</div></label>
           <label className="cb-wide" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><input type="checkbox" checked={form.requires_wet_signature} onChange={e => setForm(p => ({ ...p, requires_wet_signature: e.target.checked }))} />需要亲笔签名原件（解约、合同、Abmahnung 建议勾选）——只能自己寄 / 专人送达{form.requires_wet_signature && form.attachment && <span className="mz-muted">：先打印 PDF 签字，再寄出</span>}</label>
           <label className="cb-wide">备注<input className="mz-input" value={form.notes} onChange={e => setForm(p => ({ ...p, notes: e.target.value }))} /></label>
+        </div>
+      </Modal>}
+      {view && <Modal title={`${view.letter_no} · ${view.subject}`} onClose={() => setView(null)} wide
+        footer={<>{view.file_id && <button className="mz-btn" onClick={() => openFile(`${A}/letters/${view.id}/file`, token).catch(e => toast(e.message, 'err'))}>PDF</button>}
+          {view.proof_file_id && <button className="mz-btn" onClick={() => openFile(`${A}/letters/${view.id}/file?proof=true`, token).catch(e => toast(e.message, 'err'))}>看回执</button>}
+          {view.status === 'draft' && <button className="mz-btn mz-btn-p" onClick={() => { dispatch(view); setView(null); }}>交寄</button>}
+          {view.status !== 'draft' && <button className="mz-btn mz-btn-p" onClick={() => { setTrack(view); setView(null); }}>登记单号 / 回执</button>}
+          <button className="mz-btn" onClick={() => setView(null)}>关闭</button></>}>
+        <div className="mz-muted" style={{ lineHeight: 1.8 }}>
+          <div>收件人：<b data-no-i18n>{view.recipient_name}</b>（{view.country}）</div>
+          <div style={{ whiteSpace: 'pre-line' }} data-no-i18n>{view.recipient_address}</div>
+          <div>方式：{view.kind_label} · {meta.providers[view.provider]?.label.split('（')[0] || view.provider}{view.requires_wet_signature && <> · <span className="mj-tag warn">亲笔签名原件</span></>}</div>
+          <div>状态：<span className={`mj-tag ${view.status === 'delivered' ? 'ok' : view.status === 'returned' || view.status === 'failed' ? 'bad' : ''}`}>{meta.letter_statuses[view.status]}</span>
+            {' '}· 单号 {view.tracking_no || '—'}{view.cost_cents != null ? ` · 邮资 €${(view.cost_cents / 100).toFixed(2)}` : ''}</div>
+          <div>创建 {de(view.created_at)}{view.created_by ? ` · ${view.created_by}` : ''} · 交寄 {de(view.sent_at)} · 送达 {de(view.delivered_at)}</div>
+          {view.related_label && <div>关联：{view.related_label}</div>}
+          {view.notes && <div style={{ whiteSpace: 'pre-wrap' }}>备注：{view.notes}</div>}
+          {!view.file_id && <div>系统里没有这封信的 PDF（原件是线下准备的）</div>}
         </div>
       </Modal>}
       {track && <Modal title={`${track.letter_no} 登记`} onClose={() => setTrack(null)} footer={<><button className="mz-btn" onClick={() => setTrack(null)}>取消</button><button className="mz-btn mz-btn-p" onClick={async () => { try { await api(`${A}/letters/${track.id}`, { method: 'PUT', token, body: { status: track._status || null, tracking_no: track.tracking_no || null, proof_file_id: track._proof || null, notes: track.notes || null, cost_cents: track.cost_cents ?? null } }); toast('已登记', 'ok'); setTrack(null); load(); } catch (e) { toast(e.message, 'err'); } }}>保存</button></>}>

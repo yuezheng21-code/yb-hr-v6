@@ -42,7 +42,13 @@ export default function FinanceDocuments({ token, user }) {
   const [active, setActive] = useState(null);
   const [createForm, setCreateForm] = useState(null);
   const [filter, setFilter] = useState('');
+  const [entityFilter, setEntityFilter] = useState('');   // '' = all · 'none' = 未指定公司 · id
   const canWrite = ['admin', 'fin'].includes(user?.role);
+  // 集团公司: each voucher belongs to one GmbH's DATEV Buchungsstapel; several companies → must be chosen
+  const [entities, setEntities] = useState([]);
+  const activeEntities = entities.filter(e => e.status === 'active');
+  const multiEntity = activeEntities.length > 1;
+  const entityName = id => { const e = entities.find(x => x.id === id); return e ? (e.short_name || e.name) : ''; };
 
   const [cashBoxes, setCashBoxes] = useState([]);
   const load = () => api(`${F}/documents`, { token }).then(setRows).catch(e => toast(e.message, 'err'));
@@ -60,6 +66,7 @@ export default function FinanceDocuments({ token, user }) {
   useEffect(() => {
     load();
     api('/api/v1/cash/boxes', { token }).then(setCashBoxes).catch(() => {});
+    api('/api/v1/group/entities', { token }).then(setEntities).catch(() => {});
     api(`${F}/employee-options`, { token }).then(setEmployees).catch(() => {});
     api(`${F}/invoices`, { token }).then(items => setInvoices(items.filter(x => x.kind === 'invoice' && ['issued', 'paid', 'cancelled'].includes(x.status) && x.document_type !== 'proforma'))).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -73,14 +80,16 @@ export default function FinanceDocuments({ token, user }) {
     setParams(p => { const n = new URLSearchParams(p); n.delete('open'); return n; }, { replace: true });
   }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const shown = useMemo(() => (rows || []).filter(r => !filter || r.doc_type === filter), [rows, filter]);
+  const shown = useMemo(() => (rows || []).filter(r => (!filter || r.doc_type === filter)
+    && (!entityFilter || (entityFilter === 'none' ? !r.entity_id : r.entity_id === Number(entityFilter)))), [rows, filter, entityFilter]);
+  const noEntity = multiEntity ? (rows || []).filter(r => !r.entity_id && r.status !== 'cancelled').length : 0;
   const totals = useMemo(() => ({
     draft: (rows || []).filter(r => r.status === 'draft').length,
     payable: (rows || []).filter(r => ['recorded', 'paid'].includes(r.status) && r.direction === 'payable' && r.status !== 'paid').reduce((a, r) => a + Number(r.gross || 0), 0),
     cash: (rows || []).filter(r => r.doc_type === 'cash_receipt' && r.status === 'recorded').reduce((a, r) => a + Number(r.gross || 0), 0),
   }), [rows]);
 
-  const chooseType = (type) => setCreateForm(newDocument(type));
+  const chooseType = (type) => setCreateForm({ ...newDocument(type), entity_id: activeEntities.length === 1 ? activeEntities[0].id : null });
   if (!rows) return <Loading />;
   const unpaid = rows.filter(r => r.status === 'recorded' && r.direction === 'payable');
   const steps = [
@@ -93,7 +102,8 @@ export default function FinanceDocuments({ token, user }) {
   return (
     <>
       <ProcessGuide title="费用与票据的流程" page="费用与票据" path="/finance?tab=documents" token={token} steps={steps} jamAt={10}
-        facts={{ 凭证总数: rows.length, 草稿: totals.draft, 未付应付: totals.payable, 现金收据累计: totals.cash }} />
+        facts={{ 凭证总数: rows.length, 草稿: totals.draft, 未付应付: totals.payable, 现金收据累计: totals.cash }}
+        warnings={noEntity ? [`${noEntity} 份凭证没选公司，不会进任何一家公司的 DATEV：打开草稿在「公司」里选好再保存`] : []} />
       <div className="mz-grid mz-g3">
         <div className="mz-card"><div className="mz-kpi-l">草稿凭证</div><div className="mz-kpi-v" style={{ fontSize: 22 }}>{totals.draft}</div><div className="mz-kpi-n">登记前可修改</div></div>
         <div className="mz-card"><div className="mz-kpi-l">未付款应付凭证</div><div className="mz-kpi-v" style={{ fontSize: 22 }}>{eur(totals.payable)}</div><div className="mz-kpi-n">供应商、报销及佣金</div></div>
@@ -101,9 +111,16 @@ export default function FinanceDocuments({ token, user }) {
       </div>
       <div className="mz-card" style={{ padding: 12 }}>
         <div className="mz-actions" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-          <select className="mz-select" value={filter} onChange={e => setFilter(e.target.value)} style={{ maxWidth: 280 }}>
-            <option value="">全部凭证类型</option>{Object.entries(TYPES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-          </select>
+          <div className="mz-actions">
+            <select className="mz-select" value={filter} onChange={e => setFilter(e.target.value)} style={{ maxWidth: 280 }}>
+              <option value="">全部凭证类型</option>{Object.entries(TYPES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+            {entities.length > 0 && <select className="mz-select" value={entityFilter} onChange={e => setEntityFilter(e.target.value)} style={{ maxWidth: 220 }}>
+              <option value="">全部公司</option>
+              {entities.map(e => <option key={e.id} value={e.id}>{e.short_name || e.name}{e.status !== 'active' ? '（已停用）' : ''}</option>)}
+              <option value="none">未指定公司{noEntity ? `（${noEntity}）` : ''}</option>
+            </select>}
+          </div>
           <div className="mz-actions">
             <button className="mz-btn" onClick={() => saveFile(`${F}/documents/export.csv`, token, 'Finanzbelege.csv').catch(e => toast(e.message, 'err'))}>导出 CSV</button>
             {canWrite && <button className="mz-btn mz-btn-p" onClick={() => chooseType('expense_voucher')}>新建费用/票据</button>}
@@ -114,10 +131,13 @@ export default function FinanceDocuments({ token, user }) {
       <div className="mz-card" style={{ padding: 0 }}>
         {!shown.length ? <div className="mz-empty">暂无凭证。点击“新建费用/票据”选择模板。</div> : (
           <div className="mz-scroll"><table className="mz-table">
-            <thead><tr><th>凭证号</th><th>类型</th><th>日期</th><th>对方</th><th>原始单号/类别</th><th style={{ textAlign: 'right' }}>净额</th><th style={{ textAlign: 'right' }}>含税</th><th>状态</th><th /></tr></thead>
+            <thead><tr><th>凭证号</th>{entities.length > 0 && <th>公司</th>}<th>类型</th><th>日期</th><th>对方</th><th>原始单号/类别</th><th style={{ textAlign: 'right' }}>净额</th><th style={{ textAlign: 'right' }}>含税</th><th>状态</th><th /></tr></thead>
             <tbody>{shown.map(r => (
               <tr key={r.id} onClick={() => setActive(r)} style={{ cursor: 'pointer' }}>
                 <td className="mz-num">{r.document_no || <span className="mz-muted">草稿 #{r.id}</span>}</td>
+                {entities.length > 0 && <td>{r.entity_id ? entityName(r.entity_id) || `#${r.entity_id}`
+                  : multiEntity ? <span className="mj-tag bad" title="有多家公司时，没选公司的凭证不会进任何一家公司的 DATEV 记账数据。草稿可以打开选公司；已登记的不能再改，请交给税务师手工记到对的公司。">未指定公司（不会进 DATEV）</span>
+                    : <span className="mz-muted">—</span>}</td>}
                 <td>{TYPES[r.doc_type] || r.doc_type}</td>
                 <td className="mz-num">{r.document_date}</td><td>{r.party_name}</td>
                 <td className="mz-muted">{r.source_doc_no || r.category || '—'}</td>
@@ -133,10 +153,11 @@ export default function FinanceDocuments({ token, user }) {
       {createForm && <DocumentDrawer
         title="新建费用/票据草稿" data={createForm} setData={setCreateForm} onClose={() => setCreateForm(null)}
         onSave={true} onRecord={null} canWrite employees={employees} invoices={invoices} refundDocuments={rows || []} token={token} toast={toast}
-        onSaved={doc => { setCreateForm(null); setActive(doc); load(); }} />}
+        entities={entities} onSaved={doc => { setCreateForm(null); setActive(doc); load(); }} />}
       {active && <DocumentDrawer
         key={active.id + '-' + active.status} title={TYPES[active.doc_type] || '财务凭证'} data={active} setData={setActive}
         onClose={() => setActive(null)} onSave={null} onRecord={active.status === 'draft' && canWrite ? async () => {
+          if (multiEntity && !active.entity_id) { toast('先在上面「公司」里选这张票据属于哪家公司，点「保存草稿」，再登记——没有公司的票据不会进任何一家公司的 DATEV', 'err'); return; }
           const cashBox = active.doc_type === 'cash_receipt' ? pickBox(active) : null;
           if (cashBox === undefined) return;
           try { const doc = await api(`${F}/documents/${active.id}/record`, { method: 'POST', token, body: { cash_box_id: cashBox } }); toast(cashBox ? '凭证已登记，现金已记进现金账' : '凭证已登记'); setActive(doc); load(); }
@@ -150,7 +171,8 @@ export default function FinanceDocuments({ token, user }) {
           try { const doc = await api(`${F}/documents/${active.id}/paid`, { method: 'POST', token, body: { paid_at: paidAt, cash_box_id: cashBox } }); toast(cashBox ? '已付款，现金账已扣' : '已登记付款'); setActive(doc); load(); }
           catch (e) { toast(e.message, 'err'); }
         } : null}
-        canWrite={canWrite} employees={employees} invoices={invoices} refundDocuments={rows || []} token={token} toast={toast} onSaved={doc => { setActive(doc); load(); }} />}
+        canWrite={canWrite} employees={employees} invoices={invoices} refundDocuments={rows || []} token={token} toast={toast}
+        entities={entities} onSaved={doc => { setActive(doc); load(); }} />}
     </>
   );
 }
@@ -158,6 +180,7 @@ export default function FinanceDocuments({ token, user }) {
 function cleanPayload(data) {
   return {
     ...data,
+    entity_id: data.entity_id ? Number(data.entity_id) : null,
     employee_id: data.employee_id ? Number(data.employee_id) : null,
     related_invoice_id: data.related_invoice_id ? Number(data.related_invoice_id) : null,
     service_from: data.service_from || null, service_to: data.service_to || null, due_date: data.due_date || null,
@@ -167,12 +190,20 @@ function cleanPayload(data) {
   };
 }
 
-function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay, canWrite, employees, invoices, refundDocuments, token, toast, onSaved }) {
+function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay, canWrite, employees, invoices, refundDocuments, token, toast, onSaved, entities = [] }) {
   const draft = data.status === undefined || data.status === 'draft';
   const [saving, setSaving] = useState(false);
   const items = data.lines || [];
   const [lines, setLines] = useState(items.map(x => ({ ...x })));
-  const [meta, setMeta] = useState({ ...newDocument(data.doc_type), ...data, lines: undefined });
+  const activeEntities = entities.filter(e => e.status === 'active');
+  const multiEntity = activeEntities.length > 1;
+  // exactly one company → it is preselected (also for an old draft without one); several → the user must pick
+  const [meta, setMeta] = useState({ ...newDocument(data.doc_type), ...data, lines: undefined,
+    entity_id: data.entity_id || (draft && activeEntities.length === 1 ? activeEntities[0].id : null) });
+  const onlyEntityId = activeEntities.length === 1 ? activeEntities[0].id : null;
+  useEffect(() => { if (draft && onlyEntityId) setMeta(p => (p.entity_id ? p : { ...p, entity_id: onlyEntityId })); }, [onlyEntityId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const entityOf = id => entities.find(e => e.id === id);
+  const needEntity = draft && multiEntity && !meta.entity_id;
   const taxable = lines.map(l => {
     const net = Math.round((Number(l.qty) || 0) * (Number(l.unit_price) || 0) * 100) / 100;
     const vat = Math.round(net * (Number(l.vat_rate) || 0) / 100 * 100) / 100;
@@ -202,6 +233,7 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
     } catch (e) { toast(e.message, 'err'); }
   };
   const save = async () => {
+    if (needEntity) { toast('请先选「公司」：这张票据是哪家公司的费用 / 收款（有多家公司时必须选，否则不会进 DATEV）', 'err'); return; }
     setSaving(true);
     try {
       const body = cleanPayload({ ...meta, lines });
@@ -220,7 +252,18 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
       <div className="mz-drawer" style={{ width: 820 }}>
         <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{title}</div><div className="mz-muted">{data.document_no || '草稿'} · {data.party_name || '对方信息'}</div></div><button className="mz-link" onClick={onClose}>×</button></div>
         <div className="mz-drawer-b">
+          {!draft && entities.length > 0 && <div className="mz-row" style={{ gap: 8 }}><span className="mz-muted">公司</span>
+            {data.entity_id ? <b>{entityOf(data.entity_id)?.name || `#${data.entity_id}`}</b>
+              : multiEntity ? <span className="mj-tag bad">未指定公司（不会进 DATEV）</span> : <span className="mz-muted">—</span>}</div>}
           {draft && <div className="mz-card" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12 }}>
+            {entities.length > 0 && <div className="mz-field" style={{ gridColumn: '1 / -1' }}><label>公司（这张票据记到哪家公司的账上）{multiEntity && <span style={{ color: 'var(--bad)' }}> *必选</span>}</label>
+              <select className="mz-select" value={meta.entity_id || ''} onChange={e => updateMeta('entity_id', e.target.value ? Number(e.target.value) : null)}
+                style={needEntity ? { borderColor: 'var(--bad)' } : undefined}>
+                <option value="">{multiEntity ? '请选择公司' : '不指定公司'}</option>
+                {activeEntities.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+                {meta.entity_id && !activeEntities.some(e => e.id === meta.entity_id) && <option value={meta.entity_id}>{entityOf(meta.entity_id)?.name || `#${meta.entity_id}`}（已停用）</option>}
+              </select>
+              {needEntity && <div className="mz-hint" style={{ color: 'var(--bad)' }}>有 {activeEntities.length} 家公司，每家公司的账分开交给税务师：没选公司的票据不会进任何一家公司的 DATEV。登记后不能再改公司。</div>}</div>}
             <div className="mz-field" style={{ gridColumn: '1 / -1' }}><label>选择票据模板</label><select className="mz-select" value={meta.doc_type} onChange={e => {
               const type = e.target.value; const wasCash = meta.doc_type === 'cash_receipt'; updateMeta('doc_type', type); updateMeta('direction', type === 'cash_receipt' ? 'receivable' : 'payable');
               if (type === 'cash_receipt') { updateMeta('payment_method', 'cash'); updateMeta('tax_treatment', 'no_vat'); updateMeta('related_invoice_id', null); setLines([initialLine(true)]); }

@@ -11,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import backend.models  # noqa: F401
+import backend.models.admin_workspace  # noqa: F401  (G.statement reads the asset register for vehicle rent: its table must exist)
 from backend.database import Base
 from backend.models.domain import CustomerContract, WorkAssignment, WorkPackage
 from backend.models.employee import Employee
@@ -64,6 +65,56 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(G.invoice_prefix(self.yb, date(2026, 11, 3), "service_invoice"), "YB-RE-2026-")
         self.assertEqual(G.invoice_prefix(self.yb, date(2026, 11, 3), "proforma"), "YB-PF-2026-")
         self.assertEqual(G.invoice_prefix(None, date(2026, 11, 3), "service_invoice"), "RE-2026-")
+
+    def test_company_for_never_fills_from_the_global_settings_with_several_companies(self):
+        """Three active GmbHs: the global company data belongs to none of them in particular, so a company's empty field stays
+        empty — never another GmbH's address, tax number or IBAN on its payslip / invoice / letter."""
+        glob = {**SETTINGS, "company_tax_number": "999/999/99999", "company_vat_id": "DE999", "company_iban": "DE00 GLOBAL",
+                "company_bank": "Globalbank", "company_register": "AG Global HRB 9", "datev_mandant_nr": "9999"}
+        with mock.patch("backend.services.settings_store.get_all", return_value=glob):
+            c = G.company_for(self.db, self.cdw.id)  # CDW: nothing filled in but its name
+            self.assertEqual(c["company_name"], "CDW Projekt GmbH")
+            for key in ("company_address", "company_representative", "company_tax_number", "company_vat_id", "company_iban",
+                        "company_bank", "company_register", "datev_mandant_nr"):
+                self.assertEqual(c[key], "", key)
+            self.assertEqual(c["company_timezone"], "Europe/Berlin")  # non-company settings still come from the settings
+            self.assertEqual(c["entity_code"], "CDW")
+            self.assertIn("公司地址", F._company_missing(c))  # so invoices / receipts of CDW refuse to issue
+            yb = G.company_for(self.db, self.yb.id)
+            self.assertEqual((yb["company_vat_id"], yb["company_tax_number"], yb["company_iban"]), ("DE111", "133/1", ""))
+            self.assertEqual(G.company_for(self.db, None)["company_iban"], "DE00 GLOBAL")  # no company: the global letterhead
+        self.assertEqual(G.missing_fields(self.cdw), ["地址", "商业登记", "总经理", "Steuernummer 或 USt-IdNr.", "IBAN"])
+        self.assertEqual(G.missing_fields(self.yb), ["商业登记", "总经理", "IBAN"])
+
+    def test_company_for_keeps_the_global_fallback_with_one_company(self):
+        self.yb.status = self.cdw.status = "closed"
+        self.db.commit()
+        glob = {**SETTINGS, "company_iban": "DE00 GLOBAL", "company_tax_number": "999/999/99999"}
+        with mock.patch("backend.services.settings_store.get_all", return_value=glob):
+            c = G.company_for(self.db, self.r579.id)
+        self.assertEqual(c["company_address"], "Rentalstr. 2, 40210 Düsseldorf")  # its own data wins
+        self.assertEqual((c["company_representative"], c["company_iban"], c["company_tax_number"]), ("GF", "DE00 GLOBAL", "999/999/99999"))
+        # the global data is the active company's: a closed GmbH next to it does not get it
+        with mock.patch("backend.services.settings_store.get_all", return_value=glob):
+            closed = G.company_for(self.db, self.cdw.id)
+        self.assertEqual((closed["company_representative"], closed["company_iban"], closed["company_address"]), ("", "", ""))
+        self.cdw.status = "active"
+        self.r579.status = self.yb.status = "closed"
+        self.db.commit()
+        with mock.patch("backend.services.settings_store.get_all", return_value=glob):
+            self.assertEqual(G.company_for(self.db, self.cdw.id)["company_iban"], "DE00 GLOBAL")
+
+    def test_group_page_lists_missing_fields_also_for_readers_without_bank_access(self):
+        self.cdw.tax_number = "133/3"  # St.-Nr. is enough; readers do not see it, the server still counts it
+        self.db.commit()
+        hr = User(username="hr", password_hash="x", display_name="HR", role="hr")
+        self.db.add(hr)
+        self.db.commit()
+        rows = {e["code"]: e for e in R.entities(hr, self.db)}
+        self.assertIsNone(rows["CDW"]["tax_number"])
+        self.assertNotIn("Steuernummer 或 USt-IdNr.", rows["CDW"]["missing_fields"])
+        self.assertIn("IBAN", rows["CDW"]["missing_fields"])
+        self.assertEqual(rows["YUANBO"]["missing_fields"], ["商业登记", "总经理", "IBAN"])
 
     def test_contract_model_must_match_company(self):
         self.assertIsNone(G.check_contract_model(self.yb, "werkvertrag"))

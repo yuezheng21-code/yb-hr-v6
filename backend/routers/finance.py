@@ -488,26 +488,36 @@ def _de_float(v) -> float:
 
 
 @router.post("/payslips/import-statutory")
-async def import_statutory(period: str = Query(...), file: UploadFile = File(...), user: User = Depends(get_current_user),
-                           db: Session = Depends(get_db)):
-    """导入工资核算结果（CSV，分号或逗号分隔）：列 pnr 或 emp_no，lst, soli, kist, kv, rv, av, pv。"""
+async def import_statutory(period: str = Query(...), file: UploadFile = File(...),
+                           entity_id: Optional[int] = Query(None, description="集团公司（多家公司时必填：DATEV 人员编号只在一家公司内唯一）"),
+                           user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """导入工资核算结果（CSV，分号或逗号分隔）：列 pnr 或 emp_no，lst, soli, kist, kv, rv, av, pv。
+    Each GmbH is its own DATEV Mandant, so the same PNR can exist in every company: with several companies the file is
+    imported for one company (entity_id, same scope as its LODAS export) and only its employees are matched. A PNR that
+    still maps to more than one employee is reported as ambiguous and never applied (emp_no is unique and always safe)."""
     _need(user, PAYROLL_ROLES)
     _period(period)
+    scope = _datev_scope(db, entity_id)
+    in_scope = _datev_where(scope, Employee.entity_id)
     raw = (await file.read(2 * 1024 * 1024)).decode("utf-8-sig", errors="replace")
     delim = ";" if raw.count(";") >= raw.count(",") else ","
     reader = csv.DictReader(io.StringIO(raw), delimiter=delim)
     alias = {"lohnsteuer": "lst", "solidaritätszuschlag": "soli", "kirchensteuer": "kist", "krankenversicherung": "kv",
              "rentenversicherung": "rv", "arbeitslosenversicherung": "av", "pflegeversicherung": "pv",
              "personalnummer": "pnr", "pers.-nr.": "pnr", "工号": "emp_no"}
-    matched, unmatched, locked = 0, [], 0
+    matched, unmatched, ambiguous, locked = 0, [], [], 0
     for row in reader:
         r = {alias.get((k or "").strip().lower(), (k or "").strip().lower()): (v or "").strip() for k, v in row.items()}
         key = r.get("emp_no") or r.get("pnr")
         emp = None
         if r.get("emp_no"):
-            emp = db.scalar(select(Employee).where(Employee.emp_no == r["emp_no"]))
+            emp = db.scalar(select(Employee).where(Employee.emp_no == r["emp_no"], *in_scope))
         if emp is None and r.get("pnr"):
-            emp = db.scalar(select(Employee).where(Employee.datev_pnr == r["pnr"]))
+            hits = db.scalars(select(Employee).where(Employee.datev_pnr == r["pnr"], *in_scope).limit(2)).all()
+            if len(hits) > 1:  # the same PNR twice in this company (or across companies without one chosen): never guess
+                ambiguous.append(r["pnr"])
+                continue
+            emp = hits[0] if hits else None
         s = db.scalar(select(Payslip).where(Payslip.period == period, Payslip.employee_id == emp.id)) if emp else None
         if s is None:
             unmatched.append(key)
@@ -525,7 +535,8 @@ async def import_statutory(period: str = Query(...), file: UploadFile = File(...
         _recalc(s)
         matched += 1
     db.commit()
-    return {"matched": matched, "unmatched": unmatched, "skipped_issued": locked}
+    return {"matched": matched, "unmatched": unmatched, "ambiguous": ambiguous, "skipped_issued": locked,
+            "entity_id": scope["entity_id"], "entity_code": scope["code"]}
 
 
 @router.get("/payslips/{sid}/pdf")
@@ -1599,6 +1610,17 @@ class FinanceDocumentIn(BaseModel):
     proof_explanation: Optional[str] = Field(None, max_length=1000)
 
 
+def _finance_doc_entity(db: Session, entity_id: Optional[int]):
+    """The group company a voucher is booked for (its DATEV Buchungsstapel): must be an active company; None = not chosen."""
+    if entity_id is None:
+        return None
+    from backend.models.group import LegalEntity
+    entity = db.get(LegalEntity, entity_id)
+    if entity is None or entity.status != "active":
+        raise HTTPException(404, "所选公司不存在或已停用")
+    return entity
+
+
 def _finance_doc_lines(raw_lines: list[dict]) -> tuple[list[dict], float, float, float]:
     if len(raw_lines) > 100:
         raise HTTPException(400, "每张凭证最多 100 行")
@@ -1756,6 +1778,7 @@ def create_finance_document(body: FinanceDocumentIn, user: User = Depends(get_cu
         raise HTTPException(400, "报销凭证必须关联员工")
     if body.related_invoice_id and db.get(Invoice, body.related_invoice_id) is None:
         raise HTTPException(404, "关联客户账单不存在")
+    _finance_doc_entity(db, body.entity_id)
     refund_invoice = _customer_refund_invoice(db, body.related_invoice_id) if body.doc_type == "customer_refund" else None
     lines, net, vat, gross = _finance_doc_lines(body.lines)
     if refund_invoice and vat > 0:
@@ -1797,8 +1820,13 @@ def update_finance_document(doc_id: int, body: FinanceDocumentIn, user: User = D
     item = db.get(FinanceDocument, doc_id)
     if item is None:
         raise HTTPException(404, "财务凭证不存在")
+    # entity_id left out of the body (older callers) keeps the company; sent = the company chosen in the form
+    entity_change = "entity_id" in body.model_fields_set and body.entity_id != item.entity_id
     if item.status != "draft":
+        if entity_change:  # its document number and DATEV booking already belong to this company
+            raise HTTPException(409, "已入账的票据不能改公司")
         raise HTTPException(400, "已登记的凭证不能修改，请按更正流程处理")
+    new_entity = _finance_doc_entity(db, body.entity_id) if entity_change else None
     if body.doc_type not in FINANCE_DOC_TYPES:
         raise HTTPException(400, "不支持的财务凭证模板")
     if body.doc_type == "reimbursement_voucher" and not body.employee_id:
@@ -1825,6 +1853,14 @@ def update_finance_document(doc_id: int, body: FinanceDocumentIn, user: User = D
             setattr(item, key, value)
         item.category = body.category or "客户退款"
     item.lines, item.net, item.vat, item.gross = json.dumps(lines, ensure_ascii=False), net, vat, gross
+    if entity_change:
+        from backend.models.group import LegalEntity
+        old = db.get(LegalEntity, item.entity_id) if item.entity_id else None
+        name = lambda e: (e.short_name or e.name) if e else "未指定"  # noqa: E731
+        db.add(AuditLog(username=user.username, user_display=user.display_name, action="finance_document_entity_changed",
+                        target_table="finance_documents", target_id=str(item.id),
+                        detail=f"草稿 #{item.id} {item.party_name}：公司 {name(old)} → {name(new_entity)}"[:500]))
+        item.entity_id = new_entity.id if new_entity else None
     db.commit()
     return _finance_doc_dict(item, db)
 
