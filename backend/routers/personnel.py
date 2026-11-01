@@ -286,6 +286,17 @@ def _active_contract(db: Session, emp_id: int) -> Optional[EmployeeContract]:
                      .order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc()))
 
 
+def _contract_before(db: Session, emp_id: int, start: date) -> Optional[EmployeeContract]:
+    """The contract a new one starting on ``start`` takes over from (services/contract_coverage: drafts and cancelled
+    versions never count, an amended one only up to its revision): the one in force on the day before ``start``, across
+    a gap the last one in force before it. A contract that starts on ``start`` or later is replaced, not followed."""
+    from backend.services.contract_coverage import contract_on, coverage
+    day = start - timedelta(days=1)
+    covers = coverage(db, emp_id, end=day)
+    last = max((min(x.end or day, day) for x in covers), default=None)
+    return contract_on(covers, last) if last else None
+
+
 def _doc_dict(d: EmployeeDocument, blob: Optional[FileBlob]) -> dict:
     return {**_row(d), "file": blob_meta(blob)}
 
@@ -628,10 +639,12 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
         biz_line=emp.biz_line,
     )
     active_contract = _active_contract(db, emp.id)
+    # the contract in force up to the new start, not one this contract replaces before its first day (cancelled below)
+    previous = _contract_before(db, emp.id, body.start_date)
     training = body.contract_type == "ausbildung"
     # an apprenticeship is paid its allowance and the Übernahme after it sets the first wage (MiLoG floor checked above)
-    if (body.status == "active" and active_contract and not training and active_contract.contract_type != "ausbildung"
-            and body.hourly_rate != emp.hourly_rate):
+    if (body.status == "active" and active_contract and not training
+            and (previous or active_contract).contract_type != "ausbildung" and body.hourly_rate != emp.hourly_rate):
         raise HTTPException(409, "已有生效合同的调薪必须先提交并执行调薪审批")
     data = {**body.model_dump(), **checked}
     data["vacation_days"] = data["vacation_days"] if data["vacation_days"] is not None else round(24 * body.workdays_per_week / 6)
@@ -656,9 +669,9 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
         emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
         emp.join_date = emp.join_date or c.start_date
         emp.status = "active"
-        # coming from a training only when that training takes effect (a cancelled one never paid an allowance)
-        from_training = bool(active_contract and active_contract.contract_type == "ausbildung"
-                             and active_contract.status != "cancelled")
+        # coming from a training only when a training is in force up to the new start (a cancelled one never paid an
+        # allowance; a running one does until the new start even when its signed-ahead follow-up is replaced)
+        from_training = bool(previous and previous.contract_type == "ausbildung")
         if (training or from_training) and c.start_date > today:
             # signed ahead: the current contract keeps paying until the start date (§ 17 Abs. 1, § 18 Abs. 1 BBiG);
             # the scheduled HR job (apply_due_contract_pay) switches the pay model on that day

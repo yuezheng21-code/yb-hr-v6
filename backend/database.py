@@ -69,7 +69,7 @@ def _migrate_schema() -> None:
                 "users": [("email", "VARCHAR(254)")],
                 "overtime_monthly_rules": [("settlement", "VARCHAR(20) NOT NULL DEFAULT 'points'")],
                 "clock_events": [("clock_method", "VARCHAR(10)"), ("recorded_by", "VARCHAR(100)")],
-                "work_jobs": [("work_package_id", "INTEGER"), ("package_auto", "BOOLEAN DEFAULT 0")],
+                "work_jobs": [("work_package_id", "INTEGER")],
                 "live_issues": [("employee_id", "INTEGER")],
                 "admin_workflow_requests": [("handlers_json", "TEXT DEFAULT '[]'")],
                 "wms_instances": [("ingest_source_id", "INTEGER")],
@@ -254,7 +254,6 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "clock_events", "recorded_by", "VARCHAR(100)")
         # work_jobs.work_package_id — the job's work package (client contract)
         _add_column_if_missing(conn, "work_jobs", "work_package_id", "INTEGER")
-        _add_column_if_missing(conn, "work_jobs", "package_auto", "BOOLEAN DEFAULT FALSE")   # package picked at WMS ingest
         _add_column_if_missing(conn, "live_issues", "employee_id", "INTEGER")
         # admin_workflow_requests.handlers_json — the named people of the current stage (JSON list of usernames)
         _add_column_if_missing(conn, "admin_workflow_requests", "handlers_json", "TEXT DEFAULT '[]'")

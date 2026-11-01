@@ -205,59 +205,39 @@ class LiveWorkTests(unittest.TestCase):
         self.db.refresh(row)
         self.assertEqual(row.status, "done")
 
-    def test_wms_job_gets_the_package_only_when_the_client_picks_one_of_several(self):
-        """Regression: WMS jobs never got a work_package_id, so at a site with several packages every minimum-volume
-        shortfall stayed blocked. At a site with several packages valid that day a pushed job gets the client's one
-        active package (the source names the client); without a client, with several or a paused one besides, it stays
-        unlinked (never a guess). Regression: at a site with one package it is not linked either (see
-        test_wms_job_at_a_site_with_one_package_stays_open_to_site_staff)."""
+    def test_wms_job_is_never_linked_to_a_package_and_carries_its_client(self):
+        """Regression (workers locked out, wrong package): ingest linked a pushed job to the client's one active package
+        of the push day — at a site with several packages the job then needed a placement (驻场编制) on it, so unplaced
+        site staff could not see, start or be assigned to it, and the push-day package need not count on the day the job
+        is worked. A pushed job is never linked now; it carries the client (the operation type's, else the source's)
+        and the SLA month attributes it by client and day (test_sla_wms)."""
         from backend.models.operation import IngestSource
         from backend.routers.operations import _hash_key
         src = IngestSource(name="Segen WMS", system="wms", key_prefix="k", key_hash=_hash_key("wms-key-123"),
-                           default_warehouse="W1", enabled=True, scopes="ops:write")
+                           default_warehouse="W1", default_client="Kunde WP-B", enabled=True, scopes="ops:write")
         self.db.add(src)
+        for no in ("WP-A", "WP-B"):   # two active packages at the site, nobody is placed on them
+            self._package(no, "W1", []).status = "active"
+        self.op.client = None
         self.db.commit()
         refs = iter(range(1, 100))
 
-        def push():
-            """A new WMS job pushed now; its package."""
+        def push(**extra):
+            """A new WMS job pushed now."""
             ref = f"wms:W1:wave:{next(refs)}"
-            self.assertEqual(wj.ingest_jobs({"jobs": [{"external_ref": ref, "title": "波次拣货", "unit": "件"}]}, "wms-key-123", self.db)["created"], 1)
-            return self.db.scalar(select(WorkJob).where(WorkJob.external_ref == ref)).work_package_id
+            row = {"external_ref": ref, "title": "波次拣货", "unit": "件", **extra}
+            self.assertEqual(wj.ingest_jobs({"jobs": [row]}, "wms-key-123", self.db)["created"], 1)
+            return self.db.scalar(select(WorkJob).where(WorkJob.external_ref == ref))
 
-        self.assertIsNone(push())   # no package at the site
-        a = self._package("WP-A", "W1", [])
-        later = self._package("WP-LATER", "W1", [])
-        later.effective_from = FROZEN_DAY + timedelta(days=1)   # not valid today
-        elsewhere = self._package("WP-W2", "W2", [])
+        job = push()
+        self.assertEqual((job.work_package_id, job.client), (None, "Kunde WP-B"))   # the source names the client: no link
+        self.scan(self.u1)
+        self.assertIn(job.id, [j["id"] for j in wj.my_jobs(self.u1, self.db)["jobs"]])
+        self.assertEqual(wj.start(job.id, self.u1, self.db)["status"], "in_progress")
+        self.assertIn("Ben", [m["name"] for m in wj.assign(job.id, wj.AssignIn(employee_ids=[self.e2.id]), self.mgr, self.db)["members"]])
+        self.op.client = "Kunde WP-A"   # the operation type's client wins over the source's
         self.db.commit()
-        self.assertIsNone(push())   # draft packages only: none is active
-        a.status = later.status = elsewhere.status = "active"
-        src.default_client = "Kunde WP-A"
-        self.db.commit()
-        self.assertIsNone(push())   # WP-A is the site's only package today (WP-LATER starts tomorrow, WP-W2 is another site)
-        b = self._package("WP-B", "W1", [])
-        b.status = "active"
-        src.default_client = None
-        self.db.commit()
-        self.assertIsNone(push())   # two active packages: the site manager links it in 现场派工
-        src.default_client = "Kunde WP-B"   # the source names the client: its one package
-        self.db.commit()
-        self.assertEqual(push(), b.id)
-        first = self.db.scalar(select(WorkJob).where(WorkJob.work_package_id == b.id))
-        self.assertTrue(first.package_auto)   # picked by the system, not by a person
-        # an existing job keeps its link (a push never moves it)
-        src.default_client = "Kunde WP-A"
-        self.db.commit()
-        wj.ingest_jobs({"jobs": [{"external_ref": first.external_ref, "title": "波次 改", "unit": "件", "done_qty": 5}]}, "wms-key-123", self.db)
-        self.db.refresh(first)
-        self.assertEqual(first.work_package_id, b.id)
-        self.assertEqual(push(), a.id)
-        b.status = "paused"   # a paused package at the site besides the active one: ambiguous
-        self.db.commit()
-        src.default_client = None
-        self.db.commit()
-        self.assertIsNone(push())
+        self.assertEqual((lambda j: (j.work_package_id, j.client))(push(op_code=self.op.code)), (None, "Kunde WP-A"))
 
 
     def _wms_source(self, client=None):
@@ -283,50 +263,35 @@ class LiveWorkTests(unittest.TestCase):
         self.assertIn(row.id, [j["id"] for j in wj.my_jobs(self.u1, self.db)["jobs"]])
         self.assertEqual(wj.start(row.id, self.u1, self.db)["status"], "in_progress")
         self.assertIn("Ben", [m["name"] for m in wj.assign(row.id, wj.AssignIn(employee_ids=[self.e2.id]), self.mgr, self.db)["members"]])
-        self.assertFalse(row.package_auto)
 
-    def test_finishing_moves_an_automatic_package_link_to_the_package_valid_that_day(self):
-        """Regression (over-billing): ingest links a WMS job to the package valid on the day it is pushed, the SLA month
-        counts it on the day it finishes. Pushed on the last day of a contract year and finished the next morning, it
-        stayed on the ended package and was missing from the new package's volume (its minimum-volume shortfall was
-        over-billed). Finishing re-resolves an automatic link for the finish day (audit work_job_auto_relinked); the
-        link stays when someone on the job is not placed on the new package (AÜG separation), and a link made by hand
-        never moves (the SLA report lists those jobs instead)."""
+    def test_finishing_never_links_or_moves_a_package(self):
+        """Regression: ingest linked a WMS job to the package valid on the push day and finishing moved that link to the
+        package valid on the finish day — or left it when someone on the job was not placed there — so the link a
+        job ended with depended on who worked it, and the SLA month still counted it by one day although an hours job
+        is worked across days. Neither happens now: a WMS job pushed on the last day of a contract year and finished
+        the next morning stays unlinked (the SLA month attributes it day by day), a link made by hand never moves."""
         from backend.models.audit_log import AuditLog
         self._wms_source("Kunde WP-A")
         old = self._package("WP-A", "W1", [self.e1.id, self.e2.id])   # this contract year ends today
-        new = self._package("WP-A-2027", "W1", [self.e1.id])           # the same customer's next year: only Ann is placed
+        new = self._package("WP-A-2027", "W1", [self.e1.id])           # the same customer's next year
         other = self._package("WP-C", "W1", [])                        # another customer at the site
         new.customer_id = old.customer_id
         old.effective_until, new.effective_from = FROZEN_DAY, FROZEN_DAY + timedelta(days=1)
         old.status = new.status = other.status = "active"
         self.db.commit()
-        refs = ("wms:W1:unload:1", "wms:W1:unload:2")
-        wj.ingest_jobs({"jobs": [{"external_ref": r, "title": "卸柜", "unit": "箱", "planned_qty": 300} for r in refs]}, "wms-key-123", self.db)
-        ann_job, ben_job = (self.db.scalar(select(WorkJob).where(WorkJob.external_ref == r)) for r in refs)
-        self.assertEqual({j.work_package_id for j in (ann_job, ben_job)}, {old.id})
+        wj.ingest_jobs({"jobs": [{"external_ref": "wms:W1:unload:1", "title": "卸柜", "unit": "箱", "planned_qty": 300}]}, "wms-key-123", self.db)
+        pushed = self.db.scalar(select(WorkJob).where(WorkJob.external_ref == "wms:W1:unload:1"))
         manual = wj.create_job(wj.JobIn(warehouse_code="W1", title="卸柜 手工", work_package_id=old.id), self.mgr, self.db)
         self.scan(self.u1)
-        self.scan(self.u2)
-        wj.start(ann_job.id, self.u1, self.db)
-        wj.start(ben_job.id, self.u2, self.db)
+        wj.start(pushed.id, self.u1, self.db)
         self.clock.set("06:00", FROZEN_DAY + timedelta(days=1))   # the night shift ends in the new contract year
-        wj.ingest_jobs({"jobs": [{"external_ref": refs[0], "title": "卸柜", "unit": "箱", "done_qty": 300, "status": "done"}]},
+        wj.ingest_jobs({"jobs": [{"external_ref": "wms:W1:unload:1", "title": "卸柜", "unit": "箱", "done_qty": 300, "status": "done"}]},
                        "wms-key-123", self.db)
-        wj.finish(ben_job.id, wj.FinishIn(finish_job=True), self.u2, self.db)
         wj.close_job(manual["id"], self.mgr, self.db)
-        for j in (ann_job, ben_job):
-            self.db.refresh(j)
-        self.assertEqual((ann_job.status, ann_job.work_package_id), ("done", new.id))
-        self.assertEqual((ben_job.status, ben_job.work_package_id), ("done", old.id))   # Ben is not placed on WP-A-2027
+        self.db.refresh(pushed)
+        self.assertEqual((pushed.status, pushed.work_package_id, pushed.client), ("done", None, "Kunde WP-A"))
         self.assertEqual(self.db.get(WorkJob, manual["id"]).work_package_id, old.id)    # linked by hand: never moved
-        self.assertEqual((ann_job.package_auto, self.db.get(WorkJob, manual["id"]).package_auto), (True, False))
-        audit = {a.target_id: a for a in self.db.scalars(select(AuditLog).where(AuditLog.target_table == "work_jobs")).all()}
-        self.assertEqual(audit[str(ann_job.id)].action, "work_job_auto_relinked")
-        self.assertIn("WP-A → WP-A-2027", audit[str(ann_job.id)].detail)
-        self.assertEqual(audit[str(ben_job.id)].action, "work_job_auto_relink_skipped")
-        self.assertIn("Ben 没有派驻到 WP-A-2027", audit[str(ben_job.id)].detail)
-        self.assertNotIn(str(manual["id"]), audit)
+        self.assertEqual(self.db.scalars(select(AuditLog).where(AuditLog.action.like("work_job_auto_relink%"))).all(), [])
 
     def test_correcting_the_package_checks_the_placement_of_everyone_on_the_job(self):
         """Regression (AÜG separation): 更正 linked a job to a package without checking that its workers are placed on

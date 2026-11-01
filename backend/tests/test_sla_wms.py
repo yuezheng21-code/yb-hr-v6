@@ -460,25 +460,25 @@ class SlaWmsTests(unittest.TestCase):
         """Regression (over-billing): ingest linked a WMS job to the package valid on the day it was pushed, the SLA month
         counts it on the day it finishes. Pushed 30.04 21:00 (last day of the old contract year) and finished 02.05, it
         stayed on the old package: the new package's May volume missed its 300 boxes (600 instead of 900) and the
-        shortfall draft billed 1000.00 instead of 250.00 EUR, with nothing listed. Finishing re-links an automatic link
-        to the package valid on the finish day."""
+        shortfall draft billed 1000.00 instead of 250.00 EUR, with nothing listed. The job is not linked at all now: it
+        carries the source's client and counts for that customer's one package valid on the finish day, also with
+        another customer's package at the site."""
         from backend.routers import work_jobs as WJ
         tz = WJ.OPERATIONAL_TIMEZONE
-        old = self._last_year_package()
+        self._last_year_package()
         self.db.scalar(select(IngestSource)).default_client = "Amazon EU"   # the source names the client
         for j in self.db.scalars(select(WorkJob)).all():
             j.work_package_id = self.package.id
-        self._second_package()   # TEMU works at the site too, so the job is linked by the client's name
+        self._second_package()   # TEMU works at the site too: the client's name tells the job's customer
         push = {"external_ref": "wms:W1:unload:1", "title": "卸柜 夜班", "unit": "箱", "planned_qty": 300}
         with self._at(datetime(2026, 4, 30, 21, 0, tzinfo=tz)):
             WJ.ingest_jobs({"jobs": [push]}, KEY, self.db)
         job = self.db.scalar(select(WorkJob).where(WorkJob.external_ref == "wms:W1:unload:1"))
-        self.assertEqual(job.work_package_id, old.id)
+        self.assertEqual((job.work_package_id, job.client), (None, "Amazon EU"))
         with self._at(datetime(2026, 5, 2, 6, 0, tzinfo=tz)):   # the WMS closes it in the new contract year
             WJ.ingest_jobs({"jobs": [{**push, "done_qty": 300, "status": "done"}]}, KEY, self.db)
         self.db.refresh(job)
-        self.assertEqual((job.status, job.work_package_id), ("done", self.package.id))
-        self.assertIn("ESS-IN-2025 → ESS-IN-2026", self.db.scalar(select(AuditLog).where(AuditLog.action == "work_job_auto_relinked")).detail)
+        self.assertEqual((job.status, job.work_package_id), ("done", None))
         s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
         self.assertEqual((s["state"], s["actual"], s["shortfall"], s["amount"]), ("short", 900.0, 100.0, 250.0))
         self.assertEqual(SLA.shortfall_invoice(SLA.ShortfallInvoiceIn(year=YEAR, month=MONTH, warehouse_code="W1", client="Amazon EU"),
@@ -548,6 +548,138 @@ class SlaWmsTests(unittest.TestCase):
         self.assertEqual(S.UNLINKED_JOBS_SHOWN, 50)
         self.assertEqual([x["job_no"] for x in s["unlinked_jobs"][:3]], ["J1", "J2", "K000"])
         self.assertIn("等 62 个", s["text"])
+
+    def _hours_rate(self, package):
+        self.db.add(WorkPackageRate(work_package_id=package.id, rate_kind="customer_receivable", rate_basis="hour", unit_code="Std",
+                                    rate_amount=30, effective_from=date(2025, 5, 1), status="active"))
+
+    def _hours_rollover(self):
+        """Amazon's hours packages A (ESS-IN-2025, until 30.04) and B (self.package, from 01.05), min 10 Std at 30 EUR/h,
+        and TEMU's hours package at the same site; no jobs. Returns (A, TEMU's package, shortfall(month, client))."""
+        for j in self.db.scalars(select(WorkJob)).all():
+            self.db.delete(j)
+        old = self._last_year_package()
+        for p in (old, self.package):
+            p.min_monthly_volume, p.min_volume_unit = 10, "Std"
+            self._hours_rate(p)
+        temu = self._second_package(min_monthly_volume=5, min_volume_unit="Std")
+        self.db.scalar(select(IngestSource)).default_client = "Amazon EU"
+        self.db.commit()
+        return old, temu, lambda month, client="Amazon EU": S.build(self.db, YEAR, month, "W1", client)["shortfall"]
+
+    def test_hours_package_counts_a_pushed_night_shift_across_a_rollover_by_the_day_it_was_worked(self):
+        """Regression (over-billing, hours): ingest linked a WMS job to package A (Amazon, until 30.04) and finishing
+        moved the link to B (from 01.05), so the 2 h worked 30.04 22:00–24:00 left A's April (actual 0, 300.00 EUR
+        instead of 2 h / 240.00). Hours are split at midnight Berlin and attributed day by day: the pushed job (not
+        linked, the source names Amazon) counts 2 h for A's April and 6 h for B's May, none for TEMU's package."""
+        from backend.routers import work_jobs as WJ
+        from backend.models.work_job import WorkSession
+        tz = WJ.OPERATIONAL_TIMEZONE
+        old, temu, shortfall = self._hours_rollover()
+        push = {"external_ref": "wms:W1:night:1", "title": "夜班卸柜", "unit": "Std"}
+        with self._at(datetime(2026, 4, 30, 20, 0, tzinfo=tz)):
+            WJ.ingest_jobs({"jobs": [push]}, KEY, self.db)
+        job = self.db.scalar(select(WorkJob).where(WorkJob.external_ref == push["external_ref"]))
+        self.db.add(WorkSession(job_id=job.id, employee_id=999, started_at=datetime(2026, 4, 30, 20, 0)))   # 22:00 Berlin
+        job.status, job.started_at = "in_progress", datetime(2026, 4, 30, 20, 0)
+        self.db.commit()
+        with self._at(datetime(2026, 5, 1, 6, 0, tzinfo=tz)):
+            WJ.ingest_jobs({"jobs": [{**push, "status": "done"}]}, KEY, self.db)
+        self.db.refresh(job)
+        self.assertEqual((job.status, job.work_package_id), ("done", None))
+        april, may = shortfall(4), shortfall(5)
+        self.assertEqual((april["state"], april["actual"], april["amount"]), ("short", 2.0, 240.0))
+        self.assertEqual((may["state"], may["actual"], may["amount"]), ("short", 6.0, 120.0))
+        self.assertEqual((shortfall(5, "TEMU Europe")["actual"], S.build(self.db, YEAR, 5, "W1", "TEMU Europe")["package"]["package_no"]),
+                         (0.0, temu.package_no))   # TEMU's package: none of Amazon's hours
+
+    def test_hours_job_linked_by_hand_counts_only_on_days_its_package_is_valid(self):
+        """Regression (hours): a job linked to A by hand and worked 30.04 22:00 – 01.05 06:00 was judged by its finish day
+        only, so A's April blocked (no_volume, job listed) although its 2 h belonged to A. It counts for A on the days A is
+        valid (2 h, 240.00 EUR); its 6 h after A ended block B's May (listed with its package) — never TEMU's report."""
+        from backend.models.work_job import WorkSession
+        old, temu, shortfall = self._hours_rollover()
+        job = WorkJob(job_no="M1", warehouse_code="W1", title="夜班", status="done", unit="Std", work_package_id=old.id,
+                      started_at=datetime(2026, 4, 30, 20, 0), finished_at=datetime(2026, 5, 1, 4, 0))
+        self.db.add(job)
+        self.db.flush()
+        self.db.add(WorkSession(job_id=job.id, employee_id=999, started_at=datetime(2026, 4, 30, 20, 0), ended_at=datetime(2026, 5, 1, 4, 0),
+                                end_kind="finish"))
+        self.db.commit()
+        april, may = shortfall(4), shortfall(5)
+        self.assertEqual((april["state"], april["actual"], april["amount"]), ("short", 2.0, 240.0))
+        self.assertEqual((may["state"], may["amount"], [(x["job_no"], x["package_no"]) for x in may["unlinked_jobs"]]),
+                         ("no_volume", None, [("M1", "ESS-IN-2025")]))
+        self.assertIn("作业那天不生效", may["text"])
+        temu_may = shortfall(5, "TEMU Europe")
+        self.assertEqual((temu_may["actual"], temu_may["unlinked_jobs"]), (0.0, []))
+
+    def test_another_customers_job_never_blocks_this_customers_shortfall(self):
+        """Regression (cross-customer block): every done job at the site whose package did not count on its day blocked,
+        also TEMU's job on TEMU's draft package (create_job accepts drafts) or on TEMU's package that ended 10.05 (still
+        active, still offered): Amazon's May went from short 1000.00 EUR to no_volume with TEMU's job listed. Such a job
+        blocks only TEMU's month; an unlinked job whose client names TEMU never blocks Amazon either."""
+        from backend.routers import work_jobs as WJ
+        for j in self.db.scalars(select(WorkJob)).all():
+            j.work_package_id = self.package.id   # Amazon's 600 boxes, linked
+        temu = self._second_package(status="draft", min_monthly_volume=100, min_volume_unit="箱")
+        made = WJ.create_job(WJ.JobIn(warehouse_code="W1", title="TEMU 出库", unit="箱", work_package_id=temu.id), self.admin, self.db)
+        job = self.db.get(WorkJob, made["id"])
+        job.status, job.done_qty = "done", 500
+        job.started_at, job.finished_at = datetime(2026, 5, 20, 8), datetime(2026, 5, 20, 12)
+        self.db.add(WorkJob(job_no="T2", warehouse_code="W1", client="TEMU Europe", title="TEMU 拣货", status="done", done_qty=50, unit="箱",
+                            started_at=datetime(2026, 5, 21, 8), finished_at=datetime(2026, 5, 21, 9)))   # TEMU's, not linked
+        self.db.commit()
+        amazon = lambda: S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]  # noqa: E731
+        for status, until in (("draft", None), ("active", date(2026, 5, 10))):
+            temu.status, temu.effective_until = status, until
+            self.db.commit()
+            s = amazon()
+            self.assertEqual((s["state"], s["actual"], s["amount"], s["unlinked_jobs"]), ("short", 600.0, 1000.0, []), status)
+        # TEMU's own month: its job on the package that ended 10.05 blocks there and is listed
+        t = S.build(self.db, YEAR, MONTH, "W1", "TEMU Europe")["shortfall"]
+        self.assertEqual((t["state"], [(x["job_no"], x["package_no"]) for x in t["unlinked_jobs"]]), ("no_volume", [(job.job_no, "ESS-OUT-2026")]))
+
+    def test_mid_month_rollover_counts_unlinked_wms_jobs_for_the_package_valid_that_day(self):
+        """Regression: with ingest-time linking only at a site with several packages valid on the push day, a one-client
+        site whose contract year rolls over mid-month (A until 15.05, B from 16.05) got no links, and the month's two
+        packages made every WMS job block: B's May was no_volume with both jobs listed instead of short 300 → 1750.00 EUR.
+        Unlinked jobs count for the customer's one package valid on their finish day: 400 boxes for A, 300 for B."""
+        from backend.routers import work_jobs as WJ
+        tz = WJ.OPERATIONAL_TIMEZONE
+        for j in self.db.scalars(select(WorkJob)).all():
+            self.db.delete(j)
+        a = self.package
+        a.effective_until = date(2026, 5, 15)
+        b = WorkPackage(package_no="ESS-IN-2026b", customer_contract_id=self.contract.id, customer_id=self.customer.id, warehouse_code="W1",
+                        name="Inbound Essen (new year)", delivery_model="werkvertrag", effective_from=date(2026, 5, 16), status="active",
+                        min_monthly_volume=1000, min_volume_unit="箱")
+        self.db.add(b)
+        self.db.flush()
+        self.db.add(WorkPackageRate(work_package_id=b.id, rate_kind="customer_receivable", rate_basis="piece", unit_code="箱",
+                                    rate_amount=2.5, effective_from=date(2026, 5, 16), status="active"))
+        self.db.commit()
+        for n, (day, qty) in enumerate(((10, 400), (20, 300)), start=1):
+            push = {"external_ref": f"wms:W1:mid:{n}", "title": f"卸柜 {n}", "unit": "箱"}
+            with self._at(datetime(2026, 5, day, 8, 0, tzinfo=tz)):
+                WJ.ingest_jobs({"jobs": [push]}, KEY, self.db)
+            with self._at(datetime(2026, 5, day, 12, 0, tzinfo=tz)):
+                WJ.ingest_jobs({"jobs": [{**push, "done_qty": qty, "status": "done"}]}, KEY, self.db)
+        jobs = self.db.scalars(select(WorkJob).order_by(WorkJob.id)).all()
+        self.assertEqual([j.work_package_id for j in jobs], [None, None])
+        r = S.build(self.db, YEAR, MONTH, "W1")
+        s = r["shortfall"]
+        self.assertEqual((r["package"]["package_no"], s["state"], s["actual"], s["amount"], s["unlinked_jobs"]),
+                         ("ESS-IN-2026b", "short", 300.0, 1750.0, []))
+        self.assertEqual(S._volume(self.db, a, *S.month_bounds(YEAR, MONTH))["actual"], 400.0)
+        self.assertEqual(SLA.shortfall_invoice(SLA.ShortfallInvoiceIn(year=YEAR, month=MONTH, warehouse_code="W1"), self.fin, self.db)["net"], 1750.0)
+        # both of the customer's packages valid on 20.05: that job cannot be attributed — it blocks both and is listed
+        a.effective_until = date(2026, 5, 20)
+        self.db.commit()
+        for p in (a, b):
+            v = S._volume(self.db, p, *S.month_bounds(YEAR, MONTH))
+            self.assertEqual((v["actual"], [x["job_no"] for x in v["unlinked_jobs"]]), (None, [jobs[1].job_no]))
+            self.assertIn("没有挂工作包", v["problem"])
 
 
 if __name__ == "__main__":

@@ -607,6 +607,31 @@ class StornoEntityTests(DatevFixture):
         self.assertEqual(blocks["RENTAL579"]["warnings"], [])  # another company's block does not list it
         self.assertEqual(F.datev_check("2026-11", None, self.fin, self.db)["blocks"][0]["warnings"], [])  # nor another month
 
+    def test_hr_gets_the_check_blocks_without_invoice_numbers_or_amounts(self):
+        """r7d: HR runs the DATEV check for payroll but may not read invoices (not in CUSTOMER_READ): like the unassigned
+        section, the storno mismatch warning (invoice numbers and net amounts) is returned to finance only."""
+        import json
+        final = Invoice(kind="invoice", document_type="final_invoice", customer_id=self.customer.id, entity_id=self.a.id,
+                        customer_name=self.customer.name, invoice_no="YB-RE-2026-00003", issue_date=date(2026, 10, 20),
+                        period_from=date(2026, 10, 1), period_to=date(2026, 10, 31), status="cancelled",
+                        net=2000, vat=380, gross=2380, tax_treatment="domestic_standard")
+        self.db.add(final)
+        self.db.flush()
+        self.db.add(Invoice(kind="storno", cancels_id=final.id, entity_id=self.a.id, document_type="final_invoice",
+                            customer_id=self.customer.id, customer_name=self.customer.name, invoice_no="YB-RE-2026-00004",
+                            issue_date=date(2026, 10, 31), period_from=date(2026, 10, 1), period_to=date(2026, 10, 31),
+                            status="issued", net=-4000, vat=-760, gross=-4760, tax_treatment="domestic_standard"))
+        self.db.commit()
+        for eid in (None, self.a.id):
+            fin = F.datev_check(PERIOD, eid, self.fin, self.db)
+            self.assertIn("YB-RE-2026-00004", fin["blocks"][0]["warnings"][0]["items"][0])  # finance still gets it
+            out = F.datev_check(PERIOD, eid, self.hr, self.db)
+            self.assertTrue(out["blocks"])
+            self.assertEqual([b["warnings"] for b in out["blocks"]], [[] for _ in out["blocks"]])
+            text = json.dumps(out, ensure_ascii=False, default=str)
+            for secret in ("YB-RE-2026-00003", "YB-RE-2026-00004", "4000.00", "2000.00"):
+                self.assertNotIn(secret, text)
+
 
 class CashCompanyTests(DatevFixture):
     """Each company's cash book holds only its own payments (§ 238 Abs. 1 HGB, § 146 Abs. 1 AO): a voucher is paid from

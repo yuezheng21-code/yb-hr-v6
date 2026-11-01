@@ -30,9 +30,6 @@ class WorkJob(Base):
     # which client contract's work package this belongs to: ties the job to the customer and limits a
     # team leader to their own package's jobs (None = site work not tied to one package)
     work_package_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("work_packages.id"), nullable=True, index=True)
-    # True = the package was picked by the system at WMS ingest (by the client's name), not by a person: finishing the job
-    # re-resolves it to the package valid on the finish day; a link made by hand (create / 更正) is never moved automatically
-    package_auto: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # manual = created by the site manager; wms = our WMS; client = a client's system
     source: Mapped[str] = mapped_column(String(20), nullable=False, default="manual")
     external_ref: Mapped[Optional[str]] = mapped_column(String(120))

@@ -885,6 +885,13 @@ def set_invoice_entity(iid: int, body: InvoiceEntityIn, user: User = Depends(get
     inv = _get_inv(db, iid)
     if inv.status != "draft":
         raise HTTPException(400, "已开具的账单不能改开票公司")
+    # an intercompany draft (services/group.py create_intercompany_invoice: group customer, note "Konzernüberlassung…" /
+    # "Konzernumlage…"): the statement finds it by its issuer, the lender (_existing_invoice); under another issuer the
+    # same hours or fee would be invoiced again
+    cust = db.get(Customer, inv.customer_id) if inv.customer_id else None
+    if (body.entity_id != inv.entity_id and cust is not None and cust.group_entity_id is not None
+            and (inv.kind or "invoice") == "invoice" and (inv.notes or "").startswith(("Konzernüberlassung", "Konzernumlage"))):
+        raise HTTPException(409, "集团内部发票的开票公司由内部结算决定，不能改")
     if db.get(LegalEntity, body.entity_id) is None:
         raise HTTPException(404, "公司不存在")
     inv.entity_id = body.entity_id
@@ -1735,8 +1742,11 @@ class FinanceDocumentIn(BaseModel):
     proof_explanation: Optional[str] = Field(None, max_length=1000)
 
 
-def _corrected_document(db: Session, doc_id: Optional[int], self_id: Optional[int] = None) -> Optional[FinanceDocument]:
-    """The voucher a correction voucher (更正凭证) corrects: a recorded one (recorded vouchers are locked; a draft is just edited)."""
+def _corrected_document(db: Session, doc_id: Optional[int], self_id: Optional[int] = None,
+                        correction: Optional[FinanceDocument] = None) -> Optional[FinanceDocument]:
+    """The voucher a correction voucher (更正凭证) corrects: a recorded one (recorded vouchers are locked; a draft is just edited).
+    With `correction` (the voucher being recorded): it is the same document as the original, so it must be in the original's
+    company with the original's party and original number — the duplicate-invoice check lets it through for that reason."""
     if doc_id is None:
         return None
     target = db.get(FinanceDocument, doc_id)
@@ -1744,19 +1754,19 @@ def _corrected_document(db: Session, doc_id: Optional[int], self_id: Optional[in
         raise HTTPException(404, "要更正的凭证不存在")
     if target.id == self_id or target.status not in {"recorded", "paid"}:
         raise HTTPException(400, "更正凭证只能关联另一张已登记的凭证（草稿请直接修改）")
+    if correction is not None:
+        target_no = target.document_no or "#%d" % target.id
+        if correction.entity_id != target.entity_id:
+            from backend.models.group import LegalEntity
+            entity = db.get(LegalEntity, target.entity_id) if target.entity_id else None
+            where = f"「{entity.short_name or entity.name}」" if entity else "“未指定公司”"
+            raise HTTPException(409, f"更正凭证必须和原凭证 {target_no} 记在同一家公司：{where}。同一张发票记进两家公司的账，会重复付款、"
+                                     f"在两家公司重复抵扣进项税。请把上面「公司」改回{where}，点「保存草稿」后再登记")
+        party = lambda d: (d.party_name or "").strip().casefold()  # noqa: E731  (as the duplicate-invoice check compares them)
+        if party(correction) != party(target) or (correction.source_doc_no or "").strip() != (target.source_doc_no or "").strip():
+            raise HTTPException(409, f"更正凭证必须保留原凭证 {target_no} 的对方「{target.party_name}」和原始发票号"
+                                     f"「{(target.source_doc_no or '').strip() or '无'}」。另一张发票请新建普通凭证，不要关联 {target_no}")
     return target
-
-
-def _correction_root(db: Session, item: FinanceDocument) -> int:
-    """The first voucher of a correction chain (original ← 更正 ← 更正 …): vouchers with the same root are one incoming invoice."""
-    seen = set()
-    while item.corrects_document_id and item.id not in seen:
-        seen.add(item.id)
-        parent = db.get(FinanceDocument, item.corrects_document_id)
-        if parent is None:
-            break
-        item = parent
-    return item.id
 
 
 def _finance_doc_entity(db: Session, entity_id: Optional[int]):
@@ -2093,18 +2103,18 @@ def record_finance_document(doc_id: int, cash_box_id: Optional[int] = Body(None,
             raise HTTPException(400, "登记现金收据前请选择收款方式")
     if item.doc_type in {"supplier_invoice", "commission_invoice"} and not (item.source_doc_no or "").strip():
         raise HTTPException(400, "进项/佣金账单需要录入对方原始发票号")
-    if item.corrects_document_id:
-        _corrected_document(db, item.corrects_document_id, item.id)
-    if item.doc_type in {"supplier_invoice", "commission_invoice"}:
-        # the same incoming invoice recorded twice is paid twice and its input VAT deducted twice; a correction voucher (更正凭证)
-        # of that recorded voucher carries the same supplier and number on purpose (its chain: _correction_root)
+    incoming = {"supplier_invoice", "commission_invoice"}
+    corrected = _corrected_document(db, item.corrects_document_id, item.id, item) if item.corrects_document_id else None
+    if item.doc_type in incoming and not (corrected is not None and corrected.doc_type in incoming):
+        # the same incoming invoice recorded twice is paid twice and its input VAT deducted twice. A correction voucher (更正凭证)
+        # of a recorded incoming invoice is that invoice (same company, supplier and number: _corrected_document), not another
+        # recording of it: it is not checked, also when the invoice was recorded twice before this check existed
         party = (item.party_name or "").strip().casefold()
-        root = _correction_root(db, item) if item.corrects_document_id else None
         dup = next((d for d in db.scalars(select(FinanceDocument).where(
-            FinanceDocument.id != item.id, FinanceDocument.doc_type.in_(["supplier_invoice", "commission_invoice"]),
+            FinanceDocument.id != item.id, FinanceDocument.doc_type.in_(sorted(incoming)),
             FinanceDocument.status.not_in(["draft", "cancelled"]),
             func.trim(FinanceDocument.source_doc_no) == item.source_doc_no.strip()).order_by(FinanceDocument.id)).all()
-            if (d.party_name or "").strip().casefold() == party and (root is None or _correction_root(db, d) != root)), None)
+            if (d.party_name or "").strip().casefold() == party), None)
         if dup is not None:
             dup_no = dup.document_no or '#%d' % dup.id
             raise HTTPException(409, f"「{dup.party_name}」的原始发票号 {dup.source_doc_no.strip()} 已经登记过：凭证 {dup_no}"
@@ -2852,8 +2862,9 @@ def _storno_mismatches(db: Session, start: date, end: date, scope: dict) -> list
 
 
 def _datev_check_block(db: Session, s: dict, scope: dict, period: str, start: date, end: date,
-                       rows_all: list[dict], missing_all: list[dict]) -> dict:
-    """What one company's DATEV exports for the month would contain, and what is still missing for them."""
+                       rows_all: list[dict], missing_all: list[dict], finance: bool) -> dict:
+    """What one company's DATEV exports for the month would contain, and what is still missing for them.
+    Invoice numbers and amounts (the storno warning) only for finance, as in _datev_unassigned: HR may not read invoices."""
     strict, eid = scope["strict"], scope["entity_id"]
     rows = [r for r in rows_all if _datev_owns(scope, r["entity_id"])]
     missing = [r for r in missing_all if _datev_owns(scope, r["entity_id"])]
@@ -2865,7 +2876,7 @@ def _datev_check_block(db: Session, s: dict, scope: dict, period: str, start: da
     seen: dict[str, int] = defaultdict(int)
     for r in rows:
         seen[str(r["pnr"])] += 1
-    mismatched = _storno_mismatches(db, start, end, scope)
+    mismatched = _storno_mismatches(db, start, end, scope) if finance else []
     warnings = [{
         "kind": "storno_mismatch", "label": "冲红金额与原发票不符，请交税务师核对", "items": mismatched,
         "fix": "冲红发票开具后不能修改（GoBD）。多半是旧版本给结算账单（Schlussrechnung）开的冲红：预付款扣除被取反了两次，"
@@ -2954,19 +2965,19 @@ def datev_check(period: str = Query(...),
     rows_all, missing_all = _payroll_rows(db, period)
     actives = active_entities(db)
     multi = len(actives) > 1
+    finance = user.role in FIN_ROLES
     if entity_id is not None or not multi:
         scopes = [_datev_scope(db, entity_id)]
     else:
         scopes = [_datev_scope(db, e.id) for e in actives]
-    blocks = [_datev_check_block(db, s, sc, period, start, end, rows_all, missing_all) for sc in scopes]
+    blocks = [_datev_check_block(db, s, sc, period, start, end, rows_all, missing_all, finance) for sc in scopes]
     if entity_id is None and actives:
         # A closed GmbH still books and runs payroll for its final months (§ 238 HGB, § 41 EStG). Its records are in no
         # active company's export and not in 'unassigned' (they have a company), so it gets its own block (strict scope)
         # for every month in which it has payroll rows or (for finance) bookings. The active companies come first.
-        finance = user.role in FIN_ROLES
         active_ids = [e.id for e in actives]
         for e in db.scalars(select(LegalEntity).where(LegalEntity.id.not_in(active_ids)).order_by(LegalEntity.id)).all():
-            b = _datev_check_block(db, s, _datev_scope(db, e.id), period, start, end, rows_all, missing_all)
+            b = _datev_check_block(db, s, _datev_scope(db, e.id), period, start, end, rows_all, missing_all, finance)
             booked = any(b["bookings"].get(k) for k in ("invoices", "supplier_settlements", "finance_documents", "cash_entries",
                                                          "unmapped_revenue_invoices", "missing_finance_mappings"))
             if b["payroll_employees"] or (finance and booked):
@@ -2974,7 +2985,7 @@ def datev_check(period: str = Query(...),
     out = {"period": period, "multi_entity": multi,
            "entities": [_entity_brief(e) for e in db.scalars(select(LegalEntity).order_by(LegalEntity.id)).all()],
            "blocks": blocks,
-           "unassigned": _datev_unassigned(db, start, end, rows_all, missing_all, user.role in FIN_ROLES) if multi else None,
+           "unassigned": _datev_unassigned(db, start, end, rows_all, missing_all, finance) if multi else None,
            "unverified_timesheets": _unverified_payroll_count(db, start, end)}
     if entity_id is not None or not multi:  # one company (or none): the same fields as before at the top level
         out.update({k: blocks[0][k] for k in ("payroll_employees", "missing_pnr", "settings_missing", "lodas_missing",

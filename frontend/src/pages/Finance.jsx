@@ -574,13 +574,17 @@ function Invoices({ token, user }) {
           <div className="mz-hint">单价取自「仓库价格配置」与「作业类型」中的客户单价；同一项工作不要同时按工时和计件计费。生成后可逐行修改、增删明细。</div>
         </Drawer>
       )}
-      {edit && <InvoiceDrawer key={`${edit.id}-${edit.status}-${edit.updated_at}`} inv={edit} token={token} canWrite={canWrite} entities={entities} onClose={() => setEdit(null)} onChange={(x) => { load(); if (x) setEdit(x); else setEdit(null); }} />}
+      {edit && <InvoiceDrawer key={`${edit.id}-${edit.status}-${edit.updated_at}`} inv={edit} token={token} canWrite={canWrite} entities={entities} customers={customers} onClose={() => setEdit(null)} onChange={(x) => { load(); if (x) setEdit(x); else setEdit(null); }} />}
     </>
   );
 }
 
-function InvoiceDrawer({ inv, token, canWrite, entities = [], onClose, onChange }) {
+function InvoiceDrawer({ inv, token, canWrite, entities = [], customers = [], onClose, onChange }) {
   const showToast = useToast();
+  // intercompany draft (集团 › 内部结算: group customer, note "Konzernüberlassung…" / "Konzernumlage…"): its issuer is the
+  // lender and stays (PUT /entity refuses): the statement finds the invoice by issuer, another one would bill the hours again
+  const intercompany = inv.kind === 'invoice' && /^(Konzernüberlassung|Konzernumlage)/.test(inv.notes || '')
+    && !!customers.find(c => c.id === inv.customer_id)?.group_entity_id;
   const [lines, setLines] = useState(inv.lines.map(l => ({ ...l })));
   const [notes, setNotes] = useState(inv.notes || '');
   const initialMeta = {
@@ -640,7 +644,8 @@ function InvoiceDrawer({ inv, token, canWrite, entities = [], onClose, onChange 
       </>}>
       {inv.warnings?.length > 0 && <div className="mz-card" style={{ background: 'var(--bg3)', padding: 10 }}>{inv.warnings.map(w => <div key={w} className="mz-hint" style={{ color: 'var(--og)' }}>⚠ {w}</div>)}</div>}
       {draft && <div className="mz-card" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12 }}>
-        {entities.length > 0 && <div className="mz-field" style={{ gridColumn: '1 / -1' }}><label>开票公司（抬头、发票编号、可扣的预付款都跟着公司）</label>
+        {entities.length > 0 && intercompany && <div className="mz-hint" style={{ gridColumn: '1 / -1' }}>开票公司：{entities.find(e => e.id === inv.entity_id)?.name || '—'}（集团内部发票的开票公司由内部结算决定，不能改）</div>}
+        {entities.length > 0 && !intercompany && <div className="mz-field" style={{ gridColumn: '1 / -1' }}><label>开票公司（抬头、发票编号、可扣的预付款都跟着公司）</label>
           <select className="mz-select" disabled={!canWrite} value={inv.entity_id || ''} onChange={e => setEntity(e.target.value)}>
             {!inv.entity_id && <option value="">未选择（开具前必须选）</option>}
             {entities.filter(e => e.status === 'active' || e.id === inv.entity_id).map(e => <option key={e.id} value={e.id}>{e.name}{e.status !== 'active' ? '（已停用）' : ''}</option>)}

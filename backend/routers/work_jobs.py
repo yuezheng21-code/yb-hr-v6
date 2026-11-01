@@ -300,38 +300,7 @@ def _complete(db: Session, job: WorkJob, user: Optional[User], actor: Optional[s
     db.flush()
     actor = actor or _actor(user)
     job.status, job.finished_at, job.finished_by = "done", now, actor
-    _relink_auto(db, job, user, actor)
     _write_logs(db, job, user, actor)
-
-
-def _relink_auto(db: Session, job: WorkJob, user: Optional[User], actor: str) -> None:
-    """A package picked at ingest (package_auto) is the one valid on the day the job was pushed, but the SLA month counts
-    the job on the day it finishes. When that package does not count on the finish day (e.g. the contract year rolled
-    over), pick again for the finish day by the ingest rule — the same customer's one package valid then, else none
-    (unlinked: the report counts it for the site's only package, or lists it) — so the job never counts for nobody.
-    The link stays when someone on the job is not placed on the new package (AÜG separation); the SLA report then lists
-    the job for the site manager. A link made by hand is never moved."""
-    from backend.models.audit_log import AuditLog
-    from backend.models.domain import WorkPackage
-    from backend.models.finance import Customer
-    from backend.services.sla_report import job_day, package_counts_on
-    old = db.get(WorkPackage, job.work_package_id) if job.package_auto and job.work_package_id else None
-    day = job_day(job)
-    if old is None or package_counts_on(old, day):
-        return
-    customer = db.get(Customer, old.customer_id)
-    new_id = _ingest_package(db, job.warehouse_code, customer.name if customer else None, day)
-    new = db.get(WorkPackage, new_id) if new_id else None
-    unplaced = [e.name for e in _job_people(db, job) if new and placement(db, e.id, new.id, day) is None]
-    if unplaced:
-        detail = (f"{job.job_no}：推送那天自动挂的工作包 {old.package_no} 在完成那天（{day:%d.%m.%Y}）不生效；"
-                  f"{'、'.join(unplaced)} 没有派驻到 {new.package_no}，没有自动改挂，请在「现场派工」更正")
-    else:
-        job.work_package_id, job.package_auto = new_id, new_id is not None
-        detail = (f"{job.job_no}：工作包 {old.package_no} → {new.package_no if new else '—'}（推送那天自动挂的工作包在完成那天"
-                  f"（{day:%d.%m.%Y}）不生效，按完成那天重新选）")
-    db.add(AuditLog(username=user.username if user else "system", user_display=actor, target_table="work_jobs",
-                    action="work_job_auto_relink_skipped" if unplaced else "work_job_auto_relinked", target_id=str(job.id), detail=detail))
 
 
 def _job_logs(db: Session, job: WorkJob) -> list[OperationLog]:
@@ -469,7 +438,7 @@ def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_u
     if body.work_package_id is not None and body.work_package_id != job.work_package_id:
         from backend.models.domain import WorkPackage
         old = db.get(WorkPackage, job.work_package_id) if job.work_package_id else None
-        job.work_package_id, job.package_auto = _package_for_fix(db, user, job, body.work_package_id), False   # by hand
+        job.work_package_id = _package_for_fix(db, user, job, body.work_package_id)
         changes.append(f"工作包 {old.package_no if old else '—'} → {db.get(WorkPackage, job.work_package_id).package_no}")
     for fix in body.sessions:
         s = db.get(WorkSession, fix.id)
@@ -529,33 +498,15 @@ class ExternalJobIn(BaseModel):
     self_pick: bool = True
 
 
-def _ingest_package(db: Session, code: str, client: Optional[str], day: date) -> Optional[int]:
-    """The package a pushed job belongs to, at a site with several packages valid on the day: the client's one active
-    package (the source or the operation type names the client), else None and the site manager links it in 现场派工
-    (更正). A paused package valid that day makes it ambiguous too (it can still take jobs): a job on the wrong package
-    would leave the other package's volume short and over-bill its minimum-volume shortfall. At a site with one package
-    nothing is linked: the SLA month counts unlinked jobs for it anyway, and a link would lock the job to the people
-    placed on the package (驻场编制), shutting out site staff the warehouse assigns without a placement."""
-    from backend.models.domain import WorkPackage
-    from backend.models.finance import Customer
-    rows = [p for p in db.scalars(select(WorkPackage).where(func.upper(WorkPackage.warehouse_code) == code,
-                                                            WorkPackage.status.in_(("active", "paused")),
-                                                            WorkPackage.effective_from <= day)).all()
-            if p.effective_until is None or p.effective_until >= day]
-    if len(rows) < 2:
-        return None
-    wanted = (client or "").strip().lower()
-    if wanted:   # same name rule as the SLA report's package for a client
-        customer_name = lambda p: ((c.name or "").strip().lower() if (c := db.get(Customer, p.customer_id)) else "")  # noqa: E731
-        rows = [p for p in rows if (n := customer_name(p)) and (wanted in n or n in wanted)]
-    return rows[0].id if len(rows) == 1 and rows[0].status == "active" else None
-
-
 @router.post("/ingest")
 def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(None), db: Session = Depends(get_db)):
     """Jobs pushed by our WMS (or a client system) with the warehouse's ingest key (scope ops:write).
     Upserts by external_ref; quantities come from the source's scans; done / cancelled closes the job.
-    Who works on a job and for how long stays in HR (site manager assigns, workers start on their phone)."""
+    Who works on a job and for how long stays in HR (site manager assigns, workers start on their phone).
+    A pushed job is never linked to a work package: a link would lock it to the people placed on the package
+    (驻场编制), and the package valid on the day it is pushed need not be the one valid when it is worked / finished.
+    It carries the client (the operation type's, else the source's), and the SLA month attributes it by client and
+    day (sla_report._attribution); only an ambiguous one is linked by hand in 现场派工 (更正)."""
     from backend.routers.operations import authenticate_source
     src = authenticate_source(db, x_api_key, "ops:write")
     code = src.default_warehouse.strip().upper()
@@ -564,7 +515,6 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
         raise HTTPException(400, "jobs must be a list of at most 500 objects")
     actor = f"接入源 {src.name}"
     src.last_used_at = utcnow()
-    today = datetime.now(OPERATIONAL_TIMEZONE).date()
     created = updated = closed = 0
     for raw in rows:
         item = ExternalJobIn.model_validate(raw)
@@ -577,10 +527,9 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
         if job is None:
             if item.status != "open":
                 continue  # finished before HR ever saw it: nothing to schedule
-            package_id = _ingest_package(db, code, (op.client if op else None) or src.default_client, today)
             job = WorkJob(job_no=f"JOB-{secrets.token_hex(4).upper()}", warehouse_code=code, source="wms",
                           external_ref=item.external_ref, status="open", created_by=actor,
-                          work_package_id=package_id, package_auto=package_id is not None)
+                          client=(op.client if op else None) or src.default_client)
             db.add(job)
             created += 1
         elif job.warehouse_code != code:

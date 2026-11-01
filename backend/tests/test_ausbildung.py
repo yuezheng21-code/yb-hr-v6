@@ -664,5 +664,46 @@ class AusbildungTests(unittest.TestCase):
         page = (__import__("pathlib").Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "PersonnelFile.jsx")
         self.assertIn("cancelled: '已作废'", page.read_text(encoding="utf-8"))
 
+    # ── r7d: from_training comes from the contract in force up to the new start (contract_coverage) ──
+    def test_new_rate_after_a_cancelled_training_still_needs_a_salary_approval(self):
+        self.aushilfe(self.worker)   # 14.00 since 01.01.2026
+        r = self.create(self.worker, start_date=date(2027, 8, 1), end_date=date(2030, 7, 31), allowance_by_year=[764, 902, 1031])
+        befristet = dict(contract_type="befristet", start_date=date(2026, 12, 1), end_date=date(2027, 11, 30), status="active")
+        # the Aushilfe is in force until the befristet starts: a new rate is a rate change like any other, not the first
+        # wage after a training (the training signed ahead never starts)
+        with self.assertRaises(HTTPException) as cm:
+            PR.create_contract(self.worker.id, PR.ContractIn(hourly_rate=16.5, **befristet), self.admin, self.db)
+        self.assertEqual(cm.exception.status_code, 409)
+        self.db.rollback()
+        self.assertEqual((self.worker.hourly_rate, self.db.get(EmployeeContract, r["id"]).status), (14.0, "active"))
+        b = PR.create_contract(self.worker.id, PR.ContractIn(hourly_rate=14.0, **befristet), self.admin, self.db)
+        self.assertEqual((self.db.get(EmployeeContract, r["id"]).status, bool(b["pay_switch_pending"]), self.worker.hourly_rate),
+                         ("cancelled", False, 14.0))
+        self.assertEqual(P.DayPay(self.db, self.worker).contract(date(2026, 11, 10)).contract_type, "aushilfe")
+
+    def test_running_apprentice_switches_back_when_the_follow_up_training_is_replaced(self):
+        self.payroll()
+        self.create(self.azubi, start_date=date(2025, 8, 1), end_date=date(2027, 7, 31), training_months=24, allowance_by_year=[682, 805],
+                    training_occupation="Fachlagerist/-in", signed_date=date(2025, 7, 1))
+        t1 = self.create(self.azubi, start_date=date(2027, 8, 1), end_date=date(2029, 7, 31), training_months=24,
+                         allowance_by_year=[900, 1000], training_occupation="Kaufmann/-frau für Büromanagement",
+                         signed_date=date(2026, 11, 1))
+        # HR replaces the follow-up training before its start by an Übernahme from the same day
+        u = PR.create_contract(self.azubi.id, PR.ContractIn(contract_type="unbefristet", start_date=date(2027, 8, 1), hourly_rate=15.0,
+                                                            weekly_hours=40, workdays_per_week=5, status="active"), self.admin, self.db)
+        self.assertEqual((self.db.get(EmployeeContract, t1["id"]).status, bool(u["pay_switch_pending"])), ("cancelled", True))
+        self.assertTrue(any("培训结束前照发培训津贴" in w for w in u["warnings"]))
+        self.assertEqual((self.azubi.pay_type, self.azubi.monthly_salary), ("salary", 805))   # the running training pays until then
+        self.on(date(2027, 8, 1))
+        self.assertEqual(PR.apply_due_contract_pay(self.db), 1)
+        self.assertEqual((self.azubi.pay_type, self.azubi.monthly_salary, self.azubi.hourly_rate), ("hourly", None, 15.0))
+        pay = P.DayPay(self.db, self.azubi)
+        self.assertEqual((pay(date(2027, 7, 15)), pay(date(2027, 8, 10))), ("allowance", "hourly"))
+        for d in (2, 3, 4, 5, 6, 9, 10, 11, 12, 13):
+            self.ts(self.azubi, date(2027, 8, d), rate=15.0)
+        self.on(date(2027, 9, 2))
+        F.generate_payslips("2027-08", self.fin, self.db)
+        self.assertEqual(self.earnings(self.azubi, "2027-08"), [("Grundlohn W1", 1200.0)])   # not the last allowance as Festgehalt
+
 if __name__ == "__main__":
     unittest.main()

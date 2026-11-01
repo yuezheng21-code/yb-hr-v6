@@ -177,6 +177,44 @@ class GroupTests(unittest.TestCase):
             F.issue_invoice(inv.id, date(2026, 11, 3), self.fin, self.db)
         self.assertTrue(inv.invoice_no.startswith("R579-RE-2026-"))
 
+    def test_intercompany_draft_keeps_its_issuing_company(self):
+        """r7d: the statement finds its invoice by issuer (_existing_invoice: the lender). Moved to another company, the draft
+        leaves that guard and the same hours are invoiced again, one of them by a company without an AÜ permit:
+        PUT /entity refuses, and the invoice drawer hides the 开票公司 select for such drafts."""
+        from pathlib import Path
+        self._leasing_setup()
+        inv = G.create_intercompany_invoice(self.db, "2026-10", self.r579.id, self.yb.id, self.fin)
+        self.db.commit()
+        for target in (self.yb.id, self.cdw.id):
+            with self.assertRaises(HTTPException) as cm:
+                F.set_invoice_entity(inv.id, F.InvoiceEntityIn(entity_id=target), self.fin, self.db)
+            self.assertEqual(cm.exception.status_code, 409)
+            self.assertIn("集团内部发票的开票公司由内部结算决定，不能改", cm.exception.detail)
+            self.db.rollback()
+        self.assertEqual(self.db.get(Invoice, inv.id).entity_id, self.r579.id)
+        self.assertEqual(G.statement(self.db, "2026-10")["pairs"][0]["invoice_id"], inv.id)
+        with self.assertRaises(ValueError):  # still invoiced once
+            G.create_intercompany_invoice(self.db, "2026-10", self.r579.id, self.yb.id, self.fin)
+        # an ordinary draft to the same group customer (no intercompany note) still changes its issuer
+        manual = Invoice(customer_id=inv.customer_id, customer_name=inv.customer_name, entity_id=self.r579.id, period_from=date(2026, 10, 1),
+                         period_to=date(2026, 10, 31), lines="[]", net=0, vat=0, gross=0, status="draft", notes="Sonderleistung")
+        self.db.add(manual)
+        self.db.commit()
+        self.assertEqual(F.set_invoice_entity(manual.id, F.InvoiceEntityIn(entity_id=self.cdw.id), self.fin, self.db)["entity_id"], self.cdw.id)
+        fee = Invoice(customer_id=inv.customer_id, customer_name=inv.customer_name, entity_id=self.cdw.id, period_from=date(2026, 10, 1),
+                      period_to=date(2026, 10, 31), lines="[]", net=0, vat=0, gross=0, status="draft", notes="Konzernumlage 2026-10")
+        self.db.add(fee)
+        self.db.commit()
+        with self.assertRaises(HTTPException) as cm:  # the shared-services fee draft is found by its issuer the same way
+            F.set_invoice_entity(fee.id, F.InvoiceEntityIn(entity_id=self.r579.id), self.fin, self.db)
+        self.assertEqual(cm.exception.status_code, 409)
+        page =(Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "Finance.jsx").read_text(encoding="utf-8")
+        drawer = page[page.index("function InvoiceDrawer("):page.index("const EMPTY_CUST")]
+        self.assertIn("Konzernüberlassung|Konzernumlage", drawer)
+        self.assertIn("group_entity_id", drawer)
+        self.assertIn("!intercompany && <div", drawer)  # the select is rendered only for other drafts
+        self.assertIn("customers={customers}", page[:page.index("function InvoiceDrawer(")])
+
     def test_lender_without_permit_is_flagged(self):
         emp, _ = self._leasing_setup()
         self.r579.aueg_permit_no = None

@@ -302,35 +302,85 @@ def _job_refs(db: Session, jobs: list) -> list[dict]:
 
 
 def _blocking(db: Session, unlinked: list, mislinked: list, label: dict) -> dict:
-    """The volume cannot be attributed: jobs without a package at a site with several packages (unlinked), or jobs linked
-    to a package that does not count on the job's day (mislinked: ended / not started yet that day, draft, cancelled) — e.g. a
-    WMS job linked on the day it was pushed and finished in the next contract year. Both block and are listed."""
+    """The volume cannot be attributed (see _attribution): jobs without a package that could belong to several packages
+    on their day (unlinked), or jobs linked to a package that does not count on their day (mislinked: ended / not started
+    yet that day, draft, cancelled). Both block and are listed."""
+    when = "作业那天" if label.get("basis") == "hours" else "完成那天"
     parts = []
     if unlinked:
-        parts.append(f"这个仓库本月有多个有效工作包，但有 {len(unlinked)} 个任务没有挂工作包：{_job_list(unlinked, units=False)}。")
+        parts.append(f"有 {len(unlinked)} 个任务没有挂工作包，任务{when}这个仓库有不止一个可能所属的有效工作包"
+                     f"（同一客户的几个工作包同时有效，或任务没写客户、几个客户的工作包同时有效）：{_job_list(unlinked, units=False)}。")
     if mislinked:
-        parts.append(f"有 {len(mislinked)} 个任务挂的工作包在任务完成那天不生效（已结束 / 还没开始 / 草稿 / 已取消）："
+        parts.append(f"有 {len(mislinked)} 个任务挂的工作包在任务{when}不生效（已结束 / 还没开始 / 草稿 / 已取消）："
                      f"{_job_list(mislinked, units=False)}。")
     jobs = sorted(unlinked + mislinked, key=lambda j: (j.finished_at or j.started_at or j.created_at, j.id))
     return {**label, "actual": None, "problem": "".join(parts) + (
         "系统不知道它们算哪个工作包的作业量，不判定、不算补差。"
-        "怎么办：在「现场派工」打开这些任务点「更正」选任务完成那天有效的所属工作包，改好后重新打开这份月报"),
+        f"怎么办：在「现场派工」打开这些任务点「更正」选任务{when}有效的所属工作包，改好后重新打开这份月报"),
         "unlinked_jobs": _job_refs(db, jobs), "unlinked_total": len(jobs)}
+
+
+def _day_pieces(a: datetime, b: datetime) -> list[tuple[date, float]]:
+    """[a, b) (naive UTC) split at midnight in operational time: (local day, hours) per day."""
+    tz, out = _tz(), []
+    while a < b:
+        local = a.replace(tzinfo=timezone.utc).astimezone(tz)
+        midnight = datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
+        cut = min(b, midnight)
+        out.append((local.date(), (cut - a).total_seconds() / 3600))
+        a = cut
+    return out
+
+
+def _attribution(db: Session, month_packages: list[WorkPackage]):
+    """owner(job, day) for one site and month (month_packages = _site_packages): which package the job's work on that
+    day counts for — ("count", package id), ("ambiguous" | "mislinked", {customer ids whose month it blocks}) or None
+    (counts for nobody and blocks nobody).
+
+    A job linked to a package counts for it only on days the package counts (package_counts_on); on other days it
+    blocks that package's customer only. A job without a package belongs to the customer its client names (same name
+    rule as the report's package; a client that names no customer is no hint) and counts for that customer's one
+    package valid on the day; with several of them valid that day it blocks. Without a hint the day's packages of
+    every customer at the site are candidates: one → it counts there, several → it blocks each of their customers.
+    A job linked to / named for another customer therefore never blocks this customer's package."""
+    customers = db.scalars(select(Customer)).all()
+    named: dict[str, set[int]] = {}
+
+    def customers_named(client: Optional[str]) -> set[int]:
+        hint = (client or "").strip().lower()
+        if hint and hint not in named:
+            named[hint] = {c.id for c in customers if (n := (c.name or "").strip().lower()) and (hint in n or n in hint)}
+        return named.get(hint, set())
+
+    def owner(job: WorkJob, day: date):
+        linked = db.get(WorkPackage, job.work_package_id) if job.work_package_id else None
+        if linked is not None:
+            return ("count", linked.id) if package_counts_on(linked, day) else ("mislinked", {linked.customer_id})
+        pool = [p for p in month_packages if p.effective_from <= day and (p.effective_until is None or p.effective_until >= day)]
+        hint = customers_named(job.client)
+        if hint:
+            pool = [p for p in pool if p.customer_id in hint]
+        if len(pool) == 1:
+            return ("count", pool[0].id)
+        return ("ambiguous", {p.customer_id for p in pool}) if pool else None
+    return owner
 
 
 def _volume(db: Session, package: WorkPackage, first: date, last: date, start: datetime, end: datetime) -> dict:
     """The month's volume of the package in the package unit — the number the volume verdict and the shortfall share.
 
-    Taken from the package itself, never from the report's client filter: done jobs finished in the month at the
-    package's site with work_package_id = the package, plus jobs without a package only while it is the site's only
-    package that month. A job counts only in the package unit (aliases: 箱 = Karton); hours (h / Std) are the sessions
-    of those jobs in the month. Returns {actual, basis, label, problem}; when the volume cannot be measured in the
-    package unit — a job in another or no unit, jobs without a package at a site with several packages, jobs linked
-    to a package that does not count on the job's day (package_counts_on), or only operation records (they carry no
-    unit) — problem says why, actual is None and nothing is judged or billed: dropping such work would understate the
-    volume and over-bill the customer. A done job with no quantity adds nothing in any unit and is ignored (its unit
-    and package do not matter). Without a unit on the package nothing can be measured. With unlinked / mislinked jobs,
-    unlinked_jobs lists the first UNLINKED_JOBS_SHOWN of them and unlinked_total counts them all."""
+    Taken from the package itself, never from the report's client filter: the work at the package's site that
+    _attribution counts for the package — done jobs finished in the month by their finish day; for hours (h / Std) the
+    jobs' work sessions in the month, split at midnight and attributed day by day (a night shift across a contract-year
+    rollover counts its hours before midnight for the old package and after it for the new one). A job counts only in
+    the package unit (aliases: 箱 = Karton). Returns {actual, basis, label, problem}; when the volume cannot be measured
+    in the package unit — a job in another or no unit, work of this customer that could belong to several packages on
+    its day, a job of this customer linked to a package that does not count on its day, or only operation records
+    (they carry no unit) — problem says why, actual is None and nothing is judged or billed: dropping such work would
+    understate the volume and over-bill the customer. Work of another customer never blocks. A done job with no
+    quantity adds nothing in any unit and is ignored (its unit and package do not matter). Without a unit on the
+    package nothing can be measured. With blocking jobs, unlinked_jobs lists the first UNLINKED_JOBS_SHOWN of them and
+    unlinked_total counts them all."""
     unit = (package.min_volume_unit or "").strip()
     key = unit_key(unit)
     if not unit:   # the package's own data is missing, not the jobs': say so (never blame the jobs' units)
@@ -338,32 +388,30 @@ def _volume(db: Session, package: WorkPackage, first: date, last: date, start: d
             "工作包没有填最低承诺量的单位：系统不知道本月作业量按什么单位算，不判定、不算补差。"
             "怎么办：在「客户合同与工作包 › ③ 仓库工作包」编辑这个工作包，填「承诺量单位」（如 箱 / 柜 / 小时），再重新打开这份月报")}
     code = package.warehouse_code
-    only = [p.id for p in _site_packages(db, code, first, last)] == [package.id]
-    # a job linked to a package that does not count on the job's day belongs to no package's month: it blocks like an
-    # unlinked job (also at a site with one package) instead of silently missing from this package's volume
-    wrong_link = lambda j: (j.work_package_id is not None  # noqa: E731
-                            and not package_counts_on(db.get(WorkPackage, j.work_package_id), job_day(j)))
+    owner = _attribution(db, _site_packages(db, code, first, last))
+    blocking: dict[str, dict[int, WorkJob]] = {"ambiguous": {}, "mislinked": {}}
+
+    def mine(job: WorkJob, day: date) -> bool:
+        """The job's work on `day` counts for this package; work of this customer that cannot be attributed is noted."""
+        o = owner(job, day)
+        if o is not None and o[0] != "count" and package.customer_id in o[1]:
+            blocking[o[0]][job.id] = job
+        return o == ("count", package.id)
     if key == "h":
         rows = db.execute(select(WorkSession, WorkJob).join(WorkJob, WorkJob.id == WorkSession.job_id).where(
             WorkJob.warehouse_code == code,
             WorkSession.started_at < end, or_(WorkSession.ended_at.is_(None), WorkSession.ended_at > start))).all()
-        site_jobs = list({j.id: j for _s, j in rows}.values())
-        mislinked = [j for j in site_jobs if wrong_link(j)]
-        unlinked = [j for j in site_jobs if j.work_package_id is None] if not only else []
-        if unlinked or mislinked:
-            return _blocking(db, unlinked, mislinked, {"basis": "hours", "label": "作业工时"})
-        rows = [(s, j) for s, j in rows if j.work_package_id == package.id or j.work_package_id is None]
         now = utcnow()
-        hours = sum(max(0.0, (min(s.ended_at or now, end) - max(s.started_at, start)).total_seconds() / 3600) for s, _j in rows)
-        return {"actual": round(hours, 2), "basis": "hours", "label": "作业工时（本工作包派工任务在本月的工作时段）", "problem": None}
+        hours = sum(h for s, j in rows for day, h in _day_pieces(max(s.started_at, start), min(s.ended_at or now, end)) if mine(j, day))
+        if blocking["ambiguous"] or blocking["mislinked"]:
+            return _blocking(db, list(blocking["ambiguous"].values()), list(blocking["mislinked"].values()), {"basis": "hours", "label": "作业工时"})
+        return {"actual": round(hours, 2), "basis": "hours", "label": "作业工时（本工作包派工任务在本月的工作时段，按作业那天归属）", "problem": None}
     done = (WorkJob.warehouse_code == code, WorkJob.status == "done", WorkJob.finished_at >= start, WorkJob.finished_at < end)
     adds = lambda rows: [j for j in rows if j.done_qty]   # noqa: E731 — a job with done_qty 0 adds nothing: ignored
     site_jobs = adds(db.scalars(select(WorkJob).where(*done).order_by(WorkJob.finished_at, WorkJob.id)).all())
-    mislinked = [j for j in site_jobs if wrong_link(j)]
-    unlinked = [j for j in site_jobs if j.work_package_id is None] if not only else []
-    if unlinked or mislinked:
-        return _blocking(db, unlinked, mislinked, {"basis": "qty", "label": "任务完成量"})
-    jobs = [j for j in site_jobs if j.work_package_id == package.id or (only and j.work_package_id is None)]
+    jobs = [j for j in site_jobs if mine(j, job_day(j))]
+    if blocking["ambiguous"] or blocking["mislinked"]:
+        return _blocking(db, list(blocking["ambiguous"].values()), list(blocking["mislinked"].values()), {"basis": "qty", "label": "任务完成量"})
     if not jobs:
         logs = db.scalar(select(func.count(OperationLog.id)).where(
             OperationLog.warehouse_code == code, OperationLog.work_date >= first, OperationLog.work_date <= last,
