@@ -302,3 +302,18 @@
 .kb-starter { text-align: left; padding: 12px 14px; border: 1px solid var(--bd); border-radius: 10px; background: var(--bg); color: var(--tx); font: inherit; font-size: 13px; line-height: 1.5; cursor: pointer; }
 .kb-starter:hover { border-color: var(--ac); background: var(--bg3); }
 @media print { .kb-side, .mz-head .cb-actions, .kb-doc-h .cb-actions, .kb-links, .kb-toc { display: none !important; } .kb { display: block; } }
+
+/* ── 反馈 / 工单 floating button ─────────────────────────────────────────── */
+.fb-btn { position: fixed; right: 18px; bottom: 18px; z-index: 60; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px;
+  border-radius: 99px; border: 1px solid var(--bd); background: var(--bg2); color: var(--tx); font: inherit; font-size: 12px; font-weight: 600;
+  box-shadow: 0 6px 20px rgba(0,0,0,.12); cursor: pointer; }
+.fb-btn:hover { border-color: var(--ac); color: var(--ac); }
+@media (max-width: 760px) { .fb-btn { bottom: 70px; right: 12px; padding: 0 10px; } .fb-btn span { display: none; } }
+.fb-ctx { font-size: 11px; color: var(--tx3); background: var(--bg3); border-radius: 8px; padding: 6px 10px; line-height: 1.6; }
+.tk-kanban { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.tk-col { background: var(--bg2); border: 1px solid var(--bd); border-radius: 12px; padding: 10px; min-height: 120px; }
+.tk-col h4 { margin: 0 0 8px; font-size: 12px; color: var(--tx3); display: flex; justify-content: space-between; }
+.tk-card { background: var(--bg); border: 1px solid var(--bd); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; font-size: 12px; line-height: 1.5; cursor: pointer; }
+.tk-card:hover { border-color: var(--ac); } .tk-card b { display: block; font-size: 13px; }
+.tk-comment { padding: 8px 10px; border-radius: 8px; background: var(--bg3); font-size: 13px; line-height: 1.6; margin-bottom: 6px; }
+.tk-comment.status { background: transparent; color: var(--tx3); font-size: 12px; border-left: 2px solid var(--bd); border-radius: 0; }

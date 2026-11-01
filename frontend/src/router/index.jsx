@@ -5,7 +5,7 @@
  */
 
 import {
-  BadgePercent, Boxes, CalendarClock, Coins, Languages, Library, Scale, ShieldCheck, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
+  BadgePercent, Boxes, CalendarClock, Coins, Languages, Library, LifeBuoy, MailOpen, Scale, ShieldCheck, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
@@ -54,6 +54,8 @@ export const NAV_ITEMS = [
   { key: 'compliance_hub', icon: ShieldCheck, label: '外部顾问与合规', roles: ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','ceo','chair'] },
   { key: 'research',       icon: Library, label: '企业研究 / 知识库', roles: ['admin','hr','fin','mgr','wh','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'ui_translations', icon: Languages, label: '界面翻译', roles: ['admin','hr'] },
+  { key: 'tickets',         icon: LifeBuoy, label: '工单 / 改进建议', roles: ['admin','hr','fin','mgr','wh','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  { key: 'mail',            icon: MailOpen, label: '邮件与信函', roles: ['admin','fin','hr','mgr','operations_director','regional_manager','ceo','chair'] },
   { key: 'admin_flows', icon: FileText, label: '部门流转 / 行政协调', roles: ['admin','hr','fin','mgr','wh'] },
   { key: 'admin_workspace', icon: ClipboardList, label: '行政工作台',        roles: ['admin'] },
   { key: 'messages',        icon: Mail, labelKey: 'nav.messages',         roles: ['admin','hr','wh','fin','mgr','sup','worker'] },

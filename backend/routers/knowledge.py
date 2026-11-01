@@ -66,6 +66,8 @@ CATALOG = [
     ("customer_sla_co", "甲方合同附件：SLA、变更单（CO）与配套模板", "labor", "一份客户合同该有的附件：SLA 指标和减价封顶、变更单流程、作业 / 验收记录、价格调整条款与调价通知、其他必备条款（保底量、等待时间、§ 13 MiLoG、挖人费）。",
      "甲方合同附件_SLA与变更单.md", [("客户合同与工作包", "/delivery-setup"), ("集团 › 合同模板", "/group?tab=templates"), ("政策变更", "/wage-policy")],
      ["KUNDE_SLA_ANLAGE", "KUNDE_CHANGE_ORDER", "KUNDE_LEISTUNGSNACHWEIS", "KUNDE_PREISANPASSUNG", "KUNDE_ZUSATZAUFTRAG", "KUNDE_WERKVERTRAG"]),
+    ("tickets_mail", "工单（IT 改进）与邮件 / 信函：怎么想、怎么做", "system", "要不要工单系统（要，一个入口，就地提、IT 接单、提出人验收、看板投票、导出给开发）；邮件分三步先把发做扎实；挂号信什么时候必须、亲笔签名原件、怎么接 Post。",
+     "工单与邮件信函设计.md", [("工单 / 改进建议", "/tickets"), ("邮件与信函", "/mail")], ["KUNDE_MAHNUNG", "KUENDIGUNG_ORDENTLICH", "ABMAHNUNG"]),
     ("ui_translation", "界面翻译与 AI 供应商说明", "system", "中英德阿界面翻译怎么运作（词典 + 实时替换 + AI 批量翻译 + 人工核对）、Gemini 免费额度和 Claude 怎么配置、助手的翻译技能、一个登录入口。",
      "界面翻译与AI供应商说明.md", [("界面翻译", "/ui-translations")], []),
     ("group_structure", "集团结构优化方案（三家公司）", "group", "边界、钱怎么流、承揽的生命线、税务设计、风险隔离、学徒放哪家、上线步骤。",

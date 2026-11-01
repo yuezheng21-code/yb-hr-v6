@@ -245,6 +245,8 @@ from backend.routers import group as group_v1
 from backend.routers import assistant as assistant_v1
 from backend.routers import knowledge as knowledge_v1
 from backend.routers import i18n as i18n_v1
+from backend.routers import tickets as tickets_v1
+from backend.routers import mail as mail_v1
 from backend.routers import delivery as delivery_v7
 from backend.routers import staffing as staffing_v7
 from backend.routers import worker_tasks as worker_tasks_v1
@@ -296,6 +298,8 @@ app.include_router(group_v1.router)
 app.include_router(assistant_v1.router)
 app.include_router(knowledge_v1.router)
 app.include_router(i18n_v1.router)
+app.include_router(tickets_v1.router)
+app.include_router(mail_v1.router)
 app.include_router(delivery_v7.router)
 app.include_router(staffing_v7.router)
 app.include_router(worker_tasks_v1.router)
