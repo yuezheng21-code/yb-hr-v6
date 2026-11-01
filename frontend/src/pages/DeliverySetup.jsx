@@ -706,7 +706,7 @@ export default function DeliverySetup({ token, user }) {
           empty="还没有工作包"
         />
       </section>
-      {!canWrite && <div style={{ color: 'var(--tx3)', textAlign: 'center', fontSize: 12 }}>财务角色只读；新增和维护权限开放给管理员、人事和经理账号。</div>}
+      {!canWrite && <div style={{ color: 'var(--tx3)', textAlign: 'center', fontSize: 12 }}>财务角色：合同和工作包只读（新增和维护开放给管理员、人事和经理账号）；工作包的价格可以录入和结束——在「③ 仓库工作包」那一行点「价格」。</div>}
     </div>
   );
 }

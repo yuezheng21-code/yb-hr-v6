@@ -5,12 +5,17 @@ Contract type "ausbildung" = an EmployeeContract with the training_* columns. En
   · § 21 Abs. 1 BBiG  end date = start + training period (± 7 days; an IHK-approved shorter period → enter those months)
   · § 17 BBiG         an allowance for every training year, rising every year (Abs. 1), each ≥ the statutory minimum
                       (Mindestausbildungsvergütung, Abs. 2) of the year training began — setting ``mav_table``;
-                      a year missing from the table is a warning, not a block
+                      a year missing from the table is a warning, not a block. Part-time training (weekly hours below
+                      the setting ``ausbildung_fulltime_hours``, § 7a BBiG): the minimum is cut by the same share (Abs. 5),
+                      the duration may grow to 1.5 × full time; a binding collective agreement may pay less (Abs. 3: warning)
+  · §§ 7, 8 BBiG      credited months (employer change / shortening): entry year, training year, step-ups and the
+                      minimum row count from start − credited months; without them the entry year is the start year
   · JArbSchG          under 18 at the start: § 8 (8 h a day, 40 h a week), § 15 (5-day week), § 19 (25–30 Werktage)
   · BUrlG / ArbZG     adults: § 3 BUrlG 24 Werktage, § 3 ArbZG 48 h a week
   · trainer           an active account, not the apprentice
 No statutory minimum wage (§ 22 Abs. 3 MiLoG): labor_law.minimum_wage_floor is 0 for an apprentice. Paid a monthly
-allowance, never by the hour: the contract keeps an hourly equivalent for cost reports only.
+allowance, never by the hour: the contract keeps an hourly equivalent for cost reports only. A month in which training
+starts or ends pays 1/30 per training day (§ 18 Abs. 1 Satz 2 BBiG); the employee's pay model switches on the start date.
 The checklist is computed (only the dates HR enters are stored): IHK registration (§ 36 BBiG), training plan (§ 11 BBiG),
 trainer named and qualified (§§ 28–30 BBiG, AEVO), Ausbildungsnachweis checked monthly (§ 14 Abs. 2 BBiG), exam
 registrations (§§ 43, 48 BBiG), minors' medical exams (§§ 32, 33 JArbSchG), working time of minors (§§ 8, 14, 23 JArbSchG),
@@ -22,6 +27,7 @@ import calendar
 import json
 import math
 from datetime import date, timedelta
+from types import SimpleNamespace
 from typing import Optional
 
 from fastapi import HTTPException
@@ -98,17 +104,48 @@ def _months_list(raw) -> list[str]:
         return []
 
 
+def credited_of(c) -> int:
+    """Months of the same Berufsausbildung already done before this contract (employer change) or credited (§§ 7, 8 BBiG)."""
+    try:
+        return max(0, int(getattr(c, "credited_months", None) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def training_origin(c) -> date:
+    """When the Berufsausbildung began: contract start minus the credited months. Training years, step-ups (§ 17 Abs. 1
+    Satz 2 BBiG) and the minimum-allowance row (§ 17 Abs. 2 BBiG) count from here."""
+    return add_months(c.start_date, -credited_of(c))
+
+
+def first_year(c) -> int:
+    """Training year in which this contract starts (1 without credited months)."""
+    return credited_of(c) // 12 + 1
+
+
+def total_years(c) -> int:
+    """Training years up to the end of this contract, counted from the original start."""
+    return years_of(credited_of(c) + int(c.training_months or 12))
+
+
+def contract_years(c) -> int:
+    """How many training years this contract covers = how many amounts allowance_by_year needs."""
+    return total_years(c) - first_year(c) + 1
+
+
 def training_year(c, day: date) -> int:
-    """1-based training year on ``day`` (0 before the start), capped at the contract's last year."""
+    """1-based training year on ``day`` (0 before the start), counted from the original start of the training (credited
+    months included), capped at the contract's last year."""
     if not c.start_date or day < c.start_date:
         return 0
-    n, k = years_of(c.training_months), 1
-    while k < n and add_months(c.start_date, 12 * k) <= day:
+    origin, n, k = training_origin(c), total_years(c), first_year(c)
+    while k < n and add_months(origin, 12 * k) <= day:
         k += 1
     return k
 
 
 def allowance_on(c, day: date) -> Optional[float]:
+    """Monthly allowance on ``day``: allowance_by_year[0] is the contract's first training year (first_year)."""
     try:
         vals = as_list(c.allowance_by_year)
     except (TypeError, ValueError):
@@ -117,16 +154,19 @@ def allowance_on(c, day: date) -> Optional[float]:
         vals = [float(c.monthly_allowance)]
     if not vals:
         return None
-    return vals[min(max(1, training_year(c, day)), len(vals)) - 1]
+    i = max(training_year(c, day), first_year(c)) - first_year(c)
+    return vals[min(i, len(vals) - 1)]
 
 
 def next_step(c, day: date) -> Optional[tuple[date, int, Optional[float]]]:
     """When the next training year starts, its number and allowance (None in the last year)."""
     year = training_year(c, day)
-    if not c.start_date or year >= years_of(c.training_months):
+    if not c.start_date or year >= total_years(c):
         return None
-    begins = add_months(c.start_date, 12 * max(year, 0)) if year else c.start_date
-    return begins, max(year, 0) + 1, allowance_on(c, begins)
+    if not year:
+        return c.start_date, first_year(c), allowance_on(c, c.start_date)
+    begins = add_months(training_origin(c), 12 * year)
+    return begins, year + 1, allowance_on(c, begins)
 
 
 # ── statutory minimum allowance table (setting mav_table) ───────────────────
@@ -146,6 +186,30 @@ def mav_table() -> dict[int, list[float]]:
 
 def minimum_allowances(entry_year) -> Optional[list[float]]:
     return mav_table().get(int(entry_year)) if entry_year else None
+
+
+def fulltime_hours() -> float:
+    """Weekly hours of full-time training (setting ausbildung_fulltime_hours, Berufsschule included)."""
+    try:
+        return float(settings_store.get("ausbildung_fulltime_hours") or 40) or 40.0
+    except (TypeError, ValueError):
+        return 40.0
+
+
+def part_time_share(weekly) -> float:
+    """Share of full-time training: 1 for full time, e.g. 0.75 for 30 of 40 h (Teilzeitausbildung, § 7a BBiG)."""
+    full, w = fulltime_hours(), float(weekly or 0)
+    return w / full if 0 < w < full - 1e-9 else 1.0
+
+
+def minimum_for(entry_year, weekly_hours) -> Optional[list[float]]:
+    """Statutory minimum per training year 1–4: the row of the entry year (§ 17 Abs. 2 BBiG), in part-time training
+    cut by no more than the training time (§ 17 Abs. 5 BBiG)."""
+    row = minimum_allowances(entry_year)
+    if not row:
+        return None
+    share = part_time_share(weekly_hours)
+    return [round(float(x) * share, 2) for x in row]
 
 
 def validate_mav_table(value) -> dict[str, list]:
@@ -222,9 +286,24 @@ def check_contract(db: Session, body, employee_id: Optional[int] = None) -> tupl
     _need(occupation, "请填写培训职业（Ausbildungsberuf，例如 Fachlagerist/in）")
     _need(g("training_months"), "请填写培训期（月）：Fachlagerist/in 24、Fachkraft für Lagerlogistik 36 …")
     months = int(g("training_months"))
-    _need(12 <= months <= 48, "培训期要在 12–48 个月之间（看培训条例 Ausbildungsordnung）")
-    if months not in USUAL_MONTHS:
-        warnings.append(f"培训期 {months} 个月：培训条例一般是 24 / 36 / 42 个月；缩短或延长要有 IHK 的书面批准（§ 8 BBiG），请存进档案")
+    weekly, wd = float(body.weekly_hours or 0), max(1, int(body.workdays_per_week or 5))
+    full_time = fulltime_hours()
+    part_time = 0 < weekly < full_time - 1e-9
+    if part_time:  # Teilzeitausbildung: at most 50 % less training time, duration up to 1.5 × the full-time period
+        _need(weekly >= full_time / 2 - 1e-9,
+              f"Teilzeitausbildung 每周培训时间最多比全日制少 50 %（§ 7a Abs. 1 Satz 3 BBiG）：全日制 {_num(full_time)} 小时，"
+              f"至少 {_num(full_time / 2)} 小时，合同写了 {_num(weekly)} 小时")
+        regular = next((o["months"] for o in OCCUPATIONS if o["name"] == occupation), max(USUAL_MONTHS))
+        limit = min(63, math.ceil(regular * 1.5))
+        _need(12 <= months <= limit,
+              f"Teilzeitausbildung 的培训期最长是全日制的 1.5 倍（§ 7a Abs. 2 BBiG）：全日制 {regular} 个月 → 最多 {limit} 个月，合同写了 {months} 个月")
+        if months not in USUAL_MONTHS:
+            warnings.append(f"Teilzeitausbildung（每周 {_num(weekly)} / {_num(full_time)} 小时）：培训期 {months} 个月按比例延长（§ 7a Abs. 2 BBiG），"
+                            "IHK 登记时注明 Teilzeit；更多延长要 IHK 批准（§ 8 Abs. 2 BBiG）")
+    else:
+        _need(12 <= months <= 48, "培训期要在 12–48 个月之间（看培训条例 Ausbildungsordnung；Teilzeit 最多可延长到 1.5 倍，§ 7a Abs. 2 BBiG）")
+        if months not in USUAL_MONTHS:
+            warnings.append(f"培训期 {months} 个月：培训条例一般是 24 / 36 / 42 个月；缩短或延长要有 IHK 的书面批准（§ 8 BBiG），请存进档案")
     start = body.start_date
     expected = period_end(start, months)
     end = g("end_date")
@@ -235,28 +314,58 @@ def check_contract(db: Session, body, employee_id: Optional[int] = None) -> tupl
     lo, hi = period_end(start, 1), period_end(start, 4)
     probation = g("probation_end") or hi
     _need(lo <= probation <= hi, f"试用期必须 1–4 个月（§ 20 BBiG）：试用期结束日要在 {lo:%d.%m.%Y} 到 {hi:%d.%m.%Y} 之间")
-    entry = int(g("entry_year") or start.year)
+    credited = credited_of(body)
+    _need(credited < 48, f"已完成的培训月数 {credited} 太多：最多 47 个月（§§ 7, 8 BBiG）")
+    probe = SimpleNamespace(start_date=start, training_months=months, credited_months=credited, allowance_by_year=None,
+                            monthly_allowance=None)
+    origin, first = training_origin(probe), first_year(probe)
+    entry = int(g("entry_year") or origin.year)
     _need(start.year - 4 <= entry <= start.year, f"入学年份 {entry} 不对：不能晚于合同开始年份 {start.year}，也不能早于 {start.year - 4}")
-    if entry != start.year:
-        warnings.append(f"入学年份 {entry} 和合同开始年份 {start.year} 不同（例如换了培训企业）：最低津贴按入学年份算，请存档证明")
-    n = years_of(months)
+    if not credited:
+        # § 17 Abs. 2 BBiG: the minimum of the year the training begins — an earlier row only with credited training
+        _need(entry == start.year,
+              f"入学年份 {entry} 和合同开始年份 {start.year} 不同：法定最低津贴按培训开始那一年算（§ 17 Abs. 2 BBiG）。"
+              f"之前已在别的企业培训过（换培训企业）或 IHK 认可了缩短（§§ 7, 8 BBiG）的，请填「已完成 / 已认可的培训月数」，"
+              f"系统会往前推算入学年份；否则入学年份就是 {start.year}")
+    else:
+        _need(entry == origin.year,
+              f"入学年份 {entry} 和已完成的 {credited} 个月对不上：{start:%d.%m.%Y} 往前 {credited} 个月 = {origin:%m/%Y} 开始培训，"
+              f"入学年份应为 {origin.year}")
+        warnings.append(f"已完成 / 已认可 {credited} 个月（§§ 7, 8 BBiG）：培训从 {origin:%m/%Y} 算起，这份合同从第 {first} 培训年开始，"
+                        f"津贴每年 {origin:%d.%m.} 上涨（§ 17 Abs. 1 Satz 2 BBiG）。请把之前的培训合同或 IHK 的证明存进档案")
+    n = contract_years(probe)
     try:
         allowances = as_list(g("allowance_by_year"))
     except (TypeError, ValueError):
         raise HTTPException(422, "培训津贴格式不对：每个培训年一个金额，例如 [724, 854, 977]")
-    _need(len(allowances) >= n, f"请为每个培训年填月津贴：{months} 个月 = {n} 个培训年，现在填了 {len(allowances)} 个")
+    span = f"第 {first}–{first + n - 1} 培训年" if n > 1 else f"第 {first} 培训年"
+    _need(len(allowances) >= n, f"请为每个培训年填月津贴：这份合同包括 {span}（{n} 个金额），现在填了 {len(allowances)} 个")
     allowances = [round(a, 2) for a in allowances[:n]]
     _need(all(a > 0 for a in allowances), "津贴必须大于 0")
     _need(all(b > a for a, b in zip(allowances, allowances[1:])), "津贴必须每个培训年都上涨（§ 17 Abs. 1 Satz 2 BBiG）")
-    minimum = minimum_allowances(entry)
+    tarif_bound = bool(g("tarif_bound"))
+    tariff = (g("tariff_name") or "").strip()
+    if tarif_bound:
+        _need(tariff, "受集体合同约束时请写明是哪份集体合同（Tarifvertrag 名称，例如 TV Ausbildung …），§ 17 Abs. 3 BBiG")
+    minimum = minimum_for(entry, weekly)
     if minimum is None:
         warnings.append(f"最低津贴表里还没有 {entry} 年入学的数字，这次没有检查法定最低标准（§ 17 Abs. 2 BBiG）："
                         "请管理员在「学徒 / Ausbildung › 最低津贴表」补上 BIBB 公布的数字")
     else:
+        basis = (f"§ 17 Abs. 2 BBiG，{entry} 年入学" +
+                 (f"；Teilzeit {_num(weekly)} / {_num(full_time)} 小时按比例折算，§ 17 Abs. 5 BBiG" if part_time else ""))
         for i, a in enumerate(allowances):
-            floor = minimum[min(i, len(minimum) - 1)]
-            _need(a >= floor - 0.004, f"第 {i + 1} 培训年津贴 {_eur(a)} € 低于法定最低标准 {_eur(floor)} €（§ 17 Abs. 2 BBiG，{entry} 年入学）")
-    weekly, wd = float(body.weekly_hours or 0), max(1, int(body.workdays_per_week or 5))
+            year = first + i
+            floor = minimum[min(year, len(minimum)) - 1]
+            if a >= floor - 0.004:
+                continue
+            msg = f"第 {year} 培训年津贴 {_eur(a)} € 低于法定最低标准 {_eur(floor)} €（{basis}）"
+            if tarif_bound:
+                warnings.append(f"{msg}：按集体合同「{tariff}」支付可以低于这个标准（§ 17 Abs. 3 BBiG）——请确认企业确实受这份集体合同约束"
+                                "（会员或普遍适用，§ 3 Abs. 1 TVG），并把集体合同的津贴表存进档案")
+            else:
+                raise HTTPException(422, f"{msg}。只有受集体合同约束、按集体合同支付时才可以更低（§ 17 Abs. 3 BBiG）："
+                                         "那样请勾选「受集体合同约束」并写明集体合同名称")
     school = g("school_days_per_week")
     if school is not None:
         _need(0 <= float(school) <= 5, "职业学校每周 0–5 天")
@@ -291,23 +400,18 @@ def check_contract(db: Session, body, employee_id: Optional[int] = None) -> tupl
     warnings += entity_warnings(db, emp)
     from backend.services.access import business_date
     today = business_date()
-    current = allowances[min(max(1, _year_from(start, months, max(today, start))), n) - 1]
+    probe.allowance_by_year = allowances
+    current = allowance_on(probe, max(today, start))
     return warnings, {
         "training_occupation": occupation[:120], "training_months": months, "entry_year": entry,
         "allowance_by_year": json.dumps(allowances), "monthly_allowance": current,
         "school_days_per_week": float(school) if school is not None else None,
         "probation_end": probation, "vacation_days": int(vacation), "trainer_username": trainer,
-        "trainer_aevo": bool(g("trainer_aevo")),
+        "trainer_aevo": bool(g("trainer_aevo")), "credited_months": credited,
+        "tarif_bound": tarif_bound, "tariff_name": tariff[:120] if tarif_bound else None,
         # cost reports only; pay is the monthly allowance (pay_type "salary"), never hours × rate
         "hourly_rate": round(current * 3 / 13 / weekly, 2) if weekly else 0.01,
     }
-
-
-def _year_from(start: date, months: int, day: date) -> int:
-    k, n = 1, years_of(months)
-    while k < n and add_months(start, 12 * k) <= day:
-        k += 1
-    return k
 
 
 # ── who is an apprentice / placements / payroll ────────────────────────────
@@ -338,26 +442,51 @@ def assignment_check(db: Session, employee_id: int, package, start: date, end: O
     return out
 
 
-def allowance_for_month(db: Session, employee_id: int, period: str) -> Optional[float]:
-    """The monthly allowance an apprentice is owed for a payroll month (§ 17 BBiG): the amount of the training year;
-    a month in which the next training year starts is split by calendar days. None = no training contract that month."""
-    y, m = map(int, period.split("-"))
-    start, end = date(y, m, 1), date(y, m, calendar.monthrange(y, m)[1])
+def contract_on(contracts, day: date):
+    """The contract valid on ``day`` from a list ordered newest start / newest version first (None = no contract)."""
+    return next((c for c in contracts if c.start_date <= day and (c.end_date is None or c.end_date >= day)), None)
+
+
+def training_days(db: Session, employee_id: int, start: date, end: date) -> dict[date, EmployeeContract]:
+    """Calendar days between start and end on which a training contract is the valid contract → that contract."""
     contracts = db.scalars(select(EmployeeContract).where(
         EmployeeContract.employee_id == employee_id, EmployeeContract.status.in_(LIVE),
         EmployeeContract.start_date <= end, or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= start),
     ).order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc())).all()
+    out: dict[date, EmployeeContract] = {}
     if not any(c.contract_type == "ausbildung" for c in contracts):
-        return None
-    amounts, d = [], start
+        return out
+    d = start
     while d <= end:
-        c = next((c for c in contracts if c.start_date <= d and (c.end_date is None or c.end_date >= d)), None)
+        c = contract_on(contracts, d)
         if c is not None and c.contract_type == "ausbildung":
-            a = allowance_on(c, d)
-            if a is not None:
-                amounts.append(a)
+            out[d] = c
         d += timedelta(days=1)
-    return round(sum(amounts) / len(amounts), 2) if amounts else None
+    return out
+
+
+def apprentices_in(db: Session, start: date, end: date) -> list[int]:
+    """Employees with a training contract in [start, end] — payroll pays them the allowance whatever the pay model says."""
+    return sorted(set(db.scalars(select(EmployeeContract.employee_id).where(
+        EmployeeContract.contract_type == "ausbildung", EmployeeContract.status.in_(LIVE),
+        EmployeeContract.start_date <= end, or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= start),
+    )).all()))
+
+
+def allowance_for_month(db: Session, employee_id: int, period: str) -> Optional[float]:
+    """The allowance an apprentice is owed for a payroll month (§ 17 BBiG). In training the whole month: the monthly amount
+    of the training year (a month in which the next training year starts is split by calendar days). Training starts or ends
+    during the month: 1/30 of the monthly amount for each calendar day of training (§ 18 Abs. 1 Satz 2 BBiG: the month counts
+    as 30 days); the other days are paid under the other contract. None = no training contract that month."""
+    y, m = map(int, period.split("-"))
+    start, end = date(y, m, 1), date(y, m, calendar.monthrange(y, m)[1])
+    days = training_days(db, employee_id, start, end)
+    amounts = [a for a in (allowance_on(c, d) for d, c in days.items()) if a is not None]
+    if not amounts:
+        return None
+    if len(days) == (end - start).days + 1:
+        return round(sum(amounts) / len(amounts), 2)
+    return round(sum(amounts) / 30, 2)
 
 
 # ── checklist ───────────────────────────────────────────────────────────────
@@ -486,13 +615,19 @@ def checklist(db: Session, c: EmployeeContract, emp: Employee, today: date) -> l
                            "§§ 8, 14 JArbSchG"))
 
     current = allowance_on(c, today)
-    minimum = minimum_allowances(c.entry_year)
-    year = max(1, training_year(c, today))
-    if current is not None and minimum:
+    minimum = minimum_for(c.entry_year, c.weekly_hours)
+    year = max(first_year(c), training_year(c, today))   # counted from the original start (credited months)
+    if current is not None and minimum and not c.tarif_bound:  # a binding tariff may be lower (§ 17 Abs. 3 BBiG)
         floor = minimum[min(year, len(minimum)) - 1]
         if current < floor - 0.004:
-            items.append(_item("mav", "津贴不低于法定最低", "bad", f"第 {year} 年 {_eur(current)} € < 最低 {_eur(floor)} €", "§ 17 Abs. 2 BBiG"))
-    if current is not None and ((emp.pay_type or "hourly") != "salary" or abs(float(emp.monthly_salary or 0) - current) > 0.004):
+            items.append(_item("mav", "津贴不低于法定最低", "bad", f"第 {year} 年 {_eur(current)} € < 最低 {_eur(floor)} €",
+                               "§ 17 Abs. 2, 5 BBiG"))
+    if current is not None and today < start:
+        # signed ahead: the pay model changes on the start date (HR job), until then the current contract pays
+        items.append(_item("pay", "工资按月津贴发", "todo",
+                           f"{start:%d.%m.%Y} 开始：那天系统自动改成每月 {_eur(current)} € 培训津贴；在那之前照旧按现在的合同发工资",
+                           "§ 17 Abs. 1, § 18 Abs. 1 BBiG"))
+    elif current is not None and ((emp.pay_type or "hourly") != "salary" or abs(float(emp.monthly_salary or 0) - current) > 0.004):
         items.append(_item("pay", "工资按月津贴发", "warn",
                            f"员工档案：{'固定月薪 ' + _eur(emp.monthly_salary) + ' €' if emp.pay_type == 'salary' else '按小时计薪'}；"
                            f"第 {year} 年应为每月 {_eur(current)} €。点「同步津贴」", "§ 17 BBiG", "sync"))
@@ -523,15 +658,18 @@ def template_values(db: Session, c: EmployeeContract) -> dict:
     out = {"beruf": c.training_occupation, "dauer_monate": str(c.training_months or ""), "probezeit": str(probation or ""),
            "berufsschultage": _num(c.school_days_per_week) if c.school_days_per_week is not None else "",
            "ausbilder": (trainer.display_name or trainer.username) if trainer else ""}
+    first = first_year(c)   # allowance_by_year[0] is the contract's first training year (credited months)
     for i in range(1, 5):
-        out[f"verguetung_{i}"] = f"{_eur(vals[i - 1])} EUR" if i <= len(vals) else ("entfällt" if vals else "")
+        k = i - first
+        out[f"verguetung_{i}"] = (f"{_eur(vals[k])} EUR" if 0 <= k < len(vals) else
+                                  "angerechnet" if k < 0 and vals else "entfällt" if vals else "")
     return {k: v for k, v in out.items() if v}
 
 
 def summary(db: Session, c: EmployeeContract, emp: Employee, today: date, can_see_pay: bool = True) -> dict:
     items = checklist(db, c, emp, today)
-    minimum = minimum_allowances(c.entry_year)
-    n = years_of(c.training_months)
+    minimum = None if c.tarif_bound else minimum_for(c.entry_year, c.weekly_hours)  # tariff: § 17 Abs. 3 BBiG
+    n, first = total_years(c), first_year(c)
     year = training_year(c, today)
     trainer = db.scalar(select(User).where(User.username == c.trainer_username)) if c.trainer_username else None
     try:
@@ -545,8 +683,11 @@ def summary(db: Session, c: EmployeeContract, emp: Employee, today: date, can_se
         "start_date": c.start_date, "end_date": c.end_date, "probation_end": c.probation_end, "signed_date": c.signed_date,
         "entry_year": c.entry_year, "training_year": year, "training_years": n,
         "allowance": allowance_on(c, today) if can_see_pay else None,
-        "minimum": (minimum[min(max(1, year), len(minimum)) - 1] if minimum else None),
-        "allowance_by_year": by_year if can_see_pay else [], "minimum_by_year": minimum[:n] if minimum else None,
+        "minimum": (minimum[min(max(first, year), len(minimum)) - 1] if minimum else None),
+        "allowance_by_year": by_year if can_see_pay else [],
+        "minimum_by_year": ([minimum[min(first + i, len(minimum)) - 1] for i in range(contract_years(c))] if minimum else None),
+        "credited_months": credited_of(c), "first_training_year": first, "tarif_bound": bool(c.tarif_bound),
+        "tariff_name": c.tariff_name,
         "school_days_per_week": c.school_days_per_week, "weekly_hours": c.weekly_hours,
         "trainer_username": c.trainer_username, "trainer_name": (trainer.display_name or trainer.username) if trainer else None,
         "trainer_aevo": bool(c.trainer_aevo), "ihk_registered_at": c.ihk_registered_at, "has_plan": bool(c.training_plan_file_id),

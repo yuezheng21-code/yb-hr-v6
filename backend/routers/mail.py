@@ -786,6 +786,14 @@ def inbox_to_document(mid: int, body: ToDocumentIn, user: User = Depends(get_cur
     row = _inbox_row(db, user, mid)
     if row.finance_document_id:
         raise HTTPException(409, f"这封邮件已经转成费用票据 #{row.finance_document_id}")
+    # the same mail delivered to two mailboxes (finance@ and rechnung@) is two rows but one supplier invoice: once only
+    # (synthetic ids of mails without a Message-ID carry the mailbox address, so they never match across mailboxes)
+    other = db.scalar(select(InboundMail.finance_document_id).where(
+        InboundMail.message_id == row.message_id, InboundMail.id != row.id, InboundMail.finance_document_id.is_not(None)).limit(1))
+    if other:
+        row.finance_document_id = other
+        db.commit()
+        raise HTTPException(409, f"这封邮件（同一 Message-ID，也收进了另一个部门邮箱）已经转成费用票据 #{other}，不再生成第二张")
     if body.doc_type not in MAIL_DOC_TYPES:
         raise HTTPException(400, "邮件附件只能转成：" + "、".join(FIN.FINANCE_DOC_TYPES[k] for k in MAIL_DOC_TYPES))
     if body.entity_id:
@@ -860,7 +868,7 @@ def history(related_type: str = Query(..., pattern="^(customer|employee|supplier
         out_stmt = out_stmt.where((OutboundMail.sent_by == user.username) | OutboundMail.account_id.in_(list(accounts) or [-1]))
     items = [{"kind": "out", "id": m.id, "at": m.sent_at or m.created_at, "subject": m.subject, "counterpart": m.to, "via": m.from_address,
               "status": m.status, "status_label": _OUT_STATUS.get(m.status, m.status), "attachments": _count_json(m.attachments_json),
-              "related_type": m.related_type, "related_label": m.related_label, "href": "/mail?tab=outbox"}
+              "related_type": m.related_type, "related_label": m.related_label, "href": f"/mail?tab=outbox&open={m.id}"}
              for m in db.scalars(out_stmt.order_by(OutboundMail.created_at.desc()).limit(limit)).all()]
     if accounts:
         in_stmt = select(InboundMail).where(about(InboundMail), InboundMail.account_id.in_(list(accounts)))
@@ -874,7 +882,7 @@ def history(related_type: str = Query(..., pattern="^(customer|employee|supplier
         items.append({"kind": "letter", "id": l.id, "at": l.sent_at or l.created_at, "subject": f"{l.letter_no} {l.subject}",
                       "counterpart": l.recipient_name, "via": LETTER_KINDS.get(l.kind, l.kind), "status": l.status,
                       "status_label": LETTER_STATUSES.get(l.status, l.status), "attachments": int(bool(l.file_id)) + int(bool(l.proof_file_id)),
-                      "related_type": l.related_type, "related_label": l.related_label, "href": "/mail?tab=letters"})
+                      "related_type": l.related_type, "related_label": l.related_label, "href": f"/mail?tab=letters&open={l.id}"})
     items.sort(key=lambda x: (x["at"] or datetime.min, x["id"]), reverse=True)
     return items[:limit]
 

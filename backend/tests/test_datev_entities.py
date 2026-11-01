@@ -490,6 +490,272 @@ class ImportStatutoryTests(DatevFixture):
         self.assertEqual((self.lst("A1"), self.lst("U1")), (7.0, 8.0))
         self.assertIsNone(self.lst("B2"))
 
+    # an emp_no that belongs to another company is never resolved through the PNR (PNRs repeat between the Mandanten)
+    def test_emp_no_of_another_company_never_falls_back_to_the_pnr(self):
+        out = self.run_import("emp_no;pnr;lst\nA1;101;100\nB2;101;55\n", self.a.id)
+        self.assertEqual((out["matched"], out["unmatched"], out["other_company"], out["ambiguous"]), (1, ["B2"], ["B2"], []))
+        self.assertEqual(self.lst("A1"), 100.0)  # Anna keeps her own figure, not Bea's
+        self.assertIsNone(self.lst("B2"))
+
+    def test_pnr_hit_with_a_different_emp_no_is_ambiguous(self):
+        out = self.run_import("emp_no;pnr;lst\nZZ9;101;55\n", self.a.id)
+        self.assertEqual(out["matched"], 0)
+        self.assertEqual(len(out["ambiguous"]), 1)
+        self.assertIn("101", out["ambiguous"][0])
+        self.assertIn("ZZ9", out["ambiguous"][0])
+        self.assertIsNone(self.lst("A1"))
+
+
+class StornoEntityTests(DatevFixture):
+    """A Stornorechnung belongs to the company that issued the original invoice: that company's number series,
+    letterhead and Buchungsstapel (§ 14 Abs. 4 UStG, § 31 Abs. 5 UStDV; the § 17 UStG correction is booked in that Mandant)."""
+
+    def original(self):
+        inv = self.db.query(Invoice).filter_by(invoice_no="YB-RE-2026-00001").one()
+        inv.lines = '[{"description": "Lagerlogistik", "qty": 1, "unit_price": 100, "amount": 100}]'
+        self.db.commit()
+        return inv
+
+    def test_storno_keeps_the_issuing_company_series_letterhead_and_buchungsstapel(self):
+        self.a.invoice_prefix = "YB"
+        orig = self.original()
+        seen = []
+        with mock.patch.object(F, "business_date", return_value=date(2026, 10, 31)), \
+                mock.patch.object(F, "invoice_pdf", side_effect=lambda company, *a: seen.append(company) or b"%PDF"):
+            st = F.cancel_invoice(orig.id, "Doppelt abgerechnet", self.fin, self.db)["storno"]
+        self.assertEqual(st["entity_id"], self.a.id)
+        self.assertEqual(st["invoice_no"], "YB-RE-2026-00002")  # Yuan Bo's own series, not the global RE-2026-…
+        self.assertEqual(seen[0]["company_name"], "Yuan Bo GmbH")
+        self.assertIn("YB-RE-2026-00002", self.body(self.buchungsstapel(self.a.id)))
+        self.assertNotIn("YB-RE-2026-00002", self.body(self.buchungsstapel(self.b.id)))
+        unassigned = F.datev_check(PERIOD, None, self.fin, self.db)["unassigned"]["invoices"]
+        self.assertEqual([i["invoice_no"] for i in unassigned], ["RE-2026-00009"])
+
+    def test_existing_storno_without_company_is_backfilled_once(self):
+        from backend import database
+        orig = self.original()
+        loose = self.db.query(Invoice).filter_by(invoice_no="RE-2026-00009").one()  # original without a company
+        old = Invoice(kind="storno", cancels_id=orig.id, document_type="service_invoice", customer_id=self.customer.id,
+                      customer_name=self.customer.name, invoice_no="RE-2026-00010", issue_date=date(2026, 10, 31),
+                      period_from=date(2026, 10, 1), period_to=date(2026, 10, 31),
+                      status="issued", net=-100, vat=0, gross=-100, tax_treatment="domestic_standard")
+        orphan = Invoice(kind="storno", cancels_id=loose.id, document_type="service_invoice", customer_id=self.customer.id,
+                         customer_name=self.customer.name, invoice_no="RE-2026-00011", issue_date=date(2026, 10, 31),
+                         period_from=date(2026, 10, 1), period_to=date(2026, 10, 31),
+                         status="issued", net=-300, vat=0, gross=-300, tax_treatment="domestic_standard")
+        self.db.add_all([old, orphan])
+        self.db.commit()
+        with self.engine.begin() as conn:
+            self.assertEqual(database._backfill_storno_entities(conn), 1)
+        with self.engine.begin() as conn:
+            self.assertEqual(database._backfill_storno_entities(conn), 0)  # idempotent: nothing left to do
+        self.db.expire_all()
+        self.assertEqual(self.db.get(Invoice, old.id).entity_id, self.a.id)
+        self.assertIsNone(self.db.get(Invoice, orphan.id).entity_id)  # its original has no company either
+        self.assertEqual(self.db.get(Invoice, old.id).invoice_no, "RE-2026-00010")  # number is never rewritten (GoBD)
+        self.assertIn("RE-2026-00010", self.body(self.buchungsstapel(self.a.id)))
+
+
+class CashCompanyTests(DatevFixture):
+    """Each company's cash book holds only its own payments (§ 238 Abs. 1 HGB, § 146 Abs. 1 AO): a voucher is paid from
+    a cash box of its own company, and a receipt or refund belongs to the company of the invoice it settles."""
+
+    def setUp(self):
+        super().setUp()
+        from backend.models.cash import CashBox
+        self.box_a = CashBox(code="KA", name="Kasse A", entity_id=self.a.id, datev_account="1000", opening_balance=500, opening_date=date(2026, 1, 1))
+        self.box_b = CashBox(code="KB", name="Kasse B", entity_id=self.b.id, datev_account="1001", opening_balance=500, opening_date=date(2026, 1, 1))
+        self.box_u = CashBox(code="KU", name="Kasse ohne Firma", datev_account="1002", opening_balance=500, opening_date=date(2026, 1, 1))
+        self.db.add_all([self.box_a, self.box_b, self.box_u])
+        self.db.commit()
+
+    def voucher(self, entity_id):
+        from backend.models.finance import FinanceDocument
+        doc = FinanceDocument(document_no=f"EX-2026-{self.n:05d}", entity_id=entity_id, doc_type="expense_voucher", direction="payable",
+                              party_name="Baumarkt", document_date=date(2026, 10, 20), payment_method="cash", status="recorded",
+                              tax_treatment="standard", net=10, vat=1.9, gross=11.9, lines="[]")
+        self.n += 1
+        self.db.add(doc)
+        self.db.commit()
+        return doc
+
+    def entries(self, doc):
+        from backend.models.cash import CashEntry
+        return self.db.query(CashEntry).filter_by(finance_document_id=doc.id).all()
+
+    def test_voucher_is_never_paid_from_another_company_cash_box(self):
+        doc = self.voucher(self.a.id)
+        for box in (self.box_b, self.box_u):  # several companies: a box without a company is refused as well
+            with self.assertRaises(HTTPException) as refused:
+                F.mark_finance_document_paid(doc.id, date(2026, 10, 20), box.id, self.fin, self.db)
+            self.assertEqual(refused.exception.status_code, 400)
+            self.assertIn("公司", refused.exception.detail)
+            self.db.rollback()
+        self.assertEqual((self.db.get(type(doc), doc.id).status, self.entries(doc)), ("recorded", []))
+        F.mark_finance_document_paid(doc.id, date(2026, 10, 20), self.box_a.id, self.fin, self.db)
+        self.assertEqual([e.box_id for e in self.entries(doc)], [self.box_a.id])
+
+    def test_one_active_company_keeps_boxes_without_company_usable(self):
+        self.b.status = "closed"
+        self.db.commit()
+        doc = self.voucher(self.a.id)
+        F.mark_finance_document_paid(doc.id, date(2026, 10, 20), self.box_u.id, self.fin, self.db)
+        self.assertEqual([e.box_id for e in self.entries(doc)], [self.box_u.id])
+        other = self.voucher(self.b.id)  # but never the cash box of the other (closed) company
+        with self.assertRaises(HTTPException):
+            F.mark_finance_document_paid(other.id, date(2026, 10, 20), self.box_a.id, self.fin, self.db)
+
+    def test_receipt_and_refund_follow_the_company_of_their_invoice(self):
+        from backend.models.finance import FinanceDocument
+        inv_a = self.db.query(Invoice).filter_by(invoice_no="YB-RE-2026-00001").one()
+        line = '[{"description": "Zahlung", "qty": 1, "unit_price": 50, "vat_rate": 0, "amount": 50, "vat": 0}]'
+        receipt = FinanceDocument(entity_id=self.b.id, doc_type="cash_receipt", direction="receivable", party_name="Kunde GmbH",
+                                  related_invoice_id=inv_a.id, document_date=date(2026, 10, 20), payment_method="bank_transfer",
+                                  tax_treatment="no_vat", net=50, vat=0, gross=50, lines=line, attachment_ids="[]", status="draft")
+        inv_b = self.db.query(Invoice).filter_by(invoice_no="R579-RE-2026-00001").one()
+        inv_b.status, inv_b.paid_amount = "cancelled", 200
+        refund = FinanceDocument(entity_id=self.a.id, doc_type="customer_refund", direction="payable", party_name="Kunde GmbH",
+                                 related_invoice_id=inv_b.id, document_date=date(2026, 10, 20), payment_method="bank_transfer",
+                                 tax_treatment="no_vat", net=50, vat=0, gross=50, lines=line, attachment_ids="[]", status="draft")
+        self.db.add_all([receipt, refund])
+        self.db.commit()
+        with mock.patch.object(F, "finance_document_pdf", return_value=b"%PDF"):
+            for doc, issuer in ((receipt, "Yuan Bo"), (refund, "Rental 579")):
+                with self.assertRaises(HTTPException) as refused:
+                    F.record_finance_document(doc.id, None, self.fin, self.db)
+                self.assertEqual(refused.exception.status_code, 400)
+                self.assertIn(issuer, refused.exception.detail)
+                self.db.rollback()
+                self.assertEqual(self.db.get(FinanceDocument, doc.id).status, "draft")
+            self.assertEqual(self.db.get(Invoice, inv_a.id).paid_amount or 0, 0)
+            # a draft without a company takes the company of the invoice it settles
+            receipt.entity_id = None
+            self.db.commit()
+            out = F.record_finance_document(receipt.id, None, self.fin, self.db)
+        self.assertEqual((out["status"], out["entity_id"]), ("recorded", self.a.id))
+        self.assertEqual(self.db.get(Invoice, inv_a.id).paid_amount, 50)
+
+
+class EmployerChangeTests(DatevFixture):
+    """The employer company decides whose LODAS a month goes into: it only changes once the old employer's months are
+    paid and closed (§ 41 EStG Lohnkonto per employer), and the change is audited with old → new company."""
+
+    def pay(self, emp, entity_id):
+        return F.update_pay_model(emp.id, F.PayModelIn(pay_type="hourly", entity_id=entity_id), self.hr, self.db)
+
+    def test_employer_change_waits_until_the_old_employer_months_are_closed(self):
+        from backend.models.audit_log import AuditLog
+        from backend.models.finance import PayrollPeriod
+        with self.assertRaises(HTTPException) as busy:  # October hours are booked but not paid yet
+            self.pay(self.ea, self.b.id)
+        self.assertEqual(busy.exception.status_code, 409)
+        self.assertIn("2026-10", busy.exception.detail)
+        self.db.rollback()
+        self.assertEqual(self.db.get(Employee, self.ea.id).entity_id, self.a.id)
+        self.assertIn(";101;", self.body(self.lodas(self.a.id)))  # October stays in Yuan Bo's LODAS
+        t = self.db.query(Timesheet).filter_by(employee_id=self.ea.id).one()
+        t.paid_period = PERIOD
+        self.db.add(Payslip(slip_no="LA-A1", period=PERIOD, employee_id=self.ea.id, emp_no="A1", emp_name="Anna A", earnings="[]",
+                            statutory="{}", other_deductions="[]", gross=120, net=120, payout=120, status="issued",
+                            timesheet_ids=f"[{t.id}]"))
+        self.db.commit()
+        with self.assertRaises(HTTPException) as open_month:  # payslip month not closed yet
+            self.pay(self.ea, self.b.id)
+        self.assertEqual(open_month.exception.status_code, 409)
+        self.db.rollback()
+        self.db.add(PayrollPeriod(period=PERIOD, status="closed"))
+        self.db.commit()
+        self.assertEqual(self.pay(self.ea, self.b.id), {"ok": True})
+        self.assertEqual(self.db.get(Employee, self.ea.id).entity_id, self.b.id)
+        log = self.db.query(AuditLog).filter_by(action="pay_model_changed", target_id=str(self.ea.id)).one()
+        self.assertIn("YUANBO → RENTAL579", log.detail)
+
+    def test_first_employer_and_unchanged_employer_need_no_closed_month(self):
+        self.assertEqual(self.pay(self.eu, self.a.id), {"ok": True})  # no employer yet: first assignment
+        self.assertEqual(self.pay(self.ea, self.a.id), {"ok": True})  # same employer: nothing moves
+        self.assertEqual(self.db.get(Employee, self.eu.id).entity_id, self.a.id)
+
+
+class ClosedCompanyCheckTests(DatevFixture):
+    """A closed GmbH still books and runs payroll for its final months (§ 238 HGB, § 41 EStG): /datev/check shows a block
+    for every non-active company with records in the month, so its exports can be chosen in the UI."""
+
+    def test_closed_company_with_records_gets_its_own_block_next_to_the_single_active_one(self):
+        self.b.status = "closed"
+        self.db.commit()
+        out = F.datev_check(PERIOD, None, self.fin, self.db)
+        self.assertFalse(out["multi_entity"])
+        self.assertEqual([b["entity"]["code"] for b in out["blocks"]], ["YUANBO", "RENTAL579"])
+        closed = out["blocks"][1]
+        self.assertEqual((closed["entity"]["status"], closed["strict"], closed["mandant"]), ("closed", True, "2002"))
+        self.assertEqual((closed["payroll_employees"], closed["bookings"]["invoices"]), (1, 1))
+        self.assertEqual(out["payroll_employees"], 2)  # top level stays the active company (Anna + Uwe without company)
+        self.assertIn(";201;", self.body(self.lodas(self.b.id)))
+
+    def test_closed_company_next_to_two_active_ones_and_only_with_records(self):
+        self.b.status = "closed"
+        self.db.add_all([LegalEntity(code="CDW", name="CDW GmbH", short_name="CDW", datev_mandant_nr="3003", status="active"),
+                         LegalEntity(code="OLD", name="Old GmbH", short_name="Old", datev_mandant_nr="4004", status="closed")])
+        self.db.commit()
+        out = F.datev_check(PERIOD, None, self.fin, self.db)
+        self.assertTrue(out["multi_entity"])
+        self.assertEqual([b["entity"]["code"] for b in out["blocks"]], ["YUANBO", "CDW", "RENTAL579"])  # OLD: nothing this month
+        self.assertEqual(out["unassigned"]["employees"], [{"emp_no": "U1", "name": "Uwe U"}])
+
+    def test_hr_sees_a_closed_company_block_for_payroll_only(self):
+        old = LegalEntity(code="OLD", name="Old GmbH", short_name="Old", datev_mandant_nr="4004", status="closed")
+        self.b.status = "closed"
+        self.db.add(old)
+        self.db.flush()
+        self.invoice("OLD-RE-2026-00001", old.id, 50)
+        self.db.commit()
+        fin = [b["entity"]["code"] for b in F.datev_check(PERIOD, None, self.fin, self.db)["blocks"]]
+        hr = [b["entity"]["code"] for b in F.datev_check(PERIOD, None, self.hr, self.db)["blocks"]]
+        self.assertEqual(fin, ["YUANBO", "RENTAL579", "OLD"])
+        self.assertEqual(hr, ["YUANBO", "RENTAL579"])  # Rental 579 has an employee; Old only an invoice
+
+
+class AdvanceDeductionCompanyTests(DatevFixture):
+    """A final invoice deducts only the advance invoices of the same issuing company (§ 14 Abs. 5 Satz 2 UStG)."""
+
+    def advance(self, no, entity_id):
+        adv = Invoice(kind="invoice", document_type="advance_invoice", customer_id=self.customer.id, entity_id=entity_id,
+                      customer_name=self.customer.name, period_from=date(2026, 10, 1), period_to=date(2026, 10, 31),
+                      invoice_no=no, issue_date=date(2026, 10, 10), status="issued", net=1000, vat=190, gross=1190)
+        self.db.add(adv)
+        self.db.commit()
+        return adv
+
+    def final(self, entity_id, status="draft", lines="[]"):
+        inv = Invoice(kind="invoice", document_type="final_invoice", customer_id=self.customer.id, entity_id=entity_id,
+                      customer_name=self.customer.name, period_from=date(2026, 10, 1), period_to=date(2026, 10, 31),
+                      status=status, vat_rate=0.19, lines=lines, tax_treatment="domestic_standard")
+        self.db.add(inv)
+        self.db.commit()
+        return inv
+
+    def test_final_invoice_never_deducts_another_company_advance(self):
+        adv = self.advance("YB-RE-2026-00002", self.a.id)
+        self.assertEqual(F._apply_advance_deductions(self.db, self.final(self.b.id), []), [])
+        # an old final invoice of Rental 579 that wrongly deducted it does not use up Yuan Bo's advance
+        self.final(self.b.id, "issued", f'[{{"description": "x", "qty": -1, "unit_price": 1000, "source": "advance_deduction", "advance_invoice_id": {adv.id}}}]')
+        lines = F._apply_advance_deductions(self.db, self.final(self.a.id), [])
+        self.assertEqual([l["advance_invoice_id"] for l in lines], [adv.id])
+
+    def test_issue_picks_the_company_before_the_deductions(self):
+        from backend.models.domain import CustomerContract
+        adv_a = self.advance("YB-RE-2026-00002", self.a.id)
+        self.advance("R579-RE-2026-00002", self.b.id)
+        self.customer.address = "Kundenweg 1, 40210 Düsseldorf"
+        self.db.add(CustomerContract(contract_no="C-A", customer_id=self.customer.id, title="Werkvertrag", delivery_model="werkvertrag",
+                                     effective_from=date(2026, 1, 1), status="active", entity_id=self.a.id))
+        inv = self.final(None, lines='[{"description": "Lagerlogistik Oktober", "qty": 1, "unit": "pauschal", "unit_price": 3000}]')
+        with mock.patch.object(F, "invoice_pdf", return_value=b"%PDF"):
+            out = F.issue_invoice(inv.id, date(2026, 10, 31), self.fin, self.db)
+        self.assertEqual(out["entity_id"], self.a.id)
+        self.assertEqual([l.get("advance_invoice_id") for l in out["lines"] if l.get("source") == "advance_deduction"], [adv_a.id])
+        self.assertEqual(out["net"], 2000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

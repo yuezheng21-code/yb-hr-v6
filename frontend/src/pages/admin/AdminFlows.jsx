@@ -463,7 +463,8 @@ export default function AdminFlows({ token, user }) {
               <option value="">未指定</option>{entities.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select></Field>)}
           {rentsInternally(assetForm) && <Field label="月租（集团内部，净额 €）"><input style={inputStyle} type="number" min="0" step="0.01" placeholder="按市场价，例如外部租车报价" value={assetForm.intercompany_rent_monthly ?? ''} onChange={e => setAssetForm({ ...assetForm, intercompany_rent_monthly: e.target.value })} /></Field>}
         </div>}
-        {rentsInternally(assetForm) && <div style={{ fontSize: 12, color: '#b54708' }}>集团内部用车要按市场价收租并开票，否则税务上有风险。月租会进「集团 › 内部结算」，按开始 / 结束日期折算天数。</div>}
+        {rentsInternally(assetForm) && <div style={{ fontSize: 12, color: '#b54708' }}>集团内部用车要按市场价收租并开票，否则税务上有风险。月租会进「集团 › 内部结算」，按开始 / 结束日期折算天数，所以填了月租就必须填「开始使用（起租）」。</div>}
+        {assetForm.id && (assetForm.owner_entity_id || assetForm.user_entity_id) && <div style={{ fontSize: 12, color: 'var(--tx3)' }}>车辆交给另一家公司用、或月租要调整：不要直接改这条的公司 / 月租（已经过去或已开票的月份会被改算，系统会拒绝）。先在这条把「结束（退租）」填成交接（调价）前一天、状态选「已结束」并保存，再点「＋ 新建资产」登记新的一条，「开始使用（起租）」填交接当天；交接那个月系统按天拆开，分别算给两家。</div>}
         {!assetForm.id && assetForm.asset_type === 'vehicle' && assetForm.owner_entity_id && assetForm.owner_entity_id === rentalOwner() && <div style={{ fontSize: 12, color: 'var(--tx3)' }}>车辆默认登记在租车公司 {entityName(assetForm.owner_entity_id)} 名下；不对就在「所属公司」里改。</div>}
         <Field label="状态"><select style={inputStyle} value={assetForm.status || 'active'} onChange={e => setAssetForm({ ...assetForm, status: e.target.value })}>{[['active', '使用中'], ['pending', '待启用'], ['maintenance', '维护中'], ['ended', '已结束']].map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></Field>
         <Field label="备注"><textarea rows="3" style={{ ...inputStyle, resize: 'vertical' }} value={assetForm.notes || ''} onChange={e => setAssetForm({ ...assetForm, notes: e.target.value })} /></Field>

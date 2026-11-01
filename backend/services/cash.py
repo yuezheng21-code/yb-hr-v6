@@ -163,6 +163,18 @@ def book_document(db: Session, box_id: int, doc: FinanceDocument, entry_date: da
     if live_document_entry(db, doc.id):
         raise HTTPException(400, "这张凭证已经记过现金账")
     box = lock_box(db, box_id)
+    # each company's cash book holds only its own payments (§ 238 Abs. 1 HGB, § 146 Abs. 1 AO): the DATEV entry follows
+    # the box's company, so a box of another company would book this voucher into the wrong Mandant
+    if (box.entity_id or None) != (doc.entity_id or None):
+        from backend.models.group import LegalEntity
+        from backend.services.group import active_entities
+        if (box.entity_id and doc.entity_id) or len(active_entities(db)) > 1:
+            def name(eid: Optional[int]) -> str:
+                e = db.get(LegalEntity, eid) if eid else None
+                return (e.short_name or e.name) if e else (f"#{eid}" if eid else "未指定公司")
+            raise HTTPException(400, f"现金箱「{box.name}」属于「{name(box.entity_id)}」，这张凭证属于「{name(doc.entity_id)}」："
+                                     "每家公司的现金账只能记自己的收付，否则 DATEV 会记到别的公司。"
+                                     "请选这家公司的现金箱；还没有的话，到「现金账」给这家公司建一个现金箱，或改用银行转账")
     if doc.direction == "receivable":
         return book(db, box, entry_date=entry_date, direction="in", amount=doc.gross, category="document_receipt",
                     description=f"{doc.document_no or ''} {doc.party_name}".strip(), counterparty=doc.party_name,

@@ -11,7 +11,6 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import backend.models  # noqa: F401
-import backend.models.admin_workspace  # noqa: F401  (G.statement reads the asset register for vehicle rent: its table must exist)
 from backend.database import Base
 from backend.models.domain import CustomerContract, WorkAssignment, WorkPackage
 from backend.models.employee import Employee
@@ -222,6 +221,20 @@ class GroupTests(unittest.TestCase):
         self.assertEqual((d["register_no"], d["iban"]), ("AG Düsseldorf HRB 1", "DE1234567890"))
         with self.assertRaises(HTTPException):
             R.update_entity(self.yb.id, body, self.fin, self.db)
+
+
+    def test_models_package_registers_the_asset_register(self):
+        """`import backend.models` alone must register every table G.statement reads (the asset register for vehicle rent):
+        checked in a fresh interpreter, where no other test module has imported backend.models.admin_workspace yet."""
+        import os
+        import subprocess
+        import sys
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        code = ("import sys, backend.models\n"
+                "from backend.database import Base\n"
+                "sys.exit(0 if {'admin_managed_assets', 'admin_workflow_requests'} <= set(Base.metadata.tables) else 3)\n")
+        r = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
 
 
 if __name__ == "__main__":

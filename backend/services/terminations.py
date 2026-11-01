@@ -4,7 +4,9 @@ Apply terminations whose last working day has passed.
 A termination approved with a future last day keeps the employee active and the contract running
 until that day (notice period). This job — run at startup and hourly — then marks the employee
 inactive, ends the contracts and, if requested at approval time, deactivates the login.
-The same loop applies salary changes that were approved with a future effective date, anchors
+The same loop applies salary changes that were approved with a future effective date, switches the pay
+model of contracts signed before they start (training contract → allowance, Übernahme → hourly) on the start
+date (§ 17 Abs. 1, § 18 Abs. 1 BBiG), anchors
 the working-time journal once a day and issues last month's working-time statements.
 """
 from __future__ import annotations
@@ -69,7 +71,7 @@ def purge_clock_locations(db) -> int:
 
 
 def _run_due_jobs(db) -> None:
-    from backend.routers.personnel import apply_due_salary_changes
+    from backend.routers.personnel import apply_due_contract_pay, apply_due_salary_changes
     from backend.routers.staff_changes import apply_due_staff_changes
     from backend.services.time_anchor import anchor_if_due
     from backend.services.clock_drafts import draft_due_from_clock
@@ -80,7 +82,8 @@ def _run_due_jobs(db) -> None:
     from backend.services.compliance_hub import remind_due as remind_compliance
     from backend.services.sla_report import monthly_notice as sla_monthly_notice
 
-    jobs = (("termination(s)", apply_due_terminations), ("salary change(s)", apply_due_salary_changes),
+    jobs = (("termination(s)", apply_due_terminations), ("contract pay switch(es)", apply_due_contract_pay),
+            ("salary change(s)", apply_due_salary_changes),
             ("staff change(s)", apply_due_staff_changes),
             ("timesheet draft(s) from clock", draft_due_from_clock),
             ("journal anchor", anchor_if_due), ("working-time statement(s)", generate_due_statements),

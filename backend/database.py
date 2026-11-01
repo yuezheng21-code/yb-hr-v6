@@ -80,7 +80,9 @@ def _migrate_schema() -> None:
                                        ("ihk_registered_at", "DATE"), ("trainer_username", "VARCHAR(50)"), ("trainer_aevo", "BOOLEAN DEFAULT 0"),
                                        ("training_plan_file_id", "INTEGER"), ("report_checked_months", "TEXT"),
                                        ("interim_exam_registered_at", "DATE"), ("final_exam_registered_at", "DATE"),
-                                       ("health_exam_initial_at", "DATE"), ("health_exam_followup_at", "DATE")],
+                                       ("health_exam_initial_at", "DATE"), ("health_exam_followup_at", "DATE"),
+                                       ("credited_months", "INTEGER"), ("tarif_bound", "BOOLEAN DEFAULT 0"),
+                                       ("tariff_name", "VARCHAR(120)"), ("pay_switch_pending", "BOOLEAN DEFAULT 0")],
                 "mail_accounts": [("imap_security", "VARCHAR(10) DEFAULT 'ssl'"), ("imap_enabled", "BOOLEAN DEFAULT 0"),
                                   ("imap_last_uid", "INTEGER"), ("imap_uidvalidity", "INTEGER"), ("imap_last_sync_at", "TIMESTAMP"),
                                   ("imap_last_error", "TEXT")],
@@ -261,6 +263,12 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "mail_accounts", "imap_enabled", "BOOLEAN DEFAULT FALSE")
         _add_column_if_missing(conn, "mail_accounts", "imap_last_uid", "INTEGER")
         _add_column_if_missing(conn, "mail_accounts", "imap_uidvalidity", "INTEGER")
+        # employee_contracts.* — Ausbildung: credited months (§§ 7, 8 BBiG), collective agreement (§ 17 Abs. 3 BBiG),
+        # pay switch of a contract signed before it starts (applied by the HR job on the start date)
+        _add_column_if_missing(conn, "employee_contracts", "credited_months", "INTEGER")
+        _add_column_if_missing(conn, "employee_contracts", "tarif_bound", "BOOLEAN DEFAULT FALSE")
+        _add_column_if_missing(conn, "employee_contracts", "tariff_name", "VARCHAR(120)")
+        _add_column_if_missing(conn, "employee_contracts", "pay_switch_pending", "BOOLEAN DEFAULT FALSE")
         # admin_managed_assets.* — 所属公司 / 使用公司 and the intercompany monthly rent (集团内租车)
         _add_column_if_missing(conn, "admin_managed_assets", "owner_entity_id", "INTEGER")
         _add_column_if_missing(conn, "admin_managed_assets", "user_entity_id", "INTEGER")
@@ -578,6 +586,19 @@ def _backfill_customer_warehouse_links() -> None:
                     )
 
 
+def _backfill_storno_entities(conn) -> int:
+    """Stornorechnungen issued before they copied the company of the original invoice have no entity_id and fall out of
+    that company's DATEV Buchungsstapel. Give them the original's company (DATEV routing only). Idempotent: only rows still
+    without a company whose original has one. Their stored PDF and number stay as issued (GoBD) — review them with the
+    tax adviser."""
+    if "invoices" not in inspect(conn).get_table_names():
+        return 0
+    return conn.execute(text(
+        "UPDATE invoices SET entity_id = (SELECT o.entity_id FROM invoices o WHERE o.id = invoices.cancels_id) "
+        "WHERE kind = 'storno' AND entity_id IS NULL AND cancels_id IS NOT NULL "
+        "AND EXISTS (SELECT 1 FROM invoices o WHERE o.id = invoices.cancels_id AND o.entity_id IS NOT NULL)")).rowcount or 0
+
+
 def init_db() -> None:
     """Create all tables (if not exist) and reconcile existing ones. Called at startup."""
     from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification, domain, admin_workspace, staff_change, time_audit  # noqa: F401, hr_management
@@ -592,6 +613,8 @@ def init_db() -> None:
     time_audit_service.register()
     _ensure_employee_user_link_uniqueness()
     _backfill_customer_warehouse_links()
+    with engine.begin() as conn:
+        _backfill_storno_entities(conn)
 
 
 def seed_data() -> None:

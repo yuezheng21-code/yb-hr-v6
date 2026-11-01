@@ -246,5 +246,130 @@ class FleetEntityTests(unittest.TestCase):
         self.assertNotIn("assets", {g["key"] for g in I.inbox(self.fin, self.db)["groups"]})  # the register is admin-only
 
 
+    # ── round-7 review: per-asset billing, no in-place rewrite of past months, rent needs a start date ──────────────
+    def _cdw(self):
+        cdw = self.db.scalar(select(LegalEntity).where(LegalEntity.code == "CDW"))
+        cdw.address = "CDW-Str. 3, 40210 Düsseldorf"
+        self.db.commit()
+        return cdw
+
+    def test_reassigned_vehicle_month_is_not_invoiced_twice(self):
+        """A van-month already invoiced to Yuan Bo stays billed there when the register later names CDW as user:
+        no R579 → CDW rent for that month, no second invoice for the same 'Kfz-Miete … 09/2026'."""
+        cdw = self._cdw()
+        van = self._van(name="Sprinter", asset_code="D-RS 1")
+        inv = G.create_intercompany_invoice(self.db, "2026-09", self.r579.id, self.yb.id, self.fin)
+        self.db.commit()
+        self.assertEqual([(l["description"], l["asset_id"]) for l in json.loads(inv.lines)], [("Kfz-Miete Sprinter D-RS 1 09/2026", van["id"])])
+        row = self.db.get(AdminManagedAsset, van["id"])          # an edit made in place before the guard existed
+        row.user_entity_id = cdw.id
+        self.db.commit()
+        st = G.statement(self.db, "2026-09")
+        self.assertIsNone(self._pair(st, self.r579, cdw))
+        line = st["vehicle_rentals"][0]
+        self.assertEqual(line["invoice_id"], inv.id)
+        self.assertTrue(any(f"发票 #{inv.id}" in w and "不再计入" in w for w in line["warnings"]))
+        with self.assertRaises(ValueError):
+            G.create_intercompany_invoice(self.db, "2026-09", self.r579.id, cdw.id, self.fin)
+        self.assertEqual(len(self.db.scalars(select(Invoice)).all()), 1)
+        # a month nobody invoiced yet follows the register as before
+        self.assertEqual(self._pair(G.statement(self.db, "2026-10"), self.r579, cdw)["rent"], 450)
+
+    def test_second_van_after_invoice_is_flagged_per_asset(self):
+        """Van A is on the pair's invoice; van B registered afterwards for the same month is named as missing (one rent
+        line does not cover every asset), and the warning goes away once the line is added by hand as told."""
+        cdw = self._cdw()
+        self._van(name="Van A", asset_code="D-A 1", user_entity_id=cdw.id, intercompany_rent_monthly=500, start_date=date(2026, 7, 1))
+        inv = G.create_intercompany_invoice(self.db, "2026-07", self.r579.id, cdw.id, self.fin)
+        self.db.commit()
+        self.assertEqual((inv.net, inv.gross), (500, 595))
+        self.assertEqual(self._pair(G.statement(self.db, "2026-07"), self.r579, cdw)["warnings"], [])
+        self._van(name="Van B", asset_code="D-B 2", user_entity_id=cdw.id, intercompany_rent_monthly=500, start_date=date(2026, 7, 1))
+        pair = self._pair(G.statement(self.db, "2026-07"), self.r579, cdw)
+        self.assertEqual((pair["rent"], pair["invoice_id"]), (1000, inv.id))
+        warn = [w for w in pair["warnings"] if "还没有车辆租金" in w]
+        self.assertEqual(len(warn), 1)
+        self.assertIn("「Kfz-Miete Van B D-B 2 07/2026」€500.00", warn[0])
+        self.assertNotIn("Van A", warn[0])
+        with self.assertRaises(ValueError):
+            G.create_intercompany_invoice(self.db, "2026-07", self.r579.id, cdw.id, self.fin)
+        # finance edits the draft in 甲方账单 (the edit drops asset_id) and adds van B's line exactly as the warning says
+        lines = [{k: v for k, v in l.items() if k != "asset_id"} for l in json.loads(inv.lines)]
+        lines.append({"description": "Kfz-Miete Van B D-B 2 07/2026", "qty": 1, "unit": "Monat", "unit_price": 500})
+        inv.lines = json.dumps(lines, ensure_ascii=False)
+        self.db.commit()
+        pair = self._pair(G.statement(self.db, "2026-07"), self.r579, cdw)
+        self.assertEqual(pair["warnings"], [])
+        self.assertEqual({v["asset"]: v["invoice_id"] for v in pair["vehicle_lines"]}, {"Van A": inv.id, "Van B": inv.id})
+
+    def test_update_asset_refuses_rewriting_past_or_invoiced_months(self):
+        """Handover / new price of a van that already counted for earlier months: 422 with the way to do it (end this row,
+        register a new one); that way splits the handover month by days. A row starting this month can still be corrected."""
+        mock.patch("backend.routers.admin_flows.business_date", return_value=date(2026, 11, 5)).start()
+        cdw = self._cdw()
+        van = self._van()                                                    # R579 → Yuan Bo since 01.01.2026, 450 €
+        for change in ({"user_entity_id": cdw.id}, {"intercompany_rent_monthly": 500}, {"owner_entity_id": cdw.id},
+                       {"user_entity_id": cdw.id, "start_date": date(2026, 11, 15)}):
+            with self.assertRaises(HTTPException) as cm:
+                F.update_asset(van["id"], F.AssetUpdate(**change), self.admin, self.db)
+            self.assertEqual(cm.exception.status_code, 422, change)
+            self.assertIn("结束（退租）", cm.exception.detail)
+            self.assertIn("新建资产", cm.exception.detail)
+        row = self.db.get(AdminManagedAsset, van["id"])
+        self.assertEqual((row.owner_entity_id, row.user_entity_id, row.intercompany_rent_monthly, row.start_date),
+                         (self.r579.id, self.yb.id, 450, date(2026, 1, 1)))
+        # the whole form saved again with nothing changed, and the other fields, stay editable
+        F.update_asset(van["id"], F.AssetUpdate(owner_entity_id=self.r579.id, user_entity_id=self.yb.id, intercompany_rent_monthly=450.0,
+                                                notes="TÜV neu"), self.admin, self.db)
+        # the documented way: end the row the day before the handover, register the next one from the handover day
+        F.update_asset(van["id"], F.AssetUpdate(end_date=date(2026, 11, 14), status="ended"), self.admin, self.db)
+        self._van(user_entity_id=cdw.id, start_date=date(2026, 11, 15))
+        st = G.statement(self.db, "2026-11")
+        self.assertEqual(self._pair(st, self.r579, self.yb)["rent"], round(450 * 14 / 30, 2))
+        self.assertEqual(self._pair(st, self.r579, cdw)["rent"], round(450 * 16 / 30, 2))
+        self.assertEqual(self._pair(G.statement(self.db, "2026-10"), self.r579, self.yb)["rent"], 450)   # October untouched
+        # a row that starts this month has not counted for any earlier month: a typo is corrected in place …
+        fresh = self._van(name="Sprinter 7", asset_code="D-RS 7", start_date=date(2026, 11, 1))
+        F.update_asset(fresh["id"], F.AssetUpdate(user_entity_id=cdw.id, intercompany_rent_monthly=480), self.admin, self.db)
+        # … until it is on an invoice
+        inv = G.create_intercompany_invoice(self.db, "2026-11", self.r579.id, cdw.id, self.fin)
+        self.db.commit()
+        with self.assertRaises(HTTPException) as cm:
+            F.update_asset(fresh["id"], F.AssetUpdate(intercompany_rent_monthly=490), self.admin, self.db)
+        self.assertIn(f"发票 #{inv.id}", cm.exception.detail)
+        # the company's own car handed to a sister: the old start date is the owner's, not the sister's
+        own = self._van(name="Eigen", asset_code="D-E 1", user_entity_id=self.r579.id, intercompany_rent_monthly=None)
+        with self.assertRaises(HTTPException) as cm:
+            F.update_asset(own["id"], F.AssetUpdate(user_entity_id=self.yb.id, intercompany_rent_monthly=300), self.admin, self.db)
+        self.assertEqual(cm.exception.status_code, 422)
+        self.assertIn("01.01.2026", cm.exception.detail)
+
+    def test_rent_requires_start_date(self):
+        """No start date + a rent used to mean 'rented in every month in history'; now the form refuses it and a stored
+        legacy row is listed as a hint, never billed."""
+        with self.assertRaises(HTTPException) as cm:
+            self._van(start_date=None)
+        self.assertEqual(cm.exception.status_code, 422)
+        self.assertIn("开始使用（起租）", cm.exception.detail)
+        legacy = F.create_asset(F.AssetCreate(asset_type="vehicle", name="Altbestand", asset_code="D-AL 1"), self.admin, self.db)
+        with self.assertRaises(HTTPException) as cm:                          # the migration edit without a start date
+            F.update_asset(legacy["id"], F.AssetUpdate(owner_entity_id=self.r579.id, user_entity_id=self.yb.id, intercompany_rent_monthly=300),
+                           self.admin, self.db)
+        self.assertIn("开始使用（起租）", cm.exception.detail)
+        self.assertIsNone(self.db.get(AdminManagedAsset, legacy["id"]).intercompany_rent_monthly)
+        F.update_asset(legacy["id"], F.AssetUpdate(owner_entity_id=self.r579.id, user_entity_id=self.yb.id, intercompany_rent_monthly=300,
+                                                   start_date=date(2026, 10, 1)), self.admin, self.db)
+        self.assertEqual(self._pair(G.statement(self.db, "2026-10"), self.r579, self.yb)["rent"], 300)
+        self.assertIsNone(self._pair(G.statement(self.db, "2026-09"), self.r579, self.yb))
+        # a row stored before the check (rent, no start date): not billed for 2019, a hint instead
+        self.db.add(AdminManagedAsset(asset_type="vehicle", name="Ohne Datum", owner_entity_id=self.r579.id, user_entity_id=self.yb.id,
+                                      intercompany_rent_monthly=300, status="active", created_by="x"))
+        self.db.commit()
+        st = G.statement(self.db, "2019-01")
+        self.assertEqual(st["vehicle_rentals"], [])
+        self.assertEqual(st["pairs"], [])
+        self.assertTrue(any("Ohne Datum" in h and "开始使用（起租）" in h for h in st["vehicle_hints"]))
+
+
 if __name__ == "__main__":
     unittest.main()

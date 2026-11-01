@@ -133,6 +133,17 @@ def test_order_deadline_rule():
     assert hrkpis.order_deadline(o) == (date(2026, 6, 15), utc(15, 14))
 
 
+def test_order_deadline_weekend_orders_are_due_the_next_working_day():
+    # Regression: Saturday / Sunday are not shipping days — before or after 14:00, the order is due on Monday
+    monday_end = datetime(2026, 6, 15, 22, 0, tzinfo=timezone.utc)   # Tuesday 00:00 Berlin (CEST)
+    for created, why in ((utc(13, 7), "Saturday 09:00"), (utc(13, 13), "Saturday 15:00"),
+                         (utc(14, 8), "Sunday 10:00"), (utc(14, 20), "Sunday 22:00"), (utc(12, 12, 30), "Friday 14:30")):
+        assert hrkpis.order_deadline(main.OMSOrder(created_at=created, cutoff_at=None)) == (date(2026, 6, 15), monday_end), why
+    # weekdays are unchanged: Monday morning → Monday, Thursday 15:00 → Friday
+    assert hrkpis.order_deadline(main.OMSOrder(created_at=utc(15, 6), cutoff_at=None))[0] == date(2026, 6, 15)
+    assert hrkpis.order_deadline(main.OMSOrder(created_at=utc(11, 13), cutoff_at=None))[0] == date(2026, 6, 12)
+
+
 class _Resp:
     def __init__(self, status=200, text=""):
         self.status_code, self.text = status, text

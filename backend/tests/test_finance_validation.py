@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import date
 from types import SimpleNamespace
@@ -50,6 +51,23 @@ class FinanceValidationTests(unittest.TestCase):
         _totals(invoice, [{"description": "Storage", "qty": -1, "unit_price": 100}])
         self.assertEqual((invoice.net, invoice.vat, invoice.gross), (-100.0, -19.0, -119.0))
 
+    def test_line_amount_rounds_the_exact_product_half_up(self):
+        # Regression: 10.7 × 28.35 = 303.345 exactly → 303.35 (the SLA report's shortfall amount), not 303.34 from the
+        # float product 303.34499999999997; the same for 0.7 × 2.05 and 12.5 × 1.13
+        for qty, price, amount in ((10.7, 28.35, 303.35), (0.7, 2.05, 1.44), (12.5, 1.13, 14.13)):
+            with self.subTest(qty=qty, price=price):
+                invoice = SimpleNamespace(kind="invoice", vat_rate=0.19, reverse_charge=False)
+                _totals(invoice, [{"description": "Mindermengenausgleich", "qty": qty, "unit_price": price}])
+                self.assertEqual((json.loads(invoice.lines)[0]["amount"], invoice.net), (amount, amount))
+                storno = SimpleNamespace(kind="storno", vat_rate=0.19, reverse_charge=False)
+                _totals(storno, [{"description": "Storno", "qty": -qty, "unit_price": price}])
+                self.assertEqual(storno.net, -amount)   # symmetric: the storno is exactly −original
+                lines, net, _tax, _gross = _finance_doc_lines([{"description": "Beleg", "qty": qty, "unit_price": price, "vat_rate": 0}])
+                self.assertEqual((lines[0]["amount"], net), (amount, amount))
+        invoice = SimpleNamespace(kind="invoice", vat_rate=0.19, reverse_charge=False)
+        _totals(invoice, [{"description": "Mindermengenausgleich", "qty": 10.7, "unit_price": 28.35}])
+        self.assertEqual(invoice.gross, 360.99)
+
     def test_storno_preserves_original_document_and_tax_context(self):
         original = SimpleNamespace(
             id=7, invoice_no="RE-2026-00007", issue_date=__import__("datetime").date(2026, 10, 1),
@@ -70,6 +88,17 @@ class FinanceValidationTests(unittest.TestCase):
         self.assertEqual(values["export_reference"], "MRN-123")
         self.assertIn("RE-2026-00007", values["notes"])
         self.assertIn("Doppelte Abrechnung", values["notes"])
+
+    def test_storno_is_issued_by_the_company_of_the_original_invoice(self):
+        original = SimpleNamespace(
+            id=8, invoice_no="YB-RE-2026-00001", issue_date=date(2026, 10, 31), customer_id=4, customer_name="Kunde GmbH",
+            customer_address="Musterstraße 1", customer_vat_id=None, entity_id=3, period_from=date(2026, 10, 1),
+            period_to=date(2026, 10, 31), vat_rate=0.19, reverse_charge=False,
+        )
+        # its own number series and letterhead (§ 14 Abs. 4 UStG, § 31 Abs. 5 UStDV) and its company's Buchungsstapel
+        self.assertEqual(_storno_invoice_values(original, "Doppelt", "Finance")["entity_id"], 3)
+        original.entity_id = None
+        self.assertIsNone(_storno_invoice_values(original, "Doppelt", "Finance")["entity_id"])
 
     def test_storno_lines_reverse_the_original_amount(self):
         lines = _storno_lines([{"description": "Warehouse service", "qty": 2, "unit_price": 19.5, "amount": 39.0}])

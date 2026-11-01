@@ -339,40 +339,61 @@ def _prefix(items: list[dict], text: str) -> list[dict]:
 
 def _slip_lines(db: Session, emp: Employee, period: str, rows: list[Timesheet]) -> tuple[list, list, float, int, list[str]]:
     """Earnings of one payslip. Hourly: this month's rows as usual, earlier months' late rows as Nachberechnung.
-    Salaried: the fixed salary, plus the variable pay of earlier months; the hours themselves go to the Zeitkonto."""
+    Salaried: the fixed salary, plus the variable pay of earlier months; the hours themselves go to the Zeitkonto.
+    Apprentices: the training allowance whatever the pay model says (§ 17 BBiG; 1/30 per training day when training
+    starts or ends in the month, § 18 Abs. 1 Satz 2 BBiG), no MiLoG on training days (§ 22 Abs. 3 MiLoG). Every row
+    is paid under the contract of its own day: the hours of an Aushilfe before the training start stay hourly
+    (Grundlohn + MiLoG), training days never become Grundlohn."""
+    from backend.services.ausbildung import allowance_for_month
     notes: list[str] = []
-    by_month: dict[str, list] = defaultdict(list)
+    pay = payroll_cycle.DayPay(db, emp)
+    fixed_by_month: dict[str, list] = defaultdict(list)    # days covered by the salary / allowance
+    hourly_by_month: dict[str, list] = defaultdict(list)
     for t in rows:
-        by_month[t.work_date.strftime("%Y-%m")].append(t)
+        (hourly_by_month if pay(t.work_date) == "hourly" else fixed_by_month)[t.work_date.strftime("%Y-%m")].append(t)
     earnings, other = [], []
-    if payroll_cycle.is_salaried(emp):
+    fixed = payroll_cycle.is_salaried(emp) or allowance_for_month(db, emp.id, period) is not None
+    hours = 0.0
+    if fixed:
         salary, target = payroll_cycle.salary_for_month(db, emp, period)
-        # apprentices: the allowance of the training year (§ 17 BBiG), no MiLoG top-up (§ 22 Abs. 3 MiLoG)
-        label = ("Ausbildungsvergütung" if target.get("apprentice") else "Festgehalt") + (
-            "" if abs(salary - target.get("base", float(emp.monthly_salary or 0))) < 0.01 else
-            f" (anteilig {target['soll']:.1f}/{target['full']:.1f} Soll-Std.)")
-        earnings.append({"label": label, "qty": None, "unit": "", "rate": None, "amount": salary})
-        for month in sorted(by_month):
-            e, o, _, _ = _earnings_from_timesheets(by_month[month], salaried=True)
-            earnings += _prefix(e, f"Variable Bezüge {payroll_cycle.label_month(month)}")
-            other += _prefix(o, payroll_cycle.label_month(month))
+        if target.get("apprentice"):
+            label = "Ausbildungsvergütung"
+            if target["allowance_days"] < target["month_days"]:
+                label += f" (anteilig {target['allowance_days']}/30 Tage, § 18 BBiG)"
+            if target.get("allowance_unpaid"):
+                label += " abzgl. unbezahlte Abwesenheit"
+            earnings.append({"label": label, "qty": None, "unit": "", "rate": None, "amount": target["allowance"]})
+            if target.get("salary_part"):  # the rest of the month under a salaried contract (Übernahme)
+                earnings.append({"label": f"Festgehalt (anteilig {target['salary_soll']:.1f}/{target['full']:.1f} Soll-Std.)",
+                                 "qty": None, "unit": "", "rate": None, "amount": target["salary_part"]})
+        else:
+            label = "Festgehalt" + ("" if abs(salary - target.get("base", float(emp.monthly_salary or 0))) < 0.01 else
+                                    f" (anteilig {target['soll']:.1f}/{target['full']:.1f} Soll-Std.)")
+            earnings.append({"label": label, "qty": None, "unit": "", "rate": None, "amount": salary})
+    for month in sorted(fixed_by_month):
+        e, o, _, _ = _earnings_from_timesheets(fixed_by_month[month], salaried=True)
+        earnings += _prefix(e, f"Variable Bezüge {payroll_cycle.label_month(month)}")
+        other += _prefix(o, payroll_cycle.label_month(month))
+    if fixed:
+        # per working day's floor: none on training days, so the allowance never triggers or offsets a MiLoG difference
         top_up, info = payroll_cycle.salary_minimum_wage_top_up(db, emp, period, salary, target)
         if top_up > 0:
             earnings.append({"label": "Mindestlohn-Differenz (MiLoG)", "qty": None, "unit": "", "rate": None, "amount": top_up})
         if info["over_cap"] > 0:
             notes.append(f"{emp.name}: {info['over_cap']:.1f} h über 50 % der Sollzeit — nicht ins Zeitkonto, Mindestlohn-Prüfung beachtet")
-        return earnings, other, info["ist"], len({t.work_date for t in rows}), notes
-    for month in sorted(by_month):
-        e, o, _, _ = _earnings_from_timesheets(by_month[month])
-        top_up = _minimum_wage_top_up(db, by_month[month])
+        hours = info["ist"]
+    for month in sorted(hourly_by_month):
+        e, o, _, _ = _earnings_from_timesheets(hourly_by_month[month])
+        top_up = _minimum_wage_top_up(db, hourly_by_month[month])
         if top_up > 0:
             e.append({"label": "Mindestlohn-Differenz (MiLoG)", "qty": None, "unit": "", "rate": None, "amount": top_up})
         if month != period:
             e, o = _prefix(e, f"Nachberechnung {payroll_cycle.label_month(month)}"), _prefix(o, payroll_cycle.label_month(month))
         earnings += e
         other += o
-    current = by_month.get(period, [])
-    return earnings, other, round(sum(float(t.hours or 0) for t in current), 2), len({t.work_date for t in current}), notes
+    current = hourly_by_month.get(period, [])
+    hours = round(hours + sum(float(t.hours or 0) for t in current), 2)
+    return earnings, other, hours, len({t.work_date for t in (rows if fixed else current)}), notes
 
 
 @router.post("/payslips/generate")
@@ -394,6 +415,12 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
     for e in db.scalars(select(Employee).where(Employee.pay_type == "salary", Employee.status == "active")).all():
         if payroll_cycle.is_salaried(e) and (not e.join_date or e.join_date <= end):
             by_emp.setdefault(e.id, [])
+    # apprentices get their allowance for every training day of the month, whatever the pay model says (§ 17 Abs. 1,
+    # § 18 Abs. 1 BBiG) — e.g. before the HR job switched the pay model on the training start
+    from backend.services.ausbildung import allowance_for_month, apprentices_in
+    for emp_id in apprentices_in(db, start, end):
+        if emp_id not in by_emp and allowance_for_month(db, emp_id, period) is not None:
+            by_emp.setdefault(emp_id, [])
     created = updated = skipped = 0
     notes: list[str] = []
     for emp_id, rows in by_emp.items():
@@ -494,7 +521,9 @@ async def import_statutory(period: str = Query(...), file: UploadFile = File(...
     """导入工资核算结果（CSV，分号或逗号分隔）：列 pnr 或 emp_no，lst, soli, kist, kv, rv, av, pv。
     Each GmbH is its own DATEV Mandant, so the same PNR can exist in every company: with several companies the file is
     imported for one company (entity_id, same scope as its LODAS export) and only its employees are matched. A PNR that
-    still maps to more than one employee is reported as ambiguous and never applied (emp_no is unique and always safe)."""
+    still maps to more than one employee is reported as ambiguous and never applied (emp_no is unique and always safe).
+    An emp_no of another company's employee is unmatched (and listed in other_company), never resolved through the PNR;
+    a PNR whose employee has a different emp_no than the row is ambiguous."""
     _need(user, PAYROLL_ROLES)
     _period(period)
     scope = _datev_scope(db, entity_id)
@@ -506,18 +535,27 @@ async def import_statutory(period: str = Query(...), file: UploadFile = File(...
              "rentenversicherung": "rv", "arbeitslosenversicherung": "av", "pflegeversicherung": "pv",
              "personalnummer": "pnr", "pers.-nr.": "pnr", "工号": "emp_no"}
     matched, unmatched, ambiguous, locked = 0, [], [], 0
+    other_company: list[str] = []  # emp_no of another company's employee (also in unmatched): wrong company chosen?
     for row in reader:
         r = {alias.get((k or "").strip().lower(), (k or "").strip().lower()): (v or "").strip() for k, v in row.items()}
         key = r.get("emp_no") or r.get("pnr")
         emp = None
         if r.get("emp_no"):
             emp = db.scalar(select(Employee).where(Employee.emp_no == r["emp_no"], *in_scope))
+            if emp is None and db.scalar(select(Employee.id).where(Employee.emp_no == r["emp_no"]).limit(1)) is not None:
+                # the person is employed by another company: never fall back to the PNR (it repeats between the Mandanten)
+                unmatched.append(key)
+                other_company.append(r["emp_no"])
+                continue
         if emp is None and r.get("pnr"):
             hits = db.scalars(select(Employee).where(Employee.datev_pnr == r["pnr"], *in_scope).limit(2)).all()
             if len(hits) > 1:  # the same PNR twice in this company (or across companies without one chosen): never guess
                 ambiguous.append(r["pnr"])
                 continue
             emp = hits[0] if hits else None
+            if emp is not None and r.get("emp_no") and emp.emp_no != r["emp_no"]:  # PNR and emp_no name two people
+                ambiguous.append(f"{r['pnr']}（CSV 工号 {r['emp_no']}，系统里这个 PNR 是 {emp.emp_no}）")
+                continue
         s = db.scalar(select(Payslip).where(Payslip.period == period, Payslip.employee_id == emp.id)) if emp else None
         if s is None:
             unmatched.append(key)
@@ -535,8 +573,8 @@ async def import_statutory(period: str = Query(...), file: UploadFile = File(...
         _recalc(s)
         matched += 1
     db.commit()
-    return {"matched": matched, "unmatched": unmatched, "ambiguous": ambiguous, "skipped_issued": locked,
-            "entity_id": scope["entity_id"], "entity_code": scope["code"]}
+    return {"matched": matched, "unmatched": unmatched, "ambiguous": ambiguous, "other_company": other_company,
+            "skipped_issued": locked, "entity_id": scope["entity_id"], "entity_code": scope["code"]}
 
 
 @router.get("/payslips/{sid}/pdf")
@@ -859,18 +897,21 @@ def _apply_advance_deductions(db: Session, inv: Invoice, lines: list[dict]) -> l
     if inv.document_type != "final_invoice" or getattr(inv, "kind", "invoice") != "invoice":
         return lines
     cancelled = select(Invoice.cancels_id).where(Invoice.cancels_id.is_not(None))
+    # only the issuer's own advance payments (§ 14 Abs. 5 Satz 2 UStG): never another group company's advance invoice
+    same_issuer = Invoice.entity_id == inv.entity_id if inv.entity_id is not None else Invoice.entity_id.is_(None)
     advances = db.scalars(select(Invoice).where(
         Invoice.customer_id == inv.customer_id, Invoice.document_type == "advance_invoice", Invoice.kind == "invoice",
         Invoice.invoice_no.is_not(None), Invoice.status.in_(["issued", "paid"]), Invoice.id.not_in(cancelled),
-        Invoice.period_from <= inv.period_to, Invoice.period_to >= inv.period_from,
+        Invoice.period_from <= inv.period_to, Invoice.period_to >= inv.period_from, same_issuer,
     ).order_by(Invoice.issue_date, Invoice.id)).all()
     if not advances:
         return lines
-    # An advance invoice is deducted once: skip those already used by another live final invoice.
+    # An advance invoice is deducted once: skip those already used by another live final invoice of the same issuer.
     used: set[int] = set()
     for other in db.scalars(select(Invoice).where(
             Invoice.document_type == "final_invoice", Invoice.kind == "invoice", Invoice.id != inv.id,
-            Invoice.customer_id == inv.customer_id, Invoice.status != "cancelled", Invoice.id.not_in(cancelled))).all():
+            Invoice.customer_id == inv.customer_id, Invoice.status != "cancelled", Invoice.id.not_in(cancelled),
+            same_issuer)).all():
         used.update(l.get("advance_invoice_id") for l in json.loads(other.lines or "[]") if l.get("source") == "advance_deduction")
     for adv in advances:
         if adv.id in used:
@@ -902,13 +943,16 @@ def _totals(inv: Invoice, lines: list[dict]) -> None:
         if not desc:
             raise HTTPException(400, f"第 {index} 条明细缺少服务/商品说明")
         qty, unit_price = round(qty_raw, 4), round(price_raw, 4)
-        amount = qty * unit_price
+        # the exact decimal product, rounded half up to cents (10.7 × 28.35 = 303.345 → 303.35; the float product
+        # 303.34499999999997 would give 303.34 and the shortfall invoice would differ from the SLA report)
+        exact = Decimal(str(qty)) * Decimal(str(unit_price))
+        amount = float(exact)
         if not math.isfinite(amount) or abs(amount) > 1_000_000_000_000:
             raise HTTPException(400, f"第 {index} 条明细金额超出可处理范围")
         line["description"] = desc
         line["qty"] = qty
         line["unit_price"] = unit_price
-        line["amount"] = _r(amount)
+        line["amount"] = float(exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
     inv.lines = json.dumps(lines, ensure_ascii=False)
     net = sum(l["amount"] for l in lines)
     if not math.isfinite(net) or abs(net) > 1_000_000_000_000:
@@ -1376,6 +1420,12 @@ def issue_invoice(iid: int, issue_date: Optional[date] = Body(None, embed=True),
     lines = json.loads(inv.lines or "[]")
     c = db.get(Customer, inv.customer_id)
     _sync_invoice_tax(inv, c)
+    # the issuing company first: a final invoice deducts only that company's own advance invoices
+    from backend.services import group as G
+    if inv.entity_id is None and G.has_entities(db):
+        inv.entity_id = G.default_entity_for_customer(db, inv.customer_id)
+        if inv.entity_id is None:
+            raise HTTPException(400, "请先选择开票公司（集团里有多家公司，每家有自己的发票编号序列和抬头）")
     _totals(inv, _apply_advance_deductions(db, inv, lines))
     lines = json.loads(inv.lines or "[]")
     if not lines or not inv.net:
@@ -1386,11 +1436,6 @@ def issue_invoice(iid: int, issue_date: Optional[date] = Body(None, embed=True),
         raise HTTPException(400, "每条账单明细的数量都必须大于 0")
     if any(not l.get("unit_price") for l in lines):
         raise HTTPException(400, "有明细行单价为 0，请补充单价或删除该行")
-    from backend.services import group as G
-    if inv.entity_id is None and G.has_entities(db):
-        inv.entity_id = G.default_entity_for_customer(db, inv.customer_id)
-        if inv.entity_id is None:
-            raise HTTPException(400, "请先选择开票公司（集团里有多家公司，每家有自己的发票编号序列和抬头）")
     miss = _company_missing(_company(db, inv.entity_id))
     if miss:
         where = "集团 › 公司" if inv.entity_id else "系统设置 → 公司/财务"
@@ -1422,6 +1467,8 @@ def _storno_invoice_values(inv: Invoice, reason: str, created_by: str) -> dict:
     return {
         "kind": "storno",
         "cancels_id": inv.id,
+        # the issuer of the original: its number series, letterhead and Buchungsstapel (§ 14 Abs. 4 UStG, § 31 Abs. 5 UStDV)
+        "entity_id": getattr(inv, "entity_id", None),
         "customer_id": inv.customer_id,
         "customer_name": inv.customer_name,
         "customer_address": inv.customer_address,
@@ -1638,10 +1685,11 @@ def _finance_doc_lines(raw_lines: list[dict]) -> tuple[list[dict], float, float,
         if (not all(math.isfinite(value) for value in (qty, unit_price, vat_rate)) or
                 qty < 0 or unit_price < 0 or vat_rate < 0 or vat_rate > 27):
             raise HTTPException(400, "数量、单价或 VAT 税率超出允许范围")
-        raw_amount = qty * unit_price
+        exact = Decimal(str(qty)) * Decimal(str(unit_price))   # exact product, half up to cents (not the float product)
+        raw_amount = float(exact)
         if not math.isfinite(raw_amount) or raw_amount > 1_000_000_000_000:
             raise HTTPException(400, "明细金额超出可处理范围")
-        amount = _r(raw_amount)
+        amount = float(exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
         vat = _r(amount * vat_rate / 100)
         lines.append({"description": description, "qty": round(qty, 4),
                       "unit": str(row.get("unit") or "")[:20], "unit_price": round(unit_price, 4),
@@ -1930,10 +1978,7 @@ def record_finance_document(doc_id: int, cash_box_id: Optional[int] = Body(None,
         raise HTTPException(400, "凭证必须至少有一条金额大于零的明细")
     if item.doc_type in {"cash_receipt", "supplier_invoice", "commission_invoice"} and not (item.party_name or "").strip():
         raise HTTPException(400, "收据、进项发票和佣金账单必须填写对方名称")
-    if item.doc_type == "cash_receipt":
-        missing_company = _company_missing(_company(db, item.entity_id))
-        if missing_company:
-            raise HTTPException(400, "开具收据前需补全公司抬头资料：" + "、".join(missing_company))
+    if item.doc_type == "cash_receipt":  # the letterhead check follows below, once the receipt's company is settled
         if item.payment_method not in {"bank_transfer", "cash", "card", "other"}:
             raise HTTPException(400, "登记现金收据前请选择收款方式")
     if item.doc_type in {"supplier_invoice", "commission_invoice"} and not (item.source_doc_no or "").strip():
@@ -1964,6 +2009,22 @@ def record_finance_document(doc_id: int, cash_box_id: Optional[int] = Body(None,
         if refund_invoice is None:
             raise HTTPException(404, "关联客户账单不存在")
         _validate_customer_refund(refund_invoice, _recorded_customer_refunds(db, refund_invoice.id), item.gross)
+    # a receipt / refund belongs to the company that issued the invoice it settles: the customer's debtor account, the
+    # letterhead and the Buchungsstapel are that company's (§ 238 Abs. 1 HGB, § 146 Abs. 1 AO)
+    settled = linked_invoice or refund_invoice
+    if settled is not None and settled.entity_id is not None and item.entity_id != settled.entity_id:
+        from backend.models.group import LegalEntity
+        issuer = db.get(LegalEntity, settled.entity_id)
+        issuer_name = (issuer.short_name or issuer.name) if issuer else f"#{settled.entity_id}"
+        kind = "收据" if item.doc_type == "cash_receipt" else "退款凭证"
+        if item.entity_id is not None:
+            raise HTTPException(400, f"这张{kind}对应的账单 {settled.invoice_no} 是「{issuer_name}」开的，{kind}也必须记在「{issuer_name}」"
+                                     f"（客户账户和 DATEV 都在这家公司）。请在上面「公司」里改成「{issuer_name}」，点「保存草稿」后再登记")
+        item.entity_id = settled.entity_id  # draft without a company: the invoice's issuer
+    if item.doc_type == "cash_receipt":
+        missing_company = _company_missing(_company(db, item.entity_id))
+        if missing_company:
+            raise HTTPException(400, "开具收据前需补全公司抬头资料：" + "、".join(missing_company))
     prefix = f"{FINANCE_DOC_PREFIXES[item.doc_type]}-{item.document_date.year}-"
     item.document_no = next_sequence_no(db, FinanceDocument, FinanceDocument.document_no, prefix, width=5)
     item.status, item.recorded_by, item.recorded_at = "recorded", user.display_name, datetime.utcnow()
@@ -2151,16 +2212,34 @@ def update_pay_model(employee_id: int, body: PayModelIn, user: User = Depends(ge
         raise HTTPException(404, "员工不存在")
     if body.pay_type == "salary" and not body.monthly_salary:
         raise HTTPException(400, "固定月薪员工请填写月薪")
+    employer = ""
+    if body.entity_id is not None:
+        from backend.models.group import LegalEntity
+        new_employer = db.get(LegalEntity, body.entity_id)
+        if new_employer is None:
+            raise HTTPException(404, "公司不存在")
+        if e.entity_id is not None and body.entity_id != e.entity_id:
+            # A month's payroll goes into the LODAS of the employer recorded on the employee, and every employer keeps its
+            # own Lohnkonto and reports (§ 41, § 41a EStG; § 28a SGB IV): change only once the old employer's months are paid and closed.
+            old_employer = db.get(LegalEntity, e.entity_id)
+            unpaid = db.scalars(select(Timesheet.work_date).where(
+                Timesheet.employee_id == e.id, Timesheet.approval_status == "booked", Timesheet.paid_period.is_(None))).all()
+            slip_periods = db.scalars(select(Payslip.period).where(  # payslips from before the payroll cycle never need closing
+                Payslip.employee_id == e.id, Payslip.timesheet_ids.is_not(None)).distinct()).all()
+            months = sorted({d.strftime("%Y-%m") for d in unpaid if d} | {p for p in slip_periods if not payroll_cycle.is_closed(db, p)})
+            if months:
+                old_name = (old_employer.short_name or old_employer.name) if old_employer else f"#{e.entity_id}"
+                raise HTTPException(409, f"{e.name} 在「{old_name}」还有没锁定的工资月：{'、'.join(months)}（已入账未结算的工时或未锁定的工资条）。"
+                                         f"这些工资要由「{old_name}」发、进「{old_name}」的 LODAS。请先到「财务中心 › 工资月」把这些月份生成工资条并锁定，"
+                                         "再改雇主公司。最好在新雇主的第一个工作日之前改好；新雇主那边的工时，等改完雇主公司再入账")
+            employer = f"；雇主公司 {old_employer.code if old_employer else e.entity_id} → {new_employer.code}"
     before = f"{e.pay_type or 'hourly'} {e.monthly_salary or ''} {e.weekly_hours or ''}h"
     e.pay_type, e.monthly_salary = body.pay_type, body.monthly_salary if body.pay_type == "salary" else e.monthly_salary
     e.weekly_hours, e.workdays_per_week = body.weekly_hours or e.weekly_hours or 40, body.workdays_per_week or e.workdays_per_week or 5
     if body.entity_id is not None:
-        from backend.models.group import LegalEntity
-        if db.get(LegalEntity, body.entity_id) is None:
-            raise HTTPException(404, "公司不存在")
         e.entity_id = body.entity_id
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="pay_model_changed", target_table="employees",
-                    target_id=str(e.id), detail=f"{e.emp_no} {before} → {e.pay_type} {e.monthly_salary or ''} {e.weekly_hours}h"))
+                    target_id=str(e.id), detail=f"{e.emp_no} {before} → {e.pay_type} {e.monthly_salary or ''} {e.weekly_hours}h{employer}"[:500]))
     db.commit()
     return {"ok": True}
 
@@ -2708,12 +2787,24 @@ def datev_check(period: str = Query(...),
     else:
         scopes = [_datev_scope(db, e.id) for e in actives]
     blocks = [_datev_check_block(db, s, sc, period, start, end, rows_all, missing_all) for sc in scopes]
+    if entity_id is None and actives:
+        # A closed GmbH still books and runs payroll for its final months (§ 238 HGB, § 41 EStG). Its records are in no
+        # active company's export and not in 'unassigned' (they have a company), so it gets its own block (strict scope)
+        # for every month in which it has payroll rows or (for finance) bookings. The active companies come first.
+        finance = user.role in FIN_ROLES
+        active_ids = [e.id for e in actives]
+        for e in db.scalars(select(LegalEntity).where(LegalEntity.id.not_in(active_ids)).order_by(LegalEntity.id)).all():
+            b = _datev_check_block(db, s, _datev_scope(db, e.id), period, start, end, rows_all, missing_all)
+            booked = any(b["bookings"].get(k) for k in ("invoices", "supplier_settlements", "finance_documents", "cash_entries",
+                                                         "unmapped_revenue_invoices", "missing_finance_mappings"))
+            if b["payroll_employees"] or (finance and booked):
+                blocks.append(b)
     out = {"period": period, "multi_entity": multi,
            "entities": [_entity_brief(e) for e in db.scalars(select(LegalEntity).order_by(LegalEntity.id)).all()],
            "blocks": blocks,
            "unassigned": _datev_unassigned(db, start, end, rows_all, missing_all, user.role in FIN_ROLES) if multi else None,
            "unverified_timesheets": _unverified_payroll_count(db, start, end)}
-    if len(blocks) == 1:  # one company (or none): the same fields as before at the top level
+    if entity_id is not None or not multi:  # one company (or none): the same fields as before at the top level
         out.update({k: blocks[0][k] for k in ("payroll_employees", "missing_pnr", "settings_missing", "lodas_missing",
                                               "bookings", "company_missing")})
     return out

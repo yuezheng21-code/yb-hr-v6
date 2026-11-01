@@ -174,11 +174,8 @@ class PackageRateTests(unittest.TestCase):
         self.refused(D.end_package_rate, 9999, D.RateEndIn(effective_until=date(2026, 5, 31)), self.admin, self.db, status=404)
 
     def test_roles_and_scope(self):
-        first = self.post(rate(), self.hr)["rate"]
-        self.assertFalse(self.listing(date(2026, 3, 1), self.fin)["can_write"])   # finance reads prices …
+        self.post(rate(), self.hr)
         self.assertTrue(self.listing(date(2026, 3, 1), self.hr)["can_write"])
-        self.refused(self.post, rate(start=date(2026, 6, 1)), self.fin, status=403)   # … but does not change them
-        self.refused(D.end_package_rate, first["id"], D.RateEndIn(effective_until=date(2026, 5, 31)), self.fin, self.db, status=403)
         for user in (self.worker, self.ops):
             self.refused(self.listing, date(2026, 3, 1), user, status=403)
             self.refused(self.post, rate(start=date(2026, 6, 1)), user, status=403)
@@ -186,6 +183,43 @@ class PackageRateTests(unittest.TestCase):
         self.refused(self.post, rate(start=date(2026, 6, 1)), self.hr, status=403)
         self.refused(D.list_package_rates, 9999, None, self.admin, self.db, status=404)
         self.assertEqual(len(self.db.scalars(select(WorkPackageRate)).all()), 1)
+
+    def test_finance_enters_and_ends_prices_but_not_packages(self):
+        """Regression: commercial prices are finance's job — fin creates and ends package prices; the package itself
+        stays with admin / hr / mgr."""
+        self.assertTrue(self.listing(date(2026, 3, 1), self.fin)["can_write"])
+        first = self.post(rate(amount=2.5, start=date(2026, 1, 1)), self.fin)
+        self.assertEqual((first["rate"]["status"], first["rate"]["created_by"]), ("active", "Fin"))
+        second = self.post(rate(amount=3.0, start=date(2026, 6, 1)), self.fin)
+        self.assertEqual([c["id"] for c in second["closed"]], [first["rate"]["id"]])
+        ended = D.end_package_rate(second["rate"]["id"], D.RateEndIn(effective_until=date(2026, 12, 31)), self.fin, self.db)
+        self.assertEqual(ended["effective_until"], date(2026, 12, 31))
+        logs = self.db.scalars(select(AuditLog).where(AuditLog.action.in_(("delivery.rate.create", "delivery.rate.end")))).all()
+        self.assertEqual([(a.action, a.username) for a in logs],
+                         [("delivery.rate.create", "fin"), ("delivery.rate.create", "fin"), ("delivery.rate.end", "fin")])
+        # the package is not finance's to change
+        body = D.WorkPackageIn(package_no="ESS-IN-2026", customer_contract_id=self.contract.id, warehouse_code="W1", name="Inbound Essen 2",
+                               delivery_model="werkvertrag", effective_from=date(2026, 1, 1), status="active")
+        self.refused(D.update_work_package, self.package.id, body, self.fin, self.db, status=403)
+        self.refused(D.create_work_package, body.model_copy(update={"package_no": "ESS-OUT-2026"}), self.fin, self.db, status=403)
+        self.assertEqual(self.db.get(WorkPackage, self.package.id).name, "Inbound Essen")
+        # a supplier-scoped finance account still never manages client prices
+        self.fin.bound_supplier_id = 7
+        self.refused(self.post, rate(start=date(2027, 1, 1)), self.fin, status=403)
+
+    def test_shortfall_price_ignores_operation_only_rates(self):
+        """Regression: a customer price for one operation (relabel) never prices the package's minimum-volume shortfall,
+        on the report and on the rates page alike; without a package-wide price the report says 缺单价."""
+        base = self.post(rate(amount=2.5, start=date(2026, 1, 1)))["rate"]
+        relabel = self.post(rate(amount=9.0, start=date(2026, 3, 1), operation_code="relabel"))
+        self.assertEqual(relabel["closed"], [])   # its own price line
+        s = S.build(self.db, 2026, 5, "W1")["shortfall"]
+        self.assertEqual((s["state"], s["shortfall"], s["price"], s["amount"], s["rate_id"]), ("short", 1000.0, 2.5, 2500.0, base["id"]))
+        self.assertEqual(self.listing(date(2026, 5, 15))["shortfall_price"]["rate_id"], base["id"])
+        D.end_package_rate(base["id"], D.RateEndIn(effective_until=date(2026, 4, 30)), self.admin, self.db)
+        s = S.build(self.db, 2026, 5, "W1")["shortfall"]
+        self.assertEqual((s["state"], s["price"], s["amount"], s["rate_id"]), ("no_price", None, None, None))
+        self.assertIsNone(self.listing(date(2026, 5, 15))["shortfall_price"]["rate_id"])
 
     def test_shortfall_uses_the_version_valid_in_the_report_month(self):
         # 600 boxes in May against a commitment of 1000; nothing in June

@@ -151,15 +151,19 @@ def _channel(db: Session, tenant_id: str, code: str) -> Optional[CarrierChannel]
     return row
 
 
-def _cutoff(channel: Optional[CarrierChannel]) -> Optional[datetime]:
+def _cutoff(channel: Optional[CarrierChannel], now: Optional[datetime] = None) -> Optional[datetime]:
+    """The carrier cutoff an order has to ship by: today's, or the next one once today's has passed — always on a
+    working day (Mon–Fri): orders on Saturday / Sunday are due at Monday's cutoff."""
     if channel is None:
         return None
-    now = datetime.now(WAREHOUSE_TZ)
+    now = (now or datetime.now(WAREHOUSE_TZ)).astimezone(WAREHOUSE_TZ)
     h, m = (int(x) for x in channel.cutoff_time.split(":"))
-    cutoff = datetime.combine(now.date(), time(h, m), WAREHOUSE_TZ)
-    if now > cutoff:
-        cutoff += timedelta(days=1 if now.weekday() < 4 else 7 - now.weekday())
-    return cutoff
+    day = now.date()
+    if now > datetime.combine(day, time(h, m), WAREHOUSE_TZ):
+        day += timedelta(days=1)
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    return datetime.combine(day, time(h, m), WAREHOUSE_TZ)
 
 
 @router.post("/orders", status_code=201)

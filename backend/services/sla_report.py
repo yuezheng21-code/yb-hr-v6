@@ -98,12 +98,17 @@ def _client_match(client: Optional[str]):
     return lambda value: (value or "").strip().lower() == wanted
 
 
-def _package_for(db: Session, warehouse_code: str, client: Optional[str], first: date, last: date) -> Optional[WorkPackage]:
+def _site_packages(db: Session, warehouse_code: str, first: date, last: date) -> list[WorkPackage]:
+    """The work packages of a site valid in [first, last] (active / paused / completed), newest first."""
     rows = db.scalars(select(WorkPackage).where(WorkPackage.warehouse_code == warehouse_code,
                                                 WorkPackage.status.in_(("active", "paused", "completed")),
                                                 WorkPackage.effective_from <= last)
                       .order_by(WorkPackage.effective_from.desc(), WorkPackage.id.desc())).all()
-    rows = [p for p in rows if p.effective_until is None or p.effective_until >= first]
+    return [p for p in rows if p.effective_until is None or p.effective_until >= first]
+
+
+def _package_for(db: Session, warehouse_code: str, client: Optional[str], first: date, last: date) -> Optional[WorkPackage]:
+    rows = _site_packages(db, warehouse_code, first, last)
     if not rows:
         return None
     if client:
@@ -145,7 +150,8 @@ def sla_targets(p: Optional[WorkPackage]) -> dict:
     except (TypeError, ValueError):
         raw = {}
     raw = raw if isinstance(raw, dict) else {}
-    return {k: float(raw[k]) for k, *_ in WMS_KPIS if isinstance(raw.get(k), (int, float)) and not isinstance(raw.get(k), bool)}
+    # rounded on read: the form sends 99.9 / 100 = 0.9990000000000001, which must not judge 99.9 % actual as 未达标
+    return {k: round(float(raw[k]), 6) for k, *_ in WMS_KPIS if isinstance(raw.get(k), (int, float)) and not isinstance(raw.get(k), bool)}
 
 
 def _package_dict(p: Optional[WorkPackage]) -> dict:
@@ -226,7 +232,8 @@ def wms_section(db: Session, code: str, client: Optional[str], first: date, last
     kpis = []
     for key, label, label_de, cmp in WMS_KPIS:
         a, target = actual[key], targets.get(key)
-        state = "none" if a is None or target is None else ("ok" if (a >= target if cmp == ">=" else a <= target) else "bad")
+        # exactly at target is met (1e-9 absorbs float noise in the stored target)
+        state = "none" if a is None or target is None else ("ok" if (a >= target - 1e-9 if cmp == ">=" else a <= target + 1e-9) else "bad")
         if key == "damage_per_10k":
             shown = "—" if a is None else f"{_num(a, 2)} / 万件"
             goal = f" / 目标 ≤ {_num(target, 2)} / 万件" if target is not None else " / 未设目标"
@@ -248,13 +255,74 @@ def unit_key(unit: Optional[str]) -> str:
     return next((k for k, names in _UNIT_ALIASES.items() if s in names), s)
 
 
-def _volume(kpis: dict, unit: Optional[str]) -> tuple[float, str, str]:
-    """(actual volume in the package unit, basis, label) — the same numbers the report shows."""
+def _report_volume(kpis: dict, unit: Optional[str]) -> dict:
+    """Display only, when there is no minimum to judge: the report's own figures (client filter, every unit)."""
     if unit_key(unit) == "h":
-        return round(float(kpis.get("job_hours") or 0), 2), "hours", "作业工时（现场派工任务的工作时段）"
+        return {"actual": round(float(kpis.get("job_hours") or 0), 2), "basis": "hours", "label": "作业工时（现场派工任务的工作时段）", "problem": None}
     if kpis.get("jobs_done"):
-        return float(kpis.get("qty") or 0), "qty", "任务完成量"
-    return float(kpis.get("op_qty") or 0), "op_qty", "作业记录量"
+        return {"actual": float(kpis.get("qty") or 0), "basis": "qty", "label": "任务完成量", "problem": None}
+    return {"actual": float(kpis.get("op_qty") or 0), "basis": "op_qty", "label": "作业记录量", "problem": None}
+
+
+def _job_list(jobs: list, limit: int = 5, units: bool = True) -> str:
+    text = "、".join(f"{j.job_no}（{(j.unit or '').strip() or '没填单位'}）" if units else j.job_no for j in jobs[:limit])
+    return text + (f" 等 {len(jobs)} 个" if len(jobs) > limit else "")
+
+
+def _volume(db: Session, package: WorkPackage, first: date, last: date, start: datetime, end: datetime) -> dict:
+    """The month's volume of the package in the package unit — the number the volume verdict and the shortfall share.
+
+    Taken from the package itself, never from the report's client filter: done jobs finished in the month at the
+    package's site with work_package_id = the package, plus jobs without a package only while it is the site's only
+    package that month. A job counts only in the package unit (aliases: 箱 = Karton); hours (h / Std) are the sessions
+    of those jobs in the month. Returns {actual, basis, label, problem}; when the volume cannot be measured in the
+    package unit — a job in another or no unit, jobs without a package at a site with several packages, or only
+    operation records (they carry no unit) — problem says why, actual is None and nothing is judged or billed:
+    dropping such work would understate the volume and over-bill the customer."""
+    unit = (package.min_volume_unit or "").strip()
+    key = unit_key(unit)
+    code = package.warehouse_code
+    only = [p.id for p in _site_packages(db, code, first, last)] == [package.id]
+    own = WorkJob.work_package_id == package.id
+    if only:
+        own = or_(own, WorkJob.work_package_id.is_(None))
+    unlinked_text = lambda jobs: (f"这个仓库本月有多个有效工作包，但有 {len(jobs)} 个任务没有挂工作包：{_job_list(jobs, units=False)}。"  # noqa: E731
+                                  "系统不知道它们算哪个工作包的作业量，不判定、不算补差。"
+                                  "怎么办：在「现场派工」给这些任务选所属工作包，改好后重新打开这份月报")
+    if key == "h":
+        rows = db.execute(select(WorkSession, WorkJob).join(WorkJob, WorkJob.id == WorkSession.job_id).where(
+            WorkJob.warehouse_code == code, or_(WorkJob.work_package_id == package.id, WorkJob.work_package_id.is_(None)),
+            WorkSession.started_at < end, or_(WorkSession.ended_at.is_(None), WorkSession.ended_at > start))).all()
+        unlinked = list({j.id: j for s, j in rows if j.work_package_id is None}.values()) if not only else []
+        if unlinked:
+            return {"actual": None, "basis": "hours", "label": "作业工时", "problem": unlinked_text(unlinked)}
+        now = utcnow()
+        hours = sum(max(0.0, (min(s.ended_at or now, end) - max(s.started_at, start)).total_seconds() / 3600) for s, _j in rows)
+        return {"actual": round(hours, 2), "basis": "hours", "label": "作业工时（本工作包派工任务在本月的工作时段）", "problem": None}
+    done = (WorkJob.warehouse_code == code, WorkJob.status == "done", WorkJob.finished_at >= start, WorkJob.finished_at < end)
+    jobs = db.scalars(select(WorkJob).where(*done, own).order_by(WorkJob.finished_at, WorkJob.id)).all()
+    if not only:
+        unlinked = db.scalars(select(WorkJob).where(*done, WorkJob.work_package_id.is_(None)).order_by(WorkJob.finished_at, WorkJob.id)).all()
+        if unlinked:
+            return {"actual": None, "basis": "qty", "label": "任务完成量", "problem": unlinked_text(unlinked)}
+    if not jobs:
+        logs = db.scalar(select(func.count(OperationLog.id)).where(
+            OperationLog.warehouse_code == code, OperationLog.work_date >= first, OperationLog.work_date <= last,
+            OperationLog.status != "rejected", OperationLog.qty > 0,
+            or_(OperationLog.work_package_id == package.id, OperationLog.work_package_id.is_(None))))
+        if logs:
+            return {"actual": None, "basis": "op_qty", "label": "作业记录量", "problem": (
+                f"本月这个工作包没有已完成的派工任务，只有 {logs} 条作业记录：作业记录没有单位，不能当作「{unit or '—'}」的作业量，"
+                f"不判定、不算补差。怎么办：在「现场派工」按工作包录入本月完成的任务（单位填「{unit or '—'}」），再重新打开这份月报")}
+        return {"actual": 0.0, "basis": "qty", "label": "任务完成量", "problem": None}
+    wrong = [j for j in jobs if not (j.unit or "").strip() or unit_key(j.unit) != key]
+    if wrong:
+        return {"actual": None, "basis": "qty", "label": "任务完成量", "problem": (
+            f"本月有 {len(wrong)} 个已完成任务的单位不是工作包的承诺量单位「{unit or '—'}」：{_job_list(wrong)}。"
+            "不同单位的数量不能相加，系统不判定作业量、不算补差。"
+            f"怎么办：在「现场派工」核对这些任务的单位和所属工作包（单位不是「{unit or '—'}」的作业请挂到单独的工作包），改好后重新打开这份月报")}
+    total = sum((Decimal(str(j.done_qty or 0)) for j in jobs), Decimal("0"))
+    return {"actual": float(total), "basis": "qty", "label": "任务完成量", "problem": None}
 
 
 def rate_basis_for_unit(unit: Optional[str]) -> str:
@@ -266,14 +334,16 @@ def rate_basis_for_unit(unit: Optional[str]) -> str:
 def customer_rate(db: Session, package: WorkPackage, first: date, last: date) -> Optional[WorkPackageRate]:
     """The active customer rate of the package valid in the month whose basis matches the package unit
     (an hourly rate for hours, a container rate for containers, a piece rate in the same counting unit otherwise —
-    never an hourly / shift / day rate for pieces); the one valid at month end wins."""
+    never an hourly / shift / day rate for pieces); only package-wide rates (a price for one operation, e.g. relabel,
+    never prices the shortfall); the one valid at month end wins."""
     key = unit_key(package.min_volume_unit)
     basis = rate_basis_for_unit(package.min_volume_unit)
     rows = db.scalars(select(WorkPackageRate).where(
         WorkPackageRate.work_package_id == package.id, WorkPackageRate.rate_kind == "customer_receivable",
         WorkPackageRate.status == "active", WorkPackageRate.effective_from <= last,
         or_(WorkPackageRate.effective_until.is_(None), WorkPackageRate.effective_until >= first))).all()
-    matches = [r for r in rows if r.rate_basis == basis and (basis != "piece" or unit_key(r.unit_code) == key)]
+    matches = [r for r in rows if not (r.operation_code or "").strip() and r.rate_basis == basis
+               and (basis != "piece" or unit_key(r.unit_code) == key)]
     if not matches:
         return None
     at_end = [r for r in matches if r.effective_until is None or r.effective_until >= last]
@@ -320,7 +390,8 @@ def shortfall_invoice_for(db: Session, report: dict) -> Optional[Invoice]:
     return None
 
 
-def _shortfall(db: Session, package: Optional[WorkPackage], pkg: dict, kpis: dict, first: date, last: date, has_data: bool) -> dict:
+def _shortfall(db: Session, package: Optional[WorkPackage], pkg: dict, vol: dict, first: date, last: date, has_data: bool) -> dict:
+    """vol = _volume() of the package (the same number the volume verdict uses)."""
     unit = (pkg.get("min_volume_unit") or "").strip()
     out = {"state": "none", "min": pkg.get("min_monthly_volume"), "actual": None, "unit": unit, "basis": None, "basis_label": None,
            "shortfall": None, "price": None, "currency": "EUR", "rate_id": None, "amount": None, "entity_id": None, "notes": [],
@@ -334,8 +405,11 @@ def _shortfall(db: Session, package: Optional[WorkPackage], pkg: dict, kpis: dic
     out["entity_id"] = contract.entity_id if contract else None
     if not minimum:
         return out
-    actual, basis, label = _volume(kpis, unit)
+    actual, basis, label = vol["actual"], vol["basis"], vol["label"]
     out.update(actual=actual, basis=basis, basis_label=label)
+    if vol.get("problem"):   # the volume cannot be measured in the package unit: never billed on a guess
+        out.update(state="no_volume", text=vol["problem"])
+        return out
     if actual >= minimum:
         out.update(state="ok", shortfall=0.0, text=f"达到最低承诺量（{label} {_qty(actual)} / 承诺 {_qty(minimum)} {unit}），不需要补差".replace("  ", " "))
         return out
@@ -344,7 +418,7 @@ def _shortfall(db: Session, package: Optional[WorkPackage], pkg: dict, kpis: dic
     rate = customer_rate(db, package, first, last)
     if rate is None:
         out.update(state="no_price", text=f"差 {_qty(short)} {unit}（承诺 {_qty(minimum)} − 实际 {_qty(actual)}），缺单价：工作包没有本月有效、"
-                                          f"单位为「{unit or '—'}」的甲方单价，不能算补差金额")
+                                          f"单位为「{unit or '—'}」、不限作业的甲方单价，不能算补差金额")
     else:
         price = Decimal(str(rate.rate_amount))
         amount = (Decimal(str(short)) * price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -482,8 +556,12 @@ def build(db: Session, year: int, month: int, warehouse_code: str, client: Optio
     kpis["late_jobs"] = sorted(late_jobs, key=lambda x: -x["late_minutes"])[:20]
 
     pkg = _package_dict(package)
-    # volume in the package unit (hours → job hours, else the finished quantity) — the same number the shortfall uses
-    kpis["volume_actual"], kpis["volume_basis"], kpis["volume_basis_label"] = _volume(kpis, pkg.get("min_volume_unit"))
+    # volume of the package in its unit (hours → job hours, else the finished quantity), measured on the package itself
+    # whatever the client filter — the same number the shortfall uses; without a minimum only the report's figures
+    vol = (_volume(db, package, first, last, start, end) if package is not None and package.min_monthly_volume
+           else _report_volume(kpis, pkg.get("min_volume_unit")))
+    kpis["volume_actual"], kpis["volume_basis"], kpis["volume_basis_label"], kpis["volume_problem"] = (
+        vol["actual"], vol["basis"], vol["label"], vol["problem"])
     verdict = _verdict(kpis, pkg)
     has_data = bool(jobs or logs)
     if not has_data:  # nothing happened (or nothing was recorded): no verdict, the page says to fill in the data first
@@ -496,7 +574,7 @@ def build(db: Session, year: int, month: int, warehouse_code: str, client: Optio
     wms = wms_section(db, code, client, first, last, pkg.get("sla_targets") or {})
     verdict += wms["kpis"] if wms["has_data"] else [{"kpi": "wms", "label": "WMS 仓内指标", "label_de": "Lagerkennzahlen (WMS)",
                                                     "actual": None, "target": None, "state": "none", "unit": "", "text": WMS_NONE_TEXT}]
-    shortfall = _shortfall(db, package, pkg, kpis, first, last, has_data)
+    shortfall = _shortfall(db, package, pkg, vol, first, last, has_data)
     unmet = [v for v in verdict if v["state"] == "bad"]
     days = [{"day": k, **_finish(v)} for k, v in sorted(by_day.items())]
     from backend.services.access import business_date
@@ -531,13 +609,18 @@ def _verdict(kpis: dict, pkg: dict) -> list[dict]:
                 "actual": a, "target": t, "state": state, "unit": "pct",
                 "text": _pct(a, 2) + (f" / 目标 ≤ {_pct(t, 2)}" if t is not None else " / 未设目标") + f"（{_num(kpis.get('error_qty'))} 错 / {_num(kpis.get('op_qty'))} 作业量）"})
     t = pkg.get("min_monthly_volume")
-    a = kpis.get("volume_actual", kpis.get("qty")) or 0.0
-    state = "none" if not t else ("ok" if a >= t else "bad")
     unit = pkg.get("min_volume_unit") or ""
-    basis = f"（{kpis['volume_basis_label']}）" if kpis.get("volume_basis") in ("hours", "op_qty") else ""
-    out.append({"kpi": "volume", "label": KPI_LABELS["volume"][0], "label_de": KPI_LABELS["volume"][1],
-                "actual": a, "target": t, "state": state, "unit": unit,
-                "text": f"{_qty(a)} {unit}".strip() + (f" / 最低承诺 {_qty(t)} {unit}".rstrip() if t else " / 未设最低承诺量") + basis})
+    if t and kpis.get("volume_problem"):   # not measurable in the package unit (details in the shortfall section)
+        out.append({"kpi": "volume", "label": KPI_LABELS["volume"][0], "label_de": KPI_LABELS["volume"][1],
+                    "actual": None, "target": t, "state": "none", "unit": unit,
+                    "text": f"— / 最低承诺 {_qty(t)} {unit}".rstrip() + "（作业量单位不一致或无法归到工作包，无法判定）"})
+    else:
+        a = kpis.get("volume_actual", kpis.get("qty")) or 0.0
+        state = "none" if not t else ("ok" if a >= t else "bad")
+        basis = f"（{kpis['volume_basis_label']}）" if kpis.get("volume_basis") in ("hours", "op_qty") else ""
+        out.append({"kpi": "volume", "label": KPI_LABELS["volume"][0], "label_de": KPI_LABELS["volume"][1],
+                    "actual": a, "target": t, "state": state, "unit": unit,
+                    "text": f"{_qty(a)} {unit}".strip() + (f" / 最低承诺 {_qty(t)} {unit}".rstrip() if t else " / 未设最低承诺量") + basis})
     a = kpis.get("utilization")
     out.append({"kpi": "utilization", "label": KPI_LABELS["utilization"][0], "label_de": KPI_LABELS["utilization"][1],
                 "actual": a, "target": None, "state": "none", "unit": "pct",
@@ -641,6 +724,9 @@ def _shortfall_de(s: dict) -> str:
         return f"{_qty(s['shortfall'])} {unit} unter der Mindestabnahme ({_qty(s['min'])} {unit}) – Preis fehlt · 缺单价"
     if s["state"] == "ok":
         return f"Mindestabnahme erreicht ({_qty(s['actual'])} / {_qty(s['min'])} {unit}) · 无需补差"
+    if s["state"] == "no_volume":
+        return (f"Leistungsmenge nicht eindeutig in {unit or '—'} messbar (Einheiten oder Leistungspaket uneinheitlich) – "
+                "kein Ausgleich berechnet · 作业量无法按承诺量单位计算，不算补差")
     return "keine Mindestabnahme vereinbart · 未设最低承诺量"
 
 

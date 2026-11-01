@@ -218,7 +218,7 @@ def _mail(db: Session, user: User) -> dict:
         ids = [a.id for a in ML._visible_accounts(db, user)]
         stmt = stmt.where((OutboundMail.sent_by == user.username) | OutboundMail.account_id.in_(ids or [-1]))
     items = [_item(m.id, "mail", f"邮件发送失败：{m.subject}", f"{m.to} · {(m.error or '')[:80]} · 修好邮箱后重新发",
-                   "/mail?tab=outbox", m.created_at, "bad")
+                   f"/mail?tab=outbox&open={m.id}", m.created_at, "bad")
              for m in db.scalars(stmt.order_by(OutboundMail.created_at.desc()).limit(300)).all()]
     cutoff = now - timedelta(days=LETTER_STALE_DAYS)
     stmt = select(PostalLetter).where(
@@ -229,7 +229,7 @@ def _mail(db: Session, user: User) -> dict:
         since = l.sent_at or l.created_at
         items.append(_item(l.id, "letter", f"信函还没有送达记录：{l.subject}",
                            f"{l.letter_no} · {l.recipient_name} · {LETTER_STATUSES.get(l.status, l.status)} {(now - since).days} 天 · 查单号，登记送达并上传回执",
-                           "/mail?tab=letters", since, "warn"))
+                           f"/mail?tab=letters&open={l.id}", since, "warn"))
     return _group("mail", "邮件发送失败 / 信函未送达", "/mail?tab=outbox", items,
                   "到「邮件与信函」：「已发送」里失败的重发（先让管理员在「邮箱账号」点测试连接）；「信函 / 挂号信」里登记送达状态和回执。")
 

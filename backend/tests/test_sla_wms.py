@@ -232,6 +232,100 @@ class SlaWmsTests(unittest.TestCase):
         D.update_work_package(pkg.id, D.WorkPackageIn(**{**body.model_dump(exclude={"sla_targets"}), "sla_targets": {}}), self.admin, self.db)
         self.assertIsNone(self.db.get(WorkPackage, pkg.id).sla_targets_json)
 
+    def test_shortfall_volume_is_the_package_volume_in_the_package_unit(self):
+        """Regression: the minimum volume is measured from the package's own jobs in the package unit. A job in another
+        unit (or none) is never added to the boxes and never silently dropped, and the report's client filter never
+        changes the package's shortfall."""
+        bill = SLA.ShortfallInvoiceIn(year=YEAR, month=MONTH, warehouse_code="W1")
+        j1, j2 = self.db.scalars(select(WorkJob).order_by(WorkJob.job_no)).all()
+        # (a) a pick job in 件 at the same site: 600 箱 + 500 件 is not 1100 箱 → no verdict, no shortfall, no invoice
+        j3 = WorkJob(job_no="J3", warehouse_code="W1", title="拣货", status="done", done_qty=500, unit="件",
+                     started_at=datetime(YEAR, MONTH, 7, 8, 0), finished_at=datetime(YEAR, MONTH, 7, 10, 0))
+        self.db.add(j3)
+        self.db.commit()
+        r = S.build(self.db, YEAR, MONTH, "W1")
+        s = r["shortfall"]
+        self.assertEqual((s["state"], s["actual"], s["shortfall"], s["price"], s["amount"]), ("no_volume", None, None, None, None))
+        self.assertIn("J3（件）", s["text"])
+        self.assertIn("现场派工", s["text"])
+        volume = next(v for v in r["verdict"] if v["kpi"] == "volume")
+        self.assertEqual((volume["state"], r["kpis"]["volume_state"], volume["actual"]), ("none", "none", None))
+        self.assertIn("作业量单位不一致", volume["text"])
+        self.assertIn("Einheiten", S._shortfall_de(s))
+        self.assertTrue(S.to_pdf(r).startswith(b"%PDF"))
+        with self.assertRaises(HTTPException) as ctx:
+            SLA.shortfall_invoice(bill, self.fin, self.db)
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("不能计算补差", ctx.exception.detail)
+        self.assertEqual(self.db.scalars(select(Invoice)).all(), [])
+        # a job without a unit is not silently dropped either
+        j3.unit = ""
+        self.db.commit()
+        s = S.build(self.db, YEAR, MONTH, "W1")["shortfall"]
+        self.assertEqual(s["state"], "no_volume")
+        self.assertIn("J3（没填单位）", s["text"])
+        # the same work recorded in the package unit counts (Karton = 箱): 600 + 500 = 1100 ≥ 1000
+        j3.unit = "Karton"
+        self.db.commit()
+        s = S.build(self.db, YEAR, MONTH, "W1")["shortfall"]
+        self.assertEqual((s["state"], s["actual"]), ("ok", 1100.0))
+        # (b) back to 600 boxes, one job carries the customer's name: every row of the package shows the package's shortfall
+        self.db.delete(j3)
+        j1.client = "Amazon EU"
+        self.db.commit()
+        rows = [x for x in S.overview(self.db, YEAR, MONTH)["rows"] if x["warehouse_code"] == "W1"]
+        self.assertEqual(sorted((x["client"], x["shortfall_state"], x["shortfall_amount"]) for x in rows),
+                         [("", "short", 1000.0), ("Amazon EU", "short", 1000.0)])
+        self.assertEqual(S.build(self.db, YEAR, MONTH, "W1")["shortfall"]["amount"], 1000.0)
+        # (c) a second package at the site: jobs without a package can no longer be attributed → no verdict, no bill …
+        temu = Customer(name="TEMU Europe", address="Hafenstr. 2", country="DE", is_active=True)
+        self.db.add(temu)
+        self.db.flush()
+        contract = CustomerContract(contract_no="C-2026-02", entity_id=self.entity.id, customer_id=temu.id, title="TEMU Essen",
+                                    delivery_model="werkvertrag", effective_from=date(2026, 1, 1), status="active")
+        self.db.add(contract)
+        self.db.flush()
+        other = WorkPackage(package_no="ESS-OUT-2026", customer_contract_id=contract.id, customer_id=temu.id, warehouse_code="W1",
+                            name="Outbound Essen", delivery_model="werkvertrag", effective_from=date(2026, 1, 1), status="active")
+        self.db.add(other)
+        self.db.commit()
+        s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
+        self.assertEqual((s["state"], s["amount"]), ("no_volume", None))
+        self.assertIn("没有挂工作包", s["text"])
+        # … once linked, each package counts only its own jobs (TEMU's 500 boxes are not Amazon's)
+        j1.work_package_id = j2.work_package_id = self.package.id
+        self.db.add(WorkJob(job_no="J4", warehouse_code="W1", client="TEMU", title="出库", status="done", done_qty=500, unit="箱",
+                            work_package_id=other.id, started_at=datetime(YEAR, MONTH, 8, 8, 0), finished_at=datetime(YEAR, MONTH, 8, 9, 0)))
+        self.db.commit()
+        s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
+        self.assertEqual((s["state"], s["actual"], s["shortfall"], s["amount"]), ("short", 600.0, 400.0, 1000.0))
+
+    def test_shortfall_from_operation_records_only_is_not_billed(self):
+        """Regression: without finished jobs the volume would come from operation records, which have no unit."""
+        from backend.models.operation import OperationLog
+        for j in self.db.scalars(select(WorkJob)).all():
+            self.db.delete(j)
+        self.db.add(OperationLog(op_no="OP1", work_date=date(YEAR, MONTH, 4), warehouse_code="W1", qty=700, status="confirmed"))
+        self.db.commit()
+        s = S.build(self.db, YEAR, MONTH, "W1")["shortfall"]
+        self.assertEqual((s["state"], s["amount"]), ("no_volume", None))
+        self.assertIn("作业记录没有单位", s["text"])
+
+    def test_percent_target_typed_in_the_form_is_met_exactly_at_target(self):
+        """Regression: 99.9 % typed in the form arrives as 99.9 / 100 = 0.9990000000000001; 99.9 % actual must be 达标."""
+        self.assertNotEqual(99.9 / 100, 0.999)
+        self.package.sla_targets_json = json.dumps({"inventory_accuracy": 99.9 / 100, "same_day_rate": 95.2 / 100})   # stored before the fix
+        self.db.commit()
+        self.push([{"day": "2026-05-04", "client": "", "metrics": metrics(due=1000, same=952, lines=1000, var=1)}])
+        r = S.build(self.db, YEAR, MONTH, "W1")
+        k = {v["key"]: v for v in r["wms"]["kpis"]}
+        self.assertEqual((k["inventory_accuracy"]["actual"], k["inventory_accuracy"]["target"], k["inventory_accuracy"]["state"]), (0.999, 0.999, "ok"))
+        self.assertEqual((k["same_day_rate"]["actual"], k["same_day_rate"]["target"], k["same_day_rate"]["state"]), (0.952, 0.952, "ok"))
+        self.assertNotIn("wms_inventory_accuracy", [v["kpi"] for v in r["verdict"] if v["state"] == "bad"])
+        # new values are stored rounded
+        body = D.SlaTargetsIn(inventory_accuracy=99.9 / 100, same_day_rate=95.2 / 100, damage_per_10k=2.0000000001)
+        self.assertEqual((body.inventory_accuracy, body.same_day_rate, body.damage_per_10k, body.receiving_accuracy), (0.999, 0.952, 2.0, None))
+
 
 if __name__ == "__main__":
     unittest.main()

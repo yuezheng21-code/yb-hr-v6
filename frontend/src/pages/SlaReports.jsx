@@ -107,7 +107,7 @@ export default function SlaReports({ token }) {
                 <td>{num(r.qty)}</td>
                 <td>{num(r.job_hours)} / {num(r.clock_hours)} h</td>
                 <td>{r.wms_has_data ? <span className="mj-tag ok">WMS</span> : <span className="mj-tag">无 WMS</span>}{' '}
-                  {r.shortfall_state === 'short' ? <span className="mj-tag warn">补差 {eur(r.shortfall_amount)}</span> : r.shortfall_state === 'no_price' ? <span className="mj-tag bad">缺单价</span> : null}</td>
+                  {r.shortfall_state === 'short' ? <span className="mj-tag warn">补差 {eur(r.shortfall_amount)}</span> : r.shortfall_state === 'no_price' ? <span className="mj-tag bad">缺单价</span> : r.shortfall_state === 'no_volume' ? <span className="mj-tag bad">作业量待核对</span> : null}</td>
                 <td>{!r.has_data ? <span className="mj-tag">没数据</span> : r.met == null ? <span className="mj-tag">未设目标</span> : r.met ? <span className="mj-tag ok">达标</span> : <span className="mj-tag bad">{r.unmet_count} 项未达标</span>}</td>
                 <td>{r.sent ? <span className="mj-tag ok">已发送</span> : <span className="mj-tag">未发</span>}</td>
               </tr>
@@ -138,10 +138,13 @@ export default function SlaReports({ token }) {
             <div><span>完成任务</span><b>{report.kpis.jobs_done}</b><span className="mz-muted">有时限 {report.kpis.with_limit}</span></div>
             <div className={report.kpis.on_time_state === 'bad' ? 'warn' : ''}><span>准时率</span><b>{pct(report.kpis.on_time_rate)}</b><span className="mz-muted">目标 {report.package.sla_on_time_target != null ? pct(report.package.sla_on_time_target) : '未设'}</span></div>
             <div className={report.kpis.error_state === 'bad' ? 'warn' : ''}><span>错误率</span><b>{pct(report.kpis.error_rate, 2)}</b><span className="mz-muted">目标 ≤ {report.package.sla_error_target != null ? pct(report.package.sla_error_target, 2) : '未设'}</span></div>
-            <div className={report.kpis.volume_state === 'bad' ? 'warn' : ''}><span>完成量</span><b>{num(report.kpis.qty)}</b><span className="mz-muted">最低承诺 {report.package.min_monthly_volume != null ? `${num(report.package.min_monthly_volume)} ${report.package.min_volume_unit || ''}` : '未设'}</span></div>
+            {/* with a minimum volume: the package's own volume in its unit (the number the shortfall uses), else the report's quantity */}
+            <div className={report.kpis.volume_state === 'bad' || report.kpis.volume_problem ? 'warn' : ''}><span>完成量</span>
+              <b>{!report.package.min_monthly_volume ? num(report.kpis.qty) : report.kpis.volume_problem ? '无法计算' : num(report.kpis.volume_actual)}</b>
+              <span className="mz-muted">{report.package.min_monthly_volume ? `工作包合计 · 最低承诺 ${num(report.package.min_monthly_volume)} ${report.package.min_volume_unit || ''}` : '最低承诺 未设'}</span></div>
             <div className={report.kpis.utilization != null && report.kpis.utilization < 0.75 ? 'warn' : ''}><span>工时利用率</span><b>{pct(report.kpis.utilization)}</b><span className="mz-muted">作业 {num(report.kpis.job_hours)} / 打卡 {num(report.kpis.clock_hours)} h</span></div>
-            <div className={['short', 'no_price'].includes(report.shortfall.state) ? 'warn' : ''}><span>最低承诺量补差</span>
-              <b>{report.shortfall.state === 'short' ? eur(report.shortfall.amount) : report.shortfall.state === 'no_price' ? '缺单价' : report.shortfall.state === 'ok' ? '无需补差' : '—'}</b>
+            <div className={['short', 'no_price', 'no_volume'].includes(report.shortfall.state) ? 'warn' : ''}><span>最低承诺量补差</span>
+              <b>{report.shortfall.state === 'short' ? eur(report.shortfall.amount) : report.shortfall.state === 'no_price' ? '缺单价' : report.shortfall.state === 'no_volume' ? '作业量待核对' : report.shortfall.state === 'ok' ? '无需补差' : '—'}</b>
               <span className="mz-muted">{['short', 'no_price'].includes(report.shortfall.state) ? `差 ${num(report.shortfall.shortfall)} ${report.shortfall.unit}` : report.shortfall.min ? `承诺 ${num(report.shortfall.min)} ${report.shortfall.unit}` : '未设最低承诺量'}</span></div>
           </div>
 
@@ -149,7 +152,7 @@ export default function SlaReports({ token }) {
             <section className="mz-card ws-card">
               <h3>指标对照（合同目标）</h3>
               <table className="ws-t"><thead><tr><th>指标</th><th>实际 / 目标</th><th>结果</th></tr></thead>
-                <tbody>{report.verdict.map(v => <tr key={v.kpi}><td>{v.label}<div className="mz-muted" style={{ fontSize: 11 }}>{v.label_de}</div></td><td>{v.text}</td><td><StateTag state={v.state} /></td></tr>)}</tbody></table>
+                <tbody>{report.verdict.map(v => <tr key={v.kpi}><td>{v.label}<div className="mz-muted" style={{ fontSize: 11 }}>{v.label_de}</div></td><td>{v.text}</td><td>{v.kpi === 'volume' && report.kpis.volume_problem ? <span className="mj-tag bad">无法判定</span> : <StateTag state={v.state} />}</td></tr>)}</tbody></table>
               {!report.has_data && <div className="tm">这个月没有任务 / 作业记录，无法判定。</div>}
             </section>
             <section className="mz-card ws-card">
@@ -177,9 +180,9 @@ export default function SlaReports({ token }) {
             </section>
             <section className="mz-card ws-card">
               <h3>最低承诺量补差（Mindermengenausgleich）</h3>
-              <div style={{ marginBottom: 6 }}>{report.shortfall.state === 'short' ? <span className="mj-tag warn">需补差</span> : report.shortfall.state === 'no_price' ? <span className="mj-tag bad">缺单价</span> : report.shortfall.state === 'ok' ? <span className="mj-tag ok">达到承诺量</span> : <span className="mj-tag">不计算</span>} {report.shortfall.text}</div>
+              <div style={{ marginBottom: 6 }}>{report.shortfall.state === 'short' ? <span className="mj-tag warn">需补差</span> : report.shortfall.state === 'no_price' ? <span className="mj-tag bad">缺单价</span> : report.shortfall.state === 'no_volume' ? <span className="mj-tag bad">作业量待核对 · 不算补差</span> : report.shortfall.state === 'ok' ? <span className="mj-tag ok">达到承诺量</span> : <span className="mj-tag">不计算</span>} {report.shortfall.text}</div>
               {report.shortfall.notes.length > 0 && <ul style={{ margin: '4px 0 8px', paddingLeft: 18 }}>{report.shortfall.notes.map(n => <li key={n} className="tm">{n}</li>)}</ul>}
-              {report.shortfall.state === 'no_price' && <div className="tm">怎么办：给这个工作包登记一条甲方单价（类型「客户应收」、状态「生效」、单位和承诺量单位一致，比如「{report.shortfall.unit || '箱'}」；按小时的承诺量用按小时的单价）。登记单价的页面需确认——没有页面时请管理员录入。</div>}
+              {report.shortfall.state === 'no_price' && <div className="tm">怎么办：打开「客户合同与工作包」→「③ 仓库工作包」→ 这个工作包（{report.package.package_no || '—'}）那一行点「价格」→ 在「新价格（从某日起）」录一条：价格类型选「客户单价（应收）」，计价方式和承诺量单位「{report.shortfall.unit || '—'}」对上（按小时的承诺量选「每小时」，柜选「每柜」，其他选「每件」并把计件单位填「{report.shortfall.unit || '箱'}」），生效日不晚于本月第一天，保存后重新打开这份月报。只对某个作业的单价不算。财务、管理员、人事、经理都可以录价格。</div>}
               {(report.shortfall.cancel_notice_days != null || report.shortfall.cancel_fee_pct != null) && <div className="tm">合同约定的取消条款：提前 {report.shortfall.cancel_notice_days ?? '—'} 天取消，否则收承诺量的 {report.shortfall.cancel_fee_pct ?? '—'}%。<b>只是列出合同事实，系统不会自动算、也不会自动收取消费</b>；发生取消时由财务按合同手工开票。</div>}
               {report.shortfall.state === 'short' && <div className="ab" style={{ gap: 8, flexWrap: 'wrap', marginTop: 10, alignItems: 'center' }}>
                 {report.shortfall.invoice || billed

@@ -232,6 +232,8 @@ def shortfall_invoice(body: ShortfallInvoiceIn, user: User = Depends(get_current
     s = r["shortfall"]
     if s["state"] in ("none", "ok"):
         raise HTTPException(400, f"不需要补差：{s['text']}")
+    if s["state"] == "no_volume":   # the volume is not measurable in the package unit: never billed on a guess
+        raise HTTPException(400, f"不能计算补差：{s['text']}")
     if s["state"] == "no_price" or s["price"] is None:
         raise HTTPException(400, f"缺单价：{s['text']}")
     if s.get("invoice"):

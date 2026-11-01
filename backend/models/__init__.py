@@ -60,3 +60,4 @@ from backend.models.wms_link import WmsInstance, WmsUserLink  # noqa: F401
 from backend.models.ai_config import AiProviderConfig  # noqa: F401
 from backend.models.mail import InboundMail  # noqa: F401
 from backend.models.wms_kpi import WmsKpiDaily  # noqa: F401
+from backend.models.admin_workspace import AdminManagedAsset, AdminWorkflowRequest, AdminWorkspaceItem  # noqa: F401,E402  (asset register / workflow tables: group.statement reads the assets, create_all must know them)

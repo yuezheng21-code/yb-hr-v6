@@ -84,7 +84,8 @@ def _roles(e: LegalEntity) -> list[str]:
 @router.get("/mav")
 def get_mav(user: User = Depends(get_current_user)):
     require_global_roles(user, READ)
-    return {"table": A.mav_table(), "steps": [18, 35, 40], "occupations": A.OCCUPATIONS}
+    return {"table": A.mav_table(), "steps": [18, 35, 40], "occupations": A.OCCUPATIONS,
+            "fulltime_hours": A.fulltime_hours()}  # below it = Teilzeit, minimum cut pro rata (§ 7a, § 17 Abs. 5 BBiG)
 
 
 @router.put("/mav")
@@ -201,6 +202,9 @@ def sync_allowance(contract_id: int, user: User = Depends(get_current_user), db:
     require_global_roles(user, WRITE)
     c, emp = _contract(db, user, contract_id)
     today = business_date()
+    if c.start_date > today:  # the pay model changes on the start date (HR job), never before (§ 17 Abs. 1, § 18 Abs. 1 BBiG)
+        raise HTTPException(422, f"培训合同 {c.start_date:%d.%m.%Y} 才开始：在那之前照旧按现在的合同发工资，"
+                                 "到开始那天系统自动改成按月发津贴，不用手动同步")
     amount = A.allowance_on(c, today)
     if amount is None:
         raise HTTPException(422, "合同里没有津贴金额：请先修订合同填每个培训年的津贴")

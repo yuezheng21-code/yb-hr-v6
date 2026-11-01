@@ -52,10 +52,18 @@ export default function FinanceDocuments({ token, user }) {
 
   const [cashBoxes, setCashBoxes] = useState([]);
   const load = () => api(`${F}/documents`, { token }).then(setRows).catch(e => toast(e.message, 'err'));
-  /** Cash goes through a cash box (现金账): one box → that one, several → ask. undefined = cancelled. */
+  /** Cash goes through a cash box (现金账): one box → that one, several → ask. undefined = cancelled.
+   *  Only boxes of the voucher's own company: each company's cash book holds only its own payments (DATEV follows the box). */
   const pickBox = (doc, force = false) => {
-    const open = cashBoxes.filter(b => b.status === 'active');
-    if (!open.length || (!force && doc.payment_method !== 'cash')) return null;
+    const active = cashBoxes.filter(b => b.status === 'active');
+    if (!active.length || (!force && doc.payment_method !== 'cash')) return null;
+    const fits = b => (b.entity_id || null) === (doc.entity_id || null) || (!multiEntity && (!b.entity_id || !doc.entity_id));
+    const open = active.filter(fits);
+    if (!open.length) {
+      toast(`「${doc.entity_id ? entityName(doc.entity_id) || '这家公司' : '未指定公司'}」没有可用的现金箱：现金箱属于别的公司，不能收付这张票据的现金（会记到别的公司的账上）。`
+        + '请先到「现金账」给这家公司建一个现金箱，或把付款方式改成银行转账', 'err');
+      return undefined;
+    }
     if (open.length === 1) return open[0].id;
     const code = window.prompt(`现金从哪个现金箱收付？输入编号：\n${open.map(b => `${b.code}  ${b.name}（余额 €${b.balance}）`).join('\n')}`, open[0].code);
     if (!code) return undefined;

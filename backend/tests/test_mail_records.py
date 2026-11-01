@@ -96,6 +96,25 @@ class MailRecordsTests(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(self.db.scalar(select(FinanceDocument.id).where(FinanceDocument.id != doc["id"])), None)
 
+    def test_same_mail_in_two_mailboxes_becomes_one_document(self):
+        """One supplier invoice sent to finance@ and rechnung@ is two inbox rows (unique per mailbox) but one 费用票据 draft:
+        the second conversion answers 409 with the first draft's number and links the second row to it."""
+        rechnung = self.db.get(MailAccount, R.create_account(R.AccountIn(name="Rechnungseingang", address="rechnung@yuanbo.example", owner_dept="fin",
+                                                                         smtp_host="smtp.example.com"), self.admin, self.db)["id"])
+        first = self._store(self.fin_acc, "buchhaltung@mueller.example", "Rechnung Nr. RE-77", "<re77@mueller.example>")
+        second = self._store(rechnung, "buchhaltung@mueller.example", "Rechnung Nr. RE-77", "<re77@mueller.example>")
+        self.assertNotEqual(first.id, second.id)
+        doc = R.inbox_to_document(first.id, R.ToDocumentIn(), self.fin, self.db)["document"]
+        with self.assertRaises(HTTPException) as ctx:
+            R.inbox_to_document(second.id, R.ToDocumentIn(), self.fin, self.db)
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIn(f"#{doc['id']}", ctx.exception.detail)
+        self.assertEqual(self.db.scalars(select(FinanceDocument.id)).all(), [doc["id"]])
+        self.assertEqual(self.db.get(InboundMail, second.id).finance_document_id, doc["id"])   # the inbox shows it as done too
+        # a different mail of the same supplier in the second mailbox still converts
+        other = self._store(rechnung, "buchhaltung@mueller.example", "Rechnung Nr. RE-78", "<re78@mueller.example>")
+        self.assertEqual(R.inbox_to_document(other.id, R.ToDocumentIn(), self.fin, self.db)["document"]["source_doc_no"], "RE-78")
+
     def test_to_document_party_from_customer_or_sender(self):
         row = self._store(self.fin_acc, "AP@Amazon.example", "Invoice #INV-77", "<i77@amazon.example>")
         doc = R.inbox_to_document(row.id, R.ToDocumentIn(doc_type="expense_voucher"), self.fin, self.db)["document"]
@@ -165,8 +184,9 @@ class MailRecordsTests(unittest.TestCase):
             ("letter", f"{letter['letter_no']} Mahnung"), ("out", "Rechnung YB-RE-2026-00001"), ("in", "Zahlungsavis KW 44"), ("out", "Angebot")])
         self.assertEqual([i["at"] for i in items], sorted([i["at"] for i in items], reverse=True))
         first_out = items[-1]
-        self.assertEqual((first_out["attachments"], first_out["status_label"], first_out["href"]), (2, "已发送", "/mail?tab=outbox"))
+        self.assertEqual((first_out["attachments"], first_out["status_label"], first_out["href"]), (2, "已发送", f"/mail?tab=outbox&open={first_out['id']}"))
         self.assertEqual(items[2]["href"], f"/mail?tab=inbox&open={inbound.id}")
+        self.assertEqual(items[0]["href"], f"/mail?tab=letters&open={letter['id']}")   # every kind opens its own record
         self.assertNotIn(hidden.id, [i["id"] for i in items if i["kind"] == "in"])
         # admin reads every mailbox
         self.assertIn(hidden.id, [i["id"] for i in R.history("customer", self.customer.id, 200, self.admin, self.db) if i["kind"] == "in"])

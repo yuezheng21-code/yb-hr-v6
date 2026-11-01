@@ -43,6 +43,9 @@ DEFAULTS: dict[str, Any] = {
     # 第 2–4 年 = 第 1 年 +18 % / +35 % / +40 %。BIBB 每年秋天公布下一年的数字：管理员在「学徒 / Ausbildung」页补上新的一年。
     "mav_table": {"2024": [649, 766, 876, 909], "2025": [682, 805, 921, 955], "2026": [724, 854, 977, 1014],
                   "2027": [764, 902, 1031, 1070]},
+    # 全日制培训的每周小时数（含职业学校）：合同周时数低于它 = Teilzeitausbildung（§ 7a BBiG），
+    # 法定最低津贴按比例折算（§ 17 Abs. 5 BBiG）。可填 38.5 等小数。
+    "ausbildung_fulltime_hours": 40.0,
     "session_timeout_minutes": cfg.ACCESS_TOKEN_EXPIRE_MINUTES,
     "company_name": "渊博579 GmbH",
     "company_address": "",
@@ -116,6 +119,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "clock_location_retention_days": (0, 3650),
     "vat_rate": (0, 0.5), "invoice_payment_days": (0, 365), "datev_fiscal_year_start": (1, 12),
     "datev_account_length": (4, 8),
+    "ausbildung_fulltime_hours": (20, 48),
     "datev_debitor_start": (1, 99999999), "datev_kreditor_start": (1, 99999999),
 }
 

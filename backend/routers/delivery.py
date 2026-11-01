@@ -8,7 +8,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -26,6 +26,7 @@ router = APIRouter(prefix="/api/v1/delivery", tags=["delivery setup"])
 
 READ_ROLES = {"admin", "hr", "mgr", "fin"}
 WRITE_ROLES = {"admin", "hr", "mgr"}
+RATE_WRITE_ROLES = WRITE_ROLES | {"fin"}   # prices are commercial: finance also enters and ends them (packages stay WRITE_ROLES)
 DELIVERY_MODELS = Literal["aueg", "werkvertrag", "dienstvertrag"]
 CONTRACT_STATUSES = Literal["draft", "active", "expired", "cancelled"]
 PACKAGE_STATUSES = Literal["draft", "active", "paused", "completed", "cancelled"]
@@ -59,6 +60,12 @@ class SlaTargetsIn(BaseModel):
     inventory_accuracy: Optional[float] = Field(default=None, ge=0, le=1)   # 账实相符率, ratio
     damage_per_10k: Optional[float] = Field(default=None, ge=0, le=10000)   # 货损上限，每万件
 
+    @field_validator("receiving_accuracy", "same_day_rate", "inventory_accuracy", "damage_per_10k")
+    @classmethod
+    def _round(cls, value: Optional[float]) -> Optional[float]:
+        # the form sends 99.9 % as 99.9 / 100 = 0.9990000000000001: stored rounded, so exactly-at-target is 达标
+        return None if value is None else round(value, 6)
+
 
 class WorkPackageIn(BaseModel):
     package_no: str = Field(min_length=1, max_length=30)
@@ -83,8 +90,8 @@ class WorkPackageIn(BaseModel):
     sla_targets: Optional[SlaTargetsIn] = None
 
 
-def _authorize(user: User, *, write: bool = False) -> None:
-    require_roles(user, WRITE_ROLES if write else READ_ROLES)
+def _authorize(user: User, *, write: bool = False, roles: Optional[set[str]] = None) -> None:
+    require_roles(user, roles or (WRITE_ROLES if write else READ_ROLES))
     if user.role != "admin" and getattr(user, "bound_supplier_id", None):
         raise HTTPException(403, "Supplier-scoped accounts cannot manage client contracts")
 
@@ -495,8 +502,9 @@ def update_work_package(
 # ── 价格: versioned price components of a work package (WorkPackageRate) ─────────────────────────────
 # One price line = kind + basis (+ the counting unit of a 每件 price, + the operation of an operation-only price).
 # A new version of a line ends the running one the day before it starts; it must start after the latest version.
-# Employee hourly pay is checked against the statutory minimum wage on the start day (MiLoG). Same roles and
-# warehouse scope as the work package itself: admin / hr / mgr write, fin reads.
+# Employee hourly pay is checked against the statutory minimum wage on the start day (MiLoG). Same warehouse scope
+# as the work package; prices are commercial, so admin / hr / mgr and also fin enter and end them (RATE_WRITE_ROLES),
+# while the package itself stays with admin / hr / mgr.
 RATE_KINDS = {
     "customer_receivable": "客户单价（应收）",
     "employee_payable": "员工工资",
@@ -550,7 +558,7 @@ def _money(value, what: str) -> Optional[Decimal]:
 
 
 def _rate_package(db: Session, user: User, package_id: int, *, write: bool = False) -> WorkPackage:
-    _authorize(user, write=write)
+    _authorize(user, roles=RATE_WRITE_ROLES if write else READ_ROLES)
     package = db.get(WorkPackage, package_id)
     if package is None:
         raise HTTPException(404, "工作包不存在")
@@ -736,7 +744,7 @@ def list_package_rates(
     names = _user_names(db, rates)
     factor = cost_calculator.employer_cost_factor()
     try:
-        _authorize(user, write=True)
+        _authorize(user, roles=RATE_WRITE_ROLES)
         can_write = True
     except HTTPException:
         can_write = False
@@ -745,7 +753,7 @@ def list_package_rates(
         unit = (package.min_volume_unit or "").strip()
         basis = sla_report.rate_basis_for_unit(unit)
         found = sla_report.customer_rate(db, package, day, day) if unit else None
-        label = "客户单价（应收）· " + RATE_BASES[basis] + (f" · 单位「{unit}」" if basis == "piece" else "")
+        label = "客户单价（应收）· " + RATE_BASES[basis] + (f" · 单位「{unit}」" if basis == "piece" else "") + " · 不限作业"
         text = (f"月报的最低承诺量补差用：{label}" + ("" if found else "——现在没有生效的这种价格，月报会显示「缺单价」")
                 if unit else "工作包填了最低承诺量但没填承诺量单位：先在上面填「承诺量单位」，月报才知道用哪种价格")
         shortfall = {"basis": basis, "basis_label": RATE_BASES[basis], "unit": unit, "rate_id": found.id if found else None, "text": text}
@@ -813,7 +821,7 @@ def end_package_rate(
     db: Session = Depends(get_db),
 ):
     """Let a price version end on a day (its last valid day); it stays in the history."""
-    _authorize(user, write=True)
+    _authorize(user, roles=RATE_WRITE_ROLES)
     rate = db.get(WorkPackageRate, rate_id)
     if rate is None:
         raise HTTPException(404, "价格不存在")

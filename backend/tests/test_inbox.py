@@ -87,6 +87,8 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(g["compliance"]["items"][0]["sev"], "bad")
         self.assertEqual(g["mail"]["count"], 2)
         self.assertEqual({i["kind"] for i in g["mail"]["items"]}, {"mail", "letter"})
+        for it in g["mail"]["items"]:   # the link opens that failed mail / that letter, not just the list
+            self.assertEqual(it["href"], f"/mail?tab={'outbox' if it['kind'] == 'mail' else 'letters'}&open={it['id']}")
         self.assertEqual(g["messages"]["count"], MS.unread_count(self.fin, self.db)["unread"])
         self.assertGreaterEqual(g["messages"]["count"], 1)
         self.assertEqual(r["total"], sum(x["count"] for x in r["groups"]))

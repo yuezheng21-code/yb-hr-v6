@@ -97,6 +97,15 @@ class EmployeeContract(Base):
     final_exam_registered_at: Mapped[Optional[date]] = mapped_column(Date)    # Abschlussprüfung angemeldet (§ 43 BBiG)
     health_exam_initial_at: Mapped[Optional[date]] = mapped_column(Date)      # Erstuntersuchung (§ 32 JArbSchG)
     health_exam_followup_at: Mapped[Optional[date]] = mapped_column(Date)     # erste Nachuntersuchung (§ 33 JArbSchG)
+    # months of the same Berufsausbildung already done (employer change) or credited (§§ 7, 8 BBiG): the training year,
+    # the step-ups and the minimum-allowance row count from the original start = start_date − credited_months
+    credited_months: Mapped[Optional[int]] = mapped_column(Integer)
+    # bound by a collective agreement: its allowance counts as adequate even below the statutory minimum (§ 17 Abs. 3 BBiG)
+    tarif_bound: Mapped[Optional[bool]] = mapped_column(Boolean, default=False)
+    tariff_name: Mapped[Optional[str]] = mapped_column(String(120))
+    # signed before it starts: the employee's pay model (allowance / back to hourly after the training) is switched by the
+    # scheduled HR job on start_date (personnel.apply_due_contract_pay), not on signing
+    pay_switch_pending: Mapped[Optional[bool]] = mapped_column(Boolean, default=False)
 
 
 class ShortTermYear(Base):

@@ -9,6 +9,8 @@
 Zeitkonto（固定月薪员工）：
   应工作时数 = 合同周工时 / 每周工作日 × 工作日（不含法定节假日，入职前离职后不算）
   带薪假、病假等按应工作时数计为已完成；无薪假减少应工作时数
+  学徒：职业学校按「每周上学天数 ÷ 每周工作日」计为已完成（§ 15 BBiG，算培训时间），不会变成负工时
+  学徒在月中开始 / 结束培训：培训日按 1/30 月津贴（§ 18 Abs. 1 Satz 2 BBiG），其余日子按另一份合同（例如按小时）结算
   每月记入：实际工时 + 假期抵扣 − 应工作时数；以前月份迟到的工时在锁定时按差额补记（Nachtrag）
   检查：§2 Abs. 2 MiLoG 每月记入不超过合同工时的 50 %，12 个月内结清；余额上下限
 """
@@ -57,6 +59,46 @@ def is_salaried(e: Employee) -> bool:
     return (e.pay_type or "hourly") == "salary" and bool(e.monthly_salary)
 
 
+LIVE_CONTRACTS = ("active", "amended", "ended")
+
+
+class DayPay:
+    """How the hours of a day are paid for one employee: "allowance" (a training contract is the contract that day,
+    § 17 BBiG), "salary" (fixed monthly salary) or "hourly". Without any training contract every day follows the current
+    pay model. Otherwise each day follows the contract of that day: before a training by the hour (an Aushilfe whose pay
+    was switched to the allowance on the training start; while that switch is still due, the current pay model), after it
+    the current pay model (the Übernahme; by the hour while its switch back to hourly is still due)."""
+
+    def __init__(self, db: Session, e: Employee):
+        self.contracts = db.scalars(select(EmployeeContract).where(
+            EmployeeContract.employee_id == e.id, EmployeeContract.status.in_(LIVE_CONTRACTS),
+        ).order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc())).all()
+        self.trainings = [c for c in self.contracts if c.contract_type == "ausbildung"]
+        self.training = bool(self.trainings)
+        self.current = "salary" if is_salaried(e) else "hourly"
+        self._cache: dict[date, str] = {}
+
+    def contract(self, day: date) -> Optional[EmployeeContract]:
+        return next((c for c in self.contracts if c.start_date <= day and (c.end_date is None or c.end_date >= day)), None)
+
+    def __call__(self, day: date) -> str:
+        if not self.training:
+            return self.current
+        if day not in self._cache:
+            c = self.contract(day)
+            later = [t for t in self.trainings if t.start_date > day]
+            if c is not None and c.contract_type == "ausbildung":
+                kind = "allowance"
+            elif later:
+                kind = self.current if any(t.pay_switch_pending for t in later) else "hourly"
+            elif any(x.pay_switch_pending and x.contract_type != "ausbildung" and x.start_date <= day for x in self.contracts):
+                kind = "hourly"
+            else:
+                kind = self.current
+            self._cache[day] = kind
+        return self._cache[day]
+
+
 def is_closed(db: Session, period: str) -> bool:
     p = db.get(PayrollPeriod, period)
     return bool(p and p.status == "closed")
@@ -73,15 +115,29 @@ def _base_filter() -> tuple:
 def payroll_timesheets(db: Session, period: str) -> tuple[list[Timesheet], int]:
     """The timesheets this payroll month pays, and how many older unpaid ones fall outside the carry-over window.
     Closed month: exactly what it paid. Open month: everything confirmed and not yet paid up to its end
-    (salaried staff: only months before it — their variable pay always follows one month later)."""
+    (days covered by a fixed salary or a training allowance: only months before it — their variable pay always follows
+    one month later; the days of such a month paid by the hour, e.g. an Aushilfe before the training start, are paid now)."""
     start, end = month_range(period)
     if is_closed(db, period):
         return db.scalars(select(Timesheet).where(Timesheet.paid_period == period)).all(), 0
     window_start = month_range(shift_month(period, -carry_months()))[0]
     rows = db.scalars(select(Timesheet).where(*_base_filter(), Timesheet.paid_period.is_(None),
                                               Timesheet.work_date >= window_start, Timesheet.work_date <= end)).all()
-    emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_({t.employee_id for t in rows}))).all()} if rows else {}
-    out = [t for t in rows if not (emps.get(t.employee_id) and is_salaried(emps[t.employee_id]) and t.work_date >= start)]
+    ids = {t.employee_id for t in rows}
+    emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_(ids))).all()} if rows else {}
+    trainees = set(db.scalars(select(EmployeeContract.employee_id).where(
+        EmployeeContract.employee_id.in_(ids), EmployeeContract.contract_type == "ausbildung",
+        EmployeeContract.status.in_(LIVE_CONTRACTS))).all()) if rows else set()
+    pay: dict[int, DayPay] = {}
+    out = []
+    for t in rows:
+        e = emps.get(t.employee_id)
+        if e is not None and t.work_date >= start and (is_salaried(e) or e.id in trainees):
+            if e.id not in pay:
+                pay[e.id] = DayPay(db, e)
+            if pay[e.id](t.work_date) != "hourly":
+                continue
+        out.append(t)
     too_old = len(db.scalars(select(Timesheet.id).where(*_base_filter(), Timesheet.paid_period.is_(None),
                                                         Timesheet.work_date < window_start)).all())
     return out, too_old
@@ -104,60 +160,114 @@ def hours_on(e: Employee, contracts: list[EmployeeContract], day: date) -> tuple
 
 
 def target_hours(db: Session, e: Employee, period: str) -> dict:
-    """Soll of the month for a salaried employee, the part covered by paid leave, and the full-month Soll."""
+    """Soll of the month for a salaried employee or apprentice, the part covered by paid leave and Berufsschule, and the
+    full-month Soll. Berufsschule is training time (§ 15 BBiG, paid § 19 Abs. 1 Nr. 1 BBiG): on every Soll day of a
+    training contract with s school days a week, s / workdays of the daily hours are credited, so school days never become
+    minus hours. In a month in which training starts or ends, the days paid by the hour under the other contract are not
+    part of the fixed pay and stay out of Soll and Zeitkonto."""
     start, end = month_range(period)
     contracts = contracts_for(db, e.id, start, end)
+    pay = DayPay(db, e)
     holidays = public_holidays(start.year)
     leaves = db.scalars(select(LeaveRecord).where(LeaveRecord.employee_id == e.id, LeaveRecord.status == "approved",
                                                   LeaveRecord.start_date <= end, LeaveRecord.end_date >= start)).all()
-    soll = full = credit = 0.0
+    soll = full = credit = school = 0.0
+    allowance_soll = allowance_unpaid = salary_soll = 0.0
+    allowance_days = 0
     d = start
     while d <= end:
+        kind = pay(d)
+        allowance_days += kind == "allowance"
+        if pay.training and kind == "hourly":
+            d += timedelta(days=1)
+            continue
         weekly, days_per_week = hours_on(e, contracts, d)
         daily = weekly / days_per_week
         if d.weekday() < days_per_week and d not in holidays:
             full += daily
             employed = (not e.join_date or d >= e.join_date) and (not e.leave_date or d <= e.leave_date)
             leave = next((l for l in leaves if l.start_date <= d <= l.end_date), None)
-            if employed and not (leave and leave.leave_type in UNPAID_LEAVE):
+            unpaid = bool(leave and leave.leave_type in UNPAID_LEAVE)
+            if employed and kind == "allowance":
+                allowance_soll += daily
+                allowance_unpaid += daily if unpaid else 0.0
+            if employed and not unpaid:
                 soll += daily
+                salary_soll += daily if kind == "salary" else 0.0
                 if leave and leave.leave_type in PAID_LEAVE:
                     credit += daily
+                elif kind == "allowance":
+                    c = pay.contract(d)
+                    s = float(c.school_days_per_week or 0) if c is not None else 0.0
+                    if s > 0:
+                        school += daily * min(s, days_per_week) / days_per_week
         d += timedelta(days=1)
-    return {"soll": round(soll, 2), "credit": round(credit, 2), "full": round(full, 2)}
+    school = min(school, max(0.0, soll - credit))  # credit never above the Soll
+    return {"soll": round(soll, 2), "credit": round(credit + school, 2), "full": round(full, 2), "school": round(school, 2),
+            "allowance_soll": round(allowance_soll, 2), "allowance_unpaid": round(allowance_unpaid, 2),
+            "salary_soll": round(salary_soll, 2), "allowance_days": allowance_days, "month_days": (end - start).days + 1}
+
+
+def _fixed_rows(db: Session, e: Employee, period: str) -> list[Timesheet]:
+    """Booked rows of the month toward the fixed pay (salary / allowance): without the days paid by the hour."""
+    start, end = month_range(period)
+    rows = db.scalars(select(Timesheet).where(*_base_filter(), Timesheet.employee_id == e.id, Timesheet.work_date >= start,
+                                              Timesheet.work_date <= end)).all()
+    pay = DayPay(db, e)
+    return [t for t in rows if not (pay.training and pay(t.work_date) == "hourly")]
 
 
 def worked_hours(db: Session, employee_id: int, period: str) -> float:
-    start, end = month_range(period)
-    return round(sum(float(h or 0) for h in db.scalars(select(Timesheet.hours).where(
-        *_base_filter(), Timesheet.employee_id == employee_id, Timesheet.work_date >= start, Timesheet.work_date <= end)).all()), 2)
+    e = db.get(Employee, employee_id)
+    if e is None:
+        return 0.0
+    return round(sum(float(t.hours or 0) for t in _fixed_rows(db, e, period)), 2)
 
 
 def salary_for_month(db: Session, e: Employee, period: str) -> tuple[float, dict]:
+    """Fixed pay of the month. Salary: pro rata to the Soll when joining / leaving / unpaid leave. Apprentice: the training
+    allowance (§ 17 BBiG) whatever the pay model says — by calendar day when training starts or ends in the month
+    (§ 18 Abs. 1 Satz 2 BBiG, no Soll proration on top), reduced only by unpaid leave on training days; days after the
+    training under a salaried contract (Übernahme) get the salary pro rata."""
     from backend.services.ausbildung import allowance_for_month
     t = target_hours(db, e, period)
-    salary = float(e.monthly_salary or 0)
-    allowance = allowance_for_month(db, e.id, period)  # apprentice: the allowance of the training year (§ 17 BBiG)
-    if allowance is not None:
-        salary = allowance
-        t["apprentice"] = True
-    t["base"] = round(salary, 2)
-    if t["full"] and t["soll"] < t["full"] - 0.01:  # joined / left / unpaid leave this month
-        salary = salary * t["soll"] / t["full"]
-    return round(salary, 2), t
+    allowance = allowance_for_month(db, e.id, period)
+    if allowance is None:
+        salary = float(e.monthly_salary or 0)
+        t["base"] = round(salary, 2)
+        if t["full"] and t["soll"] < t["full"] - 0.01:  # joined / left / unpaid leave this month
+            salary = salary * t["soll"] / t["full"]
+        return round(salary, 2), t
+    t["apprentice"], t["allowance_month"] = True, allowance
+    if t["allowance_soll"] and t["allowance_unpaid"]:
+        allowance = allowance * (1 - t["allowance_unpaid"] / t["allowance_soll"])
+    t["allowance"] = round(allowance, 2)
+    salary_part = float(e.monthly_salary or 0) * t["salary_soll"] / t["full"] if t["salary_soll"] and t["full"] else 0.0
+    t["salary_part"] = round(salary_part, 2)
+    t["base"] = round(float(e.monthly_salary or 0), 2)
+    return round(t["allowance"] + t["salary_part"], 2), t
 
 
 def salary_minimum_wage_top_up(db: Session, e: Employee, period: str, salary: float, target: dict) -> tuple[float, dict]:
     """§ 1, § 2 MiLoG for a fixed salary: hours that must be paid this month = worked hours up to the target,
-    plus whatever exceeds the target by more than 50 % (only up to 50 % may go to the Zeitkonto)."""
-    _, end = month_range(period)
-    ist = worked_hours(db, e.id, period)
+    plus whatever exceeds the target by more than 50 % (only up to 50 % may go to the Zeitkonto). The minimum is the floor
+    of each working day (none on a training day, § 22 Abs. 3 MiLoG); a training allowance never pays for other days, and
+    the hours paid by the hour in a month in which training starts or ends are checked on the hourly path."""
+    rows = _fixed_rows(db, e, period)
+    ist = round(sum(float(t.hours or 0) for t in rows), 2)
     soll = target["soll"]
     overtime = max(0.0, ist + target["credit"] - soll)
     to_account = min(overtime, 0.5 * soll)
     must_pay_hours = max(0.0, ist - to_account)
-    owed = must_pay_hours * minimum_wage_floor(db, end, e.id)
-    top_up = round(owed - salary, 2) if owed - salary >= 0.01 else 0.0
+    floors: dict[date, float] = {}
+    owed_all = 0.0
+    for t in rows:
+        if t.work_date not in floors:
+            floors[t.work_date] = minimum_wage_floor(db, t.work_date, e.id)
+        owed_all += float(t.hours or 0) * floors[t.work_date]
+    owed = owed_all * must_pay_hours / ist if ist else 0.0
+    paid = salary - float(target.get("allowance") or 0)
+    top_up = round(owed - paid, 2) if owed - paid >= 0.01 else 0.0
     return top_up, {"ist": ist, "overtime": round(overtime, 2), "to_account": round(to_account, 2),
                     "over_cap": round(overtime - to_account, 2)}
 

@@ -57,7 +57,8 @@ LEAVE_TYPES = ["urlaub", "krank", "kind_krank", "unbezahlt", "sonderurlaub", "el
 CONTRACT_TYPES = ["befristet", "unbefristet", "minijob", "werkstudent", "aushilfe", "kurzfristig", "ausbildung"]
 # Berufsausbildungsvertrag fields (contract type "ausbildung"); cleared on every other contract type
 TRAINING_INPUT_FIELDS = ("training_occupation", "training_months", "entry_year", "allowance_by_year", "school_days_per_week",
-                         "ihk_registered_at", "trainer_username", "trainer_aevo", "health_exam_initial_at")
+                         "ihk_registered_at", "trainer_username", "trainer_aevo", "health_exam_initial_at",
+                         "credited_months", "tarif_bound", "tariff_name")
 TERMINATION_TYPES = ["ordentlich", "fristlos", "aufhebung", "befristung_ende", "eigenkuendigung", "probezeit"]
 TEMPLATE_CATEGORIES = ["contract", "amendment", "warning", "termination", "certificate", "other", "group"]  # group: 集团 / 客户合同，在「集团」页生成
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -548,14 +549,17 @@ class ContractIn(BaseModel):
     notes: Optional[str] = None
     # Berufsausbildung only (BBiG); checked in services/ausbildung.check_contract
     training_occupation: Optional[str] = Field(None, max_length=120)
-    training_months: Optional[int] = Field(None, ge=1, le=60)
+    training_months: Optional[int] = Field(None, ge=1, le=63)  # Teilzeit up to 1.5 × 42 (§ 7a Abs. 2 BBiG)
     entry_year: Optional[int] = Field(None, ge=2000, le=2100)
-    allowance_by_year: Optional[list[float]] = Field(None, max_length=4)
+    allowance_by_year: Optional[list[float]] = Field(None, max_length=6)  # one per training year, Teilzeit up to 6
     school_days_per_week: Optional[float] = Field(None, ge=0, le=5)
     ihk_registered_at: Optional[date] = None
     trainer_username: Optional[str] = Field(None, max_length=50)
     trainer_aevo: Optional[bool] = None
     health_exam_initial_at: Optional[date] = None
+    credited_months: Optional[int] = Field(None, ge=0, le=47)    # already done elsewhere / credited (§§ 7, 8 BBiG)
+    tarif_bound: Optional[bool] = None                          # binding collective agreement (§ 17 Abs. 3 BBiG)
+    tariff_name: Optional[str] = Field(None, max_length=120)
 
 
 def _minimum_wage_floor(db, effective_date: date, employee_id: Optional[int] = None) -> float:
@@ -588,6 +592,24 @@ def _check_contract(body, db: Session, employee_id: Optional[int] = None) -> tup
     if body.hourly_rate < floor:
         raise HTTPException(400, f"合同起始日适用的工资底线（法定最低工资；派遣期间含集体合同工资）为 €{floor:.2f}/h，请核对适用工资规则")
     return [], {k: None for k in TRAINING_INPUT_FIELDS if hasattr(body, k)}
+
+
+def _apply_contract_pay(emp: Employee, c: EmployeeContract, from_training: bool, today: date) -> list[str]:
+    """Pay model of a contract that has started (on signing, or by the HR job on its start date): a training contract
+    pays the monthly allowance (§ 17 BBiG, payroll never pays hours × rate); the contract after a training goes back
+    to hourly pay. Other contracts only set the hourly rate."""
+    emp.hourly_rate = c.hourly_rate
+    c.pay_switch_pending = False
+    if c.contract_type == "ausbildung":
+        from backend.services.ausbildung import allowance_on
+        amount = allowance_on(c, max(today, c.start_date))
+        c.monthly_allowance = amount if amount is not None else c.monthly_allowance
+        emp.pay_type, emp.monthly_salary = "salary", c.monthly_allowance
+        return []
+    if from_training and emp.pay_type == "salary":
+        emp.pay_type, emp.monthly_salary = "hourly", None
+        return ["学徒转正式合同：薪资方式已改回按小时计薪。如果签的是固定月薪合同，请在员工档案改成固定月薪并填月薪"]
+    return []
 
 
 @router.post("/employees/{emp_id}/contracts", status_code=201)
@@ -624,16 +646,23 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
             # a superseded contract ends the day before the new one starts (e.g. framework → Minijob mid-year)
             if old.start_date < c.start_date and (old.end_date is None or old.end_date >= c.start_date):
                 old.end_date = c.start_date - timedelta(days=1)
-        emp.hourly_rate = c.hourly_rate
         emp.position = c.position or emp.position
         emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
         emp.join_date = emp.join_date or c.start_date
         emp.status = "active"
-        if training:  # monthly allowance (§ 17 BBiG): payroll pays the allowance, never hours × rate
-            emp.pay_type, emp.monthly_salary = "salary", c.monthly_allowance
-        elif active_contract and active_contract.contract_type == "ausbildung" and emp.pay_type == "salary":
-            emp.pay_type, emp.monthly_salary = "hourly", None
-            warnings.append("学徒转正式合同：薪资方式已改回按小时计薪。如果签的是固定月薪合同，请在员工档案改成固定月薪并填月薪")
+        from_training = bool(active_contract and active_contract.contract_type == "ausbildung")
+        today = business_date()
+        if (training or from_training) and c.start_date > today:
+            # signed ahead: the current contract keeps paying until the start date (§ 17 Abs. 1, § 18 Abs. 1 BBiG);
+            # the scheduled HR job (apply_due_contract_pay) switches the pay model on that day
+            c.pay_switch_pending = True
+            warnings.append(
+                f"培训合同 {c.start_date:%d.%m.%Y} 才开始：在那之前照旧按现在的合同和时薪发工资；到开始那天系统自动改成按月发培训津贴"
+                "（§ 17 Abs. 1、§ 18 Abs. 1 BBiG）" if training else
+                f"正式合同 {c.start_date:%d.%m.%Y} 才开始：培训结束前照发培训津贴（§ 17 Abs. 1、§ 18 Abs. 1 BBiG，上职业学校的时间照付，"
+                "§ 15 BBiG）；到开始那天系统自动改回按小时计薪。签的是固定月薪的，请在那天以后到员工档案改成固定月薪")
+        else:
+            warnings += _apply_contract_pay(emp, c, from_training, today)
     db.add(c)
     db.flush()
     if c.status == "active":
@@ -676,11 +705,14 @@ class AmendIn(BaseModel):
     notice_period: Optional[str] = None
     # Berufsausbildung only (e.g. extension § 8 Abs. 2 / § 21 Abs. 3 BBiG, higher allowance, new trainer)
     training_occupation: Optional[str] = Field(None, max_length=120)
-    training_months: Optional[int] = Field(None, ge=1, le=60)
-    allowance_by_year: Optional[list[float]] = Field(None, max_length=4)
+    training_months: Optional[int] = Field(None, ge=1, le=63)
+    allowance_by_year: Optional[list[float]] = Field(None, max_length=6)
     school_days_per_week: Optional[float] = Field(None, ge=0, le=5)
     trainer_username: Optional[str] = Field(None, max_length=50)
     trainer_aevo: Optional[bool] = None
+    credited_months: Optional[int] = Field(None, ge=0, le=47)
+    tarif_bound: Optional[bool] = None
+    tariff_name: Optional[str] = Field(None, max_length=120)
 
 
 @router.post("/contracts/{contract_id}/amend", status_code=201)
@@ -719,11 +751,15 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
     warnings: list[str] = []
     if training:  # the amended version must still meet BBiG / JArbSchG (allowance, hours, vacation, period)
         from types import SimpleNamespace
+        if "credited_months" in changes:  # the entry year follows the new credited months (start − credited)
+            data["entry_year"] = None
         warnings, checked = _check_contract(SimpleNamespace(**data), db, emp.id)
         data.update(checked)
-        emp.hourly_rate = data["hourly_rate"]
-        if emp.pay_type == "salary":
-            emp.monthly_salary = data["monthly_allowance"]
+        # pay follows the contract only once it has started; before that the HR job applies it on the start date
+        if data["start_date"] <= business_date() and not data.get("pay_switch_pending"):
+            emp.hourly_rate = data["hourly_rate"]
+            if emp.pay_type == "salary":
+                emp.monthly_salary = data["monthly_allowance"]
     new = EmployeeContract(**data, contract_no=f"{old.contract_no}-N{db.scalar(select(func.count(EmployeeContract.id)).where(EmployeeContract.parent_id == old.id)) + 1}",
                            parent_id=old.id, status="active", change_summary=body.change_summary,
                            created_by=user.display_name)
@@ -1206,6 +1242,34 @@ def apply_due_salary_changes(db: Session) -> int:
         _approval_audit(db, approval, "executed", actor)
         done += 1
     if done:
+        db.commit()
+    return done
+
+
+def apply_due_contract_pay(db: Session) -> int:
+    """Switch the pay model of contracts signed before they start, on the start date (called by the HR scheduled job):
+    a training contract → monthly allowance, the contract after a training → hourly (§ 17 Abs. 1, § 18 Abs. 1 BBiG).
+    Idempotent: each contract is switched once (pay_switch_pending is cleared); a contract superseded or over before
+    its turn only loses the flag."""
+    today = business_date()
+    rows = db.scalars(select(EmployeeContract).where(
+        EmployeeContract.pay_switch_pending == True,  # noqa: E712
+        EmployeeContract.status.in_(("active", "ended")), EmployeeContract.start_date <= today,
+    ).order_by(EmployeeContract.start_date, EmployeeContract.id)).all()
+    done = 0
+    for c in rows:
+        c.pay_switch_pending = False
+        emp = db.get(Employee, c.employee_id)
+        if emp is None or (c.end_date is not None and c.end_date < today):
+            continue
+        before = f"{emp.pay_type or 'hourly'} {emp.monthly_salary or emp.hourly_rate or '—'}"
+        _apply_contract_pay(emp, c, c.contract_type != "ausbildung", today)
+        after = (f"每月培训津贴 {emp.monthly_salary} €" if c.contract_type == "ausbildung" else
+                 f"按小时计薪 {emp.hourly_rate} €/h" if emp.pay_type != "salary" else f"固定月薪 {emp.monthly_salary} €")
+        _event(db, emp, "salary", f"合同 {c.contract_no} 开始，薪资方式自动生效：{after}", _SystemActor(),
+               event_date=c.start_date, contract_id=c.id, details={"before": before, "after": after, "contract": c.contract_no})
+        done += 1
+    if rows:
         db.commit()
     return done
 

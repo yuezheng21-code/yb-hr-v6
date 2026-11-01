@@ -16,7 +16,8 @@ Rules (each one is a hint for people, not a legal assessment):
 · same-day dispatch: an order is due on the day of its carrier cutoff (OMSOrder.cutoff_at — the monitor's
   order_sla rule: shipped by the cutoff = on time). Orders without a cutoff: created before 14:00 Europe/Berlin
   → due the same day (shipped by the end of that day), later → due the next working day (Mon–Fri, like the
-  carrier-channel cutoff). An order only counts once it shipped or its deadline has passed; cancelled orders
+  carrier-channel cutoff); orders created on Saturday / Sunday are due on Monday whatever the time. An order only
+  counts once it shipped or its deadline has passed; cancelled orders
   never count.
 · inventory: count lines of count tasks closed that day; a line "with variance" was posted to the flow pool
   after two matching counts (status posted).
@@ -81,7 +82,9 @@ def order_deadline(order: OMSOrder) -> tuple[date, datetime]:
     created = main.as_utc(order.created_at).astimezone(WAREHOUSE_TZ)
     due = created.date()
     if created.time() >= DEFAULT_CUTOFF:
-        due += timedelta(days=1 if created.weekday() < 4 else 7 - created.weekday())
+        due += timedelta(days=1)
+    while due.weekday() >= 5:   # Saturday / Sunday are no shipping days: before or after 14:00 → the next working day
+        due += timedelta(days=1)
     end_of_day = datetime.combine(due + timedelta(days=1), dtime.min, WAREHOUSE_TZ).astimezone(timezone.utc)
     return due, end_of_day
 

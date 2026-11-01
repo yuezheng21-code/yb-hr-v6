@@ -26,6 +26,7 @@ from backend.models.personnel import FileBlob
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.routers.directory import clean_usernames, load_people, role_label
+from backend.services.access import business_date
 from backend.services.file_store import blob_meta, file_response, store_upload
 from backend.services.idempotency import existing_response, record_response
 
@@ -470,8 +471,41 @@ def _check_asset_terms(db: Session, owner_id: Optional[int], user_id: Optional[i
             raise HTTPException(422, "集团内部月租只在「所属公司」和「使用公司」都选了、且不是同一家时填写")
         if owner_id == user_id:
             raise HTTPException(422, "所属公司和使用公司是同一家：自己不能向自己收租，请把集团内部月租清空")
+        if not start:
+            raise HTTPException(422, "填了集团内部月租就必须填「开始使用（起租）」日期：租金从这一天起算，没有日期系统不知道从哪个月开始收")
     if start and end and end < start:
         raise HTTPException(422, "结束日期不能早于开始日期")
+
+
+def _check_rent_terms_change(db: Session, row: AdminManagedAsset, merged) -> None:
+    """所属公司 / 使用公司 / 集团内部月租 are read from this one row for every month (group.vehicle_rentals), so changing them in
+    place rewrites the months already past or invoiced: the old user's invoiced month shows up again for the new user, the
+    uninvoiced ones move to the new company or price. Once the row has counted for an earlier month (or is on an invoice) such a
+    change goes through a new row: end this one the day before the handover, register the next one from the handover day
+    (that month is then split by days). Before that — a row starting this month or later — it can still be corrected in place."""
+    def terms(owner, user_, rent):
+        return owner, user_, round(float(rent or 0), 2)
+    old = terms(row.owner_entity_id, row.user_entity_id, row.intercompany_rent_monthly)
+    new = terms(merged("owner_entity_id"), merged("user_entity_id"), merged("intercompany_rent_monthly"))
+    if old == new:
+        return
+    from backend.services.group import asset_invoice_id
+    month_start = business_date().replace(day=1)
+    rented = lambda owner, user_, rent: bool(owner and user_ and owner != user_ and rent > 0)  # noqa: E731
+    past = row.start_date is None or row.start_date < month_start
+    invoice_id = asset_invoice_id(db, row.id)
+    if invoice_id:
+        reason = f"这项资产的租金已经开进发票 #{invoice_id}"
+    elif rented(*old) and past:
+        reason = f"这项资产已经按现在的所属 / 使用公司和月租算过 {month_start:%Y-%m} 之前的月份"
+    elif rented(*new) and past and row.start_date and merged("start_date") == row.start_date:
+        reason = (f"这项资产的「开始使用」是 {row.start_date:%d.%m.%Y}，在本月之前：直接改成集团内部收租，会把从那天起已经过去的月份"
+                  "全部算成新的租金")
+    else:
+        return
+    raise HTTPException(422, f"{reason}，不能直接改所属公司 / 使用公司 / 月租（会改写已经过去或已开票的月份）。车辆交接或调价请这样做："
+                             "① 在这条记录把「结束（退租）」填成交接（调价）前一天、状态选「已结束」，保存；② 点「＋ 新建资产」再登记一条，选新的使用公司、填新的月租，"
+                             "「开始使用（起租）」填交接当天。交接那个月系统按天拆开，分别算给两家")
 
 
 def _asset_audit_detail(row: AdminManagedAsset) -> str:
@@ -835,6 +869,7 @@ def update_asset(asset_id: int, body: AssetUpdate,
     merged = lambda k: changes[k] if k in changes else getattr(row, k)  # noqa: E731 — the state after this update
     _check_asset_terms(db, merged("owner_entity_id"), merged("user_entity_id"), merged("intercompany_rent_monthly"),
                        merged("start_date"), merged("end_date"))
+    _check_rent_terms_change(db, row, merged)
     for key, value in changes.items():
         if key == "details":
             row.details_json = json.dumps(value or {}, ensure_ascii=False)
