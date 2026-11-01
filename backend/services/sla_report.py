@@ -269,6 +269,18 @@ def _job_list(jobs: list, limit: int = 5, units: bool = True) -> str:
     return text + (f" 等 {len(jobs)} 个" if len(jobs) > limit else "")
 
 
+def _job_refs(jobs: list) -> list[dict]:
+    """The jobs without a package that block the volume, for the SLA page to link them in 现场派工 (更正 → 工作包)."""
+    tz, out = _tz(), []
+    for j in jobs:
+        at = j.finished_at or j.started_at or j.created_at
+        out.append({"id": j.id, "job_no": j.job_no, "title": j.title, "warehouse_code": j.warehouse_code, "source": j.source,
+                    "day": at.replace(tzinfo=timezone.utc).astimezone(tz).date().isoformat() if at else None,
+                    "planned_qty": float(j.planned_qty) if j.planned_qty is not None else None, "done_qty": float(j.done_qty or 0),
+                    "unit": j.unit or "", "work_package_id": j.work_package_id})
+    return out
+
+
 def _volume(db: Session, package: WorkPackage, first: date, last: date, start: datetime, end: datetime) -> dict:
     """The month's volume of the package in the package unit — the number the volume verdict and the shortfall share.
 
@@ -278,9 +290,15 @@ def _volume(db: Session, package: WorkPackage, first: date, last: date, start: d
     of those jobs in the month. Returns {actual, basis, label, problem}; when the volume cannot be measured in the
     package unit — a job in another or no unit, jobs without a package at a site with several packages, or only
     operation records (they carry no unit) — problem says why, actual is None and nothing is judged or billed:
-    dropping such work would understate the volume and over-bill the customer."""
+    dropping such work would understate the volume and over-bill the customer. A done job with no quantity adds
+    nothing in any unit and is ignored (its unit and package do not matter). Without a unit on the package nothing
+    can be measured. With unlinked jobs, unlinked_jobs lists them."""
     unit = (package.min_volume_unit or "").strip()
     key = unit_key(unit)
+    if not unit:   # the package's own data is missing, not the jobs': say so (never blame the jobs' units)
+        return {"actual": None, "basis": "qty", "label": "任务完成量", "problem": (
+            "工作包没有填最低承诺量的单位：系统不知道本月作业量按什么单位算，不判定、不算补差。"
+            "怎么办：在「客户合同与工作包 › ③ 仓库工作包」编辑这个工作包，填「承诺量单位」（如 箱 / 柜 / 小时），再重新打开这份月报")}
     code = package.warehouse_code
     only = [p.id for p in _site_packages(db, code, first, last)] == [package.id]
     own = WorkJob.work_package_id == package.id
@@ -288,23 +306,24 @@ def _volume(db: Session, package: WorkPackage, first: date, last: date, start: d
         own = or_(own, WorkJob.work_package_id.is_(None))
     unlinked_text = lambda jobs: (f"这个仓库本月有多个有效工作包，但有 {len(jobs)} 个任务没有挂工作包：{_job_list(jobs, units=False)}。"  # noqa: E731
                                   "系统不知道它们算哪个工作包的作业量，不判定、不算补差。"
-                                  "怎么办：在「现场派工」给这些任务选所属工作包，改好后重新打开这份月报")
+                                  "怎么办：在「现场派工」打开这些任务点「更正」选所属工作包，改好后重新打开这份月报")
     if key == "h":
         rows = db.execute(select(WorkSession, WorkJob).join(WorkJob, WorkJob.id == WorkSession.job_id).where(
             WorkJob.warehouse_code == code, or_(WorkJob.work_package_id == package.id, WorkJob.work_package_id.is_(None)),
             WorkSession.started_at < end, or_(WorkSession.ended_at.is_(None), WorkSession.ended_at > start))).all()
         unlinked = list({j.id: j for s, j in rows if j.work_package_id is None}.values()) if not only else []
         if unlinked:
-            return {"actual": None, "basis": "hours", "label": "作业工时", "problem": unlinked_text(unlinked)}
+            return {"actual": None, "basis": "hours", "label": "作业工时", "problem": unlinked_text(unlinked), "unlinked_jobs": _job_refs(unlinked)}
         now = utcnow()
         hours = sum(max(0.0, (min(s.ended_at or now, end) - max(s.started_at, start)).total_seconds() / 3600) for s, _j in rows)
         return {"actual": round(hours, 2), "basis": "hours", "label": "作业工时（本工作包派工任务在本月的工作时段）", "problem": None}
     done = (WorkJob.warehouse_code == code, WorkJob.status == "done", WorkJob.finished_at >= start, WorkJob.finished_at < end)
-    jobs = db.scalars(select(WorkJob).where(*done, own).order_by(WorkJob.finished_at, WorkJob.id)).all()
+    adds = lambda rows: [j for j in rows if j.done_qty]   # noqa: E731 — a job with done_qty 0 adds nothing: ignored
+    jobs = adds(db.scalars(select(WorkJob).where(*done, own).order_by(WorkJob.finished_at, WorkJob.id)).all())
     if not only:
-        unlinked = db.scalars(select(WorkJob).where(*done, WorkJob.work_package_id.is_(None)).order_by(WorkJob.finished_at, WorkJob.id)).all()
+        unlinked = adds(db.scalars(select(WorkJob).where(*done, WorkJob.work_package_id.is_(None)).order_by(WorkJob.finished_at, WorkJob.id)).all())
         if unlinked:
-            return {"actual": None, "basis": "qty", "label": "任务完成量", "problem": unlinked_text(unlinked)}
+            return {"actual": None, "basis": "qty", "label": "任务完成量", "problem": unlinked_text(unlinked), "unlinked_jobs": _job_refs(unlinked)}
     if not jobs:
         logs = db.scalar(select(func.count(OperationLog.id)).where(
             OperationLog.warehouse_code == code, OperationLog.work_date >= first, OperationLog.work_date <= last,
@@ -396,7 +415,7 @@ def _shortfall(db: Session, package: Optional[WorkPackage], pkg: dict, vol: dict
     out = {"state": "none", "min": pkg.get("min_monthly_volume"), "actual": None, "unit": unit, "basis": None, "basis_label": None,
            "shortfall": None, "price": None, "currency": "EUR", "rate_id": None, "amount": None, "entity_id": None, "notes": [],
            "cancel_notice_days": pkg.get("cancel_notice_days"), "cancel_fee_pct": pkg.get("cancel_fee_pct"),
-           "text": "工作包没有填最低承诺量：不计算补差"}
+           "unlinked_jobs": [], "text": "工作包没有填最低承诺量：不计算补差"}
     minimum = pkg.get("min_monthly_volume")
     if package is None:
         out["text"] = "没有找到这个仓库 / 客户本月有效的工作包：不计算补差"
@@ -408,7 +427,7 @@ def _shortfall(db: Session, package: Optional[WorkPackage], pkg: dict, vol: dict
     actual, basis, label = vol["actual"], vol["basis"], vol["label"]
     out.update(actual=actual, basis=basis, basis_label=label)
     if vol.get("problem"):   # the volume cannot be measured in the package unit: never billed on a guess
-        out.update(state="no_volume", text=vol["problem"])
+        out.update(state="no_volume", text=vol["problem"], unlinked_jobs=vol.get("unlinked_jobs") or [])
         return out
     if actual >= minimum:
         out.update(state="ok", shortfall=0.0, text=f"达到最低承诺量（{label} {_qty(actual)} / 承诺 {_qty(minimum)} {unit}），不需要补差".replace("  ", " "))
@@ -613,7 +632,8 @@ def _verdict(kpis: dict, pkg: dict) -> list[dict]:
     if t and kpis.get("volume_problem"):   # not measurable in the package unit (details in the shortfall section)
         out.append({"kpi": "volume", "label": KPI_LABELS["volume"][0], "label_de": KPI_LABELS["volume"][1],
                     "actual": None, "target": t, "state": "none", "unit": unit,
-                    "text": f"— / 最低承诺 {_qty(t)} {unit}".rstrip() + "（作业量单位不一致或无法归到工作包，无法判定）"})
+                    "text": f"— / 最低承诺 {_qty(t)} {unit}".rstrip() + ("（作业量单位不一致或无法归到工作包，无法判定）" if unit.strip()
+                                                                        else "（工作包没有填最低承诺量的单位，无法判定）")})
     else:
         a = kpis.get("volume_actual", kpis.get("qty")) or 0.0
         state = "none" if not t else ("ok" if a >= t else "bad")
@@ -724,6 +744,9 @@ def _shortfall_de(s: dict) -> str:
         return f"{_qty(s['shortfall'])} {unit} unter der Mindestabnahme ({_qty(s['min'])} {unit}) – Preis fehlt · 缺单价"
     if s["state"] == "ok":
         return f"Mindestabnahme erreicht ({_qty(s['actual'])} / {_qty(s['min'])} {unit}) · 无需补差"
+    if s["state"] == "no_volume" and not unit.strip():
+        return ("Einheit der Mindestabnahme im Leistungspaket nicht hinterlegt – kein Ausgleich berechnet · "
+                "工作包没有填最低承诺量的单位，不算补差")
     if s["state"] == "no_volume":
         return (f"Leistungsmenge nicht eindeutig in {unit or '—'} messbar (Einheiten oder Leistungspaket uneinheitlich) – "
                 "kein Ausgleich berechnet · 作业量无法按承诺量单位计算，不算补差")

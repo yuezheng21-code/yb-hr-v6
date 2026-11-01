@@ -60,8 +60,13 @@ export default function FinanceDocuments({ token, user }) {
     const fits = b => (b.entity_id || null) === (doc.entity_id || null) || (!multiEntity && (!b.entity_id || !doc.entity_id));
     const open = active.filter(fits);
     if (!open.length) {
-      toast(`「${doc.entity_id ? entityName(doc.entity_id) || '这家公司' : '未指定公司'}」没有可用的现金箱：现金箱属于别的公司，不能收付这张票据的现金（会记到别的公司的账上）。`
-        + '请先到「现金账」给这家公司建一个现金箱，或把付款方式改成银行转账', 'err');
+      toast(doc.entity_id
+        ? `「${entityName(doc.entity_id) || '这家公司'}」没有可用的现金箱：现金箱属于别的公司，不能收付这张票据的现金（会记到别的公司的账上）。`
+          + '请先到「现金账」给这家公司建一个现金箱，或把付款方式改成银行转账'
+        : (doc.status === 'draft'
+          ? '这张票据还没有选公司：请先在票据里选公司，再用那家公司的现金箱收付'
+          : '这张票据没有公司（多半是票据还不分公司时登记的），已登记后不能再改公司，只能从不选公司的现金箱收付：'
+            + '请到「现金账」新建一个不选公司的现金箱。这张票据和这笔现金在 DATEV 检查里都列在「未指定公司」，请交给税务师手工记到对的公司'), 'err');
       return undefined;
     }
     if (open.length === 1) return open[0].id;

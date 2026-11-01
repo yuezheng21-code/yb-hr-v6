@@ -751,9 +751,13 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
     warnings: list[str] = []
     if training:  # the amended version must still meet BBiG / JArbSchG (allowance, hours, vacation, period)
         from types import SimpleNamespace
-        if "credited_months" in changes:  # the entry year follows the new credited months (start − credited)
+        # the entry year follows start − credited months: re-derived (and the rule checked) only when the credited months
+        # are part of the amendment (start and entry year cannot be amended); otherwise the stored value is kept — a
+        # contract saved before the rule is checked against its own row, with a warning
+        rederive = "credited_months" in changes
+        if rederive:
             data["entry_year"] = None
-        warnings, checked = _check_contract(SimpleNamespace(**data), db, emp.id)
+        warnings, checked = _check_contract(SimpleNamespace(**data, keep_entry_year=not rederive), db, emp.id)
         data.update(checked)
         # pay follows the contract only once it has started; before that the HR job applies it on the start date
         if data["start_date"] <= business_date() and not data.get("pay_switch_pending"):
@@ -764,6 +768,7 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
                            parent_id=old.id, status="active", change_summary=body.change_summary,
                            created_by=user.display_name)
     old.status = "amended"
+    old.pay_switch_pending = False  # the new version carries the switch still due; the HR job only runs active / ended rows
     if new.position:
         emp.position = new.position
     db.add(new)

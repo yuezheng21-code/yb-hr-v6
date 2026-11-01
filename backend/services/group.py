@@ -238,26 +238,46 @@ def vehicle_rentals(db: Session, start: date, end: date, entities: dict[int, Leg
     return lines, hints
 
 
+def _rent_head(v: dict) -> str:
+    return " ".join(x for x in ("Kfz-Miete" if v["asset_type"] == "vehicle" else "Miete", v["asset"], v["plate"]) if x)
+
+
 def _rent_label(v: dict, period: str) -> str:
-    """'Kfz-Miete <name> <plate> MM/YYYY': how an asset's rent line on the invoice starts (pro-rata lines go on with the days)."""
-    label = "Kfz-Miete" if v["asset_type"] == "vehicle" else "Miete"
-    return " ".join(x for x in (label, v["asset"], v["plate"], f"{period[5:]}/{period[:4]}") if x)
+    """How an asset's rent line on the invoice starts: 'Kfz-Miete <name> <plate> MM/YYYY' for a full month, with the row's own
+    days for a pro-rata one ('Kfz-Miete <name> <plate> 01.–14.09.2026'), so in a handover month the line of one row never reads
+    as the other row's of the same van (_billed_rent)."""
+    when = f"{period[5:]}/{period[:4]}" if v["full_month"] else f"{v['from']:%d.}–{v['to']:%d.%m.%Y}"
+    return f"{_rent_head(v)} {when}"
 
 
 def _rent_invoice_line(v: dict, period: str) -> dict:
-    """One invoice line per asset: 'Kfz-Miete <name> <plate> MM/YYYY' (pro-rata months say so). asset_id stays on the line,
-    so the statement knows which asset-month is billed whatever the asset register says later."""
+    """One invoice line per asset: 'Kfz-Miete <name> <plate> MM/YYYY', or '… 01.–14.09.2026 (anteilig 14/30 Tage)' for a pro-rata
+    month. asset_id stays on the line, so the statement knows which asset-month is billed whatever the asset register says later."""
     desc = _rent_label(v, period)
     if v["full_month"]:
         return {"description": desc, "qty": 1, "unit": "Monat", "unit_price": v["amount"], "asset_id": v["asset_id"]}
-    return {"description": f"{desc} (anteilig {v['days']}/{v['month_days']} Tage, {v['from']:%d.%m.}–{v['to']:%d.%m.%Y})",
+    return {"description": f"{desc} (anteilig {v['days']}/{v['month_days']} Tage)",
             "qty": 1, "unit": "pauschal", "unit_price": v["amount"], "asset_id": v["asset_id"]}
+
+
+def _rent_text_matches(desc: str, v: dict, period: str) -> bool:
+    """A rent line without asset_id counts for this row only if its text names exactly the row's days: the _rent_label, or the
+    older pro-rata form '… MM/YYYY (anteilig d/n Tage, dd.mm.–dd.mm.yyyy)' with the row's own from–to. A full-month label never
+    covers a pro-rata row and a pro-rata line never covers a full month or the other part of the month."""
+    label = _rent_label(v, period)
+    if desc == label or desc.startswith(label + " "):
+        return not (v["full_month"] and desc[len(label):].lstrip().startswith("(anteilig"))
+    if v["full_month"]:
+        return False
+    return (desc.startswith(f"{_rent_head(v)} {period[5:]}/{period[:4]} (anteilig ")
+            and f"{v['from']:%d.%m.}–{v['to']:%d.%m.%Y})" in desc)
 
 
 def _billed_rent(db: Session, start: date, end: date, period: str, rentals: list[dict]) -> dict[int, dict]:
     """asset_id → the non-cancelled invoice for exactly this month that already carries the asset's rent line, whoever issued it
-    and whoever it went to: by the line's asset_id, or — for a line typed in by hand in 甲方账单 or a draft edited there —
-    by its text ('Kfz-Miete <name> <plate> MM/YYYY …'). {invoice_id, lender_id, borrower_id (group company of the customer), customer_name}."""
+    and whoever it went to: by the line's asset_id, or — only for a line without one (typed in by hand in 甲方账单) — by its text,
+    which must name exactly this row's days (_rent_text_matches); each such line counts for one row.
+    {invoice_id, lender_id, borrower_id (group company of the customer), customer_name}."""
     rows = db.execute(select(Invoice.id, Invoice.entity_id, Invoice.customer_id, Invoice.customer_name, Invoice.lines).where(
         Invoice.kind == "invoice", Invoice.status != "cancelled", or_(Invoice.document_type.is_(None), Invoice.document_type != "proforma"),
         Invoice.period_from == start, Invoice.period_to == end).order_by(Invoice.id)).all()
@@ -275,14 +295,20 @@ def _billed_rent(db: Session, start: date, end: date, period: str, rentals: list
         for line in lines if isinstance(lines, list) else []:
             if not isinstance(line, dict):
                 continue
-            if isinstance(line.get("asset_id"), int):
-                by_asset.setdefault(line["asset_id"], info)
+            if line.get("asset_id") is not None:   # the line names its asset: never read as another row's by its text
+                if isinstance(line["asset_id"], int) and not isinstance(line["asset_id"], bool):
+                    by_asset.setdefault(line["asset_id"], info)
             elif str(line.get("description") or "").startswith(("Kfz-Miete", "Miete ")):
                 by_text.append((str(line["description"]).strip(), info))
     out: dict[int, dict] = {}
+    taken: set[int] = set()
     for v in rentals:
-        label = _rent_label(v, period)
-        hit = by_asset.get(v["asset_id"]) or next((info for desc, info in by_text if desc == label or desc.startswith(label + " ")), None)
+        hit = by_asset.get(v["asset_id"])
+        if hit is None:
+            i = next((i for i, (desc, _) in enumerate(by_text) if i not in taken and _rent_text_matches(desc, v, period)), None)
+            if i is not None:
+                taken.add(i)
+                hit = by_text[i][1]
         if hit:
             out[v["asset_id"]] = hit
     return out
@@ -301,6 +327,38 @@ def asset_invoice_id(db: Session, asset_id: int) -> Optional[int]:
         if any(isinstance(line, dict) and line.get("asset_id") == asset_id for line in (lines if isinstance(lines, list) else [])):
             return inv_id
     return None
+
+
+def asset_billed_months(db: Session, asset_id: int) -> list[tuple[int, date, date]]:
+    """(invoice_id, first day, last day) of every month whose rent of this asset is on a non-cancelled invoice: a line with its
+    asset_id, or a line without one that the statement reads as this row's (_billed_rent, the register as it is now)."""
+    rows = db.execute(select(Invoice.id, Invoice.period_from, Invoice.period_to, Invoice.lines).where(
+        Invoice.kind == "invoice", Invoice.status != "cancelled", or_(Invoice.document_type.is_(None), Invoice.document_type != "proforma"),
+        Invoice.period_from.is_not(None), Invoice.period_to.is_not(None), Invoice.lines.like("%Miete%")).order_by(Invoice.id)).all()
+    out: dict[tuple[date, date], int] = {}
+    text_months: set[tuple[date, date]] = set()
+    for inv_id, first, last, raw in rows:
+        try:
+            lines = json.loads(raw or "[]")
+        except (TypeError, ValueError):
+            continue
+        for line in lines if isinstance(lines, list) else []:
+            if not isinstance(line, dict):
+                continue
+            if line.get("asset_id") == asset_id:
+                out.setdefault((first, last), inv_id)
+            elif line.get("asset_id") is None and str(line.get("description") or "").startswith(("Kfz-Miete", "Miete ")):
+                text_months.add((first, last))
+    entities = None
+    for first, last in sorted(text_months - set(out)):
+        if month_range(f"{first:%Y-%m}") != (first, last):   # rent is billed per calendar month only
+            continue
+        entities = entities if entities is not None else {e.id: e for e in db.scalars(select(LegalEntity)).all()}
+        rentals, _ = vehicle_rentals(db, first, last, entities)
+        hit = _billed_rent(db, first, last, f"{first:%Y-%m}", rentals).get(asset_id)
+        if hit:
+            out[(first, last)] = hit["invoice_id"]
+    return sorted(((inv_id, first, last) for (first, last), inv_id in out.items()), key=lambda x: x[1])
 
 
 def statement(db: Session, period: str) -> dict:

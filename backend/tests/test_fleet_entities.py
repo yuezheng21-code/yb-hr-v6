@@ -22,6 +22,7 @@ from backend.models.group import LegalEntity
 from backend.models.timesheet import Timesheet
 from backend.models.user import User
 from backend.routers import admin_flows as F
+from backend.routers import finance as FIN
 from backend.routers import inbox as I
 from backend.services import group as G
 from backend.services.access import business_date
@@ -141,7 +142,7 @@ class FleetEntityTests(unittest.TestCase):
         self.db.commit()
         descs = [l["description"] for l in json.loads(inv.lines)]
         self.assertIn("Kfz-Miete Sprinter 1 D-RS 579 11/2026", descs)
-        self.assertTrue(any(d.startswith("Kfz-Miete Sprinter 2 D-RS 580 11/2026 (anteilig 15/30 Tage") for d in descs))
+        self.assertIn("Kfz-Miete Sprinter 2 D-RS 580 16.–30.11.2026 (anteilig 15/30 Tage)", descs)   # the row's own days
         self.assertEqual((inv.net, inv.vat_rate, inv.tax_treatment), (675, 0.0, "no_vat"))
 
     def test_leasing_and_rent_share_one_invoice(self):
@@ -369,6 +370,90 @@ class FleetEntityTests(unittest.TestCase):
         self.assertEqual(st["vehicle_rentals"], [])
         self.assertEqual(st["pairs"], [])
         self.assertTrue(any("Ohne Datum" in h and "开始使用（起租）" in h for h in st["vehicle_hints"]))
+
+    # ── round-7 regressions: handover month, drafts saved in 甲方账单, text fallback, date changes ──────────────────
+    def test_saved_draft_keeps_asset_id_and_the_handover_month_other_row_stays_billable(self):
+        """Old row R579 → Yuan Bo to 14.09., new row R579 → CDW from 15.09. (same van). The Yuan Bo draft is saved in 甲方账单
+        (Finance.jsx PUTs every line with all its keys): the rent line keeps its asset_id, so CDW's 16 days can still be invoiced."""
+        cdw = self._cdw()
+        old = self._van(name="Sprinter", asset_code="D-RS 1", end_date=date(2026, 9, 14), status="ended")
+        new = self._van(name="Sprinter", asset_code="D-RS 1", user_entity_id=cdw.id, start_date=date(2026, 9, 15))
+        inv = G.create_intercompany_invoice(self.db, "2026-09", self.r579.id, self.yb.id, self.fin)
+        self.db.commit()
+        sent = json.loads(inv.lines)
+        self.assertEqual([l["description"] for l in sent], ["Kfz-Miete Sprinter D-RS 1 01.–14.09.2026 (anteilig 14/30 Tage)"])
+        sent[0]["unit_price"] = 211                                      # finance corrects the price and saves
+        out = FIN.update_invoice(inv.id, FIN.InvoiceUpdate(lines=sent, notes=inv.notes), self.fin, self.db)
+        self.assertEqual([(l["asset_id"], l["amount"]) for l in out["lines"]], [(old["id"], 211)])
+        # a client that leaves asset_id out keeps it while the description is the same; an asset_id the draft never had is not taken
+        bare = [{k: v for k, v in l.items() if k != "asset_id"} for l in out["lines"]]
+        bare.append({"description": "Reinigung", "qty": 1, "unit": "pauschal", "unit_price": 20, "asset_id": new["id"]})
+        out = FIN.update_invoice(inv.id, FIN.InvoiceUpdate(lines=bare), self.fin, self.db)
+        self.assertEqual([l.get("asset_id") for l in out["lines"]], [old["id"], None])
+        st = G.statement(self.db, "2026-09")
+        self.assertEqual(self._pair(st, self.r579, self.yb)["invoice_id"], inv.id)
+        pair = self._pair(st, self.r579, cdw)
+        self.assertEqual((pair["rent"], pair["invoice_id"], [v["invoice_id"] for v in pair["vehicle_lines"]]), (240, None, [None]))
+        self.assertEqual(next(v for v in st["vehicle_rentals"] if v["asset_id"] == new["id"])["warnings"], [])
+        inv2 = G.create_intercompany_invoice(self.db, "2026-09", self.r579.id, cdw.id, self.fin)
+        self.assertEqual([(l["description"], l["asset_id"]) for l in json.loads(inv2.lines)],
+                         [("Kfz-Miete Sprinter D-RS 1 15.–30.09.2026 (anteilig 16/30 Tage)", new["id"])])
+
+    def test_text_fallback_needs_the_exact_days_of_the_row(self):
+        """A rent line without asset_id (typed by hand, or an older invoice) counts only for the row whose days it names: after a
+        mid-month price change the old row's pro-rata line never covers the new row of the same van, which stays flagged as
+        missing until its own line is added as the warning says."""
+        old = self._van(name="Sprinter", asset_code="D-RS 1", end_date=date(2026, 9, 14), status="ended")
+        inv = G.create_intercompany_invoice(self.db, "2026-09", self.r579.id, self.yb.id, self.fin)
+        inv.lines = json.dumps([{"description": "Kfz-Miete Sprinter D-RS 1 09/2026 (anteilig 14/30 Tage, 01.09.–14.09.2026)",  # older text
+                                 "qty": 1, "unit": "pauschal", "unit_price": 210, "amount": 210}], ensure_ascii=False)
+        self.db.commit()
+        new = self._van(name="Sprinter", asset_code="D-RS 1", intercompany_rent_monthly=500, start_date=date(2026, 9, 15))
+        billed = lambda: {v["asset_id"]: v["invoice_id"] for v in self._pair(G.statement(self.db, "2026-09"), self.r579, self.yb)["vehicle_lines"]}  # noqa: E731
+        self.assertEqual(billed(), {old["id"]: inv.id, new["id"]: None})
+        warn = [w for w in self._pair(G.statement(self.db, "2026-09"), self.r579, self.yb)["warnings"] if "还没有车辆租金" in w]
+        self.assertEqual(len(warn), 1)
+        self.assertIn("「Kfz-Miete Sprinter D-RS 1 15.–30.09.2026」€266.67", warn[0])
+        lines = json.loads(inv.lines) + [{"description": "Kfz-Miete Sprinter D-RS 1 09/2026", "qty": 1, "unit": "Monat", "unit_price": 500}]
+        inv.lines = json.dumps(lines, ensure_ascii=False)                # a full-month text is neither row's
+        self.db.commit()
+        self.assertEqual(billed(), {old["id"]: inv.id, new["id"]: None})
+        lines[-1].update(description="Kfz-Miete Sprinter D-RS 1 15.–30.09.2026", unit="pauschal", unit_price=266.67)
+        inv.lines = json.dumps(lines, ensure_ascii=False)
+        self.db.commit()
+        self.assertEqual(billed(), {old["id"]: inv.id, new["id"]: inv.id})
+        self.assertFalse(any("还没有车辆租金" in w for w in self._pair(G.statement(self.db, "2026-09"), self.r579, self.yb)["warnings"]))
+        # and a pro-rata text never covers a full-month row
+        full = {"asset_type": "vehicle", "asset": "Van F", "plate": "D-F 1", "full_month": True,
+                "from": date(2026, 10, 1), "to": date(2026, 10, 31)}
+        self.assertTrue(G._rent_text_matches("Kfz-Miete Van F D-F 1 10/2026", full, "2026-10"))
+        self.assertFalse(G._rent_text_matches("Kfz-Miete Van F D-F 1 10/2026 (anteilig 14/31 Tage, 01.10.–14.10.2026)", full, "2026-10"))
+
+    def test_update_asset_refuses_date_changes_that_alter_an_invoiced_month(self):
+        """开始使用 / 结束（退租） moved into a month whose rent is on an invoice (by asset_id or by its text) is refused like a change
+        of company or rent; ending the row after the invoiced months — the handover way — and dates outside them stay editable."""
+        mock.patch("backend.routers.admin_flows.business_date", return_value=date(2026, 11, 5)).start()
+        van = self._van(name="Sprinter", asset_code="D-RS 1")                # since 01.01.2026
+        inv = G.create_intercompany_invoice(self.db, "2026-09", self.r579.id, self.yb.id, self.fin)
+        self.db.commit()
+        changes = ({"end_date": date(2026, 9, 14), "status": "ended"}, {"start_date": date(2026, 9, 15)}, {"end_date": date(2026, 8, 31)})
+        for change in changes:
+            with self.assertRaises(HTTPException) as cm:
+                F.update_asset(van["id"], F.AssetUpdate(**change), self.admin, self.db)
+            self.assertEqual(cm.exception.status_code, 422, change)
+            self.assertIn(f"09/2026 的租金已经开进发票 #{inv.id}", cm.exception.detail)
+        # an older invoice whose line has no asset_id is recognised by its text the same way
+        inv.lines = json.dumps([{k: v for k, v in l.items() if k != "asset_id"} for l in json.loads(inv.lines)], ensure_ascii=False)
+        self.db.commit()
+        with self.assertRaises(HTTPException) as cm:
+            F.update_asset(van["id"], F.AssetUpdate(end_date=date(2026, 9, 14), status="ended"), self.admin, self.db)
+        self.assertIn(f"发票 #{inv.id}", cm.exception.detail)
+        row = self.db.get(AdminManagedAsset, van["id"])
+        self.assertEqual((row.start_date, row.end_date, row.status), (date(2026, 1, 1), None, "active"))
+        F.update_asset(van["id"], F.AssetUpdate(start_date=date(2026, 2, 1)), self.admin, self.db)          # September unchanged
+        F.update_asset(van["id"], F.AssetUpdate(end_date=date(2026, 11, 14), status="ended"), self.admin, self.db)
+        self.assertEqual(self._pair(G.statement(self.db, "2026-09"), self.r579, self.yb)["invoice_id"], inv.id)
+        self.assertEqual(self._pair(G.statement(self.db, "2026-11"), self.r579, self.yb)["rent"], round(450 * 14 / 30, 2))
 
 
 if __name__ == "__main__":

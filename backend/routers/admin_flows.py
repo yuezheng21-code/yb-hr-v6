@@ -508,6 +508,32 @@ def _check_rent_terms_change(db: Session, row: AdminManagedAsset, merged) -> Non
                              "「开始使用（起租）」填交接当天。交接那个月系统按天拆开，分别算给两家")
 
 
+def _check_rent_dates_change(db: Session, row: AdminManagedAsset, merged) -> None:
+    """开始使用 / 结束（退租） decide which days of every month count (group.vehicle_rentals): a change that moves the days of a
+    month whose rent of this asset is already on an invoice would make the statement disagree with that invoice, so it is
+    refused like a change of 所属 / 使用公司 / 月租. Ending the row after the invoiced months (the handover way) stays allowed."""
+    old, new = (row.start_date, row.end_date), (merged("start_date"), merged("end_date"))
+    if old == new:
+        return
+    from backend.services.group import asset_billed_months
+
+    def in_month(dates, first, last):  # the days of that month the row counts for, as vehicle_rentals takes them
+        start, end = dates
+        if start is None:  # no start date: never billed (vehicle_rentals)
+            return None
+        a_from, a_to = max(first, start), min(last, end or last)
+        return (a_from, a_to) if a_from <= a_to else None
+
+    for invoice_id, first, last in asset_billed_months(db, row.id):
+        before, after = in_month(old, first, last), in_month(new, first, last)
+        if before == after:
+            continue
+        shown = lambda span: f"{span[0]:%d.%m.}–{span[1]:%d.%m.%Y}" if span else "不计租"  # noqa: E731
+        raise HTTPException(422, f"这项资产 {first:%m/%Y} 的租金已经开进发票 #{invoice_id}（{shown(before)}），这样改「开始使用」/「结束（退租）」"
+                                 f"会把那个月变成 {shown(after)}，和发票对不上（会改写已开票的月份），不能直接改。车辆交接请把「结束（退租）」"
+                                 "填在已开票的月份之后；日期确实填错了：草稿发票先在「财务中心 › 甲方账单」删掉，已开具的先作废（红字发票），改好日期再重新生成")
+
+
 def _asset_audit_detail(row: AdminManagedAsset) -> str:
     if row.owner_entity_id and row.user_entity_id and row.owner_entity_id != row.user_entity_id:
         return f"{row.asset_type} 公司 {row.owner_entity_id}→{row.user_entity_id} 月租 {row.intercompany_rent_monthly or 0:.2f}"
@@ -870,6 +896,7 @@ def update_asset(asset_id: int, body: AssetUpdate,
     _check_asset_terms(db, merged("owner_entity_id"), merged("user_entity_id"), merged("intercompany_rent_monthly"),
                        merged("start_date"), merged("end_date"))
     _check_rent_terms_change(db, row, merged)
+    _check_rent_dates_change(db, row, merged)
     for key, value in changes.items():
         if key == "details":
             row.details_json = json.dumps(value or {}, ensure_ascii=False)

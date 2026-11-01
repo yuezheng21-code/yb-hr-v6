@@ -182,6 +182,14 @@ export default function SlaReports({ token }) {
               <h3>最低承诺量补差（Mindermengenausgleich）</h3>
               <div style={{ marginBottom: 6 }}>{report.shortfall.state === 'short' ? <span className="mj-tag warn">需补差</span> : report.shortfall.state === 'no_price' ? <span className="mj-tag bad">缺单价</span> : report.shortfall.state === 'no_volume' ? <span className="mj-tag bad">作业量待核对 · 不算补差</span> : report.shortfall.state === 'ok' ? <span className="mj-tag ok">达到承诺量</span> : <span className="mj-tag">不计算</span>} {report.shortfall.text}</div>
               {report.shortfall.notes.length > 0 && <ul style={{ margin: '4px 0 8px', paddingLeft: 18 }}>{report.shortfall.notes.map(n => <li key={n} className="tm">{n}</li>)}</ul>}
+              {report.shortfall.unlinked_jobs?.length > 0 && <div style={{ margin: '6px 0 8px' }}>
+                <div className="tm"><b>挡住补差的任务（没挂工作包）</b>：在「现场派工」打开任务点「更正」选所属工作包（要有现场派工权限），改好后重新打开这份月报。</div>
+                <table className="ws-t"><thead><tr><th>任务</th><th>日期</th><th>完成量</th><th /></tr></thead>
+                  <tbody>{report.shortfall.unlinked_jobs.map(j => <tr key={j.id}>
+                    <td>{j.job_no} {j.title}{j.source === 'wms' && <span className="mj-tag" style={{ marginLeft: 4 }}>WMS</span>}</td><td>{j.day || '—'}</td><td>{num(j.done_qty)} {j.unit}</td>
+                    <td><button className="mz-btn mz-btn-s" onClick={() => navigate(`/site-dispatch?warehouse=${encodeURIComponent(j.warehouse_code)}`, { state: { fixJob: j } })}>去「现场派工」挂工作包</button></td>
+                  </tr>)}</tbody></table>
+              </div>}
               {report.shortfall.state === 'no_price' && <div className="tm">怎么办：打开「客户合同与工作包」→「③ 仓库工作包」→ 这个工作包（{report.package.package_no || '—'}）那一行点「价格」→ 在「新价格（从某日起）」录一条：价格类型选「客户单价（应收）」，计价方式和承诺量单位「{report.shortfall.unit || '—'}」对上（按小时的承诺量选「每小时」，柜选「每柜」，其他选「每件」并把计件单位填「{report.shortfall.unit || '箱'}」），生效日不晚于本月第一天，保存后重新打开这份月报。只对某个作业的单价不算。财务、管理员、人事、经理都可以录价格。</div>}
               {(report.shortfall.cancel_notice_days != null || report.shortfall.cancel_fee_pct != null) && <div className="tm">合同约定的取消条款：提前 {report.shortfall.cancel_notice_days ?? '—'} 天取消，否则收承诺量的 {report.shortfall.cancel_fee_pct ?? '—'}%。<b>只是列出合同事实，系统不会自动算、也不会自动收取消费</b>；发生取消时由财务按合同手工开票。</div>}
               {report.shortfall.state === 'short' && <div className="ab" style={{ gap: 8, flexWrap: 'wrap', marginTop: 10, alignItems: 'center' }}>

@@ -11,13 +11,20 @@ import { Modal } from './Modal.jsx';
 export default function JobCorrection({ token, job, onClose, onDone }) {
   const toast = useToast();
   const [rows, setRows] = useState(null);
-  const [form, setForm] = useState({ title: job.title, planned_qty: job.planned_qty ?? '', done_qty: job.done_qty ?? '', reason: '' });
+  const [form, setForm] = useState({ title: job.title, planned_qty: job.planned_qty ?? '', done_qty: job.done_qty ?? '', reason: '',
+    work_package_id: job.work_package_id ? String(job.work_package_id) : '' });
   const [edits, setEdits] = useState({});
   const [busy, setBusy] = useState(false);
+  const [packages, setPackages] = useState([]);
 
   useEffect(() => {
     api(`/api/v1/work-jobs/${job.id}/sessions`, { token }).then(setRows).catch(e => { toast(e.message, 'err'); setRows([]); });
   }, [job.id, token]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {   // the site's packages, to link the job to its client contract (the SLA minimum volume counts per package)
+    if (job.warehouse_code) api(`/api/v1/work-jobs/packages?warehouse_code=${encodeURIComponent(job.warehouse_code)}`, { token }).then(setPackages).catch(() => setPackages([]));
+  }, [job.warehouse_code, token]);
+  const packageOptions = job.work_package_id && !packages.some(p => p.id === job.work_package_id)
+    ? [{ id: job.work_package_id, package_no: job.package_no || `#${job.work_package_id}`, name: '' }, ...packages] : packages;
 
   const edit = (id, patch) => setEdits(x => ({ ...x, [id]: { ...x[id], ...patch } }));
   const save = async () => {
@@ -26,6 +33,7 @@ export default function JobCorrection({ token, job, onClose, onDone }) {
     if (form.title !== job.title) body.title = form.title;
     if (String(form.planned_qty) !== String(job.planned_qty ?? '') && form.planned_qty !== '') body.planned_qty = Number(form.planned_qty);
     if (String(form.done_qty) !== String(job.done_qty ?? '') && form.done_qty !== '') body.done_qty = Number(form.done_qty);
+    if (form.work_package_id && Number(form.work_package_id) !== (job.work_package_id || null)) body.work_package_id = Number(form.work_package_id);
     setBusy(true);
     try {
       const r = await api(`/api/v1/work-jobs/${job.id}/correct`, { method: 'POST', token, body });
@@ -45,6 +53,12 @@ export default function JobCorrection({ token, job, onClose, onDone }) {
           <label>计划数量<input className="mz-input" type="number" min="0" value={form.planned_qty} onChange={e => setForm(f => ({ ...f, planned_qty: e.target.value }))} /></label>
           <label>完成数量<input className="mz-input" type="number" min="0" value={form.done_qty} onChange={e => setForm(f => ({ ...f, done_qty: e.target.value }))} /></label>
         </div>
+        {packageOptions.length > 0 && <div className="jc-row">
+          <label>工作包（客户合同）<select className="mz-select" value={form.work_package_id} onChange={e => setForm(f => ({ ...f, work_package_id: e.target.value }))}>
+            {!job.work_package_id && <option value="">— 没挂工作包 —</option>}
+            {packageOptions.map(p => <option key={p.id} value={String(p.id)}>{p.package_no}{p.name ? ` · ${p.name}` : ''}</option>)}</select></label>
+          {!job.work_package_id && <div className="mz-hint">仓库有几个工作包时，没挂工作包的已完成任务不知道算哪个客户的作业量，SLA 月报的最低承诺量补差会被挡住：选这个任务属于的工作包（要在任务那天有效）。</div>}
+        </div>}
         <h4>每个人的作业时段</h4>
         {!rows ? <div className="tm">加载中…</div> : !rows.length ? <div className="tm">还没有人做过这个任务</div> : (
           <table className="ws-t jc-t"><thead><tr><th>姓名</th><th>开始</th><th>结束</th><th>数量</th><th /></tr></thead>

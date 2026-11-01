@@ -867,6 +867,9 @@ def update_customer(cid: int, body: CustomerIn, user: User = Depends(get_current
 def _inv_dict(i: Invoice) -> dict:
     d = {c.name: getattr(i, c.name) for c in Invoice.__table__.columns}
     d["lines"] = json.loads(i.lines or "[]")
+    line_warnings = [l["warning"] for l in d["lines"] if isinstance(l, dict) and l.get("warning")]
+    if line_warnings:  # e.g. a deducted advance invoice from before invoices had a company (_apply_advance_deductions)
+        d["warnings"] = line_warnings
     return d
 
 
@@ -885,6 +888,8 @@ def set_invoice_entity(iid: int, body: InvoiceEntityIn, user: User = Depends(get
     if db.get(LegalEntity, body.entity_id) is None:
         raise HTTPException(404, "公司不存在")
     inv.entity_id = body.entity_id
+    if inv.document_type == "final_invoice":  # the deductions depend on the issuer: keep the draft equal to what issuing gives
+        _totals(inv, _apply_advance_deductions(db, inv, json.loads(inv.lines or "[]")))
     db.commit()
     return _inv_dict(inv)
 
@@ -894,11 +899,15 @@ def _apply_advance_deductions(db: Session, inv: Invoice, lines: list[dict]) -> l
     customer and service period, showing their net amounts and VAT (§ 14 Abs. 5 UStG).
     Deduction lines are always rebuilt here; client-supplied ones are discarded."""
     lines = [l for l in lines if l.get("source") != "advance_deduction"]
-    if inv.document_type != "final_invoice" or getattr(inv, "kind", "invoice") != "invoice":
+    # kind is None on a new, not yet flushed draft (create_draft): the column default only applies on INSERT
+    if inv.document_type != "final_invoice" or (getattr(inv, "kind", None) or "invoice") != "invoice":
         return lines
     cancelled = select(Invoice.cancels_id).where(Invoice.cancels_id.is_not(None))
-    # only the issuer's own advance payments (§ 14 Abs. 5 Satz 2 UStG): never another group company's advance invoice
-    same_issuer = Invoice.entity_id == inv.entity_id if inv.entity_id is not None else Invoice.entity_id.is_(None)
+    # only the issuer's own advance payments (§ 14 Abs. 5 Satz 2 UStG): never another group company's advance invoice.
+    # An advance without a company was issued before invoices had one (a single issuer then): it counts for every issuer,
+    # else nobody deducts it and the customer pays the prepayment twice.
+    same_issuer = (or_(Invoice.entity_id == inv.entity_id, Invoice.entity_id.is_(None)) if inv.entity_id is not None
+                   else Invoice.entity_id.is_(None))
     advances = db.scalars(select(Invoice).where(
         Invoice.customer_id == inv.customer_id, Invoice.document_type == "advance_invoice", Invoice.kind == "invoice",
         Invoice.invoice_no.is_not(None), Invoice.status.in_(["issued", "paid"]), Invoice.id.not_in(cancelled),
@@ -906,21 +915,34 @@ def _apply_advance_deductions(db: Session, inv: Invoice, lines: list[dict]) -> l
     ).order_by(Invoice.issue_date, Invoice.id)).all()
     if not advances:
         return lines
-    # An advance invoice is deducted once: skip those already used by another live final invoice of the same issuer.
-    used: set[int] = set()
+    # An advance invoice is deducted once: skip those already used by another live final invoice — of the same issuer for
+    # a company's own advance, of any issuer for one without a company (a final invoice without a company counts for all)
+    used: dict[int, set] = defaultdict(set)
     for other in db.scalars(select(Invoice).where(
             Invoice.document_type == "final_invoice", Invoice.kind == "invoice", Invoice.id != inv.id,
-            Invoice.customer_id == inv.customer_id, Invoice.status != "cancelled", Invoice.id.not_in(cancelled),
-            same_issuer)).all():
-        used.update(l.get("advance_invoice_id") for l in json.loads(other.lines or "[]") if l.get("source") == "advance_deduction")
+            Invoice.customer_id == inv.customer_id, Invoice.status != "cancelled", Invoice.id.not_in(cancelled))).all():
+        for l in json.loads(other.lines or "[]"):
+            if l.get("source") == "advance_deduction":
+                used[l.get("advance_invoice_id")].add(other.entity_id)
+    several = None
     for adv in advances:
-        if adv.id in used:
+        users = used.get(adv.id, set())
+        if users and (adv.entity_id is None or adv.entity_id in users or None in users):
             continue
         issued = f" vom {adv.issue_date:%d.%m.%Y}" if adv.issue_date else ""
-        lines.append({"description": f"abzüglich Abschlagsrechnung {adv.invoice_no}{issued} "
-                                     f"(netto {adv.net:.2f} €, USt {adv.vat:.2f} €)",
-                      "qty": -1, "unit": "", "unit_price": float(adv.net or 0), "source": "advance_deduction",
-                      "advance_invoice_id": adv.id, "warehouse": None})
+        line = {"description": f"abzüglich Abschlagsrechnung {adv.invoice_no}{issued} "
+                               f"(netto {adv.net:.2f} €, USt {adv.vat:.2f} €)",
+                "qty": -1, "unit": "", "unit_price": float(adv.net or 0), "source": "advance_deduction",
+                "advance_invoice_id": adv.id, "warehouse": None}
+        if adv.entity_id is None:
+            if several is None:
+                from backend.services.group import active_entities
+                several = len(active_entities(db)) > 1
+            if several:  # internal hint for finance (shown as a warning of the invoice, never printed on it)
+                line["warning"] = (f"预付款发票 {adv.invoice_no} 是发票还没有开票公司时开的，已按同一客户同一期间的预付款扣除："
+                                   "请确认这笔预付款确实是本账单的开票公司收的（§ 14 Abs. 5 UStG 只能扣自己的预付款）；"
+                                   "如果是集团里另一家公司收的，请先把本账单的开票公司改成那家公司再开具")
+        lines.append(line)
     return lines
 
 
@@ -937,7 +959,8 @@ def _totals(inv: Invoice, lines: list[dict]) -> None:
         if not math.isfinite(qty_raw) or not math.isfinite(price_raw) or price_raw < 0:
             raise HTTPException(400, f"第 {index} 条明细不能包含非有限数值或负单价")
         advance_deduction = line.get("source") == "advance_deduction"  # server-generated, see _apply_advance_deductions
-        if (not is_storno and qty_raw < 0 and not advance_deduction) or (is_storno and qty_raw > 0):
+        # a storno reverses an advance deduction with a positive quantity (_storno_lines)
+        if (not is_storno and qty_raw < 0 and not advance_deduction) or (is_storno and qty_raw > 0 and not advance_deduction):
             raise HTTPException(400, f"第 {index} 条明细的数量正负与票据方向不符")
         desc = str(line.get("description") or "").strip()[:300]
         if not desc:
@@ -1199,6 +1222,7 @@ def create_draft(body: DraftIn, user: User = Depends(get_current_user), db: Sess
     lines = _apply_advance_deductions(db, inv, lines)
     if any(l.get("source") == "advance_deduction" for l in lines):
         warnings.append("已自动扣除本期已开具的预付款发票（Abschlagsrechnung）")
+        warnings += [l["warning"] for l in lines if l.get("warning")]
     _totals(inv, lines)
     db.add(inv)
     db.commit()
@@ -1276,14 +1300,26 @@ def update_invoice(iid: int, body: InvoiceUpdate, user: User = Depends(get_curre
     _sync_invoice_tax(inv, db.get(Customer, inv.customer_id))
     lines = json.loads(inv.lines or "[]")
     if body.lines is not None:
+        # what a stored line carries besides what the editor shows — asset_id (the asset-month a rent line bills, see
+        # group._billed_rent), source, warehouse … — stays on it when the client sends its asset_id back or the line keeps its
+        # description; an asset_id this draft never carried is not taken from the client
+        stored = [l for l in lines if isinstance(l, dict) and l.get("source") != "advance_deduction"]
+        stored_by_asset = {l["asset_id"]: l for l in stored if type(l.get("asset_id")) is int}
+        used: set[int] = set()
         lines = []
         for l in body.lines:
             desc = str(l.get("description") or "").strip()[:300]
             if not desc:
                 continue
-            lines.append({"description": desc, "qty": l.get("qty") or 0, "unit": str(l.get("unit") or "")[:20],
-                          "unit_price": l.get("unit_price") or 0, "source": l.get("source") or "manual",
-                          "warehouse": l.get("warehouse")})
+            prev = stored_by_asset.get(l.get("asset_id")) if type(l.get("asset_id")) is int else None
+            if prev is None:
+                prev = next((s for s in stored if id(s) not in used and s.get("description") == desc), None)
+            if prev is not None:
+                used.add(id(prev))
+            kept = {k: v for k, v in (prev or {}).items() if k not in ("description", "qty", "unit", "unit_price", "amount")}
+            lines.append({**kept, "description": desc, "qty": l.get("qty") or 0, "unit": str(l.get("unit") or "")[:20],
+                          "unit_price": l.get("unit_price") or 0, "source": l.get("source") or kept.get("source") or "manual",
+                          "warehouse": l.get("warehouse", kept.get("warehouse"))})
     lines = _apply_advance_deductions(db, inv, lines)
     _totals(inv, lines)
     db.commit()
@@ -1457,7 +1493,10 @@ def _storno_lines(original_lines: list[dict]) -> list[dict]:
     for line in original_lines:
         qty = abs(float(line.get("qty") or 0))
         unit_price = float(line.get("unit_price") or 0)
-        reversed_lines.append({**line, "qty": -qty, "amount": _r(-qty * unit_price)})
+        # a final invoice's advance deduction (qty -1) is reversed to +1: the storno nets exactly the original amount
+        sign = 1 if line.get("source") == "advance_deduction" else -1
+        kept = {k: v for k, v in line.items() if k != "warning"}  # the original's internal hint is not the storno's
+        reversed_lines.append({**kept, "qty": sign * qty, "amount": _r(sign * qty * unit_price)})
     return reversed_lines
 
 
@@ -1983,6 +2022,18 @@ def record_finance_document(doc_id: int, cash_box_id: Optional[int] = Body(None,
             raise HTTPException(400, "登记现金收据前请选择收款方式")
     if item.doc_type in {"supplier_invoice", "commission_invoice"} and not (item.source_doc_no or "").strip():
         raise HTTPException(400, "进项/佣金账单需要录入对方原始发票号")
+    if item.doc_type in {"supplier_invoice", "commission_invoice"}:
+        # the same incoming invoice recorded twice is paid twice and its input VAT deducted twice
+        party = (item.party_name or "").strip().casefold()
+        dup = next((d for d in db.scalars(select(FinanceDocument).where(
+            FinanceDocument.id != item.id, FinanceDocument.doc_type.in_(["supplier_invoice", "commission_invoice"]),
+            FinanceDocument.status.not_in(["draft", "cancelled"]),
+            func.trim(FinanceDocument.source_doc_no) == item.source_doc_no.strip()).order_by(FinanceDocument.id)).all()
+            if (d.party_name or "").strip().casefold() == party), None)
+        if dup is not None:
+            raise HTTPException(409, f"「{dup.party_name}」的原始发票号 {dup.source_doc_no.strip()} 已经登记过：凭证 {dup.document_no or '#%d' % dup.id}"
+                                     f"（{dup.document_date:%d.%m.%Y}，{float(dup.gross or 0):.2f} EUR）。同一张发票不能登记两次（会重复付款、"
+                                     "重复抵扣进项税）；确实是另一张发票请核对原始发票号")
     if item.doc_type == "reimbursement_voucher" and not item.employee_id:
         raise HTTPException(400, "报销凭证必须关联员工")
     if item.doc_type in {"expense_voucher", "reimbursement_voucher"}:
@@ -2222,16 +2273,28 @@ def update_pay_model(employee_id: int, body: PayModelIn, user: User = Depends(ge
             # A month's payroll goes into the LODAS of the employer recorded on the employee, and every employer keeps its
             # own Lohnkonto and reports (§ 41, § 41a EStG; § 28a SGB IV): change only once the old employer's months are paid and closed.
             old_employer = db.get(LegalEntity, e.entity_id)
-            unpaid = db.scalars(select(Timesheet.work_date).where(
-                Timesheet.employee_id == e.id, Timesheet.approval_status == "booked", Timesheet.paid_period.is_(None))).all()
+            # Only the timesheets a payroll run can still pay: the payroll's own filter (booked, own staff, verified) and its
+            # carry-over window (payroll_cycle.payroll_timesheets) from the next open payroll month on. Older or unverified rows
+            # are never paid by a run, so locking months would never clear them. A late row of a closed month is paid by the
+            # next open payroll month, so that is the month to lock.
+            last_closed = db.scalar(select(func.max(PayrollPeriod.period)).where(PayrollPeriod.status == "closed"))
+            next_run = payroll_cycle.shift_month(last_closed, 1) if last_closed else None
+            unpaid_q = select(Timesheet.work_date).where(Timesheet.employee_id == e.id, Timesheet.paid_period.is_(None),
+                                                         *payroll_cycle._base_filter())
+            if next_run:
+                unpaid_q = unpaid_q.where(Timesheet.work_date >= _period(payroll_cycle.shift_month(next_run, -payroll_cycle.carry_months()))[0])
+            unpaid = db.scalars(unpaid_q).all()
             slip_periods = db.scalars(select(Payslip.period).where(  # payslips from before the payroll cycle never need closing
                 Payslip.employee_id == e.id, Payslip.timesheet_ids.is_not(None)).distinct()).all()
-            months = sorted({d.strftime("%Y-%m") for d in unpaid if d} | {p for p in slip_periods if not payroll_cycle.is_closed(db, p)})
+            months = sorted({max(d.strftime("%Y-%m"), next_run or "") for d in unpaid if d}
+                            | {p for p in slip_periods if not payroll_cycle.is_closed(db, p)})
             if months:
                 old_name = (old_employer.short_name or old_employer.name) if old_employer else f"#{e.entity_id}"
-                raise HTTPException(409, f"{e.name} 在「{old_name}」还有没锁定的工资月：{'、'.join(months)}（已入账未结算的工时或未锁定的工资条）。"
-                                         f"这些工资要由「{old_name}」发、进「{old_name}」的 LODAS。请先到「财务中心 › 工资月」把这些月份生成工资条并锁定，"
-                                         "再改雇主公司。最好在新雇主的第一个工作日之前改好；新雇主那边的工时，等改完雇主公司再入账")
+                raise HTTPException(409, f"{e.name} 在「{old_name}」还有没锁定的工资月：{'、'.join(months)}（已入账、可以发但还没结算的工时，或未锁定的工资条）。"
+                                         f"这些工资要由「{old_name}」发、进「{old_name}」的 LODAS。请先到「财务中心 › 工资月」把这些月份生成工资条并锁定"
+                                         "（已锁定月份迟到入账的工时算在下一个开放的工资月里），再改雇主公司。"
+                                         f"超过 {payroll_cycle.carry_months()} 个月（系统设置 payroll_carryover_months）还没结算的旧工时不会再自动发，"
+                                         "也不挡改雇主：请人工核对后补发或更正。最好在新雇主的第一个工作日之前改好；新雇主那边的工时，等改完雇主公司再入账")
             employer = f"；雇主公司 {old_employer.code if old_employer else e.entity_id} → {new_employer.code}"
     before = f"{e.pay_type or 'hourly'} {e.monthly_salary or ''} {e.weekly_hours or ''}h"
     e.pay_type, e.monthly_salary = body.pay_type, body.monthly_salary if body.pay_type == "salary" else e.monthly_salary
@@ -2636,24 +2699,35 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
     """Wage-type rows for LODAS / Lohnvorerfassung, built from the payslips of the month, so DATEV gets
     exactly what the payslips show (fixed salary stays in the DATEV master data; late hours are included).
     scope: only the employees of that group company (Employee.entity_id = employer, see _datev_owns); with several
-    companies, employees without an employer company are in no company's export (listed by /datev/check)."""
+    companies, employees without an employer company are in no company's export (listed by /datev/check).
+    Like the payslip (_slip_lines), every row is paid under the contract of its own day (payroll_cycle.DayPay): days
+    covered by the fixed salary / training allowance give only their variable pay, days paid by the hour (e.g. an
+    Aushilfe before the training start) their hours, Grundlohn and MiLoG difference."""
     ts, _ = payroll_cycle.payroll_timesheets(db, period)
     agg: dict[int, dict] = {}
     emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_({t.employee_id for t in ts}))).all()} if ts else {}
+    pay: dict[int, payroll_cycle.DayPay] = {}
     for t in ts:
         e = emps.get(t.employee_id)
-        salaried = bool(e and payroll_cycle.is_salaried(e))
+        if e is not None and e.id not in pay:
+            pay[e.id] = payroll_cycle.DayPay(db, e)
+        fixed = e is not None and pay[e.id](t.work_date) != "hourly"
         a = agg.setdefault(t.employee_id, {"hours": 0.0, "piece": 0.0, "bonus": 0.0, "sfn_free": 0.0, "sfn_sv": 0.0, "deduction": 0.0,
-                                           "gross": 0.0, "wh": defaultdict(float), "rows": [], "salaried": salaried})
-        a["rows"].append(t)
-        if salaried:
-            a["piece"] += float(t.amount_piece or 0) if t.settlement_type != "container" else 0.0
-        elif t.settlement_type == "container":
-            a["piece"] += float(t.amount_hourly or 0) + float(t.amount_piece or 0)
-        else:
-            a["hours"] += float(t.hours or 0)
-            a["piece"] += float(t.amount_piece or 0)
+                                           "gross": 0.0, "wh": defaultdict(float), "hourly_rows": [],
+                                           "salaried": bool(e and payroll_cycle.is_salaried(e))})
         part = split_bonus(t)
+        if fixed:  # variable pay only; the fixed salary / allowance is in the DATEV master data
+            piece = float(t.amount_piece or 0) if t.settlement_type != "container" else 0.0
+            a["piece"] += piece
+            a["gross"] += piece + part["taxable"] + float(t.amount_kpi or 0) + part["tax_free"] - float(t.amount_deduction or 0)
+        else:
+            a["hourly_rows"].append(t)
+            a["gross"] += float(t.amount_total or 0)
+            if t.settlement_type == "container":
+                a["piece"] += float(t.amount_hourly or 0) + float(t.amount_piece or 0)
+            else:
+                a["hours"] += float(t.hours or 0)
+                a["piece"] += float(t.amount_piece or 0)
         a["bonus"] += part["taxable"] + float(t.amount_kpi or 0)
         a["sfn_free"] += part["sv_free"]
         a["sfn_sv"] += part["tax_free"] - part["sv_free"]
@@ -2664,15 +2738,12 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
         e = db.get(Employee, emp_id)
         if e is None or not _datev_owns(scope, e.entity_id):
             continue
-        if a["salaried"]:  # variable pay only; the fixed salary is in the DATEV master data
-            gross = a["piece"] + a["bonus"] + a["sfn_free"] + a["sfn_sv"] - a["deduction"]
-        else:
-            by_month: dict[str, list] = defaultdict(list)
-            for t in a["rows"]:
-                by_month[t.work_date.strftime("%Y-%m")].append(t)
-            top_up = sum(_minimum_wage_top_up(db, rs) for rs in by_month.values())  # allowance up to MiLoG
-            a["bonus"] += top_up
-            gross = sum(float(t.amount_total or 0) for t in a["rows"]) + top_up
+        by_month: dict[str, list] = defaultdict(list)
+        for t in a["hourly_rows"]:
+            by_month[t.work_date.strftime("%Y-%m")].append(t)
+        top_up = sum(_minimum_wage_top_up(db, rs) for rs in by_month.values())  # allowance up to MiLoG
+        a["bonus"] += top_up
+        gross = a["gross"] + top_up
         r = {"pnr": e.datev_pnr, "emp_no": e.emp_no, "name": e.name, "hours": round(a["hours"], 2), "piece": _r(a["piece"]),
              "bonus": _r(a["bonus"]), "sfn_free": _r(a["sfn_free"]), "sfn_sv": _r(a["sfn_sv"]),
              "deduction": _r(a["deduction"]), "gross": _r(gross), "salaried": a["salaried"],

@@ -383,6 +383,25 @@ class CorrectIn(BaseModel):
     planned_qty: Optional[float] = Field(default=None, ge=0, le=10_000_000)
     title: Optional[str] = Field(default=None, min_length=1, max_length=160)
     sessions: list[SessionFix] = Field(default_factory=list, max_length=200)
+    work_package_id: Optional[int] = Field(default=None, ge=1)  # link the job to its package later (e.g. a WMS job)
+
+
+def _package_for_fix(db: Session, user: User, job: WorkJob, package_id: int) -> int:
+    """The package a job is linked to later (更正): at the job's site, valid on the job's day (the SLA month counts
+    it there), not cancelled; a team leader only one of theirs."""
+    from backend.models.domain import WorkPackage
+    package = db.get(WorkPackage, package_id)
+    if package is None or (package.warehouse_code or "").upper() != (job.warehouse_code or "").upper():
+        raise HTTPException(400, "工作包不存在或不在这个仓库")
+    if package.status == "cancelled":
+        raise HTTPException(409, "这个工作包已取消")
+    day = (job.finished_at or job.started_at or job.created_at).replace(tzinfo=timezone.utc).astimezone(OPERATIONAL_TIMEZONE).date()
+    if package.effective_from > day or (package.effective_until is not None and package.effective_until < day):
+        raise HTTPException(400, f"工作包 {package.package_no} 在任务那天（{day:%d.%m.%Y}）不生效")
+    scope = team_leader_scope(db, user)
+    if scope is not None and package.id not in scope["packages"]:
+        raise HTTPException(403, "这个工作包不是你负责的")
+    return package.id
 
 
 @router.post("/{job_id}/correct")
@@ -403,6 +422,11 @@ def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_u
     if body.planned_qty is not None and float(job.planned_qty or 0) != body.planned_qty:
         changes.append(f"计划 {float(job.planned_qty or 0):g} → {body.planned_qty:g}")
         job.planned_qty = to_decimal(body.planned_qty)
+    if body.work_package_id is not None and body.work_package_id != job.work_package_id:
+        from backend.models.domain import WorkPackage
+        old = db.get(WorkPackage, job.work_package_id) if job.work_package_id else None
+        job.work_package_id = _package_for_fix(db, user, job, body.work_package_id)
+        changes.append(f"工作包 {old.package_no if old else '—'} → {db.get(WorkPackage, job.work_package_id).package_no}")
     for fix in body.sessions:
         s = db.get(WorkSession, fix.id)
         if s is None or s.job_id != job.id:
@@ -461,6 +485,24 @@ class ExternalJobIn(BaseModel):
     self_pick: bool = True
 
 
+def _ingest_package(db: Session, code: str, client: Optional[str], day: date) -> Optional[int]:
+    """The package a pushed job belongs to: the warehouse's one active package (of the client, when the source or the
+    operation type names one) valid on the day, else None and the site manager links it in 现场派工 (更正). A paused
+    package valid that day makes it ambiguous too (it can still take jobs): a job on the wrong package would leave the
+    other package's volume short and over-bill its minimum-volume shortfall."""
+    from backend.models.domain import WorkPackage
+    from backend.models.finance import Customer
+    rows = [p for p in db.scalars(select(WorkPackage).where(func.upper(WorkPackage.warehouse_code) == code,
+                                                            WorkPackage.status.in_(("active", "paused")),
+                                                            WorkPackage.effective_from <= day)).all()
+            if p.effective_until is None or p.effective_until >= day]
+    wanted = (client or "").strip().lower()
+    if wanted:   # same name rule as the SLA report's package for a client
+        customer_name = lambda p: ((c.name or "").strip().lower() if (c := db.get(Customer, p.customer_id)) else "")  # noqa: E731
+        rows = [p for p in rows if (n := customer_name(p)) and (wanted in n or n in wanted)]
+    return rows[0].id if len(rows) == 1 and rows[0].status == "active" else None
+
+
 @router.post("/ingest")
 def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(None), db: Session = Depends(get_db)):
     """Jobs pushed by our WMS (or a client system) with the warehouse's ingest key (scope ops:write).
@@ -474,6 +516,7 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
         raise HTTPException(400, "jobs must be a list of at most 500 objects")
     actor = f"接入源 {src.name}"
     src.last_used_at = utcnow()
+    today = datetime.now(OPERATIONAL_TIMEZONE).date()
     created = updated = closed = 0
     for raw in rows:
         item = ExternalJobIn.model_validate(raw)
@@ -487,7 +530,8 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             if item.status != "open":
                 continue  # finished before HR ever saw it: nothing to schedule
             job = WorkJob(job_no=f"JOB-{secrets.token_hex(4).upper()}", warehouse_code=code, source="wms",
-                          external_ref=item.external_ref, status="open", created_by=actor)
+                          external_ref=item.external_ref, status="open", created_by=actor,
+                          work_package_id=_ingest_package(db, code, (op.client if op else None) or src.default_client, today))
             db.add(job)
             created += 1
         elif job.warehouse_code != code:

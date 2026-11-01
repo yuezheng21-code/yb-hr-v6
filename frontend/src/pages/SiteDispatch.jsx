@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { IdCard, Printer, QrCode, UserPlus, X } from 'lucide-react';
 import { api, apiClient } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
@@ -14,8 +15,12 @@ const EMPTY = { operation_type_id: '', title: '', reference_no: '', client: '', 
 /** 现场派工: the site manager creates jobs, assigns workers and watches each crew; also prints the clock-in QR. */
 export default function SiteDispatch({ token }) {
   const toast = useToast();
+  const location = useLocation();
+  const navigate = useNavigate();
+  // deep link from SLA 月报 (?warehouse=…, state.fixJob): a job without a package that blocks the shortfall opens in 更正
+  const linkJob = location.state?.fixJob || null;
   const [warehouses, setWarehouses] = useState([]);
-  const [wh, setWh] = useState('');
+  const [wh, setWh] = useState(linkJob?.warehouse_code || new URLSearchParams(location.search).get('warehouse') || '');
   const [types, setTypes] = useState([]);
   const [packages, setPackages] = useState([]);
   const [people, setPeople] = useState([]);
@@ -25,9 +30,10 @@ export default function SiteDispatch({ token }) {
   const [showQr, setShowQr] = useState(false);
   const [picked, setPicked] = useState([]);
   const [rollAt, setRollAt] = useState('');
-  const [fixJob, setFixJob] = useState(null);
+  const [fixJob, setFixJob] = useState(linkJob);
   const [showDone, setShowDone] = useState(false);
   const [showBadges, setShowBadges] = useState(false);
+  useEffect(() => { if (linkJob) navigate(location.pathname + location.search, { replace: true, state: null }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     api('/api/v1/warehouses?status=active', { token }).then(list => { setWarehouses(list); if (list[0]) setWh(w => w || list[0].code); }).catch(e => toast(e.message, 'err'));

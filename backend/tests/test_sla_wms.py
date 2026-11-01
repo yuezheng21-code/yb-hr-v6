@@ -326,6 +326,104 @@ class SlaWmsTests(unittest.TestCase):
         body = D.SlaTargetsIn(inventory_accuracy=99.9 / 100, same_day_rate=95.2 / 100, damage_per_10k=2.0000000001)
         self.assertEqual((body.inventory_accuracy, body.same_day_rate, body.damage_per_10k, body.receiving_accuracy), (0.999, 0.952, 2.0, None))
 
+    def _second_package(self, **kw):
+        temu = Customer(name="TEMU Europe", address="Hafenstr. 2", country="DE", is_active=True)
+        self.db.add(temu)
+        self.db.flush()
+        self.db.add(CustomerWarehouseLink(customer_id=temu.id, warehouse_code="W1"))
+        contract = CustomerContract(contract_no="C-2026-02", entity_id=self.entity.id, customer_id=temu.id, title="TEMU Essen",
+                                    delivery_model="werkvertrag", effective_from=date(2026, 1, 1), status="active")
+        self.db.add(contract)
+        self.db.flush()
+        other = WorkPackage(**{"package_no": "ESS-OUT-2026", "customer_contract_id": contract.id, "customer_id": temu.id, "warehouse_code": "W1",
+                               "name": "Outbound Essen", "delivery_model": "werkvertrag", "effective_from": date(2026, 1, 1), "status": "active", **kw})
+        self.db.add(other)
+        self.db.commit()
+        return other
+
+    def test_done_job_that_adds_nothing_does_not_block_the_shortfall(self):
+        """Regression: a done job with done_qty 0 adds nothing in any unit, so its blank unit (WorkJob.unit defaults to '')
+        or its missing package never blocks the shortfall; only-operation-records months stay unbilled."""
+        j0 = WorkJob(job_no="J0", warehouse_code="W1", title="清洁", status="done", done_qty=0,
+                     started_at=datetime(YEAR, MONTH, 7, 8, 0), finished_at=datetime(YEAR, MONTH, 7, 9, 0))
+        self.db.add(j0)
+        self.db.commit()
+        self.assertEqual(j0.unit, "")
+        s = S.build(self.db, YEAR, MONTH, "W1")["shortfall"]
+        self.assertEqual((s["state"], s["actual"], s["shortfall"], s["amount"]), ("short", 600.0, 400.0, 1000.0))
+        # at a site with several packages an unlinked job that adds nothing does not block either (real work still does)
+        j1, j2 = self.db.scalars(select(WorkJob).where(WorkJob.job_no.in_(("J1", "J2"))).order_by(WorkJob.job_no)).all()
+        j1.work_package_id = j2.work_package_id = self.package.id
+        self._second_package()
+        s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
+        self.assertEqual((s["state"], s["actual"], s["amount"], s["unlinked_jobs"]), ("short", 600.0, 1000.0, []))
+        self.assertEqual(SLA.shortfall_invoice(SLA.ShortfallInvoiceIn(year=YEAR, month=MONTH, warehouse_code="W1", client="Amazon EU"),
+                                               self.fin, self.db)["net"], 1000.0)
+        # a month with only the empty job and unit-less operation records is still not billed on a guess
+        from backend.models.operation import OperationLog
+        for j in (j1, j2):
+            self.db.delete(j)
+        self.db.add(OperationLog(op_no="OP1", work_date=date(YEAR, MONTH, 4), warehouse_code="W1", qty=700, status="confirmed"))
+        self.db.commit()
+        s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
+        self.assertEqual((s["state"], s["amount"]), ("no_volume", None))
+        self.assertIn("作业记录没有单位", s["text"])
+
+    def test_package_minimum_without_unit_blames_the_package(self):
+        """Regression: a minimum volume without min_volume_unit used to blame the jobs' units (J1（箱）、J2（箱）)."""
+        self.package.min_volume_unit = None
+        self.db.commit()
+        r = S.build(self.db, YEAR, MONTH, "W1")
+        s = r["shortfall"]
+        self.assertEqual((s["state"], s["actual"], s["amount"]), ("no_volume", None, None))
+        self.assertIn("工作包没有填最低承诺量的单位", s["text"])
+        self.assertIn("承诺量单位", s["text"])
+        self.assertNotIn("J1", s["text"])
+        volume = next(v for v in r["verdict"] if v["kpi"] == "volume")
+        self.assertIn("工作包没有填最低承诺量的单位", volume["text"])
+        self.assertIn("nicht hinterlegt", S._shortfall_de(s))
+        with self.assertRaises(HTTPException) as ctx:
+            SLA.shortfall_invoice(SLA.ShortfallInvoiceIn(year=YEAR, month=MONTH, warehouse_code="W1"), self.fin, self.db)
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("工作包没有填最低承诺量的单位", ctx.exception.detail)
+        # no jobs at all: still not measurable (a minimum without a unit is never billed)
+        for j in self.db.scalars(select(WorkJob)).all():
+            self.db.delete(j)
+        self.db.commit()
+        self.assertEqual(S.build(self.db, YEAR, MONTH, "W1")["shortfall"]["state"], "no_volume")
+        self.assertEqual(self.db.scalars(select(Invoice)).all(), [])
+
+    def test_unlinked_jobs_blocking_the_shortfall_are_listed_and_can_be_linked(self):
+        """Regression: at a site with several packages the report lists which unlinked jobs block the shortfall, and
+        现场派工 › 更正 links a job to its package (at the job's site, valid on the job's day); then it is billed."""
+        from backend.routers import work_jobs as WJ
+        j1, j2 = self.db.scalars(select(WorkJob).order_by(WorkJob.job_no)).all()
+        other = self._second_package()
+        s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
+        self.assertEqual(s["state"], "no_volume")
+        self.assertEqual([(x["id"], x["job_no"], x["day"], x["done_qty"], x["unit"], x["work_package_id"]) for x in s["unlinked_jobs"]],
+                         [(j1.id, "J1", "2026-05-04", 400.0, "箱", None), (j2.id, "J2", "2026-05-06", 200.0, "箱", None)])
+        self.assertIn("更正", s["text"])
+        # a package of another site, or not valid on the job's day, is refused
+        far = WorkPackage(package_no="KOE-2026", customer_contract_id=self.contract.id, customer_id=self.customer.id, warehouse_code="W2",
+                          name="Köln", delivery_model="werkvertrag", effective_from=date(2026, 1, 1), status="active")
+        self.db.add(CustomerWarehouseLink(customer_id=self.customer.id, warehouse_code="W2"))
+        self.db.add(far)
+        other.effective_from = date(2026, 5, 5)
+        self.db.commit()
+        for pid in (far.id, other.id):
+            with self.assertRaises(HTTPException) as ctx:
+                WJ.correct_job(j1.id, WJ.CorrectIn(reason="挂工作包", work_package_id=pid), self.admin, self.db)
+            self.assertEqual(ctx.exception.status_code, 400)
+        out = WJ.correct_job(j1.id, WJ.CorrectIn(reason="挂工作包", work_package_id=self.package.id), self.admin, self.db)
+        self.assertEqual((out["changes"], out["job"]["work_package_id"]), (["工作包 — → ESS-IN-2026"], self.package.id))
+        self.assertIn("挂工作包", self.db.scalar(select(AuditLog).where(AuditLog.action == "work_job_corrected")).detail)
+        s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
+        self.assertEqual(([x["job_no"] for x in s["unlinked_jobs"]], s["state"]), (["J2"], "no_volume"))
+        WJ.correct_job(j2.id, WJ.CorrectIn(reason="挂工作包", work_package_id=self.package.id), self.admin, self.db)
+        s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
+        self.assertEqual((s["state"], s["actual"], s["amount"], s["unlinked_jobs"]), ("short", 600.0, 1000.0, []))
+
 
 if __name__ == "__main__":
     unittest.main()

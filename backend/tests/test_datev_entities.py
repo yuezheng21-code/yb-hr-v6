@@ -635,6 +635,17 @@ class CashCompanyTests(DatevFixture):
         self.assertEqual((out["status"], out["entity_id"]), ("recorded", self.a.id))
         self.assertEqual(self.db.get(Invoice, inv_a.id).paid_amount, 50)
 
+    def test_voucher_without_company_is_told_to_use_a_cash_box_without_company(self):
+        doc = self.voucher(None)  # recorded before vouchers had a company; its company can no longer be set
+        with self.assertRaises(HTTPException) as refused:
+            F.mark_finance_document_paid(doc.id, date(2026, 10, 20), self.box_a.id, self.fin, self.db)
+        self.assertEqual(refused.exception.status_code, 400)
+        self.assertIn("不选公司的现金箱", refused.exception.detail)
+        self.assertIn("未指定公司", refused.exception.detail)
+        self.db.rollback()
+        F.mark_finance_document_paid(doc.id, date(2026, 10, 20), self.box_u.id, self.fin, self.db)
+        self.assertEqual([e.box_id for e in self.entries(doc)], [self.box_u.id])
+
 
 class EmployerChangeTests(DatevFixture):
     """The employer company decides whose LODAS a month goes into: it only changes once the old employer's months are
@@ -674,6 +685,39 @@ class EmployerChangeTests(DatevFixture):
         self.assertEqual(self.pay(self.eu, self.a.id), {"ok": True})  # no employer yet: first assignment
         self.assertEqual(self.pay(self.ea, self.a.id), {"ok": True})  # same employer: nothing moves
         self.assertEqual(self.db.get(Employee, self.eu.id).entity_id, self.a.id)
+
+    def close(self, period, *rows):
+        from backend.models.finance import PayrollPeriod
+        for t in rows:
+            t.paid_period = period
+        self.db.add(Payslip(slip_no=f"LA-A1-{period}", period=period, employee_id=self.ea.id, emp_no="A1", emp_name="Anna A",
+                            earnings="[]", statutory="{}", other_deductions="[]", gross=120, net=120, payout=120, status="issued",
+                            timesheet_ids=str([t.id for t in rows])))
+        self.db.add(PayrollPeriod(period=period, status="closed"))
+        self.db.commit()
+
+    def test_only_timesheets_the_payroll_can_still_pay_block_the_change(self):
+        self.close(PERIOD, self.db.query(Timesheet).filter_by(employee_id=self.ea.id).one())
+        self.ts(self.ea, date(2025, 1, 10))  # older than the carry-over window of the next run (2026-11): never paid automatically
+        late = self.ts(self.ea, date(2026, 9, 15))  # booked after September was closed: November's run pays it
+        with self.assertRaises(HTTPException) as busy:
+            self.pay(self.ea, self.b.id)
+        self.assertEqual(busy.exception.status_code, 409)
+        self.assertIn("2026-11", busy.exception.detail)  # the payroll month that pays it, not the closed September
+        self.assertNotIn("2025-01", busy.exception.detail)
+        self.assertIn("payroll_carryover_months", busy.exception.detail)  # how older leftovers are handled
+        self.db.rollback()
+        self.close("2026-11", self.db.get(Timesheet, late.id))  # the way the message shows: November paid and locked
+        self.assertEqual(self.pay(self.ea, self.b.id), {"ok": True})  # the 2025 shift no longer blocks
+        self.assertEqual(self.db.get(Employee, self.ea.id).entity_id, self.b.id)
+
+    def test_rows_the_payroll_filter_never_pays_do_not_block(self):
+        self.close(PERIOD, self.db.query(Timesheet).filter_by(employee_id=self.ea.id).one())
+        unverified = self.ts(self.ea, date(2026, 10, 20))
+        # the payroll's own filter decides (here it leaves out this row, as for a shift not verified by all three parties)
+        with mock.patch.object(P, "_base_filter", lambda: (Timesheet.approval_status == "booked", Timesheet.source_type == "own",
+                                                           Timesheet.id != unverified.id)):
+            self.assertEqual(self.pay(self.ea, self.b.id), {"ok": True})
 
 
 class ClosedCompanyCheckTests(DatevFixture):
@@ -755,6 +799,64 @@ class AdvanceDeductionCompanyTests(DatevFixture):
         self.assertEqual(out["entity_id"], self.a.id)
         self.assertEqual([l.get("advance_invoice_id") for l in out["lines"] if l.get("source") == "advance_deduction"], [adv_a.id])
         self.assertEqual(out["net"], 2000.0)
+
+    # ── advance invoices from before invoices had a company (entity_id NULL) ──
+    SERVICE = '[{"description": "Lagerlogistik Oktober", "qty": 1, "unit": "pauschal", "unit_price": 3000}]'
+
+    def issue(self, inv):
+        self.customer.address = "Kundenweg 1, 40210 Düsseldorf"
+        self.db.commit()
+        with mock.patch.object(F, "invoice_pdf", return_value=b"%PDF"):
+            return F.issue_invoice(inv.id, date(2026, 10, 31), self.fin, self.db)
+
+    @staticmethod
+    def deducted(lines):
+        return [l.get("advance_invoice_id") for l in lines if l.get("source") == "advance_deduction"]
+
+    def test_pre_company_advance_is_deducted_once_for_any_issuer_with_a_warning(self):
+        """Issued before the company split, by the one company of that time: still deducted, else the customer pays it twice."""
+        adv = self.advance("RE-2026-00050", None)
+        out = self.issue(self.final(self.a.id, lines=self.SERVICE))
+        self.assertEqual(out["net"], 2000.0)
+        self.assertEqual(self.deducted(out["lines"]), [adv.id])
+        self.assertTrue(any("RE-2026-00050" in w and "开票公司" in w for w in out["warnings"]))  # several companies: confirm the issuer
+        self.assertEqual(F.get_invoice(out["id"], self.fin, self.db)["warnings"], out["warnings"])  # stays visible on the invoice
+        self.assertNotIn("开票公司", " ".join(l["description"] for l in out["lines"]))  # never printed on the customer's invoice
+        # deducted once: Rental 579's final invoice for the same customer and period does not deduct it again
+        self.assertEqual(F._apply_advance_deductions(self.db, self.final(self.b.id), []), [])
+        # an advance explicitly issued by another company stays excluded
+        self.advance("R579-RE-2026-00002", self.b.id)
+        self.assertEqual(F._apply_advance_deductions(self.db, self.final(self.a.id), []), [])
+
+    def test_one_active_company_deducts_a_pre_company_advance_without_a_warning(self):
+        self.b.status = "closed"
+        self.db.commit()
+        adv = self.advance("RE-2026-00050", None)
+        out = self.issue(self.final(self.a.id, lines=self.SERVICE))
+        self.assertEqual((out["net"], self.deducted(out["lines"])), (2000.0, [adv.id]))
+        self.assertNotIn("warnings", out)
+
+    def test_draft_warns_and_switching_the_issuer_recomputes_the_deductions(self):
+        own = self.advance("YB-RE-2026-00002", self.a.id)
+        pre = self.advance("RE-2026-00050", None)
+        draft = F.create_draft(F.DraftIn(customer_id=self.customer.id, entity_id=self.a.id, period_from=date(2026, 10, 1),
+                                         period_to=date(2026, 10, 31), document_type="final_invoice"), self.fin, self.db)
+        self.assertEqual(self.deducted(draft["lines"]), [own.id, pre.id])
+        self.assertTrue(any("RE-2026-00050" in w for w in draft["warnings"]))
+        moved = F.set_invoice_entity(draft["id"], F.InvoiceEntityIn(entity_id=self.b.id), self.fin, self.db)
+        self.assertEqual(self.deducted(moved["lines"]), [pre.id])  # Yuan Bo's own advance is not Rental 579's to deduct
+        self.assertEqual(moved["net"], -1000.0)
+
+    def test_storno_of_a_final_invoice_reverses_the_deduction_once(self):
+        adv = self.advance("YB-RE-2026-00002", self.a.id)
+        out = self.issue(self.final(self.a.id, lines=self.SERVICE))
+        self.assertEqual(out["net"], 2000.0)
+        with mock.patch.object(F, "invoice_pdf", return_value=b"%PDF"), mock.patch.object(F, "business_date", return_value=date(2026, 10, 31)):
+            st = F.cancel_invoice(out["id"], "Falscher Zeitraum", self.fin, self.db)["storno"]
+        self.assertEqual((st["net"], st["vat"], st["gross"]), (-2000.0, -380.0, -2380.0))
+        self.assertEqual([(l["qty"], l["amount"]) for l in st["lines"] if l.get("source") == "advance_deduction"], [(1.0, 1000.0)])
+        # the cancelled final invoice frees the advance for the corrected one
+        self.assertEqual(self.deducted(F._apply_advance_deductions(self.db, self.final(self.a.id), [])), [adv.id])
 
 
 if __name__ == "__main__":

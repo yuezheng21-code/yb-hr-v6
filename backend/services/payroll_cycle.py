@@ -60,6 +60,9 @@ def is_salaried(e: Employee) -> bool:
 
 
 LIVE_CONTRACTS = ("active", "amended", "ended")
+# the versions that pay a day: an 'amended' row was replaced by its new version (same start) and never pays a day nor
+# keeps a pay switch due; a contract signed ahead is 'active' with pay_switch_pending until the HR job switches it
+EFFECTIVE_CONTRACTS = ("active", "ended")
 
 
 class DayPay:
@@ -67,11 +70,12 @@ class DayPay:
     § 17 BBiG), "salary" (fixed monthly salary) or "hourly". Without any training contract every day follows the current
     pay model. Otherwise each day follows the contract of that day: before a training by the hour (an Aushilfe whose pay
     was switched to the allowance on the training start; while that switch is still due, the current pay model), after it
-    the current pay model (the Übernahme; by the hour while its switch back to hourly is still due)."""
+    the current pay model (the Übernahme; by the hour while its switch back to hourly is still due). Only the effective
+    versions count (EFFECTIVE_CONTRACTS), never the 'amended' ones."""
 
     def __init__(self, db: Session, e: Employee):
         self.contracts = db.scalars(select(EmployeeContract).where(
-            EmployeeContract.employee_id == e.id, EmployeeContract.status.in_(LIVE_CONTRACTS),
+            EmployeeContract.employee_id == e.id, EmployeeContract.status.in_(EFFECTIVE_CONTRACTS),
         ).order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc())).all()
         self.trainings = [c for c in self.contracts if c.contract_type == "ausbildung"]
         self.training = bool(self.trainings)

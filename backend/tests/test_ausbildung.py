@@ -438,5 +438,118 @@ class AusbildungTests(unittest.TestCase):
         self.assertEqual((c.tarif_bound, c.tariff_name), (True, "TV Ausbildung Logistik NRW"))
         self.assertNotIn("mav", {i["key"] for i in A.checklist(self.db, c, self.azubi, TODAY)})
 
+    # ── r7b: an amended version never pays a day nor keeps a pay switch due ──
+    def versions(self, emp):
+        return [(c.contract_no, c.status, bool(c.pay_switch_pending)) for c in self.db.scalars(
+            select(EmployeeContract).where(EmployeeContract.employee_id == emp.id).order_by(EmployeeContract.id))]
+
+    def test_training_amended_before_its_start_keeps_the_aushilfe_days_hourly(self):
+        self.payroll()
+        self.aushilfe(self.worker)
+        r = self.create(self.worker, start_date=date(2027, 1, 15), end_date=date(2030, 1, 14), allowance_by_year=[764, 902, 1031])
+        PR.amend_contract(r["id"], PR.AmendIn(effective_date=TODAY, change_summary="Ausbilder", trainer_username="adm"),
+                          self.admin, self.db)
+        self.assertEqual(self.versions(self.worker)[1:], [(r["contract_no"], "amended", False),
+                                                          (f"{r['contract_no']}-N1", "active", True)])
+        self.on(date(2027, 1, 15))
+        self.assertEqual(PR.apply_due_contract_pay(self.db), 1)
+        for d in (4, 5, 6, 7, 8, 11, 12, 13, 14):   # 72 h as an Aushilfe before the training
+            self.ts(self.worker, date(2027, 1, d))
+        self.on(date(2027, 2, 2))
+        F.generate_payslips("2027-01", self.fin, self.db)
+        self.assertEqual(self.earnings(self.worker, "2027-01"),
+                         [("Ausbildungsvergütung (anteilig 17/30 Tage, § 18 BBiG)", 432.93), ("Grundlohn W1", 1008.0)])
+        self.assertEqual(P.target_hours(self.db, self.worker, "2027-01")["salary_soll"], 0.0)
+
+    def test_uebernahme_amended_before_its_start_is_not_paid_twice(self):
+        self.payroll()
+        self.create(self.azubi)
+        self.on(date(2029, 7, 10))
+        r = PR.create_contract(self.azubi.id, PR.ContractIn(contract_type="unbefristet", start_date=date(2029, 8, 1), hourly_rate=17.31,
+                                                            position="Lagerist", status="active"), self.admin, self.db)
+        PR.amend_contract(r["id"], PR.AmendIn(effective_date=date(2029, 7, 10), change_summary="Position", position="Teamleiter"),
+                          self.admin, self.db)
+        old = self.db.get(EmployeeContract, r["id"])
+        self.assertEqual((old.status, old.pay_switch_pending), ("amended", False))
+        old.pay_switch_pending = True   # as stored before this fix: DayPay still ignores the amended version
+        self.db.commit()
+        self.on(date(2029, 8, 1))
+        self.assertEqual(PR.apply_due_contract_pay(self.db), 1)
+        F.update_pay_model(self.azubi.id, F.PayModelIn(pay_type="salary", monthly_salary=3000, weekly_hours=40, workdays_per_week=5),
+                           self.admin, self.db)
+        for d in (3, 4, 5, 6, 7):
+            self.ts(self.azubi, date(2029, 9, d), rate=17.31)
+        self.on(date(2029, 10, 2))
+        F.generate_payslips("2029-09", self.fin, self.db)
+        self.assertEqual(self.earnings(self.azubi, "2029-09"), [("Festgehalt", 3000.0)])
+
+    # ── r7b: a contract saved before the entry-year rule can still be amended ──
+    def test_legacy_training_contract_with_another_entry_year_can_be_amended(self):
+        legacy = EmployeeContract(employee_id=self.azubi.id, contract_no="AV-L", contract_type="ausbildung", start_date=date(2027, 8, 1),
+                                  end_date=date(2030, 7, 31), training_months=36, entry_year=2026, allowance_by_year="[764, 902, 1031]",
+                                  monthly_allowance=764, weekly_hours=40, workdays_per_week=5, training_occupation="Fachkraft für Lagerlogistik",
+                                  trainer_username="ausbilder", trainer_aevo=True, probation_end=date(2027, 11, 30), vacation_days=24,
+                                  hourly_rate=4.41, school_days_per_week=1.5, status="active")
+        self.db.add(legacy)
+        self.db.commit()
+        r = PR.amend_contract(legacy.id, PR.AmendIn(effective_date=TODAY, change_summary="Ausbilder", trainer_username="adm"),
+                              self.admin, self.db)
+        self.assertEqual((r["entry_year"], r["trainer_username"]), (2026, "adm"))   # kept, with a warning
+        self.assertTrue(any("入学年份 2026" in w and "§ 17 Abs. 2 BBiG" in w for w in r["warnings"]))
+        # the credited months are part of the amendment: the entry year is re-derived and the rule applies again
+        r = PR.amend_contract(r["id"], PR.AmendIn(effective_date=TODAY, change_summary="Anrechnung", credited_months=0),
+                              self.admin, self.db)
+        self.assertEqual(r["entry_year"], 2027)
+        self.assertFalse(any("入学年份 2026" in w for w in r["warnings"]))
+        r = PR.amend_contract(r["id"], PR.AmendIn(effective_date=TODAY, change_summary="Ausbilder", trainer_username="ausbilder"),
+                              self.admin, self.db)
+        self.assertEqual(r["entry_year"], 2027)
+        self.assertFalse(any("入学年份" in w for w in r["warnings"]))
+
+    # ── r7b: LODAS / Lohn-CSV decide per day like the payslip ──
+    def test_lodas_rows_pay_each_day_under_its_own_contract_like_the_payslip(self):
+        self.payroll()
+        self.aushilfe(self.worker)
+        self.create(self.worker, start_date=date(2026, 9, 15), end_date=date(2029, 9, 14))
+        for d in (1, 2, 3, 4, 7, 8, 9, 10, 11, 14):   # 80 h at 12 € before the training: 960 + MiLoG 152
+            self.ts(self.worker, date(2026, 9, d), rate=12.0)
+        for d in (15, 16, 17):
+            self.ts(self.worker, date(2026, 9, d), rate=4.41)
+        F.generate_payslips("2026-09", self.fin, self.db)
+        self.assertEqual(self.earnings(self.worker, "2026-09")[1:], [("Grundlohn W1", 960.0), ("Mindestlohn-Differenz (MiLoG)", 152.0)])
+        rows, missing = F._payroll_rows(self.db, "2026-09")
+        self.assertEqual([(r["emp_no"], r["hours"], r["bonus"], r["gross"]) for r in rows + missing], [("W1", 80.0, 152.0, 1112.0)])
+        # Übernahme by the hour: the late July training days export no hours, the August hours do
+        self.create(self.azubi)
+        self.on(date(2029, 7, 10))
+        PR.create_contract(self.azubi.id, PR.ContractIn(contract_type="unbefristet", start_date=date(2029, 8, 1), hourly_rate=15.0,
+                                                        status="active"), self.admin, self.db)
+        for d in (23, 24, 25, 26, 27, 30, 31):
+            self.ts(self.azubi, date(2029, 7, d), rate=5.64)
+        self.on(date(2029, 8, 1))
+        PR.apply_due_contract_pay(self.db)
+        for d in (1, 2, 3):
+            self.ts(self.azubi, date(2029, 8, d), rate=15.0)
+        F.generate_payslips("2029-08", self.fin, self.db)
+        self.assertEqual(self.earnings(self.azubi, "2029-08"), [("Grundlohn W1", 360.0)])
+        rows, missing = F._payroll_rows(self.db, "2029-08")
+        self.assertEqual([(r["emp_no"], r["hours"], r["bonus"], r["gross"]) for r in rows + missing if r["emp_no"] == "A1"],
+                         [("A1", 24.0, 0.0, 360.0)])
+
+    # ── r7b: UI — training years counted from the first one of the contract, full-time hours editable ──
+    def test_ui_labels_allowances_from_the_first_training_year_and_shows_the_full_time_setting(self):
+        import re
+        from pathlib import Path
+        src = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages"
+        page = (src / "Ausbildung.jsx").read_text(encoding="utf-8")
+        self.assertFalse("第 ${i + 1} 年" in page, "allowances labelled from year 1 instead of first_training_year")
+        self.assertTrue("第 ${(r.first_training_year || 1) + i} 年" in page)
+        settings = (src / "admin" / "Settings.jsx").read_text(encoding="utf-8")
+        self.assertRegex(settings, re.compile(r"\['ausbildung_fulltime_hours', '[^']+', 'h'\]"))
+        r = self.create(self.azubi, start_date=date(2026, 8, 1), end_date=date(2028, 7, 31), training_months=24, credited_months=12,
+                        allowance_by_year=[805, 921])
+        c = self.db.get(EmployeeContract, r["id"])
+        self.assertEqual(A.summary(self.db, c, self.azubi, TODAY)["first_training_year"], 2)
+
 if __name__ == "__main__":
     unittest.main()

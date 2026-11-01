@@ -199,7 +199,7 @@ function Row({ r, canWrite, open, onToggle, onModal, onReport, onSync, onPlan, o
             {canWrite && <button className="mz-btn mz-btn-s" onClick={onGenerate}>生成培训合同 Muster</button>}
             {canWrite && <button className="mz-btn mz-btn-s" onClick={onFile}>打开人事档案</button>}
           </div>
-          <div className="mz-muted" style={{ marginTop: 6 }}>津贴：{r.allowance_by_year.length ? r.allowance_by_year.map((v, i) => `第 ${i + 1} 年 ${eur(v)}`).join(' · ') : '—'}
+          <div className="mz-muted" style={{ marginTop: 6 }}>津贴：{r.allowance_by_year.length ? r.allowance_by_year.map((v, i) => `第 ${(r.first_training_year || 1) + i} 年 ${eur(v)}`).join(' · ') : '—'}
             {r.minimum_by_year && `（法定最低 ${r.minimum_by_year.map(eur).join(' / ')}）`}。工资单按培训年自动取对应金额（Ausbildungsvergütung），不算最低工资差额。</div>
         </td></tr>
       )}

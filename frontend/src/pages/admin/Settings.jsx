@@ -78,6 +78,7 @@ const GROUPS = [
     ['auto_break_policy', '打卡未记录休息时：statutory = 按法定最低休息计；recorded = 按实际打卡', 'text'],
     ['zeitkonto_max_positive', '时间账户上限', 'h'],
     ['zeitkonto_max_negative', '时间账户下限', 'h'],
+    ['ausbildung_fulltime_hours', '学徒全日制每周培训时间（含职业学校；低于它算 Teilzeitausbildung，§ 7a BBiG，20–48）', 'h'],
   ] },
   { title: '安全', items: [
     ['session_timeout_minutes', '会话超时', '分钟'],

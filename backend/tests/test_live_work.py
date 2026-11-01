@@ -205,6 +205,52 @@ class LiveWorkTests(unittest.TestCase):
         self.db.refresh(row)
         self.assertEqual(row.status, "done")
 
+    def test_wms_job_gets_the_package_only_when_exactly_one_is_active(self):
+        """Regression: WMS jobs never got a work_package_id, so at a site with several packages every minimum-volume
+        shortfall stayed blocked. A pushed job gets the warehouse's one active package valid that day (of the client,
+        when the source names one); with none, several or a paused one besides, it stays unlinked (never a guess)."""
+        from backend.models.operation import IngestSource
+        from backend.routers.operations import _hash_key
+        src = IngestSource(name="Segen WMS", system="wms", key_prefix="k", key_hash=_hash_key("wms-key-123"),
+                           default_warehouse="W1", enabled=True, scopes="ops:write")
+        self.db.add(src)
+        self.db.commit()
+        refs = iter(range(1, 100))
+
+        def push():
+            """A new WMS job pushed now; its package."""
+            ref = f"wms:W1:wave:{next(refs)}"
+            self.assertEqual(wj.ingest_jobs({"jobs": [{"external_ref": ref, "title": "波次拣货", "unit": "件"}]}, "wms-key-123", self.db)["created"], 1)
+            return self.db.scalar(select(WorkJob).where(WorkJob.external_ref == ref)).work_package_id
+
+        self.assertIsNone(push())   # no package at the site
+        a = self._package("WP-A", "W1", [])
+        later = self._package("WP-LATER", "W1", [])
+        later.effective_from = FROZEN_DAY + timedelta(days=1)   # not valid today
+        elsewhere = self._package("WP-W2", "W2", [])
+        self.db.commit()
+        self.assertIsNone(push())   # draft packages only: none is active
+        a.status = later.status = elsewhere.status = "active"
+        self.db.commit()
+        self.assertEqual(push(), a.id)   # WP-LATER starts tomorrow, WP-W2 is another site
+        # an existing job keeps its link (a push never moves it)
+        b = self._package("WP-B", "W1", [])
+        b.status = "active"
+        self.db.commit()
+        first = self.db.scalar(select(WorkJob).where(WorkJob.work_package_id == a.id))
+        wj.ingest_jobs({"jobs": [{"external_ref": first.external_ref, "title": "波次 改", "unit": "件", "done_qty": 5}]}, "wms-key-123", self.db)
+        self.db.refresh(first)
+        self.assertEqual(first.work_package_id, a.id)
+        self.assertIsNone(push())   # two active packages: the site manager links it in 现场派工
+        src.default_client = "Kunde WP-B"   # the source names the client: its one package
+        self.db.commit()
+        self.assertEqual(push(), b.id)
+        b.status = "paused"   # a paused package at the site besides the active one: ambiguous
+        self.db.commit()
+        src.default_client = None
+        self.db.commit()
+        self.assertIsNone(push())
+
 
     def _problem_monitor_scenario(self) -> dict:
         """A job 3 hours into its 120-minute limit, Ben idle for 40 minutes: findings, escalation,

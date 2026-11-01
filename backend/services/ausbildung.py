@@ -321,14 +321,21 @@ def check_contract(db: Session, body, employee_id: Optional[int] = None) -> tupl
     origin, first = training_origin(probe), first_year(probe)
     entry = int(g("entry_year") or origin.year)
     _need(start.year - 4 <= entry <= start.year, f"入学年份 {entry} 不对：不能晚于合同开始年份 {start.year}，也不能早于 {start.year - 4}")
+    # an amendment that leaves start and credited months alone keeps the stored entry year (keep_entry_year), also on a
+    # contract saved before this rule: checked against its own row with a warning instead of blocking every amendment
+    kept = bool(g("keep_entry_year")) and entry != origin.year
+    if kept:
+        warnings.append(f"入学年份 {entry} 和培训开始年份 {origin.year} 不同（这份合同是在入学年份规则之前保存的）：这次修订沿用原来的"
+                        f"入学年份，最低津贴仍按 {entry} 年入学检查。法定最低津贴按培训开始那一年算（§ 17 Abs. 2 BBiG），请核对；"
+                        "需要更正的请联系管理员：修订时一并提交「已完成 / 已认可的培训月数」（没有就填 0），系统会重新推算入学年份")
     if not credited:
         # § 17 Abs. 2 BBiG: the minimum of the year the training begins — an earlier row only with credited training
-        _need(entry == start.year,
+        _need(kept or entry == start.year,
               f"入学年份 {entry} 和合同开始年份 {start.year} 不同：法定最低津贴按培训开始那一年算（§ 17 Abs. 2 BBiG）。"
               f"之前已在别的企业培训过（换培训企业）或 IHK 认可了缩短（§§ 7, 8 BBiG）的，请填「已完成 / 已认可的培训月数」，"
               f"系统会往前推算入学年份；否则入学年份就是 {start.year}")
     else:
-        _need(entry == origin.year,
+        _need(kept or entry == origin.year,
               f"入学年份 {entry} 和已完成的 {credited} 个月对不上：{start:%d.%m.%Y} 往前 {credited} 个月 = {origin:%m/%Y} 开始培训，"
               f"入学年份应为 {origin.year}")
         warnings.append(f"已完成 / 已认可 {credited} 个月（§§ 7, 8 BBiG）：培训从 {origin:%m/%Y} 算起，这份合同从第 {first} 培训年开始，"

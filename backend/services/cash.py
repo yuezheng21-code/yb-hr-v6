@@ -172,9 +172,12 @@ def book_document(db: Session, box_id: int, doc: FinanceDocument, entry_date: da
             def name(eid: Optional[int]) -> str:
                 e = db.get(LegalEntity, eid) if eid else None
                 return (e.short_name or e.name) if e else (f"#{eid}" if eid else "未指定公司")
+            # a voucher recorded before vouchers had a company can no longer get one: say how it can still be paid
+            way_out = ("请选这家公司的现金箱；还没有的话，到「现金账」给这家公司建一个现金箱，或改用银行转账" if doc.entity_id else
+                       "草稿请先在凭证里选公司；已登记的凭证（多半是凭证还不分公司时登记的）不能再改公司，只能从不选公司的现金箱收付："
+                       "到「现金账」新建一个不选公司的现金箱。这张凭证和这笔现金在 DATEV 检查里都列在「未指定公司」，请交给税务师手工记到对的公司")
             raise HTTPException(400, f"现金箱「{box.name}」属于「{name(box.entity_id)}」，这张凭证属于「{name(doc.entity_id)}」："
-                                     "每家公司的现金账只能记自己的收付，否则 DATEV 会记到别的公司。"
-                                     "请选这家公司的现金箱；还没有的话，到「现金账」给这家公司建一个现金箱，或改用银行转账")
+                                     f"每家公司的现金账只能记自己的收付，否则 DATEV 会记到别的公司。{way_out}")
     if doc.direction == "receivable":
         return book(db, box, entry_date=entry_date, direction="in", amount=doc.gross, category="document_receipt",
                     description=f"{doc.document_no or ''} {doc.party_name}".strip(), counterparty=doc.party_name,
