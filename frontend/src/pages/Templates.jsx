@@ -70,7 +70,7 @@ export default function Templates({ token, user }) {
     <div className="mz">
       <div className="mz-head">
         <div><div className="mz-title">文书模板</div>
-          <div className="mz-sub">劳动合同、补充协议、Abmahnung、解约通知、工作证明。HR 选员工即可自动填入档案信息，只需补填少量字段。</div></div>
+          <div className="mz-sub">劳动合同、补充协议、Abmahnung、解约通知、工作证明。HR 选员工即可自动填入档案信息，只需补填少量字段；在生成抽屉里可下载 Word / PDF，或一键「生成并发邮件」「生成并建信函」（解约、警告默认要亲笔签名原件）。</div></div>
         <div className="mz-actions">{canWrite && <button className="mz-btn mz-btn-p" onClick={() => pick('new')}>新建模板</button>}</div>
       </div>
 

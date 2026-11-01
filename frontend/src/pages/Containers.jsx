@@ -7,6 +7,7 @@ import { Modal } from '../components/Modal.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 import CameraScanButton from '../components/CameraScanButton.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 
 function parseWorkerCount(worker_ids) {
   if (!worker_ids) return 0;
@@ -97,8 +98,35 @@ export default function Containers({ token, user }) {
     setForm({ ...form, worker_ids: ids });
   };
 
+  // 流程块：每一步的条数来自当前日期范围加载的记录（状态 + 作业日期 + 是否拆分）
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const pending = containers.filter(c => c.approval_status === 'pending');
+  const booked = pending.filter(c => c.work_date > todayStr).length;          // 预约了、柜子还没到
+  const working = pending.length - booked;                                     // 到港 / 卸柜中，还没点「完成」
+  const toCheck = containers.filter(c => c.approval_status === 'wh_approved' && !c.is_split_to_timesheet).length;
+  const split = containers.filter(c => c.is_split_to_timesheet).length;
+  const rejected = containers.filter(c => c.approval_status === 'rejected').length;
+  const noVideo = containers.filter(c => c.approval_status !== 'pending' && !c.video_recorded).length;
+  const steps = [
+    { label: '预约', sub: containers.length ? `${containers.length} 条记录${booked ? ` · ${booked} 条待到港` : ''}` : '还没有记录', n: booked, state: containers.length ? (booked ? 'cur' : 'done') : 'cur', onClick: canEdit ? () => setAddModal(true) : undefined,
+      help: '柜子约好了就点右上「+ 新建卸柜记录」：柜号（可点相机扫）、柜型、装 / 卸、仓库代码、作业日期、封条号、客收和组薪，勾上参加的工人。' },
+    { label: '到港', sub: working ? `${working} 条已到作业日` : '', state: working ? 'cur' : containers.length ? 'done' : 'todo',
+      help: '车到了先对柜号和封条号，和记录不一致的在备注里写清楚并拍照；开始时间按实际改。' },
+    { label: '卸柜', sub: working ? `${working} 条进行中` : '', n: working, state: working ? 'cur' : containers.length ? 'done' : 'todo',
+      help: '卸完点该行「完成」：填结束时间，确认已录像（没录像的要在备注说明原因）。完成后状态变「仓库已确认」。' },
+    { label: '核对', sub: toCheck ? `${toCheck} 条待拆分` : rejected ? `${rejected} 条被拒` : '', n: toCheck, state: rejected ? 'bad' : toCheck ? 'cur' : containers.length ? 'done' : 'todo',
+      help: '核对工人名单、总小时和组薪，没问题点该行「拆分」：组薪按人拆成工时记录，自动进「工时记录」走仓库 / 财务审批。被拒的先改记录再重新完成。' },
+    { label: '结算', sub: split ? `${split} 条已拆分` : '', state: split ? 'done' : 'todo',
+      help: '拆分出的工时在「工时记录」审批到「已过账」后进工资和员工结算；客收进「结算 › 项目」和「甲方账单」。' },
+  ];
+
   return (
     <div>
+      {!loading && (
+        <ProcessGuide title="卸柜记录的流程" page="卸柜记录" path="/containers" token={token} steps={steps} jamAt={8}
+          facts={{ 记录: containers.length, 待到港: booked, 进行中: working, 待拆分: toCheck, 已拆分: split, 未录像: noVideo }}
+          warnings={[rejected ? `${rejected} 条被拒，改好后重新点「完成」` : '', noVideo ? `${noVideo} 条完成的卸柜没有录像，出争议时没有证据` : ''].filter(Boolean)} />
+      )}
       <div className="ab">
         <div className="ml">
           {canEdit && <button className="b bga" onClick={() => setAddModal(true)}>{t('ct.add')}</button>}

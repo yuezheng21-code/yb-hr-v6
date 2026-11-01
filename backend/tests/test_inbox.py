@@ -75,7 +75,7 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(g["flows_mine"]["count"], 1)
         item = g["flows_mine"]["items"][0]
         self.assertIn("Q4 仓储服务价格调整", item["title"])
-        self.assertEqual((item["sev"], item["href"], item["kind"]), ("bad", "/admin-flows", "flow"))   # high priority → red
+        self.assertEqual((item["sev"], item["href"], item["kind"]), ("bad", f"/admin-flows?open={self.flow['id']}", "flow"))   # high priority → red; the link opens that request
         self.assertIn("财务确认", item["sub"])
         self.assertEqual(g["flows_requested"]["count"], 0)
         self.assertEqual(g["tickets_mine"]["count"], 1)

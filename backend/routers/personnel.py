@@ -33,7 +33,7 @@ from backend.models.personnel import (
 from backend.models.audit_log import AuditLog
 from backend.services.labor_law import minimum_wage_floor, public_holidays
 from backend.services import settings_store
-from backend.services.doc_render import fields_of, build_context, fill, to_html, to_docx, AUTO_FIELDS
+from backend.services.doc_render import fields_of, build_context, fill, to_html, to_docx, to_pdf, AUTO_FIELDS
 from backend.services.file_store import store_upload, store_bytes, file_response, blob_meta
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.performance import compute_performance
@@ -1283,18 +1283,28 @@ def update_template(tpl_id: int, body: TemplateUpdate, user: User = Depends(get_
     return _tpl_dict(t)
 
 
+def _employee_email(db: Session, emp: Employee) -> Optional[str]:
+    """E-mail from the employee record, else from the linked login account."""
+    if emp.email:
+        return emp.email
+    if emp.user_id:
+        u = db.get(User, emp.user_id)
+        return u.email if u is not None else None
+    return None
+
+
 class RenderIn(BaseModel):
     employee_id: int
     contract_id: Optional[int] = None
     values: dict = {}
-    mode: str = "preview"  # preview / save / docx
+    mode: str = "preview"  # preview / docx / pdf (download) / save / save_pdf (store into the employee's documents)
     title: Optional[str] = None
     event_id: Optional[int] = None
 
 
 @router.post("/templates/{tpl_id}/render")
 def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """按模板为员工生成文书：preview 返回 HTML；docx 直接下载；save 生成 DOCX 存入员工档案。"""
+    """按模板为员工生成文书：preview 返回 HTML；docx / pdf 直接下载；save / save_pdf 生成 DOCX / PDF 存入员工档案。"""
     _hr(user)
     t = db.get(DocTemplate, tpl_id)
     if t is None:
@@ -1306,7 +1316,8 @@ def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_curren
             .order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc())))
     if contract is not None and contract.employee_id != emp.id:
         raise HTTPException(400, "合同不属于该员工")
-    ctx = build_context(emp, contract, settings_store.get_all())
+    settings = settings_store.get_all()
+    ctx = build_context(emp, contract, settings)
     values = {k: str(v) for k, v in (body.values or {}).items() if v not in (None, "")}
     warnings: list[str] = []
     if t.code == "EINSATZ_KURZFRISTIG":
@@ -1329,14 +1340,20 @@ def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_curren
     if body.mode == "preview":
         return {"html": to_html(text), "missing": missing, "title": title, "warnings": warnings,
                 "fields": [{**f, "value": values.get(f["key"]) or ctx.get(f["key"], "")} for f in fields_of(t.body)]}
-    data = to_docx(text, title)
-    fname = f"{t.code}_{emp.emp_no}_{business_date():%Y%m%d}.docx"
-    if body.mode == "docx":
-        return Response(content=data, media_type=DOCX_MIME,
+    if body.mode not in ("docx", "pdf", "save", "save_pdf"):
+        raise HTTPException(400, "mode 只能是 preview / docx / pdf / save / save_pdf")
+    as_pdf = body.mode in ("pdf", "save_pdf")
+    if as_pdf:
+        data = to_pdf(text, title, letterhead={"name": settings.get("company_name"), "address": settings.get("company_address"),
+                                               "register": settings.get("company_register")})
+        mime = "application/pdf"
+    else:
+        data, mime = to_docx(text, title), DOCX_MIME
+    fname = f"{t.code}_{emp.emp_no}_{business_date():%Y%m%d}.{'pdf' if as_pdf else 'docx'}"
+    if body.mode in ("docx", "pdf"):
+        return Response(content=data, media_type=mime,
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}",
                                  "Cache-Control": "private, no-store"})
-    if body.mode != "save":
-        raise HTTPException(400, "mode 只能是 preview / docx / save")
     require_permission(user, "employees.write")
     if missing:
         raise HTTPException(400, f"还有未填写的字段：{', '.join(missing)}")
@@ -1355,7 +1372,11 @@ def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_curren
     if not event_id:
         _event(db, emp, "document", f"生成文书：{title}", user, details={"template": t.code, "version": t.version, "document_id": doc.id})
     db.commit()
-    return _doc_dict(doc, blob)
+    out = _doc_dict(doc, blob)
+    if body.mode == "save_pdf":  # one-click flows need the document ref + where to send it
+        out.update({"document_id": doc.id, "filename": blob.filename, "title": title, "employee_email": _employee_email(db, emp),
+                    "employee_name": emp.name, "employee_address": emp.address})
+    return out
 
 
 # ═════════════════════════════════════════════════════════════════════

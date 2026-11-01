@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
@@ -59,6 +60,17 @@ function Obligations({ token, meta, toast }) {
   const [open, setOpen] = useState(null);
   const load = () => api(`${A}/obligations?${new URLSearchParams({ ...(cat && { category: cat }), ...(dept && { dept }) })}`, { token }).then(setData).catch(e => toast(e.message, 'err'));
   useEffect(() => { load(); }, [cat, dept]); // eslint-disable-line react-hooks/exhaustive-deps
+  // deep link from 待办中心: ?open=<obligation id> scrolls to that row and opens it once the list has loaded
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    const id = Number(params.get('open'));
+    if (!id || !data) return;
+    const next = new URLSearchParams(params); next.delete('open'); setParams(next, { replace: true });
+    const row = (data.rows || []).find(r => r.id === id);
+    if (!row) { toast('这条必须项不在当前列表里', 'err'); return; }
+    setOpen(row);
+    setTimeout(() => document.getElementById(`ob-${id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 0);
+  }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
   const groups = useMemo(() => {
     const g = {};
     (data?.rows || []).forEach(r => { (g[r.category] = g[r.category] || []).push(r); });
@@ -100,7 +112,7 @@ function Obligations({ token, meta, toast }) {
           <div className="mz-scroll"><table className="ws-t" style={{ width: '100%' }}>
             <thead><tr><th>必须项</th><th>频率</th><th>负责</th><th>下次到期</th><th>对接</th><th>状态</th><th /></tr></thead>
             <tbody>{rows.map(r => (
-              <tr key={r.id} style={r.status === 'na' ? { opacity: 0.5 } : undefined}>
+              <tr key={r.id} id={`ob-${r.id}`} style={r.status === 'na' ? { opacity: 0.5 } : undefined}>
                 <td>{r.title}<div className="mz-muted" style={{ fontSize: 12 }}>{r.legal_basis}</div></td>
                 <td>{r.frequency_label}</td><td>{r.owner_label}</td>
                 <td style={{ color: r.days_left != null && r.days_left < 0 ? 'var(--rd)' : r.days_left != null && r.days_left <= 14 ? 'var(--am, #c98a1b)' : undefined }}>

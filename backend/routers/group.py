@@ -31,7 +31,8 @@ from backend.models.user import User
 from backend.services import group as G
 from backend.services import settings_store
 from backend.services.access import business_date, require_global_roles
-from backend.services.doc_render import fields_of, fill, fmt_value, to_docx, to_html
+from backend.services.doc_render import fields_of, fill, fmt_value, to_docx, to_html, to_pdf
+from backend.services.file_store import store_bytes
 
 router = APIRouter(prefix="/api/v1/group", tags=["group"])
 READ = {"admin", "fin", "hr", "mgr", "ceo", "chair", "operations_director"}
@@ -237,7 +238,7 @@ class RenderIn(BaseModel):
     counterparty_entity_id: Optional[int] = None
     customer_id: Optional[int] = None
     values: dict = Field(default_factory=dict)
-    mode: str = Field("preview", pattern=r"^(preview|docx)$")
+    mode: str = Field("preview", pattern=r"^(preview|docx|pdf|save_pdf)$")  # pdf: download · save_pdf: store as a file for mail / letters
 
 
 @router.post("/templates/{code}/render")
@@ -250,13 +251,16 @@ def render(code: str, body: RenderIn, user: User = Depends(get_current_user), db
     if e is None:
         raise HTTPException(404, "我方公司不存在")
     ctx = {"today": fmt_value(business_date()), **_entity_ctx("entity", e)}
+    counterparty = None  # LegalEntity | Customer | None — who receives the document
     if body.counterparty_entity_id:
         other = db.get(LegalEntity, body.counterparty_entity_id)
         if other is None or other.id == e.id:
             raise HTTPException(400, "对方公司无效")
         ctx.update(_entity_ctx("counterparty", other))
+        counterparty = other
     elif body.customer_id:
-        ctx.update(_customer_ctx(db.get(Customer, body.customer_id)))
+        counterparty = db.get(Customer, body.customer_id)
+        ctx.update(_customer_ctx(counterparty))
     s = settings_store.get_all()
     ctx.setdefault("company.name", s.get("company_name", ""))
     values = {k: str(v) for k, v in (body.values or {}).items() if v not in (None, "")}
@@ -267,10 +271,23 @@ def render(code: str, body: RenderIn, user: User = Depends(get_current_user), db
                 "fields": [{**f, "value": values.get(f["key"]) or ctx.get(f["key"], "")} for f in fields_of(t.body)]}
     if missing:
         raise HTTPException(400, f"还有未填写的字段：{', '.join(missing)}")
-    data = to_docx(text, title)
-    fname = f"{t.code}_{e.code}_{business_date():%Y%m%d}.docx"
+    as_pdf = body.mode in ("pdf", "save_pdf")
+    if as_pdf:
+        data = to_pdf(text, title, letterhead={"name": e.name, "address": e.address, "register": e.register, "vat_id": e.vat_id})
+        mime = "application/pdf"
+    else:
+        data, mime = to_docx(text, title), DOCX_MIME
+    fname = f"{t.code}_{e.code}_{business_date():%Y%m%d}.{'pdf' if as_pdf else 'docx'}"
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="group_template_rendered", target_table="doc_templates",
-                    target_id=str(t.id), detail=f"{t.code} {e.code} → {body.counterparty_entity_id or body.customer_id or '-'}"))
+                    target_id=str(t.id), detail=f"{t.code} {e.code} → {body.counterparty_entity_id or body.customer_id or '-'} ({fname[-4:]})"))
+    if body.mode == "save_pdf":
+        # no document archive for group letters: keep the PDF as a file blob the mail / letter page attaches as file:<id>
+        blob = store_bytes(db, data, fname, mime, user.display_name or user.username)
+        db.commit()
+        return {"file_id": blob.id, "filename": blob.filename, "title": title,
+                "counterparty_name": counterparty.name if counterparty is not None else None,
+                "counterparty_address": (counterparty.address or None) if counterparty is not None else None,
+                "counterparty_email": (counterparty.email or None) if counterparty is not None else None}
     db.commit()
-    return Response(content=data, media_type=DOCX_MIME,
+    return Response(content=data, media_type=mime,
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}", "Cache-Control": "private, no-store"})

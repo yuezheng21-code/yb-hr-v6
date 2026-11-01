@@ -1,12 +1,15 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 import { Modal } from '../components/Modal.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 
 export default function Schedules({ token, user }) {
+  const navigate = useNavigate();
   const [zk, setZK] = useState([]);
   const [loading, setLoading] = useState(true);
   const [sel, setSel] = useState(null);
@@ -66,8 +69,29 @@ export default function Schedules({ token, user }) {
   const limits = zk[0] || {};
   const selRow = zk.find(z => z.employee_id === sel);
 
+  // 流程块：每一步的数字来自时间账户汇总（本年已入账工时 vs 合同工时），不是另外存的状态
+  const nStatus = s => zk.filter(z => z.zk_status === s).length;
+  const noContract = zk.filter(z => z.needs_contract_review).length;   // the server flags people without contract hours (salaried staff are not flagged)
+  const worked = zk.filter(z => z.total_hours > 0).length;
+  const nArbzg = nStatus('arbzg'), nOver = nStatus('over'), nWarn = nStatus('warn'), nMinus = nStatus('minus');
+  const steps = [
+    { label: '排班', sub: zk.length ? `${zk.length} 名自有员工` : '没有自有员工', state: zk.length ? 'done' : 'cur', onClick: () => navigate('/site-dispatch'),
+      help: '排班在「现场派工」做：按仓库和日期把人排到班次 / 作业任务上。这里看的是排班执行之后每个人的时间账户（Zeitkonto）。' },
+    { label: '发布', sub: noContract ? `${noContract} 人没有合同工时` : '合同工时齐全', n: noContract, state: noContract ? 'bad' : zk.length ? 'done' : 'todo', onClick: () => navigate('/employees'),
+      help: '发布前每个人的合同里要有每周工时和每周工作天数（「员工」→ 打开该员工 → 合同），否则账户算不出应出勤、Plus / Minus 都不准。排好后在「现场派工」发布，工人手机上就能看到。' },
+    { label: '执行', sub: worked ? `${worked} 人本年有已入账工时` : '还没有已入账工时', n: nArbzg, state: nArbzg ? 'bad' : worked ? 'done' : 'todo', onClick: () => navigate('/timesheets'),
+      help: '工人打卡 → 「工时记录」审批到「已过账」，账户才会变。红色「违规」行是某天超过 10 小时（§ 3 ArbZG）：到「工时记录」点「ArbZG 检查」处理，并和组长说清楚不能再排。' },
+    { label: 'Zeitkonto 结转', sub: nOver + nWarn + nMinus ? `超上限 ${nOver} · 预警 ${nWarn} · 亏时 ${nMinus}` : '都在上下限之内', n: nOver + nWarn + nMinus, state: nOver ? 'bad' : nWarn + nMinus ? 'cur' : zk.length ? 'done' : 'todo',
+      help: '超上限 / 预警的行点该行「安排补休」填补休小时，12 个月内必须结清；亏时的核对排班和合同工时。固定月薪员工的余额由「工资月」锁定时自动记账，不用手工填。' },
+  ];
+
   return (
     <div>
+      {!loading && (
+        <ProcessGuide title="排班 / 时间账户的流程" page="排班 / Zeitkonto" path="/schedules" token={token} steps={steps} jamAt={5}
+          facts={{ 自有员工: zk.length, 超上限: nOver, 预警: nWarn, 亏时: nMinus, ArbZG违规: nArbzg, 没有合同工时: noContract }}
+          warnings={alerts.slice(0, 8).map(z => `${z.employee_name}：${z.zk_label}`)} />
+      )}
       {alerts.length > 0 && (
         <div style={{ marginBottom: 12 }}>
           {alerts.map((z, i) => (

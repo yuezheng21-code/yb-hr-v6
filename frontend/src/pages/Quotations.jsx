@@ -5,6 +5,7 @@ import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 
@@ -159,8 +160,36 @@ export default function Quotations({ token, user }) {
     { label:'月度估值', value: fmtE(quotes.filter(q=>q.status==='accepted').reduce((s,q)=>s+(q.total_monthly_estimate||0),0)) },
   ];
 
+  // 流程块：从加载的报价单列表算每一步还有几张；发出后过了有效期还没答复的是断点
+  const today = new Date().toISOString().slice(0, 10);
+  const drafts = quotes.filter(q => q.status === 'draft');
+  const needCost = drafts.filter(q => q.cost_total_per_hour == null);
+  const needItems = drafts.filter(q => q.cost_total_per_hour != null && !q.items_json);
+  const readyToSend = drafts.filter(q => q.cost_total_per_hour != null && q.items_json);
+  const waiting = quotes.filter(q => ['sent', 'negotiating'].includes(q.status));
+  const expired = waiting.filter(q => q.valid_until && String(q.valid_until).slice(0, 10) < today);
+  const accepted = quotes.filter(q => q.status === 'accepted');
+  const pick = list => (list.length ? () => selectQuote(list[0].id) : undefined);
+  const steps = [
+    { label: '测算', sub: needCost.length ? `${needCost.length} 张草稿待测算` : quotes.length ? '' : '还没有报价单', n: needCost.length,
+      state: needCost.length || !quotes.length ? 'cur' : 'done', onClick: pick(needCost) || (canEdit ? () => setAddModal(true) : undefined),
+      help: '没有报价单先点右上「+ 新建报价单」（在「客户线索」点「生成报价单」会自动带过来）。选中左侧草稿 → 点「成本测算」填平均职级、人数、目标毛利率 → 得到每小时成本和建议报价。「等级成本表」是内部资料，不要发给客户。' },
+    { label: '报价单', sub: needItems.length ? `${needItems.length} 张待填明细` : '', n: needItems.length, state: needItems.length ? 'cur' : 'done', onClick: pick(needItems),
+      help: '点「报价明细」按业务线（出库 / 入库 / WLE / 卸柜）填月作业量，系统按阶梯价格矩阵算净单价和月度金额；填好「有效期至」；点「↓ Excel」导出 Angebot。' },
+    { label: '发出', sub: readyToSend.length ? `${readyToSend.length} 张可以发出` : '', n: readyToSend.length, state: readyToSend.length ? 'cur' : 'done', onClick: pick(readyToSend),
+      help: '把 Excel 发给客户（在「邮件与信函」里发），然后点「→ 发送」；客户有异议点「→ 谈判」，改完价再发一版。' },
+    { label: '接受 / 转合同', sub: waiting.length ? `${waiting.length} 张等客户答复${expired.length ? `，${expired.length} 张已过有效期` : ''}` : accepted.length ? `已接受 ${accepted.length} 张` : '', n: waiting.length,
+      state: expired.length ? 'bad' : waiting.length ? 'cur' : accepted.length ? 'done' : 'todo', onClick: pick(expired.length ? expired : waiting),
+      help: '客户确认后由财务 / 经理点「审批通过」→ 状态变「已接受」并锁定；再到「客户合同与工作包」登记合同和工作包。过了有效期还没答复的：联系客户，要么延期（改「有效期至」）要么改为「已拒绝」。' },
+  ];
+
   return (
     <div>
+      {(quotes.length > 0 || !loading) && (
+        <ProcessGuide title="工程报价的流程" page="工程报价" path="/quotations" token={token} steps={steps} jamAt={5}
+          facts={{ 草稿: drafts.length, 可以发出: readyToSend.length, 等客户答复: waiting.length, 已接受: accepted.length, 已接受月度估值: statsBar[4].value }}
+          warnings={expired.map(q => `${q.quote_no} ${q.client_name} 有效期 ${String(q.valid_until).slice(0, 10)} 已过，客户还没答复`).slice(0, 8)} />
+      )}
       <div style={{ display:'flex', gap:10, marginBottom:16, flexWrap:'wrap' }}>
         {statsBar.map(s => (
           <div key={s.label} style={{ background:'var(--bg2)', border:'1px solid var(--bd)', borderRadius:'var(--R2)', padding:'10px 18px', minWidth:100 }}>

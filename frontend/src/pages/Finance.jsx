@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../services/api.js';
 import ProcessGuide from '../components/ProcessGuide.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -312,6 +312,7 @@ function SupplierStatements({ token, user }) {
 // ─────────────────────────────────────────────────────────────────────
 function Invoices({ token, user }) {
   const showToast = useToast();
+  const navigate = useNavigate();
   const [list, setList] = useState(null);
   const [customers, setCustomers] = useState([]);
   const [filter, setFilter] = useState('');
@@ -452,7 +453,8 @@ function Invoices({ token, user }) {
                 <td className="mz-num" style={{ textAlign: 'right' }}>{eur(i.net)}</td>
                 <td className="mz-num" style={{ textAlign: 'right', fontWeight: 600 }}>{eur(i.gross)}</td>
                 <td><Tag color={i.document_type === 'proforma' ? 'var(--tx3)' : i.overdue ? 'var(--rd)' : INV_STATUS[i.status][1]}>{i.document_type === 'proforma' && i.status === 'issued' ? '形式发票已签发' : i.overdue ? '逾期' : INV_STATUS[i.status][0]}</Tag></td>
-                <td style={{ textAlign: 'right' }}><button className="mz-btn mz-btn-s" onClick={e => { e.stopPropagation(); openFile(`${F}/invoices/${i.id}/pdf`, token).catch(x => showToast(x.message, 'err')); }}>PDF</button></td>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}><button className="mz-btn mz-btn-s" onClick={e => { e.stopPropagation(); openFile(`${F}/invoices/${i.id}/pdf`, token).catch(x => showToast(x.message, 'err')); }}>PDF</button>
+                  {i.status === 'issued' && i.invoice_no && <>{' '}<button className="mz-btn mz-btn-s" title="跳到「邮件与信函 › 发邮件」：发票 PDF 和客户邮箱已带上" onClick={e => { e.stopPropagation(); const q = new URLSearchParams({ tab: 'compose', attach: `invoice:${i.id}`, attach_name: `${i.invoice_no}.pdf`, to: customers.find(c => c.id === i.customer_id)?.email || '', subject: `Rechnung ${i.invoice_no}`, related_type: 'invoice', related_id: String(i.id), related_label: i.invoice_no }); navigate(`/mail?${q}`); }}>发邮件</button></>}</td>
               </tr>
             ))}</tbody>
           </table></div>

@@ -12,6 +12,7 @@ from typing import Optional
 from sqlalchemy import (
     CheckConstraint,
     Date,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -144,6 +145,16 @@ class WorkPackage(Base):
     client_reporting_profile: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     external_project_key: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    # SLA annex (KUNDE_SLA_ANLAGE) targets the monthly SLA report is measured against:
+    # on-time rate of jobs with a time limit (e.g. 0.95) and error rate error_qty / qty (e.g. 0.005)
+    sla_on_time_target: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sla_error_target: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # 最低承诺量 (Mindestabnahme) per month in the package unit, and the cancellation terms:
+    # notice days before a booked shift / container can be cancelled free, else cancel_fee_pct of the committed volume
+    min_monthly_volume: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    min_volume_unit: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    cancel_notice_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    cancel_fee_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(
         default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow()

@@ -64,7 +64,7 @@ CATALOG = [
     ("ausbildung", "Ausbildung 与合法降本研究", "training", "招学徒的资质、薪酬标准、规矩、同样合法见效更快的降本工具、建议路线。",
      "Ausbildung与合法降本研究.md", [("集团 › 合同模板", "/group?tab=templates")], ["KONZERN_VERBUNDAUSBILDUNG"]),
     ("customer_sla_co", "甲方合同附件：SLA、变更单（CO）与配套模板", "labor", "一份客户合同该有的附件：SLA 指标和减价封顶、变更单流程、作业 / 验收记录、价格调整条款与调价通知、其他必备条款（保底量、等待时间、§ 13 MiLoG、挖人费）。",
-     "甲方合同附件_SLA与变更单.md", [("客户合同与工作包", "/delivery-setup"), ("集团 › 合同模板", "/group?tab=templates"), ("政策变更", "/wage-policy")],
+     "甲方合同附件_SLA与变更单.md", [("客户合同与工作包", "/delivery-setup"), ("SLA 月报", "/sla-reports"), ("集团 › 合同模板", "/group?tab=templates"), ("政策变更", "/wage-policy")],
      ["KUNDE_SLA_ANLAGE", "KUNDE_CHANGE_ORDER", "KUNDE_LEISTUNGSNACHWEIS", "KUNDE_PREISANPASSUNG", "KUNDE_ZUSATZAUFTRAG", "KUNDE_WERKVERTRAG"]),
     ("tickets_mail", "工单（IT 改进）与邮件 / 信函：怎么想、怎么做", "system", "要不要工单系统（要，一个入口，就地提、IT 接单、提出人验收、看板投票、导出给开发）；邮件分三步先把发做扎实；挂号信什么时候必须、亲笔签名原件、怎么接 Post。",
      "工单与邮件信函设计.md", [("工单 / 改进建议", "/tickets"), ("邮件与信函", "/mail")], ["KUNDE_MAHNUNG", "KUENDIGUNG_ORDENTLICH", "ABMAHNUNG"]),

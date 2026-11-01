@@ -58,3 +58,4 @@ from backend.models.work_job import LiveIssue, WorkJob, WorkJobMember, WorkSessi
 from backend.models.clock import ClockQrCode  # noqa: F401
 from backend.models.wms_link import WmsInstance, WmsUserLink  # noqa: F401
 from backend.models.ai_config import AiProviderConfig  # noqa: F401
+from backend.models.mail import InboundMail  # noqa: F401

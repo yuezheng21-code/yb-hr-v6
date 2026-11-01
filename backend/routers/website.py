@@ -29,6 +29,7 @@ from backend.database import get_db
 from backend.middleware.auth import get_current_user
 from backend.models.user import User
 from backend.models.website import Lead
+from backend.models.customer_project import CustomerProject
 from backend.models.dispatch import DispatchDemand, TalentPool
 from backend.models.quotation import Quotation
 from backend.models.personnel import FileBlob
@@ -226,8 +227,10 @@ def list_leads(status: Optional[str] = None, user: User = Depends(get_current_us
     if status:
         stmt = stmt.where(Lead.status == status)
     counts = dict(db.execute(select(Lead.status, func.count(Lead.id)).group_by(Lead.status)).all())
+    # 哪些线索已经建了客户项目（流程块「项目启动」一步用）
+    project_lead_ids = sorted({x for x in db.scalars(select(CustomerProject.lead_id).where(CustomerProject.lead_id.is_not(None))).all()})
     return {"items": [_lead_dict(l) for l in db.scalars(stmt).all()], "counts": counts,
-            "services": SERVICES, "statuses": LEAD_STATUSES}
+            "services": SERVICES, "statuses": LEAD_STATUSES, "project_lead_ids": project_lead_ids}
 
 
 class LeadUpdate(BaseModel):

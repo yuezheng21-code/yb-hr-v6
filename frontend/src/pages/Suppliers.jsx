@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -6,12 +7,16 @@ import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 
 const RATINGS = ['A','B','C'];
 
 export default function Suppliers({ token, user }) {
+  const navigate = useNavigate();
   const [suppliers, setSuppliers] = useState([]);
   const [loading, setLoading] = useState(true);
+  // this month's supplier settlements (结算 › 供应商), for the last two steps of the flow; null when the role cannot read them
+  const [settle, setSettle] = useState(null);
   const [search, setSearch] = useState('');
   const [editModal, setEditModal] = useState(null);
   const [form, setForm] = useState({});
@@ -29,6 +34,7 @@ export default function Suppliers({ token, user }) {
   const load = () => {
     setLoading(true);
     api('/api/v1/suppliers?limit=1000', { token }).then(setSuppliers).catch(() => setSuppliers([])).finally(() => setLoading(false));
+    api(`/api/v1/settlements/supplier?period=${new Date().toISOString().slice(0, 7)}`, { token }).then(setSettle).catch(() => setSettle(null));
   };
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -63,8 +69,31 @@ export default function Suppliers({ token, user }) {
     } catch (e) { showToast(e.message, 'err'); }
   };
 
+  // 流程块：数字来自供应商列表（合同号 / 合同到期）和本月供应商结算单
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const active = suppliers.filter(s => s.status === 'active');
+  const noContract = active.filter(s => !s.contract_no);
+  const expired = active.filter(s => s.contract_end && s.contract_end < todayStr);
+  const period = new Date().toISOString().slice(0, 7);
+  const nSettle = st => (settle || []).filter(r => r.status === st).length;
+  const steps = [
+    { label: '登记', sub: active.length ? `${active.length} 家合作中` : '还没有供应商', state: active.length ? 'done' : 'cur', onClick: canEdit ? openNew : undefined,
+      help: '点右上「+ 新建供应商」：名称、业务线、联系人、电话、邮箱、报税方式（自行报税 / 我方代报税）、评级。不再合作的点「编辑」改成「停止合作」，不要删，结算历史还要用。' },
+    { label: '合规资料', sub: noContract.length + expired.length ? `${noContract.length} 家没合同号${expired.length ? ` · ${expired.length} 家合同到期` : ''}` : '合同齐全', n: noContract.length + expired.length, state: expired.length ? 'bad' : noContract.length ? 'cur' : active.length ? 'done' : 'todo',
+      help: '每家合作中的供应商点「编辑」填合同号、合同开始 / 结束和结算周期；到期的先续签再派活。派遣类供应商还要核 AÜG 许可，许可和到期提醒在「外部顾问与合规」。' },
+    { label: '结算单', sub: settle ? (settle.length ? `${period} ${settle.length} 份` : `${period} 还没生成`) : '到「结算 › 供应商」查看', n: settle ? nSettle('draft') : undefined, state: settle ? (settle.length ? (nSettle('draft') ? 'cur' : 'done') : active.length ? 'cur' : 'todo') : (active.length ? 'cur' : 'todo'), onClick: () => navigate('/settlements'),
+      help: '到「结算」切到「供应商」页签 → 选月份 → 点「生成结算」：按该供应商员工已过账的工时汇总成一份结算单；核对后点「确认」。' },
+    { label: '付款', sub: settle ? (nSettle('invoiced') ? `${nSettle('invoiced')} 份已收发票待付` : nSettle('paid') ? `${nSettle('paid')} 份已付` : '') : '', n: settle ? nSettle('invoiced') : undefined, state: settle ? (nSettle('invoiced') ? 'cur' : nSettle('paid') ? 'done' : 'todo') : 'todo', onClick: () => navigate('/settlements'),
+      help: '收到供应商发票后在「结算 › 供应商」登记发票号和日期，付款后点「标记付款」；发票在「费用与票据」入账。' },
+  ];
+
   return (
     <div>
+      {!loading && (
+        <ProcessGuide title="供应商的流程" page="供应商" path="/suppliers" token={token} steps={steps} jamAt={5}
+          facts={{ 合作中: active.length, 没有合同号: noContract.length, 合同到期: expired.length, ...(settle ? { 本月结算单: settle.length, 已收发票待付: nSettle('invoiced') } : {}) }}
+          warnings={expired.slice(0, 8).map(s => `${s.name} 合同 ${s.contract_end} 已到期`)} />
+      )}
       <div className="ab">
         <input className="si" placeholder={t('sup.search')} value={search}
           onChange={e => setSearch(e.target.value)} />

@@ -10,7 +10,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
@@ -18,10 +18,11 @@ from backend.middleware.auth import get_current_user
 from backend.models.audit_log import AuditLog
 from backend.models.employee import Employee
 from backend.models.finance import Customer, Invoice
-from backend.models.mail import DEPTS, LETTER_KINDS, LETTER_STATUSES, MailAccount, OutboundMail, PostalLetter, PROVIDERS
+from backend.models.mail import DEPTS, LETTER_KINDS, LETTER_STATUSES, InboundMail, MailAccount, OutboundMail, PostalLetter, PROVIDERS
 from backend.models.personnel import EmployeeDocument, FileBlob
 from backend.models.user import User
 from backend.services import mail_service as M
+from backend.services import mail_sync as SYNC
 from backend.services.file_store import file_response, store_bytes
 from backend.services.sequence import make_prefix, next_sequence_no
 
@@ -45,6 +46,12 @@ def _visible_accounts(db: Session, user: User) -> list[MailAccount]:
     return [a for a in rows if a.owner_dept in ("all", dept)]
 
 
+def _account_out(acc: MailAccount) -> dict:
+    """account_dict + the IMAP (收信) settings and state; the password is never returned."""
+    return {**M.account_dict(acc), "imap_security": acc.imap_security or "ssl", "imap_enabled": bool(acc.imap_enabled),
+            "imap_last_uid": acc.imap_last_uid, "imap_last_sync_at": acc.imap_last_sync_at, "imap_last_error": acc.imap_last_error}
+
+
 def _emails(raw: list[str]) -> list[str]:
     out = []
     for item in raw:
@@ -59,9 +66,15 @@ def _emails(raw: list[str]) -> list[str]:
 
 @router.get("/meta")
 def meta(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    visible = _visible_accounts(db, user)
+    unread = dict(db.execute(select(InboundMail.account_id, func.count(InboundMail.id)).where(InboundMail.status == "new")
+                             .group_by(InboundMail.account_id)).all()) if visible else {}
+    accounts = [{**_account_out(a), "inbox_unread": int(unread.get(a.id, 0))} for a in visible]
     return {"can_send": user.role in SEND_ROLES, "is_admin": user.role == "admin", "depts": DEPTS, "letter_kinds": LETTER_KINDS,
             "letter_statuses": LETTER_STATUSES, "providers": {k: M.provider_status(k) for k in PROVIDERS},
-            "accounts": [M.account_dict(a) for a in _visible_accounts(db, user)]}
+            "accounts": accounts, "inbox_unread": sum(a["inbox_unread"] for a in accounts),
+            "inbox_enabled": any(a["imap_enabled"] and a["imap_host"] for a in accounts),
+            "ticket_kinds": _ticket_kinds(), "flow_types": _flow_types_for(user)}
 
 
 # ── accounts (admin) ─────────────────────────────────────────────────────────
@@ -77,6 +90,8 @@ class AccountIn(BaseModel):
     password: Optional[str] = Field(None, max_length=500)       # empty = keep the stored one
     imap_host: Optional[str] = Field(None, max_length=200)
     imap_port: Optional[int] = Field(None, ge=1, le=65535)
+    imap_security: str = Field("ssl", pattern="^(ssl|starttls|none)$")
+    imap_enabled: bool = False
     signature: Optional[str] = Field(None, max_length=2000)
     reply_to: Optional[str] = Field(None, max_length=254)
     is_default: bool = False
@@ -87,7 +102,7 @@ class AccountIn(BaseModel):
 def accounts(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if user.role != "admin":
         raise HTTPException(403, "只有管理员维护邮箱账号")
-    return [M.account_dict(a) for a in db.scalars(select(MailAccount).order_by(MailAccount.name)).all()]
+    return [_account_out(a) for a in db.scalars(select(MailAccount).order_by(MailAccount.name)).all()]
 
 
 @router.post("/accounts", status_code=201)
@@ -107,7 +122,7 @@ def create_account(body: AccountIn, user: User = Depends(get_current_user), db: 
     db.add(a)
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="mail_account_created", target_table="mail_accounts", detail=a.address))
     db.commit()
-    return M.account_dict(a)
+    return _account_out(a)
 
 
 @router.put("/accounts/{aid}")
@@ -128,7 +143,7 @@ def update_account(aid: int, body: AccountIn, user: User = Depends(get_current_u
             other.is_default = False
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="mail_account_updated", target_table="mail_accounts", target_id=str(aid), detail=a.address))
     db.commit()
-    return M.account_dict(a)
+    return _account_out(a)
 
 
 @router.post("/accounts/{aid}/test")
@@ -391,3 +406,286 @@ def letter_file(lid: int, proof: bool = False, user: User = Depends(get_current_
     if blob is None:
         raise HTTPException(404, "没有文件")
     return file_response(blob, inline=True)
+
+
+# ── 收件箱: the department mailboxes read over IMAP (read-only) ──────────────
+def _ticket_kinds() -> dict:
+    from backend.models.ticket import KINDS
+    return dict(KINDS)
+
+
+def _flow_types_for(user: User) -> dict:
+    """Workflow request types this user may start from a mail (same rule as 行政流转台)."""
+    from backend.routers.admin_flows import FLOW_TYPES, WORKFLOW_ROLES, _creator_types
+    if user.role not in WORKFLOW_ROLES:
+        return {}
+    return {k: FLOW_TYPES[k] for k in _creator_types(user.role)}
+
+
+def _inbox_account(db: Session, user: User, aid: int) -> MailAccount:
+    _can_send(user)
+    a = db.get(MailAccount, aid)
+    if a is None:
+        raise HTTPException(404, "邮箱不存在")
+    if a not in _visible_accounts(db, user):
+        raise HTTPException(403, "这个邮箱不属于你的部门")
+    return a
+
+
+def _inbox_row(db: Session, user: User, mid: int) -> InboundMail:
+    _can_send(user)
+    row = db.get(InboundMail, mid)
+    if row is None or row.account_id not in {a.id for a in _visible_accounts(db, user)}:
+        raise HTTPException(404, "邮件不存在或不属于你的部门")
+    return row
+
+
+def _inbox_list_dict(m: InboundMail, accounts: dict[int, MailAccount]) -> dict:
+    a = accounts.get(m.account_id)
+    return {"id": m.id, "account_id": m.account_id, "account": a.name if a else None, "account_address": a.address if a else None,
+            "from_address": m.from_address, "from_name": m.from_name, "subject": m.subject, "sent_at": m.sent_at, "received_at": m.received_at,
+            "has_attachments": m.has_attachments, "related_type": m.related_type, "related_id": m.related_id, "related_label": m.related_label,
+            "status": m.status, "ticket_id": m.ticket_id, "request_id": m.request_id}
+
+
+def _inbox_dict(m: InboundMail, accounts: dict[int, MailAccount]) -> dict:
+    return {**_inbox_list_dict(m, accounts), "to": m.to, "cc": m.cc, "message_id": m.message_id, "uid": m.uid, "text": m.text or "",
+            "attachments": json.loads(m.attachments_json or "[]")}
+
+
+def _related_label(db: Session, related_type: str, related_id: int) -> str:
+    """The record must exist; returns the label shown on the mail (404 otherwise)."""
+    if related_type == "customer":
+        c = db.get(Customer, related_id)
+        if c is None:
+            raise HTTPException(404, "客户不存在")
+        return c.name
+    if related_type == "employee":
+        e = db.get(Employee, related_id)
+        if e is None:
+            raise HTTPException(404, "员工不存在")
+        return f"{e.name} {e.emp_no}"
+    if related_type == "supplier":
+        from backend.models.supplier import Supplier
+        s_ = db.get(Supplier, related_id)
+        if s_ is None:
+            raise HTTPException(404, "供应商不存在")
+        return s_.name
+    if related_type == "invoice":
+        inv = db.get(Invoice, related_id)
+        if inv is None:
+            raise HTTPException(404, "发票不存在")
+        return inv.invoice_no or f"发票草稿 #{inv.id}"
+    if related_type == "ticket":
+        from backend.models.ticket import Ticket
+        t = db.get(Ticket, related_id)
+        if t is None:
+            raise HTTPException(404, "工单不存在")
+        return f"{t.ticket_no} {t.title}"
+    if related_type == "letter":
+        letter = db.get(PostalLetter, related_id)
+        if letter is None:
+            raise HTTPException(404, "信函不存在")
+        return f"{letter.letter_no} {letter.subject}"
+    raise HTTPException(400, "不支持的关联类型")
+
+
+@router.post("/accounts/{aid}/sync")
+def sync_account_now(aid: int, limit: int = Query(100, ge=1, le=500), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Read the new mails of this mailbox right now (admin or the account's department). Returns {fetched, new, skipped, error}."""
+    a = _inbox_account(db, user, aid)
+    if not a.imap_host:
+        raise HTTPException(400, "这个邮箱还没有填 IMAP 主机——请管理员在「邮箱账号」里补上并勾选「启用收信」")
+    result = SYNC.sync_account(db, a, limit=limit)
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="mail_synced", target_table="mail_accounts", target_id=str(aid),
+                    detail=f"{a.address}: new={result['new']} fetched={result['fetched']}" + (f" error={result['error'][:120]}" if result["error"] else "")))
+    db.commit()
+    return result
+
+
+@router.post("/accounts/{aid}/test-imap")
+def test_imap_account(aid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.role != "admin":
+        raise HTTPException(403, "只有管理员维护邮箱账号")
+    a = db.get(MailAccount, aid)
+    if a is None:
+        raise HTTPException(404, "邮箱不存在")
+    try:
+        info = SYNC.test_imap(a)
+        a.imap_last_error = None
+        db.commit()
+        return {"ok": True, "messages": info.get("messages")}
+    except Exception as exc:
+        a.imap_last_error = str(exc)[:500]
+        db.commit()
+        return {"ok": False, "error": a.imap_last_error}
+
+
+@router.get("/inbox")
+def inbox(account_id: Optional[int] = None, status: Optional[str] = Query(None, pattern="^(new|read|archived|all)$"), q: Optional[str] = None,
+          related_type: Optional[str] = None, related_id: Optional[int] = None, limit: int = Query(200, ge=1, le=1000),
+          user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Mails of the mailboxes I may see, newest first, without the body. status: new (未读) · read · archived · all (= not archived)."""
+    _can_send(user)
+    accounts = {a.id: a for a in _visible_accounts(db, user)}
+    if not accounts:
+        return []
+    stmt = select(InboundMail).where(InboundMail.account_id.in_(list(accounts)))
+    if account_id:
+        if account_id not in accounts:
+            raise HTTPException(403, "这个邮箱不属于你的部门")
+        stmt = stmt.where(InboundMail.account_id == account_id)
+    if status in ("new", "read", "archived"):
+        stmt = stmt.where(InboundMail.status == status)
+    else:
+        stmt = stmt.where(InboundMail.status != "archived")
+    if q:
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(InboundMail.subject.ilike(like) | InboundMail.from_address.ilike(like) | InboundMail.from_name.ilike(like)
+                          | InboundMail.related_label.ilike(like))
+    if related_type:
+        stmt = stmt.where(InboundMail.related_type == related_type)
+    if related_id:
+        stmt = stmt.where(InboundMail.related_id == related_id)
+    rows = db.scalars(stmt.order_by(func.coalesce(InboundMail.sent_at, InboundMail.received_at).desc(), InboundMail.id.desc()).limit(limit)).all()
+    return [_inbox_list_dict(m, accounts) for m in rows]
+
+
+@router.get("/inbox/link-options")
+def inbox_link_options(type: str = Query(..., pattern="^(customer|employee|supplier)$"), q: str = Query(..., min_length=1, max_length=80),
+                       user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Records to link a mail to, by name (客户 / 员工 / 供应商) — for the 关联记录 picker."""
+    _can_send(user)
+    like = f"%{q.strip()}%"
+    if type == "customer":
+        return [{"type": "customer", "id": c.id, "label": c.name, "email": c.email}
+                for c in db.scalars(select(Customer).where(Customer.name.ilike(like)).order_by(Customer.name).limit(15)).all()]
+    if type == "supplier":
+        from backend.models.supplier import Supplier
+        return [{"type": "supplier", "id": s_.id, "label": f"{s_.name} {s_.code}", "email": s_.email}
+                for s_ in db.scalars(select(Supplier).where(Supplier.name.ilike(like) | Supplier.code.ilike(like)).order_by(Supplier.name).limit(15)).all()]
+    if user.role not in ("admin", "hr"):
+        raise HTTPException(403, "只有人事可以把邮件关联到员工")
+    return [{"type": "employee", "id": e.id, "label": f"{e.name} {e.emp_no}", "email": e.email}
+            for e in db.scalars(select(Employee).where(Employee.name.ilike(like) | Employee.emp_no.ilike(like)).order_by(Employee.name).limit(15)).all()]
+
+
+@router.get("/inbox/{mid}")
+def inbox_detail(mid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _inbox_row(db, user, mid)
+    return _inbox_dict(row, {a.id: a for a in _visible_accounts(db, user)})
+
+
+@router.post("/inbox/{mid}/read")
+def inbox_read(mid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _inbox_row(db, user, mid)
+    if row.status == "new":
+        row.status = "read"
+        db.commit()
+    return _inbox_dict(row, {a.id: a for a in _visible_accounts(db, user)})
+
+
+@router.post("/inbox/{mid}/archive")
+def inbox_archive(mid: int, undo: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Archive = out of the list, still searchable under 已归档 (the mailbox itself is untouched). undo=true puts it back."""
+    row = _inbox_row(db, user, mid)
+    row.status = "read" if undo else "archived"
+    db.commit()
+    return _inbox_dict(row, {a.id: a for a in _visible_accounts(db, user)})
+
+
+class LinkIn(BaseModel):
+    related_type: Optional[str] = Field(None, pattern="^(customer|employee|supplier|invoice|ticket|letter)$")
+    related_id: Optional[int] = Field(None, ge=1)
+
+
+@router.put("/inbox/{mid}/link")
+def inbox_link(mid: int, body: LinkIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Attach the mail to a record (the record must exist); empty type = remove the link."""
+    row = _inbox_row(db, user, mid)
+    if body.related_type and body.related_id:
+        row.related_type, row.related_id = body.related_type, body.related_id
+        row.related_label = _related_label(db, body.related_type, body.related_id)[:200]
+    elif body.related_type or body.related_id:
+        raise HTTPException(400, "关联要同时给类型和记录")
+    else:
+        row.related_type = row.related_id = row.related_label = None
+    db.commit()
+    return _inbox_dict(row, {a.id: a for a in _visible_accounts(db, user)})
+
+
+def _mail_header(row: InboundMail) -> str:
+    who = f"{row.from_name} <{row.from_address}>" if row.from_name else (row.from_address or "—")
+    when = row.sent_at.strftime("%Y-%m-%d %H:%M") if row.sent_at else "—"
+    return f"来自邮件 {who} {when}\n主题：{row.subject or '（无主题）'}\n\n"
+
+
+class ToTicketIn(BaseModel):
+    kind: str = Field("question", pattern="^(bug|optimization|feature|data|question)$")
+    title: Optional[str] = Field(None, max_length=200)
+    priority: str = Field("normal", pattern="^(low|normal|high|urgent)$")
+
+
+@router.post("/inbox/{mid}/to-ticket", status_code=201)
+def inbox_to_ticket(mid: int, body: ToTicketIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Turn the mail into an IT 工单: subject = title, text = description (with a 来自邮件 header), saved attachments carried over."""
+    from backend.routers import tickets as T
+    row = _inbox_row(db, user, mid)
+    if row.ticket_id:
+        raise HTTPException(409, f"这封邮件已经转成工单 #{row.ticket_id}")
+    title = (body.title or row.subject or "").strip() or "邮件来件"
+    if len(title) < 2:
+        title = f"邮件：{title}"
+    description = (_mail_header(row) + (row.text or "（无正文）"))[:8000]
+    file_ids = [a["file_id"] for a in json.loads(row.attachments_json or "[]") if a.get("file_id")][:10]
+    ticket = T.create(T.TicketIn(kind=body.kind, title=title[:200], description=description, page_path="/mail?tab=inbox", page_label="邮件收件箱",
+                                 context={"mail_id": row.id, "from": row.from_address, "subject": row.subject}, priority=body.priority,
+                                 attachment_ids=file_ids), user, db)
+    row.ticket_id = ticket["id"]
+    if row.status == "new":
+        row.status = "read"
+    db.commit()
+    return {"ticket": ticket, "mail": _inbox_dict(row, {a.id: a for a in _visible_accounts(db, user)})}
+
+
+class ToFlowIn(BaseModel):
+    request_type: Optional[str] = Field(None, max_length=40)
+    title: Optional[str] = Field(None, max_length=200)
+    priority: str = Field("normal", pattern="^(low|normal|high|urgent)$")
+
+
+@router.post("/inbox/{mid}/to-flow", status_code=201)
+def inbox_to_flow(mid: int, body: ToFlowIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Turn the mail into a 跨部门流转 request (行政流转台). Allowed types follow the caller's role."""
+    from backend.routers import admin_flows as F
+    row = _inbox_row(db, user, mid)
+    if row.request_id:
+        raise HTTPException(409, f"这封邮件已经转成流转事项 #{row.request_id}")
+    allowed = _flow_types_for(user)
+    if not allowed:
+        raise HTTPException(403, "当前账号不能发起跨部门流转")
+    request_type = body.request_type or next((k for k in ("other_external_letter", "advisor_consultation") if k in allowed), next(iter(allowed)))
+    if request_type not in allowed:
+        raise HTTPException(403, "当前角色不能发起此类流转")
+    title = (body.title or row.subject or "").strip() or "邮件来件"
+    summary = (_mail_header(row) + (row.text or "（无正文）"))[:8000]
+    details = {"mail_id": row.id, "from": row.from_address, "from_name": row.from_name, "subject": row.subject,
+               "attachments": [a["filename"] for a in json.loads(row.attachments_json or "[]")][:20]}
+    flow = F.create_workflow_request(F.WorkflowCreate(request_type=request_type, title=title[:200], summary=summary, details=details,
+                                                      priority=body.priority), None, user, db)
+    row.request_id = flow["id"]
+    if row.status == "new":
+        row.status = "read"
+    db.commit()
+    return {"request": flow, "mail": _inbox_dict(row, {a.id: a for a in _visible_accounts(db, user)})}
+
+
+@router.get("/inbox/{mid}/attachments/{file_id}")
+def inbox_attachment(mid: int, file_id: int, inline: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _inbox_row(db, user, mid)
+    if file_id not in {a.get("file_id") for a in json.loads(row.attachments_json or "[]")}:
+        raise HTTPException(404, "附件不属于这封邮件")
+    blob = db.get(FileBlob, file_id)
+    if blob is None:
+        raise HTTPException(404, "附件文件不存在")
+    return file_response(blob, inline=inline)

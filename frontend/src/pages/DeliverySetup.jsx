@@ -40,7 +40,11 @@ const newPackage = () => ({
   service_line: 'warehouse_ops', delivery_model: 'aueg',
   effective_from: today(), effective_until: '', status: 'draft',
   external_project_key: '', notes: '',
+  // SLA 附件目标（表单里按 % 填，接口存比例）、最低承诺量、取消费
+  sla_on_time_target: '', sla_error_target: '', min_monthly_volume: '', min_volume_unit: '', cancel_notice_days: '', cancel_fee_pct: '',
 });
+const pctText = v => (v == null || v === '' ? '' : String(Math.round(Number(v) * 10000) / 100));
+const numOrNull = v => (v === '' || v == null ? null : Number(v));
 
 const cardStyle = {
   background: 'var(--bg2)', border: '1px solid var(--bd)', borderRadius: 16,
@@ -247,6 +251,12 @@ export default function DeliverySetup({ token, user }) {
       effective_until: dateText(workPackage.effective_until),
       external_project_key: workPackage.external_project_key || '',
       notes: workPackage.notes || '',
+      sla_on_time_target: pctText(workPackage.sla_on_time_target),
+      sla_error_target: pctText(workPackage.sla_error_target),
+      min_monthly_volume: workPackage.min_monthly_volume ?? '',
+      min_volume_unit: workPackage.min_volume_unit || '',
+      cancel_notice_days: workPackage.cancel_notice_days ?? '',
+      cancel_fee_pct: workPackage.cancel_fee_pct ?? '',
     });
     setEditingPackageId(workPackage.id);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -262,6 +272,12 @@ export default function DeliverySetup({ token, user }) {
       effective_until: packageForm.effective_until || null,
       external_project_key: packageForm.external_project_key || null,
       notes: packageForm.notes || null,
+      sla_on_time_target: packageForm.sla_on_time_target === '' ? null : Number(packageForm.sla_on_time_target) / 100,
+      sla_error_target: packageForm.sla_error_target === '' ? null : Number(packageForm.sla_error_target) / 100,
+      min_monthly_volume: numOrNull(packageForm.min_monthly_volume),
+      min_volume_unit: packageForm.min_volume_unit || null,
+      cancel_notice_days: numOrNull(packageForm.cancel_notice_days),
+      cancel_fee_pct: numOrNull(packageForm.cancel_fee_pct),
     };
     try {
       await api('/api/v1/delivery/work-packages' + (editingPackageId ? '/' + editingPackageId : ''), {
@@ -424,6 +440,12 @@ export default function DeliverySetup({ token, user }) {
           <Field label="状态"><SelectInput value={packageForm.status} required onChange={e => setPackageForm({ ...packageForm, status: e.target.value })} options={PACKAGE_STATUS} placeholder="选择状态" /></Field>
           <Field label="甲方 WMS / ERP 项目键"><TextInput value={packageForm.external_project_key} onChange={e => setPackageForm({ ...packageForm, external_project_key: e.target.value })} /></Field>
           <Field label="备注"><TextInput value={packageForm.notes} onChange={e => setPackageForm({ ...packageForm, notes: e.target.value })} /></Field>
+          <Field label="SLA 准时率目标（%，如 95）"><TextInput type="number" value={packageForm.sla_on_time_target} onChange={e => setPackageForm({ ...packageForm, sla_on_time_target: e.target.value })} placeholder="空 = 不考核" /></Field>
+          <Field label="SLA 错误率上限（%，如 0.5）"><TextInput type="number" value={packageForm.sla_error_target} onChange={e => setPackageForm({ ...packageForm, sla_error_target: e.target.value })} placeholder="空 = 不考核" /></Field>
+          <Field label="最低承诺量 / 月"><TextInput type="number" value={packageForm.min_monthly_volume} onChange={e => setPackageForm({ ...packageForm, min_monthly_volume: e.target.value })} placeholder="如 1000" /></Field>
+          <Field label="承诺量单位"><TextInput value={packageForm.min_volume_unit} onChange={e => setPackageForm({ ...packageForm, min_volume_unit: e.target.value })} placeholder="箱 / 柜 / 小时 / 单" /></Field>
+          <Field label="取消需提前（天）"><TextInput type="number" value={packageForm.cancel_notice_days} onChange={e => setPackageForm({ ...packageForm, cancel_notice_days: e.target.value })} placeholder="如 1" /></Field>
+          <Field label="取消费（承诺量的 %）"><TextInput type="number" value={packageForm.cancel_fee_pct} onChange={e => setPackageForm({ ...packageForm, cancel_fee_pct: e.target.value })} placeholder="如 50" /></Field>
           <div style={{ display: 'flex', gap: 8, alignItems: 'end' }}>
             <button style={primaryStyle} disabled={saving}>{saving ? '保存中…' : editingPackageId ? '保存工作包' : '建立工作包'}</button>
             {editingPackageId && <button type="button" style={secondaryStyle} onClick={resetPackage}>取消</button>}

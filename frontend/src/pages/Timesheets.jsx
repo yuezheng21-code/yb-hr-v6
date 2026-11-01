@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import DataModal from '../components/DataModal.jsx';
 import WorkTimeEvidence from '../components/WorkTimeEvidence.jsx';
-import Flow from '../components/Flow.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -48,6 +48,7 @@ export default function Timesheets({ token, user }) {
   const canCreate = ['admin', 'hr', 'wh', 'mgr'].includes(user?.role);
 
   const [counts, setCounts] = useState(null);
+  const [verif, setVerif] = useState(null);   // 三方核验 of the same date range: open / disputed / closed counts (null = not readable for this role)
   const load = () => {
     setLoading(true);
     const q = `${lt.from ? `&date_from=${lt.from}` : ''}${lt.to ? `&date_to=${lt.to}` : ''}`;
@@ -58,6 +59,9 @@ export default function Timesheets({ token, user }) {
         if (!filterStatus) setCounts(rows.reduce((c, r) => ({ ...c, [r.approval_status]: (c[r.approval_status] || 0) + 1 }), {}));
       })
       .finally(() => setLoading(false));
+    api(`/api/v1/verifications?${q.replace(/^&/, '')}`, { token })
+      .then(d => { const it = d.items || []; setVerif({ open: it.filter(x => x.status !== 'closed').length, disputed: it.filter(x => x.status === 'disputed').length, company: it.filter(x => x.status === 'awaiting_employer').length, closed: it.filter(x => x.status === 'closed').length }); })
+      .catch(() => setVerif(null));
   };
 
   useEffect(() => {
@@ -149,19 +153,29 @@ export default function Timesheets({ token, user }) {
     ['fin_pending', 'ts.status_fin_pending'], ['booked', 'ts.status_booked'], ['rejected', 'ts.status_rejected'],
   ];
 
-  const node = (status, label) => ({
-    label, n: counts ? counts[status] || 0 : undefined,
-    state: filterStatus === status ? 'cur' : status === 'booked' ? 'done' : (counts?.[status] ? 'cur' : 'todo'),
-    onClick: () => setFilterStatus(filterStatus === status ? '' : status),
-  });
+  // 流程块：各状态条数来自不带状态筛选的加载（counts）；三方核验数来自同一日期范围的核验清单；点节点 = 按该状态筛选
+  const c = counts || {};
+  const nDraft = c.draft || 0, nWh = c.wh_pending || 0, nFin = c.fin_pending || 0, nBooked = c.booked || 0, nRejected = c.rejected || 0;
+  const arbzgErrors = !filterStatus ? ts.filter(r => { try { return (JSON.parse(r.arbzg_flags || '[]') || []).some(f => f.severity === 'error'); } catch { return false; } }).length : 0;
+  const pick = status => () => setFilterStatus(filterStatus === status ? '' : status);
+  const steps = [
+    { label: '录入 / 导入', sub: `草稿 ${nDraft}${nRejected ? ` · 被拒 ${nRejected}` : ''}`, n: nDraft, state: nRejected ? 'bad' : nDraft ? 'cur' : 'done', onClick: pick(nRejected ? 'rejected' : 'draft'),
+      help: '三条来路：右上「+ 录入工时」手工录一条；「从打卡生成草稿」按打卡记录批量生成；「卸柜记录」拆分后自动进来。草稿点该行「提交」送仓库审批。被拒的先看拒绝原因，改好再提交。' },
+    { label: '核验（三方）', sub: verif ? (verif.open ? `${verif.open} 条待确认${verif.disputed ? ` · ${verif.disputed} 条争议` : ''}` : '都已核验') : '到「三方核验」页查看', n: verif?.open,
+      state: verif ? (verif.disputed ? 'bad' : verif.open ? 'cur' : 'done') : (nWh ? 'cur' : 'done'),
+      help: '工人、甲方、公司三方各自确认同一天的工时：到「三方核验」点「按日期生成核验清单」，工人在手机「我的工时」确认，甲方登录确认，公司点「查看 / 处理」结案。没核验完的工时审批时会被拦下。' },
+    { label: '审批', sub: nWh + nFin ? `仓库 ${nWh} · 财务 ${nFin}` : '没有待审', n: nWh + nFin, state: nWh + nFin ? 'cur' : 'done', onClick: pick(nWh ? 'wh_pending' : 'fin_pending'),
+      help: '仓库 / 经理点上方「仓库待审」页签，逐条点「仓库通过」或「✗」拒绝（写原因）；财务点「财务待审」页签点「财务通过」。多条一起点右上「批量审批」。四眼原则：自己录的不能自己审。' },
+    { label: '锁定 / 进工资', sub: nBooked ? `${nBooked} 条已入账` : '', state: nBooked ? 'done' : 'todo', onClick: pick('booked'),
+      help: '财务通过后变「已过账」，进「结算」和「工资月」；工资月锁定后这里不能再改，要改用该行「历史」看记录并走更正流程。' },
+  ];
   return (
     <div>
-      <div className="mz-card" style={{ padding: '10px 10px 4px', marginBottom: 10 }}>
-        <Flow steps={[
-          { ...node('draft', '录入 / 草稿'), sub: counts?.rejected ? `被拒 ${counts.rejected}` : '' },
-          node('wh_pending', '仓库审批'), node('fin_pending', '财务审批'), { ...node('booked', '已入账'), state: 'done' },
-        ]} />
-      </div>
+      {counts && (
+        <ProcessGuide title="工时记录的流程" page="工时记录" path="/timesheets" token={token} steps={steps} jamAt={20}
+          facts={{ 草稿: nDraft, 仓库待审: nWh, 财务待审: nFin, 已入账: nBooked, 被拒: nRejected, ...(verif ? { 核验待确认: verif.open, 核验争议: verif.disputed } : {}) }}
+          warnings={[nRejected ? `${nRejected} 条被拒，改好后重新提交` : '', arbzgErrors ? `${arbzgErrors} 条违反《工作时间法》（ArbZG），点「ArbZG 检查」处理` : '', verif?.disputed ? `${verif.disputed} 条三方核验有争议，审批前先在「三方核验」处理` : ''].filter(Boolean)} />
+      )}
       <div className="ab">
         {statusFilters.map(([s, labelKey]) => (
           <button key={s} className={`fb ${filterStatus === s ? 'on' : ''}`} onClick={() => setFilterStatus(s)}>

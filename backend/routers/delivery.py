@@ -61,6 +61,13 @@ class WorkPackageIn(BaseModel):
     status: PACKAGE_STATUSES = "draft"
     external_project_key: Optional[str] = Field(default=None, max_length=100)
     notes: Optional[str] = Field(default=None, max_length=2000)
+    # SLA annex targets (ratios 0–1) and the commercial floor: 最低承诺量 + 取消费
+    sla_on_time_target: Optional[float] = Field(default=None, ge=0, le=1)
+    sla_error_target: Optional[float] = Field(default=None, ge=0, le=1)
+    min_monthly_volume: Optional[float] = Field(default=None, ge=0)
+    min_volume_unit: Optional[str] = Field(default=None, max_length=20)
+    cancel_notice_days: Optional[int] = Field(default=None, ge=0, le=365)
+    cancel_fee_pct: Optional[float] = Field(default=None, ge=0, le=100)
 
 
 def _authorize(user: User, *, write: bool = False) -> None:

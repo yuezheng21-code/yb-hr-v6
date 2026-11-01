@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.database import Base
@@ -33,8 +33,13 @@ class MailAccount(Base):
     smtp_security: Mapped[str] = mapped_column(String(10), default="starttls")  # starttls / ssl / none
     username: Mapped[Optional[str]] = mapped_column(String(254))
     password_enc: Mapped[Optional[str]] = mapped_column(Text)                  # Fernet, key derived from the server secret
-    imap_host: Mapped[Optional[str]] = mapped_column(String(200))              # phase 2: read the mailbox
+    imap_host: Mapped[Optional[str]] = mapped_column(String(200))              # read the mailbox (IMAP, read-only)
     imap_port: Mapped[Optional[int]] = mapped_column(Integer)
+    imap_security: Mapped[str] = mapped_column(String(10), default="ssl")      # ssl / starttls / none
+    imap_enabled: Mapped[bool] = mapped_column(Boolean, default=False)         # the background sync reads this mailbox
+    imap_last_uid: Mapped[Optional[int]] = mapped_column(Integer)              # highest IMAP UID already stored
+    imap_last_sync_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    imap_last_error: Mapped[Optional[str]] = mapped_column(Text)
     signature: Mapped[Optional[str]] = mapped_column(Text)
     reply_to: Mapped[Optional[str]] = mapped_column(String(254))
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -43,6 +48,34 @@ class MailAccount(Base):
     last_error: Mapped[Optional[str]] = mapped_column(Text)
     created_by: Mapped[Optional[str]] = mapped_column(String(50))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.utcnow())
+
+
+class InboundMail(Base):
+    """One mail read from a department mailbox (read-only IMAP sync). The mailbox keeps the original; this row carries
+    the headers, the plain text, the attachments saved as FileBlob, the record it was linked to and what was made of it."""
+    __tablename__ = "inbound_mails"
+    __table_args__ = (UniqueConstraint("account_id", "message_id", name="uq_inbound_mail_account_message"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("mail_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    uid: Mapped[Optional[int]] = mapped_column(Integer)                        # IMAP UID in that mailbox
+    message_id: Mapped[str] = mapped_column(String(300), nullable=False)
+    from_address: Mapped[Optional[str]] = mapped_column(String(254), index=True)
+    from_name: Mapped[Optional[str]] = mapped_column(String(200))
+    to: Mapped[Optional[str]] = mapped_column(Text)
+    cc: Mapped[Optional[str]] = mapped_column(Text)
+    subject: Mapped[Optional[str]] = mapped_column(String(300))
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime, index=True)
+    text: Mapped[Optional[str]] = mapped_column(Text)                          # plain text, ≤ 50 000 chars (html stripped)
+    has_attachments: Mapped[bool] = mapped_column(Boolean, default=False)
+    attachments_json: Mapped[Optional[str]] = mapped_column(Text)              # [{file_id, filename, size, content_type}]
+    related_type: Mapped[Optional[str]] = mapped_column(String(30), index=True)  # customer / employee / supplier / invoice / ticket / letter
+    related_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
+    related_label: Mapped[Optional[str]] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(10), default="new", index=True)   # new / read / archived
+    ticket_id: Mapped[Optional[int]] = mapped_column(Integer)
+    request_id: Mapped[Optional[int]] = mapped_column(Integer)                 # admin workflow request
+    received_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.utcnow(), index=True)
 
 
 class OutboundMail(Base):

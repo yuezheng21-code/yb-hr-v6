@@ -33,6 +33,8 @@ DEFAULTS: dict[str, Any] = {
     "intercompany_tax_treatment": "domestic_standard",
     # 智能助手（每个流程页的「问助手」）：关掉后只给规则回答，不调用 AI；密钥在 系统设置 › 智能体模型（AI） 里加密保存（或运行环境变量）
     "assistant_enabled": True,
+    # SLA 月报：每月 2 日提醒运营「上月 SLA 月报已可生成」（只提醒，从不自动发给甲方）
+    "sla_report_auto": True,
     # 集团结构：sisters = 三家独立 GmbH、同一批股东、没有集团主体（现状）；holding = 已设控股公司持有三家股权
     "group_structure": "sisters",
     # 品牌名（例如「神益集团」）：只用于内部显示和信头上的 "Ein Unternehmen der … Gruppe"，不是法律名称

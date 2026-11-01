@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../../services/api.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Loading } from '../../components/Spinner.jsx';
@@ -120,6 +121,15 @@ export default function AdminFlows({ token, user }) {
   };
 
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // deep link from 待办中心: ?open=<request id> opens that request's detail once the list has loaded (the id is dropped from the URL)
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    const id = Number(params.get('open'));
+    if (!id || !rows) return;
+    const next = new URLSearchParams(params); next.delete('open'); setParams(next, { replace: true });
+    openDetail(rows.find(r => r.id === id) || { id });
+  }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const visibleRows = useMemo(() => rows || [], [rows]);
   const setFlowField = (key, value) => setForm(current => ({ ...current, [key]: value }));

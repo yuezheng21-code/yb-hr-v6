@@ -191,6 +191,7 @@ function Intercompany({ token, meta, toast }) {
 }
 
 function Templates({ token, toast }) {
+  const navigate = useNavigate();
   const [list, setList] = useState(null);
   const [entities, setEntities] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -205,6 +206,18 @@ function Templates({ token, toast }) {
     api('/api/v1/finance/customers', { token }).then(setCustomers).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const body = mode => ({ entity_id: Number(entityId), ...(sel?.counterparty === 'entity' ? { counterparty_entity_id: other ? Number(other) : null } : { customer_id: other ? Number(other) : null }), values, mode });
+  // 一键：生成 PDF（存为文件）→ 跳到「邮件与信函」，附件 file:<id>、对方邮箱 / 地址、主题已带上
+  const oneClick = async (target) => {
+    try {
+      const r = await api(`${A}/templates/${sel.code}/render`, { method: 'POST', token, body: body('save_pdf') });
+      const q = new URLSearchParams({ attach: `file:${r.file_id}`, attach_name: r.filename || '', subject: r.title || sel.name });
+      if (sel.counterparty === 'customer' && other) { q.set('related_type', 'customer'); q.set('related_id', other); q.set('related_label', r.counterparty_name || ''); }
+      if (target === 'mail') { q.set('tab', 'compose'); if (r.counterparty_email) q.set('to', r.counterparty_email); }
+      else { q.set('tab', 'letters'); q.set('new', '1'); q.set('recipient_name', r.counterparty_name || ''); q.set('recipient_address', r.counterparty_address || ''); }
+      toast(target === 'mail' ? 'PDF 已生成，请确认收件人后点「发送」' : 'PDF 已生成，请确认地址后点「创建」', 'ok');
+      navigate(`/mail?${q}`);
+    } catch (e) { toast(e.message, 'err'); }
+  };
   useEffect(() => {
     if (!sel || !entityId) { setPreview(null); return; }
     const t = setTimeout(() => api(`${A}/templates/${sel.code}/render`, { method: 'POST', token, body: body('preview') }).then(setPreview).catch(e => toast(e.message, 'err')), 400);
@@ -223,7 +236,7 @@ function Templates({ token, toast }) {
   if (!list) return <Loading />;
   return (
     <div className="mz-card">
-      <p className="mz-muted" style={{ marginTop: 0, lineHeight: 1.7 }}>选模板、我方公司和对方，填空后下载 Word 文件。模板正式使用前请律师审核一次；修改模板内容在「文书模板」页（类别 group）。</p>
+      <p className="mz-muted" style={{ marginTop: 0, lineHeight: 1.7 }}>选模板、我方公司和对方，填空后：下载 Word / PDF，或直接点「生成并发邮件」「生成并建信函」——PDF 自动生成并带到「邮件与信函」，收件人、主题已填好。模板正式使用前请律师审核一次；修改模板内容在「文书模板」页（类别 group）。</p>
       <div className="cb-form">
         <label className="cb-wide">模板<select className="mz-select" value={sel?.code || ''} onChange={e => { const t = list.find(x => x.code === e.target.value); setSel(t); setValues({}); setOther(''); }}>
           <option value="">请选择</option>{list.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}</select></label>
@@ -238,9 +251,11 @@ function Templates({ token, toast }) {
             <input className="mz-input" value={values[f.key] || ''} onChange={e => setValues(p => ({ ...p, [f.key]: e.target.value }))} /></label>)}
           <div className="cb-wide cb-actions">
             <span className="mz-muted">{preview ? (preview.missing.length ? `还有 ${preview.missing.length} 个字段未填（预览中以 [方括号] 显示）` : '所有字段已填写') : ''}</span><span className="mz-grow" />
-            <button className="mz-btn mz-btn-p" disabled={!entityId || !preview || preview.missing.length > 0}
-              onClick={() => saveFile(`${A}/templates/${sel.code}/render`, token, `${sel.code}_${entities.find(e => String(e.id) === entityId)?.code || ''}.docx`,
-                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body('docx')) }).catch(e => toast(e.message, 'err'))}>下载 Word</button>
+            {[['docx', '下载 Word'], ['pdf', '下载 PDF']].map(([fmt, label]) => <button key={fmt} className="mz-btn" disabled={!entityId || !preview || preview.missing.length > 0}
+              onClick={() => saveFile(`${A}/templates/${sel.code}/render`, token, `${sel.code}_${entities.find(e => String(e.id) === entityId)?.code || ''}.${fmt}`,
+                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(fmt)) }).catch(e => toast(e.message, 'err'))}>{label}</button>)}
+            <button className="mz-btn mz-btn-p" disabled={!entityId || !preview || preview.missing.length > 0} title="生成 PDF 并跳到「发邮件」：附件、收件人、主题已带上" onClick={() => oneClick('mail')}>生成并发邮件</button>
+            <button className="mz-btn mz-btn-p" disabled={!entityId || !preview || preview.missing.length > 0} title="生成 PDF 并跳到「信函 / 挂号信」新建表单：收件人地址已带上" onClick={() => oneClick('letter')}>生成并建信函</button>
           </div>
         </>}
       </div>

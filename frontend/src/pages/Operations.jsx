@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api, downloadCsv } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 import StaffChangeCenter from '../components/StaffChangeCenter.jsx';
 import ExceptionTickets from '../components/ExceptionTickets.jsx';
 import Sop from './Sop.jsx';
@@ -44,10 +46,18 @@ async function uploadForm(path, formData, token) {
 }
 
 export default function Operations({ token, user }) {
+  const navigate = useNavigate();
   const [tab, setTab] = useState('logs');
   const [types, setTypes] = useState([]);
   const [emps, setEmps] = useState([]);
   const [meta, setMeta] = useState(null);
+  // 流程块的数字：本月作业记录按状态计数（和「作业记录」页签同一个接口，换页签时刷新）
+  const [sum, setSum] = useState(null);
+  useEffect(() => {
+    api(`/api/v1/ops/logs?date_from=${monthStart()}&date_to=${today()}&limit=2000`, { token })
+      .then(d => setSum((d.items || []).reduce((c, l) => ({ ...c, total: c.total + 1, [l.status]: (c[l.status] || 0) + 1 }), { total: 0 })))
+      .catch(() => setSum({ total: 0 }));
+  }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
   const canWrite = ['admin', 'hr', 'mgr', 'wh'].includes(user?.role);
   const canViewEfficiency = user?.role !== 'hr';
   const canConfig = ['admin', 'hr', 'mgr'].includes(user?.role);
@@ -67,8 +77,24 @@ export default function Operations({ token, user }) {
       || (canWrite && k !== 'types' && k !== 'tickets' && k !== 'staffChanges') || (k === 'types' && canWrite));
   const shared = { token, user, types, emps, meta, canWrite, canConfig, canViewEfficiency, reloadTypes: loadTypes };
 
+  const s = sum || { total: 0 };
+  const nPending = s.pending || 0, nUnmatched = s.unmatched || 0, nConfirmed = s.confirmed || 0, nRejected = s.rejected || 0;
+  const steps = [
+    { label: '推送 / 录入', sub: s.total ? `本月 ${s.total} 条` : '本月还没有记录', state: s.total ? 'done' : 'cur', onClick: canWrite ? () => setTab('entry') : undefined,
+      help: '三条来路：WMS 和「现场派工」的作业任务自动推送；组长在「班组录入」按天按人填数量和工时；Excel 在「文件导入」上传。来源系统账号对不上员工的会变成「未匹配」。' },
+    { label: '核对', sub: nPending + nUnmatched ? `待确认 ${nPending}${nUnmatched ? ` · 未匹配 ${nUnmatched}` : ''}` : '没有待核对', n: nPending + nUnmatched, state: nUnmatched ? 'bad' : nPending ? 'cur' : 'done', onClick: () => setTab('logs'),
+      help: '「作业记录」页签：状态选「待确认」→ 勾选 → 「✓ 确认」或「✕ 驳回」（写原因）。「未匹配」的先到「系统对接 / 账号映射」把账号对到员工，再点「↻ 重新匹配」。' },
+    { label: '绩效 / 结算', sub: nConfirmed ? `已确认 ${nConfirmed} 条${nRejected ? ` · 驳回 ${nRejected}` : ''}` : '', state: nConfirmed ? 'done' : 'todo', onClick: () => navigate('/performance'),
+      help: '确认后的记录进「绩效」（UPH、效率、差错率）和「结算」（按件 / 按时）。错拣、破损等在「质量事件」页签登记，扣分进绩效；现场卡住的在「异常工单」。' },
+  ];
+
   return (
     <div>
+      {sum && (
+        <ProcessGuide title="作业记录的流程" page="作业记录" path="/operations" token={token} steps={steps} jamAt={30}
+          facts={{ 本月记录: s.total, 待确认: nPending, 未匹配: nUnmatched, 已确认: nConfirmed, 已驳回: nRejected }}
+          warnings={nUnmatched ? [`${nUnmatched} 条未匹配到员工：到「系统对接 / 账号映射」补账号映射后点「重新匹配」`] : []} />
+      )}
       <div className="tb">
         {visibleTabs.map(([k, label]) => (
           <button key={k} className={`tbn ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{label}</button>

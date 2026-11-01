@@ -583,6 +583,7 @@ function ActionDrawer({ action, emp, contract, token, onClose, onDone }) {
 // ─────────────────────────────────────────────────────────────────────
 export function GenerateDrawer({ init, emp, templates, token, canWrite, onClose, onSaved }) {
   const showToast = useToast();
+  const navigate = useNavigate();
   const active = templates.filter(t => t.is_active);
   const first = active.find(t => t.code === init.templateCode) || active[0];
   const [tplId, setTplId] = useState(first?.id || '');
@@ -613,9 +614,21 @@ export function GenerateDrawer({ init, emp, templates, token, canWrite, onClose,
     } catch (e) { showToast(e.message, 'err'); }
     setBusy(false);
   };
-  const download = () => saveFile(`${P}/templates/${tpl.id}/render`, token, `${tpl.code}_${emp.emp_no}.docx`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body('docx')),
+  const download = (fmt) => saveFile(`${P}/templates/${tpl.id}/render`, token, `${tpl.code}_${emp.emp_no}.${fmt}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(fmt)),
   }).catch(e => showToast(e.message, 'err'));
+  // 一键：生成 PDF 存入档案 → 跳到「邮件与信函」，附件 / 收件人 / 主题已带上；解约、警告默认要亲笔签名原件（只能自己寄 / 专人送）
+  const oneClick = async (target) => {
+    setBusy(true);
+    try {
+      const r = await api(`${P}/templates/${tpl.id}/render`, { method: 'POST', body: body('save_pdf'), token });
+      const q = new URLSearchParams({ attach: `document:${r.document_id}`, attach_name: r.filename || '', subject: r.title || tpl.name, related_type: 'employee', related_id: String(emp.id), related_label: emp.name });
+      if (target === 'mail') { q.set('tab', 'compose'); if (r.employee_email) q.set('to', r.employee_email); }
+      else { q.set('tab', 'letters'); q.set('new', '1'); q.set('recipient_name', emp.name); q.set('recipient_address', r.employee_address || emp.address || ''); if (['termination', 'warning'].includes(tpl.category)) q.set('wet', '1'); }
+      showToast(target === 'mail' ? 'PDF 已存入档案，请确认收件人后点「发送」' : 'PDF 已存入档案，请确认地址后点「创建」'); onSaved(); navigate(`/mail?${q}`);
+    } catch (e) { showToast(e.message, 'err'); }
+    setBusy(false);
+  };
 
   return (
     <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
@@ -654,7 +667,10 @@ export function GenerateDrawer({ init, emp, templates, token, canWrite, onClose,
         </div>
         <div className="mz-drawer-f">
           <span className="mz-muted" style={{ marginRight: 'auto' }}>{preview?.missing.length ? `还有 ${preview.missing.length} 个字段未填（预览中以 [方括号] 显示）` : ''}</span>
-          <button className="mz-btn" onClick={download} disabled={!tpl}>下载 Word</button>
+          <button className="mz-btn" onClick={() => download('docx')} disabled={!tpl}>下载 Word</button>
+          <button className="mz-btn" onClick={() => download('pdf')} disabled={!tpl}>下载 PDF</button>
+          {canWrite && <button className="mz-btn" disabled={busy || !tpl || preview?.missing.length > 0} title="生成 PDF 存入档案，并跳到「发邮件」：附件、收件人、主题已带上" onClick={() => oneClick('mail')}>生成并发邮件</button>}
+          {canWrite && <button className="mz-btn" disabled={busy || !tpl || preview?.missing.length > 0} title="生成 PDF 存入档案，并跳到「信函 / 挂号信」新建表单：收件人地址已带上" onClick={() => oneClick('letter')}>生成并建信函</button>}
           {canWrite && <button className="mz-btn mz-btn-p" disabled={busy || !tpl || preview?.missing.length > 0} onClick={save}>生成并存入档案</button>}
         </div>
       </div>

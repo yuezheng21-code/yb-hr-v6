@@ -88,9 +88,22 @@ const EXC_BONES = [['in', '来货 / 上架', c => c.startsWith('inbound_') || ['
   ['ret', '退货', c => c.startsWith('unknown_return') || c === 'return_difference'],
   ['sys', '客户 / 系统', () => true]];
 let excPick = null;
+// HR 工单 link of this warehouse (GET /api/v1/instance .hr_ticket_url, set when paired with HR): fetched once per page load, '' = not paired
+let hrTicketUrl = null;
+const hrTicket = async () => {
+  if (hrTicketUrl === null) { try { hrTicketUrl = (await fetch('/api/v1/instance').then(r => r.json())).hr_ticket_url || ''; } catch (e) { hrTicketUrl = ''; } }
+  return hrTicketUrl;
+};
+// open the HR 工单 form (new tab) prefilled with this exception: HR Tickets reads ?new=1&kind=&title=&body=
+function toHrTicket(url, r) {
+  const title = `${r.label || r.category || '异常'} ${r.ref_no || ''}`.trim();
+  const body = [r.message, r.client_code ? '客户 ' + r.client_code : '', r.ref_no ? '单号 ' + r.ref_no : '', '级别 ' + (r.severity || ''), '来自 WMS 异常中心 · ' + dt(r.created_at)].filter(Boolean).join('\n');
+  window.open(url + '&new=1&kind=data&title=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(body.slice(0, 600)), '_blank', 'noopener');
+}
 views.exc = async () => {
   const st = $('#excSt')?.value || 'open';
   const all = await get('/api/v2/exceptions?status=' + st);
+  const hrUrl = await hrTicket();
   const boneOf = c => EXC_BONES.find(([, , f]) => f(c))[0];
   const bones = EXC_BONES.map(([key, label]) => {
     const cats = {};
@@ -102,7 +115,7 @@ views.exc = async () => {
     ${W.fish(all.length + ' 个异常', st === 'open' ? '未处理' : '已处理', bones, excPick)}</section>
     <div class="card"><div class="bar"><h2 class="grow" style="margin:0">异常中心</h2><select id="excSt"><option value="open">未处理</option><option value="resolved">已处理</option><option value="">全部</option></select></div>
   ${table(rows, [[r => dt(r.created_at), '时间'], [r => badge(r.severity, S), '级别'], ['label', '类型'], ['client_code', '客户'], ['ref_no', '单号'], [r => esc(r.message) + (r.resolution ? '<div class="muted">处理：' + esc(r.resolution) + '</div>' : ''), '说明'], [r => r.needs_client ? badge('需客户确认', {x: 'warn'}) : '', ''],
-    [r => r.status === 'open' ? act('处理', () => resolveExc(r)) : badge(r.status, S), '']], {empty: '没有异常'})}</div>`;
+    [r => (r.status === 'open' ? act('处理', () => resolveExc(r)) : badge(r.status, S)) + (hrUrl ? ' ' + act('转 HR 工单', () => toHrTicket(hrUrl, r)) : ''), '']], {empty: '没有异常'})}</div>`;
   $('#excSt').value = st; $('#excSt').onchange = views.exc;
   $$('#main .vz-fish [data-vz]').forEach(b => b.onclick = () => { excPick = excPick === b.dataset.vz ? null : b.dataset.vz; views.exc(); });
 };

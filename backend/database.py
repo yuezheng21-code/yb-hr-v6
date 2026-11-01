@@ -72,6 +72,11 @@ def _migrate_schema() -> None:
                 "work_jobs": [("work_package_id", "INTEGER")],
                 "live_issues": [("employee_id", "INTEGER")],
                 "admin_workflow_requests": [("handlers_json", "TEXT DEFAULT '[]'")],
+                "wms_instances": [("ingest_source_id", "INTEGER")],
+                "mail_accounts": [("imap_security", "VARCHAR(10) DEFAULT 'ssl'"), ("imap_enabled", "BOOLEAN DEFAULT 0"),
+                                  ("imap_last_uid", "INTEGER"), ("imap_last_sync_at", "TIMESTAMP"), ("imap_last_error", "TEXT")],
+                "work_packages": [("sla_on_time_target", "FLOAT"), ("sla_error_target", "FLOAT"), ("min_monthly_volume", "NUMERIC(12,2)"),
+                                  ("min_volume_unit", "VARCHAR(20)"), ("cancel_notice_days", "INTEGER"), ("cancel_fee_pct", "FLOAT")],
                 "employees": [("badge_code", "VARCHAR(24)"), ("badge_issued_at", "TIMESTAMP"), ("badge_seq", "INTEGER"),
                               ("pay_type", "VARCHAR(10) DEFAULT 'hourly'"), ("monthly_salary", "FLOAT"),
                               ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER"), ("entity_id", "INTEGER")],
@@ -79,16 +84,16 @@ def _migrate_schema() -> None:
                 "payslips": [("timesheet_ids", "TEXT")],
                 "minimum_wage_rules": [("applies_to", "VARCHAR(10) DEFAULT 'all'")],
                 "customer_contracts": [("entity_id", "INTEGER")],
-                "invoices": [("entity_id", "INTEGER")],
-                "customers": [("group_entity_id", "INTEGER")],
                 "finance_documents": [("entity_id", "INTEGER")],
                 "cash_boxes": [("entity_id", "INTEGER")],
                 "operation_types": [("sla_minutes", "INTEGER")],
                 "customers": [
+                    ("group_entity_id", "INTEGER"),
                     ("company_number", "VARCHAR(80)"), ("legal_form", "VARCHAR(80)"),
                     ("registry_source", "VARCHAR(80)"), ("phone", "VARCHAR(30)"),
                 ],
                 "invoices": [
+                    ("entity_id", "INTEGER"),
                     ("document_type", "VARCHAR(30) DEFAULT 'service_invoice'"),
                     ("supply_type", "VARCHAR(20) DEFAULT 'service'"),
                     ("tax_treatment", "VARCHAR(30) DEFAULT 'domestic_standard'"),
@@ -241,6 +246,19 @@ def _migrate_schema() -> None:
         # admin_workflow_requests.handlers_json — the named people of the current stage (JSON list of usernames)
         _add_column_if_missing(conn, "admin_workflow_requests", "handlers_json", "TEXT DEFAULT '[]'")
         _add_column_if_missing(conn, "wms_instances", "ingest_source_id", "INTEGER")
+        # mail_accounts.imap_* — read-only IMAP sync of the department mailboxes (收件箱)
+        _add_column_if_missing(conn, "mail_accounts", "imap_security", "VARCHAR(10) DEFAULT 'ssl'")
+        _add_column_if_missing(conn, "mail_accounts", "imap_enabled", "BOOLEAN DEFAULT FALSE")
+        _add_column_if_missing(conn, "mail_accounts", "imap_last_uid", "INTEGER")
+        _add_column_if_missing(conn, "mail_accounts", "imap_last_sync_at", "TIMESTAMP")
+        _add_column_if_missing(conn, "mail_accounts", "imap_last_error", "TEXT")
+        # work_packages SLA annex: targets the monthly SLA report is measured against, 最低承诺量 and cancellation terms
+        _add_column_if_missing(conn, "work_packages", "sla_on_time_target", "FLOAT")
+        _add_column_if_missing(conn, "work_packages", "sla_error_target", "FLOAT")
+        _add_column_if_missing(conn, "work_packages", "min_monthly_volume", "NUMERIC(12,2)")
+        _add_column_if_missing(conn, "work_packages", "min_volume_unit", "VARCHAR(20)")
+        _add_column_if_missing(conn, "work_packages", "cancel_notice_days", "INTEGER")
+        _add_column_if_missing(conn, "work_packages", "cancel_fee_pct", "FLOAT")
         # employees.badge_* — printed badge (QR with a random, replaceable code)
         _add_column_if_missing(conn, "employees", "badge_code", "VARCHAR(24)")
         _add_column_if_missing(conn, "employees", "badge_issued_at", "TIMESTAMP")

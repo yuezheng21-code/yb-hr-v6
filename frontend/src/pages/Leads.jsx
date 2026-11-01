@@ -4,11 +4,13 @@ import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 
 const STATUS = {
   new: ['新线索', 'var(--ac)'], contacted: ['已联系', 'var(--og)'], quoting: ['报价中', 'var(--pp)'], quoted: ['已报价', 'var(--pp)'],
   won: ['成交', 'var(--gn)'], lost: ['流失', 'var(--tx3)'], spam: ['无效', 'var(--tx3)'],
 };
+const daysSince = d => (d ? Math.floor((Date.now() - new Date(d).getTime()) / 86400000) : 0);
 
 export default function Leads({ token, user }) {
   const showToast = useToast();
@@ -36,6 +38,23 @@ export default function Leads({ token, user }) {
   if (!data) return <Loading />;
   const items = lt.rows;
   const open = (data.counts.new || 0);
+  // 流程块：条数来自接口的 counts（全部线索）；成交但还没建客户项目的靠 project_lead_ids 判断
+  const c = st => data.counts[st] || 0;
+  const projectIds = new Set(data.project_lead_ids || []);
+  const wonNoProject = data.items.filter(l => l.status === 'won' && !projectIds.has(l.id));
+  const staleNew = data.items.filter(l => l.status === 'new' && daysSince(l.created_at) > 3);
+  const steps = [
+    { label: '新线索', sub: open ? `${open} 条待跟进` : '没有新线索', n: open, state: staleNew.length ? 'bad' : open ? 'cur' : 'done', onClick: () => setFilter('new'),
+      help: '点一行打开线索 → 看需求说明 → 填「负责人」→ 打电话或回邮件 → 状态点「已联系」→ 在「跟进记录」写一句 → 「保存记录」。广告 / 无关的点「无效」。新线索 3 天内必须联系。' },
+    { label: '联系 / 报价', sub: c('contacted') + c('quoting') ? `${c('contacted') + c('quoting')} 条在谈` : '', n: c('contacted') + c('quoting'), state: c('contacted') + c('quoting') ? 'cur' : 'done',
+      onClick: () => setFilter(c('contacted') ? 'contacted' : 'quoting'),
+      help: '需求问清楚后打开线索点「生成报价单」，系统带着公司、人数、服务建一张报价单并跳到「工程报价」做成本测算和定价；发给客户后把状态改为「已报价」。' },
+    { label: '合同', sub: c('quoted') ? `${c('quoted')} 条等客户答复` : '', n: c('quoted'), state: c('quoted') ? 'cur' : c('won') ? 'done' : 'todo', onClick: () => setFilter('quoted'),
+      help: '客户接受报价后把状态改为「成交」，合同到「客户合同与工作包」登记；客户不要了改为「流失」并在跟进记录写原因。' },
+    { label: '项目启动', sub: wonNoProject.length ? `${wonNoProject.length} 条成交还没建项目` : c('won') ? `成交 ${c('won')} 条` : '', n: wonNoProject.length,
+      state: wonNoProject.length ? 'cur' : c('won') ? 'done' : 'todo', onClick: () => setFilter('won'),
+      help: '成交的线索打开后点「创建客户项目」，系统带着公司、地点、服务线建项目并跳到「客户项目」，接着在那里登记合同、建工作包、提用工需求。' },
+  ];
 
   return (
     <div className="mz">
@@ -44,6 +63,9 @@ export default function Leads({ token, user }) {
           <div className="mz-sub">官网「企业合作」表单提交的需求。跟进 → 生成报价单 → 成交。{open > 0 && <span style={{ color: 'var(--ac2)' }}> {open} 条新线索待跟进</span>}</div></div>
         <div className="mz-actions"><button className="mz-btn" onClick={() => window.open('/site', '_blank')}>查看官网</button></div>
       </div>
+      <ProcessGuide title="客户线索的流程" page="客户线索" path="/leads" token={token} steps={steps} jamAt={5}
+        facts={{ 新线索: open, 已联系: c('contacted'), 报价中或已报价: c('quoting') + c('quoted'), 成交: c('won'), 流失: c('lost') }}
+        warnings={staleNew.map(l => `${l.company} 新线索 ${daysSince(l.created_at)} 天未联系`).slice(0, 8)} />
 
       <div className="mz-seg">
         <button className={!filter ? 'on' : ''} onClick={() => setFilter('')}>全部<em>{data.items.filter(x => x.status !== 'spam').length}</em></button>

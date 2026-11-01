@@ -55,6 +55,7 @@ import Research from './pages/Research.jsx';
 import UiTranslations from './pages/admin/UiTranslations.jsx';
 import Tickets from './pages/Tickets.jsx';
 import Inbox from './pages/Inbox.jsx';
+import SlaReports from './pages/SlaReports.jsx';
 import Mail from './pages/Mail.jsx';
 import Group from './pages/Group.jsx';
 import DeliverySetup from './pages/DeliverySetup.jsx';
@@ -84,7 +85,7 @@ const PATH_TO_KEY = {
   '/logs': 'logs', '/dispatch': 'dispatch', '/talent': 'talent',
   '/recruit': 'recruit', '/messages': 'messages', '/integrations': 'integrations', '/admin': 'admin', '/admin-workspace': 'admin_workspace', '/admin-flows': 'admin_flows',
   '/operations': 'operations', '/performance': 'performance', '/delivery-setup': 'delivery_setup', '/staffing': 'staffing',
-  '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/customer-projects': 'customer_projects', '/finance': 'finance', '/cash-book': 'cash_book', '/wage-policy': 'wage_policy', '/short-term': 'short_term', '/compliance-hub': 'compliance_hub', '/research': 'research', '/ui-translations': 'ui_translations', '/tickets': 'tickets', '/inbox': 'inbox', '/mail': 'mail', '/group': 'group', '/my-payslips': 'my_payslips',
+  '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/customer-projects': 'customer_projects', '/finance': 'finance', '/cash-book': 'cash_book', '/wage-policy': 'wage_policy', '/short-term': 'short_term', '/compliance-hub': 'compliance_hub', '/research': 'research', '/ui-translations': 'ui_translations', '/tickets': 'tickets', '/inbox': 'inbox', '/sla-reports': 'sla_reports', '/mail': 'mail', '/group': 'group', '/my-payslips': 'my_payslips',
   '/users': 'users', '/settings': 'settings',
   '/permission-delegation': 'permission_delegation',
   '/client-bi': 'client_bi', '/client-preview': 'client_preview',
@@ -220,6 +221,7 @@ export default function App() {
         <Route path="/ui-translations" element={<ProtectedRoute><UiTranslations {...props} /></ProtectedRoute>} />
         <Route path="/tickets" element={<ProtectedRoute><Tickets {...props} /></ProtectedRoute>} />
         <Route path="/inbox" element={<ProtectedRoute><Inbox {...props} /></ProtectedRoute>} />
+        <Route path="/sla-reports" element={<ProtectedRoute><SlaReports {...props} /></ProtectedRoute>} />
         <Route path="/mail" element={<ProtectedRoute><Mail {...props} /></ProtectedRoute>} />
         <Route path="/group" element={<ProtectedRoute><Group {...props} /></ProtectedRoute>} />
         <Route path="/delivery-setup" element={<ProtectedRoute><DeliverySetup {...props} /></ProtectedRoute>} />

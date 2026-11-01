@@ -82,7 +82,7 @@ def _flows_mine(db: Session, user: User) -> dict:
         if r.due_date:
             bits.append(("已过期限 " if overdue else "期限 ") + r.due_date.isoformat())
         items.append(_item(r.id, "flow", f"{F.FLOW_TYPES.get(r.request_type, r.request_type)}：{r.title}", " · ".join(bits),
-                           "/admin-flows", r.updated_at, "bad" if overdue or r.priority in ("high", "urgent") else "warn"))
+                           f"/admin-flows?open={r.id}", r.updated_at, "bad" if overdue or r.priority in ("high", "urgent") else "warn"))
     return _group("flows_mine", "流转待我处理", "/admin-flows", items,
                   "到「部门流转 / 行政协调」打开这一条，看完说明后点「处理」：通过 / 退回 / 驳回，或指定下一步处理人。")
 
@@ -97,7 +97,7 @@ def _flows_requested(db: Session, user: User) -> dict:
     ).order_by(AdminWorkflowRequest.updated_at.desc()).limit(300)
     items = [_item(r.id, "flow", f"{'已退回' if r.status == 'returned' else '已驳回'}：{r.title}",
                    f"{r.request_no} · {F.FLOW_TYPES.get(r.request_type, r.request_type)} · 看流转记录里的说明",
-                   "/admin-flows", r.updated_at, "warn") for r in db.scalars(stmt).all()]
+                   f"/admin-flows?open={r.id}", r.updated_at, "warn") for r in db.scalars(stmt).all()]
     return _group("flows_requested", "我发起的流转被退回 / 驳回", "/admin-flows", items,
                   "到「部门流转 / 行政协调」打开，读流转记录里对方写的原因；补齐后重新发起。")
 
@@ -180,7 +180,7 @@ def _compliance(db: Session, user: User) -> dict:
         when = f"已逾期 {-left} 天" if left < 0 else ("今天到期" if left == 0 else f"{left} 天后到期")
         items.append(_item(o.id, "compliance", o.title,
                            f"{when} · {o.next_due.isoformat()} · 负责 {CH.DEPTS.get(o.owner_dept, o.owner_dept)} · {CH.FREQUENCIES.get(o.frequency, o.frequency)}",
-                           "/compliance-hub", o.next_due, "bad" if left < 0 else "warn"))
+                           f"/compliance-hub?open={o.id}", o.next_due, "bad" if left < 0 else "warn"))
     return _group("compliance", "合规必须项到期", "/compliance-hub", items,
                   "到「外部顾问与合规 › 必须项」找到这一条：做完点「完成」并上传凭证；不会做点「向行政提问」。")
 

@@ -3,6 +3,7 @@ import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 
 const localDate = () => {
   const d = new Date();
@@ -136,6 +137,24 @@ export default function Verifications({ token, user }) {
   const openCount = items.filter(x => x.status !== 'closed').length;
   const disputedCount = items.filter(x => x.status === 'disputed').length;
   const awaitingCompany = items.filter(x => x.status === 'awaiting_employer').length;
+  const closedCount = items.length - openCount;
+  // 流程块：每一步的条数来自当前日期范围加载的核验清单；点节点 = 按该状态筛选列表
+  const openItems = items.filter(x => x.status !== 'closed');
+  const waitWorker = openItems.filter(x => x.worker_status === 'pending' && x.status !== 'disputed').length;
+  const waitClient = openItems.filter(x => x.client_status === 'pending' && x.status !== 'disputed').length;
+  const pickStatus = s => () => setFilters(x => ({ ...x, status: x.status === s ? '' : s }));
+  const steps = [
+    { label: '生成清单', sub: items.length ? `本期 ${items.length} 条` : '本期还没有', state: items.length ? 'done' : 'cur', onClick: canGenerate ? generate : undefined,
+      help: '上方选好「从 / 到」日期，点右上「按日期生成核验清单」：系统从已提交的工时记录和作业记录各生成一条核验单，已有的不重复，对不上员工的会提示数量。' },
+    { label: '待工人确认', sub: waitWorker ? `${waitWorker} 条` : '工人都已确认', n: waitWorker, state: waitWorker ? 'cur' : items.length ? 'done' : 'todo', onClick: pickStatus('pending'),
+      help: '工人在手机「我的工时」逐条点「确认我的记录」或「提出异议」（必须写原因）。这里可以点该行「查看 / 处理」看他确认了没有；没确认的提醒组长催一下。' },
+    { label: '待甲方确认', sub: waitClient ? `${waitClient} 条` : '甲方都已确认', n: waitClient, state: waitClient ? 'cur' : items.length ? 'done' : 'todo', onClick: pickStatus('pending'),
+      help: '甲方用客户账号登录本页，点「查看 / 处理」→ 填甲方可计费工时 / 验收数量 → 「确认我的记录」。有差异的让甲方在说明里写依据。' },
+    { label: '待公司复核', sub: awaitingCompany ? `${awaitingCompany} 条` : '没有待复核', n: awaitingCompany, state: awaitingCompany ? 'cur' : items.length ? 'done' : 'todo', onClick: pickStatus('awaiting_employer'),
+      help: '公司（人事 / 经理 / 财务）点该行「查看 / 处理」：工人和甲方都确认了就点「三方已确认，确认并结案」；一方不回复或有差异，按证据填应付 / 可计费工时后点「按证据人工处理」并写处理依据。' },
+    { label: '已核验 / 争议', sub: `已核验 ${closedCount}${disputedCount ? ` · 争议 ${disputedCount}` : ''}`, n: disputedCount, state: disputedCount ? 'bad' : closedCount ? 'done' : 'todo', onClick: pickStatus(disputedCount ? 'disputed' : 'closed'),
+      help: '争议的先处理：打开后看「Agent 差异提示」和各方说明，按证据人工处理并写依据。来源记录改过的，在已结案的单里点「创建新的核验版本」。结案的工时才进工资和甲方账单。' },
+  ];
 
   return (
     <div>
@@ -146,6 +165,11 @@ export default function Verifications({ token, user }) {
         </div>
         {canGenerate && <button className="b bga" onClick={generate} disabled={generating}>{generating ? '生成中…' : '按日期生成核验清单'}</button>}
       </div>
+      {!loading && (
+        <ProcessGuide title="三方核验的流程" page="三方核验" path="/verifications" token={token} steps={steps} jamAt={10}
+          facts={{ 本期记录: items.length, 待工人确认: waitWorker, 待甲方确认: waitClient, 待公司复核: awaitingCompany, 有异议: disputedCount, 已核验: closedCount }}
+          warnings={items.filter(x => x.status === 'disputed').slice(0, 8).map(x => `${x.case_no} ${x.work_date} ${x.emp_name || ''} 有异议`)} />
+      )}
 
       <div className="crd" style={{ marginBottom: 12, display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: 12 }}>
         <span>记录 <b>{items.length}</b></span><span>待处理 <b style={{ color: 'var(--og)' }}>{openCount}</b></span>

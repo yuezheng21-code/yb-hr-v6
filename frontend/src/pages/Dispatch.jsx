@@ -5,6 +5,7 @@ import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 
@@ -15,6 +16,7 @@ const STATUS_LABELS = { open:'招募中', recruiting:'招聘中', filled:'已满
 const PRIORITY_COLORS = { high:'#f0526c', medium:'#f59e0b', low:'#10b981' };
 const PRIORITY_LABELS = { high:'高', medium:'中', low:'低' };
 const BIZ_LABELS = { '9A':'出库', '9B':'入库', '9C':'WLE', '9D':'卸柜' };
+const daysSince = d => (d ? Math.floor((Date.now() - new Date(d).getTime()) / 86400000) : 0);
 
 export default function Dispatch({ token, user }) {
   const [dm, setDm] = useState(null);  // 只读数据窗口：人才匹配、工时规则
@@ -116,8 +118,32 @@ export default function Dispatch({ token, user }) {
     { label: '填满率', value: `${stats.fill_rate || 0}%`, color: '#f59e0b' },
   ] : [];
 
+  // 流程块：各状态条数来自 /dispatch/stats（不受筛选影响）；缺口和「超过 7 天无匹配」从当前加载的列表算
+  const bs = stats?.by_status || {};
+  const nOpen = bs.open || 0, nRecruiting = bs.recruiting || 0, nFilled = bs.filled || 0, nClosed = bs.closed || 0;
+  const nTotal = nOpen + nRecruiting + nFilled + nClosed;
+  const waiting = demands.filter(d => ['open', 'recruiting'].includes(d.status));
+  const gap = waiting.reduce((sum, d) => sum + Math.max(0, (d.headcount || 0) - (d.matched_count || 0)), 0);
+  const stale = waiting.filter(d => !d.matched_count && daysSince(d.created_at) > 7);
+  const steps = [
+    { label: '需求登记', sub: nTotal ? `共 ${nTotal} 条` : '还没有需求', state: nTotal ? 'done' : 'cur', onClick: canEdit ? () => setAddModal(true) : undefined,
+      help: '点右上「+ 新建用工需求」：填仓库代码、业务线、岗位、人数、开始 / 结束日期、班次、客户结算方式和单价。优先级选「高」的排在前面。' },
+    { label: '人才匹配', sub: nOpen + nRecruiting ? `${nOpen + nRecruiting} 条待匹配${gap ? `，还缺 ${gap} 人` : ''}` : '没有待匹配的需求', n: nOpen + nRecruiting,
+      state: stale.length ? 'bad' : nOpen + nRecruiting ? 'cur' : 'done', onClick: () => setFilterStatus(nOpen ? 'open' : 'recruiting'),
+      help: '选中左侧需求 → 点「→ 招聘中」；再到「人才储备」选中合适的人点「录用 & 匹配」挑这条需求，「已匹配」人数会自动增加。点上方「人才匹配」看所有匹配建议。登记超过 7 天还一个人都没匹配上的要先处理。' },
+    { label: '派遣 / 到岗', sub: nFilled ? `${nFilled} 条已满员` : '', n: nFilled, state: nFilled ? 'cur' : nClosed ? 'done' : 'todo', onClick: () => setFilterStatus('filled'),
+      help: '人数够了点「→ 已满员」；开工前在「人才储备」点「转为员工 · 建档」签合同，再到「排班」排班。点「✔ ArbZG合规检查」核一遍工时是否合法。' },
+    { label: '结算', sub: nClosed ? `${nClosed} 条已关闭` : '', state: nClosed ? 'done' : 'todo', onClick: () => setFilterStatus('closed'),
+      help: '按需求上的客户结算方式（按时 / 按件 / 承包）到「结算」做项目结算、到「甲方账单」开票；需求结束后回到这里点「关闭」。' },
+  ];
+
   return (
     <div>
+      {(stats || !loading) && (
+        <ProcessGuide title="用工需求的流程" page="用工需求" path="/dispatch" token={token} steps={steps} jamAt={5}
+          facts={{ 待匹配需求: nOpen + nRecruiting, 缺口人数: gap, 已满员: nFilled, 已匹配: stats?.matched_count || 0, 填满率: `${stats?.fill_rate || 0}%` }}
+          warnings={stale.map(d => `${d.demand_no} ${d.warehouse_code || ''} 登记 ${daysSince(d.created_at)} 天仍无匹配`).slice(0, 8)} />
+      )}
       {/* Stats bar */}
       {stats && (
         <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
