@@ -19,6 +19,7 @@ from backend.models.staff_change import StaffChangeRequest
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.services.access import business_date, effective_warehouse_codes, scoped_employees
+from backend.services.paid_months import paid_months_unchanged
 
 router = APIRouter(prefix="/api/v1/staff-changes", tags=["staff-changes"])
 REQUEST_ROLES = {"admin", "hr", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager"}
@@ -174,25 +175,29 @@ def _amend_contract(db: Session, row: StaffChangeRequest, employee: Employee, ac
     start = active.start_date if active.contract_type == "ausbildung" else max(effective_date, active.start_date)
     data = {c.name: getattr(active, c.name) for c in EmployeeContract.__table__.columns
             if c.name not in ("id", "contract_no", "parent_id", "status", "created_at", "created_by", "change_summary")}
-    active.status = "amended"
-    if start > active.start_date:
-        active.end_date = start - timedelta(days=1)
-    active.pay_switch_pending = False  # the revision carries a pay switch still due (personnel.apply_due_contract_pay)
-    # The old contract keeps its historical warehouse; only the revision carries the new one.
-    # Business line changes are recorded as a signed contract revision even if warehouse stays the same.
-    # Every other term (a fixed-term end date, the Berufsausbildung fields) is carried over unchanged.
-    data.update(start_date=start, signed_date=effective_date,
-                warehouse_code=row.to_value if row.change_type == "warehouse_transfer" else active.warehouse_code)
-    revision = EmployeeContract(
-        **data,
-        contract_no=f"{active.contract_no[:19]}-S{row.id}",
-        parent_id=active.id,
-        status="active",
-        change_summary=f"{row.change_type}: {row.from_value or '—'} → {row.to_value}；{row.reason}",
-        created_by=actor,
-    )
-    db.add(revision)
-    db.flush()
+    # truncating the old version and starting the revision keeps the employer and pay basis of every day of a paid month
+    # (services/paid_months: same check as every change of contracts in personnel; 409 and nothing kept otherwise —
+    # the scheduled job then puts the request back to pending with the reason)
+    with paid_months_unchanged(db, employee):
+        active.status = "amended"
+        if start > active.start_date:
+            active.end_date = start - timedelta(days=1)
+        active.pay_switch_pending = False  # the revision carries a pay switch still due (personnel.apply_due_contract_pay)
+        # The old contract keeps its historical warehouse; only the revision carries the new one.
+        # Business line changes are recorded as a signed contract revision even if warehouse stays the same.
+        # Every other term (a fixed-term end date, the Berufsausbildung fields) is carried over unchanged.
+        data.update(start_date=start, signed_date=effective_date,
+                    warehouse_code=row.to_value if row.change_type == "warehouse_transfer" else active.warehouse_code)
+        revision = EmployeeContract(
+            **data,
+            contract_no=f"{active.contract_no[:19]}-S{row.id}",
+            parent_id=active.id,
+            status="active",
+            change_summary=f"{row.change_type}: {row.from_value or '—'} → {row.to_value}；{row.reason}",
+            created_by=actor,
+        )
+        db.add(revision)
+        db.flush()
     return revision
 
 

@@ -385,14 +385,24 @@ class DeductIn(BaseModel):
     entity_id: Optional[int] = None   # the company whose advance is recovered; needed only when several have one open
 
 
+def _choose_company(message: str, options: list[dict]) -> HTTPException:
+    """422 asking for entity_id, with the companies to choose from (the cash book page shows them as a select and resends)."""
+    return HTTPException(422, {"message": message, "field": "entity_id", "options": options})
+
+
 @router.post("/advances/{employee_id}/deduct")
 def deduct_advance(employee_id: int, body: DeductIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Recover an advance on the month's payslip draft (as an other deduction, marked as advance) — on the payslip of the
     company that paid the advance out (its cash box's company, else the employer on the advance date): in a month with an
-    employer change there is one payslip per company, and one GmbH never sets its advance off against another's wages."""
+    employer change there is one payslip per company, and one GmbH never sets its advance off against another's wages of
+    its own former employee. An advance paid out of another group company's box (e.g. Rental 579's box at a shared
+    warehouse) to someone that company did not employ on the advance date, in a month without a payslip of that company:
+    recovered on the payslip of the employer on the advance date, with a note that the two companies settle it between
+    them (Verrechnung); the line keeps the paying company (advance_entity_id) so its open advance is recovered."""
     require_global_roles(user, PAYROLL)
     from backend.models.group import LegalEntity
     from backend.routers.finance import _slip_employer
+    from backend.services.contract_coverage import Employers
 
     def entity_label(_db, entity_id):
         x = _db.get(LegalEntity, entity_id) if entity_id else None
@@ -407,9 +417,10 @@ def deduct_advance(employee_id: int, body: DeductIn, user: User = Depends(get_cu
     else:
         owners = [k for k, v in by_company.items() if v >= 0.005]
         if len(owners) > 1:
-            raise HTTPException(422, "这位员工在几家公司都有没结清的预支（"
-                                     + "、".join(f"{entity_label(db, k)} {by_company[k]:.2f} €" for k in owners)
-                                     + "）：每家公司只能在自己的工资条上扣回自己付的预支，请选公司（entity_id）")
+            raise _choose_company("这位员工在几家公司都有没结清的预支（"
+                                  + "、".join(f"{entity_label(db, k)} {by_company[k]:.2f} €" for k in owners)
+                                  + "）：每家公司只能在自己的工资条上扣回自己付的预支，请选公司（entity_id）",
+                                  [{"id": k, "name": entity_label(db, k), "open": by_company[k]} for k in owners if k is not None])
         owner = owners[0] if owners else None
     emp = db.get(Employee, employee_id)
     slips = db.scalars(select(Payslip).where(Payslip.employee_id == employee_id, Payslip.period == body.period)
@@ -421,27 +432,60 @@ def deduct_advance(employee_id: int, body: DeductIn, user: User = Depends(get_cu
     mine = [s for s in slips if _slip_employer(s, emp) == owner] or [
         s for s in slips if owner is None or _slip_employer(s, emp) is None]
     if len(mine) > 1:
-        raise HTTPException(422, f"{body.period} 这位员工有几张工资条，分不出预支是哪家公司付的：请选公司（entity_id）")
+        companies = list(dict.fromkeys(_slip_employer(s, emp) for s in mine))
+        raise _choose_company(f"{body.period} 这位员工有几张工资条，分不出预支是哪家公司付的：请选公司（entity_id）",
+                              [{"id": k, "name": entity_label(db, k), "open": by_company.get(k, 0.0)} for k in companies if k is not None])
     who = entity_label(db, owner)
+    settle_with = None   # the employer whose payslip recovers another group company's advance
+    if not mine and owner is not None:
+        employer = Employers(db, [employee_id])
+        paid_on = {employer(employee_id, d) for d in db.scalars(select(CashEntry.entry_date).join(CashBox, CashBox.id == CashEntry.box_id).where(
+            CashEntry.employee_id == employee_id, CashEntry.category == "advance", CashEntry.direction == "out",
+            CashBox.entity_id == owner)).all()}
+        if len(paid_on) == 1 and next(iter(paid_on)) not in (None, owner):
+            # the box's company never employed them on those days and has no payslip this month: their employer's
+            # payslip recovers it, and the employer owes the amount to the company that paid it (Verrechnung)
+            settle_with = next(iter(paid_on))
+            mine = [s for s in slips if _slip_employer(s, emp) == settle_with]
     if not mine:
         raise HTTPException(400, f"{body.period} 没有 {who} 的工资条：预支是 {who} 付的，只能在 {who} 的工资条上扣回"
-                                 "（别家公司的工资条不能用）；已经不在这家公司的，请让员工现金归还，或书面约定后人工处理")
+                                 "（别家公司的工资条不能用）；已经不在这家公司的，请让员工现金归还，或书面约定后人工处理"
+                                 if settle_with is None else
+                                 f"{body.period} 没有 {who} 的工资条，也没有 {entity_label(db, settle_with)}（付预支那天的雇主）的工资条："
+                                 "请在有工资条的月份扣回，或让员工现金归还")
     slip = mine[0]
+    unassigned = False   # an advance without any company known, recovered on the payslip of the company chosen
     if owner is not None and amount > by_company.get(owner, 0.0) + 0.004:
-        raise HTTPException(400, f"{who} 未结清的预支只有 {by_company.get(owner, 0.0):.2f} €")
+        if body.entity_id is not None and by_company.get(owner, 0.0) < 0.005 and amount <= by_company.get(None, 0.0) + 0.004:
+            unassigned = True
+        else:
+            raise HTTPException(400, f"{who} 未结清的预支只有 {by_company.get(owner, 0.0):.2f} €")
     if slip.status != "draft":
+        if settle_with is not None:
+            raise HTTPException(400, f"这个月 {entity_label(db, settle_with)} 的工资条已签发，请在下个月扣回"
+                                     f"（{who} 付的预支，没有 {who} 的工资条时在付预支那天的雇主的工资条上扣回）")
         raise HTTPException(400, f"这个月{f' {who} ' if owner is not None else ''}的工资条已签发，请在下个月扣回"
                                  "（预支只能在付预支那家公司的工资条上扣回，别家公司的工资条草稿不能用）")
     if amount > float(slip.payout or 0) + 0.004:
         raise HTTPException(400, f"扣回金额超过本月实发 {float(slip.payout or 0):.2f} €，请分月扣回")
+    note = None
+    line = {"label": C.ADVANCE_LABEL, "amount": amount, "advance": True}
+    if settle_with is not None:
+        payer = entity_label(db, settle_with)
+        line["advance_entity_id"] = owner
+        note = (f"{who} 付的预支 {amount:.2f} € 在 {payer} 的工资条 {slip.slip_no} 上扣回：这笔钱 {payer} 扣下了、但是是 {who} 付出去的，"
+                f"两家公司之间要结算（Verrechnung，集团内往来：{payer} 欠 {who} {amount:.2f} €），请财务在两家公司的账上各记一笔"
+                f"（{payer} 替 {who} 从工资里扣：集团内代扣约定或员工书面同意，需确认）")
+    elif unassigned:
+        line["advance_entity_id"] = None   # stays with the advance without a company, not with the payslip's company
     other = json.loads(slip.other_deductions or "[]")
-    other.append({"label": C.ADVANCE_LABEL, "amount": amount, "advance": True})
+    other.append(line)
     slip.other_deductions = json.dumps(other, ensure_ascii=False)
     from backend.routers.finance import _recalc
     _recalc(slip)
-    _audit(db, user, "advance_deducted", str(employee_id), f"{slip.slip_no} 扣回预支 {amount:.2f} €")
+    _audit(db, user, "advance_deducted", str(employee_id), f"{slip.slip_no} 扣回预支 {amount:.2f} €" + (f"；{note}" if note else ""))
     db.commit()
-    return {"slip_no": slip.slip_no, "payout": slip.payout, "open": round(open_ - amount, 2)}
+    return {"slip_no": slip.slip_no, "payout": slip.payout, "open": round(open_ - amount, 2), "note": note}
 
 
 # ── 导出 ──────────────────────────────────────────────────────────────────

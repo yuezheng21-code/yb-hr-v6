@@ -315,16 +315,10 @@ function BoxForm({ data, token, toast, onClose, onSaved }) {
 function Advances({ token, toast }) {
   const [rows, setRows] = useState(null);
   const [all, setAll] = useState(false);
+  const [deducting, setDeducting] = useState(null);
   const load = () => api(`${A}/advances?only_open=${!all}`, { token }).then(setRows).catch(e => toast(e.message, 'err'));
   useEffect(() => { load(); }, [all]); // eslint-disable-line react-hooks/exhaustive-deps
-  const deduct = async r => {
-    const period = window.prompt(`从 ${r.name} 哪个月的工资条扣回？（YYYY-MM，工资条草稿要先生成）`, lastMonth());
-    if (!period) return;
-    const amount = window.prompt(`扣回金额 €（未结清 ${eur(r.open)}，可以分月扣）`, String(r.open));
-    if (!amount) return;
-    try { const x = await api(`${A}/advances/${r.employee_id}/deduct`, { method: 'POST', token, body: { period, amount: Number(amount.replace(',', '.')) } });
-      toast(`已写进工资条 ${x.slip_no}，实发 ${eur(x.payout)}`, 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
-  };
+  const deduct = r => setDeducting(r);
   if (!rows) return <Loading />;
   return (
     <div className="mz-card">
@@ -342,6 +336,64 @@ function Advances({ token, toast }) {
           </tr>)}</tbody>
         </table>
       )}
+      {deducting && <DeductDialog row={deducting} token={token} toast={toast} onClose={() => setDeducting(null)}
+        onDone={() => { setDeducting(null); load(); }} />}
     </div>
+  );
+}
+
+/**
+ * 从工资扣回: month + amount; when the payroll cannot tell whose advance it is (open advances at several group companies,
+ * or several payslips that month) the API answers 422 with the companies to choose from — they appear here as a select and
+ * the same request is sent again with entity_id. An advance of another group company's cash box recovered on the
+ * employer's payslip comes back with a note: the two companies settle it between them (Verrechnung).
+ */
+function DeductDialog({ row, token, toast, onClose, onDone }) {
+  const [period, setPeriod] = useState(lastMonth());
+  const [amount, setAmount] = useState(String(row.open));
+  const [choice, setChoice] = useState(null);       // { message, options } from a 422 asking for entity_id
+  const [entityId, setEntityId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);       // a recovery that needs a settlement between two companies
+  const send = async () => {
+    if (!/^\d{4}-\d{2}$/.test(period)) { toast('请选月份', 'err'); return; }
+    if (choice && !entityId) { toast('请先选公司：是哪家公司付的这笔预支', 'err'); return; }
+    setBusy(true);
+    try {
+      const x = await api(`${A}/advances/${row.employee_id}/deduct`, { method: 'POST', token,
+        body: { period, amount: Number(String(amount).replace(',', '.')), ...(entityId ? { entity_id: Number(entityId) } : {}) } });
+      toast(`已写进工资条 ${x.slip_no}，实发 ${eur(x.payout)}`, 'ok');
+      if (x.note) setResult(x); else onDone();
+    } catch (e) {
+      if (e.status === 422 && e.detail?.field === 'entity_id') {
+        setChoice({ message: e.message, options: e.detail.options || [] });
+        setEntityId(o => ((e.detail.options || []).some(x => String(x.id) === String(o)) ? o : ''));
+      } else toast(e.message, 'err');
+    } finally { setBusy(false); }
+  };
+  if (result) {
+    return (
+      <Modal title={`已扣回 · ${row.name}`} onClose={onDone} footer={<button className="mz-btn mz-btn-p" onClick={onDone}>知道了</button>}>
+        <p style={{ marginTop: 0 }}>已写进工资条 {result.slip_no}，实发 {eur(result.payout)}，还没结清 {eur(result.open)}。</p>
+        <p className="mz-muted" style={{ marginBottom: 0 }}>{result.note}</p>
+      </Modal>
+    );
+  }
+  return (
+    <Modal title={`从工资扣回预支 · ${row.name}`} onClose={onClose}
+      footer={<><button className="mz-btn" onClick={onClose}>取消</button>
+        <button className="mz-btn mz-btn-p" disabled={busy} onClick={send}>{choice ? '按所选公司扣回' : '扣回'}</button></>}>
+      <div className="cb-form">
+        <label>哪个月的工资条<input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} /></label>
+        <label>扣回金额 €（未结清 {eur(row.open)}，可以分月扣）<input className="mz-input" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} /></label>
+        {choice && <label className="cb-wide">公司（是哪家公司付的这笔预支） <span style={{ color: 'var(--bad)' }}>*必选</span>
+          <select className="mz-select" value={entityId} onChange={e => setEntityId(e.target.value)} style={!entityId ? { borderColor: 'var(--bad)' } : undefined}>
+            <option value="">请选择公司</option>
+            {choice.options.map(o => <option key={o.id} value={o.id}>{o.name}{o.open > 0 ? `（未结清 ${eur(o.open)}）` : ''}</option>)}
+          </select></label>}
+        {choice && <p className="cb-wide" style={{ color: 'var(--bad)', margin: 0 }}>{choice.message}</p>}
+        <p className="mz-muted cb-wide" style={{ margin: 0 }}>工资条草稿要先在「工资条」生成；已签发的工资条不能再扣，请选下个月。</p>
+      </div>
+    </Modal>
   );
 }

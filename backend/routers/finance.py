@@ -454,6 +454,17 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
         split += many
         existing = db.scalars(select(Payslip).where(Payslip.period == period, Payslip.employee_id == emp_id)
                               .order_by(Payslip.id)).all()
+        issued = [p for p in existing if p.status != "draft"]
+        if issued:
+            # once a payslip of this employee for this month is issued, the month is never re-cut for them: no second
+            # slip for another company, no changed draft (a later employer or pay-model change must not pay the fixed
+            # salary or the same days twice). Late hours carry into the next open month (Nachberechnung).
+            skipped += 1
+            drafts = [p for p in existing if p.status == "draft"]
+            if many or drafts or any(p.entity_id not in parts for p in issued):
+                notes.append(f"{emp.name}：本月已有签发的工资条（{'、'.join(p.slip_no or str(p.id) for p in issued)}），"
+                             "不再为这个人生成或改动本月工资条；本月之后录入的工时顺延到下个月补发，确需补发请走工资更正")
+            continue
         mine: dict = {x: next((p for p in existing if p.entity_id == x), None) for x in parts}
         for x in parts:   # a payslip from before payslips per employer (no company recorded) is this employer's
             if mine[x] is None and x is not None:
@@ -555,13 +566,20 @@ def update_payslip(sid: int, body: SlipUpdate, user: User = Depends(get_current_
         s.statutory = json.dumps({k: _r(v) for k, v in body.statutory.items() if v}, ensure_ascii=False)
         s.statutory_source = "manual" if any(body.statutory.values()) else "none"
     if body.other_deductions is not None:
+        # an advance line keeps the company whose advance it recovers (cash.deduct_advance: another group company's box
+        # paid it, the two settle it between them) — only as the slip already had it
+        settled = {o["advance_entity_id"] for o in json.loads(s.other_deductions or "[]")
+                   if o.get("advance") and "advance_entity_id" in o}
         clean = []
         for o in body.other_deductions:
             label = str(o.get("label") or "").strip()[:100]
             amt = float(o.get("amount") or 0)
             if label and amt:
+                keep = (o.get("advance") and isinstance(o.get("advance_entity_id", ""), (int, type(None)))
+                        and o.get("advance_entity_id", "") in settled)
                 clean.append({"label": label, "amount": _r(amt), **({"auto": True} if o.get("auto") else {}),
-                              **({"advance": True} if o.get("advance") else {})})
+                              **({"advance": True} if o.get("advance") else {}),
+                              **({"advance_entity_id": o["advance_entity_id"]} if keep else {})})
         s.other_deductions = json.dumps(clean, ensure_ascii=False)
     if body.notes is not None:
         s.notes = body.notes.strip() or None
@@ -2916,8 +2934,10 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
     the company recorded on the employee today: an employee who changed employer during the month is one row in each
     company's export, with only that company's days (one employment relationship = one Lohnkonto, § 41 EStG).
     A row already paid on a payslip (every payslip of a closed month, an issued one of an open month) stays with that
-    payslip's company (Payslip.timesheet_ids, _slip_employer): a closed or issued month never changes on a re-export, even
-    after a contract entered later names another employer for its days.
+    payslip's company (Payslip.timesheet_ids, Payslip.entity_id): a closed or issued month never changes on a re-export,
+    even after a contract entered later names another employer for its days. A payslip from before payslips per employer
+    (entity_id NULL) names no company: its rows go to the employer of their work date as before, never to the company
+    recorded on the employee today (that one changes with the next employer change).
     Like the payslip (_slip_lines), every row is paid under the contract of its own day (payroll_cycle.DayPay): days
     covered by the fixed salary / training allowance give only their variable pay, days paid by the hour (e.g. an
     Aushilfe before the training start) their hours, Grundlohn and MiLoG difference."""
@@ -2929,10 +2949,10 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
     paid_by: dict[int, Optional[int]] = {}
     if ts:
         settled = () if payroll_cycle.is_closed(db, period) else (Payslip.status != "draft",)
-        for s in db.scalars(select(Payslip).where(Payslip.period == period, Payslip.timesheet_ids.is_not(None), *settled)).all():
-            owner = _slip_employer(s, emps.get(s.employee_id) or db.get(Employee, s.employee_id))
+        for s in db.scalars(select(Payslip).where(Payslip.period == period, Payslip.timesheet_ids.is_not(None),
+                                                  Payslip.entity_id.is_not(None), *settled)).all():
             for i in json.loads(s.timesheet_ids or "[]"):
-                paid_by[i] = owner
+                paid_by[i] = s.entity_id
     pay: dict[int, payroll_cycle.DayPay] = {}
     for t in ts:
         e = emps.get(t.employee_id)

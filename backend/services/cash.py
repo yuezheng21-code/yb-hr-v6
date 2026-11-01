@@ -306,8 +306,11 @@ def advance_open_by_employer(db: Session, employee_id: int) -> dict[Optional[int
     """The employee's open advance per group company (legal_entities.id, None = no company known). An advance and its cash
     repayment belong to the company of the cash box that booked them, for a box without a company to the employer on the
     advance date (contract_coverage.employer_on); a recovery on a payslip to that payslip's company (its entity_id, for a
-    payslip from before that the company recorded on the employee). Each employer recovers only its own advances on its own
-    payslip: one GmbH's claim is never set off against another GmbH's wages."""
+    payslip from before that the company recorded on the employee), unless the line names the company whose advance it
+    recovers (advance_entity_id: another group company's box paid it and the two settle it between them — Verrechnung,
+    cash.deduct_advance; None = an advance without any company). Each employer recovers its own advances on its own
+    payslip, also from a former employee who now works for another GmbH; only an advance another company's box paid to
+    someone it never employed is recovered on the employer's payslip, and stays that company's advance here."""
     from backend.models.employee import Employee
     from backend.services.contract_coverage import Employers
     employer = Employers(db, [employee_id])
@@ -319,10 +322,11 @@ def advance_open_by_employer(db: Session, employee_id: int) -> dict[Optional[int
         out[company] = out.get(company, 0.0) + (e.amount if paid_out else -e.amount)
     emp = db.get(Employee, employee_id)
     for s in db.scalars(select(Payslip).where(Payslip.employee_id == employee_id)).all():
-        recovered = sum(float(o.get("amount") or 0) for o in json.loads(s.other_deductions or "[]") if o.get("advance"))
-        if recovered:
-            company = s.entity_id if s.entity_id is not None else (emp.entity_id if emp is not None else None)
-            out[company] = out.get(company, 0.0) - recovered
+        slip_company = s.entity_id if s.entity_id is not None else (emp.entity_id if emp is not None else None)
+        for o in json.loads(s.other_deductions or "[]"):
+            if o.get("advance") and float(o.get("amount") or 0):
+                company = o["advance_entity_id"] if "advance_entity_id" in o else slip_company
+                out[company] = out.get(company, 0.0) - float(o.get("amount") or 0)
     return {k: round(v, 2) for k, v in out.items()}
 
 

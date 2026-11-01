@@ -36,6 +36,10 @@ from backend.services.doc_render import fields_of, build_context, fill, to_html,
 from backend.services.file_store import store_upload, store_bytes, file_response, blob_meta
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.performance import compute_performance
+# A paid month (closed with a payslip of the employee, or with an issued one) keeps the employer and the pay basis of every
+# day: every change of contracts here runs inside paid_months_unchanged (one check for all of them, 409 naming the month)
+from backend.services.paid_months import (EMPLOYER_CHANGE_IN_PAID_MONTH, PAY_BASIS_CHANGE_IN_PAID_MONTH,  # noqa: F401
+                                          paid_months_unchanged)
 from backend.services.access import (
     business_date,
     approval_types,
@@ -638,48 +642,24 @@ def _employer_label(db: Session, entity_id: Optional[int]) -> str:
     return (e.short_name or e.name) if e else "—"
 
 
-EMPLOYER_CHANGE_IN_PAID_MONTH = "这个月的工资已签发 / 已锁定：换雇主只能从下一个还没发工资的月份开始；已发的月份如有错，按工资更正流程处理"
-
-
-def _frozen_payroll_months(db: Session, emp_id: int, start: date, end: Optional[date]) -> list[str]:
-    """Payroll months from ``start``'s month on (up to ``end``'s) that never change again: closed, or with a payslip of the
-    employee that has left draft (issued). Their payslips and LODAS stay as they are."""
-    from backend.models.finance import PayrollPeriod, Payslip
-    first = start.strftime("%Y-%m")
-    closed = select(PayrollPeriod.period).where(PayrollPeriod.status == "closed", PayrollPeriod.period >= first)
-    issued = select(Payslip.period).where(Payslip.employee_id == emp_id, Payslip.status != "draft", Payslip.period >= first)
-    if end is not None:
-        closed = closed.where(PayrollPeriod.period <= end.strftime("%Y-%m"))
-        issued = issued.where(Payslip.period <= end.strftime("%Y-%m"))
-    return sorted(set(db.scalars(closed).all()) | set(db.scalars(issued).all()))
-
-
-def _guard_employer_move(db: Session, emp: Employee, new_employer: Optional[int], start: date, end: Optional[date],
-                         reference: Optional[EmployeeContract], skip: set[int]) -> None:
-    """A contract with another employer than the one the days from ``start`` belong to now (the contract it takes over from;
-    for an employee without any contract the company recorded on the employee) moves those days to the new company:
-    - never into a payroll month that is closed or in which the employee already has an issued payslip (409): that month's
-      payslips and LODAS never change afterwards, a mistake there goes through the payroll correction;
-    - an employee without any contract whose recorded company already has days of theirs (timesheets before ``start``) first
-      gets that contract recorded (409): otherwise those days would follow the new company once the cached company switches
-      on the new start (apply_due_employers). After a gap between contracts (a rehire) nothing moves."""
+def _guard_unrecorded_employment(db: Session, emp: Employee, new_employer: Optional[int], start: date,
+                                 reference: Optional[EmployeeContract], skip: set[int]) -> None:
+    """An employee without any contract whose recorded company already has days of theirs (timesheets before ``start``)
+    first gets that contract recorded before a contract with another company (409), also in a month nobody has paid yet:
+    otherwise those days would follow the new company once the cached company switches on the new start
+    (apply_due_employers). After a gap between contracts (a rehire) nothing moves. Paid months: paid_months_unchanged."""
     from backend.services.contract_coverage import coverage
-    if reference is not None:
-        current = reference.employer_entity_id or emp.entity_id
-    elif any(x.contract.id not in skip for x in coverage(db, emp.id)):
+    if reference is not None or any(x.contract.id not in skip for x in coverage(db, emp.id)):
         return
-    else:
-        current = emp.entity_id
+    current = emp.entity_id
     if not new_employer or not current or current == new_employer:
         return
-    if reference is None and db.scalar(select(Timesheet.id).where(
+    if db.scalar(select(Timesheet.id).where(
             Timesheet.employee_id == emp.id, Timesheet.work_date < start, Timesheet.approval_status != "rejected").limit(1)):
         old = _employer_label(db, current)
         raise HTTPException(409, f"这位员工记在「{old}」名下、已经有工时，但系统里还没有劳动合同：请先把和「{old}」现有的劳动合同补录进来"
                                  f"（雇主公司选「{old}」，从入职那天起），再签和「{_employer_label(db, new_employer)}」的新合同——"
                                  f"这样 {start:%d.%m.%Y} 之前的天数仍归「{old}」，工资条和 LODAS 不会被挪到新公司")
-    if _frozen_payroll_months(db, emp.id, start, end):
-        raise HTTPException(409, EMPLOYER_CHANGE_IN_PAID_MONTH)
 
 
 def _minimum_wage_floor(db, effective_date: date, employee_id: Optional[int] = None) -> float:
@@ -769,7 +749,7 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     old_employer = (reference.employer_entity_id or emp.entity_id) if reference is not None else None
     employer_change = bool(body.employer_entity_id and old_employer and old_employer != body.employer_entity_id)
     if body.status == "active":
-        _guard_employer_move(db, emp, body.employer_entity_id, body.start_date, body.end_date, reference, skip)
+        _guard_unrecorded_employment(db, emp, body.employer_entity_id, body.start_date, reference, skip)
     if body.status == "active" and not training:
         if approved and body.hourly_rate != approved.hourly_rate:
             raise HTTPException(409, f"被替换的合同 {approved.contract_no} 还没开始，但它的时薪 €{approved.hourly_rate:.2f} 是经调薪审批定的："
@@ -788,66 +768,74 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     c = EmployeeContract(employee_id=emp.id, created_by=user.display_name,
                          contract_no=next_sequence_no(db, EmployeeContract, EmployeeContract.contract_no, make_prefix("AV")),
                          **data)
-    if c.status == "active":
-        for old in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id,
-                                                             EmployeeContract.status == "active")).all():
-            if old.id in skip:
-                # replaced before its first day (e.g. a training signed ahead, then a contract that starts earlier):
-                # it never takes effect, never covers a day and its pay switch never runs
-                old.status, old.pay_switch_pending = "cancelled", False
-                continue
-            if old.start_date > c.start_date:
-                # the new contract starts before this one and replaces it entirely (e.g. backdated from 01.10 over a
-                # training that starts 02.11): it covers no day and its pay switch never runs
-                old.status, old.pay_switch_pending = "cancelled", False
-                continue
-            old.status = "ended"
-            if old.start_date >= c.start_date:
-                # replaced from its own first day once it has started (e.g. HR correcting a training entered with the
-                # wrong type): a pay switch still due today must not run after this one
-                old.pay_switch_pending = False
-            # a superseded contract ends the day before the new one starts (e.g. framework → Minijob mid-year); one
-            # replaced from its own first day then covers no day at all (contract_coverage), also not after a shorter
-            # replacement ends
-            if old.start_date <= c.start_date and (old.end_date is None or old.end_date >= c.start_date):
-                old.end_date = c.start_date - timedelta(days=1)
-        emp.position = c.position or emp.position
-        emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
-        emp.join_date = emp.join_date or c.start_date
-        emp.status = "active"
-        # Employee.entity_id caches the employer of the contract in force today; a contract that starts later switches it
-        # on its start date (apply_due_employers, HR job)
-        if c.employer_entity_id and c.start_date <= today and (c.end_date is None or c.end_date >= today):
-            emp.entity_id = c.employer_entity_id
-        if employer_change:
-            old_name, new_name = _employer_label(db, old_employer), _employer_label(db, c.employer_entity_id)
-            warnings.append(
-                f"这是新的劳动关系：{old_name} 的合同到 {c.start_date - timedelta(days=1):%d.%m.%Y} 结束，"
-                f"{c.start_date:%d.%m.%Y} 起由 {new_name} 雇用。工资按天分开：之前的天数进 {old_name} 的工资条和 LODAS，"
-                f"之后的进 {new_name} 的。{old_name} 要办离职申报（Abmeldung，§ 28a SGB IV）、出 Urlaubsbescheinigung"
-                f"（§ 6 Abs. 2 BUrlG），没休的年假折现（§ 7 Abs. 4 BUrlG）、Zeitkonto 最晚在下个月结清（§ 2 Abs. 2 MiLoG）——"
-                f"书面转移协议约定由 {new_name} 接管的除外（需确认）；{new_name} 办入职申报（Anmeldung）。"
-                "公司整体或部门转过去属于企业转让（§ 613a BGB，劳动关系自动转移，要书面告知员工），请先和律师确认（需确认）")
-        # coming from a training when a training is in force up to the new start (a cancelled one never paid an
-        # allowance; a running one does until the new start even when its signed-ahead follow-up is replaced), or when
-        # it replaces a training that has started from that training's own first day (HR correcting the contract type)
-        from_training = any(x is not None and x.contract_type == "ausbildung" for x in (previous, in_force))
-        if c.start_date > today:
-            # signed ahead: the current contract keeps paying until the start date (for a training § 17 Abs. 1, § 18
-            # Abs. 1 BBiG); the scheduled HR job (apply_due_contract_pay) switches pay model and rate on that day, so a
-            # new rate never reaches hours worked before the contract starts
-            c.pay_switch_pending = True
-            warnings.append(
-                f"培训合同 {c.start_date:%d.%m.%Y} 才开始：在那之前照旧按现在的合同和时薪发工资；到开始那天系统自动改成按月发培训津贴"
-                "（§ 17 Abs. 1、§ 18 Abs. 1 BBiG）" if training else
-                f"正式合同 {c.start_date:%d.%m.%Y} 才开始：培训结束前照发培训津贴（§ 17 Abs. 1、§ 18 Abs. 1 BBiG，上职业学校的时间照付，"
-                "§ 15 BBiG）；到开始那天系统自动改回按小时计薪。签的是固定月薪的，请在那天以后到员工档案改成固定月薪" if from_training else
-                f"新合同 {c.start_date:%d.%m.%Y} 才开始：在那之前照旧按现在的合同和时薪 €{emp.hourly_rate or 0:.2f} 发工资；"
-                f"到开始那天系统自动启用新时薪 €{c.hourly_rate:.2f}")
-        else:
-            warnings += _apply_contract_pay(emp, c, from_training, today)
-    db.add(c)
-    db.flush()
+    # everything below that ends, cancels or truncates a contract (and the pay fields that go with it) is one change:
+    # refused with 409, and nothing kept, when it would move a day of a paid month to another employer or pay basis —
+    # e.g. a backdated contract with the old employer that cancels a later contract whose payslip is issued
+    with paid_months_unchanged(db, emp):
+        if c.status == "active":
+            for old in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id,
+                                                                 EmployeeContract.status == "active")).all():
+                if old.id in skip:
+                    # replaced before its first day (e.g. a training signed ahead, then a contract that starts earlier):
+                    # it never takes effect, never covers a day and its pay switch never runs
+                    old.status, old.pay_switch_pending = "cancelled", False
+                    continue
+                if old.start_date > c.start_date:
+                    # the new contract starts before this one and replaces it entirely (e.g. backdated from 01.10 over a
+                    # training that starts 02.11): it covers no day and its pay switch never runs
+                    old.status, old.pay_switch_pending = "cancelled", False
+                    continue
+                old.status = "ended"
+                if old.start_date >= c.start_date:
+                    # replaced from its own first day once it has started (e.g. HR correcting a training entered with the
+                    # wrong type): a pay switch still due today must not run after this one
+                    old.pay_switch_pending = False
+                # a superseded contract ends the day before the new one starts (e.g. framework → Minijob mid-year); one
+                # replaced from its own first day then covers no day at all (contract_coverage), also not after a shorter
+                # replacement ends
+                if old.start_date <= c.start_date and (old.end_date is None or old.end_date >= c.start_date):
+                    old.end_date = c.start_date - timedelta(days=1)
+            emp.position = c.position or emp.position
+            emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
+            emp.join_date = emp.join_date or c.start_date
+            emp.status = "active"
+            if emp.leave_date is not None and c.start_date > emp.leave_date:
+                # rehired on the same record: the old leave date no longer ends the employment (it would otherwise hide
+                # every later day from payroll and from the paid-month guard)
+                emp.leave_date = None
+            # Employee.entity_id caches the employer of the contract in force today; a contract that starts later switches
+            # it on its start date (apply_due_employers, HR job)
+            if c.employer_entity_id and c.start_date <= today and (c.end_date is None or c.end_date >= today):
+                emp.entity_id = c.employer_entity_id
+            if employer_change:
+                old_name, new_name = _employer_label(db, old_employer), _employer_label(db, c.employer_entity_id)
+                warnings.append(
+                    f"这是新的劳动关系：{old_name} 的合同到 {c.start_date - timedelta(days=1):%d.%m.%Y} 结束，"
+                    f"{c.start_date:%d.%m.%Y} 起由 {new_name} 雇用。工资按天分开：之前的天数进 {old_name} 的工资条和 LODAS，"
+                    f"之后的进 {new_name} 的。{old_name} 要办离职申报（Abmeldung，§ 28a SGB IV）、出 Urlaubsbescheinigung"
+                    f"（§ 6 Abs. 2 BUrlG），没休的年假折现（§ 7 Abs. 4 BUrlG）、Zeitkonto 最晚在下个月结清（§ 2 Abs. 2 MiLoG）——"
+                    f"书面转移协议约定由 {new_name} 接管的除外（需确认）；{new_name} 办入职申报（Anmeldung）。"
+                    "公司整体或部门转过去属于企业转让（§ 613a BGB，劳动关系自动转移，要书面告知员工），请先和律师确认（需确认）")
+            # coming from a training when a training is in force up to the new start (a cancelled one never paid an
+            # allowance; a running one does until the new start even when its signed-ahead follow-up is replaced), or when
+            # it replaces a training that has started from that training's own first day (HR correcting the contract type)
+            from_training = any(x is not None and x.contract_type == "ausbildung" for x in (previous, in_force))
+            if c.start_date > today:
+                # signed ahead: the current contract keeps paying until the start date (for a training § 17 Abs. 1, § 18
+                # Abs. 1 BBiG); the scheduled HR job (apply_due_contract_pay) switches pay model and rate on that day, so a
+                # new rate never reaches hours worked before the contract starts
+                c.pay_switch_pending = True
+                warnings.append(
+                    f"培训合同 {c.start_date:%d.%m.%Y} 才开始：在那之前照旧按现在的合同和时薪发工资；到开始那天系统自动改成按月发培训津贴"
+                    "（§ 17 Abs. 1、§ 18 Abs. 1 BBiG）" if training else
+                    f"正式合同 {c.start_date:%d.%m.%Y} 才开始：培训结束前照发培训津贴（§ 17 Abs. 1、§ 18 Abs. 1 BBiG，上职业学校的时间照付，"
+                    "§ 15 BBiG）；到开始那天系统自动改回按小时计薪。签的是固定月薪的，请在那天以后到员工档案改成固定月薪" if from_training else
+                    f"新合同 {c.start_date:%d.%m.%Y} 才开始：在那之前照旧按现在的合同和时薪 €{emp.hourly_rate or 0:.2f} 发工资；"
+                    f"到开始那天系统自动启用新时薪 €{c.hourly_rate:.2f}")
+            else:
+                warnings += _apply_contract_pay(emp, c, from_training, today)
+        db.add(c)
+        db.flush()
     if c.status == "active":
         for old_comp in db.scalars(select(EmployeeCompensation).where(
             EmployeeCompensation.employee_id == emp.id,
@@ -937,31 +925,34 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
         old_days = max(1, int(old.workdays_per_week or 5))
         data["vacation_days"] = round(float(old.vacation_days or 0) * body.workdays_per_week / old_days)
     warnings: list[str] = []
-    if training:  # the amended version must still meet BBiG / JArbSchG (allowance, hours, vacation, period)
-        from types import SimpleNamespace
-        # the entry year follows start − credited months: re-derived (and the rule checked) only when the credited months
-        # are part of the amendment (start and entry year cannot be amended); otherwise the stored value is kept — a
-        # contract saved before the rule is checked against its own row, with a warning
-        rederive = "credited_months" in changes
-        if rederive:
-            data["entry_year"] = None
-        warnings, checked = _check_contract(SimpleNamespace(**data, keep_entry_year=not rederive), db, emp.id)
-        data.update(checked)
-        # pay follows the contract only once it has started; before that the HR job applies it on the start date
-        if data["start_date"] <= business_date() and not data.get("pay_switch_pending"):
-            emp.hourly_rate = data["hourly_rate"]
-            if emp.pay_type == "salary":
-                emp.monthly_salary = data["monthly_allowance"]
-    new = EmployeeContract(**data, contract_no=f"{old.contract_no}-N{db.scalar(select(func.count(EmployeeContract.id)).where(EmployeeContract.parent_id == old.id)) + 1}",
-                           parent_id=old.id, status="active", change_summary=body.change_summary,
-                           created_by=user.display_name)
-    old.status = "amended"
-    old.pay_switch_pending = False  # the new version carries the switch still due; the HR job only runs active / ended rows
-    if new.position:
-        emp.position = new.position
-    db.add(new)
-    db.flush()
-    diff = {k: {"from": getattr(old, k), "to": v} for k, v in changes.items() if v is not None and getattr(old, k) != v}
+    # a revision with another end date, training period or allowance must not change a paid month either (e.g. a training
+    # shortened into a month whose allowance is issued): same check as create_contract, 409 and nothing kept
+    with paid_months_unchanged(db, emp):
+        if training:  # the amended version must still meet BBiG / JArbSchG (allowance, hours, vacation, period)
+            from types import SimpleNamespace
+            # the entry year follows start − credited months: re-derived (and the rule checked) only when the credited
+            # months are part of the amendment (start and entry year cannot be amended); otherwise the stored value is
+            # kept — a contract saved before the rule is checked against its own row, with a warning
+            rederive = "credited_months" in changes
+            if rederive:
+                data["entry_year"] = None
+            warnings, checked = _check_contract(SimpleNamespace(**data, keep_entry_year=not rederive), db, emp.id)
+            data.update(checked)
+            # pay follows the contract only once it has started; before that the HR job applies it on the start date
+            if data["start_date"] <= business_date() and not data.get("pay_switch_pending"):
+                emp.hourly_rate = data["hourly_rate"]
+                if emp.pay_type == "salary":
+                    emp.monthly_salary = data["monthly_allowance"]
+        new = EmployeeContract(**data, contract_no=f"{old.contract_no}-N{db.scalar(select(func.count(EmployeeContract.id)).where(EmployeeContract.parent_id == old.id)) + 1}",
+                               parent_id=old.id, status="active", change_summary=body.change_summary,
+                               created_by=user.display_name)
+        old.status = "amended"
+        old.pay_switch_pending = False  # the new version carries the switch still due; the HR job only runs active / ended rows
+        if new.position:
+            emp.position = new.position
+        db.add(new)
+        db.flush()
+    diff ={k: {"from": getattr(old, k), "to": v} for k, v in changes.items() if v is not None and getattr(old, k) != v}
     ev = _event(db, emp, "amendment", f"合同修订 {new.contract_no}：{body.change_summary[:80]}", user,
                 event_date=body.effective_date, contract_id=new.id, details={"changes": diff, "parent": old.contract_no})
     db.commit()
@@ -1371,17 +1362,20 @@ def _execute_approval(db: Session, approval: PersonnelApproval, emp: Employee, u
                                                                       "approval_status": "executed", "notes": p.get("notes")})
     if approval.approval_type == "termination":
         last_day = date.fromisoformat(p["last_day"])
-        emp.leave_date = last_day
         effective_now = last_day <= business_date()
-        if effective_now:
-            emp.status = "inactive"
-        # During the notice period the contract keeps running until the last day; the hourly
-        # termination job (services/terminations.py) ends it and the login once the day has passed.
-        for contract in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id, EmployeeContract.status == "active")):
-            if not contract.end_date or contract.end_date > last_day:
-                contract.end_date = last_day
+        # the contracts end on the last day: the days up to it keep their employer and pay basis in every paid month
+        # (same check as every other change of contracts; the days after it nobody pays)
+        with paid_months_unchanged(db, emp):
+            emp.leave_date = last_day
             if effective_now:
-                contract.status = "ended"
+                emp.status = "inactive"
+            # During the notice period the contract keeps running until the last day; the hourly
+            # termination job (services/terminations.py) ends it and the login once the day has passed.
+            for contract in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id, EmployeeContract.status == "active")):
+                if not contract.end_date or contract.end_date > last_day:
+                    contract.end_date = last_day
+                if effective_now:
+                    contract.status = "ended"
         if emp.user_id and effective_now:
             linked = db.get(User, emp.user_id)
             if linked:

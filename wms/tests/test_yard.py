@@ -147,9 +147,14 @@ def test_parcels_forecast_and_scan_check():
 
 
 def test_no_show_monitor():
-    today = datetime.now(WAREHOUSE_TZ).date()
-    b = api("POST", "/api/v2/bookings", "client", expect=201, json={"cargo_type": "truck", "vehicle_no": "LATE 1", "requested_date": today.isoformat()})
-    api("POST", f"/api/v2/bookings/{b['id']}/schedule", json={"day": today.isoformat(), "start": "00:00"})
+    # schedule tomorrow's window (today's last window is already over shortly before midnight), then move the slot into
+    # the past below — the monitor only looks at the slot times
+    day = datetime.now(WAREHOUSE_TZ).date() + timedelta(days=1)
+    api("PUT", "/api/v2/booking-slot-rules", json=[{"weekday": w, "start": "00:00", "end": "23:59", "cargo_type": c, "capacity": 2}
+                                                   for w in sorted({day.weekday(), (day - timedelta(days=1)).weekday()})
+                                                   for c in ("container", "truck")])
+    b = api("POST", "/api/v2/bookings", "client", expect=201, json={"cargo_type": "truck", "vehicle_no": "LATE 1", "requested_date": day.isoformat()})
+    api("POST", f"/api/v2/bookings/{b['id']}/schedule", json={"day": day.isoformat(), "start": "00:00"})
     from ext.models import InboundBooking
     with main.SessionLocal() as db:
         row = db.get(InboundBooking, b["id"])

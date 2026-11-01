@@ -73,10 +73,11 @@ class DayPay:
     pay model. Otherwise each day follows the contract of that day: before a training by the hour (an Aushilfe whose pay
     was switched to the allowance on the training start; while that switch is still due, the current pay model), after it
     the current pay model (the Übernahme; by the hour while its switch back to hourly is still due). Each version counts
-    only for the days it covers (contract_coverage: an 'amended' version up to its revision, never a cancelled one)."""
+    only for the days it covers (contract_coverage: an 'amended' version up to its revision, never a cancelled one).
+    ``covers``: the employee's coverage already at hand (services/paid_months, before and after a change)."""
 
-    def __init__(self, db: Session, e: Employee):
-        self.covers = coverage(db, e.id)
+    def __init__(self, db: Session, e: Employee, covers: Optional[list] = None):
+        self.covers = coverage(db, e.id) if covers is None else covers
         self.trainings = [x for x in self.covers if x.contract.contract_type == "ausbildung"]
         self.training = bool(self.trainings)
         self.current = "salary" if is_salaried(e) else "hourly"

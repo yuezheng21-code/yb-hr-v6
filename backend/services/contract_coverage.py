@@ -44,7 +44,16 @@ def coverage(db: Session, employee_ids: Union[int, Iterable[int]], start: Option
     ids = [employee_ids] if isinstance(employee_ids, int) else sorted(set(employee_ids))
     if not ids:
         return []
-    rows = db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id.in_(ids))).all()
+    return covers_of(db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id.in_(ids))).all(),
+                     start, end, contract_type)
+
+
+def covers_of(rows: Iterable, start: Optional[date] = None, end: Optional[date] = None,
+              contract_type: Optional[str] = None) -> list[Cover]:
+    """coverage() of contract rows already at hand: every version of each employee's contracts (the chains are walked over
+    all of them), as ORM rows or as plain copies of their id / parent_id / status / contract_type / start_date / end_date
+    (services/paid_months compares the coverage before and after a change)."""
+    rows = list(rows)
     by_id = {c.id: c for c in rows}
     newer: dict[int, date] = {}   # version id → first day of a newer version anywhere above it in its chain
     for c in rows:
