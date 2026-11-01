@@ -6,6 +6,8 @@ import { Loading } from '../components/Spinner.jsx';
 import { initials } from './admin/shared.js';
 import { canApprove, hasPermission } from '../services/permissions.js';
 import Flow from '../components/Flow.jsx';
+import MailHistory from '../components/MailHistory.jsx';
+import { AusbildungFields } from '../components/AusbildungFields.jsx';
 
 const P = '/api/v1/personnel';
 const today = () => new Date().toISOString().slice(0, 10);
@@ -22,7 +24,7 @@ const EVENT = {
   leave: ['请假', 'var(--og)'], termination: ['离职', 'var(--rd)'], document: ['文件', 'var(--tx3)'], note: ['备注', 'var(--tx3)'],
 };
 const LEAVE = { urlaub: '年假 Urlaub', krank: '病假 Krank', kind_krank: '子女病假', unbezahlt: '无薪假', sonderurlaub: '特别假', elternzeit: '育儿假', sonstiges: '其他' };
-const CONTRACT = { befristet: '定期 befristet', unbefristet: '无固定期 unbefristet', minijob: 'Minijob', werkstudent: 'Werkstudent', aushilfe: '临时工 Aushilfe', kurzfristig: '短期用工框架 kurzfristig' };
+const CONTRACT = { befristet: '定期 befristet', unbefristet: '无固定期 unbefristet', minijob: 'Minijob', werkstudent: 'Werkstudent', aushilfe: '临时工 Aushilfe', kurzfristig: '短期用工框架 kurzfristig', ausbildung: '培训合同 Ausbildung（学徒）' };
 const CONTRACT_STATUS = { draft: '草稿', active: '生效中', amended: '已修订', ended: '已结束' };
 const TERM = { ordentlich: '普通解雇', fristlos: '即时解雇', aufhebung: '协议解除', befristung_ende: '合同到期', eigenkuendigung: '员工辞职', probezeit: '试用期解除' };
 const LEAVE_STATUS = { pending: '待审批', requested: '待审批', approved: '已批准', rejected: '已拒绝' };
@@ -150,7 +152,8 @@ export default function PersonnelFile({ token, user }) {
     }
     setAction(null);
     await load();
-    if (useTemplate && !res.approval_id && ACTION_TEMPLATE[kind]) setGen({ templateCode: ACTION_TEMPLATE[kind], eventId: res.event_id, contractId: kind === 'contract' ? res.id : undefined, values: prefill });
+    const training = kind === 'contract' && res.contract_type === 'ausbildung';  // Berufsausbildungsvertrag Muster, values from the contract
+    if (useTemplate && !res.approval_id && ACTION_TEMPLATE[kind]) setGen({ templateCode: training ? 'AV_AUSBILDUNG' : ACTION_TEMPLATE[kind], eventId: res.event_id, contractId: kind === 'contract' ? res.id : undefined, values: training ? res.template_values : prefill });
   };
 
   return (
@@ -198,17 +201,18 @@ export default function PersonnelFile({ token, user }) {
 
       <div className="mz-card">
         <div className="tb" style={{ marginBottom: 16 }}>
-          {[['timeline', `时间线 ${d.events.length}`], ['approvals', `待审批 ${approvals.length}`], ['changes', `变更汇总 ${changes.length}`], ['contracts', `合同 ${d.contracts.length}`], ['documents', `档案文件 ${d.documents.length}`], ['leaves', `请假 ${d.leaves.length}`], ['basic', '个人信息']].map(([k, l]) => (
+          {[['timeline', `时间线 ${d.events.length}`], ['approvals', `待审批 ${approvals.length}`], ['changes', `变更汇总 ${changes.length}`], ['contracts', `合同 ${d.contracts.length}`], ['documents', `档案文件 ${d.documents.length}`], ['leaves', `请假 ${d.leaves.length}`], ['basic', '个人信息'], ...(['admin', 'hr'].includes(user?.role) ? [['mail', '邮件往来']] : [])].map(([k, l]) => (
             <button key={k} className={`tbn ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{l}</button>
           ))}
         </div>
         {tab === 'timeline' && <Timeline events={d.events} docs={d.documents} token={token} />}
         {tab === 'approvals' && <Approvals approvals={approvals} token={token} user={user} onChange={() => { load(); loadApprovals(); }} />}
         {tab === 'changes' && <ChangeSummary changes={changes} employeeId={id} token={token} />}
-        {tab === 'contracts' && <Contracts contracts={d.contracts} canWrite={canWrite} onAmend={c => setAction({ kind: 'amend', contract: c })} onGenerate={c => setGen({ templateCode: 'AV_BEFRISTET', contractId: c.id })} />}
+        {tab === 'contracts' && <Contracts contracts={d.contracts} canWrite={canWrite} onAmend={c => setAction({ kind: 'amend', contract: c })} onGenerate={c => setGen({ templateCode: c.contract_type === 'ausbildung' ? 'AV_AUSBILDUNG' : 'AV_BEFRISTET', contractId: c.id })} />}
         {tab === 'documents' && <Documents docs={d.documents} token={token} canWrite={canWrite} onChange={load} />}
         {tab === 'leaves' && <Leaves leaves={d.leaves} token={token} onChange={load} />}
         {tab === 'basic' && <Basic emp={e} token={token} canWrite={canWrite} onSaved={load} />}
+        {tab === 'mail' && ['admin', 'hr'].includes(user?.role) && <MailHistory token={token} type="employee" id={e.id} name={e.name} email={e.email} address={e.address} label={`${e.name} ${e.emp_no}`} />}
       </div>
 
       {action && <ActionDrawer action={action} emp={e} contract={ac} token={token} onClose={() => setAction(null)} onDone={after} />}
@@ -326,7 +330,7 @@ function Contracts({ contracts, canWrite, onAmend, onGenerate }) {
           <td className="mz-num">{c.start_date} → {c.end_date || '—'}</td>
           <td className="mz-num mz-muted">{c.probation_end || '—'}</td>
           <td className="mz-num" style={{ textAlign: 'right' }}>{c.weekly_hours}h</td>
-          <td className="mz-num" style={{ textAlign: 'right' }}>€{c.hourly_rate}</td>
+          <td className="mz-num" style={{ textAlign: 'right' }}>{c.contract_type === 'ausbildung' ? `€${c.monthly_allowance ?? '—'}/月` : `€${c.hourly_rate}`}</td>
           <td>{c.position || '—'} · {c.warehouse_code || '—'}</td>
           <td><span className="mz-tag"><span className="mz-dot" style={{ background: c.status === 'active' ? 'var(--gn)' : 'var(--tx3)' }} />{CONTRACT_STATUS[c.status] || c.status}</span></td>
           <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
@@ -463,6 +467,7 @@ function ActionDrawer({ action, emp, contract, token, onClose, onDone }) {
       }
       const num = (k) => { if (clean[k] !== undefined) clean[k] = Number(clean[k]); };
       ['hourly_rate', 'weekly_hours', 'workdays_per_week', 'vacation_days', 'new_rate', 'rating'].forEach(num);
+      if (Array.isArray(clean.allowance_by_year)) clean.allowance_by_year = clean.allowance_by_year.filter(v => v !== '').map(Number);
       const url = {
         contract: `${P}/employees/${emp.id}/contracts`, amend: `${P}/contracts/${action.contract?.id}/amend`,
         salary: `${P}/employees/${emp.id}/salary`, performance: `${P}/employees/${emp.id}/reviews`,
@@ -470,7 +475,8 @@ function ActionDrawer({ action, emp, contract, token, onClose, onDone }) {
         termination: `${P}/employees/${emp.id}/terminate`, note: `${P}/employees/${emp.id}/notes`,
       }[kind];
       res = await api(url, { method: 'POST', body: clean, token });
-      showToast(res.approval_id ? `申请已提交，等待审批（#${res.approval_id}）` : '已保存' + (res.ops ? `（已带入作业绩效：效率 ${res.ops.efficiency ?? '—'}%）` : ''));
+      showToast(res.approval_id ? `申请已提交，等待审批（#${res.approval_id}）` : '已保存' + (res.ops ? `（已带入作业绩效：效率 ${res.ops.efficiency ?? '—'}%）` : '')
+        + (res.warnings?.length ? `。请注意：${res.warnings.join('；')}` : ''), res.warnings?.length ? 'warn' : 'ok');
       onDone(kind, res, file, useTpl, prefillFor(kind, f, emp));
     } catch (e) { showToast(e.message, 'err'); }
     setBusy(false);
@@ -503,9 +509,10 @@ function ActionDrawer({ action, emp, contract, token, onClose, onDone }) {
             {two(S('contract_type', '合同类型', CONTRACT), S('status', '状态', { active: '生效（替换当前合同）', draft: '草稿' }))}
             {two(F('position', '岗位'), F('warehouse_code', '工作地点（仓库）'))}
             {two(F('start_date', '开始日期', 'date'), F('end_date', '结束日期（定期合同必填）', 'date'))}
-            {two(F('hourly_rate', '时薪 €', 'number'), F('weekly_hours', '每周工时', 'number'))}
+            {f.contract_type === 'ausbildung' && <AusbildungFields f={f} setF={setF} token={token} emp={emp} />}
+            {f.contract_type === 'ausbildung' ? F('weekly_hours', '每周培训时间（小时，含职业学校）', 'number') : two(F('hourly_rate', '时薪 €', 'number'), F('weekly_hours', '每周工时', 'number'))}
             {two(F('workdays_per_week', '每周工作天数', 'number'), F('vacation_days', '年假天数（五天周默认 20）', 'number'))}
-            {F('probation_end', '试用期至（默认 6 个月）', 'date')}
+            {F('probation_end', f.contract_type === 'ausbildung' ? '试用期至（1–4 个月，§ 20 BBiG）' : '试用期至（默认 6 个月）', 'date')}
             {F('notice_period', '解约期')}
             {contract && <div className="mz-hint">保存为「生效」后，当前合同 {contract.contract_no} 将标记为已结束。</div>}
           </>}

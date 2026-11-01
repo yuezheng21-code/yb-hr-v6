@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
@@ -17,10 +17,11 @@ const canView = ct => ['application/pdf', 'image/png', 'image/jpeg', 'image/webp
  *  original; here the mail is linked to the record it belongs to, answered, or turned into a 工单 / 流转事项. */
 export default function Inbox({ token, meta, toast }) {
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();   // ?open=<mail id> from 往来记录 on a customer / employee / supplier
   const accounts = meta.accounts || [];
   const syncable = accounts.filter(a => a.imap_enabled && a.imap_host);
   const [accountId, setAccountId] = useState('');
-  const [status, setStatus] = useState('new');
+  const [status, setStatus] = useState(() => (params.get('open') ? 'all' : 'new'));
   const [q, setQ] = useState('');
   const [rows, setRows] = useState(null);
   const [open, setOpen] = useState(null);
@@ -28,6 +29,9 @@ export default function Inbox({ token, meta, toast }) {
   const [dlg, setDlg] = useState(null);
   const flowTypes = Object.entries(meta.flow_types || {});
   const ticketKinds = Object.entries(meta.ticket_kinds || {});
+  const docTypes = Object.entries(meta.document_types || {});
+  const entities = meta.entities || [];
+  const savedFiles = m => (m?.attachments || []).filter(a => a.file_id);
 
   const load = () => api(`${A}/inbox?status=${status}${accountId ? `&account_id=${accountId}` : ''}&q=${encodeURIComponent(q)}`, { token }).then(setRows).catch(e => toast(e.message, 'err'));
   useEffect(() => { const t = setTimeout(load, q ? 300 : 0); return () => clearTimeout(t); }, [status, accountId, q]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -39,6 +43,12 @@ export default function Inbox({ token, meta, toast }) {
       setOpen(d);
     } catch (e) { toast(e.message, 'err'); }
   };
+  useEffect(() => {
+    const want = Number(params.get('open'));
+    if (!want) return;
+    show({ id: want });
+    setParams(p => { const n = new URLSearchParams(p); n.delete('open'); return n; }, { replace: true });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const sync = async a => {
     setSyncing(a.id);
     try {
@@ -85,7 +95,7 @@ export default function Inbox({ token, meta, toast }) {
                 <td className="mz-muted" style={{ fontWeight: 400 }}>{de(m.sent_at || m.received_at)}</td>
                 <td>{m.has_attachments ? '📎' : ''}</td>
                 <td style={{ fontWeight: 400 }}>{m.related_label ? <span className="mj-tag ok" title={REL[m.related_type]}>{REL[m.related_type]} · {m.related_label}</span> : <span className="mz-muted">未关联</span>}</td>
-                <td style={{ fontWeight: 400 }}>{m.ticket_id && <span className="mj-tag">工单 #{m.ticket_id}</span>}{m.request_id && <span className="mj-tag">流转 #{m.request_id}</span>}{m.status === 'archived' && <span className="mj-tag warn">已归档</span>}</td>
+                <td style={{ fontWeight: 400 }}>{m.ticket_id && <span className="mj-tag">工单 #{m.ticket_id}</span>}{m.request_id && <span className="mj-tag">流转 #{m.request_id}</span>}{m.finance_document_id && <span className="mj-tag">票据 #{m.finance_document_id}</span>}{m.status === 'archived' && <span className="mj-tag warn">已归档</span>}</td>
               </tr>)}</tbody>
             </table></div>
           )}
@@ -101,6 +111,7 @@ export default function Inbox({ token, meta, toast }) {
               {open.related_label ? <span className="mj-tag ok">{REL[open.related_type]} · {open.related_label}</span> : <span className="mz-muted">还没关联到记录</span>}
               {open.ticket_id && <span className="mj-tag">已转工单 #{open.ticket_id}</span>}
               {open.request_id && <span className="mj-tag">已转流转 #{open.request_id}</span>}
+              {open.finance_document_id && <span className="mj-tag">已转费用票据 #{open.finance_document_id}</span>}
               {open.status === 'archived' && <span className="mj-tag warn">已归档</span>}
             </div>
             <div className="cb-actions" style={{ marginTop: 10 }}>
@@ -108,6 +119,9 @@ export default function Inbox({ token, meta, toast }) {
               <button type="button" className="mz-btn mz-btn-s" onClick={() => setDlg({ kind: 'link', type: open.related_type && REL[open.related_type] && ['customer', 'employee', 'supplier'].includes(open.related_type) ? open.related_type : 'customer', q: '', options: [] })}>关联记录</button>
               <button type="button" className="mz-btn mz-btn-s" disabled={!!open.ticket_id} onClick={() => setDlg({ kind: 'ticket', ticket_kind: 'question', title: open.subject || '', priority: 'normal' })}>{open.ticket_id ? '已转工单' : '转工单'}</button>
               {flowTypes.length > 0 && <button type="button" className="mz-btn mz-btn-s" disabled={!!open.request_id} onClick={() => setDlg({ kind: 'flow', request_type: (flowTypes.find(([k]) => k === 'other_external_letter') || flowTypes[0])[0], title: open.subject || '', priority: 'normal' })}>{open.request_id ? '已转流转' : '转流转'}</button>}
+              {meta.can_to_document && !open.finance_document_id && savedFiles(open).length > 0 && <button type="button" className="mz-btn mz-btn-s" title="把附件（发票 / 收据原件）建成「费用与票据」里的草稿"
+                onClick={() => setDlg({ kind: 'doc', doc_type: docTypes.some(([k]) => k === 'supplier_invoice') ? 'supplier_invoice' : docTypes[0]?.[0], entity_id: '', file_ids: savedFiles(open).map(a => a.file_id) })}>转费用票据</button>}
+              {meta.can_to_document && open.finance_document_id && <button type="button" className="mz-btn mz-btn-s" onClick={() => navigate(`/finance?tab=documents&open=${open.finance_document_id}`)}>打开票据</button>}
               <span className="mz-grow" />
               {open.status === 'archived' ? <button type="button" className="mz-btn mz-btn-s" onClick={() => archive(open, true)}>放回收件箱</button> : <button type="button" className="mz-btn mz-btn-s" onClick={() => archive(open, false)}>归档</button>}
               <button type="button" className="mz-btn mz-btn-s" onClick={() => setOpen(null)}>关闭</button>
@@ -144,6 +158,31 @@ export default function Inbox({ token, meta, toast }) {
           <label>紧急程度<select className="mz-select" value={dlg.priority} onChange={e => setDlg(p => ({ ...p, priority: e.target.value }))}><option value="low">低</option><option value="normal">普通</option><option value="high">高</option><option value="urgent">紧急</option></select></label>
           <label className="cb-wide">标题<input className="mz-input" value={dlg.title} onChange={e => setDlg(p => ({ ...p, title: e.target.value }))} /></label>
           <div className="cb-wide mz-muted">邮件正文作为说明带进流转事项；类型只列出你的角色可以发起的。</div>
+        </div>
+      </Modal>}
+      {dlg?.kind === 'doc' && <Modal title="把附件转成费用票据（草稿）" onClose={() => setDlg(null)} footer={<><button className="mz-btn" onClick={() => setDlg(null)}>取消</button>
+        <button className="mz-btn mz-btn-p" disabled={!dlg.file_ids.length || !dlg.doc_type || dlg.busy} onClick={async () => {
+          setDlg(p => ({ ...p, busy: true }));
+          try {
+            const r = await api(`${A}/inbox/${open.id}/to-document`, { method: 'POST', token, body: { file_ids: dlg.file_ids, doc_type: dlg.doc_type, entity_id: dlg.entity_id ? Number(dlg.entity_id) : null } });
+            done(r.mail, `已建费用票据草稿 #${r.document.id}：点「打开票据」补金额和税率，核对原件后「登记」`);
+          } catch (e) { toast(e.message, 'err'); setDlg(p => (p ? { ...p, busy: false } : p)); }
+        }}>{dlg.busy ? '建草稿中…' : '建草稿'}</button></>}>
+        <div className="cb-form">
+          <label>票据类型<select className="mz-select" value={dlg.doc_type} onChange={e => setDlg(p => ({ ...p, doc_type: e.target.value }))}>{docTypes.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+          {entities.length > 0 && <label>收票公司（发票抬头上写的是哪家）<select className="mz-select" value={dlg.entity_id} onChange={e => setDlg(p => ({ ...p, entity_id: e.target.value }))}>
+            <option value="">不选（用系统设置里的公司）</option>{entities.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>}
+          <div className="cb-wide"><div style={{ fontSize: 12, color: 'var(--tx3)', marginBottom: 4 }}>带上哪些附件（勾掉不是发票 / 收据的，例如签名图片）</div>
+            {savedFiles(open).map(a => <label key={a.file_id} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, color: 'var(--tx)' }} data-no-i18n>
+              <input type="checkbox" checked={dlg.file_ids.includes(a.file_id)} onChange={e => setDlg(p => ({ ...p, file_ids: e.target.checked ? [...p.file_ids, a.file_id] : p.file_ids.filter(x => x !== a.file_id) }))} />
+              📎 {a.filename} <span className="mz-muted">{kb(a.size)}</span></label>)}
+          </div>
+          <div className="cb-wide mz-muted">
+            对方：{['supplier', 'customer'].includes(open.related_type) ? `${REL[open.related_type]}「${open.related_label}」的档案` : `发件人 ${open.from_name || open.from_address || '—'}（没关联供应商——想从供应商档案带出名称和邮箱，先点「关联记录」选供应商再转）`}。
+            原始单号从主题里认 Rechnung / Invoice 号（认不出就用主题），凭证日期先用邮件日期（请按发票上的 Rechnungsdatum 改），附件挂到票据上。
+            金额、税率、付款期限请到「财务中心 › 费用与票据」打开草稿补上；核对原件后点「登记凭证并锁定」——登记后不能再改（GoBD）。
+            系统只是帮你录入，入账和抵扣是否成立以税务师意见为准。
+          </div>
         </div>
       </Modal>}
     </div>

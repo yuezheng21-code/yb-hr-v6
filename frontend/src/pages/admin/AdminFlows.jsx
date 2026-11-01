@@ -80,10 +80,16 @@ function Status({ children, tone = 'normal' }) {
 
 export default function AdminFlows({ token, user }) {
   const toast = useToast();
-  const [tab, setTab] = useState('flow');
+  // ?tab=assets (from 待办中心 › 资产到期) opens the asset register directly
+  const [tab, setTab] = useState(() => {
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    return user?.role === 'admin' && ['assets', 'backups'].includes(wanted) ? wanted : 'flow';
+  });
   const [meta, setMeta] = useState(null);
   const [rows, setRows] = useState(null);
   const [assets, setAssets] = useState([]);
+  const [entities, setEntities] = useState([]);           // 集团公司 for 所属公司 / 使用公司
+  const [assetFilter, setAssetFilter] = useState({ owner: '', user: '' });
   const [backup, setBackup] = useState(null);
   const [backupRuns, setBackupRuns] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -104,7 +110,17 @@ export default function AdminFlows({ token, user }) {
     setMeta(choices);
     setRows(requests);
   };
-  const loadAssets = async () => setAssets(await api(`${API}/assets`, { token }));
+  const loadAssets = async () => {
+    const [list, companies] = await Promise.all([
+      api(`${API}/assets`, { token }), api('/api/v1/group/entities', { token }).catch(() => []),
+    ]);
+    setAssets(list);
+    setEntities(companies || []);
+  };
+  const entityName = id => { const e = entities.find(x => x.id === id); return e ? (e.short_name || e.name) : id ? `#${id}` : '未指定'; };
+  // a vehicle's owner defaults to the one rental company (only as the form default; the person can change it)
+  const rentalOwner = () => { const r = entities.filter(e => e.status === 'active' && (e.roles || []).includes('rental')); return r.length === 1 ? r[0].id : null; };
+  const rentsInternally = a => !!(a.owner_entity_id && a.user_entity_id && Number(a.owner_entity_id) !== Number(a.user_entity_id));
   const loadBackups = async () => {
     const [status, runs] = await Promise.all([
       api(`${API}/backups/status`, { token }), api(`${API}/backups?limit=30`, { token }),
@@ -199,12 +215,19 @@ export default function AdminFlows({ token, user }) {
   const saveAsset = async event => {
     event.preventDefault();
     if (!assetForm?.name?.trim()) return toast('请填写资产名称', 'err');
+    const internal = rentsInternally(assetForm);
+    const rent = internal && assetForm.intercompany_rent_monthly !== '' && assetForm.intercompany_rent_monthly != null ? Number(assetForm.intercompany_rent_monthly) : null;
+    if (internal && !rent && !window.confirm('所属公司和使用公司不同，但没填「月租（集团内部）」：集团内部无偿用车在税务上有风险。仍要保存吗？')) return;
     const body = {
       asset_type: assetForm.asset_type, asset_code: assetForm.asset_code || null,
       name: assetForm.name.trim(), provider: assetForm.provider || null,
       warehouse_code: assetForm.warehouse_code || null, assigned_to: assetForm.assigned_to || null,
       status: assetForm.status || 'active', monthly_cost: assetForm.monthly_cost ? Number(assetForm.monthly_cost) : null,
+      start_date: assetForm.start_date || null, end_date: assetForm.end_date || null,
       next_action_date: assetForm.next_action_date || null, notes: assetForm.notes || null,
+      owner_entity_id: assetForm.owner_entity_id ? Number(assetForm.owner_entity_id) : null,
+      user_entity_id: assetForm.user_entity_id ? Number(assetForm.user_entity_id) : null,
+      intercompany_rent_monthly: rent,
       details: assetForm.details || {},
     };
     setBusy(true);
@@ -301,12 +324,21 @@ export default function AdminFlows({ token, user }) {
       {tab === 'assets' && canManage && <>
         <div style={{ ...boxStyle, display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center' }}>
           <div><b>公司杂项资产和服务</b><div style={{ marginTop: 5, fontSize: 12, color: 'var(--tx3)' }}>记录车辆、油卡、通讯、网络、保险和设备的归属、费用与到期动作。不要录入 PIN、密码或完整卡号。</div></div>
-          <button className="b bga" onClick={() => setAssetForm({ asset_type: 'vehicle', name: '', status: 'active', details: {} })}>＋ 新建资产</button>
+          <button className="b bga" onClick={() => setAssetForm({ asset_type: 'vehicle', name: '', status: 'active', details: {}, owner_entity_id: rentalOwner() })}>＋ 新建资产</button>
         </div>
+        {entities.length > 0 && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 12, color: 'var(--tx3)' }}>
+          <span>按公司筛选：</span>
+          {[['owner', '所属公司'], ['user', '使用公司']].map(([key, title]) => <select key={key} style={{ ...inputStyle, width: 'auto' }} value={assetFilter[key]} onChange={e => setAssetFilter({ ...assetFilter, [key]: e.target.value })}>
+            <option value="">{title}：全部</option>{entities.map(e => <option key={e.id} value={e.id}>{title}：{e.short_name || e.name}</option>)}</select>)}
+          <span>车辆在一家公司名下、另一家在用时，月租自动进「集团 › 内部结算」。</span>
+        </div>}
         <div style={{ display: 'grid', gap: 9 }}>
-          {assets.map(asset => <button key={asset.id} onClick={() => setAssetForm({ ...asset })} style={{ ...boxStyle, textAlign: 'left', color: 'var(--tx)', cursor: 'pointer' }}>
+          {assets.filter(a => (!assetFilter.owner || String(a.owner_entity_id) === assetFilter.owner) && (!assetFilter.user || String(a.user_entity_id) === assetFilter.user)).map(asset => <button key={asset.id} onClick={() => setAssetForm({ ...asset })} style={{ ...boxStyle, textAlign: 'left', color: 'var(--tx)', cursor: 'pointer' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}><b>{asset.name}</b><Status>{ASSET_TYPES[asset.asset_type] || asset.asset_type} · {asset.status}</Status></div>
             <div style={{ marginTop: 6, color: 'var(--tx3)', fontSize: 12 }}>{asset.asset_code || '无编号'} · {asset.provider || '未登记供应商'} · 仓 {asset.warehouse_code || '公司'} · 月费 {asset.monthly_cost ?? '—'} · 下次处理 {dateValue(asset.next_action_date)}</div>
+            {(asset.owner_entity_id || asset.user_entity_id) && <div style={{ marginTop: 4, fontSize: 12 }}>
+              所属 {entityName(asset.owner_entity_id)}{rentsInternally(asset) ? <> → 使用 {entityName(asset.user_entity_id)} · {asset.intercompany_rent_monthly ? <span className="mj-tag ok">集团内部月租 €{asset.intercompany_rent_monthly}</span> : <span className="mj-tag bad">没填集团内部月租</span>}</> : ''}
+            </div>}
           </button>)}
           {assets.length === 0 && <div className="mz-empty">暂无资产记录</div>}
         </div>
@@ -420,11 +452,19 @@ export default function AdminFlows({ token, user }) {
 
       {assetForm && canManage && <div role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, zIndex: 120, background: '#0008', display: 'grid', placeItems: 'center', padding: 16 }}><form onSubmit={saveAsset} style={{ ...boxStyle, width: 'min(620px, 96vw)', maxHeight: '90vh', overflow: 'auto', display: 'grid', gap: 10, background: 'var(--bg)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}><h2 style={{ margin: 0, fontSize: 18 }}>{assetForm.id ? '编辑资产' : '登记资产'}</h2><button type="button" className="b bga" onClick={() => setAssetForm(null)}>关闭</button></div>
-        <Field label="类别"><select style={inputStyle} value={assetForm.asset_type} onChange={e => setAssetForm({ ...assetForm, asset_type: e.target.value })}>{Object.entries(ASSET_TYPES).map(([key, title]) => <option key={key} value={key}>{title}</option>)}</select></Field>
+        <Field label="类别"><select style={inputStyle} value={assetForm.asset_type} onChange={e => setAssetForm({ ...assetForm, asset_type: e.target.value, ...(e.target.value === 'vehicle' && !assetForm.id && !assetForm.owner_entity_id ? { owner_entity_id: rentalOwner() } : {}) })}>{Object.entries(ASSET_TYPES).map(([key, title]) => <option key={key} value={key}>{title}</option>)}</select></Field>
         <Field label="名称"><input required style={inputStyle} value={assetForm.name || ''} onChange={e => setAssetForm({ ...assetForm, name: e.target.value })} /></Field>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 8 }}>
-          {['asset_code', 'provider', 'warehouse_code', 'assigned_to', 'monthly_cost', 'next_action_date'].map(key => <Field key={key} label={{ asset_code: '资产编号', provider: '供应商', warehouse_code: '仓库代码', assigned_to: '保管 / 使用人', monthly_cost: '月度成本', next_action_date: '下次续约 / 检查' }[key]}><input style={inputStyle} type={key === 'monthly_cost' ? 'number' : key === 'next_action_date' ? 'date' : 'text'} min={key === 'monthly_cost' ? '0' : undefined} step={key === 'monthly_cost' ? '0.01' : undefined} value={assetForm[key] || ''} onChange={e => setAssetForm({ ...assetForm, [key]: e.target.value })} /></Field>)}
+          {['asset_code', 'provider', 'warehouse_code', 'assigned_to', 'monthly_cost', 'start_date', 'end_date', 'next_action_date'].map(key => <Field key={key} label={{ asset_code: assetForm.asset_type === 'vehicle' ? '资产编号 / 车牌' : '资产编号', provider: '供应商', warehouse_code: '仓库代码', assigned_to: '保管 / 使用人', monthly_cost: '月度成本', start_date: '开始使用（起租）', end_date: '结束（退租）', next_action_date: assetForm.asset_type === 'vehicle' ? '下次 TÜV / 保险 / 续约' : '下次续约 / 检查' }[key]}><input style={inputStyle} type={key === 'monthly_cost' ? 'number' : ['start_date', 'end_date', 'next_action_date'].includes(key) ? 'date' : 'text'} min={key === 'monthly_cost' ? '0' : undefined} step={key === 'monthly_cost' ? '0.01' : undefined} value={assetForm[key] || ''} onChange={e => setAssetForm({ ...assetForm, [key]: e.target.value })} /></Field>)}
         </div>
+        {entities.length > 0 && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 8 }}>
+          {[['owner_entity_id', '所属公司（登记在哪家 GmbH 名下）'], ['user_entity_id', '使用公司（实际用它的公司）']].map(([key, title]) => <Field key={key} label={title}>
+            <select style={inputStyle} value={assetForm[key] || ''} onChange={e => setAssetForm({ ...assetForm, [key]: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">未指定</option>{entities.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select></Field>)}
+          {rentsInternally(assetForm) && <Field label="月租（集团内部，净额 €）"><input style={inputStyle} type="number" min="0" step="0.01" placeholder="按市场价，例如外部租车报价" value={assetForm.intercompany_rent_monthly ?? ''} onChange={e => setAssetForm({ ...assetForm, intercompany_rent_monthly: e.target.value })} /></Field>}
+        </div>}
+        {rentsInternally(assetForm) && <div style={{ fontSize: 12, color: '#b54708' }}>集团内部用车要按市场价收租并开票，否则税务上有风险。月租会进「集团 › 内部结算」，按开始 / 结束日期折算天数。</div>}
+        {!assetForm.id && assetForm.asset_type === 'vehicle' && assetForm.owner_entity_id && assetForm.owner_entity_id === rentalOwner() && <div style={{ fontSize: 12, color: 'var(--tx3)' }}>车辆默认登记在租车公司 {entityName(assetForm.owner_entity_id)} 名下；不对就在「所属公司」里改。</div>}
         <Field label="状态"><select style={inputStyle} value={assetForm.status || 'active'} onChange={e => setAssetForm({ ...assetForm, status: e.target.value })}>{[['active', '使用中'], ['pending', '待启用'], ['maintenance', '维护中'], ['ended', '已结束']].map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></Field>
         <Field label="备注"><textarea rows="3" style={{ ...inputStyle, resize: 'vertical' }} value={assetForm.notes || ''} onChange={e => setAssetForm({ ...assetForm, notes: e.target.value })} /></Field>
         <div style={{ display: 'flex', justifyContent: 'end', gap: 8 }}><button type="button" className="b bga" onClick={() => setAssetForm(null)}>取消</button><button className="b" disabled={busy}>保存</button></div>

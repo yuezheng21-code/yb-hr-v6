@@ -39,6 +39,10 @@ DEFAULTS: dict[str, Any] = {
     "group_structure": "sisters",
     # 品牌名（例如「神益集团」）：只用于内部显示和信头上的 "Ein Unternehmen der … Gruppe"，不是法律名称
     "group_brand": "",
+    # 法定最低培训津贴（Mindestausbildungsvergütung，§ 17 Abs. 2 BBiG）：按「入学年份」→ 第 1 / 2 / 3 / 4 培训年 € / 月（税前）。
+    # 第 2–4 年 = 第 1 年 +18 % / +35 % / +40 %。BIBB 每年秋天公布下一年的数字：管理员在「学徒 / Ausbildung」页补上新的一年。
+    "mav_table": {"2024": [649, 766, 876, 909], "2025": [682, 805, 921, 955], "2026": [724, 854, 977, 1014],
+                  "2027": [764, 902, 1031, 1070]},
     "session_timeout_minutes": cfg.ACCESS_TOKEN_EXPIRE_MINUTES,
     "company_name": "渊博579 GmbH",
     "company_address": "",
@@ -224,6 +228,10 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
         if k == "datev_cash_accounts":
             from backend.services.cash import validate_cash_accounts
             clean[k] = validate_cash_accounts(v)
+            continue
+        if k == "mav_table":
+            from backend.services.ausbildung import validate_mav_table
+            clean[k] = validate_mav_table(v)
             continue
         if isinstance(default, bool):
             if not isinstance(v, bool):

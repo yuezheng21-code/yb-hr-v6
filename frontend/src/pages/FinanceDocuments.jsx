@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import ProcessGuide from '../components/ProcessGuide.jsx';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
@@ -62,6 +63,15 @@ export default function FinanceDocuments({ token, user }) {
     api(`${F}/employee-options`, { token }).then(setEmployees).catch(() => {});
     api(`${F}/invoices`, { token }).then(items => setInvoices(items.filter(x => x.kind === 'invoice' && ['issued', 'paid', 'cancelled'].includes(x.status) && x.document_type !== 'proforma'))).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // ?open=<id> — e.g. 收件箱 › 打开票据 after 转费用票据: open that voucher once the list is there
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    const want = Number(params.get('open'));
+    if (!want || !rows) return;
+    const hit = rows.find(r => r.id === want);
+    (hit ? Promise.resolve(hit) : api(`${F}/documents/${want}`, { token })).then(setActive).catch(e => toast(e.message, 'err'));
+    setParams(p => { const n = new URLSearchParams(p); n.delete('open'); return n; }, { replace: true });
+  }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = useMemo(() => (rows || []).filter(r => !filter || r.doc_type === filter), [rows, filter]);
   const totals = useMemo(() => ({

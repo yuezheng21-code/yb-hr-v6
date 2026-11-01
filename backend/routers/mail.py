@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -74,7 +75,7 @@ def meta(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
             "letter_statuses": LETTER_STATUSES, "providers": {k: M.provider_status(k) for k in PROVIDERS},
             "accounts": accounts, "inbox_unread": sum(a["inbox_unread"] for a in accounts),
             "inbox_enabled": any(a["imap_enabled"] and a["imap_host"] for a in accounts),
-            "ticket_kinds": _ticket_kinds(), "flow_types": _flow_types_for(user)}
+            "ticket_kinds": _ticket_kinds(), "flow_types": _flow_types_for(user), **_document_meta(db, user)}
 
 
 # ── accounts (admin) ─────────────────────────────────────────────────────────
@@ -468,7 +469,7 @@ def _inbox_list_dict(m: InboundMail, accounts: dict[int, MailAccount]) -> dict:
     return {"id": m.id, "account_id": m.account_id, "account": a.name if a else None, "account_address": a.address if a else None,
             "from_address": m.from_address, "from_name": m.from_name, "subject": m.subject, "sent_at": m.sent_at, "received_at": m.received_at,
             "has_attachments": m.has_attachments, "related_type": m.related_type, "related_id": m.related_id, "related_label": m.related_label,
-            "status": m.status, "ticket_id": m.ticket_id, "request_id": m.request_id}
+            "status": m.status, "ticket_id": m.ticket_id, "request_id": m.request_id, "finance_document_id": m.finance_document_id}
 
 
 def _inbox_dict(m: InboundMail, accounts: dict[int, MailAccount]) -> dict:
@@ -705,6 +706,177 @@ def inbox_to_flow(mid: int, body: ToFlowIn, user: User = Depends(get_current_use
         row.status = "read"
     db.commit()
     return {"request": flow, "mail": _inbox_dict(row, {a.id: a for a in _visible_accounts(db, user)})}
+
+
+# ── 收件附件 → 费用与票据 ─────────────────────────────────────────────────────
+# FinanceDocument types an incoming mail can become: payable vouchers whose original arrives by e-mail. 报销 needs an
+# employee, 退款 a cancelled invoice and a 收据 is issued by us — those are created in 费用与票据 directly.
+MAIL_DOC_TYPES = ("supplier_invoice", "expense_voucher", "commission_invoice")
+# "Rechnung Nr. RE-2026-0042", "Rechnungs-Nr.: 12345", "Invoice #INV-77", "Inv. 2026/11", "Faktura 991"
+_INVOICE_NO = re.compile(r"\b(?:rechnungs?(?:-?(?:nummer|nr))?|invoice|inv|faktura|beleg(?:-?(?:nummer|nr))?)\b\.?\s*"
+                         r"(?:(?:nr|no|nummer|number)\b\.?|#)?\s*[:#]?\s*([A-Z0-9][A-Z0-9/_.\-]{1,39})", re.I)
+
+
+def _may_create_documents(user: User) -> bool:
+    """Same rule as POST /finance/documents (finance or admin, not a scoped account)."""
+    from backend.routers.finance import FIN_ROLES, _need
+    try:
+        _need(user, FIN_ROLES)
+        return True
+    except HTTPException:
+        return False
+
+
+def _document_meta(db: Session, user: User) -> dict:
+    if not _may_create_documents(user):
+        return {"can_to_document": False, "document_types": {}, "entities": []}
+    from backend.routers.finance import FINANCE_DOC_TYPES
+    from backend.services.group import active_entities
+    return {"can_to_document": True, "document_types": {k: FINANCE_DOC_TYPES[k] for k in MAIL_DOC_TYPES},
+            "entities": [{"id": e.id, "name": e.short_name or e.name} for e in active_entities(db)]}
+
+
+def invoice_no_from_subject(subject: Optional[str]) -> Optional[str]:
+    """The sender's invoice number when the subject names one (Rechnung / Invoice …), else the subject cut to 100."""
+    s = (subject or "").strip()
+    if not s or s == "（无主题）":
+        return None
+    for m in _INVOICE_NO.finditer(s):
+        no = m.group(1).rstrip("./-_")
+        if len(no) >= 2 and re.search(r"\d", no):
+            return no[:100]
+    return s[:100]
+
+
+def _party_from_mail(db: Session, row: InboundMail) -> dict:
+    """Counterparty of the voucher: the linked supplier (or customer), else the sender."""
+    if row.related_type == "supplier" and row.related_id:
+        from backend.models.supplier import Supplier
+        s_ = db.get(Supplier, row.related_id)
+        if s_ is not None:
+            return {"party_name": s_.name, "party_email": s_.email or row.from_address, "party_address": None, "party_country": "DE", "party_vat_id": None}
+    if row.related_type == "customer" and row.related_id:
+        c = db.get(Customer, row.related_id)
+        if c is not None:
+            country = (c.country or "DE").upper()
+            return {"party_name": c.name, "party_email": c.email or row.from_address, "party_address": (c.address or "")[:500] or None,
+                    "party_country": country if len(country) == 2 else "DE", "party_vat_id": c.vat_id}
+    name = (row.from_name or "").strip()
+    if len(name) < 2:
+        name = row.from_address or "未知发件人"
+    return {"party_name": name, "party_email": row.from_address, "party_address": None, "party_country": "DE", "party_vat_id": None}
+
+
+class ToDocumentIn(BaseModel):
+    file_ids: Optional[list[int]] = Field(None, max_length=10)   # empty / missing = every saved attachment
+    doc_type: str = Field("supplier_invoice", max_length=32)
+    entity_id: Optional[int] = Field(None, ge=1)
+
+
+@router.post("/inbox/{mid}/to-document", status_code=201)
+def inbox_to_document(mid: int, body: ToDocumentIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Turn the saved attachments of a mail into a draft in 费用与票据 (payable): counterparty from the linked supplier /
+    customer or the sender, the invoice number from the subject, the mail date as Belegdatum. Amounts stay for finance
+    to fill in — the draft is only booked when someone checks it and clicks 登记 there."""
+    from backend.models.finance import FinanceDocument
+    from backend.models.group import LegalEntity
+    from backend.routers import finance as FIN
+    if not _may_create_documents(user):
+        raise HTTPException(403, "只有财务（和管理员）可以把邮件附件转成费用票据——请用「转流转」交给财务")
+    row = _inbox_row(db, user, mid)
+    if row.finance_document_id:
+        raise HTTPException(409, f"这封邮件已经转成费用票据 #{row.finance_document_id}")
+    if body.doc_type not in MAIL_DOC_TYPES:
+        raise HTTPException(400, "邮件附件只能转成：" + "、".join(FIN.FINANCE_DOC_TYPES[k] for k in MAIL_DOC_TYPES))
+    if body.entity_id:
+        entity = db.get(LegalEntity, body.entity_id)
+        if entity is None or entity.status != "active":
+            raise HTTPException(404, "所选公司不存在或已停用")
+    saved = [a["file_id"] for a in json.loads(row.attachments_json or "[]") if a.get("file_id")]
+    if body.file_ids:
+        wrong = [f for f in body.file_ids if f not in saved]
+        if wrong:
+            raise HTTPException(400, "所选附件不属于这封邮件")
+        file_ids = list(dict.fromkeys(body.file_ids))
+    else:
+        file_ids = saved[:10]
+    if not file_ids:
+        raise HTTPException(400, "这封邮件没有保存下来的附件——请到邮箱里取原件，在「费用与票据」新建后上传")
+    who = f"{row.from_name} <{row.from_address}>" if row.from_name else (row.from_address or "—")
+    when = row.sent_at or row.received_at
+    when_local = when.replace(tzinfo=timezone.utc).astimezone(ZoneInfo("Europe/Berlin")) if when else None   # stored as naive UTC
+    party = _party_from_mail(db, row)
+    if party["party_email"] and len(party["party_email"]) > 120:
+        party["party_email"] = None
+    notes = f"来自邮件 {who} {when_local.strftime('%Y-%m-%d %H:%M') if when_local else '—'}" + (f"\n主题：{row.subject}" if row.subject else "")
+    doc = FIN.create_finance_document(FIN.FinanceDocumentIn(
+        doc_type=body.doc_type, entity_id=body.entity_id, direction="payable", party_name=party["party_name"][:150],
+        party_address=party["party_address"], party_country=party["party_country"], party_vat_id=party["party_vat_id"],
+        party_email=party["party_email"], source_doc_no=invoice_no_from_subject(row.subject),
+        document_date=(when_local.date() if when_local else datetime.utcnow().date()), notes=notes[:2000]), user, db)
+    item = db.get(FinanceDocument, doc["id"])
+    item.attachment_ids = json.dumps(file_ids)
+    row.finance_document_id = item.id
+    if row.status == "new":
+        row.status = "read"
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="mail_to_document", target_table="inbound_mails",
+                    target_id=str(row.id), detail=f"→ finance_documents #{item.id} {item.doc_type} · {item.party_name} · {len(file_ids)} 个附件"[:500]))
+    db.commit()
+    return {"document": FIN._finance_doc_dict(item, db), "mail": _inbox_dict(row, {a.id: a for a in _visible_accounts(db, user)})}
+
+
+# ── 往来记录: everything sent to / received from one record ────────────────────
+_OUT_STATUS = {"queued": "排队中", "sent": "已发送", "failed": "发送失败"}
+_IN_STATUS = {"new": "未读", "read": "已读", "archived": "已归档"}
+
+
+def _count_json(raw: Optional[str]) -> int:
+    try:
+        return len(json.loads(raw or "[]"))
+    except (TypeError, ValueError):
+        return 0
+
+
+@router.get("/history")
+def history(related_type: str = Query(..., pattern="^(customer|employee|supplier)$"), related_id: int = Query(..., ge=1),
+            limit: int = Query(200, ge=1, le=500), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """往来记录 of one customer / employee / supplier, newest first: e-mails sent from the system (same visibility as
+    已发送), mails received in the department mailboxes I may read, postal letters. For a customer also what was sent
+    about its invoices. Employees: HR / admin only."""
+    _can_send(user)
+    if related_type == "employee" and user.role not in ("admin", "hr"):
+        raise HTTPException(403, "只有人事可以看员工的往来邮件")
+    _related_label(db, related_type, related_id)   # 404 when the record does not exist
+
+    def about(model):
+        cond = (model.related_type == related_type) & (model.related_id == related_id)
+        if related_type == "customer":
+            cond = cond | ((model.related_type == "invoice") & model.related_id.in_(select(Invoice.id).where(Invoice.customer_id == related_id)))
+        return cond
+
+    accounts = {a.id: a for a in _visible_accounts(db, user)}
+    out_stmt = select(OutboundMail).where(about(OutboundMail))
+    if user.role != "admin":
+        out_stmt = out_stmt.where((OutboundMail.sent_by == user.username) | OutboundMail.account_id.in_(list(accounts) or [-1]))
+    items = [{"kind": "out", "id": m.id, "at": m.sent_at or m.created_at, "subject": m.subject, "counterpart": m.to, "via": m.from_address,
+              "status": m.status, "status_label": _OUT_STATUS.get(m.status, m.status), "attachments": _count_json(m.attachments_json),
+              "related_type": m.related_type, "related_label": m.related_label, "href": "/mail?tab=outbox"}
+             for m in db.scalars(out_stmt.order_by(OutboundMail.created_at.desc()).limit(limit)).all()]
+    if accounts:
+        in_stmt = select(InboundMail).where(about(InboundMail), InboundMail.account_id.in_(list(accounts)))
+        for m in db.scalars(in_stmt.order_by(func.coalesce(InboundMail.sent_at, InboundMail.received_at).desc()).limit(limit)).all():
+            a = accounts.get(m.account_id)
+            items.append({"kind": "in", "id": m.id, "at": m.sent_at or m.received_at, "subject": m.subject,
+                          "counterpart": f"{m.from_name} <{m.from_address}>" if m.from_name else m.from_address, "via": a.address if a else None,
+                          "status": m.status, "status_label": _IN_STATUS.get(m.status, m.status), "attachments": _count_json(m.attachments_json),
+                          "related_type": m.related_type, "related_label": m.related_label, "href": f"/mail?tab=inbox&open={m.id}"})
+    for l in db.scalars(select(PostalLetter).where(about(PostalLetter)).order_by(PostalLetter.created_at.desc()).limit(limit)).all():
+        items.append({"kind": "letter", "id": l.id, "at": l.sent_at or l.created_at, "subject": f"{l.letter_no} {l.subject}",
+                      "counterpart": l.recipient_name, "via": LETTER_KINDS.get(l.kind, l.kind), "status": l.status,
+                      "status_label": LETTER_STATUSES.get(l.status, l.status), "attachments": int(bool(l.file_id)) + int(bool(l.proof_file_id)),
+                      "related_type": l.related_type, "related_label": l.related_label, "href": "/mail?tab=letters"})
+    items.sort(key=lambda x: (x["at"] or datetime.min, x["id"]), reverse=True)
+    return items[:limit]
 
 
 @router.get("/inbox/{mid}/attachments/{file_id}")

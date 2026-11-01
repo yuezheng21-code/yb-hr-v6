@@ -73,11 +73,20 @@ def _migrate_schema() -> None:
                 "live_issues": [("employee_id", "INTEGER")],
                 "admin_workflow_requests": [("handlers_json", "TEXT DEFAULT '[]'")],
                 "wms_instances": [("ingest_source_id", "INTEGER")],
+                "admin_managed_assets": [("owner_entity_id", "INTEGER"), ("user_entity_id", "INTEGER"), ("intercompany_rent_monthly", "FLOAT")],
+                "inbound_mails": [("finance_document_id", "INTEGER")],
+                "employee_contracts": [("training_occupation", "VARCHAR(120)"), ("training_months", "INTEGER"), ("entry_year", "INTEGER"),
+                                       ("monthly_allowance", "FLOAT"), ("allowance_by_year", "TEXT"), ("school_days_per_week", "FLOAT"),
+                                       ("ihk_registered_at", "DATE"), ("trainer_username", "VARCHAR(50)"), ("trainer_aevo", "BOOLEAN DEFAULT 0"),
+                                       ("training_plan_file_id", "INTEGER"), ("report_checked_months", "TEXT"),
+                                       ("interim_exam_registered_at", "DATE"), ("final_exam_registered_at", "DATE"),
+                                       ("health_exam_initial_at", "DATE"), ("health_exam_followup_at", "DATE")],
                 "mail_accounts": [("imap_security", "VARCHAR(10) DEFAULT 'ssl'"), ("imap_enabled", "BOOLEAN DEFAULT 0"),
                                   ("imap_last_uid", "INTEGER"), ("imap_uidvalidity", "INTEGER"), ("imap_last_sync_at", "TIMESTAMP"),
                                   ("imap_last_error", "TEXT")],
                 "work_packages": [("sla_on_time_target", "FLOAT"), ("sla_error_target", "FLOAT"), ("min_monthly_volume", "NUMERIC(12,2)"),
-                                  ("min_volume_unit", "VARCHAR(20)"), ("cancel_notice_days", "INTEGER"), ("cancel_fee_pct", "FLOAT")],
+                                  ("min_volume_unit", "VARCHAR(20)"), ("cancel_notice_days", "INTEGER"), ("cancel_fee_pct", "FLOAT"),
+                                  ("sla_targets_json", "TEXT")],
                 "employees": [("badge_code", "VARCHAR(24)"), ("badge_issued_at", "TIMESTAMP"), ("badge_seq", "INTEGER"),
                               ("pay_type", "VARCHAR(10) DEFAULT 'hourly'"), ("monthly_salary", "FLOAT"),
                               ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER"), ("entity_id", "INTEGER")],
@@ -252,6 +261,22 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "mail_accounts", "imap_enabled", "BOOLEAN DEFAULT FALSE")
         _add_column_if_missing(conn, "mail_accounts", "imap_last_uid", "INTEGER")
         _add_column_if_missing(conn, "mail_accounts", "imap_uidvalidity", "INTEGER")
+        # admin_managed_assets.* — 所属公司 / 使用公司 and the intercompany monthly rent (集团内租车)
+        _add_column_if_missing(conn, "admin_managed_assets", "owner_entity_id", "INTEGER")
+        _add_column_if_missing(conn, "admin_managed_assets", "user_entity_id", "INTEGER")
+        _add_column_if_missing(conn, "admin_managed_assets", "intercompany_rent_monthly", "FLOAT")
+        # inbound_mails.finance_document_id — the 费用与票据 draft made from a mail's attachments (转费用票据)
+        _add_column_if_missing(conn, "inbound_mails", "finance_document_id", "INTEGER")
+        # work_packages.sla_targets_json — warehouse-side SLA targets measured with the paired WMS's daily KPIs
+        _add_column_if_missing(conn, "work_packages", "sla_targets_json", "TEXT")
+        # employee_contracts.* — Berufsausbildung (contract type "ausbildung": BBiG / JArbSchG checks and the checklist)
+        for column, col_type in (("training_occupation", "VARCHAR(120)"), ("training_months", "INTEGER"), ("entry_year", "INTEGER"),
+                                 ("monthly_allowance", "FLOAT"), ("allowance_by_year", "TEXT"), ("school_days_per_week", "FLOAT"),
+                                 ("ihk_registered_at", "DATE"), ("trainer_username", "VARCHAR(50)"), ("trainer_aevo", "BOOLEAN DEFAULT FALSE"),
+                                 ("training_plan_file_id", "INTEGER"), ("report_checked_months", "TEXT"),
+                                 ("interim_exam_registered_at", "DATE"), ("final_exam_registered_at", "DATE"),
+                                 ("health_exam_initial_at", "DATE"), ("health_exam_followup_at", "DATE")):
+            _add_column_if_missing(conn, "employee_contracts", column, col_type)
         _add_column_if_missing(conn, "mail_accounts", "imap_last_sync_at", "TIMESTAMP")
         _add_column_if_missing(conn, "mail_accounts", "imap_last_error", "TEXT")
         # work_packages SLA annex: targets the monthly SLA report is measured against, 最低承诺量 and cancellation terms

@@ -254,6 +254,7 @@ from backend.routers import tickets as tickets_v1
 from backend.routers import directory as directory_v1
 from backend.routers import inbox as inbox_v1
 from backend.routers import sla as sla_v1
+from backend.routers import ausbildung as ausbildung_v1
 from backend.routers import mail as mail_v1
 from backend.routers import ai_admin as ai_admin_v1
 from backend.routers import delivery as delivery_v7
@@ -311,6 +312,7 @@ app.include_router(tickets_v1.router)
 app.include_router(directory_v1.router)
 app.include_router(inbox_v1.router)
 app.include_router(sla_v1.router)
+app.include_router(ausbildung_v1.router)
 app.include_router(mail_v1.router)
 app.include_router(ai_admin_v1.router)
 app.include_router(delivery_v7.router)

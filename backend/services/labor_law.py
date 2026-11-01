@@ -53,15 +53,35 @@ def is_aueg_on(db, employee_id: int, on_date: date) -> bool:
     ).limit(1)) is not None
 
 
-def minimum_wage_floor(db, on_date: date, employee_id: Optional[int] = None) -> float:
+def is_apprentice(db, employee_id: Optional[int], on_date: date) -> bool:
+    """Is the employee in vocational training that day: the contract valid that day (latest start, newest
+    version; drafts never count) is a Berufsausbildungsvertrag (contract type "ausbildung")."""
+    if employee_id is None:
+        return False
+    from backend.models.personnel import EmployeeContract
+
+    kind = db.scalar(select(EmployeeContract.contract_type).where(
+        EmployeeContract.employee_id == employee_id, EmployeeContract.status.in_(["active", "amended", "ended"]),
+        EmployeeContract.start_date <= on_date,
+        or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= on_date),
+    ).order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc()).limit(1))
+    return kind == "ausbildung"
+
+
+def minimum_wage_floor(db, on_date: date, employee_id: Optional[int] = None, *, apprentice_exempt: bool = True) -> float:
     """Highest hourly minimum that applies on ``on_date``.
 
     Without an employee: the floor for everyone (statutory minimum and any scope enabled in
     ``minimum_wage_scopes`` for all employees). With an employee who is on an AÜG assignment that day,
     rules marked ``applies_to = "aueg"`` (e.g. GVP tariff grades) count as well; employees on
-    Werkvertrag / Dienstvertrag work or without assignment only get the general floor (MiLoG)."""
+    Werkvertrag / Dienstvertrag work or without assignment only get the general floor (MiLoG).
+    An apprentice that day has no hourly floor at all (§ 22 Abs. 3 MiLoG: the BBiG minimum allowance applies
+    instead, see services/ausbildung.py) — every check, top-up and draft rate built on this function skips them.
+    ``apprentice_exempt=False`` is for validating a new non-training contract (e.g. the Übernahme after the exam)."""
     from backend.models.hr_management import MinimumWageRule
 
+    if apprentice_exempt and is_apprentice(db, employee_id, on_date):
+        return 0.0
     active = (MinimumWageRule.effective_from <= on_date,
               or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= on_date))
     rates = list(db.scalars(select(MinimumWageRule.hourly_rate).where(

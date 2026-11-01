@@ -62,7 +62,7 @@ class EmployeeContract(Base):
     employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
     contract_no: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
     parent_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employee_contracts.id"), nullable=True)
-    # befristet / unbefristet / minijob / werkstudent / aushilfe
+    # befristet / unbefristet / minijob / werkstudent / aushilfe / kurzfristig / ausbildung
     contract_type: Mapped[str] = mapped_column(String(20), default="befristet")
     position: Mapped[Optional[str]] = mapped_column(String(100))
     warehouse_code: Mapped[Optional[str]] = mapped_column(String(10))
@@ -81,6 +81,22 @@ class EmployeeContract(Base):
     notes: Mapped[Optional[str]] = mapped_column(Text)
     created_by: Mapped[Optional[str]] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    # Berufsausbildung (contract_type "ausbildung", BBiG) — empty for every other contract type; checks in services/ausbildung.py
+    training_occupation: Mapped[Optional[str]] = mapped_column(String(120))   # Ausbildungsberuf
+    training_months: Mapped[Optional[int]] = mapped_column(Integer)           # 24 / 36 / 42 (Ausbildungsordnung)
+    entry_year: Mapped[Optional[int]] = mapped_column(Integer)                # year training began → MAV table (§ 17 Abs. 2 BBiG)
+    monthly_allowance: Mapped[Optional[float]] = mapped_column(Float)         # € gross / month of the current training year
+    allowance_by_year: Mapped[Optional[str]] = mapped_column(Text)            # JSON, e.g. [724, 854, 977]
+    school_days_per_week: Mapped[Optional[float]] = mapped_column(Float)      # Berufsschule
+    ihk_registered_at: Mapped[Optional[date]] = mapped_column(Date)           # Eintragung beantragt (§ 36 BBiG)
+    trainer_username: Mapped[Optional[str]] = mapped_column(String(50))       # Ausbilder/in (active account)
+    trainer_aevo: Mapped[Optional[bool]] = mapped_column(Boolean, default=False)  # Ausbildereignung (§ 30 BBiG, AEVO)
+    training_plan_file_id: Mapped[Optional[int]] = mapped_column(Integer)     # betrieblicher Ausbildungsplan (file_blobs.id)
+    report_checked_months: Mapped[Optional[str]] = mapped_column(Text)        # JSON ["2026-09", …]: Ausbildungsnachweis checked
+    interim_exam_registered_at: Mapped[Optional[date]] = mapped_column(Date)  # Zwischenprüfung / Teil 1 angemeldet
+    final_exam_registered_at: Mapped[Optional[date]] = mapped_column(Date)    # Abschlussprüfung angemeldet (§ 43 BBiG)
+    health_exam_initial_at: Mapped[Optional[date]] = mapped_column(Date)      # Erstuntersuchung (§ 32 JArbSchG)
+    health_exam_followup_at: Mapped[Optional[date]] = mapped_column(Date)     # erste Nachuntersuchung (§ 33 JArbSchG)
 
 
 class ShortTermYear(Base):

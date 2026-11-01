@@ -1,0 +1,237 @@
+"""SLA 月报 × WMS: daily warehouse KPIs pushed with a real ingest key (warehouse forced to the source's, size limits,
+unknown fields dropped), monthly aggregation by numerators and denominators, verdicts against the package's WMS targets,
+the minimum-volume shortfall priced with the package's customer rate, and the shortfall invoice draft made through the
+finance draft endpoint (fin / admin only). The month under test (May 2026) is fixed, so nothing depends on the clock."""
+import hashlib
+import json
+import unittest
+from datetime import date, datetime, timedelta
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import backend.models  # noqa: F401
+from backend.database import Base
+from backend.models.audit_log import AuditLog
+from backend.models.domain import CustomerContract, CustomerWarehouseLink, WorkPackage, WorkPackageRate
+from backend.models.finance import Customer, Invoice
+from backend.models.group import LegalEntity
+from backend.models.operation import IngestSource
+from backend.models.user import User
+from backend.models.warehouse import Warehouse
+from backend.models.wms_kpi import WmsKpiDaily
+from backend.models.work_job import WorkJob
+from backend.routers import delivery as D
+from backend.routers import external as X
+from backend.routers import sla as SLA
+from backend.services import sla_report as S
+
+YEAR, MONTH = 2026, 5
+KEY = "ybk_test-wms-kpi-ingest-key-0123456789"
+
+
+def metrics(asn=0, disc=0, due=0, same=0, lines=0, var=0, damage=0, units=0, opened=0, cats=()):
+    return {"receiving": {"asn_closed": asn, "asn_with_discrepancy": disc, "boxes_expected": asn * 10, "boxes_received": asn * 10,
+                          "accuracy": (asn - disc) / asn if asn else None},
+            "outbound": {"orders_due": due, "shipped_same_day": same, "same_day_rate": same / due if due else None},
+            "inventory": {"count_lines": lines, "lines_with_variance": var, "accuracy": (lines - var) / lines if lines else None},
+            "exceptions": {"opened": opened, "by_category": [{"category": c, "label": label, "count": n} for c, label, n in cats]},
+            "damage": {"count": damage, "categories": ["inbound_damaged"], "units_handled": units, "per_10k": None}}
+
+
+class SlaWmsTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(self.engine)
+        db = self.db = sessionmaker(bind=self.engine)()
+        self.admin = User(username="adm", password_hash="x", display_name="Admin", role="admin")
+        self.fin = User(username="fin", password_hash="x", display_name="Fin", role="fin")
+        self.mgr = User(username="mgr", password_hash="x", display_name="Mgr", role="mgr")
+        self.ops = User(username="ops", password_hash="x", display_name="运营总监", role="operations_director")
+        db.add_all([self.admin, self.fin, self.mgr, self.ops, Warehouse(code="W1", name="Essen", status="active"),
+                    Warehouse(code="W2", name="Köln", status="active")])
+        self.entity = LegalEntity(code="YB", name="Yuan Bo GmbH", invoice_prefix="YB")
+        self.customer = Customer(name="Amazon EU", address="Lagerweg 1", country="DE", email="ops@amazon.example", is_active=True)
+        db.add_all([self.entity, self.customer])
+        db.flush()
+        db.add(CustomerWarehouseLink(customer_id=self.customer.id, warehouse_code="W1"))
+        self.contract = CustomerContract(contract_no="C-2026-01", entity_id=self.entity.id, customer_id=self.customer.id, title="Amazon Essen",
+                                         delivery_model="werkvertrag", effective_from=date(2026, 1, 1), status="active")
+        db.add(self.contract)
+        db.flush()
+        self.package = WorkPackage(package_no="ESS-IN-2026", customer_contract_id=self.contract.id, customer_id=self.customer.id,
+                                   warehouse_code="W1", name="Inbound Essen", delivery_model="werkvertrag", effective_from=date(2026, 1, 1),
+                                   status="active", min_monthly_volume=1000, min_volume_unit="箱", cancel_notice_days=1, cancel_fee_pct=50,
+                                   sla_targets_json=json.dumps({"receiving_accuracy": 0.995, "same_day_rate": 0.97,
+                                                                "inventory_accuracy": 0.99, "damage_per_10k": 2}))
+        db.add(self.package)
+        db.flush()
+        db.add(WorkPackageRate(work_package_id=self.package.id, rate_kind="customer_receivable", rate_basis="piece", unit_code="箱",
+                               rate_amount=2.5, effective_from=date(2026, 1, 1), status="active"))
+        db.add(IngestSource(name="WMS · Essen", system="generic", key_prefix=KEY[:10], key_hash=hashlib.sha256(KEY.encode()).hexdigest(),
+                            default_warehouse="W1", scopes="ops:write", enabled=True))
+        # 600 boxes unloaded in May against a commitment of 1000
+        for i, (day, qty) in enumerate(((4, 400), (6, 200)), start=1):
+            started = datetime(YEAR, MONTH, day, 8, 0)
+            db.add(WorkJob(job_no=f"J{i}", warehouse_code="W1", title=f"卸柜 {i}", status="done", done_qty=qty, unit="箱",
+                           started_at=started, finished_at=started + timedelta(minutes=90)))
+        db.commit()
+
+    def tearDown(self):
+        self.db.close()
+        self.engine.dispose()
+
+    def push(self, rows, warehouse_code="W1", key=KEY):
+        return X.push_kpis({"warehouse_code": warehouse_code, "rows": rows}, x_api_key=key, db=self.db)
+
+    def test_ingest_forces_the_source_warehouse_and_limits_size(self):
+        out = self.push([{"day": "2026-05-04", "client": "", "metrics": {**metrics(asn=10, disc=1), "customer": "Max Mustermann",
+                                                                        "receiving": {**metrics(asn=10, disc=1)["receiving"], "sku": "SECRET"}}}])
+        self.assertEqual((out["created"], out["updated"], out["warehouse_code"]), (1, 0, "W1"))
+        row = self.db.scalar(select(WmsKpiDaily))
+        self.assertEqual((row.warehouse_code, row.client, row.day, row.ingest_source_id), ("W1", "", date(2026, 5, 4), 1))
+        self.assertNotIn("Mustermann", row.metrics_json)   # unknown fields are dropped, never stored
+        self.assertNotIn("SECRET", row.metrics_json)
+        self.assertEqual(json.loads(row.metrics_json)["receiving"]["asn_closed"], 10)
+        # same (warehouse, client, day) again: overwritten, not duplicated
+        self.assertEqual(self.push([{"day": "2026-05-04", "client": "", "metrics": metrics(asn=12, disc=1)}])["updated"], 1)
+        self.assertEqual(len(self.db.scalars(select(WmsKpiDaily)).all()), 1)
+        # another warehouse in the payload or on a row: 422; too many rows / too big: 413; bad key: 401
+        for bad in (lambda: self.push([{"day": "2026-05-05", "client": "", "metrics": metrics()}], warehouse_code="W2"),
+                    lambda: self.push([{"day": "2026-05-05", "client": "", "warehouse_code": "W2", "metrics": metrics()}], warehouse_code=""),
+                    lambda: self.push([{"day": "05.05.2026", "client": "", "metrics": metrics()}]),
+                    lambda: self.push([{"day": "2099-01-01", "client": "", "metrics": metrics()}])):
+            with self.assertRaises(HTTPException) as ctx:
+                bad()
+            self.assertEqual(ctx.exception.status_code, 422)
+        with self.assertRaises(HTTPException) as ctx:
+            self.push([{"day": "2026-05-05", "client": str(i), "metrics": metrics()} for i in range(61)])
+        self.assertEqual(ctx.exception.status_code, 413)
+        with self.assertRaises(HTTPException) as ctx:
+            self.push([{"day": "2026-05-05", "client": "", "metrics": {"pad": "x" * 21000}}])
+        self.assertEqual(ctx.exception.status_code, 413)
+        with self.assertRaises(HTTPException) as ctx:
+            self.push([{"day": "2026-05-05", "client": "", "metrics": metrics()}], key="ybk_wrong")
+        self.assertEqual(ctx.exception.status_code, 401)
+
+    def test_month_aggregates_numerators_and_judges_targets(self):
+        self.push([{"day": "2026-05-04", "client": "", "metrics": metrics(asn=10, disc=1, due=100, same=95, lines=100, var=0, damage=1, units=5000,
+                                                                          opened=3, cats=[("inbound_damaged", "到货破损", 1), ("order_sla", "发货超时", 2)])},
+                   {"day": "2026-05-05", "client": "", "metrics": metrics(asn=90, disc=0, due=100, same=100, lines=100, var=2, damage=0, units=5000,
+                                                                          opened=1, cats=[("order_sla", "发货超时", 1)])},
+                   {"day": "2026-05-05", "client": "TEMU", "metrics": metrics(asn=1, disc=1)},
+                   {"day": "2026-04-30", "client": "", "metrics": metrics(asn=50, disc=50)}])   # April: not in the May report
+        r = S.build(self.db, YEAR, MONTH, "W1")
+        w = r["wms"]
+        self.assertTrue(w["has_data"])
+        self.assertEqual(w["days_count"], 2)
+        k = {v["key"]: v for v in w["kpis"]}
+        # (10 − 1 + 90) / 100 = 0.99, not the average of 0.9 and 1.0
+        self.assertEqual((k["receiving_accuracy"]["actual"], k["receiving_accuracy"]["target"], k["receiving_accuracy"]["state"]), (0.99, 0.995, "bad"))
+        self.assertEqual((k["same_day_rate"]["actual"], k["same_day_rate"]["state"]), (0.975, "ok"))
+        self.assertEqual((k["inventory_accuracy"]["actual"], k["inventory_accuracy"]["state"]), (0.99, "ok"))
+        self.assertEqual((k["damage_per_10k"]["actual"], k["damage_per_10k"]["state"]), (1.0, "ok"))
+        self.assertEqual(w["exceptions"]["by_category"][0], {"category": "order_sla", "label": "发货超时", "count": 3})
+        self.assertIn("99 / 100 张入库单无差异", k["receiving_accuracy"]["text"])
+        # the WMS lines are part of the verdict and count as unmet
+        wms_lines = [v for v in r["verdict"] if v["kpi"].startswith("wms_")]
+        self.assertEqual(len(wms_lines), 4)
+        self.assertIn("wms_receiving_accuracy", [v["kpi"] for v in r["verdict"] if v["state"] == "bad"])
+        self.assertFalse(r["met"])
+        # a named client reads its own WMS row (case-insensitive); jobs without a client have no WMS counterpart
+        temu = S.build(self.db, YEAR, MONTH, "W1", "temu")["wms"]
+        self.assertEqual(({v["key"]: v["actual"] for v in temu["kpis"]}["receiving_accuracy"], temu["days_count"]), (0.0, 1))
+        self.assertFalse(S.build(self.db, YEAR, MONTH, "W1", "")["wms"]["has_data"])
+        # renderings carry the WMS table
+        md = S.to_markdown(r)
+        self.assertIn("## WMS 仓内指标", md)
+        self.assertIn("Wareneingang-Genauigkeit", md)
+        self.assertIn("99,0 %", md)
+        self.assertTrue(S.to_pdf(r).startswith(b"%PDF"))
+
+    def test_without_wms_data_one_line(self):
+        r = S.build(self.db, YEAR, MONTH, "W1")
+        self.assertFalse(r["wms"]["has_data"])
+        lines = [v for v in r["verdict"] if v["kpi"].startswith("wms")]
+        self.assertEqual([(v["kpi"], v["text"], v["state"]) for v in lines], [("wms", "本仓未对接 WMS 或本月没有 WMS 数据", "none")])
+        self.assertIn("本仓未对接 WMS 或本月没有 WMS 数据", S.to_markdown(r))
+
+    def test_shortfall_priced_with_the_package_rate(self):
+        r = S.build(self.db, YEAR, MONTH, "W1")
+        s = r["shortfall"]
+        self.assertEqual((s["state"], s["min"], s["actual"], s["shortfall"], s["unit"], s["basis"]), ("short", 1000.0, 600.0, 400.0, "箱", "qty"))
+        self.assertEqual((s["price"], s["amount"], s["entity_id"]), (2.5, 1000.0, self.entity.id))
+        self.assertEqual((s["cancel_notice_days"], s["cancel_fee_pct"]), (1, 50))
+        self.assertEqual(r["kpis"]["volume_state"], "bad")
+        md = S.to_markdown(r)
+        self.assertIn("Mindermengenausgleich", md)
+        self.assertIn("系统不会自动收取消费", md)
+        self.assertIn(b"%PDF", S.to_pdf(r)[:8])
+        # a rate for another unit is not used: 缺单价
+        rate = self.db.scalar(select(WorkPackageRate))
+        rate.unit_code = "托"
+        self.db.commit()
+        s = S.build(self.db, YEAR, MONTH, "W1")["shortfall"]
+        self.assertEqual((s["state"], s["price"], s["amount"]), ("no_price", None, None))
+        self.assertIn("缺单价", s["text"])
+        # an hourly package is measured in job hours and priced with the hourly rate
+        rate.unit_code, rate.rate_basis, rate.rate_amount = "unit", "hour", 30
+        self.package.min_monthly_volume, self.package.min_volume_unit = 10, "Std"
+        self.db.commit()
+        s = S.build(self.db, YEAR, MONTH, "W1")["shortfall"]
+        self.assertEqual((s["basis"], s["actual"], s["shortfall"], s["price"], s["amount"]), ("hours", 0.0, 10.0, 30.0, 300.0))
+        # reached: nothing to bill
+        self.package.min_monthly_volume, self.package.min_volume_unit = 500, "箱"
+        self.db.commit()
+        self.assertEqual(S.build(self.db, YEAR, MONTH, "W1")["shortfall"]["state"], "ok")
+
+    def test_shortfall_invoice_draft_through_the_finance_endpoint(self):
+        body = SLA.ShortfallInvoiceIn(year=YEAR, month=MONTH, warehouse_code="W1")
+        with self.assertRaises(HTTPException) as ctx:
+            SLA.shortfall_invoice(body, self.mgr, self.db)
+        self.assertEqual(ctx.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as ctx:
+            SLA.shortfall_invoice(body, self.ops, self.db)
+        self.assertEqual(ctx.exception.status_code, 403)
+        out = SLA.shortfall_invoice(body, self.fin, self.db)
+        inv = self.db.get(Invoice, out["id"])
+        self.assertEqual((inv.status, inv.customer_id, inv.entity_id, inv.net, inv.period_from, inv.period_to),
+                         ("draft", self.customer.id, self.entity.id, 1000.0, date(2026, 5, 1), date(2026, 5, 31)))
+        self.assertAlmostEqual(inv.gross, 1190.0)   # customer default: domestic VAT
+        lines = json.loads(inv.lines)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0]["description"].startswith("Mindermengenausgleich 2026-05 (1.000 − 600 箱 × 2,50 €)"))
+        self.assertEqual((lines[0]["qty"], lines[0]["unit_price"], lines[0]["amount"], lines[0]["source"]), (400.0, 2.5, 1000.0, "sla_shortfall"))
+        self.assertIsNotNone(self.db.scalar(select(AuditLog).where(AuditLog.action == "sla.shortfall_invoice")))
+        # the report links the draft; a second click does not create another one
+        self.assertEqual(S.build(self.db, YEAR, MONTH, "W1")["shortfall"]["invoice"]["id"], inv.id)
+        with self.assertRaises(HTTPException) as ctx:
+            SLA.shortfall_invoice(body, self.admin, self.db)
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(len(self.db.scalars(select(Invoice)).all()), 1)
+        # no customer at the site: 400
+        with self.assertRaises(HTTPException) as ctx:
+            SLA.shortfall_invoice(SLA.ShortfallInvoiceIn(year=YEAR, month=MONTH, warehouse_code="W2"), self.fin, self.db)
+        self.assertEqual(ctx.exception.status_code, 400)
+        # meta tells the page who may bill
+        self.assertEqual((SLA.meta(self.fin, self.db)["can_bill"], SLA.meta(self.ops, self.db)["can_bill"]), (True, False))
+
+    def test_package_form_stores_wms_targets(self):
+        body = D.WorkPackageIn(package_no="ess-out-2026", customer_contract_id=self.contract.id, warehouse_code="W1", name="Outbound Essen",
+                               delivery_model="werkvertrag", effective_from=date(2026, 2, 1), status="active",
+                               sla_targets=D.SlaTargetsIn(receiving_accuracy=0.995, same_day_rate=0.98, damage_per_10k=2))
+        out = D.create_work_package(body, self.admin, self.db)
+        self.assertEqual(out["sla_targets"], {"receiving_accuracy": 0.995, "same_day_rate": 0.98, "damage_per_10k": 2.0})
+        pkg = self.db.get(WorkPackage, out["id"])
+        self.assertEqual(S.sla_targets(pkg), {"receiving_accuracy": 0.995, "same_day_rate": 0.98, "damage_per_10k": 2.0})
+        # an update without sla_targets keeps them; an explicit empty object clears them
+        D.update_work_package(pkg.id, D.WorkPackageIn(**{**body.model_dump(exclude={"sla_targets"}), "name": "Outbound Essen 2"}), self.admin, self.db)
+        self.assertEqual(S.sla_targets(self.db.get(WorkPackage, pkg.id))["same_day_rate"], 0.98)
+        D.update_work_package(pkg.id, D.WorkPackageIn(**{**body.model_dump(exclude={"sla_targets"}), "sla_targets": {}}), self.admin, self.db)
+        self.assertIsNone(self.db.get(WorkPackage, pkg.id).sla_targets_json)
+
+
+if __name__ == "__main__":
+    unittest.main()

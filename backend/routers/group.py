@@ -1,7 +1,7 @@
 """集团 /api/v1/group
 
 公司      /entities                三家 GmbH 的抬头、税号、银行、发票前缀、派遣许可、共享服务费
-内部结算  /intercompany/{period}   集团内派遣工时 × 成本 × 加成，共享服务费；CSV；一键开成正式发票
+内部结算  /intercompany/{period}   集团内派遣工时 × 成本 × 加成，车辆租金（资产台账），共享服务费；CSV；一键开成正式发票
 模板      /templates               集团和客户合同模板（类别 group）：选我方公司、对方（集团公司或客户），生成 DOCX
 """
 from __future__ import annotations
@@ -168,6 +168,9 @@ def intercompany_csv(period: str, user: User = Depends(get_current_user), db: Se
             w.writerow([period, p["lender"]["name"] if p["lender"] else "", p["borrower"]["name"] if p["borrower"] else "", line["name"], line["emp_no"],
                         num(line["hours"]), num(line["wage"]), num(line["cost"]), num(line["charge"]), num(line["rate"]),
                         fmt_value(line["since"]), line["months"], "ja" if line["equal_pay_due"] else "nein"])
+    for v in st.get("vehicle_rentals", []):
+        w.writerow([period, v["owner"]["name"], v["user"]["name"], " ".join(x for x in ("Kfz-Miete" if v["asset_type"] == "vehicle" else "Miete", v["asset"], v["plate"]) if x),
+                    "", "", "", "", num(v["amount"]), "", fmt_value(v["from"]), "", ""])
     for f in st["shared_services"]:
         w.writerow([period, f["provider"]["name"], f["payer"]["name"], "Konzernumlage Shared Services", "", "", "", "", num(f["fee"]), "", "", "", ""])
     return Response(buf.getvalue().encode("utf-8-sig"), media_type="text/csv; charset=utf-8",

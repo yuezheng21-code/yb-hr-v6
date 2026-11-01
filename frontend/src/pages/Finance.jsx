@@ -9,6 +9,7 @@ import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 import FinanceDocuments from './FinanceDocuments.jsx';
 import SfnReport from './SfnReport.jsx';
 import PayrollMonth from './PayrollMonth.jsx';
+import MailHistory from '../components/MailHistory.jsx';
 
 const F = '/api/v1/finance';
 const eur = (v) => (v == null ? '—' : `€${Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -702,7 +703,7 @@ function Customers({ token, user }) {
         )}
       </div>
       {f && (
-        <Drawer title={f.id ? '编辑客户' : '添加客户'} onClose={() => setForm(null)}
+        <Drawer title={f.id ? '编辑客户' : '添加客户'} width={f.id ? 720 : 560} onClose={() => setForm(null)}
           footer={<><button className="mz-btn" onClick={() => setForm(null)}>取消</button><button className="mz-btn mz-btn-p" onClick={save}>保存</button></>}>
           <div className="mz-field"><label>公司名称（开票抬头）*</label>
             <div className="mz-actions"><input className="mz-input" value={f.name} onChange={e => { set('name', e.target.value); setCompanyLookup(null); }} placeholder="输入法定公司名称" />
@@ -740,6 +741,10 @@ function Customers({ token, user }) {
             </div></div>
           <label className="mz-switch">欧盟其他国家企业客户：§ 13b 反向征收（0% 增值税）<input type="checkbox" checked={f.reverse_charge} onChange={e => set('reverse_charge', e.target.checked)} /></label>
           <label className="mz-switch">启用<input type="checkbox" checked={f.is_active} onChange={e => set('is_active', e.target.checked)} /></label>
+          {f.id && <>
+            <div className="mz-section">邮件往来（发给 / 收自这个客户的邮件、发票邮件和信函）</div>
+            <MailHistory token={token} type="customer" id={f.id} name={f.name} email={f.email} address={f.address} label={f.name} />
+          </>}
         </Drawer>
       )}
     </>
@@ -749,46 +754,129 @@ function Customers({ token, user }) {
 // ─────────────────────────────────────────────────────────────────────
 function Datev({ token, user }) {
   const showToast = useToast();
+  const navigate = useNavigate();
   const [period, setPeriod] = useState(lastMonth());
+  // each GmbH is its own DATEV client (Mandant): the chosen company is kept while switching months
+  const [entityId, setEntityId] = useState('');
   const [check, setCheck] = useState(null);
   const [ustva, setUstva] = useState(null);
+  const [reload, setReload] = useState(0);
+  const [got, setGot] = useState({});
   const fin = ['admin', 'fin'].includes(user.role);
   useEffect(() => {
     setCheck(null); setUstva(null);
-    api(`${F}/datev/check?period=${period}`, { token }).then(setCheck).catch(e => showToast(e.message, 'err'));
+    api(`${F}/datev/check?period=${period}`, { token }).then(c => {
+      setCheck(c);
+      const act = (c.entities || []).filter(e => e.status === 'active');
+      setEntityId(prev => (act.some(e => String(e.id) === prev) ? prev : act.length === 1 ? String(act[0].id) : ''));
+    }).catch(e => showToast(e.message, 'err'));
     if (fin) api(`${F}/tax/ustva?period=${period}`, { token }).then(setUstva).catch(() => {});
-  }, [period]); // eslint-disable-line react-hooks/exhaustive-deps
-  const dl = (path, name) => saveFile(path, token, name).catch(e => showToast(e.message, 'err'));
+  }, [period, reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  const multi = !!check?.multi_entity;
+  const blocks = check?.blocks || [];
+  const block = multi ? blocks.find(b => b.entity && String(b.entity.id) === entityId) : blocks[0];
+  const ent = block?.entity;
+  const active = (check?.entities || []).filter(e => e.status === 'active');
+  const ready = !!block;
+  const wait = !check ? '检查中…' : '先在上方选公司';
+  const q = ent ? `&entity_id=${ent.id}` : '';
+  const files = block?.files || {};
+  const unassigned = check?.unassigned?.warnings || [];
+  const key = k => `${period}|${entityId}|${k}`;
+  const dl = (k, path, name) => {
+    if (!ready) { showToast('请先在上方「公司」下拉框选择公司：每家公司在 DATEV 是单独的 Mandant，要分别导出', 'err'); return; }
+    saveFile(path, token, name).then(() => setGot(g => ({ ...g, [key(k)]: true }))).catch(e => showToast(e.message, 'err'));
+  };
+  // what stops a company's export (with the page where it is fixed) and what is only a hint
+  const problems = b => [
+    ...(b.settings_missing.includes('datev_mandant_nr') ? [[b.entity ? `DATEV Mandantennummer 未填写：到「集团 › 公司资料」点「${b.entity.short_name}」的「编辑」填写（找税务师要这家公司的 Mandantennummer）` : 'DATEV Mandantennummer 未填写：到「系统设置 → 财务 / DATEV」填写', b.entity ? '/group' : '/settings']] : []),
+    ...(b.settings_missing.includes('datev_berater_nr') ? [['DATEV Beraternummer 未填写：到「系统设置 → 财务 / DATEV」填写（三家公司共用同一个税务师编号）', '/settings']] : []),
+    ...(b.company_missing.length ? [[`公司资料缺：${b.company_missing.join('、')}——到${b.entity ? '「集团 › 公司资料」' : '「系统设置 → 公司」'}补全`, b.entity ? '/group' : '/settings']] : []),
+    ...(b.lodas_missing.length ? [['LODAS Lohnart 未配置（至少「工时」）：到「系统设置 → 财务 / DATEV」填写，编号找税务师要', '/settings']] : []),
+  ];
+  const hintsOf = b => [
+    ...(b.unverified_timesheets > 0 ? [`本月有 ${b.unverified_timesheets} 条已入账工时尚未完成员工/客户/雇主三方确认，工资条与 LODAS 不计入，请先在「核对」中处理`] : []),
+    ...(b.missing_pnr.length ? [`没有 DATEV 人员编号，LODAS 会跳过（在员工档案 → 个人信息中填写）：${b.missing_pnr.map(m => `${m.name}（${m.emp_no}）`).join('、')}`] : []),
+    ...(b.duplicate_pnr?.length ? [`同一家公司里 DATEV 人员编号重复：${b.duplicate_pnr.join('、')}——LODAS 会把两个人的工资算到一起，请在员工档案 → 个人信息里改正`] : []),
+    ...(fin && b.bookings.unmapped_revenue_invoices?.length ? [`Buchungsstapel 会被拦下：这些账单的税务处理没有收入科目（系统设置 → 财务 / DATEV）：${b.bookings.unmapped_revenue_invoices.join('、')}`] : []),
+    ...(fin && b.bookings.missing_finance_mappings?.length ? [`Buchungsstapel 会被拦下：${b.bookings.missing_finance_mappings.length} 个凭证缺科目 / 税码映射（系统设置 → 财务 / DATEV），例如 ${b.bookings.missing_finance_mappings.slice(0, 3).join('；')}`] : []),
+  ];
+  const bad = block ? problems(block) : [];
+  const gotPay = got[key('lodas')] || got[key('csv')];
+  const steps = [
+    ...(multi ? [{ label: '选公司', sub: ent ? `${ent.short_name} · Mandant ${block.mandant || '—'}` : '还没选', state: ent ? 'done' : 'cur', help: '三家公司在 DATEV 是三个独立客户（Mandant）。在上方「公司」下拉框选一家，下面的下载只导出这家公司的数据；做完一家再换下一家。' }] : []),
+    { label: '补资料', sub: block ? (bad.length ? `缺 ${bad.length} 项` : '齐全') : '', state: !block ? 'todo' : bad.length ? 'bad' : 'done', help: '公司资料、Mandantennummer、Beraternummer、LODAS Lohnart 缺了就导不出来：按下面红字点「去填写」。' },
+    ...(multi ? [{ label: '未指定公司的记录', sub: unassigned.length ? `${unassigned.reduce((a, w) => a + w.items.length, 0)} 条` : '没有', state: unassigned.length ? 'jam' : 'done', help: '没有指定公司的员工、账单、凭证、现金账不会进入任何一家公司的导出：按下面黄色框里「怎么改」逐条处理。' }] : []),
+    ...(fin ? [{ label: '下载 Buchungsstapel', sub: got[key('stapel')] ? '已下载' : '', state: got[key('stapel')] ? 'done' : ready && !bad.length ? 'cur' : 'todo', help: '会计凭证（账单、供应商结算、费用凭证、现金账）；文件头里写的是这家公司的 Mandantennummer。' }] : []),
+    { label: '下载 LODAS / CSV', sub: gotPay ? '已下载' : '', state: gotPay ? 'done' : ready && !bad.length ? 'cur' : 'todo', help: '工资录入数据：只含雇主是这家公司的员工。税务师用 LODAS ASCII 导入，或按通用 CSV 录入。' },
+    { label: '交给税务师', state: gotPay && (!fin || got[key('stapel')]) ? 'cur' : 'todo', help: '把这家公司的文件发给税务师（文件名里有公司代码，例如 LODAS_RENTAL579_2026-10.txt），写清是哪家公司、哪个月。首次使用请先做一次测试导入。' },
+  ];
   return (
     <>
+      <ProcessGuide title="DATEV 导出的流程" page="DATEV / 税务" path="/finance?tab=datev" token={token} steps={steps}
+        note={multi ? '每家公司单独导出' : undefined}
+        facts={{ 月份: period, 公司: ent?.short_name || '未选', Mandant: block?.mandant || '', 员工: block?.payroll_employees ?? 0, 账单: block?.bookings?.invoices ?? 0 }}
+        warnings={[...bad.map(p => p[0]), ...unassigned.map(w => `${w.label}：${w.items.length} 条`)]} />
       <div className="mz-card" style={{ padding: 12 }}>
         <div className="mz-actions"><input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: 150 }} />
+          {active.length > 0 && (
+            <select className="mz-select" value={entityId} onChange={e => setEntityId(e.target.value)} title="每家公司是单独的 DATEV Mandant"
+              style={{ width: 260, ...(multi && !entityId ? { borderColor: 'var(--bad)' } : {}) }}>
+              {multi && <option value="">请选择公司（必选）</option>}
+              {active.map(e => <option key={e.id} value={e.id}>{e.short_name} · {e.datev_mandant_nr ? `Mandant ${e.datev_mandant_nr}` : '缺 Mandantennummer'}</option>)}
+            </select>
+          )}
+          <button className="mz-btn" onClick={() => setReload(x => x + 1)}>重新检查</button>
           <span className="mz-muted">导出文件交给税务师（Steuerberater）导入 DATEV；科目与 Lohnart 在「系统设置 → 财务 / DATEV」中配置。</span></div>
+        {multi && !entityId && <div className="mz-hint" style={{ marginTop: 8, color: 'var(--bad)' }}>三家公司在 DATEV 是三个独立客户（Mandant）：先在左边「公司」下拉框选一家，再下载这家公司的文件；每家公司分别下载、分别交给税务师。</div>}
       </div>
-      {check && (check.settings_missing.length > 0 || check.company_missing.length > 0 || check.missing_pnr.length > 0 || check.lodas_missing.length > 0 || check.unverified_timesheets > 0) && (
+      {blocks.length > 0 && (
+        <div className="mz-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))' }}>
+          {blocks.map(b => {
+            const p = problems(b), h = hintsOf(b);
+            const sel = multi && b.entity && String(b.entity.id) === entityId;
+            return (
+              <div key={b.entity?.id || 'all'} className="mz-card" style={sel ? { outline: '2px solid var(--ac)' } : undefined}>
+                <div className="mz-actions" style={{ justifyContent: 'space-between' }}>
+                  <div className="mz-card-t">{b.entity ? b.entity.short_name : '本公司'} · Mandant {b.mandant || '未填写'}</div>
+                  {p.length ? <span className="mj-tag bad">缺资料，不能导出</span> : h.length ? <span className="mj-tag warn">可以导出，有提示</span> : <span className="mj-tag ok">可以导出</span>}
+                </div>
+                <div className="mz-muted" style={{ margin: '4px 0 8px' }}>员工 {b.payroll_employees} 人{fin ? ` · 账单 ${b.bookings.invoices} 张 · 供应商结算 ${b.bookings.supplier_settlements} 笔 · 费用凭证 ${b.bookings.finance_documents} 份 · 现金账 ${b.bookings.cash_entries || 0} 笔` : ''}</div>
+                {p.map(([text, to]) => <div key={text} className="mz-hint" style={{ color: 'var(--bad)' }}>{text} <button className="mz-btn mz-btn-s" onClick={() => navigate(to)}>去填写</button></div>)}
+                {h.map(t => <div key={t} className="mz-hint">{t}</div>)}
+                {multi && !sel && <button className="mz-btn mz-btn-s" style={{ marginTop: 8 }} onClick={() => setEntityId(String(b.entity.id))}>选这家公司导出</button>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {multi && unassigned.length > 0 && (
         <div className="mz-card" style={{ background: 'var(--bg3)' }}>
-          <div className="mz-section" style={{ color: 'var(--og)' }}>需要补充</div>
-          {check.company_missing.length > 0 && <div className="mz-hint">公司开票信息：{check.company_missing.join('、')}</div>}
-          {check.settings_missing.length > 0 && <div className="mz-hint">DATEV：Beraternummer / Mandantennummer 未填写</div>}
-          {check.lodas_missing.length > 0 && <div className="mz-hint">LODAS：工时 Lohnart 未配置</div>}
-          {check.unverified_timesheets > 0 && <div className="mz-hint">本月有 {check.unverified_timesheets} 条已入账工时尚未完成员工/客户/雇主三方确认，工资条与 LODAS 不计入，请先在「核对」中处理</div>}
-          {check.missing_pnr.length > 0 && <div className="mz-hint">以下员工没有 DATEV 人员编号（在员工档案 → 个人信息中填写），LODAS 导出将跳过：{check.missing_pnr.map(m => `${m.name}（${m.emp_no}）`).join('、')}</div>}
+          <div className="mz-section" style={{ color: 'var(--og)' }}>没有指定公司的记录：不会进入任何一家公司的导出</div>
+          {unassigned.map(w => (
+            <div key={w.kind} className="mz-hint" style={{ marginBottom: 10 }}>
+              <span className="mj-tag warn">{w.label} · {w.items.length}</span>{' '}
+              {w.items.slice(0, 15).join('、')}{w.items.length > 15 ? ` 等 ${w.items.length} 条` : ''}
+              <div>怎么改：{w.fix}</div>
+              {w.kind === 'employees' && <button className="mz-btn mz-btn-s" style={{ marginTop: 4 }} onClick={() => navigate('/finance?tab=payroll')}>去设置雇主公司</button>}
+            </div>
+          ))}
         </div>
       )}
       <div className="mz-grid mz-g2">
         {fin && (
           <div className="mz-card">
-            <div className="mz-card-t">会计凭证 · DATEV Buchungsstapel</div>
-            <div className="mz-hint" style={{ margin: '6px 0 12px' }}>EXTF 格式（CSV）。包含本月开具的甲方账单（应收，含红字发票）与已开票的供应商结算（应付）。{check && `本月：账单 ${check.bookings.invoices} 张，供应商结算 ${check.bookings.supplier_settlements} 笔${check.bookings.skipped_supplier_drafts ? `（另有 ${check.bookings.skipped_supplier_drafts} 笔未开票未导出）` : ''}`}</div>
-            <button className="mz-btn mz-btn-p" onClick={() => { const [a, b] = monthRange(period); dl(`${F}/datev/buchungsstapel?date_from=${a}&date_to=${b}`, `EXTF_Buchungsstapel_${period}.csv`); }}>下载 Buchungsstapel</button>
+            <div className="mz-card-t">会计凭证 · DATEV Buchungsstapel{ent ? ` · ${ent.short_name}` : ''}</div>
+            <div className="mz-hint" style={{ margin: '6px 0 12px' }}>EXTF 格式（CSV），文件头写这家公司的 Mandantennummer。包含本月开具的甲方账单（应收，含红字发票）、已开票的供应商结算（应付）、已登记的费用凭证和现金账。{block && `本月：账单 ${block.bookings.invoices} 张，供应商结算 ${block.bookings.supplier_settlements} 笔${block.bookings.skipped_supplier_drafts ? `（另有 ${block.bookings.skipped_supplier_drafts} 笔未开票未导出）` : ''}`}</div>
+            <button className="mz-btn mz-btn-p" disabled={!ready} onClick={() => { const [a, b] = monthRange(period); dl('stapel', `${F}/datev/buchungsstapel?date_from=${a}&date_to=${b}${q}`, files.buchungsstapel || `EXTF_Buchungsstapel_${period}.csv`); }}>{ready ? '下载 Buchungsstapel' : wait}</button>
           </div>
         )}
         <div className="mz-card">
-          <div className="mz-card-t">工资录入 · DATEV LODAS / Lohn und Gehalt</div>
-          <div className="mz-hint" style={{ margin: '6px 0 12px' }}>按员工汇总本月已入账的工时、计件/卸柜金额、奖金与扣款。{check && `涉及 ${check.payroll_employees} 名自有员工。`}税与社保由 DATEV 计算，结果可再导入工资条。</div>
+          <div className="mz-card-t">工资录入 · DATEV LODAS / Lohn und Gehalt{ent ? ` · ${ent.short_name}` : ''}</div>
+          <div className="mz-hint" style={{ margin: '6px 0 12px' }}>按员工汇总本月已入账的工时、计件/卸柜金额、奖金与扣款{multi ? '，只含雇主是这家公司的员工' : ''}。{block && `涉及 ${block.payroll_employees} 名自有员工。`}税与社保由 DATEV 计算，结果可再导入工资条。</div>
           <div className="mz-actions">
-            <button className="mz-btn mz-btn-p" onClick={() => dl(`${F}/datev/lodas?period=${period}`, `LODAS_${period}.txt`)}>LODAS ASCII</button>
-            <button className="mz-btn" onClick={() => dl(`${F}/datev/lohn-csv?period=${period}`, `Lohnvorerfassung_${period}.csv`)}>通用 CSV</button>
+            <button className="mz-btn mz-btn-p" disabled={!ready} onClick={() => dl('lodas', `${F}/datev/lodas?period=${period}${q}`, files.lodas || `LODAS_${period}.txt`)}>{ready ? 'LODAS ASCII' : wait}</button>
+            <button className="mz-btn" disabled={!ready} onClick={() => dl('csv', `${F}/datev/lohn-csv?period=${period}${q}`, files.lohn_csv || `Lohnvorerfassung_${period}.csv`)}>通用 CSV</button>
           </div>
         </div>
       </div>
@@ -800,7 +888,7 @@ function Datev({ token, user }) {
               <div key={l}><div className="mz-kpi-l">{l}</div><div className="mz-kpi-v" style={{ fontSize: 20 }}>{eur(v)}</div><div className="mz-kpi-n">{n}</div></div>
             ))}
           </div>
-          <div className="mz-hint" style={{ marginTop: 10 }}>{ustva.note} 申报通过 ELSTER 进行，一般由税务师经 DATEV 提交。</div>
+          <div className="mz-hint" style={{ marginTop: 10 }}>{ustva.note} 申报通过 ELSTER 进行，一般由税务师经 DATEV 提交。{multi ? ' 注意：这里是所有公司合计，没有按公司拆分；每家 GmbH 要单独申报（有 Organschaft 时另算，需确认）。' : ''}</div>
         </div>
       )}
     </>

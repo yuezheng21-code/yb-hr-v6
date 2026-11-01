@@ -8,6 +8,7 @@ import { Modal } from '../components/Modal.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 import ProcessGuide from '../components/ProcessGuide.jsx';
+import MailHistory from '../components/MailHistory.jsx';
 
 const RATINGS = ['A','B','C'];
 
@@ -146,6 +147,7 @@ export default function Suppliers({ token, user }) {
         <Modal
           title={editModal === 'new' ? t('sup.add_title') : t('sup.edit_title')}
           onClose={() => setEditModal(null)}
+          wide={editModal !== 'new'}
           footer={<>
             <button className="b bgh" onClick={() => setEditModal(null)}>{t('c.cancel')}</button>
             <button className="b bga" onClick={save}>{t('c.save')}</button>
@@ -180,6 +182,12 @@ export default function Suppliers({ token, user }) {
             <div className="fg ful"><label className="fl">{t('sup.f_notes')}</label>
               <textarea className="fta" value={form.notes||''} onChange={e => setForm({...form,notes:e.target.value})} /></div>
           </div>
+          {editModal !== 'new' && (
+            <div style={{ marginTop: 16 }}>
+              <div className="mz-section" style={{ marginBottom: 6 }}>邮件往来（发给 / 收自这家供应商的邮件和信函）</div>
+              <MailHistory token={token} type="supplier" id={editModal} name={form.name} email={form.email} label={form.name} />
+            </div>
+          )}
         </Modal>
       )}
     </div>

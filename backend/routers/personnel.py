@@ -54,7 +54,10 @@ SOP_EDIT_ROLES = {"admin", "hr", "mgr"}
 DOC_CATEGORIES = ["id_doc", "work_permit", "application", "contract", "amendment", "salary", "performance",
                   "leave", "warning", "termination", "certificate", "training", "other"]
 LEAVE_TYPES = ["urlaub", "krank", "kind_krank", "unbezahlt", "sonderurlaub", "elternzeit", "sonstiges"]
-CONTRACT_TYPES = ["befristet", "unbefristet", "minijob", "werkstudent", "aushilfe", "kurzfristig"]
+CONTRACT_TYPES = ["befristet", "unbefristet", "minijob", "werkstudent", "aushilfe", "kurzfristig", "ausbildung"]
+# Berufsausbildungsvertrag fields (contract type "ausbildung"); cleared on every other contract type
+TRAINING_INPUT_FIELDS = ("training_occupation", "training_months", "entry_year", "allowance_by_year", "school_days_per_week",
+                         "ihk_registered_at", "trainer_username", "trainer_aevo", "health_exam_initial_at")
 TERMINATION_TYPES = ["ordentlich", "fristlos", "aufhebung", "befristung_ende", "eigenkuendigung", "probezeit"]
 TEMPLATE_CATEGORIES = ["contract", "amendment", "warning", "termination", "certificate", "other", "group"]  # group: 集团 / 客户合同，在「集团」页生成
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -537,23 +540,40 @@ class ContractIn(BaseModel):
     probation_end: Optional[date] = None
     weekly_hours: float = Field(40.0, gt=0, le=60)
     workdays_per_week: int = Field(5, ge=1, le=6)
-    hourly_rate: float = Field(..., gt=0)
+    hourly_rate: Optional[float] = Field(None, gt=0)  # required except for "ausbildung" (paid a monthly allowance)
     vacation_days: Optional[int] = Field(None, ge=0, le=60)
     notice_period: Optional[str] = None
     signed_date: Optional[date] = None
     status: str = "active"  # draft / active
     notes: Optional[str] = None
+    # Berufsausbildung only (BBiG); checked in services/ausbildung.check_contract
+    training_occupation: Optional[str] = Field(None, max_length=120)
+    training_months: Optional[int] = Field(None, ge=1, le=60)
+    entry_year: Optional[int] = Field(None, ge=2000, le=2100)
+    allowance_by_year: Optional[list[float]] = Field(None, max_length=4)
+    school_days_per_week: Optional[float] = Field(None, ge=0, le=5)
+    ihk_registered_at: Optional[date] = None
+    trainer_username: Optional[str] = Field(None, max_length=50)
+    trainer_aevo: Optional[bool] = None
+    health_exam_initial_at: Optional[date] = None
 
 
 def _minimum_wage_floor(db, effective_date: date, employee_id: Optional[int] = None) -> float:
     return minimum_wage_floor(db, effective_date, employee_id)
 
 
-def _check_contract(body, db: Session, employee_id: Optional[int] = None) -> None:
+def _check_contract(body, db: Session, employee_id: Optional[int] = None) -> tuple[list[str], dict]:
+    """422/400 on a statutory problem → (warnings, values to store). An apprenticeship is checked against the BBiG /
+    JArbSchG (minimum allowance instead of MiLoG); every other type clears the training fields."""
     if body.contract_type not in CONTRACT_TYPES:
         raise HTTPException(400, f"未知合同类型 {body.contract_type}")
     if body.end_date and body.end_date < body.start_date:
         raise HTTPException(400, "结束日期早于开始日期")
+    if body.contract_type == "ausbildung":
+        from backend.services import ausbildung
+        return ausbildung.check_contract(db, body, employee_id)
+    if getattr(body, "hourly_rate", None) is None:
+        raise HTTPException(422, "请填写时薪")
     if body.contract_type == "befristet" and not body.end_date:
         raise HTTPException(400, "定期合同需填写结束日期")
     if body.contract_type == "kurzfristig":
@@ -563,9 +583,11 @@ def _check_contract(body, db: Session, employee_id: Optional[int] = None) -> Non
             raise HTTPException(400, "短期用工框架协议需填写结束日期（最长 1 年）")
         if (body.end_date - body.start_date).days >= 366:
             raise HTTPException(400, "短期用工框架协议最长 1 年；到期后重新签")
-    floor = _minimum_wage_floor(db, body.start_date, employee_id)
+    # a worker contract (also the Übernahme after the exam) always has the MiLoG floor, even while training still runs
+    floor = minimum_wage_floor(db, body.start_date, employee_id, apprentice_exempt=False)
     if body.hourly_rate < floor:
         raise HTTPException(400, f"合同起始日适用的工资底线（法定最低工资；派遣期间含集体合同工资）为 €{floor:.2f}/h，请核对适用工资规则")
+    return [], {k: None for k in TRAINING_INPUT_FIELDS if hasattr(body, k)}
 
 
 @router.post("/employees/{emp_id}/contracts", status_code=201)
@@ -573,7 +595,7 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     _hr(user)
     require_permission(user, "employees.write")
     emp = _scoped_emp(db, emp_id, user, "employees.write")
-    _check_contract(body, db, emp.id)
+    warnings, checked = _check_contract(body, db, emp.id)
     if body.status not in ("draft", "active"):
         raise HTTPException(400, "status 只能是 draft 或 active")
     require_employee_assignment_scope(
@@ -584,11 +606,14 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
         biz_line=emp.biz_line,
     )
     active_contract = _active_contract(db, emp.id)
-    if body.status == "active" and active_contract and body.hourly_rate != emp.hourly_rate:
+    training = body.contract_type == "ausbildung"
+    # an apprenticeship is paid its allowance and the Übernahme after it sets the first wage (MiLoG floor checked above)
+    if (body.status == "active" and active_contract and not training and active_contract.contract_type != "ausbildung"
+            and body.hourly_rate != emp.hourly_rate):
         raise HTTPException(409, "已有生效合同的调薪必须先提交并执行调薪审批")
-    data = body.model_dump()
-    data["vacation_days"] = body.vacation_days if body.vacation_days is not None else round(24 * body.workdays_per_week / 6)
-    data["probation_end"] = body.probation_end or (body.start_date + timedelta(days=182))  # default: 6 months
+    data = {**body.model_dump(), **checked}
+    data["vacation_days"] = data["vacation_days"] if data["vacation_days"] is not None else round(24 * body.workdays_per_week / 6)
+    data["probation_end"] = data["probation_end"] or (body.start_date + timedelta(days=182))  # default: 6 months
     c = EmployeeContract(employee_id=emp.id, created_by=user.display_name,
                          contract_no=next_sequence_no(db, EmployeeContract, EmployeeContract.contract_no, make_prefix("AV")),
                          **data)
@@ -604,6 +629,11 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
         emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
         emp.join_date = emp.join_date or c.start_date
         emp.status = "active"
+        if training:  # monthly allowance (§ 17 BBiG): payroll pays the allowance, never hours × rate
+            emp.pay_type, emp.monthly_salary = "salary", c.monthly_allowance
+        elif active_contract and active_contract.contract_type == "ausbildung" and emp.pay_type == "salary":
+            emp.pay_type, emp.monthly_salary = "hourly", None
+            warnings.append("学徒转正式合同：薪资方式已改回按小时计薪。如果签的是固定月薪合同，请在员工档案改成固定月薪并填月薪")
     db.add(c)
     db.flush()
     if c.status == "active":
@@ -618,12 +648,19 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
             base_hourly_rate=c.hourly_rate, components_json="[]", status="active",
             notes="由生效劳动合同初始化", created_by=user.display_name,
         ))
-    ev = _event(db, emp, "contract", f"签订{'（草稿）' if c.status == 'draft' else ''}劳动合同 {c.contract_no}", user,
-                event_date=c.signed_date or c.start_date, contract_id=c.id,
-                details={"type": c.contract_type, "start": c.start_date, "end": c.end_date, "hourly_rate": c.hourly_rate,
-                         "weekly_hours": c.weekly_hours})
+    details = {"type": c.contract_type, "start": c.start_date, "end": c.end_date, "hourly_rate": c.hourly_rate,
+               "weekly_hours": c.weekly_hours}
+    if training:
+        details = {**details, "hourly_rate": None, "occupation": c.training_occupation, "months": c.training_months,
+                   "allowance_by_year": c.allowance_by_year, "trainer": c.trainer_username}
+    ev = _event(db, emp, "contract", f"签订{'（草稿）' if c.status == 'draft' else ''}{'培训' if training else '劳动'}合同 {c.contract_no}", user,
+                event_date=c.signed_date or c.start_date, contract_id=c.id, details=details)
     db.commit()
-    return {**_row(c), "event_id": ev.id}
+    out = {**_row(c), "event_id": ev.id, "warnings": warnings}
+    if training:
+        from backend.services.ausbildung import template_values
+        out["template_values"] = template_values(db, c)
+    return out
 
 
 class AmendIn(BaseModel):
@@ -637,6 +674,13 @@ class AmendIn(BaseModel):
     hourly_rate: Optional[float] = Field(None, gt=0)
     vacation_days: Optional[int] = Field(None, ge=0, le=60)
     notice_period: Optional[str] = None
+    # Berufsausbildung only (e.g. extension § 8 Abs. 2 / § 21 Abs. 3 BBiG, higher allowance, new trainer)
+    training_occupation: Optional[str] = Field(None, max_length=120)
+    training_months: Optional[int] = Field(None, ge=1, le=60)
+    allowance_by_year: Optional[list[float]] = Field(None, max_length=4)
+    school_days_per_week: Optional[float] = Field(None, ge=0, le=5)
+    trainer_username: Optional[str] = Field(None, max_length=50)
+    trainer_aevo: Optional[bool] = None
 
 
 @router.post("/contracts/{contract_id}/amend", status_code=201)
@@ -660,6 +704,9 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
         biz_line=emp.biz_line,
     )
     changes = body.model_dump(exclude_unset=True, exclude={"effective_date", "change_summary"})
+    training = old.contract_type == "ausbildung"
+    if not training:
+        changes = {k: v for k, v in changes.items() if k not in TRAINING_INPUT_FIELDS}
     data = {c.name: getattr(old, c.name) for c in EmployeeContract.__table__.columns
             if c.name not in ("id", "contract_no", "parent_id", "status", "created_at", "created_by", "change_summary",
                               "signed_date")}
@@ -669,6 +716,14 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
     ):
         old_days = max(1, int(old.workdays_per_week or 5))
         data["vacation_days"] = round(float(old.vacation_days or 0) * body.workdays_per_week / old_days)
+    warnings: list[str] = []
+    if training:  # the amended version must still meet BBiG / JArbSchG (allowance, hours, vacation, period)
+        from types import SimpleNamespace
+        warnings, checked = _check_contract(SimpleNamespace(**data), db, emp.id)
+        data.update(checked)
+        emp.hourly_rate = data["hourly_rate"]
+        if emp.pay_type == "salary":
+            emp.monthly_salary = data["monthly_allowance"]
     new = EmployeeContract(**data, contract_no=f"{old.contract_no}-N{db.scalar(select(func.count(EmployeeContract.id)).where(EmployeeContract.parent_id == old.id)) + 1}",
                            parent_id=old.id, status="active", change_summary=body.change_summary,
                            created_by=user.display_name)
@@ -681,7 +736,7 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
     ev = _event(db, emp, "amendment", f"合同修订 {new.contract_no}：{body.change_summary[:80]}", user,
                 event_date=body.effective_date, contract_id=new.id, details={"changes": diff, "parent": old.contract_no})
     db.commit()
-    return {**_row(new), "event_id": ev.id}
+    return {**_row(new), "event_id": ev.id, "warnings": warnings}
 
 
 class SalaryIn(BaseModel):

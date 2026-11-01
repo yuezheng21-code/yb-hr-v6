@@ -3,6 +3,7 @@
 内部结算（Verrechnung）按独立交易原则（arm's length）：
   集团内派遣  出借方（有派遣许可的公司）→ 借用方：工时 × 小时成本 × (1 + 雇主附加成本率) × (1 + 加价率)
   共享服务    提供行政 / 人事 / 财务 / IT 的公司 → 各公司：固定月费（在公司资料里设置），应有书面协议和成本依据
+  车辆租赁    资产的所属公司（通常 Rental 579）→ 使用公司：资产台账里的集团内部月租（市场价），按使用天数折算，和派遣开在同一张发票
 两家公司之间的结算单可以一键生成为正式发票（开票公司 = 出借方，客户 = 借用方的客户档案），走正常的编号、PDF、DATEV。
 """
 from __future__ import annotations
@@ -149,8 +150,88 @@ def leasing_since(db: Session, employee_id: int, borrower_entity_id: int, upto: 
     return start
 
 
+# ── 集团内租车 ──────────────────────────────────────────────────────────────
+def _entity_brief(e: Optional[LegalEntity], fallback_id: int) -> dict:
+    if e is None:
+        return {"id": fallback_id, "code": None, "name": str(fallback_id), "short_name": str(fallback_id)}
+    return {"id": e.id, "code": e.code, "name": e.name, "short_name": e.short_name or e.name}
+
+
+def _plate(asset) -> str:
+    """Kennzeichen: details.plate / details.kennzeichen when recorded, else the asset number."""
+    try:
+        details = json.loads(asset.details_json or "{}")
+    except (TypeError, ValueError):
+        details = {}
+    if not isinstance(details, dict):
+        details = {}
+    return str(details.get("plate") or details.get("kennzeichen") or asset.asset_code or "").strip()
+
+
+def vehicle_rentals(db: Session, start: date, end: date, entities: dict[int, LegalEntity]) -> tuple[list[dict], list[str]]:
+    """Assets one group company owns (所属公司) and another uses (使用公司), for the days of the month they were in use
+    (start_date / end_date), pro rata by calendar days: monthly rent × days ÷ days of the month.
+    The rent must be what an outside customer would pay (Fremdvergleich); free or too cheap use between sister GmbHs is a
+    verdeckte Gewinnausschüttung risk (§ 8 Abs. 3 Satz 2 KStG). Returns (lines, hints); hints are for people, not a ruling."""
+    from backend.models.admin_workspace import AdminManagedAsset
+    month_days = (end - start).days + 1
+    lines: list[dict] = []
+    hints: list[str] = []
+    rows = db.scalars(select(AdminManagedAsset).where(
+        AdminManagedAsset.owner_entity_id.is_not(None), AdminManagedAsset.user_entity_id.is_not(None),
+        AdminManagedAsset.owner_entity_id != AdminManagedAsset.user_entity_id,
+    ).order_by(AdminManagedAsset.name, AdminManagedAsset.id)).all()
+    for a in rows:
+        if a.status == "pending":  # 待启用: not handed over yet
+            continue
+        if (a.start_date and a.start_date > end) or (a.end_date and a.end_date < start):
+            continue
+        owner, user = entities.get(a.owner_entity_id), entities.get(a.user_entity_id)
+        who = f"{a.name}（{(owner.short_name or owner.name) if owner else a.owner_entity_id} → {(user.short_name or user.name) if user else a.user_entity_id}）"
+        if a.status == "ended" and a.end_date is None:
+            hints.append(f"{who} 已标为「已结束」但没填结束日期，本月没算租金：请在资产台账补上退租日期")
+            continue
+        rent = float(a.intercompany_rent_monthly or 0)
+        if rent <= 0:
+            hints.append(f"{who} 是集团内部用车但没填月租：无偿使用在税务上有隐性利润分配的风险，请按市场价在资产台账填「集团内部月租」")
+            continue
+        a_from, a_to = max(start, a.start_date or start), min(end, a.end_date or end)
+        days = (a_to - a_from).days + 1
+        full = days == month_days
+        warnings = []
+        if a.monthly_cost and rent < float(a.monthly_cost):
+            warnings.append("月租低于这项资产自己的月度成本：按独立交易原则可能偏低，请用外部报价核对")
+        if owner is not None and "rental" not in roles_of(owner):
+            warnings.append(f"{owner.name} 的业务角色里没有「租车」：出租是否在它的经营范围内，需确认")
+        lines.append({"asset_id": a.id, "asset": a.name, "asset_type": a.asset_type, "plate": _plate(a),
+                      "owner": _entity_brief(owner, a.owner_entity_id), "user": _entity_brief(user, a.user_entity_id),
+                      "from": a_from, "to": a_to, "days": days, "month_days": month_days, "full_month": full,
+                      "rent_monthly": round(rent, 2), "amount": round(rent, 2) if full else round(rent * days / month_days, 2),
+                      "warnings": warnings})
+    return lines, hints
+
+
+def _rent_invoice_line(v: dict, period: str) -> dict:
+    """One invoice line per asset: 'Kfz-Miete <name> <plate> MM/YYYY' (pro-rata months say so)."""
+    label = "Kfz-Miete" if v["asset_type"] == "vehicle" else "Miete"
+    desc = " ".join(x for x in (label, v["asset"], v["plate"], f"{period[5:]}/{period[:4]}") if x)
+    if v["full_month"]:
+        return {"description": desc, "qty": 1, "unit": "Monat", "unit_price": v["amount"]}
+    return {"description": f"{desc} (anteilig {v['days']}/{v['month_days']} Tage, {v['from']:%d.%m.}–{v['to']:%d.%m.%Y})",
+            "qty": 1, "unit": "pauschal", "unit_price": v["amount"]}
+
+
+def _invoice_has_rent(db: Session, invoice_id: int) -> bool:
+    raw = db.scalar(select(Invoice.lines).where(Invoice.id == invoice_id))
+    try:
+        rows = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return False
+    return any(isinstance(r, dict) and str(r.get("description") or "").startswith(("Kfz-Miete", "Miete ")) for r in rows)
+
+
 def statement(db: Session, period: str) -> dict:
-    """Intra-group leasing and shared-service fees for the month, per lender → borrower pair."""
+    """Intra-group leasing, vehicle rent and shared-service fees for the month, per lender → borrower pair."""
     start, end = month_range(period)
     s = settings_store.get_all()
     factor = employer_cost_factor()
@@ -158,6 +239,10 @@ def statement(db: Session, period: str) -> dict:
     entities = {e.id: e for e in db.scalars(select(LegalEntity)).all()}
     pe = _package_entity(db)
     emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.entity_id.is_not(None))).all()}
+    rentals, rental_hints = vehicle_rentals(db, start, end, entities)
+    rent_by_pair: dict[tuple[int, int], list[dict]] = defaultdict(list)
+    for v in rentals:
+        rent_by_pair[(v["owner"]["id"], v["user"]["id"])].append(v)
     pairs: dict[tuple[int, int], dict] = {}
     ts = db.scalars(select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "own",
                                             Timesheet.work_date >= start, Timesheet.work_date <= end,
@@ -196,7 +281,20 @@ def statement(db: Session, period: str) -> dict:
         out.append({**pair, "lines": sorted(lines, key=lambda x: -x["charge"]), "hours": round(sum(x["hours"] for x in lines), 2),
                     "wage": round(sum(x["wage"] for x in lines), 2), "cost": round(sum(x["cost"] for x in lines), 2),
                     "charge": round(sum(x["charge"] for x in lines), 2),
+                    "vehicle_lines": rent_by_pair.pop((lender_id, borrower_id), []),
                     "invoice_id": _existing_invoice(db, lender_id, borrower_id, start, end)})
+    # owner → user pairs that only have vehicle rent: same pair key, same invoice (and the same duplicate check) as leasing
+    for (owner_id, user_id), vlines in rent_by_pair.items():
+        out.append({"lender": entity_dict(entities[owner_id]) if owner_id in entities else None,
+                    "borrower": entity_dict(entities[user_id]) if user_id in entities else None,
+                    "lines": [], "warnings": [], "hours": 0.0, "wage": 0.0, "cost": 0.0, "charge": 0.0, "vehicle_lines": vlines,
+                    "invoice_id": _existing_invoice(db, owner_id, user_id, start, end)})
+    for p in out:
+        p["rent"] = round(sum(v["amount"] for v in p["vehicle_lines"]), 2)
+        p["total"] = round(p["charge"] + p["rent"], 2)  # charge = leasing only; total = what the pair's invoice carries
+        if p["invoice_id"] and p["rent"] and not _invoice_has_rent(db, p["invoice_id"]):
+            p["warnings"].append(f"这个月的内部发票 #{p['invoice_id']} 开的时候还没有车辆租金：草稿就在「财务中心 › 甲方账单」打开补一行 Kfz-Miete；"
+                                 "已开具的另开一张 Kfz-Miete 发票")
     providers = [e for e in entities.values() if "shared_services" in roles_of(e) and e.status == "active"]
     fees = []
     if providers:
@@ -205,7 +303,8 @@ def statement(db: Session, period: str) -> dict:
             if e.id != provider.id and e.status == "active" and (e.shared_service_fee_monthly or 0) > 0:
                 fees.append({"provider": entity_dict(provider), "payer": entity_dict(e), "fee": round(float(e.shared_service_fee_monthly), 2),
                              "invoice_id": _existing_invoice(db, provider.id, e.id, start, end, shared=True)})
-    return {"period": period, "cost_factor": round(factor, 3), "markup": markup, "pairs": sorted(out, key=lambda p: -p["charge"]),
+    return {"period": period, "cost_factor": round(factor, 3), "markup": markup, "pairs": sorted(out, key=lambda p: -p["total"]),
+            "vehicle_rentals": rentals, "vehicle_hints": rental_hints,
             "shared_services": fees, "tax_treatment": s.get("intercompany_tax_treatment") or "domestic_standard",
             "entities_without_staff": [entity_dict(e) for e in entities.values() if not any(x.entity_id == e.id for x in emps.values())]}
 
@@ -251,12 +350,19 @@ def create_intercompany_invoice(db: Session, period: str, lender_id: int, borrow
     else:
         pair = next((p for p in st["pairs"] if p["lender"] and p["lender"]["id"] == lender_id and p["borrower"] and p["borrower"]["id"] == borrower_id), None)
         if pair is None:
-            raise ValueError("这两家公司之间这个月没有集团内派遣工时")
+            raise ValueError("这两家公司之间这个月没有集团内派遣工时，也没有集团内租车")
         if pair["invoice_id"]:
             raise ValueError("这个月的内部结算已经开过发票")
         lines = [{"description": f"Arbeitnehmerüberlassung {l['name']} ({l['emp_no']}) {period[5:]}/{period[:4]}", "qty": l["hours"],
                   "unit": "Std.", "unit_price": l["rate"] or 0} for l in pair["lines"] if l["hours"]]
-        note = f"Konzernüberlassung {period} – Verrechnung zu Vollkosten zzgl. {round(st['markup'] * 100, 1)} % (Konzern-AÜ-Rahmenvertrag)"
+        rent_lines = [_rent_invoice_line(v, period) for v in pair.get("vehicle_lines", [])]
+        if not lines and not rent_lines:
+            raise ValueError("这两家公司之间这个月没有可开票的工时或租金")
+        # one invoice per pair and month; the note always starts with "Konzernüberlassung" so _existing_invoice finds it
+        parts = ([f"Verrechnung zu Vollkosten zzgl. {round(st['markup'] * 100, 1)} % (Konzern-AÜ-Rahmenvertrag)"] if lines else []) + \
+                (["Kfz-Miete zum Marktpreis (Rahmenmietvertrag Fahrzeuge)"] if rent_lines else [])
+        lines += rent_lines
+        note = f"Konzernüberlassung {period} – " + "; ".join(parts)
     customer = group_customer(db, borrower, user.display_name)
     organschaft = st["tax_treatment"] == "no_vat"
     inv = Invoice(entity_id=lender.id, customer_id=customer.id, customer_name=customer.name, customer_address=customer.address,

@@ -132,7 +132,7 @@ function Intercompany({ token, meta, toast }) {
   const load = () => { setSt(null); api(`${A}/intercompany/${period}`, { token }).then(setSt).catch(e => toast(e.message, 'err')); };
   useEffect(load, [period]); // eslint-disable-line react-hooks/exhaustive-deps
   const invoice = async (lender_id, borrower_id, shared) => {
-    if (!window.confirm(shared ? '为这个月的共享服务费生成内部发票草稿？' : '为这个月的集团内派遣生成内部发票草稿（出借方开给借用方，成本加成）？')) return;
+    if (!window.confirm(shared ? '为这个月的共享服务费生成内部发票草稿？' : '为这个月的集团内派遣和车辆租金生成一张内部发票草稿（出借方 / 车辆所属公司开给使用方）？')) return;
     try { const r = await api(`${A}/intercompany/${period}/invoice`, { method: 'POST', token, body: { lender_id, borrower_id, shared } }); toast(`已生成发票草稿 #${r.invoice_id}（${eur(r.gross)}），在财务中心 › 甲方账单里开具`, 'ok'); load(); }
     catch (e) { toast(e.message, 'err'); }
   };
@@ -141,10 +141,13 @@ function Intercompany({ token, meta, toast }) {
     const all = [...st.pairs, ...st.shared_services];
     const invoiced = all.filter(x => x.invoice_id).length;
     const warnings = st.pairs.reduce((a, p) => a + p.warnings.length, 0);
+    const leasing = st.pairs.filter(p => p.lines.length);
+    const vehicles = st.vehicle_rentals || [];
     return [
       { label: '员工设雇主公司', sub: st.entities_without_staff.length ? `${st.entities_without_staff.map(e => e.short_name).join('、')} 没有员工` : '已设置', state: st.entities_without_staff.length ? 'cur' : 'done', help: '「工资月 › 薪资方式」给每个员工选雇主公司。', onClick: () => navigate('/finance?tab=payroll') },
-      { label: '跨公司派工', sub: st.pairs.length ? `${st.pairs.length} 对公司` : '本月没有', state: st.pairs.length ? 'done' : 'todo', help: '「驻场编制」把一家公司的员工派到另一家公司的工作包上，系统按工时自动识别为集团内派遣。出借方必须有派遣许可。' },
-      { label: '月度结算', sub: st.pairs.length ? `结算 ${eur(st.pairs.reduce((a, p) => a + p.charge, 0))}` : '', state: st.pairs.length ? 'done' : 'todo', help: `工资 × 成本系数 ${st.cost_factor} × (1 + 加成 ${Math.round(st.markup * 100)} %)；共享服务费按公司资料里的月费。` },
+      { label: '跨公司派工', sub: leasing.length ? `${leasing.length} 对公司` : '本月没有', state: leasing.length ? 'done' : 'todo', help: '「驻场编制」把一家公司的员工派到另一家公司的工作包上，系统按工时自动识别为集团内派遣。出借方必须有派遣许可。' },
+      { label: '集团内租车', sub: vehicles.length ? `${vehicles.length} 项 · ${eur(vehicles.reduce((a, v) => a + v.amount, 0))}` : '本月没有', state: (st.vehicle_hints || []).length ? 'bad' : vehicles.length ? 'done' : 'todo', help: '行政在「部门流转 / 行政协调 › 车辆 / 油卡 / 网络」给资产选所属公司和使用公司；两家不同就填集团内部月租（市场价）。这里按使用天数自动折算，和派遣开在同一张内部发票上。', onClick: () => navigate('/admin-flows?tab=assets') },
+      { label: '月度结算', sub: st.pairs.length ? `结算 ${eur(st.pairs.reduce((a, p) => a + (p.total ?? p.charge), 0))}` : '', state: st.pairs.length ? 'done' : 'todo', help: `派遣：工资 × 成本系数 ${st.cost_factor} × (1 + 加成 ${Math.round(st.markup * 100)} %)；车辆：月租按天折算；共享服务费按公司资料里的月费。` },
       { label: '处理提醒', sub: warnings ? `${warnings} 条` : '无', state: warnings ? 'bad' : 'done', help: '红色提醒：出借方没有许可、第 9 个月同工同酬、18 个月上限——先处理再开票。' },
       { label: '生成内部发票', sub: all.length ? `${invoiced} / ${all.length}` : '', state: !all.length ? 'todo' : invoiced < all.length ? 'cur' : 'done', help: '点「生成内部发票」：出借方（或共享服务公司）开给对方的草稿，走它自己的发票序列。' },
       { label: '开具并导出', state: invoiced ? 'cur' : 'todo', help: '在「财务中心 › 甲方账单」打开草稿并开具；DATEV 导出时按开票公司分开给税务师。', onClick: () => navigate('/finance?tab=invoices') },
@@ -154,7 +157,7 @@ function Intercompany({ token, meta, toast }) {
     <div className="mz-card">
       {steps && <ProcessGuide title={`${period} 内部结算的流程`} page="集团 › 内部结算" path="/group" token={token} steps={steps}
         facts={{ 成本系数: st.cost_factor, 加成: st.markup, 增值税处理: meta.intercompany_tax_treatment }}
-        warnings={st.pairs.flatMap(p => p.warnings).slice(0, 10)} />}
+        warnings={[...st.pairs.flatMap(p => p.warnings), ...(st.vehicle_hints || [])].slice(0, 10)} />}
       <div className="cb-actions">
         <span className="mz-muted">月份</span><input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: 160 }} />
         <span className="mz-grow" />
@@ -169,17 +172,29 @@ function Intercompany({ token, meta, toast }) {
         {st.pairs.map((p, i) => (
           <div key={i} className="mz-card" style={{ marginTop: 10 }}>
             <div className="cb-actions"><b>{p.lender?.short_name || '?'} → {p.borrower?.short_name || '?'}</b>
-              <span className="mz-muted">{p.hours} h · 工资 {eur(p.wage)} · 全成本 {eur(p.cost)} · <b>结算 {eur(p.charge)}</b></span><span className="mz-grow" />
+              <span className="mz-muted">{p.lines.length ? <>{p.hours} h · 工资 {eur(p.wage)} · 全成本 {eur(p.cost)} · 派遣 {eur(p.charge)}</> : '没有派遣工时'}{p.rent ? <> · 车辆租金 {eur(p.rent)}</> : ''} · <b>结算 {eur(p.total ?? p.charge)}</b></span><span className="mz-grow" />
               {p.invoice_id ? <span className="mj-tag ok">已开发票 #{p.invoice_id}</span> : meta.can_write && <button className="mz-btn mz-btn-p mz-btn-s" onClick={() => invoice(p.lender.id, p.borrower.id, false)}>生成内部发票</button>}</div>
             {p.warnings.map((w, j) => <div key={j} className="mj-tag bad" style={{ whiteSpace: 'normal', margin: '6px 0' }}>{w}</div>)}
-            <table className="ws-t" style={{ width: '100%', marginTop: 6 }}>
+            {!!p.lines.length && <table className="ws-t" style={{ width: '100%', marginTop: 6 }}>
               <thead><tr><th>员工</th><th style={{ textAlign: 'right' }}>小时</th><th style={{ textAlign: 'right' }}>工资</th><th style={{ textAlign: 'right' }}>结算</th><th style={{ textAlign: 'right' }}>€/h</th><th>派驻自</th><th>月数</th></tr></thead>
               <tbody>{p.lines.map(l => <tr key={l.employee_id}><td>{l.name} <span className="mz-muted">{l.emp_no}</span></td><td style={{ textAlign: 'right' }}>{l.hours}</td>
                 <td style={{ textAlign: 'right' }}>{eur(l.wage)}</td><td style={{ textAlign: 'right' }}>{eur(l.charge)}</td><td style={{ textAlign: 'right' }}>{eur(l.rate)}</td>
                 <td>{de(l.since)}</td><td>{l.months}{l.max_duration_due ? <span className="mj-tag bad" style={{ marginLeft: 4 }}>超 18 个月</span> : l.equal_pay_due ? <span className="mj-tag warn" style={{ marginLeft: 4 }}>Equal Pay</span> : ''}</td></tr>)}</tbody>
-            </table>
+            </table>}
           </div>
         ))}
+        <div className="mz-card" style={{ marginTop: 10 }}><b>车辆租赁</b>
+          <p className="mz-muted" style={{ margin: '4px 0 6px', lineHeight: 1.7 }}>车辆登记在一家公司名下、由另一家使用时，所属公司按集团内部月租（市场价，净额）向使用公司收租；不满一个月按天折算。租金和同一对公司的派遣开在同一张内部发票上（上面「生成内部发票」）。月租在「部门流转 / 行政协调 › 车辆 / 油卡 / 网络」里由行政填写。</p>
+          {(st.vehicle_hints || []).map((h, j) => <div key={j} className="mj-tag bad" style={{ whiteSpace: 'normal', margin: '6px 0' }}>{h}</div>)}
+          {!(st.vehicle_rentals || []).length ? <div className="mz-empty">这个月没有集团内租车（资产的所属公司和使用公司相同，或还没在资产台账里选公司）</div> :
+            <table className="ws-t" style={{ width: '100%', marginTop: 6 }}>
+              <thead><tr><th>车辆 / 资产</th><th>车牌 / 编号</th><th>所属公司 → 使用公司</th><th>使用期间</th><th style={{ textAlign: 'right' }}>天数</th><th style={{ textAlign: 'right' }}>月租</th><th style={{ textAlign: 'right' }}>本月金额</th><th>提示</th></tr></thead>
+              <tbody>{st.vehicle_rentals.map(v => <tr key={v.asset_id}>
+                <td>{v.asset}</td><td>{v.plate || '—'}</td><td>{v.owner.short_name} → {v.user.short_name}</td><td>{de(v.from)} – {de(v.to)}</td>
+                <td style={{ textAlign: 'right' }}>{v.days} / {v.month_days}</td><td style={{ textAlign: 'right' }}>{eur(v.rent_monthly)}</td><td style={{ textAlign: 'right' }}>{eur(v.amount)}</td>
+                <td style={{ whiteSpace: 'normal' }}>{v.full_month ? '' : <span className="mj-tag warn">按天折算</span>}{v.warnings.map((w, j) => <div key={j} className="mj-tag warn" style={{ whiteSpace: 'normal', marginTop: 2 }}>{w}</div>)}</td></tr>)}</tbody>
+            </table>}
+        </div>
         {!!st.shared_services.length && <div className="mz-card" style={{ marginTop: 10 }}><b>共享服务费</b>
           <table className="ws-t" style={{ width: '100%', marginTop: 6 }}><tbody>{st.shared_services.map((f, i) => <tr key={i}>
             <td>{f.provider.short_name} → {f.payer.short_name}</td><td style={{ textAlign: 'right' }}>{eur(f.fee)}</td>

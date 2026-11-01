@@ -185,6 +185,29 @@ def _compliance(db: Session, user: User) -> dict:
                   "到「外部顾问与合规 › 必须项」找到这一条：做完点「完成」并上传凭证；不会做点「向行政提问」。")
 
 
+# ── 资产到期 ────────────────────────────────────────────────────────────────
+def _assets(db: Session, user: User) -> dict:
+    """Company assets (vehicles: TÜV / HU, insurance; fuel cards, contracts …) whose 下次续约 / 检查 date is overdue or
+    within 30 days. Only 行政 keeps the asset register (admin_flows: assets are admin-only), so only admin sees this."""
+    from backend.models.admin_workspace import AdminManagedAsset
+    labels = {"vehicle": "车辆", "fuel_card": "油卡", "internet": "网络", "mobile": "手机 / 通讯", "office": "办公物料",
+              "equipment": "设备", "insurance": "保险", "other": "资产"}
+    today = business_date()
+    stmt = select(AdminManagedAsset).where(
+        AdminManagedAsset.status != "ended", AdminManagedAsset.next_action_date.is_not(None),
+        AdminManagedAsset.next_action_date <= today + timedelta(days=COMPLIANCE_DUE_DAYS),
+    ).order_by(AdminManagedAsset.next_action_date.asc(), AdminManagedAsset.id.asc()).limit(300)
+    items = []
+    for a in db.scalars(stmt).all():
+        left = (a.next_action_date - today).days
+        when = f"已逾期 {-left} 天" if left < 0 else ("今天到期" if left == 0 else f"{left} 天后到期")
+        bits = [when, a.next_action_date.isoformat(), a.asset_code, f"保管 {a.assigned_to}" if a.assigned_to else None]
+        items.append(_item(a.id, "asset", f"{labels.get(a.asset_type, '资产')}：{a.name}", " · ".join(b for b in bits if b),
+                           "/admin-flows?tab=assets", a.next_action_date, "bad" if left < 0 else "warn"))
+    return _group("assets", "资产到期（车辆 TÜV / 保险 / 合同）", "/admin-flows?tab=assets", items,
+                  "到「部门流转 / 行政协调 › 车辆 / 油卡 / 网络」点这项资产：办完（TÜV、保险续保、合同续约）后把「下次续约 / 检查」改成下一次的日期并保存。")
+
+
 # ── 邮件 / 信函 ─────────────────────────────────────────────────────────────
 def _mail(db: Session, user: User) -> dict:
     """E-mails that failed to send in the last week (the recipient never got them) and letters handed over
@@ -231,6 +254,8 @@ def _groups(db: Session, user: User) -> list[dict]:
         out.append(_issues(db, user))
     if user.role in C.READ:
         out.append(_compliance(db, user))
+    if user.role == "admin":
+        out.append(_assets(db, user))
     if user.role in ML.SEND_ROLES:
         out.append(_mail(db, user))
     if user.role != "client":

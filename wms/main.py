@@ -1165,7 +1165,9 @@ def instance_info(db: Session = Depends(db_session)):
     if WMS_INSTANCE_SLUG:
         tenant = db.scalar(select(Tenant).where(Tenant.slug == WMS_INSTANCE_SLUG))
     if tenant is None:
-        tenant = db.scalar(select(Tenant).where(Tenant.hr_url != "").order_by(Tenant.created_at).limit(1))
+        # multi-tenant deployment without WMS_INSTANCE_SLUG: a fully paired warehouse (address + sign-on secret) first
+        tenant = db.scalar(select(Tenant).where(Tenant.hr_url != "").order_by(
+            (Tenant.hr_sso_secret_ciphertext == "").asc(), Tenant.created_at).limit(1))
     hr_url = hr_base_url(tenant)
     sso_ready = bool(tenant and tenant.hr_sso_secret_ciphertext) or bool(os.getenv("WMS_SSO_SECRET"))
     linked = bool(tenant and tenant.hr_url)

@@ -26,6 +26,7 @@ from backend.models.relationship_management import EntityRestriction
 from backend.models.verification import VerificationCase
 from backend.models.warehouse import Warehouse
 from backend.services.hr_readiness import employee_assignment_readiness
+from backend.services.ausbildung import assignment_check
 from backend.services.access import (
     business_date,
     effective_warehouse_codes,
@@ -230,7 +231,7 @@ def _audit(db: Session, user: User, action: str, assignment: WorkAssignment) -> 
 
 def _apply_assignment(
     db: Session, user: User, assignment: WorkAssignment, body: AssignmentIn
-) -> None:
+) -> list[str]:
     employee = _employee_in_scope(db, user, body.employee_id)
     same_employee_record = bool(assignment.id) and assignment.employee_id == body.employee_id
     closing_existing = same_employee_record and body.status in {"completed", "cancelled"}
@@ -261,6 +262,9 @@ def _apply_assignment(
     if not same_employer_record:
         _validate_employer_source(employee, body.employer_type, body.supplier_id)
     _validate_assignment_dates(package, body.effective_from, body.effective_until, body.status, body.project_duration)
+    # apprentices (BBiG): never on an AÜG work package (422); elsewhere only training-related work (warning)
+    warnings = [] if closing_existing or body.status not in {"planned", "active"} else assignment_check(
+        db, employee.id, package, body.effective_from, body.effective_until)
     require_employee_assignment_scope(
         db,
         user,
@@ -344,6 +348,7 @@ def _apply_assignment(
     data["warehouse_code"] = package.warehouse_code.upper()
     for key, value in data.items():
         setattr(assignment, key, value)
+    return warnings
 
 
 
@@ -735,13 +740,13 @@ def create_assignment(
 ):
     _authorize(user, write=True)
     assignment = WorkAssignment()
-    _apply_assignment(db, user, assignment, body)
+    warnings = _apply_assignment(db, user, assignment, body)
     db.add(assignment)
     _flush(db)
     _audit(db, user, "staffing.assignment.create", assignment)
     _commit(db)
     db.refresh(assignment)
-    return {"id": assignment.id, "status": assignment.status}
+    return {"id": assignment.id, "status": assignment.status, "warnings": warnings}
 
 
 @router.put("/assignments/{assignment_id}")
@@ -762,8 +767,8 @@ def update_assignment(
     visible_codes = _visible_warehouse_codes(db, user)
     if visible_codes is not None and package.warehouse_code.upper() not in visible_codes:
         raise HTTPException(403, "Assignment is outside the account's warehouse scope")
-    _apply_assignment(db, user, assignment, body)
+    warnings = _apply_assignment(db, user, assignment, body)
     _audit(db, user, "staffing.assignment.update", assignment)
     _commit(db)
     db.refresh(assignment)
-    return {"id": assignment.id, "status": assignment.status}
+    return {"id": assignment.id, "status": assignment.status, "warnings": warnings}

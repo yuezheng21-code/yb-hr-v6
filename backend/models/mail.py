@@ -76,6 +76,7 @@ class InboundMail(Base):
     status: Mapped[str] = mapped_column(String(10), default="new", index=True)   # new / read / archived
     ticket_id: Mapped[Optional[int]] = mapped_column(Integer)
     request_id: Mapped[Optional[int]] = mapped_column(Integer)                 # admin workflow request
+    finance_document_id: Mapped[Optional[int]] = mapped_column(Integer)        # 费用与票据 draft made from the attachments
     received_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.utcnow(), index=True)
 
 

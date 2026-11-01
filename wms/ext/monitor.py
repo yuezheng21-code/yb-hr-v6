@@ -196,15 +196,18 @@ async def monitor_loop(interval_seconds: int = 600) -> None:
 
 
 def run_integrations_once(include_tracking: bool = False) -> None:
-    """Webhook deliveries, shop order pull + shipment confirmations, jobs for the HR live board and (less often) carrier tracking.
+    """Webhook deliveries, shop order pull + shipment confirmations, jobs and daily KPIs for HR (live board, SLA report)
+    and (less often) carrier tracking.
     Runs in a worker thread: these jobs call external HTTP APIs and must not block request handling."""
     from ext.hrjobs import push_jobs
+    from ext.hrkpis import push_kpis
     from ext.openapi import deliver_webhooks
     from ext.platforms import sync_due
     from ext.shipping import poll_tracking
     with main.SessionLocal() as db:
         for tenant in db.scalars(select(Tenant)).all():
             for job in (lambda: deliver_webhooks(db, tenant.id), lambda: sync_due(db, tenant.id), lambda: push_jobs(db, tenant),
+                        lambda: push_kpis(db, tenant),
                         *([lambda: poll_tracking(db, tenant.id)] if include_tracking else [])):
                 try:
                     job()

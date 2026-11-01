@@ -1,0 +1,250 @@
+"""车辆归属与集团内租车: an asset belongs to one GmbH (所属公司) and may be used by a sister (使用公司); the monthly
+intercompany rent shows up in the group statement (full month, pro rata by days), is invoiced once per pair and month
+together with leasing hours, a GmbH cannot rent to itself, and assets with a TÜV / insurance date soon reach 行政's inbox."""
+import json
+import unittest
+from datetime import date, timedelta
+from unittest import mock
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import backend.models  # noqa: F401
+from backend.database import Base
+from backend.models.admin_workspace import AdminManagedAsset
+from backend.models.audit_log import AuditLog
+from backend.models.domain import CustomerContract, WorkAssignment, WorkPackage
+from backend.models.employee import Employee
+from backend.models.finance import Customer, Invoice
+from backend.models.group import LegalEntity
+from backend.models.timesheet import Timesheet
+from backend.models.user import User
+from backend.routers import admin_flows as F
+from backend.routers import inbox as I
+from backend.services import group as G
+from backend.services.access import business_date
+
+SETTINGS = {"company_name": "Gruppe", "company_address": "Zentrale 1", "company_representative": "GF", "social_rate": 0.21,
+            "vacation_rate": 0.10, "sick_rate": 0.05, "intercompany_markup": 0.05, "intercompany_tax_treatment": "domestic_standard",
+            "vat_rate": 0.19, "invoice_payment_days": 14, "company_timezone": "Europe/Berlin", "holiday_state": "NW"}
+
+
+class FleetEntityTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(self.engine)
+        self.db = sessionmaker(bind=self.engine)()
+        self.settings = dict(SETTINGS)
+        mock.patch("backend.services.settings_store.get_all", side_effect=lambda: self.settings).start()
+        mock.patch("backend.services.settings_store.get", side_effect=lambda k: self.settings.get(k)).start()
+        self.admin = User(username="adm", password_hash="x", display_name="行政", role="admin")
+        self.fin = User(username="fin", password_hash="x", display_name="Fin", role="fin")
+        self.db.add_all([self.admin, self.fin])
+        self.db.commit()
+        G.seed(self.db)
+        self.db.commit()
+        self.yb = self.db.scalar(select(LegalEntity).where(LegalEntity.code == "YUANBO"))
+        self.r579 = self.db.scalar(select(LegalEntity).where(LegalEntity.code == "RENTAL579"))
+        self.r579.aueg_permit_no, self.r579.aueg_permit_unlimited = "AÜG-1", True
+        self.yb.address, self.yb.vat_id = "Yuanstr. 1, 40210 Düsseldorf", "DE111"
+        self.r579.address, self.r579.vat_id = "Rentalstr. 2, 40210 Düsseldorf", "DE222"
+        self.db.commit()
+
+    def tearDown(self):
+        mock.patch.stopall()
+        self.db.close()
+        self.engine.dispose()
+
+    def _van(self, **kw):
+        body = {"asset_type": "vehicle", "name": "Sprinter 1", "asset_code": "D-RS 579", "owner_entity_id": self.r579.id,
+                "user_entity_id": self.yb.id, "intercompany_rent_monthly": 450, "start_date": date(2026, 1, 1), **kw}
+        return F.create_asset(F.AssetCreate(**body), self.admin, self.db)
+
+    def _pair(self, st, lender, borrower):
+        return next((p for p in st["pairs"] if p["lender"]["id"] == lender.id and p["borrower"]["id"] == borrower.id), None)
+
+    def test_rent_full_month_and_pro_rata(self):
+        van = self._van()
+        self.assertEqual((van["owner_entity_id"], van["user_entity_id"], van["intercompany_rent_monthly"]), (self.r579.id, self.yb.id, 450))
+        st = G.statement(self.db, "2026-10")
+        self.assertEqual(len(st["vehicle_rentals"]), 1)
+        line = st["vehicle_rentals"][0]
+        self.assertEqual((line["asset"], line["owner"]["code"], line["user"]["code"], line["days"], line["rent_monthly"], line["amount"]),
+                         ("Sprinter 1", "RENTAL579", "YUANBO", 31, 450, 450))
+        pair = self._pair(st, self.r579, self.yb)
+        self.assertEqual((pair["charge"], pair["rent"], pair["total"], pair["lines"]), (0.0, 450, 450, []))  # rent only, no leasing hours
+        # a second van handed over on 16.11.: 15 of 30 days → half the rent; the first one still counts in full
+        self._van(name="Sprinter 2", asset_code="D-RS 580", start_date=date(2026, 11, 16))
+        st = G.statement(self.db, "2026-11")
+        by_name = {v["asset"]: v for v in st["vehicle_rentals"]}
+        self.assertEqual((by_name["Sprinter 2"]["days"], by_name["Sprinter 2"]["amount"], by_name["Sprinter 2"]["full_month"]), (15, 225.0, False))
+        self.assertEqual(by_name["Sprinter 1"]["amount"], 450)
+        self.assertEqual(self._pair(st, self.r579, self.yb)["total"], 675)
+        # returned on 10.10. → 10 of 31 days; not yet started or 待启用 → nothing
+        row = self.db.get(AdminManagedAsset, van["id"])
+        row.end_date = date(2026, 10, 10)
+        self.db.commit()
+        self.assertEqual(G.statement(self.db, "2026-10")["vehicle_rentals"][0]["amount"], round(450 * 10 / 31, 2))
+        self.assertEqual(G.statement(self.db, "2026-12")["vehicle_rentals"][0]["asset"], "Sprinter 2")
+        self.assertEqual(len(G.statement(self.db, "2026-12")["vehicle_rentals"]), 1)
+
+    def test_same_company_or_missing_company_rejects_rent(self):
+        with self.assertRaises(HTTPException) as cm:
+            self._van(user_entity_id=self.r579.id)
+        self.assertEqual(cm.exception.status_code, 422)
+        with self.assertRaises(HTTPException) as cm:
+            self._van(user_entity_id=None)
+        self.assertEqual(cm.exception.status_code, 422)
+        with self.assertRaises(HTTPException) as cm:
+            self._van(owner_entity_id=999)
+        self.assertEqual(cm.exception.status_code, 422)
+        # the own car of a company: allowed without rent, never a statement line
+        own = self._van(user_entity_id=self.r579.id, intercompany_rent_monthly=None)
+        st = G.statement(self.db, "2026-10")
+        self.assertEqual(st["vehicle_rentals"], [])
+        self.assertIsNone(self._pair(st, self.r579, self.r579))
+        # switching the user to the owner while a rent is stored is rejected too
+        van = self._van()
+        with self.assertRaises(HTTPException) as cm:
+            F.update_asset(van["id"], F.AssetUpdate(user_entity_id=self.r579.id), self.admin, self.db)
+        self.assertEqual(cm.exception.status_code, 422)
+        self.assertEqual(self.db.get(AdminManagedAsset, van["id"]).user_entity_id, self.yb.id)
+        # a sister using the car without rent is listed as a hint (free use between sister GmbHs), not billed
+        F.update_asset(own["id"], F.AssetUpdate(user_entity_id=self.yb.id), self.admin, self.db)
+        st = G.statement(self.db, "2026-10")
+        self.assertEqual(len(st["vehicle_rentals"]), 1)
+        self.assertTrue(any("没填月租" in h for h in st["vehicle_hints"]))
+        # list filter by owner / user company; changes are audit-logged
+        self.assertEqual(len(F.list_assets(asset_type=None, q=None, owner_entity_id=self.r579.id, user_entity_id=None, user=self.admin, db=self.db)), 2)
+        self.assertEqual(len(F.list_assets(asset_type=None, q=None, owner_entity_id=None, user_entity_id=self.yb.id, user=self.admin, db=self.db)), 2)
+        self.assertEqual(F.list_assets(asset_type=None, q=None, owner_entity_id=self.yb.id, user_entity_id=None, user=self.admin, db=self.db), [])
+        self.assertTrue(self.db.scalar(select(AuditLog).where(AuditLog.action == "admin_asset_create", AuditLog.detail.like("%月租 450.00%"))))
+
+    def test_invoice_has_kfz_line_and_is_not_duplicated(self):
+        self._van()
+        inv = G.create_intercompany_invoice(self.db, "2026-10", self.r579.id, self.yb.id, self.fin)
+        self.db.commit()
+        lines = json.loads(inv.lines)
+        self.assertEqual([l["description"] for l in lines], ["Kfz-Miete Sprinter 1 D-RS 579 10/2026"])
+        self.assertEqual((inv.entity_id, inv.customer_name, inv.net, inv.vat_rate), (self.r579.id, "Yuan Bo GmbH", 450, 0.19))
+        self.assertTrue(inv.notes.startswith("Konzernüberlassung 2026-10"))
+        self.assertEqual(self._pair(G.statement(self.db, "2026-10"), self.r579, self.yb)["invoice_id"], inv.id)
+        with self.assertRaises(ValueError):
+            G.create_intercompany_invoice(self.db, "2026-10", self.r579.id, self.yb.id, self.fin)
+        self.assertEqual(len(self.db.scalars(select(Invoice)).all()), 1)
+        # pro-rata month: one flat line that says so; Organschaft setting → no VAT, as for leasing
+        self.settings["intercompany_tax_treatment"] = "no_vat"
+        self._van(name="Sprinter 2", asset_code="D-RS 580", start_date=date(2026, 11, 16))
+        inv = G.create_intercompany_invoice(self.db, "2026-11", self.r579.id, self.yb.id, self.fin)
+        self.db.commit()
+        descs = [l["description"] for l in json.loads(inv.lines)]
+        self.assertIn("Kfz-Miete Sprinter 1 D-RS 579 11/2026", descs)
+        self.assertTrue(any(d.startswith("Kfz-Miete Sprinter 2 D-RS 580 11/2026 (anteilig 15/30 Tage") for d in descs))
+        self.assertEqual((inv.net, inv.vat_rate, inv.tax_treatment), (675, 0.0, "no_vat"))
+
+    def test_leasing_and_rent_share_one_invoice(self):
+        cust = Customer(name="Amazon EU", address="Lagerweg 1, 40210 Düsseldorf", country="DE", is_active=True)
+        self.db.add(cust)
+        self.db.commit()
+        contract = CustomerContract(contract_no="C-YB-1", entity_id=self.yb.id, customer_id=cust.id, title="Container", delivery_model="werkvertrag",
+                                    effective_from=date(2026, 1, 1), status="active")
+        self.db.add(contract)
+        self.db.commit()
+        from backend.models.warehouse import Warehouse
+        self.db.add(Warehouse(code="W1", name="Lager 1", status="active"))
+        self.db.commit()
+        pkg = WorkPackage(package_no="P1", customer_contract_id=contract.id, customer_id=cust.id, warehouse_code="W1", name="Entladung",
+                          delivery_model="werkvertrag", effective_from=date(2026, 1, 1), status="active")
+        self.db.add(pkg)
+        self.db.commit()
+        emp = Employee(emp_no="R1", name="Rental Worker", status="active", source_type="own", entity_id=self.r579.id, hourly_rate=15)
+        self.db.add(emp)
+        self.db.commit()
+        self.db.add(WorkAssignment(employee_id=emp.id, work_package_id=pkg.id, warehouse_code="W1", effective_from=date(2026, 10, 1), status="active"))
+        self.db.add(Timesheet(ts_no="T1", employee_id=emp.id, emp_no=emp.emp_no, emp_name=emp.name, work_date=date(2026, 10, 5), warehouse_code="W1",
+                              hours=8, base_rate=15, amount_hourly=120, amount_total=120, settlement_type="hourly", approval_status="booked",
+                              source_type="own", work_package_id=pkg.id))
+        self.db.commit()
+        self._van()
+        st = G.statement(self.db, "2026-10")
+        self.assertEqual(len(st["pairs"]), 1)  # leasing and rent of the same lender → borrower are one pair
+        pair = st["pairs"][0]
+        self.assertEqual((pair["charge"], pair["rent"]), (round(120 * 1.36 * 1.05, 2), 450))
+        self.assertEqual(pair["total"], round(pair["charge"] + 450, 2))
+        inv = G.create_intercompany_invoice(self.db, "2026-10", self.r579.id, self.yb.id, self.fin)
+        self.db.commit()
+        descs = [l["description"] for l in json.loads(inv.lines)]
+        self.assertTrue(descs[0].startswith("Arbeitnehmerüberlassung Rental Worker"))
+        self.assertEqual(descs[-1], "Kfz-Miete Sprinter 1 D-RS 579 10/2026")
+        self.assertAlmostEqual(inv.net, pair["total"], places=1)
+        self.assertIn("Kfz-Miete", inv.notes)
+        with self.assertRaises(ValueError):
+            G.create_intercompany_invoice(self.db, "2026-10", self.r579.id, self.yb.id, self.fin)
+
+    def test_rent_added_after_invoice_is_flagged(self):
+        # an invoice already exists for the pair (e.g. leasing only) and the van is entered afterwards: no second invoice, a warning
+        cust = G.group_customer(self.db, self.yb, "fin")
+        self.db.add(Invoice(entity_id=self.r579.id, customer_id=cust.id, customer_name=cust.name, period_from=date(2026, 10, 1),
+                            period_to=date(2026, 10, 31), lines=json.dumps([{"description": "Arbeitnehmerüberlassung X", "qty": 1, "unit": "Std.",
+                                                                             "unit_price": 10}]), net=10, vat=1.9, gross=11.9, status="draft",
+                            notes="Konzernüberlassung 2026-10 – Verrechnung"))
+        self.db.commit()
+        self._van()
+        pair = self._pair(G.statement(self.db, "2026-10"), self.r579, self.yb)
+        self.assertTrue(pair["invoice_id"])
+        self.assertTrue(any("还没有车辆租金" in w for w in pair["warnings"]))
+        with self.assertRaises(ValueError):
+            G.create_intercompany_invoice(self.db, "2026-10", self.r579.id, self.yb.id, self.fin)
+
+    def test_http_statement_csv_and_asset_routes(self):
+        """Through the real routes: the statement with vehicle lines serialises, the CSV carries the rent row,
+        the asset list filters by company and a same-company rent comes back as 422."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from backend.database import get_db
+        from backend.middleware.auth import get_current_user
+        from backend.routers import group as GR
+        app = FastAPI()
+        app.include_router(GR.router)
+        app.include_router(F.router)
+        app.dependency_overrides[get_db] = lambda: self.db
+        admin = self.admin
+        app.dependency_overrides[get_current_user] = lambda: admin
+        with TestClient(app) as client:
+            r = client.post("/api/v1/admin-workspace/assets", json={"asset_type": "vehicle", "name": "Sprinter 1", "asset_code": "D-RS 579",
+                                                                     "owner_entity_id": self.r579.id, "user_entity_id": self.yb.id,
+                                                                     "intercompany_rent_monthly": 450, "start_date": "2026-01-01"})
+            self.assertEqual(r.status_code, 201, r.text)
+            bad = client.post("/api/v1/admin-workspace/assets", json={"asset_type": "vehicle", "name": "X", "owner_entity_id": self.yb.id,
+                                                                       "user_entity_id": self.yb.id, "intercompany_rent_monthly": 100})
+            self.assertEqual(bad.status_code, 422)
+            self.assertEqual(len(client.get(f"/api/v1/admin-workspace/assets?owner_entity_id={self.r579.id}").json()), 1)
+            self.assertEqual(client.get(f"/api/v1/admin-workspace/assets?user_entity_id={self.r579.id}").json(), [])
+            st = client.get("/api/v1/group/intercompany/2026-10")
+            self.assertEqual(st.status_code, 200, st.text)
+            v = st.json()["vehicle_rentals"][0]
+            self.assertEqual((v["from"], v["to"], v["amount"]), ("2026-10-01", "2026-10-31", 450))
+            csv_text = client.get("/api/v1/group/intercompany/2026-10/csv").content.decode("utf-8-sig")
+            self.assertIn("Kfz-Miete Sprinter 1 D-RS 579", csv_text)
+            self.assertIn("450,00", csv_text)
+
+    def test_asset_due_soon_reaches_admin_inbox(self):
+        today = business_date()
+        self._van(next_action_date=today + timedelta(days=10))
+        self._van(name="Sprinter 9", next_action_date=today + timedelta(days=60))                   # not yet
+        self._van(name="Altwagen", next_action_date=today - timedelta(days=1), status="ended",
+                  end_date=today - timedelta(days=30))                                            # returned: no reminder
+        groups = {g["key"]: g for g in I.inbox(self.admin, self.db)["groups"]}
+        assets = groups["assets"]
+        self.assertEqual(assets["count"], 1)
+        item = assets["items"][0]
+        self.assertEqual((item["title"], item["sev"], item["href"], item["at"]), ("车辆：Sprinter 1", "warn", "/admin-flows?tab=assets",
+                                                                                   (today + timedelta(days=10)).isoformat()))
+        self.assertIn("10 天后到期", item["sub"])
+        self.assertNotIn("assets", {g["key"] for g in I.inbox(self.fin, self.db)["groups"]})  # the register is admin-only
+
+
+if __name__ == "__main__":
+    unittest.main()

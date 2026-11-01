@@ -20,6 +20,7 @@ from sqlalchemy import (
     JSON,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -155,6 +156,9 @@ class WorkPackage(Base):
     min_volume_unit: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     cancel_notice_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     cancel_fee_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # warehouse-side SLA targets measured with the paired WMS's daily KPIs, JSON:
+    # {receiving_accuracy, same_day_rate, inventory_accuracy} as ratios 0–1, damage_per_10k as a count per 10 000 units
+    sla_targets_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(
         default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow()

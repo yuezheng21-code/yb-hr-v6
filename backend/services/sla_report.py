@@ -5,19 +5,30 @@ with error quantities (error rate), work sessions against clockings (utilization
 quality events. Measured against the targets written on the work package (SLA annex KUNDE_SLA_ANLAGE):
 sla_on_time_target, sla_error_target, min_monthly_volume. The monthly job only reminds operations that
 the report can be generated — nothing is ever mailed to a customer without someone clicking 发给甲方.
+
+Warehouse-side KPIs (receiving accuracy, same-day dispatch, inventory accuracy, damage per 10 000 units) come
+from the daily rows the paired WMS pushes (WmsKpiDaily, POST /api/v1/ext/kpis); the month is aggregated by
+summing numerators and denominators, never by averaging daily rates, and compared with sla_targets_json.
+
+Minimum volume (Mindestabnahme): when the month's volume in the package unit stays below min_monthly_volume the
+report shows the shortfall × the package's customer rate (Mindermengenausgleich). Finance can turn it into an
+invoice draft; nothing is charged automatically. Cancellation terms are shown as contract facts only.
 """
 from __future__ import annotations
 
 import calendar
+import json
+from decimal import ROUND_HALF_UP, Decimal
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from backend.models.clock import ClockEvent
-from backend.models.domain import CustomerWarehouseLink, WorkPackage
-from backend.models.finance import Customer
+from backend.models.domain import CustomerContract, CustomerWarehouseLink, WorkPackage, WorkPackageRate
+from backend.models.finance import Customer, Invoice
+from backend.models.wms_kpi import WmsKpiDaily
 from backend.models.mail import OutboundMail
 from backend.models.operation import OperationLog, QualityEvent
 from backend.models.warehouse import Warehouse
@@ -37,6 +48,25 @@ QUALITY_LABELS = {"mispick": "错拣", "damage": "破损", "missing_scan": "漏�
                   "safety": "安全违规", "complaint": "客户投诉", "praise": "表扬"}
 NOTICE_ROLES = ("mgr", "operations_director")
 NOTICE_DAY = 2  # business day of the month (Europe/Berlin) from which last month's report is announced
+
+# warehouse-side KPIs from the paired WMS (annex § 2.1): key, label, German label, how the target compares
+WMS_KPIS = (
+    ("receiving_accuracy", "收货 · 收货准确率", "Wareneingang-Genauigkeit", ">="),
+    ("same_day_rate", "发货 · 当日发出率", "Versand am selben Tag", ">="),
+    ("inventory_accuracy", "盘点 · 账实相符率", "Bestandsgenauigkeit", ">="),
+    ("damage_per_10k", "货损 · 每万件损坏", "Schadensquote je 10.000", "<="),
+)
+WMS_NONE_TEXT = "本仓未对接 WMS 或本月没有 WMS 数据"
+# package units: hours are measured as job hours, every other unit as the finished quantity
+_UNIT_ALIASES = {
+    "h": {"h", "std", "std.", "stunde", "stunden", "hour", "hours", "hr", "hrs", "小时", "工时"},
+    "container": {"container", "containers", "ctr", "cntr", "柜", "个柜"},
+    "carton": {"箱", "karton", "kartons", "carton", "cartons", "box", "boxes", "ktn"},
+    "piece": {"件", "stk", "stk.", "stück", "pcs", "pc", "piece", "pieces", "unit", "units", "einheit"},
+    "pallet": {"托", "托盘", "palette", "paletten", "pallet", "pallets", "plt"},
+    "order": {"单", "订单", "auftrag", "aufträge", "order", "orders"},
+}
+SHORTFALL_SOURCE = "sla_shortfall"   # invoice line source of a Mindermengenausgleich draft
 
 
 def month_bounds(year: int, month: int) -> tuple[date, date, datetime, datetime]:
@@ -108,14 +138,219 @@ def _customer_for(db: Session, warehouse_code: str, client: Optional[str], packa
     return customers[0] if len(customers) == 1 else None
 
 
+def sla_targets(p: Optional[WorkPackage]) -> dict:
+    """The WMS-side targets stored on the package (unknown keys and non-numbers dropped)."""
+    try:
+        raw = json.loads(p.sla_targets_json or "{}") if p is not None else {}
+    except (TypeError, ValueError):
+        raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+    return {k: float(raw[k]) for k, *_ in WMS_KPIS if isinstance(raw.get(k), (int, float)) and not isinstance(raw.get(k), bool)}
+
+
 def _package_dict(p: Optional[WorkPackage]) -> dict:
     if p is None:
         return {"id": None, "package_no": None, "name": None, "sla_on_time_target": None, "sla_error_target": None,
-                "min_monthly_volume": None, "min_volume_unit": None, "cancel_notice_days": None, "cancel_fee_pct": None}
+                "min_monthly_volume": None, "min_volume_unit": None, "cancel_notice_days": None, "cancel_fee_pct": None,
+                "sla_targets": {}}
     return {"id": p.id, "package_no": p.package_no, "name": p.name, "delivery_model": p.delivery_model,
             "sla_on_time_target": p.sla_on_time_target, "sla_error_target": p.sla_error_target,
             "min_monthly_volume": float(p.min_monthly_volume) if p.min_monthly_volume is not None else None,
-            "min_volume_unit": p.min_volume_unit, "cancel_notice_days": p.cancel_notice_days, "cancel_fee_pct": p.cancel_fee_pct}
+            "min_volume_unit": p.min_volume_unit, "cancel_notice_days": p.cancel_notice_days, "cancel_fee_pct": p.cancel_fee_pct,
+            "sla_targets": sla_targets(p), "effective_from": p.effective_from.isoformat() if p.effective_from else None,
+            "effective_until": p.effective_until.isoformat() if p.effective_until else None}
+
+
+# ── WMS KPIs: monthly totals from the daily rows (numerators and denominators summed, never rates averaged) ──
+def _int(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value < 0:
+        return 0
+    return int(min(value, 1e9))
+
+
+def _ratio(numerator: int, denominator: int, digits: int = 4) -> Optional[float]:
+    return round(numerator / denominator, digits) if denominator else None
+
+
+def wms_section(db: Session, code: str, client: Optional[str], first: date, last: date, targets: dict) -> dict:
+    """client None = the all-clients row (''); a named client = the WMS row with that client code (case-insensitive);
+    '' (jobs without client) has no WMS counterpart."""
+    rows = []
+    if client != "":
+        stmt = select(WmsKpiDaily).where(WmsKpiDaily.warehouse_code == code, WmsKpiDaily.day >= first, WmsKpiDaily.day <= last)
+        stmt = stmt.where(WmsKpiDaily.client == "") if client is None else stmt.where(func.lower(WmsKpiDaily.client) == client.strip().lower())
+        rows = db.scalars(stmt.order_by(WmsKpiDaily.day)).all()
+    if not rows:
+        return {"has_data": False, "text": WMS_NONE_TEXT, "kpis": [], "days": [], "totals": {}, "exceptions": {"opened": 0, "by_category": []},
+                "damage_categories": [], "days_count": 0}
+    t = dict.fromkeys(("asn_closed", "asn_with_discrepancy", "boxes_expected", "boxes_received", "orders_due", "shipped_same_day",
+                       "count_lines", "lines_with_variance", "exceptions", "damage", "units"), 0)
+    cats: dict[str, int] = {}
+    labels: dict[str, str] = {}
+    damage_categories: set[str] = set()
+    days = []
+    for r in rows:
+        try:
+            m = json.loads(r.metrics_json or "{}")
+        except (TypeError, ValueError):
+            m = {}
+        m = m if isinstance(m, dict) else {}
+        rec, out, inv, exc, dmg =((m.get(k) if isinstance(m.get(k), dict) else {}) for k in ("receiving", "outbound", "inventory", "exceptions", "damage"))
+        d = {"asn_closed": _int(rec.get("asn_closed")), "boxes_expected": _int(rec.get("boxes_expected")), "boxes_received": _int(rec.get("boxes_received")),
+             "orders_due": _int(out.get("orders_due")), "count_lines": _int(inv.get("count_lines")),
+             "exceptions": _int(exc.get("opened")), "damage": _int(dmg.get("count")), "units": _int(dmg.get("units_handled"))}
+        d["asn_with_discrepancy"] = min(_int(rec.get("asn_with_discrepancy")), d["asn_closed"])
+        d["shipped_same_day"] = min(_int(out.get("shipped_same_day")), d["orders_due"])
+        d["lines_with_variance"] = min(_int(inv.get("lines_with_variance")), d["count_lines"])
+        for k, v in d.items():
+            t[k] += v
+        for c in exc.get("by_category") or []:
+            if isinstance(c, dict) and isinstance(c.get("category"), str):
+                cats[c["category"]] = cats.get(c["category"], 0) + _int(c.get("count"))
+                labels[c["category"]] = str(c.get("label") or c["category"])[:60]
+        damage_categories.update(x for x in (dmg.get("categories") or []) if isinstance(x, str))
+        days.append({"day": r.day.isoformat(),
+                     "receiving_accuracy": _ratio(d["asn_closed"] - d["asn_with_discrepancy"], d["asn_closed"]),
+                     "same_day_rate": _ratio(d["shipped_same_day"], d["orders_due"]),
+                     "inventory_accuracy": _ratio(d["count_lines"] - d["lines_with_variance"], d["count_lines"]),
+                     "asn_closed": d["asn_closed"], "orders_due": d["orders_due"], "count_lines": d["count_lines"],
+                     "exceptions": d["exceptions"], "damage": d["damage"]})
+    actual = {"receiving_accuracy": _ratio(t["asn_closed"] - t["asn_with_discrepancy"], t["asn_closed"]),
+              "same_day_rate": _ratio(t["shipped_same_day"], t["orders_due"]),
+              "inventory_accuracy": _ratio(t["count_lines"] - t["lines_with_variance"], t["count_lines"]),
+              "damage_per_10k": round(t["damage"] / t["units"] * 10000, 2) if t["units"] else None}
+    basis = {"receiving_accuracy": f"{t['asn_closed'] - t['asn_with_discrepancy']} / {t['asn_closed']} 张入库单无差异",
+             "same_day_rate": f"{t['shipped_same_day']} / {t['orders_due']} 单按截单时间当日发出",
+             "inventory_accuracy": f"{t['count_lines'] - t['lines_with_variance']} / {t['count_lines']} 个盘点行账实相符",
+             "damage_per_10k": f"{t['damage']} 次货损异常 / {_num(t['units'])} 件"}
+    kpis = []
+    for key, label, label_de, cmp in WMS_KPIS:
+        a, target = actual[key], targets.get(key)
+        state = "none" if a is None or target is None else ("ok" if (a >= target if cmp == ">=" else a <= target) else "bad")
+        if key == "damage_per_10k":
+            shown = "—" if a is None else f"{_num(a, 2)} / 万件"
+            goal = f" / 目标 ≤ {_num(target, 2)} / 万件" if target is not None else " / 未设目标"
+        else:
+            shown, goal = _pct(a), (f" / 目标 ≥ {_pct(target)}" if target is not None else " / 未设目标")
+        kpis.append({"kpi": f"wms_{key}", "key": key, "label": label, "label_de": label_de, "actual": a, "target": target, "state": state,
+                     "unit": "/万件" if key == "damage_per_10k" else "pct", "basis": basis[key],
+                     "text": shown + goal + f"（{basis[key]}）"})
+    top = sorted(cats.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    return {"has_data": True, "text": f"WMS 已推送 {len(rows)} 天的数据（{rows[0].day.isoformat()} – {rows[-1].day.isoformat()}）",
+            "kpis": kpis, "days": days, "totals": t, "days_count": len(rows),
+            "exceptions": {"opened": t["exceptions"], "by_category": [{"category": k, "label": labels.get(k, k), "count": n} for k, n in top]},
+            "damage_categories": sorted(damage_categories)}
+
+
+# ── minimum volume shortfall (Mindermengenausgleich) ─────────────────────────────────────────────────
+def unit_key(unit: Optional[str]) -> str:
+    s = (unit or "").strip().lower()
+    return next((k for k, names in _UNIT_ALIASES.items() if s in names), s)
+
+
+def _volume(kpis: dict, unit: Optional[str]) -> tuple[float, str, str]:
+    """(actual volume in the package unit, basis, label) — the same numbers the report shows."""
+    if unit_key(unit) == "h":
+        return round(float(kpis.get("job_hours") or 0), 2), "hours", "作业工时（现场派工任务的工作时段）"
+    if kpis.get("jobs_done"):
+        return float(kpis.get("qty") or 0), "qty", "任务完成量"
+    return float(kpis.get("op_qty") or 0), "op_qty", "作业记录量"
+
+
+def customer_rate(db: Session, package: WorkPackage, first: date, last: date) -> Optional[WorkPackageRate]:
+    """The active customer rate of the package valid in the month whose unit matches the package unit
+    (an hourly rate for hours, a container rate for containers); the one valid at month end wins."""
+    key = unit_key(package.min_volume_unit)
+    rows = db.scalars(select(WorkPackageRate).where(
+        WorkPackageRate.work_package_id == package.id, WorkPackageRate.rate_kind == "customer_receivable",
+        WorkPackageRate.status == "active", WorkPackageRate.effective_from <= last,
+        or_(WorkPackageRate.effective_until.is_(None), WorkPackageRate.effective_until >= first))).all()
+    matches = [r for r in rows if r.rate_basis != "fixed" and (
+        unit_key(r.unit_code) == key or (key == "h" and r.rate_basis == "hour") or (key == "container" and r.rate_basis == "container"))]
+    if not matches:
+        return None
+    at_end = [r for r in matches if r.effective_until is None or r.effective_until >= last]
+    return sorted(at_end or matches, key=lambda r: (r.effective_from, r.id))[-1]
+
+
+def _qty(value: Optional[float]) -> str:
+    """German number with up to two decimals, trailing zeros dropped (1.000 · 12,5 · 0,25)."""
+    if value is None:
+        return "—"
+    s = f"{float(value):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return s.rstrip("0").rstrip(",") if "," in s else s
+
+
+def _eur(value: Optional[float]) -> str:
+    if value is None:
+        return "—"
+    return f"{float(value):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") + " €"
+
+
+def shortfall_line_description(report: dict) -> str:
+    s, pkg = report["shortfall"], report["package"]
+    return (f"Mindermengenausgleich {report['period']} ({_qty(s['min'])} − {_qty(s['actual'])} {s['unit']} × {_eur(s['price'])})"
+            f" · Leistungspaket {pkg['package_no']} · {report['warehouse']['code']}")
+
+
+def shortfall_invoice_for(db: Session, report: dict) -> Optional[Invoice]:
+    """A live (not cancelled) invoice that already bills this package's shortfall for this month."""
+    if not report.get("customer") or not report["package"].get("package_no"):
+        return None
+    first, last = date.fromisoformat(report["date_from"]), date.fromisoformat(report["date_to"])
+    marker = f"Mindermengenausgleich {report['period']} ("
+    tag = f"· Leistungspaket {report['package']['package_no']} ·"
+    for inv in db.scalars(select(Invoice).where(Invoice.customer_id == report["customer"]["id"], Invoice.kind == "invoice",
+                                                Invoice.status != "cancelled", Invoice.period_from == first, Invoice.period_to == last)
+                          .order_by(Invoice.id.desc())).all():
+        try:
+            lines = json.loads(inv.lines or "[]")
+        except (TypeError, ValueError):
+            continue
+        if any(isinstance(l, dict) and str(l.get("description") or "").startswith(marker) and tag in str(l.get("description") or "")
+               for l in lines):
+            return inv
+    return None
+
+
+def _shortfall(db: Session, package: Optional[WorkPackage], pkg: dict, kpis: dict, first: date, last: date, has_data: bool) -> dict:
+    unit = (pkg.get("min_volume_unit") or "").strip()
+    out = {"state": "none", "min": pkg.get("min_monthly_volume"), "actual": None, "unit": unit, "basis": None, "basis_label": None,
+           "shortfall": None, "price": None, "currency": "EUR", "rate_id": None, "amount": None, "entity_id": None, "notes": [],
+           "cancel_notice_days": pkg.get("cancel_notice_days"), "cancel_fee_pct": pkg.get("cancel_fee_pct"),
+           "text": "工作包没有填最低承诺量：不计算补差"}
+    minimum = pkg.get("min_monthly_volume")
+    if package is None:
+        out["text"] = "没有找到这个仓库 / 客户本月有效的工作包：不计算补差"
+        return out
+    contract = db.get(CustomerContract, package.customer_contract_id)
+    out["entity_id"] = contract.entity_id if contract else None
+    if not minimum:
+        return out
+    actual, basis, label = _volume(kpis, unit)
+    out.update(actual=actual, basis=basis, basis_label=label)
+    if actual >= minimum:
+        out.update(state="ok", shortfall=0.0, text=f"达到最低承诺量（{label} {_qty(actual)} / 承诺 {_qty(minimum)} {unit}），不需要补差".replace("  ", " "))
+        return out
+    short = float((Decimal(str(minimum)) - Decimal(str(actual))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    out["shortfall"] = short
+    rate = customer_rate(db, package, first, last)
+    if rate is None:
+        out.update(state="no_price", text=f"差 {_qty(short)} {unit}（承诺 {_qty(minimum)} − 实际 {_qty(actual)}），缺单价：工作包没有本月有效、"
+                                          f"单位为「{unit or '—'}」的甲方单价，不能算补差金额")
+    else:
+        price = Decimal(str(rate.rate_amount))
+        amount = (Decimal(str(short)) * price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        out.update(state="short", price=float(price), currency=rate.currency or "EUR", rate_id=rate.id, amount=float(amount),
+                   text=f"差 {_qty(short)} {unit} × {_eur(float(price))} = {_eur(float(amount))}（承诺 {_qty(minimum)} − 实际 {_qty(actual)} {unit}，{label}）")
+    if not has_data:
+        out["notes"].append("本月没有任何任务 / 作业记录：先确认是甲方真的没有来货，而不是现场漏录——漏录先补录，再生成补差")
+    if package.effective_from > first or (package.effective_until is not None and package.effective_until < last):
+        out["notes"].append("工作包在本月中途开始或结束：最低承诺量是否按天折算看合同（需确认）；系统按整月计算")
+    if basis == "hours":
+        out["notes"].append("按作业工时计；如果合同按打卡工时 / 工时单结算，开票前请核对（需确认）")
+    out["notes"].append("补差的增值税处理（服务对价还是损害赔偿，参见 UStAE 1.3）请与税务师确认（需确认）；草稿按客户默认税务处理生成")
+    return out
 
 
 def _blank() -> dict:
@@ -240,6 +475,8 @@ def build(db: Session, year: int, month: int, warehouse_code: str, client: Optio
     kpis["late_jobs"] = sorted(late_jobs, key=lambda x: -x["late_minutes"])[:20]
 
     pkg = _package_dict(package)
+    # volume in the package unit (hours → job hours, else the finished quantity) — the same number the shortfall uses
+    kpis["volume_actual"], kpis["volume_basis"], kpis["volume_basis_label"] = _volume(kpis, pkg.get("min_volume_unit"))
     verdict = _verdict(kpis, pkg)
     has_data = bool(jobs or logs)
     if not has_data:  # nothing happened (or nothing was recorded): no verdict, the page says to fill in the data first
@@ -248,17 +485,27 @@ def build(db: Session, year: int, month: int, warehouse_code: str, client: Optio
     kpis["on_time_state"] = next((v["state"] for v in verdict if v["kpi"] == "on_time_rate"), "none")
     kpis["error_state"] = next((v["state"] for v in verdict if v["kpi"] == "error_rate"), "none")
     kpis["volume_state"] = next((v["state"] for v in verdict if v["kpi"] == "volume"), "none")
+    # warehouse-side KPIs pushed by the paired WMS: judged on their own data, also when HR has no jobs
+    wms = wms_section(db, code, client, first, last, pkg.get("sla_targets") or {})
+    verdict += wms["kpis"] if wms["has_data"] else [{"kpi": "wms", "label": "WMS 仓内指标", "label_de": "Lagerkennzahlen (WMS)",
+                                                    "actual": None, "target": None, "state": "none", "unit": "", "text": WMS_NONE_TEXT}]
+    shortfall = _shortfall(db, package, pkg, kpis, first, last, has_data)
     unmet = [v for v in verdict if v["state"] == "bad"]
     days = [{"day": k, **_finish(v)} for k, v in sorted(by_day.items())]
-    return {
+    from backend.services.access import business_date
+    report = {
         "period": period_str(year, month), "year": year, "month": month, "date_from": first.isoformat(), "date_to": last.isoformat(),
+        "month_complete": last < business_date(),
         "warehouse": {"code": code, "name": warehouse.name if warehouse else code, "address": warehouse.address if warehouse else None},
         "client": client, "client_label": client if client else ("（未标客户）" if client == "" else None),
         "customer": {"id": customer.id, "name": customer.name, "email": customer.email, "contact": customer.contact} if customer else None,
-        "package": pkg, "kpis": kpis, "days": days, "verdict": verdict,
+        "package": pkg, "kpis": kpis, "days": days, "verdict": verdict, "wms": wms, "shortfall": shortfall,
         "met": not unmet if any(v["state"] in ("ok", "bad") for v in verdict) else None, "unmet_count": len(unmet),
         "has_data": has_data, "generated_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
     }
+    invoice = shortfall_invoice_for(db, report) if shortfall["state"] == "short" else None
+    shortfall["invoice"] = {"id": invoice.id, "invoice_no": invoice.invoice_no, "status": invoice.status, "gross": invoice.gross} if invoice else None
+    return report
 
 
 def _verdict(kpis: dict, pkg: dict) -> list[dict]:
@@ -277,12 +524,13 @@ def _verdict(kpis: dict, pkg: dict) -> list[dict]:
                 "actual": a, "target": t, "state": state, "unit": "pct",
                 "text": _pct(a, 2) + (f" / 目标 ≤ {_pct(t, 2)}" if t is not None else " / 未设目标") + f"（{_num(kpis.get('error_qty'))} 错 / {_num(kpis.get('op_qty'))} 作业量）"})
     t = pkg.get("min_monthly_volume")
-    a = kpis.get("qty") or 0.0
+    a = kpis.get("volume_actual", kpis.get("qty")) or 0.0
     state = "none" if not t else ("ok" if a >= t else "bad")
     unit = pkg.get("min_volume_unit") or ""
+    basis = f"（{kpis['volume_basis_label']}）" if kpis.get("volume_basis") in ("hours", "op_qty") else ""
     out.append({"kpi": "volume", "label": KPI_LABELS["volume"][0], "label_de": KPI_LABELS["volume"][1],
                 "actual": a, "target": t, "state": state, "unit": unit,
-                "text": f"{_num(a)} {unit}".strip() + (f" / 最低承诺 {_num(t)} {unit}".rstrip() if t else " / 未设最低承诺量")})
+                "text": f"{_qty(a)} {unit}".strip() + (f" / 最低承诺 {_qty(t)} {unit}".rstrip() if t else " / 未设最低承诺量") + basis})
     a = kpis.get("utilization")
     out.append({"kpi": "utilization", "label": KPI_LABELS["utilization"][0], "label_de": KPI_LABELS["utilization"][1],
                 "actual": a, "target": None, "state": "none", "unit": "pct",
@@ -337,6 +585,7 @@ def _summary(db: Session, r: dict) -> dict:
             "error_rate": k["error_rate"], "error_state": k["error_state"], "qty": k["qty"], "op_qty": k["op_qty"], "error_qty": k["error_qty"],
             "job_hours": k["job_hours"], "clock_hours": k["clock_hours"], "utilization": k["utilization"],
             "issues": k["issues"]["total"], "quality_events": k["quality_events"]["count"],
+            "wms_has_data": r["wms"]["has_data"], "shortfall_state": r["shortfall"]["state"], "shortfall_amount": r["shortfall"]["amount"],
             "met": r["met"], "unmet_count": r["unmet_count"], "has_data": r["has_data"],
             "sent": sent_mail(db, r) is not None}
 
@@ -364,6 +613,30 @@ def _state_word(state: str) -> str:
     return {"ok": "达标", "bad": "未达标", "none": "—"}.get(state, "—")
 
 
+def _cell(v: dict, key: str) -> str:
+    """A verdict value as the tables show it: percent, or number + unit."""
+    value = v.get(key)
+    if value is None:
+        return "—"
+    if v["unit"] == "pct":
+        return _pct(value)
+    if v["unit"] == "/万件":
+        return f"{_num(value, 2)} /万件"
+    return _qty(value) + (" " + v["unit"] if v["unit"] not in ("count", "") else "")
+
+
+def _shortfall_de(s: dict) -> str:
+    unit = s.get("unit") or ""
+    if s["state"] == "short":
+        return (f"{_qty(s['shortfall'])} {unit} × {_eur(s['price'])} = {_eur(s['amount'])} "
+                f"(Mindestabnahme {_qty(s['min'])} {unit}, Ist {_qty(s['actual'])} {unit})")
+    if s["state"] == "no_price":
+        return f"{_qty(s['shortfall'])} {unit} unter der Mindestabnahme ({_qty(s['min'])} {unit}) – Preis fehlt · 缺单价"
+    if s["state"] == "ok":
+        return f"Mindestabnahme erreicht ({_qty(s['actual'])} / {_qty(s['min'])} {unit}) · 无需补差"
+    return "keine Mindestabnahme vereinbart · 未设最低承诺量"
+
+
 def to_markdown(report: dict) -> str:
     r, k = report, report["kpis"]
     who = r["customer"]["name"] if r.get("customer") else (r.get("client_label") or "—")
@@ -375,11 +648,28 @@ def to_markdown(report: dict) -> str:
              f"- 结论 / Ergebnis: {'全部达标' if r['met'] else ('有 %d 项未达标' % r['unmet_count'] if r['met'] is False else '未设目标（工作包上填 SLA 目标后自动比对）')}", "",
              "## 指标 / Kennzahlen", "", "| 指标 | 实际 | 目标 | 结果 |", "|---|---|---|---|"]
     for v in r["verdict"]:
-        actual = _pct(v["actual"]) if v["unit"] == "pct" else (_num(v["actual"]) + (" " + v["unit"] if v["unit"] not in ("count", "") else ""))
-        target = ("—" if v["target"] is None else (_pct(v["target"]) if v["unit"] == "pct" else _num(v["target"]) + (" " + v["unit"] if v["unit"] not in ("count", "") else "")))
-        lines.append(f"| {v['label']} ({v['label_de']}) | {actual} | {target} | {_state_word(v['state'])} |")
+        if v["kpi"].startswith("wms"):
+            continue  # in the WMS table below
+        lines.append(f"| {v['label']} ({v['label_de']}) | {_cell(v, 'actual')} | {_cell(v, 'target')} | {_state_word(v['state'])} |")
     lines += ["", f"完成任务 {k['jobs_done']}（有时限 {k['with_limit']}，准时 {k['on_time']}）· 完成量 {_num(k['qty'])} · 作业记录量 {_num(k['op_qty'])}（错 {_num(k['error_qty'])}）· "
               f"作业工时 {_num(k['job_hours'])} h · 打卡工时 {_num(k['clock_hours'])} h", ""]
+    w = r.get("wms") or {"has_data": False}
+    lines += ["## WMS 仓内指标 / Lagerkennzahlen (WMS)", ""]
+    if w["has_data"]:
+        lines += ["| 指标 | 依据（分子 / 分母） | 实际 | 目标 | 结果 |", "|---|---|---|---|---|"]
+        lines += [f"| {v['label']} ({v['label_de']}) | {v['basis']} | {_cell(v, 'actual')} | {_cell(v, 'target')} | {_state_word(v['state'])} |" for v in w["kpis"]]
+        lines += ["", f"- {w['text']}；月度值 = 各天分子之和 ÷ 分母之和（不是日比率的平均）",
+                  f"- WMS 异常 {w['exceptions']['opened']} 个" + ("：" + "、".join(f"{c['label']} {c['count']}" for c in w["exceptions"]["by_category"]) if w["exceptions"]["by_category"] else ""),
+                  f"- 货损按这些 WMS 异常类别计：{', '.join(w['damage_categories']) or '—'}", ""]
+    else:
+        lines += [WMS_NONE_TEXT, ""]
+    s = r.get("shortfall")
+    if s:
+        lines += ["## 最低承诺量补差 / Mindermengenausgleich", "", f"- {s['text']}"] + [f"- {n}" for n in s.get("notes") or []]
+        if s.get("cancel_notice_days") is not None or s.get("cancel_fee_pct") is not None:
+            lines.append(f"- 取消条款（合同约定，仅列出，系统不会自动收取消费）：提前 {s.get('cancel_notice_days') if s.get('cancel_notice_days') is not None else '—'} 天取消，"
+                         f"否则收承诺量的 {_num(s.get('cancel_fee_pct')) if s.get('cancel_fee_pct') is not None else '—'} %")
+        lines.append("")
     if k["pauses"]:
         lines += ["## 等待 / 暂停（排除事项依据）", ""] + [f"- {p['label']}：{p['count']} 次，{p['minutes']} 分钟" for p in k["pauses"]] + [""]
     if k["issues"]["by_category"]:
@@ -411,18 +701,34 @@ def to_pdf(report: dict, company: Optional[dict] = None) -> bytes:
                        ("Erstellt am", de_date(r["generated_at"][:10])),
                        ("Ergebnis / 结论", "alle Ziele erreicht · 全部达标" if r["met"] else (f"{r['unmet_count']} Ziel(e) verfehlt · 未达标" if r["met"] is False else "ohne Zielwerte · 未设目标"))])
     d.para("Kennzahlen des Monats gegen die Zielwerte der SLA-Anlage. 本月各项指标与 SLA 附件目标的对比。", "base", 3)
-    rows = []
-    for v in r["verdict"]:
-        actual = _pct(v["actual"]) if v["unit"] == "pct" else (_num(v["actual"]) + (" " + v["unit"] if v["unit"] not in ("count", "") else ""))
-        target = ("—" if v["target"] is None else (_pct(v["target"]) if v["unit"] == "pct" else _num(v["target"]) + (" " + v["unit"] if v["unit"] not in ("count", "") else "")))
-        rows.append([f"{v['label_de']}\n{v['label']}", actual, target, {"ok": "erreicht · 达标", "bad": "verfehlt · 未达标"}.get(v["state"], "—")])
+    result = lambda v: {"ok": "erreicht · 达标", "bad": "verfehlt · 未达标"}.get(v["state"], "—")  # noqa: E731
+    rows = [[f"{v['label_de']}\n{v['label']}", _cell(v, "actual"), _cell(v, "target"), result(v)]
+            for v in r["verdict"] if not v["kpi"].startswith("wms")]
     d.table(["Kennzahl / 指标", "Ist / 实际", "Ziel / 目标", "Ergebnis / 结果"], rows, [70, 35, 35, 40], right_cols=(1, 2))
-    d.kv([("Aufträge / 完成任务", f"{k['jobs_done']} (mit Frist {k['with_limit']}, pünktlich {k['on_time']})"),
-          ("Menge / 完成量", _num(k["qty"])), ("Leistungsmenge / 作业量", f"{_num(k['op_qty'])} (Fehler {_num(k['error_qty'])})"),
-          ("Stunden / 工时", f"Auftrag {_num(k['job_hours'])} h · Anwesenheit {_num(k['clock_hours'])} h"),
-          ("Wartezeiten / 等待", ", ".join(f"{p['label']} {p['minutes']} min" for p in k["pauses"]) or "—"),
-          ("Störungen / 问题", ", ".join(f"{c['label']} {c['count']}" for c in k["issues"]["by_category"]) or "—"),
-          ("Qualitätsereignisse / 质量事件", ", ".join(f"{c['label']} {c['count']}" for c in k["quality_events"]["by_type"]) or "—")])
+    s = r.get("shortfall") or {"state": "none"}
+    facts = [("Aufträge / 完成任务", f"{k['jobs_done']} (mit Frist {k['with_limit']}, pünktlich {k['on_time']})"),
+             ("Menge / 完成量", _num(k["qty"])), ("Leistungsmenge / 作业量", f"{_num(k['op_qty'])} (Fehler {_num(k['error_qty'])})"),
+             ("Stunden / 工时", f"Auftrag {_num(k['job_hours'])} h · Anwesenheit {_num(k['clock_hours'])} h"),
+             ("Wartezeiten / 等待", ", ".join(f"{p['label']} {p['minutes']} min" for p in k["pauses"]) or "—"),
+             ("Störungen / 问题", ", ".join(f"{c['label']} {c['count']}" for c in k["issues"]["by_category"]) or "—"),
+             ("Qualitätsereignisse / 质量事件", ", ".join(f"{c['label']} {c['count']}" for c in k["quality_events"]["by_type"]) or "—"),
+             ("Mindermengenausgleich / 最低承诺量补差", _shortfall_de(s))]
+    if s.get("cancel_notice_days") is not None or s.get("cancel_fee_pct") is not None:
+        facts.append(("Stornierung / 取消条款", f"Frist {s.get('cancel_notice_days') if s.get('cancel_notice_days') is not None else '—'} Tage, "
+                                               f"Gebühr {_num(s.get('cancel_fee_pct')) if s.get('cancel_fee_pct') is not None else '—'} % "
+                                               "(Vertragsangabe, keine automatische Berechnung · 仅为合同约定)"))
+    d.kv(facts)
+    w = r.get("wms") or {"has_data": False}
+    d.para("Lagerkennzahlen (WMS) / WMS 仓内指标", "h", 1)
+    if w["has_data"]:
+        d.table(["Kennzahl / 指标", "Basis / 依据", "Ist / 实际", "Ziel / 目标", "Ergebnis / 结果"],
+                [[f"{v['label_de']}\n{v['label']}", v["basis"], _cell(v, "actual"), _cell(v, "target"), result(v)] for v in w["kpis"]],
+                [46, 62, 24, 24, 24], right_cols=(2, 3))
+        d.para(f"Monatswerte = Summe der Tageszähler ÷ Summe der Tagesnenner ({w['days_count']} Tage aus dem WMS). "
+               f"WMS-Störungen {w['exceptions']['opened']}" + (": " + ", ".join(f"{c['label']} {c['count']}" for c in w["exceptions"]["by_category"]) if w["exceptions"]["by_category"] else "")
+               + ". 月度值 = 各天分子之和 ÷ 分母之和。", "small")
+    else:
+        d.para("Kein WMS angebunden oder keine WMS-Daten in diesem Monat. " + WMS_NONE_TEXT, "base", 2)
     if k["late_jobs"]:
         d.para("Verspätete Aufträge / 超时任务", "h", 1)
         d.table(["Auftrag", "Bezeichnung", "Referenz", "Verspätung (min)"],

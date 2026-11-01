@@ -1,6 +1,7 @@
 """Scoped management API for customer contracts and warehouse work packages."""
 from __future__ import annotations
 
+import json
 from datetime import date
 from typing import Literal, Optional
 
@@ -49,6 +50,14 @@ class ContractIn(BaseModel):
     notes: Optional[str] = Field(default=None, max_length=2000)
 
 
+class SlaTargetsIn(BaseModel):
+    """Warehouse-side SLA targets measured with the paired WMS's daily KPIs (empty = not measured)."""
+    receiving_accuracy: Optional[float] = Field(default=None, ge=0, le=1)   # 收货准确率, ratio
+    same_day_rate: Optional[float] = Field(default=None, ge=0, le=1)        # 当日发出率, ratio
+    inventory_accuracy: Optional[float] = Field(default=None, ge=0, le=1)   # 账实相符率, ratio
+    damage_per_10k: Optional[float] = Field(default=None, ge=0, le=10000)   # 货损上限，每万件
+
+
 class WorkPackageIn(BaseModel):
     package_no: str = Field(min_length=1, max_length=30)
     customer_contract_id: int = Field(gt=0)
@@ -68,6 +77,8 @@ class WorkPackageIn(BaseModel):
     min_volume_unit: Optional[str] = Field(default=None, max_length=20)
     cancel_notice_days: Optional[int] = Field(default=None, ge=0, le=365)
     cancel_fee_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    # WMS-side targets (收货准确率 / 当日发出率 / 账实相符率 / 货损每万件); omitted = keep the stored ones
+    sla_targets: Optional[SlaTargetsIn] = None
 
 
 def _authorize(user: User, *, write: bool = False) -> None:
@@ -145,7 +156,13 @@ def _contract_dict(contract: CustomerContract) -> dict:
 
 
 def _package_dict(package: WorkPackage) -> dict:
-    return {column.name: getattr(package, column.name) for column in WorkPackage.__table__.columns}
+    out = {column.name: getattr(package, column.name) for column in WorkPackage.__table__.columns}
+    try:
+        targets = json.loads(package.sla_targets_json or "{}")
+    except (TypeError, ValueError):
+        targets = {}
+    out["sla_targets"] = targets if isinstance(targets, dict) else {}
+    return out
 
 
 @router.get("/master-data")
@@ -422,6 +439,10 @@ def _apply_package(
             raise HTTPException(409, "Package identity and dates are locked after operational records reference it")
 
     data = body.model_dump()
+    targets = data.pop("sla_targets", None)
+    if "sla_targets" in body.model_fields_set:
+        targets = {k: v for k, v in (targets or {}).items() if v is not None}
+        data["sla_targets_json"] = json.dumps(targets, sort_keys=True) if targets else None
     data["customer_id"] = contract.customer_id
     data["warehouse_code"] = code
     data["package_no"] = body.package_no.strip().upper()

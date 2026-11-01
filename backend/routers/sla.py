@@ -28,6 +28,7 @@ from backend.services.file_store import store_bytes
 
 router = APIRouter(prefix="/api/v1/sla", tags=["sla reports"])
 ROLES = BOARD_ROLES | {"fin", "admin"}
+BILL_ROLES = {"fin", "admin"}   # the shortfall invoice draft (Mindermengenausgleich)
 
 
 def _allowed(user: User) -> None:
@@ -83,6 +84,7 @@ def meta(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
                 for a in (mail_router._visible_accounts(db, user) if can_send else [])]
     y, m = S.previous_month(business_date())
     return {"warehouses": warehouses, "clients": clients, "can_send": can_send, "accounts": accounts,
+            "can_bill": user.role in BILL_ROLES and not getattr(user, "bound_supplier_id", None),
             "default_period": S.period_str(y, m), "auto_notice": bool(settings_store.get("sla_report_auto"))}
 
 
@@ -173,7 +175,7 @@ def _cover_letter(r: dict, note: Optional[str]) -> str:
              f"anbei erhalten Sie den SLA-Report / Leistungsnachweis für {r['period']} am Standort {r['warehouse']['code']} {r['warehouse']['name']}"
              + (f" ({who})" if who else "") + ".", "", "Kennzahlen des Monats:"]
     for v in r["verdict"]:
-        if v["kpi"] in ("on_time_rate", "error_rate", "volume"):
+        if v["kpi"] in ("on_time_rate", "error_rate", "volume") or (v["kpi"].startswith("wms_") and v["actual"] is not None):
             lines.append(f"- {v['label_de']}: {v['text']}")
     lines += ["", "Einwände bitte innerhalb von 10 Tagen nach Zugang; danach gilt der Nachweis als anerkannt.", ""]
     if note and note.strip():
@@ -204,3 +206,55 @@ def send_report(body: SendReportIn, user: User = Depends(get_current_user), db: 
                                               related_label=r["customer"]["name"]), user, db)
     row["file_id"] = blob.id
     return row
+
+
+class ShortfallInvoiceIn(BaseModel):
+    year: int = Field(..., ge=2020, le=2100)
+    month: int = Field(..., ge=1, le=12)
+    warehouse_code: str = Field(..., min_length=1, max_length=10)
+    client: Optional[str] = Field(None, max_length=100)
+
+
+@router.post("/reports/shortfall-invoice", status_code=201)
+def shortfall_invoice(body: ShortfallInvoiceIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """生成补差账单草稿 (Mindermengenausgleich): the month's shortfall against the package's minimum volume × the
+    package's customer rate, as an invoice DRAFT made by the finance draft endpoint (same numbering, tax and entity
+    rules). Finance reviews and issues it in 财务中心 › 甲方账单; nothing is sent or charged automatically."""
+    if user.role not in BILL_ROLES:
+        raise HTTPException(403, "只有财务或管理员可以生成补差账单")
+    y, m = _period(body.year, body.month)
+    code = _scope(db, user, body.warehouse_code)
+    r = S.build(db, y, m, code, _client(body.client))
+    if not r["month_complete"]:
+        raise HTTPException(400, "这个月还没结束：月底之后再生成补差账单")
+    if not r.get("customer"):
+        raise HTTPException(400, "没有找到这个仓库的甲方：先在「客户合同与工作包」把客户和仓库关联（或建工作包），再生成")
+    s = r["shortfall"]
+    if s["state"] in ("none", "ok"):
+        raise HTTPException(400, f"不需要补差：{s['text']}")
+    if s["state"] == "no_price" or s["price"] is None:
+        raise HTTPException(400, f"缺单价：{s['text']}")
+    if s.get("invoice"):
+        inv = s["invoice"]
+        raise HTTPException(409, f"这个月的补差账单已经有了（{inv['invoice_no'] or '草稿 #%d' % inv['id']}）：到「财务中心 › 甲方账单」查看")
+    from backend.models.audit_log import AuditLog
+    from backend.routers import finance as F
+    first, last = date.fromisoformat(r["date_from"]), date.fromisoformat(r["date_to"])
+    draft = F.create_draft(F.DraftIn(customer_id=r["customer"]["id"], entity_id=s.get("entity_id"), period_from=first, period_to=last,
+                                     include={"hours": False, "containers": False, "operations": False}, service_date=last), user, db)
+    line = {"description": S.shortfall_line_description(r), "qty": s["shortfall"], "unit": s["unit"] or "", "unit_price": s["price"],
+            "source": S.SHORTFALL_SOURCE, "warehouse": code}
+    note = (f"Mindermengenausgleich gemäß Mindestabnahme des Leistungspakets {r['package']['package_no']} "
+            f"({S._qty(s['min'])} {s['unit']} / Monat; erbracht {S._qty(s['actual'])} {s['unit']}).")
+    try:
+        inv = F.update_invoice(draft["id"], F.InvoiceUpdate(lines=[line], notes=note), user, db)
+    except Exception:
+        F.delete_draft(draft["id"], user, db)  # never leave an empty draft behind
+        raise
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="sla.shortfall_invoice", target_table="invoices",
+                    target_id=str(inv["id"]), detail=f"{r['period']} {code} package={r['package']['package_no']} "
+                                                     f"shortfall={s['shortfall']} {s['unit']} price={s['price']} net={inv['net']}"[:1000]))
+    db.commit()
+    warnings = [w for w in draft.get("warnings") or [] if "客户未关联仓库" not in w]
+    return {"id": inv["id"], "net": inv["net"], "gross": inv["gross"], "status": inv["status"], "lines": inv["lines"],
+            "customer_id": inv["customer_id"], "entity_id": inv["entity_id"], "warnings": warnings + s.get("notes", [])}

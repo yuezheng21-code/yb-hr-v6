@@ -6,9 +6,13 @@
   POST /api/v1/ext/operations      ops:write     推送作业记录（同 /api/v1/ops/ingest）
   POST /api/v1/ext/containers      containers:write  推送装卸柜记录
   GET  /api/v1/ext/employees       employees:read    读取人员信息（json / csv，可增量）
+  POST /api/v1/ext/kpis            ops:write     WMS 推送仓内日指标（SLA 月报用：收货准确率、当日发出率、
+                                                 账实相符率、货损、异常数）；仓库固定为接入源绑定的仓库，
+                                                 按（仓库、客户编码、日期）覆盖；单次 ≤ 60 行、每行 metrics ≤ 20 KB
 
 人员接口只返回对接所需的最少字段（工号、姓名、状态、仓库、岗位、等级、入离职日期、
 在该系统的操作员账号），不含电话、证件、税号、银行账户、薪资。
+指标接口只保存已知的计数字段和异常类别，其他内容（客户名、SKU、地址等）一律丢弃、不入库。
 """
 from __future__ import annotations
 import csv
@@ -278,3 +282,106 @@ def export_employees(
         return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv; charset=utf-8",
                                  headers={"Content-Disposition": "attachment; filename=employees.csv"})
     return {"count": len(rows), "generated_at": datetime.utcnow().isoformat() + "Z", "employees": rows}
+
+
+# ── WMS 仓内日指标（SLA 月报）────────────────────────────────────────────
+MAX_KPI_ROWS = 60
+MAX_KPI_METRICS_BYTES = 20 * 1024
+# the counters the SLA report reads; everything else in metrics is dropped (never stored)
+KPI_FIELDS = {
+    "receiving": ("asn_closed", "asn_with_discrepancy", "boxes_expected", "boxes_received", "accuracy"),
+    "outbound": ("orders_due", "shipped_same_day", "same_day_rate"),
+    "inventory": ("count_lines", "lines_with_variance", "accuracy"),
+    "exceptions": ("opened",),
+    "damage": ("count", "units_handled", "per_10k"),
+}
+
+
+def _kpi_number(value):
+    import math
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if math.isfinite(value) and 0 <= value <= 1e9 else None
+
+
+def clean_kpi_metrics(raw: dict) -> dict:
+    """Known counters (numbers ≥ 0) and exception category codes / labels only."""
+    out: dict = {}
+    for section, keys in KPI_FIELDS.items():
+        part = raw.get(section)
+        if isinstance(part, dict):
+            out[section] = {k: _kpi_number(part.get(k)) for k in keys}
+    exc = raw.get("exceptions")
+    if isinstance(exc, dict) and isinstance(exc.get("by_category"), list):
+        cats = []
+        for c in exc["by_category"][:20]:
+            if isinstance(c, dict) and isinstance(c.get("category"), str) and _kpi_number(c.get("count")) is not None:
+                cats.append({"category": c["category"][:40], "label": str(c.get("label") or c["category"])[:60], "count": int(c["count"])})
+        out.setdefault("exceptions", {})["by_category"] = cats
+    dmg = raw.get("damage")
+    if isinstance(dmg, dict) and isinstance(dmg.get("categories"), list):
+        out.setdefault("damage", {})["categories"] = [x[:40] for x in dmg["categories"][:20] if isinstance(x, str)]
+    return out
+
+
+@router.post("/kpis")
+def push_kpis(payload: dict = Body(...), x_api_key: Optional[str] = Header(None), db: Session = Depends(get_db)):
+    """
+    WMS 推送仓内日指标（SLA 月报 › WMS 指标）。Body:
+      {"warehouse_code": "W1"（可空，必须是接入源绑定的仓库）,
+       "rows": [{"day": "2026-10-31", "client": "KC1"（WMS 客户编码；"" = 全部客户合计）,
+                 "metrics": {"receiving": {...}, "outbound": {...}, "inventory": {...}, "exceptions": {...}, "damage": {...}}}]}
+    同一（仓库、客户编码、日期）再次推送时覆盖；只保存计数，不保存客户名、SKU、地址。
+    """
+    from sqlalchemy.exc import IntegrityError
+    from datetime import timedelta
+    from backend.models.wms_kpi import WmsKpiDaily
+    src = authenticate_source(db, x_api_key, "ops:write")
+    wh = (src.default_warehouse or "").strip().upper()
+    rows = payload.get("rows")
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise HTTPException(422, "rows 应为对象数组")
+    if len(rows) > MAX_KPI_ROWS:
+        raise HTTPException(413, f"单次最多 {MAX_KPI_ROWS} 行")
+    requested = str(payload.get("warehouse_code") or "").strip().upper()
+    if requested and requested != wh:
+        raise HTTPException(422, f"仓库 {requested} 与接入源绑定的仓库 {wh} 不符")
+    latest = datetime.utcnow().date() + timedelta(days=1)  # the WMS's local day may be ahead of UTC
+    items: dict[tuple[str, date], dict] = {}
+    for idx, r in enumerate(rows, 1):
+        row_wh = str(r.get("warehouse_code") or "").strip().upper()
+        if row_wh and row_wh != wh:
+            raise HTTPException(422, f"第 {idx} 行的仓库 {row_wh} 与接入源绑定的仓库 {wh} 不符")
+        try:
+            day = date.fromisoformat(str(r.get("day") or "")[:10])
+        except ValueError:
+            raise HTTPException(422, f"第 {idx} 行 day 应为 YYYY-MM-DD")
+        if day > latest:
+            raise HTTPException(422, f"第 {idx} 行的日期 {day} 在未来")
+        client = r.get("client") if r.get("client") is not None else ""
+        if not isinstance(client, str) or len(client.strip()) > 100:
+            raise HTTPException(422, f"第 {idx} 行 client 应为不超过 100 个字符的客户编码")
+        metrics = r.get("metrics")
+        if not isinstance(metrics, dict):
+            raise HTTPException(422, f"第 {idx} 行 metrics 应为对象")
+        if len(json.dumps(metrics, ensure_ascii=False).encode()) > MAX_KPI_METRICS_BYTES:
+            raise HTTPException(413, f"第 {idx} 行 metrics 超过 20 KB")
+        items[(client.strip(), day)] = clean_kpi_metrics(metrics)
+    now = datetime.utcnow()
+    created = updated = 0
+    for (client, day), metrics in items.items():
+        text = json.dumps(metrics, ensure_ascii=False, sort_keys=True)
+        row = db.scalar(select(WmsKpiDaily).where(WmsKpiDaily.warehouse_code == wh, WmsKpiDaily.client == client, WmsKpiDaily.day == day))
+        if row is None:
+            db.add(WmsKpiDaily(warehouse_code=wh, client=client, day=day, metrics_json=text, ingest_source_id=src.id, received_at=now))
+            created += 1
+        else:
+            row.metrics_json, row.ingest_source_id, row.received_at = text, src.id, now
+            updated += 1
+    src.last_used_at = now
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "同一天的指标正在被另一次推送写入，请稍后重试")
+    return {"received": len(rows), "created": created, "updated": updated, "warehouse_code": wh}

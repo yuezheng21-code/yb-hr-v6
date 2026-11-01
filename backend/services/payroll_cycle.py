@@ -134,8 +134,14 @@ def worked_hours(db: Session, employee_id: int, period: str) -> float:
 
 
 def salary_for_month(db: Session, e: Employee, period: str) -> tuple[float, dict]:
+    from backend.services.ausbildung import allowance_for_month
     t = target_hours(db, e, period)
     salary = float(e.monthly_salary or 0)
+    allowance = allowance_for_month(db, e.id, period)  # apprentice: the allowance of the training year (§ 17 BBiG)
+    if allowance is not None:
+        salary = allowance
+        t["apprentice"] = True
+    t["base"] = round(salary, 2)
     if t["full"] and t["soll"] < t["full"] - 0.01:  # joined / left / unpaid leave this month
         salary = salary * t["soll"] / t["full"]
     return round(salary, 2), t

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
@@ -9,6 +10,9 @@ import { openFile, saveFile } from './PersonnelFile.jsx';
 const A = '/api/v1/sla';
 const pct = (v, d = 1) => (v == null ? '—' : `${(v * 100).toFixed(d)}%`);
 const num = v => (v == null ? '—' : Number(v).toLocaleString('de-DE', { maximumFractionDigits: 1 }));
+const eur = v => (v == null ? '—' : `${Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`);
+const wmsActual = v => (v.actual == null ? '—' : v.unit === 'pct' ? pct(v.actual) : `${Number(v.actual).toLocaleString('de-DE', { maximumFractionDigits: 2 })} / 万件`);
+const wmsTarget = v => (v.target == null ? '未设' : v.unit === 'pct' ? `≥ ${pct(v.target)}` : `≤ ${Number(v.target).toLocaleString('de-DE', { maximumFractionDigits: 2 })} / 万件`);
 const de = d => (d ? new Date(d).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 const ym = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 const prevMonth = () => { const t = new Date(); return ym(new Date(t.getFullYear(), t.getMonth() - 1, 1)); };
@@ -22,8 +26,11 @@ const StateTag = ({ state, okText = '达标', badText = '未达标' }) => (
  * one click sends the PDF to the customer from a department mailbox and records it against the customer. */
 export default function SlaReports({ token }) {
   const toast = useToast();
+  const navigate = useNavigate();
   const [meta, setMeta] = useState(null);
   const [period, setPeriod] = useState(prevMonth());
+  const [billing, setBilling] = useState(false);
+  const [billed, setBilled] = useState(null);   // the shortfall draft just created
   const [wh, setWh] = useState('');
   const [client, setClient] = useState('');
   const [ov, setOv] = useState(null);
@@ -36,14 +43,27 @@ export default function SlaReports({ token }) {
   const loadOverview = () => api(`${A}/overview?year=${y}&month=${m}`, { token }).then(setOv).catch(e => toast(e.message, 'err'));
   useEffect(() => { if (y && m) { setOv(null); setSel(null); setReport(null); loadOverview(); } }, [period, token]); // eslint-disable-line react-hooks/exhaustive-deps
   const loadReport = s => api(`${A}/reports?year=${y}&month=${m}&warehouse_code=${s.warehouse_code}${clientParam(s.client)}`, { token }).then(setReport).catch(e => toast(e.message, 'err'));
-  useEffect(() => { if (sel) { setReport(null); loadReport(sel); } }, [sel]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (sel) { setReport(null); setBilled(null); loadReport(sel); } }, [sel]); // eslint-disable-line react-hooks/exhaustive-deps
+  const billShortfall = async () => {
+    const s = report.shortfall;
+    if (!report.has_data && !window.confirm('这个月没有任何任务 / 作业记录。确认甲方真的没有来货（不是现场漏录）后再生成补差账单。继续？')) return;
+    if (!window.confirm(`生成补差账单草稿：差 ${num(s.shortfall)} ${s.unit} × ${eur(s.price)} = ${eur(s.amount)}（净额）给 ${report.customer?.name}？\n草稿不会发给客户，财务核对后在「财务中心 › 甲方账单」开具。`)) return;
+    setBilling(true);
+    try {
+      const r = await api(`${A}/reports/shortfall-invoice`, { method: 'POST', token, body: {
+        year: y, month: m, warehouse_code: report.warehouse.code, client: report.client === '' ? '__none__' : (report.client || null) } });
+      setBilled(r);
+      toast(`补差账单草稿 #${r.id} 已生成（净额 ${eur(r.net)}）`, 'ok');
+      loadReport(sel);
+    } catch (e) { toast(e.message, 'err'); } finally { setBilling(false); }
+  };
 
   if (!meta || !ov) return <Loading />;
   const rows = ov.rows.filter(r => (!wh || r.warehouse_code === wh) && (!client || (client === '__none__' ? r.client === '' : r.client === client)));
   const noData = ov.rows.filter(r => !r.has_data);
   const steps = [
     { label: '数据齐全', sub: `${ov.with_data} / ${ov.rows.length} 个仓库有记录`, state: ov.rows.length === 0 ? 'bad' : ov.with_data ? 'done' : 'bad',
-      help: '月报用的全是系统里已有的数据：「现场派工」完成的任务（准时率）、「作业记录」的数量和错误数（错误率）、打卡（工时）、问题监控和质量事件。哪个仓库没数据，先去把上月的任务 / 作业记录补齐，再回来。' },
+      help: '月报用的全是系统里已有的数据：「现场派工」完成的任务（准时率）、「作业记录」的数量和错误数（错误率）、打卡（工时）、问题监控和质量事件；对接了 WMS 的仓库还有 WMS 每天推送的仓内指标（收货准确率、当日发出率、账实相符率、货损）。哪个仓库没数据，先去把上月的任务 / 作业记录补齐，再回来。没对接 WMS 的仓库：在「客户仓 WMS」点「生成对接码」，粘到 WMS 的「系统设置 › 对接 HR 系统」。' },
     { label: '生成', sub: report ? `${report.warehouse.code} ${report.period}` : '点一行就生成', state: report ? 'done' : ov.with_data ? 'cur' : 'todo',
       help: '在下面的表里点一行（仓库 / 客户），右边立刻生成这个月的报告，不用别的操作。目标值来自「客户合同与工作包」里该工作包的 SLA 目标。' },
     { label: '核对（未达标项）', sub: ov.unmet ? `${ov.unmet} 个未达标` : '没有未达标', state: !report ? 'todo' : report.met === false ? 'cur' : 'done',
@@ -74,7 +94,7 @@ export default function SlaReports({ token }) {
       <div className="mz-card ws-card">
         <h3>{ov.period} · 各仓库</h3>
         <table className="ws-t">
-          <thead><tr><th>仓库</th><th>客户</th><th>完成任务</th><th>准时率</th><th>错误率</th><th>完成量</th><th>工时 作业 / 打卡</th><th>结果</th><th>发送</th></tr></thead>
+          <thead><tr><th>仓库</th><th>客户</th><th>完成任务</th><th>准时率</th><th>错误率</th><th>完成量</th><th>工时 作业 / 打卡</th><th>WMS / 补差</th><th>结果</th><th>发送</th></tr></thead>
           <tbody>{rows.map(r => {
             const on = sel && sel.warehouse_code === r.warehouse_code && sel.client === r.client;
             return (
@@ -86,6 +106,8 @@ export default function SlaReports({ token }) {
                 <td>{pct(r.error_rate, 2)} {r.error_state === 'bad' && <span className="mj-tag bad">高</span>}</td>
                 <td>{num(r.qty)}</td>
                 <td>{num(r.job_hours)} / {num(r.clock_hours)} h</td>
+                <td>{r.wms_has_data ? <span className="mj-tag ok">WMS</span> : <span className="mj-tag">无 WMS</span>}{' '}
+                  {r.shortfall_state === 'short' ? <span className="mj-tag warn">补差 {eur(r.shortfall_amount)}</span> : r.shortfall_state === 'no_price' ? <span className="mj-tag bad">缺单价</span> : null}</td>
                 <td>{!r.has_data ? <span className="mj-tag">没数据</span> : r.met == null ? <span className="mj-tag">未设目标</span> : r.met ? <span className="mj-tag ok">达标</span> : <span className="mj-tag bad">{r.unmet_count} 项未达标</span>}</td>
                 <td>{r.sent ? <span className="mj-tag ok">已发送</span> : <span className="mj-tag">未发</span>}</td>
               </tr>
@@ -93,7 +115,7 @@ export default function SlaReports({ token }) {
           })}</tbody>
         </table>
         {!rows.length && <div className="tm">这个月没有仓库 / 客户的记录。先在「现场派工」和「作业记录」把上月数据补齐。</div>}
-        <div className="tm" style={{ marginTop: 8 }}>点一行查看明细、下载 PDF 或发给甲方。准时率 = 有时限任务里准时完成的比例；错误率 = 作业记录错误数 ÷ 作业量。</div>
+        <div className="tm" style={{ marginTop: 8 }}>点一行查看明细、下载 PDF 或发给甲方。准时率 = 有时限任务里准时完成的比例；错误率 = 作业记录错误数 ÷ 作业量；「补差」= 没达到工作包最低承诺量时按单价算出的补差金额（只是提示，财务点按钮才生成账单草稿）。</div>
       </div>
 
       {sel && !report && <Loading />}
@@ -118,6 +140,9 @@ export default function SlaReports({ token }) {
             <div className={report.kpis.error_state === 'bad' ? 'warn' : ''}><span>错误率</span><b>{pct(report.kpis.error_rate, 2)}</b><span className="mz-muted">目标 ≤ {report.package.sla_error_target != null ? pct(report.package.sla_error_target, 2) : '未设'}</span></div>
             <div className={report.kpis.volume_state === 'bad' ? 'warn' : ''}><span>完成量</span><b>{num(report.kpis.qty)}</b><span className="mz-muted">最低承诺 {report.package.min_monthly_volume != null ? `${num(report.package.min_monthly_volume)} ${report.package.min_volume_unit || ''}` : '未设'}</span></div>
             <div className={report.kpis.utilization != null && report.kpis.utilization < 0.75 ? 'warn' : ''}><span>工时利用率</span><b>{pct(report.kpis.utilization)}</b><span className="mz-muted">作业 {num(report.kpis.job_hours)} / 打卡 {num(report.kpis.clock_hours)} h</span></div>
+            <div className={['short', 'no_price'].includes(report.shortfall.state) ? 'warn' : ''}><span>最低承诺量补差</span>
+              <b>{report.shortfall.state === 'short' ? eur(report.shortfall.amount) : report.shortfall.state === 'no_price' ? '缺单价' : report.shortfall.state === 'ok' ? '无需补差' : '—'}</b>
+              <span className="mz-muted">{['short', 'no_price'].includes(report.shortfall.state) ? `差 ${num(report.shortfall.shortfall)} ${report.shortfall.unit}` : report.shortfall.min ? `承诺 ${num(report.shortfall.min)} ${report.shortfall.unit}` : '未设最低承诺量'}</span></div>
           </div>
 
           <div className="ws-grid">
@@ -136,6 +161,35 @@ export default function SlaReports({ token }) {
               <div className="tm"><b>质量事件</b> {report.kpis.quality_events.count} 件 · 扣款 {num(report.kpis.quality_events.deductions)} €</div>
               {report.kpis.quality_events.by_type.length > 0 && <ul style={{ margin: '4px 0 10px', paddingLeft: 18 }}>{report.kpis.quality_events.by_type.map(c => <li key={c.type}>{c.label}：{c.count}</li>)}</ul>}
               {report.kpis.late_jobs.length > 0 && <><div className="tm"><b>超时任务</b></div><ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{report.kpis.late_jobs.map(j => <li key={j.job_no}>{j.job_no} {j.title}{j.reference_no ? ` · ${j.reference_no}` : ''}：超时 {j.late_minutes} 分钟</li>)}</ul></>}
+            </section>
+          </div>
+
+          <div className="ws-grid">
+            <section className="mz-card ws-card">
+              <h3>WMS 仓内指标</h3>
+              {report.wms.has_data ? <>
+                <table className="ws-t"><thead><tr><th>指标</th><th>依据（本月合计）</th><th>实际</th><th>目标</th><th>结果</th></tr></thead>
+                  <tbody>{report.wms.kpis.map(v => <tr key={v.kpi}><td>{v.label}<div className="mz-muted" style={{ fontSize: 11 }}>{v.label_de}</div></td><td>{v.basis}</td><td>{wmsActual(v)}</td><td>{wmsTarget(v)}</td><td><StateTag state={v.state} /></td></tr>)}</tbody></table>
+                <div className="tm" style={{ marginTop: 6 }}>{report.wms.text}。月度值 = 每天的分子相加 ÷ 分母相加（不是把每天的比率取平均）。目标在「客户合同与工作包 › 工作包」的 WMS 目标里填。</div>
+                <div className="tm"><b>WMS 异常</b> {report.wms.exceptions.opened} 个{report.wms.exceptions.by_category.length > 0 && '：' + report.wms.exceptions.by_category.map(c => `${c.label} ${c.count}`).join('、')}</div>
+                <div className="tm">货损按这些 WMS 异常类别计：{report.wms.damage_categories.join(', ') || '—'}。收货差异里也有供应商少发 / 多发和运输破损，不一定是我方原因：核对后在发给甲方的备注里按 SLA 排除事项说明。</div>
+              </> : <div className="tm">{report.wms.text}。{report.client === '' ? '「未标客户」的任务没有对应的 WMS 客户编码。' : '怎么接：在「客户仓 WMS」给这个仓库点「生成对接码」，粘到 WMS 的「系统设置 › 对接 HR 系统」，点「连接」；之后 WMS 每隔几分钟推送昨天和今天的数据。按客户的报告要求 HR 任务上的客户名和 WMS 的客户编码一致，否则只在整仓报告里显示合计。'}</div>}
+            </section>
+            <section className="mz-card ws-card">
+              <h3>最低承诺量补差（Mindermengenausgleich）</h3>
+              <div style={{ marginBottom: 6 }}>{report.shortfall.state === 'short' ? <span className="mj-tag warn">需补差</span> : report.shortfall.state === 'no_price' ? <span className="mj-tag bad">缺单价</span> : report.shortfall.state === 'ok' ? <span className="mj-tag ok">达到承诺量</span> : <span className="mj-tag">不计算</span>} {report.shortfall.text}</div>
+              {report.shortfall.notes.length > 0 && <ul style={{ margin: '4px 0 8px', paddingLeft: 18 }}>{report.shortfall.notes.map(n => <li key={n} className="tm">{n}</li>)}</ul>}
+              {report.shortfall.state === 'no_price' && <div className="tm">怎么办：给这个工作包登记一条甲方单价（类型「客户应收」、状态「生效」、单位和承诺量单位一致，比如「{report.shortfall.unit || '箱'}」；按小时的承诺量用按小时的单价）。登记单价的页面需确认——没有页面时请管理员录入。</div>}
+              {(report.shortfall.cancel_notice_days != null || report.shortfall.cancel_fee_pct != null) && <div className="tm">合同约定的取消条款：提前 {report.shortfall.cancel_notice_days ?? '—'} 天取消，否则收承诺量的 {report.shortfall.cancel_fee_pct ?? '—'}%。<b>只是列出合同事实，系统不会自动算、也不会自动收取消费</b>；发生取消时由财务按合同手工开票。</div>}
+              {report.shortfall.state === 'short' && <div className="ab" style={{ gap: 8, flexWrap: 'wrap', marginTop: 10, alignItems: 'center' }}>
+                {report.shortfall.invoice || billed
+                  ? <><span className="mj-tag ok">已生成补差账单{(report.shortfall.invoice?.invoice_no) ? ` ${report.shortfall.invoice.invoice_no}` : ` 草稿 #${report.shortfall.invoice?.id || billed.id}`}</span>
+                    <button className="mz-btn mz-btn-s" onClick={() => navigate('/finance?tab=invoices')}>去「财务中心 › 甲方账单」查看</button></>
+                  : <button className="mz-btn mz-btn-p" disabled={billing || !meta.can_bill || !report.month_complete || !report.customer}
+                      title={!meta.can_bill ? '只有财务或管理员可以生成补差账单' : !report.month_complete ? '这个月还没结束，月底后再生成' : !report.customer ? '这个仓库没有关联甲方' : ''}
+                      onClick={billShortfall}>{billing ? '生成中…' : '生成补差账单草稿'}</button>}
+                {!report.shortfall.invoice && !billed && <span className="tm">{!meta.can_bill ? '只有财务或管理员可以生成；请把这份报告转给财务。' : !report.month_complete ? '这个月还没结束，月底后再生成。' : '只生成草稿，不发给客户；财务核对后在「财务中心 › 甲方账单」开具。'}</span>}
+              </div>}
             </section>
           </div>
 

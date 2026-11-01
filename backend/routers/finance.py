@@ -323,11 +323,14 @@ def _payroll_timesheet_filter(start, end) -> tuple:
             Timesheet.work_date >= start, Timesheet.work_date <= end)
 
 
-def _unverified_payroll_count(db: Session, start, end) -> int:
-    return int(db.scalar(select(func.count(Timesheet.id)).where(
+def _unverified_payroll_count(db: Session, start, end, entity_id: Optional[int] = None) -> int:
+    stmt = select(func.count(Timesheet.id)).where(
         Timesheet.approval_status == "booked", Timesheet.source_type == "own",
         Timesheet.work_date >= start, Timesheet.work_date <= end,
-        ~timesheet_tripartite_verified_condition())) or 0)
+        ~timesheet_tripartite_verified_condition())
+    if entity_id is not None:  # only the employees of one group company (DATEV per Mandant)
+        stmt = stmt.join(Employee, Employee.id == Timesheet.employee_id).where(Employee.entity_id == entity_id)
+    return int(db.scalar(stmt) or 0)
 
 
 def _prefix(items: list[dict], text: str) -> list[dict]:
@@ -344,8 +347,10 @@ def _slip_lines(db: Session, emp: Employee, period: str, rows: list[Timesheet]) 
     earnings, other = [], []
     if payroll_cycle.is_salaried(emp):
         salary, target = payroll_cycle.salary_for_month(db, emp, period)
-        label = "Festgehalt" + ("" if abs(salary - float(emp.monthly_salary or 0)) < 0.01 else
-                                f" (anteilig {target['soll']:.1f}/{target['full']:.1f} Soll-Std.)")
+        # apprentices: the allowance of the training year (§ 17 BBiG), no MiLoG top-up (§ 22 Abs. 3 MiLoG)
+        label = ("Ausbildungsvergütung" if target.get("apprentice") else "Festgehalt") + (
+            "" if abs(salary - target.get("base", float(emp.monthly_salary or 0))) < 0.01 else
+            f" (anteilig {target['soll']:.1f}/{target['full']:.1f} Soll-Std.)")
         earnings.append({"label": label, "qty": None, "unit": "", "rate": None, "amount": salary})
         for month in sorted(by_month):
             e, o, _, _ = _earnings_from_timesheets(by_month[month], salaried=True)
@@ -2243,16 +2248,21 @@ def _invoice_revenue_account(inv: Invoice, s: dict) -> Optional[str]:
     return account or None
 
 
-def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True) -> tuple[list[dict], dict]:
+def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True,
+              scope: Optional[dict] = None) -> tuple[list[dict], dict]:
+    """scope (from _datev_scope): only the records of that group company (its own DATEV Mandant), see _datev_owns;
+    records without a company are left out when there are several companies and listed by /datev/check."""
     s = settings_store.get_all()
     deb0, kred0 = int(s.get("datev_debitor_start") or 10000), int(s.get("datev_kreditor_start") or 70000)
     sach_len = int(s.get("datev_account_length") or len(str(s.get("datev_revenue_account") or "8400")))
+    scoped = bool(scope and scope.get("entity_id") is not None)
     out, counts = [], {"invoices": 0, "supplier_settlements": 0, "skipped_supplier_drafts": 0,
                        "finance_documents": 0, "cash_receipts": 0, "skipped_finance_drafts": 0,
                        "missing_finance_mappings": []}
     unmapped_invoices: list[str] = []
     for inv in db.scalars(select(Invoice).where(Invoice.invoice_no.isnot(None), Invoice.document_type != "proforma",
-                                                Invoice.issue_date >= start, Invoice.issue_date <= end)
+                                                Invoice.issue_date >= start, Invoice.issue_date <= end,
+                                                *_datev_where(scope, Invoice.entity_id))
                           .order_by(Invoice.invoice_no)).all():
         revenue_account = _invoice_revenue_account(inv, s)
         if revenue_account is None:
@@ -2269,9 +2279,12 @@ def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True)
         raise HTTPException(400, "DATEV 导出已停止，以下账单的税务处理未配置收入科目（系统设置 → DATEV "
                                  "datev_revenue_*_account）：" + "、".join(unmapped_invoices))
     vat = float(s.get("vat_rate") or 0)
+    package_entity = _datev_package_entities(db) if scoped else {}
     for ss in db.scalars(select(SupplierSettlement)).all():
         p_start, p_end = _period(ss.period)
         if not (start <= p_end and p_start <= end):
+            continue
+        if scoped and not _datev_owns(scope, _supplier_settlement_entity(db, ss, package_entity)):
             continue
         if ss.status == "draft":
             counts["skipped_supplier_drafts"] += 1
@@ -2281,13 +2294,14 @@ def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True)
                     "bu": s.get("datev_expense_bu") or "", "belegdatum": ss.invoice_date or p_end,
                     "beleg1": ss.invoice_no or ss.settle_no, "beleg2": "", "text": f"{ss.supplier_name} {ss.period}"})
         counts["supplier_settlements"] += 1
+    doc_scope = _datev_where(scope, FinanceDocument.entity_id)
     docs = db.scalars(select(FinanceDocument).where(
         FinanceDocument.document_date >= start, FinanceDocument.document_date <= end,
-        FinanceDocument.status.in_(("recorded", "paid")),
+        FinanceDocument.status.in_(("recorded", "paid")), *doc_scope,
     ).order_by(FinanceDocument.document_date, FinanceDocument.id)).all()
     counts["skipped_finance_drafts"] = int(db.scalar(select(func.count(FinanceDocument.id)).where(
         FinanceDocument.document_date >= start, FinanceDocument.document_date <= end,
-        FinanceDocument.status == "draft",
+        FinanceDocument.status == "draft", *doc_scope,
     )) or 0)
     try:
         mapping_rows = validate_datev_finance_mappings(s.get("datev_finance_mappings") or [])
@@ -2386,6 +2400,10 @@ def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True)
         counts["finance_documents"] += 1
     from backend.services.cash import datev_cash_bookings
     cash_rows, cash_missing, counts["cash_entries"] = datev_cash_bookings(db, start, end, s.get("datev_cash_accounts") or {}, kred0)
+    if scoped:  # only the cash boxes of this company (entry numbers are unique)
+        own_entries, counts["cash_entries"] = _datev_cash_entries(db, start, end, scope)
+        cash_rows = [r for r in cash_rows if r.get("beleg1") in own_entries]
+        cash_missing = [m for m in cash_missing if m.split(": ", 1)[0] in own_entries]
     out.extend(cash_rows)
     missing.extend(cash_missing)
     counts["missing_finance_mappings"] = sorted(set(missing))
@@ -2396,23 +2414,114 @@ def _bookings(db: Session, start: date, end: date, strict_mappings: bool = True)
     return out, counts
 
 
+# ── DATEV per group company ─────────────────────────────────────────────────
+# Each GmbH is its own client (Mandant) at the tax adviser, with its own payroll and books (§ 238 HGB, § 41 EStG
+# Lohnkonto per employer). Payroll or bookings of one company must never be imported into another company's Mandant.
+DATEV_PICK_ENTITY = "三家公司在 DATEV 是三个独立客户（Mandant），请先选择公司"
+DATEV_NEED_MANDANT = "请在 集团 › 公司资料 填写 DATEV Mandantennummer"
+
+
+def _datev_scope(db: Session, entity_id: Optional[int]) -> dict:
+    """Which group company a DATEV export is for, and its Mandant number.
+    More than one active company: entity_id is required and only records of that company count (strict); records
+    without a company go into no export and are listed by /datev/check. One active company: its records and the
+    ones without a company, with the global Mandant as fallback, as before. No company at all: everything."""
+    from backend.models.group import LegalEntity
+    from backend.services.group import active_entities
+    actives = active_entities(db)
+    multi = len(actives) > 1
+    entity = None
+    if entity_id is not None:
+        entity = db.get(LegalEntity, entity_id)
+        if entity is None:
+            raise HTTPException(404, "公司不存在")
+    elif multi:
+        raise HTTPException(400, DATEV_PICK_ENTITY)
+    elif actives:
+        entity = actives[0]
+    # strict also for an explicitly chosen company that is not the single active one (e.g. a closed GmbH)
+    strict = entity is not None and (multi or not actives or entity.id != actives[0].id)
+    mandant = str((entity.datev_mandant_nr if entity else None) or "").strip()
+    if not mandant and not strict:
+        mandant = str(settings_store.get("datev_mandant_nr") or "").strip()
+    return {"entity": entity, "entity_id": entity.id if entity else None, "strict": strict, "multi": multi,
+            "mandant": mandant, "code": entity.code if entity else ""}
+
+
+def _datev_owns(scope: Optional[dict], entity_id: Optional[int]) -> bool:
+    """Does a record with this company (None = no company recorded) belong into the export of this scope?"""
+    if not scope or scope.get("entity_id") is None:
+        return True
+    return entity_id == scope["entity_id"] or (entity_id is None and not scope["strict"])
+
+
+def _datev_where(scope: Optional[dict], column) -> tuple:
+    """_datev_owns as SQL conditions on an entity_id column."""
+    if not scope or scope.get("entity_id") is None:
+        return ()
+    if scope["strict"]:
+        return (column == scope["entity_id"],)
+    return (or_(column.is_(None), column == scope["entity_id"]),)
+
+
+def _datev_settings(scope: dict) -> dict:
+    """Global DATEV settings (Beraternummer, SKR, fiscal year start, account length, wage types) + the company's Mandant."""
+    return {**settings_store.get_all(), "datev_mandant_nr": scope["mandant"]}
+
+
+def _datev_require_mandant(scope: dict) -> None:
+    if not scope["mandant"]:
+        raise HTTPException(400, DATEV_NEED_MANDANT if scope["entity"] else "请先在系统设置中填写 DATEV Mandantennummer")
+
+
+def _datev_filename(prefix: str, scope: dict, rest: str) -> str:
+    return f"{prefix}_{_safe(scope['code'])}_{rest}" if scope["code"] else f"{prefix}_{rest}"
+
+
+def _datev_package_entities(db: Session) -> dict:
+    from backend.services.group import _package_entity
+    return _package_entity(db)
+
+
+def _supplier_settlement_entity(db: Session, ss: SupplierSettlement, package_entity: dict) -> Optional[int]:
+    """The group company the supplier's people worked for: the contracting company of the work packages their
+    timesheets were booked on. None when no package is linked or the month was split across companies."""
+    ids = {package_entity.get(t.work_package_id) for t in db.scalars(_supplier_statement_timesheets(ss)).all()}
+    return ids.pop() if len(ids) == 1 else None
+
+
+def _datev_cash_entries(db: Session, start: date, end: date, scope: Optional[dict]) -> tuple[set, int]:
+    """Entry numbers of the cash book entries in the cash boxes of the scope's company, and how many of them
+    are exported (receipts of finance documents are booked from the receipt itself)."""
+    from backend.models.cash import CashBox, CashEntry
+    rows = db.execute(select(CashEntry.entry_no, CashEntry.category).join(CashBox, CashBox.id == CashEntry.box_id).where(
+        CashEntry.entry_date >= start, CashEntry.entry_date <= end, *_datev_where(scope, CashBox.entity_id))).all()
+    return {no for no, _ in rows}, sum(1 for _, category in rows if category != "document_receipt")
+
+
 @router.get("/datev/buchungsstapel")
 def datev_export(period: Optional[str] = None, date_from: Optional[date] = None, date_to: Optional[date] = None,
+                 entity_id: Optional[int] = Query(None, description="集团公司（多家公司时必填：每家公司一个 DATEV Mandant）"),
                  user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """DATEV Buchungsstapel（EXTF）：已开具账单（应收）+ 已开票/已付供应商结算（应付）。"""
+    """DATEV Buchungsstapel（EXTF）：已开具账单（应收）+ 已开票/已付供应商结算（应付），按公司（Mandant）分别导出。"""
     _need(user, FIN_ROLES)
     start, end = _range(period, date_from, date_to)
-    s = settings_store.get_all()
-    if not (s.get("datev_berater_nr") and s.get("datev_mandant_nr")):
-        raise HTTPException(400, "请先在系统设置中填写 DATEV Beraternummer 与 Mandantennummer")
-    bookings, _ = _bookings(db, start, end)
-    return _file(datev_buchungsstapel(s, bookings, start, end), f"EXTF_Buchungsstapel_{start:%Y%m%d}_{end:%Y%m%d}.csv",
+    scope = _datev_scope(db, entity_id)
+    s = _datev_settings(scope)
+    if not s.get("datev_berater_nr"):
+        raise HTTPException(400, "请先在系统设置中填写 DATEV Beraternummer")
+    _datev_require_mandant(scope)
+    bookings, _ = _bookings(db, start, end, scope=scope)
+    return _file(datev_buchungsstapel(s, bookings, start, end),
+                 _datev_filename("EXTF_Buchungsstapel", scope, f"{start:%Y%m%d}_{end:%Y%m%d}.csv"),
                  "text/csv; charset=windows-1252")
 
 
-def _payroll_rows(db: Session, period: str) -> tuple[list[dict], list[dict]]:
+def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tuple[list[dict], list[dict]]:
     """Wage-type rows for LODAS / Lohnvorerfassung, built from the payslips of the month, so DATEV gets
-    exactly what the payslips show (fixed salary stays in the DATEV master data; late hours are included)."""
+    exactly what the payslips show (fixed salary stays in the DATEV master data; late hours are included).
+    scope: only the employees of that group company (Employee.entity_id = employer, see _datev_owns); with several
+    companies, employees without an employer company are in no company's export (listed by /datev/check)."""
     ts, _ = payroll_cycle.payroll_timesheets(db, period)
     agg: dict[int, dict] = {}
     emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_({t.employee_id for t in ts}))).all()} if ts else {}
@@ -2438,7 +2547,7 @@ def _payroll_rows(db: Session, period: str) -> tuple[list[dict], list[dict]]:
     rows, missing = [], []
     for emp_id, a in agg.items():
         e = db.get(Employee, emp_id)
-        if e is None:
+        if e is None or not _datev_owns(scope, e.entity_id):
             continue
         if a["salaried"]:  # variable pay only; the fixed salary is in the DATEV master data
             gross = a["piece"] + a["bonus"] + a["sfn_free"] + a["sfn_sv"] - a["deduction"]
@@ -2452,45 +2561,151 @@ def _payroll_rows(db: Session, period: str) -> tuple[list[dict], list[dict]]:
         r = {"pnr": e.datev_pnr, "emp_no": e.emp_no, "name": e.name, "hours": round(a["hours"], 2), "piece": _r(a["piece"]),
              "bonus": _r(a["bonus"]), "sfn_free": _r(a["sfn_free"]), "sfn_sv": _r(a["sfn_sv"]),
              "deduction": _r(a["deduction"]), "gross": _r(gross), "salaried": a["salaried"],
-             "kostenstelle": max(a["wh"], key=a["wh"].get) if a["wh"] else ""}
+             "kostenstelle": max(a["wh"], key=a["wh"].get) if a["wh"] else "", "entity_id": e.entity_id}
         (rows if e.datev_pnr else missing).append(r)
     return sorted(rows, key=lambda r: str(r["pnr"])), missing
 
 
-@router.get("/datev/check")
-def datev_check(period: str = Query(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _need(user, PAYROLL_ROLES)
-    s = settings_store.get_all()
-    rows, missing = _payroll_rows(db, period)
-    start, end = _period(period)
-    _, counts = _bookings(db, start, end, strict_mappings=False)
-    settings_missing = [k for k in ("datev_berater_nr", "datev_mandant_nr") if not s.get(k)]
+def _entity_brief(e) -> dict:
+    return {"id": e.id, "code": e.code, "name": e.name, "short_name": e.short_name or e.name, "status": e.status,
+            "datev_mandant_nr": e.datev_mandant_nr}
+
+
+def _datev_check_block(db: Session, s: dict, scope: dict, period: str, start: date, end: date,
+                       rows_all: list[dict], missing_all: list[dict]) -> dict:
+    """What one company's DATEV exports for the month would contain, and what is still missing for them."""
+    strict, eid = scope["strict"], scope["entity_id"]
+    rows = [r for r in rows_all if _datev_owns(scope, r["entity_id"])]
+    missing = [r for r in missing_all if _datev_owns(scope, r["entity_id"])]
+    _, counts = _bookings(db, start, end, strict_mappings=False, scope=scope)
+    settings_missing = [k for k, v in (("datev_berater_nr", s.get("datev_berater_nr")), ("datev_mandant_nr", scope["mandant"])) if not v]
     lodas_missing = [k for k in ("lodas_la_hours",) if not s.get(k)]
     if any(r.get("sfn_free") or r.get("sfn_sv") for r in rows):
         lodas_missing += [k for k in ("lodas_la_sfn_free", "lodas_la_sfn_sv") if not s.get(k)]
-    return {"payroll_employees": len(rows) + len(missing),
+    seen: dict[str, int] = defaultdict(int)
+    for r in rows:
+        seen[str(r["pnr"])] += 1
+    return {"entity": _entity_brief(scope["entity"]) if scope["entity"] else None, "mandant": scope["mandant"],
+            "strict": strict, "payroll_employees": len(rows) + len(missing),
             "missing_pnr": [{"emp_no": m["emp_no"], "name": m["name"]} for m in missing],
+            # one PNR twice in the same Mandant would merge two people's wage data in LODAS
+            "duplicate_pnr": sorted(p for p, n in seen.items() if n > 1),
             "settings_missing": settings_missing, "lodas_missing": lodas_missing, "bookings": counts,
-            "unverified_timesheets": _unverified_payroll_count(db, start, end),
-            "company_missing": _company_missing(s)}
+            "unverified_timesheets": _unverified_payroll_count(db, start, end, eid if strict else None),
+            "company_missing": _company_missing(_company(db, eid)),
+            "files": {"buchungsstapel": _datev_filename("EXTF_Buchungsstapel", scope, f"{start:%Y%m%d}_{end:%Y%m%d}.csv"),
+                      "lodas": _datev_filename("LODAS", scope, f"{period}.txt"),
+                      "lohn_csv": _datev_filename("Lohnvorerfassung", scope, f"{period}.csv")}}
+
+
+def _datev_unassigned(db: Session, start: date, end: date, rows_all: list[dict], missing_all: list[dict],
+                      finance: bool) -> dict:
+    """Records of the month that belong to no group company: they are in none of the per-company exports."""
+    from backend.models.cash import CashBox, CashEntry
+    emps = sorted((r for r in rows_all + missing_all if not r["entity_id"]), key=lambda r: str(r["emp_no"]))
+    out = {"employees": [{"emp_no": r["emp_no"], "name": r["name"]} for r in emps],
+           "invoices": [], "finance_documents": [], "cash_entries": [], "supplier_settlements": [], "warnings": []}
+    if emps:
+        out["warnings"].append({
+            "kind": "employees", "label": "未指定雇主公司", "items": [f"{r['name']}（{r['emp_no']}）" for r in emps],
+            "fix": "打开「财务中心 › 工资月 / Zeitkonto」，在「薪资方式」表里给这些员工选「雇主公司」并保存，再回到这里点「重新检查」。"
+                   "选好之前，他们不会进入任何一家公司的 LODAS / CSV，税务师那边也就不会给他们算工资。"})
+    if not finance:
+        return out
+    invoices = db.scalars(select(Invoice).where(
+        Invoice.entity_id.is_(None), Invoice.invoice_no.isnot(None), Invoice.document_type != "proforma",
+        Invoice.issue_date >= start, Invoice.issue_date <= end).order_by(Invoice.invoice_no)).all()
+    out["invoices"] = [{"id": i.id, "invoice_no": i.invoice_no, "customer_name": i.customer_name} for i in invoices]
+    if invoices:
+        out["warnings"].append({
+            "kind": "invoices", "label": "账单未指定开票公司", "items": [f"{i.invoice_no} {i.customer_name}" for i in invoices],
+            "fix": "已开具的账单不能再改开票公司（GoBD：开具后不可修改）。请和税务师确认这些账单属于哪家公司，由税务师在 DATEV 里手工记账（需确认）。"
+                   "以后新建账单时在「甲方账单 › 新建账单」里选「开票公司」。"})
+    docs = db.scalars(select(FinanceDocument).where(
+        FinanceDocument.entity_id.is_(None), FinanceDocument.status.in_(("recorded", "paid")),
+        FinanceDocument.document_date >= start, FinanceDocument.document_date <= end)
+        .order_by(FinanceDocument.document_date, FinanceDocument.id)).all()
+    out["finance_documents"] = [{"id": d.id, "document_no": d.document_no, "party_name": d.party_name} for d in docs]
+    if docs:
+        out["warnings"].append({
+            "kind": "finance_documents", "label": "费用与票据未指定所属公司", "items": [f"{d.document_no or d.id} {d.party_name}" for d in docs],
+            "fix": "已登记的凭证不能修改。请和税务师确认这些凭证属于哪家公司，由税务师在 DATEV 里手工记账（需确认）。"})
+    cash = db.execute(select(CashEntry.entry_no, CashBox.code).join(CashBox, CashBox.id == CashEntry.box_id).where(
+        CashBox.entity_id.is_(None), CashEntry.category != "document_receipt",
+        CashEntry.entry_date >= start, CashEntry.entry_date <= end).order_by(CashEntry.entry_no)).all()
+    out["cash_entries"] = [{"entry_no": no, "box": box} for no, box in cash]
+    if cash:
+        boxes = sorted({box for _, box in cash})
+        out["warnings"].append({
+            "kind": "cash_entries", "label": "现金箱未指定所属公司", "items": [no for no, _ in cash],
+            "fix": f"现金箱 {'、'.join(boxes)} 没有设置所属公司，它们的现金账不进任何一家公司的 Buchungsstapel。"
+                   "请管理员给现金箱设置所属公司（现金账页面暂时没有这个选项，需补充），本月这些记录请交税务师手工记账（需确认）。"})
+    package_entity = _datev_package_entities(db)
+    sups = []
+    for ss in db.scalars(select(SupplierSettlement).where(SupplierSettlement.status != "draft")).all():
+        p_start, p_end = _period(ss.period)
+        if start <= p_end and p_start <= end and _supplier_settlement_entity(db, ss, package_entity) is None:
+            sups.append(ss)
+    out["supplier_settlements"] = [{"id": ss.id, "settle_no": ss.settle_no, "supplier_name": ss.supplier_name} for ss in sups]
+    if sups:
+        out["warnings"].append({
+            "kind": "supplier_settlements", "label": "供应商结算单分不出公司", "items": [f"{ss.settle_no} {ss.supplier_name}" for ss in sups],
+            "fix": "这些结算单的工时没有记在客户合同的工作包上，或者同一个月给几家公司干活，系统判断不出由哪家公司付款。"
+                   "请和税务师确认归属后手工记账（需确认）；以后请把供应商人员的工时记到对应的工作包上。"})
+    return out
+
+
+@router.get("/datev/check")
+def datev_check(period: str = Query(...),
+                entity_id: Optional[int] = Query(None, description="只检查一家公司；不填 = 每家公司一块 + 未指定公司的记录"),
+                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _need(user, PAYROLL_ROLES)
+    from backend.models.group import LegalEntity
+    from backend.services.group import active_entities
+    s = settings_store.get_all()
+    start, end = _period(period)
+    rows_all, missing_all = _payroll_rows(db, period)
+    actives = active_entities(db)
+    multi = len(actives) > 1
+    if entity_id is not None or not multi:
+        scopes = [_datev_scope(db, entity_id)]
+    else:
+        scopes = [_datev_scope(db, e.id) for e in actives]
+    blocks = [_datev_check_block(db, s, sc, period, start, end, rows_all, missing_all) for sc in scopes]
+    out = {"period": period, "multi_entity": multi,
+           "entities": [_entity_brief(e) for e in db.scalars(select(LegalEntity).order_by(LegalEntity.id)).all()],
+           "blocks": blocks,
+           "unassigned": _datev_unassigned(db, start, end, rows_all, missing_all, user.role in FIN_ROLES) if multi else None,
+           "unverified_timesheets": _unverified_payroll_count(db, start, end)}
+    if len(blocks) == 1:  # one company (or none): the same fields as before at the top level
+        out.update({k: blocks[0][k] for k in ("payroll_employees", "missing_pnr", "settings_missing", "lodas_missing",
+                                              "bookings", "company_missing")})
+    return out
 
 
 @router.get("/datev/lodas")
-def datev_lodas(period: str = Query(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """DATEV LODAS ASCII 工资录入数据（无 DATEV 人员编号的员工不导出，见 /datev/check）。"""
+def datev_lodas(period: str = Query(...),
+                entity_id: Optional[int] = Query(None, description="集团公司（多家公司时必填：每家公司一个 DATEV Mandant）"),
+                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """DATEV LODAS ASCII 工资录入数据，按雇主公司（Mandant）分别导出（无 DATEV 人员编号的员工不导出，见 /datev/check）。"""
     _need(user, PAYROLL_ROLES)
-    s = settings_store.get_all()
-    if not (s.get("datev_berater_nr") and s.get("datev_mandant_nr") and s.get("lodas_la_hours")):
-        raise HTTPException(400, "请先在系统设置中填写 DATEV Berater/Mandant 与 LODAS Lohnart（至少工时）")
-    rows, _ = _payroll_rows(db, period)
-    return _file(lodas_ascii(s, period, rows), f"LODAS_{period}.txt", "text/plain; charset=windows-1252")
+    scope = _datev_scope(db, entity_id)
+    s = _datev_settings(scope)
+    if not (s.get("datev_berater_nr") and s.get("lodas_la_hours")):
+        raise HTTPException(400, "请先在系统设置中填写 DATEV Beraternummer 与 LODAS Lohnart（至少工时）")
+    _datev_require_mandant(scope)
+    rows, _ = _payroll_rows(db, period, scope)
+    return _file(lodas_ascii(s, period, rows), _datev_filename("LODAS", scope, f"{period}.txt"), "text/plain; charset=windows-1252")
 
 
 @router.get("/datev/lohn-csv")
-def payroll_csv(period: str = Query(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """通用工资录入 CSV（DATEV Lohn und Gehalt / 其他工资软件 / 税务师手工录入）。"""
+def payroll_csv(period: str = Query(...),
+                entity_id: Optional[int] = Query(None, description="集团公司（多家公司时必填）"),
+                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """通用工资录入 CSV（DATEV Lohn und Gehalt / 其他工资软件 / 税务师手工录入），按雇主公司分别导出。"""
     _need(user, PAYROLL_ROLES)
-    rows, missing = _payroll_rows(db, period)
+    scope = _datev_scope(db, entity_id)
+    rows, missing = _payroll_rows(db, period, scope)
     buf = io.StringIO()
     buf.write("﻿")
     w = csv.writer(buf, delimiter=";")
@@ -2500,7 +2715,7 @@ def payroll_csv(period: str = Query(...), user: User = Depends(get_current_user)
     for r in rows + missing:
         w.writerow([r["pnr"] or "", r["emp_no"], r["name"], period, *[f"{r[k]:.2f}".replace(".", ",") for k in
                     ("hours", "piece", "bonus", "sfn_free", "sfn_sv", "deduction", "gross")], r["kostenstelle"]])
-    return _file(buf.getvalue().encode("utf-8"), f"Lohnvorerfassung_{period}.csv", "text/csv; charset=utf-8")
+    return _file(buf.getvalue().encode("utf-8"), _datev_filename("Lohnvorerfassung", scope, f"{period}.csv"), "text/csv; charset=utf-8")
 
 
 @router.get("/tax/ustva")
