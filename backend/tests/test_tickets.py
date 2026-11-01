@@ -101,6 +101,18 @@ class TicketTests(unittest.TestCase):
         self.assertIn("bug", m["kinds"])
         self.assertTrue(R.meta(self.admin, self.db)["is_handler"])
 
+    def test_assignee_match_is_exact_not_a_like_pattern(self):
+        it_a = User(username="it_a", password_hash="x", display_name="IT A", role="admin")   # _ is a LIKE wildcard
+        it_dash = User(username="it-a", password_hash="x", display_name="IT dash", role="admin")
+        it_pct = User(username="it%", password_hash="x", display_name="IT pct", role="admin")
+        self.db.add_all([it_a, it_dash, it_pct])
+        self.db.commit()
+        t = self._create()
+        R.update(t["id"], R.UpdateIn(assignees=["it-a", "it"]), self.admin, self.db)
+        self.assertEqual([x["id"] for x in R.list_tickets("mine", None, None, None, 300, it_dash, self.db)], [t["id"]])
+        self.assertEqual(R.list_tickets("mine", None, None, None, 300, it_a, self.db), [])
+        self.assertEqual(R.list_tickets("mine", None, None, None, 300, it_pct, self.db), [])
+
     def test_assignees_list_notifies_each_and_shows_in_their_mine_tab(self):
         it2 = User(username="it2", password_hash="x", display_name="IT 二", role="admin")
         self.db.add(it2)

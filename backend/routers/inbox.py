@@ -71,7 +71,7 @@ def _flows_mine(db: Session, user: User) -> dict:
         AdminWorkflowRequest.status.not_in(["completed", "rejected", "returned"]),
         or_(AdminWorkflowRequest.current_owner_role == user.role,
             AdminWorkflowRequest.current_owner_username == user.username,
-            AdminWorkflowRequest.handlers_json.like(f"%{json.dumps(user.username)}%")),
+            AdminWorkflowRequest.handlers_json.like("%" + json.dumps(user.username).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", escape="\\")),
     ).order_by(AdminWorkflowRequest.updated_at.desc()).limit(300)
     rows = [r for r in db.scalars(stmt).all() if F._flow_can_view(r, user, db) and F._allowed_actions(r, user)]
     today = business_date()

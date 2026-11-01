@@ -25,6 +25,8 @@ ROLE_LABELS = {
     "team_leader": "驻仓组长",
 }
 EXCLUDED_ROLES = {"worker", "client"}
+OUTSIDE_ROLES = EXCLUDED_ROLES | {"sup"}          # may not read the staff directory at all
+DISPATCH_ROLES = {"admin", "hr", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager", "team_leader"}
 MAX_ROWS = 500
 
 
@@ -75,8 +77,10 @@ def list_users(roles: Optional[str] = Query(None, max_length=400), q: Optional[s
                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Active colleagues to pick from: ?roles=a,b narrows by role, ?q= searches name / username,
     workers and clients only with include_workers=1. Ordered by name, at most 500."""
-    if user.role in EXCLUDED_ROLES:
+    if user.role in OUTSIDE_ROLES:
         raise HTTPException(403, "当前账号不能查看同事通讯录")
+    if include_workers and user.role not in DISPATCH_ROLES:
+        include_workers = 0
     stmt = select(User).where(User.is_active.is_(True))
     wanted = [r.strip() for r in (roles or "").split(",") if r.strip()]
     if wanted:

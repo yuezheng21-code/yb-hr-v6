@@ -240,6 +240,7 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "live_issues", "employee_id", "INTEGER")
         # admin_workflow_requests.handlers_json — the named people of the current stage (JSON list of usernames)
         _add_column_if_missing(conn, "admin_workflow_requests", "handlers_json", "TEXT DEFAULT '[]'")
+        _add_column_if_missing(conn, "wms_instances", "ingest_source_id", "INTEGER")
         # employees.badge_* — printed badge (QR with a random, replaceable code)
         _add_column_if_missing(conn, "employees", "badge_code", "VARCHAR(24)")
         _add_column_if_missing(conn, "employees", "badge_issued_at", "TIMESTAMP")

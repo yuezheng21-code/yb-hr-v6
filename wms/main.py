@@ -11,6 +11,7 @@ import io
 import json
 import math
 import os
+import re
 import secrets
 import uuid
 from contextlib import asynccontextmanager
@@ -855,8 +856,12 @@ def decrypt_key(value: str) -> str:
 
 
 # ── 对接 HR 系统: per-warehouse values pasted from the pairing code, env values as the fallback ──
+_LOCALHOST_URL = re.compile(r"^http://localhost(:\d+)?(/|$)")
+
+
 def _valid_hr_url(url: str) -> bool:
-    return url.startswith("https://") or url.startswith("http://localhost")
+    """https anywhere; plain http only for a real localhost (not localhost.example.com)."""
+    return url.startswith("https://") or bool(_LOCALHOST_URL.match(url))
 
 
 def hr_base_url(tenant: Optional["Tenant"]) -> str:
@@ -890,9 +895,13 @@ def decode_pairing_code(code: str) -> dict:
         raise HTTPException(422, "对接码缺少仓库代码或推送密钥：请在 HR 里重新生成")
     if len(sso_secret) < 32:
         raise HTTPException(422, "对接码里的单点登录密钥太短：请在 HR 里重新生成")
-    return {"hr_url": hr_url, "tenant_slug": str(data.get("tenant_slug") or "").strip().lower(), "warehouse_code": warehouse_code,
-            "instance_name": str(data.get("instance_name") or ""), "ingest_key": ingest_key, "sso_secret": sso_secret,
-            "issued_at": str(data.get("issued_at") or "")}
+    tenant_slug = str(data.get("tenant_slug") or "").strip().lower()
+    instance_name = str(data.get("instance_name") or "").strip()
+    if len(hr_url) > 300 or len(warehouse_code) > 80 or len(tenant_slug) > 80 or len(instance_name) > 160 or len(ingest_key) > 200 or len(sso_secret) > 200:
+        raise HTTPException(422, "对接码里的字段过长，不像是 HR 生成的：请在 HR 里重新生成")
+    return {"hr_url": hr_url, "tenant_slug": tenant_slug, "warehouse_code": warehouse_code,
+            "instance_name": instance_name, "ingest_key": ingest_key, "sso_secret": sso_secret,
+            "issued_at": str(data.get("issued_at") or "")[:40]}
 
 
 def hr_ping(hr_url: str, ingest_key: str) -> dict:

@@ -50,10 +50,19 @@ class DirectoryTests(unittest.TestCase):
         self.assertEqual([r["username"] for r in R.list_users("worker", None, 1, self.admin, self.db)], ["w1"])
 
     def test_workers_and_clients_cannot_read(self):
-        for who in (self.worker, self.client):
+        sup = User(username="sup1", password_hash="x", display_name="劳务供应商", role="sup")
+        self.db.add(sup)
+        self.db.commit()
+        for who in (self.worker, self.client, sup):   # outside parties: workers, client logins, labour suppliers
             with self.assertRaises(HTTPException) as denied:
                 R.list_users(None, None, 0, who, self.db)
             self.assertEqual(denied.exception.status_code, 403)
+        # the worker / client listing is for the roles that dispatch people; others get the staff list only
+        fin = User(username="fin9", password_hash="x", display_name="财务", role="fin")
+        self.db.add(fin)
+        self.db.commit()
+        self.assertFalse(any(p["role"] in ("worker", "client") for p in R.list_users(None, None, 1, fin, self.db)))
+        self.assertTrue(any(p["role"] == "worker" for p in R.list_users(None, None, 1, self.admin, self.db)))
 
     def test_load_people_validates_existence_activity_and_role(self):
         people = R.load_people(self.db, ["fin1", "adm"], roles={"fin", "admin"}, role_hint="财务")

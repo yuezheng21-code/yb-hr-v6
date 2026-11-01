@@ -112,7 +112,9 @@ def test_status_before_pairing_and_env_fallback(monkeypatch):
 def test_bad_codes_are_422_with_a_reason():
     for code, hint in ((" this is not base64 at all !!! ???? ", "不完整"), (make_code(v=2), "版本"), (make_code(hr_url="http://hr.example.com"), "https"),
                        (make_code(ingest_key="short"), "推送密钥"), (make_code(sso_secret="short"), "单点登录"),
-                       (make_code(tenant_slug="another-wh"), "another-wh")):
+                       (make_code(tenant_slug="another-wh"), "another-wh"),
+                       (make_code(warehouse_code="W" * 81), "过长"), (make_code(hr_url="https://hr.example.com/" + "a" * 300), "过长"),
+                       (make_code(hr_url="http://localhost.attacker.example/x"), "https")):
         r = client.put("/api/v1/settings/hr-link", headers=H["admin"], json={"code": code})
         assert r.status_code == 422, (code, r.text)
         assert hint in r.json()["detail"], (hint, r.json()["detail"])

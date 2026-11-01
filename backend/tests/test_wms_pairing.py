@@ -95,6 +95,40 @@ class WmsPairingTests(unittest.TestCase):
         self.assertEqual(wms_sso.decrypt_secret(self.db.get(WmsInstance, self.inst["id"]).secret_cipher), second["sso_secret"])
         self.assertEqual(self.db.scalar(select(IngestSource)).key_prefix, second["ingest_key"][:10])
 
+    def test_rename_or_duplicate_name_keeps_one_source_per_instance(self):
+        first = decode(wl.pairing_code(self.inst["id"], fake_request(), self.admin, self.db)["code"])
+        inst = self.db.get(WmsInstance, self.inst["id"])
+        body = wl.InstanceIn(name="Kunde A (Essen)", warehouse_code=inst.warehouse_code, base_url=inst.base_url, tenant_slug=inst.tenant_slug, active=True)
+        wl.update_instance(inst.id, body, self.admin, self.db)
+        renamed = decode(wl.pairing_code(self.inst["id"], fake_request(), self.admin, self.db)["code"])
+        self.assertEqual(len(self.db.scalars(select(IngestSource)).all()), 1)             # renamed: same source, renamed
+        self.assertEqual(self.db.scalar(select(IngestSource)).name, "WMS · Kunde A (Essen)")
+        with self.assertRaises(HTTPException):                                            # the old key is really dead
+            operations.authenticate_source(self.db, first["ingest_key"], "ops:write")
+        operations.authenticate_source(self.db, renamed["ingest_key"], "ops:write")
+        # a second instance with the same name gets its own source, and does not steal the first one
+        other = wl.create_instance(wl.InstanceIn(name="Kunde A (Essen)", warehouse_code=inst.warehouse_code, base_url="https://wms2.example.com",
+                                                 tenant_slug="kunde-a-2", secret="x" * 40, active=True), self.admin, self.db)
+        third = decode(wl.pairing_code(other["id"], fake_request(), self.admin, self.db)["code"])
+        self.assertEqual(len(self.db.scalars(select(IngestSource)).all()), 2)
+        operations.authenticate_source(self.db, renamed["ingest_key"], "ops:write")      # first instance still works
+        operations.authenticate_source(self.db, third["ingest_key"], "ops:write")
+        # deactivating the instance disables its pushes
+        wl.update_instance(other["id"], wl.InstanceIn(name="Kunde A (Essen)", warehouse_code=inst.warehouse_code, base_url="https://wms2.example.com",
+                                                      tenant_slug="kunde-a-2", active=False), self.admin, self.db)
+        with self.assertRaises(HTTPException):
+            operations.authenticate_source(self.db, third["ingest_key"], "ops:write")
+        # an instance paired before the id binding existed adopts its old source (same name + warehouse, not bound elsewhere)
+        legacy = wl.create_instance(wl.InstanceIn(name="Alt", warehouse_code=inst.warehouse_code, base_url="https://wms3.example.com",
+                                                  tenant_slug="alt", secret="y" * 40, active=True), self.admin, self.db)
+        self.db.add(IngestSource(name="WMS · Alt", system="generic", key_prefix="old", key_hash="old", default_warehouse=inst.warehouse_code, total_received=0))
+        self.db.commit()
+        wl.pairing_code(legacy["id"], fake_request(), self.admin, self.db)
+        self.assertEqual(len(self.db.scalars(select(IngestSource).where(IngestSource.name == "WMS · Alt")).all()), 1)
+        self.assertEqual(self.db.get(WmsInstance, legacy["id"]).ingest_source_id, self.db.scalar(select(IngestSource.id).where(IngestSource.name == "WMS · Alt")))
+        self.assertFalse(wl._public_url_ok("http://localhost.attacker.example/x"))
+        self.assertTrue(wl._public_url_ok("http://localhost:8819") and wl._public_url_ok("https://hr.example.com"))
+
     def test_hr_url_sources_and_guards(self):
         with mock.patch.dict(os.environ, {"PUBLIC_URL": "https://hr.yuanbo.example/"}):
             self.assertEqual(decode(wl.pairing_code(self.inst["id"], fake_request(host="internal", scheme="http"), self.admin, self.db)["code"])["hr_url"],

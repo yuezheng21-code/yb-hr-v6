@@ -516,7 +516,7 @@ def list_workflow_requests(
             AdminWorkflowRequest.requested_by == user.username,
             AdminWorkflowRequest.current_owner_role == user.role,
             AdminWorkflowRequest.current_owner_username == user.username,
-            AdminWorkflowRequest.handlers_json.like(f"%{json.dumps(user.username)}%"),
+            AdminWorkflowRequest.handlers_json.like("%" + json.dumps(user.username).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", escape="\\"),
         ))
     if status:
         stmt = stmt.where(AdminWorkflowRequest.status == status)

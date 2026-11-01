@@ -63,7 +63,7 @@ class InstanceIn(BaseModel):
 
 
 def _apply(db: Session, inst: WmsInstance, body: InstanceIn) -> None:
-    if not re.match(r"^https://[^\s/]+", body.base_url) and not body.base_url.startswith("http://localhost"):
+    if not _public_url_ok(body.base_url):
         raise HTTPException(400, "WMS 地址须为 https://…")
     if body.warehouse_code and not db.scalar(select(Warehouse.code).where(Warehouse.code == body.warehouse_code.strip().upper())):
         raise HTTPException(400, "仓库代码不存在")
@@ -72,6 +72,10 @@ def _apply(db: Session, inst: WmsInstance, body: InstanceIn) -> None:
     inst.active, inst.notes = body.active, body.notes
     if body.secret:
         inst.secret_cipher = encrypt_secret(body.secret.strip())
+    if inst.ingest_source_id:
+        src = db.get(IngestSource, inst.ingest_source_id)
+        if src is not None:
+            src.enabled = body.active
 
 
 @router.post("/instances", status_code=201)
@@ -146,6 +150,13 @@ def set_access(inst_id: int, user_id: int, body: LinkIn, user: User = Depends(ge
 
 
 PAIRING_SCOPES = ["ops:write", "containers:write"]
+_LOCALHOST = re.compile(r"^http://localhost(:\d+)?(/|$)")
+
+
+def _public_url_ok(url: str) -> bool:
+    """https anywhere, plain http only for a real localhost (not localhost.example.com)."""
+    url = (url or "").strip()
+    return bool(re.match(r"^https://[^\s/]+", url) or _LOCALHOST.match(url))
 
 
 def _hr_url(request: Optional[Request]) -> str:
@@ -157,19 +168,25 @@ def _hr_url(request: Optional[Request]) -> str:
         if proto == "https" and url.startswith("http://"):  # behind the platform's TLS proxy
             url = "https://" + url[len("http://"):]
     url = url.strip().rstrip("/")
-    if not (re.match(r"^https://[^\s/]+", url) or url.startswith("http://localhost")):
+    if not _public_url_ok(url):
         raise HTTPException(422, "无法确定本系统的对外地址（须为 https://…）：请在服务器环境变量 PUBLIC_URL 里填写本系统的网址，再生成对接码")
     return url
 
 
 def _pairing_source(db: Session, inst: WmsInstance) -> IngestSource:
-    """The ingest source this WMS pushes with: one per instance, named after it, bound to its warehouse."""
+    """The ingest source this WMS pushes with: one per instance, bound by id (renaming the instance or giving two
+    instances the same name must neither leave an old key valid nor rebind another instance's source)."""
     name = f"WMS · {inst.name}"[:100]
-    src = db.scalar(select(IngestSource).where(IngestSource.name == name))
+    src = db.get(IngestSource, inst.ingest_source_id) if inst.ingest_source_id else None
+    if src is None:  # an instance paired before the id binding existed: adopt its source instead of leaving it enabled beside a new one
+        src = db.scalar(select(IngestSource).where(IngestSource.name == name, IngestSource.default_warehouse == inst.warehouse_code,
+                                                   IngestSource.id.not_in(select(WmsInstance.ingest_source_id).where(WmsInstance.ingest_source_id.is_not(None)))))
     if src is None:
         src = IngestSource(name=name, system="generic", key_prefix="", key_hash="", total_received=0)
         db.add(src)
-    src.system, src.default_warehouse, src.default_client = "generic", inst.warehouse_code, None
+        db.flush()
+    inst.ingest_source_id = src.id
+    src.name, src.system, src.default_warehouse, src.default_client = name, "generic", inst.warehouse_code, None
     src.scopes, src.enabled, src.auto_confirm = _scopes_str(PAIRING_SCOPES), True, False
     return src
 

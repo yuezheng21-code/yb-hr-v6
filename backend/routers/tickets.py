@@ -41,10 +41,15 @@ def _assignees(t: Ticket) -> list[str]:
     return [a.strip() for a in (t.assignee or "").split(",") if a.strip()]
 
 
+def _like_escape(value: str) -> str:
+    """Usernames may contain _ (a one-character wildcard in LIKE); escape so it_a never matches it-a."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _assigned_to_me(username: str):
     """SQL filter: I am one of the comma-joined assignees (exact element match, not a substring)."""
-    col = Ticket.assignee
-    return or_(col == username, col.like(f"{username},%"), col.like(f"%,{username}"), col.like(f"%,{username},%"))
+    col, u = Ticket.assignee, _like_escape(username)
+    return or_(col == username, col.like(f"{u},%", escape="\\"), col.like(f"%,{u}", escape="\\"), col.like(f"%,{u},%", escape="\\"))
 
 
 def _dict(t: Ticket, votes_by_me: bool = False) -> dict:
