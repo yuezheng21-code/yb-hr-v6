@@ -67,25 +67,33 @@ def _team_filter(db: Session, user: User):
     return (lambda job: job.work_package_id in scope["packages"]), (lambda employee_id: employee_id in scope["employee_ids"])
 
 
-def placement(db: Session, employee_id: int, package_id: Optional[int]):
-    """The person's current placement (驻场编制) on this work package, or None."""
+def placement(db: Session, employee_id: int, package_id: Optional[int], day: Optional[date] = None):
+    """The person's current placement (驻场编制) on this work package, or None. With `day`, the placement on that past
+    day (a placement completed since still counts for work done while it ran)."""
     from backend.models.domain import WorkAssignment
     if not package_id:
         return None
-    today = datetime.now(OPERATIONAL_TIMEZONE).date()
+    states = ["planned", "active"] if day is None else ["planned", "active", "completed"]
+    day = day or datetime.now(OPERATIONAL_TIMEZONE).date()
     return db.scalar(select(WorkAssignment).where(
         WorkAssignment.employee_id == employee_id, WorkAssignment.work_package_id == package_id,
-        WorkAssignment.status.in_(["planned", "active"]), WorkAssignment.effective_from <= today,
-        (WorkAssignment.effective_until.is_(None)) | (WorkAssignment.effective_until >= today)).order_by(WorkAssignment.id.desc()))
+        WorkAssignment.status.in_(states), WorkAssignment.effective_from <= day,
+        (WorkAssignment.effective_until.is_(None)) | (WorkAssignment.effective_until >= day)).order_by(WorkAssignment.id.desc()))
 
 
-def _require_placed(db: Session, people, package_id: Optional[int]) -> None:
+def _require_placed(db: Session, people, package_id: Optional[int], day: Optional[date] = None) -> None:
     """Work under a client contract is done by the people placed on it (AÜG and Werkvertrag must not mix)."""
     if not package_id:
         return
-    missing = [e.name for e in people if placement(db, e.id, package_id) is None]
+    missing = [e.name for e in people if placement(db, e.id, package_id, day) is None]
     if missing:
         raise HTTPException(400, f"{'、'.join(missing)} 没有派驻到这个任务的工作包，请先在「驻场编制」里派驻")
+
+
+def _job_people(db: Session, job: WorkJob) -> list[Employee]:
+    """Everyone on the job (assigned, picked it themselves or recorded by the leader)."""
+    return list(db.scalars(select(Employee).join(WorkJobMember, WorkJobMember.employee_id == Employee.id)
+                           .where(WorkJobMember.job_id == job.id).order_by(Employee.id)).all())
 
 
 def _employees_for(db: Session, warehouse_code: str, ids: list[int], user: Optional[User] = None,
@@ -167,14 +175,15 @@ def _package_for_job(db: Session, user: User, code: str, package_id: Optional[in
 
 @router.get("/packages")
 def site_packages(warehouse_code: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Work packages done at this site (a team leader: only theirs), to tie a job to its client contract."""
+    """Work packages done at this site (a team leader: only theirs), to tie a job to its client contract: active and
+    paused ones (a draft counts for no SLA month, so a job on it would count for nobody)."""
     from backend.models.domain import WorkPackage
     _dispatcher(user)
     code = require_site_scope(db, user, warehouse_code)
     scope = team_leader_scope(db, user)
     rows = db.scalars(select(WorkPackage).where(func.upper(WorkPackage.warehouse_code) == code).order_by(WorkPackage.package_no)).all()
     return [{"id": p.id, "package_no": p.package_no, "name": p.name} for p in rows
-            if (scope is None or p.id in scope["packages"]) and p.status not in ("completed", "cancelled")]
+            if (scope is None or p.id in scope["packages"]) and p.status in ("active", "paused")]
 
 
 @router.post("", status_code=201)
@@ -291,7 +300,38 @@ def _complete(db: Session, job: WorkJob, user: Optional[User], actor: Optional[s
     db.flush()
     actor = actor or _actor(user)
     job.status, job.finished_at, job.finished_by = "done", now, actor
+    _relink_auto(db, job, user, actor)
     _write_logs(db, job, user, actor)
+
+
+def _relink_auto(db: Session, job: WorkJob, user: Optional[User], actor: str) -> None:
+    """A package picked at ingest (package_auto) is the one valid on the day the job was pushed, but the SLA month counts
+    the job on the day it finishes. When that package does not count on the finish day (e.g. the contract year rolled
+    over), pick again for the finish day by the ingest rule — the same customer's one package valid then, else none
+    (unlinked: the report counts it for the site's only package, or lists it) — so the job never counts for nobody.
+    The link stays when someone on the job is not placed on the new package (AÜG separation); the SLA report then lists
+    the job for the site manager. A link made by hand is never moved."""
+    from backend.models.audit_log import AuditLog
+    from backend.models.domain import WorkPackage
+    from backend.models.finance import Customer
+    from backend.services.sla_report import job_day, package_counts_on
+    old = db.get(WorkPackage, job.work_package_id) if job.package_auto and job.work_package_id else None
+    day = job_day(job)
+    if old is None or package_counts_on(old, day):
+        return
+    customer = db.get(Customer, old.customer_id)
+    new_id = _ingest_package(db, job.warehouse_code, customer.name if customer else None, day)
+    new = db.get(WorkPackage, new_id) if new_id else None
+    unplaced = [e.name for e in _job_people(db, job) if new and placement(db, e.id, new.id, day) is None]
+    if unplaced:
+        detail = (f"{job.job_no}：推送那天自动挂的工作包 {old.package_no} 在完成那天（{day:%d.%m.%Y}）不生效；"
+                  f"{'、'.join(unplaced)} 没有派驻到 {new.package_no}，没有自动改挂，请在「现场派工」更正")
+    else:
+        job.work_package_id, job.package_auto = new_id, new_id is not None
+        detail = (f"{job.job_no}：工作包 {old.package_no} → {new.package_no if new else '—'}（推送那天自动挂的工作包在完成那天"
+                  f"（{day:%d.%m.%Y}）不生效，按完成那天重新选）")
+    db.add(AuditLog(username=user.username if user else "system", user_display=actor, target_table="work_jobs",
+                    action="work_job_auto_relink_skipped" if unplaced else "work_job_auto_relinked", target_id=str(job.id), detail=detail))
 
 
 def _job_logs(db: Session, job: WorkJob) -> list[OperationLog]:
@@ -387,20 +427,24 @@ class CorrectIn(BaseModel):
 
 
 def _package_for_fix(db: Session, user: User, job: WorkJob, package_id: int) -> int:
-    """The package a job is linked to later (更正): at the job's site, valid on the job's day (the SLA month counts
-    it there), not cancelled; a team leader only one of theirs."""
+    """The package a job is linked to later (更正): at the job's site, one the SLA month counts on the job's day
+    (active / paused / completed and valid that day — never a draft or a cancelled one, the job would count for
+    nobody), everyone on the job placed on it that day (as create / assign require); a team leader only one of theirs."""
     from backend.models.domain import WorkPackage
+    from backend.services.sla_report import COUNTED_STATUSES, job_day, package_counts_on
     package = db.get(WorkPackage, package_id)
     if package is None or (package.warehouse_code or "").upper() != (job.warehouse_code or "").upper():
         raise HTTPException(400, "工作包不存在或不在这个仓库")
-    if package.status == "cancelled":
-        raise HTTPException(409, "这个工作包已取消")
-    day = (job.finished_at or job.started_at or job.created_at).replace(tzinfo=timezone.utc).astimezone(OPERATIONAL_TIMEZONE).date()
-    if package.effective_from > day or (package.effective_until is not None and package.effective_until < day):
+    if package.status not in COUNTED_STATUSES:
+        raise HTTPException(409, f"工作包 {package.package_no} 还是草稿：先在「客户合同与工作包」启用，再挂任务" if package.status == "draft"
+                            else f"工作包 {package.package_no} 已取消，不能再挂任务")
+    day = job_day(job)
+    if not package_counts_on(package, day):
         raise HTTPException(400, f"工作包 {package.package_no} 在任务那天（{day:%d.%m.%Y}）不生效")
     scope = team_leader_scope(db, user)
     if scope is not None and package.id not in scope["packages"]:
         raise HTTPException(403, "这个工作包不是你负责的")
+    _require_placed(db, _job_people(db, job), package.id, day)
     return package.id
 
 
@@ -425,7 +469,7 @@ def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_u
     if body.work_package_id is not None and body.work_package_id != job.work_package_id:
         from backend.models.domain import WorkPackage
         old = db.get(WorkPackage, job.work_package_id) if job.work_package_id else None
-        job.work_package_id = _package_for_fix(db, user, job, body.work_package_id)
+        job.work_package_id, job.package_auto = _package_for_fix(db, user, job, body.work_package_id), False   # by hand
         changes.append(f"工作包 {old.package_no if old else '—'} → {db.get(WorkPackage, job.work_package_id).package_no}")
     for fix in body.sessions:
         s = db.get(WorkSession, fix.id)
@@ -486,16 +530,20 @@ class ExternalJobIn(BaseModel):
 
 
 def _ingest_package(db: Session, code: str, client: Optional[str], day: date) -> Optional[int]:
-    """The package a pushed job belongs to: the warehouse's one active package (of the client, when the source or the
-    operation type names one) valid on the day, else None and the site manager links it in 现场派工 (更正). A paused
-    package valid that day makes it ambiguous too (it can still take jobs): a job on the wrong package would leave the
-    other package's volume short and over-bill its minimum-volume shortfall."""
+    """The package a pushed job belongs to, at a site with several packages valid on the day: the client's one active
+    package (the source or the operation type names the client), else None and the site manager links it in 现场派工
+    (更正). A paused package valid that day makes it ambiguous too (it can still take jobs): a job on the wrong package
+    would leave the other package's volume short and over-bill its minimum-volume shortfall. At a site with one package
+    nothing is linked: the SLA month counts unlinked jobs for it anyway, and a link would lock the job to the people
+    placed on the package (驻场编制), shutting out site staff the warehouse assigns without a placement."""
     from backend.models.domain import WorkPackage
     from backend.models.finance import Customer
     rows = [p for p in db.scalars(select(WorkPackage).where(func.upper(WorkPackage.warehouse_code) == code,
                                                             WorkPackage.status.in_(("active", "paused")),
                                                             WorkPackage.effective_from <= day)).all()
             if p.effective_until is None or p.effective_until >= day]
+    if len(rows) < 2:
+        return None
     wanted = (client or "").strip().lower()
     if wanted:   # same name rule as the SLA report's package for a client
         customer_name = lambda p: ((c.name or "").strip().lower() if (c := db.get(Customer, p.customer_id)) else "")  # noqa: E731
@@ -529,9 +577,10 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
         if job is None:
             if item.status != "open":
                 continue  # finished before HR ever saw it: nothing to schedule
+            package_id = _ingest_package(db, code, (op.client if op else None) or src.default_client, today)
             job = WorkJob(job_no=f"JOB-{secrets.token_hex(4).upper()}", warehouse_code=code, source="wms",
                           external_ref=item.external_ref, status="open", created_by=actor,
-                          work_package_id=_ingest_package(db, code, (op.client if op else None) or src.default_client, today))
+                          work_package_id=package_id, package_auto=package_id is not None)
             db.add(job)
             created += 1
         elif job.warehouse_code != code:

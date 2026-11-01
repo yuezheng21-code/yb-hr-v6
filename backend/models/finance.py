@@ -159,6 +159,8 @@ class FinanceDocument(Base):
     party_email: Mapped[Optional[str]] = mapped_column(String(120))
     employee_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True, index=True)
     related_invoice_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("invoices.id"), nullable=True, index=True)
+    # 更正凭证: the recorded voucher this one corrects (recorded vouchers are locked; a correction is a voucher of its own)
+    corrects_document_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("finance_documents.id"), nullable=True, index=True)
     source_doc_no: Mapped[Optional[str]] = mapped_column(String(100))
     document_date: Mapped[date] = mapped_column(Date, nullable=False)
     service_from: Mapped[Optional[date]] = mapped_column(Date, nullable=True)

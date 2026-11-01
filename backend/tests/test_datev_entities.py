@@ -555,6 +555,58 @@ class StornoEntityTests(DatevFixture):
         self.assertEqual(self.db.get(Invoice, old.id).invoice_no, "RE-2026-00010")  # number is never rewritten (GoBD)
         self.assertIn("RE-2026-00010", self.body(self.buchungsstapel(self.a.id)))
 
+    def test_backfill_lists_the_moved_stornos_in_one_audit_row(self):
+        """r7c: the moved stornos join that company's Buchungsstapel — a month already delivered would book them twice on
+        a re-export, so the startup backfill leaves one AuditLog row naming them (and none when it moved nothing)."""
+        from backend import database
+        from backend.models.audit_log import AuditLog
+        orig = self.original()
+        for no in ("RE-2026-00010", "RE-2026-00011"):
+            self.db.add(Invoice(kind="storno", cancels_id=orig.id, document_type="service_invoice", customer_id=self.customer.id,
+                                customer_name=self.customer.name, invoice_no=no, issue_date=date(2026, 10, 31),
+                                period_from=date(2026, 10, 1), period_to=date(2026, 10, 31),
+                                status="issued", net=-100, vat=0, gross=-100, tax_treatment="domestic_standard"))
+        self.db.commit()
+        with self.engine.begin() as conn:
+            self.assertEqual(database._backfill_storno_entities(conn), 2)
+        with self.engine.begin() as conn:
+            self.assertEqual(database._backfill_storno_entities(conn), 0)
+        rows = self.db.query(AuditLog).filter_by(action="storno_entity_backfill").all()
+        self.assertEqual(len(rows), 1)  # one row for the run that moved them, none for the run that moved nothing
+        self.assertEqual((rows[0].username, rows[0].target_table), ("system", "invoices"))
+        for text in ("RE-2026-00010", "RE-2026-00011", "YUANBO", "税务师"):
+            self.assertIn(text, rows[0].detail)
+        self.assertIsNotNone(rows[0].created_at)
+
+    def test_check_lists_stornos_that_are_not_the_exact_negative_of_their_original(self):
+        """r7c: stornos of final invoices issued before the advance deduction was reversed correctly carry it double-negated
+        (-4000 instead of -2000): the DATEV check names them for the tax adviser; a correct storno is not listed."""
+        orig = self.original()
+        good = Invoice(kind="storno", cancels_id=orig.id, entity_id=self.a.id, document_type="service_invoice",
+                       customer_id=self.customer.id, customer_name=self.customer.name, invoice_no="YB-RE-2026-00002",
+                       issue_date=date(2026, 10, 31), period_from=date(2026, 10, 1), period_to=date(2026, 10, 31),
+                       status="issued", net=-100, vat=0, gross=-100, tax_treatment="domestic_standard")
+        final = Invoice(kind="invoice", document_type="final_invoice", customer_id=self.customer.id, entity_id=self.a.id,
+                        customer_name=self.customer.name, invoice_no="YB-RE-2026-00003", issue_date=date(2026, 10, 20),
+                        period_from=date(2026, 10, 1), period_to=date(2026, 10, 31), status="cancelled",
+                        net=2000, vat=380, gross=2380, tax_treatment="domestic_standard")
+        self.db.add_all([good, final])
+        self.db.flush()
+        bad = Invoice(kind="storno", cancels_id=final.id, entity_id=self.a.id, document_type="final_invoice",
+                      customer_id=self.customer.id, customer_name=self.customer.name, invoice_no="YB-RE-2026-00004",
+                      issue_date=date(2026, 10, 31), period_from=date(2026, 10, 1), period_to=date(2026, 10, 31),
+                      status="issued", net=-4000, vat=-760, gross=-4760, tax_treatment="domestic_standard")
+        self.db.add(bad)
+        self.db.commit()
+        blocks = {b["entity"]["code"]: b for b in F.datev_check(PERIOD, None, self.fin, self.db)["blocks"]}
+        warn = blocks["YUANBO"]["warnings"]
+        self.assertEqual([w["label"] for w in warn], ["冲红金额与原发票不符，请交税务师核对"])
+        self.assertEqual(len(warn[0]["items"]), 1)
+        self.assertIn("YB-RE-2026-00004", warn[0]["items"][0])
+        self.assertIn("YB-RE-2026-00003", warn[0]["items"][0])
+        self.assertEqual(blocks["RENTAL579"]["warnings"], [])  # another company's block does not list it
+        self.assertEqual(F.datev_check("2026-11", None, self.fin, self.db)["blocks"][0]["warnings"], [])  # nor another month
+
 
 class CashCompanyTests(DatevFixture):
     """Each company's cash book holds only its own payments (§ 238 Abs. 1 HGB, § 146 Abs. 1 AO): a voucher is paid from
@@ -645,6 +697,39 @@ class CashCompanyTests(DatevFixture):
         self.db.rollback()
         F.mark_finance_document_paid(doc.id, date(2026, 10, 20), self.box_u.id, self.fin, self.db)
         self.assertEqual([e.box_id for e in self.entries(doc)], [self.box_u.id])
+
+    def test_the_new_cash_box_hint_says_how_the_box_can_pay(self):
+        """r7c: a box created with the defaults (opening date today, opening balance 0) cannot pay a voucher dated earlier:
+        the hint says to open it on or before the payment date and to record the cash first — and a box made that way pays."""
+        from backend.routers import cash as CR
+        self.box_u.status = "closed"  # no box without a company yet
+        self.db.commit()
+        for doc, box in ((self.voucher(None), self.box_a), (self.voucher(self.a.id), self.box_b)):
+            with self.assertRaises(HTTPException) as refused:
+                F.mark_finance_document_paid(doc.id, date(2026, 10, 20), box.id, self.fin, self.db)
+            self.db.rollback()
+            for text in ("启用日期", "20.10.2026", "期初余额", "先记一笔收入"):
+                self.assertIn(text, refused.exception.detail)
+        doc = self.voucher(None)
+        with mock.patch.object(CR, "business_date", return_value=date(2026, 10, 25)), \
+                mock.patch("backend.services.cash.business_date", return_value=date(2026, 10, 25)):
+            box = CR.create_box(CR.BoxIn(code="KU2", name="Kasse alt", datev_account="1003", opening_balance=20,
+                                         opening_date=date(2026, 10, 20)), self.fin, self.db)
+            F.mark_finance_document_paid(doc.id, date(2026, 10, 20), box["id"], self.fin, self.db)
+        self.assertEqual([e.box_id for e in self.entries(doc)], [box["id"]])
+
+    def test_a_receipt_hint_needs_no_cash_first(self):
+        from backend.services import cash as CS
+        from backend.models.finance import FinanceDocument
+        doc = FinanceDocument(document_no="KB-2026-00001", doc_type="cash_receipt", direction="receivable", party_name="Kunde GmbH",
+                              document_date=date(2026, 10, 20), payment_method="cash", status="recorded", tax_treatment="no_vat",
+                              net=50, vat=0, gross=50, lines="[]")
+        self.db.add(doc)
+        self.db.commit()
+        with self.assertRaises(HTTPException) as refused:
+            CS.book_document(self.db, self.box_a.id, doc, date(2026, 10, 20), "Fin")
+        self.assertIn("启用日期", refused.exception.detail)
+        self.assertNotIn("现金不够", refused.exception.detail)  # cash coming in is never short
 
 
 class EmployerChangeTests(DatevFixture):
@@ -857,6 +942,38 @@ class AdvanceDeductionCompanyTests(DatevFixture):
         self.assertEqual([(l["qty"], l["amount"]) for l in st["lines"] if l.get("source") == "advance_deduction"], [(1.0, 1000.0)])
         # the cancelled final invoice frees the advance for the corrected one
         self.assertEqual(self.deducted(F._apply_advance_deductions(self.db, self.final(self.a.id), [])), [adv.id])
+
+    def test_a_draft_holding_the_deduction_never_blocks_an_issued_final_invoice(self):
+        """r7c: only issued or paid final invoices use an advance up. A draft fresh from create_draft (or saved) shows the
+        deduction, but a final invoice issued meanwhile still deducts it; the draft then warns that its deduction is used up."""
+        adv = self.advance("YB-RE-2026-00002", self.a.id)
+        draft = F.create_draft(F.DraftIn(customer_id=self.customer.id, entity_id=self.a.id, period_from=date(2026, 10, 1),
+                                         period_to=date(2026, 10, 31), document_type="final_invoice"), self.fin, self.db)
+        self.assertEqual(self.deducted(draft["lines"]), [adv.id])
+        self.assertNotIn("warnings", F.get_invoice(draft["id"], self.fin, self.db))  # nobody else has deducted it yet
+        saved = self.final(self.a.id, lines=f'[{{"description": "x", "qty": -1, "unit_price": 1000, "source": "advance_deduction", "advance_invoice_id": {adv.id}}}]')
+        out = self.issue(self.final(self.a.id, lines=self.SERVICE))
+        self.assertEqual((out["net"], self.deducted(out["lines"])), (2000.0, [adv.id]))
+        self.assertNotIn("warnings", F.get_invoice(out["id"], self.fin, self.db))
+        for d in (draft["id"], saved.id):  # both drafts still show it, with a warning naming the invoice that used it
+            shown = F.get_invoice(d, self.fin, self.db)
+            self.assertEqual(self.deducted(shown["lines"]), [adv.id])
+            self.assertTrue(any("YB-RE-2026-00002" in w and out["invoice_no"] in w for w in shown["warnings"]), shown.get("warnings"))
+        # recomputing the draft (save / change issuer / issue) no longer deducts it
+        self.assertEqual(F._apply_advance_deductions(self.db, self.db.get(Invoice, draft["id"]), []), [])
+        # a paid final invoice uses it up as well
+        self.db.get(Invoice, out["id"]).status = "paid"
+        self.db.commit()
+        self.assertEqual(F._apply_advance_deductions(self.db, self.final(self.a.id), []), [])
+
+    def test_invoice_drawer_lets_a_draft_change_its_issuing_company(self):
+        """r7c: the no-company advance warning tells finance to change the issuer first: the draft drawer offers it."""
+        from pathlib import Path
+        page = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "Finance.jsx").read_text(encoding="utf-8")
+        drawer = page[page.index("function InvoiceDrawer("):page.index("const EMPTY_CUST")]
+        self.assertIn("/entity`, { method: 'PUT'", drawer)
+        self.assertIn("开票公司", drawer)
+        self.assertIn("entities={entities}", page[:page.index("function InvoiceDrawer(")])
 
 
 if __name__ == "__main__":

@@ -60,13 +60,16 @@ export default function FinanceDocuments({ token, user }) {
     const fits = b => (b.entity_id || null) === (doc.entity_id || null) || (!multiEntity && (!b.entity_id || !doc.entity_id));
     const open = active.filter(fits);
     if (!open.length) {
+      // a new box only pays it when it opens on or before the payment date and already holds the cash
+      const newBox = '（新建时「启用日期」要填收付日期当天或更早，否则会提示日期早于启用日'
+        + (doc.direction === 'receivable' ? '）' : '；付款前先把现金记进去：「期初余额」填箱里实有的现金，或先记一笔收入，如从银行取现，否则会提示现金不够）');
       toast(doc.entity_id
         ? `「${entityName(doc.entity_id) || '这家公司'}」没有可用的现金箱：现金箱属于别的公司，不能收付这张票据的现金（会记到别的公司的账上）。`
-          + '请先到「现金账」给这家公司建一个现金箱，或把付款方式改成银行转账'
+          + `请先到「现金账」给这家公司建一个现金箱${newBox}，或把付款方式改成银行转账`
         : (doc.status === 'draft'
           ? '这张票据还没有选公司：请先在票据里选公司，再用那家公司的现金箱收付'
           : '这张票据没有公司（多半是票据还不分公司时登记的），已登记后不能再改公司，只能从不选公司的现金箱收付：'
-            + '请到「现金账」新建一个不选公司的现金箱。这张票据和这笔现金在 DATEV 检查里都列在「未指定公司」，请交给税务师手工记到对的公司'), 'err');
+            + `请到「现金账」新建一个不选公司的现金箱${newBox}。这张票据和这笔现金在 DATEV 检查里都列在「未指定公司」，请交给税务师手工记到对的公司`), 'err');
       return undefined;
     }
     if (open.length === 1) return open[0].id;
@@ -103,6 +106,17 @@ export default function FinanceDocuments({ token, user }) {
   }), [rows]);
 
   const chooseType = (type) => setCreateForm({ ...newDocument(type), entity_id: activeEntities.length === 1 ? activeEntities[0].id : null });
+  // 更正: a recorded voucher is locked; the correction is a new voucher linked to it (corrects_document_id), same party and
+  // original invoice number, so the duplicate-invoice check does not refuse it. Lines start empty: only the difference goes in.
+  const startCorrection = (doc) => {
+    const keep = ['doc_type', 'direction', 'entity_id', 'party_name', 'party_address', 'party_country', 'party_vat_id', 'party_email',
+      'employee_id', 'related_invoice_id', 'source_doc_no', 'category', 'payment_method', 'tax_treatment', 'service_from', 'service_to'];
+    setActive(null);
+    setCreateForm({ ...newDocument(doc.doc_type), ...Object.fromEntries(keep.map(k => [k, doc[k] ?? null])),
+      lines: [{ ...initialLine(['cash_receipt', 'customer_refund'].includes(doc.doc_type)), description: `更正 ${doc.document_no}：` }],
+      notes: `更正凭证，更正 ${doc.document_no}（${doc.document_date}）：`,
+      corrects_document_id: doc.id, corrects_document_no: doc.document_no });
+  };
   if (!rows) return <Loading />;
   const unpaid = rows.filter(r => r.status === 'recorded' && r.direction === 'payable');
   const steps = [
@@ -164,7 +178,7 @@ export default function FinanceDocuments({ token, user }) {
         )}
       </div>
       {createForm && <DocumentDrawer
-        title="新建费用/票据草稿" data={createForm} setData={setCreateForm} onClose={() => setCreateForm(null)}
+        title={createForm.corrects_document_id ? `新建更正凭证 · 更正 ${createForm.corrects_document_no}` : '新建费用/票据草稿'} data={createForm} setData={setCreateForm} onClose={() => setCreateForm(null)}
         onSave={true} onRecord={null} canWrite employees={employees} invoices={invoices} refundDocuments={rows || []} token={token} toast={toast}
         entities={entities} onSaved={doc => { setCreateForm(null); setActive(doc); load(); }} />}
       {active && <DocumentDrawer
@@ -184,6 +198,7 @@ export default function FinanceDocuments({ token, user }) {
           try { const doc = await api(`${F}/documents/${active.id}/paid`, { method: 'POST', token, body: { paid_at: paidAt, cash_box_id: cashBox } }); toast(cashBox ? '已付款，现金账已扣' : '已登记付款'); setActive(doc); load(); }
           catch (e) { toast(e.message, 'err'); }
         } : null}
+        onCorrect={['recorded', 'paid'].includes(active.status) && canWrite ? () => startCorrection(active) : null}
         canWrite={canWrite} employees={employees} invoices={invoices} refundDocuments={rows || []} token={token} toast={toast}
         entities={entities} onSaved={doc => { setActive(doc); load(); }} />}
     </>
@@ -196,6 +211,7 @@ function cleanPayload(data) {
     entity_id: data.entity_id ? Number(data.entity_id) : null,
     employee_id: data.employee_id ? Number(data.employee_id) : null,
     related_invoice_id: data.related_invoice_id ? Number(data.related_invoice_id) : null,
+    corrects_document_id: data.corrects_document_id ? Number(data.corrects_document_id) : null,
     service_from: data.service_from || null, service_to: data.service_to || null, due_date: data.due_date || null,
     party_address: data.party_address || null, party_vat_id: data.party_vat_id || null,
     party_email: data.party_email || null, source_doc_no: data.source_doc_no || null,
@@ -203,7 +219,7 @@ function cleanPayload(data) {
   };
 }
 
-function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay, canWrite, employees, invoices, refundDocuments, token, toast, onSaved, entities = [] }) {
+function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay, onCorrect, canWrite, employees, invoices, refundDocuments, token, toast, onSaved, entities = [] }) {
   const draft = data.status === undefined || data.status === 'draft';
   const [saving, setSaving] = useState(false);
   const items = data.lines || [];
@@ -263,7 +279,7 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
   return (
     <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="mz-drawer" style={{ width: 820 }}>
-        <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{title}</div><div className="mz-muted">{data.document_no || '草稿'} · {data.party_name || '对方信息'}</div></div><button className="mz-link" onClick={onClose}>×</button></div>
+        <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{title}</div><div className="mz-muted">{data.document_no || '草稿'} · {data.party_name || '对方信息'}{data.corrects_document_id ? ` · 更正凭证（更正 ${data.corrects_document_no || '#' + data.corrects_document_id}）` : ''}</div></div><button className="mz-link" onClick={onClose}>×</button></div>
         <div className="mz-drawer-b">
           {!draft && entities.length > 0 && <div className="mz-row" style={{ gap: 8 }}><span className="mz-muted">公司</span>
             {data.entity_id ? <b>{entityOf(data.entity_id)?.name || `#${data.entity_id}`}</b>
@@ -328,6 +344,7 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
           </table></div>
           {draft && <button className="mz-btn mz-btn-s" onClick={() => setLines([...lines, initialLine(cash || refund)])}>+ 添加明细</button>}
           {refund && <div className="mz-hint">退款凭证只记录向客户退回的金额，不改变已登记收款；关联红字发票负责原账单更正。登记时会重新核对剩余可退金额。</div>}
+          {draft && data.corrects_document_id && <div className="mz-hint">这是 {data.corrects_document_no || '#' + data.corrects_document_id} 的更正凭证：明细只填要补记的差额（金额要大于零），保留原始发票号，登记时不会因为同一张发票被拦下。要冲减已登记的金额（如供应商的 Gutschrift），系统还不能录负数，需和税务师确认处理方式。</div>}
           {draft && <div className="mz-field"><label>说明/合同或业务背景</label><textarea className="mz-input" style={{ height: 54, padding: 8 }} value={meta.notes || ''} onChange={e => updateMeta('notes', e.target.value)} /></div>}
           {draft && ['expense_voucher','reimbursement_voucher'].includes(meta.doc_type) && <div className="mz-field"><label>无原始票据时填写 Eigenbeleg 原因</label><textarea className="mz-input" style={{ height: 54, padding: 8 }} value={meta.proof_explanation || ''} onChange={e => updateMeta('proof_explanation', e.target.value)} placeholder="若已上传原始发票/收据，可留空" /></div>}
           <div className="mz-row" style={{ justifyContent: 'flex-end', gap: 22, fontWeight: 600 }}>
@@ -338,11 +355,12 @@ function DocumentDrawer({ title, data, setData, onClose, onSave, onRecord, onPay
             {!data.id && draft && <div className="mz-hint">先创建草稿，再上传原始票据。</div>}
             {(data.attachments || []).map(a => <div className="mz-row" key={a.id}><span className="mz-grow">{a.filename}</span><button className="mz-btn mz-btn-s" onClick={() => openFile(`${F}/documents/${data.id}/attachments/${a.id}`, token).catch(e => toast(e.message, 'err'))}>查看附件</button></div>)}
           </div>
-          {!draft && <div className="mz-hint">凭证已登记并锁定。更改应通过独立更正凭证完成，避免改写历史记录。</div>}
+          {!draft && <div className="mz-hint">凭证已登记并锁定。更改应通过独立更正凭证完成，避免改写历史记录{onCorrect ? '：点下面「新建更正凭证」' : ''}。</div>}
         </div>
         <div className="mz-drawer-f">
           {draft && canWrite && <button className="mz-btn" style={{ marginRight: 'auto' }} onClick={save} disabled={saving}>{onSave ? '创建草稿' : '保存草稿'}</button>}
           {data.id && <button className="mz-btn" onClick={() => openFile(`${F}/documents/${data.id}/pdf`, token).catch(e => toast(e.message, 'err'))}>PDF</button>}
+          {onCorrect && <button className="mz-btn" onClick={onCorrect}>新建更正凭证</button>}
           {onPay && <button className="mz-btn mz-btn-p" onClick={onPay}>登记付款</button>}
           {onRecord && <button className="mz-btn mz-btn-p" onClick={onRecord}>{cash ? '签发收据并登记' : '登记凭证并锁定'}</button>}
           <button className="mz-btn" onClick={onClose}>关闭</button>

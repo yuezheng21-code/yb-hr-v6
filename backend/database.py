@@ -69,7 +69,7 @@ def _migrate_schema() -> None:
                 "users": [("email", "VARCHAR(254)")],
                 "overtime_monthly_rules": [("settlement", "VARCHAR(20) NOT NULL DEFAULT 'points'")],
                 "clock_events": [("clock_method", "VARCHAR(10)"), ("recorded_by", "VARCHAR(100)")],
-                "work_jobs": [("work_package_id", "INTEGER")],
+                "work_jobs": [("work_package_id", "INTEGER"), ("package_auto", "BOOLEAN DEFAULT 0")],
                 "live_issues": [("employee_id", "INTEGER")],
                 "admin_workflow_requests": [("handlers_json", "TEXT DEFAULT '[]'")],
                 "wms_instances": [("ingest_source_id", "INTEGER")],
@@ -96,7 +96,7 @@ def _migrate_schema() -> None:
                 "payslips": [("timesheet_ids", "TEXT")],
                 "minimum_wage_rules": [("applies_to", "VARCHAR(10) DEFAULT 'all'")],
                 "customer_contracts": [("entity_id", "INTEGER")],
-                "finance_documents": [("entity_id", "INTEGER")],
+                "finance_documents": [("entity_id", "INTEGER"), ("corrects_document_id", "INTEGER")],
                 "cash_boxes": [("entity_id", "INTEGER")],
                 "operation_types": [("sla_minutes", "INTEGER")],
                 "customers": [
@@ -254,6 +254,7 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "clock_events", "recorded_by", "VARCHAR(100)")
         # work_jobs.work_package_id — the job's work package (client contract)
         _add_column_if_missing(conn, "work_jobs", "work_package_id", "INTEGER")
+        _add_column_if_missing(conn, "work_jobs", "package_auto", "BOOLEAN DEFAULT FALSE")   # package picked at WMS ingest
         _add_column_if_missing(conn, "live_issues", "employee_id", "INTEGER")
         # admin_workflow_requests.handlers_json — the named people of the current stage (JSON list of usernames)
         _add_column_if_missing(conn, "admin_workflow_requests", "handlers_json", "TEXT DEFAULT '[]'")
@@ -309,6 +310,8 @@ def _migrate_schema() -> None:
         # group companies: which GmbH employs, contracts, invoices, holds the cash
         for table in ("employees", "customer_contracts", "invoices", "finance_documents", "cash_boxes"):
             _add_column_if_missing(conn, table, "entity_id", "INTEGER")
+        # finance_documents.corrects_document_id — 更正凭证: the recorded voucher a correction voucher corrects
+        _add_column_if_missing(conn, "finance_documents", "corrects_document_id", "INTEGER")
         _add_column_if_missing(conn, "customers", "group_entity_id", "INTEGER")
         if (conn.execute(text("SELECT 1 FROM information_schema.tables WHERE table_name='timesheets'")).first()
                 and not conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_name='timesheets' AND column_name='paid_period'")).first()):
@@ -590,13 +593,27 @@ def _backfill_storno_entities(conn) -> int:
     """Stornorechnungen issued before they copied the company of the original invoice have no entity_id and fall out of
     that company's DATEV Buchungsstapel. Give them the original's company (DATEV routing only). Idempotent: only rows still
     without a company whose original has one. Their stored PDF and number stay as issued (GoBD) — review them with the
-    tax adviser."""
-    if "invoices" not in inspect(conn).get_table_names():
+    tax adviser. The stornos it moves are listed in one AuditLog row: a month already delivered to the tax adviser
+    without them would book them twice if it is exported again."""
+    tables = inspect(conn).get_table_names()
+    if "invoices" not in tables:
         return 0
-    return conn.execute(text(
-        "UPDATE invoices SET entity_id = (SELECT o.entity_id FROM invoices o WHERE o.id = invoices.cancels_id) "
-        "WHERE kind = 'storno' AND entity_id IS NULL AND cancels_id IS NOT NULL "
-        "AND EXISTS (SELECT 1 FROM invoices o WHERE o.id = invoices.cancels_id AND o.entity_id IS NOT NULL)")).rowcount or 0
+    company = ("(SELECT e.code FROM legal_entities e WHERE e.id = o.entity_id)" if "legal_entities" in tables else "NULL")
+    rows = conn.execute(text(
+        f"SELECT s.id, s.invoice_no, s.issue_date, o.entity_id, {company} FROM invoices s JOIN invoices o ON o.id = s.cancels_id "
+        "WHERE s.kind = 'storno' AND s.entity_id IS NULL AND o.entity_id IS NOT NULL ORDER BY s.issue_date, s.id")).fetchall()
+    moved = []
+    for storno_id, invoice_no, issue_date, entity_id, code in rows:
+        if conn.execute(text("UPDATE invoices SET entity_id = :e WHERE id = :id AND entity_id IS NULL"),
+                        {"e": entity_id, "id": storno_id}).rowcount:
+            moved.append(f"{invoice_no or '#%s' % storno_id}（{str(issue_date or '')[:10]} → {code or '公司 #%s' % entity_id}）")
+    if moved and "audit_logs" in tables:
+        from backend.models.audit_log import AuditLog
+        conn.execute(AuditLog.__table__.insert().values(
+            username="system", user_display="系统（启动时修正）", action="storno_entity_backfill", target_table="invoices",
+            detail=f"{len(moved)} 张冲红发票没有开票公司，已归到原发票的公司（只影响 DATEV 按公司导出，PDF 和编号不变）："
+                   + "、".join(moved) + "。这些月份的 Buchungsstapel 如果已经交给税务师，重新导出会重复记账，请和税务师核对"))
+    return len(moved)
 
 
 def init_db() -> None:

@@ -915,19 +915,10 @@ def _apply_advance_deductions(db: Session, inv: Invoice, lines: list[dict]) -> l
     ).order_by(Invoice.issue_date, Invoice.id)).all()
     if not advances:
         return lines
-    # An advance invoice is deducted once: skip those already used by another live final invoice — of the same issuer for
-    # a company's own advance, of any issuer for one without a company (a final invoice without a company counts for all)
-    used: dict[int, set] = defaultdict(set)
-    for other in db.scalars(select(Invoice).where(
-            Invoice.document_type == "final_invoice", Invoice.kind == "invoice", Invoice.id != inv.id,
-            Invoice.customer_id == inv.customer_id, Invoice.status != "cancelled", Invoice.id.not_in(cancelled))).all():
-        for l in json.loads(other.lines or "[]"):
-            if l.get("source") == "advance_deduction":
-                used[l.get("advance_invoice_id")].add(other.entity_id)
+    used = _advance_users(db, inv)
     several = None
     for adv in advances:
-        users = used.get(adv.id, set())
-        if users and (adv.entity_id is None or adv.entity_id in users or None in users):
+        if _advance_used(adv, used.get(adv.id)):
             continue
         issued = f" vom {adv.issue_date:%d.%m.%Y}" if adv.issue_date else ""
         line = {"description": f"abzüglich Abschlagsrechnung {adv.invoice_no}{issued} "
@@ -944,6 +935,48 @@ def _apply_advance_deductions(db: Session, inv: Invoice, lines: list[dict]) -> l
                                    "如果是集团里另一家公司收的，请先把本账单的开票公司改成那家公司再开具")
         lines.append(line)
     return lines
+
+
+def _advance_users(db: Session, inv: Invoice) -> dict[int, list[tuple]]:
+    """advance invoice id → [(issuer entity_id, invoice_no)] of the other final invoices of this customer that deducted it.
+    Only issued or paid, not cancelled ones: a draft may hold a deduction (create_draft, a saved draft) but must not use the
+    advance up, else a final invoice issued meanwhile bills the full amount and the advance is deducted by nobody."""
+    cancelled = select(Invoice.cancels_id).where(Invoice.cancels_id.is_not(None))
+    used: dict[int, list[tuple]] = defaultdict(list)
+    for other in db.scalars(select(Invoice).where(
+            Invoice.document_type == "final_invoice", Invoice.kind == "invoice", Invoice.id != inv.id,
+            Invoice.customer_id == inv.customer_id, Invoice.status.in_(["issued", "paid"]),
+            Invoice.id.not_in(cancelled)).order_by(Invoice.issue_date, Invoice.id)).all():
+        for l in json.loads(other.lines or "[]"):
+            if l.get("source") == "advance_deduction":
+                used[l.get("advance_invoice_id")].append((other.entity_id, other.invoice_no))
+    return used
+
+
+def _advance_used(adv: Invoice, users: Optional[list[tuple]]) -> list[str]:
+    """The numbers of the final invoices that already deducted this advance (an advance invoice is deducted once): of the
+    same issuer for a company's own advance, of any issuer for one without a company (a final invoice without a company
+    counts for all)."""
+    return [no for eid, no in users or () if adv.entity_id is None or eid in (adv.entity_id, None)]
+
+
+def _consumed_deduction_warnings(db: Session, inv: Invoice) -> list[str]:
+    """A draft final invoice still showing a deduction that an invoice issued since has used up: issuing it recomputes the
+    deductions and bills that advance's amount (the customer pays the advance once, deducted on the other invoice)."""
+    if inv.status != "draft" or inv.document_type != "final_invoice" or (inv.kind or "invoice") != "invoice":
+        return []
+    held = [l.get("advance_invoice_id") for l in json.loads(inv.lines or "[]")
+            if isinstance(l, dict) and l.get("source") == "advance_deduction"]
+    if not held:
+        return []
+    used, out = _advance_users(db, inv), []
+    for adv_id in held:
+        adv = db.get(Invoice, adv_id) if type(adv_id) is int else None
+        by = _advance_used(adv, used.get(adv_id)) if adv is not None else []
+        if by:
+            out.append(f"预付款发票 {adv.invoice_no} 已在已开具的结算账单 {'、'.join(by)} 中扣除：本草稿显示的这笔扣除已失效，"
+                       f"保存或开具时会去掉（净额增加 {float(adv.net or 0):.2f} €）。请核对本草稿是否重复开票，不需要就删除")
+    return out
 
 
 def _totals(inv: Invoice, lines: list[dict]) -> None:
@@ -1262,7 +1295,12 @@ def _get_inv_for_update(db: Session, iid: int) -> Invoice:
 @router.get("/invoices/{iid}")
 def get_invoice(iid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _need(user, CUSTOMER_READ)
-    return _inv_dict(_get_inv(db, iid))
+    inv = _get_inv(db, iid)
+    d = _inv_dict(inv)
+    stale = _consumed_deduction_warnings(db, inv)
+    if stale:
+        d["warnings"] = d.get("warnings", []) + stale
+    return d
 
 
 @router.put("/invoices/{iid}")
@@ -1683,6 +1721,7 @@ class FinanceDocumentIn(BaseModel):
     party_email: Optional[str] = Field(None, max_length=120)
     employee_id: Optional[int] = None
     related_invoice_id: Optional[int] = None
+    corrects_document_id: Optional[int] = None   # 更正凭证: the recorded voucher this one corrects
     source_doc_no: Optional[str] = Field(None, max_length=100)
     document_date: date
     service_from: Optional[date] = None
@@ -1694,6 +1733,30 @@ class FinanceDocumentIn(BaseModel):
     lines: list[dict] = Field(default_factory=list)
     notes: Optional[str] = Field(None, max_length=2000)
     proof_explanation: Optional[str] = Field(None, max_length=1000)
+
+
+def _corrected_document(db: Session, doc_id: Optional[int], self_id: Optional[int] = None) -> Optional[FinanceDocument]:
+    """The voucher a correction voucher (更正凭证) corrects: a recorded one (recorded vouchers are locked; a draft is just edited)."""
+    if doc_id is None:
+        return None
+    target = db.get(FinanceDocument, doc_id)
+    if target is None:
+        raise HTTPException(404, "要更正的凭证不存在")
+    if target.id == self_id or target.status not in {"recorded", "paid"}:
+        raise HTTPException(400, "更正凭证只能关联另一张已登记的凭证（草稿请直接修改）")
+    return target
+
+
+def _correction_root(db: Session, item: FinanceDocument) -> int:
+    """The first voucher of a correction chain (original ← 更正 ← 更正 …): vouchers with the same root are one incoming invoice."""
+    seen = set()
+    while item.corrects_document_id and item.id not in seen:
+        seen.add(item.id)
+        parent = db.get(FinanceDocument, item.corrects_document_id)
+        if parent is None:
+            break
+        item = parent
+    return item.id
 
 
 def _finance_doc_entity(db: Session, entity_id: Optional[int]):
@@ -1754,6 +1817,8 @@ def _finance_doc_dict(item: FinanceDocument, db: Session) -> dict:
         if blob:
             result["attachments"].append({"id": blob.id, "filename": blob.filename, "size": blob.size})
     result["doc_type_label"] = FINANCE_DOC_TYPES.get(item.doc_type, "Finanzbeleg")
+    corrected = db.get(FinanceDocument, item.corrects_document_id) if item.corrects_document_id else None
+    result["corrects_document_no"] = (corrected.document_no or f"#{corrected.id}") if corrected else None
     return result
 
 
@@ -1866,6 +1931,7 @@ def create_finance_document(body: FinanceDocumentIn, user: User = Depends(get_cu
     if body.related_invoice_id and db.get(Invoice, body.related_invoice_id) is None:
         raise HTTPException(404, "关联客户账单不存在")
     _finance_doc_entity(db, body.entity_id)
+    _corrected_document(db, body.corrects_document_id)
     refund_invoice = _customer_refund_invoice(db, body.related_invoice_id) if body.doc_type == "customer_refund" else None
     lines, net, vat, gross = _finance_doc_lines(body.lines)
     if refund_invoice and vat > 0:
@@ -1877,7 +1943,7 @@ def create_finance_document(body: FinanceDocumentIn, user: User = Depends(get_cu
         party_country=refund_party.get("party_country", body.party_country.upper()),
         party_vat_id=refund_party.get("party_vat_id", body.party_vat_id),
         party_email=refund_party.get("party_email", body.party_email),
-        employee_id=body.employee_id, related_invoice_id=body.related_invoice_id,
+        employee_id=body.employee_id, related_invoice_id=body.related_invoice_id, corrects_document_id=body.corrects_document_id,
         source_doc_no=refund_party.get("source_doc_no", body.source_doc_no), document_date=body.document_date,
         service_from=body.service_from, service_to=body.service_to, due_date=body.due_date,
         category=(body.category or "客户退款") if refund_invoice else body.category,
@@ -1922,6 +1988,9 @@ def update_finance_document(doc_id: int, body: FinanceDocumentIn, user: User = D
         raise HTTPException(404, "员工不存在")
     if body.related_invoice_id and db.get(Invoice, body.related_invoice_id) is None:
         raise HTTPException(404, "关联客户账单不存在")
+    relink = "corrects_document_id" in body.model_fields_set   # left out (older callers) keeps the link
+    if relink:
+        _corrected_document(db, body.corrects_document_id, item.id)
     refund_invoice = _customer_refund_invoice(db, body.related_invoice_id) if body.doc_type == "customer_refund" else None
     lines, net, vat, gross = _finance_doc_lines(body.lines)
     if refund_invoice and vat > 0:
@@ -1935,6 +2004,8 @@ def update_finance_document(doc_id: int, body: FinanceDocumentIn, user: User = D
                 "due_date", "category", "payment_method", "tax_treatment", "notes", "proof_explanation"):
         setattr(item, key, getattr(body, key))
     item.party_country = body.party_country.upper()
+    if relink:
+        item.corrects_document_id = body.corrects_document_id
     if refund_invoice:
         for key, value in _refund_party_values(db, refund_invoice).items():
             setattr(item, key, value)
@@ -2022,18 +2093,24 @@ def record_finance_document(doc_id: int, cash_box_id: Optional[int] = Body(None,
             raise HTTPException(400, "登记现金收据前请选择收款方式")
     if item.doc_type in {"supplier_invoice", "commission_invoice"} and not (item.source_doc_no or "").strip():
         raise HTTPException(400, "进项/佣金账单需要录入对方原始发票号")
+    if item.corrects_document_id:
+        _corrected_document(db, item.corrects_document_id, item.id)
     if item.doc_type in {"supplier_invoice", "commission_invoice"}:
-        # the same incoming invoice recorded twice is paid twice and its input VAT deducted twice
+        # the same incoming invoice recorded twice is paid twice and its input VAT deducted twice; a correction voucher (更正凭证)
+        # of that recorded voucher carries the same supplier and number on purpose (its chain: _correction_root)
         party = (item.party_name or "").strip().casefold()
+        root = _correction_root(db, item) if item.corrects_document_id else None
         dup = next((d for d in db.scalars(select(FinanceDocument).where(
             FinanceDocument.id != item.id, FinanceDocument.doc_type.in_(["supplier_invoice", "commission_invoice"]),
             FinanceDocument.status.not_in(["draft", "cancelled"]),
             func.trim(FinanceDocument.source_doc_no) == item.source_doc_no.strip()).order_by(FinanceDocument.id)).all()
-            if (d.party_name or "").strip().casefold() == party), None)
+            if (d.party_name or "").strip().casefold() == party and (root is None or _correction_root(db, d) != root)), None)
         if dup is not None:
-            raise HTTPException(409, f"「{dup.party_name}」的原始发票号 {dup.source_doc_no.strip()} 已经登记过：凭证 {dup.document_no or '#%d' % dup.id}"
+            dup_no = dup.document_no or '#%d' % dup.id
+            raise HTTPException(409, f"「{dup.party_name}」的原始发票号 {dup.source_doc_no.strip()} 已经登记过：凭证 {dup_no}"
                                      f"（{dup.document_date:%d.%m.%Y}，{float(dup.gross or 0):.2f} EUR）。同一张发票不能登记两次（会重复付款、"
-                                     "重复抵扣进项税）；确实是另一张发票请核对原始发票号")
+                                     f"重复抵扣进项税）。要更正那张凭证（如补记漏掉的金额），请打开凭证 {dup_no}，点「新建更正凭证」：更正凭证"
+                                     "关联原凭证，保留原始发票号，登记时不会被拦下；这张草稿不用了可以不登记。确实是另一张发票请核对原始发票号")
     if item.doc_type == "reimbursement_voucher" and not item.employee_id:
         raise HTTPException(400, "报销凭证必须关联员工")
     if item.doc_type in {"expense_voucher", "reimbursement_voucher"}:
@@ -2757,6 +2834,23 @@ def _entity_brief(e) -> dict:
             "datev_mandant_nr": e.datev_mandant_nr}
 
 
+def _storno_mismatches(db: Session, start: date, end: date, scope: dict) -> list[str]:
+    """Stornos of this company issued in the month that are not the exact negative of their original invoice — those of
+    final invoices issued before _storno_lines reversed the advance deduction carry it double-negated (e.g. -4000
+    instead of -2000), in their stored amounts and in the Buchungsstapel."""
+    out = []
+    for st in db.scalars(select(Invoice).where(
+            Invoice.kind == "storno", Invoice.cancels_id.is_not(None), Invoice.invoice_no.isnot(None),
+            Invoice.issue_date >= start, Invoice.issue_date <= end, *_datev_where(scope, Invoice.entity_id))
+            .order_by(Invoice.invoice_no)).all():
+        orig = db.get(Invoice, st.cancels_id)
+        if orig is None:
+            continue
+        if abs(float(st.net or 0) + float(orig.net or 0)) > 0.005 or abs(float(st.gross or 0) + float(orig.gross or 0)) > 0.005:
+            out.append(f"{st.invoice_no}（冲红 {orig.invoice_no}：冲红净额 {float(st.net or 0):.2f} €，原发票净额 {float(orig.net or 0):.2f} €）")
+    return out
+
+
 def _datev_check_block(db: Session, s: dict, scope: dict, period: str, start: date, end: date,
                        rows_all: list[dict], missing_all: list[dict]) -> dict:
     """What one company's DATEV exports for the month would contain, and what is still missing for them."""
@@ -2771,7 +2865,14 @@ def _datev_check_block(db: Session, s: dict, scope: dict, period: str, start: da
     seen: dict[str, int] = defaultdict(int)
     for r in rows:
         seen[str(r["pnr"])] += 1
+    mismatched = _storno_mismatches(db, start, end, scope)
+    warnings = [{
+        "kind": "storno_mismatch", "label": "冲红金额与原发票不符，请交税务师核对", "items": mismatched,
+        "fix": "冲红发票开具后不能修改（GoBD）。多半是旧版本给结算账单（Schlussrechnung）开的冲红：预付款扣除被取反了两次，"
+               "冲红金额和原发票对不上，本月的 Buchungsstapel 里也是这个金额。请把冲红发票和原发票一起交给税务师核对，"
+               "由税务师决定在 DATEV 里怎么更正（需确认）。"}] if mismatched else []
     return {"entity": _entity_brief(scope["entity"]) if scope["entity"] else None, "mandant": scope["mandant"],
+            "warnings": warnings,
             "strict": strict, "payroll_employees": len(rows) + len(missing),
             "missing_pnr": [{"emp_no": m["emp_no"], "name": m["name"]} for m in missing],
             # one PNR twice in the same Mandant would merge two people's wage data in LODAS

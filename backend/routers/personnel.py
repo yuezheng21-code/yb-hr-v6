@@ -640,8 +640,14 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
                          contract_no=next_sequence_no(db, EmployeeContract, EmployeeContract.contract_no, make_prefix("AV")),
                          **data)
     if c.status == "active":
+        today = business_date()
         for old in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id,
                                                              EmployeeContract.status == "active")).all():
+            if today < old.start_date and c.start_date <= old.start_date:
+                # replaced before its first day (e.g. a training signed ahead, then a contract that starts earlier):
+                # it never takes effect, never covers a day and its pay switch never runs
+                old.status, old.pay_switch_pending = "cancelled", False
+                continue
             old.status = "ended"
             # a superseded contract ends the day before the new one starts (e.g. framework → Minijob mid-year)
             if old.start_date < c.start_date and (old.end_date is None or old.end_date >= c.start_date):
@@ -650,8 +656,9 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
         emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
         emp.join_date = emp.join_date or c.start_date
         emp.status = "active"
-        from_training = bool(active_contract and active_contract.contract_type == "ausbildung")
-        today = business_date()
+        # coming from a training only when that training takes effect (a cancelled one never paid an allowance)
+        from_training = bool(active_contract and active_contract.contract_type == "ausbildung"
+                             and active_contract.status != "cancelled")
         if (training or from_training) and c.start_date > today:
             # signed ahead: the current contract keeps paying until the start date (§ 17 Abs. 1, § 18 Abs. 1 BBiG);
             # the scheduled HR job (apply_due_contract_pay) switches the pay model on that day

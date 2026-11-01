@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Optional
@@ -260,10 +261,18 @@ def _rent_invoice_line(v: dict, period: str) -> dict:
             "qty": 1, "unit": "pauschal", "unit_price": v["amount"], "asset_id": v["asset_id"]}
 
 
+_TYPED_DAY_DASH = re.compile(r"(?<=\d\.)\s*[-–]\s*(?=\d)")
+
+
 def _rent_text_matches(desc: str, v: dict, period: str) -> bool:
     """A rent line without asset_id counts for this row only if its text names exactly the row's days: the _rent_label, or the
     older pro-rata form '… MM/YYYY (anteilig d/n Tage, dd.mm.–dd.mm.yyyy)' with the row's own from–to. A full-month label never
-    covers a pro-rata row and a pro-rata line never covers a full month or the other part of the month."""
+    covers a pro-rata row and a pro-rata line never covers a full month or the other part of the month. Typed by hand, the day
+    range may use '-' or '–' with spaces around it ('15.-30.09.2026', '15. – 30.09.2026'); only the text after the asset's own
+    name and plate is read that way, so a hyphen in the plate stays as it is."""
+    head = _rent_head(v)
+    if desc.startswith(head + " "):
+        desc = f"{head} {_TYPED_DAY_DASH.sub('–', desc[len(head) + 1:])}"
     label = _rent_label(v, period)
     if desc == label or desc.startswith(label + " "):
         return not (v["full_month"] and desc[len(label):].lstrip().startswith("(anteilig"))

@@ -74,7 +74,8 @@ class EmployeeContract(Base):
     hourly_rate: Mapped[float] = mapped_column(Float, default=0.0)
     vacation_days: Mapped[int] = mapped_column(Integer, default=20)
     notice_period: Mapped[Optional[str]] = mapped_column(String(100))
-    # draft / active / amended (superseded by a revision) / ended
+    # draft / active / amended (superseded by a revision) / ended / cancelled (replaced before its start: never in force);
+    # which days each version covers: services/contract_coverage.py
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
     signed_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     change_summary: Mapped[Optional[str]] = mapped_column(Text)  # for amendments

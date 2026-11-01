@@ -172,10 +172,15 @@ def book_document(db: Session, box_id: int, doc: FinanceDocument, entry_date: da
             def name(eid: Optional[int]) -> str:
                 e = db.get(LegalEntity, eid) if eid else None
                 return (e.short_name or e.name) if e else (f"#{eid}" if eid else "未指定公司")
-            # a voucher recorded before vouchers had a company can no longer get one: say how it can still be paid
-            way_out = ("请选这家公司的现金箱；还没有的话，到「现金账」给这家公司建一个现金箱，或改用银行转账" if doc.entity_id else
+            # a voucher recorded before vouchers had a company can no longer get one: say how it can still be paid.
+            # A new box only pays it when it opens on or before the payment date and holds the cash (book())
+            new_box = (f"新建时「启用日期」要填收付日期 {entry_date:%d.%m.%Y} 当天或更早，否则会提示日期早于启用日" +
+                       ("" if doc.direction == "receivable" else
+                        "；付款前先把现金记进去（「期初余额」填箱里实有的现金，或先记一笔收入，如从银行取现），否则会提示现金不够"))
+            way_out = (f"请选这家公司的现金箱；还没有的话，到「现金账」给这家公司建一个现金箱（{new_box}），或改用银行转账" if doc.entity_id else
                        "草稿请先在凭证里选公司；已登记的凭证（多半是凭证还不分公司时登记的）不能再改公司，只能从不选公司的现金箱收付："
-                       "到「现金账」新建一个不选公司的现金箱。这张凭证和这笔现金在 DATEV 检查里都列在「未指定公司」，请交给税务师手工记到对的公司")
+                       f"到「现金账」新建一个不选公司的现金箱（{new_box}）。这张凭证和这笔现金在 DATEV 检查里都列在「未指定公司」，"
+                       "请交给税务师手工记到对的公司")
             raise HTTPException(400, f"现金箱「{box.name}」属于「{name(box.entity_id)}」，这张凭证属于「{name(doc.entity_id)}」："
                                      f"每家公司的现金账只能记自己的收付，否则 DATEV 会记到别的公司。{way_out}")
     if doc.direction == "receivable":

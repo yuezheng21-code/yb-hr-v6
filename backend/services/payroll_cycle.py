@@ -30,6 +30,7 @@ from backend.models.hr_management import TimeAccountEntry
 from backend.models.personnel import EmployeeContract, LeaveRecord
 from backend.models.timesheet import Timesheet
 from backend.services import settings_store
+from backend.services.contract_coverage import COVERING, contract_on, coverage
 from backend.services.labor_law import minimum_wage_floor, public_holidays
 from backend.services.verification_cases import timesheet_tripartite_verified_condition
 
@@ -59,10 +60,7 @@ def is_salaried(e: Employee) -> bool:
     return (e.pay_type or "hourly") == "salary" and bool(e.monthly_salary)
 
 
-LIVE_CONTRACTS = ("active", "amended", "ended")
-# the versions that pay a day: an 'amended' row was replaced by its new version (same start) and never pays a day nor
-# keeps a pay switch due; a contract signed ahead is 'active' with pay_switch_pending until the HR job switches it
-EFFECTIVE_CONTRACTS = ("active", "ended")
+LIVE_CONTRACTS = COVERING   # versions that can cover a day; which days each one covers: services/contract_coverage.py
 
 
 class DayPay:
@@ -70,32 +68,31 @@ class DayPay:
     § 17 BBiG), "salary" (fixed monthly salary) or "hourly". Without any training contract every day follows the current
     pay model. Otherwise each day follows the contract of that day: before a training by the hour (an Aushilfe whose pay
     was switched to the allowance on the training start; while that switch is still due, the current pay model), after it
-    the current pay model (the Übernahme; by the hour while its switch back to hourly is still due). Only the effective
-    versions count (EFFECTIVE_CONTRACTS), never the 'amended' ones."""
+    the current pay model (the Übernahme; by the hour while its switch back to hourly is still due). Each version counts
+    only for the days it covers (contract_coverage: an 'amended' version up to its revision, never a cancelled one)."""
 
     def __init__(self, db: Session, e: Employee):
-        self.contracts = db.scalars(select(EmployeeContract).where(
-            EmployeeContract.employee_id == e.id, EmployeeContract.status.in_(EFFECTIVE_CONTRACTS),
-        ).order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc())).all()
-        self.trainings = [c for c in self.contracts if c.contract_type == "ausbildung"]
+        self.covers = coverage(db, e.id)
+        self.trainings = [x for x in self.covers if x.contract.contract_type == "ausbildung"]
         self.training = bool(self.trainings)
         self.current = "salary" if is_salaried(e) else "hourly"
         self._cache: dict[date, str] = {}
 
     def contract(self, day: date) -> Optional[EmployeeContract]:
-        return next((c for c in self.contracts if c.start_date <= day and (c.end_date is None or c.end_date >= day)), None)
+        return contract_on(self.covers, day)
 
     def __call__(self, day: date) -> str:
         if not self.training:
             return self.current
         if day not in self._cache:
             c = self.contract(day)
-            later = [t for t in self.trainings if t.start_date > day]
+            later = [t.contract for t in self.trainings if t.start > day]
             if c is not None and c.contract_type == "ausbildung":
                 kind = "allowance"
             elif later:
                 kind = self.current if any(t.pay_switch_pending for t in later) else "hourly"
-            elif any(x.pay_switch_pending and x.contract_type != "ausbildung" and x.start_date <= day for x in self.contracts):
+            elif any(x.contract.pay_switch_pending and x.contract.contract_type != "ausbildung" and x.start <= day
+                     for x in self.covers):
                 kind = "hourly"
             else:
                 kind = self.current

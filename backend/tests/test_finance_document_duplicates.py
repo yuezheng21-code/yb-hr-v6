@@ -67,6 +67,52 @@ class SupplierInvoiceDuplicateTests(unittest.TestCase):
             self.record(self.doc("Müller Logistik GmbH", "R-2026-17"))
         self.assertEqual(cm.exception.status_code, 409)
 
+    def correction(self, of_id, party="Müller Logistik GmbH", no="R-2026-17", price=20):
+        body = F.FinanceDocumentIn(doc_type="supplier_invoice", party_name=party, source_doc_no=no, document_date=date(2026, 10, 20),
+                                   lines=[{"description": "更正：Nachberechnung Maut", "qty": 1, "unit_price": price, "vat_rate": 19}],
+                                   corrects_document_id=of_id)
+        return F.create_finance_document(body, self.fin, self.db)
+
+    def test_correction_voucher_of_the_recorded_one_is_not_blocked(self):
+        """The documented route for a locked voucher is a correction voucher (更正凭证) with the same supplier and the original
+        invoice number (DATEV Belegfeld stays the supplier's number). Linked to the recorded voucher it records; a plain second
+        voucher of that invoice, or a "correction" of some other voucher, is still refused, and the 409 says how to correct."""
+        first = self.record(self.doc("Müller Logistik GmbH", "R-2026-17"))
+        plain = self.doc("Müller Logistik GmbH", "R-2026-17")
+        with self.assertRaises(HTTPException) as cm:
+            self.record(plain)
+        self.assertEqual(cm.exception.status_code, 409)
+        self.assertIn("新建更正凭证", cm.exception.detail)          # tells finance how to file the correction
+        self.db.rollback()
+        corr = self.correction(first["id"])
+        self.assertEqual((corr["corrects_document_id"], corr["corrects_document_no"]), (first["id"], first["document_no"]))
+        rec = self.record(self.db.get(FinanceDocument, corr["id"]))
+        self.assertEqual((rec["status"], rec["source_doc_no"], rec["corrects_document_id"]), ("recorded", "R-2026-17", first["id"]))
+        again = self.record(self.db.get(FinanceDocument, self.correction(rec["id"])["id"]))   # a correction of the correction
+        self.assertEqual(again["status"], "recorded")
+        # a voucher of another invoice cannot carry this invoice's number past the guard by "correcting" it
+        other = self.record(self.doc("Schmidt Transporte", "S-1"))
+        stray = self.db.get(FinanceDocument, self.correction(other["id"])["id"])
+        with self.assertRaises(HTTPException) as cm:
+            self.record(stray)
+        self.assertEqual(cm.exception.status_code, 409)
+        self.db.rollback()
+        # only a recorded voucher can be corrected (a draft is edited directly)
+        draft = self.doc("Müller Logistik GmbH", "R-2026-99")
+        for target, code in ((draft.id, 400), (99999, 404)):
+            with self.assertRaises(HTTPException) as cm:
+                self.correction(target)
+            self.assertEqual(cm.exception.status_code, code)
+            self.db.rollback()
+        # a draft keeps its link when saved by a caller that leaves the field out, and cannot correct itself
+        d = self.correction(first["id"])
+        body = F.FinanceDocumentIn(doc_type="supplier_invoice", party_name="Müller Logistik GmbH", source_doc_no="R-2026-17",
+                                   document_date=date(2026, 10, 21), lines=[{"description": "Maut", "qty": 1, "unit_price": 5, "vat_rate": 19}])
+        self.assertEqual(F.update_finance_document(d["id"], body, self.fin, self.db)["corrects_document_id"], first["id"])
+        with self.assertRaises(HTTPException) as cm:
+            F.update_finance_document(d["id"], body.model_copy(update={"corrects_document_id": d["id"]}), self.fin, self.db)
+        self.assertEqual(cm.exception.status_code, 400)
+
     def test_drafts_cancelled_other_supplier_or_number_do_not_block(self):
         self.doc("Müller Logistik GmbH", "R-2026-17")                          # a draft only
         self.doc("Müller Logistik GmbH", "R-2026-17", status="cancelled")

@@ -574,12 +574,12 @@ function Invoices({ token, user }) {
           <div className="mz-hint">单价取自「仓库价格配置」与「作业类型」中的客户单价；同一项工作不要同时按工时和计件计费。生成后可逐行修改、增删明细。</div>
         </Drawer>
       )}
-      {edit && <InvoiceDrawer key={`${edit.id}-${edit.status}-${edit.updated_at}`} inv={edit} token={token} canWrite={canWrite} onClose={() => setEdit(null)} onChange={(x) => { load(); if (x) setEdit(x); else setEdit(null); }} />}
+      {edit && <InvoiceDrawer key={`${edit.id}-${edit.status}-${edit.updated_at}`} inv={edit} token={token} canWrite={canWrite} entities={entities} onClose={() => setEdit(null)} onChange={(x) => { load(); if (x) setEdit(x); else setEdit(null); }} />}
     </>
   );
 }
 
-function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
+function InvoiceDrawer({ inv, token, canWrite, entities = [], onClose, onChange }) {
   const showToast = useToast();
   const [lines, setLines] = useState(inv.lines.map(l => ({ ...l })));
   const [notes, setNotes] = useState(inv.notes || '');
@@ -616,6 +616,13 @@ function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
     if (!window.confirm('删除此草稿？')) return;
     try { await api(`${F}/invoices/${inv.id}`, { method: 'DELETE', token }); showToast('已删除'); onChange(null); } catch (e) { showToast(e.message, 'err'); }
   };
+  // draft only (PUT /entity): the issuer decides letterhead, number series and which advance invoices a final invoice deducts
+  const setEntity = async (entityId) => {
+    if (!entityId) return;
+    if (dirty) { showToast('请先保存修改，再改开票公司（改公司后会按新公司重新计算预付款扣除）', 'err'); return; }
+    try { const r = await api(`${F}/invoices/${inv.id}/entity`, { method: 'PUT', token, body: { entity_id: Number(entityId) } }); showToast(meta.document_type === 'final_invoice' ? '开票公司已更改，预付款扣除已按新公司重新计算' : '开票公司已更改'); onChange(r); }
+    catch (e) { showToast(e.message, 'err'); }
+  };
   const cancel = () => { const r = window.prompt('作废原因（会写在红字发票上）：'); if (r && r.trim().length >= 2) call('/cancel', { reason: r.trim() }, '已作废并生成红字发票'); };
   const paid = () => { const d = window.prompt('收款日期（YYYY-MM-DD）：', new Date().toISOString().slice(0, 10)); if (d) call('/paid', { paid_at: d }, '已登记收款'); };
   const set = (i, k, v) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
@@ -633,6 +640,11 @@ function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
       </>}>
       {inv.warnings?.length > 0 && <div className="mz-card" style={{ background: 'var(--bg3)', padding: 10 }}>{inv.warnings.map(w => <div key={w} className="mz-hint" style={{ color: 'var(--og)' }}>⚠ {w}</div>)}</div>}
       {draft && <div className="mz-card" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12 }}>
+        {entities.length > 0 && <div className="mz-field" style={{ gridColumn: '1 / -1' }}><label>开票公司（抬头、发票编号、可扣的预付款都跟着公司）</label>
+          <select className="mz-select" disabled={!canWrite} value={inv.entity_id || ''} onChange={e => setEntity(e.target.value)}>
+            {!inv.entity_id && <option value="">未选择（开具前必须选）</option>}
+            {entities.filter(e => e.status === 'active' || e.id === inv.entity_id).map(e => <option key={e.id} value={e.id}>{e.name}{e.status !== 'active' ? '（已停用）' : ''}</option>)}
+          </select></div>}
         <div className="mz-field"><label>票据模板</label><select className="mz-select" value={meta.document_type} onChange={e => setMeta({ ...meta, document_type: e.target.value, tax_treatment: e.target.value === 'proforma' ? 'no_vat' : meta.tax_treatment })}>
           <option value="service_invoice">服务账单</option><option value="standard_invoice">非出口账单</option><option value="export_invoice">出口/国际账单</option><option value="proforma">形式发票</option><option value="advance_invoice">预付款账单</option><option value="final_invoice">结算账单</option>
         </select></div>
@@ -836,6 +848,8 @@ function Datev({ token, user }) {
     ...(b.duplicate_pnr?.length ? [`同一家公司里 DATEV 人员编号重复：${b.duplicate_pnr.join('、')}——LODAS 会把两个人的工资算到一起，请在员工档案 → 个人信息里改正`] : []),
     ...(fin && b.bookings.unmapped_revenue_invoices?.length ? [`Buchungsstapel 会被拦下：这些账单的税务处理没有收入科目（系统设置 → 财务 / DATEV）：${b.bookings.unmapped_revenue_invoices.join('、')}`] : []),
     ...(fin && b.bookings.missing_finance_mappings?.length ? [`Buchungsstapel 会被拦下：${b.bookings.missing_finance_mappings.length} 个凭证缺科目 / 税码映射（系统设置 → 财务 / DATEV），例如 ${b.bookings.missing_finance_mappings.slice(0, 3).join('；')}`] : []),
+    // e.g. 冲红金额与原发票不符 (stornos of final invoices from before the advance deduction was reversed correctly)
+    ...(fin ? (b.warnings || []).map(w => `${w.label}：${w.items.join('、')}。${w.fix}`) : []),
   ];
   const bad = block ? problems(block) : [];
   const gotPay = got[key('lodas')] || got[key('csv')];

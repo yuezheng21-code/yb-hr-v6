@@ -38,6 +38,7 @@ from backend.models.employee import Employee
 from backend.models.personnel import EmployeeContract
 from backend.models.user import User
 from backend.services import settings_store
+from backend.services.contract_coverage import COVERING, contract_on, coverage
 
 USUAL_MONTHS = (24, 36, 42)
 MAV_STEPS = (1.18, 1.35, 1.40)   # § 17 Abs. 2 Satz 1 Nr. 2 BBiG: 2nd / 3rd / 4th year = 1st year + 18 / 35 / 40 %
@@ -49,7 +50,7 @@ OCCUPATIONS = [
     {"name": "Personaldienstleistungskaufmann/-frau", "months": 36},
     {"name": "Kaufmann/-frau für Büromanagement", "months": 36},
 ]
-LIVE = ("active", "amended", "ended")
+LIVE = COVERING   # which days each version covers: services/contract_coverage.py (one rule with payroll and MiLoG)
 
 
 # ── dates and amounts ────────────────────────────────────────────────────────
@@ -423,11 +424,8 @@ def check_contract(db: Session, body, employee_id: Optional[int] = None) -> tupl
 
 # ── who is an apprentice / placements / payroll ────────────────────────────
 def training_contracts(db: Session, employee_id: int, start: date, end: Optional[date]) -> list[EmployeeContract]:
-    return db.scalars(select(EmployeeContract).where(
-        EmployeeContract.employee_id == employee_id, EmployeeContract.contract_type == "ausbildung",
-        EmployeeContract.status.in_(LIVE), EmployeeContract.start_date <= (end or date.max),
-        or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= start),
-    )).all()
+    """Training contract versions that cover at least one day of [start, end] (contract_coverage)."""
+    return [x.contract for x in coverage(db, employee_id, start, end, "ausbildung")]
 
 
 def assignment_check(db: Session, employee_id: int, package, start: date, end: Optional[date]) -> list[str]:
@@ -449,19 +447,12 @@ def assignment_check(db: Session, employee_id: int, package, start: date, end: O
     return out
 
 
-def contract_on(contracts, day: date):
-    """The contract valid on ``day`` from a list ordered newest start / newest version first (None = no contract)."""
-    return next((c for c in contracts if c.start_date <= day and (c.end_date is None or c.end_date >= day)), None)
-
-
 def training_days(db: Session, employee_id: int, start: date, end: date) -> dict[date, EmployeeContract]:
-    """Calendar days between start and end on which a training contract is the valid contract → that contract."""
-    contracts = db.scalars(select(EmployeeContract).where(
-        EmployeeContract.employee_id == employee_id, EmployeeContract.status.in_(LIVE),
-        EmployeeContract.start_date <= end, or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= start),
-    ).order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc())).all()
+    """Calendar days between start and end on which a training contract is the valid contract → that contract version
+    (contract_coverage: an amended version only up to its revision, a cancelled one never)."""
+    contracts = coverage(db, employee_id, start, end)
     out: dict[date, EmployeeContract] = {}
-    if not any(c.contract_type == "ausbildung" for c in contracts):
+    if not any(x.contract.contract_type == "ausbildung" for x in contracts):
         return out
     d = start
     while d <= end:
@@ -473,11 +464,13 @@ def training_days(db: Session, employee_id: int, start: date, end: date) -> dict
 
 
 def apprentices_in(db: Session, start: date, end: date) -> list[int]:
-    """Employees with a training contract in [start, end] — payroll pays them the allowance whatever the pay model says."""
-    return sorted(set(db.scalars(select(EmployeeContract.employee_id).where(
+    """Employees with a training contract covering a day of [start, end] — payroll pays them the allowance whatever the
+    pay model says."""
+    candidates = set(db.scalars(select(EmployeeContract.employee_id).where(
         EmployeeContract.contract_type == "ausbildung", EmployeeContract.status.in_(LIVE),
         EmployeeContract.start_date <= end, or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= start),
-    )).all()))
+    )).all())
+    return sorted({x.contract.employee_id for x in coverage(db, candidates, start, end, "ausbildung")})
 
 
 def allowance_for_month(db: Session, employee_id: int, period: str) -> Optional[float]:

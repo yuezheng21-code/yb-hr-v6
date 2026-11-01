@@ -25,7 +25,7 @@ const EVENT = {
 };
 const LEAVE = { urlaub: '年假 Urlaub', krank: '病假 Krank', kind_krank: '子女病假', unbezahlt: '无薪假', sonderurlaub: '特别假', elternzeit: '育儿假', sonstiges: '其他' };
 const CONTRACT = { befristet: '定期 befristet', unbefristet: '无固定期 unbefristet', minijob: 'Minijob', werkstudent: 'Werkstudent', aushilfe: '临时工 Aushilfe', kurzfristig: '短期用工框架 kurzfristig', ausbildung: '培训合同 Ausbildung（学徒）' };
-const CONTRACT_STATUS = { draft: '草稿', active: '生效中', amended: '已修订', ended: '已结束' };
+const CONTRACT_STATUS = { draft: '草稿', active: '生效中', amended: '已修订', ended: '已结束', cancelled: '已作废' };
 const TERM = { ordentlich: '普通解雇', fristlos: '即时解雇', aufhebung: '协议解除', befristung_ende: '合同到期', eigenkuendigung: '员工辞职', probezeit: '试用期解除' };
 const LEAVE_STATUS = { pending: '待审批', requested: '待审批', approved: '已批准', rejected: '已拒绝' };
 // action → template code offered after submit
@@ -514,7 +514,7 @@ function ActionDrawer({ action, emp, contract, token, onClose, onDone }) {
             {two(F('workdays_per_week', '每周工作天数', 'number'), F('vacation_days', '年假天数（五天周默认 20）', 'number'))}
             {F('probation_end', f.contract_type === 'ausbildung' ? '试用期至（1–4 个月，§ 20 BBiG）' : '试用期至（默认 6 个月）', 'date')}
             {F('notice_period', '解约期')}
-            {contract && <div className="mz-hint">保存为「生效」后，当前合同 {contract.contract_no} 将标记为已结束。</div>}
+            {contract && <div className="mz-hint">保存为「生效」后，当前合同 {contract.contract_no} 将标记为已结束（还没开始、而新合同不晚于它开始的，标记为已作废）。</div>}
           </>}
           {kind === 'amend' && <>
             {F('change_summary', '修订内容摘要 *')}

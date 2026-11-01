@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -168,31 +168,27 @@ def _amend_contract(db: Session, row: StaffChangeRequest, employee: Employee, ac
     if active is None:
         return None
     effective_date = row.effective_date
-    original_end = active.end_date  # a fixed-term contract keeps its agreed end date in the revision
+    # The days before the change stay under the old version (services/contract_coverage.py); a contract signed ahead is
+    # revised from its own start, never started early. A Berufsausbildungsvertrag keeps its start like any amendment
+    # (§ 11 Abs. 1 Satz 2 Nr. 2 BBiG: training years, step-ups, probation and the end date count from it).
+    start = active.start_date if active.contract_type == "ausbildung" else max(effective_date, active.start_date)
+    data = {c.name: getattr(active, c.name) for c in EmployeeContract.__table__.columns
+            if c.name not in ("id", "contract_no", "parent_id", "status", "created_at", "created_by", "change_summary")}
     active.status = "amended"
-    active.end_date = effective_date.fromordinal(effective_date.toordinal() - 1)
+    if start > active.start_date:
+        active.end_date = start - timedelta(days=1)
+    active.pay_switch_pending = False  # the revision carries a pay switch still due (personnel.apply_due_contract_pay)
     # The old contract keeps its historical warehouse; only the revision carries the new one.
     # Business line changes are recorded as a signed contract revision even if warehouse stays the same.
-    new_warehouse = row.to_value if row.change_type == "warehouse_transfer" else active.warehouse_code
+    # Every other term (a fixed-term end date, the Berufsausbildung fields) is carried over unchanged.
+    data.update(start_date=start, signed_date=effective_date,
+                warehouse_code=row.to_value if row.change_type == "warehouse_transfer" else active.warehouse_code)
     revision = EmployeeContract(
-        employee_id=active.employee_id,
+        **data,
         contract_no=f"{active.contract_no[:19]}-S{row.id}",
         parent_id=active.id,
-        contract_type=active.contract_type,
-        position=active.position,
-        warehouse_code=new_warehouse,
-        start_date=effective_date,
-        end_date=original_end,
-        probation_end=active.probation_end,
-        weekly_hours=active.weekly_hours,
-        workdays_per_week=active.workdays_per_week,
-        hourly_rate=active.hourly_rate,
-        vacation_days=active.vacation_days,
-        notice_period=active.notice_period,
         status="active",
-        signed_date=effective_date,
         change_summary=f"{row.change_type}: {row.from_value or '—'} → {row.to_value}；{row.reason}",
-        notes=active.notes,
         created_by=actor,
     )
     db.add(revision)

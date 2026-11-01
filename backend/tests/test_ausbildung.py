@@ -21,12 +21,14 @@ from backend.models.finance import Payslip
 from backend.models.group import LegalEntity
 from backend.models.hr_management import MinimumWageRule, TimeAccountEntry
 from backend.models.personnel import EmployeeContract
+from backend.models.staff_change import StaffChangeRequest
 from backend.models.timesheet import Timesheet
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.routers import ausbildung as R
 from backend.routers import finance as F
 from backend.routers import personnel as PR
+from backend.routers import staff_changes as SC
 from backend.routers import staffing as ST
 from backend.services import ausbildung as A
 from backend.services import payroll_cycle as P
@@ -550,6 +552,117 @@ class AusbildungTests(unittest.TestCase):
                         allowance_by_year=[805, 921])
         c = self.db.get(EmployeeContract, r["id"])
         self.assertEqual(A.summary(self.db, c, self.azubi, TODAY)["first_training_year"], 2)
+
+    # ── r7c: one coverage rule for payroll, MiLoG and the Ausbildung functions (services/contract_coverage.py) ──
+    def nov_payslip(self, emp):
+        for d in (2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20):
+            self.ts(emp, date(2026, 11, d), rate=4.41)
+        self.on(date(2026, 12, 2))
+        F.generate_payslips("2026-11", self.fin, self.db)
+        rows, missing = F._payroll_rows(self.db, "2026-11")
+        return self.earnings(emp, "2026-11"), [r["emp_no"] for r in rows + missing]
+
+    def test_days_before_a_staff_change_stay_under_the_old_version(self):
+        self.payroll()
+        r = self.create(self.azubi)  # 01.08.2026 – 31.07.2029: 724 / 854 / 977
+        # the chain the staff-change code stored before r7c: old version cut at the transfer, revision from the effective date
+        old = self.db.get(EmployeeContract, r["id"])
+        old.status, old.end_date = "amended", date(2026, 11, 15)
+        rev = EmployeeContract(employee_id=self.azubi.id, contract_no=f"{old.contract_no}-S1", parent_id=old.id, contract_type="ausbildung",
+                               warehouse_code="W2", start_date=date(2026, 11, 16), end_date=date(2029, 7, 31), weekly_hours=40,
+                               workdays_per_week=5, hourly_rate=old.hourly_rate, status="active")
+        self.db.add(rev)
+        self.db.commit()
+        pay = P.DayPay(self.db, self.azubi)
+        self.assertEqual((pay(date(2026, 11, 3)), pay.contract(date(2026, 11, 3)).id, pay.contract(date(2026, 11, 20)).id),
+                         ("allowance", old.id, rev.id))
+        days = A.training_days(self.db, self.azubi.id, date(2026, 11, 1), date(2026, 11, 30))
+        self.assertEqual((len(days), days[date(2026, 11, 15)].id, days[date(2026, 11, 16)].id), (30, old.id, rev.id))
+        self.assertTrue(is_apprentice(self.db, self.azubi.id, date(2026, 11, 3)))
+        self.assertEqual(P.target_hours(self.db, self.azubi, "2026-11")["soll"], 168.0)
+        # the allowance once, no Grundlohn for the same days, no LODAS hours
+        self.assertEqual(self.nov_payslip(self.azubi), ([("Ausbildungsvergütung", 724.0)], []))
+
+    def test_staff_change_of_an_apprentice_keeps_the_training_contract(self):
+        self.payroll()
+        self.db.add(Warehouse(code="W2", name="Lager 2", status="active"))
+        self.db.commit()
+        r = self.create(self.azubi)  # 01.08.2026 – 31.07.2029: 724 / 854 / 977
+        row = StaffChangeRequest(employee_id=self.azubi.id, change_type="warehouse_transfer", effective_date=date(2026, 11, 16),
+                                 from_value="W1", to_value="W2", reason="Umsetzung", status="pending",
+                                 requested_by_user_id=self.hr.id, requested_by_name="HR")
+        self.db.add(row)
+        self.db.commit()
+        SC._execute_staff_change(self.db, row, self.azubi, "Admin")
+        self.db.commit()
+        old, rev = self.db.get(EmployeeContract, r["id"]), self.db.get(EmployeeContract, row.contract_id)
+        # the revision is still the same Berufsausbildungsvertrag: same start (§ 11 BBiG), every training term carried over
+        self.assertEqual((rev.warehouse_code, rev.start_date, rev.end_date, rev.allowance_by_year, rev.school_days_per_week,
+                          rev.trainer_username), ("W2", date(2026, 8, 1), date(2029, 7, 31), "[724.0, 854.0, 977.0]", 1.5, "ausbilder"))
+        self.assertEqual((old.status, old.warehouse_code), ("amended", None))
+        self.assertEqual(A.allowance_for_month(self.db, self.azubi.id, "2027-09"), 854.0)   # step-up still on 01.08.2027
+        pay = P.DayPay(self.db, self.azubi)
+        self.assertEqual((pay(date(2026, 11, 3)), pay(date(2026, 11, 20))), ("allowance", "allowance"))
+        self.assertEqual(self.nov_payslip(self.azubi), ([("Ausbildungsvergütung", 724.0)], []))
+        self.assertEqual(P.target_hours(self.db, self.azubi, "2026-11")["school"], 50.4)   # 21 days × 8 h × 1.5 / 5 school days
+
+    def test_shortened_training_pays_no_allowance_after_the_new_end(self):
+        self.payroll()
+        r = self.create(self.azubi)  # 01.08.2026 – 31.07.2029
+        new = PR.amend_contract(r["id"], PR.AmendIn(effective_date=TODAY, change_summary="Verkürzung (§ 8 BBiG)", training_months=30,
+                                                    end_date=date(2029, 1, 31)), self.admin, self.db)
+        self.assertEqual(self.db.get(EmployeeContract, r["id"]).end_date, date(2029, 7, 31))   # the amended version keeps its row
+        self.assertEqual(A.allowance_for_month(self.db, self.azubi.id, "2029-01"), 977.0)
+        feb = (date(2029, 2, 1), date(2029, 2, 28))
+        self.assertIsNone(A.allowance_for_month(self.db, self.azubi.id, "2029-02"))
+        self.assertEqual((A.training_contracts(self.db, self.azubi.id, *feb), A.apprentices_in(self.db, *feb)), ([], []))
+        self.assertFalse(is_apprentice(self.db, self.azubi.id, date(2029, 2, 5)))
+        self.assertEqual(minimum_wage_floor(self.db, date(2029, 2, 5), self.azubi.id), 13.90)
+        self.assertEqual(P.DayPay(self.db, self.azubi)(date(2029, 2, 5)), "salary")
+        for d in (5, 6, 7, 8, 9):
+            self.ts(self.azubi, date(2029, 2, d), rate=5.64)
+        self.on(date(2029, 3, 2))
+        F.generate_payslips("2029-02", self.fin, self.db)
+        self.assertEqual(self.earnings(self.azubi, "2029-02"), [("Festgehalt", 724.0)])   # paid once, no allowance on top
+        # same-start amendment: the amended version covers no day at all
+        self.assertEqual([c.id for c in A.training_contracts(self.db, self.azubi.id, date(2026, 8, 1), date(2029, 7, 31))], [new["id"]])
+
+    def test_contract_replaced_before_its_start_is_cancelled_and_never_switches_the_pay(self):
+        self.payroll()
+        self.aushilfe(self.worker)
+        r = self.create(self.worker, start_date=date(2027, 8, 1), end_date=date(2030, 7, 31), allowance_by_year=[764, 902, 1031])
+        b = PR.create_contract(self.worker.id, PR.ContractIn(contract_type="befristet", start_date=date(2026, 12, 1),
+                                                             end_date=date(2027, 11, 30), hourly_rate=14.0, status="active"),
+                               self.admin, self.db)
+        tc, bc = self.db.get(EmployeeContract, r["id"]), self.db.get(EmployeeContract, b["id"])
+        self.assertEqual((tc.status, bool(tc.pay_switch_pending), bool(bc.pay_switch_pending)), ("cancelled", False, False))
+        self.assertFalse(any("培训结束前" in w for w in b["warnings"]))   # never came from a training
+        self.assertEqual((P.DayPay(self.db, self.worker)(date(2027, 8, 2)), A.allowance_for_month(self.db, self.worker.id, "2027-08")),
+                         ("hourly", None))
+        self.assertFalse(is_apprentice(self.db, self.worker.id, date(2027, 8, 2)))
+        self.on(date(2027, 8, 1))
+        self.assertEqual(PR.apply_due_contract_pay(self.db), 0)
+        self.assertEqual((self.worker.pay_type or "hourly", self.worker.monthly_salary), ("hourly", None))
+        # a version cancelled before its start also cuts the version it revised (amended, same start): nothing covers a day
+        root = EmployeeContract(employee_id=self.minor.id, contract_no="AV-C", contract_type="ausbildung", start_date=date(2027, 8, 1),
+                                end_date=date(2030, 7, 31), training_months=36, allowance_by_year="[764, 902, 1031]", status="amended")
+        self.db.add(root)
+        self.db.flush()
+        self.db.add(EmployeeContract(employee_id=self.minor.id, contract_no="AV-C-N1", parent_id=root.id, contract_type="ausbildung",
+                                     start_date=date(2027, 8, 1), end_date=date(2030, 7, 31), training_months=36,
+                                     allowance_by_year="[764, 902, 1031]", status="cancelled"))
+        self.db.commit()
+        self.assertEqual(A.training_contracts(self.db, self.minor.id, date(2027, 1, 1), date(2030, 12, 31)), [])
+        self.assertIsNone(A.allowance_for_month(self.db, self.minor.id, "2027-09"))
+        self.on(TODAY)
+        # signed ahead and followed by a contract that starts later: it still runs until then
+        r = self.create(self.azubi, start_date=date(2027, 8, 1), end_date=date(2030, 7, 31), allowance_by_year=[764, 902, 1031])
+        PR.create_contract(self.azubi.id, PR.ContractIn(contract_type="unbefristet", start_date=date(2030, 8, 1), hourly_rate=15.0,
+                                                        status="active"), self.admin, self.db)
+        c = self.db.get(EmployeeContract, r["id"])
+        self.assertEqual((c.status, bool(c.pay_switch_pending)), ("ended", True))
+        page = (__import__("pathlib").Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "PersonnelFile.jsx")
+        self.assertIn("cancelled: '已作废'", page.read_text(encoding="utf-8"))
 
 if __name__ == "__main__":
     unittest.main()

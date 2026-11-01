@@ -54,18 +54,22 @@ def is_aueg_on(db, employee_id: int, on_date: date) -> bool:
 
 
 def is_apprentice(db, employee_id: Optional[int], on_date: date) -> bool:
-    """Is the employee in vocational training that day: the contract valid that day (latest start, newest
-    version; drafts never count) is a Berufsausbildungsvertrag (contract type "ausbildung")."""
+    """Is the employee in vocational training that day: the contract valid that day (contract_coverage: latest start,
+    each version only for the days it covers; drafts and cancelled versions never count) is a Berufsausbildungsvertrag
+    (contract type "ausbildung")."""
     if employee_id is None:
         return False
     from backend.models.personnel import EmployeeContract
+    from backend.services.contract_coverage import COVERING, contract_on, coverage
 
-    kind = db.scalar(select(EmployeeContract.contract_type).where(
-        EmployeeContract.employee_id == employee_id, EmployeeContract.status.in_(["active", "amended", "ended"]),
-        EmployeeContract.start_date <= on_date,
+    if db.scalar(select(EmployeeContract.id).where(   # cheap pre-check: no training version spans the day
+        EmployeeContract.employee_id == employee_id, EmployeeContract.contract_type == "ausbildung",
+        EmployeeContract.status.in_(COVERING), EmployeeContract.start_date <= on_date,
         or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= on_date),
-    ).order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc()).limit(1))
-    return kind == "ausbildung"
+    ).limit(1)) is None:
+        return False
+    c = contract_on(coverage(db, employee_id, on_date, on_date), on_date)
+    return c is not None and c.contract_type == "ausbildung"
 
 
 def minimum_wage_floor(db, on_date: date, employee_id: Optional[int] = None, *, apprentice_exempt: bool = True) -> float:

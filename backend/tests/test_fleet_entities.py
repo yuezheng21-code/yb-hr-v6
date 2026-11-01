@@ -429,6 +429,31 @@ class FleetEntityTests(unittest.TestCase):
         self.assertTrue(G._rent_text_matches("Kfz-Miete Van F D-F 1 10/2026", full, "2026-10"))
         self.assertFalse(G._rent_text_matches("Kfz-Miete Van F D-F 1 10/2026 (anteilig 14/31 Tage, 01.10.–14.10.2026)", full, "2026-10"))
 
+    def test_text_fallback_accepts_a_typed_hyphen_in_the_day_range(self):
+        """Finance types the pro-rata line by hand with '-' (or spaces around the dash) instead of the label's '–': it still
+        names the row's days, so the row counts as billed and the missing-rent warning goes away (else it is added twice).
+        The days must still be exactly the row's, and a hyphen in the plate is not touched."""
+        part = {"asset_type": "vehicle", "asset": "Sprinter", "plate": "D-RS 1", "full_month": False,
+                "from": date(2026, 9, 15), "to": date(2026, 9, 30)}
+        for typed in ("Kfz-Miete Sprinter D-RS 1 15.-30.09.2026", "Kfz-Miete Sprinter D-RS 1 15. - 30.09.2026",
+                      "Kfz-Miete Sprinter D-RS 1 15. – 30.09.2026", "Kfz-Miete Sprinter D-RS 1 15.-30.09.2026 (anteilig 16/30 Tage)",
+                      "Kfz-Miete Sprinter D-RS 1 09/2026 (anteilig 16/30 Tage, 15.09. - 30.09.2026)"):
+            self.assertTrue(G._rent_text_matches(typed, part, "2026-09"), typed)
+        for other in ("Kfz-Miete Sprinter D-RS 1 01.-14.09.2026", "Kfz-Miete Sprinter D-RS1 15.-30.09.2026",
+                      "Kfz-Miete Sprinter D-RS 1 09/2026"):
+            self.assertFalse(G._rent_text_matches(other, part, "2026-09"), other)
+        # end to end: the line typed with a hyphen, as the warning asks, bills the new row of a handover month
+        self._van(name="Sprinter", asset_code="D-RS 1", end_date=date(2026, 9, 14), status="ended")
+        inv = G.create_intercompany_invoice(self.db, "2026-09", self.r579.id, self.yb.id, self.fin)
+        self.db.commit()
+        new = self._van(name="Sprinter", asset_code="D-RS 1", intercompany_rent_monthly=500, start_date=date(2026, 9, 15))
+        inv.lines = json.dumps(json.loads(inv.lines) + [{"description": "Kfz-Miete Sprinter D-RS 1 15.-30.09.2026", "qty": 1,
+                                                         "unit": "pauschal", "unit_price": 266.67}], ensure_ascii=False)
+        self.db.commit()
+        pair = self._pair(G.statement(self.db, "2026-09"), self.r579, self.yb)
+        self.assertEqual({v["asset_id"]: v["invoice_id"] for v in pair["vehicle_lines"]}[new["id"]], inv.id)
+        self.assertFalse(any("还没有车辆租金" in w for w in pair["warnings"]))
+
     def test_update_asset_refuses_date_changes_that_alter_an_invoiced_month(self):
         """开始使用 / 结束（退租） moved into a month whose rent is on an invoice (by asset_id or by its text) is refused like a change
         of company or rent; ending the row after the invoiced months — the handover way — and dates outside them stay editable."""

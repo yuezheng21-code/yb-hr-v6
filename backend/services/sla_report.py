@@ -98,10 +98,25 @@ def _client_match(client: Optional[str]):
     return lambda value: (value or "").strip().lower() == wanted
 
 
+COUNTED_STATUSES = ("active", "paused", "completed")   # a package the SLA month counts (never draft / cancelled)
+
+
+def package_counts_on(p: Optional[WorkPackage], day: date) -> bool:
+    """A job on day `day` linked to package p counts for p's SLA month: p is active / paused / completed and valid that day."""
+    return (p is not None and p.status in COUNTED_STATUSES and p.effective_from <= day
+            and (p.effective_until is None or p.effective_until >= day))
+
+
+def job_day(job: WorkJob) -> date:
+    """The job's day in operational time: when it finished (the SLA month counts it then), else started / created."""
+    at = job.finished_at or job.started_at or job.created_at
+    return at.replace(tzinfo=timezone.utc).astimezone(_tz()).date()
+
+
 def _site_packages(db: Session, warehouse_code: str, first: date, last: date) -> list[WorkPackage]:
     """The work packages of a site valid in [first, last] (active / paused / completed), newest first."""
     rows = db.scalars(select(WorkPackage).where(WorkPackage.warehouse_code == warehouse_code,
-                                                WorkPackage.status.in_(("active", "paused", "completed")),
+                                                WorkPackage.status.in_(COUNTED_STATUSES),
                                                 WorkPackage.effective_from <= last)
                       .order_by(WorkPackage.effective_from.desc(), WorkPackage.id.desc())).all()
     return [p for p in rows if p.effective_until is None or p.effective_until >= first]
@@ -269,16 +284,38 @@ def _job_list(jobs: list, limit: int = 5, units: bool = True) -> str:
     return text + (f" 等 {len(jobs)} 个" if len(jobs) > limit else "")
 
 
-def _job_refs(jobs: list) -> list[dict]:
-    """The jobs without a package that block the volume, for the SLA page to link them in 现场派工 (更正 → 工作包)."""
+UNLINKED_JOBS_SHOWN = 50   # rows of unlinked_jobs in the report (unlinked_total says how many there are)
+
+
+def _job_refs(db: Session, jobs: list) -> list[dict]:
+    """The jobs without a usable package that block the volume (the first UNLINKED_JOBS_SHOWN), for the SLA page to link
+    them in 现场派工 (更正 → 工作包)."""
     tz, out = _tz(), []
-    for j in jobs:
+    for j in jobs[:UNLINKED_JOBS_SHOWN]:
         at = j.finished_at or j.started_at or j.created_at
+        p = db.get(WorkPackage, j.work_package_id) if j.work_package_id else None
         out.append({"id": j.id, "job_no": j.job_no, "title": j.title, "warehouse_code": j.warehouse_code, "source": j.source,
                     "day": at.replace(tzinfo=timezone.utc).astimezone(tz).date().isoformat() if at else None,
                     "planned_qty": float(j.planned_qty) if j.planned_qty is not None else None, "done_qty": float(j.done_qty or 0),
-                    "unit": j.unit or "", "work_package_id": j.work_package_id})
+                    "unit": j.unit or "", "work_package_id": j.work_package_id, "package_no": p.package_no if p else None})
     return out
+
+
+def _blocking(db: Session, unlinked: list, mislinked: list, label: dict) -> dict:
+    """The volume cannot be attributed: jobs without a package at a site with several packages (unlinked), or jobs linked
+    to a package that does not count on the job's day (mislinked: ended / not started yet that day, draft, cancelled) — e.g. a
+    WMS job linked on the day it was pushed and finished in the next contract year. Both block and are listed."""
+    parts = []
+    if unlinked:
+        parts.append(f"这个仓库本月有多个有效工作包，但有 {len(unlinked)} 个任务没有挂工作包：{_job_list(unlinked, units=False)}。")
+    if mislinked:
+        parts.append(f"有 {len(mislinked)} 个任务挂的工作包在任务完成那天不生效（已结束 / 还没开始 / 草稿 / 已取消）："
+                     f"{_job_list(mislinked, units=False)}。")
+    jobs = sorted(unlinked + mislinked, key=lambda j: (j.finished_at or j.started_at or j.created_at, j.id))
+    return {**label, "actual": None, "problem": "".join(parts) + (
+        "系统不知道它们算哪个工作包的作业量，不判定、不算补差。"
+        "怎么办：在「现场派工」打开这些任务点「更正」选任务完成那天有效的所属工作包，改好后重新打开这份月报"),
+        "unlinked_jobs": _job_refs(db, jobs), "unlinked_total": len(jobs)}
 
 
 def _volume(db: Session, package: WorkPackage, first: date, last: date, start: datetime, end: datetime) -> dict:
@@ -288,11 +325,12 @@ def _volume(db: Session, package: WorkPackage, first: date, last: date, start: d
     package's site with work_package_id = the package, plus jobs without a package only while it is the site's only
     package that month. A job counts only in the package unit (aliases: 箱 = Karton); hours (h / Std) are the sessions
     of those jobs in the month. Returns {actual, basis, label, problem}; when the volume cannot be measured in the
-    package unit — a job in another or no unit, jobs without a package at a site with several packages, or only
-    operation records (they carry no unit) — problem says why, actual is None and nothing is judged or billed:
-    dropping such work would understate the volume and over-bill the customer. A done job with no quantity adds
-    nothing in any unit and is ignored (its unit and package do not matter). Without a unit on the package nothing
-    can be measured. With unlinked jobs, unlinked_jobs lists them."""
+    package unit — a job in another or no unit, jobs without a package at a site with several packages, jobs linked
+    to a package that does not count on the job's day (package_counts_on), or only operation records (they carry no
+    unit) — problem says why, actual is None and nothing is judged or billed: dropping such work would understate the
+    volume and over-bill the customer. A done job with no quantity adds nothing in any unit and is ignored (its unit
+    and package do not matter). Without a unit on the package nothing can be measured. With unlinked / mislinked jobs,
+    unlinked_jobs lists the first UNLINKED_JOBS_SHOWN of them and unlinked_total counts them all."""
     unit = (package.min_volume_unit or "").strip()
     key = unit_key(unit)
     if not unit:   # the package's own data is missing, not the jobs': say so (never blame the jobs' units)
@@ -301,29 +339,31 @@ def _volume(db: Session, package: WorkPackage, first: date, last: date, start: d
             "怎么办：在「客户合同与工作包 › ③ 仓库工作包」编辑这个工作包，填「承诺量单位」（如 箱 / 柜 / 小时），再重新打开这份月报")}
     code = package.warehouse_code
     only = [p.id for p in _site_packages(db, code, first, last)] == [package.id]
-    own = WorkJob.work_package_id == package.id
-    if only:
-        own = or_(own, WorkJob.work_package_id.is_(None))
-    unlinked_text = lambda jobs: (f"这个仓库本月有多个有效工作包，但有 {len(jobs)} 个任务没有挂工作包：{_job_list(jobs, units=False)}。"  # noqa: E731
-                                  "系统不知道它们算哪个工作包的作业量，不判定、不算补差。"
-                                  "怎么办：在「现场派工」打开这些任务点「更正」选所属工作包，改好后重新打开这份月报")
+    # a job linked to a package that does not count on the job's day belongs to no package's month: it blocks like an
+    # unlinked job (also at a site with one package) instead of silently missing from this package's volume
+    wrong_link = lambda j: (j.work_package_id is not None  # noqa: E731
+                            and not package_counts_on(db.get(WorkPackage, j.work_package_id), job_day(j)))
     if key == "h":
         rows = db.execute(select(WorkSession, WorkJob).join(WorkJob, WorkJob.id == WorkSession.job_id).where(
-            WorkJob.warehouse_code == code, or_(WorkJob.work_package_id == package.id, WorkJob.work_package_id.is_(None)),
+            WorkJob.warehouse_code == code,
             WorkSession.started_at < end, or_(WorkSession.ended_at.is_(None), WorkSession.ended_at > start))).all()
-        unlinked = list({j.id: j for s, j in rows if j.work_package_id is None}.values()) if not only else []
-        if unlinked:
-            return {"actual": None, "basis": "hours", "label": "作业工时", "problem": unlinked_text(unlinked), "unlinked_jobs": _job_refs(unlinked)}
+        site_jobs = list({j.id: j for _s, j in rows}.values())
+        mislinked = [j for j in site_jobs if wrong_link(j)]
+        unlinked = [j for j in site_jobs if j.work_package_id is None] if not only else []
+        if unlinked or mislinked:
+            return _blocking(db, unlinked, mislinked, {"basis": "hours", "label": "作业工时"})
+        rows = [(s, j) for s, j in rows if j.work_package_id == package.id or j.work_package_id is None]
         now = utcnow()
         hours = sum(max(0.0, (min(s.ended_at or now, end) - max(s.started_at, start)).total_seconds() / 3600) for s, _j in rows)
         return {"actual": round(hours, 2), "basis": "hours", "label": "作业工时（本工作包派工任务在本月的工作时段）", "problem": None}
     done = (WorkJob.warehouse_code == code, WorkJob.status == "done", WorkJob.finished_at >= start, WorkJob.finished_at < end)
     adds = lambda rows: [j for j in rows if j.done_qty]   # noqa: E731 — a job with done_qty 0 adds nothing: ignored
-    jobs = adds(db.scalars(select(WorkJob).where(*done, own).order_by(WorkJob.finished_at, WorkJob.id)).all())
-    if not only:
-        unlinked = adds(db.scalars(select(WorkJob).where(*done, WorkJob.work_package_id.is_(None)).order_by(WorkJob.finished_at, WorkJob.id)).all())
-        if unlinked:
-            return {"actual": None, "basis": "qty", "label": "任务完成量", "problem": unlinked_text(unlinked), "unlinked_jobs": _job_refs(unlinked)}
+    site_jobs = adds(db.scalars(select(WorkJob).where(*done).order_by(WorkJob.finished_at, WorkJob.id)).all())
+    mislinked = [j for j in site_jobs if wrong_link(j)]
+    unlinked = [j for j in site_jobs if j.work_package_id is None] if not only else []
+    if unlinked or mislinked:
+        return _blocking(db, unlinked, mislinked, {"basis": "qty", "label": "任务完成量"})
+    jobs = [j for j in site_jobs if j.work_package_id == package.id or (only and j.work_package_id is None)]
     if not jobs:
         logs = db.scalar(select(func.count(OperationLog.id)).where(
             OperationLog.warehouse_code == code, OperationLog.work_date >= first, OperationLog.work_date <= last,
@@ -415,7 +455,7 @@ def _shortfall(db: Session, package: Optional[WorkPackage], pkg: dict, vol: dict
     out = {"state": "none", "min": pkg.get("min_monthly_volume"), "actual": None, "unit": unit, "basis": None, "basis_label": None,
            "shortfall": None, "price": None, "currency": "EUR", "rate_id": None, "amount": None, "entity_id": None, "notes": [],
            "cancel_notice_days": pkg.get("cancel_notice_days"), "cancel_fee_pct": pkg.get("cancel_fee_pct"),
-           "unlinked_jobs": [], "text": "工作包没有填最低承诺量：不计算补差"}
+           "unlinked_jobs": [], "unlinked_total": 0, "text": "工作包没有填最低承诺量：不计算补差"}
     minimum = pkg.get("min_monthly_volume")
     if package is None:
         out["text"] = "没有找到这个仓库 / 客户本月有效的工作包：不计算补差"
@@ -427,7 +467,8 @@ def _shortfall(db: Session, package: Optional[WorkPackage], pkg: dict, vol: dict
     actual, basis, label = vol["actual"], vol["basis"], vol["label"]
     out.update(actual=actual, basis=basis, basis_label=label)
     if vol.get("problem"):   # the volume cannot be measured in the package unit: never billed on a guess
-        out.update(state="no_volume", text=vol["problem"], unlinked_jobs=vol.get("unlinked_jobs") or [])
+        out.update(state="no_volume", text=vol["problem"], unlinked_jobs=vol.get("unlinked_jobs") or [],
+                   unlinked_total=vol.get("unlinked_total") or 0)
         return out
     if actual >= minimum:
         out.update(state="ok", shortfall=0.0, text=f"达到最低承诺量（{label} {_qty(actual)} / 承诺 {_qty(minimum)} {unit}），不需要补差".replace("  ", " "))

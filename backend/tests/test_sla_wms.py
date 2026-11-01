@@ -424,6 +424,131 @@ class SlaWmsTests(unittest.TestCase):
         s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
         self.assertEqual((s["state"], s["actual"], s["amount"], s["unlinked_jobs"]), ("short", 600.0, 1000.0, []))
 
+    @staticmethod
+    def _at(local):
+        """Pins the clock the job router and the job services read (local = aware warehouse time)."""
+        from contextlib import ExitStack
+        from datetime import timezone
+        from unittest import mock
+        from backend.routers import work_jobs as WJ
+        from backend.services import work_jobs as job_service
+
+        class _Now(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return local.astimezone(tz) if tz else local.astimezone().replace(tzinfo=None)
+
+            @classmethod
+            def utcnow(cls):
+                return local.astimezone(timezone.utc).replace(tzinfo=None)
+        stack = ExitStack()
+        for module in (WJ, job_service):
+            stack.enter_context(mock.patch.object(module, "datetime", _Now))
+        return stack
+
+    def _last_year_package(self):
+        """Amazon's package of the previous contract year (until 30.04); self.package is the new one from 01.05."""
+        self.package.effective_from = date(2026, 5, 1)
+        old = WorkPackage(package_no="ESS-IN-2025", customer_contract_id=self.contract.id, customer_id=self.customer.id, warehouse_code="W1",
+                          name="Inbound Essen 2025", delivery_model="werkvertrag", effective_from=date(2025, 5, 1),
+                          effective_until=date(2026, 4, 30), status="active")
+        self.db.add(old)
+        self.db.commit()
+        return old
+
+    def test_wms_job_pushed_before_a_contract_year_rollover_counts_on_its_finish_day(self):
+        """Regression (over-billing): ingest linked a WMS job to the package valid on the day it was pushed, the SLA month
+        counts it on the day it finishes. Pushed 30.04 21:00 (last day of the old contract year) and finished 02.05, it
+        stayed on the old package: the new package's May volume missed its 300 boxes (600 instead of 900) and the
+        shortfall draft billed 1000.00 instead of 250.00 EUR, with nothing listed. Finishing re-links an automatic link
+        to the package valid on the finish day."""
+        from backend.routers import work_jobs as WJ
+        tz = WJ.OPERATIONAL_TIMEZONE
+        old = self._last_year_package()
+        self.db.scalar(select(IngestSource)).default_client = "Amazon EU"   # the source names the client
+        for j in self.db.scalars(select(WorkJob)).all():
+            j.work_package_id = self.package.id
+        self._second_package()   # TEMU works at the site too, so the job is linked by the client's name
+        push = {"external_ref": "wms:W1:unload:1", "title": "卸柜 夜班", "unit": "箱", "planned_qty": 300}
+        with self._at(datetime(2026, 4, 30, 21, 0, tzinfo=tz)):
+            WJ.ingest_jobs({"jobs": [push]}, KEY, self.db)
+        job = self.db.scalar(select(WorkJob).where(WorkJob.external_ref == "wms:W1:unload:1"))
+        self.assertEqual(job.work_package_id, old.id)
+        with self._at(datetime(2026, 5, 2, 6, 0, tzinfo=tz)):   # the WMS closes it in the new contract year
+            WJ.ingest_jobs({"jobs": [{**push, "done_qty": 300, "status": "done"}]}, KEY, self.db)
+        self.db.refresh(job)
+        self.assertEqual((job.status, job.work_package_id), ("done", self.package.id))
+        self.assertIn("ESS-IN-2025 → ESS-IN-2026", self.db.scalar(select(AuditLog).where(AuditLog.action == "work_job_auto_relinked")).detail)
+        s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
+        self.assertEqual((s["state"], s["actual"], s["shortfall"], s["amount"]), ("short", 900.0, 100.0, 250.0))
+        self.assertEqual(SLA.shortfall_invoice(SLA.ShortfallInvoiceIn(year=YEAR, month=MONTH, warehouse_code="W1", client="Amazon EU"),
+                                               self.fin, self.db)["net"], 250.0)
+
+    def test_job_on_a_package_not_valid_on_its_finish_day_blocks_the_shortfall_and_is_listed(self):
+        """Regression: a job linked to a package that does not count on the day it finished (here linked by hand to last
+        year's package) counted for no package's month: the new package's shortfall was billed on 600 instead of 900
+        boxes and unlinked_jobs stayed empty. It now blocks like an unlinked job — also at a site with one package — and
+        is listed with its package; once 更正 links it to the package valid that day it is billed."""
+        from backend.routers import work_jobs as WJ
+        old = self._last_year_package()
+        j3 = WorkJob(job_no="J3", warehouse_code="W1", title="卸柜 3", status="done", done_qty=300, unit="箱", work_package_id=old.id,
+                     started_at=datetime(2026, 4, 30, 19, 0), finished_at=datetime(2026, 5, 2, 4, 0))
+        self.db.add(j3)
+        self.db.commit()
+        s = S.build(self.db, YEAR, MONTH, "W1")["shortfall"]
+        self.assertEqual((s["state"], s["amount"], s["unlinked_total"]), ("no_volume", None, 1))
+        self.assertEqual([(x["job_no"], x["day"], x["package_no"]) for x in s["unlinked_jobs"]], [("J3", "2026-05-02", "ESS-IN-2025")])
+        self.assertIn("完成那天不生效", s["text"])
+        with self.assertRaises(HTTPException) as ctx:
+            SLA.shortfall_invoice(SLA.ShortfallInvoiceIn(year=YEAR, month=MONTH, warehouse_code="W1"), self.fin, self.db)
+        self.assertEqual(ctx.exception.status_code, 400)
+        WJ.correct_job(j3.id, WJ.CorrectIn(reason="挂新合同年的工作包", work_package_id=self.package.id), self.admin, self.db)
+        s = S.build(self.db, YEAR, MONTH, "W1")["shortfall"]
+        self.assertEqual((s["state"], s["actual"], s["amount"], s["unlinked_jobs"]), ("short", 900.0, 250.0, []))
+
+    def test_correct_links_only_packages_the_sla_month_counts(self):
+        """Regression: 更正 accepted a draft package and /work-jobs/packages offered drafts (first in the select); the SLA
+        month counts only active / paused / completed packages, so the job stopped blocking but counted for nobody and
+        Amazon's shortfall went from blocked to 2000.00 EUR on 200 of 600 boxes. Draft and cancelled packages are refused
+        and not offered; a job that is on a draft anyway blocks and is listed."""
+        from backend.routers import work_jobs as WJ
+        self._second_package()
+        draft, cancelled = (WorkPackage(package_no=no, customer_contract_id=self.contract.id, customer_id=self.customer.id, warehouse_code="W1",
+                                        name=no, delivery_model="werkvertrag", effective_from=date(2026, 1, 1), status=status)
+                            for no, status in (("ESS-DRAFT", "draft"), ("ESS-STORNO", "cancelled")))
+        self.db.add_all([draft, cancelled])
+        self.db.commit()
+        j1, j2 = self.db.scalars(select(WorkJob).order_by(WorkJob.job_no)).all()
+        WJ.correct_job(j2.id, WJ.CorrectIn(reason="挂工作包", work_package_id=self.package.id), self.admin, self.db)
+        for p in (draft, cancelled):
+            with self.assertRaises(HTTPException) as ctx:
+                WJ.correct_job(j1.id, WJ.CorrectIn(reason="挂工作包", work_package_id=p.id), self.admin, self.db)
+            self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIsNone(self.db.get(WorkJob, j1.id).work_package_id)
+        self.assertEqual([p["package_no"] for p in WJ.site_packages("W1", self.admin, self.db)], ["ESS-IN-2026", "ESS-OUT-2026"])
+        j1.work_package_id = draft.id   # on a draft anyway (linked before this check)
+        self.db.commit()
+        s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
+        self.assertEqual((s["state"], s["amount"], [(x["job_no"], x["package_no"]) for x in s["unlinked_jobs"]]),
+                         ("no_volume", None, [("J1", "ESS-DRAFT")]))
+        WJ.correct_job(j1.id, WJ.CorrectIn(reason="挂工作包", work_package_id=self.package.id), self.admin, self.db)
+        s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
+        self.assertEqual((s["state"], s["actual"], s["amount"]), ("short", 600.0, 1000.0))
+
+    def test_unlinked_jobs_are_listed_up_to_50_with_the_total(self):
+        """Regression: unlinked_jobs had no limit — at a busy site every unlinked job of the month went into the report JSON
+        and the SLA page's table. At most 50 are listed, unlinked_total counts them all (the page says 还有 N 条)."""
+        self._second_package()
+        self.db.add_all([WorkJob(job_no=f"K{i:03d}", warehouse_code="W1", title="拣货", status="done", done_qty=1, unit="箱",
+                                 started_at=datetime(YEAR, MONTH, 10, 8, 0), finished_at=datetime(YEAR, MONTH, 10, 9, 0) + timedelta(minutes=i))
+                         for i in range(60)])
+        self.db.commit()
+        s = S.build(self.db, YEAR, MONTH, "W1", "Amazon EU")["shortfall"]
+        self.assertEqual((s["state"], len(s["unlinked_jobs"]), s["unlinked_total"]), ("no_volume", S.UNLINKED_JOBS_SHOWN, 62))
+        self.assertEqual(S.UNLINKED_JOBS_SHOWN, 50)
+        self.assertEqual([x["job_no"] for x in s["unlinked_jobs"][:3]], ["J1", "J2", "K000"])
+        self.assertIn("等 62 个", s["text"])
+
 
 if __name__ == "__main__":
     unittest.main()
