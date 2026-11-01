@@ -156,13 +156,39 @@ def _package_entity(db: Session) -> dict[int, Optional[int]]:
     return {pid: eid for pid, eid in rows}
 
 
+def _own_staff_ranges(db: Session, employee_id: int, borrower_entity_id: int) -> list[tuple[date, Optional[date]]]:
+    """The days on which the borrower itself employed the worker (contracts naming it as employer): no leasing then."""
+    from backend.services.contract_coverage import coverage
+    return [(x.start, x.end) for x in coverage(db, employee_id) if x.contract.employer_entity_id == borrower_entity_id]
+
+
+def _minus(a_from: date, a_until: Optional[date], holes: list[tuple[date, Optional[date]]]) -> list[tuple[date, Optional[date]]]:
+    """[a_from, a_until] (None = open) without the hole ranges."""
+    parts = [(a_from, a_until)]
+    for h_from, h_until in holes:
+        out = []
+        for p_from, p_until in parts:
+            if (p_until is not None and p_until < h_from) or (h_until is not None and h_until < p_from):
+                out.append((p_from, p_until))
+                continue
+            if p_from < h_from:
+                out.append((p_from, h_from - timedelta(days=1)))
+            if h_until is not None and (p_until is None or h_until < p_until):
+                out.append((h_until + timedelta(days=1), p_until))
+        parts = out
+    return parts
+
+
 def leasing_since(db: Session, employee_id: int, borrower_entity_id: int, upto: date) -> Optional[date]:
     """First day of the employee's current run of assignments on the borrower's packages (gap ≤ 3 months counts as continuous,
-    as the AÜG does for the maximum leasing period)."""
+    as the AÜG does for the maximum leasing period, § 1 Abs. 1b AÜG; earlier leasing by another group company counts as
+    well). Days on which the borrower itself was the employer (its own employment contract) are not leasing."""
     pe = _package_entity(db)
-    rows = sorted((a.effective_from, a.effective_until) for a in db.scalars(select(WorkAssignment).where(
+    own = _own_staff_ranges(db, employee_id, borrower_entity_id)
+    rows = sorted((part for a in db.scalars(select(WorkAssignment).where(
         WorkAssignment.employee_id == employee_id, WorkAssignment.status.in_(["planned", "active", "completed"]),
-        WorkAssignment.effective_from <= upto)).all() if pe.get(a.work_package_id) == borrower_entity_id)
+        WorkAssignment.effective_from <= upto)).all() if pe.get(a.work_package_id) == borrower_entity_id
+        for part in _minus(a.effective_from, a.effective_until, own) if part[0] <= upto), key=lambda part: part[0])
     start = None
     for a_from, a_until in rows:
         if start is None:
@@ -378,7 +404,6 @@ def statement(db: Session, period: str) -> dict:
     markup = float(s.get("intercompany_markup") or 0.05)
     entities = {e.id: e for e in db.scalars(select(LegalEntity)).all()}
     pe = _package_entity(db)
-    emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.entity_id.is_not(None))).all()}
     rentals, rental_hints = vehicle_rentals(db, start, end, entities)
     billed = _billed_rent(db, start, end, period, rentals)
     rent_by_pair: dict[tuple[int, int], list[dict]] = defaultdict(list)
@@ -397,14 +422,20 @@ def statement(db: Session, period: str) -> dict:
     ts = db.scalars(select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "own",
                                             Timesheet.work_date >= start, Timesheet.work_date <= end,
                                             Timesheet.work_package_id.is_not(None))).all()
+    # the lender of an hour is the employer of the contract in force on its work date (contract_coverage.employer_on), not
+    # the company recorded on the employee today: a worker who moved to the borrower is its own staff from that day on
+    from backend.services.contract_coverage import Employers
+    emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_({t.employee_id for t in ts}))).all()} if ts else {}
+    employer = Employers(db, emps)
     for t in ts:
         emp = emps.get(t.employee_id)
         borrower = pe.get(t.work_package_id)
-        if emp is None or not borrower or emp.entity_id == borrower:
+        lender = employer(t.employee_id, t.work_date) if emp is not None else None
+        if emp is None or not borrower or not lender or lender == borrower:
             continue
-        pair = pairs.setdefault((emp.entity_id, borrower), {"lender": entity_dict(entities[emp.entity_id]) if emp.entity_id in entities else None,
-                                                             "borrower": entity_dict(entities[borrower]) if borrower in entities else None,
-                                                             "lines": {}, "warnings": []})
+        pair = pairs.setdefault((lender, borrower), {"lender": entity_dict(entities[lender]) if lender in entities else None,
+                                                     "borrower": entity_dict(entities[borrower]) if borrower in entities else None,
+                                                     "lines": {}, "warnings": []})
         line = pair["lines"].setdefault(emp.id, {"employee_id": emp.id, "name": emp.name, "emp_no": emp.emp_no, "hours": 0.0, "wage": 0.0})
         line["hours"] += float(t.hours or 0)
         line["wage"] += float(t.amount_total or 0)
@@ -448,6 +479,7 @@ def statement(db: Session, period: str) -> dict:
                                  + "、".join(f"「{_rent_label(v, period)}」€{v['amount']:.2f}" for v in missing)
                                  + "。草稿就在「财务中心 › 甲方账单」打开，照这个写法补一行；已开具的另开一张 Kfz-Miete 发票"
                                  "（服务期间填这个月，明细照这个写法），系统据此认出已开票")
+    staffed = set(db.scalars(select(Employee.entity_id).where(Employee.entity_id.is_not(None)).distinct()).all())
     providers = [e for e in entities.values() if "shared_services" in roles_of(e) and e.status == "active"]
     fees = []
     if providers:
@@ -459,7 +491,7 @@ def statement(db: Session, period: str) -> dict:
     return {"period": period, "cost_factor": round(factor, 3), "markup": markup, "pairs": sorted(out, key=lambda p: -p["total"]),
             "vehicle_rentals": rentals, "vehicle_hints": rental_hints,
             "shared_services": fees, "tax_treatment": s.get("intercompany_tax_treatment") or "domestic_standard",
-            "entities_without_staff": [entity_dict(e) for e in entities.values() if not any(x.entity_id == e.id for x in emps.values())]}
+            "entities_without_staff": [entity_dict(e) for e in entities.values() if e.id not in staffed]}
 
 
 def _existing_invoice(db: Session, lender_id: int, borrower_id: int, start: date, end: date, shared: bool = False) -> Optional[int]:

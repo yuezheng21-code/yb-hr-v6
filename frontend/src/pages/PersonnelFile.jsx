@@ -115,6 +115,7 @@ export default function PersonnelFile({ token, user }) {
   const [templates, setTemplates] = useState([]);
   const [changes, setChanges] = useState([]);
   const [approvals, setApprovals] = useState([]);
+  const [entities, setEntities] = useState([]);   // group companies: the employer (Arbeitgeber) of each contract
   const canRead = hasPermission(user, 'personnel.read');
   const canWrite = hasPermission(user, 'employees.write');
   const canRequest = hasPermission(user, 'personnel.request');
@@ -130,6 +131,7 @@ export default function PersonnelFile({ token, user }) {
     load();
     api(`${P}/templates`, { token }).then(setTemplates).catch(() => {});
     api(`${P}/changes?employee_id=${id}`, { token }).then(setChanges).catch(() => {});
+    api('/api/v1/group/entities', { token }).then(setEntities).catch(() => setEntities([]));
     loadApprovals();
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -167,6 +169,7 @@ export default function PersonnelFile({ token, user }) {
             <div className="mz-sub" style={{ marginTop: 2 }}>
               <span className="mz-tag"><span className="mz-dot" style={{ background: left ? 'var(--tx3)' : 'var(--gn)' }} />{left ? '已离职' : '在职'}</span>
               {' · '}{e.position || '—'} · {e.primary_warehouse || '—'} · {e.grade} · €{e.hourly_rate ?? '—'}/h
+              {entities.length > 0 && <span title="今天在用的劳动合同的雇主公司（换公司：签一份新的劳动合同）">{' · 雇主 '}{entityName(entities, e.entity_id)}</span>}
               {e.join_date && ` · 入职 ${e.join_date}`}{e.leave_date && ` · 离职 ${e.leave_date}`}
             </div>
           </div>
@@ -208,14 +211,14 @@ export default function PersonnelFile({ token, user }) {
         {tab === 'timeline' && <Timeline events={d.events} docs={d.documents} token={token} />}
         {tab === 'approvals' && <Approvals approvals={approvals} token={token} user={user} onChange={() => { load(); loadApprovals(); }} />}
         {tab === 'changes' && <ChangeSummary changes={changes} employeeId={id} token={token} />}
-        {tab === 'contracts' && <Contracts contracts={d.contracts} canWrite={canWrite} onAmend={c => setAction({ kind: 'amend', contract: c })} onGenerate={c => setGen({ templateCode: c.contract_type === 'ausbildung' ? 'AV_AUSBILDUNG' : 'AV_BEFRISTET', contractId: c.id })} />}
+        {tab === 'contracts' && <Contracts contracts={d.contracts} entities={entities} canWrite={canWrite} onAmend={c => setAction({ kind: 'amend', contract: c })} onGenerate={c => setGen({ templateCode: c.contract_type === 'ausbildung' ? 'AV_AUSBILDUNG' : 'AV_BEFRISTET', contractId: c.id })} />}
         {tab === 'documents' && <Documents docs={d.documents} token={token} canWrite={canWrite} onChange={load} />}
         {tab === 'leaves' && <Leaves leaves={d.leaves} token={token} onChange={load} />}
         {tab === 'basic' && <Basic emp={e} token={token} canWrite={canWrite} onSaved={load} />}
         {tab === 'mail' && ['admin', 'hr'].includes(user?.role) && <MailHistory token={token} type="employee" id={e.id} name={e.name} email={e.email} address={e.address} label={`${e.name} ${e.emp_no}`} />}
       </div>
 
-      {action && <ActionDrawer action={action} emp={e} contract={ac} token={token} onClose={() => setAction(null)} onDone={after} />}
+      {action && <ActionDrawer action={action} emp={e} contract={ac} entities={entities} token={token} onClose={() => setAction(null)} onDone={after} />}
       {gen && <GenerateDrawer init={gen} emp={e} templates={templates} token={token} canWrite={canWrite} onClose={() => setGen(null)} onSaved={() => { setGen(null); load(); }} />}
     </div>
   );
@@ -318,15 +321,22 @@ function Timeline({ events, docs, token }) {
   );
 }
 
-function Contracts({ contracts, canWrite, onAmend, onGenerate }) {
+const entityName = (entities, id) => {
+  const x = (entities || []).find(en => en.id === id);
+  return x ? (x.short_name || x.name) : (id ? `公司 #${id}` : '—');
+};
+
+function Contracts({ contracts, entities, canWrite, onAmend, onGenerate }) {
   if (!contracts.length) return <div className="mz-empty">暂无合同。点击上方「签订合同」录入，并可用模板直接生成合同文本。</div>;
+  const showEmployer = (entities || []).length > 0 || contracts.some(c => c.employer_entity_id);
   return (
     <div className="mz-scroll"><table className="mz-table">
-      <thead><tr><th>编号</th><th>类型</th><th>期限</th><th>试用期至</th><th style={{ textAlign: 'right' }}>周工时</th><th style={{ textAlign: 'right' }}>时薪</th><th>岗位 / 地点</th><th>状态</th><th /></tr></thead>
+      <thead><tr><th>编号</th><th>类型</th>{showEmployer && <th title="签这份合同的集团公司（Arbeitgeber）：合同期间的工资条、LODAS 都归这家公司">雇主公司</th>}<th>期限</th><th>试用期至</th><th style={{ textAlign: 'right' }}>周工时</th><th style={{ textAlign: 'right' }}>时薪</th><th>岗位 / 地点</th><th>状态</th><th /></tr></thead>
       <tbody>{contracts.map(c => (
         <tr key={c.id} style={{ opacity: c.status === 'active' ? 1 : 0.6 }}>
           <td className="mz-num">{c.contract_no}{c.change_summary && <div className="mz-muted">{c.change_summary}</div>}</td>
           <td>{CONTRACT[c.contract_type] || c.contract_type}</td>
+          {showEmployer && <td>{entityName(entities, c.employer_entity_id)}</td>}
           <td className="mz-num">{c.start_date} → {c.end_date || '—'}</td>
           <td className="mz-num mz-muted">{c.probation_end || '—'}</td>
           <td className="mz-num" style={{ textAlign: 'right' }}>{c.weekly_hours}h</td>
@@ -434,11 +444,14 @@ function Basic({ emp, token, canWrite, onSaved }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-function ActionDrawer({ action, emp, contract, token, onClose, onDone }) {
+function ActionDrawer({ action, emp, contract, entities, token, onClose, onDone }) {
   const showToast = useToast();
   const kind = action.kind;
+  const activeEntities = (entities || []).filter(en => en.status === 'active');
+  // employer of a new contract: the employee's current employer if it is still active, else the only active company
+  const defaultEmployer = activeEntities.some(en => en.id === emp.entity_id) ? emp.entity_id : (activeEntities.length === 1 ? activeEntities[0].id : '');
   const defaults = {
-    contract: { contract_type: 'befristet', position: emp.position || 'Lagerhelfer', warehouse_code: emp.primary_warehouse || '', start_date: today(), end_date: plusDays(today(), 364), weekly_hours: 40, workdays_per_week: 5, hourly_rate: emp.hourly_rate || '', vacation_days: 20, notice_period: '4 Wochen zum 15. oder Monatsende', status: 'active' },
+    contract: { employer_entity_id: defaultEmployer, contract_type: 'befristet', position: emp.position || 'Lagerhelfer', warehouse_code: emp.primary_warehouse || '', start_date: today(), end_date: plusDays(today(), 364), weekly_hours: 40, workdays_per_week: 5, hourly_rate: emp.hourly_rate || '', vacation_days: 20, notice_period: '4 Wochen zum 15. oder Monatsende', status: 'active' },
     amend: { effective_date: today(), change_summary: '', hourly_rate: '', weekly_hours: '', workdays_per_week: contract?.workdays_per_week || 5, vacation_days: contract?.vacation_days || 20, warehouse_code: '', position: '', end_date: '' },
     salary: { new_rate: emp.hourly_rate ? (emp.hourly_rate + 0.5).toFixed(2) : '', effective_date: today(), reason: '' },
     performance: { period_from: plusDays(today(), -90), period_to: today(), rating: 3, summary: '', strengths: '', improvements: '', goals: '', include_ops: true },
@@ -466,7 +479,8 @@ function ActionDrawer({ action, emp, contract, token, onClose, onDone }) {
         showToast('已存入档案'); onDone(kind, res, null, false); return;
       }
       const num = (k) => { if (clean[k] !== undefined) clean[k] = Number(clean[k]); };
-      ['hourly_rate', 'weekly_hours', 'workdays_per_week', 'vacation_days', 'new_rate', 'rating'].forEach(num);
+      ['hourly_rate', 'weekly_hours', 'workdays_per_week', 'vacation_days', 'new_rate', 'rating', 'employer_entity_id'].forEach(num);
+      if (kind === 'contract' && activeEntities.length > 1 && !clean.employer_entity_id) throw new Error('请选「雇主公司」：劳动合同必须写明是哪家公司雇用');
       if (Array.isArray(clean.allowance_by_year)) clean.allowance_by_year = clean.allowance_by_year.filter(v => v !== '').map(Number);
       const url = {
         contract: `${P}/employees/${emp.id}/contracts`, amend: `${P}/contracts/${action.contract?.id}/amend`,
@@ -506,6 +520,15 @@ function ActionDrawer({ action, emp, contract, token, onClose, onDone }) {
         </div>
         <div className="mz-drawer-b">
           {kind === 'contract' && <>
+            {activeEntities.length > 0 && <div className="mz-field"><label>雇主公司 *（签这份合同的公司 / Arbeitgeber）</label>
+              <select className="mz-select" value={f.employer_entity_id || ''} onChange={e => set('employer_entity_id', e.target.value)}
+                style={!f.employer_entity_id && activeEntities.length > 1 ? { borderColor: 'var(--rd)' } : undefined}>
+                {activeEntities.length > 1 && <option value="">请选择哪家公司雇用</option>}
+                {activeEntities.map(en => <option key={en.id} value={en.id}>{en.short_name || en.name}</option>)}
+              </select></div>}
+            {f.employer_entity_id && emp.entity_id && Number(f.employer_entity_id) !== emp.entity_id && <div className="mz-hint" style={{ color: 'var(--og)' }}>
+              换到 {entityName(entities, Number(f.employer_entity_id))} 是新的劳动关系：现在 {entityName(entities, emp.entity_id)} 的合同到新合同开始的前一天结束；
+              之前的天数进 {entityName(entities, emp.entity_id)} 的工资条和 LODAS，之后的进新公司的。旧公司要办离职申报、结清年假和 Zeitkonto，新公司办入职申报（保存后会列出要办的事）。</div>}
             {two(S('contract_type', '合同类型', CONTRACT), S('status', '状态', { active: '生效（替换当前合同）', draft: '草稿' }))}
             {two(F('position', '岗位'), F('warehouse_code', '工作地点（仓库）'))}
             {two(F('start_date', '开始日期', 'date'), F('end_date', '结束日期（定期合同必填）', 'date'))}
@@ -517,6 +540,7 @@ function ActionDrawer({ action, emp, contract, token, onClose, onDone }) {
             {contract && <div className="mz-hint">保存为「生效」后，当前合同 {contract.contract_no} 将标记为已结束（还没开始、而新合同不晚于它开始的，标记为已作废）。</div>}
           </>}
           {kind === 'amend' && <>
+            {action.contract.employer_entity_id && <div className="mz-hint">雇主公司：{entityName(entities, action.contract.employer_entity_id)}（修订不能改雇主公司：换公司是新的劳动关系，请签一份新的劳动合同）</div>}
             {F('change_summary', '修订内容摘要 *')}
             {F('effective_date', '生效日期', 'date')}
             <div className="mz-section">只填写需要变更的项</div>

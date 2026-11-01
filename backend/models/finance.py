@@ -16,13 +16,18 @@ from backend.database import Base
 
 
 class Payslip(Base):
+    """One payslip per month, employee and employer (entity_id = the group company of the employment relationship: an
+    employee who changes employer during a month gets one payslip from each company, each with only its own days).
+    PostgreSQL also has a unique index on (period, employee_id, COALESCE(entity_id, 0)) (database.py). SQLite databases
+    created before keep their old one-per-employee constraint in the table definition (see payroll_cycle.legacy_payslip_unique)."""
     __tablename__ = "payslips"
-    __table_args__ = (UniqueConstraint("period", "employee_id", name="uq_payslip_period_emp"),)
+    __table_args__ = (UniqueConstraint("period", "employee_id", "entity_id", name="uq_payslip_period_emp_entity"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     slip_no: Mapped[str] = mapped_column(String(25), unique=True, nullable=False, index=True)
     period: Mapped[str] = mapped_column(String(7), nullable=False, index=True)  # "2026-10"
     employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    entity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=True, index=True)  # 雇主公司
     emp_no: Mapped[str] = mapped_column(String(20), nullable=False)
     emp_name: Mapped[str] = mapped_column(String(100), nullable=False)
     # [{label, qty, unit, rate, amount}]

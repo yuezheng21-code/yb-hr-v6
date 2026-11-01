@@ -146,14 +146,17 @@ function PayModels({ token }) {
       <p className="mz-muted" style={{ marginTop: 0, lineHeight: 1.7 }}>
         按小时计薪：工资 = 已确认工时 × 时薪（派遣、计时工）。固定月薪：每月固定工资，工时只进 Zeitkonto；夜班/周日/节假日补贴、计件、KPI 下个月另发。
         改了以后从下一次生成工资条起生效；DATEV 里的月薪请税务师同步改（固定工资在 DATEV 人员主数据里）。
+        {entities.length > 0 && ' 雇主公司跟着劳动合同走：有劳动合同的员工换公司，要在「人事档案 › 签订合同」签一份新合同并选新的雇主公司（新的劳动关系），那天之前的工资照旧归原公司；这里只能给还没有合同的老员工设置。'}
       </p>
       <div className="mz-scroll"><table className="ws-t" style={{ width: '100%' }}>
         <thead><tr><th>员工</th>{entities.length > 0 && <th>雇主公司</th>}<th>薪资方式</th><th>月薪 €</th><th>周工时</th><th>每周工作日</th><th>时薪</th><th /></tr></thead>
         <tbody>{rows.map(r => { const v = { ...r, ...(edit[r.id] || {}) }; return (
           <tr key={r.id}>
             <td>{r.name} <span className="mz-muted">{r.emp_no}</span></td>
-            {entities.length > 0 && <td><select className="mz-select" value={v.entity_id || ''} onChange={e => set(r.id, 'entity_id', e.target.value)}>
-              <option value="">未设置</option>{entities.filter(e => e.status === 'active').map(e => <option key={e.id} value={e.id}>{e.short_name || e.name}</option>)}</select></td>}
+            {entities.length > 0 && <td><select className="mz-select" value={v.entity_id || ''} onChange={e => set(r.id, 'entity_id', e.target.value)}
+              disabled={r.from_contract && !!r.entity_id} title={r.from_contract && r.entity_id ? '雇主公司跟着劳动合同走：换公司请在人事档案签一份新的劳动合同（选新的雇主公司）' : ''}>
+              <option value="">未设置</option>{entities.filter(e => e.status === 'active' || e.id === r.entity_id).map(e => <option key={e.id} value={e.id}>{e.short_name || e.name}</option>)}</select>
+              {r.from_contract && !!r.entity_id && <span className="mz-muted"> 合同</span>}</td>}
             <td><select className="mz-select" value={v.pay_type} onChange={e => set(r.id, 'pay_type', e.target.value)}><option value="hourly">按小时</option><option value="salary">固定月薪</option></select></td>
             <td><input className="mz-input" style={{ width: 100 }} disabled={v.pay_type !== 'salary'} value={v.monthly_salary ?? ''} onChange={e => set(r.id, 'monthly_salary', e.target.value)} /></td>
             <td><input className="mz-input" style={{ width: 70 }} disabled={r.from_contract} title={r.from_contract ? '来自劳动合同，在人事档案的合同里修改' : ''} value={v.weekly_hours} onChange={e => set(r.id, 'weekly_hours', e.target.value)} /></td>

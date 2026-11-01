@@ -62,6 +62,10 @@ class EmployeeContract(Base):
     employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
     contract_no: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
     parent_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employee_contracts.id"), nullable=True)
+    # Arbeitgeber: the group company (GmbH) that is party to this contract. Every day under the contract belongs to it —
+    # payroll, payslip letterhead, LODAS Mandant, intra-group leasing (contract_coverage.employer_on). Another employer is
+    # a new employment relationship: a new contract, never an amendment. Employee.entity_id caches today's employer.
+    employer_entity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=True, index=True)
     # befristet / unbefristet / minijob / werkstudent / aushilfe / kurzfristig / ausbildung
     contract_type: Mapped[str] = mapped_column(String(20), default="befristet")
     position: Mapped[Optional[str]] = mapped_column(String(100))

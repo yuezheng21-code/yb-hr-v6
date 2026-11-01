@@ -82,7 +82,8 @@ def _migrate_schema() -> None:
                                        ("interim_exam_registered_at", "DATE"), ("final_exam_registered_at", "DATE"),
                                        ("health_exam_initial_at", "DATE"), ("health_exam_followup_at", "DATE"),
                                        ("credited_months", "INTEGER"), ("tarif_bound", "BOOLEAN DEFAULT 0"),
-                                       ("tariff_name", "VARCHAR(120)"), ("pay_switch_pending", "BOOLEAN DEFAULT 0")],
+                                       ("tariff_name", "VARCHAR(120)"), ("pay_switch_pending", "BOOLEAN DEFAULT 0"),
+                                       ("employer_entity_id", "INTEGER")],
                 "mail_accounts": [("imap_security", "VARCHAR(10) DEFAULT 'ssl'"), ("imap_enabled", "BOOLEAN DEFAULT 0"),
                                   ("imap_last_uid", "INTEGER"), ("imap_uidvalidity", "INTEGER"), ("imap_last_sync_at", "TIMESTAMP"),
                                   ("imap_last_error", "TEXT")],
@@ -93,7 +94,7 @@ def _migrate_schema() -> None:
                               ("pay_type", "VARCHAR(10) DEFAULT 'hourly'"), ("monthly_salary", "FLOAT"),
                               ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER"), ("entity_id", "INTEGER")],
                 "timesheets": [("paid_period", "VARCHAR(7)")],
-                "payslips": [("timesheet_ids", "TEXT")],
+                "payslips": [("timesheet_ids", "TEXT"), ("entity_id", "INTEGER")],
                 "minimum_wage_rules": [("applies_to", "VARCHAR(10) DEFAULT 'all'")],
                 "customer_contracts": [("entity_id", "INTEGER")],
                 "finance_documents": [("entity_id", "INTEGER"), ("corrects_document_id", "INTEGER")],
@@ -265,6 +266,10 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "mail_accounts", "imap_enabled", "BOOLEAN DEFAULT FALSE")
         _add_column_if_missing(conn, "mail_accounts", "imap_last_uid", "INTEGER")
         _add_column_if_missing(conn, "mail_accounts", "imap_uidvalidity", "INTEGER")
+        # employer per employment contract (Arbeitgeber of the contract) and per payslip (one payslip per month, employee and
+        # employer); backfilled from employees.entity_id in init_db (_backfill_employers), unique index there as well
+        _add_column_if_missing(conn, "employee_contracts", "employer_entity_id", "INTEGER")
+        _add_column_if_missing(conn, "payslips", "entity_id", "INTEGER")
         # employee_contracts.* — Ausbildung: credited months (§§ 7, 8 BBiG), collective agreement (§ 17 Abs. 3 BBiG),
         # pay switch of a contract signed before it starts (applied by the HR job on the start date)
         _add_column_if_missing(conn, "employee_contracts", "credited_months", "INTEGER")
@@ -617,6 +622,45 @@ def _backfill_storno_entities(conn) -> int:
     return len(moved)
 
 
+def _backfill_employers(conn) -> dict:
+    """The employer moved from the employee onto the employment contract (EmployeeContract.employer_entity_id) and onto the
+    payslip (Payslip.entity_id). Rows from before get the employer recorded on the employee (employees.entity_id) — the only
+    employer the system knew; an employee moved between companies by hand before this version keeps the new company on all
+    old contracts (需确认: HR checks those contracts). Idempotent: only rows still without an employer whose employee has one;
+    a payslip is left alone when the employee already has a payslip of that month and company."""
+    tables = set(inspect(conn).get_table_names())
+    if "employees" not in tables:
+        return {}
+    emp_entity = "(SELECT e.entity_id FROM employees e WHERE e.id = {t}.employee_id)"
+    has_entity = "EXISTS (SELECT 1 FROM employees e WHERE e.id = {t}.employee_id AND e.entity_id IS NOT NULL)"
+    out = {}
+    for table, column in (("employee_contracts", "employer_entity_id"), ("payslips", "entity_id")):
+        if table not in tables or column not in {c["name"] for c in inspect(conn).get_columns(table)}:
+            continue
+        sql = (f"UPDATE {table} SET {column} = {emp_entity.format(t=table)} "
+               f"WHERE {column} IS NULL AND {has_entity.format(t=table)}")
+        if table == "payslips":
+            sql += (" AND NOT EXISTS (SELECT 1 FROM payslips p2 WHERE p2.period = payslips.period "
+                    f"AND p2.employee_id = payslips.employee_id AND p2.entity_id = {emp_entity.format(t='payslips')})")
+        n = conn.execute(text(sql)).rowcount or 0
+        if n:
+            out[table] = n
+            print(f"   {table}: {n} row(s) got the employer recorded on the employee")
+    return out
+
+
+def _payslip_unique_per_employer(conn) -> None:
+    """One payslip per month, employee and employer. PostgreSQL: drop the old one-per-employee constraint and enforce
+    (period, employee_id, COALESCE(entity_id, 0)) — NULL (no company recorded) counts as one employer. SQLite keeps the
+    constraint in the table definition: a database created before keeps one payslip per employee and month (multi-employer
+    months need PostgreSQL, which production uses; payroll_cycle.legacy_payslip_unique, generate_payslips tolerates it)."""
+    if _is_sqlite or "payslips" not in set(inspect(conn).get_table_names()):
+        return
+    conn.execute(text("ALTER TABLE payslips DROP CONSTRAINT IF EXISTS uq_payslip_period_emp"))
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_payslips_period_emp_employer "
+                      "ON payslips (period, employee_id, COALESCE(entity_id, 0))"))
+
+
 def init_db() -> None:
     """Create all tables (if not exist) and reconcile existing ones. Called at startup."""
     from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification, domain, admin_workspace, staff_change, time_audit  # noqa: F401, hr_management
@@ -633,6 +677,9 @@ def init_db() -> None:
     _backfill_customer_warehouse_links()
     with engine.begin() as conn:
         _backfill_storno_entities(conn)
+    with engine.begin() as conn:
+        _backfill_employers(conn)
+        _payslip_unique_per_employer(conn)
 
 
 def seed_data() -> None:

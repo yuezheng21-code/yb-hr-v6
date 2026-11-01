@@ -9,16 +9,19 @@ shortened training (§ 8 BBiG) no longer has are covered by no version at all. D
 never cover a day. Between separate contracts the latest start wins on a day both cover, then the newest row.
 
 The one helper behind payroll_cycle.DayPay, labor_law.is_apprentice and services/ausbildung (training days, the
-allowance of a month, who is an apprentice).
+allowance of a month, who is an apprentice), and behind employer_on: the employer (Arbeitgeber) of a day is the group
+company named by the contract of that day, so payroll, payslips, LODAS and intra-group leasing follow the contract.
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import date, timedelta
 from typing import Iterable, NamedTuple, Optional, Union
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.models.employee import Employee
 from backend.models.personnel import EmployeeContract
 
 COVERING = ("active", "amended", "ended")   # draft / cancelled / void never cover a day
@@ -71,3 +74,44 @@ def coverage(db: Session, employee_ids: Union[int, Iterable[int]], start: Option
 def contract_on(covers: list[Cover], day: date) -> Optional[EmployeeContract]:
     """The contract of ``day`` from a coverage list (latest start / newest row first); None = no contract that day."""
     return next((x.contract for x in covers if x.covers(day)), None)
+
+
+def employer_on(db: Session, employee_id: int, day: date, covers: Optional[list[Cover]] = None) -> Optional[int]:
+    """The employer (legal_entities.id) of the employee on ``day``: the employer named by the contract in force that day
+    (in Germany each employer is its own employment relationship with its own contract, so the employer belongs to the
+    contract, not to the person). Without a contract that day, or a contract that names none (legacy): the employer recorded
+    on the employee (Employee.entity_id). None = no employer company recorded."""
+    c = contract_on(coverage(db, employee_id, day, day) if covers is None else covers, day)
+    if c is not None and c.employer_entity_id:
+        return c.employer_entity_id
+    emp = db.get(Employee, employee_id)
+    return emp.entity_id if emp is not None else None
+
+
+class Employers:
+    """employer_on for many employees and days, with every contract loaded once: ``Employers(db, ids)(employee_id, day)``."""
+
+    def __init__(self, db: Session, employee_ids: Iterable[int]):
+        ids = sorted(set(employee_ids))
+        self.covers: dict[int, list[Cover]] = defaultdict(list)
+        for x in coverage(db, ids):   # latest start / newest row first, also per employee
+            self.covers[x.contract.employee_id].append(x)
+        self.recorded: dict[int, Optional[int]] = dict(db.execute(
+            select(Employee.id, Employee.entity_id).where(Employee.id.in_(ids))).all()) if ids else {}
+        self._cache: dict[tuple[int, date], Optional[int]] = {}
+
+    def __call__(self, employee_id: int, day: date) -> Optional[int]:
+        key = (employee_id, day)
+        if key not in self._cache:
+            c = contract_on(self.covers.get(employee_id, []), day)
+            self._cache[key] = c.employer_entity_id if c is not None and c.employer_entity_id else self.recorded.get(employee_id)
+        return self._cache[key]
+
+    def over(self, employee_id: int, days: Iterable[date]) -> list[Optional[int]]:
+        """The employers of these days, each once, in the order of their first day."""
+        out: list[Optional[int]] = []
+        for d in sorted(days):
+            e = self(employee_id, d)
+            if e not in out:
+                out.append(e)
+        return out

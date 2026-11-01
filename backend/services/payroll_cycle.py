@@ -13,6 +13,10 @@ Zeitkonto（固定月薪员工）：
   学徒在月中开始 / 结束培训：培训日按 1/30 月津贴（§ 18 Abs. 1 Satz 2 BBiG），其余日子按另一份合同（例如按小时）结算
   每月记入：实际工时 + 假期抵扣 − 应工作时数；以前月份迟到的工时在锁定时按差额补记（Nachtrag）
   检查：§2 Abs. 2 MiLoG 每月记入不超过合同工时的 50 %，12 个月内结清；余额上下限
+
+雇主跟着劳动合同走（contract_coverage.employer_on）：月中换雇主公司（例如 15.11 前 Yuan Bo、16.11 起 Rental 579）是两段劳动关系，
+每家公司一张工资条，只算自己那几天（固定月薪按自己那几天的应工作时数折算，MiLoG 补差和 Zeitkonto 记入也按每段劳动关系分别算，
+only = 这段劳动关系的日子）。
 """
 from __future__ import annotations
 
@@ -30,7 +34,7 @@ from backend.models.hr_management import TimeAccountEntry
 from backend.models.personnel import EmployeeContract, LeaveRecord
 from backend.models.timesheet import Timesheet
 from backend.services import settings_store
-from backend.services.contract_coverage import COVERING, contract_on, coverage
+from backend.services.contract_coverage import COVERING, Employers, contract_on, coverage
 from backend.services.labor_law import minimum_wage_floor, public_holidays
 from backend.services.verification_cases import timesheet_tripartite_verified_condition
 
@@ -160,12 +164,41 @@ def hours_on(e: Employee, contracts: list[EmployeeContract], day: date) -> tuple
     return float(e.weekly_hours or 40), max(1, min(6, int(e.workdays_per_week or 5)))
 
 
-def target_hours(db: Session, e: Employee, period: str) -> dict:
+def employed_days(e: Employee, period: str) -> list[date]:
+    """The calendar days of the month between the employee's join and leave date."""
+    start, end = month_range(period)
+    days = [start + timedelta(days=n) for n in range((end - start).days + 1)]
+    return [d for d in days if (not e.join_date or d >= e.join_date) and (not e.leave_date or d <= e.leave_date)]
+
+
+def employers_in_month(db: Session, e: Employee, period: str, employers: Optional[Employers] = None) -> list[Optional[int]]:
+    """The employers (group companies) of the employee's days in the month, each once, first day first: more than one =
+    the employer changed during the month (two employment relationships, one payslip each)."""
+    return (employers or Employers(db, [e.id])).over(e.id, employed_days(e, period))
+
+
+def legacy_payslip_unique(db: Session) -> bool:
+    """A SQLite database created before payslips per employer still has UNIQUE(period, employee_id) in its table definition
+    (SQLite cannot drop it in place): only one payslip per employee and month fits. PostgreSQL (production) gets the
+    per-employer unique index at startup (database._payslip_unique_per_employer)."""
+    from sqlalchemy import inspect
+    conn = db.connection()
+    if conn.dialect.name != "sqlite":
+        return False
+    insp = inspect(conn)
+    pair = ["employee_id", "period"]
+    return (any(sorted(u.get("column_names") or []) == pair for u in insp.get_unique_constraints("payslips"))
+            or any(ix.get("unique") and sorted(ix.get("column_names") or []) == pair for ix in insp.get_indexes("payslips")))
+
+
+def target_hours(db: Session, e: Employee, period: str, only=None) -> dict:
     """Soll of the month for a salaried employee or apprentice, the part covered by paid leave and Berufsschule, and the
     full-month Soll. Berufsschule is training time (§ 15 BBiG, paid § 19 Abs. 1 Nr. 1 BBiG): on every Soll day of a
     training contract with s school days a week, s / workdays of the daily hours are credited, so school days never become
     minus hours. In a month in which training starts or ends, the days paid by the hour under the other contract are not
-    part of the fixed pay and stay out of Soll and Zeitkonto."""
+    part of the fixed pay and stay out of Soll and Zeitkonto.
+    only(day) → bool: count just these days (one employment relationship when the employer changes during the month);
+    "full" stays the Soll of the whole month, so a fixed salary is split by each relationship's share of it."""
     start, end = month_range(period)
     contracts = contracts_for(db, e.id, start, end)
     pay = DayPay(db, e)
@@ -178,7 +211,8 @@ def target_hours(db: Session, e: Employee, period: str) -> dict:
     d = start
     while d <= end:
         kind = pay(d)
-        allowance_days += kind == "allowance"
+        mine = only is None or bool(only(d))
+        allowance_days += kind == "allowance" and mine
         if pay.training and kind == "hourly":
             d += timedelta(days=1)
             continue
@@ -186,6 +220,7 @@ def target_hours(db: Session, e: Employee, period: str) -> dict:
         daily = weekly / days_per_week
         if d.weekday() < days_per_week and d not in holidays:
             full += daily
+        if mine and d.weekday() < days_per_week and d not in holidays:
             employed = (not e.join_date or d >= e.join_date) and (not e.leave_date or d <= e.leave_date)
             leave = next((l for l in leaves if l.start_date <= d <= l.end_date), None)
             unpaid = bool(leave and leave.leave_type in UNPAID_LEAVE)
@@ -209,30 +244,32 @@ def target_hours(db: Session, e: Employee, period: str) -> dict:
             "salary_soll": round(salary_soll, 2), "allowance_days": allowance_days, "month_days": (end - start).days + 1}
 
 
-def _fixed_rows(db: Session, e: Employee, period: str) -> list[Timesheet]:
-    """Booked rows of the month toward the fixed pay (salary / allowance): without the days paid by the hour."""
+def _fixed_rows(db: Session, e: Employee, period: str, only=None) -> list[Timesheet]:
+    """Booked rows of the month toward the fixed pay (salary / allowance): without the days paid by the hour (only: just
+    the days of one employment relationship)."""
     start, end = month_range(period)
     rows = db.scalars(select(Timesheet).where(*_base_filter(), Timesheet.employee_id == e.id, Timesheet.work_date >= start,
                                               Timesheet.work_date <= end)).all()
     pay = DayPay(db, e)
-    return [t for t in rows if not (pay.training and pay(t.work_date) == "hourly")]
+    return [t for t in rows if not (pay.training and pay(t.work_date) == "hourly") and (only is None or only(t.work_date))]
 
 
-def worked_hours(db: Session, employee_id: int, period: str) -> float:
+def worked_hours(db: Session, employee_id: int, period: str, only=None) -> float:
     e = db.get(Employee, employee_id)
     if e is None:
         return 0.0
-    return round(sum(float(t.hours or 0) for t in _fixed_rows(db, e, period)), 2)
+    return round(sum(float(t.hours or 0) for t in _fixed_rows(db, e, period, only)), 2)
 
 
-def salary_for_month(db: Session, e: Employee, period: str) -> tuple[float, dict]:
+def salary_for_month(db: Session, e: Employee, period: str, only=None) -> tuple[float, dict]:
     """Fixed pay of the month. Salary: pro rata to the Soll when joining / leaving / unpaid leave. Apprentice: the training
     allowance (§ 17 BBiG) whatever the pay model says — by calendar day when training starts or ends in the month
     (§ 18 Abs. 1 Satz 2 BBiG, no Soll proration on top), reduced only by unpaid leave on training days; days after the
-    training under a salaried contract (Übernahme) get the salary pro rata."""
+    training under a salaried contract (Übernahme) get the salary pro rata. only: one employment relationship's days (its
+    share of the month's Soll, its training days by 1/30)."""
     from backend.services.ausbildung import allowance_for_month
-    t = target_hours(db, e, period)
-    allowance = allowance_for_month(db, e.id, period)
+    t = target_hours(db, e, period, only)
+    allowance = allowance_for_month(db, e.id, period, only)
     if allowance is None:
         salary = float(e.monthly_salary or 0)
         t["base"] = round(salary, 2)
@@ -249,12 +286,14 @@ def salary_for_month(db: Session, e: Employee, period: str) -> tuple[float, dict
     return round(t["allowance"] + t["salary_part"], 2), t
 
 
-def salary_minimum_wage_top_up(db: Session, e: Employee, period: str, salary: float, target: dict) -> tuple[float, dict]:
+def salary_minimum_wage_top_up(db: Session, e: Employee, period: str, salary: float, target: dict, only=None) -> tuple[float, dict]:
     """§ 1, § 2 MiLoG for a fixed salary: hours that must be paid this month = worked hours up to the target,
     plus whatever exceeds the target by more than 50 % (only up to 50 % may go to the Zeitkonto). The minimum is the floor
     of each working day (none on a training day, § 22 Abs. 3 MiLoG); a training allowance never pays for other days, and
-    the hours paid by the hour in a month in which training starts or ends are checked on the hourly path."""
-    rows = _fixed_rows(db, e, period)
+    the hours paid by the hour in a month in which training starts or ends are checked on the hourly path.
+    only: one employment relationship (its own salary, Soll, hours and 50 % cap — each employer owes the minimum wage for its
+    own hours)."""
+    rows = _fixed_rows(db, e, period, only)
     ist = round(sum(float(t.hours or 0) for t in rows), 2)
     soll = target["soll"]
     overtime = max(0.0, ist + target["credit"] - soll)
@@ -304,21 +343,49 @@ def post_zeitkonto(db: Session, period: str, user_name: str) -> list[dict]:
             continue
         t = target_hours(db, e, period)
         ist = worked_hours(db, e.id, period)
-        delta = round(ist + t["credit"] - t["soll"], 2)
+        res = Employers(db, [e.id])
+        employers = employers_in_month(db, e, period, res)
+        if len(employers) > 1:
+            # the employer changed during the month: each employment relationship posts its own Soll / Ist
+            parts = []
+            for x in employers:
+                only = (lambda d, x=x: res(e.id, d) == x)
+                tx, ix = target_hours(db, e, period, only), worked_hours(db, e.id, period, only)
+                parts.append((_entity_label(db, x), tx, ix, round(ix + tx["credit"] - tx["soll"], 2)))
+        else:
+            parts = [(None, t, ist, round(ist + t["credit"] - t["soll"], 2))]
+        delta = round(sum(p[3] for p in parts), 2)
         db.add(ZeitkontoMonth(employee_id=e.id, period=period, soll=t["soll"], absence_credit=t["credit"], ist_posted=ist, posted_delta=delta))
-        if abs(delta) >= 0.01:
-            db.add(TimeAccountEntry(employee_id=e.id, entry_date=end, entry_type="monthly", hours_delta=delta,
-                                    reason=f"Monat {label_month(period)}: Ist {ist:.2f} + Abwesenheit {t['credit']:.2f} − Soll {t['soll']:.2f}",
-                                    status="approved", created_by=user_name, approved_by=user_name, approved_at=datetime.utcnow()))
-        out.append({"employee_id": e.id, "period": period, "delta": delta})
+        for label, tx, ix, dx in parts:
+            if abs(dx) >= 0.01:
+                db.add(TimeAccountEntry(employee_id=e.id, entry_date=end, entry_type="monthly", hours_delta=dx,
+                                        reason=(f"{label}: " if label else "") +
+                                               f"Monat {label_month(period)}: Ist {ix:.2f} + Abwesenheit {tx['credit']:.2f} − Soll {tx['soll']:.2f}",
+                                        status="approved", created_by=user_name, approved_by=user_name, approved_at=datetime.utcnow()))
+        out.append({"employee_id": e.id, "period": period, "delta": delta,
+                    **({"by_employer": [{"employer": p[0], "delta": p[3]} for p in parts]} if len(parts) > 1 else {})})
     db.flush()
     return out
 
 
+def _entity_label(db: Session, entity_id: Optional[int]) -> str:
+    from backend.models.group import LegalEntity
+    x = db.get(LegalEntity, entity_id) if entity_id else None
+    return (x.short_name or x.name) if x else "未指定公司"
+
+
 def zeitkonto_checks(db: Session, e: Employee, period: str, delta: Optional[float] = None, soll: Optional[float] = None) -> list[str]:
     """§ 2 Abs. 2 MiLoG and the company limits."""
-    _, end = month_range(period)
+    start, end = month_range(period)
     warnings = []
+    res = Employers(db, [e.id])
+    employers = employers_in_month(db, e, period, res)
+    before = res(e.id, start - timedelta(days=1)) if not e.join_date or e.join_date < start else None
+    if len(employers) > 1 or (employers and before is not None and before != employers[0]):
+        chain = [before] + employers if before is not None and before != employers[0] else employers
+        warnings.append(f"本月换了雇主公司（{' → '.join(_entity_label(db, x) for x in chain)}）：这是新的劳动关系。"
+                        f"旧劳动关系的 Zeitkonto 余额最晚要在它结束后的下一个月结清（付钱或补休，§ 2 Abs. 2 Satz 2 MiLoG）；"
+                        "书面转移协议约定由新公司接管的除外（需确认）。下面的余额是这个人所有劳动关系合在一起的")
     bal = balance(db, e.id, end)
     if delta is not None and soll and delta > 0.5 * soll + 0.01:
         warnings.append(f"本月记入 {delta:.1f} h，超过合同工时的 50 %（{0.5 * soll:.1f} h）：超出部分必须当月按工资支付（MiLoG §2）")

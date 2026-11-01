@@ -258,15 +258,17 @@ def check_trainer(db: Session, username: str, emp: Optional[Employee]) -> User:
     return u
 
 
-def entity_warnings(db: Session, emp: Optional[Employee]) -> list[str]:
-    """The employing GmbH should be recognised by the IHK as a training company (§§ 27, 32 BBiG)."""
+def entity_warnings(db: Session, emp: Optional[Employee], employer_id: Optional[int] = None) -> list[str]:
+    """The employing GmbH should be recognised by the IHK as a training company (§§ 27, 32 BBiG). The employer is the one
+    the training contract names (employer_id), else the employee's current employer."""
     if emp is None:
         return []
-    if not emp.entity_id:
-        return ["员工还没指定雇主公司：在员工档案里选是哪家 GmbH 雇用（集团方案建议学徒放在 CDW Projekt GmbH）"]
+    employer_id = employer_id or emp.entity_id
+    if not employer_id:
+        return ["员工还没指定雇主公司：在合同里选是哪家 GmbH 雇用（集团方案建议学徒放在 CDW Projekt GmbH）"]
     from backend.models.group import LegalEntity
     from backend.services.group import roles_of
-    e = db.get(LegalEntity, emp.entity_id)
+    e = db.get(LegalEntity, employer_id)
     if e is None:
         return []
     out = []
@@ -405,7 +407,7 @@ def check_contract(db: Session, body, employee_id: Optional[int] = None) -> tupl
             warnings.append("带教人还没登记 AEVO 带教资格（§ 30 BBiG）：没有合格带教人，IHK 一般不登记这份合同")
     else:
         warnings.append("还没指定带教人（Ausbilder/in）：签约前定好，并且要有 AEVO 带教资格（§§ 28, 30 BBiG）")
-    warnings += entity_warnings(db, emp)
+    warnings += entity_warnings(db, emp, g("employer_entity_id"))
     from backend.services.access import business_date
     today = business_date()
     probe.allowance_by_year = allowances
@@ -438,11 +440,12 @@ def assignment_check(db: Session, employee_id: int, package, start: date, end: O
                                  "（需 IHK 或律师确认）。请安排到承揽项目或本公司自己的现场，并且只做培训计划里的工作。")
     out = ["这是学徒：只能安排和培训有关的工作（§ 14 Abs. 3 BBiG），由带教人或他指定的人带；请确认这个工作包的内容在培训计划里"]
     contract_id = getattr(package, "customer_contract_id", None)
-    emp = db.get(Employee, employee_id)
-    if contract_id and emp is not None and emp.entity_id:
+    from backend.services.contract_coverage import employer_on
+    employer = employer_on(db, employee_id, start)   # the employer of the training contract on the first day placed
+    if contract_id and employer:
         from backend.models.domain import CustomerContract
         owner = db.scalar(select(CustomerContract.entity_id).where(CustomerContract.id == contract_id))
-        if owner and owner != emp.entity_id:
+        if owner and owner != employer:
             out.append("这个工作包属于集团另一家公司：学徒去别家公司的现场培训要签「合作培训协议（Verbundausbildung）」，不能按集团内派遣处理")
     return out
 
@@ -473,14 +476,18 @@ def apprentices_in(db: Session, start: date, end: date) -> list[int]:
     return sorted({x.contract.employee_id for x in coverage(db, candidates, start, end, "ausbildung")})
 
 
-def allowance_for_month(db: Session, employee_id: int, period: str) -> Optional[float]:
+def allowance_for_month(db: Session, employee_id: int, period: str, only=None) -> Optional[float]:
     """The allowance an apprentice is owed for a payroll month (§ 17 BBiG). In training the whole month: the monthly amount
     of the training year (a month in which the next training year starts is split by calendar days). Training starts or ends
     during the month: 1/30 of the monthly amount for each calendar day of training (§ 18 Abs. 1 Satz 2 BBiG: the month counts
-    as 30 days); the other days are paid under the other contract. None = no training contract that month."""
+    as 30 days); the other days are paid under the other contract. None = no training contract that month.
+    only(day) → bool: just these days (one employment relationship when the employer changes during the month; its days
+    count by 1/30 like any part of a month)."""
     y, m = map(int, period.split("-"))
     start, end = date(y, m, 1), date(y, m, calendar.monthrange(y, m)[1])
     days = training_days(db, employee_id, start, end)
+    if only is not None:
+        days = {d: c for d, c in days.items() if only(d)}
     amounts = [a for a in (allowance_on(c, d) for d, c in days.items()) if a is not None]
     if not amounts:
         return None
@@ -638,7 +645,7 @@ def checklist(db: Session, c: EmployeeContract, emp: Employee, today: date) -> l
     if end and 0 <= (end - today).days <= 92:
         items.append(_item("end", "结业后留不留用", "warn",
                            f"{end:%d.%m.%Y} 结业：提前书面说清楚是否留用——结业后没有约定就继续上班，自动成为无固定期限劳动关系", "§ 24 BBiG"))
-    for w in entity_warnings(db, emp):
+    for w in entity_warnings(db, emp, c.employer_entity_id):
         items.append(_item("entity", "雇主公司是 IHK 认可的培训企业", "warn", w, "§§ 27, 32 BBiG"))
     if is_aueg_on(db, emp.id, today):
         items.append(_item("aueg", "不能作为派遣员工", "bad", "学徒现在在派遣（AÜ）工作包上：请立即在「驻场编制」调走（需 IHK / 律师确认）", "§ 14 BBiG"))
@@ -679,7 +686,7 @@ def summary(db: Session, c: EmployeeContract, emp: Employee, today: date, can_se
     age = age_on(emp.birth_date, today)
     return {
         "contract_id": c.id, "contract_no": c.contract_no, "status": c.status, "employee_id": emp.id, "emp_no": emp.emp_no,
-        "name": emp.name, "entity_id": emp.entity_id, "occupation": c.training_occupation, "training_months": c.training_months,
+        "name": emp.name, "entity_id": c.employer_entity_id or emp.entity_id, "occupation": c.training_occupation, "training_months": c.training_months,
         "start_date": c.start_date, "end_date": c.end_date, "probation_end": c.probation_end, "signed_date": c.signed_date,
         "entry_year": c.entry_year, "training_year": year, "training_years": n,
         "allowance": allowance_on(c, today) if can_see_pay else None,

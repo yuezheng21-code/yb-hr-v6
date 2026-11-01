@@ -122,19 +122,31 @@ function Payslips({ token, user }) {
   const [list, setList] = useState(null);
   const [sel, setSel] = useState(null);
   const [checked, setChecked] = useState([]);
+  const [entities, setEntities] = useState([]);   // the employer company of each payslip (one payslip per employment relationship)
   const load = () => api(`${F}/payslips?period=${period}`, { token }).then(l => { setList(l); setChecked([]); }).catch(e => showToast(e.message, 'err'));
   const lt = useListTools(list || [], { warehouse: 'warehouse_code' }, token);
+  const company = id => { const x = entities.find(en => en.id === id); return x ? (x.short_name || x.name) : (id ? `公司 #${id}` : '未指定公司'); };
+  const showCompany = entities.length > 0;
   const COLS = [
-    { label: '工资条号', value: 'slip_no' }, { label: '工号', value: 'emp_no' }, { label: '姓名', value: 'emp_name' }, { label: '仓库', value: 'warehouse_code' },
+    { label: '工资条号', value: 'slip_no' }, { label: '工号', value: 'emp_no' }, { label: '姓名', value: 'emp_name' },
+    ...(showCompany ? [{ label: '雇主公司', value: s => company(s.entity_id) }] : []), { label: '仓库', value: 'warehouse_code' },
     { label: 'DATEV PNR', value: s => s.employee?.datev_pnr }, { label: '天数', value: 'work_days', type: 'int' }, { label: '工时', value: 'total_hours', type: 'num', sum: true },
     { label: '税前', value: 'gross', type: 'money', sum: true }, { label: '税/社保', value: 'statutory_total', type: 'money', sum: true },
     { label: '其他扣款', value: s => (s.other_deductions || []).reduce((a, o) => a + o.amount, 0), type: 'money', sum: true },
     { label: '实发', value: 'payout', type: 'money', sum: true }, { label: '状态', value: s => (s.status === 'issued' ? '已签发' : '草稿') },
   ];
   useEffect(() => { load(); }, [period]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { api('/api/v1/group/entities', { token }).then(setEntities).catch(() => setEntities([])); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const generate = async () => {
-    try { const r = await api(`${F}/payslips/generate`, { method: 'POST', body: { period }, token }); showToast(`新建 ${r.created}，更新 ${r.updated}，已签发未改动 ${r.skipped_issued}${r.unverified_timesheets ? `；${r.unverified_timesheets} 条已入账工时尚未三方确认，未计入` : ''}`); load(); }
+    try {
+      const r = await api(`${F}/payslips/generate`, { method: 'POST', body: { period }, token });
+      // employer changes, removed drafts, an old database that keeps one payslip per person: say so, never silently
+      const notes = (r.notes || []).filter(n => /雇主公司|劳动关系|PostgreSQL/.test(n));
+      showToast(`新建 ${r.created}，更新 ${r.updated}，已签发未改动 ${r.skipped_issued}${r.unverified_timesheets ? `；${r.unverified_timesheets} 条已入账工时尚未三方确认，未计入` : ''}`
+        + (notes.length ? `。${notes.join('；')}` : ''), notes.some(n => /PostgreSQL|对不上/.test(n)) ? 'err' : undefined);
+      load();
+    }
     catch (e) { showToast(e.message, 'err'); }
   };
   const issue = async (ids) => {
@@ -179,7 +191,8 @@ function Payslips({ token, user }) {
               return (
                 <tr key={s.id}>
                   <td><input type="checkbox" disabled={s.status !== 'draft'} checked={checked.includes(s.id)} onChange={e => setChecked(e.target.checked ? [...checked, s.id] : checked.filter(x => x !== s.id))} /></td>
-                  <td><div style={{ fontWeight: 500 }}>{s.emp_name}</div><div className="mz-muted">{s.emp_no}{s.employee?.datev_pnr ? ` · PNR ${s.employee.datev_pnr}` : ''}</div></td>
+                  <td><div style={{ fontWeight: 500 }}>{s.emp_name}</div><div className="mz-muted">{s.emp_no}{s.employee?.datev_pnr ? ` · PNR ${s.employee.datev_pnr}` : ''}
+                    {showCompany && <span title="这张工资条的雇主公司（抬头、LODAS Mandant）：月中换公司的员工每家公司一张"> · {company(s.entity_id)}</span>}</div></td>
                   <td className="mz-num" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{s.total_hours} h · {s.work_days} 天</td>
                   <td className="mz-num" style={{ textAlign: 'right' }}>{eur(s.gross)}</td>
                   <td className="mz-num" style={{ textAlign: 'right', color: s.statutory_source === 'none' ? 'var(--og)' : undefined }}>{s.statutory_source === 'none' ? '未录入' : eur(s.statutory_total)}</td>
@@ -810,19 +823,30 @@ function Datev({ token, user }) {
   const [entityId, setEntityId] = useState('');
   const [check, setCheck] = useState(null);
   const [ustva, setUstva] = useState(null);
+  const [ustvaErr, setUstvaErr] = useState('');
   const [reload, setReload] = useState(0);
   const [got, setGot] = useState({});
   const fin = ['admin', 'fin'].includes(user.role);
   useEffect(() => {
-    setCheck(null); setUstva(null);
+    setCheck(null);
     api(`${F}/datev/check?period=${period}`, { token }).then(c => {
       setCheck(c);
       // the companies of the check blocks: the active ones and 已停用 ones that still have records this month
       const ids = (c.blocks || []).filter(b => b.entity).map(b => String(b.entity.id));
       setEntityId(prev => (ids.includes(prev) ? prev : !c.multi_entity && ids.length ? ids[0] : ''));
     }).catch(e => showToast(e.message, 'err'));
-    if (fin) api(`${F}/tax/ustva?period=${period}`, { token }).then(setUstva).catch(() => {});
   }, [period, reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  // UStVA of the company chosen above (each GmbH files its own, § 18 UStG); no company = the Organschaft's group total,
+  // which the server refuses without an Organschaft (400 → shown in the card)
+  useEffect(() => {
+    if (!fin) return undefined;
+    let live = true;
+    setUstva(null); setUstvaErr('');
+    api(`${F}/tax/ustva?period=${period}${entityId ? `&entity_id=${entityId}` : ''}`, { token })
+      .then(u => { if (live) setUstva(u); })
+      .catch(e => { if (live) setUstvaErr(e.message); });
+    return () => { live = false; };
+  }, [period, entityId, reload]); // eslint-disable-line react-hooks/exhaustive-deps
   const multi = !!check?.multi_entity;
   const blocks = check?.blocks || [];
   const block = blocks.find(b => b.entity && String(b.entity.id) === entityId) || (multi ? undefined : blocks[0]);
@@ -936,15 +960,58 @@ function Datev({ token, user }) {
           </div>
         </div>
       </div>
-      {fin && ustva && (
+      {fin && (ustva || ustvaErr) && (
         <div className="mz-card">
-          <div className="mz-card-t">增值税预申报预估 · UStVA {period}</div>
-          <div className="mz-grid mz-g4" style={{ marginTop: 12 }}>
-            {[['Kz 81 应税收入 19%', ustva.kz81_net, `税额 ${eur(ustva.kz81_tax)}`], ['Kz 60 § 13b 收入', ustva.kz60_net, '税由客户承担'], ['Kz 66 进项税', ustva.kz66_input_tax, '供应商结算'], ['应缴 / 退税', ustva.payable, '预估']].map(([l, v, n]) => (
-              <div key={l}><div className="mz-kpi-l">{l}</div><div className="mz-kpi-v" style={{ fontSize: 20 }}>{eur(v)}</div><div className="mz-kpi-n">{n}</div></div>
-            ))}
-          </div>
-          <div className="mz-hint" style={{ marginTop: 10 }}>{ustva.note} 申报通过 ELSTER 进行，一般由税务师经 DATEV 提交。{multi ? ' 注意：这里是所有公司合计，没有按公司拆分；每家 GmbH 要单独申报（有 Organschaft 时另算，需确认）。' : ''}</div>
+          <div className="mz-card-t">增值税预申报预估 · UStVA {period}{ustva?.entity ? ` · ${ustva.entity.short_name}${closedTag(ustva.entity)}` : ustva?.scope === 'group' ? ' · 集团合计（Organschaft）' : ''}</div>
+          {ustvaErr && (
+            <div className="mz-hint" style={{ marginTop: 8, color: 'var(--bad)' }}>
+              {ustvaErr}{multi && !entityId ? '：在页面上方「公司」下拉框选一家公司，这里就显示这家公司的 Kennzahlen。每家公司分别看、分别交给税务师。' : ''}
+            </div>
+          )}
+          {ustva && (
+            <>
+              {ustva.organschaft && multi && ustva.scope !== 'group' && (
+                <div className="mz-hint" style={{ marginTop: 8, color: 'var(--og)' }}>
+                  已设置增值税 Organschaft：这家公司不单独申报，要申报的是集团合计（Organträger 的申报）。{' '}
+                  <button className="mz-btn mz-btn-s" onClick={() => setEntityId('')}>看集团合计</button>
+                </div>
+              )}
+              <div className="mz-scroll" style={{ marginTop: 10 }}><table className="mz-table">
+                <thead><tr><th>Kennzahl</th><th>内容</th><th style={{ textAlign: 'right' }}>净额</th><th style={{ textAlign: 'right' }}>税额</th></tr></thead>
+                <tbody>
+                  {(ustva.kennzahlen || []).map(r => (
+                    <tr key={r.kz} style={r.kz === 'Kz 83' ? { fontWeight: 600 } : undefined}>
+                      <td style={{ whiteSpace: 'nowrap' }}>{r.kz}</td>
+                      <td>{r.label}{r.count ? <span className="mz-muted">（{r.count} 笔）</span> : null}{r.hint ? <div className="mz-muted">{r.hint}</div> : null}</td>
+                      <td className="mz-num" style={{ textAlign: 'right' }}>{r.net == null ? '' : eur(r.net)}</td>
+                      <td className="mz-num" style={{ textAlign: 'right' }}>{r.tax == null ? '' : eur(r.tax)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+              {ustva.intercompany?.count > 0 && (
+                <div className="mz-hint" style={{ marginTop: 8 }}>
+                  集团公司之间的账单 / 凭证 {ustva.intercompany.count} 笔（净额 {eur(ustva.intercompany.net)}）：
+                  {ustva.intercompany.treatment === 'excluded' ? '没有计入——Organschaft 下是不征税的内部交易（Innenumsätze）。' : '和其他账单一样计税——没有 Organschaft，每家公司是独立的纳税人。'}
+                </div>
+              )}
+              {(ustva.warnings || []).length > 0 && (
+                <div style={{ marginTop: 10, padding: 10, borderRadius: 8, background: 'var(--bg3)' }}>
+                  {ustva.warnings.map(w => (
+                    <div key={w.kind} className="mz-hint" style={{ marginBottom: 8 }}>
+                      <span className="mj-tag warn">{w.label}{w.count ? ` · ${w.count} 条` : ''}</span>{' '}
+                      {w.net != null && w.count ? `净额 ${eur(w.net)}，${w.tax_label || '税额'} ${eur(w.tax)}。` : ''}
+                      {(w.items || []).slice(0, 10).join('、')}{(w.items || []).length > 10 ? ` 等 ${w.count} 条` : ''}
+                      <div>怎么办：{w.fix}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="mz-hint" style={{ marginTop: 10 }}>
+                <b>预估值，正式申报以税务师 / ELSTER 为准。</b>{(ustva.note || '').replace('预估值，正式申报以税务师 / ELSTER 为准。', '')} 申报通过 ELSTER 进行，一般由税务师经 DATEV 提交。
+              </div>
+            </>
+          )}
         </div>
       )}
     </>

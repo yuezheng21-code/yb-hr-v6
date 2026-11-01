@@ -32,7 +32,6 @@ from backend.models.personnel import (
 )
 from backend.models.audit_log import AuditLog
 from backend.services.labor_law import minimum_wage_floor, public_holidays
-from backend.services import settings_store
 from backend.services.doc_render import fields_of, build_context, fill, to_html, to_docx, to_pdf, AUTO_FIELDS
 from backend.services.file_store import store_upload, store_bytes, file_response, blob_meta
 from backend.services.sequence import next_sequence_no, make_prefix
@@ -578,6 +577,9 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
 
 class ContractIn(BaseModel):
     contract_type: str = "befristet"
+    # Arbeitgeber: the group company that signs this contract (required with several active companies; default = the
+    # employee's current employer). Another employer = a new employment relationship = a new contract (never an amendment)
+    employer_entity_id: Optional[int] = None
     position: Optional[str] = None
     warehouse_code: Optional[str] = None
     start_date: date
@@ -604,6 +606,36 @@ class ContractIn(BaseModel):
     credited_months: Optional[int] = Field(None, ge=0, le=47)    # already done elsewhere / credited (§§ 7, 8 BBiG)
     tarif_bound: Optional[bool] = None                          # binding collective agreement (§ 17 Abs. 3 BBiG)
     tariff_name: Optional[str] = Field(None, max_length=120)
+
+
+EMPLOYER_CHANGE_BY_AMENDMENT = "换雇主公司是新的劳动关系：请签一份新的劳动合同（或书面转移协议），从新公司开始的那天起"
+
+
+def _contract_employer(db: Session, emp: Employee, wanted: Optional[int]) -> Optional[int]:
+    """The employer (Arbeitgeber) a new contract names: the company chosen, else the employee's current employer, else the
+    only active group company. With more than one active company the contract must name one (422), and it must be an
+    active company: a closed GmbH signs no new contracts. None only while no company is set up at all."""
+    from backend.models.group import LegalEntity
+    from backend.services.group import active_entities
+    actives = active_entities(db)
+    eid = wanted if wanted is not None else (emp.entity_id or (actives[0].id if len(actives) == 1 else None))
+    if eid is None:
+        if len(actives) > 1:
+            raise HTTPException(422, "请选「雇主公司」：集团有几家公司，劳动合同必须写明是哪家公司雇用（Arbeitgeber），"
+                                     "这份合同期间的工资条、LODAS 和集团内派遣都按这家公司算")
+        return None
+    e = db.get(LegalEntity, eid)
+    if e is None:
+        raise HTTPException(422, "雇主公司不存在：请从下拉框里选一家集团公司")
+    if e.status != "active":
+        raise HTTPException(422, f"{e.name} 已停用，不能再签新的劳动合同：请选一家在用的集团公司")
+    return eid
+
+
+def _employer_label(db: Session, entity_id: Optional[int]) -> str:
+    from backend.models.group import LegalEntity
+    e = db.get(LegalEntity, entity_id) if entity_id else None
+    return (e.short_name or e.name) if e else "—"
 
 
 def _minimum_wage_floor(db, effective_date: date, employee_id: Optional[int] = None) -> float:
@@ -661,6 +693,7 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     _hr(user)
     require_permission(user, "employees.write")
     emp = _scoped_emp(db, emp_id, user, "employees.write")
+    body.employer_entity_id = _contract_employer(db, emp, body.employer_entity_id)
     warnings, checked = _check_contract(body, db, emp.id)
     if body.status not in ("draft", "active"):
         raise HTTPException(400, "status 只能是 draft 或 active")
@@ -687,6 +720,10 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     reference = in_force or _contract_in_force(db, emp.id, body.start_date - timedelta(days=1), skip)
     # a rate set through a salary approval is only changed through one, even on a contract that has not started yet
     approved = next((o for o in replaced_ahead if o.contract_type != "ausbildung" and _rate_set_by_salary_approval(db, o)), None)
+    # another employer than the contract it follows: a new employment relationship, which agrees its own first wage
+    # (no salary approval of the old employer); the old one ends the day before (below)
+    old_employer = (reference.employer_entity_id or emp.entity_id) if reference is not None else None
+    employer_change = bool(body.employer_entity_id and old_employer and old_employer != body.employer_entity_id)
     if body.status == "active" and not training:
         if approved and body.hourly_rate != approved.hourly_rate:
             raise HTTPException(409, f"被替换的合同 {approved.contract_no} 还没开始，但它的时薪 €{approved.hourly_rate:.2f} 是经调薪审批定的："
@@ -694,10 +731,11 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
                                      "可以直接换成新时薪")
         # an apprenticeship is paid its allowance and the contract after it (or replacing it) sets the first wage
         # (MiLoG floor checked above); a rehire after a gap sets a new first wage
-        if (active_contract and reference and reference.contract_type != "ausbildung"
+        if (active_contract and reference and reference.contract_type != "ausbildung" and not employer_change
                 and body.hourly_rate != emp.hourly_rate):
             raise HTTPException(409, "合同起始日有在用合同（或紧接着上一份合同）时，改时薪必须先提交并执行调薪审批。"
-                                     "不需要调薪审批的：培训合同之后或替换培训合同的合同（定首份工资），中断后重新入职的合同")
+                                     "不需要调薪审批的：培训合同之后或替换培训合同的合同（定首份工资），中断后重新入职的合同，"
+                                     "换到另一家集团公司的新合同（新的劳动关系）")
     data = {**body.model_dump(), **checked}
     data["vacation_days"] = data["vacation_days"] if data["vacation_days"] is not None else round(24 * body.workdays_per_week / 6)
     data["probation_end"] = data["probation_end"] or (body.start_date + timedelta(days=182))  # default: 6 months
@@ -731,6 +769,19 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
         emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
         emp.join_date = emp.join_date or c.start_date
         emp.status = "active"
+        # Employee.entity_id caches the employer of the contract in force today; a contract that starts later switches it
+        # on its start date (apply_due_employers, HR job)
+        if c.employer_entity_id and c.start_date <= today and (c.end_date is None or c.end_date >= today):
+            emp.entity_id = c.employer_entity_id
+        if employer_change:
+            old_name, new_name = _employer_label(db, old_employer), _employer_label(db, c.employer_entity_id)
+            warnings.append(
+                f"这是新的劳动关系：{old_name} 的合同到 {c.start_date - timedelta(days=1):%d.%m.%Y} 结束，"
+                f"{c.start_date:%d.%m.%Y} 起由 {new_name} 雇用。工资按天分开：之前的天数进 {old_name} 的工资条和 LODAS，"
+                f"之后的进 {new_name} 的。{old_name} 要办离职申报（Abmeldung，§ 28a SGB IV）、出 Urlaubsbescheinigung"
+                f"（§ 6 Abs. 2 BUrlG），没休的年假折现（§ 7 Abs. 4 BUrlG）、Zeitkonto 最晚在下个月结清（§ 2 Abs. 2 MiLoG）——"
+                f"书面转移协议约定由 {new_name} 接管的除外（需确认）；{new_name} 办入职申报（Anmeldung）。"
+                "公司整体或部门转过去属于企业转让（§ 613a BGB，劳动关系自动转移，要书面告知员工），请先和律师确认（需确认）")
         # coming from a training when a training is in force up to the new start (a cancelled one never paid an
         # allowance; a running one does until the new start even when its signed-ahead follow-up is replaced), or when
         # it replaces a training that has started from that training's own first day (HR correcting the contract type)
@@ -764,7 +815,7 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
             notes="由生效劳动合同初始化", created_by=user.display_name,
         ))
     details = {"type": c.contract_type, "start": c.start_date, "end": c.end_date, "hourly_rate": c.hourly_rate,
-               "weekly_hours": c.weekly_hours}
+               "weekly_hours": c.weekly_hours, "employer": _employer_label(db, c.employer_entity_id) if c.employer_entity_id else None}
     if training:
         details = {**details, "hourly_rate": None, "occupation": c.training_occupation, "months": c.training_months,
                    "allowance_by_year": c.allowance_by_year, "trainer": c.trainer_username}
@@ -781,6 +832,7 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
 class AmendIn(BaseModel):
     effective_date: date
     change_summary: str
+    employer_entity_id: Optional[int] = None   # never changed by an amendment (422): another employer = a new contract
     position: Optional[str] = None
     warehouse_code: Optional[str] = None
     end_date: Optional[date] = None
@@ -812,6 +864,10 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
     if old.status != "active":
         raise HTTPException(400, "只能修改生效中的合同")
     emp = _scoped_emp(db, old.employee_id, user, "employees.write")
+    if body.employer_entity_id is not None and body.employer_entity_id != (old.employer_entity_id or emp.entity_id):
+        # the employer is a party to the contract: another one is a new employment relationship (new contract or a
+        # written transfer agreement; a Betriebsübergang § 613a BGB moves it by law — 需确认 with the lawyer)
+        raise HTTPException(422, EMPLOYER_CHANGE_BY_AMENDMENT)
     if body.hourly_rate is not None and body.hourly_rate != old.hourly_rate:
         raise HTTPException(409, "调薪必须先提交并执行调薪审批")
     require_employee_assignment_scope(
@@ -821,7 +877,7 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
         warehouse=body.warehouse_code or emp.primary_warehouse,
         biz_line=emp.biz_line,
     )
-    changes = body.model_dump(exclude_unset=True, exclude={"effective_date", "change_summary"})
+    changes = body.model_dump(exclude_unset=True, exclude={"effective_date", "change_summary", "employer_entity_id"})
     training = old.contract_type == "ausbildung"
     if not training:
         changes = {k: v for k, v in changes.items() if k not in TRAINING_INPUT_FIELDS}
@@ -1369,6 +1425,36 @@ def apply_due_contract_pay(db: Session) -> int:
     return done
 
 
+def apply_due_employers(db: Session) -> int:
+    """Employee.entity_id caches the employer of the contract in force today (called by the HR scheduled job, run at startup
+    and hourly): on the first day of a contract with another employer — a new employment relationship signed ahead — the
+    employee's company switches to it. Idempotent: only employees whose contract today names another employer than the
+    cached one. Payroll never reads the cache for a day with a contract (contract_coverage.employer_on)."""
+    from backend.services.contract_coverage import contract_on, coverage
+    today = business_date()
+    ids = set(db.scalars(select(EmployeeContract.employee_id).where(
+        EmployeeContract.employer_entity_id.is_not(None), EmployeeContract.status.in_(("active", "amended", "ended")),
+        EmployeeContract.start_date <= today,
+        or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= today))).all())
+    if not ids:
+        return 0
+    covers = coverage(db, ids, today, today)
+    done = 0
+    for emp in db.scalars(select(Employee).where(Employee.id.in_(ids)).order_by(Employee.id)).all():
+        c = contract_on([x for x in covers if x.contract.employee_id == emp.id], today)
+        if c is None or not c.employer_entity_id or c.employer_entity_id == emp.entity_id:
+            continue
+        before = emp.entity_id
+        emp.entity_id = c.employer_entity_id
+        _event(db, emp, "contract", f"合同 {c.contract_no} 开始：雇主公司 {_employer_label(db, before)} → {_employer_label(db, c.employer_entity_id)}",
+               _SystemActor(), event_date=c.start_date, contract_id=c.id,
+               details={"from_entity_id": before, "to_entity_id": c.employer_entity_id, "contract": c.contract_no})
+        done += 1
+    if done:
+        db.commit()
+    return done
+
+
 @router.post("/approvals/{approval_id}/decision")
 def decide_approval(approval_id: int, body: ApprovalDecisionIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     row = _scoped_approval_row(db, approval_id, user)
@@ -1530,7 +1616,9 @@ def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_curren
             .order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc())))
     if contract is not None and contract.employee_id != emp.id:
         raise HTTPException(400, "合同不属于该员工")
-    settings = settings_store.get_all()
+    # company data of the employer that is party to the contract (falls back to the employee's employer / global settings)
+    from backend.services.group import company_for
+    settings = company_for(db, (contract.employer_entity_id if contract is not None else None) or emp.entity_id)
     ctx = build_context(emp, contract, settings)
     values = {k: str(v) for k, v in (body.values or {}).items() if v not in (None, "")}
     warnings: list[str] = []

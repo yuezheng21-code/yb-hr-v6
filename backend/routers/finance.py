@@ -324,26 +324,34 @@ def _payroll_timesheet_filter(start, end) -> tuple:
 
 
 def _unverified_payroll_count(db: Session, start, end, entity_id: Optional[int] = None) -> int:
-    stmt = select(func.count(Timesheet.id)).where(
-        Timesheet.approval_status == "booked", Timesheet.source_type == "own",
-        Timesheet.work_date >= start, Timesheet.work_date <= end,
-        ~timesheet_tripartite_verified_condition())
-    if entity_id is not None:  # only the employees of one group company (DATEV per Mandant)
-        stmt = stmt.join(Employee, Employee.id == Timesheet.employee_id).where(Employee.entity_id == entity_id)
-    return int(db.scalar(stmt) or 0)
+    """Booked own-staff rows of the month that payroll cannot pay yet (not confirmed by all three sides). entity_id: only
+    the rows whose work date belongs to that group company's employment relationship (contract_coverage.employer_on, the
+    same routing as _payroll_rows / LODAS, DATEV per Mandant)."""
+    cond = (Timesheet.approval_status == "booked", Timesheet.source_type == "own",
+            Timesheet.work_date >= start, Timesheet.work_date <= end,
+            ~timesheet_tripartite_verified_condition())
+    if entity_id is None:
+        return int(db.scalar(select(func.count(Timesheet.id)).where(*cond)) or 0)
+    from backend.services.contract_coverage import Employers
+    rows = db.execute(select(Timesheet.employee_id, Timesheet.work_date).where(*cond)).all()
+    employer = Employers(db, {emp_id for emp_id, _ in rows})
+    return sum(1 for emp_id, day in rows if employer(emp_id, day) == entity_id)
 
 
 def _prefix(items: list[dict], text: str) -> list[dict]:
     return [{**g, "label": f"{text}: {g['label']}"} for g in items]
 
 
-def _slip_lines(db: Session, emp: Employee, period: str, rows: list[Timesheet]) -> tuple[list, list, float, int, list[str]]:
+def _slip_lines(db: Session, emp: Employee, period: str, rows: list[Timesheet], only=None) -> tuple[list, list, float, int, list[str]]:
     """Earnings of one payslip. Hourly: this month's rows as usual, earlier months' late rows as Nachberechnung.
     Salaried: the fixed salary, plus the variable pay of earlier months; the hours themselves go to the Zeitkonto.
     Apprentices: the training allowance whatever the pay model says (§ 17 BBiG; 1/30 per training day when training
     starts or ends in the month, § 18 Abs. 1 Satz 2 BBiG), no MiLoG on training days (§ 22 Abs. 3 MiLoG). Every row
     is paid under the contract of its own day: the hours of an Aushilfe before the training start stay hourly
-    (Grundlohn + MiLoG), training days never become Grundlohn."""
+    (Grundlohn + MiLoG), training days never become Grundlohn.
+    only(day) → bool: one employment relationship of a month in which the employer changed (rows = its own rows): the
+    fixed salary by its share of the month's Soll, the allowance by its training days, MiLoG and the 50 % Zeitkonto cap on
+    its own hours — each employer owes the minimum wage for the hours worked for it (§ 1, § 2 MiLoG)."""
     from backend.services.ausbildung import allowance_for_month
     notes: list[str] = []
     pay = payroll_cycle.DayPay(db, emp)
@@ -352,10 +360,10 @@ def _slip_lines(db: Session, emp: Employee, period: str, rows: list[Timesheet]) 
     for t in rows:
         (hourly_by_month if pay(t.work_date) == "hourly" else fixed_by_month)[t.work_date.strftime("%Y-%m")].append(t)
     earnings, other = [], []
-    fixed = payroll_cycle.is_salaried(emp) or allowance_for_month(db, emp.id, period) is not None
+    fixed = payroll_cycle.is_salaried(emp) or allowance_for_month(db, emp.id, period, only) is not None
     hours = 0.0
     if fixed:
-        salary, target = payroll_cycle.salary_for_month(db, emp, period)
+        salary, target = payroll_cycle.salary_for_month(db, emp, period, only)
         if target.get("apprentice"):
             label = "Ausbildungsvergütung"
             if target["allowance_days"] < target["month_days"]:
@@ -366,7 +374,7 @@ def _slip_lines(db: Session, emp: Employee, period: str, rows: list[Timesheet]) 
             if target.get("salary_part"):  # the rest of the month under a salaried contract (Übernahme)
                 earnings.append({"label": f"Festgehalt (anteilig {target['salary_soll']:.1f}/{target['full']:.1f} Soll-Std.)",
                                  "qty": None, "unit": "", "rate": None, "amount": target["salary_part"]})
-        else:
+        elif only is None or salary:   # a relationship with no day of this month (only late variable pay): no salary line
             label = "Festgehalt" + ("" if abs(salary - target.get("base", float(emp.monthly_salary or 0))) < 0.01 else
                                     f" (anteilig {target['soll']:.1f}/{target['full']:.1f} Soll-Std.)")
             earnings.append({"label": label, "qty": None, "unit": "", "rate": None, "amount": salary})
@@ -376,7 +384,7 @@ def _slip_lines(db: Session, emp: Employee, period: str, rows: list[Timesheet]) 
         other += _prefix(o, payroll_cycle.label_month(month))
     if fixed:
         # per working day's floor: none on training days, so the allowance never triggers or offsets a MiLoG difference
-        top_up, info = payroll_cycle.salary_minimum_wage_top_up(db, emp, period, salary, target)
+        top_up, info = payroll_cycle.salary_minimum_wage_top_up(db, emp, period, salary, target, only)
         if top_up > 0:
             earnings.append({"label": "Mindestlohn-Differenz (MiLoG)", "qty": None, "unit": "", "rate": None, "amount": top_up})
         if info["over_cap"] > 0:
@@ -421,36 +429,84 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
     for emp_id in apprentices_in(db, start, end):
         if emp_id not in by_emp and allowance_for_month(db, emp_id, period) is not None:
             by_emp.setdefault(emp_id, [])
-    created = updated = skipped = 0
+    # one payslip per employment relationship: the employer is the one of the contract in force on each day
+    # (contract_coverage.employer_on) — a row goes to the employer of its work date, the fixed salary / allowance to the
+    # employers of the month's days; an employer change during the month gives one payslip from each company
+    from backend.models.group import LegalEntity
+    from backend.services.contract_coverage import Employers
+    employer = Employers(db, by_emp)
+    legacy_unique = payroll_cycle.legacy_payslip_unique(db)
+    names = {x.id: x.short_name or x.name for x in db.scalars(select(LegalEntity)).all()}
+    label = lambda x: names.get(x) or (f"公司 #{x}" if x else "未指定公司")  # noqa: E731
+    created = updated = skipped = split = removed = 0
     notes: list[str] = []
     for emp_id, rows in by_emp.items():
         emp = db.get(Employee, emp_id)
         if emp is None:
             continue
-        earnings, auto_other, hours, days, n = _slip_lines(db, emp, period, rows)
-        notes += n
-        s = db.scalar(select(Payslip).where(Payslip.period == period, Payslip.employee_id == emp_id))
-        if s is not None and s.status != "draft":
-            skipped += 1
-            continue
-        if s is None:
-            s = Payslip(slip_no=next_sequence_no(db, Payslip, Payslip.slip_no, f"LA-{period.replace('-', '')}-"),
-                        period=period, employee_id=emp_id, emp_no=emp.emp_no, emp_name=emp.name,
-                        statutory="{}", statutory_source="none")
-            db.add(s)
-            created += 1
-            manual = []
-        else:
-            manual = [o for o in json.loads(s.other_deductions or "[]") if not o.get("auto")]
-            updated += 1
-        s.emp_name = emp.name
-        s.earnings = json.dumps(earnings, ensure_ascii=False)
-        s.other_deductions = json.dumps([{**o, "auto": True} for o in auto_other] + manual, ensure_ascii=False)
-        s.total_hours, s.work_days = hours, days
-        s.timesheet_ids = json.dumps(sorted(t.id for t in rows))
-        _recalc(s)
+        fixed_days: list = []
+        if payroll_cycle.is_salaried(emp) or allowance_for_month(db, emp_id, period) is not None:
+            pay = payroll_cycle.DayPay(db, emp)
+            fixed_days = [d for d in payroll_cycle.employed_days(emp, period) if not pay.training or pay(d) != "hourly"]
+        order = employer.over(emp_id, [t.work_date for t in rows] + fixed_days) or [employer(emp_id, end)]
+        parts = {x: [t for t in rows if employer(emp_id, t.work_date) == x] for x in order}
+        many = len(parts) > 1
+        split += many
+        existing = db.scalars(select(Payslip).where(Payslip.period == period, Payslip.employee_id == emp_id)
+                              .order_by(Payslip.id)).all()
+        mine: dict = {x: next((p for p in existing if p.entity_id == x), None) for x in parts}
+        for x in parts:   # a payslip from before payslips per employer (no company recorded) is this employer's
+            if mine[x] is None and x is not None:
+                mine[x] = next((p for p in existing if p.entity_id is None and p not in mine.values()), None)
+        for p in existing:   # a company the employee has no day with any more this month (e.g. the contract was corrected)
+            if p in mine.values():
+                continue
+            if p.status == "draft":
+                db.delete(p)
+                removed += 1
+                notes.append(f"{emp.name}：{label(p.entity_id)} 的工资条草稿 {p.slip_no} 已删除——这个月没有属于 {label(p.entity_id)} 的劳动关系了")
+            else:
+                notes.append(f"{emp.name}：已签发的工资条 {p.slip_no}（{label(p.entity_id)}）和这个月的劳动关系对不上，请撤回后重新生成，或下个月更正")
+        db.flush()
+        for x, xrows in parts.items():
+            s = mine[x]
+            if s is not None and s.status != "draft":
+                skipped += 1
+                continue
+            if s is None and legacy_unique and db.scalar(select(Payslip.id).where(
+                    Payslip.period == period, Payslip.employee_id == emp_id).limit(1)):
+                # an older SQLite database keeps one payslip per employee and month in its table definition
+                notes.append(f"{emp.name} 本月有两家雇主公司（{'、'.join(label(y) for y in parts)}），但这个数据库是旧的 SQLite 库，"
+                             f"工资条表还只允许每人每月一张：{label(x)} 的工资条没有生成，这些天的工资先留着不结算。"
+                             "每段劳动关系一张工资条需要 PostgreSQL（生产环境用的就是）；请联系管理员（需确认）")
+                continue
+            only = (lambda d, x=x: employer(emp_id, d) == x) if many else None
+            earnings, auto_other, hours, days, n = _slip_lines(db, emp, period, xrows, only)
+            notes += n
+            if s is None:
+                s = Payslip(slip_no=next_sequence_no(db, Payslip, Payslip.slip_no, f"LA-{period.replace('-', '')}-"),
+                            period=period, employee_id=emp_id, emp_no=emp.emp_no, emp_name=emp.name, entity_id=x,
+                            statutory="{}", statutory_source="none")
+                db.add(s)
+                db.flush()
+                created += 1
+                manual = []
+            else:
+                manual = [o for o in json.loads(s.other_deductions or "[]") if not o.get("auto")]
+                updated += 1
+            s.entity_id = x
+            s.emp_name = emp.name
+            s.earnings = json.dumps(earnings, ensure_ascii=False)
+            s.other_deductions = json.dumps([{**o, "auto": True} for o in auto_other] + manual, ensure_ascii=False)
+            s.total_hours, s.work_days = hours, days
+            s.timesheet_ids = json.dumps(sorted(t.id for t in xrows))
+            _recalc(s)
+        if many:
+            notes.append(f"{emp.name} 本月换了雇主公司：{' → '.join(label(y) for y in parts)}，每家公司一张工资条，只算自己的天数"
+                         "（固定月薪按各自的应工作时数折算，MiLoG 补差和 Zeitkonto 各自算）")
     db.commit()
     return {"period": period, "created": created, "updated": updated, "skipped_issued": skipped, "employees": len(by_emp),
+            "employer_changes": split, "removed_drafts": removed,
             "late_from_earlier_months": sum(1 for t in ts if t.work_date < start), "too_old_unpaid": too_old, "notes": notes,
             "unverified_timesheets": _unverified_payroll_count(db, start, end)}
 
@@ -528,6 +584,11 @@ async def import_statutory(period: str = Query(...), file: UploadFile = File(...
     _period(period)
     scope = _datev_scope(db, entity_id)
     in_scope = _datev_where(scope, Employee.entity_id)
+    if in_scope:
+        # the company's people this month: those it employs now and those it pays a payslip of this month to (an employee
+        # who changed employer during the month is in both companies' files, each for that company's own payslip)
+        paid_here = select(Payslip.employee_id).where(Payslip.period == period, Payslip.entity_id == scope["entity_id"])
+        in_scope = (or_(in_scope[0], Employee.id.in_(paid_here)),)
     raw = (await file.read(2 * 1024 * 1024)).decode("utf-8-sig", errors="replace")
     delim = ";" if raw.count(";") >= raw.count(",") else ","
     reader = csv.DictReader(io.StringIO(raw), delimiter=delim)
@@ -556,7 +617,11 @@ async def import_statutory(period: str = Query(...), file: UploadFile = File(...
             if emp is not None and r.get("emp_no") and emp.emp_no != r["emp_no"]:  # PNR and emp_no name two people
                 ambiguous.append(f"{r['pnr']}（CSV 工号 {r['emp_no']}，系统里这个 PNR 是 {emp.emp_no}）")
                 continue
-        s = db.scalar(select(Payslip).where(Payslip.period == period, Payslip.employee_id == emp.id)) if emp else None
+        # the payslip of the selected company (a month with two employers has one payslip per company; a payslip from
+        # before payslips per employer belongs to the employer recorded on the employee, as its letterhead)
+        s = next((p for p in db.scalars(select(Payslip).where(Payslip.period == period, Payslip.employee_id == emp.id)
+                                         .order_by(Payslip.entity_id.is_(None), Payslip.id)).all()
+                  if _datev_owns(scope, _slip_employer(p, emp))), None) if emp else None
         if s is None:
             unmatched.append(key)
             continue
@@ -590,8 +655,14 @@ def _render_slip(db: Session, s: Payslip) -> bytes:
         if d is not None:
             return db.get(FileBlob, d.file_id).data
     emp = db.get(Employee, s.employee_id)
-    return payslip_pdf(_company(db, emp.entity_id if emp else None), s, emp, json.loads(s.earnings or "[]"),
+    return payslip_pdf(_company(db, _slip_employer(s, emp)), s, emp, json.loads(s.earnings or "[]"),
                        json.loads(s.statutory or "{}"), json.loads(s.other_deductions or "[]"))
+
+
+def _slip_employer(s: Payslip, emp: Optional[Employee]) -> Optional[int]:
+    """The company whose letterhead a payslip carries: the employer of its employment relationship (Payslip.entity_id), for
+    a payslip from before that the employer recorded on the employee."""
+    return s.entity_id if s.entity_id is not None else (emp.entity_id if emp is not None else None)
 
 
 @router.post("/payslips/issue")
@@ -606,7 +677,7 @@ def issue_payslips(ids: list[int] = Body(..., embed=True), user: User = Depends(
             continue
         s.status, s.issued_by, s.issued_at = "issued", user.display_name, datetime.utcnow()
         emp = db.get(Employee, s.employee_id)
-        data = payslip_pdf(_company(db, emp.entity_id), s, emp, json.loads(s.earnings or "[]"), json.loads(s.statutory or "{}"),
+        data = payslip_pdf(_company(db, _slip_employer(s, emp)), s, emp, json.loads(s.earnings or "[]"), json.loads(s.statutory or "{}"),
                            json.loads(s.other_deductions or "[]"))
         blob = store_bytes(db, data, f"Entgeltabrechnung_{s.emp_no}_{s.period}.pdf", PDF, user.display_name)
         doc = EmployeeDocument(employee_id=s.employee_id, category="salary", title=f"Entgeltabrechnung {s.period}",
@@ -2351,11 +2422,25 @@ def update_pay_model(employee_id: int, body: PayModelIn, user: User = Depends(ge
     if body.pay_type == "salary" and not body.monthly_salary:
         raise HTTPException(400, "固定月薪员工请填写月薪")
     employer = ""
+    fill_contracts = []
     if body.entity_id is not None:
         from backend.models.group import LegalEntity
+        from backend.models.personnel import EmployeeContract
         new_employer = db.get(LegalEntity, body.entity_id)
         if new_employer is None:
             raise HTTPException(404, "公司不存在")
+        contracts = db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == e.id)).all()
+        if contracts and body.entity_id != e.entity_id:
+            named = {c.employer_entity_id for c in contracts if c.employer_entity_id}
+            if e.entity_id is not None or named:
+                # the employer belongs to the employment contract: every payroll day belongs to the employer of the contract
+                # in force that day (contract_coverage.employer_on); this field only shows today's (set by the contract)
+                raise HTTPException(409, "雇主公司跟着劳动合同走：这位员工有劳动合同，不能在这里改雇主公司。"
+                                         "换到另一家公司是新的劳动关系——请到「人事档案 › 合同」签一份新的劳动合同（选新的雇主公司），"
+                                         "从新公司开始的那天起；那天之前的天数照旧进原公司的工资条和 LODAS")
+            # contracts from before the employer was recorded and no company on the employee yet: the first employer is
+            # recorded on those contracts as well (nothing is moved between companies)
+            fill_contracts = [c for c in contracts if not c.employer_entity_id]
         if e.entity_id is not None and body.entity_id != e.entity_id:
             # A month's payroll goes into the LODAS of the employer recorded on the employee, and every employer keeps its
             # own Lohnkonto and reports (§ 41, § 41a EStG; § 28a SGB IV): change only once the old employer's months are paid and closed.
@@ -2388,6 +2473,10 @@ def update_pay_model(employee_id: int, body: PayModelIn, user: User = Depends(ge
     e.weekly_hours, e.workdays_per_week = body.weekly_hours or e.weekly_hours or 40, body.workdays_per_week or e.workdays_per_week or 5
     if body.entity_id is not None:
         e.entity_id = body.entity_id
+        for c in fill_contracts:
+            c.employer_entity_id = body.entity_id
+        if fill_contracts:
+            employer += f"；雇主公司 {new_employer.code}（同时记到 {len(fill_contracts)} 份还没写雇主公司的合同上）"
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="pay_model_changed", target_table="employees",
                     target_id=str(e.id), detail=f"{e.emp_no} {before} → {e.pay_type} {e.monthly_salary or ''} {e.weekly_hours}h{employer}"[:500]))
     db.commit()
@@ -2785,23 +2874,28 @@ def datev_export(period: Optional[str] = None, date_from: Optional[date] = None,
 def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tuple[list[dict], list[dict]]:
     """Wage-type rows for LODAS / Lohnvorerfassung, built from the payslips of the month, so DATEV gets
     exactly what the payslips show (fixed salary stays in the DATEV master data; late hours are included).
-    scope: only the employees of that group company (Employee.entity_id = employer, see _datev_owns); with several
-    companies, employees without an employer company are in no company's export (listed by /datev/check).
+    scope: only that group company's rows (_datev_owns); with several companies, rows without an employer company are in
+    no company's export (listed by /datev/check).
+    The employer of a row is the employer of the contract in force on its work date (contract_coverage.employer_on), not
+    the company recorded on the employee today: an employee who changed employer during the month is one row in each
+    company's export, with only that company's days (one employment relationship = one Lohnkonto, § 41 EStG).
     Like the payslip (_slip_lines), every row is paid under the contract of its own day (payroll_cycle.DayPay): days
     covered by the fixed salary / training allowance give only their variable pay, days paid by the hour (e.g. an
     Aushilfe before the training start) their hours, Grundlohn and MiLoG difference."""
+    from backend.services.contract_coverage import Employers
     ts, _ = payroll_cycle.payroll_timesheets(db, period)
-    agg: dict[int, dict] = {}
+    agg: dict[tuple, dict] = {}
     emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_({t.employee_id for t in ts}))).all()} if ts else {}
+    employer = Employers(db, emps)
     pay: dict[int, payroll_cycle.DayPay] = {}
     for t in ts:
         e = emps.get(t.employee_id)
         if e is not None and e.id not in pay:
             pay[e.id] = payroll_cycle.DayPay(db, e)
         fixed = e is not None and pay[e.id](t.work_date) != "hourly"
-        a = agg.setdefault(t.employee_id, {"hours": 0.0, "piece": 0.0, "bonus": 0.0, "sfn_free": 0.0, "sfn_sv": 0.0, "deduction": 0.0,
-                                           "gross": 0.0, "wh": defaultdict(float), "hourly_rows": [],
-                                           "salaried": bool(e and payroll_cycle.is_salaried(e))})
+        a = agg.setdefault((t.employee_id, employer(t.employee_id, t.work_date)), {
+            "hours": 0.0, "piece": 0.0, "bonus": 0.0, "sfn_free": 0.0, "sfn_sv": 0.0, "deduction": 0.0,
+            "gross": 0.0, "wh": defaultdict(float), "hourly_rows": [], "salaried": bool(e and payroll_cycle.is_salaried(e))})
         part = split_bonus(t)
         if fixed:  # variable pay only; the fixed salary / allowance is in the DATEV master data
             piece = float(t.amount_piece or 0) if t.settlement_type != "container" else 0.0
@@ -2821,22 +2915,23 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
         a["deduction"] += float(t.amount_deduction or 0)
         a["wh"][t.warehouse_code] += float(t.hours or 0)
     rows, missing = [], []
-    for emp_id, a in agg.items():
+    for (emp_id, entity_id), a in agg.items():
         e = db.get(Employee, emp_id)
-        if e is None or not _datev_owns(scope, e.entity_id):
+        if e is None or not _datev_owns(scope, entity_id):
             continue
         by_month: dict[str, list] = defaultdict(list)
         for t in a["hourly_rows"]:
             by_month[t.work_date.strftime("%Y-%m")].append(t)
-        top_up = sum(_minimum_wage_top_up(db, rs) for rs in by_month.values())  # allowance up to MiLoG
+        # allowance up to MiLoG, per employment relationship and month (as on its payslip)
+        top_up = sum(_minimum_wage_top_up(db, rs) for rs in by_month.values())
         a["bonus"] += top_up
         gross = a["gross"] + top_up
         r = {"pnr": e.datev_pnr, "emp_no": e.emp_no, "name": e.name, "hours": round(a["hours"], 2), "piece": _r(a["piece"]),
              "bonus": _r(a["bonus"]), "sfn_free": _r(a["sfn_free"]), "sfn_sv": _r(a["sfn_sv"]),
              "deduction": _r(a["deduction"]), "gross": _r(gross), "salaried": a["salaried"],
-             "kostenstelle": max(a["wh"], key=a["wh"].get) if a["wh"] else "", "entity_id": e.entity_id}
+             "kostenstelle": max(a["wh"], key=a["wh"].get) if a["wh"] else "", "entity_id": entity_id}
         (rows if e.datev_pnr else missing).append(r)
-    return sorted(rows, key=lambda r: str(r["pnr"])), missing
+    return sorted(rows, key=lambda r: (str(r["pnr"]), r["entity_id"] or 0)), missing
 
 
 def _entity_brief(e) -> dict:
@@ -3028,28 +3123,287 @@ def payroll_csv(period: str = Query(...),
     return _file(buf.getvalue().encode("utf-8"), _datev_filename("Lohnvorerfassung", scope, f"{period}.csv"), "text/csv; charset=utf-8")
 
 
-@router.get("/tax/ustva")
-def ustva(period: str = Query(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """增值税预申报预估（按开票日期）：Kz 81（19% 应税收入）、Kz 60（§13b 反向征收）、Kz 66（进项税：供应商结算）。"""
-    _need(user, FIN_ROLES)
-    start, end = _period(period)
-    kz81 = tax81 = kz60 = other_net = other_tax = 0.0
+# ── UStVA per group company ─────────────────────────────────────────────────
+# Each GmbH is a taxpayer of its own (Unternehmer, § 2 Abs. 1 UStG) and files its own Umsatzsteuer-Voranmeldung
+# (§ 18 Abs. 1 UStG). Exception: an umsatzsteuerliche Organschaft (§ 2 Abs. 2 Nr. 2 UStG, UStAE 2.8): the
+# Organgesellschaften are then part of the Organträger's business, the Organträger files one return for the whole
+# Organkreis and the supplies between its members are nicht steuerbare Innenumsätze. The setting
+# intercompany_tax_treatment = no_vat stands for the Organschaft (it also issues the intercompany invoices without VAT,
+# services/group.py). Records without a company are never dropped silently: they are listed with counts and amounts.
+USTVA_PICK_ENTITY = "每家公司是独立的纳税人，各自申报增值税预申报（UStVA，§ 18 UStG），请先选择公司"
+USTVA_ESTIMATE = "预估值，正式申报以税务师 / ELSTER 为准。"
+_USTVA_TAXED = ("81", "86", "35")  # output boxes with a tax amount of their own
+_USTVA_INPUT_DOCS = ("supplier_invoice", "expense_voucher", "reimbursement_voucher", "commission_invoice", "commission_statement")
+_USTVA_RC_HINT = "按账单上客户 USt-IdNr. 的国家前缀判断（没有时按客户资料的国家），需确认"
+_USTVA_STD_HINT = "系统设置里的标准税率估算"
+# box → (Kennzahl shown, label, hint); the order is the order of the form
+_USTVA_ROWS = (
+    ("81", "Kz 81", "应税收入 19 %（§ 12 Abs. 1 UStG）", ""),
+    ("86", "Kz 86", "应税收入 7 %（§ 12 Abs. 2 UStG）", ""),
+    ("35", "Kz 35 / 36", "其他税率的应税收入（净额 Kz 35，税额 Kz 36）", "账单税率既不是 19 % 也不是 7 %，请核对"),
+    ("41", "Kz 41", "欧盟内货物交付，客户有 USt-IdNr.（§ 4 Nr. 1 Buchst. b、§ 6a UStG）", "同时要报 ZM（§ 18a UStG）"),
+    ("43", "Kz 43", "有进项抵扣权的免税收入：出口货物（§ 4 Nr. 1 Buchst. a、§ 6 UStG）", ""),
+    ("exempt", "Kz 43 / 48", "免税收入（按账单上的免税依据归入 Kz 43 或 Kz 48，需确认）", ""),
+    ("21", "Kz 21", "给其他欧盟国家企业的服务，收入地在国外（§ 3a Abs. 2、§ 18b Satz 1 Nr. 2 UStG）",
+     "同时要报 ZM（§ 18a UStG）；" + _USTVA_RC_HINT),
+    ("45", "Kz 45", "其他不征税收入，收入地不在德国（客户在欧盟以外，§ 3a Abs. 2 UStG）", _USTVA_RC_HINT),
+    ("60", "Kz 60", "境内反向征收：税由客户缴（§ 13b Abs. 5 UStG）", _USTVA_RC_HINT),
+    ("no_vat", "—", "不征税收入（税务处理 no_vat，不填 UStVA）", "需确认是否真的不征税"),
+    ("46", "Kz 46 / 47", "收到的欧盟企业服务，税由本公司缴（§ 13b Abs. 1 UStG；净额 Kz 46，税额 Kz 47）", "同额在 Kz 67 抵扣"),
+    ("84", "Kz 84 / 85", "收到的其他 § 13b 服务，税由本公司缴（§ 13b Abs. 2 UStG；净额 Kz 84，税额 Kz 85）", "同额在 Kz 67 抵扣"),
+)
+
+
+def _ustva_country(code: Optional[str]) -> str:
+    country = str(code or "DE").strip().upper() or "DE"
+    return "GR" if country == "EL" else country
+
+
+def _ustva_invoice_box(inv: Invoice, customer: Optional[Customer]) -> str:
+    """The Kennzahl of an issued invoice, from the tax treatment it was issued with (_tax_setup, _invoice_tax_missing).
+    Reverse charge: the customer's country from the USt-IdNr. on the invoice (snapshot at issue), else the master data."""
+    treatment = inv.tax_treatment or "domestic_standard"
+    if inv.reverse_charge or treatment == "reverse_charge":
+        vat_id = "".join((inv.customer_vat_id or "").split()).upper()
+        country = _ustva_country(vat_id[:2] if len(vat_id) > 2 and vat_id[:2].isalpha() else (customer.country if customer else None))
+        if country == "DE":
+            return "60"
+        if country in EU_MEMBER_COUNTRY_CODES:
+            return "41" if (inv.supply_type or "service") == "goods" else "21"
+        return "45"
+    if treatment in ("intra_community_zero", "export_zero", "exempt", "no_vat"):
+        return {"intra_community_zero": "41", "export_zero": "43"}.get(treatment, treatment)
+    rate = float(inv.vat_rate or 0)
+    return "81" if abs(rate - 0.19) < 1e-6 else "86" if abs(rate - 0.07) < 1e-6 else "35"
+
+
+def _ustva_entries(db: Session, period: str, start: date, end: date) -> list[dict]:
+    """Every record of the month that goes into a UStVA, with its company (None = none recorded), box, net and tax:
+    issued invoices by issue date (as the DATEV export, stornos included with their negative amounts), recorded vouchers
+    by document date, supplier settlements (not draft) of the month with the company of their work packages."""
+    from backend.models.group import LegalEntity
+    std = float(settings_store.get("vat_rate") or 0.19)
+    out: list[dict] = []
+    customers: dict[int, Optional[Customer]] = {}
     for inv in db.scalars(select(Invoice).where(Invoice.invoice_no.isnot(None), Invoice.document_type != "proforma",
-                                                Invoice.issue_date >= start, Invoice.issue_date <= end)).all():
-        if inv.reverse_charge:
-            kz60 += inv.net
-        elif abs(inv.vat_rate - 0.19) < 1e-6:
-            kz81 += inv.net
-            tax81 += inv.vat
+                                                Invoice.issue_date >= start, Invoice.issue_date <= end)
+                          .order_by(Invoice.invoice_no)).all():
+        if inv.customer_id not in customers:
+            customers[inv.customer_id] = db.get(Customer, inv.customer_id)
+        customer = customers[inv.customer_id]
+        box = _ustva_invoice_box(inv, customer)
+        sister = customer.group_entity_id if customer is not None else None  # a group company as customer (内部结算)
+        out.append({"kind": "invoice", "entity_id": inv.entity_id, "box": box, "net": float(inv.net or 0),
+                    "tax": float(inv.vat or 0) if box in _USTVA_TAXED else 0.0, "no": inv.invoice_no,
+                    "ref": f"{inv.invoice_no} {inv.customer_name}", "internal": sister is not None, "to_entity": sister})
+    # a group company as the party of a voucher: an Innenumsatz under an Organschaft
+    names, vat_ids = {}, {}
+    for e in db.scalars(select(LegalEntity)).all():
+        for name in (e.name, e.short_name):
+            if name and name.strip():
+                names[name.strip().casefold()] = e.id
+        if e.vat_id and e.vat_id.strip():
+            vat_ids["".join(e.vat_id.split()).upper()] = e.id
+    for doc in db.scalars(select(FinanceDocument).where(
+            FinanceDocument.doc_type.in_(_USTVA_INPUT_DOCS), FinanceDocument.status.in_(("recorded", "paid")),
+            FinanceDocument.document_date >= start, FinanceDocument.document_date <= end)
+            .order_by(FinanceDocument.document_date, FinanceDocument.id)).all():
+        sister = vat_ids.get("".join((doc.party_vat_id or "").split()).upper()) or names.get((doc.party_name or "").strip().casefold())
+        base = {"kind": "document", "entity_id": doc.entity_id, "no": doc.document_no or str(doc.id),
+                "ref": f"{doc.document_no or doc.id} {doc.party_name}", "internal": sister is not None, "to_entity": None}
+        net, vat = float(doc.net or 0), float(doc.vat or 0)
+        rc = (doc.tax_treatment or "standard") == "reverse_charge"
+        if doc.direction == "payable" and rc:
+            # § 13b: the company owes the tax (Kz 47 / 85) and deducts the same amount (Kz 67, § 15 Abs. 1 Satz 1 Nr. 4 UStG)
+            country = _ustva_country(doc.party_country)
+            out.append({**base, "box": "46" if country != "DE" and country in EU_MEMBER_COUNTRY_CODES else "84",
+                        "net": net, "tax": vat if vat > 0 else _r(net * std), "estimated": vat <= 0})
+        elif doc.direction == "payable":
+            out.append({**base, "box": "66", "net": net, "tax": vat})
+        elif doc.direction == "receivable" and doc.doc_type == "commission_statement":  # our commission: an output supply
+            if rc:
+                country = _ustva_country(doc.party_country)
+                out.append({**base, "box": "60" if country == "DE" else "21" if country in EU_MEMBER_COUNTRY_CODES else "45",
+                            "net": net, "tax": 0.0})
+                continue
+            try:
+                lines = [(float(l.get("vat_rate") or 0), float(l.get("amount") or 0), float(l.get("vat") or 0))
+                         for l in json.loads(doc.lines or "[]")]
+            except (TypeError, ValueError, AttributeError):
+                lines = [(round(vat / net * 100, 2) if net else 0.0, net, vat)]
+            grouped: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+            for rate, amount, line_vat in lines:
+                box = "81" if abs(rate - 19) < 1e-6 else "86" if abs(rate - 7) < 1e-6 else "35" if rate > 0 else "no_vat"
+                grouped[box][0] += amount
+                grouped[box][1] += line_vat if box in _USTVA_TAXED else 0.0
+            out.extend({**base, "box": box, "net": n, "tax": t} for box, (n, t) in grouped.items())
+    package_entity = _datev_package_entities(db)
+    for ss in db.scalars(select(SupplierSettlement).where(SupplierSettlement.period == period, SupplierSettlement.status != "draft")
+                         .order_by(SupplierSettlement.id)).all():
+        net = float(ss.invoice_amount or ss.total_amount or 0)
+        out.append({"kind": "supplier_settlement", "entity_id": _supplier_settlement_entity(db, ss, package_entity), "box": "66",
+                    "net": net, "tax": _r(net * std), "no": ss.settle_no, "ref": f"{ss.settle_no} {ss.supplier_name}",
+                    "internal": False, "to_entity": None})
+    return out
+
+
+def _ustva_totals(entries: list[dict], organschaft: bool) -> dict:
+    """The Kennzahlen of these records. Organschaft: records between group companies are left out (Innenumsätze)."""
+    boxes: dict[str, list] = defaultdict(lambda: [0.0, 0.0, 0])
+    internal = {"count": 0, "net": 0.0, "tax": 0.0, "items": []}  # records between group companies
+    for e in entries:
+        if e["internal"]:
+            internal["count"] += 1
+            internal["net"] += e["net"]
+            internal["tax"] += e["tax"]
+            internal["items"].append(e["ref"])
+            if organschaft:
+                continue
+        b = boxes["66ss" if e["kind"] == "supplier_settlement" else e["box"]]
+        b[0] += e["net"]
+        b[1] += e["tax"]
+        b[2] += 1
+    net = {k: _r(v[0]) for k, v in boxes.items()}
+    tax = {k: _r(v[1]) for k, v in boxes.items()}
+    g = lambda d, k: d.get(k, 0.0)  # noqa: E731
+    kz66_docs, kz66_ss = g(tax, "66"), g(tax, "66ss")
+    kz66, kz67 = _r(kz66_docs + kz66_ss), _r(g(tax, "46") + g(tax, "84"))
+    output_tax = _r(g(tax, "81") + g(tax, "86") + g(tax, "35") + g(tax, "46") + g(tax, "84"))
+    payable = _r(output_tax - kz66 - kz67)
+    count = {k: v[2] for k, v in boxes.items()}
+    rows = []
+    for key, kz, label, hint in _USTVA_ROWS:  # Kz 81 always, the others when there are records
+        if key == "81" or count.get(key):
+            rows.append({"kz": kz, "label": label, "net": g(net, key),
+                         "tax": g(tax, key) if key in _USTVA_TAXED + ("46", "84") else None, "count": count.get(key, 0),
+                         "hint": hint})
+    rows.append({"kz": "Kz 66", "label": "进项税：其他企业开给本公司的发票（§ 15 Abs. 1 Satz 1 Nr. 1 UStG）", "net": None, "tax": kz66,
+                 "count": count.get("66", 0) + count.get("66ss", 0),
+                 "hint": f"已登记凭证 {kz66_docs:.2f} € + 供应商结算 {kz66_ss:.2f} €（结算按{_USTVA_STD_HINT}）"})
+    if kz67:
+        rows.append({"kz": "Kz 67", "label": "进项税：§ 13b 服务的税（§ 15 Abs. 1 Satz 1 Nr. 4 UStG）", "net": None, "tax": kz67,
+                     "count": None, "hint": "和 Kz 47 / 85 同额，净效果为零"})
+    rows.append({"kz": "Kz 83", "label": "应缴（正数）/ 退税（负数）", "net": None, "tax": payable, "count": None, "hint": "预估"})
+    return {
+        # the fields of before (one company or no companies)
+        "kz81_net": g(net, "81"), "kz81_tax": g(tax, "81"), "kz60_net": g(net, "60"),
+        "other_rates_net": g(net, "35"), "other_rates_tax": g(tax, "35"), "kz66_input_tax": kz66, "payable": payable,
+        "kz86_net": g(net, "86"), "kz86_tax": g(tax, "86"), "kz41_net": g(net, "41"), "kz43_net": g(net, "43"),
+        "kz21_net": g(net, "21"), "kz45_net": g(net, "45"), "exempt_net": g(net, "exempt"), "no_vat_net": g(net, "no_vat"),
+        "kz46_net": g(net, "46"), "kz47_tax": g(tax, "46"), "kz84_net": g(net, "84"), "kz85_tax": g(tax, "84"),
+        "kz66_documents": kz66_docs, "kz66_supplier_settlements": kz66_ss, "kz67_input_tax": kz67,
+        "output_tax": output_tax, "input_tax": _r(kz66 + kz67), "kennzahlen": rows,
+        "counts": {"invoices": sum(1 for e in entries if e["kind"] == "invoice"),
+                   "finance_documents": len({e["no"] for e in entries if e["kind"] == "document"}),
+                   "supplier_settlements": sum(1 for e in entries if e["kind"] == "supplier_settlement")},
+        # Organschaft: left out (nicht steuerbare Innenumsätze); otherwise counted like any other invoice / voucher
+        "intercompany": {**internal, "net": _r(internal["net"]), "tax": _r(internal["tax"]), "items": internal["items"][:50],
+                         "treatment": "excluded" if organschaft else "counted"},
+    }
+
+
+_USTVA_UNASSIGNED = {
+    "invoice": ("账单未指定开票公司", "销项税"),
+    "document": ("凭证未指定所属公司", "进项税 / § 13b 税"),
+    "supplier_settlement": ("供应商结算单分不出公司", "进项税"),
+}
+
+
+def _ustva_unassigned(entries: list[dict], included: bool, organschaft: bool) -> list[dict]:
+    """The records without a company, per kind, with counts and amounts (never dropped silently).
+    included: they are in the figures shown (the Organschaft's group total)."""
+    out = []
+    for kind, (label, tax_label) in _USTVA_UNASSIGNED.items():
+        rows = [e for e in entries if e["kind"] == kind and e["entity_id"] is None and not (organschaft and e["internal"])]
+        if not rows:
+            continue
+        items = list(dict.fromkeys(e["ref"] for e in rows))
+        if included:
+            fix = "已计入集团合计（Organschaft 下 Organträger 为所有公司合并申报），但请补上公司，方便核对和记账。"
+        elif organschaft:
+            fix = "没有计入这家公司的数字；集团合计（不选公司）里已计入。请补上公司，方便核对和记账。"
+        elif kind == "supplier_settlement":
+            fix = ("这些结算单的工时没有记在客户合同的工作包上，或同一个月给几家公司干活，系统分不出由哪家公司付款，"
+                   "没有计入任何一家公司的预申报。请和税务师确认归属后在那家公司的申报里手工补上（需确认）；以后请把供应商人员的工时记到对应的工作包上。")
         else:
-            other_net += inv.net
-            other_tax += inv.vat
-    vat = float(settings_store.get("vat_rate") or 0)
-    kz66 = sum(_r(float(ss.invoice_amount or ss.total_amount or 0) * vat) for ss in db.scalars(
-        select(SupplierSettlement).where(SupplierSettlement.period == period, SupplierSettlement.status != "draft")).all())
-    out_tax = _r(tax81 + other_tax)
-    return {"period": period, "kz81_net": _r(kz81), "kz81_tax": _r(tax81), "kz60_net": _r(kz60),
-            "other_rates_net": _r(other_net), "other_rates_tax": _r(other_tax), "kz66_input_tax": _r(kz66),
-            "payable": _r(out_tax - kz66),
-            "note": "预估值：仅包含本系统开具的账单与已开票的供应商结算，不含其他收入与费用；正式申报请以税务师/DATEV 为准。"}
+            fix = ("没有计入任何一家公司的预申报。开具 / 登记后不能再改公司（GoBD）：请和税务师确认属于哪家公司，由税务师在那家公司的申报里"
+                   "手工补上（需确认）。以后新建时先选公司。")
+        out.append({"kind": kind, "label": label, "tax_label": tax_label, "count": len(items),
+                    "net": _r(sum(e["net"] for e in rows)), "tax": _r(sum(e["tax"] for e in rows)),
+                    "items": items[:50], "included": included, "fix": fix})
+    return out
+
+
+def _ustva_entity_brief(e) -> Optional[dict]:
+    return {"id": e.id, "code": e.code, "name": e.name, "short_name": e.short_name or e.name, "status": e.status} if e else None
+
+
+@router.get("/tax/ustva")
+def ustva(period: str = Query(...),
+          entity_id: Optional[int] = Query(None, description="集团公司（多家公司且没有增值税 Organschaft 时必填：每家 GmbH 单独申报）"),
+          user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """增值税预申报预估（UStVA），按公司：每家 GmbH 单独申报（§ 2 Abs. 1、§ 18 UStG），集团内部发票和其他账单一样计税。
+    已成立增值税 Organschaft（§ 2 Abs. 2 Nr. 2 UStG；设置 intercompany_tax_treatment = no_vat）时可以不选公司：
+    集团合计 = Organträger 的申报，集团公司之间的内部发票（Innenumsätze）不计入。没有公司的记录列在 warnings 里。"""
+    _need(user, FIN_ROLES)
+    from backend.services.group import active_entities, roles_of
+    start, end = _period(period)
+    organschaft = (settings_store.get("intercompany_tax_treatment") or "domestic_standard") == "no_vat"
+    actives = active_entities(db)
+    multi = len(actives) > 1
+    if entity_id is None and multi and not organschaft:
+        raise HTTPException(400, USTVA_PICK_ENTITY)
+    group_total = entity_id is None and multi  # only with an Organschaft
+    scope = None if group_total else _datev_scope(db, entity_id)
+    entity = scope["entity"] if scope else None
+    entries = _ustva_entries(db, period, start, end)
+    owned = entries if group_total else [e for e in entries if _datev_owns(scope, e["entity_id"])]
+    out = {"period": period, "scope": "group" if group_total else "entity" if entity else "all",
+           "entity": _ustva_entity_brief(entity), "multi_entity": multi, "organschaft": organschaft,
+           **_ustva_totals(owned, organschaft)}
+    holdings = [e for e in actives if "holding" in roles_of(e)]
+    organtraeger = holdings[0] if len(holdings) == 1 else None
+    out["organtraeger"] = _ustva_entity_brief(organtraeger) if organschaft else None
+    warnings = _ustva_unassigned(entries, group_total, organschaft) if multi else []
+    if organschaft and (settings_store.get("group_structure") or "sisters") == "sisters":
+        warnings.append({"kind": "organschaft_sisters", "label": "Organschaft 和集团结构不一致", "count": 0, "items": [],
+                         "fix": "系统设置里集团结构是「姐妹公司」（没有控股公司）。增值税 Organschaft 要求 Organträger 在财务上控制"
+                                "（持有多数表决权）、在经济和组织上融入其他公司（§ 2 Abs. 2 Nr. 2 UStG、UStAE 2.8），姐妹 GmbH 之间一般不成立。"
+                                "请和税务师确认；确认前每家公司应单独申报，intercompany_tax_treatment 应为 domestic_standard（需确认）。"})
+    estimated = [e["ref"] for e in owned if e.get("estimated") and not (organschaft and e["internal"])]
+    if estimated:
+        warnings.append({"kind": "rc_estimated", "label": "§ 13b 进项凭证上没有税额", "count": len(estimated), "items": estimated[:50],
+                         "fix": f"这些凭证的税务处理是反向征收（税由本公司缴），凭证上税额为 0，系统按{_USTVA_STD_HINT}了 Kz 47 / 85 和 Kz 67。"
+                                "两边同额，不影响应缴金额；税率请和税务师核对（需确认）。"})
+    if entity is not None and not organschaft:
+        # invoices of a sister company to this one: their VAT is this company's input tax once the invoice is recorded as a
+        # voucher (§ 15 Abs. 1 Satz 1 Nr. 1 UStG) — never counted twice, so not before it is recorded
+        received = [e for e in entries if e["kind"] == "invoice" and e["to_entity"] == entity.id and e["entity_id"] != entity.id
+                    and abs(e["tax"]) > 0.005]
+        recorded = {(no or "").strip() for no in db.scalars(select(FinanceDocument.source_doc_no).where(
+            FinanceDocument.entity_id == entity.id, FinanceDocument.doc_type.in_(("supplier_invoice", "commission_invoice")),
+            FinanceDocument.status.in_(("recorded", "paid")))).all()}
+        missing = [e for e in received if e["no"] not in recorded]
+        if missing:
+            warnings.append({"kind": "intercompany_unrecorded", "label": "姐妹公司开来的内部发票还没登记进项", "count": len(missing),
+                             "net": _r(sum(e["net"] for e in missing)), "tax": _r(sum(e["tax"] for e in missing)),
+                             "items": [e["ref"] for e in missing][:50],
+                             "fix": "这些内部发票的增值税是本公司的进项税，但只有在本公司登记了「供应商进项账单」凭证（原始发票号 = 内部发票号）"
+                                    "之后才计入 Kz 66（系统不自动计入，以免重复抵扣）。请在「财务中心 › 费用与票据」新建供应商进项账单并登记。"})
+    out["warnings"] = warnings
+    who = (entity.short_name or entity.name) if entity else None
+    if group_total:
+        ot = f"Organträger「{organtraeger.short_name or organtraeger.name}」" if organtraeger else "Organträger（集团 › 公司 里没有唯一标为「控股」的公司，是哪家需确认）"
+        scope_note = (f"已设置增值税 Organschaft（§ 2 Abs. 2 Nr. 2 UStG，系统设置 intercompany_tax_treatment = no_vat）：这里的集团合计就是{ot}"
+                      "的预申报，Organgesellschaften 不单独申报；集团公司之间的内部发票是不征税的内部交易（Innenumsätze），不计入。")
+    elif organschaft and multi:
+        scope_note = (f"已设置增值税 Organschaft：「{who or '本公司'}」的数字只供内部核对，内部发票不计入；"
+                      "要申报的是不选公司时的集团合计（Organträger 的申报）。")
+    elif who and multi:
+        scope_note = f"这是「{who}」自己的预申报（每家 GmbH 是独立的纳税人，§ 2 Abs. 1、§ 18 UStG）；集团内部发票和其他账单一样计税。"
+    else:
+        scope_note = ""
+    out["note"] = (USTVA_ESTIMATE + scope_note + "只含本系统开具的账单（按开票日期）、已登记的凭证（按凭证日期）和已开票的供应商结算，"
+                   "不含其他收入与费用。")
+    return out
 
