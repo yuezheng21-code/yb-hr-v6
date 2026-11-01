@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
@@ -71,9 +72,18 @@ export default function FinanceDocuments({ token, user }) {
 
   const chooseType = (type) => setCreateForm(newDocument(type));
   if (!rows) return <Loading />;
+  const unpaid = rows.filter(r => r.status === 'recorded' && r.direction === 'payable');
+  const steps = [
+    { label: '录入凭证', sub: rows.length ? `${rows.length} 份` : '还没有', state: rows.length ? 'done' : 'cur', help: '「新建费用/票据」选模板（费用、报销、进项发票、佣金、退款、现金收据），填对方、金额、税率，上传原件照片或 PDF。' },
+    { label: '登记入账', sub: totals.draft ? `${totals.draft} 份草稿` : '没有草稿', state: totals.draft ? 'cur' : rows.length ? 'done' : 'todo', help: '核对后打开凭证点「登记」：生成凭证号，之后不能改（GoBD）；现金收据可同时记进现金账。' },
+    { label: '付款', sub: unpaid.length ? `${unpaid.length} 份未付 · ${eur(totals.payable)}` : '没有未付', n: unpaid.length, state: unpaid.length ? 'cur' : 'done', help: '银行转账后打开凭证「登记付款」填日期；现金付的选现金箱，现金账自动扣。系统不会自己转账。' },
+    { label: '导出 DATEV', state: 'todo', help: '月末在「DATEV / 税务」导出凭证记账给税务师（先在系统设置配置科目映射）。' },
+  ];
 
   return (
     <>
+      <ProcessGuide title="费用与票据的流程" page="费用与票据" path="/finance?tab=documents" token={token} steps={steps} jamAt={10}
+        facts={{ 凭证总数: rows.length, 草稿: totals.draft, 未付应付: totals.payable, 现金收据累计: totals.cash }} />
       <div className="mz-grid mz-g3">
         <div className="mz-card"><div className="mz-kpi-l">草稿凭证</div><div className="mz-kpi-v" style={{ fontSize: 22 }}>{totals.draft}</div><div className="mz-kpi-n">登记前可修改</div></div>
         <div className="mz-card"><div className="mz-kpi-l">未付款应付凭证</div><div className="mz-kpi-v" style={{ fontSize: 22 }}>{eur(totals.payable)}</div><div className="mz-kpi-n">供应商、报销及佣金</div></div>

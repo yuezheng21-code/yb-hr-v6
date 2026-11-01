@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useLang } from '../context/LangContext.jsx';
 import { brandMotto, brandSystemName, brandCompanyName, brandShortName } from '../brand.js';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, LogIn } from 'lucide-react';
 import { ENTRANCES, entranceText } from '../services/entrances.js';
 import '../styles/landing.css';
 
@@ -240,17 +240,12 @@ export default function Landing({ onLogin }) {
           </div>
           <div className="lp-doors" aria-label={t.nav.login}>
             <div className="lp-doors-cap">{t.nav.login}</div>
-            {ENTRANCES.map(e => {
-              const [title, sub] = entranceText(e, L);
-              const Icon = e.icon;
-              return (
-                <button key={e.id} className="lp-door" onClick={() => onLogin(e.id)}>
-                  <span className="lp-door-ic"><Icon size={20} strokeWidth={1.5} /></span>
-                  <span className="lp-door-t"><b>{title}</b><small>{sub}</small></span>
-                  <ArrowRight className="lp-door-go" size={16} strokeWidth={1.5} />
-                </button>
-              );
-            })}
+            <button className="lp-door" onClick={() => onLogin()}>
+              <span className="lp-door-ic"><LogIn size={20} strokeWidth={1.5} /></span>
+              <span className="lp-door-t"><b>{t.nav.login}</b><small>{ENTRANCES.map(e => entranceText(e, L)[0]).join(' · ')}</small></span>
+              <ArrowRight className="lp-door-go" size={16} strokeWidth={1.5} />
+            </button>
+            <div className="lp-door-note">{L === 'de' ? 'Ein Zugang für alle: nach der Anmeldung öffnet das System den Bereich Ihrer Rolle.' : L === 'en' ? 'One sign-in for everyone: after login the system opens the area of your role.' : '一个入口：登录后系统按账号角色自动进入对应界面。'}</div>
           </div>
         </div>
       </section>

@@ -4,6 +4,8 @@ import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { openFile } from './PersonnelFile.jsx';
+import ProcessGuide, { phaseSteps } from '../components/ProcessGuide.jsx';
+import UserPicker from '../components/UserPicker.jsx';
 
 const A = '/api/v1/compliance-hub';
 const de = d => (d ? new Date(d).toLocaleDateString('de-DE') : '—');
@@ -64,8 +66,18 @@ function Obligations({ token, meta, toast }) {
   }, [data]);
   if (!data) return <Loading />;
   const s = data.summary;
+  const steps = [
+    { label: '清单与负责人', sub: `${s.total - s.na} 项适用`, state: 'done', help: '系统已经列好必须做的事（财税、劳动法、外国人、劳动安全、企业医生、数据保护、保险、协会、集团），每项有负责部门。不适用的标「不适用」并写原因。' },
+    { label: '指定对接顾问', sub: s.no_advisor ? `${s.no_advisor} 项没有顾问` : '已指定', state: s.no_advisor ? 'bad' : 'done', help: '在「服务商」登记律所 / 税务师 / 安全员等并设为主责，每项必须项自动带上联系人，应急流程里也直接显示电话。' },
+    { label: '设定到期日', sub: s.not_set_up ? `${s.not_set_up} 项还没做过` : '已设置', state: s.not_set_up ? 'cur' : 'done', help: '点「打开 › 设置」填下次到期日。做过一次后系统按频率（月 / 季 / 年）自动推算下一次。' },
+    { label: '到期提醒', sub: s.due_30 ? `${s.due_30} 项 30 天内到期` : '近期没有', state: s.due_30 ? 'cur' : 'done', help: '到期前 30 / 14 / 7 / 0 天给负责部门和行政发站内消息，不用自己盯日历。' },
+    { label: '完成并留凭证', sub: s.overdue ? `${s.overdue} 项逾期` : '', state: s.overdue ? 'bad' : 'done', help: '做完点「完成」并上传凭证（申报回执、证书、保单、会议纪要）。有疑问点「向行政提问」，行政带着顾问联系方式去对接。' },
+  ];
   return (
     <>
+      <ProcessGuide title="合规必须项的流程" page="外部顾问与合规" path="/compliance-hub" token={token} steps={steps}
+        facts={{ 适用项: s.total - s.na, 逾期: s.overdue, 三十天内到期: s.due_30, 未设置: s.not_set_up, 未指定顾问: s.no_advisor }}
+        warnings={data.rows.filter(r => r.status !== 'na' && r.days_left != null && r.days_left < 0).map(r => `${r.title} 逾期 ${-r.days_left} 天`).slice(0, 10)} />
       <div className="mz-card">
         <div className="mz-stats">
           <div className="mz-stat"><div className="mz-stat-v">{s.total - s.na}</div><div className="mz-stat-l">适用的必须项</div></div>
@@ -112,6 +124,7 @@ function Detail({ row, meta, token, toast, onClose, onChanged }) {
   const [mode, setMode] = useState(null); // done | note | ask | setup
   const [text, setText] = useState('');
   const [title, setTitle] = useState('');
+  const [handlers, setHandlers] = useState([]); // 行政 people picked for a question; empty = the whole 行政 role
   const [files, setFiles] = useState([]);
   const [setup, setSetup] = useState({ next_due: row.next_due || '', owner_dept: row.owner_dept, status: row.status, na_reason: row.na_reason || '', advisor_id: row.advisor_id || '' });
   const [advisors, setAdvisors] = useState([]);
@@ -155,8 +168,10 @@ function Detail({ row, meta, token, toast, onClose, onChanged }) {
         <p className="mz-muted" style={{ marginTop: 0 }}>问题会生成一张行政流转单，带上对接顾问的联系方式，由行政直接联系顾问并把答复写回来，你会收到通知。</p>
         <input className="mz-input" style={{ width: '100%' }} value={title} onChange={e => setTitle(e.target.value)} />
         <textarea className="mz-input" rows="4" style={{ width: '100%', marginTop: 6 }} placeholder="具体问题、背景、需要在哪天前答复" value={text} onChange={e => setText(e.target.value)} />
+        <label style={{ display: 'block', marginTop: 8, fontSize: 12, color: 'var(--tx3)' }}>指定行政处理人（可多选，不选 = 行政全体）
+          <UserPicker token={token} value={handlers} onChange={setHandlers} roles={['admin']} max={10} placeholder="输入姓名，从行政里选" /></label>
         <button className="mz-btn mz-btn-p" style={{ marginTop: 8 }} disabled={!text.trim() || title.trim().length < 2} onClick={async () => {
-          try { const r = await api(`${A}/ask`, { method: 'POST', token, body: { obligation_id: row.id, title, question: text } }); toast(`已转行政：${r.request_no}`, 'ok'); onChanged(); }
+          try { const r = await api(`${A}/ask`, { method: 'POST', token, body: { obligation_id: row.id, title, question: text, handlers } }); toast(`已转行政：${r.request_no}`, 'ok'); onChanged(); }
           catch (e) { toast(e.message, 'err'); }
         }}>提交给行政</button>
       </div>}
@@ -288,6 +303,17 @@ function Contact({ c }) {
     {c.phone && <> · <a href={`tel:${c.phone}`}>{c.phone}</a></>}{c.email && <> · <a href={`mailto:${c.email}`}>{c.email}</a></>}</span>;
 }
 
+/** One flow node per phase of a playbook: who acts, and the first action as the how-to. */
+function playbookPhases(steps) {
+  const out = [];
+  steps.forEach(st => {
+    const last = out[out.length - 1];
+    if (last && last.label === st.phase) { last.help += `；${st.who}：${st.action}`; return; }
+    out.push({ label: st.phase, sub: st.who, help: `${st.who}：${st.action}` });
+  });
+  return out;
+}
+
 /** 应急流程：检查、事故、罢工、工资晚发、临时加量、理赔、回款拖延时的报税缴税——每一步谁做、找谁（当前主责）、系统入口。 */
 function Playbooks({ token, meta, toast }) {
   const [rows, setRows] = useState(null);
@@ -306,6 +332,8 @@ function Playbooks({ token, meta, toast }) {
             <b>{p.title}</b><span className="mz-muted">{p.when}</span><span className="mz-grow" /><span className="mz-muted">{open === p.key ? '收起' : '展开'}</span>
           </div>
           {open === p.key && <div style={{ marginTop: 10 }}>
+            <ProcessGuide title="流程图" page={p.title} path="/compliance-hub" token={token} note={p.when}
+              steps={phaseSteps(playbookPhases(p.steps))} facts={{ 原则: p.principle }} warnings={p.donts} />
             <ul className="pm-checks"><li className="info"><b>原则：</b>{p.principle}</li></ul>
             {!!p.contacts.length && <div style={{ margin: '10px 0', display: 'grid', gap: 4, fontSize: 13, justifyItems: 'start' }}><b>找谁</b>{p.contacts.map(c => <Contact key={c.category} c={c} />)}</div>}
             <b style={{ fontSize: 13 }}>要知道的</b>
@@ -330,13 +358,15 @@ function Playbooks({ token, meta, toast }) {
       ))}
       {ask && <Modal title={`向行政报告：${ask.title}`} onClose={() => setAsk(null)}
         footer={<><button className="mz-btn" onClick={() => setAsk(null)}>取消</button><button className="mz-btn mz-btn-p" disabled={ask.question.trim().length < 2} onClick={async () => {
-          try { const r = await api(`${A}/ask`, { method: 'POST', token, body: { playbook: ask.playbook, category: ask.category, title: ask.title, question: ask.question, priority: 'urgent' } });
+          try { const r = await api(`${A}/ask`, { method: 'POST', token, body: { playbook: ask.playbook, category: ask.category, title: ask.title, question: ask.question, priority: 'urgent', handlers: ask.handlers || [] } });
             toast(`已转行政：${r.request_no}`, 'ok'); setAsk(null); } catch (e) { toast(e.message, 'err'); }
         }}>提交（紧急）</button></>}>
         <div className="cb-form">
           <label className="cb-wide">要对接的顾问<select className="mz-select" value={ask.category} onChange={e => setAsk(p => ({ ...p, category: e.target.value }))}>
             {Object.entries(meta.categories).map(([k, c]) => <option key={k} value={k}>{c.label}</option>)}</select></label>
           <label className="cb-wide">发生了什么（时间、地点、人员、目前状况）<textarea className="mz-input" rows="5" value={ask.question} onChange={e => setAsk(p => ({ ...p, question: e.target.value }))} /></label>
+          <label className="cb-wide">指定行政处理人（可多选，不选 = 行政全体）
+            <UserPicker token={token} value={ask.handlers || []} onChange={handlers => setAsk(p => ({ ...p, handlers }))} roles={['admin']} max={10} placeholder="输入姓名，从行政里选" /></label>
           <p className="mz-muted cb-wide">提交后行政会收到紧急流转单，带上该顾问的联系方式。人身安全的紧急情况先拨打 112。</p>
         </div>
       </Modal>}

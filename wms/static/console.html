@@ -9,7 +9,7 @@
 </head>
 <body>
 <div class="top"><div><b>Segen WMS</b><small>海外仓管理后台 · 电脑端</small></div>
-  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#9a9ea5"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/oms" style="color:#fff;font-size:13px">客户 OMS</a><button id="logout" class="sm">退出</button></div></div>
+  <div class="bar" style="margin:0"><input id="scanAll" placeholder="扫任意码：库位/SKU/订单/运单/ASN/退件" style="min-width:300px"><span id="who" class="muted" style="color:#9a9ea5"></span><a href="/pda" style="color:#fff;font-size:13px">PDA</a><a href="/oms" style="color:#fff;font-size:13px">客户 OMS</a><span id="langSlot"></span><button id="logout" class="sm">退出</button></div></div>
 <div id="root"></div>
 <template id="app">
 <div class="layout">
@@ -47,20 +47,34 @@ views.dash = async () => {
   const m = (k, v) => `<div class="metric"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
   const o = d.orders || {};
   const i = d.inbound || {}, node = (label, n, v, extra = {}) => ({label, n: n || 0, v, state: n ? 'cur' : 'todo', ...extra});
-  main().innerHTML = `<div class="card"><div class="bar" style="margin:0"><h3 class="grow" style="margin:0">入库流程</h3><span class="muted">数字 = 停在这一步的单据 · <b class="lg-jam">堵点</b> 积压最多 · <b class="lg-bad">断点</b> 已卡住 · 点节点去处理</span></div>
-  ${W.flow([node('已预报', i.submitted, 'inbound'), node('已到货', i.arrived, 'inbound'), node('收货中', i.receiving, 'inbound'), node('待上架', d.putaway_open, 'putaway'), {label: '已完成', state: 'done', v: 'inbound', sub: (i.received || 0) + (i.closed || 0) + ' 单'}])}
-  <h3>出库流程</h3>${W.flow([node('待审', (o.pending || 0) + (o.on_hold || 0), 'orders', o.on_hold ? {state: 'bad', sub: '暂停 ' + o.on_hold} : {}), node('待拣货', (o.ready_to_wave || 0) + (o.picking || 0), 'waves', o.short_pick ? {state: 'bad', sub: '缺货 ' + o.short_pick} : {}), node('待打包', d.to_pack, 'pack'), node('待交接', d.to_handover, 'manifest'), {label: '今日发货', state: 'done', v: 'orders', sub: d.shipped_today + ' 单'}])}</div>
+  main().innerHTML = W.guide({title: '入库流程', page: '仓库后台 · 入库', note: '数字 = 停在这一步的单据 · 堵点 = 积压最多 · 断点 = 已卡住 · 点节点去处理', go: show,
+    facts: {已预报: i.submitted || 0, 已到货: i.arrived || 0, 收货中: i.receiving || 0, 待上架任务: d.putaway_open || 0},
+    steps: [node('已预报', i.submitted, 'inbound', {help: '客户在 OMS 提交 ASN（预报单）并打印箱唛 / 托唛；没有预报的来货走「无预报来货」登记，不能直接收。'}),
+      node('已到货', i.arrived, 'inbound', {help: '车到后在入库单点「到货登记」：实到箱数、封条号；整柜必拍闭门 / 开门 / 铅封照。'}),
+      node('收货中', i.receiving, 'inbound', {help: 'PDA 扫箱唛整箱收货（约 1/10 开箱抽检），破损分开记；预报外 / 效期不足自动进隔离。收完点「收货完成」，差异自动通知客户。'}),
+      node('待上架', d.putaway_open, 'putaway', {help: 'PDA 扫商品 → 扫系统建议的库位 → 确认。库位类型、容量、单品位规则由系统校验。'}),
+      {label: '已完成', state: 'done', v: 'inbound', sub: (i.received || 0) + (i.closed || 0) + ' 单', help: '收货完成即入库费自动记账；关闭 ASN 后不再改动。'}]})
+  + W.guide({title: '出库流程', page: '仓库后台 · 出库', go: show, jamAt: 10,
+    facts: {待审: (o.pending || 0) + (o.on_hold || 0), 暂停: o.on_hold || 0, 待拣货: (o.ready_to_wave || 0) + (o.picking || 0), 缺货: o.short_pick || 0, 待打包: d.to_pack || 0, 待交接: d.to_handover || 0, 今日发货: d.shipped_today || 0},
+    warnings: [o.on_hold ? `${o.on_hold} 单暂停（地址 / 渠道 / 余额 / 库存问题）` : '', o.short_pick ? `${o.short_pick} 单缺货` : ''].filter(Boolean),
+    steps: [node('待审', (o.pending || 0) + (o.on_hold || 0), 'orders', Object.assign({help: '「订单」里勾选 → 批量审单：系统校验地址、渠道覆盖、限重、客户余额、库存；不通过的变「暂停」并写原因，处理后再放行。'}, o.on_hold ? {state: 'bad', sub: '暂停 ' + o.on_hold} : {})),
+      node('待拣货', (o.ready_to_wave || 0) + (o.picking || 0), 'waves', Object.assign({help: '勾选待拣订单 → 生成波次；PDA 按库位顺序扫库位 + 扫商品拣货；找不到的登记缺货，系统自动从其他库位补分配并开盘点。'}, o.short_pick ? {state: 'bad', sub: '缺货 ' + o.short_pick} : {})),
+      node('待打包', d.to_pack, 'pack', {help: '打包台扫订单 → 逐件扫商品 → 称重（和商品资料比对 ±15 %）→ 生成包裹打印面单；FBA / WFS / TEMU 必须填箱标。'}),
+      node('待交接', d.to_handover, 'manifest', {help: '按承运商建交接单，扫运单号装车；关闭交接单 = 发货（扣库存、记费用、回传平台）。'}),
+      {label: '今日发货', state: 'done', v: 'orders', sub: d.shipped_today + ' 单', help: '发货后运单号和状态回传客户 / 平台。'}]})
+  + `
   <div class="metrics">${m('待审/暂停', (o.pending || 0) + ' / ' + (o.on_hold || 0))}${m('待拣货', (o.ready_to_wave || 0) + (o.picking || 0))}${m('待打包', d.to_pack ?? 0)}${m('待交接', d.to_handover ?? 0)}${m('今日发货', d.shipped_today)}${m('缺货', o.short_pick || 0)}${m('待上架任务', d.putaway_open ?? 0)}${m('未结异常', W.sum(d.exceptions_open))}</div>
   <div class="card"><div class="bar"><h3 style="margin:0" class="grow">各环节数量</h3>${admin ? act('立即运行监控巡检', async () => { const r = await run(() => post('/api/v2/monitors/run'), r => '巡检完成：' + JSON.stringify(r)); if (r) views.dash(); }) : ''}</div>
   ${table(Object.entries({订单: d.orders, 入库: d.inbound, 退货: d.returns, 增值: d.vas, 异常: d.exceptions_open}).flatMap(([k, v]) => Object.entries(v || {}).map(([s, n]) => ({k, s, n}))), [['k', '类型'], [r => badge(r.s, S), '状态'], ['n', '数量']])}</div>`;
   const ZONE_LABEL = {pick: '拣货位', storage: '存储位', bulk: '整托存储', quarantine: '隔离区', receiving: '收货区', returns: '退货区', pack: '打包区', packing: '打包区', shipping: '发货区', staging: '暂存区', dock: '月台'};
   const ORDER_LABEL = {pending: '待审', pending_review: '待人工审单', on_hold: '暂停', short_pick: '缺货', ready_to_wave: '待拣', picking: '拣货中', picked: '待打包', packing: '打包中', packed: '待交接', shipped: '已发', cancelled: '已取消'};
   const openOrders = Object.entries(o).filter(([k, n]) => n && !['shipped', 'cancelled'].includes(k));
-  main().querySelector('.card').insertAdjacentHTML('afterend', `<div class="vz-grid2" style="margin:0 0 14px">
+  main().querySelector('.metrics').insertAdjacentHTML('afterend', `<div class="vz-grid2" style="margin:0 0 14px">
     <section class="vz-card"><h3>环形分配图 · 未发订单停在哪一步</h3>${openOrders.length ? W.ring(openOrders.map(([k, n]) => ({key: k, label: ORDER_LABEL[k] || k, value: n, color: ['on_hold', 'short_pick'].includes(k) ? '#b4432f' : undefined})), null, '未发订单', ' 单') : '<div class="vz-empty">没有未发订单</div>'}</section>
     <section class="vz-card"><h3>拼接图 · 库存件数按客户</h3><div class="vz-note">面积 = 在库件数。点一块看该客户库存。</div>${W.mosaic(Object.entries(d.stock_by_client || {}).map(([k, v]) => ({key: k, label: k, value: v})), 220, ' 件')}</section>
     <section class="vz-card"><h3>拼接图 · 库存件数按库区</h3>${W.mosaic(Object.entries(d.stock_by_zone || {}).map(([k, v]) => ({label: ZONE_LABEL[k] || k, value: v})), 220, ' 件')}</section></div>`);
   $$('#main [data-flow-v]').forEach(b => b.onclick = () => show(b.dataset.flowV));
+  W.guideBind(main(), show);
   $$('#main .vz-ring [data-vz]').forEach(b => b.onclick = () => show(['pending', 'pending_review', 'on_hold'].includes(b.dataset.vz) ? 'orders' : ['picked', 'packing'].includes(b.dataset.vz) ? 'pack' : b.dataset.vz === 'packed' ? 'manifest' : 'waves'));
   $$('#main .vz-mosaic [data-vz]').forEach(b => b.onclick = () => show('stock'));
 };
@@ -100,9 +114,17 @@ function resolveExc(r) {
 /* ── inbound ── */
 views.inbound = async () => {
   const rows = await get('/api/v2/inbound');
-  main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">入库单（ASN）</h2>${act('新建入库单', newAsn, 'primary')}</div>
+  const n = st => rows.filter(r => r.status === st).length;
+  main().innerHTML = W.guide({title: '入库单（ASN）的流程', page: '入库单', jamAt: 8, facts: {草稿: n('draft'), 已预报: n('submitted'), 已到货: n('arrived'), 收货中: n('receiving'), 收货完成: n('received') + n('closed')},
+    steps: [{label: '预报', n: n('draft'), state: n('draft') ? 'cur' : 'done', help: '客户在 OMS 建预报并提交；仓库代建时点「新建入库单」后在详情里「提交」。草稿不能收货。'},
+      {label: '箱唛 / 托唛', state: 'done', help: '详情里「按每箱数量生成箱唛」；混装箱用混装箱唛；整柜 / 托盘再加托唛。贴好码整箱扫一下就收。'},
+      {label: '到货登记', n: n('submitted'), state: n('submitted') ? 'cur' : 'done', help: '车到后点「到货登记」：实到箱数、封条号、拍照（整柜必拍闭门 / 开门 / 铅封）。'},
+      {label: '收货', n: n('arrived') + n('receiving'), state: n('arrived') + n('receiving') ? 'cur' : 'done', help: 'PDA 扫箱唛整箱收；破损分开；预报外 / 效期不足自动隔离。超收需要管理员写原因。'},
+      {label: '收货完成', state: n('received') + n('closed') ? 'done' : 'todo', help: '点「收货完成」：未收部分记为差异并通知客户，入库费自动记账，生成上架任务。'}]})
+  + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">入库单（ASN）</h2>${act('新建入库单', newAsn, 'primary')}</div>
   ${table(rows, [['asn_no', 'ASN'], ['client_code', '客户'], ['inbound_type', '类型'], [r => esc(r.container_no) + ' ' + esc(r.container_size), '柜号'], [r => badge(r.status, S), '状态'], [r => `${r.totals.received}/${r.totals.expected}` + (r.totals.damaged ? ` (损${r.totals.damaged})` : ''), '收/预报'], [r => dt(r.expected_at), '预计到达'],
     [r => act('详情', () => asnDetail(r.id)), '']])}</div>`;
+  W.guideBind(main(), show);
 };
 function newAsn() {
   modal(`<h3>新建入库单</h3><div class="row" id="asnF"><label>客户代码<input name="client_code"></label><label>类型<select name="inbound_type"><option value="parcel">快递箱</option><option value="pallet">托盘</option><option value="ltl">散货零担 LTL</option><option value="container">整柜（拆柜）</option><option value="mixed_carton">混装箱</option><option value="fba_return">FBA 退仓</option><option value="removal">移除订单</option><option value="transfer">调拨</option><option value="walk_in">自送货</option></select></label>
@@ -160,8 +182,14 @@ async function asnDetail(id) {
 /* ── putaway ── */
 views.putaway = async () => {
   const rows = await get('/api/v2/putaway/tasks');
-  main().innerHTML = `<div class="card"><h2>上架任务</h2>${table(rows, [['source_no', '来源单'], ['sku', 'SKU'], ['title', '品名'], ['from_location', '当前位置'], ['suggested_location', '建议库位'], ['remaining', '待上架'],
+  main().innerHTML = W.guide({title: '上架的流程', page: '上架任务', jamAt: 15, facts: {待上架任务: rows.length, 待上架件数: rows.reduce((a, r) => a + (r.remaining || 0), 0)},
+    steps: [{label: '收货完成', state: 'done', help: '入库单收货完成后自动生成上架任务（每个 SKU 一条）。'},
+      {label: '上架任务', n: rows.length, state: rows.length ? 'cur' : 'done', help: 'PDA「上架」扫商品选任务；系统按库位优先级和容量建议库位。'},
+      {label: '扫库位确认', state: rows.length ? 'todo' : 'done', help: '扫目标库位 → 确认。放错库位系统拒绝：类型不对、已冻结、超容量、单品位混放。'},
+      {label: '可拣可售', state: 'done', help: '上架后库存可用、可分配订单；拣货区缺货由「补货」从存储区补。'}]})
+  + `<div class="card"><h2>上架任务</h2>${table(rows, [['source_no', '来源单'], ['sku', 'SKU'], ['title', '品名'], ['from_location', '当前位置'], ['suggested_location', '建议库位'], ['remaining', '待上架'],
     [r => act('确认上架', () => confirmPut(r), 'primary'), '']], {empty: '没有待上架任务'})}</div>`;
+  W.guideBind(main(), show);
 };
 function confirmPut(t) {
   modal(`<h3>上架 ${esc(t.sku)} × ${t.remaining}</h3><div class="row" id="putF"><label>扫描商品<input name="sku"></label><label>扫描目标库位<input name="location_code" value="${esc(t.suggested_location || '')}"></label><label>数量<input name="quantity" type="number" value="${t.remaining}"></label></div><button class="primary" id="putGo">确认</button>`);
@@ -171,14 +199,27 @@ function confirmPut(t) {
 /* ── orders ── */
 views.orders = async () => {
   const st = $('#oSt')?.value ?? 'pending', ty = $('#oTy')?.value ?? '', q = $('#oQ')?.value ?? '';
-  const rows = await get(`/api/v2/orders?status=${st}&order_type=${ty}&q=${encodeURIComponent(q)}`);
-  main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">订单</h2>
+  const [rows, dash] = await Promise.all([get(`/api/v2/orders?status=${st}&order_type=${ty}&q=${encodeURIComponent(q)}`), get('/api/v2/dashboard').catch(() => ({}))]);
+  const o = dash.orders || {};
+  const pick = v => { $('#oSt').value = v; views.orders(); };
+  main().innerHTML = W.guide({title: '订单的流程', page: '订单', jamAt: 10, go: pick,
+    facts: {待审: o.pending || 0, 暂停: o.on_hold || 0, 待拣: o.ready_to_wave || 0, 拣货中: o.picking || 0, 缺货: o.short_pick || 0, 待打包: (o.picked || 0) + (o.packing || 0), 待交接: o.packed || 0},
+    warnings: [o.on_hold ? `${o.on_hold} 单暂停，看「暂停原因」列` : '', o.short_pick ? `${o.short_pick} 单缺货` : ''].filter(Boolean),
+    steps: [{label: '待审', n: o.pending || 0, v: 'pending', state: o.pending ? 'cur' : 'done', help: '勾选 → 「批量审单」。系统查地址 / 邮编、渠道可达和限重、客户余额、库存；都通过才放行。'},
+      {label: '暂停', n: o.on_hold || 0, v: 'on_hold', state: o.on_hold ? 'bad' : 'done', help: '看暂停原因：改地址 / 渠道后再「审单放行」；余额不足让客户充值；缺库存等补货。', tag: o.on_hold ? '断点' : ''},
+      {label: '待拣货', n: (o.ready_to_wave || 0) + (o.picking || 0), v: 'ready_to_wave', state: (o.ready_to_wave || o.picking) ? 'cur' : 'done', help: '勾选待拣订单 → 「生成波次」；PDA 拣货。缺货的订单变「缺货」，点「重新分配库存」。'},
+      {label: '缺货', n: o.short_pick || 0, v: 'short_pick', state: o.short_pick ? 'bad' : 'done', help: '补货或等入库后「重新分配库存」；长期缺货通知客户取消或改单。'},
+      {label: '待打包', n: (o.picked || 0) + (o.packing || 0), v: 'picked', state: (o.picked || o.packing) ? 'cur' : 'done', help: '打包台扫订单逐件复核、称重、生成包裹和面单。'},
+      {label: '待交接', n: o.packed || 0, v: 'packed', state: o.packed ? 'cur' : 'done', help: '「出库交接」扫运单装车，关闭交接单后订单变已发货。'},
+      {label: '已发货', state: 'done', v: 'shipped', help: '发货后回传平台 / 客户，费用入账。拦截只能在发货前。'}]})
+  + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">订单</h2>
   <select id="oSt">${['', 'pending', 'on_hold', 'ready_to_wave', 'picking', 'short_pick', 'picked', 'packing', 'packed', 'shipped', 'cancelled'].map(s => `<option value="${s}">${s || '全部状态'}</option>`).join('')}</select>
   <select id="oTy">${['', 'b2c', 'b2b', 'fba', 'wfs', 'temu', 'transfer', 'self_pickup'].map(s => `<option value="${s}">${s || '全部类型'}</option>`).join('')}</select><input id="oQ" placeholder="单号/运单/收件人"><button id="oGo">查询</button>
   ${admin ? act('批量审单', bulkRelease) + act('生成波次', makeWave, 'primary') : ''}</div>
   ${table(rows, [[r => `<input type="checkbox" class="osel" value="${r.id}" data-st="${r.status}">`, ''], ['external_ref', '订单号'], ['client_code', '客户'], ['order_type', '类型'], ['carrier_channel', '渠道'], [r => badge(r.status, S) + (r.intercept_status !== 'none' ? ' ' + badge('拦截', {x: 'bad'}) : ''), '状态'],
     [r => esc(r.ship_to_name) + '<div class="muted">' + esc(r.ship_to_zip) + ' ' + esc(r.ship_to_city) + ' ' + esc(r.ship_to_country) + '</div>', '收件'], [r => r.lines.map(l => esc(l.sku) + '×' + l.quantity).join('<br>'), '明细'], [r => esc(r.hold_reason || ''), '暂停原因'], [r => act('详情', () => orderDetail(r.id)), '']])}</div>`;
   $('#oSt').value = st; $('#oTy').value = ty; $('#oQ').value = q; $('#oGo').onclick = views.orders;
+  W.guideBind(main(), pick);
 };
 const selected = st => $$('.osel').filter(x => x.checked && (!st || st.includes(x.dataset.st))).map(x => x.value);
 async function bulkRelease() {
@@ -211,9 +252,16 @@ async function orderDetail(id) {
 /* ── waves ── */
 views.waves = async () => {
   const rows = await get('/api/v1/oms/waves');
-  main().innerHTML = `<div class="card"><h2>波次拣货</h2><p class="muted">现场拣货请使用 PDA（扫库位 + 扫商品校验）。此处可查看进度和登记缺货。</p>
+  const openW = rows.filter(w => w.status !== 'completed');
+  main().innerHTML = W.guide({title: '波次拣货的流程', page: '波次拣货', facts: {进行中波次: openW.length, 应拣: openW.reduce((a, w) => a + w.allocations.reduce((x, y) => x + y.quantity, 0), 0), 已拣: openW.reduce((a, w) => a + w.allocations.reduce((x, y) => x + y.picked_qty, 0), 0)},
+    steps: [{label: '生成波次', state: 'done', help: '「订单」里勾选待拣订单 → 生成波次；系统按 FIFO / FEFO 分配批次和库位，并按拣货顺序排路径。'},
+      {label: 'PDA 拣货', n: openW.length, state: openW.length ? 'cur' : 'done', help: 'PDA「拣货」扫库位 → 扫商品 → 数量。扫错库位或商品会响铃拒绝；拦截的订单不能拣。'},
+      {label: '登记缺货', state: openW.some(w => w.allocations.some(a => a.picked_qty < a.quantity)) ? 'todo' : 'done', help: '库位上找不到 → 「登记缺货」填实际找到数；系统释放预留、从其他库位补分配、开一张盘点任务。'},
+      {label: '波次完成', state: openW.length ? 'todo' : 'done', help: '全部拣完订单自动变「已拣 → 待打包」。'}]})
+  + `<div class="card"><h2>波次拣货</h2><p class="muted">现场拣货请使用 PDA（扫库位 + 扫商品校验）。此处可查看进度和登记缺货。</p>
   ${rows.map(w => `<h3>${esc(w.wave_no)} ${badge(w.status, S)}</h3>` + table(w.allocations, [['order_ref', '订单'], ['location', '库位'], ['sku', 'SKU'], ['lot_code', '批次'], ['quantity', '应拣'], ['picked_qty', '已拣'],
     [a => w.status !== 'completed' && a.picked_qty < a.quantity ? act('登记缺货', () => shortPick(w, a), 'danger') : '', '']])).join('') || '<div class="empty">暂无波次</div>'}</div>`;
+  W.guideBind(main(), show);
 };
 async function shortPick(w, a) {
   const found = prompt(`库位 ${a.location} 实际找到 ${a.sku} 多少件？（应拣 ${a.quantity - a.picked_qty}）`); if (found === null) return;
@@ -222,8 +270,15 @@ async function shortPick(w, a) {
 
 /* ── pack ── */
 views.pack = () => {
-  main().innerHTML = `<div class="card"><h2>打包复核</h2><div class="bar"><input id="pkOrder" placeholder="扫描订单号 / 平台单号" class="grow"><button id="pkLoad" class="primary">加载</button></div><div id="pkBody"></div></div>`;
+  main().innerHTML = W.guide({title: '打包复核的流程', page: '打包复核',
+    steps: [{label: '扫订单', state: 'cur', help: '扫订单号 / 平台单号加载；只有「已拣」的订单能打包。'},
+      {label: '逐件扫商品', state: 'todo', help: '每件扫条码；多扫、扫错商品系统拒绝。差几件会显示。'},
+      {label: '称重 / 尺寸', state: 'todo', help: '填重量和长宽高；和商品资料差超过 ±15 %（或 150 g）需要管理员填放行原因。'},
+      {label: '面单 / 箱标', state: 'todo', help: '实时面单渠道自动取面单；否则填运单号。FBA / WFS / TEMU 必须填箱标，否则不能生成包裹。'},
+      {label: '生成包裹', state: 'todo', help: '最后一箱勾上「最后一箱」；包裹生成后自动打印面单，订单进「待交接」。'}]})
+  + `<div class="card"><h2>打包复核</h2><div class="bar"><input id="pkOrder" placeholder="扫描订单号 / 平台单号" class="grow"><button id="pkLoad" class="primary">加载</button></div><div id="pkBody"></div></div>`;
   $('#pkOrder').focus(); $('#pkOrder').onkeydown = e => { if (e.key === 'Enter') loadPack(); }; $('#pkLoad').onclick = loadPack;
+  W.guideBind(main(), show);
 };
 async function loadPack() {
   const o = await run(() => get('/api/v2/pack/order/' + encodeURIComponent($('#pkOrder').value.trim()))); if (!o) return;
@@ -242,21 +297,36 @@ async function loadPack() {
 /* ── manifest / handover ── */
 views.manifest = async () => {
   const rows = await get('/api/v2/manifests?status=open');
-  main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">出库交接</h2><input id="mfCar" placeholder="承运商 dhl / gls / dpd / ups"><input id="mfVeh" placeholder="车牌">${act('新建交接单', async () => { if (await run(() => post('/api/v2/manifests', {carrier: $('#mfCar').value, vehicle_no: $('#mfVeh').value}), '已创建')) views.manifest(); }, 'primary')}</div>
+  const pend = rows.reduce((a, m) => a + m.not_yet_scanned.length, 0);
+  main().innerHTML = W.guide({title: '出库交接的流程', page: '出库交接', jamAt: 20, facts: {进行中交接单: rows.length, 待扫包裹: pend},
+    steps: [{label: '建交接单', n: rows.length, state: rows.length ? 'done' : 'cur', help: '每个承运商、每辆车一张：填承运商代码和车牌 → 「新建交接单」。'},
+      {label: '扫运单装车', n: pend, state: pend ? 'cur' : rows.length ? 'done' : 'todo', help: '在交接单的输入框扫运单号；别的承运商的包裹、已拦截的订单会被拒绝。'},
+      {label: '关闭交接单', state: rows.length ? 'todo' : 'done', help: '全部装车后「关闭交接单（确认发货）」：订单变已发货、扣库存、记费用、回传平台。有包裹没齐的订单不会发。'}]})
+  + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">出库交接</h2><input id="mfCar" placeholder="承运商 dhl / gls / dpd / ups"><input id="mfVeh" placeholder="车牌">${act('新建交接单', async () => { if (await run(() => post('/api/v2/manifests', {carrier: $('#mfCar').value, vehicle_no: $('#mfVeh').value}), '已创建')) views.manifest(); }, 'primary')}</div>
   ${rows.map(m => `<div class="card"><h3>${esc(m.manifest_no)} · ${esc(m.carrier)} ${badge(m.status, S)} 已扫 ${m.packages.length}，未扫 ${m.not_yet_scanned.length}</h3>
   <div class="bar"><input class="mfScan grow" data-id="${m.id}" placeholder="扫描运单号装车">${act('关闭交接单（确认发货）', async () => { const r = await run(() => post(`/api/v2/manifests/${m.id}/close`), x => '发货 ' + x.shipped_orders.length + ' 单' + (x.incomplete_orders?.length ? '；未齐订单：' + x.incomplete_orders.join(',') : '')); if (r) views.manifest(); }, 'primary')}</div>
   ${m.not_yet_scanned.length ? '<p class="muted">待扫：' + m.not_yet_scanned.map(p => esc(p.tracking_no)).join('，') + '</p>' : ''}</div>`).join('') || '<div class="empty">没有进行中的交接单</div>'}</div>`;
   $$('.mfScan').forEach(i => i.onkeydown = async e => { if (e.key !== 'Enter') return; const r = await run(() => post(`/api/v2/manifests/${i.dataset.id}/scan`, {tracking_no: i.value.trim()}), '已装车'); i.value = ''; if (r) views.manifest(); });
+  W.guideBind(main(), show);
 };
 
 /* ── returns ── */
 views.returns = async () => {
   const rows = await get('/api/v2/returns');
-  main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">退货 / 无主件</h2><input id="rtCode" placeholder="扫描退件运单号 / RMA"><button id="rtRcv" class="primary">签收</button></div>
+  const n = st => rows.filter(r => r.status === st).length, unclaimed = rows.filter(r => !r.client_code || r.status === 'unclaimed').length;
+  main().innerHTML = W.guide({title: '退货的流程', page: '退货 / 无主件', jamAt: 10, facts: {预报: n('expected'), 已签收: n('received'), 已质检: n('inspected'), 无主件: unclaimed},
+    warnings: unclaimed ? [`${unclaimed} 件无主退件等客户认领（30 天后按仓库规则处理）`] : [],
+    steps: [{label: '退货预报', n: n('expected'), state: n('expected') ? 'cur' : 'done', help: '客户在 OMS 建退货预报（原订单、退件运单号、商品）。没有预报的退件签收后成「无主件」。'},
+      {label: '签收', state: 'todo', help: '扫退件运单号 / RMA → 「签收」；匹配不到就登记为无主件，等客户认领。'},
+      {label: '无主件认领', n: unclaimed, state: unclaimed ? 'bad' : 'done', help: '客户在 OMS 凭完整运单号认领；管理员也可代认领。'},
+      {label: '质检', n: n('received'), state: n('received') ? 'cur' : 'done', help: '每件定等级 A / B / C / D 和处置（上架 / 隔离 / 退回客户 / 销毁），拍照。'},
+      {label: '完成', n: n('inspected'), state: n('inspected') ? 'cur' : 'done', help: '「完成」后按处置执行：上架可售的回库存，销毁需要客户书面授权。退货费自动记账。'}]})
+  + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">退货 / 无主件</h2><input id="rtCode" placeholder="扫描退件运单号 / RMA"><button id="rtRcv" class="primary">签收</button></div>
   ${table(rows, [['rma_no', 'RMA'], ['client_code', '客户'], ['source', '来源'], ['original_order_ref', '原订单'], ['tracking_no', '退件运单'], [r => badge(r.status, S), '状态'], [r => (r.lines || []).map(l => `${esc(l.sku)} ${l.received_qty}/${l.expected_qty} ${esc(l.grade)} ${esc(l.disposition)}`).join('<br>'), '明细'],
     [r => ['received', 'inspected'].includes(r.status) ? act('质检', () => inspect(r)) + act('完成', async () => { if (await run(() => post(`/api/v2/returns/${r.id}/complete`), '已完成')) views.returns(); }) : '', '']])}</div>`;
   const go = async () => { const r = await run(() => post('/api/v2/returns/receive', {code: $('#rtCode').value.trim()}), x => x.matched ? '已签收 ' + x.return.rma_no : '无主件已登记 ' + x.return.rma_no + '（待客户认领）'); if (r) views.returns(); };
   $('#rtRcv').onclick = go; $('#rtCode').onkeydown = e => { if (e.key === 'Enter') go(); };
+  W.guideBind(main(), show);
 };
 function inspect(r) {
   modal(`<h3>质检 ${esc(r.rma_no)}</h3><div class="row" id="inF"><label>商品<input name="sku"></label><label>数量<input name="quantity" type="number" value="1"></label><label>等级<select name="grade"><option value="A">A 全新可售</option><option value="B">B 需重新包装</option><option value="C">C 破损</option><option value="D">D 报废</option></select></label>
@@ -267,8 +337,15 @@ function inspect(r) {
 /* ── VAS ── */
 views.vas = async () => {
   const rows = await get('/api/v2/vas');
-  main().innerHTML = `<div class="card"><h2>增值服务</h2>${table(rows, [['vas_no', '单号'], ['client_code', '客户'], ['service_type', '服务'], ['sku', 'SKU'], ['target_sku', '目标SKU'], ['quantity', '数量'], ['done_qty', '完成'], [r => badge(r.status, S), '状态'], ['instructions', '要求'],
+  const n = st => rows.filter(r => r.status === st).length;
+  main().innerHTML = W.guide({title: '增值服务的流程', page: '增值服务', jamAt: 10, facts: {待开始: n('requested'), 进行中: n('in_progress'), 已完工: n('completed')},
+    steps: [{label: '客户申请', n: n('requested'), state: n('requested') ? 'cur' : 'done', help: '客户在 OMS 提 VAS（换标 / 组合 / 拆分 / 拍照 / 质检 / 重新包装），写清要求和数量。'},
+      {label: '开始', state: n('requested') ? 'todo' : 'done', help: '点「开始」；换标先「打印新标签」（张数 = 数量 + 备损）。'},
+      {label: '作业', n: n('in_progress'), state: n('in_progress') ? 'cur' : 'done', help: '按要求作业；成品放到指定库位。'},
+      {label: '完工', state: n('in_progress') ? 'todo' : 'done', help: '「完工」填数量和库位；换标抽检 3 件扫新标签核对。费用按件自动记账。'}]})
+  + `<div class="card"><h2>增值服务</h2>${table(rows, [['vas_no', '单号'], ['client_code', '客户'], ['service_type', '服务'], ['sku', 'SKU'], ['target_sku', '目标SKU'], ['quantity', '数量'], ['done_qty', '完成'], [r => badge(r.status, S), '状态'], ['instructions', '要求'],
     [r => (r.service_type === 'relabel' && ['requested', 'in_progress'].includes(r.status) ? act('打印新标签', () => vasLabels(r)) : '') + (r.status === 'requested' ? act('开始', () => vasDo(r, 'start')) + act('取消', () => vasDo(r, 'cancel'), 'danger') : '') + (r.status === 'in_progress' ? act('完工', () => vasDone(r), 'primary') : ''), '']])}</div>`;
+  W.guideBind(main(), show);
 };
 function vasLabels(r) {
   modal(`<h3>换标标签 ${esc(r.vas_no)}：${esc(r.sku)} → ${esc(r.target_sku)}</h3><div class="row" id="vlF"><label>标签模板<select name="template"><option value="fnsku">Amazon FNSKU</option><option value="ean13">EAN-13</option><option value="upca">UPC-A</option><option value="wfs">Walmart WFS (GTIN)</option><option value="temu">TEMU 商品标</option><option value="sku">SKU Code128</option></select></label>
@@ -286,10 +363,15 @@ async function vasDone(r) {
 /* ── unplanned arrivals ── */
 views.unplanned = async () => {
   const rows = await get('/api/v2/inbound/unplanned/list');
-  main().innerHTML = `<div class="card"><h2>无预报来货</h2><p class="muted">PDA 拍照登记后停在收货区，客户在 OMS 凭完整单号认领并填写明细后才能收货；管理员也可以代客户认领。</p>
+  main().innerHTML = W.guide({title: '无预报来货的流程', page: '无预报来货', facts: {待认领: rows.length},
+    steps: [{label: 'PDA 拍照登记', state: 'done', help: '没有预报的货到了：PDA「收货」扫单号 → 无匹配 → 拍照登记箱数、承运商、单号，放收货区。不能直接收进库存。'},
+      {label: '客户认领', n: rows.length, state: rows.length ? 'bad' : 'done', help: '客户在 OMS 凭完整单号认领并填明细；联系不上的管理员「代客户认领」。超期未认领按客户合同处理。'},
+      {label: '收货上架', state: 'todo', help: '认领后变成普通入库单，走正常收货和上架。'}]})
+  + `<div class="card"><h2>无预报来货</h2><p class="muted">PDA 拍照登记后停在收货区，客户在 OMS 凭完整单号认领并填写明细后才能收货；管理员也可以代客户认领。</p>
   ${table(rows, [['asn_no', '登记号'], ['tracking_nos', '单号/柜号'], ['carrier', '承运商'], ['boxes_received', '箱数'], [x => dt(x.arrived_at), '到货'], [x => W.photoStrip(x.photos), '照片'],
     [x => admin ? act('代客户认领', () => claimFor(x)) : '', '']], {empty: '没有待认领的来货'})}</div>`;
   W.loadPhotos(main());
+  W.guideBind(main(), show);
 };
 function claimFor(x) {
   modal(`<h3>代客户认领 ${esc(x.asn_no)}</h3><div class="row" id="cfF"><label>客户代码<input name="client_code"></label><label>完整单号<input name="reference" value="${esc(x.tracking_nos)}"></label></div><label>明细（每行：SKU,数量）<textarea id="cfL" rows="4"></textarea></label><button class="primary" id="cfGo">认领</button>`);
@@ -345,9 +427,17 @@ views.invops = () => {
 };
 views.counts = async () => {
   const rows = await get('/api/v2/counts');
-  main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">盘点</h2>${admin ? `<input id="ctLocs" placeholder="库位，用逗号分隔">` + act('创建盲盘任务（冻结库位）', async () => { if (await run(() => post('/api/v2/counts', {location_codes: $('#ctLocs').value.split(/[,\s]+/).filter(Boolean)}), '已创建')) views.counts(); }, 'primary') : ''}</div>
+  const n = st => rows.filter(t => t.status === st).length;
+  main().innerHTML = W.guide({title: '盘点的流程', page: '盘点', facts: {任务数: rows.length, 进行中: rows.filter(t => t.status !== 'completed').length},
+    steps: [{label: '创建盲盘', state: 'done', help: '管理员填库位 → 「创建盲盘任务」：库位冻结，不出不入。'},
+      {label: 'PDA 初盘', n: rows.filter(t => ['open', 'in_progress'].includes(t.status)).length, state: rows.some(t => ['open', 'in_progress'].includes(t.status)) ? 'cur' : 'done', help: 'PDA「盘点」扫库位 → 扫商品 → 数量；看不到账面数（盲盘）。'},
+      {label: '另一人复盘', n: n('recount'), state: n('recount') ? 'cur' : 'done', help: '初盘和账面不符的库位由另一个人复盘；两次一致才算数。'},
+      {label: '差异审核', state: 'todo', v: 'flow', help: '差异不直接改库存：进「盘点差异审核」，管理员通过 → 提交调整，同时写入 ERP 同步。'},
+      {label: '完成', n: n('completed'), state: n('completed') ? 'done' : 'todo', help: '库位解冻，可以出入库。'}]})
+  + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">盘点</h2>${admin ? `<input id="ctLocs" placeholder="库位，用逗号分隔">` + act('创建盲盘任务（冻结库位）', async () => { if (await run(() => post('/api/v2/counts', {location_codes: $('#ctLocs').value.split(/[,\s]+/).filter(Boolean)}), '已创建')) views.counts(); }, 'primary') : ''}</div>
   ${rows.map(t => `<h3>${esc(t.count_no)} ${badge(t.status, S)} <span class="muted">${esc(t.reason)}</span></h3>` + table(t.lines, [['location_code', '库位'], ['sku', 'SKU'], [l => l.book_qty ?? '盲盘', '账面'], ['counted_qty', '初盘'], ['recount_qty', '复盘'], [l => badge(l.status, S), '状态']])).join('') || '<div class="empty">暂无</div>'}
   <p class="muted">盘点录入请用 PDA。复盘必须由另一人完成；两次结果一致且与账面不符时，差异进入审核流（流程池），不直接改库存。</p></div>`;
+  W.guideBind(main(), show);
 };
 views.reports = async () => {
   const tab = $('#rpT')?.value || 'inventory-age';
@@ -359,9 +449,18 @@ views.reports = async () => {
 /* ── clients & billing ── */
 views.clients = async () => {
   const rows = await get('/api/v2/clients');
-  main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">客户 / 预付余额</h2></div><div class="row" id="clF"><label>客户代码<input name="code"></label><label>名称<input name="name"></label><label>币种<input name="currency" value="EUR"></label><label>信用额度（分）<input name="credit_limit_minor" type="number" value="0"></label><label>邮箱<input name="contact_email"></label></div>${act('新建客户', async () => { if (await run(() => post('/api/v2/clients', form('#clF')), '已创建')) views.clients(); }, 'primary')}
+  const neg = rows.filter(r => r.balance_minor + r.credit_limit_minor <= 0 && r.status === 'active').length;
+  main().innerHTML = W.guide({title: '新客户上线的流程', page: '客户 / 预付余额', facts: {客户数: rows.length, 余额不足: neg, 冻结: rows.filter(r => r.status === 'frozen').length},
+    warnings: neg ? [`${neg} 个客户可用额度 ≤ 0，新订单会暂停`] : [],
+    steps: [{label: '建客户', n: rows.length, state: rows.length ? 'done' : 'cur', help: '填客户代码（之后所有单据都用它）、名称、币种、信用额度、邮箱。'},
+      {label: '报价', state: 'done', v: 'prices', help: '「报价」里给这个客户设各项费用单价（空 = 默认价）和物流渠道。'},
+      {label: '充值', n: neg, state: neg ? 'bad' : 'done', help: '收到预付款后「充值/扣减」，必须填银行流水号；可用额度 = 余额 + 信用额度。'},
+      {label: 'OMS 账号', state: 'todo', v: 'settings', help: '在「系统设置 › 账号」给客户建 client 角色账号，只看到自己的客户代码。'},
+      {label: '对接', state: 'todo', v: 'integrations', help: '客户要自动下单：开放 API / Webhook 或平台店铺授权。'}]})
+  + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">客户 / 预付余额</h2></div><div class="row" id="clF"><label>客户代码<input name="code"></label><label>名称<input name="name"></label><label>币种<input name="currency" value="EUR"></label><label>信用额度（分）<input name="credit_limit_minor" type="number" value="0"></label><label>邮箱<input name="contact_email"></label></div>${act('新建客户', async () => { if (await run(() => post('/api/v2/clients', form('#clF')), '已创建')) views.clients(); }, 'primary')}
   <h3>客户列表</h3>${table(rows, [['code', '代码'], ['name', '名称'], [r => badge(r.status, {active: 'ok', frozen: 'bad'}), '状态'], [r => money(r.balance_minor, r.currency), '余额'], [r => money(r.credit_limit_minor, r.currency), '信用额度'],
     [r => act('充值/扣减', () => recharge(r)) + act('流水', () => txns(r)) + act(r.require_unload_video ? '开柜录像：要求 ✓' : '开柜录像：不要求', async () => { if (await run(() => put('/api/v2/clients/' + r.code, {require_unload_video: !r.require_unload_video}), r.require_unload_video ? '已取消开柜录像要求' : '已要求：收柜时必须录开柜全过程视频')) views.clients(); }) + act(r.status === 'active' ? '冻结' : '解冻', async () => { if (await run(() => put('/api/v2/clients/' + r.code, {status: r.status === 'active' ? 'frozen' : 'active'}), '已更新')) views.clients(); }), '']])}</div>`;
+  W.guideBind(main(), show);
 };
 function recharge(c) {
   modal(`<h3>${esc(c.code)} 余额调整</h3><div class="row" id="rcF"><label>金额（分，负数为扣减）<input name="amount_minor" type="number"></label><label>凭证/银行流水号（必填）<input name="reference"></label></div><button class="primary" id="rcGo">确认</button>`);
@@ -371,10 +470,17 @@ async function txns(c) { const rows = await get(`/api/v2/clients/${c.code}/balan
 views.billing = async () => {
   const fees = await get('/api/v2/fees'), sts = await get('/api/v2/statements');
   const ym = new Date(); ym.setMonth(ym.getMonth() - 1); const last = ym.toISOString().slice(0, 7);
-  main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">账单</h2><input id="stP" value="${last}" style="width:110px;min-width:0">${act('生成月度账单', async () => { if (await run(() => post('/api/v2/statements/generate', {period: $('#stP').value}), r => '生成 ' + r.length + ' 张')) views.billing(); }, 'primary')}${act('补跑当日仓租', () => run(() => post('/api/v2/billing/storage-accrual'), r => '仓租记录 ' + r.entries + ' 条'))}</div>
+  const drafts = sts.filter(x => x.status === 'draft').length, unbilled = fees.filter(f => f.status === 'posted' && !f.statement_id).length;
+  main().innerHTML = W.guide({title: '账单的流程', page: '账单', jamAt: 5, facts: {未出账费用: unbilled, 账单草稿: drafts, 已出账: sts.filter(x => x.status === 'issued').length},
+    steps: [{label: '费用自动记账', n: unbilled, state: unbilled ? 'cur' : 'done', help: '收货、发货、退货、增值、仓租按「报价」自动记一条费用，从客户预付余额扣；手工费用在这里补。记错的在出账前「作废」。'},
+      {label: '生成月度账单', state: drafts ? 'done' : 'cur', help: '月初填上个月份 → 「生成月度账单」：每个客户一张草稿，含全部未出账费用。'},
+      {label: '核对并出账', n: drafts, state: drafts ? 'cur' : 'done', help: '对照费用明细核对后「确认出账」；出账后不能改，客户在 OMS 看到并可下载 CSV。'},
+      {label: '客户付款 / 充值', state: 'todo', v: 'clients', help: '余额为负、超信用额度的客户新订单会暂停：在「客户 / 预付余额」充值入账（填银行流水号）。'}]})
+  + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">账单</h2><input id="stP" value="${last}" style="width:110px;min-width:0">${act('生成月度账单', async () => { if (await run(() => post('/api/v2/statements/generate', {period: $('#stP').value}), r => '生成 ' + r.length + ' 张')) views.billing(); }, 'primary')}${act('补跑当日仓租', () => run(() => post('/api/v2/billing/storage-accrual'), r => '仓租记录 ' + r.entries + ' 条'))}</div>
   ${table(sts, [['statement_no', '账单号'], ['client_code', '客户'], ['period', '期间'], [r => money(r.total_minor, r.currency), '金额'], [r => badge(r.status, S), '状态'], [r => (r.status === 'draft' ? act('确认出账', async () => { if (await run(() => post(`/api/v2/statements/${r.id}/issue`), '已出账')) views.billing(); }) : '') + act('CSV', () => W.download(`/api/v2/statements/${r.id}/csv`, r.statement_no + '.csv')), '']])}</div>
   <div class="card"><div class="bar"><h2 class="grow" style="margin:0">费用明细</h2>${act('手工费用', manualFee)}</div>${table(fees, [['occurred_on', '日期'], ['client_code', '客户'], ['label', '费用'], ['ref_no', '单据'], ['quantity', '数量'], [r => money(r.unit_price_minor, r.currency), '单价'], [r => money(r.amount_minor, r.currency), '金额'], [r => badge(r.status, S), '状态'],
     [r => r.status === 'posted' && !r.statement_id ? act('作废', async () => { const reason = prompt('作废原因'); if (reason && await run(() => post(`/api/v2/fees/${r.id}/void`, {reason}), '已作废并退回余额')) views.billing(); }, 'danger') : '', '']])}</div>`;
+  W.guideBind(main(), show);
 };
 function manualFee() {
   modal(`<h3>手工费用</h3><div class="row" id="mfF"><label>客户<input name="client_code"></label><label>费用代码<input name="fee_code" value="manual"></label><label>数量<input name="quantity" type="number" value="1"></label><label>单价（分）<input name="unit_price_minor" type="number"></label><label>说明<input name="note"></label><label>单据号<input name="reference"></label></div><button class="primary" id="mfGo">记账</button>`);
@@ -438,7 +544,7 @@ async function show(v, group) {
   $('#root').innerHTML = $('#app').innerHTML;
   $('#who').textContent = me.display_name + ' · ' + me.role;
   await LAUNCH.init(admin, show);
-  $('#logout').onclick = W.logout;
+  $('#logout').onclick = W.logout; $('#langSlot').innerHTML = W.langSelect(); W.bindLang();
   $('#scanAll').onkeydown = async e => {
     if (e.key !== 'Enter' || !e.target.value.trim()) return;
     const r = await run(() => get('/api/v2/scan/' + encodeURIComponent(e.target.value.trim()))); e.target.value = '';

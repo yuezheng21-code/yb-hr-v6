@@ -19,6 +19,7 @@ class WmsInstance(Base):
     base_url: Mapped[str] = mapped_column(String(300), nullable=False)
     tenant_slug: Mapped[str] = mapped_column(String(80), nullable=False)
     secret_cipher: Mapped[str] = mapped_column(Text, nullable=False)  # shared WMS_SSO_SECRET, encrypted
+    ingest_source_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # the IngestSource the 对接码 rotates
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     notes: Mapped[Optional[str]] = mapped_column(String(500))
     created_by: Mapped[Optional[str]] = mapped_column(String(100))

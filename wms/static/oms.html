@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/static/v2.css">
 </head>
 <body>
-<div class="top"><div><b>Segen OMS</b><small>海外仓客户门户</small></div><div class="bar" style="margin:0"><span id="who" class="muted" style="color:#9a9ea5"></span><button id="logout" class="sm">退出</button></div></div>
+<div class="top"><div><b>Segen OMS</b><small>海外仓客户门户</small></div><div class="bar" style="margin:0"><span id="who" class="muted" style="color:#9a9ea5"></span><span id="langSlot"></span><button id="logout" class="sm">退出</button></div></div>
 <div id="root"></div>
 <template id="app">
 <div class="layout">
@@ -48,12 +48,14 @@ views.dash = async () => {
     ['fees', 'receipt', '看账单'], ['exc', 'triangle-alert', '待我处理']];
   const exc = W.sum(d.exceptions_open);
   main().innerHTML = `<div class="card"><div class="tgrid">${tiles.map(([v, ico, l]) => `<button class="tile25" data-go="${v}"><span class="t-face">${W.icon(ico, 26)}${v === 'exc' && exc ? `<span class="t-badge bad">${exc}</span>` : ''}</span><span class="t-label">${l}</span></button>`).join('')}</div></div>
-  <div class="card"><div class="bar" style="margin:0"><h3 class="grow" style="margin:0">订单进度</h3><span class="muted">点节点看对应订单</span></div>
-  ${W.flow([{label: '待处理', n: (o.pending || 0) + (o.on_hold || 0), sub: o.on_hold ? '暂停 ' + o.on_hold : '', state: o.on_hold ? 'bad' : (o.pending ? 'cur' : 'todo'), v: 'orders'},
-    {label: '拣货中', n: (o.ready_to_wave || 0) + (o.picking || 0), state: (o.ready_to_wave || o.picking) ? 'cur' : 'todo', v: 'orders'},
-    {label: '打包中', n: (o.picked || 0) + (o.packing || 0), state: (o.picked || o.packing) ? 'cur' : 'todo', v: 'orders'},
-    {label: '待交接', n: o.packed || 0, state: o.packed ? 'cur' : 'todo', v: 'orders'},
-    {label: '今日发货', n: d.shipped_today || 0, state: 'done', sub: d.shipped_today + ' 单', v: 'orders'}])}</div>
+  ${W.guide({title: '订单进度', page: '客户门户 · 订单', note: '点节点看对应订单', go: show, jamAt: 10,
+    facts: {待处理: (o.pending || 0) + (o.on_hold || 0), 暂停: o.on_hold || 0, 作业中: (o.ready_to_wave || 0) + (o.picking || 0) + (o.picked || 0) + (o.packing || 0) + (o.packed || 0), 今日发货: d.shipped_today || 0, 可用额度: money(avail, cur)},
+    warnings: [o.on_hold ? `${o.on_hold} 单暂停：看订单里的暂停原因（地址 / 渠道 / 余额 / 库存）` : '', avail <= 0 ? '可用额度 ≤ 0，新订单会暂停' : ''].filter(Boolean),
+    steps: [{label: '待处理', n: (o.pending || 0) + (o.on_hold || 0), sub: o.on_hold ? '暂停 ' + o.on_hold : '', state: o.on_hold ? 'bad' : (o.pending ? 'cur' : 'done'), v: 'orders', help: '下单后仓库审单：地址、渠道、余额、库存。暂停的订单请改地址 / 渠道或充值，仓库会重新放行。'},
+      {label: '拣货中', n: (o.ready_to_wave || 0) + (o.picking || 0), state: (o.ready_to_wave || o.picking) ? 'cur' : 'done', v: 'orders', help: '仓库按波次拣货。此时还能「拦截」。'},
+      {label: '打包中', n: (o.picked || 0) + (o.packing || 0), state: (o.picked || o.packing) ? 'cur' : 'done', v: 'orders', help: '逐件复核、称重、打面单。'},
+      {label: '待交接', n: o.packed || 0, state: o.packed ? 'cur' : 'done', v: 'orders', help: '等承运商提货；交接单关闭即发货。'},
+      {label: '今日发货', n: d.shipped_today || 0, state: 'done', sub: d.shipped_today + ' 单', v: 'orders', help: '运单号在订单里；费用在「账单」里。'}]})}
   <div class="card"><h3 style="margin-top:0">账户额度</h3><div class="gauge"><i style="width:${Math.min(100, Math.round(Math.max(0, avail) / Math.max(1, d.balance_minor > 0 ? d.balance_minor + lim : lim) * 100))}%;background:${avail <= 0 ? 'var(--bad)' : avail < lim * .2 ? 'var(--warn)' : '#1c2430'}"></i></div>
   <div class="muted" style="margin-top:6px">可用 ${money(avail, cur)} · 余额 ${money(d.balance_minor, cur)} · 信用额度 ${money(d.credit_limit_minor, cur)}${used ? ' · 已用信用 ' + money(used, cur) : ''}</div></div>
   <div class="metrics">${m('账户余额', money(d.balance_minor, cur), d.balance_minor < 0)}${m('信用额度', money(d.credit_limit_minor, cur))}${m('本月费用', money(d.fees_this_month_minor, cur))}${m('待我处理', W.sum(d.exceptions_open), W.sum(d.exceptions_open) > 0)}
@@ -61,6 +63,7 @@ views.dash = async () => {
   ${d.balance_minor + d.credit_limit_minor <= 0 ? '<div class="card"><p class="badge bad">余额不足：新订单将被暂停，不会发货。请尽快充值。</p></div>' : ''}
   <div class="card"><h3>订单状态</h3>${table(Object.entries(o).map(([s, n]) => ({s, n})), [[r => badge(r.s, S), '状态'], ['n', '数量']])}</div>`;
   $$('#main [data-go], #main [data-flow-v]').forEach(b => b.onclick = () => show(b.dataset.go || b.dataset.flowV));
+  W.guideBind(main(), show);
 };
 
 views.exc = async () => {
@@ -90,9 +93,17 @@ function editSku(s) {
 
 views.inbound = async () => {
   const rows = await get('/api/v2/inbound');
-  main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">入库预报（ASN）</h2>${act('新建预报', newAsn, 'primary')}</div>
+  const n = st => rows.filter(r => r.status === st).length;
+  main().innerHTML = W.guide({title: '入库预报的流程', page: '客户门户 · 入库预报', facts: {草稿: n('draft'), 已提交: n('submitted'), 收货中: n('arrived') + n('receiving'), 已收货: n('received') + n('closed')},
+    steps: [{label: '建预报', n: n('draft'), state: n('draft') ? 'cur' : 'done', help: '「新建预报」填类型、柜号 / 单号、明细（SKU、数量、每箱数量）。'},
+      {label: '箱唛 / 托唛', state: 'done', help: '「明细」里生成并打印箱唛贴在每箱上（整柜 / 托盘再加托唛）：仓库扫码整箱收货，差异少、收得快。'},
+      {label: '提交', state: n('draft') ? 'todo' : 'done', help: '提交后仓库才能收货；整柜和托盘到货请另外做「入仓预约」。'},
+      {label: '仓库收货', n: n('arrived') + n('receiving') + n('submitted'), state: n('arrived') + n('receiving') ? 'cur' : 'done', help: '仓库到货登记并扫箱收货；破损、预报外、效期不足会隔离并通知你。'},
+      {label: '差异确认', state: n('received') + n('closed') ? 'done' : 'todo', help: '收货完成后看实收 / 预报差异；有疑问在「待我处理」回复。'}]})
+  + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">入库预报（ASN）</h2>${act('新建预报', newAsn, 'primary')}</div>
   ${table(rows, [['asn_no', '预报单号'], ['inbound_type', '类型'], ['container_no', '柜号'], [r => badge(r.status, S), '状态'], [r => `${r.totals.received}/${r.totals.expected}` + (r.totals.damaged ? ` 破损${r.totals.damaged}` : ''), '实收/预报'], [r => dt(r.expected_at), '预计到仓'],
     [r => (r.status === 'draft' ? act('提交', async () => { if (await run(() => post(`/api/v2/inbound/${r.id}/submit`), '已提交，仓库可收货')) views.inbound(); }, 'primary') : '') + (['draft', 'submitted'].includes(r.status) ? act('取消', async () => { if (confirm('取消该预报？') && await run(() => post(`/api/v2/inbound/${r.id}/cancel`), '已取消')) views.inbound(); }, 'danger') : '') + act('明细', () => asnLines(r)), '']])}</div>`;
+  W.guideBind(main(), show);
 };
 async function asnLines(r) {
   const units = await get(`/api/v2/inbound/${r.id}/units`);
@@ -146,11 +157,20 @@ function newAsn() {
 views.orders = async () => {
   const st = $('#os')?.value ?? '', q = $('#oq')?.value ?? '';
   const rows = await get(`/api/v2/orders?status=${st}&q=${encodeURIComponent(q)}`);
-  main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">出库订单</h2><select id="os">${['', 'pending', 'on_hold', 'ready_to_wave', 'picking', 'short_pick', 'packed', 'shipped', 'cancelled'].map(s => `<option value="${s}">${s || '全部'}</option>`).join('')}</select><input id="oq" placeholder="订单号/运单号"><button id="ogo">查询</button>${act('新建订单', newOrder, 'primary')}${act('批量导入 CSV', importCsv)}</div>
+  const n = x => rows.filter(r => r.status === x).length;
+  const pick = v => { $('#os').value = v; views.orders(); };
+  main().innerHTML = W.guide({title: '出库订单的流程', page: '客户门户 · 出库订单', go: pick, jamAt: 10,
+    steps: [{label: '下单', state: 'done', help: '「新建订单」或「批量导入 CSV」；店铺授权后平台订单自动进来。订单号必须唯一。'},
+      {label: '仓库审单', n: n('pending'), v: 'pending', state: n('pending') ? 'cur' : 'done', help: '仓库审地址 / 渠道 / 余额 / 库存。'},
+      {label: '暂停', n: n('on_hold'), v: 'on_hold', state: n('on_hold') ? 'bad' : 'done', help: '看暂停原因：「改地址」、充值或补货后仓库会放行。'},
+      {label: '作业中', n: n('ready_to_wave') + n('picking') + n('picked') + n('packing') + n('packed'), v: 'picking', state: (n('ready_to_wave') + n('picking') + n('picked') + n('packing') + n('packed')) ? 'cur' : 'done', help: '拣货、打包、等交接。发货前可以「拦截」（已拣的货会归位）。'},
+      {label: '已发货', n: n('shipped'), v: 'shipped', state: 'done', help: '运单号在列表里；发货费用见「账单」。'}]})
+  + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">出库订单</h2><select id="os">${['', 'pending', 'on_hold', 'ready_to_wave', 'picking', 'short_pick', 'packed', 'shipped', 'cancelled'].map(s => `<option value="${s}">${s || '全部'}</option>`).join('')}</select><input id="oq" placeholder="订单号/运单号"><button id="ogo">查询</button>${act('新建订单', newOrder, 'primary')}${act('批量导入 CSV', importCsv)}</div>
   ${table(rows, [['external_ref', '订单号'], ['order_type', '类型'], ['carrier_channel', '渠道'], [r => badge(r.status, S) + (r.intercept_status !== 'none' ? ' ' + badge('已拦截', {x: 'bad'}) : ''), '状态'], [r => esc(r.hold_reason || ''), '暂停原因'], [r => esc(r.ship_to_name) + '<div class="muted">' + esc(r.ship_to_zip + ' ' + r.ship_to_city + ' ' + r.ship_to_country) + '</div>', '收件人'],
     [r => r.lines.map(l => esc(l.sku) + '×' + l.quantity).join('<br>'), '商品'], [r => r.packages.map(p => esc(p.tracking_no)).join('<br>'), '运单'], [r => dt(r.shipped_at), '发货时间'],
     [r => (['pending', 'on_hold', 'ready_to_wave'].includes(r.status) ? act('改地址', () => editAddr(r)) : '') + (!['shipped', 'cancelled'].includes(r.status) ? act(['pending', 'on_hold', 'ready_to_wave'].includes(r.status) ? '取消' : '拦截', () => cancelOrder(r), 'danger') : ''), '']])}</div>`;
   $('#os').value = st; $('#oq').value = q; $('#ogo').onclick = views.orders;
+  W.guideBind(main(), pick);
 };
 const addrFields = [['ship_to_name', '收件人'], ['ship_to_street', '街道门牌'], ['ship_to_zip', '邮编'], ['ship_to_city', '城市'], ['ship_to_state', '州/省'], ['ship_to_country', '国家（ISO2）'], ['ship_to_phone', '电话'], ['ship_to_email', '邮箱']];
 function newOrder() {
@@ -185,10 +205,19 @@ async function cancelOrder(o) {
 
 views.returns = async () => {
   const [rows, unknown] = await Promise.all([get('/api/v2/returns'), get('/api/v2/returns/unknown')]);
-  main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">退货预报</h2>${act('新建退货预报', newReturn, 'primary')}</div>
+  const mine = rows.filter(r => r.client_code), n = x => mine.filter(r => r.status === x).length;
+  main().innerHTML = W.guide({title: '退货的流程', page: '客户门户 · 退货', facts: {预报中: n('expected'), 仓库处理中: n('received') + n('inspected'), 无主件: unknown.length},
+    warnings: unknown.length ? [`${unknown.length} 件无主退件等认领，超过 30 天按仓库规则处理`] : [],
+    steps: [{label: '退货预报', state: 'done', help: '退件寄回前「新建退货预报」：原订单号、退件运单号、商品。没有预报的退件会成为无主件。'},
+      {label: '仓库签收', n: n('expected'), state: n('expected') ? 'cur' : 'done', help: '仓库扫运单号签收并匹配到你的预报。'},
+      {label: '无主件认领', n: unknown.length, state: unknown.length ? 'bad' : 'done', help: '列表里的无主件凭完整运单号「认领」。'},
+      {label: '质检', n: n('received'), state: n('received') ? 'cur' : 'done', help: '仓库定等级（A 可售 … D 报废）和处置，结果在列表里。'},
+      {label: '处置完成', state: n('inspected') ? 'cur' : 'done', help: '上架可售 / 隔离 / 退回 / 销毁（销毁需要你的书面授权）。'}]})
+  + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">退货预报</h2>${act('新建退货预报', newReturn, 'primary')}</div>
   ${table(rows.filter(r => r.client_code), [['rma_no', 'RMA'], ['original_order_ref', '原订单'], ['tracking_no', '退件运单'], [r => badge(r.status, S), '状态'], [r => (r.lines || []).map(l => `${esc(l.sku)} ${l.received_qty}/${l.expected_qty} ${esc(l.grade)} ${esc(l.disposition)}`).join('<br>'), '质检结果']])}</div>
   <div class="card"><h2>无主退件 · 认领</h2><p class="muted">仓库收到但无法匹配客户的退件。按运单号认领后仓库会质检；超过 30 天未认领将按仓库规则处理。</p>
   ${table(unknown, [['rma_no', '编号'], ['tracking_no', '运单号'], [r => dt(r.received_at), '到仓时间'], [r => act('认领', () => claim(r), 'primary'), '']], {empty: '暂无无主件'})}</div>`;
+  W.guideBind(main(), show);
 };
 function newReturn() {
   modal(`<h3>退货预报</h3><div class="row" id="nrF"><label>原出库订单号<input name="original_order_ref"></label><label>退件运单号<input name="tracking_no"></label><label>备注<input name="notes"></label></div><label>商品（每行：SKU,数量）<textarea id="nrL" rows="3"></textarea></label><button class="primary" id="nrGo">提交</button>`);
@@ -223,9 +252,16 @@ views.stock = async () => {
 
 views.fees = async () => {
   const [fees, sts, txns] = await Promise.all([get('/api/v2/fees'), get('/api/v2/statements'), get('/api/v2/clients/' + encodeURIComponent(W.me.client_code || '-') + '/balance-txns').catch(() => [])]);
-  main().innerHTML = `<div class="card"><h2>账单</h2>${table(sts, [['statement_no', '账单号'], ['period', '期间'], [r => money(r.total_minor, r.currency), '金额'], [r => badge(r.status, S), '状态'], [r => act('下载 CSV', () => W.download(`/api/v2/statements/${r.id}/csv`, r.statement_no + '.csv')), '']], {empty: '暂无账单'})}</div>
+  const unbilled = fees.filter(f => f.status === 'posted' && !f.statement_id).length, issued = sts.filter(x => x.status === 'issued').length;
+  main().innerHTML = W.guide({title: '费用与账单的流程', page: '客户门户 · 账单', facts: {本期未出账费用: unbilled, 已出账单: issued},
+    steps: [{label: '费用产生', n: unbilled, state: unbilled ? 'cur' : 'done', help: '每次收货、发货、退货、增值服务和每日仓租按报价自动记一条，从预付余额扣。'},
+      {label: '月度账单', state: issued ? 'done' : 'todo', help: '月初仓库出上月账单；出账后可下载 CSV 对账。'},
+      {label: '付款 / 充值', state: 'todo', help: '按账单付款或预充值；可用额度 = 余额 + 信用额度，≤ 0 时新订单暂停。'},
+      {label: '对账有疑问', state: 'todo', v: 'exc', help: '在「待我处理」里回复，或联系仓库客服。'}]})
+  + `<div class="card"><h2>账单</h2>${table(sts, [['statement_no', '账单号'], ['period', '期间'], [r => money(r.total_minor, r.currency), '金额'], [r => badge(r.status, S), '状态'], [r => act('下载 CSV', () => W.download(`/api/v2/statements/${r.id}/csv`, r.statement_no + '.csv')), '']], {empty: '暂无账单'})}</div>
   ${txns.length ? `<div class="card"><h2>余额流水</h2>${table(txns, [[r => dt(r.created_at), '时间'], ['kind', '类型'], [r => money(r.amount_minor, cur), '金额'], [r => money(r.balance_after_minor, cur), '余额'], ['ref', '凭证']])}</div>` : ''}
   <div class="card"><h2>费用明细</h2>${table(fees, [['occurred_on', '日期'], ['label', '费用'], ['ref_no', '单据'], ['quantity', '数量'], [r => money(r.unit_price_minor, r.currency), '单价'], [r => money(r.amount_minor, r.currency), '金额'], [r => badge(r.status, S), '']])}</div>`;
+  W.guideBind(main(), show);
 };
 
 async function show(v) {
@@ -237,7 +273,7 @@ async function show(v) {
 (async () => {
   const me = await W.boot($('#root'), ['client', 'admin'], 'Segen OMS 客户门户');
   $('#root').innerHTML = $('#app').innerHTML; $('#who').textContent = me.display_name + (me.client_code ? ' · ' + me.client_code : '');
-  $$('#side a').forEach(a => a.onclick = () => show(a.dataset.v)); $('#logout').onclick = W.logout;
+  $$('#side a').forEach(a => a.onclick = () => show(a.dataset.v)); $('#logout').onclick = W.logout; $('#langSlot').innerHTML = W.langSelect(); W.bindLang();
   const h = location.hash.slice(1).split('?')[0];
   show(views[h] ? h : 'dash');
 })();

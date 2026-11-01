@@ -9,7 +9,13 @@
   INT.page = async (which) => {
     which = which || INT.last || 'carriers';
     INT.last = which;
-    main().innerHTML = `<div class="card"><div class="bar">${tab('carriers', '物流商账号 / 实时面单')}${tab('api', '开放 API / Webhook（ERP 对接）')}${tab('shops', '平台店铺授权')}</div><div id="intBody"><div class="empty">加载中…</div></div></div>`;
+    const GUIDES = {
+      carriers: {title: '接物流商（实时面单）的流程', page: '物流商账号', steps: [{label: '选接口', state: 'cur', help: '聚合平台（Sendcloud / EasyPost / Shippo / ShipStation）一个账号覆盖上百家物流商；大客户直连 DHL / UPS / GLS；其它用「通用 REST」按文档填。'}, {label: '填账号', state: 'todo', help: '「新增物流商账号」：代码、接口、测试 / 生产环境、密钥（加密保存）、运费加价。'}, {label: '测试连接', state: 'todo', help: '点「测试连接」，看最近测试结果；不通先用测试环境。'}, {label: '渠道设为实时面单', state: 'todo', v: 'prices', help: '「报价 › 物流渠道」把渠道的面单方式改为「实时面单」并选账号和服务代码。'}, {label: '打包时自动取面单', state: 'todo', v: 'pack', help: '打包称重后系统下单取面单并打印；购买记录和错误在下面的列表。'}]},
+      api: {title: '接客户 ERP（开放 API）的流程', page: '开放 API / Webhook', steps: [{label: '发 API Key', state: 'cur', help: '「新建密钥」给客户（按客户代码）；密钥只显示一次。'}, {label: '客户推单', state: 'todo', help: '客户按文档 POST 订单 / ASN，带幂等键；重复推送不会重复建单。'}, {label: '配 Webhook', state: 'todo', help: '「新建 Webhook」填客户回调地址和事件（发货、收货、异常）；带签名。'}, {label: '看事件日志', state: 'todo', help: '每次推送和回调都在事件记录里，失败的会重试。'}]},
+      shops: {title: '接平台店铺的流程', page: '平台店铺授权', steps: [{label: '选平台', state: 'cur', help: '选平台模板（Amazon / Shopify / WooCommerce / TEMU …）。'}, {label: '授权', state: 'todo', help: '「连接」跳转平台登录授权；令牌加密保存，到期自动刷新。'}, {label: '映射', state: 'todo', help: '连接设置里对应店铺 SKU ↔ 仓库 SKU、服务类型 ↔ 渠道。'}, {label: '自动拉单 / 回传', state: 'todo', help: '订单按周期自动拉取进「订单」；发货后运单号自动回传。同步历史可查。'}]},
+    };
+    main().innerHTML = W.guide(Object.assign({go: v => show(v)}, GUIDES[which] || GUIDES.carriers)) + `<div class="card"><div class="bar">${tab('carriers', '物流商账号 / 实时面单')}${tab('api', '开放 API / Webhook（ERP 对接）')}${tab('shops', '平台店铺授权')}</div><div id="intBody"><div class="empty">加载中…</div></div></div>`;
+    W.guideBind(main(), v => show(v));
     $$('[data-int]').forEach(a => { a.style.background = a.dataset.int === which ? '#e3effa' : ''; a.onclick = () => INT.page(a.dataset.int); });
     try { await INT[which](); } catch (e) { $('#intBody').innerHTML = `<p class="badge bad">${esc(e.message)}</p>`; }
   };

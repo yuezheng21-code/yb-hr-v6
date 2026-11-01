@@ -1,6 +1,16 @@
-"""Live work: QR clocking, crew jobs with sessions and time limits, pay records, task-only live board."""
+"""Live work: QR clocking, crew jobs with sessions and time limits, pay records, task-only live board.
+
+The clock is frozen. Every production module the live-work code asks for the time (datetime.now in the
+clock and job routers / services, utcnow in the job services) answers one fixed instant on one fixed
+day, so the tests behave the same at 00:30 and at 14:00 Europe/Berlin. Statistics, the live board and
+the problem monitor all work in operational days, so a test that plants "3 hours ago" against the
+real clock changes meaning around midnight. The default instant is 14:00; set
+LIVE_WORK_TEST_CLOCK=HH:MM (Europe/Berlin) to run the whole file at another time of day, e.g. 00:30.
+Tests that need time to pass call self.clock.tick(...)."""
+import os
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone
+from unittest import mock
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine, func, select
@@ -16,10 +26,62 @@ from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.models.work_job import WorkJob, WorkSession
 from backend.routers import clock, work_jobs as wj
+from backend.services import access, live_issues
+from backend.services import work_jobs as job_service
+
+FROZEN_DAY = date(2026, 5, 12)  # a Tuesday in summer time, no DST switch on the days around it
+DEFAULT_LOCAL_TIME = os.environ.get("LIVE_WORK_TEST_CLOCK", "14:00")
+
+
+class FrozenClock:
+    """One instant for every clock the live-work code reads. `local` is the aware Europe/Berlin time,
+    `utc` the naive UTC the models store. Only now()/utcnow() are pinned; combine/strptime/min and the
+    rest of datetime are inherited, so date arithmetic in the patched modules is untouched."""
+    MODULES = (clock, wj, job_service, live_issues, access)
+
+    def __init__(self, local_hhmm: str, day: date = FROZEN_DAY):
+        self._patches: list = []
+        self.set(local_hhmm, day)
+
+    def set(self, local_hhmm: str, day: date = FROZEN_DAY) -> None:
+        h, m = (int(x) for x in local_hhmm.split(":"))
+        self.local = datetime.combine(day, time(h, m), tzinfo=clock.OPERATIONAL_TIMEZONE)
+
+    @property
+    def utc(self) -> datetime:
+        return self.local.astimezone(timezone.utc).replace(tzinfo=None)
+
+    def tick(self, **delta) -> None:
+        """Let time pass (minutes=..., hours=...)."""
+        self.local += timedelta(**delta)
+
+    def start(self) -> "FrozenClock":
+        frozen = self
+
+        class _Now(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return frozen.local.astimezone(tz) if tz else frozen.local.astimezone().replace(tzinfo=None)
+
+            @classmethod
+            def utcnow(cls):
+                return frozen.utc
+
+        for module in self.MODULES:
+            patcher = mock.patch.object(module, "datetime", _Now)
+            patcher.start()
+            self._patches.append(patcher)
+        return self
+
+    def stop(self) -> None:
+        while self._patches:
+            self._patches.pop().stop()
 
 
 class LiveWorkTests(unittest.TestCase):
     def setUp(self):
+        self.clock = FrozenClock(DEFAULT_LOCAL_TIME).start()
+        self.addCleanup(self.clock.stop)
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         Base.metadata.create_all(self.engine)
         db = self.db = sessionmaker(bind=self.engine)()
@@ -74,11 +136,12 @@ class LiveWorkTests(unittest.TestCase):
         v = wj.start(job["id"], self.u2, self.db)
         self.assertEqual((v["status"], v["crew_working"], v["crew_total"]), ("in_progress", 2, 2))
         self.assertTrue(v["due_at"])  # 120 min from the first start
+        self.clock.tick(minutes=2)  # two minutes of work, then Ann reports and Ben pauses
         wj.progress(job["id"], wj.ProgressIn(qty=300), self.u1, self.db)
         wj.pause(job["id"], wj.PauseIn(reason="wait_goods", qty=100), self.u2, self.db)
         # pretend the job started 3 hours ago: over the time limit
         row = self.db.get(WorkJob, job["id"])
-        row.started_at = datetime.utcnow() - timedelta(hours=3)
+        row.started_at = self.clock.utc - timedelta(hours=3)
         self.db.commit()
         board = wj.live_board(None, self.mgr, self.db)["warehouses"]
         w1 = next(w for w in board if w["warehouse_code"] == "W1")
@@ -143,20 +206,24 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual(row.status, "done")
 
 
-    def test_problem_monitor_rules_escalation_and_stats(self):
+    def _problem_monitor_scenario(self) -> dict:
+        """A job 3 hours into its 120-minute limit, Ben idle for 40 minutes: findings, escalation,
+        acknowledgement, self-closing, then the job is finished. Returns today's statistics; what they
+        say about the job hours depends on the time of day, so the caller asserts that part."""
         from backend.models.message import SystemMessage
         from backend.models.work_job import LiveIssue
-        from backend.services import live_issues
         job = wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=self.op.id, planned_qty=1000,
                                      employee_ids=[self.e1.id]), self.mgr, self.db)
         self.scan(self.u1)
         self.scan(self.u2)
         wj.start(job["id"], self.u1, self.db)
         row = self.db.get(WorkJob, job["id"])
-        row.started_at = datetime.utcnow() - timedelta(hours=3)  # past its 120-minute limit
+        row.started_at = self.clock.utc - timedelta(hours=3)  # past its 120-minute limit
         self.db.scalar(select(WorkSession).where(WorkSession.employee_id == self.e1.id)).started_at = row.started_at
+        # Ben clocked in 40 minutes ago and has not started anything (shortly after midnight that is yesterday's date)
+        idle_since = self.clock.local - timedelta(minutes=40)
         idle_clock = self.db.scalar(select(ClockEvent).where(ClockEvent.employee_id == self.e2.id))
-        idle_clock.clock_time = (datetime.now(clock.OPERATIONAL_TIMEZONE) - timedelta(minutes=40)).strftime("%H:%M:%S")
+        idle_clock.work_date, idle_clock.clock_time = idle_since.date(), idle_since.strftime("%H:%M:%S")
         self.db.commit()
         live_issues.scan(self.db, force=True)
         issues = {i["category"]: i for i in wj.list_issues("open", False, self.mgr, self.db)}
@@ -166,7 +233,7 @@ class LiveWorkTests(unittest.TestCase):
         # nobody reacts for 20 minutes → the site manager role is messaged
         self.db.add(User(username="sitemgr", password_hash="x", display_name="Site", role="warehouse_manager", bound_warehouse="W1"))
         for r in self.db.scalars(select(LiveIssue)).all():
-            r.first_seen = datetime.utcnow() - timedelta(minutes=20)
+            r.first_seen = self.clock.utc - timedelta(minutes=20)
         self.db.commit()
         live_issues.scan(self.db, force=True)
         self.assertTrue(self.db.scalar(select(SystemMessage).where(SystemMessage.recipient == "sitemgr")))
@@ -182,9 +249,42 @@ class LiveWorkTests(unittest.TestCase):
         stats = wj.work_stats(None, None, None, self.mgr, self.db)
         self.assertEqual((stats["total"]["jobs_done"], stats["total"]["on_time_rate"], stats["total"]["qty"]), (1, 0.0, 1000.0))
         self.assertEqual(stats["operations"][0]["standard_uph"], 300)
-        self.assertGreater(stats["total"]["job_hours"], 2.9)
         with self.assertRaises(HTTPException):
             wj.work_stats(None, None, None, self.u1, self.db)
+        return stats
+
+    def test_problem_monitor_rules_escalation_and_stats(self):
+        self.clock.set("14:00")
+        stats = self._problem_monitor_scenario()
+        # 11:00–14:00: the whole job falls on today's operational day
+        self.assertGreater(stats["total"]["job_hours"], 2.9)
+        self.assertEqual([(d["day"], d["job_hours"], d["jobs_done"]) for d in stats["days"]], [(FROZEN_DAY.isoformat(), 3.0, 1)])
+
+    def test_problem_monitor_stats_clip_job_hours_to_the_operational_day_at_midnight(self):
+        """At 00:30 the same job ran 21:30–00:30: today's statistics count only the half hour since
+        midnight; yesterday and today together give the whole three hours, on yesterday's line."""
+        self.clock.set("00:30")
+        stats = self._problem_monitor_scenario()
+        self.assertEqual(stats["total"]["job_hours"], 0.5)
+        yesterday = FROZEN_DAY - timedelta(days=1)
+        both = wj.work_stats(yesterday, FROZEN_DAY, None, self.mgr, self.db)
+        self.assertGreater(both["total"]["job_hours"], 2.9)
+        days = {d["day"]: d for d in both["days"]}
+        self.assertEqual((days[yesterday.isoformat()]["job_hours"], days[yesterday.isoformat()]["jobs_done"]), (3.0, 0))
+        self.assertEqual((days[FROZEN_DAY.isoformat()]["job_hours"], days[FROZEN_DAY.isoformat()]["jobs_done"]), (0.0, 1))
+
+    def test_frozen_clock_pins_every_clock_source(self):
+        """Guard for the seam the tests above rely on: the clock router, the job router and services and
+        the access service all read the frozen instant (if a module ever reads the real clock again, the
+        midnight test above becomes time-dependent without saying so)."""
+        self.clock.set("00:30")
+        self.assertEqual(clock.datetime.now(clock.OPERATIONAL_TIMEZONE), self.clock.local)
+        self.assertEqual((wj.utcnow(), live_issues.utcnow(), job_service.utcnow()), (self.clock.utc,) * 3)
+        self.assertEqual(wj.datetime.now(clock.OPERATIONAL_TIMEZONE).date(), FROZEN_DAY)
+        self.assertEqual(access.business_date(), FROZEN_DAY)
+        self.assertEqual(self.clock.utc, datetime(2026, 5, 11, 22, 30))  # CEST is UTC+2: 00:30 local is still yesterday in UTC
+        self.clock.tick(minutes=90)
+        self.assertEqual(clock.datetime.now(clock.OPERATIONAL_TIMEZONE).strftime("%H:%M"), "02:00")
 
 
     def test_team_leader_roll_call_and_crew(self):
@@ -204,16 +304,17 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual(res["job"]["crew_working"], 1)
         # the roll call refuses a second clock-in and times outside the 3-hour window
         self.assertEqual(len(clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e1.id], clock_type="in"), leader, self.db)["failed"]), 1)
-        too_early = (datetime.now(clock.OPERATIONAL_TIMEZONE) - timedelta(hours=4)).strftime("%H:%M")
-        if datetime.now(clock.OPERATIONAL_TIMEZONE).hour >= 4:
+        # (the window is day-bound: these two checks only apply when the frozen time of day leaves room for them)
+        too_early = (self.clock.local - timedelta(hours=4)).strftime("%H:%M")
+        if self.clock.local.hour >= 4:
             with self.assertRaises(HTTPException):
                 clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e2.id], clock_type="in", at=too_early), leader, self.db)
         res = wj.crew(job["id"], wj.CrewIn(action="pause", employee_ids=[self.e1.id], reason="wait_goods", qty=200), leader, self.db)
         self.assertEqual((res["job"]["status"], res["job"]["done_qty"]), ("paused", 200))
         # recording work afterwards needs attendance covering the whole period
         clock_in = self.db.scalar(select(ClockEvent).where(ClockEvent.employee_id == self.e1.id))
-        local_in = datetime.now(clock.OPERATIONAL_TIMEZONE) - timedelta(minutes=50)
-        if local_in.date() == datetime.now(clock.OPERATIONAL_TIMEZONE).date():
+        local_in = self.clock.local - timedelta(minutes=50)
+        if local_in.date() == self.clock.local.date():
             clock_in.clock_time = local_in.strftime("%H:%M:%S")
             self.db.commit()
             start_at = (local_in + timedelta(minutes=5)).strftime("%H:%M")
@@ -269,6 +370,7 @@ class LiveWorkTests(unittest.TestCase):
         job = wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=self.op.id, planned_qty=100), self.mgr, self.db)
         wj.crew(job["id"], wj.CrewIn(action="start", employee_ids=[self.e1.id, self.e2.id]), self.mgr, self.db)
         wj.crew(job["id"], wj.CrewIn(action="qty", employee_ids=[self.e1.id, self.e2.id], qty=80), self.mgr, self.db)
+        self.clock.tick(hours=1)  # both work an hour, so an unreported remainder is shared equally by hours
         wj.close_job(job["id"], self.mgr, self.db)
         logs = {l.employee_id: l for l in self.db.scalars(select(OperationLog)).all()}
         self.assertEqual((logs[self.e1.id].qty, logs[self.e2.id].qty), (40, 40))
@@ -297,7 +399,7 @@ class LiveWorkTests(unittest.TestCase):
         from backend.routers import worker_tasks
         from backend.services.work_jobs import migrate_worker_tasks
         self.db.add(WarehouseTask(task_no="WT-1", title="贴标", warehouse_code="W1", employee_id=self.e1.id, operation_type_id=self.op.id,
-                                  work_date=datetime.now().date(), status="offered", created_by_user_id=self.mgr.id, expected_qty=50))
+                                  work_date=self.clock.local.date(), status="offered", created_by_user_id=self.mgr.id, expected_qty=50))
         self.db.commit()
         self.assertEqual(migrate_worker_tasks(self.db), 1)
         self.assertEqual(migrate_worker_tasks(self.db), 0)

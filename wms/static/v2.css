@@ -199,3 +199,19 @@ dialog{border:1px solid var(--line);border-radius:10px;padding:20px;max-width:mi
 .ps-row.video .ps-thumb:empty::after{content:'▶';color:#8a909a;font-size:20px}
 .ps-vid{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;width:96px;height:72px;margin:0 6px 6px 0;background:#1c2430;color:#fff;font-size:22px;cursor:pointer;border-radius:6px;vertical-align:top}
 .ps-vid small{font-size:10px;margin-top:2px}
+
+/* process block (W.guide) — the same block as on every HR process page */
+.wguide{padding:12px 14px 10px}.wg-h{margin-bottom:2px}.wg-t{font-size:13px;color:#1c2430}
+.wg-ask{border-color:var(--brass);color:var(--brass)}
+.wg-now{margin-top:6px;padding:8px 12px;border-radius:8px;background:#f3f1ec;font-size:13px;line-height:1.6;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}
+.wg-now.bad{background:#f7e4df}.wg-now.jam{background:#fbf3e4}.wg-now.done{background:#e6f0ea}
+.wg-help{flex-basis:100%;color:#4a5058;font-size:12px;line-height:1.6}
+.wg-steps{margin:8px 0 0;padding-left:20px;font-size:13px;line-height:1.7}.wg-steps li{padding:2px 0}
+.wg-steps li.done>b{color:var(--muted);font-weight:500}.wg-steps li.bad>b{color:var(--bad)}.wg-steps li.jam>b{color:var(--warn)}.wg-steps li.cur>b{text-decoration:underline;text-underline-offset:3px}
+#asDlg{max-width:min(640px,94vw)}#asDlg textarea{width:100%;box-sizing:border-box;margin:0}
+.as-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.as-chip{height:28px;padding:0 10px;border-radius:99px;border:1px solid var(--line);background:#fff;color:#4a5058;font:inherit;font-size:12px;cursor:pointer}
+.as-chip.on{background:#1c2430;border-color:#1c2430;color:#fff}
+.as-answer{white-space:pre-wrap;background:#f3f1ec;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.7;max-height:50vh;overflow:auto}
+
+.lang-sel{background:transparent;color:#fff;border:1px solid #ffffff44;border-radius:7px;padding:5px 6px;font-size:12px;width:auto;min-width:0}.lang-sel option{color:#1c2430}

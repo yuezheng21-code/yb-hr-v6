@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n, { RTL_LANGS, LANG_OPTIONS } from '../i18n/index.js';
+import { setUiLanguage } from '../services/uiTranslate.js';
 
 const LangCtx = createContext(null);
 
@@ -18,6 +19,8 @@ export function LangProvider({ children }) {
   useEffect(() => {
     document.documentElement.dir = RTL_LANGS.has(lang) ? 'rtl' : 'ltr';
     document.documentElement.lang = lang;
+    // whole-interface translation of the Chinese strings (dictionary from the server; zh = off)
+    setUiLanguage(lang).catch(() => {});
   }, [lang]);
 
   return (

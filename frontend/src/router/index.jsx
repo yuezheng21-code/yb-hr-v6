@@ -5,12 +5,13 @@
  */
 
 import {
-  BadgePercent, Boxes, CalendarClock, Coins, Scale, ShieldCheck, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
+  BadgePercent, Boxes, CalendarClock, Coins, Languages, Library, LifeBuoy, MailOpen, Scale, ShieldCheck, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
   { group: '公司' },
-  { key: 'apps',            icon: LayoutGrid, label: '应用中心',        roles: ['admin','hr','wh','fin','mgr','sup','worker','client','chair','ceo','operations_director','regional_manager','warehouse_manager','team_leader'] },
+  { key: 'inbox',           icon: Inbox, label: '待办中心',          roles: ['admin','hr','fin','mgr','wh','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  { key: 'apps',           icon: LayoutGrid, label: '应用中心',        roles: ['admin','hr','wh','fin','mgr','sup','worker','client','chair','ceo','operations_director','regional_manager','warehouse_manager','team_leader'] },
   { key: 'dashboard',       icon: LayoutDashboard, labelKey: 'nav.dashboard',       roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'group',           icon: Building2, label: '集团公司与内部结算', roles: ['admin','fin','hr','mgr','ceo','chair','operations_director'] },
   { key: 'executive', icon: Gauge, label: '集团董事长 / CEO', roles: ['admin','ceo','chair','operations_director'] },
@@ -52,6 +53,10 @@ export const NAV_ITEMS = [
   { key: 'suppliers',       icon: Building2, labelKey: 'nav.suppliers',        roles: ['admin','hr','mgr'] },
   { group: '行政' },
   { key: 'compliance_hub', icon: ShieldCheck, label: '外部顾问与合规', roles: ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','ceo','chair'] },
+  { key: 'research',       icon: Library, label: '企业研究 / 知识库', roles: ['admin','hr','fin','mgr','wh','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  { key: 'ui_translations', icon: Languages, label: '界面翻译', roles: ['admin','hr'] },
+  { key: 'tickets',         icon: LifeBuoy, label: '工单 / 改进建议', roles: ['admin','hr','fin','mgr','wh','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  { key: 'mail',            icon: MailOpen, label: '邮件与信函', roles: ['admin','fin','hr','mgr','operations_director','regional_manager','ceo','chair'] },
   { key: 'admin_flows', icon: FileText, label: '部门流转 / 行政协调', roles: ['admin','hr','fin','mgr','wh'] },
   { key: 'admin_workspace', icon: ClipboardList, label: '行政工作台',        roles: ['admin'] },
   { key: 'messages',        icon: Mail, labelKey: 'nav.messages',         roles: ['admin','hr','wh','fin','mgr','sup','worker'] },

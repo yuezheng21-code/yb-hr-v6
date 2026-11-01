@@ -23,7 +23,7 @@ input,select{font-size:18px;padding:13px}button{padding:13px 16px;font-size:16px
 </style>
 </head>
 <body>
-<div class="top"><div><button class="back hide" id="back">‹</button><b id="ttl">PDA</b></div><div><span id="who" class="muted" style="color:#9a9ea5;font-size:12px"></span> <button id="logout" class="sm">退出</button></div></div>
+<div class="top"><div><button class="back hide" id="back">‹</button><b id="ttl">PDA</b></div><div><span id="who" class="muted" style="color:#9a9ea5;font-size:12px"></span> <span id="langSlot"></span><button id="logout" class="sm">退出</button></div></div>
 <div class="pda" id="root"></div>
 <script src="/static/v2.js"></script>
 <script src="/static/scan.js"></script>
@@ -424,7 +424,7 @@ async function tasksFlow() {
 
 (async () => {
   const me = await W.boot(root(), ['admin', 'worker'], 'Segen WMS · PDA');
-  $('#who').textContent = me.display_name; $('#logout').onclick = W.logout; $('#back').onclick = () => home();
+  $('#who').textContent = me.display_name; $('#logout').onclick = W.logout; $('#langSlot').innerHTML = W.langSelect(); W.bindLang(); $('#back').onclick = () => home();
   root().addEventListener('click', e => { const f = e.target.closest('[data-f]'); if (f) Promise.resolve().then(() => flows[f.dataset.f].fn()).catch(err => toast(err.message, false)); });
   home();
 })();

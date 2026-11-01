@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../services/api.js';
 import { Loading } from '../components/Spinner.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
+import { useNavigate } from 'react-router-dom';
 
 const DELIVERY_OPTIONS = [
   ['aueg', 'AÜG 派遣'],
@@ -275,15 +277,30 @@ export default function DeliverySetup({ token, user }) {
     }
   }
 
+  const navigate = useNavigate();
   if (loading && !data) return <Loading />;
   const customers = data?.customers || [];
   const warehouses = data?.warehouses || [];
   const links = data?.customer_warehouse_links || [];
   const contracts = data?.contracts || [];
   const workPackages = data?.work_packages || [];
+  const liveContracts = contracts.filter(c => !['expired', 'cancelled'].includes(c.status));
+  const noEntity = entities.length ? liveContracts.filter(c => !c.entity_id).length : 0;
+  const livePackages = workPackages.filter(p => ['draft', 'active', 'paused'].includes(p.status));
+  const steps = [
+    { label: '甲方 × 仓库', sub: links.length ? `${links.length} 个关联` : '还没有', state: links.length ? 'done' : 'cur', help: '先在「财务中心 › 客户」建甲方，再在这里把甲方和它的仓库关联起来。只有关联后才能建工作包。' },
+    { label: '客户合同', sub: noEntity ? `${noEntity} 份没选签约公司` : liveContracts.length ? `${liveContracts.length} 份有效` : '还没有', state: noEntity ? 'bad' : liveContracts.length ? 'done' : links.length ? 'cur' : 'todo',
+      help: '每份合同选交付模式（派遣 / 承揽 / 服务）和签约的集团公司：客户要自己指挥工人 → Rental 579 派遣；客户只要结果 → Yuan Bo 承揽。系统拒绝不匹配的组合。' },
+    { label: '工作包', sub: livePackages.length ? `${livePackages.length} 个在执行` : '还没有', state: livePackages.length ? 'done' : liveContracts.length ? 'cur' : 'todo', help: '合同下按仓库建工作包：计价方式（小时 / 柜 / 件）、结算周期、交付模式——工时、结算和内部结算都按它算。' },
+    { label: '驻场派工', state: 'todo', help: '在「驻场编制」把员工派到工作包；派到派遣工作包的员工自动按 GVP 工资底线和 9 / 18 个月规则检查。', onClick: () => navigate('/staffing') },
+    { label: '工时 → 结算 → 账单', state: 'todo', help: '工时记录按工作包入账 → 工资月 / 供应商结算 → 甲方账单按合同计价生成。', onClick: () => navigate('/timesheets') },
+  ];
 
   return (
     <div style={{ maxWidth: 1320, margin: '0 auto', padding: '8px 0 28px' }}>
+      <ProcessGuide title="客户合同与工作包的流程" page="客户合同与工作包" path="/delivery-setup" token={token} steps={steps}
+        facts={{ 甲方: customers.length, 仓库: warehouses.length, 关联: links.length, 有效合同: liveContracts.length, 执行中工作包: livePackages.length }}
+        warnings={noEntity ? [`${noEntity} 份有效合同还没选签约公司`] : []} />
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap', marginBottom: 18 }}>
         <div>
           <div style={{ color: 'var(--ac)', fontSize: 11, fontWeight: 900, letterSpacing: 1.5 }}>CUSTOMER · SITE · DELIVERY</div>

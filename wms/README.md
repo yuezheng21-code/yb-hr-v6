@@ -176,7 +176,7 @@ For local-only use, SQLite is the default. Production must set a managed Postgre
 
 ## Deploy as a separate Render service
 
-For every partner warehouse, create a **new Web Service and a separate managed PostgreSQL database** connected to this repository, set **Root Directory** to `wms`, and deploy its Dockerfile. Set a unique `WMS_INSTANCE_SLUG`, `DATABASE_URL`, `WMS_JWT_SECRET`, and `WMS_ENCRYPTION_KEY` for that warehouse; set `ERP_INGEST_URL` to the ERP receiver. Provision the first tenant/admin through a one-off shell/console command after deploy. A sample variable file is in `.env.example`; do not use its placeholder values in production.
+For every partner warehouse, create a **new Web Service and a separate managed PostgreSQL database** connected to this repository, set **Root Directory** to `wms`, and deploy its Dockerfile. Set a unique `WMS_INSTANCE_SLUG`, `DATABASE_URL`, `WMS_JWT_SECRET`, and `WMS_ENCRYPTION_KEY` for that warehouse; set `ERP_INGEST_URL` to the ERP receiver (not needed when the warehouse is paired with HR by 对接码). Provision the first tenant/admin through a one-off shell/console command after deploy. A sample variable file is in `.env.example`; do not use its placeholder values in production.
 
 This repository change does not create a Render service or database. Those are separate billable resources and should be provisioned after service size, region, and database plan are chosen.
 
@@ -184,8 +184,9 @@ This repository change does not create a Render service or database. Those are s
 
 HR (yb-hr-v6) is the account source. In HR, an admin adds this deployment under **客户仓 WMS** (address, tenant slug, shared secret); people then enter with one click, without a WMS password.
 
-- Set `WMS_SSO_SECRET` (at least 32 characters) here and enter the same value in HR. Without it, `/sso` is off.
-- Optionally set `WMS_HR_URL` (the HR address, https). The WMS login page then shows **用集团账号登录**, which opens HR at the WMS entrance.
+- **Easiest: the pairing code.** In HR → 客户仓 WMS → 生成对接码, then in this WMS → 系统设置 → 对接 HR 系统 → paste → 连接. That stores the HR address, the ingest key and the single-sign-on secret for this tenant (encrypted with `WMS_ENCRYPTION_KEY`); no environment variables are needed. See `docs/WMS对接HR说明.md`.
+- Older deployments can still set `WMS_SSO_SECRET` (at least 32 characters, the same value in HR) and `WMS_HR_URL` (the HR address, https) as environment variables; they are the fallback when the tenant has not been paired. Without either, `/sso` is off.
+- With the HR address known (paired or `WMS_HR_URL`), the WMS login page shows **用集团账号登录** (opens HR at the WMS entrance) and **反馈 / 工单 → HR**.
 - HR signs a one-time link valid for 60 seconds (`/sso?t=…`, HS256, issuer `yb-hr`, audience = tenant slug). Each link works once.
 - The first entry creates the WMS user `hr:<username>`, linked by HR user id. Name, role, employee number and client code are refreshed from HR on every entry.
 - Roles: HR admin and warehouse / operations managers → `admin`; team leaders and workers → `worker` (only for the HR warehouse the deployment is assigned to); client accounts only when HR names their client code.
@@ -235,3 +236,11 @@ HR (yb-hr-v6) is the account source. In HR, an admin adds this deployment under 
 Service-code mapping note: Amazon documents MCF as fulfilling orders placed outside Amazon; FBE is eMAG's integrated fulfillment service; MSF refers to Amazon India's Multi-Seller Flex program; and VC is a vendor relationship/account, not itself a warehouse operation. Default routes reflect that distinction: FBA stock preparation and VC vendor-direct records do not enter the parcel-pick wave; MCF/FBC/FBE orders route to the marketplace fulfillment owner; MSF/VFLEX and standard/快转 operations can enter partner-warehouse picking. A warehouse can override these defaults explicitly per order via the API. `VFLEX` and any internal use of `FBC` should be mapped to the partner's actual program and workflow at connection setup. See Amazon [SP-API Orders](https://developer-docs.amazon.com/sp-api/reference/getorders), [MCF API](https://developer.amazonservices.com/amazon-multi-channel-fulfillment-mcf-api), [eMAG FBE](https://marketplace.emag.ro/infocenter/grow-your-business/fbe/?lang=en), [TikTok Shop order/fulfillment integration guide](https://partner.tiktokshop.com/docv2/page/ct1jsxkb), [SHEIN fulfillment API portal](https://openapi-portal.sheincorp.com/), and [Cdiscount Fulfillment](https://marketplace.cdiscount.com/service/octopia-fulfillment/).
 
 OpenAPI documentation is available at `/docs`.
+
+## Process blocks and 问助手 (same as the HR side)
+
+Every process page of the console and the client portal starts with one block (`W.guide`): the flow as a 串联图 (done / up now / 断点 / 堵点, numbers = documents waiting at that step), "现在做什么" with the plain-language how-to of the step that is up, 怎么做 (every step) and ✦ 问助手. The assistant (`/api/v2/assistant`) has five fixed skills (what to do now / explain / checklist / draft a message zh-en-de / what can go wrong). With `ANTHROPIC_API_KEY` set on the service it answers with Claude from the page's flow state (sanitised, no addresses, phones, tracking numbers or credentials); without it, when the call fails or after 30 questions per user and hour it answers from the step texts, so the button always works. Optional env: `ASSISTANT_MODEL`, `ASSISTANT_EFFORT`.
+
+## Languages
+
+Chinese is the source language of the pages. The language select in the top bar (console, PDA, client portal) switches the interface at run time: Chinese text is replaced from the warehouse's dictionary (`/api/v2/i18n/{lang}`, built-in core for menus and common words plus what the admin translated), everything rendered later is translated too, Arabic is right-to-left, and Chinese without a translation is reported back. The warehouse admin translates what is missing in 系统设置 › 界面翻译 with the AI provider (`GEMINI_API_KEY` free tier or `ANTHROPIC_API_KEY`), corrects entries by hand, exports / imports JSON. Dictionaries are per tenant.

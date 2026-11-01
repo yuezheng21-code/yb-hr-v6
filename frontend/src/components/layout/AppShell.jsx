@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import Sidebar from './Sidebar.jsx';
 import Header from './Header.jsx';
 import MobileNav from './MobileNav.jsx';
+import Feedback from '../Feedback.jsx';
 
 export default function AppShell({ user, currentPage, onNavigate, onLogout, children }) {
   const [mobNav, setMobNav] = useState(false);
@@ -45,6 +46,7 @@ export default function AppShell({ user, currentPage, onNavigate, onLogout, chil
         <div className="ct">
           {children}
         </div>
+        <Feedback user={user} currentPage={currentPage} />
       </div>
     </div>
   );

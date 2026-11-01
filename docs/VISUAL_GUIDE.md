@@ -11,6 +11,9 @@ WMS helpers: `wms/static/viz.js` (+ `W.flow` in `v2.js`). The two `viz.css` file
 | Is work moving right now? | 心电图 `Pulse` — a point every 10 min over 3 h; a flat line turns red | HR 实时作业看板 (people working per warehouse); WMS 实时作业看板 (scans per process) |
 | Why is it going wrong? | 鱼骨图 `Fishbone` — the result is the head, each bone is a cause group; click to filter | HR 问题监控 (时效 / 人员 / 工时合规 / 数据); WMS 异常中心 (来货 / 库存 / 出库 / 快拆月台 / 退货 / 系统) |
 | One step after another, where is it stuck? | 串联图 `Flow` — 断点 = stopped, 堵点 = most work waiting | WMS 入库 / 出库流程; HR 客户项目全流程, 工时单, 员工档案 |
+| What do I do now in this process? | 流程块 `ProcessGuide` — the `Flow` plus 现在做什么 (the how-to of the step that is up), 怎么做 (every step), ✦ 问助手 | Every process page: 工资月, 现金账, 临时用工, 政策变更, 合规必须项 + 每个应急流程, 集团公司 / 内部结算, 甲方账单, 费用与票据, 结算, 部门流转 (+ each request), 客户合同与工作包 |
+| What waits for me today, across all channels? | 待办中心 — one `ProcessGuide` whose nodes are the channels (流转 / 工单 / 现场问题 / 合规 / 邮件 / 消息) with live counts, then one card per channel linking into the owning page | HR 待办中心 (sidebar badge = total) |
+| Who takes it next? | 处理人下拉 `UserPicker` — searchable directory, chips, multi-select, only the roles of the next step | 部门流转 (approve / forward), 工单 处理人, 问题监控 交办, 合规提问 指定行政 |
 | What runs side by side? | 并联图 `Parallel` — people on site → jobs at once → done | HR 现场派工 |
 | Where does the whole go? | 环形分配图 `Ring` | HR 统计看板 (hours by operation, pause reasons); WMS 数据看板 (open orders by step) |
 | What is big, what is small? | 拼接图 `Mosaic` — area = size, red / amber = trouble | HR 统计看板 (hours per warehouse); WMS 数据看板 (stock by client / zone) |
@@ -20,7 +23,7 @@ WMS helpers: `wms/static/viz.js` (+ `W.flow` in `v2.js`). The two `viz.css` file
 | Who works with whom? | 关系网 | HR 关系网 |
 | Where is it physically? | Floor plans | WMS 库位架构图, 月台实时监控, 平面图 |
 
-Rules: every diagram is clickable where it makes sense (filter the list below it, or open the page). A one-line hint says how to read it. Big-screen views never show names.
+Rules: a page that is a process starts with one `ProcessGuide` (same block everywhere: title · 怎么做 · ✦ 问助手 · the flow · 现在做什么). States: done / cur / todo / bad (断点) / jam (堵点, the waiting node with the most work ≥ jamAt). Every diagram is clickable where it makes sense (filter the list below it, or open the page). A one-line hint says how to read it. Big-screen views never show names.
 
 ## Back and jump buttons
 

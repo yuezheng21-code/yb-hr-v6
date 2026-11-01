@@ -22,6 +22,9 @@ from backend.models.finance import Payslip, Customer, Invoice, FinanceDocument, 
 from backend.models.cash import CashBox, CashEntry, CashCount  # noqa: F401
 from backend.models.compliance import ExternalAdvisor, ComplianceObligation, ComplianceEvent  # noqa: F401
 from backend.models.group import LegalEntity  # noqa: F401
+from backend.models.ui_translation import UiSource, UiTranslation  # noqa: F401
+from backend.models.ticket import Ticket, TicketComment, TicketVote  # noqa: F401
+from backend.models.mail import MailAccount, OutboundMail, PostalLetter  # noqa: F401
 from backend.models.operation import OperationType, OperationLog, QualityEvent, OperatorAlias, IngestSource  # noqa: F401
 from backend.models.verification import VerificationCase, VerificationAction  # noqa: F401
 from backend.models.time_audit import TimeRecordAudit, TimeAuditAnchor, WorkTimeStatement  # noqa: F401
@@ -54,3 +57,4 @@ __all__.extend(["ManagementReport", "ManagementReportRecipient", "ExecutiveBrief
 from backend.models.work_job import LiveIssue, WorkJob, WorkJobMember, WorkSession  # noqa: F401
 from backend.models.clock import ClockQrCode  # noqa: F401
 from backend.models.wms_link import WmsInstance, WmsUserLink  # noqa: F401
+from backend.models.ai_config import AiProviderConfig  # noqa: F401

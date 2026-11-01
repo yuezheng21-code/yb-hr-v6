@@ -110,6 +110,30 @@ class ComplianceHubTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             R.ask(R.AskIn(category="unknown", title="xx", question="yy"), self.hr, self.db)
 
+    def test_question_handed_to_named_admins_only(self):
+        adm2 = User(username="adm2", password_hash="x", display_name="行政二", role="admin")
+        self.db.add(adm2)
+        self.db.commit()
+        with self.assertRaises(HTTPException) as wrong:  # only 行政 accounts can be picked
+            R.ask(R.AskIn(category="tax", title="xx", question="yy", handlers=["hr"]), self.wh, self.db)
+        self.assertEqual(wrong.exception.status_code, 422)
+        before = self.db.scalar(select(func.count(SystemMessage.id)))
+        r = R.ask(R.AskIn(category="tax", title="增值税申报", question="这个月要不要申报？", handlers=["adm2"]), self.hr, self.db)
+        req = self.db.get(AdminWorkflowRequest, r["request_id"])
+        self.assertEqual((req.handlers_json, req.current_owner_username, req.current_owner_role), ('["adm2"]', "adm2", "admin"))
+        self.assertEqual(self.db.scalar(select(func.count(SystemMessage.id))) - before, 1)
+        msg = self.db.scalar(select(SystemMessage).where(SystemMessage.recipient == "adm2"))
+        self.assertIn("外部顾问咨询", msg.subject)
+        self.assertIsNone(self.db.scalar(select(SystemMessage).where(SystemMessage.recipient_role == "admin")))
+        # the other 行政 account may look but not act; the named one completes it
+        from backend.routers.admin_flows import WorkflowTransition, get_workflow_request, transition_workflow_request
+        self.assertEqual(get_workflow_request(req.id, self.admin, self.db)["allowed_actions"], [])
+        self.assertEqual(get_workflow_request(req.id, adm2, self.db)["allowed_actions"], ["complete", "return"])
+        with self.assertRaises(HTTPException):
+            transition_workflow_request(req.id, WorkflowTransition(action="complete", note="x"), self.admin, self.db)
+        done = transition_workflow_request(req.id, WorkflowTransition(action="complete", note="StB: 按月申报"), adm2, self.db)
+        self.assertEqual((done["status"], done["handlers"]), ("completed", []))
+
     def test_reminders_once_per_milestone(self):
         o = self.ob("TAX_VAT_MONTHLY")
         o.next_due = date(2026, 11, 5)  # 5 days left

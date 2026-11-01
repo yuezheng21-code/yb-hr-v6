@@ -3,6 +3,7 @@ import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 
 const A = '/api/v1/short-term';
 const de = d => (d ? new Date(d).toLocaleDateString('de-DE') : '—');
@@ -35,6 +36,9 @@ export default function ShortTerm({ token, user }) {
           每年第一次上岗前请让工人书面申报（其他雇主天数、不是以此为生），在这里登记。
         </p>
       </div>
+      {data && <ProcessGuide title={`${year} 年短期用工的流程`} page="临时用工 70 天" path="/short-term" token={token} steps={shortTermSteps(data)}
+        facts={{ 人数: data.rows.length, 上限天数: data.limit, 已到上限: data.rows.filter(r => r.level === 'limit').length, 快到上限: data.rows.filter(r => r.level === 'critical').length }}
+        warnings={data.rows.flatMap(r => r.warnings.map(w => `${r.name}：${w}`)).slice(0, 12)} />}
       {!data ? <Loading /> : !data.rows.length ? <div className="mz-empty">{year} 年没有短期用工合同</div> : (
         <div className="mz-card" style={{ marginTop: 14 }}>
           <div className="mz-scroll"><table className="ws-t" style={{ width: '100%' }}>
@@ -63,6 +67,19 @@ export default function ShortTerm({ token, user }) {
       {edit && <Declaration row={edit} year={year} token={token} toast={toast} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />}
     </div>
   );
+}
+
+function shortTermSteps(data) {
+  const rows = data.rows;
+  const undeclared = rows.filter(r => !r.declared).length;
+  const warn = rows.filter(r => r.level === 'warn').length, critical = rows.filter(r => r.level === 'critical').length, limit = rows.filter(r => r.level === 'limit').length;
+  return [
+    { label: '签框架协议', sub: `${rows.length} 人`, state: rows.length ? 'done' : 'cur', help: '在「人事档案 › 合同」给工人建一份「短期用工框架 kurzfristig」合同（最长 1 年）。有了它，这个人才出现在这里。' },
+    { label: '书面申报', sub: undeclared ? `${undeclared} 人未申报` : '全部已申报', state: undeclared ? 'bad' : rows.length ? 'done' : 'todo', help: '每年第一次上岗前让工人填申报表：今年在其他雇主做了几天、不是以此为生。点「登记申报」录进来。没有申报不能证明 70 天没超。' },
+    { label: '上班计数', sub: `${rows.reduce((a, r) => a + r.own_days, 0)} 天`, state: rows.length ? 'done' : 'todo', help: '打卡日期和工时记录自动计数，同一天只算一次；每周做满 5 天的人改按 3 个日历月计。不用手工填。' },
+    { label: '到期提醒', sub: critical ? `${critical} 人快到上限` : warn ? `${warn} 人注意` : '无', state: critical ? 'jam' : warn ? 'cur' : 'done', help: '第 50 / 60 / 65 / 70 天系统给人事发消息。快到上限的人提前安排替换，或改签 Minijob / 正式合同。' },
+    { label: '到上限', sub: limit ? `${limit} 人已到上限` : '', state: limit ? 'bad' : 'todo', help: '到 70 天（或 3 个月）系统拒绝打卡：停止派工，或改签 Minijob / 正式合同——新合同自动结束框架协议，之后按正常社保缴费。' },
+  ];
 }
 
 function Declaration({ row, year, token, toast, onClose, onSaved }) {

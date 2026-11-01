@@ -24,6 +24,7 @@ from backend.models.message import SystemMessage
 from backend.models.personnel import FileBlob
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
+from backend.routers.directory import clean_usernames, load_people, role_label
 from backend.services.file_store import blob_meta, file_response, store_upload
 from backend.services.idempotency import existing_response, record_response
 
@@ -59,6 +60,7 @@ ASSET_STATUSES = {"active", "pending", "maintenance", "ended"}
 PRIORITIES = {"low", "normal", "high", "urgent"}
 WORKFLOW_ROLES = {"admin", "hr", "fin", "mgr", "wh"}
 MAX_DETAILS_BYTES = 40_000
+MAX_HANDLERS = 10
 
 
 def _actor(user: User) -> str:
@@ -97,6 +99,8 @@ class WorkflowCreate(BaseModel):
     warehouse_code: Optional[str] = Field(None, max_length=10)
     due_date: Optional[date] = None
     priority: str = "normal"
+    # usernames who should take the first stage (must hold that stage's role, or be admin); empty = the whole role
+    handlers: Optional[list[str]] = Field(None, max_length=MAX_HANDLERS)
 
     @field_validator("request_type")
     @classmethod
@@ -132,6 +136,8 @@ class WorkflowTransition(BaseModel):
     document_subject: Optional[str] = Field(None, max_length=200)
     document_body: Optional[str] = Field(None, max_length=20_000)
     recipient: Optional[str] = Field(None, max_length=200)
+    # approve / forward: who takes the next stage (must hold that stage's role, or be admin); empty = the whole role
+    handlers: Optional[list[str]] = Field(None, max_length=MAX_HANDLERS)
 
     @field_validator("action")
     @classmethod
@@ -219,6 +225,71 @@ class AssetUpdate(BaseModel):
         return _safe_asset_details(value) if value is not None else value
 
 
+def _handlers(row) -> list[str]:
+    """The usernames named for the current stage (handlers_json), tolerant of legacy rows and test stubs."""
+    raw = getattr(row, "handlers_json", None)
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return []
+    return [str(v) for v in value if isinstance(v, str) and v] if isinstance(value, list) else []
+
+
+def _named_handlers(row) -> list[str]:
+    """Who exactly may act now: the handler list, or the single assigned username of older rows."""
+    names = _handlers(row)
+    owner = getattr(row, "current_owner_username", None)
+    if owner and owner not in names:
+        names = [owner, *names]
+    return names
+
+
+def _is_named_handler(row, user) -> bool:
+    return user.username in _named_handlers(row)
+
+
+def _set_handlers(row: AdminWorkflowRequest, usernames: list[str]) -> None:
+    """Store the picked people; a single pick also fills current_owner_username (the older one-person semantics)."""
+    row.handlers_json = json.dumps(usernames, ensure_ascii=False)
+    row.current_owner_username = usernames[0] if len(usernames) == 1 else None
+
+
+def _clear_handlers(row: AdminWorkflowRequest) -> None:
+    row.handlers_json = "[]"
+    row.current_owner_username = None
+
+
+def _resolve_handlers(db: Session, usernames: Optional[list[str]], stage: Optional[str]) -> list[str]:
+    """Validate the picked usernames for a stage: each must be an active account holding the stage's role,
+    or an admin. Returns the cleaned username list (may be empty = the whole role)."""
+    names = clean_usernames(usernames, MAX_HANDLERS)
+    if not names:
+        return []
+    role = _role_for_stage(stage) if stage else None
+    allowed = {role, "admin"} if role else None
+    load_people(db, names, roles=allowed, role_hint=role_label(role) if role else None)
+    return names
+
+
+def _next_stage(row) -> Optional[str]:
+    steps = FLOW_STEPS.get(row.request_type, [])
+    try:
+        return steps[steps.index(row.current_stage) + 1]
+    except (ValueError, IndexError):
+        return None
+
+
+def _handler_names(db: Session, rows: list) -> dict[str, str]:
+    """username → display name for every handler on the given rows (one query)."""
+    wanted = {name for row in rows for name in _named_handlers(row)}
+    if not wanted:
+        return {}
+    return {u.username: (u.display_name or u.username)
+            for u in db.scalars(select(User).where(User.username.in_(wanted))).all()}
+
+
 def _flow_can_view(row: AdminWorkflowRequest, user: User, db: Session) -> bool:
     if user.role == "admin":
         return True
@@ -231,7 +302,7 @@ def _flow_can_view(row: AdminWorkflowRequest, user: User, db: Session) -> bool:
         if user.bound_zone and (warehouse is None or warehouse.zone != user.bound_zone):
             return False
     return row.requested_by == user.username or row.current_owner_role == user.role or \
-        row.current_owner_username == user.username
+        _is_named_handler(row, user)
 
 
 def _warehouse_scope(db: Session, user: User, code: Optional[str]) -> Warehouse:
@@ -264,16 +335,28 @@ def _event(db: Session, row: AdminWorkflowRequest, user: User, action: str,
 
 
 def _notify(db: Session, user: User, role: Optional[str], row: AdminWorkflowRequest, action: str) -> None:
-    if not role:
+    """Tell the next people: one direct message per named handler, otherwise the whole role."""
+    handlers = _handlers(row)
+    if not handlers and not role:
+        return
+    subject = f"待处理：{FLOW_TYPES.get(row.request_type, row.request_type)} {row.request_no}"
+    priority = "high" if row.priority in {"high", "urgent"} else "normal"
+    if handlers:
+        for name in handlers:
+            db.add(SystemMessage(
+                sender=user.username, sender_display=_actor(user), recipient=name, subject=subject,
+                body=f"{row.title}\n{action}\n已指定由你处理，请在行政流转台查看并处理。",
+                msg_type="task", priority=priority, is_broadcast=False,
+            ))
         return
     db.add(SystemMessage(
         sender=user.username,
         sender_display=_actor(user),
         recipient_role=role,
-        subject=f"待处理：{FLOW_TYPES.get(row.request_type, row.request_type)} {row.request_no}",
+        subject=subject,
         body=f"{row.title}\n{action}\n请在行政流转台查看并处理。",
         msg_type="task",
-        priority="high" if row.priority in {"high", "urgent"} else "normal",
+        priority=priority,
         is_broadcast=False,
     ))
 
@@ -296,9 +379,12 @@ def _notify_requester(db: Session, user: User, row: AdminWorkflowRequest, action
 def _allowed_actions(row: AdminWorkflowRequest, user: User) -> list[str]:
     if row.status in {"completed", "rejected", "returned"}:
         return []
-    if row.current_owner_username and row.current_owner_username != user.username:
-        return []
-    if row.current_owner_role != user.role:
+    named = _named_handlers(row)
+    if named:
+        # people were picked for this stage: only they may act (an admin picked for a finance stage counts)
+        if user.username not in named or user.role not in {row.current_owner_role, "admin"}:
+            return []
+    elif row.current_owner_role != user.role:
         return []
     if row.current_stage in {"regional_review", "operations_review", "hr_review", "finance_review"}:
         # Review stages need a second person: the requester cannot approve their own request.
@@ -314,11 +400,14 @@ def _allowed_actions(row: AdminWorkflowRequest, user: User) -> list[str]:
     return []
 
 
-def _flow_dict(row: AdminWorkflowRequest, user: User, events: Optional[list] = None) -> dict:
+def _flow_dict(row: AdminWorkflowRequest, user: User, events: Optional[list] = None,
+               names: Optional[dict[str, str]] = None) -> dict:
     try:
         details = json.loads(row.details_json or "{}")
     except (TypeError, json.JSONDecodeError):
         details = {}
+    handlers = _named_handlers(row)
+    next_stage = _next_stage(row) if row.status not in {"completed", "rejected", "returned"} else None
     data = {
         "id": row.id, "request_no": row.request_no, "request_type": row.request_type,
         "request_type_label": FLOW_TYPES.get(row.request_type, row.request_type),
@@ -327,6 +416,9 @@ def _flow_dict(row: AdminWorkflowRequest, user: User, events: Optional[list] = N
         "warehouse_code": row.warehouse_code, "due_date": row.due_date, "priority": row.priority,
         "status": row.status, "current_stage": row.current_stage,
         "current_owner_role": row.current_owner_role, "current_owner_username": row.current_owner_username,
+        # who exactly holds the current stage (empty = everyone of current_owner_role) and what comes next
+        "handlers": handlers, "handler_names": [(names or {}).get(n, n) for n in handlers],
+        "next_stage": next_stage, "next_stage_role": _role_for_stage(next_stage) if next_stage else None,
         "requested_by": row.requested_by, "document_subject": row.document_subject,
         "recipient": row.recipient, "sent_at": row.sent_at, "created_at": row.created_at,
         "updated_at": row.updated_at, "allowed_actions": _allowed_actions(row, user),
@@ -404,6 +496,7 @@ def workflow_meta(user: User = Depends(get_current_user), db: Session = Depends(
         warehouses = [w for w in warehouses if w.zone == user.bound_zone]
     return {
         "types": {key: FLOW_TYPES[key] for key in types},
+        "steps": FLOW_STEPS,
         "warehouses": [{"code": w.code, "name": w.name, "zone": w.zone} for w in warehouses],
         "today": datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat(),
     }
@@ -423,6 +516,7 @@ def list_workflow_requests(
             AdminWorkflowRequest.requested_by == user.username,
             AdminWorkflowRequest.current_owner_role == user.role,
             AdminWorkflowRequest.current_owner_username == user.username,
+            AdminWorkflowRequest.handlers_json.like("%" + json.dumps(user.username).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", escape="\\"),
         ))
     if status:
         stmt = stmt.where(AdminWorkflowRequest.status == status)
@@ -434,7 +528,9 @@ def list_workflow_requests(
         case((AdminWorkflowRequest.due_date.is_(None), 1), else_=0),
         AdminWorkflowRequest.due_date.asc(), AdminWorkflowRequest.created_at.desc(),
     ).limit(limit)
-    return [_flow_dict(row, user) for row in db.scalars(stmt).all() if _flow_can_view(row, user, db)]
+    rows = [row for row in db.scalars(stmt).all() if _flow_can_view(row, user, db)]
+    names = _handler_names(db, rows)
+    return [_flow_dict(row, user, names=names) for row in rows]
 
 
 @router.post("/workflow/requests", status_code=201)
@@ -468,6 +564,7 @@ def create_workflow_request(
     if body.request_type in {"employee_warning", "employee_termination"} and body.related_employee_id is None:
         raise HTTPException(422, "员工文书必须关联员工档案")
     stage = _stage_for_new(body.request_type)
+    handlers = _resolve_handlers(db, body.handlers, stage)
     row = AdminWorkflowRequest(
         request_no=f"ADM-{datetime.utcnow():%y%m%d}-{secrets.token_hex(3).upper()}",
         request_type=body.request_type,
@@ -479,11 +576,12 @@ def create_workflow_request(
         current_owner_role=_role_for_stage(stage), requested_by=user.username,
         idempotency_key=idempotency_key,
     )
+    _set_handlers(row, handlers)
     db.add(row)
     db.flush()
     _event(db, row, user, "created", None, stage, "建立流转申请")
     _notify(db, user, row.current_owner_role, row, "新申请已提交，请按流程处理")
-    response = _flow_dict(row, user, [])
+    response = _flow_dict(row, user, [], names=_handler_names(db, [row]))
     record_response(db, user.username, "admin-workspace.workflow.create", idempotency_key, payload, response)
     db.commit()
     return response
@@ -498,7 +596,7 @@ def get_workflow_request(request_id: int, user: User = Depends(get_current_user)
     events = db.scalars(select(AdminWorkflowEvent).where(
         AdminWorkflowEvent.request_id == row.id
     ).order_by(AdminWorkflowEvent.created_at.desc(), AdminWorkflowEvent.id.desc()).limit(200)).all()
-    return _flow_dict(row, user, events)
+    return _flow_dict(row, user, events, names=_handler_names(db, [row]))
 
 
 @router.post("/workflow/requests/{request_id}/transition")
@@ -518,7 +616,7 @@ def transition_workflow_request(
         row.status = "returned" if body.action == "return" else "rejected"
         row.current_stage = body.action
         row.current_owner_role = None
-        row.current_owner_username = None
+        _clear_handlers(row)
     elif body.action == "save_draft":
         if body.document_subject is not None:
             row.document_subject = body.document_subject.strip() or None
@@ -539,17 +637,15 @@ def transition_workflow_request(
         row.current_stage = "sent"
         row.status = "completed"
         row.current_owner_role = None
-        row.current_owner_username = None
+        _clear_handlers(row)
     elif body.action == "complete":
         row.current_stage = "completed"
         row.status = "completed"
         row.current_owner_role = None
-        row.current_owner_username = None
+        _clear_handlers(row)
     else:
-        steps = FLOW_STEPS[row.request_type]
-        try:
-            next_stage = steps[steps.index(row.current_stage) + 1]
-        except (ValueError, IndexError):
+        next_stage = _next_stage(row)
+        if next_stage is None:
             raise HTTPException(409, "当前阶段没有后续审批步骤")
         if row.current_stage == "regional_review" and body.action != "approve":
             raise HTTPException(422, "大区审批须先确认通过")
@@ -557,9 +653,11 @@ def transition_workflow_request(
             raise HTTPException(422, "运营端须执行转交行政")
         if row.current_stage not in {"regional_review", "operations_forward"} and body.action != "approve":
             raise HTTPException(422, "当前阶段须审批通过后再流转")
+        handlers = _resolve_handlers(db, body.handlers, next_stage)
         row.current_stage = next_stage
         row.current_owner_role = _role_for_stage(next_stage)
         row.status = "in_progress"
+        _set_handlers(row, handlers)
     row.updated_at = datetime.utcnow()
     _event(db, row, user, body.action, old_stage, row.current_stage, body.note)
     _notify(db, user, row.current_owner_role, row, f"上一步已由{_actor(user)}处理：{body.action}")
@@ -570,7 +668,7 @@ def transition_workflow_request(
         _notify_requester(db, user, row, "行政已对接顾问并答复：" + ((body.note or "").strip() or "请查看流转记录"))
     db.commit()
     db.refresh(row)
-    return _flow_dict(row, user)
+    return _flow_dict(row, user, names=_handler_names(db, [row]))
 
 
 @router.get("/workflow/requests/{request_id}/events")

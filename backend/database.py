@@ -71,6 +71,7 @@ def _migrate_schema() -> None:
                 "clock_events": [("clock_method", "VARCHAR(10)"), ("recorded_by", "VARCHAR(100)")],
                 "work_jobs": [("work_package_id", "INTEGER")],
                 "live_issues": [("employee_id", "INTEGER")],
+                "admin_workflow_requests": [("handlers_json", "TEXT DEFAULT '[]'")],
                 "employees": [("badge_code", "VARCHAR(24)"), ("badge_issued_at", "TIMESTAMP"), ("badge_seq", "INTEGER"),
                               ("pay_type", "VARCHAR(10) DEFAULT 'hourly'"), ("monthly_salary", "FLOAT"),
                               ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER"), ("entity_id", "INTEGER")],
@@ -237,6 +238,9 @@ def _migrate_schema() -> None:
         # work_jobs.work_package_id — the job's work package (client contract)
         _add_column_if_missing(conn, "work_jobs", "work_package_id", "INTEGER")
         _add_column_if_missing(conn, "live_issues", "employee_id", "INTEGER")
+        # admin_workflow_requests.handlers_json — the named people of the current stage (JSON list of usernames)
+        _add_column_if_missing(conn, "admin_workflow_requests", "handlers_json", "TEXT DEFAULT '[]'")
+        _add_column_if_missing(conn, "wms_instances", "ingest_source_id", "INTEGER")
         # employees.badge_* — printed badge (QR with a random, replaceable code)
         _add_column_if_missing(conn, "employees", "badge_code", "VARCHAR(24)")
         _add_column_if_missing(conn, "employees", "badge_issued_at", "TIMESTAMP")

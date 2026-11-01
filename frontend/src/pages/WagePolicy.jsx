@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
+import { useNavigate } from 'react-router-dom';
 
 const A = '/api/v1/wage-policy';
 const eur = v => (v == null ? '—' : `€${Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -34,9 +36,26 @@ export default function WagePolicy({ token, user }) {
     } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
   };
 
+  const navigate = useNavigate();
   if (!meta) return <Loading />;
+  const change = meta.changes.find(c => c.effective_from === sel);
+  const pendingApprovals = data ? data.hourly.filter(h => h.approval_id && ['pending', 'requested'].includes(h.approval_status)).length : 0;
+  const steps = [
+    { label: '登记新规', sub: meta.changes.length ? `${meta.changes.length} 条未来上调` : '还没登记', state: meta.changes.length ? 'done' : 'cur',
+      help: '新最低工资或集体合同工资公布后，在「人事管理 › 最低工资规则」加一条（范围 DE_GENERAL；派遣用 AÜG 范围）。之后这里自动出现并开始倒计时提醒。', onClick: () => navigate('/hr-management') },
+    { label: '看影响', sub: change ? `${de(change.effective_from)} 生效` : '', state: !meta.changes.length ? 'todo' : data ? 'done' : 'cur', help: '点上面的生效日期：谁的时薪 / 月薪低于新底线、Minijob 会不会超限、客户小时价够不够利润。' },
+    { label: '准备审批和通知', sub: data ? (data.open.approvals || data.open.documents ? `还差审批 ${data.open.approvals} · 通知 ${data.open.documents}` : '已准备') : '', state: !data ? 'todo' : data.open.approvals || data.open.documents ? 'cur' : 'done',
+      help: '点「一键准备调薪审批和书面通知」：每个受影响的员工生成一条调薪审批和一份书面通知 / 补充协议（人事档案 › 文件）。' },
+    { label: '同事审批', sub: pendingApprovals ? `${pendingApprovals} 条待批` : '', state: !data ? 'todo' : pendingApprovals ? 'cur' : data.open.approvals ? 'todo' : 'done', help: '另一位同事在「人事档案 › 审批」批准（四眼原则）。批准后到生效日系统自动改时薪、合同和薪酬记录。' },
+    { label: '调客户价格', sub: data?.open.prices ? `${data.open.prices} 个仓库利润不够` : '', state: !data ? 'todo' : data.open.prices ? 'bad' : 'done', help: '利润率低于目标的仓库：按合同调价条款提前书面通知客户（行政流转 › 涨价通知），用表里的建议小时价。' },
+    { label: 'Minijob 与设置', sub: data ? `${data.open.minijob} 人 Minijob 超限 · ${data.open.settings} 项设置` : '', state: !data ? 'todo' : data.open.minijob || data.open.settings ? 'cur' : 'done', help: 'Minijob 会超上限的：减少合同工时或转 Midijob；系统设置里报价用的 P1 时薪要改到不低于新最低工资。' },
+    { label: '生效日自动执行', sub: change ? `还有 ${change.days_left} 天` : '', state: change && change.days_left <= 0 ? 'done' : 'todo', help: '生效日系统自动执行已批准的调薪，工资月照常出工资。这里只剩复核。' },
+  ];
   return (
     <div className="mz">
+      <ProcessGuide title="政策变更（最低工资 / 集体合同上调）" page="政策变更" path="/wage-policy" token={token} steps={steps}
+        facts={{ 现在最低时薪: meta.current_floor, Minijob上限: meta.current_minijob_limit, ...(data ? { 新最低时薪: data.new_floor, 派遣底线: data.aueg_new_floor, 成本系数: data.cost_factor, 每小时成本: data.cost_per_hour } : {}) }}
+        warnings={data ? [data.open.approvals ? `还差 ${data.open.approvals} 条调薪审批` : '', data.open.documents ? `还差 ${data.open.documents} 份书面通知` : '', data.open.minijob ? `${data.open.minijob} 人 Minijob 会超过新上限` : '', data.open.prices ? `${data.open.prices} 个仓库小时价利润率低于目标` : ''].filter(Boolean) : []} />
       <div className="mz-head">
         <div><div className="mz-title">政策变更</div>
           <div className="mz-sub">最低工资或集体合同工资上调前：谁受影响、要签什么、客户价格够不够——一键准备，生效日自动执行</div></div>

@@ -74,6 +74,7 @@ export async function api(path, { method = 'GET', body, token, idempotencyKey, q
       : (payload.detail && typeof payload.detail === 'object' ? payload.detail.message || JSON.stringify(payload.detail) : payload.detail);
     const error = new Error(detail || res.statusText);
     error.status = res.status;
+    try { window.__lastApiError = { path, method, status: res.status, detail: String(detail || res.statusText).slice(0, 300), at: new Date().toISOString() }; } catch { /* no window */ }
     if (payload.detail && typeof payload.detail === 'object' && !Array.isArray(payload.detail)) error.detail = payload.detail;
     throw error;
   }

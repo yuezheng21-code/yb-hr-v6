@@ -13,6 +13,18 @@ import backend.config as cfg
 from backend.services import settings_store
 
 
+def employer_rates() -> dict[str, float]:
+    """The configured employer add-on rates (system settings): social insurance, vacation and sick provisions, overhead."""
+    return {k: float(settings_store.get(k) or 0) for k in ("social_rate", "vacation_rate", "sick_rate", "mgmt_overhead")}
+
+
+def employer_cost_factor(include_mgmt: bool = False) -> float:
+    """Wage → full employer cost multiplier: 1 + social + vacation + sick (+ management overhead).
+    The single source for the intercompany statement, the wage-policy impact and the cost calculator."""
+    r = employer_rates()
+    return round(1 + r["social_rate"] + r["vacation_rate"] + r["sick_rate"] + (r["mgmt_overhead"] if include_mgmt else 0), 6)
+
+
 def calc_hourly_cost(
     grade: str = "P1",
     social_rate: float | None = None,

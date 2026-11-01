@@ -21,6 +21,7 @@ from backend.models.finance import Customer, Invoice
 from backend.models.group import ROLES, LegalEntity
 from backend.models.timesheet import Timesheet
 from backend.services import settings_store
+from backend.services.cost_calculator import employer_cost_factor
 from backend.services.payroll_cycle import month_range
 
 EQUAL_PAY_MONTHS = 9
@@ -152,7 +153,7 @@ def statement(db: Session, period: str) -> dict:
     """Intra-group leasing and shared-service fees for the month, per lender → borrower pair."""
     start, end = month_range(period)
     s = settings_store.get_all()
-    factor = 1 + float(s.get("social_rate") or 0) + float(s.get("vacation_rate") or 0) + float(s.get("sick_rate") or 0)
+    factor = employer_cost_factor()
     markup = float(s.get("intercompany_markup") or 0.05)
     entities = {e.id: e for e in db.scalars(select(LegalEntity)).all()}
     pe = _package_entity(db)

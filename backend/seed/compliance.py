@@ -257,6 +257,9 @@ OBLIGATIONS = [
     ("GROUP_PERMITS_INSURANCE", "insurance", "每家公司各自的许可、保险、工伤保险登记", "AÜG § 1；SGB VII § 136", "yearly", "admin", "insurance", None,
      "每家 GmbH 单独：派遣许可（只有派遣公司）、营业责任险、工伤保险机构登记和风险等级；不能共用一张保单除非保单明确列出所有公司。",
      "各公司的许可和保单", "系统：集团 › 公司；保险经纪", None),
+    ("GROUP_BRAND", "legal", "集团品牌与法律主体检查：合同、发票、网站只用 GmbH 全名", "§ 35a GmbHG（商业信函必备信息）；§ 5 DDG（Impressum）；§ 5 UWG（不得误导）", "yearly", "admin", "labor_law", None,
+     "「集团」只是品牌：抬头、合同、发票、Impressum 必须写具体 GmbH 的全名、地址、登记法院和号码、总经理；可以加一行「Ein Unternehmen der … Gruppe」。"
+     "每年检查一次网站、模板和名片；三家公司各自的股东会每年开一次并留决议。", "检查记录、Impressum 截图、股东会决议", "系统：集团 › 公司；公司法律师", None),
     ("TRANSPARENCY_REGISTER", "tax", "透明登记（最终受益人）", "GwG §§ 19, 20", "event", "admin", "tax", None,
      "股东或最终受益人变化时更新登记。", "登记确认", "透明登记平台：https://www.transparenzregister.de", None),
 ]

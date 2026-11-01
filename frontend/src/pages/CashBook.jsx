@@ -3,6 +3,7 @@ import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 import { openFile, saveFile } from './PersonnelFile.jsx';
 
 const A = '/api/v1/cash';
@@ -80,8 +81,22 @@ function Book({ box, meta, token, toast, onChanged, onEdit }) {
     try { await api(`${A}/entries/${e.id}/storno`, { method: 'POST', token, body: { reason } }); toast('已冲销', 'ok'); done(); } catch (x) { toast(x.message, 'err'); }
   };
   const active = box.status === 'active';
+  const needsReceipt = Object.fromEntries((meta.categories || []).map(c => [c.key, c.needs_receipt]));
+  const live = (data?.entries || []).filter(e => !e.cancelled_by_id && !e.storno_of_id);
+  const noReceipt = live.filter(e => e.direction === 'out' && needsReceipt[e.category] && !e.receipt_file_ids.length && !e.no_receipt_reason).length;
+  const monthEnd = new Date().getDate() >= 25;
+  const steps = data ? [
+    { label: '记流水', sub: `${live.length} 笔`, state: live.length ? 'done' : 'cur', help: '每笔现金当天记：「+ 记收入」「− 记支出」。记错了不要改，用「冲销」反向记一笔，两笔都留着。' },
+    { label: '收据', sub: noReceipt ? `${noReceipt} 笔支出没有收据` : '齐全', state: noReceipt ? 'bad' : live.length ? 'done' : 'todo', help: '每笔支出都要有收据照片；实在没有的写「自制凭证」原因（GoBD 要求）。' },
+    { label: '点钞日结', sub: box.today_counted ? '今天已日结' : box.last_count_date ? `上次 ${box.last_count_date}` : '还没日结过', state: box.today_counted ? 'done' : 'cur', help: '下班前点「点钞日结」：数现金、填面额，系统和账面比对，差异要写原因。日结过的日期之前不能再补记。' },
+    { label: '限额', sub: box.over_limit ? `余额 ${eur(box.balance)} 超过上限` : `余额 ${eur(box.balance)}`, state: box.over_limit ? 'bad' : 'done', help: '余额超过现金箱上限时存到银行，记一笔「存入银行」支出；上限在「设置」里。' },
+    { label: '月末交财务', sub: data.closed_until ? `已日结到 ${data.closed_until}` : '', state: monthEnd && active ? 'cur' : 'todo', help: '月末「导出现金账 CSV」连同收据交财务；财务在「DATEV / 税务」页导出现金账记账凭证给税务师。' },
+  ] : null;
   return (
     <div className="mz-card" style={{ marginTop: 14 }}>
+      {steps && <ProcessGuide title={`现金箱 ${box.code} 的流程`} page="现金账" path="/cash-book" token={token} steps={steps}
+        facts={{ 余额: box.balance, 收入: data.total_in, 支出: data.total_out, 已日结到: data.closed_until, 上限: box.max_balance }}
+        warnings={[box.over_limit ? '余额超过现金箱上限' : '', noReceipt ? `${noReceipt} 笔支出没有收据` : ''].filter(Boolean)} />}
       <div className="cb-actions">
         {active && <>
           <button className="mz-btn mz-btn-p" onClick={() => setForm('in')}>+ 记收入</button>

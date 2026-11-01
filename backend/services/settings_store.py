@@ -27,10 +27,16 @@ DEFAULTS: dict[str, Any] = {
     "arbzg_weekly_limit": 48.0,
     "zeitkonto_max_positive": 120.0,
     "zeitkonto_max_negative": -40.0,
-    "payroll_carryover_months": 3,
+    "payroll_carryover_months": 3,          # 迟到的工时最多往回补几个月；更早的未结算工时只提示，人工核对
     # 集团内部结算：成本加成率；增值税处理 domestic_standard（各公司独立纳税）或 no_vat（已成立增值税税务集团 Organschaft）
     "intercompany_markup": 0.05,
-    "intercompany_tax_treatment": "domestic_standard",   # 迟到的工时最多往回补几个月；更早的未结算工时只提示，人工核对
+    "intercompany_tax_treatment": "domestic_standard",
+    # 智能助手（每个流程页的「问助手」）：关掉后只给规则回答，不调用 AI；密钥在 系统设置 › 智能体模型（AI） 里加密保存（或运行环境变量）
+    "assistant_enabled": True,
+    # 集团结构：sisters = 三家独立 GmbH、同一批股东、没有集团主体（现状）；holding = 已设控股公司持有三家股权
+    "group_structure": "sisters",
+    # 品牌名（例如「神益集团」）：只用于内部显示和信头上的 "Ein Unternehmen der … Gruppe"，不是法律名称
+    "group_brand": "",
     "session_timeout_minutes": cfg.ACCESS_TOKEN_EXPIRE_MINUTES,
     "company_name": "渊博579 GmbH",
     "company_address": "",
@@ -229,6 +235,8 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("intercompany_tax_treatment 须为 domestic_standard 或 no_vat")
             if k == "auto_break_policy" and v.strip() not in {"statutory", "recorded"}:
                 raise ValueError("auto_break_policy 须为 statutory 或 recorded")
+            if k == "group_structure" and v.strip() not in {"sisters", "holding"}:
+                raise ValueError("group_structure 须为 sisters（姐妹公司，无集团主体）或 holding（控股）")
             if k == "holiday_state" and v.strip().upper() not in _BUNDESLAENDER:
                 raise ValueError("holiday_state 须为联邦州代码，如 NW、BY、HE")
             clean[k] = v.strip().upper() if k in {"holiday_state", "minimum_wage_scopes"} else v.strip()

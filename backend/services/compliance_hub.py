@@ -159,12 +159,15 @@ def remind_due(db: Session) -> int:
 
 
 def ask_admin(db: Session, user, o: Optional[ComplianceObligation], category: str, title: str, question: str,
-              priority: str = "normal", due: Optional[date] = None):
-    """A question for an external advisor goes to 行政 as a workflow request carrying the advisor's contact."""
+              priority: str = "normal", due: Optional[date] = None, handlers: Optional[list[str]] = None):
+    """A question for an external advisor goes to 行政 as a workflow request carrying the advisor's contact.
+    With `handlers` (行政 usernames) only those people are told; otherwise the whole 行政 role."""
     import secrets
     from datetime import datetime
     from backend.models.admin_workspace import AdminWorkflowRequest
-    from backend.routers.admin_flows import _event, _notify
+    from backend.routers.admin_flows import _event, _notify, _resolve_handlers, _set_handlers
+
+    picked = _resolve_handlers(db, handlers, "admin_processing")
 
     advisor = advisor_for(db, o) if o else db.scalar(select(ExternalAdvisor).where(
         ExternalAdvisor.category == category, ExternalAdvisor.is_primary == True, ExternalAdvisor.status != "ended").limit(1))  # noqa: E712
@@ -177,6 +180,7 @@ def ask_admin(db: Session, user, o: Optional[ComplianceObligation], category: st
         source_module=source, title=title.strip()[:200], summary=question.strip()[:8000],
         details_json=json.dumps(details, ensure_ascii=False, default=str), due_date=due, priority=priority,
         status="open", current_stage="admin_processing", current_owner_role="admin", requested_by=user.username)
+    _set_handlers(row, picked)
     db.add(row)
     db.flush()
     _event(db, row, user, "created", None, "admin_processing", "向外部顾问咨询")

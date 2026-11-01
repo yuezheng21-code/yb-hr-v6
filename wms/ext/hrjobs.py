@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from datetime import timedelta
+from typing import Optional
 
 import httpx
 from sqlalchemy import func, select
@@ -24,10 +25,13 @@ from ext.transload import container_stats
 _sent: dict[str, str] = {}  # external_ref → fingerprint of the last payload HR accepted
 
 
-def hr_jobs_url() -> str:
+def hr_jobs_url(tenant: Optional[Tenant] = None) -> str:
+    """Where this warehouse's jobs go: HR_JOBS_URL, else the HR paired with the 对接码, else derived from ERP_INGEST_URL."""
     explicit = os.getenv("HR_JOBS_URL", "")
     if explicit:
         return explicit
+    if tenant is not None and tenant.hr_url:
+        return tenant.hr_url.rstrip("/") + "/api/v1/work-jobs/ingest"
     base = main.ERP_INGEST_URL
     return base.replace("/ops/ingest", "/work-jobs/ingest") if base.endswith("/ops/ingest") else ""
 
@@ -63,7 +67,7 @@ def job_snapshot(db: Session, tenant: Tenant) -> list[dict]:
 
 
 def push_jobs(db: Session, tenant: Tenant) -> dict:
-    url = hr_jobs_url()
+    url = hr_jobs_url(tenant)
     if not url or not tenant.erp_key_ciphertext:
         return {"skipped": "HR connection not configured"}
     changed = []
