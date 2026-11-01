@@ -124,6 +124,12 @@ function Zeitkonto({ token, period, closed }) {
   );
 }
 
+// same rule as PUT /pay-models (finance._pay_model_employer_lock): any employment contract, also a draft, future or ended one
+const EMPLOYER_LOCK = {
+  contract: '雇主公司跟着劳动合同走：换公司请在人事档案签一份新的劳动合同（选新的雇主公司）',
+  role: '这位员工的劳动合同还没写雇主公司：第一次记录会写进劳动合同，请人事 / 管理员设置',
+};
+
 function PayModels({ token }) {
   const toast = useToast();
   const [rows, setRows] = useState(null);
@@ -154,9 +160,9 @@ function PayModels({ token }) {
           <tr key={r.id}>
             <td>{r.name} <span className="mz-muted">{r.emp_no}</span></td>
             {entities.length > 0 && <td><select className="mz-select" value={v.entity_id || ''} onChange={e => set(r.id, 'entity_id', e.target.value)}
-              disabled={r.from_contract && !!r.entity_id} title={r.from_contract && r.entity_id ? '雇主公司跟着劳动合同走：换公司请在人事档案签一份新的劳动合同（选新的雇主公司）' : ''}>
+              disabled={!!r.employer_lock} title={EMPLOYER_LOCK[r.employer_lock] || ''}>
               <option value="">未设置</option>{entities.filter(e => e.status === 'active' || e.id === r.entity_id).map(e => <option key={e.id} value={e.id}>{e.short_name || e.name}</option>)}</select>
-              {r.from_contract && !!r.entity_id && <span className="mz-muted"> 合同</span>}</td>}
+              {!!r.employer_lock && <span className="mz-muted"> 合同</span>}</td>}
             <td><select className="mz-select" value={v.pay_type} onChange={e => set(r.id, 'pay_type', e.target.value)}><option value="hourly">按小时</option><option value="salary">固定月薪</option></select></td>
             <td><input className="mz-input" style={{ width: 100 }} disabled={v.pay_type !== 'salary'} value={v.monthly_salary ?? ''} onChange={e => set(r.id, 'monthly_salary', e.target.value)} /></td>
             <td><input className="mz-input" style={{ width: 70 }} disabled={r.from_contract} title={r.from_contract ? '来自劳动合同，在人事档案的合同里修改' : ''} value={v.weekly_hours} onChange={e => set(r.id, 'weekly_hours', e.target.value)} /></td>

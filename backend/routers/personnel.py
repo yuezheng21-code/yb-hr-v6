@@ -638,6 +638,50 @@ def _employer_label(db: Session, entity_id: Optional[int]) -> str:
     return (e.short_name or e.name) if e else "—"
 
 
+EMPLOYER_CHANGE_IN_PAID_MONTH = "这个月的工资已签发 / 已锁定：换雇主只能从下一个还没发工资的月份开始；已发的月份如有错，按工资更正流程处理"
+
+
+def _frozen_payroll_months(db: Session, emp_id: int, start: date, end: Optional[date]) -> list[str]:
+    """Payroll months from ``start``'s month on (up to ``end``'s) that never change again: closed, or with a payslip of the
+    employee that has left draft (issued). Their payslips and LODAS stay as they are."""
+    from backend.models.finance import PayrollPeriod, Payslip
+    first = start.strftime("%Y-%m")
+    closed = select(PayrollPeriod.period).where(PayrollPeriod.status == "closed", PayrollPeriod.period >= first)
+    issued = select(Payslip.period).where(Payslip.employee_id == emp_id, Payslip.status != "draft", Payslip.period >= first)
+    if end is not None:
+        closed = closed.where(PayrollPeriod.period <= end.strftime("%Y-%m"))
+        issued = issued.where(Payslip.period <= end.strftime("%Y-%m"))
+    return sorted(set(db.scalars(closed).all()) | set(db.scalars(issued).all()))
+
+
+def _guard_employer_move(db: Session, emp: Employee, new_employer: Optional[int], start: date, end: Optional[date],
+                         reference: Optional[EmployeeContract], skip: set[int]) -> None:
+    """A contract with another employer than the one the days from ``start`` belong to now (the contract it takes over from;
+    for an employee without any contract the company recorded on the employee) moves those days to the new company:
+    - never into a payroll month that is closed or in which the employee already has an issued payslip (409): that month's
+      payslips and LODAS never change afterwards, a mistake there goes through the payroll correction;
+    - an employee without any contract whose recorded company already has days of theirs (timesheets before ``start``) first
+      gets that contract recorded (409): otherwise those days would follow the new company once the cached company switches
+      on the new start (apply_due_employers). After a gap between contracts (a rehire) nothing moves."""
+    from backend.services.contract_coverage import coverage
+    if reference is not None:
+        current = reference.employer_entity_id or emp.entity_id
+    elif any(x.contract.id not in skip for x in coverage(db, emp.id)):
+        return
+    else:
+        current = emp.entity_id
+    if not new_employer or not current or current == new_employer:
+        return
+    if reference is None and db.scalar(select(Timesheet.id).where(
+            Timesheet.employee_id == emp.id, Timesheet.work_date < start, Timesheet.approval_status != "rejected").limit(1)):
+        old = _employer_label(db, current)
+        raise HTTPException(409, f"这位员工记在「{old}」名下、已经有工时，但系统里还没有劳动合同：请先把和「{old}」现有的劳动合同补录进来"
+                                 f"（雇主公司选「{old}」，从入职那天起），再签和「{_employer_label(db, new_employer)}」的新合同——"
+                                 f"这样 {start:%d.%m.%Y} 之前的天数仍归「{old}」，工资条和 LODAS 不会被挪到新公司")
+    if _frozen_payroll_months(db, emp.id, start, end):
+        raise HTTPException(409, EMPLOYER_CHANGE_IN_PAID_MONTH)
+
+
 def _minimum_wage_floor(db, effective_date: date, employee_id: Optional[int] = None) -> float:
     return minimum_wage_floor(db, effective_date, employee_id)
 
@@ -720,10 +764,12 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     reference = in_force or _contract_in_force(db, emp.id, body.start_date - timedelta(days=1), skip)
     # a rate set through a salary approval is only changed through one, even on a contract that has not started yet
     approved = next((o for o in replaced_ahead if o.contract_type != "ausbildung" and _rate_set_by_salary_approval(db, o)), None)
-    # another employer than the contract it follows: a new employment relationship, which agrees its own first wage
-    # (no salary approval of the old employer); the old one ends the day before (below)
+    # another employer than the contract it follows: a new employment relationship; the old one ends the day before (below).
+    # Its rate is no exception to the salary approval (a round trip through another group company would bypass it)
     old_employer = (reference.employer_entity_id or emp.entity_id) if reference is not None else None
     employer_change = bool(body.employer_entity_id and old_employer and old_employer != body.employer_entity_id)
+    if body.status == "active":
+        _guard_employer_move(db, emp, body.employer_entity_id, body.start_date, body.end_date, reference, skip)
     if body.status == "active" and not training:
         if approved and body.hourly_rate != approved.hourly_rate:
             raise HTTPException(409, f"被替换的合同 {approved.contract_no} 还没开始，但它的时薪 €{approved.hourly_rate:.2f} 是经调薪审批定的："
@@ -731,11 +777,11 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
                                      "可以直接换成新时薪")
         # an apprenticeship is paid its allowance and the contract after it (or replacing it) sets the first wage
         # (MiLoG floor checked above); a rehire after a gap sets a new first wage
-        if (active_contract and reference and reference.contract_type != "ausbildung" and not employer_change
+        if (active_contract and reference and reference.contract_type != "ausbildung"
                 and body.hourly_rate != emp.hourly_rate):
-            raise HTTPException(409, "合同起始日有在用合同（或紧接着上一份合同）时，改时薪必须先提交并执行调薪审批。"
-                                     "不需要调薪审批的：培训合同之后或替换培训合同的合同（定首份工资），中断后重新入职的合同，"
-                                     "换到另一家集团公司的新合同（新的劳动关系）")
+            raise HTTPException(409, "合同起始日有在用合同（或紧接着上一份合同）时，改时薪必须先提交并执行调薪审批"
+                                     "（换到另一家集团公司的新合同也一样：同样的时薪可以直接签，新时薪先走调薪审批）。"
+                                     "不需要调薪审批的：培训合同之后或替换培训合同的合同（定首份工资），中断后重新入职的合同")
     data = {**body.model_dump(), **checked}
     data["vacation_days"] = data["vacation_days"] if data["vacation_days"] is not None else round(24 * body.workdays_per_week / 6)
     data["probation_end"] = data["probation_end"] or (body.start_date + timedelta(days=182))  # default: 6 months

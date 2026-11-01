@@ -85,6 +85,12 @@ CATALOG = [
     ("external_api", "对外接口（YBKPI 与卸柜软件）", "system", "外部系统推送作业数据的接口。", "对外接口_YBKPI与卸柜软件.md", [("集成管理", "/integrations")], []),
     ("event_channels", "事件通道梳理与待办中心：出了事归谁、在哪看", "system", "系统里五条「出了事」的通道（问题监控、WMS 异常、部门流转、合规必须项、工单）各管什么、重叠在哪；决定：不合并表，加一个人人都有的「待办中心」、通道之间加「转工单」链接、统一通知措辞和负责人显示；什么不做，下一步。",
      "事件通道梳理与待办中心.md", [("待办中心", "/inbox"), ("问题监控", "/issue-monitor"), ("部门流转", "/admin-flows"), ("工单 / 改进建议", "/tickets"), ("外部顾问与合规", "/compliance-hub")], []),
+    ("wms_work_hub", "WMS 作业中枢与仓库方系统对接方案", "ops", "仓库方 WMS / ERP 按工作包推工作、我们派人执行、结果写回：两种角色（库存主账 vs 作业中枢）、连接器到标准工单到派工到执行到回传和对账、主系统与 WMS 分工表、先接哪些系统、已有和缺的、P0–P3 路线、数据保护与接口合同要点。",
+     "WMS作业中枢与仓库方系统对接方案.md", [("客户仓 WMS", "/wms-links"), ("客户合同与工作包", "/delivery-setup"), ("SLA 月报", "/sla-reports"), ("现场派工", "/site-dispatch"), ("企业研究 / 知识库", "/research")],
+     ["KUNDE_WERKVERTRAG", "KUNDE_DIENSTVERTRAG_SERVICE", "KUNDE_SLA_ANLAGE", "KUNDE_CHANGE_ORDER"]),
+    ("reverse_repair", "逆向处理与售后维修专项方案", "ops", "海外仓 / 跨境电商退货和售后维修专项：值不值得做、靠什么赚钱、哪里会出事；服务目录和决策点；等级、证据、SOP 标准；费用模板（金额待公司填）；技能等级 L0–L3、门禁、培训和 Ausbildung、合法工资结构、KPI 与员工数据保护；HwO / VDE / 电池 / GPSR / ElektroG / DSGVO 清单；由 CDW 来做；要建的模块。",
+     "逆向处理与售后维修专项方案.md", [("客户仓 WMS", "/wms-links"), ("客户合同与工作包", "/delivery-setup"), ("SLA 月报", "/sla-reports"), ("现场派工", "/site-dispatch"), ("企业研究 / 知识库", "/research")],
+     ["KUNDE_DIENSTVERTRAG_SERVICE", "KUNDE_WERKVERTRAG", "KUNDE_SLA_ANLAGE", "KUNDE_LEISTUNGSNACHWEIS", "KUNDE_CHANGE_ORDER"]),
 ]
 _BY_KEY = {c[0]: c for c in CATALOG}
 

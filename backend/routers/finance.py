@@ -468,11 +468,22 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
             else:
                 notes.append(f"{emp.name}：已签发的工资条 {p.slip_no}（{label(p.entity_id)}）和这个月的劳动关系对不上，请撤回后重新生成，或下个月更正")
         db.flush()
+        # defence in depth: a timesheet already on an issued payslip (any company, any month) is never paid on a second one,
+        # e.g. after an employer change entered for a month that was already issued
+        held = {i for p in db.scalars(select(Payslip).where(Payslip.employee_id == emp_id, Payslip.status != "draft")).all()
+                for i in json.loads(p.timesheet_ids or "[]")}
         for x, xrows in parts.items():
             s = mine[x]
             if s is not None and s.status != "draft":
                 skipped += 1
                 continue
+            paid = [t for t in xrows if t.id in held]
+            if paid:
+                xrows = [t for t in xrows if t.id not in held]
+                notes.append(f"{emp.name}：{len(paid)} 条工时（{'、'.join(t.ts_no for t in paid[:5])}{' 等' if len(paid) > 5 else ''}）"
+                             f"已经在签发的工资条上，{label(x)} 的工资条不再算一次。归属不对的话请撤回那张工资条后重新生成，或按工资更正流程处理")
+                if s is None and not xrows and not any(employer(emp_id, d) == x for d in fixed_days):
+                    continue
             if s is None and legacy_unique and db.scalar(select(Payslip.id).where(
                     Payslip.period == period, Payslip.employee_id == emp_id).limit(1)):
                 # an older SQLite database keeps one payslip per employee and month in its table definition
@@ -2394,15 +2405,37 @@ def reopen_payroll(period: str, user: User = Depends(get_current_user), db: Sess
 @router.get("/pay-models")
 def pay_models(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _need(user, PAYROLL_ROLES)
+    from backend.models.personnel import EmployeeContract
     today = date.today()
     out = []
-    for e in db.scalars(select(Employee).where(Employee.status == "active", Employee.source_type == "own").order_by(Employee.name)).all():
+    staff = db.scalars(select(Employee).where(Employee.status == "active", Employee.source_type == "own").order_by(Employee.name)).all()
+    named: dict[int, list] = defaultdict(list)   # every contract of any status, as update_pay_model checks them
+    for emp_id, employer_id in (db.execute(select(EmployeeContract.employee_id, EmployeeContract.employer_entity_id).where(
+            EmployeeContract.employee_id.in_([e.id for e in staff]))).all() if staff else []):
+        named[emp_id].append(employer_id)
+    for e in staff:
         contracts = payroll_cycle.contracts_for(db, e.id, today, today)
         weekly, days = payroll_cycle.hours_on(e, contracts, today)
         out.append({"id": e.id, "emp_no": e.emp_no, "name": e.name, "pay_type": e.pay_type or "hourly", "monthly_salary": e.monthly_salary, "entity_id": e.entity_id,
                     "weekly_hours": weekly, "workdays_per_week": days, "from_contract": bool(contracts), "hourly_rate": e.hourly_rate,
+                    "employer_lock": _pay_model_employer_lock(e, named.get(e.id, []), user),
                     "source_type": e.source_type, "join_date": e.join_date, "leave_date": e.leave_date})
     return out
+
+
+CONTRACT_EMPLOYER_ROLES = {"admin", "hr"}   # may record an employer on employment contracts (as personnel.create_contract)
+
+
+def _pay_model_employer_lock(e: Employee, contract_employers: list, user: User) -> Optional[str]:
+    """Why the pay-model page cannot set the employer of ``e`` (None = it can). An employee with any employment contract
+    (also a draft, a future or an ended one) gets the employer through the contract ('contract', 409). Only the first employer
+    of an employee whose contracts name none and who has no company yet may be recorded here, and it is written onto those
+    contracts — by HR / admin only, as on the contract page ('role', 403). update_pay_model and the page (pay_models) share it."""
+    if not contract_employers:
+        return None
+    if e.entity_id is not None or any(contract_employers):
+        return "contract"
+    return None if user.role in CONTRACT_EMPLOYER_ROLES else "role"
 
 
 class PayModelIn(BaseModel):
@@ -2431,13 +2464,16 @@ def update_pay_model(employee_id: int, body: PayModelIn, user: User = Depends(ge
             raise HTTPException(404, "公司不存在")
         contracts = db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == e.id)).all()
         if contracts and body.entity_id != e.entity_id:
-            named = {c.employer_entity_id for c in contracts if c.employer_entity_id}
-            if e.entity_id is not None or named:
+            lock = _pay_model_employer_lock(e, [c.employer_entity_id for c in contracts], user)
+            if lock == "contract":
                 # the employer belongs to the employment contract: every payroll day belongs to the employer of the contract
                 # in force that day (contract_coverage.employer_on); this field only shows today's (set by the contract)
                 raise HTTPException(409, "雇主公司跟着劳动合同走：这位员工有劳动合同，不能在这里改雇主公司。"
                                          "换到另一家公司是新的劳动关系——请到「人事档案 › 合同」签一份新的劳动合同（选新的雇主公司），"
                                          "从新公司开始的那天起；那天之前的天数照旧进原公司的工资条和 LODAS")
+            if lock == "role":
+                raise HTTPException(403, "这位员工的劳动合同还没写雇主公司：第一次记录雇主公司会写进劳动合同，只有人事 / 管理员可以做"
+                                         "（和「人事档案 › 合同」同样的权限）")
             # contracts from before the employer was recorded and no company on the employee yet: the first employer is
             # recorded on those contracts as well (nothing is moved between companies)
             fill_contracts = [c for c in contracts if not c.employer_entity_id]
@@ -2879,6 +2915,9 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
     The employer of a row is the employer of the contract in force on its work date (contract_coverage.employer_on), not
     the company recorded on the employee today: an employee who changed employer during the month is one row in each
     company's export, with only that company's days (one employment relationship = one Lohnkonto, § 41 EStG).
+    A row already paid on a payslip (every payslip of a closed month, an issued one of an open month) stays with that
+    payslip's company (Payslip.timesheet_ids, _slip_employer): a closed or issued month never changes on a re-export, even
+    after a contract entered later names another employer for its days.
     Like the payslip (_slip_lines), every row is paid under the contract of its own day (payroll_cycle.DayPay): days
     covered by the fixed salary / training allowance give only their variable pay, days paid by the hour (e.g. an
     Aushilfe before the training start) their hours, Grundlohn and MiLoG difference."""
@@ -2887,13 +2926,21 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
     agg: dict[tuple, dict] = {}
     emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_({t.employee_id for t in ts}))).all()} if ts else {}
     employer = Employers(db, emps)
+    paid_by: dict[int, Optional[int]] = {}
+    if ts:
+        settled = () if payroll_cycle.is_closed(db, period) else (Payslip.status != "draft",)
+        for s in db.scalars(select(Payslip).where(Payslip.period == period, Payslip.timesheet_ids.is_not(None), *settled)).all():
+            owner = _slip_employer(s, emps.get(s.employee_id) or db.get(Employee, s.employee_id))
+            for i in json.loads(s.timesheet_ids or "[]"):
+                paid_by[i] = owner
     pay: dict[int, payroll_cycle.DayPay] = {}
     for t in ts:
         e = emps.get(t.employee_id)
         if e is not None and e.id not in pay:
             pay[e.id] = payroll_cycle.DayPay(db, e)
         fixed = e is not None and pay[e.id](t.work_date) != "hourly"
-        a = agg.setdefault((t.employee_id, employer(t.employee_id, t.work_date)), {
+        owner = paid_by[t.id] if t.id in paid_by else employer(t.employee_id, t.work_date)
+        a = agg.setdefault((t.employee_id, owner), {
             "hours": 0.0, "piece": 0.0, "bonus": 0.0, "sfn_free": 0.0, "sfn_sv": 0.0, "deduction": 0.0,
             "gross": 0.0, "wh": defaultdict(float), "hourly_rows": [], "salaried": bool(e and payroll_cycle.is_salaried(e))})
         part = split_bonus(t)
@@ -3177,10 +3224,36 @@ def _ustva_invoice_box(inv: Invoice, customer: Optional[Customer]) -> str:
     return "81" if abs(rate - 0.19) < 1e-6 else "86" if abs(rate - 0.07) < 1e-6 else "35"
 
 
-def _ustva_entries(db: Session, period: str, start: date, end: date) -> list[dict]:
+def _ustva_settlement_vouchers(db: Session, settlements: list) -> dict[int, FinanceDocument]:
+    """Supplier settlements whose subcontractor invoice is also a recorded voucher (any month): the same original invoice
+    number (SupplierSettlement.invoice_no = FinanceDocument.source_doc_no, trimmed, as the duplicate check on recording)
+    from the same supplier — vouchers carry no supplier id, so the voucher's party is compared, case-insensitively, with the
+    settlement's supplier name and the supplier's current name (the mail inbox fills in the latter)."""
+    numbers = {(ss.invoice_no or "").strip() for ss in settlements} - {""}
+    if not numbers:
+        return {}
+    by_no: dict[str, list[FinanceDocument]] = defaultdict(list)
+    for doc in db.scalars(select(FinanceDocument).where(
+            FinanceDocument.doc_type.in_(_USTVA_INPUT_DOCS), FinanceDocument.direction == "payable",
+            FinanceDocument.status.in_(("recorded", "paid")), func.trim(FinanceDocument.source_doc_no).in_(sorted(numbers)))
+            .order_by(FinanceDocument.id)).all():
+        by_no[doc.source_doc_no.strip()].append(doc)
+    out = {}
+    for ss in settlements:
+        supplier = db.get(Supplier, ss.supplier_id)
+        names = {(n or "").strip().casefold() for n in (ss.supplier_name, supplier.name if supplier else None)} - {""}
+        doc = next((d for d in by_no.get((ss.invoice_no or "").strip(), []) if (d.party_name or "").strip().casefold() in names), None)
+        if doc is not None:
+            out[ss.id] = doc
+    return out
+
+
+def _ustva_entries(db: Session, period: str, start: date, end: date, replaced: Optional[list] = None) -> list[dict]:
     """Every record of the month that goes into a UStVA, with its company (None = none recorded), box, net and tax:
     issued invoices by issue date (as the DATEV export, stornos included with their negative amounts), recorded vouchers
-    by document date, supplier settlements (not draft) of the month with the company of their work packages."""
+    by document date, supplier settlements (not draft) of the month with the company of their work packages — except a
+    settlement whose invoice is recorded as a voucher (the voucher counts, with its real VAT); those pairs go into
+    `replaced`."""
     from backend.models.group import LegalEntity
     std = float(settings_store.get("vat_rate") or 0.19)
     out: list[dict] = []
@@ -3193,9 +3266,11 @@ def _ustva_entries(db: Session, period: str, start: date, end: date) -> list[dic
         customer = customers[inv.customer_id]
         box = _ustva_invoice_box(inv, customer)
         sister = customer.group_entity_id if customer is not None else None  # a group company as customer (内部结算)
+        cancelled = db.get(Invoice, inv.cancels_id) if inv.cancels_id else None  # a storno: the invoice it cancels
         out.append({"kind": "invoice", "entity_id": inv.entity_id, "box": box, "net": float(inv.net or 0),
                     "tax": float(inv.vat or 0) if box in _USTVA_TAXED else 0.0, "no": inv.invoice_no,
-                    "ref": f"{inv.invoice_no} {inv.customer_name}", "internal": sister is not None, "to_entity": sister})
+                    "ref": f"{inv.invoice_no} {inv.customer_name}", "internal": sister is not None, "to_entity": sister,
+                    "cancels_no": cancelled.invoice_no if cancelled else None, "cancelled": inv.status == "cancelled"})
     # a group company as the party of a voucher: an Innenumsatz under an Organschaft
     names, vat_ids = {}, {}
     for e in db.scalars(select(LegalEntity)).all():
@@ -3209,7 +3284,7 @@ def _ustva_entries(db: Session, period: str, start: date, end: date) -> list[dic
             FinanceDocument.document_date >= start, FinanceDocument.document_date <= end)
             .order_by(FinanceDocument.document_date, FinanceDocument.id)).all():
         sister = vat_ids.get("".join((doc.party_vat_id or "").split()).upper()) or names.get((doc.party_name or "").strip().casefold())
-        base = {"kind": "document", "entity_id": doc.entity_id, "no": doc.document_no or str(doc.id),
+        base = {"kind": "document", "entity_id": doc.entity_id, "no": doc.document_no or str(doc.id), "direction": doc.direction,
                 "ref": f"{doc.document_no or doc.id} {doc.party_name}", "internal": sister is not None, "to_entity": None}
         net, vat = float(doc.net or 0), float(doc.vat or 0)
         rc = (doc.tax_treatment or "standard") == "reverse_charge"
@@ -3238,10 +3313,21 @@ def _ustva_entries(db: Session, period: str, start: date, end: date) -> list[dic
                 grouped[box][1] += line_vat if box in _USTVA_TAXED else 0.0
             out.extend({**base, "box": box, "net": n, "tax": t} for box, (n, t) in grouped.items())
     package_entity = _datev_package_entities(db)
-    for ss in db.scalars(select(SupplierSettlement).where(SupplierSettlement.period == period, SupplierSettlement.status != "draft")
-                         .order_by(SupplierSettlement.id)).all():
+    settlements = db.scalars(select(SupplierSettlement).where(SupplierSettlement.period == period, SupplierSettlement.status != "draft")
+                             .order_by(SupplierSettlement.id)).all()
+    vouchers = _ustva_settlement_vouchers(db, settlements)
+    for ss in settlements:
         net = float(ss.invoice_amount or ss.total_amount or 0)
-        out.append({"kind": "supplier_settlement", "entity_id": _supplier_settlement_entity(db, ss, package_entity), "box": "66",
+        entity_id = _supplier_settlement_entity(db, ss, package_entity)
+        doc = vouchers.get(ss.id)
+        if doc is not None:  # the same subcontractor invoice: Kz 66 once, from the voucher (never also net × standard rate)
+            if replaced is not None:
+                replaced.append({"invoice_no": ss.invoice_no.strip(), "settlement": f"{ss.settle_no} {ss.supplier_name}",
+                                 "settlement_entity_id": entity_id, "settlement_tax_estimate": _r(net * std),
+                                 "voucher": f"{doc.document_no or doc.id} {doc.party_name}", "voucher_entity_id": doc.entity_id,
+                                 "voucher_date": doc.document_date.isoformat(), "voucher_tax": _r(float(doc.vat or 0))})
+            continue
+        out.append({"kind": "supplier_settlement", "entity_id": entity_id, "box": "66",
                     "net": net, "tax": _r(net * std), "no": ss.settle_no, "ref": f"{ss.settle_no} {ss.supplier_name}",
                     "internal": False, "to_entity": None})
     return out
@@ -3302,10 +3388,13 @@ def _ustva_totals(entries: list[dict], organschaft: bool) -> dict:
     }
 
 
+# warning kind → (record kind, voucher direction or None, label, tax label). Vouchers are split by direction: a receivable
+# commission statement carries output tax, a payable voucher input tax (or the § 13b tax, owed and deducted alike)
 _USTVA_UNASSIGNED = {
-    "invoice": ("账单未指定开票公司", "销项税"),
-    "document": ("凭证未指定所属公司", "进项税 / § 13b 税"),
-    "supplier_settlement": ("供应商结算单分不出公司", "进项税"),
+    "invoice": ("invoice", None, "账单未指定开票公司", "销项税"),
+    "document": ("document", "payable", "进项凭证未指定所属公司", "进项税 / § 13b 税"),
+    "document_receivable": ("document", "receivable", "应收佣金结算单未指定所属公司", "销项税"),
+    "supplier_settlement": ("supplier_settlement", None, "供应商结算单分不出公司", "进项税"),
 }
 
 
@@ -3313,8 +3402,9 @@ def _ustva_unassigned(entries: list[dict], included: bool, organschaft: bool) ->
     """The records without a company, per kind, with counts and amounts (never dropped silently).
     included: they are in the figures shown (the Organschaft's group total)."""
     out = []
-    for kind, (label, tax_label) in _USTVA_UNASSIGNED.items():
-        rows = [e for e in entries if e["kind"] == kind and e["entity_id"] is None and not (organschaft and e["internal"])]
+    for kind, (source, direction, label, tax_label) in _USTVA_UNASSIGNED.items():
+        rows = [e for e in entries if e["kind"] == source and (direction is None or e.get("direction") == direction)
+                and e["entity_id"] is None and not (organschaft and e["internal"])]
         if not rows:
             continue
         items = list(dict.fromkeys(e["ref"] for e in rows))
@@ -3356,11 +3446,18 @@ def ustva(period: str = Query(...),
     group_total = entity_id is None and multi  # only with an Organschaft
     scope = None if group_total else _datev_scope(db, entity_id)
     entity = scope["entity"] if scope else None
-    entries = _ustva_entries(db, period, start, end)
+    replaced: list[dict] = []  # supplier settlements whose invoice is recorded as a voucher: counted once, from the voucher
+    entries = _ustva_entries(db, period, start, end, replaced)
     owned = entries if group_total else [e for e in entries if _datev_owns(scope, e["entity_id"])]
     out = {"period": period, "scope": "group" if group_total else "entity" if entity else "all",
            "entity": _ustva_entity_brief(entity), "multi_entity": multi, "organschaft": organschaft,
            **_ustva_totals(owned, organschaft)}
+    pairs = [p for p in replaced if group_total or _datev_owns(scope, p["settlement_entity_id"])
+             or _datev_owns(scope, p["voucher_entity_id"])]
+    out["supplier_settlement_vouchers"] = pairs[:50]
+    if pairs:
+        kz66 = next(r for r in out["kennzahlen"] if r["kz"] == "Kz 66")
+        kz66["hint"] += f"；{len(pairs)} 张供应商结算单的发票已登记为凭证，只按凭证计一次（见下方说明）"
     holdings = [e for e in actives if "holding" in roles_of(e)]
     organtraeger = holdings[0] if len(holdings) == 1 else None
     out["organtraeger"] = _ustva_entity_brief(organtraeger) if organschaft else None
@@ -3380,16 +3477,35 @@ def ustva(period: str = Query(...),
         # voucher (§ 15 Abs. 1 Satz 1 Nr. 1 UStG) — never counted twice, so not before it is recorded
         received = [e for e in entries if e["kind"] == "invoice" and e["to_entity"] == entity.id and e["entity_id"] != entity.id
                     and abs(e["tax"]) > 0.005]
-        recorded = {(no or "").strip() for no in db.scalars(select(FinanceDocument.source_doc_no).where(
-            FinanceDocument.entity_id == entity.id, FinanceDocument.doc_type.in_(("supplier_invoice", "commission_invoice")),
-            FinanceDocument.status.in_(("recorded", "paid")))).all()}
-        missing = [e for e in received if e["no"] not in recorded]
+        recorded: dict[str, FinanceDocument] = {}  # original invoice no → this company's (first) voucher of it
+        for doc in db.scalars(select(FinanceDocument).where(
+                FinanceDocument.entity_id == entity.id, FinanceDocument.doc_type.in_(("supplier_invoice", "commission_invoice")),
+                FinanceDocument.status.in_(("recorded", "paid"))).order_by(FinanceDocument.id)).all():
+            recorded.setdefault((doc.source_doc_no or "").strip(), doc)
+        # an invoice cancelled by a storno and never recorded here needs nothing (not to be recorded any more)
+        missing = [e for e in received if not e["cancels_no"] and not e["cancelled"] and e["no"] not in recorded]
         if missing:
             warnings.append({"kind": "intercompany_unrecorded", "label": "姐妹公司开来的内部发票还没登记进项", "count": len(missing),
                              "net": _r(sum(e["net"] for e in missing)), "tax": _r(sum(e["tax"] for e in missing)),
                              "items": [e["ref"] for e in missing][:50],
                              "fix": "这些内部发票的增值税是本公司的进项税，但只有在本公司登记了「供应商进项账单」凭证（原始发票号 = 内部发票号）"
                                     "之后才计入 Kz 66（系统不自动计入，以免重复抵扣）。请在「财务中心 › 费用与票据」新建供应商进项账单并登记。"})
+        # a storno of an invoice this company recorded as a voucher: the voucher is corrected (更正凭证, linked to it) — a
+        # negative voucher cannot be recorded. Nothing to do when the original was never recorded here
+        stornos = [(e, recorded[e["cancels_no"]]) for e in received if e["cancels_no"] and e["cancels_no"] in recorded]
+        corrected = set(db.scalars(select(FinanceDocument.corrects_document_id).where(
+            FinanceDocument.corrects_document_id.in_(sorted({doc.id for _, doc in stornos})),
+            FinanceDocument.status != "cancelled")).all()) if stornos else set()
+        stornos = [(e, doc) for e, doc in stornos if doc.id not in corrected]
+        if stornos:
+            warnings.append({"kind": "intercompany_storno", "label": "姐妹公司冲销了内部发票，本公司的进项凭证要更正",
+                             "count": len(stornos), "net": _r(-sum(e["net"] for e, _ in stornos)),
+                             "tax": _r(-sum(e["tax"] for e, _ in stornos)), "tax_label": "原凭证里要冲减的进项税",
+                             "items": [f"{e['ref']}（冲销 {e['cancels_no']}）→ 凭证 {doc.document_no or doc.id}" for e, doc in stornos][:50],
+                             "fix": "开票的姐妹公司已用红字发票（Stornorechnung）冲销了这些内部发票，但本公司已把原发票登记为进项凭证，"
+                                    "Kz 66 里仍含原发票的进项税。不要新建负数凭证（凭证不能录负数）：请在「财务中心 › 费用与票据」打开箭头后的"
+                                    "原凭证，点「新建更正凭证」，备注写明红字发票号；有了更正凭证，这条提示就不再显示。凭证不能录负数，"
+                                    "要从 Kz 66 冲减的进项税请和税务师确认后在申报里手工减掉（需确认）。"})
     out["warnings"] = warnings
     who = (entity.short_name or entity.name) if entity else None
     if group_total:
@@ -3405,5 +3521,11 @@ def ustva(period: str = Query(...),
         scope_note = ""
     out["note"] = (USTVA_ESTIMATE + scope_note + "只含本系统开具的账单（按开票日期）、已登记的凭证（按凭证日期）和已开票的供应商结算，"
                    "不含其他收入与费用。")
+    if pairs:
+        listed = "；".join(f"结算单 {p['settlement']} = 凭证 {p['voucher']}（原始发票号 {p['invoice_no']}"
+                          + ("" if p["voucher_date"][:7] == period else f"，凭证日期 {p['voucher_date']}，在 {p['voucher_date'][:7]} 计入")
+                          + "）" for p in pairs[:10])
+        out["note"] += (f"同一张分包发票既在供应商结算单上、又登记成了凭证时，Kz 66 只按凭证（实际税额）计一次，结算单不再按标准税率估算：{listed}"
+                        + (f" 等 {len(pairs)} 张。" if len(pairs) > 10 else "。"))
     return out
 

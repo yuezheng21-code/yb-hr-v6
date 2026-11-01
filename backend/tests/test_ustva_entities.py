@@ -299,5 +299,100 @@ class UstvaSingleCompanyTests(UstvaFixture):
         self.assertEqual(out["kz66_input_tax"], round(38 + 19 + 19 + 15.2, 2))
 
 
+class UstvaNeverTwiceTests(UstvaFixture):
+    """A subcontractor invoice on a supplier settlement and recorded as a voucher counts once; a storno of an intercompany
+    invoice asks the receiver for a correction voucher (更正凭证), never for a negative voucher; unassigned vouchers keep
+    output tax (receivable commission statements) apart from input tax."""
+
+    def test_settlement_invoice_also_recorded_as_voucher_counts_once_with_the_real_vat(self):
+        # SS-1: Subunternehmer GmbH, invoice SUP-77, 100 € → 19 € estimated on A. The same invoice recorded as a voucher
+        # (another spelling of the supplier, the real amount 105 + 19.95): the voucher counts, the settlement is left out
+        doc = self.voucher("AP-A-SUB", self.a.id, " subunternehmer GMBH ", 105, source_no="SUP-77")
+        a = self.ustva(self.a.id)
+        self.assertEqual((a["kz66_documents"], a["kz66_supplier_settlements"], a["kz66_input_tax"]), (57.95, 0.0, 57.95))
+        self.assertEqual(a["payable"], round(247.0 - 57.95, 2))
+        self.assertEqual(a["counts"]["supplier_settlements"], 0)
+        pair = a["supplier_settlement_vouchers"]
+        self.assertEqual(len(pair), 1)
+        self.assertEqual((pair[0]["invoice_no"], pair[0]["settlement"], pair[0]["voucher"]),
+                         ("SUP-77", "SS-1 Subunternehmer GmbH", f"AP-A-SUB {doc.party_name}"))
+        self.assertEqual(pair[0]["voucher_tax"], 19.95)
+        self.assertIn("SS-1", a["note"])
+        self.assertIn("AP-A-SUB", a["note"])
+        self.assertIn("SUP-77", a["note"])
+        self.assertIn("只按凭证", self.row(a, "Kz 66")["hint"])
+
+    def test_settlement_stays_when_the_voucher_is_another_supplier_or_a_draft(self):
+        self.voucher("AP-A-X", self.a.id, "Fremdfirma GmbH", 100, source_no="SUP-77")  # same number, other supplier
+        draft = self.voucher("AP-A-D", self.a.id, "Subunternehmer GmbH", 100, source_no="SUP-77")
+        draft.status = "draft"
+        self.db.commit()
+        a = self.ustva(self.a.id)
+        self.assertEqual((a["kz66_documents"], a["kz66_supplier_settlements"]), (57.0, 19.0))
+        self.assertEqual(a["supplier_settlement_vouchers"], [])
+
+    def test_voucher_in_another_month_still_replaces_the_settlement(self):
+        doc = self.voucher("AP-A-NOV", self.a.id, "Subunternehmer GmbH", 100, source_no="SUP-77")
+        doc.document_date = date(2026, 11, 3)  # the invoice came in November: deducted there, not in October as well
+        self.db.commit()
+        a = self.ustva(self.a.id)
+        self.assertEqual((a["kz66_documents"], a["kz66_supplier_settlements"]), (38.0, 0.0))
+        self.assertEqual(a["supplier_settlement_vouchers"][0]["voucher_date"], "2026-11-03")
+        self.assertIn("2026-11", a["note"])
+        nov = F.ustva("2026-11", self.a.id, self.fin, self.db)
+        self.assertEqual(nov["kz66_documents"], 19.0)
+
+    def _storno_of_the_intercompany_invoice(self):
+        orig = self.db.query(Invoice).filter_by(invoice_no="YB-RE-2026-00003").one()
+        st = self.invoice("YB-RE-2026-00004", self.a.id, self.group_b, -300, kind="storno")
+        st.cancels_id = orig.id
+        orig.status = "cancelled"
+        self.db.commit()
+        return st
+
+    def test_intercompany_storno_asks_for_a_correction_voucher_not_a_negative_one(self):
+        recorded = self.voucher("AP-B-2", self.b.id, "Yuan Bo GmbH", 300, source_no="YB-RE-2026-00003", party_vat_id="DE111111111")
+        self._storno_of_the_intercompany_invoice()
+        b = self.ustva(self.b.id)
+        self.assertIsNone(self.warning(b, "intercompany_unrecorded"))  # a negative voucher cannot be recorded
+        hint = self.warning(b, "intercompany_storno")
+        self.assertIsNotNone(hint)
+        self.assertEqual((hint["count"], hint["net"], hint["tax"]), (1, 300.0, 57.0))
+        self.assertIn("YB-RE-2026-00004", hint["items"][0])
+        self.assertIn("AP-B-2", hint["items"][0])
+        self.assertIn("更正凭证", hint["fix"])
+        self.assertNotIn("原始发票号 = 内部发票号", hint["fix"])
+        # the correction voucher of AP-B-2 (a draft: vouchers take no negative amounts) clears it
+        self.db.add(FinanceDocument(document_no=None, entity_id=self.b.id, doc_type="supplier_invoice", direction="payable",
+                                    party_name="Yuan Bo GmbH", source_doc_no="YB-RE-2026-00003", document_date=DAY, status="draft",
+                                    corrects_document_id=recorded.id, notes="Storno YB-RE-2026-00004", net=0, vat=0, gross=0, lines="[]"))
+        self.db.commit()
+        b = self.ustva(self.b.id)
+        self.assertIsNone(self.warning(b, "intercompany_storno"))
+        self.assertIsNone(self.warning(b, "intercompany_unrecorded"))
+
+    def test_intercompany_invoice_cancelled_before_it_was_recorded_needs_nothing(self):
+        self._storno_of_the_intercompany_invoice()
+        b = self.ustva(self.b.id)
+        self.assertIsNone(self.warning(b, "intercompany_unrecorded"))
+        self.assertIsNone(self.warning(b, "intercompany_storno"))
+        self.assertEqual(b["kz66_input_tax"], 19.0)
+
+    def test_unassigned_vouchers_keep_output_tax_apart_from_input_tax(self):
+        self.voucher("AP-U-1", None, "Ohne Firma GmbH", 100)  # input tax 19
+        self.db.add(FinanceDocument(document_no="PS-U-1", entity_id=None, doc_type="commission_statement", direction="receivable",
+                                    party_name="Partner GmbH", source_doc_no="P-1", document_date=DAY, status="recorded",
+                                    net=100, vat=19, gross=119,
+                                    lines='[{"description": "Provision", "amount": 100, "vat": 19, "vat_rate": 19}]'))
+        self.db.commit()
+        a = self.ustva(self.a.id)
+        payable, receivable = self.warning(a, "document"), self.warning(a, "document_receivable")
+        self.assertEqual((payable["count"], payable["net"], payable["tax"]), (1, 100.0, 19.0))
+        self.assertIn("进项税", payable["tax_label"])
+        self.assertEqual(payable["items"], ["AP-U-1 Ohne Firma GmbH"])
+        self.assertEqual((receivable["count"], receivable["net"], receivable["tax"], receivable["tax_label"]), (1, 100.0, 19.0, "销项税"))
+        self.assertEqual(receivable["items"], ["PS-U-1 Partner GmbH"])
+
+
 if __name__ == "__main__":
     unittest.main()

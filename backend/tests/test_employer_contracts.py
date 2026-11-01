@@ -90,12 +90,13 @@ class EmployerFixture(unittest.TestCase):
         return PR.create_contract(emp.id, body, self.admin, self.db)
 
     def switch_employer(self, emp=None):
-        """Yuan Bo contract from 01.01.2026; on 01.11. a new contract with Rental 579 from 16.11. is signed."""
+        """Yuan Bo contract from 01.01.2026; on 01.11. a new contract with Rental 579 from 16.11. is signed (same rate: a new
+        rate needs a salary approval, also with another employer)."""
         emp = emp or self.worker
         self.on(date(2026, 1, 1))
         a = self.contract(emp, date(2026, 1, 1), emp.hourly_rate)
         self.on(date(2026, 11, 1))
-        b = self.contract(emp, SWITCH, 15.0, self.r579.id)
+        b = self.contract(emp, SWITCH, emp.hourly_rate, self.r579.id)
         return a, b
 
     def ts(self, emp, day, hours=8.0, rate=15.0, package_id=None):
