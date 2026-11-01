@@ -1,19 +1,27 @@
 """客户仓 WMS: the WMS deployments at client warehouses, who may enter them, and one-click sign-on."""
 from __future__ import annotations
 
+import base64
+import json
+import os
 import re
+import secrets
+from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.middleware.auth import get_current_user
+from backend.models.audit_log import AuditLog
+from backend.models.operation import IngestSource
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.models.wms_link import WmsInstance, WmsUserLink
+from backend.routers.operations import _hash_key, _new_key, _scopes_str
 from backend.services.wms_sso import access_for, encrypt_secret, launch_url, revoke
 
 router = APIRouter(prefix="/api/v1/wms", tags=["client warehouse WMS"])
@@ -135,6 +143,65 @@ def set_access(inst_id: int, user_id: int, body: LinkIn, user: User = Depends(ge
     if role is None and inst.active:
         revoke(inst, target.id)  # access taken away: end it in that WMS now
     return {"user_id": target.id, "wms_role": role}
+
+
+PAIRING_SCOPES = ["ops:write", "containers:write"]
+
+
+def _hr_url(request: Optional[Request]) -> str:
+    """The address the WMS will call back: PUBLIC_URL / APP_URL, else the address this request came in on."""
+    url = (os.environ.get("PUBLIC_URL") or os.environ.get("APP_URL") or "").strip()
+    if not url and request is not None:
+        url = str(request.base_url)
+        proto = request.headers.get("x-forwarded-proto", "")
+        if proto == "https" and url.startswith("http://"):  # behind the platform's TLS proxy
+            url = "https://" + url[len("http://"):]
+    url = url.strip().rstrip("/")
+    if not (re.match(r"^https://[^\s/]+", url) or url.startswith("http://localhost")):
+        raise HTTPException(422, "无法确定本系统的对外地址（须为 https://…）：请在服务器环境变量 PUBLIC_URL 里填写本系统的网址，再生成对接码")
+    return url
+
+
+def _pairing_source(db: Session, inst: WmsInstance) -> IngestSource:
+    """The ingest source this WMS pushes with: one per instance, named after it, bound to its warehouse."""
+    name = f"WMS · {inst.name}"[:100]
+    src = db.scalar(select(IngestSource).where(IngestSource.name == name))
+    if src is None:
+        src = IngestSource(name=name, system="generic", key_prefix="", key_hash="", total_received=0)
+        db.add(src)
+    src.system, src.default_warehouse, src.default_client = "generic", inst.warehouse_code, None
+    src.scopes, src.enabled, src.auto_confirm = _scopes_str(PAIRING_SCOPES), True, False
+    return src
+
+
+@router.post("/instances/{inst_id}/pairing-code")
+def pairing_code(inst_id: int, request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """对接码: everything the WMS needs to talk to HR (address, warehouse, a fresh ingest key and a fresh
+    single-sign-on secret) in one string the WMS admin pastes once. Each call rotates both secrets;
+    the code is returned once and never stored."""
+    _admin(user)
+    inst = db.get(WmsInstance, inst_id)
+    if inst is None:
+        raise HTTPException(404, "不存在")
+    if not inst.warehouse_code:
+        raise HTTPException(422, "这个 WMS 还没有对应的本系统仓库：请先点「设置」填写仓库代码，作业记录才知道落到哪个仓库")
+    hr_url = _hr_url(request)
+    src = _pairing_source(db, inst)
+    key = _new_key()
+    src.key_prefix, src.key_hash = key[:10], _hash_key(key)
+    sso_secret = secrets.token_urlsafe(48)
+    inst.secret_cipher = encrypt_secret(sso_secret)
+    issued_at = datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+    payload = {"v": 1, "hr_url": hr_url, "tenant_slug": inst.tenant_slug, "warehouse_code": inst.warehouse_code,
+               "instance_name": inst.name, "ingest_key": key, "sso_secret": sso_secret, "issued_at": issued_at}
+    code = base64.urlsafe_b64encode(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()).decode()
+    db.flush()
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="wms_pairing_code",
+                    target_table="wms_instances", target_id=str(inst.id),
+                    detail=f"{inst.name}: 生成对接码（仓库 {inst.warehouse_code}，接入源 #{src.id} 密钥前缀 {src.key_prefix}，单点登录密钥已更换）"[:1000]))
+    db.commit()
+    return {"code": code, "hr_url": hr_url, "warehouse_code": inst.warehouse_code, "source_id": src.id, "issued_at": issued_at,
+            "note": "对接码只显示这一次。旧的推送密钥和单点登录密钥已失效，WMS 那边要重新粘贴。"}
 
 
 class LaunchIn(BaseModel):

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Boxes, MonitorSmartphone, Store, Settings2, Users } from 'lucide-react';
+import { Boxes, Link2, MonitorSmartphone, Store, Settings2, Users } from 'lucide-react';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Modal } from '../components/Modal.jsx';
@@ -16,6 +16,20 @@ export default function WmsLinks({ token, user }) {
   const [list, setList] = useState(null);
   const [form, setForm] = useState(null);
   const [people, setPeople] = useState(null);
+  const [pair, setPair] = useState(null); // { inst, data } after 生成对接码 — shown once
+
+  const genPair = async inst => {
+    if (!inst.warehouse_code) { toast('请先点「设置」填写该 WMS 对应的本系统仓库代码，再生成对接码', 'err'); return; }
+    if (!window.confirm(`给「${inst.name}」生成新的对接码？\n生成新码会让旧的密钥失效，WMS 那边要重新粘贴。`)) return;
+    try {
+      const data = await api(`/api/v1/wms/instances/${inst.id}/pairing-code`, { method: 'POST', token });
+      setPair({ inst, data });
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const copyPair = async () => {
+    try { await navigator.clipboard.writeText(pair.data.code); toast('已复制，去 WMS 粘贴', 'ok'); }
+    catch { toast('浏览器不允许自动复制：请在框里全选后按 Ctrl+C', 'err'); }
+  };
 
   const load = () => api('/api/v1/wms/instances', { token }).then(setList).catch(e => toast(e.message, 'err'));
   useEffect(() => { load(); }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -73,6 +87,7 @@ export default function WmsLinks({ token, user }) {
             <div className="wl-h">
               <div><b>{inst.name}</b><span className="tm">{inst.warehouse_code || '全部仓库'}{inst.my_role ? ` · ${ROLE_LABEL[inst.my_role]}` : ''}{inst.active ? '' : ' · 已停用'}</span></div>
               {isAdmin && <div className="wl-tools">
+                <button className="mz-btn mz-btn-s" title="生成对接码：让这个 WMS 一键连上本系统" onClick={() => genPair(inst)}><Link2 size={14} /> 生成对接码</button>
                 <button className="mz-btn mz-btn-s" title="谁能进入" onClick={() => openPeople(inst)}><Users size={14} /></button>
                 <button className="mz-btn mz-btn-s" title="设置" onClick={() => setForm({ ...EMPTY, ...inst, warehouse_code: inst.warehouse_code || '', notes: inst.notes || '', secret: '' })}><Settings2 size={14} /></button>
               </div>}
@@ -105,6 +120,21 @@ export default function WmsLinks({ token, user }) {
             <input type="checkbox" checked={form.active} onChange={e => setForm(v => ({ ...v, active: e.target.checked }))} /> 启用
           </label>
           <div className="mz-hint">默认规则：管理员、仓库经理、运营总监、区域经理 → WMS 管理员；组长、工人 → 作业员（只限该仓库）。客户账号需要在「谁能进入」里单独开通并填写客户代码。</div>
+        </div>
+      </Modal>}
+
+      {pair && <Modal title={`对接码 · ${pair.inst.name}`} onClose={() => setPair(null)}
+        footer={<><button className="mz-btn" onClick={() => setPair(null)}>关闭</button><button className="mz-btn mz-btn-primary" onClick={copyPair}>复制</button></>}>
+        <div style={{ display: 'grid', gap: 12 }}>
+          <div className="mz-hint">这串码里有：本系统地址 <b>{pair.data.hr_url}</b>、仓库 <b>{pair.data.warehouse_code}</b>、一把新的推送密钥和一把新的单点登录密钥。<b>只显示这一次</b>，关掉就看不到了。</div>
+          <div className="mz-field"><label>对接码（点「复制」，或在框里全选后 Ctrl+C）</label>
+            <textarea className="mz-input" readOnly rows={6} value={pair.data.code} onFocus={e => e.target.select()} style={{ fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-all' }} /></div>
+          <ol style={{ margin: 0, paddingLeft: 20, lineHeight: 1.8 }}>
+            <li>打开该 WMS → 系统设置 → <b>对接 HR 系统</b></li>
+            <li>把对接码粘贴进去，点「<b>连接</b>」（WMS 会立刻试连一次，成功会显示「已连接」）</li>
+            <li>回到这里点「<b>谁能进入</b>」确认哪些人可以进这个 WMS</li>
+          </ol>
+          <div className="mz-hint" style={{ color: 'var(--warn)' }}>注意：生成新码会让旧的密钥失效（WMS 那边要重新粘贴）。</div>
         </div>
       </Modal>}
 

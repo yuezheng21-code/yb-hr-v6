@@ -35,7 +35,7 @@
 
 ## 二、AI 供应商：Gemini 免费额度 / Claude
 
-助手（每个流程页的「✦ 问助手」）和界面翻译共用一个供应商设置，只在运行环境变量里配置（Railway › 服务 › Variables），不进数据库：
+助手（每个流程页的「✦ 问助手」）和界面翻译共用一个供应商设置。现在有两种配置方式：**管理员在系统设置里粘贴密钥**（推荐，见下一节），或沿用运行环境变量（Railway › 服务 › Variables）：
 
 | 变量 | 作用 |
 |---|---|
@@ -52,6 +52,41 @@
 
 **助手新增技能「翻译（中 / 英 / 德 / 阿）」**：把任何文字粘进去，输出另外三种语言，术语（AÜG、MiLoG、Zeitkonto、SKU…）不变。规则模式下提示需要配置供应商。
 
+### 在系统设置里填密钥（不用进 Railway）
+
+行政 › **系统设置** 最上面的「智能体模型（AI）」卡片，一行一个供应商。管理员只需三步：
+
+1. 到供应商网站申请密钥（下表「去哪申请」）。
+2. 把密钥粘到对应行的「密钥」框，需要时填「模型」，点 **保存**。
+3. 点 **测试连接**（几秒内显示 ✓ 用时 · 模型 或 ✗ 原因），再点 **设为当前**。保存后立刻生效，不用重新部署。
+
+| 供应商 | 去哪申请 | 免费额度 | 默认模型 |
+|---|---|---|---|
+| Google Gemini | aistudio.google.com → Get API key | 有 | gemini-2.5-flash |
+| Anthropic Claude | console.anthropic.com → API Keys | 按量付费 | claude-opus-5-5 |
+| OpenAI ChatGPT | platform.openai.com → API keys | 按量付费 | gpt-4o-mini |
+| DeepSeek 深度求索 | platform.deepseek.com | 便宜（按量） | deepseek-chat |
+| 阿里云 通义千问 | 阿里云百炼 bailian.console.aliyun.com → API-KEY | 新账号有 | qwen-plus |
+| 字节 豆包（火山方舟） | console.volcengine.com/ark → API Key | 按量付费 | 必填：方舟里的模型 ID 或接入点 ep-… |
+| 腾讯 混元 | console.cloud.tencent.com/hunyuan → API Key | hunyuan-lite 免费 | hunyuan-turbos-latest |
+| NVIDIA NIM | build.nvidia.com → Get API Key | 有免费调用额度 | meta/llama-3.3-70b-instruct |
+| 其他 OpenAI 兼容接口 | Groq、Moonshot/Kimi、智谱、Ollama 等 | 看服务商 | 必填：接口地址 base_url（https://…）和模型 |
+
+除 Gemini 和 Claude 外，其余都走 OpenAI 兼容的 `/chat/completions` 接口；「高级」里可以改接口地址（例如公司内网的代理）。
+
+**安全**
+- 密钥加密保存（Fernet，密钥由服务器密钥派生，和邮箱密码同一机制），数据库里看不到明文。
+- 任何接口都不会把密钥传回浏览器：保存后只显示「已保存 ····末 4 位」。
+- 保存、测试、设为当前、清除都写审计日志（只记末 4 位，不记密钥）。
+- 只有 admin 角色能看到和修改这个卡片。
+
+**优先级**：后台设置里「设为当前」的供应商 > 运行环境变量（ASSISTANT_PROVIDER / GEMINI_API_KEY / ANTHROPIC_API_KEY 等）> 规则模式。
+已经在 Railway 设过变量的，不动也能继续用；在后台设置里「设为当前」后，就改用后台的密钥。「清除密钥」后退回环境变量；两边都没有就是规则模式。
+
+**WMS**：仓库系统是独立部署，仓库后台 › **系统设置** 里有同样的「智能体模型（AI）」卡片，密钥单独填（两个系统的数据库是分开的）。
+- WMS 的卡片在 仓库后台 › 系统设置 › 智能体模型（AI）（接口 `/api/v2/ai/admin`，只有 admin 能看到），操作完全一样：粘贴密钥 → 保存 → 测试连接 → 设为当前；密钥用 WMS_ENCRYPTION_KEY 加密保存，整个仓库系统共用（不按仓库分）。
+- 两个系统各存各的密钥（分开部署、分开的数据库）：HR 里填过的不会自动到 WMS，WMS 里也要再填一次；同一个供应商的密钥可以两边都用。
+
 ---
 
 ## 三、一个登录入口
@@ -61,8 +96,8 @@
 ---
 
 ## 四、管理员清单
-1. Railway 设 `GEMINI_API_KEY`（免费）或 `ANTHROPIC_API_KEY`，重新部署。
+1. 行政 › 系统设置 › 智能体模型（AI）：粘贴密钥 → 保存 → 测试连接 → 设为当前（Gemini 免费额度就够起步）。不用进 Railway；已有环境变量的可以不动。
 2. 行政 › 界面翻译 › 翻译缺失（英 / 德 / 阿）；额度用完就等几分钟再点，直到「已齐」。
 3. 请懂英语 / 德语 / 阿拉伯语的同事各花半小时按出现次数核对前 200 条。
 4. 每次发版后再点一次「翻译缺失」（新页面的文字）。
-5. WMS 服务同样设密钥；仓库后台 › 系统设置 › 界面翻译 里点「翻译缺失」。
+5. WMS 服务在仓库后台 › 系统设置 › 智能体模型（AI）里同样填一次密钥；再到 系统设置 › 界面翻译 里点「翻译缺失」。

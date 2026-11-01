@@ -868,3 +868,25 @@ class SsoNonce(Base):
     __tablename__ = "wms_sso_nonces"
     jti: Mapped[str] = mapped_column(String(64), primary_key=True)
     used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+# ── 智能体模型（AI）密钥: one row per provider the admin configured in 系统设置 › 智能体模型 ─────────
+# Deployment-wide on purpose (no tenant_id): the model keys belong to the company running this WMS,
+# not to one warehouse. The key is Fernet-encrypted with WMS_ENCRYPTION_KEY, only the last 4 characters
+# stay readable as a hint and the API never returns the key. `active` marks the one provider in use.
+
+class WmsAiProviderConfig(Base):
+    __tablename__ = "wms_ai_provider_configs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    provider: Mapped[str] = mapped_column(String(20), nullable=False, unique=True)   # key of ai_provider.PROVIDERS
+    model: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)          # empty → provider default
+    base_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)      # empty → provider default
+    key_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)              # Fernet, never returned
+    key_hint: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)        # last 4 characters
+    active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    last_test_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_test_ok: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    last_test_note: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)

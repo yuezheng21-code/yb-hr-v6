@@ -100,19 +100,65 @@
     main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">账号</h2>${act('新建账号', SYS.newUser, 'primary')}</div>
     ${table(users, [['username', '用户名'], ['display_name', '姓名'], ['role', '角色'], ['employee_no', '工号'], ['client_code', '客户'], [u => u.active ? badge('启用', {x: 'ok'}) : badge('停用', {x: 'mute'}), '状态'],
       [u => act(u.active ? '停用' : '启用', async () => { if (await run(() => put(`/api/v2/users/${u.id}/active`, {active: !u.active}), '已更新')) SYS.settings(); }, u.active ? 'danger' : ''), '']])}</div>
-    <div class="card"><h2>上游 ERP 连接</h2><p class="muted">ERP 下发作业指令用 X-API-Key；仓库作业事件通过同步队列回传 ERP。</p><div class="row" id="erpF"><label>ERP 仓库编码<input name="warehouse_code"></label><label>API Key（至少 20 位，加密保存）<input name="api_key" type="password"></label></div>${act('保存 ERP 连接', async () => { await run(() => put('/api/v1/settings/erp', form('#erpF')), '已保存'); })}
-    <h3>同步队列（最近）</h3>${table(sync.slice(0, 200), [['operation_id', '事件'], [r => badge(r.state, {x: r.state === 'sent' ? 'ok' : r.state === 'blocked' ? 'bad' : 'warn'}), '状态'], ['attempts', '次数'], ['last_error', '错误'], [r => dt(r.sent_at), '发送'], [r => r.state !== 'sent' ? act('重试', async () => { if (await run(() => post(`/api/v1/erp-sync/${r.id}/retry`), '已重新排队')) SYS.settings(); }) : '', '']], {empty: '队列为空'})}</div>
+    <div class="card">${(hr => `<div class="bar"><h2 class="grow" style="margin:0">对接 HR 系统</h2>${hr.error ? badge('读取失败', {x: 'bad'}) : hr.linked ? badge('已连接', {x: 'ok'}) : badge('未连接', {x: 'warn'})}</div>
+    <p class="muted">${hr.error ? esc(hr.error) : hr.linked ? `已连接 <b>${esc(hr.hr_url)}</b> · 仓库 <b>${esc(hr.warehouse_code)}</b> · 连接于 ${dt(hr.linked_at)}` : (hr.env_fallback && (hr.env_fallback.ingest || hr.env_fallback.sso) ? '未连接（现在用的是服务器环境变量里的旧配置；粘贴对接码后以对接码为准）' : '未连接：作业记录不会回传 HR，也不能用集团账号登录这个仓库')}</p>
+    <p class="muted">三步：① 在 HR → 客户仓 WMS → 点这个仓库的「生成对接码」 ② 把对接码粘贴到下面的框里 ③ 点「连接」。连上后作业记录自动回传 HR，HR 的账号可以一键进入这里。</p>
+    <label>粘贴 HR 生成的对接码<textarea id="hrCode" rows="3" style="width:100%;font-family:monospace;font-size:12px" placeholder="eyJ2IjoxLC…（整串粘贴）"></textarea></label>
+    <div class="bar" style="margin-top:8px">${act('连接', async () => { const code = $('#hrCode').value.trim(); if (!code) return W.toast('请先把 HR 生成的对接码粘贴进来', false); const r = await run(() => put('/api/v1/settings/hr-link', {code})); if (!r) return; if (r.ping && r.ping.ok) W.toast('已连接 HR，密钥验证通过', true); else W.toast('已保存，但 HR 没有确认：' + ((r.ping && r.ping.error) || '未知原因') + '。检查 HR 地址能否访问，或在 HR 里重新生成对接码', false); SYS.settings(); }, 'primary')}${hr.linked ? act('断开', async () => { if (!confirm('断开后作业记录不再回传 HR，集团账号也进不来这个仓库。继续？')) return; if (await run(() => W.api('/api/v1/settings/hr-link', {method: 'DELETE'}), '已断开')) SYS.settings(); }, 'danger') : ''}</div>
+    <details style="margin-top:10px"><summary class="muted">手动填写（旧方式）</summary><p class="muted">没有对接码时也可以手填：HR「作业记录 → WMS 接入」里接入源的 API Key 和本仓库在 HR 的仓库代码；推送地址取服务器环境变量 ERP_INGEST_URL。</p><div class="row" id="erpF"><label>HR 仓库代码<input name="warehouse_code" value="${esc(hr.warehouse_code || '')}"></label><label>API Key（至少 20 位，加密保存）<input name="api_key" type="password"></label></div>${act('保存 ERP 连接', async () => { if (await run(() => put('/api/v1/settings/erp', form('#erpF')), '已保存')) SYS.settings(); })}</details>
+    <h3>同步队列（最近）${hr.outbox ? `<span class="muted" style="font-weight:normal;margin-left:8px">待发 ${hr.outbox.pending} · 卡住 ${hr.outbox.blocked}${hr.outbox.sent_last ? ' · 最近发送 ' + dt(hr.outbox.sent_last) : ''}</span>` : ''}</h3>`)(await get('/api/v1/settings/hr-link').catch(e => ({error: e.message})))}${table(sync.slice(0, 200), [['operation_id', '事件'], [r => badge(r.state, {x: r.state === 'sent' ? 'ok' : r.state === 'blocked' ? 'bad' : 'warn'}), '状态'], ['attempts', '次数'], ['last_error', '错误'], [r => dt(r.sent_at), '发送'], [r => r.state !== 'sent' ? act('重试', async () => { if (await run(() => post(`/api/v1/erp-sync/${r.id}/retry`), '已重新排队')) SYS.settings(); }) : '', '']], {empty: '队列为空'})}</div>
     <div class="card"><h2>全量演示数据 + 功能自检</h2><p class="muted">按真实业务流程走一遍全部功能（入库、上架、各类订单、实时面单、交接、拦截、缺货、退货、换标、盘点、快拆、月台、开放 API、标签、计费、监控），并把各状态的数据留在系统里供演示和培训。全部数据属于客户 DEMO-EC / DEMO-TL、DEMO- 库位和 demo.* 账号，不影响真实客户、报价和库存；可重复执行。约需 10–60 秒。</p>
     ${act('灌入全量演示数据并自检', SYS.demoFull, 'primary')} ${act('仅旧版练习数据', () => run(() => post('/api/v1/admin/demo-data'), '已添加'))}<div id="demoOut"></div></div>
+    <div class="card" id="aiCard"><h2>智能体模型（AI）</h2><div class="empty">加载中…</div></div>
     <div class="card" id="i18nCard"><h2>界面翻译</h2><div class="empty">加载中…</div></div>`;
+    SYS.aiCard();
     SYS.i18nCard();
+  };
+  /* ── 智能体模型（AI）：管理员在这里粘贴模型密钥（加密保存，只显示末 4 位），保存后立刻生效，不用进 Railway。
+     一行一个供应商：密钥 / 模型 / 接口地址（高级）→ 保存 → 测试连接 → 设为当前；问助手和界面翻译都用「当前」这一个。 ── */
+  SYS.aiCard = async () => {
+    const box = $('#aiCard'); if (!box) return;
+    let ov; try { ov = await get('/api/v2/ai/admin'); } catch (e) { box.innerHTML = `<h2>智能体模型（AI）</h2><p class="badge bad">${esc(e.message)}</p>`; return; }
+    const A = '/api/v2/ai/admin/';
+    const tag = (t, cls) => `<span class="badge ${cls || ''}">${esc(t)}</span>`;
+    const res = ov.resolved || {};
+    const src = {db: '来自下面的设置', env: '来自服务器环境变量（Railway › Variables）'};
+    const val = (cls, k) => { const el = $(`.${cls}[data-p="${k}"]`); return el ? el.value.trim() : ''; };
+    const dirty = p => !!val('aiKey', p.key) || val('aiModel', p.key) !== (p.model || '') || val('aiBase', p.key) !== (p.base_url_saved || '');
+    const body = p => { const b = {model: val('aiModel', p.key), base_url: val('aiBase', p.key)}; const k = val('aiKey', p.key); if (k) b.api_key = k; return b; };
+    const save = (p, extra, msg) => run(() => put(A + p.key, Object.assign(body(p), extra || {})), msg || '已保存');
+    const out = (p, html) => { const el = $('#aiTest-' + p.key); if (el) el.innerHTML = html; };
+    const test = async (p) => {
+      if (dirty(p) && !(await save(p))) return;
+      out(p, '<span class="muted">正在连接，几秒钟…</span>');
+      let r; try { r = await post(A + p.key + '/test'); } catch (e) { out(p, tag('✗ ' + e.message, 'bad')); return; }
+      W.toast(r.ok ? `连接成功（${(r.latency_ms / 1000).toFixed(1)} 秒 · ${r.model}），可以点「设为当前」` : '连接失败：' + r.error, r.ok);
+      SYS.aiCard();
+    };
+    const lastTest = p => p.last_test_at == null ? '<span class="muted">还没测过</span>' : (p.last_test_ok ? tag('✓ ' + (p.last_test_note || '通过'), 'ok') : tag('✗ ' + (p.last_test_note || '失败'), 'bad')) + `<div class="muted" style="font-size:11px">${dt(p.last_test_at)}</div>`;
+    const state = p => p.active ? tag('✓ 当前', 'ok') : p.configured ? tag('已保存密钥', 'info') : p.env_key ? tag('环境变量有密钥', 'info') : tag('未填', 'mute');
+    box.innerHTML = `<div class="bar"><h2 class="grow" style="margin:0">智能体模型（AI）</h2>${res.provider ? tag('模型模式', 'ok') : tag('规则模式', 'warn')}</div>
+    <p class="muted">${res.provider ? `当前生效：<b>${esc(res.label)}</b> · 模型 <b>${esc(res.model || '')}</b> · ${src[res.source] || ''}。问助手和「界面翻译 › 翻译缺失」都用它。` : `${esc(res.reason || '没有可用的模型密钥')}。没有密钥时问助手只按流程说明回答，界面翻译不能用 AI 补齐。`}</p>
+    <p class="muted">三步：① 到供应商网站申请密钥（每行「说明」里有网址；Google Gemini 有免费额度，够起步） ② 把密钥粘到那一行的「密钥」框，需要时填「模型」，点「保存」 ③ 点「测试连接」，看到 ✓ 后点「设为当前」。保存后立刻生效，不用重新部署，也不用进 Railway；密钥加密保存，页面只显示末 4 位。</p>
+    ${table(ov.providers, [
+      [p => `<b data-no-i18n>${esc(p.label)}</b> ${p.free ? tag('有免费额度', 'ok') : tag('按量付费', '')}<div class="muted" style="font-size:12px;max-width:260px">${esc(p.help || '')}</div>`, '供应商 / 说明'],
+      [p => `<input type="password" class="aiKey" data-p="${p.key}" autocomplete="new-password" style="min-width:200px" placeholder="${esc(p.configured ? `已保存 ····${p.key_hint}（粘贴新密钥可替换）` : p.env_key ? '环境变量里已有密钥；粘到这里会优先用这里的' : '粘贴密钥')}">`, '密钥'],
+      [p => `<input class="aiModel" data-p="${p.key}" value="${esc(p.model || '')}" style="min-width:170px" placeholder="${esc(p.needs_model ? '必填：模型 ID' : '默认 ' + p.default_model)}">`
+        + (p.key === 'custom' ? `<input class="aiBase" data-p="${p.key}" value="${esc(p.base_url_saved || '')}" style="min-width:170px;margin-top:4px" placeholder="必填：接口地址 https://…/v1">`
+          : `<details style="margin-top:4px"><summary class="muted" style="font-size:12px;cursor:pointer">高级：接口地址</summary><input class="aiBase" data-p="${p.key}" value="${esc(p.base_url_saved || '')}" style="min-width:170px;margin-top:4px" placeholder="${esc('默认 ' + p.base_url)}"></details>`), '模型'],
+      [p => state(p) + `<div id="aiTest-${p.key}" style="margin-top:4px">${lastTest(p)}</div>`, '状态 / 最近测试'],
+      [p => act('保存', async () => { if (await save(p)) SYS.aiCard(); })
+        + act('测试连接', () => test(p))
+        + (p.active ? act('取消当前', async () => { if (await save(p, {active: false}, '已取消，回到自动选择')) SYS.aiCard(); })
+          : act('设为当前', async () => { if (await save(p, {active: true}, '已设为当前：问助手和界面翻译现在用 ' + p.label)) SYS.aiCard(); }, 'primary'))
+        + (p.configured ? act('清除密钥', async () => { if (!confirm('清除 ' + p.label + ' 的密钥？清除后退回服务器环境变量；两边都没有就是规则模式。')) return; if (await run(() => W.api(A + p.key, {method: 'DELETE'}), '已清除')) SYS.aiCard(); }, 'danger') : ''), '']], {empty: '没有可用的供应商'})}`;
   };
   /* ── 界面翻译：中文是源语言；顶栏切语言后页面实时替换；没翻译的报回来，管理员在这里用 AI 批量翻译并核对 ── */
   SYS.i18nCard = async () => {
     const box = $('#i18nCard'); if (!box) return;
     let st; try { st = await get('/api/v2/i18n/admin/stats'); } catch (e) { box.innerHTML = `<h2>界面翻译</h2><p class="badge bad">${esc(e.message)}</p>`; return; }
     const langs = [['en', 'English'], ['de', 'Deutsch'], ['ar', 'العربية'], ['pl', 'Polski'], ['tr', 'Türkçe']];
-    box.innerHTML = `<div class="bar"><h2 class="grow" style="margin:0">界面翻译</h2><span class="muted">${st.provider ? `AI：${esc(st.provider)} · ${esc(st.model)}` : esc(st.provider_reason)}</span></div>
+    box.innerHTML = `<div class="bar"><h2 class="grow" style="margin:0">界面翻译</h2><span class="muted">${st.provider ? `AI：${esc(st.provider_label || st.provider)} · ${esc(st.model)}` : esc(st.provider_reason)}</span></div>
     <p class="muted">顶栏切换语言后，页面上的中文按词典实时替换（内置菜单和常用词），没翻译的自动报回到这里。点「翻译缺失」用 AI 补齐（Gemini 免费额度用完会停下，稍后再点），再按语言抽查修正。</p>
     <div class="metrics">${langs.map(([l, n]) => `<div class="metric"><span>${n}</span><b>${st.languages[l].translated + st.languages[l].core}<small class="muted" style="font-size:12px;margin-left:6px">缺 ${st.languages[l].missing}</small></b></div>`).join('')}</div>
     <div class="bar">${act('翻译缺失（英 / 德 / 阿）', () => SYS.i18nTranslate(['en', 'de', 'ar']), 'primary')}<select id="i18nLang">${langs.map(([l, n]) => `<option value="${l}">${n}</option>`).join('')}</select><input id="i18nQ" placeholder="搜中文或译文">${act('查看 / 修改', SYS.i18nList)}${act('导出 JSON', () => W.download('/api/v2/i18n/admin/export?lang=' + $('#i18nLang').value, 'ui_' + $('#i18nLang').value + '.json'))}</div>

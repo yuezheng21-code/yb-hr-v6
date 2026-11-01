@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import csv
 import hashlib
 import hmac
@@ -25,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from passlib.context import CryptContext
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import (BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, Text,
-                        UniqueConstraint, create_engine, inspect, or_, select, text, true, update)
+                        UniqueConstraint, create_engine, func, inspect, or_, select, text, true, update)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -87,6 +88,11 @@ class Tenant(Base):
     erp_warehouse_code: Mapped[str] = mapped_column(String(80), default="")
     erp_client_code: Mapped[str] = mapped_column(String(100), default="")
     erp_key_ciphertext: Mapped[str] = mapped_column(Text, default="")
+    # 对接 HR 系统 (pairing code pasted in 系统设置): the HR address this warehouse pushes to and the
+    # single-sign-on secret shared with it. Empty → the deployment-wide env values still apply.
+    hr_url: Mapped[str] = mapped_column(String(300), default="")
+    hr_sso_secret_ciphertext: Mapped[str] = mapped_column(Text, default="")
+    hr_linked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -609,6 +615,11 @@ class IntegrationIn(BaseModel):
     warehouse_code: str = Field(min_length=1, max_length=80)
 
 
+class HrLinkIn(BaseModel):
+    """对接码 generated in HR (客户仓 WMS → 生成对接码): base64url JSON, pasted once."""
+    code: str = Field(min_length=20, max_length=20000)
+
+
 class TaskIn(BaseModel):
     external_ref: str = Field(min_length=1, max_length=160)
     client_code: str = Field(default="", max_length=100)
@@ -843,6 +854,81 @@ def decrypt_key(value: str) -> str:
         raise RuntimeError("ERP API key cannot be decrypted; check WMS_ENCRYPTION_KEY")
 
 
+# ── 对接 HR 系统: per-warehouse values pasted from the pairing code, env values as the fallback ──
+def _valid_hr_url(url: str) -> bool:
+    return url.startswith("https://") or url.startswith("http://localhost")
+
+
+def hr_base_url(tenant: Optional["Tenant"]) -> str:
+    """HR address for this warehouse: pasted with the pairing code, else WMS_HR_URL (older deployments)."""
+    return (tenant.hr_url if tenant and tenant.hr_url else WMS_HR_URL).rstrip("/")
+
+
+def hr_ingest_url(tenant: Optional["Tenant"]) -> str:
+    """Where this warehouse's work events go: the paired HR, else ERP_INGEST_URL (older deployments)."""
+    if tenant and tenant.hr_url:
+        return tenant.hr_url.rstrip("/") + "/api/v1/ext/operations"
+    return ERP_INGEST_URL
+
+
+def decode_pairing_code(code: str) -> dict:
+    """base64url(JSON) from HR → checked dict; every problem is a 422 the admin can act on."""
+    raw = "".join(str(code or "").split())
+    try:
+        data = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode())
+    except Exception:
+        raise HTTPException(422, "对接码不完整或被改动过：请回到 HR → 客户仓 WMS，点「生成对接码」重新复制整串")
+    if not isinstance(data, dict) or data.get("v") != 1:
+        raise HTTPException(422, "对接码版本不对：请在 HR 里重新生成一个")
+    hr_url = str(data.get("hr_url") or "").strip().rstrip("/")
+    if not _valid_hr_url(hr_url):
+        raise HTTPException(422, "对接码里的 HR 地址不是 https://…：请在 HR 服务器设置 PUBLIC_URL 后重新生成")
+    warehouse_code = str(data.get("warehouse_code") or "").strip()
+    ingest_key = str(data.get("ingest_key") or "").strip()
+    sso_secret = str(data.get("sso_secret") or "").strip()
+    if not warehouse_code or len(ingest_key) < 20:
+        raise HTTPException(422, "对接码缺少仓库代码或推送密钥：请在 HR 里重新生成")
+    if len(sso_secret) < 32:
+        raise HTTPException(422, "对接码里的单点登录密钥太短：请在 HR 里重新生成")
+    return {"hr_url": hr_url, "tenant_slug": str(data.get("tenant_slug") or "").strip().lower(), "warehouse_code": warehouse_code,
+            "instance_name": str(data.get("instance_name") or ""), "ingest_key": ingest_key, "sso_secret": sso_secret,
+            "issued_at": str(data.get("issued_at") or "")}
+
+
+def hr_ping(hr_url: str, ingest_key: str) -> dict:
+    """Try the key against HR once; a failure is reported to the admin, never raised."""
+    try:
+        response = httpx.get(f"{hr_url.rstrip('/')}/api/v1/ext/ping", headers={"X-API-Key": ingest_key}, timeout=10)
+    except Exception as exc:
+        return {"ok": False, "error": f"连不上 HR（{hr_url}）：{str(exc)[:200]}"}
+    if response.status_code >= 300:
+        detail = ""
+        try:
+            detail = str(response.json().get("detail") or "")
+        except Exception:
+            detail = response.text[:200]
+        return {"ok": False, "error": f"HR 拒绝了这把密钥（{response.status_code}）{(': ' + detail) if detail else ''}"}
+    try:
+        body = response.json()
+    except Exception:
+        body = {}
+    return {"ok": True, "source": body.get("source", ""), "scopes": sorted((body.get("scopes") or {}).keys())}
+
+
+def _hr_link_status(db: Session, tenant: "Tenant") -> dict:
+    counts = {state: db.scalar(select(func.count()).select_from(Outbox).where(Outbox.tenant_id == tenant.id, Outbox.state == state)) or 0
+              for state in ("pending", "blocked")}
+    last = db.scalar(select(func.max(Outbox.sent_at)).where(Outbox.tenant_id == tenant.id, Outbox.state == "sent"))
+    sso_env = len(os.getenv("WMS_SSO_SECRET", "")) >= 32
+    return {"linked": bool(tenant.hr_url), "hr_url": hr_base_url(tenant), "warehouse_code": tenant.erp_warehouse_code or "",
+            "instance_name": "", "linked_at": as_utc(tenant.hr_linked_at).isoformat() if tenant.hr_linked_at else None,
+            "sso_ready": bool(tenant.hr_sso_secret_ciphertext) or sso_env, "ingest_url": hr_ingest_url(tenant),
+            "ingest_key_set": bool(tenant.erp_key_ciphertext),
+            "env_fallback": {"hr_url": not tenant.hr_url and bool(WMS_HR_URL), "sso": not tenant.hr_sso_secret_ciphertext and sso_env,
+                             "ingest": not tenant.hr_url and bool(ERP_INGEST_URL)},
+            "outbox": {"pending": counts["pending"], "blocked": counts["blocked"], "sent_last": last.isoformat() if last else None}}
+
+
 def make_token(user: User) -> str:
     if not JWT_SECRET:
         raise HTTPException(503, "WMS_JWT_SECRET is not configured")
@@ -976,16 +1062,15 @@ def find_dedupe(db: Session, tenant_id: str, scope: str, event_id: str, fingerpr
 
 
 async def flush_outbox_once() -> None:
-    if not ERP_INGEST_URL:
-        return
     with SessionLocal() as db:
         due = db.scalars(select(Outbox).where(Outbox.state == "pending", Outbox.next_attempt_at <= utcnow()).order_by(Outbox.next_attempt_at).limit(30)).all()
         for item in due:
             tenant = db.get(Tenant, item.tenant_id)
             op = db.get(Operation, item.operation_id)
-            if not tenant or not op or not tenant.erp_key_ciphertext:
+            ingest_url = hr_ingest_url(tenant)  # paired HR, else ERP_INGEST_URL
+            if not tenant or not op or not tenant.erp_key_ciphertext or not ingest_url:
                 item.state = "blocked"
-                item.last_error = "ERP connection is not configured for this warehouse"
+                item.last_error = "未连接 HR 系统：系统设置 → 对接 HR 系统 → 粘贴对接码（或填写 ERP 连接）"
                 db.commit()
                 continue
             try:
@@ -998,7 +1083,7 @@ async def flush_outbox_once() -> None:
                     "qty": op.quantity if op.action == "count_adjust" else abs(op.quantity), "error_qty": op.error_qty, "hours": 0,
                     "warehouse_code": tenant.erp_warehouse_code}]}
                 async with httpx.AsyncClient(timeout=15) as client:
-                    response = await client.post(ERP_INGEST_URL, json=data, headers={"X-API-Key": api_key})
+                    response = await client.post(ingest_url, json=data, headers={"X-API-Key": api_key})
                 if response.status_code < 300:
                     item.state, item.sent_at, item.last_error = "sent", utcnow(), ""
                 elif response.status_code in (401, 403, 422):
@@ -1065,9 +1150,19 @@ def health():
 
 
 @app.get("/api/v1/instance")
-def instance_info():
+def instance_info(db: Session = Depends(db_session)):
+    """Login-page facts: which warehouse this deployment is, and where HR is (paired tenant first, env second)."""
+    tenant = None
+    if WMS_INSTANCE_SLUG:
+        tenant = db.scalar(select(Tenant).where(Tenant.slug == WMS_INSTANCE_SLUG))
+    if tenant is None:
+        tenant = db.scalar(select(Tenant).where(Tenant.hr_url != "").order_by(Tenant.created_at).limit(1))
+    hr_url = hr_base_url(tenant)
+    sso_ready = bool(tenant and tenant.hr_sso_secret_ciphertext) or bool(os.getenv("WMS_SSO_SECRET"))
+    linked = bool(tenant and tenant.hr_url)
     return {"service": "standalone-wms", "tenant_slug": WMS_INSTANCE_SLUG or "",
-            "hr_login_url": f"{WMS_HR_URL}/login?entry=wms" if WMS_HR_URL and os.getenv("WMS_SSO_SECRET") else ""}
+            "hr_login_url": f"{hr_url}/login?entry=wms" if hr_url and sso_ready else "",
+            "hr_ticket_url": f"{hr_url}/tickets?from=wms" if linked else ""}
 
 
 @app.post("/api/v1/auth/login")
@@ -2120,7 +2215,50 @@ def configure_erp(body: IntegrationIn, user: User = Depends(require_roles("admin
     for item in blocked:
         item.state, item.next_attempt_at, item.last_error = "pending", utcnow(), ""
     db.commit()
-    return {"connected": True, "warehouse_code": tenant.erp_warehouse_code, "scope": "warehouse_workforce_only", "ingest_url_configured": bool(ERP_INGEST_URL)}
+    return {"connected": True, "warehouse_code": tenant.erp_warehouse_code, "scope": "warehouse_workforce_only", "ingest_url_configured": bool(hr_ingest_url(tenant))}
+
+
+def _requeue_blocked(db: Session, tenant_id: str) -> int:
+    blocked = db.scalars(select(Outbox).where(Outbox.tenant_id == tenant_id, Outbox.state == "blocked")).all()
+    for item in blocked:
+        item.state, item.next_attempt_at, item.last_error = "pending", utcnow(), ""
+    return len(blocked)
+
+
+@app.get("/api/v1/settings/hr-link")
+def hr_link_status(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    """对接 HR 系统: is this warehouse paired, with which HR, and is the sync queue flowing (never the secrets)."""
+    return _hr_link_status(db, db.get(Tenant, user.tenant_id))
+
+
+@app.put("/api/v1/settings/hr-link")
+def hr_link_connect(body: HrLinkIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    """Paste the 对接码 from HR: stores address, warehouse, push key and SSO secret (encrypted) for this
+    warehouse, re-queues blocked events and tries the key against HR once."""
+    data = decode_pairing_code(body.code)
+    tenant = db.get(Tenant, user.tenant_id)
+    if data["tenant_slug"] and data["tenant_slug"] != tenant.slug:
+        raise HTTPException(422, f"对接码是给仓库 {data['tenant_slug']} 的，当前登录的是 {tenant.slug}")
+    tenant.erp_warehouse_code = data["warehouse_code"]
+    tenant.erp_client_code = ""  # work scope only: never bind a partner client here
+    tenant.erp_key_ciphertext = encrypt_key(data["ingest_key"])
+    tenant.hr_url = data["hr_url"]
+    tenant.hr_sso_secret_ciphertext = encrypt_key(data["sso_secret"])
+    tenant.hr_linked_at = utcnow()
+    requeued = _requeue_blocked(db, tenant.id)
+    db.commit()
+    ping = hr_ping(data["hr_url"], data["ingest_key"])
+    return {"connected": True, "hr_url": tenant.hr_url, "warehouse_code": tenant.erp_warehouse_code, "instance_name": data["instance_name"],
+            "linked_at": as_utc(tenant.hr_linked_at).isoformat(), "requeued": requeued, "ping": ping}
+
+
+@app.delete("/api/v1/settings/hr-link")
+def hr_link_disconnect(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    """断开: forget the HR address, push key and SSO secret (the warehouse code stays for a later re-link)."""
+    tenant = db.get(Tenant, user.tenant_id)
+    tenant.hr_url, tenant.hr_sso_secret_ciphertext, tenant.hr_linked_at, tenant.erp_key_ciphertext = "", "", None, ""
+    db.commit()
+    return _hr_link_status(db, tenant)
 
 
 @app.post("/api/v1/users", status_code=201)

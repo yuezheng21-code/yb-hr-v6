@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../../services/api.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Loading } from '../../components/Spinner.jsx';
@@ -12,6 +13,7 @@ const LANGS = [['en', 'English'], ['de', 'Deutsch'], ['ar', 'العربية'], [
 /** 界面翻译 — every Chinese string of the interface, its translation per language, AI batch translation, review. */
 export default function UiTranslations({ token, user }) {
   const toast = useToast();
+  const navigate = useNavigate();
   const { lang: uiLang } = useLang();
   const [stats, setStats] = useState(null);
   const [lang, setLang] = useState('en');
@@ -26,7 +28,7 @@ export default function UiTranslations({ token, user }) {
   useEffect(() => { const t = setTimeout(load, q ? 300 : 0); return () => clearTimeout(t); }, [lang, q, missing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const translate = async (langs) => {
-    if (!window.confirm(`用 ${stats.provider === 'gemini' ? 'Gemini' : 'Claude'} 翻译缺失的界面文字（${langs.join(' / ')}，每种最多 300 条）？免费额度用完会自动停下，稍后再点一次即可。`)) return;
+    if (!window.confirm(`用 ${stats.provider_label || stats.provider} 翻译缺失的界面文字（${langs.join(' / ')}，每种最多 300 条）？额度用完会自动停下，稍后再点一次即可。`)) return;
     setBusy(true);
     try {
       const r = await api(`${A}/admin/translate`, { method: 'POST', token, body: { langs, limit: 300 } });
@@ -53,7 +55,7 @@ export default function UiTranslations({ token, user }) {
   const coreUnapproved = core.reduce((a, l) => a + ((L[l]?.translated || 0) - (L[l]?.approved || 0)), 0);
   const steps = [
     { label: '收集界面文字', sub: `${stats.sources} 条（运行时新发现 ${stats.runtime_sources}）`, state: 'done', help: '系统从源码里抽出所有中文界面文字；用户切换语言后页面上没翻译的文字也会自动报回来。' },
-    { label: 'AI 供应商', sub: stats.provider ? `${stats.provider} · ${stats.model}` : '未配置', state: stats.provider ? 'done' : 'bad', help: stats.provider ? '已配置，可以批量翻译。' : `${stats.provider_reason}。在运行环境（Railway › Variables）设置 GEMINI_API_KEY（Google AI Studio 免费额度）或 ANTHROPIC_API_KEY。` },
+    { label: 'AI 供应商', sub: stats.provider ? `${stats.provider_label || stats.provider} · ${stats.model}` : '未配置', state: stats.provider ? 'done' : 'bad', help: stats.provider ? '已配置，可以批量翻译。' : `${stats.provider_reason}。到「系统设置 › 智能体模型（AI）」粘贴任一供应商的密钥（Gemini 有免费额度），测试连接后设为当前。`, onClick: stats.provider ? undefined : () => navigate('/settings') },
     { label: '批量翻译', sub: coreMissing ? `中 / 英 / 德 / 阿还缺 ${coreMissing} 条` : '英 / 德 / 阿已齐', state: coreMissing ? 'cur' : 'done', help: '点「翻译缺失（英 / 德 / 阿）」：每次最多 300 条 / 语言，免费额度用完会停下，过几分钟再点。' },
     { label: '抽查修正', sub: coreUnapproved ? `${coreUnapproved} 条待核` : '', state: coreUnapproved ? 'cur' : 'done', help: '按语言筛选，看高频词条（按出现次数排序）；不对的直接改，保存后立即生效。也可以导出 JSON 给翻译公司改完再导入。' },
     { label: '用户切换语言', state: 'done', help: '左下角语言切换：页面上的中文按词典实时替换；没翻译的保留中文并报回来。阿拉伯语自动右到左。' },

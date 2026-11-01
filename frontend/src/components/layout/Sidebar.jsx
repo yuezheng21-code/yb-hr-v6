@@ -25,6 +25,23 @@ function useUnreadCount(token, enabled = true) {
   return count;
 }
 
+// the 待办中心 total: the same badge as unread messages, refreshed every minute
+function useInboxCount(token, enabled = true) {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    if (!token || !enabled) return;
+    const fetch_ = () => {
+      api('/api/v1/inbox/count', { token })
+        .then(d => setCount(d.total || 0))
+        .catch(() => {});
+    };
+    fetch_();
+    const id = setInterval(fetch_, 60000);
+    return () => clearInterval(id);
+  }, [token, enabled]);
+  return count;
+}
+
 export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
   const { t, lang } = useLang();
   const motto = brandMotto(lang);
@@ -32,6 +49,7 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
   const { token } = useAuth();
   const roleColor = user ? (ROLE_COLORS[user.role] || '#6a7498') : '#6a7498';
   const unreadCount = useUnreadCount(token, user?.role !== 'client');
+  const inboxCount = useInboxCount(token, !!user && !['client', 'worker'].includes(user.role));
   const { theme, toggle } = useTheme();
 
   const layout = useNavLayout(token);
@@ -70,6 +88,9 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
                     <span style={{ flex: 1 }}>{n.label || t(n.labelKey)}</span>
                     {n.key === 'messages' && unreadCount > 0 && (
                       <span className="ni-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>
+                    )}
+                    {n.key === 'inbox' && inboxCount > 0 && (
+                      <span className="ni-badge">{inboxCount > 99 ? '99+' : inboxCount}</span>
                     )}
                   </button>
                 );

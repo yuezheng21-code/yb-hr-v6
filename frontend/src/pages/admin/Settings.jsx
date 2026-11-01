@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { api } from '../../services/api.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Loading } from '../../components/Spinner.jsx';
+import AiProviderBox from '../../components/AiProviderBox.jsx';
 import { timeAgo } from './shared.js';
 
 const FINANCE_DATEV_TYPES = [
@@ -142,6 +143,8 @@ export default function Settings({ token, user }) {
           <button className="mz-btn mz-btn-p" disabled={!changed} onClick={save}>保存{changed ? `（${changed}）` : ''}</button>
         </div>
       </div>
+
+      <AiProviderBox token={token} />
 
       {GROUPS.map(g => (
         <div key={g.title} className="mz-card">

@@ -368,6 +368,7 @@ class AskIn(BaseModel):
     question: str = Field(min_length=2, max_length=8000)
     priority: str = Field("normal", pattern=r"^(low|normal|high|urgent)$")
     due_date: Optional[date] = None
+    handlers: Optional[list[str]] = Field(None, max_length=10)   # 行政 accounts to hand it to; empty = the whole 行政 role
 
 
 @router.post("/ask", status_code=201)
@@ -386,7 +387,7 @@ def ask(body: AskIn, user: User = Depends(get_current_user), db: Session = Depen
         if p is None:
             raise HTTPException(400, "未知的应急流程")
         question = f"【应急流程：{p['title']}】\n{question}"
-    row, card = H.ask_admin(db, user, o, category, body.title, question, body.priority, body.due_date)
+    row, card = H.ask_admin(db, user, o, category, body.title, question, body.priority, body.due_date, body.handlers)
     if o:
         _log(db, user, o, "ask", f"向行政提问 {row.request_no}：{body.title}", request_id=row.id)
     db.commit()

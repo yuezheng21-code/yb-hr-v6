@@ -176,7 +176,7 @@ For local-only use, SQLite is the default. Production must set a managed Postgre
 
 ## Deploy as a separate Render service
 
-For every partner warehouse, create a **new Web Service and a separate managed PostgreSQL database** connected to this repository, set **Root Directory** to `wms`, and deploy its Dockerfile. Set a unique `WMS_INSTANCE_SLUG`, `DATABASE_URL`, `WMS_JWT_SECRET`, and `WMS_ENCRYPTION_KEY` for that warehouse; set `ERP_INGEST_URL` to the ERP receiver. Provision the first tenant/admin through a one-off shell/console command after deploy. A sample variable file is in `.env.example`; do not use its placeholder values in production.
+For every partner warehouse, create a **new Web Service and a separate managed PostgreSQL database** connected to this repository, set **Root Directory** to `wms`, and deploy its Dockerfile. Set a unique `WMS_INSTANCE_SLUG`, `DATABASE_URL`, `WMS_JWT_SECRET`, and `WMS_ENCRYPTION_KEY` for that warehouse; set `ERP_INGEST_URL` to the ERP receiver (not needed when the warehouse is paired with HR by 对接码). Provision the first tenant/admin through a one-off shell/console command after deploy. A sample variable file is in `.env.example`; do not use its placeholder values in production.
 
 This repository change does not create a Render service or database. Those are separate billable resources and should be provisioned after service size, region, and database plan are chosen.
 
@@ -184,8 +184,9 @@ This repository change does not create a Render service or database. Those are s
 
 HR (yb-hr-v6) is the account source. In HR, an admin adds this deployment under **客户仓 WMS** (address, tenant slug, shared secret); people then enter with one click, without a WMS password.
 
-- Set `WMS_SSO_SECRET` (at least 32 characters) here and enter the same value in HR. Without it, `/sso` is off.
-- Optionally set `WMS_HR_URL` (the HR address, https). The WMS login page then shows **用集团账号登录**, which opens HR at the WMS entrance.
+- **Easiest: the pairing code.** In HR → 客户仓 WMS → 生成对接码, then in this WMS → 系统设置 → 对接 HR 系统 → paste → 连接. That stores the HR address, the ingest key and the single-sign-on secret for this tenant (encrypted with `WMS_ENCRYPTION_KEY`); no environment variables are needed. See `docs/WMS对接HR说明.md`.
+- Older deployments can still set `WMS_SSO_SECRET` (at least 32 characters, the same value in HR) and `WMS_HR_URL` (the HR address, https) as environment variables; they are the fallback when the tenant has not been paired. Without either, `/sso` is off.
+- With the HR address known (paired or `WMS_HR_URL`), the WMS login page shows **用集团账号登录** (opens HR at the WMS entrance) and **反馈 / 工单 → HR**.
 - HR signs a one-time link valid for 60 seconds (`/sso?t=…`, HS256, issuer `yb-hr`, audience = tenant slug). Each link works once.
 - The first entry creates the WMS user `hr:<username>`, linked by HR user id. Name, role, employee number and client code are refreshed from HR on every entry.
 - Roles: HR admin and warehouse / operations managers → `admin`; team leaders and workers → `worker` (only for the HR warehouse the deployment is assigned to); client accounts only when HR names their client code.

@@ -5,6 +5,8 @@ import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import ProcessGuide from '../components/ProcessGuide.jsx';
+import UserPicker from '../components/UserPicker.jsx';
+import { openFeedback } from '../components/Feedback.jsx';
 import { openFile } from './PersonnelFile.jsx';
 
 const A = '/api/v1/tickets';
@@ -27,6 +29,17 @@ export default function Tickets({ token, user }) {
   const load = () => { setRows(null); api(`${A}?scope=${tab}&${new URLSearchParams({ ...(q && { q }), ...(status && { status }) })}`, { token }).then(setRows).catch(e => toast(e.message, 'err')); };
   const loadStats = () => api(`${A}/stats`, { token }).then(setStats).catch(() => {});
   useEffect(() => { api(`${A}/meta`, { token }).then(setMeta).catch(e => toast(e.message, 'err')); loadStats(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // deep links: ?open=<id> opens one ticket (from 待办中心); ?new=1&kind=&title=&body= opens the 反馈 / 工单 window prefilled (from 问题监控「转工单」)
+  useEffect(() => {
+    if (params.get('open')) setOpen(Number(params.get('open')));
+    if (params.get('new') === '1') {
+      const detail = { kind: params.get('kind') || 'bug', title: params.get('title') || '', body: params.get('body') || '' };
+      const next = new URLSearchParams(params);
+      ['new', 'kind', 'title', 'body'].forEach(k => next.delete(k));
+      setParams(next, { replace: true });
+      setTimeout(() => openFeedback(detail), 0);
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const t = setTimeout(load, q ? 300 : 0); return () => clearTimeout(t); }, [tab, q, status]); // eslint-disable-line react-hooks/exhaustive-deps
   const board = useMemo(() => Object.fromEntries(BOARD_COLS.map(([k]) => [k, (rows || []).filter(r => r.status === k)])), [rows]);
   if (!meta || !stats) return <Loading />;
@@ -95,7 +108,7 @@ function Detail({ id, token, user, meta, toast, onClose, onChanged }) {
   const [t, setT] = useState(null);
   const [text, setText] = useState('');
   const [edit, setEdit] = useState({});
-  const load = () => api(`${A}/${id}`, { token }).then(x => { setT(x); setEdit({ priority: x.priority, assignee: x.assignee || '', planned_for: x.planned_for || '', resolution: x.resolution || '' }); }).catch(e => toast(e.message, 'err'));
+  const load = () => api(`${A}/${id}`, { token }).then(x => { setT(x); setEdit({ priority: x.priority, assignees: x.assignees || [], planned_for: x.planned_for || '', resolution: x.resolution || '' }); }).catch(e => toast(e.message, 'err'));
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!t) return <Modal title="工单" onClose={onClose}><Loading /></Modal>;
   const isIT = meta.is_handler, mine = t.requester === user?.username;
@@ -117,7 +130,7 @@ function Detail({ id, token, user, meta, toast, onClose, onChanged }) {
         {['waiting', 'rejected', 'duplicate'].includes(t.status) && <span className={`mj-tag ${t.status === 'waiting' ? 'warn' : 'bad'}`}>{t.status_label}</span>}
       </div>
       <h3 style={{ margin: '4px 0' }}>{t.title}</h3>
-      <div className="mz-muted" style={{ marginBottom: 8 }}>{t.requester_display || t.requester}（{t.requester_role}）· {de(t.created_at)} · 页面 {t.page_label || '—'} <code>{t.page_path}</code> · 👍 {t.votes}</div>
+      <div className="mz-muted" style={{ marginBottom: 8 }}>{t.requester_display || t.requester}（{t.requester_role}）· {de(t.created_at)} · 页面 {t.page_label || '—'} <code>{t.page_path}</code> · 👍 {t.votes}{t.assignees?.length ? <span data-no-i18n> · 处理人 {t.assignees.join('、')}</span> : null}</div>
       <div style={{ whiteSpace: 'pre-wrap', fontSize: 13, lineHeight: 1.7 }} data-no-i18n>{t.description}</div>
       {!!t.attachments.length && <div className="cb-actions" style={{ marginTop: 6 }}>{t.attachments.map(a => <button key={a.file_id} className="mz-btn mz-btn-s" onClick={() => openFile(`${A}/files/${a.file_id}`, token).catch(e => toast(e.message, 'err'))}>📎 {a.filename}</button>)}</div>}
       {t.context && (t.context.browser || t.context.last_error) && <div className="fb-ctx" style={{ marginTop: 8 }} data-no-i18n>{t.context.browser}{t.context.screen ? ` · ${t.context.screen}` : ''}{t.context.last_error ? ` · 最近接口错误：${t.context.last_error}` : ''}</div>}
@@ -126,8 +139,9 @@ function Detail({ id, token, user, meta, toast, onClose, onChanged }) {
         <div className="cb-form" style={{ marginTop: 10 }}>
           <label>优先级<select className="mz-select" value={edit.priority} onChange={e => setEdit(p => ({ ...p, priority: e.target.value }))}>{Object.entries(meta.priorities).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
           <label>计划（月份 / 版本）<input className="mz-input" value={edit.planned_for} onChange={e => setEdit(p => ({ ...p, planned_for: e.target.value }))} placeholder="2026-11" /></label>
-          <label>处理人<input className="mz-input" value={edit.assignee} onChange={e => setEdit(p => ({ ...p, assignee: e.target.value }))} /></label>
-          <div style={{ alignSelf: 'end' }}><button className="mz-btn mz-btn-s" onClick={() => put({ priority: edit.priority, planned_for: edit.planned_for || null, assignee: edit.assignee || null }, '已保存')}>保存</button></div>
+          <label className="cb-wide">处理人（IT 同事，可多选；交给谁，谁就收到消息并在「我的工单」里看到）
+            <UserPicker token={token} value={edit.assignees} onChange={assignees => setEdit(p => ({ ...p, assignees }))} roles={['admin']} max={5} placeholder="输入姓名，从 IT 同事里选" /></label>
+          <div style={{ alignSelf: 'end' }}><button className="mz-btn mz-btn-s" onClick={() => put({ priority: edit.priority, planned_for: edit.planned_for || null, assignees: edit.assignees }, '已保存')}>保存</button></div>
         </div>
       )}
       <h4 style={{ margin: '14px 0 6px' }}>讨论</h4>

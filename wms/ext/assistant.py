@@ -2,9 +2,10 @@
 because the WMS is deployed on its own.
 
 · Fixed skills, not free chat: 我现在该做什么 / 解释这个提示 / 检查清单 / 写一条消息（中 / 英 / 德）/ 哪里会出错.
-· With GEMINI_API_KEY (free tier) or ANTHROPIC_API_KEY in the environment the model (ext/ai_provider) answers from the page's flow state;
-  without a key, or when the call fails, is refused or the per-user hourly limit is reached, the answer is built
-  from the flow steps' own how-to texts (规则回答) — the button always answers.
+· With a model key — pasted by the admin in 系统设置 › 智能体模型（AI）, or GEMINI_API_KEY / ANTHROPIC_API_KEY … in the
+  environment (ext/ai_provider decides) — the model answers from the page's flow state; without a key, or when the
+  call fails, is refused or the per-user hourly limit is reached, the answer is built from the flow steps' own
+  how-to texts (规则回答) — the button always answers.
 · Only the flow state the page already shows is sent; keys that look like addresses, phones, e-mails, tracking
   numbers or credentials are dropped first and the payload is capped.
 """
@@ -64,9 +65,15 @@ _lock = threading.Lock()
 _recent: dict[str, deque] = {}
 
 
+_MODE_BY_PROVIDER = {"gemini": "gemini", "anthropic": "claude"}   # every other provider (OpenAI-compatible …) is 'ai'
+
+
 def mode() -> tuple[str, str]:
+    """('claude' | 'gemini' | 'ai' | 'rules', reason)."""
     p, reason = ai_provider.provider()
-    return ("rules", reason) if p is None else (("gemini" if p == "gemini" else "claude"), "")
+    if p is None:
+        return "rules", reason
+    return _MODE_BY_PROVIDER.get(p, "ai"), ""
 
 
 def sanitize(value: Any, depth: int = 0) -> Any:
@@ -137,7 +144,7 @@ def rules_answer(skill: str, question: str, ctx: dict) -> str:
         if not out:
             out.append("把页面上的提示原文或数字粘到问题里，我按流程说明解释；更细的解释需要管理员开启 AI 助手。")
     elif skill == "translate":
-        out.append("翻译需要 AI 供应商：请管理员在运行环境设置 GEMINI_API_KEY（免费额度）或 ANTHROPIC_API_KEY。")
+        out.append("翻译需要 AI 供应商：请管理员在 系统设置 › 智能体模型（AI） 里粘贴密钥并设为当前（或在运行环境设置 GEMINI_API_KEY（免费额度）/ ANTHROPIC_API_KEY）。")
     elif skill == "draft_message":
         out.append("（规则模板，请替换〔〕里的内容）")
         out.append(f"中文：您好〔称呼〕，关于{page}：{question or '〔事由〕'}。请在〔日期〕前〔需要对方做的事〕。谢谢！")
@@ -186,7 +193,9 @@ def ask(user: User, skill: str, question: str, ctx: dict) -> dict:
 @router.get("/meta")
 def meta(user: User = Depends(current_user)):
     m, reason = mode()
-    return {"mode": m, "reason": reason, "model": ai_provider.model_name() if m != "rules" else None,
+    r = ai_provider.resolved() if m != "rules" else None
+    return {"mode": m, "reason": reason, "model": (r or {}).get("model"), "provider": (r or {}).get("provider"),
+            "provider_label": (r or {}).get("label"), "source": (r or {}).get("source"),
             "skills": [{"key": k, "label": v["label"], "hint": v["hint"]} for k, v in SKILLS.items()], "disclaimer": DISCLAIMER}
 
 

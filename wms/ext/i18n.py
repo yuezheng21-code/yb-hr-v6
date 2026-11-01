@@ -161,7 +161,8 @@ def stats(user: User = Depends(require_roles("admin")), db: Session = Depends(db
                       .where(WmsUiString.tenant_id == user.tenant_id, WmsUiTranslation.lang == lang)) or 0
         per[lang] = {"translated": n, "missing": total - n, "core": sum(1 for v in CORE.values() if v.get(lang))}
     p, reason = ai_provider.provider()
-    return {"sources": total, "languages": per, "provider": p, "model": ai_provider.model_name(p) if p else None, "provider_reason": reason}
+    return {"sources": total, "languages": per, "provider": p, "provider_label": ai_provider.PROVIDERS[p]["label"] if p in ai_provider.PROVIDERS else p,
+            "model": ai_provider.model_name(p) if p else None, "provider_reason": reason}
 
 
 @router.get("/admin/entries")

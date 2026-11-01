@@ -31,7 +31,7 @@ DEFAULTS: dict[str, Any] = {
     # 集团内部结算：成本加成率；增值税处理 domestic_standard（各公司独立纳税）或 no_vat（已成立增值税税务集团 Organschaft）
     "intercompany_markup": 0.05,
     "intercompany_tax_treatment": "domestic_standard",
-    # 智能助手（每个流程页的「问助手」）：关掉后只给规则回答，不调用 AI；密钥 ANTHROPIC_API_KEY 只放在运行环境
+    # 智能助手（每个流程页的「问助手」）：关掉后只给规则回答，不调用 AI；密钥在 系统设置 › 智能体模型（AI） 里加密保存（或运行环境变量）
     "assistant_enabled": True,
     # 集团结构：sisters = 三家独立 GmbH、同一批股东、没有集团主体（现状）；holding = 已设控股公司持有三家股权
     "group_structure": "sisters",

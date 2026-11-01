@@ -34,7 +34,7 @@ class Ticket(Base):
     requester: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     requester_display: Mapped[Optional[str]] = mapped_column(String(100))
     requester_role: Mapped[Optional[str]] = mapped_column(String(30))
-    assignee: Mapped[Optional[str]] = mapped_column(String(50), index=True)
+    assignee: Mapped[Optional[str]] = mapped_column(String(300), index=True)   # usernames joined by ','
     resolution: Mapped[Optional[str]] = mapped_column(Text)                # what was done / why not
     planned_for: Mapped[Optional[str]] = mapped_column(String(40))         # version or month, e.g. 2026-11
     due_date: Mapped[Optional[date]] = mapped_column(Date)

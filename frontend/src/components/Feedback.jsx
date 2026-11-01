@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { LifeBuoy } from 'lucide-react';
 import { api } from '../services/api.js';
@@ -11,6 +11,12 @@ const A = '/api/v1/tickets';
 const KINDS = [['bug', '系统故障', '报错、卡住、数字不对、点了没反应'], ['optimization', '优化建议', '能用但别扭、太多步、看不懂'],
   ['feature', '新功能需求', '现在系统做不到的事'], ['data', '数据问题', '某条记录错了、少了、重复了'], ['question', '使用问题', '不知道该怎么操作']];
 const PRIOS = [['normal', '普通'], ['high', '高'], ['urgent', '紧急（影响工作）'], ['low', '低']];
+const OPEN_EVENT = 'open-feedback';
+
+/** Open the 反馈 / 工单 window from anywhere, prefilled: openFeedback({ kind, title, body, priority }). */
+export function openFeedback(detail = {}) {
+  window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail }));
+}
 
 /** 反馈 / 工单 — one button on every page. Captures where you are and the last API error so IT does not have to ask. */
 export default function Feedback({ user, currentPage }) {
@@ -25,6 +31,18 @@ export default function Feedback({ user, currentPage }) {
   const [prio, setPrio] = useState('normal');
   const [files, setFiles] = useState([]);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const onOpen = e => {
+      const d = e.detail || {};
+      if (d.kind && KINDS.some(k => k[0] === d.kind)) setKind(d.kind);
+      if (d.priority && PRIOS.some(p => p[0] === d.priority)) setPrio(d.priority);
+      if (d.title) setTitle(String(d.title).slice(0, 200));
+      if (d.body) setDesc(String(d.body).slice(0, 8000));
+      setOpen(true);
+    };
+    window.addEventListener(OPEN_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_EVENT, onOpen);
+  }, []);
   if (!user || user.role === 'worker' || user.role === 'client') return null;
   const nav = NAV_ITEMS.find(n => n.key === currentPage);
   const pageLabel = nav?.label || currentPage;

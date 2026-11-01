@@ -314,6 +314,7 @@
     fetch('/api/v1/instance').then(r => r.json()).then(d => {
       if (d.tenant_slug) { W.$('#lt').value = d.tenant_slug; W.$('#lt').readOnly = true; }
       if (d.hr_login_url) { W.$('#lhr').href = d.hr_login_url; W.$('#lhr').hidden = false; }
+      if (d.hr_ticket_url) { const a = document.createElement('a'); a.className = 'sso'; a.href = d.hr_ticket_url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = '反馈 / 工单 → HR'; W.$('#lhr').after(a); }
     }).catch(() => {});
     return new Promise(resolve => {
       const go = async () => {
@@ -380,8 +381,8 @@
       W.$$('[data-flow-v]', box).forEach(b => b.onclick = e => { e.stopPropagation(); jump(b.dataset.flowV); });
     });
   };
-  /* 问助手: fixed skills, never free chat. Answers come from Claude when the server has a key, otherwise from the
-     flow's own step texts (规则回答). Only what the page already shows is sent. */
+  /* 问助手: fixed skills, never free chat. Answers come from the configured model (系统设置 › 智能体模型) when the
+     server has a key, otherwise from the flow's own step texts (规则回答). Only what the page already shows is sent. */
   W.askAssistant = async function (g) {
     let dlg = W.$('#asDlg');
     if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'asDlg'; document.body.appendChild(dlg); }
@@ -392,7 +393,7 @@
       dlg.innerHTML = `<h3 style="margin:0 0 10px">问助手 · ${W.esc(g.page || g.title || '流程')}</h3>
         <div class="as-chips">${(meta.skills || []).map(s => `<button type="button" class="as-chip${s.key === skill ? ' on' : ''}" data-k="${s.key}" title="${W.esc(s.hint || '')}">${W.esc(s.label)}</button>`).join('')}</div>
         <textarea id="asQ" rows="3" placeholder="${W.esc(NEEDS[skill] || '可以不填：直接点「提问」，助手按流程图的当前位置回答。也可以补充你的情况。')}"></textarea>
-        <p class="muted" style="margin:6px 0">${meta.mode === 'claude' ? `AI 模式（${W.esc(meta.model)}）：只发送这个页面显示的流程状态和你写的文字。` : `规则模式：${W.esc(meta.reason || '')}。答案来自流程图每一步的说明。`}</p>
+        <p class="muted" style="margin:6px 0">${meta.mode && meta.mode !== 'rules' ? `模型模式（${W.esc(meta.provider_label || 'AI')} · ${W.esc(meta.model || '')}）：只发送这个页面显示的流程状态和你写的文字。` : `规则模式：${W.esc(meta.reason || '')}。答案来自流程图每一步的说明。`}</p>
         <div id="asOut"></div>
         <div class="bar" style="justify-content:flex-end;margin:12px 0 0"><button type="button" id="asCopy" class="sm" hidden>复制答案</button><button type="button" id="asClose" class="sm">关闭</button><button type="button" id="asGo" class="primary sm">提问</button></div>`;
       W.$$('.as-chip', dlg).forEach(b => b.onclick = () => { skill = b.dataset.k; render(); });
@@ -404,7 +405,7 @@
         try {
           const ctx = {page: g.page || g.title, path: location.pathname + location.hash, steps: g.steps.map(s => ({label: s.label, sub: s.sub, state: s.state, help: s.help})), facts: g.facts || {}, warnings: g.warnings || []};
           const r = await W.post('/api/v2/assistant/ask', {skill, page: g.page || g.title || '', question: q, context: ctx});
-          W.$('#asOut', dlg).innerHTML = `<div class="bar" style="margin:8px 0 4px"><span class="badge ${r.source === 'claude' ? 'ok' : ''}">${r.source === 'claude' ? 'AI · ' + W.esc(r.model) : '规则回答'}</span>${r.note ? `<span class="muted">${W.esc(r.note)}</span>` : ''}</div><div class="as-answer">${W.esc(r.answer)}</div><p class="muted" style="margin:6px 0 0">${W.esc(r.disclaimer || '')}</p>`;
+          W.$('#asOut', dlg).innerHTML = `<div class="bar" style="margin:8px 0 4px"><span class="badge ${r.source !== 'rules' ? 'ok' : ''}">${r.source !== 'rules' ? '模型 · ' + W.esc(r.model || '') : '规则回答'}</span>${r.note ? `<span class="muted">${W.esc(r.note)}</span>` : ''}</div><div class="as-answer">${W.esc(r.answer)}</div><p class="muted" style="margin:6px 0 0">${W.esc(r.disclaimer || '')}</p>`;
           const c = W.$('#asCopy', dlg); c.hidden = false; c.onclick = () => { try { navigator.clipboard.writeText(r.answer); W.toast('已复制', true); } catch (e) { /* clipboard blocked */ } };
         } catch (e) { W.$('#asOut', dlg).innerHTML = `<p class="badge bad">${W.esc(e.message)}</p>`; }
         W.$('#asGo', dlg).disabled = false; W.$('#asGo', dlg).textContent = '提问';

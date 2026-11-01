@@ -22,11 +22,13 @@ from backend.models.message import SystemMessage
 from backend.models.personnel import FileBlob
 from backend.models.ticket import KINDS, OPEN_STATUSES, PRIORITIES, STATUSES, Ticket, TicketComment, TicketVote
 from backend.models.user import User
+from backend.routers.directory import clean_usernames, load_people, role_label
 from backend.services.file_store import file_response, store_bytes
 from backend.services.sequence import make_prefix, next_sequence_no
 
 router = APIRouter(prefix="/api/v1/tickets", tags=["tickets"])
 HANDLER_ROLES = {"admin"}
+MAX_ASSIGNEES = 5
 MAX_FILE = 10 * 1024 * 1024
 
 
@@ -34,13 +36,26 @@ def _is_handler(user: User) -> bool:
     return user.role in HANDLER_ROLES
 
 
+def _assignees(t: Ticket) -> list[str]:
+    """The handlers of a ticket: usernames stored comma-joined in the assignee column."""
+    return [a.strip() for a in (t.assignee or "").split(",") if a.strip()]
+
+
+def _assigned_to_me(username: str):
+    """SQL filter: I am one of the comma-joined assignees (exact element match, not a substring)."""
+    col = Ticket.assignee
+    return or_(col == username, col.like(f"{username},%"), col.like(f"%,{username}"), col.like(f"%,{username},%"))
+
+
 def _dict(t: Ticket, votes_by_me: bool = False) -> dict:
+    assignees = _assignees(t)
     return {"id": t.id, "ticket_no": t.ticket_no, "kind": t.kind, "kind_label": KINDS.get(t.kind, t.kind), "title": t.title,
             "description": t.description, "page_path": t.page_path, "page_label": t.page_label,
             "context": json.loads(t.context_json or "{}"), "attachments": json.loads(t.attachments_json or "[]"),
             "priority": t.priority, "priority_label": PRIORITIES.get(t.priority, t.priority), "status": t.status,
             "status_label": STATUSES.get(t.status, t.status), "requester": t.requester, "requester_display": t.requester_display,
-            "requester_role": t.requester_role, "assignee": t.assignee, "resolution": t.resolution, "planned_for": t.planned_for,
+            "requester_role": t.requester_role, "assignee": assignees[0] if assignees else None, "assignees": assignees,
+            "resolution": t.resolution, "planned_for": t.planned_for,
             "due_date": t.due_date, "votes": t.votes, "voted": votes_by_me, "created_at": t.created_at, "accepted_at": t.accepted_at,
             "resolved_at": t.resolved_at, "updated_at": t.updated_at,
             "age_days": (datetime.utcnow() - t.created_at).days if t.created_at else 0}
@@ -117,8 +132,8 @@ def create(body: TicketIn, user: User = Depends(get_current_user), db: Session =
 def list_tickets(scope: str = Query("mine", pattern="^(mine|all|board)$"), status: Optional[str] = None, kind: Optional[str] = None,
                  q: Optional[str] = None, limit: int = Query(300, le=1000), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     stmt = select(Ticket)
-    if scope == "mine":
-        stmt = stmt.where(Ticket.requester == user.username)
+    if scope == "mine":  # what I reported, and what was handed to me
+        stmt = stmt.where(or_(Ticket.requester == user.username, _assigned_to_me(user.username)))
     elif scope == "all":
         if not _is_handler(user):
             raise HTTPException(403, "只有 IT（管理员）能看全部工单")
@@ -182,7 +197,8 @@ def detail(tid: int, user: User = Depends(get_current_user), db: Session = Depen
     t = db.get(Ticket, tid)
     if t is None:
         raise HTTPException(404, "工单不存在")
-    if not _is_handler(user) and t.requester != user.username and t.status not in ("accepted", "in_progress", "testing", "done"):
+    if not _is_handler(user) and t.requester != user.username and user.username not in _assignees(t) \
+            and t.status not in ("accepted", "in_progress", "testing", "done"):
         raise HTTPException(403, "只能看自己的工单和改进看板上的工单")
     comments = db.scalars(select(TicketComment).where(TicketComment.ticket_id == tid).order_by(TicketComment.id)).all()
     voted = db.scalar(select(TicketVote.id).where(TicketVote.ticket_id == tid, TicketVote.username == user.username)) is not None
@@ -234,7 +250,8 @@ def vote(tid: int, user: User = Depends(get_current_user), db: Session = Depends
 class UpdateIn(BaseModel):
     status: Optional[str] = Field(None, pattern="^(new|accepted|in_progress|waiting|testing|done|rejected|duplicate)$")
     priority: Optional[str] = Field(None, pattern="^(low|normal|high|urgent)$")
-    assignee: Optional[str] = Field(None, max_length=50)
+    assignee: Optional[str] = Field(None, max_length=50)                       # one handler (older clients)
+    assignees: Optional[list[str]] = Field(None, max_length=MAX_ASSIGNEES)      # the handlers (IT accounts), wins over assignee
     resolution: Optional[str] = Field(None, max_length=4000)
     planned_for: Optional[str] = Field(None, max_length=40)
     due_date: Optional[date] = None
@@ -273,10 +290,21 @@ def update(tid: int, body: UpdateIn, user: User = Depends(get_current_user), db:
         if not handler:
             _notify(db, to_role="admin", subject=f"工单 {t.ticket_no} 提出人{'确认完成' if t.status == 'done' else '退回'}", body=body.note or "")
     if handler:
-        for field in ("priority", "assignee", "resolution", "planned_for", "due_date"):
+        for field in ("priority", "resolution", "planned_for", "due_date"):
             v = getattr(body, field)
             if v is not None:
                 setattr(t, field, v)
+        picked = body.assignees if body.assignees is not None else ([body.assignee] if body.assignee is not None else None)
+        if picked is not None:
+            names = clean_usernames(picked, MAX_ASSIGNEES)
+            people = load_people(db, names, roles=HANDLER_ROLES, role_hint="IT（" + "、".join(role_label(r) for r in sorted(HANDLER_ROLES)) + "）")
+            before = set(_assignees(t))
+            t.assignee = ",".join(names) or None
+            for p in people:
+                if p.username not in before and p.username != user.username:
+                    _notify(db, to_user=p.username, subject=f"工单 {t.ticket_no} 交给你处理：{t.title}",
+                            body=f"{user.display_name or user.username} 把这张工单交给你：{KINDS.get(t.kind, t.kind)} · {PRIORITIES.get(t.priority, t.priority)}\n"
+                                 f"{t.description[:400]}\n\n到「工单 / 改进建议 › 我的工单」处理。", high=t.priority in ("high", "urgent"))
     elif body.note and not body.status:
         db.add(TicketComment(ticket_id=tid, author=user.username, author_display=user.display_name, body=body.note))
     db.commit()

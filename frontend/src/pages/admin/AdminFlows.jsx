@@ -4,6 +4,8 @@ import { useToast } from '../../context/ToastContext.jsx';
 import { Loading } from '../../components/Spinner.jsx';
 import ProcessGuide from '../../components/ProcessGuide.jsx';
 import Flow from '../../components/Flow.jsx';
+import UserPicker from '../../components/UserPicker.jsx';
+import { ROLE_META } from './shared.js';
 
 const API = '/api/v1/admin-workspace';
 const TYPE_LABELS = {
@@ -88,6 +90,9 @@ export default function AdminFlows({ token, user }) {
   const [assetForm, setAssetForm] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // the inline 处理 panel of the detail modal: a note and the people picked for the next step
+  const [act, setAct] = useState({ note: '', handlers: [] });
+  useEffect(() => { setAct({ note: '', handlers: [] }); }, [selected?.id]);
 
   const canManage = user?.role === 'admin';
   const loadFlows = async () => {
@@ -274,6 +279,7 @@ export default function AdminFlows({ token, user }) {
                 </div>
               </div>
               <div style={{ color: 'var(--tx3)', fontSize: 12 }}>{TYPE_LABELS[row.request_type] || row.request_type} · {row.request_no} · {row.warehouse_code || '公司事项'} · 截止 {dateValue(row.due_date)}</div>
+              {row.handler_names?.length > 0 && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 12, color: 'var(--tx3)' }} data-no-i18n>处理人：{row.handler_names.map(n => <span key={n} className="up-chip">{n}</span>)}</div>}
               {row.summary && <div style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{row.summary}</div>}
               {row.allowed_actions?.length > 0 && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 {row.allowed_actions.map(action => <button key={action} className="b bga" disabled={busy} onClick={async () => { await openDetail(row); }}>{ACTION_LABELS[action] || action}</button>)}
@@ -344,7 +350,9 @@ export default function AdminFlows({ token, user }) {
 
       {selected && <div role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, zIndex: 110, background: '#0008', display: 'grid', placeItems: 'center', padding: 16 }}>
         <div style={{ ...boxStyle, width: 'min(760px, 96vw)', maxHeight: '90vh', overflow: 'auto', display: 'grid', gap: 12, background: 'var(--bg)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}><div><h2 style={{ margin: 0, fontSize: 18 }}>{selected.title}</h2><div style={{ color: 'var(--tx3)', fontSize: 12, marginTop: 5 }}>{selected.request_no} · {TYPE_LABELS[selected.request_type]} · {STAGE_LABELS[selected.current_stage] || selected.current_stage}</div></div><button className="b bga" onClick={() => setSelected(null)}>关闭</button></div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}><div><h2 style={{ margin: 0, fontSize: 18 }}>{selected.title}</h2><div style={{ color: 'var(--tx3)', fontSize: 12, marginTop: 5 }}>{selected.request_no} · {TYPE_LABELS[selected.request_type]} · {STAGE_LABELS[selected.current_stage] || selected.current_stage}</div>
+            {selected.handler_names?.length > 0 && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 12, color: 'var(--tx3)', marginTop: 6 }} data-no-i18n>处理人：{selected.handler_names.map(n => <span key={n} className="up-chip">{n}</span>)}</div>}
+          </div><button className="b bga" onClick={() => setSelected(null)}>关闭</button></div>
           <div style={{ ...boxStyle, padding: '6px 10px 2px', overflowX: 'auto' }}><Flow steps={requestSteps(meta?.steps?.[selected.request_type] || [], selected.current_stage)} jamAt={Infinity} /></div>
           {selected.summary && <div style={{ ...boxStyle, whiteSpace: 'pre-wrap', fontSize: 13 }}>{selected.summary}</div>}
           {selected.request_type === 'advisor_consultation' && selected.details?.advisor && <div style={{ ...boxStyle, display: 'grid', gap: 4, fontSize: 13 }}>
@@ -368,18 +376,35 @@ export default function AdminFlows({ token, user }) {
             <Field label="文书正文"><textarea rows="9" style={{ ...inputStyle, resize: 'vertical' }} value={selected.document_body || ''} onChange={e => setSelected({ ...selected, document_body: e.target.value })} /></Field>
           </div>}
           {selected.events?.length > 0 && <div style={{ ...boxStyle }}><b style={{ fontSize: 13 }}>流转记录</b><div style={{ display: 'grid', gap: 7, marginTop: 9 }}>{selected.events.map((event, i) => <div key={i} style={{ borderLeft: '2px solid var(--bd)', paddingLeft: 9, fontSize: 12 }}><b>{event.actor_display}</b> · {ACTION_LABELS[event.action] || event.action} · {STAGE_LABELS[event.stage_to] || event.stage_to}<div style={{ color: 'var(--tx3)' }}>{event.note || ''}</div></div>)}</div></div>}
-          {selected.allowed_actions?.length > 0 && <div style={{ display: 'flex', justifyContent: 'end', flexWrap: 'wrap', gap: 8 }}>{selected.allowed_actions.map(action => <button key={action} className={action === 'reject' ? 'b bga' : 'b'} disabled={busy} onClick={() => {
-            if (action === 'save_draft') return transition(action, { document_subject: selected.document_subject || '', document_body: selected.document_body || '' });
-            if (action === 'send') {
-              if (!window.confirm('请确认文书已由授权人员通过公司渠道实际发出。此操作只登记发出状态，不会自动发送邮件或信件。')) return;
-              return transition(action, { document_subject: selected.document_subject || '', document_body: selected.document_body || '', recipient: selected.recipient || '' });
-            }
-            const answer = action === 'complete' && selected.request_type === 'advisor_consultation';
-            const asks = answer || ['approve', 'forward', 'return', 'reject'].includes(action);
-            const note = asks ? window.prompt(answer ? '顾问的答复（会发给提问人）' : '可填写处理说明（选填）') : null;
-            if (answer && !(note || '').trim()) return;
-            if (note !== null || !asks) transition(action, { note: note || '' });
-          }}>{ACTION_LABELS[action] || action}</button>)}</div>}
+          {selected.allowed_actions?.length > 0 && (() => {
+            const actions = selected.allowed_actions;
+            const answer = actions.includes('complete') && selected.request_type === 'advisor_consultation';
+            const notes = answer || actions.some(a => ['approve', 'forward', 'return', 'reject', 'complete'].includes(a));
+            const moves = actions.some(a => ['approve', 'forward'].includes(a)) && selected.next_stage_role;
+            const nextRole = ROLE_META[selected.next_stage_role]?.label || selected.next_stage_role;
+            return <div style={{ ...boxStyle, display: 'grid', gap: 10 }}>
+              <b style={{ fontSize: 13 }}>处理</b>
+              {notes && <Field label={answer ? '顾问的答复（必填，会发给提问人）' : '处理说明（选填；退回 / 驳回时写明原因）'}>
+                <textarea rows="3" maxLength={8000} style={{ ...inputStyle, resize: 'vertical' }} value={act.note} onChange={e => setAct(p => ({ ...p, note: e.target.value }))}
+                  placeholder={answer ? '把顾问怎么说的写在这里' : '写给下一步处理人看的话'} />
+              </Field>}
+              {moves && <Field label={`指定下一步处理人（可多选；不选 = ${nextRole}全体）`}>
+                <UserPicker token={token} value={act.handlers} onChange={handlers => setAct(p => ({ ...p, handlers }))}
+                  roles={[...new Set([selected.next_stage_role, 'admin'])]} max={10} placeholder={`输入姓名，从${nextRole}里选`} />
+                <span style={{ fontSize: 11, color: 'var(--tx3)' }}>下一步「{STAGE_LABELS[selected.next_stage] || selected.next_stage}」：选了人就只通知这几个人并由他们处理；不选则通知{nextRole}全体，谁先看到谁处理。</span>
+              </Field>}
+              <div style={{ display: 'flex', justifyContent: 'end', flexWrap: 'wrap', gap: 8 }}>{actions.map(action => <button key={action} className={action === 'reject' ? 'b bga' : 'b'} disabled={busy} onClick={() => {
+                if (action === 'save_draft') return transition(action, { document_subject: selected.document_subject || '', document_body: selected.document_body || '' });
+                if (action === 'send') {
+                  if (!window.confirm('请确认文书已由授权人员通过公司渠道实际发出。此操作只登记发出状态，不会自动发送邮件或信件。')) return;
+                  return transition(action, { document_subject: selected.document_subject || '', document_body: selected.document_body || '', recipient: selected.recipient || '' });
+                }
+                if (action === 'complete' && answer && !act.note.trim()) return toast('请先填写顾问的答复，提问人要看', 'err');
+                if (['approve', 'forward'].includes(action)) return transition(action, { note: act.note, handlers: act.handlers });
+                transition(action, { note: act.note });
+              }}>{ACTION_LABELS[action] || action}</button>)}</div>
+            </div>;
+          })()}
         </div>
       </div>}
 

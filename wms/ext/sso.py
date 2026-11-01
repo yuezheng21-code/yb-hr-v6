@@ -29,15 +29,23 @@ TARGETS = {"console": "/console", "pda": "/pda", "oms": "/oms"}
 ROLES = {"admin", "worker", "client"}
 
 
-def _secret() -> str:
+def _secret(tenant: Tenant | None = None) -> str:
+    """The secret HR signs with for this warehouse: pasted with the 对接码 (系统设置 → 对接 HR 系统),
+    else the deployment-wide WMS_SSO_SECRET for older set-ups."""
+    if tenant is not None and tenant.hr_sso_secret_ciphertext:
+        try:
+            secret = main.decrypt_key(tenant.hr_sso_secret_ciphertext)
+        except RuntimeError:
+            bad(503, "Single sign-on secret cannot be decrypted; check WMS_ENCRYPTION_KEY")
+        if len(secret) >= 32:
+            return secret
     secret = os.getenv("WMS_SSO_SECRET", "")
     if len(secret) < 32:
-        bad(503, "Single sign-on is not configured (WMS_SSO_SECRET, 32+ characters)")
+        bad(503, "Single sign-on is not configured (paste the 对接码 from HR in 系统设置, or set WMS_SSO_SECRET)")
     return secret
 
 
 def _verify(db: Session, token: str, expect_action: str) -> tuple[dict, Tenant]:
-    secret = _secret()
     try:
         aud = jwt.decode(token, options={"verify_signature": False}).get("aud", "")
     except jwt.PyJWTError:
@@ -48,6 +56,7 @@ def _verify(db: Session, token: str, expect_action: str) -> tuple[dict, Tenant]:
     tenant = db.scalar(select(Tenant).where(Tenant.slug == slug))
     if tenant is None:
         bad(404, "Unknown warehouse")
+    secret = _secret(tenant)  # the tenant decides which secret applies
     try:
         claims = jwt.decode(token, secret, algorithms=["HS256"], audience=slug, issuer="yb-hr",
                             options={"require": ["exp", "iat", "jti", "sub"]})

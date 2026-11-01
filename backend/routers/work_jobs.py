@@ -884,8 +884,23 @@ def list_issues(status: str = Query("open"), screen: bool = False, user: User = 
 
 class IssueActionIn(BaseModel):
     action: str = Field(pattern=r"^(ack|assign|resolve)$")
-    owner: Optional[str] = Field(default=None, max_length=100)
+    owner: Optional[str] = Field(default=None, max_length=100)          # free text (older clients)
+    owners: Optional[list[str]] = Field(default=None, max_length=5)     # usernames picked from the directory; wins over owner
     note: Optional[str] = Field(default=None, max_length=500)
+
+
+def _owner_text(names: list[str], limit: int = 100) -> str:
+    """Display names joined by '、', cut to the column width without breaking a name in half."""
+    text = "、".join(names)
+    if len(text) <= limit:
+        return text
+    out = ""
+    for n in names:
+        candidate = f"{out}、{n}" if out else n
+        if len(candidate) + 1 > limit:
+            break
+        out = candidate
+    return (out or names[0][:limit - 1]) + "…"
 
 
 @router.post("/issues/{issue_id}")
@@ -904,9 +919,21 @@ def act_on_issue(issue_id: int, body: IssueActionIn, user: User = Depends(get_cu
     if body.action in ("ack", "assign") and row.status == "open":
         row.status, row.acked_by, row.acked_at = "acked", _actor(user), now
     if body.action == "assign":
-        if not (body.owner or "").strip():
-            raise HTTPException(400, "请填写负责人")
-        row.owner = body.owner.strip()
+        if body.owners:
+            from backend.models.message import SystemMessage
+            from backend.routers.directory import clean_usernames, load_people
+            people = load_people(db, clean_usernames(body.owners, 5))
+            row.owner = _owner_text([p.display_name or p.username for p in people])
+            where = " · ".join(x for x in (row.warehouse_code, row.detail) if x)
+            for p in people:
+                db.add(SystemMessage(sender=user.username, sender_display=_actor(user), recipient=p.username,
+                                     subject=f"问题交给你处理：{row.title}"[:200],
+                                     body=f"{_actor(user)} 把这个问题交给你：{row.title}\n{where}\n到「问题监控」处理，处理完点「处理完」。",
+                                     msg_type="task", priority="high" if row.severity == "bad" else "normal"))
+        elif (body.owner or "").strip():
+            row.owner = body.owner.strip()
+        else:
+            raise HTTPException(400, "请选择负责人")
     if body.action == "resolve":
         if not (body.note or "").strip():
             raise HTTPException(400, "请写明处理结果")

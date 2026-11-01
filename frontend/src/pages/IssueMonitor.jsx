@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Maximize2 } from 'lucide-react';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Fishbone } from '../components/viz/index.jsx';
+import UserPicker from '../components/UserPicker.jsx';
+
+// who can be handed a problem: site and operations management, and IT
+const OWNER_ROLES = ['admin', 'mgr', 'wh', 'operations_director', 'regional_manager', 'warehouse_manager', 'team_leader'];
 
 // 鱼骨图: every problem type sits on the bone of its cause
 const BONES = [
@@ -19,21 +24,31 @@ const ago = iso => { const m = Math.max(0, Math.round((Date.now() - new Date(iso
 /** 问题监控: every problem found on the live data, worst first; acknowledge, assign, resolve. */
 export default function IssueMonitor({ token }) {
   const toast = useToast();
+  const navigate = useNavigate();
   const [rows, setRows] = useState(null);
   const [tab, setTab] = useState('open');
   const [screen, setScreen] = useState(false);
   const [filter, setFilter] = useState({ wh: '', cat: '' });
+  const [assign, setAssign] = useState(null); // { id, owners } — the small 指派 popover under one row
   const box = useRef(null);
 
   const load = useCallback(() => api(`/api/v1/work-jobs/issues?status=${tab}${screen ? '&screen=1' : ''}`, { token })
     .then(setRows).catch(e => toast(e.message, 'err')), [token, tab, screen]);
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
 
-  const act = async (row, action) => {
-    const body = { action };
-    if (action === 'assign') { const owner = window.prompt('交给谁处理？'); if (!owner) return; body.owner = owner; }
+  const act = async (row, action, extra = {}) => {
+    const body = { action, ...extra };
+    if (action === 'assign') {
+      if (!body.owners?.length) return toast('请先选一个人', 'err');
+    }
     if (action === 'resolve') { const note = window.prompt('怎么处理的？'); if (!note) return; body.note = note; }
-    try { await api(`/api/v1/work-jobs/issues/${row.id}`, { method: 'POST', token, body }); load(); } catch (e) { toast(e.message, 'err'); }
+    try { await api(`/api/v1/work-jobs/issues/${row.id}`, { method: 'POST', token, body }); setAssign(null); load(); } catch (e) { toast(e.message, 'err'); }
+  };
+  // a site problem that is really a system fault (data break, unmatched records) goes to IT as a ticket, with the context filled in
+  const toTicket = r => {
+    const body = [`仓库：${r.warehouse_code || '—'}`, `类型：${r.category_label}`, `发现于：${new Date(r.first_seen).toLocaleString('de-DE')}（已持续 ${ago(r.first_seen)}）`,
+      r.detail ? `详情：${r.detail}` : '', r.person ? `涉及：${r.person}` : '', `问题监控编号：#${r.id}`].filter(Boolean).join('\n');
+    navigate(`/tickets?new=1&kind=data&title=${encodeURIComponent(r.title)}&body=${encodeURIComponent(body)}`);
   };
   const toggleScreen = () => {
     if (document.fullscreenElement) { document.exitFullscreen(); setScreen(false); } else { box.current?.requestFullscreen?.(); setScreen(true); }
@@ -84,8 +99,8 @@ export default function IssueMonitor({ token }) {
 
       {!shown.length && <div className="mz-empty">{tab === 'open' ? '现在没有问题' : '今天还没有关闭的问题'}</div>}
       <div className="im-list">
-        {shown.map(r => (
-          <div key={r.id} className={`im-row sev-${r.severity} st-${r.status}`}>
+        {shown.map(r => (<Fragment key={r.id}>
+          <div className={`im-row sev-${r.severity} st-${r.status}`}>
             <div className="im-main">
               <div className="im-h"><span className={`mj-tag ${r.severity === 'bad' ? 'bad' : 'warn'}`}>{r.category_label}</span><b>{r.title}</b>
                 {r.escalation > 0 && <span className="mj-tag bad">已升级{r.escalation > 1 ? ' ×2' : ''}</span>}{r.status === 'acked' && <span className="mj-tag ok">处理中</span>}</div>
@@ -94,11 +109,22 @@ export default function IssueMonitor({ token }) {
             </div>
             {tab === 'open' && !screen && <div className="im-actions">
               {r.status === 'open' && <button className="mz-btn mz-btn-s" onClick={() => act(r, 'ack')}>认领</button>}
-              <button className="mz-btn mz-btn-s" onClick={() => act(r, 'assign')}>指派</button>
+              <button className={`mz-btn mz-btn-s${assign?.id === r.id ? ' mz-btn-p' : ''}`} onClick={() => setAssign(a => a?.id === r.id ? null : { id: r.id, owners: [] })}>指派</button>
               <button className="mz-btn mz-btn-s mz-btn-p" onClick={() => act(r, 'resolve')}>处理完</button>
+              <button className="mz-btn mz-btn-s" title="是系统本身的毛病（数据没进来、工号对不上）？交给 IT，自动带上仓库、类型、发现时间" onClick={() => toTicket(r)}>转工单</button>
             </div>}
           </div>
-        ))}
+          {assign?.id === r.id && tab === 'open' && !screen && (
+            <div className="mz-card" style={{ display: 'grid', gap: 8, marginTop: -4 }}>
+              <div className="tm">交给谁处理？选一个或几个人（最多 5 人）——他们会收到消息「问题交给你处理：{r.title}」</div>
+              <UserPicker token={token} value={assign.owners} onChange={owners => setAssign(a => ({ ...a, owners }))} roles={OWNER_ROLES} max={5} placeholder="输入姓名，从管理人员里选" />
+              <div className="cb-actions">
+                <button className="mz-btn mz-btn-s mz-btn-p" disabled={!assign.owners.length} onClick={() => act(r, 'assign', { owners: assign.owners })}>确定</button>
+                <button className="mz-btn mz-btn-s" onClick={() => setAssign(null)}>取消</button>
+              </div>
+            </div>
+          )}
+        </Fragment>))}
       </div>
     </div>
   );

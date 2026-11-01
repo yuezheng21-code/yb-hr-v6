@@ -10,7 +10,8 @@ import {
 
 export const NAV_ITEMS = [
   { group: '公司' },
-  { key: 'apps',            icon: LayoutGrid, label: '应用中心',        roles: ['admin','hr','wh','fin','mgr','sup','worker','client','chair','ceo','operations_director','regional_manager','warehouse_manager','team_leader'] },
+  { key: 'inbox',           icon: Inbox, label: '待办中心',          roles: ['admin','hr','fin','mgr','wh','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  { key: 'apps',           icon: LayoutGrid, label: '应用中心',        roles: ['admin','hr','wh','fin','mgr','sup','worker','client','chair','ceo','operations_director','regional_manager','warehouse_manager','team_leader'] },
   { key: 'dashboard',       icon: LayoutDashboard, labelKey: 'nav.dashboard',       roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'group',           icon: Building2, label: '集团公司与内部结算', roles: ['admin','fin','hr','mgr','ceo','chair','operations_director'] },
   { key: 'executive', icon: Gauge, label: '集团董事长 / CEO', roles: ['admin','ceo','chair','operations_director'] },

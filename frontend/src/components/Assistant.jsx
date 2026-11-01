@@ -46,13 +46,13 @@ export default function Assistant({ token, page, path, steps, facts, warnings })
           <textarea className="mz-input as-q" rows="3" value={q} onChange={e => setQ(e.target.value)}
             placeholder={NEEDS_TEXT[skill] || '可以不填：直接点「提问」，助手按流程图的当前位置回答。也可以补充你的情况。'} />
           {meta && <div className="mz-muted" style={{ lineHeight: 1.6 }}>
-            {meta.mode === 'claude' ? `AI 模式（${meta.model}）：只发送这个页面显示的流程状态和你写的文字，不发送个人银行或身份数据。` : `规则模式：${meta.reason}。答案来自流程图每一步的说明。`}
+            {meta.mode !== 'rules' ? `模型模式（${meta.provider_label || 'AI'} · ${meta.model}）：只发送这个页面显示的流程状态和你写的文字，不发送个人银行或身份数据。` : `规则模式：${meta.reason}。答案来自流程图每一步的说明。`}
           </div>}
           {err && <div className="mj-tag bad" style={{ whiteSpace: 'normal', display: 'inline-block', marginTop: 8 }}>{err}</div>}
           {res && (
             <div style={{ marginTop: 10 }}>
               <div className="cb-actions" style={{ marginBottom: 6 }}>
-                <span className={`mj-tag ${res.source === 'claude' ? 'ok' : ''}`}>{res.source === 'claude' ? `AI · ${res.model}` : '规则回答'}</span>
+                <span className={`mj-tag ${res.source !== 'rules' ? 'ok' : ''}`}>{res.source !== 'rules' ? `模型 · ${res.model}` : '规则回答'}</span>
                 {res.note && <span className="mz-muted">{res.note}</span>}
               </div>
               <div className="as-answer">{res.answer}</div>

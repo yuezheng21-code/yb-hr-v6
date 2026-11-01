@@ -70,6 +70,8 @@ CATALOG = [
      "工单与邮件信函设计.md", [("工单 / 改进建议", "/tickets"), ("邮件与信函", "/mail")], ["KUNDE_MAHNUNG", "KUENDIGUNG_ORDENTLICH", "ABMAHNUNG"]),
     ("ui_translation", "界面翻译与 AI 供应商说明", "system", "中英德阿界面翻译怎么运作（词典 + 实时替换 + AI 批量翻译 + 人工核对）、Gemini 免费额度和 Claude 怎么配置、助手的翻译技能、一个登录入口。",
      "界面翻译与AI供应商说明.md", [("界面翻译", "/ui-translations")], []),
+    ("wms_pairing", "WMS 对接 HR 说明：一个对接码", "system", "客户仓 WMS 怎么一键连上本系统：HR 生成对接码（地址 + 仓库 + 推送密钥 + 单点登录密钥），WMS 管理员粘贴一次点「连接」；重新生成即换钥；旧部署的环境变量仍是兜底；安全要点和排错。",
+     "WMS对接HR说明.md", [("客户仓 WMS", "/wms-links")], []),
     ("group_structure", "集团结构优化方案（三家公司）", "group", "边界、钱怎么流、承揽的生命线、税务设计、风险隔离、学徒放哪家、上线步骤。",
      "集团结构优化方案.md", [("集团", "/group"), ("内部结算", "/group?tab=intercompany")], ["KUNDE_AUE_RAHMEN", "KUNDE_WERKVERTRAG", "KUNDE_DIENSTVERTRAG_SERVICE", "KONZERN_AUE", "KONZERN_DIENSTLEISTUNG", "KONZERN_FAHRZEUGMIETE", "KONZERN_RICHTLINIE"]),
     ("group_no_entity", "集团没有法律主体：怎么处理", "group", "三家独立 GmbH、集团只是品牌：现在怎么做才稳，什么时候值得设控股，税务集团的前提。",
@@ -80,6 +82,8 @@ CATALOG = [
     ("mobile", "工人手机端与仓库终端说明", "ops", "工人手机 4 个页签、现场平板。", "工人手机端与仓库终端说明.md", [("现场派工", "/site-dispatch")], []),
     ("admin_flows", "行政流转与数据备份试运行", "system", "跨部门流转事项、备份。", "行政流转与数据备份试运行.md", [("部门流转", "/admin-flows")], []),
     ("external_api", "对外接口（YBKPI 与卸柜软件）", "system", "外部系统推送作业数据的接口。", "对外接口_YBKPI与卸柜软件.md", [("集成管理", "/integrations")], []),
+    ("event_channels", "事件通道梳理与待办中心：出了事归谁、在哪看", "system", "系统里五条「出了事」的通道（问题监控、WMS 异常、部门流转、合规必须项、工单）各管什么、重叠在哪；决定：不合并表，加一个人人都有的「待办中心」、通道之间加「转工单」链接、统一通知措辞和负责人显示；什么不做，下一步。",
+     "事件通道梳理与待办中心.md", [("待办中心", "/inbox"), ("问题监控", "/issue-monitor"), ("部门流转", "/admin-flows"), ("工单 / 改进建议", "/tickets"), ("外部顾问与合规", "/compliance-hub")], []),
 ]
 _BY_KEY = {c[0]: c for c in CATALOG}
 

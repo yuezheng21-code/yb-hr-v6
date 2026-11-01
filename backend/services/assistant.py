@@ -60,19 +60,24 @@ _lock = threading.Lock()
 _recent: dict[str, deque] = {}
 
 
+_MODE_BY_PROVIDER = {"gemini": "gemini", "anthropic": "claude"}   # every other provider (OpenAI-compatible …) is 'ai'
+
+
 def mode() -> tuple[str, str]:
-    """('claude' | 'gemini' | 'rules', reason)."""
+    """('claude' | 'gemini' | 'ai' | 'rules', reason)."""
     if not settings_store.get("assistant_enabled"):
         return "rules", "管理员在系统设置里关闭了 AI 助手（assistant_enabled）"
     p, reason = ai_provider.provider()
     if p is None:
         return "rules", reason
-    return ("gemini" if p == "gemini" else "claude"), ""
+    return _MODE_BY_PROVIDER.get(p, "ai"), ""
 
 
 def meta() -> dict:
     m, reason = mode()
-    return {"mode": m, "reason": reason, "model": ai_provider.model_name() if m != "rules" else None,
+    r = ai_provider.resolved() if m != "rules" else None
+    return {"mode": m, "reason": reason, "model": (r or {}).get("model"), "provider": (r or {}).get("provider"),
+            "provider_label": (r or {}).get("label"), "source": (r or {}).get("source"),
             "skills": [{"key": k, "label": v["label"], "hint": v["hint"]} for k, v in SKILLS.items()], "disclaimer": DISCLAIMER}
 
 
@@ -165,7 +170,7 @@ def rules_answer(skill: str, question: str, context: Optional[dict]) -> str:
         if not lines:
             lines.append("把页面上的提示原文或数字粘到问题里，我按流程说明解释；更细的解释需要管理员开启 AI 助手。")
     elif skill == "translate":
-        lines.append("翻译需要 AI 供应商：请管理员在运行环境设置 GEMINI_API_KEY（免费额度）或 ANTHROPIC_API_KEY。"
+        lines.append("翻译需要 AI 供应商：请管理员在 系统设置 › 智能体模型 里粘贴密钥（或在运行环境设置 GEMINI_API_KEY（免费额度）/ ANTHROPIC_API_KEY）。"
                      "界面文字的整体翻译在「界面翻译」页维护。")
     elif skill == "draft_message":
         lines.append("（规则模板，请替换〔〕里的内容）")

@@ -92,6 +92,8 @@ class AdminWorkflowRequest(Base):
     current_stage: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     current_owner_role: Mapped[Optional[str]] = mapped_column(String(20), index=True)
     current_owner_username: Mapped[Optional[str]] = mapped_column(String(50), index=True)
+    # JSON list of usernames picked for the current stage ("交给这几个人"); empty = the whole role.
+    handlers_json: Mapped[Optional[str]] = mapped_column(Text, default="[]")
     requested_by: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     # Idempotency keys are scoped by username and endpoint in IdempotencyRecord.
     idempotency_key: Mapped[Optional[str]] = mapped_column(String(80), index=True)

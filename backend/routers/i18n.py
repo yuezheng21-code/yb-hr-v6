@@ -154,7 +154,8 @@ def stats(user: User = Depends(get_current_user), db: Session = Depends(get_db))
         per[lang] = {"translated": n, "approved": appr, "missing": total - n}
     p, reason = ai_provider.provider()
     return {"sources": total, "runtime_sources": db.scalar(select(func.count(UiSource.id)).where(UiSource.origin == "runtime")) or 0,
-            "languages": per, "provider": p, "model": ai_provider.model_name(p) if p else None, "provider_reason": reason}
+            "languages": per, "provider": p, "provider_label": ai_provider.PROVIDERS[p]["label"] if p in ai_provider.PROVIDERS else p,
+            "model": ai_provider.model_name(p) if p else None, "provider_reason": reason}
 
 
 @router.get("/admin/entries")

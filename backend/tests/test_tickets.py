@@ -101,6 +101,37 @@ class TicketTests(unittest.TestCase):
         self.assertIn("bug", m["kinds"])
         self.assertTrue(R.meta(self.admin, self.db)["is_handler"])
 
+    def test_assignees_list_notifies_each_and_shows_in_their_mine_tab(self):
+        it2 = User(username="it2", password_hash="x", display_name="IT 二", role="admin")
+        self.db.add(it2)
+        self.db.commit()
+        t = self._create()
+        with self.assertRaises(HTTPException):  # only IT accounts can be handlers
+            R.update(t["id"], R.UpdateIn(assignees=["hr"]), self.admin, self.db)
+        with self.assertRaises(HTTPException):
+            R.update(t["id"], R.UpdateIn(assignees=["nobody"]), self.admin, self.db)
+        d = R.update(t["id"], R.UpdateIn(status="accepted", assignees=["it2", "it"]), self.admin, self.db)
+        self.assertEqual((d["assignees"], d["assignee"]), (["it2", "it"], "it2"))
+        self.assertEqual(self.db.scalar(select(R.Ticket).where(R.Ticket.id == t["id"])).assignee, "it2,it")
+        told = self.db.scalars(select(SystemMessage).where(SystemMessage.recipient == "it2")).all()
+        self.assertEqual(len(told), 1)
+        self.assertIn("交给你处理", told[0].subject)
+        self.assertIsNone(self.db.scalar(select(SystemMessage).where(SystemMessage.recipient == "it")))  # not the one acting
+        # the second handler finds it under 我的工单, a bystander does not; the handler may open it
+        self.assertEqual([x["id"] for x in R.list_tickets("mine", None, None, None, 300, it2, self.db)], [t["id"]])
+        self.assertEqual(R.list_tickets("mine", None, None, None, 300, self.hr, self.db), [])
+        self.assertEqual(R.detail(t["id"], it2, self.db)["assignees"], ["it2", "it"])
+        # saving the same list again does not message anybody twice; the old single field still works
+        R.update(t["id"], R.UpdateIn(assignees=["it2", "it"]), self.admin, self.db)
+        self.assertEqual(len(self.db.scalars(select(SystemMessage).where(SystemMessage.recipient == "it2")).all()), 1)
+        d = R.update(t["id"], R.UpdateIn(assignee="it"), self.admin, self.db)
+        self.assertEqual((d["assignees"], d["assignee"]), (["it"], "it"))
+        self.assertEqual(R.list_tickets("mine", None, None, None, 300, it2, self.db), [])
+        # a username that is only part of another name is not matched
+        t2 = self._create(title="第二张")
+        R.update(t2["id"], R.UpdateIn(assignees=["it2"]), self.admin, self.db)
+        self.assertEqual([x["id"] for x in R.list_tickets("mine", None, None, None, 300, self.admin, self.db)], [t["id"]])
+
 
 if __name__ == "__main__":
     unittest.main()

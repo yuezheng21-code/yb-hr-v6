@@ -5,6 +5,7 @@ import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { openFile } from './PersonnelFile.jsx';
 import ProcessGuide, { phaseSteps } from '../components/ProcessGuide.jsx';
+import UserPicker from '../components/UserPicker.jsx';
 
 const A = '/api/v1/compliance-hub';
 const de = d => (d ? new Date(d).toLocaleDateString('de-DE') : '—');
@@ -123,6 +124,7 @@ function Detail({ row, meta, token, toast, onClose, onChanged }) {
   const [mode, setMode] = useState(null); // done | note | ask | setup
   const [text, setText] = useState('');
   const [title, setTitle] = useState('');
+  const [handlers, setHandlers] = useState([]); // 行政 people picked for a question; empty = the whole 行政 role
   const [files, setFiles] = useState([]);
   const [setup, setSetup] = useState({ next_due: row.next_due || '', owner_dept: row.owner_dept, status: row.status, na_reason: row.na_reason || '', advisor_id: row.advisor_id || '' });
   const [advisors, setAdvisors] = useState([]);
@@ -166,8 +168,10 @@ function Detail({ row, meta, token, toast, onClose, onChanged }) {
         <p className="mz-muted" style={{ marginTop: 0 }}>问题会生成一张行政流转单，带上对接顾问的联系方式，由行政直接联系顾问并把答复写回来，你会收到通知。</p>
         <input className="mz-input" style={{ width: '100%' }} value={title} onChange={e => setTitle(e.target.value)} />
         <textarea className="mz-input" rows="4" style={{ width: '100%', marginTop: 6 }} placeholder="具体问题、背景、需要在哪天前答复" value={text} onChange={e => setText(e.target.value)} />
+        <label style={{ display: 'block', marginTop: 8, fontSize: 12, color: 'var(--tx3)' }}>指定行政处理人（可多选，不选 = 行政全体）
+          <UserPicker token={token} value={handlers} onChange={setHandlers} roles={['admin']} max={10} placeholder="输入姓名，从行政里选" /></label>
         <button className="mz-btn mz-btn-p" style={{ marginTop: 8 }} disabled={!text.trim() || title.trim().length < 2} onClick={async () => {
-          try { const r = await api(`${A}/ask`, { method: 'POST', token, body: { obligation_id: row.id, title, question: text } }); toast(`已转行政：${r.request_no}`, 'ok'); onChanged(); }
+          try { const r = await api(`${A}/ask`, { method: 'POST', token, body: { obligation_id: row.id, title, question: text, handlers } }); toast(`已转行政：${r.request_no}`, 'ok'); onChanged(); }
           catch (e) { toast(e.message, 'err'); }
         }}>提交给行政</button>
       </div>}
@@ -354,13 +358,15 @@ function Playbooks({ token, meta, toast }) {
       ))}
       {ask && <Modal title={`向行政报告：${ask.title}`} onClose={() => setAsk(null)}
         footer={<><button className="mz-btn" onClick={() => setAsk(null)}>取消</button><button className="mz-btn mz-btn-p" disabled={ask.question.trim().length < 2} onClick={async () => {
-          try { const r = await api(`${A}/ask`, { method: 'POST', token, body: { playbook: ask.playbook, category: ask.category, title: ask.title, question: ask.question, priority: 'urgent' } });
+          try { const r = await api(`${A}/ask`, { method: 'POST', token, body: { playbook: ask.playbook, category: ask.category, title: ask.title, question: ask.question, priority: 'urgent', handlers: ask.handlers || [] } });
             toast(`已转行政：${r.request_no}`, 'ok'); setAsk(null); } catch (e) { toast(e.message, 'err'); }
         }}>提交（紧急）</button></>}>
         <div className="cb-form">
           <label className="cb-wide">要对接的顾问<select className="mz-select" value={ask.category} onChange={e => setAsk(p => ({ ...p, category: e.target.value }))}>
             {Object.entries(meta.categories).map(([k, c]) => <option key={k} value={k}>{c.label}</option>)}</select></label>
           <label className="cb-wide">发生了什么（时间、地点、人员、目前状况）<textarea className="mz-input" rows="5" value={ask.question} onChange={e => setAsk(p => ({ ...p, question: e.target.value }))} /></label>
+          <label className="cb-wide">指定行政处理人（可多选，不选 = 行政全体）
+            <UserPicker token={token} value={ask.handlers || []} onChange={handlers => setAsk(p => ({ ...p, handlers }))} roles={['admin']} max={10} placeholder="输入姓名，从行政里选" /></label>
           <p className="mz-muted cb-wide">提交后行政会收到紧急流转单，带上该顾问的联系方式。人身安全的紧急情况先拨打 112。</p>
         </div>
       </Modal>}
