@@ -74,7 +74,8 @@ def _migrate_schema() -> None:
                 "admin_workflow_requests": [("handlers_json", "TEXT DEFAULT '[]'")],
                 "wms_instances": [("ingest_source_id", "INTEGER")],
                 "mail_accounts": [("imap_security", "VARCHAR(10) DEFAULT 'ssl'"), ("imap_enabled", "BOOLEAN DEFAULT 0"),
-                                  ("imap_last_uid", "INTEGER"), ("imap_last_sync_at", "TIMESTAMP"), ("imap_last_error", "TEXT")],
+                                  ("imap_last_uid", "INTEGER"), ("imap_uidvalidity", "INTEGER"), ("imap_last_sync_at", "TIMESTAMP"),
+                                  ("imap_last_error", "TEXT")],
                 "work_packages": [("sla_on_time_target", "FLOAT"), ("sla_error_target", "FLOAT"), ("min_monthly_volume", "NUMERIC(12,2)"),
                                   ("min_volume_unit", "VARCHAR(20)"), ("cancel_notice_days", "INTEGER"), ("cancel_fee_pct", "FLOAT")],
                 "employees": [("badge_code", "VARCHAR(24)"), ("badge_issued_at", "TIMESTAMP"), ("badge_seq", "INTEGER"),
@@ -250,6 +251,7 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "mail_accounts", "imap_security", "VARCHAR(10) DEFAULT 'ssl'")
         _add_column_if_missing(conn, "mail_accounts", "imap_enabled", "BOOLEAN DEFAULT FALSE")
         _add_column_if_missing(conn, "mail_accounts", "imap_last_uid", "INTEGER")
+        _add_column_if_missing(conn, "mail_accounts", "imap_uidvalidity", "INTEGER")
         _add_column_if_missing(conn, "mail_accounts", "imap_last_sync_at", "TIMESTAMP")
         _add_column_if_missing(conn, "mail_accounts", "imap_last_error", "TEXT")
         # work_packages SLA annex: targets the monthly SLA report is measured against, 最低承诺量 and cancellation terms

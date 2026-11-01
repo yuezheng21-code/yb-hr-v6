@@ -180,6 +180,89 @@ class SlaReportTests(unittest.TestCase):
             self.assertEqual(S.monthly_notice(self.db, today=date(2026, 7, 2)), 0)
         self.assertEqual(S.monthly_notice(self.db, today=date(2026, 7, 2)), 2)   # next month: a new notice
 
+    def _job(self, job_no: str, warehouse: str, client, day: int, minutes: int, sla: int = None) -> WorkJob:
+        started = datetime(YEAR, MONTH, day, 8, 0)
+        job = WorkJob(job_no=job_no, warehouse_code=warehouse, client=client, title=f"任务 {job_no}", status="done", sla_minutes=sla,
+                      done_qty=50, unit="箱", started_at=started, finished_at=started + timedelta(minutes=minutes))
+        self.db.add(job)
+        return job
+
+    def _second_customer(self) -> Customer:
+        """TEMU Europe also works at W1: linked, its own work package with targets, one job 140 minutes late — plus a job
+        nobody labelled with a client. Two customers at one site: the whole-site report belongs to neither of them."""
+        temu = Customer(name="TEMU Europe", address="Hafenstr. 2", country="DE", email="sla@temu.example", is_active=True)
+        self.db.add(temu)
+        self.db.flush()
+        self.db.add(CustomerWarehouseLink(customer_id=temu.id, warehouse_code="W1"))
+        contract = CustomerContract(contract_no="C-2026-02", customer_id=temu.id, title="TEMU Essen", delivery_model="werkvertrag",
+                                    effective_from=date(2026, 2, 1), status="active")
+        self.db.add(contract)
+        self.db.flush()
+        self.db.add(WorkPackage(package_no="ESS-OUT-2026", customer_contract_id=contract.id, customer_id=temu.id, warehouse_code="W1",
+                                name="Outbound Essen", delivery_model="werkvertrag", effective_from=date(2026, 2, 1), status="active",
+                                sla_on_time_target=0.9, sla_error_target=0.01))
+        self._job("T1", "W1", "TEMU", 7, 200, sla=60)
+        self._job("U1", "W1", None, 8, 30)
+        self.db.commit()
+        return temu
+
+    def test_multi_customer_site_never_guesses_customer_or_sent_flag(self):
+        temu = self._second_customer()
+        # whole site, unlabelled jobs or a client nobody knows: no customer and no package — never the "newest" one
+        for client in (None, "", "Zalando", "AMZ"):
+            r = S.build(self.db, YEAR, MONTH, "W1", client)
+            self.assertIsNone(r["customer"], client)
+            self.assertIsNone(r["package"]["id"], client)
+        self.assertEqual([j["job_no"] for j in S.build(self.db, YEAR, MONTH, "W1")["kpis"]["late_jobs"]], ["T1", "J3"])   # both customers' jobs
+        self.assertEqual(S.build(self.db, YEAR, MONTH, "W1", "Amazon")["customer"]["name"], "Amazon EU")
+        r = S.build(self.db, YEAR, MONTH, "W1", "temu")
+        self.assertEqual((r["customer"]["email"], r["package"]["package_no"], [j["job_no"] for j in r["kpis"]["late_jobs"]]), ("sla@temu.example", "ESS-OUT-2026", ["T1"]))
+        # ... so 发给甲方 refuses until a client is picked instead of mailing the whole site's figures to one of them
+        for client in (None, "__none__", "Zalando"):
+            with mock.patch.object(M, "smtp_send") as smtp, self.assertRaises(HTTPException) as cm:
+                SLA.send_report(SLA.SendReportIn(year=YEAR, month=MONTH, warehouse_code="W1", client=client), self.mgr, self.db)
+            self.assertEqual(cm.exception.status_code, 400, client)
+            smtp.assert_not_called()
+        self.assertEqual(self.db.scalars(select(OutboundMail)).all(), [])
+        # only Amazon's report goes out, plus an unrelated "SLA" mail to TEMU: TEMU's row and report stay 未发
+        with mock.patch.object(M, "smtp_send"):
+            out = SLA.send_report(SLA.SendReportIn(year=YEAR, month=MONTH, warehouse_code="W1", client="Amazon"), self.mgr, self.db)
+            R.send(R.SendIn(account_id=self.acc["id"], to=["sla@temu.example"], subject="SLA Rückfrage 2026-05 · W1 Essen", body="Frage …",
+                            related_type="customer", related_id=temu.id, related_label="TEMU Europe"), self.mgr, self.db)
+        self.assertEqual((out["status"], out["to"], out["related_id"]), ("sent", "ops@amazon.example", self.customer.id))
+        rows = {r["client"]: r for r in S.overview(self.db, YEAR, MONTH)["rows"] if r["warehouse_code"] == "W1"}
+        self.assertEqual(sorted(rows), ["", "Amazon", "TEMU"])
+        self.assertEqual((rows["Amazon"]["sent"], rows["TEMU"]["sent"], rows[""]["sent"]), (True, False, False))
+        self.assertEqual((rows["Amazon"]["customer"]["name"], rows["TEMU"]["customer"]["name"], rows[""]["customer"]), ("Amazon EU", "TEMU Europe", None))
+        self.assertEqual(SLA.report(YEAR, MONTH, "W1", "Amazon", self.mgr, self.db)["sent"]["to"], "ops@amazon.example")
+        self.assertIsNone(SLA.report(YEAR, MONTH, "W1", "TEMU", self.mgr, self.db)["sent"])
+        self.assertIsNone(S.sent_mail(self.db, S.build(self.db, YEAR, MONTH, "W1")))   # no customer → nothing was ever sent
+
+    def test_download_filename_survives_non_latin1_client(self):
+        self._job("P1", "W1", "拼多多", 8, 30)
+        self.db.commit()
+        pdf = SLA.report_pdf(YEAR, MONTH, "W1", "拼多多", True, self.mgr, self.db)
+        self.assertTrue(pdf.body.startswith(b"%PDF"))
+        self.assertEqual(pdf.headers["content-disposition"], "inline; filename*=UTF-8''SLA_Report_2026-05_W1_%E6%8B%BC%E5%A4%9A%E5%A4%9A.pdf")
+        md = SLA.report_markdown(YEAR, MONTH, "W1", 'Foo "Bar"; x', self.mgr, self.db)
+        self.assertEqual(md.headers["content-disposition"], "attachment; filename*=UTF-8''SLA_Report_2026-05_W1_Foo_%22Bar%22%3B_x.md")
+        self.assertIn("# SLA-Report / Leistungsnachweis 2026-05", md.body.decode())
+        # a plain name stays readable as before
+        self.assertEqual(SLA.report_markdown(YEAR, MONTH, "W1", None, self.mgr, self.db).headers["content-disposition"],
+                         "attachment; filename*=UTF-8''SLA_Report_2026-05_W1.md")
+
+    def test_meta_lists_clients_only_from_warehouses_in_scope(self):
+        self._job("Z1", "W2", "Zalando", 9, 30)
+        unbound = User(username="wh0", password_hash="x", display_name="仓管 0", role="wh")                        # no site at all
+        koeln = User(username="wh2", password_hash="x", display_name="仓管 2", role="wh", bound_warehouse="W2")
+        self.db.add_all([unbound, koeln])
+        self.db.commit()
+        self.assertEqual(SLA.meta(self.mgr, self.db)["clients"], ["Amazon", "Zalando"])
+        m = SLA.meta(koeln, self.db)
+        self.assertEqual(([w["code"] for w in m["warehouses"]], m["clients"]), (["W2"], ["Zalando"]))
+        m = SLA.meta(unbound, self.db)
+        self.assertEqual((m["warehouses"], m["clients"]), ([], []))
+
 
 if __name__ == "__main__":
     unittest.main()

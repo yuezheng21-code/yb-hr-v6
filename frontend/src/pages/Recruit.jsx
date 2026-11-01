@@ -48,7 +48,7 @@ export default function Recruit({ token, user }) {
   const load = useCallback(() => {
     setLoading(true);
     Promise.all([
-      api('/api/v1/talent', { token }),
+      api('/api/v1/talent?limit=5000', { token }),  // full list (server default is the 200 newest), so the 7-day 待联系 check sees the oldest candidates too
       api('/api/v1/talent/stats', { token }).catch(() => null),
     ]).then(([t, s]) => {
       setTalents(t);
@@ -98,8 +98,8 @@ export default function Recruit({ token, user }) {
 
   if (loading) return <Loading />;
 
-  // 流程块：按阶段数人（全部人才，不受搜索框影响）；进来超过 7 天还没联系的是断点
-  const cnt = st => talents.filter(p => p.pool_status === st).length;
+  // 流程块：各阶段人数来自 /talent/stats（全部人才，不受搜索框和列表条数影响；统计接口不可用时退回按已加载列表数）；进来超过 7 天还没联系的是断点
+  const cnt = st => stats?.by_status ? (stats.by_status[st] || 0) : talents.filter(p => p.pool_status === st).length;
   const staleNew = talents.filter(p => p.pool_status === 'available' && daysSince(p.created_at) > 7);
   const steps = [
     { label: '来源 / 线索', sub: cnt('available') ? `${cnt('available')} 人待联系` : '没有待联系的人', n: cnt('available'), state: staleNew.length ? 'bad' : cnt('available') ? 'cur' : 'done',

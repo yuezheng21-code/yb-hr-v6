@@ -96,7 +96,9 @@ const KEY_TO_PATH = Object.fromEntries(Object.entries(PATH_TO_KEY).map(([p, k]) 
 
 function ProtectedRoute({ children }) {
   const { token, user } = useAuth();
-  if (!token || !user) return <Navigate to="/login" replace />;
+  const location = useLocation();
+  // Remember the requested URL (incl. query string) so onLogin can return there after sign-in.
+  if (!token || !user) return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
   return children;
 }
 
@@ -134,6 +136,11 @@ export default function App() {
     let pendingQr = null;
     try { pendingQr = sessionStorage.getItem('pending_qr'); } catch { /* storage unavailable */ }
     if (pendingQr) { navigate('/clock?qr=' + encodeURIComponent(pendingQr)); return; }
+    // Deep link opened while signed out (WMS「转 HR 工单」→ /tickets?from=wms&new=1, 待办中心 ?open=<id>, …):
+    // the login form is shown at that URL (or ProtectedRoute passed it in state) — go back there instead of the entrance default.
+    const from = location.state?.from
+      || (!['/login', '/', '/site'].includes(location.pathname) ? location.pathname + location.search : null);
+    if (from && !from.startsWith('/login')) { navigate(from, { replace: true }); return; }
     const door = entrance && entrancePath(entrance, u);
     if (door) { navigate(door); return; }
     navigate(u.role === 'worker' ? '/worker' : u.role === 'wh' ? '/warehouse-terminal' : u.role === 'client' ? '/client-bi' : ['ceo','chair','operations_director'].includes(u.role) ? '/executive' : '/apps');

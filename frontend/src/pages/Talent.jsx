@@ -25,6 +25,7 @@ const fmtE = v => v != null ? `€${Number(v).toFixed(2)}` : '-';
 
 export default function Talent({ token, user }) {
   const [talents, setTalents] = useState([]);
+  const [pool, setPool] = useState([]);  // 全部人才（不受筛选 / 搜索和 200 条默认上限影响），供流程块看数据许可
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const lt = useListTools(talents, { date: 'created_at', supplier: 'supplier_id' }, token);
@@ -67,9 +68,11 @@ export default function Talent({ token, user }) {
     Promise.all([
       api(`/api/v1/talent?${params}`, { token }),
       api('/api/v1/talent/stats', { token }).catch(() => null),
-    ]).then(([t, s]) => {
+      api('/api/v1/talent?limit=5000', { token }).catch(() => null),
+    ]).then(([t, s, p]) => {
       setTalents(t);
       setStats(s);
+      setPool(p || t);  // if the full list cannot be read, fall back to the loaded list rather than showing 0
     }).finally(() => setLoading(false));
   };
 
@@ -158,11 +161,11 @@ export default function Talent({ token, user }) {
 
   const funnelSteps = ['available', 'contacted', 'interviewing', 'matched', 'hired'];
 
-  // 流程块：状态人数来自 /talent/stats（不受筛选影响）；数据许可从当前加载的列表看
+  // 流程块：状态人数来自 /talent/stats（不受筛选影响）；数据许可从全部人才（pool，不受筛选影响）看
   const today = new Date().toISOString().slice(0, 10);
   const bs = stats?.by_status || {};
   const c = st => bs[st] || 0;
-  const active = talents.filter(t => !['hired', 'rejected'].includes(t.pool_status));
+  const active = pool.filter(t => !['hired', 'rejected'].includes(t.pool_status));
   const consentOk = t => t.consent_status === 'granted' && !(t.consent_expires_on && t.consent_expires_on < today);
   const noConsent = active.filter(t => !consentOk(t));
   const consentLost = active.filter(t => ['withdrawn', 'expired'].includes(t.consent_status) || (t.consent_status === 'granted' && t.consent_expires_on && t.consent_expires_on < today));

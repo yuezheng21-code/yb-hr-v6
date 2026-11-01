@@ -43,7 +43,8 @@ export default function Inbox({ token, meta, toast }) {
     setSyncing(a.id);
     try {
       const r = await api(`${A}/accounts/${a.id}/sync`, { method: 'POST', token });
-      if (r.error) toast(`${a.name} 收信失败：${r.error}`, 'err');
+      if (r.busy) toast(`${a.name} 正在同步中，请稍候`, 'ok');
+      else if (r.error) toast(`${a.name} 收信失败：${r.error}`, 'err');
       else toast(`${a.name}：新收到 ${r.new} 封${r.skipped ? `，${r.skipped} 封已经有了` : ''}`, 'ok');
       load();
     } catch (e) { toast(e.message, 'err'); } finally { setSyncing(null); }

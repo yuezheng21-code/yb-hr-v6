@@ -21,6 +21,7 @@ const daysSince = d => (d ? Math.floor((Date.now() - new Date(d).getTime()) / 86
 export default function Dispatch({ token, user }) {
   const [dm, setDm] = useState(null);  // 只读数据窗口：人才匹配、工时规则
   const [demands, setDemands] = useState([]);
+  const [allDemands, setAllDemands] = useState([]);  // 不受状态 / 优先级筛选的全部需求，供流程块算缺口和超期
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selId, setSelId] = useState(null);
@@ -63,6 +64,8 @@ export default function Dispatch({ token, user }) {
     ]).then(([d, s]) => {
       setDemands(d);
       setStats(s);
+      // Only an unfiltered load feeds the flowchart's gap / stale numbers (a filtered list would zero them).
+      if (!filterStatus && !filterPriority) setAllDemands(d);
     }).finally(() => setLoading(false));
   };
 
@@ -118,11 +121,11 @@ export default function Dispatch({ token, user }) {
     { label: '填满率', value: `${stats.fill_rate || 0}%`, color: '#f59e0b' },
   ] : [];
 
-  // 流程块：各状态条数来自 /dispatch/stats（不受筛选影响）；缺口和「超过 7 天无匹配」从当前加载的列表算
+  // 流程块：各状态条数来自 /dispatch/stats（不受筛选影响）；缺口和「超过 7 天无匹配」从未筛选的全部需求（allDemands）算
   const bs = stats?.by_status || {};
   const nOpen = bs.open || 0, nRecruiting = bs.recruiting || 0, nFilled = bs.filled || 0, nClosed = bs.closed || 0;
   const nTotal = nOpen + nRecruiting + nFilled + nClosed;
-  const waiting = demands.filter(d => ['open', 'recruiting'].includes(d.status));
+  const waiting = allDemands.filter(d => ['open', 'recruiting'].includes(d.status));
   const gap = waiting.reduce((sum, d) => sum + Math.max(0, (d.headcount || 0) - (d.matched_count || 0)), 0);
   const stale = waiting.filter(d => !d.matched_count && daysSince(d.created_at) > 7);
   const steps = [

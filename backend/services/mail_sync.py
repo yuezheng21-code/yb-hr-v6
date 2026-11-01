@@ -67,7 +67,9 @@ def _connect(a: MailAccount) -> imaplib.IMAP4:
         raise RuntimeError("这个邮箱还没有填 IMAP 主机")
     security = (a.imap_security or "ssl").lower()
     if security == "ssl":
-        conn = imaplib.IMAP4_SSL(a.imap_host, int(a.imap_port or 993), timeout=IMAP_TIMEOUT)
+        # explicit default context: imaplib's own fallback does not verify the server certificate (CERT_NONE),
+        # which would hand the mailbox password to anyone sitting between us and the IMAP host
+        conn = imaplib.IMAP4_SSL(a.imap_host, int(a.imap_port or 993), ssl_context=ssl.create_default_context(), timeout=IMAP_TIMEOUT)
     else:
         conn = imaplib.IMAP4(a.imap_host, int(a.imap_port or 143), timeout=IMAP_TIMEOUT)
         if security == "starttls":
@@ -144,14 +146,44 @@ def _sent_at(msg) -> Optional[datetime]:
     return dt
 
 
-_TAG_BLOCK = re.compile(r"<(script|style|head)\b.*?</\1\s*>", re.I | re.S)
+MAX_HTML = 1_000_000  # html longer than this is cut before stripping (the text is cut to MAX_TEXT anyway)
+_BLOCK_OPEN = re.compile(r"<(script|style|head)\b", re.I)
+_BLOCK_CLOSE = {t: re.compile(rf"</{t}\s*>", re.I) for t in ("script", "style", "head")}
+_BODY_OPEN = re.compile(r"<body\b", re.I)
 _TAG_BR = re.compile(r"<\s*(br|/p|/div|/tr|/li|/h[1-6]|/table)\s*/?>", re.I)
-_TAG = re.compile(r"<[^>]+>")
+_TAG = re.compile(r"<[^<>]*>")  # cannot run past the next "<": linear on "<<<<…" where "<[^>]+>" was quadratic
+
+
+def _strip_blocks(s: str) -> str:
+    """Drop <script>…</script>, <style>…</style> and <head>…</head> in one left-to-right pass.
+
+    A lazy regex (`<(script|style|head)\\b.*?</\\1>`) re-scans to the end of the mail for every unclosed opener and
+    stalls the sync thread (and, with the GIL, the whole process) for minutes on a crafted mail. Here every search
+    starts where the last one stopped. An unclosed <script> / <style> swallows the rest, as a browser would; an
+    unclosed <head> ends at <body>."""
+    out, pos = [], 0
+    while True:
+        m = _BLOCK_OPEN.search(s, pos)
+        if m is None:
+            out.append(s[pos:])
+            break
+        out.append(s[pos:m.start()])
+        out.append(" ")
+        tag = m.group(1).lower()
+        end = _BLOCK_CLOSE[tag].search(s, m.end())
+        if end is not None:
+            pos = end.end()
+            continue
+        body = _BODY_OPEN.search(s, m.end()) if tag == "head" else None
+        if body is None:
+            break
+        pos = body.start()
+    return "".join(out)
 
 
 def html_to_text(src: str) -> str:
     """Rough html → text: drop scripts / styles, keep line breaks at block ends, unescape entities."""
-    s = _TAG_BLOCK.sub(" ", src or "")
+    s = _strip_blocks((src or "")[:MAX_HTML])
     s = _TAG_BR.sub("\n", s)
     s = _TAG.sub(" ", s)
     s = html_lib.unescape(s)
@@ -253,6 +285,21 @@ def auto_link(db: Session, address: str) -> tuple[Optional[str], Optional[int], 
 
 
 # ── sync ─────────────────────────────────────────────────────────────────────
+# one sync per account at a time: the 10-minute loop and the 同步 button run in the same process, and two syncs of the
+# same mailbox race on the (account_id, message_id) unique key (SELECT-then-INSERT) and surface a spurious 收信失败
+_sync_locks: dict[int, threading.Lock] = {}
+_sync_locks_guard = threading.Lock()
+
+
+def _uidvalidity(conn: imaplib.IMAP4) -> Optional[int]:
+    """UIDVALIDITY of the selected mailbox (None when the server did not send one)."""
+    try:
+        data = conn.response("UIDVALIDITY")[1]
+        return int(data[0]) if data and data[0] else None
+    except Exception:
+        return None
+
+
 def _search_uids(conn: imaplib.IMAP4, last_uid: Optional[int]) -> list[int]:
     if last_uid:
         # "UID n:*" always includes the highest UID even when it is ≤ n — filter on the client
@@ -300,14 +347,26 @@ def store_message(db: Session, account: MailAccount, uid: Optional[int], raw: by
 
 
 def sync_account(db: Session, account: MailAccount, limit: int = 100) -> dict:
-    """Read the new mails of one mailbox. Never raises: {fetched, new, skipped, error}."""
+    """Read the new mails of one mailbox. Never raises: {fetched, new, skipped, error}; {…, busy: True} when another
+    sync of the same account is still running (nothing was done)."""
     result = {"fetched": 0, "new": 0, "skipped": 0, "error": None}
+    with _sync_locks_guard:
+        lock = _sync_locks.setdefault(account.id, threading.Lock())
+    if not lock.acquire(blocking=False):
+        return {**result, "busy": True}
     conn = None
     try:
         conn = _login(account)
         typ, data = conn.select("INBOX", readonly=True)
         if typ != "OK":
             raise RuntimeError(f"打不开 INBOX：{data}")
+        uv = _uidvalidity(conn)
+        if uv and account.imap_uidvalidity and uv != account.imap_uidvalidity:
+            # the mailbox was rebuilt / migrated: its UIDs start over, so the stored high-water mark would hide every
+            # new mail ("0 new" forever). Re-scan; the Message-ID dedupe keeps already stored mails from doubling.
+            account.imap_last_uid = None
+        if uv:
+            account.imap_uidvalidity = uv
         uids = _search_uids(conn, account.imap_last_uid)[: max(1, int(limit))]
         for uid in uids:
             raw = _fetch_raw(conn, uid)
@@ -339,6 +398,7 @@ def sync_account(db: Session, account: MailAccount, limit: int = 100) -> dict:
                 conn.logout()
             except Exception:
                 pass
+        lock.release()
     return result
 
 

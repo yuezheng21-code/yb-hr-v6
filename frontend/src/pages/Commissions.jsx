@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api, downloadBlob } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
@@ -40,6 +40,7 @@ export default function Commissions({ token, user }) {
   const [detailId, setDetailId] = useState(null);
   const [monthlyData, setMonthlyData] = useState([]);
   const [calcPeriod, setCalcPeriod] = useState(new Date().toISOString().slice(0,7));
+  const calcMonthRef = useRef(null);
   const [invoiceInputs, setInvoiceInputs] = useState({});
   const [invoiceSources, setInvoiceSources] = useState({});
   const [customers, setCustomers] = useState([]);
@@ -132,6 +133,8 @@ export default function Commissions({ token, user }) {
   };
 
   const calculatePeriod = async () => {
+    // Irreversible: a month's rows can only be marked paid afterwards, never recomputed.
+    if (!window.confirm(`计算 ${calcPeriod} 的返佣？已算过的月份不能重算，没填金额的协议按当月已开发票汇总。`)) return;
     const body = {};
     commissions.filter(c => ['active','pending'].includes(c.status)).forEach(c => {
       const amt = invoiceInputs[c.id];
@@ -171,7 +174,9 @@ export default function Commissions({ token, user }) {
   const steps = [
     { label: '规则', sub: commissions.length ? `${nActive} 份生效${nPending ? ` · ${nPending} 份待生效` : ''}` : '还没有协议', n: nPending, state: nPending ? 'cur' : commissions.length ? 'done' : 'cur', onClick: canAdmin ? () => setCreateModal(true) : undefined,
       help: '管理员点右上「+ 新建返佣协议」：推荐人（个人要税号和 IBAN）、客户（从下拉选客户主数据，发票才能自动汇总）、层级（决定 3–6 % 返佣率）、合同开始日期。建好后在列表点「生效」。' },
-    { label: '计算', sub: `计算月份 ${calcPeriod}`, state: nActive + nPending ? 'cur' : 'todo', onClick: canView ? calculatePeriod : undefined,
+    // 节点只把人带到上方的计算栏（不直接发起计算——计算过的月份不能重算）
+    { label: '计算', sub: `计算月份 ${calcPeriod}`, state: nActive + nPending ? 'cur' : 'todo',
+      onClick: canView ? () => { calcMonthRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); calcMonthRef.current?.focus(); } : undefined,
       help: '上方选「计算月份」→ 点「从已开发票汇总」，每个客户当月已开发票的净额自动填进去（可以手工改）→ 点「计算返佣」。没发票、已算过或不在有效期的会跳过并提示。' },
     { label: '核对', sub: unpaid.length ? `${unpaid.length} 份待付 €${fmtE(sumUnpaid)}` : '没有待付', n: unpaid.length, state: unpaid.length ? 'cur' : sumPaid ? 'done' : 'todo',
       help: '点该行「明细」：逐月看发票额 × 返佣率 = 返佣额，和「甲方账单」里的发票对一遍；对不上的先改发票再重新计算。' },
@@ -191,7 +196,7 @@ export default function Commissions({ token, user }) {
         <div style={{ display:'flex', gap:10, alignItems:'flex-end', flexWrap:'wrap' }}>
           <div className="fg" style={{ minWidth:120 }}>
             <label className="fl">计算月份</label>
-            <input className="fi" type="month" value={calcPeriod}
+            <input ref={calcMonthRef} className="fi" type="month" value={calcPeriod}
               onChange={e => setCalcPeriod(e.target.value)} />
           </div>
           <div style={{ display:'flex', gap:6, flexWrap:'wrap', alignItems:'flex-end' }}>

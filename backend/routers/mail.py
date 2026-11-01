@@ -132,6 +132,11 @@ def update_account(aid: int, body: AccountIn, user: User = Depends(get_current_u
     a = db.get(MailAccount, aid)
     if a is None:
         raise HTTPException(404, "邮箱不存在")
+    if (body.imap_host or None) != (a.imap_host or None) or (body.username or None) != (a.username or None):
+        # another mailbox: the stored UID high-water mark (and its UIDVALIDITY) belong to the old one — start over,
+        # otherwise the sync asks for "UID n+1:*" in a mailbox whose UIDs never reach n and reports "0 new" forever
+        a.imap_last_uid = None
+        a.imap_uidvalidity = None
     for k, v in body.model_dump().items():
         if k == "password":
             if v:
@@ -176,6 +181,23 @@ async def upload(file: UploadFile = File(...), user: User = Depends(get_current_
     return {"id": blob.id, "filename": blob.filename, "size": blob.size}
 
 
+def _owned_file(db: Session, user: User, oid: int) -> FileBlob:
+    """A 'file:<id>' attachment the user may send on: uploaded by themselves (upload, template PDF, SLA report, …) or
+    found in a mail of a mailbox they can read. Every department's inbound attachments live in the same FileBlob table,
+    so a bare id is not enough — admin excepted."""
+    blob = db.get(FileBlob, oid)
+    if blob is None:
+        raise HTTPException(404, "附件文件不存在")
+    if user.role == "admin" or blob.uploaded_by in (user.display_name, user.username):
+        return blob
+    ids = [a.id for a in _visible_accounts(db, user)]
+    # attachments_json is '[{"file_id": 4, "filename": …}, …]' — the trailing comma keeps id 4 from matching 40
+    if not ids or db.scalar(select(InboundMail.id).where(InboundMail.account_id.in_(ids),
+                                                          InboundMail.attachments_json.like(f'%"file_id": {oid},%')).limit(1)) is None:
+        raise HTTPException(403, "这个附件不是你上传的，也不在你部门的收件箱里")
+    return blob
+
+
 def _attachment_bytes(db: Session, user: User, ref: str) -> tuple[str, bytes, str, dict]:
     """'file:<id>' uploaded file · 'invoice:<id>' the invoice PDF · 'document:<id>' a personnel document."""
     kind, _, sid = ref.partition(":")
@@ -184,9 +206,7 @@ def _attachment_bytes(db: Session, user: User, ref: str) -> tuple[str, bytes, st
     except ValueError:
         raise HTTPException(400, f"附件引用不对：{ref}")
     if kind == "file":
-        blob = db.get(FileBlob, oid)
-        if blob is None:
-            raise HTTPException(404, "附件文件不存在")
+        blob = _owned_file(db, user, oid)
         return blob.filename, blob.data, blob.content_type, {"source": ref, "filename": blob.filename, "file_id": blob.id}
     if kind == "invoice":
         from backend.routers.finance import _company
@@ -316,7 +336,10 @@ def create_letter(body: LetterIn, user: User = Depends(get_current_user), db: Se
     if body.attachment:
         kind, _, sid = body.attachment.partition(":")
         if kind == "file":
-            file_id = int(sid)
+            try:
+                file_id = _owned_file(db, user, int(sid)).id   # same ownership rule as e-mail attachments
+            except ValueError:
+                raise HTTPException(400, f"附件引用不对：{body.attachment}")
         elif kind == "document":
             doc = db.get(EmployeeDocument, int(sid))
             if doc is None:
@@ -595,7 +618,9 @@ def inbox_archive(mid: int, undo: bool = False, user: User = Depends(get_current
 
 
 class LinkIn(BaseModel):
-    related_type: Optional[str] = Field(None, pattern="^(customer|employee|supplier|invoice|ticket|letter)$")
+    # the same three kinds the 关联记录 picker (link-options) offers — invoice / ticket / letter labels would otherwise be
+    # readable by roles that may not see those records
+    related_type: Optional[str] = Field(None, pattern="^(customer|employee|supplier)$")
     related_id: Optional[int] = Field(None, ge=1)
 
 
@@ -604,6 +629,8 @@ def inbox_link(mid: int, body: LinkIn, user: User = Depends(get_current_user), d
     """Attach the mail to a record (the record must exist); empty type = remove the link."""
     row = _inbox_row(db, user, mid)
     if body.related_type and body.related_id:
+        if body.related_type == "employee" and user.role not in ("admin", "hr"):  # same rule as link-options
+            raise HTTPException(403, "只有人事可以把邮件关联到员工")
         row.related_type, row.related_id = body.related_type, body.related_id
         row.related_label = _related_label(db, body.related_type, body.related_id)[:200]
     elif body.related_type or body.related_id:

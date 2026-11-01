@@ -73,7 +73,8 @@ export default function Referrals({ token, user }) {
   const load = () => {
     setLoading(true);
     Promise.all([
-      api('/api/v1/referrals', { token }),
+      // Full set (the server defaults to the 200 newest): the status filter, the 流程块 counts and the 待发 / 已发 sums are all computed client-side from this list.
+      api('/api/v1/referrals?limit=5000', { token }),
       api('/api/v1/referrals/my-stats', { token }),
     ]).then(([list, s]) => { setReferrals(list); setStats(s); })
       .catch(e => showToast(e.message, 'err'))

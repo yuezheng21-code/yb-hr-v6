@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -72,7 +73,11 @@ def meta(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     visible = site_warehouse_codes(db, user)
     warehouses = [{"code": w.code, "name": w.name} for w in db.scalars(select(Warehouse).where(Warehouse.status == "active").order_by(Warehouse.code)).all()
                   if visible is None or w.code in visible]
-    clients = sorted({(c or "").strip() for c in db.scalars(select(WorkJob.client).distinct()).all()} - {""})
+    # client names only from the warehouses this user may see (a scoped user without a site sees none)
+    stmt = select(WorkJob.client).distinct()
+    if visible is not None:
+        stmt = stmt.where(WorkJob.warehouse_code.in_(visible)) if visible else None
+    clients = sorted({(c or "").strip() for c in db.scalars(stmt).all()} - {""}) if stmt is not None else []
     can_send = user.role in mail_router.SEND_ROLES
     accounts = [{"id": a.id, "name": a.name, "address": a.address, "is_default": a.is_default, "owner_dept": a.owner_dept}
                 for a in (mail_router._visible_accounts(db, user) if can_send else [])]
@@ -96,7 +101,7 @@ def report(year: Optional[int] = None, month: Optional[int] = None, warehouse_co
     y, m = _period(year, month)
     code = _scope(db, user, warehouse_code)
     r = S.build(db, y, m, code, _client(client))
-    sent = S.sent_mail(db, y, m, code, r["client"])
+    sent = S.sent_mail(db, r)
     r["sent"] = {"id": sent.id, "to": sent.to, "sent_at": sent.sent_at, "sent_by": sent.sent_by_display or sent.sent_by, "subject": sent.subject} if sent else None
     r["markdown"] = S.to_markdown(r)
     return r
@@ -105,6 +110,11 @@ def report(year: Optional[int] = None, month: Optional[int] = None, warehouse_co
 def _filename(r: dict, ext: str) -> str:
     who = (r.get("client") or "").replace(" ", "_")
     return f"SLA_Report_{r['period']}_{r['warehouse']['code']}{('_' + who) if who else ''}.{ext}"
+
+
+def _disposition(kind: str, name: str) -> str:
+    """RFC 5987 form: a client name with Chinese characters or quotes must not break the header (latin-1 only)."""
+    return f"{kind}; filename*=UTF-8''{quote(name)}"
 
 
 @router.get("/reports/pdf")
@@ -117,7 +127,7 @@ def report_pdf(year: Optional[int] = None, month: Optional[int] = None, warehous
     data = S.to_pdf(r)
     disp = "inline" if inline else "attachment"
     return Response(data, media_type="application/pdf",
-                    headers={"Content-Disposition": f'{disp}; filename="{_filename(r, "pdf")}"', "Cache-Control": "private, no-store",
+                    headers={"Content-Disposition": _disposition(disp, _filename(r, "pdf")), "Cache-Control": "private, no-store",
                              "X-Content-Type-Options": "nosniff"})
 
 
@@ -129,7 +139,7 @@ def report_markdown(year: Optional[int] = None, month: Optional[int] = None, war
     code = _scope(db, user, warehouse_code)
     r = S.build(db, y, m, code, _client(client))
     return Response(S.to_markdown(r), media_type="text/markdown; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="{_filename(r, "md")}"', "Cache-Control": "private, no-store"})
+                    headers={"Content-Disposition": _disposition("attachment", _filename(r, "md")), "Cache-Control": "private, no-store"})
 
 
 class SendReportIn(BaseModel):

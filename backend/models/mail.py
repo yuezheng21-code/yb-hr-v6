@@ -38,6 +38,7 @@ class MailAccount(Base):
     imap_security: Mapped[str] = mapped_column(String(10), default="ssl")      # ssl / starttls / none
     imap_enabled: Mapped[bool] = mapped_column(Boolean, default=False)         # the background sync reads this mailbox
     imap_last_uid: Mapped[Optional[int]] = mapped_column(Integer)              # highest IMAP UID already stored
+    imap_uidvalidity: Mapped[Optional[int]] = mapped_column(Integer)           # UIDVALIDITY imap_last_uid belongs to; changes → re-scan
     imap_last_sync_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     imap_last_error: Mapped[Optional[str]] = mapped_column(Text)
     signature: Mapped[Optional[str]] = mapped_column(Text)

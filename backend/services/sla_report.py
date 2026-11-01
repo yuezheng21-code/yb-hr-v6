@@ -82,6 +82,9 @@ def _package_for(db: Session, warehouse_code: str, client: Optional[str], first:
             c = db.get(Customer, p.customer_id)
             if c and (wanted in c.name.lower() or c.name.lower() in wanted):
                 return p
+        return None   # a named client that matches no package: never guess another customer's package
+    if len({p.customer_id for p in rows}) > 1:
+        return None   # several customers at the site: the whole-site report belongs to nobody — pick a client
     # prefer a package whose targets are filled in, then the newest
     return next((p for p in rows if p.sla_on_time_target is not None or p.sla_error_target is not None), rows[0])
 
@@ -100,7 +103,9 @@ def _customer_for(db: Session, warehouse_code: str, client: Optional[str], packa
         for c in db.scalars(select(Customer).where(Customer.is_active.is_(True))).all():
             if wanted in c.name.lower() or c.name.lower() in wanted:
                 return c
-    return customers[0] if customers else None
+        return None   # unknown client: no customer rather than an arbitrary one (the report would be mailed to them)
+    # whole site: only unambiguous when exactly one customer is linked to the warehouse
+    return customers[0] if len(customers) == 1 else None
 
 
 def _package_dict(p: Optional[WorkPackage]) -> dict:
@@ -333,7 +338,7 @@ def _summary(db: Session, r: dict) -> dict:
             "job_hours": k["job_hours"], "clock_hours": k["clock_hours"], "utilization": k["utilization"],
             "issues": k["issues"]["total"], "quality_events": k["quality_events"]["count"],
             "met": r["met"], "unmet_count": r["unmet_count"], "has_data": r["has_data"],
-            "sent": sent_mail(db, r["year"], r["month"], r["warehouse"]["code"], r["client"]) is not None}
+            "sent": sent_mail(db, r) is not None}
 
 
 def mail_subject(report: dict) -> str:
@@ -341,17 +346,17 @@ def mail_subject(report: dict) -> str:
     return f"SLA-Report {report['period']} · {report['warehouse']['code']} {report['warehouse']['name']}" + (f" · {who}" if who else "")
 
 
-def sent_mail(db: Session, year: int, month: int, warehouse_code: str, client: Optional[str] = None) -> Optional[OutboundMail]:
-    """The outbox record that sent this period's report to the customer, if any (status sent only)."""
-    stmt = (select(OutboundMail).where(OutboundMail.related_type == "customer", OutboundMail.status == "sent",
-                                       OutboundMail.subject.ilike("%SLA%"), OutboundMail.subject.ilike(f"%{period_str(year, month)}%"),
-                                       OutboundMail.subject.ilike(f"%· {warehouse_code.upper()} %"))  # "· W1 Essen": W1 never matches W10
-            .order_by(OutboundMail.created_at.desc()))
-    rows = db.scalars(stmt).all()
-    if client:
-        wanted = client.strip().lower()
-        rows = [m for m in rows if wanted in (m.subject or "").lower() or wanted in (m.related_label or "").lower()] or rows
-    return rows[0] if rows else None
+def sent_mail(db: Session, report: dict) -> Optional[OutboundMail]:
+    """The outbox record that sent this report (period · warehouse · customer) to its customer, if any (status sent only).
+    Matched on the customer the mail was recorded against, never on the client name alone — a report without a resolved
+    customer was never sent to anybody, and another customer's mail at the same site must not light up the flag."""
+    if not report.get("customer"):
+        return None
+    return db.scalar(select(OutboundMail)
+                     .where(OutboundMail.related_type == "customer", OutboundMail.related_id == report["customer"]["id"],
+                            OutboundMail.status == "sent",
+                            OutboundMail.subject.like(f"SLA-Report {report['period']} · {report['warehouse']['code']} %"))  # "· W1 Essen": W1 never matches W10
+                     .order_by(OutboundMail.created_at.desc(), OutboundMail.id.desc()).limit(1))
 
 
 # ── renderings ──────────────────────────────────────────────────────────────────────────────────────────
