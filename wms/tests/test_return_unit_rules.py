@@ -456,12 +456,16 @@ def test_a_function_test_without_a_repair_mapping_warns_once_per_package():
     with main.SessionLocal() as db:
         rows = db.scalars(select(WmsException).where(WmsException.tenant_id == S["tid"], WmsException.category == "return_test_unmapped")).all()
         assert sorted(r.dedupe_key for r in rows) == ["ret-test-unmapped:-", "ret-test-unmapped:WP-YB"]
-        assert db.scalar(select(func.count(WmsException.id)).where(WmsException.dedupe_key == "ret-test-unmapped:-")) == 1
+        assert db.scalar(select(func.count(WmsException.id)).where(WmsException.tenant_id == S["tid"],
+                                                                   WmsException.dedupe_key == "ret-test-unmapped:-")) == 1
         assert all(r.message.startswith("功能测试没有映射到维修工作包（默认 CDW 服务合同）：按退货的工作包记") for r in rows)
     for out in outs:
         assert out.get("warning", "").startswith("功能测试没有映射到维修工作包（默认 CDW 服务合同）：按退货的工作包记"), out
     assert "WP-YB" in outs[-1]["warning"] and "WP-YB" not in outs[0]["warning"]
-    assert any("功能测试没有映射到维修工作包" in e for e in events(a["id"]))
+    # the warning names our work packages / contract split: staff-only text of the trail, never the client-visible result
+    with main.SessionLocal() as db:
+        rows = db.scalars(select(ReturnUnitEvent).where(ReturnUnitEvent.unit_id == a["id"], ReturnUnitEvent.step == "test")).all()
+        assert any("功能测试没有映射到维修工作包" in e.staff_note for e in rows) and not any("CDW" in e.detail for e in rows)
 
 
 def test_a_battery_stopped_unit_is_never_regraded_or_given_a_normal_disposition():

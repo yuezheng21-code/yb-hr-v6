@@ -237,9 +237,9 @@ def test_full_warehouse_flow():
     api("POST", f"/api/v2/returns/{rma['id']}/inspect", "worker", expect=409,
         json={"sku": "SKU-A", "quantity": 1, "grade": "C", "disposition": "restock"})
     api("POST", f"/api/v2/returns/{rma['id']}/inspect", "worker", json={"sku": "SKU-A", "quantity": 1, "grade": "A",
-        "disposition": "restock"})
+        "disposition": "restock", "use_state": "sealed"})                # 快速质检: the use state is required (UWG)
     api("POST", f"/api/v2/returns/{rma['id']}/inspect", "worker", json={"sku": "SKU-A", "quantity": 1, "grade": "C",
-        "disposition": "quarantine"})
+        "disposition": "quarantine", "use_state": "used"})
     api("POST", f"/api/v2/returns/{rma['id']}/complete", "worker")
     unknown = api("POST", "/api/v2/returns/receive", "worker", json={"code": "ZZ999888777"})
     assert unknown["matched"] is False

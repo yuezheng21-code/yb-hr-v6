@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import re
 
 import hashlib
@@ -120,11 +121,39 @@ def photo_list(db: Session, ref_type: str, ref_id: str) -> list[dict]:
     return [{**as_dict(r, "id", "kind", "size_bytes", "created_at"), "video": r.content_type.startswith("video/")} for r in rows]
 
 
+# Label photos show the end customer's name and address (外箱照含面单 / 面单照): data minimisation (Art. 5 (1) c DSGVO) — the
+# client portal never gets them unless the client's own grade standard explicitly sets client_label_photos: true (the default
+# standard never does). Retention: docs/逆向处理默认标准.md (照片 / 个人数据).
+LABEL_PHOTO_KINDS = ("outer_box", "shipping_label")
+LABEL_PHOTO_REFUSED = ("外箱照 / 面单照上有终端客户的姓名和地址：客户账号默认看不到（数据最少原则）。需要核对面单时请联系仓库；"
+                       "要长期开放，须在贵方的等级标准里明确约定（client_label_photos）")
+
+
+def client_may_see_kind(db: Session, tenant_id: str, client_code: str, kind: str) -> bool:
+    """Client accounts see every evidence kind except the label photos, unless a current grade standard of that client
+    (any work package) explicitly enables them (client_label_photos: true)."""
+    if kind not in LABEL_PHOTO_KINDS:
+        return True
+    if not client_code:
+        return False
+    from ext.models import GradeStandard
+    for raw in db.scalars(select(GradeStandard.content_json).where(GradeStandard.tenant_id == tenant_id, GradeStandard.client_code == client_code,
+                                                                   GradeStandard.current.is_(True))).all():
+        try:
+            if json.loads(raw or "{}").get("client_label_photos") is True:
+                return True
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return False
+
+
 @router.get("/photos/{photo_id}")
 def get_photo(photo_id: str, user: User = Depends(current_user), db: Session = Depends(db_session)):
     row = db.scalar(select(Photo).where(Photo.id == photo_id, Photo.tenant_id == user.tenant_id))
     if row is None or (user.role == "client" and row.client_code != user.client_code):
         bad(404, "Photo not found")
+    if user.role == "client" and not client_may_see_kind(db, user.tenant_id, row.client_code, row.kind):
+        bad(403, LABEL_PHOTO_REFUSED)
     return Response(row.data, media_type=row.content_type, headers={"Cache-Control": "private, max-age=86400"})
 
 

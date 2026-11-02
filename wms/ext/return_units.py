@@ -22,7 +22,10 @@ Rules:
   · battery damaged / swollen at any step (or reported any time with battery-alert, which nobody is gated from: reporting a
     hazard is not work of a package) → status battery_quarantine at once, the flow stops, a critical exception is raised,
     mode A stock goes to the battery quarantine location (a quarantine location whose code starts with BATT; created as
-    BATT-Q01 when missing). Only a worker whose HR snapshot shows a valid BATTERY assessment (ADR 1.3) handles it further;
+    BATT-Q01 when missing). Only a worker whose HR snapshot shows a valid BATTERY assessment (ADR 1.3) handles it further:
+    evidence while it is quarantined, and process / evidence / release (handover) of a unit packed as dangerous goods
+    (battery_handled);
+  · units of a completed mode B task take no more work (the task cannot be completed while units are open, main.py);
   · C / D (and any grade the standard marks not sellable) are never restocked, repacked for sale or sold as B-stock;
   · only a sealed unit goes back into the original SKU's sellable stock (restock / repack_relabel, UWG): an opened, used or
     refurbished sellable unit is B-stock (b_stock), booked on hold in quarantine with the channel in the hold reason, so
@@ -52,10 +55,26 @@ ret_<step>, work_ref ret:{unit id}:{step} (ret:{return id}:receipt for the parce
 through the existing ERP outbox (ext/common.ledger → main.flush_outbox_once, which sends op / qty / work_ref only —
 no SKU, serial or customer data). A step is sent once: the ledger's external_ref ext:ret:… is unique.
 
-Fees (mode A, W7): return_inspect / return_grade / return_photo / return_video / return_test / battery_handling /
-return_relabel / return_repack / return_clean per unit at the step, deduplicated per unit + step; destroy_unit at the
-destroy handover. A client should be priced either per return (return_unit, charged at completion) or per step; when a
-unit was charged return_inspect, complete_return leaves it out of return_unit (with a note) so no unit pays both."""
+Fees (mode A, W7), deduplicated per unit + step, decided per client:
+  · a client with a return_unit price pays return_unit per unit at completion; the core steps (return_inspect /
+    return_grade / return_photo / return_video) are included and never charged on top; only the add-ons are charged per
+    unit at the step: battery_handling (battery result 'packed' only, a false alarm is free), return_relabel /
+    return_repack / return_clean, destroy_unit at the destroy handover;
+  · a client without a return_unit price pays the core steps per unit at the step (plus the add-ons); a unit that was
+    charged any core step is left out of return_unit (note on the fee) — no unit pays both;
+  · the function test (and later repair / wipe / safety test) is CDW work invoiced by HR from the ret_test work event
+    (REP_TEST): never charged to the WMS prepaid balance;
+  · cancelling a unit (registered by mistake) reverses its posted per-step fees with a credit (unless the admin states the
+    work was done, work_done).
+
+Client view (data protection, AÜG): the trail shows clients the structured step label and result only (detail); free text
+(notes, reasons) and staff / qualification text (employee numbers) are kept in separate event columns for staff. Webhooks
+and the approval item carry a reason code, never the free-text reason. Label photos (outer_box, shipping_label: the end
+customer's name and address) are not served to client accounts (ext/photos.py).
+
+Concurrency: every step claims the unit first (_claim: UPDATE … WHERE id AND row_version AND status, one row or 409), so two
+simultaneous requests never both book stock (SQLite has no row locks); open serial / IMEI are unique per tenant by partial
+unique indexes (ext/models.RETURN_UNIT_OPEN_INDEXES)."""
 from __future__ import annotations
 
 import csv
@@ -69,15 +88,18 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 import main
 from main import SKU, InventoryLot, Operation, Tenant, User, WarehouseLocation, WorkTask, current_user, db_session, require_roles, utcnow
 from ext import grading as G
-from ext.common import (as_dict, bad, charge, get_location, ledger, new_no, raise_exception, resolve_sku, stock_in, stock_out_lot)
-from ext.models import (FeeEntry, GradeStandard, MediaChunk, Photo, PutawayTask, ReturnLine, ReturnOrder, ReturnUnit, ReturnUnitEvent,
-                        WmsException, WorkOrder)
+from ext.common import (FEE_CODES, as_dict, bad, charge, get_location, ledger, new_no, price_for, raise_exception, resolve_sku,
+                        stock_in, stock_out_lot)
+from ext.models import (BalanceTxn, Client, FeeEntry, GradeStandard, MediaChunk, Photo, PutawayTask, ReturnLine, ReturnOrder, ReturnUnit,
+                        ReturnUnitEvent, WmsException, WorkOrder)
 
 router = APIRouter(prefix="/api/v2", tags=["wms return units"])
 
@@ -90,9 +112,17 @@ DISPOSITION_STATUS_LABELS = {"proposed": "已定（不需审批）", "awaiting_a
 HR_OPS = {"receipt": "ret_receipt", "inspect": "ret_inspect", "grade": "ret_grade", "photo": "ret_photo", "video": "ret_video",
           "battery": "ret_battery", "destroy": "ret_destroy", "relabel": "ret_relabel", "repack": "ret_repack", "clean": "ret_clean",
           "test": "ret_test"}
-FEES = {"inspect": "return_inspect", "grade": "return_grade", "photo": "return_photo", "video": "return_video", "test": "return_test",
+# WMS fees per step (mode A). No 'test': the function test is CDW work (Dienstvertrag), invoiced by HR from ret_test →
+# REP_TEST, never from the client's WMS prepaid balance (the same for repair / wipe / safety tests later).
+FEES = {"inspect": "return_inspect", "grade": "return_grade", "photo": "return_photo", "video": "return_video",
         "battery": "battery_handling", "relabel": "return_relabel", "repack": "return_repack", "clean": "return_clean",
         "destroy": "destroy_unit"}
+CORE_FEE_STEPS = ("inspect", "grade", "photo", "video")  # included in return_unit; charged per step only without a return_unit price
+CORE_FEE_CODES = ("return_inspect", "return_grade", "return_photo", "return_video", "return_test")  # return_test: rows from before
+STEP_LABELS = {"receive": "登记", "start": "开始初检", "inspect": "初检", "test": "功能测试", "grade": "分级", "disposition": "定处置",
+               "approve": "客户批准", "reject": "客户拒绝", "relabel": "换标", "repack": "重新包装", "clean": "清洁", "evidence": "补充证据",
+               "battery_stop": "锂电停止", "battery": "锂电判定", "release": "放行", "cancel": "取消", "legacy_inspect": "旧鉴定（按 SKU）"}
+_CODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-/]{0,29}$")
 STEP_OPS = {"inspect": "RET_INSPECT", "test": "REP_TEST", "grade": "RET_GRADE", "relabel": "RELABEL", "repack": "REPACK",
             "clean": "CLEAN", "battery": "BATT", "destroy": "DESTROY", "evidence": "RET_PHOTO", "create": "RET_RECEIPT"}
 STEP_TASK_TYPES = {"test": "repair"}  # the function test is work of the package mapped to task type 'repair' (CDW), if any
@@ -104,7 +134,7 @@ BATTERY_SKILL = "BATTERY"
 _IMEI = re.compile(r"^\d{14,17}$")
 STAFF_FIELDS = ("received_by", "inspected_by", "tested_by", "graded_by", "dispositioned_by", "released_by", "battery_by",
                 "created_by", "approved_by", "notes", "stock_location_id", "putaway_task_id", "processes_json", "evidence_json",
-                "sop_revision_json", "status_before_quarantine", "dispositioned_by_id")
+                "sop_revision_json", "status_before_quarantine", "dispositioned_by_id", "row_version")
 TEST_UNMAPPED = "功能测试没有映射到维修工作包（默认 CDW 服务合同）：按退货的工作包记"
 
 try:  # exception-centre labels
@@ -185,10 +215,30 @@ def _photo_sha(db: Session, photo: Photo) -> str:
     return h.hexdigest()
 
 
-def _event(db: Session, user: User, unit: ReturnUnit, step: str, detail: str, photos: Optional[list[dict]] = None) -> None:
+def _event(db: Session, user: User, unit: ReturnUnit, step: str, detail: str, photos: Optional[list[dict]] = None, *,
+           notes: str = "", staff_note: str = "") -> None:
+    """detail = the structured result (labels, codes, references) that client accounts see; free text typed by staff goes
+    to notes and staff / qualification text (employee numbers) to staff_note — both staff only."""
+    sop = _json(unit.sop_revision_json, None) or {}
     db.add(ReturnUnitEvent(tenant_id=unit.tenant_id, unit_id=unit.id, step=step, actor_id=user.id,
-                           actor_employee_no=user.employee_no or "", detail=detail[:4000],
+                           actor_employee_no=user.employee_no or "", detail=detail[:4000], notes=(notes or "").strip()[:4000],
+                           staff_note=(staff_note or "")[:2000], sop_revision_id=str(sop.get("id") or "")[:40],
                            photos_json=json.dumps(photos or [], ensure_ascii=False)))
+
+
+def _claim(db: Session, unit: ReturnUnit) -> None:
+    """Compare-and-set before a step changes the unit (and books stock): UPDATE … WHERE id AND row_version AND status, one
+    row or 409. On PostgreSQL the row lock of _unit(lock=True) already serialises the requests; on SQLite (no row locks) this
+    is what stops two simultaneous requests from both booking stock: the second UPDATE waits for the first commit and then
+    matches no row. Call it right after loading the unit, before anything else is written."""
+    seen = unit.row_version or 0
+    res = db.execute(update(ReturnUnit).where(ReturnUnit.id == unit.id, func.coalesce(ReturnUnit.row_version, 0) == seen,
+                                              ReturnUnit.status == unit.status)
+                     .values(row_version=seen + 1).execution_options(synchronize_session=False))
+    if res.rowcount != 1:
+        db.rollback()
+        bad(409, f"{unit.unit_no} 刚被另一个操作改过（同时提交了两次？）：请刷新后再看，不要重复提交")
+    set_committed_value(unit, "row_version", seen + 1)
 
 
 def _attach(db: Session, user: User, ref_type: str, ref_id: str, client_code: str, photo_ids: list[str],
@@ -220,12 +270,46 @@ def work_event(db: Session, user: User, step: str, key: str, *, doc_ref: str, cl
     return True
 
 
+def priced_per_return(db: Session, tenant_id: str, client_code: str) -> bool:
+    """The client has a return_unit price: the core steps are included in it (never charged per step on top)."""
+    item = price_for(db, tenant_id, client_code, "return_unit") if client_code else None
+    return bool(item is not None and item.price_minor)
+
+
 def _fee(db: Session, user: User, unit: ReturnUnit, step: str) -> None:
-    """Mode A only; nothing when the client has no price for the code (charge() posts nothing then)."""
-    if unit.mode != "A" or not unit.client_code:
+    """Mode A only; nothing when the client has no price for the code (charge() posts nothing then). Steps without a WMS fee
+    (the function test: CDW, invoiced by HR) charge nothing; the core steps charge nothing for a client priced per return."""
+    if unit.mode != "A" or not unit.client_code or step not in FEES:
+        return
+    if step in CORE_FEE_STEPS and priced_per_return(db, user.tenant_id, unit.client_code):
         return
     charge(db, user.tenant_id, unit.client_code, FEES[step], 1, dedupe_key=f"ret-fee:{unit.id}:{step}", ref_type="return_unit",
            ref_id=unit.id, ref_no=unit.unit_no, actor_id=user.id)
+
+
+def _reverse_fees(db: Session, user: User, unit: ReturnUnit) -> list[str]:
+    """Cancelled unit (registered by mistake): every posted per-step fee of the unit gets a credit (negative entry, same
+    code, refunded to the prepaid balance), so the client never pays for a unit that was not one. Returns the codes."""
+    rows = db.scalars(select(FeeEntry).where(FeeEntry.tenant_id == user.tenant_id, FeeEntry.ref_type == "return_unit",
+                                             FeeEntry.ref_id == unit.id, FeeEntry.status == "posted", FeeEntry.amount_minor > 0,
+                                             FeeEntry.dedupe_key.like(f"ret-fee:{unit.id}:%"))).all()
+    done = []
+    for fee in rows:
+        key = f"ret-fee-credit:{fee.id}"
+        if db.scalar(select(FeeEntry.id).where(FeeEntry.tenant_id == user.tenant_id, FeeEntry.dedupe_key == key)):
+            continue
+        db.add(FeeEntry(tenant_id=user.tenant_id, client_code=fee.client_code, fee_code=fee.fee_code, ref_type="return_unit",
+                        ref_id=unit.id, ref_no=unit.unit_no, quantity=-fee.quantity, unit_price_minor=fee.unit_price_minor,
+                        amount_minor=-fee.amount_minor, currency=fee.currency, occurred_on=utcnow().date(), dedupe_key=key,
+                        note=f"冲销：单件 {unit.unit_no} 已取消（登记错误），{FEE_CODES.get(fee.fee_code, fee.fee_code)}退回"[:300]))
+        client = db.scalar(select(Client).where(Client.tenant_id == user.tenant_id, Client.code == fee.client_code).with_for_update())
+        if client is not None:
+            client.balance_minor += fee.amount_minor
+            db.add(BalanceTxn(tenant_id=user.tenant_id, client_code=fee.client_code, kind="fee_void", amount_minor=fee.amount_minor,
+                              balance_after_minor=client.balance_minor, ref=f"credit {fee.fee_code}:{unit.unit_no}"[:200],
+                              created_by=user.id))
+        done.append(fee.fee_code)
+    return done
 
 
 def _done(db: Session, user: User, unit: ReturnUnit, step: str) -> None:
@@ -287,11 +371,13 @@ def _step_mapping(db: Session, unit: ReturnUnit, step: str):
 
 def gate_step(db: Session, user: User, unit: ReturnUnit, step: str) -> None:
     """Worker accounts only (admins are supervisors, clients cannot do steps). Raises 403 with the reason (logged by hrsync).
-    A unit of a cancelled task (mode B: the owner withdrew the order) takes no more work (409), except battery handling."""
+    A unit of a cancelled or completed task (mode B) takes no more work (409), except battery handling."""
     if unit.task_id and step != "battery":
         task = db.get(WorkTask, unit.task_id)
         if task is not None and task.status == "cancelled":
             bad(409, f"{unit.unit_no} 所属的作业任务已取消（仓库方撤单）：不再作业；已做的结果保留。需要继续做的请调度员核对工单")
+        if task is not None and task.status == "completed":
+            bad(409, f"{unit.unit_no} 所属的作业任务已完成：不再作业（任务完成前每件都要处理完）。还要处理的请调度员核对工单")
     if user.role != "worker":
         return
     from ext import hrsync
@@ -336,6 +422,28 @@ def battery_gate(db: Session, user: User, unit: ReturnUnit) -> str:
     if user.role != "worker":
         return "管理员账号记录（不过资质门禁）：处理的人必须持 ADR 1.3 培训"
     gate_step(db, user, unit, "battery")
+    return _battery_skill(db, user, unit)
+
+
+def battery_unit(unit: ReturnUnit) -> bool:
+    """In battery quarantine, or packed as dangerous goods (battery_handled; a packed unit keeps its damaged / swollen state):
+    handling it needs the BATTERY qualification."""
+    return unit.status == "battery_quarantine" or bool(unit.battery_handled) or unit.battery_state in G.BATTERY_STOP
+
+
+def battery_step_gate(db: Session, user: User, unit: ReturnUnit) -> str:
+    """process / evidence / release of a battery unit (ADR 1.3: everyone who prepares or hands over the consignment is
+    trained): worker accounts need the BATTERY assessment on top of the step's own gate. '' for other units; the trail note
+    (staff only) otherwise."""
+    if not battery_unit(unit):
+        return ""
+    if user.role != "worker":
+        return "管理员账号记录（不过资质门禁）：锂电件由持 ADR 1.3 培训的人交接"
+    return _battery_skill(db, user, unit)
+
+
+def _battery_skill(db: Session, user: User, unit: ReturnUnit) -> str:
+    """The HR snapshot shows a valid BATTERY assessment for the worker's employee number, else 403 (logged)."""
     from ext import hrsync
     tenant = db.get(Tenant, user.tenant_id)
     status = hrsync.snapshot_status(db, tenant)
@@ -597,6 +705,49 @@ def _espr_problem(unit: ReturnUnit, waste_decision: str, exemption: str) -> str:
             + "、".join(f"{k} {v}" for k, v in G.ESPR_EXEMPTIONS.items()) + "），否则请改为捐赠、清货或回收")
 
 
+REASON_CODES = {"battery_damaged": "电池损坏", "battery_swollen": "电池鼓包", "function_fail": "功能测试不通过", "locked": "设备有锁",
+                "defect": "有缺陷", "grade_not_sellable": "等级不可售", "other": "其他"}
+
+
+def reason_code(unit: ReturnUnit) -> str:
+    """A structured reason for the proposed disposition, from the unit's recorded state (never the free-text reason)."""
+    if unit.battery_state in G.BATTERY_STOP:
+        return f"battery_{unit.battery_state}"
+    if unit.function_result == "fail":
+        return "function_fail"
+    if _locked(unit):
+        return "locked"
+    if unit.has_defect:
+        return "defect"
+    if unit.grade_sellable is False or unit.grade in G.NEVER_SELLABLE_GRADES:
+        return "grade_not_sellable"
+    return "other"
+
+
+def _fault_code(unit: ReturnUnit) -> str:
+    code = (unit.fault_code or "").strip()
+    return code if _CODE.match(code) else ""
+
+
+def reason_summary(unit: ReturnUnit) -> str:
+    """Approval item / trail text of the reason: code label (+ fault code); the free text stays on the unit in the WMS."""
+    code = reason_code(unit)
+    fault = _fault_code(unit)
+    return (REASON_CODES[code] + (f"（故障代码 {fault}）" if fault else "")
+            + ("；原因全文见 WMS 单件记录" if unit.disposition_reason else ""))
+
+
+def approval_payload(db: Session, unit: ReturnUnit) -> dict:
+    """Webhook return.destroy_approval_needed: reason code only (no free text, no serial, no staff data)."""
+    code = reason_code(unit)
+    return {"unit_no": unit.unit_no, "return_no": _parent_no(db, unit), "sku": unit.sku, "grade": unit.grade,
+            "disposition": unit.disposition, "reason_code": code, "reason_label": REASON_CODES[code], "fault_code": _fault_code(unit)}
+
+
+def _join_notes(*parts: Optional[str]) -> str:
+    return "；".join(p.strip() for p in parts if p and p.strip())
+
+
 # ── output ───────────────────────────────────────────────────────────────────
 
 def unit_dict(db: Session, unit: ReturnUnit, *, for_client: bool = False, detail: bool = False) -> dict:
@@ -613,20 +764,51 @@ def unit_dict(db: Session, unit: ReturnUnit, *, for_client: bool = False, detail
              data_state_label=G.DATA_STATES.get(unit.data_state, unit.data_state),
              espr_exemption_label=G.ESPR_EXEMPTIONS.get(unit.espr_exemption, unit.espr_exemption),
              sop_revision=_json(unit.sop_revision_json, None), processes=_json(unit.processes_json, {}),
-             evidence=_json(unit.evidence_json, {}), parent_no=_parent_no(db, unit), open=unit.status not in CLOSED)
+             evidence=_json(unit.evidence_json, {}), parent_no=_parent_no(db, unit), open=unit.status not in CLOSED,
+             parcel_received_at=_iso(parcel_received_at(db, unit)), battery_unit=battery_unit(unit))
     if for_client:
         for f in STAFF_FIELDS:
             d.pop(f, None)
         d["processes"] = {k: {"at": v.get("at")} for k, v in d["processes"].items()}
     if detail:
-        from ext.photos import photo_list
+        from ext.photos import client_may_see_kind, photo_list
         events = db.scalars(select(ReturnUnitEvent).where(ReturnUnitEvent.unit_id == unit.id).order_by(ReturnUnitEvent.created_at,
                                                                                                          ReturnUnitEvent.id)).all()
-        d["events"] = [{"step": e.step, "at": e.created_at.isoformat() if e.created_at else None, "detail": e.detail,
+        # client accounts: the step label and the structured result only (no free text, no staff / qualification text)
+        d["events"] = [{"step": e.step, "step_label": STEP_LABELS.get(e.step, e.step),
+                        "at": e.created_at.isoformat() if e.created_at else None, "detail": e.detail,
                         "photos": _json(e.photos_json, []),
-                        **({} if for_client else {"actor_employee_no": e.actor_employee_no, "actor_id": e.actor_id})} for e in events]
-        d["photos"] = photo_list(db, "return_unit", unit.id)
+                        **({} if for_client else {"notes": e.notes or "", "staff_note": e.staff_note or "",
+                                                  "sop_revision_id": e.sop_revision_id or "",
+                                                  "actor_employee_no": e.actor_employee_no, "actor_id": e.actor_id})} for e in events]
+        photos = photo_list(db, "return_unit", unit.id)
+        if for_client:  # label photos (name / address of the end customer) are not served to clients unless their standard allows it
+            photos = [p for p in photos if client_may_see_kind(db, unit.tenant_id, unit.client_code, p["kind"])]
+        d["photos"] = photos
     return d
+
+
+def _iso(value: Optional[datetime]) -> Optional[str]:
+    return value.isoformat() if value is not None else None
+
+
+def parcel_received_at(db: Session, unit: ReturnUnit) -> Optional[datetime]:
+    """When the parcel arrived (audit sample): mode A the return's received_at; mode B the task start (task_start work
+    event), else the first parcel photo on the task."""
+    if unit.return_id:
+        ret = db.get(ReturnOrder, unit.return_id)
+        return ret.received_at if ret is not None else None
+    if not unit.task_id:
+        return None
+    task = db.get(WorkTask, unit.task_id)
+    if task is None:
+        return None
+    started = db.scalar(select(func.min(Operation.occurred_at)).where(Operation.tenant_id == unit.tenant_id, Operation.action == "task_start",
+                                                                      Operation.doc_ref == task.external_ref))
+    if started is not None:
+        return started
+    return db.scalar(select(func.min(Photo.created_at)).where(Photo.tenant_id == unit.tenant_id, Photo.ref_type == "task",
+                                                              Photo.ref_id == task.id))
 
 
 def _done_response(db: Session, unit: ReturnUnit, user: User, **extra) -> dict:
@@ -673,6 +855,19 @@ def _check_duplicate(db: Session, tenant_id: str, code: str, exclude_id: str = "
     other = db.scalar(stmt.limit(1))
     if other is not None:
         bad(409, f"{code} 已登记为 {other.unit_no}（{STATUS_LABELS.get(other.status, other.status)}）：同一台设备不能登记两次")
+
+
+def _flush_unique(db: Session, code: str) -> None:
+    """Flush a new / changed serial or IMEI: the partial unique indexes catch two registrations of one device at the same
+    moment (the check above cannot: both requests pass it before either commits)."""
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        text = str(getattr(exc, "orig", exc))
+        if "serial_no" in text or "imei" in text or "uq_wms_return_unit_open" in text:
+            bad(409, f"这个序列号已经有一件在处理（{code}）：同一台设备不能同时登记两次，请刷新后核对")
+        raise
 
 
 def _resolve_parent(db: Session, user: User, body_return_id: str, body_task_id: str, body_wo_id: str) -> tuple[str, Any, Optional[WorkOrder]]:
@@ -789,9 +984,10 @@ def create_units(body: UnitsIn, user: User = Depends(require_roles("admin", "wor
                           grade_standard_version=std.version, sop_revision_json=sop, status="received", received_by=user.employee_no or "",
                           notes=body.notes, created_by=user.id)
         db.add(unit)
-        db.flush()
+        _flush_unique(db, serial or imei)
         _event(db, user, unit, "receive", f"登记（{'模式 A 我方库存' if unit.mode == 'A' else '模式 B 仓库方库存'}，"
-               f"{parent.rma_no if kind == 'return' else _parent_no(db, unit)}；等级标准第 {std.version} 版）", parcel if not units else None)
+               f"{parent.rma_no if kind == 'return' else _parent_no(db, unit)}；等级标准第 {std.version} 版）", parcel if not units else None,
+               notes=body.notes)
         units.append(unit)
     if kind == "return":
         line = db.scalar(select(ReturnLine).where(ReturnLine.return_id == parent.id, ReturnLine.sku_id == sku.id)
@@ -872,11 +1068,12 @@ def start_unit(unit_id: str, body: StartIn = StartIn(), user: User = Depends(req
                db: Session = Depends(db_session)):
     """Optional: the worker starts on the unit (minutes of the inspection are counted from here when not entered)."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     if unit.status not in ("received", "inspecting"):
         bad(409, f"{unit.unit_no} 是「{STATUS_LABELS.get(unit.status, unit.status)}」，不能再开始初检")
     gate_step(db, user, unit, "inspect")
     unit.status, unit.started_at = "inspecting", utcnow()
-    _event(db, user, unit, "start", "开始初检" + (f"：{body.notes}" if body.notes else ""))
+    _event(db, user, unit, "start", "开始初检", notes=body.notes)
     db.commit()
     return unit_dict(db, unit)
 
@@ -906,6 +1103,7 @@ class InspectUnitIn(BaseModel):
 def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     """R03 初检 (+ R04 photos). A damaged / swollen battery stops the unit (no photo requirement then: safety first)."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     if unit.status not in ("received", "inspecting", "inspected"):
         bad(409, f"{unit.unit_no} 是「{STATUS_LABELS.get(unit.status, unit.status)}」：初检只能在分级之前做")
     gate_step(db, user, unit, "inspect")
@@ -930,7 +1128,10 @@ def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require
         serial, imei = _clean_serial(SerialIn(serial_no=body.serial_no or unit.serial_no, imei=body.imei or unit.imei))
         for code in {serial, imei} - {"", unit.serial_no, unit.imei}:
             _check_duplicate(db, user.tenant_id, code, unit.id)
+        changed = (serial, imei) != (unit.serial_no, unit.imei)
         unit.serial_no, unit.imei = serial, imei
+        if changed:
+            _flush_unique(db, serial or imei)
     unit.use_state, unit.accessories_complete = body.use_state, body.accessories_complete
     if body.lock_state is not None:
         unit.lock_state = body.lock_state
@@ -944,8 +1145,8 @@ def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require
     if body.battery_state in G.BATTERY_STOP:
         photos = _attach(db, user, "return_unit", unit.id, unit.client_code, body.photo_ids, [])
         _quarantine(db, user, unit, body.battery_state, "初检时发现")
-        _event(db, user, unit, "battery_stop", f"初检时发现{G.BATTERY_STATES[body.battery_state]}：流程停止，锂电隔离"
-               + (f"。{body.notes}" if body.notes else ""), photos)
+        _event(db, user, unit, "battery_stop", f"初检时发现{G.BATTERY_STATES[body.battery_state]}：流程停止，锂电隔离", photos,
+               notes=body.notes)
         db.commit()
         return _done_response(db, unit, user, stopped=True,
                               message=f"{G.BATTERY_STATES[body.battery_state]}：立刻停止作业，放锂电隔离位，由持 ADR 1.3 培训的人处理")
@@ -973,7 +1174,7 @@ def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require
            + (f"，电池健康度 {unit.battery_health_pct} %" if unit.battery_health_pct is not None else "")
            + (f"，数据：{G.DATA_STATES.get(unit.data_state, unit.data_state)}" if unit.data_state else "")
            + ("，有缺陷" if unit.has_defect else "") + (f"；功能测试：{'要测' if need else '不用测'}（{why}）")
-           + ("；照片组齐全" if "photo" in extra else "") + (f"。{body.notes}" if body.notes else ""), photos)
+           + ("；照片组齐全" if "photo" in extra else ""), photos, notes=body.notes)
     db.commit()
     return _done_response(db, unit, user, test_required=need, test_reason=why)
 
@@ -998,6 +1199,7 @@ def function_test_unit(unit_id: str, body: FunctionTestIn, user: User = Depends(
     """R05a 功能测试 / 分流 only: scripted diagnostic software, pass / NTF / fail, lock and serial check, battery health.
     No electronic fault diagnosis (R05b) and no component-level work: a fail gets a fault code and goes to grading."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     if unit.status not in ("inspected", "graded"):
         bad(409, f"{unit.unit_no} 是「{STATUS_LABELS.get(unit.status, unit.status)}」：功能测试在初检之后、定处置之前做")
     gate_step(db, user, unit, "test")
@@ -1015,7 +1217,8 @@ def function_test_unit(unit_id: str, body: FunctionTestIn, user: User = Depends(
     if body.battery_state in G.BATTERY_STOP:
         photos = _attach(db, user, "return_unit", unit.id, unit.client_code, body.photo_ids, [])
         _quarantine(db, user, unit, body.battery_state, "测试时发现")
-        _event(db, user, unit, "battery_stop", f"测试时发现{G.BATTERY_STATES[body.battery_state]}：流程停止，锂电隔离", photos)
+        _event(db, user, unit, "battery_stop", f"测试时发现{G.BATTERY_STATES[body.battery_state]}：流程停止，锂电隔离", photos,
+               notes=body.notes)
         db.commit()
         return _done_response(db, unit, user, stopped=True,
                               message=f"{G.BATTERY_STATES[body.battery_state]}：立刻停止作业，放锂电隔离位，由持 ADR 1.3 培训的人处理")
@@ -1049,8 +1252,10 @@ def function_test_unit(unit_id: str, body: FunctionTestIn, user: User = Depends(
     _event(db, user, unit, "test", f"功能测试（R05a）：{G.FUNCTION_RESULTS[unit.function_result]}"
            + (f"，故障代码 {unit.fault_code}" if unit.fault_code else "") + (f"，{G.LOCK_STATES[unit.lock_state]}")
            + ("，序列号不一致" if body.serial_match is False else "，序列号一致" if body.serial_match else "")
-           + (f"，工具 {unit.test_tool}" if unit.test_tool else "") + ("；已分级的要重新分级" if regrade else "")
-           + (f"；{warning}" if warning else "") + (f"。{body.notes}" if body.notes else ""), photos)
+           + (f"，工具 {unit.test_tool}" if unit.test_tool else "")
+           + (f"，数据：{G.DATA_STATES.get(unit.data_state, unit.data_state)}" if body.data_state else "")
+           + (f"（证书 {unit.data_certificate_ref}）" if body.data_state and unit.data_certificate_ref else "")
+           + ("；已分级的要重新分级" if regrade else ""), photos, notes=body.notes, staff_note=warning)
     db.commit()
     return _done_response(db, unit, user, regrade_needed=regrade, warning=warning)
 
@@ -1067,6 +1272,7 @@ def grade_unit(unit_id: str, body: GradeUnitIn, user: User = Depends(require_rol
     """R06 分级 by the unit's pinned standard version; the channel follows the use state. Regrading is possible until a
     disposition waits for / has approval or is executed (e.g. refurbish → clean → regrade)."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     cont = _standard(db, unit)
     _battery_stop_guard(unit)
     regrade_ok = unit.status == "dispositioned" and (unit.disposition_status in ("proposed", "rejected") or _blocked_decision(unit, cont))
@@ -1106,8 +1312,7 @@ def grade_unit(unit_id: str, body: GradeUnitIn, user: User = Depends(require_rol
           "function_result": unit.function_result})
     default = G.default_disposition(cont, gdef, unit.use_state)
     _event(db, user, unit, "grade", f"分级：{gdef['name']}" + (f"（原 {old}）" if old and old != gdef["code"] else "")
-           + f"；渠道：{unit.channel_label or '—'}；默认处置：{G.DISPOSITIONS.get(default, '—')}"
-           + (f"。{body.notes}" if body.notes else ""), photos)
+           + f"；渠道：{unit.channel_label or '—'}；默认处置：{G.DISPOSITIONS.get(default, '—')}", photos, notes=body.notes)
     db.commit()
     return _done_response(db, unit, user, default_disposition=default, allowed_dispositions=gdef["allowed_dispositions"])
 
@@ -1153,6 +1358,7 @@ def disposition_unit(unit_id: str, body: DispositionIn, user: User = Depends(req
     approver; repair queues the unit for a module-swap repair (awaiting_repair). Mode A: everything except restock /
     repack_relabel is booked on hold in quarantine now."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     cont = _standard(db, unit)
     _battery_stop_guard(unit)
     changeable = unit.status == "dispositioned" and (unit.disposition_status in ("proposed", "rejected") or _blocked_decision(unit, cont))
@@ -1182,21 +1388,19 @@ def disposition_unit(unit_id: str, body: DispositionIn, user: User = Depends(req
         _book_hold(db, user, unit, _hold_reason(unit) if d != "repair" else f"待维修（只换模块）· {unit.unit_no}")
     from ext.openapi import emit
     if approval:
-        _ask_approval(db, user, unit, f"{unit.unit_no}（{unit.sku}，等级 {unit.grade or '—'}）建议「{G.DISPOSITIONS[d]}」，等客户审批"
-                      + (f"：原因 {unit.disposition_reason}" if unit.disposition_reason else ""))
-        emit(db, user.tenant_id, unit.client_code, "return.destroy_approval_needed",
-             {"unit_no": unit.unit_no, "return_no": _parent_no(db, unit), "sku": unit.sku, "grade": unit.grade, "disposition": d,
-              "reason": unit.disposition_reason})
+        _ask_approval(db, user, unit, f"{unit.unit_no}（{unit.sku}，等级 {unit.grade or '—'}）建议「{G.DISPOSITIONS[d]}」，等客户审批："
+                      + reason_summary(unit))
+        emit(db, user.tenant_id, unit.client_code, "return.destroy_approval_needed", approval_payload(db, unit))
     emit(db, user.tenant_id, unit.client_code, "return.unit_dispositioned",
          {"unit_no": unit.unit_no, "return_no": _parent_no(db, unit), "sku": unit.sku, "grade": unit.grade, "disposition": d,
           "disposition_status": unit.disposition_status})
     sop = _json(unit.sop_revision_json, None) or {}
     _event(db, user, unit, "disposition", f"处置：{G.DISPOSITIONS[d]}（{DISPOSITION_STATUS_LABELS[unit.disposition_status]}）"
-           + (f"；原因：{unit.disposition_reason}" if unit.disposition_reason else "")
+           + (f"；原因：{reason_summary(unit)}" if approval else "")
            + (f"；{_hold_reason(unit)}，库存冻结，正常出库不拣" if d == "b_stock" else "")
            + ("；只换模块，不做元件级维修和电子故障诊断，进维修队列" if d == "repair" else "")
            + (f"；SOP 检查项已逐项确认（{sop.get('code', '')} 第 {sop.get('no', '')} 版，{len(checks)} 项）" if checks else "")
-           + (f"；{data_note}" if data_note else "") + (f"。{body.notes}" if body.notes else ""))
+           + (f"；{data_note}" if data_note else ""), notes=_join_notes(unit.disposition_reason and f"原因：{unit.disposition_reason}", body.notes))
     db.commit()
     return _done_response(db, unit, user, approval_required=approval, warning=data_note)
 
@@ -1255,6 +1459,7 @@ def approve_unit(unit_id: str, body: ApproveIn, user: User = Depends(require_rol
     client's written approval with its reference). Never automatic. approver_name = the client's person, never one of our
     accounts; the account that set the disposition cannot approve it (four eyes; a client account approves its own)."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     if unit.disposition_status != "awaiting_approval":
         bad(409, f"{unit.unit_no} 没有在等审批（{DISPOSITION_STATUS_LABELS.get(unit.disposition_status, '未定处置')}）")
     ref, name, exemption = body.approval_ref.strip(), body.approver_name.strip(), body.espr_exemption.strip()
@@ -1284,10 +1489,11 @@ def approve_unit(unit_id: str, body: ApproveIn, user: User = Depends(require_rol
     emit(db, user.tenant_id, unit.client_code, "return.unit_dispositioned",
          {"unit_no": unit.unit_no, "return_no": _parent_no(db, unit), "sku": unit.sku, "grade": unit.grade, "disposition": unit.disposition,
           "disposition_status": "approved", "waste_decision": unit.waste_decision})
-    _event(db, user, unit, "approve", f"客户审批人 {unit.approver_name} 批准「{G.DISPOSITIONS[unit.disposition]}」；原因：{unit.approval_reason}；"
+    _event(db, user, unit, "approve", f"客户审批人 {unit.approver_name} 批准「{G.DISPOSITIONS[unit.disposition]}」；"
            f"判定：{'产品' if unit.waste_decision == 'product' else '废物'}"
            + (f"；书面批准 {ref}（管理员代录）" if user.role != "client" else "；客户账号批准")
-           + (f"；ESPR 例外依据：{G.ESPR_EXEMPTIONS[unit.espr_exemption]}" if unit.espr_exemption else "") + (f"。{warn}" if warn else ""))
+           + (f"；ESPR 例外依据：{G.ESPR_EXEMPTIONS[unit.espr_exemption]}" if unit.espr_exemption else "") + (f"。{warn}" if warn else ""),
+           notes=f"原因：{unit.approval_reason}")
     db.commit()
     return _done_response(db, unit, user, warning=warn)
 
@@ -1296,13 +1502,14 @@ def approve_unit(unit_id: str, body: ApproveIn, user: User = Depends(require_rol
 def reject_unit(unit_id: str, body: RejectIn, user: User = Depends(require_roles("admin", "client")), db: Session = Depends(db_session)):
     """The client says no: the unit goes back to 'graded' for another disposition (stock stays where it is)."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     if unit.disposition_status != "awaiting_approval":
         bad(409, f"{unit.unit_no} 没有在等审批")
     unit.disposition_status, unit.status = "rejected", "graded"
     unit.approval_reason, unit.approver_name, unit.approved_by, unit.approved_at = body.reason.strip(), body.approver_name.strip(), user.id, utcnow()
     _close_approval(db, user, unit, f"客户拒绝：{body.reason.strip()}")
-    _event(db, user, unit, "reject", f"客户{('（' + unit.approver_name + '）') if unit.approver_name else ''}拒绝「{G.DISPOSITIONS.get(unit.disposition, '')}」："
-           f"{body.reason.strip()}；请重新定处置")
+    _event(db, user, unit, "reject", f"客户{('（' + unit.approver_name + '）') if unit.approver_name else ''}拒绝「{G.DISPOSITIONS.get(unit.disposition, '')}」"
+           "；请重新定处置", notes=f"原因：{body.reason.strip()}")
     db.commit()
     return _done_response(db, unit, user)
 
@@ -1318,6 +1525,7 @@ class ProcessIn(BaseModel):
 def process_unit(unit_id: str, body: ProcessIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     """R07 换标 / 重新包装 and R08 清洁, once each per unit, after the disposition is decided (and approved if needed)."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     if body.action not in G.PROCESS_ACTIONS:
         bad(422, "工序只能是 relabel（换标）、repack（重新包装）或 clean（清洁 / 外观翻新）")
     if unit.status != "dispositioned" or unit.disposition_status not in ("proposed", "approved"):
@@ -1328,12 +1536,13 @@ def process_unit(unit_id: str, body: ProcessIn, user: User = Depends(require_rol
     if body.action in processes:
         bad(409, f"{unit.unit_no} 已经做过{G.PROCESS_ACTIONS[body.action]}")
     gate_step(db, user, unit, body.action)
+    battery_note = battery_step_gate(db, user, unit)  # a unit packed as dangerous goods: BATTERY holders only (ADR 1.3)
     cont = _standard(db, unit)
     photos = _attach(db, user, "return_unit", unit.id, unit.client_code, body.photo_ids, G.required(cont, "process", body.action))
     processes[body.action] = {"by": user.employee_no or "", "at": utcnow().isoformat(), "minutes": _minutes(body.minutes)}
     unit.processes_json = json.dumps(processes, ensure_ascii=False)
     _done(db, user, unit, body.action)
-    _event(db, user, unit, body.action, f"{G.PROCESS_ACTIONS[body.action]}完成" + (f"。{body.notes}" if body.notes else ""), photos)
+    _event(db, user, unit, body.action, f"{G.PROCESS_ACTIONS[body.action]}完成", photos, notes=body.notes, staff_note=battery_note)
     db.commit()
     return _done_response(db, unit, user)
 
@@ -1347,13 +1556,15 @@ class EvidenceIn(BaseModel):
 def add_evidence(unit_id: str, body: EvidenceIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     """More photos / the unboxing video at any time before release; completes the photo set / video when it does."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     if unit.status in ("released", "cancelled"):
         bad(409, f"{unit.unit_no} 已{STATUS_LABELS[unit.status]}，不能再加证据")
     gate_step(db, user, unit, "evidence")
+    battery_note = battery_step_gate(db, user, unit)  # quarantined / packed lithium unit: BATTERY holders only (ADR 1.3)
     photos = _attach(db, user, "return_unit", unit.id, unit.client_code, body.photo_ids, [])
     extra = _evidence_steps(db, user, unit, _standard(db, unit))
-    _event(db, user, unit, "evidence", "补充证据" + ("；照片组齐全" if "photo" in extra else "") + ("；开箱视频" if "video" in extra else "")
-           + (f"。{body.notes}" if body.notes else ""), photos)
+    _event(db, user, unit, "evidence", "补充证据" + ("；照片组齐全" if "photo" in extra else "") + ("；开箱视频" if "video" in extra else ""),
+           photos, notes=body.notes, staff_note=battery_note)
     db.commit()
     return _done_response(db, unit, user)
 
@@ -1368,13 +1579,14 @@ class BatteryAlertIn(BaseModel):
 def battery_alert(unit_id: str, body: BatteryAlertIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     """Anyone who sees a damaged / swollen battery stops the unit at once. Not gated: reporting a hazard is not work."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     if body.battery_state not in G.BATTERY_STOP:
         bad(422, "只有电池损坏（damaged）或鼓包（swollen）才报锂电隔离")
     if unit.status in ("released", "cancelled"):
         bad(409, f"{unit.unit_no} 已{STATUS_LABELS[unit.status]}：已放行的货请在库存里处理，并报异常")
     photos = _attach(db, user, "return_unit", unit.id, unit.client_code, body.photo_ids, [])
     _quarantine(db, user, unit, body.battery_state, "作业中报告")
-    _event(db, user, unit, "battery_stop", f"报告{G.BATTERY_STATES[body.battery_state]}：流程停止，锂电隔离" + (f"。{body.notes}" if body.notes else ""), photos)
+    _event(db, user, unit, "battery_stop", f"报告{G.BATTERY_STATES[body.battery_state]}：流程停止，锂电隔离", photos, notes=body.notes)
     db.commit()
     return _done_response(db, unit, user, stopped=True)
 
@@ -1395,6 +1607,7 @@ def handle_battery(unit_id: str, body: BatteryIn, user: User = Depends(require_r
     unit goes back where it stopped) or 'packed' (packed as dangerous goods, disposition recycle / return_to_client / rtv /
     destroy / quarantine; approval rules apply)."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     if unit.status != "battery_quarantine":
         bad(409, f"{unit.unit_no} 不在锂电隔离")
     if body.result not in ("cleared", "packed"):
@@ -1428,19 +1641,23 @@ def handle_battery(unit_id: str, body: BatteryIn, user: User = Depends(require_r
         unit.disposition_status = "awaiting_approval" if approval else "proposed"
         unit.status, unit.dispositioned_by, unit.dispositioned_at = "dispositioned", user.employee_no or "", utcnow()
         unit.dispositioned_by_id = user.id
+        unit.battery_handled = True  # packed as dangerous goods: process / evidence / handover by BATTERY holders only
         if approval:
-            _ask_approval(db, user, unit, f"{unit.unit_no}（锂电隔离件）建议「{G.DISPOSITIONS[body.disposition]}」，等客户审批"
-                          + (f"：原因 {unit.disposition_reason}" if unit.disposition_reason else ""))
+            _ask_approval(db, user, unit, f"{unit.unit_no}（锂电隔离件）建议「{G.DISPOSITIONS[body.disposition]}」，等客户审批："
+                          + reason_summary(unit))
             from ext.openapi import emit
-            emit(db, user.tenant_id, unit.client_code, "return.destroy_approval_needed",
-                 {"unit_no": unit.unit_no, "return_no": _parent_no(db, unit), "sku": unit.sku, "grade": unit.grade,
-                  "disposition": body.disposition, "reason": unit.disposition_reason})
+            emit(db, user.tenant_id, unit.client_code, "return.destroy_approval_needed", approval_payload(db, unit))
         text = (f"锂电判定：已按危险品包装，处置「{G.DISPOSITIONS[body.disposition]}」（{DISPOSITION_STATUS_LABELS[unit.disposition_status]}）"
                 + (f"；{data_note}" if data_note else ""))
     if stop is not None and stop.status == "open":
         stop.status, stop.resolution, stop.resolved_by, stop.resolved_at = "resolved", text[:2000], user.id, utcnow()
-    _done(db, user, unit, "battery")
-    _event(db, user, unit, "battery", f"{text}；{note}" + (f"。{body.notes}" if body.notes else ""), photos)
+    # the check is work either way (ret_battery to HR); battery_handling (isolation + dangerous-goods packing) only when
+    # packed: a false alarm costs the client nothing
+    work_event(db, user, "battery", f"{unit.id}:battery", doc_ref=unit.unit_no, client_code=unit.client_code)
+    if body.result == "packed":
+        _fee(db, user, unit, "battery")
+    _event(db, user, unit, "battery", text, photos, staff_note=note,
+           notes=_join_notes(body.result == "packed" and unit.disposition_reason and f"原因：{unit.disposition_reason}", body.notes))
     db.commit()
     return _done_response(db, unit, user)
 
@@ -1459,6 +1676,7 @@ def release_unit(unit_id: str, body: ReleaseUnitIn, user: User = Depends(require
     leaving dispositions need a handover reference (delivery note, EBA certificate …) and leave stock; b_stock / quarantine
     stay on hold for the client's next instruction. destroy also books the DESTROY work event and destroy_unit."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)  # compare-and-set before any stock is booked: a second simultaneous release gets 409
     if unit.status == "awaiting_repair":
         bad(409, f"{unit.unit_no} 在维修队列（只换模块）：修好后由维修单放行")
     if unit.status != "dispositioned" or unit.disposition_status not in ("proposed", "approved"):
@@ -1469,6 +1687,7 @@ def release_unit(unit_id: str, body: ReleaseUnitIn, user: User = Depends(require
     if d == "refurbish":
         bad(409, "翻新件不直接放行：清洁 / 外观处理后重新分级，再定处置")
     gate_step(db, user, unit, "destroy" if d == "destroy" else "release")
+    battery_note = battery_step_gate(db, user, unit)  # handing over a lithium unit packed as dangerous goods: BATTERY only
     cont = _standard(db, unit)
     # the same rules as when the disposition was set (UWG new goods, lock, device contents), checked again at release:
     # a disposition decided before a rule applied, or before a later finding, never leaves on the old decision
@@ -1506,19 +1725,22 @@ def release_unit(unit_id: str, body: ReleaseUnitIn, user: User = Depends(require
            + ("；可售库存 + 上架任务" if unit.stock_state == "available" else
               f"；{_hold_reason(unit)}，库存冻结，正常出库不拣" if d == "b_stock" and unit.stock_state == "hold" else
               "；留在隔离位等客户指示" if unit.stock_state in ("hold", "damaged") else "")
-           + (f"；{data_note}" if data_note else "") + (f"。{body.notes}" if body.notes else ""), photos)
+           + (f"；{data_note}" if data_note else ""), photos, notes=body.notes, staff_note=battery_note)
     db.commit()
     return _done_response(db, unit, user, warning=data_note)
 
 
 class CancelUnitIn(BaseModel):
     reason: str = Field(min_length=2, max_length=500)
+    work_done: bool = False  # the admin states the steps were really done for the client: the per-step fees stay
 
 
 @router.post("/return-units/{unit_id}/cancel")
 def cancel_unit(unit_id: str, body: CancelUnitIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
-    """Registered by mistake (scanned twice …): admin only. Work already reported to HR stays (it was done)."""
+    """Registered by mistake (scanned twice …): admin only. Work already reported to HR stays (it was done). The unit's
+    posted per-step fees get a credit (the client does not pay for a unit that was not one), unless work_done."""
     unit = _unit(db, user, unit_id, lock=True)
+    _claim(db, unit)
     if unit.status in ("released", "cancelled"):
         bad(409, f"{unit.unit_no} 已{STATUS_LABELS[unit.status]}，不能取消")
     _unbook(db, user, unit, f"单件取消：{body.reason}")
@@ -1528,9 +1750,12 @@ def cancel_unit(unit_id: str, body: CancelUnitIn, user: User = Depends(require_r
         if line is not None:
             line.received_qty -= 1
     unit.status = "cancelled"
-    _event(db, user, unit, "cancel", f"取消：{body.reason}")
+    credited = [] if body.work_done else _reverse_fees(db, user, unit)
+    fee_text = ("已收的逐件费用照收（管理员确认这些工作已做）" if body.work_done else
+                f"已收的逐件费用已冲销 {len(credited)} 笔（退回预付余额）" if credited else "")
+    _event(db, user, unit, "cancel", "单件取消（登记错误）" + (f"；{fee_text}" if fee_text else ""), notes=f"原因：{body.reason.strip()}")
     db.commit()
-    return unit_dict(db, unit)
+    return {**unit_dict(db, unit), "fees_credited": credited, "fee_note": fee_text}
 
 
 # ── reading ──────────────────────────────────────────────────────────────────
@@ -1655,6 +1880,49 @@ def export_units(return_id: str = "", task_id: str = "", work_order_id: str = ""
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+TRAIL_COLUMNS = ["单件号", "退货单号 / 工单号", "货主", "包裹签收时间", "单件登记时间", "步骤", "步骤名称", "时间", "工号", "照片（类型:SHA-256）",
+                 "SOP 修订 id", "SOP 修订", "结果", "内部说明"]
+
+
+@router.get("/return-units/trail.csv")
+def export_trail(client_code: str = "", return_id: str = "", task_id: str = "", date_from: Optional[date] = None,
+                 date_to: Optional[date] = None, sample: int = 0, user: User = Depends(require_roles("admin")),
+                 db: Session = Depends(db_session)):
+    """Weekly audit sample (R1: 20 units a week): one row per trail event of the units registered in the date range
+    (client / return / task filters), with the step, time, operator's employee number, the photos' SHA-256 and the SOP
+    revision of that event. sample = N picks N units at random. Admin only (it has employee numbers); free-text notes are
+    not exported."""
+    import random
+    units = list(db.scalars(_filtered(user, client_code=client_code, return_id=return_id, task_id=task_id, date_from=date_from,
+                                      date_to=date_to).order_by(ReturnUnit.created_at, ReturnUnit.unit_no).limit(20000)).all())
+    if sample and 0 < sample < len(units):
+        units = sorted(random.sample(units, min(sample, 500)), key=lambda u: (u.created_at, u.unit_no))
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(TRAIL_COLUMNS)
+    by_id = {u.id: u for u in units}
+    events = db.scalars(select(ReturnUnitEvent).where(ReturnUnitEvent.tenant_id == user.tenant_id,
+                                                      ReturnUnitEvent.unit_id.in_(list(by_id) or [""]))
+                        .order_by(ReturnUnitEvent.created_at, ReturnUnitEvent.id)).all() if units else []
+    parcel: dict[str, Optional[datetime]] = {}
+    order = {u.id: i for i, u in enumerate(units)}
+    for e in sorted(events, key=lambda e: order.get(e.unit_id, 0)):
+        u = by_id[e.unit_id]
+        if u.id not in parcel:
+            parcel[u.id] = parcel_received_at(db, u)
+        sop = _json(u.sop_revision_json, None) or {}
+        rev_id = e.sop_revision_id or str(sop.get("id") or "")
+        photos = " ".join(f"{p.get('kind', '')}:{p.get('sha256', '')}" for p in _json(e.photos_json, []) if isinstance(p, dict))
+        values = [u.unit_no, _parent_no(db, u), u.client_code, _iso(parcel[u.id]) or "", _iso(u.created_at) or "", e.step,
+                  STEP_LABELS.get(e.step, e.step), _iso(e.created_at) or "", e.actor_employee_no or "", photos, rev_id,
+                  f"{sop.get('code', '')} 第 {sop.get('no', '')} 版" if sop and rev_id == str(sop.get("id") or "") else "",
+                  e.detail or "", e.staff_note or ""]
+        writer.writerow([main.csv_safe_cell(v) for v in values])
+    name = f"return-units-trail-{utcnow():%Y%m%d}.csv"
+    return Response("﻿" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @router.get("/return-units/{unit_id}/requirements")
 def unit_requirements(unit_id: str, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     """What the next steps of this unit need (as the server will check): photos per step, test / video required,
@@ -1693,7 +1961,9 @@ def unit_requirements(unit_id: str, user: User = Depends(require_roles("admin", 
             "data_required": G.has_storage(cont, unit.category, unit.imei), "data_problem": _data_problem(unit, cont),
             "lock_check_required": G.lock_check_needed(cont, unit.category, unit.imei, unit.use_state),
             "sop_checks": checks, "sop_checks_required": bool(checks),
-            "espr_category": unit.category in G.ESPR_CATEGORIES}
+            "espr_category": unit.category in G.ESPR_CATEGORIES,
+            # quarantined / packed lithium unit: evidence, process and release (handover) by BATTERY holders only
+            "battery_qualification_required": battery_unit(unit)}
 
 
 @router.get("/return-units/{unit_id}/sop")
@@ -1719,14 +1989,18 @@ def get_unit(unit_id: str, user: User = Depends(current_user), db: Session = Dep
 # ── used by ext/returns.py ───────────────────────────────────────────────────
 
 def record_legacy_units(db: Session, user: User, row: ReturnOrder, sku: SKU, quantity: int, grade: str, disposition: str, *,
-                        stock_state: str, location_id: Optional[str], lot_code: str, putaway_task_id: Optional[str]) -> list[ReturnUnit]:
-    """The old POST /returns/{id}/inspect (SKU + grade + quantity) keeps working; for traceability it now also leaves one
-    closed ReturnUnit per inspected piece (no serial). Their work events and fees stay those of the old path."""
+                        stock_state: str, location_id: Optional[str], lot_code: str, putaway_task_id: Optional[str],
+                        use_state: str = "", standard: Optional[GradeStandard] = None, note: str = "") -> list[ReturnUnit]:
+    """The old POST /returns/{id}/inspect (SKU + grade + quantity) keeps working for returns outside a work package; for
+    traceability it leaves one closed ReturnUnit per inspected piece (no serial) with the use state and channel. Their work
+    events and fees stay those of the old path."""
     from ext.returns import GRADES
     wo = db.scalar(select(WorkOrder).where(WorkOrder.tenant_id == user.tenant_id, WorkOrder.return_order_id == row.id)
                    .order_by(WorkOrder.received_at.desc()).limit(1))
     from ext.hrjobs import sop_revision_out
     sop = sop_revision_out(_json(wo.sop_revision_json, None)) if wo else None
+    cont = G.content(standard) if standard is not None else None
+    channel = G.channel_for(cont, use_state) if cont and use_state else {}
     now, units = utcnow(), []
     for _ in range(quantity):
         unit = ReturnUnit(tenant_id=user.tenant_id, unit_no=unit_no(), mode="A", return_id=row.id, work_order_id=wo.id if wo else None,
@@ -1735,12 +2009,17 @@ def record_legacy_units(db: Session, user: User, row: ReturnOrder, sku: SKU, qua
                           grade_sellable=grade not in G.NEVER_SELLABLE_GRADES, disposition=disposition, disposition_status="done",
                           status="released", legacy=True, stock_state=stock_state, stock_location_id=location_id, stock_lot_code=lot_code,
                           putaway_task_id=putaway_task_id, sop_revision_json=json.dumps(sop, ensure_ascii=False) if sop else None,
+                          use_state=use_state, channel=channel.get("channel", ""), channel_label=channel.get("label", ""),
+                          grade_standard_id=standard.id if standard is not None else None,
+                          grade_standard_version=standard.version if standard is not None else 0,
                           received_by=user.employee_no or "", inspected_by=user.employee_no or "", inspected_at=now,
                           graded_by=user.employee_no or "", graded_at=now, dispositioned_by=user.employee_no or "", dispositioned_at=now,
                           released_by=user.employee_no or "", released_at=now, created_by=user.id)
         db.add(unit)
         db.flush()
-        _event(db, user, unit, "legacy_inspect", f"按旧的退货鉴定（SKU + 等级 + 数量）记录：等级 {grade}，处置 {disposition}；没有序列号")
+        _event(db, user, unit, "legacy_inspect", f"按旧的退货鉴定（SKU + 等级 + 数量）记录：等级 {grade}，"
+               f"{G.USE_STATES.get(use_state, '使用状态未记')}，处置 {G.DISPOSITIONS.get(disposition, disposition)}；没有序列号"
+               + (f"；{note}" if note else ""))
         units.append(unit)
     return units
 
@@ -1751,13 +2030,25 @@ def open_units(db: Session, return_id: str) -> list[ReturnUnit]:
 
 
 def units_charged_per_step(db: Session, tenant_id: str, return_id: str) -> int:
-    """Units of this return that were charged return_inspect (per-step pricing): they are left out of return_unit."""
+    """Units of this return that were charged any core step (return_inspect / return_grade / return_photo / return_video, and
+    return_test from before it left the WMS): they are left out of return_unit, so no unit pays both."""
     ids = db.scalars(select(ReturnUnit.id).where(ReturnUnit.return_id == return_id, ReturnUnit.status != "cancelled")).all()
     if not ids:
         return 0
-    keys = [f"ret-fee:{i}:inspect" for i in ids]
-    return int(db.scalar(select(func.count(FeeEntry.id)).where(FeeEntry.tenant_id == tenant_id, FeeEntry.dedupe_key.in_(keys),
-                                                               FeeEntry.status == "posted")) or 0)
+    return int(db.scalar(select(func.count(func.distinct(FeeEntry.ref_id))).where(
+        FeeEntry.tenant_id == tenant_id, FeeEntry.ref_type == "return_unit", FeeEntry.ref_id.in_(ids),
+        FeeEntry.fee_code.in_(CORE_FEE_CODES), FeeEntry.status == "posted", FeeEntry.amount_minor > 0)) or 0)
+
+
+def task_open_units_message(db: Session, task: WorkTask) -> str:
+    """'' when the mode B task may be completed; else the Chinese reason listing the open units (main.py transition)."""
+    pending = list(db.scalars(select(ReturnUnit).where(ReturnUnit.tenant_id == task.tenant_id, ReturnUnit.task_id == task.id,
+                                                       ReturnUnit.status.not_in(CLOSED)).order_by(ReturnUnit.created_at)).all())
+    if not pending:
+        return ""
+    listed = "、".join(f"{u.unit_no}（{STATUS_LABELS.get(u.status, u.status)}）" for u in pending[:10])
+    return (f"作业任务还有 {len(pending)} 件没处理完，不能完成：{listed}" + ("……" if len(pending) > 10 else "")
+            + "。逐件处理完（放行、取消或进维修队列）再完成；等客户审批的请催客户，锂电隔离的由持证的人处理")
 
 
 def units_summary_for(db: Session, return_id: str) -> dict:

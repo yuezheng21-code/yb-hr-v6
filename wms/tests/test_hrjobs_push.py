@@ -231,8 +231,16 @@ def test_console_returns_vas_and_tasks_become_jobs_without_item_data():
     api("POST", "/api/v2/returns/receive", who="worker", json={"code": "TRK-HJ-123456"})
     job = snapshot()[f"wms:{WH}:return:{ret['id']}"]
     assert (job["op_code"], job["reference_no"], job["planned_qty"], job["done_qty"], job["status"]) == ("WMS_RETURN", "RMA-C-1", 2.0, 0.0, "open")
+    r = client.post(f"/api/v2/returns/{ret['id']}/inspect", headers=H["worker"],
+                    json={"sku": "HJ-SKU-1", "quantity": 1, "grade": "D", "disposition": "destroy", "use_state": "used"})
+    assert r.status_code == 409  # destroy only per unit with the client's approver (快速质检 never destroys)
+    with main.SessionLocal() as db:  # sent back to the owner: held in a quarantine location until it leaves
+        if not db.scalar(select(main.WarehouseLocation.id).where(main.WarehouseLocation.tenant_id == STATE["tenant_id"],
+                                                                 main.WarehouseLocation.zone_type == "quarantine")):
+            db.add(main.WarehouseLocation(tenant_id=STATE["tenant_id"], code="QUA-HJ", zone_type="quarantine"))
+            db.commit()
     api("POST", f"/api/v2/returns/{ret['id']}/inspect", who="worker",
-        json={"sku": "HJ-SKU-1", "quantity": 1, "grade": "D", "disposition": "destroy"})
+        json={"sku": "HJ-SKU-1", "quantity": 1, "grade": "D", "disposition": "return_to_client", "use_state": "used"})
     assert snapshot()[f"wms:{WH}:return:{ret['id']}"]["done_qty"] == 1.0
     api("POST", f"/api/v2/returns/{ret['id']}/complete", who="worker")
     assert snapshot()[f"wms:{WH}:return:{ret['id']}"]["status"] == "done"

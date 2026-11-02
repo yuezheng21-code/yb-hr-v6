@@ -6,22 +6,32 @@ unclaimed (no stock, contents hidden) until a client claims them by tracking num
 on the advice are recorded and reported; every inspected unit has a disposition.
 
 Per-unit records (one ReturnUnit per piece: serial / IMEI, use state, test, grade by a configurable standard, approvals,
-evidence) are in ext/return_units.py (/api/v2/return-units). The SKU + grade + quantity inspection below keeps working and
-leaves one closed ReturnUnit per piece; completing a return is refused while any unit is still open. Receiving a parcel
-sends the HR work event ret_receipt (work_ref ret:{return id}:receipt).
+evidence) are in ext/return_units.py (/api/v2/return-units). The SKU + grade + quantity inspection below («快速质检») is
+only for returns outside a work package and never destroys:
+  · a return of a work order with a work package is refused (409): it would skip the per-step skills (RET_GRADE), the
+    required photos and the function test — those returns go through the per-unit flow;
+  · destroy is refused (409): it needs the client's approver per unit (KrWG § 23 / ESPR), only in the per-unit flow;
+  · the use state is required and stored on the legacy units; only a sealed unit goes back into the original SKU's sellable
+    stock (UWG): restock of an opened / used / refurbished piece is booked as B-stock on hold (channel in the hold reason,
+    never picked by normal outbound allocation), as in the per-unit flow.
+It leaves one closed ReturnUnit per piece; completing a return is refused while any unit is still open. Receiving a parcel
+sends the HR work event ret_receipt (work_ref ret:{return id}:receipt). Status changes of the return are compare-and-set
+(UPDATE … WHERE status = expected), so two simultaneous receipts / completions never both go through.
 """
 from __future__ import annotations
 
+from typing import Optional
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from main import OMSOrder, OMSOrderLine, User, current_user, db_session, require_roles, utcnow
 from ext.common import (as_dict, bad, charge, client_scope, get_client, get_location, new_no, raise_exception,
                         resolve_exceptions, resolve_sku, stock_in)
 from ext.inbound import _first_location, suggest_putaway
-from ext.models import PutawayTask, ReturnLine, ReturnOrder
+from ext.models import PutawayTask, ReturnLine, ReturnOrder, WorkOrder
 
 router = APIRouter(prefix="/api/v2", tags=["wms returns"])
 
@@ -49,6 +59,20 @@ def return_dict(db: Session, row: ReturnOrder, *, for_client: bool = False) -> d
         return {k: d[k] for k in ("id", "rma_no", "tracking_no", "status", "received_at", "created_at")}
     d["lines"] = [as_dict(x) for x in db.scalars(select(ReturnLine).where(ReturnLine.return_id == row.id)).all()]
     return d
+
+
+def _set_status(db: Session, row: ReturnOrder, expected: str, new: str, **values) -> None:
+    """Compare-and-set of the return's status: one row or 409 (SQLite has no row locks; on PostgreSQL the row is locked
+    already). The ORM object gets the new values without a second UPDATE."""
+    from sqlalchemy.orm.attributes import set_committed_value
+    res = db.execute(update(ReturnOrder).where(ReturnOrder.id == row.id, ReturnOrder.status == expected)
+                     .values(status=new, **values).execution_options(synchronize_session=False))
+    if res.rowcount != 1:
+        db.rollback()
+        bad(409, f"退货单 {row.rma_no} 刚被另一个操作改过（同时提交了两次？）：请刷新后再看")
+    set_committed_value(row, "status", new)
+    for k, v in values.items():
+        set_committed_value(row, k, v)
 
 
 def _return(db: Session, user: User, return_id: str, *, lock: bool = False) -> ReturnOrder:
@@ -144,7 +168,7 @@ def receive_return(body: ReceiveReturnIn, user: User = Depends(require_roles("ad
         bad(409, f"Return {row.rma_no} is already {row.status}")
     from ext.hrsync import gate_return  # P0-4: receiving a return of a work-package work order is work of that package
     gate_return(db, user, row, "receive")
-    row.status, row.received_at = "received", utcnow()
+    _set_status(db, row, "expected", "received", received_at=utcnow())
     _receipt_work_event(db, user, row)
     from ext.openapi import emit
     emit(db, user.tenant_id, row.client_code, "return.received", {"rma_no": row.rma_no, "tracking_no": row.tracking_no})
@@ -179,6 +203,7 @@ class InspectIn(BaseModel):
     quantity: int = Field(gt=0, le=10000)
     grade: str
     disposition: str
+    use_state: str = Field(default="", max_length=20)  # required (checked below): sealed / opened_unused / used / refurbished
     photos: str = Field(default="", max_length=4000)
     location_code: str = Field(default="", max_length=80)
 
@@ -197,30 +222,59 @@ class InspectIn(BaseModel):
         return v
 
 
+def _package_order(db: Session, row: ReturnOrder) -> Optional[WorkOrder]:
+    """The work order with a work package this return was released from (None: an ordinary return)."""
+    from sqlalchemy import func
+    return db.scalar(select(WorkOrder).where(WorkOrder.tenant_id == row.tenant_id, WorkOrder.return_order_id == row.id,
+                                             func.coalesce(WorkOrder.work_package_code, "") != "").limit(1))
+
+
 @router.post("/returns/{return_id}/inspect")
 def inspect_return(return_id: str, body: InspectIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    """快速质检 (SKU + grade + quantity, no serials) for returns outside a work package. Destroy never here (per unit with the
+    client's approver); the use state decides the channel (only sealed goes back into the original SKU's sellable stock)."""
+    from ext import grading as G
+    G.ensure_default(db, user.tenant_id)
     row = _return(db, user, return_id, lock=True)
     if row.status not in {"received", "inspected"}:
         bad(409, "Receive (or have the client claim) the parcel before inspecting it")
-    from ext.hrsync import gate_return  # P0-4: a return of a work-package work order needs a qualified worker
-    gate_return(db, user, row, "inspect")
+    wo = _package_order(db, row)
+    if wo is not None:
+        bad(409, f"这张退货单属于工作包（{wo.work_package_code}），请用逐件处理：快速质检跳过了分级资质、必拍照片和功能测试")
+    if body.disposition == "destroy":
+        bad(409, "销毁要逐件走客户审批：请用「逐件处理」（每件写原因，由客户审批人批准，判定产品还是废物）")
     if body.disposition == "restock" and body.grade in {"C", "D"}:
         bad(409, f"Grade {body.grade} ({GRADES[body.grade]}) cannot be restocked as sellable stock")
+    if body.use_state not in G.USE_STATES:
+        bad(422, "请选使用状态（未开封 / 开封未使用 / 已使用 / 已翻新）：它决定能上哪个渠道，只有未开封的能回原 SKU 当新品卖")
+    from ext.hrsync import gate_return  # P0-4: a return of a work-package work order needs a qualified worker
+    gate_return(db, user, row, "inspect")
     sku = resolve_sku(db, user.tenant_id, body.sku, row.client_code)
     if sku.client_code != row.client_code:
         bad(403, f"{sku.sku} does not belong to client {row.client_code}")
+    std = G.resolve(db, user.tenant_id, row.client_code, "")
+    cont = G.content(std)
+    disposition, warning = body.disposition, ""
+    channel = G.channel_for(cont, body.use_state)
+    if disposition == "restock" and not G.sold_as_new_ok(cont, body.use_state):
+        # UWG: an opened / used / refurbished piece is not new goods — B-stock on hold, held apart by channel (W1a rule)
+        disposition = "b_stock"
+        code = (channel.get("channel") if body.use_state != "sealed" else "") or "b_stock"
+        warning = (f"「{G.USE_STATES[body.use_state]}」的不能回原 SKU 当新品上架（UWG）：已按 B 品冻结在隔离位（渠道 {code}），"
+                   "正常出库不会拣到；按渠道卖之前请逐件核对")
     line = db.scalar(select(ReturnLine).where(ReturnLine.return_id == row.id, ReturnLine.sku_id == sku.id,
                                               ReturnLine.grade.in_(["", body.grade])))
     if line is None:
         line = ReturnLine(return_id=row.id, sku_id=sku.id, sku=sku.sku, expected_qty=0, received_qty=0)
         db.add(line)
     line.received_qty += body.quantity
-    line.grade, line.disposition, line.inspected_by = body.grade, body.disposition, user.id
+    line.grade, line.disposition, line.inspected_by = body.grade, disposition, user.id
     if body.photos:
         line.photos = (line.photos + "\n" if line.photos else "") + body.photos
     lot = f"{row.rma_no}-{body.grade}"
     task = None
-    if body.disposition == "restock":
+    from ext.return_units import _quarantine_location, record_legacy_units
+    if disposition == "restock":
         loc = get_location(db, user.tenant_id, body.location_code, {"returns"}) if body.location_code \
             else _first_location(db, user.tenant_id, "returns")
         stock_in(db, user, sku, loc, body.quantity, lot_code=lot, action="return", doc_ref=row.rma_no,
@@ -230,31 +284,33 @@ def inspect_return(return_id: str, body: InspectIn, user: User = Depends(require
                            sku_id=sku.id, lot_code=lot, quantity=body.quantity, from_location_id=loc.id,
                            suggested_location_id=target.id if target else None)
         db.add(task)
-    elif body.disposition in {"quarantine", "return_to_client"}:
-        loc = _first_location(db, user.tenant_id, "quarantine")
-        stock_in(db, user, sku, loc, body.quantity, lot_code=lot, action="return", doc_ref=row.rma_no,
-                 status="hold" if body.grade in {"A", "B"} else "damaged",
-                 hold_reason="return to client" if body.disposition == "return_to_client" else f"return grade {body.grade}")
+        stock_state = "available"
+    elif disposition == "b_stock":
+        code = (channel.get("channel") if body.use_state != "sealed" else "") or "b_stock"
+        lot = f"{row.rma_no}-{body.grade}-{code}"[:120]
+        loc = _quarantine_location(db, user.tenant_id)
+        stock_in(db, user, sku, loc, body.quantity, lot_code=lot, action="return", doc_ref=row.rma_no, status="hold",
+                 hold_reason=f"B 品 / {G.USE_STATE_SHORT.get(body.use_state, 'B 品')}：渠道 {code} · {row.rma_no}"[:240])
+        stock_state = "hold"
     else:
-        charge(db, user.tenant_id, row.client_code, "destroy_unit", body.quantity,
-               dedupe_key=f"return-destroy:{row.id}:{sku.id}:{line.received_qty}", ref_type="return", ref_id=row.id,
-               ref_no=row.rma_no, actor_id=user.id)
+        loc = _quarantine_location(db, user.tenant_id)
+        stock_state = "hold" if body.grade in {"A", "B"} else "damaged"
+        stock_in(db, user, sku, loc, body.quantity, lot_code=lot, action="return", doc_ref=row.rma_no, status=stock_state,
+                 hold_reason="return to client" if disposition == "return_to_client" else f"return grade {body.grade}")
     # traceability (专项方案 W1): one closed ReturnUnit per inspected piece (no serial); the per-unit flow is /return-units
-    from ext.return_units import record_legacy_units
-    booked = body.disposition in {"restock", "quarantine", "return_to_client"}
-    record_legacy_units(db, user, row, sku, body.quantity, body.grade, body.disposition,
-                        stock_state=("available" if body.disposition == "restock" else "hold" if body.grade in {"A", "B"} else "damaged")
-                        if booked else "out", location_id=loc.id if booked else None, lot_code=lot if booked else "",
-                        putaway_task_id=task.id if task else None)
+    record_legacy_units(db, user, row, sku, body.quantity, body.grade, disposition, stock_state=stock_state, location_id=loc.id,
+                        lot_code=lot, putaway_task_id=task.id if task else None, use_state=body.use_state, standard=std,
+                        note="请求的是上架，按 UWG 改为 B 品（冻结）" if warning else "")
     row.status = "inspected"
     db.commit()
-    return {"return": return_dict(db, row), "putaway_task_id": task.id if task else None}
+    return {"return": return_dict(db, row), "putaway_task_id": task.id if task else None, "booked_as": disposition,
+            "warning": warning}
 
 
 @router.post("/returns/{return_id}/complete")
 def complete_return(return_id: str, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     row = _return(db, user, return_id, lock=True)
-    from ext.return_units import STATUS_LABELS, open_units, units_charged_per_step, units_summary_for
+    from ext.return_units import STATUS_LABELS, open_units, priced_per_return, units_charged_per_step, units_summary_for
     pending = open_units(db, row.id)
     if pending:  # per-unit records (专项方案 W1): every unit released, cancelled or handed to the repair queue first
         listed = "、".join(f"{u.unit_no}（{STATUS_LABELS.get(u.status, u.status)}）" for u in pending[:10])
@@ -264,6 +320,7 @@ def complete_return(return_id: str, user: User = Depends(require_roles("admin", 
         bad(409, "Inspect the items before completing the return")
     from ext.hrsync import gate_return  # P0-4 (see inspect_return)
     gate_return(db, user, row, "complete")
+    _set_status(db, row, "inspected", "completed", completed_at=utcnow())  # before any fee: a second completion gets 409
     lines = db.scalars(select(ReturnLine).where(ReturnLine.return_id == row.id)).all()
     expected: dict[str, int] = {}
     received: dict[str, int] = {}
@@ -276,14 +333,17 @@ def complete_return(return_id: str, user: User = Depends(require_roles("admin", 
         raise_exception(db, user.tenant_id, "return_difference", f"{row.rma_no}: " + "; ".join(diffs),
                         dedupe_key=f"return-diff:{row.id}", ref_type="return", ref_id=row.id, ref_no=row.rma_no,
                         client_code=row.client_code, needs_client=True)
-    # a client priced per step (return_inspect …) pays those per unit; return_unit is only for units not charged that way,
-    # so no unit pays both (专项方案 W7: price either return_unit or the per-step codes)
+    # decided per client (专项方案 W7): with a return_unit price the core steps (inspect / grade / photo set / video) are
+    # included and were not charged per unit; a unit that was charged any core step anyway (e.g. priced before the
+    # return_unit price existed) is left out of return_unit, so no unit pays both
+    per_return = priced_per_return(db, user.tenant_id, row.client_code)
     per_step = units_charged_per_step(db, user.tenant_id, row.id)
     billable = max(0, sum(received.values()) - per_step)
-    billing_note = f"已按件收初检费的 {per_step} 件不再收退货处理费（return_unit）" if per_step else ""
+    billing_note = "；".join(x for x in (
+        "退货处理费（return_unit）含初检、分级、照片组、开箱视频；锂电包装、换标、重包、清洁、销毁按件另收" if per_return and billable else "",
+        f"已按步骤收过初检 / 分级等费用的 {per_step} 件不再收退货处理费（return_unit）" if per_step else "") if x)
     charge(db, user.tenant_id, row.client_code, "return_unit", billable, dedupe_key=f"return-unit:{row.id}",
            ref_type="return", ref_id=row.id, ref_no=row.rma_no, actor_id=user.id, note=billing_note)
-    row.status, row.completed_at = "completed", utcnow()
     from ext.openapi import emit
     emit(db, user.tenant_id, row.client_code, "return.completed", {"rma_no": row.rma_no, "differences": diffs,
          "lines": [as_dict(x, "sku", "expected_qty", "received_qty", "grade", "disposition") for x in

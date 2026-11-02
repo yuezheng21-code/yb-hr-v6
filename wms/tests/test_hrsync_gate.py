@@ -183,7 +183,8 @@ def refusals(ref_no):
         exc = db.scalars(select(WmsException).where(WmsException.tenant_id == STATE["tenant_id"], WmsException.category == "qualification_refused",
                                                     WmsException.ref_no == ref_no)).all()
         events = db.scalars(select(WorkOrderEvent).where(WorkOrderEvent.tenant_id == STATE["tenant_id"],
-                                                         WorkOrderEvent.event == "qualification_refused", WorkOrderEvent.ref_no == ref_no)).all()
+                                                         WorkOrderEvent.event == "qualification_refused", WorkOrderEvent.ref_no == ref_no)
+                            .order_by(WorkOrderEvent.created_at)).all()  # chronological (PostgreSQL has no implicit row order)
         return [(e.status, e.message) for e in exc], [e.detail for e in events]
 
 
@@ -378,10 +379,26 @@ def test_return_inspection_of_a_work_package_return_is_gated():
     r = client.post("/api/v2/returns/receive", headers=H["leo"], json={"code": rma})
     assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
     assert api("POST", "/api/v2/returns/receive", who="ann", json={"code": rma})["matched"]
-    body = {"sku": "HRS-SKU-1", "quantity": 1, "grade": "C", "disposition": "quarantine"}
-    r = client.post(f"/api/v2/returns/{released['return_order_id']}/inspect", headers=H["leo"], json=body)
+    rid = released["return_order_id"]
+    # 快速质检 (SKU + quantity) is refused for a return of a work package: it would skip the per-step skills, photos and test
+    body = {"sku": "HRS-SKU-1", "quantity": 1, "grade": "C", "disposition": "quarantine", "use_state": "used"}
+    for who in ("leo", "ann"):
+        r = client.post(f"/api/v2/returns/{rid}/inspect", headers=H[who], json=body)
+        assert r.status_code == 409 and "工作包" in r.json()["detail"] and "逐件处理" in r.json()["detail"]
+    # the per-unit inspection is gated the same way (leased worker refused), the qualified one inspects
+    jpeg = "data:image/jpeg;base64," + __import__("base64").b64encode(b"\xff\xd8\xff" + os.urandom(32)).decode()
+
+    def photo_ids(*kinds):
+        return [api("POST", "/api/v2/photos", who="ann", expect=201, json={"kind": k, "data_url": jpeg})["id"] for k in kinds]
+    unit = api("POST", "/api/v2/return-units", who="ann", expect=201, json={"return_id": rid, "sku": "HRS-SKU-1", "quantity": 1,
+                                                                           "photo_ids": photo_ids("outer_box", "parcel_seal")})["units"][0]
+    inspect = {"use_state": "used", "accessories_complete": True, "battery_state": "none", "photo_ids": photo_ids("contents")}
+    r = client.post(f"/api/v2/return-units/{unit['id']}/inspect", headers=H["leo"], json=inspect)
     assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
-    assert api("POST", f"/api/v2/returns/{released['return_order_id']}/inspect", who="ann", json=body)["return"]["status"] == "inspected"
+    assert api("POST", f"/api/v2/return-units/{unit['id']}/inspect", who="ann", json=inspect)["status"] == "inspected"
+    api("POST", f"/api/v2/return-units/{unit['id']}/cancel", json={"reason": "nur Gate-Test"})  # closed: completion may proceed
+    with main.SessionLocal() as db:
+        assert db.get(ReturnOrder, rid).status == "inspected"
     r = client.post(f"/api/v2/returns/{released['return_order_id']}/complete", headers=H["cem"])
     assert r.status_code == 403 and "外观分级" in r.json()["detail"]
     assert api("POST", f"/api/v2/returns/{released['return_order_id']}/complete", who="ann")["status"] == "completed"

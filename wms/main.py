@@ -1867,6 +1867,11 @@ def transition_task(task_id: str, body: TaskTransitionIn,
     # Cancelling work and resuming a task from exception are supervisor (admin) decisions.
     if user.role != "admin" and (body.status == "cancelled" or task.status == "exception"):
         raise HTTPException(403, "Only a warehouse administrator can cancel a task or resume it from exception")
+    if body.status == "completed":  # mode B returns / repair: every unit released, cancelled or queued for repair first
+        from ext.return_units import task_open_units_message
+        open_units = task_open_units_message(db, task)
+        if open_units:
+            raise HTTPException(409, open_units)
     # A worker's completion is gated too: an admin may have started the task while it was unassigned, so the worker who
     # finishes it was never checked (an admin completing is a supervisor action, as before).
     if body.status in ("accepted", "in_progress") or (body.status == "completed" and user.role == "worker"):

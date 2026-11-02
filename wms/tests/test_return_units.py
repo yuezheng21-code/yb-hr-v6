@@ -42,9 +42,10 @@ START = (TODAY - timedelta(days=30)).isoformat()
 FUTURE = (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d")
 JPEG = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff" + os.urandom(64)).decode()
 SOP = {"id": 41, "sop_code": "SOP-RET-UNIT", "version": 3, "hash": "cd" * 32}
+# RU-CL is priced per step (no return_unit price); return_test is priced on purpose: the function test is CDW work invoiced by
+# HR (ret_test → REP_TEST), the WMS never charges it to the prepaid balance
 PRICES = {"return_inspect": 120, "return_grade": 80, "return_photo": 50, "return_test": 300, "return_relabel": 40,
-          "return_repack": 90, "return_clean": 150, "battery_handling": 500, "destroy_unit": 200, "return_unit": 250,
-          "return_video": 70}
+          "return_repack": 90, "return_clean": 150, "battery_handling": 500, "destroy_unit": 200, "return_video": 70}
 
 
 def api(method, path, who="admin", expect=200, **kw):
@@ -298,8 +299,8 @@ def test_mode_a_unit_flow_with_photos_test_on_cdw_package_grading_restock_and_hr
         step = e["event"]["op"][4:]
         assert e["event"] == {"op": f"ret_{step}", "qty": 1, "work_ref": f"ret:{u1['id']}:{step}"} and e["outbox"]
         assert (e["sku"], e["notes"], e["emp"]) == ("", "", "W-1")
-    # fees per unit and step (mode A, client priced per step)
-    assert fees(u1["id"]) == sorted([("return_grade", 80), ("return_inspect", 120), ("return_photo", 50), ("return_test", 300)])
+    # fees per unit and step (mode A, client priced per step); the function test is CDW work: no WMS fee although priced
+    assert fees(u1["id"]) == sorted([("return_grade", 80), ("return_inspect", 120), ("return_photo", 50)])
     detail = api("GET", f"/api/v2/return-units/{u1['id']}")
     steps = [e["step"] for e in detail["events"]]
     assert steps[:2] == ["receive", "start"] and {"inspect", "test", "grade", "disposition", "release", "evidence"} <= set(steps)
@@ -362,7 +363,7 @@ def test_c_and_d_never_restocked_destroy_needs_the_clients_approval_and_handover
     assert stock(u2["unit_no"])[0] == []
     assert {"ret_destroy", "ret_inspect", "ret_test", "ret_grade", "ret_photo"} <= {e["event"]["op"] for e in ops(u2["id"])}
     assert ("destroy_unit", 200) in fees(u2["id"])
-    # complete: both units charged return_inspect → return_unit is not charged on top (W7 guard)
+    # complete: both units were charged per step → left out of return_unit (W7 guard; RU-CL has no return_unit price anyway)
     out = api("POST", f"/api/v2/returns/{rid}/complete", who="ann")
     assert out["status"] == "completed" and "2 件不再收退货处理费" in out["billing_note"]
     with main.SessionLocal() as db:
@@ -505,7 +506,9 @@ def test_mode_a_battery_goes_to_the_battery_location_and_back_and_repair_is_modu
     out = api("POST", f"/api/v2/return-units/{u['id']}/battery", who="bea", json={"result": "cleared", "battery_state": "ok",
                                                                                    "photo_ids": photos("battery", who="bea")})
     assert out["status"] == "awaiting_repair" and stock(u["unit_no"])[0] == [("QUA-RU", u["unit_no"], "damaged", 1)]
-    assert ("battery_handling", 500) in fees(u["id"])
+    # a false alarm: the check is work (ret_battery to HR), but no dangerous-goods packing → no battery_handling fee
+    assert "battery_handling" not in [f for f, _ in fees(u["id"])]
+    assert "ret_battery" in [e["event"]["op"] for e in ops(u["id"])]
     # awaiting_repair counts as handed over: the return can be completed (the repair order is the next stage)
     with main.SessionLocal() as db:
         db.get(ReturnOrder, rid).status = "inspected"
@@ -518,28 +521,55 @@ def test_mode_a_battery_goes_to_the_battery_location_and_back_and_repair_is_modu
 
 
 def test_old_inspect_still_works_and_leaves_one_closed_unit_per_piece():
+    """快速质检 (old POST /returns/{id}/inspect): no destroy, use state required and stored, only sealed goes back into the
+    original SKU (UWG: an opened / used piece is B-stock on hold), refused for returns of a work package."""
     ret = api("POST", "/api/v2/returns", expect=201, json={"rma_no": f"RMA-LEG-{uuid.uuid4().hex[:4]}", "client_code": "RU-LEG",
                                                            "tracking_no": f"TRK-LEG-{uuid.uuid4().hex[:6]}",
                                                            "lines": [{"sku": "RU-LEG-1", "expected_qty": 3}]})
     api("POST", "/api/v2/returns/receive", who="ann", json={"code": ret["tracking_no"]})
-    api("POST", f"/api/v2/returns/{ret['id']}/inspect", who="ann",
-        json={"sku": "RU-LEG-1", "quantity": 2, "grade": "A", "disposition": "restock"})
-    api("POST", f"/api/v2/returns/{ret['id']}/inspect", who="ann",
-        json={"sku": "RU-LEG-1", "quantity": 1, "grade": "D", "disposition": "destroy"})
+    # destroy never on the quick path: per unit, with the client's approver (KrWG § 23 / ESPR)
+    r = client.post(f"/api/v2/returns/{ret['id']}/inspect", headers=H["ann"],
+                    json={"sku": "RU-LEG-1", "quantity": 1, "grade": "D", "disposition": "destroy", "use_state": "used"})
+    assert r.status_code == 409 and r.json()["detail"].startswith("销毁要逐件走客户审批：请用「逐件处理」")
+    r = client.post(f"/api/v2/returns/{ret['id']}/inspect", headers=H["ann"],
+                    json={"sku": "RU-LEG-1", "quantity": 2, "grade": "A", "disposition": "restock"})
+    assert r.status_code == 422 and "使用状态" in r.json()["detail"]
+    out = api("POST", f"/api/v2/returns/{ret['id']}/inspect", who="ann",
+              json={"sku": "RU-LEG-1", "quantity": 2, "grade": "A", "disposition": "restock", "use_state": "sealed"})
+    assert out["booked_as"] == "restock" and out["warning"] == "" and out["putaway_task_id"]
+    # opened / used: never back into the new-goods SKU — booked like b_stock (on hold, channel in the hold reason)
+    out = api("POST", f"/api/v2/returns/{ret['id']}/inspect", who="ann",
+              json={"sku": "RU-LEG-1", "quantity": 1, "grade": "A", "disposition": "restock", "use_state": "used"})
+    assert out["booked_as"] == "b_stock" and out["putaway_task_id"] is None and "UWG" in out["warning"]
+    with main.SessionLocal() as db:
+        lot = db.scalar(select(InventoryLot).where(InventoryLot.lot_code == f"{ret['rma_no']}-A-used"))
+        assert (lot.stock_status, lot.quantity) == ("hold", 1) and lot.hold_reason.startswith("B 品 / 二手：渠道 used")
+        assert lot.id not in [x.id for x in available_lots(db, STATE["tenant_id"], lot.sku_id)]
     units = api("GET", "/api/v2/return-units", params={"return_id": ret["id"]})
     assert len(units) == 3 and all(u["legacy"] and u["status"] == "released" and u["disposition_status"] == "done" for u in units)
-    assert sorted((u["grade"], u["disposition"], u["stock_state"]) for u in units) == [
-        ("A", "restock", "available"), ("A", "restock", "available"), ("D", "destroy", "out")]
+    assert sorted((u["grade"], u["use_state"], u["disposition"], u["stock_state"]) for u in units) == [
+        ("A", "sealed", "restock", "available"), ("A", "sealed", "restock", "available"), ("A", "used", "b_stock", "hold")]
+    assert {u["channel"] for u in units} == {"new", "used"} and all(u["grade_standard_version"] == 1 for u in units)
+    with main.SessionLocal() as db:  # no destroy fee: nothing was destroyed
+        assert db.scalar(select(FeeEntry).where(FeeEntry.ref_id == ret["id"], FeeEntry.fee_code == "destroy_unit")) is None
     out = api("POST", f"/api/v2/returns/{ret['id']}/complete", who="ann")
-    assert out["status"] == "completed" and "billing_note" not in out
+    assert out["status"] == "completed" and "含初检" in out["billing_note"]
     with main.SessionLocal() as db:
         fee = db.scalar(select(FeeEntry).where(FeeEntry.dedupe_key == f"return-unit:{ret['id']}"))
-        assert fee.quantity == 3  # per-return pricing unchanged for a client without per-step prices
+        assert fee.quantity == 3  # per-return pricing for a client priced per return
     # the legacy path sends no ret_ events (its work events stay those of the old path)
     with main.SessionLocal() as db:
         assert db.scalar(select(func.count(main.Operation.id)).where(main.Operation.external_ref.like(f"ext:ret:{units[0]['id']}%"))) == 0
     # receiving sent the parcel event once
     assert len(ops(ref=f"ext:ret:{ret['id']}:receipt")) == 1
+    # a return of a work order with a work package: refused entirely (it would skip RET_GRADE skills, photos and the test)
+    rel = import_order("RMA-RU-QC-WP", "rma", "RU-CL", ",sku,qty", ",RU-PHONE,1")
+    api("POST", "/api/v2/returns/receive", who="ann", json={"code": "RMA-RU-QC-WP"})
+    for who in ("ann", "admin"):
+        r = client.post(f"/api/v2/returns/{rel['return_order_id']}/inspect", headers=H[who],
+                        json={"sku": "RU-PHONE", "quantity": 1, "grade": "A", "disposition": "quarantine", "use_state": "sealed"})
+        assert r.status_code == 409 and r.json()["detail"].startswith("这张退货单属于工作包") and "请用逐件处理" in r.json()["detail"]
+    assert api("GET", "/api/v2/return-units", params={"return_id": rel["return_order_id"]}) == []
 
 
 def test_grade_standard_versions_rules_and_most_specific_scope():
