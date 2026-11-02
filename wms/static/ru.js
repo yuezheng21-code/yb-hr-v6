@@ -22,6 +22,11 @@
   const PHOTO_STEP_LABELS = {receive: '收货（包裹）', inspect: '初检（每件都拍）', inspect_if_serial: '初检：有序列号 / IMEI 时加拍',
     inspect_if_defect: '初检：有缺陷时加拍', test: '功能测试', grade: '分级', battery: '锂电判定'};
   const CHANNELS = {new: '新品', open_box: '开封品 / B-Ware', used: '二手', refurbished: '翻新', b_stock: 'B 品'};
+  // where a sellable grade of each use state goes (channels.<use state>.sellable_disposition): sealed '' = the grade's default;
+  // the others never restock / repack_relabel (UWG), '' there means b_stock
+  const SEALED_SELLABLE = ['', 'restock', 'repack_relabel', 'b_stock'];
+  const OPENED_SELLABLE = ['b_stock', 'quarantine', 'liquidation', 'return_to_client', 'rtv'];
+  const sellableOf = (k, ch) => (ch && ch.sellable_disposition) || (k === 'sealed' ? '' : 'b_stock');
   const TABS = [['open', '处理中'], ['battery', '锂电隔离'], ['approval', '等客户审批'], ['repair', '待维修'], ['released', '已放行'], ['all', '全部']];
   const TAB_STATUS = {open: OPEN.join(','), battery: 'battery_quarantine', approval: 'dispositioned', repair: 'awaiting_repair', released: 'released', all: ''};
   const inTab = (u, t) => (t === 'open' ? OPEN.includes(u.status) : t === 'battery' ? u.status === 'battery_quarantine' : t === 'approval' ? u.disposition_status === 'awaiting_approval'
@@ -35,6 +40,23 @@
     return META;
   };
   const kindLabel = k => (META && (META.photo_kinds[k] || META.video_kinds[k])) || k;
+  // outer box / shipping label photos carry the end customer's name and address: client accounts do not see them
+  const LABEL_KINDS = ['outer_box', 'shipping_label'];
+  /* Thumbnails (with the auth header, like W.loadPhotos); a photo the account may not open (403, e.g. a label photo for a
+     client account) or that is gone gets a placeholder instead of a broken image. */
+  function loadPhotos(root) {
+    $$('img[data-photo]', root).forEach(async img => {
+      try {
+        const r = await fetch('/api/v2/photos/' + enc(img.dataset.photo), {headers: {Authorization: 'Bearer ' + W.token}});
+        if (r.ok) { img.src = URL.createObjectURL(await r.blob()); return; }
+        const ph = document.createElement('span');
+        ph.className = 'ru-noph';
+        ph.textContent = r.status === 403 ? '看不到：面单 / 外箱上有终端客户的姓名和地址' : '照片读不到';
+        (img.closest('a') || img).replaceWith(ph);
+      } catch (e) { /* offline: leave the empty thumbnail */ }
+    });
+  }
+  const isoDay = d => d.toISOString().slice(0, 10);
   function css() {
     if ($('#ruCss2')) return;
     const s = document.createElement('style'); s.id = 'ruCss2';
@@ -44,7 +66,10 @@
 .se-g{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0 0 10px;background:#fbfaf8}.se-g legend{font-weight:700;font-size:13px;padding:0 6px}
 .se-chips{display:flex;flex-wrap:wrap;gap:4px 12px;margin:4px 0 8px}.se-chips label{display:flex;align-items:center;gap:4px;margin:0;font-weight:500;color:#1c2430;font-size:12px}.se-chips input{width:auto;margin:0}
 .se-row{display:grid;grid-template-columns:200px 1fr;gap:8px;align-items:start;border-top:1px solid var(--line);padding:6px 0}.se-row b{font-size:12px}
-@media(max-width:820px){.se-row{grid-template-columns:1fr}}.ru-steps .st{border-top:1px solid var(--line);padding:6px 0}.ru-steps .st p{margin:3px 0}`;
+@media(max-width:820px){.se-row{grid-template-columns:1fr}}.ru-steps .st{border-top:1px solid var(--line);padding:6px 0}.ru-steps .st p{margin:3px 0}
+.ru-noph{display:inline-flex;align-items:center;justify-content:center;width:96px;height:72px;margin:0 6px 6px 0;padding:4px;border:1px dashed var(--line);border-radius:6px;background:#f6f4f0;color:var(--muted);font-size:11px;line-height:1.3;text-align:center;vertical-align:top}
+.ru-rules{background:#f6f4f0;border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12.5px;line-height:1.6}.ru-rules li{margin:0}
+.ru-box{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:10px 0;background:#fbfaf8}`;
     document.head.appendChild(s);
   }
   const workerNote = title => `<div class="card"><h2>${esc(title)}</h2><p>工人账号请在 PDA 上做退货逐件：PDA › 退货签收 / 逐件。这个页面只给管理员（和客户门户里的客户）用。</p><a href="/pda">打开 PDA →</a></div>`;
@@ -79,13 +104,14 @@
       warnings: [c.bat ? `${c.bat} 件锂电隔离：流程已停，等持「锂电池处理」（BATTERY）资质的人判定` : '', c.appr ? `${c.appr} 件等客户审批（销毁 / 拆件等）` : ''].filter(Boolean),
       steps: [{label: '登记 / 初检', n: c.reg, state: c.reg ? 'cur' : 'done', v: 'open', help: '仓库在 PDA 上扫 RMA / 运单号，先拍包裹照片，再逐件扫序列号 / IMEI 登记；初检记使用状态、配件、锁、电池，拍标准照片组。电池损坏或鼓包的马上停，进锂电隔离。'},
         {label: '测试 / 分级', n: c.insp, state: c.insp ? 'cur' : 'done', v: 'open', help: '电子类按标准先做功能测试（只做脚本化测试 R05a，不做电子故障诊断），再按这件登记时的等级标准版本分级。渠道看使用状态，不看字母。'},
-        {label: '定处置', n: c.graded, state: c.graded ? 'cur' : 'done', v: 'open', help: '按等级选处置。C / D 永远不能重新上架；有锁的不能卖也不能捐；待擦除的不能卖、捐或交第三方。维修只换模块：选了进维修队列。'},
-        {label: '客户审批', n: c.appr, state: c.appr ? 'cur' : 'done', v: 'approval', help: '销毁、拆件（默认还有回收、捐赠）要客户审批人批准：写审批人、原因、判定产品还是废物。系统从不自动批准。'},
-        {label: '放行', n: c.rel, state: c.rel ? 'cur' : 'done', v: 'open', help: '执行处置：上架类进退货区并生成上架任务；离开仓库的要交接单号；销毁 / 回收要拍销毁前照片。'},
-        {label: '已放行', n: c.done, state: c.done ? 'done' : 'todo', v: 'released', help: '结果导出 CSV：不含买家信息、备注和我方员工工号。'}]})
+        {label: '定处置', n: c.graded, state: c.graded ? 'cur' : 'done', v: 'open', help: '按等级选处置。只有未开封的能回原 SKU 当新品上架；开封、用过、翻新的可卖件是「B 品」：按渠道冻结存放，正常出库不会拣到。C / D 永远不能重新上架；有锁或没查锁的不能卖、清货或捐；数据没判断或待擦除的不能卖、捐或交第三方。维修只换模块：选了进维修队列。'},
+        {label: '客户审批', n: c.appr, state: c.appr ? 'cur' : 'done', v: 'approval', help: '销毁、拆件（默认还有回收、捐赠）要客户审批人批准：写审批人、原因、判定产品还是废物。管理员代录要填书面批准编号，定处置的账号不能自己批准（四眼原则）；服装、鞋类判定为产品又要销毁，要选 ESPR 例外依据。系统从不自动批准。'},
+        {label: '放行', n: c.rel, state: c.rel ? 'cur' : 'done', v: 'open', help: '执行处置（放行前按同样的规则再查一次）：未开封的上架类进退货区并生成上架任务；B 品留在隔离位冻结；离开仓库的要交接单号；销毁 / 回收要拍销毁前照片。'},
+        {label: '已放行', n: c.done, state: c.done ? 'done' : 'todo', v: 'released', help: '结果导出 CSV：不含买家信息、备注和我方员工工号。' + (isAdmin() ? '管理员每周用「周抽检轨迹 CSV」随机抽 20 件，核对每一步的时间、工号、照片和 SOP 修订。' : '')}]})
     + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">${isClient() ? '退货逐件结果' : '退货逐件'}</h2>
         <input id="ruQ" placeholder="序列号 / IMEI / 单件号 / SKU / RMA / 任务号" value="${esc(filt.q || '')}" style="min-width:260px"><button id="ruGo" class="sm">查询</button>
-        ${filt.q || filt.return_id || filt.task_id ? '<button id="ruClr" class="sm">清除</button>' : ''}<button id="ruCsv" class="sm">导出 CSV</button></div>
+        ${filt.q || filt.return_id || filt.task_id ? '<button id="ruClr" class="sm">清除</button>' : ''}<button id="ruCsv" class="sm">导出 CSV</button>
+        ${isAdmin() ? '<button id="ruTrail" class="sm">周抽检轨迹 CSV</button>' : ''}</div>
       <div class="bar">${TABS.map(([k, l]) => `<button class="sm ${filt.tab === k ? 'primary' : ''}" data-rt="${k}">${l} ${all.filter(u => inTab(u, k)).length}</button>`).join('')}</div>
       ${filt.label ? `<p class="muted">只看：${esc(filt.label)}</p>` : ''}
       ${isClient() ? '<p class="muted">导出的 CSV 有序列号 / IMEI（你自己的设备标识，用于索赔），没有买家信息、备注和仓库员工工号。</p>' : ''}
@@ -104,6 +130,27 @@
       if (filt.task_id) p.set('task_id', filt.task_id);
       if (TAB_STATUS[filt.tab]) p.set('status', TAB_STATUS[filt.tab]);
       run(() => W.download('/api/v2/return-units/export.csv?' + p, `return-units-${new Date().toISOString().slice(0, 10)}.csv`), '已导出');
+    };
+    if ($('#ruTrail')) $('#ruTrail').onclick = RU.trail;
+  };
+  /* 周抽检轨迹 (admin): one row per trail event — step, time, employee number, photo SHA-256, SOP revision — of N random units
+     registered in the date range (R1 audit: 20 units a week). Free-text notes are not exported. */
+  RU.trail = () => {
+    const to = new Date(), from = new Date(Date.now() - 6 * 864e5);
+    modal(`<h3 style="margin-top:0">周抽检轨迹 CSV</h3>
+      <p class="muted">每件的每一步一行：步骤、时间、工号、照片（类型:SHA-256）、SOP 修订、内部说明。只给管理员；不含备注全文。${filt.label ? '只导出：' + esc(filt.label) + '。' : ''}</p>
+      <div class="row"><label>登记日期从<input type="date" id="trFrom" value="${isoDay(from)}"></label><label>到<input type="date" id="trTo" value="${isoDay(to)}"></label></div>
+      <div class="row"><label>货主代码（可空 = 全部）<input id="trCc"></label><label>随机抽几件（0 = 全部）<input type="number" id="trN" value="20" min="0" max="500"></label></div>
+      <div class="bar" style="margin:10px 0 0"><button class="primary" id="trGo">下载</button></div>`);
+    $('#trGo').onclick = () => {
+      const p = new URLSearchParams();
+      if ($('#trFrom').value) p.set('date_from', $('#trFrom').value);
+      if ($('#trTo').value) p.set('date_to', $('#trTo').value);
+      if ($('#trCc').value.trim()) p.set('client_code', $('#trCc').value.trim());
+      if (filt.return_id) p.set('return_id', filt.return_id);
+      if (filt.task_id) p.set('task_id', filt.task_id);
+      p.set('sample', String(Math.max(0, Math.min(500, Number($('#trN').value || 0)))));
+      run(() => W.download('/api/v2/return-units/trail.csv?' + p, `return-units-trail-${isoDay(new Date())}.csv`), '已导出');
     };
   };
   /* RMA / tracking no → that return; the owner's document / task ref → that task; else serial / IMEI / unit no / SKU */
@@ -143,24 +190,37 @@
         <section><h4>功能测试（R05a）</h4>${kv([['结果', u.function_result_label], ['故障代码', u.fault_code], ['工具', u.test_tool]])}</section>
         <section><h4>等级</h4>${kv([['等级', u.grade_label], ['等级标准', u.grade_standard_version ? `第 ${u.grade_standard_version} 版` : ''], ['渠道', u.channel_label]])}</section>
         <section><h4>处置</h4>${kv([['处置', u.disposition_label], ['状态', u.disposition_status_label], ['原因', u.disposition_reason], ['客户审批人', u.approver_name],
-          ['审批说明', u.approval_reason], ['判定', {product: '产品', waste: '废物'}[u.waste_decision] || ''], ['审批时间', u.approved_at ? dt(u.approved_at) : ''], ['交接单号', u.handover_ref]])}</section>
+          ['审批说明', u.approval_reason], ['判定', {product: '产品', waste: '废物'}[u.waste_decision] || ''], ['审批时间', u.approved_at ? dt(u.approved_at) : ''],
+          ['书面批准编号', u.approval_ref], ['ESPR 例外依据', u.espr_exemption ? u.espr_exemption_label || u.espr_exemption : ''], ['交接单号', u.handover_ref],
+          ['库存', {available: '可售（原 SKU）', hold: '冻结（隔离位）', damaged: '破损冻结', out: '已出库'}[u.stock_state] || '']])}</section>
         <section><h4>SOP 修订</h4>${u.sop_revision ? kv([['SOP', `${u.sop_revision.code || ''} 第 ${u.sop_revision.no ?? ''} 版`], ['内容哈希', (u.sop_revision.sha256 || '').slice(0, 16) + '…']])
           + (staff ? '<button class="sm" id="ruSopBtn">看步骤</button><div id="ruSopBox" class="ru-steps"></div>' : '') : '<p class="muted">没有冻结 SOP 修订</p>'}</section>
       </div>
       ${staff && u.notes ? `<h4 class="ru-h4">备注（只在仓库内部）</h4><p>${esc(u.notes)}</p>` : ''}
-      <h4 class="ru-h4">照片 / 视频（${(u.photos || []).length}）</h4><div>${W.photoStrip(u.photos) || '<span class="muted">没有</span>'}</div>
-      <h4 class="ru-h4">轨迹（只追加，不能改）</h4>${table(u.events || [], [[e => dt(e.at), '时间'], [e => esc(STEP[e.step] || e.step), '步骤'], [e => esc(e.detail), '内容'],
+      ${(() => { const ph = (u.photos || []).filter(p => staff || !LABEL_KINDS.includes(p.kind));  // the server leaves them out for clients too
+        return `<h4 class="ru-h4">照片 / 视频（${ph.length}）</h4><div>${W.photoStrip(ph) || '<span class="muted">没有</span>'}</div>`
+          + (staff ? '' : '<p class="muted">外箱照、面单照上有终端客户的姓名和地址，客户账号看不到。</p>'); })()}
+      <h4 class="ru-h4">轨迹（只追加，不能改）</h4>${table(u.events || [], [[e => dt(e.at), '时间'], [e => esc(e.step_label || STEP[e.step] || e.step), '步骤'], [e => esc(e.detail), '内容'],
         [e => (e.photos || []).map(p => `${esc(kindLabel(p.kind))} <span class="muted">${esc((p.sha256 || '').slice(0, 12))}</span>`).join('<br>'), '照片（SHA-256 前 12 位）'],
-        ...(staff ? [['actor_employee_no', '工号']] : [])])}
+        // staff only (the server sends these to staff only): free-text notes / reasons, the internal note (qualification check,
+        // unmapped test package …) and the employee number
+        ...(staff ? [[e => esc(e.notes || ''), '备注 / 原因（内部）'], [e => esc(e.staff_note || ''), '内部说明'], ['actor_employee_no', '工号']] : [])])}
       <div class="bar" style="margin:12px 0 0">${u.disposition_status === 'awaiting_approval' && (isAdmin() || isClient()) ? '<button class="primary" id="ruAp">批准</button><button class="danger" id="ruRj">拒绝</button>' : ''}
-        ${isAdmin() && !['released', 'cancelled'].includes(u.status) ? '<button class="danger" id="ruCx">取消这件（登记错了）</button>' : ''}</div>`);
-    W.loadPhotos($('#dlgBody'));
+        ${isAdmin() && !['released', 'cancelled'].includes(u.status) ? '<button class="danger" id="ruCx">取消这件（登记错了）</button>' : ''}</div>
+      ${isAdmin() && !['released', 'cancelled'].includes(u.status) ? `<div id="ruCxBox" class="ru-box hide"><b>取消这件（登记错了）</b>
+        <label>取消原因（例如：同一件扫了两次）<input id="cxReason" maxlength="500"></label>
+        <label class="chk"><input type="checkbox" id="cxDone"> 这些工作已做，照收（不勾：这件已收的逐件费用冲销，退回预付余额）</label>
+        <div class="bar" style="margin:8px 0 0"><button class="danger" id="cxGo">确认取消</button></div></div>` : ''}`);
+    loadPhotos($('#dlgBody'));
     const after = () => (location.hash.slice(1).startsWith('ruapprove') ? RU.approvals() : RU.units());
     if ($('#ruAp')) $('#ruAp').onclick = () => RU.approve(u, after);
     if ($('#ruRj')) $('#ruRj').onclick = () => RU.reject(u, after);
-    if ($('#ruCx')) $('#ruCx').onclick = async () => {
-      const reason = prompt('取消原因（例如：同一件扫了两次）'); if (!reason) return;
-      if (await run(() => post(`/api/v2/return-units/${enc(u.id)}/cancel`, {reason}), '已取消')) { dlg.close(); after(); }
+    if ($('#ruCx')) $('#ruCx').onclick = () => { $('#ruCxBox').classList.remove('hide'); $('#cxReason').focus(); };
+    if ($('#cxGo')) $('#cxGo').onclick = async () => {
+      const reason = $('#cxReason').value.trim(); if (reason.length < 2) return W.toast('写取消原因', false);
+      const r = await run(() => post(`/api/v2/return-units/${enc(u.id)}/cancel`, {reason, work_done: $('#cxDone').checked}),
+        x => '已取消' + (x.fee_note ? '：' + x.fee_note : ''));
+      if (r) { dlg.close(); after(); }
     };
     if ($('#ruSopBtn')) $('#ruSopBtn').onclick = async () => {
       let r;
@@ -175,24 +235,43 @@
   };
 
   /* ── approval (client's approver; an admin only records the client's written approval) ── */
+  /* Approve: a client account approves its own units; an admin only records the client's written approval (approval_ref,
+     required) and never approves a disposition the same account set (four eyes). The approver is the client's person, never
+     one of our WMS accounts. Destroying apparel / footwear judged a product needs an ESPR exemption ground. */
+  const ESPR_WARN = '判定为产品仍销毁：请确认符合 KrWG § 23（产品责任）；服装、鞋类：大型企业受 ESPR 销毁禁令约束（例外要写明依据），请先核对';
   RU.approve = (u, after) => {
+    const admin = !isClient(), destroy = u.disposition === 'destroy';
+    const espr = (META.espr_categories || ['apparel', 'footwear']).includes(u.category) && destroy;
+    const self = admin && !!u.dispositioned_by_id && !!W.me && u.dispositioned_by_id === W.me.id;
     modal(`<h3 style="margin-top:0">批准处置：${esc(u.unit_no)}</h3>
-      <p>${esc(u.sku || '')} · ${esc(u.grade_label || '')} · 建议「${esc(u.disposition_label)}」${u.disposition_reason ? '：' + esc(u.disposition_reason) : ''}</p>
-      <p class="muted">${isClient() ? '你是货主方的审批人：批准后仓库才会执行。' : '管理员只录入客户的书面批准：审批人写客户那边的人，不写我方员工；书面批准留档。'}系统从不自动批准。</p>
-      <label>审批人（客户方的人）<input id="apName" value="${isClient() ? esc((W.me && W.me.display_name) || '') : ''}"></label>
+      <p>${esc(u.sku || '')} · ${esc(u.grade_label || '')}${u.category ? ' · ' + esc(META.categories[u.category] || u.category) : ''} · 建议「${esc(u.disposition_label)}」${u.disposition_reason ? '：' + esc(u.disposition_reason) : ''}</p>
+      <p class="muted">${isClient() ? '你是货主方的审批人：批准后仓库才会执行。' : '管理员只录入客户的书面批准：审批人写客户那边的人，不写我方员工；书面批准编号必填，书面批准留档。'}系统从不自动批准。</p>
+      ${self ? '<p class="badge bad" style="white-space:normal">四眼原则：这件的处置是你这个账号定的，不能自己批准。请另一位管理员按客户的书面批准代录，或由客户账号批准。</p>' : ''}
+      <label>审批人（客户方的人：姓名，最好加公司；不能写我方 WMS 账号的名字）<input id="apName" maxlength="160" value="${isClient() ? esc((W.me && W.me.display_name) || '') : ''}"></label>
+      <label>${admin ? '书面批准编号（客户邮件 / 信函的编号，必填，至少 3 个字）' : '书面批准编号（可空：你们自己的单号）'}<input id="apRef" maxlength="160"></label>
       <label>原因（至少 5 个字）<textarea id="apReason" rows="2"></textarea></label>
       <label>判定：产品还是废物</label>
       <label class="chk"><input type="radio" name="apWaste" value="product"> 产品：还能用（转售、捐赠、拆件再用）</label>
       <label class="chk"><input type="radio" name="apWaste" value="waste"> 废物：不能再用，按废物处理（WEEE、电池回收、销毁）</label>
-      <p id="apWarn" class="badge warn hide" style="white-space:normal">判定为产品还要销毁：请确认符合 KrWG § 23 和 ESPR（服装、鞋类的未售出产品禁止销毁）。</p>
-      <div class="bar" style="margin:10px 0 0"><button class="primary" id="apGo">批准</button></div>`);
-    $$('input[name=apWaste]').forEach(x => x.onchange = () => { $('#apWarn').classList.toggle('hide', !(u.disposition === 'destroy' && x.value === 'product' && x.checked)); });
+      ${espr ? `<div id="apEsprBox"><label>ESPR 例外依据（服装、鞋类判定为产品又要销毁时必选）<select id="apEspr"><option value="">请选</option>${Object.entries(META.espr_exemptions || {}).map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select></label></div>` : ''}
+      <p id="apWarn" class="badge warn hide" style="white-space:normal">${esc(ESPR_WARN)}</p>
+      <ul class="ru-rules"><li>系统从不自动批准；拒绝后这件回到「已分级」重新定处置。</li>
+        ${admin ? '<li>四眼原则：定这个处置的账号不能自己批准；管理员代录要填客户的书面批准编号。</li>' : ''}
+        <li>审批人要写客户方批准的人，不能是仓库的 WMS 账号。</li>
+        ${destroy ? '<li>判定为废物的不能捐赠、清货或退供应商；判定为产品又销毁：KrWG § 23；服装、鞋类：ESPR 销毁禁令（大型企业，2026-07-19 起），要写例外依据。</li>' : ''}</ul>
+      <div class="bar" style="margin:10px 0 0"><button class="primary" id="apGo" ${self ? 'disabled' : ''}>批准</button></div>`);
+    const sync = () => { const w = $('input[name=apWaste]:checked'); $('#apWarn').classList.toggle('hide', !(destroy && w && w.value === 'product')); };
+    $$('input[name=apWaste]').forEach(x => x.onchange = sync);
     $('#apGo').onclick = async () => {
-      const w = $('input[name=apWaste]:checked');
+      const w = $('input[name=apWaste]:checked'), ref = $('#apRef').value.trim(), ex = $('#apEspr') ? $('#apEspr').value : '';
+      if (self) return W.toast('四眼原则：定这个处置的账号不能自己批准', false);
       if ($('#apName').value.trim().length < 2) return W.toast('写审批人（客户方的人）', false);
+      if (admin && ref.length < 3) return W.toast('管理员代录客户的批准要填书面批准编号（至少 3 个字）', false);
       if ($('#apReason').value.trim().length < 5) return W.toast('原因至少 5 个字', false);
       if (!w) return W.toast('先判定是产品还是废物', false);
-      const r = await run(() => post(`/api/v2/return-units/${enc(u.id)}/approve`, {approver_name: $('#apName').value.trim(), reason: $('#apReason').value.trim(), waste_decision: w.value}),
+      if (espr && w.value === 'product' && !ex) return W.toast('服装、鞋类：大型企业受 ESPR 销毁禁令约束（例外要写明依据），请先核对：选 ESPR 例外依据，否则请改为捐赠、清货或回收', false);
+      const r = await run(() => post(`/api/v2/return-units/${enc(u.id)}/approve`, {approver_name: $('#apName').value.trim(), reason: $('#apReason').value.trim(),
+        waste_decision: w.value, approval_ref: ref, espr_exemption: espr && w.value === 'product' ? ex : ''}),
         x => x.warning ? '已批准。' + x.warning : '已批准，仓库可以执行');
       if (r) { dlg.close(); (after || RU.approvals)(); }
     };
@@ -217,7 +296,7 @@
     main().innerHTML = W.guide({title: '销毁 / 拆件审批的流程', page: isClient() ? '客户门户 · 销毁 / 拆件审批' : '销毁 / 拆件审批', note: '系统从不自动批准',
       facts: {等审批: waiting.length, 已批准: approved.length, 已拒绝: rejected.length},
       steps: [{label: '仓库定处置', state: 'done', help: '仓库按等级标准定处置；销毁、拆件（默认还有回收、捐赠）停在这里等审批，库存放在隔离位。'},
-        {label: '客户审批', n: waiting.length, state: waiting.length ? 'cur' : 'done', help: '批准要写：审批人（客户方的人）、原因（至少 5 个字）、判定产品还是废物。拒绝要写原因，这件回到「已分级」重新定处置。' + (isClient() ? '' : '管理员只能录入客户的书面批准。')},
+        {label: '客户审批', n: waiting.length, state: waiting.length ? 'cur' : 'done', help: '批准要写：审批人（客户方的人，不能是仓库的 WMS 账号）、原因（至少 5 个字）、判定产品还是废物；服装、鞋类判定为产品又要销毁，要选 ESPR 例外依据。拒绝要写原因，这件回到「已分级」重新定处置。' + (isClient() ? '' : '管理员只能录入客户的书面批准，要填书面批准编号；定处置的账号不能自己批准（四眼原则）。')},
         {label: '仓库执行', state: approved.length ? 'cur' : 'todo', help: '批准后仓库放行：交给处理厂或回收体系，填交接单号；销毁 / 回收要拍销毁前照片。'}]})
     + `<div class="card"><h2>等审批（${waiting.length}）</h2>${table(waiting, [[u => `<a class="ru-u" data-ru="${esc(u.id)}">${esc(u.unit_no)}</a>`, '单件号'], ['parent_no', '退货单 / 任务'],
         ...(isClient() ? [] : [['client_code', '货主']]), ['sku', 'SKU'], [u => esc(u.grade_label || ''), '等级'], [u => esc(u.disposition_label), '建议处置'],
@@ -225,7 +304,8 @@
         [u => `<button class="sm primary" data-ap="${esc(u.id)}">批准</button> <button class="sm danger" data-rj="${esc(u.id)}">拒绝</button>`, '']], {empty: '没有等审批的件'})}</div>
       <div class="card"><h2>最近的审批</h2>${table(decided, [[u => `<a class="ru-u" data-ru="${esc(u.id)}">${esc(u.unit_no)}</a>`, '单件号'], ['sku', 'SKU'],
         [u => esc(u.disposition_label), '处置'], [u => pill(u.disposition_status_label, DS_CLS[u.disposition_status]), '结果'], ['approver_name', '审批人'], ['approval_reason', '原因'],
-        [u => ({product: '产品', waste: '废物'}[u.waste_decision] || ''), '判定'], [u => dt(u.approved_at), '时间']], {empty: '还没有'})}</div>`;
+        [u => ({product: '产品', waste: '废物'}[u.waste_decision] || ''), '判定'], ['approval_ref', '书面批准编号'],
+        [u => esc(u.espr_exemption ? u.espr_exemption_label || u.espr_exemption : ''), 'ESPR 例外依据'], [u => dt(u.approved_at), '时间']], {empty: '还没有'})}</div>`;
     W.guideBind(main());
     const find = id => waiting.find(u => u.id === id);
     $$('#main [data-ru]').forEach(b => b.onclick = () => RU.detail(b.dataset.ru));
@@ -241,7 +321,11 @@
       ${table(c.grades, [['code', '代码'], ['name', '名称'], ['appearance', '外观'], ['function', '功能'], ['packaging', '包装 / 配件'],
         [g => esc(META.dispositions[g.default_disposition] || g.default_disposition), '默认处置'], [g => esc(g.allowed_dispositions.map(d => META.dispositions[d] || d).join('、')), '允许的处置'],
         [g => (g.sellable ? '能' : '不能'), '能卖'], [g => (g.function_ok_required ? '是' : ''), '功能必须正常']])}
-      <h4 class="ru-h4">渠道（看使用状态）</h4>${kv(Object.entries(c.channels).map(([k, v]) => [META.use_states[k] || k, `${CHANNELS[v.channel] || v.channel} · ${v.label}`]))}
+      <h4 class="ru-h4">渠道（看使用状态）</h4>${kv(Object.entries(c.channels).map(([k, v]) => [META.use_states[k] || k, `${CHANNELS[v.channel] || v.channel} · ${v.label}`
+        + ` · 可卖的去：${META.dispositions[sellableOf(k, v)] || (k === 'sealed' ? '按等级的默认处置' : sellableOf(k, v))}`]))}
+      <h4 class="ru-h4">数据和锁</h4>${kv([['有存储的品类（初检必须判断数据）', (c.storage_categories || []).map(x => META.categories[x] || x).join('、') || '—'],
+        ['要查锁的品类（没查不能卖、清货或捐）', (c.lockable_categories || []).map(x => META.categories[x] || x).join('、') || '—'],
+        ['未开封的不查锁', c.lock_check_skip_sealed === false ? '否' : '是']])}
       <h4 class="ru-h4">必拍照片</h4>${Object.keys(PHOTO_STEP_LABELS).map(k => photoLine(PHOTO_STEP_LABELS[k], rp[k])).join('')}
         ${Object.entries(rp.process || {}).map(([a, l]) => photoLine(META.process_actions[a] || a, l)).join('')}${Object.entries(rp.release || {}).map(([d, l]) => photoLine('放行：' + (META.dispositions[d] || d), l)).join('')}
       <h4 class="ru-h4">要客户审批</h4><p>${esc((c.approval_required || []).map(d => META.dispositions[d] || d).join('、'))}</p>
@@ -284,7 +368,7 @@
     const src = JSON.parse(JSON.stringify((std || base).content)), isNew = !std;
     const kinds = Object.assign({}, META.photo_kinds, META.video_kinds), rp = src.required_photos || {};
     const gradeBox = (g, i) => `<fieldset class="se-g" data-gi="${i}"><legend>等级 ${esc(g.code || '新')}</legend>
-      <div class="row"><label>代码（大写字母开头）<input data-g="code" value="${esc(g.code)}" maxlength="4"></label><label>名称（不能写「全新」）<input data-g="name" value="${esc(g.name)}" maxlength="40"></label>
+      <div class="row"><label>代码（大写字母开头）<input data-g="code" value="${esc(g.code)}" maxlength="4"></label><label>名称（不能写「全新 / 新品 / Neu / New」）<input data-g="name" value="${esc(g.name)}" maxlength="40"></label>
         <label>默认处置<select data-g="default_disposition">${Object.entries(META.dispositions).map(([k, l]) => `<option value="${k}" ${k === g.default_disposition ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>
       <div class="row"><label>外观<input data-g="appearance" value="${esc(g.appearance || '')}"></label><label>功能<input data-g="function" value="${esc(g.function || '')}"></label><label>包装 / 配件<input data-g="packaging" value="${esc(g.packaging || '')}"></label></div>
       <label class="chk"><input type="checkbox" data-g="sellable" ${g.sellable ? 'checked' : ''}> 能卖（C / D 永远不能）</label>
@@ -302,7 +386,12 @@
       <h3>等级</h3><div id="seGrades">${src.grades.map(gradeBox).join('')}</div><button type="button" class="sm" id="seAddG">+ 加一个等级</button>
       <h3>渠道（看使用状态，不看字母）</h3>${Object.entries(META.use_states).map(([k, l]) => { const ch = src.channels[k] || {channel: '', label: ''}; return `<div class="se-row"><b>${esc(l)}</b><div class="row">
         <label>渠道<select data-ch="${k}">${Object.entries(Object.assign({}, CHANNELS, ch.channel && !CHANNELS[ch.channel] ? {[ch.channel]: ch.channel} : {})).map(([c, cl]) => `<option value="${c}" ${c === ch.channel ? 'selected' : ''} ${c === 'new' && k !== 'sealed' ? 'disabled' : ''}>${esc(cl)}</option>`).join('')}</select></label>
-        <label>说明<input data-chl="${k}" value="${esc(ch.label)}"></label></div></div>`; }).join('')}
+        <label>说明<input data-chl="${k}" value="${esc(ch.label)}"></label>
+        <label>可卖的等级去哪<select data-chs="${k}">${(k === 'sealed' ? SEALED_SELLABLE : OPENED_SELLABLE).map(d => `<option value="${d}" ${d === sellableOf(k, ch) ? 'selected' : ''}>${esc(d ? META.dispositions[d] : '按等级的默认处置')}</option>`).join('')}</select></label></div></div>`; }).join('')}
+      <p class="muted">只有未开封的能回原 SKU 当新品上架（UWG）；开封、用过、翻新的可卖件默认走「B 品」，按渠道冻结存放，正常出库不会拣到。</p>
+      <h3>数据和锁</h3><label>有存储的品类（初检必须判断数据：没有存储 / 待擦除；没清的不能卖、捐或交第三方；有 IMEI 的总算）</label>${chips('storage', META.categories, src.storage_categories || [])}
+        <label>要查锁的品类（激活锁 / FRP / MDM / 黑名单；没查的不能卖、清货或捐；有 IMEI 的总算）</label>${chips('lockable', META.categories, src.lockable_categories || [])}
+        <label class="chk"><input type="checkbox" id="seLockSealed" ${src.lock_check_skip_sealed === false ? '' : 'checked'}> 未开封的不查锁</label>
       <h3>必拍照片（服务端检查）</h3>${Object.entries(PHOTO_STEP_LABELS).map(([k, l]) => photoRow(k, l, rp[k])).join('')}
         ${Object.entries(META.process_actions).map(([a, l]) => photoRow('process.' + a, '工序：' + l, (rp.process || {})[a])).join('')}
         <details><summary>放行时（按处置）</summary>${Object.entries(META.dispositions).map(([d, l]) => photoRow('release.' + d, '放行：' + l, (rp.release || {})[d])).join('')}</details>
@@ -331,7 +420,9 @@
       const content = {grades: readGrades(), channels: {}, required_photos: {process: {}, release: {}}, approval_required: picked(root, 'approval'),
         test_rule: {categories: picked(root, 'cats'), reasons: picked(root, 'reasons'), skip_sealed: $('#seSkipSealed').checked,
           value_threshold_minor: Math.round(Number($('#seTestVal').value || 0) * 100)}, video_value_threshold_minor: Math.round(Number($('#seVidVal').value || 0) * 100)};
-      Object.keys(META.use_states).forEach(k => { content.channels[k] = {channel: $(`[data-ch="${k}"]`, root).value, label: $(`[data-chl="${k}"]`, root).value.trim()}; });
+      Object.keys(META.use_states).forEach(k => { content.channels[k] = {channel: $(`[data-ch="${k}"]`, root).value, label: $(`[data-chl="${k}"]`, root).value.trim(),
+        sellable_disposition: $(`[data-chs="${k}"]`, root).value}; });
+      Object.assign(content, {storage_categories: picked(root, 'storage'), lockable_categories: picked(root, 'lockable'), lock_check_skip_sealed: $('#seLockSealed').checked});
       Object.keys(PHOTO_STEP_LABELS).forEach(k => { content.required_photos[k] = picked(root, 'ph_' + k); });
       Object.keys(META.process_actions).forEach(a => { content.required_photos.process[a] = picked(root, 'ph_process.' + a); });
       Object.keys(META.dispositions).forEach(d => { const l = picked(root, 'ph_release.' + d); if (l.length) content.required_photos.release[d] = l; });

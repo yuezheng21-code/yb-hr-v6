@@ -319,7 +319,7 @@
     if ($('#ruDone')) $('#ruDone').onclick = async () => {
       if (sum && !sum.can_complete && sum.open) return fail(null, `还有 ${sum.open} 件没处理完：${sum.open_units.slice(0, 5).map(u => u.unit_no + '（' + u.status_label + '）').join('，')}`);
       if (!confirm('确认这张退货单处理完了？')) return;
-      if (await run(() => post(`/api/v2/returns/${enc(p.id)}/complete`), '退货单已完成')) P.start();
+      if (await run(() => post(`/api/v2/returns/${enc(p.id)}/complete`), x => x.billing_note ? '退货单已完成。' + x.billing_note : '退货单已完成')) P.start();
     };
     if ($('#ruLegacy')) $('#ruLegacy').onclick = () => inspect(parent.raw);
     if (!canRegister) return;
@@ -622,23 +622,36 @@
 
   function doneView(u, req, sop) {
     const d = u.disposition, ok = u.status === 'dispositioned' && ['proposed', 'approved'].includes(u.disposition_status);
-    const procs = ok && PROCESSABLE.includes(d) ? Object.entries(META.process_actions) : [];
+    // the server checks the disposition again at release (UWG new goods, lock, data, ESPR): a decision that is refused now
+    // may be changed (an approved one loses its approval)
+    const cur = ok ? (req.allowed_dispositions || []).find(x => x.code === d) : null, blocked = cur ? cur.blocked : '';
+    const procs = ok && !blocked && PROCESSABLE.includes(d) ? Object.entries(META.process_actions) : [];
     const leaving = (META.leaving_dispositions || []).includes(d), relPh = (req.photos.release || {})[d] || [];
-    const relBox = ok && d !== 'refurbish' && relPh.length ? photoBox('ruRelPh', relPh.map(p => p.kind), haveKinds(u)) : null;
+    const relBox = ok && !blocked && d !== 'refurbish' && relPh.length ? photoBox('ruRelPh', relPh.map(p => p.kind), haveKinds(u)) : null;
+    const relHint = leaving ? '要填交接单号（送货单、运单号、处理厂证书号等）'
+      : ['restock', 'repack_relabel'].includes(d) ? (u.mode === 'A' ? '我方库存：进退货区，原 SKU 可售，系统生成上架任务' : '仓库方的货：只记结果，不动库存')
+      : d === 'b_stock' ? 'B 品：按渠道单独冻结存放（不进原 SKU 的可售库存，不生成上架任务，正常出库不会拣到）'
+      : '留在隔离位，等客户下一步指示';
     let html = `<div class="step" style="border-color:#3f7d5a"><div class="hint">这一件：${esc(u.status_label)}<small>${esc(u.grade_label || '')}${u.channel_label ? ' · ' + esc(u.channel_label) : ''}</small></div>
       <div class="ru-kv"><span>处置</span><b>${esc(u.disposition_label || '—')}</b><span>处置状态</span><b>${esc(u.disposition_status_label || '—')}</b>
-      ${u.approver_name ? `<span>客户审批人</span><b>${esc(u.approver_name)}</b>` : ''}${u.handover_ref ? `<span>交接单号</span><b>${esc(u.handover_ref)}</b>` : ''}</div>
+      ${u.stock_state ? `<span>库存</span><b>${esc({available: '可售（原 SKU）', hold: '冻结（隔离位）', damaged: '破损冻结', out: '已出库'}[u.stock_state] || u.stock_state)}</b>` : ''}
+      ${u.approver_name ? `<span>客户审批人</span><b>${esc(u.approver_name)}</b>` : ''}${u.approval_ref ? `<span>书面批准编号</span><b>${esc(u.approval_ref)}</b>` : ''}
+      ${u.espr_exemption ? `<span>ESPR 例外依据</span><b>${esc(u.espr_exemption_label || u.espr_exemption)}</b>` : ''}${u.handover_ref ? `<span>交接单号</span><b>${esc(u.handover_ref)}</b>` : ''}</div>
       ${u.disposition_status === 'awaiting_approval' ? '<p class="muted">等客户审批：批准前不能放行。先做下一件，批准后再回来放行。</p>' : ''}
-      ${u.status === 'awaiting_repair' ? '<p class="muted">进维修队列：只换模块，不做元件级维修和电子故障诊断。维修单下一阶段上线。</p>' : ''}</div>`;
+      ${u.status === 'awaiting_repair' ? '<p class="muted">进维修队列：只换模块，不做元件级维修和电子故障诊断。维修单下一阶段上线。</p>' : ''}
+      ${req.battery_qualification_required && OPEN.includes(u.status) ? '<p class="ru-need">锂电件：工序、补证据和放行只由持「锂电池处理」（BATTERY）资质的人做。</p>' : ''}</div>`;
+    if (blocked) html += `<div class="ru-warn">「${esc(u.disposition_label)}」现在不能执行：${esc(blocked)}<button class="primary big" id="ruRedo">重新定处置${u.disposition_status === 'approved' ? '（原审批作废）' : ''}</button></div>`;
     if (procs.length) html += `<div class="step"><div class="hint">工序<small>每样做一次；${d === 'repack_relabel' ? '换标重包：先做换标或重新包装才能放行' : d === 'refurbish' ? '翻新：清洁后重新分级' : '按处置需要做'}</small></div>
       ${procs.map(([k, l]) => `<button type="button" class="big" data-proc="${esc(k)}" ${u.processes && u.processes[k] ? 'disabled' : ''}>${esc(l)}${u.processes && u.processes[k] ? ' ✓' : ''}</button>`).join('')}<div id="ruProcBox"></div></div>`;
-    if (ok && d === 'refurbish') html += '<button class="primary big" id="ruRegrade">清洁完了，重新分级</button>';
-    else if (ok) html += `<div class="step"><div class="hint">放行<small>${leaving ? '要填交接单号（送货单、运单号、处理厂证书号等）' : ['restock', 'repack_relabel'].includes(d) ? '我方库存：进退货区，系统生成上架任务' : '留在隔离位，等客户下一步指示'}</small></div>
+    if (ok && !blocked && d === 'refurbish') html += '<button class="primary big" id="ruRegrade">清洁完了，重新分级</button>';
+    else if (ok && !blocked) html += `<div class="step"><div class="hint">放行<small>${esc(relHint)}</small></div>
       ${leaving ? '<label>交接单号<input id="ruHand"></label>' : ''}${['restock', 'repack_relabel'].includes(d) && u.mode === 'A' ? '<label>扫退货区库位（可空，系统选）<input id="ruLoc" placeholder="扫库位"></label>' : ''}
-      ${relBox ? relBox.html() : ''}<button class="primary big" id="ruRel">放行</button></div>`;
+      ${relBox ? relBox.html() : ''}${errBox}<button class="primary big" id="ruRel">放行</button></div>`;
+    if (ok && !blocked && u.disposition_status === 'proposed') html += '<button class="big" id="ruRedo">改处置</button>';
     html += '<button class="big" id="ruNext">下一件</button>';
     return {html, bind() {
       if (relBox) relBox.bind();
+      if ($('#ruRedo')) $('#ruRedo').onclick = () => unitView(u.id, {stage: 'disposition'});
       $$('#root [data-proc]').forEach(b => b.onclick = () => {
         const a = b.dataset.proc, kinds = ((req.photos.process || {})[a] || []).map(p => p.kind), t0 = Date.now();
         const box = photoBox('ruProcPh', kinds, haveKinds(u));
@@ -646,7 +659,7 @@
         box.bind();
         $('#ruPGo').onclick = async () => {
           if (box.missing().length) return fail(null, '还差照片：' + box.missing().map(kindLabel).join('、'));
-          if (await run(() => post(`/api/v2/return-units/${enc(u.id)}/process`, {action: a, photo_ids: box.ids(), minutes: minutesSince(t0), notes: $('#ruPN').value.trim()}), META.process_actions[a] + '已记')) unitView(u.id);
+          if (await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/process`, {action: a, photo_ids: box.ids(), minutes: minutesSince(t0), notes: $('#ruPN').value.trim()}), META.process_actions[a] + '已记')) unitView(u.id);
         };
       });
       if ($('#ruRegrade')) $('#ruRegrade').onclick = () => unitView(u.id, {stage: 'grade'});
@@ -654,9 +667,11 @@
         const hand = $('#ruHand') ? $('#ruHand').value.trim() : '';
         if (leaving && hand.length < 3) return fail($('#ruHand'), '填交接单号');
         if (relBox && relBox.missing().length) return fail(null, '还差照片：' + relBox.missing().map(kindLabel).join('、'));
-        const r = await run(() => post(`/api/v2/return-units/${enc(u.id)}/release`, {handover_ref: hand, location_code: $('#ruLoc') ? $('#ruLoc').value.trim() : '',
-          photo_ids: relBox ? relBox.ids() : [], minutes: minutesSince(t0), notes: ''}), '已放行');
+        const r = await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/release`, {handover_ref: hand, location_code: $('#ruLoc') ? $('#ruLoc').value.trim() : '',
+          photo_ids: relBox ? relBox.ids() : [], minutes: minutesSince(t0), notes: ''}),
+          x => x.stock_state === 'available' ? '已放行：可售库存 + 上架任务' : x.disposition === 'b_stock' ? '已放行：B 品冻结存放（不进可售库存）' : '已放行');
         if (r) unitView(u.id);
+        else if ($('#ruErr') && /请重新定处置/.test($('#ruErr').textContent)) unitView(u.id);  // re-read: the refused decision gets 「重新定处置」
       }; }
       $('#ruNext').onclick = () => (ctx ? station(ctx) : P.start());
     }};
@@ -673,7 +688,7 @@
     setBack(() => unitView(u.id));
     $('#ruStopBack').onclick = () => unitView(u.id);
     $('#ruStopGo').onclick = async () => {
-      const r = await run(() => post(`/api/v2/return-units/${enc(u.id)}/battery-alert`, {battery_state: state, photo_ids: pb.ids(), notes: '在 PDA 上报告'}), '已报锂电隔离：这一件停止作业');
+      const r = await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/battery-alert`, {battery_state: state, photo_ids: pb.ids(), notes: '在 PDA 上报告'}), '已报锂电隔离：这一件停止作业');
       if (r) unitView(u.id);
     };
   }
@@ -681,16 +696,21 @@
     const t0 = Date.now();
     const F = {result: '', battery_state: '', disposition: ''};
     const pb = photoBox('ruBattPh', (req.photos.battery || []).map(p => p.kind), haveKinds(u));
+    // where a packed unit goes: the server's list with the reason a choice is refused now (e.g. recycle / rtv of a storage device
+    // whose data is not cleared)
+    const dests = (req.allowed_dispositions || []).length ? req.allowed_dispositions
+      : BATTERY_DISPOSITIONS.map(d => ({code: d, label: META.dispositions[d], approval: false, blocked: ''}));
     screen('锂电隔离 ' + u.unit_no, `<div class="ru-stop"><h2>⚠ 锂电隔离：流程已停</h2><div class="muted">${esc(u.battery_state_label)}${u.battery_at ? '' : ' · 等持 BATTERY 资质的人判定'}</div>
       <ol>${BATTERY_RULE.map(x => `<li>${esc(x)}</li>`).join('')}</ol></div>${head}${unitGuide(u, req, stageOf(Object.assign({}, u, {status: u.status_before_quarantine || 'received'}), req))}
       <details class="ru-sop"><summary>锂电判定（只限持「锂电池处理」BATTERY 资质的人）</summary>
         <p class="muted">系统按 HR 下发的资质核对工号；没有这项资质会被拒绝，并记入资质门禁拒绝。</p>
         ${seg('result', {cleared: '电池没问题（回到原来的步骤）', packed: '已按危险品包装'}, '')}
         <div id="ruBCleared" class="hide"><div class="hint" style="font-size:15px;margin-top:8px">电池状态</div>${seg('battery_state', {ok: META.battery_states.ok, none: META.battery_states.none}, '')}</div>
-        <div id="ruBPacked" class="hide"><label style="margin-top:8px">去向<select id="ruBDisp">${opts(Object.fromEntries(BATTERY_DISPOSITIONS.map(d => [d, META.dispositions[d]])), '', '请选')}</select></label>
+        <div id="ruBPacked" class="hide"><label style="margin-top:8px">去向<select id="ruBDisp"><option value="">请选</option>${dests.map(d => `<option value="${esc(d.code)}" ${d.blocked ? 'disabled' : ''}>${esc(d.label)}${d.approval ? '（要客户审批）' : ''}${d.blocked ? '（现在不能选）' : ''}</option>`).join('')}</select></label>
+          ${dests.filter(d => d.blocked).map(d => `<div class="ru-need">${esc(d.label)}：${esc(d.blocked)}</div>`).join('')}
           <label>原因（销毁至少 5 个字）<input id="ruBReason"></label></div>
-        ${pb.html()}<label>备注<input id="ruBNotes"></label><button class="primary big" id="ruBGo">提交锂电判定</button></details>
-      <button class="big" id="ruBEv">补拍电池照（不用资质）</button><button class="big" id="ruBack">返回本单</button>`);
+        ${pb.html()}<label>备注<input id="ruBNotes"></label>${errBox}<button class="primary big" id="ruBGo">提交锂电判定</button></details>
+      <button class="big" id="ruBEv">补拍电池照（持 BATTERY 资质的人）</button><button class="big" id="ruBack">返回本单</button>`);
     W.guideBind($('#root'));
     pb.bind();
     setBack(() => (ctx ? station(ctx) : P.start()));
@@ -698,7 +718,7 @@
     $('#ruBack').onclick = () => (ctx ? station(ctx) : P.start());
     $('#ruBEv').onclick = async () => {
       const r = await W.photoSheet('电池状况照', [['battery', kindLabel('battery')]]); if (!r) return;
-      if (await run(() => post(`/api/v2/return-units/${enc(u.id)}/evidence`, {photo_ids: r.ids, notes: '锂电隔离：补拍电池照'}), '已保存')) unitView(u.id);
+      if (await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/evidence`, {photo_ids: r.ids, notes: '锂电隔离：补拍电池照'}), '已保存')) unitView(u.id);
     };
     $('#ruBGo').onclick = async () => {
       if (!F.result) return fail(null, '选判定结果');
@@ -707,7 +727,8 @@
       if (pb.missing().length) return fail(null, '还差照片：' + pb.missing().map(kindLabel).join('、'));
       const body = {result: F.result, battery_state: F.result === 'cleared' ? F.battery_state : null, disposition: F.result === 'packed' ? $('#ruBDisp').value : '',
         reason: $('#ruBReason').value.trim(), photo_ids: pb.ids(), minutes: minutesSince(t0), notes: $('#ruBNotes').value.trim()};
-      const r = await run(() => post(`/api/v2/return-units/${enc(u.id)}/battery`, body), '锂电判定已记');
+      const r = await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/battery`, body), x => x.status === 'battery_quarantine' ? '锂电判定已记'
+        : F.result === 'cleared' ? '锂电判定已记：回到「' + x.status_label + '」' : '锂电判定已记：' + x.disposition_label + (x.disposition_status === 'awaiting_approval' ? '，等客户审批' : ''));
       if (r) unitView(u.id);
     };
   }
