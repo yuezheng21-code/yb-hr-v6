@@ -197,9 +197,9 @@
           + (staff ? '<button class="sm" id="ruSopBtn">看步骤</button><div id="ruSopBox" class="ru-steps"></div>' : '') : '<p class="muted">没有冻结 SOP 修订</p>'}</section>
       </div>
       ${staff && u.notes ? `<h4 class="ru-h4">备注（只在仓库内部）</h4><p>${esc(u.notes)}</p>` : ''}
-      ${(() => { const ph = (u.photos || []).filter(p => staff || !LABEL_KINDS.includes(p.kind));  // the server leaves them out for clients too
-        return `<h4 class="ru-h4">照片 / 视频（${ph.length}）</h4><div>${W.photoStrip(ph) || '<span class="muted">没有</span>'}</div>`
-          + (staff ? '' : '<p class="muted">外箱照、面单照上有终端客户的姓名和地址，客户账号看不到。</p>'); })()}
+      <h4 class="ru-h4">照片 / 视频（${(u.photos || []).length}）</h4><div>${W.photoStrip(u.photos) || '<span class="muted">没有</span>'}</div>
+      ${staff ? (u.photos || []).some(p => LABEL_KINDS.includes(p.kind)) ? '<p class="muted">外箱照、面单照上有终端客户的姓名和地址：只给仓库内部看，客户账号默认看不到。</p>' : ''
+        : '<p class="muted">外箱照、面单照上有终端客户的姓名和地址，客户账号默认看不到（服务端不发）。</p>'}
       <h4 class="ru-h4">轨迹（只追加，不能改）</h4>${table(u.events || [], [[e => dt(e.at), '时间'], [e => esc(e.step_label || STEP[e.step] || e.step), '步骤'], [e => esc(e.detail), '内容'],
         [e => (e.photos || []).map(p => `${esc(kindLabel(p.kind))} <span class="muted">${esc((p.sha256 || '').slice(0, 12))}</span>`).join('<br>'), '照片（SHA-256 前 12 位）'],
         // staff only (the server sends these to staff only): free-text notes / reasons, the internal note (qualification check,
@@ -436,5 +436,6 @@
     };
   };
 
+  RU.loadPhotos = loadPhotos;  // thumbnails with a placeholder on 403 (label photos for client accounts)
   window.RU = RU;
 })();

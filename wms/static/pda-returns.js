@@ -60,6 +60,13 @@
   /* A unit step: the server's reason stays on screen (#ruErr) after the toast; a warning of a successful step is shown once on
      the unit page (FLASH); 「刚被另一个操作改过」 (the same unit changed at the same time, e.g. submitted twice) reloads the
      unit instead of retrying blindly. */
+  // fail() selects the field's text (inputs only): for a <select> focus it and flash its row instead
+  function failAt(el, msg) {
+    fail(null, msg);
+    if (!el) return;
+    el.focus();
+    const row = el.parentElement; row.classList.add('flash-bad'); setTimeout(() => row.classList.remove('flash-bad'), 600);
+  }
   let FLASH = null;
   const RACE = /刚被另一个操作改过/;
   const errBox = '<div id="ruErr" class="ru-err hide"></div>';
@@ -468,9 +475,9 @@
         if (F.accessories_complete === null || F.accessories_complete === undefined) return fail(null, '选配件齐全还是不全');
         if (!F.battery_state) return fail(null, '选电池状态（没有电池选「没有电池」）');
         const lock = $('#ruLock').value, data = $('#ruData').value;
-        if (needLock() && !lock) return fail($('#ruLock'), '先查锁（激活锁 / FRP / MDM / 黑名单）：选查到的锁状态，没有锁选「无锁」');
-        if (storage() && !data && !KEEP_DATA.includes(u.data_state)) return fail($('#ruData'), '先判断有没有存储：选「没有存储」或「待擦除」');
-        if (data === 'sealed_no_data' && F.use_state !== 'sealed') return fail($('#ruData'), '「未开封，没有个人数据」只能用于未开封的件：请选「没有存储」或「待擦除」');
+        if (needLock() && !lock) return failAt($('#ruLock'), '先查锁（激活锁 / FRP / MDM / 黑名单）：选查到的锁状态，没有锁选「无锁」');
+        if (storage() && !data && !KEEP_DATA.includes(u.data_state)) return failAt($('#ruData'), '先判断有没有存储：选「没有存储」或「待擦除」');
+        if (data === 'sealed_no_data' && F.use_state !== 'sealed') return failAt($('#ruData'), '「未开封，没有个人数据」只能用于未开封的件：请选「没有存储」或「待擦除」');
         if (pb.missing().length) return fail(null, '还差照片：' + pb.missing().map(kindLabel).join('、'));
         const body = {use_state: F.use_state, accessories_complete: F.accessories_complete, battery_state: F.battery_state,
           battery_health_pct: $('#ruHealth').value === '' ? null : Number($('#ruHealth').value), data_state: data, has_defect: F.has_defect,

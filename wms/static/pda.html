@@ -271,7 +271,7 @@ function inspect(rt, note) {
   onEnter('#sku', () => $('#qty').focus());
   $('#go').onclick = async () => {
     const use = $('#use').value;
-    if (!use) return fail($('#use'), '选使用状态（未开封 / 开封未使用 / 已使用 / 已翻新）');
+    if (!use) { $('#use').focus(); return fail(null, '选使用状态（未开封 / 开封未使用 / 已使用 / 已翻新）'); }
     const r = await run(() => post(`/api/v2/returns/${rt.id}/inspect`, {sku: $('#sku').value.trim(), quantity: Number($('#qty').value), grade: $('#grade').value, disposition: $('#disp').value, use_state: use}),
       x => '已记录：' + (QC_BOOKED[x.booked_as] || x.booked_as || ''));
     if (r) inspect(r.return || r, r.warning || '');
