@@ -41,8 +41,8 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 import main
@@ -126,6 +126,7 @@ FIELD_LIMITS = {"doc_no": 120, "version": 40, "doc_type": 30, "owner_code": 100,
                 "assigned_employee_no": 80, "result_spec": 4000, "required_evidence": 500}
 MAX_ROWS = 5000
 HEADER_SCAN_ROWS = 10  # the header may sit below a title / report row: the first of these rows with a doc no column
+CLEAN_MARK = "recognised_only"  # import job (BulkImportJob 'wo:…') keeps recognised columns only (cleanup_legacy_data)
 SECRET_HINT = re.compile(r"secret|passw|token|api[_-]?key|app[_-]?key|credential|private|signature", re.I)
 
 
@@ -215,8 +216,8 @@ def _system(db: Session, tenant_id: str, system_id: str) -> ExternalSystem:
 
 def _wo(db: Session, user: User, wo_id: str, *, lock: bool = False) -> WorkOrder:
     stmt = select(WorkOrder).where(WorkOrder.id == wo_id, WorkOrder.tenant_id == user.tenant_id)
-    if lock:
-        stmt = stmt.with_for_update()
+    if lock:  # the locked read refreshes an order this session already loaded (accept reads it first, unlocked)
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     row = db.scalar(stmt)
     if row is None:
         bad(404, "工单不存在")
@@ -274,21 +275,32 @@ def _unmapped_key(system_id: str, doc_type: str, owner_code: str, task_type: str
 def _sync_unmapped_exception(db: Session, tenant_id: str, system_id: str, doc_type: str, owner_code: str, task_type: str) -> None:
     """One exception per mapping gap (not per order), message kept current, resolved when the gap is closed."""
     db.flush()
-    pending = db.scalars(select(WorkOrder).where(WorkOrder.tenant_id == tenant_id, WorkOrder.status == "pending_mapping",
+    pending_stmt = select(WorkOrder).where(WorkOrder.tenant_id == tenant_id, WorkOrder.status == "pending_mapping",
         WorkOrder.external_system_id == system_id, WorkOrder.external_doc_type == doc_type,
-        WorkOrder.owner_code == owner_code, WorkOrder.task_type == task_type).order_by(WorkOrder.received_at)).all()
+        WorkOrder.owner_code == owner_code, WorkOrder.task_type == task_type).order_by(WorkOrder.received_at)
+    pending = db.scalars(pending_stmt).all()
     key = _unmapped_key(system_id, doc_type, owner_code, task_type)
     row = db.scalar(select(WmsException).where(WmsException.tenant_id == tenant_id, WmsException.dedupe_key == key))
     if pending:
         system = db.get(ExternalSystem, system_id)
-        msg = (f"{len(pending)} 张工单没有对应的工作包（待映射）：系统 {system.code if system else system_id} · 单据类型 {doc_type or '—'} · "
-               f"货主 {owner_code or '—'} · 作业类型 {TASK_TYPES.get(task_type, task_type)}。在「工单映射」补一条映射（或等 HR 下发映射表）；"
-               f"映射前不接单、不派工、不开票。")
+
+        def message(n: int) -> str:
+            return (f"{n} 张工单没有对应的工作包（待映射）：系统 {system.code if system else system_id} · 单据类型 {doc_type or '—'} · "
+                    f"货主 {owner_code or '—'} · 作业类型 {TASK_TYPES.get(task_type, task_type)}。在「工单映射」补一条映射（或等 HR 下发映射表）；"
+                    f"映射前不接单、不派工、不开票。")
         if row is None:
-            raise_exception(db, tenant_id, "work_order_unmapped", msg, dedupe_key=key, ref_type="work_order",
-                            ref_id=pending[0].id, ref_no=pending[0].external_doc_no, severity="warning", client_code=owner_code)
-        else:
-            row.message = msg
+            try:  # two imports opening the same new gap at once (PostgreSQL): the unique key decides, the other one updates
+                with db.begin_nested():
+                    raise_exception(db, tenant_id, "work_order_unmapped", message(len(pending)), dedupe_key=key,
+                                    ref_type="work_order", ref_id=pending[0].id, ref_no=pending[0].external_doc_no,
+                                    severity="warning", client_code=owner_code)
+            except IntegrityError:
+                row = db.scalar(select(WmsException).where(WmsException.tenant_id == tenant_id, WmsException.dedupe_key == key))
+                if row is None:
+                    raise
+                pending = db.scalars(pending_stmt).all()  # the other import's orders were committed with the row: count them too
+        if row is not None:
+            row.message = message(len(pending))
             if row.status == "resolved":
                 row.status, row.resolution, row.resolved_at, row.resolved_by = "open", "", None, ""
     elif row is not None and row.status == "open":
@@ -330,15 +342,18 @@ def apply_hr_mapping_snapshot(db: Session, tenant_id: str, rows: list[dict], sna
       inbound), sop_revision (dict or None: {id, sop_code, version, hash}), required_evidence (list).
     Rows with an unknown system code or invalid values are skipped and reported. Caller commits."""
     systems = {s.code: s.id for s in db.scalars(select(ExternalSystem).where(ExternalSystem.tenant_id == tenant_id)).all()}
+    # locked up front in id order, the order an accept locks a package's rows in (lock_package_mappings): updating them
+    # one by one in the order of HR's table could deadlock with an accept on PostgreSQL
     existing = {(m.external_system_id, m.external_doc_type, m.owner_code, m.task_type): m for m in db.scalars(
-        select(WorkOrderMapping).where(WorkOrderMapping.tenant_id == tenant_id, WorkOrderMapping.source == "hr_snapshot")).all()}
+        select(WorkOrderMapping).where(WorkOrderMapping.tenant_id == tenant_id, WorkOrderMapping.source == "hr_snapshot")
+        .order_by(WorkOrderMapping.id).with_for_update()).all()}
     seen, skipped, upserted = set(), [], 0
     for i, r in enumerate(rows or []):
         code = (r.get("external_system_code") or "").strip()
         system_id = systems.get(code) if code else None
         model = (r.get("delivery_model") or "").strip().lower()
         task_type = (r.get("task_type") or "").strip()
-        package = (r.get("work_package_code") or "").strip()
+        package = (r.get("work_package_code") or "").strip().upper()  # HR keeps package numbers in upper case too
         problem = ("unknown external_system_code" if code and not system_id else "delivery_model invalid" if model not in DELIVERY_MODELS
                    else "task_type invalid" if task_type and task_type not in TASK_TYPES else "work_package_code missing" if not package else "")
         if problem:
@@ -373,25 +388,34 @@ def apply_hr_mapping_snapshot(db: Session, tenant_id: str, rows: list[dict], sna
 # ── the assignee rule (3.5, AÜG) ─────────────────────────────────────────────
 
 def log_assignee_ignored(db: Session, tenant_id: str, ref_no: str, employee_no: str, delivery_model: str, *,
-                         actor_id: str = "", work_order_id: Optional[str] = None, source: str = "") -> None:
-    """Record that a named worker sent by the warehouse owner was dropped (not an aueg work package)."""
+                         actor_id: str = "", work_order_id: Optional[str] = None, source: str = "", note: str = "",
+                         detail: str = "") -> None:
+    """Record that a named worker sent by the warehouse owner was dropped (not an aueg work package). note is appended
+    to the standard text; detail replaces it (a case the standard text would misdescribe)."""
     model = DELIVERY_MODELS.get(delivery_model, "未映射到工作包（按非派遣处理）")
     log.warning("assignee from %s ignored: tenant=%s ref=%s delivery_model=%s", source or "import", tenant_id, ref_no,
                 delivery_model or "unmapped")
+    text = detail or (f"指定工号 {employee_no} 已忽略，任务保持未指派。合同模式：{model}。"
+                      "只有派遣（aueg，Rental 579）工作包可以由客户指定作业人员；承揽和服务合同由我方调度员派工。" + note)
     db.add(WorkOrderEvent(tenant_id=tenant_id, work_order_id=work_order_id, ref_no=ref_no[:160], event="assignee_ignored",
-                          detail=(f"{source + '：' if source else ''}指定工号 {employee_no} 已忽略，任务保持未指派。合同模式：{model}。"
-                                  "只有派遣（aueg，Rental 579）工作包可以由客户指定作业人员；承揽和服务合同由我方调度员派工。")[:4000],
-                          actor_id=actor_id or ""))
+                          detail=f"{source + '：' if source else ''}{text}"[:4000], actor_id=actor_id or ""))
 
 
 def bulk_assignee_policy(db: Session, tenant_id: str, module_code: str, client_code: str) -> dict:
     """For main.py's bulk import: may the file name a worker for (module, client)? Only when the work package the
-    row maps to (WorkOrderMapping valid for any system, doc type = module code) is aueg. Unmapped = not allowed.
-    Returns {"allowed", "delivery_model", "work_package_code", "operation_code", "mapping_id"}."""
+    row maps to (WorkOrderMapping valid for any system, doc type = module code) is aueg — in HR's snapshot, which is the
+    master of a package's model; the mapping's own model only when the snapshot does not list the package. Unmapped =
+    not allowed. Returns {"allowed", "delivery_model", "work_package_code", "operation_code", "mapping_id", "note"};
+    note names HR's model when the local mapping says otherwise (for the assignee_ignored log)."""
     m = resolve_mapping(db, tenant_id, None, module_code, client_code, BULK_TASK_TYPES.get(module_code, ""))
-    model = m.delivery_model if m else ""
+    hr_model = _hr_snapshot_model(db, tenant_id, m.work_package_code) if m else None
+    model = hr_model or (m.delivery_model if m else "")
+    note = ""
+    if m and hr_model and hr_model != m.delivery_model:
+        note = (f"按 HR 快照核对：工作包 {m.work_package_code} 在 HR 里是{DELIVERY_MODELS.get(hr_model, hr_model)}，本地映射写的是"
+                f"{DELIVERY_MODELS.get(m.delivery_model, m.delivery_model or '未填')}（请改正本地映射）。")
     return {"allowed": model == "aueg", "delivery_model": model, "work_package_code": m.work_package_code if m else None,
-            "operation_code": (m.operation_code or None) if m else None, "mapping_id": m.id if m else None}
+            "operation_code": (m.operation_code or None) if m else None, "mapping_id": m.id if m else None, "note": note}
 
 
 # ── intake (shared by the file channel and later API adapters) ───────────────
@@ -728,11 +752,44 @@ def accept_order(db: Session, user: User, wo: WorkOrder) -> None:
     _event(db, user.tenant_id, wo, "accepted", f"已接单（SLA 从现在起算）· 产能日 {day}", actor_id=user.id)
 
 
+CONCURRENT_EDIT = "有人同时在接单或改映射，请再试一次"
+
+
+def _lock_for_accept(db: Session, user: User, wo_id: str) -> WorkOrder:
+    """Lock order of an accept: the package's mapping rows first, then the order — the order a mapping edit or the HR
+    snapshot takes them in (mapping rows, then the open orders they remap). The other way round the two deadlock on
+    PostgreSQL. An order remapped between the two reads gets 409 (its new package is not locked)."""
+    package = _wo(db, user, wo_id).work_package_code  # unlocked: only to know which package to lock
+    if package:
+        lock_package_mappings(db, user.tenant_id, package)
+    wo = _wo(db, user, wo_id, lock=True)
+    if wo.work_package_code != package:
+        bad(409, CONCURRENT_EDIT)
+    return wo
+
+
+def _is_deadlock(exc: OperationalError) -> bool:
+    orig = getattr(exc, "orig", None)
+    return "40P01" in (getattr(orig, "sqlstate", None), getattr(orig, "pgcode", None)) or "deadlock" in str(orig).lower()
+
+
+def _deadlock_409(db: Session, exc: OperationalError) -> None:
+    """PostgreSQL broke a lock cycle and aborted this transaction: roll back and say so (409), never a 500."""
+    db.rollback()
+    if _is_deadlock(exc):
+        log.warning("deadlock on work orders / mappings, answered 409: %s", str(exc.orig)[:200])
+        bad(409, CONCURRENT_EDIT)
+    raise exc
+
+
 @router.post("/work-orders/{wo_id}/accept")
 def accept(wo_id: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
-    wo = _wo(db, user, wo_id, lock=True)
-    accept_order(db, user, wo)
-    db.commit()
+    try:
+        wo = _lock_for_accept(db, user, wo_id)
+        accept_order(db, user, wo)
+        db.commit()
+    except OperationalError as exc:
+        _deadlock_409(db, exc)
     return wo_dict(db, wo)
 
 
@@ -746,9 +803,12 @@ def accept_batch(body: BatchIn, user: User = Depends(require_roles("admin")), db
     results = []
     for wo_id in body.ids:
         try:
-            wo = _wo(db, user, wo_id, lock=True)
-            accept_order(db, user, wo)
-            db.commit()
+            try:
+                wo = _lock_for_accept(db, user, wo_id)
+                accept_order(db, user, wo)
+                db.commit()
+            except OperationalError as exc:
+                _deadlock_409(db, exc)
             results.append({"id": wo_id, "ok": True, "doc_no": wo.external_doc_no})
         except HTTPException as exc:
             db.rollback()
@@ -1057,19 +1117,35 @@ def list_mappings(include_inactive: bool = False, user: User = Depends(require_r
 HR_MODEL_LABELS = {"werkvertrag": "承揽合同（Yuan Bo）", "dienstvertrag": "服务合同（CDW）", "aueg": "派遣合同（Rental 579）"}
 
 
-def hr_package_model(db: Session, tenant_id: str, work_package_code: str) -> Optional[str]:
-    """The delivery model HR gives this work package: the stored HR snapshot's work package, else an active mapping row
-    HR sent for it. None = HR does not know the package (not paired yet, or not in the snapshot)."""
-    from ext.hrsync import snapshot_package_model
+def _hr_snapshot_model(db: Session, tenant_id: str, work_package_code: Optional[str]) -> Optional[str]:
+    """HR's delivery model of a work package in the stored snapshot (hrsync.snapshot_package_model), package numbers
+    compared without case ('wp-w' is HR's WP-W: HR keeps them in upper case). None = the snapshot does not list it."""
+    from ext.hrsync import current_snapshot, snapshot_package_model, snapshot_payload
     code = (work_package_code or "").strip()
     if not code:
         return None
     model = snapshot_package_model(db, tenant_id, code)
     if model:
         return model
+    for p in snapshot_payload(current_snapshot(db, tenant_id)).get("work_packages") or []:
+        if isinstance(p, dict) and str(p.get("package_no") or "").strip().upper() == code.upper():
+            return p.get("delivery_model") or None
+    return None
+
+
+def hr_package_model(db: Session, tenant_id: str, work_package_code: str) -> Optional[str]:
+    """The delivery model HR gives this work package: the stored HR snapshot's work package, else an active mapping row
+    HR sent for it (codes compared without case). None = HR does not know the package (not paired yet, or not in the
+    snapshot)."""
+    code = (work_package_code or "").strip()
+    if not code:
+        return None
+    model = _hr_snapshot_model(db, tenant_id, code)
+    if model:
+        return model
     return db.scalar(select(WorkOrderMapping.delivery_model).where(WorkOrderMapping.tenant_id == tenant_id,
         WorkOrderMapping.source == "hr_snapshot", WorkOrderMapping.active.is_(True),
-        WorkOrderMapping.work_package_code == code).order_by(WorkOrderMapping.updated_at.desc()).limit(1)) or None
+        func.upper(WorkOrderMapping.work_package_code) == code.upper()).order_by(WorkOrderMapping.updated_at.desc()).limit(1)) or None
 
 
 def _save_mapping(db: Session, user: User, m: WorkOrderMapping, body: MappingIn) -> None:
@@ -1077,13 +1153,16 @@ def _save_mapping(db: Session, user: User, m: WorkOrderMapping, body: MappingIn)
         _system(db, user.tenant_id, body.external_system_id)
     if not body.external_doc_type.strip() and not body.task_type:
         bad(422, "单据类型和作业类型至少填一个（不能一条映射吃掉所有工单）")
-    hr_model = hr_package_model(db, user.tenant_id, body.work_package_code)
+    package = body.work_package_code.strip().upper()  # HR's package numbers are upper case: 'wp-w' is HR's WP-W
+    if not package:
+        bad(422, "工作包代码必填")
+    hr_model = hr_package_model(db, user.tenant_id, package)
     if hr_model and hr_model != body.delivery_model:  # AÜG: the contract model of a package is HR's, never a local choice
-        bad(409, f"工作包 {body.work_package_code.strip()} 在 HR 是{HR_MODEL_LABELS.get(hr_model, hr_model)}，本地映射不能改成"
+        bad(409, f"工作包 {package} 在 HR 是{HR_MODEL_LABELS.get(hr_model, hr_model)}，本地映射不能改成"
                  f"{DELIVERY_MODELS.get(body.delivery_model, body.delivery_model)}：合同模式以 HR 的工作包为准，要改请在 HR 里改")
     m.external_system_id = body.external_system_id or None
     m.external_doc_type, m.owner_code = body.external_doc_type.strip().lower(), (body.owner_code or "").strip() or None
-    m.task_type, m.work_package_code, m.operation_code = body.task_type, body.work_package_code.strip(), body.operation_code.strip()
+    m.task_type, m.work_package_code, m.operation_code = body.task_type, package, body.operation_code.strip()
     m.delivery_model, m.daily_capacity, m.capacity_unit = body.delivery_model, body.daily_capacity, body.capacity_unit
     m.release_target, m.notes, m.updated_by, m.updated_at = body.release_target, body.notes, user.id, utcnow()
     m.required_evidence_json = json.dumps(body.required_evidence, ensure_ascii=False)
@@ -1101,11 +1180,24 @@ def create_mapping(body: MappingIn, user: User = Depends(require_roles("admin"))
     if m is None:
         m = WorkOrderMapping(tenant_id=user.tenant_id, source="local", work_package_code=body.work_package_code)
         db.add(m)
-    _save_mapping(db, user, m, body)
-    db.flush()
-    remapped = remap_open_orders(db, user.tenant_id, user.id)
-    db.commit()
+    remapped = _save_and_remap(db, user, m, body)
     return {**mapping_dict(m, _systems(db, user.tenant_id)), "remapped": remapped}
+
+
+def _save_and_remap(db: Session, user: User, m: WorkOrderMapping, body: Optional[MappingIn]) -> int:
+    """Save (body) or deactivate (None) a local mapping and re-resolve the open orders: the mapping row is locked first,
+    then the orders (the accept's order too). A deadlock PostgreSQL breaks anyway → 409, not 500."""
+    try:
+        if body is None:
+            m.active, m.updated_by, m.updated_at = False, user.id, utcnow()
+        else:
+            _save_mapping(db, user, m, body)
+        db.flush()
+        remapped = remap_open_orders(db, user.tenant_id, user.id)
+        db.commit()
+    except OperationalError as exc:
+        _deadlock_409(db, exc)
+    return remapped
 
 
 def _local_mapping(db: Session, user: User, mapping_id: str) -> WorkOrderMapping:
@@ -1120,10 +1212,7 @@ def _local_mapping(db: Session, user: User, mapping_id: str) -> WorkOrderMapping
 @router.put("/work-order-mappings/{mapping_id}")
 def update_mapping(mapping_id: str, body: MappingIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     m = _local_mapping(db, user, mapping_id)
-    _save_mapping(db, user, m, body)
-    db.flush()
-    remapped = remap_open_orders(db, user.tenant_id, user.id)
-    db.commit()
+    remapped = _save_and_remap(db, user, m, body)
     return {**mapping_dict(m, _systems(db, user.tenant_id)), "remapped": remapped}
 
 
@@ -1131,11 +1220,7 @@ def update_mapping(mapping_id: str, body: MappingIn, user: User = Depends(requir
 def delete_mapping(mapping_id: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     """停用 (kept for history); not yet accepted orders on it go back to 待映射 unless another mapping fits."""
     m = _local_mapping(db, user, mapping_id)
-    m.active, m.updated_by, m.updated_at = False, user.id, utcnow()
-    db.flush()
-    remapped = remap_open_orders(db, user.tenant_id, user.id)
-    db.commit()
-    return {"ok": True, "remapped": remapped}
+    return {"ok": True, "remapped": _save_and_remap(db, user, m, None)}
 
 
 class SystemIn(BaseModel):
@@ -1252,10 +1337,11 @@ def _number_text(text: str) -> str:
     return str(int(value)) if value == int(value) and abs(value) < 1e15 else text
 
 
-def read_xlsx(data: bytes) -> list[list[str]]:
-    """First worksheet of an .xlsx as rows of text (stdlib only: zip + XML). Date-formatted numbers become ISO
-    dates (naive, warehouse local time); whole numbers lose the '.0'. rows[i] is sheet row i + 1: rows Excel leaves
-    out of the file (empty ones) come back as [], so error messages name the row the owner sees."""
+def read_xlsx(data: bytes) -> list[tuple[int, list[str]]]:
+    """First worksheet of an .xlsx as (sheet row number, cells as text) for every row with content (stdlib only: zip +
+    XML), so error messages name the row the owner sees. Date-formatted numbers become ISO dates (naive, warehouse
+    local time); whole numbers lose the '.0'. The row limit counts rows with content: a note far below the data
+    (row 7000) is one more row, not 7000."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
@@ -1283,8 +1369,11 @@ def read_xlsx(data: bytes) -> list[list[str]]:
                     if fid in _DATE_FORMAT_IDS or custom.get(fid):
                         date_styles.add(i)
             sheet = _first_sheet(zf, names)
-            rows: list[list[str]] = []
+            rows: list[tuple[int, list[str]]] = []
+            last_no = 0
             for row in ET.fromstring(zf.read(sheet)).iter(_NS + "row"):
+                number = row.get("r") or ""
+                last_no = int(number) if number.isdigit() else last_no + 1
                 cells: dict[int, str] = {}
                 for pos, c in enumerate(row.findall(_NS + "c")):
                     ref = c.get("r")
@@ -1305,14 +1394,11 @@ def read_xlsx(data: bytes) -> list[list[str]]:
                         value = _number_text(text) if text else ""
                     if 0 <= col < 200:
                         cells[col] = value
-                if not cells:
+                if not any(v.strip() for v in cells.values()):  # empty or only formatted cells
                     continue
-                number = row.get("r") or ""
-                n = int(number) if number.isdigit() else len(rows) + 1
-                if n > MAX_ROWS + HEADER_SCAN_ROWS + 1:
+                if len(rows) >= MAX_ROWS + HEADER_SCAN_ROWS + 1:  # title rows + header + MAX_ROWS data rows
                     bad(413, f"一次最多导入 {MAX_ROWS} 行")
-                rows.extend([] for _ in range(n - 1 - len(rows)))
-                rows.append([cells.get(i, "") for i in range(max(cells) + 1)])
+                rows.append((last_no, [cells.get(i, "") for i in range(max(cells) + 1)]))
         except (ET.ParseError, KeyError, ValueError) as exc:
             bad(422, f"Excel 文件内容读不了：{exc}")
         return rows
@@ -1345,10 +1431,35 @@ def _decode(data: bytes, encoding: str) -> str:
     bad(422, f"文件编码不是 {encoding}：请在外部系统设置里改编码，或另存为 UTF-8 CSV")
 
 
-def read_csv(text: str, delimiter: str = "") -> list[list[str]]:
+DELIMITERS = (",", ";", "\t", "|")
+
+
+def sniff_delimiter(text: str, field_of=None) -> str:
+    """Delimiter of a CSV whose header may sit below a title row (German Excel / JTL / Xentral exports use ; or tab):
+    over the first HEADER_SCAN_ROWS non-empty lines, the first line where a delimiter splits out a doc no column (an
+    alias or the system's own header name) decides: an earlier real header wins over a later data cell that happens
+    to equal an alias; else the line with the most delimiters; else a comma."""
+    lines = [line for line in text.splitlines() if line.strip()][:HEADER_SCAN_ROWS]
+    if field_of is not None:
+        for line in lines:
+            for delim in sorted(DELIMITERS, key=line.count, reverse=True):
+                try:
+                    cells = next(csv.reader([line], delimiter=delim), []) if line.count(delim) else []
+                except csv.Error:
+                    continue
+                if any(field_of(c) == "doc_no" for c in cells):
+                    return delim
+    best, most = ",", 0
+    for line in lines:
+        for delim in DELIMITERS:
+            if line.count(delim) > most:
+                best, most = delim, line.count(delim)
+    return best
+
+
+def read_csv(text: str, delimiter: str = "", field_of=None) -> list[list[str]]:
     text = text.lstrip("\ufeff")
-    first = text.split("\n", 1)[0]
-    delim = delimiter or max([",", ";", "\t", "|"], key=first.count)
+    delim = delimiter or sniff_delimiter(text, field_of)
     try:
         return [[main.csv_unescape_cell(c) for c in row] for row in csv.reader(io.StringIO(text), delimiter=delim)]
     except csv.Error as exc:
@@ -1486,7 +1597,23 @@ class ImportIn(BaseModel):
     dry_run: bool = False
 
 
-def _table_from_upload(body: ImportIn, settings: dict) -> list[list[str]]:
+def _custom_columns(settings: dict) -> dict[str, str]:
+    """The system's column template ({field: their header}) as {normalised header: field}."""
+    columns = settings.get("columns") or {}
+    return {_norm(v): k for k, v in columns.items() if isinstance(v, str) and v} if isinstance(columns, dict) else {}
+
+
+def _field_of(custom: dict[str, str], cell: str) -> Optional[str]:
+    """Canonical field of a header cell: the system's own header name first, then the aliases of WO_COLUMNS."""
+    key = _norm(cell or "")
+    return (custom.get(key) or ALIASES.get(key)) if key else None
+
+
+def _table_from_upload(body: ImportIn, settings: dict, field_of) -> tuple[list[tuple[int, list[str]]], bool]:
+    """([(row number in the owner's file, cells)], is CSV)."""
+    def csv_rows(text: str) -> list[tuple[int, list[str]]]:
+        return list(enumerate(read_csv(text, settings.get("delimiter") or "", field_of), start=1))
+
     if body.file_base64:
         try:
             data = base64.b64decode(body.file_base64.split(",", 1)[-1] if body.file_base64.startswith("data:") else body.file_base64, validate=True)
@@ -1495,10 +1622,10 @@ def _table_from_upload(body: ImportIn, settings: dict) -> list[list[str]]:
         if len(data) > 5_000_000:
             bad(413, "文件超过 5 MB")
         if data[:2] == b"PK" or body.file_name.lower().endswith((".xlsx", ".xlsm")):
-            return read_xlsx(data)
-        return read_csv(_decode(data, settings.get("encoding") or "auto"), settings.get("delimiter") or "")
+            return read_xlsx(data), False
+        return csv_rows(_decode(data, settings.get("encoding") or "auto")), True
     if body.csv_text:
-        return read_csv(body.csv_text, settings.get("delimiter") or "")
+        return csv_rows(body.csv_text), True
     bad(422, "请上传 CSV 或 Excel 文件")
 
 
@@ -1511,19 +1638,18 @@ def import_work_orders(body: ImportIn, user: User = Depends(require_roles("admin
     if not system.active:
         bad(409, f"外部系统 {system.code} 已停用")
     settings = system_settings(system)
-    table = _table_from_upload(body, settings)
-    custom = {_norm(v): k for k, v in (settings.get("columns") or {}).items() if v}
+    custom = _custom_columns(settings)
 
     def field_of(cell: str) -> Optional[str]:
-        key = _norm(cell or "")
-        return (custom.get(key) or ALIASES.get(key)) if key else None
+        return _field_of(custom, cell)
 
-    filled = [i for i, r in enumerate(table) if any((c or "").strip() for c in r)]
+    table, is_csv = _table_from_upload(body, settings, field_of)  # [(row number in the owner's file, cells)]
+    filled = [i for i, (_, r) in enumerate(table) if any((c or "").strip() for c in r)]
     if not filled:
         bad(422, "文件是空的")
     # the header is the first row (of the first few) with a doc no column; title / report rows above it are skipped
-    head = next((i for i in filled[:HEADER_SCAN_ROWS] if any(field_of(c) == "doc_no" for c in table[i])), filled[0])
-    raw_headers = [(h or "").strip() for h in table[head]]
+    head = next((i for i in filled[:HEADER_SCAN_ROWS] if any(field_of(c) == "doc_no" for c in table[i][1])), filled[0])
+    raw_headers = [(h or "").strip() for h in table[head][1]]
     index: dict[int, str] = {}
     used: dict[str, str] = {}
     ignored: list[str] = []
@@ -1538,9 +1664,10 @@ def import_work_orders(body: ImportIn, user: User = Depends(require_roles("admin
             bad(422, f"「{h}」和「{used[field]}」都对应字段 {field}：删掉其中一列再导入")
         used[field], index[i] = h, field
     if "doc_no" not in used:
-        bad(422, f"文件前 {HEADER_SCAN_ROWS} 行里没有单号列（doc_no / 单号）：检查表头，或在外部系统设置里配列模板")
-    # n = the row number in the owner's file (table[i] is row i + 1), so error rows name the row they see
-    data_rows = [(i + 1, table[i]) for i in filled if i > head]
+        bad(422, f"文件前 {HEADER_SCAN_ROWS} 行里没有单号列（doc_no / 单号）：检查表头，或在外部系统设置里配列模板"
+                 + ("；如果文件用的不是逗号分隔（分号 ; 、制表符或 |），也可以在外部系统设置里指定分隔符" if is_csv else ""))
+    # n = the row number in the owner's file, so error rows name the row they see
+    data_rows = [table[i] for i in filled if i > head]
     if not data_rows:
         bad(422, "文件里没有数据行")
     if len(data_rows) > MAX_ROWS:
@@ -1566,7 +1693,8 @@ def import_work_orders(body: ImportIn, user: User = Depends(require_roles("admin
     job = BulkImportJob(tenant_id=user.tenant_id, module_code=f"wo:{system.code}"[:40],
                         file_name=body.file_name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1][:180] or "import.csv",
                         status="dry_run" if body.dry_run else "imported", total_rows=len(parsed), created_by=user.id,
-                        valid_payload_json=json.dumps({"headers": [raw_headers[i] for i in sorted(index)]}, ensure_ascii=False))
+                        valid_payload_json=json.dumps({"headers": [raw_headers[i] for i in sorted(index)], CLEAN_MARK: True},
+                                                      ensure_ascii=False))
     db.add(job)
     db.flush()
     counts = {"created": 0, "duplicate": 0, "stale": 0, "rejected": 0, "pending_mapping": 0, "would_create": 0,
@@ -1652,3 +1780,59 @@ def import_errors(job_id: str, user: User = Depends(require_roles("admin")), db:
     rows = [{**(x.get("source") or {}), "import_result": f"row {x['row']}: {x['message']}"} for x in _json(job.row_results_json, [])
             if x.get("result") == "rejected"]
     return main.bulk_csv_response(rows, headers + ["import_result"], f"work_orders_import_errors_{job.created_at:%Y%m%d}.csv")
+
+
+# ── one-off clean-ups of data written by earlier releases (run at every start, a cheap no-op once done) ─────
+
+def cleanup_legacy_data(engine) -> dict:
+    """Called by main.ensure_added_columns at start-up; idempotent. Never stops the start: a failure is logged and the
+    clean-up runs again at the next start.
+    · Work-order import jobs written before an import kept only the recognised columns (02d62f8) still hold every column
+      of every row (收件人 / 买家姓名 / 买家地址 …). The row copy of accepted, duplicate and dry-run rows is dropped;
+      rejected rows keep the recognised columns only (WO_COLUMNS fields and aliases, the system's column template — the
+      import's own rule), and the headers are cut to those. A cleaned job is marked (valid_payload_json.recognised_only,
+      as new imports are), so later starts read only the small headers of each job.
+    · VAS work events (action vas_<service>, ref ext:vas:<order>:<done>) booked with the order's SKU: the SKU is
+      cleared, so the per-SKU stock ledger (/reports/ledger) stops showing them as stock movements. The stock legs
+      (vas_<service>_in / _out, refs ext:vas_<service>_in:… / _out:…) are not touched."""
+    from ext.vas import SERVICES as VAS_SERVICES_BOOKED
+    try:
+        with Session(engine) as db:
+            todo = [job_id for job_id, payload in db.execute(
+                select(BulkImportJob.id, BulkImportJob.valid_payload_json).where(BulkImportJob.module_code.startswith("wo:"))
+                .order_by(BulkImportJob.id)).all() if not (isinstance(p := _json(payload, {}), dict) and p.get(CLEAN_MARK))]
+            templates: dict[tuple[str, str], dict[str, str]] = {}
+            for job_id in todo:
+                job = db.get(BulkImportJob, job_id)
+                key = (job.tenant_id, job.module_code)
+                if key not in templates:  # module_code is f"wo:{system code}"[:40]
+                    code = job.module_code[3:]
+                    same = ExternalSystem.code.startswith(code, autoescape=True) if len(job.module_code) >= 40 else ExternalSystem.code == code
+                    found = db.scalars(select(ExternalSystem).where(ExternalSystem.tenant_id == job.tenant_id, same)).all()
+                    templates[key] = _custom_columns(system_settings(found[0])) if len(found) == 1 else {}
+                custom = templates[key]
+                rows, kept = _json(job.row_results_json, None), []
+                for r in rows if isinstance(rows, list) else []:
+                    if not isinstance(r, dict):
+                        continue
+                    source = r.pop("source", None)
+                    if r.get("result") == "rejected" and isinstance(source, dict):
+                        r["source"] = {k: v for k, v in source.items() if _field_of(custom, k)}
+                    kept.append(r)
+                payload = _json(job.valid_payload_json, {})
+                headers = payload.get("headers") if isinstance(payload, dict) else None
+                job.row_results_json = json.dumps(kept, ensure_ascii=False, default=str)
+                job.valid_payload_json = json.dumps({"headers": [h for h in headers if isinstance(h, str) and _field_of(custom, h)]
+                                                     if isinstance(headers, list) else [], CLEAN_MARK: True}, ensure_ascii=False)
+            Op = main.Operation
+            events = db.execute(update(Op).where(Op.action.in_([f"vas_{s}" for s in VAS_SERVICES_BOOKED]),
+                                                 Op.external_ref.like("ext:vas:%"), Op.sku != "")
+                                .values(sku="").execution_options(synchronize_session=False)).rowcount or 0
+            db.commit()
+    except Exception:  # noqa: BLE001 — never block the start
+        log.exception("legacy data clean-up failed; it runs again at the next start")
+        return {"error": True}
+    if todo or events:
+        log.info("legacy data clean-up: %d work-order import jobs cut to recognised columns, %d VAS work events without SKU",
+                 len(todo), events)
+    return {"import_jobs": len(todo), "vas_events": events}

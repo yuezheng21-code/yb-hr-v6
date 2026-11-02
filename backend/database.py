@@ -70,7 +70,8 @@ def _migrate_schema() -> None:
                 "overtime_monthly_rules": [("settlement", "VARCHAR(20) NOT NULL DEFAULT 'points'")],
                 "clock_events": [("clock_method", "VARCHAR(10)"), ("recorded_by", "VARCHAR(100)")],
                 "work_jobs": [("work_package_id", "INTEGER"), ("package_auto", "BOOLEAN DEFAULT 0"),
-                              ("sop_revision_id", "INTEGER"), ("sop_ref", "TEXT"), ("ingest_note", "VARCHAR(500)")],
+                              ("sop_revision_id", "INTEGER"), ("sop_ref", "TEXT"), ("ingest_note", "VARCHAR(500)"),
+                              ("held_self_pick", "BOOLEAN")],
                 "live_issues": [("employee_id", "INTEGER")],
                 # P0-5 immutable SOP revisions: SOP code, acknowledgement per revision, paper acknowledgements
                 "sop_documents": [("code", "VARCHAR(40)")],
@@ -131,6 +132,9 @@ def _migrate_schema() -> None:
                         conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
                         if (table, name) == ("timesheets", "paid_period") and "payslips" in tables:
                             _backfill_paid_period(conn, "sqlite")
+                        if (table, name) == ("work_jobs", "held_self_pick") and \
+                                {"ingest_note", "self_pick", "status", "work_package_id"} <= existing:
+                            _backfill_held_self_pick(conn)
         return  # SQLite does not support ALTER COLUMN TYPE; fresh DB is created from models
     with engine.begin() as conn:
         # ── 1. Fix employees.id TEXT → INTEGER (legacy V6 schema) ─────────────
@@ -278,6 +282,13 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "work_jobs", "sop_revision_id", "INTEGER")
         _add_column_if_missing(conn, "work_jobs", "sop_ref", "TEXT")
         _add_column_if_missing(conn, "work_jobs", "ingest_note", "VARCHAR(500)")
+        # work_jobs.held_self_pick — the source's self_pick while HR holds a pushed job back as dispatcher-only (package
+        # not linked); the jobs held back before the column existed are backfilled once (_backfill_held_self_pick)
+        if (conn.execute(text("SELECT 1 FROM information_schema.tables WHERE table_name='work_jobs'")).first()
+                and not conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_name='work_jobs' "
+                                          "AND column_name='held_self_pick'")).first()):
+            _add_column_if_missing(conn, "work_jobs", "held_self_pick", "BOOLEAN")
+            _backfill_held_self_pick(conn)
         # P0-8 下发通道: when the client-warehouse WMS last pulled /api/v1/wms/downlink and which snapshot version it got
         _add_column_if_missing(conn, "wms_instances", "downlink_pulled_at", "TIMESTAMP")
         _add_column_if_missing(conn, "wms_instances", "downlink_version", "VARCHAR(40)")
@@ -365,6 +376,16 @@ def _backfill_paid_period(conn, dialect: str) -> None:
     conn.execute(text(
         f"UPDATE timesheets SET paid_period = {month} WHERE paid_period IS NULL AND source_type = 'own' "
         f"AND EXISTS (SELECT 1 FROM payslips p WHERE p.employee_id = timesheets.employee_id AND p.period = {month})"))
+
+
+def _backfill_held_self_pick(conn) -> None:
+    """Jobs HR held back as dispatcher-only before work_jobs.held_self_pick existed were marked only by a sentence in
+    ingest_note: they are held back (still unlinked, not self-pick, not finished). Their source's own self_pick was not
+    kept: TRUE, what 更正 gave back until now and what our WMS sends (it sends no self_pick); the next push writes the
+    source's value anyway."""
+    conn.execute(text("UPDATE work_jobs SET held_self_pick = :held WHERE held_self_pick IS NULL AND work_package_id IS NULL "
+                      "AND self_pick = :no AND status IN ('open', 'in_progress', 'paused') AND ingest_note LIKE :marker"),
+                 {"held": True, "no": False, "marker": "%任务没有挂上工作包：只能由驻仓经理分配%"})
 
 
 def _add_column_if_missing(conn, table: str, column: str, col_type: str) -> None:
@@ -690,6 +711,7 @@ def _payslip_unique_per_employer(conn) -> None:
 
 
 SOP_REVISION_IMMUTABLE_MESSAGE = "已发布的 SOP 版本不能修改或删除：请编辑草稿并发布新版本"
+SOP_GUARD_LOCK_TIMEOUT = "5s"   # how long a start waits for the lock to create a missing trigger on sop_revisions
 
 
 def install_sop_revision_guards(conn) -> None:
@@ -697,20 +719,37 @@ def install_sop_revision_guards(conn) -> None:
     or SQL past the ORM guard (models.qualification). PostgreSQL: a BEFORE UPDATE OR DELETE row trigger that raises;
     SQLite: two BEFORE triggers with RAISE(ABORT). Idempotent (run at every start, after create_all made the table).
     The application only ever inserts revisions (publish / backfill_legacy) and links acknowledgements in sop_acks; a
-    future data migration that must touch a revision drops the trigger for that run."""
+    future data migration that must touch a revision drops the trigger for that run.
+    PostgreSQL start-up never waits on sop_revisions: the function is replaced every time (no table lock), the trigger is
+    only created when it is missing (no DROP TRIGGER, which would take ACCESS EXCLUSIVE behind every open reader during a
+    rolling deploy), under a lock timeout (SOP_GUARD_LOCK_TIMEOUT) in a savepoint; on a timeout the start goes on and
+    logs it (the next start creates it)."""
     dialect = conn.dialect.name
     if dialect == "postgresql":
-        conn.execute(text(f"""
-            CREATE OR REPLACE FUNCTION sop_revisions_immutable() RETURNS trigger AS $$
-            BEGIN
-                RAISE EXCEPTION '{SOP_REVISION_IMMUTABLE_MESSAGE}';
-            END;
-            $$ LANGUAGE plpgsql"""))
-        conn.execute(text("DROP TRIGGER IF EXISTS trg_sop_revisions_immutable ON sop_revisions"))
-        conn.execute(text("""
-            CREATE TRIGGER trg_sop_revisions_immutable
-            BEFORE UPDATE OR DELETE ON sop_revisions
-            FOR EACH ROW EXECUTE FUNCTION sop_revisions_immutable()"""))
+        from sqlalchemy.exc import DBAPIError
+        try:
+            with conn.begin_nested():
+                old_timeout = conn.execute(text("SELECT current_setting('lock_timeout')")).scalar()
+                conn.execute(text("SELECT set_config('lock_timeout', :t, true)"), {"t": SOP_GUARD_LOCK_TIMEOUT})
+                conn.execute(text(f"""
+                    CREATE OR REPLACE FUNCTION sop_revisions_immutable() RETURNS trigger AS $$
+                    BEGIN
+                        RAISE EXCEPTION '{SOP_REVISION_IMMUTABLE_MESSAGE}';
+                    END;
+                    $$ LANGUAGE plpgsql"""))
+                if conn.execute(text("SELECT 1 FROM pg_trigger WHERE tgname = 'trg_sop_revisions_immutable' "
+                                     "AND tgrelid = 'sop_revisions'::regclass")).first() is None:
+                    conn.execute(text("""
+                        CREATE TRIGGER trg_sop_revisions_immutable
+                        BEFORE UPDATE OR DELETE ON sop_revisions
+                        FOR EACH ROW EXECUTE FUNCTION sop_revisions_immutable()"""))
+                conn.execute(text("SELECT set_config('lock_timeout', :old, true)"), {"old": old_timeout})
+        except DBAPIError as exc:
+            code = getattr(exc.orig, "pgcode", None) or getattr(exc.orig, "sqlstate", None)
+            if code != "55P03":   # lock_not_available: only the lock timeout is tolerated
+                raise
+            print("⚠  SOP 版本保护触发器这次没能装上（sop_revisions 表正被其他连接占用，等锁超时）：服务照常启动，"
+                  "下次启动会再装；在此之前已发布的 SOP 版本仍由程序拦截修改")
     elif dialect == "sqlite":
         for event_name in ("UPDATE", "DELETE"):
             conn.execute(text(f"""

@@ -16,6 +16,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Optional
 from sqlalchemy import and_, false, func, or_, select
@@ -278,11 +279,20 @@ def normalize_operator_mapping(mapping: Optional[dict[str, Any]]) -> dict[str, s
     return normalized
 
 
+# our WMS's work reference of one value-added-service completion step (wms ext.hrjobs.hr_work_event:
+# vas:{order id}:{done after the step}, sent with op vas_<service>)
+WMS_WORK_REF = re.compile(r"^vas:[^:\s]{1,64}:\d{1,9}$")
+
+
 def work_ref_key(rec: dict, source: str, header_map: dict[str, str]) -> Optional[str]:
     """The idempotency key part of a shared work reference, or None: only an API push's own field `work_ref` (not a
-    file, not a field mapped onto it) counts, and the person is part of it — one completion step of one person is
-    recorded once; two people on the same reference are two records."""
+    file, not a field mapped onto it) in our WMS's format (WMS_WORK_REF with an op vas_<service>) counts — a client
+    system sending its order number as work_ref keeps every event (two events of one person on one order are two
+    records; the value is kept as reference number) — and the person is part of it: one completion step of one person
+    is recorded once; two people on the same reference are two records."""
     if source != "api" or header_map.get("work_ref") != "work_ref" or not rec.get("work_ref"):
+        return None
+    if not WMS_WORK_REF.match(str(rec["work_ref"])) or not str(rec.get("op") or "").strip().lower().startswith("vas_"):
         return None
     person = rec.get("emp_no") or rec.get("operator")
     return f"work:{rec['work_ref']}:{person}" if person else None

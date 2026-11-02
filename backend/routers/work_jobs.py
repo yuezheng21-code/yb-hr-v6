@@ -461,7 +461,9 @@ class CorrectIn(BaseModel):
 def _package_for_fix(db: Session, user: User, job: WorkJob, package_id: int) -> int:
     """The package a job is linked to later (更正): at the job's site, one the SLA month counts on the job's day
     (active / paused / completed and valid that day — never a draft or a cancelled one, the job would count for
-    nobody), everyone on the job placed on it that day (as create / assign require); a team leader only one of theirs."""
+    nobody), everyone on the job placed on it that day (as create / assign require); a team leader only one of theirs.
+    The day of an open job nobody has started yet is today: it will be worked from today on (e.g. a job the WMS released
+    the day before its new package started is linked on the package's first day, not refused for its creation day)."""
     from backend.models.domain import WorkPackage
     from backend.services.sla_report import COUNTED_STATUSES, job_day, package_counts_on
     package = db.get(WorkPackage, package_id)
@@ -470,9 +472,11 @@ def _package_for_fix(db: Session, user: User, job: WorkJob, package_id: int) -> 
     if package.status not in COUNTED_STATUSES:
         raise HTTPException(409, f"工作包 {package.package_no} 还是草稿：先在「客户合同与工作包」启用，再挂任务" if package.status == "draft"
                             else f"工作包 {package.package_no} 已取消，不能再挂任务")
-    day = job_day(job)
+    unstarted = job.status == "open" and job.started_at is None
+    day = datetime.now(OPERATIONAL_TIMEZONE).date() if unstarted else job_day(job)
     if not package_counts_on(package, day):
-        raise HTTPException(400, f"工作包 {package.package_no} 在任务那天（{day:%d.%m.%Y}）不生效")
+        raise HTTPException(400, f"工作包 {package.package_no} 在{'今天（任务还没人开始）' if unstarted else '任务那天'}"
+                                 f"（{day:%d.%m.%Y}）不生效")
     scope = team_leader_scope(db, user)
     if scope is not None and package.id not in scope["packages"]:
         raise HTTPException(403, "这个工作包不是你负责的")
@@ -514,7 +518,7 @@ def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_u
     package runs today's placement check and the dispatch gate for its people; a changed link drops the ingest notes
     about the old one."""
     from backend.models.audit_log import AuditLog
-    from backend.services.work_job_ingest import drop_package_notes, made_dispatch_only
+    from backend.services.work_job_ingest import drop_package_notes
     _dispatcher(user)
     job = _job_for(db, user, job_id, lock=True)
     logs = _job_logs(db, job) if job.status == "done" else []
@@ -540,12 +544,15 @@ def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_u
             people = _job_people(db, job)
             _require_placed(db, people, package_id)
             warnings = _require_qualified(db, people, job.operation_type_id, package_id, sop_revision_id=job.sop_revision_id)
-        dispatch_only = made_dispatch_only(job)
+        held = job.held_self_pick
         job.work_package_id, job.package_auto = package_id, False   # by hand
         changes.append(f"工作包 {old.package_no if old else '—'} → {db.get(WorkPackage, job.work_package_id).package_no}")
-        if dispatch_only:   # HR held it back only because the package was missing (ingest): self-pick again, placement-checked
-            job.self_pick = True
-            changes.append("员工自己接单 否 → 是（只限派驻在这个工作包的人）")
+        if held is not None:
+            # HR held it back only because the package was missing (ingest): the source's own self_pick again (a job the
+            # source sent as dispatcher-only stays so); self-pick is placement-checked
+            job.self_pick, job.held_self_pick = held, None
+            if held:
+                changes.append("员工自己接单 否 → 是（只限派驻在这个工作包的人）")
     elif "work_package_id" in body.model_fields_set and body.work_package_id is None and job.work_package_id is not None:
         changes += _unlink_package(db, user, job)
     if job.work_package_id != linked_before:
@@ -650,9 +657,11 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
     and day (sla_report._attribution) — an ambiguous one is linked by hand in 现场派工 (更正). A push never moves the
     link of an existing job.
     P0-3: a job from a WMS work order / its mapping names its work package (work_package_code: linked when it is a package
-    of the source's warehouse that is active or paused and valid on the push day, else unlinked with a note — never the
-    automatic guess; package work HR cannot link — a code, or a Werkvertrag / Dienstvertrag model — is dispatcher-only
-    (self_pick false, on every later push too) until 更正 links the package, so nobody unplaced picks it up), the HR
+    of the source's warehouse that is active or paused and valid on the push day — or on the day the job is due, when that
+    is later: a job released the day before its new package starts — else unlinked with a note — never the automatic
+    guess; package work HR cannot link — a code, or a Werkvertrag / Dienstvertrag model — is dispatcher-only (self_pick
+    false, on every later push too; held_self_pick keeps the source's own self_pick) until 更正 links the package and
+    gives the source's value back, so nobody unplaced picks it up), the HR
     operation code (operation_code, wins over op_code when HR has it) and the SOP revision (frozen once on the job;
     without one HR freezes the current revision of the SOP bound to the package / operation type). The dispatch gate
     (skills, certificates, SOP acknowledgement incl. the frozen SOP) then applies to these jobs like to any other.
@@ -690,10 +699,11 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             op = mapped or op
             if note:
                 notes.append(note + (f"；先按 {op.code} 记" if op else ""))
-        due = None
+        due = due_day = None
         if item.due_at:
             local = item.due_at if item.due_at.tzinfo else item.due_at.replace(tzinfo=OPERATIONAL_TIMEZONE)
             due = local.astimezone(timezone.utc).replace(tzinfo=None)
+            due_day = local.astimezone(OPERATIONAL_TIMEZONE).date()
         if job is None:
             if item.status != "open":
                 continue  # finished before HR ever saw it: nothing to schedule
@@ -701,6 +711,11 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             package, auto = None, False
             if item.work_package_code:
                 package, note = ingest.package_by_code(db, item.work_package_code, code, today)
+                if package is None and due_day is not None and due_day > today:
+                    # released before its package starts (e.g. the day before): linked when the package is valid on the
+                    # day the job is due; assigning / starting it still needs a placement on the package valid that day
+                    package = ingest.package_by_code(db, item.work_package_code, code, due_day)[0]
+                    note = "" if package is not None else note
                 notes += [note] if note else []
                 package_id = package.id if package else None
             else:
@@ -733,6 +748,7 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             notes.insert(0, ingest.DISPATCH_ONLY_NOTE)
         job.title, job.reference_no, job.unit = item.title.strip(), item.reference_no, item.unit
         job.self_pick = item.self_pick and not dispatch_only
+        job.held_self_pick = item.self_pick if dispatch_only else None   # the source's own value, for 更正
         job.operation_type_id, job.op_label = (op.id, op.name) if op else (job.operation_type_id, job.op_label or "")
         job.planned_qty = item.planned_qty
         if item.done_qty is not None:

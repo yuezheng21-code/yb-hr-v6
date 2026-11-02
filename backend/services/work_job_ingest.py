@@ -25,8 +25,9 @@ DELIVERY_MODEL_LABELS = {"aueg": "派遣（AÜG）", "werkvertrag": "承揽（We
 PACKAGE_MODELS = ("werkvertrag", "dienstvertrag")
 # Fail closed: a job the source sends as package work (a package code, or a Werkvertrag / Dienstvertrag model) that HR
 # cannot link would be self-pick work without the placement check (AÜG separation). It goes out through the site manager
-# only until 更正 links the package. The note marks the jobs HR made dispatcher-only (a later push keeps them so, 更正
-# makes them self-pick again); it is always the first note, so the 500-character cut never removes it.
+# only until 更正 links the package. WorkJob.held_self_pick marks the jobs HR holds back so and keeps the source's own
+# self_pick (a later push keeps them held, 更正 gives the source's value back); the note only tells the site manager why
+# (always the first note).
 DISPATCH_ONLY_NOTE = "任务没有挂上工作包：只能由驻仓经理分配（员工不能自己接），在「现场派工 › 更正」挂上工作包后，派驻在这个工作包的人才可以自己接"
 # notes that are about the package link: dropped when the link changes by hand (更正)
 PACKAGE_NOTE_PREFIXES = ("工作包 ", "WMS 映射的合同模式", "WMS 要求 ", DISPATCH_ONLY_NOTE)
@@ -98,7 +99,7 @@ def needs_package(work_package_code: Optional[str], delivery_model: Optional[str
 
 def made_dispatch_only(job: WorkJob) -> bool:
     """HR made this (still unlinked) job dispatcher-only at an earlier push because its package could not be linked."""
-    return job.id is not None and job.self_pick is False and DISPATCH_ONLY_NOTE in (job.ingest_note or "")
+    return job.held_self_pick is not None
 
 
 def unlinked_note(db: Session, code: str, warehouse: str, day: Optional[date] = None) -> str:

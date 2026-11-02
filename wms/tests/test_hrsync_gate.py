@@ -654,3 +654,64 @@ def test_owner_named_worker_kept_only_when_hrs_package_model_is_aueg():
         admin = db.scalar(select(main.User).where(main.User.tenant_id == STATE["tenant_id"], main.User.username == "admin"))
         assert HS.gate_requested_assignee(db, admin, wo) == "W-5"
         db.rollback()
+
+
+def test_dock_and_vehicle_scans_are_not_gated_by_a_document_number_they_happen_to_equal():
+    """A dock / vehicle scan names a container or vehicle number. When that number equals the owner's document number of
+    a Werkvertrag work order, or an ASN number, every dock worker can still record the dock event; work scans on the same
+    number stay gated."""
+    fresh(mappings=gate_maps())
+    rel = released_task("CONT-Y1")  # the owner's document number is the container number
+    with main.SessionLocal() as db:
+        task_ref = db.get(main.WorkTask, rel["work_task_id"]).external_ref
+    inbound = released_doc("ASN-Y1", "asn", "receive", qty=2)
+    asn = api("GET", f"/api/v2/inbound/{inbound['inbound_order_id']}")["asn_no"]
+    yard = [("dock_in", {"location": "D1"}), ("dock_out", {"location": "D1"}), ("vehicle_checkin", {}), ("vehicle_dispatch", {})]
+    for ref in ("CONT-Y1", asn):
+        for who in ("leo", "cem"):  # leased / not qualified for WP-WV
+            for action, extra in yard:
+                r = scan(who, ref, action=action, **extra)
+                assert r.status_code == 201, (ref, who, action, r.text)
+    assert refusals(task_ref) == ([], []) and refusals(asn) == ([], [])
+    for ref in ("CONT-Y1", asn):  # work on the document is still checked
+        r = scan("leo", ref)
+        assert r.status_code == 403 and "派遣员工" in r.json()["detail"], r.text
+    assert len(refusals(task_ref)[1]) == 1 and len(refusals(asn)[1]) == 1
+
+
+def test_refused_carton_receipt_leaves_no_quantity_difference_for_the_owner():
+    """receive-carton checks the worker before it records a carton quantity difference (an exception the owner sees): a
+    refused scan leaves only the refusal; the carton stays unreceived."""
+    from ext.models import HandlingUnit
+    fresh(mappings=gate_maps())
+    ensure_locations()
+    rel = released_doc("ASN-G-6", "asn", "receive", qty=3)
+    inbound_id = rel["inbound_order_id"]
+    asn = api("GET", f"/api/v2/inbound/{inbound_id}")["asn_no"]
+    assert api("POST", f"/api/v2/inbound/{inbound_id}/arrive", who="ann", json={})["status"] == "arrived"
+    with main.SessionLocal() as db:
+        sku = db.scalar(select(main.SKU).where(main.SKU.tenant_id == STATE["tenant_id"], main.SKU.sku == "HRS-SKU-1"))
+        hu = HandlingUnit(tenant_id=STATE["tenant_id"], code=f"{asn}|C001|HRS-SKU-1|3", hu_type="carton", container_type="inbound",
+                          container_id=inbound_id, client_code="OWN-A", dest="STOCK", seq_no="C001", sku_id=sku.id, expected_qty=3,
+                          contents_json=json.dumps([{"sku": "HRS-SKU-1", "quantity": 3}]))
+        db.add(hu)
+        db.commit()
+        code = hu.code
+
+    def differences():
+        with main.SessionLocal() as db:
+            return db.scalars(select(WmsException).where(WmsException.tenant_id == STATE["tenant_id"], WmsException.ref_no == asn,
+                                                         WmsException.category == "carton_qty_mismatch")).all()
+
+    body = {"code": code, "counted_qty": 2}  # one short
+    for who, reason in (("leo", "派遣员工"), ("cem", "外观分级")):
+        r = client.post("/api/v2/inbound/receive-carton", headers=H[who], json=body)
+        assert r.status_code == 403 and reason in r.json()["detail"], r.text
+    assert differences() == []
+    with main.SessionLocal() as db:
+        assert db.scalar(select(HandlingUnit).where(HandlingUnit.tenant_id == STATE["tenant_id"], HandlingUnit.code == code)).status == "created"
+    _, events = refusals(asn)
+    assert [d.split("被")[0] for d in events] == ["收货", "收货"]
+    got = api("POST", "/api/v2/inbound/receive-carton", who="ann", json=body)
+    assert got["differences"] == {"HRS-SKU-1": -1} and got["unit"]["status"] == "received"
+    assert len(differences()) == 1

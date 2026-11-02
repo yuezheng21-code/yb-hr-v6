@@ -20,6 +20,7 @@ os.environ["WMS_DISABLE_MONITOR"] = "1"
 
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import event, func, select  # noqa: E402
+from sqlalchemy import update as sa_update  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 import main  # noqa: E402
@@ -676,3 +677,259 @@ def test_header_below_a_title_row_is_found_and_row_numbers_stay_true():
     assert "退货单号" in api("GET", out["errors_csv_url"]) and by_doc(xs["id"], "XT-1")["task_type"] == "return_inspection"
     r = client.post("/api/v2/work-orders/import", headers=H["admin"], json={"system_id": s["id"], "csv_text": "a,b\n1,2\n"})
     assert r.status_code == 422 and "前 10 行" in r.json()["detail"]
+
+
+# ── regression tests of the second checker round ──────────────────────────────
+
+def _snapshot_tenant(work_packages: list, mappings: list = (), workers: tuple = ()) -> tuple[str, dict]:
+    """Own tenant with a stored HR snapshot (switches HR's package models on for it) and optional workers."""
+    tid, hh = _other_tenant("wo-r3-" + uuid.uuid4().hex[:6])
+    with main.SessionLocal() as db:
+        HS.store_snapshot(db, db.get(main.Tenant, tid), {"version": "r3-" + uuid.uuid4().hex[:6], "work_packages": work_packages,
+                                                         "mappings": list(mappings), "qualifications": {}, "dispatch": []})
+        for emp in workers:
+            db.add(main.User(tenant_id=tid, username="w" + emp, display_name=emp, role="worker", employee_no=emp,
+                             password_hash=main.pwd.hash("Password-123456!")))
+        db.commit()
+    return tid, hh
+
+
+def test_bulk_import_follows_hrs_package_model_not_an_old_local_mapping():
+    """AÜG: an old local mapping calls HR's Werkvertrag package aueg. The file-named worker is dropped (HR's model
+    decides), the task carries HR's model, and the log names HR's model."""
+    tid, hh = _snapshot_tenant([{"package_no": "WP-WV", "delivery_model": "werkvertrag"}], workers=("W-1",))
+    with main.SessionLocal() as db:  # saved before HR said otherwise (the API refuses such a row now)
+        db.add(WorkOrderMapping(tenant_id=tid, external_system_id=None, external_doc_type="inventory", task_type="",
+                                work_package_code="WP-WV", delivery_model="aueg", source="local", release_target="task"))
+        db.commit()
+    csv_text = ("work_ref,client_code,priority,due_at,assigned_employee_no,notes,sku,location_code,expected_qty,counted_qty,reason\n"
+                "R3-INV-1,OWN-A,50,,W-1,,SKU-1,QUA-01,1,1,check\n")
+    preview = client.post("/api/v1/bulk/imports/preview", headers=hh, json={"module_code": "inventory", "csv_text": csv_text})
+    assert preview.status_code == 200 and preview.json()["valid_rows"] == 1, preview.text
+    assert "ignored" in preview.json()["row_results"][0]["message"]
+    assert client.post(f"/api/v1/bulk/imports/{preview.json()['id']}/commit", headers=hh, json={"confirm": True}).status_code == 200
+    with main.SessionLocal() as db:
+        task = db.scalar(select(main.WorkTask).where(main.WorkTask.tenant_id == tid, main.WorkTask.external_ref == "R3-INV-1"))
+        payload = json.loads(task.payload)
+        assert task.assigned_employee_no == "" and payload["assignee_ignored"] is True
+        assert payload["work_package_code"] == "WP-WV" and payload["delivery_model"] == "werkvertrag"
+        detail = db.scalar(select(WorkOrderEvent.detail).where(WorkOrderEvent.tenant_id == tid, WorkOrderEvent.ref_no == "R3-INV-1",
+                                                               WorkOrderEvent.event == "assignee_ignored"))
+    assert "W-1" in detail and "合同模式：承揽" in detail and "在 HR 里是承揽" in detail and "本地映射写的是派遣" in detail
+
+
+def test_bulk_commit_log_when_the_package_became_aueg_after_the_preview():
+    tag = uuid.uuid4().hex[:6]
+    m = mapping(external_doc_type="putaway", task_type="putaway", owner_code=f"BLA-{tag}", work_package_code=f"WP-LA{tag}",
+                delivery_model="werkvertrag")
+    csv_text = ("work_ref,client_code,priority,due_at,assigned_employee_no,notes,sku,lot_code,quantity,source_location,target_location\n"
+                f"BLA-{tag},BLA-{tag},20,,W-1,,SKU-A,,1,RCV-01,PICK-A01\n")
+    preview = api("POST", "/api/v1/bulk/imports/preview", json={"module_code": "putaway", "csv_text": csv_text})
+    assert "ignored" in preview["row_results"][0]["message"]
+    api("PUT", f"/api/v2/work-order-mappings/{m['id']}", json={"external_doc_type": "putaway", "task_type": "putaway",
+        "owner_code": f"BLA-{tag}", "work_package_code": f"WP-LA{tag}", "delivery_model": "aueg"})
+    api("POST", f"/api/v1/bulk/imports/{preview['id']}/commit", json={"confirm": True})
+    task = next(t for t in api("GET", "/api/v1/tasks") if t["external_ref"] == f"BLA-{tag}")
+    assert task["assigned_employee_no"] == "" and task["payload"]["delivery_model"] == "aueg"  # the name was never checked
+    with main.SessionLocal() as db:
+        detail = db.scalar(select(WorkOrderEvent.detail).where(WorkOrderEvent.ref_no == f"BLA-{tag}",
+                                                               WorkOrderEvent.event == "assignee_ignored"))
+    assert "预览时不是派遣工作包，指定工号已忽略；提交时映射已改为派遣，仍不指派，请调度员派人" in detail and "W-1" in detail
+    assert "只有派遣" not in detail and "合同模式" not in detail  # no self-contradicting text
+
+
+def test_startup_cleans_import_jobs_of_the_first_release_and_vas_work_events():
+    s = new_system(columns={"doc_no": "Auftragsnr"})
+    with main.SessionLocal() as db:
+        admin_id = db.scalar(select(main.User.id).where(main.User.tenant_id == STATE["tenant_id"], main.User.username == "admin"))
+        legacy_rows = [
+            {"row": 2, "work_ref": "L-1@1", "result": "created", "message": "已建单",
+             "source": {"Auftragsnr": "L-1", "数量": "1", "收件人": "Max Mustermann", "买家地址": "Hauptstr. 1"}},
+            {"row": 3, "work_ref": "L-2@1", "result": "rejected", "message": "第 3 行：数量「abc」必须是 0 或正整数",
+             "source": {"Auftragsnr": "L-2", "数量": "abc", "收件人": "Erika Muster", "买家地址": "Ring 2", "": ""}},
+            {"row": 4, "work_ref": "L-3@1", "result": "would_create", "message": "将建单",
+             "source": {"Auftragsnr": "L-3", "数量": "2", "收件人": "Hans Beispiel"}}]
+        legacy = main.BulkImportJob(tenant_id=STATE["tenant_id"], module_code=f"wo:{s['code']}", file_name="old.csv", status="imported",
+                                    created_by=admin_id, row_results_json=json.dumps(legacy_rows, ensure_ascii=False),
+                                    valid_payload_json=json.dumps({"headers": ["Auftragsnr", "数量", "收件人", "买家地址", ""]},
+                                                                  ensure_ascii=False))
+        bulk_source = {"work_ref": "PW-1", "client_code": "OWN-A", "notes": "Max"}  # the old bulk import: not touched
+        other = main.BulkImportJob(tenant_id=STATE["tenant_id"], module_code="putaway", file_name="pw.csv", created_by=admin_id,
+                                   row_results_json=json.dumps([{"row": 2, "work_ref": "PW-1", "result": "ready", "message": "",
+                                                                 "source": bulk_source}]), valid_payload_json="[]")
+        db.add_all([legacy, other])
+        tag = uuid.uuid4().hex
+        ops = {name: main.Operation(tenant_id=STATE["tenant_id"], external_ref=ref, actor_id=admin_id, action=action, sku="SKU-V",
+                                    quantity=qty, doc_ref="VAS-1")
+               for name, ref, action, qty in (("work", f"ext:vas:{tag}:5", "vas_relabel", 5),
+                                              ("out", f"ext:vas_relabel_out:{tag}", "vas_relabel_out", -5),
+                                              ("in", f"ext:vas_relabel_in:{tag}", "vas_relabel_in", 5))}
+        db.add_all(ops.values())
+        db.commit()
+        ids = {"legacy": legacy.id, "other": other.id, **{k: v.id for k, v in ops.items()}}
+        other_before = (other.row_results_json, other.valid_payload_json)
+    clean = import_csv(s["id"], "Auftragsnr,数量,收件人\nL-9,abc,Max Mustermann\n")  # written by this release: already clean
+    with main.SessionLocal() as db:
+        clean_before = (db.get(main.BulkImportJob, clean["job_id"]).row_results_json,
+                        db.get(main.BulkImportJob, clean["job_id"]).valid_payload_json)
+    main.ensure_added_columns()  # what every start runs
+    with main.SessionLocal() as db:
+        job = db.get(main.BulkImportJob, ids["legacy"])
+        stored = job.row_results_json + job.valid_payload_json
+        for needle in ("Max", "Erika", "Hans", "Hauptstr", "Ring 2", "收件人", "买家地址"):
+            assert needle not in stored, (needle, stored)
+        rows = json.loads(job.row_results_json)
+        assert [("source" in r) for r in rows] == [False, True, False]
+        assert rows[1]["source"] == {"Auftragsnr": "L-2", "数量": "abc"} and rows[1]["message"].startswith("第 3 行")
+        assert json.loads(job.valid_payload_json) == {"headers": ["Auftragsnr", "数量"], WO.CLEAN_MARK: True}
+        assert (db.get(main.BulkImportJob, ids["other"]).row_results_json, db.get(main.BulkImportJob, ids["other"]).valid_payload_json) == other_before
+        now_clean = db.get(main.BulkImportJob, clean["job_id"])
+        assert (now_clean.row_results_json, now_clean.valid_payload_json) == clean_before
+        assert db.get(main.Operation, ids["work"]).sku == ""
+        assert db.get(main.Operation, ids["out"]).sku == "SKU-V" and db.get(main.Operation, ids["in"]).sku == "SKU-V"  # stock legs
+    errors = api("GET", f"/api/v2/work-orders/imports/{ids['legacy']}/errors.csv").lstrip("﻿")
+    assert errors.splitlines()[0] == "Auftragsnr,数量,import_result" and "L-2" in errors and "Erika" not in errors
+    assert WO.cleanup_legacy_data(main.engine) == {"import_jobs": 0, "vas_events": 0}  # every later start: nothing to do
+
+
+def _deadlock():
+    import psycopg
+    from sqlalchemy.exc import OperationalError
+    return OperationalError("SELECT … FOR UPDATE", {}, psycopg.errors.DeadlockDetected("deadlock detected"))
+
+
+def test_accept_locks_the_package_mappings_before_the_order_and_a_deadlock_is_409(monkeypatch):
+    s = new_system()
+    m = mapping(external_system_id=s["id"], external_doc_type="count", task_type="count", work_package_code="WP-LO" + uuid.uuid4().hex[:4])
+    import_csv(s["id"], f"doc_no,doc_type,owner_code,due_at\nLO-1,count,OWN-LO,{FUTURE}\nLO-2,count,OWN-LO,{FUTURE}\n"
+                        f"LO-3,count,OWN-LO,{FUTURE}\nLO-4,count,OWN-LO,{FUTURE}\n")
+    ids = {n: by_doc(s["id"], n)["id"] for n in ("LO-1", "LO-2", "LO-3", "LO-4")}
+    seen = []
+
+    def record(state):
+        st = state.statement
+        if getattr(st, "_for_update_arg", None) is not None:
+            text = str(st)
+            seen.append("mapping" if "FROM wms_work_order_mappings" in text else "order" if "FROM wms_work_orders" in text else "other")
+
+    event.listen(Session, "do_orm_execute", record)
+    try:  # no daily capacity on this package: the mapping rows are still locked first (same order as a mapping edit)
+        api("POST", f"/api/v2/work-orders/{ids['LO-1']}/accept")
+    finally:
+        event.remove(Session, "do_orm_execute", record)
+    assert "mapping" in seen and "order" in seen and seen.index("mapping") < seen.index("order"), seen
+    # the order was remapped between the unlocked read and the lock: its new package is not locked → 409, nothing accepted
+    real_lock = WO.lock_package_mappings
+
+    def remapped_meanwhile(db, tenant_id, code):
+        real_lock(db, tenant_id, code)
+        db.execute(sa_update(WorkOrder).where(WorkOrder.id == ids["LO-2"]).values(work_package_code="WP-OTHER"))
+
+    monkeypatch.setattr(WO, "lock_package_mappings", remapped_meanwhile)
+    r = client.post(f"/api/v2/work-orders/{ids['LO-2']}/accept", headers=H["admin"])
+    assert r.status_code == 409 and r.json()["detail"] == "有人同时在接单或改映射，请再试一次"
+    assert by_doc(s["id"], "LO-2")["status"] == "received"
+
+    # PostgreSQL broke a lock cycle (DeadlockDetected): 409 with a plain sentence, not 500
+    def deadlocked(*a, **kw):
+        raise _deadlock()
+
+    monkeypatch.setattr(WO, "lock_package_mappings", deadlocked)
+    raw = TestClient(main.app, raise_server_exceptions=False)
+    r = raw.post(f"/api/v2/work-orders/{ids['LO-3']}/accept", headers=H["admin"])
+    assert r.status_code == 409 and r.json()["detail"] == "有人同时在接单或改映射，请再试一次", r.text
+    batch = api("POST", "/api/v2/work-orders/accept-batch", json={"ids": [ids["LO-3"], ids["LO-4"]]})
+    assert batch["accepted"] == 0 and all(x["error"] == "有人同时在接单或改映射，请再试一次" for x in batch["results"])
+    monkeypatch.setattr(WO, "lock_package_mappings", real_lock)
+    monkeypatch.setattr(WO, "remap_open_orders", deadlocked)
+    body = {"external_system_id": s["id"], "external_doc_type": "count", "task_type": "count",
+            "work_package_code": m["work_package_code"], "operation_code": "OP-NEW", "delivery_model": "werkvertrag"}
+    for method, path, kw in (("PUT", f"/api/v2/work-order-mappings/{m['id']}", {"json": body}),
+                             ("POST", "/api/v2/work-order-mappings", {"json": {**body, "owner_code": "OWN-LO"}}),
+                             ("DELETE", f"/api/v2/work-order-mappings/{m['id']}", {})):
+        r = raw.request(method, path, headers=H["admin"], **kw)
+        assert r.status_code == 409 and r.json()["detail"] == "有人同时在接单或改映射，请再试一次", (method, r.text)
+    with main.SessionLocal() as db:  # rolled back: the mapping is as it was
+        row = db.get(WorkOrderMapping, m["id"])
+        assert row.active and row.operation_code == ""
+
+
+def test_mapping_package_code_is_normalised_and_checked_against_hr_without_case():
+    tid, hh = _snapshot_tenant([{"package_no": "WP-W", "delivery_model": "werkvertrag"}],
+                               mappings=[{"work_package_code": "WP-HRD", "delivery_model": "dienstvertrag", "external_doc_type": "vas",
+                                          "task_type": "relabel"}])
+
+    def save(code, model):
+        return client.post("/api/v2/work-order-mappings", headers=hh, json={
+            "external_doc_type": "pick", "task_type": "pick", "work_package_code": code, "delivery_model": model})
+
+    r = save("wp-w", "aueg")
+    assert r.status_code == 409 and "WP-W" in r.json()["detail"] and "承揽" in r.json()["detail"], r.text
+    assert save(" wp-hrd ", "aueg").status_code == 409  # known to HR only from its mapping table
+    ok = save(" wp-w ", "werkvertrag")
+    assert ok.status_code == 201 and ok.json()["work_package_code"] == "WP-W"
+    with main.SessionLocal() as db:
+        assert WO.hr_package_model(db, tid, "wp-w") == "werkvertrag" and WO.hr_package_model(db, tid, "Wp-Hrd") == "dienstvertrag"
+
+
+def test_xlsx_row_limit_counts_rows_with_content_not_the_sheet_row_number(monkeypatch):
+    s = new_system()
+    header = ["单号", "单据类型", "货主", "作业类型", "数量"]
+    data = _xlsx([header, ["FAR-1", "asn", "OWN-F", "收货", 1], ["FAR-2", "asn", "OWN-F", "收货", 2]] + [None] * 6996 + [["制表人：张三"]])
+    out = api("POST", "/api/v2/work-orders/import", json={"system_id": s["id"], "file_name": "far.xlsx",
+                                                         "file_base64": base64.b64encode(data).decode()})
+    assert out["counts"]["created"] == 2, out
+    assert out["rejected_rows"] == 1 and out["rows"][-1]["row"] == 7000  # the stray note is one row, named by its row number
+    monkeypatch.setattr(WO, "MAX_ROWS", 2)  # the limit itself still holds (on rows with content)
+    many = _xlsx([header] + [[f"M-{i}", "asn", "OWN-F", "收货", 1] for i in range(3)])
+    r = client.post("/api/v2/work-orders/import", headers=H["admin"], json={"system_id": s["id"], "file_name": "m.xlsx",
+                                                                           "file_base64": base64.b64encode(many).decode()})
+    assert r.status_code == 413
+
+
+def test_csv_delimiter_is_found_below_a_title_row():
+    s = new_system()
+    semi = "Export Retouren 02.11.2026\n单号;单据类型;货主;作业类型;数量\nSEMI-1;asn;OWN-S;收货;1\n"
+    out = import_csv(s["id"], semi)
+    assert out["counts"]["created"] == 1 and by_doc(s["id"], "SEMI-1")["total_qty"] == 1
+    uploaded = api("POST", "/api/v2/work-orders/import", json={"system_id": s["id"], "file_name": "x.csv",
+        "file_base64": base64.b64encode(semi.replace("SEMI-1", "SEMI-2").encode()).decode()})
+    assert uploaded["counts"]["created"] == 1
+    tab = "Xentral Export\tSeite 1\n\norder_no\tdoc_type\towner_code\ttask_type\nTAB-1\tasn\tOWN-S\treceive\n"
+    assert import_csv(s["id"], tab)["counts"]["created"] == 1
+    # a title full of semicolons above a comma header: the header line decides, not the first line
+    assert import_csv(s["id"], "Bericht;Seite;1;von;1\n单号,单据类型,货主,作业类型\nCOM-1,asn,OWN-S,收货\n")["counts"]["created"] == 1
+    # a later data cell equal to an alias (order_no after a comma) does not beat the real header line above it
+    edge = "单号;单据类型;货主;作业类型;要求\nEDGE-1;asn;OWN-S;收货;siehe Beleg, order_no\n"
+    assert import_csv(s["id"], edge)["counts"]["created"] == 1
+    assert by_doc(s["id"], "EDGE-1")["result_spec"] == "siehe Beleg, order_no"
+    r = client.post("/api/v2/work-orders/import", headers=H["admin"], json={"system_id": s["id"], "csv_text": "a;b\n1;2\n"})
+    assert r.status_code == 422 and "分隔符" in r.json()["detail"] and "外部系统设置" in r.json()["detail"]
+
+
+def test_two_imports_opening_the_same_new_mapping_gap_at_once_give_no_500(monkeypatch):
+    """The other import inserted the gap's exception after both lookups here saw nothing: the unique key decides and
+    this import updates the existing row instead of failing."""
+    s = new_system()
+    key = WO._unmapped_key(s["id"], "asn", "OWN-GAP", "receive")
+    with main.SessionLocal() as db:
+        db.add(WmsException(tenant_id=STATE["tenant_id"], category="work_order_unmapped", message="other import", dedupe_key=key,
+                            ref_type="work_order", status="open"))
+        db.commit()
+    real_scalar, blinded = Session.scalar, []
+
+    def scalar(self, stmt, *a, **kw):
+        if len(blinded) < 2 and "wms_exceptions.dedupe_key" in str(stmt):
+            blinded.append(1)  # not committed yet when this import looked
+            return None
+        return real_scalar(self, stmt, *a, **kw)
+
+    monkeypatch.setattr(Session, "scalar", scalar)
+    r = TestClient(main.app, raise_server_exceptions=False).post("/api/v2/work-orders/import", headers=H["admin"], json={
+        "system_id": s["id"], "csv_text": "doc_no,doc_type,owner_code,task_type\nGAP-1,asn,OWN-GAP,receive\n"})
+    monkeypatch.setattr(Session, "scalar", real_scalar)
+    assert len(blinded) == 2 and r.status_code == 200, r.text
+    assert r.json()["counts"]["created"] == 1 and r.json()["counts"]["pending_mapping"] == 1
+    with main.SessionLocal() as db:
+        rows = db.scalars(select(WmsException).where(WmsException.tenant_id == STATE["tenant_id"], WmsException.dedupe_key == key)).all()
+        assert len(rows) == 1 and rows[0].status == "open" and rows[0].message.startswith("1 张工单没有对应的工作包")

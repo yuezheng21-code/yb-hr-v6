@@ -89,6 +89,25 @@ class WorkRefKeyTests(unittest.TestCase):
         self.assertEqual(self.push(batch), (2, 1))
         self.assertEqual(self.qty(), {"E1": 11, "E2": 5})
 
+    def test_client_api_work_ref_that_is_not_our_wms_format_is_no_key(self):
+        """A client system sending its order number as work_ref: two events of one person on that order are two records
+        (before: E1 5 + 7 pieces → 1 created, 7 pieces of pay lost); the value stays as reference number. Only our WMS's
+        vas:{order}:{done} with an op vas_<service> is a key."""
+        base = {"emp_no": "E1", "operator": "E1", "work_date": "2026-11-04", "op": "贴标", "warehouse_code": "W1"}
+        self.assertEqual(self.push([{**base, "external_ref": "c-11", "qty": 5, "work_ref": "AUFTRAG-90"},
+                                    {**base, "external_ref": "c-12", "qty": 7, "work_ref": "AUFTRAG-90"}]), (2, 0))
+        # the WMS shape with another op, or a vas_ op with an order number: no key either
+        self.assertEqual(self.push([{**base, "external_ref": "c-13", "qty": 1, "work_ref": "vas:A-91:1"},
+                                    {**base, "external_ref": "c-14", "qty": 2, "work_ref": "vas:A-91:1"},
+                                    {**base, "external_ref": "c-15", "qty": 3, "op": "vas_relabel", "work_ref": "A-92"},
+                                    {**base, "external_ref": "c-16", "qty": 4, "op": "vas_relabel", "work_ref": "A-92"}]), (4, 0))
+        self.assertEqual(self.qty(), {"E1": 22})
+        refs = self.db.scalars(select(OperationLog.ref_no).where(OperationLog.work_date == date(2026, 11, 4))
+                               .order_by(OperationLog.id)).all()
+        self.assertEqual(refs, ["AUFTRAG-90", "AUFTRAG-90", "vas:A-91:1", "vas:A-91:1", "A-92", "A-92"])
+        # a resend of the same event id is still a duplicate (its own external_ref)
+        self.assertEqual(self.push([{**base, "external_ref": "c-12", "qty": 7, "work_ref": "AUFTRAG-90"}]), (0, 1))
+
     def test_a_field_mapped_onto_work_ref_or_an_alias_is_no_key(self):
         """Only the exact field work_ref: a source's field mapping or an alias column never makes a key out of an order no."""
         self.src.field_mapping = '{"work_ref": "Auftrag"}'

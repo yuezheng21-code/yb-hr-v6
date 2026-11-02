@@ -1189,8 +1189,11 @@ class InvoicePrices:
     the row's own package link, else the one package of the customer at the row's site valid on the work date (of several,
     the only one with a matching price); problem is '' (priced), 'other_customer' (linked to another customer's package, or
     an unlinked row at a site where another customer's package runs that day and not only this customer's package prices
-    it: never billed here, so a shared site's row is not billed to two customers), 'no_package', 'ambiguous' or 'no_rate'
-    (then the caller falls back to the old price source)."""
+    it: never billed here, so a shared site's row is not billed to two customers), 'shared_site' / 'owned_by_other' (an
+    unlinked row at a site in several customers' finance lists where nobody's package runs that day: billed only to the
+    customer the record names, see ``owner_of``), 'no_package', 'ambiguous' or 'no_rate' (then the caller falls back to
+    the old price source). Which sites a customer's own draft reads is its finance list (Customer.warehouse_codes, split as
+    create_draft splits it), not its delivery links / packages."""
 
     def __init__(self, db: Session, codes: list[str], start: date, end: date, customer_id: Optional[int] = None):
         from backend.models.domain import WorkPackage
@@ -1199,13 +1202,49 @@ class InvoicePrices:
             WorkPackage.warehouse_code.in_(codes), WorkPackage.status.in_(_BILLED_PACKAGE_STATUSES),
             WorkPackage.effective_from <= end, or_(WorkPackage.effective_until.is_(None), WorkPackage.effective_until >= start))
         everyone = db.scalars(stmt.order_by(WorkPackage.id)).all()
+        # the other customers whose own draft reads each site (any customer can be drafted, so inactive ones count too)
+        self.listing: dict[str, list] = defaultdict(list)
+        if customer_id is not None:
+            for c in db.scalars(select(Customer).where(Customer.id != customer_id).order_by(Customer.id)).all():
+                for code in sorted({x for x in (c.warehouse_codes or "").split(",") if x} & set(codes)):
+                    self.listing[code].append(c)
         # the invoiced customer's packages; the other customers' packages at the same sites (the same statuses their own
-        # invoice bills from) only decide whether an unlinked row belongs to them
+        # invoice bills from) only decide whether an unlinked row belongs to them — and only where that customer's draft
+        # reads the site. A package of a customer whose finance list lacks its site leaves the row here as before
+        # (``unlisted``; the builder warns about that customer's list for every package a row met: ``unlisted_seen``)
         self.site = [p for p in everyone if customer_id is None or p.customer_id == customer_id]
-        self.others = [p for p in everyone if customer_id is not None and p.customer_id != customer_id]
+        others = [p for p in everyone if customer_id is not None and p.customer_id != customer_id]
+        self.others = [p for p in others if self.reads(p.customer_id, p.warehouse_code)]
+        self.unlisted = [p for p in others if not self.reads(p.customer_id, p.warehouse_code)]
+        self.unlisted_seen: dict[tuple[int, str], None] = {}   # (package id, site) in the order met
         self.packages = {p.id: p for p in everyone}
         self._rates: dict[int, list] = {}
         self._models: dict[int, str] = {}
+        self._assignment_owner: dict[int, Optional[int]] = {}
+
+    def reads(self, customer_id: int, warehouse_code: str) -> bool:
+        """Whether another customer's own draft reads this site (its finance list has it)."""
+        return any(c.id == customer_id for c in self.listing.get(warehouse_code, []))
+
+    def owner_of(self, warehouse_code: str, assignment_id: Optional[int] = None, client: Optional[str] = None) -> Optional[int]:
+        """The customer a record names at a site in several finance lists: its placement's work package's customer
+        (WorkAssignment → WorkPackage, any status or date), else the one customer of the site (this one or one whose finance
+        list has it) its client label names (the SLA report's name rule; a job's client is copied onto its operation
+        logs). None: the record names nobody, or several."""
+        from backend.models.domain import WorkAssignment
+        from backend.services.sla_report import names_customer
+        if assignment_id:
+            if assignment_id not in self._assignment_owner:
+                placed = self.db.get(WorkAssignment, assignment_id)
+                package = self.package(placed.work_package_id) if placed is not None else None
+                self._assignment_owner[assignment_id] = package.customer_id if package is not None else None
+            if self._assignment_owner[assignment_id] is not None:
+                return self._assignment_owner[assignment_id]
+        if not (client or "").strip():
+            return None
+        site = [self.db.get(Customer, self.customer_id), *self.listing.get(warehouse_code, [])]
+        named = {c.id for c in site if c is not None and names_customer(client, c.name)}
+        return named.pop() if len(named) == 1 else None
 
     def package(self, package_id: Optional[int]):
         from backend.models.domain import WorkPackage
@@ -1276,13 +1315,19 @@ class InvoicePrices:
         """The other customers' packages running at this site on this day."""
         return self._covering(self.others, warehouse_code, day)
 
-    def resolve(self, linked_id: Optional[int], warehouse_code: str, day: date, pick) -> tuple:
+    def resolve(self, linked_id: Optional[int], warehouse_code: str, day: date, pick, owner=None) -> tuple:
+        """``owner``: a callable giving the customer the record names (owner_of), asked only at a site in several finance
+        lists where nobody's package runs that day."""
         linked = self.package(linked_id)
         if linked is not None:
             if self.customer_id is not None and linked.customer_id != self.customer_id:
+                if not self.reads(linked.customer_id, warehouse_code):
+                    self.unlisted_seen[(linked.id, warehouse_code)] = None
                 return linked, None, "other_customer"
             rate = pick(linked, day)
             return linked, rate, "" if rate is not None else "no_rate"
+        for p in self._covering(self.unlisted, warehouse_code, day):
+            self.unlisted_seen[(p.id, warehouse_code)] = None
         pool = self._covering(self.site, warehouse_code, day)
         others = self.others_at(warehouse_code, day)
         if others:
@@ -1291,6 +1336,14 @@ class InvoicePrices:
             claimed = [p for p in others if pick(p, day) is not None]
             if claimed or not any(pick(p, day) is not None for p in pool):
                 return (claimed or others)[0], None, "other_customer"
+        if not pool and self.listing.get(warehouse_code):
+            # every customer whose finance list has the site would bill the row on its old price source: only the customer
+            # the record names bills it, a record naming nobody is billed by nobody (warned on every such draft)
+            who = owner() if owner is not None else None
+            if who is None:
+                return None, None, "shared_site"
+            if who != self.customer_id:
+                return None, None, "owned_by_other"
         if not pool:
             return None, None, "no_package"
         if len(pool) == 1:
@@ -1366,9 +1419,16 @@ def _werkvertrag_hourly_warning(package) -> str:
             "按工时结算是隐性派遣的迹象。建议改成按件或按柜的价格（需确认：Rechtsanwalt）")
 
 
-def _inexact_increment_warning(package, increment: int) -> str:
+def _inexact_increment_warning(package, increment: int, billed: Decimal, qty: float, price) -> str:
+    """States the line's actual shortfall against the amount of its billed minutes (none up to 100 € / h; above, the
+    4-decimal hours rounded down can lose several cents: _billed_hours), computed as _totals computes the line amount."""
+    cent = Decimal("0.01")
+    unit_price = Decimal(str(round(float(price or 0), 4)))
+    exact = (Decimal(billed) * unit_price / 60).quantize(cent, rounding=ROUND_HALF_UP)
+    short = exact - (Decimal(str(round(float(qty), 4))) * unit_price).quantize(cent, rounding=ROUND_HALF_UP)
+    gap = f"本行金额比按计费分钟算的少 {short:.2f} €" if short > 0 else "本行金额与按计费分钟算的一致"
     return (f"工作包 {package.package_no} 的价格按每 {increment} 分钟取整：{increment} 分钟换算成小时是无限小数，"
-            "本行小时数取 4 位小数时已保证金额不高于按计费分钟算的金额（可能少 1 分）。这种取整已停用，"
+            f"本行小时数取 4 位小数，金额不高于按计费分钟算的金额（{gap}）。这种取整已停用，"
             "新价格版本请选 6、12、15、30 或 60 分钟，或不取整（需和客户合同的计费条款一致）")
 
 
@@ -1393,12 +1453,16 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
     """The draft's lines from verified timesheets / containers / operation logs, grouped per work package and priced with
     the package's customer price valid on each work date (P0-7). ``customer_id`` = the invoiced customer: rows linked to
     another customer's package are left out, unlinked rows use this customer's package at the site; an unlinked row at a
-    site where another customer's package runs that day is left out unless only this customer's package prices it."""
+    site where another customer's package runs that day is left out unless only this customer's package prices it (another
+    customer's package counts only where that customer's finance list has the site); an unlinked row at a site in several
+    customers' finance lists where nobody's package runs that day is billed only to the customer the record names
+    (placement, client label), else to nobody. A single-customer site is billed as before."""
     lines, warnings = [], []
     whs = {w.code: w for w in db.scalars(select(Warehouse).where(Warehouse.code.in_(codes))).all()}
     prices = InvoicePrices(db, codes, start, end, customer_id)
     hour_packages: dict[str, set[str]] = defaultdict(set)   # package_no → {"timesheets", "operations"} billed by the hour
     unclaimed: dict[tuple, int] = defaultdict(int)          # (kind, warehouse, other packages) → unlinked rows left out
+    unowned: dict[tuple, int] = defaultdict(int)            # (kind, warehouse, customer named or None) → rows left out
 
     def other_customer_row(linked_id: Optional[int], package, warehouse_code: str, day: date, kind: str) -> bool:
         """An 'other_customer' row: True when it was linked to the other customer's package, else it is counted as an
@@ -1407,6 +1471,13 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             return True
         unclaimed[(kind, warehouse_code, tuple(p.id for p in prices.others_at(warehouse_code, day)))] += 1
         return False
+
+    def unowned_row(problem: str, warehouse_code: str, kind: str, owner) -> bool:
+        """A 'shared_site' / 'owned_by_other' row (left out, warned per site below): True when it is one."""
+        if problem not in ("shared_site", "owned_by_other"):
+            return False
+        unowned[(kind, warehouse_code, owner() if problem == "owned_by_other" else None)] += 1
+        return True
     if include.get("hours", True):
         timesheet_rows = db.scalars(select(Timesheet).where(
             Timesheet.warehouse_code.in_(codes), Timesheet.work_date >= start, Timesheet.work_date <= end,
@@ -1421,9 +1492,13 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
         for row in timesheet_rows:
             if row.id not in verified_timesheets:
                 continue
-            package, rate, problem = prices.resolve(row.work_package_id, row.warehouse_code, row.work_date, prices.hour_rate)
+            owner = lambda row=row: prices.owner_of(row.warehouse_code, row.work_assignment_id)   # noqa: E731
+            package, rate, problem = prices.resolve(row.work_package_id, row.warehouse_code, row.work_date, prices.hour_rate,
+                                                    owner)
             if problem == "other_customer":
                 other_customer += other_customer_row(row.work_package_id, package, row.warehouse_code, row.work_date, "hours")
+                continue
+            if unowned_row(problem, row.warehouse_code, "hours", owner):
                 continue
             if rate is not None:
                 g = priced.setdefault((package.id, rate.id), {"package": package, "rate": rate, "rows": []})
@@ -1453,7 +1528,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             if model == "werkvertrag":
                 warnings.append(_werkvertrag_hourly_warning(package))
             if not _exact_increment(increment):
-                warnings.append(_inexact_increment_warning(package, increment))
+                warnings.append(_inexact_increment_warning(package, increment, billed, qty, rate.rate_amount))
         models = prices.fallback_models() if totals_by_warehouse else set()
         for code, aggregate in totals_by_warehouse.items():
             w = whs.get(code)
@@ -1464,10 +1539,13 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                        f"这一行按旧价格来源「仓库时薪」计价。请在「交付配置 › 工作包 › 价格」录入「客户单价（应收）· 每小时」后重新生成草稿")
             warnings.append(warning)
             if len(models) > 1:
+                # AÜ only when an AÜ contract is among them
+                rest = " / ".join(label for m, label in (("werkvertrag", "承揽"), ("dienstvertrag", "服务")) if m in models)
+                mix = (f"派遣（AÜ）和{rest or '其他'}合同的工时不能合在一行开" if "aueg" in models
+                       else "承揽和服务合同的工时不能合在一行开")
                 warnings.append(f"客户本期有不同交付模式的合同（{' / '.join(_MODEL_LABELS.get(m, m) for m in sorted(models))}），"
                                 f"Lager {code} 的 {aggregate['count']} 条工时没有工作包价格，分不清按哪种合同开：这一行用了中性说法"
-                                "「Dienstleistungen」。派遣（AÜ）和承揽 / 服务合同的工时不能合在一行开，请把工时挂到对应的工作包、"
-                                "录入工作包价格后重新生成草稿")
+                                f"「Dienstleistungen」。{mix}，请把工时挂到对应的工作包、录入工作包价格后重新生成草稿")
             lines.append({"description": _fallback_hours_text(models, w.name if w else code, aggregate["count"]),
                           "qty": round(aggregate["hours"], 2), "unit": "Std.", "unit_price": rate, "source": "hours",
                           "warehouse": code, "price_source": "warehouse_rate", "warning": warning})
@@ -1519,10 +1597,14 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                 unverified_containers += 1
                 continue
             code = _container_rate_code(c.container_type, c.load_type)
+            # a container record names no customer (no client field, no placement): at a site in several finance lists
+            # with nobody's package that day it is billed by nobody
             package, rate, problem = prices.resolve(c.work_package_id, c.warehouse_code, c.work_date,
                                                     lambda p, day: prices.container_rate(p, day, code))
             if problem == "other_customer":
                 other_customer += other_customer_row(c.work_package_id, package, c.warehouse_code, c.work_date, "containers")
+                continue
+            if unowned_row(problem, c.warehouse_code, "containers", None):
                 continue
             if rate is not None:
                 g = priced_containers.setdefault((package.id, rate.id, c.container_type, c.load_type),
@@ -1590,10 +1672,14 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                 continue
             t = type_by_id.get(log.op_type_id)
             code = (t.code if t else None) or log.op_code
+            owner = lambda log=log: prices.owner_of(log.warehouse_code, log.work_assignment_id, log.client)   # noqa: E731
             package, rate, problem = prices.resolve(log.work_package_id, log.warehouse_code, log.work_date,
-                                                    lambda p, day: prices.operation_rate(p, day, code, t.unit if t else None))
+                                                    lambda p, day: prices.operation_rate(p, day, code, t.unit if t else None),
+                                                    owner)
             if problem == "other_customer":
                 other_customer += other_customer_row(log.work_package_id, package, log.warehouse_code, log.work_date, "operations")
+                continue
+            if unowned_row(problem, log.warehouse_code, "operations", owner):
                 continue
             if rate is not None:
                 if rate.rate_basis == "hour" and not float(log.hours or 0):
@@ -1631,7 +1717,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                 if model == "werkvertrag":
                     warnings.append(_werkvertrag_hourly_warning(package))
                 if not _exact_increment(increment):
-                    warnings.append(_inexact_increment_warning(package, increment))
+                    warnings.append(_inexact_increment_warning(package, increment, billed, qty, rate.rate_amount))
                 continue
             qty = round(sum(job["qty"] for job in jobs.values()), 2)
             if not qty:
@@ -1658,9 +1744,35 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
         owners = [db.get(Customer, p.customer_id) for p in site]
         names = "、".join(dict.fromkeys(f"客户 {c.name}" for c in owners if c is not None)) or "其他客户"
         one, many = kinds_text[kind]
+        # only a work job (its operation logs) can be linked afterwards; a timesheet / container record cannot
+        remedy = ("在现场派工 › 更正里给任务挂工作包后重新生成草稿" if kind == "operations"
+                  else "核对归属后在草稿里手工加一行，或以后让工人按派工打卡")
         warnings.append(f"Lager {code}：{one if n == 1 else f'{n} {many}'}没挂工作包，在{names} 的工作包现场"
-                        f"（{'、'.join(p.package_no for p in site)}），需先确认归属：未计入本账单。是本客户的，"
-                        "请在记录上挂本客户的工作包后重新生成草稿")
+                        f"（{'、'.join(p.package_no for p in site)}），需先确认归属：未计入本账单。是本客户的，请{remedy}")
+    for (kind, code, who), n in unowned.items():
+        one, many = kinds_text[kind]
+        rows = one if n == 1 else f"{n} {many}"
+        if who is None:
+            sharers = "、".join(f"客户 {c.name}" for c in prices.listing.get(code, []))
+            warnings.append(f"{code} 是多个客户共用的现场，{rows}不知道属于哪个客户，没有计入，请核对后手工加行"
+                            f"（{sharers} 的「关联仓库」里也有 {code}，作业日各家都没有生效的工作包）")
+        else:
+            owner = db.get(Customer, who)
+            source = "按记录上的派工或客户标记" if kind == "operations" else "按记录上的派工"
+            warnings.append(f"{code} 是多个客户共用的现场：{rows}{source}属于"
+                            f"{f'客户 {owner.name}' if owner is not None else '其他客户'}，未计入本账单")
+    # another customer's package at a site that customer's finance list lacks: it claims no row here, and that customer's
+    # draft never reads the site (rows linked to the package are billed by nobody)
+    unlisted: dict[tuple, list] = defaultdict(list)
+    for pid, code in prices.unlisted_seen:
+        p = prices.package(pid)
+        unlisted[(p.customer_id, code)].append(p.package_no)
+    for (cid, code), package_nos in unlisted.items():
+        other = db.get(Customer, cid)
+        name = f"客户 {other.name}" if other is not None else "其他客户"
+        warnings.append(f"Lager {code} 有{name} 的工作包（{'、'.join(package_nos)}），但{name} 的「关联仓库」里没有 {code}，"
+                        f"它的账单读不到 {code} 的记录：这些工作包不认领 {code} 没挂工作包的记录（按本客户计），挂在这些工作包上的记录"
+                        f"哪张账单都没有计入。请在「财务 › 客户」核对{name} 的关联仓库后重新生成草稿")
     for package_no, kinds in sorted(hour_packages.items()):
         if kinds == {"timesheets", "operations"}:
             warnings.append(f"工作包 {package_no} 同一期间既按工时表、又按作业记录的工时计费：同一段时间可能算了两次，"

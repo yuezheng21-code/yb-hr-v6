@@ -320,6 +320,98 @@ class IngestPackageSopTests(unittest.TestCase):
         t1 = self.job("wms:W1:ext:LX:T1")
         self.assertEqual((t1.work_package_id, t1.self_pick, t1.ingest_note), (wv.id, True, None))
 
+    def test_correct_gives_back_the_sources_own_self_pick(self):
+        """更正 made every held-back job self-pick, also one the source sent as dispatcher-only (self_pick false); the held
+        state lived in a sentence of ingest_note. Now held_self_pick keeps the source's value and the state."""
+        wv = self.package("WP-WV", employees=[self.e1])
+        self.push(self.row("wms:W1:ext:LX:H1", work_package_code="WP-WV-TYPO", delivery_model="werkvertrag", self_pick=False),
+                  self.row("wms:W1:ext:LX:H2", work_package_code="WP-WV-TYPO", delivery_model="werkvertrag"))
+        h1, h2 = self.job("wms:W1:ext:LX:H1"), self.job("wms:W1:ext:LX:H2")
+        self.assertEqual((h1.self_pick, h1.held_self_pick, h2.self_pick, h2.held_self_pick), (False, False, False, True))
+        # the state is the column, not the note: a job whose note is gone stays held on a push without the codes
+        h2.ingest_note = None
+        self.db.commit()
+        self.push(self.row("wms:W1:ext:LX:H2", done_qty=1))
+        h2 = self.job("wms:W1:ext:LX:H2")
+        self.assertEqual((h2.work_package_id, h2.self_pick, h2.held_self_pick), (None, False, True))
+        for job, sent in ((h1, False), (h2, True)):
+            out = wj.correct_job(job.id, wj.CorrectIn(reason="WMS 工单映射写错，挂 WP-WV", work_package_id=wv.id), self.mgr, self.db)
+            job = self.job(job.external_ref)
+            self.assertEqual((job.work_package_id, job.self_pick, job.held_self_pick), (wv.id, sent, None))
+            self.assertEqual(any("员工自己接单" in c for c in out["changes"]), sent)
+        # linked: the next push takes the source's self_pick as it is
+        self.push(self.row("wms:W1:ext:LX:H1", work_package_code="WP-WV-TYPO", delivery_model="werkvertrag", self_pick=True))
+        self.assertEqual((self.job("wms:W1:ext:LX:H1").self_pick, self.job("wms:W1:ext:LX:H1").held_self_pick), (True, None))
+
+    def test_jobs_held_back_before_the_column_existed_are_backfilled(self):
+        """A database from before held_self_pick: the jobs marked only by the dispatcher-only sentence in ingest_note are
+        held (SQLite migration adds the column and backfills; PostgreSQL does the same in its migration path)."""
+        import inspect as pyinspect
+        import re
+        from unittest import mock
+        from sqlalchemy import text
+        from sqlalchemy.schema import CreateTable
+        from backend import database
+        from backend.services.work_job_ingest import DISPATCH_ONLY_NOTE
+        old = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        ddl = re.sub(r"\s*held_self_pick BOOLEAN,", "", str(CreateTable(WorkJob.__table__).compile(old)))
+        self.assertNotIn("held_self_pick", ddl)
+        with old.begin() as conn:
+            conn.execute(text(ddl))
+            for i, (self_pick, status, package, note) in enumerate(((0, "open", None, DISPATCH_ONLY_NOTE + "；工作包 X 在 HR 里没有"),
+                                                                     (0, "paused", None, DISPATCH_ONLY_NOTE),
+                                                                     (0, "done", None, DISPATCH_ONLY_NOTE),
+                                                                     (1, "open", None, None),
+                                                                     (0, "open", None, "SOP 修订 X 找不到"),
+                                                                     (0, "open", 7, DISPATCH_ONLY_NOTE)), start=1):
+                conn.execute(text("INSERT INTO work_jobs (id, job_no, warehouse_code, op_label, title, source, done_qty, unit, "
+                                  "self_pick, status, work_package_id, ingest_note, created_at) VALUES (:i, :no, 'W1', '', 't', 'wms', 0, '', "
+                                  ":sp, :st, :pk, :note, '2026-05-11 08:00:00')"), {"i": i, "no": f"J{i}", "sp": self_pick, "st": status, "pk": package,
+                                                             "note": note})
+        with mock.patch.object(database, "engine", old), mock.patch.object(database, "_is_sqlite", True):
+            database._migrate_schema()
+        with old.connect() as conn:
+            held = dict(conn.execute(text("SELECT id, held_self_pick FROM work_jobs")).all())
+        self.assertEqual(held, {1: 1, 2: 1, 3: None, 4: None, 5: None, 6: None})
+        source = pyinspect.getsource(database._migrate_schema)
+        self.assertIn('_add_column_if_missing(conn, "work_jobs", "held_self_pick", "BOOLEAN")', source)
+        self.assertIn("_backfill_held_self_pick(conn)", source.split('"held_self_pick", "BOOLEAN")')[-1])
+        old.dispose()
+
+    def test_a_job_released_the_day_before_its_package_starts(self):
+        """The WMS releases a job the day before its new package starts: it was not linked (dispatcher-only) and the next
+        day 更正 refused the link — the day of an unstarted job was its creation day. Now 更正 judges an open job nobody
+        has started for today, and a job due on / after the package's first day is linked at the push already. The
+        placement check stays: nobody is assigned before their placement on the package starts."""
+        from backend.models.domain import WorkAssignment
+        new = self.package("WP-NEW", frm=date(2026, 5, 13))
+        self.db.add(WorkAssignment(employee_id=self.e1.id, work_package_id=new.id, warehouse_code="W1", effective_from=date(2026, 5, 13)))
+        old = self.package("WP-ENDS", until=date(2026, 5, 12))
+        self.db.commit()
+        self.push(self.row("wms:W1:ext:LX:D1", work_package_code="WP-NEW"),
+                  self.row("wms:W1:ext:LX:D2", work_package_code="WP-NEW", due_at="2026-05-13T10:00:00"),
+                  self.row("wms:W1:ext:LX:D3", work_package_code="WP-ENDS", due_at="2026-05-20T10:00:00"))
+        d1, d2, d3 = (self.job(f"wms:W1:ext:LX:{r}") for r in ("D1", "D2", "D3"))
+        d1.created_at = self.clock.utc                 # created on the push day (the model's clock is not the frozen one)
+        self.db.commit()
+        self.assertEqual((d1.work_package_id, d1.self_pick, d1.held_self_pick), (None, False, True))
+        self.assertEqual((d2.work_package_id, d2.self_pick, d2.held_self_pick, d2.ingest_note), (new.id, True, None, None))
+        self.assertEqual(d3.work_package_id, old.id)  # valid on the push day: linked as before
+        detail = self.refused(400, wj.correct_job, d1.id, wj.CorrectIn(reason="挂新工作包", work_package_id=new.id), self.mgr, self.db)
+        self.assertIn("今天", detail)
+        self.db.rollback()
+        self.assertIn("没有派驻", self.refused(400, wj.assign, d2.id, wj.AssignIn(employee_ids=[self.e1.id]), self.mgr, self.db))
+        self.db.rollback()
+        # the package's first day: 更正 links the unstarted job; the people are placed now
+        self.clock.set("09:00", date(2026, 5, 13))
+        self.push(self.row("wms:W1:ext:LX:D1", work_package_code="WP-NEW"))
+        self.assertIn("「现场派工 › 更正」", self.job("wms:W1:ext:LX:D1").ingest_note)
+        wj.correct_job(d1.id, wj.CorrectIn(reason="工作包今天开始生效", work_package_id=new.id), self.mgr, self.db)
+        d1 = self.job("wms:W1:ext:LX:D1")
+        self.assertEqual((d1.work_package_id, d1.self_pick, d1.held_self_pick), (new.id, True, None))
+        for job in (d1, d2):
+            wj.assign(job.id, wj.AssignIn(employee_ids=[self.e1.id]), self.mgr, self.db)
+
     def test_a_package_outside_its_validity_is_not_linked(self):
         """package_by_code took the status only: an active package whose validity ended (or has not begun) was linked."""
         self.package("WP-OLD", until=date(2026, 3, 31))

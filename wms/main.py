@@ -1749,8 +1749,13 @@ def commit_bulk_import(job_id: str, body: BulkImportCommitIn,
         if assignee and not policy["allowed"]:  # only an aueg package at commit time keeps the named worker
             assignee, ignored = "", assignee
         if ignored:
+            # dropped at preview (not aueg then) while the package is aueg now: the name was never checked → still unassigned
+            late_aueg = policy["allowed"]
             log_assignee_ignored(db, user.tenant_id, row["work_ref"], ignored, package.get("delivery_model") or "",
-                                 actor_id=user.id, source=f"批量导入 {job.module_code} · {job.file_name}")
+                                 actor_id=user.id, source=f"批量导入 {job.module_code} · {job.file_name}",
+                                 note=policy.get("note", ""),
+                                 detail=f"指定工号 {ignored}：预览时不是派遣工作包，指定工号已忽略；提交时映射已改为派遣，仍不指派，"
+                                        "请调度员派人。" if late_aueg else "")
         payload = {"department_code": job.module_code, "department": spec["department"],
             "work_type": spec["title"],
             "custom_fields": {field: row.get(field, "") for field in spec["fields"]},
@@ -1891,7 +1896,7 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
         return {"id": prior.id, "duplicate": True, "inventory_delta": 0}
     if body.doc_ref.strip():
         from ext.hrsync import gate_scan  # P0-4: a scan on a work-package task passes the qualification gate first
-        gate_scan(db, user, body.doc_ref)
+        gate_scan(db, user, body.doc_ref, body.action)
     if body.quantity < 0 and body.action not in {"count_adjust"}:
         raise HTTPException(422, "Use count adjustment for negative quantity")
     if body.action in {"receipt", "return", "ship", "count_adjust"} and body.quantity == 0:
@@ -3380,6 +3385,9 @@ def ensure_added_columns() -> None:
             ddl = f'ALTER TABLE {table.name} ADD COLUMN {column.name} {column_type}{_sql_default(column, engine.dialect.name)}'
             with engine.begin() as connection:
                 connection.execute(text(ddl))
+    # one-off data clean-ups of earlier releases (SQLite and PostgreSQL alike; idempotent, a cheap no-op once done)
+    from ext.workorders import cleanup_legacy_data
+    cleanup_legacy_data(engine)
 
 
 def bootstrap() -> None:

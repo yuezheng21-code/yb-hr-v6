@@ -451,23 +451,44 @@ class QualificationTests(unittest.TestCase):
         self.create([self.e1.id])
         self.assertEqual(r2["revision_no"], 2)
 
-        # PostgreSQL: CREATE OR REPLACE FUNCTION + DROP TRIGGER IF EXISTS + CREATE TRIGGER (idempotent on every start)
+        # PostgreSQL: CREATE OR REPLACE FUNCTION on every start; CREATE TRIGGER only when pg_trigger has none, never a DROP
+        # TRIGGER (ACCESS EXCLUSIVE behind open readers); all under a lock timeout (live PostgreSQL: test_sop_guard_pg)
+        import contextlib
+
+        class Result:
+            def __init__(self, row):
+                self.row = row
+
+            def scalar(self):
+                return self.row[0] if self.row else None
+
+            def first(self):
+                return self.row
+
         class Recorder:
             class dialect:
                 name = "postgresql"
 
-            def __init__(self):
-                self.sql = []
+            def __init__(self, has_trigger):
+                self.sql, self.has_trigger = [], has_trigger
+
+            def begin_nested(self):
+                return contextlib.nullcontext()
 
             def execute(self, stmt, *a, **k):
-                self.sql.append(" ".join(str(stmt).split()))
+                sql = " ".join(str(stmt).split())
+                self.sql.append(sql)
+                return Result(((1,) if self.has_trigger else None) if "FROM pg_trigger" in sql else ("0",))
 
-        pg = Recorder()
-        install_sop_revision_guards(pg)
-        joined = "\n".join(pg.sql)
-        self.assertIn("CREATE OR REPLACE FUNCTION sop_revisions_immutable() RETURNS trigger", joined)
-        self.assertIn("DROP TRIGGER IF EXISTS trg_sop_revisions_immutable ON sop_revisions", joined)
-        self.assertIn("BEFORE UPDATE OR DELETE ON sop_revisions FOR EACH ROW EXECUTE FUNCTION sop_revisions_immutable()", joined)
+        for has_trigger in (False, True):
+            pg = Recorder(has_trigger)
+            install_sop_revision_guards(pg)
+            joined = "\n".join(pg.sql)
+            self.assertIn("CREATE OR REPLACE FUNCTION sop_revisions_immutable() RETURNS trigger", joined)
+            self.assertIn("set_config('lock_timeout'", joined)
+            self.assertNotIn("DROP TRIGGER", joined)
+            self.assertEqual("BEFORE UPDATE OR DELETE ON sop_revisions FOR EACH ROW EXECUTE FUNCTION sop_revisions_immutable()" in joined,
+                             not has_trigger)
 
     def test_a_sop_from_before_revisions_becomes_revision_1_with_its_acknowledgements(self):
         legacy = SopDocument(title="旧 SOP", category="safety", language="zh", content="老内容", version="2.1", required=True,

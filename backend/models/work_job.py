@@ -53,6 +53,10 @@ class WorkJob(Base):
     sla_minutes: Mapped[Optional[int]] = mapped_column(Integer)
     due_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)  # UTC
     self_pick: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # set only while HR holds a pushed job back as dispatcher-only (self_pick false) because the package work it was sent
+    # as could not be linked (AÜG separation, routers.work_jobs.ingest_jobs): the self_pick the source itself sent, given
+    # back when 更正 links the package. NULL = not held back.
+    held_self_pick: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     # open → in_progress ⇄ paused → done | cancelled
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="open", index=True)
     created_by: Mapped[Optional[str]] = mapped_column(String(100))

@@ -8,6 +8,7 @@ line: Arbeitnehmerüberlassung only for AÜ, neutral 'Dienstleistungen' without 
 Leistungsnachweis appendix for Dienstvertrag lines, drop that trace when the draft's quantity / price is edited, bill hourly
 lines at the exact amount of the billed minutes (never higher) and leave out an unlinked row at another customer's package
 site. Dates are fixed."""
+import io
 import json
 import re
 import unittest
@@ -142,6 +143,20 @@ class InvoicePackagePriceBase(unittest.TestCase):
         self.db.flush()
         self.confirm("operation", log, ["piece"])
         return c
+
+    def single_site(self):
+        """W1 only in this customer's finance list (Customer.warehouse_codes): the other customer's draft never reads it."""
+        self.other.warehouse_codes = None
+        self.db.flush()
+
+    def assignment(self, package, until=None):
+        from backend.models.domain import WorkAssignment
+        a = WorkAssignment(employee_id=self.emp.id, work_package_id=package.id, warehouse_code=package.warehouse_code,
+                           employer_type="our_company", project_duration="ongoing", effective_from=date(2026, 1, 1),
+                           effective_until=until, planned_weekly_hours=0, status="active")
+        self.db.add(a)
+        self.db.flush()
+        return a
 
     def build(self, include=None, customer=None):
         self.db.commit()
@@ -279,6 +294,7 @@ class OperationAndContainerTests(InvoicePackagePriceBase):
 
 class FallbackAndWordingTests(InvoicePackagePriceBase):
     def test_fallback_without_a_package_uses_the_warehouse_rate_with_a_warning(self):
+        self.single_site()                                             # a shared site without packages bills nobody
         self.timesheet(date(2026, 9, 2), 8)
         lines, warnings = self.build()
         line = lines[0]
@@ -433,6 +449,10 @@ class FallbackContractWordingTests(InvoicePackagePriceBase):
     """The hours line without a package price is worded by the customer's contracts in the period, draft ones included
     (the invoicing company is already taken from a draft contract: group.default_entity_for_customer)."""
 
+    def setUp(self):
+        super().setUp()
+        self.single_site()                                             # a shared site without packages bills nobody
+
     def fallback_line(self):
         self.timesheet(date(2026, 9, 2), 8)
         lines, warnings = self.build()
@@ -475,6 +495,23 @@ class FallbackContractWordingTests(InvoicePackagePriceBase):
         self.contract("dienstvertrag", status="draft")
         _, warnings = self.fallback_line()
         self.assertFalse([w for w in warnings if "不同交付模式" in w], warnings)
+
+    def test_mixed_werkvertrag_and_dienstvertrag_do_not_speak_of_staffing(self):
+        self.contract("werkvertrag")
+        self.contract("dienstvertrag")
+        line, warnings = self.fallback_line()
+        mixed = [w for w in warnings if "不同交付模式" in w]
+        self.assertEqual(len(mixed), 1, warnings)
+        self.assertIn("承揽和服务合同的工时不能合在一行开", mixed[0])
+        self.assertNotIn("派遣", mixed[0])                             # was: 派遣（AÜ）和承揽 / 服务合同… with no AÜ contract
+        self.assertNotIn("AÜ", mixed[0])
+
+    def test_mixed_with_aueg_names_the_staffing_contract(self):
+        self.contract("aueg")
+        self.contract("werkvertrag")
+        _, warnings = self.fallback_line()
+        mixed = [w for w in warnings if "不同交付模式" in w]
+        self.assertIn("派遣（AÜ）和承揽合同的工时不能合在一行开", mixed[0])
 
 
 class DraftEditTraceTests(InvoicePackagePriceBase):
@@ -691,10 +728,16 @@ class SharedSiteTests(InvoicePackagePriceBase):
     def test_the_other_customers_package_outside_the_work_date_does_not_claim_it(self):
         later = self.package("aueg", customer=self.other, no="WP-B", start=date(2026, 9, 10))
         self.rate(later, "hour", 33.0, start=date(2026, 9, 10))
-        self.timesheet(date(2026, 9, 2), 8)                          # before B's package starts: A's (fallback) row
+        self.timesheet(date(2026, 9, 2), 8)                          # before B's package starts: nobody's package that day
+        mine, warnings, theirs = self.both()
+        self.assertFalse([w for w in warnings if "需先确认归属" in w], warnings)
+        # W1 is in both customers' finance lists and no package runs on 2 Sept: billed by neither (was: by both)
+        self.assertEqual((mine, theirs), ([], []))
+        self.assertTrue(any("W1 是多个客户共用的现场" in w for w in warnings), warnings)
+        self.single_site()                                           # W1 only in A's finance list: A's fallback row
         mine, warnings = self.build()
         self.assertEqual([(l["qty"], l["price_source"]) for l in mine], [(8.0, "warehouse_rate")])
-        self.assertFalse([w for w in warnings if "需先确认归属" in w], warnings)
+        self.assertFalse([w for w in warnings if "需先确认归属" in w or "共用的现场" in w], warnings)
 
     def test_a_single_customer_site_is_unchanged(self):
         package = self.package("aueg")
@@ -703,6 +746,171 @@ class SharedSiteTests(InvoicePackagePriceBase):
         mine, warnings = self.build()
         self.assertEqual([(l["qty"], l["work_package_id"]) for l in mine], [(8.0, package.id)])
         self.assertFalse([w for w in warnings if "需先确认归属" in w], warnings)
+
+    def test_the_remedy_is_worded_per_record_kind(self):
+        theirs = self.package("werkvertrag", customer=self.other, no="WP-B")
+        self.rate(theirs, "hour", 33.0)
+        self.rate(theirs, "container", 350.0)
+        self.rate(theirs, "piece", 1.0)
+        self.timesheet(date(2026, 9, 2), 8)
+        self.container(date(2026, 9, 2), "40HC", "unload")
+        self.op_log(self.op_type("RET_INSPECT"), date(2026, 9, 2), qty=10)
+        _, warnings = self.build(ALL)
+        site = {kind: [w for w in warnings if "需先确认归属" in w and f"{kind}没挂工作包" in w]
+                for kind in ("这条工时", "这个柜", "这条作业记录")}
+        self.assertTrue(all(len(v) == 1 for v in site.values()), warnings)
+        for kind in ("这条工时", "这个柜"):       # timesheets / containers cannot be linked after creation
+            self.assertIn("核对归属后在草稿里手工加一行，或以后让工人按派工打卡", site[kind][0])
+            self.assertNotIn("在记录上挂", site[kind][0])
+        self.assertIn("在现场派工 › 更正里给任务挂工作包", site["这条作业记录"][0])
+        self.assertNotIn("在记录上挂", site["这条作业记录"][0])
+
+
+class FinanceListSiteTests(InvoicePackagePriceBase):
+    """Which customer's draft reads a site is its finance warehouse list (Customer.warehouse_codes), not its delivery
+    links / packages: another customer's package decides an unlinked row only where that customer's list has the site, and
+    at a site in several lists with nobody's package that day an unlinked row is billed only to the customer the record
+    names (placement, client label), else to nobody with a warning."""
+
+    def draft(self, customer, include):
+        """The customer's own draft (create_draft: the sites of its finance list)."""
+        self.db.commit()
+        out = F.create_draft(F.DraftIn(customer_id=customer.id, period_from=START, period_to=END, include=include),
+                             self.admin, self.db)
+        return out["lines"], out["warnings"]
+
+    def both(self, include=None):
+        include = include or {"hours": True, "containers": False, "operations": False}
+        return (*self.draft(self.customer, include), *self.draft(self.other, include))
+
+    def test_a_package_of_a_customer_whose_finance_list_lacks_the_site_does_not_claim_it(self):
+        theirs = self.package("aueg", customer=self.other, no="WP-B")
+        self.rate(theirs, "hour", 33.0)
+        self.other.warehouse_codes = "W2"                              # B's draft never reads W1
+        self.timesheet(date(2026, 9, 2), 8)
+        mine, warnings = self.build()
+        # was: left out here as B's (B's package site) and never billed by B's draft either
+        self.assertEqual([(l["qty"], l["unit_price"], l["price_source"]) for l in mine], [(8.0, 25.0, "warehouse_rate")])
+        self.assertFalse([w for w in warnings if "需先确认归属" in w], warnings)
+        hint = [w for w in warnings if "关联仓库" in w and "WP-B" in w]
+        self.assertEqual(len(hint), 1, warnings)
+        self.assertIn("客户 Anderer Kunde GmbH", hint[0])
+        self.assertIn("没有 W1", hint[0])
+
+    def test_with_its_own_price_the_customer_bills_it_at_the_package_price(self):
+        mine = self.package("aueg", no="WP-A")
+        self.rate(mine, "hour", 30.0)
+        self.rate(self.package("aueg", customer=self.other, no="WP-B"), "hour", 33.0)
+        self.other.warehouse_codes = ""                                # B's list is empty
+        self.timesheet(date(2026, 9, 2), 8)
+        lines, warnings = self.build()
+        self.assertEqual([(l["qty"], l["work_package_id"]) for l in lines], [(8.0, mine.id)])   # was: billed by neither
+        self.assertTrue(any("关联仓库" in w and "WP-B" in w for w in warnings), warnings)
+
+    def test_a_row_linked_to_such_a_package_warns_about_that_list(self):
+        theirs = self.package("aueg", customer=self.other, no="WP-B")
+        self.rate(theirs, "hour", 33.0)
+        self.other.warehouse_codes = "W2"
+        self.timesheet(date(2026, 9, 2), 8, theirs)
+        lines, warnings = self.build()
+        self.assertEqual(lines, [])                                    # B's work: never billed to A
+        self.assertTrue(any("关联仓库" in w and "WP-B" in w for w in warnings), warnings)
+
+    def test_a_shared_site_without_packages_bills_nobody_and_warns_both(self):
+        self.timesheet(date(2026, 9, 2), 8)
+        self.container(date(2026, 9, 2), "40HC", "unload")
+        include = {"hours": True, "containers": True, "operations": False}
+        mine, mine_warnings, theirs, their_warnings = self.both(include)
+        self.assertEqual((mine, theirs), ([], []))                     # was: 8 h + 1 container on BOTH drafts
+        for warnings in (mine_warnings, their_warnings):
+            self.assertTrue(any(w.startswith("W1 是多个客户共用的现场") and "这条工时不知道属于哪个客户，没有计入，请核对后手工加行" in w
+                                for w in warnings), warnings)
+            self.assertTrue(any("这个柜不知道属于哪个客户" in w for w in warnings), warnings)
+            self.assertFalse([w for w in warnings if "旧价格来源" in w], warnings)
+
+    def test_a_single_customer_site_without_packages_is_unchanged(self):
+        self.single_site()
+        self.timesheet(date(2026, 9, 2), 8)
+        self.container(date(2026, 9, 2), "40HC", "unload")
+        include = {"hours": True, "containers": True, "operations": False}
+        mine, mine_warnings, theirs, _ = self.both(include)
+        self.assertEqual(sorted((l["source"], l["qty"], l["unit_price"], l["price_source"]) for l in mine),
+                         [("containers", 1, 260.0, "container_price"), ("hours", 8.0, 25.0, "warehouse_rate")])
+        self.assertEqual(theirs, [])
+        self.assertFalse([w for w in mine_warnings if "共用的现场" in w], mine_warnings)
+
+    def test_the_placement_of_a_timesheet_names_the_customer_at_a_shared_site(self):
+        ended = self.package("aueg", no="WP-A")                        # A's package ended before the work date
+        ended.effective_until = date(2026, 8, 31)
+        row = self.timesheet(date(2026, 9, 2), 8)
+        row.work_assignment_id = self.assignment(ended).id
+        mine, mine_warnings, theirs, their_warnings = self.both()
+        self.assertEqual([(l["qty"], l["price_source"]) for l in mine], [(8.0, "warehouse_rate")])
+        self.assertEqual(theirs, [])                                   # was: also on B's draft
+        self.assertTrue(any("属于客户 Lager Kunde GmbH" in w for w in their_warnings), their_warnings)
+        self.assertFalse([w for w in mine_warnings if "共用的现场" in w], mine_warnings)
+
+    def test_the_client_label_of_an_operation_names_the_customer_at_a_shared_site(self):
+        op_type = self.op_type("PACK", client_rate=2.0)
+        log = self.op_log(op_type, date(2026, 9, 2), qty=10)
+        log.client = "Lager Kunde"                                     # names A only (the SLA report's name rule)
+        include = {"hours": False, "containers": False, "operations": True}
+        mine, _, theirs, their_warnings = self.both(include)
+        self.assertEqual([(l["qty"], l["unit_price"]) for l in mine], [(10.0, 2.0)])
+        self.assertEqual(theirs, [])
+        self.assertTrue(any("属于客户 Lager Kunde GmbH" in w for w in their_warnings), their_warnings)
+        log.client = "Kunde GmbH"                                      # names both: nobody's
+        mine, mine_warnings, theirs, _ = self.both(include)
+        self.assertEqual((mine, theirs), ([], []))
+        self.assertTrue(any("这条作业记录不知道属于哪个客户" in w for w in mine_warnings), mine_warnings)
+
+
+class RetiredIncrementShortfallTests(InvoicePackagePriceBase):
+    def test_the_warning_states_the_actual_shortfall(self):
+        package = self.package("dienstvertrag", no="CDW-REP-12")
+        self.rate(package, "hour", 600.0, increment=10)                # saved before 10 was refused
+        self.timesheet(date(2026, 9, 2), 0.1, package)                 # 6 Min. → 10 Min.
+        lines, warnings = self.build()
+        exact = (Decimal(10) * Decimal("600") / 60).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        billed = (Decimal(str(lines[0]["qty"])) * Decimal("600")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        self.assertEqual(exact - billed, Decimal("0.04"))
+        hint = [w for w in warnings if "每 10 分钟取整" in w]
+        self.assertEqual(len(hint), 1, warnings)
+        self.assertNotIn("可能少 1 分", hint[0])                        # was: always "可能少 1 分"
+        self.assertIn("少 0.04 €", hint[0])
+
+    def test_no_shortfall_is_stated_as_none(self):
+        package = self.package("dienstvertrag", no="CDW-REP-13")
+        self.rate(package, "hour", 95.0, increment=10)
+        self.timesheet(date(2026, 9, 2), 0.1, package)
+        _, warnings = self.build()
+        hint = [w for w in warnings if "每 10 分钟取整" in w]
+        self.assertIn("金额与按计费分钟算的一致", hint[0])
+        self.assertNotIn("可能少", hint[0])
+
+
+class QuotationExportWordingTests(unittest.TestCase):
+    """The quotation Excel's hourly line (a quotation without items) is worded by the quotation's project type."""
+
+    def hourly_label(self, project_type):
+        from openpyxl import load_workbook
+        from backend.models.quotation import Quotation
+        from backend.services.export_service import export_quotation_xlsx
+        q = Quotation(quote_no="Q-1", client_name="Kunde", project_type=project_type, status="draft", quote_hourly_rate=31.5)
+        ws = load_workbook(io.BytesIO(export_quotation_xlsx(q, [])))["Angebot"]
+        rows = [r for r in ws.iter_rows(min_row=13, values_only=True) if r[2] == "Std."]
+        self.assertEqual(len(rows), 1)
+        return rows[0][1]
+
+    def test_wording_by_project_type(self):
+        self.assertEqual(self.hourly_label("dispatch"), "Arbeitnehmerüberlassung (Stundensatz)")
+        self.assertEqual(self.hourly_label("werkvertrag"), "Werkleistung (Stundensatz)")
+        self.assertEqual(self.hourly_label("dienstvertrag"), "Serviceleistung (Stundensatz)")
+        for unknown in ("cross_docking", None, ""):
+            self.assertEqual(self.hourly_label(unknown), "Dienstleistung (Stundensatz)")
+        for project_type in ("dispatch", "werkvertrag", "dienstvertrag", "cross_docking", None):
+            self.assertNotIn("Personaldienstleistung", self.hourly_label(project_type))
+            self.assertNotIn("Stundenlohn", self.hourly_label(project_type))
 
 
 if __name__ == "__main__":

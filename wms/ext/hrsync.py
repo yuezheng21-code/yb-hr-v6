@@ -540,15 +540,24 @@ def _documents_for_ref(db: Session, tenant_id: str, ref: str) -> list[tuple[str,
     return out
 
 
-def gate_scan(db: Session, user: User, doc_ref: str) -> Optional[dict]:
-    """/api/v1/scans whose doc_ref is a WorkTask of a work package, or a document released from a work order of a work
-    package (RMA / tracking no, ASN no, VAS no, the owner's document no): the scanning worker must pass the gate."""
+# /api/v1/scans actions that record the yard (dock door, vehicle), not work on a document: their doc_ref is a container
+# or vehicle number, which may equal an owner's document number or an ASN number by chance. Every other scan action
+# (receipt, putaway, count, count_adjust, pick, pack, ship, return, transfer, exception, and any added later) is work.
+SCAN_YARD_ACTIONS = frozenset({"dock_in", "dock_out", "vehicle_checkin", "vehicle_dispatch"})
+
+
+def gate_scan(db: Session, user: User, doc_ref: str, action: str) -> Optional[dict]:
+    """/api/v1/scans whose doc_ref is a WorkTask of a work package, or (work actions only) a document released from a
+    work order of a work package (RMA / tracking no, ASN no, VAS no, the owner's document no): the scanning worker must
+    pass the gate."""
     ref = (doc_ref or "").strip()
     if user.role != "worker" or not ref:
         return None
     task = db.scalar(select(WorkTask).where(WorkTask.tenant_id == user.tenant_id, WorkTask.external_ref == ref))
     if task is not None and task_scope(task)["work_package_code"]:
         return _gate_task_as(db, user, task, user.employee_no, "scan")
+    if action in SCAN_YARD_ACTIONS:
+        return None
     for kind, obj, column in _documents_for_ref(db, user.tenant_id, ref):
         if kind == "task":
             if task_scope(obj)["work_package_code"]:
