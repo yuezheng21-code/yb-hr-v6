@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Boxes, Link2, MonitorSmartphone, Store, Settings2, Users } from 'lucide-react';
+import { Boxes, Link2, MonitorSmartphone, Store, Settings2, Users, Workflow } from 'lucide-react';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Modal } from '../components/Modal.jsx';
+import WmsOrderMappings from '../components/WmsOrderMappings.jsx';
 
 // The three WMS entrances: back office, handheld, client portal.
 const TARGETS = { console: ['后台', Boxes], pda: ['PDA', MonitorSmartphone], oms: ['客户门户', Store] };
@@ -13,6 +14,8 @@ const EMPTY = { name: '', warehouse_code: '', base_url: 'https://', tenant_slug:
 export default function WmsLinks({ token, user }) {
   const toast = useToast();
   const isAdmin = user?.role === 'admin';
+  const canMap = isAdmin || user?.role === 'operations_director'; // 工单映射 editors (backend MAPPING_ROLES)
+  const [mapFor, setMapFor] = useState(null); // the instance whose 工单映射 is open
   const [list, setList] = useState(null);
   const [form, setForm] = useState(null);
   const [people, setPeople] = useState(null);
@@ -86,7 +89,11 @@ export default function WmsLinks({ token, user }) {
           <section key={inst.id} className={`wl-card${inst.active ? '' : ' off'}`}>
             <div className="wl-h">
               <div><b>{inst.name}</b><span className="tm">{inst.warehouse_code || '全部仓库'}{inst.my_role ? ` · ${ROLE_LABEL[inst.my_role]}` : ''}{inst.active ? '' : ' · 已停用'}</span></div>
+              {canMap && !isAdmin && <div className="wl-tools">
+                <button className="mz-btn mz-btn-s" title="工单映射：仓库方单据 → 工作包（下发给这个 WMS）" onClick={() => setMapFor(inst)}><Workflow size={14} /> 工单映射</button>
+              </div>}
               {isAdmin && <div className="wl-tools">
+                <button className="mz-btn mz-btn-s" title="工单映射：仓库方单据 → 工作包（下发给这个 WMS）" onClick={() => setMapFor(inst)}><Workflow size={14} /> 工单映射</button>
                 <button className="mz-btn mz-btn-s" title="生成对接码：让这个 WMS 一键连上本系统" onClick={() => genPair(inst)}><Link2 size={14} /> 生成对接码</button>
                 <button className="mz-btn mz-btn-s" title="谁能进入" onClick={() => openPeople(inst)}><Users size={14} /></button>
                 <button className="mz-btn mz-btn-s" title="设置" onClick={() => setForm({ ...EMPTY, ...inst, warehouse_code: inst.warehouse_code || '', notes: inst.notes || '', secret: '' })}><Settings2 size={14} /></button>
@@ -137,6 +144,8 @@ export default function WmsLinks({ token, user }) {
           <div className="mz-hint" style={{ color: 'var(--warn)' }}>注意：生成新码会让旧的密钥失效（WMS 那边要重新粘贴）。</div>
         </div>
       </Modal>}
+
+      {mapFor && <WmsOrderMappings inst={mapFor} token={token} onClose={() => setMapFor(null)} />}
 
       {people && <Modal wide title={`谁能进入 · ${people.inst.name}`} onClose={() => setPeople(null)}>
         <table className="ws-t" style={{ width: '100%' }}>

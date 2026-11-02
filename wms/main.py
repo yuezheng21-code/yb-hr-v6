@@ -1084,13 +1084,21 @@ async def flush_outbox_once() -> None:
                 continue
             try:
                 api_key = decrypt_key(tenant.erp_key_ciphertext)
+                # what HR gets for this row (ext.hrjobs.hr_work_event): a stock leg of a VAS order is not work and is
+                # skipped; its work event is one per completion with the real quantity (6.2 #11)
+                from ext.hrjobs import hr_work_event
+                work = hr_work_event(op)
+                if work is None:
+                    item.state, item.last_error = "skipped", "库存流水（增值服务出 / 入库的一条腿），不是作业事件：按完成事件计件"
+                    db.commit()
+                    continue
                 # Strict work-scope allowlist: never export customer, cargo, bin, shipment,
                 # order, or free-text note fields from a partner WMS into the ERP.
                 data = {"records": [{"external_ref": f"wms:{tenant.erp_warehouse_code}:{op.id}",
                     "emp_no": op.employee_no, "operator": op.employee_no or op.actor_id,
-                    "work_date": op.occurred_at.date().isoformat(), "op": op.action,
-                    "qty": op.quantity if op.action == "count_adjust" else abs(op.quantity), "error_qty": op.error_qty, "hours": 0,
-                    "warehouse_code": tenant.erp_warehouse_code}]}
+                    "work_date": op.occurred_at.date().isoformat(), "op": work["op"],
+                    "qty": work["qty"], "error_qty": op.error_qty, "hours": 0,
+                    "warehouse_code": tenant.erp_warehouse_code, **({"work_ref": work["work_ref"]} if work.get("work_ref") else {})}]}
                 async with httpx.AsyncClient(timeout=15) as client:
                     response = await client.post(ingest_url, json=data, headers={"X-API-Key": api_key})
                 if response.status_code < 300:
@@ -1357,6 +1365,15 @@ def bulk_module_headers(module_code: str) -> list[str]:
     return BULK_COMMON_FIELDS + BULK_MODULES[module_code]["fields"]
 
 
+# assigned_employee_no is optional in an import file: only aueg (Rental 579) work packages may name our workers
+# (ext/workorders.py · bulk_assignee_policy); Werkvertrag / Dienstvertrag templates do not offer the column.
+BULK_OPTIONAL_FIELDS = {"assigned_employee_no"}
+
+
+def bulk_template_headers(module_code: str, aueg: bool = False) -> list[str]:
+    return [h for h in bulk_module_headers(module_code) if aueg or h not in BULK_OPTIONAL_FIELDS]
+
+
 CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
@@ -1394,17 +1411,20 @@ def bulk_job_dict(job: BulkImportJob) -> dict[str, Any]:
 @app.get("/api/v1/bulk/modules")
 def list_bulk_modules(user: User = Depends(require_roles("admin"))):
     return [{"code": code, "department": spec["department"], "title": spec["title"],
-        "kind": spec["kind"], "headers": bulk_module_headers(code),
+        "kind": spec["kind"], "headers": bulk_template_headers(code),
+        "optional": sorted(BULK_OPTIONAL_FIELDS),
         "required": ["work_ref", "client_code", *spec["required"]],
         "exports": [{"dataset": dataset, "title": title} for dataset, title in BULK_DATA_EXPORTS.get(code, [])]}
         for code, spec in BULK_MODULES.items()]
 
 
 @app.get("/api/v1/bulk/templates/{module_code}.csv")
-def download_bulk_template(module_code: str, user: User = Depends(require_roles("admin"))):
+def download_bulk_template(module_code: str, aueg: bool = False, user: User = Depends(require_roles("admin"))):
+    """Template for the warehouse owner. Without ?aueg=1 (派遣 work packages only) there is no named-worker column."""
     if module_code not in BULK_MODULES:
         raise HTTPException(404, "Bulk module was not found")
-    return bulk_csv_response([], bulk_module_headers(module_code), f"{module_code}_template.csv")
+    return bulk_csv_response([], bulk_template_headers(module_code, aueg),
+                             f"{module_code}_template{'_aueg' if aueg else ''}.csv")
 
 
 @app.get("/api/v1/bulk/exports/{module_code}.csv")
@@ -1560,7 +1580,7 @@ def preview_bulk_import(body: BulkImportPreviewIn, user: User = Depends(require_
         required_headers = bulk_module_headers(module_code)
         if len(headers) != len(set(headers)):
             raise ValueError("CSV has duplicate column names")
-        missing = sorted(set(required_headers) - set(headers))
+        missing = sorted(set(required_headers) - set(headers) - BULK_OPTIONAL_FIELDS)
         allowed_output = set(BULK_OUTPUT_FIELDS) | {"import_result"}
         unexpected = sorted(set(headers) - set(required_headers) - allowed_output)
         if missing or unexpected:
@@ -1586,7 +1606,19 @@ def preview_bulk_import(body: BulkImportPreviewIn, user: User = Depends(require_
         existing_refs.update(db.scalars(select(WorkTask.external_ref).where(
             WorkTask.tenant_id == user.tenant_id,
             WorkTask.external_ref.in_(all_refs[offset:offset + 500]))).all())
-    employee_nos = {row.get("assigned_employee_no", "") for row in parsed_rows if row.get("assigned_employee_no", "")}
+    # AÜG rule: a named worker is kept only on aueg work packages; otherwise it is ignored (logged at commit)
+    from ext.workorders import bulk_assignee_policy
+    policies: dict[str, dict[str, Any]] = {}
+    for row in parsed_rows:
+        if row.get("client_code", "") not in policies:
+            policies[row.get("client_code", "")] = bulk_assignee_policy(db, user.tenant_id, module_code, row.get("client_code", ""))
+    ignored_assignees: dict[int, str] = {}
+    for row_num, row in enumerate(parsed_rows, start=2):
+        policy = policies.get(row.get("client_code", ""))
+        if row.get("assigned_employee_no", "") and not (policy and policy["allowed"]):
+            ignored_assignees[row_num] = policy["delivery_model"] if policy else ""
+    employee_nos = {row.get("assigned_employee_no", "") for row_num, row in enumerate(parsed_rows, start=2)
+                    if row.get("assigned_employee_no", "") and row_num not in ignored_assignees}
     active_employees = set()
     if employee_nos:
         active_employees.update(db.scalars(select(User.employee_no).where(
@@ -1624,9 +1656,13 @@ def preview_bulk_import(body: BulkImportPreviewIn, user: User = Depends(require_
             priority = 50
             problems.append("priority must be an integer")
         employee_no = row.get("assigned_employee_no", "")
-        if len(employee_no) > 80:
+        notes_out = []
+        if row_num in ignored_assignees:
+            notes_out.append("assigned_employee_no ignored: only aueg (派遣) work packages may name a worker; "
+                             "the task stays unassigned (logged)")
+        elif len(employee_no) > 80:
             problems.append("assigned_employee_no exceeds 80 characters")
-        if employee_no and employee_no not in active_employees:
+        elif employee_no and employee_no not in active_employees:
             problems.append("assigned_employee_no is not an active worker in this warehouse")
         for field in integer_fields & set(BULK_MODULES[module_code]["fields"]):
             value = row.get(field, "")
@@ -1658,11 +1694,17 @@ def preview_bulk_import(body: BulkImportPreviewIn, user: User = Depends(require_
             if len(value) > 1000:
                 problems.append(f"{field} exceeds 1,000 characters")
         result = {"row": row_num, "work_ref": work_ref,
-            "result": "rejected" if problems else "ready", "message": "; ".join(problems), "source": row}
+            "result": "rejected" if problems else "ready", "message": "; ".join(problems or notes_out), "source": row}
         row_results.append(result)
         if not problems:
             normalized = dict(row)
             normalized["priority"] = str(priority)
+            policy = policies.get(row.get("client_code", "")) or {}
+            normalized["_work_package"] = {k: policy.get(k) for k in ("work_package_code", "operation_code", "delivery_model")} \
+                if policy.get("work_package_code") else None
+            if row_num in ignored_assignees:
+                normalized["_ignored_assignee"] = employee_no
+                normalized["assigned_employee_no"] = ""
             valid_rows.append(normalized)
 
     job = BulkImportJob(tenant_id=user.tenant_id, module_code=module_code,
@@ -1683,7 +1725,7 @@ def commit_bulk_import(job_id: str, body: BulkImportCommitIn,
         raise HTTPException(422, "Explicit confirmation is required to create the work tasks")
     job = db.scalar(select(BulkImportJob).where(
         BulkImportJob.id == job_id, BulkImportJob.tenant_id == user.tenant_id).with_for_update())
-    if not job:
+    if not job or job.module_code not in BULK_MODULES:  # work-order file imports (wo:…) have their own endpoints
         raise HTTPException(404, "Bulk import job not found")
     if job.status != "previewed":
         raise HTTPException(409, "This import job has already been committed")
@@ -1692,17 +1734,33 @@ def commit_bulk_import(job_id: str, body: BulkImportCommitIn,
         raise HTTPException(409, "There are no valid rows to import")
     spec = BULK_MODULES[job.module_code]
     result_by_ref = {x["work_ref"]: x for x in json.loads(job.row_results_json or "[]") if x["result"] == "ready"}
+    from ext.workorders import bulk_assignee_policy, log_assignee_ignored
     for row in rows:
         due_at = _parse_bulk_datetime(row["due_at"]) if row.get("due_at") else None
+        assignee, ignored = row.get("assigned_employee_no", ""), row.get("_ignored_assignee", "")
+        package = row.get("_work_package") or {}
+        if assignee:  # re-check at commit: the mapping may have changed since the preview
+            policy = bulk_assignee_policy(db, user.tenant_id, job.module_code, row["client_code"])
+            if not policy["allowed"]:
+                assignee, ignored, package = "", assignee, ({k: policy[k] for k in ("work_package_code", "operation_code", "delivery_model")}
+                                                            if policy["work_package_code"] else package)
+        if ignored:
+            log_assignee_ignored(db, user.tenant_id, row["work_ref"], ignored, package.get("delivery_model") or "",
+                                 actor_id=user.id, source=f"批量导入 {job.module_code} · {job.file_name}")
         payload = {"department_code": job.module_code, "department": spec["department"],
             "work_type": spec["title"],
             "custom_fields": {field: row.get(field, "") for field in spec["fields"]},
             "notes": row.get("notes", ""),
             "import_job_id": job.id, "source_file": job.file_name,
             "source_row": result_by_ref.get(row["work_ref"], {}).get("row")}
+        if package.get("work_package_code"):
+            payload.update(work_package_code=package["work_package_code"], operation_code=package.get("operation_code"),
+                           delivery_model=package.get("delivery_model"))
+        if ignored:
+            payload["assignee_ignored"] = True
         db.add(WorkTask(tenant_id=user.tenant_id, external_ref=row["work_ref"],
             client_code=row["client_code"], kind=spec["kind"], priority=int(row["priority"]),
-            assigned_employee_no=row.get("assigned_employee_no", ""),
+            assigned_employee_no=assignee,
             payload=json.dumps(payload, ensure_ascii=False), due_at=due_at, status="released"))
     job.status = "committed"
     job.committed_at = utcnow()
@@ -1720,7 +1778,7 @@ def export_bulk_import_errors(job_id: str, user: User = Depends(require_roles("a
                               db: Session = Depends(db_session)):
     job = db.scalar(select(BulkImportJob).where(
         BulkImportJob.id == job_id, BulkImportJob.tenant_id == user.tenant_id))
-    if not job:
+    if not job or job.module_code not in BULK_MODULES:  # work-order imports: /api/v2/work-orders/imports/{id}/errors.csv
         raise HTTPException(404, "Bulk import job not found")
     failed = [x for x in json.loads(job.row_results_json or "[]") if x["result"] == "rejected"]
     headers = bulk_module_headers(job.module_code) + ["import_result"]
@@ -1800,6 +1858,9 @@ def transition_task(task_id: str, body: TaskTransitionIn,
     # Cancelling work and resuming a task from exception are supervisor (admin) decisions.
     if user.role != "admin" and (body.status == "cancelled" or task.status == "exception"):
         raise HTTPException(403, "Only a warehouse administrator can cancel a task or resume it from exception")
+    if body.status in ("accepted", "in_progress"):
+        from ext.hrsync import gate_task  # P0-4 WMS 侧资质门禁: tasks of a work package only (403 + logged when refused)
+        gate_task(db, user, task, body.status)
     if body.status == "accepted" and user.role == "worker":
         task.assigned_employee_no = user.employee_no
     task.status = body.status
@@ -1822,6 +1883,9 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
     prior = db.scalar(select(Operation).where(Operation.tenant_id == user.tenant_id, Operation.external_ref == body.event_id))
     if prior:
         return {"id": prior.id, "duplicate": True, "inventory_delta": 0}
+    if body.doc_ref.strip():
+        from ext.hrsync import gate_scan  # P0-4: a scan on a work-package task passes the qualification gate first
+        gate_scan(db, user, body.doc_ref)
     if body.quantity < 0 and body.action not in {"count_adjust"}:
         raise HTTPException(422, "Use count adjustment for negative quantity")
     if body.action in {"receipt", "return", "ship", "count_adjust"} and body.quantity == 0:

@@ -328,7 +328,36 @@ OPERATION_TYPES = [
     {"code": "CNT_LLKW", "name": "装货 LKW",  "name_de": "Beladung LKW",   "category": "container", "unit": "柜", "standard_uph": 0.25},
     {"code": "PROJ",  "name": "项目作业(计时)", "name_de": "Projektarbeit", "category": "project", "unit": "小时", "standard_uph": 0,
      "keywords": "项目,project,projekt"},
+    # ── Codes our WMS sends (docs/WMS作业中枢与仓库方系统对接方案.md 6.2 #12, P0-6). Matched by exact code only (no
+    # keywords: they must never capture file imports of other systems); rates 0 until HR / finance set them.
+    # Job types (/work-jobs/ingest op_code): the dispatch gate checks the skill requirements set on them.
+    {"code": "WMS_RECEIVE",   "name": "收货（WMS 任务）",     "name_de": "Wareneingang (WMS)",      "category": "inbound",   "unit": "件"},
+    {"code": "WMS_UNLOAD",    "name": "卸柜收货（WMS 任务）", "name_de": "Containerentladung (WMS)", "category": "inbound",   "unit": "件"},
+    {"code": "WMS_TRANSLOAD", "name": "快拆卸柜（WMS 任务）", "name_de": "Transload (WMS)",          "category": "container", "unit": "托"},
+    {"code": "WMS_PICK",      "name": "波次拣货（WMS 任务）", "name_de": "Wellenkommissionierung (WMS)", "category": "picking", "unit": "件"},
+    {"code": "WMS_RETURN",    "name": "退货收货 / 鉴定（WMS 任务）", "name_de": "Retourenprüfung (WMS)", "category": "returns", "unit": "件"},
+    {"code": "WMS_VAS",       "name": "增值服务（WMS 任务）", "name_de": "Value-Added-Service (WMS)", "category": "other",    "unit": "件"},
+    {"code": "WMS_TASK",      "name": "仓内作业指令（WMS 任务）", "name_de": "Lagerauftrag (WMS)",   "category": "other",     "unit": "件"},
+    # Work events of a value-added service (/ops/ingest op = vas_<service>, one per completion with the real quantity,
+    # 6.2 #11). Relabel (vas_relabel) keeps matching LABEL through its keyword.
+    {"code": "VAS_KITTING",    "name": "组套",     "name_de": "Kitting",          "category": "other",   "unit": "套"},
+    {"code": "VAS_DEKITTING",  "name": "拆套",     "name_de": "De-Kitting",       "category": "other",   "unit": "套"},
+    {"code": "VAS_PHOTO",      "name": "拍照（增值）", "name_de": "Fotoservice",  "category": "other",   "unit": "件"},
+    {"code": "VAS_INSPECTION", "name": "质检（增值）", "name_de": "Qualitätsprüfung", "category": "other", "unit": "件"},
+    {"code": "VAS_REPACK",     "name": "重新包装", "name_de": "Umverpackung",     "category": "packing", "unit": "件"},
 ]
+
+
+def seed_operation_types(db: Session) -> int:
+    """Create the default operation types (incl. the WMS codes) once, by code; an existing row — HR's edits of rates,
+    names, keywords — is never overwritten. Returns how many were added."""
+    added = 0
+    for t in OPERATION_TYPES:
+        if db.scalar(select(OperationType).where(OperationType.code == t["code"])) is None:
+            db.add(OperationType(**t))
+            added += 1
+    db.flush()
+    return added
 
 
 def run_seed(db: Session) -> None:
@@ -479,9 +508,7 @@ def run_seed(db: Session) -> None:
         _create_employee_account(db, emp)
 
     # ── Operation types ─────────────────────────────────────────────────────
-    for t in OPERATION_TYPES:
-        if db.scalar(select(OperationType).where(OperationType.code == t["code"])) is None:
-            db.add(OperationType(**t))
+    seed_operation_types(db)
 
     # ── HR defaults (create once; HR-owned edits are never overwritten) ──
     for grade in POSITION_GRADE_SEED:

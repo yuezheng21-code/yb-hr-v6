@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint, false
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.database import Base
@@ -36,6 +36,14 @@ class WorkJob(Base):
     # 更正) never moves. Nullable with a default: a database whose column came from create_all of b2b9083 (NOT NULL, no
     # default) and one where the migration added it (DEFAULT 0 / FALSE) both take inserts; None reads as False.
     package_auto: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=False, server_default=false())
+    # P0-3 the SOP revision frozen on the job (immutable sop_revisions row): set once — from the source's work order
+    # (WMS payload sop_revision, checked against HR's revision) or, without one, the current revision of the SOP bound to
+    # the job's package / operation type when the job is created. sop_ref keeps the reference as JSON text
+    # {id, code, no, sha256, source: 'wms' | 'hr', matched}; a reference HR cannot match keeps sop_revision_id NULL.
+    sop_revision_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("sop_revisions.id"), nullable=True)
+    sop_ref: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # what ingest could not take over (unknown work package / operation code, SOP mismatch …): shown in 现场派工
+    ingest_note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     # manual = created by the site manager; wms = our WMS; client = a client's system
     source: Mapped[str] = mapped_column(String(20), nullable=False, default="manual")
     external_ref: Mapped[Optional[str]] = mapped_column(String(120))

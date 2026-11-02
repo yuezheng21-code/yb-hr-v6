@@ -69,10 +69,15 @@ def _migrate_schema() -> None:
                 "users": [("email", "VARCHAR(254)")],
                 "overtime_monthly_rules": [("settlement", "VARCHAR(20) NOT NULL DEFAULT 'points'")],
                 "clock_events": [("clock_method", "VARCHAR(10)"), ("recorded_by", "VARCHAR(100)")],
-                "work_jobs": [("work_package_id", "INTEGER"), ("package_auto", "BOOLEAN DEFAULT 0")],
+                "work_jobs": [("work_package_id", "INTEGER"), ("package_auto", "BOOLEAN DEFAULT 0"),
+                              ("sop_revision_id", "INTEGER"), ("sop_ref", "TEXT"), ("ingest_note", "VARCHAR(500)")],
                 "live_issues": [("employee_id", "INTEGER")],
+                # P0-5 immutable SOP revisions: SOP code, acknowledgement per revision, paper acknowledgements
+                "sop_documents": [("code", "VARCHAR(40)")],
+                "sop_acks": [("revision_id", "INTEGER"), ("method", "VARCHAR(10) DEFAULT 'self'"), ("recorded_by", "VARCHAR(100)"),
+                             ("evidence_file_id", "INTEGER")],
                 "admin_workflow_requests": [("handlers_json", "TEXT DEFAULT '[]'")],
-                "wms_instances": [("ingest_source_id", "INTEGER")],
+                "wms_instances": [("ingest_source_id", "INTEGER"), ("downlink_pulled_at", "TIMESTAMP"), ("downlink_version", "VARCHAR(40)")],
                 "admin_managed_assets": [("owner_entity_id", "INTEGER"), ("user_entity_id", "INTEGER"), ("intercompany_rent_monthly", "FLOAT")],
                 "inbound_mails": [("finance_document_id", "INTEGER")],
                 "employee_contracts": [("training_occupation", "VARCHAR(120)"), ("training_months", "INTEGER"), ("entry_year", "INTEGER"),
@@ -90,6 +95,8 @@ def _migrate_schema() -> None:
                 "work_packages": [("sla_on_time_target", "FLOAT"), ("sla_error_target", "FLOAT"), ("min_monthly_volume", "NUMERIC(12,2)"),
                                   ("min_volume_unit", "VARCHAR(20)"), ("cancel_notice_days", "INTEGER"), ("cancel_fee_pct", "FLOAT"),
                                   ("sla_targets_json", "TEXT")],
+                # P0-7 计费取整（分钟） of an hourly price version (invoice lines round each row up to it)
+                "work_package_rates": [("billing_increment_minutes", "INTEGER")],
                 "employees": [("badge_code", "VARCHAR(24)"), ("badge_issued_at", "TIMESTAMP"), ("badge_seq", "INTEGER"),
                               ("pay_type", "VARCHAR(10) DEFAULT 'hourly'"), ("monthly_salary", "FLOAT"),
                               ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER"), ("entity_id", "INTEGER")],
@@ -266,6 +273,27 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "mail_accounts", "imap_enabled", "BOOLEAN DEFAULT FALSE")
         _add_column_if_missing(conn, "mail_accounts", "imap_last_uid", "INTEGER")
         _add_column_if_missing(conn, "mail_accounts", "imap_uidvalidity", "INTEGER")
+        # P0-3 work_jobs.sop_revision_id / sop_ref — the SOP revision frozen on the job; ingest_note — what WMS ingest could
+        # not take over (unknown work package / operation code, SOP reference HR cannot match)
+        _add_column_if_missing(conn, "work_jobs", "sop_revision_id", "INTEGER")
+        _add_column_if_missing(conn, "work_jobs", "sop_ref", "TEXT")
+        _add_column_if_missing(conn, "work_jobs", "ingest_note", "VARCHAR(500)")
+        # P0-8 下发通道: when the client-warehouse WMS last pulled /api/v1/wms/downlink and which snapshot version it got
+        _add_column_if_missing(conn, "wms_instances", "downlink_pulled_at", "TIMESTAMP")
+        _add_column_if_missing(conn, "wms_instances", "downlink_version", "VARCHAR(40)")
+        # P0-7 计费取整（分钟） of an hourly price version (invoice lines round each timesheet row / job up to it)
+        _add_column_if_missing(conn, "work_package_rates", "billing_increment_minutes", "INTEGER")
+        # P0-5 immutable SOP revisions: sop_documents.code (frozen with the revision on jobs), sop_acks per revision
+        # (revision_id) and paper acknowledgements of workers without an account (method / recorded_by / signed sheet;
+        # user_id NULL — the old NOT NULL is relaxed, idempotent)
+        _add_column_if_missing(conn, "sop_documents", "code", "VARCHAR(40)")
+        _add_column_if_missing(conn, "sop_acks", "revision_id", "INTEGER")
+        _add_column_if_missing(conn, "sop_acks", "method", "VARCHAR(10) DEFAULT 'self'")
+        _add_column_if_missing(conn, "sop_acks", "recorded_by", "VARCHAR(100)")
+        _add_column_if_missing(conn, "sop_acks", "evidence_file_id", "INTEGER")
+        if conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_name = 'sop_acks' "
+                             "AND column_name = 'user_id' AND is_nullable = 'NO'")).fetchone():
+            conn.execute(text("ALTER TABLE sop_acks ALTER COLUMN user_id DROP NOT NULL"))
         # employer per employment contract (Arbeitgeber of the contract) and per payslip (one payslip per month, employee and
         # employer); backfilled from employees.entity_id in init_db (_backfill_employers), unique index there as well
         _add_column_if_missing(conn, "employee_contracts", "employer_entity_id", "INTEGER")

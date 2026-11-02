@@ -50,6 +50,21 @@ FIELD_ALIASES: dict[str, list[str]] = {
     "ref_no": ["ref_no", "order_no", "单号", "订单号", "出库单号", "入库单号", "波次号", "拣货单号", "柜号",
                "container_no", "项目号", "Auftrag"],
     "notes": ["notes", "remark", "备注", "Bemerkung"],
+    # one unit of work shared by several events (our WMS: one value-added-service completion step): the
+    # idempotency key, so the same work is never recorded twice
+    "work_ref": ["work_ref", "work_reference", "作业引用"],
+}
+
+# Our WMS used to send both stock-flow halves of one value-added service as work events: an out leg (−) and an in
+# leg (+), the outbox taking absolute values. Relabel was then counted twice ('label' matches LABEL in both legs) and
+# kitting / de-kitting legs matched nothing (docs/WMS作业中枢与仓库方系统对接方案.md 6.2 #11). The WMS now sends one
+# event per completion (vas_<service>, the real quantity, a shared work_ref); events of older WMS versions are read
+# here: only the leg that equals the work done counts — relabelled units, kits built, kits taken apart — as the
+# single event; the other leg is a stock movement and is not recorded.
+VAS_STOCK_LEGS: dict[str, Optional[str]] = {
+    "vas_relabel_out": None, "vas_relabel_in": "vas_relabel",
+    "vas_kitting_out": None, "vas_kitting_in": "vas_kitting",
+    "vas_dekitting_out": "vas_dekitting", "vas_dekitting_in": None,
 }
 
 # ── 系统预设（追加的列名同义词） ─────────────────────────────────────────
@@ -204,6 +219,7 @@ def normalize_record(raw: dict, header_map: dict[str, str]) -> dict:
         "client": str(g("client")).strip() if g("client") not in (None, "") else None,
         "ref_no": str(g("ref_no")).strip()[:60] if g("ref_no") not in (None, "") else None,
         "notes": str(g("notes")).strip() if g("notes") not in (None, "") else None,
+        "work_ref": str(g("work_ref")).strip()[:200] if g("work_ref") not in (None, "") else None,
     }
     if ts and not rec["start_time"] and not rec["end_time"] and " " in str(g("timestamp") or ""):
         rec["end_time"] = ts.strftime("%H:%M")
@@ -477,11 +493,18 @@ def ingest_records(
     allowed_ids = set(allowed_employee_ids) if allowed_employee_ids is not None else None
 
     created, duplicates, unmatched, errors, preview = 0, 0, 0, [], []
+    stock_legs = 0
     created_logs: list[OperationLog] = []
     seen_refs: set = set()
     next_no: Optional[str] = None
     for idx, raw in enumerate(records, start=1):
         rec = normalize_record(raw, header_map)
+        leg = (rec["op"] or "").strip().lower()
+        if leg in VAS_STOCK_LEGS:  # an older WMS: one value-added service as two stock legs (6.2 #11)
+            if VAS_STOCK_LEGS[leg] is None:
+                stock_legs += 1
+                continue
+            rec["op"] = VAS_STOCK_LEGS[leg]
         wd = rec["work_date"] or default_date
         if wd is None:
             errors.append({"row": idx, "error": "缺少日期"})
@@ -495,8 +518,9 @@ def ingest_records(
             # File imports from different warehouses often reuse the same WMS line numbers:
             # qualify the key with the row's warehouse so they do not swallow each other.
             namespace = f"{system}:{record_warehouse or '-'}"
-        ext = build_external_reference(namespace or system, rec["external_ref"])
-        legacy_ext = f"{system}:{str(rec['external_ref']).strip()}" if namespace and rec["external_ref"] else None
+        # a shared work reference is the idempotency key: two events of the same unit of work count once
+        ext = build_external_reference(namespace or system, f"work:{rec['work_ref']}" if rec.get("work_ref") else rec["external_ref"])
+        legacy_ext = f"{system}:{str(rec['external_ref']).strip()}" if namespace and rec["external_ref"] and not rec.get("work_ref") else None
         if ext:
             # Must match the unique constraint uq_oplog_source_ref (source, external_ref) exactly.
             # Legacy (un-namespaced) keys only count as duplicates for the same warehouse.
@@ -579,6 +603,8 @@ def ingest_records(
         "would_create": created if dry_run else None,
         "duplicates": duplicates,
         "unmatched": unmatched,
+        # stock-flow legs of a value-added service sent by an older WMS: a stock movement, not work (not recorded)
+        "stock_legs_ignored": stock_legs,
         "errors": errors[:100],
         "header_map": header_map,
         "preview": preview if dry_run else None,

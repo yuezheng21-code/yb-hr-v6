@@ -14,6 +14,7 @@ const GROUP_LABELS = {
 };
 const GRADE_COLORS = { A: 'var(--gn)', B: 'var(--ac2)', C: 'var(--og)', D: 'var(--rd)', '-': 'var(--tx3)' };
 const HOURS_SOURCE = { log: '记录工时', timesheet: '工时单', clock: '打卡', none: '无工时' };
+const CHARGEBACK_GROUPS = ['supplier', 'client', 'warehouse', 'date'];  // backend/services/performance.py CHARGEBACK_GROUPS
 
 function effColor(v) {
   if (v == null) return 'var(--tx3)';
@@ -54,10 +55,13 @@ export default function Performance({ token, user }) {
     { label: 'UPH', value: 'uph', type: 'num' }, { label: '效率%', value: 'efficiency', type: 'pct' }, { label: '差错率%', value: 'error_rate', type: 'pct' },
     { label: '质量分', value: 'quality_score', type: 'num' }, { label: '综合分', value: 'score', type: 'num' }, { label: '等级', value: 'grade' },
     { label: '计件€', value: 'piece_amount', type: 'money', sum: true }, { label: '客户€', value: 'client_amount', type: 'money', sum: true },
-    { label: '扣款€', value: 'deductions', type: 'money', sum: true },
+    { label: '客户扣款（公司承担）€', value: 'customer_chargebacks', type: 'money', sum: true },
   ];
 
-  const visibleColumns = canViewMoney ? PCOLS : PCOLS.filter(col => !['piece_amount', 'client_amount', 'deductions'].includes(col.value));
+  // 客户扣款（公司承担）: what customers charged the company — never shown per employee and never deducted from pay
+  const showChargebacks = CHARGEBACK_GROUPS.includes(f.group_by);
+  const visibleColumns = (canViewMoney ? PCOLS : PCOLS.filter(col => !['piece_amount', 'client_amount', 'customer_chargebacks'].includes(col.value)))
+    .filter(col => showChargebacks || col.value !== 'customer_chargebacks');
 
   const qs = (extra = {}) => {
     const p = new URLSearchParams();
@@ -158,7 +162,7 @@ export default function Performance({ token, user }) {
               {g === 'employee' && <th>供应商</th>}
               {g !== 'employee' && g !== 'date' && <th>人数</th>}
               <th>天数</th><th>产量</th><th>工时</th><th>UPH</th><th>效率</th><th>差错率</th>
-              <th>质量分</th><th>综合分</th><th>等级</th>{canViewMoney && <><th>计件€</th><th>客户€</th><th>扣款€</th></>}
+              <th>质量分</th><th>综合分</th><th>等级</th>{canViewMoney && <><th>计件€</th><th>客户€</th>{showChargebacks && <th title="客户向公司收的罚款 / 扣款，由公司承担，不扣员工工资">客户扣款（公司承担）€</th>}</>}
               {g !== 'op_type' && <th>作业构成</th>}
             </tr></thead>
             <tbody>{rows.map(r => (
@@ -180,7 +184,7 @@ export default function Performance({ token, user }) {
                 {canViewMoney && <>
                   <td className="mn">{r.piece_amount ? `€${r.piece_amount}` : '—'}</td>
                   <td className="mn">{r.client_amount ? `€${r.client_amount}` : '—'}</td>
-                  <td className="mn" style={{ color: r.deductions ? 'var(--rd)' : undefined }}>{r.deductions ? `€${r.deductions}` : '—'}</td>
+                  {showChargebacks && <td className="mn">{r.customer_chargebacks ? `€${r.customer_chargebacks}` : '—'}</td>}
                 </>}
                 {g !== 'op_type' && <td className="tm" style={{ fontSize: 10, maxWidth: 220 }}>
                   {Object.entries(r.ops).map(([k, v]) => `${k} ${v}`).join(' · ')}

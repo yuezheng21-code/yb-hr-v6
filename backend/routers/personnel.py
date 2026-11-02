@@ -1747,28 +1747,63 @@ def _sop_visible_to(s: SopDocument, user: User) -> bool:
     return isinstance(roles, list) and user.role in roles
 
 
+def _sop_published(db: Session, s: SopDocument, rev) -> dict:
+    """What readers see: the current published revision (P0-5), never the working copy."""
+    from types import SimpleNamespace
+    from backend.services.sop_revisions import revision_media
+    body = _sop_body(SimpleNamespace(content=rev.content))
+    media = [{**m, "sop_id": s.id, "file": blob_meta(db.get(FileBlob, m.get("file_id"))) if m.get("file_id") else None}
+             for m in revision_media(rev)]
+    return {"title": rev.title, "category": rev.category, "language": rev.language, "warehouse_code": rev.warehouse_code,
+            "description": rev.description, "content": rev.content, "file_id": rev.file_id, "version": rev.version_label,
+            "code": rev.sop_code, "file": blob_meta(db.get(FileBlob, rev.file_id)) if rev.file_id else None, "media": media,
+            "audience_roles": body.get("audience_roles", []), "steps": body.get("steps", []),
+            "flowchart": body.get("flowchart", []), "intro": body.get("intro", "")}
+
+
+def _sop_draft(db: Session, s: SopDocument) -> dict:
+    body = _sop_body(s)
+    media = [{**_row(item), "file": blob_meta(db.get(FileBlob, item.file_id))}
+             for item in db.scalars(select(SopMedia).where(SopMedia.sop_id == s.id).order_by(SopMedia.created_at)).all()]
+    return {"title": s.title, "category": s.category, "language": s.language, "warehouse_code": s.warehouse_code,
+            "description": s.description, "content": s.content, "file_id": s.file_id, "code": s.code, "required": s.required,
+            "is_active": s.is_active, "file": blob_meta(db.get(FileBlob, s.file_id)) if s.file_id else None, "media": media,
+            "audience_roles": body.get("audience_roles", []), "steps": body.get("steps", []),
+            "flowchart": body.get("flowchart", []), "intro": body.get("intro", "")}
+
+
 @router.get("/sop")
 def list_sop(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """SOPs as published (current immutable revision). Editors also get the working copy (draft), whether it has
+    unpublished changes, the revision count and how many people acknowledged the revision that counts."""
+    from types import SimpleNamespace
+    from backend.services import sop_revisions as sr
     _sop_reader(user)
+    if sr.backfill_legacy(db):
+        db.commit()
+    editor = user.role in SOP_EDIT_ROLES
     stmt = select(SopDocument).order_by(SopDocument.required.desc(), SopDocument.category, SopDocument.title)
-    if user.role not in SOP_EDIT_ROLES:
+    if not editor:
         stmt = stmt.where(SopDocument.is_active == True)  # noqa: E712
-    sops = [s for s in db.scalars(stmt).all() if _sop_visible_to(s, user)]
-    mine = {(a.sop_id, a.version) for a in db.scalars(select(SopAck).where(SopAck.user_id == user.id)).all()}
-    # 只统计当前版本的确认人数（SOP 更新版本后需重新学习）
-    counts = {(sid, ver): n for sid, ver, n in db.execute(
-        select(SopAck.sop_id, SopAck.version, func.count(SopAck.id)).group_by(SopAck.sop_id, SopAck.version)).all()}
+    me = db.scalar(select(Employee).where(Employee.user_id == user.id))
+    rows = []
+    for s in db.scalars(stmt).all():
+        rev = sr.current_revision(db, s.id)
+        if rev is None or not _sop_visible_to(SimpleNamespace(content=rev.content), user):
+            continue
+        rows.append((s, rev))
+    counts = sr.ack_counts(db, [s.id for s, _ in rows]) if editor else {}
     out = []
-    for s in sops:
-        blob = db.get(FileBlob, s.file_id) if s.file_id else None
-        body = _sop_body(s)
-        media = []
-        for item in db.scalars(select(SopMedia).where(SopMedia.sop_id == s.id).order_by(SopMedia.created_at)).all():
-            media.append({**_row(item), "file": blob_meta(db.get(FileBlob, item.file_id))})
-        out.append({**_row(s), "file": blob_meta(blob), "media": media, "acked": (s.id, s.version) in mine,
-                    "audience_roles": body.get("audience_roles", []), "steps": body.get("steps", []),
-                    "flowchart": body.get("flowchart", []), "intro": body.get("intro", ""),
-                    "ack_count": counts.get((s.id, s.version), 0) if user.role in SOP_EDIT_ROLES else None})
+    for s, rev in rows:
+        base = sr.ack_baseline(db, s.id)
+        item = {**_row(s), **_sop_published(db, s, rev), "revision": sr.revision_dict(rev),
+                "ack_revision_no": base.revision_no if base else rev.revision_no,
+                "acked": sr.has_acknowledged(db, s.id, me, user.id),
+                "ack_count": counts.get(s.id, 0) if editor else None}
+        if editor:
+            item.update({"draft": _sop_draft(db, s), "draft_dirty": sr.draft_hash(db, s) != rev.content_sha256,
+                         "revision_count": rev.revision_no, "binding_count": sr.binding_count(db, s.id)})
+        out.append(item)
     return out
 
 
@@ -1807,16 +1842,35 @@ async def create_sop(
     title: str = Form(...), category: str = Form("process"), language: str = Form("zh"),
     warehouse_code: Optional[str] = Form(None), description: Optional[str] = Form(None),
     content: Optional[str] = Form(None), version: str = Form("1.0"), required: bool = Form(False),
-    file: Optional[UploadFile] = File(None),
+    file: Optional[UploadFile] = File(None), code: Optional[str] = Form(None),
     user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
     if user.role not in SOP_EDIT_ROLES:
         raise HTTPException(403, "Forbidden")
+    from backend.services import sop_revisions as sr
     s = SopDocument(created_by=user.display_name)
     await _sop_save(db, user, s, title, category, language, warehouse_code, description, content, version, required, file)
     db.add(s)
+    db.flush()
+    s.code = _sop_code_checked(db, s, code)
+    # a new SOP is published right away as revision 1 (the free-text version field is no longer used: numbers count up)
+    rev = sr.publish(db, s, user.display_name, "major", "首次发布")
     db.commit()
-    return _row(s)
+    return {**_row(s), "revision": sr.revision_dict(rev)}
+
+
+def _sop_code_checked(db: Session, s: SopDocument, code: Optional[str]) -> Optional[str]:
+    """Optional short code (A–Z, 0–9, - _; 2–40), unique across SOPs; None keeps the automatic SOP-<id>."""
+    import re
+    value = (code or "").strip().upper()
+    if not value:
+        return None
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{1,39}", value):
+        raise HTTPException(400, "SOP 代码只能用字母、数字、- 和 _（2–40 位），例如 SOP-RET-01")
+    clash = db.scalar(select(SopDocument.id).where(func.upper(SopDocument.code) == value, SopDocument.id != s.id))
+    if clash or (value.startswith("SOP-") and value[4:].isdigit() and int(value[4:]) != s.id):
+        raise HTTPException(409, f"SOP 代码 {value} 已被别的 SOP 使用")
+    return value
 
 
 @router.put("/sop/{sop_id}")
@@ -1825,27 +1879,58 @@ async def update_sop(
     title: str = Form(...), category: str = Form("process"), language: str = Form("zh"),
     warehouse_code: Optional[str] = Form(None), description: Optional[str] = Form(None),
     content: Optional[str] = Form(None), version: str = Form("1.0"), required: bool = Form(False),
-    is_active: bool = Form(True), file: Optional[UploadFile] = File(None),
+    is_active: bool = Form(True), file: Optional[UploadFile] = File(None), code: Optional[str] = Form(None),
     user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
+    """Edits the working copy (草稿) only: published revisions never change (P0-5). Readers, acknowledgements and the
+    dispatch gate keep using the current revision until POST /sop/{id}/publish makes the draft the next revision.
+    Active / required take effect at once (they are not part of the content)."""
     if user.role not in SOP_EDIT_ROLES:
         raise HTTPException(403, "Forbidden")
+    from backend.services import sop_revisions as sr
     s = db.get(SopDocument, sop_id)
     if s is None:
         raise HTTPException(404, "SOP 不存在")
+    sr.backfill_legacy(db, [s.id])   # a SOP from before revisions keeps what readers saw as revision 1
+    label = s.version
     await _sop_save(db, user, s, title, category, language, warehouse_code, description, content, version, required, file)
+    s.version = label                # the version label belongs to the published revision, not to the draft
+    s.code = _sop_code_checked(db, s, code) if code is not None else s.code
     s.is_active = is_active
+    db.flush()
+    rev = sr.current_revision(db, s.id)
+    dirty = rev is None or sr.draft_hash(db, s) != rev.content_sha256
     db.commit()
-    return _row(s)
+    return {**_row(s), "revision": sr.revision_dict(rev), "draft_dirty": dirty,
+            "message": "草稿已保存。点「发布新版本」后员工才能看到，并按改版类别决定是否需要重新确认" if dirty else "已保存（内容和当前版本一样）"}
 
 
 @router.get("/sop/{sop_id}/file")
-def sop_file(sop_id: int, inline: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def sop_file(sop_id: int, inline: bool = False, draft: bool = False, revision_id: Optional[int] = None,
+             user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The attachment of the current published revision; editors may also open the draft's (draft=1) or an older
+    revision's (revision_id)."""
+    from types import SimpleNamespace
+    from backend.models.qualification import SopRevision
+    from backend.services import sop_revisions as sr
     _sop_reader(user)
     s = db.get(SopDocument, sop_id)
-    if s is None or not _sop_visible_to(s, user) or not s.file_id or (not s.is_active and user.role not in SOP_EDIT_ROLES):
+    editor = user.role in SOP_EDIT_ROLES
+    if s is None or (not s.is_active and not editor):
         raise HTTPException(404, "文件不存在")
-    return file_response(db.get(FileBlob, s.file_id), inline=inline)
+    if draft and editor:
+        file_id = s.file_id
+    else:
+        rev = db.get(SopRevision, revision_id) if revision_id and editor else sr.current_revision(db, s.id)
+        if rev is None and editor:
+            file_id = s.file_id   # a SOP not migrated yet: its row is what readers saw
+        elif rev is None or rev.sop_id != s.id or not _sop_visible_to(SimpleNamespace(content=rev.content), user):
+            raise HTTPException(404, "文件不存在")
+        else:
+            file_id = rev.file_id
+    if not file_id:
+        raise HTTPException(404, "文件不存在")
+    return file_response(db.get(FileBlob, file_id), inline=inline)
 
 
 @router.post("/sop/{sop_id}/media", status_code=201)
@@ -1900,12 +1985,27 @@ def get_sop_media(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from types import SimpleNamespace
+    from backend.services import sop_revisions as sr
     _sop_reader(user)
     sop = db.get(SopDocument, sop_id)
     media = db.scalar(select(SopMedia).where(SopMedia.id == media_id, SopMedia.sop_id == sop_id))
-    if sop is None or media is None or not sop.is_active and user.role not in SOP_EDIT_ROLES or not _sop_visible_to(sop, user):
+    editor = user.role in SOP_EDIT_ROLES
+    if sop is None or not sop.is_active and not editor:
         raise HTTPException(404, "图片不存在")
-    blob = db.get(FileBlob, media.file_id)
+    file_id = None
+    if editor:
+        # the draft's image, or one kept in a published revision (deleted from the draft since)
+        file_id = media.file_id if media else next((m.get("file_id") for r in sr.revisions(db, sop.id) for m in sr.revision_media(r)
+                                                    if m.get("id") == media_id), None)
+    else:
+        # readers see the images of the current published revision only
+        rev = sr.current_revision(db, sop.id)
+        if rev is not None and _sop_visible_to(SimpleNamespace(content=rev.content), user):
+            file_id = next((m.get("file_id") for m in sr.revision_media(rev) if m.get("id") == media_id), None)
+        elif rev is None and media is not None and _sop_visible_to(sop, user):
+            file_id = media.file_id   # a SOP not migrated yet
+    blob = db.get(FileBlob, file_id) if file_id else None
     if blob is None:
         raise HTTPException(404, "图片不存在")
     return file_response(blob, inline=True)
@@ -1913,23 +2013,34 @@ def get_sop_media(
 
 @router.post("/sop/{sop_id}/ack")
 def ack_sop(sop_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """确认已学习（按版本记录；SOP 更新版本后需重新确认）。"""
+    """确认已学习当前发布的版本（按修订版本记录；大改 / 安全相关的新版本需重新确认，小改不需要）。"""
+    from types import SimpleNamespace
+    from backend.services import sop_revisions as sr
+    from backend.services.qualification import qualification_changed
     _sop_reader(user)
     s = db.get(SopDocument, sop_id)
-    if s is None or not s.is_active or not _sop_visible_to(s, user):
+    if s is None or not s.is_active:
         raise HTTPException(404, "SOP 不存在")
-    exists = db.scalar(select(SopAck.id).where(SopAck.sop_id == sop_id, SopAck.user_id == user.id, SopAck.version == s.version))
-    if not exists:
-        emp = db.scalar(select(Employee).where(Employee.user_id == user.id)) or \
-            db.scalar(select(Employee).where(Employee.name == user.display_name))
-        db.add(SopAck(sop_id=sop_id, user_id=user.id, employee_id=emp.id if emp else None,
-                      display_name=user.display_name, version=s.version))
-        db.commit()
-    return {"ok": True}
+    sr.backfill_legacy(db, [s.id])
+    rev = sr.current_revision(db, s.id)
+    if rev is None or not _sop_visible_to(SimpleNamespace(content=rev.content), user):
+        raise HTTPException(404, "SOP 不存在")
+    # only the account's own employee record (never a name match: that could acknowledge for someone else)
+    emp = db.scalar(select(Employee).where(Employee.user_id == user.id))
+    _, created = sr.record_ack(db, s, rev, display_name=user.display_name, user_id=user.id, employee=emp, method="self")
+    db.commit()
+    if created and emp is not None:
+        qualification_changed(db, [emp.id])
+    return {"ok": True, "revision": sr.revision_dict(rev)}
 
 
 @router.get("/sop/{sop_id}/acks")
 def sop_acks(sop_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Every acknowledgement, newest first, with the revision it was for (revision_no None = an older legacy version)."""
+    from backend.models.qualification import SopRevision
     if user.role not in SOP_EDIT_ROLES:
         raise HTTPException(403, "Forbidden")
-    return [_row(a) for a in db.scalars(select(SopAck).where(SopAck.sop_id == sop_id).order_by(SopAck.acked_at.desc())).all()]
+    numbers = {r.id: r.revision_no for r in db.scalars(select(SopRevision).where(SopRevision.sop_id == sop_id)).all()}
+    return [{**_row(a), "revision_no": numbers.get(a.revision_id), "method": a.method or "self",
+             "has_evidence": bool(a.evidence_file_id)}
+            for a in db.scalars(select(SopAck).where(SopAck.sop_id == sop_id).order_by(SopAck.acked_at.desc())).all()]

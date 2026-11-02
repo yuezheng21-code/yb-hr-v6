@@ -186,6 +186,8 @@ def inspect_return(return_id: str, body: InspectIn, user: User = Depends(require
     row = _return(db, user, return_id, lock=True)
     if row.status not in {"received", "inspected"}:
         bad(409, "Receive (or have the client claim) the parcel before inspecting it")
+    from ext.hrsync import gate_return  # P0-4: a return of a work-package work order needs a qualified worker
+    gate_return(db, user, row, "inspect")
     if body.disposition == "restock" and body.grade in {"C", "D"}:
         bad(409, f"Grade {body.grade} ({GRADES[body.grade]}) cannot be restocked as sellable stock")
     sku = resolve_sku(db, user.tenant_id, body.sku, row.client_code)
@@ -231,6 +233,8 @@ def complete_return(return_id: str, user: User = Depends(require_roles("admin", 
     row = _return(db, user, return_id, lock=True)
     if row.status != "inspected":
         bad(409, "Inspect the items before completing the return")
+    from ext.hrsync import gate_return  # P0-4 (see inspect_return)
+    gate_return(db, user, row, "complete")
     lines = db.scalars(select(ReturnLine).where(ReturnLine.return_id == row.id)).all()
     expected: dict[str, int] = {}
     received: dict[str, int] = {}

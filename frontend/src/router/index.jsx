@@ -5,7 +5,7 @@
  */
 
 import {
-  BadgePercent, Boxes, CalendarClock, Coins, GraduationCap,Languages, Library, LifeBuoy, MailOpen, Scale, ShieldCheck, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, FileChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
+  BadgeCheck, BadgePercent, Boxes, CalendarClock, Coins, GraduationCap,Languages, Library, LifeBuoy, MailOpen, Scale, ShieldCheck, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, FileChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
@@ -45,6 +45,7 @@ export const NAV_ITEMS = [
   { key: 'referrals',       icon: Gift, labelKey: 'nav.referrals',        roles: ['admin','hr','mgr'] },
   { key: 'short_term',      icon: CalendarClock, label: '临时用工 70 天',   roles: ['admin','hr','fin'] },
   { key: 'ausbildung',      icon: GraduationCap, label: '学徒 / Ausbildung', roles: ['admin','hr','fin','ceo','chair'] },
+  { key: 'skills',          icon: BadgeCheck, label: '技能与资质', roles: ['admin','hr','mgr','wh','sup','warehouse_manager','team_leader','operations_director','regional_manager'] },
   { key: 'wage_policy',     icon: Scale, label: '政策变更',         roles: ['admin','hr','fin'] },
   { key: 'templates',       icon: FileSignature, labelKey: 'nav.templates',  roles: ['admin','hr'] },
   { group: '财务' },

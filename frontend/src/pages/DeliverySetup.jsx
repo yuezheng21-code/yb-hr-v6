@@ -119,13 +119,23 @@ const RATE_KINDS = [
 const RATE_BASES = [['hour', '每小时'], ['piece', '每件'], ['container', '每柜'], ['shift', '每班'], ['day', '每天'], ['fixed', '固定']];
 const WAGE_MODELS = [['hourly', '按小时'], ['piece', '计件'], ['guaranteed_piece', '计件 + 保底时薪'], ['hourly_plus_piece', '小时 + 计件奖励']];
 const RATE_STATE_TAG = { current: 'ok', upcoming: 'warn' };
+// 计费取整（分钟）：每条工时 / 每单按这个分钟数向上取整再计价（15 = Abrechnung im 15-Minuten-Takt），只用于每小时的客户价 / 分包价
+const BILLING_INCREMENTS = [['5', '每 5 分钟'], ['6', '每 6 分钟（0,1 小时）'], ['10', '每 10 分钟'], ['15', '每 15 分钟（服务合同常用）'], ['30', '每 30 分钟'], ['60', '每整小时']];
 const eur = v => (v == null || v === '' ? '—' : Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) + ' €');
 const basisText = r => r.basis_label + (r.rate_basis === 'piece' && r.unit_code ? `（${r.unit_code}）` : '');
 const blankRate = info => ({
   rate_kind: 'customer_receivable', rate_basis: info?.shortfall_price?.basis || 'hour', rate_amount: '',
   effective_from: today(), effective_until: '', unit_code: info?.package?.min_volume_unit || '',
-  wage_model: '', guaranteed_hourly_floor: '', currency: 'EUR',
+  wage_model: '', guaranteed_hourly_floor: '', currency: 'EUR', operation_code: '', billing_increment_minutes: '',
 });
+const canRound = form => form.rate_basis === 'hour' && form.rate_kind !== 'employee_payable';
+// 例：437 分钟（7 小时 17 分）按每 15 分钟向上取整 → 450 分钟 = 7,5 小时
+const roundingExample = minutes => {
+  const step = Number(minutes);
+  if (!step) return '';
+  const billed = Math.ceil(437 / step) * step;
+  return `例：一条工时实际 437 分钟（7 小时 17 分），每 ${step} 分钟向上取整计 ${billed} 分钟 = ${(billed / 60).toLocaleString('de-DE', { maximumFractionDigits: 4 })} 小时。账单行和附件里同时显示实际分钟数和计费分钟数。`;
+};
 
 function EndRateControl({ rate, ending, setEnding, onEnd, saving }) {
   if (ending?.id === rate.id) {
@@ -173,9 +183,11 @@ function PackageRates({ token, packageId, onClose }) {
       rate_kind: form.rate_kind, rate_basis: form.rate_basis, rate_amount: Number(form.rate_amount),
       effective_from: form.effective_from, effective_until: form.effective_until || null,
       unit_code: form.rate_basis === 'piece' ? (form.unit_code.trim() || null) : null,
+      operation_code: (form.operation_code || '').trim() || null,
       currency: form.currency || 'EUR',
       wage_model: isWage ? (form.wage_model || null) : null,
       guaranteed_hourly_floor: isWage && form.guaranteed_hourly_floor !== '' ? Number(form.guaranteed_hourly_floor) : null,
+      billing_increment_minutes: canRound(form) && form.billing_increment_minutes ? Number(form.billing_increment_minutes) : null,
     };
     setSaving(true);
     setError('');
@@ -248,6 +260,7 @@ function PackageRates({ token, packageId, onClose }) {
                     {r.wage_model_label ? ' · ' + r.wage_model_label : ''}
                     {r.guaranteed_hourly_floor != null ? ` · 保底 ${eur(r.guaranteed_hourly_floor)} / 小时` : ''}
                     {r.operation_code ? ' · 作业 ' + r.operation_code : ''}
+                    {r.increment_label ? ' · ' + r.increment_label : ''}
                   </div>
                   {r.warning && <div style={{ fontSize: 12, color: '#a43521', marginTop: 3 }}>{r.warning}</div>}
                   {canEnd(r) && <div style={{ marginTop: 5 }}><EndRateControl rate={r} {...endProps} /></div>}
@@ -283,6 +296,14 @@ function PackageRates({ token, packageId, onClose }) {
             <Field label="计价方式"><SelectInput value={form.rate_basis} required onChange={e => setForm({ ...form, rate_basis: e.target.value })} options={RATE_BASES} placeholder="选择计价方式" /></Field>
             <Field label={`金额（${form.currency || 'EUR'}）`}><TextInput type="number" step="0.01" value={form.rate_amount} required onChange={e => setForm({ ...form, rate_amount: e.target.value })} placeholder="例如 28.50" /></Field>
             {form.rate_basis === 'piece' && <Field label="计件单位"><TextInput value={form.unit_code} onChange={e => setForm({ ...form, unit_code: e.target.value })} placeholder={pkgUnit || '件 / 箱 / 托'} /></Field>}
+            <Field label="作业代码（可空 = 整个工作包）">
+              <input style={fieldStyle} list={`rate-ops-${packageId}`} value={form.operation_code} maxLength={50}
+                onChange={e => setForm({ ...form, operation_code: e.target.value.toUpperCase() })} placeholder="例如 REP_LABOR、RET_INSPECT、CNT_U40" />
+              <datalist id={`rate-ops-${packageId}`}>
+                {(info.operation_options || []).map(o => <option key={o.code} value={o.code}>{o.name}（{o.unit}）</option>)}
+              </datalist>
+            </Field>
+            {canRound(form) && <Field label="计费取整（分钟）"><SelectInput value={form.billing_increment_minutes} onChange={e => setForm({ ...form, billing_increment_minutes: e.target.value })} options={BILLING_INCREMENTS} placeholder="不取整（按实际时间）" /></Field>}
             {isWage && <Field label="工资方式"><SelectInput value={form.wage_model} onChange={e => setForm({ ...form, wage_model: e.target.value })} options={WAGE_MODELS} placeholder="自动（按计价方式）" /></Field>}
             {isWage && form.rate_basis !== 'hour' && <Field label="保底时薪（€ / 小时，可空）"><TextInput type="number" step="0.01" value={form.guaranteed_hourly_floor} onChange={e => setForm({ ...form, guaranteed_hourly_floor: e.target.value })} placeholder={'至少 ' + eur(info.minimum_wage)} /></Field>}
             <Field label="从哪天起生效"><TextInput type="date" value={form.effective_from} required onChange={e => setForm({ ...form, effective_from: e.target.value })} /></Field>
@@ -293,6 +314,13 @@ function PackageRates({ token, packageId, onClose }) {
             <div style={{ fontSize: 12, color: '#a43521', marginTop: 8 }}>注意：计件单位「{form.unit_code.trim()}」和工作包的承诺量单位「{pkgUnit}」不一样，月报的最低承诺量补差不会用这条价格。</div>
           )}
           {isWage && form.rate_basis === 'hour' && <div style={{ fontSize: 12, color: 'var(--tx2)', marginTop: 8 }}>员工时薪不能低于生效当天的法定最低工资（MiLoG，今天是 {eur(info.minimum_wage)} / 小时），否则系统拒绝保存。</div>}
+          {canRound(form) && form.billing_increment_minutes && <div style={{ fontSize: 12, color: 'var(--tx2)', marginTop: 8 }}>{roundingExample(form.billing_increment_minutes)}</div>}
+          {form.rate_kind === 'customer_receivable' && (
+            <div style={{ fontSize: 12, color: 'var(--tx3)', marginTop: 8 }}>
+              账单只认这里的客户价：工时表按「每小时」（不限作业的那条）、柜按「每柜」（先找柜型作业代码如 CNT_U40，再找不限作业的）、作业记录按作业代码的「每件」或「每小时」价，没有时用同单位的不限作业「每件」价。
+              {info.package.delivery_model === 'werkvertrag' && form.rate_basis === 'hour' && <span style={{ color: '#a43521' }}> 注意：这是承揽合同（Werkvertrag），承揽应按结果计价（每件 / 每柜）；按小时结算是隐性派遣的迹象，开票时会提醒。</span>}
+            </div>
+          )}
         </form>
       )}
 
@@ -304,6 +332,8 @@ function PackageRates({ token, packageId, onClose }) {
               { key: 'kind_label', label: '类型' },
               { key: 'basis', label: '计价方式', render: basisText },
               { key: 'rate_amount', label: '金额', render: r => eur(r.rate_amount) },
+              { key: 'operation_code', label: '作业代码', render: r => r.operation_code || '整个工作包' },
+              { key: 'billing_increment_minutes', label: '计费取整', render: r => (r.billing_increment_minutes ? `${r.billing_increment_minutes} 分钟` : '—') },
               { key: 'period', label: '有效期', render: r => dateText(r.effective_from) + ' — ' + (dateText(r.effective_until) || '长期') },
               { key: 'state', label: '状态', render: r => <span className={'mj-tag ' + (RATE_STATE_TAG[r.state] || '')}>{r.state_label}</span> },
               { key: 'created_by', label: '录入人', render: r => (r.created_by || '—') + ' · ' + dateText(r.created_at) },

@@ -213,7 +213,10 @@ export default function SiteDispatch({ token }) {
         {jobs.map(j => (
           <div key={j.id} id={`sd-job-${j.id}`} className={`mz-card sd-job risk-${j.risk}`}>
             <div className="ab" style={{ justifyContent: 'space-between', gap: 8 }}>
-              <div><b>{j.title}</b><div className="tm">{[j.package_no, j.op_label, j.reference_no, j.client, j.job_no].filter(Boolean).join(' · ')}</div></div>
+              <div><b>{j.title}</b><div className="tm">{[j.package_no, j.op_label, j.reference_no, j.client, j.job_no].filter(Boolean).join(' · ')}</div>
+                {j.sop_revision && <div className="tm" title={`内容哈希 ${j.sop_revision.sha256 || '—'}`}>
+                  SOP：{j.sop_revision.code || 'SOP'} 第 {j.sop_revision.no ?? '?'} 版（派工时冻结{j.sop_revision.matched === false ? '；HR 里对不上，只记了 WMS 的引用' : ''}）</div>}
+                {j.ingest_note && <div className="tm" style={{ color: 'var(--og)' }}>⚠ {j.ingest_note}</div>}</div>
               <span className={`mj-tag ${RISK[j.risk]?.[1] || ''}`}>{RISK[j.risk]?.[0] || j.status}</span>
             </div>
             <JobBars job={j} />

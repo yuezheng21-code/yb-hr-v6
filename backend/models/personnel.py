@@ -228,7 +228,9 @@ class SopDocument(Base):
     description: Mapped[Optional[str]] = mapped_column(Text)
     content: Mapped[Optional[str]] = mapped_column(Text)  # inline text (optional)
     file_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("file_blobs.id"), nullable=True)
-    version: Mapped[str] = mapped_column(String(20), default="1.0")
+    version: Mapped[str] = mapped_column(String(20), default="1.0")  # label of the current published revision
+    # short code frozen on jobs / work orders with the revision (e.g. SOP-RET-01); empty → "SOP-<id>"
+    code: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     required: Mapped[bool] = mapped_column(Boolean, default=False)  # 必学
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[Optional[str]] = mapped_column(String(100))
@@ -242,11 +244,18 @@ class SopAck(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     sop_id: Mapped[int] = mapped_column(Integer, ForeignKey("sop_documents.id"), nullable=False, index=True)
-    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    # None: a paper acknowledgement of a worker without a system account (method "paper", recorded by a team leader);
+    # PostgreSQL relaxes the old NOT NULL in database._migrate_schema
+    user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     employee_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True)
     display_name: Mapped[str] = mapped_column(String(100), nullable=False)
     version: Mapped[str] = mapped_column(String(20), nullable=False)
     acked_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    # the immutable revision acknowledged (models.qualification.SopRevision); None = a legacy row of an older version
+    revision_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("sop_revisions.id"), nullable=True, index=True)
+    method: Mapped[Optional[str]] = mapped_column(String(10), default="self")   # self (own account) / paper (signed sheet)
+    recorded_by: Mapped[Optional[str]] = mapped_column(String(100))            # who entered a paper acknowledgement
+    evidence_file_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("file_blobs.id"), nullable=True)  # the signed sheet
 
 
 class SopMedia(Base):

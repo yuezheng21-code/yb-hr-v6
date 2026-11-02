@@ -84,6 +84,11 @@ def _package_no(db, package_id):
     return f"{package.package_no} · {package.name}" if package else None
 
 
+def _sop_ref(job: WorkJob) -> Optional[dict]:
+    from backend.services.work_job_ingest import sop_ref_view
+    return sop_ref_view(job)
+
+
 def job_view(db: Session, job: WorkJob, now: Optional[datetime] = None, *, with_names: bool = False) -> dict:
     """Progress, time used against the limit and a risk level. Names only for managers, never for the big screen."""
     from backend.models.employee import Employee
@@ -139,6 +144,9 @@ def job_view(db: Session, job: WorkJob, now: Optional[datetime] = None, *, with_
         "projected_finish": projected.isoformat() + "Z" if projected else None,
         "crew_working": len(working), "crew_total": len(members), "idle_minutes": round(idle_min),
         "risk": risk,
+        # P0-3 / P0-5: the SOP revision frozen on the job ({id, code, no, sha256, source, matched}) and what ingest could
+        # not take over (unknown package / operation code …)
+        "sop_revision_id": job.sop_revision_id, "sop_revision": _sop_ref(job), "ingest_note": job.ingest_note,
     }
     if with_names:
         people = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_([m.employee_id for m in members] or [-1]))).all()}

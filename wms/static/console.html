@@ -29,6 +29,8 @@
 <script src="/static/launch.js"></script>
 <script src="/static/maps.js"></script>
 <script src="/static/live.js"></script>
+<script src="/static/wo.js"></script>
+<script src="/static/hrsync.js"></script>
 <script>
 const {$, $$, esc, api, get, post, put, run, table, badge, form, money, dt, uid} = W;
 const S = W.statusMap;
@@ -424,6 +426,9 @@ views.tl = () => TL.containers();
 views.tlplans = () => TL.plans();
 views.tlloads = () => TL.loads();
 views.tlstats = () => TL.stats();
+views.workorders = () => WO.page();   // 作业中枢 · 工单中枢 (wo.js)
+views.womap = () => WO.mappings();    // 作业中枢 · 工单映射 / 外部系统
+views.hrsync = () => HRS.page();      // 作业中枢 · HR 下发 / 资质门禁 (hrsync.js)
 
 /* ── stock ── */
 views.stock = async () => {

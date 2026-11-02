@@ -103,7 +103,12 @@ class QualityEvent(Base):
     event_type: Mapped[str] = mapped_column(String(20), nullable=False)
     severity: Mapped[str] = mapped_column(String(10), default="minor")  # minor/major/critical/positive
     qty: Mapped[float] = mapped_column(Float, default=1.0)
-    deduction: Mapped[float] = mapped_column(Float, default=0.0)  # 扣款 €
+    # 客户扣款（公司承担）€: a penalty / chargeback the CUSTOMER levied on the COMPANY for this event (SLA penalty,
+    # damage claim). A company cost that goes into pricing and the SLA report — NEVER deducted from the employee's pay
+    # (§ 394 BGB, § 850c ZPO, §§ 307 / 309 BGB, BAG GS 1/89; docs/逆向处理与售后维修专项方案.md 5.5). The employee side of
+    # the event is only the quality record (training, closer sampling). No payroll path reads this column
+    # (backend/tests/test_quality_chargeback.py guards it). Column name kept for existing data.
+    deduction: Mapped[float] = mapped_column(Float, default=0.0)
     ref_no: Mapped[Optional[str]] = mapped_column(String(60))
     description: Mapped[Optional[str]] = mapped_column(Text)
     created_by: Mapped[Optional[str]] = mapped_column(String(100))

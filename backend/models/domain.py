@@ -324,6 +324,10 @@ class WorkPackageRate(Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="EUR")
     wage_model: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     guaranteed_hourly_floor: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 4), nullable=True)
+    # 计费取整（分钟）, hourly prices only (rate_basis 'hour', never employee_payable): the time of each timesheet row / job is
+    # rounded UP to a multiple of this many minutes before pricing (e.g. 15 = Abrechnung im 15-Minuten-Takt, CDW
+    # KUNDE_DIENSTVERTRAG_SERVICE § 3 (1)); a divisor of 60; None = exact hours. Checked in delivery._clean_rate.
+    billing_increment_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     effective_from: Mapped[date] = mapped_column(Date, nullable=False)
     effective_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")

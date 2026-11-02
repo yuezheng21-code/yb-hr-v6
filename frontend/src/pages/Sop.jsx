@@ -3,9 +3,22 @@ import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { openFile } from './PersonnelFile.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 
 const P = '/api/v1/personnel';
-const CAT = { safety: '安全', process: '作业流程', quality: '质量', client: '客户要求', onboarding: '入职培训', other: '其他' };
+const SK = '/api/v1/skills';
+// 改版类别（P0-5）：小改不用重新确认；大改、安全相关要所有相关人员重新确认（安全相关另做书面签字的安全指导）
+const CLASS = { minor: ['小改', '措辞、图片：已有的确认继续有效'], major: ['大改', '判定标准、测试步骤、等级定义：所有人要重新确认'], safety: ['安全相关', '电气、锂电池、叉车：重新确认，并做书面签字的安全指导'] };
+const PAPER_ROLES = ['admin', 'hr', 'mgr', 'team_leader', 'warehouse_manager', 'wh', 'sup', 'operations_director', 'regional_manager'];
+const MODEL = { aueg: '派遣', werkvertrag: '承揽', dienstvertrag: '服务' };
+const short = (sha) => (sha ? sha.slice(0, 12) : '');
+async function postForm(path, fd, token) {
+  const res = await fetch(path, { method: 'POST', headers: token ? { Authorization: 'Bearer ' + token } : {}, body: fd, credentials: 'same-origin' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : (data.detail?.message || res.statusText));
+  return data;
+}
+const CAT ={ safety: '安全', process: '作业流程', quality: '质量', client: '客户要求', onboarding: '入职培训', other: '其他' };
 const LANG = { zh: '中文', de: 'Deutsch', en: 'English', pl: 'Polski', tr: 'Türkçe', hu: 'Magyar', vi: 'Tiếng Việt', ar: 'العربية' };
 const ROLES = [
   ['worker', '一线工人'], ['team_leader', '班组长'], ['warehouse_manager', '仓库经理'], ['regional_manager', '区域经理'],
@@ -19,7 +32,7 @@ const ALL_ROLE_KEYS = ROLES.map(([key]) => key);
 const newKey = (prefix = 'node') => prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 const EMPTY_STEP = () => ({ key: newKey('step'), title: '', instruction: '', check: '', evidence: '' });
 const EMPTY_FLOW_NODE = () => ({ key: newKey('flow'), type: 'action', label: '', yes: '', no: '' });
-const EMPTY = { title: '', category: 'process', language: 'zh', warehouse_code: '', description: '', version: '1.0', required: false, is_active: true, intro: '', steps: [EMPTY_STEP()], flowchart: [], media: [], audience_roles: ['worker'] };
+const EMPTY = { title: '', category: 'process', language: 'zh', warehouse_code: '', description: '', code: '', required: false, is_active: true, intro: '', steps: [EMPTY_STEP()], flowchart: [], media: [], audience_roles: ['worker'] };
 const decode = (content) => {
   try {
     const parsed = JSON.parse(content || '');
@@ -36,7 +49,10 @@ export default function Sop({ token, user }) {
   const [open, setOpen] = useState(null);
   const [edit, setEdit] = useState(null);
   const [acks, setAcks] = useState(null);
+  const [revs, setRevs] = useState(null);       // SOP whose versions / bindings drawer is open
+  const [status, setStatus] = useState(null);   // SOP whose acknowledgement status (+ paper sheets) is open
   const canEdit = ['admin', 'hr', 'mgr'].includes(user?.role);
+  const canPaper = PAPER_ROLES.includes(user?.role);
   const load = () => api(`${P}/sop`, { token }).then(setList).catch(e => showToast(e.message, 'err'));
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -50,9 +66,11 @@ export default function Sop({ token, user }) {
   const showAcks = async (s) => {
     try { setAcks({ sop: s, rows: await api(`${P}/sop/${s.id}/acks`, { token }) }); } catch (e) { showToast(e.message, 'err'); }
   };
-  const startEdit = (s) => {
+  const startEdit = (published) => {
+    // editors work on the draft (working copy); the published revision never changes
+    const s = { ...published, ...(published.draft || {}), id: published.id, revision: published.revision, draft_dirty: published.draft_dirty };
     const body = decode(s.content);
-    setEdit({ ...EMPTY, ...s, warehouse_code: s.warehouse_code || '', description: s.description || '',
+    setEdit({ ...EMPTY, ...s, code: s.code || '', warehouse_code: s.warehouse_code || '', description: s.description || '',
       intro: body.intro || '',
       audience_roles: s.audience_roles?.length ? s.audience_roles : (body.audience_roles?.length ? body.audience_roles : ALL_ROLE_KEYS),
       steps: (body.steps?.length ? body.steps : []).map((item, i) => ({ ...item, key: item.key || `legacy-step-${i}` })).length
@@ -71,6 +89,19 @@ export default function Sop({ token, user }) {
           {canEdit && <button className="mz-btn mz-btn-p" onClick={() => setEdit({ ...EMPTY })}>新建 SOP</button>}
         </div>
       </div>
+      {canEdit && (() => {
+        const dirty = list.filter(s => s.draft_dirty).length;
+        const bound = list.filter(s => s.binding_count > 0).length;
+        const steps = [
+          { label: '写草稿', sub: `${list.length} 份 SOP`, state: list.length ? 'done' : 'cur', help: '「新建 SOP」按向导写步骤、检查点、凭证；改已有的 SOP 时点「编辑草稿」，员工看不到草稿。', onClick: () => setEdit({ ...EMPTY }) },
+          { label: '发布版本', sub: dirty ? `${dirty} 份草稿未发布` : '都已发布', state: dirty ? 'jam' : list.length ? 'done' : 'todo', help: '发布时选改版类别：小改不用重新确认；大改、安全相关要所有人重新确认。发布的版本带哈希，永远不改。' },
+          { label: '绑定作业 / 工作包', sub: `${bound} 份已绑定`, state: bound ? 'done' : list.length ? 'cur' : 'todo', help: '在「版本与绑定」里把 SOP 挂到工作包或作业类型上；作业任务和工单冻结当时的版本编号和哈希。' },
+          { label: '员工确认', sub: '本人确认或纸面签字', state: bound ? 'done' : 'todo', help: '有账号的员工自己确认；没有账号的，组长在「确认情况」上传签字页。' },
+          { label: '派工自动检查', sub: '没确认的派不了', state: bound ? 'done' : 'todo', help: '派工、开工时系统检查是否确认了有效版本，没有就拒绝并说明是谁、哪份 SOP。技能要求在「技能与资质」里设。' },
+        ];
+        return <ProcessGuide title="SOP 流程" page="SOP 流程与岗位发布" path="/sop" token={token} steps={steps}
+          facts={{ SOP数: list.length, 未发布草稿: dirty, 已绑定: bound }} />;
+      })()}
       <div className="mz-seg">
         <button className={!cat ? 'on' : ''} onClick={() => setCat('')}>全部<em>{list.length}</em></button>
         {Object.entries(CAT).filter(([k]) => list.some(s => s.category === k)).map(([k, l]) => (
@@ -90,12 +121,19 @@ export default function Sop({ token, user }) {
               <div style={{ fontSize: 14, fontWeight: 600 }}>{s.title}</div>
               {s.description && <div className="mz-muted" style={{ lineHeight: 1.5 }}>{s.description}</div>}
               <div className="mz-muted">适用岗位：{(s.audience_roles || []).map(r => ROLE_NAMES[r] || r).join('、') || '全部内部岗位'}</div>
-              <div className="mz-muted" style={{ marginTop: 'auto' }}>v{s.version} · {String(s.updated_at).slice(0, 10)}{s.file ? ` · ${s.file.filename}` : ''}</div>
+              <div className="mz-muted" style={{ marginTop: 'auto' }} title={s.revision ? `SHA-256 ${s.revision.content_sha256}` : ''}>
+                {s.code || s.revision?.sop_code} · 第 {s.revision?.revision_no ?? '—'} 版{s.revision && ` · ${CLASS[s.revision.change_class]?.[0] || ''} · ${String(s.revision.published_at).slice(0, 10)} · #${short(s.revision.content_sha256)}`}{s.file ? ` · ${s.file.filename}` : ''}</div>
+              {canEdit && (s.draft_dirty || s.binding_count > 0) && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {s.draft_dirty && <span className="mz-tag" style={{ color: 'var(--og)' }}>草稿有未发布的修改</span>}
+                {s.binding_count > 0 && <span className="mz-tag">绑定 {s.binding_count} 处 · 派工检查确认</span>}
+              </div>}
               <div className="mz-actions" style={{ justifyContent: 'space-between' }}>
-                <span style={{ fontSize: 12, color: s.acked ? 'var(--gn)' : 'var(--tx3)' }}>{s.acked ? '✓ 已学习' : '未学习'}</span>
+                <span style={{ fontSize: 12, color: s.acked ? 'var(--gn)' : 'var(--tx3)' }}>{s.acked ? '✓ 已学习' : s.revision?.revision_no > 1 && s.ack_revision_no > 1 ? `需确认第 ${s.ack_revision_no} 版` : '未学习'}</span>
                 <div className="mz-actions" style={{ gap: 6 }}>
                   {canEdit && <button className="mz-btn mz-btn-s" onClick={() => showAcks(s)}>{s.ack_count} 人已学</button>}
-                  {canEdit && <button className="mz-btn mz-btn-s" onClick={() => startEdit(s)}>编辑</button>}
+                  {canPaper && <button className="mz-btn mz-btn-s" onClick={() => setStatus(s)}>确认情况</button>}
+                  {canEdit && <button className="mz-btn mz-btn-s" onClick={() => setRevs(s)}>版本与绑定</button>}
+                  {canEdit && <button className="mz-btn mz-btn-s" onClick={() => startEdit(s)}>编辑草稿</button>}
                   <button className="mz-btn mz-btn-s mz-btn-p" onClick={() => setOpen(s)}>查看</button>
                 </div>
               </div>
@@ -105,16 +143,20 @@ export default function Sop({ token, user }) {
       )}
       {open && <SopReader sop={open} token={token} onClose={() => setOpen(null)} onAck={() => ack(open)} />}
       {edit && <SopEditor init={edit} token={token} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />}
+      {revs && <RevisionsDrawer sop={revs} token={token} onClose={() => setRevs(null)} onChanged={load} />}
+      {status && <AckStatusDrawer sop={status} token={token} onClose={() => setStatus(null)} onChanged={load} />}
       {acks && (
         <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) setAcks(null); }}>
           <div className="mz-drawer">
-            <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>学习记录</div><div className="mz-muted" style={{ marginTop: 2 }}>{acks.sop.title} · 当前 v{acks.sop.version}</div></div>
+            <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>学习记录</div><div className="mz-muted" style={{ marginTop: 2 }}>{acks.sop.title} · 当前第 {acks.sop.revision?.revision_no} 版 · 第 {acks.sop.ack_revision_no} 版起的确认有效</div></div>
               <button className="mz-link" style={{ fontSize: 18 }} onClick={() => setAcks(null)}>×</button></div>
             <div className="mz-drawer-b" style={{ gap: 0 }}>
               {acks.rows.length === 0 && <div className="mz-empty">还没有人确认</div>}
-              {acks.rows.map(a => <div key={a.id} className="mz-row"><div className="mz-grow">{a.display_name}</div>
-                <span className="mz-muted" style={{ color: a.version === acks.sop.version ? undefined : 'var(--og)' }}>v{a.version}{a.version === acks.sop.version ? '' : '（旧版）'}</span>
-                <span className="mz-num mz-muted">{String(a.acked_at).slice(0, 16).replace('T', ' ')}</span></div>)}
+              {acks.rows.map(a => { const valid = a.revision_no != null && a.revision_no >= (acks.sop.ack_revision_no || 1);
+                return <div key={a.id} className="mz-row"><div className="mz-grow">{a.display_name}{a.method === 'paper' && <span className="mz-muted"> · 纸面签字（{a.recorded_by} 录入）</span>}</div>
+                  <span className="mz-muted" style={{ color: valid ? undefined : 'var(--og)' }}>{a.revision_no != null ? `第 ${a.revision_no} 版` : `v${a.version}`}{valid ? '' : '（旧版，需重新确认）'}</span>
+                  {a.has_evidence && <button className="mz-link" onClick={() => openFile(`${P}/sop/${acks.sop.id}/acks/${a.id}/evidence`, token).catch(e => showToast(e.message, 'err'))}>签字页</button>}
+                  <span className="mz-num mz-muted">{String(a.acked_at).slice(0, 16).replace('T', ' ')}</span></div>; })}
             </div>
           </div>
         </div>
@@ -128,7 +170,7 @@ function SopReader({ sop, token, onClose, onAck }) {
   const body = decode(sop.content);
   return <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
     <div className="mz-drawer" style={{ width: 720 }}>
-      <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{sop.title}</div><div className="mz-muted" style={{ marginTop: 2 }}>{CAT[sop.category]} · v{sop.version}</div></div>
+      <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{sop.title}</div><div className="mz-muted" style={{ marginTop: 2 }}>{CAT[sop.category]} · {sop.code || sop.revision?.sop_code} 第 {sop.revision?.revision_no ?? sop.version} 版{sop.revision?.change_note ? ` · 本版：${sop.revision.change_note}` : ''}</div></div>
         <button className="mz-link" style={{ fontSize: 18 }} onClick={onClose}>×</button></div>
       <div className="mz-drawer-b">
         {sop.description && <div className="mz-muted">{sop.description}</div>}
@@ -144,7 +186,7 @@ function SopReader({ sop, token, onClose, onAck }) {
       </div>
       <div className="mz-drawer-f">
         {sop.acked ? <span style={{ color: 'var(--gn)', marginRight: 'auto', fontSize: 12 }}>✓ 你已确认学习此版本</span>
-          : <span className="mz-muted" style={{ marginRight: 'auto' }}>阅读完成后确认，系统记录学习时间与版本</span>}
+          : <span className="mz-muted" style={{ marginRight: 'auto' }}>阅读完成后确认，系统记录学习时间与版本；绑定到作业的 SOP 不确认就派不了这类活</span>}
         <button className="mz-btn" onClick={onClose}>关闭</button>
         {!sop.acked && sop.is_active && <button className="mz-btn mz-btn-p" onClick={onAck}>我已阅读并理解</button>}
       </div>
@@ -198,6 +240,7 @@ function SopEditor({ init, token, onClose, onSaved }) {
   const [file, setFile] = useState(null);
   const [stagedImages, setStagedImages] = useState({});
   const [busy, setBusy] = useState(false);
+  const [pub, setPub] = useState({ change_class: 'minor', note: '' });   // how the next revision is published
   const set = (k, v) => setF(x => ({ ...x, [k]: v }));
   const updateStep = (i, key, value) => set('steps', f.steps.map((s, idx) => idx === i ? { ...s, [key]: value } : s));
   const updateFlow = (i, key, value) => set('flowchart', f.flowchart.map((n, idx) => idx === i ? { ...n, [key]: value } : n));
@@ -218,14 +261,15 @@ function SopEditor({ init, token, onClose, onSaved }) {
     if (step === 2 && !f.audience_roles.length) return showToast('至少选择一个适用岗位', 'err');
     setStep(Math.min(3, step + 1));
   };
-  const save = async () => {
+  const save = async (publish) => {
     if (!f.title.trim() || !f.steps.length || f.steps.some(s => !s.title.trim() || !s.instruction.trim()) || !f.audience_roles.length) {
       showToast('请完成基本信息、操作步骤和岗位范围', 'err'); setStep(0); return;
     }
+    if (publish && f.id && pub.change_class !== 'minor' && !pub.note.trim()) { showToast('大改 / 安全相关请写明改了什么', 'err'); setStep(3); return; }
     setBusy(true);
     try {
       const fd = new FormData();
-      ['title', 'category', 'language', 'warehouse_code', 'description', 'version'].forEach(k => fd.append(k, f[k] ?? ''));
+      ['title', 'category', 'language', 'warehouse_code', 'description', 'code'].forEach(k => fd.append(k, f[k] ?? ''));
       fd.append('content', JSON.stringify({ format: 'shenyisop-v1', intro: f.intro || '', steps: f.steps, flowchart: f.flowchart || [], audience_roles: f.audience_roles }));
       fd.append('required', f.required ? 'true' : 'false');
       if (f.id) fd.append('is_active', f.is_active ? 'true' : 'false');
@@ -235,6 +279,7 @@ function SopEditor({ init, token, onClose, onSaved }) {
       if (!res.ok) throw new Error(data.detail || res.statusText);
       const sopId = f.id || data.id;
       if (!f.id && sopId) set('id', sopId);
+      const hadImages = Object.values(stagedImages).some(list => list.length);
       for (const [stepKey, images] of Object.entries(stagedImages)) {
         for (const image of images) {
           const mediaForm = new FormData();
@@ -250,7 +295,17 @@ function SopEditor({ init, token, onClose, onSaved }) {
           });
         }
       }
-      showToast('SOP 已保存，图文流程已发布到所选岗位'); onSaved();
+      // a new SOP is published as revision 1 on creation; its step images arrive just after → one more (minor) revision
+      if (!f.id && hadImages) await api(`${P}/sop/${sopId}/publish`, { method: 'POST', token, body: { change_class: 'minor', note: '补上步骤图片' } });
+      if (f.id && publish) {
+        const rev = await api(`${P}/sop/${sopId}/publish`, { method: 'POST', token, body: { change_class: pub.change_class, note: pub.note.trim() || null } });
+        showToast(`已发布第 ${rev.revision_no} 版${pub.change_class === 'minor' ? '（已有的确认继续有效）' : '：相关人员要重新确认，确认前派不了绑定的作业'}`);
+      } else if (f.id) {
+        showToast('草稿已保存；员工仍看到当前版本，发布后才生效');
+      } else {
+        showToast('SOP 已发布（第 1 版），已推送到所选岗位');
+      }
+      onSaved();
     } catch (e) { showToast(e.message, 'err'); }
     setBusy(false);
   };
@@ -258,7 +313,7 @@ function SopEditor({ init, token, onClose, onSaved }) {
   const labels = ['基本信息', '作业步骤', '发布岗位', '预览确认'];
   return <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
     <div className="mz-drawer" style={{ width: 720 }}>
-      <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{f.id ? '编辑 SOP' : 'SOP 创建向导'}</div>
+      <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{f.id ? `编辑草稿 · 当前发布第 ${f.revision?.revision_no ?? '—'} 版` : 'SOP 创建向导'}</div>
         <div className="mz-muted">第 {step + 1} 步 / 4 · {labels[step]}</div></div><button className="mz-link" style={{ fontSize: 18 }} onClick={onClose}>×</button></div>
       <div className="mz-drawer-b">
         <div className="mz-seg">{labels.map((x, i) => <button key={x} className={step === i ? 'on' : ''} onClick={() => setStep(i)}>{i + 1}. {x}</button>)}</div>
@@ -268,7 +323,7 @@ function SopEditor({ init, token, onClose, onSaved }) {
             <div className="mz-field"><label>类别</label><select className="mz-select" value={f.category} onChange={e => set('category', e.target.value)}>{Object.entries(CAT).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
             <div className="mz-field"><label>语言</label><select className="mz-select" value={f.language} onChange={e => set('language', e.target.value)}>{Object.entries(LANG).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
             <div className="mz-field"><label>适用仓库（留空表示所有仓库）</label><input className="mz-input" value={f.warehouse_code} onChange={e => set('warehouse_code', e.target.value.toUpperCase())} /></div>
-            <div className="mz-field"><label>版本</label><input className="mz-input" value={f.version} onChange={e => set('version', e.target.value)} /></div>
+            <div className="mz-field"><label>SOP 代码（可选，如 SOP-RET-01；版本号由系统自动递增）</label><input className="mz-input" value={f.code || ''} onChange={e => set('code', e.target.value.toUpperCase())} placeholder={f.id ? `SOP-${f.id}` : '自动'} /></div>
           </div>
           <div className="mz-field"><label>用途与适用场景</label><input className="mz-input" value={f.description} onChange={e => set('description', e.target.value)} placeholder="谁在什么情况下使用这份 SOP" /></div>
           <div className="mz-field"><label>目的、前置条件或补充说明</label><textarea className="mz-input" style={{ height: 100, padding: 10 }} value={f.intro} onChange={e => set('intro', e.target.value)} /></div>
@@ -328,7 +383,15 @@ function SopEditor({ init, token, onClose, onSaved }) {
           {f.id && <label className="mz-switch">启用并发布<input type="checkbox" checked={!!f.is_active} onChange={e => set('is_active', e.target.checked)} /></label>}
         </>}
         {step === 3 && <div className="mz-card" style={{ display: 'grid', gap: 10 }}>
-          <h3 style={{ margin: 0 }}>{f.title || '未命名 SOP'} · v{f.version}</h3><div>{CAT[f.category]} · {LANG[f.language]} · {f.warehouse_code || '所有仓库'}</div>
+          {f.id && <div className="mz-card" style={{ display: 'grid', gap: 8, borderColor: 'var(--og)' }}>
+            <b>发布新版本（当前第 {f.revision?.revision_no ?? '—'} 版不会被改动，发布后是第 {(f.revision?.revision_no || 0) + 1} 版）</b>
+            {Object.entries(CLASS).map(([k, [label, help]]) => <label key={k} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
+              <input type="radio" name="sop-change-class" checked={pub.change_class === k} onChange={() => setPub({ ...pub, change_class: k })} />
+              <span><b>{label}</b> <span className="mz-muted">{help}</span></span></label>)}
+            <input className="mz-input" placeholder={pub.change_class === 'minor' ? '改了什么（可选）' : '改了什么 *（员工重新确认时会看到）'} value={pub.note} onChange={e => setPub({ ...pub, note: e.target.value })} />
+            <div className="mz-muted">只点「保存草稿」：员工继续看到当前版本，派工也按当前版本检查。</div>
+          </div>}
+          <h3 style={{ margin: 0 }}>{f.title || '未命名 SOP'}{f.code ? ` · ${f.code}` : ''}</h3><div>{CAT[f.category]} · {LANG[f.language]} · {f.warehouse_code || '所有仓库'}</div>
           {f.description && <div>{f.description}</div>}{f.intro && <div style={{ whiteSpace: 'pre-wrap' }}>{f.intro}</div>}
           {f.flowchart.length > 0 && <><b>流程图预览</b><FlowDiagram nodes={f.flowchart} /></>}
           <b>操作步骤（{f.steps.length}）</b>
@@ -342,8 +405,124 @@ function SopEditor({ init, token, onClose, onSaved }) {
       <div className="mz-drawer-f">
         <button className="mz-btn" onClick={onClose}>取消</button>
         {step > 0 && <button className="mz-btn" onClick={() => setStep(step - 1)}>上一步</button>}
+        {f.id && <button className="mz-btn" disabled={busy} onClick={() => save(false)}>只保存草稿</button>}
         {step < 3 ? <button className="mz-btn mz-btn-p" onClick={next}>下一步</button>
-          : <button className="mz-btn mz-btn-p" disabled={busy} onClick={save}>{busy ? '发布中…' : '保存并发布'}</button>}
+          : <button className="mz-btn mz-btn-p" disabled={busy} onClick={() => save(true)}>{busy ? '发布中…' : f.id ? '保存并发布新版本' : '保存并发布'}</button>}
+      </div>
+    </div>
+  </div>;
+}
+
+/** 版本与绑定：不可修改的发布版本（编号、哈希、改版类别、谁发布、多少人确认）+ 绑定到工作包 / 作业类型（派工时检查确认）。 */
+function RevisionsDrawer({ sop, token, onClose, onChanged }) {
+  const showToast = useToast();
+  const [d, setD] = useState(null);
+  const [opts, setOpts] = useState(null);
+  const [view, setView] = useState(null);
+  const [b, setB] = useState({ work_package_id: '', operation_type_id: '' });
+  const load = () => api(`${P}/sop/${sop.id}/revisions`, { token }).then(setD).catch(e => showToast(e.message, 'err'));
+  useEffect(() => { load(); api(`${SK}/options`, { token }).then(setOpts).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const addBinding = async () => {
+    if (!b.work_package_id && !b.operation_type_id) return showToast('选工作包或作业类型（两个都选 = 只对这个工作包里的这类作业）', 'err');
+    try {
+      await api(`${P}/sop/${sop.id}/bindings`, { method: 'POST', token, body: { work_package_id: b.work_package_id ? Number(b.work_package_id) : null, operation_type_id: b.operation_type_id ? Number(b.operation_type_id) : null } });
+      showToast('已绑定：派到这类活的人必须先确认这份 SOP'); setB({ work_package_id: '', operation_type_id: '' }); load(); onChanged();
+    } catch (e) { showToast(e.message, 'err'); }
+  };
+  const removeBinding = async (x) => {
+    if (!window.confirm(`解除绑定 ${x.package_no || '所有工作包'} / ${x.operation_name || '所有作业类型'}？`)) return;
+    try { await api(`${P}/sop/${sop.id}/bindings/${x.id}`, { method: 'DELETE', token }); load(); onChanged(); } catch (e) { showToast(e.message, 'err'); }
+  };
+  const openRevision = async (r) => { try { setView(await api(`${P}/sop/${sop.id}/revisions/${r.id}`, { token })); } catch (e) { showToast(e.message, 'err'); } };
+  const copy = (text) => { try { navigator.clipboard.writeText(text); showToast('已复制哈希'); } catch { /* clipboard blocked */ } };
+  return <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="mz-drawer" style={{ width: 760 }}>
+      <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>版本与绑定 · {d?.sop_code || sop.title}</div>
+        <div className="mz-muted" style={{ marginTop: 2 }}>发布的版本永远不改；作业任务和工单冻结的是版本编号和哈希。{d?.draft_dirty && <span style={{ color: 'var(--og)' }}> 草稿有未发布的修改。</span>}</div></div>
+        <button className="mz-link" style={{ fontSize: 18 }} onClick={onClose}>×</button></div>
+      <div className="mz-drawer-b">
+        {!d ? <Loading /> : <>
+          <section className="mz-card" style={{ display: 'grid', gap: 8 }}>
+            <b>绑定（派工检查）</b>
+            <div className="mz-muted">绑定后，派到这个工作包 / 这类作业的人必须确认过第 {d.ack_revision_no ?? '—'} 版或之后的版本，否则系统拒绝派工；没有系统账号的工人由组长录入纸面签字。</div>
+            {d.bindings.length === 0 && <div className="mz-empty">还没有绑定：这份 SOP 现在只是学习资料，派工不检查。</div>}
+            {d.bindings.map(x => <div key={x.id} className="mz-row"><div className="mz-grow">
+              {x.package_no ? `${x.package_no} ${x.package_name}（${x.warehouse_code} · ${MODEL[x.delivery_model] || x.delivery_model}）` : '所有工作包'} / {x.operation_name ? `${x.operation_code} ${x.operation_name}` : '所有作业类型'}</div>
+              <button className="mz-btn mz-btn-s" onClick={() => removeBinding(x)}>解除</button></div>)}
+            {opts && <div className="mz-actions" style={{ flexWrap: 'wrap' }}>
+              <select className="mz-select" value={b.work_package_id} onChange={e => setB({ ...b, work_package_id: e.target.value })}>
+                <option value="">（任何工作包）</option>{opts.work_packages.map(p => <option key={p.id} value={p.id}>{p.package_no} {p.name} · {MODEL[p.delivery_model] || p.delivery_model}</option>)}</select>
+              <select className="mz-select" value={b.operation_type_id} onChange={e => setB({ ...b, operation_type_id: e.target.value })}>
+                <option value="">（任何作业类型）</option>{opts.operation_types.map(o => <option key={o.id} value={o.id}>{o.code} {o.name}</option>)}</select>
+              <button className="mz-btn mz-btn-p" onClick={addBinding}>绑定</button>
+            </div>}
+          </section>
+          <section className="mz-card" style={{ display: 'grid', gap: 0 }}>
+            <b style={{ marginBottom: 6 }}>发布历史</b>
+            {d.revisions.map(r => <div key={r.id} className="mz-row" style={{ flexWrap: 'wrap', alignItems: 'baseline' }}>
+              <div className="mz-grow"><b>第 {r.revision_no} 版</b>{r.version_label !== String(r.revision_no) && <span className="mz-muted">（{r.version_label}）</span>}
+                {' '}<span className="mz-tag">{CLASS[r.change_class]?.[0] || r.change_class}</span>{r.is_current && <span className="mz-tag" style={{ color: 'var(--gn)' }}>当前</span>}
+                <div className="mz-muted">{r.published_by} · {String(r.published_at).slice(0, 16).replace('T', ' ')}{r.change_note ? ` · ${r.change_note}` : ''}</div>
+                <div className="mz-muted mz-num" title={r.content_sha256} style={{ cursor: 'copy' }} onClick={() => copy(r.content_sha256)}>SHA-256 {r.content_sha256}</div></div>
+              <span className="mz-muted">{r.ack_count} 人确认</span>
+              {r.file && <button className="mz-link" onClick={() => openFile(`${P}/sop/${sop.id}/file?revision_id=${r.id}`, token).catch(e => showToast(e.message, 'err'))}>附件</button>}
+              <button className="mz-btn mz-btn-s" onClick={() => openRevision(r)}>查看内容</button>
+            </div>)}
+          </section>
+          {view && <section className="mz-card" style={{ display: 'grid', gap: 6 }}>
+            <div className="mz-actions"><b>第 {view.revision_no} 版内容（只读）</b><span className="mz-grow" /><button className="mz-link" onClick={() => setView(null)}>收起</button></div>
+            <div style={{ fontWeight: 600 }}>{view.title}</div>
+            {view.description && <div className="mz-muted">{view.description}</div>}
+            {(() => { const body = decode(view.content); return <>
+              {body.intro && <div style={{ whiteSpace: 'pre-wrap' }}>{body.intro}</div>}
+              {(body.steps || []).map((s, i) => <div key={s.key || i}><b>{i + 1}. {s.title}</b><div style={{ whiteSpace: 'pre-wrap' }}>{s.instruction}</div>
+                {s.check && <div className="mz-muted">检查：{s.check}</div>}{s.evidence && <div className="mz-muted">凭证：{s.evidence}</div>}</div>)}
+            </>; })()}
+            {view.media?.length > 0 && <div className="mz-muted">图片 {view.media.length} 张（随版本保存）</div>}
+          </section>}
+        </>}
+      </div>
+    </div>
+  </div>;
+}
+
+/** 确认情况：相关人员是否确认了有效的版本；没有系统账号（或安全指导要书面签字）的，由组长上传签字页。 */
+function AckStatusDrawer({ sop, token, onClose, onChanged }) {
+  const showToast = useToast();
+  const [d, setD] = useState(null);
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(null);
+  const load = () => api(`${P}/sop/${sop.id}/ack-status`, { token }).then(setD).catch(e => showToast(e.message, 'err'));
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const paper = async (person, file) => {
+    if (!file) return;
+    setBusy(person.employee_id);
+    try {
+      const fd = new FormData();
+      fd.append('employee_id', String(person.employee_id));
+      fd.append('file', file);
+      await postForm(`${P}/sop/${sop.id}/paper-ack`, fd, token);
+      showToast(`${person.name} 的纸面签字已录入`); load(); onChanged();
+    } catch (e) { showToast(e.message, 'err'); }
+    setBusy(null);
+  };
+  const rows = (d?.people || []).filter(p => !q || (p.name + p.emp_no).toLowerCase().includes(q.toLowerCase()));
+  const open = (d?.people || []).filter(p => !p.acked).length;
+  return <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="mz-drawer" style={{ width: 640 }}>
+      <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>确认情况 · {sop.title}</div>
+        <div className="mz-muted" style={{ marginTop: 2 }}>{d ? `当前第 ${d.revision?.revision_no} 版，第 ${d.ack_revision_no} 版起的确认有效 · ${open} 人未确认` : '…'}</div></div>
+        <button className="mz-link" style={{ fontSize: 18 }} onClick={onClose}>×</button></div>
+      <div className="mz-drawer-b" style={{ gap: 0 }}>
+        <div className="mz-hint" style={{ marginBottom: 8 }}>有账号的员工自己在「SOP 库」点「我已阅读并理解」。没有账号的：打印 SOP，班前讲解后让员工签字，拍照或扫描签字页，在这里点「上传签字页」。</div>
+        <input className="mz-input" placeholder="搜索姓名 / 工号" value={q} onChange={e => setQ(e.target.value)} style={{ marginBottom: 8 }} />
+        {!d ? <Loading /> : rows.length === 0 ? <div className="mz-empty">你的范围内没有相关人员。</div> : rows.map(p => <div key={p.employee_id} className="mz-row">
+          <div className="mz-grow">{p.name} <span className="mz-muted">{p.emp_no}{!p.has_account && ' · 无账号'}</span></div>
+          {p.acked ? <span style={{ color: 'var(--gn)', fontSize: 12 }}>✓ 第 {p.acked_revision_no} 版{p.last_method === 'paper' ? '（纸面）' : ''}</span>
+            : <span style={{ color: 'var(--og)', fontSize: 12 }}>{p.acked_revision_no ? `只确认过第 ${p.acked_revision_no} 版` : '未确认'}</span>}
+          {!p.acked && <label className="mz-btn mz-btn-s" style={{ cursor: 'pointer' }}>{busy === p.employee_id ? '上传中…' : '上传签字页'}
+            <input type="file" accept="image/*,application/pdf" hidden onChange={e => paper(p, e.target.files[0])} /></label>}
+        </div>)}
       </div>
     </div>
   </div>;

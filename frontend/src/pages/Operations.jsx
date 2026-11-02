@@ -771,7 +771,7 @@ function QualityTab({ token, user, emps, canWrite, canConfig }) {
   const COLS = [
     { label: '日期', value: 'event_date', type: 'date' }, { label: '员工', value: 'emp_name' },
     { label: '类型', value: r => EVENT_LABELS[r.event_type] || r.event_type }, { label: '程度', value: r => SEVERITY_LABELS[r.severity] || r.severity },
-    { label: '数量', value: 'qty', type: 'num', sum: true }, { label: '扣款', value: 'deduction', type: 'money', sum: true },
+    { label: '数量', value: 'qty', type: 'num', sum: true }, { label: '客户扣款（公司承担）', value: 'deduction', type: 'money', sum: true },
     { label: '仓库', value: 'warehouse_code' }, { label: '客户', value: 'client' }, { label: '单号', value: 'ref_no' },
     { label: '说明', value: 'description' }, { label: '记录人', value: 'created_by' },
   ];
@@ -800,9 +800,13 @@ function QualityTab({ token, user, emps, canWrite, canConfig }) {
         })}>+ 记录质量事件</button>}</div>
       </div>
       <div className="tm" style={{ fontSize: 11, margin: '6px 0' }}>质量分扣分：轻微 −5 · 严重 −15 · 重大 −40 · 表扬 +5；另按差错率每 1% 扣 10 分。</div>
+      <div className="tm" style={{ fontSize: 11, margin: '0 0 6px', color: 'var(--og)' }}>
+        「客户扣款（公司承担）」记的是客户因这个事件向公司收的罚款或扣款，由公司承担，算进成本和报价，<b>绝不从员工工资里扣</b>
+        （§ 394 BGB、§§ 307 / 309 BGB）。员工这边只记质量事件，用来安排培训和加严抽检；个别重大过失走书面的损害分担流程，由 HR 审批。
+      </div>
       <ListToolbar lt={lt} title="质量事件" columns={COLS} token={token} />
       <div className="tw"><div className="ts"><table>
-        <thead><tr><th>日期</th><th>员工</th><th>类型</th><th>程度</th><th>数量</th><th>扣款</th><th>仓库</th><th>客户</th><th>单号</th><th>说明</th><th>记录人</th><th></th></tr></thead>
+        <thead><tr><th>日期</th><th>员工</th><th>类型</th><th>程度</th><th>数量</th><th title="客户向公司收的罚款 / 扣款，公司承担，不扣员工工资">客户扣款（公司承担）</th><th>仓库</th><th>客户</th><th>单号</th><th>说明</th><th>记录人</th><th></th></tr></thead>
         <tbody>{lt.rows.map(q => (
           <tr key={q.id}>
             <td className="mn">{q.event_date}</td><td className="fw6">{q.emp_name}</td>
@@ -837,7 +841,7 @@ function QualityTab({ token, user, emps, canWrite, canConfig }) {
               <select className="fsl" value={form.severity} onChange={e => setForm({ ...form, severity: e.target.value })}>
                 {Object.entries(SEVERITY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select></div>
-            {[['qty', '数量', 'number'], ['deduction', '扣款 €', 'number'], ['warehouse_code', '仓库', 'text'],
+            {[['qty', '数量', 'number'], ['deduction', '客户扣款（公司承担）€', 'number'], ['warehouse_code', '仓库', 'text'],
               ['client', '客户', 'text'], ['ref_no', '单号', 'text']].map(([k, label, type]) => (
               <div className="fg" key={k}><label className="fl">{label}</label>
                 <input className="fi" type={type} step="any" value={form[k]} onChange={e => setForm({ ...form, [k]: e.target.value })} /></div>

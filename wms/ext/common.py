@@ -108,14 +108,17 @@ def check_location_accepts(db: Session, loc: WarehouseLocation, sku: SKU, qty: i
 # ── Ledger ───────────────────────────────────────────────────────────────────
 
 def ledger(db: Session, user: User, action: str, sku: Optional[SKU], quantity: int, *, doc_ref: str = "",
-           location: str = "", notes: str = "", client_code: str = "", ref: str = "") -> Operation:
+           location: str = "", notes: str = "", client_code: str = "", ref: str = "", to_hr: bool = True) -> Operation:
+    """One ledger row; to_hr=False keeps it out of the ERP outbox (a stock movement that is not a unit of work, e.g.
+    the out / in legs of a VAS order, whose work event is booked once per completion — 6.2 #11)."""
     event = Operation(tenant_id=user.tenant_id, external_ref=ref or f"ext:{action}:{uuid.uuid4()}",
         actor_id=user.id, employee_no=user.employee_no, action=action[:40], sku=sku.sku if sku else "",
         quantity=quantity, doc_ref=doc_ref[:160], client_code=client_code or (sku.client_code if sku else ""),
         location=location[:120], notes=notes[:2000])
     db.add(event)
     db.flush()
-    db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
+    if to_hr:
+        db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
     return event
 
 
@@ -129,7 +132,7 @@ def _bump_on_hand(db: Session, sku: SKU, delta: int) -> None:
 
 def stock_in(db: Session, user: User, sku: SKU, loc: WarehouseLocation, qty: int, *, lot_code: str,
              action: str, doc_ref: str = "", expiry: Optional[date] = None, status: str = "available",
-             hold_reason: str = "", notes: str = "") -> InventoryLot:
+             hold_reason: str = "", notes: str = "", to_hr: bool = True) -> InventoryLot:
     if qty <= 0:
         bad(422, "Quantity must be positive")
     if loc.zone_type not in STOCK_ZONES:
@@ -149,12 +152,12 @@ def stock_in(db: Session, user: User, sku: SKU, loc: WarehouseLocation, qty: int
         db.add(lot)
         db.flush()
     _bump_on_hand(db, sku, qty)
-    ledger(db, user, action, sku, qty, doc_ref=doc_ref, location=loc.code, notes=notes)
+    ledger(db, user, action, sku, qty, doc_ref=doc_ref, location=loc.code, notes=notes, to_hr=to_hr)
     return lot
 
 
 def stock_out_lot(db: Session, user: User, sku: SKU, lot: InventoryLot, qty: int, *, action: str,
-                  doc_ref: str = "", notes: str = "", from_reserved: bool = False) -> None:
+                  doc_ref: str = "", notes: str = "", from_reserved: bool = False, to_hr: bool = True) -> None:
     if from_reserved:
         result = db.execute(update(InventoryLot).where(InventoryLot.id == lot.id,
             InventoryLot.quantity >= qty, InventoryLot.reserved_qty >= qty).values(
@@ -166,7 +169,7 @@ def stock_out_lot(db: Session, user: User, sku: SKU, lot: InventoryLot, qty: int
         adjust_lot_quantity(db, lot.id, -qty)
     _bump_on_hand(db, sku, -qty)
     loc = db.get(WarehouseLocation, lot.location_id)
-    ledger(db, user, action, sku, -qty, doc_ref=doc_ref, location=loc.code if loc else "", notes=notes)
+    ledger(db, user, action, sku, -qty, doc_ref=doc_ref, location=loc.code if loc else "", notes=notes, to_hr=to_hr)
 
 
 def available_lots(db: Session, tenant_id: str, sku_id: str, *, location_id: Optional[str] = None,

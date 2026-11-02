@@ -695,7 +695,10 @@ def build(db: Session, year: int, month: int, warehouse_code: str, client: Optio
     kpis = _finish(total)
     kpis["issues"] = {"total": len(issues),
                       "by_category": [{"category": k, "label": CATEGORY_LABELS.get(k, k), "count": n} for k, n in sorted(by_category.items())]}
-    kpis["quality_events"] = {"count": len(events_q), "deductions": round(sum(float(q.deduction or 0) for q in events_q), 2),
+    # QualityEvent.deduction = 客户扣款（公司承担）: what the customer charged the company; reported as customer
+    # chargebacks (a company cost), never as a deduction from anyone's pay. 'deductions' kept for older readers.
+    chargebacks = round(sum(float(q.deduction or 0) for q in events_q), 2)
+    kpis["quality_events"] = {"count": len(events_q), "customer_chargebacks": chargebacks, "deductions": chargebacks,
                               "by_type": [{"type": k, "label": QUALITY_LABELS.get(k, k), "count": n} for k, n in sorted(q_by_type.items())]}
     kpis["pauses"] = sorted(({**p, "minutes": round(p["minutes"])} for p in pauses.values()), key=lambda p: -p["minutes"])
     kpis["late_jobs"] = sorted(late_jobs, key=lambda x: -x["late_minutes"])[:20]
@@ -774,7 +777,8 @@ def _verdict(kpis: dict, pkg: dict) -> list[dict]:
     n = kpis.get("issues", {}).get("total", 0)
     out.append({"kpi": "issues", "label": KPI_LABELS["issues"][0], "label_de": KPI_LABELS["issues"][1],
                 "actual": n, "target": None, "state": "none", "unit": "count",
-                "text": f"{n} 个问题（问题监控），质量事件 {kpis.get('quality_events', {}).get('count', 0)} 件，扣款 {_num(kpis.get('quality_events', {}).get('deductions'))} €"})
+                "text": f"{n} 个问题（问题监控），质量事件 {kpis.get('quality_events', {}).get('count', 0)} 件，"
+                        f"客户扣款（公司承担）{_num(kpis.get('quality_events', {}).get('customer_chargebacks', kpis.get('quality_events', {}).get('deductions')))} €"})
     return out
 
 
@@ -921,7 +925,7 @@ def to_markdown(report: dict) -> str:
     if k["issues"]["by_category"]:
         lines += ["## 问题监控", ""] + [f"- {c['label']}：{c['count']}" for c in k["issues"]["by_category"]] + [""]
     if k["quality_events"]["by_type"]:
-        lines += ["## 质量事件", ""] + [f"- {c['label']}：{c['count']}" for c in k["quality_events"]["by_type"]] + [f"- 扣款合计：{_num(k['quality_events']['deductions'])} €", ""]
+        lines += ["## 质量事件", ""] + [f"- {c['label']}：{c['count']}" for c in k["quality_events"]["by_type"]] + [f"- 客户扣款（公司承担）合计：{_num(k['quality_events'].get('customer_chargebacks', k['quality_events'].get('deductions')))} €", ""]
     if k["late_jobs"]:
         lines += ["## 超时任务", ""] + [f"- {j['job_no']} {j['title']}{(' · ' + j['reference_no']) if j.get('reference_no') else ''}：超时 {j['late_minutes']} 分钟" for j in k["late_jobs"]] + [""]
     lines += ["## 每日 / Tageswerte", "", "| 日期 | 完成任务 | 准时率 | 完成量 | 作业量 | 错误 | 作业工时 | 打卡工时 |", "|---|---|---|---|---|---|---|---|"]

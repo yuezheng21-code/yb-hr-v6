@@ -74,7 +74,8 @@
   SYS.bulk = async () => {
     const mods = await get('/api/v1/bulk/modules');
     main().innerHTML = `<div class="card"><h2>批量导入 / 导出</h2><p class="muted">按部门模板导入工作指令：先预览校验，再确认提交；错误行可下载修改后重传。实物库存变动仍需扫码或审批流程。</p>
-    ${table(mods, [['title', '模块'], ['department', '部门'], [m => act('模板', () => W.download(`/api/v1/bulk/templates/${m.code}.csv`, m.code + '-template.csv')) + act('导出任务', () => W.download(`/api/v1/bulk/exports/${m.code}.csv`, m.code + '-tasks.csv')) + (m.exports || []).map(d => act(d.title, () => W.download(`/api/v1/bulk/data-exports/${d.dataset}.csv`, d.dataset + '.csv'))).join('') + (isAdmin() ? act('导入', () => SYS.import(m), 'primary') : ''), '']])}</div>`;
+    <p class="muted">模板里没有「指定工号」列：承揽和服务合同的活由我方调度员派人，文件里带的 assigned_employee_no 会被忽略并记日志。只有映射到派遣（Rental 579）工作包的行可以用「派遣模板」指定工号。仓库方发来的工单请走「工单中枢」导入。</p>
+    ${table(mods, [['title', '模块'], ['department', '部门'], [m => act('模板', () => W.download(`/api/v1/bulk/templates/${m.code}.csv`, m.code + '-template.csv')) + act('派遣模板', () => W.download(`/api/v1/bulk/templates/${m.code}.csv?aueg=1`, m.code + '-template-aueg.csv')) + act('导出任务', () => W.download(`/api/v1/bulk/exports/${m.code}.csv`, m.code + '-tasks.csv')) + (m.exports || []).map(d => act(d.title, () => W.download(`/api/v1/bulk/data-exports/${d.dataset}.csv`, d.dataset + '.csv'))).join('') + (isAdmin() ? act('导入', () => SYS.import(m), 'primary') : ''), '']])}</div>`;
   };
   SYS.import = (m) => {
     modal(`<h3>导入：${esc(m.title)}</h3><input type="file" id="bkF" accept=".csv,text/csv"><button class="primary" id="bkGo" style="margin-top:10px">预览校验</button><div id="bkOut"></div>`);
@@ -82,7 +83,7 @@
       const f = $('#bkF').files[0]; if (!f) return W.toast('请选择 CSV', false);
       const text = await f.text();
       const job = await run(() => post('/api/v1/bulk/imports/preview', {module_code: m.code, file_name: f.name, csv_text: text}), j => `共 ${j.total_rows} 行：有效 ${j.valid_rows}，拒绝 ${j.rejected_rows}`); if (!job) return;
-      $('#bkOut').innerHTML = table(job.row_results.filter(r => r.errors && r.errors.length).slice(0, 50), [['row', '行'], [r => esc((r.errors || []).join('；')), '错误']], {empty: '全部有效'})
+      $('#bkOut').innerHTML = table(job.row_results.filter(r => r.message).slice(0, 50), [['row', '行'], ['work_ref', '指令号'], [r => r.result === 'rejected' ? badge('拒绝', {拒绝: 'bad'}) : badge('提示', {提示: 'warn'}), ''], [r => esc(r.message), '说明']], {empty: '全部有效'})
         + `<div class="bar" style="margin-top:10px">${job.rejected_rows ? act('下载错误行', () => W.download(`/api/v1/bulk/imports/${job.id}/errors.csv`, 'errors.csv')) : ''}${job.valid_rows ? act(`确认导入 ${job.valid_rows} 行`, async () => { if (await run(() => post(`/api/v1/bulk/imports/${job.id}/commit`, {confirm: true}), '已导入')) dlg.close(); }, 'primary') : ''}</div>`;
     };
   };

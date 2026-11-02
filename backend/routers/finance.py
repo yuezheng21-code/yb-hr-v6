@@ -1140,32 +1140,263 @@ _CN_RATE = {("20GP", "load"): "rate_load_20gp", ("20GP", "unload"): "rate_unload
             ("45HC", "load"): "rate_45hc", ("45HC", "unload"): "rate_45hc"}
 
 
-def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, include: dict) -> tuple[list, list]:
+# ── 账单行：价格只认一个来源——工作包价格 (P0-7) ─────────────────────────────────────────────────────────
+# Every timesheet row / container / operation log is priced with the customer_receivable WorkPackageRate of its work package
+# valid on its work date (hours → basis hour, containers → basis container, operation logs → basis piece with the
+# operation's code or a package-wide piece price in the operation's unit, or basis hour with the operation's code).
+# A line keeps work_package_id + rate_id; the old sources (Warehouse.rate_hourly, the container price, OperationType.client_rate)
+# are used only when no package price exists, each such line with a warning. Line wording follows the contract's delivery
+# model: only Arbeitnehmerüberlassung (aueg) lines speak of Überlassung / Personaldienstleistung. Lines never name a worker.
+_BILLED_PACKAGE_STATUSES = ("active", "paused", "completed")
+_SOURCE_RANK = {"hours": 0, "containers": 1, "operations": 2}
+_BASIS_LABELS = {"hour": "每小时", "piece": "每件", "container": "每柜"}
+
+
+def _container_rate_code(container_type: Optional[str], load_type: Optional[str]) -> str:
+    """The operation code of a container (same rule as the container → operation log split: CNT_U40, CNT_L20 …)."""
+    size = {"20GP": "20", "40GP": "40", "40HC": "40", "45HC": "45", "LKW": "LKW"}.get(container_type or "", container_type or "")
+    return f"CNT_{'L' if load_type == 'load' else 'U'}{size}"
+
+
+def _row_minutes(hours) -> Decimal:
+    """The recorded minutes of a timesheet row / job, to the hundredth (7,3333 h → 440,00 Min.)."""
+    return (Decimal(str(float(hours or 0))) * 60).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def billed_minutes(minutes: Decimal, increment: Optional[int]) -> Decimal:
+    """计费取整: every started increment counts (437 Min. at 15 → 450 Min.); without an increment the exact minutes."""
+    if not increment or minutes <= 0:
+        return minutes
+    return Decimal(math.ceil(minutes / Decimal(increment)) * int(increment))
+
+
+def _minutes_text(value) -> str:
+    v = float(value or 0)
+    s = f"{v:,.0f}" if v == int(v) else f"{v:,.2f}"
+    return s.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _op_key(rate) -> str:
+    return (rate.operation_code or "").strip().lower()
+
+
+def _newest(rows: list):
+    return max(rows, key=lambda r: (r.effective_from, r.id)) if rows else None
+
+
+class InvoicePrices:
+    """Work package and customer price of an invoice row (P0-7). ``resolve`` returns (package, rate, problem):
+    the row's own package link, else the one package of the customer at the row's site valid on the work date (of several,
+    the only one with a matching price); problem is '' (priced), 'other_customer' (linked to another customer's package:
+    never billed here), 'no_package', 'ambiguous' or 'no_rate' (then the caller falls back to the old price source)."""
+
+    def __init__(self, db: Session, codes: list[str], start: date, end: date, customer_id: Optional[int] = None):
+        from backend.models.domain import WorkPackage
+        self.db, self.customer_id, self.start, self.end = db, customer_id, start, end
+        stmt = select(WorkPackage).where(
+            WorkPackage.warehouse_code.in_(codes), WorkPackage.status.in_(_BILLED_PACKAGE_STATUSES),
+            WorkPackage.effective_from <= end, or_(WorkPackage.effective_until.is_(None), WorkPackage.effective_until >= start))
+        if customer_id is not None:
+            stmt = stmt.where(WorkPackage.customer_id == customer_id)
+        self.site = db.scalars(stmt.order_by(WorkPackage.id)).all()
+        self.packages = {p.id: p for p in self.site}
+        self._rates: dict[int, list] = {}
+        self._models: dict[int, str] = {}
+
+    def package(self, package_id: Optional[int]):
+        from backend.models.domain import WorkPackage
+        if package_id and package_id not in self.packages:
+            self.packages[package_id] = self.db.get(WorkPackage, package_id)
+        return self.packages.get(package_id) if package_id else None
+
+    def model(self, package) -> str:
+        """The delivery model of the package's contract (a package always has its contract's model; the package's own
+        value only for a package whose contract is gone)."""
+        from backend.models.domain import CustomerContract
+        if package.id not in self._models:
+            contract = self.db.get(CustomerContract, package.customer_contract_id)
+            self._models[package.id] = (contract.delivery_model if contract is not None else None) or package.delivery_model
+        return self._models[package.id]
+
+    def fallback_models(self) -> set[str]:
+        """The delivery models of the customer's contracts running in the period (wording of a line without a package price)."""
+        from backend.models.domain import CustomerContract
+        models = {self.model(p) for p in self.site}
+        if self.customer_id is not None:
+            models |= set(self.db.scalars(select(CustomerContract.delivery_model).where(
+                CustomerContract.customer_id == self.customer_id, CustomerContract.status.in_(["active", "expired"]),
+                CustomerContract.effective_from <= self.end,
+                or_(CustomerContract.effective_until.is_(None), CustomerContract.effective_until >= self.start))).all())
+        return models
+
+    def _valid(self, package, day: date, basis: str) -> list:
+        from backend.models.domain import WorkPackageRate
+        if package.id not in self._rates:
+            self._rates[package.id] = self.db.scalars(select(WorkPackageRate).where(
+                WorkPackageRate.work_package_id == package.id, WorkPackageRate.rate_kind == "customer_receivable",
+                WorkPackageRate.status == "active")).all()
+        return [r for r in self._rates[package.id] if r.rate_basis == basis and r.effective_from <= day
+                and (r.effective_until is None or r.effective_until >= day) and (r.currency or "EUR").upper() == "EUR"]
+
+    def hour_rate(self, package, day: date):
+        """A timesheet row: the package-wide hourly price (a price for one operation never prices a whole shift)."""
+        return _newest([r for r in self._valid(package, day, "hour") if not _op_key(r)])
+
+    def container_rate(self, package, day: date, code: str):
+        """A container: the container price of its operation code (CNT_U40 …), else the package-wide container price."""
+        rows = self._valid(package, day, "container")
+        return _newest([r for r in rows if _op_key(r) == code.lower()]) or _newest([r for r in rows if not _op_key(r)])
+
+    def operation_rate(self, package, day: date, code: Optional[str], unit: Optional[str]):
+        """An operation log: the piece price of its operation code (in the operation's unit when there are several), else the
+        hourly price of its operation code (e.g. REP_LABOR), else the package-wide piece price in the operation's unit."""
+        from backend.services.sla_report import unit_key
+        key, ukey = (code or "").strip().lower(), unit_key(unit)
+        pieces = self._valid(package, day, "piece")
+        own = [r for r in pieces if key and _op_key(r) == key]
+        if own:
+            same = [r for r in own if unit_key(r.unit_code) == ukey]
+            return _newest(same) or (_newest(own) if len({unit_key(r.unit_code) for r in own}) == 1 else None)
+        hourly = _newest([r for r in self._valid(package, day, "hour") if key and _op_key(r) == key])
+        return hourly or _newest([r for r in pieces if not _op_key(r) and unit_key(r.unit_code) == ukey])
+
+    def resolve(self, linked_id: Optional[int], warehouse_code: str, day: date, pick) -> tuple:
+        linked = self.package(linked_id)
+        if linked is not None:
+            if self.customer_id is not None and linked.customer_id != self.customer_id:
+                return linked, None, "other_customer"
+            rate = pick(linked, day)
+            return linked, rate, "" if rate is not None else "no_rate"
+        pool = [p for p in self.site if p.warehouse_code == warehouse_code and p.effective_from <= day
+                and (p.effective_until is None or p.effective_until >= day)]
+        if not pool:
+            return None, None, "no_package"
+        if len(pool) == 1:
+            rate = pick(pool[0], day)
+            return pool[0], rate, "" if rate is not None else "no_rate"
+        priced = [(p, r) for p in pool if (r := pick(p, day)) is not None]
+        return (priced[0][0], priced[0][1], "") if len(priced) == 1 else (None, None, "ambiguous")
+
+    @staticmethod
+    def reason(problem: str, package, basis: str) -> str:
+        if problem == "no_package":
+            return "作业日没有本客户在这个仓库生效的工作包"
+        if problem == "ambiguous":
+            return "作业日本客户在这个仓库有多个工作包、记录没有挂工作包，分不清用哪个价格"
+        return f"工作包 {package.package_no} 在作业日没有生效的「客户单价（应收）· {_BASIS_LABELS.get(basis, basis)}」"
+
+
+def _package_text(source: str, model: str, package, what: str, warehouse: str, increment: Optional[int] = None,
+                  count: int = 0) -> str:
+    """Line wording by delivery model: Überlassung only for aueg; Werkleistung gem. Auftrag (werkvertrag);
+    Reparatur-/Serviceleistung Auftrag … (dienstvertrag). Never 'Personaldienstleistung' on a Werk- / Dienstvertrag line."""
+    takt = f" (Abrechnung im {increment}-Minuten-Takt)" if increment else ""
+    if model == "werkvertrag":
+        return f"Werkleistung {what} – Lager {warehouse} gem. Auftrag {package.package_no}{takt}"
+    if model == "dienstvertrag":
+        return f"Reparatur-/Serviceleistung Auftrag {package.package_no}" + ("" if source == "hours" else f" – {what}") + takt
+    if source == "hours":
+        return f"Arbeitnehmerüberlassung Lager {what} · Auftrag {package.package_no} ({count} Einsätze){takt}"
+    return f"{what} – Lager {warehouse} · Auftrag {package.package_no}{takt}"
+
+
+def _fallback_hours_text(models: set[str], warehouse_name: str, count: int) -> str:
+    """A timesheet line without a package price: the old wording only when the customer's contracts are all
+    Arbeitnehmerüberlassung (or it has none recorded); never 'Personaldienstleistung' for a Werk- / Dienstvertrag customer."""
+    if not models or models == {"aueg"}:
+        return f"Personaldienstleistung Lager {warehouse_name} ({count} Einsätze)"
+    if models == {"werkvertrag"}:
+        return f"Werkleistung Lager {warehouse_name} ({count} Leistungsnachweise)"
+    if models == {"dienstvertrag"}:
+        return f"Serviceleistung Lager {warehouse_name} ({count} Leistungsnachweise)"
+    return f"Leistungen Lager {warehouse_name} ({count} Leistungsnachweise)"
+
+
+def _package_line(source: str, package, rate, model: str, description: str, qty: float, unit: str, warehouse: str,
+                  detail: list[dict], minutes: Optional[Decimal] = None, billed: Optional[Decimal] = None) -> dict:
+    line = {"description": description, "qty": qty, "unit": unit, "unit_price": float(rate.rate_amount), "source": source,
+            "warehouse": warehouse, "work_package_id": package.id, "package_no": package.package_no, "rate_id": rate.id,
+            "delivery_model": model, "price_source": "work_package_rate",
+            "billing_increment_minutes": rate.billing_increment_minutes if rate.rate_basis == "hour" else None}
+    if minutes is not None:
+        line["minutes"], line["billed_minutes"] = float(minutes), float(billed)
+    # the per-line detail (Leistungsnachweis): every hourly line (recorded vs billed minutes) and every Dienstvertrag line;
+    # the invoice PDF prints it as an appendix for Dienstvertrag lines (KUNDE_DIENSTVERTRAG_SERVICE § 3 (4))
+    if detail and (minutes is not None or model == "dienstvertrag"):
+        line["detail"] = detail
+        line["appendix"] = model == "dienstvertrag"
+    return line
+
+
+def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, include: dict,
+                        customer_id: Optional[int] = None) -> tuple[list, list]:
+    """The draft's lines from verified timesheets / containers / operation logs, grouped per work package and priced with
+    the package's customer price valid on each work date (P0-7). ``customer_id`` = the invoiced customer: rows linked to
+    another customer's package are left out, unlinked rows use this customer's package at the site."""
     lines, warnings = [], []
     whs = {w.code: w for w in db.scalars(select(Warehouse).where(Warehouse.code.in_(codes))).all()}
+    prices = InvoicePrices(db, codes, start, end, customer_id)
+    hour_packages: dict[str, set[str]] = defaultdict(set)   # package_no → {"timesheets", "operations"} billed by the hour
     if include.get("hours", True):
         timesheet_rows = db.scalars(select(Timesheet).where(
             Timesheet.warehouse_code.in_(codes), Timesheet.work_date >= start, Timesheet.work_date <= end,
             Timesheet.approval_status.in_(["fin_pending", "booked"]),
             Timesheet.settlement_type != "container",
-        )).all()
+        ).order_by(Timesheet.work_date, Timesheet.id)).all()
         timesheet_kinds = {row.id: timesheet_verification_kinds(row) for row in timesheet_rows}
         verified_timesheets = fully_confirmed_reference_ids(db, "timesheet", timesheet_kinds)
+        priced: dict[tuple, dict] = {}
         totals_by_warehouse: dict[str, dict] = {}
+        other_customer = 0
         for row in timesheet_rows:
             if row.id not in verified_timesheets:
                 continue
-            agg = totals_by_warehouse.setdefault(row.warehouse_code, {"hours": 0.0, "count": 0})
+            package, rate, problem = prices.resolve(row.work_package_id, row.warehouse_code, row.work_date, prices.hour_rate)
+            if problem == "other_customer":
+                other_customer += 1
+                continue
+            if rate is not None:
+                g = priced.setdefault((package.id, rate.id), {"package": package, "rate": rate, "rows": []})
+                minutes = _row_minutes(row.hours)
+                g["rows"].append((row, minutes, billed_minutes(minutes, rate.billing_increment_minutes)))
+                continue
+            agg = totals_by_warehouse.setdefault(row.warehouse_code, {"hours": 0.0, "count": 0, "reasons": set()})
             agg["hours"] += float(row.hours or 0)
             agg["count"] += 1
+            agg["reasons"].add(prices.reason(problem, package, "hour"))
+        for g in priced.values():
+            package, rate, rows = g["package"], g["rate"], g["rows"]
+            model, increment = prices.model(package), rate.billing_increment_minutes
+            minutes, billed = sum((m for _, m, _ in rows), Decimal(0)), sum((b for _, _, b in rows), Decimal(0))
+            qty = (float((billed / 60).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)) if increment
+                   else round(sum(float(r.hours or 0) for r, _, _ in rows), 2))
+            w = whs.get(package.warehouse_code)
+            what = (w.name if w else package.warehouse_code) if model == "aueg" else package.name
+            text = _package_text("hours", model, package, what, package.warehouse_code, increment, len(rows))
+            if increment:
+                text += f" · erfasst {_minutes_text(minutes)} Min., abgerechnet {_minutes_text(billed)} Min."
+            detail = [{"ref": r.ts_no, "date": r.work_date.isoformat(), "minutes": float(m), "billed_minutes": float(b)}
+                      for r, m, b in rows]
+            lines.append(_package_line("hours", package, rate, model, text, qty, "Std.", package.warehouse_code, detail,
+                                       minutes, billed))
+            hour_packages[package.package_no].add("timesheets")
+            if model == "werkvertrag":
+                warnings.append(f"工作包 {package.package_no} 是承揽合同（Werkvertrag），却按小时计费：承揽应按结果计价（按件 / 按柜），"
+                                "按工时结算是隐性派遣的迹象。建议改成按件或按柜的价格（需确认：Rechtsanwalt）")
+        models = prices.fallback_models() if totals_by_warehouse else set()
         for code, aggregate in totals_by_warehouse.items():
             w = whs.get(code)
             rate = float(w.rate_hourly or 0) if w else 0.0
             if not rate:
                 warnings.append(f"{code} 未配置客户时薪（仓库价格配置）")
-            lines.append({"description": f"Personaldienstleistung Lager {w.name if w else code} ({aggregate['count']} Einsätze)",
+            warning = (f"Lager {code} 的 {aggregate['count']} 条工时没有工作包价格（{'；'.join(sorted(aggregate['reasons']))}），"
+                       f"这一行按旧价格来源「仓库时薪」计价。请在「交付配置 › 工作包 › 价格」录入「客户单价（应收）· 每小时」后重新生成草稿")
+            warnings.append(warning)
+            lines.append({"description": _fallback_hours_text(models, w.name if w else code, aggregate["count"]),
                           "qty": round(aggregate["hours"], 2), "unit": "Std.", "unit_price": rate, "source": "hours",
-                          "warehouse": code})
+                          "warehouse": code, "price_source": "warehouse_rate", "warning": warning})
+        if other_customer:
+            warnings.append(f"另有 {other_customer} 条工时挂在其他客户的工作包上，未计入本账单")
         unverified_timesheets = len(timesheet_rows) - len(verified_timesheets)
         if unverified_timesheets:
             warnings.append(f"另有 {unverified_timesheets} 条工时未完成工人、甲方、公司三方确认，未计入")
@@ -1176,10 +1407,11 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             warnings.append(f"另有 {pending} 条工时尚未经仓库审批，未计入")
     if include.get("containers", True):
         groups: dict[tuple, dict] = {}
+        priced_containers: dict[tuple, dict] = {}
         container_rows = db.scalars(select(ContainerRecord).where(
             ContainerRecord.warehouse_code.in_(codes), ContainerRecord.work_date >= start, ContainerRecord.work_date <= end,
             ContainerRecord.approval_status.in_(["wh_approved", "fin_approved"]),
-        )).all()
+        ).order_by(ContainerRecord.work_date, ContainerRecord.id)).all()
         container_ops = db.scalars(select(OperationLog).where(
             OperationLog.source == "container",
             OperationLog.warehouse_code.in_(codes),
@@ -1196,7 +1428,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                 required.add("time")
             operation_kinds[log.id] = required or {"piece"}
         verified_container_ops = fully_confirmed_reference_ids(db, "operation", operation_kinds)
-        unverified_containers = 0
+        unverified_containers, other_customer, revenue_differs = 0, 0, 0
         for c in container_rows:
             try:
                 worker_ids = json.loads(c.worker_ids or "[]")
@@ -1210,27 +1442,57 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                            or op_by_external_ref[ref].id not in verified_container_ops for ref in expected_refs)):
                 unverified_containers += 1
                 continue
-            g = groups.setdefault((c.warehouse_code, c.container_type, c.load_type), {"n": 0, "sum": 0.0, "priced": 0})
+            code = _container_rate_code(c.container_type, c.load_type)
+            package, rate, problem = prices.resolve(c.work_package_id, c.warehouse_code, c.work_date,
+                                                    lambda p, day: prices.container_rate(p, day, code))
+            if problem == "other_customer":
+                other_customer += 1
+                continue
+            if rate is not None:
+                g = priced_containers.setdefault((package.id, rate.id, c.container_type, c.load_type),
+                                                 {"package": package, "rate": rate, "rows": []})
+                g["rows"].append(c)
+                if float(c.client_revenue or 0) and abs(float(c.client_revenue) - float(rate.rate_amount)) >= 0.005:
+                    revenue_differs += 1
+                continue
+            g = groups.setdefault((c.warehouse_code, c.container_type, c.load_type), {"n": 0, "sum": 0.0, "priced": 0, "reasons": set()})
             w = whs.get(c.warehouse_code)
             price = float(c.client_revenue or 0) or float(getattr(w, _CN_RATE.get((c.container_type, c.load_type), ""), 0) or 0) if w else float(c.client_revenue or 0)
             g["n"] += 1
             g["sum"] += price
             g["priced"] += 1 if price else 0
+            g["reasons"].add(prices.reason(problem, package, "container"))
         if unverified_containers:
             warnings.append(f"另有 {unverified_containers} 个柜的工人、甲方、公司核验未全部完成或人员映射不完整，未计入")
+        if other_customer:
+            warnings.append(f"另有 {other_customer} 个柜挂在其他客户的工作包上，未计入本账单")
+        if revenue_differs:
+            warnings.append(f"{revenue_differs} 个柜记录上填的客户收入和工作包价格不同：账单按工作包价格计（价格只认工作包）")
+        for (pid, rid, ctype, ltype), g in priced_containers.items():
+            package, rate, rows = g["package"], g["rate"], g["rows"]
+            model = prices.model(package)
+            what = f"Container {ctype} {'Beladung' if ltype == 'load' else 'Entladung'}"
+            detail = [{"ref": c.container_no or c.cn_no, "date": c.work_date.isoformat(), "qty": 1.0} for c in rows]
+            lines.append(_package_line("containers", package, rate, model,
+                                       _package_text("containers", model, package, what, package.warehouse_code),
+                                       len(rows), "Container", package.warehouse_code, detail))
         for (code, ctype, ltype), g in sorted(groups.items()):
             if g["priced"] < g["n"]:
                 warnings.append(f"{code} {ctype} {'装柜' if ltype == 'load' else '卸柜'}：{g['n'] - g['priced']} 个柜未配置单价")
+            warning = (f"Lager {code} {ctype} {'装柜' if ltype == 'load' else '卸柜'} 的 {g['n']} 个柜没有工作包价格"
+                       f"（{'；'.join(sorted(g['reasons']))}），这一行按旧价格来源（柜记录收入 / 仓库柜价）计价。"
+                       "请在「交付配置 › 工作包 › 价格」录入「客户单价（应收）· 每柜」后重新生成草稿")
+            warnings.append(warning)
             lines.append({"description": f"Container {ctype} {'Beladung' if ltype == 'load' else 'Entladung'} – Lager {code}",
                           "qty": g["n"], "unit": "Container", "unit_price": round(g["sum"] / g["n"], 4) if g["n"] else 0,
-                          "source": "containers", "warehouse": code})
+                          "source": "containers", "warehouse": code, "price_source": "container_price", "warning": warning})
     if include.get("operations", False):
         operation_rows = db.scalars(select(OperationLog).where(
             OperationLog.warehouse_code.in_(codes), OperationLog.work_date >= start,
             OperationLog.work_date <= end, OperationLog.status == "confirmed",
             OperationLog.source != "container", OperationLog.op_type_id.isnot(None),
             single_quantity_source_condition(["confirmed"]),
-        )).all()
+        ).order_by(OperationLog.work_date, OperationLog.id)).all()
         operation_kinds: dict[int, set[str]] = {}
         for log in operation_rows:
             required = set()
@@ -1243,20 +1505,81 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
         unverified_operations = len(operation_rows) - len(verified_operations)
         if unverified_operations:
             warnings.append(f"另有 {unverified_operations} 条计件/工时作业未完成三方确认，未计入")
-        totals_by_type: dict[tuple[int, str], float] = {}
+        totals_by_type: dict[tuple[int, str], dict] = {}
+        priced_ops: dict[tuple, dict] = {}
         type_by_id = {item.id: item for item in db.scalars(select(OperationType)).all()}
+        other_customer, no_hours = 0, defaultdict(int)
         for log in operation_rows:
             if log.id not in verified_operations:
                 continue
-            key = (log.op_type_id, log.warehouse_code)
-            totals_by_type[key] = totals_by_type.get(key, 0.0) + float(log.qty or 0)
-        for (tid, code), qty in totals_by_type.items():
+            t = type_by_id.get(log.op_type_id)
+            code = (t.code if t else None) or log.op_code
+            package, rate, problem = prices.resolve(log.work_package_id, log.warehouse_code, log.work_date,
+                                                    lambda p, day: prices.operation_rate(p, day, code, t.unit if t else None))
+            if problem == "other_customer":
+                other_customer += 1
+                continue
+            if rate is not None:
+                if rate.rate_basis == "hour" and not float(log.hours or 0):
+                    no_hours[(package.package_no, code)] += 1
+                    continue
+                g = priced_ops.setdefault((package.id, rate.id, log.op_type_id), {"package": package, "rate": rate, "type": t, "jobs": {}})
+                # one job = one order / reference (the time of a job is rounded once, not per worker record)
+                job = g["jobs"].setdefault(log.ref_no or log.op_no, {"date": log.work_date, "qty": 0.0, "minutes": Decimal(0)})
+                job["qty"] += float(log.qty or 0)
+                job["minutes"] += _row_minutes(log.hours)
+                continue
+            agg = totals_by_type.setdefault((log.op_type_id, log.warehouse_code), {"qty": 0.0, "reasons": set()})
+            agg["qty"] += float(log.qty or 0)
+            agg["reasons"].add(prices.reason(problem, package, "piece"))
+        if other_customer:
+            warnings.append(f"另有 {other_customer} 条作业记录挂在其他客户的工作包上，未计入本账单")
+        for (package_no, code), n in sorted(no_hours.items()):
+            warnings.append(f"工作包 {package_no} 的作业 {code} 按小时计价，但有 {n} 条作业记录没有工时，未计入：请在「作业记录」补上开始 / 结束时间")
+        for g in priced_ops.values():
+            package, rate, t, jobs = g["package"], g["rate"], g["type"], g["jobs"]
+            model, name = prices.model(package), (t.name_de or t.name) if t else rate.operation_code
+            if rate.rate_basis == "hour":
+                increment = rate.billing_increment_minutes
+                rows = [(ref, job, billed_minutes(job["minutes"], increment)) for ref, job in jobs.items()]
+                minutes, billed = sum((j["minutes"] for _, j, _ in rows), Decimal(0)), sum((b for _, _, b in rows), Decimal(0))
+                qty = float((billed / 60).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+                text = _package_text("operations", model, package, name, package.warehouse_code, increment)
+                if increment:
+                    text += f" · erfasst {_minutes_text(minutes)} Min., abgerechnet {_minutes_text(billed)} Min."
+                detail = [{"ref": ref, "date": job["date"].isoformat(), "qty": round(job["qty"], 2), "minutes": float(job["minutes"]),
+                           "billed_minutes": float(b)} for ref, job, b in rows]
+                lines.append(_package_line("operations", package, rate, model, text, qty, "Std.", package.warehouse_code,
+                                           detail, minutes, billed))
+                hour_packages[package.package_no].add("operations")
+                continue
+            qty = round(sum(job["qty"] for job in jobs.values()), 2)
+            if not qty:
+                continue
+            detail = [{"ref": ref, "date": job["date"].isoformat(), "qty": round(job["qty"], 2)} for ref, job in jobs.items()]
+            lines.append(_package_line("operations", package, rate, model,
+                                       _package_text("operations", model, package, name, package.warehouse_code),
+                                       qty, rate.unit_code or (t.unit if t else "Stk."), package.warehouse_code, detail))
+        for (tid, code), agg in totals_by_type.items():
             t = type_by_id.get(tid)
             if t is None or not t.client_rate:
+                if t is not None and agg["qty"]:
+                    warnings.append(f"Lager {code} 作业 {t.code}（{round(agg['qty'], 2)} {t.unit or ''}）既没有工作包价格也没有作业类型单价，未计入")
                 continue
-            lines.append({"description": f"{t.name_de or t.name} – Lager {code}", "qty": round(qty, 2),
-                          "unit": t.unit or "Stk.", "unit_price": float(t.client_rate), "source": "operations", "warehouse": code})
-    return lines, warnings
+            warning = (f"Lager {code} 作业 {t.code} 没有工作包价格（{'；'.join(sorted(agg['reasons']))}），这一行按旧价格来源"
+                       "「作业类型客户单价」计价。请在「交付配置 › 工作包 › 价格」录入这个作业代码的「客户单价（应收）· 每件」后重新生成草稿")
+            warnings.append(warning)
+            lines.append({"description": f"{t.name_de or t.name} – Lager {code}", "qty": round(agg["qty"], 2),
+                          "unit": t.unit or "Stk.", "unit_price": float(t.client_rate), "source": "operations", "warehouse": code,
+                          "price_source": "operation_type", "warning": warning})
+    for package_no, kinds in sorted(hour_packages.items()):
+        if kinds == {"timesheets", "operations"}:
+            warnings.append(f"工作包 {package_no} 同一期间既按工时表、又按作业记录的工时计费：同一段时间可能算了两次，"
+                            "请只保留一种（生成草稿时只勾「工时」或只勾「计件作业」）")
+    # grouped per work package (its hours, containers, operations; older price versions first), then the lines without one
+    lines.sort(key=lambda l: (l.get("package_no") is None, l.get("package_no") or "", _SOURCE_RANK.get(l.get("source"), 9),
+                              l.get("warehouse") or ""))
+    return lines, list(dict.fromkeys(warnings))
 
 
 INVOICE_TYPES = {"service_invoice", "standard_invoice", "export_invoice", "proforma", "advance_invoice", "final_invoice"}
@@ -1337,7 +1660,8 @@ def create_draft(body: DraftIn, user: User = Depends(get_current_user), db: Sess
     if body.period_to < body.period_from:
         raise HTTPException(400, "结束日期早于开始日期")
     codes = [x for x in (c.warehouse_codes or "").split(",") if x]
-    lines, warnings = build_invoice_lines(db, codes, body.period_from, body.period_to, body.include) if codes else ([], ["客户未关联仓库，请手工添加明细"])
+    lines, warnings = (build_invoice_lines(db, codes, body.period_from, body.period_to, body.include, customer_id=c.id) if codes
+                       else ([], ["客户未关联仓库，请手工添加明细"]))
     if body.document_type not in INVOICE_TYPES:
         raise HTTPException(400, "不支持的账单模板")
     if body.supply_type not in SUPPLY_TYPES:
@@ -1362,7 +1686,8 @@ def create_draft(body: DraftIn, user: User = Depends(get_current_user), db: Sess
     lines = _apply_advance_deductions(db, inv, lines)
     if any(l.get("source") == "advance_deduction" for l in lines):
         warnings.append("已自动扣除本期已开具的预付款发票（Abschlagsrechnung）")
-        warnings += [l["warning"] for l in lines if l.get("warning")]
+        # the price-source warnings of the built lines are already in warnings (build_invoice_lines)
+        warnings += [l["warning"] for l in lines if l.get("warning") and l.get("source") == "advance_deduction"]
     _totals(inv, lines)
     db.add(inv)
     db.commit()

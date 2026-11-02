@@ -531,6 +531,9 @@ class RateIn(BaseModel):
     currency: Optional[str] = "EUR"
     wage_model: Optional[str] = None           # 员工工资 only
     guaranteed_hourly_floor: Optional[float] = None   # 员工工资 only: guaranteed hourly pay of a piece wage
+    # 计费取整（分钟）, 每小时 prices except 员工工资: each timesheet row / job is rounded up to it before pricing (15 =
+    # Abrechnung im 15-Minuten-Takt); a divisor of 60; empty = exact hours. A float so a refusal is in Chinese (_clean_rate).
+    billing_increment_minutes: Optional[float] = None
 
 
 class RateEndIn(BaseModel):
@@ -631,7 +634,8 @@ def _rate_dict(db: Session, rate: WorkPackageRate, on: date, names: dict) -> dic
                                      max(rate.effective_from, on), rate.effective_until)
     out.update(kind_label=RATE_KINDS.get(rate.rate_kind, rate.rate_kind), basis_label=RATE_BASES.get(rate.rate_basis, rate.rate_basis),
                wage_model_label=WAGE_MODELS.get(rate.wage_model) if rate.wage_model else None, state=state,
-               state_label=RATE_STATES.get(state, state), created_by=names.get(rate.created_by_user_id), warning=warning)
+               state_label=RATE_STATES.get(state, state), created_by=names.get(rate.created_by_user_id), warning=warning,
+               increment_label=f"每 {rate.billing_increment_minutes} 分钟取整（向上）" if rate.billing_increment_minutes else None)
     return out
 
 
@@ -712,9 +716,31 @@ def _clean_rate(db: Session, package: WorkPackage, body: RateIn) -> dict:
         if floor is not None and floor < legal:
             raise HTTPException(422, f"保底时薪 {_eur(floor)} 低于 {start} 当天的法定最低工资 {_eur(legal)} / 小时"
                                      f"（MiLoG § 1 Mindestlohngesetz）：计件也要保证每小时至少 {_eur(legal)}")
+    increment = _billing_increment(kind, basis, body.billing_increment_minutes)
     return {"rate_kind": kind, "rate_basis": basis, "unit_code": unit, "operation_code": operation, "rate_amount": amount,
             "currency": currency, "wage_model": wage_model, "guaranteed_hourly_floor": floor,
-            "effective_from": start, "effective_until": until}
+            "billing_increment_minutes": increment, "effective_from": start, "effective_until": until}
+
+
+def _billing_increment(kind: str, basis: str, value) -> Optional[int]:
+    """计费取整（分钟）: only for an hourly price that is billed (never 员工工资: pay follows the exact hours); a whole number of
+    minutes that divides 60, so the billed time is always a whole fraction of an hour (15 → 0,25 h)."""
+    if value is None or value == "" or value == 0:
+        return None
+    try:
+        minutes = float(value)
+    except (TypeError, ValueError):
+        raise HTTPException(422, "计费取整（分钟）要填整数，例如 15")
+    if not math.isfinite(minutes) or minutes != int(minutes):
+        raise HTTPException(422, "计费取整（分钟）要填整数，例如 15")
+    minutes = int(minutes)
+    if basis != "hour":
+        raise HTTPException(422, "计费取整只用于「每小时」的价格：按件 / 按柜 / 按班 / 按天的价格不取整，请清空「计费取整（分钟）」")
+    if kind == "employee_payable":
+        raise HTTPException(422, "员工工资不能取整：工资按实际工时算。计费取整只填在客户单价（应收）或分包价上")
+    if minutes < 1 or minutes > 60 or 60 % minutes:
+        raise HTTPException(422, "计费取整（分钟）只能填能整除 60 的分钟数：5、6、10、15、20、30 或 60（15 = 每开始的 15 分钟计一次）")
+    return minutes
 
 
 def _user_names(db: Session, rates) -> dict:
@@ -757,6 +783,11 @@ def list_package_rates(
         text = (f"月报的最低承诺量补差用：{label}" + ("" if found else "——现在没有生效的这种价格，月报会显示「缺单价」")
                 if unit else "工作包填了最低承诺量但没填承诺量单位：先在上面填「承诺量单位」，月报才知道用哪种价格")
         shortfall = {"basis": basis, "basis_label": RATE_BASES[basis], "unit": unit, "rate_id": found.id if found else None, "text": text}
+    from backend.models.operation import OperationType
+    # 作业代码 choices for an operation-only price (the code the invoice matches operation logs / containers by)
+    operation_options = [{"code": t.code, "name": t.name, "unit": t.unit} for t in db.scalars(
+        select(OperationType).where(OperationType.is_active.is_(True)).order_by(OperationType.code)).all()
+        if not t.warehouse_code or t.warehouse_code == package.warehouse_code]
     return {
         "package": {"id": package.id, "package_no": package.package_no, "name": package.name,
                     "warehouse_code": package.warehouse_code, "delivery_model": package.delivery_model,
@@ -768,6 +799,7 @@ def list_package_rates(
         "minimum_wage": minimum_wage_floor(db, day),
         "margin": _hourly_margin(rates, day, factor),
         "shortfall_price": shortfall,
+        "operation_options": operation_options,
         "can_write": can_write,
     }
 
@@ -802,6 +834,7 @@ def create_package_rate(
     closed_text = ", ".join(f"#{c['id']} until {c['effective_until']}" for c in closed) or "-"
     _audit(db, user, "delivery.rate.create", "work_package_rates", rate.id,
            f"package_no={package.package_no}; kind={rate.rate_kind}; basis={rate.rate_basis}; unit={rate.unit_code}; "
+           f"operation={rate.operation_code or '-'}; increment_min={rate.billing_increment_minutes or '-'}; "
            f"amount={rate.rate_amount} {rate.currency}; from={rate.effective_from}; until={rate.effective_until or '-'}; closed={closed_text}")
     _commit(db)
     db.refresh(rate)

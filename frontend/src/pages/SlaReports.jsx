@@ -161,7 +161,7 @@ export default function SlaReports({ token }) {
               {report.kpis.pauses.length ? <ul style={{ margin: '4px 0 10px', paddingLeft: 18 }}>{report.kpis.pauses.map(p => <li key={p.reason}>{p.label}：{p.count} 次 · {p.minutes} 分钟</li>)}</ul> : <div className="mz-muted" style={{ marginBottom: 10 }}>没有暂停记录</div>}
               <div className="tm"><b>问题监控</b> {report.kpis.issues.total} 个</div>
               {report.kpis.issues.by_category.length > 0 && <ul style={{ margin: '4px 0 10px', paddingLeft: 18 }}>{report.kpis.issues.by_category.map(c => <li key={c.category}>{c.label}：{c.count}</li>)}</ul>}
-              <div className="tm"><b>质量事件</b> {report.kpis.quality_events.count} 件 · 扣款 {num(report.kpis.quality_events.deductions)} €</div>
+              <div className="tm"><b>质量事件</b> {report.kpis.quality_events.count} 件 · <span title="客户向公司收的罚款 / 扣款，由公司承担，不扣员工工资">客户扣款（公司承担）</span> {num(report.kpis.quality_events.customer_chargebacks ?? report.kpis.quality_events.deductions)} €</div>
               {report.kpis.quality_events.by_type.length > 0 && <ul style={{ margin: '4px 0 10px', paddingLeft: 18 }}>{report.kpis.quality_events.by_type.map(c => <li key={c.type}>{c.label}：{c.count}</li>)}</ul>}
               {report.kpis.late_jobs.length > 0 && <><div className="tm"><b>超时任务</b></div><ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{report.kpis.late_jobs.map(j => <li key={j.job_no}>{j.job_no} {j.title}{j.reference_no ? ` · ${j.reference_no}` : ''}：超时 {j.late_minutes} 分钟</li>)}</ul></>}
             </section>

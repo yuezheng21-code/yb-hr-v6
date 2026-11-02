@@ -363,7 +363,7 @@ def performance_dashboard(
         for row in rows:
             row.pop("client_amount", None)
             row.pop("piece_amount", None)
-            row.pop("deductions", None)
+            row.pop("customer_chargebacks", None)
     total_piece_amount = round(sum(float(row.get("piece_amount") or 0) for row in rows), 2) if money_access else None
     rows.sort(key=lambda row: float(row.get("score") or -1), reverse=True)
     for rank, row in enumerate(rows, 1):
@@ -1217,8 +1217,8 @@ def performance_export(
         headers.append("piece_amount_€")
     if not hide_client_amount:
         headers.append("client_amount_€")
-    if not hide_employee_pay:
-        headers.append("deductions_€")
+    if not hide_employee_pay:  # 客户扣款（公司承担）: empty on employee rows, never deducted from pay
+        headers.append("customer_chargebacks_company_€")
     headers.append("ops")
     w.writerow(headers)
     for r in rows:
@@ -1231,7 +1231,7 @@ def performance_export(
         if not hide_client_amount:
             values.append(r["client_amount"])
         if not hide_employee_pay:
-            values.append(r["deductions"])
+            values.append("" if r.get("customer_chargebacks") is None else r["customer_chargebacks"])
         values.append("; ".join(f"{k}={v}" for k, v in r["ops"].items()))
         w.writerow(values)
     return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",

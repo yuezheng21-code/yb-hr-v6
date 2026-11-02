@@ -119,7 +119,9 @@ class QualityEventIn(BaseModel):
     event_type: str
     severity: str = "minor"
     qty: float = 1.0
-    deduction: float = 0.0
+    # 客户扣款（公司承担）: what the customer charged the company for this event; never deducted from pay
+    deduction: float = Field(default=0.0, ge=0, description="客户扣款（公司承担）€：客户因本事件向公司收取的罚款 / 扣款，"
+                                                            "由公司承担，绝不从员工工资里扣")
     warehouse_code: Optional[str] = None
     client: Optional[str] = None
     ref_no: Optional[str] = None

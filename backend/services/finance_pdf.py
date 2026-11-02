@@ -287,7 +287,37 @@ def invoice_pdf(company: dict, inv, lines: list, customer) -> bytes:
     if inv.notes and not storno and doc_type != "proforma":
         d.para(inv.notes, "base", 2)
     d.para("Steuerliche Einordnung und erforderliche Nachweise sind vom Unternehmen vor Ausstellung zu prüfen.", "small")
+    if not storno:
+        _service_record_appendix(d, lines)
     return d.build()
+
+
+def _minutes(v) -> str:
+    if v is None:
+        return ""
+    return num(v, 0) if float(v) == int(float(v)) else num(v, 2)
+
+
+def _service_record_appendix(d: DocBuilder, lines: list) -> None:
+    """Anlage Leistungsnachweis (Einzelnachweis je Auftrag, KUNDE_DIENSTVERTRAG_SERVICE § 3 (4)): the detail of the lines of a
+    Dienstvertrag work package (finance.build_invoice_lines sets ``appendix`` + ``detail``) — date, record / order no., quantity,
+    recorded and billed minutes; never a worker's name or number."""
+    rows = []
+    for pos, line in enumerate(lines, 1):
+        if not (isinstance(line, dict) and line.get("appendix") and isinstance(line.get("detail"), list)):
+            continue
+        for item in line["detail"]:
+            if isinstance(item, dict):
+                rows.append([str(pos), de_date(item.get("date")), str(item.get("ref") or ""),
+                             num(item["qty"]) if item.get("qty") is not None else "",
+                             _minutes(item.get("minutes")), _minutes(item.get("billed_minutes"))])
+    if not rows:
+        return
+    d.para("Anlage: Leistungsnachweis (Einzelnachweis je Auftrag)", "h", 1)
+    d.para("Pos. = Position der Rechnung. Abgerechnet wird je Nachweis im vereinbarten Takt (jede angefangene Einheit); "
+           "erfasst = tatsächlich erfasste Minuten.", "small", 2)
+    d.table(["Pos.", "Datum", "Nachweis / Auftrag", "Menge", "erfasst (Min.)", "abgerechnet (Min.)"], rows,
+            [12, 22, 62, 20, 27, 27], right_cols=(3, 4, 5))
 
 
 _FINANCE_DOC_TITLES = {

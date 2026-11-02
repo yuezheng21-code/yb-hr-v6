@@ -90,6 +90,30 @@ def _require_placed(db: Session, people, package_id: Optional[int], day: Optiona
         raise HTTPException(400, f"{'、'.join(missing)} 没有派驻到这个任务的工作包，请先在「驻场编制」里派驻")
 
 
+def _require_qualified(db: Session, people, operation_type_id: Optional[int], package_id: Optional[int],
+                       day: Optional[date] = None, sop_revision_id: Optional[int] = None) -> list[dict]:
+    """Skills, certificates and SOP acknowledgement of everyone dispatched (services.qualification.require_qualified):
+    422 {message, problems} naming who, which skill / SOP and why; else the 30-day expiry warnings for the response
+    (HR gets one message per assessment and expiry date). With the job's frozen SOP revision (sop_revision_id), that
+    SOP must be acknowledged too when it is not one of the SOPs bound to the package / operation type."""
+    from backend.services.qualification import check_qualified, require_qualified
+    from backend.services.work_job_ingest import frozen_sop_problems
+    people = list(people)
+    day = day or datetime.now(OPERATIONAL_TIMEZONE).date()
+    frozen = frozen_sop_problems(db, people, sop_revision_id, operation_type_id, package_id)
+    if not frozen:
+        return require_qualified(db, people, operation_type_id, package_id, day)
+    warnings: list[dict] = []
+    problems = check_qualified(db, people, operation_type_id, package_id, day, warnings) + frozen
+    raise HTTPException(422, {"message": "资质检查未通过，不能派工：" + "；".join(p["message"] for p in problems), "problems": problems})
+
+
+def _with_warnings(view: dict, warnings: list[dict]) -> dict:
+    if warnings:
+        view["qualification_warnings"] = warnings
+    return view
+
+
 def _job_people(db: Session, job: WorkJob) -> list[Employee]:
     """Everyone on the job (assigned, picked it themselves or recorded by the leader)."""
     return list(db.scalars(select(Employee).join(WorkJobMember, WorkJobMember.employee_id == Employee.id)
@@ -204,6 +228,7 @@ def create_job(body: JobIn, user: User = Depends(get_current_user), db: Session 
         local = body.due_at if body.due_at.tzinfo else body.due_at.replace(tzinfo=OPERATIONAL_TIMEZONE)
         due = local.astimezone(timezone.utc).replace(tzinfo=None)
     people = _employees_for(db, code, body.employee_ids, user, package_id)
+    warnings = _require_qualified(db, people, op.id if op else None, package_id)
     job = WorkJob(work_package_id=package_id, job_no=f"JOB-{secrets.token_hex(4).upper()}", warehouse_code=code, client=body.client or (op.client if op else None),
                   operation_type_id=op.id if op else None, op_label=op.name if op else "", title=title,
                   reference_no=(body.reference_no or "").strip() or None, source="manual", planned_qty=body.planned_qty,
@@ -211,10 +236,12 @@ def create_job(body: JobIn, user: User = Depends(get_current_user), db: Session 
                   self_pick=body.self_pick, status="open", created_by=_actor(user))
     db.add(job)
     db.flush()
+    from backend.services.work_job_ingest import freeze_sop
+    freeze_sop(db, job)  # P0-5: the SOP revision in force when the job is dispatched stays on the job
     _assign(db, job, people, _actor(user))
     db.commit()
     invalidate()
-    return job_view(db, job, with_names=True)
+    return _with_warnings(job_view(db, job, with_names=True), warnings)
 
 
 @router.get("")
@@ -246,10 +273,12 @@ def assign(job_id: int, body: AssignIn, user: User = Depends(get_current_user), 
     job = _job_for(db, user, job_id, lock=True)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
-    _assign(db, job, _employees_for(db, job.warehouse_code, body.employee_ids, user, job.work_package_id), _actor(user))
+    people = _employees_for(db, job.warehouse_code, body.employee_ids, user, job.work_package_id)
+    warnings = _require_qualified(db, people, job.operation_type_id, job.work_package_id, sop_revision_id=job.sop_revision_id)
+    _assign(db, job, people, _actor(user))
     db.commit()
     invalidate()
-    return job_view(db, job, with_names=True)
+    return _with_warnings(job_view(db, job, with_names=True), warnings)
 
 
 @router.post("/{job_id}/unassign/{employee_id}")
@@ -558,6 +587,12 @@ class ExternalJobIn(BaseModel):
     due_at: Optional[datetime] = None
     status: str = Field(default="open", pattern=r"^(open|done|cancelled)$")
     self_pick: bool = True
+    # P0-3 (from the WMS work order / its mapping, when known): codes only — never SKUs, serials or customer data
+    work_package_code: Optional[str] = Field(default=None, max_length=30)
+    operation_code: Optional[str] = Field(default=None, max_length=30)   # HR OperationType.code; wins over op_code
+    delivery_model: Optional[str] = Field(default=None, max_length=20)   # the mapping's; HR's package decides
+    sop_revision: Optional[dict] = None                                  # {id, code, no, sha256} (work_job_ingest.sop_ref_in)
+    required_skills: Optional[list] = None                               # [{code, min_level}]: checked against HR's requirements
 
 
 def _ingest_package(db: Session, code: str, client: Optional[str], day: date) -> Optional[int]:
@@ -594,8 +629,17 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
     linked to the package the client names when that is unambiguous on the push day (_ingest_package, package_auto;
     finishing re-resolves it for the finish day); otherwise it stays unlinked and the SLA month attributes it by client
     and day (sla_report._attribution) — an ambiguous one is linked by hand in 现场派工 (更正). A push never moves the
-    link of an existing job."""
+    link of an existing job.
+    P0-3: a job from a WMS work order / its mapping names its work package (work_package_code: linked when it is a package
+    of the source's warehouse that is active or paused, else unlinked with a note — never the automatic guess), the HR
+    operation code (operation_code, wins over op_code when HR has it) and the SOP revision (frozen once on the job;
+    without one HR freezes the current revision of the SOP bound to the package / operation type). The dispatch gate
+    (skills, certificates, SOP acknowledgement incl. the frozen SOP) then applies to these jobs like to any other.
+    A row HR cannot read is skipped and reported (errors) instead of failing the whole push; what HR could not take over
+    is reported per job (notes, also kept on the job as ingest_note). Both keys only appear when there is something."""
+    from pydantic import ValidationError
     from backend.routers.operations import authenticate_source
+    from backend.services import work_job_ingest as ingest
     src = authenticate_source(db, x_api_key, "ops:write")
     code = src.default_warehouse.strip().upper()
     rows = payload.get("jobs") if isinstance(payload, dict) else None
@@ -605,10 +649,24 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
     src.last_used_at = utcnow()
     today = datetime.now(OPERATIONAL_TIMEZONE).date()
     created = updated = closed = 0
-    for raw in rows:
-        item = ExternalJobIn.model_validate(raw)
+    errors: list[dict] = []
+    notes_out: list[dict] = []
+    for index, raw in enumerate(rows):
+        try:
+            item = ExternalJobIn.model_validate(raw)
+        except ValidationError as exc:
+            ref = raw.get("external_ref") if isinstance(raw, dict) else None
+            errors.append({"index": index, "external_ref": str(ref)[:120] if ref else None,
+                           "error": "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors())[:300]})
+            continue
         job = db.scalar(select(WorkJob).where(WorkJob.source == "wms", WorkJob.external_ref == item.external_ref).with_for_update())
+        notes: list[str] = []
         op = db.scalar(select(OperationType).where(OperationType.code == item.op_code.strip().upper())) if item.op_code else None
+        if item.operation_code:
+            mapped, note = ingest.operation_by_code(db, item.operation_code, code)
+            op = mapped or op
+            if note:
+                notes.append(note + (f"；先按 {op.code} 记" if op else ""))
         due = None
         if item.due_at:
             local = item.due_at if item.due_at.tzinfo else item.due_at.replace(tzinfo=OPERATIONAL_TIMEZONE)
@@ -617,10 +675,21 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             if item.status != "open":
                 continue  # finished before HR ever saw it: nothing to schedule
             client = (op.client if op else None) or src.default_client
-            package_id = _ingest_package(db, code, client, today)
+            package, auto = None, False
+            if item.work_package_code:
+                package, note = ingest.package_by_code(db, item.work_package_code, code)
+                notes += [n for n in (note, ingest.delivery_model_note(item.delivery_model, package)) if n]
+                package_id = package.id if package else None
+            else:
+                package_id = _ingest_package(db, code, client, today)
+                auto = package_id is not None
+            if package is not None:  # the package names the customer (the SLA month counts the job by its package)
+                from backend.models.finance import Customer
+                customer = db.get(Customer, package.customer_id)
+                client = (customer.name if customer else None) or client
             job = WorkJob(job_no=f"JOB-{secrets.token_hex(4).upper()}", warehouse_code=code, source="wms",
                           external_ref=item.external_ref, status="open", created_by=actor, client=client,
-                          work_package_id=package_id, package_auto=package_id is not None)
+                          work_package_id=package_id, package_auto=auto)
             db.add(job)
             created += 1
         elif job.warehouse_code != code:
@@ -636,6 +705,12 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             job.done_qty = to_decimal(item.done_qty)
         job.due_at = due or job.due_at
         db.flush()
+        note = ingest.freeze_sop(db, job, ingest.sop_ref_in(item.sop_revision))
+        notes += [n for n in (note, ingest.skills_note(db, ingest.skills_in(item.required_skills), job.operation_type_id,
+                                                       job.work_package_id)) if n]
+        if notes:
+            job.ingest_note = "；".join(notes)[:500]
+            notes_out.append({"external_ref": item.external_ref, "job_no": job.job_no, "notes": notes})
         if item.status == "done":
             _complete(db, job, None, actor)
             closed += 1
@@ -646,7 +721,12 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             closed += 1
     db.commit()
     invalidate()
-    return {"created": created, "updated": updated, "closed": closed}
+    out: dict = {"created": created, "updated": updated, "closed": closed}
+    if notes_out:
+        out["notes"] = notes_out
+    if errors:
+        out["errors"] = errors
+    return out
 
 
 # ── workers (own phone, own account) ────────────────────────────────────────
@@ -695,10 +775,13 @@ def start(job_id: int, user: User = Depends(get_current_user), db: Session = Dep
             raise HTTPException(403, "这个任务需要驻仓经理分配")
         if job.work_package_id and placement(db, employee.id, job.work_package_id) is None:
             raise HTTPException(403, "这个任务属于别的客户合同，你没有派驻在这里")
+    # checked again at every start: an assessment may have expired or a new SOP revision been published since dispatch
+    warnings = _require_qualified(db, [employee], job.operation_type_id, job.work_package_id, sop_revision_id=job.sop_revision_id)
+    if not member:
         db.add(WorkJobMember(job_id=job.id, employee_id=employee.id, assigned_by=None))
     current = open_sessions(db, employee_id=employee.id)
     if any(s.job_id == job.id for s in current):
-        return job_view(db, job)
+        return _with_warnings(job_view(db, job), warnings)
     end_open_sessions(db, employee.id, "switch", "other_job")
     now = utcnow()
     db.add(WorkSession(job_id=job.id, employee_id=employee.id, started_at=now))
@@ -706,7 +789,7 @@ def start(job_id: int, user: User = Depends(get_current_user), db: Session = Dep
     job.status = "in_progress"
     db.commit()
     invalidate()
-    return job_view(db, job)
+    return _with_warnings(job_view(db, job), warnings)
 
 
 class PauseIn(BaseModel):
@@ -819,8 +902,11 @@ def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: 
     job = _job_for(db, user, job_id, lock=True)
     code = job.warehouse_code
     require_team_member(db, user, body.employee_ids)
+    warnings: list[dict] = []
     if body.action in ("start", "record"):
-        _require_placed(db, db.scalars(select(Employee).where(Employee.id.in_(body.employee_ids))).all(), job.work_package_id)
+        crew_people = db.scalars(select(Employee).where(Employee.id.in_(body.employee_ids))).all()
+        _require_placed(db, crew_people, job.work_package_id)
+        warnings = _require_qualified(db, crew_people, job.operation_type_id, job.work_package_id, sop_revision_id=job.sop_revision_id)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
     if body.action == "pause" and body.reason not in PAUSE_REASONS:
@@ -899,7 +985,7 @@ def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: 
     refresh_status(db, job)
     db.commit()
     invalidate()
-    return {"done": done, "failed": failed, "job": job_view(db, job, with_names=True)}
+    return _with_warnings({"done": done, "failed": failed, "job": job_view(db, job, with_names=True)}, warnings)
 
 
 # ── live board (task progress only) ─────────────────────────────────────────
