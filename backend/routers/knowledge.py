@@ -91,6 +91,9 @@ CATALOG = [
     ("reverse_repair", "逆向处理与售后维修专项方案", "ops", "海外仓 / 跨境电商退货和售后维修专项：值不值得做、靠什么赚钱、哪里会出事；服务目录和决策点；等级、证据、SOP 标准；费用模板（金额待公司填）；技能等级 L0–L3、门禁、培训和 Ausbildung、合法工资结构、KPI 与员工数据保护；HwO / VDE / 电池 / GPSR / ElektroG / DSGVO 清单；由 CDW 来做；要建的模块。",
      "逆向处理与售后维修专项方案.md", [("客户仓 WMS", "/wms-links"), ("客户合同与工作包", "/delivery-setup"), ("SLA 月报", "/sla-reports"), ("现场派工", "/site-dispatch"), ("企业研究 / 知识库", "/research")],
      ["KUNDE_DIENSTVERTRAG_SERVICE", "KUNDE_WERKVERTRAG", "KUNDE_SLA_ANLAGE", "KUNDE_LEISTUNGSNACHWEIS", "KUNDE_CHANGE_ORDER"]),
+    ("reverse_defaults", "逆向处理默认标准：等级、证据、SOP、费用（只换模块）", "ops", "老板 2026-11 的四个决定和对系统的意思；默认等级 A–D、使用状态定渠道、等级 × 使用状态决策表；默认决策点；每一步必拍什么；R01–R14 和锂电池 SOP（系统里是未发布的模板，质量负责人审核后发布）；费用代码、标准分钟、成本公式、建议最低价和市场对照；还要有人去办的事（HWK / IHK 定性、VEFK、AVV、保险）。",
+     "逆向处理默认标准.md", [("SOP 库", "/sop"), ("技能与资质", "/skills"), ("费用标准与毛利测算", "/cost-model"), ("客户合同与工作包", "/delivery-setup"), ("客户仓 WMS", "/wms-links")],
+     ["KUNDE_WERKVERTRAG", "KUNDE_DIENSTVERTRAG_SERVICE", "KUNDE_SLA_ANLAGE"]),
 ]
 _BY_KEY = {c[0]: c for c in CATALOG}
 

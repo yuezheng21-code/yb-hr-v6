@@ -1786,9 +1786,12 @@ def list_sop(user: User = Depends(get_current_user), db: Session = Depends(get_d
     if not editor:
         stmt = stmt.where(SopDocument.is_active == True)  # noqa: E712
     me = db.scalar(select(Employee).where(Employee.user_id == user.id))
-    rows = []
+    rows, unpublished = [], []
     for s in db.scalars(stmt).all():
         rev = sr.current_revision(db, s.id)
+        if rev is None and editor:
+            unpublished.append(s)   # a seeded template (never published): only editors see it, to review and publish
+            continue
         if rev is None or not _sop_visible_to(SimpleNamespace(content=rev.content), user):
             continue
         rows.append((s, rev))
@@ -1804,6 +1807,11 @@ def list_sop(user: User = Depends(get_current_user), db: Session = Depends(get_d
             item.update({"draft": _sop_draft(db, s), "draft_dirty": sr.draft_hash(db, s) != rev.content_sha256,
                          "revision_count": rev.revision_no, "binding_count": sr.binding_count(db, s.id)})
         out.append(item)
+    for s in unpublished:
+        draft = _sop_draft(db, s)
+        out.append({**_row(s), **draft, "version": "—", "revision": None, "unpublished": True, "template": sr.is_template(s),
+                    "ack_revision_no": None, "acked": False, "ack_count": 0, "draft": draft, "draft_dirty": True,
+                    "revision_count": 0, "binding_count": sr.binding_count(db, s.id)})
     return out
 
 
@@ -2003,8 +2011,8 @@ def get_sop_media(
         rev = sr.current_revision(db, sop.id)
         if rev is not None and _sop_visible_to(SimpleNamespace(content=rev.content), user):
             file_id = next((m.get("file_id") for m in sr.revision_media(rev) if m.get("id") == media_id), None)
-        elif rev is None and media is not None and _sop_visible_to(sop, user):
-            file_id = media.file_id   # a SOP not migrated yet
+        elif rev is None and media is not None and not sr.is_template(sop) and _sop_visible_to(sop, user):
+            file_id = media.file_id   # a SOP not migrated yet (never a seeded template: readers see nothing of it)
     blob = db.get(FileBlob, file_id) if file_id else None
     if blob is None:
         raise HTTPException(404, "图片不存在")

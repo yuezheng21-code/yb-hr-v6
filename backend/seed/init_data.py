@@ -339,12 +339,44 @@ OPERATION_TYPES = [
     {"code": "WMS_VAS",       "name": "增值服务（WMS 任务）", "name_de": "Value-Added-Service (WMS)", "category": "other",    "unit": "件"},
     {"code": "WMS_TASK",      "name": "仓内作业指令（WMS 任务）", "name_de": "Lagerauftrag (WMS)",   "category": "other",     "unit": "件"},
     # Work events of a value-added service (/ops/ingest op = vas_<service>, one per completion with the real quantity,
-    # 6.2 #11). Relabel (vas_relabel) keeps matching LABEL through its keyword.
+    # 6.2 #11). Relabel (vas_relabel) stays on LABEL, now through the WMS action map (ops_ingest.WMS_ACTION_CODES).
     {"code": "VAS_KITTING",    "name": "组套",     "name_de": "Kitting",          "category": "other",   "unit": "套"},
     {"code": "VAS_DEKITTING",  "name": "拆套",     "name_de": "De-Kitting",       "category": "other",   "unit": "套"},
     {"code": "VAS_PHOTO",      "name": "拍照（增值）", "name_de": "Fotoservice",  "category": "other",   "unit": "件"},
     {"code": "VAS_INSPECTION", "name": "质检（增值）", "name_de": "Qualitätsprüfung", "category": "other", "unit": "件"},
     {"code": "VAS_REPACK",     "name": "重新包装", "name_de": "Umverpackung",     "category": "packing", "unit": "件"},
+    # ── Returns / after-sales repair (docs/逆向处理与售后维修专项方案.md 4.0 / 4.1 / 8.2 H3). One code = fee code = HR
+    # operation code = WorkPackageRate.operation_code. Prices 0 (finance fills them per work package); standard_uph from the
+    # default standard minutes (cost model, C3); safety steps (REP_SAFETY, BATT) carry no efficiency target (方案 5.5:
+    # safety tests are never paced). Matched by the WMS action map (ret_* events), exact code or exact name; no keywords —
+    # except RELABEL's 'relabel' / 'umetikett', so a relabel text no longer lands on LABEL through 'label'. Names differ
+    # from the existing ones (换标 → LABEL, 重新包装 → VAS_REPACK keep matching as before). Repair depth: module swap
+    # only (R05a test / triage, no component-level repair, no R05b fault diagnosis).
+    # Per-customer variants are NOT seeded: REP_TEST_<品类> (test tier per product category, e.g. REP_TEST_PHONE) and
+    # REP_FLAT_<类别> (flat repair price per repair class, e.g. REP_FLAT_SCREEN) are added by HR in 作业记录 › 作业类型 with
+    # that exact code when a customer contract has such tiers, then priced on the work package.
+    {"code": "RET_RECEIPT",   "name": "退货收货登记（按包裹）", "name_de": "Retoureneingang (Erfassung je Paket)", "category": "returns", "unit": "单", "standard_uph": 40},
+    {"code": "RET_UNKNOWN",   "name": "无主件处理",       "name_de": "Klärung unbekannter Retouren",  "category": "returns", "unit": "件", "standard_uph": 10},
+    {"code": "RET_INSPECT",   "name": "退货初检",         "name_de": "Retouren-Erstprüfung",          "category": "returns", "unit": "件", "standard_uph": 20},
+    {"code": "RET_GRADE",     "name": "退货分级",         "name_de": "Retouren-Klassifizierung (Grading)", "category": "returns", "unit": "件", "standard_uph": 30},
+    {"code": "RET_PHOTO",     "name": "退货标准照片组",   "name_de": "Retouren-Fotoset",              "category": "returns", "unit": "件", "standard_uph": 40},
+    {"code": "RET_VIDEO",     "name": "开箱视频",         "name_de": "Auspackvideo",                  "category": "returns", "unit": "件", "standard_uph": 20},
+    {"code": "REP_TEST",      "name": "功能测试 / 分流（R05a）", "name_de": "Funktionstest / Triage (R05a)", "category": "other", "unit": "件", "standard_uph": 5},
+    {"code": "REP_DIAG",      "name": "诊断费（R05a 范围）", "name_de": "Diagnosepauschale (Umfang R05a)", "category": "other", "unit": "件", "standard_uph": 3},
+    {"code": "REP_LABOR",     "name": "维修工时（换模块，15 分钟计）", "name_de": "Reparaturzeit Modultausch (15-Minuten-Takt)", "category": "other", "unit": "小时"},
+    {"code": "REP_PARTS",     "name": "备件（采购价加成）", "name_de": "Ersatzteile (Einkaufspreis + Handling)", "category": "other", "unit": "件"},
+    {"code": "REP_SAFETY",    "name": "维修后电气安全测试（VDE 0701）", "name_de": "Sicherheitsprüfung nach Reparatur (VDE 0701)", "category": "other", "unit": "件"},
+    {"code": "DATA_WIPE",     "name": "数据擦除 + 证书",  "name_de": "Datenlöschung mit Zertifikat",  "category": "other", "unit": "件", "standard_uph": 10},
+    {"code": "MEDIA_DESTROY", "name": "存储介质物理销毁", "name_de": "Physische Datenträgervernichtung", "category": "other", "unit": "件", "standard_uph": 20},
+    {"code": "RELABEL",       "name": "退货换标",         "name_de": "Umetikettierung (Retoure)",     "category": "labeling", "unit": "件", "standard_uph": 120,
+     "keywords": "relabel,umetikett"},
+    {"code": "REPACK",        "name": "退货重新包装",     "name_de": "Neuverpackung (Retoure)",       "category": "packing", "unit": "件", "standard_uph": 20},
+    {"code": "CLEAN",         "name": "清洁 / 外观翻新",  "name_de": "Reinigung / optische Aufbereitung", "category": "returns", "unit": "件", "standard_uph": 10},
+    {"code": "RTV",           "name": "退回供应商处理",   "name_de": "Rücksendung an Lieferanten (RTV)", "category": "returns", "unit": "单", "standard_uph": 7.5},
+    {"code": "LIQ_PREP",      "name": "清货批次准备",     "name_de": "Vorbereitung Restpostenverkauf", "category": "returns", "unit": "托", "standard_uph": 3},
+    {"code": "DESTROY",       "name": "销毁处理（经审批）", "name_de": "Vernichtung (freigegeben)",   "category": "returns", "unit": "件", "standard_uph": 30},
+    {"code": "BATT",          "name": "锂电池隔离 / 危险品包装", "name_de": "Lithiumbatterie: Quarantäne / Gefahrgutverpackung", "category": "returns", "unit": "件"},
+    {"code": "STORE_RET",     "name": "退货区存储（托·天）", "name_de": "Retourenlagerung (Palette × Tag)", "category": "returns", "unit": "托"},
 ]
 
 
@@ -515,6 +547,8 @@ def run_seed(db: Session) -> None:
     from backend.services.qualification import seed_catalogue
     if db.scalar(select(Skill.id).limit(1)) is None:
         seed_catalogue(db, "系统")
+    from backend.seed.reverse_sops import seed_reverse_sop_templates
+    seed_reverse_sop_templates(db)   # 逆向处理 SOP 模板（R01–R14 + 锂电池）：只建一次、不发布，质量负责人审核后发布
 
     # ── HR defaults (create once; HR-owned edits are never overwritten) ──
     for grade in POSITION_GRADE_SEED:

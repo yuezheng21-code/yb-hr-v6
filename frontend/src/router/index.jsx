@@ -51,6 +51,7 @@ export const NAV_ITEMS = [
   { group: '财务' },
   { key: 'settlements',     icon: Wallet, labelKey: 'nav.settlement',       roles: ['admin','hr','fin','sup','mgr'] },
   { key: 'finance',         icon: Banknote, labelKey: 'nav.finance',        roles: ['admin','hr','fin','sup','mgr'] },
+  { key: 'cost_model',      icon: Calculator, label: '费用标准与毛利测算', roles: ['admin','fin','mgr'] },
   { key: 'cash_book',       icon: Coins, label: '现金账',           roles: ['admin','fin','hr','mgr','wh','warehouse_manager','operations_director','regional_manager'] },
   { key: 'commissions',     icon: BadgePercent, labelKey: 'nav.commissions',      roles: ['admin','fin'] },
   { key: 'suppliers',       icon: Building2, labelKey: 'nav.suppliers',        roles: ['admin','hr','mgr'] },

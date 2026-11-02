@@ -18,6 +18,8 @@ ROUTERS = [master.router, inbound.router, outbound.router, returns.router, vas.r
 ROUTERS.append(workorders.router)
 from ext import hrsync  # noqa: E402  HR → WMS 下发通道 + 资质门禁 (/api/v2/hr-sync)
 ROUTERS.append(hrsync.router)
+from ext import grading, return_units  # noqa: E402  退货逐件记录 + 等级标准 (/api/v2/return-units, /api/v2/grade-standards)
+ROUTERS += [grading.router, return_units.router]
 
 
 def register(app: FastAPI) -> None:

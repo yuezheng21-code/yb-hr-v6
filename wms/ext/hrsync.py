@@ -8,6 +8,9 @@ Downlink. Every integration round (ext/monitor.run_integrations_once, about once
 WorkOrderMapping rows (ext.workorders.apply_hr_mapping_snapshot; local rows are never touched). The snapshot holds
 work packages (code, delivery model, validity, required skills, SOP revision), mappings, qualifications (emp_no → skill
 codes / levels / expiry, allowed packages, delivery models) and the dispatch lists of open HR jobs — no names, no SKUs.
+Contract C2: newer HR versions add sop_revisions (the current revision of every bound SOP, with its steps); only the
+agreed keys are stored, a snapshot without them works as before, and GET /api/v2/hr-sync/sop-revisions/{id} serves the
+steps of one revision to the PDA (also from an older kept snapshot when HR has published a newer revision since).
 
 Staleness. When the last snapshot HR confirmed is older than HrSyncState.max_age_hours (default 6, 1–72) — or a paired
 warehouse has none yet — the exception centre gets one critical 'hr_snapshot_stale' exception (closed automatically by
@@ -222,6 +225,58 @@ def validate_payload(tenant: Tenant, payload: Any) -> Optional[str]:
     return None
 
 
+# ── SOP steps in the snapshot (contract C2) ──────────────────────────────────
+# HR adds "sop_revisions": the current published revision of every SOP bound to a work package or operation type used
+# here, as {id, sop_code, revision_no, version_label, title, sha256, change_class, steps: [{key, title, how, checks,
+# evidence}], summary}. Only these keys are kept (never names, files or acknowledgements, even if an HR version sent
+# them); an entry without id or SOP code is dropped. A snapshot without the key (older HR) keeps working, and a broken
+# value never fails the snapshot: qualifications and gates matter more than SOP texts.
+SOP_MAX_REVISIONS, SOP_MAX_STEPS, SOP_MAX_ITEMS = 300, 80, 30
+SOP_TEXT_CHARS, SOP_SUMMARY_CHARS, SOP_ITEM_CHARS = 4000, 1500, 300
+
+
+def _sop_text(value: Any, limit: int) -> str:
+    return str(value).strip()[:limit] if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
+
+
+def _sop_items(value: Any) -> list[str]:
+    items = value if isinstance(value, list) else [value] if isinstance(value, str) else []
+    out = [_sop_text(x, SOP_ITEM_CHARS) for x in items]
+    return [x for x in out if x][:SOP_MAX_ITEMS]
+
+
+def clean_sop_revision(raw: Any) -> Optional[dict]:
+    """One C2 entry with the agreed keys only, or None when it has no id / SOP code."""
+    if not isinstance(raw, dict) or raw.get("id") in (None, "") or isinstance(raw.get("id"), (dict, list, bool)):
+        return None
+    code = _sop_text(raw.get("sop_code"), 60)
+    if not code:
+        return None
+    steps = []
+    for i, s in enumerate(x for x in (raw.get("steps") if isinstance(raw.get("steps"), list) else []) if isinstance(x, dict)):
+        if i >= SOP_MAX_STEPS:
+            break
+        steps.append({"key": _sop_text(s.get("key"), 60) or f"step-{i + 1}", "title": _sop_text(s.get("title"), 200),
+                      "how": _sop_text(s.get("how"), SOP_TEXT_CHARS), "checks": _sop_items(s.get("checks")),
+                      "evidence": _sop_items(s.get("evidence"))})
+    no = raw.get("revision_no")
+    return {"id": raw["id"] if isinstance(raw["id"], int) else _sop_text(raw["id"], 64), "sop_code": code,
+            "revision_no": no if isinstance(no, int) and not isinstance(no, bool) else _sop_text(no, 20),
+            "version_label": _sop_text(raw.get("version_label"), 40), "title": _sop_text(raw.get("title"), 300),
+            "sha256": _sop_text(raw.get("sha256"), 128), "change_class": _sop_text(raw.get("change_class"), 20),
+            "steps": steps, "summary": _sop_text(raw.get("summary"), SOP_SUMMARY_CHARS)}
+
+
+def clean_sop_revisions(raw: Any) -> tuple[list[dict], int]:
+    """(entries kept, entries dropped) of the snapshot's sop_revisions."""
+    if raw is None:
+        return [], 0
+    if not isinstance(raw, list):
+        return [], 1
+    out = [x for x in (clean_sop_revision(r) for r in raw[:SOP_MAX_REVISIONS]) if x is not None]
+    return out, len(raw) - len(out)
+
+
 def store_snapshot(db: Session, tenant: Tenant, payload: dict, *, now: Optional[datetime] = None) -> dict:
     """Store a snapshot HR sent (200) and, when its version is new here, apply HR's 工单映射. Caller commits."""
     now = _now(now)
@@ -229,6 +284,10 @@ def store_snapshot(db: Session, tenant: Tenant, payload: dict, *, now: Optional[
     problem = validate_payload(tenant, payload)
     if problem:
         return _failed(state, problem)
+    sop_dropped = 0
+    if "sop_revisions" in payload:  # C2: keep the agreed keys only; an older HR sends no such key
+        revisions, sop_dropped = clean_sop_revisions(payload.get("sop_revisions"))
+        payload = {**payload, "sop_revisions": revisions}
     version = payload["version"].strip()
     row = db.scalar(select(HrSnapshot).where(HrSnapshot.tenant_id == tenant.id, HrSnapshot.version == version))
     if row is None:
@@ -238,6 +297,10 @@ def store_snapshot(db: Session, tenant: Tenant, payload: dict, *, now: Optional[
     row.generated_at, row.confirmed_at = _parse_time(payload.get("generated_at")), now
     counts = {"work_packages": len(payload.get("work_packages") or []), "mappings": len(payload.get("mappings") or []),
               "employees": len(payload.get("qualifications") or {}), "dispatch_jobs": len(payload.get("dispatch") or [])}
+    if "sop_revisions" in payload:
+        counts["sop_revisions"] = len(payload["sop_revisions"])
+    if sop_dropped:
+        counts["sop_revisions_dropped"] = sop_dropped
     applied = None
     if state.current_version != version:
         from ext.workorders import apply_hr_mapping_snapshot
@@ -729,7 +792,80 @@ def snapshot_view(user: User = Depends(require_roles("admin")), db: Session = De
         raise HTTPException(404, "还没有收到 HR 的快照")
     data = snapshot_payload(snap)
     return {"version": snap.version, "fetched_at": _iso(snap.fetched_at), "confirmed_at": _iso(snap.confirmed_at), "summary": _summary(snap),
-            **{k: data.get(k) for k in ("day", "warehouse_code", "work_packages", "mappings", "qualifications", "dispatch", "skill_names")}}
+            **{k: data.get(k) for k in ("day", "warehouse_code", "work_packages", "mappings", "qualifications", "dispatch", "skill_names")},
+            "sop_revisions": data.get("sop_revisions") or []}
+
+
+def _revision_in(data: dict, rev_id: str) -> Optional[dict]:
+    raw = data.get("sop_revisions") if isinstance(data, dict) else None
+    hit = next((r for r in raw if isinstance(r, dict) and str(r.get("id")) == str(rev_id)), None) if isinstance(raw, list) else None
+    return clean_sop_revision(hit) if hit is not None else None
+
+
+def find_sop_revision(db: Session, tenant_id: str, rev_id: str) -> tuple[Optional[dict], Optional[HrSnapshot], bool]:
+    """(entry, snapshot it came from, from the current snapshot?) of one SOP revision. The revision frozen on a work
+    order may already be replaced in HR: then the newest of the kept older snapshots (KEEP_SNAPSHOTS) that still holds
+    it gives its steps."""
+    current = current_snapshot(db, tenant_id)
+    hit = _revision_in(snapshot_payload(current), rev_id) if current is not None else None
+    if hit is not None:
+        return hit, current, True
+    for snap in db.scalars(select(HrSnapshot).where(HrSnapshot.tenant_id == tenant_id).order_by(HrSnapshot.confirmed_at.desc())).all():
+        if current is not None and snap.id == current.id:
+            continue
+        try:
+            data = json.loads(snap.payload_json or "{}")
+        except ValueError:
+            continue
+        hit = _revision_in(data, rev_id)
+        if hit is not None:
+            return hit, snap, False
+    return None, current, False
+
+
+def _revision_brief(r: dict) -> dict:
+    return {k: r.get(k) for k in ("id", "sop_code", "revision_no", "version_label", "title", "sha256", "change_class")} | {
+        "step_count": len(r.get("steps") or []), "check_count": sum(len(s.get("checks") or []) for s in r.get("steps") or [])}
+
+
+@router.get("/hr-sync/sop-revisions")
+def sop_revisions_list(user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    """The SOP revisions HR sent with the current snapshot (contract C2), without the step texts. Reading is not work:
+    a stale snapshot does not block it, the answer says so."""
+    tenant = db.get(Tenant, user.tenant_id)
+    st = snapshot_status(db, tenant)
+    data = snapshot_payload(current_snapshot(db, tenant.id))
+    revisions = [x for x in (clean_sop_revision(r) for r in data.get("sop_revisions") or [] if isinstance(r, dict)) if x is not None] \
+        if isinstance(data.get("sop_revisions"), list) else []
+    return {"snapshot_version": st["version"], "stale": st["stale"], "sent_by_hr": "sop_revisions" in data,
+            "revisions": [_revision_brief(r) for r in revisions]}
+
+
+@router.get("/hr-sync/sop-revisions/{rev_id}")
+def sop_revision_view(rev_id: str, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    """The steps (title, how, checks, evidence) of one SOP revision, by HR's revision id (the id frozen on work orders,
+    tasks and return units): from the current snapshot, else from an older kept snapshot. `newer` names the revision HR
+    publishes now for the same SOP when it is a different one. Staff only (admin / worker): SOPs are our working
+    instructions, the client portal does not show them."""
+    tenant = db.get(Tenant, user.tenant_id)
+    st = snapshot_status(db, tenant)
+    hit, snap, current = find_sop_revision(db, tenant.id, rev_id.strip())
+    if hit is None:
+        raise HTTPException(404, f"HR 下发的快照里没有这个 SOP 修订（编号 {rev_id[:64]}）：HR 还没下发它的步骤，"
+                                 "或者它已经被新版本替换很久了。请看纸面 SOP 或问组长")
+    data = snapshot_payload(current_snapshot(db, tenant.id))
+    newest = next((r for r in (data.get("sop_revisions") or []) if isinstance(r, dict) and r.get("sop_code") == hit["sop_code"]
+                   and str(r.get("id")) != str(hit["id"])), None) if isinstance(data.get("sop_revisions"), list) else None
+    notes = []
+    if newest is not None:
+        notes.append(f"HR 现在发布的是 {hit['sop_code']} 第 {newest.get('revision_no')} 版；这里是工单上冻结的第 {hit['revision_no']} 版，按冻结的版本做")
+    elif not current:
+        notes.append("这个版本只在较早的 HR 快照里，HR 现在的快照里已经没有这个 SOP")
+    if st["stale"]:
+        notes.append("HR 快照已过期：步骤是最后一次收到的内容")
+    return {"revision": hit, "from_current_snapshot": current, "snapshot_version": snap.version if snap is not None else None,
+            "newer": {"id": newest.get("id"), "revision_no": newest.get("revision_no"), "version_label": newest.get("version_label")}
+            if newest is not None else None, "stale": st["stale"], "note": "；".join(notes)}
 
 
 class CheckIn(BaseModel):

@@ -13,7 +13,7 @@
 <div class="layout">
 <nav class="side" id="side">
   <div class="cap">总览</div><a data-v="dash">首页 / 余额</a><a data-v="exc">待我处理</a>
-  <div class="cap">业务</div><a data-v="products">商品</a><a data-v="inbound">入库预报</a><a data-v="bookings">入仓预约</a><a data-v="orders">出库订单</a><a data-v="unplanned">无预报来货认领</a><a data-v="returns">退货 / 认领</a><a data-v="vas">增值服务</a>
+  <div class="cap">业务</div><a data-v="products">商品</a><a data-v="inbound">入库预报</a><a data-v="bookings">入仓预约</a><a data-v="orders">出库订单</a><a data-v="unplanned">无预报来货认领</a><a data-v="returns">退货 / 认领</a><a data-v="runits">退货逐件结果</a><a data-v="ruapprove">销毁 / 拆件审批</a><a data-v="vas">增值服务</a>
   <div class="cap">对接</div><a data-v="shops">店铺授权</a><a data-v="openapi">ERP / 开放 API</a><a data-v="carriers">自有物流账号</a>
   <div class="cap">快拆 / 转运</div><a data-v="tl">快拆柜预报</a><a data-v="tlplans">出库计划</a><a data-v="tlloads">装车记录</a><a data-v="tlstats">统计对比</a>
   <div class="cap">库存 & 账务</div><a data-v="stock">库存 / 库龄 / 效期</a><a data-v="fees">费用 / 账单</a>
@@ -28,6 +28,7 @@
 <script src="/static/tl.js"></script>
 <script src="/static/int.js"></script>
 <script src="/static/yard.js"></script>
+<script src="/static/ru.js"></script>
 <script>
 const {$, $$, esc, get, post, put, run, table, badge, form, money, dt, uid} = W;
 const S = W.statusMap;
@@ -143,6 +144,8 @@ views.tl = () => TL.containers();
 views.tlplans = () => TL.plans();
 views.tlloads = () => TL.loads();
 views.tlstats = () => TL.stats();
+views.runits = () => RU.units();        // 退货逐件结果（ru.js）：只看自己的件
+views.ruapprove = () => RU.approvals(); // 销毁 / 拆件审批：客户审批人批准或拒绝
 function newAsn() {
   modal(`<h3>新建入库预报</h3><div class="row" id="asnF"><label>类型<select name="inbound_type"><option value="parcel">快递箱</option><option value="pallet">托盘</option><option value="ltl">散货零担 LTL</option><option value="container">整柜</option><option value="mixed_carton">混装箱</option><option value="fba_return">FBA 退仓</option><option value="removal">移除订单</option><option value="transfer">调拨</option><option value="walk_in">自送货</option></select></label><label>柜号（整柜必填，含校验位）<input name="container_no"></label>
   <label>柜型<select name="container_size"><option></option><option>20GP</option><option>40GP</option><option>40HQ</option><option>45HQ</option></select></label><label>承运商<input name="carrier"></label><label>快递单号（逗号）<input name="tracking_nos"></label><label>预计到仓<input name="expected_at" type="datetime-local"></label><label>箱数<input name="boxes_expected" type="number"></label><label>托数<input name="pallets_expected" type="number"></label></div>

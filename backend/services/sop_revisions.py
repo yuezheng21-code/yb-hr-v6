@@ -29,6 +29,17 @@ from backend.models.qualification import SOP_CHANGE_CLASSES, SopBinding, SopRevi
 CHANGE_CLASS_LABELS = {"minor": "小改（措辞、图片）", "major": "大改（判定标准、测试步骤、等级定义）", "safety": "安全相关（电气、锂电池、叉车）"}
 REACK_CLASSES = ("major", "safety")
 
+# SOP templates the system seeds (backend/seed/reverse_sops.py) are working copies without any revision, created by this
+# author. Readers, acknowledgements, bindings, the dispatch gate and the WMS downlink only ever see published revisions,
+# so a template stays invisible to workers until a QA lead reviews, adjusts and publishes it (POST /sop/{id}/publish).
+# backfill_legacy must therefore never turn a template into revision 1 by itself. created_by is set once on creation
+# and never edited, so the mark survives every draft edit (title, category, active, code).
+TEMPLATE_AUTHOR = "系统模板"
+
+
+def is_template(sop: SopDocument) -> bool:
+    return (sop.created_by or "") == TEMPLATE_AUTHOR
+
 
 def sop_code(sop: SopDocument) -> str:
     return (sop.code or "").strip().upper() or f"SOP-{sop.id}"
@@ -101,8 +112,10 @@ def _snapshot(db: Session, sop: SopDocument, revision_no: int, label: str, chang
 def backfill_legacy(db: Session, sop_ids: Optional[list[int]] = None) -> int:
     """SOPs without any revision (created before revisions existed) get revision 1 from their row as it stands, labelled
     with their old free-text version; acknowledgements of that version are linked to it. Idempotent; a concurrent
-    backfill of the same SOP loses the unique (sop_id, revision_no) race quietly."""
-    stmt = select(SopDocument).where(~exists().where(SopRevision.sop_id == SopDocument.id))
+    backfill of the same SOP loses the unique (sop_id, revision_no) race quietly. Seeded templates (is_template) are
+    skipped: nobody ever read them, they wait for a QA lead to publish them."""
+    stmt = select(SopDocument).where(~exists().where(SopRevision.sop_id == SopDocument.id),
+                                     or_(SopDocument.created_by.is_(None), SopDocument.created_by != TEMPLATE_AUTHOR))
     if sop_ids is not None:
         stmt = stmt.where(SopDocument.id.in_(list(sop_ids) or [-1]))
     done = 0

@@ -14,6 +14,13 @@ Content (one warehouse, one business day):
                    packages, delivery models. No names, no certificate files.
 · dispatch       — open HR jobs of the warehouse: job_no, external_ref, work_package_code, status, emp_nos.
 · skill_names    — the skill catalogue (code → name) so the WMS can name a missing skill in its refusal message.
+· sop_revisions  — (contract C2) the CURRENT published revision of every active SOP bound (SopBinding) to a work package
+                   sent here, or to an operation type used at this warehouse (in a sent mapping, a price of a sent
+                   package, a skill requirement of a sent package, or an open job):
+                   {id, sop_code, revision_no, version_label, title, sha256, change_class, steps: [{key, title, how,
+                   checks: [str], evidence: [str]}], summary}. Steps come from the shenyisop-v1 structure of the revision
+                   text; any other text gives steps [] and summary = its first 1500 characters as plain text. No
+                   publisher, no files or images, no acknowledgements. A WMS that does not know the key ignores it.
 
 Data rule (wms/EU_CROSS_BORDER_OPERATING_MODEL.md, design 四): nothing personal beyond emp_no and skill levels, no SKUs,
 no prices. `version` is a SHA-256 over the content (not the generation time): unchanged data → same version, so the
@@ -21,12 +28,14 @@ WMS sends If-None-Match and gets 304. The content includes the business day, so 
 from __future__ import annotations
 
 import hashlib
+import html
 import json
+import re
 from datetime import date, datetime, timedelta
 from typing import Optional
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from backend.models.domain import WorkPackage
@@ -50,6 +59,12 @@ PACKAGE_STATUSES = ("active", "paused")
 OPEN_JOB_STATUSES = ("open", "in_progress", "paused")
 MAX_DISPATCH_JOBS = 2000
 PULL_RECORD_SECONDS = 300  # write the instance's "last pulled" at most every 5 minutes unless the version changed
+# SOP steps sent to the WMS (C2): limits keep one snapshot small enough for the PDA
+SOP_SUMMARY_CHARS = 1500
+SOP_MAX_STEPS = 60
+SOP_MAX_ITEMS = 30          # checks / evidence per step
+SOP_TEXT_CHARS = 4000       # one step's how-to
+SOP_ITEM_CHARS = 300
 
 
 def _today() -> date:
@@ -186,6 +201,119 @@ def _dispatch(db: Session, warehouse_code: str) -> list[dict]:
             for j in sorted(jobs, key=lambda x: x.job_no)]
 
 
+# ── SOP steps (contract C2) ──────────────────────────────────────────────────
+
+_TAG = re.compile(r"<[^>]+>")
+_ITEM_SPLIT = re.compile(r"[\r\n；;]+")
+
+
+def _plain(text: Optional[str]) -> str:
+    """Text without HTML tags and with runs of blank space collapsed (line breaks kept)."""
+    s = html.unescape(_TAG.sub(" ", str(text or "")))
+    lines = [" ".join(line.split()) for line in s.splitlines()]
+    return "\n".join(line for line in lines if line).strip()
+
+
+def _items(value) -> list[str]:
+    """A step's checks / evidence as a list of short strings: a list as it is, a text split at line breaks and
+    semicolons; bullet marks removed."""
+    raw = value if isinstance(value, list) else _ITEM_SPLIT.split(str(value or ""))
+    out = []
+    for item in raw:
+        s = _plain(item if isinstance(item, str) else str(item or "")).lstrip("-•·*· ").strip()
+        if s:
+            out.append(s[:SOP_ITEM_CHARS])
+    return out[:SOP_MAX_ITEMS]
+
+
+def sop_steps(content: Optional[str], description: Optional[str] = None) -> tuple[list[dict], str]:
+    """(steps, summary) of a revision's text. shenyisop-v1 ({format, intro, steps: [{key, title, instruction, check,
+    evidence}]}, frontend/src/pages/Sop.jsx; 'how' / 'checks' / lists are read too) → one entry per step, summary =
+    the intro. Anything else (plain text, Markdown, HTML) → no steps, summary = the first 1500 characters as plain text.
+    Flowchart, audience and images are not sent."""
+    body = None
+    try:
+        parsed = json.loads(content or "")
+        if isinstance(parsed, dict) and parsed.get("format") == "shenyisop-v1":
+            body = parsed
+    except (TypeError, ValueError):
+        pass
+    if body is None:
+        return [], (_plain(content) or _plain(description))[:SOP_SUMMARY_CHARS]
+    steps = []
+    for i, step in enumerate(s for s in (body.get("steps") or []) if isinstance(s, dict)):
+        if len(steps) >= SOP_MAX_STEPS:
+            break
+        steps.append({"key": str(step.get("key") or f"step-{i + 1}")[:60],
+                      "title": _plain(step.get("title"))[:200],
+                      "how": _plain(step.get("how") if step.get("how") is not None else step.get("instruction"))[:SOP_TEXT_CHARS],
+                      "checks": _items(step.get("checks") if step.get("checks") is not None else step.get("check")),
+                      "evidence": _items(step.get("evidence"))})
+    return steps, (_plain(body.get("intro")) or _plain(description))[:SOP_SUMMARY_CHARS]
+
+
+def _used_operation_type_ids(db: Session, inst: WmsInstance, code: str, day: date, packages: list[WorkPackage]) -> set[int]:
+    """Operation types in use at the warehouse: in a sent mapping, a price of a sent package, a skill requirement of a
+    sent package, or an open job (cheap lookups: the WMS pulls every minute)."""
+    from backend.models.domain import WorkPackageRate
+
+    pkg_ids = [p.id for p in packages] or [-1]
+    ids: set[int] = set()
+    codes: set[str] = set()
+    for op_id, op_code, pkg in db.execute(select(WmsOrderMapping.operation_type_id, WmsOrderMapping.operation_code, WorkPackage)
+                                          .join(WorkPackage, WorkPackage.id == WmsOrderMapping.work_package_id)
+                                          .where(WmsOrderMapping.instance_id == inst.id, WmsOrderMapping.active.is_(True))).all():
+        if package_sendable(pkg, code, day) is None:
+            if op_id:
+                ids.add(op_id)
+            elif op_code:
+                codes.add(op_code.strip().upper())
+    codes |= {c.strip().upper() for c in db.scalars(select(WorkPackageRate.operation_code).where(
+        WorkPackageRate.work_package_id.in_(pkg_ids), WorkPackageRate.status == "active",
+        WorkPackageRate.operation_code.is_not(None))).all() if c and c.strip()}
+    ids |= set(db.scalars(select(SkillRequirement.operation_type_id).where(
+        SkillRequirement.operation_type_id.is_not(None), SkillRequirement.work_package_id.in_(pkg_ids))).all())
+    ids |= {i for i in db.scalars(select(WorkJob.operation_type_id).where(
+        WorkJob.warehouse_code == code, WorkJob.status.in_(OPEN_JOB_STATUSES), WorkJob.operation_type_id.is_not(None))).all()}
+    if codes:
+        ids |= set(db.scalars(select(OperationType.id).where(func.upper(OperationType.code).in_(codes))).all())
+    return {i for i in ids if i}
+
+
+def sop_revision_entry(rev) -> dict:
+    """One revision as the WMS gets it: identity, hash and the parsed steps — never the publisher, files, images or
+    acknowledgements."""
+    steps, summary = sop_steps(rev.content, rev.description)
+    return {"id": rev.id, "sop_code": rev.sop_code, "revision_no": rev.revision_no, "version_label": rev.version_label,
+            "title": rev.title, "sha256": rev.content_sha256, "change_class": rev.change_class,
+            "steps": steps, "summary": summary}
+
+
+def _sop_revisions(db: Session, inst: WmsInstance, code: str, day: date, packages: list[WorkPackage]) -> list[dict]:
+    """C2: the current revision of every active SOP bound to a sent package (alone, or together with an operation type),
+    or to an operation type used here (without a package), once per SOP, by SOP code."""
+    from backend.models.personnel import SopDocument
+    from backend.models.qualification import SopBinding
+    from backend.services.sop_revisions import current_revision
+
+    pkg_ids = {p.id for p in packages}
+    op_ids = _used_operation_type_ids(db, inst, code, day, packages)
+    sop_ids: set[int] = set()
+    for b in db.scalars(select(SopBinding).join(SopDocument, SopDocument.id == SopBinding.sop_id)
+                        .where(SopDocument.is_active.is_(True))).all():
+        if b.work_package_id is not None:
+            if b.work_package_id in pkg_ids:
+                sop_ids.add(b.sop_id)
+        elif b.operation_type_id in op_ids:
+            sop_ids.add(b.sop_id)
+    out = []
+    for sop_id in sorted(sop_ids):
+        rev = current_revision(db, sop_id)
+        if rev is not None:
+            out.append(sop_revision_entry(rev))
+    return sorted(out, key=lambda r: (r["sop_code"], r["id"]))
+
+
 # ── the snapshot ─────────────────────────────────────────────────────────────
 
 def snapshot_version(content: dict) -> str:
@@ -194,23 +322,26 @@ def snapshot_version(content: dict) -> str:
 
 
 def build_snapshot(db: Session, inst: WmsInstance, day: Optional[date] = None) -> dict:
-    """{version, generated_at, schema, warehouse_code, day, work_packages, mappings, qualifications, dispatch, skill_names}."""
+    """{version, generated_at, schema, warehouse_code, day, work_packages, mappings, qualifications, dispatch, skill_names,
+    sop_revisions}. The version is a hash over all of it, so a new SOP revision gives a new version."""
     from backend.services.qualification import snapshot_for_warehouse
     day = day or _today()
     code = (inst.warehouse_code or "").strip().upper()
+    packages = _packages(db, code, day)
     content = {"schema": SCHEMA, "warehouse_code": code, "day": day.isoformat(),
-               "work_packages": [package_entry(db, p) for p in _packages(db, code, day)],
+               "work_packages": [package_entry(db, p) for p in packages],
                "mappings": _mappings(db, inst, day),
                "qualifications": snapshot_for_warehouse(db, code, day),
                "dispatch": _dispatch(db, code),
-               "skill_names": {s.code: s.name for s in db.scalars(select(Skill).where(Skill.is_active.is_(True)).order_by(Skill.code)).all()}}
+               "skill_names": {s.code: s.name for s in db.scalars(select(Skill).where(Skill.is_active.is_(True)).order_by(Skill.code)).all()},
+               "sop_revisions": _sop_revisions(db, inst, code, day, packages)}
     return {"version": snapshot_version(content), "generated_at": datetime.utcnow().replace(microsecond=0).isoformat() + "Z", **content}
 
 
 def summary(snap: dict) -> dict:
     return {"version": snap["version"], "day": snap["day"], "work_packages": len(snap["work_packages"]),
             "mappings": len(snap["mappings"]), "employees": len(snap["qualifications"]),
-            "dispatch_jobs": len(snap["dispatch"])}
+            "dispatch_jobs": len(snap["dispatch"]), "sop_revisions": len(snap.get("sop_revisions") or [])}
 
 
 def record_pull(db: Session, inst: WmsInstance, version: str, now: Optional[datetime] = None) -> None:

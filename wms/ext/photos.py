@@ -32,6 +32,16 @@ KINDS = {"gate_in", "door_closed", "doors_open", "seal", "empty", "plate", "dock
 VIDEO_KINDS = {"unload_video"}
 LABELS = {"door_closed": "带柜号的闭门照", "doors_open": "双开门照", "seal": "铅封照", "gate_in": "收柜照", "empty": "空柜照",
           "plate": "车牌照", "dock": "垛口照", "full": "柜满照", "unplanned": "来货照片（含面单/唛头）", "unload_video": "开柜全过程视频"}
+# 退货与维修的证据（专项方案 3.2 / W4）：每一步必拍哪些由等级标准定（ext/grading.py），服务端检查（ext/return_units.py）
+RETURN_KINDS = {"outer_box": "外箱照（含面单）", "shipping_label": "面单照", "parcel_seal": "封口 / 胶带照",
+                "contents": "开箱内容照（含配件）", "serial_plate": "序列号 / IMEI 铭牌照", "defect": "缺陷照",
+                "test_record": "测试记录（截图或文件照片）", "after_repair": "维修后照片", "packed": "包装完成照（含标签）",
+                "destruction": "销毁 / 回收前照片", "handover": "交接单 / 证书照", "battery": "电池状况照"}
+RETURN_VIDEO_KINDS = {"unbox_video": "开箱全过程视频"}
+KINDS |= set(RETURN_KINDS)
+VIDEO_KINDS |= set(RETURN_VIDEO_KINDS)
+LABELS.update(RETURN_KINDS)
+LABELS.update(RETURN_VIDEO_KINDS)
 # A container at the door: number visible with doors shut, both doors open, the seal. Clients who ask
 # for it also get the whole opening on video (client setting 开柜需录像).
 CONTAINER_IN = ("door_closed", "doors_open", "seal")

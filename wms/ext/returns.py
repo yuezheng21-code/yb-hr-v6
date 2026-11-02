@@ -4,6 +4,11 @@ number, item inspection with grading and disposition, restock via putaway tasks.
 Error-proofing: grade C/D goods can never be restocked as sellable; unknown parcels stay
 unclaimed (no stock, contents hidden) until a client claims them by tracking number; items not
 on the advice are recorded and reported; every inspected unit has a disposition.
+
+Per-unit records (one ReturnUnit per piece: serial / IMEI, use state, test, grade by a configurable standard, approvals,
+evidence) are in ext/return_units.py (/api/v2/return-units). The SKU + grade + quantity inspection below keeps working and
+leaves one closed ReturnUnit per piece; completing a return is refused while any unit is still open. Receiving a parcel
+sends the HR work event ret_receipt (work_ref ret:{return id}:receipt).
 """
 from __future__ import annotations
 
@@ -113,6 +118,13 @@ class ReceiveReturnIn(BaseModel):
     carrier: str = Field(default="", max_length=60)
 
 
+def _receipt_work_event(db: Session, user: User, row: ReturnOrder) -> None:
+    """HR work event of the parcel receipt (contract C1: op ret_receipt, qty 1, work_ref ret:{return id}:receipt), once
+    per parcel — also for an unknown parcel, whose receipt is the same work."""
+    from ext.return_units import work_event
+    work_event(db, user, "receipt", f"{row.id}:receipt", doc_ref=row.rma_no, client_code=row.client_code)
+
+
 @router.post("/returns/receive")
 def receive_return(body: ReceiveReturnIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     code = body.code.strip().upper()
@@ -125,6 +137,7 @@ def receive_return(body: ReceiveReturnIn, user: User = Depends(require_roles("ad
         db.flush()
         raise_exception(db, user.tenant_id, "unknown_return", f"Unknown return parcel {code} received; waiting for a claim",
                         dedupe_key=f"unknown-return:{row.id}", ref_type="return", ref_id=row.id, ref_no=code, severity="info")
+        _receipt_work_event(db, user, row)
         db.commit()
         return {"matched": False, "return": return_dict(db, row)}
     if row.status not in {"expected"}:
@@ -132,6 +145,7 @@ def receive_return(body: ReceiveReturnIn, user: User = Depends(require_roles("ad
     from ext.hrsync import gate_return  # P0-4: receiving a return of a work-package work order is work of that package
     gate_return(db, user, row, "receive")
     row.status, row.received_at = "received", utcnow()
+    _receipt_work_event(db, user, row)
     from ext.openapi import emit
     emit(db, user.tenant_id, row.client_code, "return.received", {"rma_no": row.rma_no, "tracking_no": row.tracking_no})
     db.commit()
@@ -225,6 +239,13 @@ def inspect_return(return_id: str, body: InspectIn, user: User = Depends(require
         charge(db, user.tenant_id, row.client_code, "destroy_unit", body.quantity,
                dedupe_key=f"return-destroy:{row.id}:{sku.id}:{line.received_qty}", ref_type="return", ref_id=row.id,
                ref_no=row.rma_no, actor_id=user.id)
+    # traceability (专项方案 W1): one closed ReturnUnit per inspected piece (no serial); the per-unit flow is /return-units
+    from ext.return_units import record_legacy_units
+    booked = body.disposition in {"restock", "quarantine", "return_to_client"}
+    record_legacy_units(db, user, row, sku, body.quantity, body.grade, body.disposition,
+                        stock_state=("available" if body.disposition == "restock" else "hold" if body.grade in {"A", "B"} else "damaged")
+                        if booked else "out", location_id=loc.id if booked else None, lot_code=lot if booked else "",
+                        putaway_task_id=task.id if task else None)
     row.status = "inspected"
     db.commit()
     return {"return": return_dict(db, row), "putaway_task_id": task.id if task else None}
@@ -233,6 +254,12 @@ def inspect_return(return_id: str, body: InspectIn, user: User = Depends(require
 @router.post("/returns/{return_id}/complete")
 def complete_return(return_id: str, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     row = _return(db, user, return_id, lock=True)
+    from ext.return_units import STATUS_LABELS, open_units, units_charged_per_step, units_summary_for
+    pending = open_units(db, row.id)
+    if pending:  # per-unit records (专项方案 W1): every unit released, cancelled or handed to the repair queue first
+        listed = "、".join(f"{u.unit_no}（{STATUS_LABELS.get(u.status, u.status)}）" for u in pending[:10])
+        bad(409, f"退货单 {row.rma_no} 还有 {len(pending)} 件没处理完，不能完成：{listed}"
+                 + ("……" if len(pending) > 10 else "") + "。等客户审批的请催客户；锂电隔离的由持证的人处理")
     if row.status != "inspected":
         bad(409, "Inspect the items before completing the return")
     from ext.hrsync import gate_return  # P0-4 (see inspect_return)
@@ -249,15 +276,21 @@ def complete_return(return_id: str, user: User = Depends(require_roles("admin", 
         raise_exception(db, user.tenant_id, "return_difference", f"{row.rma_no}: " + "; ".join(diffs),
                         dedupe_key=f"return-diff:{row.id}", ref_type="return", ref_id=row.id, ref_no=row.rma_no,
                         client_code=row.client_code, needs_client=True)
-    charge(db, user.tenant_id, row.client_code, "return_unit", sum(received.values()), dedupe_key=f"return-unit:{row.id}",
-           ref_type="return", ref_id=row.id, ref_no=row.rma_no, actor_id=user.id)
+    # a client priced per step (return_inspect …) pays those per unit; return_unit is only for units not charged that way,
+    # so no unit pays both (专项方案 W7: price either return_unit or the per-step codes)
+    per_step = units_charged_per_step(db, user.tenant_id, row.id)
+    billable = max(0, sum(received.values()) - per_step)
+    billing_note = f"已按件收初检费的 {per_step} 件不再收退货处理费（return_unit）" if per_step else ""
+    charge(db, user.tenant_id, row.client_code, "return_unit", billable, dedupe_key=f"return-unit:{row.id}",
+           ref_type="return", ref_id=row.id, ref_no=row.rma_no, actor_id=user.id, note=billing_note)
     row.status, row.completed_at = "completed", utcnow()
     from ext.openapi import emit
     emit(db, user.tenant_id, row.client_code, "return.completed", {"rma_no": row.rma_no, "differences": diffs,
          "lines": [as_dict(x, "sku", "expected_qty", "received_qty", "grade", "disposition") for x in
-                   db.scalars(select(ReturnLine).where(ReturnLine.return_id == row.id)).all()]})
+                   db.scalars(select(ReturnLine).where(ReturnLine.return_id == row.id)).all()],
+         "units": units_summary_for(db, row.id)})
     db.commit()
-    return {**return_dict(db, row), "differences": diffs}
+    return {**return_dict(db, row), "differences": diffs, **({"billing_note": billing_note} if billing_note else {})}
 
 
 @router.get("/returns/{return_id}")

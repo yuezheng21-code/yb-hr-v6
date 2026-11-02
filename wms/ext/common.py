@@ -272,6 +272,10 @@ FEE_CODES = {
     "transload_pallet_in": "快拆入库费 / 托", "transload_box": "快拆入库费 / 箱", "transload_pallet_out": "快拆装车费 / 托",
     "transload_pallet_day": "快拆仓租 / 托·天（超免堆期）", "vas_label": "贴标费 / 张",
     "carrier_postage": "物流运费（面单）",
+    # 退货逐件计费（模式 A，专项方案 4.1 / W7）：按件、按步骤收；和 return_unit 二选一定价（见 ext/return_units.py）
+    "return_inspect": "退货初检费 / 件", "return_grade": "退货分级费 / 件", "return_photo": "退货标准照片组 / 件",
+    "return_video": "开箱视频 / 次", "return_test": "功能测试（R05a）/ 件", "battery_handling": "锂电隔离和危险品包装 / 件",
+    "return_relabel": "退货换标费 / 件", "return_repack": "退货重新包装费 / 件（材料另计）", "return_clean": "清洁 / 外观翻新费 / 件",
 }
 
 

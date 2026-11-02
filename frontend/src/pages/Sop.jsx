@@ -58,7 +58,8 @@ export default function Sop({ token, user }) {
 
   if (!list) return <Loading />;
   const shown = list.filter(s => (!cat || s.category === cat) && (!q || (s.title + (s.description || '')).toLowerCase().includes(q.toLowerCase())));
-  const todo = list.filter(s => s.required && s.is_active && !s.acked).length;
+  const todo = list.filter(s => s.required && s.is_active && !s.acked && !s.unpublished).length;
+  const templates = list.filter(s => s.unpublished).length;   // seeded templates: only editors see them, workers see nothing until published
   const ack = async (s) => {
     try { await api(`${P}/sop/${s.id}/ack`, { method: 'POST', token }); showToast('已确认学习'); setOpen(null); load(); }
     catch (e) { showToast(e.message, 'err'); }
@@ -68,7 +69,8 @@ export default function Sop({ token, user }) {
   };
   const startEdit = (published) => {
     // editors work on the draft (working copy); the published revision never changes
-    const s = { ...published, ...(published.draft || {}), id: published.id, revision: published.revision, draft_dirty: published.draft_dirty };
+    const s = { ...published, ...(published.draft || {}), id: published.id, revision: published.revision, draft_dirty: published.draft_dirty, unpublished: !!published.unpublished };
+    if (s.unpublished) s.is_active = true;   // a template is reviewed in order to publish it: publishing makes it live
     const body = decode(s.content);
     setEdit({ ...EMPTY, ...s, code: s.code || '', warehouse_code: s.warehouse_code || '', description: s.description || '',
       intro: body.intro || '',
@@ -93,14 +95,14 @@ export default function Sop({ token, user }) {
         const dirty = list.filter(s => s.draft_dirty).length;
         const bound = list.filter(s => s.binding_count > 0).length;
         const steps = [
-          { label: '写草稿', sub: `${list.length} 份 SOP`, state: list.length ? 'done' : 'cur', help: '「新建 SOP」按向导写步骤、检查点、凭证；改已有的 SOP 时点「编辑草稿」，员工看不到草稿。', onClick: () => setEdit({ ...EMPTY }) },
+          { label: '写草稿', sub: templates ? `${list.length} 份 SOP · ${templates} 份模板待审核` : `${list.length} 份 SOP`, state: list.length ? 'done' : 'cur', help: '「新建 SOP」按向导写步骤、检查点、凭证；改已有的 SOP 时点「编辑草稿」，员工看不到草稿。系统模板（逆向处理 R01–R14、锂电池）没有发布：质量负责人点「审核模板」按客户要求改好再发布，员工才看得到。', onClick: () => setEdit({ ...EMPTY }) },
           { label: '发布版本', sub: dirty ? `${dirty} 份草稿未发布` : '都已发布', state: dirty ? 'jam' : list.length ? 'done' : 'todo', help: '发布时选改版类别：小改不用重新确认；大改、安全相关要所有人重新确认。发布的版本带哈希，永远不改。' },
           { label: '绑定作业 / 工作包', sub: `${bound} 份已绑定`, state: bound ? 'done' : list.length ? 'cur' : 'todo', help: '在「版本与绑定」里把 SOP 挂到工作包或作业类型上；作业任务和工单冻结当时的版本编号和哈希。' },
           { label: '员工确认', sub: '本人确认或纸面签字', state: bound ? 'done' : 'todo', help: '有账号的员工自己确认；没有账号的，组长在「确认情况」上传签字页。' },
           { label: '派工自动检查', sub: '没确认的派不了', state: bound ? 'done' : 'todo', help: '派工、开工时系统检查是否确认了有效版本，没有就拒绝并说明是谁、哪份 SOP。技能要求在「技能与资质」里设。' },
         ];
         return <ProcessGuide title="SOP 流程" page="SOP 流程与岗位发布" path="/sop" token={token} steps={steps}
-          facts={{ SOP数: list.length, 未发布草稿: dirty, 已绑定: bound }} />;
+          facts={{ SOP数: list.length, 未发布草稿: dirty, 待审核模板: templates, 已绑定: bound }} />;
       })()}
       <div className="mz-seg">
         <button className={!cat ? 'on' : ''} onClick={() => setCat('')}>全部<em>{list.length}</em></button>
@@ -116,7 +118,8 @@ export default function Sop({ token, user }) {
                 <span className="mz-tag">{CAT[s.category] || s.category}</span><span className="mz-tag">{LANG[s.language] || s.language}</span>
                 {s.warehouse_code && <span className="mz-tag">{s.warehouse_code}</span>}
                 {s.required && <span className="mz-tag" style={{ color: 'var(--og)' }}>必学</span>}
-                {!s.is_active && <span className="mz-tag">已停用</span>}
+                {s.unpublished ? <span className="mz-tag" style={{ color: 'var(--og)' }}>{s.template ? '系统模板 · 未发布（员工看不到）' : '未发布（员工看不到）'}</span>
+                  : !s.is_active && <span className="mz-tag">已停用</span>}
               </div>
               <div style={{ fontSize: 14, fontWeight: 600 }}>{s.title}</div>
               {s.description && <div className="mz-muted" style={{ lineHeight: 1.5 }}>{s.description}</div>}
@@ -124,16 +127,16 @@ export default function Sop({ token, user }) {
               <div className="mz-muted" style={{ marginTop: 'auto' }} title={s.revision ? `SHA-256 ${s.revision.content_sha256}` : ''}>
                 {s.code || s.revision?.sop_code} · 第 {s.revision?.revision_no ?? '—'} 版{s.revision && ` · ${CLASS[s.revision.change_class]?.[0] || ''} · ${String(s.revision.published_at).slice(0, 10)} · #${short(s.revision.content_sha256)}`}{s.file ? ` · ${s.file.filename}` : ''}</div>
               {canEdit && (s.draft_dirty || s.binding_count > 0) && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {s.draft_dirty && <span className="mz-tag" style={{ color: 'var(--og)' }}>草稿有未发布的修改</span>}
+                {s.draft_dirty && <span className="mz-tag" style={{ color: 'var(--og)' }}>{s.unpublished ? '审核、按客户要求修改后发布第 1 版' : '草稿有未发布的修改'}</span>}
                 {s.binding_count > 0 && <span className="mz-tag">绑定 {s.binding_count} 处 · 派工检查确认</span>}
               </div>}
               <div className="mz-actions" style={{ justifyContent: 'space-between' }}>
-                <span style={{ fontSize: 12, color: s.acked ? 'var(--gn)' : 'var(--tx3)' }}>{s.acked ? '✓ 已学习' : s.revision?.revision_no > 1 && s.ack_revision_no > 1 ? `需确认第 ${s.ack_revision_no} 版` : '未学习'}</span>
+                <span style={{ fontSize: 12, color: s.acked ? 'var(--gn)' : 'var(--tx3)' }}>{s.unpublished ? '还不能确认' : s.acked ? '✓ 已学习' : s.revision?.revision_no > 1 && s.ack_revision_no > 1 ? `需确认第 ${s.ack_revision_no} 版` : '未学习'}</span>
                 <div className="mz-actions" style={{ gap: 6 }}>
-                  {canEdit && <button className="mz-btn mz-btn-s" onClick={() => showAcks(s)}>{s.ack_count} 人已学</button>}
-                  {canPaper && <button className="mz-btn mz-btn-s" onClick={() => setStatus(s)}>确认情况</button>}
+                  {canEdit && !s.unpublished && <button className="mz-btn mz-btn-s" onClick={() => showAcks(s)}>{s.ack_count} 人已学</button>}
+                  {canPaper && !s.unpublished && <button className="mz-btn mz-btn-s" onClick={() => setStatus(s)}>确认情况</button>}
                   {canEdit && <button className="mz-btn mz-btn-s" onClick={() => setRevs(s)}>版本与绑定</button>}
-                  {canEdit && <button className="mz-btn mz-btn-s" onClick={() => startEdit(s)}>编辑草稿</button>}
+                  {canEdit && <button className={'mz-btn mz-btn-s' + (s.unpublished ? ' mz-btn-p' : '')} onClick={() => startEdit(s)}>{s.unpublished ? '审核模板' : '编辑草稿'}</button>}
                   <button className="mz-btn mz-btn-s mz-btn-p" onClick={() => setOpen(s)}>查看</button>
                 </div>
               </div>
@@ -185,10 +188,11 @@ function SopReader({ sop, token, onClose, onAck }) {
         </section>)}
       </div>
       <div className="mz-drawer-f">
-        {sop.acked ? <span style={{ color: 'var(--gn)', marginRight: 'auto', fontSize: 12 }}>✓ 你已确认学习此版本</span>
+        {sop.unpublished ? <span className="mz-muted" style={{ marginRight: 'auto', color: 'var(--og)' }}>这是还没发布的模板（草稿），员工看不到，也不能确认；审核修改后点「审核模板」→「保存并发布」</span>
+          : sop.acked ? <span style={{ color: 'var(--gn)', marginRight: 'auto', fontSize: 12 }}>✓ 你已确认学习此版本</span>
           : <span className="mz-muted" style={{ marginRight: 'auto' }}>阅读完成后确认，系统记录学习时间与版本；绑定到作业的 SOP 不确认就派不了这类活</span>}
         <button className="mz-btn" onClick={onClose}>关闭</button>
-        {!sop.acked && sop.is_active && <button className="mz-btn mz-btn-p" onClick={onAck}>我已阅读并理解</button>}
+        {!sop.acked && sop.is_active && !sop.unpublished && <button className="mz-btn mz-btn-p" onClick={onAck}>我已阅读并理解</button>}
       </div>
     </div>
   </div>;
@@ -265,7 +269,7 @@ function SopEditor({ init, token, onClose, onSaved }) {
     if (!f.title.trim() || !f.steps.length || f.steps.some(s => !s.title.trim() || !s.instruction.trim()) || !f.audience_roles.length) {
       showToast('请完成基本信息、操作步骤和岗位范围', 'err'); setStep(0); return;
     }
-    if (publish && f.id && pub.change_class !== 'minor' && !pub.note.trim()) { showToast('大改 / 安全相关请写明改了什么', 'err'); setStep(3); return; }
+    if (publish && f.id && !f.unpublished && pub.change_class !== 'minor' && !pub.note.trim()) { showToast('大改 / 安全相关请写明改了什么', 'err'); setStep(3); return; }
     setBusy(true);
     try {
       const fd = new FormData();
@@ -297,11 +301,15 @@ function SopEditor({ init, token, onClose, onSaved }) {
       }
       // a new SOP is published as revision 1 on creation; its step images arrive just after → one more (minor) revision
       if (!f.id && hadImages) await api(`${P}/sop/${sopId}/publish`, { method: 'POST', token, body: { change_class: 'minor', note: '补上步骤图片' } });
-      if (f.id && publish) {
+      if (f.id && publish && f.unpublished) {
+        // a template's first publish is always a full (major) revision: everyone concerned acknowledges it
+        await api(`${P}/sop/${sopId}/publish`, { method: 'POST', token, body: { change_class: 'major', note: pub.note.trim() || '质量负责人审核后首次发布' } });
+        showToast(f.is_active ? '已发布第 1 版：员工现在能看到；在「版本与绑定」里挂到工作包或作业类型后，派工才检查确认' : '已发布第 1 版，但 SOP 还是停用状态：员工看不到，需要时打开「启用并发布」');
+      } else if (f.id && publish) {
         const rev = await api(`${P}/sop/${sopId}/publish`, { method: 'POST', token, body: { change_class: pub.change_class, note: pub.note.trim() || null } });
         showToast(`已发布第 ${rev.revision_no} 版${pub.change_class === 'minor' ? '（已有的确认继续有效）' : '：相关人员要重新确认，确认前派不了绑定的作业'}`);
       } else if (f.id) {
-        showToast('草稿已保存；员工仍看到当前版本，发布后才生效');
+        showToast(f.unpublished ? '模板草稿已保存；还没发布，员工看不到' : '草稿已保存；员工仍看到当前版本，发布后才生效');
       } else {
         showToast('SOP 已发布（第 1 版），已推送到所选岗位');
       }
@@ -313,7 +321,7 @@ function SopEditor({ init, token, onClose, onSaved }) {
   const labels = ['基本信息', '作业步骤', '发布岗位', '预览确认'];
   return <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
     <div className="mz-drawer" style={{ width: 720 }}>
-      <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{f.id ? `编辑草稿 · 当前发布第 ${f.revision?.revision_no ?? '—'} 版` : 'SOP 创建向导'}</div>
+      <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{f.unpublished ? '审核模板 · 还没有发布（员工看不到）' : f.id ? `编辑草稿 · 当前发布第 ${f.revision?.revision_no ?? '—'} 版` : 'SOP 创建向导'}</div>
         <div className="mz-muted">第 {step + 1} 步 / 4 · {labels[step]}</div></div><button className="mz-link" style={{ fontSize: 18 }} onClick={onClose}>×</button></div>
       <div className="mz-drawer-b">
         <div className="mz-seg">{labels.map((x, i) => <button key={x} className={step === i ? 'on' : ''} onClick={() => setStep(i)}>{i + 1}. {x}</button>)}</div>
@@ -383,7 +391,13 @@ function SopEditor({ init, token, onClose, onSaved }) {
           {f.id && <label className="mz-switch">启用并发布<input type="checkbox" checked={!!f.is_active} onChange={e => set('is_active', e.target.checked)} /></label>}
         </>}
         {step === 3 && <div className="mz-card" style={{ display: 'grid', gap: 10 }}>
-          {f.id && <div className="mz-card" style={{ display: 'grid', gap: 8, borderColor: 'var(--og)' }}>
+          {f.unpublished && <div className="mz-card" style={{ display: 'grid', gap: 8, borderColor: 'var(--og)' }}>
+            <b>审核后发布第 1 版</b>
+            <div className="mz-muted">这是系统模板（建议值）。请按客户的要求核对每一步、检查点和凭证，改好后点「保存并发布」：发布后员工才看得到，第 1 版按大改处理，相关人员都要确认。挂到工作包或作业类型（「版本与绑定」）之后，派工才检查确认。</div>
+            <input className="mz-input" placeholder="发布说明（可选，例如：按客户 X 的等级标准改了第 3 步）" value={pub.note} onChange={e => setPub({ ...pub, note: e.target.value })} />
+            <div className="mz-muted">只点「只保存草稿」：还是模板，员工看不到。</div>
+          </div>}
+          {f.id && !f.unpublished && <div className="mz-card" style={{ display: 'grid', gap: 8, borderColor: 'var(--og)' }}>
             <b>发布新版本（当前第 {f.revision?.revision_no ?? '—'} 版不会被改动，发布后是第 {(f.revision?.revision_no || 0) + 1} 版）</b>
             {Object.entries(CLASS).map(([k, [label, help]]) => <label key={k} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
               <input type="radio" name="sop-change-class" checked={pub.change_class === k} onChange={() => setPub({ ...pub, change_class: k })} />
@@ -407,7 +421,7 @@ function SopEditor({ init, token, onClose, onSaved }) {
         {step > 0 && <button className="mz-btn" onClick={() => setStep(step - 1)}>上一步</button>}
         {f.id && <button className="mz-btn" disabled={busy} onClick={() => save(false)}>只保存草稿</button>}
         {step < 3 ? <button className="mz-btn mz-btn-p" onClick={next}>下一步</button>
-          : <button className="mz-btn mz-btn-p" disabled={busy} onClick={() => save(true)}>{busy ? '发布中…' : f.id ? '保存并发布新版本' : '保存并发布'}</button>}
+          : <button className="mz-btn mz-btn-p" disabled={busy} onClick={() => save(true)}>{busy ? '发布中…' : f.id && !f.unpublished ? '保存并发布新版本' : '保存并发布'}</button>}
       </div>
     </div>
   </div>;
@@ -459,6 +473,7 @@ function RevisionsDrawer({ sop, token, onClose, onChanged }) {
           </section>
           <section className="mz-card" style={{ display: 'grid', gap: 0 }}>
             <b style={{ marginBottom: 6 }}>发布历史</b>
+            {d.revisions.length === 0 && <div className="mz-empty">还没有发布的版本：员工看不到这份 SOP，也不能绑定。先点「审核模板」改好并发布。</div>}
             {d.revisions.map(r => <div key={r.id} className="mz-row" style={{ flexWrap: 'wrap', alignItems: 'baseline' }}>
               <div className="mz-grow"><b>第 {r.revision_no} 版</b>{r.version_label !== String(r.revision_no) && <span className="mz-muted">（{r.version_label}）</span>}
                 {' '}<span className="mz-tag">{CLASS[r.change_class]?.[0] || r.change_class}</span>{r.is_current && <span className="mz-tag" style={{ color: 'var(--gn)' }}>当前</span>}

@@ -1093,3 +1093,141 @@ class HrSyncState(Base):
 
 for _cls in (HrSnapshot, HrSyncState):
     event.listen(_cls, "init", _apply_scalar_defaults)
+
+
+# ── 退货与售后逐件记录 (docs/逆向处理与售后维修专项方案.md W1 / W2 / W4 / W12). Logic: ext/return_units.py, ext/grading.py ──
+# One ReturnUnit per physical piece, in both modes: A = our stock (ReturnOrder; stock moves when the disposition is
+# executed), B = the warehouse owner's stock (a WorkTask released from a WorkOrder; no stock, results kept for write-back).
+# End-customer data (names, addresses, device contents) is never stored here; serial / IMEI stay in the WMS.
+
+class GradeStandard(Base):
+    """A grading standard (等级标准) per tenant; client_code '' = any client, work_package_code '' = any package; the most
+    specific current version wins. Never edited in place: an edit adds version + 1 and the old row is kept (current=False),
+    so a unit keeps the version it was handled with. content_json: grades, channels by use state, required photos per
+    step, approval list, test rule, video threshold (ext/grading.py DEFAULT_CONTENT)."""
+    __tablename__ = "wms_grade_standards"
+    __table_args__ = (UniqueConstraint("tenant_id", "client_code", "work_package_code", "version", name="uq_wms_grade_standard_version"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), default="", index=True)
+    work_package_code: Mapped[str] = mapped_column(String(80), default="", index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    name: Mapped[str] = mapped_column(String(160), default="")
+    current: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    content_json: Mapped[str] = mapped_column(Text, default="{}")
+    change_note: Mapped[str] = mapped_column(String(500), default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    superseded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ReturnUnit(Base):
+    """One physical returned unit. status: received → inspecting → inspected → graded → dispositioned → released;
+    awaiting_repair (handed to the module-swap repair queue); battery_quarantine (damaged / swollen battery: the flow
+    stops); cancelled. disposition_status: proposed / awaiting_approval / approved / rejected / done."""
+    __tablename__ = "wms_return_units"
+    __table_args__ = (UniqueConstraint("tenant_id", "unit_no", name="uq_wms_return_unit_no"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    unit_no: Mapped[str] = mapped_column(String(40))
+    mode: Mapped[str] = mapped_column(String(1), default="A")  # A = our stock (return order) / B = owner's stock (work task)
+    return_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    work_order_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    task_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    work_package_code: Mapped[str] = mapped_column(String(80), default="")
+    client_code: Mapped[str] = mapped_column(String(100), default="", index=True)
+    sku_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    sku: Mapped[str] = mapped_column(String(120), default="")
+    serial_no: Mapped[str] = mapped_column(String(120), default="", index=True)
+    imei: Mapped[str] = mapped_column(String(40), default="", index=True)
+    category: Mapped[str] = mapped_column(String(40), default="")
+    return_reason: Mapped[str] = mapped_column(String(60), default="")
+    declared_value_minor: Mapped[int] = mapped_column(BigInteger, default=0)
+    platform_disposition_code: Mapped[str] = mapped_column(String(60), default="")
+    lock_state: Mapped[str] = mapped_column(String(20), default="unknown")  # none / activation_lock / frp / mdm / blacklist / unknown
+    use_state: Mapped[str] = mapped_column(String(20), default="")  # sealed / opened_unused / used / refurbished
+    accessories_complete: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    function_result: Mapped[str] = mapped_column(String(12), default="untested")  # untested / pass / ntf / fail
+    fault_code: Mapped[str] = mapped_column(String(60), default="")
+    test_tool: Mapped[str] = mapped_column(String(120), default="")
+    battery_state: Mapped[str] = mapped_column(String(12), default="")  # '' not checked / none / ok / damaged / swollen
+    battery_health_pct: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    data_state: Mapped[str] = mapped_column(String(20), default="")  # no_storage / pending_wipe / wiped / media_destroyed
+    data_certificate_ref: Mapped[str] = mapped_column(String(120), default="")
+    has_defect: Mapped[bool] = mapped_column(Boolean, default=False)
+    grade: Mapped[str] = mapped_column(String(12), default="")
+    grade_label: Mapped[str] = mapped_column(String(80), default="")
+    grade_sellable: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    grade_standard_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    grade_standard_version: Mapped[int] = mapped_column(Integer, default=0)
+    channel: Mapped[str] = mapped_column(String(20), default="")
+    channel_label: Mapped[str] = mapped_column(String(120), default="")
+    disposition: Mapped[str] = mapped_column(String(20), default="")
+    disposition_status: Mapped[str] = mapped_column(String(20), default="")
+    disposition_reason: Mapped[str] = mapped_column(String(500), default="")
+    approver_name: Mapped[str] = mapped_column(String(160), default="")  # the client's person who approved (not our staff)
+    approval_reason: Mapped[str] = mapped_column(String(500), default="")
+    waste_decision: Mapped[str] = mapped_column(String(10), default="")  # product / waste (KrWG: 产品还是废物)
+    approved_by: Mapped[str] = mapped_column(String(36), default="")  # user who recorded the approval / rejection
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    handover_ref: Mapped[str] = mapped_column(String(160), default="")
+    warranty_repair: Mapped[bool] = mapped_column(Boolean, default=False)
+    return_to_consumer_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    sop_revision_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # {id, code, no, sha256} frozen on the order / task
+    status: Mapped[str] = mapped_column(String(20), default="received", index=True)
+    status_before_quarantine: Mapped[str] = mapped_column(String(20), default="")
+    legacy: Mapped[bool] = mapped_column(Boolean, default=False)  # made by the old POST /returns/{id}/inspect (one per piece)
+    # stock booked for this unit (mode A only): '' none / hold / damaged / available / out
+    stock_state: Mapped[str] = mapped_column(String(12), default="")
+    stock_location_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    stock_lot_code: Mapped[str] = mapped_column(String(120), default="")
+    putaway_task_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    # who did each step (employee no from the WMS account; user id kept for accounts without one), when, minutes
+    received_by: Mapped[str] = mapped_column(String(80), default="")
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    inspected_by: Mapped[str] = mapped_column(String(80), default="")
+    inspected_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    inspect_minutes: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    tested_by: Mapped[str] = mapped_column(String(80), default="")
+    tested_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    test_minutes: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    graded_by: Mapped[str] = mapped_column(String(80), default="")
+    graded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    grade_minutes: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    dispositioned_by: Mapped[str] = mapped_column(String(80), default="")
+    dispositioned_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_by: Mapped[str] = mapped_column(String(80), default="")
+    released_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    release_minutes: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    battery_by: Mapped[str] = mapped_column(String(80), default="")
+    battery_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    battery_minutes: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    processes_json: Mapped[str] = mapped_column(Text, default="{}")  # relabel / repack / clean → {by, at, minutes}
+    evidence_json: Mapped[str] = mapped_column(Text, default="{}")  # {photo_set_complete, video}
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ReturnUnitEvent(Base):
+    """Append-only trail of a unit: every change writes one row (step, who, when, what, photos with their SHA-256)."""
+    __tablename__ = "wms_return_unit_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    unit_id: Mapped[str] = mapped_column(String(36), index=True)
+    step: Mapped[str] = mapped_column(String(30), index=True)
+    actor_id: Mapped[str] = mapped_column(String(36), default="")
+    actor_employee_no: Mapped[str] = mapped_column(String(80), default="")
+    detail: Mapped[str] = mapped_column(Text, default="")
+    photos_json: Mapped[str] = mapped_column(Text, default="[]")  # [{id, kind, sha256, size_bytes}]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+for _cls in (GradeStandard, ReturnUnit, ReturnUnitEvent):
+    event.listen(_cls, "init", _apply_scalar_defaults)
+
+
+@event.listens_for(ReturnUnitEvent, "before_update")
+def _return_unit_event_append_only(mapper, connection, target):  # pragma: no cover - guard
+    raise ValueError("ReturnUnitEvent rows are append-only")

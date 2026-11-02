@@ -4,8 +4,8 @@
 把任意来源（手工 / 扫码 / Excel / WMS API 推送）的作业记录规范化为 OperationLog：
   1. 字段规范化：各系统导出列名 → 标准字段（中/英/德列名同义词 + 系统预设 + 自定义映射）
   2. 员工匹配：工号 → 操作员映射(OperatorAlias) → 工号=账号 → 姓名
-  3. 作业类型匹配：代码 → 名称 → 关键词
-  4. 幂等：同一来源的 external_ref 只入库一次，WMS 重复推送不会重复计数
+  3. 作业类型匹配：WMS 动作映射表 → 代码 → 名称 → 关键词（关键词只在前三步都对不上时才用）
+  4. 幂等：同一来源的 external_ref 只入库一次，WMS 重复推送不会重复计数；我们 WMS 的 work_ref（vas:… / ret:…）按「同一人同一步骤」只记一次
 未识别员工/作业类型的记录以 status=unmatched 保存，补充映射后可一键重新匹配。
 
 注意：马帮/领星/易仓的预设列名基于常见导出字段整理，各账号的导出模板可自定义，
@@ -279,20 +279,32 @@ def normalize_operator_mapping(mapping: Optional[dict[str, Any]]) -> dict[str, s
     return normalized
 
 
-# our WMS's work reference of one value-added-service completion step (wms ext.hrjobs.hr_work_event:
-# vas:{order id}:{done after the step}, sent with op vas_<service>)
-WMS_WORK_REF = re.compile(r"^vas:[^:\s]{1,64}:\d{1,9}$")
+# our WMS's work references, each only together with its op prefix (wms ext.hrjobs.hr_work_event):
+#   vas:{order id}:{done after the step}  with op vas_<service>  — one value-added-service completion step
+#   ret:{unit id}:{step} / ret:{return id}:receipt  with op ret_<step>  — one completed returns step of one unit
+#                                                                          (per-unit events, contract C1)
+WMS_WORK_REFS: tuple[tuple[re.Pattern, str], ...] = (
+    (re.compile(r"^vas:[^:\s]{1,64}:\d{1,9}$"), "vas_"),
+    (re.compile(r"^ret:[^:\s]{1,64}:[A-Za-z0-9_-]{1,32}$"), "ret_"),
+)
+WMS_WORK_REF = WMS_WORK_REFS[0][0]   # the value-added-service format (kept for callers of the earlier name)
+
+
+def is_wms_work_ref(work_ref: Any, op: Any) -> bool:
+    """Is (work_ref, op) one of our WMS's formats: vas:… with op vas_…, or ret:… with op ret_… — exactly these pairs."""
+    ref, action = str(work_ref or ""), str(op or "").strip().lower()
+    return any(pattern.match(ref) and action.startswith(prefix) for pattern, prefix in WMS_WORK_REFS)
 
 
 def work_ref_key(rec: dict, source: str, header_map: dict[str, str]) -> Optional[str]:
     """The idempotency key part of a shared work reference, or None: only an API push's own field `work_ref` (not a
-    file, not a field mapped onto it) in our WMS's format (WMS_WORK_REF with an op vas_<service>) counts — a client
-    system sending its order number as work_ref keeps every event (two events of one person on one order are two
-    records; the value is kept as reference number) — and the person is part of it: one completion step of one person
-    is recorded once; two people on the same reference are two records."""
+    file, not a field mapped onto it) in one of our WMS's formats (is_wms_work_ref: vas:… with an op vas_<service>,
+    ret:… with an op ret_<step>) counts — a client system sending its order number as work_ref keeps every event (two
+    events of one person on one order are two records; the value is kept as reference number) — and the person is part
+    of it: one completion step of one person is recorded once; two people on the same reference are two records."""
     if source != "api" or header_map.get("work_ref") != "work_ref" or not rec.get("work_ref"):
         return None
-    if not WMS_WORK_REF.match(str(rec["work_ref"])) or not str(rec.get("op") or "").strip().lower().startswith("vas_"):
+    if not is_wms_work_ref(rec["work_ref"], rec.get("op")):
         return None
     person = rec.get("emp_no") or rec.get("operator")
     return f"work:{rec['work_ref']}:{person}" if person else None
@@ -312,6 +324,41 @@ def build_external_reference(namespace: str, external_ref: Any, *, max_length: i
 
 
 # ── 匹配 ─────────────────────────────────────────────────────────────────
+# (a) Our WMS's action names → operation code (docs/逆向处理与售后维修专项方案.md 4.0): looked up first, case-insensitive,
+# before exact code (b), exact name (c) and — last resort — keyword substring (d). A keyword never overrides (a)–(c).
+WMS_ACTION_CODES: dict[str, str] = {
+    # ledger actions that already landed on these codes (before through a keyword): unchanged, now explicit
+    "putaway": "PUT", "pick": "PICK", "ship": "OUT", "return": "RET", "count": "INV", "count_adjust": "INV",
+    "transload_receive": "RECV",
+    # value-added services, one event per completion (6.2 #11). Relabel stays on LABEL for existing packages (their
+    # prices and piece rates are set there); the returns flow's relabel is ret_relabel → RELABEL.
+    "vas_relabel": "LABEL", "vas_label": "LABEL", "vas_kitting": "VAS_KITTING", "vas_dekitting": "VAS_DEKITTING",
+    "vas_photo": "VAS_PHOTO", "vas_inspection": "VAS_INSPECTION", "vas_repack": "VAS_REPACK",
+    # stock legs of an older WMS: ingest reads them leg-aware first (VAS_STOCK_LEGS); a re-match of a stored row
+    # resolves them as before (both relabel legs were on LABEL, the kitting legs on nothing)
+    "vas_relabel_in": "LABEL", "vas_relabel_out": "LABEL",
+    # per-unit returns / repair steps (contract C1: one event per completed step per unit, qty 1)
+    "ret_receipt": "RET_RECEIPT", "ret_unknown": "RET_UNKNOWN", "ret_inspect": "RET_INSPECT", "ret_grade": "RET_GRADE",
+    "ret_photo": "RET_PHOTO", "ret_video": "RET_VIDEO", "ret_battery": "BATT", "ret_destroy": "DESTROY",
+    "ret_relabel": "RELABEL", "ret_repack": "REPACK", "ret_clean": "CLEAN", "ret_test": "REP_TEST",
+    # the same steps under return_* names: no longer all on RET through the keyword 'return'
+    "return_receive": "RET_RECEIPT", "return_receipt": "RET_RECEIPT", "return_unknown": "RET_UNKNOWN",
+    "return_inspect": "RET_INSPECT", "return_inspection": "RET_INSPECT", "return_grade": "RET_GRADE",
+    "return_photo": "RET_PHOTO", "return_video": "RET_VIDEO", "return_battery": "BATT", "return_destroy": "DESTROY",
+    "return_relabel": "RELABEL", "return_repack": "REPACK", "return_clean": "CLEAN", "return_test": "REP_TEST",
+}
+# WMS ledger actions that are a stock movement, not work: they stay unrecorded as before even though a new code now has
+# the same spelling. 'destroy' is the WMS stock write-off (库存报废出库, with the client's approval number); the returns
+# destruction step is ret_destroy → DESTROY — counting both would bill one unit twice. Exact (lower-case) spelling only:
+# a file whose column says DESTROY still matches the code.
+WMS_NOT_WORK_ACTIONS: dict[str, str] = {
+    "destroy": "WMS 库存报废出库是库存动作，不计件；退货件销毁按 ret_destroy（DESTROY）计",
+}
+# namespaces of our WMS's work events: a guess by keyword would put them on the wrong code (vas_relabel → LABEL through
+# 'label' was the reason for the map), so an unmapped one stays unmatched for a person to look at
+WMS_EVENT_PREFIXES = ("ret_", "vas_")
+
+
 class Matcher:
     """Per-batch cache for employee / operation-type resolution."""
 
@@ -348,22 +395,53 @@ class Matcher:
         return emp
 
     def op_type(self, op: Optional[str], client: Optional[str] = None) -> Optional[OperationType]:
+        """Resolve an op text in this order (方案 4.0): (a) our WMS's action map (WMS_ACTION_CODES), (b) exact code,
+        (c) exact name (Chinese or German), (d) keyword substring as last resort. A WMS stock action (WMS_NOT_WORK_ACTIONS)
+        resolves to nothing; a mapped action whose code is missing / inactive, and an unmapped ret_* / vas_* event, may
+        still match (b) / (c) but never a keyword. Among keyword matches, one whose keyword contains another match's
+        keyword wins ('relabeling' → RELABEL by 'relabel', not LABEL by 'label'); otherwise the first, as before."""
         if not op:
             return None
-        s = op.strip().lower()
+        raw = op.strip()
+        if raw in WMS_NOT_WORK_ACTIONS:
+            return None
+        s = raw.lower()
         candidates = sorted(self.op_types, key=lambda t: 0 if (client and t.client and t.client.lower() == client.lower()) else 1)
+        mapped = WMS_ACTION_CODES.get(s)
+        if mapped:
+            for t in candidates:
+                if t.code.upper() == mapped:
+                    return t
         for t in candidates:
             if t.code.lower() == s:
                 return t
         for t in candidates:
             if t.name.lower() == s or (t.name_de and t.name_de.lower() == s):
                 return t
+        if mapped or s.startswith(WMS_EVENT_PREFIXES):
+            return None
+        hits: list[tuple[str, OperationType]] = []
         for t in candidates:
             for kw in (t.keywords or "").split(","):
                 kw = kw.strip().lower()
                 if kw and kw in s:
-                    return t
+                    hits.append((kw, t))
+        for kw, t in hits:
+            if not any(other != kw and kw in other for other, _ in hits):
+                return t
         return None
+
+    def unmatched_reason(self, op: Optional[str]) -> str:
+        """Why op_type found nothing, in Chinese, for the record's match_issue."""
+        raw = (op or "").strip()
+        if raw in WMS_NOT_WORK_ACTIONS:
+            return WMS_NOT_WORK_ACTIONS[raw]
+        mapped = WMS_ACTION_CODES.get(raw.lower())
+        if mapped:
+            return f"WMS 动作 {raw} 对应作业类型 {mapped}，但它不存在或已停用：请在作业类型里启用 {mapped}"
+        if raw.lower().startswith(WMS_EVENT_PREFIXES):
+            return f"WMS 动作 {raw} 没有对应的作业类型：请建同名代码的作业类型，或联系 IT 加映射"
+        return f"作业类型未识别: {raw or '-'}"
 
 
 def next_op_no(db: Session) -> str:
@@ -385,7 +463,7 @@ def apply_match(log: OperationLog, matcher: Matcher) -> None:
             log.op_type_id, log.op_code = ot.id, ot.code
             log.client = log.client or ot.client
         else:
-            issues.append(f"作业类型未识别: {log.op_label or log.op_code or '-'}")
+            issues.append(matcher.unmatched_reason(log.op_label or log.op_code))
     if issues:
         log.status = "unmatched"
         log.match_issue = "; ".join(issues)[:200]

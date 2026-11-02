@@ -49,6 +49,9 @@ EVENTS = {
     "parcel.tracking": "物流轨迹更新", "inbound.arrived": "入库单到货", "inbound.received": "入库收货完成（含差异）",
     "inbound.closed": "入库单已上架关闭", "return.received": "退件签收", "return.completed": "退货质检完成",
     "booking.scheduled": "入仓预约已排期（待确认）", "transload.closed": "快拆柜已结柜", "transload.loaded": "快拆装车出库", "exception.created": "需要客户处理的异常",
+    # 退货逐件（ext/return_units.py）：载荷只有单件号、单号、SKU、等级 / 状态和处置，没有序列号、终端客户信息和我方工号
+    "return.unit_graded": "退货逐件分级完成", "return.unit_dispositioned": "退货逐件处置已定 / 已审批 / 已执行",
+    "return.unit_battery_quarantine": "锂电隔离（电池损坏或鼓包，流程已停）", "return.destroy_approval_needed": "销毁 / 拆件 / 回收等处置等待客户审批",
 }
 BACKOFF = [60, 300, 1800, 7200, 21600, 86400]
 HTTP_CLIENT: Optional[httpx.Client] = None  # tests inject a mock transport

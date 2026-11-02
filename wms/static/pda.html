@@ -28,6 +28,7 @@ input,select{font-size:18px;padding:13px}button{padding:13px 16px;font-size:16px
 <script src="/static/v2.js"></script>
 <script src="/static/scan.js"></script>
 <script src="/static/icons.js"></script>
+<script src="/static/pda-returns.js"></script>
 <script>
 const {$, $$, esc, get, post, run, uid, beep, toast} = W;
 const root = () => $('#root');
@@ -40,7 +41,7 @@ function fail(el, msg) { if (msg) toast(msg, false); beep(false); if (el) { el.s
 
 const flows = {
   receive: {t: '收货', fn: receive}, putaway: {t: '上架', fn: putaway}, pick: {t: '拣货', fn: pick}, pack: {t: '打包复核', fn: pack},
-  load: {t: '装车交接', fn: load}, move: {t: '移库', fn: move}, count: {t: '盘点', fn: count}, ret: {t: '退件签收/质检', fn: ret},
+  load: {t: '装车交接', fn: load}, move: {t: '移库', fn: move}, count: {t: '盘点', fn: count}, ret: {t: '退货签收 / 逐件', fn: ret},
   tlgate: {t: '快拆 收柜/结柜', fn: tlGate}, tlrecv: {t: '快拆 扫码收货/上架', fn: tlRecv}, tlload: {t: '快拆 装车出库', fn: tlLoad},
   unplanned: {t: '无预报来货登记', fn: unplanned}, yard: {t: '门卫报到 / 月台调度', fn: yardFlow}, tasks: {t: 'ERP 作业指令', fn: tasksFlow},
   look: {t: '扫码查询', fn: look},
@@ -248,20 +249,23 @@ async function countTask(id) {
   $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/counts/${id}/count`, {location_code: $('#loc').value.trim(), sku: $('#sku').value.trim(), counted_qty: Number($('#qty').value)}), x => { const l = x.lines.find(l => l.location_code.toUpperCase() === $('#loc').value.trim().toUpperCase()); return l && l.status === 'recount' ? '与账面不符，需另一人复盘' : '已提交'; }); if (r) countTask(id); };
 }
 
-/* ── 退件 ── */
-function ret() {
-  screen('退件', `<div class="step cur"><div class="hint">扫退件运单号 / RMA</div><input id="code"></div>`);
-  onEnter('#code', async (v, el) => { const r = await run(() => post('/api/v2/returns/receive', {code: v}), x => x.matched ? '已签收 ' + x.return.rma_no : '⚠ 无主件，已登记 ' + x.return.rma_no + '，放到无主件区等待认领'); if (!r) return fail(el); if (r.matched) inspect(r.return); else ret(); });
-}
+/* ── 退件：签收和逐件处理在 pda-returns.js（PDARU）；下面是不逐件的旧质检（按 SKU + 数量记），从逐件页进入 ── */
+function ret() { PDARU.start(); }
 function inspect(rt) {
-  screen('质检 ' + rt.rma_no, `<p class="muted">预报：${(rt.lines || []).map(l => esc(l.sku) + '×' + l.expected_qty).join('，') || '无'}</p>
+  screen('快速质检 ' + rt.rma_no, `<p class="muted">不逐件：按 SKU + 数量记。要按件记序列号、照片、使用状态和渠道，用「逐件处理」。预报：${(rt.lines || []).map(l => esc(l.sku) + '×' + l.expected_qty).join('，') || '无'}</p>
   <div class="step"><div class="hint">扫商品</div><input id="sku"></div><div class="step"><div class="hint">数量</div><input id="qty" type="number" value="1"></div>
-  <div class="step"><div class="hint">等级</div><select id="grade"><option value="A">A 全新可售</option><option value="B">B 需重新包装</option><option value="C">C 破损</option><option value="D">D 报废</option></select>
+  <div class="step"><div class="hint">使用状态 <small>决定能上哪个渠道：只有未开封的能当新品卖</small></div><select id="use"><option value="">请选择</option><option value="sealed">未开封</option><option value="opened_unused">开封未使用</option><option value="used">已使用</option><option value="refurbished">已翻新</option></select></div>
+  <div class="step"><div class="hint">等级</div><select id="grade"><option value="A">A 完好可售</option><option value="B">B 需重新包装</option><option value="C">C 破损</option><option value="D">D 报废</option></select>
   <div class="hint">处置</div><select id="disp"><option value="restock">上架可售</option><option value="quarantine">隔离</option><option value="return_to_client">退回客户</option><option value="destroy">销毁</option></select></div>
   <button class="primary big" id="go">记录</button><button class="big" id="done">质检完成</button>`);
   $('#grade').onchange = () => { if (['C', 'D'].includes($('#grade').value) && $('#disp').value === 'restock') $('#disp').value = 'quarantine'; };
   onEnter('#sku', () => $('#qty').focus());
-  $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/returns/${rt.id}/inspect`, {sku: $('#sku').value.trim(), quantity: Number($('#qty').value), grade: $('#grade').value, disposition: $('#disp').value}), '已记录'); if (r) inspect(r.return || r); };
+  $('#go').onclick = async () => {
+    const use = $('#use').value;
+    if (!use) return fail(null, '选使用状态（未开封 / 开封未使用 / 已使用 / 已翻新）');
+    if (use !== 'sealed' && $('#disp').value === 'restock' && !confirm('开封或用过的退货：按原 SKU 上架后只能在开封品 / 二手渠道卖，不能当新品卖。\n要按件记渠道，请用「逐件处理」。确认上架？')) return;
+    const r = await run(() => post(`/api/v2/returns/${rt.id}/inspect`, {sku: $('#sku').value.trim(), quantity: Number($('#qty').value), grade: $('#grade').value, disposition: $('#disp').value, use_state: use}), '已记录'); if (r) inspect(r.return || r);
+  };
   $('#done').onclick = async () => { if (await run(() => post(`/api/v2/returns/${rt.id}/complete`), '质检完成')) ret(); };
 }
 

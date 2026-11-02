@@ -61,6 +61,7 @@ import Skills from './pages/Skills.jsx';
 import Mail from './pages/Mail.jsx';
 import Group from './pages/Group.jsx';
 import DeliverySetup from './pages/DeliverySetup.jsx';
+import CostModel from './pages/CostModel.jsx';
 import StaffingAssignments from './pages/StaffingAssignments.jsx';
 import MyPayslips from './pages/MyPayslips.jsx';
 import PersonnelChanges from './pages/PersonnelChanges.jsx';
@@ -86,7 +87,7 @@ const PATH_TO_KEY = {
   '/commissions': 'commissions', '/suppliers': 'suppliers', '/warehouses': 'warehouses',
   '/logs': 'logs', '/dispatch': 'dispatch', '/talent': 'talent',
   '/recruit': 'recruit', '/messages': 'messages', '/integrations': 'integrations', '/admin': 'admin', '/admin-workspace': 'admin_workspace', '/admin-flows': 'admin_flows',
-  '/operations': 'operations', '/performance': 'performance', '/delivery-setup': 'delivery_setup', '/staffing': 'staffing',
+  '/operations': 'operations', '/performance': 'performance', '/delivery-setup': 'delivery_setup', '/cost-model': 'cost_model', '/staffing': 'staffing',
   '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/customer-projects': 'customer_projects', '/finance': 'finance', '/cash-book': 'cash_book', '/wage-policy': 'wage_policy', '/short-term': 'short_term', '/compliance-hub': 'compliance_hub', '/research': 'research', '/ui-translations': 'ui_translations', '/tickets': 'tickets', '/inbox': 'inbox', '/sla-reports': 'sla_reports', '/ausbildung': 'ausbildung', '/skills': 'skills','/mail': 'mail', '/group': 'group', '/my-payslips': 'my_payslips',
   '/users': 'users', '/settings': 'settings',
   '/permission-delegation': 'permission_delegation',
@@ -236,6 +237,7 @@ export default function App() {
         <Route path="/mail" element={<ProtectedRoute><Mail {...props} /></ProtectedRoute>} />
         <Route path="/group" element={<ProtectedRoute><Group {...props} /></ProtectedRoute>} />
         <Route path="/delivery-setup" element={<ProtectedRoute><DeliverySetup {...props} /></ProtectedRoute>} />
+        <Route path="/cost-model" element={<ProtectedRoute><CostModel {...props} /></ProtectedRoute>} />
         <Route path="/staffing" element={<ProtectedRoute><StaffingAssignments {...props} /></ProtectedRoute>} />
         <Route path="/relation-network" element={<ProtectedRoute><RelationNetwork {...props} /></ProtectedRoute>} />
         <Route path="/live-board" element={<ProtectedRoute><LiveBoard {...props} /></ProtectedRoute>} />

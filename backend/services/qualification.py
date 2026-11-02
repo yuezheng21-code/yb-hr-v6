@@ -35,9 +35,13 @@ LEVEL_LABELS = {0: "L0 没培训", 1: "L1 在训", 2: "L2 合格", 3: "L3 熟练
 # Starter catalogue from docs/逆向处理与售后维修专项方案.md 5.1 / 5.2 / 3.3: names and the sources the plan itself names;
 # no rule here is a legal opinion (the plan marks what needs confirming). (code, name, name_de, family, max_level,
 # requires_certificate, validity_months, legal_note, description)
+# Repair depth (owner decision 2026-11, docs/逆向处理默认标准.md 一): module swap only. The skills for component-level
+# repair / electronic fault diagnosis are seeded INACTIVE (STARTER_INACTIVE): kept in the catalogue, never deleted, so HR
+# can switch them on once a written HWK / IHK statement allows the work.
+REPAIR_DEPTH_NOTE = "当前只做换模块维修；元件级维修、焊接、电子故障诊断（R05b）不做，要做须先取得 HWK/IHK 书面定性"
 STARTER_CATALOGUE = [
     ("RET_RECEIVE", "退货收货 / 初检", "Retourenannahme / Erstprüfung", "returns", 3, False, None, None,
-     "R01 收货、R02 初检、拍标准照片、放隔离位；L2 条件：入职培训、熟悉 SOP"),
+     "R01 收货、R02 无主件、R03 初检、R04 拍照、R07 换标重包、放隔离位；L2 条件：入职培训、熟悉 SOP"),
     ("RET_GRADING", "外观分级", "Zustandsbewertung", "grading", 3, False, None, None,
      "R03、R06；L2 条件：通过标准样件校准，评级一致率达到客户约定的目标"),
     ("FUNC_TEST", "功能测试", "Funktionstest", "testing", 3, False, None, None,
@@ -49,7 +53,7 @@ STARTER_CATALOGUE = [
     ("REPAIR_MODULE", "换模块维修", "Modultausch", "repair", 3, False, None, "需要 ESD 培训；接市电的设备至少是 EuP，在 EFK 监督下做（方案 5.1）",
      "R09（换模块）；L2 条件：实操评估"),
     ("REPAIR_BOARD", "元件级维修 / 焊接", "Reparatur auf Bauteilebene / Löten", "repair", 3, False, None,
-     "只能在已登记 Handwerksrolle 的公司做（方案 5.1，需确认）", "R05b、R09（焊接、板级）；L2 条件：实操评估"),
+     REPAIR_DEPTH_NOTE, "R05b 电子故障诊断、R09 元件级（焊接、板级）。默认停用（2026-11 决定），代码保留不删"),
     ("IPC_7711", "IPC-7711/7721 返修认证", "IPC-7711/7721 Zertifikat", "repair", 1, True, 24, "CIS 证书 24 个月有效（方案 5.1）", None),
     ("ESD", "ESD 培训", "ESD-Schulung", "esd", 1, True, None, None, "静电防护培训记录"),
     ("SOLDER_FUME", "焊接烟尘安全指导", "Unterweisung Lötrauch", "safety", 1, True, None, "TRGS 528（方案 5.1）", None),
@@ -65,6 +69,7 @@ STARTER_CATALOGUE = [
      "方案 3.3 引 § 12 ArbSchG、DGUV Vorschrift 1 § 4（至少每年一次并留书面记录）", "书面签字的安全指导记录"),
     ("DISPOSAL", "处置审批与交接", "Entsorgung / Freigabe", "returns", 3, False, None, "销毁要审批人（方案 5.1）", "R12、R13、R14"),
 ]
+STARTER_INACTIVE = frozenset({"REPAIR_BOARD"})   # seeded switched off (module swap only); there is no separate R05b skill
 
 
 def seed_catalogue(db: Session, actor: str = "系统") -> int:
@@ -75,7 +80,8 @@ def seed_catalogue(db: Session, actor: str = "系统") -> int:
         if code in have:
             continue
         db.add(Skill(code=code, name=name, name_de=name_de, family=family, max_level=max_level, requires_certificate=cert,
-                     validity_months=months, legal_note=note, description=desc, sort_order=10 * (i + 1), created_by=actor))
+                     validity_months=months, legal_note=note, description=desc, sort_order=10 * (i + 1), created_by=actor,
+                     is_active=code not in STARTER_INACTIVE))
         added += 1
     if added:
         db.flush()

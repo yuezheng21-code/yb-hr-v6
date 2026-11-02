@@ -61,6 +61,10 @@ def hr_work_event(op: Operation) -> Optional[dict]:
     out: dict = {"op": action, "qty": op.quantity if action == "count_adjust" else abs(op.quantity or 0)}
     if action.startswith("vas_") and (op.external_ref or "").startswith("ext:vas:"):
         out["work_ref"] = op.external_ref[len("ext:"):]
+    # 退货逐件作业事件（契约 C1，ext/return_units.py）：op ret_<步骤>，每件每步一条、数量 1，
+    # work_ref = ret:{单件 id}:{步骤}（包裹收货是 ret:{退货单 id}:receipt），HR 按 work_ref + 工号去重
+    if action.startswith("ret_") and (op.external_ref or "").startswith("ext:ret:"):
+        out["work_ref"] = op.external_ref[len("ext:"):]
     return out
 
 

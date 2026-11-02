@@ -3,6 +3,7 @@ import { api } from '../services/api.js';
 import { Loading } from '../components/Spinner.jsx';
 import ProcessGuide from '../components/ProcessGuide.jsx';
 import { useNavigate } from 'react-router-dom';
+import { CostCheckPanel } from './CostModel.jsx';
 
 const DELIVERY_OPTIONS = [
   ['aueg', 'AÜG 派遣'],
@@ -286,6 +287,9 @@ function PackageRates({ token, packageId, onClose }) {
         </div>
         {info.shortfall_price && <div style={{ fontSize: 12, color: info.shortfall_price.rate_id ? 'var(--tx2)' : '#a43521', marginTop: 4 }}>{info.shortfall_price.text}</div>}
       </div>
+
+      {/* 成本测算：每条客户价和最低报价比、每条员工工资和工资假设比（只给管理员 / 财务 / 经理，别人看不到这一块） */}
+      <CostCheckPanel token={token} packageId={packageId} refreshKey={live.map(r => `${r.id}:${r.state}`).join(',')} />
 
       {info.can_write && (
         <form onSubmit={submit} style={{ border: '1px solid var(--bd)', borderRadius: 12, padding: 12, background: 'var(--bg2)', marginBottom: 10 }}>
