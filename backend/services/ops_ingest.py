@@ -5,7 +5,8 @@
   1. 字段规范化：各系统导出列名 → 标准字段（中/英/德列名同义词 + 系统预设 + 自定义映射）
   2. 员工匹配：工号 → 操作员映射(OperatorAlias) → 工号=账号 → 姓名
   3. 作业类型匹配：我们 WMS 的记录和 ret_*/vas_* 事件：WMS 动作映射表 → 代码 → 名称 → 关键词（关键词只在前三步都对不上时才用）；
-     其他来源（客户文件、别的系统推送）和以前完全一样，退货新代码只接以前对不上的文字；客户自己的作业类型优先，别的客户的不抢通用的
+     其他来源（客户文件、别的系统推送）和以前完全一样，退货新代码只接以前对不上的文字（只指种子自己新建的那几行；
+     HR 以前用同样代码建过的作业类型照旧参与匹配）；客户自己的作业类型优先，别的客户的不抢通用的
   4. 幂等：同一来源的 external_ref 只入库一次，WMS 重复推送不会重复计数；我们 WMS 的 work_ref（vas:… / ret:…）按「同一人同一步骤」只记一次
 未识别员工/作业类型的记录以 status=unmatched 保存，补充映射后可一键重新匹配。
 
@@ -352,7 +353,8 @@ WMS_ACTION_CODES: dict[str, str] = {
 # WMS ledger actions that are a stock movement, not work: they stay unrecorded as before even though a new code now has
 # the same spelling. 'destroy' is the WMS stock write-off (库存报废出库, with the client's approval number); the returns
 # destruction step is ret_destroy → DESTROY — counting both would bill one unit twice. Exact (lower-case) spelling only:
-# a file whose column says DESTROY still matches the code.
+# a file whose column says DESTROY still matches the code. Another source's 'destroy' keeps what it took before the round
+# (a type HR had created, e.g. with code DESTROY); it never reaches the seeded DESTROY row (Matcher.op_type).
 WMS_NOT_WORK_ACTIONS: dict[str, str] = {
     "destroy": "WMS 库存报废出库是库存动作，不计件；退货件销毁按 ret_destroy（DESTROY）计",
 }
@@ -361,13 +363,19 @@ WMS_NOT_WORK_ACTIONS: dict[str, str] = {
 WMS_EVENT_PREFIXES = ("ret_", "vas_")
 # The codes added with the returns / after-sales repair round (方案 4.1 / 8.2 H3; seed OPERATION_TYPES — only appended,
 # no existing code was changed). A source that is not our WMS must map every text exactly as before they existed (an
-# existing customer file must never move to a new, still unpriced code): for it they only take a text that none of the
-# other codes takes (Matcher.op_type).
+# existing customer file must never move to a new, still unpriced code): the rows the seed inserted for them only take a
+# text that none of the other types takes (Matcher.op_type). Only the seed's own rows: a type HR created with one of these
+# codes before the round (priced, with its own names — the seed then skipped the code) is an earlier type like any other.
 RETURNS_CODES = frozenset({
     "RET_RECEIPT", "RET_UNKNOWN", "RET_INSPECT", "RET_GRADE", "RET_PHOTO", "RET_VIDEO", "REP_TEST", "REP_DIAG", "REP_LABOR",
     "REP_PARTS", "REP_SAFETY", "DATA_WIPE", "MEDIA_DESTROY", "RELABEL", "REPACK", "CLEAN", "RTV", "LIQ_PREP", "DESTROY",
     "BATT", "STORE_RET",
 })
+# SystemSetting key: JSON list of the ids of the operation types with a RETURNS_CODES code that the seed itself inserted
+# (seed_operation_types writes it; derived once for a database the returns seed ran on before the key existed)
+RETURNS_SEED_KEY = "op_types_returns_seeded_ids"
+# the seed inserts every code missing at its run in one flush: its rows' creation times lie this close together
+SEED_BATCH_GAP = timedelta(seconds=60)
 # Matcher system of our own by-code input (station barcode scan, container sync): an exact code is taken as that code
 INTERNAL_SYSTEM = "*"
 
@@ -376,19 +384,85 @@ def _keywords(t: OperationType) -> list[str]:
     return [kw for kw in (k.strip().lower() for k in (t.keywords or "").split(",")) if kw]
 
 
+def _returns_seed_definitions() -> list[dict]:
+    from backend.seed.init_data import OPERATION_TYPES   # late: the seed module imports this one
+    return [d for d in OPERATION_TYPES if d["code"] in RETURNS_CODES]
+
+
+def _as_seeded(t: OperationType, d: dict) -> bool:
+    """Is the row still exactly what the seed inserts for its code: code, names, category, unit, no client, prices 0."""
+    return (t.code == d["code"] and t.name == d["name"] and (t.name_de or None) == d.get("name_de")
+            and t.category == d.get("category", "other") and t.unit == d.get("unit", "件")
+            and not t.client and not d.get("client")
+            and not float(t.piece_rate or 0) and not float(t.client_rate or 0))
+
+
+def _seed_date(times: Iterable[Optional[datetime]]) -> Optional[datetime]:
+    """When the seed inserted its rows, from the creation times of the rows with a returns code: it inserts every code
+    missing at its run in one flush (HR creates types one at a time), so the start of the largest group of times lying
+    within SEED_BATCH_GAP of each other; of equally large groups the latest one. None when no time is known."""
+    times = sorted(x for x in times if x is not None)
+    if not times:
+        return None
+    groups = [[times[0]]]
+    for x in times[1:]:
+        if x - groups[-1][-1] <= SEED_BATCH_GAP:
+            groups[-1].append(x)
+        else:
+            groups.append([x])
+    return max(enumerate(groups), key=lambda g: (len(g[1]), g[0]))[1][0]
+
+
+def derive_returns_seed_ids(db: Session, definitions: Optional[list[dict]] = None) -> set[int]:
+    """The rows with a returns code that the seed itself inserted, for a database without the RETURNS_SEED_KEY record
+    (the returns seed ran before it was kept). A row counts only if it is still exactly as seeded (_as_seeded: code, name,
+    name_de, category, unit, no client, prices 0) and no operation record that uses it was created before the seed date
+    (_seed_date; when no creation time is known, the first two rules alone). A row created at or after the seed date
+    existed only from then on: an older record that uses it was linked later (「重新匹配」), not a sign of an earlier type.
+    Anything else — a type HR created with that code before the round, or customised since — stays in the earlier
+    matching. Read-only."""
+    defs = {d["code"]: d for d in (definitions if definitions is not None else _returns_seed_definitions())
+            if d["code"] in RETURNS_CODES}
+    rows = db.scalars(select(OperationType).where(OperationType.code.in_(list(defs)))).all() if defs else []
+    candidates = [t for t in rows if _as_seeded(t, defs[t.code])]
+    seed_date = _seed_date(t.created_at for t in rows)
+    if not candidates or seed_date is None:
+        return {t.id for t in candidates}
+    older = [t.id for t in candidates if t.created_at is None or t.created_at < seed_date]
+    used_before = set(db.scalars(select(OperationLog.op_type_id).where(
+        OperationLog.op_type_id.in_(older), OperationLog.created_at < seed_date).distinct()).all()) if older else set()
+    return {t.id for t in candidates if t.id not in used_before}
+
+
+def returns_seed_ids(db: Session) -> set[int]:
+    """The ids of the rows the seed inserted for the returns codes: the seed's record (RETURNS_SEED_KEY), or — not
+    seeded with it yet — derived the same way the seed derives it once (derive_returns_seed_ids)."""
+    from backend.models.system_setting import SystemSetting
+    row = db.get(SystemSetting, RETURNS_SEED_KEY)
+    if row is not None:
+        try:
+            return {int(i) for i in json.loads(row.value or "[]")}
+        except (TypeError, ValueError):
+            pass
+    return derive_returns_seed_ids(db)
+
+
 class Matcher:
     """Per-batch cache for employee / operation-type resolution.
 
     Operation type (方案 4.0; money rule: an existing customer's file maps exactly as before the returns codes):
-    · a WMS stock action (WMS_NOT_WORK_ACTIONS) → nothing;
+    · a WMS stock action (WMS_NOT_WORK_ACTIONS) from our WMS → nothing; from any other source it takes only what the
+      earlier matching takes (a type from before the round, e.g. one HR had created with code DESTROY), never a seeded row;
     · our WMS (an ingest source with system 'wms', or one a paired WmsInstance pushes with — pairing creates it with
       system 'generic') and every ret_* / vas_* event (our WMS's namespaces): a type of the record's own client that the
       earlier matching picks stays that client's (not for ret_*: one step of one unit must never land on a client's
       per-return type); else (a) the action map WMS_ACTION_CODES → (b) exact code → (c) exact name → (d) keyword, never for
       a mapped action or a ret_* / vas_* event;
     · every other source (files, other systems' pushes): the earlier matching — exact code → exact name → first keyword
-      hit — over the codes other than RETURNS_CODES, i.e. the same result as before; only a text none of them takes may
-      reach a returns code (code → name → keyword). Our own by-code input (system '*') takes an exact code of any type.
+      hit — over every type except the rows the seed inserted for RETURNS_CODES (returns_seed_ids), i.e. the same result
+      as before; only a text none of them takes may reach one of those rows (code → name → keyword). A type HR had created
+      with a returns code before the round is an earlier type. Our own by-code input (system '*') takes an exact code of
+      any type.
     Clients, at every step: the record's own client's types, then generic types (no client), and another client's type
     only when neither matches (first hit, as before) — another customer's type never beats a generic one. Our WMS / the
     returns codes: the longest matching keyword within that tier ('relabeling' → RELABEL by 'relabel', not LABEL by
@@ -401,8 +475,11 @@ class Matcher:
         self._emp_cache: dict[tuple, Optional[Employee]] = {}
         self.op_types = db.scalars(select(OperationType).where(OperationType.is_active == True)  # noqa: E712
                                    .order_by(OperationType.id)).all()
-        self._earlier_types = [t for t in self.op_types if (t.code or "").upper() not in RETURNS_CODES]
-        self._returns_types = [t for t in self.op_types if (t.code or "").upper() in RETURNS_CODES]
+        # only the seed's own rows are new to a customer file (a deleted row's id taken by another type: not one of them)
+        seeded = returns_seed_ids(db)
+        new = {t.id for t in self.op_types if t.id in seeded and (t.code or "").upper() in RETURNS_CODES}
+        self._earlier_types = [t for t in self.op_types if t.id not in new]
+        self._returns_types = [t for t in self.op_types if t.id in new]
         self._wms_sources: dict[int, bool] = {}
 
     def employee(self, emp_no: Optional[str], operator: Optional[str]) -> Optional[Employee]:
@@ -489,19 +566,20 @@ class Matcher:
         if not op:
             return None
         raw = op.strip()
-        if raw in WMS_NOT_WORK_ACTIONS:
-            return None
+        stock_action = raw in WMS_NOT_WORK_ACTIONS
         s = raw.lower()
         if not self._wms_path(s, ingest_source_id):
-            if self.system == INTERNAL_SYSTEM:
+            if self.system == INTERNAL_SYSTEM and not stock_action:
                 exact = next((t for t in self.op_types if t.code.lower() == s), None)
                 if exact is not None:
                     return exact
             earlier = self._earlier(s, client)
-            if earlier is not None:
+            if earlier is not None or stock_action:   # a stock action keeps only what it took before the round
                 return earlier
             tiers = self._tiers(self._returns_types, client)
             return self._exact(s, tiers) or self._keyword(s, tiers, longest=True)
+        if stock_action:
+            return None
         if client and not s.startswith("ret_"):
             earlier = self._earlier(s, client)
             if earlier is not None and earlier.client and earlier.client.lower() == client.lower():

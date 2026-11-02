@@ -131,8 +131,11 @@ def units(client_code="WB-STEP", n=1, serials=None, rid=None):
 
 
 def inspect(u, who="ann", **kw):
+    """The category is required at inspection: units registered without one are inspected as 'other' (an explicit
+    category outside storage / lockable / test), unless the test passes its own."""
     kinds = ["contents"] + (["serial_plate"] if u.get("serial_no") or u.get("imei") else [])
-    return api("POST", f"/api/v2/return-units/{u['id']}/inspect", who=who, json={**OPENED, "photo_ids": photos(*kinds, who=who), **kw})
+    return api("POST", f"/api/v2/return-units/{u['id']}/inspect", who=who,
+               json={**OPENED, "category": u.get("category") or "other", "photo_ids": photos(*kinds, who=who), **kw})
 
 
 def fees(ref_id):

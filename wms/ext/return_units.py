@@ -35,7 +35,10 @@ Rules:
     (sealed units may skip it when the standard says so);
   · storage devices (standard storage_categories, an IMEI counts) need a data judgement at inspection, and only leave for
     resale or a third party (DATA_BLOCKED) with no_storage / wiped / media_destroyed (sealed_no_data while sealed);
-    return_to_client is allowed with data on it (the data is the client's) and is noted in the trail;
+    return_to_client is allowed with data on it (the data is the client's) and is noted in the trail (warning in the
+    answer of the disposition and of the battery judgement);
+  · the category is required at inspection (422 「先选品类」) and before grading; a unit whose category is still empty
+    (registered without one, or from before this rule) counts as a storage and lockable device (fail-safe, ext/grading);
   · destroy / parts_harvest never without the client's approver (name, reason, product-or-waste decision); never automatic;
     an admin recording it gives the written approval's reference, never names our own staff as approver, and cannot
     approve a disposition the same account set (four eyes); apparel / footwear judged 'product' is destroyed only with an
@@ -608,7 +611,7 @@ def _data_problem(unit: ReturnUnit, cont: dict) -> str:
     if state == "pending_wipe":
         return "设备里可能还有个人数据（待擦除）：先擦除并在功能测试里录入证书号（已擦除 / 存储已销毁）"
     if G.has_storage(cont, unit.category, unit.imei):
-        what = G.CATEGORIES.get(unit.category, "") or ("有 IMEI 的设备" if unit.imei else "有存储的设备")
+        what = G.CATEGORIES.get(unit.category, "") or ("有 IMEI 的设备" if unit.imei else "品类没选，按有存储的设备处理")
         return (f"这件是有存储的设备（{what}），还没判断数据：先判断有没有存储（初检选「没有存储」或「待擦除」），"
                 "有数据的擦除并录入证书号")
     return ""
@@ -1167,6 +1170,8 @@ def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require
         return _done_response(db, unit, user, stopped=True,
                               message=f"{G.BATTERY_STATES[body.battery_state]}：立刻停止作业，放锂电隔离位，由持 ADR 1.3 培训的人处理")
     unit.battery_state = body.battery_state
+    if not unit.category:  # fail-safe: without a category the data / lock / test rules cannot be decided (a phone stays a phone)
+        bad(422, "先选品类：品类决定要不要判断数据、查锁和做功能测试。没选品类的件按有存储、要查锁的设备处理，不能就这样初检")
     if unit.data_state == "sealed_no_data" and unit.use_state != "sealed":
         bad(422, f"使用状态改成了「{G.USE_STATES[unit.use_state]}」：数据要重新判断，选「没有存储」或「待擦除」")
     if not unit.data_state and G.has_storage(cont, unit.category, unit.imei):
@@ -1297,6 +1302,8 @@ def grade_unit(unit_id: str, body: GradeUnitIn, user: User = Depends(require_rol
                  + (f"（{DISPOSITION_STATUS_LABELS.get(unit.disposition_status, '')}）" if unit.disposition_status else "")
                  + "：先初检；处置已在审批或已执行的不能再改等级")
     gate_step(db, user, unit, "grade")
+    if not unit.category and unit.status == "inspected":  # inspected before the category was required: inspect again first
+        bad(409, f"先选品类：{unit.unit_no} 还没有品类，按标准决定不了要不要做功能测试、判断数据和查锁。请重新初检并选品类，再分级")
     gdef = G.grade_def(cont, body.grade.strip().upper())
     if gdef is None:
         bad(422, f"等级 {body.grade} 不在这件适用的等级标准（第 {unit.grade_standard_version} 版）里：可选 "
@@ -1630,6 +1637,7 @@ def handle_battery(unit_id: str, body: BatteryIn, user: User = Depends(require_r
         bad(422, "结果只能是 cleared（判定电池没问题）或 packed（已按危险品包装）")
     note = battery_gate(db, user, unit)
     cont = _standard(db, unit)
+    warning = ""
     if body.result == "cleared":
         if body.battery_state not in ("ok", "none"):
             bad(422, "判定没问题时，电池状态要写 ok（正常）或 none（没有电池）")
@@ -1665,6 +1673,7 @@ def handle_battery(unit_id: str, body: BatteryIn, user: User = Depends(require_r
             emit(db, user.tenant_id, unit.client_code, "return.destroy_approval_needed", approval_payload(db, unit))
         text = (f"锂电判定：已按危险品包装，处置「{G.DISPOSITIONS[body.disposition]}」（{DISPOSITION_STATUS_LABELS[unit.disposition_status]}）"
                 + (f"；{data_note}" if data_note else ""))
+        warning = data_note  # return_to_client with device contents on it: shown on the PDA like the disposition step
     if stop is not None and stop.status == "open":
         stop.status, stop.resolution, stop.resolved_by, stop.resolved_at = "resolved", text[:2000], user.id, utcnow()
     # the check is work either way (ret_battery to HR); battery_handling (isolation + dangerous-goods packing) only when
@@ -1675,7 +1684,7 @@ def handle_battery(unit_id: str, body: BatteryIn, user: User = Depends(require_r
     _event(db, user, unit, "battery", text, photos, staff_note=note,
            notes=_join_notes(body.result == "packed" and unit.disposition_reason and f"原因：{unit.disposition_reason}", body.notes))
     db.commit()
-    return _done_response(db, unit, user)
+    return _done_response(db, unit, user, warning=warning)
 
 
 class ReleaseUnitIn(BaseModel):

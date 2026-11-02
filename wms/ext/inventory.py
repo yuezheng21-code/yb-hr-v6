@@ -4,7 +4,9 @@ first count and independent recount, and inventory reports (stock snapshot, age,
 Error-proofing: reserved stock cannot be moved, held or destroyed; destruction only from held or
 damaged stock and only with a client approval reference; a count variance is posted to the
 review flow only after a second, independent count confirms it; counted bins are frozen until
-their lines are settled.
+their lines are settled; a returns B-stock lot (opened / used / refurbished returns, hold reason
+「B 品 / …」 or a lot a b_stock return unit is booked on) is never released to available stock (UWG:
+it would be picked and shipped as new goods) — B-stock is sold through its own channel.
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from main import (SKU, FlowPool, InventoryLot, Operation, User, WarehouseLocatio
                   require_roles, utcnow)
 from ext.common import (STOCK_ZONES, as_dict, bad, charge, client_scope, get_location, move_stock, new_no,
                         raise_exception, resolve_sku, stock_out_lot)
-from ext.models import CountLine, CountTask, InboundLine, InboundOrder
+from ext.models import CountLine, CountTask, InboundLine, InboundOrder, ReturnUnit
 
 router = APIRouter(prefix="/api/v2", tags=["wms inventory"])
 
@@ -77,9 +79,28 @@ def hold(body: HoldIn, user: User = Depends(require_roles("admin")), db: Session
     return main.lot_dict(lot, db)
 
 
+B_STOCK_PREFIX = "B 品 /"  # hold reason of a returns B-stock lot (ext/return_units._hold_reason, ext/returns quick QC)
+
+
+def b_stock_ref(db: Session, tenant_id: str, lot: InventoryLot) -> str:
+    """'' unless the lot is returns B-stock: its hold reason starts with 「B 品 /」, or a return unit decided b_stock is booked
+    on this lot (per unit: lot = unit number; quick QC: the legacy units carry the lot) — also after the hold reason was
+    overwritten. Returns what identifies it (the hold reason, else the unit number)."""
+    reason = (lot.hold_reason or "").strip()
+    if reason.startswith(B_STOCK_PREFIX):
+        return reason
+    unit = db.scalar(select(ReturnUnit.unit_no).where(ReturnUnit.tenant_id == tenant_id, ReturnUnit.sku_id == lot.sku_id,
+                                                      ReturnUnit.stock_lot_code == lot.lot_code, ReturnUnit.disposition == "b_stock")
+                     .order_by(ReturnUnit.created_at).limit(1))
+    return f"单件 {unit}" if unit else ""
+
+
 @router.post("/inventory/release-hold")
 def release_hold(body: HoldIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     sku, lot = _lot(db, user, body)
+    ref = b_stock_ref(db, user.tenant_id, lot)
+    if ref:  # UWG: available stock is picked by normal outbound allocation and shipped as new goods
+        bad(409, f"这是退货 B 品批次（{ref}），不能解冻成新品库存；B 品走单独渠道")
     if lot.stock_status == "available":
         bad(409, "Lot is already available")
     if lot.expiry_date and lot.expiry_date < utcnow().date():
@@ -88,6 +109,33 @@ def release_hold(body: HoldIn, user: User = Depends(require_roles("admin")), db:
     main_ledger(db, user, "release_hold", sku, lot, body.reason)
     db.commit()
     return main.lot_dict(lot, db)
+
+
+@router.get("/inventory/lots")
+def list_lots(sku: str = "", location_code: str = "", status: str = "", user: User = Depends(current_user),
+              db: Session = Depends(db_session)):
+    """Lots with why they are held: hold_reason (staff only) and b_stock (a returns B-stock lot that release-hold refuses)."""
+    stmt = select(InventoryLot).join(SKU, InventoryLot.sku_id == SKU.id).where(InventoryLot.tenant_id == user.tenant_id,
+                                                                               InventoryLot.quantity > 0)
+    if user.role == "client":
+        stmt = stmt.where(SKU.client_code == user.client_code)
+    if sku:
+        stmt = stmt.where(SKU.sku == sku.strip())
+    if location_code:
+        loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
+                                                        WarehouseLocation.code == location_code.strip()))
+        if loc is None:
+            return []
+        stmt = stmt.where(InventoryLot.location_id == loc.id)
+    if status:
+        stmt = stmt.where(InventoryLot.stock_status.in_([s for s in status.split(",") if s]))
+    out = []
+    for lot in db.scalars(stmt.order_by(InventoryLot.received_at, InventoryLot.lot_code).limit(2000)).all():
+        row = {**main.lot_dict(lot, db), "b_stock": bool(b_stock_ref(db, user.tenant_id, lot))}
+        if user.role != "client":
+            row["hold_reason"] = lot.hold_reason or ""
+        out.append(row)
+    return out
 
 
 def main_ledger(db: Session, user: User, action: str, sku: SKU, lot: InventoryLot, note: str) -> None:

@@ -382,14 +382,48 @@ OPERATION_TYPES = [
 
 def seed_operation_types(db: Session) -> int:
     """Create the default operation types (incl. the WMS codes) once, by code; an existing row — HR's edits of rates,
-    names, keywords — is never overwritten. Returns how many were added."""
-    added = 0
+    names, keywords — is never overwritten. Returns how many were added.
+
+    The ids of the rows it inserts for the returns codes are kept in system setting RETURNS_SEED_KEY (JSON list): only
+    those rows are new to customer files (ops_ingest.Matcher); a type HR had created with such a code before is not.
+    A database the returns seed ran on before that record existed gets it derived once (derive_returns_seed_ids). Ids
+    whose row is gone are dropped. Concurrent startups: the first one holds the record, the other one skips."""
+    from sqlalchemy.exc import IntegrityError
+    from backend.services.ops_ingest import RETURNS_CODES, RETURNS_SEED_KEY, derive_returns_seed_ids
+
+    marker = db.scalar(select(SystemSetting).where(SystemSetting.key == RETURNS_SEED_KEY).with_for_update())
+    first = marker is None
+    if first:
+        try:
+            with db.begin_nested():
+                marker = SystemSetting(key=RETURNS_SEED_KEY, value="[]", updated_by="系统")
+                db.add(marker)
+                db.flush()
+        except IntegrityError:
+            return 0   # another process is seeding right now
+    try:
+        seeded = {int(i) for i in json.loads(marker.value or "[]")}
+    except (TypeError, ValueError):
+        seeded, first = set(), True
+    inserted = []
     for t in OPERATION_TYPES:
         if db.scalar(select(OperationType).where(OperationType.code == t["code"])) is None:
-            db.add(OperationType(**t))
-            added += 1
+            row = OperationType(**t)
+            db.add(row)
+            inserted.append(row)
     db.flush()
-    return added
+    seeded |= {row.id for row in inserted if row.code in RETURNS_CODES}
+    if first:   # after this run's rows: they are part of the creation times the seed date is read from
+        seeded |= derive_returns_seed_ids(db, OPERATION_TYPES)
+    if seeded:
+        seeded = set(db.scalars(select(OperationType.id).where(OperationType.id.in_(seeded),
+                                                               OperationType.code.in_(RETURNS_CODES))).all())
+    value = json.dumps(sorted(seeded))
+    if marker.value != value:
+        marker.value = value
+        marker.updated_by = "系统"
+    db.flush()
+    return len(inserted)
 
 
 def run_seed(db: Session) -> None:

@@ -623,10 +623,11 @@ def test_grade_standard_versions_rules_and_most_specific_scope():
                and not s["work_package_code"]]
     assert sorted((s["version"], s["current"]) for s in history) == [(1, False), (2, True)]
     # the unit inspects and grades with its pinned version (inspect needs a defect photo there; the old A name)
-    r = client.post(f"/api/v2/return-units/{u['id']}/inspect", headers=H["admin"], json={**INSPECT, "use_state": "sealed",
+    r = client.post(f"/api/v2/return-units/{u['id']}/inspect", headers=H["admin"], json={**INSPECT, "use_state": "sealed", "category": "other",
                                                                                           "photo_ids": photos("contents")})
     assert r.status_code == 422 and "缺陷照" in r.json()["detail"]
-    out = api("POST", f"/api/v2/return-units/{u['id']}/inspect", json={**INSPECT, "use_state": "sealed", "photo_ids": photos("contents", "defect")})
+    out = api("POST", f"/api/v2/return-units/{u['id']}/inspect", json={**INSPECT, "use_state": "sealed", "category": "other",
+                                                                         "photo_ids": photos("contents", "defect")})
     assert out["test_required"] is False and out["test_reason"] == "未开封的不测"
     graded = api("POST", f"/api/v2/return-units/{u['id']}/grade", json={"grade": "A"})
     assert graded["grade_label"] == "A 完好可售" and graded["grade_standard_version"] == 1 and graded["channel"] == "new"
@@ -646,13 +647,14 @@ def test_fees_and_hr_events_are_never_duplicated_and_locked_devices_are_not_sold
     u = api("POST", "/api/v2/return-units", who="ann", expect=201,
             json={"return_id": rid, "sku": "RU-PHONE", "serials": [{"serial_no": "SN-LOCK"}]})["units"][0]
     # RU-CL now has its own standard (previous test): the inspection set also needs a defect photo
-    body = {**INSPECT, "use_state": "used", "lock_state": "activation_lock", "photo_ids": photos("contents", "serial_plate", "defect")}
+    body = {**INSPECT, "use_state": "used", "lock_state": "activation_lock", "category": "other",  # category required at inspection
+            "photo_ids": photos("contents", "serial_plate", "defect")}
     api("POST", f"/api/v2/return-units/{u['id']}/inspect", who="ann", json=body)
     api("POST", f"/api/v2/return-units/{u['id']}/inspect", who="ann", json={**body, "photo_ids": []})  # correction: no new event / fee
     api("POST", f"/api/v2/return-units/{u['id']}/evidence", who="ann", json={"photo_ids": photos("defect")})
     assert [e["event"]["op"] for e in ops(u["id"])].count("ret_inspect") == 1
     assert [f for f, _ in fees(u["id"])].count("return_inspect") == 1 and [f for f, _ in fees(u["id"])].count("return_photo") == 1
-    api("POST", f"/api/v2/return-units/{u['id']}/grade", who="ann", json={"grade": "B"})  # no category: test not required
+    api("POST", f"/api/v2/return-units/{u['id']}/grade", who="ann", json={"grade": "B"})  # category other: test not required
     for d in ("restock", "b_stock", "liquidation"):  # a locked device is not sold, as B-stock or to a liquidator either
         r = client.post(f"/api/v2/return-units/{u['id']}/disposition", headers=H["ann"], json={"disposition": d})
         assert r.status_code == 409 and "激活锁" in r.json()["detail"], d
@@ -696,7 +698,8 @@ def test_reject_refurbish_clean_regrade_b_stock_and_quarantine_release_keep_the_
     api("POST", "/api/v2/return-units/parcel-photos", json={"return_id": rid, "photo_ids": photos("outer_box", "parcel_seal")})
     a, b = api("POST", "/api/v2/return-units", who="ann", expect=201, json={"return_id": rid, "sku": "RU-PHONE", "quantity": 2})["units"]
     for u in (a, b):
-        api("POST", f"/api/v2/return-units/{u['id']}/inspect", who="ann", json={**INSPECT, "photo_ids": photos("contents", "defect")})
+        api("POST", f"/api/v2/return-units/{u['id']}/inspect", who="ann", json={**INSPECT, "category": "other",
+                                                                                 "photo_ids": photos("contents", "defect")})
     # D → destroy, the client says no → graded again, stock stays on hold until the next decision
     api("POST", f"/api/v2/return-units/{a['id']}/grade", who="ann", json={"grade": "D"})
     api("POST", f"/api/v2/return-units/{a['id']}/disposition", who="ann", json={"disposition": "destroy", "reason": "Gehäuse zerbrochen"})

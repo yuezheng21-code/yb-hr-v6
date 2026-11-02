@@ -25,6 +25,12 @@ per client / work package — owner decision 2026-11: we set sensible defaults, 
                       always counts as a storage device)
   lockable_categories categories with activation lock / FRP / MDM: lock 'unknown' blocks sale and third parties;
                       lock_check_skip_sealed lets sealed units skip the lock check (default yes)
+                      An EMPTY category (not chosen yet) counts as a storage and lockable device that needs the
+                      function test (fail-safe): only an explicit category outside these lists skips the data judgement /
+                      lock check / test. The category is required at inspection (ext/return_units.inspect_unit, 422
+                      「先选品类」).
+  client_label_photos label photos (outer_box / shipping_label: the end customer's name and address) are shown to the
+                      client's accounts only when that client's own standard sets this (default false; ext/photos.py)
 Repair depth is module swap only (owner decision 2026-11): the 'repair' disposition only queues the unit for a module-swap
 repair; no component-level repair and no electronic fault diagnosis (R05b)."""
 from __future__ import annotations
@@ -129,6 +135,7 @@ DEFAULT_CONTENT: dict = {
     "storage_categories": ["phone", "computer", "tablet", "wearable", "game_console", "tv_monitor", "electronics"],
     "lockable_categories": ["phone", "tablet", "computer", "wearable", "game_console"],
     "lock_check_skip_sealed": True,
+    "client_label_photos": False,  # only a client's own standard may open label photos to that client (written agreement)
 }
 DEFAULT_NAME = "默认等级标准（A–D，专项方案 3.1）"
 
@@ -141,27 +148,35 @@ def _photo_kinds() -> set[str]:
 # ── content validation ───────────────────────────────────────────────────────
 
 # Words that claim "new" (UWG: an opened / used return is not new goods). Checked case-insensitively; the Latin words only as
-# whole words (Neu / New), so "Neuware" / "Brand new" / "OVP-neu" are caught and "renew" / "neuwertig" are not. 翻新品
-# (refurbished product) is not a "new" claim and is taken out first.
-_NEW_CJK = ("全新", "新品", "新货")
-_NEW_LATIN = re.compile(r"(?<![a-z])(brand[\s_-]*new|ovp[\s_-]*neu|neuware|neu|new)(?![a-z])", re.I)
-_LIKE_NEW = re.compile(r"(?<![a-z])wie[\s_-]*neu(?![a-z])|如新", re.I)
+# whole words, so "Neuware" / "Brand new" / "OVP-neu" / "brandneu" / "fabrikneu" / "Neuzustand" / "Neue Ware" are caught and
+# "renew" / "neutral" / "Neukunde" are not. Chinese: 全新 / 新品 / 新货 / 新机 / 崭新 / 准新 / 近新 and the condition grades
+# 99新 / 9.5成新 (any digits before 新) and 九成新 / 九成五新 / 九五新 (Chinese numerals + 成 + 新, or two or more numerals
+# + 新; a single numeral without 成 is ordinary text: 统一新标签). 翻新 (refurbished) is never a "new" claim and is taken
+# out first. Like-new words (wie neu / neuwertig / 如新 / 焕然一新) are allowed only where like_new_ok says so (the used
+# channel together with 二手 / gebraucht).
+_L = "a-zäöüß"
+_CN_NUM = "〇零一二两三四五六七八九十百"
+_NEW_CJK = re.compile(rf"全新|新品|新货|新机|崭新|准新|近新|\d+(?:[.,]\d+)?\s*[%％]?\s*成?\s*新|"
+                      rf"[{_CN_NUM}]+\s*成\s*[{_CN_NUM}]*\s*新|[{_CN_NUM}]{{2,}}\s*新")
+_NEW_LATIN = re.compile(rf"(?<![{_L}])(brand[\s_-]*new|(?:brand|fabrik|nagel|funkelnagel|laden)[\s_-]*neu|ovp[\s_-]*neu|neuware|"
+                        rf"neuzustand|neue?[\s_-]*ware|neu(?:ger(?:ä|ae)t|produkt|artikel)|neu(?:e|er|es|en|em)?|new)(?![{_L}])", re.I)
+_LIKE_NEW = re.compile(rf"(?<![{_L}])(?:wie[\s_-]*neu|neuwertig[{_L}]*)(?![{_L}])|如新|焕然一新", re.I)
 _USED_WORDS = re.compile(r"二手|gebraucht", re.I)
 _NEW_CHANNEL_CODE = re.compile(r"^(new|neu|neuware|brand_new)$|^new_")
 
 
 def new_claim(text: str, *, like_new_ok: bool = False) -> str:
-    """The first word in text that claims new goods ('' = none). like_new_ok: 'wie neu' / 如新 are allowed (only a used
-    channel whose label also says 二手 / gebraucht)."""
-    t = (text or "").replace("翻新品", "")
+    """The first word in text that claims new goods ('' = none). like_new_ok: 'wie neu' / neuwertig / 如新 / 焕然一新 are
+    allowed (only a used channel whose label also says 二手 / gebraucht)."""
+    t = (text or "").replace("翻新", "翻")
     hit = _LIKE_NEW.search(t)
     if hit:
         if not like_new_ok:
             return hit.group(0)
         t = _LIKE_NEW.sub(" ", t)
-    for word in _NEW_CJK:
-        if word in t:
-            return word
+    hit = _NEW_CJK.search(t)
+    if hit:
+        return hit.group(0)
     hit = _NEW_LATIN.search(t)
     return hit.group(0) if hit else ""
 
@@ -182,7 +197,7 @@ class GradeDef(BaseModel):
         word = new_claim(self.name)
         if word:
             raise ValueError(f"等级 {self.code} 的名称不能写「{word}」：开封、用过的退货不能当新品卖（UWG 风险），未开封的由「使用状态」"
-                             "走新品渠道；「如新 / wie neu」只能写在二手渠道的标签里（同时写「二手」）")
+                             "走新品渠道；「如新 / wie neu / neuwertig」只能写在二手渠道的标签里（同时写「二手」）")
         unknown = [d for d in self.allowed_dispositions + [self.default_disposition] if d not in DISPOSITIONS]
         if unknown:
             raise ValueError(f"等级 {self.code}：不认识的处置 {', '.join(unknown)}")
@@ -221,6 +236,7 @@ class StandardContent(BaseModel):
     storage_categories: list[str] = Field(default_factory=list, max_length=len(CATEGORIES))
     lockable_categories: list[str] = Field(default_factory=list, max_length=len(CATEGORIES))
     lock_check_skip_sealed: bool = True
+    client_label_photos: bool = False  # label photos for the client's accounts: only on a client's own standard (ext/photos.py)
 
     @field_validator("storage_categories", "lockable_categories")
     @classmethod
@@ -250,12 +266,12 @@ class StandardContent(BaseModel):
                 if c.sellable_disposition and c.sellable_disposition not in SELLABLE_DISPOSITIONS:
                     problems.append(f"未开封的可售处置只能是 {'、'.join(SELLABLE_DISPOSITIONS)}")
                 continue
-            if _NEW_CHANNEL_CODE.match(c.channel):
+            if _NEW_CHANNEL_CODE.match(c.channel) or new_claim(c.channel, like_new_ok=s == "used" and bool(_USED_WORDS.search(c.channel))):
                 problems.append(f"只有未开封的才能走新品渠道：{USE_STATES[s]} 的渠道代码不能是 {c.channel}（UWG 风险）")
             word = new_claim(c.label, like_new_ok=s == "used" and bool(_USED_WORDS.search(c.label)))
             if word:
                 problems.append(f"{USE_STATES[s]} 的渠道名称不能写「{word}」：只有未开封的是新品（UWG 风险）；"
-                                "「如新 / wie neu」只能用在二手渠道，并且同时写「二手 / gebraucht」")
+                                "「如新 / wie neu / neuwertig」只能用在二手渠道，并且同时写「二手 / gebraucht」")
             if c.sellable_disposition in NEW_GOODS_DISPOSITIONS:
                 problems.append(f"{USE_STATES[s]} 的可售件不能回原 SKU 当新品上架：请用 b_stock（B 品，按渠道单独存放）")
             elif c.sellable_disposition and c.sellable_disposition not in DISPOSITIONS:
@@ -322,6 +338,15 @@ def validate_content(raw: Any) -> dict:
     return parsed.model_dump()
 
 
+def _label_photo_scope(cont: dict, client_code: str) -> None:
+    """client_label_photos opens the label photos (end customer's name and address) to one client's accounts, on that
+    client's written agreement: only on a standard of that client (on a default / package standard it would open nothing,
+    ext/photos.client_may_see_kind reads the client's own standards only)."""
+    if cont.get("client_label_photos") and not client_code:
+        bad(422, "面单照对客户开放（client_label_photos）只能在某个客户自己的等级标准里打开（要有这个客户的书面约定）；"
+                 "默认标准和只按工作包的标准不能打开")
+
+
 # ── access ───────────────────────────────────────────────────────────────────
 
 def content(row: Optional[GradeStandard]) -> dict:
@@ -376,24 +401,29 @@ def default_disposition(cont: dict, gdef: dict, use_state: str) -> str:
 
 
 def has_storage(cont: dict, category: str, imei: str = "") -> bool:
-    """A unit that can hold personal data: its category is in storage_categories, or it has an IMEI (a mobile device)."""
-    return bool(imei) or (category or "") in (cont.get("storage_categories") or [])
+    """A unit that can hold personal data: its category is in storage_categories, it has an IMEI (a mobile device), or its
+    category is empty (not chosen: fail-safe, it may be a phone). Only an explicit category outside the list skips it."""
+    return bool(imei) or not category or category in (cont.get("storage_categories") or [])
 
 
 def lock_check_needed(cont: dict, category: str, imei: str, use_state: str) -> bool:
-    """Lock state 'unknown' blocks sale / third parties for lockable categories (an IMEI counts as one); sealed units
-    skip the check when the standard allows it (lock_check_skip_sealed, default yes)."""
+    """Lock state 'unknown' blocks sale / third parties for lockable categories (an IMEI counts as one, an empty category
+    too: fail-safe); sealed units skip the check when the standard allows it (lock_check_skip_sealed, default yes)."""
     if use_state == "sealed" and cont.get("lock_check_skip_sealed", True):
         return False
-    return bool(imei) or (category or "") in (cont.get("lockable_categories") or [])
+    return bool(imei) or not category or category in (cont.get("lockable_categories") or [])
 
 
 def needs_function_test(cont: dict, *, use_state: str, category: str, value_minor: int, reason: str) -> tuple[bool, str]:
-    """(required, why) of the R05a function test by the standard's test rule (default: electronics tested, sealed not)."""
+    """(required, why) of the R05a function test by the standard's test rule (default: electronics tested, sealed not). An
+    EMPTY category (not chosen: registered without one, or from before the category was required) is tested (fail-safe:
+    it may be a phone); only an explicit category outside the rule's list goes on to the value / reason checks."""
     rule = cont.get("test_rule") or {}
     if rule.get("skip_sealed", True) and use_state == "sealed":
         return False, "未开封的不测"
-    if category and category in (rule.get("categories") or []):
+    if not category:
+        return True, "品类没选，按要测处理（先选品类）"
+    if category in (rule.get("categories") or []):
         return True, f"品类「{CATEGORIES.get(category, category)}」按标准要测"
     threshold = int(rule.get("value_threshold_minor") or 0)
     if threshold and int(value_minor or 0) >= threshold:
@@ -519,8 +549,10 @@ def create_standard(body: StandardIn, user: User = Depends(require_roles("admin"
     if db.scalar(select(GradeStandard.id).where(GradeStandard.tenant_id == user.tenant_id, GradeStandard.client_code == cc,
                                                 GradeStandard.work_package_code == wp).limit(1)):
         bad(409, "这个客户 / 工作包已经有等级标准：请在原标准上「修改」（会生成新版本，旧版本保留）")
+    new_content = validate_content(body.content)
+    _label_photo_scope(new_content, cc)
     row = GradeStandard(tenant_id=user.tenant_id, client_code=cc, work_package_code=wp, version=1, name=body.name.strip(),
-                        current=True, content_json=json.dumps(validate_content(body.content), ensure_ascii=False),
+                        current=True, content_json=json.dumps(new_content, ensure_ascii=False),
                         change_note=body.change_note.strip() or "新建", created_by=user.id)
     db.add(row)
     try:
@@ -542,6 +574,7 @@ def edit_standard(standard_id: str, body: StandardEditIn, user: User = Depends(r
     if not old.current:
         bad(409, f"这是旧版本（第 {old.version} 版）：请在当前版本上修改")
     new_content = validate_content(body.content)
+    _label_photo_scope(new_content, old.client_code)
     if new_content == content(old) and body.name.strip() == old.name:
         bad(409, "内容没有变化，不用发新版本")
     old.current, old.superseded_at = False, utcnow()

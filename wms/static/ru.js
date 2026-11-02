@@ -192,7 +192,9 @@
         <section><h4>处置</h4>${kv([['处置', u.disposition_label], ['状态', u.disposition_status_label], ['原因', u.disposition_reason], ['客户审批人', u.approver_name],
           ['审批说明', u.approval_reason], ['判定', {product: '产品', waste: '废物'}[u.waste_decision] || ''], ['审批时间', u.approved_at ? dt(u.approved_at) : ''],
           ['书面批准编号', u.approval_ref], ['ESPR 例外依据', u.espr_exemption ? u.espr_exemption_label || u.espr_exemption : ''], ['交接单号', u.handover_ref],
-          ['库存', {available: '可售（原 SKU）', hold: '冻结（隔离位）', damaged: '破损冻结', out: '已出库'}[u.stock_state] || '']])}</section>
+          ['库存', {available: '可售（原 SKU）', hold: '冻结（隔离位）', damaged: '破损冻结', out: '已出库'}[u.stock_state] || ''],
+          // B-stock lots are never released to new-goods stock (POST /inventory/release-hold answers 409, ext/inventory.b_stock_ref)
+          ['库存批次', u.stock_lot_code ? u.stock_lot_code + (u.disposition === 'b_stock' && u.stock_state === 'hold' ? '（B 品批次：不能「解冻库存」成新品库存，B 品走单独渠道）' : '') : '']])}</section>
         <section><h4>SOP 修订</h4>${u.sop_revision ? kv([['SOP', `${u.sop_revision.code || ''} 第 ${u.sop_revision.no ?? ''} 版`], ['内容哈希', (u.sop_revision.sha256 || '').slice(0, 16) + '…']])
           + (staff ? '<button class="sm" id="ruSopBtn">看步骤</button><div id="ruSopBox" class="ru-steps"></div>' : '') : '<p class="muted">没有冻结 SOP 修订</p>'}</section>
       </div>
@@ -325,7 +327,8 @@
         + ` · 可卖的去：${META.dispositions[sellableOf(k, v)] || (k === 'sealed' ? '按等级的默认处置' : sellableOf(k, v))}`]))}
       <h4 class="ru-h4">数据和锁</h4>${kv([['有存储的品类（初检必须判断数据）', (c.storage_categories || []).map(x => META.categories[x] || x).join('、') || '—'],
         ['要查锁的品类（没查不能卖、清货或捐）', (c.lockable_categories || []).map(x => META.categories[x] || x).join('、') || '—'],
-        ['未开封的不查锁', c.lock_check_skip_sealed === false ? '否' : '是']])}
+        ['未开封的不查锁', c.lock_check_skip_sealed === false ? '否' : '是'], ['没选品类的件', '按有存储、要查锁的设备处理；初检必须选品类']])}
+      <h4 class="ru-h4">面单照（client_label_photos）</h4><p>${c.client_label_photos ? '这个客户的账号可以看外箱照 / 面单照（有终端客户姓名和地址；按客户书面约定）' : '客户账号看不到外箱照 / 面单照（默认，数据最少原则）'}</p>
       <h4 class="ru-h4">必拍照片</h4>${Object.keys(PHOTO_STEP_LABELS).map(k => photoLine(PHOTO_STEP_LABELS[k], rp[k])).join('')}
         ${Object.entries(rp.process || {}).map(([a, l]) => photoLine(META.process_actions[a] || a, l)).join('')}${Object.entries(rp.release || {}).map(([d, l]) => photoLine('放行：' + (META.dispositions[d] || d), l)).join('')}
       <h4 class="ru-h4">要客户审批</h4><p>${esc((c.approval_required || []).map(d => META.dispositions[d] || d).join('、'))}</p>
@@ -368,7 +371,7 @@
     const src = JSON.parse(JSON.stringify((std || base).content)), isNew = !std;
     const kinds = Object.assign({}, META.photo_kinds, META.video_kinds), rp = src.required_photos || {};
     const gradeBox = (g, i) => `<fieldset class="se-g" data-gi="${i}"><legend>等级 ${esc(g.code || '新')}</legend>
-      <div class="row"><label>代码（大写字母开头）<input data-g="code" value="${esc(g.code)}" maxlength="4"></label><label>名称（不能写「全新 / 新品 / Neu / New」）<input data-g="name" value="${esc(g.name)}" maxlength="40"></label>
+      <div class="row"><label>代码（大写字母开头）<input data-g="code" value="${esc(g.code)}" maxlength="4"></label><label>名称（不能写「全新 / 新品 / 99新 / 九成新 / Neu / New / brandneu / Neuzustand」等）<input data-g="name" value="${esc(g.name)}" maxlength="40"></label>
         <label>默认处置<select data-g="default_disposition">${Object.entries(META.dispositions).map(([k, l]) => `<option value="${k}" ${k === g.default_disposition ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>
       <div class="row"><label>外观<input data-g="appearance" value="${esc(g.appearance || '')}"></label><label>功能<input data-g="function" value="${esc(g.function || '')}"></label><label>包装 / 配件<input data-g="packaging" value="${esc(g.packaging || '')}"></label></div>
       <label class="chk"><input type="checkbox" data-g="sellable" ${g.sellable ? 'checked' : ''}> 能卖（C / D 永远不能）</label>
@@ -392,6 +395,10 @@
       <h3>数据和锁</h3><label>有存储的品类（初检必须判断数据：没有存储 / 待擦除；没清的不能卖、捐或交第三方；有 IMEI 的总算）</label>${chips('storage', META.categories, src.storage_categories || [])}
         <label>要查锁的品类（激活锁 / FRP / MDM / 黑名单；没查的不能卖、清货或捐；有 IMEI 的总算）</label>${chips('lockable', META.categories, src.lockable_categories || [])}
         <label class="chk"><input type="checkbox" id="seLockSealed" ${src.lock_check_skip_sealed === false ? '' : 'checked'}> 未开封的不查锁</label>
+        <p class="muted">没选品类的件按有存储、要查锁的设备处理；工人初检时必须选品类。</p>
+      <h3>面单照给客户看吗</h3>
+        <label class="chk"><input type="checkbox" id="seLabelPh" ${src.client_label_photos ? 'checked' : ''} ${isNew || (std && std.client_code) ? '' : 'disabled'}> 这个客户的账号可以看外箱照 / 面单照（client_label_photos）</label>
+        <p class="muted">外箱照和面单照上有终端客户的姓名和地址：默认客户账号看不到（数据最少原则）。只有和这个客户书面约定后，在这个客户自己的等级标准里打开；默认标准和只按工作包的标准不能打开。</p>
       <h3>必拍照片（服务端检查）</h3>${Object.entries(PHOTO_STEP_LABELS).map(([k, l]) => photoRow(k, l, rp[k])).join('')}
         ${Object.entries(META.process_actions).map(([a, l]) => photoRow('process.' + a, '工序：' + l, (rp.process || {})[a])).join('')}
         <details><summary>放行时（按处置）</summary>${Object.entries(META.dispositions).map(([d, l]) => photoRow('release.' + d, '放行：' + l, (rp.release || {})[d])).join('')}</details>
@@ -422,7 +429,8 @@
           value_threshold_minor: Math.round(Number($('#seTestVal').value || 0) * 100)}, video_value_threshold_minor: Math.round(Number($('#seVidVal').value || 0) * 100)};
       Object.keys(META.use_states).forEach(k => { content.channels[k] = {channel: $(`[data-ch="${k}"]`, root).value, label: $(`[data-chl="${k}"]`, root).value.trim(),
         sellable_disposition: $(`[data-chs="${k}"]`, root).value}; });
-      Object.assign(content, {storage_categories: picked(root, 'storage'), lockable_categories: picked(root, 'lockable'), lock_check_skip_sealed: $('#seLockSealed').checked});
+      Object.assign(content, {storage_categories: picked(root, 'storage'), lockable_categories: picked(root, 'lockable'), lock_check_skip_sealed: $('#seLockSealed').checked,
+        client_label_photos: $('#seLabelPh').checked});
       Object.keys(PHOTO_STEP_LABELS).forEach(k => { content.required_photos[k] = picked(root, 'ph_' + k); });
       Object.keys(META.process_actions).forEach(a => { content.required_photos.process[a] = picked(root, 'ph_process.' + a); });
       Object.keys(META.dispositions).forEach(d => { const l = picked(root, 'ph_release.' + d); if (l.length) content.required_photos.release[d] = l; });

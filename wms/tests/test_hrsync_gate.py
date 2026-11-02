@@ -392,7 +392,8 @@ def test_return_inspection_of_a_work_package_return_is_gated():
         return [api("POST", "/api/v2/photos", who="ann", expect=201, json={"kind": k, "data_url": jpeg})["id"] for k in kinds]
     unit = api("POST", "/api/v2/return-units", who="ann", expect=201, json={"return_id": rid, "sku": "HRS-SKU-1", "quantity": 1,
                                                                            "photo_ids": photo_ids("outer_box", "parcel_seal")})["units"][0]
-    inspect = {"use_state": "used", "accessories_complete": True, "battery_state": "none", "photo_ids": photo_ids("contents")}
+    inspect = {"use_state": "used", "accessories_complete": True, "battery_state": "none", "category": "home",
+               "photo_ids": photo_ids("contents")}
     r = client.post(f"/api/v2/return-units/{unit['id']}/inspect", headers=H["leo"], json=inspect)
     assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
     assert api("POST", f"/api/v2/return-units/{unit['id']}/inspect", who="ann", json=inspect)["status"] == "inspected"

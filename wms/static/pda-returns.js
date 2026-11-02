@@ -39,13 +39,14 @@
   function setBack(fn) { const b = $('#back'); if (b) b.onclick = () => { b.onclick = () => home(); (fn || home)(); }; }
 
   /* Lock and data: never preset (a new unit's lock is 'unknown' = 未查). These mirror ext/grading.has_storage and
-     lock_check_needed of the unit's standard so the PDA asks before the server refuses; the server checks again. */
+     lock_check_needed of the unit's standard so the PDA asks before the server refuses; the server checks again. An empty
+     category counts as a storage and lockable device (fail-safe); the category is required at inspection. */
   const realLock = s => (s && s !== 'unknown' ? s : '');
   const lockChoices = () => Object.fromEntries(Object.entries(META.lock_states).filter(([k]) => k !== 'unknown'));
   const imeiOf = (u, serial) => u.imei || (IMEI.test(String(serial || '').replace(/\s/g, '')) ? String(serial).replace(/\s/g, '') : '');
-  const hasStorage = (std, category, imei) => !!imei || (std.content.storage_categories || []).includes(category || '');
+  const hasStorage = (std, category, imei) => !!imei || !category || (std.content.storage_categories || []).includes(category);
   const lockNeeded = (std, category, imei, use) => !(use === 'sealed' && std.content.lock_check_skip_sealed !== false)
-    && (!!imei || (std.content.lockable_categories || []).includes(category || ''));
+    && (!!imei || !category || (std.content.lockable_categories || []).includes(category));
   // inspect: no_storage / pending_wipe, and sealed_no_data only for a sealed unit; a storage device gets no '' choice
   // stored = the unit's data state: wiped / media_destroyed (recorded with a certificate in the test step) is kept ('' = 不改)
   const KEEP_DATA = ['wiped', 'media_destroyed'];
@@ -265,16 +266,9 @@
     if (!t) throw new Error('作业任务不存在或已派给别人');
     return {no: t.external_ref, client: t.client_code, status: t.status, raw: t};
   }
-  /* The work package of a return released from a work order ('' = an ordinary return): such returns are per unit only,
-     the quick QC (SKU + quantity) is refused by the server and not offered here. */
-  async function packageOf(ret, units) {
-    const u = (units || []).find(x => x.work_package_code);
-    if (u) return u.work_package_code;
-    const q = String(ret.rma_no || '').replace(/-V\d+$/i, '');
-    const rows = q ? await get('/api/v2/work-orders?limit=50&q=' + enc(q)).catch(() => []) : [];
-    const wo = rows.find(w => w.return_order_id === ret.id && w.work_package_code);
-    return wo ? wo.work_package_code : '';
-  }
+  /* A return released from a work order of a work package is per unit only (return_dict.per_unit_only, the same check as the
+     server's quick-QC refusal): the quick QC (SKU + quantity) is not offered here. */
+  const perUnitOnly = ret => !!(ret && ret.per_unit_only);
   async function station(p) {
     css(); ctx = p;
     const key = p.kind === 'return' ? 'return_id' : 'task_id';
@@ -290,7 +284,7 @@
     const lines = modeA ? (parent.raw.lines || []).filter(l => l.sku) : [];
     if (modeA && !last.sku && lines.length === 1) last.sku = lines[0].sku;
     const live = units.filter(u => u.status !== 'cancelled'), open = live.filter(u => OPEN.includes(u.status)).length;
-    const pkg = modeA && ['received', 'inspected'].includes(parent.status) ? await packageOf(parent.raw, units) : '';
+    const pkg = modeA && perUnitOnly(parent.raw) ? (parent.raw.work_package_code || '—') : '';
     screen((modeA ? '退货 ' : '任务 ') + parent.no, `<div class="ru-head"><b>${esc(parent.no)}</b> ${pill(modeA ? '模式 A · 我方库存' : '模式 B · 仓库方库存', modeA ? 'info' : 'warn')}
       <div class="muted">货主 ${esc(parent.client || '—')} · 已登记 ${live.length} 件 · 未处理完 ${open} 件${modeA && lines.length ? ' · 预报 ' + esc(lines.map(l => l.sku + '×' + l.expected_qty).join('，')) : ''}</div>
       ${modeA ? '' : '<div class="muted">仓库方的货：这里只记结果，不动库存，WMS 不收费。</div>'}</div>`
@@ -302,7 +296,7 @@
       + (missing ? `<div class="step cur"><div class="hint">① 包裹照片<small>拆包裹之前拍；服务端检查</small></div><div id="ruParcelBox"></div><button class="primary big" id="ruParcelGo">保存包裹照片</button></div>` : '')
       + (!canRegister ? `<div class="step"><div class="hint">这张单是「${esc(META_PARENT[parent.status] || parent.status)}」<small>不能再登记新的件；已登记的件照常处理</small></div></div>` : `<div class="step${missing ? '' : ' cur'}" ${missing ? 'style="opacity:.55"' : ''}><div class="hint">② 逐件登记<small>${missing ? '先拍包裹照片' : '先扫商品，再扫每一件的序列号 / IMEI'}</small></div>
         ${modeA ? `<label>扫商品（SKU / 条码）<input id="ruSku" value="${esc(last.sku)}" placeholder="扫商品条码" autocomplete="off"></label>` : `<label>商品（仓库方的 SKU，可空）<input id="ruSku" value="${esc(last.sku)}" placeholder="扫商品条码" autocomplete="off"></label>`}
-        <div class="row"><label>品类<select id="ruCat">${opts(META.categories, last.category, '请选（决定要不要测试）')}</select></label>
+        <div class="row"><label>品类<select id="ruCat">${opts(META.categories, last.category, '请选（初检必选：决定数据、锁和测试）')}</select></label>
         <label>退货原因<select id="ruReason">${opts(META.return_reasons, last.return_reason, '不知道')}</select></label></div>
         <label>扫序列号 / IMEI（扫一个登记一件）<input id="ruSerial" placeholder="扫序列号 / IMEI" autocomplete="off" ${missing ? 'disabled' : ''}></label>
         <div class="bar" style="margin:6px 0 0"><input id="ruQty" type="number" inputmode="numeric" min="1" max="500" placeholder="没有序列号：件数" style="flex:1" ${missing ? 'disabled' : ''}><button id="ruQtyGo" ${missing ? 'disabled' : ''}>按数量登记</button></div></div>`)
@@ -444,7 +438,7 @@
       <div class="step"><div class="hint">缺陷 / 保修</div><label class="chk"><input type="checkbox" id="ruDefect" ${F.has_defect ? 'checked' : ''}> 有可见缺陷（要拍缺陷照）</label>
         <label class="chk"><input type="checkbox" id="ruWarr" ${u.warranty_repair ? 'checked' : ''}> 保修期内维修件</label>
         <label id="ruRetDateL" class="${u.warranty_repair ? '' : 'hide'}">还给消费者的日期<input id="ruRetDate" type="date" value="${esc(u.return_to_consumer_date || '')}"></label>
-        <div class="row"><label>品类<select id="ruCat2">${opts(META.categories, u.category, '没选')}</select></label><label>退货原因<select id="ruReason2">${opts(META.return_reasons, u.return_reason, '不知道')}</select></label></div>
+        <div class="row"><label>品类（必选）<select id="ruCat2"><option value="" disabled ${u.category ? '' : 'selected'}>请选（必选：决定数据、锁和测试）</option>${opts(META.categories, u.category)}</select></label><label>退货原因<select id="ruReason2">${opts(META.return_reasons, u.return_reason, '不知道')}</select></label></div>
         <label>平台预处置码（可空）<input id="ruPdc" value="${esc(u.platform_disposition_code || '')}"></label></div>
       <div class="step"><div class="hint">照片<small>服务端按等级标准检查，缺哪张会写出来</small></div>${pb.html()}</div>
       <label>备注（不写买家姓名、地址）<input id="ruNotes"></label>
@@ -474,6 +468,8 @@
         if (!F.use_state) return fail(null, '选使用状态');
         if (F.accessories_complete === null || F.accessories_complete === undefined) return fail(null, '选配件齐全还是不全');
         if (!F.battery_state) return fail(null, '选电池状态（没有电池选「没有电池」）');
+        const cat = $('#ruCat2').value;
+        if (!cat) return failAt($('#ruCat2'), '先选品类：品类决定要不要判断数据、查锁和做功能测试');
         const lock = $('#ruLock').value, data = $('#ruData').value;
         if (needLock() && !lock) return failAt($('#ruLock'), '先查锁（激活锁 / FRP / MDM / 黑名单）：选查到的锁状态，没有锁选「无锁」');
         if (storage() && !data && !KEEP_DATA.includes(u.data_state)) return failAt($('#ruData'), '先判断有没有存储：选「没有存储」或「待擦除」');
@@ -484,7 +480,7 @@
           warranty_repair: $('#ruWarr').checked, return_to_consumer_date: $('#ruWarr').checked && $('#ruRetDate').value ? $('#ruRetDate').value : null,
           platform_disposition_code: $('#ruPdc').value.trim(), photo_ids: pb.ids(), notes: $('#ruNotes').value.trim()};
         if (lock) body.lock_state = lock;  // left out = the unit keeps its lock state (a new unit: 未查); never assumed 「无锁」
-        if ($('#ruCat2').value) body.category = $('#ruCat2').value;
+        body.category = cat;
         if ($('#ruReason2').value) body.return_reason = $('#ruReason2').value;
         const ser = $('#ruSer').value.replace(/\s/g, '') ? $('#ruSer').value.trim() : '';
         if (ser && ser !== (u.serial_no || u.imei || '')) { if (IMEI.test(ser.replace(/\s/g, ''))) body.imei = ser.replace(/\s/g, ''); else body.serial_no = ser; }
@@ -735,7 +731,8 @@
       const body = {result: F.result, battery_state: F.result === 'cleared' ? F.battery_state : null, disposition: F.result === 'packed' ? $('#ruBDisp').value : '',
         reason: $('#ruBReason').value.trim(), photo_ids: pb.ids(), minutes: minutesSince(t0), notes: $('#ruBNotes').value.trim()};
       const r = await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/battery`, body), x => x.status === 'battery_quarantine' ? '锂电判定已记'
-        : F.result === 'cleared' ? '锂电判定已记：回到「' + x.status_label + '」' : '锂电判定已记：' + x.disposition_label + (x.disposition_status === 'awaiting_approval' ? '，等客户审批' : ''));
+        : F.result === 'cleared' ? '锂电判定已记：回到「' + x.status_label + '」' : '锂电判定已记：' + x.disposition_label + (x.disposition_status === 'awaiting_approval' ? '，等客户审批' : '')
+          + (x.warning ? '（有提示，见页面上方）' : ''));
       if (r) unitView(u.id);
     };
   }

@@ -54,10 +54,20 @@ class ReturnIn(BaseModel):
 
 
 def return_dict(db: Session, row: ReturnOrder, *, for_client: bool = False) -> dict:
+    """work_order_id / work_package_code: the work order the return was released from (the one with a work package first);
+    per_unit_only: it belongs to a work package, so the quick QC (SKU + quantity) is refused (inspect_return) and the
+    screens offer the per-unit flow only."""
     d = as_dict(row)
     if for_client and row.source == "unknown" and row.status == "unclaimed":
         return {k: d[k] for k in ("id", "rma_no", "tracking_no", "status", "received_at", "created_at")}
     d["lines"] = [as_dict(x) for x in db.scalars(select(ReturnLine).where(ReturnLine.return_id == row.id)).all()]
+    # one query per return (the list endpoint calls this for up to 1000 returns): the same rule as _package_order
+    orders = db.scalars(select(WorkOrder).where(WorkOrder.tenant_id == row.tenant_id, WorkOrder.return_order_id == row.id)
+                        .order_by(WorkOrder.received_at.desc())).all()
+    pkg = next((w for w in orders if (w.work_package_code or "") != ""), None)
+    wo = pkg or (orders[0] if orders else None)
+    d.update(work_order_id=wo.id if wo is not None else None, work_package_code=(pkg.work_package_code or "") if pkg is not None else "",
+             per_unit_only=pkg is not None)
     return d
 
 

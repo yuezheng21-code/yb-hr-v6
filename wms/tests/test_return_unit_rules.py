@@ -130,8 +130,11 @@ def set_unit(unit_id, **fields):
 
 
 def do_inspect(u, expect=200, **kw):
+    """The category is required at inspection: units registered without one are inspected as 'other' (an explicit
+    category outside storage / lockable / test), unless the test passes its own."""
     kinds = ["contents"] + (["serial_plate"] if u.get("serial_no") or u.get("imei") else [])
-    return api("POST", f"/api/v2/return-units/{u['id']}/inspect", expect=expect, json={**OPENED, "photo_ids": photos(*kinds), **kw})
+    return api("POST", f"/api/v2/return-units/{u['id']}/inspect", expect=expect,
+               json={**OPENED, "category": u.get("category") or "other", "photo_ids": photos(*kinds), **kw})
 
 
 def ftest(u, **kw):
@@ -221,7 +224,10 @@ def test_storage_devices_need_a_data_judgement_and_only_leave_wiped():
     assert r.status_code == 422 and r.json()["detail"].startswith("先判断有没有存储：选「没有存储」或「待擦除」")
     imei = units("RR-PHONE", "", serials=[{"imei": "356938035643817"}])[0]  # no category, but an IMEI: a mobile device
     r = call("POST", f"/api/v2/return-units/{imei['id']}/inspect", json={**OPENED, "photo_ids": photos("contents", "serial_plate")})
-    assert r.status_code == 422 and "先判断有没有存储" in r.json()["detail"]
+    assert r.status_code == 422 and r.json()["detail"].startswith("先选品类")  # the category is required at inspection
+    r = call("POST", f"/api/v2/return-units/{imei['id']}/inspect", json={**OPENED, "category": "other",
+                                                                        "photo_ids": photos("contents", "serial_plate")})
+    assert r.status_code == 422 and "先判断有没有存储" in r.json()["detail"]  # an IMEI counts as storage whatever the category
     shirt = units("RR-SHIRT", "apparel")[0]
     assert do_inspect(shirt, battery_state="none")["data_state"] == ""  # not a storage category
     # pending wipe: no resale and no third party; back to the client (whose data it is) is allowed and noted

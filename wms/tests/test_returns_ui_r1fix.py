@@ -115,7 +115,7 @@ def test_quick_qc_never_offers_destroy_and_shows_how_the_server_booked_it():
 
 def test_quick_qc_is_not_offered_for_returns_of_a_work_package():
     js = page("/static/pda-returns.js")
-    assert "async function packageOf(" in js and "/api/v2/work-orders?limit=50&q=" in js
+    assert "const perUnitOnly = ret => !!(ret && ret.per_unit_only)" in js  # return_dict.per_unit_only (no work-order search)
     station = block(js, "async function station(")
     i = station.index("${pkg ?")
     assert 'id="ruLegacy"' in station[i:] and "只能逐件处理" in station[i:]
