@@ -240,7 +240,7 @@ def inspect_return(return_id: str, body: InspectIn, user: User = Depends(require
         bad(409, "Receive (or have the client claim) the parcel before inspecting it")
     wo = _package_order(db, row)
     if wo is not None:
-        bad(409, f"这张退货单属于工作包（{wo.work_package_code}），请用逐件处理：快速质检跳过了分级资质、必拍照片和功能测试")
+        bad(409, f"这张退货单属于工作包，请用逐件处理（工作包 {wo.work_package_code}）：快速质检跳过了分级资质、必拍照片和功能测试")
     if body.disposition == "destroy":
         bad(409, "销毁要逐件走客户审批：请用「逐件处理」（每件写原因，由客户审批人批准，判定产品还是废物）")
     if body.disposition == "restock" and body.grade in {"C", "D"}:

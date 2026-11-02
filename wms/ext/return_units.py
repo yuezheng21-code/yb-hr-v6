@@ -96,10 +96,10 @@ from sqlalchemy.orm.attributes import set_committed_value
 import main
 from main import SKU, InventoryLot, Operation, Tenant, User, WarehouseLocation, WorkTask, current_user, db_session, require_roles, utcnow
 from ext import grading as G
-from ext.common import (FEE_CODES, as_dict, bad, charge, get_location, ledger, new_no, price_for, raise_exception, resolve_sku,
-                        stock_in, stock_out_lot)
-from ext.models import (BalanceTxn, Client, FeeEntry, GradeStandard, MediaChunk, Photo, PutawayTask, ReturnLine, ReturnOrder, ReturnUnit,
-                        ReturnUnitEvent, WmsException, WorkOrder)
+from ext.common import (FEE_CODES, as_dict, bad, charge, get_location, ledger, new_no, raise_exception, resolve_sku, stock_in,
+                        stock_out_lot)
+from ext.models import (BalanceTxn, Client, FeeEntry, GradeStandard, MediaChunk, Photo, PriceItem, PutawayTask, ReturnLine, ReturnOrder,
+                        ReturnUnit, ReturnUnitEvent, WmsException, WorkOrder)
 
 router = APIRouter(prefix="/api/v2", tags=["wms return units"])
 
@@ -271,9 +271,21 @@ def work_event(db: Session, user: User, step: str, key: str, *, doc_ref: str, cl
 
 
 def priced_per_return(db: Session, tenant_id: str, client_code: str) -> bool:
-    """The client has a return_unit price: the core steps are included in it (never charged per step on top)."""
-    item = price_for(db, tenant_id, client_code, "return_unit") if client_code else None
-    return bool(item is not None and item.price_minor)
+    """The client is priced per return (return_unit; the core steps are included, never charged per step on top): its own
+    return_unit price decides; a client with its own core per-step prices and no own return_unit price is priced per
+    step; otherwise the warehouse default decides (a default return_unit price → per return)."""
+    if not client_code:
+        return False
+
+    def priced(code: str, codes: tuple[str, ...]) -> bool:
+        return bool(db.scalar(select(PriceItem.id).where(PriceItem.tenant_id == tenant_id, PriceItem.client_code == code,
+                                                         PriceItem.fee_code.in_(codes), PriceItem.active.is_(True),
+                                                         PriceItem.price_minor > 0).limit(1)))
+    if priced(client_code, ("return_unit",)):
+        return True
+    if priced(client_code, tuple(FEES[s] for s in CORE_FEE_STEPS)):
+        return False
+    return priced("", ("return_unit",))
 
 
 def _fee(db: Session, user: User, unit: ReturnUnit, step: str) -> None:
@@ -800,15 +812,19 @@ def parcel_received_at(db: Session, unit: ReturnUnit) -> Optional[datetime]:
         return ret.received_at if ret is not None else None
     if not unit.task_id:
         return None
+    cache = db.info.setdefault("parcel_received_at", {})  # per request: a list of many units of one task asks once
+    if unit.task_id in cache:
+        return cache[unit.task_id]
     task = db.get(WorkTask, unit.task_id)
-    if task is None:
-        return None
-    started = db.scalar(select(func.min(Operation.occurred_at)).where(Operation.tenant_id == unit.tenant_id, Operation.action == "task_start",
-                                                                      Operation.doc_ref == task.external_ref))
-    if started is not None:
-        return started
-    return db.scalar(select(func.min(Photo.created_at)).where(Photo.tenant_id == unit.tenant_id, Photo.ref_type == "task",
-                                                              Photo.ref_id == task.id))
+    found = None
+    if task is not None:
+        found = db.scalar(select(func.min(Operation.occurred_at)).where(Operation.tenant_id == unit.tenant_id, Operation.action == "task_start",
+                                                                        Operation.doc_ref == task.external_ref))
+        if found is None:
+            found = db.scalar(select(func.min(Photo.created_at)).where(Photo.tenant_id == unit.tenant_id, Photo.ref_type == "task",
+                                                                       Photo.ref_id == task.id))
+    cache[unit.task_id] = found
+    return found
 
 
 def _done_response(db: Session, unit: ReturnUnit, user: User, **extra) -> dict:
@@ -1901,9 +1917,11 @@ def export_trail(client_code: str = "", return_id: str = "", task_id: str = "", 
     writer = csv.writer(buf)
     writer.writerow(TRAIL_COLUMNS)
     by_id = {u.id: u for u in units}
-    events = db.scalars(select(ReturnUnitEvent).where(ReturnUnitEvent.tenant_id == user.tenant_id,
-                                                      ReturnUnitEvent.unit_id.in_(list(by_id) or [""]))
-                        .order_by(ReturnUnitEvent.created_at, ReturnUnitEvent.id)).all() if units else []
+    ids, events = list(by_id), []
+    for i in range(0, len(ids), 500):  # bounded IN lists (SQLite / PostgreSQL parameter limits)
+        events += db.scalars(select(ReturnUnitEvent).where(ReturnUnitEvent.tenant_id == user.tenant_id,
+                                                           ReturnUnitEvent.unit_id.in_(ids[i:i + 500]))
+                             .order_by(ReturnUnitEvent.created_at, ReturnUnitEvent.id)).all()
     parcel: dict[str, Optional[datetime]] = {}
     order = {u.id: i for i, u in enumerate(units)}
     for e in sorted(events, key=lambda e: order.get(e.unit_id, 0)):

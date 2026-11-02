@@ -38,6 +38,47 @@
   const minutesSince = t0 => Math.min(600, Math.round((Date.now() - t0) / 6000) / 10);
   function setBack(fn) { const b = $('#back'); if (b) b.onclick = () => { b.onclick = () => home(); (fn || home)(); }; }
 
+  /* Lock and data: never preset (a new unit's lock is 'unknown' = 未查). These mirror ext/grading.has_storage and
+     lock_check_needed of the unit's standard so the PDA asks before the server refuses; the server checks again. */
+  const realLock = s => (s && s !== 'unknown' ? s : '');
+  const lockChoices = () => Object.fromEntries(Object.entries(META.lock_states).filter(([k]) => k !== 'unknown'));
+  const imeiOf = (u, serial) => u.imei || (IMEI.test(String(serial || '').replace(/\s/g, '')) ? String(serial).replace(/\s/g, '') : '');
+  const hasStorage = (std, category, imei) => !!imei || (std.content.storage_categories || []).includes(category || '');
+  const lockNeeded = (std, category, imei, use) => !(use === 'sealed' && std.content.lock_check_skip_sealed !== false)
+    && (!!imei || (std.content.lockable_categories || []).includes(category || ''));
+  // inspect: no_storage / pending_wipe, and sealed_no_data only for a sealed unit; a storage device gets no '' choice
+  // stored = the unit's data state: wiped / media_destroyed (recorded with a certificate in the test step) is kept ('' = 不改)
+  const KEEP_DATA = ['wiped', 'media_destroyed'];
+  function dataOptions(use, storage, value, stored) {
+    const keys = ['no_storage', 'pending_wipe', ...(use === 'sealed' ? ['sealed_no_data'] : [])];
+    const v = keys.includes(value) ? value : '';
+    const empty = KEEP_DATA.includes(stored) ? `<option value="" ${v ? '' : 'selected'}>不改（现在：${esc(META.data_states[stored])}）</option>`
+      : storage ? `<option value="" disabled ${v ? '' : 'selected'}>请选（有存储的设备必选）</option>` : `<option value="" ${v ? '' : 'selected'}>不适用（没有存储功能）</option>`;
+    return empty + keys.map(k => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(META.data_states[k] || k)}</option>`).join('');
+  }
+
+  /* A unit step: the server's reason stays on screen (#ruErr) after the toast; a warning of a successful step is shown once on
+     the unit page (FLASH); 「刚被另一个操作改过」 (the same unit changed at the same time, e.g. submitted twice) reloads the
+     unit instead of retrying blindly. */
+  let FLASH = null;
+  const RACE = /刚被另一个操作改过/;
+  const errBox = '<div id="ruErr" class="ru-err hide"></div>';
+  async function stepRun(u, fn, okMsg) {
+    try {
+      const r = await fn();
+      toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, true); beep(true);
+      if (r && r.warning) FLASH = {id: u.id, text: r.warning};
+      return r;
+    } catch (e) {
+      const msg = e.message || String(e), race = RACE.test(msg);
+      toast(race ? msg + '：已重新读取这一件，请核对后再提交' : msg, false); beep(false);
+      const box = $('#ruErr');
+      if (box) { box.textContent = '⚠ ' + msg; box.classList.remove('hide'); box.scrollIntoView({block: 'nearest'}); }
+      if (race) setTimeout(() => unitView(u.id), 900);
+      return undefined;
+    }
+  }
+
   function css() {
     if ($('#ruCss')) return;
     const s = document.createElement('style'); s.id = 'ruCss';
@@ -56,7 +97,12 @@
 .ru-g{display:block;width:100%;text-align:left;margin-bottom:8px;padding:12px}.ru-g small{display:block;font-weight:500;color:var(--muted);margin-top:2px}.ru-g.on{border:2px solid #1c2430;background:#f3f1ec}
 .ru-d{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;margin-bottom:6px;padding:12px}.ru-d.on{border:2px solid #1c2430;background:#f3f1ec}.ru-d.def{border-style:dashed}
 .list .it.bat{border:2px solid #b4432f;background:#fdf0ed}.ru-red{width:100%;margin-top:8px;background:#fff;color:#b4432f;border:2px solid #b4432f}
-.ru-kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:13px}.ru-kv span{color:var(--muted)}`;
+.ru-kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:13px}.ru-kv span{color:var(--muted)}
+.ru-err{border:2px solid #b4432f;background:#fdf0ed;color:#7a2a1c;border-radius:8px;padding:10px 12px;margin:8px 0;font-size:14px;line-height:1.5;font-weight:600}
+.ru-warn{border:2px solid #b7791f;background:#fdf6e7;color:#6b4a0f;border-radius:8px;padding:10px 12px;margin:0 0 10px;font-size:14px;line-height:1.5}
+.ru-info{border:1px solid #9fb3c8;background:#f1f5f9;border-radius:8px;padding:10px 12px;margin:0 0 10px;font-size:14px;line-height:1.55}
+.ru-d[disabled]{opacity:.55;border-style:dotted}.ru-d .ru-dl{flex:1}.ru-d small{display:block;font-size:12px;color:#b4432f;font-weight:500;margin-top:2px}
+.ru-need{font-size:12px;color:#b4432f;font-weight:600;margin-top:4px}`;
     document.head.appendChild(s);
   }
 
@@ -212,6 +258,16 @@
     if (!t) throw new Error('作业任务不存在或已派给别人');
     return {no: t.external_ref, client: t.client_code, status: t.status, raw: t};
   }
+  /* The work package of a return released from a work order ('' = an ordinary return): such returns are per unit only,
+     the quick QC (SKU + quantity) is refused by the server and not offered here. */
+  async function packageOf(ret, units) {
+    const u = (units || []).find(x => x.work_package_code);
+    if (u) return u.work_package_code;
+    const q = String(ret.rma_no || '').replace(/-V\d+$/i, '');
+    const rows = q ? await get('/api/v2/work-orders?limit=50&q=' + enc(q)).catch(() => []) : [];
+    const wo = rows.find(w => w.return_order_id === ret.id && w.work_package_code);
+    return wo ? wo.work_package_code : '';
+  }
   async function station(p) {
     css(); ctx = p;
     const key = p.kind === 'return' ? 'return_id' : 'task_id';
@@ -227,6 +283,7 @@
     const lines = modeA ? (parent.raw.lines || []).filter(l => l.sku) : [];
     if (modeA && !last.sku && lines.length === 1) last.sku = lines[0].sku;
     const live = units.filter(u => u.status !== 'cancelled'), open = live.filter(u => OPEN.includes(u.status)).length;
+    const pkg = modeA && ['received', 'inspected'].includes(parent.status) ? await packageOf(parent.raw, units) : '';
     screen((modeA ? '退货 ' : '任务 ') + parent.no, `<div class="ru-head"><b>${esc(parent.no)}</b> ${pill(modeA ? '模式 A · 我方库存' : '模式 B · 仓库方库存', modeA ? 'info' : 'warn')}
       <div class="muted">货主 ${esc(parent.client || '—')} · 已登记 ${live.length} 件 · 未处理完 ${open} 件${modeA && lines.length ? ' · 预报 ' + esc(lines.map(l => l.sku + '×' + l.expected_qty).join('，')) : ''}</div>
       ${modeA ? '' : '<div class="muted">仓库方的货：这里只记结果，不动库存，WMS 不收费。</div>'}</div>`
@@ -244,7 +301,8 @@
         <div class="bar" style="margin:6px 0 0"><input id="ruQty" type="number" inputmode="numeric" min="1" max="500" placeholder="没有序列号：件数" style="flex:1" ${missing ? 'disabled' : ''}><button id="ruQtyGo" ${missing ? 'disabled' : ''}>按数量登记</button></div></div>`)
       + `<h3>本单的件（${live.length}）</h3><div class="list">${live.map(unitRow).join('') || '<div class="empty">还没有登记</div>'}</div>
       ${modeA && ['received', 'inspected'].includes(parent.status) ? `<button class="${sum && sum.can_complete ? 'primary ' : ''}big" id="ruDone">退货单完成</button>
-        <button class="big" id="ruLegacy">按 SKU 快速质检（不逐件，旧流程）</button>` : ''}
+        ${pkg ? `<p class="muted">这张退货单属于工作包 ${esc(pkg)}：只能逐件处理（快速质检会跳过分级资质、必拍照片和功能测试）。</p>`
+          : '<button class="big" id="ruLegacy">按 SKU 快速质检（不逐件，旧流程；不能销毁）</button>'}` : ''}
       ${!modeA && sum && sum.can_complete ? '<p class="muted">这一单的件都处理完了：去「ERP 作业指令」完成任务。</p>' : ''}`);
     W.guideBind($('#root'));
     setBack(P.start);
@@ -299,10 +357,10 @@
   }
   function unitGuide(u, req, stage) {
     const at = FLOW.findIndex(([k]) => k === stage), bat = u.status === 'battery_quarantine';
-    const help = {received: '扫序列号 / IMEI 登记，每件一条记录。', inspect: '开箱，记使用状态、配件、锁、电池；拍这一步要求的照片。电池损坏或鼓包：马上停。',
-      test: '只做脚本化功能测试（R05a）：通过 / NTF / 不通过 + 模块级故障代码。不拆机、不做电子故障诊断、不做元件级维修。',
+    const help = {received: '扫序列号 / IMEI 登记，每件一条记录。', inspect: '开箱，记使用状态、配件、锁、数据（有没有存储）、电池；拍这一步要求的照片。锁和数据不预填，查过才选。电池损坏或鼓包：马上停。',
+      test: '只做脚本化功能测试（R05a）：通过 / NTF / 不通过 + 模块级故障代码。不拆机、不做电子故障诊断、不做元件级维修。擦除后在这里录证书号。',
       grade: `按这件适用的等级标准（第 ${u.grade_standard_version} 版）选等级。功能测试不通过的不能给 A / B；拿不准给低一级。`,
-      disposition: '按等级选处置。销毁、拆件（和标准里列的回收、捐赠）要客户审批，系统不会自动批准。维修只换模块。',
+      disposition: '按等级选处置。只有未开封的能回原 SKU 当新品上架；开封、用过、翻新的可卖件走「B 品」（按渠道冻结存放）。有锁、没查锁、数据没清的不能卖、捐或交第三方。销毁、拆件（和标准里列的回收、捐赠）要客户审批，系统不会自动批准。维修只换模块。',
       done: 'SOP 检查项逐项打勾后完成；换标、重新包装、放行按处置做。'};
     return W.guide({title: '这一件的步骤', page: 'PDA · 退货逐件', note: bat ? '锂电隔离：流程已停' : '',
       steps: FLOW.map(([k, label], i) => ({label: k === 'test' && !req.test_required && u.function_result === 'untested' ? label + '（不用测）' : label,
@@ -324,9 +382,11 @@
     const back = `<button class="big" id="ruBack">返回本单</button>`;
     const redBtn = OPEN.includes(u.status) && u.status !== 'battery_quarantine' ? '<button class="ru-red big" id="ruBat">⚠ 发现电池鼓包 / 损坏：马上停</button>' : '';
     if (u.status === 'battery_quarantine') return batteryView(u, req, std, sop, head);
-    const body = stage === 'inspect' ? inspectForm(u, std) : stage === 'test' ? testForm(u, opt && opt.why ? Object.assign({}, req, {test_reason: opt.why}) : req) : stage === 'grade' ? gradeForm(u, req, std)
-      : stage === 'disposition' ? dispositionForm(u, req, sop) : doneView(u, req, sop);
-    screen('单件 ' + u.unit_no, head + unitGuide(u, req, stage) + sopPanel(u, sop) + body.html + redBtn + back);
+    const body = stage === 'inspect' ? inspectForm(u, std) : stage === 'test' ? testForm(u, opt && opt.why ? Object.assign({}, req, {test_reason: opt.why}) : req, std) : stage === 'grade' ? gradeForm(u, req, std)
+      : stage === 'disposition' ? dispositionForm(u, req, sop, std) : doneView(u, req, sop);
+    const flash = FLASH && FLASH.id === u.id ? `<div class="ru-warn" id="ruFlash">⚠ ${esc(FLASH.text)}</div>` : '';
+    FLASH = null;
+    screen('单件 ' + u.unit_no, head + flash + unitGuide(u, req, stage) + sopPanel(u, sop) + body.html + redBtn + back);
     W.guideBind($('#root'));
     bindSop(u, sop, body.onSop);
     body.bind();
@@ -355,18 +415,24 @@
   }
 
   function inspectForm(u, std) {
-    const F = {use_state: u.use_state || '', accessories_complete: u.accessories_complete, lock_state: u.lock_state || 'none',
+    const F = {use_state: u.use_state || '', accessories_complete: u.accessories_complete, lock_state: realLock(u.lock_state),
       battery_state: ['ok', 'none'].includes(u.battery_state) ? u.battery_state : '', has_defect: !!u.has_defect, serial: u.serial_no || u.imei || ''};
     const pb = photoBox('ruInspPh', inspectKinds(std, F, u.declared_value_minor), haveKinds(u));
     const ch = s => (std.content.channels[s] || {}).label || '';
+    const category = () => ($('#ruCat2') && $('#ruCat2').value) || u.category || '';
+    const storage = () => hasStorage(std, category(), imeiOf(u, F.serial));
+    const needLock = () => lockNeeded(std, category(), imeiOf(u, F.serial), F.use_state);
+    const lockHint = () => (needLock() ? '必选：查激活锁 / FRP / MDM / 黑名单，没有锁选「无锁」。没查的不能卖、清货或捐' : '这个品类按标准不用查锁；查了可以记');
+    const dataHint = () => (storage() ? '必选：有存储的设备，先判断有没有存储。有个人数据可能的选「待擦除」' + (F.use_state === 'sealed' ? '；未开封、没开过机的选「未开封」' : '')
+      : '这个品类按标准没有存储，可以不选');
     const html = u.status === 'received' ? `<div class="step cur"><div class="hint">开始初检<small>点了开始才计初检时间；做之前先看上面的 SOP 步骤</small></div><button class="primary big" id="ruStart">开始初检</button></div>` : `
       <div class="step"><div class="hint">扫序列号 / IMEI<small>没有的留空；和登记时一样的不用再扫</small></div><input id="ruSer" value="${esc(F.serial)}" autocomplete="off"></div>
       <div class="step"><div class="hint">使用状态<small>决定销售渠道：只有未开封的能当新品卖</small></div>${seg('use_state', META.use_states, F.use_state)}<div class="muted" id="ruCh">${esc(F.use_state ? '渠道：' + ch(F.use_state) : '')}</div></div>
       <div class="step"><div class="hint">配件齐全？</div>${seg('accessories_complete', {true: '齐全', false: '不全'}, F.accessories_complete)}</div>
       <div class="step"><div class="hint">电池</div>${seg('battery_state', META.battery_states, F.battery_state, ['damaged', 'swollen'])}
         <label style="margin-top:8px">电池健康度 %（看得到才填）<input id="ruHealth" type="number" inputmode="numeric" min="0" max="100" value="${esc(u.battery_health_pct ?? '')}"></label></div>
-      <div class="step"><div class="hint">锁 / 数据</div><div class="row"><label>锁状态<select id="ruLock">${opts(META.lock_states, F.lock_state)}</select></label>
-        <label>数据<select id="ruData">${opts({no_storage: META.data_states.no_storage, pending_wipe: META.data_states.pending_wipe}, ['no_storage', 'pending_wipe'].includes(u.data_state) ? u.data_state : '', '不适用 / 没查')}</select></label></div>
+      <div class="step"><div class="hint">锁 / 数据<small>不预填：查过才选</small></div><div class="row"><label>锁状态<select id="ruLock"><option value="">请选（查过才选）</option>${opts(lockChoices(), F.lock_state)}</select><div class="ru-need" id="ruLockNeed"></div></label>
+        <label>数据<select id="ruData"></select><div class="ru-need" id="ruDataNeed"></div></label></div>
         <p class="muted" style="margin:0">不打开、不浏览设备里的内容，只看有没有存储。有个人数据可能的选「待擦除」。</p></div>
       <div class="step"><div class="hint">缺陷 / 保修</div><label class="chk"><input type="checkbox" id="ruDefect" ${F.has_defect ? 'checked' : ''}> 有可见缺陷（要拍缺陷照）</label>
         <label class="chk"><input type="checkbox" id="ruWarr" ${u.warranty_repair ? 'checked' : ''}> 保修期内维修件</label>
@@ -375,57 +441,74 @@
         <label>平台预处置码（可空）<input id="ruPdc" value="${esc(u.platform_disposition_code || '')}"></label></div>
       <div class="step"><div class="hint">照片<small>服务端按等级标准检查，缺哪张会写出来</small></div>${pb.html()}</div>
       <label>备注（不写买家姓名、地址）<input id="ruNotes"></label>
-      <button class="primary big" id="ruGo">提交初检</button>`;
+      ${errBox}<button class="primary big" id="ruGo">提交初检</button>`;
     return {html, bind() {
-      if ($('#ruStart')) { $('#ruStart').onclick = async () => { if (await run(() => post(`/api/v2/return-units/${enc(u.id)}/start`, {}), '开始初检')) unitView(u.id); }; return; }
+      if ($('#ruStart')) { $('#ruStart').onclick = async () => { if (await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/start`, {}), '开始初检')) unitView(u.id); }; return; }
       pb.bind();
-      const refresh = () => pb.setKinds(inspectKinds(std, F, u.declared_value_minor));
+      // the data choices follow the use state (sealed_no_data only for sealed) and the category / IMEI (storage device: must choose)
+      const needs = () => {
+        const cur = $('#ruData').value;
+        $('#ruData').innerHTML = dataOptions(F.use_state, storage(), cur || (u.data_state || ''), u.data_state);
+        $('#ruDataNeed').textContent = dataHint(); $('#ruLockNeed').textContent = lockHint();
+      };
+      needs();
+      const refresh = () => { pb.setKinds(inspectKinds(std, F, u.declared_value_minor)); needs(); };
       bindSeg(F, (name, v) => {
         if (name === 'battery_state' && ['damaged', 'swollen'].includes(v)) return stopNow(u, v);
         if (name === 'use_state') $('#ruCh').textContent = '渠道：' + ch(v);
         refresh();
       });
       $('#ruDefect').onchange = () => { F.has_defect = $('#ruDefect').checked; refresh(); };
-      $('#ruSer').oninput = () => { const had = !!F.serial; F.serial = $('#ruSer').value.trim(); if (had !== !!F.serial) refresh(); };
+      $('#ruSer').oninput = () => { const had = !!F.serial; F.serial = $('#ruSer').value.trim(); if (had !== !!F.serial) refresh(); else needs(); };
+      $('#ruCat2').onchange = needs;
       onEnter('#ruSer', () => {});
       $('#ruWarr').onchange = () => { $('#ruRetDateL').classList.toggle('hide', !$('#ruWarr').checked); };
       $('#ruGo').onclick = async () => {
         if (!F.use_state) return fail(null, '选使用状态');
         if (F.accessories_complete === null || F.accessories_complete === undefined) return fail(null, '选配件齐全还是不全');
         if (!F.battery_state) return fail(null, '选电池状态（没有电池选「没有电池」）');
+        const lock = $('#ruLock').value, data = $('#ruData').value;
+        if (needLock() && !lock) return fail($('#ruLock'), '先查锁（激活锁 / FRP / MDM / 黑名单）：选查到的锁状态，没有锁选「无锁」');
+        if (storage() && !data && !KEEP_DATA.includes(u.data_state)) return fail($('#ruData'), '先判断有没有存储：选「没有存储」或「待擦除」');
+        if (data === 'sealed_no_data' && F.use_state !== 'sealed') return fail($('#ruData'), '「未开封，没有个人数据」只能用于未开封的件：请选「没有存储」或「待擦除」');
         if (pb.missing().length) return fail(null, '还差照片：' + pb.missing().map(kindLabel).join('、'));
-        const body = {use_state: F.use_state, accessories_complete: F.accessories_complete, lock_state: $('#ruLock').value, battery_state: F.battery_state,
-          battery_health_pct: $('#ruHealth').value === '' ? null : Number($('#ruHealth').value), data_state: $('#ruData').value, has_defect: F.has_defect,
+        const body = {use_state: F.use_state, accessories_complete: F.accessories_complete, battery_state: F.battery_state,
+          battery_health_pct: $('#ruHealth').value === '' ? null : Number($('#ruHealth').value), data_state: data, has_defect: F.has_defect,
           warranty_repair: $('#ruWarr').checked, return_to_consumer_date: $('#ruWarr').checked && $('#ruRetDate').value ? $('#ruRetDate').value : null,
           platform_disposition_code: $('#ruPdc').value.trim(), photo_ids: pb.ids(), notes: $('#ruNotes').value.trim()};
+        if (lock) body.lock_state = lock;  // left out = the unit keeps its lock state (a new unit: 未查); never assumed 「无锁」
         if ($('#ruCat2').value) body.category = $('#ruCat2').value;
         if ($('#ruReason2').value) body.return_reason = $('#ruReason2').value;
         const ser = $('#ruSer').value.replace(/\s/g, '') ? $('#ruSer').value.trim() : '';
         if (ser && ser !== (u.serial_no || u.imei || '')) { if (IMEI.test(ser.replace(/\s/g, ''))) body.imei = ser.replace(/\s/g, ''); else body.serial_no = ser; }
-        const r = await run(() => post(`/api/v2/return-units/${enc(u.id)}/inspect`, body), x => x.stopped ? '已停止：锂电隔离' : '初检已记' + (x.test_required ? '；要做功能测试：' + x.test_reason : '；' + (x.test_reason || '')));
+        const r = await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/inspect`, body), x => x.stopped ? '已停止：锂电隔离' : '初检已记' + (x.test_required ? '；要做功能测试：' + x.test_reason : '；' + (x.test_reason || '')));
         if (r) unitView(u.id);
       };
     }};
   }
 
-  function testForm(u, req) {
+  function testForm(u, req, std) {
     const F = {function_result: '', battery_state: ''};
     const t0 = Date.now();
     const pb = photoBox('ruTestPh', req.photos.test.map(p => p.kind), haveKinds(u));
+    const lockOpen = !realLock(u.lock_state) && lockNeeded(std, u.category, u.imei, u.use_state);
+    const dataKeys = Object.keys(META.data_states).filter(k => k !== 'sealed_no_data' || u.use_state === 'sealed');
     const html = `<div class="step"><div class="hint">功能测试（R05a）<small>${esc(req.test_reason || '')}</small></div>
       <p class="muted" style="margin:0 0 8px">只跑测试软件 / 测试脚本，看结果。不拆机，不做电子故障诊断（R05b），不做元件级维修。测不出原因的记模块级故障代码。</p>
       ${seg('function_result', {pass: '通过', ntf: 'NTF 未发现故障', fail: '不通过'}, '')}
       <label id="ruFaultL" class="hide" style="margin-top:8px">故障代码（模块级，例如 SCREEN、BATTERY、PORT、CAMERA）<input id="ruFault"></label></div>
-      <div class="step"><div class="hint">锁 / 序列号</div><div class="row"><label>锁状态<select id="ruLock">${opts(META.lock_states, u.lock_state || 'none')}</select></label>
+      <div class="step"><div class="hint">锁 / 序列号</div><div class="row"><label>锁状态<select id="ruLock"><option value="">不改（现在：${esc(u.lock_state_label || '未查')}）</option>${opts(lockChoices(), '')}</select>
+        ${lockOpen ? '<div class="ru-need">还没查锁：开机后在这里记（没查的不能卖、清货或捐）</div>' : ''}</label>
         <label>设备里读出的序列号 / IMEI<select id="ruMatch"><option value="">没核对</option><option value="true">和外壳 / 包装一致</option><option value="false">不一致（报异常）</option></select></label></div></div>
       <div class="step"><div class="hint">电池</div>${seg('battery_state', META.battery_states, '', ['damaged', 'swollen'])}
         <label style="margin-top:8px">电池健康度 %<input id="ruHealth" type="number" inputmode="numeric" min="0" max="100" value="${esc(u.battery_health_pct ?? '')}"></label></div>
-      <div class="step"><div class="hint">数据</div><div class="row"><label>数据状态<select id="ruData">${opts(META.data_states, '', '不改')}</select></label>
+      <div class="step"><div class="hint">数据</div><div class="row"><label>数据状态<select id="ruData"><option value="">不改（现在：${esc(u.data_state_label || '未判断')}）</option>${dataKeys.map(k => `<option value="${k}">${esc(META.data_states[k])}</option>`).join('')}</select>
+        ${req.data_problem ? `<div class="ru-need">${esc(req.data_problem)}</div>` : ''}</label>
         <label>擦除证书号（已擦除 / 存储已销毁必填）<input id="ruCert"></label></div></div>
       <label>测试工具 / 软件和版本<input id="ruTool"></label>
       <div class="step"><div class="hint">照片</div>${pb.html()}</div>
       <label>备注<input id="ruNotes"></label>
-      <button class="primary big" id="ruGo">提交测试结果</button>`;
+      ${errBox}<button class="primary big" id="ruGo">提交测试结果</button>`;
     return {html, bind() {
       pb.bind();
       bindSeg(F, (name, v) => {
@@ -435,14 +518,16 @@
       $('#ruGo').onclick = async () => {
         if (!F.function_result) return fail(null, '选测试结果');
         if (F.function_result === 'fail' && !$('#ruFault').value.trim()) return fail($('#ruFault'), '不通过要写故障代码');
+        if (['wiped', 'media_destroyed'].includes($('#ruData').value) && !$('#ruCert').value.trim()) return fail($('#ruCert'), '已擦除 / 存储已销毁要填证书号（逐台证书）');
         if (pb.missing().length) return fail(null, '还差照片：' + pb.missing().map(kindLabel).join('、'));
-        const body = {function_result: F.function_result, fault_code: $('#ruFault').value.trim(), lock_state: $('#ruLock').value,
+        const body = {function_result: F.function_result, fault_code: $('#ruFault').value.trim(),
           battery_health_pct: $('#ruHealth').value === '' ? null : Number($('#ruHealth').value), test_tool: $('#ruTool').value.trim(),
           photo_ids: pb.ids(), minutes: minutesSince(t0), notes: $('#ruNotes').value.trim()};
+        if ($('#ruLock').value) body.lock_state = $('#ruLock').value;  // '' = keep the recorded lock state
         if (F.battery_state) body.battery_state = F.battery_state;
         if ($('#ruData').value) { body.data_state = $('#ruData').value; body.data_certificate_ref = $('#ruCert').value.trim(); }
         if ($('#ruMatch').value) body.serial_match = $('#ruMatch').value === 'true';
-        const r = await run(() => post(`/api/v2/return-units/${enc(u.id)}/test`, body), x => x.stopped ? '已停止：锂电隔离' : '测试结果已记' + (x.regrade_needed ? '，要重新分级' : ''));
+        const r = await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/test`, body), x => x.stopped ? '已停止：锂电隔离' : '测试结果已记' + (x.regrade_needed ? '，要重新分级' : '') + (x.warning ? '（有提示，见页面上方）' : ''));
         if (r) unitView(u.id);
       };
     }};
@@ -457,49 +542,79 @@
     const html = `<div class="step"><div class="hint">分级<small>${esc(META.use_states[u.use_state] || '')} · 功能 ${esc(u.function_result_label || '')} · ${esc(u.lock_state_label || '')}</small></div>
       ${std.content.grades.map(g => { const off = fails && g.function_ok_required; return `<button type="button" class="ru-g" data-grade="${esc(g.code)}" ${off ? 'disabled' : ''}><b>${esc(g.name)}</b>
         <small>外观：${esc(g.appearance || '—')} · 功能：${esc(g.function || '—')} · 包装：${esc(g.packaging || '—')}${off ? ' · 测试不通过，不能评这一级' : ''}</small></button>`; }).join('')}
-      <p class="muted" style="margin:4px 0 0">渠道看使用状态，不看字母：${esc((std.content.channels[u.use_state] || {}).label || '先初检')}</p></div>
+      <p class="muted" style="margin:4px 0 0">渠道看使用状态，不看字母：${esc((std.content.channels[u.use_state] || {}).label || '先初检')}</p>
+      ${u.use_state && u.use_state !== 'sealed' ? `<p class="muted" style="margin:4px 0 0">「${esc(META.use_states[u.use_state] || u.use_state)}」的件评了 A / B 也不回原 SKU 当新品：处置时可卖的走「B 品」（按渠道冻结存放）。</p>` : ''}</div>
       ${req.photos.grade.length ? `<div class="step"><div class="hint">照片</div>${pb.html()}</div>` : ''}
       <label>备注<input id="ruNotes"></label>
-      <button class="primary big" id="ruGo">提交等级</button>${testLink}`;
+      ${errBox}<button class="primary big" id="ruGo">提交等级</button>${testLink}`;
     return {html, bind() {
       if (req.photos.grade.length) pb.bind();
       $$('#root [data-grade]').forEach(b => b.onclick = () => { F.grade = b.dataset.grade; $$('#root [data-grade]').forEach(x => x.classList.toggle('on', x === b)); });
       $('#ruGo').onclick = async () => {
         if (!F.grade) return fail(null, '选一个等级');
         if (pb.missing().length) return fail(null, '还差照片：' + pb.missing().map(kindLabel).join('、'));
-        const r = await run(() => post(`/api/v2/return-units/${enc(u.id)}/grade`, {grade: F.grade, photo_ids: pb.ids(), minutes: minutesSince(t0), notes: $('#ruNotes').value.trim()}), x => '等级已记：' + x.grade_label);
+        const r = await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/grade`, {grade: F.grade, photo_ids: pb.ids(), minutes: minutesSince(t0), notes: $('#ruNotes').value.trim()}),
+          x => '等级已记：' + x.grade_label + (x.default_disposition ? '；默认处置：' + (META.dispositions[x.default_disposition] || x.default_disposition) : ''));
         if (r) unitView(u.id);
       };
       if ($('#ruOptTest')) $('#ruOptTest').onclick = () => unitView(u.id, {stage: 'test', why: '标准不要求，另外多测一次'});
     }};
   }
 
-  function dispositionForm(u, req, sop) {
+  /* restock vs b_stock (UWG): only a sealed unit whose standard maps sealed to the 'new' channel goes back into the original
+     SKU's sellable stock; a sellable opened / used / refurbished unit is B-stock, held apart under its channel */
+  function channelNote(u, std) {
+    const ch = std.content.channels[u.use_state] || {};
+    if (u.use_state === 'sealed') {
+      return ch.channel === 'new' ? '未开封：可卖的等级可以「重新上架（原 SKU 可售）」，包装要处理的选「换标重包后上架」。'
+        : `按等级标准未开封的走「${ch.label || ch.channel}」渠道，不是新品渠道：可卖的选「B 品」。`;
+    }
+    return `「${META.use_states[u.use_state] || '未初检'}」的不能回原 SKU 当新品上架（UWG：开封、用过、翻新的不是新货）。可卖的选「B 品（开封品 / 二手渠道）」：`
+      + `按渠道「${ch.label || ch.channel || 'B 品'}」单独冻结存放，不进原 SKU 的可售库存，正常出库不会拣到。`;
+  }
+  function dispositionForm(u, req, sop, std) {
     const F = {disposition: ''};
-    const rejected = u.disposition_status === 'rejected';
+    const rejected = u.disposition_status === 'rejected', changing = u.status === 'dispositioned';
+    // SOP checks: the tick boxes of the SOP panel; when the panel has none but the server's revision has checks, they are
+    // ticked here. The disposition says sop_checks_confirmed only when every box is ticked (server: 409 otherwise).
+    const panel = checksOf(sop), own = panel.length ? [] : (req.sop_checks || []), ownTicks = new Set();
+    const missing = () => (panel.length ? sopMissing(u, sop) : own.filter((_, i) => !ownTicks.has(i)).length);
+    const confirmed = () => (panel.length + own.length) > 0 && missing() === 0;
+    const lockOpen = req.lock_check_required && !realLock(u.lock_state);
+    const fixable = (lockOpen || req.data_problem) && ['inspected', 'graded'].includes(u.status);
     const html = `${rejected ? `<div class="step" style="border-color:#b7791f"><div class="hint">客户拒绝了「${esc(u.disposition_label)}」<small>${esc(u.approval_reason || '')}：请重新定处置</small></div></div>` : ''}
-      <div class="step"><div class="hint">处置<small>${esc(u.grade_label)}；虚线框 = 标准的默认处置</small></div>
-      ${req.allowed_dispositions.map(d => `<button type="button" class="ru-d ${d.code === req.default_disposition ? 'def' : ''}" data-disp="${esc(d.code)}"><span>${esc(d.label)}</span>${d.approval ? pill('需客户审批', 'warn') : ''}</button>`).join('')}
+      ${changing ? `<div class="ru-warn">改处置：现在是「${esc(u.disposition_label)}」（${esc(u.disposition_status_label || '')}）。新处置不带旧的审批。</div>` : ''}
+      <div class="ru-info" id="ruChNote">${esc(channelNote(u, std))}</div>
+      ${lockOpen || req.data_problem ? `<div class="ru-warn">${lockOpen ? '还没查锁（激活锁 / FRP / MDM / 黑名单）：不能卖、清货或捐。' : ''}${esc(req.data_problem || '')}
+        ${fixable ? '<button class="big" id="ruFix">去功能测试补记锁 / 数据（之后要重新分级）</button>' : ''}</div>` : ''}
+      <div class="step"><div class="hint">处置<small>${esc(u.grade_label)}；虚线框 = 这件的默认处置（按使用状态）</small></div>
+      ${req.allowed_dispositions.map(d => `<button type="button" class="ru-d ${d.code === req.default_disposition ? 'def' : ''}" data-disp="${esc(d.code)}" ${d.blocked ? 'disabled' : ''}>
+        <div class="ru-dl">${esc(d.label)}${d.blocked ? `<small>不能选：${esc(d.blocked)}</small>` : ''}</div>${d.approval ? pill('需客户审批', 'warn') : ''}</button>`).join('')}
       <label style="margin-top:8px">原因（销毁至少 5 个字；要审批的写清楚为什么）<input id="ruReason"></label></div>
       <div id="ruSopGate"></div>
       <label>备注<input id="ruNotes"></label>
-      <button class="primary big" id="ruGo">定处置，完成这一件</button>`;
+      ${errBox}<button class="primary big" id="ruGo">定处置，完成这一件</button>`;
     const gate = () => {
-      const n = sopMissing(u, sop), el = $('#ruSopGate'), go = $('#ruGo'); if (!el || !go) return;
-      el.innerHTML = n ? `<div class="step" style="border-color:#b4432f"><div class="hint" style="font-size:16px">SOP 还有 ${n} 项检查没打勾<small>打开上面的「SOP 步骤」，做完逐项打勾，才能完成</small></div></div>` : '';
+      const n = missing(), el = $('#ruSopGate'), go = $('#ruGo'); if (!el || !go) return;
+      el.innerHTML = (own.length ? `<div class="step"><div class="hint" style="font-size:16px">SOP 检查项（已勾 ${own.length - n}/${own.length}）<small>这件的 SOP 修订要求逐项检查后打勾</small></div>
+          ${own.map((c, i) => `<label class="chk"><input type="checkbox" data-own="${i}" ${ownTicks.has(i) ? 'checked' : ''}> ${esc(c)}</label>`).join('')}</div>` : '')
+        + (n ? `<div class="step" style="border-color:#b4432f"><div class="hint" style="font-size:16px">SOP 还有 ${n} 项检查没打勾<small>${panel.length ? '打开上面的「SOP 步骤」，做完逐项打勾，才能完成' : '在上面逐项打勾，才能完成'}</small></div></div>` : '');
+      $$('#ruSopGate [data-own]').forEach(cb => cb.onchange = () => { if (cb.checked) ownTicks.add(Number(cb.dataset.own)); else ownTicks.delete(Number(cb.dataset.own)); gate(); });
       go.disabled = n > 0;
     };
     return {html, onSop: gate, bind() {
       gate();
-      $$('#root [data-disp]').forEach(b => b.onclick = () => { F.disposition = b.dataset.disp; $$('#root [data-disp]').forEach(x => x.classList.toggle('on', x === b)); });
+      $$('#root [data-disp]').forEach(b => b.onclick = () => { if (b.disabled) return; F.disposition = b.dataset.disp; $$('#root [data-disp]').forEach(x => x.classList.toggle('on', x === b)); });
+      if ($('#ruFix')) $('#ruFix').onclick = () => unitView(u.id, {stage: 'test', why: '补记锁 / 数据（擦除的录证书号）；之后重新分级'});
       $('#ruGo').onclick = async () => {
-        if (sopMissing(u, sop)) return fail(null, 'SOP 检查项还没全部打勾');
+        if (missing()) return fail(null, 'SOP 检查项还没全部打勾');
         if (!F.disposition) return fail(null, '选一个处置');
         const reason = $('#ruReason').value.trim();
         if (F.disposition === 'destroy' && reason.length < 5) return fail($('#ruReason'), '销毁必须写原因（至少 5 个字）');
         const notes = [$('#ruNotes').value.trim(), sopNote(u, sop)].filter(Boolean).join('；');
-        const r = await run(() => post(`/api/v2/return-units/${enc(u.id)}/disposition`, {disposition: F.disposition, reason, notes}),
-          x => x.approval_required ? '已定处置，等客户审批' : x.status === 'awaiting_repair' ? '进维修队列（只换模块）' : '已定处置');
+        const r = await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/disposition`, {disposition: F.disposition, reason, notes, sop_checks_confirmed: confirmed()}),
+          x => x.approval_required ? '已定处置，等客户审批' : x.status === 'awaiting_repair' ? '进维修队列（只换模块）'
+            : x.disposition === 'b_stock' ? '已定处置：B 品，按渠道冻结存放（不进可售库存）' : '已定处置');
         if (r) unitView(u.id);
       };
     }};

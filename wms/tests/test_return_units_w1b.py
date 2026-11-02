@@ -92,6 +92,7 @@ def setup_module():
             db.add(main.SKU(tenant_id=t.id, sku=f"{code}-ITEM", title="item", client_code=code, declared_value_minor=2000))
             for fee, price in PRICES.get(code, {}).items():
                 db.add(PriceItem(tenant_id=t.id, client_code=code, fee_code=fee, price_minor=price))
+        db.add(PriceItem(tenant_id=t.id, client_code="", fee_code="return_unit", price_minor=90))  # warehouse default list
         for code, zone in (("RET-WB", "returns"), ("QUA-WB", "quarantine"), ("STO-WB", "storage")):
             db.add(main.WarehouseLocation(tenant_id=t.id, code=code, zone_type=zone))
         db.add(WebhookSubscription(tenant_id=t.id, client_code="WB-STEP", url="https://erp.example.com/hook", events="*", active=True))
@@ -204,6 +205,21 @@ def test_a_client_priced_per_return_pays_return_unit_once_and_only_the_add_ons_p
     with main.SessionLocal() as db:
         unit_fee = db.scalar(select(FeeEntry).where(FeeEntry.dedupe_key == f"return-unit:{rid}"))
         assert (unit_fee.fee_code, unit_fee.quantity, unit_fee.amount_minor) == ("return_unit", 1, 250) and "含初检" in unit_fee.note
+
+
+def test_a_client_with_its_own_step_prices_is_billed_per_step_even_with_a_default_return_unit_price():
+    rid = new_return("WB-STEP")
+    a, b = units("WB-STEP", n=2, rid=rid)
+    inspect(a)  # return_inspect + return_photo (own prices) although the warehouse default lists return_unit
+    assert fees(a["id"]) == [("return_inspect", 120), ("return_photo", 50)]
+    api("POST", f"/api/v2/return-units/{b['id']}/cancel", json={"reason": "doppelt"})
+    api("POST", f"/api/v2/return-units/{a['id']}/grade", json={"grade": "B"})
+    api("POST", f"/api/v2/return-units/{a['id']}/disposition", json={"disposition": "quarantine"})
+    api("POST", f"/api/v2/return-units/{a['id']}/release", json={})
+    out = api("POST", f"/api/v2/returns/{rid}/complete")
+    assert "1 件不再收退货处理费" in out["billing_note"]
+    with main.SessionLocal() as db:  # the only unit paid per step: no return_unit on top (the cancelled one is not counted)
+        assert db.scalar(select(FeeEntry).where(FeeEntry.dedupe_key == f"return-unit:{rid}")) is None
 
 
 def test_a_unit_charged_a_core_step_is_left_out_of_return_unit_when_the_price_comes_later():

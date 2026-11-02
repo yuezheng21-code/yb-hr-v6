@@ -328,32 +328,40 @@ views.manifest = async () => {
 
 /* ── returns ── */
 views.returns = async () => {
-  const rows = await get('/api/v2/returns');
+  // returns released from a work order of a work package: per unit only (the quick QC skips the step skills, photos and test)
+  const [rows, wos] = await Promise.all([get('/api/v2/returns'), get('/api/v2/work-orders?limit=2000').catch(() => [])]);
+  const pkg = Object.fromEntries(wos.filter(w => w.return_order_id && w.work_package_code).map(w => [w.return_order_id, w.work_package_code]));
   const n = st => rows.filter(r => r.status === st).length, unclaimed = rows.filter(r => !r.client_code || r.status === 'unclaimed').length;
   main().innerHTML = W.guide({title: '退货的流程', page: '退货 / 无主件', jamAt: 10, facts: {预报: n('expected'), 已签收: n('received'), 已质检: n('inspected'), 无主件: unclaimed},
     warnings: unclaimed ? [`${unclaimed} 件无主退件等客户认领（30 天后按仓库规则处理）`] : [],
     steps: [{label: '退货预报', n: n('expected'), state: n('expected') ? 'cur' : 'done', help: '客户在 OMS 建退货预报（原订单、退件运单号、商品）。没有预报的退件签收后成「无主件」。'},
       {label: '签收', state: 'todo', help: '扫退件运单号 / RMA → 「签收」；匹配不到就登记为无主件，等客户认领。'},
       {label: '无主件认领', n: unclaimed, state: unclaimed ? 'bad' : 'done', help: '客户在 OMS 凭完整运单号认领；管理员也可代认领。'},
-      {label: '质检', n: n('received'), state: n('received') ? 'cur' : 'done', help: '每件定等级 A / B / C / D 和处置（上架 / 隔离 / 退回客户 / 销毁），拍照。'},
+      {label: '质检', n: n('received'), state: n('received') ? 'cur' : 'done', help: '按件用「逐件」（工人在 PDA 上）。快速质检只给不属于工作包的退货单：定等级 A / B / C / D 和处置（上架 / 隔离 / 退回客户），开封、用过的上架按 B 品冻结；销毁只能逐件，由客户审批人批准。'},
       {label: '完成', n: n('inspected'), state: n('inspected') ? 'cur' : 'done', help: '「完成」后按处置执行：上架可售的回库存，销毁需要客户书面授权。退货费自动记账。'}]})
   + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">退货 / 无主件</h2><input id="rtCode" placeholder="扫描退件运单号 / RMA"><button id="rtRcv" class="primary">签收</button></div>
   ${table(rows, [['rma_no', 'RMA'], ['client_code', '客户'], ['source', '来源'], ['original_order_ref', '原订单'], ['tracking_no', '退件运单'], [r => badge(r.status, S), '状态'], [r => (r.lines || []).map(l => `${esc(l.sku)} ${l.received_qty}/${l.expected_qty} ${esc(l.grade)} ${esc(l.disposition)}`).join('<br>'), '明细'],
-    [r => (['received', 'inspected', 'completed'].includes(r.status) && r.client_code ? act('逐件', () => RU.openReturn(r)) : '') + (['received', 'inspected'].includes(r.status) ? act('质检', () => inspect(r)) + act('完成', async () => { if (await run(() => post(`/api/v2/returns/${r.id}/complete`), '已完成')) views.returns(); }) : ''), '']])}</div>`;
+    [r => (['received', 'inspected', 'completed'].includes(r.status) && r.client_code ? act('逐件', () => RU.openReturn(r), pkg[r.id] ? 'primary' : '') : '') + (['received', 'inspected'].includes(r.status) ? (pkg[r.id] ? `<span class="muted" title="属于工作包的退货单只能逐件处理">工作包 ${esc(pkg[r.id])}：逐件</span> ` : act('质检', () => inspect(r))) + act('完成', async () => { if (await run(() => post(`/api/v2/returns/${r.id}/complete`), x => x.billing_note ? '已完成。' + x.billing_note : '已完成')) views.returns(); }) : ''), '']])}</div>`;
   const go = async () => { const r = await run(() => post('/api/v2/returns/receive', {code: $('#rtCode').value.trim()}), x => x.matched ? '已签收 ' + x.return.rma_no : '无主件已登记 ' + x.return.rma_no + '（待客户认领）'); if (r) views.returns(); };
   $('#rtRcv').onclick = go; $('#rtCode').onkeydown = e => { if (e.key === 'Enter') go(); };
   W.guideBind(main(), show);
 };
+/* 快速质检（不逐件）：只给不属于工作包的退货单（服务端 409，列表不显示「质检」），从不销毁（逐件走客户审批）；
+   使用状态必选，开封 / 用过 / 翻新的「上架」由服务端按 B 品冻结（booked_as b_stock + warning）。 */
+const QC_BOOKED = {restock: '上架可售（原 SKU）', b_stock: 'B 品：按渠道冻结在隔离位（不进可售库存）', quarantine: '隔离', return_to_client: '退回客户（隔离位）'};
 function inspect(r) {
-  modal(`<h3>质检 ${esc(r.rma_no)}（不逐件，按 SKU + 数量）</h3><p class="muted">要按件记序列号、照片、使用状态和渠道，用「逐件」（工人在 PDA 上做）。</p><div class="row" id="inF"><label>商品<input name="sku"></label><label>数量<input name="quantity" type="number" value="1"></label>
-  <label>使用状态（决定渠道：只有未开封的能当新品卖）<select name="use_state"><option value="">请选择</option><option value="sealed">未开封</option><option value="opened_unused">开封未使用</option><option value="used">已使用</option><option value="refurbished">已翻新</option></select></label>
+  modal(`<h3>质检 ${esc(r.rma_no)}（不逐件，按 SKU + 数量）</h3><p class="muted">要按件记序列号、照片、使用状态和渠道，用「逐件」（工人在 PDA 上做）。销毁不在这里：逐件写原因，由客户审批人批准。</p><div class="row" id="inF"><label>商品<input name="sku"></label><label>数量<input name="quantity" type="number" value="1"></label>
+  <label>使用状态（必选；只有未开封的能回原 SKU 当新品卖）<select name="use_state"><option value="">请选择</option><option value="sealed">未开封</option><option value="opened_unused">开封未使用</option><option value="used">已使用</option><option value="refurbished">已翻新</option></select></label>
   <label>等级<select name="grade"><option value="A">A 完好可售</option><option value="B">B 需重新包装</option><option value="C">C 破损</option><option value="D">D 报废</option></select></label>
-  <label>处置<select name="disposition"><option value="restock">上架可售</option><option value="quarantine">隔离</option><option value="return_to_client">退回客户</option><option value="destroy">销毁</option></select></label><label>照片链接<input name="photos"></label></div><button class="primary" id="inGo">提交</button>`);
+  <label>处置<select name="disposition"><option value="restock">上架（未开封：原 SKU 可售；其他：B 品冻结）</option><option value="quarantine">隔离</option><option value="return_to_client">退回客户</option></select></label><label>照片链接<input name="photos"></label></div>
+  <p class="muted">开封、用过、翻新的选「上架」：不能回原 SKU 当新品卖（UWG），服务端按 B 品冻结在隔离位，正常出库不会拣到。</p><p id="inWarn" class="badge warn hide" style="white-space:normal"></p><button class="primary" id="inGo">提交</button>`);
   $('#inGo').onclick = async () => {
     const b = form('#inF');
     if (!b.use_state) return W.toast('选使用状态（未开封 / 开封未使用 / 已使用 / 已翻新）', false);
-    if (b.use_state !== 'sealed' && b.disposition === 'restock' && !confirm('开封或用过的退货：按原 SKU 上架后只能在开封品 / 二手渠道卖，不能当新品卖。确认上架？')) return;
-    if (await run(() => post(`/api/v2/returns/${r.id}/inspect`, b), '已记录')) { dlg.close(); views.returns(); }
+    const x = await run(() => post(`/api/v2/returns/${r.id}/inspect`, b), y => '已记录：' + (QC_BOOKED[y.booked_as] || y.booked_as || ''));
+    if (!x) return;
+    if (x.warning) { $('#inWarn').textContent = '⚠ ' + x.warning; $('#inWarn').classList.remove('hide'); $('#inGo').textContent = '再记一行'; views.returns(); return; }
+    dlg.close(); views.returns();
   };
 }
 

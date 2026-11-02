@@ -568,7 +568,7 @@ def test_old_inspect_still_works_and_leaves_one_closed_unit_per_piece():
     for who in ("ann", "admin"):
         r = client.post(f"/api/v2/returns/{rel['return_order_id']}/inspect", headers=H[who],
                         json={"sku": "RU-PHONE", "quantity": 1, "grade": "A", "disposition": "quarantine", "use_state": "sealed"})
-        assert r.status_code == 409 and r.json()["detail"].startswith("这张退货单属于工作包") and "请用逐件处理" in r.json()["detail"]
+        assert r.status_code == 409 and r.json()["detail"].startswith("这张退货单属于工作包，请用逐件处理")
     assert api("GET", "/api/v2/return-units", params={"return_id": rel["return_order_id"]}) == []
 
 
