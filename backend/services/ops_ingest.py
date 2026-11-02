@@ -48,11 +48,13 @@ FIELD_ALIASES: dict[str, list[str]] = {
     "warehouse_code": ["warehouse_code", "warehouse", "仓库", "仓库代码", "仓库编码", "Lager"],
     "client": ["client", "customer", "客户", "客户名称", "客户代码", "货主", "Kunde"],
     "ref_no": ["ref_no", "order_no", "单号", "订单号", "出库单号", "入库单号", "波次号", "拣货单号", "柜号",
-               "container_no", "项目号", "Auftrag"],
+               "container_no", "项目号", "Auftrag", "work_reference", "作业引用"],
     "notes": ["notes", "remark", "备注", "Bemerkung"],
-    # one unit of work shared by several events (our WMS: one value-added-service completion step): the
-    # idempotency key, so the same work is never recorded twice
-    "work_ref": ["work_ref", "work_reference", "作业引用"],
+    # one unit of work shared by several events of one person (our WMS: one value-added-service completion step,
+    # vas:{order}:{done after the step}): the idempotency key of an API push, only under this exact field name (see
+    # work_ref_key). Elsewhere — a file column, an alias, a source's field mapping — it is only a reference number:
+    # an order number shared by several workers must never swallow their rows.
+    "work_ref": ["work_ref"],
 }
 
 # Our WMS used to send both stock-flow halves of one value-added service as work events: an out leg (−) and an in
@@ -274,6 +276,16 @@ def normalize_operator_mapping(mapping: Optional[dict[str, Any]]) -> dict[str, s
             raise ValueError(f"operator_mapping contains a case-insensitive duplicate: {raw_alias}")
         normalized[alias] = emp_no
     return normalized
+
+
+def work_ref_key(rec: dict, source: str, header_map: dict[str, str]) -> Optional[str]:
+    """The idempotency key part of a shared work reference, or None: only an API push's own field `work_ref` (not a
+    file, not a field mapped onto it) counts, and the person is part of it — one completion step of one person is
+    recorded once; two people on the same reference are two records."""
+    if source != "api" or header_map.get("work_ref") != "work_ref" or not rec.get("work_ref"):
+        return None
+    person = rec.get("emp_no") or rec.get("operator")
+    return f"work:{rec['work_ref']}:{person}" if person else None
 
 
 def build_external_reference(namespace: str, external_ref: Any, *, max_length: int = 120) -> Optional[str]:
@@ -518,17 +530,27 @@ def ingest_records(
             # File imports from different warehouses often reuse the same WMS line numbers:
             # qualify the key with the row's warehouse so they do not swallow each other.
             namespace = f"{system}:{record_warehouse or '-'}"
-        # a shared work reference is the idempotency key: two events of the same unit of work count once
-        ext = build_external_reference(namespace or system, f"work:{rec['work_ref']}" if rec.get("work_ref") else rec["external_ref"])
-        legacy_ext = f"{system}:{str(rec['external_ref']).strip()}" if namespace and rec["external_ref"] and not rec.get("work_ref") else None
+        # a shared work reference of an API push is the idempotency key: two events of one person's unit of work count
+        # once (work_ref_key); anywhere else the column is only a reference number
+        work_key = work_ref_key(rec, source, header_map)
+        if rec.get("work_ref") and not work_key and not rec["ref_no"]:
+            rec["ref_no"] = rec["work_ref"][:60]
+        ext = build_external_reference(namespace or system, work_key or rec["external_ref"])
+        legacy_ext = f"{system}:{str(rec['external_ref']).strip()}" if namespace and rec["external_ref"] and not work_key else None
+        # the key of an earlier version (work:<ref>, without the person): still a duplicate, for the same person only
+        person = rec["emp_no"] or rec["operator"]
+        earlier_work_ext = build_external_reference(namespace or system, f"work:{rec['work_ref']}") if work_key else None
         if ext:
             # Must match the unique constraint uq_oplog_source_ref (source, external_ref) exactly.
             # Legacy (un-namespaced) keys only count as duplicates for the same warehouse.
             legacy_match = and_(OperationLog.external_ref == legacy_ext,
                                 OperationLog.warehouse_code == record_warehouse) if legacy_ext else false()
+            earlier_work_match = and_(OperationLog.external_ref == earlier_work_ext,
+                                      or_(OperationLog.emp_no == person, OperationLog.operator_ref == person)) \
+                if earlier_work_ext else false()
             duplicate_query = select(OperationLog.id).where(
                 OperationLog.source == source,
-                or_(OperationLog.external_ref == ext, legacy_match),
+                or_(OperationLog.external_ref == ext, legacy_match, earlier_work_match),
             )
             if ext in seen_refs or (legacy_ext and legacy_ext in seen_refs) or db.scalar(duplicate_query):
                 duplicates += 1

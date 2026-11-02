@@ -78,7 +78,7 @@ class IngestPackageSopTests(unittest.TestCase):
     def row(self, ref, **extra):
         return {"external_ref": ref, "op_code": "WMS_RETURN", "title": "退货收货 / 鉴定（LX 工单）", "planned_qty": 3, "unit": "件", **extra}
 
-    def package(self, no, warehouse="W1", status="active", model="werkvertrag", employees=()):
+    def package(self, no, warehouse="W1", status="active", model="werkvertrag", employees=(), frm=date(2026, 1, 1), until=None):
         from backend.models.domain import CustomerContract, WorkAssignment, WorkPackage
         from backend.models.finance import Customer
         customer = Customer(name=f"Kunde {no}")
@@ -89,7 +89,7 @@ class IngestPackageSopTests(unittest.TestCase):
         self.db.add(contract)
         self.db.flush()
         pkg = WorkPackage(package_no=no, customer_contract_id=contract.id, customer_id=customer.id, warehouse_code=warehouse,
-                          name=no, delivery_model=model, effective_from=date(2026, 1, 1), status=status)
+                          name=no, delivery_model=model, effective_from=frm, effective_until=until, status=status)
         self.db.add(pkg)
         self.db.flush()
         for e in employees:
@@ -265,6 +265,108 @@ class IngestPackageSopTests(unittest.TestCase):
         self.push(self.row("wms:W1:ext:LX:M", work_package_code="WP-A"))
         self.push(self.row("wms:W1:ext:LX:M", work_package_code="WP-B"))
         self.assertEqual(self.job("wms:W1:ext:LX:M").work_package_id, a.id)
+
+    # ── fail closed when the package cannot be linked (review findings) ──
+    def leased_worker(self):
+        u2 = User(username="w2", password_hash="x", display_name="Ben", role="worker")
+        self.db.add(u2)
+        self.db.flush()
+        e2 = Employee(emp_no="E2", name="Ben", status="active", source_type="own", primary_warehouse="W1", user_id=u2.id)
+        self.db.add(e2)
+        self.db.commit()
+        return u2, e2
+
+    def refused(self, status, fn, *args):
+        with self.assertRaises(HTTPException) as ctx:
+            fn(*args)
+        self.assertEqual(ctx.exception.status_code, status, ctx.exception.detail)
+        return ctx.exception.detail
+
+    def test_a_package_hr_cannot_link_makes_the_job_dispatcher_only(self):
+        """A job the WMS sends as Werkvertrag / Dienstvertrag package work that HR cannot link (here a typo in the code) used
+        to arrive unlinked and self-pick: without a package there is no placement check, so a leased (AÜG) worker clocked in
+        at the site could start it. Now it only goes out through the site manager until 更正 links the package."""
+        wv = self.package("WP-WV", employees=[self.e1])
+        u2, e2 = self.leased_worker()
+        self.package("WP-AU", model="aueg", employees=[e2])
+        out = self.push(self.row("wms:W1:ext:LX:T1", work_package_code="WP-WV-TYPO", delivery_model="werkvertrag"),
+                        self.row("wms:W1:ext:LX:T2", delivery_model="dienstvertrag"),   # a contract model but no package code
+                        self.row("wms:W1:task:T3"))                                      # site work without codes: unchanged
+        t1, t2, t3 = self.job("wms:W1:ext:LX:T1"), self.job("wms:W1:ext:LX:T2"), self.job("wms:W1:task:T3")
+        self.assertEqual((t1.work_package_id, t1.self_pick), (None, False))
+        self.assertEqual((t2.work_package_id, t2.self_pick), (None, False))
+        self.assertEqual((t3.work_package_id, t3.self_pick), (None, True))
+        self.assertIn("只能由驻仓经理分配", t1.ingest_note)
+        self.assertIn("WP-WV-TYPO", t1.ingest_note)
+        self.assertIn("只能由驻仓经理分配", "；".join(next(n["notes"] for n in out["notes"] if n["external_ref"] == t2.external_ref)))
+        clock.qr_punch(clock.QrPunchIn(token=self.qr), u2, self.db)
+        self.assertNotIn(t1.id, {j["id"] for j in wj.my_jobs(u2, self.db)["jobs"]})
+        self.refused(403, wj.start, t1.id, u2, self.db)
+        self.refused(403, wj.start, t2.id, u2, self.db)
+        # later pushes never make it self-pick again while it is still unlinked (with the codes, or without them)
+        self.push(self.row("wms:W1:ext:LX:T1", work_package_code="WP-WV-TYPO", delivery_model="werkvertrag", done_qty=1))
+        self.assertFalse(self.job("wms:W1:ext:LX:T1").self_pick)
+        self.push(self.row("wms:W1:ext:LX:T1", done_qty=2))
+        self.assertFalse(self.job("wms:W1:ext:LX:T1").self_pick)
+        # 更正 links the package: self-pick again, for the people placed on it only; the package warning is gone
+        wj.correct_job(t1.id, wj.CorrectIn(reason="WMS 工单映射写错，挂 WP-WV", work_package_id=wv.id), self.mgr, self.db)
+        t1 = self.job("wms:W1:ext:LX:T1")
+        self.assertEqual((t1.work_package_id, t1.self_pick), (wv.id, True))
+        self.assertNotIn("WP-WV-TYPO", t1.ingest_note or "")
+        self.refused(403, wj.start, t1.id, u2, self.db)
+        clock.qr_punch(clock.QrPunchIn(token=self.qr), self.u1, self.db)
+        self.assertEqual(wj.start(t1.id, self.u1, self.db)["status"], "in_progress")
+        self.push(self.row("wms:W1:ext:LX:T1", work_package_code="WP-WV-TYPO", delivery_model="werkvertrag", done_qty=3))
+        t1 = self.job("wms:W1:ext:LX:T1")
+        self.assertEqual((t1.work_package_id, t1.self_pick, t1.ingest_note), (wv.id, True, None))
+
+    def test_a_package_outside_its_validity_is_not_linked(self):
+        """package_by_code took the status only: an active package whose validity ended (or has not begun) was linked."""
+        self.package("WP-OLD", until=date(2026, 3, 31))
+        self.package("WP-NEXT", frm=date(2027, 1, 1))
+        ok = self.package("WP-NOW", frm=date(2026, 5, 12), until=date(2026, 5, 12))    # the frozen day itself counts
+        out = self.push(self.row("wms:W1:ext:LX:V1", work_package_code="WP-OLD"),
+                        self.row("wms:W1:ext:LX:V2", work_package_code="WP-NEXT"),
+                        self.row("wms:W1:ext:LX:V3", work_package_code="WP-NOW"))
+        notes = {n["external_ref"]: "；".join(n["notes"]) for n in out["notes"]}
+        for ref, no in (("V1", "WP-OLD"), ("V2", "WP-NEXT")):
+            job = self.job(f"wms:W1:ext:LX:{ref}")
+            self.assertEqual((job.work_package_id, job.self_pick), (None, False))
+            self.assertIn(f"工作包 {no} 在 2026-05-12 不在有效期内", notes[f"wms:W1:ext:LX:{ref}"])
+        self.assertEqual(self.job("wms:W1:ext:LX:V3").work_package_id, ok.id)
+        self.assertNotIn("wms:W1:ext:LX:V3", notes)
+
+    def test_ingest_note_follows_what_is_still_to_report(self):
+        """ingest_note was only ever overwritten: the warning about a package HR does not have stayed after 更正 linked
+        the package by hand, and a push with nothing to report left the old note. Now every push writes what is still
+        open (a reference HR could not match stays reported) and None when nothing is; 更正 drops the package warnings."""
+        pkg = self.package("WP-N", employees=[self.e1])
+        self.push(self.row("wms:W1:ext:LX:N1", work_package_code="WP-N-TYPO", sop_revision={"id": 999, "code": "SOP-X", "no": 4}))
+        note = self.job("wms:W1:ext:LX:N1").ingest_note
+        self.assertIn("WP-N-TYPO", note)
+        self.assertIn("SOP-X", note)
+        out = self.push(self.row("wms:W1:ext:LX:N1", work_package_code="WP-N-TYPO", sop_revision={"id": 999, "code": "SOP-X", "no": 4},
+                                 done_qty=1))
+        note = self.job("wms:W1:ext:LX:N1").ingest_note
+        self.assertIn("WP-N-TYPO", note)                       # nothing fixed yet: still reported
+        self.assertIn("SOP-X", note)
+        self.assertEqual("；".join(out["notes"][0]["notes"]), note)
+        job = self.job("wms:W1:ext:LX:N1")
+        wj.correct_job(job.id, wj.CorrectIn(reason="挂工作包", work_package_id=pkg.id), self.mgr, self.db)
+        note = self.job("wms:W1:ext:LX:N1").ingest_note
+        self.assertNotIn("WP-N-TYPO", note)                    # the package is linked now
+        self.assertIn("SOP-X", note)                           # the frozen reference is still not HR's revision
+        self.push(self.row("wms:W1:ext:LX:N1", work_package_code="WP-N-TYPO", sop_revision={"id": 999, "code": "SOP-X", "no": 4},
+                           done_qty=2))
+        note = self.job("wms:W1:ext:LX:N1").ingest_note
+        self.assertNotIn("WP-N-TYPO", note)
+        self.assertIn("SOP-X", note)
+        # an operation code fixed in the WMS: the note goes away with the next push
+        self.push(self.row("wms:W1:ext:LX:N2", operation_code="NOPE_99"))
+        self.assertIn("NOPE_99", self.job("wms:W1:ext:LX:N2").ingest_note)
+        out = self.push(self.row("wms:W1:ext:LX:N2", operation_code="RET_GRADE"))
+        self.assertIsNone(self.job("wms:W1:ext:LX:N2").ingest_note)
+        self.assertEqual(out, {"created": 0, "updated": 1, "closed": 0})
 
     def test_acceptance_return_file_in_the_wms_becomes_an_hr_job_with_package_and_sop(self):
         """七 P0 acceptance, end to end: the real WMS (subprocess, wms/tests/hr_jobs_scenario.py) imports a return file

@@ -17,7 +17,8 @@ Hard rules
   exception per (system, doc type, owner, task type) in the exception centre.
 · SKUs, serials, LPNs and customer data stay in this WMS (WorkOrderLine). The WorkTask made at release carries only
   codes and counts, so nothing item-level can leak towards HR (wms/EU_CROSS_BORDER_OPERATING_MODEL.md).
-· Columns of an owner's export that are not in the whitelist (WO_COLUMNS) are dropped, never stored.
+· Columns of an owner's export that are not in the whitelist (WO_COLUMNS) are dropped, never stored. The import job
+  keeps the recognised columns of rejected rows only (for the error CSV); accepted rows are not kept there at all.
 · The idempotency key is (tenant, system, doc no, version): importing the same file again creates nothing.
   A higher version supersedes an older one that was not released yet; after release it raises an exception
   for the dispatcher instead. A lower version than one already received is ignored as stale.
@@ -41,6 +42,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import main
@@ -123,6 +125,7 @@ FIELD_LIMITS = {"doc_no": 120, "version": 40, "doc_type": 30, "owner_code": 100,
                 "fnsku": 60, "lpn": 120, "serial_no": 120, "disposition_hint": 40, "target_sku": 120,
                 "assigned_employee_no": 80, "result_spec": 4000, "required_evidence": 500}
 MAX_ROWS = 5000
+HEADER_SCAN_ROWS = 10  # the header may sit below a title / report row: the first of these rows with a doc no column
 SECRET_HINT = re.compile(r"secret|passw|token|api[_-]?key|app[_-]?key|credential|private|signature", re.I)
 
 
@@ -404,8 +407,7 @@ def receive_work_order(db: Session, tenant_id: str, system: ExternalSystem, head
     own_gaps = gaps is None
     gaps = set() if gaps is None else gaps
     doc_no, version = header["doc_no"], header.get("version") or "1"
-    same_doc = db.scalars(select(WorkOrder).where(WorkOrder.tenant_id == tenant_id, WorkOrder.external_system_id == system.id,
-                                                  WorkOrder.external_doc_no == doc_no)).all()
+    same_doc = _same_doc(db, tenant_id, system.id, doc_no)
     for other in same_doc:
         if other.external_version == version:
             return "duplicate", other
@@ -420,8 +422,16 @@ def receive_work_order(db: Session, tenant_id: str, system: ExternalSystem, head
                    required_evidence_json=json.dumps(header.get("required_evidence") or [], ensure_ascii=False),
                    contains_personal_data=bool(header.get("contains_personal_data")), source_channel=channel,
                    import_job_id=import_job_id, status="received")
-    db.add(wo)
-    db.flush()
+    try:  # two imports of the same file at once (PostgreSQL): both checks above saw nothing; the unique key decides
+        with db.begin_nested():
+            db.add(wo)
+            db.flush()
+    except IntegrityError:
+        winner = db.scalar(select(WorkOrder).where(WorkOrder.tenant_id == tenant_id, WorkOrder.external_system_id == system.id,
+                                                   WorkOrder.external_doc_no == doc_no, WorkOrder.external_version == version))
+        if winner is None:
+            raise
+        return "duplicate", winner
     m = resolve_mapping(db, tenant_id, system.id, wo.external_doc_type, wo.owner_code, wo.task_type)
     _apply_mapping(db, wo, m, actor_id)
     for n, line in enumerate(lines, start=1):
@@ -457,6 +467,12 @@ def receive_work_order(db: Session, tenant_id: str, system: ExternalSystem, head
     if own_gaps:
         sync_mapping_gaps(db, tenant_id, gaps)
     return "created", wo
+
+
+def _same_doc(db: Session, tenant_id: str, system_id: str, doc_no: str) -> list[WorkOrder]:
+    """Every version of one document of one external system (the duplicate / stale / supersede check of the intake)."""
+    return list(db.scalars(select(WorkOrder).where(WorkOrder.tenant_id == tenant_id, WorkOrder.external_system_id == system_id,
+                                                   WorkOrder.external_doc_no == doc_no)).all())
 
 
 def sync_mapping_gaps(db: Session, tenant_id: str, gaps: set) -> None:
@@ -667,16 +683,25 @@ def scope_problems(db: Session, wo: WorkOrder) -> list[tuple[str, str]]:
     return out
 
 
+def lock_package_mappings(db: Session, tenant_id: str, work_package_code: Optional[str]) -> None:
+    """Row-lock every mapping of a work package (stable order) so two accepts on the same package count one after the
+    other (PostgreSQL; the order lock alone lets both see the same free capacity). SQLite ignores FOR UPDATE."""
+    db.scalars(select(WorkOrderMapping.id).where(WorkOrderMapping.tenant_id == tenant_id,
+                                                 WorkOrderMapping.work_package_code == work_package_code)
+               .order_by(WorkOrderMapping.id).with_for_update()).all()
+
+
 def capacity_problem(db: Session, wo: WorkOrder, day: date) -> Optional[str]:
     """Daily capacity of the work package (from the order's mapping row; 0 = no limit)."""
     m = db.get(WorkOrderMapping, wo.mapping_id) if wo.mapping_id else None
     if m is None or not m.daily_capacity:
         return None
-    others = db.scalars(select(WorkOrder.id).where(WorkOrder.tenant_id == wo.tenant_id, WorkOrder.id != wo.id,
+    lock_package_mappings(db, wo.tenant_id, wo.work_package_code)
+    others = list(db.scalars(select(WorkOrder.id).where(WorkOrder.tenant_id == wo.tenant_id, WorkOrder.id != wo.id,
         WorkOrder.work_package_code == wo.work_package_code, WorkOrder.work_day == day,
-        WorkOrder.status.in_(CAPACITY_STATUSES))).all()
+        WorkOrder.status.in_(CAPACITY_STATUSES))).all())
     if m.capacity_unit == "units":
-        used = sum(_line_stats(db, list(others)).get(i, (0, 0))[1] for i in others)
+        used = sum(qty for _, qty in _line_stats(db, others).values())  # one grouped query for all counted orders
         need = sum(x.qty for x in _lines(db, wo))
     else:
         used, need = len(others), 1
@@ -810,6 +835,49 @@ def hr_external_ref(warehouse_code: str, system_code: str, doc_no: str) -> str:
     return f"wms:{warehouse_code}:ext:{system_code}:{doc_no}"[:160]
 
 
+_RETURN_LABELS = {"expected": "待到货", "received": "已收货", "inspected": "已鉴定", "completed": "已完成",
+                  "unclaimed": "无主包裹待认领", "claimed": "已认领"}
+
+
+def return_rma_no(db: Session, user: User, wo: WorkOrder) -> str:
+    """RMA number for the return order of a released work order: the owner's document number (the parcel arrives with
+    it and receiving scans it). When a return order already holds the number:
+    · it belongs to an earlier version of this document that was cancelled before the parcel arrived (still 'expected')
+      → that old return order gives the number up (renamed {number}-V{old version}) and the new version takes it, so
+      the scan finds the live version;
+    · anything else (an earlier version still running or already received, another document, a return entered by hand)
+      → 409 with the reason. Caller commits (create_return does) or rolls back."""
+    rma = wo.external_doc_no.strip().upper()[:80]
+    held = db.scalar(select(ReturnOrder).where(ReturnOrder.tenant_id == wo.tenant_id, ReturnOrder.rma_no == rma).with_for_update())
+    if held is None:
+        return rma
+    owner = db.scalar(select(WorkOrder).where(WorkOrder.tenant_id == wo.tenant_id, WorkOrder.return_order_id == held.id)
+                      .order_by(WorkOrder.received_at.desc()).limit(1))
+    if owner is None:
+        bad(409, f"退货单号 {rma} 已被另一张退货单占用（不是工单放行建的，{_RETURN_LABELS.get(held.status, held.status)}）：请核对单号；"
+                 "如果就是这件退货，直接在退货模块处理那张退货单")
+    same_doc = owner.external_system_id == wo.external_system_id and owner.external_doc_no == wo.external_doc_no
+    if not same_doc:
+        other = db.get(ExternalSystem, owner.external_system_id)
+        bad(409, f"退货单号 {rma} 已被系统 {other.code if other else '?'} 的工单 {owner.external_doc_no}（版本 {owner.external_version}）"
+                 "使用：两个单据同号，不能共用一张退货单")
+    if owner.status != "cancelled":
+        bad(409, f"退货单 {rma} 还属于这张单的版本 {owner.external_version}（{STATUSES.get(owner.status, owner.status)}）："
+                 "先取消旧版本，再放行新版本")
+    if held.status != "expected":
+        bad(409, f"退货单 {rma} 已按版本 {owner.external_version} 收货（{_RETURN_LABELS.get(held.status, held.status)}），不能为版本 {wo.external_version} "
+                 "再建同号退货单：请调度员在这张退货单上按新版本处理")
+    renamed = f"{rma}-V{owner.external_version}".upper()[:80]
+    if db.scalar(select(ReturnOrder.id).where(ReturnOrder.tenant_id == wo.tenant_id, ReturnOrder.rma_no == renamed)):
+        bad(409, f"退货单 {rma} 属于已取消的版本 {owner.external_version}，但改名用的单号 {renamed} 也已被占用：请调度员手工处理")
+    held.rma_no = renamed
+    owner.internal_no = renamed
+    _event(db, wo.tenant_id, owner, "return_renamed", f"退货单号 {rma} 让给新版本 {wo.external_version}：这张已取消版本的退货单"
+           f"（包裹还没到）改为 {renamed}", actor_id=user.id)
+    db.flush()  # the old row gives the number up before create_return inserts the new one
+    return rma
+
+
 def _create_internal(db: Session, user: User, wo: WorkOrder, system: ExternalSystem, target: str) -> tuple[str, str]:
     """Make the internal object through the existing creators (same checks as the console). Returns (id, number)."""
     lines = _lines(db, wo)
@@ -827,7 +895,7 @@ def _create_internal(db: Session, user: User, wo: WorkOrder, system: ExternalSys
         return task.id, task.external_ref
     if target == "return":
         from ext.returns import ReturnIn, ReturnLineIn, create_return
-        r = create_return(ReturnIn(rma_no=wo.external_doc_no[:80], client_code=wo.owner_code, notes=wo.result_spec[:1000],
+        r = create_return(ReturnIn(rma_no=return_rma_no(db, user, wo), client_code=wo.owner_code, notes=wo.result_spec[:1000],
                                    lines=[ReturnLineIn(sku=x.sku, expected_qty=x.qty) for x in goods][:200]), user=user, db=db)
         wo.return_order_id = r["id"]
         return r["id"], r["rma_no"]
@@ -860,17 +928,20 @@ def release(wo_id: str, body: ReleaseIn = ReleaseIn(), user: User = Depends(requ
     system = _system(db, user.tenant_id, wo.external_system_id)
     target = _release_target(db, wo, body.target)
     m = db.get(WorkOrderMapping, wo.mapping_id) if wo.mapping_id else None
-    sop = m.sop_revision_json if m and m.sop_revision_json else None
-    wo_key = wo.id
+    if m and m.sop_revision_json and not wo.sop_revision_json:
+        wo.sop_revision_json = m.sop_revision_json  # frozen before the WorkTask payload is built (payload.sop_revision)
+    wo_key, doc_no = wo.id, wo.external_doc_no
+    hint = "" if target == "task" else "；也可以改为「作为作业任务放行」"
     try:
         internal_id, internal_no = _create_internal(db, user, wo, system, target)
     except HTTPException as exc:
         db.rollback()
-        hint = "" if target == "task" else "；也可以改为「作为作业任务放行」"
         raise HTTPException(exc.status_code, f"放行失败（{RELEASE_TARGETS[target]}）：{exc.detail}{hint}")
+    except IntegrityError:  # the number was taken in the meantime (another release / entry at the same moment)
+        db.rollback()
+        raise HTTPException(409, f"放行失败（{RELEASE_TARGETS[target]}）：单号 {doc_no} 刚被另一张单据占用，工单仍是已接单："
+                                 f"刷新后再放行{hint}")
     wo = db.get(WorkOrder, wo_key)  # the document creators commit; same identity, reloaded
-    if sop and not wo.sop_revision_json:
-        wo.sop_revision_json = sop
     wo.status, wo.released_at, wo.released_by = "released", utcnow(), user.id
     wo.internal_type, wo.internal_no = target, internal_no[:160]
     _id_map(db, user.tenant_id, system.id, {"task": "work_task", "return": "return_order", "vas": "vas_order",
@@ -983,11 +1054,33 @@ def list_mappings(include_inactive: bool = False, user: User = Depends(require_r
     return [mapping_dict(m, systems) for m in db.scalars(stmt.order_by(WorkOrderMapping.source, WorkOrderMapping.work_package_code)).all()]
 
 
+HR_MODEL_LABELS = {"werkvertrag": "承揽合同（Yuan Bo）", "dienstvertrag": "服务合同（CDW）", "aueg": "派遣合同（Rental 579）"}
+
+
+def hr_package_model(db: Session, tenant_id: str, work_package_code: str) -> Optional[str]:
+    """The delivery model HR gives this work package: the stored HR snapshot's work package, else an active mapping row
+    HR sent for it. None = HR does not know the package (not paired yet, or not in the snapshot)."""
+    from ext.hrsync import snapshot_package_model
+    code = (work_package_code or "").strip()
+    if not code:
+        return None
+    model = snapshot_package_model(db, tenant_id, code)
+    if model:
+        return model
+    return db.scalar(select(WorkOrderMapping.delivery_model).where(WorkOrderMapping.tenant_id == tenant_id,
+        WorkOrderMapping.source == "hr_snapshot", WorkOrderMapping.active.is_(True),
+        WorkOrderMapping.work_package_code == code).order_by(WorkOrderMapping.updated_at.desc()).limit(1)) or None
+
+
 def _save_mapping(db: Session, user: User, m: WorkOrderMapping, body: MappingIn) -> None:
     if body.external_system_id:
         _system(db, user.tenant_id, body.external_system_id)
     if not body.external_doc_type.strip() and not body.task_type:
         bad(422, "单据类型和作业类型至少填一个（不能一条映射吃掉所有工单）")
+    hr_model = hr_package_model(db, user.tenant_id, body.work_package_code)
+    if hr_model and hr_model != body.delivery_model:  # AÜG: the contract model of a package is HR's, never a local choice
+        bad(409, f"工作包 {body.work_package_code.strip()} 在 HR 是{HR_MODEL_LABELS.get(hr_model, hr_model)}，本地映射不能改成"
+                 f"{DELIVERY_MODELS.get(body.delivery_model, body.delivery_model)}：合同模式以 HR 的工作包为准，要改请在 HR 里改")
     m.external_system_id = body.external_system_id or None
     m.external_doc_type, m.owner_code = body.external_doc_type.strip().lower(), (body.owner_code or "").strip() or None
     m.task_type, m.work_package_code, m.operation_code = body.task_type, body.work_package_code.strip(), body.operation_code.strip()
@@ -1110,9 +1203,14 @@ def create_system(body: SystemIn, user: User = Depends(require_roles("admin")), 
 @router.put("/external-systems/{system_id}")
 def update_system(system_id: str, body: SystemIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     s = _system(db, user.tenant_id, system_id)
-    if body.code != s.code and db.scalar(select(ExternalSystem.id).where(ExternalSystem.tenant_id == user.tenant_id,
-                                                                         ExternalSystem.code == body.code)):
-        bad(409, f"系统代码 {body.code} 已存在")
+    if body.code != s.code:
+        orders = int(db.scalar(select(func.count(WorkOrder.id)).where(WorkOrder.tenant_id == user.tenant_id,
+                                                                     WorkOrder.external_system_id == s.id)) or 0)
+        if orders:  # HR knows the jobs (wms:{仓}:ext:{系统}:{单号}) and its mapping rows by this code
+            bad(409, f"系统代码已有工单，不能改：{s.code} 下已有 {orders} 张工单，HR 的作业和映射表按这个代码对应。"
+                     "要换代码，请另登记一个新系统")
+        if db.scalar(select(ExternalSystem.id).where(ExternalSystem.tenant_id == user.tenant_id, ExternalSystem.code == body.code)):
+            bad(409, f"系统代码 {body.code} 已存在")
     s.code, s.name, s.kind, s.system_type, s.active = body.code, body.name or body.code, body.kind, body.system_type, body.active
     s.owner_scope = _scope_text(body.owner_scope)
     s.settings_json, s.updated_at = json.dumps(_clean_system_settings(body.settings), ensure_ascii=False), utcnow()
@@ -1156,7 +1254,8 @@ def _number_text(text: str) -> str:
 
 def read_xlsx(data: bytes) -> list[list[str]]:
     """First worksheet of an .xlsx as rows of text (stdlib only: zip + XML). Date-formatted numbers become ISO
-    dates (naive, warehouse local time); whole numbers lose the '.0'."""
+    dates (naive, warehouse local time); whole numbers lose the '.0'. rows[i] is sheet row i + 1: rows Excel leaves
+    out of the file (empty ones) come back as [], so error messages name the row the owner sees."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
@@ -1206,9 +1305,14 @@ def read_xlsx(data: bytes) -> list[list[str]]:
                         value = _number_text(text) if text else ""
                     if 0 <= col < 200:
                         cells[col] = value
-                rows.append([cells.get(i, "") for i in range(max(cells) + 1)] if cells else [])
-                if len(rows) > MAX_ROWS + 1:
+                if not cells:
+                    continue
+                number = row.get("r") or ""
+                n = int(number) if number.isdigit() else len(rows) + 1
+                if n > MAX_ROWS + HEADER_SCAN_ROWS + 1:
                     bad(413, f"一次最多导入 {MAX_ROWS} 行")
+                rows.extend([] for _ in range(n - 1 - len(rows)))
+                rows.append([cells.get(i, "") for i in range(max(cells) + 1)])
         except (ET.ParseError, KeyError, ValueError) as exc:
             bad(422, f"Excel 文件内容读不了：{exc}")
         return rows
@@ -1408,19 +1512,25 @@ def import_work_orders(body: ImportIn, user: User = Depends(require_roles("admin
         bad(409, f"外部系统 {system.code} 已停用")
     settings = system_settings(system)
     table = _table_from_upload(body, settings)
-    while table and not any((c or "").strip() for c in table[0]):
-        table.pop(0)
-    if not table:
-        bad(422, "文件是空的")
-    raw_headers = [(h or "").strip() for h in table[0]]
     custom = {_norm(v): k for k, v in (settings.get("columns") or {}).items() if v}
+
+    def field_of(cell: str) -> Optional[str]:
+        key = _norm(cell or "")
+        return (custom.get(key) or ALIASES.get(key)) if key else None
+
+    filled = [i for i, r in enumerate(table) if any((c or "").strip() for c in r)]
+    if not filled:
+        bad(422, "文件是空的")
+    # the header is the first row (of the first few) with a doc no column; title / report rows above it are skipped
+    head = next((i for i in filled[:HEADER_SCAN_ROWS] if any(field_of(c) == "doc_no" for c in table[i])), filled[0])
+    raw_headers = [(h or "").strip() for h in table[head]]
     index: dict[int, str] = {}
     used: dict[str, str] = {}
     ignored: list[str] = []
     for i, h in enumerate(raw_headers):
         if not _norm(h):
             continue
-        field = custom.get(_norm(h)) or ALIASES.get(_norm(h))
+        field = field_of(h)
         if field is None:
             ignored.append(h)
             continue
@@ -1428,8 +1538,9 @@ def import_work_orders(body: ImportIn, user: User = Depends(require_roles("admin
             bad(422, f"「{h}」和「{used[field]}」都对应字段 {field}：删掉其中一列再导入")
         used[field], index[i] = h, field
     if "doc_no" not in used:
-        bad(422, "文件里没有单号列（doc_no / 单号）：检查表头，或在外部系统设置里配列模板")
-    data_rows = [(n, r) for n, r in enumerate(table[1:], start=2) if any((c or "").strip() for c in r)]
+        bad(422, f"文件前 {HEADER_SCAN_ROWS} 行里没有单号列（doc_no / 单号）：检查表头，或在外部系统设置里配列模板")
+    # n = the row number in the owner's file (table[i] is row i + 1), so error rows name the row they see
+    data_rows = [(i + 1, table[i]) for i in filled if i > head]
     if not data_rows:
         bad(422, "文件里没有数据行")
     if len(data_rows) > MAX_ROWS:
@@ -1438,7 +1549,8 @@ def import_work_orders(body: ImportIn, user: User = Depends(require_roles("admin
     parsed: list[dict] = []
     for n, r in data_rows:
         raw = {index[i]: (r[i] if i < len(r) else "").strip() for i in index}
-        source = {raw_headers[i]: (r[i] if i < len(r) else "") for i in range(len(raw_headers)) if raw_headers[i]}
+        # recognised columns only, in the owner's header names: kept for a rejected row (error CSV), never for others
+        source = {raw_headers[i]: (r[i] if i < len(r) else "") for i in sorted(index)}
         header, line, problems = _parse_row(raw)
         if len(r) > len(raw_headers) and any((c or "").strip() for c in r[len(raw_headers):]):
             problems.append("这一行的列比表头多")
@@ -1454,7 +1566,7 @@ def import_work_orders(body: ImportIn, user: User = Depends(require_roles("admin
     job = BulkImportJob(tenant_id=user.tenant_id, module_code=f"wo:{system.code}"[:40],
                         file_name=body.file_name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1][:180] or "import.csv",
                         status="dry_run" if body.dry_run else "imported", total_rows=len(parsed), created_by=user.id,
-                        valid_payload_json=json.dumps({"headers": raw_headers}, ensure_ascii=False))
+                        valid_payload_json=json.dumps({"headers": [raw_headers[i] for i in sorted(index)]}, ensure_ascii=False))
     db.add(job)
     db.flush()
     counts = {"created": 0, "duplicate": 0, "stale": 0, "rejected": 0, "pending_mapping": 0, "would_create": 0,
@@ -1509,14 +1621,18 @@ def import_work_orders(body: ImportIn, user: User = Depends(require_roles("admin
         for p in rows:
             results.append({"row": p["row"], "work_ref": f"{doc_no}@{version}", "doc_no": doc_no, "version": version,
                             "result": outcome, "message": message, "work_order_id": wo.id if wo else None,
-                            "status": wo.status if wo else None, "source": p["source"]})
+                            "status": wo.status if wo else None, **({"source": p["source"]} if outcome == "rejected" else {})})
     sync_mapping_gaps(db, user.tenant_id, gaps)
     results.sort(key=lambda x: x["row"])
     rejected_rows = sum(r["result"] == "rejected" for r in results)
     job.valid_rows, job.rejected_rows = len(results) - rejected_rows, rejected_rows
     job.row_results_json = json.dumps(results, ensure_ascii=False, default=str)
     job.committed_at = None if body.dry_run else utcnow()
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:  # another import of the same file committed the same rows a moment ago
+        db.rollback()
+        bad(409, "同一文件正在导入，请稍后再试：另一个导入刚建了同样的单据，过一会儿再导一次（已建的单不会重复建）")
     return {"job_id": job.id, "dry_run": body.dry_run, "system_code": system.code, "file_name": job.file_name,
             "total_rows": len(results), "orders": len(groups), "rejected_rows": rejected_rows, "counts": counts,
             "ignored_columns": ignored, "recognised_columns": used,
@@ -1526,12 +1642,13 @@ def import_work_orders(body: ImportIn, user: User = Depends(require_roles("admin
 
 @router.get("/work-orders/imports/{job_id}/errors.csv")
 def import_errors(job_id: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
-    """错误行 CSV: the rejected rows in the owner's own columns plus import_result; fix and import again."""
+    """错误行 CSV: the rejected rows in the recognised columns (the owner's header names) plus import_result; fix and
+    import again. Columns that were not recognised were never stored, so they are not in it."""
     job = db.scalar(select(BulkImportJob).where(BulkImportJob.id == job_id, BulkImportJob.tenant_id == user.tenant_id,
                                                 BulkImportJob.module_code.startswith("wo:")))
     if job is None:
         bad(404, "导入记录不存在")
     headers = [h for h in _json(job.valid_payload_json, {}).get("headers", []) if h]
-    rows = [{**x["source"], "import_result": f"row {x['row']}: {x['message']}"} for x in _json(job.row_results_json, [])
+    rows = [{**(x.get("source") or {}), "import_result": f"row {x['row']}: {x['message']}"} for x in _json(job.row_results_json, [])
             if x.get("result") == "rejected"]
     return main.bulk_csv_response(rows, headers + ["import_result"], f"work_orders_import_errors_{job.created_at:%Y%m%d}.csv")

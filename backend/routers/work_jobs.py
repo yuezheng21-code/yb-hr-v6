@@ -510,14 +510,19 @@ def _unlink_package(db: Session, user: User, job: WorkJob) -> list[str]:
 def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Fix quantities, titles and work periods at any time; the reason and the before / after go to the
     audit log. A finished job's pay records are rebuilt, unless one was already confirmed (then the
-    confirmed record is corrected in 作业记录, where its approval is undone)."""
+    confirmed record is corrected in 作业记录, where its approval is undone). Linking a job that is still running to a
+    package runs today's placement check and the dispatch gate for its people; a changed link drops the ingest notes
+    about the old one."""
     from backend.models.audit_log import AuditLog
+    from backend.services.work_job_ingest import drop_package_notes, made_dispatch_only
     _dispatcher(user)
     job = _job_for(db, user, job_id, lock=True)
     logs = _job_logs(db, job) if job.status == "done" else []
     if any(l.status == "confirmed" for l in logs):
         raise HTTPException(409, "这个任务的作业记录已确认，请在「作业记录」里更正（需管理员或经理）")
     changes = []
+    warnings: list[dict] = []
+    linked_before = job.work_package_id
     if body.title is not None and body.title.strip() != job.title:
         changes.append(f"名称 {job.title} → {body.title.strip()}")
         job.title = body.title.strip()
@@ -527,10 +532,24 @@ def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_u
     if body.work_package_id is not None and body.work_package_id != job.work_package_id:
         from backend.models.domain import WorkPackage
         old = db.get(WorkPackage, job.work_package_id) if job.work_package_id else None
-        job.work_package_id, job.package_auto = _package_for_fix(db, user, job, body.work_package_id), False   # by hand
+        package_id = _package_for_fix(db, user, job, body.work_package_id)
+        if job.status in ("open", "in_progress", "paused"):
+            # the people on a job that is still running go on working under this package: today's placement (AÜG /
+            # Werkvertrag separation) and the dispatch gate (skills, certificates, SOPs incl. the job's frozen one) as for
+            # create / assign — refused with who and why, nothing changed
+            people = _job_people(db, job)
+            _require_placed(db, people, package_id)
+            warnings = _require_qualified(db, people, job.operation_type_id, package_id, sop_revision_id=job.sop_revision_id)
+        dispatch_only = made_dispatch_only(job)
+        job.work_package_id, job.package_auto = package_id, False   # by hand
         changes.append(f"工作包 {old.package_no if old else '—'} → {db.get(WorkPackage, job.work_package_id).package_no}")
+        if dispatch_only:   # HR held it back only because the package was missing (ingest): self-pick again, placement-checked
+            job.self_pick = True
+            changes.append("员工自己接单 否 → 是（只限派驻在这个工作包的人）")
     elif "work_package_id" in body.model_fields_set and body.work_package_id is None and job.work_package_id is not None:
         changes += _unlink_package(db, user, job)
+    if job.work_package_id != linked_before:
+        job.ingest_note = drop_package_notes(job.ingest_note)   # the warnings about the old link no longer apply
     for fix in body.sessions:
         s = db.get(WorkSession, fix.id)
         if s is None or s.job_id != job.id:
@@ -571,7 +590,7 @@ def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_u
                     target_id=str(job.id), detail=f"{job.job_no}：{'；'.join(changes)}。原因：{body.reason.strip()}"))
     db.commit()
     invalidate()
-    return {"changes": changes, "job": job_view(db, job, with_names=True)}
+    return _with_warnings({"changes": changes, "job": job_view(db, job, with_names=True)}, warnings)
 
 
 # ── jobs from our WMS / a client system ─────────────────────────────────────
@@ -631,13 +650,17 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
     and day (sla_report._attribution) — an ambiguous one is linked by hand in 现场派工 (更正). A push never moves the
     link of an existing job.
     P0-3: a job from a WMS work order / its mapping names its work package (work_package_code: linked when it is a package
-    of the source's warehouse that is active or paused, else unlinked with a note — never the automatic guess), the HR
+    of the source's warehouse that is active or paused and valid on the push day, else unlinked with a note — never the
+    automatic guess; package work HR cannot link — a code, or a Werkvertrag / Dienstvertrag model — is dispatcher-only
+    (self_pick false, on every later push too) until 更正 links the package, so nobody unplaced picks it up), the HR
     operation code (operation_code, wins over op_code when HR has it) and the SOP revision (frozen once on the job;
     without one HR freezes the current revision of the SOP bound to the package / operation type). The dispatch gate
     (skills, certificates, SOP acknowledgement incl. the frozen SOP) then applies to these jobs like to any other.
     A row HR cannot read is skipped and reported (errors) instead of failing the whole push; what HR could not take over
-    is reported per job (notes, also kept on the job as ingest_note). Both keys only appear when there is something."""
+    is reported per job (notes, also kept on the job as ingest_note: rewritten on every push with what is still open,
+    None when nothing is). Both keys only appear when there is something."""
     from pydantic import ValidationError
+    from backend.models.domain import WorkPackage
     from backend.routers.operations import authenticate_source
     from backend.services import work_job_ingest as ingest
     src = authenticate_source(db, x_api_key, "ops:write")
@@ -677,8 +700,8 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             client = (op.client if op else None) or src.default_client
             package, auto = None, False
             if item.work_package_code:
-                package, note = ingest.package_by_code(db, item.work_package_code, code)
-                notes += [n for n in (note, ingest.delivery_model_note(item.delivery_model, package)) if n]
+                package, note = ingest.package_by_code(db, item.work_package_code, code, today)
+                notes += [note] if note else []
                 package_id = package.id if package else None
             else:
                 package_id = _ingest_package(db, code, client, today)
@@ -696,9 +719,20 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             raise HTTPException(403, "该任务属于其他仓库")
         else:
             updated += 1
+            if job.status not in ("done", "cancelled") and job.work_package_id is None and item.work_package_code:
+                notes.append(ingest.unlinked_note(db, item.work_package_code, code, today))   # still unlinked: why
         if job.status in ("done", "cancelled"):
             continue
-        job.title, job.reference_no, job.unit, job.self_pick = item.title.strip(), item.reference_no, item.unit, item.self_pick
+        linked = db.get(WorkPackage, job.work_package_id) if job.work_package_id else None
+        notes += [n for n in (ingest.delivery_model_note(item.delivery_model, linked),) if n]
+        # fail closed (AÜG separation): package work HR could not link stays dispatcher-only — also on later pushes,
+        # with or without the codes — until 更正 links the package; never self-pick work without the placement check
+        dispatch_only = job.work_package_id is None and (ingest.needs_package(item.work_package_code, item.delivery_model)
+                                                         or ingest.made_dispatch_only(job))
+        if dispatch_only:
+            notes.insert(0, ingest.DISPATCH_ONLY_NOTE)
+        job.title, job.reference_no, job.unit = item.title.strip(), item.reference_no, item.unit
+        job.self_pick = item.self_pick and not dispatch_only
         job.operation_type_id, job.op_label = (op.id, op.name) if op else (job.operation_type_id, job.op_label or "")
         job.planned_qty = item.planned_qty
         if item.done_qty is not None:
@@ -708,8 +742,9 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
         note = ingest.freeze_sop(db, job, ingest.sop_ref_in(item.sop_revision))
         notes += [n for n in (note, ingest.skills_note(db, ingest.skills_in(item.required_skills), job.operation_type_id,
                                                        job.work_package_id)) if n]
+        # what is still to report on this push (None when nothing is: a fixed mapping clears the note)
+        job.ingest_note = "；".join(notes)[:500] or None
         if notes:
-            job.ingest_note = "；".join(notes)[:500]
             notes_out.append({"external_ref": item.external_ref, "job_no": job.job_no, "notes": notes})
         if item.status == "done":
             _complete(db, job, None, actor)
@@ -775,6 +810,13 @@ def start(job_id: int, user: User = Depends(get_current_user), db: Session = Dep
             raise HTTPException(403, "这个任务需要驻仓经理分配")
         if job.work_package_id and placement(db, employee.id, job.work_package_id) is None:
             raise HTTPException(403, "这个任务属于别的客户合同，你没有派驻在这里")
+    elif job.work_package_id and placement(db, employee.id, job.work_package_id) is None:
+        # checked again at every start, like the qualification: the placement may have ended or moved to another package
+        # since dispatch (AÜG and Werkvertrag must not mix)
+        from backend.models.domain import WorkPackage
+        package = db.get(WorkPackage, job.work_package_id)
+        raise HTTPException(403, f"你现在没有派驻在这个任务的工作包（{package.package_no if package else job.work_package_id}）上，"
+                                 "不能开工：请驻仓经理在「驻场编制」里派驻，或把任务改派给派驻在这里的人")
     # checked again at every start: an assessment may have expired or a new SOP revision been published since dispatch
     warnings = _require_qualified(db, [employee], job.operation_type_id, job.work_package_id, sop_revision_id=job.sop_revision_id)
     if not member:

@@ -3,11 +3,17 @@
 operation logs by the piece price of their operation code (or the package-wide piece price) — keep work_package_id + rate_id,
 round hourly time per timesheet row / job up to the price's 计费取整 (billing_increment_minutes) with the recorded minutes in the
 line detail, fall back to the old sources (warehouse hourly rate, container price, OperationType.client_rate) only without a
-package price and then with a warning, word the line by the contract's delivery model (no 'Personaldienstleistung' on a
-Werk- / Dienstvertrag line) and print the Leistungsnachweis appendix for Dienstvertrag lines. Dates are fixed."""
+package price and then with a warning, word the line by the contract's delivery model (no 'Personaldienstleistung' on any
+line: Arbeitnehmerüberlassung only for AÜ, neutral 'Dienstleistungen' without a contract or with mixed models), print the
+Leistungsnachweis appendix for Dienstvertrag lines, drop that trace when the draft's quantity / price is edited, bill hourly
+lines at the exact amount of the billed minutes (never higher) and leave out an unlinked row at another customer's package
+site. Dates are fixed."""
 import json
+import re
 import unittest
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from unittest import mock
 
 from fastapi import HTTPException
@@ -56,6 +62,14 @@ class InvoicePackagePriceBase(unittest.TestCase):
         self.engine.dispose()
 
     # ── fixtures ────────────────────────────────────────────────────────────────────────────────────────────────
+    def contract(self, model, status="active", customer=None):
+        self.n += 1
+        contract = CustomerContract(contract_no=f"C-{self.n}", customer_id=(customer or self.customer).id, title="Rahmenvertrag",
+                                    delivery_model=model, effective_from=date(2026, 1, 1), status=status)
+        self.db.add(contract)
+        self.db.flush()
+        return contract
+
     def package(self, model="aueg", customer=None, no=None, name="Retouren Essen", start=date(2026, 1, 1)):
         customer = customer or self.customer
         self.n += 1
@@ -272,8 +286,8 @@ class FallbackAndWordingTests(InvoicePackagePriceBase):
         self.assertNotIn("work_package_id", line)
         self.assertIn("作业日没有本客户在这个仓库生效的工作包", line["warning"])
         self.assertIn(line["warning"], warnings)
-        # a customer with no contract recorded keeps the old wording
-        self.assertEqual(line["description"], "Personaldienstleistung Lager Essen (1 Einsätze)")
+        # a customer with no contract recorded: neutral wording, never 'Personaldienstleistung'
+        self.assertEqual(line["description"], "Dienstleistungen Lager Essen (1 Einsätze)")
 
     def test_fallback_wording_never_says_personaldienstleistung_for_a_werkvertrag_customer(self):
         self.package("werkvertrag")                                    # no hourly price → fallback
@@ -403,7 +417,7 @@ class RateApiTests(InvoicePackagePriceBase):
         self.assertEqual((out["rate"]["billing_increment_minutes"], out["rate"]["increment_label"]), (15, "每 15 分钟取整（向上）"))
         self.assertIn("计费取整只用于「每小时」", self.refused(package, rate_basis="piece", billing_increment_minutes=15))
         self.assertIn("员工工资不能取整", self.refused(package, rate_kind="employee_payable", rate_amount=15.0, billing_increment_minutes=15))
-        self.assertIn("能整除 60", self.refused(package, billing_increment_minutes=7, effective_from=date(2026, 2, 1)))
+        self.assertIn("只能选 6、12、15、30 或 60", self.refused(package, billing_increment_minutes=7, effective_from=date(2026, 2, 1)))
         self.assertIn("要填整数", self.refused(package, billing_increment_minutes=15.5, effective_from=date(2026, 2, 1)))
         none = self.post(package, billing_increment_minutes=0, effective_from=date(2026, 3, 1))   # 0 / empty = exact hours
         self.assertIsNone(none["rate"]["billing_increment_minutes"])
@@ -413,6 +427,282 @@ class RateApiTests(InvoicePackagePriceBase):
             listing = D.list_package_rates(package.id, date(2026, 1, 15), self.admin, self.db)
         self.assertIn({"code": "REP_LABOR", "name": "REP_LABOR", "unit": "小时"}, listing["operation_options"])
         self.assertEqual({r["billing_increment_minutes"] for r in listing["rates"]}, {15, None})
+
+
+class FallbackContractWordingTests(InvoicePackagePriceBase):
+    """The hours line without a package price is worded by the customer's contracts in the period, draft ones included
+    (the invoicing company is already taken from a draft contract: group.default_entity_for_customer)."""
+
+    def fallback_line(self):
+        self.timesheet(date(2026, 9, 2), 8)
+        lines, warnings = self.build()
+        self.assertEqual(lines[0]["price_source"], "warehouse_rate", lines)
+        self.assertNotIn("Personaldienstleistung", lines[0]["description"])
+        return lines[0], warnings
+
+    def test_a_draft_dienstvertrag_contract_is_not_worded_as_staffing(self):
+        self.contract("dienstvertrag", status="draft")
+        line, _ = self.fallback_line()
+        self.assertEqual(line["description"], "Serviceleistung Lager Essen (1 Leistungsnachweise)")
+
+    def test_a_draft_werkvertrag_contract_is_not_worded_as_staffing(self):
+        self.contract("werkvertrag", status="draft")
+        line, _ = self.fallback_line()
+        self.assertEqual(line["description"], "Werkleistung Lager Essen (1 Leistungsnachweise)")
+
+    def test_only_aueg_contracts_say_arbeitnehmerueberlassung(self):
+        self.contract("aueg")
+        line, _ = self.fallback_line()
+        self.assertEqual(line["description"], "Arbeitnehmerüberlassung Lager Essen (1 Einsätze)")
+
+    def test_a_cancelled_contract_does_not_count(self):
+        self.contract("aueg", status="cancelled")
+        line, _ = self.fallback_line()
+        self.assertEqual(line["description"], "Dienstleistungen Lager Essen (1 Einsätze)")
+
+    def test_mixed_models_are_worded_neutrally_with_a_warning(self):
+        self.contract("aueg")
+        self.contract("dienstvertrag", status="draft")
+        line, warnings = self.fallback_line()
+        self.assertEqual(line["description"], "Dienstleistungen Lager Essen (1 Einsätze)")
+        self.assertNotIn("Überlassung", line["description"])
+        mixed = [w for w in warnings if "不同交付模式" in w]
+        self.assertEqual(len(mixed), 1, warnings)
+        self.assertIn("Arbeitnehmerüberlassung / Dienstvertrag", mixed[0])
+        self.assertIn("挂到对应的工作包", mixed[0])
+
+    def test_one_model_gives_no_mixed_warning(self):
+        self.contract("dienstvertrag", status="draft")
+        _, warnings = self.fallback_line()
+        self.assertFalse([w for w in warnings if "不同交付模式" in w], warnings)
+
+
+class DraftEditTraceTests(InvoicePackagePriceBase):
+    """update_invoice: a line whose quantity / price is edited no longer carries the Leistungsnachweis, the minutes or the
+    package price trace; an unchanged line keeps them."""
+
+    def dienstvertrag_draft(self):
+        package = self.package("dienstvertrag", no="CDW-REP-09")
+        self.rate(package, "hour", 40.0, increment=15)
+        self.timesheet(date(2026, 9, 2), 7.2833333, package)   # 437 → 450 Min. = 7,5 h
+        self.db.commit()
+        out = F.create_draft(F.DraftIn(customer_id=self.customer.id, period_from=START, period_to=END,
+                                       include={"hours": True, "containers": False, "operations": False}), self.admin, self.db)
+        return package, out
+
+    def save(self, out, **changes):
+        line = dict(out["lines"][0])
+        line.update(changes)
+        F.update_invoice(out["id"], F.InvoiceUpdate(lines=[line]), self.admin, self.db)
+        inv = self.db.get(Invoice, out["id"])
+        return inv, json.loads(inv.lines)[0]
+
+    def pdf_texts(self, inv):
+        texts = []
+        real_para = finance_pdf.DocBuilder.para
+        with mock.patch.object(finance_pdf.DocBuilder, "para", lambda b, t, *a, **k: (texts.append(t), real_para(b, t, *a, **k))):
+            finance_pdf.invoice_pdf({}, inv, json.loads(inv.lines), self.customer)
+        return texts
+
+    def test_an_unchanged_line_keeps_the_trace_and_the_appendix(self):
+        package, out = self.dienstvertrag_draft()
+        inv, line = self.save(out, qty="7.5", unit_price="40")   # typed back as text: still the same numbers
+        self.assertEqual((line["price_source"], line["billed_minutes"], line["appendix"]), ("work_package_rate", 450.0, True))
+        self.assertIsNotNone(line["rate_id"])
+        self.assertNotIn("warning", line)
+        self.assertIn("Anlage: Leistungsnachweis (Einzelnachweis je Auftrag)", self.pdf_texts(inv))
+
+    def test_an_edited_quantity_drops_the_stale_appendix_and_minutes(self):
+        package, out = self.dienstvertrag_draft()
+        inv, line = self.save(out, qty=10)
+        for key in ("detail", "appendix", "minutes", "billed_minutes", "rate_id", "billing_increment_minutes"):
+            self.assertNotIn(key, line)
+        self.assertEqual((line["price_source"], line["work_package_id"], line["qty"], line["amount"]), ("manual", package.id, 10.0, 400.0))
+        self.assertIn("abgerechnet", line["warning"])                 # the description still states the old minutes
+        self.assertIn(line["warning"], F.get_invoice(out["id"], self.admin, self.db)["warnings"])
+        self.assertFalse(any("Leistungsnachweis" in t for t in self.pdf_texts(inv)))
+        # saved again unchanged: still manual, the hint stays until the text is fixed
+        inv, again = self.save({"id": out["id"], "lines": [line]})
+        self.assertEqual((again["price_source"], again.get("rate_id")), ("manual", None))
+        self.assertIn("warning", again)
+
+    def test_an_edited_price_drops_the_package_price_trace(self):
+        package = self.package("aueg")
+        self.rate(package, "hour", 30.0)
+        self.timesheet(date(2026, 9, 2), 8, package)
+        self.db.commit()
+        out = F.create_draft(F.DraftIn(customer_id=self.customer.id, period_from=START, period_to=END,
+                                       include={"hours": True, "containers": False, "operations": False}), self.admin, self.db)
+        inv, line = self.save(out, unit_price=35.0)
+        self.assertEqual((line["unit_price"], line["price_source"], line.get("rate_id"), line["work_package_id"]),
+                         (35.0, "manual", None, package.id))
+        self.assertNotIn("warning", line)                            # no minutes text in an AÜ line without an increment
+        self.assertEqual(inv.net, 280.0)
+
+
+class ExactHourlyAmountTests(InvoicePackagePriceBase):
+    """An hourly line's amount (qty × price, as _totals, storno and XRechnung compute it) is the exact amount of the billed
+    minutes, never higher; new prices take only the increments whose hours are a finite decimal."""
+
+    def amount(self, qty, price):
+        lines = [{"description": "x", "qty": qty, "unit_price": price}]
+        F._totals(Invoice(kind="invoice", vat_rate=0.19, reverse_charge=False), lines)
+        return lines[0]["amount"]
+
+    def exact(self, minutes, price):
+        return float((Decimal(minutes) * Decimal(str(price)) / 60).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+    def test_a_stored_ten_minute_increment_bills_the_exact_amount(self):
+        package = self.package("dienstvertrag", no="CDW-REP-10")
+        self.rate(package, "hour", 95.0, increment=10)               # saved before 10 was refused
+        self.timesheet(date(2026, 9, 2), 0.1, package)               # 6 Min. → 10 Min.
+        self.db.commit()
+        out = F.create_draft(F.DraftIn(customer_id=self.customer.id, period_from=START, period_to=END,
+                                       include={"hours": True, "containers": False, "operations": False}), self.admin, self.db)
+        self.assertEqual((out["lines"][0]["billed_minutes"], out["net"]), (10.0, 15.83))   # was 0,1667 × 95 = 15,84
+        self.assertEqual(out["lines"][0]["amount"], self.amount(out["lines"][0]["qty"], 95.0))
+        self.assertTrue(any("每 10 分钟取整" in w and "6、12、15、30 或 60" in w for w in out["warnings"]), out["warnings"])
+
+    def test_exact_minutes_of_an_hourly_operation_are_billed_exactly(self):
+        package = self.package("dienstvertrag", no="CDW-REP-11")
+        labor = self.op_type("REP_LABOR", unit="小时", name_de="Reparaturarbeitszeit")
+        self.rate(package, "hour", 95.0, operation_code="REP_LABOR")  # no increment: the recorded minutes
+        self.op_log(labor, date(2026, 9, 2), qty=1, hours=10 / 60, package=package, ref_no="RMA-2001")
+        lines, warnings = self.build({"hours": False, "containers": False, "operations": True})
+        self.assertEqual(self.amount(lines[0]["qty"], lines[0]["unit_price"]), 15.83)
+        self.assertFalse([w for w in warnings if "分钟取整" in w], warnings)
+
+    def test_billed_hours_never_exceed_the_minutes_and_are_exact_up_to_100_euro(self):
+        for price in (12.34, 47.5, 95.0, 99.99, 100.0, 133.33, 250.0):
+            for minutes in range(1, 241):
+                with self.subTest(price=price, minutes=minutes):
+                    got = self.amount(F._billed_hours(Decimal(minutes), price), price)
+                    self.assertLessEqual(got, self.exact(minutes, price))
+                    if price <= 100:
+                        self.assertEqual(got, self.exact(minutes, price))
+
+    def test_exact_increments_keep_their_plain_hours(self):
+        for increment in (6, 12, 15, 30, 60):
+            for minutes in range(increment, 601, increment):
+                self.assertEqual(F._billed_hours(Decimal(minutes), 95.0), minutes / 60)
+
+    def post_rate(self, package, day, increment):
+        return D.create_package_rate(package.id, D.RateIn(rate_kind="customer_receivable", rate_basis="hour", rate_amount=95.0,
+                                                          effective_from=day, billing_increment_minutes=increment), self.admin, self.db)
+
+    def test_the_api_takes_only_exact_increments(self):
+        package = self.package("dienstvertrag")
+        self.db.commit()
+        for n, increment in enumerate((5, 10, 20, 3)):
+            with self.subTest(increment=increment):
+                with self.assertRaises(HTTPException) as ctx:
+                    self.post_rate(package, date(2026, 1, 1 + n), increment)
+                self.assertEqual(ctx.exception.status_code, 422)
+                self.assertIn("只能选 6、12、15、30 或 60", str(ctx.exception.detail))
+                self.assertIn("不会多收", str(ctx.exception.detail))
+        with self.assertRaises(HTTPException) as ctx:
+            D._billing_increment("customer_receivable", "hour", 10)
+        self.assertIn("10 分钟 = 0,1666… 小时", str(ctx.exception.detail))
+        for n, increment in enumerate((6, 12, 15, 30, 60)):
+            self.assertEqual(self.post_rate(package, date(2026, 2, 1 + n), increment)["rate"]["billing_increment_minutes"], increment)
+
+    def test_the_rate_editor_offers_only_exact_increments(self):
+        source = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "DeliverySetup.jsx").read_text(encoding="utf-8")
+        offered = re.search(r"const BILLING_INCREMENTS = \[(.*?)\];", source).group(1)
+        self.assertEqual([int(m) for m in re.findall(r"\['(\d+)'", offered)], [6, 12, 15, 30, 60])
+
+
+class WerkvertragHourlyHintTests(InvoicePackagePriceBase):
+    def test_an_hourly_operation_price_on_a_werkvertrag_package_gets_the_disguised_leasing_hint(self):
+        package = self.package("werkvertrag", no="YB-REP-01")
+        labor = self.op_type("REP_LABOR", unit="小时")
+        self.rate(package, "hour", 52.0, operation_code="REP_LABOR")
+        self.op_log(labor, date(2026, 9, 5), hours=2.0, ref_no="RMA-9")       # unlinked: the customer's one package
+        lines, warnings = self.build({"hours": False, "containers": False, "operations": True})
+        self.assertEqual((lines[0]["qty"], lines[0]["unit"]), (2.0, "Std."))
+        hints = [w for w in warnings if "隐性派遣" in w]
+        self.assertEqual(len(hints), 1, warnings)
+        self.assertIn("YB-REP-01", hints[0])
+
+    def test_no_hint_for_a_dienstvertrag_hourly_operation(self):
+        package = self.package("dienstvertrag")
+        labor = self.op_type("REP_LABOR", unit="小时")
+        self.rate(package, "hour", 52.0, operation_code="REP_LABOR")
+        self.op_log(labor, date(2026, 9, 5), hours=2.0, ref_no="RMA-9")
+        _, warnings = self.build({"hours": False, "containers": False, "operations": True})
+        self.assertFalse([w for w in warnings if "隐性派遣" in w], warnings)
+
+
+class SharedSiteTests(InvoicePackagePriceBase):
+    """An unlinked row at a site shared by two customers is billed to one customer at most."""
+
+    def both(self, include=None):
+        mine, mine_warnings = self.build(include)
+        theirs, _ = self.build(include, customer=self.other)
+        return mine, mine_warnings, theirs
+
+    def test_an_unlinked_row_at_the_other_customers_package_site_is_left_out(self):
+        theirs_package = self.package("aueg", customer=self.other, no="WP-B")
+        self.rate(theirs_package, "hour", 33.0)
+        self.timesheet(date(2026, 9, 2), 8)
+        mine, warnings, theirs = self.both()
+        self.assertEqual(mine, [])                                   # was: 8 h on the warehouse rate, besides B's 8 h
+        self.assertEqual([(l["qty"], l["unit_price"], l["work_package_id"]) for l in theirs], [(8.0, 33.0, theirs_package.id)])
+        site = [w for w in warnings if "需先确认归属" in w]
+        self.assertEqual(len(site), 1, warnings)
+        self.assertIn("这条工时没挂工作包，在客户 Anderer Kunde GmbH 的工作包现场（WP-B）", site[0])
+        self.assertFalse([w for w in warnings if "旧价格来源" in w], warnings)
+
+    def test_the_other_customers_package_without_a_price_still_claims_its_site(self):
+        self.package("aueg", customer=self.other, no="WP-B")         # B bills it on the warehouse rate fallback
+        self.timesheet(date(2026, 9, 2), 8)
+        self.timesheet(date(2026, 9, 3), 4)
+        mine, warnings, theirs = self.both()
+        self.assertEqual(mine, [])
+        self.assertEqual([(l["qty"], l["price_source"]) for l in theirs], [(12.0, "warehouse_rate")])
+        self.assertTrue(any("2 条工时没挂工作包" in w for w in warnings), warnings)
+
+    def test_only_the_customer_whose_package_prices_the_row_bills_it(self):
+        mine_package = self.package("aueg", no="WP-A")
+        self.rate(mine_package, "hour", 30.0)
+        self.package("aueg", customer=self.other, no="WP-B")         # B's package, no hourly price
+        self.timesheet(date(2026, 9, 2), 8)
+        mine, _, theirs = self.both()
+        self.assertEqual([(l["qty"], l["work_package_id"]) for l in mine], [(8.0, mine_package.id)])
+        self.assertEqual(theirs, [])
+
+    def test_both_customers_pricing_the_row_bill_it_to_neither(self):
+        self.rate(self.package("aueg", no="WP-A"), "hour", 30.0)
+        self.rate(self.package("aueg", customer=self.other, no="WP-B"), "hour", 33.0)
+        self.timesheet(date(2026, 9, 2), 8)
+        mine, warnings, theirs = self.both()
+        self.assertEqual((mine, theirs), ([], []))
+        self.assertTrue(any("WP-B" in w and "需先确认归属" in w for w in warnings), warnings)
+
+    def test_an_unlinked_container_at_the_other_customers_site_is_left_out(self):
+        self.rate(self.package("werkvertrag", customer=self.other, no="WP-B"), "container", 350.0)
+        self.container(date(2026, 9, 2), "40HC", "unload")
+        include = {"hours": False, "containers": True, "operations": False}
+        mine, warnings, theirs = self.both(include)
+        self.assertEqual(mine, [])
+        self.assertEqual([(l["qty"], l["unit_price"]) for l in theirs], [(1, 350.0)])
+        self.assertTrue(any("这个柜没挂工作包" in w for w in warnings), warnings)
+
+    def test_the_other_customers_package_outside_the_work_date_does_not_claim_it(self):
+        later = self.package("aueg", customer=self.other, no="WP-B", start=date(2026, 9, 10))
+        self.rate(later, "hour", 33.0, start=date(2026, 9, 10))
+        self.timesheet(date(2026, 9, 2), 8)                          # before B's package starts: A's (fallback) row
+        mine, warnings = self.build()
+        self.assertEqual([(l["qty"], l["price_source"]) for l in mine], [(8.0, "warehouse_rate")])
+        self.assertFalse([w for w in warnings if "需先确认归属" in w], warnings)
+
+    def test_a_single_customer_site_is_unchanged(self):
+        package = self.package("aueg")
+        self.rate(package, "hour", 30.0)
+        self.timesheet(date(2026, 9, 2), 8)
+        mine, warnings = self.build()
+        self.assertEqual([(l["qty"], l["work_package_id"]) for l in mine], [(8.0, package.id)])
+        self.assertFalse([w for w in warnings if "需先确认归属" in w], warnings)
 
 
 if __name__ == "__main__":

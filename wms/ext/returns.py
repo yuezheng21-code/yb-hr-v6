@@ -129,6 +129,8 @@ def receive_return(body: ReceiveReturnIn, user: User = Depends(require_roles("ad
         return {"matched": False, "return": return_dict(db, row)}
     if row.status not in {"expected"}:
         bad(409, f"Return {row.rma_no} is already {row.status}")
+    from ext.hrsync import gate_return  # P0-4: receiving a return of a work-package work order is work of that package
+    gate_return(db, user, row, "receive")
     row.status, row.received_at = "received", utcnow()
     from ext.openapi import emit
     emit(db, user.tenant_id, row.client_code, "return.received", {"rma_no": row.rma_no, "tracking_no": row.tracking_no})

@@ -112,6 +112,8 @@ def start_vas(vas_id: str, user: User = Depends(require_roles("admin", "worker")
     row = _vas(db, user, vas_id)
     if row.status != "requested":
         bad(409, f"VAS order is {row.status}")
+    from ext.hrsync import gate_vas  # P0-4: a VAS order of a work-package work order needs a qualified worker
+    gate_vas(db, user, row, "start")
     row.status = "in_progress"
     db.commit()
     return vas_dict(db, row)
@@ -164,6 +166,8 @@ def complete_vas(vas_id: str, body: VasCompleteIn, user: User = Depends(require_
         bad(409, "Start the VAS order first")
     if row.done_qty + body.done_qty > row.quantity:
         bad(409, f"Only {row.quantity - row.done_qty} remain on this VAS order")
+    from ext.hrsync import gate_vas  # P0-4 (see start_vas): checked before any stock or work is booked
+    gate_vas(db, user, row, "complete")
     sku = db.get(SKU, row.sku_id)
     if row.service_type == "relabel":
         verify_relabel(db, user, row, body)
@@ -195,7 +199,10 @@ def complete_vas(vas_id: str, body: VasCompleteIn, user: User = Depends(require_
     # the unit of work for HR (piece rates): one event per completion step with the real quantity — relabelled units,
     # kits built / taken apart, units photographed / inspected / repacked. The stock legs above stay in the inventory
     # ledger only (they used to be sent too, so relabel counted twice: 6.2 #11). ref = the shared work_ref.
-    ledger(db, user, f"vas_{row.service_type}", sku, body.done_qty, doc_ref=row.vas_no,
+    # The work event carries no SKU: it is not a stock movement, and with the SKU the per-SKU stock ledger
+    # (/reports/ledger) showed e.g. vas_relabel_out -5 and vas_relabel +5 as if the stock had come back. HR's record
+    # never carried the SKU (main.flush_outbox_once sends op / qty / work_ref only), so the push is unchanged.
+    ledger(db, user, f"vas_{row.service_type}", None, body.done_qty, doc_ref=row.vas_no, client_code=row.client_code,
            ref=f"ext:vas:{row.id}:{row.done_qty + body.done_qty}")
     row.done_qty += body.done_qty
     charge(db, user.tenant_id, row.client_code, SERVICES[row.service_type], body.done_qty,

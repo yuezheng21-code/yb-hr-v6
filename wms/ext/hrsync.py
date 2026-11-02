@@ -14,10 +14,15 @@ warehouse has none yet — the exception centre gets one critical 'hr_snapshot_s
 the next good pull) and every qualification-gated action is refused.
 
 Gate. gate(db, tenant, employee_no, work_package_code, task_type) decides whether that person may do work of that work
-package now. Applied to: /api/v1/tasks/{id}/transition (accept / start; the worker, or for an admin the task's assignee),
-/api/v1/scans whose doc_ref is a work-package task, returns inspect / complete of a return order released from a work
-order (ext/returns.py), and the work-order release path where an aueg task is assigned to the worker the owner named
-(ext/workorders.py: a refused name is dropped, the task stays unassigned). Rules, in order:
+package now. Applied to: /api/v1/tasks/{id}/transition (accept / start: the worker, or for an admin the task's assignee;
+complete: the worker, who is then stamped as the assignee of a task an admin started unassigned), /api/v1/scans whose
+doc_ref is a work-package task or a document released from a work order of a work package (RMA / tracking no, ASN no,
+VAS no, the owner's document no), the worker steps on documents released from such a work order — returns receive /
+inspect / complete (ext/returns.py), VAS start / complete (ext/vas.py), inbound arrive / receive (also what
+receive-carton books through) / finish / putaway (ext/inbound.py) — and the work-order release path where an aueg task
+is assigned to the worker the owner named (ext/workorders.py: the name is kept only when HR's model of the package is
+aueg, and a refused name is dropped, the task stays unassigned). Admins (supervisors) on documents keep today's
+behaviour. Rules, in order:
   1. no work package → today's behaviour (no gate); a warehouse that was never paired and has no snapshot → no gate;
   2. snapshot stale → refused;
   3. the work package must be in the snapshot and valid today;
@@ -29,6 +34,8 @@ order (ext/returns.py), and the work-order release path where an aueg task is as
   6. every required skill (package-wide + the operation's, the higher minimum wins) at the minimum level and not expired
      by the warehouse's own clock (the snapshot may be hours old);
   7. if HR dispatched the job (dispatch list matched by external_ref) to named people, the employee must be one of them.
+     The refs matched are the ones the job push gives HR (ext.hrjobs.hr_job_ref / hr_ref: wms:{仓}:ext:{系统}:{单号},
+     hashed when longer than HR's 120 characters, else wms:{仓}:{kind}:{id}) plus the WorkTask's own external_ref.
 A refusal is HTTP 403 with the Chinese reason, one 'qualification_refused' exception per person / document / reason / day
 (attempts counted) and a WorkOrderEvent for every attempt (指令留痕)."""
 from __future__ import annotations
@@ -49,7 +56,8 @@ from sqlalchemy.orm import Session
 import main
 from main import Tenant, User, WorkTask, db_session, require_roles, utcnow
 from ext.common import raise_exception
-from ext.models import ExternalSystem, HrSnapshot, HrSyncState, ReturnOrder, WmsException, WorkOrder, WorkOrderEvent
+from ext.models import (ExternalSystem, HrSnapshot, HrSyncState, InboundOrder, ReturnOrder, VasOrder, WmsException, WorkOrder,
+                        WorkOrderEvent)
 
 log = logging.getLogger("wms.hrsync")
 router = APIRouter(prefix="/api/v2", tags=["wms hr downlink & qualification gate"])
@@ -63,8 +71,12 @@ HTTP_TIMEOUT = 15
 STALE_KEY = "hr-snapshot-stale"
 DOWNLINK_PATH = "/api/v1/wms/downlink"
 DELIVERY_SHORT = {"werkvertrag": "承揽", "dienstvertrag": "服务合同", "aueg": "派遣"}
-CONTEXT_LABELS = {"task_accept": "接任务", "task_start": "开工", "scan": "扫码", "return_inspect": "退货鉴定",
-                  "return_complete": "退货完成", "assign": "按仓库方指定派人", "check": "校验"}
+CONTEXT_LABELS = {"task_accept": "接任务", "task_start": "开工", "task_complete": "完成任务", "scan": "扫码",
+                  "return_receive": "退货收货", "return_inspect": "退货鉴定", "return_complete": "退货完成",
+                  "vas_start": "增值服务开工", "vas_complete": "增值服务完成", "inbound_arrive": "到货登记",
+                  "inbound_receive": "收货", "inbound_finish": "收货完成", "inbound_putaway": "上架",
+                  "assign": "按仓库方指定派人", "check": "校验"}
+TASK_CONTEXTS = {"accepted": "task_accept", "in_progress": "task_start", "completed": "task_complete"}
 REASONS = {"ok": "通过", "no_work_package": "不属于工作包", "gate_inactive": "未对接 HR", "hr_snapshot_stale": "HR 快照过期",
            "no_employee_no": "账号没有工号", "package_unknown": "工作包不在快照里", "package_not_valid": "工作包不在有效期",
            "not_in_snapshot": "不在本仓人员名单", "not_placed": "没有安排在这个工作包", "not_leased": "不是派遣员工",
@@ -155,7 +167,8 @@ def _stale_message(status: dict) -> str:
     head = (f"HR 资质快照已经 {status['age_hours']:.1f} 小时没有更新（上限 {status['max_age_hours']} 小时）"
             if status["age_hours"] is not None else "这个仓库还没有收到 HR 的资质快照")
     tail = f" 上次错误：{status['last_error']}" if status.get("last_error") else ""
-    return (head + "：需要资质的作业（属于工作包的任务接单 / 开工 / 扫码、退货鉴定、按仓库方指定派人）暂停，直到重新拿到 HR 的快照。"
+    return (head + "：需要资质的作业（工作包任务的接单 / 开工 / 完成 / 扫码，工单放行的退货、入库、增值服务，按仓库方指定派人）暂停，"
+            "直到重新拿到 HR 的快照。"
             "检查「系统设置 → 对接 HR 系统」是否已连接、HR 能否访问；恢复后自动解除。" + tail)
 
 
@@ -450,72 +463,188 @@ def task_scope(task: WorkTask) -> dict:
 
 
 def _hr_refs(tenant: Optional[Tenant], system: str, doc_no: str) -> list[str]:
-    if not (tenant and tenant.erp_warehouse_code and system and doc_no):
+    """The ref HR knows a job of a released work order by: exactly what the job push sends (ext.hrjobs.hr_ref, the
+    document number hashed when the ref would exceed HR's 120 characters), with the same warehouse code."""
+    wh = (tenant.erp_warehouse_code or tenant.slug) if tenant else ""
+    if not (wh and system and doc_no):
         return []
-    from ext.workorders import hr_external_ref
-    return [hr_external_ref(tenant.erp_warehouse_code, system, doc_no)]
+    from ext.hrjobs import hr_ref  # imported here: ext.hrjobs reads this module's snapshot
+    return [hr_ref(wh, system, doc_no)]
+
+
+def _hr_job_ref(db: Session, tenant: Optional[Tenant], kind: str, obj: Any) -> str:
+    """The external_ref the job push gives HR for this WMS object (wms:{仓}:ext:{系统}:{单号} when a work order released it,
+    else wms:{仓}:{kind}:{id}, e.g. a bulk-import / ERP WorkTask of a work package)."""
+    if tenant is None:
+        return ""
+    from ext.hrjobs import hr_job_ref
+    return hr_job_ref(db, tenant, kind, obj)
+
+
+def _order_for(db: Session, tenant_id: str, column, obj_id: str) -> Optional[WorkOrder]:
+    """The work order of a work package that released this internal object (newest version first), or None."""
+    return db.scalar(select(WorkOrder).where(WorkOrder.tenant_id == tenant_id, column == obj_id,
+                                             WorkOrder.work_package_code.is_not(None), WorkOrder.work_package_code != "")
+                     .order_by(WorkOrder.received_at.desc()).limit(1))
+
+
+def _gate_task_as(db: Session, user: User, task: WorkTask, subject: str, context: str) -> dict:
+    scope = task_scope(task)
+    tenant = db.get(Tenant, user.tenant_id)
+    refs = [task.external_ref, *_hr_refs(tenant, scope["system"], scope["doc_no"]), _hr_job_ref(db, tenant, "task", task)]
+    return require_gate(db, user, subject, scope["work_package_code"], scope["task_type"], operation_code=scope["operation_code"],
+                        context=context, ref_no=task.external_ref, ref_type="task", ref_id=task.id, refs=refs,
+                        work_order_id=scope["work_order_id"], client_code=task.client_code or "")
+
+
+def _gate_order(db: Session, user: User, wo: WorkOrder, kind: str, obj: Any, *, context: str, ref_no: str,
+                client_code: str = "") -> dict:
+    """The worker on a return / inbound / VAS document released from this work order must pass the gate."""
+    tenant = db.get(Tenant, user.tenant_id)
+    system = db.get(ExternalSystem, wo.external_system_id) if wo.external_system_id else None
+    refs = [*_hr_refs(tenant, system.code if system else "", wo.external_doc_no), _hr_job_ref(db, tenant, kind, obj)]
+    return require_gate(db, user, user.employee_no, wo.work_package_code, wo.task_type, operation_code=wo.operation_code,
+                        context=context, ref_no=ref_no, ref_type=kind, ref_id=obj.id, refs=refs, work_order_id=wo.id,
+                        client_code=client_code)
 
 
 def gate_task(db: Session, user: User, task: WorkTask, target_status: str) -> Optional[dict]:
-    """/api/v1/tasks/{id}/transition → accepted / in_progress. The person doing the work: the worker account, or for an
-    admin the task's assignee (an admin moving an unassigned task is a supervisor action and not gated)."""
+    """/api/v1/tasks/{id}/transition → accepted / in_progress / completed. The person doing the work: the worker account,
+    or for an admin the task's assignee (an admin moving an unassigned task is a supervisor action and not gated; main
+    gates a completion only for the worker, who may finish a task an admin started unassigned)."""
     scope = task_scope(task)
     if not scope["work_package_code"]:
         return None
     subject = user.employee_no if user.role == "worker" else task.assigned_employee_no
     if not subject:
         return None
-    tenant = db.get(Tenant, user.tenant_id)
-    return require_gate(db, user, subject, scope["work_package_code"], scope["task_type"], operation_code=scope["operation_code"],
-                        context="task_accept" if target_status == "accepted" else "task_start", ref_no=task.external_ref,
-                        ref_type="task", ref_id=task.id, refs=[task.external_ref, *_hr_refs(tenant, scope["system"], scope["doc_no"])],
-                        work_order_id=scope["work_order_id"], client_code=task.client_code or "")
+    return _gate_task_as(db, user, task, subject, TASK_CONTEXTS.get(target_status, "task_start"))
+
+
+def _documents_for_ref(db: Session, tenant_id: str, ref: str) -> list[tuple[str, Any, Any]]:
+    """(kind, object, column of WorkOrder) of the return / inbound / VAS documents and the WorkTasks a scanned doc_ref
+    names: RMA or tracking no, ASN no, VAS no, or the owner's document number of a released work order."""
+    codes = list({ref, ref.upper()})
+    out: list[tuple[str, Any, Any]] = []
+    out += [("return", r, WorkOrder.return_order_id) for r in db.scalars(select(ReturnOrder).where(
+        ReturnOrder.tenant_id == tenant_id, ReturnOrder.rma_no.in_(codes) | ReturnOrder.tracking_no.in_(codes))).all()]
+    out += [("inbound", r, WorkOrder.inbound_order_id) for r in db.scalars(select(InboundOrder).where(
+        InboundOrder.tenant_id == tenant_id, InboundOrder.asn_no.in_(codes))).all()]
+    out += [("vas", r, WorkOrder.vas_order_id) for r in db.scalars(select(VasOrder).where(
+        VasOrder.tenant_id == tenant_id, VasOrder.vas_no.in_(codes))).all()]
+    for wo in db.scalars(select(WorkOrder).where(WorkOrder.tenant_id == tenant_id, WorkOrder.external_doc_no.in_(codes),
+                                                 WorkOrder.work_task_id.is_not(None)).order_by(WorkOrder.received_at.desc())).all():
+        task = db.get(WorkTask, wo.work_task_id)
+        if task is not None:
+            out.append(("task", task, None))
+    return out
 
 
 def gate_scan(db: Session, user: User, doc_ref: str) -> Optional[dict]:
-    """/api/v1/scans whose doc_ref is a WorkTask of a work package: the scanning worker must pass the gate."""
-    if user.role != "worker" or not (doc_ref or "").strip():
+    """/api/v1/scans whose doc_ref is a WorkTask of a work package, or a document released from a work order of a work
+    package (RMA / tracking no, ASN no, VAS no, the owner's document no): the scanning worker must pass the gate."""
+    ref = (doc_ref or "").strip()
+    if user.role != "worker" or not ref:
         return None
-    task = db.scalar(select(WorkTask).where(WorkTask.tenant_id == user.tenant_id, WorkTask.external_ref == doc_ref.strip()))
-    if task is None:
-        return None
-    scope = task_scope(task)
-    if not scope["work_package_code"]:
-        return None
-    tenant = db.get(Tenant, user.tenant_id)
-    return require_gate(db, user, user.employee_no, scope["work_package_code"], scope["task_type"], operation_code=scope["operation_code"],
-                        context="scan", ref_no=task.external_ref, ref_type="task", ref_id=task.id,
-                        refs=[task.external_ref, *_hr_refs(tenant, scope["system"], scope["doc_no"])],
-                        work_order_id=scope["work_order_id"], client_code=task.client_code or "")
+    task = db.scalar(select(WorkTask).where(WorkTask.tenant_id == user.tenant_id, WorkTask.external_ref == ref))
+    if task is not None and task_scope(task)["work_package_code"]:
+        return _gate_task_as(db, user, task, user.employee_no, "scan")
+    for kind, obj, column in _documents_for_ref(db, user.tenant_id, ref):
+        if kind == "task":
+            if task_scope(obj)["work_package_code"]:
+                return _gate_task_as(db, user, obj, user.employee_no, "scan")
+            continue
+        wo = _order_for(db, user.tenant_id, column, obj.id)
+        if wo is not None:
+            number = {"return": "rma_no", "inbound": "asn_no", "vas": "vas_no"}[kind]
+            return _gate_order(db, user, wo, kind, obj, context="scan", ref_no=getattr(obj, number),
+                               client_code=obj.client_code or "")
+    return None
 
 
 def gate_return(db: Session, user: User, row: ReturnOrder, action: str) -> Optional[dict]:
-    """Return inspect / complete of a return order released from a work order of a work package (ext/returns.py)."""
+    """Return receive / inspect / complete of a return order released from a work order of a work package (ext/returns.py)."""
     if user.role != "worker":
         return None
-    wo = db.scalar(select(WorkOrder).where(WorkOrder.tenant_id == user.tenant_id, WorkOrder.return_order_id == row.id))
-    if wo is None or not wo.work_package_code:
+    wo = _order_for(db, user.tenant_id, WorkOrder.return_order_id, row.id)
+    if wo is None:
         return None
-    tenant = db.get(Tenant, user.tenant_id)
-    system = db.get(ExternalSystem, wo.external_system_id) if wo.external_system_id else None
-    return require_gate(db, user, user.employee_no, wo.work_package_code, wo.task_type, operation_code=wo.operation_code,
-                        context=f"return_{action}", ref_no=row.rma_no, ref_type="return", ref_id=row.id,
-                        refs=_hr_refs(tenant, system.code if system else "", wo.external_doc_no), work_order_id=wo.id,
-                        client_code=row.client_code or "")
+    return _gate_order(db, user, wo, "return", row, context=f"return_{action}", ref_no=row.rma_no, client_code=row.client_code or "")
+
+
+def gate_vas(db: Session, user: User, row: VasOrder, action: str) -> Optional[dict]:
+    """VAS start / complete of a VAS order released from a work order of a work package (ext/vas.py). A VAS order made in
+    the console carries no work package (VasOrder has no such field) and is not gated."""
+    if user.role != "worker":
+        return None
+    wo = _order_for(db, user.tenant_id, WorkOrder.vas_order_id, row.id)
+    if wo is None:
+        return None
+    return _gate_order(db, user, wo, "vas", row, context=f"vas_{action}", ref_no=row.vas_no, client_code=row.client_code or "")
+
+
+def gate_inbound(db: Session, user: User, row: Optional[InboundOrder], action: str) -> Optional[dict]:
+    """Inbound arrive / receive / finish / putaway of an inbound order released from a work order of a work package
+    (ext/inbound.py; receive-carton books through receive). Console ASNs are not gated."""
+    if user.role != "worker" or row is None:
+        return None
+    wo = _order_for(db, user.tenant_id, WorkOrder.inbound_order_id, row.id)
+    if wo is None:
+        return None
+    return _gate_order(db, user, wo, "inbound", row, context=f"inbound_{action}", ref_no=row.asn_no, client_code=row.client_code or "")
+
+
+def snapshot_package_model(db: Session, tenant: Any, code: Optional[str]) -> Optional[str]:
+    """HR's delivery model (werkvertrag / dienstvertrag / aueg) of this work package in the snapshot this warehouse holds,
+    or None when there is no snapshot or HR does not list the package. tenant: a Tenant or its id. HR is the master of a
+    package's model; a local mapping that says otherwise is wrong (mapping_model_conflict)."""
+    wp = (code or "").strip()
+    tenant_id = tenant if isinstance(tenant, str) else getattr(tenant, "id", None)
+    if not wp or not tenant_id:
+        return None
+    snap = snapshot_payload(current_snapshot(db, tenant_id))
+    package = next((p for p in snap.get("work_packages") or [] if isinstance(p, dict) and p.get("package_no") == wp), None)
+    return (package.get("delivery_model") or None) if package else None
+
+
+def mapping_model_conflict(db: Session, tenant: Any, code: Optional[str], delivery_model: Optional[str]) -> Optional[str]:
+    """Why a local mapping may not be saved with this delivery model (Chinese, for a 409), or None: HR's snapshot lists the
+    package with another model. No snapshot entry for the package → no conflict (the local model is used)."""
+    hr_model = snapshot_package_model(db, tenant, code)
+    model = (delivery_model or "").strip().lower()
+    if not hr_model or not model or hr_model == model:
+        return None
+    return (f"工作包 {code} 在 HR 里是{DELIVERY_SHORT.get(hr_model, hr_model)}（{hr_model}），这条映射写的是"
+            f"{DELIVERY_SHORT.get(model, model)}（{model}）：合同模式以 HR 为准。请把合同模式改成和 HR 一致；"
+            "如果 HR 写错了，请先在 HR 里改工作包，等下一次同步后再保存")
 
 
 def gate_requested_assignee(db: Session, user: User, wo: WorkOrder) -> str:
-    """Release of a work order as a WorkTask: the worker the owner named (kept only on aueg packages) is assigned only when
-    the gate clears them; otherwise the name is dropped and logged and the task stays unassigned. Returns the assignee."""
-    emp = (wo.requested_employee_no or "").strip() if wo.delivery_model == "aueg" else ""
+    """Release of a work order as a WorkTask: the worker the owner named is kept only on aueg packages — HR's model of the
+    package (snapshot) decides; the local mapping's model only when the snapshot has no entry for the package — and is
+    assigned only when the gate clears them; otherwise the name is dropped and logged and the task stays unassigned.
+    Returns the assignee."""
+    emp = (wo.requested_employee_no or "").strip()
     if not emp:
         return ""
     tenant = db.get(Tenant, wo.tenant_id)
+    ref = f"{wo.external_doc_no}@{wo.external_version}"
+    hr_model = snapshot_package_model(db, tenant, wo.work_package_code)
+    model = hr_model or wo.delivery_model or ""
+    if model != "aueg":
+        from ext.workorders import log_assignee_ignored
+        source = "放行"
+        if hr_model and hr_model != wo.delivery_model:
+            source = (f"放行时按 HR 快照核对：工作包 {wo.work_package_code} 在 HR 里是{DELIVERY_SHORT.get(hr_model, hr_model)}，"
+                      f"本地映射写的是{DELIVERY_SHORT.get(wo.delivery_model, wo.delivery_model or '未映射')}（请改正本地映射）")
+        log_assignee_ignored(db, wo.tenant_id, ref, emp, model, actor_id=user.id, work_order_id=wo.id, source=source)
+        wo.requested_employee_no = ""
+        return ""
     result = gate(db, tenant, emp, wo.work_package_code, wo.task_type, operation_code=wo.operation_code)
     if result["allowed"]:
         return emp
     result = {**result, "message": f"仓库方指定的工号 {emp} 未通过资质门禁，任务保持未指派，由调度员派人。{result['message']}"}
-    log_refusal(db, wo.tenant_id, result, context="assign", ref_no=f"{wo.external_doc_no}@{wo.external_version}", ref_type="work_order",
+    log_refusal(db, wo.tenant_id, result, context="assign", ref_no=ref, ref_type="work_order",
                 ref_id=wo.id, actor_id=user.id, work_order_id=wo.id, client_code=wo.owner_code or "")
     wo.requested_employee_no = ""
     return ""

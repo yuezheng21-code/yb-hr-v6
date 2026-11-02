@@ -723,8 +723,11 @@ def _clean_rate(db: Session, package: WorkPackage, body: RateIn) -> dict:
 
 
 def _billing_increment(kind: str, basis: str, value) -> Optional[int]:
-    """计费取整（分钟）: only for an hourly price that is billed (never 员工工资: pay follows the exact hours); a whole number of
-    minutes that divides 60, so the billed time is always a whole fraction of an hour (15 → 0,25 h)."""
+    """计费取整（分钟）: only for an hourly price that is billed (never 员工工资: pay follows the exact hours); 6, 12, 15, 30 or
+    60 minutes — the increments whose every multiple is a finite hour value (6 → 0,1 h; 15 → 0,25 h), so the invoice line's
+    hours × price is the exact amount of the billed minutes. 5 / 10 / 20 are refused: 10 Min. = 0,1666… h, and the 4-decimal
+    hours 0,1667 × 95 € gave 15,84 € instead of 15,83 €. A price saved earlier with such an increment still bills, never
+    higher than its minutes (finance._billed_hours), with a warning on the draft."""
     if value is None or value == "" or value == 0:
         return None
     try:
@@ -738,8 +741,13 @@ def _billing_increment(kind: str, basis: str, value) -> Optional[int]:
         raise HTTPException(422, "计费取整只用于「每小时」的价格：按件 / 按柜 / 按班 / 按天的价格不取整，请清空「计费取整（分钟）」")
     if kind == "employee_payable":
         raise HTTPException(422, "员工工资不能取整：工资按实际工时算。计费取整只填在客户单价（应收）或分包价上")
-    if minutes < 1 or minutes > 60 or 60 % minutes:
-        raise HTTPException(422, "计费取整（分钟）只能填能整除 60 的分钟数：5、6、10、15、20、30 或 60（15 = 每开始的 15 分钟计一次）")
+    if minutes not in (6, 12, 15, 30, 60):
+        hours = f"{math.floor(minutes * 10000 / 60) / 10000:.4f}".replace(".", ",")
+        hint = (f"{minutes} 分钟换算成小时是无限小数（{minutes} 分钟 = {hours}… 小时），账单金额可能差 1 分。"
+                if 1 <= minutes <= 60 and (minutes * 10000) % 60 else "")
+        raise HTTPException(422, "计费取整（分钟）只能选 6、12、15、30 或 60（15 = 每开始的 15 分钟计一次）：账单按小时数 × 时薪计算，"
+                                 f"这几种换算成小时正好是有限小数（6 分钟 = 0,1 小时）。{hint}"
+                                 "客户合同约定的是 5、10 或 20 分钟取整的，请先和客户改成上面一种，或者不填（按实际分钟计，不会多收）")
     return minutes
 
 

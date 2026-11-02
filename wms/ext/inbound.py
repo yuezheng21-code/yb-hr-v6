@@ -251,6 +251,8 @@ def arrive_inbound(inbound_id: str, body: ArriveIn, user: User = Depends(require
         bad(409, f"Inbound is {row.status}; only submitted advices can be checked in")
     if not row.client_code:
         bad(409, "Unplanned arrival: the client has to claim it first")
+    from ext.hrsync import gate_inbound  # P0-4: an ASN released from a work-package work order needs a qualified worker
+    gate_inbound(db, user, row, "arrive")
     if row.inbound_type == "container" or body.photo_ids:
         from ext.photos import attach_photos, container_in_kinds
         attach_photos(db, user, body.photo_ids, ref_type="inbound", ref_id=row.id, client_code=row.client_code,
@@ -331,6 +333,8 @@ def receive(inbound_id: str, body: ReceiveIn, user: User = Depends(require_roles
         bad(409, "Unplanned arrival: the client has to claim it before it can be received")
     if row.status not in {"arrived", "receiving"}:
         bad(409, f"Inbound is {row.status}; check the vehicle in (arrive) before receiving")
+    from ext.hrsync import gate_inbound  # P0-4 (see arrive_inbound); receive-carton books through here as well
+    gate_inbound(db, user, row, "receive")
     sku = resolve_sku(db, user.tenant_id, body.sku, row.client_code)
     if sku.client_code != row.client_code:
         bad(403, f"{sku.sku} belongs to client {sku.client_code}, not to this ASN ({row.client_code})")
@@ -414,6 +418,8 @@ def finish_receiving(inbound_id: str, body: Optional[FinishIn] = None, user: Use
     row = _inbound(db, user, inbound_id, lock=True)
     if row.status != "receiving":
         bad(409, "Nothing has been received on this inbound yet")
+    from ext.hrsync import gate_inbound  # P0-4 (see arrive_inbound)
+    gate_inbound(db, user, row, "finish")
     if row.inbound_type == "container" or (body and body.photo_ids):
         from ext.photos import attach_photos
         attach_photos(db, user, body.photo_ids if body else [], ref_type="inbound", ref_id=row.id,
@@ -495,6 +501,9 @@ def confirm_putaway(task_id: str, body: PutawayIn, user: User = Depends(require_
     task = db.scalar(select(PutawayTask).where(PutawayTask.id == task_id, PutawayTask.tenant_id == user.tenant_id).with_for_update())
     if task is None or task.status != "open":
         bad(409, "Putaway task is not open")
+    if task.source_type == "inbound":  # P0-4: putaway of an ASN released from a work-package work order
+        from ext.hrsync import gate_inbound
+        gate_inbound(db, user, db.get(InboundOrder, task.source_id), "putaway")
     sku = resolve_sku(db, user.tenant_id, body.sku)
     if sku.id != task.sku_id:
         bad(409, f"Wrong product: scanned {sku.sku}, task is for {db.get(SKU, task.sku_id).sku}")

@@ -374,7 +374,10 @@ def test_return_inspection_of_a_work_package_return_is_gated():
     assert released["internal_type"] == "return"
     with main.SessionLocal() as db:
         rma = db.get(ReturnOrder, released["return_order_id"]).rma_no
-    api("POST", "/api/v2/returns/receive", who="leo", json={"code": rma})
+    # receipt is work of the package too: the leased worker is refused, the qualified one receives
+    r = client.post("/api/v2/returns/receive", headers=H["leo"], json={"code": rma})
+    assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
+    assert api("POST", "/api/v2/returns/receive", who="ann", json={"code": rma})["matched"]
     body = {"sku": "HRS-SKU-1", "quantity": 1, "grade": "C", "disposition": "quarantine"}
     r = client.post(f"/api/v2/returns/{released['return_order_id']}/inspect", headers=H["leo"], json=body)
     assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
@@ -382,8 +385,9 @@ def test_return_inspection_of_a_work_package_return_is_gated():
     r = client.post(f"/api/v2/returns/{released['return_order_id']}/complete", headers=H["cem"])
     assert r.status_code == 403 and "外观分级" in r.json()["detail"]
     assert api("POST", f"/api/v2/returns/{released['return_order_id']}/complete", who="ann")["status"] == "completed"
-    exc, _ = refusals(rma)
+    exc, events = refusals(rma)  # one exception per person / reason / day; every attempt is in the event trail
     assert {m.split("被")[0] for _, m in exc} == {"退货鉴定", "退货完成"}
+    assert {d.split("被")[0] for d in events} == {"退货收货", "退货鉴定", "退货完成"}
 
 
 def test_a_warehouse_never_paired_has_no_gate_and_snapshot_view_holds_no_names():
@@ -410,3 +414,243 @@ def test_a_warehouse_never_paired_has_no_gate_and_snapshot_view_holds_no_names()
         db.commit()
         assert "W9" in db.scalar(select(HrSyncState).where(HrSyncState.tenant_id == t.id)).last_error
     fresh()
+
+
+# ── gate coverage: every kind of work released from a work order, refs HR knows, completion ─────────────────────
+
+GRADING = [{"code": "RET_GRADING", "min_level": 2}]
+
+
+def gate_maps():
+    """HR's default mappings plus VAS (photo) and inbound (receive) work of the Werkvertrag package WP-WV."""
+    return snapshot()["mappings"] + [
+        mapping_row("photo", "photo", "WP-WV", "werkvertrag", release="vas", required_skills=GRADING),
+        mapping_row("asn", "receive", "WP-WV", "werkvertrag", release="inbound", required_skills=GRADING)]
+
+
+def released_doc(doc_no, doc_type, task_type, sku="HRS-SKU-1", qty=4):
+    wo = import_order(doc_no, doc_type, task_type, owner="OWN-A", extra_cols=",sku,qty", extra_vals=f",{sku},{qty}")
+    api("POST", f"/api/v2/work-orders/{wo['id']}/accept")
+    return api("POST", f"/api/v2/work-orders/{wo['id']}/release")
+
+
+def ensure_locations():
+    with main.SessionLocal() as db:
+        for code, zone in (("REC-01", "receiving"), ("STO-01", "storage")):
+            if not db.scalar(select(main.WarehouseLocation).where(main.WarehouseLocation.tenant_id == STATE["tenant_id"],
+                                                                  main.WarehouseLocation.code == code)):
+                db.add(main.WarehouseLocation(tenant_id=STATE["tenant_id"], code=code, zone_type=zone))
+        db.commit()
+
+
+def scan(who, doc_ref, action="exception", **kw):
+    return client.post("/api/v1/scans", headers=H[who], json={"event_id": f"evt-{uuid.uuid4().hex[:10]}", "action": action,
+                                                              "doc_ref": doc_ref, **kw})
+
+
+def test_vas_order_released_from_a_work_package_order_is_gated():
+    fresh(mappings=gate_maps())
+    rel = released_doc("VAS-G-1", "photo", "photo")
+    assert rel["internal_type"] == "vas"
+    vas_id = rel["vas_order_id"]
+    with main.SessionLocal() as db:
+        vas_no = db.get(main.VasOrder if hasattr(main, "VasOrder") else __import__("ext.models", fromlist=["VasOrder"]).VasOrder,
+                        vas_id).vas_no
+    r = client.post(f"/api/v2/vas/{vas_id}/start", headers=H["leo"])
+    assert r.status_code == 403 and "派遣员工" in r.json()["detail"] and "WP-WV" in r.json()["detail"]
+    r = client.post(f"/api/v2/vas/{vas_id}/start", headers=H["cem"])
+    assert r.status_code == 403 and "外观分级" in r.json()["detail"]
+    assert next(v for v in api("GET", "/api/v2/vas") if v["id"] == vas_id)["status"] == "requested"  # nothing changed
+    assert api("POST", f"/api/v2/vas/{vas_id}/start", who="ann")["status"] == "in_progress"
+    step = {"done_qty": 2, "location_code": "-"}
+    r = client.post(f"/api/v2/vas/{vas_id}/complete", headers=H["leo"], json=step)
+    assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
+    r = client.post(f"/api/v2/vas/{vas_id}/complete", headers=H["cem"], json=step)
+    assert r.status_code == 403 and "外观分级" in r.json()["detail"]
+    assert api("POST", f"/api/v2/vas/{vas_id}/complete", who="ann", json=step)["done_qty"] == 2
+    # a scan whose doc_ref is the VAS number is gated as well
+    assert scan("leo", vas_no).status_code == 403 and scan("ann", vas_no).status_code == 201
+    exc, events = refusals(vas_no)  # one exception per person / reason / day; every attempt is in the event trail
+    assert len(exc) == 2 and {d.split("被")[0] for d in events} == {"增值服务开工", "增值服务完成", "扫码"} and len(events) == 5
+    # a VAS order made in the console (no work order, no work package) keeps today's behaviour
+    own = api("POST", "/api/v2/vas", expect=201, json={"client_code": "OWN-A", "service_type": "photo", "sku": "HRS-SKU-1", "quantity": 1})
+    assert api("POST", f"/api/v2/vas/{own['id']}/start", who="leo")["status"] == "in_progress"
+
+
+def test_vas_work_event_is_not_a_stock_movement_in_the_sku_ledger():
+    from ext.hrjobs import hr_work_event
+    from ext.models import LabelPrintJob, VasOrder
+    with main.SessionLocal() as db:
+        t = STATE["tenant_id"]
+        if not db.scalar(select(main.SKU).where(main.SKU.tenant_id == t, main.SKU.sku == "HRS-REL-A")):
+            db.add(main.WarehouseLocation(tenant_id=t, code="STO-REL", zone_type="storage"))
+            db.add(main.SKU(tenant_id=t, sku="HRS-REL-A", title="old label", client_code="OWN-A"))
+            db.add(main.SKU(tenant_id=t, sku="HRS-REL-B", title="new label", client_code="OWN-A"))
+            db.flush()
+        loc = db.scalar(select(main.WarehouseLocation).where(main.WarehouseLocation.tenant_id == t, main.WarehouseLocation.code == "STO-REL"))
+        old = db.scalar(select(main.SKU).where(main.SKU.tenant_id == t, main.SKU.sku == "HRS-REL-A"))
+        db.add(main.InventoryLot(tenant_id=t, sku_id=old.id, location_id=loc.id, lot_code=f"L-{uuid.uuid4().hex[:6]}", quantity=5))
+        old.on_hand = (old.on_hand or 0) + 5
+        db.commit()
+    vas = api("POST", "/api/v2/vas", expect=201, json={"client_code": "OWN-A", "service_type": "relabel", "sku": "HRS-REL-A",
+                                                       "target_sku": "HRS-REL-B", "quantity": 5})
+    with main.SessionLocal() as db:
+        db.add(LabelPrintJob(tenant_id=STATE["tenant_id"], ref_type="vas", ref_id=vas["id"], template="sku", code="HRS-REL-B",
+                             language="de", labels=5))
+        db.commit()
+    api("POST", f"/api/v2/vas/{vas['id']}/start", who="ann")
+    api("POST", f"/api/v2/vas/{vas['id']}/complete", who="ann", json={"done_qty": 5, "location_code": "STO-REL",
+                                                                       "verify_codes": ["HRS-REL-B"] * 3})
+    # the per-SKU stock ledger shows the stock that really moved: 5 left the old label, 5 arrived on the new one
+    old_rows = [r for r in api("GET", "/api/v2/reports/ledger", params={"sku": "HRS-REL-A"}) if r["doc_ref"] == vas["vas_no"]]
+    new_rows = [r for r in api("GET", "/api/v2/reports/ledger", params={"sku": "HRS-REL-B"}) if r["doc_ref"] == vas["vas_no"]]
+    assert [(r["action"], r["quantity"]) for r in old_rows] == [("vas_relabel_out", -5)]
+    assert [(r["action"], r["quantity"]) for r in new_rows] == [("vas_relabel_in", 5)]
+    # the unit of work for HR is still there, with the order's client and the real quantity, and goes to the outbox
+    with main.SessionLocal() as db:
+        work = db.scalar(select(main.Operation).where(main.Operation.doc_ref == vas["vas_no"], main.Operation.action == "vas_relabel"))
+        assert (work.sku, work.quantity, work.client_code) == ("", 5, "OWN-A")
+        assert hr_work_event(work) == {"op": "vas_relabel", "qty": 5, "work_ref": f"vas:{vas['id']}:5"}
+        assert db.scalar(select(main.Outbox).where(main.Outbox.operation_id == work.id)) is not None
+        assert db.get(VasOrder, vas["id"]).status == "completed"
+
+
+def test_receipt_work_on_documents_released_from_work_orders_is_gated():
+    fresh(mappings=gate_maps())
+    ensure_locations()
+    # return order: receipt (POST /returns/receive) and a 'return' scan on its RMA
+    rel = released_doc("RMA-G-3", "rma", "return_inspection", qty=2)
+    with main.SessionLocal() as db:
+        rma = db.get(ReturnOrder, rel["return_order_id"]).rma_no
+    r = client.post("/api/v2/returns/receive", headers=H["leo"], json={"code": rma})
+    assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
+    with main.SessionLocal() as db:
+        assert db.get(ReturnOrder, rel["return_order_id"]).status == "expected"
+    r = scan("leo", rma, action="return", sku="HRS-SKU-1", quantity=1, location="QUA-01")
+    assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
+    assert api("POST", "/api/v2/returns/receive", who="ann", json={"code": rma})["matched"]
+    _, events = refusals(rma)
+    assert [d.split("被")[0] for d in events] == ["退货收货", "扫码"]
+    # inbound order: arrival, receipt (also what receive-carton books through), finish, putaway, scans on the ASN
+    rel = released_doc("ASN-G-3", "asn", "receive", qty=3)
+    assert rel["internal_type"] == "inbound"
+    inbound_id = rel["inbound_order_id"]
+    asn = api("GET", f"/api/v2/inbound/{inbound_id}")["asn_no"]
+    r = client.post(f"/api/v2/inbound/{inbound_id}/arrive", headers=H["leo"], json={})
+    assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
+    assert api("GET", f"/api/v2/inbound/{inbound_id}")["status"] == "submitted"
+    assert api("POST", f"/api/v2/inbound/{inbound_id}/arrive", who="ann", json={})["status"] == "arrived"
+    line = {"sku": "HRS-SKU-1", "quantity": 1, "location_code": "REC-01"}
+    r = client.post(f"/api/v2/inbound/{inbound_id}/receive", headers=H["leo"], json={"event_id": "rcv-g3-leo", **line})
+    assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
+    r = client.post(f"/api/v2/inbound/{inbound_id}/receive", headers=H["cem"], json={"event_id": "rcv-g3-cem", **line})
+    assert r.status_code == 403 and "外观分级" in r.json()["detail"]
+    got = api("POST", f"/api/v2/inbound/{inbound_id}/receive", who="ann", json={"event_id": "rcv-g3-ann", **line, "quantity": 2})
+    task_id = got["putaway_task"]["id"]
+    assert api("POST", f"/api/v2/inbound/{inbound_id}/receive", json={"event_id": "rcv-g3-adm", **line})["duplicate"] is False  # admin
+    assert scan("leo", asn).status_code == 403 and scan("ann", asn).status_code == 201
+    put = {"sku": "HRS-SKU-1", "location_code": "STO-01", "quantity": 1}
+    r = client.post(f"/api/v2/putaway/tasks/{task_id}/confirm", headers=H["leo"], json={"event_id": "put-g3-leo", **put})
+    assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
+    assert api("POST", f"/api/v2/putaway/tasks/{task_id}/confirm", who="ann", json={"event_id": "put-g3-ann", **put})["duplicate"] is False
+    r = client.post(f"/api/v2/inbound/{inbound_id}/finish", headers=H["leo"], json={})
+    assert r.status_code == 403
+    assert api("POST", f"/api/v2/inbound/{inbound_id}/finish", who="ann", json={})["status"] == "received"
+    _, events = refusals(asn)
+    assert sorted(d.split("被")[0] for d in events) == sorted(["到货登记", "收货", "收货", "扫码", "上架", "收货完成"])
+    # an ASN made in the console (no work order) keeps today's behaviour for every worker
+    own = api("POST", "/api/v2/inbound", expect=201, json={"client_code": "OWN-A", "inbound_type": "pallet",
+                                                           "lines": [{"sku": "HRS-SKU-1", "expected_qty": 1}]})
+    assert api("POST", f"/api/v2/inbound/{own['id']}/arrive", who="leo", json={})["status"] == "arrived"
+    assert scan("leo", own["asn_no"]).status_code == 201
+
+
+def test_hr_dispatch_list_matches_the_refs_the_push_gives_hr():
+    from ext import hrjobs
+    fresh()
+    with main.SessionLocal() as db:  # a bulk-import / ERP task of a work package (no work order): HR knows it as wms:W1:task:{id}
+        task = main.WorkTask(tenant_id=STATE["tenant_id"], external_ref=f"bulk:G4:{uuid.uuid4().hex[:6]}", kind="service",
+                             payload=json.dumps({"work_package_code": "WP-WV", "task_type": "return_inspection"}))
+        db.add(task)
+        db.commit()
+        bulk_id, bulk_ref = task.id, task.external_ref
+        t = db.get(main.Tenant, STATE["tenant_id"])
+        bulk_hr_ref = hrjobs.hr_job_ref(db, t, "task", task)
+        assert bulk_hr_ref == f"wms:W1:task:{bulk_id}"
+    # a work order with a long document number: the push hashes refs over 120 characters
+    long_doc = "L" * 105
+    long_task = released_task(long_doc)["work_task_id"]
+    long_hr_ref = hrjobs.hr_ref("W1", SYS, long_doc)
+    with main.SessionLocal() as db:
+        pushed = {j["external_ref"] for j in hrjobs.job_snapshot(db, db.get(main.Tenant, STATE["tenant_id"]))}
+    assert {bulk_hr_ref, long_hr_ref} <= pushed and len(long_hr_ref) <= 120
+    dispatch = [{"job_no": "J-G4", "external_ref": bulk_hr_ref, "status": "open", "emp_nos": ["W-9"]},
+                {"job_no": "J-G4L", "external_ref": long_hr_ref, "status": "open", "emp_nos": ["W-9"]}]
+    with main.SessionLocal() as db:
+        HS.store_snapshot(db, db.get(main.Tenant, STATE["tenant_id"]), snapshot(dispatch=dispatch))
+        db.commit()
+    for task_id, job in ((bulk_id, "J-G4"), (long_task, "J-G4L")):
+        r = client.post(f"/api/v1/tasks/{task_id}/transition", headers=H["ann"], json={"status": "accepted"})
+        assert r.status_code == 403 and job in r.json()["detail"] and "派工名单" in r.json()["detail"], r.text
+    r = scan("ann", bulk_ref)
+    assert r.status_code == 403 and "J-G4" in r.json()["detail"]
+    # HR adds W-1 to the dispatch list: accepted
+    for job in dispatch:
+        job["emp_nos"] = ["W-9", "W-1"]
+    with main.SessionLocal() as db:
+        HS.store_snapshot(db, db.get(main.Tenant, STATE["tenant_id"]), snapshot(dispatch=dispatch))
+        db.commit()
+    assert api("POST", f"/api/v1/tasks/{bulk_id}/transition", who="ann", json={"status": "accepted"})["status"] == "accepted"
+    assert api("POST", f"/api/v1/tasks/{long_task}/transition", who="ann", json={"status": "accepted"})["status"] == "accepted"
+    fresh()
+
+
+def test_worker_completing_a_task_an_admin_started_unassigned_passes_the_gate_and_is_stamped():
+    fresh()
+    task_id = released_task("DONE-G5")["work_task_id"]
+    assert api("POST", f"/api/v1/tasks/{task_id}/transition", json={"status": "accepted"})["assigned_employee_no"] == ""
+    assert api("POST", f"/api/v1/tasks/{task_id}/transition", json={"status": "in_progress"})["status"] == "in_progress"
+    with main.SessionLocal() as db:
+        ref = db.get(main.WorkTask, task_id).external_ref
+    r = client.post(f"/api/v1/tasks/{task_id}/transition", headers=H["leo"], json={"status": "completed"})
+    assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
+    r = client.post(f"/api/v1/tasks/{task_id}/transition", headers=H["cem"], json={"status": "completed"})
+    assert r.status_code == 403 and "外观分级" in r.json()["detail"]
+    with main.SessionLocal() as db:
+        assert db.get(main.WorkTask, task_id).status == "in_progress"
+    done = api("POST", f"/api/v1/tasks/{task_id}/transition", who="ann", json={"status": "completed"})
+    assert (done["status"], done["assigned_employee_no"]) == ("completed", "W-1")
+    _, events = refusals(ref)
+    assert [d.split("被")[0] for d in events] == ["完成任务", "完成任务"]
+
+
+def test_owner_named_worker_kept_only_when_hrs_package_model_is_aueg():
+    fresh()
+    system = next(s for s in api("GET", "/api/v2/external-systems") if s["code"] == SYS)
+    with main.SessionLocal() as db:  # a local mapping that calls HR's Werkvertrag package WP-WV aueg (saved before HR said otherwise)
+        db.add(WorkOrderMapping(tenant_id=STATE["tenant_id"], external_system_id=system["id"], external_doc_type="loc",
+                                task_type="return_inspection", work_package_code="WP-WV", delivery_model="aueg", source="local",
+                                release_target="task"))
+        db.commit()
+        t = db.get(main.Tenant, STATE["tenant_id"])
+        assert (HS.snapshot_package_model(db, t, "WP-WV"), HS.snapshot_package_model(db, t.id, "WP-AU")) == ("werkvertrag", "aueg")
+        assert HS.snapshot_package_model(db, t, "WP-NOPE") is None and HS.snapshot_package_model(db, t, "") is None
+        assert HS.mapping_model_conflict(db, t, "WP-AU", "aueg") is None and HS.mapping_model_conflict(db, t, "WP-NOPE", "aueg") is None
+        conflict = HS.mapping_model_conflict(db, t, "WP-WV", "aueg")
+        assert "WP-WV" in conflict and "承揽" in conflict and "派遣" in conflict
+    rel = released_task("LOC-G2", "loc", "return_inspection", extra_cols=",assigned_employee_no", extra_vals=",W-1")
+    with main.SessionLocal() as db:
+        assert db.get(main.WorkTask, rel["work_task_id"]).assigned_employee_no == ""
+        assert db.get(WorkOrder, rel["id"]).requested_employee_no == ""
+    ignored = [e for e in api("GET", f"/api/v2/work-orders/{rel['id']}")["events"] if e["event"] == "assignee_ignored"]
+    assert ignored and any("W-1" in e["detail"] for e in ignored)  # dropped at release (or already at intake), never assigned
+    # without an HR entry for the package (never paired), the local model decides
+    with main.SessionLocal() as db:
+        lone = main.Tenant(slug=f"lone-{uuid.uuid4().hex[:6]}", name="Lone")
+        db.add(lone)
+        db.flush()
+        wo = WorkOrder(tenant_id=lone.id, external_system_id="x", external_doc_no="L-1", task_type="pick", work_package_code="WP-L",
+                       delivery_model="aueg", requested_employee_no="W-5")
+        admin = db.scalar(select(main.User).where(main.User.tenant_id == STATE["tenant_id"], main.User.username == "admin"))
+        assert HS.gate_requested_assignee(db, admin, wo) == "W-5"
+        db.rollback()

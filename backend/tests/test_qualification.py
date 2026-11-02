@@ -366,6 +366,109 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(sr.current_revision_for(self.db, pkg.id, self.op.id)[1], "SOP-GEN")
         self.assertEqual(skills.sop_revision_for(pkg.id, self.op.id, self.hr, self.db)["sop_code"], "SOP-GEN")
 
+    # ── review findings: placement at start, 更正 runs the gate, database-level SOP immutability ──
+    def test_member_whose_placement_moved_off_the_package_cannot_start(self):
+        """start() re-checked the qualification of an existing member but not the placement: a member moved from the
+        Werkvertrag package to an AÜG one still started the Werkvertrag job."""
+        from backend.models.domain import WorkAssignment
+        wv = self._package("WP-WV3", [self.e1.id, self.e2.id], model="werkvertrag")
+        job = self.create([self.e1.id, self.e2.id], work_package_id=wv.id)
+        wa = self.db.scalar(select(WorkAssignment).where(WorkAssignment.employee_id == self.e1.id))
+        wa.status, wa.effective_until = "completed", FROZEN_DAY - timedelta(days=1)
+        self.db.commit()
+        self._package("WP-AU3", [self.e1.id], model="aueg")
+        clock.qr_punch(clock.QrPunchIn(token=self.qr), self.u1, self.db)
+        with self.assertRaises(HTTPException) as ctx:
+            wj.start(job["id"], self.u1, self.db)
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertIn("WP-WV3", ctx.exception.detail)
+        self.assertIn("驻场编制", ctx.exception.detail)
+        self.assertEqual(self.db.scalar(select(func.count()).select_from(backend.models.WorkSession)), 0)
+        # the colleague still placed on the package starts as before
+        clock.qr_punch(clock.QrPunchIn(token=self.qr), self.u2, self.db)
+        self.assertEqual(wj.start(job["id"], self.u2, self.db)["status"], "in_progress")
+
+    def test_correct_linking_an_open_job_to_a_package_runs_the_dispatch_gate(self):
+        """更正 linked an open job to a package with skill requirements without the qualification gate (start checked it
+        later, but the job and its people were already on the package)."""
+        pkg = self._package("WP-GATED", [self.e1.id])
+        self.require(self.skill, level=2, op=False, package=pkg)
+        job = self.create([self.e1.id])                       # no package, no requirement: dispatched
+        detail = self.blocked(wj.correct_job, job["id"], wj.CorrectIn(reason="挂工作包", work_package_id=pkg.id), self.mgr, self.db)
+        self.assertEqual(detail["problems"][0]["kind"], "missing_skill")
+        self.assertIn("Ann（E1）", detail["message"])
+        self.db.rollback()
+        self.assertIsNone(self.db.get(backend.models.WorkJob, job["id"]).work_package_id)
+        # someone on the job without a placement on the package is refused as well (AÜG / Werkvertrag separation)
+        self.assess(self.e1, self.skill, level=2)
+        self.assess(self.e2, self.skill, level=2)
+        wj.assign(job["id"], wj.AssignIn(employee_ids=[self.e2.id]), self.mgr, self.db)
+        with self.assertRaises(HTTPException) as ctx:
+            wj.correct_job(job["id"], wj.CorrectIn(reason="挂工作包", work_package_id=pkg.id), self.mgr, self.db)
+        self.assertEqual(ctx.exception.status_code, 400)     # as create / assign refuse an unplaced person
+        self.assertIn("Ben 没有派驻", ctx.exception.detail)
+        self.db.rollback()
+        wj.unassign(job["id"], self.e2.id, self.mgr, self.db)
+        out = wj.correct_job(job["id"], wj.CorrectIn(reason="挂工作包", work_package_id=pkg.id), self.mgr, self.db)
+        self.assertEqual(out["job"]["work_package_id"], pkg.id)
+        # the job's frozen SOP must be acknowledged too
+        _, frozen = self.new_sop(code="SOP-FROZEN")
+        other = self._package("WP-GATED-2", [self.e1.id])
+        job2 = self.create([self.e1.id])
+        row = self.db.get(backend.models.WorkJob, job2["id"])
+        row.sop_revision_id = frozen["revision"]["id"]
+        self.db.commit()
+        detail = self.blocked(wj.correct_job, job2["id"], wj.CorrectIn(reason="挂工作包", work_package_id=other.id), self.mgr, self.db)
+        self.assertEqual(detail["problems"][0]["kind"], "sop_not_acknowledged")
+        self.db.rollback()
+
+    def test_published_revisions_are_immutable_in_the_database_too(self):
+        """The guard was ORM-only: a Core UPDATE changed published content. A trigger now refuses UPDATE / DELETE of a
+        sop_revisions row (SQLite here; the PostgreSQL DDL is checked below). Publishing and acknowledging keep working."""
+        from sqlalchemy import delete, update
+        from sqlalchemy.exc import DBAPIError
+        from backend.database import install_sop_revision_guards
+        with self.engine.begin() as conn:
+            install_sop_revision_guards(conn)
+            install_sop_revision_guards(conn)                 # idempotent
+        sop, out = self.new_sop()
+        r1 = out["revision"]
+        with self.assertRaises(DBAPIError) as ctx:
+            self.db.execute(update(SopRevision).where(SopRevision.id == r1["id"]).values(content="悄悄改掉"))
+        self.assertIn("不能修改", str(ctx.exception))
+        self.db.rollback()
+        with self.assertRaises(DBAPIError):
+            self.db.execute(delete(SopRevision).where(SopRevision.id == r1["id"]))
+        self.db.rollback()
+        self.db.expire_all()
+        self.assertEqual(self.db.get(SopRevision, r1["id"]).content, "1. 拍照 2. 测试")
+        # the normal flow only inserts revisions and acknowledgement rows
+        sop_api.add_binding(sop.id, sop_api.BindingIn(operation_type_id=self.op.id), self.hr, self.db)
+        personnel.ack_sop(sop.id, self.u1, self.db)
+        self.edit_sop(sop, "1. 拍照 2. 测试 3. 贴标")
+        r2 = sop_api.publish_sop(sop.id, sop_api.PublishIn(change_class="major", note="加贴标"), self.hr, self.db)
+        personnel.ack_sop(sop.id, self.u1, self.db)
+        self.create([self.e1.id])
+        self.assertEqual(r2["revision_no"], 2)
+
+        # PostgreSQL: CREATE OR REPLACE FUNCTION + DROP TRIGGER IF EXISTS + CREATE TRIGGER (idempotent on every start)
+        class Recorder:
+            class dialect:
+                name = "postgresql"
+
+            def __init__(self):
+                self.sql = []
+
+            def execute(self, stmt, *a, **k):
+                self.sql.append(" ".join(str(stmt).split()))
+
+        pg = Recorder()
+        install_sop_revision_guards(pg)
+        joined = "\n".join(pg.sql)
+        self.assertIn("CREATE OR REPLACE FUNCTION sop_revisions_immutable() RETURNS trigger", joined)
+        self.assertIn("DROP TRIGGER IF EXISTS trg_sop_revisions_immutable ON sop_revisions", joined)
+        self.assertIn("BEFORE UPDATE OR DELETE ON sop_revisions FOR EACH ROW EXECUTE FUNCTION sop_revisions_immutable()", joined)
+
     def test_a_sop_from_before_revisions_becomes_revision_1_with_its_acknowledgements(self):
         legacy = SopDocument(title="旧 SOP", category="safety", language="zh", content="老内容", version="2.1", required=True,
                              is_active=True, created_by="HR")

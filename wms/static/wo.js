@@ -186,7 +186,7 @@
     const m = await meta(), st = s.settings || {}, cols = st.columns || {};
     const opt = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(v)}</option>`).join('');
     modal(`<h3>${s.id ? '编辑' : '登记'}外部系统</h3><p class="muted">这里不放任何密钥或口令。接口凭证在接口阶段加密保存在本仓 WMS，不进 HR。</p>
-      <div class="row" id="esF"><label>代码（字母数字）<input name="code" value="${esc(s.code || '')}" placeholder="LX-OWNER1"></label><label>名称<input name="name" value="${esc(s.name || '')}"></label>
+      <div class="row" id="esF"><label>代码（字母数字${s.id ? '；已有工单后不能改' : ''}）<input name="code" value="${esc(s.code || '')}" placeholder="LX-OWNER1"></label><label>名称<input name="name" value="${esc(s.name || '')}"></label>
       <label>类型<select name="system_type">${opt(m.system_types, s.system_type || 'generic_csv')}</select></label><label>通道<select name="kind">${opt(m.system_kinds, s.kind || 'file')}</select></label>
       <label style="flex:2">合同范围内的货主代码（逗号分隔，空=任意）<input name="owner_scope" value="${esc((s.owners || []).join(', '))}"></label><label class="chk"><input type="checkbox" name="active" ${s.active !== false ? 'checked' : ''}>启用</label></div>
       <div class="row" id="esS"><label class="chk"><input type="checkbox" name="avv_signed" ${st.avv_signed ? 'checked' : ''}>已签 AVV（含终端客户数据的工单才能接）</label>

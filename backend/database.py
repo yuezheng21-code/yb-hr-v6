@@ -689,6 +689,46 @@ def _payslip_unique_per_employer(conn) -> None:
                       "ON payslips (period, employee_id, COALESCE(entity_id, 0))"))
 
 
+SOP_REVISION_IMMUTABLE_MESSAGE = "已发布的 SOP 版本不能修改或删除：请编辑草稿并发布新版本"
+
+
+def install_sop_revision_guards(conn) -> None:
+    """P0-5: a published SOP revision (sop_revisions row) is never changed or deleted — also not by a Core UPDATE / DELETE
+    or SQL past the ORM guard (models.qualification). PostgreSQL: a BEFORE UPDATE OR DELETE row trigger that raises;
+    SQLite: two BEFORE triggers with RAISE(ABORT). Idempotent (run at every start, after create_all made the table).
+    The application only ever inserts revisions (publish / backfill_legacy) and links acknowledgements in sop_acks; a
+    future data migration that must touch a revision drops the trigger for that run."""
+    dialect = conn.dialect.name
+    if dialect == "postgresql":
+        conn.execute(text(f"""
+            CREATE OR REPLACE FUNCTION sop_revisions_immutable() RETURNS trigger AS $$
+            BEGIN
+                RAISE EXCEPTION '{SOP_REVISION_IMMUTABLE_MESSAGE}';
+            END;
+            $$ LANGUAGE plpgsql"""))
+        conn.execute(text("DROP TRIGGER IF EXISTS trg_sop_revisions_immutable ON sop_revisions"))
+        conn.execute(text("""
+            CREATE TRIGGER trg_sop_revisions_immutable
+            BEFORE UPDATE OR DELETE ON sop_revisions
+            FOR EACH ROW EXECUTE FUNCTION sop_revisions_immutable()"""))
+    elif dialect == "sqlite":
+        for event_name in ("UPDATE", "DELETE"):
+            conn.execute(text(f"""
+                CREATE TRIGGER IF NOT EXISTS trg_sop_revisions_no_{event_name.lower()}
+                BEFORE {event_name} ON sop_revisions
+                BEGIN
+                    SELECT RAISE(ABORT, '{SOP_REVISION_IMMUTABLE_MESSAGE}');
+                END"""))
+
+
+@event.listens_for(Base.metadata, "after_create")
+def _sop_revision_guards_on_create(target, connection, tables=(), **kw) -> None:  # noqa: ARG001
+    """A database whose sop_revisions table create_all just made (a new deployment, a dev / test database) gets the
+    guard right away; an existing one gets it in init_db."""
+    if any(getattr(t, "name", None) == "sop_revisions" for t in tables or ()):
+        install_sop_revision_guards(connection)
+
+
 def init_db() -> None:
     """Create all tables (if not exist) and reconcile existing ones. Called at startup."""
     from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification, domain, admin_workspace, staff_change, time_audit  # noqa: F401, hr_management
@@ -708,6 +748,9 @@ def init_db() -> None:
     with engine.begin() as conn:
         _backfill_employers(conn)
         _payslip_unique_per_employer(conn)
+    with engine.begin() as conn:
+        if "sop_revisions" in set(inspect(conn).get_table_names()):
+            install_sop_revision_guards(conn)
 
 
 def seed_data() -> None:

@@ -10,6 +10,7 @@ reference only (SOP), and a Chinese note says why (WorkJob.ingest_note, the inge
 from __future__ import annotations
 
 import json
+from datetime import date
 from typing import Any, Iterable, Optional
 
 from sqlalchemy import func, select
@@ -20,6 +21,15 @@ from backend.models.work_job import WorkJob
 
 PACKAGE_STATES = ("active", "paused")   # a draft counts for no SLA month; a finished one takes no new jobs
 DELIVERY_MODEL_LABELS = {"aueg": "派遣（AÜG）", "werkvertrag": "承揽（Werkvertrag）", "dienstvertrag": "服务合同（Dienstvertrag）"}
+# package work under a contract for work / services: run only by the people placed on the package (no leased workers)
+PACKAGE_MODELS = ("werkvertrag", "dienstvertrag")
+# Fail closed: a job the source sends as package work (a package code, or a Werkvertrag / Dienstvertrag model) that HR
+# cannot link would be self-pick work without the placement check (AÜG separation). It goes out through the site manager
+# only until 更正 links the package. The note marks the jobs HR made dispatcher-only (a later push keeps them so, 更正
+# makes them self-pick again); it is always the first note, so the 500-character cut never removes it.
+DISPATCH_ONLY_NOTE = "任务没有挂上工作包：只能由驻仓经理分配（员工不能自己接），在「现场派工 › 更正」挂上工作包后，派驻在这个工作包的人才可以自己接"
+# notes that are about the package link: dropped when the link changes by hand (更正)
+PACKAGE_NOTE_PREFIXES = ("工作包 ", "WMS 映射的合同模式", "WMS 要求 ", DISPATCH_ONLY_NOTE)
 
 
 def _int(v: Any) -> Optional[int]:
@@ -56,9 +66,9 @@ def skills_in(raw: Any) -> list[dict]:
     return out[:20]
 
 
-def package_by_code(db: Session, code: str, warehouse: str):
-    """(WorkPackage | None, note): the package with this number, only when it belongs to the source's warehouse and
-    is active or paused."""
+def package_by_code(db: Session, code: str, warehouse: str, day: Optional[date] = None):
+    """(WorkPackage | None, note): the package with this number, only when it belongs to the source's warehouse, is
+    active or paused and is valid on `day` (default: today, the push day)."""
     from backend.models.domain import WorkPackage
     no = (code or "").strip()
     if not no:
@@ -71,7 +81,38 @@ def package_by_code(db: Session, code: str, warehouse: str):
         return None, f"工作包 {no} 属于仓库 {package.warehouse_code}，不是 {warehouse}：没有挂，请核对 WMS 的工单映射"
     if package.status not in PACKAGE_STATES:
         return None, f"工作包 {no} 现在是「{package.status}」：没有挂（只挂进行中或暂停的工作包）"
+    if day is None:
+        from backend.services.access import business_date
+        day = business_date()
+    if package.effective_from > day or (package.effective_until is not None and package.effective_until < day):
+        until = f"{package.effective_until:%Y-%m-%d}" if package.effective_until else "长期"
+        return None, (f"工作包 {no} 在 {day:%Y-%m-%d} 不在有效期内（有效期 {package.effective_from:%Y-%m-%d} 至 {until}）：没有挂，"
+                      "请核对 WMS 的工单映射，或在「现场派工 › 更正」里挂上")
     return package, ""
+
+
+def needs_package(work_package_code: Optional[str], delivery_model: Optional[str]) -> bool:
+    """The source sends the job as package work: it names a package, or a Werkvertrag / Dienstvertrag model."""
+    return bool((work_package_code or "").strip()) or (delivery_model or "").strip().lower() in PACKAGE_MODELS
+
+
+def made_dispatch_only(job: WorkJob) -> bool:
+    """HR made this (still unlinked) job dispatcher-only at an earlier push because its package could not be linked."""
+    return job.id is not None and job.self_pick is False and DISPATCH_ONLY_NOTE in (job.ingest_note or "")
+
+
+def unlinked_note(db: Session, code: str, warehouse: str, day: Optional[date] = None) -> str:
+    """Why an existing job the source names a package for is still unlinked (a push never links an existing job)."""
+    package, note = package_by_code(db, code, warehouse, day)
+    if package is None:
+        return note
+    return (f"工作包 {package.package_no} 现在在 HR 里能用了，但推送不会改已有任务的挂接：请在「现场派工 › 更正」里挂上")
+
+
+def drop_package_notes(note: Optional[str]) -> Optional[str]:
+    """ingest_note without what is about the package link (更正 changed it by hand); None when nothing is left."""
+    parts = [p for p in (note or "").split("；") if p and not p.startswith(PACKAGE_NOTE_PREFIXES)]
+    return "；".join(parts)[:500] or None
 
 
 def operation_by_code(db: Session, code: str, warehouse: str):
@@ -137,12 +178,24 @@ def match_revision(db: Session, ref: dict):
     return rev, ""
 
 
+def frozen_sop_note(db: Session, job: WorkJob) -> str:
+    """The note for a job whose frozen SOP reference from the source HR could not match: it stays unmatched (frozen
+    once), so every later push reports it again."""
+    ref = sop_ref_view(job)
+    if not ref or ref.get("matched") is not False:
+        return ""
+    _, note = match_revision(db, {k: ref.get(k) for k in ("id", "code", "no", "sha256")})
+    return note or (f"SOP 修订 {ref.get('code') or 'SOP'} 第 {ref.get('no') or '?'} 版在任务下发时和 HR 的版本对不上：只记下了 WMS 发来的引用，"
+                    "派工按 HR 绑定的 SOP 检查")
+
+
 def freeze_sop(db: Session, job: WorkJob, sent: Optional[dict] = None) -> str:
     """Freeze the SOP revision on the job once (an already frozen job never changes). With a reference from the source:
     HR's matching revision, else only the reference is kept (note). Without one: the current revision of the most
-    specific SOP bound to the job's package / operation type (services.sop_revisions.current_revision_for), if any."""
+    specific SOP bound to the job's package / operation type (services.sop_revisions.current_revision_for), if any.
+    Already frozen: the note of a reference HR could not match (frozen_sop_note), else nothing."""
     if job.sop_revision_id or job.sop_ref:
-        return ""
+        return frozen_sop_note(db, job)
     if sent:
         rev, note = match_revision(db, sent)
         job.sop_revision_id = rev.id if rev else None

@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 from typing import Optional
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -1187,8 +1187,10 @@ def _newest(rows: list):
 class InvoicePrices:
     """Work package and customer price of an invoice row (P0-7). ``resolve`` returns (package, rate, problem):
     the row's own package link, else the one package of the customer at the row's site valid on the work date (of several,
-    the only one with a matching price); problem is '' (priced), 'other_customer' (linked to another customer's package:
-    never billed here), 'no_package', 'ambiguous' or 'no_rate' (then the caller falls back to the old price source)."""
+    the only one with a matching price); problem is '' (priced), 'other_customer' (linked to another customer's package, or
+    an unlinked row at a site where another customer's package runs that day and not only this customer's package prices
+    it: never billed here, so a shared site's row is not billed to two customers), 'no_package', 'ambiguous' or 'no_rate'
+    (then the caller falls back to the old price source)."""
 
     def __init__(self, db: Session, codes: list[str], start: date, end: date, customer_id: Optional[int] = None):
         from backend.models.domain import WorkPackage
@@ -1196,10 +1198,12 @@ class InvoicePrices:
         stmt = select(WorkPackage).where(
             WorkPackage.warehouse_code.in_(codes), WorkPackage.status.in_(_BILLED_PACKAGE_STATUSES),
             WorkPackage.effective_from <= end, or_(WorkPackage.effective_until.is_(None), WorkPackage.effective_until >= start))
-        if customer_id is not None:
-            stmt = stmt.where(WorkPackage.customer_id == customer_id)
-        self.site = db.scalars(stmt.order_by(WorkPackage.id)).all()
-        self.packages = {p.id: p for p in self.site}
+        everyone = db.scalars(stmt.order_by(WorkPackage.id)).all()
+        # the invoiced customer's packages; the other customers' packages at the same sites (the same statuses their own
+        # invoice bills from) only decide whether an unlinked row belongs to them
+        self.site = [p for p in everyone if customer_id is None or p.customer_id == customer_id]
+        self.others = [p for p in everyone if customer_id is not None and p.customer_id != customer_id]
+        self.packages = {p.id: p for p in everyone}
         self._rates: dict[int, list] = {}
         self._models: dict[int, str] = {}
 
@@ -1219,12 +1223,15 @@ class InvoicePrices:
         return self._models[package.id]
 
     def fallback_models(self) -> set[str]:
-        """The delivery models of the customer's contracts running in the period (wording of a line without a package price)."""
+        """The delivery models of the customer's contracts running in the period (wording of a line without a package price).
+        A draft contract counts too: the invoicing company is already taken from it (group.default_entity_for_customer), so a
+        Dienstvertrag company must not word its invoice as staffing while the contract is still a draft."""
         from backend.models.domain import CustomerContract
         models = {self.model(p) for p in self.site}
         if self.customer_id is not None:
             models |= set(self.db.scalars(select(CustomerContract.delivery_model).where(
-                CustomerContract.customer_id == self.customer_id, CustomerContract.status.in_(["active", "expired"]),
+                CustomerContract.customer_id == self.customer_id,
+                CustomerContract.status.in_(["draft", "active", "expired"]),
                 CustomerContract.effective_from <= self.end,
                 or_(CustomerContract.effective_until.is_(None), CustomerContract.effective_until >= self.start))).all())
         return models
@@ -1260,6 +1267,15 @@ class InvoicePrices:
         hourly = _newest([r for r in self._valid(package, day, "hour") if key and _op_key(r) == key])
         return hourly or _newest([r for r in pieces if not _op_key(r) and unit_key(r.unit_code) == ukey])
 
+    @staticmethod
+    def _covering(packages: list, warehouse_code: str, day: date) -> list:
+        return [p for p in packages if p.warehouse_code == warehouse_code and p.effective_from <= day
+                and (p.effective_until is None or p.effective_until >= day)]
+
+    def others_at(self, warehouse_code: str, day: date) -> list:
+        """The other customers' packages running at this site on this day."""
+        return self._covering(self.others, warehouse_code, day)
+
     def resolve(self, linked_id: Optional[int], warehouse_code: str, day: date, pick) -> tuple:
         linked = self.package(linked_id)
         if linked is not None:
@@ -1267,8 +1283,14 @@ class InvoicePrices:
                 return linked, None, "other_customer"
             rate = pick(linked, day)
             return linked, rate, "" if rate is not None else "no_rate"
-        pool = [p for p in self.site if p.warehouse_code == warehouse_code and p.effective_from <= day
-                and (p.effective_until is None or p.effective_until >= day)]
+        pool = self._covering(self.site, warehouse_code, day)
+        others = self.others_at(warehouse_code, day)
+        if others:
+            # a shared site: the unlinked row stays on this invoice only when this customer's package prices it and no other
+            # customer's package does; otherwise the other customer's invoice bills it (or nobody until it is linked)
+            claimed = [p for p in others if pick(p, day) is not None]
+            if claimed or not any(pick(p, day) is not None for p in pool):
+                return (claimed or others)[0], None, "other_customer"
         if not pool:
             return None, None, "no_package"
         if len(pool) == 1:
@@ -1301,15 +1323,53 @@ def _package_text(source: str, model: str, package, what: str, warehouse: str, i
 
 
 def _fallback_hours_text(models: set[str], warehouse_name: str, count: int) -> str:
-    """A timesheet line without a package price: the old wording only when the customer's contracts are all
-    Arbeitnehmerüberlassung (or it has none recorded); never 'Personaldienstleistung' for a Werk- / Dienstvertrag customer."""
-    if not models or models == {"aueg"}:
-        return f"Personaldienstleistung Lager {warehouse_name} ({count} Einsätze)"
+    """A timesheet line without a package price, worded by the customer's contracts in the period (draft ones included):
+    Arbeitnehmerüberlassung only when they are all AÜ; Werk- / Serviceleistung for Werk- / Dienstvertrag; with no contract
+    recorded or with mixed models the neutral 'Dienstleistungen' (build_invoice_lines then warns on mixed models)."""
+    if models == {"aueg"}:
+        return f"Arbeitnehmerüberlassung Lager {warehouse_name} ({count} Einsätze)"
     if models == {"werkvertrag"}:
         return f"Werkleistung Lager {warehouse_name} ({count} Leistungsnachweise)"
     if models == {"dienstvertrag"}:
         return f"Serviceleistung Lager {warehouse_name} ({count} Leistungsnachweise)"
-    return f"Leistungen Lager {warehouse_name} ({count} Leistungsnachweise)"
+    return f"Dienstleistungen Lager {warehouse_name} ({count} Einsätze)"
+
+
+_MODEL_LABELS = {"aueg": "Arbeitnehmerüberlassung", "werkvertrag": "Werkvertrag", "dienstvertrag": "Dienstvertrag"}
+
+
+def _exact_increment(increment: Optional[int]) -> bool:
+    """Whether every multiple of the increment is a 4-decimal hour value (6 Min. = 0,1 h; 10 Min. = 0,1666… h is not)."""
+    return not increment or (Decimal(int(increment)) * 10000) % 60 == 0
+
+
+def _billed_hours(minutes: Decimal, price) -> float:
+    """The line quantity (hours, 4 decimals as _totals keeps it) for billed minutes: the 4-decimal value nearest to
+    minutes / 60 whose qty × price gives the exact amount (minutes × price / 60 to the cent) — always found for a price up
+    to 100 € / h — else the value rounded down, so the line is never billed higher than the minutes allow. The amount is
+    then qty × price everywhere (_totals, storno, XRechnung, the editor), as for every other line."""
+    exact_hours = Decimal(minutes) / 60
+    if exact_hours == exact_hours.quantize(Decimal("0.0001")):
+        return float(exact_hours)
+    cent, step = Decimal("0.01"), Decimal("0.0001")
+    unit_price = Decimal(str(round(float(price or 0), 4)))   # the price as _totals multiplies it
+    target = (Decimal(minutes) * unit_price / 60).quantize(cent, rounding=ROUND_HALF_UP)
+    down = exact_hours.quantize(step, rounding=ROUND_DOWN)
+    for qty in (exact_hours.quantize(step, rounding=ROUND_HALF_UP), down, down + step):
+        if (qty * unit_price).quantize(cent, rounding=ROUND_HALF_UP) == target:
+            return float(qty)
+    return float(down)
+
+
+def _werkvertrag_hourly_warning(package) -> str:
+    return (f"工作包 {package.package_no} 是承揽合同（Werkvertrag），却按小时计费：承揽应按结果计价（按件 / 按柜），"
+            "按工时结算是隐性派遣的迹象。建议改成按件或按柜的价格（需确认：Rechtsanwalt）")
+
+
+def _inexact_increment_warning(package, increment: int) -> str:
+    return (f"工作包 {package.package_no} 的价格按每 {increment} 分钟取整：{increment} 分钟换算成小时是无限小数，"
+            "本行小时数取 4 位小数时已保证金额不高于按计费分钟算的金额（可能少 1 分）。这种取整已停用，"
+            "新价格版本请选 6、12、15、30 或 60 分钟，或不取整（需和客户合同的计费条款一致）")
 
 
 def _package_line(source: str, package, rate, model: str, description: str, qty: float, unit: str, warehouse: str,
@@ -1332,11 +1392,21 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                         customer_id: Optional[int] = None) -> tuple[list, list]:
     """The draft's lines from verified timesheets / containers / operation logs, grouped per work package and priced with
     the package's customer price valid on each work date (P0-7). ``customer_id`` = the invoiced customer: rows linked to
-    another customer's package are left out, unlinked rows use this customer's package at the site."""
+    another customer's package are left out, unlinked rows use this customer's package at the site; an unlinked row at a
+    site where another customer's package runs that day is left out unless only this customer's package prices it."""
     lines, warnings = [], []
     whs = {w.code: w for w in db.scalars(select(Warehouse).where(Warehouse.code.in_(codes))).all()}
     prices = InvoicePrices(db, codes, start, end, customer_id)
     hour_packages: dict[str, set[str]] = defaultdict(set)   # package_no → {"timesheets", "operations"} billed by the hour
+    unclaimed: dict[tuple, int] = defaultdict(int)          # (kind, warehouse, other packages) → unlinked rows left out
+
+    def other_customer_row(linked_id: Optional[int], package, warehouse_code: str, day: date, kind: str) -> bool:
+        """An 'other_customer' row: True when it was linked to the other customer's package, else it is counted as an
+        unlinked row at another customer's site (warned per site below)."""
+        if linked_id and package is not None and package.id == linked_id:
+            return True
+        unclaimed[(kind, warehouse_code, tuple(p.id for p in prices.others_at(warehouse_code, day)))] += 1
+        return False
     if include.get("hours", True):
         timesheet_rows = db.scalars(select(Timesheet).where(
             Timesheet.warehouse_code.in_(codes), Timesheet.work_date >= start, Timesheet.work_date <= end,
@@ -1353,7 +1423,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                 continue
             package, rate, problem = prices.resolve(row.work_package_id, row.warehouse_code, row.work_date, prices.hour_rate)
             if problem == "other_customer":
-                other_customer += 1
+                other_customer += other_customer_row(row.work_package_id, package, row.warehouse_code, row.work_date, "hours")
                 continue
             if rate is not None:
                 g = priced.setdefault((package.id, rate.id), {"package": package, "rate": rate, "rows": []})
@@ -1368,7 +1438,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             package, rate, rows = g["package"], g["rate"], g["rows"]
             model, increment = prices.model(package), rate.billing_increment_minutes
             minutes, billed = sum((m for _, m, _ in rows), Decimal(0)), sum((b for _, _, b in rows), Decimal(0))
-            qty = (float((billed / 60).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)) if increment
+            qty = (_billed_hours(billed, rate.rate_amount) if increment
                    else round(sum(float(r.hours or 0) for r, _, _ in rows), 2))
             w = whs.get(package.warehouse_code)
             what = (w.name if w else package.warehouse_code) if model == "aueg" else package.name
@@ -1381,8 +1451,9 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                                        minutes, billed))
             hour_packages[package.package_no].add("timesheets")
             if model == "werkvertrag":
-                warnings.append(f"工作包 {package.package_no} 是承揽合同（Werkvertrag），却按小时计费：承揽应按结果计价（按件 / 按柜），"
-                                "按工时结算是隐性派遣的迹象。建议改成按件或按柜的价格（需确认：Rechtsanwalt）")
+                warnings.append(_werkvertrag_hourly_warning(package))
+            if not _exact_increment(increment):
+                warnings.append(_inexact_increment_warning(package, increment))
         models = prices.fallback_models() if totals_by_warehouse else set()
         for code, aggregate in totals_by_warehouse.items():
             w = whs.get(code)
@@ -1392,6 +1463,11 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             warning = (f"Lager {code} 的 {aggregate['count']} 条工时没有工作包价格（{'；'.join(sorted(aggregate['reasons']))}），"
                        f"这一行按旧价格来源「仓库时薪」计价。请在「交付配置 › 工作包 › 价格」录入「客户单价（应收）· 每小时」后重新生成草稿")
             warnings.append(warning)
+            if len(models) > 1:
+                warnings.append(f"客户本期有不同交付模式的合同（{' / '.join(_MODEL_LABELS.get(m, m) for m in sorted(models))}），"
+                                f"Lager {code} 的 {aggregate['count']} 条工时没有工作包价格，分不清按哪种合同开：这一行用了中性说法"
+                                "「Dienstleistungen」。派遣（AÜ）和承揽 / 服务合同的工时不能合在一行开，请把工时挂到对应的工作包、"
+                                "录入工作包价格后重新生成草稿")
             lines.append({"description": _fallback_hours_text(models, w.name if w else code, aggregate["count"]),
                           "qty": round(aggregate["hours"], 2), "unit": "Std.", "unit_price": rate, "source": "hours",
                           "warehouse": code, "price_source": "warehouse_rate", "warning": warning})
@@ -1446,7 +1522,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             package, rate, problem = prices.resolve(c.work_package_id, c.warehouse_code, c.work_date,
                                                     lambda p, day: prices.container_rate(p, day, code))
             if problem == "other_customer":
-                other_customer += 1
+                other_customer += other_customer_row(c.work_package_id, package, c.warehouse_code, c.work_date, "containers")
                 continue
             if rate is not None:
                 g = priced_containers.setdefault((package.id, rate.id, c.container_type, c.load_type),
@@ -1517,7 +1593,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             package, rate, problem = prices.resolve(log.work_package_id, log.warehouse_code, log.work_date,
                                                     lambda p, day: prices.operation_rate(p, day, code, t.unit if t else None))
             if problem == "other_customer":
-                other_customer += 1
+                other_customer += other_customer_row(log.work_package_id, package, log.warehouse_code, log.work_date, "operations")
                 continue
             if rate is not None:
                 if rate.rate_basis == "hour" and not float(log.hours or 0):
@@ -1543,7 +1619,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                 increment = rate.billing_increment_minutes
                 rows = [(ref, job, billed_minutes(job["minutes"], increment)) for ref, job in jobs.items()]
                 minutes, billed = sum((j["minutes"] for _, j, _ in rows), Decimal(0)), sum((b for _, _, b in rows), Decimal(0))
-                qty = float((billed / 60).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+                qty = _billed_hours(billed, rate.rate_amount)
                 text = _package_text("operations", model, package, name, package.warehouse_code, increment)
                 if increment:
                     text += f" · erfasst {_minutes_text(minutes)} Min., abgerechnet {_minutes_text(billed)} Min."
@@ -1552,6 +1628,10 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                 lines.append(_package_line("operations", package, rate, model, text, qty, "Std.", package.warehouse_code,
                                            detail, minutes, billed))
                 hour_packages[package.package_no].add("operations")
+                if model == "werkvertrag":
+                    warnings.append(_werkvertrag_hourly_warning(package))
+                if not _exact_increment(increment):
+                    warnings.append(_inexact_increment_warning(package, increment))
                 continue
             qty = round(sum(job["qty"] for job in jobs.values()), 2)
             if not qty:
@@ -1572,6 +1652,15 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             lines.append({"description": f"{t.name_de or t.name} – Lager {code}", "qty": round(agg["qty"], 2),
                           "unit": t.unit or "Stk.", "unit_price": float(t.client_rate), "source": "operations", "warehouse": code,
                           "price_source": "operation_type", "warning": warning})
+    kinds_text = {"hours": ("这条工时", "条工时"), "containers": ("这个柜", "个柜"), "operations": ("这条作业记录", "条作业记录")}
+    for (kind, code, package_ids), n in unclaimed.items():
+        site = [prices.package(pid) for pid in package_ids]
+        owners = [db.get(Customer, p.customer_id) for p in site]
+        names = "、".join(dict.fromkeys(f"客户 {c.name}" for c in owners if c is not None)) or "其他客户"
+        one, many = kinds_text[kind]
+        warnings.append(f"Lager {code}：{one if n == 1 else f'{n} {many}'}没挂工作包，在{names} 的工作包现场"
+                        f"（{'、'.join(p.package_no for p in site)}），需先确认归属：未计入本账单。是本客户的，"
+                        "请在记录上挂本客户的工作包后重新生成草稿")
     for package_no, kinds in sorted(hour_packages.items()):
         if kinds == {"timesheets", "operations"}:
             warnings.append(f"工作包 {package_no} 同一期间既按工时表、又按作业记录的工时计费：同一段时间可能算了两次，"
@@ -1735,6 +1824,19 @@ def get_invoice(iid: int, user: User = Depends(get_current_user), db: Session = 
     return d
 
 
+# what a built line carries because its quantity / price came from the work package price and the recorded minutes
+# (build_invoice_lines); 'warning' = the builder's price-source hint. work_package_id / package_no stay (whose work it is).
+_PRICED_LINE_TRACE = ("detail", "appendix", "minutes", "billed_minutes", "rate_id", "billing_increment_minutes", "warning")
+
+
+def _same_number(a, b) -> bool:
+    """The editor sends numbers back as typed ('8', 8, 8.0); _totals keeps 4 decimals."""
+    try:
+        return round(float(a or 0), 4) == round(float(b or 0), 4)
+    except (TypeError, ValueError):
+        return False
+
+
 @router.put("/invoices/{iid}")
 def update_invoice(iid: int, body: InvoiceUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _need(user, FIN_ROLES)
@@ -1787,6 +1889,16 @@ def update_invoice(iid: int, body: InvoiceUpdate, user: User = Depends(get_curre
             if prev is not None:
                 used.add(id(prev))
             kept = {k: v for k, v in (prev or {}).items() if k not in ("description", "qty", "unit", "unit_price", "amount")}
+            if prev is not None and not (_same_number(l.get("qty"), prev.get("qty"))
+                                         and _same_number(l.get("unit_price"), prev.get("unit_price"))):
+                # an edited quantity / price is no longer what the work package price and the recorded minutes gave: the
+                # Leistungsnachweis (detail / appendix), the minutes and the price trace would print or claim stale values
+                kept = {k: v for k, v in kept.items() if k not in _PRICED_LINE_TRACE}
+                if "price_source" in prev:
+                    kept["price_source"] = "manual"
+                if "Min., abgerechnet" in desc:   # the builder's minutes text (build_invoice_lines) is left in the description
+                    kept["warning"] = (f"「{desc[:60]}」改了数量或单价，行文字里的分钟数（erfasst / abgerechnet … Min.）"
+                                       "还是原来的：请一并改行文字，或删除草稿重新生成")
             lines.append({**kept, "description": desc, "qty": l.get("qty") or 0, "unit": str(l.get("unit") or "")[:20],
                           "unit_price": l.get("unit_price") or 0, "source": l.get("source") or kept.get("source") or "manual",
                           "warehouse": l.get("warehouse", kept.get("warehouse"))})

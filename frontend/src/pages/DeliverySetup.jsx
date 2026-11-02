@@ -120,7 +120,9 @@ const RATE_BASES = [['hour', '每小时'], ['piece', '每件'], ['container', '�
 const WAGE_MODELS = [['hourly', '按小时'], ['piece', '计件'], ['guaranteed_piece', '计件 + 保底时薪'], ['hourly_plus_piece', '小时 + 计件奖励']];
 const RATE_STATE_TAG = { current: 'ok', upcoming: 'warn' };
 // 计费取整（分钟）：每条工时 / 每单按这个分钟数向上取整再计价（15 = Abrechnung im 15-Minuten-Takt），只用于每小时的客户价 / 分包价
-const BILLING_INCREMENTS = [['5', '每 5 分钟'], ['6', '每 6 分钟（0,1 小时）'], ['10', '每 10 分钟'], ['15', '每 15 分钟（服务合同常用）'], ['30', '每 30 分钟'], ['60', '每整小时']];
+// only increments whose hours are a finite decimal (backend delivery._billing_increment): 5 / 10 / 20 minutes are 0,0833… / 0,1666… /
+// 0,3333… hours, so hours × price on the invoice could be one cent off
+const BILLING_INCREMENTS = [['6', '每 6 分钟（0,1 小时）'], ['12', '每 12 分钟（0,2 小时）'], ['15', '每 15 分钟（服务合同常用）'], ['30', '每 30 分钟'], ['60', '每整小时']];
 const eur = v => (v == null || v === '' ? '—' : Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) + ' €');
 const basisText = r => r.basis_label + (r.rate_basis === 'piece' && r.unit_code ? `（${r.unit_code}）` : '');
 const blankRate = info => ({

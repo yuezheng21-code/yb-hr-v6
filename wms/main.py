@@ -1735,15 +1735,19 @@ def commit_bulk_import(job_id: str, body: BulkImportCommitIn,
     spec = BULK_MODULES[job.module_code]
     result_by_ref = {x["work_ref"]: x for x in json.loads(job.row_results_json or "[]") if x["result"] == "ready"}
     from ext.workorders import bulk_assignee_policy, log_assignee_ignored
+    policies: dict[str, dict[str, Any]] = {}
     for row in rows:
         due_at = _parse_bulk_datetime(row["due_at"]) if row.get("due_at") else None
         assignee, ignored = row.get("assigned_employee_no", ""), row.get("_ignored_assignee", "")
-        package = row.get("_work_package") or {}
-        if assignee:  # re-check at commit: the mapping may have changed since the preview
-            policy = bulk_assignee_policy(db, user.tenant_id, job.module_code, row["client_code"])
-            if not policy["allowed"]:
-                assignee, ignored, package = "", assignee, ({k: policy[k] for k in ("work_package_code", "operation_code", "delivery_model")}
-                                                            if policy["work_package_code"] else package)
+        # the work package as mapped now, not at preview: a mapping changed or removed since then must not leave a stale
+        # package (or a stale aueg model) on the task
+        if row["client_code"] not in policies:
+            policies[row["client_code"]] = bulk_assignee_policy(db, user.tenant_id, job.module_code, row["client_code"])
+        policy = policies[row["client_code"]]
+        package = {k: policy[k] for k in ("work_package_code", "operation_code", "delivery_model")} \
+            if policy["work_package_code"] else {}
+        if assignee and not policy["allowed"]:  # only an aueg package at commit time keeps the named worker
+            assignee, ignored = "", assignee
         if ignored:
             log_assignee_ignored(db, user.tenant_id, row["work_ref"], ignored, package.get("delivery_model") or "",
                                  actor_id=user.id, source=f"批量导入 {job.module_code} · {job.file_name}")
@@ -1858,11 +1862,13 @@ def transition_task(task_id: str, body: TaskTransitionIn,
     # Cancelling work and resuming a task from exception are supervisor (admin) decisions.
     if user.role != "admin" and (body.status == "cancelled" or task.status == "exception"):
         raise HTTPException(403, "Only a warehouse administrator can cancel a task or resume it from exception")
-    if body.status in ("accepted", "in_progress"):
+    # A worker's completion is gated too: an admin may have started the task while it was unassigned, so the worker who
+    # finishes it was never checked (an admin completing is a supervisor action, as before).
+    if body.status in ("accepted", "in_progress") or (body.status == "completed" and user.role == "worker"):
         from ext.hrsync import gate_task  # P0-4 WMS 侧资质门禁: tasks of a work package only (403 + logged when refused)
         gate_task(db, user, task, body.status)
-    if body.status == "accepted" and user.role == "worker":
-        task.assigned_employee_no = user.employee_no
+    if user.role == "worker" and not task.assigned_employee_no and body.status in ("accepted", "in_progress", "completed"):
+        task.assigned_employee_no = user.employee_no  # the worker who takes on or finishes an unassigned task is its assignee
     task.status = body.status
     task.updated_at = utcnow()
     action = {"accepted": "task_accept", "in_progress": "task_start", "completed": "task_complete",
