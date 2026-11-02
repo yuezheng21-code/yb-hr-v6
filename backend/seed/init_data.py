@@ -510,6 +510,12 @@ def run_seed(db: Session) -> None:
     # ── Operation types ─────────────────────────────────────────────────────
     seed_operation_types(db)
 
+    # ── Starter skill catalogue (only while the catalogue is still empty; HR edits are never overwritten) ──
+    from backend.models.qualification import Skill
+    from backend.services.qualification import seed_catalogue
+    if db.scalar(select(Skill.id).limit(1)) is None:
+        seed_catalogue(db, "系统")
+
     # ── HR defaults (create once; HR-owned edits are never overwritten) ──
     for grade in POSITION_GRADE_SEED:
         if db.scalar(select(PositionGrade.id).where(PositionGrade.code == grade["code"])) is None:

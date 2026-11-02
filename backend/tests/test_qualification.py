@@ -129,6 +129,35 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaises(HTTPException):   # workers do not maintain the catalogue
             skills.create_skill(skills.SkillIn(code="NEW", name="x"), self.u1, self.db)
 
+    def test_two_first_visits_at_once_do_not_fail_when_the_other_one_seeded_first(self):
+        """The skills page loads several lists at once; on an empty catalogue each request seeds. Here the other
+        request commits first, so this request's insert hits the unique code: it is rolled back, not a 500."""
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        db = sessionmaker(bind=engine)()
+        hr = User(username="hr9", password_hash="x", display_name="HR", role="hr")
+        db.add(hr)
+        db.commit()
+        real = q.seed_catalogue
+
+        def racing_seed(session, actor="系统"):
+            other = sessionmaker(bind=engine)()
+            real(other, "other request")
+            other.commit()
+            other.close()
+            session.add(Skill(code="RET_RECEIVE", name="dup", family="returns", max_level=3))   # stale view of the table
+            session.flush()
+
+        q.seed_catalogue = racing_seed
+        try:
+            rows = skills.catalogue(False, hr, db)
+        finally:
+            q.seed_catalogue = real
+        self.assertIn("RET_RECEIVE", {s["code"] for s in rows})
+        self.assertEqual(db.scalar(select(func.count(Skill.id)).where(Skill.code == "RET_RECEIVE")), 1)
+        db.close()
+        engine.dispose()
+
     # ── dispatch gate ──
     def test_dispatch_is_refused_without_the_skill_with_a_low_level_or_expired_and_says_why(self):
         self.require(self.skill, level=2)

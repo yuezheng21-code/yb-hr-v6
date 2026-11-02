@@ -165,15 +165,15 @@ export default function Skills({ token, user }) {
           }}>补齐初始目录</button>}
           {canWrite && <button className="mz-btn mz-btn-s mz-btn-p" onClick={() => setSkillEdit({ code: '', name: '', family: 'other', max_level: 3, requires_certificate: false, validity_months: '', legal_note: '', description: '', is_active: true, sort_order: 100 })}>新建技能</button>}
         </div>
-        <table className="ws-t" style={{ width: '100%' }}>
+        <div style={{ overflowX: 'auto' }}><table className="ws-t" style={{ width: '100%' }}>
           <thead><tr><th>代码</th><th>名称</th><th>技能族</th><th>等级</th><th>证书</th><th>有效期</th><th>依据（原文）</th><th>人数</th><th /></tr></thead>
           <tbody>{catalogue.map(s => <tr key={s.id} style={{ opacity: s.is_active ? 1 : 0.5 }}>
             <td className="mz-num">{s.code}</td><td>{s.name}{!s.is_active && ' （停用）'}</td><td>{s.family_label}</td>
             <td>{s.max_level === 1 ? '有 / 没有' : `L0–L${s.max_level}`}</td><td>{s.requires_certificate ? '必须' : '—'}</td>
-            <td>{s.validity_months ? `${s.validity_months} 个月` : '不限'}</td><td className="mz-muted" style={{ maxWidth: 320 }}>{s.legal_note || '—'}</td>
+            <td>{s.validity_months ? `${s.validity_months} 个月` : '不限'}</td><td className="mz-muted" style={{ maxWidth: 320, minWidth: 200, whiteSpace: 'normal', lineHeight: 1.5 }}>{s.legal_note || '—'}</td>
             <td>{s.holders}</td><td>{canWrite && <button className="mz-btn mz-btn-s" onClick={() => setSkillEdit({ ...s, validity_months: s.validity_months || '' })}>编辑</button>}</td>
           </tr>)}</tbody>
-        </table>
+        </table></div>
         <p className="mz-muted" style={{ margin: '8px 0 0' }}>「依据」只照抄方案原文，不是法律意见；标「需确认」的请找 Fachkraft für Arbeitssicherheit / 律师核对。</p>
       </div>}
 

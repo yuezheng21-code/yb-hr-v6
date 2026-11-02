@@ -27,10 +27,15 @@ PACKAGE_MODELS = ("werkvertrag", "dienstvertrag")
 # cannot link would be self-pick work without the placement check (AÜG separation). It goes out through the site manager
 # only until 更正 links the package. WorkJob.held_self_pick marks the jobs HR holds back so and keeps the source's own
 # self_pick (a later push keeps them held, 更正 gives the source's value back); the note only tells the site manager why
-# (always the first note).
-DISPATCH_ONLY_NOTE = "任务没有挂上工作包：只能由驻仓经理分配（员工不能自己接），在「现场派工 › 更正」挂上工作包后，派驻在这个工作包的人才可以自己接"
-# notes that are about the package link: dropped when the link changes by hand (更正)
-PACKAGE_NOTE_PREFIXES = ("工作包 ", "WMS 映射的合同模式", "WMS 要求 ", DISPATCH_ONLY_NOTE)
+# (always the first note). Without a package nobody's placement can be checked, so nobody is assigned to a held job or
+# starts it (also people put on it before) until 更正 links the package (HELD_REFUSAL, routers.work_jobs._refuse_held).
+# The note keeps its first words: the backfill of databases from before held_self_pick looks for them.
+DISPATCH_ONLY_NOTE = ("任务没有挂上工作包：只能由驻仓经理分配，先在「现场派工 › 更正」挂上工作包才能派工、开工"
+                      "（员工不能自己接，挂上后派驻在这个工作包的人才可以自己接）")   # no "；": notes are joined by it
+HELD_REFUSAL = "这个任务是工作包作业（承揽/服务合同），先在「现场派工 › 更正」挂上工作包再派工"
+# notes that are about the package link: dropped when the link changes by hand (更正); the dispatcher-only note by its
+# first words, so a note stored with an earlier wording goes too
+PACKAGE_NOTE_PREFIXES = ("工作包 ", "WMS 映射的合同模式", "WMS 要求 ", "任务没有挂上工作包：")
 
 
 def _int(v: Any) -> Optional[int]:
@@ -100,6 +105,13 @@ def needs_package(work_package_code: Optional[str], delivery_model: Optional[str
 def made_dispatch_only(job: WorkJob) -> bool:
     """HR made this (still unlinked) job dispatcher-only at an earlier push because its package could not be linked."""
     return job.held_self_pick is not None
+
+
+def held_back(job: WorkJob) -> bool:
+    """Package work HR holds back until 更正 links its package: nobody is assigned to it or starts it before (no
+    placement to check — AÜG separation). A job sent without a package code and with an AÜG model or none was never
+    package work: it is never held."""
+    return made_dispatch_only(job) and job.work_package_id is None
 
 
 def unlinked_note(db: Session, code: str, warehouse: str, day: Optional[date] = None) -> str:

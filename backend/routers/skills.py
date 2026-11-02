@@ -12,6 +12,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
@@ -85,13 +86,23 @@ def _es_dict(db: Session, es: EmployeeSkill, skill: Optional[Skill] = None, day:
 
 # ── catalogue ───────────────────────────────────────────────────────────────
 
+def _ensure_catalogue(db: Session, user: User) -> None:
+    """Seed the starter catalogue on the first visit if startup has not done it yet. The page loads several lists at
+    once, so two requests may seed at the same moment: the loser's insert hits the unique code and is rolled back."""
+    if db.scalar(select(func.count(Skill.id))):
+        return
+    try:
+        q.seed_catalogue(db, _actor(user))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+
+
 @router.get("/catalogue")
 def catalogue(include_inactive: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The skill catalogue. The first visit seeds the starter catalogue (docs/逆向处理与售后维修专项方案.md 5.1)."""
     _need(user, READ_ROLES)
-    if not db.scalar(select(func.count(Skill.id))):
-        q.seed_catalogue(db, _actor(user))
-        db.commit()
+    _ensure_catalogue(db, user)
     holders = dict(db.execute(select(EmployeeSkill.skill_id, func.count(func.distinct(EmployeeSkill.employee_id)))
                               .where(EmployeeSkill.status == "active").group_by(EmployeeSkill.skill_id)).all())
     stmt = select(Skill).order_by(Skill.sort_order, Skill.code)
@@ -193,9 +204,7 @@ def matrix(warehouse_code: Optional[str] = None, family: Optional[str] = None, s
     """Employees × skills: per cell the current assessment (level, state, valid until). Scope-limited."""
     from backend.routers.clock import employee_site_codes
     _need(user, READ_ROLES)
-    if not db.scalar(select(func.count(Skill.id))):
-        q.seed_catalogue(db, _actor(user))
-        db.commit()
+    _ensure_catalogue(db, user)
     day = business_date()
     stmt = select(Skill).where(Skill.is_active == True).order_by(Skill.sort_order, Skill.code)  # noqa: E712
     if family:

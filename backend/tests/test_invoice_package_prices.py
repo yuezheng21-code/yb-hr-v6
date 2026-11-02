@@ -864,6 +864,40 @@ class FinanceListSiteTests(InvoicePackagePriceBase):
         self.assertEqual((mine, theirs), ([], []))
         self.assertTrue(any("这条作业记录不知道属于哪个客户" in w for w in mine_warnings), mine_warnings)
 
+    def test_an_inactive_customer_still_listing_the_site_does_not_share_it(self):
+        self.other.is_active = False                                   # former customer, its 关联仓库 still has W1
+        self.timesheet(date(2026, 9, 2), 8)
+        log = self.op_log(self.op_type("PACK", client_rate=2.0), date(2026, 9, 2), qty=10)
+        log.client = "Anderer Kunde"                                   # this record names the former customer
+        include = {"hours": True, "containers": False, "operations": True}
+        mine, warnings, theirs, _ = self.both(include)
+        # was: W1 counted as shared with the former customer, the timesheet billed by nobody (0 €)
+        self.assertEqual([(l["source"], l["qty"], l["unit_price"], l["price_source"]) for l in mine],
+                         [("hours", 8.0, 25.0, "warehouse_rate")])
+        self.assertEqual([(l["source"], l["qty"]) for l in theirs], [("operations", 10.0)])   # every row on one draft only
+        self.assertIn("客户 Anderer Kunde GmbH 已停用，但它的「关联仓库」里还有 W1：请在「财务 › 客户」里去掉", warnings)
+        self.assertIn("Lager W1：这条作业记录按记录上的派工或客户标记属于客户 Anderer Kunde GmbH，未计入本账单", warnings)
+        self.assertFalse([w for w in warnings if "共用的现场" in w], warnings)
+        self.contract("aueg", customer=self.other)                     # a contract running in the period: still invoiceable
+        mine, warnings, theirs, _ = self.both(include)
+        self.assertEqual(mine, [])
+        self.assertEqual([(l["source"], l["qty"]) for l in theirs], [("operations", 10.0)])
+        self.assertTrue(any(w.startswith("W1 是多个客户共用的现场") for w in warnings), warnings)
+        self.assertFalse([w for w in warnings if "已停用" in w], warnings)
+
+    def test_a_placement_on_a_package_of_a_customer_whose_list_lacks_the_site_is_not_billed_here(self):
+        theirs = self.package("aueg", customer=self.other, no="WP-B")
+        self.rate(theirs, "hour", 33.0)
+        self.other.warehouse_codes = "W2"                              # W1 only in A's finance list
+        row = self.timesheet(date(2026, 9, 2), 8)
+        row.work_assignment_id = self.assignment(theirs).id            # placed on B's package
+        self.timesheet(date(2026, 9, 3), 4)                            # no placement: A's as before
+        lines, warnings = self.build()
+        # was: both rows billed to A at the warehouse rate (12 h)
+        self.assertEqual([(l["qty"], l["price_source"]) for l in lines], [(4.0, "warehouse_rate")])
+        self.assertIn("Lager W1：这条工时按记录上的派工属于客户 Anderer Kunde GmbH，未计入本账单", warnings)
+        self.assertFalse([w for w in warnings if "共用的现场" in w], warnings)
+
 
 class RetiredIncrementShortfallTests(InvoicePackagePriceBase):
     def test_the_warning_states_the_actual_shortfall(self):

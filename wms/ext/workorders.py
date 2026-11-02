@@ -716,13 +716,14 @@ def lock_package_mappings(db: Session, tenant_id: str, work_package_code: Option
 
 
 def capacity_problem(db: Session, wo: WorkOrder, day: date) -> Optional[str]:
-    """Daily capacity of the work package (from the order's mapping row; 0 = no limit)."""
+    """Daily capacity of the work package (from the order's mapping row; 0 = no limit). Orders accepted on a package code
+    of an earlier release ('wp-w', before codes were upper-cased) count toward the same package."""
     m = db.get(WorkOrderMapping, wo.mapping_id) if wo.mapping_id else None
     if m is None or not m.daily_capacity:
         return None
     lock_package_mappings(db, wo.tenant_id, wo.work_package_code)
     others = list(db.scalars(select(WorkOrder.id).where(WorkOrder.tenant_id == wo.tenant_id, WorkOrder.id != wo.id,
-        WorkOrder.work_package_code == wo.work_package_code, WorkOrder.work_day == day,
+        func.upper(WorkOrder.work_package_code) == (wo.work_package_code or "").upper(), WorkOrder.work_day == day,
         WorkOrder.status.in_(CAPACITY_STATUSES))).all())
     if m.capacity_unit == "units":
         used = sum(qty for _, qty in _line_stats(db, others).values())  # one grouped query for all counted orders
@@ -1120,17 +1121,8 @@ HR_MODEL_LABELS = {"werkvertrag": "承揽合同（Yuan Bo）", "dienstvertrag": 
 def _hr_snapshot_model(db: Session, tenant_id: str, work_package_code: Optional[str]) -> Optional[str]:
     """HR's delivery model of a work package in the stored snapshot (hrsync.snapshot_package_model), package numbers
     compared without case ('wp-w' is HR's WP-W: HR keeps them in upper case). None = the snapshot does not list it."""
-    from ext.hrsync import current_snapshot, snapshot_package_model, snapshot_payload
-    code = (work_package_code or "").strip()
-    if not code:
-        return None
-    model = snapshot_package_model(db, tenant_id, code)
-    if model:
-        return model
-    for p in snapshot_payload(current_snapshot(db, tenant_id)).get("work_packages") or []:
-        if isinstance(p, dict) and str(p.get("package_no") or "").strip().upper() == code.upper():
-            return p.get("delivery_model") or None
-    return None
+    from ext.hrsync import snapshot_package_model
+    return snapshot_package_model(db, tenant_id, work_package_code)
 
 
 def hr_package_model(db: Session, tenant_id: str, work_package_code: str) -> Optional[str]:
@@ -1792,12 +1784,28 @@ def cleanup_legacy_data(engine) -> dict:
       rejected rows keep the recognised columns only (WO_COLUMNS fields and aliases, the system's column template — the
       import's own rule), and the headers are cut to those. A cleaned job is marked (valid_payload_json.recognised_only,
       as new imports are), so later starts read only the small headers of each job.
+      Jobs of the release after it (ca46720, before the mark) already hold only the columns recognised on the day of
+      the import, and a row copy on rejected rows only (02d62f8 kept one on every row): they keep their own headers
+      and are only marked, since today's template may no longer recognise them; a key outside the job's own headers is
+      still cut to what is recognised today. A job whose rows were all rejected cannot be told apart and is cut.
+    · Mapping package codes saved before codes were upper-cased ('wp-w', HR's WP-W) are upper-cased the way a save
+      does it, and the open orders of the tenant are remapped (accepted orders keep the code they were accepted on;
+      capacity_problem counts them without case).
     · VAS work events (action vas_<service>, ref ext:vas:<order>:<done>) booked with the order's SKU: the SKU is
       cleared, so the per-SKU stock ledger (/reports/ledger) stops showing them as stock movements. The stock legs
       (vas_<service>_in / _out, refs ext:vas_<service>_in:… / _out:…) are not touched."""
     from ext.vas import SERVICES as VAS_SERVICES_BOOKED
     try:
         with Session(engine) as db:
+            codes, tenants = 0, set()
+            for m in db.scalars(select(WorkOrderMapping).where(WorkOrderMapping.work_package_code
+                                != func.upper(func.trim(WorkOrderMapping.work_package_code))).order_by(WorkOrderMapping.id)).all():
+                upper = (m.work_package_code or "").strip().upper()[:80]
+                if upper and upper != m.work_package_code:
+                    m.work_package_code, codes = upper, codes + 1
+                    tenants.add(m.tenant_id)
+            db.flush()
+            remapped = sum(remap_open_orders(db, t, actor_id="startup_cleanup") for t in sorted(tenants))
             todo = [job_id for job_id, payload in db.execute(
                 select(BulkImportJob.id, BulkImportJob.valid_payload_json).where(BulkImportJob.module_code.startswith("wo:"))
                 .order_by(BulkImportJob.id)).all() if not (isinstance(p := _json(payload, {}), dict) and p.get(CLEAN_MARK))]
@@ -1812,18 +1820,22 @@ def cleanup_legacy_data(engine) -> dict:
                     templates[key] = _custom_columns(system_settings(found[0])) if len(found) == 1 else {}
                 custom = templates[key]
                 rows, kept = _json(job.row_results_json, None), []
-                for r in rows if isinstance(rows, list) else []:
-                    if not isinstance(r, dict):
-                        continue
-                    source = r.pop("source", None)
-                    if r.get("result") == "rejected" and isinstance(source, dict):
-                        r["source"] = {k: v for k, v in source.items() if _field_of(custom, k)}
-                    kept.append(r)
+                rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
                 payload = _json(job.valid_payload_json, {})
                 headers = payload.get("headers") if isinstance(payload, dict) else None
+                headers = headers if isinstance(headers, list) else []
+                # ca46720: no row copy on a row that was not rejected → its headers are the columns recognised that day
+                done = [r for r in rows if r.get("result") != "rejected"]
+                own = {h for h in headers if isinstance(h, str) and h} if done and not any("source" in r for r in done) else set()
+                for r in rows:
+                    source = r.pop("source", None)
+                    if r.get("result") == "rejected" and isinstance(source, dict):
+                        r["source"] = {k: v for k, v in source.items() if k in own or _field_of(custom, k)}
+                    kept.append(r)
                 job.row_results_json = json.dumps(kept, ensure_ascii=False, default=str)
-                job.valid_payload_json = json.dumps({"headers": [h for h in headers if isinstance(h, str) and _field_of(custom, h)]
-                                                     if isinstance(headers, list) else [], CLEAN_MARK: True}, ensure_ascii=False)
+                job.valid_payload_json = json.dumps({"headers": [h for h in headers if isinstance(h, str)
+                                                                 and (h in own or _field_of(custom, h))], CLEAN_MARK: True},
+                                                    ensure_ascii=False)
             Op = main.Operation
             events = db.execute(update(Op).where(Op.action.in_([f"vas_{s}" for s in VAS_SERVICES_BOOKED]),
                                                  Op.external_ref.like("ext:vas:%"), Op.sku != "")
@@ -1832,7 +1844,7 @@ def cleanup_legacy_data(engine) -> dict:
     except Exception:  # noqa: BLE001 — never block the start
         log.exception("legacy data clean-up failed; it runs again at the next start")
         return {"error": True}
-    if todo or events:
-        log.info("legacy data clean-up: %d work-order import jobs cut to recognised columns, %d VAS work events without SKU",
-                 len(todo), events)
-    return {"import_jobs": len(todo), "vas_events": events}
+    if todo or events or codes:
+        log.info("legacy data clean-up: %d work-order import jobs cut to / marked as recognised columns, %d VAS work events "
+                 "without SKU, %d mapping package codes upper-cased (%d open orders remapped)", len(todo), events, codes, remapped)
+    return {"import_jobs": len(todo), "vas_events": events, "mapping_codes": codes}

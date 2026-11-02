@@ -51,6 +51,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 import main
@@ -303,6 +304,10 @@ def sync_round(db: Session, tenant: Tenant, now: Optional[datetime] = None) -> d
         return result
     except Exception as exc:  # one failing job must not stop the integration round
         db.rollback()
+        from ext.workorders import _is_deadlock
+        if isinstance(exc, OperationalError) and _is_deadlock(exc):  # the remap met an accept: nothing kept, next round pulls again
+            log.warning("HR snapshot not applied (deadlock with an accept or a mapping edit), retried next round: %s", str(exc.orig)[:200])
+            return {"status": "retry", "error": "有人同时在接单或改映射，下一轮自动重试"}
         message = f"{type(exc).__name__}: {str(exc)[:300]}"
         print(f"WMS HR snapshot sync failed: {message}")
         try:
@@ -541,23 +546,22 @@ def _documents_for_ref(db: Session, tenant_id: str, ref: str) -> list[tuple[str,
 
 
 # /api/v1/scans actions that record the yard (dock door, vehicle), not work on a document: their doc_ref is a container
-# or vehicle number, which may equal an owner's document number or an ASN number by chance. Every other scan action
-# (receipt, putaway, count, count_adjust, pick, pack, ship, return, transfer, exception, and any added later) is work.
+# or vehicle number, which may equal an owner's document number, an ASN number or the work ref of a work-package task
+# (a headhaul task's ref is often its container number). Every other scan action (receipt, putaway, count, count_adjust,
+# pick, pack, ship, return, transfer, exception, and any added later) is work.
 SCAN_YARD_ACTIONS = frozenset({"dock_in", "dock_out", "vehicle_checkin", "vehicle_dispatch"})
 
 
 def gate_scan(db: Session, user: User, doc_ref: str, action: str) -> Optional[dict]:
-    """/api/v1/scans whose doc_ref is a WorkTask of a work package, or (work actions only) a document released from a
-    work order of a work package (RMA / tracking no, ASN no, VAS no, the owner's document no): the scanning worker must
-    pass the gate."""
+    """/api/v1/scans of work (not yard events) whose doc_ref is a WorkTask of a work package, or a document released
+    from a work order of a work package (RMA / tracking no, ASN no, VAS no, the owner's document no): the scanning
+    worker must pass the gate."""
     ref = (doc_ref or "").strip()
-    if user.role != "worker" or not ref:
+    if user.role != "worker" or not ref or action in SCAN_YARD_ACTIONS:
         return None
     task = db.scalar(select(WorkTask).where(WorkTask.tenant_id == user.tenant_id, WorkTask.external_ref == ref))
     if task is not None and task_scope(task)["work_package_code"]:
         return _gate_task_as(db, user, task, user.employee_no, "scan")
-    if action in SCAN_YARD_ACTIONS:
-        return None
     for kind, obj, column in _documents_for_ref(db, user.tenant_id, ref):
         if kind == "task":
             if task_scope(obj)["work_package_code"]:
@@ -605,14 +609,16 @@ def gate_inbound(db: Session, user: User, row: Optional[InboundOrder], action: s
 
 def snapshot_package_model(db: Session, tenant: Any, code: Optional[str]) -> Optional[str]:
     """HR's delivery model (werkvertrag / dienstvertrag / aueg) of this work package in the snapshot this warehouse holds,
-    or None when there is no snapshot or HR does not list the package. tenant: a Tenant or its id. HR is the master of a
+    or None when there is no snapshot or HR does not list the package. tenant: a Tenant or its id. Package numbers are
+    compared without case ('wp-w', a code saved before codes were upper-cased, is HR's WP-W). HR is the master of a
     package's model; a local mapping that says otherwise is wrong (mapping_model_conflict)."""
-    wp = (code or "").strip()
+    wp = (code or "").strip().upper()
     tenant_id = tenant if isinstance(tenant, str) else getattr(tenant, "id", None)
     if not wp or not tenant_id:
         return None
     snap = snapshot_payload(current_snapshot(db, tenant_id))
-    package = next((p for p in snap.get("work_packages") or [] if isinstance(p, dict) and p.get("package_no") == wp), None)
+    package = next((p for p in snap.get("work_packages") or []
+                    if isinstance(p, dict) and str(p.get("package_no") or "").strip().upper() == wp), None)
     return (package.get("delivery_model") or None) if package else None
 
 
@@ -705,9 +711,13 @@ def pull_now(user: User = Depends(require_roles("admin")), db: Session = Depends
     tenant = db.get(Tenant, user.tenant_id)
     if not paired(tenant):
         raise HTTPException(409, "还没有对接 HR：先在「系统设置 → 对接 HR 系统」粘贴 HR 生成的对接码")
-    result = pull_snapshot(db, tenant, force=True)
-    check_stale(db, tenant)
-    db.commit()
+    try:
+        result = pull_snapshot(db, tenant, force=True)
+        check_stale(db, tenant)
+        db.commit()
+    except OperationalError as exc:  # a new snapshot remaps open orders while an accept holds them: 409, never 500
+        from ext.workorders import _deadlock_409
+        _deadlock_409(db, exc)
     return {"result": result, "status": snapshot_status(db, tenant)}
 
 

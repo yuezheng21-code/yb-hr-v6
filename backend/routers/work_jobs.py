@@ -108,6 +108,16 @@ def _require_qualified(db: Session, people, operation_type_id: Optional[int], pa
     raise HTTPException(422, {"message": "资质检查未通过，不能派工：" + "；".join(p["message"] for p in problems), "problems": problems})
 
 
+def _refuse_held(job: WorkJob) -> None:
+    """A WMS job HR holds back as package work whose package it could not link (work_job_ingest.held_back) has no
+    package to check placements against: nobody is assigned to it, run onto it by the crew or starts it — also not the
+    people put on it before — until 更正 links the package (AÜG separation: no leased or unplaced worker on Werkvertrag /
+    Dienstvertrag work). Pausing, finishing and reporting quantities stay possible."""
+    from backend.services.work_job_ingest import HELD_REFUSAL, held_back
+    if held_back(job):
+        raise HTTPException(409, HELD_REFUSAL)
+
+
 def _with_warnings(view: dict, warnings: list[dict]) -> dict:
     if warnings:
         view["qualification_warnings"] = warnings
@@ -273,6 +283,7 @@ def assign(job_id: int, body: AssignIn, user: User = Depends(get_current_user), 
     job = _job_for(db, user, job_id, lock=True)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
+    _refuse_held(job)
     people = _employees_for(db, job.warehouse_code, body.employee_ids, user, job.work_package_id)
     warnings = _require_qualified(db, people, job.operation_type_id, job.work_package_id, sop_revision_id=job.sop_revision_id)
     _assign(db, job, people, _actor(user))
@@ -475,8 +486,9 @@ def _package_for_fix(db: Session, user: User, job: WorkJob, package_id: int) -> 
     unstarted = job.status == "open" and job.started_at is None
     day = datetime.now(OPERATIONAL_TIMEZONE).date() if unstarted else job_day(job)
     if not package_counts_on(package, day):
-        raise HTTPException(400, f"工作包 {package.package_no} 在{'今天（任务还没人开始）' if unstarted else '任务那天'}"
-                                 f"（{day:%d.%m.%Y}）不生效")
+        state = "还不生效" if package.effective_from > day else "已经不生效"
+        raise HTTPException(400, f"工作包 {package.package_no} {'今天' if unstarted else '在任务那天'}（{day:%d.%m.%Y}）{state}"
+                                 + ("（任务还没人开始，按今天判断）" if unstarted else ""))
     scope = team_leader_scope(db, user)
     if scope is not None and package.id not in scope["packages"]:
         raise HTTPException(403, "这个工作包不是你负责的")
@@ -661,7 +673,8 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
     is later: a job released the day before its new package starts — else unlinked with a note — never the automatic
     guess; package work HR cannot link — a code, or a Werkvertrag / Dienstvertrag model — is dispatcher-only (self_pick
     false, on every later push too; held_self_pick keeps the source's own self_pick) until 更正 links the package and
-    gives the source's value back, so nobody unplaced picks it up), the HR
+    gives the source's value back, so nobody unplaced picks it up; nobody is assigned to it or starts it before either:
+    _refuse_held), the HR
     operation code (operation_code, wins over op_code when HR has it) and the SOP revision (frozen once on the job;
     without one HR freezes the current revision of the SOP bound to the package / operation type). The dispatch gate
     (skills, certificates, SOP acknowledgement incl. the frozen SOP) then applies to these jobs like to any other.
@@ -815,6 +828,7 @@ def start(job_id: int, user: User = Depends(get_current_user), db: Session = Dep
     job = _job(db, job_id, lock=True)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
+    _refuse_held(job)   # also for people put on it before: no placement to check until 更正 links the package
     clock = _on_site(db, employee)
     if not clock:
         raise HTTPException(409, "请先扫码上班打卡")
@@ -962,6 +976,7 @@ def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: 
     require_team_member(db, user, body.employee_ids)
     warnings: list[dict] = []
     if body.action in ("start", "record"):
+        _refuse_held(job)
         crew_people = db.scalars(select(Employee).where(Employee.id.in_(body.employee_ids))).all()
         _require_placed(db, crew_people, job.work_package_id)
         warnings = _require_qualified(db, crew_people, job.operation_type_id, job.work_package_id, sop_revision_id=job.sop_revision_id)

@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session  # noqa: E402
 import main  # noqa: E402
 from ext import hrsync as HS  # noqa: E402
 from ext import workorders as WO  # noqa: E402
-from ext.models import (Client, ExternalIdMap, ReturnOrder, WmsException, WorkOrder, WorkOrderEvent,  # noqa: E402
+from ext.models import (Client, ExternalIdMap, ExternalSystem, ReturnOrder, WmsException, WorkOrder, WorkOrderEvent,  # noqa: E402
                         WorkOrderLine, WorkOrderMapping)
 
 SLUG = "wo-warehouse"
@@ -789,7 +789,7 @@ def test_startup_cleans_import_jobs_of_the_first_release_and_vas_work_events():
         assert db.get(main.Operation, ids["out"]).sku == "SKU-V" and db.get(main.Operation, ids["in"]).sku == "SKU-V"  # stock legs
     errors = api("GET", f"/api/v2/work-orders/imports/{ids['legacy']}/errors.csv").lstrip("﻿")
     assert errors.splitlines()[0] == "Auftragsnr,数量,import_result" and "L-2" in errors and "Erika" not in errors
-    assert WO.cleanup_legacy_data(main.engine) == {"import_jobs": 0, "vas_events": 0}  # every later start: nothing to do
+    assert WO.cleanup_legacy_data(main.engine) == {"import_jobs": 0, "vas_events": 0, "mapping_codes": 0}  # later starts: nothing to do
 
 
 def _deadlock():
@@ -933,3 +933,66 @@ def test_two_imports_opening_the_same_new_mapping_gap_at_once_give_no_500(monkey
     with main.SessionLocal() as db:
         rows = db.scalars(select(WmsException).where(WmsException.tenant_id == STATE["tenant_id"], WmsException.dedupe_key == key)).all()
         assert len(rows) == 1 and rows[0].status == "open" and rows[0].message.startswith("1 张工单没有对应的工作包")
+
+
+# ── regression tests of the third checker round ───────────────────────────────
+
+def test_legacy_lower_case_package_codes_are_one_package_after_the_start():
+    """Mapping codes saved before codes were upper-cased ('wp-…'): the start-up clean-up upper-cases them and remaps the
+    open orders; orders accepted on the old spelling count toward the package's daily capacity; HR's model of the
+    package is found for the old spelling."""
+    tag = uuid.uuid4().hex[:4].upper()
+    code = f"WP-LC{tag}"
+    s = new_system()
+    legacy = mapping(external_system_id=s["id"], external_doc_type="count", task_type="count", work_package_code=code, daily_capacity=1)
+    with main.SessionLocal() as db:  # as an earlier release stored it
+        db.execute(sa_update(WorkOrderMapping).where(WorkOrderMapping.id == legacy["id"]).values(work_package_code=code.lower()))
+        db.commit()
+    import_csv(s["id"], f"doc_no,doc_type,owner_code,due_at\nLC-{tag}-1,count,OWN-LC,{FUTURE}\nLC-{tag}-2,count,OWN-LC,{FUTURE}\n")
+    first = by_doc(s["id"], f"LC-{tag}-1")
+    assert first["work_package_code"] == code.lower()
+    api("POST", f"/api/v2/work-orders/{first['id']}/accept")  # accepted on the old spelling
+    mapping(external_system_id=s["id"], external_doc_type="pick", task_type="pick", work_package_code=code, daily_capacity=1)
+    import_csv(s["id"], f"doc_no,doc_type,owner_code,due_at\nLC-{tag}-3,pick,OWN-LC,{FUTURE}\n")
+    main.ensure_added_columns()  # what every start runs
+    with main.SessionLocal() as db:
+        assert db.get(WorkOrderMapping, legacy["id"]).work_package_code == code
+    assert by_doc(s["id"], f"LC-{tag}-2")["work_package_code"] == code  # open order remapped
+    assert by_doc(s["id"], f"LC-{tag}-1")["work_package_code"] == code.lower()  # accepted orders are left as they are
+    r = client.post(f"/api/v2/work-orders/{by_doc(s['id'], f'LC-{tag}-3')['id']}/accept", headers=H["admin"])
+    assert r.status_code == 409 and "超出约定产能" in r.json()["detail"] and "已接 1 单" in r.json()["detail"], r.text
+    tid, _ = _snapshot_tenant([{"package_no": "WP-W", "delivery_model": "werkvertrag"}])
+    with main.SessionLocal() as db:
+        assert HS.snapshot_package_model(db, tid, "wp-w") == "werkvertrag" and HS.snapshot_package_model(db, tid, " Wp-W ") == "werkvertrag"
+
+
+def test_startup_only_marks_import_jobs_that_already_hold_only_recognised_columns():
+    """An import job of the release before the mark holds only the columns recognised on its day, and a row copy only on
+    rejected rows. The start-up clean-up marks it and keeps those columns even though the system's column template
+    changed since; a key outside the job's own headers is still cut to what is recognised today."""
+    s = new_system(columns={"doc_no": "Belegnr", "qty": "Stk"})
+    with main.SessionLocal() as db:
+        admin_id = db.scalar(select(main.User.id).where(main.User.tenant_id == STATE["tenant_id"], main.User.username == "admin"))
+        rows = [{"row": 2, "work_ref": "CA-1@1", "result": "created", "message": "已建单", "work_order_id": None, "status": None},
+                {"row": 3, "work_ref": "CA-2@1", "result": "rejected", "message": "第 3 行：数量「abc」必须是 0 或正整数",
+                 "source": {"Belegnr": "CA-2", "Stk": "abc", "货主": "VC1"}},
+                {"row": 4, "work_ref": "CA-3@1", "result": "rejected", "message": "第 4 行：数量「x」必须是 0 或正整数",
+                 "source": {"Belegnr": "CA-3", "Stk": "x", "货主": "VC1", "收件人": "Max Mustermann"}}]
+        job = main.BulkImportJob(tenant_id=STATE["tenant_id"], module_code=f"wo:{s['code']}", file_name="ca.csv", status="imported",
+                                 created_by=admin_id, row_results_json=json.dumps(rows, ensure_ascii=False),
+                                 valid_payload_json=json.dumps({"headers": ["Belegnr", "Stk", "货主"]}, ensure_ascii=False))
+        db.add(job)
+        system = db.get(ExternalSystem, s["id"])  # the owner's template changed since that import
+        system.settings_json = json.dumps({"columns": {"doc_no": "Auftrag"}})
+        db.commit()
+        job_id = job.id
+    main.ensure_added_columns()
+    with main.SessionLocal() as db:
+        job = db.get(main.BulkImportJob, job_id)
+        rows = json.loads(job.row_results_json)
+        assert "Max" not in job.row_results_json and "source" not in rows[0]
+        assert rows[1]["source"] == {"Belegnr": "CA-2", "Stk": "abc", "货主": "VC1"}
+        assert rows[2]["source"] == {"Belegnr": "CA-3", "Stk": "x", "货主": "VC1"}
+        assert json.loads(job.valid_payload_json) == {"headers": ["Belegnr", "Stk", "货主"], WO.CLEAN_MARK: True}
+    errors = api("GET", f"/api/v2/work-orders/imports/{job_id}/errors.csv").lstrip("﻿")
+    assert errors.splitlines()[0] == "Belegnr,Stk,货主,import_result" and "CA-2,abc,VC1" in errors

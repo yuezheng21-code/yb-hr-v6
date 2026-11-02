@@ -715,3 +715,56 @@ def test_refused_carton_receipt_leaves_no_quantity_difference_for_the_owner():
     got = api("POST", "/api/v2/inbound/receive-carton", who="ann", json=body)
     assert got["differences"] == {"HRS-SKU-1": -1} and got["unit"]["status"] == "received"
     assert len(differences()) == 1
+
+
+# ── regression tests of the third checker round ───────────────────────────────
+
+def test_dock_and_vehicle_scans_on_the_ref_of_a_work_package_task_are_not_gated():
+    """A bulk-import headhaul task of a work package whose work ref is the container number: dock / vehicle scans on that
+    number record the yard, not package work, so every worker may record them; a work scan on it stays gated."""
+    fresh()
+    ref = f"MSCU{uuid.uuid4().hex[:7].upper()}"
+    with main.SessionLocal() as db:
+        db.add(main.WorkTask(tenant_id=STATE["tenant_id"], external_ref=ref, kind="service",
+                             payload=json.dumps({"work_package_code": "WP-WV", "task_type": "transfer"})))
+        db.commit()
+    yard = [("dock_in", {"location": "D1"}), ("dock_out", {"location": "D1"}), ("vehicle_checkin", {}), ("vehicle_dispatch", {})]
+    for who in ("leo", "cem", "ann"):  # leased / not qualified / qualified for WP-WV
+        for action, extra in yard:
+            r = scan(who, ref, action=action, **extra)
+            assert r.status_code == 201, (who, action, r.text)
+    assert refusals(ref) == ([], [])
+    r = scan("leo", ref)
+    assert r.status_code == 403 and "派遣员工" in r.json()["detail"], r.text
+
+
+def test_a_deadlock_while_a_pull_remaps_open_orders_is_409_and_the_round_retries(monkeypatch):
+    """PostgreSQL breaks a lock cycle between an accept and the remap of a new HR snapshot: 立即同步 answers 409 with a
+    plain sentence (not 500) and stores nothing; the integration round rolls back, leaves no error behind and pulls again
+    next round."""
+    import psycopg
+    from sqlalchemy.exc import OperationalError
+    from ext import workorders as WO
+    fresh()
+    with main.SessionLocal() as db:
+        before = (HS.sync_state(db, STATE["tenant_id"]).current_version, HS.sync_state(db, STATE["tenant_id"]).last_status)
+    hr = FakeHR(snapshot())  # a new version: HR's mappings are applied and the open orders remapped
+
+    def deadlocked(*a, **kw):
+        raise OperationalError("SELECT … FOR UPDATE", {}, psycopg.errors.DeadlockDetected("deadlock detected"))
+
+    monkeypatch.setattr(WO, "remap_open_orders", deadlocked)
+    raw = TestClient(main.app, raise_server_exceptions=False)
+    with mock.patch.object(HS.httpx, "get", hr.get):
+        r = raw.post("/api/v2/hr-sync/pull", headers=H["admin"])
+        assert r.status_code == 409 and r.json()["detail"] == "有人同时在接单或改映射，请再试一次", r.text
+        with main.SessionLocal() as db:
+            out = HS.sync_round(db, db.get(main.Tenant, STATE["tenant_id"]), now=datetime.now(timezone.utc) + timedelta(minutes=5))
+        assert out["status"] == "retry", out
+    with main.SessionLocal() as db:
+        state = HS.sync_state(db, STATE["tenant_id"])
+        assert (state.current_version, state.last_status) == before and state.last_error == ""
+        assert db.scalar(select(HrSnapshot).where(HrSnapshot.tenant_id == STATE["tenant_id"],
+                                                  HrSnapshot.version == hr.snap["version"])) is None
+    monkeypatch.undo()
+    assert pull(hr)["result"]["status"] == "updated"

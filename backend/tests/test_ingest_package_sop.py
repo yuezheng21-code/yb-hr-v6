@@ -301,8 +301,8 @@ class IngestPackageSopTests(unittest.TestCase):
         self.assertIn("只能由驻仓经理分配", "；".join(next(n["notes"] for n in out["notes"] if n["external_ref"] == t2.external_ref)))
         clock.qr_punch(clock.QrPunchIn(token=self.qr), u2, self.db)
         self.assertNotIn(t1.id, {j["id"] for j in wj.my_jobs(u2, self.db)["jobs"]})
-        self.refused(403, wj.start, t1.id, u2, self.db)
-        self.refused(403, wj.start, t2.id, u2, self.db)
+        self.refused(409, wj.start, t1.id, u2, self.db)    # held until 更正 (test_a_held_job_is_not_dispatched_or_started)
+        self.refused(409, wj.start, t2.id, u2, self.db)
         # later pushes never make it self-pick again while it is still unlinked (with the codes, or without them)
         self.push(self.row("wms:W1:ext:LX:T1", work_package_code="WP-WV-TYPO", delivery_model="werkvertrag", done_qty=1))
         self.assertFalse(self.job("wms:W1:ext:LX:T1").self_pick)
@@ -342,6 +342,59 @@ class IngestPackageSopTests(unittest.TestCase):
         # linked: the next push takes the source's self_pick as it is
         self.push(self.row("wms:W1:ext:LX:H1", work_package_code="WP-WV-TYPO", delivery_model="werkvertrag", self_pick=True))
         self.assertEqual((self.job("wms:W1:ext:LX:H1").self_pick, self.job("wms:W1:ext:LX:H1").held_self_pick), (True, None))
+
+    def test_a_held_job_is_not_dispatched_or_started_until_correct_links_the_package(self):
+        """A held job (package work whose package HR could not link) only lost self-pick: assign, the crew and start made no
+        placement check (no package), so the site manager could put a leased (AÜG) or unplaced worker on Werkvertrag /
+        Dienstvertrag work and it was done before 更正 linked the package. Now all of them are refused (409) until 更正 links
+        it — also the next start of someone put on it before (they stay on it and can still stop). Jobs that were never
+        package work (no package code; an AÜG model or none) run exactly as before."""
+        from backend.models.work_job import WorkJobMember, WorkSession
+        from backend.services.work_job_ingest import HELD_REFUSAL
+        wv = self.package("WP-WV", employees=[self.e1])
+        u2, e2 = self.leased_worker()
+        self.package("WP-AU", model="aueg", employees=[e2])
+        refs = ("wms:W1:ext:LX:P1", "wms:W1:ext:LX:P2", "wms:W1:ext:LX:P3", "wms:W1:task:P4")
+        self.push(self.row(refs[0], work_package_code="WP-WV-TYPO", delivery_model="werkvertrag"),
+                  self.row(refs[1], delivery_model="dienstvertrag"),
+                  self.row(refs[2], delivery_model="aueg"),          # never package work
+                  self.row(refs[3]))                                 # never package work
+        p1, p2, p3, p4 = (self.job(r) for r in refs)
+        self.assertEqual([j.held_self_pick for j in (p1, p2, p3, p4)], [True, True, None, None])
+        clock.qr_punch(clock.QrPunchIn(token=self.qr), u2, self.db)
+        clock.qr_punch(clock.QrPunchIn(token=self.qr), self.u1, self.db)
+        for job in (p1, p2):
+            for ids in ([e2.id], [self.e1.id]):
+                self.assertEqual(self.refused(409, wj.assign, job.id, wj.AssignIn(employee_ids=ids), self.mgr, self.db), HELD_REFUSAL)
+                self.assertEqual(self.refused(409, wj.crew, job.id, wj.CrewIn(action="start", employee_ids=ids), self.mgr, self.db),
+                                 HELD_REFUSAL)
+            self.assertEqual(self.refused(409, wj.crew, job.id, wj.CrewIn(action="record", employee_ids=[e2.id], start_at="12:00",
+                                                                           end_at="13:00"), self.mgr, self.db), HELD_REFUSAL)
+            self.assertEqual(self.refused(409, wj.start, job.id, u2, self.db), HELD_REFUSAL)
+            self.assertEqual(self.refused(409, wj.start, job.id, self.u1, self.db), HELD_REFUSAL)
+        self.db.rollback()
+        self.assertEqual((self.db.scalar(select(func.count(WorkJobMember.id))), self.db.scalar(select(func.count(WorkSession.id)))), (0, 0))
+        # put on it (and working) before: stays on it and can stop, but the next start is refused the same way
+        self.db.add_all([WorkJobMember(job_id=p1.id, employee_id=e2.id, assigned_by="Site Manager"),
+                         WorkSession(job_id=p1.id, employee_id=e2.id, started_at=self.clock.utc)])
+        self.db.commit()
+        self.assertIn(p1.id, {j["id"] for j in wj.my_jobs(u2, self.db)["jobs"]})
+        wj.pause(p1.id, wj.PauseIn(reason="wait_goods", qty=1), u2, self.db)
+        self.assertEqual(self.refused(409, wj.start, p1.id, u2, self.db), HELD_REFUSAL)
+        self.db.rollback()
+        self.assertEqual(self.db.scalar(select(func.count(WorkJobMember.id)).where(WorkJobMember.job_id == p1.id)), 1)
+        # never package work: as before (the site manager assigns anyone at the site, the crew and the worker start)
+        wj.assign(p3.id, wj.AssignIn(employee_ids=[e2.id]), self.mgr, self.db)
+        self.assertEqual(wj.start(p3.id, u2, self.db)["status"], "in_progress")
+        self.assertEqual(wj.crew(p4.id, wj.CrewIn(action="start", employee_ids=[self.e1.id]), self.mgr, self.db)["done"],
+                         [{"employee_id": self.e1.id, "name": "Ann"}])
+        # 更正 links the package: dispatched like any package job (placement checked)
+        wj.correct_job(p2.id, wj.CorrectIn(reason="WMS 工单映射没有工作包，挂 WP-WV", work_package_id=wv.id), self.mgr, self.db)
+        self.assertIsNone(self.job(refs[1]).ingest_note)                 # the dispatcher-only note is gone as a whole
+        self.assertIn("没有派驻", self.refused(400, wj.assign, p2.id, wj.AssignIn(employee_ids=[e2.id]), self.mgr, self.db))
+        self.db.rollback()
+        wj.assign(p2.id, wj.AssignIn(employee_ids=[self.e1.id]), self.mgr, self.db)
+        self.assertEqual(wj.start(p2.id, self.u1, self.db)["status"], "in_progress")
 
     def test_jobs_held_back_before_the_column_existed_are_backfilled(self):
         """A database from before held_self_pick: the jobs marked only by the dispatcher-only sentence in ingest_note are
@@ -398,7 +451,7 @@ class IngestPackageSopTests(unittest.TestCase):
         self.assertEqual((d2.work_package_id, d2.self_pick, d2.held_self_pick, d2.ingest_note), (new.id, True, None, None))
         self.assertEqual(d3.work_package_id, old.id)  # valid on the push day: linked as before
         detail = self.refused(400, wj.correct_job, d1.id, wj.CorrectIn(reason="挂新工作包", work_package_id=new.id), self.mgr, self.db)
-        self.assertIn("今天", detail)
+        self.assertEqual(detail, "工作包 WP-NEW 今天（12.05.2026）还不生效（任务还没人开始，按今天判断）")
         self.db.rollback()
         self.assertIn("没有派驻", self.refused(400, wj.assign, d2.id, wj.AssignIn(employee_ids=[self.e1.id]), self.mgr, self.db))
         self.db.rollback()
@@ -406,6 +459,9 @@ class IngestPackageSopTests(unittest.TestCase):
         self.clock.set("09:00", date(2026, 5, 13))
         self.push(self.row("wms:W1:ext:LX:D1", work_package_code="WP-NEW"))
         self.assertIn("「现场派工 › 更正」", self.job("wms:W1:ext:LX:D1").ingest_note)
+        self.assertEqual(self.refused(400, wj.correct_job, d1.id, wj.CorrectIn(reason="挂旧工作包", work_package_id=old.id), self.mgr, self.db),
+                         "工作包 WP-ENDS 今天（13.05.2026）已经不生效（任务还没人开始，按今天判断）")
+        self.db.rollback()
         wj.correct_job(d1.id, wj.CorrectIn(reason="工作包今天开始生效", work_package_id=new.id), self.mgr, self.db)
         d1 = self.job("wms:W1:ext:LX:D1")
         self.assertEqual((d1.work_package_id, d1.self_pick, d1.held_self_pick), (new.id, True, None))
