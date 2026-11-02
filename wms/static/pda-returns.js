@@ -703,14 +703,31 @@
     // whose data is not cleared)
     const dests = (req.allowed_dispositions || []).length ? req.allowed_dispositions
       : BATTERY_DISPOSITIONS.map(d => ({code: d, label: META.dispositions[d], approval: false, blocked: ''}));
+    /* A unit stopped before its category / data judgement (e.g. STOP before the inspection) cannot be inspected or switched on
+       in quarantine: the BATTERY holder records them here (server: ext/return_units._battery_data, the same data rules).
+       recycle / rtv hand the device to a third party: cleared device contents only, recomputed as category / data change. */
+    const CLEARED = ['no_storage', 'wiped', 'media_destroyed', 'sealed_no_data'], NEEDS_DATA = ['recycle', 'rtv'];
+    const catNow = () => ($('#ruBCat') && $('#ruBCat').value) || u.category || '';
+    const dataNow = () => ($('#ruBData') && $('#ruBData').value) || u.data_state || '';
+    const dataOk = () => !hasStorage(std, catNow(), u.imei) || (CLEARED.includes(dataNow()) && (dataNow() !== 'sealed_no_data' || u.use_state === 'sealed'));
+    const askCat = !u.category, askData = askCat || !dataOk();
+    const dataKeys = Object.keys(META.data_states).filter(k => k !== 'sealed_no_data' || u.use_state === 'sealed');
+    const blockedNow = d => (NEEDS_DATA.includes(d.code) ? (dataOk() ? '' : d.blocked || '先在上面选品类和数据状态') : d.blocked);
+    const destOptions = () => '<option value="">请选</option>' + dests.map(d => { const b = blockedNow(d);
+      return `<option value="${esc(d.code)}" ${b ? 'disabled' : ''}>${esc(d.label)}${d.approval ? '（要客户审批）' : ''}${b ? '（现在不能选）' : ''}</option>`; }).join('');
+    const destNeeds = () => dests.filter(blockedNow).map(d => `<div class="ru-need">${esc(d.label)}：${esc(blockedNow(d))}</div>`).join('');
+    const dataBox = askData ? `<div class="step"><div class="hint" style="font-size:15px">品类和数据<small>隔离件不开机、不擦除；有存储的设备没判断数据不能回收、退供应商</small></div>
+      ${askCat ? `<label>品类（这件还没记）<select id="ruBCat"><option value="">请选</option>${opts(META.categories, '')}</select></label>` : ''}
+      <label>数据状态<select id="ruBData"><option value="">${esc(u.data_state ? '不改（现在：' + (u.data_state_label || u.data_state) + '）' : '请选（有存储的设备必选）')}</option>${dataKeys.map(k => `<option value="${k}">${esc(META.data_states[k])}</option>`).join('')}</select></label>
+      <label id="ruBCertRow" class="hide">证书号（已擦除 / 存储已销毁必填）<input id="ruBCert"></label></div>` : '';
     screen('锂电隔离 ' + u.unit_no, `<div class="ru-stop"><h2>⚠ 锂电隔离：流程已停</h2><div class="muted">${esc(u.battery_state_label)}${u.battery_at ? '' : ' · 等持 BATTERY 资质的人判定'}</div>
       <ol>${BATTERY_RULE.map(x => `<li>${esc(x)}</li>`).join('')}</ol></div>${head}${unitGuide(u, req, stageOf(Object.assign({}, u, {status: u.status_before_quarantine || 'received'}), req))}
       <details class="ru-sop"><summary>锂电判定（只限持「锂电池处理」BATTERY 资质的人）</summary>
         <p class="muted">系统按 HR 下发的资质核对工号；没有这项资质会被拒绝，并记入资质门禁拒绝。</p>
         ${seg('result', {cleared: '电池没问题（回到原来的步骤）', packed: '已按危险品包装'}, '')}
         <div id="ruBCleared" class="hide"><div class="hint" style="font-size:15px;margin-top:8px">电池状态</div>${seg('battery_state', {ok: META.battery_states.ok, none: META.battery_states.none}, '')}</div>
-        <div id="ruBPacked" class="hide"><label style="margin-top:8px">去向<select id="ruBDisp"><option value="">请选</option>${dests.map(d => `<option value="${esc(d.code)}" ${d.blocked ? 'disabled' : ''}>${esc(d.label)}${d.approval ? '（要客户审批）' : ''}${d.blocked ? '（现在不能选）' : ''}</option>`).join('')}</select></label>
-          ${dests.filter(d => d.blocked).map(d => `<div class="ru-need">${esc(d.label)}：${esc(d.blocked)}</div>`).join('')}
+        <div id="ruBPacked" class="hide">${dataBox}<label style="margin-top:8px">去向<select id="ruBDisp">${destOptions()}</select></label>
+          <div id="ruBNeed">${destNeeds()}</div>
           <label>原因（销毁至少 5 个字）<input id="ruBReason"></label></div>
         ${pb.html()}<label>备注<input id="ruBNotes"></label>${errBox}<button class="primary big" id="ruBGo">提交锂电判定</button></details>
       <button class="big" id="ruBEv">补拍电池照（持 BATTERY 资质的人）</button><button class="big" id="ruBack">返回本单</button>`);
@@ -718,6 +735,14 @@
     pb.bind();
     setBack(() => (ctx ? station(ctx) : P.start()));
     bindSeg(F, name => { if (name === 'result') { $('#ruBCleared').classList.toggle('hide', F.result !== 'cleared'); $('#ruBPacked').classList.toggle('hide', F.result !== 'packed'); } });
+    const redest = () => {
+      const keep = $('#ruBDisp').value;
+      $('#ruBDisp').innerHTML = destOptions(); $('#ruBNeed').innerHTML = destNeeds();
+      const still = dests.find(d => d.code === keep && !blockedNow(d)); $('#ruBDisp').value = still ? keep : '';
+      if ($('#ruBCertRow')) $('#ruBCertRow').classList.toggle('hide', !['wiped', 'media_destroyed'].includes($('#ruBData').value));
+    };
+    if ($('#ruBCat')) $('#ruBCat').onchange = redest;
+    if ($('#ruBData')) $('#ruBData').onchange = redest;
     $('#ruBack').onclick = () => (ctx ? station(ctx) : P.start());
     $('#ruBEv').onclick = async () => {
       const r = await W.photoSheet('电池状况照', [['battery', kindLabel('battery')]]); if (!r) return;
@@ -727,9 +752,13 @@
       if (!F.result) return fail(null, '选判定结果');
       if (F.result === 'cleared' && !F.battery_state) return fail(null, '选电池状态');
       if (F.result === 'packed' && !$('#ruBDisp').value) return fail(null, '选去向');
+      const data = F.result === 'packed' && $('#ruBData') ? $('#ruBData').value : '', cert = $('#ruBCert') ? $('#ruBCert').value.trim() : '';
+      if (['wiped', 'media_destroyed'].includes(data) && !cert) return fail($('#ruBCert'), '已擦除 / 存储已销毁要填证书号');
       if (pb.missing().length) return fail(null, '还差照片：' + pb.missing().map(kindLabel).join('、'));
       const body = {result: F.result, battery_state: F.result === 'cleared' ? F.battery_state : null, disposition: F.result === 'packed' ? $('#ruBDisp').value : '',
         reason: $('#ruBReason').value.trim(), photo_ids: pb.ids(), minutes: minutesSince(t0), notes: $('#ruBNotes').value.trim()};
+      if (F.result === 'packed' && $('#ruBCat') && $('#ruBCat').value) body.category = $('#ruBCat').value;
+      if (data) { body.data_state = data; body.data_certificate_ref = cert; }
       const r = await stepRun(u, () => post(`/api/v2/return-units/${enc(u.id)}/battery`, body), x => x.status === 'battery_quarantine' ? '锂电判定已记'
         : F.result === 'cleared' ? '锂电判定已记：回到「' + x.status_label + '」' : '锂电判定已记：' + x.disposition_label + (x.disposition_status === 'awaiting_approval' ? '，等客户审批' : '')
           + (x.warning ? '（有提示，见页面上方）' : ''));

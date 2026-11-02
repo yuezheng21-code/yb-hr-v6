@@ -6,7 +6,11 @@ damaged stock and only with a client approval reference; a count variance is pos
 review flow only after a second, independent count confirms it; counted bins are frozen until
 their lines are settled; a returns B-stock lot (opened / used / refurbished returns, hold reason
 「B 品 / …」 or a lot a b_stock return unit is booked on) is never released to available stock (UWG:
-it would be picked and shipped as new goods) — B-stock is sold through its own channel.
+it would be picked and shipped as new goods) — B-stock is sold through its own channel. The same for
+every lot a return unit is booked on (per unit or quick QC) unless all of them are sealed units decided
+restock / repack_relabel: opened / used / refurbished returns and returns decided quarantine /
+return_to_client … are handled per unit (regrade → B-stock, or return_to_client released with a handover
+reference, which books them out), never through a release of the hold.
 """
 from __future__ import annotations
 
@@ -15,7 +19,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 import main
@@ -23,6 +27,7 @@ from main import (SKU, FlowPool, InventoryLot, Operation, User, WarehouseLocatio
                   require_roles, utcnow)
 from ext.common import (STOCK_ZONES, as_dict, bad, charge, client_scope, get_location, move_stock, new_no,
                         raise_exception, resolve_sku, stock_out_lot)
+from ext.grading import DISPOSITIONS, NEW_GOODS_DISPOSITIONS, USE_STATES
 from ext.models import CountLine, CountTask, InboundLine, InboundOrder, ReturnUnit
 
 router = APIRouter(prefix="/api/v2", tags=["wms inventory"])
@@ -95,12 +100,44 @@ def b_stock_ref(db: Session, tenant_id: str, lot: InventoryLot) -> str:
     return f"单件 {unit}" if unit else ""
 
 
+def _units_not_new_goods(tenant_id: str, lot: InventoryLot):
+    """Return units booked on this lot (same SKU + lot code, at any location: the lot may have been moved; per-unit and
+    quick-QC legacy units alike) that are not a sealed unit decided restock / repack_relabel."""
+    return select(ReturnUnit).where(ReturnUnit.tenant_id == tenant_id, ReturnUnit.sku_id == lot.sku_id,
+                                    ReturnUnit.stock_lot_code == lot.lot_code,
+                                    or_(func.coalesce(ReturnUnit.use_state, "") != "sealed",
+                                        func.coalesce(ReturnUnit.disposition, "").not_in(NEW_GOODS_DISPOSITIONS)))
+
+
+def return_lot_refusal(db: Session, tenant_id: str, lot: InventoryLot) -> str:
+    """'' when the held lot may be released to available stock as far as returns go, else the Chinese reason (409).
+    UWG: available stock is picked by normal outbound allocation and shipped as new goods, so a lot is refused when it is
+    returns B-stock (b_stock_ref), or when ANY return unit is booked on it (same SKU + lot code, at any location: the lot
+    may have been moved; per-unit and quick-QC legacy units alike) that is not a sealed unit decided restock /
+    repack_relabel — opened / used / refurbished, use state not recorded, or decided quarantine / return_to_client / …
+    Those go through the per-unit flow: regrade → B-stock, or return_to_client released with a handover reference."""
+    ref = b_stock_ref(db, tenant_id, lot)
+    if ref:
+        return f"这是退货 B 品批次（{ref}），不能解冻成新品库存；B 品走单独渠道"
+    blocking = _units_not_new_goods(tenant_id, lot)
+    unit = db.scalar(blocking.order_by(ReturnUnit.created_at, ReturnUnit.id).limit(1))
+    if unit is None:
+        return ""
+    count = db.scalar(select(func.count()).select_from(blocking.subquery())) or 1
+    use = USE_STATES.get(unit.use_state or "", "使用状态没记")
+    disposition = DISPOSITIONS.get(unit.disposition or "", unit.disposition or "没定处置")
+    return (f"这是退货批次（单件 {unit.unit_no}：{use}，处置「{disposition}」" + (f"，共 {count} 件" if count > 1 else "") + "），"
+            "不能解冻成新品库存：解冻后正常出库会把它当新品拣货发出（UWG 风险；只有未开封、定了上架的退货才能解冻）。"
+            "请在「退货逐件处理」里按件处理：可卖的重新分级定处置（开封、用过、翻新的定「B 品」，按渠道冻结存放）；"
+            "要退回货主的定「退回货主」，放行时填交接单号，系统按件出库")
+
+
 @router.post("/inventory/release-hold")
 def release_hold(body: HoldIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     sku, lot = _lot(db, user, body)
-    ref = b_stock_ref(db, user.tenant_id, lot)
-    if ref:  # UWG: available stock is picked by normal outbound allocation and shipped as new goods
-        bad(409, f"这是退货 B 品批次（{ref}），不能解冻成新品库存；B 品走单独渠道")
+    problem = return_lot_refusal(db, user.tenant_id, lot)
+    if problem:  # UWG: available stock is picked by normal outbound allocation and shipped as new goods
+        bad(409, problem)
     if lot.stock_status == "available":
         bad(409, "Lot is already available")
     if lot.expiry_date and lot.expiry_date < utcnow().date():
@@ -114,7 +151,8 @@ def release_hold(body: HoldIn, user: User = Depends(require_roles("admin")), db:
 @router.get("/inventory/lots")
 def list_lots(sku: str = "", location_code: str = "", status: str = "", user: User = Depends(current_user),
               db: Session = Depends(db_session)):
-    """Lots with why they are held: hold_reason (staff only) and b_stock (a returns B-stock lot that release-hold refuses)."""
+    """Lots with why they are held: hold_reason (staff only), b_stock (a returns B-stock lot) and release_blocked (a
+    returns lot that release-hold refuses: B-stock, or return units on it that are not sealed restock units)."""
     stmt = select(InventoryLot).join(SKU, InventoryLot.sku_id == SKU.id).where(InventoryLot.tenant_id == user.tenant_id,
                                                                                InventoryLot.quantity > 0)
     if user.role == "client":
@@ -131,7 +169,9 @@ def list_lots(sku: str = "", location_code: str = "", status: str = "", user: Us
         stmt = stmt.where(InventoryLot.stock_status.in_([s for s in status.split(",") if s]))
     out = []
     for lot in db.scalars(stmt.order_by(InventoryLot.received_at, InventoryLot.lot_code).limit(2000)).all():
-        row = {**main.lot_dict(lot, db), "b_stock": bool(b_stock_ref(db, user.tenant_id, lot))}
+        b_stock = bool(b_stock_ref(db, user.tenant_id, lot))
+        blocked = b_stock or db.scalar(_units_not_new_goods(user.tenant_id, lot).with_only_columns(ReturnUnit.id).limit(1)) is not None
+        row = {**main.lot_dict(lot, db), "b_stock": b_stock, "release_blocked": blocked}
         if user.role != "client":
             row["hold_reason"] = lot.hold_reason or ""
         out.append(row)

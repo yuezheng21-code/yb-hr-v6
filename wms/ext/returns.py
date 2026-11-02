@@ -13,10 +13,14 @@ only for returns outside a work package and never destroys:
   · destroy is refused (409): it needs the client's approver per unit (KrWG § 23 / ESPR), only in the per-unit flow;
   · the use state is required and stored on the legacy units; only a sealed unit goes back into the original SKU's sellable
     stock (UWG): restock of an opened / used / refurbished piece is booked as B-stock on hold (channel in the hold reason,
-    never picked by normal outbound allocation), as in the per-unit flow.
-It leaves one closed ReturnUnit per piece; completing a return is refused while any unit is still open. Receiving a parcel
-sends the HR work event ret_receipt (work_ref ret:{return id}:receipt). Status changes of the return are compare-and-set
-(UPDATE … WHERE status = expected), so two simultaneous receipts / completions never both go through.
+    never picked by normal outbound allocation), as in the per-unit flow;
+  · 退回货主 (return_to_client) is held in quarantine and leaves per piece through the unit release with a handover
+    reference (退回货主出库, POST /return-units/{id}/release), never through a release of the hold (UWG: release-hold refuses
+    every returns lot that is not sealed restock stock, ext/inventory.return_lot_refusal).
+It leaves one ReturnUnit per piece (closed, except 退回货主 until its release); completing a return is refused while any
+unit is still open. Receiving a parcel sends the HR work event ret_receipt (work_ref ret:{return id}:receipt). Status
+changes of the return are compare-and-set (UPDATE … WHERE status = expected), so two simultaneous receipts / completions
+never both go through.
 """
 from __future__ import annotations
 
@@ -307,14 +311,20 @@ def inspect_return(return_id: str, body: InspectIn, user: User = Depends(require
         stock_state = "hold" if body.grade in {"A", "B"} else "damaged"
         stock_in(db, user, sku, loc, body.quantity, lot_code=lot, action="return", doc_ref=row.rma_no, status=stock_state,
                  hold_reason="return to client" if disposition == "return_to_client" else f"return grade {body.grade}")
-    # traceability (专项方案 W1): one closed ReturnUnit per inspected piece (no serial); the per-unit flow is /return-units
-    record_legacy_units(db, user, row, sku, body.quantity, body.grade, disposition, stock_state=stock_state, location_id=loc.id,
-                        lot_code=lot, putaway_task_id=task.id if task else None, use_state=body.use_state, standard=std,
-                        note="请求的是上架，按 UWG 改为 B 品（冻结）" if warning else "")
+    # traceability (专项方案 W1): one ReturnUnit per inspected piece (no serial), closed except 退回货主 (open until its
+    # release books it out); the per-unit flow is /return-units
+    units = record_legacy_units(db, user, row, sku, body.quantity, body.grade, disposition, stock_state=stock_state,
+                                location_id=loc.id, lot_code=lot, putaway_task_id=task.id if task else None,
+                                use_state=body.use_state, standard=std, note="请求的是上架，按 UWG 改为 B 品（冻结）" if warning else "")
+    if disposition == "return_to_client":  # 退回货主出库 per piece through the unit release, never through a release of the hold
+        waiting = units and units[0].disposition_status == "awaiting_approval"
+        warning = (f"退回货主：{body.quantity} 件冻结在隔离位 {loc.code}（批次 {lot}）。"
+                   + ("按等级标准要先等客户审批；批准后" if waiting else "")
+                   + "每件在「逐件处理」里放行并填交接单号（送货单 / 运单号），系统才出库；都放行后这张退货单才能完成")
     row.status = "inspected"
     db.commit()
     return {"return": return_dict(db, row), "putaway_task_id": task.id if task else None, "booked_as": disposition,
-            "warning": warning}
+            "warning": warning, "unit_ids": [u.id for u in units]}
 
 
 @router.post("/returns/{return_id}/complete")

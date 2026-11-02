@@ -36,7 +36,8 @@ Rules:
   · storage devices (standard storage_categories, an IMEI counts) need a data judgement at inspection, and only leave for
     resale or a third party (DATA_BLOCKED) with no_storage / wiped / media_destroyed (sealed_no_data while sealed);
     return_to_client is allowed with data on it (the data is the client's) and is noted in the trail (warning in the
-    answer of the disposition and of the battery judgement);
+    answer of the disposition and of the battery judgement); a unit stopped in battery quarantine before its category /
+    data judgement gets them from the BATTERY holder in the battery judgement (same rules; it cannot be inspected there);
   · the category is required at inspection (422 「先选品类」) and before grading; a unit whose category is still empty
     (registered without one, or from before this rule) counts as a storage and lockable device (fail-safe, ext/grading);
   · destroy / parts_harvest never without the client's approver (name, reason, product-or-waste decision); never automatic;
@@ -44,6 +45,10 @@ Rules:
     approve a disposition the same account set (four eyes); apparel / footwear judged 'product' is destroyed only with an
     ESPR Art. 25 ground (grading.ESPR_EXEMPTIONS);
   · the disposition confirms the SOP checks of the unit's revision (sop_checks_confirmed) when that revision has checks;
+  · a 隔离待定 unit (quarantine released, stock still held in quarantine) waits for the client's instruction: it can be
+    inspected, graded and decided again (release-hold refuses every returns lot that is not sealed restock stock, UWG);
+  · quick QC 退回货主 (legacy units) stays open (dispositioned) until each piece is released with a handover reference,
+    which books it out (退回货主出库), like the per-unit flow;
   · repair is module swap only: the unit is queued as awaiting_repair (the repair order is the next stage), no component
     level repair and no electronic fault diagnosis (R05b);
   · worker accounts pass the existing hrsync gates on every step (gate_return in mode A, the task gate in mode B; a step
@@ -132,6 +137,7 @@ STEP_TASK_TYPES = {"test": "repair"}  # the function test is work of the package
 PROCESSABLE = ("restock", "repack_relabel", "refurbish", "b_stock", "liquidation", "donation", "rtv", "return_to_client")
 DATA_BLOCKED = ("restock", "repack_relabel", "b_stock", "liquidation", "donation", "rtv", "parts_harvest", "recycle")
 BATTERY_DISPOSITIONS = ("recycle", "return_to_client", "rtv", "destroy", "quarantine")
+KEEP_OR_RETURN = ("return_to_client", "quarantine")  # the goods stay held or go back to the owner: never sold, never new goods
 MODE_B_TASK_TYPES = ("return_inspection", "repair", "destruction", "inspection")
 BATTERY_SKILL = "BATTERY"
 _IMEI = re.compile(r"^\d{14,17}$")
@@ -553,7 +559,10 @@ def _book_hold(db: Session, user: User, unit: ReturnUnit, reason: str, *, batter
         return
     loc = battery_location(db, user) if battery else _quarantine_location(db, user.tenant_id)
     status = "damaged" if battery or unit.grade_sellable is False or unit.grade in G.NEVER_SELLABLE_GRADES else "hold"
-    if unit.stock_state in ("hold", "damaged") and unit.stock_location_id == loc.id and unit.stock_state == status:
+    # same place and status on its own lot: only the reason changes (a quick-QC legacy unit on the shared lot 退货单号-等级 is
+    # booked on its own lot instead, so the other pieces keep their reason)
+    if (unit.stock_state in ("hold", "damaged") and unit.stock_location_id == loc.id and unit.stock_state == status
+            and unit.stock_lot_code == unit.unit_no):
         lot = db.scalar(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id, InventoryLot.sku_id == unit.sku_id,
                                                    InventoryLot.location_id == loc.id, InventoryLot.lot_code == unit.stock_lot_code))
         if lot is not None and lot.hold_reason != reason[:240]:  # same place, new reason (e.g. quarantine → B-stock channel)
@@ -601,17 +610,29 @@ def _hold_reason(unit: ReturnUnit) -> str:
     return f"退货 {G.DISPOSITIONS.get(unit.disposition, unit.disposition)} · {unit.unit_no}"
 
 
-def _data_problem(unit: ReturnUnit, cont: dict) -> str:
-    """'' when the unit may leave for resale / a third party as far as device contents go, else why not (Chinese)."""
+BATTERY_DATA_HINT = "有数据的只能退回货主、销毁（客户审批）或隔离待定；锂电隔离件不开机、不擦除"
+
+
+def _data_problem(unit: ReturnUnit, cont: dict, *, battery: bool = False) -> str:
+    """'' when the unit may leave for resale / a third party as far as device contents go, else why not (Chinese).
+    battery: a damaged / swollen-battery unit — it is never inspected, tested or wiped in quarantine (no power-on), so the
+    text points to the battery judgement, where the BATTERY holder records category and data state (_battery_data)."""
     state = unit.data_state or ""
     if state == "sealed_no_data" and unit.use_state != "sealed":
-        return "数据状态记的是「未开封，没有个人数据」，但这件已不是未开封：请重新判断数据（没有存储 / 待擦除）"
+        return ("数据状态记的是「未开封，没有个人数据」，但这件已不是未开封：请"
+                + ("在「锂电判定」里" if battery else "") + "重新判断数据（没有存储 / 待擦除）")
     if state in G.DATA_CLEARED:
         return ""
     if state == "pending_wipe":
+        if battery:
+            return ("设备里可能还有个人数据（待擦除）：存储介质已销毁（有证书）的，在「锂电判定」里记「存储已销毁」并填证书号；"
+                    + BATTERY_DATA_HINT)
         return "设备里可能还有个人数据（待擦除）：先擦除并在功能测试里录入证书号（已擦除 / 存储已销毁）"
     if G.has_storage(cont, unit.category, unit.imei):
         what = G.CATEGORIES.get(unit.category, "") or ("有 IMEI 的设备" if unit.imei else "品类没选，按有存储的设备处理")
+        if battery:
+            return (f"这件是有存储的设备（{what}），还没判断数据：在「锂电判定」里选" + ("" if unit.category else "品类和")
+                    + "数据状态（没有存储 / 待擦除；存储已销毁的填证书号）；" + BATTERY_DATA_HINT)
         return (f"这件是有存储的设备（{what}），还没判断数据：先判断有没有存储（初检选「没有存储」或「待擦除」），"
                 "有数据的擦除并录入证书号")
     return ""
@@ -645,6 +666,8 @@ def _disposition_problem(unit: ReturnUnit, cont: dict, disposition: str, *, batt
     if battery:
         if disposition not in BATTERY_DISPOSITIONS:
             return 409, "锂电隔离件只能：" + "、".join(G.DISPOSITIONS[d] for d in BATTERY_DISPOSITIONS)
+    elif unit.legacy and disposition in KEEP_OR_RETURN:
+        pass  # quick QC graded A–D without the standard's grades: keeping or returning the goods to the owner is always open
     else:
         gdef = G.grade_def(cont, unit.grade) or {}
         allowed = gdef.get("allowed_dispositions") or []
@@ -667,7 +690,7 @@ def _disposition_problem(unit: ReturnUnit, cont: dict, disposition: str, *, batt
                 hint += "；这个等级按标准不能选 B 品，请选别的处置，或请管理员在等级标准里加上"
             return 409, f"{why}：{hint}"
     if disposition in DATA_BLOCKED:  # battery dispositions included (recycle / rtv)
-        problem = _data_problem(unit, cont)
+        problem = _data_problem(unit, cont, battery=battery)
         if problem:
             return 409, f"{problem}；之后才能「{label}」"
     return 0, ""
@@ -680,6 +703,14 @@ def _blocked_decision(unit: ReturnUnit, cont: dict) -> bool:
         return False
     status, _ = _disposition_problem(unit, cont, unit.disposition, battery=unit.battery_state in G.BATTERY_STOP)
     return bool(status) or bool(_espr_problem(unit, unit.waste_decision, unit.espr_exemption))
+
+
+def _quarantine_pending(unit: ReturnUnit) -> bool:
+    """隔离待定 (mode A): quarantine released, the unit's stock still held in quarantine for the client's next instruction. It
+    can be inspected, graded and decided again (B-stock, return to client …) — the way out of quarantine, since release-hold
+    refuses every returns lot that is not sealed restock stock (UWG). Battery units stay with the battery rules."""
+    return (unit.mode == "A" and unit.status == "released" and unit.disposition == "quarantine"
+            and unit.stock_state in ("hold", "damaged") and unit.battery_state not in G.BATTERY_STOP)
 
 
 def _battery_stop_guard(unit: ReturnUnit) -> None:
@@ -1123,10 +1154,15 @@ def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require
     """R03 初检 (+ R04 photos). A damaged / swollen battery stops the unit (no photo requirement then: safety first)."""
     unit = _unit(db, user, unit_id, lock=True)
     _claim(db, unit)
-    if unit.status not in ("received", "inspecting", "inspected"):
+    reopen = _quarantine_pending(unit)  # 隔离待定 on the client's instruction (e.g. a quick-QC piece without an inspection record)
+    if unit.status not in ("received", "inspecting", "inspected") and not reopen:
         bad(409, f"{unit.unit_no} 是「{STATUS_LABELS.get(unit.status, unit.status)}」：初检只能在分级之前做")
     gate_step(db, user, unit, "inspect")
     _state(body.use_state, G.USE_STATES, "使用状态")
+    if body.use_state == "sealed" and unit.use_state in ("opened_unused", "used", "refurbished"):
+        # UWG: once a unit is recorded as opened / used / refurbished it never goes back to 未开封 (a re-inspection of a
+        # 隔离待定 unit included), so it can only become B 品, 退回货主 … and never new-goods stock again.
+        bad(422, f"{unit.unit_no} 已记为「{G.USE_STATES[unit.use_state]}」，不能改成未开封：开封过的退货不能当新品卖（UWG）")
     _state(body.lock_state, G.LOCK_STATES, "锁状态")
     _state(body.battery_state, G.BATTERY_STATES, "电池状态")
     if body.data_state:
@@ -1180,6 +1216,9 @@ def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require
                  + f"。{G.CATEGORIES.get(unit.category, '') or '有 IMEI 的设备'}按等级标准是有存储的设备")
     photos = _attach(db, user, "return_unit", unit.id, unit.client_code, body.photo_ids, _inspect_set(cont, unit))
     first = unit.inspected_at is None
+    if reopen:  # the old 隔离待定 decision is over: graded and decided again (the stock stays held until then)
+        unit.disposition, unit.disposition_status, unit.disposition_reason = "", "", ""
+        _reset_approval(unit)
     unit.status, unit.inspected_by, unit.inspected_at = "inspected", user.employee_no or "", utcnow()
     unit.inspect_minutes = _minutes(body.minutes, unit.started_at) if first or body.minutes is not None else unit.inspect_minutes
     if unit.return_id:
@@ -1190,7 +1229,7 @@ def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require
     extra = _evidence_steps(db, user, unit, cont)
     need, why = G.needs_function_test(cont, use_state=unit.use_state, category=unit.category, value_minor=unit.declared_value_minor,
                                       reason=unit.return_reason)
-    _event(db, user, unit, "inspect", f"初检{'' if first else '（更正）'}：{G.USE_STATES[unit.use_state]}，配件{'齐全' if unit.accessories_complete else '不全'}，"
+    _event(db, user, unit, "inspect", f"初检{'（隔离待定，按客户指示重新处理）' if reopen else '' if first else '（更正）'}：{G.USE_STATES[unit.use_state]}，配件{'齐全' if unit.accessories_complete else '不全'}，"
            f"{G.LOCK_STATES.get(unit.lock_state, unit.lock_state)}，{G.BATTERY_STATES[unit.battery_state]}"
            + (f"，电池健康度 {unit.battery_health_pct} %" if unit.battery_health_pct is not None else "")
            + (f"，数据：{G.DATA_STATES.get(unit.data_state, unit.data_state)}" if unit.data_state else "")
@@ -1296,7 +1335,8 @@ def grade_unit(unit_id: str, body: GradeUnitIn, user: User = Depends(require_rol
     _claim(db, unit)
     cont = _standard(db, unit)
     _battery_stop_guard(unit)
-    regrade_ok = unit.status == "dispositioned" and (unit.disposition_status in ("proposed", "rejected") or _blocked_decision(unit, cont))
+    regrade_ok = (unit.status == "dispositioned" and (unit.disposition_status in ("proposed", "rejected") or _blocked_decision(unit, cont))
+                  or _quarantine_pending(unit))
     if unit.status not in ("inspected", "graded") and not regrade_ok:
         bad(409, f"{unit.unit_no} 是「{STATUS_LABELS.get(unit.status, unit.status)}」"
                  + (f"（{DISPOSITION_STATUS_LABELS.get(unit.disposition_status, '')}）" if unit.disposition_status else "")
@@ -1384,7 +1424,8 @@ def disposition_unit(unit_id: str, body: DispositionIn, user: User = Depends(req
     _claim(db, unit)
     cont = _standard(db, unit)
     _battery_stop_guard(unit)
-    changeable = unit.status == "dispositioned" and (unit.disposition_status in ("proposed", "rejected") or _blocked_decision(unit, cont))
+    changeable = (unit.status == "dispositioned" and (unit.disposition_status in ("proposed", "rejected") or _blocked_decision(unit, cont))
+                  or _quarantine_pending(unit))  # 隔离待定: decided again on the client's instruction
     if unit.status != "graded" and not changeable:
         bad(409, f"{unit.unit_no} 是「{STATUS_LABELS.get(unit.status, unit.status)}」：先分级再定处置；在审批或已批准的处置不能改")
     gate_step(db, user, unit, "grade")
@@ -1618,17 +1659,49 @@ class BatteryIn(BaseModel):
     result: str
     battery_state: Optional[str] = None
     disposition: str = ""
+    # a unit stopped before its category / data judgement (cannot be inspected in quarantine): the BATTERY holder records them
+    category: Optional[str] = Field(default=None, max_length=40)
+    data_state: Optional[str] = Field(default=None, max_length=30)
+    data_certificate_ref: str = Field(default="", max_length=120)
     reason: str = Field(default="", max_length=500)
     photo_ids: list[str] = Field(default_factory=list, max_length=20)
     minutes: Optional[float] = Field(default=None, ge=0, le=600)
     notes: str = Field(default="", max_length=2000)
 
 
+def _battery_data(unit: ReturnUnit, body: BatteryIn) -> str:
+    """The BATTERY holder records the category and the data judgement of a quarantined unit (stopped before the inspection,
+    or before the data judgement): it is not inspected, tested or switched on in quarantine. The same rules as the inspection
+    / test step: a known category (only when none is recorded, a recorded one is not changed here), a known data state,
+    wiped / media_destroyed with the certificate number, sealed_no_data only for a sealed unit. Returns the trail text."""
+    parts = []
+    category = (body.category or "").strip()
+    if category:
+        _state(category, G.CATEGORIES, "品类")
+        if unit.category and unit.category != category:
+            bad(409, f"{unit.unit_no} 已记品类「{G.CATEGORIES.get(unit.category, unit.category)}」：锂电判定只补没记的品类，不改已记的")
+        if not unit.category:
+            unit.category = category
+            parts.append(f"品类：{G.CATEGORIES[category]}")
+    data = (body.data_state or "").strip()
+    if data:
+        _state(data, G.DATA_STATES, "数据状态")
+        cert = body.data_certificate_ref.strip()
+        if data in ("wiped", "media_destroyed") and not cert:
+            bad(422, "已擦除 / 存储已销毁要填证书号（逐台证书）；锂电隔离件不开机、不擦除")
+        if data == "sealed_no_data" and unit.use_state != "sealed":
+            bad(422, "「未开封，没有个人数据」只能用于未开封的件：开封过、没初检过的请选「没有存储」或「待擦除」")
+        unit.data_state, unit.data_certificate_ref = data, cert
+        parts.append(f"数据：{G.DATA_STATES[data]}" + (f"（证书 {cert}）" if cert else ""))
+    return "，".join(parts)
+
+
 @router.post("/return-units/{unit_id}/battery")
 def handle_battery(unit_id: str, body: BatteryIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     """The BATTERY-qualified person (HR skill, ADR 1.3) judges the quarantined unit: 'cleared' (no damage after all → the
     unit goes back where it stopped) or 'packed' (packed as dangerous goods, disposition recycle / return_to_client / rtv /
-    destroy / quarantine; approval rules apply)."""
+    destroy / quarantine; approval rules apply). Category and data state missing on the unit are recorded here
+    (_battery_data); recycle / rtv need cleared device contents like any third-party handover."""
     unit = _unit(db, user, unit_id, lock=True)
     _claim(db, unit)
     if unit.status != "battery_quarantine":
@@ -1637,6 +1710,7 @@ def handle_battery(unit_id: str, body: BatteryIn, user: User = Depends(require_r
         bad(422, "结果只能是 cleared（判定电池没问题）或 packed（已按危险品包装）")
     note = battery_gate(db, user, unit)
     cont = _standard(db, unit)
+    recorded = _battery_data(unit, body)  # before the disposition check: the data rules see what the BATTERY holder recorded
     warning = ""
     if body.result == "cleared":
         if body.battery_state not in ("ok", "none"):
@@ -1656,7 +1730,8 @@ def handle_battery(unit_id: str, body: BatteryIn, user: User = Depends(require_r
         _unbook(db, user, unit, "锂电判定没问题，离开隔离位")
         if unit.status in ("dispositioned", "awaiting_repair") and unit.disposition not in ("restock", "repack_relabel"):
             _book_hold(db, user, unit, _hold_reason(unit))
-        text = f"锂电判定：电池没问题（{G.BATTERY_STATES[unit.battery_state]}），回到「{STATUS_LABELS.get(unit.status, unit.status)}」"
+        text = (f"锂电判定：电池没问题（{G.BATTERY_STATES[unit.battery_state]}），回到「{STATUS_LABELS.get(unit.status, unit.status)}」"
+                + (f"；{recorded}" if recorded else ""))
     else:
         approval = G.needs_approval(cont, body.disposition)
         data_note = _data_note(unit, cont, body.disposition)
@@ -1672,7 +1747,7 @@ def handle_battery(unit_id: str, body: BatteryIn, user: User = Depends(require_r
             from ext.openapi import emit
             emit(db, user.tenant_id, unit.client_code, "return.destroy_approval_needed", approval_payload(db, unit))
         text = (f"锂电判定：已按危险品包装，处置「{G.DISPOSITIONS[body.disposition]}」（{DISPOSITION_STATUS_LABELS[unit.disposition_status]}）"
-                + (f"；{data_note}" if data_note else ""))
+                + (f"；{recorded}" if recorded else "") + (f"；{data_note}" if data_note else ""))
         warning = data_note  # return_to_client with device contents on it: shown on the PDA like the disposition step
     if stop is not None and stop.status == "open":
         stop.status, stop.resolution, stop.resolved_by, stop.resolved_at = "resolved", text[:2000], user.id, utcnow()
@@ -1985,7 +2060,7 @@ def unit_requirements(unit_id: str, user: User = Depends(require_roles("admin", 
                                      for d in allowed],
             "default_disposition": G.default_disposition(cont, gdef, unit.use_state) if gdef else "",
             "handover_required": list(G.LEAVING_DISPOSITIONS), "channel": G.channel_for(cont, unit.use_state) if unit.use_state else {},
-            "data_required": G.has_storage(cont, unit.category, unit.imei), "data_problem": _data_problem(unit, cont),
+            "data_required": G.has_storage(cont, unit.category, unit.imei), "data_problem": _data_problem(unit, cont, battery=battery),
             "lock_check_required": G.lock_check_needed(cont, unit.category, unit.imei, unit.use_state),
             "sop_checks": checks, "sop_checks_required": bool(checks),
             "espr_category": unit.category in G.ESPR_CATEGORIES,
@@ -2019,8 +2094,11 @@ def record_legacy_units(db: Session, user: User, row: ReturnOrder, sku: SKU, qua
                         stock_state: str, location_id: Optional[str], lot_code: str, putaway_task_id: Optional[str],
                         use_state: str = "", standard: Optional[GradeStandard] = None, note: str = "") -> list[ReturnUnit]:
     """The old POST /returns/{id}/inspect (SKU + grade + quantity) keeps working for returns outside a work package; for
-    traceability it leaves one closed ReturnUnit per inspected piece (no serial) with the use state and channel. Their work
-    events and fees stay those of the old path."""
+    traceability it leaves one ReturnUnit per inspected piece (no serial) with the use state and channel. Their work events
+    and fees stay those of the old path. The units are closed (released), except 退回货主: those wait (dispositioned, or
+    awaiting the client's approver when the standard asks for one) until each piece is released with a handover reference
+    (POST /return-units/{id}/release), which books it out of the quarantine lot (退回货主出库) — it never sits on hold as
+    stock that could be released (UWG); the return is completed after that."""
     from ext.returns import GRADES
     wo = db.scalar(select(WorkOrder).where(WorkOrder.tenant_id == user.tenant_id, WorkOrder.return_order_id == row.id)
                    .order_by(WorkOrder.received_at.desc()).limit(1))
@@ -2028,25 +2106,33 @@ def record_legacy_units(db: Session, user: User, row: ReturnOrder, sku: SKU, qua
     sop = sop_revision_out(_json(wo.sop_revision_json, None)) if wo else None
     cont = G.content(standard) if standard is not None else None
     channel = G.channel_for(cont, use_state) if cont and use_state else {}
+    leaving = disposition == "return_to_client"
+    approval = leaving and cont is not None and G.needs_approval(cont, disposition)
+    emp = user.employee_no or ""
     now, units = utcnow(), []
     for _ in range(quantity):
         unit = ReturnUnit(tenant_id=user.tenant_id, unit_no=unit_no(), mode="A", return_id=row.id, work_order_id=wo.id if wo else None,
                           work_package_code=(wo.work_package_code or "") if wo else "", client_code=row.client_code, sku_id=sku.id,
                           sku=sku.sku, grade=grade, grade_label=f"{grade} {GRADES.get(grade, '')}".strip(),
-                          grade_sellable=grade not in G.NEVER_SELLABLE_GRADES, disposition=disposition, disposition_status="done",
-                          status="released", legacy=True, stock_state=stock_state, stock_location_id=location_id, stock_lot_code=lot_code,
+                          grade_sellable=grade not in G.NEVER_SELLABLE_GRADES, disposition=disposition,
+                          disposition_status=("awaiting_approval" if approval else "proposed") if leaving else "done",
+                          status="dispositioned" if leaving else "released", legacy=True, stock_state=stock_state,
+                          stock_location_id=location_id, stock_lot_code=lot_code,
                           putaway_task_id=putaway_task_id, sop_revision_json=json.dumps(sop, ensure_ascii=False) if sop else None,
                           use_state=use_state, channel=channel.get("channel", ""), channel_label=channel.get("label", ""),
                           grade_standard_id=standard.id if standard is not None else None,
                           grade_standard_version=standard.version if standard is not None else 0,
-                          received_by=user.employee_no or "", inspected_by=user.employee_no or "", inspected_at=now,
-                          graded_by=user.employee_no or "", graded_at=now, dispositioned_by=user.employee_no or "", dispositioned_at=now,
-                          released_by=user.employee_no or "", released_at=now, created_by=user.id)
+                          received_by=emp, inspected_by=emp, inspected_at=now, graded_by=emp, graded_at=now, dispositioned_by=emp,
+                          dispositioned_at=now, dispositioned_by_id=user.id, released_by="" if leaving else emp,
+                          released_at=None if leaving else now, created_by=user.id)
         db.add(unit)
         db.flush()
         _event(db, user, unit, "legacy_inspect", f"按旧的退货鉴定（SKU + 等级 + 数量）记录：等级 {grade}，"
                f"{G.USE_STATES.get(use_state, '使用状态未记')}，处置 {G.DISPOSITIONS.get(disposition, disposition)}；没有序列号"
-               + (f"；{note}" if note else ""))
+               + ("；冻结在隔离位，逐件放行（填交接单号）时出库" if leaving else "") + (f"；{note}" if note else ""))
+        if approval:
+            _ask_approval(db, user, unit, f"{unit.unit_no}（{unit.sku}，等级 {grade}，快速质检）建议「{G.DISPOSITIONS[disposition]}」，"
+                          "等客户审批：" + reason_summary(unit))
         units.append(unit)
     return units
 

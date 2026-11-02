@@ -149,20 +149,34 @@ def _photo_kinds() -> set[str]:
 
 # Words that claim "new" (UWG: an opened / used return is not new goods). Checked case-insensitively; the Latin words only as
 # whole words, so "Neuware" / "Brand new" / "OVP-neu" / "brandneu" / "fabrikneu" / "Neuzustand" / "Neue Ware" are caught and
-# "renew" / "neutral" / "Neukunde" are not. Chinese: 全新 / 新品 / 新货 / 新机 / 崭新 / 准新 / 近新 and the condition grades
-# 99新 / 9.5成新 (any digits before 新) and 九成新 / 九成五新 / 九五新 (Chinese numerals + 成 + 新, or two or more numerals
-# + 新; a single numeral without 成 is ordinary text: 统一新标签). 翻新 (refurbished) is never a "new" claim and is taken
-# out first. Like-new words (wie neu / neuwertig / 如新 / 焕然一新) are allowed only where like_new_ok says so (the used
+# "renew" / "neutral" / "Neukunde" are not; the German adjectives and nouns also with their endings (brandneue Ware,
+# brandneues Gerät, fabrikneue Ware, nagelneuer Zustand, Neugeräte, Neuprodukte, Neuwaren). Chinese: 全新 / 新品 / 新货 /
+# 新机 / 崭新 / 准新 / 近新 and the condition grades 99新 / 9.5成新 (any digits before 新) and 九成新 / 九成五新 / 九五新
+# (Chinese numerals + 成 + 新, or two or more numerals + 新; a single numeral without 成 is ordinary text: 统一新标签).
+# 翻新 (refurbished) is never a "new" claim and is taken out first. Like-new words (wie neu / neuwertig / 如新 / 焕然一新) are allowed only where like_new_ok says so (the used
 # channel together with 二手 / gebraucht).
 _L = "a-zäöüß"
 _CN_NUM = "〇零一二两三四五六七八九十百"
 _NEW_CJK = re.compile(rf"全新|新品|新货|新机|崭新|准新|近新|\d+(?:[.,]\d+)?\s*[%％]?\s*成?\s*新|"
                       rf"[{_CN_NUM}]+\s*成\s*[{_CN_NUM}]*\s*新|[{_CN_NUM}]{{2,}}\s*新")
-_NEW_LATIN = re.compile(rf"(?<![{_L}])(brand[\s_-]*new|(?:brand|fabrik|nagel|funkelnagel|laden)[\s_-]*neu|ovp[\s_-]*neu|neuware|"
-                        rf"neuzustand|neue?[\s_-]*ware|neu(?:ger(?:ä|ae)t|produkt|artikel)|neu(?:e|er|es|en|em)?|new)(?![{_L}])", re.I)
+_ENDING = "(?:e|er|es|en|em)?"  # German adjective endings: brandneue / brandneuer / brandneues / brandneuen / brandneuem
+_NEW_LATIN = re.compile(rf"(?<![{_L}])(brand[\s_-]*new|(?:brand|fabrik|nagel|funkelnagel|laden)[\s_-]*neu{_ENDING}|ovp[\s_-]*neu|"
+                        rf"neuwaren?|neuzustand|neue?[\s_-]*ware|neu(?:ger(?:ä|ae)t|produkt|artikel)(?:e|en|s|n)?|neu{_ENDING}|new)"
+                        rf"(?![{_L}])", re.I)
 _LIKE_NEW = re.compile(rf"(?<![{_L}])(?:wie[\s_-]*neu|neuwertig[{_L}]*)(?![{_L}])|如新|焕然一新", re.I)
 _USED_WORDS = re.compile(r"二手|gebraucht", re.I)
 _NEW_CHANNEL_CODE = re.compile(r"^(new|neu|neuware|brand_new)$|^new_")
+# Words that claim a sealed / unopened unit (UWG: only the use state 'sealed' may say so; a grade name or the channel of an
+# opened / used / refurbished unit saying 原封 / OVP sells an opened return as sealed new goods): 原封 / 未拆封 / 未开封 /
+# 未启封 / 未拆箱 / 原厂封口 / 原厂密封, ungeöffnet, originalverpackt, (original)versiegelt, factory sealed / sealed, OVP —
+# Latin as whole words, with the German endings. Negated phrases are not claims and are taken out first: 非原封 / 不是原封,
+# ohne / keine / nicht (in) OVP, nicht versiegelt, not / no sealed … ("unsealed" / "resealed" are other words).
+_SEALED_CJK = re.compile(r"原封|未拆封|未开封|未启封|未拆箱|原厂(?:封口|密封)")
+_SEALED_LATIN = re.compile(rf"(?<![{_L}])(unge(?:ö|oe|o)ffnet{_ENDING}|original[\s_-]*(?:verpackt|versiegelt){_ENDING}|versiegelt{_ENDING}|"
+                           rf"(?:factory[\s_-]*)?sealed|ovp)(?![{_L}])", re.I)
+_NOT_SEALED = re.compile(rf"(?:非|不是|并非)(?:原封|原厂封口)|(?<![{_L}])(?:nicht|ohne|keine?|kein|not|no|without)[\s_-]+(?:in[\s_-]+)?"
+                         rf"(?:ovp|originalverpackung|original[\s_-]*verpackt{_ENDING}|(?:original[\s_-]*)?versiegelt{_ENDING}|"
+                         rf"(?:factory[\s_-]*)?sealed|unge(?:ö|oe|o)ffnet{_ENDING})(?![{_L}])", re.I)
 
 
 def new_claim(text: str, *, like_new_ok: bool = False) -> str:
@@ -178,6 +192,14 @@ def new_claim(text: str, *, like_new_ok: bool = False) -> str:
     if hit:
         return hit.group(0)
     hit = _NEW_LATIN.search(t)
+    return hit.group(0) if hit else ""
+
+
+def sealed_claim(text: str) -> str:
+    """The first word in text that claims a sealed / unopened unit ('' = none): refused in grade names and in the labels and
+    codes of the non-sealed channels (allowed for the sealed channel only)."""
+    t = _NOT_SEALED.sub(" ", text or "")
+    hit = _SEALED_CJK.search(t) or _SEALED_LATIN.search(t)
     return hit.group(0) if hit else ""
 
 
@@ -198,6 +220,10 @@ class GradeDef(BaseModel):
         if word:
             raise ValueError(f"等级 {self.code} 的名称不能写「{word}」：开封、用过的退货不能当新品卖（UWG 风险），未开封的由「使用状态」"
                              "走新品渠道；「如新 / wie neu / neuwertig」只能写在二手渠道的标签里（同时写「二手」）")
+        word = sealed_claim(self.name)
+        if word:
+            raise ValueError(f"等级 {self.code} 的名称不能写「{word}」：是不是原封 / 未开封由「使用状态」记（只有未开封的走新品渠道），"
+                             "等级名称写了会把开封的退货当原封新品卖（UWG 风险）")
         unknown = [d for d in self.allowed_dispositions + [self.default_disposition] if d not in DISPOSITIONS]
         if unknown:
             raise ValueError(f"等级 {self.code}：不认识的处置 {', '.join(unknown)}")
@@ -268,10 +294,15 @@ class StandardContent(BaseModel):
                 continue
             if _NEW_CHANNEL_CODE.match(c.channel) or new_claim(c.channel, like_new_ok=s == "used" and bool(_USED_WORDS.search(c.channel))):
                 problems.append(f"只有未开封的才能走新品渠道：{USE_STATES[s]} 的渠道代码不能是 {c.channel}（UWG 风险）")
+            elif sealed_claim(c.channel):
+                problems.append(f"只有未开封的渠道能写原封 / 未开封：{USE_STATES[s]} 的渠道代码不能是 {c.channel}（UWG 风险）")
             word = new_claim(c.label, like_new_ok=s == "used" and bool(_USED_WORDS.search(c.label)))
             if word:
                 problems.append(f"{USE_STATES[s]} 的渠道名称不能写「{word}」：只有未开封的是新品（UWG 风险）；"
                                 "「如新 / wie neu / neuwertig」只能用在二手渠道，并且同时写「二手 / gebraucht」")
+            word = sealed_claim(c.label)
+            if word:
+                problems.append(f"{USE_STATES[s]} 的渠道名称不能写「{word}」：只有未开封的渠道能写原封 / 未开封 / OVP / versiegelt（UWG 风险）")
             if c.sellable_disposition in NEW_GOODS_DISPOSITIONS:
                 problems.append(f"{USE_STATES[s]} 的可售件不能回原 SKU 当新品上架：请用 b_stock（B 品，按渠道单独存放）")
             elif c.sellable_disposition and c.sellable_disposition not in DISPOSITIONS:

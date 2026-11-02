@@ -242,6 +242,10 @@ def test_console_returns_vas_and_tasks_become_jobs_without_item_data():
     api("POST", f"/api/v2/returns/{ret['id']}/inspect", who="worker",
         json={"sku": "HJ-SKU-1", "quantity": 1, "grade": "D", "disposition": "return_to_client", "use_state": "used"})
     assert snapshot()[f"wms:{WH}:return:{ret['id']}"]["done_qty"] == 1.0
+    # 退回货主 leaves per piece through the unit release (handover reference → stock out) before the return completes
+    for unit in api("GET", "/api/v2/return-units", who="worker", params={"return_id": ret["id"]}):
+        assert (unit["status"], unit["disposition"]) == ("dispositioned", "return_to_client")
+        api("POST", f"/api/v2/return-units/{unit['id']}/release", who="worker", json={"handover_ref": "LS-HJ-1"})
     api("POST", f"/api/v2/returns/{ret['id']}/complete", who="worker")
     assert snapshot()[f"wms:{WH}:return:{ret['id']}"]["status"] == "done"
     # an unknown parcel (no owner yet) is not a job
