@@ -549,6 +549,8 @@ def run_seed(db: Session) -> None:
         seed_catalogue(db, "系统")
     from backend.seed.reverse_sops import seed_reverse_sop_templates
     seed_reverse_sop_templates(db)   # 逆向处理 SOP 模板（R01–R14 + 锂电池）：只建一次、不发布，质量负责人审核后发布
+    from backend.services.qualification import seed_default_requirements
+    seed_default_requirements(db, "系统")   # 分级 / 功能测试 / 锂电池的默认技能要求：每个代码只建一次，HR 改了删了都不再补
 
     # ── HR defaults (create once; HR-owned edits are never overwritten) ──
     for grade in POSITION_GRADE_SEED:

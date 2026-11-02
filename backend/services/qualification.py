@@ -54,9 +54,11 @@ STARTER_CATALOGUE = [
      "R09（换模块）；L2 条件：实操评估"),
     ("REPAIR_BOARD", "元件级维修 / 焊接", "Reparatur auf Bauteilebene / Löten", "repair", 3, False, None,
      REPAIR_DEPTH_NOTE, "R05b 电子故障诊断、R09 元件级（焊接、板级）。默认停用（2026-11 决定），代码保留不删"),
-    ("IPC_7711", "IPC-7711/7721 返修认证", "IPC-7711/7721 Zertifikat", "repair", 1, True, 24, "CIS 证书 24 个月有效（方案 5.1）", None),
+    ("IPC_7711", "IPC-7711/7721 返修认证", "IPC-7711/7721 Zertifikat", "repair", 1, True, 24,
+     f"{REPAIR_DEPTH_NOTE}；CIS 证书 24 个月有效（方案 5.1）", "只用于元件级返修 / 焊接。默认停用（2026-11 决定），代码保留不删"),
     ("ESD", "ESD 培训", "ESD-Schulung", "esd", 1, True, None, None, "静电防护培训记录"),
-    ("SOLDER_FUME", "焊接烟尘安全指导", "Unterweisung Lötrauch", "safety", 1, True, None, "TRGS 528（方案 5.1）", None),
+    ("SOLDER_FUME", "焊接烟尘安全指导", "Unterweisung Lötrauch", "safety", 1, True, None, f"{REPAIR_DEPTH_NOTE}；TRGS 528（方案 5.1）",
+     "只用于焊接工位。默认停用（2026-11 决定），代码保留不删"),
     ("BATTERY", "锂电池处理", "Umgang mit Lithiumbatterien", "battery", 1, True, None, "ADR 1.3 培训，定期复训（方案 5.1 / 5.2；周期需确认）",
      "锂电池判定、隔离、危险品包装"),
     ("FORKLIFT", "叉车驾驶", "Flurförderzeug / Fahrauftrag", "forklift", 1, True, 12, "书面驾驶委托（Fahrauftrag）；每年安全指导（方案 5.2）", None),
@@ -69,7 +71,20 @@ STARTER_CATALOGUE = [
      "方案 3.3 引 § 12 ArbSchG、DGUV Vorschrift 1 § 4（至少每年一次并留书面记录）", "书面签字的安全指导记录"),
     ("DISPOSAL", "处置审批与交接", "Entsorgung / Freigabe", "returns", 3, False, None, "销毁要审批人（方案 5.1）", "R12、R13、R14"),
 ]
-STARTER_INACTIVE = frozenset({"REPAIR_BOARD"})   # seeded switched off (module swap only); there is no separate R05b skill
+# seeded switched off (module swap only): component-level repair and the two skills only soldering needs (IPC-7711/7721
+# rework certificate, solder fume briefing); there is no separate R05b skill
+STARTER_INACTIVE = frozenset({"REPAIR_BOARD", "IPC_7711", "SOLDER_FUME"})
+
+# Default skill requirement per returns / repair operation code (方案 5.1 / 5.3, docs/逆向处理默认标准.md): suggestions so the
+# per-step gate bites out of the box. Created once per code — only while that operation type has no requirement at all,
+# never overwriting or re-creating what HR changed or removed (marker DEFAULT_REQUIREMENTS_KEY). (code, skill, min level)
+DEFAULT_REQUIREMENTS: tuple[tuple[str, str, int], ...] = (
+    ("RET_GRADE", "RET_GRADING", 2),
+    ("REP_TEST", "FUNC_TEST", 2),
+    ("BATT", "BATTERY", 1),
+)
+DEFAULT_REQUIREMENTS_KEY = "qualification.default_requirements_seeded"
+DEFAULT_REQUIREMENT_NOTE = "系统建议的默认要求（逆向处理默认标准），HR 可以改或删"
 
 
 def seed_catalogue(db: Session, actor: str = "系统") -> int:
@@ -85,6 +100,49 @@ def seed_catalogue(db: Session, actor: str = "系统") -> int:
         added += 1
     if added:
         db.flush()
+    return added
+
+
+def seed_default_requirements(db: Session, actor: str = "系统") -> int:
+    """Add the DEFAULT_REQUIREMENTS (operation type → skill, min level) once per operation code: only where the operation
+    type and the skill exist and the operation type has no requirement yet (for any package or none). A code is marked
+    done once handled — created, or skipped because HR already set requirements — so a requirement HR changes or deletes
+    is never put back. A code whose operation type or skill is missing is tried again on the next start. Concurrent
+    startups: the first one holds the marker row, the other one skips. Returns how many were added. Caller commits."""
+    import json
+    from sqlalchemy.exc import IntegrityError
+    from backend.models.operation import OperationType
+    from backend.models.system_setting import SystemSetting
+
+    marker = db.scalar(select(SystemSetting).where(SystemSetting.key == DEFAULT_REQUIREMENTS_KEY).with_for_update())
+    if marker is None:
+        try:
+            with db.begin_nested():
+                marker = SystemSetting(key=DEFAULT_REQUIREMENTS_KEY, value="[]", updated_by=actor)
+                db.add(marker)
+                db.flush()
+        except IntegrityError:
+            return 0   # another process is seeding right now
+    try:
+        done = set(json.loads(marker.value or "[]"))
+    except (TypeError, ValueError):
+        done = set()
+    added = 0
+    for op_code, skill_code, level in DEFAULT_REQUIREMENTS:
+        if op_code in done:
+            continue
+        op_id = db.scalar(select(OperationType.id).where(OperationType.code == op_code))
+        skill = db.scalar(select(Skill).where(Skill.code == skill_code))
+        if op_id is None or skill is None:
+            continue
+        done.add(op_code)
+        if db.scalar(select(SkillRequirement.id).where(SkillRequirement.operation_type_id == op_id).limit(1)) is not None:
+            continue
+        db.add(SkillRequirement(skill_id=skill.id, min_level=min(level, skill.max_level), operation_type_id=op_id,
+                                work_package_id=None, notes=DEFAULT_REQUIREMENT_NOTE, created_by=actor))
+        added += 1
+    marker.value = json.dumps(sorted(done), ensure_ascii=False)
+    db.flush()
     return added
 
 

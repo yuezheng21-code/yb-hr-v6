@@ -2,11 +2,13 @@
 
 Per operation code (= fee code = WorkPackageRate.operation_code):
     loaded_hourly  = (wage + allowance) × (1 + employer_rate) ÷ (1 − non_productive_share) + overhead_per_hour
-    unit_cost      = minutes ÷ 60 × loaded_hourly + materials
+    unit_cost      = minutes × loaded_hourly ÷ 60 + materials
     minimum_price  = unit_cost ÷ (1 − target_margin)
 Every amount is rounded UP to the cent, step by step, so the chain can be re-done by hand from the shown numbers and a
-minimum price is never understated. Hourly codes (basis 'hour', e.g. REP_LABOR in 15-minute blocks) are also given per
-hour: hourly_cost = loaded_hourly + materials × 60 ÷ minutes, minimum per hour = hourly_cost ÷ (1 − margin).
+minimum price is never understated. Within a step every multiplication comes before the division, so an exact result
+(10 × 32,22 € ÷ 60 = 5,37 €) is never pushed up a cent by a rounded intermediate quotient. Hourly codes (basis 'hour',
+e.g. REP_LABOR in 15-minute blocks) are also given per hour: hourly_cost = loaded_hourly + materials × 60 ÷ minutes,
+minimum per hour = hourly_cost ÷ (1 − margin).
 
 Wages: L1 = the statutory minimum wage valid that day (labor_law.minimum_wage_floor: MinimumWageRule DE_GENERAL, 13,90 €
 in 2026, 14,60 € from 2027) unless a higher L1 is set; L2 / L3 / EFK as set, but never below the minimum wage of the day.
@@ -14,8 +16,9 @@ Parameters come from the version valid that day of the legal entity (Yuan Bo / C
 row. The defaults below are suggestions (建议值，财务按实际改); a seed never overwrites a saved version.
 
 Package check: each customer price (customer_receivable) of a work package is compared with the minimum price (below →
-低于最低报价), each employee pay rate (employee_payable) with the wage assumption of the code's level and with the
-minimum wage — warnings only, nothing is blocked or changed, and nothing here touches pay or invoices."""
+低于最低报价), each employee pay rate (employee_payable) with the wage assumption of the code's level (a package-wide
+rate without a code: the highest level among the package's priced / mapped operation codes, named in the text) and with
+the minimum wage — warnings only, nothing is blocked or changed, and nothing here touches pay or invoices."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -191,12 +194,14 @@ def level_cost(params: CostParameterSet, level: str, legal_minimum: Decimal) -> 
 def code_cost(std: OperationCostStandard, lc: LevelCost, margin: Decimal) -> dict:
     """Unit cost and minimum price of one standard at one level cost (all steps rounded up to the cent)."""
     minutes, materials = dec(std.minutes), dec(std.materials or 0)
-    unit_cost = ceil_cent(minutes / SIXTY * lc.loaded_hourly + materials)
+    # multiply before dividing: minutes ÷ 60 first leaves a non-terminating quotient (10 ÷ 60 = 0,1666…) whose last digit
+    # the round-up turns into an extra cent (REP_SAFETY 10 × 32,22 ÷ 60 = 5,37 exactly, not 5,38)
+    unit_cost = ceil_cent(minutes * lc.loaded_hourly / SIXTY + materials)
     unit_min = ceil_cent(unit_cost / (1 - margin))
     hourly_cost = ceil_cent(lc.loaded_hourly + materials * SIXTY / minutes)
     hourly_min = ceil_cent(hourly_cost / (1 - margin))
     unit = std.unit_label or ("15 分钟" if std.basis == "hour" else "件")
-    formula = (f"{minutes_text(minutes)} 分钟 ÷ 60 × {eur(lc.loaded_hourly)} + 材料 {eur(materials)} = {eur(unit_cost)} / {unit}；"
+    formula = (f"{minutes_text(minutes)} 分钟 × {eur(lc.loaded_hourly)} ÷ 60 + 材料 {eur(materials)} = {eur(unit_cost)} / {unit}；"
                f"{eur(unit_cost)} ÷ (1 − {pct(margin)}) = 最低报价 {eur(unit_min)} / {unit}")
     if std.basis == "hour":
         formula += f"；每小时 {eur(hourly_cost)} ÷ (1 − {pct(margin)}) = {eur(hourly_min)} / 小时"
@@ -350,9 +355,60 @@ def _customer_check(rate, code: Optional[str], std, levels: dict, params, legal:
                      f"目标毛利 {pct(margin)}）" + ("：低于最低报价" if below else ""))}
 
 
-def _wage_check(rate, code: Optional[str], std, levels: dict, legal: Decimal) -> dict:
+def package_codes(db: Session, package, rates) -> list[str]:
+    """The operation codes a work package covers: those of its shown rates (current / upcoming, any kind), of its WMS
+    order mappings and of the operation types its SOP / skill bindings name. Upper case, sorted."""
+    from backend.models.operation import OperationType
+    from backend.models.qualification import SkillRequirement, SopBinding
+    from backend.models.wms_link import WmsOrderMapping
+
+    codes = {(r.operation_code or "").strip().upper() for r in rates}
+    type_ids: set[int] = set()
+    for c, type_id in db.execute(select(WmsOrderMapping.operation_code, WmsOrderMapping.operation_type_id)
+                                 .where(WmsOrderMapping.work_package_id == package.id, WmsOrderMapping.active == True)).all():  # noqa: E712
+        codes.add((c or "").strip().upper())
+        if type_id:
+            type_ids.add(type_id)
+    for model in (SopBinding, SkillRequirement):
+        type_ids |= set(db.scalars(select(model.operation_type_id).where(model.work_package_id == package.id,
+                                                                         model.operation_type_id.is_not(None))).all())
+    if type_ids:
+        codes |= {(c or "").strip().upper() for c in db.scalars(select(OperationType.code).where(OperationType.id.in_(type_ids))).all()}
+    codes.discard("")
+    return sorted(codes)
+
+
+def highest_level(db: Session, codes: list[str], levels: dict, day: date) -> Optional[tuple[str, list[str]]]:
+    """(level, codes at that level) of the highest wage assumption among the codes' standards valid on ``day``, or None
+    when none of them has a standard. Highest = the highest wage of the day; on a tie the later level (L1 < L2 < L3 < EFK)."""
+    found: dict[str, list[str]] = {}
+    for c in codes:
+        std = standard_for(db, c, day)
+        if std is not None:
+            found.setdefault(std.level, []).append(c)
+    if not found:
+        return None
+    level = max(found, key=lambda lv: (levels[lv].wage, COST_LEVELS.index(lv)))
+    return level, found[level]
+
+
+def _wage_check(rate, code: Optional[str], std, levels: dict, legal: Decimal,
+                package_level: Optional[tuple[str, list[str]]] = None) -> dict:
+    """package_level: for a package-wide rate (no code) the highest level among the package's codes (highest_level);
+    None there = none of them has a standard: L1, said so in the text."""
     amount, basis = dec(rate.rate_amount), rate.rate_basis
-    level = std.level if std is not None else "L1"
+    if code is None and package_level is not None:
+        level, level_codes = package_level
+        what = f"本工作包作业里最高的工资档 {level}（{'、'.join(level_codes)}）的工资假设"
+        need = "工作包整体工资要按最高资质的作业核对"
+    elif code is None:
+        level, level_codes = "L1", []
+        what = " L1 工资假设（工作包的作业代码都没有标准工时，只能按最低档估算）"
+        need = "这项作业的资质要求不清楚"
+    else:
+        level, level_codes = (std.level if std is not None else "L1"), []
+        what = f" {level} 工资假设"
+        need = f"这项作业要 {level} 资质"
     assumed = levels[level].wage
     floor = None if rate.guaranteed_hourly_floor is None else dec(rate.guaranteed_hourly_floor)
     if basis == "hour":
@@ -372,13 +428,13 @@ def _wage_check(rate, code: Optional[str], std, levels: dict, legal: Decimal) ->
                         + ("：计件必须有不低于最低工资的保底时薪" if basis == "piece" else ""))
     elif hourly < assumed:
         status = "below_level_wage"
-        warnings.append(f"{how}，低于 {level} 工资假设 {eur(assumed)} / 小时：这项作业要 {level} 资质，请 HR 核对工资是否合适"
-                        "（成本测算按工资假设算）")
+        warnings.append(f"{how}，低于{what} {eur(assumed)} / 小时：{need}，请 HR 核对工资是否合适（成本测算按工资假设算）")
     if floor is not None and floor < legal and status != "below_minimum_wage":
         status = "below_minimum_wage"
         warnings.append(f"保底时薪 {eur(floor)} 低于法定最低工资 {eur(legal)} / 小时（MiLoG）")
-    return {"status": status, "level": level, "hourly_equivalent": float(hourly), "level_wage": float(assumed),
-            "minimum_wage": float(legal), "text": "；".join(warnings) if warnings else f"{how}，不低于 {level} 工资假设 {eur(assumed)}"}
+    return {"status": status, "level": level, "level_codes": level_codes, "hourly_equivalent": float(hourly),
+            "level_wage": float(assumed), "minimum_wage": float(legal),
+            "text": "；".join(warnings) if warnings else f"{how}，不低于{what} {eur(assumed)}"}
 
 
 def check_package(db: Session, package, day: date) -> dict:
@@ -392,16 +448,17 @@ def check_package(db: Session, package, day: date) -> dict:
     rates = db.scalars(select(WorkPackageRate).where(WorkPackageRate.work_package_id == package.id,
                                                      WorkPackageRate.rate_kind.in_(("customer_receivable", "employee_payable")))
                        .order_by(WorkPackageRate.rate_kind, WorkPackageRate.operation_code, WorkPackageRate.effective_from)).all()
+    rates = [r for r in rates if _rate_state(r, day) in RATE_STATES_SHOWN]
+    codes = package_codes(db, package, rates)
     rows, cache = [], {}
     for rate in rates:
         state = _rate_state(rate, day)
-        if state not in RATE_STATES_SHOWN:
-            continue
         on = max(day, rate.effective_from)
         if on not in cache:
             params = parameters_for(db, entity_id, on)
-            cache[on] = (params, level_table(db, params, on) if params else None, minimum_wage(db, on))
-        params, levels, legal = cache[on]
+            levels_on = level_table(db, params, on) if params else None
+            cache[on] = (params, levels_on, minimum_wage(db, on), highest_level(db, codes, levels_on, on) if levels_on else None)
+        params, levels, legal, top = cache[on]
         code = (rate.operation_code or "").strip().upper() or None
         base = {"rate_id": rate.id, "rate_kind": rate.rate_kind, "rate_basis": rate.rate_basis, "operation_code": code,
                 "unit_code": rate.unit_code, "rate_amount": float(rate.rate_amount), "currency": rate.currency,
@@ -414,7 +471,7 @@ def check_package(db: Session, package, day: date) -> dict:
         if rate.rate_kind == "customer_receivable":
             rows.append({**base, **_customer_check(rate, code, std, levels, params, legal)})
         else:
-            rows.append({**base, **_wage_check(rate, code, std, levels, legal)})
+            rows.append({**base, **_wage_check(rate, code, std, levels, legal, top)})
     params = parameters_for(db, entity_id, day)
     below = sum(1 for r in rows if r["status"] == "below_minimum")
     wage_warn = sum(1 for r in rows if r["status"] in ("below_level_wage", "below_minimum_wage"))

@@ -26,6 +26,7 @@ from sqlalchemy import func, select  # noqa: E402
 
 import main  # noqa: E402
 from ext import hrsync as HS  # noqa: E402
+from ext.common import available_lots  # noqa: E402
 from ext.hrjobs import hr_work_event  # noqa: E402
 from main import InventoryLot  # noqa: E402
 from ext.models import (Client, FeeEntry, PriceItem, PutawayTask, ReturnOrder,  # noqa: E402
@@ -200,6 +201,7 @@ def stock(unit_no=None, sku="RU-PHONE"):
 
 INSPECT = {"use_state": "opened_unused", "accessories_complete": True, "lock_state": "none", "battery_state": "ok",
            "battery_health_pct": 91}
+PHONE = {**INSPECT, "data_state": "pending_wipe"}  # storage devices (phone, computer …): the data is judged at inspection
 
 
 # ── tests ────────────────────────────────────────────────────────────────────
@@ -245,12 +247,15 @@ def test_mode_a_unit_flow_with_photos_test_on_cdw_package_grading_restock_and_hr
     # the same device cannot be registered twice
     r = client.post("/api/v2/return-units", headers=H["ann"], json={"return_id": rid, "sku": "RU-PHONE", "serials": [{"serial_no": "SN-A1"}]})
     assert r.status_code == 409 and u1["unit_no"] in r.json()["detail"]
-    # inspection: contents + serial plate required (it has a serial)
+    # inspection: a phone is a storage device (the data must be judged); contents + serial plate required (it has a serial)
     api("POST", f"/api/v2/return-units/{u1['id']}/start", who="ann")
-    r = client.post(f"/api/v2/return-units/{u1['id']}/inspect", headers=H["ann"], json={**INSPECT, "photo_ids": photos("contents")})
+    r = client.post(f"/api/v2/return-units/{u1['id']}/inspect", headers=H["ann"], json={**INSPECT, "photo_ids": photos("contents", "serial_plate")})
+    assert r.status_code == 422 and r.json()["detail"].startswith("先判断有没有存储：选「没有存储」或「待擦除」")
+    r = client.post(f"/api/v2/return-units/{u1['id']}/inspect", headers=H["ann"], json={**PHONE, "photo_ids": photos("contents")})
     assert r.status_code == 422 and "序列号 / IMEI 铭牌照" in r.json()["detail"] and "开箱内容照" not in r.json()["detail"]
-    out = api("POST", f"/api/v2/return-units/{u1['id']}/inspect", who="ann", json={**INSPECT, "photo_ids": photos("contents", "serial_plate")})
+    out = api("POST", f"/api/v2/return-units/{u1['id']}/inspect", who="ann", json={**PHONE, "photo_ids": photos("contents", "serial_plate")})
     assert out["status"] == "inspected" and out["test_required"] and "手机" in out["test_reason"] and out["evidence"]["photo_set_complete"]
+    assert out["data_state"] == "pending_wipe"
     assert out["inspected_by"] == "W-1" and out["inspect_minutes"] is not None
     # grading before the R05a test is refused; the test is work of the CDW (Dienstvertrag) package mapped to 'repair'
     r = client.post(f"/api/v2/return-units/{u1['id']}/grade", headers=H["ann"], json={"grade": "A"})
@@ -259,23 +264,31 @@ def test_mode_a_unit_flow_with_photos_test_on_cdw_package_grading_restock_and_hr
     assert r.status_code == 403 and "WP-CDW" in r.json()["detail"] and "没有安排" in r.json()["detail"]
     r = client.post(f"/api/v2/return-units/{u1['id']}/test", headers=H["ann"], json={"function_result": "pass"})
     assert r.status_code == 422 and "测试记录" in r.json()["detail"]
-    api("POST", f"/api/v2/return-units/{u1['id']}/test", who="ann",
-        json={"function_result": "pass", "serial_match": True, "test_tool": "DiagApp 4.2", "photo_ids": photos("test_record")})
+    tested = api("POST", f"/api/v2/return-units/{u1['id']}/test", who="ann",
+                 json={"function_result": "pass", "serial_match": True, "test_tool": "DiagApp 4.2", "photo_ids": photos("test_record"),
+                       "data_state": "wiped", "data_certificate_ref": "WIPE-RU-1"})
+    assert tested["warning"] == "" and tested["data_state"] == "wiped"  # the test is mapped to the CDW package here
     # grading needs RET_GRADING L2 for this package's RET_GRADE operation: cem is placed but unqualified
     r = client.post(f"/api/v2/return-units/{u1['id']}/grade", headers=H["cem"], json={"grade": "A"})
     assert r.status_code == 403 and "外观分级" in r.json()["detail"]
     assert any("外观分级" in d for d in refused("RMA-RU-1"))
     graded = api("POST", f"/api/v2/return-units/{u1['id']}/grade", who="ann", json={"grade": "a"})
     assert (graded["grade"], graded["grade_label"], graded["channel"]) == ("A", "A 完好可售", "open_box")
-    assert "不得缩短保修期" in graded["channel_label"] and graded["default_disposition"] == "restock"
+    # opened: A defaults to B-stock (never back into the new-goods SKU)
+    assert "不得缩短保修期" in graded["channel_label"] and graded["default_disposition"] == "b_stock"
     api("POST", f"/api/v2/return-units/{u1['id']}/evidence", who="ann", json={"photo_ids": photos("defect")})  # no new event
-    api("POST", f"/api/v2/return-units/{u1['id']}/disposition", who="ann", json={"disposition": "restock"})
+    r = client.post(f"/api/v2/return-units/{u1['id']}/disposition", headers=H["ann"], json={"disposition": "restock", "sop_checks_confirmed": True})
+    assert r.status_code == 409 and "b_stock" in r.json()["detail"] and "UWG" in r.json()["detail"]
+    r = client.post(f"/api/v2/return-units/{u1['id']}/disposition", headers=H["ann"], json={"disposition": "b_stock"})
+    assert r.status_code == 409 and r.json()["detail"].startswith("SOP 检查项还没确认")
+    api("POST", f"/api/v2/return-units/{u1['id']}/disposition", who="ann", json={"disposition": "b_stock", "sop_checks_confirmed": True})
     done = api("POST", f"/api/v2/return-units/{u1['id']}/release", who="ann", json={})
-    assert (done["status"], done["disposition_status"], done["stock_state"]) == ("released", "done", "available")
-    lots, _ = stock()
-    assert ("RET-RU", "RMA-RU-1-A", "available", 1) in lots
+    assert (done["status"], done["disposition_status"], done["stock_state"]) == ("released", "done", "hold")
+    assert done["putaway_task_id"] is None
     with main.SessionLocal() as db:
-        assert db.get(PutawayTask, done["putaway_task_id"]).quantity == 1
+        lot = db.scalar(select(InventoryLot).where(InventoryLot.lot_code == u1["unit_no"]))
+        assert (lot.stock_status, lot.hold_reason) == ("hold", f"B 品 / 开封品：渠道 open_box · {u1['unit_no']}")
+        assert lot.id not in [x.id for x in available_lots(db, STATE["tenant_id"], lot.sku_id)]  # normal allocation never picks it
     # HR work events (C1): one per step, qty 1, work_ref ret:{unit}:{step}, no SKU / serial; extra evidence sends nothing new
     r = client.post(f"/api/v2/return-units/{u1['id']}/evidence", headers=H["ann"], json={"photo_ids": photos("defect")})
     assert r.status_code == 409  # released: the record is closed
@@ -300,7 +313,7 @@ def test_mode_a_unit_flow_with_photos_test_on_cdw_package_grading_restock_and_hr
 def test_c_and_d_never_restocked_destroy_needs_the_clients_approval_and_handover():
     rid, u2 = STATE["a"]["rid"], STATE["a"]["u2"]
     api("POST", f"/api/v2/return-units/{u2['id']}/inspect", who="ann",
-        json={**INSPECT, "use_state": "used", "has_defect": True, "photo_ids": photos("contents", "serial_plate", "defect")})
+        json={**PHONE, "use_state": "used", "has_defect": True, "photo_ids": photos("contents", "serial_plate", "defect")})
     api("POST", f"/api/v2/return-units/{u2['id']}/test", who="ann", json={"function_result": "fail", "photo_ids": photos("test_record")}, expect=422)
     api("POST", f"/api/v2/return-units/{u2['id']}/test", who="ann",
         json={"function_result": "fail", "fault_code": "DISP-01", "photo_ids": photos("test_record")})
@@ -317,7 +330,7 @@ def test_c_and_d_never_restocked_destroy_needs_the_clients_approval_and_handover
     r = client.post(f"/api/v2/return-units/{u2['id']}/disposition", headers=H["ann"], json={"disposition": "destroy"})
     assert r.status_code == 422 and "原因" in r.json()["detail"]
     out = api("POST", f"/api/v2/return-units/{u2['id']}/disposition", who="ann",
-              json={"disposition": "destroy", "reason": "Display gebrochen, Reparatur unwirtschaftlich"})
+              json={"disposition": "destroy", "reason": "Display gebrochen, Reparatur unwirtschaftlich", "sop_checks_confirmed": True})
     assert (out["status"], out["disposition_status"], out["approval_required"]) == ("dispositioned", "awaiting_approval", True)
     lots, _ = stock(u2["unit_no"])
     assert lots == [("QUA-RU", u2["unit_no"], "damaged", 1)]  # visible on hold while it waits
@@ -400,15 +413,17 @@ def test_mode_b_task_units_no_stock_no_fees_video_battery_stop_and_battery_skill
     b1, b2, b3 = units
     assert b1["mode"] == "B" and b1["client_code"] == "RU-OWN-B" and b1["sop_revision"]["code"] == "SOP-RET-UNIT" and not b1["serial_no"]
     # opened, high value → unboxing video required
-    r = client.post(f"/api/v2/return-units/{b1['id']}/inspect", headers=H["ann"], json={**INSPECT, "photo_ids": photos("contents")})
+    r = client.post(f"/api/v2/return-units/{b1['id']}/inspect", headers=H["ann"], json={**PHONE, "photo_ids": photos("contents")})
     assert r.status_code == 422 and "开箱全过程视频" in r.json()["detail"]
-    out = api("POST", f"/api/v2/return-units/{b1['id']}/inspect", who="ann", json={**INSPECT, "photo_ids": photos("contents") + [video()]})
+    out = api("POST", f"/api/v2/return-units/{b1['id']}/inspect", who="ann", json={**PHONE, "photo_ids": photos("contents") + [video()]})
     assert out["evidence"] == {"photo_set_complete": True, "video": True}
-    api("POST", f"/api/v2/return-units/{b1['id']}/test", who="ann", json={"function_result": "ntf", "photo_ids": photos("test_record")})
+    api("POST", f"/api/v2/return-units/{b1['id']}/test", who="ann", json={"function_result": "ntf", "photo_ids": photos("test_record"),
+                                                                           "data_state": "wiped", "data_certificate_ref": "WIPE-B1"})
     api("POST", f"/api/v2/return-units/{b1['id']}/grade", who="ann", json={"grade": "B"})
-    api("POST", f"/api/v2/return-units/{b1['id']}/disposition", who="ann", json={"disposition": "repack_relabel"})
-    r = client.post(f"/api/v2/return-units/{b1['id']}/release", headers=H["ann"], json={})
-    assert r.status_code == 409 and "换标" in r.json()["detail"]
+    # opened: not back into the owner's new-goods SKU either; B-stock is processed (repack / relabel) and released
+    r = client.post(f"/api/v2/return-units/{b1['id']}/disposition", headers=H["ann"], json={"disposition": "repack_relabel", "sop_checks_confirmed": True})
+    assert r.status_code == 409 and "b_stock" in r.json()["detail"]
+    api("POST", f"/api/v2/return-units/{b1['id']}/disposition", who="ann", json={"disposition": "b_stock", "sop_checks_confirmed": True})
     r = client.post(f"/api/v2/return-units/{b1['id']}/process", headers=H["ann"], json={"action": "repack"})
     assert r.status_code == 422 and "包装完成照" in r.json()["detail"]
     api("POST", f"/api/v2/return-units/{b1['id']}/process", who="ann", json={"action": "repack", "photo_ids": photos("packed")})
@@ -436,15 +451,22 @@ def test_mode_b_task_units_no_stock_no_fees_video_battery_stop_and_battery_skill
     assert r.status_code == 403 and "派遣员工" in r.json()["detail"]
     r = client.post(f"/api/v2/return-units/{b2['id']}/battery", headers=H["bea"], json={"result": "packed", "disposition": "restock"})
     assert r.status_code == 409
-    r = client.post(f"/api/v2/return-units/{b2['id']}/battery", headers=H["bea"], json={"result": "packed", "disposition": "recycle"})
+    # a computer whose data was never judged does not go to a recycler (device contents): destroy (certified) or back to the owner
+    r = client.post(f"/api/v2/return-units/{b2['id']}/battery", headers=H["bea"], json={"result": "packed", "disposition": "recycle",
+                                                                                         "photo_ids": photos("battery", who="bea")})
+    assert r.status_code == 409 and "还没判断数据" in r.json()["detail"]
+    r = client.post(f"/api/v2/return-units/{b2['id']}/battery", headers=H["bea"], json={"result": "packed", "disposition": "destroy",
+                                                                                         "reason": "Akku gebläht, Gerät zerlegen"})
     assert r.status_code == 422 and "电池状况照" in r.json()["detail"]
     out = api("POST", f"/api/v2/return-units/{b2['id']}/battery", who="bea",
-              json={"result": "packed", "disposition": "recycle", "photo_ids": photos("battery", who="bea")})
-    assert (out["status"], out["disposition"], out["disposition_status"], out["battery_by"]) == ("dispositioned", "recycle", "awaiting_approval", "W-4")
+              json={"result": "packed", "disposition": "destroy", "reason": "Akku gebläht, Gerät zerlegen", "photo_ids": photos("battery", who="bea")})
+    assert (out["status"], out["disposition"], out["disposition_status"], out["battery_by"]) == ("dispositioned", "destroy", "awaiting_approval", "W-4")
     assert [e["event"]["op"] for e in ops(b2["id"])] == ["ret_battery"]
-    api("POST", f"/api/v2/return-units/{b2['id']}/approve", json={"approver_name": "Owner QA Frau Schulz", "reason": "Akku defekt, zur Verwertung",
-                                                                 "waste_decision": "waste"})
-    api("POST", f"/api/v2/return-units/{b2['id']}/release", who="bea", json={"handover_ref": "GRS-4711", "photo_ids": photos("destruction", who="bea")})
+    body = {"approver_name": "Owner QA Frau Schulz", "reason": "Akku defekt, zur Vernichtung", "waste_decision": "waste"}
+    r = client.post(f"/api/v2/return-units/{b2['id']}/approve", headers=H["admin"], json=body)
+    assert r.status_code == 422 and "书面批准编号" in r.json()["detail"]
+    api("POST", f"/api/v2/return-units/{b2['id']}/approve", json={**body, "approval_ref": "Mail Schulz 02.11."})
+    api("POST", f"/api/v2/return-units/{b2['id']}/release", who="bea", json={"handover_ref": "EBA-4711", "photo_ids": photos("destruction", who="bea")})
     # a battery reported later on a unit already in process; a false alarm goes back where it stopped
     api("POST", f"/api/v2/return-units/{b3['id']}/battery-alert", who="leo", json={"battery_state": "damaged"})
     out = api("POST", f"/api/v2/return-units/{b3['id']}/battery", who="bea",
@@ -452,7 +474,7 @@ def test_mode_b_task_units_no_stock_no_fees_video_battery_stop_and_battery_skill
     assert out["status"] == "received" and out["battery_state"] == "ok"
     api("POST", f"/api/v2/return-units/{b3['id']}/cancel", json={"reason": "doppelt gescannt"})
     summary = api("GET", "/api/v2/return-units/summary", params={"task_id": tid})
-    assert summary["total"] == 2 and summary["can_complete"] and summary["by_disposition"] == {"repack_relabel": 1, "recycle": 1}
+    assert summary["total"] == 2 and summary["can_complete"] and summary["by_disposition"] == {"b_stock": 1, "destroy": 1}
 
 
 def test_mode_a_battery_goes_to_the_battery_location_and_back_and_repair_is_module_swap_queue():
@@ -465,7 +487,7 @@ def test_mode_a_battery_goes_to_the_battery_location_and_back_and_repair_is_modu
     api("POST", "/api/v2/return-units/parcel-photos", json={"return_id": rid, "photo_ids": photos("outer_box", "parcel_seal")})
     u = api("POST", "/api/v2/return-units", who="ann", expect=201,
             json={"return_id": rid, "sku": "RU-PHONE", "category": "phone", "serials": [{"serial_no": "SN-C1"}]})["units"][0]
-    api("POST", f"/api/v2/return-units/{u['id']}/inspect", who="ann", json={**INSPECT, "photo_ids": photos("contents", "serial_plate")})
+    api("POST", f"/api/v2/return-units/{u['id']}/inspect", who="ann", json={**PHONE, "photo_ids": photos("contents", "serial_plate")})
     api("POST", f"/api/v2/return-units/{u['id']}/test", who="ann", json={"function_result": "fail", "fault_code": "CHG-02",
                                                                           "photo_ids": photos("test_record")})
     api("POST", f"/api/v2/return-units/{u['id']}/grade", who="ann", json={"grade": "C"})
@@ -601,8 +623,9 @@ def test_fees_and_hr_events_are_never_duplicated_and_locked_devices_are_not_sold
     assert [e["event"]["op"] for e in ops(u["id"])].count("ret_inspect") == 1
     assert [f for f, _ in fees(u["id"])].count("return_inspect") == 1 and [f for f, _ in fees(u["id"])].count("return_photo") == 1
     api("POST", f"/api/v2/return-units/{u['id']}/grade", who="ann", json={"grade": "B"})  # no category: test not required
-    r = client.post(f"/api/v2/return-units/{u['id']}/disposition", headers=H["ann"], json={"disposition": "restock"})
-    assert r.status_code == 409 and "激活锁" in r.json()["detail"]
+    for d in ("restock", "b_stock", "liquidation"):  # a locked device is not sold, as B-stock or to a liquidator either
+        r = client.post(f"/api/v2/return-units/{u['id']}/disposition", headers=H["ann"], json={"disposition": d})
+        assert r.status_code == 409 and "激活锁" in r.json()["detail"], d
     out = api("POST", f"/api/v2/return-units/{u['id']}/disposition", who="ann", json={"disposition": "return_to_client"})
     assert out["disposition_status"] == "proposed" and out["stock_state"] == "hold"
     api("POST", f"/api/v2/return-units/{u['id']}/release", who="ann", json={"handover_ref": "DHL-RET-1"})

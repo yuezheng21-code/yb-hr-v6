@@ -7,8 +7,8 @@ from datetime import date, datetime
 from typing import Optional
 
 from sqlalchemy import event
-from sqlalchemy import (BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text,
-                        UniqueConstraint)
+from sqlalchemy import (BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text,
+                        UniqueConstraint, text)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from main import Base, utcnow
@@ -1170,12 +1170,20 @@ class ReturnUnit(Base):
     waste_decision: Mapped[str] = mapped_column(String(10), default="")  # product / waste (KrWG: 产品还是废物)
     approved_by: Mapped[str] = mapped_column(String(36), default="")  # user who recorded the approval / rejection
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    approval_ref: Mapped[str] = mapped_column(String(160), default="")  # the client's written approval (mail / letter id); admin entries
+    espr_exemption: Mapped[str] = mapped_column(String(40), default="")  # ESPR Art. 25 ground for destroying apparel / footwear (grading.ESPR_EXEMPTIONS)
+    dispositioned_by_id: Mapped[str] = mapped_column(String(36), default="")  # account that set the disposition (four eyes on approval)
     handover_ref: Mapped[str] = mapped_column(String(160), default="")
     warranty_repair: Mapped[bool] = mapped_column(Boolean, default=False)
     return_to_consumer_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     sop_revision_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # {id, code, no, sha256} frozen on the order / task
     status: Mapped[str] = mapped_column(String(20), default="received", index=True)
     status_before_quarantine: Mapped[str] = mapped_column(String(20), default="")
+    # packed as dangerous goods by the BATTERY holder (battery result 'packed'): every later handling (process, evidence,
+    # release / handover) needs the BATTERY qualification (ADR 1.3)
+    battery_handled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # compare-and-set counter: every step claims the unit with UPDATE … WHERE id AND row_version AND status (no double booking)
+    row_version: Mapped[int] = mapped_column(Integer, default=0)
     legacy: Mapped[bool] = mapped_column(Boolean, default=False)  # made by the old POST /returns/{id}/inspect (one per piece)
     # stock booked for this unit (mode A only): '' none / hold / damaged / available / out
     stock_state: Mapped[str] = mapped_column(String(12), default="")
@@ -1219,9 +1227,55 @@ class ReturnUnitEvent(Base):
     step: Mapped[str] = mapped_column(String(30), index=True)
     actor_id: Mapped[str] = mapped_column(String(36), default="")
     actor_employee_no: Mapped[str] = mapped_column(String(80), default="")
+    # detail = the structured result written by the system (labels, codes, references); never free text, never an employee
+    # number: it is what client accounts see of the trail
     detail: Mapped[str] = mapped_column(Text, default="")
+    notes: Mapped[str] = mapped_column(Text, default="")  # free text typed by staff (notes, reasons): staff only
+    staff_note: Mapped[str] = mapped_column(Text, default="")  # staff / qualification text (BATTERY checked for employee no …): staff only
+    sop_revision_id: Mapped[str] = mapped_column(String(40), default="")  # the unit's frozen SOP revision when the step was done
     photos_json: Mapped[str] = mapped_column(Text, default="[]")  # [{id, kind, sha256, size_bytes}]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+# One open unit per device: a serial / IMEI may be in process only once per tenant (a released or cancelled unit may come back
+# as a new return). Partial unique indexes (SQLite and PostgreSQL) close the check-then-insert race of two registrations at
+# once; the API answers 409 「这个序列号已经有一件在处理」.
+_OPEN_UNIT_SQL = "status NOT IN ('released', 'cancelled')"
+RETURN_UNIT_OPEN_INDEXES = (
+    Index("uq_wms_return_unit_open_serial", ReturnUnit.tenant_id, ReturnUnit.serial_no, unique=True,
+          sqlite_where=text(f"serial_no <> '' AND {_OPEN_UNIT_SQL}"), postgresql_where=text(f"serial_no <> '' AND {_OPEN_UNIT_SQL}")),
+    Index("uq_wms_return_unit_open_imei", ReturnUnit.tenant_id, ReturnUnit.imei, unique=True,
+          sqlite_where=text(f"imei <> '' AND {_OPEN_UNIT_SQL}"), postgresql_where=text(f"imei <> '' AND {_OPEN_UNIT_SQL}")),
+)
+
+
+def ensure_return_unit_indexes(connection) -> list[str]:
+    """Migration helper: create_all creates the indexes with a new table, an existing table gets them here (idempotent,
+    SQLite and PostgreSQL). Open duplicates left by an earlier release would make CREATE UNIQUE INDEX fail: that index is
+    skipped and reported (the API check still refuses new duplicates); clean them up (cancel one unit) and restart."""
+    from sqlalchemy import inspect as sa_inspect
+    if ReturnUnit.__tablename__ not in sa_inspect(connection).get_table_names():
+        return []
+    present = {i["name"] for i in sa_inspect(connection).get_indexes(ReturnUnit.__tablename__)}
+    problems = []
+    for idx, col in zip(RETURN_UNIT_OPEN_INDEXES, ("serial_no", "imei")):
+        if idx.name in present:
+            continue
+        dupes = connection.execute(text(
+            f"SELECT tenant_id, {col}, COUNT(*) FROM {ReturnUnit.__tablename__} WHERE {col} <> '' AND {_OPEN_UNIT_SQL} "
+            f"GROUP BY tenant_id, {col} HAVING COUNT(*) > 1")).all()
+        if dupes:
+            problems.append(f"{idx.name}: {len(dupes)} open duplicate {col} value(s), e.g. {dupes[0][1]}")
+            continue
+        idx.create(connection, checkfirst=True)
+    for p in problems:
+        print(f"WMS migration: unique index not created, {p}; cancel the duplicate return units and restart")
+    return problems
+
+
+@event.listens_for(Base.metadata, "after_create")
+def _return_unit_indexes_after_create(target, connection, **kw):  # runs on every create_all (also when no table was new)
+    ensure_return_unit_indexes(connection)
 
 
 for _cls in (GradeStandard, ReturnUnit, ReturnUnitEvent):

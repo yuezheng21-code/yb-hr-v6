@@ -8,21 +8,30 @@ with (ReturnUnit.grade_standard_id / grade_standard_version are pinned when the 
 What a standard holds (content_json, DEFAULT_CONTENT is the template we seed for every warehouse; customers override it
 per client / work package — owner decision 2026-11: we set sensible defaults, the customer may replace them):
   grades            [{code, name, appearance, function, packaging, default_disposition, allowed_dispositions, sellable,
-                      function_ok_required}] — A–D from 3.1. A is 「A 完好可售」, never 「全新」 (an opened return sold as new is
-                      a UWG risk); C and D are never sellable and can never be restocked (rule kept from ext/returns.py).
-  channels          use state → {channel, label}: the sales channel follows the use state, not the letter
-                      (sealed → new, opened_unused → open box / B-Ware without a warranty cut, used → used grades,
-                      refurbished → refurbished). Only 'sealed' may map to the 'new' channel.
+                      function_ok_required}] — A–D from 3.1. A is 「A 完好可售」, never 「全新」 / 新品 / Neuware / New (an
+                      opened return sold as new is a UWG risk); C and D are never sellable and can never be restocked.
+  channels          use state → {channel, label, sellable_disposition}: the sales channel follows the use state, not the
+                      letter (sealed → new, opened_unused → open box / B-Ware without a warranty cut, used → used grades,
+                      refurbished → refurbished). Only 'sealed' may map to the 'new' channel, and only a sealed unit goes
+                      back into the original SKU's sellable stock (restock / repack_relabel). A sellable grade of any other
+                      use state goes to sellable_disposition (default b_stock: booked on hold under the channel, never
+                      picked by normal outbound allocation).
   required_photos   photo kinds per step, enforced server-side (ext/return_units.py)
   approval_required dispositions that wait for the client's approver; destroy and parts_harvest always do
   test_rule         when the R05a function test is required: category / value / return reason; sealed units are not tested
   video_value_threshold_minor   opened units at or above this value need an unboxing video (0 = never)
+  storage_categories  categories that hold data: inspection must judge the storage (no_storage / pending_wipe) and a
+                      unit only leaves for resale or a third party with no_storage / wiped / media_destroyed (an IMEI
+                      always counts as a storage device)
+  lockable_categories categories with activation lock / FRP / MDM: lock 'unknown' blocks sale and third parties;
+                      lock_check_skip_sealed lets sealed units skip the lock check (default yes)
 Repair depth is module swap only (owner decision 2026-11): the 'repair' disposition only queues the unit for a module-swap
 repair; no component-level repair and no electronic fault diagnosis (R05b)."""
 from __future__ import annotations
 
 import copy
 import json
+import re
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends
@@ -43,20 +52,39 @@ DISPOSITIONS = {
     "rtv": "退回供应商", "liquidation": "清货", "donation": "捐赠", "recycle": "回收（WEEE / 电池回收）",
     "destroy": "销毁（要客户批准）", "return_to_client": "退回货主", "quarantine": "隔离待定"}
 SELLABLE_DISPOSITIONS = ("restock", "repack_relabel", "b_stock")          # sold as working goods
+NEW_GOODS_DISPOSITIONS = ("restock", "repack_relabel")                    # back into the original SKU's sellable stock: sealed only
+LOCK_CHECK_DISPOSITIONS = ("restock", "repack_relabel", "b_stock", "liquidation", "donation")  # sold or given to a third party
 LEAVING_DISPOSITIONS = ("rtv", "return_to_client", "liquidation", "donation", "recycle", "destroy", "parts_harvest")
 ALWAYS_APPROVAL = ("destroy", "parts_harvest")                           # never without the client's approver
 NEVER_SELLABLE_GRADES = ("C", "D")
 USE_STATES = {"sealed": "未开封", "opened_unused": "开封未使用", "used": "已使用", "refurbished": "已翻新"}
+USE_STATE_SHORT = {"sealed": "未开封", "opened_unused": "开封品", "used": "二手", "refurbished": "翻新"}
 LOCK_STATES = {"none": "无锁", "activation_lock": "激活锁（iCloud）", "frp": "Google FRP", "mdm": "MDM 管理锁",
                "blacklist": "黑名单", "unknown": "未查"}
 LOCKED = ("activation_lock", "frp", "mdm", "blacklist")
 FUNCTION_RESULTS = {"untested": "未测", "pass": "通过", "ntf": "NTF（未发现故障）", "fail": "不通过"}
 BATTERY_STATES = {"none": "没有电池", "ok": "电池正常", "damaged": "电池损坏", "swollen": "电池鼓包"}
 BATTERY_STOP = ("damaged", "swollen")
-DATA_STATES = {"no_storage": "没有存储", "pending_wipe": "待擦除", "wiped": "已擦除（有证书）", "media_destroyed": "存储已销毁"}
+DATA_STATES = {"no_storage": "没有存储", "pending_wipe": "待擦除", "wiped": "已擦除（有证书）", "media_destroyed": "存储已销毁",
+               "sealed_no_data": "未开封（没开过机，没有个人数据）"}
+DATA_CLEARED = ("no_storage", "wiped", "media_destroyed", "sealed_no_data")  # sealed_no_data only while the unit is sealed
 CATEGORIES = {"phone": "手机", "computer": "电脑", "tablet": "平板", "small_appliance": "小家电", "tv_monitor": "电视 / 显示器",
               "power_bank": "移动电源", "audio": "音频设备", "wearable": "穿戴设备", "game_console": "游戏机",
-              "electronics": "其他电子产品", "apparel": "服装鞋包", "home": "家居", "other": "其他"}
+              "electronics": "其他电子产品", "apparel": "服装鞋包", "footwear": "鞋类", "home": "家居", "other": "其他"}
+# ESPR (Verordnung (EU) 2024/1781) Art. 25: unsold apparel / footwear (consumer returns included) of large enterprises may not
+# be destroyed from 2026-07-19 (medium-sized from 2030-07-19, micro / small exempt); a destroy of such a product needs one of
+# these grounds, recorded with the approval.
+ESPR_CATEGORIES = ("apparel", "footwear")
+ESPR_EXEMPTIONS = {
+    "health_safety": "健康、卫生或安全原因（含召回）",
+    "damaged_unrepairable": "损坏（搬运中或退回后发现），修复成本不成比例",
+    "unfit_for_purpose": "不适合预定用途",
+    "donation_refused": "捐赠被拒（有拒绝记录）",
+    "unfit_reuse": "不适合再使用、再制造",
+    "ip_infringement": "侵犯知识产权（含假货）",
+    "least_impact": "销毁是对环境影响最小的方案（有书面评估）",
+    "sme_exempt": "客户是小 / 微企业（不受销毁禁令约束）",
+    "medium_until_2030": "客户是中型企业（2030-07-19 前不受约束）"}
 RETURN_REASONS = {"defective": "有故障 / 坏了", "not_working": "不工作", "damaged": "运输损坏", "wrong_item": "发错货",
                   "not_as_described": "与描述不符", "no_longer_needed": "不想要了（撤回）", "other": "其他"}
 PROCESS_ACTIONS = {"relabel": "换标", "repack": "重新包装", "clean": "清洁 / 外观翻新"}
@@ -80,11 +108,13 @@ DEFAULT_CONTENT: dict = {
          "function": "修不好、修不划算，或者有安全风险（例如进液、电池损坏）", "packaging": "不限", "default_disposition": "recycle",
          "allowed_dispositions": ["parts_harvest", "recycle", "destroy", "rtv", "return_to_client", "quarantine"],
          "sellable": False, "function_ok_required": False}],
-    "channels": {
-        "sealed": {"channel": "new", "label": "新品（未开封）"},
-        "opened_unused": {"channel": "open_box", "label": "开封品 / B-Ware（开封未使用，不得缩短保修期）"},
-        "used": {"channel": "used", "label": "二手成色（缩短保修期须事先单独、明确告知，§ 476 Abs. 2 BGB）"},
-        "refurbished": {"channel": "refurbished", "label": "翻新品渠道"}},
+    "channels": {  # only sealed goes back into the original SKU; A / B of the other use states go to B-stock (on hold)
+        "sealed": {"channel": "new", "label": "新品（未开封）", "sellable_disposition": ""},
+        "opened_unused": {"channel": "open_box", "label": "开封品 / B-Ware（开封未使用，不得缩短保修期）",
+                          "sellable_disposition": "b_stock"},
+        "used": {"channel": "used", "label": "二手成色（缩短保修期须事先单独、明确告知，§ 476 Abs. 2 BGB）",
+                 "sellable_disposition": "b_stock"},
+        "refurbished": {"channel": "refurbished", "label": "翻新渠道（按翻新件标注）", "sellable_disposition": "b_stock"}},
     "required_photos": {
         "receive": ["outer_box", "parcel_seal"],
         "inspect": ["contents"], "inspect_if_serial": ["serial_plate"], "inspect_if_defect": ["defect"],
@@ -96,6 +126,9 @@ DEFAULT_CONTENT: dict = {
                                  "wearable", "game_console", "electronics"],
                   "value_threshold_minor": 0, "reasons": ["defective", "not_working", "damaged"], "skip_sealed": True},
     "video_value_threshold_minor": 50000,
+    "storage_categories": ["phone", "computer", "tablet", "wearable", "game_console", "tv_monitor", "electronics"],
+    "lockable_categories": ["phone", "tablet", "computer", "wearable", "game_console"],
+    "lock_check_skip_sealed": True,
 }
 DEFAULT_NAME = "默认等级标准（A–D，专项方案 3.1）"
 
@@ -106,6 +139,32 @@ def _photo_kinds() -> set[str]:
 
 
 # ── content validation ───────────────────────────────────────────────────────
+
+# Words that claim "new" (UWG: an opened / used return is not new goods). Checked case-insensitively; the Latin words only as
+# whole words (Neu / New), so "Neuware" / "Brand new" / "OVP-neu" are caught and "renew" / "neuwertig" are not. 翻新品
+# (refurbished product) is not a "new" claim and is taken out first.
+_NEW_CJK = ("全新", "新品", "新货")
+_NEW_LATIN = re.compile(r"(?<![a-z])(brand[\s_-]*new|ovp[\s_-]*neu|neuware|neu|new)(?![a-z])", re.I)
+_LIKE_NEW = re.compile(r"(?<![a-z])wie[\s_-]*neu(?![a-z])|如新", re.I)
+_USED_WORDS = re.compile(r"二手|gebraucht", re.I)
+_NEW_CHANNEL_CODE = re.compile(r"^(new|neu|neuware|brand_new)$|^new_")
+
+
+def new_claim(text: str, *, like_new_ok: bool = False) -> str:
+    """The first word in text that claims new goods ('' = none). like_new_ok: 'wie neu' / 如新 are allowed (only a used
+    channel whose label also says 二手 / gebraucht)."""
+    t = (text or "").replace("翻新品", "")
+    hit = _LIKE_NEW.search(t)
+    if hit:
+        if not like_new_ok:
+            return hit.group(0)
+        t = _LIKE_NEW.sub(" ", t)
+    for word in _NEW_CJK:
+        if word in t:
+            return word
+    hit = _NEW_LATIN.search(t)
+    return hit.group(0) if hit else ""
+
 
 class GradeDef(BaseModel):
     code: str = Field(pattern=r"^[A-Z][A-Z0-9+]{0,3}$")
@@ -120,8 +179,10 @@ class GradeDef(BaseModel):
 
     @model_validator(mode="after")
     def _rules(self):
-        if "全新" in self.name:
-            raise ValueError(f"等级 {self.code} 的名称不能写「全新」：开封的退货不能当新品卖（UWG 风险），未开封的由「使用状态」走新品渠道")
+        word = new_claim(self.name)
+        if word:
+            raise ValueError(f"等级 {self.code} 的名称不能写「{word}」：开封、用过的退货不能当新品卖（UWG 风险），未开封的由「使用状态」"
+                             "走新品渠道；「如新 / wie neu」只能写在二手渠道的标签里（同时写「二手」）")
         unknown = [d for d in self.allowed_dispositions + [self.default_disposition] if d not in DISPOSITIONS]
         if unknown:
             raise ValueError(f"等级 {self.code}：不认识的处置 {', '.join(unknown)}")
@@ -140,6 +201,7 @@ class GradeDef(BaseModel):
 class ChannelDef(BaseModel):
     channel: str = Field(pattern=r"^[a-z_]{2,20}$")
     label: str = Field(min_length=1, max_length=120)
+    sellable_disposition: str = Field(default="", max_length=20)  # where a sellable grade goes ('' = the grade's default)
 
 
 class FunctionTestRule(BaseModel):
@@ -156,6 +218,17 @@ class StandardContent(BaseModel):
     approval_required: list[str] = Field(default_factory=list, max_length=len(DISPOSITIONS))
     test_rule: FunctionTestRule = Field(default_factory=FunctionTestRule)
     video_value_threshold_minor: int = Field(default=0, ge=0, le=100_000_000)
+    storage_categories: list[str] = Field(default_factory=list, max_length=len(CATEGORIES))
+    lockable_categories: list[str] = Field(default_factory=list, max_length=len(CATEGORIES))
+    lock_check_skip_sealed: bool = True
+
+    @field_validator("storage_categories", "lockable_categories")
+    @classmethod
+    def _categories(cls, v):
+        unknown = [c for c in v if c not in CATEGORIES]
+        if unknown:
+            raise ValueError(f"不认识的品类 {', '.join(unknown)}")
+        return list(dict.fromkeys(v))
 
     @field_validator("grades")
     @classmethod
@@ -171,9 +244,24 @@ class StandardContent(BaseModel):
         missing = [USE_STATES[s] for s in USE_STATES if s not in v]
         if missing or set(v) - set(USE_STATES):
             raise ValueError("渠道对应要按四种使用状态各写一条（未开封 / 开封未使用 / 已使用 / 已翻新）" + (f"，缺：{'、'.join(missing)}" if missing else ""))
-        wrong = [USE_STATES[s] for s, c in v.items() if s != "sealed" and c.channel == "new"]
-        if wrong:
-            raise ValueError(f"只有未开封的才能走新品渠道：{'、'.join(wrong)} 不能对应 new（UWG 风险）")
+        problems = []
+        for s, c in v.items():
+            if s == "sealed":
+                if c.sellable_disposition and c.sellable_disposition not in SELLABLE_DISPOSITIONS:
+                    problems.append(f"未开封的可售处置只能是 {'、'.join(SELLABLE_DISPOSITIONS)}")
+                continue
+            if _NEW_CHANNEL_CODE.match(c.channel):
+                problems.append(f"只有未开封的才能走新品渠道：{USE_STATES[s]} 的渠道代码不能是 {c.channel}（UWG 风险）")
+            word = new_claim(c.label, like_new_ok=s == "used" and bool(_USED_WORDS.search(c.label)))
+            if word:
+                problems.append(f"{USE_STATES[s]} 的渠道名称不能写「{word}」：只有未开封的是新品（UWG 风险）；"
+                                "「如新 / wie neu」只能用在二手渠道，并且同时写「二手 / gebraucht」")
+            if c.sellable_disposition in NEW_GOODS_DISPOSITIONS:
+                problems.append(f"{USE_STATES[s]} 的可售件不能回原 SKU 当新品上架：请用 b_stock（B 品，按渠道单独存放）")
+            elif c.sellable_disposition and c.sellable_disposition not in DISPOSITIONS:
+                problems.append(f"{USE_STATES[s]}：不认识的处置 {c.sellable_disposition}")
+        if problems:
+            raise ValueError("；".join(problems))
         return v
 
     @field_validator("approval_required")
@@ -267,6 +355,39 @@ def channel_for(cont: dict, use_state: str) -> dict:
     return (cont.get("channels") or {}).get(use_state) or {"channel": "", "label": ""}
 
 
+def sold_as_new_ok(cont: dict, use_state: str) -> bool:
+    """Only a sealed unit whose standard maps sealed to the 'new' channel goes back into the original SKU's sellable stock
+    (restock / repack_relabel): anything opened, used or refurbished sold under the new-goods SKU is a UWG risk."""
+    return use_state == "sealed" and channel_for(cont, "sealed").get("channel") == "new"
+
+
+def default_disposition(cont: dict, gdef: dict, use_state: str) -> str:
+    """The grade's default disposition for this use state: a sellable grade that defaults to restock / repack_relabel goes
+    to the channel's sellable_disposition (default b_stock) when the unit is not sealed."""
+    d = gdef.get("default_disposition") or ""
+    if d not in NEW_GOODS_DISPOSITIONS or sold_as_new_ok(cont, use_state):
+        return d
+    allowed = gdef.get("allowed_dispositions") or []
+    alt = channel_for(cont, use_state).get("sellable_disposition") or "b_stock"
+    for option in (alt, "b_stock", "quarantine"):
+        if option in allowed and option not in NEW_GOODS_DISPOSITIONS:
+            return option
+    return ""
+
+
+def has_storage(cont: dict, category: str, imei: str = "") -> bool:
+    """A unit that can hold personal data: its category is in storage_categories, or it has an IMEI (a mobile device)."""
+    return bool(imei) or (category or "") in (cont.get("storage_categories") or [])
+
+
+def lock_check_needed(cont: dict, category: str, imei: str, use_state: str) -> bool:
+    """Lock state 'unknown' blocks sale / third parties for lockable categories (an IMEI counts as one); sealed units
+    skip the check when the standard allows it (lock_check_skip_sealed, default yes)."""
+    if use_state == "sealed" and cont.get("lock_check_skip_sealed", True):
+        return False
+    return bool(imei) or (category or "") in (cont.get("lockable_categories") or [])
+
+
 def needs_function_test(cont: dict, *, use_state: str, category: str, value_minor: int, reason: str) -> tuple[bool, str]:
     """(required, why) of the R05a function test by the standard's test rule (default: electronics tested, sealed not)."""
     rule = cont.get("test_rule") or {}
@@ -331,6 +452,8 @@ def meta(user: User = Depends(current_user)):
     """Labels for every code the return-unit screens use (dropdowns)."""
     from ext.photos import LABELS, RETURN_KINDS, RETURN_VIDEO_KINDS
     return {"dispositions": DISPOSITIONS, "sellable_dispositions": list(SELLABLE_DISPOSITIONS),
+            "new_goods_dispositions": list(NEW_GOODS_DISPOSITIONS), "lock_check_dispositions": list(LOCK_CHECK_DISPOSITIONS),
+            "data_cleared_states": list(DATA_CLEARED), "espr_categories": list(ESPR_CATEGORIES), "espr_exemptions": ESPR_EXEMPTIONS,
             "leaving_dispositions": list(LEAVING_DISPOSITIONS), "always_approval": list(ALWAYS_APPROVAL),
             "use_states": USE_STATES, "lock_states": LOCK_STATES, "function_results": FUNCTION_RESULTS,
             "battery_states": BATTERY_STATES, "data_states": DATA_STATES, "categories": CATEGORIES, "return_reasons": RETURN_REASONS,

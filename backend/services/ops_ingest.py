@@ -4,7 +4,8 @@
 把任意来源（手工 / 扫码 / Excel / WMS API 推送）的作业记录规范化为 OperationLog：
   1. 字段规范化：各系统导出列名 → 标准字段（中/英/德列名同义词 + 系统预设 + 自定义映射）
   2. 员工匹配：工号 → 操作员映射(OperatorAlias) → 工号=账号 → 姓名
-  3. 作业类型匹配：WMS 动作映射表 → 代码 → 名称 → 关键词（关键词只在前三步都对不上时才用）
+  3. 作业类型匹配：我们 WMS 的记录和 ret_*/vas_* 事件：WMS 动作映射表 → 代码 → 名称 → 关键词（关键词只在前三步都对不上时才用）；
+     其他来源（客户文件、别的系统推送）和以前完全一样，退货新代码只接以前对不上的文字；客户自己的作业类型优先，别的客户的不抢通用的
   4. 幂等：同一来源的 external_ref 只入库一次，WMS 重复推送不会重复计数；我们 WMS 的 work_ref（vas:… / ret:…）按「同一人同一步骤」只记一次
 未识别员工/作业类型的记录以 status=unmatched 保存，补充映射后可一键重新匹配。
 
@@ -326,6 +327,7 @@ def build_external_reference(namespace: str, external_ref: Any, *, max_length: i
 # ── 匹配 ─────────────────────────────────────────────────────────────────
 # (a) Our WMS's action names → operation code (docs/逆向处理与售后维修专项方案.md 4.0): looked up first, case-insensitive,
 # before exact code (b), exact name (c) and — last resort — keyword substring (d). A keyword never overrides (a)–(c).
+# Only for records from our WMS and for ret_* / vas_* events: any other source maps as before (Matcher.op_type).
 WMS_ACTION_CODES: dict[str, str] = {
     # ledger actions that already landed on these codes (before through a keyword): unchanged, now explicit
     "putaway": "PUT", "pick": "PICK", "ship": "OUT", "return": "RET", "count": "INV", "count_adjust": "INV",
@@ -357,17 +359,51 @@ WMS_NOT_WORK_ACTIONS: dict[str, str] = {
 # namespaces of our WMS's work events: a guess by keyword would put them on the wrong code (vas_relabel → LABEL through
 # 'label' was the reason for the map), so an unmapped one stays unmatched for a person to look at
 WMS_EVENT_PREFIXES = ("ret_", "vas_")
+# The codes added with the returns / after-sales repair round (方案 4.1 / 8.2 H3; seed OPERATION_TYPES — only appended,
+# no existing code was changed). A source that is not our WMS must map every text exactly as before they existed (an
+# existing customer file must never move to a new, still unpriced code): for it they only take a text that none of the
+# other codes takes (Matcher.op_type).
+RETURNS_CODES = frozenset({
+    "RET_RECEIPT", "RET_UNKNOWN", "RET_INSPECT", "RET_GRADE", "RET_PHOTO", "RET_VIDEO", "REP_TEST", "REP_DIAG", "REP_LABOR",
+    "REP_PARTS", "REP_SAFETY", "DATA_WIPE", "MEDIA_DESTROY", "RELABEL", "REPACK", "CLEAN", "RTV", "LIQ_PREP", "DESTROY",
+    "BATT", "STORE_RET",
+})
+# Matcher system of our own by-code input (station barcode scan, container sync): an exact code is taken as that code
+INTERNAL_SYSTEM = "*"
+
+
+def _keywords(t: OperationType) -> list[str]:
+    return [kw for kw in (k.strip().lower() for k in (t.keywords or "").split(",")) if kw]
 
 
 class Matcher:
-    """Per-batch cache for employee / operation-type resolution."""
+    """Per-batch cache for employee / operation-type resolution.
+
+    Operation type (方案 4.0; money rule: an existing customer's file maps exactly as before the returns codes):
+    · a WMS stock action (WMS_NOT_WORK_ACTIONS) → nothing;
+    · our WMS (an ingest source with system 'wms', or one a paired WmsInstance pushes with — pairing creates it with
+      system 'generic') and every ret_* / vas_* event (our WMS's namespaces): a type of the record's own client that the
+      earlier matching picks stays that client's (not for ret_*: one step of one unit must never land on a client's
+      per-return type); else (a) the action map WMS_ACTION_CODES → (b) exact code → (c) exact name → (d) keyword, never for
+      a mapped action or a ret_* / vas_* event;
+    · every other source (files, other systems' pushes): the earlier matching — exact code → exact name → first keyword
+      hit — over the codes other than RETURNS_CODES, i.e. the same result as before; only a text none of them takes may
+      reach a returns code (code → name → keyword). Our own by-code input (system '*') takes an exact code of any type.
+    Clients, at every step: the record's own client's types, then generic types (no client), and another client's type
+    only when neither matches (first hit, as before) — another customer's type never beats a generic one. Our WMS / the
+    returns codes: the longest matching keyword within that tier ('relabeling' → RELABEL by 'relabel', not LABEL by
+    'label'); the earlier matching keeps its first hit."""
 
     def __init__(self, db: Session, system: str = "generic", operator_mapping: Optional[dict[str, Any]] = None):
         self.db = db
         self.system = system
         self.operator_mapping = normalize_operator_mapping(operator_mapping)
         self._emp_cache: dict[tuple, Optional[Employee]] = {}
-        self.op_types = db.scalars(select(OperationType).where(OperationType.is_active == True)).all()  # noqa: E712
+        self.op_types = db.scalars(select(OperationType).where(OperationType.is_active == True)  # noqa: E712
+                                   .order_by(OperationType.id)).all()
+        self._earlier_types = [t for t in self.op_types if (t.code or "").upper() not in RETURNS_CODES]
+        self._returns_types = [t for t in self.op_types if (t.code or "").upper() in RETURNS_CODES]
+        self._wms_sources: dict[int, bool] = {}
 
     def employee(self, emp_no: Optional[str], operator: Optional[str]) -> Optional[Employee]:
         key = (emp_no, operator)
@@ -394,53 +430,105 @@ class Matcher:
         self._emp_cache[key] = emp
         return emp
 
-    def op_type(self, op: Optional[str], client: Optional[str] = None) -> Optional[OperationType]:
-        """Resolve an op text in this order (方案 4.0): (a) our WMS's action map (WMS_ACTION_CODES), (b) exact code,
-        (c) exact name (Chinese or German), (d) keyword substring as last resort. A WMS stock action (WMS_NOT_WORK_ACTIONS)
-        resolves to nothing; a mapped action whose code is missing / inactive, and an unmapped ret_* / vas_* event, may
-        still match (b) / (c) but never a keyword. Among keyword matches, one whose keyword contains another match's
-        keyword wins ('relabeling' → RELABEL by 'relabel', not LABEL by 'label'); otherwise the first, as before."""
+    def is_wms_source(self, ingest_source_id: Optional[int] = None) -> bool:
+        """Do these records come from our WMS: system 'wms', or the ingest source a paired WmsInstance pushes with."""
+        if (self.system or "").strip().lower() == "wms":
+            return True
+        if not ingest_source_id:
+            return False
+        if ingest_source_id not in self._wms_sources:
+            from backend.models.wms_link import WmsInstance
+            self._wms_sources[ingest_source_id] = self.db.scalar(
+                select(WmsInstance.id).where(WmsInstance.ingest_source_id == ingest_source_id).limit(1)) is not None
+        return self._wms_sources[ingest_source_id]
+
+    def _wms_path(self, s: str, ingest_source_id: Optional[int]) -> bool:
+        return s.startswith(WMS_EVENT_PREFIXES) or self.is_wms_source(ingest_source_id)
+
+    @staticmethod
+    def _tiers(types: list[OperationType], client: Optional[str]) -> tuple[list, list, list]:
+        """(the record's own client's types, generic types, other clients' types), each in id order."""
+        c = (client or "").lower()
+        own = [t for t in types if c and t.client and t.client.lower() == c]
+        generic = [t for t in types if not t.client]
+        other = [t for t in types if t.client and not (c and t.client.lower() == c)]
+        return own, generic, other
+
+    @staticmethod
+    def _exact(s: str, tiers: tuple[list, list, list]) -> Optional[OperationType]:
+        for tier in tiers:
+            for t in tier:
+                if t.code.lower() == s:
+                    return t
+        for tier in tiers:
+            for t in tier:
+                if t.name.lower() == s or (t.name_de and t.name_de.lower() == s):
+                    return t
+        return None
+
+    @staticmethod
+    def _keyword(s: str, tiers: tuple[list, list, list], longest: bool) -> Optional[OperationType]:
+        """Own client's types, else generic ones (the longest keyword within the tier, or the first hit), else another
+        client's (first hit, as before)."""
+        own, generic, other = tiers
+        for tier, pick_longest in ((own, longest), (generic, longest), (other, False)):
+            hits = [(kw, t) for t in tier for kw in _keywords(t) if kw in s]
+            if hits:
+                return max(hits, key=lambda h: len(h[0]))[1] if pick_longest else hits[0][1]
+        return None
+
+    def _earlier(self, s: str, client: Optional[str]) -> Optional[OperationType]:
+        """The matching from before the returns codes: exact code → exact name → first keyword hit, without them."""
+        tiers = self._tiers(self._earlier_types, client)
+        return self._exact(s, tiers) or self._keyword(s, tiers, longest=False)
+
+    def op_type(self, op: Optional[str], client: Optional[str] = None,
+                ingest_source_id: Optional[int] = None) -> Optional[OperationType]:
+        """Resolve an op text (see the class docstring for the order). ingest_source_id: the record's source, to know
+        whether it is our WMS."""
         if not op:
             return None
         raw = op.strip()
         if raw in WMS_NOT_WORK_ACTIONS:
             return None
         s = raw.lower()
-        candidates = sorted(self.op_types, key=lambda t: 0 if (client and t.client and t.client.lower() == client.lower()) else 1)
+        if not self._wms_path(s, ingest_source_id):
+            if self.system == INTERNAL_SYSTEM:
+                exact = next((t for t in self.op_types if t.code.lower() == s), None)
+                if exact is not None:
+                    return exact
+            earlier = self._earlier(s, client)
+            if earlier is not None:
+                return earlier
+            tiers = self._tiers(self._returns_types, client)
+            return self._exact(s, tiers) or self._keyword(s, tiers, longest=True)
+        if client and not s.startswith("ret_"):
+            earlier = self._earlier(s, client)
+            if earlier is not None and earlier.client and earlier.client.lower() == client.lower():
+                return earlier
+        tiers = self._tiers(self.op_types, client)
         mapped = WMS_ACTION_CODES.get(s)
         if mapped:
-            for t in candidates:
-                if t.code.upper() == mapped:
-                    return t
-        for t in candidates:
-            if t.code.lower() == s:
+            t = next((t for t in self.op_types if t.code.upper() == mapped), None)
+            if t is not None and (not t.client or (client and t.client.lower() == client.lower())):
                 return t
-        for t in candidates:
-            if t.name.lower() == s or (t.name_de and t.name_de.lower() == s):
-                return t
-        if mapped or s.startswith(WMS_EVENT_PREFIXES):
-            return None
-        hits: list[tuple[str, OperationType]] = []
-        for t in candidates:
-            for kw in (t.keywords or "").split(","):
-                kw = kw.strip().lower()
-                if kw and kw in s:
-                    hits.append((kw, t))
-        for kw, t in hits:
-            if not any(other != kw and kw in other for other, _ in hits):
-                return t
-        return None
+        exact = self._exact(s, tiers)
+        if exact is not None or mapped or s.startswith(WMS_EVENT_PREFIXES):
+            return exact
+        return self._keyword(s, tiers, longest=True)
 
-    def unmatched_reason(self, op: Optional[str]) -> str:
+    def unmatched_reason(self, op: Optional[str], ingest_source_id: Optional[int] = None) -> str:
         """Why op_type found nothing, in Chinese, for the record's match_issue."""
         raw = (op or "").strip()
         if raw in WMS_NOT_WORK_ACTIONS:
             return WMS_NOT_WORK_ACTIONS[raw]
-        mapped = WMS_ACTION_CODES.get(raw.lower())
-        if mapped:
-            return f"WMS 动作 {raw} 对应作业类型 {mapped}，但它不存在或已停用：请在作业类型里启用 {mapped}"
-        if raw.lower().startswith(WMS_EVENT_PREFIXES):
-            return f"WMS 动作 {raw} 没有对应的作业类型：请建同名代码的作业类型，或联系 IT 加映射"
+        s = raw.lower()
+        if self._wms_path(s, ingest_source_id):
+            mapped = WMS_ACTION_CODES.get(s)
+            if mapped:
+                return f"WMS 动作 {raw} 对应作业类型 {mapped}，但它不存在、已停用或属于别的客户：请在作业类型里检查 {mapped}"
+            if s.startswith(WMS_EVENT_PREFIXES):
+                return f"WMS 动作 {raw} 没有对应的作业类型：请建同名代码的作业类型，或联系 IT 加映射"
         return f"作业类型未识别: {raw or '-'}"
 
 
@@ -458,12 +546,12 @@ def apply_match(log: OperationLog, matcher: Matcher) -> None:
         else:
             issues.append(f"员工未识别: {log.operator_ref or log.emp_no or '-'}")
     if log.op_type_id is None:
-        ot = matcher.op_type(log.op_code or log.op_label, log.client)
+        ot = matcher.op_type(log.op_code or log.op_label, log.client, log.ingest_source_id)
         if ot:
             log.op_type_id, log.op_code = ot.id, ot.code
             log.client = log.client or ot.client
         else:
-            issues.append(matcher.unmatched_reason(log.op_label or log.op_code))
+            issues.append(matcher.unmatched_reason(log.op_label or log.op_code, log.ingest_source_id))
     if issues:
         log.status = "unmatched"
         log.match_issue = "; ".join(issues)[:200]

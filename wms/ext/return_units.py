@@ -24,9 +24,20 @@ Rules:
     mode A stock goes to the battery quarantine location (a quarantine location whose code starts with BATT; created as
     BATT-Q01 when missing). Only a worker whose HR snapshot shows a valid BATTERY assessment (ADR 1.3) handles it further;
   · C / D (and any grade the standard marks not sellable) are never restocked, repacked for sale or sold as B-stock;
-    locked devices (activation lock / FRP / MDM / blacklist) are never sold or donated; a unit waiting for a data wipe
-    never leaves for resale or a third party;
+  · only a sealed unit goes back into the original SKU's sellable stock (restock / repack_relabel, UWG): an opened, used or
+    refurbished sellable unit is B-stock (b_stock), booked on hold in quarantine with the channel in the hold reason, so
+    normal outbound allocation (stock_status 'available' only) never ships it as new;
+  · locked devices (activation lock / FRP / MDM / blacklist) are never sold, liquidated or donated; for lockable categories
+    (standard lockable_categories, an IMEI counts) lock 'unknown' blocks the same dispositions until the lock is checked
+    (sealed units may skip it when the standard says so);
+  · storage devices (standard storage_categories, an IMEI counts) need a data judgement at inspection, and only leave for
+    resale or a third party (DATA_BLOCKED) with no_storage / wiped / media_destroyed (sealed_no_data while sealed);
+    return_to_client is allowed with data on it (the data is the client's) and is noted in the trail;
   · destroy / parts_harvest never without the client's approver (name, reason, product-or-waste decision); never automatic;
+    an admin recording it gives the written approval's reference, never names our own staff as approver, and cannot
+    approve a disposition the same account set (four eyes); apparel / footwear judged 'product' is destroyed only with an
+    ESPR Art. 25 ground (grading.ESPR_EXEMPTIONS);
+  · the disposition confirms the SOP checks of the unit's revision (sop_checks_confirmed) when that revision has checks;
   · repair is module swap only: the unit is queued as awaiting_repair (the repair order is the next stage), no component
     level repair and no electronic fault diagnosis (R05b);
   · worker accounts pass the existing hrsync gates on every step (gate_return in mode A, the task gate in mode B; a step
@@ -93,12 +104,14 @@ BATTERY_SKILL = "BATTERY"
 _IMEI = re.compile(r"^\d{14,17}$")
 STAFF_FIELDS = ("received_by", "inspected_by", "tested_by", "graded_by", "dispositioned_by", "released_by", "battery_by",
                 "created_by", "approved_by", "notes", "stock_location_id", "putaway_task_id", "processes_json", "evidence_json",
-                "sop_revision_json", "status_before_quarantine")
+                "sop_revision_json", "status_before_quarantine", "dispositioned_by_id")
+TEST_UNMAPPED = "功能测试没有映射到维修工作包（默认 CDW 服务合同）：按退货的工作包记"
 
 try:  # exception-centre labels
     from ext.monitor import CATEGORY_LABELS
     CATEGORY_LABELS.update({"return_approval": "退货处置待客户审批", "battery_quarantine": "锂电隔离",
-                            "battery_location_missing": "锂电隔离位（系统自动建）", "return_serial_mismatch": "序列号 / IMEI 不一致"})
+                            "battery_location_missing": "锂电隔离位（系统自动建）", "return_serial_mismatch": "序列号 / IMEI 不一致",
+                            "return_test_unmapped": "功能测试没有映射到维修工作包"})
 except ImportError:  # pragma: no cover
     pass
 
@@ -418,6 +431,10 @@ def _book_hold(db: Session, user: User, unit: ReturnUnit, reason: str, *, batter
     loc = battery_location(db, user) if battery else _quarantine_location(db, user.tenant_id)
     status = "damaged" if battery or unit.grade_sellable is False or unit.grade in G.NEVER_SELLABLE_GRADES else "hold"
     if unit.stock_state in ("hold", "damaged") and unit.stock_location_id == loc.id and unit.stock_state == status:
+        lot = db.scalar(select(InventoryLot).where(InventoryLot.tenant_id == user.tenant_id, InventoryLot.sku_id == unit.sku_id,
+                                                   InventoryLot.location_id == loc.id, InventoryLot.lot_code == unit.stock_lot_code))
+        if lot is not None and lot.hold_reason != reason[:240]:  # same place, new reason (e.g. quarantine → B-stock channel)
+            lot.hold_reason = reason[:240]
         return
     _unbook(db, user, unit, f"改放 {loc.code}")
     sku = db.get(SKU, unit.sku_id)
@@ -453,7 +470,131 @@ def _book_available(db: Session, user: User, unit: ReturnUnit, location_code: st
 
 
 def _hold_reason(unit: ReturnUnit) -> str:
+    """The lot's hold reason. B-stock names its channel (「B 品 / 开封品：渠道 open_box · 单件号」): it is held apart from the
+    original SKU's new goods, normal outbound allocation never picks it, it is sold through that channel only."""
+    if unit.disposition == "b_stock":
+        channel = (unit.channel if unit.use_state != "sealed" else "") or "b_stock"
+        return f"B 品 / {G.USE_STATE_SHORT.get(unit.use_state, 'B 品')}：渠道 {channel} · {unit.unit_no}"
     return f"退货 {G.DISPOSITIONS.get(unit.disposition, unit.disposition)} · {unit.unit_no}"
+
+
+def _data_problem(unit: ReturnUnit, cont: dict) -> str:
+    """'' when the unit may leave for resale / a third party as far as device contents go, else why not (Chinese)."""
+    state = unit.data_state or ""
+    if state == "sealed_no_data" and unit.use_state != "sealed":
+        return "数据状态记的是「未开封，没有个人数据」，但这件已不是未开封：请重新判断数据（没有存储 / 待擦除）"
+    if state in G.DATA_CLEARED:
+        return ""
+    if state == "pending_wipe":
+        return "设备里可能还有个人数据（待擦除）：先擦除并在功能测试里录入证书号（已擦除 / 存储已销毁）"
+    if G.has_storage(cont, unit.category, unit.imei):
+        what = G.CATEGORIES.get(unit.category, "") or ("有 IMEI 的设备" if unit.imei else "有存储的设备")
+        return (f"这件是有存储的设备（{what}），还没判断数据：先判断有没有存储（初检选「没有存储」或「待擦除」），"
+                "有数据的擦除并录入证书号")
+    return ""
+
+
+def _reset_approval(unit: ReturnUnit) -> None:
+    """A new disposition never inherits the approval of another one."""
+    unit.approver_name = unit.approval_reason = unit.waste_decision = unit.approved_by = ""
+    unit.approval_ref = unit.espr_exemption = ""
+    unit.approved_at = None
+
+
+def _lock_problem(unit: ReturnUnit, cont: dict, disposition: str) -> str:
+    """Locked devices are never sold, liquidated or donated; lock 'unknown' blocks the same for lockable categories."""
+    if disposition not in G.LOCK_CHECK_DISPOSITIONS:
+        return ""
+    if _locked(unit):
+        return (f"设备有{G.LOCK_STATES[unit.lock_state]}：锁着的设备不能卖、清货也不能捐，"
+                "请选退回货主、退供应商、拆件或回收")
+    if unit.lock_state in ("unknown", "") and G.lock_check_needed(cont, unit.category, unit.imei, unit.use_state):
+        return (f"先查锁（激活锁 / FRP / MDM / 黑名单）：这件的锁状态是「未查」，在初检或功能测试里记下锁状态后，"
+                f"才能「{G.DISPOSITIONS[disposition]}」")
+    return ""
+
+
+def _disposition_problem(unit: ReturnUnit, cont: dict, disposition: str, *, battery: bool = False) -> tuple[int, str]:
+    """(HTTP status, Chinese reason) when this disposition is not allowed for the unit now, else (0, '')."""
+    if disposition not in G.DISPOSITIONS:
+        return 422, "处置不认识：" + disposition
+    label = G.DISPOSITIONS[disposition]
+    if battery:
+        if disposition not in BATTERY_DISPOSITIONS:
+            return 409, "锂电隔离件只能：" + "、".join(G.DISPOSITIONS[d] for d in BATTERY_DISPOSITIONS)
+    else:
+        gdef = G.grade_def(cont, unit.grade) or {}
+        allowed = gdef.get("allowed_dispositions") or []
+        if disposition not in allowed:
+            return 409, (f"等级「{unit.grade_label or unit.grade}」按标准不能选「{label}」：可选 "
+                         + "、".join(G.DISPOSITIONS.get(d, d) for d in allowed))
+        if disposition in G.SELLABLE_DISPOSITIONS and (not unit.grade_sellable or unit.grade in G.NEVER_SELLABLE_GRADES):
+            return 409, f"等级 {unit.grade} 不可售：C / D 永远不能重新上架或当可售品卖"
+        lock = _lock_problem(unit, cont, disposition)
+        if lock:
+            return 409, lock
+        if disposition in G.NEW_GOODS_DISPOSITIONS and not G.sold_as_new_ok(cont, unit.use_state):
+            channel = G.channel_for(cont, unit.use_state)
+            why = (f"按等级标准未开封的走「{channel.get('label') or channel.get('channel')}」渠道，不是新品渠道"
+                   if unit.use_state == "sealed" else
+                   f"「{G.USE_STATES.get(unit.use_state, unit.use_state or '未初检')}」的不能回原 SKU 当新品上架（UWG：开封、用过、翻新的不是新货）")
+            hint = ("请选「B 品（开封品 / 二手渠道）」（b_stock）：按渠道 "
+                    f"{(channel.get('channel') if unit.use_state != 'sealed' else '') or 'b_stock'} 单独存放（库存冻结），正常出库不会拣到")
+            if "b_stock" not in allowed:
+                hint += "；这个等级按标准不能选 B 品，请选别的处置，或请管理员在等级标准里加上"
+            return 409, f"{why}：{hint}"
+    if disposition in DATA_BLOCKED:  # battery dispositions included (recycle / rtv)
+        problem = _data_problem(unit, cont)
+        if problem:
+            return 409, f"{problem}；之后才能「{label}」"
+    return 0, ""
+
+
+def _blocked_decision(unit: ReturnUnit, cont: dict) -> bool:
+    """An approved disposition that can no longer be executed (a rule that applies now refuses it at release): it may be
+    regraded / decided again; its approval is dropped (a new decision never rides on the old approval)."""
+    if unit.status != "dispositioned" or unit.disposition_status != "approved":
+        return False
+    status, _ = _disposition_problem(unit, cont, unit.disposition, battery=unit.battery_state in G.BATTERY_STOP)
+    return bool(status) or bool(_espr_problem(unit, unit.waste_decision, unit.espr_exemption))
+
+
+def _battery_stop_guard(unit: ReturnUnit) -> None:
+    """A damaged / swollen battery is handled only in the battery judgement (BATTERY-qualified, ADR 1.3): grading or a
+    normal disposition would take the unit out of the battery rules (e.g. restock a swollen device)."""
+    if unit.battery_state in G.BATTERY_STOP:
+        bad(409, f"{unit.unit_no} 的电池{G.BATTERY_STATES[unit.battery_state][2:]}：只能由持锂电池资质（BATTERY）的人在「锂电判定」里处理，"
+                 "不能再分级或改成普通处置")
+
+
+def _ask_approval(db: Session, user: User, unit: ReturnUnit, message: str) -> None:
+    """Open the approval item in the exception centre; a second request for the same unit (after a rejection or a new
+    decision) opens the resolved item again so it is not missed."""
+    row = raise_exception(db, user.tenant_id, "return_approval", message, dedupe_key=f"ret-approval:{unit.id}", ref_type="return_unit",
+                          ref_id=unit.id, ref_no=unit.unit_no, client_code=unit.client_code, needs_client=bool(unit.client_code))
+    if row.status != "open":
+        row.status, row.message, row.resolution, row.resolved_by, row.resolved_at = "open", message[:4000], "", "", None
+
+
+def _data_note(unit: ReturnUnit, cont: dict, disposition: str) -> str:
+    """return_to_client with device contents on it: allowed (the data belongs to the client), noted in the trail."""
+    if disposition != "return_to_client":
+        return ""
+    problem = _data_problem(unit, cont)
+    if not problem:
+        return ""
+    state = G.DATA_STATES.get(unit.data_state, "") or "未判断"
+    return f"设备可能还有数据（{state}）：数据属于货主，原样退回货主，我方不读取、不复制"
+
+
+def _espr_problem(unit: ReturnUnit, waste_decision: str, exemption: str) -> str:
+    """Destroying apparel / footwear judged a product needs an ESPR Art. 25 ground from the fixed list."""
+    if unit.disposition != "destroy" or waste_decision != "product" or unit.category not in G.ESPR_CATEGORIES:
+        return ""
+    if exemption in G.ESPR_EXEMPTIONS:
+        return ""
+    return ("服装、鞋类：大型企业受 ESPR 销毁禁令约束（例外要写明依据），请先核对：判定为产品又要销毁，要选例外依据（espr_exemption："
+            + "、".join(f"{k} {v}" for k, v in G.ESPR_EXEMPTIONS.items()) + "），否则请改为捐赠、清货或回收")
 
 
 # ── output ───────────────────────────────────────────────────────────────────
@@ -470,6 +611,7 @@ def unit_dict(db: Session, unit: ReturnUnit, *, for_client: bool = False, detail
              function_result_label=G.FUNCTION_RESULTS.get(unit.function_result, unit.function_result),
              battery_state_label=G.BATTERY_STATES.get(unit.battery_state, unit.battery_state),
              data_state_label=G.DATA_STATES.get(unit.data_state, unit.data_state),
+             espr_exemption_label=G.ESPR_EXEMPTIONS.get(unit.espr_exemption, unit.espr_exemption),
              sop_revision=_json(unit.sop_revision_json, None), processes=_json(unit.processes_json, {}),
              evidence=_json(unit.evidence_json, {}), parent_no=_parent_no(db, unit), open=unit.status not in CLOSED)
     if for_client:
@@ -742,7 +884,7 @@ def start_unit(unit_id: str, body: StartIn = StartIn(), user: User = Depends(req
 class InspectUnitIn(BaseModel):
     use_state: str
     accessories_complete: bool
-    lock_state: str = "none"
+    lock_state: Optional[str] = None  # None keeps the unit's value (a new unit: 'unknown' = 未查); never assumed 'none'
     battery_state: str
     battery_health_pct: Optional[int] = Field(default=None, ge=0, le=100)
     data_state: str = ""
@@ -778,6 +920,8 @@ def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require
         _state(body.return_reason, G.RETURN_REASONS, "退货原因")
     if body.data_state in ("wiped", "media_destroyed"):
         bad(422, "初检时不能记「已擦除 / 存储已销毁」：擦除要有证书，在测试步骤（或擦除工序）记")
+    if body.data_state == "sealed_no_data" and body.use_state != "sealed":
+        bad(422, "「未开封，没有个人数据」只能用于未开封的件：开封过的请选「没有存储」或「待擦除」")
     for field in ("category", "return_reason", "declared_value_minor", "platform_disposition_code"):
         value = getattr(body, field)
         if value is not None:
@@ -787,7 +931,11 @@ def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require
         for code in {serial, imei} - {"", unit.serial_no, unit.imei}:
             _check_duplicate(db, user.tenant_id, code, unit.id)
         unit.serial_no, unit.imei = serial, imei
-    unit.use_state, unit.accessories_complete, unit.lock_state = body.use_state, body.accessories_complete, body.lock_state
+    unit.use_state, unit.accessories_complete = body.use_state, body.accessories_complete
+    if body.lock_state is not None:
+        unit.lock_state = body.lock_state
+    elif not unit.lock_state:
+        unit.lock_state = "unknown"
     unit.battery_health_pct, unit.has_defect = body.battery_health_pct, body.has_defect
     unit.warranty_repair, unit.return_to_consumer_date = body.warranty_repair, body.return_to_consumer_date
     if body.data_state:
@@ -802,6 +950,12 @@ def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require
         return _done_response(db, unit, user, stopped=True,
                               message=f"{G.BATTERY_STATES[body.battery_state]}：立刻停止作业，放锂电隔离位，由持 ADR 1.3 培训的人处理")
     unit.battery_state = body.battery_state
+    if unit.data_state == "sealed_no_data" and unit.use_state != "sealed":
+        bad(422, f"使用状态改成了「{G.USE_STATES[unit.use_state]}」：数据要重新判断，选「没有存储」或「待擦除」")
+    if not unit.data_state and G.has_storage(cont, unit.category, unit.imei):
+        bad(422, "先判断有没有存储：选「没有存储」或「待擦除」"
+                 + ("（未开封、没开过机的可选「未开封，没有个人数据」）" if unit.use_state == "sealed" else "")
+                 + f"。{G.CATEGORIES.get(unit.category, '') or '有 IMEI 的设备'}按等级标准是有存储的设备")
     photos = _attach(db, user, "return_unit", unit.id, unit.client_code, body.photo_ids, _inspect_set(cont, unit))
     first = unit.inspected_at is None
     unit.status, unit.inspected_by, unit.inspected_at = "inspected", user.employee_no or "", utcnow()
@@ -815,8 +969,9 @@ def inspect_unit(unit_id: str, body: InspectUnitIn, user: User = Depends(require
     need, why = G.needs_function_test(cont, use_state=unit.use_state, category=unit.category, value_minor=unit.declared_value_minor,
                                       reason=unit.return_reason)
     _event(db, user, unit, "inspect", f"初检{'' if first else '（更正）'}：{G.USE_STATES[unit.use_state]}，配件{'齐全' if unit.accessories_complete else '不全'}，"
-           f"{G.LOCK_STATES[unit.lock_state]}，{G.BATTERY_STATES[unit.battery_state]}"
+           f"{G.LOCK_STATES.get(unit.lock_state, unit.lock_state)}，{G.BATTERY_STATES[unit.battery_state]}"
            + (f"，电池健康度 {unit.battery_health_pct} %" if unit.battery_health_pct is not None else "")
+           + (f"，数据：{G.DATA_STATES.get(unit.data_state, unit.data_state)}" if unit.data_state else "")
            + ("，有缺陷" if unit.has_defect else "") + (f"；功能测试：{'要测' if need else '不用测'}（{why}）")
            + ("；照片组齐全" if "photo" in extra else "") + (f"。{body.notes}" if body.notes else ""), photos)
     db.commit()
@@ -855,6 +1010,8 @@ def function_test_unit(unit_id: str, body: FunctionTestIn, user: User = Depends(
     _state(body.data_state, G.DATA_STATES, "数据状态")
     if body.data_state in ("wiped", "media_destroyed") and not body.data_certificate_ref.strip():
         bad(422, "已擦除 / 存储已销毁要填证书号（逐台证书）")
+    if body.data_state == "sealed_no_data" and unit.use_state != "sealed":
+        bad(422, "「未开封，没有个人数据」只能用于未开封的件")
     if body.battery_state in G.BATTERY_STOP:
         photos = _attach(db, user, "return_unit", unit.id, unit.client_code, body.photo_ids, [])
         _quarantine(db, user, unit, body.battery_state, "测试时发现")
@@ -864,6 +1021,14 @@ def function_test_unit(unit_id: str, body: FunctionTestIn, user: User = Depends(
                               message=f"{G.BATTERY_STATES[body.battery_state]}：立刻停止作业，放锂电隔离位，由持 ADR 1.3 培训的人处理")
     cont = _standard(db, unit)
     photos = _attach(db, user, "return_unit", unit.id, unit.client_code, body.photo_ids, G.required(cont, "test"))
+    warning = ""
+    if _step_mapping(db, unit, "test") is None:  # no CDW repair / test package mapped: the return's package carries the test
+        package = unit.work_package_code or ""
+        warning = TEST_UNMAPPED + (f"（{package}）" if package else "（这件没有工作包）")
+        raise_exception(db, user.tenant_id, "return_test_unmapped",
+                        warning + "。默认分工里功能测试属于维修 / 测试工作包（CDW 服务合同，Dienstvertrag）：请在 HR 给任务类型 repair "
+                        "建映射（工作包、作业代码）；没建之前测试按退货的工作包记", dedupe_key=f"ret-test-unmapped:{package or '-'}",
+                        ref_type="work_package", ref_id=package, ref_no=package or unit.unit_no, severity="warning")
     unit.function_result, unit.fault_code, unit.test_tool = body.function_result, body.fault_code.strip(), body.test_tool.strip()
     if body.lock_state:
         unit.lock_state = body.lock_state
@@ -885,9 +1050,9 @@ def function_test_unit(unit_id: str, body: FunctionTestIn, user: User = Depends(
            + (f"，故障代码 {unit.fault_code}" if unit.fault_code else "") + (f"，{G.LOCK_STATES[unit.lock_state]}")
            + ("，序列号不一致" if body.serial_match is False else "，序列号一致" if body.serial_match else "")
            + (f"，工具 {unit.test_tool}" if unit.test_tool else "") + ("；已分级的要重新分级" if regrade else "")
-           + (f"。{body.notes}" if body.notes else ""), photos)
+           + (f"；{warning}" if warning else "") + (f"。{body.notes}" if body.notes else ""), photos)
     db.commit()
-    return _done_response(db, unit, user, regrade_needed=regrade)
+    return _done_response(db, unit, user, regrade_needed=regrade, warning=warning)
 
 
 class GradeUnitIn(BaseModel):
@@ -902,13 +1067,14 @@ def grade_unit(unit_id: str, body: GradeUnitIn, user: User = Depends(require_rol
     """R06 分级 by the unit's pinned standard version; the channel follows the use state. Regrading is possible until a
     disposition waits for / has approval or is executed (e.g. refurbish → clean → regrade)."""
     unit = _unit(db, user, unit_id, lock=True)
-    regrade_ok = unit.status == "dispositioned" and unit.disposition_status in ("proposed", "rejected")
+    cont = _standard(db, unit)
+    _battery_stop_guard(unit)
+    regrade_ok = unit.status == "dispositioned" and (unit.disposition_status in ("proposed", "rejected") or _blocked_decision(unit, cont))
     if unit.status not in ("inspected", "graded") and not regrade_ok:
         bad(409, f"{unit.unit_no} 是「{STATUS_LABELS.get(unit.status, unit.status)}」"
                  + (f"（{DISPOSITION_STATUS_LABELS.get(unit.disposition_status, '')}）" if unit.disposition_status else "")
                  + "：先初检；处置已在审批或已执行的不能再改等级")
     gate_step(db, user, unit, "grade")
-    cont = _standard(db, unit)
     gdef = G.grade_def(cont, body.grade.strip().upper())
     if gdef is None:
         bad(422, f"等级 {body.grade} 不在这件适用的等级标准（第 {unit.grade_standard_version} 版）里：可选 "
@@ -929,6 +1095,7 @@ def grade_unit(unit_id: str, body: GradeUnitIn, user: User = Depends(require_rol
     unit.channel, unit.channel_label = channel.get("channel", ""), channel.get("label", "")
     if regrade_ok:
         unit.disposition, unit.disposition_status, unit.disposition_reason = "", "", ""
+        _reset_approval(unit)
     unit.status, unit.graded_by, unit.graded_at = "graded", user.employee_no or "", utcnow()
     unit.grade_minutes = _minutes(body.minutes)
     _done(db, user, unit, "grade")
@@ -937,35 +1104,46 @@ def grade_unit(unit_id: str, body: GradeUnitIn, user: User = Depends(require_rol
          {"unit_no": unit.unit_no, "return_no": _parent_no(db, unit), "sku": unit.sku, "grade": unit.grade, "grade_label": unit.grade_label,
           "standard_version": unit.grade_standard_version, "use_state": unit.use_state, "channel": unit.channel,
           "function_result": unit.function_result})
+    default = G.default_disposition(cont, gdef, unit.use_state)
     _event(db, user, unit, "grade", f"分级：{gdef['name']}" + (f"（原 {old}）" if old and old != gdef["code"] else "")
-           + f"；渠道：{unit.channel_label or '—'}；默认处置：{G.DISPOSITIONS.get(gdef['default_disposition'], '')}"
+           + f"；渠道：{unit.channel_label or '—'}；默认处置：{G.DISPOSITIONS.get(default, '—')}"
            + (f"。{body.notes}" if body.notes else ""), photos)
     db.commit()
-    return _done_response(db, unit, user, default_disposition=gdef["default_disposition"],
-                          allowed_dispositions=gdef["allowed_dispositions"])
+    return _done_response(db, unit, user, default_disposition=default, allowed_dispositions=gdef["allowed_dispositions"])
 
 
 class DispositionIn(BaseModel):
     disposition: str
     reason: str = Field(default="", max_length=500)
+    sop_checks_confirmed: bool = False  # required (true) when the unit's SOP revision has checks
     notes: str = Field(default="", max_length=2000)
 
 
 def _check_disposition(unit: ReturnUnit, cont: dict, disposition: str, *, battery: bool = False) -> None:
-    if disposition not in G.DISPOSITIONS:
-        bad(422, "处置不认识：" + disposition)
-    if battery:
-        if disposition not in BATTERY_DISPOSITIONS:
-            bad(409, "锂电隔离件只能：" + "、".join(G.DISPOSITIONS[d] for d in BATTERY_DISPOSITIONS))
-        return
-    gdef = G.grade_def(cont, unit.grade) or {}
-    if disposition not in (gdef.get("allowed_dispositions") or []):
-        bad(409, f"等级「{unit.grade_label or unit.grade}」按标准不能选「{G.DISPOSITIONS[disposition]}」：可选 "
-                 + "、".join(G.DISPOSITIONS.get(d, d) for d in gdef.get("allowed_dispositions") or []))
-    if disposition in G.SELLABLE_DISPOSITIONS and (not unit.grade_sellable or unit.grade in G.NEVER_SELLABLE_GRADES):
-        bad(409, f"等级 {unit.grade} 不可售：C / D 永远不能重新上架或当可售品卖")
-    if _locked(unit) and disposition in (*G.SELLABLE_DISPOSITIONS, "donation"):
-        bad(409, f"设备有{G.LOCK_STATES[unit.lock_state]}：锁着的设备不能卖也不能捐，请选退回货主、退供应商、拆件或回收")
+    status, problem = _disposition_problem(unit, cont, disposition, battery=battery)
+    if status:
+        bad(status, problem)
+
+
+def _sop_revision(db: Session, unit: ReturnUnit) -> tuple[Optional[dict], Optional[dict], bool]:
+    """(frozen revision of the unit, the revision HR's stored snapshot holds for it — the same one, else the current
+    published revision of that SOP — , same). The PDA shows the steps and checks of that revision."""
+    from ext import hrsync
+    frozen = _json(unit.sop_revision_json, None)
+    if not frozen:
+        return None, None, False
+    snap = hrsync.snapshot_payload(hrsync.current_snapshot(db, unit.tenant_id))
+    revisions = [r for r in snap.get("sop_revisions") or [] if isinstance(r, dict)]
+    same = next((r for r in revisions if str(r.get("id")) == str(frozen.get("id"))), None)
+    current = same or next((r for r in revisions if r.get("sop_code") == frozen.get("code")), None)
+    return frozen, current, bool(same)
+
+
+def sop_checks(db: Session, unit: ReturnUnit) -> list[str]:
+    """The check items of the unit's SOP revision (the tick boxes on the PDA); [] when none or no revision."""
+    _, rev, _ = _sop_revision(db, unit)
+    steps = (rev or {}).get("steps") or []
+    return [str(c) for s in steps if isinstance(s, dict) for c in (s.get("checks") or []) if str(c).strip()]
 
 
 @router.post("/return-units/{unit_id}/disposition")
@@ -975,20 +1153,24 @@ def disposition_unit(unit_id: str, body: DispositionIn, user: User = Depends(req
     approver; repair queues the unit for a module-swap repair (awaiting_repair). Mode A: everything except restock /
     repack_relabel is booked on hold in quarantine now."""
     unit = _unit(db, user, unit_id, lock=True)
-    changeable = unit.status == "dispositioned" and unit.disposition_status in ("proposed", "rejected")
+    cont = _standard(db, unit)
+    _battery_stop_guard(unit)
+    changeable = unit.status == "dispositioned" and (unit.disposition_status in ("proposed", "rejected") or _blocked_decision(unit, cont))
     if unit.status != "graded" and not changeable:
         bad(409, f"{unit.unit_no} 是「{STATUS_LABELS.get(unit.status, unit.status)}」：先分级再定处置；在审批或已批准的处置不能改")
     gate_step(db, user, unit, "grade")
-    cont = _standard(db, unit)
     d = body.disposition
     _check_disposition(unit, cont, d)
     if d == "destroy" and len(body.reason.strip()) < 5:
         bad(422, "销毁必须写原因（至少 5 个字），再由客户审批")
+    checks = sop_checks(db, unit)
+    if checks and not body.sop_checks_confirmed:
+        bad(409, f"SOP 检查项还没确认：这件的 SOP 有 {len(checks)} 项检查（{'；'.join(checks[:5])}），逐项检查后勾选确认再定处置")
+    data_note = _data_note(unit, cont, d)
     approval = G.needs_approval(cont, d)
     unit.disposition, unit.disposition_reason = d, body.reason.strip()
-    unit.approver_name = unit.approval_reason = unit.waste_decision = unit.approved_by = ""
-    unit.approved_at = None
-    unit.dispositioned_by, unit.dispositioned_at = user.employee_no or "", utcnow()
+    _reset_approval(unit)
+    unit.dispositioned_by, unit.dispositioned_at, unit.dispositioned_by_id = user.employee_no or "", utcnow(), user.id
     if d == "repair":
         unit.status, unit.disposition_status = "awaiting_repair", "proposed"
     else:
@@ -1000,28 +1182,31 @@ def disposition_unit(unit_id: str, body: DispositionIn, user: User = Depends(req
         _book_hold(db, user, unit, _hold_reason(unit) if d != "repair" else f"待维修（只换模块）· {unit.unit_no}")
     from ext.openapi import emit
     if approval:
-        raise_exception(db, user.tenant_id, "return_approval",
-                        f"{unit.unit_no}（{unit.sku}，等级 {unit.grade or '—'}）建议「{G.DISPOSITIONS[d]}」，等客户审批"
-                        + (f"：原因 {unit.disposition_reason}" if unit.disposition_reason else ""),
-                        dedupe_key=f"ret-approval:{unit.id}", ref_type="return_unit", ref_id=unit.id, ref_no=unit.unit_no,
-                        client_code=unit.client_code, needs_client=bool(unit.client_code))
+        _ask_approval(db, user, unit, f"{unit.unit_no}（{unit.sku}，等级 {unit.grade or '—'}）建议「{G.DISPOSITIONS[d]}」，等客户审批"
+                      + (f"：原因 {unit.disposition_reason}" if unit.disposition_reason else ""))
         emit(db, user.tenant_id, unit.client_code, "return.destroy_approval_needed",
              {"unit_no": unit.unit_no, "return_no": _parent_no(db, unit), "sku": unit.sku, "grade": unit.grade, "disposition": d,
               "reason": unit.disposition_reason})
     emit(db, user.tenant_id, unit.client_code, "return.unit_dispositioned",
          {"unit_no": unit.unit_no, "return_no": _parent_no(db, unit), "sku": unit.sku, "grade": unit.grade, "disposition": d,
           "disposition_status": unit.disposition_status})
+    sop = _json(unit.sop_revision_json, None) or {}
     _event(db, user, unit, "disposition", f"处置：{G.DISPOSITIONS[d]}（{DISPOSITION_STATUS_LABELS[unit.disposition_status]}）"
            + (f"；原因：{unit.disposition_reason}" if unit.disposition_reason else "")
-           + ("；只换模块，不做元件级维修和电子故障诊断，进维修队列" if d == "repair" else "") + (f"。{body.notes}" if body.notes else ""))
+           + (f"；{_hold_reason(unit)}，库存冻结，正常出库不拣" if d == "b_stock" else "")
+           + ("；只换模块，不做元件级维修和电子故障诊断，进维修队列" if d == "repair" else "")
+           + (f"；SOP 检查项已逐项确认（{sop.get('code', '')} 第 {sop.get('no', '')} 版，{len(checks)} 项）" if checks else "")
+           + (f"；{data_note}" if data_note else "") + (f"。{body.notes}" if body.notes else ""))
     db.commit()
-    return _done_response(db, unit, user, approval_required=approval)
+    return _done_response(db, unit, user, approval_required=approval, warning=data_note)
 
 
 class ApproveIn(BaseModel):
     approver_name: str = Field(min_length=2, max_length=160)
     reason: str = Field(min_length=5, max_length=500)
     waste_decision: str
+    approval_ref: str = Field(default="", max_length=160)  # the client's written approval (mail / letter id): required for admins
+    espr_exemption: str = Field(default="", max_length=40)  # grading.ESPR_EXEMPTIONS: required to destroy apparel / footwear judged a product
 
     @field_validator("waste_decision")
     @classmethod
@@ -1036,6 +1221,28 @@ class RejectIn(BaseModel):
     approver_name: str = Field(default="", max_length=160)
 
 
+def _norm_name(text: str) -> str:
+    return " ".join((text or "").split()).casefold()
+
+
+def _internal_name(db: Session, tenant_id: str, name: str) -> bool:
+    """The name is one of our own WMS accounts (user name or display name of an admin / worker account)."""
+    key = _norm_name(name)
+    if not key:
+        return False
+    rows = db.execute(select(User.username, User.display_name).where(User.tenant_id == tenant_id, User.role != "client")).all()
+    return any(key in (_norm_name(u), _norm_name(n)) for u, n in rows)
+
+
+def _disposition_setter(db: Session, unit: ReturnUnit) -> str:
+    """The account that set the current disposition (rows from before dispositioned_by_id: the latest decision event)."""
+    if unit.dispositioned_by_id:
+        return unit.dispositioned_by_id
+    ev = db.scalar(select(ReturnUnitEvent).where(ReturnUnitEvent.unit_id == unit.id, ReturnUnitEvent.step.in_(("disposition", "battery")))
+                   .order_by(ReturnUnitEvent.created_at.desc(), ReturnUnitEvent.id.desc()).limit(1))
+    return ev.actor_id if ev is not None else ""
+
+
 def _close_approval(db: Session, user: User, unit: ReturnUnit, resolution: str) -> None:
     row = db.scalar(select(WmsException).where(WmsException.tenant_id == user.tenant_id, WmsException.dedupe_key == f"ret-approval:{unit.id}"))
     if row is not None and row.status == "open":
@@ -1045,24 +1252,42 @@ def _close_approval(db: Session, user: User, unit: ReturnUnit, resolution: str) 
 @router.post("/return-units/{unit_id}/approve")
 def approve_unit(unit_id: str, body: ApproveIn, user: User = Depends(require_roles("admin", "client")), db: Session = Depends(db_session)):
     """The client's approval of destroy / parts_harvest / … (a client account of that client, or an admin recording the
-    client's written approval). Never automatic. approver_name = the client's person, not our staff."""
+    client's written approval with its reference). Never automatic. approver_name = the client's person, never one of our
+    accounts; the account that set the disposition cannot approve it (four eyes; a client account approves its own)."""
     unit = _unit(db, user, unit_id, lock=True)
     if unit.disposition_status != "awaiting_approval":
         bad(409, f"{unit.unit_no} 没有在等审批（{DISPOSITION_STATUS_LABELS.get(unit.disposition_status, '未定处置')}）")
+    ref, name, exemption = body.approval_ref.strip(), body.approver_name.strip(), body.espr_exemption.strip()
+    if user.role != "client" and len(ref) < 3:
+        bad(422, "管理员代录客户的批准要填书面批准编号（approval_ref：客户邮件 / 信函的编号，至少 3 个字）：没有客户的书面批准不能代录")
+    if _internal_name(db, user.tenant_id, name):
+        bad(422, f"审批人「{name}」是我方 WMS 账号的名字：审批人要写客户方批准的人（姓名，最好加公司）")
+    if user.role != "client" and user.id == _disposition_setter(db, unit):
+        bad(409, "四眼原则：定这个处置的账号不能自己批准。请另一位管理员按客户的书面批准代录，或由客户账号批准")
     if body.waste_decision == "waste" and unit.disposition in ("donation", "liquidation", "rtv"):
         bad(409, f"判定为废物的不能{G.DISPOSITIONS[unit.disposition]}：请先改处置为回收或销毁")
-    unit.disposition_status, unit.approver_name, unit.approval_reason = "approved", body.approver_name.strip(), body.reason.strip()
+    if exemption and exemption not in G.ESPR_EXEMPTIONS:
+        bad(422, "ESPR 例外依据不认识：只能是 " + "、".join(f"{k}（{v}）" for k, v in G.ESPR_EXEMPTIONS.items()))
+    espr = _espr_problem(unit, body.waste_decision, exemption)
+    if espr:
+        bad(409, espr)
+    unit.disposition_status, unit.approver_name, unit.approval_reason = "approved", name, body.reason.strip()
     unit.waste_decision, unit.approved_by, unit.approved_at = body.waste_decision, user.id, utcnow()
-    _close_approval(db, user, unit, f"客户 {unit.approver_name} 已批准：{unit.approval_reason}")
+    unit.approval_ref = ref
+    unit.espr_exemption = exemption if unit.disposition == "destroy" else ""
+    _close_approval(db, user, unit, f"客户 {unit.approver_name} 已批准：{unit.approval_reason}" + (f"（书面批准 {ref}）" if ref else ""))
     warn = ""
     if unit.disposition == "destroy" and body.waste_decision == "product":
-        warn = "判定为产品仍销毁：请确认符合 KrWG § 23 和 ESPR（服装、鞋类未售出产品禁止销毁）"
+        warn = ("判定为产品仍销毁：请确认符合 KrWG § 23（产品责任）；服装、鞋类：大型企业受 ESPR 销毁禁令约束（例外要写明依据），请先核对"
+                + (f"。已记例外依据：{G.ESPR_EXEMPTIONS[unit.espr_exemption]}" if unit.espr_exemption else ""))
     from ext.openapi import emit
     emit(db, user.tenant_id, unit.client_code, "return.unit_dispositioned",
          {"unit_no": unit.unit_no, "return_no": _parent_no(db, unit), "sku": unit.sku, "grade": unit.grade, "disposition": unit.disposition,
           "disposition_status": "approved", "waste_decision": unit.waste_decision})
     _event(db, user, unit, "approve", f"客户审批人 {unit.approver_name} 批准「{G.DISPOSITIONS[unit.disposition]}」；原因：{unit.approval_reason}；"
-           f"判定：{'产品' if unit.waste_decision == 'product' else '废物'}" + (f"。{warn}" if warn else ""))
+           f"判定：{'产品' if unit.waste_decision == 'product' else '废物'}"
+           + (f"；书面批准 {ref}（管理员代录）" if user.role != "client" else "；客户账号批准")
+           + (f"；ESPR 例外依据：{G.ESPR_EXEMPTIONS[unit.espr_exemption]}" if unit.espr_exemption else "") + (f"。{warn}" if warn else ""))
     db.commit()
     return _done_response(db, unit, user, warning=warn)
 
@@ -1197,20 +1422,21 @@ def handle_battery(unit_id: str, body: BatteryIn, user: User = Depends(require_r
         text = f"锂电判定：电池没问题（{G.BATTERY_STATES[unit.battery_state]}），回到「{STATUS_LABELS.get(unit.status, unit.status)}」"
     else:
         approval = G.needs_approval(cont, body.disposition)
+        data_note = _data_note(unit, cont, body.disposition)
         unit.disposition, unit.disposition_reason = body.disposition, body.reason.strip()
+        _reset_approval(unit)  # an approval of the disposition before the battery stop does not carry over
         unit.disposition_status = "awaiting_approval" if approval else "proposed"
         unit.status, unit.dispositioned_by, unit.dispositioned_at = "dispositioned", user.employee_no or "", utcnow()
+        unit.dispositioned_by_id = user.id
         if approval:
-            raise_exception(db, user.tenant_id, "return_approval",
-                            f"{unit.unit_no}（锂电隔离件）建议「{G.DISPOSITIONS[body.disposition]}」，等客户审批"
-                            + (f"：原因 {unit.disposition_reason}" if unit.disposition_reason else ""),
-                            dedupe_key=f"ret-approval:{unit.id}", ref_type="return_unit", ref_id=unit.id, ref_no=unit.unit_no,
-                            client_code=unit.client_code, needs_client=bool(unit.client_code))
+            _ask_approval(db, user, unit, f"{unit.unit_no}（锂电隔离件）建议「{G.DISPOSITIONS[body.disposition]}」，等客户审批"
+                          + (f"：原因 {unit.disposition_reason}" if unit.disposition_reason else ""))
             from ext.openapi import emit
             emit(db, user.tenant_id, unit.client_code, "return.destroy_approval_needed",
                  {"unit_no": unit.unit_no, "return_no": _parent_no(db, unit), "sku": unit.sku, "grade": unit.grade,
                   "disposition": body.disposition, "reason": unit.disposition_reason})
-        text = f"锂电判定：已按危险品包装，处置「{G.DISPOSITIONS[body.disposition]}」（{DISPOSITION_STATUS_LABELS[unit.disposition_status]}）"
+        text = (f"锂电判定：已按危险品包装，处置「{G.DISPOSITIONS[body.disposition]}」（{DISPOSITION_STATUS_LABELS[unit.disposition_status]}）"
+                + (f"；{data_note}" if data_note else ""))
     if stop is not None and stop.status == "open":
         stop.status, stop.resolution, stop.resolved_by, stop.resolved_at = "resolved", text[:2000], user.id, utcnow()
     _done(db, user, unit, "battery")
@@ -1244,10 +1470,15 @@ def release_unit(unit_id: str, body: ReleaseUnitIn, user: User = Depends(require
         bad(409, "翻新件不直接放行：清洁 / 外观处理后重新分级，再定处置")
     gate_step(db, user, unit, "destroy" if d == "destroy" else "release")
     cont = _standard(db, unit)
-    if d in G.SELLABLE_DISPOSITIONS and _locked(unit):
-        bad(409, f"设备有{G.LOCK_STATES[unit.lock_state]}，不能当可售品放行")
-    if d in DATA_BLOCKED and unit.data_state == "pending_wipe":
-        bad(409, "设备里可能还有个人数据（待擦除）：先擦除并录入证书号，再放行")
+    # the same rules as when the disposition was set (UWG new goods, lock, device contents), checked again at release:
+    # a disposition decided before a rule applied, or before a later finding, never leaves on the old decision
+    status, problem = _disposition_problem(unit, cont, d, battery=unit.battery_state in G.BATTERY_STOP)
+    if status:
+        bad(409, f"{problem}（放行前复核；请重新定处置）")
+    espr = _espr_problem(unit, unit.waste_decision, unit.espr_exemption)
+    if espr:
+        bad(409, espr)
+    data_note = _data_note(unit, cont, d)
     processes = _json(unit.processes_json, {})
     if d == "repack_relabel" and not ({"relabel", "repack"} & set(processes)):
         bad(409, "换标重包：先做换标或重新包装（工序），再放行")
@@ -1272,10 +1503,12 @@ def release_unit(unit_id: str, body: ReleaseUnitIn, user: User = Depends(require
          {"unit_no": unit.unit_no, "return_no": _parent_no(db, unit), "sku": unit.sku, "grade": unit.grade, "disposition": d,
           "disposition_status": "done"})
     _event(db, user, unit, "release", f"放行：{G.DISPOSITIONS[d]}已执行" + (f"；交接单号 {unit.handover_ref}" if unit.handover_ref else "")
-           + ("；可售库存 + 上架任务" if unit.stock_state == "available" else "；留在隔离位等客户指示" if unit.stock_state in ("hold", "damaged") else "")
-           + (f"。{body.notes}" if body.notes else ""), photos)
+           + ("；可售库存 + 上架任务" if unit.stock_state == "available" else
+              f"；{_hold_reason(unit)}，库存冻结，正常出库不拣" if d == "b_stock" and unit.stock_state == "hold" else
+              "；留在隔离位等客户指示" if unit.stock_state in ("hold", "damaged") else "")
+           + (f"；{data_note}" if data_note else "") + (f"。{body.notes}" if body.notes else ""), photos)
     db.commit()
-    return _done_response(db, unit, user)
+    return _done_response(db, unit, user, warning=data_note)
 
 
 class CancelUnitIn(BaseModel):
@@ -1381,7 +1614,8 @@ EXPORT_COLUMNS = [("unit_no", "单件号"), ("parent_no", "退货单号 / 工单
                   ("data_certificate_ref", "擦除证书号"), ("grade", "等级"), ("grade_label", "等级名称"),
                   ("grade_standard_version", "等级标准版本"), ("channel_label", "渠道"), ("disposition", "处置"),
                   ("disposition_status", "处置状态"), ("approver_name", "客户审批人"), ("waste_decision", "产品或废物"),
-                  ("approved_at", "审批时间"), ("handover_ref", "交接单号"), ("warranty_repair", "保修期内维修"),
+                  ("approved_at", "审批时间"), ("approval_ref", "书面批准编号"), ("espr_exemption", "ESPR 例外依据"),
+                  ("handover_ref", "交接单号"), ("warranty_repair", "保修期内维修"),
                   ("return_to_consumer_date", "还给消费者日期"), ("status", "状态"), ("created_at", "登记时间"),
                   ("inspected_at", "初检时间"), ("graded_at", "分级时间"), ("released_at", "放行时间"), ("sop", "SOP 修订"),
                   ("photo_count", "照片 / 视频数")]
@@ -1412,6 +1646,7 @@ def export_units(return_id: str = "", task_id: str = "", work_order_id: str = ""
                   "disposition": G.DISPOSITIONS.get(u.disposition, u.disposition),
                   "disposition_status": DISPOSITION_STATUS_LABELS.get(u.disposition_status, u.disposition_status),
                   "waste_decision": {"product": "产品", "waste": "废物"}.get(u.waste_decision, ""), "status": STATUS_LABELS.get(u.status, u.status),
+                  "espr_exemption": G.ESPR_EXEMPTIONS.get(u.espr_exemption, u.espr_exemption),
                   "accessories_complete": "" if u.accessories_complete is None else ("是" if u.accessories_complete else "否"),
                   "warranty_repair": "是" if u.warranty_repair else "否"}
         writer.writerow([main.csv_safe_cell("" if values.get(k) is None else values.get(k)) for k, _ in EXPORT_COLUMNS])
@@ -1436,9 +1671,11 @@ def unit_requirements(unit_id: str, user: User = Depends(require_roles("admin", 
                                       reason=unit.return_reason)
     gdef = G.grade_def(cont, unit.grade) if unit.grade else None
     allowed = (gdef or {}).get("allowed_dispositions") or []
-    if unit.status == "battery_quarantine":
+    battery = unit.status == "battery_quarantine"
+    if battery:
         allowed = list(BATTERY_DISPOSITIONS)
     standard = db.get(GradeStandard, unit.grade_standard_id) if unit.grade_standard_id else None
+    checks = sop_checks(db, unit)
     return {"unit_no": unit.unit_no, "status": unit.status, "status_label": STATUS_LABELS.get(unit.status, unit.status),
             "standard": {"id": unit.grade_standard_id, "version": unit.grade_standard_version, "name": standard.name if standard else ""},
             "photos": {"inspect": items(_inspect_set(cont, unit)), "test": items(G.required(cont, "test")),
@@ -1448,9 +1685,15 @@ def unit_requirements(unit_id: str, user: User = Depends(require_roles("admin", 
             "test_required": need, "test_reason": why,
             "video_required": G.video_required(cont, use_state=unit.use_state, value_minor=unit.declared_value_minor),
             "grades": [{"code": g["code"], "name": g["name"], "sellable": g.get("sellable", False)} for g in cont["grades"]],
-            "allowed_dispositions": [{"code": d, "label": G.DISPOSITIONS.get(d, d), "approval": G.needs_approval(cont, d)} for d in allowed],
-            "default_disposition": (gdef or {}).get("default_disposition", ""),
-            "handover_required": list(G.LEAVING_DISPOSITIONS), "channel": G.channel_for(cont, unit.use_state) if unit.use_state else {}}
+            "allowed_dispositions": [{"code": d, "label": G.DISPOSITIONS.get(d, d), "approval": G.needs_approval(cont, d),
+                                      "blocked": _disposition_problem(unit, cont, d, battery=battery)[1] if (gdef or battery) else ""}
+                                     for d in allowed],
+            "default_disposition": G.default_disposition(cont, gdef, unit.use_state) if gdef else "",
+            "handover_required": list(G.LEAVING_DISPOSITIONS), "channel": G.channel_for(cont, unit.use_state) if unit.use_state else {},
+            "data_required": G.has_storage(cont, unit.category, unit.imei), "data_problem": _data_problem(unit, cont),
+            "lock_check_required": G.lock_check_needed(cont, unit.category, unit.imei, unit.use_state),
+            "sop_checks": checks, "sop_checks_required": bool(checks),
+            "espr_category": unit.category in G.ESPR_CATEGORIES}
 
 
 @router.get("/return-units/{unit_id}/sop")
@@ -1458,15 +1701,10 @@ def unit_sop(unit_id: str, user: User = Depends(require_roles("admin", "worker")
     """The SOP steps for this unit (contract C2): the revision frozen on the unit, with its steps when HR's snapshot holds it
     (snapshot key sop_revisions = the current published revision of every bound SOP). When HR has published a newer
     revision since, its steps are shown with a note; an older HR that sends no steps gives revision None."""
-    from ext import hrsync
     unit = _unit(db, user, unit_id)
-    frozen = _json(unit.sop_revision_json, None)
-    snap = hrsync.snapshot_payload(hrsync.current_snapshot(db, user.tenant_id))
-    revisions = [r for r in snap.get("sop_revisions") or [] if isinstance(r, dict)]
+    frozen, current, same = _sop_revision(db, unit)
     if not frozen:
         return {"frozen": None, "revision": None, "same_revision": None, "note": "这件没有冻结 SOP 修订（工单或任务上没有）"}
-    same = next((r for r in revisions if str(r.get("id")) == str(frozen.get("id"))), None)
-    current = same or next((r for r in revisions if r.get("sop_code") == frozen.get("code")), None)
     note = "" if same else (f"这件按 {frozen.get('code')} 第 {frozen.get('no')} 版做；HR 现在发布的是第 {current.get('revision_no')} 版，"
                             "下面是新版的步骤，和工单上的版本不一样时问组长" if current else "HR 还没有下发这个 SOP 的步骤，请看纸面 SOP 或问组长")
     return {"frozen": frozen, "revision": current, "same_revision": bool(same), "note": note}

@@ -154,9 +154,12 @@ class CostModelTests(unittest.TestCase):
         labor = self.row(out, "REP_LABOR")
         self.assertEqual((labor["unit_cost"], labor["minimum_price"], labor["minimum_price_per_hour"], labor["compare_per"]),
                          (6.61, 8.82, 35.24, "hour"))
-        # EFK: 19,50 × 1,23 ÷ 0,85 + 4 = 32,2176… → 32,22; REP_SAFETY 10 min: 5,37 → 5,38 → 7,1733 → 7,18
+        # EFK: 19,50 × 1,23 ÷ 0,85 + 4 = 32,2176… → 32,22; REP_SAFETY 10 min: 10 × 32,22 ÷ 60 = 5,37 exactly (dividing
+        # first, 10 ÷ 60 = 0,1666… × 32,22 = 5,37000…1, was rounded up to 5,38); 5,37 ÷ 0,75 = 7,16 exactly (not 7,18)
         safety = self.row(out, "REP_SAFETY")
-        self.assertEqual((safety["loaded_hourly"], safety["unit_cost"], safety["minimum_price"]), (32.22, 5.38, 7.18))
+        self.assertEqual((safety["loaded_hourly"], safety["unit_cost"], safety["minimum_price"]), (32.22, 5.37, 7.16))
+        self.assertEqual(safety["text"]["minimum_price"], "7,16 €")
+        self.assertIn("10 分钟 × 32,22 € ÷ 60", safety["formula"])
         # German number format in the texts and the formula
         self.assertEqual(ins["text"]["minimum_price"], "1,62 €")
         self.assertIn("13,90 €", ins["formula"])
@@ -165,6 +168,31 @@ class CostModelTests(unittest.TestCase):
                          ("1.234,50 €", "1.234.567,89 €", "15,5 %"))
         self.assertEqual(cm.ceil_cent(Decimal("1.2001")), Decimal("1.21"))
         self.assertEqual(cm.ceil_cent(Decimal("1.20")), Decimal("1.20"))
+
+    def test_multiplication_comes_before_the_division_everywhere(self):
+        # a 40-minute EFK step: 40 × 32,22 ÷ 60 = 21,48 exactly; 21,48 ÷ 0,75 = 28,64 exactly
+        efk = self.level(self.calc(), "EFK")
+        self.assertEqual(efk["loaded_hourly"], 32.22)
+        later = TODAY + timedelta(days=1)
+        router.create_standard(router.StandardIn(operation_code="REP_SAFETY", effective_from=later, minutes=40, level="EFK"),
+                               user=self.users["fin"], db=self.db)
+        # a 10-minute L1 step: 10 × 24,12 ÷ 60 = 4,02 exactly → 5,36 (dividing first gave 4,03 → 5,38)
+        router.create_standard(router.StandardIn(operation_code="CLEAN", effective_from=later, minutes=10, level="L1"),
+                               user=self.users["fin"], db=self.db)
+        out = self.calc(later)
+        self.assertEqual((self.row(out, "REP_SAFETY")["unit_cost"], self.row(out, "REP_SAFETY")["minimum_price"]), (21.48, 28.64))
+        self.assertEqual((self.row(out, "CLEAN")["unit_cost"], self.row(out, "CLEAN")["minimum_price"]), (4.02, 5.36))
+        # the same step through the service with Decimal inputs: no quotient is rounded before the product
+        std = OperationCostStandard(operation_code="X", basis="unit", minutes=Decimal("40"), level="EFK", materials=Decimal("0"))
+        lc = cm.LevelCost("EFK", Decimal("19.50"), Decimal("19.50"), Decimal("0"), Decimal("32.22"), None, "")
+        cost = cm.code_cost(std, lc, Decimal("0.25"))
+        self.assertEqual((cost["unit_cost"], cost["minimum_price"]), (Decimal("21.48"), Decimal("28.64")))
+        for minutes in ("0.5", "1.5", "2", "3", "6", "7", "10", "12", "13", "20", "40", "45"):
+            exact = Decimal(minutes) * Decimal("32.22") / 60
+            got = cm.code_cost(OperationCostStandard(operation_code="X", basis="unit", minutes=Decimal(minutes), level="EFK",
+                                                     materials=Decimal("0")), lc, Decimal("0.25"))["unit_cost"]
+            self.assertEqual(got, cm.ceil_cent(exact), minutes)
+            self.assertLess(got - exact, Decimal("0.01"), minutes)
 
     def test_materials_are_added_per_unit_and_per_hour(self):
         std = self.db.scalar(select(OperationCostStandard).where(OperationCostStandard.operation_code == "REPACK"))
@@ -311,6 +339,41 @@ class CostModelTests(unittest.TestCase):
         self.assertEqual(out["wage_warnings"], 2)
         # nothing in the check ever proposes a deduction
         self.assertNotIn("扣", " ".join(r["text"] for r in out["rows"]))
+
+    def test_a_package_wide_pay_rate_is_compared_with_the_highest_level_of_the_package(self):
+        from backend.models.wms_link import WmsInstance, WmsOrderMapping
+        pkg = self.package("WP-WIDE", self.cdw, "dienstvertrag")
+        self.rate(pkg, "customer_receivable", "piece", 2.0, "RET_INSPECT")       # L1 work
+        self.rate(pkg, "customer_receivable", "piece", 9.0, "REP_TEST")          # L2 work
+        wide = self.rate(pkg, "employee_payable", "hour", 15.00)                 # no code: the whole package
+        row = next(r for r in self.check(pkg)["rows"] if r["rate_id"] == wide.id)
+        # 15,00 € is above L1 (13,90 €, the only comparison before) but below the L2 the package's REP_TEST needs
+        self.assertEqual((row["status"], row["level"], row["level_codes"], row["level_wage"]),
+                         ("below_level_wage", "L2", ["REP_TEST"], 15.5))
+        self.assertIn("低于本工作包作业里最高的工资档 L2（REP_TEST）的工资假设 15,50 €", row["text"])
+        # a code the package is mapped to in a WMS counts too: REP_SAFETY is EFK work
+        inst = WmsInstance(name="CDW Essen", warehouse_code="W1", base_url="https://wms.example.com", tenant_slug="cdw",
+                           secret_cipher="x")
+        self.db.add(inst)
+        self.db.flush()
+        self.db.add(WmsOrderMapping(instance_id=inst.id, external_doc_type="repair", work_package_id=pkg.id,
+                                    operation_code="REP_SAFETY"))
+        self.db.commit()
+        row = next(r for r in self.check(pkg)["rows"] if r["rate_id"] == wide.id)
+        self.assertEqual((row["status"], row["level"], row["level_codes"], row["level_wage"]),
+                         ("below_level_wage", "EFK", ["REP_SAFETY"], 19.5))
+        self.assertIn("最高的工资档 EFK（REP_SAFETY）", row["text"])
+        # a code-specific rate keeps its own code's level
+        own = self.rate(pkg, "employee_payable", "hour", 15.00, "RET_INSPECT")
+        row = next(r for r in self.check(pkg)["rows"] if r["rate_id"] == own.id)
+        self.assertEqual((row["status"], row["level"], row["level_codes"]), ("ok", "L1", []))
+        # a package without any coded work: L1, and the text says it is only the lowest level
+        plain = self.package("WP-PLAIN", None)
+        r = self.rate(plain, "employee_payable", "hour", 14.00)
+        row = self.check(plain)["rows"][0]
+        self.assertEqual((row["rate_id"], row["status"], row["level"]), (r.id, "ok", "L1"))
+        self.assertIn("只能按最低档估算", row["text"])
+        self.assertNotIn("扣", row["text"])
 
     def test_an_upcoming_price_is_checked_with_the_minimum_wage_of_its_own_start_day(self):
         pkg = self.package("WP-2027", self.yb)

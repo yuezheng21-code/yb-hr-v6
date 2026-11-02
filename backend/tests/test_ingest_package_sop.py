@@ -54,7 +54,6 @@ class IngestPackageSopTests(unittest.TestCase):
                             enabled=True, scopes="ops:write"))
         db.commit()
         self.assertEqual(seed_operation_types(db), len(OPERATION_TYPES))
-        db.add(OperationType(code="RET_GRADE", name="退货分级", unit="件", is_active=True))
         db.commit()
         q.seed_catalogue(db)
         db.commit()
