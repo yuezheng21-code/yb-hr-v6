@@ -4,6 +4,8 @@
 请求带 ``employer_change: true`` 才按原来的做法让原合同在新合同开始前一天（D−1）结束，并生成换公司清单（员工档案的入职 /
 事项清单 employee_onboarding_tasks，类别 employer_change，HR 在「人事 › 入职清单」里逐项办完）。同一家公司的后续合同
 （定期转无限期、改工时）照旧。雇主按 contract_coverage 判断：合同写的雇主公司，合同没写时按员工档案上的公司。
+另一家公司的合同如果已经结束或已被修订（status ended / amended），确认换公司也不会去改它：新合同倒签进它覆盖的日期 → 409
+「先更正旧合同的结束日」（B2-P5），否则同一天会有两个雇主的合同。
 """
 from __future__ import annotations
 

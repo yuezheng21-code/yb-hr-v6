@@ -4,10 +4,10 @@ import unittest
 from datetime import date
 from unittest import mock
 
-from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
-from backend.models.domain import CustomerContract, WorkAssignment, WorkPackage
+from backend.models.domain import CustomerContract, CustomerWarehouseLink, WorkAssignment, WorkPackage
 from backend.models.employee import Employee
 from backend.models.personnel import EmployeeContract
 from backend.models.staff_change import StaffChangeRequest
@@ -158,20 +158,38 @@ class ClientContractAndPackageEdits(StaffingRulesFixture):
         self.db.rollback()
         self.assertEqual(self.db.get(WorkPackage, p.id).customer_contract_id, self.k["K-WV-YB"].id)
 
-    def test_moving_a_package_onto_the_site_of_an_aueg_placement_is_409(self):
-        # Rita: AÜG at W1 (Amazon) and, lent to Yuan Bo, Werkvertrag at W3 (TEMU). Moving the TEMU package to the shared site
-        # W1 would put an AÜG and a Werk placement at the same site on the same days (K2)
-        self.place(self.r_worker, "P-AUEG-W1")
+    def test_moving_a_package_to_the_client_of_an_aueg_placement_is_409(self):
+        # Rita: AÜG at W2 (Amazon) and, lent to Yuan Bo, Werkvertrag at W3 (TEMU). Moving the W3 package to Yuan Bo's Amazon
+        # Werkvertrag would overlap her AÜG placement with another placement at the same client (K2)
+        self.db.add(CustomerWarehouseLink(customer_id=self.amazon.id, warehouse_code="W3"))
+        self.db.commit()
+        self.place(self.r_worker, "P-AUEG-W2")
         self.lease(self.r_worker, self.r579, self.yb)
         w = self.place(self.r_worker, "P-WV-W3")
         p = self.p["P-WV-W3"]
-        d = self.refused(DL.update_work_package, p.id, self.package_body(p, warehouse_code="W1"), self.admin, self.db, status=409)
-        self.assertIn("overlap_aueg_same_site", {b["code"] for b in d["blockers"]})
+        d = self.refused(DL.update_work_package, p.id, self.package_body(p, customer_contract_id=self.k["K-WV-YB-AMZ"].id),
+                         self.admin, self.db, status=409)
+        self.assertIn("overlap_aueg_same_client", {b["code"] for b in d["blockers"]})
         self.assertIn(w["id"], d["assignment_ids"])
         self.db.rollback()
-        self.assertEqual(self.db.get(WorkPackage, p.id).warehouse_code, "W3")
+        self.assertEqual((self.db.get(WorkPackage, p.id).customer_id, self.db.get(WorkPackage, p.id).customer_contract_id),
+                         (self.temu.id, self.k["K-WV-YB"].id))
         # renaming it is fine
         DL.update_work_package(p.id, self.package_body(p, name="Outbound Essen"), self.admin, self.db)
+
+    def test_moving_a_package_to_another_site_under_placements_is_409_not_500(self):
+        # the placement keeps the package's site (on PostgreSQL a foreign key): never an unhandled database error
+        self.place(self.yb_worker, "P-WV-W3")
+        self.db.add(CustomerWarehouseLink(customer_id=self.temu.id, warehouse_code="W2"))
+        self.db.commit()
+        p = self.p["P-WV-W3"]
+        with mock.patch("backend.services.may_work.added_problems",
+                        side_effect=IntegrityError("UPDATE work_packages", {}, Exception("fk_work_assignment_package_warehouse"))):
+            d = self.refused(DL.update_work_package, p.id, self.package_body(p, warehouse_code="W2"), self.admin, self.db,
+                             status=409)
+        self.assertIn("驻场", d)
+        self.db.rollback()
+        self.assertEqual(self.db.get(WorkPackage, p.id).warehouse_code, "W3")
 
 
 class BackdatedContractOverAnEndedOne(StaffingRulesFixture):
@@ -244,6 +262,33 @@ class NoContractDays(StaffingRulesFixture):
             self.db.delete(c)
         self.db.commit()
         self.place(self.r_worker, "P-AUEG-W1", date(2026, 11, 9), None)
+
+    def test_a_renewal_that_closes_part_of_the_gap_is_not_refused(self):
+        # legacy: an open AÜG placement past the end of a fixed-term contract (30.11.); the renewal to 31.05.2027 leaves a
+        # gap from 01.06.2027 — days that had no contract before either, so the renewal goes through
+        self.fixed_term(self.r_worker, date(2026, 11, 30))
+        legacy = WorkAssignment(employee_id=self.r_worker.id, work_package_id=self.p["P-AUEG-W1"].id, warehouse_code="W1",
+                                effective_from=date(2026, 11, 9), status="planned")
+        self.db.add(legacy)
+        self.db.commit()
+        self.contract(self.r_worker, date(2026, 12, 1), self.r579, contract_type="befristet", end_date=date(2027, 5, 31))
+        rows = {r["assignment_id"]: r for r in ST.placement_violations(False, self.hr, self.db)["placements"]}
+        self.assertEqual([(c["code"], c["date"]) for c in rows[legacy.id]["reasons"]], [("no_contract_on_day", "2027-06-01")])
+        # a revision that ends the renewal earlier takes days that had a contract: 409
+        renewal = self.db.scalar(select(EmployeeContract).where(EmployeeContract.employee_id == self.r_worker.id,
+                                                                EmployeeContract.status == "active"))
+        d = self.refused(PR.amend_contract, renewal.id, PR.AmendIn(effective_date=date(2026, 12, 1), change_summary="kürzer",
+                                                                     end_date=date(2027, 2, 28)), self.admin, self.db, status=409)
+        self.assertEqual({b["code"] for b in d["blockers"]}, {"no_contract_on_day"})
+
+    def test_the_first_contract_of_a_legacy_person_is_recorded_and_the_gap_is_reported(self):
+        for c in self.db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == self.r_worker.id)).all():
+            self.db.delete(c)
+        self.db.commit()
+        a = self.place(self.r_worker, "P-AUEG-W1", date(2026, 10, 1), None)     # record fallback: Rental 579
+        self.contract(self.r_worker, date(2026, 11, 1), self.r579)
+        rows = {r["assignment_id"]: r for r in ST.placement_violations(False, self.hr, self.db)["placements"]}
+        self.assertEqual([(c["code"], c["date"]) for c in rows[a["id"]]["reasons"]], [("no_contract_on_day", "2026-10-01")])
 
     def test_a_revision_ending_the_contract_inside_an_open_placement_is_409(self):
         # the record says Rental 579 too: before B2-P6 the days after the end counted as employed by the record company

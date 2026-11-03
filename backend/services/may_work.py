@@ -52,6 +52,8 @@ class Blocker:
     day: Optional[date] = None
     assignment_id: Optional[int] = None
     extra: dict = field(default_factory=dict)
+    # no_contract_on_day: every run of days without a contract inside the placement, (first, last or None = open)
+    spans: list = field(default_factory=list, repr=False, compare=False)
 
     def key(self) -> tuple:
         return (self.assignment_id, self.code, self.day)
@@ -173,6 +175,27 @@ def _is_supplier_person(employee: Employee, employer_type: str = "our_company") 
     return employer_type == "subcontractor" or employee.source_type == "supplier" or employee.supplier_id is not None
 
 
+def _uncovered_spans(person: "_Person", start: date, end: Optional[date]) -> list[tuple[date, Optional[date]]]:
+    """The runs of days in [start, end] on which no contract of the person is in force (any person: for one without any
+    contract on file that is the whole range), each (first day, last day or None = open-ended)."""
+    pts = _points(start, end, person.boundaries())
+    out: list[list] = []
+    for i, d in enumerate(pts):
+        last = pts[i + 1] - timedelta(days=1) if i + 1 < len(pts) else end
+        if person.contract_on(d) is not None:
+            continue
+        if out and out[-1][1] is not None and out[-1][1] + timedelta(days=1) == d:
+            out[-1][1] = last
+        else:
+            out.append([d, last])
+    return [(s, e) for s, e in out]
+
+
+def _within(spans: list, cover: list) -> bool:
+    """Every run in ``spans`` lies inside one run of ``cover`` (both maximal runs of days without a contract)."""
+    return all(any(bs <= s and (be is None or (e is not None and e <= be)) for bs, be in cover) for s, e in spans)
+
+
 def _no_contract_text(person: "_Person", day: date) -> str:
     """「{日期} 起没有劳动合同：先签续约合同」, with the contract that ended before that day when there is one."""
     who = person.employee.name or person.employee.emp_no
@@ -229,6 +252,7 @@ def placement_blockers(db: Session, *, employee: Employee, package: WorkPackage,
             gap = next((d for d in pts if person.without_contract(d)), None)
             if gap is not None:
                 add("no_contract_on_day", _no_contract_text(person, gap), gap)
+                out[-1].spans = _uncovered_spans(person, start, end)
             for d in pts:
                 if person.without_contract(d):
                     continue   # reported once above; no employer to compare that day
@@ -260,6 +284,7 @@ def placement_blockers(db: Session, *, employee: Employee, package: WorkPackage,
     gap = next((d for d in pts if person.without_contract(d)), None)
     if gap is not None:
         add("no_contract_on_day", _no_contract_text(person, gap), gap)
+        out[-1].spans = _uncovered_spans(person, start, end)
     for d in pts:
         if person.without_contract(d):
             continue   # reported once above
@@ -327,10 +352,10 @@ def employee_problems(db: Session, employee_id: int) -> dict[tuple, Blocker]:
     one still decides who worked where, and which company bills, on its days), keyed (placement, rule, day): the 0.3 rules
     and the K2 overlaps (a package moved to another contract, client or site can create one, B2-P3)."""
     employee = db.get(Employee, employee_id)
+    out = Problems()
     if employee is None:
-        return {}
+        return out
     person = _Person(db, employee)
-    out: dict[tuple, Blocker] = {}
     for a, pkg in db.execute(select(WorkAssignment, WorkPackage)
                              .join(WorkPackage, WorkPackage.id == WorkAssignment.work_package_id)
                              .where(WorkAssignment.employee_id == employee_id, WorkAssignment.status.in_(COUNTED))
@@ -342,7 +367,18 @@ def employee_problems(db: Session, employee_id: int) -> dict[tuple, Blocker]:
         for b in found:
             b.extra.setdefault("package_no", pkg.package_no)
             out[b.key()] = b
+        out.uncovered[a.id] = _uncovered_spans(person, a.effective_from, a.effective_until)
     return out
+
+
+class Problems(dict):
+    """employee_problems: {(placement, rule, day): Blocker}, plus ``uncovered`` — per placement the runs of its days that
+    no contract covers (for a person without any contract on file: all of them), so that new_problems can tell a day
+    that lost its contract from one that never had one."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.uncovered: dict[int, list] = {}
 
 
 def people_on_packages(db: Session, package_ids: Iterable[int]) -> list[int]:
@@ -369,9 +405,21 @@ def new_problems(db: Session, employee_id: int, before: dict[tuple, Blocker]) ->
     """Violations a change (a contract, a revision, an AÜV, a client contract or work package) would add to the person's
     planned / active / completed placements:
     the ones that were not there before. A violation that existed already is in the report (violation_report) and does
-    not block an unrelated change. Call after the change is flushed, inside the savepoint that undoes it."""
+    not block an unrelated change. Call after the change is flushed, inside the savepoint that undoes it.
+    Days without a contract (no_contract_on_day) count as new only when a contract covered them before: a renewal that
+    closes part of a gap, or the first contract recorded for a legacy person, adds no such day (the placement stays in
+    the violation report)."""
     db.flush()
-    return [b for k, b in employee_problems(db, employee_id).items() if k not in before]
+    uncovered = getattr(before, "uncovered", {})
+    out = []
+    for k, b in employee_problems(db, employee_id).items():
+        if k in before:
+            continue
+        if b.code == "no_contract_on_day" and b.spans and b.assignment_id in uncovered \
+                and _within(b.spans, uncovered[b.assignment_id]):
+            continue
+        out.append(b)
+    return out
 
 
 def placements_detail(problems: list[Blocker], message: str) -> dict:

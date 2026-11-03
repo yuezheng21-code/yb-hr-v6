@@ -163,11 +163,16 @@ def _placements_unchanged(db: Session, package_ids, message: str) -> Iterator[No
         yield
         return
     before = may_work.problems_of(db, people)
-    with db.begin_nested():
-        yield
-        added = may_work.added_problems(db, before)
-        if added:
-            raise HTTPException(409, may_work.placements_detail(added, message))
+    try:
+        with db.begin_nested():
+            yield
+            added = may_work.added_problems(db, before)   # flushes the change first
+            if added:
+                raise HTTPException(409, may_work.placements_detail(added, message))
+    except IntegrityError as exc:
+        # e.g. PostgreSQL: a placement points at the package together with its site (fk_work_assignment_package_warehouse)
+        raise HTTPException(409, "这次修改和现有驻场或其他关联记录冲突（例如驻场还挂在这个工作包原来的现场上），没有保存："
+                                 "请先结束这些驻场，或者新建一个工作包") from exc
 
 
 def _commit(db: Session) -> None:
@@ -405,8 +410,10 @@ def update_contract(
         raise HTTPException(404, "Contract not found")
     _require_customer_access(db, user, contract.customer_id)
     # B2-P3: e.g. the signing company changed from Yuan Bo to CDW while Yuan Bo employees are placed on its packages
-    # (unlicensed leasing): checked like a contract of an employee (0.3)
-    package_ids = db.scalars(select(WorkPackage.id).where(WorkPackage.customer_contract_id == contract.id)).all()
+    # (unlicensed leasing): checked like a contract of an employee (0.3). Only the signing company matters to the rules
+    # here (customer and delivery model are locked while packages exist, above); other edits skip the check
+    package_ids = db.scalars(select(WorkPackage.id).where(WorkPackage.customer_contract_id == contract.id)).all() \
+        if body.entity_id != contract.entity_id else []
     with _placements_unchanged(db, package_ids, "这样改甲方合同会让下面的驻场违反派遣 / 雇主规则，请先结束或改派这些驻场，"
                                                 "或者另签一份甲方合同"):
         _apply_contract(db, user, contract, body)
@@ -524,9 +531,12 @@ def update_work_package(
     if package is None:
         raise HTTPException(404, "Work package not found")
     _require_warehouse_access(db, user, package.warehouse_code)
-    # B2-P3: a package moved to another client contract (another signing company), client or site under its placements
-    with _placements_unchanged(db, [package.id], "这样改工作包会让下面的驻场违反派遣 / 雇主规则或驻场重叠规则，"
-                                                 "请先结束或改派这些驻场"):
+    # B2-P3: a package moved to another client contract (another signing company), client or site under its placements;
+    # name, notes, prices and SLA targets change nothing for the rules and skip the check
+    moved = (body.customer_contract_id != package.customer_contract_id or body.delivery_model != package.delivery_model
+             or body.warehouse_code.strip().upper() != (package.warehouse_code or "").upper())
+    with _placements_unchanged(db, [package.id] if moved else [], "这样改工作包会让下面的驻场违反派遣 / 雇主规则或驻场重叠规则，"
+                                                                   "请先结束或改派这些驻场"):
         _apply_package(db, user, package, body)
     _audit(db, user, "delivery.package.update", "work_packages", package.id,
            f"package_no={body.package_no.strip().upper()}; status={body.status}")
