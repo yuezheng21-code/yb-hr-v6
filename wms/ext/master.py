@@ -332,11 +332,28 @@ def location_flags(code: str, body: LocationFlagsIn, user: User = Depends(requir
 
 # ── Users (账号管理) ───────────────────────────────────────────────────────────
 
+# source: where the account comes from — 'hr_roster' (HR's roster of who works here today, docs/HR与WMS仓库打通方案.md 4.1;
+# switched on / off by the roster, no password), 'hr_sso' (single sign-on from HR), 'local' (made here with a password).
+USER_SOURCE_LABELS = {"hr_roster": "HR 名单", "hr_sso": "HR 单点登录", "local": "本地账号"}
+DEACTIVATED_BY_LABELS = {"roster": "不在今天的 HR 名单里", "hr": "HR 已收回", "admin": "管理员停用"}
+HR_ROLE_LABELS = {"worker": "工人", "supervisor": "组长"}
+
+
+def user_source(u: User) -> str:
+    if (u.managed_by or "") == "hr_roster":
+        return "hr_roster"
+    return "hr_sso" if u.hr_user_id else "local"
+
+
 @router.get("/users")
 def list_users(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    """账号管理 (staff only: the client portal never lists accounts or workers' names)."""
     rows = db.scalars(select(User).where(User.tenant_id == user.tenant_id).order_by(User.role, User.username)).all()
     return [{"id": u.id, "username": u.username, "display_name": u.display_name, "role": u.role, "employee_no": u.employee_no,
-             "client_code": u.client_code, "active": u.active} for u in rows]
+             "client_code": u.client_code, "active": u.active, "source": user_source(u),
+             "source_label": USER_SOURCE_LABELS[user_source(u)], "hr_role": u.hr_role or "",
+             "hr_role_label": HR_ROLE_LABELS.get(u.hr_role or "", ""), "deactivated_by": "" if u.active else (u.deactivated_by or ""),
+             "deactivated_label": "" if u.active else DEACTIVATED_BY_LABELS.get(u.deactivated_by or "", "")} for u in rows]
 
 
 class UserActiveIn(BaseModel):
@@ -353,6 +370,10 @@ def set_user_active(user_id: str, body: UserActiveIn, user: User = Depends(requi
     if not body.active and row.role == "admin" and not db.scalar(select(User.id).where(
             User.tenant_id == user.tenant_id, User.role == "admin", User.active.is_(True), User.id != row.id).limit(1)):
         bad(409, "At least one active administrator is required")
+    if body.active and not row.active and (row.managed_by or "") == "hr_roster" and (row.deactivated_by or "") == "roster":
+        bad(409, "这个账号由 HR 人员名单管理，今天不在名单里：请在 HR 里安排驻场或改家仓，下一轮同步（约 1 分钟）会自动启用")
+    if row.active != body.active:
+        row.deactivated_by = "" if body.active else "admin"  # an admin's switch-off: neither the roster nor a sign-on undoes it
     row.active = body.active
     db.commit()
     return {"id": row.id, "active": row.active}

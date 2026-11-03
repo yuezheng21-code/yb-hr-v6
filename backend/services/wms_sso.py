@@ -95,8 +95,12 @@ def launch_url(db: Session, user: User, inst: WmsInstance, target: str) -> str:
     role, client_code = access_for(db, user, inst)
     if role is None:
         raise PermissionError("no access")
+    from backend.services.wms_downlink import sso_display_name
     employee = db.scalar(select(Employee).where(Employee.user_id == user.id))
-    token = _sign(inst, {"sub": str(user.id), "username": user.username, "name": user.display_name or user.username,
+    # phase 2 (docs/HR与WMS仓库打通方案.md 2.6): our staff get the same short name (or only the emp_no) as the roster, never
+    # the full name; a client account (OMS portal, no worker data) keeps its account name
+    name = (user.display_name or user.username) if role == "client" else sso_display_name(db, user, employee)
+    token = _sign(inst, {"sub": str(user.id), "username": user.username, "name": name,
                          "role": role, "employee_no": employee.emp_no if employee else "", "client_code": client_code or "",
                          "target": target})
     return f"{inst.base_url.rstrip('/')}/sso?t={token}"

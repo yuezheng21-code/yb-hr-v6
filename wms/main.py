@@ -126,6 +126,17 @@ class User(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     # set for accounts that come from the HR system by single sign-on (no own password)
     hr_user_id: Mapped[str] = mapped_column(String(40), default="", index=True)
+    # 阶段 2 人员名单 (docs/HR与WMS仓库打通方案.md 4.1, ext/hrsync.apply_roster): managed_by 'hr_roster' = created or adopted
+    # from HR's roster (key: warehouse + employee_no; password sign-in refused, HR is the way in); hr_role = the role on
+    # HR's roster (worker / supervisor — both are WMS workers for now); deactivated_by = who switched the account off:
+    # 'roster' (no longer on HR's fresh roster; only the roster switches it on again), 'hr' (revoked by HR), 'admin'.
+    managed_by: Mapped[str] = mapped_column(String(20), default="")
+    hr_role: Mapped[str] = mapped_column(String(20), default="")
+    deactivated_by: Mapped[str] = mapped_column(String(20), default="")
+
+
+ROSTER_MANAGED = "hr_roster"
+ROSTER_LOGIN_REFUSED = "这个账号由 HR 管理：请从 HR 进入"
 
 
 class SKU(Base):
@@ -1242,6 +1253,11 @@ async def outbox_loop():
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(engine)
     ensure_added_columns()
+    try:  # 6.3: deployment-wide HR_JOBS_URL / WMS_SSO_SECRET on a deployment with several warehouses (log + exception)
+        from ext.hrsync import warn_shared_env_on_startup
+        warn_shared_env_on_startup()
+    except Exception as exc:  # noqa: BLE001 - a warning never stops the start
+        print(f"WMS shared-deployment check failed: {type(exc).__name__}: {exc}")
     tasks = [asyncio.create_task(outbox_loop())]
     if os.getenv("WMS_DISABLE_MONITOR") != "1":
         import ext
@@ -1320,6 +1336,9 @@ def login(body: Inbound, db: Session = Depends(db_session)):
     if WMS_INSTANCE_SLUG and requested_slug != WMS_INSTANCE_SLUG:
         raise HTTPException(401, "This WMS instance is assigned to another warehouse")
     tenant = db.scalar(select(Tenant).where(Tenant.slug == requested_slug))
+    if tenant is not None and db.scalar(select(User.id).where(User.tenant_id == tenant.id, User.username == body.username,
+                                                               User.managed_by == ROSTER_MANAGED).limit(1)):
+        raise HTTPException(403, ROSTER_LOGIN_REFUSED)  # HR roster accounts (4.1) have no password of their own
     users = db.scalars(select(User).where(User.username == body.username, User.active.is_(True), User.tenant_id == (tenant.id if tenant else ""))).all()
     user = next((u for u in users if pwd.verify(body.password, u.password_hash)), None)
     if not user:
@@ -1983,7 +2002,11 @@ def list_tasks(status_filter: str = Query(default="", alias="status"),
     if status_filter:
         statement = statement.where(WorkTask.status == status_filter)
     rows = db.scalars(statement.order_by(WorkTask.priority.asc(), WorkTask.created_at.asc()).limit(500)).all()
-    return [task_dict(row) for row in rows]
+    if user.role == "client":
+        return [task_dict(row) for row in rows]
+    # 4.4 HR 派工 on the PDA: a task HR dispatched to named people is shown to them only, pinned on top (hr_dispatched)
+    from ext.hrsync import dispatch_view
+    return dispatch_view(db, user, rows)
 
 
 @app.post("/api/v1/tasks/{task_id}/transition")
@@ -2014,6 +2037,11 @@ def transition_task(task_id: str, body: TaskTransitionIn,
     if body.status in ("accepted", "in_progress") or (body.status == "completed" and user.role == "worker"):
         from ext.hrsync import gate_task  # P0-4 WMS 侧资质门禁: tasks of a work package only (403 + logged when refused)
         gate_task(db, user, task, body.status)
+    if user.role == "worker":  # 4.4: a task HR dispatched to named people is theirs only (also without a work package)
+        from ext.hrsync import dispatch_refusal
+        refusal = dispatch_refusal(db, user, task)
+        if refusal:
+            raise HTTPException(403, refusal)
     if user.role == "worker" and not task.assigned_employee_no and body.status in ("accepted", "in_progress", "completed"):
         task.assigned_employee_no = user.employee_no  # the worker who takes on or finishes an unassigned task is its assignee
     task.status = body.status

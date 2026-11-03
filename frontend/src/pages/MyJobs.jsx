@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Pause, Play, Plus, CheckCheck, Flag, ScanLine, IdCard, X } from 'lucide-react';
+import { Pause, Play, Plus, CheckCheck, Flag, ScanLine, IdCard, X, MonitorSmartphone } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
@@ -25,6 +25,23 @@ export default function MyJobs({ token }) {
 
   const load = useCallback(() => api('/api/v1/work-jobs/mine', { token }).then(setD).catch(e => toast(e.message, 'err')), [token]);
   useEffect(() => { load(); const t = setInterval(load, 20000); const s = setInterval(() => tick(x => x + 1), 30000); return () => { clearInterval(t); clearInterval(s); }; }, [load]);
+  // 仓库扫码作业 (GET /api/v1/wms-links/mine): the client-warehouse WMS this person may enter today. No card when there is none.
+  const [wms, setWms] = useState([]);
+  const [opening, setOpening] = useState(null);
+  useEffect(() => { api('/api/v1/wms-links/mine', { token }).then(rows => setWms(Array.isArray(rows) ? rows : [])).catch(() => setWms([])); }, [token]);
+  const openPda = async (site) => {
+    setOpening(site.instance_id);
+    try {
+      // the launch links are one-time and valid launch_expires_in (60) seconds: fetch fresh ones right before opening
+      const fresh = await api('/api/v1/wms-links/mine', { token });
+      setWms(fresh);
+      const row = fresh.find(x => x.instance_id === site.instance_id);
+      if (!row) { toast('今天不能再进这个仓的 WMS 了，请找驻仓经理', 'err'); return; }
+      if (!row.pda_launch_url) { toast('这个仓的 WMS 暂时连不上，请找驻仓经理', 'err'); return; }
+      window.location.assign(row.pda_launch_url);
+    } catch (e) { toast(e.message, 'err'); }
+    finally { setOpening(null); }
+  };
 
   const act = async (job, action, body) => {
     try {
@@ -43,9 +60,26 @@ export default function MyJobs({ token }) {
   if (!d) return <div className="tm">加载中…</div>;
   const active = d.jobs.find(j => j.id === d.active_job_id);
   const others = d.jobs.filter(j => j.id !== d.active_job_id);
+  // the warehouse clocked in at first, then today's sites, then the rest (a single grant)
+  const here = (d.on_site?.warehouse_code || '').toUpperCase();
+  const sites = [...wms].sort((a, b) => (b.warehouse_code === here) - (a.warehouse_code === here) || (b.here_today - a.here_today));
 
   return (
     <div className="myjobs">
+      {sites.length > 0 && (
+        <div className="mj-wms">
+          <div className="mj-k">仓库扫码作业</div>
+          {sites.map(site => (
+            <button key={site.instance_id} type="button" className={`mj-wms-go${site.here_today ? '' : ' other'}`} disabled={opening === site.instance_id} onClick={() => openPda(site)}>
+              <MonitorSmartphone size={24} />
+              <span><b>{site.warehouse_name || site.warehouse_code}</b>
+                <small>{[site.warehouse_code, site.warehouse_code === here ? '已在这里上班' : site.here_today ? '今天在这个仓' : '单独开通'].filter(Boolean).join(' · ')}</small></span>
+              <em>{opening === site.instance_id ? '正在打开…' : '进入 PDA'}</em>
+            </button>
+          ))}
+          <div className="mj-wms-note">点一下直接进这个仓的 PDA 扫码接任务、计件，用本系统账号，不用另外的密码。</div>
+        </div>
+      )}
       <div className={`mj-site${d.on_site ? ' on' : ''}`}>
         <div>
           <b>{d.on_site ? `已在 ${d.on_site.warehouse_code} 上班` : '还没有上班打卡'}</b>

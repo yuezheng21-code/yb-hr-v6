@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { api } from './api.js';
 import { NAV_ITEMS } from '../router/index.jsx';
 import { hasPermission } from './permissions.js';
+import { getUser } from './auth.js';
 
 const NAV_PERMISSION = { employees: 'employees.read', org_chart: 'employees.read', hr_management: 'hr.roster.read', personnel_changes: 'changes.read', templates: 'personnel.read' };
 export const GROUP_COLORS = ['#2563eb', '#ea580c', '#7c3aed', '#059669', '#64748b', '#db2777', '#0891b2', '#ca8a04'];
@@ -61,7 +62,9 @@ export function useNavLayout(token) {
   const [layout, setLayout] = useState(cache?.layout ?? null);
   useEffect(() => {
     listeners.add(setLayout);
-    if (!cache && token) api('/api/v1/admin/nav-layout', { token }).then(d => publish(d.layout)).catch(() => {});
+    // a client account may only call the client dashboard API (backend CLIENT_ALLOWED_PREFIXES: this would be a 403
+    // on every page); it only ever sees its own entries, so the built-in layout is enough
+    if (!cache && token && getUser()?.role !== 'client') api('/api/v1/admin/nav-layout', { token }).then(d => publish(d.layout)).catch(() => {});
     return () => listeners.delete(setLayout);
   }, [token]);
   return layout;

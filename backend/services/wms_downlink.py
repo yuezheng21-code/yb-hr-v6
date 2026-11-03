@@ -21,10 +21,20 @@ Content (one warehouse, one business day):
                    checks: [str], evidence: [str]}], summary}. Steps come from the shenyisop-v1 structure of the revision
                    text; any other text gives steps [] and summary = its first 1500 characters as plain text. No
                    publisher, no files or images, no acknowledgements. A WMS that does not know the key ignores it.
+· roster         — (phase 2, contract R1; docs/HR与WMS仓库打通方案.md 4.1) who may work at the warehouse today, by the
+                   rule of the qualification snapshot (employee_site_codes: home + secondary warehouses + an active
+                   placement covering today), plus the team leaders whose site scope includes the warehouse (role
+                   supervisor): [{emp_no, display_name, hr_user_id, role}] sorted by emp_no. display_name follows the HR
+                   setting wms_roster_name_policy: short (default, 「Ahmed K.」) or emp_no. Nothing else about the person.
+· hr_jobs        — (phase 2, contract R2; 4.5) only for a warehouse in WMS mode labour or hub: the open jobs HR created
+                   there (never the ones this WMS pushed: source wms or external_ref wms:…): [{ref: hr:{job_no}, job_no,
+                   title, status, work_package_code, operation_code, emp_nos, due_at}]. No customer of the client.
 
-Data rule (wms/EU_CROSS_BORDER_OPERATING_MODEL.md, design 四): nothing personal beyond emp_no and skill levels, no SKUs,
-no prices. `version` is a SHA-256 over the content (not the generation time): unchanged data → same version, so the
-WMS sends If-None-Match and gets 304. The content includes the business day, so validity is re-evaluated daily."""
+Data rule (wms/EU_CROSS_BORDER_OPERATING_MODEL.md, design 四; docs/HR与WMS仓库打通方案.md 2.6): nothing personal beyond
+emp_no, skill levels and the roster's short display name (or only the emp_no, by the setting) and HR user id — never
+addresses, documents, pay or health —, no SKUs, no prices. `version` is a SHA-256 over the content (not the generation
+time): unchanged data → same version, so the WMS sends If-None-Match and gets 304. The content includes the business
+day, so validity is re-evaluated daily; a change of the roster or of the name setting changes the version."""
 from __future__ import annotations
 
 import hashlib
@@ -314,6 +324,139 @@ def _sop_revisions(db: Session, inst: WmsInstance, code: str, day: date, package
     return sorted(out, key=lambda r: (r["sop_code"], r["id"]))
 
 
+# ── people: the roster (phase 2, contract R1) ────────────────────────────────
+
+ROSTER_NAME_POLICY_KEY = "wms_roster_name_policy"      # SystemSetting key (JSON string), also in settings_store.DEFAULTS
+ROSTER_NAME_POLICIES = {"short": "名 + 姓的首字母（如「Ahmed K.」）", "emp_no": "只带工号"}
+ROSTER_NAME_POLICY_DEFAULT = "short"
+SHORT_NAME_CHARS = 40
+_CJK = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
+
+
+def roster_name_policy(db: Session) -> str:
+    """The HR setting wms_roster_name_policy, read from the database on every call (the WMS pulls every minute; a
+    process-local cache would let two HR workers send two different names). Anything unknown → short."""
+    from backend.models.system_setting import SystemSetting
+    row = db.get(SystemSetting, ROSTER_NAME_POLICY_KEY)
+    value = None
+    if row is not None and row.value:
+        try:
+            value = json.loads(row.value)
+        except (TypeError, ValueError):
+            value = row.value.strip()
+    return value if value in ROSTER_NAME_POLICIES else ROSTER_NAME_POLICY_DEFAULT
+
+
+def short_name(full_name: Optional[str]) -> str:
+    """First name + the first letter of the surname + '.': 「Ahmed Ali Khan」 → 「Ahmed K.」, 「Khan, Ahmed」 → 「Ahmed K.」,
+    「王小明」 → 「小明 王.」. A single name without a surname stays as it is (it is all HR has)."""
+    raw = " ".join(str(full_name or "").split())
+    if not raw:
+        return ""
+    if "," in raw:
+        surname, _, given = raw.partition(",")
+        first, last = (given.split() or [""])[0], (surname.split() or [""])[-1]
+    else:
+        parts = raw.split(" ")
+        if len(parts) > 1:
+            first, last = parts[0], parts[-1]
+        elif _CJK.match(raw) and len(raw) >= 2:
+            first, last = raw[1:], raw[0]          # Chinese order: surname first
+        else:
+            return raw[:SHORT_NAME_CHARS]
+    if not first:
+        return f"{last[:1].upper()}." if last else ""
+    return (f"{first} {last[:1].upper()}." if last else first)[:SHORT_NAME_CHARS]
+
+
+def roster_display_name(employee: Employee, policy: str) -> str:
+    """The name the WMS shows for this person (roster and single sign-on use the same one)."""
+    if policy == "emp_no":
+        return employee.emp_no
+    return short_name(employee.name) or employee.emp_no
+
+
+def sso_display_name(db: Session, user, employee: Optional[Employee]) -> str:
+    """The `name` HR signs into a WMS sign-on token (docs 2.6: by the same setting as the roster, so the WMS account's
+    name does not flip between the roster's and the full HR name). An account without an employee record: its short
+    display name, or its user name under the emp_no setting."""
+    policy = roster_name_policy(db)
+    if employee is not None:
+        return roster_display_name(employee, policy)
+    if policy == "emp_no":
+        return user.username
+    return short_name(user.display_name) or user.username
+
+
+def _roster(db: Session, code: str, emp_nos, policy: str) -> list[dict]:
+    """[{emp_no, display_name, hr_user_id, role}] sorted by emp_no: the people of the qualification snapshot (same rule)
+    as worker, and the team leaders whose site scope includes the warehouse (site_warehouse_codes, the rule of single
+    sign-on) as supervisor. hr_user_id only for an active HR account. Only active employee records."""
+    from backend.models.user import User
+    from backend.services.access import site_warehouse_codes
+    emp_nos = sorted({e for e in emp_nos if e})
+    workers = list(db.scalars(select(Employee).where(Employee.emp_no.in_(emp_nos), Employee.status == "active")).all()) if emp_nos else []
+    lead_ids = []
+    for lead in db.scalars(select(User).where(User.role == "team_leader", User.is_active.is_(True)).order_by(User.id)).all():
+        sites = site_warehouse_codes(db, lead)
+        if sites is None or code in {s.strip().upper() for s in sites}:
+            lead_ids.append(lead.id)
+    leads = list(db.scalars(select(Employee).where(Employee.user_id.in_(lead_ids), Employee.status == "active")).all()) if lead_ids else []
+    account_ids = {e.user_id for e in workers + leads if e.user_id}
+    active_accounts = set(db.scalars(select(User.id).where(User.id.in_(account_ids), User.is_active.is_(True))).all()) if account_ids else set()
+    entries: dict[str, dict] = {}
+    for employee, role in [(e, "worker") for e in workers] + [(e, "supervisor") for e in leads]:
+        entries[employee.emp_no] = {"emp_no": employee.emp_no, "display_name": roster_display_name(employee, policy),
+                                    "hr_user_id": employee.user_id if employee.user_id in active_accounts else None, "role": role}
+    return [entries[k] for k in sorted(entries)]
+
+
+# ── HR jobs → WMS tasks (phase 2, contract R2; only labour / hub) ───────────
+
+HR_JOB_MODES = ("labour", "hub")
+HR_REF_PREFIX = "hr:"
+
+
+def hr_job_ref(job_no: str) -> str:
+    return f"{HR_REF_PREFIX}{job_no}"
+
+
+def from_wms(job: WorkJob) -> bool:
+    """A job a WMS pushed (it already exists there): never sent back as an HR job."""
+    return job.source == "wms" or (job.external_ref or "").startswith("wms:")
+
+
+def warehouse_wms_mode(db: Session, code: str, inst: Optional[WmsInstance] = None) -> str:
+    """The warehouse's WMS mode (HR master data); an instance whose code has no HR warehouse: the mode last sent."""
+    from backend.models.warehouse import Warehouse
+    wh = db.scalar(select(Warehouse).where(func.upper(Warehouse.code) == (code or "").strip().upper()))
+    return ((wh.wms_mode if wh is not None else (inst.wms_mode if inst is not None else None)) or "none").strip().lower()
+
+
+def _hr_jobs(db: Session, inst: WmsInstance, code: str) -> list[dict]:
+    if warehouse_wms_mode(db, code, inst) not in HR_JOB_MODES:
+        return []
+    jobs = [j for j in db.scalars(select(WorkJob).where(
+        WorkJob.warehouse_code == code, WorkJob.status.in_(OPEN_JOB_STATUSES), WorkJob.source != "wms",
+        or_(WorkJob.external_ref.is_(None), ~WorkJob.external_ref.like("wms:%"))).order_by(WorkJob.job_no).limit(MAX_DISPATCH_JOBS)).all()
+        if not from_wms(j)]
+    if not jobs:
+        return []
+    members: dict[int, set[str]] = {}
+    for job_id, emp_no in db.execute(select(WorkJobMember.job_id, Employee.emp_no).join(Employee, Employee.id == WorkJobMember.employee_id)
+                                     .where(WorkJobMember.job_id.in_([j.id for j in jobs]))).all():
+        if emp_no:
+            members.setdefault(job_id, set()).add(emp_no)
+    packages = {p.id: p.package_no for p in db.scalars(select(WorkPackage).where(
+        WorkPackage.id.in_({j.work_package_id for j in jobs if j.work_package_id} or {-1}))).all()}
+    operations = {o.id: o.code for o in db.scalars(select(OperationType).where(
+        OperationType.id.in_({j.operation_type_id for j in jobs if j.operation_type_id} or {-1}))).all()}
+    return [{"ref": hr_job_ref(j.job_no), "job_no": j.job_no, "title": j.title, "status": j.status,
+             "work_package_code": packages.get(j.work_package_id), "operation_code": operations.get(j.operation_type_id),
+             "emp_nos": sorted(members.get(j.id, set())), "due_at": j.due_at.isoformat() + "Z" if j.due_at else None}
+            for j in jobs]
+
+
 # ── the snapshot ─────────────────────────────────────────────────────────────
 
 def snapshot_version(content: dict) -> str:
@@ -323,25 +466,31 @@ def snapshot_version(content: dict) -> str:
 
 def build_snapshot(db: Session, inst: WmsInstance, day: Optional[date] = None) -> dict:
     """{version, generated_at, schema, warehouse_code, day, work_packages, mappings, qualifications, dispatch, skill_names,
-    sop_revisions}. The version is a hash over all of it, so a new SOP revision gives a new version."""
+    sop_revisions, roster, hr_jobs}. The version is a hash over all of it, so a new SOP revision, a change of the roster
+    or of the name setting gives a new version."""
     from backend.services.qualification import snapshot_for_warehouse
     day = day or _today()
     code = (inst.warehouse_code or "").strip().upper()
     packages = _packages(db, code, day)
+    qualifications = snapshot_for_warehouse(db, code, day)
     content = {"schema": SCHEMA, "warehouse_code": code, "day": day.isoformat(),
                "work_packages": [package_entry(db, p) for p in packages],
                "mappings": _mappings(db, inst, day),
-               "qualifications": snapshot_for_warehouse(db, code, day),
+               "qualifications": qualifications,
                "dispatch": _dispatch(db, code),
                "skill_names": {s.code: s.name for s in db.scalars(select(Skill).where(Skill.is_active.is_(True)).order_by(Skill.code)).all()},
-               "sop_revisions": _sop_revisions(db, inst, code, day, packages)}
+               "sop_revisions": _sop_revisions(db, inst, code, day, packages),
+               "roster": _roster(db, code, qualifications.keys(), roster_name_policy(db)),
+               "hr_jobs": _hr_jobs(db, inst, code)}
     return {"version": snapshot_version(content), "generated_at": datetime.utcnow().replace(microsecond=0).isoformat() + "Z", **content}
 
 
 def summary(snap: dict) -> dict:
     return {"version": snap["version"], "day": snap["day"], "work_packages": len(snap["work_packages"]),
             "mappings": len(snap["mappings"]), "employees": len(snap["qualifications"]),
-            "dispatch_jobs": len(snap["dispatch"]), "sop_revisions": len(snap.get("sop_revisions") or [])}
+            "dispatch_jobs": len(snap["dispatch"]), "sop_revisions": len(snap.get("sop_revisions") or []),
+            "roster": len(snap.get("roster") or []), "supervisors": sum(1 for r in snap.get("roster") or [] if r.get("role") == "supervisor"),
+            "hr_jobs": len(snap.get("hr_jobs") or [])}
 
 
 def record_pull(db: Session, inst: WmsInstance, version: str, now: Optional[datetime] = None) -> None:

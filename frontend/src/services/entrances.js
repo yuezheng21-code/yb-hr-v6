@@ -15,8 +15,10 @@ export const ENTRANCES = [
     zh: ['运营后台', '人事 · 财务 · 客户 · 行政'], de: ['Verwaltung', 'Personal · Finanzen · Kunden'], en: ['Back office', 'People · Finance · Clients'] },
   { id: 'client', icon: BarChart3, path: '/client-bi', key: 'client_bi',
     zh: ['客户门户', '工时核验 · 作业报表'], de: ['Kundenportal', 'Nachweise · Berichte'], en: ['Client portal', 'Verification · Reports'] },
-  { id: 'wms', icon: Boxes, path: '/wms-links', key: 'wms_links',
-    zh: ['仓储系统 WMS', '客户仓 · 一键进入'], de: ['Lager-WMS', 'Kundenlager · Direktzugang'], en: ['Warehouse WMS', 'Client sites · One click'] },
+  // managers land on 仓库作业 (console / PDA per warehouse); a worker falls back to the portal (仓库扫码作业 card),
+  // a client to /client-bi (进入客户门户) — the role homes, since neither may open 仓库作业
+  { id: 'wms', icon: Boxes, path: '/warehouse-ops', key: 'warehouse_ops',
+    zh: ['仓储系统 WMS', '仓库作业 · 一键进入'], de: ['Lager-WMS', 'Lagerbetrieb · Direktzugang'], en: ['Warehouse WMS', 'Warehouse ops · One click'] },
 ];
 
 export const entranceText = (e, lang) => e[lang] || e.en;

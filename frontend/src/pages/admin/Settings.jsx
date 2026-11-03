@@ -148,6 +148,8 @@ export default function Settings({ token, user }) {
 
       <AiProviderBox token={token} />
 
+      <RosterNamePolicyBox token={token} />
+
       {GROUPS.map(g => (
         <div key={g.title} className="mz-card">
           <div className="mz-card-t" style={{ marginBottom: 8 }}>{g.title}</div>
@@ -210,6 +212,45 @@ export default function Settings({ token, user }) {
         ))}
       </div>
       <div className="mz-hint">所有修改都会写入审计日志（修改前 → 修改后）。</div>
+    </div>
+  );
+}
+
+// 客户仓 WMS 人员名单带的名字 (docs/HR与WMS仓库打通方案.md 1.4 第 5 条 / 2.6): the roster and single sign-on carry
+// 「名 + 姓的首字母」 or only the emp_no into the WMS. Own audited endpoint (GET / PUT /api/v1/wms/roster-name-policy).
+const ROSTER_NAME_EXAMPLE = { short: '例：Ahmed Khan → Ahmed K.', emp_no: '例：WMS 里只看到工号 E1024' };
+function RosterNamePolicyBox({ token }) {
+  const showToast = useToast();
+  const [policy, setPolicy] = useState(null);
+  const [err, setErr] = useState('');
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { api('/api/v1/wms/roster-name-policy', { token }).then(setPolicy).catch(e => setErr(e.message)); }, [token]);
+  const loaded = !!policy;
+  useEffect(() => { // deep link from 仓库作业 (#wms-roster-name)
+    if (loaded && window.location.hash === '#wms-roster-name') document.getElementById('wms-roster-name')?.scrollIntoView({ block: 'start' });
+  }, [loaded]);
+  const pick = async code => {
+    if (!policy || code === policy.policy) return;
+    setSaving(true);
+    try {
+      setPolicy(await api('/api/v1/wms/roster-name-policy', { method: 'PUT', token, body: { policy: code } }));
+      showToast('已保存：WMS 下一轮同步（约 1 分钟）生效');
+    } catch (e) { showToast(e.message, 'err'); }
+    finally { setSaving(false); }
+  };
+  return (
+    <div id="wms-roster-name" className="mz-card">
+      <div className="mz-card-t" style={{ marginBottom: 8 }}>客户仓 WMS：人员名单带的名字</div>
+      {err && <div className="mz-hint" style={{ color: 'var(--rd)' }}>{err}</div>}
+      {!err && !policy && <div className="mz-hint">加载中…</div>}
+      {policy && <>
+        <div className="mz-roles">{policy.options.map(o => (
+          <button key={o.code} type="button" className={`mz-role${policy.policy === o.code ? ' on' : ''}`} disabled={saving} aria-pressed={policy.policy === o.code} onClick={() => pick(o.code)}>
+            {o.label}{o.code === policy.default ? '（默认）' : ''}<small>{ROSTER_NAME_EXAMPLE[o.code] || ''}</small>
+          </button>))}</div>
+        <div className="mz-hint" style={{ marginTop: 8 }}>{policy.note} 名单里永远没有地址、证件、工资和健康信息。</div>
+        {policy.updated_by && <div className="mz-hint">上次修改：{policy.updated_by}{policy.updated_at ? ` · ${timeAgo(policy.updated_at)}` : ''}</div>}
+      </>}
     </div>
   );
 }

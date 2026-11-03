@@ -60,14 +60,51 @@
     if (await run(() => post(`/api/v1/flow-pool/${r.id}/review`, {decision, approved_qty: approved, note}), '已审核')) SYS.flow();
   };
 
-  /* ── ERP 作业指令 ── */
+  /* ── ERP 作业指令, with HR 派工 and HR 作业 (docs/HR与WMS仓库打通方案.md 4.4 / 4.5) ──
+     GET /api/v1/tasks marks a task HR dispatched to named people (hr_dispatched, hr_job_no; admins also get hr_emp_nos —
+     employee numbers only) and a worker gets only the ones naming them, pinned on top. A task with external_ref
+     hr:{作业号} and payload.source 'hr_job' was made from a job HR created (title, work package / operation codes,
+     hr_emp_nos); HR closing it cancels it here while nobody has started it (payload.hr_closed). */
+  const T_KIND = {inbound: '入库', outbound: '出库', return: '退货', transfer: '移库', service: '仓内作业'};
+  const T_STATUS = {released: ['待接单', 'info'], accepted: ['已接单', 'warn'], in_progress: ['作业中', 'warn'], exception: ['异常', 'bad'], completed: ['已完成', 'ok'], cancelled: ['已取消', 'mute']};
+  const HR_JOB_STATUS = {open: '待开始', in_progress: '进行中', paused: '暂停'};
+  SYS.isHrJob = r => /^hr:./.test(r.external_ref || '') && !!r.payload && r.payload.source === 'hr_job';
+  SYS.taskTags = r => (r.hr_dispatched ? pill('HR 派工', 'ok') : '') + (SYS.isHrJob(r) ? pill('HR 作业', 'info') : '');
+  SYS.taskWho = r => {
+    const emps = r.hr_emp_nos || (SYS.isHrJob(r) ? r.payload.hr_emp_nos || [] : []);
+    const listed = emps.length ? `<div class="muted" style="font-size:12px">HR 派给 ${emps.length} 人：${emps.map(esc).join('、')}</div>` : '';
+    return (r.assigned_employee_no ? esc(r.assigned_employee_no) : '<span class="muted">未指派</span>') + listed;
+  };
+  SYS.taskContent = r => {
+    if (!SYS.isHrJob(r)) return esc(JSON.stringify(r.payload)).slice(0, 160);
+    const p = r.payload;
+    return [p.work_package_code ? '工作包 ' + esc(p.work_package_code) : '', p.operation_code ? '操作 ' + esc(p.operation_code) : '',
+      p.hr_status ? 'HR 状态 ' + esc(HR_JOB_STATUS[p.hr_status] || p.hr_status) : '', p.hr_closed ? 'HR 已关闭' : ''].filter(Boolean).join(' · ') || '<span class="muted">—</span>';
+  };
   SYS.tasks = async () => {
     const rows = await get('/api/v1/tasks');
     const next = {released: ['accepted'], accepted: ['in_progress'], in_progress: ['completed', 'exception'], exception: ['in_progress', 'cancelled']};
     const names = {accepted: '接单', in_progress: '开始', completed: '完成', exception: '异常', cancelled: '取消'};
-    main().innerHTML = `<div class="card"><h2>ERP 作业指令</h2><p class="muted">上游 ERP（人力/作业系统）下发的工作指令：入库、出库、退货、调拨、服务。只含作业范围，不含商业订单数据。</p>
-    ${table(rows, [['external_ref', '指令号'], ['kind', '类型'], ['client_code', '客户'], ['priority', '优先级'], [r => badge(r.status, S), '状态'], ['assigned_employee_no', '执行人'], [r => dt(r.due_at), '截止'], [r => esc(JSON.stringify(r.payload)).slice(0, 160), '内容'],
+    const n = s => rows.filter(r => r.status === s).length;
+    const dispatched = rows.filter(r => r.hr_dispatched && !['completed', 'cancelled'].includes(r.status)).length;
+    const hrJobs = rows.filter(r => SYS.isHrJob(r) && !['completed', 'cancelled'].includes(r.status)).length;
+    const steps = [
+      {label: '下发', state: 'done', sub: hrJobs ? `HR 作业 ${hrJobs}` : '',
+        help: '上游 ERP、工单中枢放行的单子，以及 HR 在只记作业 / 作业中枢模式的仓里建的作业（引用 hr:作业号，每轮同步自动建成任务）都进这里。HR 关闭了、还没开工的作业，这里自动取消。'},
+      {label: '接单', n: n('released') || null, state: n('released') ? 'cur' : 'done', sub: dispatched ? `HR 派工 ${dispatched}` : '', v: 'hrsync',
+        help: 'HR 在「现场派工」里派了人的作业标「HR 派工」：只有名单里的人在 PDA 上看得到、接得了，置顶显示；没派人的大家都能接。派工名单在「HR 下发 / 资质门禁」里看。'},
+      {label: '开工', n: n('accepted') || null, state: n('accepted') ? 'cur' : 'done', help: '属于工作包的作业，开工时按 HR 的资质快照核对工号；不通过的直接拒绝并写明原因。'},
+      {label: '作业中', n: n('in_progress') || null, state: n('in_progress') ? 'cur' : 'done', help: '工人在 PDA 上点「完成」或「报异常」。'},
+      ...(n('exception') ? [{label: '异常', n: n('exception'), state: 'bad', help: '工人报了异常：核对原因，点「开始」继续，或「取消」。'}] : []),
+      {label: '完成 · 回传 HR', state: 'done', help: '完成和取消自动回传 HR（约 1 分钟）。HR 建的作业按原来的作业号回传，HR 更新的是同一条作业，不会多出一条。'}];
+    main().innerHTML = W.guide({title: '作业指令的流程', page: 'ERP 作业指令', note: dispatched || hrJobs ? `HR 派工 ${dispatched} · HR 作业 ${hrJobs}` : '', jamAt: 10, steps,
+      facts: {待接单: n('released'), 已接单: n('accepted'), 作业中: n('in_progress'), 异常: n('exception'), HR派工: dispatched, HR作业: hrJobs}})
+    + `<div class="card"><h2>ERP 作业指令</h2><p class="muted">上游 ERP（人力/作业系统）下发的工作指令：入库、出库、退货、调拨、服务；HR 建的作业也在这里（标「HR 作业」）。只含作业范围，不含商业订单数据。</p>
+    ${table(rows, [[r => `${esc(r.external_ref)}${SYS.taskTags(r) ? `<div style="margin-top:3px">${SYS.taskTags(r)}</div>` : ''}${r.hr_job_no && !SYS.isHrJob(r) ? `<div class="muted" style="font-size:12px">HR 作业号 ${esc(r.hr_job_no)}</div>` : ''}`, '指令号'],
+      [r => esc(T_KIND[r.kind] || r.kind), '类型'], [r => SYS.isHrJob(r) ? `<b>${esc(r.payload.title || '')}</b>` : esc(r.client_code || ''), '客户 / 作业'], ['priority', '优先级'],
+      [r => pill((T_STATUS[r.status] || [r.status])[0], (T_STATUS[r.status] || [])[1]), '状态'], [r => SYS.taskWho(r), '执行人'], [r => dt(r.due_at), '截止'], [r => SYS.taskContent(r), '内容'],
       [r => (next[r.status] || []).map(s => act(names[s], async () => { const note = s === 'exception' || s === 'cancelled' ? prompt('原因') : ''; if (note === null) return; if (await run(() => post(`/api/v1/tasks/${r.id}/transition`, {status: s, note: note || ''}), '已更新')) SYS.tasks(); }, s === 'completed' ? 'primary' : '')).join(''), '']], {empty: '没有作业指令'})}</div>`;
+    W.guideBind(main(), v => show(v));
   };
 
   /* ── 批量导入导出 ── */
@@ -97,10 +134,13 @@
 
   /* ── 系统设置 ── */
   SYS.settings = async () => {
-    const [users, sync, hr] = await Promise.all([get('/api/v2/users'), get('/api/v1/erp-sync'), get('/api/v1/settings/hr-link').catch(e => ({error: e.message}))]);
+    const [users, sync, hr, hrs] = await Promise.all([get('/api/v2/users'), get('/api/v1/erp-sync'), get('/api/v1/settings/hr-link').catch(e => ({error: e.message})),
+      get('/api/v2/hr-sync').catch(() => null)]);
+    SYS.rosterNote = hrs && hrs.roster && hrs.roster.sent_by_hr ? hrs.roster : null;
     main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">账号</h2>${act('新建账号', SYS.newUser, 'primary')}</div>
-    ${table(users, [['username', '用户名'], ['display_name', '姓名'], ['role', '角色'], ['employee_no', '工号'], ['client_code', '客户'], [u => u.active ? badge('启用', {x: 'ok'}) : badge('停用', {x: 'mute'}), '状态'],
-      [u => act(u.active ? '停用' : '启用', async () => { if (await run(() => put(`/api/v2/users/${u.id}/active`, {active: !u.active}), '已更新')) SYS.settings(); }, u.active ? 'danger' : ''), '']])}</div>
+    ${SYS.accountSources(users, hrs && hrs.roster)}
+    ${table(users, [['username', '用户名'], ['display_name', '姓名'], [u => esc(ROLE_LABELS[u.role] || u.role) + (u.hr_role_label ? `<div class="muted" style="font-size:12px">HR：${esc(u.hr_role_label)}</div>` : ''), '角色'],
+      ['employee_no', '工号'], ['client_code', '客户'], [u => SYS.userSource(u), '来源'], [u => SYS.userState(u), '状态'], [u => SYS.userAction(u), '']])}</div>
     ${SYS.hrLink(hr, sync)}
     <div class="card"><h2>全量演示数据 + 功能自检</h2><p class="muted">按真实业务流程走一遍全部功能（入库、上架、各类订单、实时面单、交接、拦截、缺货、退货、换标、盘点、快拆、月台、开放 API、标签、计费、监控），并把各状态的数据留在系统里供演示和培训。全部数据属于客户 DEMO-EC / DEMO-TL、DEMO- 库位和 demo.* 账号，不影响真实客户、报价和库存；可重复执行。约需 10–60 秒。</p>
     ${act('灌入全量演示数据并自检', SYS.demoFull, 'primary')} ${act('仅旧版练习数据', () => run(() => post('/api/v1/admin/demo-data'), '已添加'))}<div id="demoOut"></div></div>
@@ -268,8 +308,44 @@
       + table(r.steps, [['group', '模块'], ['name', '检查项'], [x => x.ok ? badge('通过', {x: 'ok'}) : badge('失败', {x: 'bad'}), '结果'], ['detail', '说明'], [x => x.ms + ' ms', '耗时']])
       + '<h3>演示账号（密码只显示这一次）</h3>' + table(r.accounts, [['username', '用户名'], ['role', '角色'], ['client_code', '客户'], [x => `<code style="user-select:all">${esc(x.password)}</code>`, '密码']]);
   };
+  /* ── 账号来源 (GET /api/v2/users: source + source_label, hr_role_label, deactivated_by + deactivated_label) ──
+     hr_roster「HR 名单」= made or taken over from HR's roster of who works here today (key: warehouse + 工号, 4.1). It has
+     no password of its own (password sign-in is refused), so there is no password to reset here; the roster switches it
+     on and off, and one the roster switched off cannot be switched on here (409, so no button). An admin can still switch
+     one off: then neither the roster nor a sign-on switches it on again, only an admin. hr_sso「HR 单点登录」= came in from
+     HR by single sign-on; local「本地账号」= made here with a password. Staff only: clients never get this list. */
+  const ROLE_LABELS = {admin: '管理员', worker: '仓库员工', client: '客户'};
+  const SOURCE_CLS = {hr_roster: 'info', hr_sso: 'ok', local: 'mute'};
+  const small = html => `<div class="muted" style="font-size:12px">${html}</div>`;
+  SYS.userSource = u => {
+    const src = u.source || 'local';
+    return pill(u.source_label || src, SOURCE_CLS[src]) + (src === 'hr_roster' ? small('HR 管理 · 没有密码，从 HR 进入') : src === 'hr_sso' ? small('从 HR 进入') : '');
+  };
+  SYS.userState = u => (u.active ? pill('启用', 'ok') : pill('停用', 'mute') + (u.deactivated_label ? small(esc(u.deactivated_label)) : ''));
+  SYS.userAction = u => {
+    const roster = u.source === 'hr_roster';
+    if (!u.active && roster && u.deactivated_by === 'roster') return small('HR 名单里有他时自动启用');
+    return act(u.active ? '停用' : '启用', async () => {
+      const warn = u.active && roster ? `停用 ${u.display_name || u.username}？\n这是 HR 名单的账号：停用后 HR 名单和 HR 单点登录都不会再启用它，只有管理员能在这里重新启用。`
+        : !u.active && u.deactivated_by === 'hr' ? 'HR 已收回这个账号。这个人下次从 HR 进入时会自动恢复；仍要现在启用？' : '';
+      if (warn && !confirm(warn)) return;
+      if (await run(() => put(`/api/v2/users/${u.id}/active`, {active: !u.active}), '已更新')) SYS.settings();
+    }, u.active ? 'danger' : '');
+  };
+  SYS.accountSources = (users, roster) => {
+    const count = src => users.filter(u => (u.source || 'local') === src).length;
+    const state = !roster || !roster.sent_by_hr ? '' : !roster.enabled ? pill('名单同步已关闭', 'warn') : !roster.fresh ? pill('名单过期：不停用任何人，也不新建', 'bad') : pill('名单有效', 'ok');
+    return `<p class="muted">来源：HR 名单 <b>${count('hr_roster')}</b> · HR 单点登录 <b>${count('hr_sso')}</b> · 本地账号 <b>${count('local')}</b>。<b>HR 名单的账号由 HR 管理</b>：没有自己的密码，只能从 HR 进入，这里不改密码，也不能启用被名单停用的账号。</p>
+    ${roster && roster.sent_by_hr ? `<div class="bar" style="margin:0 0 8px"><span class="muted">今天的 HR 名单 <b>${esc(roster.listed)}</b> 人 · 名单账号启用 <b>${esc(roster.accounts_active)}</b>、停用 <b>${esc(roster.accounts_inactive)}</b></span>${state}${act('看 HR 下发', () => show('hrsync'))}</div>` : ''}
+    <details style="margin:0 0 10px"><summary class="muted">账号从哪里来</summary><ul class="muted" style="margin:6px 0 0;padding-left:18px">
+      <li><b>HR 名单</b>：HR 每天下发今天能在本仓干活的人（家仓是本仓的 + 今天在本仓驻场的，组长也在内），WMS 按工号自动建号；姓名按 HR 的设置，只带「名 + 姓的首字母」或只带工号。本地已有同一工号的工人账号会被接管，不另建，原来的密码失效。</li>
+      <li>名单里没有他了（驻场结束、家仓改了、离职），下一轮同步（约 1 分钟）就停用；名单过期时不停用任何人，只在异常中心告警。管理员停用的，名单不会再启用。</li>
+      <li><b>HR 单点登录</b>：从 HR 一键进来时建的账号（管理员按 HR 的任命给）。<b>本地账号</b>：在这里建、用密码登录的；本地管理员账号名单从不动。</li>
+      <li>客户账号（客户门户）永远看不到这个列表和工人的姓名。</li></ul></details>`;
+  };
   SYS.newUser = () => {
-    modal(`<h3>新建账号</h3><div class="row" id="usF"><label>用户名<input name="username"></label><label>姓名<input name="display_name"></label><label>初始密码（至少 12 位）<input name="password" type="password"></label><label>角色<select name="role"><option value="worker">仓库员工（PDA）</option><option value="admin">管理员</option><option value="client">客户（OMS）</option></select></label><label>工号（员工必填）<input name="employee_no"></label><label>客户代码（客户账号必填）<input name="client_code"></label></div><button class="primary" id="usGo">创建</button>`);
+    const r = SYS.rosterNote;
+    modal(`<h3>新建账号</h3>${r ? `<p class="muted">工人账号一般不用在这里建：HR 名单每轮同步按工号自动建号（今天 ${esc(r.listed)} 人）。这里建的工人账号，工号出现在 HR 名单里时会被名单接管，原来的密码失效。</p>` : ''}<div class="row" id="usF"><label>用户名<input name="username"></label><label>姓名<input name="display_name"></label><label>初始密码（至少 12 位）<input name="password" type="password"></label><label>角色<select name="role"><option value="worker">仓库员工（PDA）</option><option value="admin">管理员</option><option value="client">客户（OMS）</option></select></label><label>工号（员工必填）<input name="employee_no"></label><label>客户代码（客户账号必填）<input name="client_code"></label></div><button class="primary" id="usGo">创建</button>`);
     $('#usGo').onclick = async () => { if (await run(() => post('/api/v1/users', form('#usF')), '已创建')) { dlg.close(); SYS.settings(); } };
   };
 

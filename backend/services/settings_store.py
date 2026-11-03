@@ -39,6 +39,9 @@ DEFAULTS: dict[str, Any] = {
     "group_structure": "sisters",
     # 品牌名（例如「神益集团」）：只用于内部显示和信头上的 "Ein Unternehmen der … Gruppe"，不是法律名称
     "group_brand": "",
+    # 下发给客户仓 WMS 的人员名单和单点登录带的显示名：short = 名 + 姓的首字母（如「Ahmed K.」）；emp_no = 只带工号
+    # （docs/HR与WMS仓库打通方案.md 1.4 第 5 条；services/wms_downlink.roster_name_policy 每次从数据库读）
+    "wms_roster_name_policy": "short",
     # 法定最低培训津贴（Mindestausbildungsvergütung，§ 17 Abs. 2 BBiG）：按「入学年份」→ 第 1 / 2 / 3 / 4 培训年 € / 月（税前）。
     # 第 2–4 年 = 第 1 年 +18 % / +35 % / +40 %。BIBB 每年秋天公布下一年的数字：管理员在「学徒 / Ausbildung」页补上新的一年。
     "mav_table": {"2024": [649, 766, 876, 909], "2025": [682, 805, 921, 955], "2026": [724, 854, 977, 1014],
@@ -251,6 +254,8 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("auto_break_policy 须为 statutory 或 recorded")
             if k == "group_structure" and v.strip() not in {"sisters", "holding"}:
                 raise ValueError("group_structure 须为 sisters（姐妹公司，无集团主体）或 holding（控股）")
+            if k == "wms_roster_name_policy" and v.strip() not in {"short", "emp_no"}:
+                raise ValueError("wms_roster_name_policy 须为 short（名 + 姓的首字母）或 emp_no（只带工号）")
             if k == "holiday_state" and v.strip().upper() not in _BUNDESLAENDER:
                 raise ValueError("holiday_state 须为联邦州代码，如 NW、BY、HE")
             clean[k] = v.strip().upper() if k in {"holiday_state", "minimum_wage_scopes"} else v.strip()

@@ -24,7 +24,11 @@ export const NAV_ITEMS = [
   { key: 'work_stats',      icon: ChartColumn, label: '统计看板',     roles: ['admin','hr','mgr','wh','fin','warehouse_manager','team_leader','operations_director','regional_manager','ceo','chair'] },
   { key: 'sla_reports',     icon: FileChartColumn, label: 'SLA 月报',   roles: ['admin','hr','mgr','wh','fin','warehouse_manager','team_leader','operations_director','regional_manager','ceo','chair'] },
   { key: 'site_dispatch',   icon: ListChecks, label: '现场派工',         roles: ['admin','hr','mgr','wh','warehouse_manager','team_leader','operations_director','regional_manager'] },
-  { key: 'wms_links',       icon: Boxes, label: '客户仓 WMS',       roles: ['admin','mgr','wh','warehouse_manager','team_leader','operations_director','regional_manager','worker','client'] },
+  // 仓库作业 (docs/HR与WMS仓库打通方案.md 4.7): 甲方 → 片区 → 仓, WMS status, people today, open jobs; backend SITE_OPS_ROLES
+  { key: 'warehouse_ops',   icon: Warehouse, label: '仓库作业',      roles: ['admin','operations_director','regional_manager','warehouse_manager','mgr','wh','team_leader'] },
+  // 客户仓 WMS is admin's 高级设置 now (deployments, hand-made pairing, overrides); managers enter the WMS from 仓库作业,
+  // workers from 我的作业 (仓库扫码作业), clients from /client-bi. operations_director stays for 工单映射 (backend MAPPING_ROLES).
+  { key: 'wms_links',       icon: Boxes, label: '客户仓 WMS（高级设置）', roles: ['admin','operations_director'] },
   { key: 'operations',      icon: ClipboardList, labelKey: 'nav.operations',       roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader'] },
   { key: 'containers',      icon: Container, labelKey: 'nav.containers',       roles: ['admin','hr','wh','mgr'] },
   { key: 'staffing',        icon: Users, label: '驻场编制', roles: ['admin','hr','mgr','wh','sup'] },

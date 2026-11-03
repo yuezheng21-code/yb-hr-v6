@@ -14,6 +14,10 @@ work package code, the HR operation code, the delivery model, the SOP revision f
 the external_ref, SKUs, serial numbers, quantities per SKU or the result spec (EU_CROSS_BORDER_OPERATING_MODEL.md).
 A worker the warehouse owner named is never sent: HR dispatches (AÜG rule, 3.5).
 
+A task made from one of HR's own jobs (阶段 2, contract R3 / R4: external_ref hr:{作业号}, payload.source 'hr_job') is
+pushed with exactly that ref, HR's title and the work package / operation codes; HR updates its own job. One the WMS
+cancelled because HR closed the job is not sent again.
+
 hr_work_event() decides what the ERP outbox (main.flush_outbox_once) sends HR for one ledger row (6.2 #11)."""
 from __future__ import annotations
 
@@ -188,9 +192,57 @@ def _from_order(db: Session, wh: str, wo: WorkOrder, ctx: dict) -> dict:
             **_codes(wo.work_package_code, wo.operation_code, wo.delivery_model, _json(wo.sop_revision_json, None), skills)}
 
 
+# 阶段 2 (contract R3 / R4, docs/HR与WMS仓库打通方案.md 4.5): a job HR created at a labour / hub warehouse comes down in the
+# snapshot (hr_jobs) and becomes a WorkTask with external_ref hr:{作业号} and payload.source 'hr_job' (ext.hrsync.
+# apply_hr_jobs). It is pushed back with exactly that ref, so HR updates its own job instead of creating a new one. A task
+# with an hr: ref that the sync did not create (an ERP task, a bulk-import row) is an ordinary task: wms:{仓}:task:{id}.
+HR_TASK_SOURCE = "hr_job"
+
+
+def task_payload(task: WorkTask) -> dict:
+    payload = _json(task.payload, {})
+    return payload if isinstance(payload, dict) else {}
+
+
+def is_hr_task(task: WorkTask, payload: Optional[dict] = None) -> bool:
+    """A WorkTask the HR snapshot created from one of HR's own jobs (hr:{作业号})."""
+    ref = task.external_ref or ""
+    if not ref.startswith("hr:") or len(ref) <= 3:
+        return False
+    return (task_payload(task) if payload is None else payload).get("source") == HR_TASK_SOURCE
+
+
+def task_push_refs(db: Session, tenant: Tenant, tasks: list[WorkTask]) -> dict[str, str]:
+    """task id → the external_ref the job push gives HR for it (_task_jobs): hr:{作业号} for a task made from an HR job,
+    wms:{仓}:ext:{系统}:{单号} when a work order released it, else wms:{仓}:task:{id}. One query for the whole list."""
+    wh = tenant.erp_warehouse_code or tenant.slug
+    out: dict[str, str] = {}
+    rest = []
+    for task in tasks:
+        if is_hr_task(task):
+            out[task.id] = task.external_ref
+        else:
+            rest.append(task)
+    orders = _orders_for(db, tenant.id, WorkOrder.work_task_id, [t.id for t in rest])
+    systems: dict[str, str] = {}
+    for task in rest:
+        wo = orders.get(task.id)
+        if wo is None:
+            out[task.id] = f"wms:{wh}:task:{task.id}"
+            continue
+        if wo.external_system_id not in systems:
+            system = db.get(ExternalSystem, wo.external_system_id)
+            systems[wo.external_system_id] = system.code if system else "unknown"
+        out[task.id] = hr_ref(wh, systems[wo.external_system_id], wo.external_doc_no)
+    return out
+
+
 def hr_job_ref(db: Session, tenant: Tenant, kind: str, obj: Any) -> str:
     """The external_ref HR knows the job of this WMS object by (kind: inbound | transload | wave | return | vas | task):
-    wms:{仓}:ext:{系统}:{单号} when a work order released it, else wms:{仓}:{kind}:{id}. For matching HR's dispatch list."""
+    hr:{作业号} for a task made from an HR job, wms:{仓}:ext:{系统}:{单号} when a work order released it, else
+    wms:{仓}:{kind}:{id}. For matching HR's dispatch list."""
+    if kind == "task" and is_hr_task(obj):
+        return obj.external_ref
     wh = tenant.erp_warehouse_code or tenant.slug
     column = {"inbound": WorkOrder.inbound_order_id, "return": WorkOrder.return_order_id, "vas": WorkOrder.vas_order_id,
               "task": WorkOrder.work_task_id}.get(kind)
@@ -313,10 +365,14 @@ def _task_jobs(db: Session, t: str, wh: str, since, ctx: dict) -> list[dict]:
     orders = _orders_for(db, t, WorkOrder.work_task_id, [x.id for x in rows])
     out = []
     for task in rows:
-        payload = _json(task.payload, {})
-        payload = payload if isinstance(payload, dict) else {}
+        payload = task_payload(task)
         status = "open" if task.status in TASK_OPEN else "done" if task.status == "completed" else "cancelled" if task.status == "cancelled" else None
         if status is None:
+            continue
+        if is_hr_task(task, payload):  # R4: HR's own job, pushed back with exactly its ref (HR updates that job)
+            if status == "cancelled" and payload.get("hr_closed"):
+                continue  # cancelled here because HR closed the job: HR knows, nothing to tell it
+            out.append(_hr_task_job(task, payload, status))
             continue
         qty = payload.get("total_qty")
         qty = float(qty) if isinstance(qty, (int, float)) and not isinstance(qty, bool) and qty > 0 else None
@@ -338,6 +394,15 @@ def _task_jobs(db: Session, t: str, wh: str, since, ctx: dict) -> list[dict]:
             job.update(extra, reference_no=ref, title=f"{work_type or kind}（{system} 工单）")
         out.append(job)
     return out
+
+
+def _hr_task_job(task: WorkTask, payload: dict, status: str) -> dict:
+    """The push of a task made from HR's own job (R4): exactly its hr:{作业号} ref, HR's own title and codes, our status.
+    HR's ingest recognises the hr: ref and updates that job (status progress / done, members as for every job)."""
+    title = str(payload.get("title") or "").strip()[:200] or f"HR 作业 {payload.get('hr_job_no') or task.external_ref[3:]}"
+    return {"external_ref": task.external_ref[:HR_REF_MAX], "op_code": "WMS_TASK", "title": title,
+            "reference_no": f"T-{task.id[:8].upper()}", "planned_qty": None, "unit": "", "status": status, **_due(task.due_at),
+            **_codes(payload.get("work_package_code"), payload.get("operation_code"))}
 
 
 def push_jobs(db: Session, tenant: Tenant) -> dict:

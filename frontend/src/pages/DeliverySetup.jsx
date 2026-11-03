@@ -562,6 +562,11 @@ export default function DeliverySetup({ token, user }) {
   }
 
   const navigate = useNavigate();
+  // deep link from 关系网 / 仓库作业 (#customer-warehouse-links): scroll to ① 甲方 × 仓库 once the data is there
+  const loaded = !!data;
+  useEffect(() => {
+    if (loaded && window.location.hash === '#customer-warehouse-links') document.getElementById('customer-warehouse-links')?.scrollIntoView({ block: 'start' });
+  }, [loaded]);
   if (loading && !data) return <Loading />;
   const customers = data?.customers || [];
   const warehouses = data?.warehouses || [];
@@ -611,7 +616,7 @@ export default function DeliverySetup({ token, user }) {
         ))}
       </div>
 
-      <section style={cardStyle}>
+      <section id="customer-warehouse-links" style={cardStyle}>
         <h2 style={{ margin: '0 0 5px', fontSize: 17, color: 'var(--tx)' }}>① 甲方 × 仓库</h2>
         <p style={{ margin: '0 0 14px', color: 'var(--tx2)', fontSize: 12 }}>同一甲方可以关联多个仓库。只有建立关联后，才能为该仓库创建工作包。</p>
         {canWrite && <form onSubmit={submitLink} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12, alignItems: 'end', marginBottom: 15 }}>

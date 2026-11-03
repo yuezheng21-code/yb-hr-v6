@@ -40,12 +40,35 @@ behaviour. Rules, in order:
      The refs matched are the ones the job push gives HR (ext.hrjobs.hr_job_ref / hr_ref: wms:{仓}:ext:{系统}:{单号},
      hashed when longer than HR's 120 characters, else wms:{仓}:{kind}:{id}) plus the WorkTask's own external_ref.
 A refusal is HTTP 403 with the Chinese reason, one 'qualification_refused' exception per person / document / reason / day
-(attempts counted) and a WorkOrderEvent for every attempt (指令留痕)."""
+(attempts counted) and a WorkOrderEvent for every attempt (指令留痕).
+
+Phase 2 (docs/HR与WMS仓库打通方案.md 4.1, 4.2, 4.4, 4.5; contract R). Newer HR versions add two keys; only the agreed
+fields are stored and a snapshot without them works as before:
+  · roster — who may work here today [{emp_no, display_name, hr_user_id, role worker|supervisor}]. After every round
+    apply_roster keeps the accounts in step (key: warehouse + emp_no): an account is created (managed_by 'hr_roster',
+    random password, password sign-in refused) or an existing local worker account with that emp_no and no HR id is
+    adopted, never duplicated; admin and client accounts are never touched; supervisors are WMS workers for now (HR's
+    role is kept in hr_role). An account no longer on a FRESH roster is switched off (deactivated_by 'roster'; only the
+    roster switches it on again). A stale snapshot (older than max_age_hours, or not today's) switches nobody off: it
+    only raises one 'hr_roster' exception. Without the key — or with WMS_ROSTER_SYNC=0 — nothing is created or switched
+    off and existing accounts stay. Names are shown on staff pages only (console, PDA), never in the client portal.
+  · hr_jobs — labour / hub warehouses only: HR's own open jobs here [{ref hr:{作业号}, job_no, title, status,
+    work_package_code, operation_code, emp_nos, due_at}]. apply_hr_jobs makes each a WorkTask (external_ref = ref,
+    payload.source 'hr_job'; one named person → assigned to them, several → unassigned with the list in hr_emp_nos); a
+    job HR closed is cancelled here while not started, a started one is kept with an 'hr_job_closed' exception.
+    ext.hrjobs pushes these tasks back with exactly their hr: ref (R4).
+The PDA task list (dispatch_view, GET /api/v1/tasks) shows a task HR dispatched to named people (dispatch list matched by
+the ref the job push gives HR, or hr:{作业号}) to those people only, pinned on top with hr_dispatched=true.
+warn_shared_env (6.3): a deployment with several warehouses and HR_JOBS_URL / WMS_SSO_SECRET set logs a warning at start
+and opens one 'deployment_config' exception per warehouse."""
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import secrets
+import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Optional
 from zoneinfo import ZoneInfo
@@ -89,7 +112,9 @@ REASONS = {"ok": "通过", "no_work_package": "不属于工作包", "gate_inacti
 
 try:  # exception-centre labels for the categories raised here
     from ext.monitor import CATEGORY_LABELS
-    CATEGORY_LABELS.update({"qualification_refused": "资质门禁拒绝", "hr_snapshot_stale": "HR 资质快照过期"})
+    CATEGORY_LABELS.update({"qualification_refused": "资质门禁拒绝", "hr_snapshot_stale": "HR 资质快照过期",
+                            "hr_roster": "HR 人员名单", "hr_jobs": "HR 作业下发", "hr_job_closed": "HR 已关闭作业",
+                            "deployment_config": "部署配置"})
 except ImportError:  # pragma: no cover
     pass
 
@@ -277,6 +302,64 @@ def clean_sop_revisions(raw: Any) -> tuple[list[dict], int]:
     return out, len(raw) - len(out)
 
 
+# ── roster and HR jobs in the snapshot (contract R1 / R2) ────────────────────
+# Only the agreed fields are kept, whatever an HR version sends: roster entries carry the employee number, the display
+# name HR's setting allows (「Ahmed K.」 or only the emp_no), the HR user id and the role — never addresses, documents,
+# pay or health. A value that is not a list is dropped (no roster → nothing is created or switched off).
+ROSTER_ROLES = ("worker", "supervisor")
+ROSTER_MAX, HR_JOBS_MAX, HR_JOB_EMPS_MAX = 5000, 1000, 200
+
+
+def _positive_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip()) or None
+    return None
+
+
+def clean_roster(raw: Any) -> tuple[Optional[list[dict]], int]:
+    """(entries {emp_no, display_name, hr_user_id, role} sorted by emp_no, entries dropped); None when unusable."""
+    if not isinstance(raw, list):
+        return None, 0 if raw is None else 1
+    out, seen = [], set()
+    for x in raw[:ROSTER_MAX]:
+        emp = _sop_text(x.get("emp_no"), 80) if isinstance(x, dict) else ""
+        if not emp or emp in seen:
+            continue
+        seen.add(emp)
+        out.append({"emp_no": emp, "display_name": _sop_text(x.get("display_name"), 160) or emp,
+                    "hr_user_id": _positive_int(x.get("hr_user_id")),
+                    "role": x.get("role") if x.get("role") in ROSTER_ROLES else "worker"})
+    return sorted(out, key=lambda e: e["emp_no"]), len(raw) - len(out)
+
+
+def clean_hr_jobs(raw: Any) -> tuple[Optional[list[dict]], int]:
+    """(entries {ref, job_no, title, status, work_package_code, operation_code, emp_nos, due_at}, entries dropped); None
+    when unusable. ref must be hr:{作业号}; no other field of the job (HR never sends the client's end customers)."""
+    if not isinstance(raw, list):
+        return None, 0 if raw is None else 1
+    out, seen = [], set()
+    for x in raw[:HR_JOBS_MAX]:
+        if not isinstance(x, dict):
+            continue
+        job_no = _sop_text(x.get("job_no"), 60)
+        ref = _sop_text(x.get("ref"), 120) or (f"hr:{job_no}" if job_no else "")
+        if not ref.startswith("hr:") or len(ref) <= 3 or ref in seen:
+            continue
+        seen.add(ref)
+        emps = x.get("emp_nos") if isinstance(x.get("emp_nos"), list) else []
+        due = _parse_time(x.get("due_at"))
+        out.append({"ref": ref, "job_no": job_no or ref[3:], "title": _sop_text(x.get("title"), 200),
+                    "status": _sop_text(x.get("status"), 20), "work_package_code": _sop_text(x.get("work_package_code"), 30) or None,
+                    "operation_code": _sop_text(x.get("operation_code"), 30) or None,
+                    "emp_nos": sorted({e for e in (_sop_text(v, 80) for v in emps[:HR_JOB_EMPS_MAX]) if e}),
+                    "due_at": due.isoformat() if due else None})
+    return out, len(raw) - len(out)
+
+
 def store_snapshot(db: Session, tenant: Tenant, payload: dict, *, now: Optional[datetime] = None) -> dict:
     """Store a snapshot HR sent (200) and, when its version is new here, apply HR's 工单映射. Caller commits."""
     now = _now(now)
@@ -288,6 +371,11 @@ def store_snapshot(db: Session, tenant: Tenant, payload: dict, *, now: Optional[
     if "sop_revisions" in payload:  # C2: keep the agreed keys only; an older HR sends no such key
         revisions, sop_dropped = clean_sop_revisions(payload.get("sop_revisions"))
         payload = {**payload, "sop_revisions": revisions}
+    dropped = {}
+    for key, clean in (("roster", clean_roster), ("hr_jobs", clean_hr_jobs)):  # phase 2 (R1 / R2): agreed fields only
+        if key in payload:
+            kept, dropped[key] = clean(payload.get(key))
+            payload = {**payload, key: kept} if kept is not None else {k: v for k, v in payload.items() if k != key}
     version = payload["version"].strip()
     row = db.scalar(select(HrSnapshot).where(HrSnapshot.tenant_id == tenant.id, HrSnapshot.version == version))
     if row is None:
@@ -301,6 +389,11 @@ def store_snapshot(db: Session, tenant: Tenant, payload: dict, *, now: Optional[
         counts["sop_revisions"] = len(payload["sop_revisions"])
     if sop_dropped:
         counts["sop_revisions_dropped"] = sop_dropped
+    for key in ("roster", "hr_jobs"):
+        if key in payload:
+            counts[key] = len(payload[key])
+        if dropped.get(key):
+            counts[f"{key}_dropped"] = dropped[key]
     applied = None
     if state.current_version != version:
         from ext.workorders import apply_hr_mapping_snapshot
@@ -358,13 +451,13 @@ def pull_snapshot(db: Session, tenant: Tenant, *, now: Optional[datetime] = None
 
 
 def sync_round(db: Session, tenant: Tenant, now: Optional[datetime] = None) -> dict:
-    """Integration-round job: pull when paired, then open / close the stale exception. Never raises."""
+    """Integration-round job: pull when paired, then open / close the stale exception, then (phase 2) bring the roster
+    accounts and the tasks of HR's own jobs in step with the snapshot. Never raises."""
     try:
         result = pull_snapshot(db, tenant, now=now)
         if snapshot_status(db, tenant, now)["gate_active"]:
             check_stale(db, tenant, now)
         db.commit()
-        return result
     except Exception as exc:  # one failing job must not stop the integration round
         db.rollback()
         from ext.workorders import _is_deadlock
@@ -380,6 +473,22 @@ def sync_round(db: Session, tenant: Tenant, now: Optional[datetime] = None) -> d
         except Exception:  # noqa: BLE001
             db.rollback()
         return {"status": "error", "error": message}
+    return {**result, **apply_phase2(db, tenant, now)}
+
+
+def apply_phase2(db: Session, tenant: Tenant, now: Optional[datetime] = None) -> dict:
+    """Roster accounts (R1, apply_roster) and the tasks of HR's own jobs (R3, apply_hr_jobs) after a pull. Each step
+    commits on its own; a failure is logged and reported in the result, never raised (the snapshot is already stored)."""
+    out: dict = {}
+    for name, step in (("roster", apply_roster), ("hr_jobs", apply_hr_jobs)):
+        try:
+            out[name] = step(db, tenant, now)
+            db.commit()
+        except Exception as exc:  # noqa: BLE001 - next round tries again
+            db.rollback()
+            log.warning("HR %s not applied for tenant %s: %s: %s", name, tenant.id, type(exc).__name__, str(exc)[:300])
+            out[name] = {"status": "error", "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+    return out
 
 
 # ── the gate ─────────────────────────────────────────────────────────────────
@@ -470,7 +579,8 @@ def gate(db: Session, tenant: Tenant, employee_no: Optional[str], work_package_c
             return done(False, "skill_level", f"工号 {emp} 的{skill}只有 L{levels.get(code)}，{label}要求至少 L{min_level}")
     wanted = {r for r in refs if r}
     for job in snap.get("dispatch") or []:
-        if wanted and job.get("external_ref") in wanted and job.get("emp_nos") and emp not in job["emp_nos"]:
+        keys = {job.get("external_ref"), f"hr:{job['job_no']}" if job.get("job_no") else None}  # hr:{作业号}: HR's own job (R3)
+        if wanted and wanted & keys and job.get("emp_nos") and emp not in job["emp_nos"]:
             return done(False, "not_dispatched", f"作业 {job.get('job_no')} 在 HR 里已派给 {len(job['emp_nos'])} 人，工号 {emp} 不在派工名单里："
                                                  "请调度员在 HR「现场派工」里加人")
     return done(True, "ok", f"资质校验通过（{label}）")
@@ -748,7 +858,7 @@ def status(user: User = Depends(require_roles("admin", "worker")), db: Session =
                         WmsException.category == "qualification_refused", WmsException.status == "open",
                         WmsException.created_at >= since)) or 0
     return {**st, "summary": _summary(snap), "refused_today": int(refused), "downlink_url": downlink_url(tenant) if user.role == "admin" else "",
-            "reasons": REASONS}
+            "reasons": REASONS, "roster": roster_summary(db, tenant)}
 
 
 class SettingsIn(BaseModel):
@@ -781,6 +891,7 @@ def pull_now(user: User = Depends(require_roles("admin")), db: Session = Depends
     except OperationalError as exc:  # a new snapshot remaps open orders while an accept holds them: 409, never 500
         from ext.workorders import _deadlock_409
         _deadlock_409(db, exc)
+    result = {**result, **apply_phase2(db, tenant)}  # roster accounts + HR's own jobs, as every round does
     return {"result": result, "status": snapshot_status(db, tenant)}
 
 
@@ -793,7 +904,7 @@ def snapshot_view(user: User = Depends(require_roles("admin")), db: Session = De
     data = snapshot_payload(snap)
     return {"version": snap.version, "fetched_at": _iso(snap.fetched_at), "confirmed_at": _iso(snap.confirmed_at), "summary": _summary(snap),
             **{k: data.get(k) for k in ("day", "warehouse_code", "work_packages", "mappings", "qualifications", "dispatch", "skill_names")},
-            "sop_revisions": data.get("sop_revisions") or []}
+            "sop_revisions": data.get("sop_revisions") or [], "roster": data.get("roster"), "hr_jobs": data.get("hr_jobs")}
 
 
 def _revision_in(data: dict, rev_id: str) -> Optional[dict]:
@@ -880,3 +991,413 @@ def check(body: CheckIn, user: User = Depends(require_roles("admin", "worker")),
     """开工前自查 (dry run, not logged): would this employee pass the gate? A worker can only check themselves."""
     emp = user.employee_no if user.role == "worker" else body.employee_no
     return gate(db, db.get(Tenant, user.tenant_id), emp, body.work_package_code, body.task_type, operation_code=body.operation_code)
+
+
+# ── phase 2: roster accounts (4.1 / 4.2, contract R1) ────────────────────────
+
+ROSTER_STALE_KEY = "hr-roster-stale"
+ROSTER_NOT_LISTED = "你今天不在这个仓的 HR 人员名单里（没有在岗的驻场安排，或家仓不是这个仓）：请联系调度员或 HR"
+ROSTER_ADMIN_OFF = "这个账号已被仓库管理员停用：请联系仓库主管"
+ROSTER_ID_MISMATCH = "HR 人员名单里这个工号对应的是另一个 HR 账号：请 HR 核对员工和账号的关联"
+
+
+def roster_sync_enabled() -> bool:
+    """The switch of 6.7: WMS_ROSTER_SYNC=0 stops creating and switching off accounts by the roster (existing ones stay)."""
+    return os.getenv("WMS_ROSTER_SYNC", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def roster_state(db: Session, tenant: Tenant, now: Optional[datetime] = None) -> dict:
+    """The roster of the current snapshot and whether it may be acted on: {enabled, present, fresh, active, entries, day,
+    status}. fresh = HR sent a roster, the snapshot is not stale and is today's; active = fresh and the sync is on."""
+    status = snapshot_status(db, tenant, now)
+    snap = snapshot_payload(current_snapshot(db, tenant.id))
+    roster = snap.get("roster")
+    present = isinstance(roster, list)
+    day = _date(snap.get("day"))
+    fresh = present and not status["stale"] and (day is None or day == local_day(now))
+    enabled = roster_sync_enabled()
+    return {"enabled": enabled, "present": present, "fresh": fresh, "active": enabled and fresh,
+            "entries": roster if present else [], "day": snap.get("day"), "status": status}
+
+
+def roster_entry(entries: list[dict], employee_no: Optional[str], hr_user_id: str = "") -> Optional[dict]:
+    """The roster entry of this person: by employee number, else by HR user id."""
+    emp = (employee_no or "").strip()
+    if emp:
+        hit = next((e for e in entries if e.get("emp_no") == emp), None)
+        if hit is not None:
+            return hit
+    if hr_user_id:
+        return next((e for e in entries if e.get("hr_user_id") is not None and str(e["hr_user_id"]) == str(hr_user_id)), None)
+    return None
+
+
+def _open_or_refresh(db: Session, tenant_id: str, category: str, key: str, message: str, *, severity: str = "warning",
+                     ref_type: str = "", ref_no: str = "") -> None:
+    row = db.scalar(select(WmsException).where(WmsException.tenant_id == tenant_id, WmsException.dedupe_key == key))
+    if row is None:
+        raise_exception(db, tenant_id, category, message, dedupe_key=key, ref_type=ref_type, ref_no=ref_no, severity=severity)
+        return
+    row.message = message[:4000]
+    if row.status != "open":
+        row.status, row.resolution, row.resolved_at, row.resolved_by = "open", "", None, ""
+
+
+def _close(db: Session, tenant_id: str, key: str, resolution: str) -> None:
+    row = db.scalar(select(WmsException).where(WmsException.tenant_id == tenant_id, WmsException.dedupe_key == key))
+    if row is not None and row.status == "open":
+        row.status, row.resolution, row.resolved_at = "resolved", resolution[:2000], utcnow()
+
+
+def _roster_stale_message(st: dict) -> str:
+    status = st["status"]
+    if status["stale"]:
+        head = (f"HR 人员名单已经 {status['age_hours']:.1f} 小时没有更新（上限 {status['max_age_hours']} 小时）"
+                if status["age_hours"] is not None else "这个仓库还没有收到 HR 的人员名单")
+    else:
+        head = f"手上的 HR 人员名单是 {st['day']} 的，今天的还没收到"
+    return (head + "：按名单停用账号暂停，不停用任何人，也不新建账号；已有账号保持现状。"
+            "检查「系统设置 → 对接 HR 系统」和 HR 是否能访问；重新收到名单后自动按名单同步并解除。")
+
+
+def _roster_username(emp: str, taken: set[str]) -> str:
+    """The account name of a new roster account: the employee number (账号用工号), else a free variant of it."""
+    for name in (emp, f"{emp}-hr", *(f"{emp}-hr{i}" for i in range(2, 50))):
+        name = name[:100]
+        if name not in taken:
+            return name
+    return f"hr-{uuid.uuid4().hex[:12]}"
+
+
+def _merge_away(user: User) -> None:
+    """A second roster account of the same person (the HR-id account wins): switched off and out of the roster."""
+    user.active, user.deactivated_by, user.managed_by, user.hr_user_id = False, "roster", "merged", ""
+
+
+def apply_roster(db: Session, tenant: Tenant, now: Optional[datetime] = None) -> dict:
+    """Bring this warehouse's accounts in step with HR's roster (4.1 / 4.2). Caller commits. Idempotent; runs every round.
+
+    For each roster entry (key: warehouse + emp_no) the account is, in this order: the worker account with the entry's
+    HR user id (a phase-1 sign-on account, adopted), the roster account of the emp_no, (entry without an HR user id) a
+    sign-on worker account with the emp_no, a local worker account with the emp_no and no HR id (adopted, its own
+    password stops working; several → the first is taken, an exception lists them), else a new one (user name = emp_no,
+    random password).
+    An admin or client account with the entry's HR id is never touched (that person has an HR appointment here), and no
+    worker account is created next to an admin account with the entry's emp_no. The
+    account gets managed_by 'hr_roster', role worker, the roster's display name and hr_role; one the roster switched off
+    is switched on again — never one an admin or HR switched off. Roster accounts not on the fresh roster are switched
+    off (deactivated_by 'roster'). Stale or not today's: nobody is touched, one 'hr_roster' exception is raised."""
+    st = roster_state(db, tenant, now)
+    if not st["enabled"]:
+        return {"status": "disabled"}
+    if not st["present"]:
+        _close(db, tenant.id, ROSTER_STALE_KEY, "HR 不再下发人员名单：按名单同步停止，已建的账号保留")
+        return {"status": "no_roster"}
+    if not st["fresh"]:
+        _open_or_refresh(db, tenant.id, "hr_roster", ROSTER_STALE_KEY, _roster_stale_message(st), ref_type="hr_snapshot",
+                         ref_no=st["status"]["version"] or "")
+        return {"status": "stale", "deactivated": 0}
+    _close(db, tenant.id, ROSTER_STALE_KEY, f"已重新收到 HR 的人员名单（版本 {st['status']['version']}），自动解除")
+    users = list(db.scalars(select(User).where(User.tenant_id == tenant.id).order_by(User.username)).all())
+    by_hr: dict[str, User] = {}
+    for u in sorted(users, key=lambda u: (bool(u.active), u.role == "worker")):  # an active worker account wins
+        if u.hr_user_id:
+            by_hr[u.hr_user_id] = u
+    managed: dict[str, User] = {}
+    local: dict[str, list[User]] = {}
+    signed_on: dict[str, User] = {}  # phase-1 sign-on worker accounts by emp_no (for an entry without an HR user id)
+    for u in users:
+        if u.managed_by == main.ROSTER_MANAGED and u.employee_no and (u.employee_no not in managed or u.active):
+            managed[u.employee_no] = u
+        elif u.role == "worker" and not u.managed_by and u.employee_no:
+            if not u.hr_user_id:
+                local.setdefault(u.employee_no, []).append(u)
+            elif u.employee_no not in signed_on or u.active:
+                signed_on[u.employee_no] = u
+    staff_emps = {u.employee_no for u in users if u.role != "worker" and u.employee_no}  # admin / client accounts' numbers
+    taken = {u.username for u in users}
+    listed: set[str] = set()
+    counts = dict.fromkeys(("created", "adopted", "updated", "reactivated", "deactivated", "kept_inactive", "skipped", "merged"), 0)
+    password: Optional[str] = None
+    for entry in st["entries"]:
+        emp = entry["emp_no"]
+        hid = str(entry["hr_user_id"]) if entry.get("hr_user_id") is not None else ""
+        holder = by_hr.get(hid) if hid else None
+        if holder is not None and holder.id in listed:  # HR sent the same user id twice: the first entry keeps it
+            holder, hid = None, ""
+        if holder is not None and holder.role != "worker":
+            counts["skipped"] += 1  # an admin / client account of this person (HR appointment): never touched
+            continue
+        twin = managed.get(emp)
+        twin = twin if twin is not None and twin.id not in listed else None
+        account, adopted, created = holder or twin, False, False
+        if holder is not None and twin is not None and twin.id != holder.id:
+            _merge_away(twin)
+            counts["merged"] += 1
+        if account is None and not hid and emp in signed_on and signed_on[emp].id not in listed:
+            account = signed_on[emp]
+        candidates = [u for u in local.get(emp, []) if u.id not in listed]
+        if account is None and candidates:
+            account = sorted(candidates, key=lambda u: (not u.active, u.username))[0]
+        others = [u for u in candidates if account is None or u.id != account.id]
+        if others and account is not None:  # 6.1: several accounts of one emp_no → listed for the admin, never merged silently
+            raise_exception(db, tenant.id, "hr_roster",
+                            f"工号 {emp} 在本仓还有本地账号（{'、'.join(u.username for u in others[:5])}）：已按 HR 名单使用 "
+                            f"{account.username}，其余的请管理员在「账号管理」里停用", dedupe_key=f"hr-roster-dup:{emp}"[:200],
+                            ref_type="user", ref_no=emp)
+        if account is None and emp in staff_emps:
+            counts["skipped"] += 1  # this person already has an admin account here: no second (worker) account
+            continue
+        if account is None:
+            password = password or main.pwd.hash(secrets.token_urlsafe(32))
+            account = User(id=str(uuid.uuid4()), tenant_id=tenant.id, username=_roster_username(emp, taken), display_name="",
+                           password_hash=password, role="worker", employee_no=emp, hr_user_id=hid, client_code="",
+                           active=True, managed_by=main.ROSTER_MANAGED, hr_role=entry["role"], deactivated_by="")
+            db.add(account)
+            taken.add(account.username)
+            created = True
+        elif account.managed_by != main.ROSTER_MANAGED:
+            adopted = True
+            password = password or main.pwd.hash(secrets.token_urlsafe(32))
+            account.password_hash = password  # its own password stops working: HR is the way in
+            if not account.active and not account.deactivated_by and not account.hr_user_id:
+                account.deactivated_by = "admin"  # a local account switched off before: the roster does not switch it on
+        before = (account.employee_no, account.display_name, account.hr_user_id, account.hr_role, account.role, account.active)
+        account.managed_by, account.role, account.employee_no, account.client_code = main.ROSTER_MANAGED, "worker", emp, ""
+        account.display_name, account.hr_role = (entry.get("display_name") or emp)[:160], entry["role"]
+        if hid:
+            account.hr_user_id = hid
+        if not account.active:
+            if account.deactivated_by == "roster":
+                account.active, account.deactivated_by = True, ""
+                counts["reactivated"] += 1
+            else:
+                counts["kept_inactive"] += 1
+        after = (account.employee_no, account.display_name, account.hr_user_id, account.hr_role, account.role, account.active)
+        counts["created" if created else "adopted" if adopted else "updated"] += int(created or adopted or before != after)
+        listed.add(account.id)
+        managed[emp] = account
+        if account.hr_user_id:
+            by_hr[account.hr_user_id] = account
+    for u in users:  # 4.2: off the fresh roster → switched off at once (the next request of an open session is refused)
+        if u.managed_by == main.ROSTER_MANAGED and u.role == "worker" and u.active and u.id not in listed:
+            u.active, u.deactivated_by = False, "roster"
+            counts["deactivated"] += 1
+    db.flush()
+    if any(counts[k] for k in ("created", "adopted", "updated", "reactivated", "deactivated", "merged")):
+        log.info("HR roster applied: tenant=%s version=%s %s", tenant.id, st["status"]["version"],
+                 {k: v for k, v in counts.items() if v})
+    return {"status": "applied", "version": st["status"]["version"], "listed": len(st["entries"]), **counts}
+
+
+def roster_summary(db: Session, tenant: Tenant) -> dict:
+    """For the 下发通道 card: did HR send a roster, may it be acted on, how many roster accounts are on / off."""
+    st = roster_state(db, tenant)
+    counts = {bool(active): int(n) for active, n in db.execute(
+        select(User.active, func.count(User.id)).where(User.tenant_id == tenant.id, User.managed_by == main.ROSTER_MANAGED)
+        .group_by(User.active)).all()}
+    return {"enabled": st["enabled"], "sent_by_hr": st["present"], "fresh": st["fresh"], "listed": len(st["entries"]),
+            "accounts_active": counts.get(True, 0), "accounts_inactive": counts.get(False, 0)}
+
+
+# ── phase 2: HR's own jobs become tasks (4.5, contract R3) ───────────────────
+
+HR_TASK_CLOSED_KEY = "hr-job-closed:"
+HR_TASK_STATUS_LABELS = {"in_progress": "作业中", "exception": "异常中"}
+
+
+def apply_hr_jobs(db: Session, tenant: Tenant, now: Optional[datetime] = None) -> dict:
+    """WorkTasks for the open jobs HR created here (hr_jobs, labour / hub warehouses). Caller commits. Idempotent.
+
+    New ref → a released 'service' task, external_ref hr:{作业号}, no client, payload {source 'hr_job', hr_job_no, title,
+    hr_status, work_package_code, operation_code, hr_emp_nos}; exactly one person → assigned to them, else unassigned.
+    Known ref → title / codes / people / due time follow HR; the assignee only while nobody has taken the task. A ref no
+    longer listed: released / accepted → cancelled (payload.hr_closed, not pushed back); in progress / exception → kept,
+    one 'hr_job_closed' exception. A task cancelled that way comes back when HR lists the job again. A task with an hr:
+    ref the sync did not create is left alone (one 'hr_jobs' exception). Stale snapshot or no hr_jobs key: nothing."""
+    from ext.hrjobs import HR_TASK_SOURCE, is_hr_task, task_payload
+    jobs = snapshot_payload(current_snapshot(db, tenant.id)).get("hr_jobs")
+    if not isinstance(jobs, list):
+        return {"status": "no_hr_jobs"}
+    if (tenant.wms_mode or "") == "stock":
+        return {"status": "skipped", "reason": "自营库存仓不接 HR 作业"}
+    if snapshot_status(db, tenant, now)["stale"]:
+        return {"status": "stale"}
+    existing = {t.external_ref: t for t in db.scalars(select(WorkTask).where(WorkTask.tenant_id == tenant.id,
+                                                                             WorkTask.external_ref.like("hr:%"))).all()}
+    counts = dict.fromkeys(("created", "updated", "reopened", "cancelled", "kept_started", "conflicts"), 0)
+    wanted: set[str] = set()
+    for job in jobs:
+        ref, emps = job["ref"], list(job.get("emp_nos") or [])
+        wanted.add(ref)
+        single = emps[0] if len(emps) == 1 else ""
+        fields = {"source": HR_TASK_SOURCE, "hr_job_no": job["job_no"], "title": job.get("title") or "",
+                  "hr_status": job.get("status") or "", "work_package_code": job.get("work_package_code"),
+                  "operation_code": job.get("operation_code"), "hr_emp_nos": emps}
+        due = _parse_time(job.get("due_at"))
+        task = existing.get(ref)
+        if task is None:
+            db.add(WorkTask(tenant_id=tenant.id, external_ref=ref, client_code="", kind="service", status="released", priority=50,
+                            assigned_employee_no=single, payload=json.dumps(fields, ensure_ascii=False), due_at=due))
+            counts["created"] += 1
+            continue
+        payload = task_payload(task)
+        if not is_hr_task(task, payload):
+            raise_exception(db, tenant.id, "hr_jobs", f"HR 作业 {job['job_no']} 显示不到 PDA：本仓已有一个引用为 {ref} 的任务，不是 HR 下发的"
+                            "（外部系统或批量导入建的）。请管理员取消那个任务或改它的引用", dedupe_key=f"hr-job-conflict:{ref}"[:200],
+                            ref_type="task", ref_id=task.id, ref_no=ref)
+            counts["conflicts"] += 1
+            continue
+        changed = False
+        if task.status == "cancelled" and payload.get("hr_closed"):  # HR opened the job again
+            task.status, changed = "released", True
+            payload.pop("hr_closed", None)
+            counts["reopened"] += 1
+        if task.status in ("completed", "cancelled"):
+            continue
+        merged = {**payload, **fields}
+        changed = changed or merged != payload
+        if task.status == "released" and (task.assigned_employee_no or "") != single:
+            task.assigned_employee_no, changed = single, True
+        if (main.as_utc(task.due_at) if task.due_at else None) != due:
+            task.due_at, changed = due, True
+        if changed:
+            task.payload, task.updated_at = json.dumps(merged, ensure_ascii=False), utcnow()
+            counts["updated"] += 1
+    closed_open = {row.dedupe_key: row for row in db.scalars(select(WmsException).where(
+        WmsException.tenant_id == tenant.id, WmsException.category == "hr_job_closed", WmsException.status == "open")).all()}
+    for ref, task in existing.items():
+        if ref in wanted:
+            continue
+        payload = task_payload(task)
+        if not is_hr_task(task, payload):
+            continue
+        key = (HR_TASK_CLOSED_KEY + ref)[:200]
+        if task.status in ("completed", "cancelled"):
+            if key in closed_open:  # the started task has ended since: the exception has done its job
+                row = closed_open[key]
+                row.status, row.resolution, row.resolved_at = "resolved", "WMS 任务已结束，自动解除", utcnow()
+            continue
+        job_no = payload.get("hr_job_no") or ref[3:]
+        if task.status in ("released", "accepted"):  # not started: cancelled with HR's job (not pushed back)
+            payload["hr_closed"] = True
+            task.status, task.payload, task.updated_at = "cancelled", json.dumps(payload, ensure_ascii=False), utcnow()
+            counts["cancelled"] += 1
+            continue
+        raise_exception(db, tenant.id, "hr_job_closed",
+                        f"HR 已关闭作业 {job_no}，WMS 任务已开工（{HR_TASK_STATUS_LABELS.get(task.status, task.status)}，工号 "
+                        f"{task.assigned_employee_no or '—'}）：任务保留，请组长确认是做完，还是由管理员在「作业指令」里取消",
+                        dedupe_key=key, ref_type="task", ref_id=task.id, ref_no=ref)
+        counts["kept_started"] += 1
+    db.flush()
+    if any(counts[k] for k in ("created", "updated", "reopened", "cancelled")):
+        log.info("HR jobs applied: tenant=%s %s", tenant.id, {k: v for k, v in counts.items() if v})
+    return {"status": "applied", "listed": len(jobs), **counts}
+
+
+# ── phase 2: HR 派工 on the PDA (4.4) ────────────────────────────────────────
+
+def dispatch_index(snap: dict) -> dict[str, dict]:
+    """ref → {job_no, emp_nos} of HR's open jobs dispatched to named people: by the job's external_ref (a job this WMS
+    pushed) and by hr:{作业号} (a job HR created, R3). A job without names is not in it (everybody sees it)."""
+    out: dict[str, dict] = {}
+    for job in snap.get("dispatch") or []:
+        if not isinstance(job, dict):
+            continue
+        emps = [str(e) for e in job.get("emp_nos") or [] if e]
+        if not emps:
+            continue
+        entry = {"job_no": job.get("job_no"), "emp_nos": emps}
+        if job.get("external_ref"):
+            out[str(job["external_ref"])] = entry
+        if job.get("job_no"):
+            out[f"hr:{job['job_no']}"] = entry
+    return out
+
+
+def dispatch_hits(db: Session, tenant: Optional[Tenant], tasks: list[WorkTask]) -> dict[str, dict]:
+    """task id → its entry of HR's dispatch list (the task's own external_ref, or the ref the job push gives HR for it —
+    ext.hrjobs.task_push_refs, the same refs the gate matches). The snapshot held is used even when stale: it is the
+    last word HR gave on who does the job."""
+    if tenant is None or not tasks:
+        return {}
+    index = dispatch_index(snapshot_payload(current_snapshot(db, tenant.id)))
+    if not index:
+        return {}
+    from ext.hrjobs import task_push_refs
+    refs = task_push_refs(db, tenant, tasks)
+    out = {}
+    for task in tasks:
+        hit = index.get(task.external_ref or "") or index.get(refs.get(task.id, ""))
+        if hit is not None:
+            out[task.id] = hit
+    return out
+
+
+def dispatch_view(db: Session, user: User, tasks: list[WorkTask]) -> list[dict]:
+    """GET /api/v1/tasks for staff. A worker sees a task HR dispatched to named people only when they are one of them —
+    pinned on top, hr_dispatched=true; tasks without a dispatch list are unchanged. Admins see every task with the flag
+    (and the names' employee numbers). Covers the ordinary tasks and the return tasks of mode B (both are WorkTasks)."""
+    hits = dispatch_hits(db, db.get(Tenant, user.tenant_id), tasks)
+    pinned, rest = [], []
+    for task in tasks:
+        row, hit = main.task_dict(task), hits.get(task.id)
+        row["hr_dispatched"] = hit is not None
+        if hit is not None:
+            row["hr_job_no"] = hit["job_no"]
+            if user.role != "worker":
+                row["hr_emp_nos"] = hit["emp_nos"]
+        if user.role == "worker" and hit is not None:
+            if not user.employee_no or user.employee_no not in hit["emp_nos"]:
+                continue
+            pinned.append(row)
+        else:
+            rest.append(row)
+    return pinned + rest
+
+
+def dispatch_refusal(db: Session, user: User, task: WorkTask) -> Optional[str]:
+    """Why this worker may not move a task HR dispatched to other people (Chinese), or None."""
+    if user.role != "worker":
+        return None
+    hit = dispatch_hits(db, db.get(Tenant, user.tenant_id), [task]).get(task.id)
+    if hit is None or (user.employee_no and user.employee_no in hit["emp_nos"]):
+        return None
+    return (f"作业 {hit['job_no']} 在 HR 里已派给 {len(hit['emp_nos'])} 人，你不在派工名单里："
+            "请调度员在 HR「现场派工」里加人")
+
+
+# ── 6.3: deployment-wide HR variables on a shared deployment ─────────────────
+
+SHARED_ENV_KEY = "deployment-shared-env"
+SHARED_ENV_NAMES = ("HR_JOBS_URL", "WMS_SSO_SECRET")
+
+
+def shared_env_warning(db: Session) -> Optional[str]:
+    """More than one warehouse on this deployment and HR_JOBS_URL / WMS_SSO_SECRET set → the warning (logged, one
+    critical 'deployment_config' exception per active warehouse); else None and an open one is resolved. Caller commits."""
+    names = [n for n in SHARED_ENV_NAMES if os.getenv(n, "").strip()]
+    tenants = db.scalars(select(Tenant)).all()
+    active = [t for t in tenants if not main.tenant_inactive(t)]
+    if len(tenants) <= 1 or not names:
+        for t in tenants:
+            _close(db, t.id, SHARED_ENV_KEY, "部署级变量已清空（或这套 WMS 只有一个仓），自动解除")
+        return None
+    message = (f"这套 WMS 上不止一个仓，却设置了整套部署共用的 {' 和 '.join(names)}："
+               + ("所有仓的作业都会推到同一个 HR 地址；" if "HR_JOBS_URL" in names else "")
+               + ("没有自己单点登录密钥的仓会用同一个密钥；" if "WMS_SSO_SECRET" in names else "")
+               + "共享部署里这两个变量必须留空（见 wms/README.md），每个仓用 HR 开通时写好的地址和密钥。"
+               "请 IT 删掉这两个环境变量后重启；改好之前不要把第二家甲方的仓放进这套 WMS")
+    log.warning("shared deployment with %d warehouses has deployment-wide %s set: %s", len(tenants), ", ".join(names),
+                "jobs of every warehouse go to one HR address" if "HR_JOBS_URL" in names else "one sign-on secret for warehouses without their own")
+    for t in active:
+        _open_or_refresh(db, t.id, "deployment_config", SHARED_ENV_KEY, message, severity="critical")
+    return message
+
+
+def warn_shared_env_on_startup() -> Optional[str]:
+    """Called once at start (main.lifespan)."""
+    with main.SessionLocal() as db:
+        message = shared_env_warning(db)
+        db.commit()
+        return message

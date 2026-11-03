@@ -658,6 +658,39 @@ def _ingest_package(db: Session, code: str, client: Optional[str], day: date) ->
     return rows[0].id if len(rows) == 1 and rows[0].status == "active" else None
 
 
+HR_REF_PREFIX = "hr:"   # = services.wms_downlink.HR_REF_PREFIX (contract R2 / R4)
+
+
+def _ingest_hr_job(db: Session, item: ExternalJobIn, code: str, actor: str) -> tuple[str, Optional[dict]]:
+    """Contract R4 (docs/HR与WMS仓库打通方案.md 4.5): the WMS ran an HR job as a task (hr_jobs in the downlink) and pushes
+    it back with external_ref hr:{job_no}. HR UPDATES that job — never creates one: the pushed quantity (absolute, never
+    below what HR's workers reported) and done → the job is closed as when a manager closes it (pay records from the time
+    on it). Title, package, operation, SOP, people and self-pick stay HR's. A task cancelled in the WMS does not cancel the
+    HR job: it is noted for 现场派工. A job at another warehouse → 403 (as for every pushed job); an unknown job or one a
+    WMS pushed itself → reported in notes, nothing created. Returns (outcome, notes entry or None)."""
+    job_no = item.external_ref[len(HR_REF_PREFIX):].strip()
+    job = db.scalar(select(WorkJob).where(WorkJob.job_no == job_no).with_for_update()) if job_no else None
+    if job is None or job.source == "wms" or (job.external_ref or "").startswith("wms:"):
+        return "missing", {"external_ref": item.external_ref, "job_no": None,
+                           "notes": [f"HR 里没有作业 {job_no or '（空）'}：hr: 引用只能指向 HR 建的作业，没有新建"]}
+    if (job.warehouse_code or "").strip().upper() != code:
+        raise HTTPException(403, "该任务属于其他仓库")
+    if job.status in ("done", "cancelled"):
+        return "skipped", None
+    if item.done_qty is not None and to_decimal(item.done_qty) > to_decimal(job.done_qty or 0):
+        job.done_qty = to_decimal(item.done_qty)
+    if item.status == "done":
+        job.ingest_note = None
+        _complete(db, job, None, actor)
+        return "closed", None
+    if item.status == "cancelled":
+        note = "WMS 里的对应任务已取消：HR 的作业没有跟着取消，请在「现场派工」决定继续还是取消"
+        job.ingest_note = note
+        return "updated", {"external_ref": item.external_ref, "job_no": job.job_no, "notes": [note]}
+    job.ingest_note = None
+    return "updated", None
+
+
 @router.post("/ingest")
 def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(None), db: Session = Depends(get_db)):
     """Jobs pushed by our WMS (or a client system) with the warehouse's ingest key (scope ops:write).
@@ -680,7 +713,9 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
     (skills, certificates, SOP acknowledgement incl. the frozen SOP) then applies to these jobs like to any other.
     A row HR cannot read is skipped and reported (errors) instead of failing the whole push; what HR could not take over
     is reported per job (notes, also kept on the job as ingest_note: rewritten on every push with what is still open,
-    None when nothing is). Both keys only appear when there is something."""
+    None when nothing is). Both keys only appear when there is something.
+    Phase 2 (contract R4): an external_ref hr:{job_no} is an HR job the WMS ran as a task (downlink hr_jobs): that job is
+    updated (_ingest_hr_job), never a new one created."""
     from pydantic import ValidationError
     from backend.models.domain import WorkPackage
     from backend.routers.operations import authenticate_source
@@ -703,6 +738,12 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             ref = raw.get("external_ref") if isinstance(raw, dict) else None
             errors.append({"index": index, "external_ref": str(ref)[:120] if ref else None,
                            "error": "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors())[:300]})
+            continue
+        if item.external_ref.startswith(HR_REF_PREFIX):   # R4: an HR job the WMS ran as a task → update that job
+            outcome, hr_note = _ingest_hr_job(db, item, code, actor)
+            updated += outcome in ("updated", "closed")
+            closed += outcome == "closed"
+            notes_out += [hr_note] if hr_note else []
             continue
         job = db.scalar(select(WorkJob).where(WorkJob.source == "wms", WorkJob.external_ref == item.external_ref).with_for_update())
         notes: list[str] = []

@@ -241,8 +241,14 @@ class WmsDownlinkTests(unittest.TestCase):
         names = [p for p, k in keys(snap) if k in PERSONAL_KEYS]
         self.assertEqual(set(names), {".work_packages[]"})  # only the package name
         text = json.dumps(snap, ensure_ascii=False)
-        for secret in ("Anna", "Schmidt", "Bernd", "SKU-123", "Retouren Anna"):
+        for secret in ("Schmidt", "SKU-123", "Retouren Anna"):
             self.assertNotIn(secret, text)
+        # phase 2 (docs/HR与WMS仓库打通方案.md 1.4 第 5 条): the roster carries the short name 「Anna S.」 and nothing else
+        self.assertEqual(snap["roster"], [{"emp_no": "E1", "display_name": "Anna S.", "hr_user_id": None, "role": "worker"},
+                                          {"emp_no": "E2", "display_name": "Bernd L.", "hr_user_id": None, "role": "worker"}])
+        without_roster = json.dumps({k: v for k, v in snap.items() if k != "roster"}, ensure_ascii=False)
+        for secret in ("Anna", "Bernd"):
+            self.assertNotIn(secret, without_roster)
         self.assertFalse(found & {"piece_rate", "client_rate", "unit_price", "rate_hourly", "amount"})  # no prices
         self.assertEqual(snap["dispatch"][0], {"job_no": "J-9", "external_ref": None, "work_package_code": None, "status": "in_progress", "emp_nos": ["E1"]})
 

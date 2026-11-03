@@ -253,3 +253,47 @@ def downlink_preview(inst_id: int, user: User = Depends(get_current_user), db: S
     snap = dl.build_snapshot(db, inst)
     return {"summary": dl.summary(snap), "last_pulled_at": inst.downlink_pulled_at.isoformat() + "Z" if inst.downlink_pulled_at else None,
             "last_pulled_version": inst.downlink_version, "up_to_date": inst.downlink_version == snap["version"], "snapshot": snap}
+
+
+# ── 人员名单的显示名 (phase 2, contract R1; docs/HR与WMS仓库打通方案.md 1.4 第 5 条) ─────────
+
+class RosterNamePolicyIn(BaseModel):
+    policy: str = Field(pattern=r"^(short|emp_no)$")
+
+
+def _policy_view(db: Session) -> dict:
+    from backend.models.system_setting import SystemSetting
+    row = db.get(SystemSetting, dl.ROSTER_NAME_POLICY_KEY)
+    return {"policy": dl.roster_name_policy(db), "default": dl.ROSTER_NAME_POLICY_DEFAULT,
+            "options": [{"code": k, "label": v} for k, v in dl.ROSTER_NAME_POLICIES.items()],
+            "updated_by": row.updated_by if row is not None else None,
+            "updated_at": row.updated_at.isoformat() + "Z" if row is not None and row.updated_at else None,
+            "note": "名单和单点登录都按这个设置把名字带进 WMS；客户门户和甲方账号永远看不到工人姓名。改了以后，WMS 下一轮同步（约 1 分钟）生效。"}
+
+
+@router.get("/roster-name-policy")
+def get_roster_name_policy(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """What name the roster and single sign-on carry into the WMS (admin and operations director may read it)."""
+    _editor(user)
+    return _policy_view(db)
+
+
+@router.put("/roster-name-policy")
+def set_roster_name_policy(body: RosterNamePolicyIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Admin only. Stored as the system setting wms_roster_name_policy (the same one 系统设置 edits), audited."""
+    if user.role != "admin":
+        raise HTTPException(403, "只有管理员可以改人员名单带不带姓名")
+    from backend.services import settings_store
+    old = dl.roster_name_policy(db)
+    settings_store.load(db)   # compare against the database, not this process's cache (another worker may have saved)
+    try:
+        settings_store.save(db, {dl.ROSTER_NAME_POLICY_KEY: body.policy}, user.display_name or user.username)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    if old != body.policy:
+        db.add(AuditLog(username=user.username, user_display=user.display_name, action="wms_roster_name_policy",
+                        target_table="system_settings", target_id=dl.ROSTER_NAME_POLICY_KEY,
+                        detail=f"WMS 人员名单显示名：{dl.ROSTER_NAME_POLICIES.get(old, old)} → {dl.ROSTER_NAME_POLICIES[body.policy]}"))
+    db.commit()
+    settings_store.load(db)
+    return _policy_view(db)

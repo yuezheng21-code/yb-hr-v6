@@ -724,3 +724,56 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .dm-row span { color: var(--tx3); } .dm-row b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .dm-sub { margin-top: 10px; } .dm-sub h4 { margin: 0 0 6px; font-size: 13px; }
 .dm-sub h4::before { content: ''; display: inline-block; width: 14px; height: 1px; background: var(--brass, #a8864f); vertical-align: middle; margin-right: 8px; }
+
+/* 仓库作业 (pages/WarehouseOps.jsx): 甲方 → 片区 → 仓 */
+.wo-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.wo-bar .mz-input { flex: 1 1 220px; max-width: 360px; }
+.wo-legend { display: inline-flex; gap: 10px; flex-wrap: wrap; margin-left: auto; }
+.wo-light { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 8%, transparent); }
+.wo-group { padding: 0; overflow: hidden; }
+.wo-group.off { opacity: .6; }
+.wo-gh { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; padding: 14px 18px; border: none; background: none; color: var(--tx); font: inherit; text-align: left; cursor: pointer; }
+.wo-gh b { font-size: 14px; }
+.wo-gh:hover { background: var(--bg3); }
+.wo-zone { padding: 0 18px 10px; }
+.wo-zh { font-size: 11px; letter-spacing: .12em; font-weight: 700; color: var(--tx3); padding: 10px 0 4px; border-top: 1px dashed var(--line2, var(--bd)); }
+.wo-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(150px, 1fr) auto; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--bd); }
+.wo-zh + .wo-row { border-top: none; }
+.wo-row.off { opacity: .6; }
+.wo-main { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.wo-name { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.wo-name b { font-size: 13px; } .wo-name span { font-size: 12px; color: var(--tx2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wo-tags { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.wo-mode { border: 1px solid var(--line2, var(--bd)); border-radius: 4px; padding: 0 6px; }
+.wo-shared { color: var(--brass, #a8864f); white-space: normal; }
+.wo-nums { display: flex; gap: 14px; font-size: 12px; color: var(--tx3); }
+.wo-nums b { font-size: 15px; color: var(--tx); font-variant-numeric: tabular-nums; margin-right: 3px; }
+.wo-acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.wo-acts svg, .mz-drawer-f svg { vertical-align: -2px; }
+.wo-drawer { width: 560px; }
+.wo-sec h4 { margin: 0 0 8px; font-size: 13px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.wo-sec h4::before { content: ''; display: inline-block; width: 14px; height: 1px; background: var(--brass, #a8864f); align-self: center; }
+.wo-list { max-height: 240px; overflow: auto; border: 1px solid var(--bd); border-radius: 8px; }
+.wo-li { display: flex; gap: 10px; align-items: center; padding: 7px 10px; border-top: 1px solid var(--bd); font-size: 12px; }
+.wo-li:first-child { border-top: none; }
+.wo-ref { font-family: ui-monospace, monospace; border: 1px solid var(--line2, var(--bd)); border-radius: 4px; padding: 0 5px; }
+@media (max-width: 760px) {
+  .wo-row { grid-template-columns: 1fr; gap: 8px; }
+  .wo-acts { justify-content: flex-start; }
+  .wo-legend { margin-left: 0; }
+  .wo-gh, .wo-zone { padding-left: 12px; padding-right: 12px; }
+}
+
+/* 仓库扫码作业 (pages/MyJobs.jsx): the worker's one tap into today's WMS PDA */
+.mj-wms { border: 1.5px solid var(--tx); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--card, #fff); }
+.mj-wms-go { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 8px 12px; border: 0; border-radius: 8px; background: var(--tx); color: var(--bg2, #fff); font: inherit; text-align: left; cursor: pointer; }
+.mj-wms-go:disabled { opacity: .55; cursor: wait; }
+.mj-wms-go span { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.mj-wms-go b { font-size: 15px; } .mj-wms-go small { font-size: 12px; opacity: .8; }
+.mj-wms-go em { font-style: normal; font-weight: 700; font-size: 13px; white-space: nowrap; }
+.mj-wms-go.other { background: transparent; color: var(--tx); border: 1.5px solid var(--tx); }
+.mj-wms-note { font-size: 12px; color: var(--tx3); }
+
+/* 关系网 filters (pages/RelationNetwork.jsx) */
+.net-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.net-grp { position: absolute; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--brass, #a8864f); white-space: nowrap; }

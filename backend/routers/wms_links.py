@@ -736,3 +736,55 @@ def instance_status(db: Session, wh: Warehouse) -> dict:
                 row["remote_error"] = exc.reason
         out.append(row)
     return {"warehouse_code": code, "wms_mode": wh.wms_mode, "instances": out}
+
+
+# ── 仓库扫码作业: the WMS this person may enter today (phase 2, contract R5; docs/HR与WMS仓库打通方案.md 4.3) ──
+# GET /api/v1/wms-links/mine — its own prefix; its routes are added to `router` below, so main.py's existing
+# include_router(wms_links.router) serves them (FastAPI copies each route with its full path).
+
+mine_router = APIRouter(prefix="/api/v1/wms-links", tags=["client warehouse WMS"])
+PDA_ROLES = TARGET_ROLES["pda"]          # admin / worker: who can open the PDA
+
+
+def _fresh_launch(db: Session, user: User, inst: WmsInstance, target: str) -> Optional[str]:
+    """A one-time sign-on link (valid TOKEN_SECONDS) or None when this instance's secret cannot be used."""
+    try:
+        return launch_url(db, user, inst, target)
+    except (PermissionError, InvalidToken, ValueError):
+        return None
+
+
+@mine_router.get("/mine")
+def my_wms_links(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """For the 「仓库扫码作业」 card (worker portal 我的作业): every client-warehouse WMS this person may enter today, by the
+    rule of single sign-on (access_for: a worker only where they may work today — home / secondary warehouse or an active
+    placement there —, a team leader at their sites, managers in their appointment, overrides first). Only roles that
+    open the PDA; console_launch_url only for a WMS admin. The launch URLs are one-time sign-on links valid
+    launch_expires_in seconds: fetch this again right before opening one. An account without an employee record → []."""
+    from backend.models.employee import Employee
+    from backend.services.access import business_date
+    from backend.services.wms_sso import TOKEN_SECONDS
+    employee = db.scalar(select(Employee).where(Employee.user_id == user.id))
+    if employee is None or not user.is_active:
+        return []
+    today_sites: set[str] = set()
+    if employee.status == "active":
+        from backend.routers.clock import employee_site_codes
+        today_sites = employee_site_codes(db, employee, business_date())
+    names = {w.code.upper(): w.name for w in db.scalars(select(Warehouse)).all()}
+    out = []
+    for inst in db.scalars(select(WmsInstance).where(WmsInstance.active.is_(True)).order_by(WmsInstance.warehouse_code, WmsInstance.name)).all():
+        role, _ = access_for(db, user, inst)
+        if role not in PDA_ROLES:
+            continue
+        code = (inst.warehouse_code or "").strip().upper() or None
+        out.append({"instance_id": inst.id, "warehouse_code": code, "warehouse_name": names.get(code or "", inst.name) if code else inst.name,
+                    "wms_role": role, "here_today": bool(code and code in today_sites),
+                    "pda_launch_url": _fresh_launch(db, user, inst, "pda"),
+                    "console_launch_url": _fresh_launch(db, user, inst, "console") if role == "admin" else None,
+                    "launch_expires_in": TOKEN_SECONDS})
+    # today's sites first (the card opens the first one), then by warehouse code
+    return sorted(out, key=lambda r: (not r["here_today"], r["warehouse_code"] or "~", r["instance_id"]))
+
+
+router.routes.extend(mine_router.routes)

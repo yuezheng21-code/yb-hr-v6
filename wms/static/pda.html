@@ -20,6 +20,9 @@ input,select{font-size:18px;padding:13px}button{padding:13px 16px;font-size:16px
 .flash-bad{animation:fb .5s}@keyframes fb{0%{background:#fde7e1}100%{background:#fff}}
 .list .it{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:8px}.list .it b{font-size:17px}
 .back{background:transparent;color:#fff;border:0;font-size:22px;padding:0 10px 0 0}
+.list .it.mine{border:2px solid var(--ok);background:#f7fbf8}.list .it .tags{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px}.list .it .tags .badge{font-size:12px}
+.tl-h{font-size:13px;letter-spacing:.06em;color:var(--muted);margin:14px 2px 8px}
+.hr-mine{display:block;width:100%;text-align:left;border:2px solid var(--ok);background:#f7fbf8;border-radius:8px;padding:12px 14px;margin-bottom:10px;color:#1c2430}.hr-mine b{font-size:17px}.hr-mine small{display:block;color:var(--muted);font-size:13px;margin-top:2px}
 </style>
 </head>
 <body>
@@ -56,12 +59,15 @@ const PDA_GROUPS = [
 ];
 home = async () => {
   screen('PDA', '<div class="empty">加载中…</div>');
-  const d = await get('/api/v2/dashboard').catch(() => ({}));
+  const [d, tasks] = await Promise.all([get('/api/v2/dashboard').catch(() => ({})), get('/api/v1/tasks').catch(() => [])]);
   const o = d.orders || {}, i = d.inbound || {};
+  const open = (Array.isArray(tasks) ? tasks : []).filter(taskOpen), mine = open.filter(taskMine);
   const n = {receive: (i.submitted || 0) + (i.arrived || 0) + (i.receiving || 0), putaway: d.putaway_open || 0,
-    pick: (o.ready_to_wave || 0) + (o.picking || 0), pack: d.to_pack || 0, load: d.to_handover || 0, ret: (d.returns || {}).received || 0};
+    pick: (o.ready_to_wave || 0) + (o.picking || 0), pack: d.to_pack || 0, load: d.to_handover || 0, ret: (d.returns || {}).received || 0, tasks: open.length};
   if ($('#ttl').textContent !== 'PDA') return;
-  root().innerHTML = PDA_GROUPS.map(([g, items]) => `<div class="pg"><div class="pg-h">${g}</div><div class="tiles">${items.map(([k, ico]) =>
+  // 4.4: what HR dispatched to this person comes first, before the tiles
+  root().innerHTML = (mine.length ? `<button class="hr-mine" data-f="tasks">${tPill('HR 派工', 'ok')} <b>HR 派给你 ${mine.length} 条作业</b><small>${mine.slice(0, 2).map(t => esc(isHrJob(t) ? (t.payload.title || t.external_ref) : t.external_ref)).join('、')}${mine.length > 2 ? ' …' : ''} · 点这里去接单</small></button>` : '')
+    + PDA_GROUPS.map(([g, items]) => `<div class="pg"><div class="pg-h">${g}</div><div class="tiles">${items.map(([k, ico]) =>
     `<button class="ptile" data-f="${k}"><span class="pt-face">${W.icon(ico, 28)}${n[k] ? `<span class="pt-n">${n[k]}</span>` : ''}</span><span>${flows[k].t}</span></button>`).join('')}</div></div>`).join('');
 };
 
@@ -428,11 +434,61 @@ async function yardFlow() {
   });
 }
 
-/* ── ERP 作业指令 ── */
+/* ── ERP 作业指令, with HR 派工 and HR 作业 (docs/HR与WMS仓库打通方案.md 4.4 / 4.5) ──
+   GET /api/v1/tasks already decides who sees what: a task HR dispatched to named people reaches only them (pinned on top,
+   hr_dispatched + hr_job_no; an admin also gets hr_emp_nos); a task made from a job HR created has external_ref
+   hr:{作业号} and payload.source 'hr_job' (title, work package / operation codes, hr_emp_nos). This page only labels them:
+   「HR 派工」 = HR named you, 「HR 作业」 = HR created the job. A move the server refuses (not on the list, the
+   qualification gate) comes back as its Chinese reason. */
+const TASK_KIND = {inbound: '入库', outbound: '出库', return: '退货', transfer: '移库', service: '仓内作业'};
+const TASK_STATUS = {released: ['待接单', 'info'], accepted: ['已接单', 'warn'], in_progress: ['作业中', 'warn'], exception: ['异常', 'bad'], completed: ['已完成', 'ok'], cancelled: ['已取消', 'mute']};
+const TASK_NEXT = {released: [['accepted', '接单']], accepted: [['in_progress', '开始']], in_progress: [['completed', '完成'], ['exception', '报异常']]};
+const tPill = (label, cls) => `<span class="badge ${esc(cls || '')}">${esc(label)}</span>`;
+const isHrJob = t => /^hr:./.test(t.external_ref || '') && !!t.payload && t.payload.source === 'hr_job';
+const taskOpen = t => !['completed', 'cancelled'].includes(t.status);
+/* The tasks HR named this person for: hr_dispatched (a worker only gets the ones naming them), or an HR job naming them. */
+function taskMine(t) {
+  const me = (W.me && W.me.employee_no) || '';
+  if (t.hr_dispatched) return W.me && W.me.role === 'worker' ? true : !!me && (t.hr_emp_nos || []).includes(me);
+  return isHrJob(t) && !!me && (t.assigned_employee_no === me || (t.payload.hr_emp_nos || []).includes(me));
+}
+function taskWho(t) {
+  const me = (W.me && W.me.employee_no) || '';
+  const emps = t.hr_emp_nos || (isHrJob(t) ? t.payload.hr_emp_nos || [] : []);
+  if (W.me && W.me.role !== 'worker' && emps.length) return `派给 ${emps.length} 人：${emps.map(esc).join('、')}`;
+  if (taskMine(t)) return emps.length > 1 ? `派给你和另外 ${emps.length - 1} 人` : '派给你';
+  return t.assigned_employee_no ? '执行人 ' + esc(t.assigned_employee_no) : '';
+}
+function taskRow(t) {
+  const hr = isHrJob(t), p = t.payload || {}, st = TASK_STATUS[t.status] || [t.status, ''];
+  const tags = (t.hr_dispatched ? tPill('HR 派工', 'ok') : '') + (hr ? tPill('HR 作业', 'info') : '') + tPill(st[0], st[1]);
+  const head = hr ? esc(p.title || 'HR 作业 ' + (p.hr_job_no || t.external_ref.slice(3))) : esc(t.external_ref);
+  const sub = hr
+    ? [`作业号 ${esc(p.hr_job_no || t.external_ref.slice(3))}`, p.work_package_code ? '工作包 ' + esc(p.work_package_code) : '', p.operation_code ? '操作 ' + esc(p.operation_code) : '']
+    : [esc(TASK_KIND[t.kind] || t.kind), t.client_code ? esc(t.client_code) : '', t.hr_job_no ? 'HR 作业号 ' + esc(t.hr_job_no) : ''];
+  sub.push('优先级 ' + esc(t.priority));
+  if (t.due_at) sub.push('截止 ' + new Date(t.due_at).toLocaleString('zh-CN', {hour12: false}));
+  const who = taskWho(t);
+  return `<div class="it${taskMine(t) ? ' mine' : ''}" data-task="${esc(t.id)}"><div class="tags">${tags}</div><b>${head}</b>
+    <div class="muted">${sub.filter(Boolean).join(' · ')}</div>${who ? `<div class="muted">${who}</div>` : ''}
+    <div class="bar" style="margin:6px 0 0">${(TASK_NEXT[t.status] || []).map(([s, l]) => `<button class="sm${s === 'completed' ? ' primary' : ''}" data-t="${esc(t.id)}" data-s="${s}">${l}</button>`).join('')}</div></div>`;
+}
 async function tasksFlow() {
-  const rows = (await get('/api/v1/tasks')).filter(t => !['completed', 'cancelled'].includes(t.status));
-  const next = {released: [['accepted', '接单']], accepted: [['in_progress', '开始']], in_progress: [['completed', '完成'], ['exception', '报异常']]};
-  screen('ERP 作业指令', `<div class="list">${rows.map(t => `<div class="it"><b>${esc(t.external_ref)}</b> ${esc(t.kind)} · ${esc(t.status)}<div class="muted">${esc(t.client_code)} · 优先级 ${t.priority}${t.due_at ? ' · 截止 ' + new Date(t.due_at).toLocaleString('zh-CN', {hour12: false}) : ''}</div><div class="bar" style="margin:6px 0 0">${(next[t.status] || []).map(([s, l]) => `<button class="sm" data-t="${t.id}" data-s="${s}">${l}</button>`).join('')}</div></div>`).join('') || '<div class="empty">没有待办指令</div>'}</div>`);
+  const rows = (await get('/api/v1/tasks')).filter(taskOpen);
+  const mine = rows.filter(taskMine), rest = rows.filter(t => !taskMine(t));  // the server pins a worker's; same order for admins
+  const n = s => rows.filter(t => t.status === s).length, hrJobs = rows.filter(isHrJob).length;
+  const guide = W.guide({title: '作业指令的流程', page: 'PDA · 作业指令', note: mine.length ? `HR 派给你 ${mine.length} 条，已置顶` : '', jamAt: 10,
+    facts: {HR派给你: mine.length, HR作业: hrJobs, 待接单: n('released'), 已接单: n('accepted'), 作业中: n('in_progress'), 异常: n('exception')},
+    warnings: n('exception') ? [`${n('exception')} 条报了异常，等调度员处理`] : [],
+    steps: [
+      {label: '接单', n: n('released') || null, state: n('released') ? 'cur' : 'done', help: '标「HR 派工」的是 HR 调度员在「现场派工」里派给你的，排在最上面；派给别人的你这里看不到，也接不了。标「HR 作业」的是 HR 建的作业。点「接单」。'},
+      {label: '开始', n: n('accepted') || null, state: n('accepted') ? 'cur' : 'done', help: '到现场后点「开始」。属于工作包的作业，系统按 HR 下发的资质核对你的工号，不通过会直接写明原因。'},
+      {label: '完成', n: n('in_progress') || null, state: n('in_progress') ? 'cur' : 'done', help: '做完点「完成」，做不下去点「报异常」写原因。完成后结果自动回传 HR；HR 建的作业在 HR 里也跟着变成完成，不会多出一条。'}]});
+  screen('ERP 作业指令', guide
+    + (mine.length ? `<h3 class="tl-h">HR 派给你的（${mine.length}）</h3><div class="list">${mine.map(taskRow).join('')}</div>` : '')
+    + (mine.length && rest.length ? `<h3 class="tl-h">其他作业（${rest.length}）</h3>` : '')
+    + `<div class="list">${rest.map(taskRow).join('') || (mine.length ? '' : '<div class="empty">没有待办指令</div>')}</div>`);
+  W.guideBind(root());
   $$('[data-t]').forEach(b => b.onclick = async () => { const note = b.dataset.s === 'exception' ? prompt('异常原因') : ''; if (note === null) return; if (await run(() => post(`/api/v1/tasks/${b.dataset.t}/transition`, {status: b.dataset.s, note: note || ''}), '已更新')) tasksFlow(); });
 }
 
