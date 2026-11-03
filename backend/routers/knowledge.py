@@ -88,6 +88,8 @@ CATALOG = [
     ("wms_work_hub", "WMS 作业中枢与仓库方系统对接方案", "ops", "仓库方 WMS / ERP 按工作包推工作、我们派人执行、结果写回：两种角色（库存主账 vs 作业中枢）、连接器到标准工单到派工到执行到回传和对账、主系统与 WMS 分工表、先接哪些系统、已有和缺的、P0–P3 路线、数据保护与接口合同要点。",
      "WMS作业中枢与仓库方系统对接方案.md", [("客户仓 WMS", "/wms-links"), ("客户合同与工作包", "/delivery-setup"), ("SLA 月报", "/sla-reports"), ("现场派工", "/site-dispatch"), ("企业研究 / 知识库", "/research")],
      ["KUNDE_WERKVERTRAG", "KUNDE_DIENSTVERTRAG_SERVICE", "KUNDE_SLA_ANLAGE", "KUNDE_CHANGE_ORDER"]),
+    ("wms_warehouse_link", "HR 与 WMS 仓库打通方案", "ops", "WMS 直接挂在 HR 下：每个甲方的仓就是 HR 里的一个仓库，人和任务按仓对上。层级是甲方 → 片区 → 仓库 → WMS 模式 → WMS 仓；甲方的仓只认「① 甲方 × 仓库」的关联，片区就是仓库的片区，不另建分组；老板已定的默认决定（可随时改）；阶段 1（仓库的 WMS 模式和仓库页、甲方 ∩ 片区任命、WMS 权限跟着仓库走、计件记录丢失修复、平台开通接口、一键开通 / 同步 WMS）、阶段 2（人员名单、驻场结束停号、派工到 PDA、仓库作业菜单）、阶段 3（合同价、旧价建议单迁移、账单改读甲方-仓库关联）；验收线。",
+     "HR与WMS仓库打通方案.md", [("仓库", "/warehouses"), ("客户合同与工作包", "/delivery-setup"), ("驻场编制", "/staffing"), ("关系网", "/relation-network"), ("客户仓 WMS", "/wms-links")], []),
     ("reverse_repair", "逆向处理与售后维修专项方案", "ops", "海外仓 / 跨境电商退货和售后维修专项：值不值得做、靠什么赚钱、哪里会出事；服务目录和决策点；等级、证据、SOP 标准；费用模板（金额待公司填）；技能等级 L0–L3、门禁、培训和 Ausbildung、合法工资结构、KPI 与员工数据保护；HwO / VDE / 电池 / GPSR / ElektroG / DSGVO 清单；由 CDW 来做；要建的模块。",
      "逆向处理与售后维修专项方案.md", [("客户仓 WMS", "/wms-links"), ("客户合同与工作包", "/delivery-setup"), ("SLA 月报", "/sla-reports"), ("现场派工", "/site-dispatch"), ("企业研究 / 知识库", "/research")],
      ["KUNDE_DIENSTVERTRAG_SERVICE", "KUNDE_WERKVERTRAG", "KUNDE_SLA_ANLAGE", "KUNDE_LEISTUNGSNACHWEIS", "KUNDE_CHANGE_ORDER"]),

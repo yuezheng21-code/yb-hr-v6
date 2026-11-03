@@ -18,7 +18,7 @@ from backend.database import Base
 from backend.models.domain import CustomerContract, WorkAssignment, WorkPackage
 from backend.models.employee import Employee
 from backend.models.finance import Customer
-from backend.models.operation import OperationType
+from backend.models.operation import IngestSource, OperationType
 from backend.models.qualification import Skill
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
@@ -135,9 +135,16 @@ class WmsDownlinkTests(unittest.TestCase):
         new_key = self.pair(self.inst1)
         self.refused(wd.downlink, self.key1, None, self.db, status=401)
         self.assertEqual(self.pull(new_key)[0], 200)
-        # moving the instance to another warehouse without re-pairing: refused until a new 对接码 binds the key there too
+        # moving the instance to another warehouse moves its push key too (round 11a: the source's default_warehouse
+        # follows the instance, so pushes and the downlink never point at two different warehouses)
         wl.update_instance(self.inst1["id"], wl.InstanceIn(name="Kunde A Essen", warehouse_code="W2", base_url="https://wms-a.example.com",
                                                            tenant_slug="kunde-a"), self.admin, self.db)
+        src = self.db.get(IngestSource, self.db.get(WmsInstance, self.inst1["id"]).ingest_source_id)
+        self.assertEqual(src.default_warehouse, "W2")
+        self.assertEqual(self.pull(new_key)[1]["warehouse_code"], "W2")
+        # a key still bound to another warehouse (data from before this fix): refused until a new 对接码 binds it
+        src.default_warehouse = "W1"
+        self.db.commit()
         self.assertIn("重新生成对接码", self.refused(wd.downlink, new_key, None, self.db, status=409))
         wl.update_instance(self.inst1["id"], wl.InstanceIn(name="Kunde A Essen", warehouse_code="W1", base_url="https://wms-a.example.com",
                                                            tenant_slug="kunde-a"), self.admin, self.db)

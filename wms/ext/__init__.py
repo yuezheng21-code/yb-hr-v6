@@ -20,11 +20,14 @@ from ext import hrsync  # noqa: E402  HR → WMS 下发通道 + 资质门禁 (/a
 ROUTERS.append(hrsync.router)
 from ext import grading, return_units  # noqa: E402  退货逐件记录 + 等级标准 (/api/v2/return-units, /api/v2/grade-standards)
 ROUTERS += [grading.router, return_units.router]
+from ext import platform  # noqa: E402  平台开通接口 (contract P1, /api/v1/platform; off without WMS_PLATFORM_KEY)
+ROUTERS.append(platform.router)
 
 
 def register(app: FastAPI) -> None:
     for router in ROUTERS:
         app.include_router(router)
+    ai_admin.install(app)  # 智能体模型 settings of the signed-in warehouse apply per request (several warehouses, one deployment)
 
     @app.get("/pda", include_in_schema=False)
     def pda_page():

@@ -3,7 +3,12 @@ WMS with which role is decided here, and deactivating someone in HR revokes them
 
 Default roles (unless a per-person override says otherwise): admin and warehouse / operations
 managers → WMS admin; team leaders and workers → WMS worker (PDA, live board); client accounts only
-with an override that names their WMS client code. Others have no WMS access."""
+with an override that names their WMS client code. Others have no WMS access.
+
+People follow the warehouse (docs/HR与WMS仓库打通方案.md 2.3): a worker may enter only the WMS of a warehouse
+they may work at today — home or secondary warehouse, or an active placement there (employee_site_codes,
+the rule clocking, roll call and the WMS roster use); a team leader only at their site_warehouse_codes. A WMS
+instance without an HR warehouse is open to HR admins and explicit per-person overrides only."""
 from __future__ import annotations
 
 import base64
@@ -54,16 +59,30 @@ def access_for(db: Session, user: User, inst: WmsInstance) -> tuple[Optional[str
         return link.role, link.client_code if link.role == "client" else None
     if user.role == "admin":
         return "admin", None
-    if inst.warehouse_code:
-        from backend.services.access import site_warehouse_codes
-        visible = site_warehouse_codes(db, user)  # a team leader works at their packages' sites
-        if visible is not None and inst.warehouse_code not in visible:
-            return None, None
+    code = (inst.warehouse_code or "").strip().upper()
+    if not code:
+        return None, None  # no HR warehouse behind it: nobody's site — admins and explicit overrides only
+    from backend.services.access import site_warehouse_codes
+    visible = site_warehouse_codes(db, user)  # appointments / bindings; a team leader also works at their packages' sites
+    if visible is not None and code not in visible:
+        return None, None
     if user.role in WMS_ADMIN_ROLES:
         return "admin", None
-    if user.role in WMS_WORKER_ROLES:
-        return "worker", None
+    if user.role == "team_leader":
+        # supervises on the PDA at the sites of their appointment only (site_warehouse_codes is never None for them)
+        return ("worker", None) if visible is not None else (None, None)
+    if user.role == "worker":
+        return ("worker", None) if code in _worker_sites_today(db, user) else (None, None)
     return None, None
+
+
+def _worker_sites_today(db: Session, user: User) -> set[str]:
+    """Where this worker account may work today: employee_site_codes of its active employee record (home + secondary
+    warehouses + an active placement there today). No active employee record → nowhere."""
+    from backend.routers.clock import employee_site_codes
+    from backend.services.access import business_date
+    employee = db.scalar(select(Employee).where(Employee.user_id == user.id, Employee.status == "active"))
+    return employee_site_codes(db, employee, business_date()) if employee is not None else set()
 
 
 def _sign(inst: WmsInstance, claims: dict) -> str:

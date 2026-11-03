@@ -33,7 +33,7 @@ export const NAV_ITEMS = [
   { key: 'timesheets',      icon: Clock3, labelKey: 'nav.timesheets',       roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'verifications',   icon: ClipboardList, label: '三方核验', roles: ['admin','hr','wh','fin','mgr','sup','worker','client'] },
   { key: 'performance',     icon: Trophy, labelKey: 'nav.performance',      roles: ['admin','wh','fin','mgr','sup','worker','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
-  { key: 'warehouses',      icon: Warehouse, labelKey: 'nav.warehouse_rates',  roles: ['admin','hr','mgr','wh'] },
+  { key: 'warehouses',      icon: Warehouse, label: '仓库',  roles: ['admin','hr','mgr','wh'] }, // was 仓库价格配置 (nav.warehouse_rates); route and key unchanged
   { group: '人事' },
   { key: 'employees',       icon: Users, labelKey: 'nav.employees',       roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'org_chart',       icon: Network, label: '组织架构图',      roles: ['admin','hr','wh','fin','mgr','sup'] },

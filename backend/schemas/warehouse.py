@@ -3,6 +3,17 @@ from datetime import datetime
 from typing import Any, Optional
 from pydantic import BaseModel, field_validator
 
+from backend.models.warehouse import WMS_MODES
+
+
+def _check_wms_mode(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    value = str(value).strip().lower()
+    if value not in WMS_MODES:
+        raise ValueError("WMS 模式只能是 none（不用 WMS）、labour（只记作业）、hub（作业中枢）或 stock（自营库存）")
+    return value
+
 
 class WarehouseBase(BaseModel):
     code: str
@@ -26,7 +37,13 @@ class WarehouseBase(BaseModel):
     rate_unload_40gp: Optional[float] = None
     rate_45hc: Optional[float] = None
     status: str = "active"
+    wms_mode: str = "none"
     notes: Optional[str] = None
+
+    @field_validator("wms_mode")
+    @classmethod
+    def validate_wms_mode(cls, value: str) -> str:
+        return _check_wms_mode(value) or "none"
 
     @field_validator("latitude")
     @classmethod
@@ -75,7 +92,13 @@ class WarehouseUpdate(BaseModel):
     rate_unload_40gp: Optional[float] = None
     rate_45hc: Optional[float] = None
     status: Optional[str] = None
+    wms_mode: Optional[str] = None
     notes: Optional[str] = None
+
+    @field_validator("wms_mode")
+    @classmethod
+    def validate_wms_mode(cls, value: Optional[str]) -> Optional[str]:
+        return _check_wms_mode(value)
 
     @field_validator("latitude")
     @classmethod
@@ -102,5 +125,15 @@ class WarehouseUpdate(BaseModel):
 class WarehouseOut(WarehouseBase):
     id: int
     created_at: datetime
+    # read-only, derived (routers/warehouses._derived): never written through this schema
+    wms_mode_label: Optional[str] = None
+    linked_customers: Optional[list[dict[str, Any]]] = None      # CustomerWarehouseLink → [{id, name}]
+    active_work_packages: Optional[int] = None
+    people_today: Optional[dict[str, int]] = None                # employee_site_codes today: total / home / placed_only
+    wms: Optional[dict[str, Any]] = None                         # the WMS instance(s) of this warehouse, no secrets
+    # the six rate_* fields and client_settlement_type are legacy client prices (P0-7: fallback with a warning only
+    # when a work package has no price; to be moved to contract prices). Unchanged this round, only marked.
+    legacy_rates: bool = True
+    legacy_rates_hint: Optional[str] = None
 
     model_config = {"from_attributes": True}

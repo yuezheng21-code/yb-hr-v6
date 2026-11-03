@@ -1,4 +1,9 @@
-"""Account bridging into client-warehouse WMS: who may enter, signed one-time links, revoke on loss of access."""
+"""Account bridging into client-warehouse WMS: who may enter, signed one-time links, revoke on loss of access.
+
+The worker here has an employee record whose home warehouse is W1 (the instance's warehouse). These tests used to
+assert that a bare worker account — no employee record, no warehouse — got WMS 'worker' at the instance: that was the
+access hole (every active worker could enter every WMS). A worker now enters only the WMS of a warehouse they may work
+at today (employee_site_codes: home / secondary warehouse or an active placement); see test_wms_access_scope.py."""
 import unittest
 from unittest import mock
 
@@ -10,6 +15,7 @@ from sqlalchemy.pool import StaticPool
 
 import backend.models  # noqa: F401
 from backend.database import Base
+from backend.models.employee import Employee
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.models.wms_link import WmsInstance
@@ -29,6 +35,8 @@ class WmsSsoTests(unittest.TestCase):
         self.client = User(username="c1", password_hash="x", display_name="Client", role="client")
         self.hr = User(username="hr1", password_hash="x", display_name="HR", role="hr")
         db.add_all([self.admin, self.worker, self.client, self.hr, Warehouse(code="W1", name="Essen")])
+        db.commit()
+        db.add(Employee(emp_no="E1", name="Ann", status="active", source_type="own", primary_warehouse="W1", user_id=self.worker.id))
         db.commit()
         self.inst = wl.create_instance(wl.InstanceIn(name="Kunde A Essen", warehouse_code="w1", base_url="https://wms.example.com/",
                                                      tenant_slug="Kunde-A", secret=SECRET), self.admin, db)

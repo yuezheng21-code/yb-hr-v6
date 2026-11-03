@@ -6,7 +6,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -52,6 +52,9 @@ class StaffScopeAssignmentIn(BaseModel):
     staff_role: STAFF_SCOPE_ROLES
     scope_type: STAFF_SCOPE_TYPES
     target: str = Field(min_length=1, max_length=100)
+    # only with scope_type 'customer': limit the appointment to that customer's linked warehouses in this zone
+    # (Warehouse.zone) — 甲方 ∩ 片区, e.g. Amazon ∩ 鲁尔东
+    region_code: Optional[str] = Field(default=None, max_length=50)
     effective_from: date
     effective_until: Optional[date] = None
 
@@ -215,6 +218,17 @@ def _commit(db: Session) -> None:
         raise HTTPException(409, "A related record conflicts with this assignment") from exc
 
 
+def _revoke_lost_wms_access(db: Session, employee_id: int) -> None:
+    """A placement ended, was cancelled, shortened or moved: end the person's sessions in every client-warehouse WMS
+    they may no longer enter (a worker's WMS access follows employee_site_codes, services/wms_sso.access_for). The
+    revoke runs in the background; an unreachable WMS never blocks the change."""
+    employee = db.get(Employee, employee_id)
+    account = db.get(User, employee.user_id) if employee is not None and employee.user_id else None
+    if account is not None:
+        from backend.services.wms_sso import revoke_lost
+        revoke_lost(db, account)
+
+
 def _audit(db: Session, user: User, action: str, assignment: WorkAssignment) -> None:
     db.add(AuditLog(
         username=getattr(user, "username", "") or "",
@@ -354,7 +368,8 @@ def _apply_assignment(
 
 SCOPE_MANAGED_ACCOUNT_ROLES = {"mgr", "wh", "regional_manager", "warehouse_manager", "team_leader"}
 SCOPE_TARGET_TYPES = {
-    "regional_manager": {"region"},
+    # a regional manager may also hold one client's sites, usually limited to a region (甲方 ∩ 片区)
+    "regional_manager": {"region", "customer"},
     "warehouse_manager": {"customer", "warehouse"},
     "team_leader": {"work_package"},
 }
@@ -373,19 +388,18 @@ def _scope_authorize(user: User, *, write: bool = False) -> None:
         raise HTTPException(403, "Supplier-scoped accounts cannot manage staff appointments")
 
 
-def _scope_target_codes(db: Session, scope_type: str, target) -> set[str]:
+def _scope_target_codes(db: Session, scope_type: str, target, region_code: Optional[str] = None) -> set[str]:
+    """The warehouses an appointment covers (the same rule as access.warehouse_scope_query)."""
     if scope_type == "region":
         return {
             code.upper()
             for code in db.scalars(select(Warehouse.code).where(Warehouse.zone == target)).all()
         }
     if scope_type == "customer":
-        return {
-            code.upper()
-            for code in db.scalars(
-                select(CustomerWarehouseLink.warehouse_code).where(CustomerWarehouseLink.customer_id == target)
-            ).all()
-        }
+        stmt = select(CustomerWarehouseLink.warehouse_code).where(CustomerWarehouseLink.customer_id == target)
+        if region_code is not None:  # 甲方 ∩ 片区
+            stmt = stmt.join(Warehouse, Warehouse.code == CustomerWarehouseLink.warehouse_code).where(Warehouse.zone == region_code)
+        return {code.upper() for code in db.scalars(stmt).all()}
     if scope_type == "warehouse":
         return {str(target).strip().upper()}
     if scope_type == "work_package":
@@ -399,7 +413,8 @@ def _scope_target_label(db: Session, assignment: StaffScopeAssignment) -> str:
         return "区域 " + str(assignment.region_code)
     if assignment.scope_type == "customer":
         customer = db.get(Customer, assignment.customer_id)
-        return customer.name if customer else "客户 #" + str(assignment.customer_id)
+        label = customer.name if customer else "客户 #" + str(assignment.customer_id)
+        return label + " · 片区 " + str(assignment.region_code) if assignment.region_code else label
     if assignment.scope_type == "warehouse":
         warehouse = db.scalar(select(Warehouse).where(Warehouse.code == assignment.warehouse_code))
         return (warehouse.name + " · " + warehouse.code) if warehouse else str(assignment.warehouse_code)
@@ -422,6 +437,7 @@ def _scope_payload(db: Session, assignment: StaffScopeAssignment) -> dict:
             else assignment.warehouse_code if assignment.scope_type == "warehouse"
             else assignment.work_package_id
         ),
+        "region_code": assignment.region_code if assignment.scope_type == "customer" else None,
         "target_label": _scope_target_label(db, assignment),
         "effective_from": assignment.effective_from,
         "effective_until": assignment.effective_until,
@@ -434,6 +450,9 @@ def _scope_write_target(db: Session, user: User, body: StaffScopeAssignmentIn) -
         raise HTTPException(422, "This appointment role cannot use the selected scope type")
     if body.effective_until and body.effective_until < body.effective_from:
         raise HTTPException(422, "Appointment end date must be on or after its start date")
+    region_limit = (body.region_code or "").strip() or None
+    if region_limit and body.scope_type != "customer":
+        raise HTTPException(422, "只有按甲方任命时才能再限定一个片区（甲方 ∩ 片区）")
     target_value = body.target.strip()
     target_fields = {
         "region_code": None,
@@ -455,9 +474,16 @@ def _scope_write_target(db: Session, user: User, body: StaffScopeAssignmentIn) -
         customer = db.get(Customer, customer_id)
         if customer is None:
             raise HTTPException(404, "Customer not found")
-        codes = _scope_target_codes(db, "customer", customer_id)
-        if not codes:
-            raise HTTPException(422, "Customer is not linked to a warehouse")
+        if region_limit:
+            codes = _scope_target_codes(db, "customer", customer_id, region_limit)
+            if not codes:
+                raise HTTPException(422, f"这个甲方在片区「{region_limit}」没有关联仓库：请先在「客户合同与工作包 › ① 甲方 × 仓库」关联，"
+                                         "或检查仓库的片区")
+            target_fields["region_code"] = region_limit
+        else:
+            codes = _scope_target_codes(db, "customer", customer_id)
+            if not codes:
+                raise HTTPException(422, "Customer is not linked to a warehouse")
         target_fields["customer_id"] = customer_id
     elif body.scope_type == "warehouse":
         warehouse_code = target_value.upper()
@@ -493,14 +519,19 @@ def _scope_duplicate(
     start: date,
     end: Optional[date],
     exclude_id: Optional[int] = None,
+    region_code: Optional[str] = None,
 ) -> bool:
     target_column = getattr(StaffScopeAssignment, SCOPE_TARGET_COLUMNS[scope_type])
     end_boundary = end or date.max
+    # a customer appointment limited to a region is its own target (Amazon ∩ 鲁尔东 ≠ Amazon ∩ 南部 ≠ all of Amazon)
+    same_region = (StaffScopeAssignment.region_code.is_(None) if region_code is None
+                   else StaffScopeAssignment.region_code == region_code) if scope_type == "customer" else true()
     stmt = select(StaffScopeAssignment.id).where(
         StaffScopeAssignment.user_id == user_id,
         StaffScopeAssignment.staff_role == staff_role,
         StaffScopeAssignment.scope_type == scope_type,
         target_column == target_value,
+        same_region,
         StaffScopeAssignment.status == "active",
         StaffScopeAssignment.effective_from <= end_boundary,
         or_(
@@ -523,6 +554,7 @@ def _audit_scope(db: Session, user: User, action: str, assignment: StaffScopeAss
         detail=(
             f"user_id={assignment.user_id}; staff_role={assignment.staff_role}; "
             f"scope_type={assignment.scope_type}; status={assignment.status}"
+            + (f"; region_code={assignment.region_code}" if assignment.scope_type == "customer" and assignment.region_code else "")
         ),
     ))
 
@@ -549,6 +581,7 @@ def get_staff_scope_master_data(
                 else item.customer_id if item.scope_type == "customer"
                 else item.warehouse_code if item.scope_type == "warehouse"
                 else item.work_package_id,
+                item.region_code if item.scope_type == "customer" else None,
             )) and codes.issubset(visible)
         ]
 
@@ -587,10 +620,16 @@ def get_staff_scope_master_data(
     packages = db.scalars(package_stmt).all()
 
     zones = sorted({item.zone for item in warehouses if item.zone})
+    zone_of = {item.code.upper(): item.zone for item in warehouses}
+    customer_zones: dict[int, set[str]] = {}
+    for link in links:
+        if zone_of.get(link.warehouse_code.upper()):
+            customer_zones.setdefault(link.customer_id, set()).add(zone_of[link.warehouse_code.upper()])
     return {
         "staff_users": users_payload,
         "warehouses": [{"code": item.code, "name": item.name, "zone": item.zone} for item in warehouses],
-        "customers": [{"id": item.id, "name": item.name} for item in customers],
+        # zones: the regions this customer's linked sites are in (the choices for 甲方 ∩ 片区)
+        "customers": [{"id": item.id, "name": item.name, "zones": sorted(customer_zones.get(item.id, ()))} for item in customers],
         "work_packages": [
             {"id": item.id, "package_no": item.package_no, "name": item.name, "warehouse_code": item.warehouse_code}
             for item in packages
@@ -623,6 +662,7 @@ def create_staff_scope_assignment(
     if _scope_duplicate(
         db, user_id=body.user_id, staff_role=body.staff_role, scope_type=body.scope_type,
         target_value=target_value, start=body.effective_from, end=body.effective_until,
+        region_code=target_fields["region_code"],
     ):
         raise HTTPException(409, "An overlapping active appointment already exists")
     assignment = StaffScopeAssignment(
@@ -658,7 +698,8 @@ def update_staff_scope_assignment(
         raise HTTPException(404, "Appointment not found")
     visible = effective_warehouse_codes(db, user)
     target_value = getattr(assignment, SCOPE_TARGET_COLUMNS[assignment.scope_type])
-    target_codes = _scope_target_codes(db, assignment.scope_type, target_value)
+    region_limit = assignment.region_code if assignment.scope_type == "customer" else None
+    target_codes = _scope_target_codes(db, assignment.scope_type, target_value, region_limit)
     if visible is not None and (not target_codes or not target_codes.issubset(visible)):
         raise HTTPException(403, "Appointment is outside the account's warehouse scope")
     if body.status in {"ended", "cancelled"} and body.effective_until is None:
@@ -671,6 +712,7 @@ def update_staff_scope_assignment(
         db, user_id=assignment.user_id, staff_role=assignment.staff_role,
         scope_type=assignment.scope_type, target_value=target_value,
         start=assignment.effective_from, end=body.effective_until, exclude_id=assignment.id,
+        region_code=region_limit,
     ):
         raise HTTPException(409, "An overlapping active appointment already exists")
     assignment.status = body.status
@@ -771,4 +813,5 @@ def update_assignment(
     _audit(db, user, "staffing.assignment.update", assignment)
     _commit(db)
     db.refresh(assignment)
+    _revoke_lost_wms_access(db, assignment.employee_id)
     return {"id": assignment.id, "status": assignment.status, "warnings": warnings}

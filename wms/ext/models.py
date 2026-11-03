@@ -870,15 +870,20 @@ class SsoNonce(Base):
     used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
-# ── 智能体模型（AI）密钥: one row per provider the admin configured in 系统设置 › 智能体模型 ─────────
-# Deployment-wide on purpose (no tenant_id): the model keys belong to the company running this WMS,
-# not to one warehouse. The key is Fernet-encrypted with WMS_ENCRYPTION_KEY, only the last 4 characters
-# stay readable as a hint and the API never returns the key. `active` marks the one provider in use.
+# ── 智能体模型（AI）密钥: one row per provider and scope configured in 系统设置 › 智能体模型 ─────────
+# tenant_id '' = the deployment default (every row saved before keys were kept per warehouse is one); a warehouse's id =
+# that warehouse's own settings. Several warehouses (several clients) can share one deployment, so a warehouse admin
+# changes only their own rows; the default is edited only by the admin of the warehouse that owns it (ext/ai_admin.py
+# default_owner: WMS_AI_DEFAULT_TENANT, else the pinned WMS_INSTANCE_SLUG, else the only warehouse of the deployment).
+# The key is Fernet-encrypted with WMS_ENCRYPTION_KEY, only the last 4 characters stay readable as a hint and the API
+# never returns the key. `active` marks the one provider in use within a scope.
 
 class WmsAiProviderConfig(Base):
     __tablename__ = "wms_ai_provider_configs"
+    __table_args__ = (UniqueConstraint("tenant_id", "provider", name="uq_wms_ai_provider_tenant"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    provider: Mapped[str] = mapped_column(String(20), nullable=False, unique=True)   # key of ai_provider.PROVIDERS
+    tenant_id: Mapped[str] = mapped_column(String(36), default="", nullable=False)  # '' = deployment default
+    provider: Mapped[str] = mapped_column(String(20), nullable=False)                 # key of ai_provider.PROVIDERS
     model: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)          # empty → provider default
     base_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)      # empty → provider default
     key_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)              # Fernet, never returned

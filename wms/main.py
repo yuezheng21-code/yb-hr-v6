@@ -95,6 +95,21 @@ class Tenant(Base):
     hr_sso_secret_ciphertext: Mapped[str] = mapped_column(Text, default="")
     hr_linked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # 平台开通 (contract P1, ext/platform.py — HR opens and updates the warehouse through the platform API):
+    # wms_mode labour / hub / stock ('' = set up by hand before modes existed); active False = 停用 (logins, sign-on and
+    # the background loops stop for this warehouse, every record is kept); managed_by 'hr' = created or adopted by HR,
+    # '' or 'manual' = set up by hand (manage.py, WMS_BOOTSTRAP_*), which the platform API only takes over with adopt.
+    wms_mode: Mapped[str] = mapped_column(String(10), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    managed_by: Mapped[str] = mapped_column(String(10), default="")
+
+
+TENANT_INACTIVE = "这个仓的 WMS 已停用"
+
+
+def tenant_inactive(tenant: Optional["Tenant"]) -> bool:
+    """停用 by the platform API (POST /api/v1/platform/tenants/{slug}/deactivate); None (a row from before the column) is active."""
+    return tenant is not None and tenant.active is False
 
 
 class User(Base):
@@ -927,6 +942,9 @@ def hr_ping(hr_url: str, ingest_key: str) -> dict:
 def _hr_link_status(db: Session, tenant: "Tenant") -> dict:
     counts = {state: db.scalar(select(func.count()).select_from(Outbox).where(Outbox.tenant_id == tenant.id, Outbox.state == state)) or 0
               for state in ("pending", "blocked")}
+    # of the blocked ones: refused by HR inside a 200 (the person was not at this warehouse on the work date …)
+    counts["rejected"] = db.scalar(select(func.count()).select_from(Outbox).where(
+        Outbox.tenant_id == tenant.id, Outbox.state == "blocked", Outbox.last_error.startswith(HR_REJECTED))) or 0
     last = db.scalar(select(func.max(Outbox.sent_at)).where(Outbox.tenant_id == tenant.id, Outbox.state == "sent"))
     sso_env = len(os.getenv("WMS_SSO_SECRET", "")) >= 32
     return {"linked": bool(tenant.hr_url), "hr_url": hr_base_url(tenant), "warehouse_code": tenant.erp_warehouse_code or "",
@@ -935,7 +953,8 @@ def _hr_link_status(db: Session, tenant: "Tenant") -> dict:
             "ingest_key_set": bool(tenant.erp_key_ciphertext),
             "env_fallback": {"hr_url": not tenant.hr_url and bool(WMS_HR_URL), "sso": not tenant.hr_sso_secret_ciphertext and sso_env,
                              "ingest": not tenant.hr_url and bool(ERP_INGEST_URL)},
-            "outbox": {"pending": counts["pending"], "blocked": counts["blocked"], "sent_last": last.isoformat() if last else None}}
+            "outbox": {"pending": counts["pending"], "blocked": counts["blocked"], "rejected": counts["rejected"],
+                       "sent_last": last.isoformat() if last else None}}
 
 
 def make_token(user: User) -> str:
@@ -956,6 +975,8 @@ def current_user(authorization: str | None = Header(default=None), db: Session =
     user = db.get(User, payload.get("sub"))
     if not user or not user.active or user.tenant_id != payload.get("tenant"):
         raise HTTPException(401, "Session is no longer valid")
+    if tenant_inactive(db.get(Tenant, user.tenant_id)):  # 停用 ends open sessions at their next request, not after 10 h
+        raise HTTPException(401, TENANT_INACTIVE)
     return user
 
 
@@ -1070,9 +1091,79 @@ def find_dedupe(db: Session, tenant_id: str, scope: str, event_id: str, fingerpr
     return row
 
 
+HR_REJECTED = "HR 拒收："  # last_error prefix of an outbox row HR refused inside a 2xx answer (state blocked, not resent by itself)
+
+
+def _row_number(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return int(value) if isinstance(value, str) and value.strip().isdigit() else None
+
+
+def hr_rejected_rows(body: Any, records: list[dict]) -> dict[int, str]:
+    """{position in records: HR's reason} for the records HR refused inside a 2xx answer.
+
+    HR's /api/v1/ext/operations (the same handler as /api/v1/ops/ingest, backend/routers/operations.py → ingest_records
+    in backend/services/ops_ingest.py) answers 200 with {"created", "duplicates", "unmatched", "errors": [{"row", "error"}]}:
+    row is the 1-based position in the request. An error that names an external_ref is matched by it (another record's
+    ref is not ours). Created, duplicate and unmatched records are in HR — unmatched ones wait for a person there — and
+    count as sent."""
+    if not isinstance(body, dict) or not isinstance(body.get("errors"), list):
+        return {}
+    by_ref = {str(r.get("external_ref")): i for i, r in enumerate(records)}
+    out: dict[int, str] = {}
+    for err in body["errors"]:
+        index: Optional[int] = None
+        if isinstance(err, dict):
+            reason = str(err.get("error") or err.get("detail") or err.get("message") or "")
+            ref, row = err.get("external_ref"), _row_number(err.get("row"))
+            if ref not in (None, ""):
+                index = by_ref.get(str(ref))
+            elif row is not None:
+                index = row - 1 if 1 <= row <= len(records) else None
+            elif len(records) == 1:
+                index = 0
+        else:
+            reason = str(err or "")
+            index = 0 if len(records) == 1 else None
+        if index is not None:
+            out.setdefault(index, " ".join(reason.split())[:500] or "HR 没有说明原因")
+    return out
+
+
+def report_hr_rejections(db: Session, tenant_id: str, rows: list[tuple[str, str, date, str]]) -> None:
+    """One exception for the records of one flush round that HR refused: (outbox id, emp_no, work date, reason)."""
+    from ext.common import raise_exception
+    by_reason: dict[str, list[str]] = {}
+    for _, emp_no, day, reason in rows:
+        by_reason.setdefault(reason, []).append(f"工号 {emp_no or '（无）'} · {day:%d.%m.%Y}")
+    parts = [f"{reason}（{len(items)} 条：{'、'.join(items[:5])}{' 等' if len(items) > 5 else ''}）" for reason, items in by_reason.items()]
+    message = (f"HR 没有收下 {len(rows)} 条作业记录：" + "；".join(parts) + "。这些记录在「系统设置 › 对接 HR 系统」的同步队列里是"
+               "「卡住」并写着 HR 的原因，不会自动重发：请 HR 核对这些工号在作业日期那天的家仓或驻场安排，改好后在队列里点「重试」。"
+               "在 HR 确认之前，这些作业不会进 HR 的作业记录。")
+    key = "hr-rejected:" + hashlib.sha256(",".join(sorted(r[0] for r in rows)).encode()).hexdigest()[:40]
+    row = raise_exception(db, tenant_id, "hr_ingest_rejected", message, dedupe_key=key, ref_type="erp_outbox", ref_id=rows[0][0],
+                          ref_no=f"{len(rows)} 条", severity="warning")
+    if row.status != "open":  # the same records refused again after a retry: open the same exception again
+        row.status, row.message, row.resolution, row.resolved_at, row.resolved_by = "open", message[:4000], "", None, ""
+
+
+def _json_body(response: Any) -> Any:
+    try:
+        return response.json()
+    except Exception:  # noqa: BLE001 - an empty or plain-text answer has no per-record errors
+        return None
+
+
 async def flush_outbox_once() -> None:
+    rejected: dict[str, list[tuple[str, str, date, str]]] = {}
     with SessionLocal() as db:
-        due = db.scalars(select(Outbox).where(Outbox.state == "pending", Outbox.next_attempt_at <= utcnow()).order_by(Outbox.next_attempt_at).limit(30)).all()
+        # a 停用 warehouse's events wait (pending, kept) until it is active again
+        due = db.scalars(select(Outbox).join(Tenant, Tenant.id == Outbox.tenant_id).where(
+            Outbox.state == "pending", Outbox.next_attempt_at <= utcnow(), Tenant.active.is_not(False))
+            .order_by(Outbox.next_attempt_at).limit(30)).all()
         for item in due:
             tenant = db.get(Tenant, item.tenant_id)
             op = db.get(Operation, item.operation_id)
@@ -1102,7 +1193,14 @@ async def flush_outbox_once() -> None:
                 async with httpx.AsyncClient(timeout=15) as client:
                     response = await client.post(ingest_url, json=data, headers={"X-API-Key": api_key})
                 if response.status_code < 300:
-                    item.state, item.sent_at, item.last_error = "sent", utcnow(), ""
+                    # 200 with per-record errors = HR did NOT take that record (e.g. the person is not at this warehouse
+                    # on the work date): never 'sent', or the piece record is silently lost (docs/HR与WMS仓库打通方案.md 3.d)
+                    refused = hr_rejected_rows(_json_body(response), data["records"]).get(0)
+                    if refused is not None:
+                        item.state, item.last_error = "blocked", (HR_REJECTED + refused)[:1000]
+                        rejected.setdefault(tenant.id, []).append((item.id, op.employee_no, op.occurred_at.date(), refused))
+                    else:
+                        item.state, item.sent_at, item.last_error = "sent", utcnow(), ""
                 elif response.status_code in (401, 403, 422):
                     item.state, item.last_error = "blocked", f"ERP rejected event ({response.status_code}): {response.text[:400]}"
                 else:
@@ -1112,6 +1210,13 @@ async def flush_outbox_once() -> None:
                 item.last_error = str(exc)[:1000]
                 item.next_attempt_at = utcnow() + timedelta(seconds=min(3600, 15 * (2 ** min(item.attempts, 8))))
             db.commit()
+        for tenant_id, rows in rejected.items():  # one exception per warehouse and round, never one per record
+            try:
+                report_hr_rejections(db, tenant_id, rows)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001 - the rows are already blocked with HR's reason; the board is extra
+                db.rollback()
+                print(f"WMS outbox: could not open the HR rejection exception: {type(exc).__name__}: {exc}")
 
 
 async def outbox_loop():
@@ -1167,15 +1272,27 @@ def health():
 
 
 @app.get("/api/v1/instance")
-def instance_info(db: Session = Depends(db_session)):
-    """Login-page facts: which warehouse this deployment is, and where HR is (paired tenant first, env second)."""
+def instance_info(slug: str = Query(default="", max_length=80), db: Session = Depends(db_session)):
+    """Login-page facts: which warehouse this deployment is, and where HR is.
+
+    One-warehouse deployment (WMS_INSTANCE_SLUG): that warehouse's HR link, as before (?slug is ignored).
+    Shared deployment: only the warehouse the person is signing in to (?slug=) has its HR link shown — never another
+    warehouse's; without a known slug only the deployment-wide WMS_HR_URL is offered. A 停用 warehouse offers none."""
     tenant = None
     if WMS_INSTANCE_SLUG:
         tenant = db.scalar(select(Tenant).where(Tenant.slug == WMS_INSTANCE_SLUG))
-    if tenant is None:
-        # multi-tenant deployment without WMS_INSTANCE_SLUG: a fully paired warehouse (address + sign-on secret) first
-        tenant = db.scalar(select(Tenant).where(Tenant.hr_url != "").order_by(
-            (Tenant.hr_sso_secret_ciphertext == "").asc(), Tenant.created_at).limit(1))
+        if tenant is None:  # pinned to a warehouse that does not exist (yet): unchanged fallback of one-warehouse set-ups
+            tenant = db.scalar(select(Tenant).where(Tenant.hr_url != "").order_by(
+                (Tenant.hr_sso_secret_ciphertext == "").asc(), Tenant.created_at).limit(1))
+    elif slug.strip():
+        tenant = db.scalar(select(Tenant).where(Tenant.slug == slug.strip().lower()))
+    if tenant_inactive(tenant):
+        return {"service": "standalone-wms", "tenant_slug": WMS_INSTANCE_SLUG or "", "hr_login_url": "", "hr_ticket_url": "",
+                "inactive": True}
+    if tenant is None and not WMS_INSTANCE_SLUG:
+        # shared deployment, no warehouse chosen yet: the deployment's own HR (WMS_HR_URL), nothing of any warehouse
+        return {"service": "standalone-wms", "tenant_slug": "",
+                "hr_login_url": f"{WMS_HR_URL}/login?entry=wms" if WMS_HR_URL else "", "hr_ticket_url": ""}
     hr_url = hr_base_url(tenant)
     sso_ready = bool(tenant and tenant.hr_sso_secret_ciphertext) or bool(os.getenv("WMS_SSO_SECRET"))
     linked = bool(tenant and tenant.hr_url)
@@ -1194,6 +1311,8 @@ def login(body: Inbound, db: Session = Depends(db_session)):
     user = next((u for u in users if pwd.verify(body.password, u.password_hash)), None)
     if not user:
         raise HTTPException(401, "Username or password is incorrect")
+    if tenant_inactive(tenant):  # told only to someone with a valid password; nothing about other warehouses
+        raise HTTPException(403, TENANT_INACTIVE + "：请联系 HR 或仓库主管")
     return {"access_token": make_token(user), "token_type": "bearer", "user": {"username": user.username, "display_name": user.display_name, "role": user.role, "tenant": db.get(Tenant, user.tenant_id).name}}
 
 
@@ -3390,6 +3509,9 @@ def ensure_added_columns() -> None:
             ddl = f'ALTER TABLE {table.name} ADD COLUMN {column.name} {column_type}{_sql_default(column, engine.dialect.name)}'
             with engine.begin() as connection:
                 connection.execute(text(ddl))
+    # 智能体模型 keys per warehouse: provider stops being unique on its own (tenant_id + provider is), SQLite and PostgreSQL
+    from ext.ai_admin import migrate_tenant_scope
+    migrate_tenant_scope(engine)
     # one-off data clean-ups of earlier releases (SQLite and PostgreSQL alike; idempotent, a cheap no-op once done)
     from ext.workorders import cleanup_legacy_data
     cleanup_legacy_data(engine)

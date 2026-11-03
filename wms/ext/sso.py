@@ -4,7 +4,8 @@ HR signs a 60-second, one-time token with the secret shared with this deployment
 iss "yb-hr", aud = warehouse slug, sub = HR user id, plus name, role (admin / worker / client),
 employee_no, client_code and the target page. /sso checks it, creates or updates the matching
 account (no password of its own) and opens the page signed in. HR calls /api/v2/sso/revoke when
-someone is deactivated, so their account here stops working at once."""
+someone is deactivated, so their account here stops working at once. A warehouse 停用 through the platform API
+(ext/platform.py) refuses every sign-on (「这个仓的 WMS 已停用」); revoke keeps working for it."""
 from __future__ import annotations
 
 import html
@@ -74,6 +75,8 @@ def _verify(db: Session, token: str, expect_action: str) -> tuple[dict, Tenant]:
 @router.get("/sso", include_in_schema=False, response_class=HTMLResponse)
 def sso_login(t: str, db: Session = Depends(db_session)):
     claims, tenant = _verify(db, t, "login")
+    if main.tenant_inactive(tenant):  # 停用 (platform API): nobody comes in, the token stays unused; revoke still works
+        bad(403, main.TENANT_INACTIVE + "：请联系 HR 或仓库主管")
     role = claims.get("role")
     if role not in ROLES:
         bad(403, "No access to this warehouse")

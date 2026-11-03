@@ -729,6 +729,10 @@ def ensure_operation_verification_cases(
         db.flush()
     return len(created)
 
+def _placed_on(windows: Optional[dict[int, list[tuple[date, Optional[date]]]]], employee_id: int, day: date) -> bool:
+    return any(start <= day and (until is None or until >= day) for start, until in (windows or {}).get(employee_id, ()))
+
+
 def ingest_records(
     db: Session,
     records: list[dict],
@@ -747,8 +751,14 @@ def ingest_records(
     created_by: str = "",
     dry_run: bool = False,
     allowed_employee_ids: Optional[set[int] | list[int]] = None,
+    placement_windows: Optional[dict[int, list[tuple[date, Optional[date]]]]] = None,
 ) -> dict:
-    """Normalize + match + persist a batch. Caller commits."""
+    """Normalize + match + persist a batch. Caller commits.
+
+    allowed_employee_ids limits whose records are taken (None = anyone). placement_windows ({employee_id: [(from,
+    until or None)]}) additionally admits a person on the record's work date when one of their placements at the
+    source's warehouse covers that date — a WMS source admits the same people its gate admits (employee_site_codes:
+    home + secondary warehouses + a placement there that day). Everyone else stays a per-record error in the result."""
     headers: list[str] = []
     for r in records[:50]:
         for k in r.keys():
@@ -839,7 +849,8 @@ def ingest_records(
             notes=rec["notes"],
         )
         apply_match(log, matcher)
-        if allowed_ids is not None and log.employee_id is not None and log.employee_id not in allowed_ids:
+        if allowed_ids is not None and log.employee_id is not None and log.employee_id not in allowed_ids \
+                and not _placed_on(placement_windows, log.employee_id, wd):
             errors.append({"row": idx, "error": "员工不在当前账户的数据范围内"})
             continue
         if log.status == "unmatched":

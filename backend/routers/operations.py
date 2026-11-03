@@ -574,6 +574,22 @@ def authenticate_source(db: Session, x_api_key: Optional[str], scope: Optional[s
     return src
 
 
+def _placement_windows(db: Session, warehouse_code: str) -> dict[int, list[tuple[date, Optional[date]]]]:
+    """Placements (WorkAssignment) at this warehouse, per employee: (from, until). A person placed here only through a
+    work package — not home / secondary warehouse — passes the WMS gate (the downlink roster uses employee_site_codes),
+    so their pushed records must be taken for the days the placement covers, not rejected inside an HTTP 200 (the WMS
+    outbox treated them as sent: silent loss of piece records). A completed placement still covers its past days (late
+    pushes); a cancelled one never did."""
+    from backend.models.domain import WorkAssignment
+    windows: dict[int, list[tuple[date, Optional[date]]]] = {}
+    for employee_id, start, until in db.execute(select(
+            WorkAssignment.employee_id, WorkAssignment.effective_from, WorkAssignment.effective_until).where(
+            func.upper(WorkAssignment.warehouse_code) == warehouse_code.strip().upper(),
+            WorkAssignment.status.in_(("planned", "active", "completed")))).all():
+        windows.setdefault(employee_id, []).append((start, until))
+    return windows
+
+
 @router.post("/ingest")
 def ingest(
     payload: dict | list = Body(...),
@@ -624,7 +640,7 @@ def ingest(
         operator_mapping=operator_mapping, dedupe_namespace=f"{src.id}:{src.system}:{source_warehouse}",
         ingest_source_id=src.id, default_warehouse=source_warehouse, default_client=src.default_client,
         auto_confirm=False, created_by=f"API:{src.name}", dry_run=dry_run,
-        allowed_employee_ids=allowed_employee_ids,
+        allowed_employee_ids=allowed_employee_ids, placement_windows=_placement_windows(db, source_warehouse),
     )
     if dry_run:
         db.rollback()

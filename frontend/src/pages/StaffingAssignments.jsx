@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { Loading } from '../components/Spinner.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 
 const today = () => {
   const now = new Date();
@@ -78,12 +80,22 @@ function AssignmentsTable({ rows, onSelect, empty }) {
   );
 }
 
+// which scope types each appointment role may use (backend staffing.SCOPE_TARGET_TYPES)
+export const SCOPE_TYPES_BY_ROLE = {
+  regional_manager: [['region', '区域'], ['customer', '甲方客户']],
+  warehouse_manager: [['customer', '甲方客户'], ['warehouse', '仓库']],
+  team_leader: [['work_package', '工作包']],
+};
+const scopeTypeLabel = row => (row.scope_type === 'customer' && row.region_code ? '甲方 ∩ 片区'
+  : { region: '区域', customer: '甲方', warehouse: '仓库', work_package: '工作包' }[row.scope_type] || row.scope_type);
+const freshScopeForm = () => ({
+  user_id: '', staff_role: 'regional_manager', scope_type: 'region', target: '', region_code: '',
+  effective_from: today(), effective_until: '',
+});
+
 function StaffScopeAssignmentsPanel({ token, user }) {
   const [data, setData] = useState(null);
-  const [form, setForm] = useState({
-    user_id: '', staff_role: 'regional_manager', scope_type: 'region', target: '',
-    effective_from: today(), effective_until: '',
-  });
+  const [form, setForm] = useState(freshScopeForm());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -103,11 +115,11 @@ function StaffScopeAssignmentsPanel({ token, user }) {
   }
   useEffect(() => { reload(); }, [token]);
 
-  const scopeTypeOptions = form.staff_role === 'regional_manager'
-    ? [['region', '区域']]
-    : form.staff_role === 'warehouse_manager'
-      ? [['customer', '甲方客户'], ['warehouse', '仓库']]
-      : [['work_package', '工作包']];
+  const scopeTypeOptions = SCOPE_TYPES_BY_ROLE[form.staff_role] || SCOPE_TYPES_BY_ROLE.team_leader;
+  // 甲方 ∩ 片区: the regions this customer's linked warehouses are in (scope-master-data customers[].zones)
+  const customerZones = form.scope_type === 'customer'
+    ? ((data?.customers || []).find(item => String(item.id) === String(form.target))?.zones || [])
+    : [];
   const targetOptions = form.scope_type === 'region'
     ? (data?.regions || []).map(item => [item.code, item.name])
     : form.scope_type === 'customer'
@@ -128,15 +140,13 @@ function StaffScopeAssignmentsPanel({ token, user }) {
         body: {
           ...form,
           user_id: Number(form.user_id),
+          region_code: form.scope_type === 'customer' && form.region_code ? form.region_code : null,
           effective_until: form.effective_until || null,
         },
       });
       setNotice('组织任命已建立，生效范围会用于经理账号的数据过滤');
       window.setTimeout(() => setNotice(''), 4000);
-      setForm({
-        user_id: '', staff_role: 'regional_manager', scope_type: 'region', target: '',
-        effective_from: today(), effective_until: '',
-      });
+      setForm(freshScopeForm());
       await reload();
     } catch (err) {
       setError(err.message || '保存组织任命失败');
@@ -181,7 +191,7 @@ function StaffScopeAssignmentsPanel({ token, user }) {
         <div>
           <h2 style={{ margin: '0 0 5px', color: 'var(--tx)', fontSize: 17 }}>组织任命与数据范围</h2>
           <div style={{ color: 'var(--tx2)', fontSize: 12 }}>
-            区域经理管区域、驻仓经理管客户或仓库、组长管工作包；多个任命按范围合并，并与账号旧绑定取交集；没有有效任命时按账号绑定，两者都没有则看不到任何仓库。
+            区域经理管区域或某个甲方（可限一个片区）、驻仓经理管客户或仓库、组长管工作包；按甲方任命时可以再限一个片区（甲方 ∩ 片区），只管这个甲方在该片区的仓，同一甲方分给几个人就任命几条。多个任命按范围合并，并与账号旧绑定取交集；没有有效任命时按账号绑定，两者都没有则看不到任何仓库。
             组长在工作包所在的仓库做现场操作（点名、派工、现场平板、工牌、看板），但只能操作派驻到自己工作包的人和这个工作包的任务。
             任命变化当天生效，结束后进入客户仓 WMS 的权限会一并收回。
           </div>
@@ -197,12 +207,8 @@ function StaffScopeAssignmentsPanel({ token, user }) {
         <Field label="组织职责">
           <Select value={form.staff_role} required onChange={event => {
             const role = event.target.value;
-            const types = role === 'regional_manager'
-              ? [['region', '区域']]
-              : role === 'warehouse_manager'
-                ? [['customer', '甲方客户'], ['warehouse', '仓库']]
-                : [['work_package', '工作包']];
-            setForm({ ...form, staff_role: role, scope_type: types[0][0], target: '' });
+            const types = SCOPE_TYPES_BY_ROLE[role] || SCOPE_TYPES_BY_ROLE.team_leader;
+            setForm({ ...form, staff_role: role, scope_type: types[0][0], target: '', region_code: '' });
           }} options={[
             ['regional_manager', '区域经理'],
             ['warehouse_manager', '驻仓经理'],
@@ -210,11 +216,17 @@ function StaffScopeAssignmentsPanel({ token, user }) {
           ]} />
         </Field>
         <Field label="任命范围">
-          <Select value={form.scope_type} required onChange={event => setForm({ ...form, scope_type: event.target.value, target: '' })} options={scopeTypeOptions} />
+          <Select value={form.scope_type} required onChange={event => setForm({ ...form, scope_type: event.target.value, target: '', region_code: '' })} options={scopeTypeOptions} />
         </Field>
         <Field label="范围对象">
-          <Select value={form.target} required onChange={event => setForm({ ...form, target: event.target.value })} options={targetOptions} placeholder={targetOptions.length ? '选择范围' : '当前没有可选范围'} />
+          <Select value={form.target} required onChange={event => setForm({ ...form, target: event.target.value, region_code: '' })} options={targetOptions} placeholder={targetOptions.length ? '选择范围' : '当前没有可选范围'} />
         </Field>
+        {form.scope_type === 'customer' && <Field label="限片区（可选）">
+          <Select value={form.region_code} onChange={event => setForm({ ...form, region_code: event.target.value })}
+            options={customerZones.map(zone => [zone, zone])}
+            placeholder={!form.target ? '先选甲方' : customerZones.length ? '不限片区（这个甲方的全部仓）' : '这个甲方的仓都没填片区'} />
+          <span style={{ fontWeight: 400, color: 'var(--tx3)', fontSize: 11 }}>只管这个甲方在该片区的仓</span>
+        </Field>}
         <Field label="生效日期"><Input type="date" required value={form.effective_from} onChange={event => setForm({ ...form, effective_from: event.target.value })} /></Field>
         <Field label="结束日期（可空）"><Input type="date" value={form.effective_until} onChange={event => setForm({ ...form, effective_until: event.target.value })} /></Field>
         <div style={{ display: 'flex', gap: 8, alignItems: 'end' }}>
@@ -237,7 +249,7 @@ function StaffScopeAssignmentsPanel({ token, user }) {
               : data.assignments.map(row => <tr key={row.id}>
                 <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{row.user_name}</td>
                 <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{staffRoleLabel(row.staff_role)}</td>
-                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{row.target_label} · {row.scope_type}</td>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{row.target_label} · {scopeTypeLabel(row)}</td>
                 <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)', whiteSpace: 'nowrap' }}>{dateText(row.effective_from)} — {dateText(row.effective_until) || '长期'}</td>
                 <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{statusText(row.status)}</td>
                 {canManage && <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}>
@@ -262,6 +274,7 @@ export default function StaffingAssignments({ token, user }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const canWrite = ['admin', 'hr', 'mgr'].includes(user?.role);
+  const navigate = useNavigate();
 
   async function reload() {
     setLoading(true);
@@ -338,8 +351,20 @@ export default function StaffingAssignments({ token, user }) {
   }
 
   if (loading && !data) return <Loading />;
+  const live = assignments.filter(row => ['planned', 'active'].includes(row.status));
+  const steps = [
+    { label: '工作包', sub: packages.length ? `${packages.length} 个可派` : '还没有', state: packages.length ? 'done' : 'cur',
+      help: '先在「客户合同与工作包」把甲方和仓库关联、建合同和工作包；派工只能挂在工作包上。', onClick: () => navigate('/delivery-setup') },
+    { label: '建立派工', sub: live.length ? `${live.length} 条待开始 / 执行中` : '还没有', state: live.length ? 'done' : packages.length ? 'cur' : 'todo',
+      help: '选人员和工作包、起止日期和计划周工时。短期项目必须填结束日期。派工生效当天，这个人就能在工作包所在的仓打卡、进它的 WMS；结束、取消或缩短后，WMS 权限当天收回。' },
+    { label: '组织任命', state: 'todo',
+      help: '在下面「组织任命与数据范围」给经理和组长定范围：区域、甲方（可限一个片区，甲方 ∩ 片区）、仓库或工作包。任命决定他们能看到、能管哪些仓，以及进 WMS 的权限。' },
+    { label: '现场作业', state: live.length ? 'cur' : 'todo', help: '现场派工、打卡、计件；工时和作业记录按工作包入账。', onClick: () => navigate('/site-dispatch') },
+  ];
   return (
     <div style={{ maxWidth: 1320, margin: '0 auto', padding: '8px 0 28px' }}>
+      <ProcessGuide title="驻场编制的流程" page="驻场编制" path="/staffing" token={token} steps={steps}
+        facts={{ 可派工作包: packages.length, 派工记录: assignments.length, 待开始或执行中: live.length }} />
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, alignItems: 'flex-start', flexWrap: 'wrap', marginBottom: 18 }}>
         <div>
           <div style={{ color: 'var(--ac)', fontSize: 11, fontWeight: 900, letterSpacing: 1.5 }}>PEOPLE · PACKAGE · SCOPE</div>

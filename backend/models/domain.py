@@ -225,8 +225,25 @@ class WorkAssignment(Base):
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
 
 
+# Which target column each scope type fills. A customer appointment may also carry region_code (甲方 ∩ 片区): that
+# customer's linked warehouses (CustomerWarehouseLink) whose Warehouse.zone == region_code. This replaced the earlier
+# ck_staff_scope_target, which forbade region_code on a customer appointment; database.relax_staff_scope_target swaps it
+# on existing databases (PostgreSQL: drop + add; SQLite: table rebuild only while the old constraint is in the table).
+STAFF_SCOPE_TARGET_CHECK_NAME = "ck_staff_scope_target_v2"
+STAFF_SCOPE_TARGET_CHECK = (
+    "(scope_type = 'region' AND region_code IS NOT NULL AND customer_id IS NULL "
+    "AND warehouse_code IS NULL AND work_package_id IS NULL) OR "
+    "(scope_type = 'customer' AND customer_id IS NOT NULL "
+    "AND warehouse_code IS NULL AND work_package_id IS NULL) OR "
+    "(scope_type = 'warehouse' AND warehouse_code IS NOT NULL AND region_code IS NULL "
+    "AND customer_id IS NULL AND work_package_id IS NULL) OR "
+    "(scope_type = 'work_package' AND work_package_id IS NOT NULL AND region_code IS NULL "
+    "AND customer_id IS NULL AND warehouse_code IS NULL)"
+)
+
+
 class StaffScopeAssignment(Base):
-    """Multi-role internal responsibilities scoped by region, client, site, or package."""
+    """Multi-role internal responsibilities scoped by region, client (optionally limited to one region), site, or package."""
 
     __tablename__ = "staff_scope_assignments"
     __table_args__ = (
@@ -238,17 +255,7 @@ class StaffScopeAssignment(Base):
             "scope_type IN ('region', 'customer', 'warehouse', 'work_package')",
             name="ck_staff_scope_type",
         ),
-        CheckConstraint(
-            "(scope_type = 'region' AND region_code IS NOT NULL AND customer_id IS NULL "
-            "AND warehouse_code IS NULL AND work_package_id IS NULL) OR "
-            "(scope_type = 'customer' AND customer_id IS NOT NULL AND region_code IS NULL "
-            "AND warehouse_code IS NULL AND work_package_id IS NULL) OR "
-            "(scope_type = 'warehouse' AND warehouse_code IS NOT NULL AND region_code IS NULL "
-            "AND customer_id IS NULL AND work_package_id IS NULL) OR "
-            "(scope_type = 'work_package' AND work_package_id IS NOT NULL AND region_code IS NULL "
-            "AND customer_id IS NULL AND warehouse_code IS NULL)",
-            name="ck_staff_scope_target",
-        ),
+        CheckConstraint(STAFF_SCOPE_TARGET_CHECK, name=STAFF_SCOPE_TARGET_CHECK_NAME),
         CheckConstraint(
             "effective_until IS NULL OR effective_until >= effective_from",
             name="ck_staff_scope_dates",

@@ -44,7 +44,7 @@ CATEGORY_LABELS = {
     "platform_order_rejected": "平台订单导入失败", "platform_sync_failed": "店铺同步失败", "platform_push_failed": "运单回传平台失败",
     "booking_off_slot": "未按预约时段到仓", "walk_in_no_booking": "无预约到仓", "yard_waiting": "等待月台超时",
     "yard_not_checked_out": "作业完成未签出", "container_dropped_long": "甩柜超时", "parcel_not_advised": "包裹不在预报内",
-    "parcels_missing": "预报包裹未到",
+    "parcels_missing": "预报包裹未到", "hr_ingest_rejected": "HR 拒收作业记录",
 }
 
 
@@ -184,7 +184,8 @@ async def monitor_loop(interval_seconds: int = 600) -> None:
     while True:
         try:
             with main.SessionLocal() as db:
-                for tenant in db.scalars(select(Tenant)).all():
+                # a 停用 warehouse (platform API) is skipped: no monitors, no storage accrual; its data stays as it is
+                for tenant in db.scalars(select(Tenant).where(Tenant.active.is_not(False))).all():
                     run_monitors(db, tenant.id)
                     yesterday = utcnow().date() - timedelta(days=1)
                     if last_accrual.get(tenant.id) != yesterday:
@@ -206,7 +207,8 @@ def run_integrations_once(include_tracking: bool = False) -> None:
     from ext.platforms import sync_due
     from ext.shipping import poll_tracking
     with main.SessionLocal() as db:
-        for tenant in db.scalars(select(Tenant)).all():
+        # a 停用 warehouse is skipped: no webhooks, shop sync, pushes to HR or HR snapshot pulls until it is active again
+        for tenant in db.scalars(select(Tenant).where(Tenant.active.is_not(False))).all():
             for job in (lambda: deliver_webhooks(db, tenant.id), lambda: sync_due(db, tenant.id), lambda: push_jobs(db, tenant),
                         lambda: push_kpis(db, tenant), lambda: hr_snapshot_round(db, tenant),
                         *([lambda: poll_tracking(db, tenant.id)] if include_tracking else [])):

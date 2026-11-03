@@ -78,7 +78,10 @@ def _migrate_schema() -> None:
                 "sop_acks": [("revision_id", "INTEGER"), ("method", "VARCHAR(10) DEFAULT 'self'"), ("recorded_by", "VARCHAR(100)"),
                              ("evidence_file_id", "INTEGER")],
                 "admin_workflow_requests": [("handlers_json", "TEXT DEFAULT '[]'")],
-                "wms_instances": [("ingest_source_id", "INTEGER"), ("downlink_pulled_at", "TIMESTAMP"), ("downlink_version", "VARCHAR(40)")],
+                "wms_instances": [("ingest_source_id", "INTEGER"), ("downlink_pulled_at", "TIMESTAMP"), ("downlink_version", "VARCHAR(40)"),
+                                  # HR 托管 instances (开通 WMS): deployment, ingest key copy, mode sent, last sync
+                                  ("deployment_id", "INTEGER"), ("ingest_key_cipher", "TEXT"), ("wms_mode", "VARCHAR(10)"),
+                                  ("last_sync_at", "TIMESTAMP"), ("last_sync_error", "VARCHAR(500)")],
                 "admin_managed_assets": [("owner_entity_id", "INTEGER"), ("user_entity_id", "INTEGER"), ("intercompany_rent_monthly", "FLOAT")],
                 "inbound_mails": [("finance_document_id", "INTEGER")],
                 "employee_contracts": [("training_occupation", "VARCHAR(120)"), ("training_months", "INTEGER"), ("entry_year", "INTEGER"),
@@ -135,6 +138,7 @@ def _migrate_schema() -> None:
                         if (table, name) == ("work_jobs", "held_self_pick") and \
                                 {"ingest_note", "self_pick", "status", "work_package_id"} <= existing:
                             _backfill_held_self_pick(conn)
+            _add_warehouse_wms_mode(conn)
         return  # SQLite does not support ALTER COLUMN TYPE; fresh DB is created from models
     with engine.begin() as conn:
         # ── 1. Fix employees.id TEXT → INTEGER (legacy V6 schema) ─────────────
@@ -365,8 +369,78 @@ def _migrate_schema() -> None:
                 _backfill_paid_period(conn, "postgresql")
         # operation_types.sla_minutes — default time limit for jobs of this type
         _add_column_if_missing(conn, "operation_types", "sla_minutes", "INTEGER")
+        # warehouses.wms_mode (none / labour / hub / stock), set once to hub where an active WMS instance exists
+        _add_warehouse_wms_mode(conn)
+        # wms_instances.* — HR 托管 instances (开通 WMS on the warehouse page): the deployment that hosts the tenant, the
+        # encrypted ingest key last sent (同步 resends it), the mode sent and the last sync; FK to wms_deployments is
+        # left to the model (the table is created by create_all after this)
+        _add_column_if_missing(conn, "wms_instances", "deployment_id", "INTEGER")
+        _add_column_if_missing(conn, "wms_instances", "ingest_key_cipher", "TEXT")
+        _add_column_if_missing(conn, "wms_instances", "wms_mode", "VARCHAR(10)")
+        _add_column_if_missing(conn, "wms_instances", "last_sync_at", "TIMESTAMP")
+        _add_column_if_missing(conn, "wms_instances", "last_sync_error", "VARCHAR(500)")
 
         print("✅ Schema migration complete")
+
+
+def _add_warehouse_wms_mode(conn) -> bool:
+    """warehouses.wms_mode (docs/HR与WMS仓库打通方案.md 2.2). Added once, NOT NULL DEFAULT 'none'; in the same step the
+    warehouses that already have an active client-warehouse WMS instance become 'hub' (what a paired WMS is today) —
+    only when the column is new, so a mode an admin changed later is never overwritten. True when it added the column."""
+    insp = inspect(conn)
+    tables = set(insp.get_table_names())
+    if "warehouses" not in tables or "wms_mode" in {c["name"] for c in insp.get_columns("warehouses")}:
+        return False
+    conn.execute(text("ALTER TABLE warehouses ADD COLUMN wms_mode VARCHAR(10) NOT NULL DEFAULT 'none'"))
+    if "wms_instances" in tables:
+        conn.execute(text("UPDATE warehouses SET wms_mode = 'hub' WHERE code IN "
+                          "(SELECT warehouse_code FROM wms_instances WHERE active = :yes AND warehouse_code IS NOT NULL)"),
+                     {"yes": True})
+    print("   added column warehouses.wms_mode (warehouses with an active WMS instance → hub)")
+    return True
+
+
+def relax_staff_scope_target(conn) -> bool:
+    """A customer appointment may carry region_code (甲方 ∩ 片区, models.domain.STAFF_SCOPE_TARGET_CHECK). The old check
+    ck_staff_scope_target forbade it. PostgreSQL: drop the old one, add ck_staff_scope_target_v2 (existing rows passed
+    the stricter old rule, so they pass the new one). SQLite cannot alter a CHECK: the table is rebuilt (rows, columns
+    and indexes kept) — only while the old constraint is still in its definition, so every later start does nothing.
+    True when it changed something."""
+    from backend.models.domain import STAFF_SCOPE_TARGET_CHECK, STAFF_SCOPE_TARGET_CHECK_NAME, StaffScopeAssignment
+    if "staff_scope_assignments" not in set(inspect(conn).get_table_names()):
+        return False
+    if conn.dialect.name == "postgresql":
+        names = set(conn.execute(text("SELECT conname FROM pg_constraint WHERE contype = 'c' "
+                                      "AND conrelid = 'staff_scope_assignments'::regclass")).scalars().all())
+        changed = False
+        if "ck_staff_scope_target" in names:
+            conn.execute(text("ALTER TABLE staff_scope_assignments DROP CONSTRAINT ck_staff_scope_target"))
+            changed = True
+        if STAFF_SCOPE_TARGET_CHECK_NAME not in names:
+            conn.execute(text(f"ALTER TABLE staff_scope_assignments ADD CONSTRAINT {STAFF_SCOPE_TARGET_CHECK_NAME} "
+                              f"CHECK ({STAFF_SCOPE_TARGET_CHECK})"))
+            changed = True
+        if changed:
+            print("   staff_scope_assignments: customer appointments may carry a region (ck_staff_scope_target_v2)")
+        return changed
+    if conn.dialect.name != "sqlite":
+        return False
+    ddl = conn.execute(text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'staff_scope_assignments'")).scalar() or ""
+    if STAFF_SCOPE_TARGET_CHECK_NAME in ddl or "ck_staff_scope_target" not in ddl:
+        return False
+    old_columns = [c["name"] for c in inspect(conn).get_columns("staff_scope_assignments")]
+    for name in conn.execute(text("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'staff_scope_assignments' "
+                                  "AND sql IS NOT NULL")).scalars().all():
+        conn.execute(text(f'DROP INDEX "{name}"'))
+    conn.execute(text("ALTER TABLE staff_scope_assignments RENAME TO staff_scope_assignments__old"))
+    StaffScopeAssignment.__table__.create(conn)
+    kept = [c.name for c in StaffScopeAssignment.__table__.columns if c.name in old_columns]
+    columns = ", ".join(f'"{name}"' for name in kept)
+    values = ", ".join("COALESCE(created_at, CURRENT_TIMESTAMP)" if name == "created_at" else f'"{name}"' for name in kept)
+    conn.execute(text(f"INSERT INTO staff_scope_assignments ({columns}) SELECT {values} FROM staff_scope_assignments__old"))
+    conn.execute(text("DROP TABLE staff_scope_assignments__old"))
+    print("   staff_scope_assignments rebuilt: customer appointments may carry a region (ck_staff_scope_target_v2)")
+    return True
 
 
 def _backfill_paid_period(conn, dialect: str) -> None:
@@ -781,6 +855,8 @@ def init_db() -> None:
     time_audit_service.install_db_guards(engine)
     time_audit_service.register()
     _ensure_employee_user_link_uniqueness()
+    with engine.begin() as conn:
+        relax_staff_scope_target(conn)
     _backfill_customer_warehouse_links()
     with engine.begin() as conn:
         _backfill_storno_entities(conn)
