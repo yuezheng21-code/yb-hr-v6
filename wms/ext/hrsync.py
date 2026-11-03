@@ -374,6 +374,9 @@ def store_snapshot(db: Session, tenant: Tenant, payload: dict, *, now: Optional[
     if "sop_revisions" in payload:  # C2: keep the agreed keys only; an older HR sends no such key
         revisions, sop_dropped = clean_sop_revisions(payload.get("sop_revisions"))
         payload = {**payload, "sop_revisions": revisions}
+    if "wms_mode" in payload:  # 0.10: HR's mode of this warehouse (main.tenant_mode for an empty wms_mode); known values only
+        mode = str(payload.get("wms_mode") or "").strip().lower()
+        payload = {**payload, "wms_mode": mode} if mode in main.WMS_MODES else {k: v for k, v in payload.items() if k != "wms_mode"}
     dropped = {}
     for key, clean in (("roster", clean_roster), ("hr_jobs", clean_hr_jobs)):  # phase 2 (R1 / R2): agreed fields only
         if key in payload:
@@ -1271,7 +1274,7 @@ def apply_hr_jobs(db: Session, tenant: Tenant, now: Optional[datetime] = None) -
     jobs = snapshot_payload(current_snapshot(db, tenant.id)).get("hr_jobs")
     if not isinstance(jobs, list):
         return {"status": "no_hr_jobs"}
-    if (tenant.wms_mode or "") == "stock":
+    if (tenant.wms_mode or "") == "stock":  # literal on purpose (0.10): an empty mode keeps taking HR jobs, not tenant_mode()
         return {"status": "skipped", "reason": "自营库存仓不接 HR 作业"}
     if snapshot_status(db, tenant, now)["stale"]:
         return {"status": "stale"}

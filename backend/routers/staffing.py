@@ -249,6 +249,34 @@ def _closing_day(db: Session, assignment: WorkAssignment, package: WorkPackage, 
     return max(day, last_used) if last_used else day
 
 
+def end_placements_at_leave(db: Session, employee_id: int, leave_date: date, actor: str = "系统任务") -> list[int]:
+    """The employment ended (实施总计划 0.5, services/terminations.end_employment): every planned or active placement of
+    the person ends on the last day of the employment — effective_until = leave_date (the AÜG 18-month count and the
+    WMS push window stop there), an active one becomes completed. A placement that was to start only after the last
+    day never begins: cancelled (its end set to its start, the earliest end the date check allows). Placements already
+    ending by the last day keep their dates. No commit here; the caller ends everything in one transaction and then
+    revokes the WMS sessions itself. Returns the ids changed."""
+    changed = []
+    for assignment in db.scalars(select(WorkAssignment).where(
+            WorkAssignment.employee_id == employee_id, WorkAssignment.status.in_(("planned", "active"))).order_by(WorkAssignment.id)).all():
+        before = (assignment.status, assignment.effective_until)
+        if assignment.effective_from > leave_date:
+            assignment.status = "cancelled"
+            assignment.effective_until = assignment.effective_from
+        elif assignment.effective_until is None or assignment.effective_until > leave_date:
+            assignment.effective_until = leave_date
+            if assignment.status == "active":
+                assignment.status = "completed"
+        if (assignment.status, assignment.effective_until) != before:
+            changed.append(assignment.id)
+            db.add(AuditLog(username="system", user_display=actor, action="staffing.assignment.end_at_leave",
+                            target_table="work_assignments", target_id=str(assignment.id),
+                            detail=f"employee_id={employee_id}; 离职（最后一天 {leave_date.isoformat()}）：驻场"
+                                   f"{'取消（尚未开始）' if assignment.status == 'cancelled' else '结束于最后一天'}；"
+                                   f"原状态 {before[0]}，原结束日 {before[1].isoformat() if before[1] else '无'}"))
+    return changed
+
+
 def _audit(db: Session, user: User, action: str, assignment: WorkAssignment) -> None:
     db.add(AuditLog(
         username=getattr(user, "username", "") or "",

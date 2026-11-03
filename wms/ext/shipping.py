@@ -171,7 +171,9 @@ def _shipment_request(db: Session, order: OMSOrder, acct: CarrierAccount, channe
 
 
 def buy_label(db: Session, user: User, order: OMSOrder, channel: CarrierChannel, reference: str, parcel: Parcel) -> LabelPurchase:
-    """Buy (or reuse) the live label for one parcel. Commits the purchase record around the carrier call."""
+    """Buy (or reuse) the live label for one parcel. Commits the purchase record around the carrier call.
+    0.10: refused (409) outside own stock — labels come from the warehouse, we never buy them."""
+    main.require_own_stock(db, user.tenant_id)
     acct = db.scalar(select(CarrierAccount).where(CarrierAccount.id == channel.account_id, CarrierAccount.tenant_id == user.tenant_id))
     if acct is None or not acct.active:
         bad(409, f"Channel {channel.code} has no active carrier account")
@@ -260,7 +262,9 @@ def package_label(package_id: str, user: User = Depends(require_roles("admin", "
 # ── tracking ─────────────────────────────────────────────────────────────────
 
 def poll_tracking(db: Session, tenant_id: str, limit: int = 200) -> int:
-    """Refresh carrier tracking of handed-over parcels (at most every 4 h each)."""
+    """Refresh carrier tracking of handed-over parcels (at most every 4 h each). 0.10: own stock only."""
+    if not main.own_stock_enabled(db, tenant_id):
+        return 0
     cutoff = utcnow() - timedelta(hours=4)
     updated = 0
     rows = db.execute(select(Package, LabelPurchase).join(LabelPurchase, LabelPurchase.package_id == Package.id).where(

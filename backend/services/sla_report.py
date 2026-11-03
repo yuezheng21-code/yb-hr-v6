@@ -738,7 +738,71 @@ def build(db: Session, year: int, month: int, warehouse_code: str, client: Optio
     }
     invoice = shortfall_invoice_for(db, report) if shortfall["state"] == "short" else None
     shortfall["invoice"] = {"id": invoice.id, "invoice_no": invoice.invoice_no, "status": invoice.status, "gross": invoice.gross} if invoice else None
+    # 0.7 / 0.8: what the customer's copy may show, and the deemed-acceptance deadline of its contract
+    from backend.services.delivery_proofs import report_werktage
+    model = report_delivery_model(db, package, customer, first, last)
+    report["delivery_model"] = model
+    report["labour_input_hidden"] = model not in (None, "aueg")
+    report["deemed_werktage"] = report_werktage(db, report)
     return report
+
+
+def report_delivery_model(db: Session, package: Optional[WorkPackage], customer, first: date, last: date) -> Optional[str]:
+    """The delivery model the report is sent under: its package's contract; without a package the customer's contracts
+    running in the month (one model → that one; several → 'mixed'); None = no package and no contract (legacy)."""
+    from backend.models.domain import CustomerContract
+    if package is not None:
+        contract = db.get(CustomerContract, package.customer_contract_id)
+        return (contract.delivery_model if contract is not None else None) or package.delivery_model
+    if customer is None:
+        return None
+    models = set(db.scalars(select(CustomerContract.delivery_model).where(
+        CustomerContract.customer_id == customer.id, CustomerContract.status.in_(["draft", "active", "expired"]),
+        CustomerContract.effective_from <= last,
+        (CustomerContract.effective_until.is_(None)) | (CustomerContract.effective_until >= first))).all())
+    if not models:
+        return None
+    return models.pop() if len(models) == 1 else "mixed"
+
+
+# 0.7: a Werk / Dienst customer's copy (PDF, Markdown, cover letter) never shows attendance or job hours — no
+# Anwesenheit, no Auftrag-Stunden, no utilisation, no daily hours; a volume measured in hours is not shown either.
+# The internal page keeps them (utilisation is an internal reference only).
+HIDDEN_KPIS = ("utilization",)
+
+
+def hides_hours(report: dict) -> bool:
+    return bool(report.get("labour_input_hidden"))
+
+
+def deemed_text_de(report: dict) -> str:
+    n = int(report.get("deemed_werktage") or 5)
+    return (f"Einwände bitte innerhalb von {n} Werktagen (Montag bis Samstag, ohne gesetzliche Feiertage am Standort) "
+            "nach Zugang; danach gilt der Nachweis als anerkannt")
+
+
+def deemed_text_zh(report: dict) -> str:
+    n = int(report.get("deemed_werktage") or 5)
+    return f"甲方收到后 {n} 个 Werktage（周一到周六，不含现场所在州的法定节假日）内无异议，视为认可"
+
+
+def _hours_volume(report: dict) -> bool:
+    return report["kpis"].get("volume_basis") == "hours" or unit_key((report.get("package") or {}).get("min_volume_unit")) == "h"
+
+
+def client_verdict(report: dict) -> list[dict]:
+    """The verdict lines the customer's copy prints (WMS lines are printed in their own table)."""
+    out = []
+    for v in report["verdict"]:
+        if v["kpi"].startswith("wms"):
+            continue
+        if hides_hours(report):
+            if v["kpi"] in HIDDEN_KPIS:
+                continue
+            if v["kpi"] == "volume" and _hours_volume(report):
+                v = {**v, "actual": None, "state": "none", "text": "—（承揽 / 服务月报不列工时）"}
+        out.append(v)
+    return out
 
 
 def _verdict(kpis: dict, pkg: dict) -> list[dict]:
@@ -897,12 +961,11 @@ def to_markdown(report: dict) -> str:
              f"- 工作包 / Leistungspaket: {r['package']['package_no'] or '—'} {r['package']['name'] or ''}".rstrip(),
              f"- 结论 / Ergebnis: {'全部达标' if r['met'] else ('有 %d 项未达标' % r['unmet_count'] if r['met'] is False else '未设目标（工作包上填 SLA 目标后自动比对）')}", "",
              "## 指标 / Kennzahlen", "", "| 指标 | 实际 | 目标 | 结果 |", "|---|---|---|---|"]
-    for v in r["verdict"]:
-        if v["kpi"].startswith("wms"):
-            continue  # in the WMS table below
+    for v in client_verdict(r):   # WMS lines in the WMS table below
         lines.append(f"| {v['label']} ({v['label_de']}) | {_cell(v, 'actual')} | {_cell(v, 'target')} | {_state_word(v['state'])} |")
-    lines += ["", f"完成任务 {k['jobs_done']}（有时限 {k['with_limit']}，准时 {k['on_time']}）· 完成量 {_num(k['qty'])} · 作业记录量 {_num(k['op_qty'])}（错 {_num(k['error_qty'])}）· "
-              f"作业工时 {_num(k['job_hours'])} h · 打卡工时 {_num(k['clock_hours'])} h", ""]
+    hours = "" if hides_hours(r) else f" · 作业工时 {_num(k['job_hours'])} h · 打卡工时 {_num(k['clock_hours'])} h"
+    lines += ["", f"完成任务 {k['jobs_done']}（有时限 {k['with_limit']}，准时 {k['on_time']}）· 完成量 {_num(k['qty'])} · 作业记录量 {_num(k['op_qty'])}（错 {_num(k['error_qty'])}）"
+              + hours, ""]
     w = r.get("wms") or {"has_data": False}
     lines += ["## WMS 仓内指标 / Lagerkennzahlen (WMS)", ""]
     if w["has_data"]:
@@ -914,6 +977,9 @@ def to_markdown(report: dict) -> str:
     else:
         lines += [WMS_NONE_TEXT, ""]
     s = r.get("shortfall")
+    if s and hides_hours(r) and _hours_volume(r):
+        lines += ["## 最低承诺量补差 / Mindermengenausgleich", "", "- 按合同另行结算（承揽 / 服务月报不列工时）", ""]
+        s = None
     if s:
         lines += ["## 最低承诺量补差 / Mindermengenausgleich", "", f"- {s['text']}"] + [f"- {n}" for n in s.get("notes") or []]
         if s.get("cancel_notice_days") is not None or s.get("cancel_fee_pct") is not None:
@@ -928,11 +994,18 @@ def to_markdown(report: dict) -> str:
         lines += ["## 质量事件", ""] + [f"- {c['label']}：{c['count']}" for c in k["quality_events"]["by_type"]] + [f"- 客户扣款（公司承担）合计：{_num(k['quality_events'].get('customer_chargebacks', k['quality_events'].get('deductions')))} €", ""]
     if k["late_jobs"]:
         lines += ["## 超时任务", ""] + [f"- {j['job_no']} {j['title']}{(' · ' + j['reference_no']) if j.get('reference_no') else ''}：超时 {j['late_minutes']} 分钟" for j in k["late_jobs"]] + [""]
-    lines += ["## 每日 / Tageswerte", "", "| 日期 | 完成任务 | 准时率 | 完成量 | 作业量 | 错误 | 作业工时 | 打卡工时 |", "|---|---|---|---|---|---|---|---|"]
-    for d in r["days"]:
-        lines.append(f"| {d['day']} | {d['jobs_done']} | {_pct(d['on_time_rate'])} | {_num(d['qty'])} | {_num(d['op_qty'])} | {_num(d['error_qty'])} | {_num(d['job_hours'])} | {_num(d['clock_hours'])} |")
-    lines += ["", f"_Automatisch erstellt am {r['generated_at'][:10]} aus Auftrags-, Leistungs- und Zeitdaten des Systems. "
-              "Einwände bitte innerhalb von 10 Tagen; danach gilt der Nachweis als anerkannt (SLA-Anlage)._", ""]
+    if hides_hours(r):
+        lines += ["## 每日 / Tageswerte", "", "| 日期 | 完成任务 | 准时率 | 完成量 | 作业量 | 错误 |", "|---|---|---|---|---|---|"]
+        for d in r["days"]:
+            lines.append(f"| {d['day']} | {d['jobs_done']} | {_pct(d['on_time_rate'])} | {_num(d['qty'])} | {_num(d['op_qty'])} | {_num(d['error_qty'])} |")
+        source = "Auftrags- und Leistungsdaten"
+    else:
+        lines += ["## 每日 / Tageswerte", "", "| 日期 | 完成任务 | 准时率 | 完成量 | 作业量 | 错误 | 作业工时 | 打卡工时 |", "|---|---|---|---|---|---|---|---|"]
+        for d in r["days"]:
+            lines.append(f"| {d['day']} | {d['jobs_done']} | {_pct(d['on_time_rate'])} | {_num(d['qty'])} | {_num(d['op_qty'])} | {_num(d['error_qty'])} | {_num(d['job_hours'])} | {_num(d['clock_hours'])} |")
+        source = "Auftrags-, Leistungs- und Zeitdaten"
+    lines += ["", f"_Automatisch erstellt am {r['generated_at'][:10]} aus {source} des Systems. "
+              f"{deemed_text_de(r)} (SLA-Anlage)._", "", f"_{deemed_text_zh(r)}。_", ""]
     return "\n".join(lines)
 
 
@@ -953,16 +1026,17 @@ def to_pdf(report: dict, company: Optional[dict] = None) -> bytes:
     d.para("Kennzahlen des Monats gegen die Zielwerte der SLA-Anlage. 本月各项指标与 SLA 附件目标的对比。", "base", 3)
     result = lambda v: {"ok": "erreicht · 达标", "bad": "verfehlt · 未达标"}.get(v["state"], "—")  # noqa: E731
     rows = [[f"{v['label_de']}\n{v['label']}", _cell(v, "actual"), _cell(v, "target"), result(v)]
-            for v in r["verdict"] if not v["kpi"].startswith("wms")]
+            for v in client_verdict(r)]
     d.table(["Kennzahl / 指标", "Ist / 实际", "Ziel / 目标", "Ergebnis / 结果"], rows, [70, 35, 35, 40], right_cols=(1, 2))
     s = r.get("shortfall") or {"state": "none"}
     facts = [("Aufträge / 完成任务", f"{k['jobs_done']} (mit Frist {k['with_limit']}, pünktlich {k['on_time']})"),
              ("Menge / 完成量", _num(k["qty"])), ("Leistungsmenge / 作业量", f"{_num(k['op_qty'])} (Fehler {_num(k['error_qty'])})"),
-             ("Stunden / 工时", f"Auftrag {_num(k['job_hours'])} h · Anwesenheit {_num(k['clock_hours'])} h"),
+             *([] if hides_hours(r) else [("Stunden / 工时", f"Auftrag {_num(k['job_hours'])} h · Anwesenheit {_num(k['clock_hours'])} h")]),
              ("Wartezeiten / 等待", ", ".join(f"{p['label']} {p['minutes']} min" for p in k["pauses"]) or "—"),
              ("Störungen / 问题", ", ".join(f"{c['label']} {c['count']}" for c in k["issues"]["by_category"]) or "—"),
              ("Qualitätsereignisse / 质量事件", ", ".join(f"{c['label']} {c['count']}" for c in k["quality_events"]["by_type"]) or "—"),
-             ("Mindermengenausgleich / 最低承诺量补差", _shortfall_de(s))]
+             ("Mindermengenausgleich / 最低承诺量补差",
+              "gesonderte Abrechnung gemäß Vertrag · 按合同另行结算" if hides_hours(r) and _hours_volume(r) else _shortfall_de(s))]
     if s.get("cancel_notice_days") is not None or s.get("cancel_fee_pct") is not None:
         facts.append(("Stornierung / 取消条款", f"Frist {s.get('cancel_notice_days') if s.get('cancel_notice_days') is not None else '—'} Tage, "
                                                f"Gebühr {_num(s.get('cancel_fee_pct')) if s.get('cancel_fee_pct') is not None else '—'} % "
@@ -984,13 +1058,21 @@ def to_pdf(report: dict, company: Optional[dict] = None) -> bytes:
         d.table(["Auftrag", "Bezeichnung", "Referenz", "Verspätung (min)"],
                 [[j["job_no"], j["title"], j.get("reference_no") or "", str(j["late_minutes"])] for j in k["late_jobs"]], [35, 70, 45, 30], right_cols=(3,))
     d.para("Tageswerte / 每日", "h", 1)
-    d.table(["Tag", "Aufträge", "pünktlich", "Menge", "Leistung", "Fehler", "Std. Auftrag", "Std. Anwes."],
-            [[de_date(x["day"]), str(x["jobs_done"]), _pct(x["on_time_rate"]), _num(x["qty"]), _num(x["op_qty"]), _num(x["error_qty"]),
-              _num(x["job_hours"]), _num(x["clock_hours"])] for x in r["days"]] or [["—", "", "", "", "", "", "", ""]],
-            [24, 20, 22, 22, 22, 18, 26, 26], right_cols=(1, 2, 3, 4, 5, 6, 7))
-    d.para(f"Automatisch erstellt am {de_date(r['generated_at'][:10])} aus den Auftrags-, Leistungs- und Zeitdaten des Systems "
-           f"({company.get('company_name') or ''}). Einwände bitte innerhalb von 10 Tagen nach Zugang; danach gilt der Nachweis als anerkannt (SLA-Anlage, Ziff. 2.1).", "small")
-    d.story.append(P("自动生成，数据来自系统的派工、作业记录与打卡；甲方 10 天内无异议视为认可。", "small"))
+    if hides_hours(r):
+        d.table(["Tag", "Aufträge", "pünktlich", "Menge", "Leistung", "Fehler"],
+                [[de_date(x["day"]), str(x["jobs_done"]), _pct(x["on_time_rate"]), _num(x["qty"]), _num(x["op_qty"]), _num(x["error_qty"])]
+                 for x in r["days"]] or [["—", "", "", "", "", ""]],
+                [30, 28, 28, 30, 30, 34], right_cols=(1, 2, 3, 4, 5))
+        sources_de, sources_zh = "Auftrags- und Leistungsdaten", "派工与作业记录"
+    else:
+        d.table(["Tag", "Aufträge", "pünktlich", "Menge", "Leistung", "Fehler", "Std. Auftrag", "Std. Anwes."],
+                [[de_date(x["day"]), str(x["jobs_done"]), _pct(x["on_time_rate"]), _num(x["qty"]), _num(x["op_qty"]), _num(x["error_qty"]),
+                  _num(x["job_hours"]), _num(x["clock_hours"])] for x in r["days"]] or [["—", "", "", "", "", "", "", ""]],
+                [24, 20, 22, 22, 22, 18, 26, 26], right_cols=(1, 2, 3, 4, 5, 6, 7))
+        sources_de, sources_zh = "Auftrags-, Leistungs- und Zeitdaten", "派工、作业记录与打卡"
+    d.para(f"Automatisch erstellt am {de_date(r['generated_at'][:10])} aus den {sources_de} des Systems "
+           f"({company.get('company_name') or ''}). {deemed_text_de(r)} (SLA-Anlage, Ziff. 2.1).", "small")
+    d.story.append(P(f"自动生成，数据来自系统的{sources_zh}；{deemed_text_zh(r)}。", "small"))
     return d.build()
 
 

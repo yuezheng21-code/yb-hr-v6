@@ -235,6 +235,23 @@ def list_warehouses(
     return [_warehouse_out(warehouse, user, derived) for warehouse in warehouses]
 
 
+# 0.10 / K14 (docs/实施总计划_打卡人员与WMS.md): we have no warehouse of our own (Q13) — 自营仓 (stock) is not open.
+# Only a NEW or CHANGED stock mode is refused: HR re-sends the current mode on every sync and key rotation, so a
+# warehouse that already is stock keeps syncing (it is listed in the WMS mode switch report and turned into hub).
+# HR_ALLOW_OWN_STOCK=1 (tests, demos) opens it, like WMS_ALLOW_STOCK on the WMS side.
+STOCK_NOT_OPEN = "自营仓（暂不开放）：我们没有自己的仓，请选「只记作业」或「作业中枢」"
+
+
+def own_stock_allowed() -> bool:
+    import os
+    return os.getenv("HR_ALLOW_OWN_STOCK", "").strip() == "1"
+
+
+def refuse_new_stock(new_mode: Optional[str], current_mode: Optional[str] = None) -> None:
+    if (new_mode or "") == "stock" and (current_mode or "none") != "stock" and not own_stock_allowed():
+        raise HTTPException(422, STOCK_NOT_OPEN)
+
+
 @router.post("", response_model=WarehouseOut, status_code=201)
 def create_warehouse(
     body: WarehouseCreate,
@@ -245,6 +262,7 @@ def create_warehouse(
     code = body.code  # trimmed, upper case, checked (WarehouseCreate)
     if db.scalar(select(Warehouse.id).where(func.upper(func.trim(Warehouse.code)) == code).limit(1)) is not None:
         raise HTTPException(409, f"仓库代码 {code} 已经有了")
+    refuse_new_stock(body.wms_mode)  # 0.10: a new warehouse is never stock
     _validate_geofence(body.latitude, body.longitude, body.clock_radius_m)
     values = body.model_dump()
     try:
@@ -576,6 +594,7 @@ def update_warehouse(
         updates.pop("wms_mode")
     mode_change = None
     if "wms_mode" in updates and updates["wms_mode"] != (wh.wms_mode or "none"):
+        refuse_new_stock(updates["wms_mode"], wh.wms_mode)  # 0.10: changing to stock → 422; stock kept as it is passes
         mode_change = (wh.wms_mode or "none", updates["wms_mode"])
         if updates["wms_mode"] == "none" and db.scalar(select(WmsInstance.id).where(
                 func.upper(WmsInstance.warehouse_code) == wh.code.upper(), WmsInstance.active.is_(True)).limit(1)) is not None:
@@ -629,8 +648,12 @@ def provision_wms(wh_ref: str, body: Optional[wms_links.ProvisionIn] = None, req
                   user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """开通 WMS, or 同步 when it is open already: creates / updates the WMS warehouse (slug = code lower case) with this
     warehouse's name, code, mode, HR address and the SSO / push secrets, and only after the WMS accepted saves the same
-    here. rotate=true changes both secrets on both sides at once; otherwise nothing rotates."""
-    return wms_links.provision(db, request, user, _admin_warehouse(db, user, wh_ref), body or wms_links.ProvisionIn())
+    here. rotate=true changes both secrets on both sides at once; otherwise nothing rotates.
+    0.10: a change to stock is refused (422) here too; a warehouse that already is stock keeps syncing and rotating."""
+    wh = _admin_warehouse(db, user, wh_ref)
+    body = body or wms_links.ProvisionIn()
+    refuse_new_stock(body.wms_mode, wh.wms_mode)
+    return wms_links.provision(db, request, user, wh, body)
 
 
 @router.post("/{wh_ref}/wms/deactivate")

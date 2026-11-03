@@ -43,7 +43,8 @@ class QualityChargebackTests(unittest.TestCase):
         self.op = OperationType(code="PICK", name="拣货", unit="件", standard_uph=100, piece_rate=0.1, is_active=True)
         db.add_all([self.fin, self.emp, self.op, Warehouse(code="W1", name="Essen")])
         db.commit()
-        # tripartite verification is covered elsewhere; here every booked own row counts (as in test_payroll_cycle)
+        # the pay gate (0.1: worker + employer, our quantity confirmation of piece rows; never the client) is covered in
+        # test_pay_gate; here every booked own row counts (as in test_payroll_cycle)
         mock.patch.object(P, "_base_filter", lambda: (Timesheet.approval_status == "booked", Timesheet.source_type == "own")).start()
         mock.patch.object(F, "_unverified_payroll_count", lambda *a: 0).start()
         self.addCleanup(mock.patch.stopall)

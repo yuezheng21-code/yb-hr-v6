@@ -17,6 +17,10 @@ class EmployeeSettlement(Base):
     settle_no: Mapped[str] = mapped_column(String(25), unique=True, nullable=False, index=True)
     period: Mapped[str] = mapped_column(String(7), nullable=False, index=True)   # "2026-03"
     employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    # employer company of the work dates (contract_coverage.employer_on): one settlement per employment relationship;
+    # NULL = from before settlements per employer, or no company recorded. emp_no / emp_name are display only (the
+    # employee's current values), never a grouping key.
+    entity_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
     emp_no: Mapped[str] = mapped_column(String(20), nullable=False)
     emp_name: Mapped[str] = mapped_column(String(100), nullable=False)
     grade: Mapped[str] = mapped_column(String(5), default="P1")

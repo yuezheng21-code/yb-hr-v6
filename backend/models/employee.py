@@ -21,6 +21,9 @@ class Employee(Base):
     badge_code: Mapped[Optional[str]] = mapped_column(String(24), index=True)
     badge_issued_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
     badge_seq: Mapped[Optional[int]] = mapped_column(Integer)  # how many cards this person has had
+    # when the card stopped working because the employment ended (services/terminations): badge_code is cleared then,
+    # so a later re-hire never brings an old card back to life
+    badge_voided_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
     nationality: Mapped[Optional[str]] = mapped_column(String(50))
     gender: Mapped[Optional[str]] = mapped_column(String(10))
     birth_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
@@ -59,4 +62,16 @@ class Employee(Base):
     referrer_emp_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
+class NumberCounter(Base):
+    """The last number issued in a number series, one row per series (实施总计划 0.11): employee numbers YB-{year}-NNN
+    are drawn from the row named by their prefix ("YB-2026-"), never from MAX(emp_no) — a string maximum stays at
+    YB-2026-999 once YB-2026-1000 exists, and two people filed at once got the same number. The first draw of a series
+    starts the row at the highest number already in use (numerically); see routers/employees._next_emp_no."""
+    __tablename__ = "number_counters"
+
+    name: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())

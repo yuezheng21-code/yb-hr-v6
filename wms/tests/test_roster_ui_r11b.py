@@ -375,10 +375,11 @@ def test_hr_sync_page_warns_when_the_roster_is_stale_and_gives_workers_no_names(
 
 
 def test_client_accounts_get_neither_the_lists_nor_workers_names():
-    for path in ("/api/v2/users", "/api/v2/hr-sync", "/api/v2/hr-sync/snapshot"):
-        api(path, "cli", expect=403)
-    body = json.dumps(api("/api/v1/tasks", "cli"), ensure_ascii=False)
-    assert "Ann K." not in body and "hr_dispatched" not in body and "hr:J-" not in body
+    # 0.10 (docs/实施总计划_打卡人员与WMS.md): this is a labour warehouse — the client (seller) role is off there, so a client
+    # session ends at its next request (401) and gets nothing at all. Before 0.10 it got 403 on the lists and its tasks
+    # without names; the client view of tasks (assigned 是 / 否 only) is tested on a stock warehouse in test_own_stock_off.
+    for path in ("/api/v2/users", "/api/v2/hr-sync", "/api/v2/hr-sync/snapshot", "/api/v1/tasks"):
+        api(path, "cli", expect=401)
 
 
 def test_changed_scripts_parse():

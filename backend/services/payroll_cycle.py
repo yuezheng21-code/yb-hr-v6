@@ -36,7 +36,7 @@ from backend.models.timesheet import Timesheet
 from backend.services import settings_store
 from backend.services.contract_coverage import COVERING, Employers, contract_on, coverage
 from backend.services.labor_law import minimum_wage_floor, public_holidays
-from backend.services.verification_cases import timesheet_tripartite_verified_condition
+from backend.services import pay_gate
 
 PAID_LEAVE = {"urlaub", "krank", "kind_krank", "sonderurlaub", "sonstiges"}  # counted as hours done
 UNPAID_LEAVE = {"unbezahlt", "elternzeit"}                                    # reduce the target
@@ -115,20 +115,34 @@ def carry_months() -> int:
 
 
 def _base_filter() -> tuple:
-    return (Timesheet.approval_status == "booked", Timesheet.source_type == "own", timesheet_tripartite_verified_condition())
+    """Rows payroll may pay: worker + employer confirmation, never the client's (services/pay_gate.pay_filter —
+    booked own-staff rows; a quantity row also needs our quantity confirmation; a worker dispute does not hold the row)."""
+    return pay_gate.pay_filter()
+
+
+def window_start(period: str) -> date:
+    """First day the normal run of ``period`` still pays late rows from (payroll_carryover_months)."""
+    return month_range(shift_month(period, -carry_months()))[0]
 
 
 def payroll_timesheets(db: Session, period: str) -> tuple[list[Timesheet], int]:
     """The timesheets this payroll month pays, and how many older unpaid ones fall outside the carry-over window.
     Closed month: exactly what it paid. Open month: everything confirmed and not yet paid up to its end
     (days covered by a fixed salary or a training allowance: only months before it — their variable pay always follows
-    one month later; the days of such a month paid by the hour, e.g. an Aushilfe before the training start, are paid now)."""
+    one month later; the days of such a month paid by the hour, e.g. an Aushilfe before the training start, are paid now).
+    The one-time back pay (pay_gate.released_ids, 0.1) adds its released rows to this month whatever their age."""
     start, end = month_range(period)
     if is_closed(db, period):
         return db.scalars(select(Timesheet).where(Timesheet.paid_period == period)).all(), 0
-    window_start = month_range(shift_month(period, -carry_months()))[0]
+    window = window_start(period)
     rows = db.scalars(select(Timesheet).where(*_base_filter(), Timesheet.paid_period.is_(None),
-                                              Timesheet.work_date >= window_start, Timesheet.work_date <= end)).all()
+                                              Timesheet.work_date >= window, Timesheet.work_date <= end)).all()
+    # older unpaid rows: only those of the one-time back pay are paid now, the rest is counted as too old
+    released = pay_gate.released_ids(db, period)
+    older = db.scalars(select(Timesheet).where(*_base_filter(), Timesheet.paid_period.is_(None),
+                                               Timesheet.work_date < window)).all()
+    back_pay = [t for t in older if t.id in released]
+    rows = list(rows) + back_pay
     ids = {t.employee_id for t in rows}
     emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_(ids))).all()} if rows else {}
     trainees = set(db.scalars(select(EmployeeContract.employee_id).where(
@@ -144,8 +158,7 @@ def payroll_timesheets(db: Session, period: str) -> tuple[list[Timesheet], int]:
             if pay[e.id](t.work_date) != "hourly":
                 continue
         out.append(t)
-    too_old = len(db.scalars(select(Timesheet.id).where(*_base_filter(), Timesheet.paid_period.is_(None),
-                                                        Timesheet.work_date < window_start)).all())
+    too_old = len(older) - len(back_pay)
     return out, too_old
 
 

@@ -14,6 +14,8 @@ Content (one warehouse, one business day):
                    packages, delivery models. No names (names travel only in the roster, below), no certificate files.
 · dispatch       — open HR jobs of the warehouse: job_no, external_ref, work_package_code, status, emp_nos.
 · skill_names    — the skill catalogue (code → name) so the WMS can name a missing skill in its refusal message.
+· wms_mode       — (0.10) the warehouse's WMS mode in HR (none / labour / hub / stock); the WMS uses it only when its own
+                   mode is empty. The roster / hr_jobs rules below are unchanged.
 · sop_revisions  — (contract C2) the CURRENT published revision of every active SOP bound (SopBinding) to a work package
                    sent here, or to an operation type used at this warehouse (in a sent mapping, a price of a sent
                    package, a skill requirement of a sent package, or an open job):
@@ -529,7 +531,7 @@ def snapshot_version(content: dict) -> str:
 
 def build_snapshot(db: Session, inst: WmsInstance, day: Optional[date] = None) -> dict:
     """{version, generated_at, schema, warehouse_code, day, work_packages, mappings, qualifications, dispatch, skill_names,
-    sop_revisions[, roster][, hr_jobs]}. roster only while wms_roster_enabled is on; hr_jobs only in mode labour / hub —
+    sop_revisions, wms_mode[, roster][, hr_jobs]}. roster only while wms_roster_enabled is on; hr_jobs only in mode labour / hub —
     otherwise the key is absent (not an empty list: the WMS would act on an empty one). The version is a hash over all
     of it, so a new SOP revision, the roster switch, a change of the roster or of the name setting gives a new version."""
     from backend.services.qualification import snapshot_for_warehouse
@@ -543,7 +545,10 @@ def build_snapshot(db: Session, inst: WmsInstance, day: Optional[date] = None) -
                "qualifications": qualifications,
                "dispatch": _dispatch(db, code),
                "skill_names": {s.code: s.name for s in db.scalars(select(Skill).where(Skill.is_active.is_(True)).order_by(Skill.code)).all()},
-               "sop_revisions": _sop_revisions(db, inst, code, day, packages)}
+               "sop_revisions": _sop_revisions(db, inst, code, day, packages),
+               # 0.10 (docs/实施总计划_打卡人员与WMS.md): the warehouse's mode, so a WMS warehouse with an empty mode (set up
+               # by hand before modes existed) runs as HR says (tenant_mode) instead of as a seller-billing stock warehouse
+               "wms_mode": warehouse_wms_mode(db, code, inst)}
     if roster_enabled(db):                                 # 6.6: no roster data flow before the switch-on
         content["roster"] = _roster(db, code, qualifications.keys(), roster_name_policy(db))
     if sends_hr_jobs(db, code, inst):                      # absent in other modes: the WMS then leaves its tasks alone

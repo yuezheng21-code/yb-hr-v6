@@ -42,6 +42,7 @@ from backend.services.performance import single_quantity_source_condition
 from backend.services.labor_law import minimum_wage_floor
 from backend.services.sfn import split_bonus, summarize as sfn_summarize
 from backend.services import payroll_cycle
+from backend.services import pay_gate
 from backend.services import settings_store
 from backend.services.file_store import store_bytes, store_upload, file_response
 from backend.services.finance_pdf import payslip_pdf, supplier_statement_pdf, invoice_pdf, finance_document_pdf, STAT_LABELS
@@ -316,20 +317,17 @@ def list_payslips(period: str = Query(...), user: User = Depends(get_current_use
 
 
 def _payroll_timesheet_filter(start, end) -> tuple:
-    """Own-employee hours that payroll may use: booked and confirmed by worker, client and employer
-    (same rule as employee settlements)."""
-    return (Timesheet.approval_status == "booked", Timesheet.source_type == "own",
-            timesheet_tripartite_verified_condition(),
-            Timesheet.work_date >= start, Timesheet.work_date <= end)
+    """Own-employee hours that payroll may use: worker + employer confirmation, never the client's (pay_gate: booked own
+    rows; a quantity row also needs our quantity confirmation). Same rule as employee settlements."""
+    return (*pay_gate.pay_filter(), Timesheet.work_date >= start, Timesheet.work_date <= end)
 
 
 def _unverified_payroll_count(db: Session, start, end, entity_id: Optional[int] = None) -> int:
-    """Booked own-staff rows of the month that payroll cannot pay yet (not confirmed by all three sides). entity_id: only
+    """Booked own-staff rows of the month that payroll cannot pay yet: quantity rows (piece / container) without our
+    quantity confirmation (the client's confirmation is never waited for, 0.1). entity_id: only
     the rows whose work date belongs to that group company's employment relationship (contract_coverage.employer_on, the
     same routing as _payroll_rows / LODAS, DATEV per Mandant)."""
-    cond = (Timesheet.approval_status == "booked", Timesheet.source_type == "own",
-            Timesheet.work_date >= start, Timesheet.work_date <= end,
-            ~timesheet_tripartite_verified_condition())
+    cond = (pay_gate.quantity_pending_condition(), Timesheet.work_date >= start, Timesheet.work_date <= end)
     if entity_id is None:
         return int(db.scalar(select(func.count(Timesheet.id)).where(*cond)) or 0)
     from backend.services.contract_coverage import Employers
@@ -378,9 +376,12 @@ def _slip_lines(db: Session, emp: Employee, period: str, rows: list[Timesheet], 
             label = "Festgehalt" + ("" if abs(salary - target.get("base", float(emp.monthly_salary or 0))) < 0.01 else
                                     f" (anteilig {target['soll']:.1f}/{target['full']:.1f} Soll-Std.)")
             earnings.append({"label": label, "qty": None, "unit": "", "rate": None, "amount": salary})
+    # rows of the one-time back pay (0.1: rows that waited for the client) are labelled Nachzahlung on the payslip
+    released = pay_gate.released_ids(db, period)
     for month in sorted(fixed_by_month):
         e, o, _, _ = _earnings_from_timesheets(fixed_by_month[month], salaried=True)
-        earnings += _prefix(e, f"Variable Bezüge {payroll_cycle.label_month(month)}")
+        back = "Nachzahlung " if released & {t.id for t in fixed_by_month[month]} else ""
+        earnings += _prefix(e, f"{back}Variable Bezüge {payroll_cycle.label_month(month)}")
         other += _prefix(o, payroll_cycle.label_month(month))
     if fixed:
         # per working day's floor: none on training days, so the allowance never triggers or offsets a MiLoG difference
@@ -396,7 +397,8 @@ def _slip_lines(db: Session, emp: Employee, period: str, rows: list[Timesheet], 
         if top_up > 0:
             e.append({"label": "Mindestlohn-Differenz (MiLoG)", "qty": None, "unit": "", "rate": None, "amount": top_up})
         if month != period:
-            e, o = _prefix(e, f"Nachberechnung {payroll_cycle.label_month(month)}"), _prefix(o, payroll_cycle.label_month(month))
+            late = "Nachzahlung" if released & {t.id for t in hourly_by_month[month]} else "Nachberechnung"
+            e, o = _prefix(e, f"{late} {payroll_cycle.label_month(month)}"), _prefix(o, payroll_cycle.label_month(month))
         earnings += e
         other += o
     current = hourly_by_month.get(period, [])
@@ -527,10 +529,25 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
             notes.append(f"{emp.name} 本月换了雇主公司：{' → '.join(label(y) for y in parts)}，每家公司一张工资条，只算自己的天数"
                          "（固定月薪按各自的应工作时数折算，MiLoG 补差和 Zeitkonto 各自算）")
     db.commit()
+    released = pay_gate.released_ids(db, period)
     return {"period": period, "created": created, "updated": updated, "skipped_issued": skipped, "employees": len(by_emp),
             "employer_changes": split, "removed_drafts": removed,
             "late_from_earlier_months": sum(1 for t in ts if t.work_date < start), "too_old_unpaid": too_old, "notes": notes,
-            "unverified_timesheets": _unverified_payroll_count(db, start, end)}
+            "unverified_timesheets": _unverified_payroll_count(db, start, end),
+            # 0.1: rows the worker disputed are paid as the employer recorded them, and listed here
+            "worker_disputed": _disputed_in_run(db, ts),
+            "backlog_rows": sum(1 for t in ts if t.id in released)}
+
+
+def _disputed_in_run(db: Session, rows: list[Timesheet]) -> list[dict]:
+    """Rows of this payroll run with an open worker dispute: paid as the employer recorded them (pay_gate), listed so the
+    difference is settled in a later month (paid on top, or corrected — never deducted on its own)."""
+    disputes = pay_gate.worker_disputes(db, [t.id for t in rows])
+    return [{"id": t.id, "ts_no": t.ts_no, "employee_id": t.employee_id, "emp_no": t.emp_no, "emp_name": t.emp_name,
+             "work_date": t.work_date.isoformat(), "hours": float(t.hours or 0), "pieces": float(t.pieces or 0),
+             "amount": _r(t.amount_total), "kinds": disputes[t.id]["kinds"], "comment": disputes[t.id]["comment"],
+             "claimed": disputes[t.id]["claimed"], "paid_as": "雇主记录"}
+            for t in rows if t.id in disputes]
 
 
 class SlipUpdate(BaseModel):
@@ -1483,8 +1500,171 @@ def _package_line(source: str, package, rate, model: str, description: str, qty:
     return line
 
 
+class BillingGate:
+    """计费闸门（阶段 0.8，按交付模式）：一条记录能不能进账单草稿。开票只能偏低或停住，永远不能偏高。
+
+    · 派遣（aueg）和没有任何工作包 / 合同的旧数据：最新一版核验里工人、甲方、公司三方都明确确认（甲方逐人逐天确认工时，
+      不变；工人逐条确认在 4.8 才从计费闸门去掉）。甲方一侧 not_applicable 永远不算甲方确认。
+    · 承揽（werkvertrag）/ 服务（dienstvertrag）：不再有甲方逐人核验。过渡规则 = 雇主已确认（最新一版核验公司一侧已确认或
+      已处理）+ 覆盖作业日的交付证明 / SLA 月报已发出（delivery_proofs）+ 甲方明确认可，或收到后合同的 N 个 Werktage 内
+      没有异议。没有交付证明、还在等期限、甲方有异议 → 不进草稿并列出原因。既不是「n/a 不算确认 → 账单全停」，
+      也不是「n/a 算确认 → 不验收就开票」。
+    · 没挂工作包、现场同一天有不同模式（mixed）→ 不进草稿，挂上工作包再开。
+    · 甲方或公司确认的可计费量 / 工时低于源记录 → 不进草稿（账单不能高于确认的量），先更正源记录。
+    ``as_of``：判断「视为认可」的日期（默认今天，柏林时间）。"""
+
+    STRICT_REASON = "unverified"
+
+    def __init__(self, db: Session, prices: "InvoicePrices", start: date, end: date, as_of: Optional[date] = None):
+        from backend.models.domain import CustomerContract
+        from backend.services.client_scope import ScopeResolver
+        from backend.services.delivery_proofs import ProofIndex
+        self.db, self.prices, self.start, self.end = db, prices, start, end
+        self.as_of = as_of or business_date()
+        self.resolver = ScopeResolver(db)
+        self.latest: dict[tuple[str, int, str], object] = {}
+        self.blocked: dict[tuple[str, str], int] = defaultdict(int)        # (source, reason) → rows left out
+        self.blocked_detail: dict[tuple[str, str, str], dict] = {}         # (source, reason, key) → {n, text}
+        self.basis: dict[tuple[str, int], object] = {}                     # (source, record id) → proof
+        contract_ids = {p.customer_contract_id for p in prices.packages.values() if p is not None}
+        if prices.customer_id is not None:
+            contract_ids |= set(db.scalars(select(CustomerContract.id).where(
+                CustomerContract.customer_id == prices.customer_id)).all())
+        self.proofs = ProofIndex(db, contract_ids, start, end)
+
+    def load(self, reference_type: str, required: dict[int, set[str]]) -> None:
+        from backend.services.verification_cases import latest_cases
+        kinds = set().union(*required.values()) if required else set()
+        for (ref_id, kind), case in latest_cases(self.db, reference_type, list(required), kinds).items():
+            self.latest[(reference_type, ref_id, kind)] = case
+
+    def _cases(self, reference_type: str, ref_id: int, kinds: set[str]) -> list:
+        return [self.latest.get((reference_type, ref_id, kind)) for kind in sorted(kinds)]
+
+    @staticmethod
+    def _below_source(case) -> bool:
+        """A client / employer value on the case that is lower than the recorded quantity or hours."""
+        snap = case.source_snapshot or {}
+        if case.kind == "time":
+            source = snap.get("reported_hours")
+            confirmed = [p.get("billable_hours") for p in (case.client_payload or {}, case.employer_payload or {})]
+        else:
+            source = snap.get("reported_qty")
+            confirmed = [(case.client_payload or {}).get("accepted_qty")]
+        values = [float(v) for v in confirmed if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        return source is not None and any(v < float(source) - 0.005 for v in values)
+
+    def _contracts_for(self, package, model: str, warehouse_code: str, day: date) -> list[int]:
+        if package is not None:
+            return [package.customer_contract_id]
+        customers = ({self.prices.customer_id} if self.prices.customer_id is not None
+                     else self.resolver.site_customers(warehouse_code))
+        return [c.id for cid in customers for c in self.resolver.customer_contracts(cid)
+                if c.delivery_model == model and c.effective_from <= day and (c.effective_until is None or c.effective_until >= day)]
+
+    def _block(self, source: str, reason: str, key: str = "", text: str = "") -> bool:
+        self.blocked[(source, reason)] += 1
+        if key:
+            item = self.blocked_detail.setdefault((source, reason, key), {"n": 0, "text": text})
+            item["n"] += 1
+        return False
+
+    def allows(self, source: str, record_id: int, cases: list[tuple[str, int, set[str]]], *, warehouse_code: str,
+               work_date: date, **links) -> bool:
+        """``cases``: the (reference type, id, required kinds) whose latest revisions decide this record (a container
+        record: one per worker). ``links``: work_package_id / work_assignment_id / container_ref / container_no."""
+        from backend.services.client_scope import AUEG, DIENST, MIXED, WERK, MODEL_LABELS
+        from backend.services.delivery_proofs import KIND_LABELS, proof_state
+        latest = [c for ref_type, ref_id, kinds in cases for c in self._cases(ref_type, ref_id, kinds)]
+        model = self.resolver.record_model(warehouse_code=warehouse_code, work_date=work_date, **links)
+        # every party confirmed explicitly — the client included (a not-applicable client side never counts)
+        explicit = bool(latest) and all(c is not None and case_is_fully_confirmed_for_billing(c) for c in latest)
+        if any(c is not None and c.client_status == "disputed" for c in latest):
+            return self._block(source, "client_disputed")   # an older per-row client objection is never billed over
+        if model in (None, AUEG):
+            if not explicit:
+                return self._block(source, self.STRICT_REASON)
+        elif model == MIXED:
+            if not explicit:   # an older case the client confirmed explicitly is still billed as before
+                return self._block(source, "mixed")
+        elif not latest or any(c is None or c.status != "closed" or c.employer_status not in {"confirmed", "resolved"}
+                               for c in latest):
+            return self._block(source, "employer")
+        if any(self._below_source(c) for c in latest):
+            return self._block(source, "below_source")
+        if model not in (WERK, DIENST):
+            return True
+        package = self.resolver.record_package(warehouse_code=warehouse_code, work_date=work_date, **links)
+        label = f"工作包 {package.package_no}" if package is not None else f"Lager {warehouse_code} 没挂工作包的{MODEL_LABELS[model]}记录"
+        proof = self.proofs.covering(self._contracts_for(package, model, warehouse_code, work_date),
+                                     warehouse_code=warehouse_code, package_id=package.id if package else None,
+                                     work_date=work_date)
+        state = proof_state(proof, self.as_of) if proof is not None else None
+        if state is not None and state["billable"]:
+            self.basis[(source, record_id)] = proof
+            return True
+        if explicit and (state is None or state["state"] != "objected"):
+            # a record from before 0.8 that the client confirmed explicitly, row by row: billed on that confirmation
+            # (stronger than a deemed acceptance) unless the client objected to the month's delivery proof
+            self.basis[(source, record_id)] = "client_confirmed"
+            return True
+        if proof is None:
+            return self._block(source, "no_proof", f"{label}·{work_date:%Y-%m}",
+                               f"{label}（{MODEL_LABELS[model]}）{work_date:%Y-%m} 没有登记交付证明 / SLA 月报的发送日期")
+        return self._block(source, state["state"], f"{label}·#{proof.id}",
+                           f"{label}（{MODEL_LABELS[model]}）依据的{KIND_LABELS.get(proof.kind, proof.kind)} #{proof.id}"
+                           f"（{proof.period_from} – {proof.period_to}，{proof.sent_on} 发出）：{state['text']}")
+
+    def acceptance(self, source: str, record_ids: list[int]) -> list[dict]:
+        """The delivery proofs a line's rows rest on (Werk / Dienst lines): id, kind, sent and deemed dates, state."""
+        from backend.services.delivery_proofs import KIND_LABELS, proof_state
+        seen: dict = {}
+        for rid in record_ids:
+            proof = self.basis.get((source, rid))
+            if proof == "client_confirmed":
+                seen.setdefault("client_confirmed", {"proof_id": None, "kind": "client_confirmed",
+                                                     "kind_label": "甲方逐条确认（0.8 之前的核验记录）", "state": "accepted"})
+                continue
+            if proof is not None and proof.id not in seen:
+                state = proof_state(proof, self.as_of)
+                seen[proof.id] = {"proof_id": proof.id, "kind": proof.kind, "kind_label": KIND_LABELS.get(proof.kind, proof.kind),
+                                  "period_from": proof.period_from.isoformat(), "period_to": proof.period_to.isoformat(),
+                                  "sent_on": proof.sent_on.isoformat(),
+                                  "received_on": proof.received_on.isoformat() if proof.received_on else None,
+                                  "deemed_on": state["deemed_on"].isoformat(), "state": state["state"],
+                                  "accepted_on": proof.accepted_on.isoformat() if proof.accepted_on else None}
+        return list(seen.values())
+
+    def warnings(self) -> list[str]:
+        nouns = {"hours": "条工时", "containers": "个柜", "operations": "条作业记录"}
+        out = []
+        for (source, reason), n in sorted(self.blocked.items()):
+            noun = nouns.get(source, "条记录")
+            if reason == "employer":
+                out.append(f"另有 {n} {noun}（承揽 / 服务）公司一侧还没确认（核验台账「公司确认」），未计入")
+            elif reason == "mixed":
+                out.append(f"另有 {n} {noun}没挂工作包，现场同一天有不同交付模式的工作包，分不清按哪种合同开：未计入，请挂工作包后重新生成草稿")
+            elif reason == "below_source":
+                out.append(f"另有 {n} {noun}甲方或公司确认的可计费量低于源记录：未计入（账单不能高于确认的量），请先更正源记录")
+            elif reason == "client_disputed":
+                out.append(f"另有 {n} {noun}甲方在核验台账里提了异议，未计入：先处理异议")
+        for (source, reason, _key), item in self.blocked_detail.items():
+            noun = nouns.get(source, "条记录")
+            hint = {"no_proof": "请在「SLA 月报」发给甲方，或在「SLA 月报 › 交付证明」手工登记发送日期",
+                    "waiting": "期限过了没有异议再生成草稿", "objected": "先处理异议，发更正后的交付证明"}.get(reason, "")
+            out.append(f"{item['text']}：{item['n']} {noun}未计入" + (f"。{hint}" if hint else ""))
+        return out
+
+
+def case_is_fully_confirmed_for_billing(case) -> bool:
+    """AÜG / legacy billing: worker, client and employer each confirmed explicitly (a not-applicable client side is never a
+    client confirmation)."""
+    from backend.services.verification_cases import case_is_fully_confirmed
+    return case_is_fully_confirmed(case, client_required=True)
+
+
 def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, include: dict,
-                        customer_id: Optional[int] = None) -> tuple[list, list]:
+                        customer_id: Optional[int] = None, *, as_of: Optional[date] = None) -> tuple[list, list]:
     """The draft's lines from verified timesheets / containers / operation logs, grouped per work package and priced with
     the package's customer price valid on each work date (P0-7). ``customer_id`` = the invoiced customer: rows linked to
     another customer's package are left out, unlinked rows use this customer's package at the site; an unlinked row at a
@@ -1495,6 +1675,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
     lines, warnings = [], []
     whs = {w.code: w for w in db.scalars(select(Warehouse).where(Warehouse.code.in_(codes))).all()}
     prices = InvoicePrices(db, codes, start, end, customer_id)
+    gate = BillingGate(db, prices, start, end, as_of)        # 0.8: per delivery model (AÜG strict / Werk-Dienst proof)
     hour_packages: dict[str, set[str]] = defaultdict(set)   # package_no → {"timesheets", "operations"} billed by the hour
     unclaimed: dict[tuple, int] = defaultdict(int)          # (kind, warehouse, other packages) → unlinked rows left out
     unowned: dict[tuple, int] = defaultdict(int)            # (kind, warehouse, customer named or None) → rows left out
@@ -1520,12 +1701,14 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             Timesheet.settlement_type != "container",
         ).order_by(Timesheet.work_date, Timesheet.id)).all()
         timesheet_kinds = {row.id: timesheet_verification_kinds(row) for row in timesheet_rows}
-        verified_timesheets = fully_confirmed_reference_ids(db, "timesheet", timesheet_kinds)
+        gate.load("timesheet", timesheet_kinds)
         priced: dict[tuple, dict] = {}
         totals_by_warehouse: dict[str, dict] = {}
         other_customer = 0
         for row in timesheet_rows:
-            if row.id not in verified_timesheets:
+            if not gate.allows("hours", row.id, [("timesheet", row.id, timesheet_kinds[row.id])],
+                               warehouse_code=row.warehouse_code, work_date=row.work_date,
+                               work_package_id=row.work_package_id, work_assignment_id=row.work_assignment_id):
                 continue
             owner = lambda row=row: prices.owner_of(row.warehouse_code, row.work_assignment_id)   # noqa: E731
             package, rate, problem = prices.resolve(row.work_package_id, row.warehouse_code, row.work_date, prices.hour_rate,
@@ -1559,6 +1742,8 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                       for r, m, b in rows]
             lines.append(_package_line("hours", package, rate, model, text, qty, "Std.", package.warehouse_code, detail,
                                        minutes, billed))
+            if accepted := gate.acceptance("hours", [r.id for r, _, _ in rows]):
+                lines[-1]["acceptance"] = accepted
             hour_packages[package.package_no].add("timesheets")
             if model == "werkvertrag":
                 warnings.append(_werkvertrag_hourly_warning(package))
@@ -1586,9 +1771,9 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                           "warehouse": code, "price_source": "warehouse_rate", "warning": warning})
         if other_customer:
             warnings.append(f"另有 {other_customer} 条工时挂在其他客户的工作包上，未计入本账单")
-        unverified_timesheets = len(timesheet_rows) - len(verified_timesheets)
+        unverified_timesheets = gate.blocked.get(("hours", BillingGate.STRICT_REASON), 0)
         if unverified_timesheets:
-            warnings.append(f"另有 {unverified_timesheets} 条工时未完成工人、甲方、公司三方确认，未计入")
+            warnings.append(f"另有 {unverified_timesheets} 条工时（派遣 / 旧数据）未完成工人、甲方、公司三方确认，未计入")
         pending = db.scalar(select(func.count(Timesheet.id)).where(
             Timesheet.warehouse_code.in_(codes), Timesheet.work_date >= start, Timesheet.work_date <= end,
             Timesheet.approval_status.in_(["draft", "wh_pending"])))
@@ -1616,7 +1801,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             if float(log.hours or 0) > 0:
                 required.add("time")
             operation_kinds[log.id] = required or {"piece"}
-        verified_container_ops = fully_confirmed_reference_ids(db, "operation", operation_kinds)
+        gate.load("operation", operation_kinds)
         unverified_containers, other_customer, revenue_differs = 0, 0, 0
         for c in container_rows:
             try:
@@ -1627,9 +1812,15 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             expected_refs = [f"container:{c.cn_no}:{worker_id}" for worker_id in worker_ids]
             if (not expected_refs or len(expected_refs) != expected_group_size
                     or any(ref not in op_by_external_ref
-                           or op_by_external_ref[ref].status != "confirmed"
-                           or op_by_external_ref[ref].id not in verified_container_ops for ref in expected_refs)):
+                           or op_by_external_ref[ref].status != "confirmed" for ref in expected_refs)):
                 unverified_containers += 1
+                continue
+            # 0.8: the container's model decides — AÜG every worker's three-party confirmation, Werk / Dienst the employer's
+            # confirmation of every worker's share + the delivery proof (the client never confirms named workers there)
+            if not gate.allows("containers", c.id,
+                               [("operation", op_by_external_ref[ref].id, operation_kinds[op_by_external_ref[ref].id])
+                                for ref in expected_refs],
+                               warehouse_code=c.warehouse_code, work_date=c.work_date, work_package_id=c.work_package_id):
                 continue
             code = _container_rate_code(c.container_type, c.load_type)
             # a container record names no customer (no client field, no placement): at a site in several finance lists
@@ -1655,8 +1846,9 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             g["sum"] += price
             g["priced"] += 1 if price else 0
             g["reasons"].add(prices.reason(problem, package, "container"))
+        unverified_containers += gate.blocked.get(("containers", BillingGate.STRICT_REASON), 0)
         if unverified_containers:
-            warnings.append(f"另有 {unverified_containers} 个柜的工人、甲方、公司核验未全部完成或人员映射不完整，未计入")
+            warnings.append(f"另有 {unverified_containers} 个柜的人员映射不完整，或（派遣 / 旧数据）工人、甲方、公司核验未全部完成，未计入")
         if other_customer:
             warnings.append(f"另有 {other_customer} 个柜挂在其他客户的工作包上，未计入本账单")
         if revenue_differs:
@@ -1669,6 +1861,8 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             lines.append(_package_line("containers", package, rate, model,
                                        _package_text("containers", model, package, what, package.warehouse_code),
                                        len(rows), "Container", package.warehouse_code, detail))
+            if accepted := gate.acceptance("containers", [c.id for c in rows]):
+                lines[-1]["acceptance"] = accepted
         for (code, ctype, ltype), g in sorted(groups.items()):
             if g["priced"] < g["n"]:
                 warnings.append(f"{code} {ctype} {'装柜' if ltype == 'load' else '卸柜'}：{g['n'] - g['priced']} 个柜未配置单价")
@@ -1694,16 +1888,15 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             if float(log.hours or 0) > 0:
                 required.add("time")
             operation_kinds[log.id] = required or {"piece"}
-        verified_operations = fully_confirmed_reference_ids(db, "operation", operation_kinds)
-        unverified_operations = len(operation_rows) - len(verified_operations)
-        if unverified_operations:
-            warnings.append(f"另有 {unverified_operations} 条计件/工时作业未完成三方确认，未计入")
+        gate.load("operation", operation_kinds)
         totals_by_type: dict[tuple[int, str], dict] = {}
         priced_ops: dict[tuple, dict] = {}
         type_by_id = {item.id: item for item in db.scalars(select(OperationType)).all()}
         other_customer, no_hours = 0, defaultdict(int)
         for log in operation_rows:
-            if log.id not in verified_operations:
+            if not gate.allows("operations", log.id, [("operation", log.id, operation_kinds[log.id])],
+                               warehouse_code=log.warehouse_code, work_date=log.work_date,
+                               work_package_id=log.work_package_id, work_assignment_id=log.work_assignment_id):
                 continue
             t = type_by_id.get(log.op_type_id)
             code = (t.code if t else None) or log.op_code
@@ -1723,6 +1916,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                 g = priced_ops.setdefault((package.id, rate.id, log.op_type_id), {"package": package, "rate": rate, "type": t, "jobs": {}})
                 # one job = one order / reference (the time of a job is rounded once, not per worker record)
                 job = g["jobs"].setdefault(log.ref_no or log.op_no, {"date": log.work_date, "qty": 0.0, "minutes": Decimal(0)})
+                g.setdefault("ids", []).append(log.id)
                 job["qty"] += float(log.qty or 0)
                 job["minutes"] += _row_minutes(log.hours)
                 continue
@@ -1731,6 +1925,9 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             agg["reasons"].add(prices.reason(problem, package, "piece"))
         if other_customer:
             warnings.append(f"另有 {other_customer} 条作业记录挂在其他客户的工作包上，未计入本账单")
+        unverified_operations = gate.blocked.get(("operations", BillingGate.STRICT_REASON), 0)
+        if unverified_operations:
+            warnings.append(f"另有 {unverified_operations} 条计件/工时作业（派遣 / 旧数据）未完成三方确认，未计入")
         for (package_no, code), n in sorted(no_hours.items()):
             warnings.append(f"工作包 {package_no} 的作业 {code} 按小时计价，但有 {n} 条作业记录没有工时，未计入：请在「作业记录」补上开始 / 结束时间")
         for g in priced_ops.values():
@@ -1748,6 +1945,8 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                            "billed_minutes": float(b)} for ref, job, b in rows]
                 lines.append(_package_line("operations", package, rate, model, text, qty, "Std.", package.warehouse_code,
                                            detail, minutes, billed))
+                if accepted := gate.acceptance("operations", g.get("ids", [])):
+                    lines[-1]["acceptance"] = accepted
                 hour_packages[package.package_no].add("operations")
                 if model == "werkvertrag":
                     warnings.append(_werkvertrag_hourly_warning(package))
@@ -1761,6 +1960,8 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             lines.append(_package_line("operations", package, rate, model,
                                        _package_text("operations", model, package, name, package.warehouse_code),
                                        qty, rate.unit_code or (t.unit if t else "Stk."), package.warehouse_code, detail))
+            if accepted := gate.acceptance("operations", g.get("ids", [])):
+                lines[-1]["acceptance"] = accepted
         for (tid, code), agg in totals_by_type.items():
             t = type_by_id.get(tid)
             if t is None or not t.client_rate:
@@ -1812,6 +2013,15 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
         warnings.append(f"Lager {code} 有{name} 的工作包（{'、'.join(package_nos)}），但{name} 的「关联仓库」里没有 {code}，"
                         f"它的账单读不到 {code} 的记录：这些工作包不认领 {code} 没挂工作包的记录（按本客户计，"
                         f"记录上写明属于其他客户的除外），挂在这些工作包上的记录哪张账单都没有计入。请在「财务 › 客户」核对{name} 的关联仓库后重新生成草稿")
+    warnings.extend(gate.warnings())
+    # 0.8: the basis of every Werk / Dienst line (which delivery proof, sent when, accepted / deemed accepted from when)
+    for line in lines:
+        for a in line.get("acceptance") or []:
+            if a["kind"] == "client_confirmed":
+                continue   # rows the client confirmed one by one before 0.8: the line's acceptance list says so
+            how = (f"甲方 {a['accepted_on']} 认可" if a["state"] == "accepted" else f"{a['deemed_on']} 起视为认可")
+            warnings.append(f"工作包 {line.get('package_no')} · {line['description'][:60]}：依据{a['kind_label']} #{a['proof_id']}"
+                            f"（{a['period_from']} – {a['period_to']}），{a['sent_on']} 发出，{how}")
     for package_no, kinds in sorted(hour_packages.items()):
         if kinds == {"timesheets", "operations"}:
             warnings.append(f"工作包 {package_no} 同一期间既按工时表、又按作业记录的工时计费：同一段时间可能算了两次，"
@@ -2946,6 +3156,11 @@ def payroll_overview(period: str, user: User = Depends(get_current_user), db: Se
         "too_old_unpaid": too_old, "carryover_months": payroll_cycle.carry_months(),
         "not_yet_booked_this_month": pending, "unverified_timesheets": _unverified_payroll_count(db, start, end),
         "salaried_employees": len(salaried), "salary_missing": [{"id": e.id, "name": e.name, "emp_no": e.emp_no} for e in incomplete],
+        # 0.1 pay gate: the client is never waited for; what still needs our side
+        "quantity_unconfirmed": len(pay_gate.pending_quantity_rows(db, end)),
+        "worker_disputed": len(pay_gate.worker_disputes(db, [t.id for t in ts])),
+        "cutoff_review_open": len(pay_gate.review_queue(db)),
+        "backlog_released": bool(pay_gate.release_for(db, period)),
     }
 
 
@@ -3006,6 +3221,186 @@ def reopen_payroll(period: str, user: User = Depends(get_current_user), db: Sess
                     target_table="payroll_periods", target_id=period, detail="解锁"))
     db.commit()
     return {"period": period, "status": "open"}
+
+
+# ── 0.1 工资只看工人 + 雇主：数量确认、截止日确认、积压补发（services/pay_gate）──────────────
+SITE_QTY_ROLES = {"admin", "wh", "mgr", "warehouse_manager", "team_leader", "regional_manager"}
+PAY_GATE_RULE = ("工资 = 工人确认 + 雇主确认，永远不等甲方：已入账的本公司员工工时照发；工人提了异议的行按雇主记录发并列出；"
+                 "计件 / 卸柜行要有我方数量确认（现场确认、卸柜记录已审批，或工资截止日财务对来源完整的行做截止日确认，照发、事后复核）；"
+                 "来源不完整的行列出来，不发，也不丢。甲方的确认、异议、视为认可只影响开票。")
+
+
+class QuantityConfirmIn(BaseModel):
+    timesheet_ids: list[int] = Field(..., min_length=1, max_length=500)
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class CutoffConfirmIn(BaseModel):
+    timesheet_ids: Optional[list[int]] = Field(None, max_length=5000)
+
+
+class CutoffReviewIn(BaseModel):
+    result: str = Field(..., pattern="^(ok|difference)$")
+    note: Optional[str] = Field(None, max_length=500)
+
+
+def _site_scope(db: Session, user: User) -> Optional[set[str]]:
+    """Warehouses a site account may confirm quantities for (None = every warehouse)."""
+    from backend.services.access import effective_warehouse_codes
+    if user.role not in SITE_QTY_ROLES | FIN_ROLES:
+        raise HTTPException(403, "只有驻仓经理、组长（Vorarbeiter）或财务可以确认数量")
+    return effective_warehouse_codes(db, user)
+
+
+@router.get("/payroll/{period}/pay-gate")
+def payroll_pay_gate(period: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """工资闸门清单：还缺我方数量确认的计件 / 卸柜行（来源完整 → 截止日可确认；不完整 → 写明缺什么），
+    本月工资里工人提了异议、按雇主记录发的行，等待事后复核的截止日确认。甲方的状态在这里一律不读。"""
+    _need(user, PAYROLL_ROLES)
+    _, end = _period(period)
+    rows = pay_gate.pending_quantity_rows(db, end)
+    gaps = pay_gate.source_gaps(db, rows)
+    window = payroll_cycle.window_start(period)
+    released = pay_gate.released_ids(db, period)
+    ts, _ = payroll_cycle.payroll_timesheets(db, period)
+    return {"period": period, "rule": PAY_GATE_RULE,
+            "quantity_pending": [{**pay_gate.row_brief(t), "complete": not gaps.get(t.id), "gaps": gaps.get(t.id, []),
+                                  "outside_window": t.work_date < window and t.id not in released} for t in rows],
+            "worker_disputed": _disputed_in_run(db, ts),
+            "cutoff_review": pay_gate.review_queue(db)}
+
+
+@router.post("/payroll/quantity-confirm")
+def confirm_pay_quantities(body: QuantityConfirmIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """现场数量确认（我方 Vorarbeiter / 驻仓经理）：确认计件 / 卸柜行的数量，按当前数量和金额记下；之后数量改了要重新确认。
+    不能确认自己的行。只管工资，不碰甲方确认。"""
+    visible = _site_scope(db, user)
+    rows = db.scalars(select(Timesheet).where(Timesheet.id.in_(body.timesheet_ids))).all()
+    skipped: list[dict] = []
+    ok: list[Timesheet] = []
+    for t in rows:
+        emp = db.get(Employee, t.employee_id)
+        if visible is not None and t.warehouse_code not in visible:
+            skipped.append({"ts_no": t.ts_no, "reason": "不在你负责的仓库"})
+        elif emp is not None and emp.user_id and emp.user_id == user.id:
+            skipped.append({"ts_no": t.ts_no, "reason": "不能确认自己的数量（四眼）"})
+        elif t.approval_status == "rejected":
+            skipped.append({"ts_no": t.ts_no, "reason": "已驳回"})
+        elif t.paid_period:
+            skipped.append({"ts_no": t.ts_no, "reason": f"已在 {t.paid_period} 结算"})
+        elif not pay_gate.is_quantity_row(t):
+            skipped.append({"ts_no": t.ts_no, "reason": "不是计件 / 卸柜行，不需要数量确认"})
+        else:
+            ok.append(t)
+    missing = set(body.timesheet_ids) - {t.id for t in rows}
+    skipped += [{"id": i, "reason": "找不到这条工时"} for i in sorted(missing)]
+    made = pay_gate.confirm_quantities(db, ok, method="site", by=user.display_name, user_id=user.id, note=body.note)
+    if made:
+        db.add(AuditLog(username=user.username, user_display=user.display_name, action="pay_quantity_confirmed",
+                        target_table="pay_quantity_confirmations", target_id=",".join(str(c.id) for c in made)[:50],
+                        detail=f"现场数量确认 {len(made)} 条：{'、'.join(t.ts_no for t in ok[:20])}"[:500]))
+    db.commit()
+    return {"confirmed": [{**pay_gate.row_brief(t), "confirmation_id": c.id} for t, c in zip(ok, made)], "skipped": skipped}
+
+
+@router.post("/payroll/{period}/cutoff-confirm")
+def payroll_cutoff_confirm(period: str, body: Optional[CutoffConfirmIn] = Body(None), user: User = Depends(get_current_user),
+                           db: Session = Depends(get_db)):
+    """工资截止日确认（财务，一次）：到本月底还没有我方数量确认、但来源完整的计件 / 卸柜行，记为截止日确认（雇主确认），
+    照发、标「事后复核」；来源不完整的行列出来（缺什么），不发，也不丢。可以只传部分行（timesheet_ids）。"""
+    _need(user, FIN_ROLES)
+    _, end = _period(period)
+    if payroll_cycle.is_closed(db, period):
+        raise HTTPException(400, f"{period} 已锁定；之后的行在下一个开放的工资月做截止日确认")
+    out = pay_gate.cutoff_confirm(db, end, by=user.display_name, user_id=user.id, period=period,
+                                  timesheet_ids=body.timesheet_ids if body and body.timesheet_ids is not None else None)
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="payroll_cutoff_confirmed",
+                    target_table="pay_quantity_confirmations", target_id=period,
+                    detail=(f"截止日确认 {len(out['confirmed'])} 条（照发，事后复核）"
+                            f"；来源不完整、未发 {len(out['incomplete'])} 条"
+                            + (f"：{'、'.join(r['ts_no'] for r in out['incomplete'][:20])}" if out["incomplete"] else ""))[:500]))
+    db.commit()
+    return {"period": period, **out}
+
+
+@router.post("/payroll/cutoff-confirmations/{cid}/review")
+def review_cutoff_confirmation(cid: int, body: CutoffReviewIn, user: User = Depends(get_current_user),
+                               db: Session = Depends(get_db)):
+    """截止日确认的事后复核：ok = 数量对；difference = 有差额（差额走更正，下个月补发或冲正，绝不从工资里直接扣）。"""
+    from backend.models.pay_gate import PayQuantityConfirmation
+    visible = _site_scope(db, user)
+    c = db.get(PayQuantityConfirmation, cid)
+    t = db.get(Timesheet, c.timesheet_id) if c is not None else None
+    if c is None or t is None or (visible is not None and t.warehouse_code not in visible):
+        raise HTTPException(404, "找不到这条截止日确认")
+    if not c.needs_review:
+        raise HTTPException(409, "这条已经复核过了")
+    note = (body.note or "").strip()
+    if body.result == "difference" and not note:
+        raise HTTPException(422, "有差额时请写明差多少、原因")
+    c.needs_review = False
+    c.reviewed_by, c.reviewed_at = user.display_name, datetime.utcnow()
+    c.review_note = (("数量对" if body.result == "ok" else "有差额，走更正（不从工资里扣）") + (f"：{note}" if note else ""))[:500]
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="payroll_cutoff_reviewed",
+                    target_table="pay_quantity_confirmations", target_id=str(c.id),
+                    detail=f"{t.ts_no} {t.emp_name} {t.work_date}: {c.review_note}"[:500]))
+    db.commit()
+    return {"id": c.id, "ts_no": t.ts_no, "review_note": c.review_note, "reviewed_by": c.reviewed_by}
+
+
+@router.get("/payroll/backlog")
+def payroll_backlog(period: str = Query(..., description="下一次要发的工资月 YYYY-MM"),
+                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """积压补发清单（一次性）：以前月份已入账、还没发的本公司员工行，按员工 × 雇主公司汇总；outside_window = 超出补发窗口
+    （payroll_carryover_months）、只有这次一次性补发才会发的行。还缺我方数量确认的计件行单列，不在补发里。"""
+    from backend.models.pay_gate import PayrollBacklogRelease
+    _need(user, PAYROLL_ROLES)
+    start, _ = _period(period)
+    report = pay_gate.backlog_report(db, start, payroll_cycle.window_start(period))
+    done = db.scalar(select(PayrollBacklogRelease).order_by(PayrollBacklogRelease.id).limit(1))
+    return {"period": period, "carryover_months": payroll_cycle.carry_months(), **report,
+            "release": None if done is None else {
+                "period": done.period, "rows": done.row_count, "employees": done.employee_count, "amount": done.total_amount,
+                "outside_window": done.outside_window, "notified": done.notified,
+                "not_notified": json.loads(done.not_notified or "[]"), "created_by": done.created_by,
+                "created_at": done.created_at.isoformat() if done.created_at else None}}
+
+
+@router.post("/payroll/backlog/release")
+def release_payroll_backlog(period: str = Body(..., embed=True), user: User = Depends(get_current_user),
+                            db: Session = Depends(get_db)):
+    """一次性积压补发：把清单上的行（快照）放进 period 这个工资月，不管补发窗口（只放宽这一次，记审计），工资条上写
+    「Nachzahlung MM/JJJJ」；给每个受影响、有账号的工人发站内消息。只能做一次。"""
+    from backend.models.pay_gate import PayrollBacklogRelease
+    _need(user, FIN_ROLES)
+    start, _ = _period(period)
+    if payroll_cycle.is_closed(db, period):
+        raise HTTPException(400, f"{period} 已锁定；请选下一个开放的工资月")
+    done = db.scalar(select(PayrollBacklogRelease).order_by(PayrollBacklogRelease.id).limit(1))
+    if done is not None:
+        raise HTTPException(409, f"积压补发只做一次，已经在 {done.period} 做过（{done.created_by}）；之后迟到的工时按正常补发窗口进工资")
+    window = payroll_cycle.window_start(period)
+    report = pay_gate.backlog_report(db, start, window)
+    ids = sorted(i for g in report["groups"] for i in g["timesheet_ids"])
+    if not ids:
+        raise HTTPException(400, "没有需要补发的积压工时")
+    sent, missing = pay_gate.notify_backlog(db, period, report["groups"])
+    earliest = min(g["earliest"] for g in report["groups"] if g["earliest"])
+    rel = PayrollBacklogRelease(period=period, timesheet_ids=json.dumps(ids), row_count=len(ids),
+                                employee_count=report["employees"], total_amount=report["amount"],
+                                earliest_work_date=date.fromisoformat(earliest), window_start=window,
+                                outside_window=report["outside_window"], notified=sent,
+                                not_notified=json.dumps(missing, ensure_ascii=False), created_by=user.display_name)
+    db.add(rel)
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="payroll_backlog_released",
+                    target_table="payroll_backlog_releases", target_id=period,
+                    detail=(f"一次性积压补发进 {period}：{len(ids)} 条 / {report['employees']} 人 / € {report['amount']:.2f}，"
+                            f"其中 {report['outside_window']} 条超出补发窗口（payroll_carryover_months = {payroll_cycle.carry_months()}，"
+                            f"这一次放宽）；已通知 {sent} 人，{len(missing)} 人没有账号要另行通知")[:500]))
+    db.commit()
+    return {"period": period, "rows": len(ids), "employees": report["employees"], "amount": report["amount"],
+            "outside_window": report["outside_window"], "notified": sent, "not_notified": missing,
+            "groups": report["groups"]}
 
 
 @router.get("/pay-models")

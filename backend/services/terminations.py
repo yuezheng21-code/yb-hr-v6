@@ -2,8 +2,10 @@
 Apply terminations whose last working day has passed.
 
 A termination approved with a future last day keeps the employee active and the contract running
-until that day (notice period). This job — run at startup and hourly — then marks the employee
-inactive, ends the contracts and, if requested at approval time, deactivates the login.
+until that day (notice period), the last day included. This job — run at startup and hourly — then, once the
+last day is over (00:00 after it, or the clock-out of a shift started that day if later; see end_employment),
+marks the employee inactive, ends the contracts, the login (unless kept for self-service at approval time), every
+WMS session, the badge, the placements and the operator aliases in one go.
 The same loop applies salary changes that were approved with a future effective date, switches the pay
 model of contracts signed before they start (training contract → allowance, Übernahme → hourly) on the start
 date (§ 17 Abs. 1, § 18 Abs. 1 BBiG), switches the employee's employer company to the employer of the contract that
@@ -14,40 +16,183 @@ from __future__ import annotations
 import json
 import threading
 import time
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from backend.services.access import business_date
 
 _STARTED = False
 
 
-def apply_due_terminations(db) -> int:
-    from backend.models.employee import Employee
+# ── end of employment: one moment, everything at once (实施总计划 0.5, K4) ───────────────────────────────────────────
+# The last day (leave_date) is an ordinary working day: login, badge, WMS, placements all stay. The access ends at the
+# later of 00:00 (Europe/Berlin) after the last day and the end of a shift started on or before the last day — before
+# shift objects exist (plan 1.1): an open clock-in (the person's last clock event is a clock-in of the last day or
+# earlier) waits for its clock-out, at most until its start + SHIFT_CLOSE_MAX_HOURS. Then one job ends, in one go: the
+# HR login, every WMS session (revoke_everywhere, synchronously; a WMS that does not confirm leaves a reminder for HR),
+# the badge (code cleared, time of voiding kept), the planned / active placements (end = last day) and the operator
+# aliases (valid until the last day). Known limit until plan 3.9: the WMS gate checks the calendar day, so a WMS task
+# after 00:00 of a night shift on the last day is refused there; the HR clock-out works.
+SHIFT_CLOSE_MAX_HOURS = 16
+BERLIN = ZoneInfo("Europe/Berlin")
+
+
+def open_last_shift(db, emp, now: datetime):
+    """(clock-in, latest close) of a shift that holds the revocation back, or None: the person's last clock event is a
+    clock-in on or before the last day without a clock-out, and its start + SHIFT_CLOSE_MAX_HOURS is still ahead."""
+    from backend.models.clock import ClockEvent
+
+    last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == emp.id)
+                     .order_by(ClockEvent.work_date.desc(), ClockEvent.id.desc()).limit(1))
+    if last is None or last.clock_type != "in" or (emp.leave_date and last.work_date > emp.leave_date):
+        return None
+    try:
+        started = datetime.combine(last.work_date, datetime.strptime(str(last.clock_time)[:8], "%H:%M:%S").time(), tzinfo=BERLIN)
+    except ValueError:
+        return None
+    latest = started + timedelta(hours=SHIFT_CLOSE_MAX_HOURS)
+    return (last, latest) if now.astimezone(BERLIN) < latest else None
+
+
+def termination_due(db, emp, now: Optional[datetime] = None) -> bool:
+    """K4: the last day is over (leave_date before today, Europe/Berlin) and no shift of the last day is still open."""
+    now = now or datetime.now(BERLIN)
+    if emp.leave_date is None or emp.leave_date >= now.astimezone(BERLIN).date():
+        return False
+    return open_last_shift(db, emp, now) is None
+
+
+def end_employment(db, emp, *, now: Optional[datetime] = None, deactivate_login: Optional[bool] = None,
+                   actor: str = "系统任务", commit: bool = True) -> dict:
+    """Everything that ends with the employment, in one go (call only when termination_due). DB changes first (with
+    commit: committed), then the WMS revoke, synchronously; the WMS that did not confirm get a reminder to HR.
+    ``deactivate_login`` None = as decided at approval (the latest termination event, default True); False keeps the
+    account for the leaver's self-service (payslips) — the WMS sessions end either way. Returns what was done."""
+    from backend.models.audit_log import AuditLog
+    from backend.models.message import SystemMessage
+    from backend.models.operation import OperatorAlias
     from backend.models.personnel import EmployeeContract, EmployeeEvent
     from backend.models.user import User
+    from backend.routers.staffing import end_placements_at_leave
 
-    today = business_date()
-    changed = 0
-    for emp in db.scalars(select(Employee).where(Employee.status == "active", Employee.leave_date.is_not(None),
-                                                 Employee.leave_date <= today)).all():
-        emp.status = "inactive"
-        for contract in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id,
-                                                                  EmployeeContract.status == "active")):
-            contract.status = "ended"
-            if not contract.end_date or contract.end_date > emp.leave_date:
-                contract.end_date = emp.leave_date
-        if emp.user_id:
+    now = now or datetime.now(BERLIN)
+    leave = emp.leave_date
+    emp.status = "inactive"
+    for contract in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id,
+                                                              EmployeeContract.status == "active")):
+        contract.status = "ended"
+        if not contract.end_date or contract.end_date > leave:
+            contract.end_date = leave
+    linked = db.get(User, emp.user_id) if emp.user_id else None
+    if linked is not None:
+        if deactivate_login is None:
             event = db.scalar(select(EmployeeEvent).where(EmployeeEvent.employee_id == emp.id,
                                                           EmployeeEvent.event_type == "termination")
                               .order_by(EmployeeEvent.id.desc()))
             details = json.loads(event.details) if event and event.details else {}
-            linked = db.get(User, emp.user_id)
-            if linked:
-                linked.account_category = "terminated"
-                if details.get("deactivate_login", True):
-                    linked.is_active = False
-        changed += 1
-    if changed:
+            deactivate_login = details.get("deactivate_login", True)
+        linked.account_category = "terminated"
+        if deactivate_login:
+            linked.is_active = False
+    badge_voided = bool(emp.badge_code)
+    if badge_voided:
+        emp.badge_code = None
+        emp.badge_voided_at = now.astimezone(timezone.utc).replace(tzinfo=None)
+    placements = end_placements_at_leave(db, emp.id, leave, actor)
+    aliases = 0
+    for alias in db.scalars(select(OperatorAlias).where(OperatorAlias.employee_id == emp.id)).all():
+        if alias.valid_until is None or alias.valid_until > leave:
+            alias.valid_until = leave
+            aliases += 1
+    db.add(AuditLog(username="system", user_display=actor, action="termination_executed", target_table="employees",
+                    target_id=str(emp.id),
+                    detail=f"{emp.emp_no} {emp.name}：最后一天 {leave.isoformat()}，{now.astimezone(BERLIN):%Y-%m-%d %H:%M} 收回："
+                           f"HR 登录{'停用' if linked is not None and deactivate_login else ('保留自助' if linked is not None else '无账号')}、"
+                           f"工牌{'作废' if badge_voided else '无'}、驻场 {len(placements)} 段结束、别名 {aliases} 个到期、WMS 会话撤销"))
+    if commit:
         db.commit()
+    failed: list[str] = []
+    if linked is not None:
+        from backend.services.wms_sso import revoke_everywhere
+        failed = revoke_everywhere(db, linked.id, wait=True)
+        if failed:
+            body = (f"{emp.name}（{emp.emp_no}）最后一天 {leave.isoformat()}，HR 已收回权限，但以下 WMS 没有确认撤销："
+                    f"{'、'.join(failed)}。已打开的 WMS 会话可能还能用（最长 10 小时）：请在这些 WMS 里手工停用这个账号，"
+                    f"或等 WMS 恢复连接后在「系统 › 用户」里对这个账号再执行一次停用。")
+            for role in ("hr", "admin"):
+                db.add(SystemMessage(sender="system", sender_display="离职收回", recipient_role=role,
+                                     subject=f"WMS 撤销未确认：{emp.name}（{emp.emp_no}）"[:200], body=body,
+                                     msg_type="alert", priority="high"))
+            if commit:
+                db.commit()
+    return {"employee_id": emp.id, "placements": placements, "aliases": aliases, "badge_voided": badge_voided,
+            "login_deactivated": bool(linked is not None and deactivate_login), "wms_unconfirmed": failed}
+
+
+def close_leftovers_of_ended_employments(db) -> int:
+    """Hourly job, idempotent: employments ended before 0.5 (or set inactive another way) only lost the HR login — the
+    badge, the placements and the aliases stayed (H01: the AÜG 18-month count kept running, a re-hire revived the old
+    card). For every inactive person with a last day in the past: void a remaining badge, end the planned / active
+    placements on the last day, end the aliases. No WMS call (their WMS sessions expired long ago; the roster drops
+    inactive people). Returns the number of people changed."""
+    from backend.models.audit_log import AuditLog
+    from backend.models.domain import WorkAssignment
+    from backend.models.employee import Employee
+    from backend.models.operation import OperatorAlias
+    from backend.routers.staffing import end_placements_at_leave
+    from sqlalchemy import or_
+
+    today = business_date()
+    open_placement = select(WorkAssignment.id).where(
+        WorkAssignment.employee_id == Employee.id, WorkAssignment.status.in_(("planned", "active")),
+        or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until > Employee.leave_date)).exists()
+    open_alias = select(OperatorAlias.id).where(
+        OperatorAlias.employee_id == Employee.id,
+        or_(OperatorAlias.valid_until.is_(None), OperatorAlias.valid_until > Employee.leave_date)).exists()
+    rows = db.scalars(select(Employee).where(
+        Employee.status == "inactive", Employee.leave_date.is_not(None), Employee.leave_date < today,
+        or_(Employee.badge_code.is_not(None), open_placement, open_alias)).order_by(Employee.id)).all()
+    for emp in rows:
+        voided = bool(emp.badge_code)
+        if voided:
+            emp.badge_code = None
+            emp.badge_voided_at = datetime.utcnow()
+        placements = end_placements_at_leave(db, emp.id, emp.leave_date, "系统任务（离职收尾补做）")
+        aliases = 0
+        for alias in db.scalars(select(OperatorAlias).where(OperatorAlias.employee_id == emp.id)).all():
+            if alias.valid_until is None or alias.valid_until > emp.leave_date:
+                alias.valid_until = emp.leave_date
+                aliases += 1
+        db.add(AuditLog(username="system", user_display="系统任务", action="termination_leftovers_closed",
+                        target_table="employees", target_id=str(emp.id),
+                        detail=f"{emp.emp_no} {emp.name}：已离职（最后一天 {emp.leave_date.isoformat()}），补做收尾："
+                               f"工牌{'作废' if voided else '无'}、驻场 {len(placements)} 段结束、别名 {aliases} 个到期"))
+    if rows:
+        db.commit()
+    return len(rows)
+
+
+def apply_due_terminations(db, now: Optional[datetime] = None) -> int:
+    """Hourly job: end every employment whose last day is over (termination_due). One person at a time, so one
+    failure does not hold back the others."""
+    from backend.models.employee import Employee
+
+    if now is None:
+        today, now = business_date(), datetime.now(BERLIN)
+    else:
+        today = now.astimezone(BERLIN).date()
+    changed = 0
+    for emp in db.scalars(select(Employee).where(Employee.status == "active", Employee.leave_date.is_not(None),
+                                                 Employee.leave_date < today)).all():
+        if not termination_due(db, emp, now):
+            continue   # a shift of the last day is still open: wait for its clock-out (at most start + 16 h)
+        try:
+            end_employment(db, emp, now=now)
+            changed += 1
+        except Exception as exc:  # noqa: BLE001 — logged; the next run retries this person
+            db.rollback()
+            print(f"⚠ termination of employee {emp.id} failed: {type(exc).__name__}: {exc}")
     return changed
 
 
@@ -84,7 +229,9 @@ def _run_due_jobs(db) -> None:
     from backend.services.sla_report import monthly_notice as sla_monthly_notice
     from backend.services.wms_sso import revoke_ended_placements
 
-    jobs = (("termination(s)", apply_due_terminations), ("contract pay switch(es)", apply_due_contract_pay),
+    jobs = (("termination(s)", apply_due_terminations),
+            ("ended employment(s): badge / placements / aliases closed", close_leftovers_of_ended_employments),
+            ("contract pay switch(es)", apply_due_contract_pay),
             ("employer switch(es)", apply_due_employers),
             ("salary change(s)", apply_due_salary_changes),
             ("staff change(s)", apply_due_staff_changes),

@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+import main
 from main import SKU, InventoryLot, User, WarehouseLocation, current_user, db_session, require_roles, utcnow
 from ext.common import (PUTAWAY_ZONES, as_dict, bad, charge, check_location_accepts, client_scope, get_client,
                         get_location, location_units, move_stock, new_no, raise_exception, resolve_exceptions,
@@ -174,7 +175,7 @@ def create_inbound(body: InboundIn, user: User = Depends(require_roles("admin", 
     if not code:
         bad(422, "client_code is required")
     client = get_client(db, user.tenant_id, code)
-    if client.status != "active":
+    if client.status != "active" and main.own_stock_enabled(db, user.tenant_id):  # 0.10: seller freeze is own-stock only
         bad(409, f"Client {code} is frozen")
     container_no = body.container_no.strip().upper().replace(" ", "")
     if body.inbound_type == "container":

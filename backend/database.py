@@ -107,9 +107,14 @@ def _migrate_schema() -> None:
                 "timesheets": [("paid_period", "VARCHAR(7)")],
                 "payslips": [("timesheet_ids", "TEXT"), ("entity_id", "INTEGER")],
                 "minimum_wage_rules": [("applies_to", "VARCHAR(10) DEFAULT 'all'")],
-                "customer_contracts": [("entity_id", "INTEGER")],
+                "customer_contracts": [("entity_id", "INTEGER"),
+                                       # 0.8 / K12 视为认可 Werktage (delivery_proofs, client_account_customers: create_all)
+                                       ("deemed_acceptance_werktage", "INTEGER NOT NULL DEFAULT 5")],
                 "finance_documents": [("entity_id", "INTEGER"), ("corrects_document_id", "INTEGER")],
                 "cash_boxes": [("entity_id", "INTEGER")],
+                # 0.1 employee settlements per employer company of the work date (pay_quantity_confirmations and
+                # payroll_backlog_releases are new tables: create_all)
+                "employee_settlements": [("entity_id", "INTEGER")],
                 "operation_types": [("sla_minutes", "INTEGER")],
                 "customers": [
                     ("group_entity_id", "INTEGER"),
@@ -362,6 +367,10 @@ def _migrate_schema() -> None:
         # finance_documents.corrects_document_id — 更正凭证: the recorded voucher a correction voucher corrects
         _add_column_if_missing(conn, "finance_documents", "corrects_document_id", "INTEGER")
         _add_column_if_missing(conn, "customers", "group_entity_id", "INTEGER")
+        # 0.8 / K12 customer_contracts.deemed_acceptance_werktage — the contract's 视为认可 Werktage (default 5)
+        _add_column_if_missing(conn, "customer_contracts", "deemed_acceptance_werktage", "INTEGER NOT NULL DEFAULT 5")
+        # 0.1 employee_settlements.entity_id — one settlement per employer company of the work date (employer_on)
+        _add_column_if_missing(conn, "employee_settlements", "entity_id", "INTEGER")
         if (conn.execute(text("SELECT 1 FROM information_schema.tables WHERE table_name='timesheets'")).first()
                 and not conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_name='timesheets' AND column_name='paid_period'")).first()):
             _add_column_if_missing(conn, "timesheets", "paid_period", "VARCHAR(7)")
@@ -685,6 +694,25 @@ def _ensure_employee_user_link_uniqueness() -> None:
             print("   added unique employee account link index")
 
 
+def _backfill_client_side_not_applicable(conn) -> int:
+    """0.8: verification cases of Werk / Dienst records have no client side. Cases made before that whose client side is
+    still pending, linked to a Werk / Dienst package (directly or through the placement), get client_status
+    'not_applicable' (an answered client side — confirmed / disputed — is kept as history); a case whose worker already
+    confirmed then waits for the employer. Idempotent, SQLite and PostgreSQL."""
+    tables = set(inspect(conn).get_table_names())
+    if not {"verification_cases", "work_packages", "customer_contracts", "work_assignments"} <= tables:
+        return 0
+    werk_dienst = ("SELECT wp.id FROM work_packages wp LEFT JOIN customer_contracts cc ON cc.id = wp.customer_contract_id "
+                   "WHERE COALESCE(cc.delivery_model, wp.delivery_model) IN ('werkvertrag', 'dienstvertrag')")
+    changed = conn.execute(text(
+        "UPDATE verification_cases SET client_status = 'not_applicable' WHERE client_status = 'pending' AND ("
+        f"work_package_id IN ({werk_dienst}) OR (work_package_id IS NULL AND work_assignment_id IN ("
+        f"SELECT wa.id FROM work_assignments wa WHERE wa.work_package_id IN ({werk_dienst}))))")).rowcount or 0
+    conn.execute(text("UPDATE verification_cases SET status = 'awaiting_employer' WHERE client_status = 'not_applicable' "
+                      "AND status = 'pending' AND worker_status = 'confirmed'"))
+    return changed
+
+
 def _backfill_customer_warehouse_links() -> None:
     """Copy legacy comma-separated client warehouse bindings into the normalized link table."""
     existing = set(inspect(engine).get_table_names())
@@ -846,6 +874,7 @@ def init_db() -> None:
     """Create all tables (if not exist) and reconcile existing ones. Called at startup."""
     from backend.models import user, employee, supplier, warehouse, timesheet, container, clock, settlement, referral, commission, quotation, dispatch, message, integration, audit_log, operation, system_setting, personnel, website, finance, verification, domain, admin_workspace, staff_change, time_audit  # noqa: F401, hr_management
     from backend.services import time_audit as time_audit_service
+    from backend.models import pay_gate as _pay_gate_tables  # noqa: F401  (0.1: quantity confirmations, back-pay release)
     _migrate_schema()
     _archive_incompatible_tables()
     # Create new referenced tables before adding nullable FK columns to legacy tables.
@@ -858,6 +887,8 @@ def init_db() -> None:
     with engine.begin() as conn:
         relax_staff_scope_target(conn)
     _backfill_customer_warehouse_links()
+    with engine.begin() as conn:
+        _backfill_client_side_not_applicable(conn)
     with engine.begin() as conn:
         _backfill_storno_entities(conn)
     with engine.begin() as conn:

@@ -73,10 +73,16 @@ def setup_module():
         tenant.hr_sso_secret_ciphertext = main.encrypt_key(SSO)
         db.commit()
         STATE["tenant_id"] = tenant.id
-    for name in ("admin", "ann", "cli"):
+    for name in ("admin", "ann"):
         r = login(name)
         assert r.status_code == 200, r.text
         H[name] = {"Authorization": "Bearer " + r.json()["access_token"]}
+    # 0.10 (docs/实施总计划_打卡人员与WMS.md): a labour warehouse has no client (seller) role — the password login is refused
+    # and a session issued earlier ends at its next request (before 0.10 the client signed in here)
+    assert login("cli").status_code == 403
+    with main.SessionLocal() as db:
+        cli = db.scalar(select(main.User).where(main.User.tenant_id == STATE["tenant_id"], main.User.username == "cli"))
+        H["cli"] = {"Authorization": "Bearer " + main.make_token(cli)}
 
 
 def teardown_module():
@@ -360,13 +366,13 @@ def test_switch_off_keeps_accounts_and_stops_the_roster(monkeypatch):
 def test_client_accounts_never_see_worker_names(monkeypatch):
     monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", "")
     feed(snapshot([e for e in ROSTER if e["emp_no"] != "E-3"], day=HS.local_day()))
-    api("GET", "/api/v2/users", "cli", expect=403)
-    api("GET", "/api/v2/hr-sync", "cli", expect=403)
-    api("GET", "/api/v2/hr-sync/snapshot", "cli", expect=403)
-    seen = json.dumps([api("GET", "/api/v2/exceptions", "cli"), api("GET", "/api/v1/tasks", "cli"), api("GET", "/api/v1/me", "cli")],
-                      ensure_ascii=False)
-    for name in ("Ann K.", "Bo L.", "Max B.", "Lea M."):
-        assert name not in seen
+    # 0.10: the client role is off in this labour warehouse — every call ends the session (401), nothing is returned
+    # (before 0.10: 403 on the lists, and exceptions / tasks / me without names)
+    for path in ("/api/v2/users", "/api/v2/hr-sync", "/api/v2/hr-sync/snapshot", "/api/v2/exceptions", "/api/v1/tasks", "/api/v1/me"):
+        r = client.get(path, headers=H["cli"])
+        assert r.status_code == 401, (path, r.status_code)
+        for name in ("Ann K.", "Bo L.", "Max B.", "Lea M."):
+            assert name not in r.text
     # staff see them (console users page, snapshot view), and the 下发通道 card counts the roster accounts
     assert "Ann K." in json.dumps(api("GET", "/api/v2/users"), ensure_ascii=False)
     status = api("GET", "/api/v2/hr-sync")

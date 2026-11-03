@@ -442,11 +442,15 @@ class ProvisioningTests(unittest.TestCase):
 
     def test_mode_change_needs_sync_and_sync_sends_it(self):
         self.provision(wms_mode="labour")
-        warehouses.update_warehouse("W1", WarehouseUpdate(wms_mode="stock"), self.admin, self.db)
+        # 0.10 (docs/实施总计划_打卡人员与WMS.md, K14): changing to stock is refused now (自营仓暂不开放), so the mode change
+        # this test syncs is labour → hub (it used to be labour → stock)
+        self.assertIn("自营仓", self.refused(warehouses.update_warehouse, "W1", WarehouseUpdate(wms_mode="stock"), self.admin, self.db,
+                                            status=422))
+        warehouses.update_warehouse("W1", WarehouseUpdate(wms_mode="hub"), self.admin, self.db)
         w1 = warehouses.get_warehouse("W1", self.admin, self.db)
         self.assertTrue(any("同步 WMS" in w for w in w1["wms"]["warnings"]))
         self.provision()
-        self.assertEqual(self.wms.tenants["w1"]["wms_mode"], "stock")
+        self.assertEqual(self.wms.tenants["w1"]["wms_mode"], "hub")
         self.assertEqual(warehouses.get_warehouse("W1", self.admin, self.db)["wms"]["warnings"], [])
         # 不用 WMS while it is open: stop it first
         self.assertIn("停用 WMS", self.refused(warehouses.update_warehouse, "W1", WarehouseUpdate(wms_mode="none"), self.admin, self.db,

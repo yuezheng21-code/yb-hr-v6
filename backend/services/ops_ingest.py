@@ -641,9 +641,11 @@ def apply_match(log: OperationLog, matcher: Matcher) -> None:
 def ensure_operation_verification_cases(
     db: Session, log: OperationLog, *, created_by: Optional[int] = None
 ) -> int:
-    """Create immutable worker/client/employer cases for matched piece/hour operation data."""
+    """Create immutable worker/client/employer cases for matched piece/hour operation data. Werk / Dienst records get no
+    client side (client_status not_applicable, 0.8): the client never confirms named per-person work there."""
     if not log.id or not log.employee_id or not log.op_type_id or not log.warehouse_code:
         return 0
+    from backend.services.verification_cases import operation_client_status
     employee = db.get(Employee, log.employee_id)
     op_type = db.get(OperationType, log.op_type_id)
     if employee is None or op_type is None:
@@ -686,6 +688,7 @@ def ensure_operation_verification_cases(
         "supplier_id": employee.supplier_id,
     }
     created = []
+    client_status = operation_client_status(db, log)
     for kind in kinds:
         previous = latest.get(kind)
         same_scope = previous and (
@@ -722,6 +725,7 @@ def ensure_operation_verification_cases(
             source_system=log.source_system or log.source,
             source_event_id=(log.source_event_id or log.external_ref or log.op_no)[:120],
             source_snapshot=snapshot,
+            client_status=client_status,
             created_by=created_by,
         ))
     if created:

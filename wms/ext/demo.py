@@ -602,5 +602,8 @@ def run_demo(admin: User) -> dict:
 
 @router.post("/admin/demo-full")
 def demo_full(user: User = Depends(require_roles("admin"))):
-    """Load full demo data and run the functional self-test (all flows, through the real API)."""
+    """Load full demo data and run the functional self-test (all flows, through the real API).
+    0.10: it creates sellers, top-ups, price lists, API keys and stock in this warehouse, so only where own stock is on."""
+    with main.SessionLocal() as db:
+        main.require_own_stock(db, user.tenant_id)
     return run_demo(user)

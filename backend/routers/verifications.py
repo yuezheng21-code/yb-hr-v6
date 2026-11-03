@@ -22,6 +22,9 @@ from backend.models.verification import VerificationAction, VerificationCase
 from backend.models.warehouse import Warehouse
 from backend.schemas.verification import EmployerDecisionIn, PartyConfirmationIn, VerificationGenerateIn
 from backend.services.access import effective_warehouse_codes
+from backend.services.client_scope import (
+    AUEG, CLIENT_NOT_APPLICABLE, ScopeResolver, client_side_applies, client_warehouses, hides_labour_input,
+)
 from backend.services.verification_rules import next_case_status, reconciliation_signals, validate_payload
 
 router = APIRouter(prefix="/api/v1/verifications", tags=["three-party-verification"])
@@ -42,10 +45,14 @@ def _case_scope(stmt, user: User, db: Session):
         employee = _employee_for_worker(db, user)
         return stmt.where(VerificationCase.employee_id == employee.id)
     if user.role == "client":
-        warehouses = [w.strip() for w in (user.client_warehouses or "").split(",") if w.strip()]
+        # SQL pre-filter only: the client's sites and never a case without a client side (Werk / Dienst, 0.8). Every
+        # caller then keeps only the cases ScopeResolver.client_sees_case allows: the client's own customer at the site
+        # (甲方 ∩ 仓库, 0.9) and a delivery model with a client side (AÜG / legacy).
+        warehouses = client_warehouses(user)
         if not warehouses:
             raise HTTPException(403, "Client account has no warehouse scope")
-        return stmt.where(VerificationCase.warehouse_code.in_(warehouses))
+        return stmt.where(VerificationCase.warehouse_code.in_(warehouses),
+                          VerificationCase.client_status != CLIENT_NOT_APPLICABLE)
     if user.role not in READ_ROLES:
         raise HTTPException(403, "Forbidden")
 
@@ -66,7 +73,7 @@ def _case_scope(stmt, user: User, db: Session):
 
 def _get_case(db: Session, case_id: int, user: User) -> VerificationCase:
     case = db.scalar(_case_scope(select(VerificationCase).where(VerificationCase.id == case_id), user, db))
-    if case is None:
+    if case is None or (user.role == "client" and not ScopeResolver(db).client_sees_case(user, case)):
         raise HTTPException(404, "Verification case not found")
     return case
 
@@ -80,26 +87,34 @@ def _clean_payload(kind: str, side: str, payload: dict) -> dict:
 
 # Source-snapshot fields a client may see: what was reported and where — never worker or
 # supplier identity (employee_id, emp_no, supplier_id, biz_line) and never wage/cost data.
+# work_assignment_id is never shown (it identifies one person's placement, B:0.6 / 0.8).
 CLIENT_SNAPSHOT_KEYS = frozenset({
     "source_no", "source_event_id", "task_ref", "operation", "unit",
     "reported_qty", "reported_hours", "error_qty", "reported_start_time", "reported_end_time", "break_minutes",
     "qty", "hours",
-    "work_date", "warehouse_code", "client_name", "work_package_id", "work_assignment_id",
+    "work_date", "warehouse_code", "client_name", "work_package_id",
     "container_no", "container_type", "load_type",
 })
+# Werk / Dienst: no labour input either — no hours, no start / end, no breaks (0.8; the client side does not exist there,
+# this is the second fence for older cases created before it)
+LABOUR_INPUT_KEYS = frozenset({"reported_hours", "hours", "reported_start_time", "reported_end_time", "break_minutes"})
 
 
-def _snapshot_for(case: VerificationCase, is_client: bool) -> dict:
+def _snapshot_for(case: VerificationCase, is_client: bool, model: Optional[str] = None) -> dict:
     snapshot = case.source_snapshot or {}
     if not is_client:
         return snapshot
-    return {k: v for k, v in snapshot.items() if k in CLIENT_SNAPSHOT_KEYS}
+    hidden = LABOUR_INPUT_KEYS if hides_labour_input(model) else frozenset()
+    return {k: v for k, v in snapshot.items() if k in CLIENT_SNAPSHOT_KEYS and k not in hidden}
 
 
-def _case_dict(case: VerificationCase, user: User, db: Session, actions: Optional[list[VerificationAction]] = None) -> dict:
+def _case_dict(case: VerificationCase, user: User, db: Session, actions: Optional[list[VerificationAction]] = None,
+               resolver: Optional[ScopeResolver] = None) -> dict:
     is_client = user.role == "client"
     is_worker = user.role == "worker"
     internal = user.role in EMPLOYER_ROLES or user.role in {"wh", "sup"}
+    resolver = resolver or ScopeResolver(db)
+    model = resolver.case_model(case)
     result = {
         "id": case.id,
         "case_no": case.case_no,
@@ -114,7 +129,9 @@ def _case_dict(case: VerificationCase, user: User, db: Session, actions: Optiona
         "client_name": case.client_name,
         "source_system": case.source_system,
         "source_event_id": case.source_event_id,
-        "source_snapshot": _snapshot_for(case, is_client),
+        "source_snapshot": _snapshot_for(case, is_client, model),
+        "delivery_model": model,
+        "client_side": client_side_applies(model) and case.client_status != CLIENT_NOT_APPLICABLE,
         "worker_status": case.worker_status,
         "client_status": case.client_status,
         "employer_status": case.employer_status,
@@ -127,6 +144,10 @@ def _case_dict(case: VerificationCase, user: User, db: Session, actions: Optiona
     if not is_client:
         result.update({"employee_id": case.employee_id, "emp_no": case.emp_no, "emp_name": case.emp_name,
                        "biz_line": case.biz_line})
+    elif model == AUEG:
+        # AÜG: the client confirms the hours of the named workers it called off (K16); the full name only, never the
+        # employee number (K17). Werk / Dienst cases never reach a client (client_sees_case).
+        result["emp_name"] = case.emp_name
     # Worker sees client acceptance values; client does not see worker statements or identity.
     if not is_client:
         result.update({"worker_payload": case.worker_payload, "worker_comment": case.worker_comment})
@@ -171,7 +192,9 @@ def _case_dict(case: VerificationCase, user: User, db: Session, actions: Optiona
 def _make_case(*, reference_type: str, reference_id: int, kind: str, employee_id: int, emp_no: Optional[str],
                emp_name: Optional[str], supplier_id: Optional[int], biz_line: Optional[str], warehouse_code: Optional[str], client_name: Optional[str],
                work_date: date, source_system: Optional[str], source_event_id: Optional[str], source_snapshot: dict,
-               created_by: int, revision_no: int = 1, supersedes_id: Optional[int] = None) -> VerificationCase:
+               created_by: int, revision_no: int = 1, supersedes_id: Optional[int] = None,
+               client_status: str = "pending", work_package_id: Optional[int] = None,
+               work_assignment_id: Optional[int] = None) -> VerificationCase:
     prefix = "T" if reference_type == "timesheet" else "O"
     case_no = f"VFY-{work_date:%Y%m%d}-{prefix}{reference_id}-{kind.upper()}-R{revision_no}"
     return VerificationCase(
@@ -179,9 +202,18 @@ def _make_case(*, reference_type: str, reference_id: int, kind: str, employee_id
         revision_no=revision_no, supersedes_id=supersedes_id,
         employee_id=employee_id, emp_no=emp_no, emp_name=emp_name, supplier_id=supplier_id, biz_line=biz_line,
         warehouse_code=warehouse_code, client_name=client_name, work_date=work_date,
+        work_package_id=work_package_id, work_assignment_id=work_assignment_id,
         source_system=source_system, source_event_id=source_event_id, source_snapshot=source_snapshot,
-        created_by=created_by,
+        client_status=client_status, created_by=created_by,
     )
+
+
+def _source_client_status(db: Session, reference_type: str, source, resolver: ScopeResolver) -> str:
+    """The client side of a new case / revision from its source record (0.8: none for Werk / Dienst)."""
+    from backend.services.verification_cases import operation_client_status, timesheet_client_status
+    if reference_type == "timesheet":
+        return timesheet_client_status(db, source, resolver)
+    return operation_client_status(db, source, resolver)
 
 
 @router.get("")
@@ -207,8 +239,16 @@ def list_verification_cases(
         stmt = stmt.where(VerificationCase.kind == kind)
     if warehouse_code:
         stmt = stmt.where(VerificationCase.warehouse_code == warehouse_code)
-    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    cases = db.scalars(stmt.order_by(VerificationCase.work_date.desc(), VerificationCase.id.desc()).limit(500)).all()
+    resolver = ScopeResolver(db)
+    ordered = stmt.order_by(VerificationCase.work_date.desc(), VerificationCase.id.desc())
+    if user.role == "client":
+        # 甲方 ∩ 仓库 and only cases with a client side: filtered per case (the customer and the delivery model come
+        # from the case's package / placement / site on its work date)
+        visible = [c for c in db.scalars(ordered).all() if resolver.client_sees_case(user, c)]
+        total, cases = len(visible), visible[:500]
+    else:
+        total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+        cases = db.scalars(ordered.limit(500)).all()
     case_ids = [c.id for c in cases]
     actions_by_case: dict[int, list[VerificationAction]] = {}
     if case_ids:
@@ -220,7 +260,7 @@ def list_verification_cases(
             actions_by_case.setdefault(action.case_id, []).append(action)
     return {
         "total": total,
-        "items": [_case_dict(c, user, db, actions_by_case.get(c.id, [])) for c in cases],
+        "items": [_case_dict(c, user, db, actions_by_case.get(c.id, []), resolver) for c in cases],
     }
 
 
@@ -252,6 +292,7 @@ def generate_verification_cases(
     skipped_existing = 0
     skipped_unmatched = 0
     new_cases: list[VerificationCase] = []
+    resolver = ScopeResolver(db)
 
     if body.include_timesheets:
         stmt = select(Timesheet).where(Timesheet.work_date.between(body.date_from, body.date_to))
@@ -292,6 +333,8 @@ def generate_verification_cases(
                     biz_line=row.biz_line,
                     warehouse_code=row.warehouse_code, client_name=None, work_date=row.work_date,
                     source_system="yb-hr-v7", source_event_id=row.ts_no, source_snapshot=snapshot, created_by=user.id,
+                    client_status=_source_client_status(db, "timesheet", row, resolver),
+                    work_package_id=row.work_package_id, work_assignment_id=row.work_assignment_id,
                 ))
                 existing.add((ref_type, ref_id, case_kind))
 
@@ -344,6 +387,8 @@ def generate_verification_cases(
                     warehouse_code=row.warehouse_code, client_name=row.client, work_date=row.work_date,
                     source_system=row.source_system or row.source, source_event_id=row.external_ref or row.op_no,
                     source_snapshot=snapshot, created_by=user.id,
+                    client_status=_source_client_status(db, "operation", row, resolver),
+                    work_package_id=row.work_package_id, work_assignment_id=row.work_assignment_id,
                 ))
                 existing.add(key)
 
@@ -405,6 +450,8 @@ def reopen_verification_case(case_id: int, user: User = Depends(get_current_user
         warehouse_code=warehouse_code, client_name=client_name, work_date=work_date,
         source_system=source_system, source_event_id=source_event_id, source_snapshot=snapshot,
         created_by=user.id, revision_no=previous.revision_no + 1, supersedes_id=previous.id,
+        client_status=_source_client_status(db, previous.reference_type, source, ScopeResolver(db)),
+        work_package_id=source.work_package_id, work_assignment_id=source.work_assignment_id,
     )
     db.add(revised)
     db.flush()
@@ -436,8 +483,9 @@ def confirm_party(
             raise HTTPException(404, "Verification case not found")
         side = "worker"
     elif user.role == "client":
-        warehouses = {w.strip() for w in (user.client_warehouses or "").split(",") if w.strip()}
-        if not case.warehouse_code or case.warehouse_code not in warehouses:
+        # _get_case already applied 甲方 ∩ 仓库 and the delivery model; a case without a client side is never confirmed
+        # by a client (Werk / Dienst, 0.8)
+        if case.client_status == CLIENT_NOT_APPLICABLE or not ScopeResolver(db).client_sees_case(user, case):
             raise HTTPException(404, "Verification case not found")
         side = "client"
     else:
@@ -481,7 +529,14 @@ def employer_decision(
     if user.role not in EMPLOYER_ROLES:
         if user.role != "sup" or not user.bound_supplier_id or case.supplier_id != user.bound_supplier_id:
             raise HTTPException(403, "Only the employer or the responsible subcontractor can decide")
-    if body.decision == "confirm" and (case.worker_status != "confirmed" or case.client_status != "confirmed"):
+    no_client_side = (case.client_status == CLIENT_NOT_APPLICABLE
+                      or not client_side_applies(ScopeResolver(db).case_model(case)))
+    if no_client_side:
+        # Werk / Dienst (0.8): no client side. The employer confirms unless the worker disputed (then resolve with a
+        # reason); the worker's silence does not hold the employer's confirmation (pay = worker + employer, Y7)
+        if body.decision == "confirm" and case.worker_status == "disputed":
+            raise HTTPException(409, "工人对这条记录有异议：请填写理由后用「处理」结案，或先更正源记录")
+    elif body.decision == "confirm" and (case.worker_status != "confirmed" or case.client_status != "confirmed"):
         raise HTTPException(409, "Worker and client confirmations are both required; use resolve with a reason to process available evidence")
     if body.decision == "resolve" and not (body.comment or "").strip():
         raise HTTPException(422, "A manual resolution requires a reason")
@@ -494,6 +549,8 @@ def employer_decision(
     case.resolution_comment = (body.comment or "").strip() or None
     case.employer_user_id = user.id
     case.employer_at = now
+    if no_client_side and case.client_status == "pending":
+        case.client_status = CLIENT_NOT_APPLICABLE   # a case made before 0.8 for a Werk / Dienst record
     case.status = "closed"
     case.updated_at = now
     db.add(VerificationAction(

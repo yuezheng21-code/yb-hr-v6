@@ -44,7 +44,8 @@ class DatevFixture(unittest.TestCase):
                              lodas_la_hours="100", lodas_la_bonus="300", company_name="Global Settings GmbH")
         mock.patch.object(settings_store, "get_all", lambda: dict(self.settings)).start()
         mock.patch.object(settings_store, "get", lambda k: self.settings.get(k, settings_store.DEFAULTS.get(k))).start()
-        # tripartite verification is covered elsewhere; here every booked row counts
+        # the pay gate (0.1: worker + employer, our quantity confirmation of piece rows; never the client) is covered in
+        # test_pay_gate; here every booked row counts
         mock.patch.object(P, "_base_filter", lambda: (Timesheet.approval_status == "booked", Timesheet.source_type == "own")).start()
         mock.patch.object(F, "timesheet_tripartite_verified_condition", lambda: true()).start()
         self.a = LegalEntity(code="YUANBO", name="Yuan Bo GmbH", short_name="Yuan Bo", datev_mandant_nr="1001",
@@ -824,7 +825,8 @@ class EmployerChangeTests(DatevFixture):
     def test_rows_the_payroll_filter_never_pays_do_not_block(self):
         self.close(PERIOD, self.db.query(Timesheet).filter_by(employee_id=self.ea.id).one())
         unverified = self.ts(self.ea, date(2026, 10, 20))
-        # the payroll's own filter decides (here it leaves out this row, as for a shift not verified by all three parties)
+        # the payroll's own filter decides (here it leaves out this row, as for a piece row still without our quantity
+        # confirmation — since 0.1 pay never waits for the client's confirmation)
         with mock.patch.object(P, "_base_filter", lambda: (Timesheet.approval_status == "booked", Timesheet.source_type == "own",
                                                            Timesheet.id != unverified.id)):
             self.assertEqual(self.pay(self.ea, self.b.id), {"ok": True})

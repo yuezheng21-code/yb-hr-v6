@@ -91,6 +91,63 @@ def _row(obj) -> dict:
 APPROVAL_LABELS = {"leave": "请假", "salary": "调薪", "termination": "离职"}
 PENDING_APPROVAL_STATUSES = {"pending", "requested"}
 
+# 实施总计划 0.15 (B:0.8, H07, K29). Personnel approvals: a site manager (any account outside HR that holds an approval
+# right) decides ordinary leave only; terminations and pay changes are decided by HR — managers may still request them.
+# A sick day is health data (Art. 9 GDPR): outside HR it reads 「缺勤」 — no leave type, no notes, no sick note.
+# (The working-time day sign-off of plan 1.4 is a separate right.)
+HR_DECIDER_ROLES = {"admin", "hr"}
+HR_ONLY_APPROVAL_TYPES = {"salary", "termination"}
+ORDINARY_LEAVE_TYPES = {"urlaub", "unbezahlt", "sonderurlaub", "sonstiges"}
+SICK_LEAVE_TYPES = {"krank", "kind_krank"}
+ABSENCE_LABEL = "缺勤"
+
+
+def _is_hr(user) -> bool:
+    return getattr(user, "role", None) in HR_DECIDER_ROLES
+
+
+def _decidable_types(user) -> set[str]:
+    """The approval types this account may decide: approval_types() less termination / pay change outside HR."""
+    allowed = approval_types(user)
+    return allowed if _is_hr(user) else allowed - HR_ONLY_APPROVAL_TYPES
+
+
+def _is_sick_leave(approval_or_type) -> bool:
+    if isinstance(approval_or_type, str):
+        return approval_or_type in SICK_LEAVE_TYPES
+    return (approval_or_type.approval_type == "leave"
+            and str(_approval_payload(approval_or_type).get("leave_type") or "") in SICK_LEAVE_TYPES)
+
+
+def _require_decision_right(user, approval) -> None:
+    """403 unless this account may decide this approval (on top of require_approval_permission)."""
+    if _is_hr(user):
+        return
+    if approval.approval_type in HR_ONLY_APPROVAL_TYPES:
+        raise HTTPException(403, f"{APPROVAL_LABELS[approval.approval_type]}只能由 HR 审批；驻仓经理可以提交申请")
+    if approval.approval_type == "leave":
+        leave_type = str(_approval_payload(approval).get("leave_type") or "")
+        if leave_type not in ORDINARY_LEAVE_TYPES:
+            raise HTTPException(403, f"{ABSENCE_LABEL if leave_type in SICK_LEAVE_TYPES else '这类请假'}由 HR 处理；驻仓经理只审批普通请假")
+
+
+def _mask_sick_text(text):
+    """「请假（krank）…」→「请假（缺勤）…」 for viewers outside HR."""
+    if not isinstance(text, str):
+        return text
+    for code in sorted(SICK_LEAVE_TYPES, key=len, reverse=True):
+        text = text.replace(f"（{code}）", f"（{ABSENCE_LABEL}）").replace(code, ABSENCE_LABEL)
+    return text
+
+
+def _mask_leave_fields(row: dict) -> dict:
+    """A leave row / payload as a viewer outside HR sees it: a sick leave becomes 「缺勤」 without notes or sick-note flag."""
+    if str(row.get("leave_type") or "") in SICK_LEAVE_TYPES:
+        row = {**row, "leave_type": ABSENCE_LABEL, "notes": None}
+        if "certificate_required" in row:
+            row["certificate_required"] = None
+    return row
+
 
 def _actor(user: User) -> str:
     return user.display_name or user.username
@@ -236,12 +293,21 @@ def _change_rows(db: Session, user: User, employee_id: Optional[int] = None, war
     if approval_status:
         stmt = stmt.where(_approval_status_filter(approval_status))
     rows = []
+    hr_view = _is_hr(user)
     for event, emp, approval in db.execute(stmt.order_by(EmployeeEvent.event_date.desc(), EmployeeEvent.id.desc())).all():
+        details = json.loads(event.details) if event.details else None
+        title = event.title
+        if not hr_view and event.event_type == "leave" and (
+                (approval is not None and _is_sick_leave(approval))
+                or any(f"（{code}）" in (title or "") for code in SICK_LEAVE_TYPES)):
+            # 0.15: outside HR a sick leave reads 「缺勤」
+            title = _mask_sick_text(title)
+            details = {k: v for k, v in (details or {}).items() if k not in ("notes", "leave_type", "note")} or None
         rows.append({
             "id": event.id,
             "date": event.event_date,
             "type": event.event_type,
-            "title": event.title,
+            "title": title,
             "employee_id": emp.id,
             "employee": emp.name,
             "emp_no": emp.emp_no,
@@ -250,7 +316,7 @@ def _change_rows(db: Session, user: User, employee_id: Optional[int] = None, war
             "biz_line": emp.biz_line,
             "created_by": event.created_by,
             "approval_status": "pending" if approval and approval.status == "requested" else (approval.status if approval else None),
-            "details": json.loads(event.details) if event.details else None,
+            "details": details,
         })
     return rows
 
@@ -388,14 +454,33 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
     for d, b in docs:
         if d.event_id:
             events_by_id.setdefault(d.event_id, []).append({"id": d.id, "title": d.title})
+    if not _is_hr(user):
+        # 0.15: outside HR a sick day reads 「缺勤」 — leave rows, their events and the sick notes filed with them
+        sick_leave_ids = {l.id for l in leaves if l.leave_type in SICK_LEAVE_TYPES}
+        sick_event_ids = {e.id for e in events if e.event_type == "leave" and (
+            e.leave_id in sick_leave_ids or any(f"（{code}）" in (e.title or "") for code in SICK_LEAVE_TYPES))}
+        sick_approval_ids = {a.id for a in db.scalars(select(PersonnelApproval).where(
+            PersonnelApproval.employee_id == emp_id, PersonnelApproval.approval_type == "leave")).all() if _is_sick_leave(a)}
+        docs = [(d, b) for d, b in docs if d.event_id not in sick_event_ids and d.approval_id not in sick_approval_ids]
+        for event_id in sick_event_ids:
+            events_by_id.pop(event_id, None)
+    else:
+        sick_event_ids = set()
+
+    def _event_row(e):
+        row = {**_row(e), "details": json.loads(e.details) if e.details else None, "documents": events_by_id.get(e.id, [])}
+        if e.id in sick_event_ids:
+            row["title"] = _mask_sick_text(row["title"])
+            row["details"] = {k: v for k, v in (row["details"] or {}).items() if k not in ("notes", "leave_type")} or None
+        return row
+
     return {
         "employee": _row(emp),
         "active_contract": _row(active) if active else None,
         "contracts": [_row(c) for c in contracts],
         "documents": [_doc_dict(d, b) for d, b in docs],
-        "events": [{**_row(e), "details": json.loads(e.details) if e.details else None,
-                    "documents": events_by_id.get(e.id, [])} for e in events],
-        "leaves": [_row(l) for l in leaves],
+        "events": [_event_row(e) for e in events],
+        "leaves": [_row(l) if _is_hr(user) else _mask_leave_fields(_row(l)) for l in leaves],
         "leave_summary": {
             "year": year,
             "vacation_entitlement": active.vacation_days if active else None,
@@ -403,7 +488,8 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
             "vacation_used": used,
             "vacation_pending": pending_vacation,
             "vacation_remaining": float(active.vacation_days + vacation_adjustments - used) if active else None,
-            "sick_days": sick,
+            # 0.15: outside HR only the absence days (「缺勤」), not that they were sick days
+            **({"sick_days": sick} if _is_hr(user) else {"sick_days": None, "absence_days": sick}),
         },
         "performance_month": perf[0] if perf else None,
     }
@@ -1006,7 +1092,7 @@ def _scoped_approval_row(db: Session, approval_id: int, user: User):
 
 
 def _require_approval_view(user: User, approval: PersonnelApproval) -> None:
-    if approval.approval_type in approval_types(user):
+    if approval.approval_type in _decidable_types(user):
         return
     require_permission(user, "personnel.request")
     if approval.requested_by != _actor(user):
@@ -1034,8 +1120,9 @@ def _approval_dict(
     *,
     attachments: Optional[list[dict]] = None,
     audits: Optional[list[PersonnelApprovalAudit]] = None,
+    viewer: Optional[User] = None,
 ) -> dict:
-    return {
+    out = {
         **_row(approval),
         "status": "pending" if approval.status == "requested" else approval.status,
         "payload": _approval_payload(approval),
@@ -1044,6 +1131,20 @@ def _approval_dict(
         "attachments": attachments or [],
         "audit": [{**_row(audit)} for audit in (audits or [])],
     }
+    if viewer is None:
+        return out
+    try:
+        _require_decision_right(viewer, approval)
+        out["can_decide"] = approval.approval_type in _decidable_types(viewer)
+    except HTTPException:
+        out["can_decide"] = False
+    if not _is_hr(viewer) and _is_sick_leave(approval):
+        # 0.15: outside HR a sick leave is 「缺勤」 — no type, notes, sick note or comments about it
+        out["payload"] = _mask_leave_fields(out["payload"])
+        out["decision_note"] = None
+        out["attachments"] = []
+        out["audit"] = [{**a, "note": None} for a in out["audit"]]
+    return out
 
 
 @router.post("/employees/{emp_id}/salary", status_code=201)
@@ -1199,10 +1300,10 @@ class ApprovalDecisionIn(BaseModel):
 @router.get("/approvals")
 def list_approvals(status: Optional[str] = Query(None), employee_id: Optional[int] = Query(None),
                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    allowed_types = approval_types(user)
+    allowed_types = _decidable_types(user)   # 0.15: outside HR no terminations / pay changes to decide (own requests stay)
     stmt = scoped_employees(select(PersonnelApproval, Employee).join(Employee, Employee.id == PersonnelApproval.employee_id), user)
     if allowed_types:
-        stmt = stmt.where(PersonnelApproval.approval_type.in_(allowed_types))
+        stmt = stmt.where(or_(PersonnelApproval.approval_type.in_(allowed_types), PersonnelApproval.requested_by == _actor(user)))
     else:
         require_permission(user, "personnel.request")
         stmt = stmt.where(PersonnelApproval.requested_by == _actor(user))
@@ -1212,7 +1313,7 @@ def list_approvals(status: Optional[str] = Query(None), employee_id: Optional[in
         stmt = stmt.where(PersonnelApproval.employee_id == employee_id)
     rows = db.execute(stmt.order_by(PersonnelApproval.requested_at.desc())).all()
     attachments = _approval_documents(db, [approval.id for approval, _ in rows])
-    return [_approval_dict(approval, employee, attachments=attachments.get(approval.id)) for approval, employee in rows]
+    return [_approval_dict(approval, employee, attachments=attachments.get(approval.id), viewer=user) for approval, employee in rows]
 
 
 @router.get("/approvals/{approval_id}")
@@ -1232,6 +1333,7 @@ def get_approval(approval_id: int, user: User = Depends(get_current_user), db: S
         employee,
         attachments=_approval_documents(db, [approval.id]).get(approval.id),
         audits=audits,
+        viewer=user,
     )
 
 
@@ -1289,6 +1391,8 @@ def download_approval_attachment(
         raise HTTPException(404, "审批不存在")
     approval, _ = row
     _require_approval_view(user, approval)
+    if not _is_hr(user) and _is_sick_leave(approval):
+        raise HTTPException(404, "文件不存在")   # 0.15: a sick note stays with HR
     document = db.scalar(select(EmployeeDocument).where(
         EmployeeDocument.id == doc_id,
         EmployeeDocument.approval_id == approval.id,
@@ -1368,26 +1472,21 @@ def _execute_approval(db: Session, approval: PersonnelApproval, emp: Employee, u
                                                                       "approval_status": "executed", "notes": p.get("notes")})
     if approval.approval_type == "termination":
         last_day = date.fromisoformat(p["last_day"])
-        effective_now = last_day <= business_date()
+        # 实施总计划 0.5 (K4): the last day itself is an ordinary working day — only a last day already over ends the
+        # employment now (and only when no shift of that day is still open; otherwise the hourly job does it after the
+        # clock-out). The end runs through services/terminations.end_employment: login, WMS, badge, placements, aliases.
+        from backend.services.terminations import end_employment, termination_due
         # the contracts end on the last day: the days up to it keep their employer and pay basis in every paid month
         # (same check as every other change of contracts; the days after it nobody pays)
         with paid_months_unchanged(db, emp):
             emp.leave_date = last_day
-            if effective_now:
-                emp.status = "inactive"
             # During the notice period the contract keeps running until the last day; the hourly
             # termination job (services/terminations.py) ends it and the login once the day has passed.
             for contract in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id, EmployeeContract.status == "active")):
                 if not contract.end_date or contract.end_date > last_day:
                     contract.end_date = last_day
-                if effective_now:
-                    contract.status = "ended"
-        if emp.user_id and effective_now:
-            linked = db.get(User, emp.user_id)
-            if linked:
-                if p.get("deactivate_login"):
-                    linked.is_active = False
-                linked.account_category = "terminated"
+            if last_day < business_date() and termination_due(db, emp):
+                end_employment(db, emp, deactivate_login=bool(p.get("deactivate_login", True)), actor=_actor(user), commit=False)
         return _event(db, emp, "termination", f"离职（{p['termination_type']}），最后工作日 {last_day:%Y-%m-%d}", user,
                       event_date=date.fromisoformat(p["notice_date"]) if p.get("notice_date") else business_date(),
                       details={**p, "approval_id": approval.id, "approval_status": "executed"})
@@ -1508,6 +1607,7 @@ def decide_approval(approval_id: int, body: ApprovalDecisionIn, user: User = Dep
         raise HTTPException(404, "审批不存在")
     approval, emp = row
     require_approval_permission(user, approval.approval_type)
+    _require_decision_right(user, approval)   # 0.15: managers decide ordinary leave only
     # A salary change approved for a future date can still be withdrawn until it takes effect.
     revoking_scheduled = approval.status == "scheduled" and body.status == "rejected"
     if approval.status not in PENDING_APPROVAL_STATUSES and not revoking_scheduled:
@@ -1545,7 +1645,7 @@ def decide_approval(approval_id: int, body: ApprovalDecisionIn, user: User = Dep
         approval.event_id = event.id
         _approval_audit(db, approval, "rejected", user, body.note)
     db.commit()
-    return _approval_dict(approval, emp, attachments=_approval_documents(db, [approval.id]).get(approval.id))
+    return _approval_dict(approval, emp, attachments=_approval_documents(db, [approval.id]).get(approval.id), viewer=user)
 
 
 class NoteIn(BaseModel):

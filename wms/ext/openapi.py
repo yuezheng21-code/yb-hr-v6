@@ -74,8 +74,9 @@ def service_user(db: Session, tenant_id: str, client_code: str, label: str) -> U
 # ── events ───────────────────────────────────────────────────────────────────
 
 def emit(db: Session, tenant_id: str, client_code: str, event: str, payload: dict) -> int:
-    """Queue the event for every matching subscription of the client (caller commits)."""
-    if not client_code:
+    """Queue the event for every matching subscription of the client (caller commits).
+    0.10: the subscriptions are the sellers' — outside own stock (mode stock + WMS_ALLOW_STOCK) nothing is queued."""
+    if not client_code or not main.own_stock_enabled(db, tenant_id):
         return 0
     subs = db.scalars(select(WebhookSubscription).where(WebhookSubscription.tenant_id == tenant_id,
         WebhookSubscription.client_code == client_code, WebhookSubscription.active.is_(True))).all()
@@ -112,6 +113,8 @@ def _safe_url(url: str) -> None:
 
 
 def deliver_webhooks(db: Session, tenant_id: str, limit: int = 200) -> dict:
+    if not main.own_stock_enabled(db, tenant_id):  # 0.10: no seller webhooks outside own stock (queued ones stay unsent)
+        return {"sent": 0, "failed": 0, "skipped": "own_stock_off"}
     now = utcnow()
     sent = failed = 0
     client = HTTP_CLIENT or httpx.Client(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False)
@@ -281,6 +284,8 @@ def api_user(x_api_key: str = Header(default=""), db: Session = Depends(db_sessi
         bad(401, "API key has no active service user")
     if main.tenant_inactive(db.get(main.Tenant, user.tenant_id)):  # 停用 (platform API): told only to a valid key
         bad(403, main.TENANT_INACTIVE)
+    if not main.own_stock_enabled(db, user.tenant_id):  # 0.10: the seller open API is part of the client role
+        bad(403, main.CLIENT_ROLE_OFF)
     if not row.last_used_at or main.as_utc(row.last_used_at) < utcnow() - timedelta(minutes=5):
         row.last_used_at = utcnow()
         db.commit()
@@ -354,7 +359,7 @@ def post_orders(body: OrderBatchIn, user: User = Depends(api_user), db: Session 
 @open_router.get("/orders/{external_ref}")
 def get_order_by_ref(external_ref: str, user: User = Depends(api_user), db: Session = Depends(db_session)):
     from ext.outbound import order_view
-    return order_view(db, _order_by_ref(db, user, external_ref))
+    return order_view(db, _order_by_ref(db, user, external_ref), user)
 
 
 @open_router.post("/orders/{external_ref}/cancel")

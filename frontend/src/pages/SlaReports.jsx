@@ -72,6 +72,8 @@ export default function SlaReports({ token }) {
       help: '点「发给甲方」：收件人默认是客户登记的邮箱，可以改；写一句备注（比如复盘会时间）；系统生成 PDF、从运营 / 财务邮箱发出。SLA 附件约定每月 5 日前发。' },
     { label: '存档', state: report?.sent ? 'done' : 'todo',
       help: '发送成功后，邮件和 PDF 自动记在「邮件与信函 › 已发送」并关联到这个客户，这里显示「已发送」；不用再手工存档。' },
+    { label: '视为认可（开票依据）', sub: report ? `${report.deemed_werktage} 个 Werktage` : '按合同', state: report?.sent ? 'cur' : 'todo',
+      help: '承揽 / 服务的账单只认交付证明：从系统发出的月报自动登记发送日期；在系统外发的（邮件、纸质、甲方门户），财务在下面「交付证明」手工登记发送日期。甲方收到后 N 个 Werktage（周一到周六，不含现场所在州的法定节假日；N 是合同字段，默认 5）没有异议就视为认可，账单草稿才会生成这些行；甲方明确认可当天就能开；有异议的先处理、发更正版。只影响开票，工资不等甲方。' },
   ];
   const sendDisabledWhy = !meta.can_send ? '只有运营、财务、人事、行政和管理层可以从系统发邮件' : !meta.accounts.length ? '还没有可用的部门邮箱：请管理员在「邮件与信函 › 邮箱账号」登记' : !report?.customer ? '这个仓库没有关联甲方：先在「客户合同与工作包」把客户和仓库关联' : '';
 
@@ -142,7 +144,7 @@ export default function SlaReports({ token }) {
             <div className={report.kpis.volume_state === 'bad' || report.kpis.volume_problem ? 'warn' : ''}><span>完成量</span>
               <b>{!report.package.min_monthly_volume ? num(report.kpis.qty) : report.kpis.volume_problem ? '无法计算' : num(report.kpis.volume_actual)}</b>
               <span className="mz-muted">{report.package.min_monthly_volume ? `工作包合计 · 最低承诺 ${num(report.package.min_monthly_volume)} ${report.package.min_volume_unit || ''}` : '最低承诺 未设'}</span></div>
-            <div className={report.kpis.utilization != null && report.kpis.utilization < 0.75 ? 'warn' : ''}><span>工时利用率</span><b>{pct(report.kpis.utilization)}</b><span className="mz-muted">作业 {num(report.kpis.job_hours)} / 打卡 {num(report.kpis.clock_hours)} h</span></div>
+            <div className={report.kpis.utilization != null && report.kpis.utilization < 0.75 ? 'warn' : ''}><span>工时利用率{report.labour_input_hidden ? '（仅内部）' : ''}</span><b>{pct(report.kpis.utilization)}</b><span className="mz-muted">作业 {num(report.kpis.job_hours)} / 打卡 {num(report.kpis.clock_hours)} h{report.labour_input_hidden ? ' · 承揽 / 服务：发给甲方的 PDF 不含工时' : ''}</span></div>
             <div className={['short', 'no_price', 'no_volume'].includes(report.shortfall.state) ? 'warn' : ''}><span>最低承诺量补差</span>
               <b>{report.shortfall.state === 'short' ? eur(report.shortfall.amount) : report.shortfall.state === 'no_price' ? '缺单价' : report.shortfall.state === 'no_volume' ? '作业量待核对' : report.shortfall.state === 'ok' ? '无需补差' : '—'}</b>
               <span className="mz-muted">{['short', 'no_price'].includes(report.shortfall.state) ? `差 ${num(report.shortfall.shortfall)} ${report.shortfall.unit}` : report.shortfall.min ? `承诺 ${num(report.shortfall.min)} ${report.shortfall.unit}` : '未设最低承诺量'}</span></div>
@@ -212,10 +214,13 @@ export default function SlaReports({ token }) {
             <table className="ws-t"><thead><tr><th>日期</th><th>完成任务</th><th>准时率</th><th>完成量</th><th>作业量</th><th>错误</th><th>作业工时</th><th>打卡工时</th></tr></thead>
               <tbody>{report.days.map(d => <tr key={d.day}><td>{d.day}</td><td>{d.jobs_done}</td><td>{pct(d.on_time_rate)}</td><td>{num(d.qty)}</td><td>{num(d.op_qty)}</td><td>{num(d.error_qty)}</td><td>{num(d.job_hours)}</td><td>{num(d.clock_hours)}</td></tr>)}</tbody></table>
             {!report.days.length && <div className="tm">没有数据</div>}
-            <div className="tm" style={{ marginTop: 6 }}>自动生成 {de(report.generated_at)} · 甲方 10 天内无异议视为认可（SLA 附件）。</div>
+            <div className="tm" style={{ marginTop: 6 }}>自动生成 {de(report.generated_at)} · 甲方收到后 {report.deemed_werktage} 个 Werktage（周一到周六，不含法定节假日）内无异议视为认可（合同字段）。
+              {report.labour_input_hidden && ' 承揽 / 服务：发给甲方的 PDF 和 Markdown 不含作业工时、打卡工时和每日工时列。'}</div>
           </section>
         </div>
       )}
+
+      <DeliveryProofs token={token} toast={toast} y={y} m={m} report={report} />
 
       {sendOpen && report && <SendModal token={token} meta={meta} report={report} y={y} m={m} toast={toast} onClose={() => setSendOpen(false)}
         onSent={() => { setSendOpen(false); loadOverview(); loadReport(sel); }} />}
@@ -249,5 +254,89 @@ function SendModal({ token, meta, report, y, m, toast, onClose, onSent }) {
         {report.met === false && <div className="cb-wide tm">这份报告有 {report.unmet_count} 项未达标。发之前确认已经核对过原因；客户原因的等待时间请在备注里说明。</div>}
       </div>
     </Modal>
+  );
+}
+
+const PROOF_KINDS = { sla_report: 'SLA 月报', leistungsnachweis: 'Leistungsnachweis（交付证明）', abnahmeprotokoll: 'Abnahmeprotokoll（验收记录）', service_proof: '服务证明' };
+const PROOF_STATE = { waiting: ['等期限', ''], deemed: ['视为认可', 'ok'], accepted: ['甲方已认可', 'ok'], objected: ['甲方有异议', 'bad'], withdrawn: ['已作废', ''] };
+const MODEL_LABEL = { aueg: '派遣', werkvertrag: '承揽', dienstvertrag: '服务' };
+const monthBounds = (y, m) => [`${y}-${String(m).padStart(2, '0')}-01`, new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)];
+
+/** 交付证明（阶段 0.8 计费闸门）：财务登记哪天把月度交付证明 / SLA 月报发给了甲方、甲方认可或异议；
+ * 承揽 / 服务的账单草稿只生成「雇主已确认 + 交付证明已发 + N 个 Werktage 无异议（或明确认可）」的行。 */
+function DeliveryProofs({ token, toast, y, m, report }) {
+  const [from, to] = monthBounds(y, m);
+  const [data, setData] = useState(null);
+  const [form, setForm] = useState(null);
+  const load = () => api(`${A}/delivery-proofs?date_from=${from}&date_to=${to}`, { token }).then(setData).catch(e => toast(e.message, 'err'));
+  useEffect(() => { setData(null); load(); }, [y, m, report?.sent?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!data) return null;
+  const contracts = data.contracts.filter(c => c.delivery_model !== 'aueg');
+  const newForm = () => setForm({ customer_contract_id: contracts[0]?.id || '', warehouse_code: report?.warehouse?.code || '', period_from: from, period_to: to,
+    kind: 'leistungsnachweis', sent_on: new Date().toISOString().slice(0, 10), received_on: '', document_ref: '', recipient: '' });
+  const save = async () => {
+    try {
+      await api(`${A}/delivery-proofs`, { method: 'POST', token, body: { ...form, customer_contract_id: Number(form.customer_contract_id),
+        warehouse_code: form.warehouse_code || null, received_on: form.received_on || null, document_ref: form.document_ref || null, recipient: form.recipient || null } });
+      toast('已登记发送日期', 'ok'); setForm(null); load();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const decide = async (p, decision) => {
+    const note = decision === 'object' ? window.prompt('甲方异议的内容（必填）') : decision === 'withdraw' ? window.prompt('作废原因（例如：发错了 / 已被更正版取代）') : '';
+    if (decision === 'object' && !note) return;
+    if (decision === 'withdraw' && note === null) return;
+    const on = decision === 'withdraw' ? null : (window.prompt(decision === 'accept' ? '甲方认可的日期（YYYY-MM-DD）' : '甲方提异议的日期（YYYY-MM-DD）', new Date().toISOString().slice(0, 10)) || null);
+    try { await api(`${A}/delivery-proofs/${p.id}/decision`, { method: 'POST', token, body: { decision, on, note: note || null } }); load(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  const setDays = async c => {
+    const v = window.prompt(`合同 ${c.contract_no} 的「视为认可 Werktage」（1–30，默认 5）`, String(c.deemed_acceptance_werktage));
+    if (!v) return;
+    try { await api(`${A}/contracts/${c.id}/deemed-werktage`, { method: 'PUT', token, body: { deemed_acceptance_werktage: Number(v) } }); toast('已保存', 'ok'); load(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+  return (
+    <div className="mz-card ws-card">
+      <div className="ab" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+        <h3 style={{ margin: 0 }}>交付证明 · 视为认可（承揽 / 服务的开票依据）</h3>
+        {data.can_record && <button className="mz-btn mz-btn-s" disabled={!contracts.length} onClick={newForm}>登记发送日期</button>}
+      </div>
+      <div className="tm" style={{ margin: '6px 0 10px' }}>从这里发出的 SLA 月报自动登记；在系统外发的由财务登记。期限从甲方收到的第二天起数（周一到周六，不含法定节假日）。只影响开票，工资不等甲方。派遣的工时由甲方在「三方核验」逐人确认，不用登记。</div>
+      <table className="ws-t"><thead><tr><th>合同</th><th>仓库 / 工作包</th><th>期间</th><th>类型</th><th>发出 / 收到</th><th>期限</th><th>状态</th><th /></tr></thead>
+        <tbody>{data.items.map(p => {
+          const [label, tone] = PROOF_STATE[p.state] || [p.state, ''];
+          return <tr key={p.id}>
+            <td>{p.contract_no}<div className="mz-muted" style={{ fontSize: 11 }}>{p.customer_name} · {MODEL_LABEL[p.delivery_model] || p.delivery_model}</div></td>
+            <td>{p.warehouse_code || '全部'}{p.package_no ? ` · ${p.package_no}` : ''}</td>
+            <td>{p.period_from} – {p.period_to}</td>
+            <td>{p.kind_label}{p.source === 'sla_mail' && <span className="mj-tag" style={{ marginLeft: 4 }}>系统发出</span>}</td>
+            <td>{p.sent_on}{p.received_on ? ` / ${p.received_on}` : ''}</td>
+            <td>{p.deemed_werktage} 个 Werktage · {p.deemed_on} 起</td>
+            <td><span className={`mj-tag ${tone}`}>{label}</span><div className="mz-muted" style={{ fontSize: 11 }}>{p.state_text}</div></td>
+            <td>{data.can_record && p.status !== 'withdrawn' && <span className="ab" style={{ gap: 4 }}>
+              {p.status !== 'accepted' && <button className="mz-btn mz-btn-s" onClick={() => decide(p, 'accept')}>甲方认可</button>}
+              {p.status !== 'objected' && <button className="mz-btn mz-btn-s" onClick={() => decide(p, 'object')}>甲方异议</button>}
+              <button className="mz-btn mz-btn-s" onClick={() => decide(p, 'withdraw')}>作废</button></span>}</td>
+          </tr>;
+        })}</tbody></table>
+      {!data.items.length && <div className="tm">这个月还没有登记交付证明：承揽 / 服务的账单草稿不会生成这个月的行。</div>}
+      {data.can_record && contracts.length > 0 && <div className="tm" style={{ marginTop: 8 }}>合同的视为认可期限：{contracts.map(c => (
+        <button key={c.id} className="mz-btn mz-btn-s" style={{ marginLeft: 6 }} onClick={() => setDays(c)}>{c.contract_no} · {c.deemed_acceptance_werktage} 个 Werktage</button>))}</div>}
+      {form && <Modal title="登记交付证明的发送日期" onClose={() => setForm(null)}
+        footer={<><span className="mz-grow" /><button className="mz-btn" onClick={() => setForm(null)}>取消</button><button className="mz-btn mz-btn-p" disabled={!form.customer_contract_id || !form.sent_on} onClick={save}>登记</button></>}>
+        <div className="cb-form">
+          <label className="cb-wide">合同（承揽 / 服务）<select className="mz-select" value={form.customer_contract_id} onChange={e => setForm({ ...form, customer_contract_id: e.target.value })}>
+            {contracts.map(c => <option key={c.id} value={c.id}>{c.contract_no} · {c.customer_name} · {MODEL_LABEL[c.delivery_model]}</option>)}</select></label>
+          <label>仓库（空 = 合同的所有仓）<input className="mz-input" value={form.warehouse_code} onChange={e => setForm({ ...form, warehouse_code: e.target.value.toUpperCase() })} /></label>
+          <label>类型<select className="mz-select" value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })}>{Object.entries(PROOF_KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+          <label>期间从<input type="date" className="mz-input" value={form.period_from} onChange={e => setForm({ ...form, period_from: e.target.value })} /></label>
+          <label>期间到<input type="date" className="mz-input" value={form.period_to} onChange={e => setForm({ ...form, period_to: e.target.value })} /></label>
+          <label>发送日期<input type="date" className="mz-input" value={form.sent_on} onChange={e => setForm({ ...form, sent_on: e.target.value })} /></label>
+          <label>签认人收到日期（空 = 发送日期）<input type="date" className="mz-input" value={form.received_on} onChange={e => setForm({ ...form, received_on: e.target.value })} /></label>
+          <label className="cb-wide">文件 / 编号<input className="mz-input" value={form.document_ref} onChange={e => setForm({ ...form, document_ref: e.target.value })} placeholder="Leistungsnachweis 10/2026" /></label>
+          <label className="cb-wide">收件人<input className="mz-input" value={form.recipient} onChange={e => setForm({ ...form, recipient: e.target.value })} /></label>
+        </div>
+      </Modal>}
+    </div>
   );
 }

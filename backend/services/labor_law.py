@@ -40,6 +40,24 @@ def minimum_wage_scopes() -> list[str]:
     return ["DE_GENERAL", *[scope for scope in extra if scope != "DE_GENERAL"]]
 
 
+def is_rental579_employee(db, employee_id: Optional[int], on_date: date) -> bool:
+    """Is the employee an agency worker of the group that day (实施总计划 0.2 / K23): the employer of the day
+    (contract_coverage.employer_on — the contract in force, else the company recorded on the employee) is the group's
+    temporary-work agency, the company with the AÜG role (Rental 579). Decides the AÜG wage floor (§ 3a AÜG
+    Lohnuntergrenze) every day of the employment — on an AÜG placement, lent within the group to a Werkvertrag /
+    Dienstvertrag package, and on days without any assignment (§ 8 Abs. 5 AÜG covers the periods between placements
+    too). The work package model of the day plays no part; is_aueg_on (an AÜG placement that day) is the separate
+    question of the mixing gates."""
+    if employee_id is None:
+        return False
+    from backend.models.group import LegalEntity
+    from backend.services.contract_coverage import employer_on
+    from backend.services.group import roles_of
+
+    entity_id = employer_on(db, employee_id, on_date)
+    return entity_id is not None and "aueg" in roles_of(db.get(LegalEntity, entity_id))
+
+
 def is_aueg_on(db, employee_id: int, on_date: date) -> bool:
     """Is the employee working as a temporary agency worker that day: assigned (驻场编制) to a work package
     whose delivery model is Arbeitnehmerüberlassung."""
@@ -76,9 +94,12 @@ def minimum_wage_floor(db, on_date: date, employee_id: Optional[int] = None, *, 
     """Highest hourly minimum that applies on ``on_date``.
 
     Without an employee: the floor for everyone (statutory minimum and any scope enabled in
-    ``minimum_wage_scopes`` for all employees). With an employee who is on an AÜG assignment that day,
-    rules marked ``applies_to = "aueg"`` (e.g. GVP tariff grades) count as well; employees on
-    Werkvertrag / Dienstvertrag work or without assignment only get the general floor (MiLoG).
+    ``minimum_wage_scopes`` for all employees). With an employee of the group's agency company that day
+    (is_rental579_employee: employer of the day, whatever the work package of the day is — lent to a Werkvertrag
+    package, or no assignment at all), rules marked ``applies_to = "aueg"`` (the AÜG Lohnuntergrenze, GVP tariff
+    grades) count as well. So do they on a day the person is on an AÜG placement while the employer is recorded
+    otherwise (legacy data): a floor never drops because a record is incomplete. Everyone else (Yuan Bo / CDW staff
+    on Werkvertrag / Dienstvertrag work) gets the general floor (MiLoG).
     An apprentice that day has no hourly floor at all (§ 22 Abs. 3 MiLoG: the BBiG minimum allowance applies
     instead, see services/ausbildung.py) — every check, top-up and draft rate built on this function skips them.
     ``apprentice_exempt=False`` is for validating a new non-training contract (e.g. the Übernahme after the exam)."""
@@ -93,7 +114,7 @@ def minimum_wage_floor(db, on_date: date, employee_id: Optional[int] = None, *, 
         or_(MinimumWageRule.applies_to.is_(None), MinimumWageRule.applies_to == "all"), *active)).all())
     if not rates:  # official rules not seeded yet: the statutory schedule
         rates = [statutory_minimum_wage(on_date)]
-    if employee_id is not None and is_aueg_on(db, employee_id, on_date):
+    if employee_id is not None and (is_rental579_employee(db, employee_id, on_date) or is_aueg_on(db, employee_id, on_date)):
         rates += db.scalars(select(MinimumWageRule.hourly_rate).where(MinimumWageRule.applies_to == "aueg", *active)).all()
     return float(max(rates))
 

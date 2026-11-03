@@ -59,6 +59,7 @@ log = logging.getLogger("wms.platform")
 MIN_KEY_LENGTH = 32
 SLUG_RE = re.compile(r"[a-z0-9-]{2,40}")
 MODES = ("labour", "hub", "stock")
+STOCK_REFUSED = "自营仓（stock）暂不开放：我们没有自己的仓，请选 labour（只派人）或 hub（甲方仓作业）"
 ROLES = ("admin", "worker", "client")
 # first create only, and only when the warehouse has no location at all: (code, name, zone type, pick sequence, priority).
 # Names can be changed in the WMS later. hub / stock: what the flows look for — receiving (goods in), storage and pick
@@ -238,6 +239,23 @@ def _apply(db: Session, slug: str, body: TenantIn, base: str) -> dict:
         if not body.adopt:
             raise HTTPException(409, "这个 WMS 仓是手工建的，确认接管请加 adopt")
         tenant.managed_by, adopted = "hr", True
+    # 0.10 / K14: only a change TO stock is refused (HR re-sends the current mode on every sync and key change, so a
+    # warehouse that already is stock keeps syncing); stock is open only with WMS_ALLOW_STOCK (tests, demos)
+    old_mode = "" if created else main.tenant_mode(db, tenant)
+    if body.wms_mode == "stock" and (created or (tenant.wms_mode or "") != "stock") and not main.allow_stock():
+        raise HTTPException(422, STOCK_REFUSED)
+    switch_report = None
+    if not created and old_mode != body.wms_mode:  # every later mode switch runs the go-live checklist (C§3.6 第 5 条)
+        from ext import modeswitch
+        switch_report = {"from": old_mode, "to": body.wms_mode, "items": modeswitch.tenant_items(db, tenant.id)}
+        open_items = [v for v in switch_report["items"].values() if v["count"]]
+        switch_report["open_items"] = len(open_items)
+        if open_items:
+            from ext.common import raise_exception
+            raise_exception(db, tenant.id, "mode_switch_open_items",
+                            f"模式从 {old_mode} 切到 {body.wms_mode}：还有待决定的事项（单据按建单时的行为走完）— "
+                            + "；".join(f"{v['label']} {v['count']}：{v['decision']}" for v in open_items),
+                            dedupe_key=f"mode-switch:{old_mode}:{body.wms_mode}:{utcnow():%Y%m%d}", severity="critical")
     tenant.name, tenant.wms_mode, tenant.active = body.name, body.wms_mode, body.active
     # exactly what pasting the 对接码 stores (main.hr_link_connect)
     tenant.erp_warehouse_code = body.warehouse_code
@@ -257,6 +275,8 @@ def _apply(db: Session, slug: str, body: TenantIn, base: str) -> dict:
            "locations_seeded": seeded, "console_url": f"{base}/console?slug={slug}", "pda_url": f"{base}/pda?slug={slug}"}
     if admin_created is not None:
         out["admin_created"] = admin_created
+    if switch_report is not None:
+        out["mode_switch_report"] = switch_report
     return out
 
 

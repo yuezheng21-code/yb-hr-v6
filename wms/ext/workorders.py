@@ -399,6 +399,13 @@ def log_assignee_ignored(db: Session, tenant_id: str, ref_no: str, employee_no: 
                       "只有派遣（aueg，Rental 579）工作包可以由客户指定作业人员；承揽和服务合同由我方调度员派工。" + note)
     db.add(WorkOrderEvent(tenant_id=tenant_id, work_order_id=work_order_id, ref_no=ref_no[:160], event="assignee_ignored",
                           detail=f"{source + '：' if source else ''}{text}"[:4000], actor_id=actor_id or ""))
+    # 0.7 / K19: the WorkOrderEvent above is the compliance record (指令留痕); the site manager gets one exception per
+    # document. No employee number in the exception (it is in the event): exceptions are shown on more pages.
+    raise_exception(db, tenant_id, "client_named_worker",
+                    f"仓库方在单据 {ref_no} 里指定了作业人员，已忽略（{model}：只有派遣工作包可以由客户点名）。"
+                    "任务由我方调度员派工；请驻仓经理和仓库方确认，以后不要在承揽 / 服务单据里指定人员。详细记录见工单事件。",
+                    dedupe_key=f"client-named-worker:{ref_no}"[:200], ref_type="work_order", ref_id=work_order_id or "",
+                    ref_no=ref_no, severity="warning")
 
 
 def bulk_assignee_policy(db: Session, tenant_id: str, module_code: str, client_code: str) -> dict:

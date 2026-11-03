@@ -50,7 +50,8 @@ class EmployerFixture(unittest.TestCase):
                              intercompany_markup=0.05, social_rate=0.21, vacation_rate=0.10, sick_rate=0.05)
         mock.patch.object(settings_store, "get_all", lambda: dict(self.settings)).start()
         mock.patch.object(settings_store, "get", lambda k: self.settings.get(k, settings_store.DEFAULTS.get(k))).start()
-        # tripartite verification is covered elsewhere; here every booked own row counts
+        # the pay gate (0.1: worker + employer, our quantity confirmation of piece rows; never the client) is covered in
+        # test_pay_gate; here every booked own row counts
         mock.patch.object(P, "_base_filter", lambda: (Timesheet.approval_status == "booked", Timesheet.source_type == "own")).start()
         mock.patch.object(F, "timesheet_tripartite_verified_condition", lambda: true()).start()
         self.clock = [mock.patch(target, return_value=date(2026, 11, 1)).start() for target in (

@@ -83,6 +83,9 @@ class CustomerContract(Base):
     effective_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     settlement_cycle: Mapped[str] = mapped_column(String(20), nullable=False, default="monthly")
     payment_terms_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # 视为认可的期限（K12）：甲方指定签认人收到确认件 / 交付证明 / SLA 月报的第二天起，数 N 个 Werktage（周一到周六，
+    # 不含现场所在州的法定节假日）内没有异议，就视为认可——只对开票有效，工资永远不等甲方。默认 5（合同模板写的是 fünf Werktage）
+    deemed_acceptance_werktage: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="EUR")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", index=True)
     notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
@@ -385,4 +388,76 @@ class WarehouseTask(Base):
     worker_note: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     accepted_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+DELIVERY_PROOF_KINDS = ("sla_report", "leistungsnachweis", "abnahmeprotokoll", "service_proof")
+DELIVERY_PROOF_STATUSES = ("sent", "accepted", "objected", "withdrawn")
+
+
+class DeliveryProof(Base):
+    """承揽 / 服务的月度交付证明（SLA 月报、Leistungsnachweis、Abnahmeprotokoll、服务证明）发给甲方的登记。
+
+    阶段 0.8 的计费闸门过渡规则读它：承揽 / 服务的行 = 雇主已确认 + 这里登记了覆盖作业日的交付证明 + 甲方明确认可，或者
+    收到后 N 个 Werktage（合同字段 deemed_acceptance_werktage，登记时抄进 deemed_werktage）没有异议。4.2 的甲方确认单
+    （ClientStatement）上线之前由财务手工登记发送日期、认可和异议；SLA 月报从系统发出时自动登记一条。只影响开票，不影响工资。"""
+
+    __tablename__ = "delivery_proofs"
+    __table_args__ = (
+        CheckConstraint("kind IN ('sla_report', 'leistungsnachweis', 'abnahmeprotokoll', 'service_proof')",
+                        name="ck_delivery_proof_kind"),
+        CheckConstraint("status IN ('sent', 'accepted', 'objected', 'withdrawn')", name="ck_delivery_proof_status"),
+        CheckConstraint("period_to >= period_from", name="ck_delivery_proof_period"),
+        CheckConstraint("deemed_werktage >= 1 AND deemed_werktage <= 30", name="ck_delivery_proof_werktage"),
+        Index("ix_delivery_proof_contract_period", "customer_contract_id", "period_from", "period_to"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    customer_contract_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("customer_contracts.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("customers.id", ondelete="RESTRICT"), nullable=False, index=True)
+    # 空 = 合同在这个仓（或所有仓）的全部工作包
+    work_package_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("work_packages.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    warehouse_code: Mapped[Optional[str]] = mapped_column(String(10), nullable=True, index=True)
+    period_from: Mapped[date] = mapped_column(Date, nullable=False)
+    period_to: Mapped[date] = mapped_column(Date, nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="sla_report")
+    document_ref: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    recipient: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    sent_on: Mapped[date] = mapped_column(Date, nullable=False)
+    # 指定签认人收到的日期（K12 从第二天起数）；空 = 按发送日期
+    received_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    deemed_werktage: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="sent", index=True)
+    accepted_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    objected_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    objection_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="manual")   # manual / sla_mail
+    outbound_mail_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    recorded_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow()
+    )
+
+
+class ClientAccountCustomer(Base):
+    """甲方账号（role=client）属于哪个甲方：账号能看的范围 = 这里的甲方 ∩ users.client_warehouses（K27 / 0.9）。
+    没有登记时，只在「这个仓只有一个甲方」的仓里按那个甲方看；共享仓什么都看不到，直到登记。"""
+
+    __tablename__ = "client_account_customers"
+    __table_args__ = (UniqueConstraint("user_id", "customer_id", name="uq_client_account_customer"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    granted_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())

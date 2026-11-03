@@ -9,6 +9,7 @@ class EmployeeSettlementOut(BaseModel):
     settle_no: str
     period: str
     employee_id: int
+    entity_id: Optional[int] = None
     emp_no: str
     emp_name: str
     grade: str

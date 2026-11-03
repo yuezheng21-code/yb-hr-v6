@@ -67,8 +67,11 @@ export const WMS_MODES = [
   ['none', '不用 WMS', '甲方用自己的系统，我们只派人'],
   ['labour', '只记作业', '卸柜场、项目现场：PDA 接任务、计件、拍照，不管库存'],
   ['hub', '作业中枢', '甲方或它的仓库方系统给我们发工单，库存在对方系统里'],
-  ['stock', '自营库存', '我们自己的海外仓、退货 / 维修中心'],
+  // 0.10 (docs/实施总计划_打卡人员与WMS.md, K14): we have no warehouse of our own — stock is greyed out as 「自营仓（暂不开放）」
+  // for a new or changed mode (the backend answers 422); a warehouse that already is stock keeps it and keeps syncing
+  ['stock', '自营库存', '我们没有自己的仓；已有的自营仓照常同步，按模式切换报告转成作业中枢'],
 ];
+const STOCK_CLOSED = '自营仓（暂不开放）';
 const MODE_LABEL = Object.fromEntries(WMS_MODES.map(([key, label]) => [key, label]));
 const STATUS_OPTIONS = [['active', '启用'], ['inactive', '停用']];
 const STATUS_LABEL = Object.fromEntries(STATUS_OPTIONS);
@@ -293,11 +296,11 @@ export default function WarehouseRates({ token, user }) {
       state: w.linked_customers?.length || w.wms_mode === 'stock' ? 'done' : 'cur',
       help: '在「客户合同与工作包 › ① 甲方 × 仓库」把这个仓关联到甲方；共用现场可以关联几个甲方。这里只读，不另存一份。自营仓（不挂甲方）跳过这一步。', onClick: () => navigate('/delivery-setup') },
     { label: '设 WMS 模式', sub: MODE_LABEL[w.wms_mode || 'none'], state: 'done',
-      help: '不用 WMS：甲方用自己的系统，我们只派人。只记作业：PDA 接任务、计件、拍照，不管库存。作业中枢：甲方或它的仓库方系统给我们发工单。自营库存：我们自己的海外仓、退货 / 维修中心。点「编辑」改。',
+      help: '不用 WMS：甲方用自己的系统，我们只派人。只记作业：PDA 接任务、计件、拍照，不管库存。作业中枢：甲方或它的仓库方系统给我们发工单。自营仓（暂不开放）：我们没有自己的仓，新仓不能选。点「编辑」改。',
       onClick: canEdit ? () => setEditing(true) : undefined },
     (() => {
       const wms = w.wms || {};
-      if ((w.wms_mode || 'none') === 'none' && wms.status !== 'active') return { label: '开通 WMS', sub: '不用 WMS，跳过', state: 'done', tag: '跳过', help: '模式是「不用 WMS」时不开通。要用 WMS，先把模式改成只记作业 / 作业中枢 / 自营库存。' };
+      if ((w.wms_mode || 'none') === 'none' && wms.status !== 'active') return { label: '开通 WMS', sub: '不用 WMS，跳过', state: 'done', tag: '跳过', help: '模式是「不用 WMS」时不开通。要用 WMS，先把模式改成只记作业或作业中枢。' };
       if (wms.warnings?.length) return { label: '开通 WMS', sub: wms.warnings[0], state: 'bad', help: wms.warnings.join('；') };
       if (wms.status === 'active') return { label: '开通 WMS', sub: wms.managed ? `HR 托管 · ${when(managedInst?.last_sync_at)}` : '手工对接', state: 'done',
         help: '名称、模式、启用状态改过之后，点「同步到 WMS」；改甲方关联或片区不用同步，谁能进 WMS 下次进入时按新范围算。' };
@@ -332,8 +335,8 @@ export default function WarehouseRates({ token, user }) {
   const allWarnings = warehouses.flatMap(x => (x.wms?.warnings || []).map(t => `${x.code}：${t}`));
 
   const modeOptions = (current, wmsOpen) => WMS_MODES.map(([key, label, sub]) => (
-    <option key={key} value={key} disabled={key === 'none' && wmsOpen && current !== 'none'}>
-      {label}{key === 'none' && wmsOpen && current !== 'none' ? '（先停用 WMS）' : ''} · {sub}
+    <option key={key} value={key} disabled={(key === 'none' && wmsOpen && current !== 'none') || (key === 'stock' && current !== 'stock')}>
+      {key === 'stock' && current !== 'stock' ? STOCK_CLOSED : label}{key === 'none' && wmsOpen && current !== 'none' ? '（先停用 WMS）' : ''} · {sub}
     </option>));
   const wmsOpen = rates?.wms?.status === 'active';
   const myDoor = id => doors.find(d => d.id === id);

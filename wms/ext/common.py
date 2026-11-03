@@ -16,6 +16,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import main
 from main import (SKU, InventoryLot, Operation, Outbox, User, WarehouseLocation, adjust_lot_quantity, utcnow)
 from ext.models import BalanceTxn, Client, FeeEntry, PriceItem, SkuBarcode, WmsException
 
@@ -245,7 +246,7 @@ def raise_exception(db: Session, tenant_id: str, category: str, message: str, *,
         needs_client=needs_client)
     db.add(row)
     db.flush()
-    if needs_client and client_code:
+    if needs_client and client_code and main.own_stock_enabled(db, tenant_id):  # 0.10: never to sellers outside own stock
         from ext.openapi import emit
         emit(db, tenant_id, client_code, "exception.created", {"id": row.id, "category": category, "ref_no": ref_no,
              "message": message[:1000], "severity": severity})
@@ -291,7 +292,12 @@ def price_for(db: Session, tenant_id: str, client_code: str, fee_code: str) -> O
 def charge(db: Session, tenant_id: str, client_code: str, fee_code: str, quantity: float, *, dedupe_key: str,
            ref_type: str = "", ref_id: str = "", ref_no: str = "", on: Optional[date] = None, note: str = "",
            unit_price_minor: Optional[int] = None, actor_id: str = "") -> Optional[FeeEntry]:
-    """Post a fee and deduct it from the client's prepaid balance (idempotent per dedupe_key)."""
+    """Post a fee and deduct it from the client's prepaid balance (idempotent per dedupe_key).
+    0.10 / K14: the WMS never bills — outside own stock (mode stock + WMS_ALLOW_STOCK) this returns None and posts
+    nothing, whatever price list exists (also a default one). The dedupe keys stay the keys of the billing units HR
+    gets later (3.2), so nothing is lost by not posting here."""
+    if not main.own_stock_enabled(db, tenant_id):
+        return None
     if not client_code or quantity <= 0:
         return None
     if db.scalar(select(FeeEntry.id).where(FeeEntry.tenant_id == tenant_id, FeeEntry.dedupe_key == dedupe_key)):
@@ -321,6 +327,8 @@ def charge(db: Session, tenant_id: str, client_code: str, fee_code: str, quantit
 
 
 def balance_ok(db: Session, tenant_id: str, client_code: str) -> tuple[bool, str]:
+    if not main.own_stock_enabled(db, tenant_id):  # 0.10: no seller balance, no freeze outside own stock — always passes
+        return True, ""
     client = get_client(db, tenant_id, client_code, required=False)
     if client is None:
         return True, ""

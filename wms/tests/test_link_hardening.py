@@ -317,7 +317,9 @@ def test_base_url_is_parsed_not_prefix_matched(url, local_ok, ok):
 
 def test_deactivated_warehouse_refuses_open_api_keys_and_erp_tasks():
     s = slug("stop")
-    put(s, warehouse_code="LHS")
+    # 0.10: seller API keys exist only where own stock is on (mode stock + WMS_ALLOW_STOCK, set for the suite in
+    # conftest.py); in a hub warehouse /openapi/v1 refuses every key anyway (test_own_stock_off.py)
+    put(s, warehouse_code="LHS", wms_mode="stock")
     t = tenant(s)
     add_user(t.id, "boss")
     admin = token_for(s, "boss")
@@ -343,7 +345,7 @@ def test_deactivated_warehouse_refuses_open_api_keys_and_erp_tasks():
     with main.SessionLocal() as db:
         refs = set(db.scalars(select(main.WorkTask.external_ref).where(main.WorkTask.tenant_id == t.id)).all())
     assert refs == {f"T-{RUN}-1"}
-    put(s, warehouse_code="LHS", active=True)
+    put(s, warehouse_code="LHS", active=True, wms_mode="stock")
     assert client.get("/openapi/v1/ping", headers=api).status_code == 200
     assert task(f"T-{RUN}-2").status_code == 201
 

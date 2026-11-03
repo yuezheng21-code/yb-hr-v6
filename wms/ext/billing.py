@@ -50,6 +50,7 @@ class ManualFeeIn(BaseModel):
 
 @router.post("/fees/manual", status_code=201)
 def manual_fee(body: ManualFeeIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    main.require_own_stock(db, user.tenant_id)  # 0.10: the WMS never bills outside own stock — a clear 409, not "exists"
     if body.fee_code not in FEE_CODES:
         bad(422, "Unknown fee code")
     get_client(db, user.tenant_id, body.client_code)
@@ -97,7 +98,11 @@ def _tier_price(item, age_days: int) -> int:
 
 def accrue_storage(db: Session, tenant_id: str, day: date) -> dict:
     """Charge one day of storage per client: Σ lot volume (m³) × price of the lot's age tier.
-    Idempotent per client/day/tier; SKUs without dimensions are reported, not guessed."""
+    Idempotent per client/day/tier; SKUs without dimensions are reported, not guessed.
+    0.10: outside own stock (mode stock + WMS_ALLOW_STOCK) nothing — no storage fee, no missing-dimension exception for
+    the seller."""
+    if not main.own_stock_enabled(db, tenant_id):
+        return {"day": day.isoformat(), "entries": 0, "clients_missing_dimensions": [], "skipped": "own_stock_off"}
     totals: dict[tuple[str, int], float] = {}
     missing: dict[str, set[str]] = {}
     lots = db.execute(select(InventoryLot, SKU).join(SKU, SKU.id == InventoryLot.sku_id).where(

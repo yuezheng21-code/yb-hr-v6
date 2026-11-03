@@ -105,6 +105,8 @@ def sso_login(t: str, db: Session = Depends(db_session)):
         bad(403, "No access to this warehouse")
     if role == "client" and not claims.get("client_code"):
         bad(403, "Client access needs a client code")
+    if role == "client" and not main.own_stock_enabled(db, tenant):  # 0.10: no seller sign-on outside own stock
+        bad(403, main.CLIENT_ROLE_OFF)
     hr_id = str(claims["sub"])[:40]
     emp = str(claims.get("employee_no") or "").strip()[:80]
     roster = hrsync.roster_state(db, tenant)

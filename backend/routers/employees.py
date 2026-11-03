@@ -96,20 +96,77 @@ _EXPORT_FIELDS_BY_ROLE = {
 }
 
 
+# ── employee numbers (实施总计划 0.11) ─────────────────────────────────────────
+# Drawn from a counter per series (models/employee.NumberCounter), one series per prefix YB-{year}-, the year of the
+# business day (Europe/Berlin: a record filed at 00:30 on 1 January belongs to the new year). The format stays
+# YB-YYYY-NNN (at least three digits) until the new format of plan item 2.9.
+EMP_NO_ATTEMPTS = 3        # a unique violation (counter started twice at once, number taken outside the counter): retry
+EMP_NO_MAX_SKIPS = 1000    # numbers already taken above the counter (e.g. imported records) are skipped, not reissued
+
+
+def _emp_no_series(day: Optional[date] = None) -> str:
+    from backend.services.access import business_date
+    return f"YB-{(day or business_date()).year}-"
+
+
+def _highest_in_series(db: Session, prefix: str) -> int:
+    """The highest number in use in the series, compared as a number (YB-2026-1000 > YB-2026-999)."""
+    best = 0
+    for no in db.scalars(select(Employee.emp_no).where(Employee.emp_no.like(f"{prefix}%"))).all():
+        tail = (no or "")[len(prefix):]
+        if tail.isdigit():
+            best = max(best, int(tail))
+    return best
+
+
+def _draw_number(db: Session, prefix: str) -> int:
+    """The next value of the series' counter. UPDATE … SET value = value + 1 is atomic and holds the counter row until
+    the transaction ends (PostgreSQL row lock; SQLite has a single writer), so two people filed at once never draw the
+    same value. The series' first draw creates the counter at the highest number already in use + 1 (in a savepoint:
+    when two start it at once, one insert fails on the primary key and draws from the other's row)."""
+    from sqlalchemy import update
+    from sqlalchemy.exc import IntegrityError
+    from backend.models.employee import NumberCounter
+    for _ in range(EMP_NO_ATTEMPTS):
+        bumped = db.execute(update(NumberCounter).where(NumberCounter.name == prefix)
+                            .values(value=NumberCounter.value + 1)
+                            .execution_options(synchronize_session=False)).rowcount
+        if not bumped:
+            try:
+                with db.begin_nested():
+                    db.add(NumberCounter(name=prefix, value=_highest_in_series(db, prefix) + 1))
+            except IntegrityError:
+                continue
+        return int(db.scalar(select(NumberCounter.value).where(NumberCounter.name == prefix)))
+    raise HTTPException(503, "工号发号器正忙，请稍后重试")
+
+
 def _next_emp_no(db: Session) -> str:
-    year = datetime.utcnow().year
-    prefix = f"YB-{year}-"
-    max_no = db.scalar(
-        select(func.max(Employee.emp_no)).where(Employee.emp_no.like(f"{prefix}%"))
-    )
-    if max_no:
+    """A free employee number of today's series (see EMP_NO_ATTEMPTS / EMP_NO_MAX_SKIPS)."""
+    prefix = _emp_no_series()
+    for _ in range(EMP_NO_MAX_SKIPS):
+        candidate = f"{prefix}{_draw_number(db, prefix):03d}"
+        if db.scalar(select(Employee.id).where(Employee.emp_no == candidate)) is None:
+            return candidate
+    raise HTTPException(503, "工号发号器跳过了太多已占用的号码，请联系管理员检查工号数据")
+
+
+def _add_with_emp_no(db: Session, make) -> Employee:
+    """Insert the record built by ``make(emp_no)`` under a freshly drawn number; a unique violation on the number
+    (taken in the meantime outside the counter) draws again, at most EMP_NO_ATTEMPTS times."""
+    from sqlalchemy.exc import IntegrityError
+    for attempt in range(EMP_NO_ATTEMPTS):
+        emp = make(_next_emp_no(db))
         try:
-            seq = int(max_no.split("-")[-1]) + 1
-        except (ValueError, IndexError):
-            seq = 1
-    else:
-        seq = 1
-    return f"{prefix}{seq:03d}"
+            with db.begin_nested():
+                db.add(emp)
+                db.flush()
+            return emp
+        except IntegrityError:
+            taken = db.scalar(select(Employee.id).where(Employee.emp_no == emp.emp_no)) is not None
+            if not taken or attempt == EMP_NO_ATTEMPTS - 1:
+                raise HTTPException(409, "员工档案保存失败（编号或账号冲突），请重试") from None
+    raise HTTPException(409, "员工档案保存失败，请重试")
 
 
 def _create_employee_account(
@@ -274,11 +331,8 @@ def create_employee(
         if body.hourly_rate < floor:
             raise HTTPException(400, f"时薪 €{body.hourly_rate:.2f} 低于适用的最低工资 €{floor:.2f}/h（MiLoG）")
 
-    emp_no = _next_emp_no(db)
     emp_data = body.model_dump(exclude={"account_username", "account_password"})
-    emp = Employee(**emp_data, emp_no=emp_no)
-    db.add(emp)
-    db.flush()
+    emp = _add_with_emp_no(db, lambda emp_no: Employee(**emp_data, emp_no=emp_no))
     _create_employee_account(
         db,
         emp,

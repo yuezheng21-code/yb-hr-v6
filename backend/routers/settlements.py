@@ -28,6 +28,7 @@ from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import export_service
 from backend.services import settings_store
 from backend.services.access import business_date, require_global_roles, require_roles, warehouse_scope_query
+from backend.services import pay_gate
 from backend.services.verification_cases import (
     fully_confirmed_container_record_ids,
     timesheet_tripartite_verified_condition,
@@ -204,46 +205,54 @@ def generate_employee_settlements(
             db.delete(es)
         db.flush()
 
-    ts_rows = db.execute(
-        select(
-            Timesheet.employee_id,
-            Timesheet.emp_no,
-            Timesheet.emp_name,
-            Timesheet.warehouse_code,
-            Timesheet.biz_line,
-            Timesheet.settlement_type,
-            func.count(Timesheet.id).label("ts_count"),
-            func.sum(Timesheet.hours).label("total_hours"),
-            func.sum(Timesheet.pieces).label("total_pieces"),
-            func.sum(Timesheet.amount_hourly + Timesheet.amount_piece + Timesheet.amount_kpi).label("base_pay"),
-            func.sum(Timesheet.amount_bonus).label("bonus_pay"),
-            func.sum(Timesheet.amount_deduction).label("deduction"),
-            func.sum(Timesheet.amount_total).label("gross_pay"),
-        )
-        .where(
-            Timesheet.approval_status == "booked",
-            timesheet_tripartite_verified_condition(),
+    # Pay side (0.1): worker + employer confirmation, never the client's (services/pay_gate). One settlement per
+    # employee × employer company of the work date (contract_coverage.employer_on) × warehouse × business line ×
+    # settlement type — never per emp_no / name: a rename mid-month used to split the month into two groups that then
+    # overwrote each other in one row (B:0.9 / H13). The lookup below uses exactly these dimensions.
+    from backend.services.contract_coverage import Employers
+    ts_list = db.scalars(
+        select(Timesheet).where(
+            pay_gate.pay_verified_condition(),
             Timesheet.work_date >= date_from,
             Timesheet.work_date < date_to,
-            Timesheet.source_type == "own",
-        )
-        .group_by(
-            Timesheet.employee_id, Timesheet.emp_no, Timesheet.emp_name,
-            Timesheet.warehouse_code, Timesheet.biz_line, Timesheet.settlement_type,
-        )
-    ).mappings().all()
+        ).order_by(Timesheet.employee_id, Timesheet.work_date, Timesheet.id)
+    ).all()
+    employer = Employers(db, {t.employee_id for t in ts_list})
+    groups: dict[tuple, dict] = {}
+    for t in ts_list:
+        key = (t.employee_id, employer(t.employee_id, t.work_date), t.warehouse_code, t.biz_line, t.settlement_type)
+        g = groups.setdefault(key, {"ts_count": 0, "total_hours": 0.0, "total_pieces": 0, "base_pay": 0.0,
+                                    "bonus_pay": 0.0, "deduction": 0.0, "gross_pay": 0.0})
+        g["ts_count"] += 1
+        g["total_hours"] += float(t.hours or 0)
+        g["total_pieces"] += int(t.pieces or 0)
+        g["base_pay"] += float(t.amount_hourly or 0) + float(t.amount_piece or 0) + float(t.amount_kpi or 0)
+        g["bonus_pay"] += float(t.amount_bonus or 0)
+        g["deduction"] += float(t.amount_deduction or 0)
+        g["gross_pay"] += float(t.amount_total or 0)
+        g["emp_no"], g["emp_name"] = t.emp_no, t.emp_name   # fallback when the employee record is gone
+    ts_rows = [{"employee_id": k[0], "entity_id": k[1], "warehouse_code": k[2], "biz_line": k[3],
+                "settlement_type": k[4], **g} for k, g in groups.items()]
 
     created = 0
+    claimed: set[int] = set()
     for row in ts_rows:
-        existing = db.scalar(
-            select(EmployeeSettlement).where(
-                EmployeeSettlement.period == period,
-                EmployeeSettlement.employee_id == row["employee_id"],
-                _col_eq(EmployeeSettlement.warehouse_code, row["warehouse_code"]),
-                _col_eq(EmployeeSettlement.biz_line, row["biz_line"]),
-                _col_eq(EmployeeSettlement.settlement_type, row["settlement_type"]),
-            )
+        dims = (
+            EmployeeSettlement.period == period,
+            EmployeeSettlement.employee_id == row["employee_id"],
+            _col_eq(EmployeeSettlement.warehouse_code, row["warehouse_code"]),
+            _col_eq(EmployeeSettlement.biz_line, row["biz_line"]),
+            _col_eq(EmployeeSettlement.settlement_type, row["settlement_type"]),
         )
+        existing = db.scalar(select(EmployeeSettlement).where(
+            *dims, _col_eq(EmployeeSettlement.entity_id, row["entity_id"])).order_by(EmployeeSettlement.id).limit(1))
+        if existing is None and row["entity_id"] is not None:
+            # a settlement from before settlements per employer (no company recorded) is this employer's
+            existing = next((x for x in db.scalars(select(EmployeeSettlement).where(
+                *dims, EmployeeSettlement.entity_id.is_(None)).order_by(EmployeeSettlement.id)).all()
+                if x.id not in claimed), None)
+        if existing is not None:
+            claimed.add(existing.id)
         if existing and existing.status != "draft":
             continue
 
@@ -254,6 +263,9 @@ def generate_employee_settlements(
         costs = _compute_costs(gross)
 
         if existing:
+            existing.entity_id = row["entity_id"]
+            existing.emp_no = emp.emp_no if emp else row["emp_no"]
+            existing.emp_name = emp.name if emp else row["emp_name"]
             existing.timesheet_count = int(row["ts_count"] or 0)
             existing.total_hours = round(float(row["total_hours"] or 0), 2)
             existing.total_pieces = int(row["total_pieces"] or 0)
@@ -269,8 +281,9 @@ def generate_employee_settlements(
                 settle_no=_next_es_no(db),
                 period=period,
                 employee_id=row["employee_id"],
-                emp_no=row["emp_no"],
-                emp_name=row["emp_name"],
+                entity_id=row["entity_id"],
+                emp_no=emp.emp_no if emp else row["emp_no"],
+                emp_name=emp.name if emp else row["emp_name"],
                 grade=grade,
                 biz_line=row["biz_line"],
                 warehouse_code=row["warehouse_code"],
@@ -286,6 +299,8 @@ def generate_employee_settlements(
                 **costs,
             )
             db.add(es)
+            db.flush()
+            claimed.add(es.id)   # never taken over as a legacy row by another employer's group of this run
             created += 1
 
     db.commit()

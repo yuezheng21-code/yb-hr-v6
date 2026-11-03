@@ -3,7 +3,7 @@ as PDF / Markdown, send it to the customer from a department mailbox with one cl
 the customer), and the overview of all warehouses for a month with the 'sent' flag."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 from urllib.parse import quote
 
@@ -177,7 +177,7 @@ def _cover_letter(r: dict, note: Optional[str]) -> str:
     for v in r["verdict"]:
         if v["kpi"] in ("on_time_rate", "error_rate", "volume") or (v["kpi"].startswith("wms_") and v["actual"] is not None):
             lines.append(f"- {v['label_de']}: {v['text']}")
-    lines += ["", "Einwände bitte innerhalb von 10 Tagen nach Zugang; danach gilt der Nachweis als anerkannt.", ""]
+    lines += ["", S.deemed_text_de(r) + ".", ""]
     if note and note.strip():
         lines += [note.strip(), ""]
     lines += ["Mit freundlichen Grüßen", "", "——", f"SLA 月报 {r['period']} · {r['warehouse']['code']} {r['warehouse']['name']}，详见附件 PDF。"]
@@ -205,7 +205,175 @@ def send_report(body: SendReportIn, user: User = Depends(get_current_user), db: 
                                               attachments=[f"file:{blob.id}"], related_type="customer", related_id=r["customer"]["id"],
                                               related_label=r["customer"]["name"]), user, db)
     row["file_id"] = blob.id
+    if row.get("status") == "sent":
+        row["delivery_proofs"] = _record_sent_report(db, user, r, to, row.get("id"), blob.id)
     return row
+
+
+def _record_sent_report(db: Session, user: User, r: dict, to: list[str], mail_id: Optional[int], file_id: int) -> list[int]:
+    """0.8: a report mailed from here is the month's delivery proof — record its sending date per contract (the billing
+    gate counts the contract's Werktage from the day after). Returns the new proof ids."""
+    from backend.models.domain import DeliveryProof
+    from backend.services.delivery_proofs import contract_werktage, contracts_of_report
+    ids = []
+    for contract in contracts_of_report(db, r):
+        proof = DeliveryProof(customer_contract_id=contract.id, customer_id=contract.customer_id,
+                              work_package_id=(r.get("package") or {}).get("id"), warehouse_code=r["warehouse"]["code"],
+                              period_from=date.fromisoformat(r["date_from"]), period_to=date.fromisoformat(r["date_to"]),
+                              kind="sla_report", document_ref=f"{S.mail_subject(r)} · file {file_id}"[:200],
+                              recipient=", ".join(to)[:200], sent_on=business_date(),
+                              deemed_werktage=contract_werktage(contract), status="sent", source="sla_mail",
+                              outbound_mail_id=mail_id, recorded_by_user_id=user.id)
+        db.add(proof)
+        db.flush()
+        ids.append(proof.id)
+    if ids:
+        db.commit()
+    return ids
+
+
+# ── 交付证明（0.8 计费闸门过渡规则）：财务手工登记发送日期、甲方认可、甲方异议；4.2 ClientStatement 之后由确认单取代 ──
+class DeliveryProofIn(BaseModel):
+    customer_contract_id: int
+    work_package_id: Optional[int] = None
+    warehouse_code: Optional[str] = Field(None, max_length=10)
+    period_from: date
+    period_to: date
+    kind: str = Field("leistungsnachweis", pattern="^(sla_report|leistungsnachweis|abnahmeprotokoll|service_proof)$")
+    document_ref: Optional[str] = Field(None, max_length=200)
+    recipient: Optional[str] = Field(None, max_length=200)
+    sent_on: date
+    received_on: Optional[date] = None
+    notes: Optional[str] = Field(None, max_length=2000)
+
+
+class ProofDecisionIn(BaseModel):
+    decision: str = Field(..., pattern="^(accept|object|withdraw)$")
+    on: Optional[date] = None
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+class ContractWerktageIn(BaseModel):
+    deemed_acceptance_werktage: int = Field(..., ge=1, le=30)
+
+
+def _bill_role(user: User) -> None:
+    if user.role not in BILL_ROLES or getattr(user, "bound_supplier_id", None):
+        raise HTTPException(403, "只有财务或管理员可以登记交付证明和视为认可期限")
+
+
+@router.get("/delivery-proofs")
+def list_delivery_proofs(date_from: Optional[date] = None, date_to: Optional[date] = None, customer_id: Optional[int] = None,
+                         user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The delivery proofs of a period with their state (等待 / 视为认可 / 已认可 / 有异议) and the Werk / Dienst contracts
+    they can be recorded for (with the contract's Werktage)."""
+    _allowed(user)
+    from backend.models.domain import CustomerContract, DeliveryProof
+    from backend.models.finance import Customer
+    from backend.services.delivery_proofs import contract_werktage, proof_dict
+    today = business_date()
+    first = date_from or (today.replace(day=1) - timedelta(days=1)).replace(day=1)   # default: last month + this month
+    last = date_to or today
+    stmt = select(DeliveryProof).where(DeliveryProof.period_from <= last, DeliveryProof.period_to >= first)
+    if customer_id:
+        stmt = stmt.where(DeliveryProof.customer_id == customer_id)
+    visible = site_warehouse_codes(db, user)
+    proofs = [p for p in db.scalars(stmt.order_by(DeliveryProof.sent_on.desc(), DeliveryProof.id.desc())).all()
+              if visible is None or p.warehouse_code is None or p.warehouse_code in visible]
+    contracts = db.scalars(select(CustomerContract).where(CustomerContract.status.in_(["draft", "active", "expired"]))
+                           .order_by(CustomerContract.contract_no)).all()
+    names = {c.id: c.name for c in db.scalars(select(Customer)).all()}
+    return {"date_from": first, "date_to": last, "items": [proof_dict(db, p, today) for p in proofs],
+            "contracts": [{"id": c.id, "contract_no": c.contract_no, "title": c.title, "customer_id": c.customer_id,
+                           "customer_name": names.get(c.customer_id), "delivery_model": c.delivery_model,
+                           "deemed_acceptance_werktage": contract_werktage(c)} for c in contracts],
+            "can_record": user.role in BILL_ROLES and not getattr(user, "bound_supplier_id", None)}
+
+
+@router.post("/delivery-proofs", status_code=201)
+def record_delivery_proof(body: DeliveryProofIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """财务手工登记：交付证明 / SLA 月报 / 验收记录 / 服务证明哪天发给了甲方（指定签认人哪天收到）。"""
+    _bill_role(user)
+    from backend.models.audit_log import AuditLog
+    from backend.models.domain import CustomerContract, DeliveryProof, WorkPackage
+    from backend.services.delivery_proofs import contract_werktage, proof_dict
+    contract = db.get(CustomerContract, body.customer_contract_id)
+    if contract is None:
+        raise HTTPException(404, "合同不存在")
+    if body.period_to < body.period_from:
+        raise HTTPException(422, "期间结束早于开始")
+    if body.received_on and body.received_on < body.sent_on:
+        raise HTTPException(422, "收到日期不能早于发送日期")
+    if body.sent_on > business_date():
+        raise HTTPException(422, "发送日期不能是将来的日期")
+    code = (body.warehouse_code or "").strip().upper() or None
+    if body.work_package_id:
+        package = db.get(WorkPackage, body.work_package_id)
+        if package is None or package.customer_contract_id != contract.id:
+            raise HTTPException(422, "工作包不属于这份合同")
+        code = code or package.warehouse_code
+    proof = DeliveryProof(customer_contract_id=contract.id, customer_id=contract.customer_id, work_package_id=body.work_package_id,
+                          warehouse_code=code, period_from=body.period_from, period_to=body.period_to, kind=body.kind,
+                          document_ref=body.document_ref, recipient=body.recipient, sent_on=body.sent_on,
+                          received_on=body.received_on, deemed_werktage=contract_werktage(contract), status="sent",
+                          source="manual", notes=body.notes, recorded_by_user_id=user.id)
+    db.add(proof)
+    db.flush()
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="delivery_proof.record",
+                    target_table="delivery_proofs", target_id=str(proof.id),
+                    detail=f"contract={contract.contract_no} {body.period_from}..{body.period_to} sent={body.sent_on} kind={body.kind}"[:1000]))
+    db.commit()
+    return proof_dict(db, proof, business_date())
+
+
+@router.post("/delivery-proofs/{proof_id}/decision")
+def decide_delivery_proof(proof_id: int, body: ProofDecisionIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """甲方认可（accept）、甲方异议（object，必须写明内容）、作废（withdraw，发错了或被更正版取代）。"""
+    _bill_role(user)
+    from backend.models.audit_log import AuditLog
+    from backend.models.domain import DeliveryProof
+    from backend.services.delivery_proofs import proof_dict
+    proof = db.get(DeliveryProof, proof_id)
+    if proof is None:
+        raise HTTPException(404, "交付证明不存在")
+    if proof.status == "withdrawn":
+        raise HTTPException(409, "已作废的交付证明不能再处理：请登记一条新的")
+    on = body.on or business_date()
+    if on < proof.sent_on:
+        raise HTTPException(422, "日期不能早于发送日期")
+    note = (body.note or "").strip() or None
+    if body.decision == "accept":
+        proof.status, proof.accepted_on = "accepted", on
+    elif body.decision == "object":
+        if not note:
+            raise HTTPException(422, "甲方异议请写明内容")
+        proof.status, proof.objected_on, proof.objection_note = "objected", on, note
+    else:
+        proof.status = "withdrawn"
+        proof.notes = ((proof.notes or "") + f"\n作废 {on}：{note or ''}").strip()[:2000]
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action=f"delivery_proof.{body.decision}",
+                    target_table="delivery_proofs", target_id=str(proof.id), detail=f"on={on} {note or ''}"[:1000]))
+    db.commit()
+    return proof_dict(db, proof, business_date())
+
+
+@router.put("/contracts/{contract_id}/deemed-werktage")
+def set_contract_werktage(contract_id: int, body: ContractWerktageIn, user: User = Depends(get_current_user),
+                          db: Session = Depends(get_db)):
+    """合同的「视为认可 Werktage」（K12，默认 5）：SLA 月报的期限句和计费闸门都读它；已登记的交付证明保留登记时的值。"""
+    _bill_role(user)
+    from backend.models.audit_log import AuditLog
+    from backend.models.domain import CustomerContract
+    contract = db.get(CustomerContract, contract_id)
+    if contract is None:
+        raise HTTPException(404, "合同不存在")
+    before = contract.deemed_acceptance_werktage
+    contract.deemed_acceptance_werktage = body.deemed_acceptance_werktage
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="contract.deemed_werktage",
+                    target_table="customer_contracts", target_id=str(contract.id),
+                    detail=f"{before} → {body.deemed_acceptance_werktage}"))
+    db.commit()
+    return {"id": contract.id, "contract_no": contract.contract_no, "deemed_acceptance_werktage": contract.deemed_acceptance_werktage}
 
 
 class ShortfallInvoiceIn(BaseModel):

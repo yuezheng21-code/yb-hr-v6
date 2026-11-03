@@ -72,10 +72,17 @@ def setup_module():
         db.add(WorkOrder(tenant_id=tenant.id, external_system_id=system.id, external_doc_no="DOC-77", task_type="pick",
                          work_task_id=STATE["wo"], status="released"))
         db.commit()
-    for name in ("admin", "w1", "w2", "w3", "cli"):
+    for name in ("admin", "w1", "w2", "w3"):
         r = client.post("/api/v1/auth/login", json={"tenant_slug": SLUG, "username": name, "password": PW})
         assert r.status_code == 200, r.text
         H[name] = {"Authorization": "Bearer " + r.json()["access_token"]}
+    # 0.10 (docs/实施总计划_打卡人员与WMS.md): this is a hub warehouse — the client (seller) role is off there: the
+    # password login is refused and a session issued earlier ends at its next request. (Before 0.10 the client signed in.)
+    r = client.post("/api/v1/auth/login", json={"tenant_slug": SLUG, "username": "cli", "password": PW})
+    assert r.status_code == 403 and "卖家账号已停用" in r.json()["detail"], r.text
+    with main.SessionLocal() as db:
+        cli = db.scalar(select(main.User).where(main.User.tenant_id == STATE["tenant_id"], main.User.username == "cli"))
+        H["cli"] = {"Authorization": "Bearer " + main.make_token(cli)}
 
 
 def teardown_module():
@@ -191,10 +198,8 @@ def test_pda_list_shows_hr_dispatch_to_the_named_people_only_pinned_on_top():
     # admins see everything, flagged, with the employee numbers HR named (never names); order unchanged
     admin = {t["external_ref"]: t for t in api("GET", "/api/v1/tasks")}
     assert admin["hr:J-2"]["hr_dispatched"] and admin["hr:J-2"]["hr_emp_nos"] == ["E-1", "E-2"] and not admin["hr:J-3"]["hr_dispatched"]
-    # a client sees its own tasks only, never HR's jobs or the flags
-    cli = api("GET", "/api/v1/tasks", "cli")
-    assert all(t["client_code"] == "OWN-H" for t in cli) and not any(t["external_ref"].startswith("hr:") for t in cli)
-    assert all("hr_dispatched" not in t for t in cli)
+    # a client sees nothing in a hub warehouse (0.10: the client role is off; before, it saw its own tasks without flags)
+    api("GET", "/api/v1/tasks", "cli", expect=401)
 
 
 def test_workers_get_the_team_size_never_the_co_workers_numbers():
@@ -261,8 +266,7 @@ def test_hr_changes_follow_and_closed_jobs_are_cancelled_or_kept():
         exc = db.scalars(select(WmsException).where(WmsException.tenant_id == STATE["tenant_id"], WmsException.category == "hr_job_closed",
                                                     WmsException.status == "open")).all()
     assert len(exc) == 1 and exc[0].message.startswith("HR 已关闭作业 J-2，WMS 任务已开工") and exc[0].client_code == ""
-    api("GET", "/api/v2/exceptions", "cli")  # (the client portal lists only its own exceptions)
-    assert not any(e["category"] == "hr_job_closed" for e in api("GET", "/api/v2/exceptions", "cli"))
+    api("GET", "/api/v2/exceptions", "cli", expect=401)  # 0.10: no client portal in a hub warehouse at all
     # the worker finishes it: the exception resolves itself on the next round
     move("w2", "hr:J-2", "completed")
     feed(snapshot([job("J-1", ["E-3"], title="卸柜 J-1（改）", due=DUE + timedelta(hours=2)), job("J-4", ["E-2"])]))

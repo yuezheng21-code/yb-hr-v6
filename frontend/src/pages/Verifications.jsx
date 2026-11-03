@@ -12,7 +12,7 @@ const localDate = () => {
 const firstOfMonth = () => `${localDate().slice(0, 7)}-01`;
 const CASE_LABEL = { pending: '待三方确认', disputed: '存在争议', awaiting_employer: '待公司复核', closed: '公司已处理' };
 const SIDE_LABEL = { worker: '工人', client: '甲方', employer: '雇主/公司' };
-const PARTY_LABEL = { pending: '待确认', confirmed: '已确认', disputed: '有异议', resolved: '已处理' };
+const PARTY_LABEL = { pending: '待确认', confirmed: '已确认', disputed: '有异议', resolved: '已处理', not_applicable: '不适用（承揽 / 服务）' };
 const KIND_LABEL = { time: '工时', piece: '计件' };
 const VALUE_LABEL = {
   source_no: '来源单号', source_system: '来源系统', source_event_id: '来源事件号', task_ref: '任务/订单',
@@ -145,7 +145,8 @@ export default function Verifications({ token, user }) {
   const awaitingCompany = guideItems.filter(x => x.status === 'awaiting_employer').length;
   const closedCount = guideItems.length - openItems.length;
   const waitWorker = openItems.filter(x => x.worker_status === 'pending' && x.status !== 'disputed').length;
-  const waitClient = openItems.filter(x => x.client_status === 'pending' && x.status !== 'disputed').length;
+  // 承揽 / 服务（0.8）：没有甲方一侧（not_applicable），甲方按单 / 按天确认数量，不逐人确认
+  const waitClient = openItems.filter(x => x.client_status === 'pending' && x.client_side !== false && x.status !== 'disputed').length;
   const pickStatus = s => () => setFilters(x => ({ ...x, status: x.status === s ? '' : s }));
   const steps = [
     { label: '生成清单', sub: guideItems.length ? `本期 ${guideItems.length} 条` : '本期还没有', state: guideItems.length ? 'done' : 'cur', onClick: canGenerate ? generate : undefined,
@@ -153,9 +154,9 @@ export default function Verifications({ token, user }) {
     { label: '待工人确认', sub: waitWorker ? `${waitWorker} 条` : '工人都已确认', n: waitWorker, state: waitWorker ? 'cur' : guideItems.length ? 'done' : 'todo', onClick: pickStatus('pending'),
       help: '工人在手机「我的工时」逐条点「确认我的记录」或「提出异议」（必须写原因）。这里可以点该行「查看 / 处理」看他确认了没有；没确认的提醒组长催一下。' },
     { label: '待甲方确认', sub: waitClient ? `${waitClient} 条` : '甲方都已确认', n: waitClient, state: waitClient ? 'cur' : guideItems.length ? 'done' : 'todo', onClick: pickStatus('pending'),
-      help: '甲方用客户账号登录本页，点「查看 / 处理」→ 填甲方可计费工时 / 验收数量 → 「确认我的记录」。有差异的让甲方在说明里写依据。' },
+      help: '只有派遣（AÜG）的记录要甲方逐人确认：甲方用客户账号登录本页，点「查看 / 处理」→ 填甲方可计费工时 / 验收数量 → 「确认我的记录」。承揽 / 服务的记录没有甲方这一步（显示「不适用」），甲方不看人名和工时，开票看「SLA 月报 › 交付证明」。' },
     { label: '待公司复核', sub: awaitingCompany ? `${awaitingCompany} 条` : '没有待复核', n: awaitingCompany, state: awaitingCompany ? 'cur' : guideItems.length ? 'done' : 'todo', onClick: pickStatus('awaiting_employer'),
-      help: '公司（人事 / 经理 / 财务）点该行「查看 / 处理」：工人和甲方都确认了就点「三方已确认，确认并结案」；一方不回复或有差异，按证据填应付 / 可计费工时后点「按证据人工处理」并写处理依据。' },
+      help: '公司（人事 / 经理 / 财务）点该行「查看 / 处理」：派遣的，工人和甲方都确认了就点「三方已确认，确认并结案」；承揽 / 服务的，工人没提异议就点「公司确认并结案」；一方不回复或有差异，按证据填应付 / 可计费工时后点「按证据人工处理」并写处理依据。' },
     { label: '已核验 / 争议', sub: `已核验 ${closedCount}${disputedCount ? ` · 争议 ${disputedCount}` : ''}`, n: disputedCount, state: disputedCount ? 'bad' : closedCount ? 'done' : 'todo', onClick: pickStatus(disputedCount ? 'disputed' : 'closed'),
       help: '争议的先处理：打开后看「Agent 差异提示」和各方说明，按证据人工处理并写依据。来源记录改过的，在已结案的单里点「创建新的核验版本」。结案的工时才进工资和甲方账单。' },
   ];
@@ -216,6 +217,8 @@ export default function Verifications({ token, user }) {
             <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 12 }}>
               <span>日期：{selected.work_date}</span><span>仓点：{selected.warehouse_code || '—'}</span>
               {user?.role !== 'client' && <span>工人：{selected.emp_name}（{selected.emp_no || '—'}）</span>}
+              {user?.role === 'client' && selected.emp_name && <span>派遣员工：{selected.emp_name}</span>}
+              {selected.client_side === false && <span className="tm">承揽 / 服务：没有甲方逐人确认</span>}
               <span>状态：<Status value={selected.status} /></span>
             </div>
             <div style={{ marginTop: 12, fontWeight: 650 }}>来源记录</div>
@@ -263,7 +266,9 @@ export default function Verifications({ token, user }) {
                   <button className="b bgn" onClick={() => submitParty('confirm')}>确认我的记录</button>
                   <button className="b bgr" onClick={() => submitParty('dispute')}>提出异议</button>
                 </> : <>
-                  <button className="b bgn" disabled={selected.worker_status !== 'confirmed' || selected.client_status !== 'confirmed'} onClick={() => submitEmployer('confirm')}>三方已确认，确认并结案</button>
+                  {selected.client_side === false
+                    ? <button className="b bgn" disabled={selected.worker_status === 'disputed'} onClick={() => submitEmployer('confirm')}>公司确认并结案</button>
+                    : <button className="b bgn" disabled={selected.worker_status !== 'confirmed' || selected.client_status !== 'confirmed'} onClick={() => submitEmployer('confirm')}>三方已确认，确认并结案</button>}
                   <button className="b bga" onClick={() => submitEmployer('resolve')}>按证据人工处理</button>
                 </>}
               </div>

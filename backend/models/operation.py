@@ -124,6 +124,9 @@ class OperatorAlias(Base):
     system: Mapped[str] = mapped_column(String(20), nullable=False)  # mabang/lingxing/eccang/generic/*
     alias: Mapped[str] = mapped_column(String(100), nullable=False)
     employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    # last work day the alias stands for this person (None = open): set to the last day of the employment when it ends
+    # (services/terminations.end_employment, 实施总计划 0.5)
+    valid_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
 
 

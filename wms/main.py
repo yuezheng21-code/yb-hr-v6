@@ -112,6 +112,53 @@ def tenant_inactive(tenant: Optional["Tenant"]) -> bool:
     return tenant is not None and tenant.active is False
 
 
+# ── 模式与自营开关（docs/实施总计划_打卡人员与WMS.md 0.10 / K14）─────────────────
+# The WMS never bills: billing lives in HR only. Everything that faces sellers or keeps our own stock — fees and
+# balances, storage accrual, carrier labels, shop platforms, seller webhooks, the client (seller) role, demo data, the
+# stock leg of /api/v1/scans — runs only when own_stock_enabled(): mode 'stock' AND the deployment switch
+# WMS_ALLOW_STOCK=1 (tests and demos; never set in production, Q13). tenant_mode(): an explicit wms_mode wins; an empty
+# one (set up by hand before modes existed) takes the wms_mode of the HR snapshot (HR sends it since 0.10); without one
+# (never paired, or an older HR) it counts as 'stock' only with WMS_ALLOW_STOCK, else 'hub' — so in production nothing
+# bills, whatever is stored (billing may be too low or blocked, never too high). ext/hrsync.apply_hr_jobs keeps its
+# literal check.
+WMS_MODES = ("labour", "hub", "stock")
+OWN_STOCK_OFF = "本仓是甲方仓作业模式：这项功能以仓库方为准（WMS 不计费、不面对卖家、不出面单）"
+CLIENT_ROLE_OFF = "本仓是甲方仓作业模式：卖家账号已停用，请联系仓库方"
+
+
+def allow_stock() -> bool:
+    """Deployment switch for own-stock (自营仓) behaviour; read on every call so a test can switch it."""
+    return os.getenv("WMS_ALLOW_STOCK", "").strip() == "1"
+
+
+def tenant_mode(db: Session, tenant: Optional["Tenant"]) -> str:
+    """labour / hub / stock — the mode this warehouse runs in (see the block comment above)."""
+    mode = ((tenant.wms_mode if tenant is not None else "") or "").strip().lower()
+    if mode in WMS_MODES:
+        return mode
+    if tenant is not None:
+        from ext import hrsync  # late import: ext.hrsync imports main
+        mode = str(hrsync.snapshot_payload(hrsync.current_snapshot(db, tenant.id)).get("wms_mode") or "").strip().lower()
+        if mode in WMS_MODES:
+            return mode
+    return "stock" if allow_stock() else "hub"
+
+
+def own_stock_enabled(db: Session, tenant: Any) -> bool:
+    """Mode 'stock' AND WMS_ALLOW_STOCK=1. tenant: a Tenant or a tenant id. Off → no fees, no seller-facing functions."""
+    if not allow_stock():
+        return False
+    if isinstance(tenant, str):
+        tenant = db.get(Tenant, tenant)
+    return tenant_mode(db, tenant) == "stock"
+
+
+def require_own_stock(db: Session, tenant: Any) -> None:
+    """409 for an own-stock-only endpoint (demo data, label purchase, seller functions) when the switch is off."""
+    if not own_stock_enabled(db, tenant):
+        raise HTTPException(409, OWN_STOCK_OFF)
+
+
 class User(Base):
     __tablename__ = "wms_users"
     __table_args__ = (UniqueConstraint("tenant_id", "username", name="uq_wms_tenant_username"),)
@@ -1021,8 +1068,11 @@ def current_user(authorization: str | None = Header(default=None), db: Session =
         raise HTTPException(401, "Session is no longer valid")
     if session_ended(user, payload):  # issued before the roster took the account over, or before a switch-off
         raise HTTPException(401, SESSION_ENDED)
-    if tenant_inactive(db.get(Tenant, user.tenant_id)):  # 停用 ends open sessions at their next request, not after 10 h
+    tenant = db.get(Tenant, user.tenant_id)
+    if tenant_inactive(tenant):  # 停用 ends open sessions at their next request, not after 10 h
         raise HTTPException(401, TENANT_INACTIVE)
+    if user.role == "client" and not own_stock_enabled(db, tenant):  # 0.10: seller sessions end at their next request
+        raise HTTPException(401, CLIENT_ROLE_OFF)
     return user
 
 
@@ -1388,6 +1438,8 @@ def login(body: Inbound, db: Session = Depends(db_session)):
         raise HTTPException(403, ROSTER_LOGIN_REFUSED)
     if tenant_inactive(tenant):  # told only to someone with a valid password; nothing about other warehouses
         raise HTTPException(403, TENANT_INACTIVE + "：请联系 HR 或仓库主管")
+    if user.role == "client" and not own_stock_enabled(db, tenant):  # 0.10: no seller sign-in outside own stock
+        raise HTTPException(403, CLIENT_ROLE_OFF)
     return {"access_token": make_token(user), "token_type": "bearer", "user": {"username": user.username, "display_name": user.display_name, "role": user.role, "tenant": db.get(Tenant, user.tenant_id).name}}
 
 
@@ -1395,8 +1447,10 @@ def login(body: Inbound, db: Session = Depends(db_session)):
 def me(user: User = Depends(current_user), db: Session = Depends(db_session)):
     # tenant_slug: a shared deployment's console asks /api/v1/instance?slug=<this> for its own HR links
     tenant = db.get(Tenant, user.tenant_id)
+    # wms_mode / own_stock (0.10): the console and the PDA hide fees, labels, platforms and seller pages when own_stock is off
     return {"id": user.id, "username": user.username, "display_name": user.display_name, "role": user.role, "employee_no": user.employee_no,
-            "client_code": user.client_code, "tenant": tenant.name, "tenant_slug": tenant.slug}
+            "client_code": user.client_code, "tenant": tenant.name, "tenant_slug": tenant.slug,
+            "wms_mode": tenant_mode(db, tenant), "own_stock": own_stock_enabled(db, tenant)}
 
 
 @app.get("/api/v1/dashboard")
@@ -1554,6 +1608,16 @@ def task_dict(task: WorkTask) -> dict[str, Any]:
     return {"id": task.id, "external_ref": task.external_ref, "client_code": task.client_code,
             "kind": task.kind, "status": task.status, "priority": task.priority,
             "assigned_employee_no": task.assigned_employee_no, "payload": payload,
+            "due_at": task.due_at.isoformat() if task.due_at else None,
+            "created_at": task.created_at.isoformat(), "updated_at": task.updated_at.isoformat()}
+
+
+def client_task_dict(task: WorkTask) -> dict[str, Any]:
+    """A task as a client account sees it (0.7): assigned 是 / 否 only — never the employee number, the payload (delivery
+    model, work package, HR's people) or anything else about who works."""
+    return {"id": task.id, "external_ref": task.external_ref, "client_code": task.client_code, "kind": task.kind,
+            "status": task.status, "priority": task.priority, "assigned": bool(task.assigned_employee_no),
+            "assigned_label": "已指派" if task.assigned_employee_no else "未指派",
             "due_at": task.due_at.isoformat() if task.due_at else None,
             "created_at": task.created_at.isoformat(), "updated_at": task.updated_at.isoformat()}
 
@@ -2045,8 +2109,8 @@ def list_tasks(status_filter: str = Query(default="", alias="status"),
     if status_filter:
         statement = statement.where(WorkTask.status == status_filter)
     rows = db.scalars(statement.order_by(WorkTask.priority.asc(), WorkTask.created_at.asc()).limit(500)).all()
-    if user.role == "client":
-        return [task_dict(row) for row in rows]
+    if user.role == "client":  # 0.7 / K17, every mode: only whether someone is assigned — no employee number, no payload
+        return [client_task_dict(row) for row in rows]
     # 4.4 HR 派工 on the PDA: a task HR dispatched to named people is shown to them only, pinned on top (hr_dispatched)
     from ext.hrsync import dispatch_view
     return dispatch_view(db, user, rows)
@@ -2163,10 +2227,15 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
     event_action = "count" if body.action == "count_adjust" else body.action
     event_quantity = count_value if body.action == "count_adjust" and count_value is not None else body.quantity
     delta = body.quantity if body.action in {"receipt", "return"} else -body.quantity if body.action == "ship" else 0
+    # 0.10: outside own stock (mode stock + WMS_ALLOW_STOCK) a scan only records — the Operation and the outbox row for
+    # HR; no lot, no SKU.on_hand, no SKU location changes (the warehouse's own system holds the stock)
+    record_only = not own_stock_enabled(db, user.tenant_id)
+    if record_only:
+        delta = 0
     tracked_lots = bool(sku and db.scalar(select(InventoryLot.id).where(
         InventoryLot.tenant_id == user.tenant_id, InventoryLot.sku_id == sku.id).limit(1)))
     movement_location = body.location.strip()
-    if sku and body.action in {"receipt", "return"}:
+    if sku and body.action in {"receipt", "return"} and not record_only:
         default_code = "RCV-01" if body.action == "receipt" else "RET-01"
         if not movement_location:
             movement_location = default_code if db.scalar(select(WarehouseLocation.id).where(
@@ -2185,7 +2254,7 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
                     lot_code=lot_code, quantity=body.quantity))
             tracked_lots = True
             movement_location = target_loc.code
-    if sku and body.action in {"putaway", "transfer"} and tracked_lots:
+    if sku and body.action in {"putaway", "transfer"} and tracked_lots and not record_only:
         source_loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
             WarehouseLocation.code == body.from_location.strip(), WarehouseLocation.active.is_(True))) if body.from_location.strip() else None
         target_loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
@@ -2224,7 +2293,7 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
             if remaining == 0:
                 break
         movement_location = target_loc.code
-    if sku and body.action == "ship" and tracked_lots:
+    if sku and body.action == "ship" and tracked_lots and not record_only:
         pick_locations = db.scalars(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
             WarehouseLocation.zone_type == "pick", WarehouseLocation.active.is_(True))).all()
         pick_ids = [x.id for x in pick_locations]
@@ -2257,7 +2326,7 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
                 reason=body.notes[:2000])
             db.add(flow_item)
     db.add(event)
-    location_change = sku and body.action in {"putaway", "transfer"} and body.location.strip()
+    location_change = sku and body.action in {"putaway", "transfer"} and body.location.strip() and not record_only
     if sku and (delta or location_change):
         values = {"on_hand": SKU.on_hand + delta, "updated_at": utcnow()}
         if location_change:
@@ -2280,7 +2349,7 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
         raise
     if sku:
         db.refresh(sku)
-    return {"id": event_id, "duplicate": False, "inventory_delta": delta,
+    return {"id": event_id, "duplicate": False, "inventory_delta": delta, "record_only": record_only,
             "on_hand": sku.on_hand if sku else None,
             "pending_variance": variance,
             "flow_pool_id": flow_item.id if flow_item else None,
@@ -2295,6 +2364,10 @@ def operations(limit: int = Query(100, ge=1, le=500), user: User = Depends(curre
     elif user.role == "worker":
         statement = statement.where(Operation.actor_id == user.id)
     rows = db.scalars(statement.order_by(Operation.occurred_at.desc()).limit(limit)).all()
+    if user.role == "client":  # 0.7 / K17, every mode: who scanned is never shown to a client (no employee_no)
+        return [{"id": r.id, "event_id": r.external_ref, "action": r.action, "sku": r.sku, "quantity": r.quantity,
+                 "error_qty": r.error_qty, "doc_ref": r.doc_ref, "client_code": r.client_code, "location": r.location,
+                 "occurred_at": r.occurred_at.isoformat()} for r in rows]
     return [{"id": r.id, "event_id": r.external_ref, "employee_no": r.employee_no, "action": r.action, "sku": r.sku, "quantity": r.quantity, "error_qty": r.error_qty, "doc_ref": r.doc_ref, "client_code": r.client_code, "location": r.location, "notes": r.notes, "occurred_at": r.occurred_at.isoformat()} for r in rows]
 
 
@@ -3123,7 +3196,8 @@ def queue_channel_order_push(connector_id: str, order_id: str, user: User = Depe
 def list_shipments(user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     rows = db.scalars(select(ShipmentRecord).where(ShipmentRecord.tenant_id == user.tenant_id)
         .order_by(ShipmentRecord.created_at.desc()).limit(300)).all()
-    return [shipment_dict(x) for x in rows]
+    # 0.7 / C§5.5: the list never carries the label itself (end-customer data); a label is printed per shipment / parcel
+    return [{**{k: v for k, v in shipment_dict(x).items() if k != "label_content"}, "has_label": bool(x.label_content)} for x in rows]
 
 
 @app.post("/api/v1/oms/orders/{order_id}/shipments", status_code=201)
@@ -3140,11 +3214,13 @@ def create_shipment(order_id: str, body: ShipmentIn, user: User = Depends(requir
             raise HTTPException(409, "Shipment reference is already assigned to another order")
         return {**shipment_dict(duplicate), "duplicate": True}
     content = body.label_content
-    if not content and body.label_format == "zpl":
+    own_stock = own_stock_enabled(db, user.tenant_id)
+    if not content and body.label_format == "zpl" and own_stock:  # placeholder label: own stock only (0.10)
         content = f"^XA^PW800^LL400^FO40,40^A0N,38,38^FD{zpl_safe(order.external_ref, 38)}^FS^FO40,110^A0N,28,28^FD{zpl_safe(order.ship_to_name, 38)}^FS^FO40,160^A0N,24,24^FD{zpl_safe(order.ship_to_country)}^FS^FO40,230^BY3^BCN,90,Y,N,N^FD{zpl_safe(body.tracking_no or body.shipment_ref, 160)}^FS^XZ"
     row = ShipmentRecord(tenant_id=user.tenant_id, order_id=order.id, shipment_ref=body.shipment_ref,
         carrier=body.carrier.lower(), carrier_service=body.carrier_service, tracking_no=body.tracking_no,
-        label_format=body.label_format, label_content=content, state="label_ready")
+        label_format=body.label_format, label_content=content,
+        state="label_ready" if content or own_stock else "awaiting_label")  # 「待面单」 until the warehouse's label comes
     db.add(row)
     if body.tracking_no:
         order.tracking_no = body.tracking_no
@@ -3482,6 +3558,7 @@ def ship_oms_order(order_id: str, body: ShipOrderIn, user: User = Depends(requir
 @app.post("/api/v1/admin/demo-data")
 def seed_demo_data(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     """Idempotently add clearly named, removable WMS/OMS exercise data to this tenant."""
+    require_own_stock(db, user.tenant_id)  # 0.10: demo sellers, balances and stock only where own stock is on (409 else)
     tenant_id = user.tenant_id
     locations_data = [
         ("RCV-01", "收货暂存位", "receiving", 0), ("RES-A01", "储存区 A 01", "storage", 0),

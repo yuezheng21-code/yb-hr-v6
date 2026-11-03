@@ -140,22 +140,30 @@ def revoke(inst: WmsInstance, user_id: int) -> bool:
         return False
 
 
-def _revoke_at(instances: list[WmsInstance], user_id: int, wait: bool) -> None:
-    rows = [(i.id, i.base_url, i.tenant_slug, i.secret_cipher) for i in instances]
+def _revoke_at(instances: list[WmsInstance], user_id: int, wait: bool) -> list[str]:
+    """Revoke at these WMS. With wait: synchronously, returning the names of the WMS that did not confirm (unreachable
+    or refused); in the background: returns []."""
+    rows = [(i.id, i.base_url, i.tenant_slug, i.secret_cipher, i.name or i.tenant_slug or str(i.id)) for i in instances]
 
-    def run():
-        for iid, url, slug, cipher in rows:
-            revoke(WmsInstance(id=iid, base_url=url, tenant_slug=slug, secret_cipher=cipher, name="", active=True), user_id)
+    def run() -> list[str]:
+        failed = []
+        for iid, url, slug, cipher, label in rows:
+            if not revoke(WmsInstance(id=iid, base_url=url, tenant_slug=slug, secret_cipher=cipher, name="", active=True), user_id):
+                failed.append(label)
+        return failed
 
     if wait:
-        run()
-    elif rows:
+        return run()
+    if rows:
         threading.Thread(target=run, daemon=True).start()
+    return []
 
 
-def revoke_everywhere(db: Session, user_id: int, wait: bool = False) -> None:
-    """Deactivated in HR → deactivated in every WMS (in the background unless wait)."""
-    _revoke_at(db.scalars(select(WmsInstance).where(WmsInstance.active.is_(True))).all(), user_id, wait)
+def revoke_everywhere(db: Session, user_id: int, wait: bool = False) -> list[str]:
+    """Deactivated in HR → deactivated in every WMS (in the background unless wait). With wait the call is synchronous
+    and returns the WMS that did not confirm the revoke (the caller records a reminder; 实施总计划 2.8 replaces this with
+    an outbox that retries)."""
+    return _revoke_at(db.scalars(select(WmsInstance).where(WmsInstance.active.is_(True))).all(), user_id, wait)
 
 
 def revoke_lost(db: Session, user: User, wait: bool = False) -> None:

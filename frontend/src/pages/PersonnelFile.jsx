@@ -198,7 +198,9 @@ export default function PersonnelFile({ token, user }) {
       <div className="mz-grid mz-g4">
         <Stat label="当前合同" value={ac ? (CONTRACT[ac.contract_type] || ac.contract_type).split(' ')[0] : '无'} note={ac ? `${ac.start_date} → ${ac.end_date || '无固定期限'}` : '尚未签订生效合同'} warn={!ac && !left} />
         <Stat label="年假（今年）" value={`${ls.vacation_used} / ${ls.vacation_entitlement ?? '—'}`} note="已用 / 合同年假天数" />
-        <Stat label="病假（今年）" value={`${ls.sick_days} 天`} note="已批准的病假工作日" />
+        {ls.sick_days == null && ls.absence_days != null
+          ? <Stat label="缺勤（今年）" value={`${ls.absence_days} 天`} note="已登记的缺勤工作日（原因只有 HR 可见）" />
+          : <Stat label="病假（今年）" value={`${ls.sick_days} 天`} note="已批准的病假工作日" />}
         <Stat label="本月作业效率" value={d.performance_month?.efficiency != null ? `${d.performance_month.efficiency}%` : '—'} note={d.performance_month ? `综合 ${d.performance_month.score ?? '—'} · ${d.performance_month.grade}` : '本月暂无作业记录'} />
       </div>
 

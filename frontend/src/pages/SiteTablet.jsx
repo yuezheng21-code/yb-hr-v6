@@ -103,12 +103,24 @@ function ClockWall({ token, wh }) {
     return () => { alive = false; clearInterval(t); if (url) URL.revokeObjectURL(url); };
   }, [token, wh]);
 
-  const badge = async raw => {
+  // 0.13: an open shift of yesterday older than 10 h is not closed by the scan — the person picks one of two buttons
+  const [choose, setChoose] = useState(null);  // { badge, name, open_shift, choices, message, at }
+  useEffect(() => {
+    if (!choose) return undefined;
+    const t = setTimeout(() => setChoose(null), 60000);  // nobody answered: nothing recorded, scan again
+    return () => clearTimeout(t);
+  }, [choose]);
+
+  const badge = async (raw, choice) => {
     try {
-      const r = await api('/api/v1/clock/kiosk/badge', { method: 'POST', token, body: { warehouse_code: wh, badge: raw } });
+      const r = await api('/api/v1/clock/kiosk/badge', { method: 'POST', token, body: { warehouse_code: wh, badge: raw, ...(choice ? { choice } : {}) } });
       scanFeedback();
-      setLog(l => [{ ...r, ok: true, at: hhmm() }, ...l].slice(0, 12));
+      if (r.needs_choice) { setChoose({ ...r, badge: raw }); return; }
+      setChoose(null);
+      const note = r.missing_clock_out ? `；${r.missing_clock_out.work_date.slice(5)} ${r.missing_clock_out.clock_time} 那一班没有下班卡，已通知组长更正` : '';
+      setLog(l => [{ ...r, ok: true, note, at: hhmm() }, ...l].slice(0, 12));
     } catch (e) {
+      setChoose(null);
       setLog(l => [{ name: raw, error: e.message, at: hhmm() }, ...l].slice(0, 12));
       toast(e.message, 'err');
     }
@@ -123,12 +135,27 @@ function ClockWall({ token, wh }) {
       </section>
       <section className="st-side">
         <h2>没手机：扫工牌</h2>
-        <BadgeInput onBadge={badge} placeholder="扫工牌，回车" />
-        <p className="tm">第一次扫是上班，再扫是下班；记录标为「平板打卡」。只认工牌，输入工号无效；没带工牌找组长点名。工牌在「现场派工 › 工牌」打印。</p>
+        <BadgeInput onBadge={x => badge(x)} placeholder="扫工牌，回车" />
+        {choose && (
+          <div className="st-choice" role="dialog" aria-label="选择打卡类型">
+            <b>{choose.name}</b>
+            <p>{choose.message}</p>
+            <div className="st-choice-btns">
+              {(choose.choices || []).map(c => (
+                <button key={c.value} className={`st-btn ${c.value === 'start_today' ? 'in' : 'out'}`} onClick={() => badge(choose.badge, c.value)}>
+                  {c.value === 'start_today' ? <Play size={22} /> : <Square size={22} />} {c.label}
+                </button>
+              ))}
+              <button className="st-btn" onClick={() => setChoose(null)}><X size={18} /> 取消</button>
+            </div>
+            <p className="tm">选「今天上班」：昨天那一班保留为没有下班时间，系统给组长发一条「漏打下班卡」更正任务。</p>
+          </div>
+        )}
+        <p className="tm">第一次扫是上班，再扫是下班；记录标为「平板打卡」。上一班超过 10 小时还没下班时，会让本人选「昨天的班下班」或「今天上班」；超过 16 小时直接记今天上班，并给组长发更正任务。只认工牌，输入工号无效；没带工牌找组长点名。工牌在「现场派工 › 工牌」打印。</p>
         <ul className="st-log">
           {log.map((r, i) => (
             <li key={i} className={r.ok ? (r.clock_type === 'in' ? 'in' : 'out') : 'bad'}>
-              <b>{r.name}</b><span>{r.ok ? (r.clock_type === 'in' ? '上班' : '下班') : r.error}</span><em>{r.at}</em>
+              <b>{r.name}</b><span>{r.ok ? `${r.clock_type === 'in' ? '上班' : '下班'}${r.note || ''}` : r.error}</span><em>{r.at}</em>
             </li>
           ))}
           {!log.length && <li className="st-empty">今天在这台平板上还没有人刷卡</li>}

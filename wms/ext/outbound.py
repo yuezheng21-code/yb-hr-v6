@@ -18,8 +18,8 @@ Error-proofing:
 from __future__ import annotations
 
 import base64
-
 import re
+import uuid
 from datetime import datetime, time, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -44,6 +44,16 @@ PLATFORM_TYPES = {"fba", "wfs", "temu"}
 WAREHOUSE_TZ = ZoneInfo("Europe/Berlin")
 WEIGHT_TOLERANCE_PCT = 15
 WEIGHT_TOLERANCE_G = 150
+# 0.10 「待面单」: a parcel packed without the warehouse's label (打包后出单 is the normal flow outside own stock)
+AWAITING_LABEL = "awaiting_label"
+AWAITING_LABEL_PREFIX = "#AWAIT-"
+LABEL_STATES = {"label_ready": "面单已就绪", "tracking_only": "已扫运单号（面单不在本系统）", AWAITING_LABEL: "待面单"}
+
+
+def awaiting(pkg: "Package") -> bool:
+    return pkg.status == AWAITING_LABEL
+
+
 POSTCODE_PATTERNS = {
     "DE": r"^\d{5}$", "AT": r"^\d{4}$", "CH": r"^\d{4}$", "FR": r"^\d{5}$", "IT": r"^\d{5}$", "ES": r"^\d{5}$",
     "NL": r"^\d{4}\s?[A-Z]{2}$", "BE": r"^\d{4}$", "PL": r"^\d{2}-\d{3}$", "CZ": r"^\d{3}\s?\d{2}$",
@@ -81,20 +91,36 @@ def expected_weight(db: Session, order: OMSOrder) -> int:
     return total
 
 
-def order_view(db: Session, order: OMSOrder) -> dict:
+# 0.7 / C§5.5: the end customer's phone and e-mail are never shown to a worker (the label carries what the carrier needs)
+WORKER_HIDDEN_ORDER_FIELDS = ("ship_to_phone", "ship_to_email")
+
+
+def order_view(db: Session, order: OMSOrder, viewer: Optional[User] = None) -> dict:
     d = main.order_dict(order, db)
+    hidden = WORKER_HIDDEN_ORDER_FIELDS if viewer is not None and viewer.role == "worker" else ()
     for key in ("order_type", "ship_to_street", "ship_to_city", "ship_to_zip", "ship_to_state", "ship_to_phone",
                 "ship_to_email", "carrier_channel", "platform_shipment_id", "priority", "intercept_status",
                 "hold_reason", "cancel_reason", "expected_weight_g", "actual_weight_g", "box_count"):
-        d[key] = getattr(order, key)
+        if key not in hidden:
+            d[key] = getattr(order, key)
     for key in ("cutoff_at", "packed_at", "shipped_at"):
         value = getattr(order, key)
         d[key] = value.isoformat() if value else None
     lines = db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == order.id)).all()
     d["lines"] = [{"id": x.id, "sku": x.sku, "quantity": x.quantity, "picked_qty": x.picked_qty,
                    "packed_qty": x.packed_qty} for x in lines]
-    d["packages"] = [as_dict(p) for p in db.scalars(select(Package).where(Package.order_id == order.id)).all()]
+    d["packages"] = [package_view(p) for p in db.scalars(select(Package).where(Package.order_id == order.id)).all()]
     d["address_problems"] = address_problems(order)
+    return d
+
+
+def package_view(pkg: Package) -> dict:
+    """A parcel; one 待面单 (0.10) shows no tracking number (its key is internal) and label_status 「待面单」."""
+    d = as_dict(pkg)
+    d["awaiting_label"] = awaiting(pkg)
+    d["label_status"] = LABEL_STATES[AWAITING_LABEL] if awaiting(pkg) else ""
+    if awaiting(pkg):
+        d["tracking_no"] = ""
     return d
 
 
@@ -172,13 +198,13 @@ def create_order(body: OrderIn, user: User = Depends(require_roles("admin", "cli
     if not code:
         bad(422, "client_code is required")
     client = get_client(db, user.tenant_id, code)
-    if client.status != "active":
+    if client.status != "active" and main.own_stock_enabled(db, user.tenant_id):  # 0.10: seller freeze is own-stock only
         bad(409, f"Client {code} is frozen")
     existing = db.scalar(select(OMSOrder).where(OMSOrder.tenant_id == user.tenant_id, OMSOrder.external_ref == body.external_ref))
     if existing:
         if existing.client_code != code:
             bad(409, "Order reference is already used")
-        return {**order_view(db, existing), "duplicate": True}
+        return {**order_view(db, existing, user), "duplicate": True}
     channel = _channel(db, user.tenant_id, body.carrier_channel)
     if channel and channel.countries and body.ship_to_country.upper() not in {c.strip() for c in channel.countries.split(",")}:
         bad(422, f"Channel {channel.code} does not deliver to {body.ship_to_country.upper()}")
@@ -206,7 +232,7 @@ def create_order(body: OrderIn, user: User = Depends(require_roles("admin", "cli
     order.expected_weight_g = expected_weight(db, order)
     _emit(db, order, "order.created")
     db.commit()
-    return {**order_view(db, order), "duplicate": False}
+    return {**order_view(db, order, user), "duplicate": False}
 
 
 class OrderBatchIn(BaseModel):
@@ -244,13 +270,13 @@ def list_orders(status: str = "", order_type: str = "", q: str = "", client_code
         stmt = stmt.where(OMSOrder.external_ref.ilike(f"%{q}%") | OMSOrder.tracking_no.ilike(f"%{q}%")
                           | OMSOrder.ship_to_name.ilike(f"%{q}%"))
     rows = db.scalars(stmt.order_by(OMSOrder.priority.desc(), OMSOrder.created_at.desc()).limit(1000)).all()
-    return [order_view(db, x) for x in rows]
+    return [order_view(db, x, user) for x in rows]
 
 
 @router.get("/orders/{order_id}")
 def get_order(order_id: str, user: User = Depends(current_user), db: Session = Depends(db_session)):
     order = _order(db, user, order_id)
-    d = order_view(db, order)
+    d = order_view(db, order, user)
     allocations = db.scalars(select(PickAllocation).where(PickAllocation.order_id == order.id)).all()
     d["allocations"] = [{"id": a.id, "location": db.get(WarehouseLocation, a.location_id).code,
                          "lot_code": db.get(InventoryLot, a.lot_id).lot_code, "quantity": a.quantity,
@@ -283,7 +309,7 @@ def update_address(order_id: str, body: AddressIn, user: User = Depends(require_
     if order.status == "on_hold" and order.hold_reason.startswith("address"):
         order.status, order.hold_reason = "pending_review", ""
     db.commit()
-    return order_view(db, order)
+    return order_view(db, order, user)
 
 
 # ── Release ──────────────────────────────────────────────────────────────────
@@ -313,16 +339,16 @@ def release_order(order_id: str, user: User = Depends(require_roles("admin")), d
         bad(409, "Client asked to intercept this order")
     problems = address_problems(order)
     if problems:
-        return {**_hold(db, order, "order_address", "address: " + "; ".join(problems)), "order": order_view(db, order)}
+        return {**_hold(db, order, "order_address", "address: " + "; ".join(problems)), "order": order_view(db, order, user)}
     ok, reason = balance_ok(db, user.tenant_id, order.client_code)
     if not ok:
-        return {**_hold(db, order, "client_balance", reason), "order": order_view(db, order)}
+        return {**_hold(db, order, "client_balance", reason), "order": order_view(db, order, user)}
     channel = _channel(db, user.tenant_id, order.carrier_channel) if order.carrier_channel else None
     order.expected_weight_g = expected_weight(db, order)
     if channel and order.order_type == "b2c" and order.expected_weight_g > channel.max_weight_g:
         return {**_hold(db, order, "order_overweight",
                         f"weight {order.expected_weight_g} g exceeds channel {channel.code} limit {channel.max_weight_g} g; split or change channel"),
-                "order": order_view(db, order)}
+                "order": order_view(db, order, user)}
     # Total stock check (any zone) before the pick-zone check, so a true stock-out reaches the client.
     shortages = []
     for line in db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == order.id)).all():
@@ -331,7 +357,7 @@ def release_order(order_id: str, user: User = Depends(require_roles("admin")), d
         if sellable < line.quantity:
             shortages.append(f"{line.sku} {sellable}/{line.quantity}")
     if shortages:
-        return {**_hold(db, order, "order_out_of_stock", "out of stock: " + ", ".join(shortages)), "order": order_view(db, order)}
+        return {**_hold(db, order, "order_out_of_stock", "out of stock: " + ", ".join(shortages)), "order": order_view(db, order, user)}
     order.status, order.hold_reason = "pending_review", ""
     db.flush()
     result = main.release_oms_order(order.id, user, db)
@@ -339,7 +365,7 @@ def release_order(order_id: str, user: User = Depends(require_roles("admin")), d
     _emit(db, order, "order.released")
     db.commit()
     return {"released": result["status"] == "ready_to_wave", "status": result["status"],
-            "shortages": result.get("shortages", []), "order": order_view(db, order)}
+            "shortages": result.get("shortages", []), "order": order_view(db, order, user)}
 
 
 # ── Picking with scan verification and short pick ────────────────────────────
@@ -474,7 +500,7 @@ def reallocate(order_id: str, user: User = Depends(require_roles("admin")), db: 
     wave.status = "picking"
     resolve_exceptions(db, user.tenant_id, "order", order.id, "reallocated", user.id)
     db.commit()
-    return order_view(db, order)
+    return order_view(db, order, user)
 
 
 # ── Pack check (复核打包) ─────────────────────────────────────────────────────
@@ -508,13 +534,13 @@ def pack_lookup(code: str, user: User = Depends(require_roles("admin", "worker")
     _check_not_intercepted(db, order)
     if order.status not in {"picked", "packing", "packed"}:
         bad(409, f"Order is {order.status}; it can be packed after picking is complete")
-    return order_view(db, order)
+    return order_view(db, order, user)
 
 
 @router.post("/orders/{order_id}/pack-scan")
 def pack_scan(order_id: str, body: PackScanIn, user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     if db.scalar(select(PackScan.id).where(PackScan.tenant_id == user.tenant_id, PackScan.event_id == body.event_id)):
-        return {"duplicate": True, "order": order_view(db, _order(db, user, order_id))}
+        return {"duplicate": True, "order": order_view(db, _order(db, user, order_id), user)}
     order = _order(db, user, order_id, lock=True)
     _check_not_intercepted(db, order)
     if order.status not in {"picked", "packing"}:
@@ -533,7 +559,7 @@ def pack_scan(order_id: str, body: PackScanIn, user: User = Depends(require_role
                     event_id=body.event_id, actor_id=user.id))
     db.commit()
     lines = db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == order.id)).all()
-    return {"duplicate": False, "complete": all(x.packed_qty == x.quantity for x in lines), "order": order_view(db, order)}
+    return {"duplicate": False, "complete": all(x.packed_qty == x.quantity for x in lines), "order": order_view(db, order, user)}
 
 
 class PackageIn(BaseModel):
@@ -564,10 +590,15 @@ def add_package(order_id: str, body: PackageIn, user: User = Depends(require_rol
     if order.order_type in PLATFORM_TYPES and not body.box_label.strip():
         bad(422, f"{order.order_type.upper()} cartons need the platform carton label (box label) scanned")
     channel = _channel(db, user.tenant_id, order.carrier_channel) if order.carrier_channel else None
-    live = bool(channel and channel.label_mode == "api")
+    own_stock = main.own_stock_enabled(db, user.tenant_id)
+    # 0.10: labels are bought live only where own stock is on; elsewhere the warehouse's label comes later (打包后出单)
+    live = bool(channel and channel.label_mode == "api" and own_stock)
     if live and tracking:
         bad(409, f"Channel {channel.code} buys labels live; do not type a tracking number (the label is created with the weighed parcel)")
-    if not live and len(tracking) < 3:
+    # 0.10 「待面单」: outside own stock a parcel without a tracking number and without a label is packed all the same and
+    # waits for the warehouse's label (POST /packages/{id}/label); it cannot be handed over until then
+    awaiting_label = not own_stock and not tracking and not body.label_content.strip()
+    if not live and not awaiting_label and len(tracking) < 3:
         bad(422, "Scan the tracking number of the parcel label")
     if tracking:
         other = db.scalar(select(Package).where(Package.tenant_id == user.tenant_id, Package.tracking_no == tracking))
@@ -600,9 +631,12 @@ def add_package(order_id: str, body: PackageIn, user: User = Depends(require_rol
             bad(409, f"Order changed to {order.status} while the label was bought; the label stays reusable")
         tracking = purchase.tracking_no
         live_label, live_format = label_from_record(db, purchase), purchase.label_format
+    if awaiting_label:  # an internal key (the unique tracking column), never a scannable number: '#' as in '#VOID-'
+        tracking = f"{AWAITING_LABEL_PREFIX}{uuid.uuid4().hex[:10].upper()}"
     pkg = Package(tenant_id=user.tenant_id, order_id=order.id, package_no=f"{order.external_ref}-{len(previous) + 1}"[:80],
                   tracking_no=tracking, carrier=carrier, weight_g=body.weight_g, length_mm=body.length_mm,
-                  width_mm=body.width_mm, height_mm=body.height_mm, box_label=body.box_label.strip())
+                  width_mm=body.width_mm, height_mm=body.height_mm, box_label=body.box_label.strip(),
+                  status=AWAITING_LABEL if awaiting_label else "packed")
     db.add(pkg)
     label = body.label_content
     label_format = body.label_format.lower()
@@ -611,27 +645,67 @@ def add_package(order_id: str, body: PackageIn, user: User = Depends(require_rol
         label = base64.b64decode(live_label).decode("utf-8", "replace") if live_format == "zpl" else live_label
         db.flush()
         purchase.package_id = pkg.id
-    elif not label and body.label_format == "zpl":
+    elif not label and body.label_format == "zpl" and own_stock:  # placeholder label: own stock only (0.10)
         label = (f"^XA^PW800^LL600^FO40,40^A0N,36,36^FD{zpl_safe(order.ship_to_name, 38)}^FS"
                  f"^FO40,90^A0N,28,28^FD{zpl_safe(order.ship_to_street, 45)}^FS"
                  f"^FO40,130^A0N,28,28^FD{zpl_safe(order.ship_to_zip)} {zpl_safe(order.ship_to_city, 30)} {zpl_safe(order.ship_to_country)}^FS"
                  f"^FO40,190^A0N,24,24^FD{zpl_safe(carrier)} {zpl_safe(order.external_ref, 40)}^FS"
                  f"^FO40,240^BY3^BCN,120,Y,N,N^FD{zpl_safe(tracking, 60)}^FS^XZ")
     db.add(ShipmentRecord(tenant_id=user.tenant_id, order_id=order.id, shipment_ref=f"{order.external_ref}:{tracking}"[:160],
-        carrier=carrier, tracking_no=tracking, label_format=label_format, label_content=label,
-        state="label_ready"))
-    order.tracking_no = order.tracking_no or tracking
+        carrier=carrier, tracking_no="" if awaiting_label else tracking, label_format=label_format, label_content=label,
+        state=AWAITING_LABEL if awaiting_label else "label_ready" if label or own_stock else "tracking_only"))
+    if not awaiting_label:
+        order.tracking_no = order.tracking_no or tracking
     if body.last_package:
         order.status, order.packed_at = "packed", utcnow()
         order.actual_weight_g = body.weight_g + sum(p.weight_g for p in previous)
         order.box_count = len(previous) + 1
-        _emit(db, order, "order.packed", tracking_nos=[p.tracking_no for p in previous] + [tracking], carrier=carrier)
+        _emit(db, order, "order.packed", tracking_nos=[p.tracking_no for p in previous + [pkg] if not awaiting(p)], carrier=carrier)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         bad(409, "Tracking number already used")
-    return order_view(db, order)
+    return order_view(db, order, user)
+
+
+class LabelAttachIn(BaseModel):
+    tracking_no: str = Field(min_length=3, max_length=160)
+    label_content: str = Field(default="", max_length=250000)
+    label_format: str = Field(default="zpl", max_length=12)
+
+
+@router.post("/packages/{package_id}/label")
+def attach_label(package_id: str, body: LabelAttachIn, user: User = Depends(require_roles("admin", "worker")),
+                 db: Session = Depends(db_session)):
+    """0.10 「待面单」→ the warehouse's label arrived: the parcel gets its tracking number (and the label, if uploaded)
+    and can be handed over. Never a generated label."""
+    pkg = db.scalar(select(Package).where(Package.id == package_id, Package.tenant_id == user.tenant_id).with_for_update())
+    if pkg is None:
+        bad(404, "Parcel not found")
+    if not awaiting(pkg):
+        bad(409, f"这个包裹不是「待面单」（状态 {pkg.status}）")
+    order = _order(db, user, pkg.order_id, lock=True)
+    _check_not_intercepted(db, order)
+    tracking = body.tracking_no.strip().upper()
+    if db.scalar(select(Package.id).where(Package.tenant_id == user.tenant_id, Package.tracking_no == tracking)):
+        bad(409, f"Tracking number {tracking} is already used")
+    rec = db.scalar(select(ShipmentRecord).where(ShipmentRecord.tenant_id == user.tenant_id, ShipmentRecord.order_id == order.id,
+                                                 ShipmentRecord.shipment_ref == f"{order.external_ref}:{pkg.tracking_no}"[:160]))
+    if rec is None:
+        rec = ShipmentRecord(tenant_id=user.tenant_id, order_id=order.id, carrier=pkg.carrier)
+        db.add(rec)
+    rec.shipment_ref, rec.tracking_no = f"{order.external_ref}:{tracking}"[:160], tracking
+    rec.label_format, rec.label_content = body.label_format.lower(), body.label_content
+    rec.state = "label_ready" if body.label_content else "tracking_only"
+    pkg.tracking_no, pkg.status = tracking, "packed"
+    order.tracking_no = order.tracking_no or tracking
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        bad(409, "Tracking number already used")
+    return order_view(db, order, user)
 
 
 @router.post("/orders/{order_id}/repack")
@@ -643,7 +717,7 @@ def repack(order_id: str, user: User = Depends(require_roles("admin")), db: Sess
     if db.scalar(select(Package.id).where(Package.order_id == order.id, Package.status == "handed_over").limit(1)):
         bad(409, "A parcel was already handed to the carrier")
     from ext.shipping import void_labels
-    packed = db.scalars(select(Package).where(Package.order_id == order.id, Package.status == "packed")).all()
+    packed = db.scalars(select(Package).where(Package.order_id == order.id, Package.status.in_(["packed", AWAITING_LABEL]))).all()
     void_labels(db, user, order, list(packed))
     for pkg in packed:
         pkg.status = "voided"
@@ -652,7 +726,7 @@ def repack(order_id: str, user: User = Depends(require_roles("admin")), db: Sess
         line.packed_qty = 0
     order.status, order.packed_at, order.box_count, order.tracking_no = "picked", None, 0, ""
     db.commit()
-    return order_view(db, order)
+    return order_view(db, order, user)
 
 
 # ── Shipping (stock out) & handover ───────────────────────────────────────────
@@ -783,7 +857,9 @@ def close_manifest(manifest_id: str, user: User = Depends(require_roles("admin",
     order_ids = {p.order_id for p in db.scalars(select(Package).where(Package.manifest_id == m.id)).all()}
     for order_id in order_ids:
         order = db.get(OMSOrder, order_id)
-        pending = db.scalar(select(func.count(Package.id)).where(Package.order_id == order.id, Package.status == "packed"))
+        # a parcel still 待面单 (no label yet) keeps the order waiting too (0.10)
+        pending = db.scalar(select(func.count(Package.id)).where(Package.order_id == order.id,
+                                                                 Package.status.in_(["packed", AWAITING_LABEL])))
         if pending:
             waiting.append(order.external_ref)
             raise_exception(db, user.tenant_id, "handover_incomplete",
@@ -823,7 +899,7 @@ def cancel_order(order_id: str, body: CancelIn, user: User = Depends(require_rol
         allocation.quantity = allocation.picked_qty = 0
     in_process = order.status in {"picking", "picked", "packing", "packed", "short_pick"}
     from ext.shipping import void_labels
-    packed = db.scalars(select(Package).where(Package.order_id == order.id, Package.status == "packed")).all()
+    packed = db.scalars(select(Package).where(Package.order_id == order.id, Package.status.in_(["packed", AWAITING_LABEL]))).all()
     void_labels(db, user, order, list(packed))
     for pkg in packed:
         pkg.status = "voided"
@@ -837,7 +913,7 @@ def cancel_order(order_id: str, body: CancelIn, user: User = Depends(require_rol
                         dedupe_key=f"restock:{order.id}", ref_type="order", ref_id=order.id, ref_no=order.external_ref,
                         client_code=order.client_code)
     db.commit()
-    return {**order_view(db, order), "restock": restock}
+    return {**order_view(db, order, user), "restock": restock}
 
 
 # ── Universal scan lookup (PDA) ───────────────────────────────────────────────
@@ -875,7 +951,7 @@ def what_is(code: str, user: User = Depends(require_roles("admin", "worker")), d
     pkg = db.scalar(select(Package).where(Package.tenant_id == user.tenant_id, Package.tracking_no == up))
     if order or pkg:
         order = order or db.get(OMSOrder, pkg.order_id)
-        return {"type": "order", "order": order_view(db, order)}
+        return {"type": "order", "order": order_view(db, order, user)}
     inbound = db.scalar(select(InboundOrder).where(InboundOrder.tenant_id == user.tenant_id,
         (InboundOrder.asn_no == up) | (InboundOrder.container_no == up)).order_by(InboundOrder.created_at.desc()))
     if inbound:

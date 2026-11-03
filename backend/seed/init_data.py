@@ -65,6 +65,17 @@ MINIMUM_WAGE_SEED = [
     {"scope": "DE_GENERAL", "hourly_rate": 12.82, "effective_from": date(2025, 1, 1), "effective_until": date(2025, 12, 31)},
     {"scope": "DE_GENERAL", "hourly_rate": 13.90, "effective_from": date(2026, 1, 1), "effective_until": date(2026, 12, 31)},
     {"scope": "DE_GENERAL", "hourly_rate": 14.60, "effective_from": date(2027, 1, 1), "effective_until": None},
+    # 实施总计划 0.2: the AÜG wage floor (Lohnuntergrenze in der Arbeitnehmerüberlassung, § 3a AÜG). applies_to = aueg:
+    # labor_law.minimum_wage_floor adds it for every day a person is employed by the group's agency company
+    # (is_rental579_employee), whatever the work package of the day is.
+    {"scope": "DE_AUEG_LPUG", "applies_to": "aueg", "hourly_rate": 15.33, "effective_from": date(2026, 9, 1),
+     "effective_until": date(2027, 3, 31), "source_url": None, "verified_on": None,
+     "notes": "派遣工资下限（§ 3a AÜG）：Rental 579 的派遣员工每天适用（派遣日、集团内借到承揽 / 服务包的日子、没有派遣的日子都算）。"
+              "数额按实施总计划 0.2 登记，上线前请 HR 对照联邦公报里的条例原文核对并填写来源。"},
+    {"scope": "DE_AUEG_LPUG", "applies_to": "aueg", "hourly_rate": 15.87, "effective_from": date(2027, 4, 1),
+     "effective_until": date(2027, 9, 30), "source_url": None, "verified_on": None,
+     "notes": "派遣工资下限（§ 3a AÜG）：Rental 579 的派遣员工每天适用（派遣日、集团内借到承揽 / 服务包的日子、没有派遣的日子都算）。"
+              "数额按实施总计划 0.2 登记，上线前请 HR 对照联邦公报里的条例原文核对并填写来源。"},
 ]
 
 
@@ -596,11 +607,12 @@ def run_seed(db: Session) -> None:
             MinimumWageRule.scope == rule["scope"],
             MinimumWageRule.effective_from == rule["effective_from"],
         )) is None:
+            own = ("source_url", "verified_on", "notes")   # a seed row may bring its own (the AÜG floor rows do)
             db.add(MinimumWageRule(
-                **rule,
-                source_url=official_minimum_wage_url,
-                verified_on=date(2026, 10, 21),
-                notes="一般法定最低工资。AÜG / 行业 Tarif 等更高规则须按实际适用范围另行登记。",
+                **{k: v for k, v in rule.items() if k not in own},
+                source_url=rule.get("source_url", official_minimum_wage_url),
+                verified_on=rule.get("verified_on", date(2026, 10, 21)),
+                notes=rule.get("notes", "一般法定最低工资。AÜG / 行业 Tarif 等更高规则须按实际适用范围另行登记。"),
                 created_by="system",
             ))
 

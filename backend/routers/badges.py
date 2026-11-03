@@ -2,7 +2,8 @@
 
 The QR on a card carries a random code, not the employee number: a number can be guessed or typed
 for a colleague, a card has to be held. Issuing a new card (lost, damaged) replaces the code, so
-the old card stops working at once; a person who leaves stops working with the employee record.
+the old card stops working at once. When the employment ends the card is voided (code cleared, badge_voided_at set:
+services/terminations.end_employment), so a re-hire never brings an old card back; a re-hired person gets a new card.
 A worker can also show the same badge on their phone (我的工牌)."""
 from __future__ import annotations
 
@@ -87,6 +88,7 @@ def _issue(db: Session, e: Employee) -> None:
     e.badge_code = new_code(db)
     e.badge_issued_at = datetime.utcnow()
     e.badge_seq = (e.badge_seq or 0) + 1
+    e.badge_voided_at = None   # a new card (e.g. after a re-hire): the voiding of the old one is in the audit log
 
 
 @router.get("")
@@ -133,6 +135,7 @@ def revoke(employee_id: int, user: User = Depends(get_current_user), db: Session
     _in_scope(db, user, e)
     if e.badge_code:
         e.badge_code = None
+        e.badge_voided_at = datetime.utcnow()
         db.add(AuditLog(username=user.username, user_display=user.display_name, action="badge_revoked",
                         target_table="employees", target_id=str(e.id), detail=f"{e.emp_no} {e.name} 第 {e.badge_seq} 张工牌作废"))
         db.commit()

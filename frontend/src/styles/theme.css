@@ -681,6 +681,13 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .st-pause { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .st-pause button { display: inline-flex; align-items: center; gap: 6px; min-height: 46px; padding: 0 16px; font: inherit; font-size: 15px; border: 1px solid var(--warn, #b7791f); color: var(--warn, #b7791f); background: transparent; cursor: pointer; border-radius: 2px; }
 .st-pause button:disabled { opacity: .3; }
+/* 0.13: open shift of yesterday — 「昨天的班下班 / 今天上班」 */
+.st-choice { margin-top: 14px; border: 2px solid var(--warn, #b7791f); padding: 16px; background: var(--bg, transparent); display: grid; gap: 10px; }
+.st-choice b { font-size: 18px; } .st-choice p { margin: 0; font-size: 15px; }
+.st-choice-btns { display: flex; flex-wrap: wrap; gap: 10px; }
+.st-choice-btns .st-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 64px; font-size: 18px; }
+.st-choice-btns .st-btn.in { background: var(--ok, #3f7d5a); border-color: var(--ok, #3f7d5a); color: #fff; }
+.st-choice-btns .st-btn.out { background: var(--brass, #a8864f); border-color: var(--brass, #a8864f); color: #fff; }
 @media (max-width: 900px) { .st-clock { grid-template-columns: 1fr; } .st-tabs { margin-left: 0; width: 100%; } .st-tabs button { flex: 1; justify-content: center; } }
 
 /* 更正 dialog */

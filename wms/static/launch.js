@@ -31,7 +31,12 @@
     }
     return groups;
   }
-  const visible = layout => normalize(layout).map(g => ({group: g.group, items: g.items.filter(v => admin || !BY_VIEW[v].adminOnly)})).filter(g => g.items.length);
+  // 0.10: fees / statements and carrier / shop / seller API pages only where own stock is on (/api/v1/me own_stock:
+  // mode stock + WMS_ALLOW_STOCK); everywhere else the WMS never bills and never faces sellers, so they are hidden
+  const OWN_STOCK_ONLY = new Set(['billing', 'integrations']);
+  const ownStock = () => !W.me || W.me.own_stock !== false;
+  const shown = v => (admin || !BY_VIEW[v].adminOnly) && (ownStock() || !OWN_STOCK_ONLY.has(v));
+  const visible = layout => normalize(layout).map(g => ({group: g.group, items: g.items.filter(shown)})).filter(g => g.items.length);
 
   // Collapsible groups, remembered per browser; the group with the open page always stays open.
   const collapsedKey = 'wms_nav_collapsed';
