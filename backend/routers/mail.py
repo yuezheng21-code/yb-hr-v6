@@ -208,6 +208,11 @@ def _attachment_bytes(db: Session, user: User, ref: str) -> tuple[str, bytes, st
         raise HTTPException(400, f"附件引用不对：{ref}")
     if kind == "file":
         blob = _owned_file(db, user, oid)
+        # B2-P8 / 0.15: the same rule as a letter's 'file:' attachment. A file this account uploaded itself (for example
+        # a manager's attachment on a sick-leave request) that is filed as a sick note does not exist outside HR.
+        from backend.routers.personnel import _is_hr
+        if not _is_hr(user) and _sick_file_ids(db, [blob.id]):
+            raise HTTPException(404, "附件文件不存在")
         return blob.filename, blob.data, blob.content_type, {"source": ref, "filename": blob.filename, "file_id": blob.id}
     if kind == "invoice":
         from backend.routers.finance import _company
@@ -232,7 +237,8 @@ def _attachment_bytes(db: Session, user: User, ref: str) -> tuple[str, bytes, st
 # A personnel document (attachment 'document:<id>') is sent only by HR (admin / hr), and only inside the account's own
 # scope (the same rule as the personnel file, personnel._scoped_document). A sick note / AU (personnel.is_sick_document:
 # filed with a sick leave, its approval or one of its events) is health data (Art. 9 GDPR): outside HR such a file does
-# not exist — not in the letter list, not as a letter file or proof, whoever registered the letter.
+# not exist — not in the letter list, not as a letter file or proof, whoever registered the letter, and not as a 'file:'
+# attachment of an e-mail or a letter, whoever uploaded the file (B2-P8).
 def _personnel_document(db: Session, user: User, oid: int) -> EmployeeDocument:
     from backend.routers.personnel import _is_hr, _scoped_document
 

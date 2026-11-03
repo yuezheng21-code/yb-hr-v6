@@ -459,16 +459,14 @@ class DocsAlignmentTests(unittest.TestCase):
             self.assertIn(f"阶段编号和冲突以 `{self.PLAN}` 为准", head, rel)
 
     def test_018_every_phase0_item_has_an_implementation_status(self):
+        """B2-P10: only the structure is checked — each of 0.1 … 0.18 has exactly one 「实施状态」 line. What the line says
+        is the main session's to keep current (test_p0b2f_misc_lane checks that none is left at 「进行中」)."""
         plan = self.read(self.PLAN)
         section = plan[plan.index("### 3.1 阶段 0"):plan.index("### 3.2 阶段 1")]
         blocks = re.split(r"\n(?=#### 0\.\d+ )", section)[1:]
         self.assertEqual([b.split()[1] for b in blocks], [f"0.{n}" for n in range(1, 19)])
         for block in blocks:
             self.assertEqual(block.count("- **实施状态**："), 1, block[:20])
-        second = {"0.3", "0.4", "0.6", "0.12", "0.14", "0.16", "0.18"}
-        for block in blocks:
-            status = block.split("- **实施状态**：")[1]
-            self.assertEqual("进行中" in status.split("\n")[0], block.split()[1] in second, block[:20])
 
 
 if __name__ == "__main__":

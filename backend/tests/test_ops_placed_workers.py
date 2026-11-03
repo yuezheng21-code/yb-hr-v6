@@ -101,7 +101,11 @@ class PlacedWorkerRecordsTests(unittest.TestCase):
     def test_the_old_rule_reproduces_the_loss(self):
         """Without the placement windows (the rule before the fix) the same push answers 200 with the placed worker's
         record as a per-record error — what the WMS outbox counted as sent."""
-        with mock.patch.object(operations, "_placement_windows", lambda db, code: {}):
+        # the rule before the fix had neither the placement windows nor the site of the day (sites.match_sites, which
+        # since B2-P12 also admits a planned / active placement there)
+        from backend.services import ops_ingest
+        with mock.patch.object(operations, "_placement_windows", lambda db, code: {}), \
+                mock.patch.object(ops_ingest, "site_of_the_day", lambda *args: False):
             out = self.push([self.rec("E2", "2026-11-02", 3, 7)])
         self.assertEqual(out["created"], 0)
         self.assertEqual(out["errors"], [{"row": 1, "error": "员工不在当前账户的数据范围内"}])
