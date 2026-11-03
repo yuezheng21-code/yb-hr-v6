@@ -2,8 +2,10 @@
 和驻场重叠规则（0.6 第 2 步，K2）。
 
 一个函数 ``placement_blockers`` 判断「这个人在这段日期能不能上这个工作包」，四个入口都用它：驻场新建、驻场修改
-（routers/staffing）、合同新建、合同修订（routers/personnel，经 ``new_problems`` 比较改动前后）；集团内派遣合同和点名的修改
-也经 ``new_problems`` 检查。规则按天判断，日期区间里每一天都要满足；不满足时写明从哪一天起。
+（routers/staffing，计划中 / 进行中 / 已完成的驻场都查，只要改动加了天数）、合同新建、合同修订（routers/personnel，经
+``new_problems`` 比较改动前后）；集团内派遣合同和点名的修改、调动审批生成的合同修订（routers/staff_changes）、甲方合同和
+工作包的修改（routers/delivery）也经 ``new_problems`` 检查。规则按天判断，日期区间里每一天都要满足；不满足时写明从哪一天起。
+有劳动合同记录的人，没有合同的那几天不算任何公司雇用（no_contract_on_day）；一份合同都没有的老档案才按档案上的公司算。
 
 派遣工作包（delivery_model = aueg）：
   · 甲方合同的签约公司 ``entity_id`` 不能为空，而且这家公司是派遣公司（集团公司的业务范围里有 aueg）；
@@ -321,7 +323,9 @@ def overlap_detail(conflicts: list[Blocker]) -> dict:
 
 
 def employee_problems(db: Session, employee_id: int) -> dict[tuple, Blocker]:
-    """The rule violations of the person's planned and active placements as they stand now, keyed (placement, rule, day)."""
+    """The rule violations of the person's planned, active and completed placements as they stand now (B2-P1: a completed
+    one still decides who worked where, and which company bills, on its days), keyed (placement, rule, day): the 0.3 rules
+    and the K2 overlaps (a package moved to another contract, client or site can create one, B2-P3)."""
     employee = db.get(Employee, employee_id)
     if employee is None:
         return {}
@@ -329,17 +333,41 @@ def employee_problems(db: Session, employee_id: int) -> dict[tuple, Blocker]:
     out: dict[tuple, Blocker] = {}
     for a, pkg in db.execute(select(WorkAssignment, WorkPackage)
                              .join(WorkPackage, WorkPackage.id == WorkAssignment.work_package_id)
-                             .where(WorkAssignment.employee_id == employee_id, WorkAssignment.status.in_(LIVE))
+                             .where(WorkAssignment.employee_id == employee_id, WorkAssignment.status.in_(COUNTED))
                              .order_by(WorkAssignment.id)).all():
-        for b in placement_blockers(db, employee=employee, package=pkg, start=a.effective_from, end=a.effective_until,
-                                    employer_type=a.employer_type, assignment_id=a.id, person=person):
+        found = placement_blockers(db, employee=employee, package=pkg, start=a.effective_from, end=a.effective_until,
+                                   employer_type=a.employer_type, assignment_id=a.id, person=person)
+        found += overlap_conflicts(db, employee_id=employee_id, package=pkg, start=a.effective_from, end=a.effective_until,
+                                   exclude_id=a.id)
+        for b in found:
             b.extra.setdefault("package_no", pkg.package_no)
             out[b.key()] = b
     return out
 
 
+def people_on_packages(db: Session, package_ids: Iterable[int]) -> list[int]:
+    """The employees with a planned, active or completed placement on one of these work packages (B2-P3: whose rules a
+    change of the client contract or the package can break)."""
+    ids = sorted(set(package_ids))
+    if not ids:
+        return []
+    return sorted(set(db.scalars(select(WorkAssignment.employee_id).where(
+        WorkAssignment.work_package_id.in_(ids), WorkAssignment.status.in_(COUNTED))).all()))
+
+
+def problems_of(db: Session, employee_ids: Iterable[int]) -> dict[int, dict[tuple, Blocker]]:
+    """employee_problems of several people: the 'before' of a change that can affect all of them."""
+    return {employee_id: employee_problems(db, employee_id) for employee_id in sorted(set(employee_ids))}
+
+
+def added_problems(db: Session, before: dict[int, dict[tuple, Blocker]]) -> list[Blocker]:
+    """new_problems for every person in ``before`` (call after the change is flushed, inside its savepoint)."""
+    return [b for employee_id in sorted(before) for b in new_problems(db, employee_id, before[employee_id])]
+
+
 def new_problems(db: Session, employee_id: int, before: dict[tuple, Blocker]) -> list[Blocker]:
-    """Violations a change (a contract, a revision, an AÜV) would add to the person's planned / active placements:
+    """Violations a change (a contract, a revision, an AÜV, a client contract or work package) would add to the person's
+    planned / active / completed placements:
     the ones that were not there before. A violation that existed already is in the report (violation_report) and does
     not block an unrelated change. Call after the change is flushed, inside the savepoint that undoes it."""
     db.flush()
@@ -374,9 +402,9 @@ def violation_report(db: Session, *, include_completed: bool = False, warehouse_
         person = people.setdefault(emp.id, _Person(db, emp))
         reasons = placement_blockers(db, employee=emp, package=pkg, start=a.effective_from, end=a.effective_until,
                                      employer_type=a.employer_type, assignment_id=a.id, person=person)
-        if a.status in LIVE:
-            reasons += overlap_conflicts(db, employee_id=emp.id, package=pkg, start=a.effective_from,
-                                         end=a.effective_until, exclude_id=a.id)
+        # completed placements count in the overlap too (B2-P1); they are listed only with include_completed
+        reasons += overlap_conflicts(db, employee_id=emp.id, package=pkg, start=a.effective_from,
+                                     end=a.effective_until, exclude_id=a.id)
         if not reasons:
             continue
         out.append({

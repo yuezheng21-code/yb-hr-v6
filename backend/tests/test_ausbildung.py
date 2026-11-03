@@ -240,12 +240,14 @@ class AusbildungTests(unittest.TestCase):
         ])
         self.db.commit()
         aueg, wv = (self.db.scalar(select(WorkPackage.id).where(WorkPackage.package_no == n)) for n in ("P-AUEG", "P-WV"))
-        body = lambda emp, pkg: ST.AssignmentIn(employee_id=emp.id, work_package_id=pkg, effective_from=date(2026, 11, 9), status="planned")  # noqa: E731
+        body = lambda emp, pkg, end=None: ST.AssignmentIn(employee_id=emp.id, work_package_id=pkg, effective_from=date(2026, 11, 9),  # noqa: E731
+                                                          effective_until=end, status="planned")
         with self.assertRaises(HTTPException) as cm:
             ST.create_assignment(body(self.azubi, aueg), self.admin, self.db)
         self.assertEqual(cm.exception.status_code, 422)
         self.assertIn("§ 14 BBiG", cm.exception.detail)
-        r = ST.create_assignment(body(self.azubi, wv), self.admin, self.db)
+        # B2-P6: the training contract ends 31.07.2029 — a placement runs at most to its last day (no contract after it)
+        r = ST.create_assignment(body(self.azubi, wv, date(2029, 7, 31)), self.admin, self.db)
         self.assertTrue(any("§ 14 Abs. 3 BBiG" in w for w in r["warnings"]))
         self.assertEqual(ST.create_assignment(body(self.worker, aueg), self.admin, self.db)["warnings"], [])
 

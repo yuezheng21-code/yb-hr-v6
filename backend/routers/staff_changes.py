@@ -178,6 +178,10 @@ def _amend_contract(db: Session, row: StaffChangeRequest, employee: Employee, ac
     # truncating the old version and starting the revision keeps the employer and pay basis of every day of a paid month
     # (services/paid_months: same check as every change of contracts in personnel; 409 and nothing kept otherwise —
     # the scheduled job then puts the request back to pending with the reason)
+    # 0.3 (the fifth contract path): like personnel.create_contract / amend_contract, the revision must add no AÜG /
+    # employer violation to the person's placements (e.g. it now wins over another company's contract on some days)
+    from backend.services import may_work
+    placements_before = may_work.employee_problems(db, employee.id)
     with paid_months_unchanged(db, employee):
         active.status = "amended"
         if start > active.start_date:
@@ -198,6 +202,10 @@ def _amend_contract(db: Session, row: StaffChangeRequest, employee: Employee, ac
         )
         db.add(revision)
         db.flush()
+        added = may_work.new_problems(db, employee.id, placements_before)
+        if added:
+            raise HTTPException(409, may_work.placements_detail(
+                added, "这次调动生成的合同修订会让下面的驻场违反派遣 / 雇主规则，请先结束或改派这些驻场，再确认调动"))
     return revision
 
 
@@ -264,9 +272,10 @@ def apply_due_staff_changes(db: Session) -> int:
                 _execute_staff_change(db, row, employee, "系统（定时生效）")
             if row.change_type == "warehouse_transfer" and row.status == "executed":
                 moved.append(employee)
-        except HTTPException as exc:  # e.g. target warehouse disabled meanwhile
+        except HTTPException as exc:  # e.g. target warehouse disabled meanwhile, or the revision would break a placement
             row.status = "pending"
-            row.decision_note = ((row.decision_note + "；") if row.decision_note else "") + f"定时生效失败：{exc.detail}"
+            reason = exc.detail.get("message", exc.detail) if isinstance(exc.detail, dict) else exc.detail
+            row.decision_note = ((row.decision_note + "；") if row.decision_note else "") + f"定时生效失败：{reason}"
         db.add(AuditLog(username="system", user_display="系统（定时生效）", action=f"staff_change_{row.status}",
                         target_table="staff_change_requests", target_id=str(row.id), detail=row.change_type))
         done += 1

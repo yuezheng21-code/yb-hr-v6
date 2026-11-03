@@ -30,8 +30,38 @@ def other_employer_overlaps(db: Session, emp: Employee, employer_id: Optional[in
         other = x.contract.employer_entity_id or emp.entity_id
         if other and other != employer_id:
             out.append({"contract_id": x.contract.id, "contract_no": x.contract.contract_no, "employer_entity_id": other,
-                        "start": x.start, "end": x.end})
+                        "start": x.start, "end": x.end, "status": x.contract.status})
     return out
+
+
+OLD_CONTRACT_END_HINT = "先更正旧合同的结束日"
+
+
+def old_contract_overlap_detail(db: Session, overlaps: list[dict], new_employer_id: int, start: date) -> dict:
+    """B2-P5: a new contract with another company over the days of a contract that has already ended or was revised
+    (status ended / amended): confirming the employer change ends only contracts still in force, so both would cover the
+    same days (two employers on one day; records and Abmeldung say the old company). 409 with what to correct."""
+    from backend.models.group import LegalEntity
+
+    def label(eid):
+        e = db.get(LegalEntity, eid) if eid else None
+        return (e.short_name or e.name) if e else "—"
+    state = {"ended": "已经结束", "amended": "已被修订"}
+    parts, hints = [], []
+    for o in overlaps:
+        until = o["end"].strftime("%d.%m.%Y") if o["end"] else "长期"
+        parts.append(f"{label(o['employer_entity_id'])} 的合同 {o['contract_no']}（{state.get(o['status'], o['status'])}，"
+                     f"{o['start']:%d.%m.%Y} – {until}）")
+        if o["end"]:
+            hints.append(o["end"] + timedelta(days=1))
+    message = (f"新合同（{label(new_employer_id)}，{start:%d.%m.%Y} 起）和 {'、'.join(parts)} 日期重叠，集团内一人一天只有一个雇主："
+               f"{OLD_CONTRACT_END_HINT}。旧合同确实到那天才结束的，新合同改成从 {max(hints):%d.%m.%Y} 起签"
+               if hints else
+               f"新合同（{label(new_employer_id)}，{start:%d.%m.%Y} 起）和 {'、'.join(parts)} 日期重叠，集团内一人一天只有一个雇主："
+               f"{OLD_CONTRACT_END_HINT}")
+    return {"code": "old_contract_overlap", "message": message, "new_employer_entity_id": new_employer_id,
+            "contracts": [{**o, "start": o["start"].isoformat(), "end": o["end"].isoformat() if o["end"] else None,
+                           "employer": label(o["employer_entity_id"])} for o in overlaps]}
 
 
 def employer_change_detail(db: Session, overlaps: list[dict], new_employer_id: int, start: date,

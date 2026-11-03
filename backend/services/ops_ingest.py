@@ -348,17 +348,57 @@ def other_numbers(db: Session, number: Optional[str]) -> set[str]:
     return out
 
 
-def duplicate_keys(db: Session, rec: dict, source: str, header_map: dict[str, str], namespace: str) -> list[str]:
+def stored_spellings(db: Session, numbers: Iterable[str], source: Optional[str] = None) -> dict[str, set[str]]:
+    """B2-I2: {normalised number: the other spellings of it stored on its rows} — the emp_no_raw and operator_ref values of
+    the rows whose emp_no is that number (``source``: only that source's rows) that normalise to it, without the number
+    itself. A row the code before 0.12 booked kept its key work:{ref}:{the string as received}; after the migration its
+    emp_no holds the normalised number and emp_no_raw (operator_ref) the old spelling. One query for all numbers."""
+    wanted = sorted({n for n in numbers if n})
+    out: dict[str, set[str]] = {n: set() for n in wanted}
+    if not wanted:
+        return out
+    for start in range(0, len(wanted), 500):
+        stmt = select(OperationLog.emp_no, OperationLog.emp_no_raw, OperationLog.operator_ref).where(
+            OperationLog.emp_no.in_(wanted[start:start + 500]),
+            or_(OperationLog.emp_no_raw.is_not(None), OperationLog.operator_ref.is_not(None)))
+        if source is not None:
+            stmt = stmt.where(OperationLog.source == source)
+        for number, raw, operator in db.execute(stmt.distinct()).all():
+            for spelling in (raw, operator):
+                if spelling and spelling != number and normalize_emp_no(spelling) == number:
+                    out[number].add(spelling)
+    return out
+
+
+def duplicate_keys(db: Session, rec: dict, source: str, header_map: dict[str, str], namespace: str,
+                   spellings: Optional[dict[str, set[str]]] = None) -> list[str]:
     """Every stored external_ref that means "this event is booked already", besides the new key itself: the key with the
-    string as received (before 0.12) and the keys with the person's other numbers (6.8 hook). Permanent, not a
-    transition rule."""
+    string as received (before 0.12), the keys with every other spelling of the normalised number stored on its rows
+    (B2-I2: an event booked before 0.12 as yb-2026-012 and re-pushed after 2.1 / 2.2 as YB-2026-012), and the keys with
+    the person's other numbers (6.8 hook). Permanent, not a transition rule. ``spellings``: stored_spellings() of the
+    batch, computed once by the caller (else read here)."""
     keys: list[str] = []
     received = received_work_ref_key(rec, source, header_map)
     if received:
         keys.append(received)
     if _is_work_ref_event(rec, source, header_map):
-        keys.extend(f"work:{rec['work_ref']}:{n}" for n in sorted(other_numbers(db, normalize_emp_no(rec.get("emp_no")))))
-    return [k for k in (build_external_reference(namespace, key) for key in keys) if k]
+        number = normalize_emp_no(rec.get("emp_no"))
+        if number:
+            known = spellings.get(number) if spellings is not None and number in spellings else None
+            if known is None:
+                known = stored_spellings(db, [number], source).get(number, set())
+            variants = set(known)
+            operator = str(rec.get("operator") or "").strip()
+            if operator and normalize_emp_no(operator) == number:
+                variants.add(operator)   # an operator-only row of the old code: its key was work:{ref}:{operator}
+            variants.discard(number)
+            keys.extend(f"work:{rec['work_ref']}:{s}" for s in sorted(variants))
+        keys.extend(f"work:{rec['work_ref']}:{n}" for n in sorted(other_numbers(db, number)))
+    out: list[str] = []
+    for key in (build_external_reference(namespace, key) for key in keys):
+        if key and key not in out:
+            out.append(key)
+    return out
 
 
 def build_external_reference(namespace: str, external_ref: Any, *, max_length: int = 120) -> Optional[str]:
@@ -652,7 +692,11 @@ class Matcher:
         if key in self._emp_cache:
             return self._emp_cache[key]
         db, emp = self.db, None
-        mapped_emp_no = self.operator_mapping.get(str(operator or "").strip().casefold())
+        # B2-I4: a source mapping key or an alias that is an employee's name (made before 0.12; new ones are refused) is
+        # never used — a namesake's record would go to that person silently (H03). The record stays unmatched with
+        # candidate suggestions; HR finds these aliases by is_name (list_aliases) and in name_aliases().
+        operator_is_name = bool(operator) and self.is_employee_name(operator)
+        mapped_emp_no = None if operator_is_name else self.operator_mapping.get(str(operator or "").strip().casefold())
         if mapped_emp_no is not None:
             emp = self._by_number(mapped_emp_no)
             self._emp_cache[key] = emp
@@ -663,7 +707,7 @@ class Matcher:
         if number:
             emp = self._by_number(number, raw)
         if emp is None and operator:
-            aliases = db.scalars(select(OperatorAlias).where(
+            aliases = [] if operator_is_name else db.scalars(select(OperatorAlias).where(
                 OperatorAlias.alias == operator, OperatorAlias.system.in_([self.system, "*"])
             ).order_by(OperatorAlias.system.desc(), OperatorAlias.id)).all()
             ended = {a.employee_id for a in aliases if a.valid_until is not None and a.valid_until < day}
@@ -690,7 +734,24 @@ class Matcher:
             return f"{problem}: {emp_no}"
         n = len(self.name_candidates(operator, work_date, warehouse_code)) if operator else 0
         hint = f"（{n} 个同名候选人，请 HR 在「作业记录 › 系统对接 › 待确认的人」确认）" if n else ""
+        if operator and self.is_employee_name(operator) and self.db.scalar(select(OperatorAlias.id).where(
+                OperatorAlias.alias == operator, OperatorAlias.system.in_([self.system, "*"])).limit(1)) is not None:
+            hint += "（别名是员工姓名，已不再用来认人：请在别名列表里改成外部账号或删掉）"
         return f"员工未识别: {label}{hint}"
+
+    def _name_index(self) -> dict[str, list[int]]:
+        """normalised name → employee ids (every employee record), read once per batch."""
+        if self._names is None:
+            self._names = {}
+            for emp_id, emp_name in self.db.execute(select(Employee.id, Employee.name)).all():
+                if normalize_name(emp_name):
+                    self._names.setdefault(normalize_name(emp_name), []).append(emp_id)
+        return self._names
+
+    def is_employee_name(self, text: Optional[str]) -> bool:
+        """Is this text (an operator, an alias) any employee's normalised name (services/emp_no.normalize_name)."""
+        key_name = normalize_name(text)
+        return bool(key_name) and key_name in self._name_index()
 
     def name_candidates(self, name: Optional[str], work_date: Optional[date],
                         warehouse_code: Optional[str] = None) -> list[Employee]:
@@ -707,12 +768,8 @@ class Matcher:
         cache_key = (key_name, day, code)
         if cache_key in self._candidates:
             return self._candidates[cache_key]
-        if self._names is None:
-            self._names = {}
-            for emp_id, emp_name in self.db.execute(select(Employee.id, Employee.name)).all():
-                self._names.setdefault(normalize_name(emp_name), []).append(emp_id)
         out = []
-        for emp_id in self._names.get(key_name, []):
+        for emp_id in self._name_index().get(key_name, []):
             emp = self.db.get(Employee, emp_id)
             if emp is not None and _employed_on(emp, day) and (code is None or _at_site(self.db, emp, day, code)):
                 out.append(emp)
@@ -839,6 +896,14 @@ class Matcher:
             if s.startswith(WMS_EVENT_PREFIXES):
                 return f"WMS 动作 {raw} 没有对应的作业类型：请建同名代码的作业类型，或联系 IT 加映射"
         return f"作业类型未识别: {raw or '-'}"
+
+
+def name_aliases(db: Session) -> list[dict]:
+    """B2-I4: the operator aliases (made before 0.12) that are an employee's name. Matcher.employee no longer uses them;
+    HR converts each to an external account ID or deletes it (they are flagged is_name in the alias list too)."""
+    names = {normalize_name(n) for n in db.scalars(select(Employee.name)).all() if normalize_name(n)}
+    return [{"id": a.id, "system": a.system, "alias": a.alias, "employee_id": a.employee_id}
+            for a in db.scalars(select(OperatorAlias).order_by(OperatorAlias.id)).all() if normalize_name(a.alias) in names]
 
 
 def next_op_no(db: Session) -> str:
@@ -984,6 +1049,18 @@ def _placed_on(windows: Optional[dict[int, list[tuple]]], employee_id: int, day:
     return any(_covers(w, day) for w in (windows or {}).get(employee_id, ()))
 
 
+def site_of_the_day(db: Session, employee_id: Optional[int], day: Optional[date], code: Optional[str]) -> bool:
+    """B2-P12 / plan 2.6: was ``code`` this person's site on ``day`` by services/sites.match_sites — before the switch
+    「只凭驻场进场」 (or a day before its effective date) home + secondary + planned / active placements + the warehouse of
+    that day's contract (a record from before a transfer still belongs there); from the switch on sites_on."""
+    code = (code or "").strip().upper()
+    if not employee_id or day is None or not code:
+        return False
+    from backend.services.sites import match_sites
+    employee = db.get(Employee, employee_id)
+    return employee is not None and code in match_sites(db, employee, day)
+
+
 def placement_link(windows: Optional[dict[int, list[tuple]]], employee_id: int, day: date, *, home: bool,
                    site_packages: Optional[list[tuple]] = None) -> Optional[tuple[int, int]]:
     """(work assignment id, work package id) a pushed record of this person on this day belongs to, or None.
@@ -1039,6 +1116,14 @@ def ingest_records(
     header_map = build_header_map(headers, system, field_mapping)
     matcher = Matcher(db, system, operator_mapping=operator_mapping)
     allowed_ids = set(allowed_employee_ids) if allowed_employee_ids is not None else None
+    # B2-I2: the stored spellings of every number of the batch's work events, read once (duplicate_keys)
+    batch_numbers: set[str] = set()
+    if source == "api" and header_map.get("work_ref") == "work_ref":
+        for raw in records:
+            rec = normalize_record(raw, header_map)
+            if rec.get("emp_no") and _is_work_ref_event(rec, source, header_map):
+                batch_numbers.add(normalize_emp_no(rec["emp_no"]))
+    spellings = stored_spellings(db, batch_numbers, source)
 
     created, duplicates, unmatched, errors, preview = 0, 0, 0, [], []
     unmatched_records: list[dict] = []
@@ -1084,7 +1169,7 @@ def ingest_records(
         legacy_ext = f"{system}:{str(rec['external_ref']).strip()}" if namespace and rec["external_ref"] and not work_key else None
         # 0.12 / B 2.3 rule 3: besides the new key, the key with the string as received (rows booked before 0.12) and the
         # keys of the person's other numbers (6.8 hook) — permanently
-        same_event = duplicate_keys(db, rec, source, header_map, namespace or system) if work_key else []
+        same_event = duplicate_keys(db, rec, source, header_map, namespace or system, spellings) if work_key else []
         # the key of an earlier version (work:<ref>, without the person): still a duplicate, for the same person only —
         # compared with the number as received (emp_no_raw; rows from before 0.12 got their old emp_no copied there
         # before emp_no was normalised), the operator, and the normalised number
@@ -1141,8 +1226,12 @@ def ingest_records(
             notes=rec["notes"],
         )
         apply_match(log, matcher)
+        # a WMS source (placement_windows given) also admits the person whose site that day the record's warehouse was
+        # by sites.match_sites — before the switch the warehouse of that day's contract too: a late push of a record from
+        # before a transfer (B2-P12). A file import keeps the account's scope (B2-I3).
         if allowed_ids is not None and log.employee_id is not None and log.employee_id not in allowed_ids \
-                and not _placed_on(placement_windows, log.employee_id, wd):
+                and not _placed_on(placement_windows, log.employee_id, wd) \
+                and not (placement_windows is not None and site_of_the_day(db, log.employee_id, wd, record_warehouse)):
             errors.append({"row": idx, "error": "员工不在当前账户的数据范围内"})
             continue
         if placement_windows and log.employee_id is not None:

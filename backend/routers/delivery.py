@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import json
 import math
+from contextlib import contextmanager
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Literal, Optional
+from typing import Iterator, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -148,6 +149,25 @@ def _flush(db: Session) -> None:
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409, "A unique value or related record conflicts with this change") from exc
+
+
+@contextmanager
+def _placements_unchanged(db: Session, package_ids, message: str) -> Iterator[None]:
+    """B2-P3: run a change of client contracts / work packages so that it adds no 0.3 / K2 violation to the planned,
+    active or completed placements on ``package_ids`` (services/may_work, the same before / after check as a change of an
+    employee's contracts). The change runs in a SAVEPOINT; a new violation rolls it back → 409 placement_conflict naming
+    the placements. Violations the placements already had are in the violation report and do not block the change."""
+    from backend.services import may_work
+    people = may_work.people_on_packages(db, package_ids)
+    if not people:
+        yield
+        return
+    before = may_work.problems_of(db, people)
+    with db.begin_nested():
+        yield
+        added = may_work.added_problems(db, before)
+        if added:
+            raise HTTPException(409, may_work.placements_detail(added, message))
 
 
 def _commit(db: Session) -> None:
@@ -384,7 +404,12 @@ def update_contract(
     if contract is None:
         raise HTTPException(404, "Contract not found")
     _require_customer_access(db, user, contract.customer_id)
-    _apply_contract(db, user, contract, body)
+    # B2-P3: e.g. the signing company changed from Yuan Bo to CDW while Yuan Bo employees are placed on its packages
+    # (unlicensed leasing): checked like a contract of an employee (0.3)
+    package_ids = db.scalars(select(WorkPackage.id).where(WorkPackage.customer_contract_id == contract.id)).all()
+    with _placements_unchanged(db, package_ids, "这样改甲方合同会让下面的驻场违反派遣 / 雇主规则，请先结束或改派这些驻场，"
+                                                "或者另签一份甲方合同"):
+        _apply_contract(db, user, contract, body)
     _audit(db, user, "delivery.contract.update", "customer_contracts", contract.id,
            f"contract_no={body.contract_no.strip().upper()}; customer_id={body.customer_id}")
     _commit(db)
@@ -499,7 +524,10 @@ def update_work_package(
     if package is None:
         raise HTTPException(404, "Work package not found")
     _require_warehouse_access(db, user, package.warehouse_code)
-    _apply_package(db, user, package, body)
+    # B2-P3: a package moved to another client contract (another signing company), client or site under its placements
+    with _placements_unchanged(db, [package.id], "这样改工作包会让下面的驻场违反派遣 / 雇主规则或驻场重叠规则，"
+                                                 "请先结束或改派这些驻场"):
+        _apply_package(db, user, package, body)
     _audit(db, user, "delivery.package.update", "work_packages", package.id,
            f"package_no={body.package_no.strip().upper()}; status={body.status}")
     _commit(db)

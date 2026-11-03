@@ -502,7 +502,8 @@ function ActionDrawer({ action, emp, contract, entities, token, onClose, onDone 
         + (res.warnings?.length ? `。请注意：${res.warnings.join('；')}` : ''), res.warnings?.length ? 'warn' : 'ok');
       onDone(kind, res, file, useTpl, prefillFor(kind, f, emp));
     } catch (e) {
-      if (e.status === 409 && ['employer_change_required', 'placement_conflict'].includes(e.detail?.code)) setConflict(e.detail);
+      // old_contract_overlap (B2-P5): a contract of another company that already ended / was revised covers the new days
+      if (e.status === 409 && ['employer_change_required', 'placement_conflict', 'old_contract_overlap'].includes(e.detail?.code)) setConflict(e.detail);
       else showToast(e.message, 'err');
     }
     setBusy(false);

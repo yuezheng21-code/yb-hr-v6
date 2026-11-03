@@ -159,8 +159,8 @@ def _new_log(db: Session, emp: Employee, t: OperationType, *, work_date: date, q
              warehouse_code=None, client=None, ref_no=None, notes=None) -> OperationLog:
     if not hours and start_time and end_time:
         hours = compute_hours(start_time, end_time)
-    log = OperationLog(
-        op_no=next_op_no(db), employee_id=emp.id, emp_no=emp.emp_no, emp_name=emp.name,
+    log = OperationLog(   # B2-I6: emp_no holds only the normalised number (0.12), also before HR fixes the spelling
+        op_no=next_op_no(db), employee_id=emp.id, emp_no=normalize_emp_no(emp.emp_no), emp_name=emp.name,
         supplier_id=emp.supplier_id, op_type_id=t.id, op_code=t.code, op_label=t.name,
         work_date=work_date, warehouse_code=warehouse_code or t.warehouse_code or emp.primary_warehouse,
         client=client or t.client, ref_no=ref_no, qty=qty, error_qty=error_qty, hours=hours or 0.0,
@@ -494,7 +494,8 @@ def update_log(log_id: int, body: OperationLogUpdate, user: User = Depends(get_c
     target_warehouse = _check_wh(user, data.get("warehouse_code", log.warehouse_code), db)
     if "employee_id" in data:
         emp = require_employee_access(db, data.pop("employee_id"), user)
-        log.employee_id, log.emp_no, log.emp_name, log.supplier_id = emp.id, emp.emp_no, emp.name, emp.supplier_id
+        log.employee_id, log.emp_no, log.emp_name, log.supplier_id = (emp.id, normalize_emp_no(emp.emp_no), emp.name,
+                                                                      emp.supplier_id)   # B2-I6: normalised
     if "op_type_id" in data:
         t = db.get(OperationType, data.pop("op_type_id"))
         if t is None:
@@ -951,14 +952,36 @@ def reject_logs(body: IdsIn, user: User = Depends(get_current_user), db: Session
 
 @router.post("/logs/rematch")
 def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """补充员工映射/作业类型后，重新匹配所有 unmatched 记录"""
+    """补充员工映射/作业类型后，重新匹配所有 unmatched 记录。
+
+    A person this re-match attaches to a row that had none is admitted by the ingest's rules:
+      · a row of an ingest source: the source's warehouse is the person's site on the work date by sites.match_sites
+        (before the switch 「只凭驻场进场」 home + secondary + placements + the warehouse of that day's contract, so a record
+        from before a transfer still matches — B2-P12 / plan 2.6), or one of their placements there covers the day (a
+        completed one too, as the ingest takes late pushes); otherwise 「员工映射不属于接入源绑定仓库」;
+      · every row: the person is in the account's data scope or placed at the row's warehouse on the work date — the
+        file import refuses exactly the others (B2-I3); otherwise 「员工不在当前账户的数据范围内」.
+    A refused row goes back to unmatched without a person. A row that already had its person keeps it: that was
+    decided when it was booked (the ingest admitted it) or by HR."""
+    from backend.services.ops_ingest import _placed_on, name_aliases, site_of_the_day
     _require(user, WRITE_ROLES)
     # 0.12: also the records without a person (in the account's warehouses) — they were never re-matched before
     logs = _open_rows(db, user, OperationLog.status == "unmatched")
     matchers: dict = {}
     sources: dict[int, IngestSource] = {}
+    windows: dict[str, dict] = {}
+    scope_ids: Optional[set[int]] = None
     fixed = 0
     verification_cases_created = 0
+
+    def placed_at(code: Optional[str], employee_id: int, day: date) -> bool:
+        code = (code or "").strip().upper()
+        if not code:
+            return False
+        if code not in windows:
+            windows[code] = _placement_windows(db, code)
+        return _placed_on(windows[code], employee_id, day)
+
     for log in logs:
         source_id = log.ingest_source_id
         if source_id and source_id not in sources:
@@ -971,24 +994,38 @@ def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(g
                 db, log.source_system or "generic", operator_mapping=operator_mapping
             )
         m = matchers[cache_key]
-        reported_emp_no = log.emp_no
+        before = (log.employee_id, log.emp_no, log.emp_name, log.supplier_id)
         apply_match(log, m)
-        if source_config and log.employee_id:
-            matched_employee = db.get(Employee, log.employee_id)
-            source_warehouse = (source_config.default_warehouse or "").strip().upper()
-            if not matched_employee or source_warehouse not in _employee_warehouses(matched_employee):
-                log.employee_id = None
-                log.emp_no = reported_emp_no
-                log.emp_name = None
-                log.supplier_id = None
-                log.status = "unmatched"
-                log.match_issue = "员工映射不属于接入源绑定仓库"
+        refusal = None
+        if before[0] is None and log.employee_id is not None:
+            if source_config is not None:
+                source_warehouse = (source_config.default_warehouse or "").strip().upper()
+                if not (site_of_the_day(db, log.employee_id, log.work_date, source_warehouse)
+                        or placed_at(source_warehouse, log.employee_id, log.work_date)):
+                    refusal = "员工映射不属于接入源绑定仓库"
+            if refusal is None:
+                if scope_ids is None:
+                    scope_ids = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
+                if log.employee_id not in scope_ids and not placed_at(log.warehouse_code, log.employee_id, log.work_date):
+                    refusal = "员工不在当前账户的数据范围内"
+        if refusal is not None:
+            op_issue = log.match_issue if log.op_type_id is None and log.match_issue else None
+            log.employee_id, log.emp_no, log.emp_name, log.supplier_id = before
+            log.status = "unmatched"
+            log.match_issue = (refusal + (f"; {op_issue}" if op_issue else ""))[:200]
         if log.status != "unmatched":
             fixed += 1
             verification_cases_created += ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
+    # B2-I4: aliases that are an employee's name are no longer used to match; HR converts or deletes them (only the
+    # aliases of the account's own employees, as in list_aliases)
+    listed_aliases = []
+    if user.role in CONFIG_ROLES:
+        if scope_ids is None:
+            scope_ids = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
+        listed_aliases = [a for a in name_aliases(db) if a["employee_id"] in scope_ids]
     return {"checked": len(logs), "matched": fixed, "still_unmatched": len(logs) - fixed,
-            "verification_cases_created": verification_cases_created}
+            "verification_cases_created": verification_cases_created, "name_aliases": listed_aliases}
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -1149,8 +1186,8 @@ def sync_containers(body: SyncContainersIn, user: User = Depends(get_current_use
             if next_no is None:
                 next_no = next_op_no(db)
             prefix, seq = next_no.rsplit("-", 1)
-            log = OperationLog(
-                op_no=next_no, employee_id=emp.id, emp_no=emp.emp_no, emp_name=emp.name,
+            log = OperationLog(   # B2-I6: emp_no normalised, like every other OperationLog row
+                op_no=next_no, employee_id=emp.id, emp_no=normalize_emp_no(emp.emp_no), emp_name=emp.name,
                 supplier_id=emp.supplier_id, op_type_id=t.id if t else None, op_code=t.code if t else code,
                 op_label=f"{cn.container_type} {'装柜' if cn.load_type == 'load' else '卸柜'}",
                 work_date=cn.work_date, warehouse_code=cn.warehouse_code, ref_no=cn.container_no,

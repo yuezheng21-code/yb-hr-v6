@@ -876,9 +876,15 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     # 0.4: contracts with another group company covering a day of the new one (one employer per person and day); 0.3: the
     # violations of the person's placements before this contract, so that only the ones it adds block it (below)
     from backend.services import may_work
-    from backend.services.employer_contracts import employer_change_checklist, employer_change_detail, other_employer_overlaps
+    from backend.services.employer_contracts import (employer_change_checklist, employer_change_detail,
+                                                     old_contract_overlap_detail, other_employer_overlaps)
     other_employers = other_employer_overlaps(db, emp, body.employer_entity_id, body.start_date, body.end_date) \
         if body.status == "active" else []
+    # B2-P5: the confirmation ends only contracts still in force (D−1 below); one of another company that has already
+    # ended or was revised and still covers a day of the new one would stay — two employers on the same days. 409 first
+    stale = [o for o in other_employers if o["status"] != "active"]
+    if stale:
+        raise HTTPException(409, old_contract_overlap_detail(db, stale, body.employer_entity_id, body.start_date))
     placements_before = may_work.employee_problems(db, emp.id) if body.status == "active" else {}
     if body.status == "active":
         _guard_unrecorded_employment(db, emp, body.employer_entity_id, body.start_date, reference, skip)

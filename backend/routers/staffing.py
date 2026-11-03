@@ -331,17 +331,22 @@ def _apply_assignment(
     # apprentices (BBiG): never on an AÜG work package (422); elsewhere only training-related work (warning)
     warnings = [] if closing_existing or body.status not in {"planned", "active"} else assignment_check(
         db, employee.id, package, body.effective_from, body.effective_until)
-    # 0.3: the hard AÜG / employer rules (services/may_work), for a planned or active placement every day of it. A change
-    # that only shortens it or edits hours / notes adds no day, so it is never refused for a reason it already had
-    # (the existing violations are listed in GET /placement-violations; HR ends or moves them one by one)
-    adds_days = not assignment.id or assignment.status not in {"planned", "active"} or any((
+    # 0.3: the hard AÜG / employer rules (services/may_work), for a planned, active or completed placement every day of it
+    # (B2-P1: a completed one is 补驻场 for past days, and 待归属 shifts are attached to it — saving it as completed is no
+    # way around the rules). A change that only shortens or closes it or edits hours / notes adds no day, so it is never
+    # refused for a reason it already had (the existing violations are listed in GET /placement-violations; HR ends or
+    # moves them one by one). New days: a new row, a cancelled one brought back, another person / package / employer, an
+    # earlier start, a later or open end, an activation, and a completed one reopened.
+    counted = set(may_work.COUNTED)
+    adds_days = not assignment.id or assignment.status not in counted or any((
         assignment.employee_id != body.employee_id, assignment.work_package_id != body.work_package_id,
         assignment.employer_type != body.employer_type, assignment.supplier_id != body.supplier_id,
         body.effective_from < assignment.effective_from,
         assignment.effective_until is not None and (body.effective_until is None or body.effective_until > assignment.effective_until),
         body.status == "active" and assignment.status != "active",
+        body.status in {"planned", "active"} and assignment.status == "completed",
     ))
-    if body.status in {"planned", "active"} and not closing_existing and adds_days:
+    if body.status in counted and adds_days:
         blockers = may_work.placement_blockers(db, employee=employee, package=package, start=body.effective_from,
                                                end=body.effective_until, employer_type=body.employer_type,
                                                assignment_id=assignment.id or None)
@@ -408,9 +413,10 @@ def _apply_assignment(
         if referenced:
             raise HTTPException(409, "Employee and work package are locked after operational records reference this assignment")
 
-    if body.status in {"planned", "active"}:
+    if body.status in counted and adds_days:
         # 0.6 step 2 / K2: Werkvertrag / Dienstvertrag placements may overlap (another site or work package the same day);
-        # an AÜG placement overlaps no other placement at the same client and no Werk / Dienst placement at the same site
+        # an AÜG placement overlaps no other placement at the same client and no Werk / Dienst placement at the same site.
+        # B2-P1: a completed placement counts on both sides (its days were worked); only a change that adds days is checked
         conflicts = may_work.overlap_conflicts(db, employee_id=body.employee_id, package=package, start=body.effective_from,
                                                end=body.effective_until, exclude_id=assignment.id or None)
         if conflicts:
