@@ -4,7 +4,8 @@ Finding: services/wms_sso.access_for gave every active HR worker account WMS 'wo
 site_warehouse_codes is None for role worker, so the warehouse check was skipped — and test_wms_sso asserted it. Now:
 · a worker enters only the WMS of a warehouse they may work at today: employee_site_codes of their active employee
   record (home + secondary warehouses + an active placement there today), the rule clocking and the WMS roster use;
-· a team leader → WMS worker (supervisor on the PDA) only at their site_warehouse_codes;
+· a team leader → WMS worker (supervisor on the PDA) only at their site_warehouse_codes, and only with an active
+  employee record (the PDA account is the emp_no);
 · an instance without an HR warehouse: HR admins and explicit per-person overrides only;
 · per-person overrides (WmsUserLink) still come first;
 · a placement that ends (or is cancelled, shortened, moved) revokes the person's WMS sessions they lost (revoke_lost)."""
@@ -120,6 +121,11 @@ class WmsAccessScopeTests(unittest.TestCase):
         self.assertEqual(self.role("w_home", self.nowh), "worker")
 
     def test_team_leader_and_managers_follow_their_appointment(self):
+        # a team leader works on the PDA as the person of their employee record: none yet → no WMS
+        self.assertEqual((self.role("tl", self.w1), self.role("tl", self.w2)), (None, None))
+        self.db.add(Employee(emp_no="E7", name="Tina", status="active", source_type="own", primary_warehouse="W2",
+                             user_id=self.users["tl"].id))
+        self.db.commit()
         self.assertEqual((self.role("tl", self.w1), self.role("tl", self.w2)), ("worker", None))
         self.assertEqual((self.role("tl_free", self.w1), self.role("tl_free", self.w2)), (None, None))   # no appointment
         self.assertEqual((self.role("wm", self.w1), self.role("wm", self.w2)), (None, "admin"))

@@ -133,10 +133,28 @@ class User(Base):
     managed_by: Mapped[str] = mapped_column(String(20), default="")
     hr_role: Mapped[str] = mapped_column(String(20), default="")
     deactivated_by: Mapped[str] = mapped_column(String(20), default="")
+    # sessions issued before this moment no longer count (current_user compares the token's iat): set when the roster
+    # takes over a local password account and whenever the account is switched off (roster, admin, HR, merged), so a
+    # session from before does not come back when the account is switched on again. NULL = no such cut.
+    sessions_valid_after: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 ROSTER_MANAGED = "hr_roster"
 ROSTER_LOGIN_REFUSED = "这个账号由 HR 管理：请从 HR 进入"
+# one answer for an unknown user name, a wrong password and an HR roster account (no known password): no enumeration
+LOGIN_FAILED = "用户名或密码不对；工人请从 HR 进入"
+SESSION_ENDED = "登录已失效：请重新登录（工人请从 HR 进入）"
+
+
+def end_sessions(user: "User") -> None:
+    """Every session of this account issued until now stops working at its next request (current_user)."""
+    user.sessions_valid_after = utcnow()
+
+
+def unusable_password_hash() -> str:
+    """The password hash of an account without a password of its own (HR roster / single sign-on): a fresh random
+    secret per account, never kept anywhere."""
+    return pwd.hash(secrets.token_urlsafe(32))
 
 
 class SKU(Base):
@@ -974,8 +992,21 @@ def make_token(user: User) -> str:
     if not JWT_SECRET:
         raise HTTPException(503, "WMS_JWT_SECRET is not configured")
     now = utcnow()
+    # iat to the microsecond (a JSON number): a session issued in the same second as a cut (User.sessions_valid_after)
+    # is told apart from one issued after it
     return jwt.encode({"sub": user.id, "tenant": user.tenant_id, "role": user.role,
-                       "iat": now, "exp": now + timedelta(hours=10)}, JWT_SECRET, algorithm="HS256")
+                       "iat": now.timestamp(), "exp": now + timedelta(hours=10)}, JWT_SECRET, algorithm="HS256")
+
+
+def session_ended(user: User, payload: dict) -> bool:
+    """True when the token was issued before the account's sessions_valid_after (adopted by the roster, switched off)."""
+    if user.sessions_valid_after is None:
+        return False
+    try:
+        issued = float(payload.get("iat"))
+    except (TypeError, ValueError):
+        return True
+    return issued < as_utc(user.sessions_valid_after).timestamp()
 
 
 def current_user(authorization: str | None = Header(default=None), db: Session = Depends(db_session)):
@@ -988,6 +1019,8 @@ def current_user(authorization: str | None = Header(default=None), db: Session =
     user = db.get(User, payload.get("sub"))
     if not user or not user.active or user.tenant_id != payload.get("tenant"):
         raise HTTPException(401, "Session is no longer valid")
+    if session_ended(user, payload):  # issued before the roster took the account over, or before a switch-off
+        raise HTTPException(401, SESSION_ENDED)
     if tenant_inactive(db.get(Tenant, user.tenant_id)):  # 停用 ends open sessions at their next request, not after 10 h
         raise HTTPException(401, TENANT_INACTIVE)
     return user
@@ -1330,19 +1363,29 @@ def instance_info(slug: str = Query(default="", max_length=80), db: Session = De
             "hr_ticket_url": f"{hr_url}/tickets?from=wms" if linked else ""}
 
 
+def _password_ok(password: str, password_hash: str) -> bool:
+    try:
+        return pwd.verify(password, password_hash)
+    except (ValueError, TypeError):  # a hash passlib does not know (a row from an old import): never a match
+        return False
+
+
 @app.post("/api/v1/auth/login")
 def login(body: Inbound, db: Session = Depends(db_session)):
     requested_slug = body.tenant_slug.strip().lower()
     if WMS_INSTANCE_SLUG and requested_slug != WMS_INSTANCE_SLUG:
         raise HTTPException(401, "This WMS instance is assigned to another warehouse")
     tenant = db.scalar(select(Tenant).where(Tenant.slug == requested_slug))
-    if tenant is not None and db.scalar(select(User.id).where(User.tenant_id == tenant.id, User.username == body.username,
-                                                               User.managed_by == ROSTER_MANAGED).limit(1)):
-        raise HTTPException(403, ROSTER_LOGIN_REFUSED)  # HR roster accounts (4.1) have no password of their own
     users = db.scalars(select(User).where(User.username == body.username, User.active.is_(True), User.tenant_id == (tenant.id if tenant else ""))).all()
-    user = next((u for u in users if pwd.verify(body.password, u.password_hash)), None)
+    user = next((u for u in users if _password_ok(body.password, u.password_hash)), None)
+    if not users:
+        pwd.dummy_verify()  # an unknown user name takes as long as a wrong password
+    # Unknown user name, wrong password and an HR roster account (4.1: no password of its own, nobody knows the random
+    # one) get the same answer, so the login does not tell which user names exist or which are HR's workers.
     if not user:
-        raise HTTPException(401, "Username or password is incorrect")
+        raise HTTPException(401, LOGIN_FAILED)
+    if (user.managed_by or "") == ROSTER_MANAGED:  # (cannot happen: the random password is never shown) HR is the way in
+        raise HTTPException(403, ROSTER_LOGIN_REFUSED)
     if tenant_inactive(tenant):  # told only to someone with a valid password; nothing about other warehouses
         raise HTTPException(403, TENANT_INACTIVE + "：请联系 HR 或仓库主管")
     return {"access_token": make_token(user), "token_type": "bearer", "user": {"username": user.username, "display_name": user.display_name, "role": user.role, "tenant": db.get(Tenant, user.tenant_id).name}}
@@ -2056,7 +2099,11 @@ def transition_task(task_id: str, body: TaskTransitionIn,
     db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
     db.commit()
     db.refresh(task)
-    return task_dict(task)
+    row = task_dict(task)
+    if user.role == "worker":  # a worker never gets the co-workers' employee numbers of an HR job (hr_team_size / hr_mine)
+        from ext.hrsync import worker_task_payload
+        row["payload"] = worker_task_payload(row["payload"], user)
+    return row
 
 
 @app.post("/api/v1/scans", status_code=201)
@@ -2538,6 +2585,11 @@ def add_user(body: UserIn, user: User = Depends(require_roles("admin")), db: Ses
         raise HTTPException(422, "client_code is required for client portal users")
     if body.role == "worker" and not body.employee_no.strip():
         raise HTTPException(422, "employee_no is required for worker accounts")
+    if body.role == "worker":  # 4.1: a worker HR's roster manages comes in from HR, never with a second, local password
+        from ext.hrsync import roster_local_refusal
+        refusal = roster_local_refusal(db, db.get(Tenant, user.tenant_id), body.employee_no)
+        if refusal:
+            raise HTTPException(409, refusal)
     record = User(tenant_id=user.tenant_id, username=body.username.strip(), display_name=body.display_name.strip(), password_hash=pwd.hash(body.password), role=body.role, employee_no=body.employee_no.strip(), client_code=body.client_code.strip())
     db.add(record)
     try:

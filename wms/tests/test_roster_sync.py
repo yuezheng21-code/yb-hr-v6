@@ -34,6 +34,9 @@ WH = "RW1"
 KEY = "ybk_" + "r" * 40
 SSO = "q" * 48
 PW = "Password-123456!"
+LOGIN_FAILED = "用户名或密码不对；工人请从 HR 进入"
+SESSION_ENDED = "登录已失效：请重新登录（工人请从 HR 进入）"
+ADMIN_OFF = "这个账号被 WMS 管理员停用了：请找本仓管理员"
 client = TestClient(main.app)
 H: dict = {}
 STATE: dict = {}
@@ -180,11 +183,12 @@ def test_roster_creates_adopts_and_never_touches_admins(monkeypatch):
         assert (a.role, a.managed_by, a.display_name, a.employee_no, a.active, a.password_hash) == (
             b.role, b.managed_by, b.display_name, b.employee_no, b.active, b.password_hash), name
     assert "E-9" not in now  # boss holds HR user 109: no worker account next to the admin one
-    # password sign-in is refused for every roster account, the adopted one included (its old password no longer counts)
+    # password sign-in is refused for every roster account, the adopted one included (its old password no longer counts),
+    # with the answer an unknown user name gets (no enumeration of HR's workers)
     for name in ("ann", "E-2"):
         r = login(name)
-        assert r.status_code == 403 and r.json()["detail"] == "这个账号由 HR 管理：请从 HR 进入"
-    assert login("ann", "wrong-password-123").status_code == 403
+        assert r.status_code == 401 and r.json()["detail"] == LOGIN_FAILED
+    assert login("ann", "wrong-password-123").status_code == 401
     assert login("zed").status_code == 200 and login("admin").status_code == 200
     # idempotent: the next round changes nothing and creates nothing
     again = feed(snapshot())
@@ -266,17 +270,23 @@ def test_admin_switch_off_is_kept_and_duplicates_are_listed():
     assert rows["E-3"]["deactivated_label"] == "管理员停用"
     api("PUT", f"/api/v2/users/{e3.id}/active", json={"active": True})
     assert users()["E-3"].active and users()["E-3"].deactivated_by == ""
-    # two more local accounts of one emp_no: the first is adopted, the others are listed for the admin (never merged silently)
+    # two more local accounts of one emp_no: the first is adopted, the other is switched off for good (it would bypass the
+    # roster) and listed for the admin
     with main.SessionLocal() as db:
         for name in ("lea", "lea2"):
             db.add(main.User(tenant_id=STATE["tenant_id"], username=name, display_name=name, role="worker", employee_no="E-4",
                              password_hash=main.pwd.hash(PW)))
         db.commit()
-    feed(snapshot(ROSTER + [entry("E-4", "Lea M.", 104)]))
+    out = feed(snapshot(ROSTER + [entry("E-4", "Lea M.", 104)]))
+    assert out["roster"]["merged"] == 1
     lea, lea2 = users()["lea"], users()["lea2"]
-    assert (lea.managed_by, lea.display_name) == ("hr_roster", "Lea M.") and lea2.managed_by == "" and lea2.active
+    assert (lea.managed_by, lea.display_name) == ("hr_roster", "Lea M.")
+    assert (lea2.managed_by, lea2.active, lea2.deactivated_by) == ("merged", False, "roster")
+    assert login("lea2").status_code == 401
     dup = [e for e in open_exceptions("hr_roster") if e.dedupe_key == "hr-roster-dup:E-4"]
-    assert len(dup) == 1 and "lea2" in dup[0].message
+    assert len(dup) == 1 and "lea2" in dup[0].message and "已停用" in dup[0].message
+    rows = {u["username"]: u for u in api("GET", "/api/v2/users")}
+    assert "已有 HR 名单账号" in rows["lea2"]["deactivated_label"]
     feed(snapshot())
 
 
@@ -316,7 +326,7 @@ def test_single_sign_on_merges_with_the_roster_and_refuses_the_unlisted(monkeypa
     # a WMS admin switched the account off: a sign-on does not undo it
     api("PUT", f"/api/v2/users/{users()['E-3'].id}/active", json={"active": False})
     r = sso(103, "E-3")
-    assert r.status_code == 403 and "仓库管理员停用" in r.json()["detail"]
+    assert r.status_code == 403 and r.json()["detail"] == ADMIN_OFF
     api("PUT", f"/api/v2/users/{users()['E-3'].id}/active", json={"active": True})
     # revoked by HR: switched off at once; the next sign-on HR signs brings it back (as in phase 1)
     rv = client.post("/api/v2/sso/revoke", json={"token": hr_token(101, "", action="revoke")})
@@ -342,7 +352,7 @@ def test_switch_off_keeps_accounts_and_stops_the_roster(monkeypatch):
     assert out["roster"] == {"status": "disabled"}
     assert all(users()[n].active for n in ("ann", "E-2", "E-3"))  # nobody switched off, accounts kept
     assert sso(404, "E-404").status_code == 200  # and sign-on works as in phase 1
-    assert login("ann").status_code == 403  # a roster account stays HR-managed
+    assert login("ann").status_code == 401  # a roster account stays HR-managed (no password of its own)
     monkeypatch.delenv("WMS_ROSTER_SYNC")
     feed(snapshot())
 
@@ -380,6 +390,167 @@ def test_the_integration_round_pulls_and_applies_the_roster(monkeypatch):
         out = HS.sync_round(db, db.get(main.Tenant, STATE["tenant_id"]), now=datetime.now(timezone.utc) + timedelta(minutes=5))
     assert out["status"] == "updated" and out["roster"]["created"] == 1 and out["hr_jobs"] == {"status": "no_hr_jobs"}
     assert users()["E-6"].display_name == "Kai P."
+
+
+# ── review round R11b: local duplicates, login answers, session cuts, admin switch-off, absent roster ──────────────
+
+def add_local(username, emp, *, active=True, deactivated_by=""):
+    """A local password worker account made directly in the database (as an admin could before the 409)."""
+    with main.SessionLocal() as db:
+        db.add(main.User(tenant_id=STATE["tenant_id"], username=username, display_name=username.title(), role="worker",
+                         employee_no=emp, password_hash=main.pwd.hash(PW), active=active, deactivated_by=deactivated_by))
+        db.commit()
+
+
+def me_status(headers):
+    r = client.get("/api/v1/me", headers=headers)
+    return r.status_code, (r.json().get("detail") if r.status_code != 200 else "")
+
+
+def bearer(response):
+    assert response.status_code == 200, response.text
+    return {"Authorization": "Bearer " + response.json()["access_token"]}
+
+
+def test_no_local_password_account_for_an_emp_no_the_roster_manages(monkeypatch):
+    monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", "")
+    feed(snapshot())  # listed: E-1 (ann), E-2, E-3; roster accounts off: E-4 (lea), E-5, E-6
+    def create(emp, username):
+        return client.post("/api/v1/users", headers=H["admin"], json={"username": username, "display_name": "Local", "password": PW,
+                                                                      "role": "worker", "employee_no": emp})
+    for emp in ("E-1", " E-5 "):  # listed today / a roster account that is off today: both are HR's
+        r = create(emp, f"local-{emp.strip()}")
+        assert r.status_code == 409 and r.json()["detail"] == f"工号 {emp.strip()} 由 HR 名单管理：请从 HR 进入，不要建本地账号"
+    # listed on the fresh roster before the round made the account: refused too
+    with main.SessionLocal() as db:
+        HS.store_snapshot(db, db.get(main.Tenant, STATE["tenant_id"]), snapshot(ROSTER + [entry("E-12", "Neu N.")]))
+        db.commit()
+    assert create("E-12", "local-e12").status_code == 409
+    assert create("E-70", "local-e70").status_code == 201  # a number HR does not manage: as before
+    assert login("local-e70").status_code == 200
+    # switching one on again: a local account of a roster number (made before) and one the roster merged away → 409
+    add_local("eve-old", "E-5", active=False, deactivated_by="admin")
+    for name in ("eve-old", "lea2"):
+        r = client.put(f"/api/v2/users/{users()[name].id}/active", headers=H["admin"], json={"active": True})
+        assert r.status_code == 409 and "由 HR 名单管理" in r.json()["detail"], name
+        assert not users()[name].active
+    assert not any(u.username.startswith("local-E") for u in users().values())
+    # the next round takes eve-old out for good too (E-5 is not listed today, but its roster account is here)
+    assert feed(snapshot())["roster"]["merged"] == 1
+    eve = users()["eve-old"]
+    assert (eve.active, eve.deactivated_by, eve.managed_by) == (False, "roster", "merged")
+    assert users()["local-e70"].active and users()["local-e70"].managed_by == ""  # not HR's number: untouched
+
+
+def test_a_later_local_duplicate_is_switched_off_by_the_roster(monkeypatch):
+    monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", "")
+    feed(snapshot())
+    add_local("ann2", "E-1")  # next to ann, HR's roster account of E-1 (listed today)
+    add_local("eve2", "E-5")  # next to E-5's roster account, which is off today
+    assert login("ann2").status_code == 200
+    session = bearer(login("ann2"))
+    out = feed(snapshot())
+    assert out["roster"]["merged"] == 2
+    for name in ("ann2", "eve2"):
+        u = users()[name]
+        assert (u.active, u.deactivated_by, u.managed_by) == (False, "roster", "merged"), name
+    assert login("ann2").status_code == 401 and login("eve2").status_code == 401 and me_status(session)[0] == 401
+    dup = [e for e in open_exceptions("hr_roster") if e.dedupe_key == "hr-roster-dup:E-1"]
+    assert len(dup) == 1 and "ann2" in dup[0].message and "HR 名单账号 ann，" in dup[0].message
+    # it stays off: the next round changes nothing, an admin cannot switch it on, and when E-1 leaves the roster no
+    # account of E-1 is left working
+    assert feed(snapshot())["roster"]["merged"] == 0
+    assert client.put(f"/api/v2/users/{users()['ann2'].id}/active", headers=H["admin"], json={"active": True}).status_code == 409
+    feed(snapshot([e for e in ROSTER if e["emp_no"] != "E-1"]))
+    assert [u.username for u in by_emp("E-1") if u.active] == []
+    feed(snapshot())
+    assert [u.username for u in by_emp("E-1") if u.active] == ["ann"]
+
+
+def test_login_answers_alike_for_roster_accounts_unknown_names_and_wrong_passwords():
+    answers = [login("E-2"), login("ann"), login(f"nobody-{uuid.uuid4().hex[:6]}"), login("zed", "wrong-password-123")]
+    assert [r.status_code for r in answers] == [401] * 4
+    assert {r.json()["detail"] for r in answers} == {LOGIN_FAILED}
+    assert login("zed").status_code == 200  # a local account with its password: as before
+
+
+def test_adoption_and_switch_offs_end_the_sessions_opened_before(monkeypatch):
+    monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", "")
+    monkeypatch.delenv("WMS_SSO_SECRET", raising=False)
+    add_local("kim", "E-14")
+    password_session = bearer(login("kim"))
+    assert me_status(password_session) == (200, "")
+    with_kim = ROSTER + [entry("E-14", "Kim S.", 114)]
+    out = feed(snapshot(with_kim))
+    assert out["roster"]["adopted"] == 1 and users()["kim"].managed_by == "hr_roster"
+    assert me_status(password_session) == (401, SESSION_ENDED)  # the password session ends with the adoption (same second)
+    sso_session = session_of(sso(114, "E-14"))
+    assert me_status(sso_session) == (200, "")  # a sign-on right after the adoption works
+    # off the roster and listed again: the session from before the switch-off does not come back
+    feed(snapshot())
+    feed(snapshot(with_kim))
+    assert users()["kim"].active and me_status(sso_session) == (401, SESSION_ENDED)
+    # an admin's switch-off and switch-on: the same
+    sso_session = session_of(sso(114, "E-14"))
+    kim = users()["kim"].id
+    api("PUT", f"/api/v2/users/{kim}/active", json={"active": False})
+    api("PUT", f"/api/v2/users/{kim}/active", json={"active": True})
+    assert me_status(sso_session) == (401, SESSION_ENDED)
+    assert me_status(session_of(sso(114, "E-14"))) == (200, "")
+    # HR's revoke: the same, and the sign-on HR signs next brings the account back
+    sso_session = session_of(sso(114, "E-14"))
+    client.post("/api/v2/sso/revoke", json={"token": hr_token(114, "", action="revoke")})
+    api("PUT", f"/api/v2/users/{kim}/active", json={"active": True})
+    assert me_status(sso_session) == (401, SESSION_ENDED)
+    feed(snapshot())
+
+
+def test_every_account_the_roster_creates_or_adopts_gets_its_own_random_password():
+    add_local("uma", "E-15")
+    add_local("vic", "E-16")
+    out = feed(snapshot(ROSTER + [entry("E-15", "Uma A."), entry("E-16", "Vic B."), entry("E-17", "Wen C."), entry("E-18", "Xia D.")]))
+    assert (out["roster"]["created"], out["roster"]["adopted"]) == (2, 2)
+    hashes = [users()[n].password_hash for n in ("uma", "vic", "E-17", "E-18")]
+    assert len(set(hashes)) == 4
+    assert not any(main.pwd.verify(PW, h) for h in hashes)
+    feed(snapshot())
+
+
+def test_an_admin_switch_off_outside_the_roster_is_not_undone_by_a_sign_on(monkeypatch):
+    monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", "")
+    monkeypatch.delenv("WMS_SSO_SECRET", raising=False)
+    feed(snapshot())
+    boss = users()["boss"]  # HR appointment (admin by sign-on): not run by the roster
+    assert boss.managed_by == "" and sso(109, "E-9", role="admin", target="console").status_code == 200
+    api("PUT", f"/api/v2/users/{boss.id}/active", json={"active": False})
+    r = sso(109, "E-9", role="admin", target="console")
+    assert r.status_code == 403 and r.json()["detail"] == ADMIN_OFF and not users()["boss"].active
+    # HR revoking it afterwards keeps it the admin's switch-off
+    assert client.post("/api/v2/sso/revoke", json={"token": hr_token(109, "", action="revoke")}).json() == {"revoked": 1}
+    assert users()["boss"].deactivated_by == "admin"
+    assert sso(109, "E-9", role="admin", target="console").status_code == 403
+    # switched on by an admin, then revoked by HR: the next sign-on HR signs brings it back (as in phase 1)
+    api("PUT", f"/api/v2/users/{boss.id}/active", json={"active": True})
+    client.post("/api/v2/sso/revoke", json={"token": hr_token(109, "", action="revoke")})
+    assert users()["boss"].deactivated_by == "hr"
+    assert sso(109, "E-9", role="admin", target="console").status_code == 200 and users()["boss"].active
+
+
+def test_a_snapshot_without_the_roster_key_keeps_phase_1(monkeypatch):
+    monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", "")
+    monkeypatch.delenv("WMS_SSO_SECRET", raising=False)
+    feed(snapshot())
+    before = {u.username: (u.active, u.deactivated_by, u.managed_by) for u in users().values()}
+    out = feed(snapshot(None))  # HR omits the key (an older HR, or the roster switched off in HR)
+    assert "roster" not in out["counts"] and out["roster"] == {"status": "no_roster"}
+    assert out["hr_jobs"] == {"status": "no_hr_jobs"}
+    assert rerun()["roster"] == {"status": "no_roster"}
+    assert {u.username: (u.active, u.deactivated_by, u.managed_by) for u in users().values()} == before  # nobody switched off
+    r = sso(405, "E-405")  # phase 1: a sign-on is not checked against a roster
+    assert r.status_code == 200 and client.get("/api/v1/me", headers=session_of(r)).json()["employee_no"] == "E-405"
+    assert login("ann").status_code == 401  # a roster account stays HR's
+    feed(snapshot())
+    assert users()["E-2"].active
 
 
 # ── 6.3 start-up warning ─────────────────────────────────────────────────────
@@ -456,9 +627,17 @@ def _migrate_users(monkeypatch, engine):
     for _ in range(2):  # idempotent
         main.ensure_added_columns()
     cols = {c["name"] for c in inspect(engine).get_columns("wms_users")}
-    assert {"managed_by", "hr_role", "deactivated_by"} <= cols
+    assert {"managed_by", "hr_role", "deactivated_by", "sessions_valid_after"} <= cols
     with engine.connect() as conn:
-        assert tuple(conn.execute(text("SELECT managed_by, hr_role, deactivated_by FROM wms_users")).one()) == ("", "", "")
+        assert tuple(conn.execute(text("SELECT managed_by, hr_role, deactivated_by, sessions_valid_after FROM wms_users")).one()) == (
+            "", "", "", None)  # no session cut for existing accounts
+    with sessionmaker(bind=engine)() as db:  # the ORM reads and writes the new column on the upgraded table
+        user = db.get(main.User, "u-old")
+        assert user.sessions_valid_after is None and not main.session_ended(user, {"iat": 0})
+        main.end_sessions(user)
+        db.commit()
+        cut = main.as_utc(db.get(main.User, "u-old").sessions_valid_after).timestamp()
+        assert main.session_ended(user, {"iat": cut - 1}) and not main.session_ended(user, {"iat": cut + 1})
 
 
 def test_user_columns_migrate_sqlite(monkeypatch, tmp_path):
@@ -481,3 +660,20 @@ def test_user_columns_migrate_postgresql(monkeypatch):
         with engine.begin() as conn:
             conn.execute(text("DROP TABLE IF EXISTS wms_users"))
         engine.dispose()
+
+
+def test_roster_switched_off_in_hr_lets_a_roster_stopped_worker_in_again(monkeypatch):
+    """Before: with the roster switched off in HR, a worker the roster had switched off stayed locked out (403) although
+    HR placed him again and signed his launch; the HR switch-off was no rollback to phase 1."""
+    monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", "")
+    feed(snapshot())                                                       # E-1 listed → active
+    feed(snapshot([e for e in ROSTER if e["emp_no"] != "E-1"]))            # placement ended → switched off by the roster
+    acct = by_emp("E-1")[0]
+    assert not acct.active and acct.deactivated_by == "roster"
+    assert sso(101, "E-1").status_code == 403                              # roster enforced: refused
+    out = feed(snapshot(None))                                             # HR switched the roster off: no 'roster' key
+    assert out["roster"]["status"] != "applied"
+    r = sso(101, "E-1")                                                    # HR's signed launch decides, as in phase 1
+    assert r.status_code == 200, r.text
+    assert by_emp("E-1")[0].active
+    feed(snapshot())

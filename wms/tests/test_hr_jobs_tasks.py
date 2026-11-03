@@ -197,6 +197,36 @@ def test_pda_list_shows_hr_dispatch_to_the_named_people_only_pinned_on_top():
     assert all("hr_dispatched" not in t for t in cli)
 
 
+def test_workers_get_the_team_size_never_the_co_workers_numbers():
+    """2.6: a worker's task list and transition answer carry hr_team_size / hr_mine instead of payload.hr_emp_nos."""
+    w1 = {t["external_ref"]: t for t in listing("w1")}
+    p = w1["hr:J-2"]["payload"]
+    assert "hr_emp_nos" not in p and (p["hr_team_size"], p["hr_mine"]) == (2, True)
+    assert (w1["hr:J-1"]["payload"]["hr_team_size"], w1["hr:J-1"]["payload"]["hr_mine"]) == (1, True)
+    assert (w1["hr:J-3"]["payload"]["hr_team_size"], w1["hr:J-3"]["payload"]["hr_mine"]) == (0, False)
+    assert "E-2" not in json.dumps(listing("w1")) and "hr_emp_nos" not in json.dumps(listing("w2"))
+    assert "hr_emp_nos" not in json.dumps(listing("w3"))
+    # admins keep the numbers HR named
+    admin = {t["external_ref"]: t for t in api("GET", "/api/v1/tasks")}
+    assert admin["hr:J-2"]["payload"]["hr_emp_nos"] == ["E-1", "E-2"] and "hr_team_size" not in admin["hr:J-2"]["payload"]
+    # the answer of a worker's move: the same (a task of HR's that names E-1 and E-3, not on the dispatch list)
+    with main.SessionLocal() as db:
+        extra = main.WorkTask(tenant_id=STATE["tenant_id"], external_ref="hr:J-PRIV", client_code="", kind="service",
+                              payload=json.dumps({"source": "hr_job", "hr_job_no": "J-PRIV", "title": "x", "hr_status": "open",
+                                                  "work_package_code": None, "operation_code": None, "hr_emp_nos": ["E-1", "E-3"]}))
+        db.add(extra)
+        db.commit()
+        extra_id = extra.id
+    try:
+        out = move("w1", "hr:J-PRIV", "accepted")
+        assert "hr_emp_nos" not in out["payload"] and (out["payload"]["hr_team_size"], out["payload"]["hr_mine"]) == (2, True)
+        assert "E-3" not in json.dumps(out)
+    finally:
+        with main.SessionLocal() as db:
+            db.delete(db.get(main.WorkTask, extra_id))
+            db.commit()
+
+
 def test_only_the_named_people_can_move_a_dispatched_task():
     r = client.post(f"/api/v1/tasks/{task('ERP-HJT-1').id}/transition", headers=H["w1"], json={"status": "accepted", "note": ""})
     assert r.status_code == 403 and "不在派工名单里" in r.json()["detail"]  # no work package: refused by the dispatch list
@@ -242,6 +272,27 @@ def test_hr_changes_follow_and_closed_jobs_are_cancelled_or_kept():
     # HR opens J-3 again: the task cancelled with it comes back
     out = feed(snapshot([job("J-1", ["E-3"], title="卸柜 J-1（改）", due=DUE + timedelta(hours=2)), job("J-3"), job("J-4", ["E-2"])]))
     assert out["hr_jobs"]["reopened"] == 1 and task("hr:J-3").status == "released" and "hr_closed" not in payload("hr:J-3")
+
+
+def test_hr_status_says_closed_once_hr_closes_the_job():
+    current = [job("J-1", ["E-3"], title="卸柜 J-1（改）", due=DUE + timedelta(hours=2)), job("J-3"), job("J-4", ["E-2"])]
+    feed(snapshot(current + [job("J-6", ["E-1"])]))
+    assert payload("hr:J-6")["hr_status"] == "open"
+    move("w1", "hr:J-6", "accepted")
+    move("w1", "hr:J-6", "in_progress")
+    out = feed(snapshot([current[0], current[2]]))  # HR closes J-3 (not started here) and J-6 (being worked on)
+    assert out["hr_jobs"]["cancelled"] == 1 and out["hr_jobs"]["kept_started"] == 1
+    assert task("hr:J-3").status == "cancelled" and payload("hr:J-3")["hr_status"] == "closed"
+    assert task("hr:J-6").status == "in_progress" and payload("hr:J-6")["hr_status"] == "closed"
+    stamp = task("hr:J-6").updated_at
+    again = feed(snapshot([current[0], current[2]]))  # nothing new: the kept task is not rewritten every round
+    assert again["hr_jobs"]["kept_started"] == 1 and task("hr:J-6").updated_at == stamp
+    # HR opens J-3 again: its status follows HR again
+    feed(snapshot(current))
+    assert task("hr:J-3").status == "released" and payload("hr:J-3")["hr_status"] == "open"
+    move("w1", "hr:J-6", "completed")
+    feed(snapshot(current))
+    assert task("hr:J-6").status == "completed"
 
 
 def test_push_sends_hr_tasks_back_with_their_hr_ref(monkeypatch):
@@ -335,3 +386,25 @@ def test_only_agreed_hr_job_fields_are_kept():
     assert set(kept[0]) == {"ref", "job_no", "title", "status", "work_package_code", "operation_code", "emp_nos", "due_at"}
     assert kept[0]["emp_nos"] == ["E-1"] and "Endkunde" not in json.dumps(kept, ensure_ascii=False)
     assert HS.clean_hr_jobs({"J-1": 1}) == (None, 1) and HS.clean_hr_jobs(None) == (None, 0)
+
+
+def test_a_snapshot_without_the_hr_jobs_key_leaves_every_task_untouched():
+    """HR omits hr_jobs for a warehouse whose mode takes no HR jobs (and an older HR never sends it): the tasks made from
+    HR's jobs stay exactly as they are — nothing cancelled, nothing rewritten, hr_status not touched."""
+    feed(snapshot([job("J-1", ["E-3"], title="卸柜 J-1（改）", due=DUE + timedelta(hours=2)), job("J-4", ["E-2"])]))
+
+    def hr_tasks():
+        with main.SessionLocal() as db:
+            rows = db.scalars(select(main.WorkTask).where(main.WorkTask.tenant_id == STATE["tenant_id"],
+                                                          main.WorkTask.external_ref.like("hr:%"))).all()
+            return {t.external_ref: (t.status, t.payload, t.assigned_employee_no, t.updated_at) for t in rows}
+
+    before = hr_tasks()
+    assert before["hr:J-4"][0] == "released" and before["hr:J-1"][0] == "released"
+    for _ in range(2):
+        out = feed(snapshot(None, dispatch=[]))
+        assert out["hr_jobs"] == {"status": "no_hr_jobs"} and "hr_jobs" not in out["counts"]
+        assert hr_tasks() == before
+    with main.SessionLocal() as db:
+        assert HS.apply_hr_jobs(db, db.get(main.Tenant, STATE["tenant_id"])) == {"status": "no_hr_jobs"}
+    assert hr_tasks() == before

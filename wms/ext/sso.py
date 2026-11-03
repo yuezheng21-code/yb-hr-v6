@@ -12,14 +12,15 @@ then — for a worker — by the roster account of (warehouse, employee number),
 second account is created (a local password account is taken over by the roster sync, never here). A
 worker whose warehouse holds a fresh HR roster that does not list them is refused. A roster account is not switched on
 by a sign-on when the roster switched it off (only the roster does that, the next round after HR lists the person again
-— or this sign-on when the fresh roster lists them) or a WMS admin did; one HR revoked comes back, as before. The
-display name of a roster account is the roster's (HR's name setting)."""
+— or this sign-on when the fresh roster lists them). No account a WMS admin switched off (deactivated_by 'admin', roster
+or not) is switched on by a sign-on (「这个账号被 WMS 管理员停用了」); one HR revoked comes back, as before — a revoke
+keeps an admin's switch-off and ends the account's open sessions. The display name of a roster account is the roster's
+(HR's name setting)."""
 from __future__ import annotations
 
 import html
 import json
 import os
-import secrets
 from datetime import timedelta
 
 import jwt
@@ -120,16 +121,19 @@ def sso_login(t: str, db: Session = Depends(db_session)):
         username = f"hr:{claims.get('username') or hr_id}"[:100]
         if db.scalar(select(User).where(User.tenant_id == tenant.id, User.username == username)):
             username = f"hr:{hr_id}"
-        user = User(tenant_id=tenant.id, username=username, password_hash=main.pwd.hash(secrets.token_urlsafe(32)),
+        user = User(tenant_id=tenant.id, username=username, password_hash=main.unusable_password_hash(),
                     hr_user_id=hr_id, display_name="", role=role)
         db.add(user)
     elif found == "roster":  # merge: the roster account of this employee number gets the HR id, no second account
         user.hr_user_id = hr_id
     roster_account = (user.managed_by or "") == main.ROSTER_MANAGED
-    if not user.active and roster_account:
-        if user.deactivated_by == "admin":
-            bad(403, hrsync.ROSTER_ADMIN_OFF)
-        if user.deactivated_by == "roster" and entry is None:  # switched off by the roster: only the roster lists them again
+    if not user.active:
+        if user.deactivated_by == "admin":  # a WMS admin switched it off (any account, roster or not): only an admin undoes it
+            bad(403, hrsync.ADMIN_OFF)
+        if roster_account and user.deactivated_by == "roster" and entry is None and roster["present"] and roster["enabled"]:
+            # HR still sends a roster (fresh, or stale while HR is unreachable): only the roster lists them again. With the
+            # roster switched off in HR (no 'roster' key) or the sync off here, HR's signed launch decides, as in phase 1,
+            # and the sign-on below switches the account on again
             bad(403, hrsync.ROSTER_NOT_LISTED)
     # HR is the source: name, role, employee number and client follow HR on every sign-on
     if roster_account and role == "worker":
@@ -160,6 +164,8 @@ def sso_revoke(body: dict = Body(...), db: Session = Depends(db_session)):
     claims, tenant = _verify(db, str(body.get("token") or ""), "revoke")
     rows = db.scalars(select(User).where(User.tenant_id == tenant.id, User.hr_user_id == str(claims["sub"])[:40])).all()
     for user in rows:
-        user.active, user.deactivated_by = False, "hr"  # the next sign-on HR signs switches it on again
+        if user.active or not user.deactivated_by:  # one already off keeps who switched it off (an admin's stays an admin's)
+            user.active, user.deactivated_by = False, "hr"  # the next sign-on HR signs switches it on again
+        main.end_sessions(user)
     db.commit()
     return {"revoked": len(rows)}

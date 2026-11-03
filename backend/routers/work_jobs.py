@@ -661,20 +661,35 @@ def _ingest_package(db: Session, code: str, client: Optional[str], day: date) ->
 HR_REF_PREFIX = "hr:"   # = services.wms_downlink.HR_REF_PREFIX (contract R2 / R4)
 
 
-def _ingest_hr_job(db: Session, item: ExternalJobIn, code: str, actor: str) -> tuple[str, Optional[dict]]:
+def _paired_hr_jobs_wms(db: Session, src, code: str) -> bool:
+    """R4 is accepted only from the WMS HR sends hr_jobs to: the source is the push key of an active WmsInstance of this
+    warehouse (WmsInstance.ingest_source_id, set by the 对接码 / 开通 WMS), and the warehouse is in a mode that gets
+    HR's jobs (labour / hub). Any other ops:write source of the warehouse (an unloading app, a client system) is not."""
+    from backend.models.wms_link import WmsInstance
+    from backend.services.wms_downlink import sends_hr_jobs
+    inst = db.scalar(select(WmsInstance).where(WmsInstance.ingest_source_id == src.id))
+    return (inst is not None and inst.active and (inst.warehouse_code or "").strip().upper() == code
+            and sends_hr_jobs(db, code, inst))
+
+
+def _ingest_hr_job(db: Session, item: ExternalJobIn, code: str, actor: str, src=None) -> tuple[str, Optional[dict]]:
     """Contract R4 (docs/HR与WMS仓库打通方案.md 4.5): the WMS ran an HR job as a task (hr_jobs in the downlink) and pushes
     it back with external_ref hr:{job_no}. HR UPDATES that job — never creates one: the pushed quantity (absolute, never
     below what HR's workers reported) and done → the job is closed as when a manager closes it (pay records from the time
     on it). Title, package, operation, SOP, people and self-pick stay HR's. A task cancelled in the WMS does not cancel the
-    HR job: it is noted for 现场派工. A job at another warehouse → 403 (as for every pushed job); an unknown job or one a
-    WMS pushed itself → reported in notes, nothing created. Returns (outcome, notes entry or None)."""
+    HR job: it is noted for 现场派工. Only the paired WMS of a labour / hub warehouse may do this (_paired_hr_jobs_wms),
+    and only for an HR job of that warehouse: anything else — another source, another mode, an unknown job, a job of
+    another warehouse, one a WMS pushed itself — gets the same 'missing' note and changes nothing (the answer never tells
+    whether a job number exists elsewhere). Returns (outcome, notes entry or None)."""
     job_no = item.external_ref[len(HR_REF_PREFIX):].strip()
-    job = db.scalar(select(WorkJob).where(WorkJob.job_no == job_no).with_for_update()) if job_no else None
-    if job is None or job.source == "wms" or (job.external_ref or "").startswith("wms:"):
-        return "missing", {"external_ref": item.external_ref, "job_no": None,
-                           "notes": [f"HR 里没有作业 {job_no or '（空）'}：hr: 引用只能指向 HR 建的作业，没有新建"]}
-    if (job.warehouse_code or "").strip().upper() != code:
-        raise HTTPException(403, "该任务属于其他仓库")
+    missing = ("missing", {"external_ref": item.external_ref, "job_no": None,
+                           "notes": [f"HR 里没有作业 {job_no or '（空）'}：hr: 引用只能指向 HR 建的作业，没有新建"]})
+    if not job_no or src is None or not _paired_hr_jobs_wms(db, src, code):
+        return missing
+    job = db.scalar(select(WorkJob).where(WorkJob.job_no == job_no).with_for_update())
+    if (job is None or job.source == "wms" or (job.external_ref or "").startswith("wms:")
+            or (job.warehouse_code or "").strip().upper() != code):
+        return missing
     if job.status in ("done", "cancelled"):
         return "skipped", None
     if item.done_qty is not None and to_decimal(item.done_qty) > to_decimal(job.done_qty or 0):
@@ -740,7 +755,7 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
                            "error": "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors())[:300]})
             continue
         if item.external_ref.startswith(HR_REF_PREFIX):   # R4: an HR job the WMS ran as a task → update that job
-            outcome, hr_note = _ingest_hr_job(db, item, code, actor)
+            outcome, hr_note = _ingest_hr_job(db, item, code, actor, src)
             updated += outcome in ("updated", "closed")
             closed += outcome == "closed"
             notes_out += [hr_note] if hr_note else []

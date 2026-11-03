@@ -3,8 +3,10 @@ roster — who may work there today by the rule of the qualification snapshot (h
 placement covering today) plus the team leaders whose site scope includes the warehouse (role supervisor) — with a
 display name by the setting wms_roster_name_policy (short 「Ahmed K.」 by default, or only the emp_no), the HR user id of
 an active account, and nothing else about the person. A change of the roster or of the setting changes the version.
-GET /api/v1/wms-links/mine lists the WMS a person may enter today (the single sign-on rule) with fresh launch links.
-Single sign-on carries the same display name as the roster."""
+The roster is only sent while wms_roster_enabled is on (default off, test_wms_phase2_fixes): setUp switches it on with
+the confirmations, as an admin does. GET /api/v1/wms-links/mine lists the WMS a person may enter today (the single
+sign-on rule) — without sign-on links: the card asks POST …/launch on the click. Single sign-on carries the same display
+name as the roster (an account without an employee record: its display name as it is, or hr{id})."""
 import json
 import os
 import unittest
@@ -111,6 +113,8 @@ class RosterDownlinkTests(unittest.TestCase):
                                                       tenant_slug="w2", secret=SECRET), u["adm"], db)
         paired = decode(wl.pairing_code(self.inst1["id"], fake_request(), u["adm"], db)["code"])   # rotates the SSO secret
         self.key1, self.sso1 = paired["ingest_key"], paired["sso_secret"]
+        # the roster data flow is off by default (6.6): switched on with both confirmations, as an admin does
+        wl.set_roster_sync(wl.RosterSyncIn(enabled=True, vvt_updated=True, employees_informed=True), u["adm"], db)
 
     def tearDown(self):
         self.db.close()
@@ -222,11 +226,15 @@ class RosterDownlinkTests(unittest.TestCase):
             url = wl.launch_url(self.db, self.users[user], inst, "pda")
             return jwt.decode(url.split("?t=")[1], self.sso1, algorithms=["HS256"], audience="w1")
 
-        self.assertEqual((claims("w_home")["name"], claims("w_home")["employee_no"]), ("Ahmed K.", "E1"))
-        self.assertEqual(claims("adm")["name"], "adm N.")             # no employee record: short form of 「adm Full Name」
+        self.assertEqual((claims("w_home")["name"], claims("w_home")["employee_no"], claims("w_home")["username"]),
+                         ("Ahmed K.", "E1", "E1"))                    # named by emp_no, never the HR login name
+        adm_ref = f"hr{self.users['adm'].id}"
+        # no employee record: a 「First Last」 display name is shortened like a person's (data minimisation; a single
+        # token such as 「系统管理员」 stays as it is), named hr{id}
+        self.assertEqual((claims("adm")["name"], claims("adm")["username"]), ("adm N.", adm_ref))
         self.set_policy("emp_no")
         self.assertEqual(claims("w_home")["name"], "E1")
-        self.assertEqual(claims("adm")["name"], "adm")                # no employee record: the user name
+        self.assertEqual(claims("adm")["name"], adm_ref)              # no employee record: hr{id}, not the user name
         # a client account (OMS portal) keeps its own account name: it is no worker
         client = User(username="kunde", password_hash="x", display_name="Kunde A Einkauf", role="client")
         self.db.add(client)
@@ -234,7 +242,8 @@ class RosterDownlinkTests(unittest.TestCase):
         self.db.add(WmsUserLink(instance_id=inst.id, user_id=client.id, role="client", client_code="OWN-A"))
         self.db.commit()
         url = wl.launch_url(self.db, client, inst, "oms")
-        self.assertEqual(jwt.decode(url.split("?t=")[1], self.sso1, algorithms=["HS256"], audience="w1")["name"], "Kunde A Einkauf")
+        client_claims = jwt.decode(url.split("?t=")[1], self.sso1, algorithms=["HS256"], audience="w1")
+        self.assertEqual((client_claims["name"], client_claims["username"]), ("Kunde A Einkauf", "kunde"))
 
     # ── data boundary ──
     def test_roster_carries_no_personal_data(self):
@@ -275,15 +284,18 @@ class RosterDownlinkTests(unittest.TestCase):
         def token(url, secret=None):
             return jwt.decode(url.split("?t=")[1], secret or self.sso1, algorithms=["HS256"], options={"verify_aud": False})
 
+        def launch(name, inst_id, target="pda"):
+            return wl.launch(inst_id, wl.LaunchIn(target=target), self.users[name], self.db)["url"]
+
         home = mine("w_home")
         self.assertEqual([r["warehouse_code"] for r in home], ["W1"])
         row = home[0]
-        self.assertEqual((row["instance_id"], row["warehouse_name"], row["wms_role"], row["here_today"], row["console_launch_url"]),
-                         (self.inst1["id"], "Essen", "worker", True, None))
-        claims = token(row["pda_launch_url"])
+        self.assertEqual(row, {"instance_id": self.inst1["id"], "warehouse_code": "W1", "warehouse_name": "Essen", "wms_role": "worker",
+                               "here_today": True, "can_pda": True, "can_console": False})   # no sign-on links in the list
+        url = launch("w_home", row["instance_id"])                    # the card asks for the link on the click
+        claims = token(url)
         self.assertEqual((claims["role"], claims["target"], claims["employee_no"], claims["name"]), ("worker", "pda", "E1", "Ahmed K."))
-        self.assertTrue(row["pda_launch_url"].startswith("https://wms.example.com/sso?t="))
-        self.assertEqual(row["launch_expires_in"], 60)
+        self.assertTrue(url.startswith("https://wms.example.com/sso?t="))
         # placed at W1 today, home W2: both
         self.assertEqual({r["warehouse_code"] for r in mine("w_placed")}, {"W1", "W2"})
         self.assertEqual({r["warehouse_code"] for r in mine("w_other")}, {"W2"})
@@ -292,8 +304,8 @@ class RosterDownlinkTests(unittest.TestCase):
         self.assertEqual([(r["warehouse_code"], r["wms_role"], r["here_today"]) for r in lead], [("W1", "worker", False)])
         # a warehouse manager: WMS admin of their warehouse, with the console link
         manager = mine("wm")
-        self.assertEqual([(r["warehouse_code"], r["wms_role"]) for r in manager], [("W2", "admin")])
-        self.assertEqual(token(manager[0]["console_launch_url"], SECRET)["target"], "console")
+        self.assertEqual([(r["warehouse_code"], r["wms_role"], r["can_console"]) for r in manager], [("W2", "admin", True)])
+        self.assertEqual(token(launch("wm", manager[0]["instance_id"], "console"), SECRET)["target"], "console")
         # no employee record → nothing (also for an admin); a deactivated account → nothing
         self.assertEqual(mine("adm"), [])
         self.assertEqual(mine("w_off"), [])

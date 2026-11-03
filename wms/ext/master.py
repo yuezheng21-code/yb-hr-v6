@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import main
 from main import SKU, InventoryLot, User, WarehouseLocation, current_user, db_session, require_roles
 from ext.common import FEE_CODES, as_dict, bad, client_scope, get_client, resolve_sku
 from ext.models import BalanceTxn, CarrierChannel, Client, KitComponent, PriceItem, SkuBarcode
@@ -336,7 +337,16 @@ def location_flags(code: str, body: LocationFlagsIn, user: User = Depends(requir
 # switched on / off by the roster, no password), 'hr_sso' (single sign-on from HR), 'local' (made here with a password).
 USER_SOURCE_LABELS = {"hr_roster": "HR 名单", "hr_sso": "HR 单点登录", "local": "本地账号"}
 DEACTIVATED_BY_LABELS = {"roster": "不在今天的 HR 名单里", "hr": "HR 已收回", "admin": "管理员停用"}
+MERGED_LABEL = "同一工号已有 HR 名单账号：本地账号已停用，请从 HR 进入"  # managed_by 'merged' (ext/hrsync.apply_roster)
 HR_ROLE_LABELS = {"worker": "工人", "supervisor": "组长"}
+
+
+def deactivated_label(u: User) -> str:
+    if u.active:
+        return ""
+    if (u.managed_by or "") == "merged":
+        return MERGED_LABEL
+    return DEACTIVATED_BY_LABELS.get(u.deactivated_by or "", "")
 
 
 def user_source(u: User) -> str:
@@ -353,7 +363,7 @@ def list_users(user: User = Depends(require_roles("admin")), db: Session = Depen
              "client_code": u.client_code, "active": u.active, "source": user_source(u),
              "source_label": USER_SOURCE_LABELS[user_source(u)], "hr_role": u.hr_role or "",
              "hr_role_label": HR_ROLE_LABELS.get(u.hr_role or "", ""), "deactivated_by": "" if u.active else (u.deactivated_by or ""),
-             "deactivated_label": "" if u.active else DEACTIVATED_BY_LABELS.get(u.deactivated_by or "", "")} for u in rows]
+             "deactivated_label": deactivated_label(u)} for u in rows]
 
 
 class UserActiveIn(BaseModel):
@@ -371,9 +381,23 @@ def set_user_active(user_id: str, body: UserActiveIn, user: User = Depends(requi
             User.tenant_id == user.tenant_id, User.role == "admin", User.active.is_(True), User.id != row.id).limit(1)):
         bad(409, "At least one active administrator is required")
     if body.active and not row.active and (row.managed_by or "") == "hr_roster" and (row.deactivated_by or "") == "roster":
+        from ext.hrsync import roster_state  # only while HR sends a roster; HR switched it off → an admin may switch it on
+        state = roster_state(db, db.get(main.Tenant, user.tenant_id))
+        enforced = state["present"] and state["enabled"]
+    else:
+        enforced = False
+    if enforced:
         bad(409, "这个账号由 HR 人员名单管理，今天不在名单里：请在 HR 里安排驻场或改家仓，下一轮同步（约 1 分钟）会自动启用")
+    if body.active and not row.active and row.role == "worker" and (row.managed_by or "") != "hr_roster":
+        # 4.1: a second, local password account of a worker HR's roster manages is not switched on again here
+        from ext.hrsync import roster_local_refusal
+        refusal = roster_local_refusal(db, db.get(main.Tenant, user.tenant_id), row.employee_no, account=row)
+        if refusal:
+            bad(409, refusal)
     if row.active != body.active:
         row.deactivated_by = "" if body.active else "admin"  # an admin's switch-off: neither the roster nor a sign-on undoes it
+        if not body.active:
+            main.end_sessions(row)  # its open sessions end now and do not come back when it is switched on again
     row.active = body.active
     db.commit()
     return {"id": row.id, "active": row.active}

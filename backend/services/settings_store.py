@@ -42,6 +42,9 @@ DEFAULTS: dict[str, Any] = {
     # 下发给客户仓 WMS 的人员名单和单点登录带的显示名：short = 名 + 姓的首字母（如「Ahmed K.」）；emp_no = 只带工号
     # （docs/HR与WMS仓库打通方案.md 1.4 第 5 条；services/wms_downlink.roster_name_policy 每次从数据库读）
     "wms_roster_name_policy": "short",
+    # 给客户仓 WMS 下发人员名单（docs/HR与WMS仓库打通方案.md 4.1 / 6.6 / 6.7）：默认关。关着时下发快照里没有 roster，WMS 按阶段 1
+    # 的做法（单点登录时建号）。只能用 PUT /api/v1/wms/roster-sync 打开，而且要确认处理活动记录已更新、员工已告知（GUARDED_KEYS）
+    "wms_roster_enabled": False,
     # 法定最低培训津贴（Mindestausbildungsvergütung，§ 17 Abs. 2 BBiG）：按「入学年份」→ 第 1 / 2 / 3 / 4 培训年 € / 月（税前）。
     # 第 2–4 年 = 第 1 年 +18 % / +35 % / +40 %。BIBB 每年秋天公布下一年的数字：管理员在「学徒 / Ausbildung」页补上新的一年。
     "mav_table": {"2024": [649, 766, 876, 909], "2025": [682, 805, 921, 955], "2026": [724, 854, 977, 1014],
@@ -129,6 +132,12 @@ _RANGES: dict[str, tuple[float, float]] = {
 PRICE_MATRIX_KEY = "price_matrix"  # quotation price matrix override (JSON), see quotation_builder
 
 _REQUIRED_TEXT = {"company_name", "company_timezone", "holiday_state"}
+# Keys the generic 系统设置 save (PUT /api/v1/admin/system-config) must not change: each has its own audited endpoint
+# with preconditions; that endpoint saves with allow_guarded=True.
+GUARDED_KEYS: dict[str, str] = {
+    "wms_roster_enabled": "wms_roster_enabled 不能在这里改：请在「客户仓 WMS：人员名单」里打开或关闭"
+                          "（打开前要确认处理活动记录已更新、员工已告知）",
+}
 _BUNDESLAENDER = {"BW", "BY", "BE", "BB", "HB", "HH", "HE", "MV", "NI", "NW", "RP", "SL", "SN", "ST", "SH", "TH"}
 
 _lock = threading.Lock()
@@ -221,12 +230,15 @@ def meta() -> dict[str, Any]:
         return dict(_meta)
 
 
-def validate(updates: dict[str, Any]) -> dict[str, Any]:
-    """Return cleaned updates; raise ValueError with a readable message."""
+def validate(updates: dict[str, Any], allow_guarded: bool = False) -> dict[str, Any]:
+    """Return cleaned updates; raise ValueError with a readable message. A GUARDED_KEYS key is refused unless the
+    caller is that key's own endpoint (allow_guarded)."""
     clean: dict[str, Any] = {}
     for k, v in updates.items():
         if k not in DEFAULTS:
             continue
+        if k in GUARDED_KEYS and not allow_guarded:
+            raise ValueError(GUARDED_KEYS[k])
         default = DEFAULTS[k]
         if k == "datev_finance_mappings":
             from backend.services.finance_exports import validate_datev_finance_mappings
@@ -271,10 +283,11 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
-def save(db: Session, updates: dict[str, Any], username: str) -> dict[str, Any]:
-    """Validate, persist and refresh cache. Returns {key: (old, new)} for changed keys. Caller commits."""
+def save(db: Session, updates: dict[str, Any], username: str, allow_guarded: bool = False) -> dict[str, Any]:
+    """Validate, persist and refresh cache. Returns {key: (old, new)} for changed keys. Caller commits.
+    allow_guarded: only for the own endpoint of a GUARDED_KEYS key."""
     from backend.models.system_setting import SystemSetting
-    clean = validate(updates)
+    clean = validate(updates, allow_guarded)
     current = get_all()
     changed = {k: (current.get(k), v) for k, v in clean.items() if current.get(k) != v}
     now = datetime.utcnow()

@@ -28,7 +28,8 @@ const LIGHT_ORDER = ['red', 'yellow', 'green', 'grey'];
 const FILTERS = [['all', '全部'], ['attention', '需要处理'], ['opened', '已开通'], ['closed', '没开通']];
 const JOB_STATUS = { open: '待开工', in_progress: '进行中', paused: '暂停' };
 const WMS_ROLE = { admin: 'WMS 管理员', worker: '作业员' };
-const POLICY_READERS = ['admin', 'operations_director']; // GET /api/v1/wms/roster-name-policy
+const POLICY_READERS = ['admin', 'operations_director']; // GET /api/v1/wms/roster-name-policy and /api/v1/wms/roster-sync
+export const ROSTER_OFF = '人员名单同步未开启';
 const nav = key => NAV_ITEMS.find(n => n.key === key);
 
 // "…Z" timestamps from the backend → local date and time; a bare HH:MM:SS (clock_time) stays as it is
@@ -82,6 +83,7 @@ export default function WarehouseOps({ token, user }) {
   const [closed, setClosed] = useState(() => new Set());
   const [overview, setOverview] = useState(null); // the warehouse code whose 总览 is open
   const [policy, setPolicy] = useState(null);
+  const [rosterSync, setRosterSync] = useState(null); // {enabled, …} for admin / operations director; null = not known
 
   const load = useCallback(() => {
     if (!allowed) return Promise.resolve();
@@ -92,6 +94,7 @@ export default function WarehouseOps({ token, user }) {
   useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, [load]);
   useEffect(() => {
     if (POLICY_READERS.includes(user?.role)) api('/api/v1/wms/roster-name-policy', { token }).then(setPolicy).catch(() => setPolicy(null));
+    if (POLICY_READERS.includes(user?.role)) api('/api/v1/wms/roster-sync', { token }).then(setRosterSync).catch(() => setRosterSync(null));
   }, [token, user?.role]);
 
   // opened at once so the popup blocker lets it through; the sign-on link is valid 60 s
@@ -128,6 +131,7 @@ export default function WarehouseOps({ token, user }) {
   const hrOpen = rows.reduce((t, r) => t + (r.open_jobs?.hr || 0), 0);
   const wmsOpen = rows.reduce((t, r) => t + (r.open_jobs?.wms || 0), 0);
   const policyLabel = policy ? (policy.options.find(o => o.code === policy.policy)?.label || policy.policy) : null;
+  const rosterOff = !!rosterSync && rosterSync.enabled !== true;
   const steps = [
     { label: '甲方 × 仓库', sub: customerGroups.length ? `${customerGroups.length} 个甲方${own ? ` · ${own.totals.warehouses} 个仓未挂甲方` : ''}` : '还没有关联',
       state: customerGroups.length ? 'done' : 'cur',
@@ -142,9 +146,10 @@ export default function WarehouseOps({ token, user }) {
       help: '管理员在「仓库」页点「开通 WMS」：WMS 里自动建仓、预置库位，两边的钥匙一次写好，不用对接码。',
       onClick: canWarehouses ? () => navigate('/warehouses') : undefined },
     { label: '人员名单自动同步', n: red.length || yellow.length || undefined,
-      sub: red.length ? `${red.length} 个仓同步出错` : yellow.length ? `${yellow.length} 个仓快照过期` : opened.length ? '都在 10 分钟内同步过' : '开通后自动',
-      state: red.length ? 'bad' : yellow.length ? 'cur' : opened.length ? 'done' : 'todo',
-      help: `开通后 WMS 每分钟从 HR 拉一次快照：今天能在这个仓干活的人（家仓、第二仓库、当天驻场）和这个仓的组长自动建号；名单里没有了的人（驻场结束、改了家仓、离职）下一轮就停用。名单${policyLabel ? `现在带「${policyLabel}」` : '只带「名 + 姓的首字母」或只带工号'}，不带地址、证件、工资，客户门户看不到工人姓名。绿灯 = 10 分钟内拉过，黄灯 = 已过期，红灯 = 同步出错。` },
+      sub: red.length ? `${red.length} 个仓同步出错` : yellow.length ? `${yellow.length} 个仓快照过期` : rosterOff ? ROSTER_OFF : opened.length ? '都在 10 分钟内同步过' : '开通后自动',
+      state: red.length ? 'bad' : yellow.length ? 'cur' : rosterOff ? (opened.length ? 'cur' : 'todo') : opened.length ? 'done' : 'todo',
+      help: `开通后 WMS 每分钟从 HR 拉一次快照（派工、资质、HR 建的作业）。${rosterOff ? `${ROSTER_OFF}（默认关）：快照里没有人员名单，WMS 不预先建号、也不按名单停号，工人第一次从 HR 进入时才建号。管理员在「系统设置 › 人员名单同步」确认处理活动记录已更新、员工已告知后才能打开。` : rosterSync?.enabled ? '人员名单同步已打开：' : '管理员在「系统设置 › 人员名单同步」打开后：'}${rosterOff ? '' : `今天能在这个仓干活的人（家仓、第二仓库、当天驻场）和这个仓的组长自动建号；名单里没有了的人（驻场结束、改了家仓、离职）下一轮就停用。名单${policyLabel ? `带「${policyLabel}」` : '只带「名 + 姓的首字母」或只带工号'}，不带地址、证件、工资，客户门户看不到工人姓名。`}绿灯 = 10 分钟内拉过，黄灯 = 已过期，红灯 = 同步出错。`,
+      onClick: rosterOff && user?.role === 'admin' ? () => navigate('/settings#wms-roster-sync') : undefined },
     { label: '派工', sub: hrOpen + wmsOpen ? `${hrOpen} 条 HR 作业 · ${wmsOpen} 条 WMS 作业未完成` : '没有未完成的作业',
       state: hrOpen + wmsOpen ? 'done' : rows.length ? 'cur' : 'todo',
       help: '在「现场派工」给这个仓建作业、派人。「只记作业」和「作业中枢」模式下，HR 建的作业会下发成 WMS 任务（引用 hr:作业号），PDA 上派给谁就只给谁看，标「HR 派工」。',
@@ -178,6 +183,17 @@ export default function WarehouseOps({ token, user }) {
           <button className="mz-btn" onClick={load} title="刷新"><RefreshCw size={14} style={{ verticalAlign: -2 }} /></button>
         </div>
       </div>
+
+      {rosterOff && (
+        <div className="mz-card wo-roster-off" role="status" data-hint="roster-off" style={{ borderLeft: '3px solid var(--og)', fontSize: 12, lineHeight: 1.6 }}>
+          <b>{ROSTER_OFF}</b>
+          <span className="mz-muted"> · WMS 不按名单预先建号，驻场结束也不会按名单停号；工人第一次从 HR 进入时才建号，HR 收回权限时停用。
+            打开前要确认处理活动记录已更新、员工已告知。</span>
+          {user?.role === 'admin'
+            ? <button className="mz-btn mz-btn-s mz-btn-p" style={{ marginLeft: 8 }} onClick={() => navigate('/settings#wms-roster-sync')}><Settings2 size={13} style={{ verticalAlign: -2 }} /> 去系统设置打开</button>
+            : <span className="mz-muted">请管理员在「系统设置 › 人员名单同步」打开。</span>}
+        </div>
+      )}
 
       <div className="wo-bar">
         <input className="mz-input" placeholder="搜仓库代码、名称、片区、甲方" value={q} onChange={e => setQ(e.target.value)} />

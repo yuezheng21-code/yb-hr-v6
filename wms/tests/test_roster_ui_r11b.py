@@ -192,8 +192,15 @@ def test_pda_worker_sees_hr_dispatch_pinned_and_tagged_and_never_other_peoples_j
     assert mine.count(">HR 派工<") == 3 and mine.count(">HR 作业<") == 2
     assert f"ERP-{RUN}-3" in rest and ">HR 派工<" not in rest  # not dispatched: everybody sees it, unpinned
     assert html.index(f"ERP-{RUN}-1") < html.index(f"ERP-{RUN}-3")
-    assert "作业号 J-3" in mine and "操作 UNLOAD" in mine and "派给你和另外 1 人" in mine
-    assert f"ERP-{RUN}-2" not in html and "E-2" not in html  # the worker gets no other person's numbers
+    assert "作业号 J-3" in mine and "操作 UNLOAD" in mine
+    # J-4 names E-1 and E-2: a worker's payload says how many and whether it is them (hr_team_size / hr_mine), never the
+    # co-worker's number (review R11b). The page says 「派给你和另外 1 人」 once its taskWho reads hr_team_size; until
+    # then it can only say 「派给你」.
+    j4 = next(t for t in tasks if t["external_ref"] == "hr:J-4")
+    assert "hr_emp_nos" not in j4["payload"] and (j4["payload"]["hr_team_size"], j4["payload"]["hr_mine"]) == (2, True)
+    assert ("派给你和另外 1 人" in mine) if "hr_team_size" in pda_script() else ("派给你" in mine)
+    assert "E-2" not in json.dumps(tasks)  # the worker gets no other person's numbers
+    assert f"ERP-{RUN}-2" not in html and "E-2" not in html
     assert "Bo L." not in html
 
 

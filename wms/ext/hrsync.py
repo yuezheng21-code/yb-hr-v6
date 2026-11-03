@@ -49,14 +49,18 @@ fields are stored and a snapshot without them works as before:
     random password, password sign-in refused) or an existing local worker account with that emp_no and no HR id is
     adopted, never duplicated; admin and client accounts are never touched; supervisors are WMS workers for now (HR's
     role is kept in hr_role). An account no longer on a FRESH roster is switched off (deactivated_by 'roster'; only the
-    roster switches it on again). A stale snapshot (older than max_age_hours, or not today's) switches nobody off: it
-    only raises one 'hr_roster' exception. Without the key — or with WMS_ROSTER_SYNC=0 — nothing is created or switched
-    off and existing accounts stay. Names are shown on staff pages only (console, PDA), never in the client portal.
+    roster switches it on again). A second local password worker account of an emp_no the roster manages is switched
+    off for good (managed_by 'merged'), and POST /api/v1/users / switching one on answer 409 (roster_local_refusal).
+    Adoption and every switch-off end the account's open sessions (User.sessions_valid_after). A stale snapshot (older
+    than max_age_hours, or not today's) switches nobody off: it only raises one 'hr_roster' exception. Without the key
+    — or with WMS_ROSTER_SYNC=0 — nothing is created or switched off and existing accounts stay. Names are shown on
+    staff pages only (console, PDA), never in the client portal.
   · hr_jobs — labour / hub warehouses only: HR's own open jobs here [{ref hr:{作业号}, job_no, title, status,
     work_package_code, operation_code, emp_nos, due_at}]. apply_hr_jobs makes each a WorkTask (external_ref = ref,
     payload.source 'hr_job'; one named person → assigned to them, several → unassigned with the list in hr_emp_nos); a
-    job HR closed is cancelled here while not started, a started one is kept with an 'hr_job_closed' exception.
-    ext.hrjobs pushes these tasks back with exactly their hr: ref (R4).
+    job HR closed is cancelled here while not started, a started one is kept with an 'hr_job_closed' exception (both
+    get payload.hr_status 'closed'). ext.hrjobs pushes these tasks back with exactly their hr: ref (R4). A worker gets
+    payload.hr_team_size / hr_mine instead of the co-workers' hr_emp_nos.
 The PDA task list (dispatch_view, GET /api/v1/tasks) shows a task HR dispatched to named people (dispatch list matched by
 the ref the job push gives HR, or hr:{作业号}) to those people only, pinned on top with hr_dispatched=true.
 warn_shared_env (6.3): a deployment with several warehouses and HR_JOBS_URL / WMS_SSO_SECRET set logs a warning at start
@@ -67,7 +71,6 @@ import json
 import logging
 import os
 import re
-import secrets
 import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Optional
@@ -997,8 +1000,10 @@ def check(body: CheckIn, user: User = Depends(require_roles("admin", "worker")),
 
 ROSTER_STALE_KEY = "hr-roster-stale"
 ROSTER_NOT_LISTED = "你今天不在这个仓的 HR 人员名单里（没有在岗的驻场安排，或家仓不是这个仓）：请联系调度员或 HR"
-ROSTER_ADMIN_OFF = "这个账号已被仓库管理员停用：请联系仓库主管"
+ADMIN_OFF = "这个账号被 WMS 管理员停用了：请找本仓管理员"  # any account a WMS admin switched off (a sign-on does not undo it)
+ROSTER_ADMIN_OFF = ADMIN_OFF
 ROSTER_ID_MISMATCH = "HR 人员名单里这个工号对应的是另一个 HR 账号：请 HR 核对员工和账号的关联"
+ROSTER_LOCAL_REFUSED = "工号 {emp} 由 HR 名单管理：请从 HR 进入，不要建本地账号"
 
 
 def roster_sync_enabled() -> bool:
@@ -1030,6 +1035,31 @@ def roster_entry(entries: list[dict], employee_no: Optional[str], hr_user_id: st
     if hr_user_id:
         return next((e for e in entries if e.get("hr_user_id") is not None and str(e["hr_user_id"]) == str(hr_user_id)), None)
     return None
+
+
+def roster_local_refusal(db: Session, tenant: Optional[Tenant], employee_no: Optional[str], *,
+                         account: Optional[User] = None) -> Optional[str]:
+    """Why a local password worker account with this employee number may not be made (POST /api/v1/users) or switched on
+    again (PUT /api/v2/users/{id}/active) here — Chinese, for a 409 — or None. HR's roster manages the number when a roster
+    account of it exists in this warehouse (on or off) or the fresh roster lists it: a second account with a password of
+    its own would bypass the roster and survive the person's removal from it (4.1: one account per warehouse + emp_no).
+    An account apply_roster merged away (managed_by 'merged') never comes back here; a sign-on account (HR user id, no
+    password of its own) is not a local one."""
+    emp = (employee_no or "").strip()
+    if tenant is None or not emp:
+        return None
+    message = ROSTER_LOCAL_REFUSED.format(emp=emp)
+    if account is not None and (account.managed_by or "") == "merged":
+        return message
+    if account is not None and account.hr_user_id:
+        return None
+    query = select(User.id).where(User.tenant_id == tenant.id, User.managed_by == main.ROSTER_MANAGED, User.employee_no == emp)
+    if account is not None:
+        query = query.where(User.id != account.id)
+    if db.scalar(query.limit(1)) is not None:
+        return message
+    st = roster_state(db, tenant)
+    return message if st["active"] and roster_entry(st["entries"], emp) is not None else None
 
 
 def _open_or_refresh(db: Session, tenant_id: str, category: str, key: str, message: str, *, severity: str = "warning",
@@ -1070,8 +1100,19 @@ def _roster_username(emp: str, taken: set[str]) -> str:
 
 
 def _merge_away(user: User) -> None:
-    """A second roster account of the same person (the HR-id account wins): switched off and out of the roster."""
+    """A second account of the same person — a roster twin (the HR-id account wins) or a local password account of an
+    emp_no the roster manages: switched off for good (an admin cannot switch it on again, ext/master.set_user_active),
+    out of the roster, its password and open sessions no longer work."""
     user.active, user.deactivated_by, user.managed_by, user.hr_user_id = False, "roster", "merged", ""
+    user.password_hash = main.unusable_password_hash()
+    main.end_sessions(user)
+
+
+def _duplicate_exception(db: Session, tenant: Tenant, emp: str, kept: User, others: list[User]) -> None:
+    raise_exception(db, tenant.id, "hr_roster",
+                    f"工号 {emp} 在本仓还有本地账号（{'、'.join(u.username for u in others[:5])}）：已停用，不能再用密码登录；"
+                    f"这个人只用 HR 名单账号 {kept.username}，从 HR 进入", dedupe_key=f"hr-roster-dup:{emp}"[:200],
+                    ref_type="user", ref_no=emp)
 
 
 def apply_roster(db: Session, tenant: Tenant, now: Optional[datetime] = None) -> dict:
@@ -1079,9 +1120,10 @@ def apply_roster(db: Session, tenant: Tenant, now: Optional[datetime] = None) ->
 
     For each roster entry (key: warehouse + emp_no) the account is, in this order: the worker account with the entry's
     HR user id (a phase-1 sign-on account, adopted), the roster account of the emp_no, (entry without an HR user id) a
-    sign-on worker account with the emp_no, a local worker account with the emp_no and no HR id (adopted, its own
-    password stops working; several → the first is taken, an exception lists them), else a new one (user name = emp_no,
-    random password).
+    sign-on worker account with the emp_no, a local worker account with the emp_no and no HR id (adopted: its own
+    password and the sessions it opened stop working), else a new one (user name = emp_no, a random password of its own).
+    Every other local password worker account of an emp_no the roster manages (listed today or holding a roster account
+    here) is switched off for good (deactivated_by 'roster', managed_by 'merged'), and one exception lists them.
     An admin or client account with the entry's HR id is never touched (that person has an HR appointment here), and no
     worker account is created next to an admin account with the entry's emp_no. The
     account gets managed_by 'hr_roster', role worker, the roster's display name and hr_role; one the roster switched off
@@ -1118,7 +1160,6 @@ def apply_roster(db: Session, tenant: Tenant, now: Optional[datetime] = None) ->
     taken = {u.username for u in users}
     listed: set[str] = set()
     counts = dict.fromkeys(("created", "adopted", "updated", "reactivated", "deactivated", "kept_inactive", "skipped", "merged"), 0)
-    password: Optional[str] = None
     for entry in st["entries"]:
         emp = entry["emp_no"]
         hid = str(entry["hr_user_id"]) if entry.get("hr_user_id") is not None else ""
@@ -1140,26 +1181,26 @@ def apply_roster(db: Session, tenant: Tenant, now: Optional[datetime] = None) ->
         if account is None and candidates:
             account = sorted(candidates, key=lambda u: (not u.active, u.username))[0]
         others = [u for u in candidates if account is None or u.id != account.id]
-        if others and account is not None:  # 6.1: several accounts of one emp_no → listed for the admin, never merged silently
-            raise_exception(db, tenant.id, "hr_roster",
-                            f"工号 {emp} 在本仓还有本地账号（{'、'.join(u.username for u in others[:5])}）：已按 HR 名单使用 "
-                            f"{account.username}，其余的请管理员在「账号管理」里停用", dedupe_key=f"hr-roster-dup:{emp}"[:200],
-                            ref_type="user", ref_no=emp)
+        if others and account is not None:  # 6.1: one account per emp_no — the other local password accounts are switched
+            for u in others:                # off for good (they would bypass the roster), the admin is told which
+                _merge_away(u)
+            counts["merged"] += len(others)
+            _duplicate_exception(db, tenant, emp, account, others)
         if account is None and emp in staff_emps:
             counts["skipped"] += 1  # this person already has an admin account here: no second (worker) account
             continue
         if account is None:
-            password = password or main.pwd.hash(secrets.token_urlsafe(32))
             account = User(id=str(uuid.uuid4()), tenant_id=tenant.id, username=_roster_username(emp, taken), display_name="",
-                           password_hash=password, role="worker", employee_no=emp, hr_user_id=hid, client_code="",
-                           active=True, managed_by=main.ROSTER_MANAGED, hr_role=entry["role"], deactivated_by="")
+                           password_hash=main.unusable_password_hash(), role="worker", employee_no=emp, hr_user_id=hid,
+                           client_code="", active=True, managed_by=main.ROSTER_MANAGED, hr_role=entry["role"], deactivated_by="")
             db.add(account)
             taken.add(account.username)
             created = True
         elif account.managed_by != main.ROSTER_MANAGED:
             adopted = True
-            password = password or main.pwd.hash(secrets.token_urlsafe(32))
-            account.password_hash = password  # its own password stops working: HR is the way in
+            account.password_hash = main.unusable_password_hash()  # its own password stops working: HR is the way in
+            if not account.hr_user_id:  # a local password account: the sessions opened with that password end too
+                main.end_sessions(account)
             if not account.active and not account.deactivated_by and not account.hr_user_id:
                 account.deactivated_by = "admin"  # a local account switched off before: the roster does not switch it on
         before = (account.employee_no, account.display_name, account.hr_user_id, account.hr_role, account.role, account.active)
@@ -1179,10 +1220,20 @@ def apply_roster(db: Session, tenant: Tenant, now: Optional[datetime] = None) ->
         managed[emp] = account
         if account.hr_user_id:
             by_hr[account.hr_user_id] = account
+    late: dict[str, list[User]] = {}
     for u in users:  # 4.2: off the fresh roster → switched off at once (the next request of an open session is refused)
         if u.managed_by == main.ROSTER_MANAGED and u.role == "worker" and u.active and u.id not in listed:
             u.active, u.deactivated_by = False, "roster"
+            main.end_sessions(u)  # a session from before does not come back when HR lists the person again
             counts["deactivated"] += 1
+        elif (u.role == "worker" and not u.managed_by and not u.hr_user_id and u.employee_no in managed
+              and u.id not in listed):  # a local password account of an emp_no with a roster account here, not listed today
+            late.setdefault(u.employee_no, []).append(u)
+    for emp, others in late.items():
+        for u in others:
+            _merge_away(u)
+        counts["merged"] += len(others)
+        _duplicate_exception(db, tenant, emp, managed[emp], others)
     db.flush()
     if any(counts[k] for k in ("created", "adopted", "updated", "reactivated", "deactivated", "merged")):
         log.info("HR roster applied: tenant=%s version=%s %s", tenant.id, st["status"]["version"],
@@ -1212,9 +1263,10 @@ def apply_hr_jobs(db: Session, tenant: Tenant, now: Optional[datetime] = None) -
     New ref → a released 'service' task, external_ref hr:{作业号}, no client, payload {source 'hr_job', hr_job_no, title,
     hr_status, work_package_code, operation_code, hr_emp_nos}; exactly one person → assigned to them, else unassigned.
     Known ref → title / codes / people / due time follow HR; the assignee only while nobody has taken the task. A ref no
-    longer listed: released / accepted → cancelled (payload.hr_closed, not pushed back); in progress / exception → kept,
-    one 'hr_job_closed' exception. A task cancelled that way comes back when HR lists the job again. A task with an hr:
-    ref the sync did not create is left alone (one 'hr_jobs' exception). Stale snapshot or no hr_jobs key: nothing."""
+    longer listed (payload.hr_status becomes 'closed'): released / accepted → cancelled (payload.hr_closed, not pushed
+    back); in progress / exception → kept, one 'hr_job_closed' exception. A task cancelled that way comes back when HR
+    lists the job again. A task with an hr: ref the sync did not create is left alone (one 'hr_jobs' exception). Stale
+    snapshot or no hr_jobs key (HR omits it for a warehouse whose mode takes no HR jobs): nothing."""
     from ext.hrjobs import HR_TASK_SOURCE, is_hr_task, task_payload
     jobs = snapshot_payload(current_snapshot(db, tenant.id)).get("hr_jobs")
     if not isinstance(jobs, list):
@@ -1280,10 +1332,13 @@ def apply_hr_jobs(db: Session, tenant: Tenant, now: Optional[datetime] = None) -
             continue
         job_no = payload.get("hr_job_no") or ref[3:]
         if task.status in ("released", "accepted"):  # not started: cancelled with HR's job (not pushed back)
-            payload["hr_closed"] = True
+            payload["hr_closed"], payload["hr_status"] = True, "closed"
             task.status, task.payload, task.updated_at = "cancelled", json.dumps(payload, ensure_ascii=False), utcnow()
             counts["cancelled"] += 1
             continue
+        if payload.get("hr_status") != "closed":  # started: kept, but it no longer shows HR's last open status
+            payload["hr_status"] = "closed"
+            task.payload, task.updated_at = json.dumps(payload, ensure_ascii=False), utcnow()
         raise_exception(db, tenant.id, "hr_job_closed",
                         f"HR 已关闭作业 {job_no}，WMS 任务已开工（{HR_TASK_STATUS_LABELS.get(task.status, task.status)}，工号 "
                         f"{task.assigned_employee_no or '—'}）：任务保留，请组长确认是做完，还是由管理员在「作业指令」里取消",
@@ -1337,11 +1392,14 @@ def dispatch_hits(db: Session, tenant: Optional[Tenant], tasks: list[WorkTask]) 
 def dispatch_view(db: Session, user: User, tasks: list[WorkTask]) -> list[dict]:
     """GET /api/v1/tasks for staff. A worker sees a task HR dispatched to named people only when they are one of them —
     pinned on top, hr_dispatched=true; tasks without a dispatch list are unchanged. Admins see every task with the flag
-    (and the names' employee numbers). Covers the ordinary tasks and the return tasks of mode B (both are WorkTasks)."""
+    (and the names' employee numbers). Covers the ordinary tasks and the return tasks of mode B (both are WorkTasks).
+    A worker's payload of an HR job carries hr_team_size / hr_mine instead of hr_emp_nos (worker_task_payload)."""
     hits = dispatch_hits(db, db.get(Tenant, user.tenant_id), tasks)
     pinned, rest = [], []
     for task in tasks:
         row, hit = main.task_dict(task), hits.get(task.id)
+        if user.role == "worker":
+            row["payload"] = worker_task_payload(row["payload"], user)
         row["hr_dispatched"] = hit is not None
         if hit is not None:
             row["hr_job_no"] = hit["job_no"]
@@ -1354,6 +1412,20 @@ def dispatch_view(db: Session, user: User, tasks: list[WorkTask]) -> list[dict]:
         else:
             rest.append(row)
     return pinned + rest
+
+
+def worker_task_payload(payload: Any, user: User) -> Any:
+    """A worker's view of a task payload (GET /api/v1/tasks, the transition answer): the employee numbers HR named for
+    an HR job (hr_emp_nos) become how many people HR named (hr_team_size) and whether this worker is one of them
+    (hr_mine) — a worker never gets the co-workers' numbers (2.6 data minimisation). Admins keep hr_emp_nos."""
+    if not isinstance(payload, dict) or "hr_emp_nos" not in payload:
+        return payload
+    raw = payload.get("hr_emp_nos")
+    emps = [str(e) for e in raw if e] if isinstance(raw, list) else []
+    out = {k: v for k, v in payload.items() if k != "hr_emp_nos"}
+    out["hr_team_size"] = len(emps)
+    out["hr_mine"] = bool(user.employee_no) and user.employee_no in emps
+    return out
 
 
 def dispatch_refusal(db: Session, user: User, task: WorkTask) -> Optional[str]:

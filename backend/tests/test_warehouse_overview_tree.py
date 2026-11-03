@@ -184,7 +184,13 @@ class WarehouseOverviewTreeTests(unittest.TestCase):
         self.refused(self.overview, "W1", "tl")                        # team leader: their package's site only
         self.refused(self.overview, "W9", status=404)
 
+    def link_team_leader(self):
+        """The team leader's own employee record (no warehouse: not counted anywhere) — needed for the PDA."""
+        self.db.add(Employee(emp_no="E7", name="Tina Lead", status="active", source_type="own", user_id=self.users["tl"].id))
+        self.db.commit()
+
     def test_overview_for_a_team_leader_shows_their_team_only(self):
+        self.link_team_leader()
         o = self.overview("W2", "tl")
         self.assertEqual([j["job_no"] for j in o["jobs"]["hr"]], ["JOB-W2A"])          # not JOB-W2B (no package of theirs)
         self.assertEqual([p["emp_no"] for p in o["people"]["placed_today"]], ["E6"])
@@ -230,10 +236,15 @@ class WarehouseOverviewTreeTests(unittest.TestCase):
         self.assertEqual((w1["my_wms_role"], w1["can_console"]), ("admin", True))
         # a regional manager of 南部
         self.assertEqual(self.layout(self.tree("rm")), [("Amazon", [("南部", ["W3"])])])
-        # a team leader: the site of their package; job and people counts of their team
+        # a team leader: the site of their package; job and people counts of their team; the PDA only with their own
+        # employee record (without one the WMS refuses the sign-on, so the row offers no PDA)
         tl = self.tree("tl")
         self.assertEqual(self.layout(tl), [("TEMU", [("鲁尔东", ["W2"])])])
         w2 = tl["groups"][0]["zones"][0]["warehouses"][0]
+        self.assertEqual((w2["open_jobs"]["total"], w2["people_today"], w2["my_wms_role"], w2["can_console"], w2["can_pda"]),
+                         (1, 1, None, False, False))
+        self.link_team_leader()
+        w2 = self.tree("tl")["groups"][0]["zones"][0]["warehouses"][0]
         self.assertEqual((w2["open_jobs"]["total"], w2["people_today"], w2["my_wms_role"], w2["can_console"], w2["can_pda"]),
                          (1, 1, "worker", False, True))
         # an unscoped operations director sees everything

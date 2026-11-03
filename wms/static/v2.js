@@ -17,7 +17,13 @@
     const headers = Object.assign({'Content-Type': 'application/json'}, W.token ? {Authorization: 'Bearer ' + W.token} : {}, opt.headers || {});
     const body = opt.body !== undefined && typeof opt.body !== 'string' ? JSON.stringify(opt.body) : opt.body;
     const res = await fetch(path, Object.assign({}, opt, {headers, body}));
-    if (res.status === 401 && W.token) { W.logout(); throw new Error('登录已过期，请重新登录'); }
+    if (res.status === 401 && W.token) {
+      let detail = '';
+      try { const d = await res.json(); detail = d && typeof d.detail === 'string' ? d.detail : ''; } catch (e) { /* no body */ }
+      W.sessionLost(detail);
+      const ended = W.fromHrMarker();
+      throw new Error(ended ? W.hrEndedText(ended) : /[一-鿿]/.test(detail) ? detail : '登录已过期，请重新登录');
+    }
     const type = res.headers.get('content-type') || '';
     const data = type.includes('json') ? await res.json() : await res.text();
     if (!res.ok) {
@@ -299,7 +305,62 @@
     ? `<a class="ps-vid" title="${W.esc(W.PHOTO_LABELS[p.kind] || p.kind)}" onclick="W.playVideo('${W.esc(p.id)}').catch(e => W.toast(e.message, false))">▶<small>${W.esc(W.PHOTO_LABELS[p.kind] || p.kind)}</small></a>`
     : `<a title="${W.esc(W.PHOTO_LABELS[p.kind] || p.kind)}"><img data-photo="${W.esc(p.id)}" alt="${W.esc(p.kind)}" style="width:96px;height:72px;object-fit:cover;border-radius:6px;margin:0 6px 6px 0;background:#eee;cursor:zoom-in" onclick="window.open(this.src)"></a>`).join('');
 
-  W.logout = function () { W.token = ''; sessionStorage.removeItem(tokenKey); location.reload(); };
+  /* Where a session came from. The password form below notes the token it got (pwKey: its last 24 characters); any other
+     session in this tab was written by HR's single sign-on page (/sso), so a roster account — which has no password here —
+     is always an HR session. When such a session gets a 401 (the roster switched the account off: placement ended or the
+     home warehouse changed; HR revoked it; the session was ended), the next screen is not the password form, which would
+     not help, but 「你今天不在这个仓的 HR 名单里…」 with a link back to HR (endedKey, kept until a new session arrives). */
+  const pwKey = 'segen_wms_pw', endedKey = 'segen_wms_hr_ended';
+  const tail = t => String(t || '').slice(-24);
+  W.fromHr = () => !!W.token && sessionStorage.getItem(pwKey) !== tail(W.token);
+  W.fromHrMarker = () => { try { const m = JSON.parse(sessionStorage.getItem(endedKey) || 'null'); return m && m.hr ? m : null; } catch (e) { return null; } };
+  W.HR_ENDED = '你今天不在这个仓的 HR 名单里（驻场结束或改了家仓）：请从 HR「我的作业」进入，或找驻仓经理';
+  W.HR_ENDED_ADMIN = '你从 HR 进来的登录已失效（任命变了或账号被收回）：请从 HR「仓库作业」重新进入，或找驻仓经理';
+  W.HR_ENDED_CLIENT = '你从 HR 进来的登录已失效：请从 HR 重新进入';
+  W.hrEndedText = m => (m && m.role === 'admin' ? W.HR_ENDED_ADMIN : m && m.role === 'client' ? W.HR_ENDED_CLIENT : W.HR_ENDED);
+  /* The HR page to go back to: 我的作业 for a worker (PDA), 仓库作业 for an admin, HR's sign-in for a client. Built from
+     the HR address this warehouse gives on its login page (/api/v1/instance?slug=…); '' when it gives none. */
+  W.hrBackUrl = (d, role) => {
+    const login = W.safeUrl(d && d.hr_login_url), ticket = W.safeUrl(d && d.hr_ticket_url);
+    const base = /\/login\?entry=wms$/.test(login) ? login.replace(/\/login\?entry=wms$/, '')
+      : /\/tickets\?from=wms$/.test(ticket) ? ticket.replace(/\/tickets\?from=wms$/, '') : '';
+    if (role === 'client') return login || (base ? base + '/login' : '');
+    return base ? base + (role === 'admin' ? '/warehouse-ops' : '/my-jobs') : login;
+  };
+  W.HR_BACK_LABEL = {worker: '回到 HR「我的作业」 →', admin: '回到 HR「仓库作业」 →', client: '回到 HR 登录 →'};
+  /* The screen after an HR session ended (instead of the password form). 「我有本仓的 WMS 账号和密码」 still opens the
+     form for someone with a local password account (a WMS admin); it resolves like W.boot. */
+  W.hrEnded = function (root, allowedRoles, title, m) {
+    const role = W.HR_BACK_LABEL[m.role] ? m.role : 'worker';
+    const said = /[一-鿿]/.test(m.detail || '') && m.detail !== W.hrEndedText(m) ? m.detail : '';  // the WMS's own Chinese reason
+    root.innerHTML = '<div class="login card hr-ended"><h2>' + W.esc(title) + '</h2>' +
+      '<p id="lhrMsg"><b>' + W.esc(W.hrEndedText(m)) + '</b></p>' + (said ? '<p class="muted">WMS：' + W.esc(said) + '</p>' : '') +
+      '<a id="lhrBack" class="sso" hidden>' + W.esc(W.HR_BACK_LABEL[role]) + '</a><p class="muted" id="lm"></p>' +
+      '<p style="margin-top:14px"><button id="lpw" class="sm">我有本仓的 WMS 账号和密码</button></p></div>';
+    fetch(W.instanceUrl(m.slug)).then(r => r.json()).then(d => {
+      if (d.inactive) { W.$('#lm').textContent = '这个仓的 WMS 已停用：请联系 HR 或仓库主管'; return; }
+      const url = W.hrBackUrl(d, role), a = W.$('#lhrBack');
+      if (url) { a.href = url; a.hidden = false; } else W.$('#lm').textContent = '这个仓没有登记 HR 的地址：请直接打开 HR，进「我的作业」';
+    }).catch(() => {});
+    return new Promise(resolve => {
+      W.$('#lpw').onclick = () => { sessionStorage.removeItem(endedKey); resolve(W.boot(root, allowedRoles, title)); };
+    });
+  };
+  /* ctxKey: the warehouse and role of the last session that worked in this tab, so a session that is already dead when a
+     page opens (the next morning, say) still knows which warehouse's HR link to offer. Code and role only, no name. */
+  const ctxKey = 'segen_wms_ctx';
+  const lastCtx = () => { try { return JSON.parse(sessionStorage.getItem(ctxKey) || 'null') || {}; } catch (e) { return {}; } };
+  W.sessionLost = function (detail) {
+    const ctx = lastCtx();
+    if (W.fromHr() || (W.me && /^hr:/.test(W.me.username || ''))) {
+      const slug = (W.me && W.me.tenant_slug) || ctx.slug || W.loginSlug();
+      sessionStorage.setItem(endedKey, JSON.stringify({hr: true, slug, role: (W.me && W.me.role) || ctx.role || 'worker', detail: String(detail || '').slice(0, 200)}));
+    }
+    W.token = ''; sessionStorage.removeItem(tokenKey); sessionStorage.removeItem(pwKey); location.reload();
+  };
+  W.logout = function () {
+    W.token = ''; [tokenKey, pwKey, endedKey, ctxKey].forEach(k => sessionStorage.removeItem(k)); location.reload();
+  };
   /* The warehouse named in the address: HR's 开通 hands out /console?slug=<warehouse> (also /pda, /oms). '' when there is
      none or it is not a warehouse code (letters, digits, . _ -; 2–80), so nothing else reaches the page or the query. */
   W.loginSlug = function (search) {
@@ -318,7 +379,13 @@
     if (W.token) {
       try { W.me = await W.get('/api/v1/me'); } catch (e) { W.token = ''; sessionStorage.removeItem(tokenKey); }
     }
-    if (W.me && allowedRoles.includes(W.me.role)) return W.me;
+    if (W.me && allowedRoles.includes(W.me.role)) {
+      sessionStorage.removeItem(endedKey);  // a working session (HR's sign-on again, or the password form): the old notice goes
+      sessionStorage.setItem(ctxKey, JSON.stringify({slug: W.me.tenant_slug || '', role: W.me.role}));
+      return W.me;
+    }
+    const ended = !W.token && !W.me && W.fromHrMarker();
+    if (ended) return W.hrEnded(root, allowedRoles, title, ended);
     if (W.me) { root.innerHTML = '<div class="login card"><h2>' + W.esc(title) + '</h2><p>当前账号角色（' + W.esc(W.me.role) + '）无权使用本端。</p><button id="lo">切换账号</button></div>'; W.$('#lo').onclick = W.logout; return new Promise(() => {}); }
     root.innerHTML = '<div class="login card"><h2>' + W.esc(title) + '</h2>' +
       '<label>仓库代码<input id="lt" autocomplete="organization"></label><label>用户名<input id="lu" autocomplete="username"></label>' +
@@ -347,8 +414,11 @@
         try {
           const d = await W.post('/api/v1/auth/login', {tenant_slug: W.$('#lt').value.trim().toLowerCase(), username: W.$('#lu').value.trim(), password: W.$('#lp').value});
           W.token = d.access_token; sessionStorage.setItem(tokenKey, W.token);
+          sessionStorage.setItem(pwKey, tail(W.token));  // a password session: a later 401 shows this form again
           W.me = await W.get('/api/v1/me');
           if (!allowedRoles.includes(W.me.role)) { W.$('#lm').textContent = '该账号角色无权使用本端'; W.token = ''; sessionStorage.removeItem(tokenKey); return; }
+          sessionStorage.removeItem(endedKey);
+          sessionStorage.setItem(ctxKey, JSON.stringify({slug: W.me.tenant_slug || '', role: W.me.role}));
           resolve(W.me);
         } catch (e) { W.$('#lm').textContent = e.message; W.beep(false); }
       };

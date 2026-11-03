@@ -7,8 +7,12 @@ with an override that names their WMS client code. Others have no WMS access.
 
 People follow the warehouse (docs/HR与WMS仓库打通方案.md 2.3): a worker may enter only the WMS of a warehouse
 they may work at today — home or secondary warehouse, or an active placement there (employee_site_codes,
-the rule clocking, roll call and the WMS roster use); a team leader only at their site_warehouse_codes. A WMS
-instance without an HR warehouse is open to HR admins and explicit per-person overrides only."""
+the rule clocking, roll call and the WMS roster use); a team leader only at their site_warehouse_codes and only with
+an active employee record (the PDA account is the person's emp_no). A WMS instance without an HR warehouse is open to
+HR admins and explicit per-person overrides only.
+
+The sign-on token names our staff by emp_no (an account without an employee record: hr{user id}) and carries the
+roster's short name — never the HR login name or the full name; only a client account keeps its own names."""
 from __future__ import annotations
 
 import base64
@@ -33,6 +37,18 @@ from backend.models.wms_link import WmsInstance, WmsUserLink
 WMS_ADMIN_ROLES = {"admin", "warehouse_manager", "operations_director", "regional_manager", "mgr", "wh"}
 WMS_WORKER_ROLES = {"team_leader", "worker"}
 TOKEN_SECONDS = 60
+# a team leader works on the PDA as the person of their employee record (the WMS keys PDA accounts by emp_no)
+TEAM_LEADER_NO_EMPLOYEE = "组长账号没有关联员工档案，进不了 PDA：请 HR 先关联员工档案"
+
+
+def pda_employee(db: Session, user: User) -> Optional[Employee]:
+    """The account's active employee record with an employee number, or None (no record, not active, no emp_no)."""
+    employee = db.scalar(select(Employee).where(Employee.user_id == user.id, Employee.status == "active"))
+    return employee if employee is not None and (employee.emp_no or "").strip() else None
+
+
+def team_leader_without_employee(db: Session, user: User) -> bool:
+    return user.role == "team_leader" and pda_employee(db, user) is None
 
 
 def _fernet() -> Fernet:
@@ -49,12 +65,16 @@ def decrypt_secret(value: str) -> str:
 
 
 def access_for(db: Session, user: User, inst: WmsInstance) -> tuple[Optional[str], Optional[str]]:
-    """(wms role, client code) for this person at this WMS, or (None, None)."""
+    """(wms role, client code) for this person at this WMS, or (None, None). A team leader gets the PDA (WMS worker) only
+    with an active employee record that has an employee number — by default and by override alike: the WMS refuses a
+    PDA sign-on without one (TEAM_LEADER_NO_EMPLOYEE)."""
     if not user.is_active or not inst.active:
         return None, None
     link = db.scalar(select(WmsUserLink).where(WmsUserLink.instance_id == inst.id, WmsUserLink.user_id == user.id))
     if link:
         if link.role == "none" or (link.role == "client" and not link.client_code):
+            return None, None
+        if link.role == "worker" and team_leader_without_employee(db, user):
             return None, None
         return link.role, link.client_code if link.role == "client" else None
     if user.role == "admin":
@@ -69,8 +89,9 @@ def access_for(db: Session, user: User, inst: WmsInstance) -> tuple[Optional[str
     if user.role in WMS_ADMIN_ROLES:
         return "admin", None
     if user.role == "team_leader":
-        # supervises on the PDA at the sites of their appointment only (site_warehouse_codes is never None for them)
-        return ("worker", None) if visible is not None else (None, None)
+        # supervises on the PDA at the sites of their appointment only (site_warehouse_codes is never None for them),
+        # as the person of their employee record
+        return ("worker", None) if visible is not None and pda_employee(db, user) is not None else (None, None)
     if user.role == "worker":
         return ("worker", None) if code in _worker_sites_today(db, user) else (None, None)
     return None, None
@@ -95,12 +116,17 @@ def launch_url(db: Session, user: User, inst: WmsInstance, target: str) -> str:
     role, client_code = access_for(db, user, inst)
     if role is None:
         raise PermissionError("no access")
-    from backend.services.wms_downlink import sso_display_name
+    from backend.services.wms_downlink import sso_account_ref, sso_display_name
     employee = db.scalar(select(Employee).where(Employee.user_id == user.id))
     # phase 2 (docs/HR与WMS仓库打通方案.md 2.6): our staff get the same short name (or only the emp_no) as the roster, never
-    # the full name; a client account (OMS portal, no worker data) keeps its account name
-    name = (user.display_name or user.username) if role == "client" else sso_display_name(db, user, employee)
-    token = _sign(inst, {"sub": str(user.id), "username": user.username, "name": name,
+    # the full name, and are named in the WMS by their emp_no (no employee record: hr{id}), never by their HR login name;
+    # a client account (OMS portal, no worker data) keeps its account name
+    if role == "client":
+        name, username = user.display_name or user.username, user.username
+    else:
+        name = sso_display_name(db, user, employee)
+        username = employee.emp_no if employee is not None and (employee.emp_no or "").strip() else sso_account_ref(user)
+    token = _sign(inst, {"sub": str(user.id), "username": username, "name": name,
                          "role": role, "employee_no": employee.emp_no if employee else "", "client_code": client_code or "",
                          "target": target})
     return f"{inst.base_url.rstrip('/')}/sso?t={token}"

@@ -38,7 +38,10 @@ _SYSTEM_CODE = re.compile(r"^[A-Za-z0-9_.\-]{1,60}$")
 @router.get("/downlink")
 def downlink(x_api_key: Optional[str] = Header(None), if_none_match: Optional[str] = Header(None), db: Session = Depends(get_db)):
     """Snapshot for the WMS this key belongs to: work packages, 工单映射, qualifications (emp_no → skills, allowed packages,
-    delivery models) and the dispatch lists of open jobs. No names, no SKUs, no prices."""
+    delivery models), the dispatch lists of open jobs, SOP revisions, HR's own jobs (labour / hub only) and — only while
+    the HR setting wms_roster_enabled is on (default off; PUT /api/v1/wms/roster-sync) — the roster with each person's
+    emp_no, short name (「Ahmed K.」, or only the emp_no by wms_roster_name_policy) and HR user id. Off: no names at all.
+    Never addresses, documents, pay or health; no SKUs, no prices."""
     inst = dl.instance_for_key(db, x_api_key)
     snap = dl.build_snapshot(db, inst)
     dl.record_pull(db, inst, snap["version"])

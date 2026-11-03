@@ -1,6 +1,6 @@
 # HR 与 WMS 仓库打通方案
 
-> 状态：2026-11-03 改写。按老板已拍板的决定（1.4）和重复数据核查改过：**不建仓群**，甲方的仓只认甲方-仓库关联，片区就是仓库的 `zone`。阶段 1（第 3 节 a–g）的代码已经做完并有自动测试，实际改了哪些文件、哪些测试，以及还没做的事，都在 3.2 的状态表里；正式上线（部署共享 WMS、设密钥）还没做。阶段 2、3 还没开始。
+> 状态：2026-11-03 改写。按老板已拍板的决定（1.4）和重复数据核查改过：**不建仓群**，甲方的仓只认甲方-仓库关联，片区就是仓库的 `zone`。阶段 1（第 3 节 a–g）的代码已经做完并有自动测试，实际改了哪些文件、哪些测试，以及还没做的事，都在 3.2 的状态表里；正式上线（部署共享 WMS、设密钥）还没做。阶段 2（第 4 节）的代码也已做完并有自动测试，状态表在 4.0；其中人员名单下发是一条新的员工数据流，开关默认关，处理活动记录和员工告知做完之前不打开（6.6）。阶段 3 还没开始。
 > 读者：老板看第 1、2、3 节；IT 看第 3–6 节。
 > 行号：文中的「文件:行号」都按提交 5fb5d53（本轮开工前）。
 > 相关文档：`docs/WMS对接HR说明.md`（一键开通的操作步骤，和手工对接老实例的对接码）、`docs/WMS作业中枢与仓库方系统对接方案.md`（数据边界在第五、八节；价格模型在 P0-7 下面的「价格模型：合同价 + 工作包例外」）、`docs/组织任命与现场链条.md`。
@@ -146,7 +146,7 @@
   - 默认"名 + 姓的首字母"（如「Ahmed K.」），设置里可以改成"只带工号"（1.4 第 5 条）。
   - 只在我们员工用的界面里显示（后台、PDA）；客户门户和甲方账号永远看不到工人姓名。
   - 现在单点登录会把 HR 的显示名带进 WMS（`backend/services/wms_sso.py:80`、`wms/ext/sso.py:92`）。阶段 2 起也按同一个设置。
-  - 上线前补进 `docs/WMS作业中枢与仓库方系统对接方案.md` 第四节的数据表和处理活动记录，并告知员工。
+  - 已补进 `docs/WMS作业中枢与仓库方系统对接方案.md` 第四节（表下「人员名单这条数据流」：字段、用途、接收方、保存期）。处理活动记录条目和员工告知（中文、德文）的草稿在 `docs/人员名单下发_处理活动记录与员工告知.md`，需数据保护顾问确认；做完之前「人员名单同步」开关保持关（默认关）。
 - **已知有问题、本方案不改的地方，记在这里**：作业标题里带了柜号和 ASN 号，外部单号进了 HR 的 `external_ref`（`wms/ext/hrjobs.py:89-98,228-246`）。
 
 ## 3. 分阶段计划，以及阶段 1（本轮）的做法
@@ -156,7 +156,7 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | 阶段 1（本轮） | a 仓库的 WMS 模式 + 「仓库」页；b 甲方 ∩ 片区任命；c WMS 权限跟着仓库走（安全修复）；d 计件记录静默丢失的修复；e WMS 平台开通接口；f HR 一键「开通 / 同步 WMS」，新开的仓不再复制粘贴对接码；g 文档 | 代码已完成（3.2）；还没上线 |
-| 阶段 2 | 人员名单自动建号（按 1.4 第 5 条的姓名规则）；驻场结束就停用账号；工人手机门户「仓库扫码作业」；HR 派工显示到 PDA；HR 建的作业变成 WMS 任务；按仓总览；「仓库作业」菜单（甲方 → 片区 → 仓） | 未开始 |
+| 阶段 2 | 人员名单自动建号（按 1.4 第 5 条的姓名规则）；驻场结束就停用账号；工人手机门户「仓库扫码作业」；HR 派工显示到 PDA；HR 建的作业变成 WMS 任务；按仓总览；「仓库作业」菜单（甲方 → 片区 → 仓） | 代码已完成（4.0）；人员名单同步默认关，还没上线 |
 | 阶段 3 | 合同级价格（只做客户应收）；旧仓库价和 `OperationType.client_rate` 走建议单迁移；账单的甲方仓范围改读甲方-仓库关联；退役旧价格字段 | 未开始 |
 
 每一项都能单独上线，也能单独关掉（6.7）。阶段 3 的价格设计写在 `docs/WMS作业中枢与仓库方系统对接方案.md` P0-7 下面的「价格模型：合同价 + 工作包例外」，这里只列步骤（第 5 节）。
@@ -352,7 +352,33 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
 
 ## 4. 阶段 2：人、派工和菜单
 
-全部未开始。阶段 1 上线、观察一段时间后再排。
+### 4.0 阶段 2 状态表
+
+2026-11-03 按代码逐项核对过。「已完成」指代码和自动测试都在；4.1–4.7 是原来的设计，留着对照。复核后改过的地方也写在这里：名单开关默认关、组长要有员工档案才进得了 PDA、WMS 不许给名单管的工号建本地密码账号、登录页不再能探出名单工号、只有本仓配对的 WMS 能关闭 HR 作业。
+
+| 项 | 哪边 | 状态 | 实际文件和测试 |
+|---|---|---|---|
+| 4.1 人员名单按仓自动建号 | HR + WMS | 已完成；**开关默认关** | HR：`backend/services/wms_downlink.py`（快照的 `roster` 只在开关打开时带，每人工号、短名、HR 账号号、角色；`roster_enabled`、`roster_sync_state`）；`backend/routers/wms_links.py`（`GET / PUT /api/v1/wms/roster-sync`：打开要「已更新处理活动记录（VVT）」「已告知员工」两项确认，记审计）；`backend/routers/wms_downlink.py`（名单显示名设置）；`backend/services/settings_store.py`（`wms_roster_enabled` 默认关，「系统设置」的通用保存改不了它）；`frontend/src/pages/admin/Settings.jsx`（「人员名单同步」开关和两项确认、「人员名单带的名字」）。WMS：`wms/ext/hrsync.py`（`apply_roster`：按（仓，工号）建号或接管同工号本地账号，同工号别的本地账号停用；快照过期不停用任何人）；`wms/ext/sso.py`（先按 HR 账号再按工号合并）；`wms/main.py`（名单账号不能用密码登录，登录失败一律同一句话；不许给名单管的工号建本地密码账号）；`wms/ext/master.py`、`wms/static/sys.js`（账号来源、409 写在新建框里、合并掉的本地账号没有「启用」）；`wms/static/hrsync.js`。测试：`backend/tests/test_wms_roster_downlink.py`、`backend/tests/test_wms_phase2_fixes.py`、`backend/tests/test_wms_phase2_fe_docs.py`、`wms/tests/test_roster_sync.py`、`wms/tests/test_roster_ui_r11b.py`、`wms/tests/test_roster_ui_r11bfix.py` |
+| 4.2 驻场结束就停用 | WMS + HR | 已完成（名单开关打开时） | WMS：`wms/ext/hrsync.py`（名单里没有了 → 下一轮停用）；`wms/main.py`（`sessions_valid_after`：停用、合并、HR 收回后，已打开的会话下一次请求回 401）；`wms/static/v2.js`、`wms/static/pda.html`（从 HR 进来的会话失效后不显示密码框，显示「你今天不在这个仓的 HR 名单里（驻场结束或改了家仓）：请从 HR「我的作业」进入，或找驻仓经理」和回 HR 的链接）。HR：`backend/services/wms_sso.py`（`revoke_lost`、`revoke_ended_placements`，开关关着时照阶段 1 收回）。测试：`wms/tests/test_roster_sync.py`、`wms/tests/test_roster_ui_r11bfix.py`、`backend/tests/test_wms_access_scope.py` |
+| 4.3 工人入口「仓库扫码作业」 | HR | 已完成 | `backend/routers/wms_links.py`（`GET /api/v1/wms-links/mine` 只列今天能进的仓，不带登录链接；点的时候才 `POST /api/v1/wms/instances/{id}/launch` 要一次性链接，两个回答都 `Cache-Control: no-store`）；`backend/services/wms_sso.py`（组长要有在职、带工号的员工档案才是 WMS 工人）；`frontend/src/pages/MyJobs.jsx`（卡片，点了才要链接）；`frontend/vite.config.js`（service worker 对这两个地址只走网络，不缓存）。测试：`backend/tests/test_warehouse_ops_ui.py`、`backend/tests/test_wms_access_scope.py`、`backend/tests/test_wms_phase2_fe_docs.py` |
+| 4.4 HR 派工显示到 PDA | WMS | 已完成 | `wms/ext/hrsync.py`（`dispatch_view`：派了人的只给名单里的人看、置顶；`dispatch_refusal`；`worker_task_payload`：工人只拿到人数 `hr_team_size` 和「有没有我」`hr_mine`，拿不到同事的工号）；`wms/main.py`（任务列表和状态变更）；`wms/static/pda.html`（「HR 派工」「HR 作业」标签，「派给你和另外 N 人」）；`wms/static/sys.js`。测试：`wms/tests/test_roster_ui_r11b.py`、`wms/tests/test_hr_jobs_tasks.py`、`wms/tests/test_roster_ui_r11bfix.py` |
+| 4.5 HR 建的作业变成 WMS 任务 | HR + WMS | 已完成（只用于 `labour`、`hub`） | HR：`backend/services/wms_downlink.py`（`hr_jobs` 只在模式 `labour` / `hub` 时带，`sends_hr_jobs`）；`backend/routers/work_jobs.py`（`_ingest_hr_job`：`hr:` 引用只认本仓配对的、模式对的 WMS，别的来源只记「找不到」，其余照常处理）。WMS：`wms/ext/hrsync.py`（`apply_hr_jobs`：建或更新任务；HR 关了、还没开工的取消，已开工的保留并标「HR 已关闭」）；`wms/ext/hrjobs.py`（按原来的 `hr:` 引用回推）。测试：`backend/tests/test_wms_hr_jobs.py`、`wms/tests/test_hr_jobs_tasks.py`、`wms/tests/test_roster_ui_r11bfix.py` |
+| 4.6 按仓总览 | HR | 已完成 | `backend/routers/warehouses.py`（`GET /api/v1/warehouses/{code}/overview`，按查看人的仓库范围）；`frontend/src/pages/WarehouseOps.jsx`（总览抽屉）。测试：`backend/tests/test_warehouse_overview_tree.py`、`backend/tests/test_warehouse_ops_ui.py` |
+| 4.7 「仓库作业」菜单 | HR | 已完成 | `backend/routers/warehouses.py`（`GET /api/v1/warehouses/tree`）；`frontend/src/pages/WarehouseOps.jsx`（甲方 → 片区 → 仓、状态灯、进入；名单开关关着时显示「人员名单同步未开启」和去设置的按钮）；`frontend/src/router/index.jsx`、`frontend/src/App.jsx`、`frontend/src/services/entrances.js`；`frontend/src/pages/RelationNetwork.jsx`（按片区、甲方筛选）；`frontend/src/pages/DeliverySetup.jsx`。测试：`backend/tests/test_warehouse_ops_ui.py`、`backend/tests/test_warehouse_overview_tree.py`、`backend/tests/test_wms_phase2_fe_docs.py` |
+
+人员名单开关（6.6、6.7）：
+- **在哪里**：HR「系统设置 › 客户仓 WMS：人员名单同步」（只有 admin 能改，运营总监能看）。「仓库作业」页在开关关着时显示「人员名单同步未开启」。
+- **关着（默认）**：下发快照里没有名单，WMS 照阶段 1 的做法在工人第一次从 HR 进入时建号；HR 收回权限时照常停用。
+- **打开**：要勾「已更新处理活动记录（VVT）」「已告知员工」两项，后端也查（少一项回 422，什么都不改）；谁、什么时候打开和确认都记下。草稿：`docs/人员名单下发_处理活动记录与员工告知.md`。
+- **关掉**：不用确认；WMS 下一轮同步起不再按名单建号、停号，已建的账号保留。WMS 那边另有总开关 `WMS_ROSTER_SYNC=0`。
+
+还没做（阶段 2 范围内，老实说）：
+- **数据保护。** 处理活动记录条目和员工告知还是草稿：法律依据、删除期限、要不要 DPIA、有没有 Betriebsrat 都要数据保护顾问确认（6.6）。开关打开之前做完。
+- **WMS 账号行的删除期限。** 名单停用的账号一直保留，删除或假名化期限定了以后要补定期任务。
+- **组长角色。** 组长在 WMS 里仍是 worker（用 PDA），后台派活的「组长」角色以后再加（2.4）。
+- **PDA 派工只覆盖普通任务和退货任务**；波次、入库、增值服务以后再做（4.4）。
+- **「进入客户门户」按钮**（4.7 最后一条）：甲方账号现在调不到 WMS 授权接口，`/client-bi` 上先不加。
+- **上线。** 同阶段 1：部署共享 WMS 之后才能在真实仓里验收第 7 节的阶段 2 各步。
 
 ### 4.1 人员名单：按仓自动建号（L）
 
@@ -484,7 +510,7 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
 ### 6.6 数据保护
 
 - 平台开通接口不传人员数据（2.6）。
-- 阶段 2 的人员名单是一条新的数据流（短名 + 工号），上线前更新处理活动记录，并告知员工。
+- 阶段 2 的人员名单是一条新的数据流（工号、短名、HR 账号号、角色），开关默认关。上线前更新处理活动记录，并告知员工；草稿（处理活动记录条目，中文和德文的员工告知）在 `docs/人员名单下发_处理活动记录与员工告知.md`，需数据保护顾问确认。做完以后，管理员在「系统设置 › 客户仓 WMS：人员名单同步」勾两项确认才能打开。
 
 ### 6.7 回滚
 
@@ -492,7 +518,7 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
 - WMS 去掉 `WMS_PLATFORM_KEY`，平台接口就关闭了（404）。
 - HR 没登记（或停用了）WMS 部署，开通按钮就不出现；手工对接照常。
 - 甲方 ∩ 片区任命不建，就和现在一样。
-- 阶段 2 的名单同步要有开关。关掉以后，WMS 不再按名单建号和停号，已经建的账号保留。
+- 阶段 2 的名单同步有开关：HR「系统设置 › 客户仓 WMS：人员名单同步」（默认关），WMS 另有 `WMS_ROSTER_SYNC=0`。关掉以后，WMS 不再按名单建号和停号，已经建的账号保留。
 
 ## 7. 验收：一条完整的线
 
@@ -507,7 +533,7 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
 6. 仓库停用，点「停用 WMS」。→ WMS 仓停用，登录、单点登录和已打开的会话都被拒，数据保留；再点「重新开通 WMS」→ 同一个仓恢复。
 
 **阶段 2 加上：**
-7. 下一轮同步后，WMS 里预先有 1043 的账号（显示名「Ahmed K.」或只有工号，按设置），1050 没有；客户门户里看不到工人姓名。
+7. 管理员确认两项、打开「人员名单同步」（默认关；关着时快照里没有名单，这一步和第 11 步按阶段 1 的做法走）。下一轮同步后，WMS 里预先有 1043 的账号（显示名「Ahmed K.」或只有工号，按设置），1050 没有；客户门户里看不到工人姓名。
 8. 1043 在手机门户「我的作业」点「仓库扫码作业」。→ 直接进入 `dtm9` 的 PDA。
 9. WMS 收到一张甲方工单，放行成任务。→ 一分钟内，HR「现场派工」的 DTM9 下出现这条作业。调度员派给 1043 → 1043 的 PDA 上这条任务置顶，标「HR 派工」；另一个工人看不到它，硬要做会被拦住（not_dispatched）。
 10. HR 建一条本仓作业，派给 1043。→ WMS 里出现一条 `hr:` 开头的任务；完成后，回到同一条 HR 作业上。

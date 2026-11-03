@@ -26,21 +26,23 @@ export default function MyJobs({ token }) {
   const load = useCallback(() => api('/api/v1/work-jobs/mine', { token }).then(setD).catch(e => toast(e.message, 'err')), [token]);
   useEffect(() => { load(); const t = setInterval(load, 20000); const s = setInterval(() => tick(x => x + 1), 30000); return () => { clearInterval(t); clearInterval(s); }; }, [load]);
   // 仓库扫码作业 (GET /api/v1/wms-links/mine): the client-warehouse WMS this person may enter today. No card when there is none.
+  // The list carries no sign-on link (it may sit in a cache or the service worker): the one-time link (valid 60 s) is asked
+  // with POST /api/v1/wms/instances/{id}/launch on the click, never kept (both answers: Cache-Control no-store).
   const [wms, setWms] = useState([]);
   const [opening, setOpening] = useState(null);
-  useEffect(() => { api('/api/v1/wms-links/mine', { token }).then(rows => setWms(Array.isArray(rows) ? rows : [])).catch(() => setWms([])); }, [token]);
+  const loadWms = useCallback(() => api('/api/v1/wms-links/mine', { token }).then(rows => setWms(Array.isArray(rows) ? rows : [])).catch(() => setWms([])), [token]);
+  useEffect(() => { loadWms(); }, [loadWms]);
   const openPda = async (site) => {
     setOpening(site.instance_id);
     try {
-      // the launch links are one-time and valid launch_expires_in (60) seconds: fetch fresh ones right before opening
-      const fresh = await api('/api/v1/wms-links/mine', { token });
-      setWms(fresh);
-      const row = fresh.find(x => x.instance_id === site.instance_id);
-      if (!row) { toast('今天不能再进这个仓的 WMS 了，请找驻仓经理', 'err'); return; }
-      if (!row.pda_launch_url) { toast('这个仓的 WMS 暂时连不上，请找驻仓经理', 'err'); return; }
-      window.location.assign(row.pda_launch_url);
-    } catch (e) { toast(e.message, 'err'); }
-    finally { setOpening(null); }
+      const { url } = await api(`/api/v1/wms/instances/${site.instance_id}/launch`, { method: 'POST', token, body: { target: 'pda' } });
+      if (!url) { toast('这个仓的 WMS 暂时连不上，请找驻仓经理', 'err'); return; }
+      window.location.assign(url);
+    } catch (e) {
+      // 403 / 404: no longer allowed here today (placement ended, home warehouse changed, WMS stopped) → the list is re-read
+      if (e.status === 403 || e.status === 404) loadWms();
+      toast(e.status === 404 ? '这个仓的 WMS 已停用：请找驻仓经理' : e.message || '这个仓的 WMS 暂时进不去，请找驻仓经理', 'err');
+    } finally { setOpening(null); }
   };
 
   const act = async (job, action, body) => {

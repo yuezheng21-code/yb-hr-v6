@@ -4,16 +4,17 @@ same HR job.
 · R2 the downlink carries hr_jobs only for a warehouse in WMS mode labour or hub: the open jobs created in HR there —
   never a job a WMS pushed (source wms, or an external_ref wms:…) — as {ref: hr:{job_no}, job_no, title, status,
   work_package_code, operation_code, emp_nos, due_at}; no client data. A new or closed HR job changes the version.
+  In any other mode the key is absent (not []), so the WMS leaves its tasks alone after a mode change.
 · R4 the WMS pushes such a task back with external_ref hr:{job_no}: HR updates that job (quantity, done → closed as when
-  a manager closes it), never creates a second one; a job of another warehouse → 403; an unknown ref, or one naming a
-  job a WMS pushed, is reported and creates nothing; a task cancelled in the WMS does not cancel the HR job (noted)."""
+  a manager closes it), never creates a second one; an unknown ref, one naming a job a WMS pushed, or a job of another
+  warehouse is reported with the same note and changes nothing; a task cancelled in the WMS does not cancel the HR job
+  (noted). Only the paired WMS of a labour / hub warehouse may push hr: refs (test_wms_phase2_fixes)."""
 import json
 import os
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
 
-from fastapi import HTTPException
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -138,10 +139,16 @@ class HrJobsToWmsTests(unittest.TestCase):
         self.assertEqual([j["ref"] for j in self.snap(self.inst2)["hr_jobs"]], ["hr:JOB-W2"])
 
     def test_only_labour_and_hub_warehouses_get_hr_jobs(self):
-        for mode, expected in (("none", 0), ("stock", 0), ("hub", 2), ("labour", 2)):
+        for mode, expected in (("none", None), ("stock", None), ("hub", 2), ("labour", 2)):
             self.w1.wms_mode = mode
             self.db.commit()
-            self.assertEqual(len(self.snap()["hr_jobs"]), expected, mode)
+            snap = self.snap()
+            if expected is None:   # absent, not []: an empty list would make the WMS cancel the tasks it made
+                self.assertNotIn("hr_jobs", snap, mode)
+                self.assertFalse(dl.summary(snap)["hr_jobs_sent"])
+            else:
+                self.assertEqual(len(snap["hr_jobs"]), expected, mode)
+                self.assertTrue(dl.summary(snap)["hr_jobs_sent"])
         # an instance whose code has no HR warehouse row: the mode last sent to the WMS decides
         self.assertEqual(dl.warehouse_wms_mode(self.db, "XX", WmsInstance(name="", base_url="", tenant_slug="", secret_cipher="",
                                                                           wms_mode="hub")), "hub")
@@ -190,14 +197,18 @@ class HrJobsToWmsTests(unittest.TestCase):
         self.assertEqual(self.db.get(WorkJob, self.hr1.id).status, "done")
         self.assertNotIn("hr:JOB-HR1", [j["ref"] for j in self.pull()["hr_jobs"]])
 
-    def test_hr_ref_of_another_warehouse_is_refused(self):
-        with self.assertRaises(HTTPException) as ctx:
-            self.push(self.task("JOB-HR2", done_qty=3), self.task("JOB-W2", status="done"))
-        self.assertEqual(ctx.exception.status_code, 403)
-        self.db.rollback()
+    def test_hr_ref_of_another_warehouse_changes_nothing_and_reads_as_missing(self):
+        out = self.push(self.task("JOB-HR2", done_qty=3), self.task("JOB-W2", status="done"), self.task("JOB-NOPE"))
+        self.assertEqual((out["created"], out["updated"], out["closed"]), (0, 1, 0))
         self.db.expire_all()
-        self.assertEqual(self.db.get(WorkJob, self.other.id).status, "open")
-        self.assertEqual(float(self.db.get(WorkJob, self.hr2.id).done_qty or 0), 0.0)   # the whole push is refused
+        self.assertEqual(self.db.get(WorkJob, self.other.id).status, "open")             # W2's job untouched
+        self.assertEqual(float(self.db.get(WorkJob, self.hr2.id).done_qty or 0), 3.0)   # W1's own row still applied
+        notes = {n["external_ref"]: n for n in out["notes"]}
+        # no existence oracle: a job number of another warehouse gets exactly the answer of an unknown one
+        self.assertEqual({k: v for k, v in notes["hr:JOB-W2"].items() if k != "external_ref"},
+                         {k: v for k, v in notes["hr:JOB-NOPE"].items() if k != "external_ref"} | {"notes": [
+                             notes["hr:JOB-NOPE"]["notes"][0].replace("JOB-NOPE", "JOB-W2")]})
+        self.assertIsNone(notes["hr:JOB-W2"]["job_no"])
 
     def test_unknown_or_wms_job_refs_are_reported_and_create_nothing(self):
         before = self.jobs()

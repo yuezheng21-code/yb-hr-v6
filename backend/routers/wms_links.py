@@ -20,8 +20,8 @@ from urllib.parse import urlsplit
 
 import httpx
 from cryptography.fernet import InvalidToken
-from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, field_validator
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field, StrictBool, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -33,10 +33,18 @@ from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.models.wms_link import WmsDeployment, WmsInstance, WmsUserLink
 from backend.routers.operations import _hash_key, _new_key, _scopes_str
-from backend.services.wms_sso import access_for, decrypt_secret, encrypt_secret, launch_url, revoke
+from backend.services.wms_sso import (TEAM_LEADER_NO_EMPLOYEE, access_for, decrypt_secret, encrypt_secret, launch_url, revoke,
+                                      team_leader_without_employee)
 
 router = APIRouter(prefix="/api/v1/wms", tags=["client warehouse WMS"])
 TARGET_ROLES = {"console": {"admin", "worker"}, "pda": {"admin", "worker"}, "oms": {"client", "admin"}}
+
+
+def _no_store(response: Optional[Response]) -> None:
+    """Answers that sign a person in (or list where they may sign in) are never kept by a browser, proxy or the
+    service worker."""
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store"
 
 
 def _admin(user: User) -> None:
@@ -291,19 +299,30 @@ class LaunchIn(BaseModel):
     target: str = Field(pattern=r"^(console|pda|oms)$")
 
 
+LAUNCH_UNAVAILABLE = "这个仓的 WMS 单点登录暂时用不了：请找驻仓经理（管理员在仓库页点「同步 WMS」即可修好）"
+
+
 @router.post("/instances/{inst_id}/launch")
-def launch(inst_id: int, body: LaunchIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """One-time sign-on link (valid 60 s) into that WMS page."""
+def launch(inst_id: int, body: LaunchIn, user: User = Depends(get_current_user), db: Session = Depends(get_db),
+           response: Response = None):
+    """One-time sign-on link (valid 60 s) into that WMS page; asked on the click (the 仓库扫码作业 card, 仓库作业), never
+    listed ahead. Cache-Control: no-store. A team leader without an active employee record → 403 TEAM_LEADER_NO_EMPLOYEE
+    (the WMS would refuse the PDA sign-on without an emp_no); a secret HR cannot decrypt → 503."""
+    _no_store(response)
     inst = db.get(WmsInstance, inst_id)
     if inst is None or not inst.active:
         raise HTTPException(404, "该 WMS 不存在或已停用")
     role, _ = access_for(db, user, inst)
+    if role is None and body.target != "oms" and team_leader_without_employee(db, user):
+        raise HTTPException(403, TEAM_LEADER_NO_EMPLOYEE)
     if role is None or role not in TARGET_ROLES[body.target]:
         raise HTTPException(403, "你没有进入该页面的权限")
     try:
         return {"url": launch_url(db, user, inst, body.target)}
     except PermissionError:
         raise HTTPException(403, "你没有进入该 WMS 的权限")
+    except (InvalidToken, ValueError):
+        raise HTTPException(503, LAUNCH_UNAVAILABLE)
 
 
 # ── WMS 部署 and the platform API (contract P1) ──────────────────────────────
@@ -738,6 +757,68 @@ def instance_status(db: Session, wh: Warehouse) -> dict:
     return {"warehouse_code": code, "wms_mode": wh.wms_mode, "instances": out}
 
 
+# ── 人员名单下发的开关 (phase 2, contract R1; docs/HR与WMS仓库打通方案.md 1.3, 2.6, 6.6, 6.7) ──
+# The roster is a new data flow (emp_no + short name to the WMS): off by default. An admin switches it on only after
+# confirming that the record of processing activities (VVT) is updated and the employees are informed; who and when is
+# kept (the setting row, the confirmation row, the audit log). Sibling of GET /api/v1/wms/roster-name-policy.
+
+ROSTER_SYNC_READERS = {"admin", "operations_director"}   # as the readers of roster-name-policy
+
+
+class RosterSyncIn(BaseModel):
+    enabled: StrictBool
+    vvt_updated: StrictBool = False          # 处理活动记录已写进这条数据流
+    employees_informed: StrictBool = False   # 员工已被告知
+
+
+@router.get("/roster-sync")
+def get_roster_sync(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Is the roster sent to the WMS, who switched it and when, and who confirmed what (admin and operations director)."""
+    from backend.services import wms_downlink as dl
+    if user.role not in ROSTER_SYNC_READERS:
+        raise HTTPException(403, "只有管理员和运营总监可以查看人员名单下发的开关")
+    return dl.roster_sync_state(db)
+
+
+@router.put("/roster-sync")
+def set_roster_sync(body: RosterSyncIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Admin only. On only with vvt_updated and employees_informed both true (else 422, nothing changes); off needs no
+    confirmation. Stored as the system setting wms_roster_enabled (系统设置 cannot change it) plus the confirmation
+    (wms_roster_confirmation: both confirmations, who, when); each change is audited. The WMS follows with its next
+    pull (about a minute): on → accounts by the roster; off → no roster in the snapshot, the WMS keeps the accounts it has
+    and goes back to making them at single sign-on (6.7)."""
+    from backend.models.system_setting import SystemSetting
+    from backend.services import settings_store
+    from backend.services import wms_downlink as dl
+    if user.role != "admin":
+        raise HTTPException(403, "只有管理员可以打开或关闭人员名单下发")
+    if body.enabled:
+        missing = [label for code, label in dl.ROSTER_CONFIRMATIONS.items() if getattr(body, code) is not True]
+        if missing:
+            raise HTTPException(422, "打开人员名单下发之前请先确认：" + "；".join(missing) + "。确认之前什么都没改")
+    who = user.display_name or user.username
+    settings_store.load(db)   # compare against the database, not this process's cache (another worker may have saved)
+    old = dl.roster_enabled(db)
+    settings_store.save(db, {dl.ROSTER_ENABLED_KEY: body.enabled}, who, allow_guarded=True)
+    if body.enabled and not old:
+        now = datetime.utcnow().replace(microsecond=0)
+        value = json.dumps({"vvt_updated": True, "employees_informed": True, "confirmed_by": who,
+                            "confirmed_at": now.isoformat() + "Z"}, ensure_ascii=False)
+        row = db.get(SystemSetting, dl.ROSTER_CONFIRMATION_KEY)
+        if row is None:
+            db.add(SystemSetting(key=dl.ROSTER_CONFIRMATION_KEY, value=value, updated_by=who, updated_at=now))
+        else:
+            row.value, row.updated_by, row.updated_at = value, who, now
+    if old != body.enabled:
+        detail = ("WMS 人员名单下发：关 → 开（已确认：" + "；".join(dl.ROSTER_CONFIRMATIONS.values()) + "）" if body.enabled
+                  else "WMS 人员名单下发：开 → 关（WMS 下一轮同步起不再按名单建号、停号，已建的账号保留）")
+        db.add(AuditLog(username=user.username, user_display=user.display_name, action="wms_roster_enabled",
+                        target_table="system_settings", target_id=dl.ROSTER_ENABLED_KEY, detail=detail))
+    db.commit()
+    settings_store.load(db)
+    return dl.roster_sync_state(db)
+
+
 # ── 仓库扫码作业: the WMS this person may enter today (phase 2, contract R5; docs/HR与WMS仓库打通方案.md 4.3) ──
 # GET /api/v1/wms-links/mine — its own prefix; its routes are added to `router` below, so main.py's existing
 # include_router(wms_links.router) serves them (FastAPI copies each route with its full path).
@@ -746,24 +827,18 @@ mine_router = APIRouter(prefix="/api/v1/wms-links", tags=["client warehouse WMS"
 PDA_ROLES = TARGET_ROLES["pda"]          # admin / worker: who can open the PDA
 
 
-def _fresh_launch(db: Session, user: User, inst: WmsInstance, target: str) -> Optional[str]:
-    """A one-time sign-on link (valid TOKEN_SECONDS) or None when this instance's secret cannot be used."""
-    try:
-        return launch_url(db, user, inst, target)
-    except (PermissionError, InvalidToken, ValueError):
-        return None
-
-
 @mine_router.get("/mine")
-def my_wms_links(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def my_wms_links(user: User = Depends(get_current_user), db: Session = Depends(get_db), response: Response = None):
     """For the 「仓库扫码作业」 card (worker portal 我的作业): every client-warehouse WMS this person may enter today, by the
     rule of single sign-on (access_for: a worker only where they may work today — home / secondary warehouse or an active
-    placement there —, a team leader at their sites, managers in their appointment, overrides first). Only roles that
-    open the PDA; console_launch_url only for a WMS admin. The launch URLs are one-time sign-on links valid
-    launch_expires_in seconds: fetch this again right before opening one. An account without an employee record → []."""
+    placement there —, a team leader at their sites with an employee record, managers in their appointment, overrides
+    first). Only roles that open the PDA: [{instance_id, warehouse_code, warehouse_name, wms_role, here_today, can_pda,
+    can_console}]. No sign-on links (a list can be kept by a cache or the service worker): on the click the card asks
+    POST /api/v1/wms/instances/{instance_id}/launch {target: 'pda'} for a one-time link. Cache-Control: no-store.
+    An account without an employee record → []."""
     from backend.models.employee import Employee
     from backend.services.access import business_date
-    from backend.services.wms_sso import TOKEN_SECONDS
+    _no_store(response)
     employee = db.scalar(select(Employee).where(Employee.user_id == user.id))
     if employee is None or not user.is_active:
         return []
@@ -780,9 +855,7 @@ def my_wms_links(user: User = Depends(get_current_user), db: Session = Depends(g
         code = (inst.warehouse_code or "").strip().upper() or None
         out.append({"instance_id": inst.id, "warehouse_code": code, "warehouse_name": names.get(code or "", inst.name) if code else inst.name,
                     "wms_role": role, "here_today": bool(code and code in today_sites),
-                    "pda_launch_url": _fresh_launch(db, user, inst, "pda"),
-                    "console_launch_url": _fresh_launch(db, user, inst, "console") if role == "admin" else None,
-                    "launch_expires_in": TOKEN_SECONDS})
+                    "can_pda": True, "can_console": role == "admin"})
     # today's sites first (the card opens the first one), then by warehouse code
     return sorted(out, key=lambda r: (not r["here_today"], r["warehouse_code"] or "~", r["instance_id"]))
 

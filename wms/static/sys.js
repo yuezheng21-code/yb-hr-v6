@@ -64,7 +64,8 @@
      GET /api/v1/tasks marks a task HR dispatched to named people (hr_dispatched, hr_job_no; admins also get hr_emp_nos —
      employee numbers only) and a worker gets only the ones naming them, pinned on top. A task with external_ref
      hr:{作业号} and payload.source 'hr_job' was made from a job HR created (title, work package / operation codes,
-     hr_emp_nos); HR closing it cancels it here while nobody has started it (payload.hr_closed). */
+     hr_emp_nos); HR closing it cancels it here while nobody has started it (payload.hr_closed), and a started one is kept
+     with payload.hr_status 'closed': then the list says 「HR 已关闭」, never HR's last open status. */
   const T_KIND = {inbound: '入库', outbound: '出库', return: '退货', transfer: '移库', service: '仓内作业'};
   const T_STATUS = {released: ['待接单', 'info'], accepted: ['已接单', 'warn'], in_progress: ['作业中', 'warn'], exception: ['异常', 'bad'], completed: ['已完成', 'ok'], cancelled: ['已取消', 'mute']};
   const HR_JOB_STATUS = {open: '待开始', in_progress: '进行中', paused: '暂停'};
@@ -78,8 +79,9 @@
   SYS.taskContent = r => {
     if (!SYS.isHrJob(r)) return esc(JSON.stringify(r.payload)).slice(0, 160);
     const p = r.payload;
+    const closed = p.hr_closed || p.hr_status === 'closed';
     return [p.work_package_code ? '工作包 ' + esc(p.work_package_code) : '', p.operation_code ? '操作 ' + esc(p.operation_code) : '',
-      p.hr_status ? 'HR 状态 ' + esc(HR_JOB_STATUS[p.hr_status] || p.hr_status) : '', p.hr_closed ? 'HR 已关闭' : ''].filter(Boolean).join(' · ') || '<span class="muted">—</span>';
+      closed ? 'HR 已关闭' : p.hr_status ? 'HR 状态 ' + esc(HR_JOB_STATUS[p.hr_status] || p.hr_status) : ''].filter(Boolean).join(' · ') || '<span class="muted">—</span>';
   };
   SYS.tasks = async () => {
     const rows = await get('/api/v1/tasks');
@@ -325,6 +327,9 @@
   SYS.userAction = u => {
     const roster = u.source === 'hr_roster';
     if (!u.active && roster && u.deactivated_by === 'roster') return small('HR 名单里有他时自动启用');
+    // a local password account the roster switched off because the same 工号 has an HR roster account (managed_by
+    // 'merged'): the server refuses 启用 (409), so there is no button — this person comes in from HR
+    if (!u.active && !roster && u.deactivated_by === 'roster') return small('不能再启用：这个人从 HR 进入');
     return act(u.active ? '停用' : '启用', async () => {
       const warn = u.active && roster ? `停用 ${u.display_name || u.username}？\n这是 HR 名单的账号：停用后 HR 名单和 HR 单点登录都不会再启用它，只有管理员能在这里重新启用。`
         : !u.active && u.deactivated_by === 'hr' ? 'HR 已收回这个账号。这个人下次从 HR 进入时会自动恢复；仍要现在启用？' : '';
@@ -345,9 +350,21 @@
   };
   SYS.newUser = () => {
     const r = SYS.rosterNote;
-    modal(`<h3>新建账号</h3>${r ? `<p class="muted">工人账号一般不用在这里建：HR 名单每轮同步按工号自动建号（今天 ${esc(r.listed)} 人）。这里建的工人账号，工号出现在 HR 名单里时会被名单接管，原来的密码失效。</p>` : ''}<div class="row" id="usF"><label>用户名<input name="username"></label><label>姓名<input name="display_name"></label><label>初始密码（至少 12 位）<input name="password" type="password"></label><label>角色<select name="role"><option value="worker">仓库员工（PDA）</option><option value="admin">管理员</option><option value="client">客户（OMS）</option></select></label><label>工号（员工必填）<input name="employee_no"></label><label>客户代码（客户账号必填）<input name="client_code"></label></div><button class="primary" id="usGo">创建</button>`);
-    $('#usGo').onclick = async () => { if (await run(() => post('/api/v1/users', form('#usF')), '已创建')) { dlg.close(); SYS.settings(); } };
+    modal(`<h3>新建账号</h3>${r ? `<p class="muted">工人账号一般不用在这里建：HR 名单每轮同步按工号自动建号（今天 ${esc(r.listed)} 人）。HR 名单管理的工号（今天的名单里有，或本仓已有这个工号的名单账号）不能再建本地密码账号：这个人从 HR 进入。</p>` : ''}<div class="row" id="usF"><label>用户名<input name="username"></label><label>姓名<input name="display_name"></label><label>初始密码（至少 12 位）<input name="password" type="password"></label><label>角色<select name="role"><option value="worker">仓库员工（PDA）</option><option value="admin">管理员</option><option value="client">客户（OMS）</option></select></label><label>工号（员工必填）<input name="employee_no"></label><label>客户代码（客户账号必填）<input name="client_code"></label></div><button class="primary" id="usGo">创建</button><p id="usErr" class="muted" style="color:var(--bad,#b3261e)" hidden></p>`);
+    $('#usGo').onclick = async () => {
+      const err = $('#usErr');
+      err.hidden = true; err.textContent = '';
+      try {
+        await post('/api/v1/users', form('#usF'));
+      } catch (e) {  // 409: the 工号 is HR's roster's (the server's Chinese reason), or the user name exists already
+        err.textContent = SYS.userError(e.message); err.hidden = false; W.beep(false); return;
+      }
+      W.toast('已创建', true); W.beep(true); dlg.close(); SYS.settings();
+    };
   };
+  /* The server's answer to 新建账号, in Chinese: its own reason when it gave one (e.g. 「工号 E-1 由 HR 名单管理：请从 HR 进入，
+     不要建本地账号」), the duplicate user name in words. */
+  SYS.userError = msg => (/already exists/i.test(msg || '') ? '这个用户名本仓已经有了：换一个用户名' : msg || '没有建成');
 
   /* 期初 / 补录库存（批次） */
   SYS.openingStock = () => {

@@ -11,7 +11,7 @@ Content (one warehouse, one business day):
 · mappings       — the instance's 工单映射 (WmsOrderMapping) in the row format of the WMS's apply_hr_mapping_snapshot,
                    plus required_skills for that package + operation.
 · qualifications — services.qualification.snapshot_for_warehouse: emp_no → skill codes / levels / expiry, allowed
-                   packages, delivery models. No names, no certificate files.
+                   packages, delivery models. No names (names travel only in the roster, below), no certificate files.
 · dispatch       — open HR jobs of the warehouse: job_no, external_ref, work_package_code, status, emp_nos.
 · skill_names    — the skill catalogue (code → name) so the WMS can name a missing skill in its refusal message.
 · sop_revisions  — (contract C2) the CURRENT published revision of every active SOP bound (SopBinding) to a work package
@@ -21,20 +21,26 @@ Content (one warehouse, one business day):
                    checks: [str], evidence: [str]}], summary}. Steps come from the shenyisop-v1 structure of the revision
                    text; any other text gives steps [] and summary = its first 1500 characters as plain text. No
                    publisher, no files or images, no acknowledgements. A WMS that does not know the key ignores it.
-· roster         — (phase 2, contract R1; docs/HR与WMS仓库打通方案.md 4.1) who may work at the warehouse today, by the
-                   rule of the qualification snapshot (employee_site_codes: home + secondary warehouses + an active
-                   placement covering today), plus the team leaders whose site scope includes the warehouse (role
-                   supervisor): [{emp_no, display_name, hr_user_id, role}] sorted by emp_no. display_name follows the HR
-                   setting wms_roster_name_policy: short (default, 「Ahmed K.」) or emp_no. Nothing else about the person.
-· hr_jobs        — (phase 2, contract R2; 4.5) only for a warehouse in WMS mode labour or hub: the open jobs HR created
-                   there (never the ones this WMS pushed: source wms or external_ref wms:…): [{ref: hr:{job_no}, job_no,
-                   title, status, work_package_code, operation_code, emp_nos, due_at}]. No customer of the client.
+· roster         — (phase 2, contract R1; docs/HR与WMS仓库打通方案.md 4.1) ONLY while the HR setting wms_roster_enabled is
+                   on (default off; an admin turns it on with PUT /api/v1/wms/roster-sync after confirming that the
+                   record of processing activities (VVT) is updated and the employees are informed, 6.6). Off → the key
+                   is absent and the WMS keeps its phase-1 behaviour (accounts made at single sign-on, nobody switched
+                   off by a roster). On → who may work at the warehouse today, by the rule of the qualification snapshot
+                   (employee_site_codes: home + secondary warehouses + an active placement covering today), plus the team
+                   leaders whose site scope includes the warehouse (role supervisor): [{emp_no, display_name, hr_user_id,
+                   role}] sorted by emp_no. display_name follows the HR setting wms_roster_name_policy: short (default,
+                   「Ahmed K.」) or emp_no. Nothing else about the person.
+· hr_jobs        — (phase 2, contract R2; 4.5) ONLY for a warehouse in WMS mode labour or hub (any other mode: the key is
+                   absent, so after a mode change the WMS leaves its tasks alone): the open jobs HR created there (never
+                   the ones this WMS pushed: source wms or external_ref wms:…): [{ref: hr:{job_no}, job_no, title,
+                   status, work_package_code, operation_code, emp_nos, due_at}]. No customer of the client.
 
 Data rule (wms/EU_CROSS_BORDER_OPERATING_MODEL.md, design 四; docs/HR与WMS仓库打通方案.md 2.6): nothing personal beyond
-emp_no, skill levels and the roster's short display name (or only the emp_no, by the setting) and HR user id — never
-addresses, documents, pay or health —, no SKUs, no prices. `version` is a SHA-256 over the content (not the generation
-time): unchanged data → same version, so the WMS sends If-None-Match and gets 304. The content includes the business
-day, so validity is re-evaluated daily; a change of the roster or of the name setting changes the version."""
+emp_no and skill levels — plus, only while the roster is switched on, the roster's short display name (or only the
+emp_no, by the setting) and HR user id —; never addresses, documents, pay or health, no SKUs, no prices. `version` is a
+SHA-256 over the content (not the generation time): unchanged data → same version, so the WMS sends If-None-Match and
+gets 304. The content includes the business day, so validity is re-evaluated daily; switching the roster on or off, a
+change of the roster or of the name setting changes the version."""
 from __future__ import annotations
 
 import hashlib
@@ -347,6 +353,47 @@ def roster_name_policy(db: Session) -> str:
     return value if value in ROSTER_NAME_POLICIES else ROSTER_NAME_POLICY_DEFAULT
 
 
+ROSTER_ENABLED_KEY = "wms_roster_enabled"              # SystemSetting key (JSON bool), in settings_store.DEFAULTS (False)
+ROSTER_CONFIRMATION_KEY = "wms_roster_confirmation"    # SystemSetting key (JSON): the confirmations of the last switch-on
+ROSTER_CONFIRMATIONS = {"vvt_updated": "处理活动记录（VVT）已写进这条人员名单数据流",
+                        "employees_informed": "员工已被告知（工号和短名会下发到客户仓 WMS）"}
+
+
+def _setting_json(db: Session, key: str):
+    from backend.models.system_setting import SystemSetting
+    row = db.get(SystemSetting, key)
+    if row is None or not row.value:
+        return None, row
+    try:
+        return json.loads(row.value), row
+    except (TypeError, ValueError):
+        return None, row
+
+
+def roster_enabled(db: Session) -> bool:
+    """The HR setting wms_roster_enabled (docs 6.6 / 6.7: the roster data flow is off until an admin confirms the record
+    of processing activities and the employees' information), read from the database on every call (two HR workers must
+    never send different snapshots). Only a stored JSON true is on; anything else, or no row → off."""
+    value, _ = _setting_json(db, ROSTER_ENABLED_KEY)
+    return value is True
+
+
+def roster_sync_state(db: Session) -> dict:
+    """For the UI: is the roster sent, who switched it last and when, and who confirmed what for the switch-on."""
+    enabled = roster_enabled(db)
+    _, row = _setting_json(db, ROSTER_ENABLED_KEY)
+    confirmation, _ = _setting_json(db, ROSTER_CONFIRMATION_KEY)
+    confirmation = confirmation if isinstance(confirmation, dict) else {}
+    return {"enabled": enabled, "default": False,
+            "changed_by": row.updated_by if row is not None else None,
+            "changed_at": row.updated_at.isoformat() + "Z" if row is not None and row.updated_at else None,
+            "confirmed_by": confirmation.get("confirmed_by"), "confirmed_at": confirmation.get("confirmed_at"),
+            "confirmations": {k: confirmation.get(k) is True for k in ROSTER_CONFIRMATIONS},
+            "required_confirmations": [{"code": k, "label": v} for k, v in ROSTER_CONFIRMATIONS.items()],
+            "note": ("已打开：WMS 每轮同步（约 1 分钟）按名单建号、停号；名单只带工号和短名（或只带工号）。" if enabled else
+                     "没打开：下发给 WMS 的快照里没有人员名单，WMS 照阶段 1 的做法在单点登录时建号。打开前请确认处理活动记录已更新、员工已告知。")}
+
+
 def short_name(full_name: Optional[str]) -> str:
     """First name + the first letter of the surname + '.': 「Ahmed Ali Khan」 → 「Ahmed K.」, 「Khan, Ahmed」 → 「Ahmed K.」,
     「王小明」 → 「小明 王.」. A single name without a surname stays as it is (it is all HR has)."""
@@ -376,16 +423,27 @@ def roster_display_name(employee: Employee, policy: str) -> str:
     return short_name(employee.name) or employee.emp_no
 
 
+def sso_account_ref(user) -> str:
+    """How an HR account without an employee record is named in a WMS: hr{user id} — never the HR login name."""
+    return f"hr{user.id}"
+
+
 def sso_display_name(db: Session, user, employee: Optional[Employee]) -> str:
     """The `name` HR signs into a WMS sign-on token (docs 2.6: by the same setting as the roster, so the WMS account's
-    name does not flip between the roster's and the full HR name). An account without an employee record: its short
-    display name, or its user name under the emp_no setting."""
+    name does not flip between the roster's and the full HR name). short_name applies to a person's name only
+    (Employee.name). An account without an employee record: a 「First Last」 display name (a manager's own name) is
+    shortened the same way; a single token such as 「系统管理员」 stays as it is; hr{id} under the emp_no setting (or when
+    it has no display name)."""
     policy = roster_name_policy(db)
     if employee is not None:
         return roster_display_name(employee, policy)
     if policy == "emp_no":
-        return user.username
-    return short_name(user.display_name) or user.username
+        return sso_account_ref(user)
+    shown = " ".join(str(user.display_name or "").split())
+    if len(shown.split(" ")) >= 2:
+        # a person's 「First Last」 name on an office account (manager, director): shortened like a worker's
+        return short_name(shown)[:SHORT_NAME_CHARS]
+    return shown[:SHORT_NAME_CHARS] or sso_account_ref(user)  # one token, e.g. 「系统管理员」: not a person's name, as it is
 
 
 def _roster(db: Session, code: str, emp_nos, policy: str) -> list[dict]:
@@ -433,8 +491,13 @@ def warehouse_wms_mode(db: Session, code: str, inst: Optional[WmsInstance] = Non
     return ((wh.wms_mode if wh is not None else (inst.wms_mode if inst is not None else None)) or "none").strip().lower()
 
 
+def sends_hr_jobs(db: Session, code: str, inst: Optional[WmsInstance] = None) -> bool:
+    """R2 / R4: HR's own jobs go to this warehouse's WMS (and may come back with hr: refs) only in mode labour or hub."""
+    return warehouse_wms_mode(db, code, inst) in HR_JOB_MODES
+
+
 def _hr_jobs(db: Session, inst: WmsInstance, code: str) -> list[dict]:
-    if warehouse_wms_mode(db, code, inst) not in HR_JOB_MODES:
+    if not sends_hr_jobs(db, code, inst):
         return []
     jobs = [j for j in db.scalars(select(WorkJob).where(
         WorkJob.warehouse_code == code, WorkJob.status.in_(OPEN_JOB_STATUSES), WorkJob.source != "wms",
@@ -466,8 +529,9 @@ def snapshot_version(content: dict) -> str:
 
 def build_snapshot(db: Session, inst: WmsInstance, day: Optional[date] = None) -> dict:
     """{version, generated_at, schema, warehouse_code, day, work_packages, mappings, qualifications, dispatch, skill_names,
-    sop_revisions, roster, hr_jobs}. The version is a hash over all of it, so a new SOP revision, a change of the roster
-    or of the name setting gives a new version."""
+    sop_revisions[, roster][, hr_jobs]}. roster only while wms_roster_enabled is on; hr_jobs only in mode labour / hub —
+    otherwise the key is absent (not an empty list: the WMS would act on an empty one). The version is a hash over all
+    of it, so a new SOP revision, the roster switch, a change of the roster or of the name setting gives a new version."""
     from backend.services.qualification import snapshot_for_warehouse
     day = day or _today()
     code = (inst.warehouse_code or "").strip().upper()
@@ -479,9 +543,11 @@ def build_snapshot(db: Session, inst: WmsInstance, day: Optional[date] = None) -
                "qualifications": qualifications,
                "dispatch": _dispatch(db, code),
                "skill_names": {s.code: s.name for s in db.scalars(select(Skill).where(Skill.is_active.is_(True)).order_by(Skill.code)).all()},
-               "sop_revisions": _sop_revisions(db, inst, code, day, packages),
-               "roster": _roster(db, code, qualifications.keys(), roster_name_policy(db)),
-               "hr_jobs": _hr_jobs(db, inst, code)}
+               "sop_revisions": _sop_revisions(db, inst, code, day, packages)}
+    if roster_enabled(db):                                 # 6.6: no roster data flow before the switch-on
+        content["roster"] = _roster(db, code, qualifications.keys(), roster_name_policy(db))
+    if sends_hr_jobs(db, code, inst):                      # absent in other modes: the WMS then leaves its tasks alone
+        content["hr_jobs"] = _hr_jobs(db, inst, code)
     return {"version": snapshot_version(content), "generated_at": datetime.utcnow().replace(microsecond=0).isoformat() + "Z", **content}
 
 
@@ -490,7 +556,7 @@ def summary(snap: dict) -> dict:
             "mappings": len(snap["mappings"]), "employees": len(snap["qualifications"]),
             "dispatch_jobs": len(snap["dispatch"]), "sop_revisions": len(snap.get("sop_revisions") or []),
             "roster": len(snap.get("roster") or []), "supervisors": sum(1 for r in snap.get("roster") or [] if r.get("role") == "supervisor"),
-            "hr_jobs": len(snap.get("hr_jobs") or [])}
+            "roster_sent": "roster" in snap, "hr_jobs": len(snap.get("hr_jobs") or []), "hr_jobs_sent": "hr_jobs" in snap}
 
 
 def record_pull(db: Session, inst: WmsInstance, version: str, now: Optional[datetime] = None) -> None:

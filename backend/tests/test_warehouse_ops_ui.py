@@ -271,19 +271,23 @@ class WarehouseOpsPageTests(Fixture):
 class WorkerCardTests(Fixture):
     page = read("pages/MyJobs.jsx")
 
-    def test_the_card_reads_mine_and_fetches_fresh_links_before_opening(self):
+    def test_the_card_reads_mine_and_the_list_carries_no_sign_on_links(self):
+        # /mine lists the sites only (it may be kept by a cache or the service worker); the one-time link comes from
+        # POST /api/v1/wms/instances/{id}/launch {target: 'pda'} on the click (both answers: Cache-Control no-store)
         self.assertIn(("GET", "/api/v1/wms-links/mine"), routes(wl.router))
+        self.assertIn(("POST", "/api/v1/wms/instances/{inst_id}/launch"), routes(wl.router))
         self.assertIn("仓库扫码作业", self.page)
-        self.assertGreaterEqual(self.page.count("api('/api/v1/wms-links/mine', { token })"), 2)   # on mount + right before opening
-        self.assertIn("window.location.assign(row.pda_launch_url)", self.page)
+        self.assertIn("api('/api/v1/wms-links/mine', { token })", self.page)
         self.assertNotIn("console_launch_url", self.page)   # the worker card only opens the PDA
         rows = wl.my_wms_links(self.users["w"], self.db)
         self.assertEqual([r["warehouse_code"] for r in rows], ["W1"])
-        for key in ("instance_id", "warehouse_code", "warehouse_name", "here_today", "pda_launch_url"):
+        for key in ("instance_id", "warehouse_code", "warehouse_name", "here_today"):
             self.assertIn(key, rows[0])
             reads(self, self.page, key, "site", "row")
-        self.assertTrue(rows[0]["here_today"])
-        self.assertTrue(rows[0]["pda_launch_url"].startswith("https://wms.example.com/sso?t="))
+        self.assertEqual([k for k in rows[0] if "url" in k], [])
+        self.assertTrue(rows[0]["here_today"] and rows[0]["can_pda"])
+        self.assertTrue(wl.launch(rows[0]["instance_id"], wl.LaunchIn(target="pda"), self.users["w"], self.db)["url"]
+                        .startswith("https://wms.example.com/sso?t="))
         self.assertEqual(wl.my_wms_links(self.users["adm"], self.db), [])   # no employee record → no card
         self.assertIn("{sites.length > 0 && (", self.page)
 

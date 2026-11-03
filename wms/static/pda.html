@@ -23,10 +23,11 @@ input,select{font-size:18px;padding:13px}button{padding:13px 16px;font-size:16px
 .list .it.mine{border:2px solid var(--ok);background:#f7fbf8}.list .it .tags{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px}.list .it .tags .badge{font-size:12px}
 .tl-h{font-size:13px;letter-spacing:.06em;color:var(--muted);margin:14px 2px 8px}
 .hr-mine{display:block;width:100%;text-align:left;border:2px solid var(--ok);background:#f7fbf8;border-radius:8px;padding:12px 14px;margin-bottom:10px;color:#1c2430}.hr-mine b{font-size:17px}.hr-mine small{display:block;color:var(--muted);font-size:13px;margin-top:2px}
+.hr-ended #lhrMsg{font-size:17px;line-height:1.5;color:#1c2430}.hr-ended .sso{font-size:17px;font-weight:600}
 </style>
 </head>
 <body>
-<div class="top"><div><button class="back hide" id="back">‹</button><b id="ttl">PDA</b></div><div><span id="who" class="muted" style="color:#9a9ea5;font-size:12px"></span> <span id="langSlot"></span><button id="logout" class="sm">退出</button></div></div>
+<div class="top"><div><button class="back hide" id="back">‹</button><b id="ttl">PDA</b></div><div><span id="who" class="muted" style="color:#9a9ea5;font-size:12px"></span> <span id="langSlot"></span><button id="logout" class="sm hide">退出</button></div></div>
 <div class="pda" id="root"></div>
 <script src="/static/v2.js"></script>
 <script src="/static/scan.js"></script>
@@ -437,7 +438,9 @@ async function yardFlow() {
 /* ── ERP 作业指令, with HR 派工 and HR 作业 (docs/HR与WMS仓库打通方案.md 4.4 / 4.5) ──
    GET /api/v1/tasks already decides who sees what: a task HR dispatched to named people reaches only them (pinned on top,
    hr_dispatched + hr_job_no; an admin also gets hr_emp_nos); a task made from a job HR created has external_ref
-   hr:{作业号} and payload.source 'hr_job' (title, work package / operation codes, hr_emp_nos). This page only labels them:
+   hr:{作业号} and payload.source 'hr_job' (title, work package / operation codes; for an admin hr_emp_nos, for a worker
+   only hr_team_size — how many HR named — and hr_mine — whether this worker is one of them, never the co-workers'
+   employee numbers). This page only labels them:
    「HR 派工」 = HR named you, 「HR 作业」 = HR created the job. A move the server refuses (not on the list, the
    qualification gate) comes back as its Chinese reason. */
 const TASK_KIND = {inbound: '入库', outbound: '出库', return: '退货', transfer: '移库', service: '仓内作业'};
@@ -450,13 +453,21 @@ const taskOpen = t => !['completed', 'cancelled'].includes(t.status);
 function taskMine(t) {
   const me = (W.me && W.me.employee_no) || '';
   if (t.hr_dispatched) return W.me && W.me.role === 'worker' ? true : !!me && (t.hr_emp_nos || []).includes(me);
-  return isHrJob(t) && !!me && (t.assigned_employee_no === me || (t.payload.hr_emp_nos || []).includes(me));
+  if (!isHrJob(t) || !me) return false;
+  if (t.assigned_employee_no === me || t.payload.hr_mine === true) return true;  // a worker: hr_mine from the server
+  return (t.payload.hr_emp_nos || []).includes(me);                               // an admin: the numbers HR named
+}
+/* How many people HR named: an admin has the numbers (hr_emp_nos), a worker only the count (hr_team_size). */
+function taskTeam(t) {
+  const emps = t.hr_emp_nos || (isHrJob(t) ? t.payload.hr_emp_nos || [] : []);
+  if (emps.length) return emps.length;
+  return isHrJob(t) && Number.isInteger(t.payload.hr_team_size) ? t.payload.hr_team_size : 0;
 }
 function taskWho(t) {
-  const me = (W.me && W.me.employee_no) || '';
   const emps = t.hr_emp_nos || (isHrJob(t) ? t.payload.hr_emp_nos || [] : []);
   if (W.me && W.me.role !== 'worker' && emps.length) return `派给 ${emps.length} 人：${emps.map(esc).join('、')}`;
-  if (taskMine(t)) return emps.length > 1 ? `派给你和另外 ${emps.length - 1} 人` : '派给你';
+  const team = taskTeam(t);
+  if (taskMine(t)) return team > 1 ? `派给你和另外 ${team - 1} 人` : '派给你';
   return t.assigned_employee_no ? '执行人 ' + esc(t.assigned_employee_no) : '';
 }
 function taskRow(t) {
@@ -492,8 +503,11 @@ async function tasksFlow() {
   $$('[data-t]').forEach(b => b.onclick = async () => { const note = b.dataset.s === 'exception' ? prompt('异常原因') : ''; if (note === null) return; if (await run(() => post(`/api/v1/tasks/${b.dataset.t}/transition`, {status: b.dataset.s, note: note || ''}), '已更新')) tasksFlow(); });
 }
 
+// W.boot: the sign-in form, or — after a session that came from HR ended (401) — 「你今天不在这个仓的 HR 名单里…」 with
+// the link back to HR「我的作业」 instead of the password form (v2.js W.hrEnded). 退出 shows once signed in.
 (async () => {
   const me = await W.boot(root(), ['admin', 'worker'], 'Segen WMS · PDA');
+  $('#logout').classList.remove('hide');
   $('#who').textContent = me.display_name; $('#logout').onclick = W.logout; $('#langSlot').innerHTML = W.langSelect(); W.bindLang(); $('#back').onclick = () => home();
   root().addEventListener('click', e => { const f = e.target.closest('[data-f]'); if (f) Promise.resolve().then(() => flows[f.dataset.f].fn()).catch(err => toast(err.message, false)); });
   home();

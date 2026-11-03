@@ -243,7 +243,16 @@ class WmsDownlinkTests(unittest.TestCase):
         text = json.dumps(snap, ensure_ascii=False)
         for secret in ("Schmidt", "SKU-123", "Retouren Anna"):
             self.assertNotIn(secret, text)
-        # phase 2 (docs/HR与WMS仓库打通方案.md 1.4 第 5 条): the roster carries the short name 「Anna S.」 and nothing else
+        # phase 2 (docs/HR与WMS仓库打通方案.md 6.6): the roster data flow is off by default → no roster, no names at all
+        self.assertNotIn("roster", snap)
+        for secret in ("Anna", "Bernd"):
+            self.assertNotIn(secret, text)
+        # switched on (wms_roster_enabled; PUT /api/v1/wms/roster-sync, test_wms_phase2_fixes): the roster carries the
+        # short name 「Anna S.」 and nothing else
+        from backend.models.system_setting import SystemSetting
+        self.db.add(SystemSetting(key="wms_roster_enabled", value="true", updated_by="test"))
+        self.db.commit()
+        _, snap, _ = self.pull(self.key1)
         self.assertEqual(snap["roster"], [{"emp_no": "E1", "display_name": "Anna S.", "hr_user_id": None, "role": "worker"},
                                           {"emp_no": "E2", "display_name": "Bernd L.", "hr_user_id": None, "role": "worker"}])
         without_roster = json.dumps({k: v for k, v in snap.items() if k != "roster"}, ensure_ascii=False)
