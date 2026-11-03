@@ -469,13 +469,17 @@ function ActionDrawer({ action, emp, contract, entities, token, onClose, onDone 
   const [file, setFile] = useState(null);
   const [useTpl, setUseTpl] = useState(!!ACTION_TEMPLATE[kind] && !['salary', 'termination'].includes(kind));
   const [busy, setBusy] = useState(false);
+  // 0.3 / 0.4: a contract refused with 409 — another company's contract overlaps (confirm the change of employer) or a
+  // placement of the person would break the AÜG / employer rules (end or move it first)
+  const [conflict, setConflict] = useState(null);
   const set = (k, v) => setF({ ...f, [k]: v });
   const title = { contract: '签订劳动合同', amend: `修订合同 ${action.contract?.contract_no || ''}`, salary: '调薪', performance: '绩效评估', leave: '请假', warning: 'Abmahnung（书面警告）', termination: '办理离职', note: '添加备注', upload: '上传档案文件' }[kind];
 
-  const submit = async () => {
+  const submit = async (extra = {}) => {
     setBusy(true);
+    setConflict(null);
     try {
-      const clean = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== ''));
+      const clean = { ...Object.fromEntries(Object.entries(f).filter(([, v]) => v !== '')), ...extra };
       let res;
       if (kind === 'upload') {
         if (!file) throw new Error('请选择文件');
@@ -494,9 +498,13 @@ function ActionDrawer({ action, emp, contract, entities, token, onClose, onDone 
       }[kind];
       res = await api(url, { method: 'POST', body: clean, token });
       showToast(res.approval_id ? `申请已提交，等待审批（#${res.approval_id}）` : '已保存' + (res.ops ? `（已带入作业绩效：效率 ${res.ops.efficiency ?? '—'}%）` : '')
+        + (res.employer_change_checklist?.length ? `。已生成换公司清单 ${res.employer_change_checklist.length} 项（人事管理 › 入职清单）` : '')
         + (res.warnings?.length ? `。请注意：${res.warnings.join('；')}` : ''), res.warnings?.length ? 'warn' : 'ok');
       onDone(kind, res, file, useTpl, prefillFor(kind, f, emp));
-    } catch (e) { showToast(e.message, 'err'); }
+    } catch (e) {
+      if (e.status === 409 && ['employer_change_required', 'placement_conflict'].includes(e.detail?.code)) setConflict(e.detail);
+      else showToast(e.message, 'err');
+    }
     setBusy(false);
   };
 
@@ -532,7 +540,8 @@ function ActionDrawer({ action, emp, contract, entities, token, onClose, onDone 
               </select></div>}
             {f.employer_entity_id && emp.entity_id && Number(f.employer_entity_id) !== emp.entity_id && <div className="mz-hint" style={{ color: 'var(--og)' }}>
               换到 {entityName(entities, Number(f.employer_entity_id))} 是新的劳动关系：现在 {entityName(entities, emp.entity_id)} 的合同到新合同开始的前一天结束；
-              之前的天数进 {entityName(entities, emp.entity_id)} 的工资条和 LODAS，之后的进新公司的。旧公司要办离职申报、结清年假和 Zeitkonto，新公司办入职申报（保存后会列出要办的事）。</div>}
+              之前的天数进 {entityName(entities, emp.entity_id)} 的工资条和 LODAS，之后的进新公司的。旧公司要办离职申报、结清年假和 Zeitkonto，新公司办入职申报。
+              集团内一人一天只有一个雇主：日期和现在的合同重叠时，保存时要确认「这是换公司」，确认后生成换公司清单；只是去另一家公司干活的，走 Rental 579 集团内派遣。</div>}
             {two(S('contract_type', '合同类型', CONTRACT), S('status', '状态', { active: '生效（替换当前合同）', draft: '草稿' }))}
             {two(F('position', '岗位'), F('warehouse_code', '工作地点（仓库）'))}
             {two(F('start_date', '开始日期', 'date'), F('end_date', '结束日期（定期合同必填）', 'date'))}
@@ -605,10 +614,19 @@ function ActionDrawer({ action, emp, contract, entities, token, onClose, onDone 
             <label className="mz-switch">保存后用模板生成正式文书<input type="checkbox" checked={useTpl} onChange={e => setUseTpl(e.target.checked)} /></label>
           )}
           {['salary', 'termination'].includes(kind) && <div className="mz-hint">申请获批并执行后，再从时间线或档案生成正式文书。</div>}
+          {conflict && <div role="alert" className="mz-hint" style={{ color: 'var(--rd)', border: '1px solid var(--rd)', borderRadius: 8, padding: 10, marginTop: 10 }}>
+            <div>{conflict.message}</div>
+            {conflict.code === 'employer_change_required' && !conflict.placements && <div style={{ marginTop: 8 }}>
+              <button className="mz-btn mz-btn-p" disabled={busy} onClick={() => submit({ employer_change: true })}>确认这是换公司并保存</button>
+              <div style={{ marginTop: 6, color: 'var(--tx2)' }}>确认后原合同在新合同开始前一天结束，系统生成换公司清单（离职 / 入职申报、PNR、工作许可、年假和 Zeitkonto 结清等）。只是想在另一家公司多干几个小时的，不要确认：走 Rental 579 集团内派遣。</div>
+            </div>}
+            {(conflict.placements?.assignment_ids || conflict.assignment_ids || []).length > 0 && <div style={{ marginTop: 6 }}>
+              请先在「驻场编制」结束或改派驻场 #{(conflict.placements?.assignment_ids || conflict.assignment_ids).join('、#')}，再签合同。</div>}
+          </div>}
         </div>
         <div className="mz-drawer-f">
           <button className="mz-btn" onClick={onClose}>取消</button>
-          <button className="mz-btn mz-btn-p" disabled={busy} onClick={submit}>{busy ? '保存中…' : '保存'}</button>
+          <button className="mz-btn mz-btn-p" disabled={busy} onClick={() => submit()}>{busy ? '保存中…' : '保存'}</button>
         </div>
       </div>
     </div>

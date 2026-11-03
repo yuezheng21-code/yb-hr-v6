@@ -216,7 +216,22 @@ class AusbildungTests(unittest.TestCase):
 
     # ── AÜG ───────────────────────────────────────────────────────────
     def test_apprentice_cannot_be_placed_on_an_aueg_package(self):
+        from backend.models.domain import CustomerContract
+        from backend.models.finance import Customer
         self.create(self.azubi)
+        # 0.3: an AÜG package belongs to a contract signed by the agency company (permit), a Werkvertrag package to the
+        # company that employs the people placed on it — here the training company CDW (services/may_work)
+        r579 = LegalEntity(code="RENTAL579", name="Rental 579 GmbH", roles='["aueg"]', aueg_permit_no="AÜG-1",
+                           aueg_permit_unlimited=True)
+        self.db.add_all([r579, Customer(id=1, name="Kunde")])
+        self.db.flush()
+        self.worker.entity_id = r579.id
+        self.db.add_all([
+            CustomerContract(id=1, contract_no="K-AUEG", entity_id=r579.id, customer_id=1, title="AÜ", delivery_model="aueg",
+                             effective_from=date(2026, 1, 1), status="active"),
+            CustomerContract(id=2, contract_no="K-WV", entity_id=self.cdw.id, customer_id=1, title="WV",
+                             delivery_model="werkvertrag", effective_from=date(2026, 1, 1), status="active"),
+        ])
         self.db.add_all([
             WorkPackage(package_no="P-AUEG", customer_contract_id=1, customer_id=1, warehouse_code="W1", name="AÜ",
                         delivery_model="aueg", effective_from=date(2026, 1, 1), status="active"),

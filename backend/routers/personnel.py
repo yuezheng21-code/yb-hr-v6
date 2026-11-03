@@ -731,6 +731,9 @@ class ContractIn(BaseModel):
     credited_months: Optional[int] = Field(None, ge=0, le=47)    # already done elsewhere / credited (§§ 7, 8 BBiG)
     tarif_bound: Optional[bool] = None                          # binding collective agreement (§ 17 Abs. 3 BBiG)
     tariff_name: Optional[str] = Field(None, max_length=120)
+    # 0.4: a contract with another group company that overlaps the current one is refused (409) unless HR confirms this
+    # is a change of employer — then the old contract ends the day before and the employer-change checklist is created
+    employer_change: bool = False
 
 
 EMPLOYER_CHANGE_BY_AMENDMENT = "换雇主公司是新的劳动关系：请签一份新的劳动合同（或书面转移协议），从新公司开始的那天起"
@@ -870,6 +873,13 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     # Its rate is no exception to the salary approval (a round trip through another group company would bypass it)
     old_employer = (reference.employer_entity_id or emp.entity_id) if reference is not None else None
     employer_change = bool(body.employer_entity_id and old_employer and old_employer != body.employer_entity_id)
+    # 0.4: contracts with another group company covering a day of the new one (one employer per person and day); 0.3: the
+    # violations of the person's placements before this contract, so that only the ones it adds block it (below)
+    from backend.services import may_work
+    from backend.services.employer_contracts import employer_change_checklist, employer_change_detail, other_employer_overlaps
+    other_employers = other_employer_overlaps(db, emp, body.employer_entity_id, body.start_date, body.end_date) \
+        if body.status == "active" else []
+    placements_before = may_work.employee_problems(db, emp.id) if body.status == "active" else {}
     if body.status == "active":
         _guard_unrecorded_employment(db, emp, body.employer_entity_id, body.start_date, reference, skip)
     if body.status == "active" and not training:
@@ -884,7 +894,7 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
             raise HTTPException(409, "合同起始日有在用合同（或紧接着上一份合同）时，改时薪必须先提交并执行调薪审批"
                                      "（换到另一家集团公司的新合同也一样：同样的时薪可以直接签，新时薪先走调薪审批）。"
                                      "不需要调薪审批的：培训合同之后或替换培训合同的合同（定首份工资），中断后重新入职的合同")
-    data = {**body.model_dump(), **checked}
+    data = {**body.model_dump(exclude={"employer_change"}), **checked}
     data["vacation_days"] = data["vacation_days"] if data["vacation_days"] is not None else round(24 * body.workdays_per_week / 6)
     data["probation_end"] = data["probation_end"] or (body.start_date + timedelta(days=182))  # default: 6 months
     c = EmployeeContract(employee_id=emp.id, created_by=user.display_name,
@@ -958,6 +968,21 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
                 warnings += _apply_contract_pay(emp, c, from_training, today)
         db.add(c)
         db.flush()
+        if c.status == "active":
+            # 0.3 (contract create is one of the four entry points of the AÜG / employer rules) and 0.4: refused with 409 and
+            # nothing kept (the savepoint is rolled back) — the other company's contract stays as it was
+            added = may_work.new_problems(db, emp.id, placements_before)
+            placements = may_work.placements_detail(
+                added, "这份合同会让下面的驻场违反派遣 / 雇主规则，请先结束或改派这些驻场，再签合同") if added else None
+            if other_employers and not body.employer_change:
+                raise HTTPException(409, employer_change_detail(db, other_employers, c.employer_entity_id, c.start_date, placements))
+            if placements:
+                raise HTTPException(409, placements)
+    checklist = []
+    if c.status == "active" and (employer_change or other_employers):
+        # the employer-change checklist (B§3.4): tasks on the person's checklist, not only a hint
+        checklist = employer_change_checklist(
+            db, emp, c, old_employer if employer_change else other_employers[0]["employer_entity_id"], user.display_name)
     if c.status == "active":
         for old_comp in db.scalars(select(EmployeeCompensation).where(
             EmployeeCompensation.employee_id == emp.id,
@@ -983,7 +1008,7 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
         # sessions in every WMS the person may no longer enter (in the background; an unreachable WMS never blocks)
         from backend.services.wms_sso import revoke_lost
         revoke_lost(db, account)
-    out = {**_row(c), "event_id": ev.id, "warnings": warnings}
+    out = {**_row(c), "event_id": ev.id, "warnings": warnings, "employer_change_checklist": checklist}
     if training:
         from backend.services.ausbildung import template_values
         out["template_values"] = template_values(db, c)
@@ -1052,6 +1077,10 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
         old_days = max(1, int(old.workdays_per_week or 5))
         data["vacation_days"] = round(float(old.vacation_days or 0) * body.workdays_per_week / old_days)
     warnings: list[str] = []
+    # 0.3: a revision is one of the four entry points of the AÜG / employer rules (e.g. a training extended into the days of
+    # an AÜG placement): only the violations it adds to the person's placements block it
+    from backend.services import may_work
+    placements_before = may_work.employee_problems(db, emp.id)
     # a revision with another end date, training period or allowance must not change a paid month either (e.g. a training
     # shortened into a month whose allowance is issued): same check as create_contract, 409 and nothing kept
     with paid_months_unchanged(db, emp):
@@ -1079,6 +1108,10 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
             emp.position = new.position
         db.add(new)
         db.flush()
+        added = may_work.new_problems(db, emp.id, placements_before)
+        if added:
+            raise HTTPException(409, may_work.placements_detail(
+                added, "这次修订会让下面的驻场违反派遣 / 雇主规则，请先结束或改派这些驻场，再修订合同"))
     diff ={k: {"from": getattr(old, k), "to": v} for k, v in changes.items() if v is not None and getattr(old, k) != v}
     ev = _event(db, emp, "amendment", f"合同修订 {new.contract_no}：{body.change_summary[:80]}", user,
                 event_date=body.effective_date, contract_id=new.id, details={"changes": diff, "parent": old.contract_no})

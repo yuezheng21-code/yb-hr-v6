@@ -11,13 +11,19 @@ Wages = worker + employer confirmation, never the client's. Two records live her
   rows released (a snapshot), the payroll month that pays them regardless of payroll_carryover_months (a row that month
   did not pay carries forward to every later open month until it is paid), the quantity rows still waiting for our
   quantity confirmation (paid once confirmed), who did it and how many workers were told.
+· PayrollPnrConfirmation — the PNR interim rule (master plan 0.16, B:0.10 / H11): one PNR per person is on file today
+  (Employee.datev_pnr), but each company is its own DATEV Mandant. Re-exporting LODAS / the payroll CSV of a closed
+  month for a person whose employer that month is not the current file employer, or who had two employers that month,
+  could write today's PNR into the old Mandant's file. Finance confirms the PNR to use for (month, person, company)
+  first; the export of that closed month then uses it. A new table (create_all on SQLite and PostgreSQL), replaced by
+  payroll_numbers in 6.5.
 """
 from __future__ import annotations
 
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.database import Base
@@ -62,3 +68,20 @@ class PayrollBacklogRelease(Base):
     not_notified: Mapped[Optional[str]] = mapped_column(Text)   # JSON list of emp_no without a login to send to
     created_by: Mapped[str] = mapped_column(String(100), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=lambda: datetime.utcnow())
+
+
+class PayrollPnrConfirmation(Base):
+    __tablename__ = "payroll_pnr_confirmations"
+    __table_args__ = (UniqueConstraint("period", "employee_id", "entity_id", name="uq_payroll_pnr_confirmation"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    period: Mapped[str] = mapped_column(String(7), nullable=False, index=True)            # the closed payroll month
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    entity_id: Mapped[int] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=False)   # the Mandant
+    pnr: Mapped[str] = mapped_column(String(10), nullable=False)          # the PNR this company's file uses for the month
+    file_pnr: Mapped[Optional[str]] = mapped_column(String(10))           # Employee.datev_pnr when it was confirmed
+    reason: Mapped[Optional[str]] = mapped_column(String(300))            # why it had to be confirmed
+    note: Mapped[Optional[str]] = mapped_column(String(500))
+    confirmed_by: Mapped[str] = mapped_column(String(100), nullable=False)
+    confirmed_by_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=lambda: datetime.utcnow())

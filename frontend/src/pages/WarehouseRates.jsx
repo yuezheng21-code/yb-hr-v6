@@ -69,7 +69,7 @@ export const WMS_MODES = [
   ['hub', '作业中枢', '甲方或它的仓库方系统给我们发工单，库存在对方系统里'],
   // 0.10 (docs/实施总计划_打卡人员与WMS.md, K14): we have no warehouse of our own — stock is greyed out as 「自营仓（暂不开放）」
   // for a new or changed mode (the backend answers 422); a warehouse that already is stock keeps it and keeps syncing
-  ['stock', '自营库存', '我们没有自己的仓；已有的自营仓照常同步，按模式切换报告转成作业中枢'],
+  ['stock', '自营仓（暂不开放）', '我们没有自己的仓；已有的自营仓照常同步，按模式切换报告转成作业中枢'],
 ];
 const STOCK_CLOSED = '自营仓（暂不开放）';
 const MODE_LABEL = Object.fromEntries(WMS_MODES.map(([key, label]) => [key, label]));

@@ -336,13 +336,15 @@ def notify_all_expiring(db: Session, day: Optional[date] = None) -> int:
 
 def snapshot_for_warehouse(db: Session, warehouse_code: str, day: Optional[date] = None) -> dict:
     """{emp_no: {skills: {code: level}, valid_until, allowed_packages: [package_no…], delivery_models: [...],
-    skills_valid_until: {code: iso date | None}}} for everyone who may work at this warehouse today (home warehouse or
-    an active placement there). Only assessments valid today (certificate on file where required) are listed;
+    skills_valid_until: {code: iso date | None}}} for everyone who may work at this warehouse today — services/sites.sites_on
+    (0.6 step 3, K1: with the switch 「只凭驻场进场」 off home / secondary warehouse or a placement there, as before; with it
+    on only a placement, or a secondary warehouse at a site without an AÜG package) — or who has a planned / active
+    placement on one of its active / paused packages. Only assessments valid today (certificate on file where required) are listed;
     valid_until is the earliest expiry among them (None = none expires). allowed_packages are the active / paused
     work packages at this warehouse the person is placed on today (WorkAssignment planned / active); delivery_models
     the packages' delivery models (aueg / werkvertrag / dienstvertrag). No names, no certificate files (data rule)."""
     from backend.models.domain import WorkAssignment, WorkPackage
-    from backend.routers.clock import employee_site_codes
+    from backend.services.sites import sites_on
     day = day or _today()
     code = (warehouse_code or "").strip().upper()
     placements: dict[int, list[WorkPackage]] = {}
@@ -353,7 +355,7 @@ def snapshot_for_warehouse(db: Session, warehouse_code: str, day: Optional[date]
             placements.setdefault(wa.employee_id, []).append(pkg)
     out: dict[str, dict] = {}
     for e in db.scalars(select(Employee).where(Employee.status == "active").order_by(Employee.emp_no)).all():
-        if e.id not in placements and code not in employee_site_codes(db, e, day):
+        if e.id not in placements and code not in sites_on(db, e, day):
             continue
         skills, until = {}, {}
         for es, skill in db.execute(select(EmployeeSkill, Skill).join(Skill, Skill.id == EmployeeSkill.skill_id)

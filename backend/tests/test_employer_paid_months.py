@@ -47,6 +47,15 @@ class PaidMonthsNeverChange(EmployerFixture):
         self.assertTrue(refused.exception.detail.startswith(message), refused.exception.detail)
         self.assertIn(names, refused.exception.detail)
 
+    def refused_until_pnr_confirmed(self, entity_id, pnr="777", period=PERIOD):
+        """0.16: the closed month's re-export is refused (409 pnr_confirm_first) until finance confirms the PNR."""
+        with self.assertRaises(HTTPException) as refused:
+            self.lodas(entity_id) if period == PERIOD else F.datev_lodas(period, entity_id, self.fin, self.db)
+        self.assertEqual(refused.exception.status_code, 409)
+        self.assertEqual(refused.exception.detail["code"], "pnr_confirm_first")
+        F.confirm_datev_pnr(F.PnrConfirmIn(period=period, employee_id=self.worker.id, entity_id=entity_id, pnr=pnr),
+                            self.fin, self.db)
+
     def backdate_rental_around_the_guard(self):
         """An employer change from 16.11. that reached the database without create_contract (an import, a manual edit)."""
         old = self.db.get(EmployeeContract, self.first["id"])
@@ -118,6 +127,7 @@ class PaidMonthsNeverChange(EmployerFixture):
         before = self.moves(self.yb.id)
         self.assertEqual(before, ["10;01/11/2026;777;100;1;32,00;W1;"])
         self.backdate_rental_around_the_guard()
+        self.refused_until_pnr_confirmed(self.yb.id)               # 0.16: two employers in November by contract now
         self.assertEqual(self.moves(self.yb.id), before)            # 32 h, as on the closed Yuan Bo payslip
         self.assertEqual(self.moves(self.r579.id), [])
 
@@ -221,6 +231,8 @@ class PaidMonthsNeverChange(EmployerFixture):
         self.on(date(2026, 12, 1))
         PR.apply_due_employers(self.db)
         self.assertEqual(self.db.get(Employee, self.worker.id).entity_id, self.r579.id)
+        # 0.16: October's employer (Yuan Bo) is not the file employer any more → refused until finance confirms the PNR
+        self.refused_until_pnr_confirmed(self.yb.id, period="2026-10")
         self.assertEqual(october(self.yb.id), ["10;01/10/2026;777;100;1;16,00;W1;"])   # not moved to today's employer
         self.assertEqual(october(self.r579.id), [])
 

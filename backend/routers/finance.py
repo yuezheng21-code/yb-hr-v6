@@ -1206,8 +1206,9 @@ def _newest(rows: list):
 
 class InvoicePrices:
     """Work package and customer price of an invoice row (P0-7). ``resolve`` returns (package, rate, problem):
-    the row's own package link, else the one package of the customer at the row's site valid on the work date (of several,
-    the only one with a matching price); problem is '' (priced), 'other_customer' (linked to another customer's package, or
+    the row's own package link; an unlinked row is never attached to a package any more (0.14, G05: 'unlinked' where the
+    customer has a package at the row's site that day — listed for manual assignment, left out of the draft); problem is
+    '' (priced), 'unlinked', 'other_customer' (linked to another customer's package, or
     an unlinked row at a site where another customer's package runs that day and not only this customer's package prices
     it: never billed here, so a shared site's row is not billed to two customers), 'shared_site' / 'owned_by_other' (an
     unlinked row at a site in several customers' finance lists where nobody's package runs that day: billed only to the
@@ -1401,11 +1402,11 @@ class InvoicePrices:
                 return None, None, "shared_site"
         if not pool:
             return None, None, "no_package"
-        if len(pool) == 1:
-            rate = pick(pool[0], day)
-            return pool[0], rate, "" if rate is not None else "no_rate"
-        priced = [(p, r) for p in pool if (r := pick(p, day)) is not None]
-        return (priced[0][0], priced[0][1], "") if len(priced) == 1 else (None, None, "ambiguous")
+        # 0.14 (G05): a record without its own package link is never attached to a package of the customer at the site any
+        # more (before: the customer's only package there, or the only one with a price — so AÜG work could be billed as
+        # Werkleistung and the other way round). It stays out of the draft and is listed for manual assignment (待归属清单,
+        # services/record_gaps.unassigned_records); once linked, the next draft bills it at its package price.
+        return None, None, "unlinked"
 
     @staticmethod
     def reason(problem: str, package, basis: str) -> str:
@@ -1670,7 +1671,8 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                         customer_id: Optional[int] = None, *, as_of: Optional[date] = None) -> tuple[list, list]:
     """The draft's lines from verified timesheets / containers / operation logs, grouped per work package and priced with
     the package's customer price valid on each work date (P0-7). ``customer_id`` = the invoiced customer: rows linked to
-    another customer's package are left out, unlinked rows use this customer's package at the site; an unlinked row at a
+    another customer's package are left out; an unlinked row at a site where this customer has a package that day is left
+    out too and listed for manual assignment (0.14, G05: never attached to the only / the only priced package); an unlinked row at a
     site where another customer's package runs that day is left out unless only this customer's package prices it (another
     customer's package counts only where that customer's finance list has the site); an unlinked row at a site in several
     customers' finance lists where nobody's package runs that day is billed only to the customer the record names
@@ -1682,6 +1684,15 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
     hour_packages: dict[str, set[str]] = defaultdict(set)   # package_no → {"timesheets", "operations"} billed by the hour
     unclaimed: dict[tuple, int] = defaultdict(int)          # (kind, warehouse, other packages) → unlinked rows left out
     unowned: dict[tuple, int] = defaultdict(int)            # (kind, warehouse, customer named or None) → rows left out
+    unlinked: dict[tuple, int] = defaultdict(int)           # 0.14: (kind, warehouse) → unlinked rows at a package site, left out
+
+    def unlinked_row(problem: str, warehouse_code: str, kind: str) -> bool:
+        """0.14 (G05): an unlinked row at a site where this customer has a package that day — never attached to one, left
+        out and listed for manual assignment (待归属清单): True when it is one."""
+        if problem != "unlinked":
+            return False
+        unlinked[(kind, warehouse_code)] += 1
+        return True
 
     def other_customer_row(linked_id: Optional[int], package, warehouse_code: str, day: date, kind: str) -> bool:
         """An 'other_customer' row: True when it was linked to the other customer's package, else it is counted as an
@@ -1719,7 +1730,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             if problem == "other_customer":
                 other_customer += other_customer_row(row.work_package_id, package, row.warehouse_code, row.work_date, "hours")
                 continue
-            if unowned_row(problem, row.warehouse_code, "hours", owner):
+            if unowned_row(problem, row.warehouse_code, "hours", owner) or unlinked_row(problem, row.warehouse_code, "hours"):
                 continue
             if rate is not None:
                 g = priced.setdefault((package.id, rate.id), {"package": package, "rate": rate, "rows": []})
@@ -1833,7 +1844,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             if problem == "other_customer":
                 other_customer += other_customer_row(c.work_package_id, package, c.warehouse_code, c.work_date, "containers")
                 continue
-            if unowned_row(problem, c.warehouse_code, "containers", None):
+            if unowned_row(problem, c.warehouse_code, "containers", None) or unlinked_row(problem, c.warehouse_code, "containers"):
                 continue
             if rate is not None:
                 g = priced_containers.setdefault((package.id, rate.id, c.container_type, c.load_type),
@@ -1910,7 +1921,7 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             if problem == "other_customer":
                 other_customer += other_customer_row(log.work_package_id, package, log.warehouse_code, log.work_date, "operations")
                 continue
-            if unowned_row(problem, log.warehouse_code, "operations", owner):
+            if unowned_row(problem, log.warehouse_code, "operations", owner) or unlinked_row(problem, log.warehouse_code, "operations"):
                 continue
             if rate is not None:
                 if rate.rate_basis == "hour" and not float(log.hours or 0):
@@ -2002,6 +2013,12 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             site =f"{code} 是多个客户共用的现场：" if prices.listing.get(code) else f"Lager {code}："
             warnings.append(f"{site}{rows}{source}属于"
                             f"{f'客户 {owner.name}' if owner is not None else '其他客户'}，未计入本账单")
+    for (kind, code), n in sorted(unlinked.items()):
+        one, many = kinds_text[kind]
+        packages = "、".join(dict.fromkeys(p.package_no for p in prices.site if p.warehouse_code == code))
+        warnings.append(f"Lager {code}：{one if n == 1 else f'{n} {many}'}没挂工作包，未计入本账单。系统不再把没挂工作包的记录"
+                        f"自动算到本客户在这个仓的工作包（{packages}）上：请在「运营 › 零计件与待归属」的待归属清单里逐条归到正确的工作包"
+                        "（现场任务的记录在「现场派工 › 更正」给任务挂工作包），然后重新生成草稿")
     for code, former in prices.inactive.items():
         warnings.extend(f"客户 {c.name} 已停用，但它的「关联仓库」里还有 {code}：请在「财务 › 客户」里去掉" for c in former)
     # another customer's package at a site that customer's finance list lacks: it claims no row here, and that customer's
@@ -2389,6 +2406,42 @@ def _invoice_tax_missing(inv: Invoice, customer: Customer) -> list[str]:
     return miss
 
 
+def _line_contract_problems(db: Session, inv: Invoice, lines: list[dict]) -> list[str]:
+    """0.14 (G06 smallest cut; the draft per company is 5.1): every line that carries a work package must be work under a
+    contract of the invoicing company (CustomerContract.entity_id == Invoice.entity_id) and of the invoiced customer.
+    A Rental 579 (AÜG) line on a Yuan Bo invoice would be written proof of leasing without a permit. With group companies
+    recorded, a line whose contract names no company cannot be checked and is refused too (billing may stop, never go
+    wrong). Lines without a package (old price sources, hand-written lines) carry no contract and are not checked here."""
+    from backend.models.domain import CustomerContract, WorkPackage
+    from backend.models.group import LegalEntity
+    from backend.services import group as G
+    if inv.entity_id is None and not G.has_entities(db):
+        return []
+    entity = db.get(LegalEntity, inv.entity_id) if inv.entity_id else None
+    issuer = entity.name if entity is not None else f"#{inv.entity_id}"
+    problems: list[str] = []
+    for n, line in enumerate(lines, 1):
+        package_id = line.get("work_package_id")
+        if not package_id or line.get("source") == "advance_deduction":
+            continue
+        what = f"第 {n} 行（{(line.get('package_no') or line.get('description') or '')[:40]}）"
+        package = db.get(WorkPackage, package_id)
+        contract = db.get(CustomerContract, package.customer_contract_id) if package is not None else None
+        if contract is None:
+            problems.append(f"{what}的工作包或合同已不存在，核对不了签约公司")
+            continue
+        if contract.customer_id != inv.customer_id:
+            problems.append(f"{what}属于另一个客户的合同 {contract.contract_no}")
+            continue
+        if contract.entity_id is None:
+            problems.append(f"{what}的合同 {contract.contract_no} 没有登记签约公司（在「客户合同与工作包」里补上）")
+        elif contract.entity_id != inv.entity_id:
+            signer = db.get(LegalEntity, contract.entity_id)
+            problems.append(f"{what}是 {signer.name if signer is not None else f'#{contract.entity_id}'} 的合同 "
+                            f"{contract.contract_no}，不是开票公司 {issuer} 的")
+    return problems
+
+
 @router.post("/invoices/{iid}/issue")
 def issue_invoice(iid: int, issue_date: Optional[date] = Body(None, embed=True), user: User = Depends(get_current_user),
                   db: Session = Depends(get_db)):
@@ -2418,6 +2471,9 @@ def issue_invoice(iid: int, issue_date: Optional[date] = Body(None, embed=True),
         raise HTTPException(400, "每条账单明细的数量都必须大于 0")
     if any(not l.get("unit_price") for l in lines):
         raise HTTPException(400, "有明细行单价为 0，请补充单价或删除该行")
+    if (contract_problems := _line_contract_problems(db, inv, lines)):   # 0.14: contract company = invoicing company
+        raise HTTPException(409, "开票被拒：发票上每一行的合同签约公司都必须是开票公司，同一客户的不同公司要分开开票。"
+                                 + "；".join(contract_problems) + "。请把这些行删掉、另开这家公司的发票，或改开票公司")
     miss = _company_missing(_company(db, inv.entity_id))
     if miss:
         where = "集团 › 公司" if inv.entity_id else "系统设置 → 公司/财务"
@@ -3231,10 +3287,11 @@ def reopen_payroll(period: str, user: User = Depends(get_current_user), db: Sess
 
 
 # ── 0.1 工资只看工人 + 雇主：数量确认、截止日确认、积压补发（services/pay_gate）──────────────
-SITE_QTY_ROLES = {"admin", "wh", "mgr", "warehouse_manager", "team_leader", "regional_manager"}
+SITE_QTY_ROLES = set(pay_gate.SITE_QTY_ROLES)
 PAY_GATE_RULE = ("工资 = 工人确认 + 雇主确认，永远不等甲方：已入账的本公司员工工时照发；工人提了异议的行按雇主记录发并列出；"
-                 "计件 / 卸柜行要有我方数量确认（现场确认、卸柜记录已审批、核对台账里我方已按这个数量确认，"
-                 "或工资截止日财务对来源完整的行做截止日确认，照发、事后复核）；数量高于作业记录或柜记录分摊的行算来源不完整；"
+                 "计件 / 卸柜行要有我方数量确认（现场负责人的现场确认、卸柜记录已审批且没有超出每人分摊、"
+                 "核对台账里现场或财务已按这个数量确认，或工资截止日财务对来源完整的行做截止日确认，照发、事后复核）；"
+                 "财务不做现场确认，用截止日确认；数量高于作业记录或柜记录分摊的行算来源不完整；"
                  "来源不完整的行列出来，不发，也不丢；自己的行不能自己确认或复核（四眼）。甲方的确认、异议、视为认可只影响开票。")
 
 
@@ -3250,6 +3307,11 @@ class CutoffConfirmIn(BaseModel):
 class CutoffReviewIn(BaseModel):
     result: str = Field(..., pattern="^(ok|difference)$")
     note: Optional[str] = Field(None, max_length=500)
+
+
+def _own_employee_ids(db: Session, user: User) -> set[int]:
+    """The employee records linked to this user account (four-eyes: nobody confirms the quantity of their own row)."""
+    return set(db.scalars(select(Employee.id).where(Employee.user_id == user.id)).all()) if user.id else set()
 
 
 def _site_scope(db: Session, user: User) -> Optional[set[str]]:
@@ -3281,13 +3343,20 @@ def payroll_pay_gate(period: str, user: User = Depends(get_current_user), db: Se
 @router.post("/payroll/quantity-confirm")
 def confirm_pay_quantities(body: QuantityConfirmIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """现场数量确认（我方 Vorarbeiter / 驻仓经理）：确认计件 / 卸柜行的数量，按当前数量和金额记下；之后数量改了要重新确认。
-    不能确认自己的行。只管工资，不碰甲方确认。"""
+    不能确认自己的行。只管工资，不碰甲方确认。
+    只给现场角色（R-M2）：财务用截止日确认（核对来源）。管理员不在现场：数量高于作业记录 / 柜记录分摊、或不在柜记录名单上的行
+    不能由管理员确认（工资事后不能扣回），管理员的确认标「事后复核」。"""
+    if user.role not in SITE_QTY_ROLES:
+        raise HTTPException(403, "现场数量确认只给驻仓经理、组长（Vorarbeiter）等现场负责人；财务请用「截止日确认」（会核对来源）")
     visible = _site_scope(db, user)
+    office = user.role in FIN_ROLES   # admin: not on site
     rows = db.scalars(select(Timesheet).where(Timesheet.id.in_(body.timesheet_ids))).all()
+    gaps = pay_gate.source_gaps(db, rows) if office and rows else {}
     skipped: list[dict] = []
     ok: list[Timesheet] = []
     for t in rows:
         emp = db.get(Employee, t.employee_id)
+        above = pay_gate.above_source(gaps.get(t.id, []))
         if visible is not None and t.warehouse_code not in visible:
             skipped.append({"ts_no": t.ts_no, "reason": "不在你负责的仓库"})
         elif emp is not None and emp.user_id and emp.user_id == user.id:
@@ -3298,11 +3367,14 @@ def confirm_pay_quantities(body: QuantityConfirmIn, user: User = Depends(get_cur
             skipped.append({"ts_no": t.ts_no, "reason": f"已在 {t.paid_period} 结算"})
         elif not pay_gate.is_quantity_row(t):
             skipped.append({"ts_no": t.ts_no, "reason": "不是计件 / 卸柜行，不需要数量确认"})
+        elif above:
+            skipped.append({"ts_no": t.ts_no, "reason": f"{'；'.join(above)}：要由现场负责人确认，或先更正这条工时（工资事后不能扣回）"})
         else:
             ok.append(t)
     missing = set(body.timesheet_ids) - {t.id for t in rows}
     skipped += [{"id": i, "reason": "找不到这条工时"} for i in sorted(missing)]
-    made = pay_gate.confirm_quantities(db, ok, method="site", by=user.display_name, user_id=user.id, note=body.note)
+    made = pay_gate.confirm_quantities(db, ok, method="site", by=user.display_name, user_id=user.id, note=body.note,
+                                       needs_review=True if office else None)
     if made:
         db.add(AuditLog(username=user.username, user_display=user.display_name, action="pay_quantity_confirmed",
                         target_table="pay_quantity_confirmations", target_id=",".join(str(c.id) for c in made)[:50],
@@ -3368,6 +3440,11 @@ def payroll_backlog(period: str = Query(..., description="下一次要发的工�
     _need(user, PAYROLL_ROLES)
     start, _ = _period(period)
     report = pay_gate.backlog_report(db, start, payroll_cycle.window_start(period))
+    # R-M6: the viewer's own rows are never confirmed by the viewer (four-eyes); they do not hold the release
+    own = _own_employee_ids(db, user)
+    for r in report["quantity_unconfirmed"]:
+        r["own"] = r["employee_id"] in own
+    report["quantity_unconfirmed_complete"] = sum(1 for r in report["quantity_unconfirmed"] if r["complete"] and not r["own"])
     done = db.scalar(select(PayrollBacklogRelease).order_by(PayrollBacklogRelease.id).limit(1))
     return {"period": period, "carryover_months": payroll_cycle.carry_months(), **report,
             "release": None if done is None else {
@@ -3394,14 +3471,21 @@ def release_payroll_backlog(period: str = Body(..., embed=True), user: User = De
     window = payroll_cycle.window_start(period)
     report = pay_gate.backlog_report(db, start, window)
     # old quantity rows whose source is complete only miss finance's cutoff confirmation: do it first, so they are part
-    # of this one-time back pay instead of staying behind as too old
-    ready = [r for r in report["quantity_unconfirmed"] if r["complete"]]
+    # of this one-time back pay instead of staying behind as too old. The releasing user's own complete rows are never
+    # confirmed by them (four-eyes, R-M6): they do not hold the release, they wait with it like the incomplete rows and are
+    # paid as back pay once another person confirms them
+    own = _own_employee_ids(db, user)
+    own_ready = [{**r, "reason": pay_gate.OWN_ROW_REASON} for r in report["quantity_unconfirmed"]
+                 if r["complete"] and r["employee_id"] in own]
+    ready = [r for r in report["quantity_unconfirmed"] if r["complete"] and r["employee_id"] not in own]
     if ready:
         raise HTTPException(409, {
-            "code": "cutoff_confirm_first", "rows": ready,
+            "code": "cutoff_confirm_first", "rows": ready, "own_rows": own_ready,
             "message": (f"还有 {len(ready)} 条以前月份的计件 / 卸柜行来源完整、只差我方数量确认"
                         f"（{'、'.join(r['ts_no'] for r in ready[:10])}{' 等' if len(ready) > 10 else ''}）："
-                        f"请先在本页对 {period} 做「截止日确认」，它们就一起补发；然后再做积压补发")})
+                        f"请先在本页对 {period} 做「截止日确认」，它们就一起补发；然后再做积压补发"
+                        + (f"。另有 {len(own_ready)} 条是你自己的行（{'、'.join(r['ts_no'] for r in own_ready[:10])}），"
+                           "不由你确认，也不挡补发：跟着补发等着，由另一位财务做截止日确认或现场负责人确认后补发" if own_ready else ""))})
     ids = sorted(i for g in report["groups"] for i in g["timesheet_ids"])
     if not ids:
         raise HTTPException(400, "没有需要补发的积压工时")
@@ -3418,12 +3502,15 @@ def release_payroll_backlog(period: str = Body(..., embed=True), user: User = De
                         f"（{'、'.join(f'{p.emp_name}（{p.slip_no}）' for p in issued[:10])}{' 等' if len(issued) > 10 else ''}），"
                         f"补发进不了这些工资条：请选下一个开放的工资月做积压补发，或先撤回这些工资条")})
     # quantity rows whose source is still incomplete: not paid now, kept with the release and paid as back pay as soon as
-    # our side confirms their quantity (pay_gate.released_ids)
-    waiting = [r for r in report["quantity_unconfirmed"] if not r["complete"]]
+    # our side confirms their quantity (pay_gate.released_ids); the releasing user's own complete rows wait the same way
+    waiting = [r for r in report["quantity_unconfirmed"] if not r["complete"]] + own_ready
     waiting_per_emp: dict[int, int] = defaultdict(int)
+    own_per_emp: dict[int, int] = defaultdict(int)
     for r in waiting:
         waiting_per_emp[r["employee_id"]] += 1
-    sent, missing = pay_gate.notify_backlog(db, period, report["groups"], waiting=waiting_per_emp)
+    for r in own_ready:
+        own_per_emp[r["employee_id"]] += 1
+    sent, missing = pay_gate.notify_backlog(db, period, report["groups"], waiting=waiting_per_emp, own_waiting=own_per_emp)
     earliest = min(g["earliest"] for g in report["groups"] if g["earliest"])
     rel = PayrollBacklogRelease(period=period, timesheet_ids=json.dumps(ids), row_count=len(ids),
                                 waiting_ids=json.dumps(sorted(r["id"] for r in waiting)),
@@ -3436,12 +3523,14 @@ def release_payroll_backlog(period: str = Body(..., embed=True), user: User = De
                     target_table="payroll_backlog_releases", target_id=period,
                     detail=(f"一次性积压补发进 {period}：{len(ids)} 条 / {report['employees']} 人 / € {report['amount']:.2f}，"
                             f"其中 {report['outside_window']} 条超出补发窗口（payroll_carryover_months = {payroll_cycle.carry_months()}，"
-                            f"这一次放宽）；{len(waiting)} 条计件 / 卸柜行来源还不完整，等我方数量确认后补发；"
-                            f"已通知 {sent} 人，{len(missing)} 人没有账号要另行通知")[:500]))
+                            f"这一次放宽）；{len(waiting)} 条计件 / 卸柜行等我方数量确认后补发"
+                            + (f"（其中 {len(own_ready)} 条是本人的行，由另一位财务或现场确认：{'、'.join(r['ts_no'] for r in own_ready[:10])}）"
+                               if own_ready else "")
+                            + f"；只含 {report['rows_before']} 之前的行；已通知 {sent} 人，{len(missing)} 人没有账号要另行通知")[:500]))
     db.commit()
     return {"period": period, "rows": len(ids), "employees": report["employees"], "amount": report["amount"],
             "outside_window": report["outside_window"], "notified": sent, "not_notified": missing,
-            "waiting": waiting, "groups": report["groups"]}
+            "waiting": waiting, "own_waiting": own_ready, "rows_before": report["rows_before"], "groups": report["groups"]}
 
 
 @router.get("/pay-models")
@@ -3964,15 +4053,24 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
     recorded on the employee today (that one changes with the next employer change).
     Like the payslip (_slip_lines), every row is paid under the contract of its own day (payroll_cycle.DayPay): days
     covered by the fixed salary / training allowance give only their variable pay, days paid by the hour (e.g. an
-    Aushilfe before the training start) their hours, Grundlohn and MiLoG difference."""
+    Aushilfe before the training start) their hours, Grundlohn and MiLoG difference.
+    Open month (R-M8): a row already on a non-draft payslip of another month (e.g. the issued slip of the previous month,
+    still open) is paid there, never in this month's file too — the same 'held' defence generate_payslips has.
+    Closed month (0.16, PNR interim rule): every row of a person whose employer that month is not the current file
+    employer, or who had two employers that month, carries pnr_check (_pnr_review); its PNR is the one finance confirmed
+    for that month and company, and the LODAS / CSV export refuses until each such row is confirmed."""
     from backend.services.contract_coverage import Employers
     ts, _ = payroll_cycle.payroll_timesheets(db, period)
+    closed = payroll_cycle.is_closed(db, period)
+    if ts and not closed:
+        held = _held_on_other_payslips(db, period, {t.employee_id for t in ts})
+        ts = [t for t in ts if t.id not in held]
     agg: dict[tuple, dict] = {}
     emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_({t.employee_id for t in ts}))).all()} if ts else {}
     employer = Employers(db, emps)
     paid_by: dict[int, Optional[int]] = {}
     if ts:
-        settled = () if payroll_cycle.is_closed(db, period) else (Payslip.status != "draft",)
+        settled = () if closed else (Payslip.status != "draft",)
         for s in db.scalars(select(Payslip).where(Payslip.period == period, Payslip.timesheet_ids.is_not(None),
                                                   Payslip.entity_id.is_not(None), *settled)).all():
             for i in json.loads(s.timesheet_ids or "[]"):
@@ -4006,6 +4104,7 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
         a["deduction"] += float(t.amount_deduction or 0)
         a["wh"][t.warehouse_code] += float(t.hours or 0)
     rows, missing = [], []
+    review = _pnr_review(db, period, emps, set(agg), employer) if closed and agg else {}
     for (emp_id, entity_id), a in agg.items():
         e = db.get(Employee, emp_id)
         if e is None or not _datev_owns(scope, entity_id):
@@ -4020,9 +4119,95 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
         r = {"pnr": e.datev_pnr, "emp_no": e.emp_no, "name": e.name, "hours": round(a["hours"], 2), "piece": _r(a["piece"]),
              "bonus": _r(a["bonus"]), "sfn_free": _r(a["sfn_free"]), "sfn_sv": _r(a["sfn_sv"]),
              "deduction": _r(a["deduction"]), "gross": _r(gross), "salaried": a["salaried"],
-             "kostenstelle": max(a["wh"], key=a["wh"].get) if a["wh"] else "", "entity_id": entity_id}
-        (rows if e.datev_pnr else missing).append(r)
+             "kostenstelle": max(a["wh"], key=a["wh"].get) if a["wh"] else "", "entity_id": entity_id,
+             "employee_id": emp_id}
+        check = review.get((emp_id, entity_id))
+        if check is not None:   # 0.16: this company's file uses the PNR finance confirmed for the month
+            r["pnr_check"] = check
+            if check["confirmed"]:
+                r["pnr"] = check["confirmed_pnr"]
+        (rows if r["pnr"] else missing).append(r)
     return sorted(rows, key=lambda r: (str(r["pnr"]), r["entity_id"] or 0)), missing
+
+
+def _held_on_other_payslips(db: Session, period: str, employee_ids: set[int]) -> set[int]:
+    """Rows listed on a non-draft payslip of another month (R-M8): paid on that payslip."""
+    out: set[int] = set()
+    if not employee_ids:
+        return out
+    for raw in db.scalars(select(Payslip.timesheet_ids).where(
+            Payslip.period != period, Payslip.status != "draft", Payslip.timesheet_ids.is_not(None),
+            Payslip.employee_id.in_(employee_ids))).all():
+        try:
+            out |= {int(i) for i in json.loads(raw or "[]")}
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+PNR_RULE = ("PNR 临时规则（0.16）：每家公司在 DATEV 是单独的 Mandant，档案上只有一个现在的 PNR。重新导出已锁定月份的 LODAS / CSV 时，"
+            "当月雇主不是档案上现在的雇主、或者当月有两个雇主的人，要先由财务确认这家公司这个月用的 PNR（留审计），确认前不能导出。")
+
+
+def _pnr_review(db: Session, period: str, emps: dict, keys: set, employer) -> dict[tuple, dict]:
+    """0.16 (B:0.10, H11): the (employee, company) rows of a closed month whose PNR finance must confirm before the month
+    is exported again — the employee's employers that month (contract_coverage of the employed days and the companies of
+    the month's rows) are not just the employer on file today (Employee.entity_id): two employers, or one that is not the
+    current one. Each entry says why and whether / how it was confirmed (PayrollPnrConfirmation)."""
+    from backend.models.group import LegalEntity
+    from backend.models.pay_gate import PayrollPnrConfirmation
+    owners: dict[int, set] = defaultdict(set)
+    for emp_id, x in keys:
+        if x is not None:
+            owners[emp_id].add(x)
+    if not owners:
+        return {}
+    names = {x.id: x.short_name or x.name for x in db.scalars(select(LegalEntity)).all()}
+    label = lambda x: names.get(x) or ("未指定公司" if x is None else f"公司 #{x}")  # noqa: E731
+    flagged: dict[tuple, dict] = {}
+    for emp_id, xs in owners.items():
+        e = emps.get(emp_id)
+        if e is None:
+            continue
+        month = [x for x in employer.over(emp_id, payroll_cycle.employed_days(e, period)) if x is not None]
+        employers = month + sorted(xs - set(month))
+        if len(employers) > 1:
+            reason = f"当月有两个雇主（{' → '.join(label(x) for x in employers)}）"
+        elif employers and employers[0] != e.entity_id:
+            reason = f"当月雇主是 {label(employers[0])}，档案上现在的雇主是 {label(e.entity_id)}"
+        else:
+            continue
+        for x in sorted(xs):
+            flagged[(emp_id, x)] = {
+                "employee_id": emp_id, "emp_no": e.emp_no, "name": e.name, "entity_id": x, "entity": label(x),
+                "file_pnr": e.datev_pnr, "current_employer": label(e.entity_id),
+                "month_employers": [label(y) for y in employers], "reason": reason,
+                "confirmed": False, "confirmed_pnr": None, "confirmed_by": None, "confirmed_at": None}
+    if flagged:
+        for c in db.scalars(select(PayrollPnrConfirmation).where(
+                PayrollPnrConfirmation.period == period,
+                PayrollPnrConfirmation.employee_id.in_({k[0] for k in flagged}))).all():
+            f = flagged.get((c.employee_id, c.entity_id))
+            if f is not None:
+                f.update(confirmed=True, confirmed_pnr=c.pnr, confirmed_by=c.confirmed_by,
+                         confirmed_at=c.confirmed_at.isoformat() if c.confirmed_at else None)
+    return flagged
+
+
+def _pnr_unconfirmed(rows: list[dict]) -> list[dict]:
+    return [r["pnr_check"] for r in rows if r.get("pnr_check") and not r["pnr_check"]["confirmed"]]
+
+
+def _refuse_unconfirmed_pnr(period: str, rows: list[dict]) -> None:
+    """0.16: a closed month is not exported again while a PNR to confirm is open in this company's file."""
+    todo = _pnr_unconfirmed(rows)
+    if todo:
+        raise HTTPException(409, {
+            "code": "pnr_confirm_first", "people": todo,
+            "message": (f"{period} 已锁定，重新导出前要先确认 {len(todo)} 人的 DATEV 人员编号（PNR）："
+                        + "；".join(f"{x['name']}（{x['emp_no']}）{x['entity']}：{x['reason']}" for x in todo[:10])
+                        + (" 等" if len(todo) > 10 else "")
+                        + "。请财务在「DATEV / 税务」页逐人确认这家公司这个月用的 PNR（档案上的 PNR 可能是别的公司的），再导出")})
 
 
 def _entity_brief(e) -> dict:
@@ -4072,6 +4257,8 @@ def _datev_check_block(db: Session, s: dict, scope: dict, period: str, start: da
             "warnings": warnings,
             "strict": strict, "payroll_employees": len(rows) + len(missing),
             "missing_pnr": [{"emp_no": m["emp_no"], "name": m["name"]} for m in missing],
+            # 0.16: closed month, a person with another / two employers that month — finance confirms the PNR first
+            "pnr_confirm": [r["pnr_check"] for r in rows + missing if r.get("pnr_check")],
             # one PNR twice in the same Mandant would merge two people's wage data in LODAS
             "duplicate_pnr": sorted(p for p, n in seen.items() if n > 1),
             "settings_missing": settings_missing, "lodas_missing": lodas_missing, "bookings": counts,
@@ -4175,8 +4362,60 @@ def datev_check(period: str = Query(...),
            "unverified_timesheets": _unverified_payroll_count(db, start, end)}
     if entity_id is not None or not multi:  # one company (or none): the same fields as before at the top level
         out.update({k: blocks[0][k] for k in ("payroll_employees", "missing_pnr", "settings_missing", "lodas_missing",
-                                              "bookings", "company_missing")})
+                                              "bookings", "company_missing", "pnr_confirm")})
+    out["pnr_rule"] = PNR_RULE
     return out
+
+
+class PnrConfirmIn(BaseModel):
+    period: str = Field(..., pattern=r"^\d{4}-\d{2}$")
+    employee_id: int
+    entity_id: int
+    pnr: str = Field(..., min_length=1, max_length=10, pattern=r"^[0-9A-Za-z]{1,10}$")
+    note: Optional[str] = Field(None, max_length=500)
+
+
+@router.post("/datev/pnr-confirm")
+def confirm_datev_pnr(body: PnrConfirmIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """0.16 PNR 临时规则：财务确认一个人在一家公司（Mandant）一个已锁定月份用的 DATEV 人员编号，之后才能重新导出这个月的
+    LODAS / CSV。只对就绪检查列出的人（当月雇主不是档案现雇主，或当月有两个雇主）；同一家公司这个月别人已经用的 PNR 不行。
+    可以改（再确认一次），每次留审计。正式的按公司 PNR 在 6.5。"""
+    from backend.models.pay_gate import PayrollPnrConfirmation
+    _need(user, FIN_ROLES)
+    _period(body.period)
+    if not payroll_cycle.is_closed(db, body.period):
+        raise HTTPException(409, f"{body.period} 还没锁定：PNR 确认只用于重新导出已锁定的月份")
+    rows_all, missing_all = _payroll_rows(db, body.period)
+    mine = next((r for r in rows_all + missing_all if r["employee_id"] == body.employee_id
+                 and r["entity_id"] == body.entity_id and r.get("pnr_check")), None)
+    if mine is None:
+        raise HTTPException(404, "这个人这个月在这家公司不需要确认 PNR（就绪检查里没有列出）")
+    pnr = body.pnr.strip()
+    clash = sorted({f"{r['name']}（{r['emp_no']}）" for r in rows_all if r["entity_id"] == body.entity_id
+                    and r["employee_id"] != body.employee_id and str(r["pnr"] or "") == pnr})
+    if clash:
+        raise HTTPException(409, f"PNR {pnr} 在这家公司这个月已经是 {'、'.join(clash)} 的：一个 PNR 在一个账套里只属于一个人")
+    check = mine["pnr_check"]
+    c = db.scalar(select(PayrollPnrConfirmation).where(
+        PayrollPnrConfirmation.period == body.period, PayrollPnrConfirmation.employee_id == body.employee_id,
+        PayrollPnrConfirmation.entity_id == body.entity_id))
+    before = c.pnr if c is not None else None
+    if c is None:
+        c = PayrollPnrConfirmation(period=body.period, employee_id=body.employee_id, entity_id=body.entity_id,
+                                   pnr=pnr, confirmed_by=user.display_name)
+        db.add(c)
+    c.pnr, c.file_pnr, c.reason = pnr, check["file_pnr"], check["reason"][:300]
+    c.note = (body.note or "").strip()[:500] or None
+    c.confirmed_by, c.confirmed_by_user_id, c.confirmed_at = user.display_name, user.id, datetime.utcnow()
+    db.flush()
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="datev_pnr_confirmed",
+                    target_table="payroll_pnr_confirmations", target_id=str(c.id),
+                    detail=(f"{body.period} {check['name']}（{check['emp_no']}）{check['entity']}：PNR {pnr}"
+                            f"（档案上现在 {check['file_pnr'] or '—'}" + (f"，之前确认 {before}" if before else "")
+                            + f"）；{check['reason']}" + (f"；{c.note}" if c.note else ""))[:500]))
+    db.commit()
+    return {**check, "confirmed": True, "confirmed_pnr": c.pnr, "confirmed_by": c.confirmed_by,
+            "confirmed_at": c.confirmed_at.isoformat()}
 
 
 @router.get("/datev/lodas")
@@ -4190,7 +4429,8 @@ def datev_lodas(period: str = Query(...),
     if not (s.get("datev_berater_nr") and s.get("lodas_la_hours")):
         raise HTTPException(400, "请先在系统设置中填写 DATEV Beraternummer 与 LODAS Lohnart（至少工时）")
     _datev_require_mandant(scope)
-    rows, _ = _payroll_rows(db, period, scope)
+    rows, missing = _payroll_rows(db, period, scope)
+    _refuse_unconfirmed_pnr(period, rows + missing)   # 0.16: closed month, PNR of a person with another / two employers
     return _file(lodas_ascii(s, period, rows), _datev_filename("LODAS", scope, f"{period}.txt"), "text/plain; charset=windows-1252")
 
 
@@ -4202,6 +4442,7 @@ def payroll_csv(period: str = Query(...),
     _need(user, PAYROLL_ROLES)
     scope = _datev_scope(db, entity_id)
     rows, missing = _payroll_rows(db, period, scope)
+    _refuse_unconfirmed_pnr(period, rows + missing)   # 0.16: the CSV carries the PNR column too
     buf = io.StringIO()
     buf.write("﻿")
     w = csv.writer(buf, delimiter=";")

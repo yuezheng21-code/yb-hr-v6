@@ -1275,7 +1275,7 @@ def apply_hr_jobs(db: Session, tenant: Tenant, now: Optional[datetime] = None) -
     if not isinstance(jobs, list):
         return {"status": "no_hr_jobs"}
     if (tenant.wms_mode or "") == "stock":  # literal on purpose (0.10): an empty mode keeps taking HR jobs, not tenant_mode()
-        return {"status": "skipped", "reason": "自营库存仓不接 HR 作业"}
+        return {"status": "skipped", "reason": "自营仓不接 HR 作业"}
     if snapshot_status(db, tenant, now)["stale"]:
         return {"status": "stale"}
     existing = {t.external_ref: t for t in db.scalars(select(WorkTask).where(WorkTask.tenant_id == tenant.id,

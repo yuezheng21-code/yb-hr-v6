@@ -152,7 +152,8 @@ class SickLeaveOutsideHrTests(PersonnelBase):
         self.assertIn("AU fehlt", hr_text)   # HR keeps its note
 
     def test_roster_shows_absence_days_outside_hr(self):
-        """hr-people not_done: /roster gives HR the sick days, managers / team leaders the same days as 缺勤."""
+        """R-P2 (replaces the batch-1 rule): /roster gives HR the sick days; managers / team leaders get no sick or
+        absence figure at all (a 缺勤 count of sick days alone is the same health figure under another label)."""
         self.db.add(LeaveRecord(employee_id=self.emp.id, leave_type="krank", start_date=date(2026, 3, 2),
                                 end_date=date(2026, 3, 4), days=3, status="approved"))
         self.db.add(LeaveRecord(employee_id=self.emp.id, leave_type="urlaub", start_date=date(2026, 5, 4),
@@ -162,7 +163,7 @@ class SickLeaveOutsideHrTests(PersonnelBase):
         self.assertEqual(hr_row["sick_days"], 3)
         mgr_row = H.roster(status="active", year=2026, user=self.mgr, db=self.db)[0]
         self.assertNotIn("sick_days", mgr_row)
-        self.assertEqual(mgr_row["absence_days"], 3)
+        self.assertNotIn("absence_days", mgr_row)
         self.assertNotIn("krank", json.dumps(mgr_row, default=str).lower())
 
 
@@ -288,10 +289,12 @@ class ClockFixTests(unittest.TestCase):
         self.assertEqual(r["clock_type"], "out")
         last = self.db.scalars(select(ClockEvent).order_by(ClockEvent.id.desc())).first()
         self.assertEqual((last.clock_type, last.work_date), ("out", date(2026, 11, 2)))
-        # a new clock-in at W1 the day after the placement ended is still refused
-        with self.assertRaises(HTTPException) as ctx:
-            scan(datetime(2026, 11, 3, 14, 0, tzinfo=TZ))
-        self.assertEqual(ctx.exception.status_code, 403)
+        # a new clock-in at W1 the day after the placement ended: since 0.6 / K3 recorded as 待归属, never refused
+        # (before: 403); it is not tied to the ended placement
+        r = scan(datetime(2026, 11, 3, 14, 0, tzinfo=TZ))
+        self.assertEqual((r["clock_type"], r["unassigned_site"]), ("in", True))
+        last = self.db.scalars(select(ClockEvent).order_by(ClockEvent.id.desc())).first()
+        self.assertEqual((last.unassigned_site, last.work_assignment_id, last.site_resolution), (True, None, None))
 
     def test_people3_qr_and_gps_clock_out_after_the_placement_ended(self):
         self.placed_until(date(2026, 11, 2))
@@ -379,7 +382,8 @@ class AuegGradeFloorTests(unittest.TestCase):
         day = date(2026, 11, 3)
         self.assertEqual(minimum_wage_floor(self.db, day, self.people["EG1"].id), 15.50)
         self.assertEqual(minimum_wage_floor(self.db, day, self.people["EG5"].id), 19.00)
-        self.assertEqual(minimum_wage_floor(self.db, day, self.people["P1"].id), 15.33)   # the Lohnuntergrenze only
+        # R-P4 (replaces the batch-1 15.33): a grade without a GVP rule gets the entry grade (the lowest GVP rule)
+        self.assertEqual(minimum_wage_floor(self.db, day, self.people["P1"].id), 15.50)
         self.assertEqual(minimum_wage_floor(self.db, day), 13.90)                         # everyone else: MiLoG
 
     def test_wage_policy_reminder_text_says_every_day_of_the_rental579_employment(self):

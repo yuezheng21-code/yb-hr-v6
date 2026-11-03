@@ -382,9 +382,12 @@ class IngestPackageSopTests(unittest.TestCase):
         self.assertEqual(self.refused(409, wj.start, p1.id, u2, self.db), HELD_REFUSAL)
         self.db.rollback()
         self.assertEqual(self.db.scalar(select(func.count(WorkJobMember.id)).where(WorkJobMember.job_id == p1.id)), 1)
-        # never package work: as before (the site manager assigns anyone at the site, the crew and the worker start)
-        wj.assign(p3.id, wj.AssignIn(employee_ids=[e2.id]), self.mgr, self.db)
-        self.assertEqual(wj.start(p3.id, u2, self.db)["status"], "in_progress")
+        # never package work: as before (the site manager assigns anyone at the site, the crew and the worker start) —
+        # except, since 0.14, a person with an AÜG placement that day (e2 on WP-AU): no job without a package (403)
+        self.assertIn("派遣驻场", self.refused(403, wj.assign, p3.id, wj.AssignIn(employee_ids=[e2.id]), self.mgr, self.db))
+        self.db.rollback()
+        wj.assign(p3.id, wj.AssignIn(employee_ids=[self.e1.id]), self.mgr, self.db)
+        self.assertEqual(wj.start(p3.id, self.u1, self.db)["status"], "in_progress")
         self.assertEqual(wj.crew(p4.id, wj.CrewIn(action="start", employee_ids=[self.e1.id]), self.mgr, self.db)["done"],
                          [{"employee_id": self.e1.id, "name": "Ann"}])
         # 更正 links the package: dispatched like any package job (placement checked)

@@ -118,8 +118,12 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual(self.scan(self.u1)["clock_type"], "out")
         self.e2.primary_warehouse = "W2"
         self.db.commit()
-        with self.assertRaises(HTTPException):
-            self.scan(self.u2)
+        # 0.6 / K3: never refused any more — Ben's clock-out closes his W1 shift (its state is the clock-in's), and a
+        # new clock-in at W1, no longer his site, is recorded as 待归属 (before: 403 for both)
+        r = self.scan(self.u2)
+        self.assertEqual((r["clock_type"], r["unassigned_site"]), ("out", False))
+        r = self.scan(self.u2)
+        self.assertEqual((r["clock_type"], r["unassigned_site"]), ("in", True))
         clock.deactivate_qr_code(1, self.mgr, self.db)
         with self.assertRaises(HTTPException):
             clock.qr_info(self.qr, self.u1, self.db)

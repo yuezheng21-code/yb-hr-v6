@@ -14,6 +14,8 @@ function SettlementTab({ tab, period, token, user, t, showToast }) {
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
+  const [notes, setNotes] = useState([]);   // what the last generate run asks to check (r.notes)
+  useEffect(() => { setNotes([]); }, [tab, period]);
   const lt = useListTools(data, tab === 'supplier' ? { supplier: 'supplier_id' } : { warehouse: 'warehouse_code' }, token);
   const COLS = {
     employee: [
@@ -65,6 +67,9 @@ function SettlementTab({ tab, period, token, user, t, showToast }) {
         : `/api/v1/settlements/${tab}/generate`;
       const r = await api(endpoint, { method: 'POST', body: { period, overwrite: true }, token });
       showToast(`已生成 ${r.generated} 条结算记录`);
+      // e.g. a confirmed settlement from before settlements per employer that has to be corrected first (R-M9)
+      setNotes(r.notes || []);
+      (r.notes || []).forEach(n => showToast(n, 'err'));
       load();
     } catch (e) { showToast(e.message, 'err'); }
     finally { setGenerating(false); }
@@ -164,6 +169,12 @@ function SettlementTab({ tab, period, token, user, t, showToast }) {
           )}
         </div>
       </div>
+      {notes.length > 0 && (
+        <div className="mz-card" style={{ marginBottom: 12, borderLeft: '3px solid var(--og)' }}>
+          <div className="fw6" style={{ marginBottom: 6 }}>这次生成要核对的结算（{notes.length}）</div>
+          {notes.map((n, i) => <div key={i} className="mz-hint" style={{ marginBottom: 4 }}>{n}</div>)}
+        </div>
+      )}
 
       <ListToolbar lt={lt} title={`${{ employee: '员工结算', supplier: '供应商结算', project: '项目结算' }[tab]} ${period}`} columns={COLS} token={token} subtitle={`结算期间 ${period}`} />
       {loading ? <Loading /> : (

@@ -6,8 +6,8 @@ managers → WMS admin; team leaders and workers → WMS worker (PDA, live board
 with an override that names their WMS client code. Others have no WMS access.
 
 People follow the warehouse (docs/HR与WMS仓库打通方案.md 2.3): a worker may enter only the WMS of a warehouse
-they may work at today — home or secondary warehouse, or an active placement there (employee_site_codes,
-the rule clocking, roll call and the WMS roster use); a team leader only at their site_warehouse_codes and only with
+they may work at today — services/sites.sites_on (home or secondary warehouse, or an active placement there; with the
+switch 「只凭驻场进场」 on only the placement, 0.6), the rule clocking, roll call and the WMS roster use; a team leader only at their site_warehouse_codes and only with
 an active employee record (the PDA account is the person's emp_no). A WMS instance without an HR warehouse is open to
 HR admins and explicit per-person overrides only.
 
@@ -98,12 +98,13 @@ def access_for(db: Session, user: User, inst: WmsInstance) -> tuple[Optional[str
 
 
 def _worker_sites_today(db: Session, user: User) -> set[str]:
-    """Where this worker account may work today: employee_site_codes of its active employee record (home + secondary
-    warehouses + an active placement there today). No active employee record → nowhere."""
-    from backend.routers.clock import employee_site_codes
+    """Where this worker account may work today: services/sites.sites_on of its active employee record (0.6 step 3:
+    switch 「只凭驻场进场」 off → home + secondary warehouses + an active placement there today, as before; on → only a
+    placement, or a secondary warehouse at a site without an AÜG package). No active employee record → nowhere."""
     from backend.services.access import business_date
+    from backend.services.sites import sites_on
     employee = db.scalar(select(Employee).where(Employee.user_id == user.id, Employee.status == "active"))
-    return employee_site_codes(db, employee, business_date()) if employee is not None else set()
+    return sites_on(db, employee, business_date()) if employee is not None else set()
 
 
 def _sign(inst: WmsInstance, claims: dict) -> str:

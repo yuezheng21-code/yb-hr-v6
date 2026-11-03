@@ -222,14 +222,61 @@ def _attachment_bytes(db: Session, user: User, ref: str) -> tuple[str, bytes, st
         name = f"{inv.invoice_no or f'Entwurf_{inv.id}'}.pdf"
         return name, data, "application/pdf", {"source": ref, "filename": name}
     if kind == "document":
-        if user.role not in ("admin", "hr"):
-            raise HTTPException(403, "只有人事可以发人事文件")
-        doc = db.get(EmployeeDocument, oid)
-        if doc is None:
-            raise HTTPException(404, "人事文件不存在")
+        doc = _personnel_document(db, user, oid)
         blob = db.get(FileBlob, doc.file_id)
         return blob.filename, blob.data, blob.content_type, {"source": ref, "filename": blob.filename, "file_id": blob.id}
     raise HTTPException(400, f"不支持的附件类型：{kind}")
+
+
+# ── R-P1 / 0.15: personnel documents leave the system by e-mail or letter only through HR ──────────────────────────────
+# A personnel document (attachment 'document:<id>') is sent only by HR (admin / hr), and only inside the account's own
+# scope (the same rule as the personnel file, personnel._scoped_document). A sick note / AU (personnel.is_sick_document:
+# filed with a sick leave, its approval or one of its events) is health data (Art. 9 GDPR): outside HR such a file does
+# not exist — not in the letter list, not as a letter file or proof, whoever registered the letter.
+def _personnel_document(db: Session, user: User, oid: int) -> EmployeeDocument:
+    from backend.routers.personnel import _is_hr, _scoped_document
+
+    if not _is_hr(user):   # no lookup first: the answer says nothing about the document
+        raise HTTPException(403, "只有人事可以寄出或发送人事文件")
+    try:
+        return _scoped_document(db, oid, user)   # 404 outside the account's scope, deleted or missing
+    except HTTPException:
+        raise HTTPException(404, "人事文件不存在")
+
+
+def _sick_file_ids(db: Session, file_ids) -> set[int]:
+    """The FileBlob ids among ``file_ids`` that are the file of a sick-leave document (deleted ones included: the bytes
+    are still a sick note). One query for the documents, one sick_leave_refs call for their employees."""
+    from backend.routers.personnel import sick_leave_refs
+
+    ids = {int(i) for i in file_ids if i}
+    if not ids:
+        return set()
+    docs = db.scalars(select(EmployeeDocument).where(
+        EmployeeDocument.file_id.in_(ids),
+        (EmployeeDocument.approval_id.is_not(None)) | (EmployeeDocument.event_id.is_not(None)))).all()
+    if not docs:
+        return set()
+    event_ids, approval_ids = sick_leave_refs(db, {d.employee_id for d in docs})
+    return {d.file_id for d in docs if d.approval_id in approval_ids or d.event_id in event_ids}
+
+
+def _hidden_letter_ids(db: Session, user: User, letters: list[PostalLetter]) -> set[int]:
+    """Letters an account outside HR may not see: their file or their proof is a sick note."""
+    from backend.routers.personnel import _is_hr
+
+    if _is_hr(user) or not letters:
+        return set()
+    sick = _sick_file_ids(db, [i for l in letters for i in (l.file_id, l.proof_file_id)])
+    return {l.id for l in letters if l.file_id in sick or l.proof_file_id in sick} if sick else set()
+
+
+def _letter_for(db: Session, user: User, lid: int) -> PostalLetter:
+    """The letter, or 404 — also when it carries a sick note and the account is not HR."""
+    letter = db.get(PostalLetter, lid)
+    if letter is None or _hidden_letter_ids(db, user, [letter]):
+        raise HTTPException(404, "信函不存在")
+    return letter
 
 
 # ── send ────────────────────────────────────────────────────────────────────
@@ -326,7 +373,9 @@ def letters(status: Optional[str] = None, limit: int = Query(300, le=1000), user
     stmt = select(PostalLetter)
     if status:
         stmt = stmt.where(PostalLetter.status.in_(status.split(",")))
-    return [M.letter_dict(l) for l in db.scalars(stmt.order_by(PostalLetter.created_at.desc()).limit(limit)).all()]
+    rows = db.scalars(stmt.order_by(PostalLetter.created_at.desc()).limit(limit)).all()
+    hidden = _hidden_letter_ids(db, user, rows)   # R-P1: a letter with a sick note does not exist outside HR
+    return [M.letter_dict(l) for l in rows if l.id not in hidden]
 
 
 @router.post("/letters", status_code=201)
@@ -341,10 +390,15 @@ def create_letter(body: LetterIn, user: User = Depends(get_current_user), db: Se
                 file_id = _owned_file(db, user, int(sid)).id   # same ownership rule as e-mail attachments
             except ValueError:
                 raise HTTPException(400, f"附件引用不对：{body.attachment}")
+            from backend.routers.personnel import _is_hr
+            if not _is_hr(user) and _sick_file_ids(db, [file_id]):
+                raise HTTPException(404, "附件文件不存在")   # R-P1: the file of a sick note, outside HR
         elif kind == "document":
-            doc = db.get(EmployeeDocument, int(sid))
-            if doc is None:
-                raise HTTPException(404, "人事文件不存在")
+            try:
+                oid = int(sid)
+            except ValueError:
+                raise HTTPException(400, f"附件引用不对：{body.attachment}")
+            doc = _personnel_document(db, user, oid)   # R-P1: HR only, inside its scope (as for e-mail)
             file_id = doc.file_id
             if doc.category in ("termination", "contract") or any(doc.title.upper().startswith(c) for c in M.WET_SIGNATURE_CODES):
                 wet = True
@@ -369,9 +423,7 @@ def create_letter(body: LetterIn, user: User = Depends(get_current_user), db: Se
 def dispatch(lid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Hand the letter to its provider (manual: you post it and then record the tracking number)."""
     _can_send(user)
-    letter = db.get(PostalLetter, lid)
-    if letter is None:
-        raise HTTPException(404, "信函不存在")
+    letter = _letter_for(db, user, lid)
     if letter.status != "draft":
         raise HTTPException(400, "只有草稿可以交寄")
     try:
@@ -397,9 +449,16 @@ class TrackIn(BaseModel):
 def track(lid: int, body: TrackIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Record what happened to the letter: tracking number, delivery, the receipt / Rückschein as proof."""
     _can_send(user)
-    letter = db.get(PostalLetter, lid)
-    if letter is None:
-        raise HTTPException(404, "信函不存在")
+    letter = _letter_for(db, user, lid)
+    if body.proof_file_id:
+        # R-P1: the receipt is a file this account uploaded or received (the attachment rule) — a bare FileBlob id
+        # would turn 「看回执」 into a download of any stored file (personnel documents, other departments' mail)
+        if db.get(FileBlob, body.proof_file_id) is None:
+            raise HTTPException(404, "回执文件不存在")
+        _owned_file(db, user, body.proof_file_id)
+        from backend.routers.personnel import _is_hr
+        if not _is_hr(user) and _sick_file_ids(db, [body.proof_file_id]):
+            raise HTTPException(404, "回执文件不存在")
     if body.status:
         if letter.status == "draft" and body.status != "handed_over":
             raise HTTPException(400, "先「交寄」再登记状态")
@@ -413,8 +472,6 @@ def track(lid: int, body: TrackIn, user: User = Depends(get_current_user), db: S
         if v is not None:
             setattr(letter, field, v)
     if body.proof_file_id:
-        if db.get(FileBlob, body.proof_file_id) is None:
-            raise HTTPException(404, "回执文件不存在")
         letter.proof_file_id = body.proof_file_id
     db.commit()
     return M.letter_dict(letter)
@@ -423,9 +480,7 @@ def track(lid: int, body: TrackIn, user: User = Depends(get_current_user), db: S
 @router.get("/letters/{lid}/file")
 def letter_file(lid: int, proof: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _can_send(user)
-    letter = db.get(PostalLetter, lid)
-    if letter is None:
-        raise HTTPException(404, "信函不存在")
+    letter = _letter_for(db, user, lid)   # R-P1: a sick note (as letter file or proof) is 404 outside HR
     blob = db.get(FileBlob, letter.proof_file_id if proof else letter.file_id) if (letter.proof_file_id if proof else letter.file_id) else None
     if blob is None:
         raise HTTPException(404, "没有文件")

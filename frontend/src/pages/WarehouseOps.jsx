@@ -139,7 +139,7 @@ export default function WarehouseOps({ token, user }) {
       onClick: canDelivery ? () => navigate('/delivery-setup#customer-warehouse-links') : undefined },
     { label: '设 WMS 模式', sub: withMode.length ? `${withMode.length} 个仓用 WMS` : '都是「不用 WMS」',
       state: withMode.length ? 'done' : rows.length ? 'cur' : 'todo',
-      help: '在「仓库」页给每个仓选模式：不用 WMS（甲方用自己的系统，我们只派人）、只记作业、作业中枢、自营库存。只有「只记作业」和「作业中枢」会把 HR 建的作业下发成 WMS 任务。',
+      help: '在「仓库」页给每个仓选模式：不用 WMS（甲方用自己的系统，我们只派人）、只记作业、作业中枢、自营仓（暂不开放）。只有「只记作业」和「作业中枢」会把 HR 建的作业下发成 WMS 任务。',
       onClick: canWarehouses ? () => navigate('/warehouses') : undefined },
     { label: '开通', n: waiting.length || undefined, sub: waiting.length ? `${waiting.length} 个仓待开通` : opened.length ? `${opened.length} 个仓已开通` : '还没有',
       state: waiting.length ? 'cur' : opened.length ? 'done' : 'todo',

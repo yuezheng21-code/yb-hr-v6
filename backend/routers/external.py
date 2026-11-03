@@ -172,18 +172,28 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
             workers = r.get("workers") or []
             if not isinstance(workers, list):
                 raise ValueError("workers 应为数组")
-            ids, unknown = [], []
+            ids, unknown, suggested = [], [], {}
             for w in workers:
                 key = (w.get("emp_no") or w.get("operator") or w.get("name")) if isinstance(w, dict) else w
-                emp = matcher.employee(str(key).strip(), str(key).strip()) if key not in (None, "") else None
+                text = str(key).strip() if key not in (None, "") else ""
+                # 0.12: the same matching as /ops/ingest — normalised number, aliases (external account IDs), no name
+                # fallback — on the record's work date (R-P3: an alias of a leaver still stands for the last day)
+                emp = matcher.employee(text, text, fields["work_date"]) if text else None
                 if emp is None:
                     unknown.append(str(key))
+                    # a name only gives candidate suggestions (same name, employed that day, at this site): HR adds the
+                    # person to the container record by hand — nobody is attached automatically, no alias is made
+                    n = len(matcher.name_candidates(text, fields["work_date"], wh)) if text else 0
+                    if n:
+                        suggested[str(key)] = n
                 elif not (_employee_assigned_to_warehouse(emp, wh) or _placed_on(windows, emp.id, fields["work_date"])):
                     raise ValueError(f"员工 {key} 不属于接入源绑定仓库，作业日也没有派驻到这个仓")
                 elif emp.id not in ids:
                     ids.append(emp.id)
             if unknown:
-                warnings.append({"row": idx, "external_id": ext, "unmatched_workers": unknown})
+                warnings.append({"row": idx, "external_id": ext, "unmatched_workers": unknown,
+                                 # how many candidates HR has per unknown worker (no other person's data goes back)
+                                 "candidates": suggested})
             fields["worker_ids"] = json.dumps(ids)
             fields["group_size"] = max(len(ids) + len(unknown), 1)
 

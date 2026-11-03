@@ -98,7 +98,8 @@ def minimum_wage_floor(db, on_date: date, employee_id: Optional[int] = None, *, 
     (is_rental579_employee: employer of the day, whatever the work package of the day is — lent to a Werkvertrag
     package, or no assignment at all), rules marked ``applies_to = "aueg"`` count as well: the AÜG Lohnuntergrenze
     (DE_AUEG_LPUG) for every one of them, a GVP tariff grade (GVP_<grade>) only for the person in that grade
-    (_aueg_rule_applies). So do they on a day the person is on an AÜG placement while the employer is recorded
+    (_aueg_rule_applies), and the lowest GVP grade (the entry grade) for a person whose grade has no GVP rule
+    (_aueg_rates, R-P4). So do they on a day the person is on an AÜG placement while the employer is recorded
     otherwise (legacy data): a floor never drops because a record is incomplete. Everyone else (Yuan Bo / CDW staff
     on Werkvertrag / Dienstvertrag work) gets the general floor (MiLoG).
     An apprentice that day has no hourly floor at all (§ 22 Abs. 3 MiLoG: the BBiG minimum allowance applies
@@ -116,12 +117,49 @@ def minimum_wage_floor(db, on_date: date, employee_id: Optional[int] = None, *, 
     if not rates:  # official rules not seeded yet: the statutory schedule
         rates = [statutory_minimum_wage(on_date)]
     if employee_id is not None and (is_rental579_employee(db, employee_id, on_date) or is_aueg_on(db, employee_id, on_date)):
-        grade_scope = _gvp_grade_scope(db, employee_id)
-        for scope, rate in db.execute(select(MinimumWageRule.scope, MinimumWageRule.hourly_rate).where(
-                MinimumWageRule.applies_to == "aueg", *active)).all():
-            if _aueg_rule_applies(scope, grade_scope):
-                rates.append(rate)
+        rates.extend(_aueg_rates(db, employee_id, active))
     return float(max(rates))
+
+
+def _aueg_rates(db, employee_id: int, active) -> list[float]:
+    """The AÜG-only rates (applies_to = aueg, active on the day) that count for this agency worker: every non-GVP floor
+    (DE_AUEG_LPUG); the GVP grade rule of the person's own grade (GVP_<grade>); and, R-P4, when the person's grade has
+    no active GVP rule (empty, P1…P9, a typo), the lowest active GVP rule — the entry grade. An unclassified worker
+    is never paid below the tariff entry grade (wage_policy.impact lists them as 「职级未对应 GVP 等级」 for HR to classify)."""
+    from backend.models.hr_management import MinimumWageRule
+
+    grade_scope = _gvp_grade_scope(db, employee_id)
+    rates, own, gvp = [], [], []
+    for scope, rate in db.execute(select(MinimumWageRule.scope, MinimumWageRule.hourly_rate).where(
+            MinimumWageRule.applies_to == "aueg", *active)).all():
+        if not _is_gvp_scope(scope):
+            rates.append(rate)
+        elif _aueg_rule_applies(scope, grade_scope):
+            own.append(rate)
+        else:
+            gvp.append(rate)
+    if own:
+        rates.extend(own)
+    elif gvp:
+        rates.append(min(gvp))   # no rule for the person's grade: the entry grade, never the highest
+    return rates
+
+
+def gvp_grade_unmatched(db, on_date: date, employee_id: int) -> bool:
+    """R-P4: an agency worker of the day whose grade has no active GVP_<grade> rule while GVP rules are registered — the
+    floor falls back to the entry grade, so HR should set the person's EG grade (wage_policy.impact lists them)."""
+    from backend.models.hr_management import MinimumWageRule
+
+    if not (is_rental579_employee(db, employee_id, on_date) or is_aueg_on(db, employee_id, on_date)):
+        return False
+    active = (MinimumWageRule.effective_from <= on_date,
+              or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= on_date))
+    scopes = [s for s in db.scalars(select(MinimumWageRule.scope).where(MinimumWageRule.applies_to == "aueg", *active)).all()
+              if _is_gvp_scope(s)]
+    if not scopes:
+        return False
+    grade_scope = _gvp_grade_scope(db, employee_id)
+    return not any(_aueg_rule_applies(s, grade_scope) for s in scopes)
 
 
 GVP_SCOPE_PREFIX = "GVP"
@@ -145,6 +183,10 @@ def _aueg_rule_applies(scope: Optional[str], grade_scope: Optional[str]) -> bool
     if not scope.startswith(GVP_SCOPE_PREFIX):
         return True
     return grade_scope is not None and scope == grade_scope
+
+
+def _is_gvp_scope(scope: Optional[str]) -> bool:
+    return str(scope or "").strip().upper().startswith(GVP_SCOPE_PREFIX)
 
 
 # ── ArbZG ───────────────────────────────────────────────────────────────────

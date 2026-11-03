@@ -31,7 +31,8 @@ _STARTED = False
 # shift objects exist (plan 1.1): an open clock-in (the person's last clock event is a clock-in of the last day or
 # earlier) waits for its clock-out, at most until its start + SHIFT_CLOSE_MAX_HOURS. Then one job ends, in one go: the
 # HR login, every WMS session (revoke_everywhere; synchronously in the hourly job, in the background after the commit
-# when an approval of a past last day ends it at once; a WMS that does not confirm leaves a reminder for HR),
+# when an approval of a past last day ends it at once; a WMS that does not confirm leaves a reminder for HR; a revoke
+# lost in a restart is re-run by the hourly job from its pending marker, R-P5),
 # the badge (code cleared, time of voiding kept), the planned / active placements (end = last day) and the operator
 # aliases (valid until the last day). Known limit until plan 3.9: the WMS gate checks the calendar day, so a WMS task
 # after 00:00 of a night shift on the last day is refused there; the HR clock-out works.
@@ -65,6 +66,39 @@ def termination_due(db, emp, now: Optional[datetime] = None) -> bool:
 
 
 PENDING_REVOKES_KEY = "termination_pending_wms_revokes"   # Session.info: revokes waiting for the caller's commit
+# R-P5: every WMS revoke of an ended employment leaves an AuditLog marker in the same transaction as the HR change
+# (REVOKE_PENDING, target users/<user id>), and a REVOKE_DONE row (target audit_logs/<marker id>) once the revoke ran —
+# in the background thread or synchronously in the hourly job. A marker without its done row older than
+# REVOKE_RETRY_AFTER (the process restarted before the thread finished, the thread failed) is re-run by the hourly job
+# (retry_pending_wms_revokes), until plan 2.8's outbox replaces this.
+REVOKE_PENDING = "termination_wms_revoke_pending"
+REVOKE_DONE = "termination_wms_revoke_done"
+REVOKE_RETRY_AFTER = timedelta(minutes=5)
+REVOKE_RETRY_WINDOW = timedelta(days=30)   # older markers are left alone (their WMS sessions expired long ago)
+
+
+def _revoke_pending_marker(db, user_id: int, emp, actor: str) -> int:
+    """Write the pending marker (not committed: it goes with the caller's commit of the termination) → its id."""
+    from backend.models.audit_log import AuditLog
+
+    marker = AuditLog(username="system", user_display=actor, action=REVOKE_PENDING, target_table="users",
+                      target_id=str(user_id),
+                      detail=json.dumps({"employee_id": emp.id, "name": emp.name, "emp_no": emp.emp_no,
+                                         "leave": emp.leave_date.isoformat() if emp.leave_date else None},
+                                        ensure_ascii=False))
+    db.add(marker)
+    db.flush()
+    return marker.id
+
+
+def _revoke_done(db, marker_id: Optional[int], failed: list[str], note: str = "") -> None:
+    if not marker_id:
+        return
+    from backend.models.audit_log import AuditLog
+
+    db.add(AuditLog(username="system", user_display="离职收回", action=REVOKE_DONE, target_table="audit_logs",
+                    target_id=str(marker_id),
+                    detail=(note + ("WMS 没有确认撤销：" + "、".join(failed) + "（已提醒 HR）" if failed else "WMS 撤销已确认"))[:500]))
 
 
 def _wms_unconfirmed_reminder(db, name: str, emp_no: str, leave, failed: list[str]) -> None:
@@ -78,9 +112,10 @@ def _wms_unconfirmed_reminder(db, name: str, emp_no: str, leave, failed: list[st
                              msg_type="alert", priority="high"))
 
 
-def _revoke_in_background(bind, user_id: int, name: str, emp_no: str, leave) -> None:
+def _revoke_in_background(bind, user_id: int, name: str, emp_no: str, leave, marker_id: Optional[int] = None) -> None:
     """Thread body: revoke at every WMS (each waits at most 10 s), then the reminder for the ones that did not confirm,
-    in a session of its own (the request's session is closed by then)."""
+    and the done row for the pending marker, in a session of its own (the request's session is closed by then). If the
+    thread dies first, the marker stays pending and the hourly job runs the revoke again (R-P5)."""
     from sqlalchemy.orm import sessionmaker
     from backend.services.wms_sso import revoke_everywhere
 
@@ -89,8 +124,9 @@ def _revoke_in_background(bind, user_id: int, name: str, emp_no: str, leave) -> 
         failed = revoke_everywhere(db, user_id, wait=True)
         if failed:
             _wms_unconfirmed_reminder(db, name, emp_no, leave, failed)
-            db.commit()
-    except Exception as exc:  # noqa: BLE001 — never let a background revoke crash anything; the hourly runs stay
+        _revoke_done(db, marker_id, failed)
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 — never let a background revoke crash anything; the hourly job retries
         db.rollback()
         print(f"⚠ background WMS revoke for user {user_id} failed: {type(exc).__name__}: {exc}")
     finally:
@@ -104,8 +140,8 @@ def start_pending_wms_revokes(db) -> list[threading.Thread]:
     pending = db.info.pop(PENDING_REVOKES_KEY, None) or []
     threads = []
     bind = db.get_bind()
-    for user_id, name, emp_no, leave in pending:
-        t = threading.Thread(target=_revoke_in_background, args=(bind, user_id, name, emp_no, leave),
+    for user_id, name, emp_no, leave, marker_id in pending:
+        t = threading.Thread(target=_revoke_in_background, args=(bind, user_id, name, emp_no, leave, marker_id),
                              name=f"yb-termination-revoke-{user_id}", daemon=True)
         t.start()
         threads.append(t)
@@ -161,18 +197,22 @@ def end_employment(db, emp, *, now: Optional[datetime] = None, deactivate_login:
                     detail=f"{emp.emp_no} {emp.name}：最后一天 {leave.isoformat()}，{now.astimezone(BERLIN):%Y-%m-%d %H:%M} 收回："
                            f"HR 登录{'停用' if linked is not None and deactivate_login else ('保留自助' if linked is not None else '无账号')}、"
                            f"工牌{'作废' if badge_voided else '无'}、驻场 {len(placements)} 段结束、别名 {aliases} 个到期、WMS 会话撤销"))
+    # R-P5: the pending marker goes into the same commit as the HR change, so a restart between that commit and the
+    # end of the WMS revoke leaves a marker for the hourly retry instead of nothing
+    marker_id = _revoke_pending_marker(db, linked.id, emp, actor) if linked is not None else None
     if commit:
         db.commit()
     failed: list[str] = []
     if linked is not None and revoke_wms == "after_commit":
-        db.info.setdefault(PENDING_REVOKES_KEY, []).append((linked.id, emp.name, emp.emp_no, leave))
+        db.info.setdefault(PENDING_REVOKES_KEY, []).append((linked.id, emp.name, emp.emp_no, leave, marker_id))
     elif linked is not None:
         from backend.services.wms_sso import revoke_everywhere
         failed = revoke_everywhere(db, linked.id, wait=True)
         if failed:
             _wms_unconfirmed_reminder(db, emp.name, emp.emp_no, leave, failed)
-            if commit:
-                db.commit()
+        _revoke_done(db, marker_id, failed)
+        if commit:
+            db.commit()
     return {"employee_id": emp.id, "placements": placements, "aliases": aliases, "badge_voided": badge_voided,
             "login_deactivated": bool(linked is not None and deactivate_login), "wms_unconfirmed": failed}
 
@@ -218,6 +258,51 @@ def close_leftovers_of_ended_employments(db) -> int:
     if rows:
         db.commit()
     return len(rows)
+
+
+def retry_pending_wms_revokes(db, now: Optional[datetime] = None) -> int:
+    """Hourly job (R-P5): the WMS revoke of an ended employment whose pending marker has no done row after
+    REVOKE_RETRY_AFTER (the background thread was lost in a restart, or failed) runs again here, synchronously; the WMS
+    that do not confirm get the 「WMS 撤销未确认」 reminder, and the marker is closed either way (no reminder every hour).
+    A person active again by now (re-hired) is skipped: their new sessions are not revoked. Returns the markers handled."""
+    from backend.models.audit_log import AuditLog
+    from backend.models.employee import Employee
+    from backend.services.wms_sso import revoke_everywhere
+
+    utc_now = (now.astimezone(timezone.utc).replace(tzinfo=None) if now else datetime.utcnow())
+    markers = db.scalars(select(AuditLog).where(
+        AuditLog.action == REVOKE_PENDING, AuditLog.created_at <= utc_now - REVOKE_RETRY_AFTER,
+        AuditLog.created_at >= utc_now - REVOKE_RETRY_WINDOW).order_by(AuditLog.id)).all()
+    if not markers:
+        return 0
+    done = set(db.scalars(select(AuditLog.target_id).where(
+        AuditLog.action == REVOKE_DONE, AuditLog.target_id.in_([str(m.id) for m in markers]))).all())
+    handled = 0
+    for marker in markers:
+        if str(marker.id) in done:
+            continue
+        try:
+            info = json.loads(marker.detail or "{}")
+        except (TypeError, ValueError):
+            info = {}
+        try:
+            user_id = int(marker.target_id)
+            emp = db.get(Employee, info.get("employee_id")) if info.get("employee_id") else None
+            if emp is not None and emp.status == "active":
+                _revoke_done(db, marker.id, [], "补做跳过：此人已重新在职，")
+            else:
+                failed = revoke_everywhere(db, user_id, wait=True)
+                if failed:
+                    from datetime import date as _date
+                    leave = _date.fromisoformat(info["leave"]) if info.get("leave") else business_date()
+                    _wms_unconfirmed_reminder(db, info.get("name") or "", info.get("emp_no") or "", leave, failed)
+                _revoke_done(db, marker.id, failed, "每小时任务补做：")
+            db.commit()
+            handled += 1
+        except Exception as exc:  # noqa: BLE001 — one marker must not stop the others; the next run retries it
+            db.rollback()
+            print(f"⚠ retry of WMS revoke marker {marker.id} failed: {type(exc).__name__}: {exc}")
+    return handled
 
 
 def apply_due_terminations(db, now: Optional[datetime] = None) -> int:
@@ -279,6 +364,7 @@ def _run_due_jobs(db) -> None:
 
     jobs = (("termination(s)", apply_due_terminations),
             ("ended employment(s): badge / placements / aliases closed", close_leftovers_of_ended_employments),
+            ("WMS revoke(s) of ended employments retried", retry_pending_wms_revokes),
             ("contract pay switch(es)", apply_due_contract_pay),
             ("employer switch(es)", apply_due_employers),
             ("salary change(s)", apply_due_salary_changes),

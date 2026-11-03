@@ -182,6 +182,10 @@ class AuegComplianceRule(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     customer_contract_id: Mapped[int] = mapped_column(Integer, ForeignKey("customer_contracts.id"), nullable=False, index=True)
     max_assignment_months: Mapped[int] = mapped_column(Integer, default=18)
+    # 0.3 / A§3.2：超过 18 个月只能凭甲方行业（Einsatzbranche）的劳资协议或基于它的企业协议放宽（§ 1 Abs. 1b S. 3 ff. AÜG）；
+    # 依据的种类（tarifvertrag / betriebsvereinbarung）和存档的协议文件（file_blobs）。没有文件时上限按 18 算
+    extension_basis: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    extension_document_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("file_blobs.id"), nullable=True)
     equal_pay_months: Mapped[int] = mapped_column(Integer, default=9)
     extended_equal_pay_months: Mapped[Optional[int]] = mapped_column(Integer)
     tariff_reference: Mapped[Optional[str]] = mapped_column(String(160))

@@ -68,7 +68,11 @@ def _migrate_schema() -> None:
             additive = {
                 "users": [("email", "VARCHAR(254)")],
                 "overtime_monthly_rules": [("settlement", "VARCHAR(20) NOT NULL DEFAULT 'points'")],
-                "clock_events": [("clock_method", "VARCHAR(10)"), ("recorded_by", "VARCHAR(100)")],
+                "clock_events": [("clock_method", "VARCHAR(10)"), ("recorded_by", "VARCHAR(100)"),
+                                 # 0.6 / K3 待归属 (models/clock.ClockEvent.unassigned_site)
+                                 ("unassigned_site", "BOOLEAN NOT NULL DEFAULT 0"), ("site_resolution", "VARCHAR(10)"),
+                                 ("site_resolution_note", "VARCHAR(300)"), ("site_resolved_by", "VARCHAR(100)"),
+                                 ("site_resolved_at", "TIMESTAMP")],
                 "work_jobs": [("work_package_id", "INTEGER"), ("package_auto", "BOOLEAN DEFAULT 0"),
                               ("sop_revision_id", "INTEGER"), ("sop_ref", "TEXT"), ("ingest_note", "VARCHAR(500)"),
                               ("held_self_pick", "BOOLEAN")],
@@ -144,6 +148,7 @@ def _migrate_schema() -> None:
                                 {"ingest_note", "self_pick", "status", "work_package_id"} <= existing:
                             _backfill_held_self_pick(conn)
             _add_warehouse_wms_mode(conn)
+            _migrate_operation_emp_no(conn)   # 0.12 emp_no_raw + normalised emp_no (+ 0.14 pay_only), once
         return  # SQLite does not support ALTER COLUMN TYPE; fresh DB is created from models
     with engine.begin() as conn:
         # ── 1. Fix employees.id TEXT → INTEGER (legacy V6 schema) ─────────────
@@ -273,6 +278,15 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "clock_events", "clock_method", "VARCHAR(10)")
         # clock_events.recorded_by — team leader who recorded attendance for the worker
         _add_column_if_missing(conn, "clock_events", "recorded_by", "VARCHAR(100)")
+        # clock_events 待归属 (0.6 / K3): recorded at a site that is not on the person's sites that day, and HR's decision
+        _add_column_if_missing(conn, "clock_events", "unassigned_site", "BOOLEAN NOT NULL DEFAULT FALSE")
+        _add_column_if_missing(conn, "clock_events", "site_resolution", "VARCHAR(10)")
+        _add_column_if_missing(conn, "clock_events", "site_resolution_note", "VARCHAR(300)")
+        _add_column_if_missing(conn, "clock_events", "site_resolved_by", "VARCHAR(100)")
+        _add_column_if_missing(conn, "clock_events", "site_resolved_at", "TIMESTAMP")
+        if conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_name = 'clock_events' "
+                             "AND column_name = 'unassigned_site'")).fetchone():
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_clock_events_unassigned_site ON clock_events (unassigned_site)"))
         # work_jobs.work_package_id — the job's work package (client contract)
         _add_column_if_missing(conn, "work_jobs", "work_package_id", "INTEGER")
         # work_jobs.package_auto — the package was picked at WMS ingest (nullable, default false: see the model)
@@ -380,6 +394,8 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "operation_types", "sla_minutes", "INTEGER")
         # warehouses.wms_mode (none / labour / hub / stock), set once to hub where an active WMS instance exists
         _add_warehouse_wms_mode(conn)
+        # 0.12 operation_logs.emp_no_raw + normalised emp_no (VARCHAR(80)), 0.14 operation_logs.pay_only — once
+        _migrate_operation_emp_no(conn)
         # wms_instances.* — HR 托管 instances (开通 WMS on the warehouse page): the deployment that hosts the tenant, the
         # encrypted ingest key last sent (同步 resends it), the mode sent and the last sync; FK to wms_deployments is
         # left to the model (the table is created by create_all after this)
@@ -406,6 +422,48 @@ def _add_warehouse_wms_mode(conn) -> bool:
                           "(SELECT warehouse_code FROM wms_instances WHERE active = :yes AND warehouse_code IS NOT NULL)"),
                      {"yes": True})
     print("   added column warehouses.wms_mode (warehouses with an active WMS instance → hub)")
+    return True
+
+
+def _migrate_operation_emp_no(conn) -> bool:
+    """0.12 (docs/工号与人员管理底层逻辑.md 2.3). Runs once — only while operation_logs has no emp_no_raw column:
+      1. PostgreSQL: operation_logs.emp_no VARCHAR(20) → VARCHAR(80) (a longer number made the whole insert fail);
+      2. add emp_no_raw VARCHAR(80) and copy every existing emp_no into it unchanged — FIRST, so a re-push of an event
+         booked before the release still finds it (ops_ingest compares emp_no_raw with the number as received);
+      3. then normalise emp_no (services/emp_no.normalize_emp_no: NFKC, no whitespace, dashes → '-', upper case).
+    The same step adds operation_logs.pay_only (0.14, NOT NULL DEFAULT false) and stores the release date as the
+    effective date of the WMS receipt → RECV mapping (ops_receipt_recv_from) when it is not set. SQLite and PostgreSQL.
+    True when it changed something."""
+    import json as _json
+    insp = inspect(conn)
+    tables = set(insp.get_table_names())
+    if "operation_logs" not in tables:
+        return False   # a new database: create_all makes the table with the columns
+    columns = {c["name"]: c for c in insp.get_columns("operation_logs")}
+    pg = conn.dialect.name == "postgresql"
+    changed = False
+    if "pay_only" not in columns:
+        conn.execute(text(f"ALTER TABLE operation_logs ADD COLUMN pay_only BOOLEAN NOT NULL DEFAULT {'FALSE' if pg else '0'}"))
+        changed = True
+    if "emp_no_raw" in columns:
+        return changed
+    if pg and (getattr(columns.get("emp_no", {}).get("type"), "length", None) or 80) < 80:
+        conn.execute(text("ALTER TABLE operation_logs ALTER COLUMN emp_no TYPE VARCHAR(80)"))
+    conn.execute(text("ALTER TABLE operation_logs ADD COLUMN emp_no_raw VARCHAR(80)"))
+    conn.execute(text("UPDATE operation_logs SET emp_no_raw = emp_no WHERE emp_no IS NOT NULL"))   # step 1: raw copy
+    from backend.services.emp_no import normalize_emp_no
+    updates = [{"i": row_id, "n": normalize_emp_no(raw)} for row_id, raw in
+               conn.execute(text("SELECT id, emp_no FROM operation_logs WHERE emp_no IS NOT NULL")).all()
+               if normalize_emp_no(raw) != raw]
+    for start in range(0, len(updates), 500):                                                         # step 2: normalise
+        conn.execute(text("UPDATE operation_logs SET emp_no = :n WHERE id = :i"), updates[start:start + 500])
+    if "system_settings" in tables and conn.execute(text("SELECT 1 FROM system_settings WHERE key = 'ops_receipt_recv_from'")).first() is None:
+        from datetime import datetime as _dt
+        from zoneinfo import ZoneInfo
+        today = _dt.now(ZoneInfo("Europe/Berlin")).date().isoformat()
+        conn.execute(text("INSERT INTO system_settings (key, value, updated_by, updated_at) VALUES "
+                          "('ops_receipt_recv_from', :v, 'system（上线日）', CURRENT_TIMESTAMP)"), {"v": _json.dumps(today)})
+    print(f"   operation_logs: emp_no copied to emp_no_raw, {len(updates)} emp_no normalised (0.12)")
     return True
 
 

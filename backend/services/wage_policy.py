@@ -2,7 +2,8 @@
 
 数据来源：minimum_wage_rules（按生效日期；DE_GENERAL 总是适用，其他「所有人」范围在系统设置 minimum_wage_scopes
 里启用，取最高的那条；「仅派遣」的规则只给 Rental 579 的派遣员工、受雇期间每天适用：派遣工资下限 DE_AUEG_LPUG 每个
-派遣员工都适用，GVP 工资等级 GVP_<等级> 只适用于本人等级相同的人，见 labor_law.minimum_wage_floor）。
+派遣员工都适用，GVP 工资等级 GVP_<等级> 只适用于本人等级相同的人；职级没有对应 GVP 规则的派遣员工按最低的 GVP 等级
+（入门等级）算，并在影响清单里列为「职级未对应 GVP 等级」，见 labor_law.minimum_wage_floor）。
 新政策只需要在「最低工资规则」里登记一条，其余全部自动跟随。
 
 影响（impact）：
@@ -32,7 +33,7 @@ from backend.models.domain import WorkPackage
 from backend.models.warehouse import Warehouse
 from backend.services import settings_store
 from backend.services.cost_calculator import employer_cost_factor
-from backend.services.labor_law import minimum_wage_floor, minimum_wage_scopes
+from backend.services.labor_law import gvp_grade_unmatched, minimum_wage_floor, minimum_wage_scopes
 
 REMIND_DAYS = (90, 60, 30, 14, 7, 1)
 TEMPLATE_CODE = "AENDERUNG_MINDESTLOHN"
@@ -142,11 +143,19 @@ def impact(db: Session, effective: date) -> dict:
     employees = db.scalars(select(Employee).where(Employee.status == "active", Employee.source_type == "own",
                                                   or_(Employee.leave_date.is_(None), Employee.leave_date >= effective))
                            .order_by(Employee.name)).all()
-    hourly, salaried, minijob, piece = [], [], [], []
+    hourly, salaried, minijob, piece, grade_unmatched = [], [], [], [], []
     for e in employees:
         c = _contract(db, e.id)
-        floor = minimum_wage_floor(db, effective, e.id)  # Rental 579: Lohnuntergrenze every day, GVP only the own grade
+        floor = minimum_wage_floor(db, effective, e.id)  # Rental 579: Lohnuntergrenze every day, GVP the own grade
         basis = "GVP/Tarif (AÜ)" if floor > new + 0.001 else "MiLoG"
+        # R-P4: an agency worker whose grade has no GVP_<grade> rule gets the entry grade (lowest GVP rule) as floor —
+        # listed so HR sets the person's EG grade (a higher real grade would otherwise be paid at the entry grade)
+        unmatched = gvp_grade_unmatched(db, effective, e.id)
+        if unmatched:
+            basis = f"{basis} · 职级未对应 GVP 等级"
+            grade_unmatched.append({"employee_id": e.id, "name": e.name, "emp_no": e.emp_no, "grade": e.grade,
+                                    "floor": floor, "label": "职级未对应 GVP 等级",
+                                    "hint": "按 GVP 入门等级算底线；请在员工档案里把职级改成对应的 EG 等级"})
         base = {"employee_id": e.id, "name": e.name, "emp_no": e.emp_no, "contract_no": c.contract_no if c else None, "basis": basis}
         if (e.pay_type or "hourly") == "salary" and e.monthly_salary:
             weekly = float(c.weekly_hours) if c and c.weekly_hours else float(e.weekly_hours or 40)
@@ -200,9 +209,11 @@ def impact(db: Session, effective: date) -> dict:
         "cost_per_hour": cost, "cost_factor": round(factor, 3),
         "target_margin": target, "old_minijob_limit": minijob_limit(old), "new_minijob_limit": minijob_limit(new),
         "hourly": hourly, "salaried": salaried, "minijob": minijob, "piece": piece, "prices": prices, "settings": settings_issues,
+        "grade_unmatched": grade_unmatched,
         "open": {"approvals": sum(1 for h in hourly if not h["approval_id"]),
                  "documents": sum(1 for h in hourly + salaried if not h["document_id"]),
-                 "minijob": len(minijob), "prices": len(prices), "settings": len(settings_issues)},
+                 "minijob": len(minijob), "prices": len(prices), "settings": len(settings_issues),
+                 "grade_unmatched": len(grade_unmatched)},
     }
 
 
@@ -288,11 +299,12 @@ def remind_due(db: Session) -> int:
         body = (f"{ch['effective_from']:%d.%m.%Y} 起：法定最低工资 {_de(ch['old_floor'])} → {_de(ch['new_floor'])} €/小时"
                 f"（Minijob 上限 {ch['old_minijob_limit']} → {ch['new_minijob_limit']} €）；Rental 579 的派遣员工工资底线："
                 f"{rises or '不变'}（受雇期间每天适用，不论当天在 AÜG、承揽还是服务"
-                f"工作包，也包括没有派工的日子；派遣工资下限每个派遣员工都适用，GVP 工资等级只适用于本人的等级）。"
+                f"工作包，也包括没有派工的日子；派遣工资下限每个派遣员工都适用，GVP 工资等级只适用于本人的等级，职级没有对应 GVP 等级的按入门等级）。"
                 f"其他公司（Yuan Bo / CDW）的员工只适用法定最低工资。还没处理的：\n"
                 f"· 需要调薪审批：{o['approvals']} 人\n· 需要书面通知 / 补充协议：{o['documents']} 份\n"
                 f"· Minijob 会超过上限：{o['minijob']} 人\n· 客户价格利润率低于目标：{o['prices']} 个仓库\n"
-                f"· 系统设置：{o['settings']} 项\n请到「人事 › 政策变更」一键准备。")
+                f"· 系统设置：{o['settings']} 项\n· 职级未对应 GVP 等级（按入门等级算，请改成对应的 EG 等级）：{o.get('grade_unmatched', 0)} 人\n"
+                f"请到「人事 › 政策变更」一键准备。")
         for role in ("hr", "fin", "admin"):
             db.add(SystemMessage(sender="system", sender_display="政策变更", recipient_role=role, subject=subject[:200],
                                  body=body, msg_type="notice", priority="high" if milestone <= 30 else "normal"))

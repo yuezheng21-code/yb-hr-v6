@@ -128,7 +128,7 @@ export default function Clock({ token, user }) {
       await loadOwn();
       showToast(result?.missing_clock_out
         ? `已记今天上班。${result.missing_clock_out.work_date} ${result.missing_clock_out.clock_time} 那一班没有下班打卡，已通知现场负责人和你核对更正`
-        : (clockType === 'in' ? '上班打卡成功' : '下班打卡成功'));
+        : (clockType === 'in' ? '上班打卡成功' : '下班打卡成功') + (result?.site_note ? `（${result.site_note}）` : ''));   // 0.6 待归属
     } catch (error) {
       showToast(error.message, 'err');
     } finally {

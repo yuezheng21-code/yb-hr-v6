@@ -11,6 +11,7 @@ import StaffChangeCenter from '../components/StaffChangeCenter.jsx';
 import ExceptionTickets from '../components/ExceptionTickets.jsx';
 import Sop from './Sop.jsx';
 import CameraScanButton from '../components/CameraScanButton.jsx';
+import OpsCandidateQueue, { EmpNoSpellingList } from '../components/OpsCandidateQueue.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => today().slice(0, 8) + '01';
@@ -125,7 +126,7 @@ function LogsTab({ token, types, emps, canWrite, canViewEfficiency }) {
     { from: f.date_from, to: f.date_to });
   useEffect(() => { if (lt.from !== f.date_from || lt.to !== f.date_to) setF(x => ({ ...x, date_from: lt.from, date_to: lt.to })); }, [lt.from, lt.to]); // eslint-disable-line react-hooks/exhaustive-deps
   const COLS = [
-    { label: '日期', value: 'work_date', type: 'date' }, { label: '工号', value: 'emp_no' }, { label: '员工', value: r => r.emp_name || r.operator_ref },
+    { label: '日期', value: 'work_date', type: 'date' }, { label: '工号', value: 'emp_no' }, { label: '员工', value: r => r.emp_name || r.operator_ref || r.emp_no_raw },
     { label: '供应商', value: r => lt.supName(r.supplier_id) || '自有' }, { label: '作业', value: r => r.op_name || r.op_label },
     { label: '数量', value: 'qty', type: 'num', sum: true }, { label: '单位', value: 'unit' }, { label: '工时', value: 'hours', type: 'num', sum: true },
     { label: 'UPH', value: 'uph', type: 'num' }, { label: '效率%', value: 'efficiency', type: 'pct' }, { label: '差错', value: 'error_qty', type: 'num', sum: true },
@@ -218,7 +219,7 @@ function LogsTab({ token, types, emps, canWrite, canViewEfficiency }) {
             <tr key={l.id}>
               <td>{canWrite && l.status !== 'unmatched' && <input type="checkbox" checked={sel.includes(l.id)} onChange={() => toggle(l.id)} />}</td>
               <td className="mn">{l.work_date}</td>
-              <td className="fw6">{l.emp_name || <span style={{ color: 'var(--rd)' }}>{l.operator_ref}</span>}</td>
+              <td className="fw6">{l.emp_name || <span style={{ color: 'var(--rd)' }}>{l.operator_ref || l.emp_no_raw}</span>}</td>
               <td>{l.op_name || <span style={{ color: 'var(--rd)' }}>{l.op_label}</span>}</td>
               <td className="mn">{l.qty} <span className="tm">{l.unit || ''}</span></td>
               <td className="mn">{l.hours ? `${l.hours}h` : '—'}</td>
@@ -503,8 +504,17 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
   const addAlias = async (preset) => {
     const body = preset || aliasForm;
     if (!body.alias || !body.employee_id) { showToast('请填写账号并选择员工', 'err'); return; }
+    const save = (reason) => api('/api/v1/ops/aliases', { method: 'POST', body: { ...body, employee_id: parseInt(body.employee_id), reason }, token });
     try {
-      await api('/api/v1/ops/aliases', { method: 'POST', body: { ...body, employee_id: parseInt(body.employee_id) }, token });
+      try {
+        await save(null);
+      } catch (e) {
+        // 0.12: moving an existing alias to another person needs a reason (409)
+        if (!String(e.message).includes('改绑必须填写理由')) throw e;
+        const reason = window.prompt(`${e.message}\n请填写改绑理由：`);
+        if (!reason || !reason.trim()) return;
+        await save(reason.trim());
+      }
       await api('/api/v1/ops/logs/rematch', { method: 'POST', token });
       setAliasForm({ system: '*', alias: '', employee_id: '' });
       showToast('映射已保存并重新匹配'); load();
@@ -584,17 +594,22 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
         </div>
       )}
 
+      {/* 0.12 待确认的人：姓名只给候选人建议，HR 逐条确认（不建别名） */}
+      {['admin', 'hr'].includes(user?.role) && <OpsCandidateQueue token={token} emps={emps} onChanged={load} />}
+      {['admin', 'hr'].includes(user?.role) && <EmpNoSpellingList token={token} />}
+
       {/* Alias mapping */}
       <div className="cd" style={{ padding: 14 }}>
         <div className="fw6" style={{ marginBottom: 6 }}>全局 WMS 操作员账号 ↔ 员工备用映射</div>
-        <div className="tm" style={{ fontSize: 11, marginBottom: 8 }}>接入源内配置的仓库专属映射优先；此处全局别名作为备用映射。保存后会重新匹配历史未匹配记录。</div>
+        <div className="tm" style={{ fontSize: 11, marginBottom: 8 }}>接入源内配置的仓库专属映射优先；此处全局别名作为备用映射。保存后会重新匹配历史未匹配记录。别名只能是外部账号 ID（WMS 账号、甲方系统登录名），不能是员工姓名；改绑到另一位员工要填理由。</div>
         {unmatched.length > 0 && (
           <div className="alert alert-og" style={{ fontSize: 11, marginBottom: 8 }}>
             <div className="fw6" style={{ marginBottom: 4 }}>待映射账号（{unmatched.length}）</div>
             {unmatched.slice(0, 30).map(u => (
               <div key={`${u.system}:${u.alias}`} style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
                 <span className="mn" style={{ minWidth: 160 }}>{u.alias} <span className="tm">({systems[u.system] || u.system} · {u.records}条)</span></span>
-                {canConfig && <select className="fsl" style={{ width: 200 }} defaultValue=""
+                {canConfig && u.is_name && <span className="tm">是员工姓名，不能建别名：请在上面「待确认的人」逐条确认</span>}
+                {canConfig && !u.is_name && <select className="fsl" style={{ width: 200 }} defaultValue=""
                   onChange={e => e.target.value && addAlias({ system: u.system, alias: u.alias, employee_id: e.target.value })}>
                   <option value="">→ 选择员工</option>
                   {emps.map(e => <option key={e.id} value={e.id}>{e.emp_no} {e.name}</option>)}
@@ -621,7 +636,8 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
           <thead><tr><th>系统</th><th>账号</th><th>员工</th><th></th></tr></thead>
           <tbody>{aliases.map(a => (
             <tr key={a.id}>
-              <td>{a.system === '*' ? '所有系统' : (systems[a.system] || a.system)}</td><td className="mn">{a.alias}</td>
+              <td>{a.system === '*' ? '所有系统' : (systems[a.system] || a.system)}</td>
+              <td className="mn">{a.alias}{a.is_name && <div style={{ fontSize: 10, color: 'var(--rd)' }}>是员工姓名：请核对，同名的人的记录会被挂到这里</div>}</td>
               <td className="fw6">{a.emp_no} {a.emp_name}</td>
               <td>{canConfig && <button className="b bgh xs" onClick={() => delAlias(a.id)}>删除</button>}</td>
             </tr>

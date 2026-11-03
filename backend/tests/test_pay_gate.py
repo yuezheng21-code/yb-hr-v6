@@ -134,8 +134,9 @@ class ClientStateNeverGatesPayTests(PayGateFixture):
         import re
         read = set(re.findall(r"verification_cases(?:_\d+)?\.(\w+)", sql))
         self.assertTrue(read)
+        # employer_user_id: who decided our side (four-eyes and the decider's role, R-M1)
         self.assertLessEqual(read, {"id", "reference_type", "reference_id", "kind", "revision_no", "employer_status",
-                                    "employer_payload", "source_snapshot"})
+                                    "employer_payload", "source_snapshot", "employer_user_id"})
         code = inspect.getsource(pay_gate).split('"""', 2)[2]   # the code below the module docstring
         for field in ("client_status", "client_payload", "client_comment", "VerificationCase.status"):
             self.assertNotIn(field, code)
@@ -273,8 +274,10 @@ class PieceRowTests(PayGateFixture):
 
     def test_container_row_from_an_approved_container_record_needs_no_extra_confirmation(self):
         day = date(2026, 10, 13)
+        # the record's group pay is the row's share (R-M3: the auto path never pays above the share)
         self.db.add(ContainerRecord(cn_no="CN1", container_no="MSKU1234567", work_date=day, warehouse_code="W1",
-                                    approval_status="wh_approved", group_size=1, worker_ids=json.dumps([self.emp.id])))
+                                    approval_status="wh_approved", group_size=1, group_pay=80.0,
+                                    worker_ids=json.dumps([self.emp.id])))
         self.db.commit()
         t = self.ts(day, stype="container", container_no="MSKU1234567")
         self.case(t, "piece", client="pending")

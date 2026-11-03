@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, true
 from sqlalchemy.exc import IntegrityError
@@ -15,7 +15,8 @@ from backend.middleware.auth import get_current_user
 from backend.models.audit_log import AuditLog
 from backend.models.clock import ClockEvent
 from backend.models.container import ContainerRecord
-from backend.models.domain import CustomerWarehouseLink, StaffScopeAssignment, WorkAssignment, WorkPackage
+from backend.models.domain import (CustomerWarehouseLink, IntraGroupLeasingAgreement, IntraGroupLeasingNomination,
+                                   StaffScopeAssignment, WorkAssignment, WorkPackage)
 from backend.models.employee import Employee
 from backend.models.finance import Customer
 from backend.models.operation import OperationLog
@@ -27,6 +28,7 @@ from backend.models.verification import VerificationCase
 from backend.models.warehouse import Warehouse
 from backend.services.hr_readiness import employee_assignment_readiness
 from backend.services.ausbildung import assignment_check
+from backend.services import may_work
 from backend.services.access import (
     business_date,
     effective_warehouse_codes,
@@ -329,6 +331,22 @@ def _apply_assignment(
     # apprentices (BBiG): never on an AÜG work package (422); elsewhere only training-related work (warning)
     warnings = [] if closing_existing or body.status not in {"planned", "active"} else assignment_check(
         db, employee.id, package, body.effective_from, body.effective_until)
+    # 0.3: the hard AÜG / employer rules (services/may_work), for a planned or active placement every day of it. A change
+    # that only shortens it or edits hours / notes adds no day, so it is never refused for a reason it already had
+    # (the existing violations are listed in GET /placement-violations; HR ends or moves them one by one)
+    adds_days = not assignment.id or assignment.status not in {"planned", "active"} or any((
+        assignment.employee_id != body.employee_id, assignment.work_package_id != body.work_package_id,
+        assignment.employer_type != body.employer_type, assignment.supplier_id != body.supplier_id,
+        body.effective_from < assignment.effective_from,
+        assignment.effective_until is not None and (body.effective_until is None or body.effective_until > assignment.effective_until),
+        body.status == "active" and assignment.status != "active",
+    ))
+    if body.status in {"planned", "active"} and not closing_existing and adds_days:
+        blockers = may_work.placement_blockers(db, employee=employee, package=package, start=body.effective_from,
+                                               end=body.effective_until, employer_type=body.employer_type,
+                                               assignment_id=assignment.id or None)
+        if blockers:
+            raise HTTPException(422, may_work.blocker_detail(blockers))
     require_employee_assignment_scope(
         db,
         user,
@@ -390,19 +408,13 @@ def _apply_assignment(
         if referenced:
             raise HTTPException(409, "Employee and work package are locked after operational records reference this assignment")
 
-    active_statuses = {"planned", "active"}
-    if body.status in active_statuses:
-        end_boundary = body.effective_until or date.max
-        overlap_stmt = select(WorkAssignment.id).where(
-            WorkAssignment.employee_id == body.employee_id,
-            WorkAssignment.status.in_(active_statuses),
-            WorkAssignment.effective_from <= end_boundary,
-            or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= body.effective_from),
-        )
-        if assignment.id:
-            overlap_stmt = overlap_stmt.where(WorkAssignment.id != assignment.id)
-        if db.scalar(overlap_stmt.limit(1)):
-            raise HTTPException(409, "This employee already has an overlapping active or planned assignment")
+    if body.status in {"planned", "active"}:
+        # 0.6 step 2 / K2: Werkvertrag / Dienstvertrag placements may overlap (another site or work package the same day);
+        # an AÜG placement overlaps no other placement at the same client and no Werk / Dienst placement at the same site
+        conflicts = may_work.overlap_conflicts(db, employee_id=body.employee_id, package=package, start=body.effective_from,
+                                               end=body.effective_until, exclude_id=assignment.id or None)
+        if conflicts:
+            raise HTTPException(409, may_work.overlap_detail(conflicts))
 
     data = body.model_dump()
     data["warehouse_code"] = package.warehouse_code.upper()
@@ -861,3 +873,243 @@ def update_assignment(
     db.refresh(assignment)
     _revoke_lost_wms_access(db, assignment.employee_id)
     return {"id": assignment.id, "status": assignment.status, "warnings": warnings}
+
+
+# ── 0.3：现有驻场的违规清单（只读）───────────────────────────────────────────────────────────────────────────────
+@router.get("/placement-violations")
+def placement_violations(
+    include_completed: bool = False,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """上线前出的现有驻场违规清单：每段计划中 / 进行中的驻场（include_completed：也列已完成的，交律师）按派遣和雇主硬规则、
+    驻场重叠规则判断，逐行写明原因。只读：现有记录不会被自动修改，HR 逐条处理。"""
+    require_roles(user, {"admin", "hr"})
+    if getattr(user, "bound_supplier_id", None):
+        raise HTTPException(403, "供应商账号不能查看驻场违规清单")
+    return may_work.violation_report(db, include_completed=include_completed,
+                                     warehouse_codes=_visible_warehouse_codes(db, user))
+
+
+# ── 集团内派遣合同（集团内 AÜV）和点名 ──────────────────────────────────────────────────────────────────────────────
+LEASING_READ_ROLES = {"admin", "hr", "operations_director"}
+LEASING_WRITE_ROLES = {"admin", "hr"}
+
+
+class LeasingAgreementIn(BaseModel):
+    lender_entity_id: int = Field(gt=0)
+    borrower_entity_id: int = Field(gt=0)
+    valid_from: date
+    valid_until: Optional[date] = None
+    signed_on: date
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+
+class LeasingAgreementUpdate(BaseModel):
+    valid_until: Optional[date] = None
+    status: Literal["active", "ended", "cancelled"] = "active"
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+
+class LeasingNominationIn(BaseModel):
+    employee_id: int = Field(gt=0)
+    valid_from: date
+    valid_until: Optional[date] = None
+    named_on: date
+    notes: Optional[str] = Field(default=None, max_length=1000)
+
+
+class LeasingNominationUpdate(BaseModel):
+    valid_until: Optional[date] = None
+    status: Literal["active", "cancelled"] = "active"
+
+
+def _leasing_authorize(user: User, *, write: bool = False) -> None:
+    require_roles(user, LEASING_WRITE_ROLES if write else LEASING_READ_ROLES)
+    if getattr(user, "bound_supplier_id", None):
+        raise HTTPException(403, "供应商账号不能查看集团内派遣合同")
+
+
+def _entity_label(db: Session, entity_id: Optional[int]) -> str:
+    from backend.models.group import LegalEntity
+    entity = db.get(LegalEntity, entity_id) if entity_id else None
+    return (entity.short_name or entity.name) if entity else "—"
+
+
+def _leasing_payload(db: Session, agreement: IntraGroupLeasingAgreement) -> dict:
+    nominations = db.execute(
+        select(IntraGroupLeasingNomination, Employee)
+        .join(Employee, Employee.id == IntraGroupLeasingNomination.employee_id)
+        .where(IntraGroupLeasingNomination.agreement_id == agreement.id)
+        .order_by(IntraGroupLeasingNomination.valid_from, IntraGroupLeasingNomination.id)).all()
+    return {
+        "id": agreement.id, "agreement_no": agreement.agreement_no,
+        "lender_entity_id": agreement.lender_entity_id, "lender": _entity_label(db, agreement.lender_entity_id),
+        "borrower_entity_id": agreement.borrower_entity_id, "borrower": _entity_label(db, agreement.borrower_entity_id),
+        "valid_from": agreement.valid_from, "valid_until": agreement.valid_until, "signed_on": agreement.signed_on,
+        "status": agreement.status, "notes": agreement.notes, "has_document": bool(agreement.document_file_id),
+        "nominations": [{
+            "id": n.id, "employee_id": n.employee_id, "emp_no": e.emp_no, "employee_name": e.name,
+            "valid_from": n.valid_from, "valid_until": n.valid_until, "named_on": n.named_on, "status": n.status,
+        } for n, e in nominations],
+    }
+
+
+def _leased_people(db: Session, agreement_id: int) -> set[int]:
+    return set(db.scalars(select(IntraGroupLeasingNomination.employee_id).where(
+        IntraGroupLeasingNomination.agreement_id == agreement_id)).all())
+
+
+def _guard_leasing_change(db: Session, employee_ids: set[int], before: dict[int, dict], message: str) -> None:
+    """After an AÜV or a nomination is ended / shortened (flushed, inside a savepoint): refuse with 409 when a planned or
+    active placement of a leased person would lose its legal basis (0.3, one of the per-day employer rules)."""
+    added = [b for employee_id in sorted(employee_ids) for b in may_work.new_problems(db, employee_id, before.get(employee_id, {}))]
+    if added:
+        raise HTTPException(409, may_work.placements_detail(added, message))
+
+
+@router.get("/intragroup-aueg")
+def list_leasing_agreements(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _leasing_authorize(user)
+    rows = db.scalars(select(IntraGroupLeasingAgreement).order_by(
+        IntraGroupLeasingAgreement.valid_from.desc(), IntraGroupLeasingAgreement.id.desc())).all()
+    return [_leasing_payload(db, row) for row in rows]
+
+
+@router.post("/intragroup-aueg", status_code=201)
+def create_leasing_agreement(body: LeasingAgreementIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """登记一份集团内派遣合同：出借公司必须是派遣公司、在开始那天有有效许可；合同要在第一天之前（最晚当天）用 Textform 签好。"""
+    from backend.models.group import LegalEntity
+    from backend.services.sequence import make_prefix, next_sequence_no
+    _leasing_authorize(user, write=True)
+    lender, borrower = db.get(LegalEntity, body.lender_entity_id), db.get(LegalEntity, body.borrower_entity_id)
+    if lender is None or borrower is None:
+        raise HTTPException(404, "集团公司不存在")
+    if lender.id == borrower.id:
+        raise HTTPException(422, "出借公司和借入公司不能是同一家")
+    if not may_work.is_agency(lender):
+        raise HTTPException(422, f"{_entity_label(db, lender.id)} 不是派遣公司：集团内借人一律由有派遣许可的公司（Rental 579）出借")
+    if not may_work.permit_valid_on(lender, body.valid_from):
+        raise HTTPException(422, f"{_entity_label(db, lender.id)} 在 {body.valid_from:%d.%m.%Y} 没有有效的派遣许可（在「集团 › 公司」登记许可）")
+    if body.valid_until is not None and body.valid_until < body.valid_from:
+        raise HTTPException(422, "结束日期早于开始日期")
+    if body.signed_on > body.valid_from:
+        raise HTTPException(422, "集团内派遣合同要在借出的第一天之前（最晚当天）用 Textform 签好：签署日不能晚于开始日期")
+    row = IntraGroupLeasingAgreement(
+        agreement_no=next_sequence_no(db, IntraGroupLeasingAgreement, IntraGroupLeasingAgreement.agreement_no, make_prefix("AUEV")),
+        lender_entity_id=lender.id, borrower_entity_id=borrower.id, valid_from=body.valid_from, valid_until=body.valid_until,
+        signed_on=body.signed_on, notes=body.notes, status="active", created_by=user.display_name or user.username)
+    db.add(row)
+    _flush(db)
+    db.add(AuditLog(username=user.username or "", user_display=user.display_name, action="staffing.intragroup_aueg.create",
+                    target_table="intragroup_leasing_agreements", target_id=str(row.id),
+                    detail=f"{row.agreement_no}: {_entity_label(db, lender.id)} → {_entity_label(db, borrower.id)}, {body.valid_from}–{body.valid_until or '长期'}"))
+    _commit(db)
+    return _leasing_payload(db, row)
+
+
+@router.put("/intragroup-aueg/{agreement_id}")
+def update_leasing_agreement(agreement_id: int, body: LeasingAgreementUpdate, user: User = Depends(get_current_user),
+                             db: Session = Depends(get_db)):
+    """结束、缩短或作废一份集团内派遣合同。借来的人还有计划中 / 进行中的驻场会因此失去依据 → 409，什么都不改。"""
+    _leasing_authorize(user, write=True)
+    row = db.get(IntraGroupLeasingAgreement, agreement_id)
+    if row is None:
+        raise HTTPException(404, "集团内派遣合同不存在")
+    if body.valid_until is not None and body.valid_until < row.valid_from:
+        raise HTTPException(422, "结束日期早于开始日期")
+    people = _leased_people(db, row.id)
+    before = {employee_id: may_work.employee_problems(db, employee_id) for employee_id in people}
+    with db.begin_nested():
+        row.valid_until, row.status = body.valid_until, body.status
+        if body.notes is not None:
+            row.notes = body.notes
+        db.flush()
+        _guard_leasing_change(db, people, before, "改了这份集团内派遣合同，下面的驻场就没有借人的依据了，请先结束或改派")
+    db.add(AuditLog(username=user.username or "", user_display=user.display_name, action="staffing.intragroup_aueg.update",
+                    target_table="intragroup_leasing_agreements", target_id=str(row.id),
+                    detail=f"status={row.status}; valid_until={row.valid_until}"))
+    _commit(db)
+    return _leasing_payload(db, row)
+
+
+@router.post("/intragroup-aueg/{agreement_id}/document", status_code=201)
+async def upload_leasing_document(agreement_id: int, file: UploadFile = File(...), user: User = Depends(get_current_user),
+                                  db: Session = Depends(get_db)):
+    """集团内派遣合同的 Textform 文件存档。"""
+    from backend.services.file_store import store_upload
+    _leasing_authorize(user, write=True)
+    row = db.get(IntraGroupLeasingAgreement, agreement_id)
+    if row is None:
+        raise HTTPException(404, "集团内派遣合同不存在")
+    blob = await store_upload(db, file, user.display_name or user.username)
+    row.document_file_id = blob.id
+    _commit(db)
+    return _leasing_payload(db, row)
+
+
+@router.get("/intragroup-aueg/{agreement_id}/document")
+def download_leasing_document(agreement_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from backend.models.personnel import FileBlob
+    from backend.services.file_store import file_response
+    _leasing_authorize(user)
+    row = db.get(IntraGroupLeasingAgreement, agreement_id)
+    blob = db.get(FileBlob, row.document_file_id) if row is not None and row.document_file_id else None
+    if blob is None:
+        raise HTTPException(404, "没有存档的合同文件")
+    return file_response(blob)
+
+
+@router.post("/intragroup-aueg/{agreement_id}/nominations", status_code=201)
+def create_leasing_nomination(agreement_id: int, body: LeasingNominationIn, user: User = Depends(get_current_user),
+                              db: Session = Depends(get_db)):
+    """点名：这个人从哪天到哪天按这份集团内派遣合同借出。点名书要在第一天之前（最晚当天）发出，并且晚于合同签署。"""
+    _leasing_authorize(user, write=True)
+    row = db.get(IntraGroupLeasingAgreement, agreement_id)
+    if row is None:
+        raise HTTPException(404, "集团内派遣合同不存在")
+    if row.status != "active":
+        raise HTTPException(422, "这份集团内派遣合同已结束或作废，不能再点名")
+    employee = _employee_in_scope(db, user, body.employee_id)
+    if employee.source_type == "supplier" or employee.supplier_id is not None:
+        raise HTTPException(422, "供应商的人不能按集团内派遣合同借出")
+    if body.valid_until is not None and body.valid_until < body.valid_from:
+        raise HTTPException(422, "结束日期早于开始日期")
+    if body.valid_from < row.valid_from or (row.valid_until is not None and (body.valid_until is None or body.valid_until > row.valid_until)):
+        raise HTTPException(422, f"点名的日期必须在合同期间内（{row.valid_from:%d.%m.%Y} – "
+                                 f"{row.valid_until.strftime('%d.%m.%Y') if row.valid_until else '长期'}）")
+    if body.named_on > body.valid_from:
+        raise HTTPException(422, "点名书要在借出的第一天之前（最晚当天）发出：发出日不能晚于开始日期")
+    if body.named_on < row.signed_on:
+        raise HTTPException(422, f"点名书引用这份已签的集团内派遣合同，不能早于合同签署日 {row.signed_on:%d.%m.%Y}")
+    db.add(IntraGroupLeasingNomination(agreement_id=row.id, employee_id=employee.id, valid_from=body.valid_from,
+                                       valid_until=body.valid_until, named_on=body.named_on, notes=body.notes,
+                                       status="active", created_by=user.display_name or user.username))
+    db.add(AuditLog(username=user.username or "", user_display=user.display_name, action="staffing.intragroup_aueg.nominate",
+                    target_table="intragroup_leasing_agreements", target_id=str(row.id),
+                    detail=f"employee_id={employee.id}; {body.valid_from}–{body.valid_until or '长期'}; 点名书 {body.named_on}"))
+    _commit(db)
+    return _leasing_payload(db, row)
+
+
+@router.put("/intragroup-aueg/nominations/{nomination_id}")
+def update_leasing_nomination(nomination_id: int, body: LeasingNominationUpdate, user: User = Depends(get_current_user),
+                              db: Session = Depends(get_db)):
+    """结束或取消一条点名；这个人还有计划中 / 进行中的驻场会因此失去依据 → 409，什么都不改。"""
+    _leasing_authorize(user, write=True)
+    nomination = db.get(IntraGroupLeasingNomination, nomination_id)
+    if nomination is None:
+        raise HTTPException(404, "点名不存在")
+    _employee_in_scope(db, user, nomination.employee_id)
+    if body.valid_until is not None and body.valid_until < nomination.valid_from:
+        raise HTTPException(422, "结束日期早于开始日期")
+    before = {nomination.employee_id: may_work.employee_problems(db, nomination.employee_id)}
+    with db.begin_nested():
+        nomination.valid_until, nomination.status = body.valid_until, body.status
+        db.flush()
+        _guard_leasing_change(db, {nomination.employee_id}, before, "改了这条点名，下面的驻场就没有借人的依据了，请先结束或改派")
+    db.add(AuditLog(username=user.username or "", user_display=user.display_name, action="staffing.intragroup_aueg.nomination",
+                    target_table="intragroup_leasing_nominations", target_id=str(nomination.id),
+                    detail=f"status={nomination.status}; valid_until={nomination.valid_until}"))
+    _commit(db)
+    return _leasing_payload(db, db.get(IntraGroupLeasingAgreement, nomination.agreement_id))

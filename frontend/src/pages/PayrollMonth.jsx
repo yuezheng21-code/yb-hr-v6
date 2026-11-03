@@ -40,7 +40,7 @@ export default function PayrollMonth({ token, user }) {
       help: '仓库和财务在「工时记录」里审批本月工时。不用等全部到齐：锁定后才确认的工时自动进下个月。', onClick: () => navigate('/timesheets') },
     { label: '截止日确认', sub: ov.quantity_unconfirmed ? `${ov.quantity_unconfirmed} 条计件 / 卸柜行待我方确认` : '没有待确认的数量',
       state: closed ? 'done' : ov.quantity_unconfirmed ? 'cur' : 'done',
-      help: '工资只看工人和我们公司的确认，永远不等甲方。计件 / 卸柜行要有我方数量确认才发：现场负责人在下面「工资闸门」里做现场数量确认；到工资截止日，财务点「截止日确认」——来源完整的照发、标「事后复核」，来源不完整的列出缺什么，不发，也不丢。做完再生成工资条。',
+      help: '工资只看工人和我们公司的确认，永远不等甲方。计件 / 卸柜行要有我方数量确认才发：现场负责人（驻仓经理、组长）做现场数量确认；财务不做现场确认，到工资截止日点「截止日确认」——来源完整的照发、标「事后复核」，来源不完整的（例如数量高于作业记录、金额高于柜记录分摊）列出缺什么，不发，也不丢。做完再生成工资条。',
       onClick: () => setTab('gate') },
     { label: '生成工资条', sub: ov.payslips ? `${ov.payslips} 张` : '还没生成', state: ov.payslips ? 'done' : 'cur',
       help: '点「① 生成 / 重新生成工资条」。开放月可以反复生成，直到锁定。' },
@@ -103,7 +103,7 @@ export default function PayrollMonth({ token, user }) {
         <button className={`tbn ${tab === 'zeitkonto' ? 'on' : ''}`} onClick={() => setTab('zeitkonto')}>Zeitkonto</button>
         <button className={`tbn ${tab === 'models' ? 'on' : ''}`} onClick={() => setTab('models')}>薪资方式</button>
       </div>
-      {tab === 'gate' ? <PayGate token={token} period={period} closed={closed} reload={load} />
+      {tab === 'gate' ? <PayGate token={token} period={period} closed={closed} reload={load} user={user} />
         : tab === 'zeitkonto' ? <Zeitkonto token={token} period={period} closed={closed} /> : <PayModels token={token} />}
     </div>
   );
@@ -111,11 +111,14 @@ export default function PayrollMonth({ token, user }) {
 
 const STYPE = { piece: '计件', container: '卸柜', hourly_kpi: '计时 + KPI', hourly: '计时' };
 const rowLabel = r => `${r.ts_no} ${r.emp_name || ''}（${r.emp_no || '—'}）${r.work_date || ''}`;
+// who may confirm a quantity on site (backend: pay_gate.SITE_QTY_ROLES); finance uses the cutoff confirmation instead
+const SITE_QTY_ROLES = ['admin', 'wh', 'mgr', 'warehouse_manager', 'team_leader', 'regional_manager'];
 
 /** 工资闸门（0.1）：工资 = 工人确认 + 我方确认，永远不等甲方。计件 / 卸柜行的我方数量确认（现场确认、截止日确认、事后复核）、
  * 工人有异议的行（按雇主记录照发）、一次性积压补发（先看清单，再确认补发）。 */
-function PayGate({ token, period, closed, reload }) {
+function PayGate({ token, period, closed, reload, user }) {
   const toast = useToast();
+  const canSite = SITE_QTY_ROLES.includes(user?.role);
   const [g, setG] = useState(null);
   const [sel, setSel] = useState({});
   const [cut, setCut] = useState(null);
@@ -132,7 +135,10 @@ function PayGate({ token, period, closed, reload }) {
 
   const siteConfirm = async () => {
     if (!picked.length) return;
-    const note = window.prompt(`现场数量确认 ${picked.length} 条：按现在的数量和金额记下，之后数量或金额改了要重新确认。自己的行不能自己确认（四眼）。\n备注（可不填，例如「组长点数」）：`, '');
+    const office = user?.role === 'admin';
+    const note = window.prompt(`现场数量确认 ${picked.length} 条：按现在的数量和金额记下，之后数量或金额改了要重新确认。自己的行不能自己确认（四眼）。`
+      + (office ? '\n你不在现场：数量高于作业记录、金额高于柜记录分摊、或不在柜记录名单上的行不能由你确认；你的确认标「事后复核」。' : '')
+      + '\n备注（可不填，例如「组长点数」）：', '');
     if (note === null) return;
     try {
       const r = await post(`${F}/payroll/quantity-confirm`, { timesheet_ids: picked, note: note || null });
@@ -168,7 +174,7 @@ function PayGate({ token, period, closed, reload }) {
     if (!window.confirm(`一次性积压补发进 ${period}？\n${backlog.rows} 条 / ${backlog.employees} 人 / ${eur(backlog.amount)}（税前），其中 ${backlog.outside_window} 条超出 ${backlog.carryover_months} 个月的补发窗口，只这一次放宽（记审计）。\n工资条上写「Nachzahlung MM/JJJJ」；这个月没发出去的会顺延到之后的工资月，直到发掉。\n每个受影响、有账号的工人收到站内消息。积压补发只能做一次，做了不能撤回。`)) return;
     try {
       const r = await post(`${F}/payroll/backlog/release`, { period });
-      toast(`已补发进 ${period}：${r.rows} 条 / ${r.employees} 人 / ${eur(r.amount)}；已通知 ${r.notified} 人${r.not_notified.length ? `，没有账号要另行通知：${r.not_notified.join('、')}` : ''}${r.waiting?.length ? `；${r.waiting.length} 条计件行来源还不完整，确认后补发` : ''}`, 'ok');
+      toast(`已补发进 ${period}：${r.rows} 条 / ${r.employees} 人 / ${eur(r.amount)}；已通知 ${r.notified} 人${r.not_notified.length ? `，没有账号要另行通知：${r.not_notified.join('、')}` : ''}${r.waiting?.length ? `；${r.waiting.length} 条计件行等我方数量确认后补发` : ''}${r.own_waiting?.length ? `（其中 ${r.own_waiting.length} 条是你自己的行，要由另一位财务或现场负责人确认：${r.own_waiting.map(x => x.ts_no).join('、')}）` : ''}`, 'ok');
       loadBacklog(); after();
     } catch (e) {
       toast(e.message, 'err');
@@ -178,6 +184,8 @@ function PayGate({ token, period, closed, reload }) {
 
   if (!g) return <Loading />;
   const pending = g.quantity_pending || [];
+  // select-all takes only rows whose source is complete; an incomplete row is ticked one by one, on purpose
+  const selectable = pending.filter(r => r.complete);
   const done = backlog?.release;
   return (
     <div>
@@ -187,19 +195,20 @@ function PayGate({ token, period, closed, reload }) {
           <b>现场数量确认 / 截止日确认</b>
           <span className="mz-muted">还缺我方数量确认的计件 / 卸柜行（到本月底，含以前月份）：{pending.length} 条，来源完整 {pending.filter(r => r.complete).length} 条</span>
           <span className="mz-grow" />
-          <button className="mz-btn" disabled={busy || closed || !picked.length} onClick={siteConfirm}
-            title="驻仓经理 / 组长（Vorarbeiter）对选中的行确认数量">现场数量确认（{picked.length}）</button>
+          {canSite && <button className="mz-btn" disabled={busy || closed || !picked.length} onClick={siteConfirm}
+            title="驻仓经理 / 组长（Vorarbeiter）对选中的行确认数量">现场数量确认（{picked.length}）</button>}
           <button className="mz-btn mz-btn-p" disabled={busy || closed || !pending.length} onClick={cutoff}
             title="财务在工资截止日：来源完整的照发、标「事后复核」；来源不完整的列出来，不发也不丢">截止日确认</button>
         </div>
+        {!canSite && <div className="mz-muted" style={{ margin: '6px 0' }}>现场数量确认由驻仓经理、组长（Vorarbeiter）做；财务用「截止日确认」，系统会先核对来源（作业记录、柜记录分摊）。</div>}
         {closed && <div className="mz-muted" style={{ margin: '6px 0' }}>本月已锁定：之后的确认在下一个开放的工资月做。</div>}
         {!pending.length ? <div className="mz-empty">没有缺我方数量确认的计件 / 卸柜行</div> : (
           <div className="mz-scroll"><table className="ws-t" style={{ width: '100%' }}>
-            <thead><tr><th><input type="checkbox" checked={pending.length > 0 && pending.every(r => sel[r.id])}
-              onChange={e => setSel(e.target.checked ? Object.fromEntries(pending.map(r => [r.id, true])) : {})} /></th>
+            <thead><tr>{canSite && <th><input type="checkbox" title="全选只选来源完整的行" checked={selectable.length > 0 && selectable.every(r => sel[r.id])}
+              onChange={e => setSel(e.target.checked ? Object.fromEntries(selectable.map(r => [r.id, true])) : {})} /></th>}
               <th>工时号</th><th>员工</th><th>日期</th><th>仓库</th><th>类型</th><th style={{ textAlign: 'right' }}>数量</th><th style={{ textAlign: 'right' }}>金额</th><th>来源</th></tr></thead>
             <tbody>{pending.map(r => <tr key={r.id}>
-              <td><input type="checkbox" checked={!!sel[r.id]} onChange={e => setSel(p => ({ ...p, [r.id]: e.target.checked }))} /></td>
+              {canSite && <td><input type="checkbox" checked={!!sel[r.id]} onChange={e => setSel(p => ({ ...p, [r.id]: e.target.checked }))} /></td>}
               <td>{r.ts_no}</td><td>{r.emp_name} <span className="mz-muted">{r.emp_no}</span></td><td>{r.work_date}</td><td>{r.warehouse_code}</td>
               <td>{STYPE[r.settlement_type] || r.settlement_type}{r.container_no ? ` · ${r.container_no}` : ''}</td>
               <td style={{ textAlign: 'right' }}>{r.settlement_type === 'container' ? '1 柜' : r.pieces}</td><td style={{ textAlign: 'right' }}>{eur(r.amount)}</td>
@@ -264,6 +273,7 @@ function PayGate({ token, period, closed, reload }) {
             <div className="mz-stat"><div className="mz-stat-v">{eur(backlog.amount)}</div><div className="mz-stat-l">税前合计</div></div>
             <div className="mz-stat"><div className="mz-stat-v">{backlog.outside_window}</div><div className="mz-stat-l">超出 {backlog.carryover_months} 个月补发窗口</div></div>
           </div>
+          {backlog.rows_before && <div className="mz-muted" style={{ marginBottom: 6 }}>只含 {backlog.rows_before} 之前的行：还没锁定的工资月里的行是那个月的正常工时，按正常流程发（迟到的作为 Nachberechnung 进下一个开放月），不算积压补发。</div>}
           {backlog.quantity_unconfirmed_complete > 0 && <ul className="pm-checks"><li className="bad">还有 {backlog.quantity_unconfirmed_complete} 条以前月份的计件 / 卸柜行来源完整、只差我方数量确认：先在上面做「截止日确认」，它们就一起补发；然后再补发。</li></ul>}
           {!backlog.groups.length ? <div className="mz-empty">没有需要补发的积压工时</div> : (
             <div className="mz-scroll"><table className="ws-t" style={{ width: '100%' }}>
@@ -276,7 +286,7 @@ function PayGate({ token, period, closed, reload }) {
           )}
           {!!backlog.quantity_unconfirmed?.length && <ul className="pm-checks" style={{ marginTop: 8 }}>
             <li className="info">还缺我方数量确认的旧计件 / 卸柜行 {backlog.quantity_unconfirmed.length} 条（不在这次的金额里）：来源完整的先做截止日确认；来源不完整的跟着补发等着，补齐、确认后在之后的工资里补发，不会作废。
-              {backlog.quantity_unconfirmed.map(r => <div key={r.id}>{rowLabel(r)}：{r.complete ? '来源完整，做截止日确认' : r.gaps.join('；')}</div>)}</li>
+              {backlog.quantity_unconfirmed.map(r => <div key={r.id}>{rowLabel(r)}：{r.own ? '你自己的行：不由你确认（四眼），不挡补发，跟着补发等另一位财务或现场负责人确认' : r.complete ? '来源完整，做截止日确认' : r.gaps.join('；')}</div>)}</li>
           </ul>}
         </>}
       </div>

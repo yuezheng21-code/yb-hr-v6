@@ -86,6 +86,9 @@ class EmployerFixture(unittest.TestCase):
             m.return_value = day
 
     def contract(self, emp, start, rate, employer=None, **kw):
+        # these tests change the employer on purpose: HR confirms it (0.4 employer_change; the 409 without the
+        # confirmation is covered in test_p0_staffing_rules)
+        kw.setdefault("employer_change", True)
         body = PR.ContractIn(contract_type=kw.pop("contract_type", "unbefristet"), start_date=start, hourly_rate=rate,
                              weekly_hours=40, workdays_per_week=5, employer_entity_id=employer, status="active", **kw)
         return PR.create_contract(emp.id, body, self.admin, self.db)

@@ -28,7 +28,8 @@ Content (one warehouse, one business day):
                    record of processing activities (VVT) is updated and the employees are informed, 6.6). Off → the key
                    is absent and the WMS keeps its phase-1 behaviour (accounts made at single sign-on, nobody switched
                    off by a roster). On → who may work at the warehouse today, by the rule of the qualification snapshot
-                   (employee_site_codes: home + secondary warehouses + an active placement covering today), plus the team
+                   (services/sites.sites_on: home + secondary warehouses + an active placement covering today; with the
+                   switch 「只凭驻场进场」 on only the placement — 0.6), plus the team
                    leaders whose site scope includes the warehouse (role supervisor): [{emp_no, display_name, hr_user_id,
                    role}] sorted by emp_no. display_name follows the HR setting wms_roster_name_policy: short (default,
                    「Ahmed K.」) or emp_no. Nothing else about the person.
@@ -449,8 +450,9 @@ def sso_display_name(db: Session, user, employee: Optional[Employee]) -> str:
 
 
 def _roster(db: Session, code: str, emp_nos, policy: str) -> list[dict]:
-    """[{emp_no, display_name, hr_user_id, role}] sorted by emp_no: the people of the qualification snapshot (same rule)
-    as worker, and the team leaders whose site scope includes the warehouse (site_warehouse_codes, the rule of single
+    """[{emp_no, display_name, hr_user_id, role}] sorted by emp_no: the people of the qualification snapshot (same rule:
+    services/sites.sites_on or a placement on the site's packages — who is on the site is decided there, 0.6) as worker,
+    and the team leaders whose site scope includes the warehouse (site_warehouse_codes, the rule of single
     sign-on) as supervisor. hr_user_id only for an active HR account. Only active employee records."""
     from backend.models.user import User
     from backend.services.access import site_warehouse_codes

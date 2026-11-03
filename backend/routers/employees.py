@@ -240,9 +240,13 @@ def list_employees(
         stmt = stmt.where(Employee.source_type == source_type)
     if q:
         q_escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        stmt = stmt.where(
-            Employee.name.ilike(f"%{q_escaped}%") | Employee.emp_no.ilike(f"%{q_escaped}%") | Employee.phone.ilike(f"%{q_escaped}%")
-        )
+        # 0.12: an employee number typed full-width, with spaces or another dash finds the same person (normalize_emp_no)
+        from backend.services.emp_no import normalize_emp_no
+        q_number = (normalize_emp_no(q) or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        found = Employee.name.ilike(f"%{q_escaped}%") | Employee.emp_no.ilike(f"%{q_escaped}%") | Employee.phone.ilike(f"%{q_escaped}%")
+        if q_number:
+            found = found | Employee.emp_no.ilike(f"%{q_number}%")
+        stmt = stmt.where(found)
     emps = db.scalars(stmt.offset(skip).limit(limit)).all()
     result = []
     for emp in emps:
@@ -300,6 +304,45 @@ def current_minimum_wage(on: Optional[date] = Query(None), user: User = Depends(
     from backend.services.labor_law import minimum_wage_floor
     day = on or business_date()
     return {"date": day.isoformat(), "hourly_rate": minimum_wage_floor(db, day)}
+
+
+# ── 0.12 工号写法清单（只读；HR 逐条只改写法、不换号）和 CHECK 约束 ─────────────────────────────────────────────────
+@router.get("/emp-no-spelling")
+def emp_no_spelling_list(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """employees.emp_no values that differ from their normalised form (services/emp_no). Read-only; the CHECK
+    constraint (upper case, no whitespace) is added by an operator once the list is empty — never automatically."""
+    if user.role not in _FULL_EMPLOYEE_ROLES:
+        raise HTTPException(403, "只有人事可以查看工号写法清单")
+    from backend.services import emp_no as E
+    items = E.unnormalized_employee_numbers(db)
+    installed = E.check_constraint_installed(db.connection())
+    return {"count": len(items), "items": items, "check_constraint": {
+        "name": E.CHECK_NAME, "installed": installed, "can_add": not items and not installed,
+        "command": "python -m backend.services.emp_no add-check",
+        "sql": {"postgresql": E.check_constraint_sql("postgresql"), "sqlite": E.check_constraint_sql("sqlite")}}}
+
+
+@router.post("/{emp_id}/emp-no-spelling")
+def fix_emp_no_spelling(emp_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Rewrite one employee's number in its normalised spelling — the same number (yb-2026-012 → YB-2026-012), never
+    another one. Refused when another record already holds that spelling (two records for one number: a merge, not a
+    spelling fix). Audited."""
+    if user.role not in _FULL_EMPLOYEE_ROLES:
+        raise HTTPException(403, "只有人事可以改工号写法")
+    from backend.models.audit_log import AuditLog
+    from backend.services.emp_no import normalize_emp_no
+    emp = require_employee_access(db, emp_id, user, "employees.write")
+    normalized = normalize_emp_no(emp.emp_no) or ""
+    if not normalized or normalized == emp.emp_no:
+        return {"ok": True, "emp_no": emp.emp_no, "changed": False}
+    if db.scalar(select(Employee.id).where(Employee.emp_no == normalized, Employee.id != emp.id)) is not None:
+        raise HTTPException(409, f"另一份档案已经是 {normalized}：这不是只改写法，请人工核对（可能要合并档案）")
+    old = emp.emp_no
+    emp.emp_no, emp.updated_at = normalized, datetime.utcnow()
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="employee.emp_no_spelling",
+                    target_table="employees", target_id=str(emp.id), detail=f"{old!r} → {normalized}（只改写法）"))
+    db.commit()
+    return {"ok": True, "emp_no": normalized, "changed": True, "previous": old}
 
 
 @router.post("", status_code=201)

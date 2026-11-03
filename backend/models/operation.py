@@ -8,7 +8,7 @@
 from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
-from sqlalchemy import String, Integer, Float, Boolean, Text, Date, ForeignKey, UniqueConstraint
+from sqlalchemy import String, Integer, Float, Boolean, Text, Date, ForeignKey, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.database import Base
 
@@ -45,10 +45,18 @@ class OperationLog(Base):
     op_no: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
 
     employee_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True, index=True)
-    emp_no: Mapped[Optional[str]] = mapped_column(String(20))
+    # 0.12 (docs/工号与人员管理底层逻辑.md 2.3): emp_no holds only the normalised number (services/emp_no.normalize_emp_no;
+    # the matched person's number once matched), emp_no_raw the number exactly as received (whitespace around it trimmed),
+    # operator_ref only the operator. Rows booked before 0.12 got their old emp_no copied into emp_no_raw first, then
+    # emp_no normalised (database._migrate_operation_emp_no): duplicate checks of re-pushed old events compare emp_no_raw.
+    emp_no: Mapped[Optional[str]] = mapped_column(String(80))
+    emp_no_raw: Mapped[Optional[str]] = mapped_column(String(80))
     emp_name: Mapped[Optional[str]] = mapped_column(String(100))
     supplier_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)
-    operator_ref: Mapped[Optional[str]] = mapped_column(String(100))  # WMS 原始操作员账号
+    operator_ref: Mapped[Optional[str]] = mapped_column(String(100))  # WMS 原始操作员账号（只放 operator）
+    # 0.14 receipt → RECV: an employee piece row for pay only. It never becomes an invoice-draft line (receiving is billed
+    # through the INB_* billing units of 3.2) and gets no verification cases (ops_ingest.ensure_operation_verification_cases)
+    pay_only: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default=false())
     work_package_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("work_packages.id"), nullable=True, index=True
     )

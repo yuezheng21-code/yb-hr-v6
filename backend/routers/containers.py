@@ -25,6 +25,7 @@ from backend.services.access import effective_warehouse_codes, require_employee_
 
 router = APIRouter(prefix="/api/v1/containers", tags=["containers"])
 _logger = logging.getLogger(__name__)
+SPLIT_METHOD_LABELS = {"equal": "平均", "hours": "按工时", "coefficient": "按系数"}   # 0.14: only equal is split automatically
 
 
 def _enrich(cn: ContainerRecord) -> dict:
@@ -203,6 +204,15 @@ def split_to_timesheets(
         raise HTTPException(400, "Already split")
     if cn.approval_status not in {"wh_approved", "fin_approved"}:
         raise HTTPException(409, "Approve the container record before splitting it into timesheets")
+    method = (cn.split_method or "equal").strip().lower()
+    if method != "equal":
+        # 0.14 (K6, G48): only the equal split exists; a record that says hours / coefficient was silently split equally
+        # before. Splitting by each worker's clocked hours on the crew window comes in 3.5.
+        label = SPLIT_METHOD_LABELS.get(method, method)
+        raise HTTPException(409, f"这条柜记录的拆分方式是「{label}」（{method}），系统现在只能平均拆分，不会再悄悄按平均分。"
+                                 "请二选一：① 在柜记录里把拆分方式改成「平均」（equal），重新审批后再拆分；"
+                                 "② 不用自动拆分，在「工时」里给每个组员手工录这个柜的卸柜工时（结算方式「卸柜」）。"
+                                 "按工时拆分要等计划 3.5（按班次打卡工时拆柜）")
 
     worker_ids = _worker_ids(cn)
 

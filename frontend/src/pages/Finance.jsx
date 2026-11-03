@@ -827,6 +827,7 @@ function Datev({ token, user }) {
   const [ustvaErr, setUstvaErr] = useState('');
   const [reload, setReload] = useState(0);
   const [got, setGot] = useState({});
+  const [pnrIn, setPnrIn] = useState({});   // 0.16: PNR typed per (person, company) of a closed month
   const fin = ['admin', 'fin'].includes(user.role);
   useEffect(() => {
     setCheck(null);
@@ -865,8 +866,23 @@ function Datev({ token, user }) {
     if (!ready) { showToast('请先在上方「公司」下拉框选择公司：每家公司在 DATEV 是单独的 Mandant，要分别导出', 'err'); return; }
     saveFile(path, token, name).then(() => setGot(g => ({ ...g, [key(k)]: true }))).catch(e => showToast(e.message, 'err'));
   };
+  // 0.16 PNR interim rule: closed month, a person whose employer that month is not today's file employer (or who had two):
+  // finance confirms the PNR this company's file uses before the month is exported again (the server refuses until then)
+  const pnrTodo = b => (b.pnr_confirm || []).filter(x => !x.confirmed);
+  const pnrKey = x => `${period}|${x.employee_id}|${x.entity_id}`;
+  const confirmPnr = async x => {
+    const pnr = String(pnrIn[pnrKey(x)] ?? x.confirmed_pnr ?? x.file_pnr ?? '').trim();
+    if (!pnr) { showToast('请填写这家公司这个月用的 DATEV 人员编号（PNR）', 'err'); return; }
+    if (!window.confirm(`确认 ${x.name}（${x.emp_no}）在 ${x.entity} ${period} 的 PNR = ${pnr}？\n${x.reason}。\n档案上现在的 PNR：${x.file_pnr || '—'}。拿不准请先问税务师（这家公司账套里这个人的编号）。确认会记审计。`)) return;
+    try {
+      await api(`${F}/datev/pnr-confirm`, { method: 'POST', token, body: { period, employee_id: x.employee_id, entity_id: x.entity_id, pnr } });
+      showToast(`${x.name}：${x.entity} ${period} 的 PNR 已确认为 ${pnr}`, 'ok');
+      setReload(v => v + 1);
+    } catch (e) { showToast(e.message, 'err'); }
+  };
   // what stops a company's export (with the page where it is fixed) and what is only a hint
   const problems = b => [
+    ...(pnrTodo(b).length ? [[`已锁定月份重新导出：${pnrTodo(b).length} 人的 PNR 要先由财务确认（当月雇主不是档案上现在的雇主，或当月有两个雇主）：${pnrTodo(b).map(x => `${x.name}（${x.emp_no}）`).join('、')}`, null]] : []),
     ...(b.settings_missing.includes('datev_mandant_nr') ? [[b.entity ? `DATEV Mandantennummer 未填写：到「集团 › 公司资料」点「${b.entity.short_name}」的「编辑」填写（找税务师要这家公司的 Mandantennummer）` : 'DATEV Mandantennummer 未填写：到「系统设置 → 财务 / DATEV」填写', b.entity ? '/group' : '/settings']] : []),
     ...(b.settings_missing.includes('datev_berater_nr') ? [['DATEV Beraternummer 未填写：到「系统设置 → 财务 / DATEV」填写（三家公司共用同一个税务师编号）', '/settings']] : []),
     ...(b.company_missing.length ? [[`公司资料缺：${b.company_missing.join('、')}——到${b.entity ? '「集团 › 公司资料」' : '「系统设置 → 公司」'}补全`, b.entity ? '/group' : '/settings']] : []),
@@ -885,7 +901,7 @@ function Datev({ token, user }) {
   const gotPay = got[key('lodas')] || got[key('csv')];
   const steps = [
     ...(choices.length > 1 ? [{ label: '选公司', sub: ent ? `${ent.short_name}${closedTag(ent)} · Mandant ${block.mandant || '—'}` : '还没选', state: ent ? 'done' : 'cur', help: '每家公司在 DATEV 是独立客户（Mandant）。在上方「公司」下拉框选一家，下面的下载只导出这家公司的数据；做完一家再换下一家。标「已停用」的公司本月还有工资或账单，也要单独导出交给税务师。' }] : []),
-    { label: '补资料', sub: block ? (bad.length ? `缺 ${bad.length} 项` : '齐全') : '', state: !block ? 'todo' : bad.length ? 'bad' : 'done', help: '公司资料、Mandantennummer、Beraternummer、LODAS Lohnart 缺了就导不出来：按下面红字点「去填写」。' },
+    { label: '补资料', sub: block ? (bad.length ? `缺 ${bad.length} 项` : '齐全') : '', state: !block ? 'todo' : bad.length ? 'bad' : 'done', help: '公司资料、Mandantennummer、Beraternummer、LODAS Lohnart 缺了就导不出来：按下面红字点「去填写」。重新导出已锁定的月份时，当月雇主不是档案上现在的雇主、或当月有两个雇主的人，要先由财务在公司卡片里确认这家公司用的 PNR（留审计），确认前 LODAS / CSV 导不出来。' },
     ...(multi ? [{ label: '未指定公司的记录', sub: unassigned.length ? `${unassigned.reduce((a, w) => a + w.items.length, 0)} 条` : '没有', state: unassigned.length ? 'jam' : 'done', help: '没有指定公司的员工、账单、凭证、现金账不会进入任何一家公司的导出：按下面黄色框里「怎么改」逐条处理。' }] : []),
     ...(fin ? [{ label: '下载 Buchungsstapel', sub: got[key('stapel')] ? '已下载' : '', state: got[key('stapel')] ? 'done' : ready && !bad.length ? 'cur' : 'todo', help: '会计凭证（账单、供应商结算、费用凭证、现金账）；文件头里写的是这家公司的 Mandantennummer。' }] : []),
     { label: '下载 LODAS / CSV', sub: gotPay ? '已下载' : '', state: gotPay ? 'done' : ready && !bad.length ? 'cur' : 'todo', help: '工资录入数据：只含雇主是这家公司的员工。税务师用 LODAS ASCII 导入，或按通用 CSV 录入。' },
@@ -922,7 +938,24 @@ function Datev({ token, user }) {
                   {p.length ? <span className="mj-tag bad">缺资料，不能导出</span> : h.length ? <span className="mj-tag warn">可以导出，有提示</span> : <span className="mj-tag ok">可以导出</span>}
                 </div>
                 <div className="mz-muted" style={{ margin: '4px 0 8px' }}>员工 {b.payroll_employees} 人{fin ? ` · 账单 ${b.bookings.invoices} 张 · 供应商结算 ${b.bookings.supplier_settlements} 笔 · 费用凭证 ${b.bookings.finance_documents} 份 · 现金账 ${b.bookings.cash_entries || 0} 笔` : ''}</div>
-                {p.map(([text, to]) => <div key={text} className="mz-hint" style={{ color: 'var(--bad)' }}>{text} <button className="mz-btn mz-btn-s" onClick={() => navigate(to)}>去填写</button></div>)}
+                {p.map(([text, to]) => <div key={text} className="mz-hint" style={{ color: 'var(--bad)' }}>{text} {to && <button className="mz-btn mz-btn-s" onClick={() => navigate(to)}>去填写</button>}</div>)}
+                {(b.pnr_confirm || []).length > 0 && (
+                  <div style={{ margin: '6px 0', padding: 8, borderRadius: 8, background: 'var(--bg3)' }}>
+                    <div className="mz-hint" style={{ marginBottom: 6 }}>{check?.pnr_rule}</div>
+                    {b.pnr_confirm.map(x => (
+                      <div key={pnrKey(x)} className="mz-actions" style={{ marginBottom: 6, alignItems: 'center' }}>
+                        <span><b>{x.name}</b> <span className="mz-muted">{x.emp_no}</span> · {x.reason} · 档案 PNR {x.file_pnr || '—'}</span>
+                        {x.confirmed ? <span className="mj-tag ok">已确认 PNR {x.confirmed_pnr}（{x.confirmed_by}）</span> : <span className="mj-tag bad">待确认</span>}
+                        {fin && <>
+                          <input className="mz-input" style={{ width: 110 }} placeholder="PNR" value={pnrIn[pnrKey(x)] ?? x.confirmed_pnr ?? x.file_pnr ?? ''}
+                            onChange={e => setPnrIn(v => ({ ...v, [pnrKey(x)]: e.target.value }))} />
+                          <button className="mz-btn mz-btn-s" onClick={() => confirmPnr(x)}>{x.confirmed ? '重新确认' : '确认 PNR'}</button>
+                        </>}
+                      </div>
+                    ))}
+                    {!fin && pnrTodo(b).length > 0 && <div className="mz-hint">PNR 由财务确认。</div>}
+                  </div>
+                )}
                 {b.entity && b.entity.status !== 'active' && <div className="mz-hint" style={{ color: 'var(--og)' }}>这家公司已停用，但本月还有它的工资或账单：请单独导出（用它自己的 Mandantennummer）交给税务师，不要并到别的公司。</div>}
                 {h.map(t => <div key={t} className="mz-hint">{t}</div>)}
                 {choices.length > 1 && b.entity && !sel && <button className="mz-btn mz-btn-s" style={{ marginTop: 8 }} onClick={() => setEntityId(String(b.entity.id))}>选这家公司导出</button>}

@@ -20,12 +20,13 @@ import io
 import json
 import re
 from datetime import date, datetime, timedelta
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.orm import Session
 from backend.models.employee import Employee
 from backend.models.operation import OperationLog, OperationType, OperatorAlias
 from backend.models.verification import VerificationCase
+from backend.services.emp_no import MAX_LENGTH as EMP_NO_MAX_LENGTH, emp_no_problem, normalize_emp_no, normalize_name
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.settlement_calc import compute_hours
 
@@ -272,7 +273,7 @@ def normalize_operator_mapping(mapping: Optional[dict[str, Any]]) -> dict[str, s
     normalized: dict[str, str] = {}
     for raw_alias, raw_emp_no in mapping.items():
         alias = str(raw_alias or "").strip().casefold()
-        emp_no = str(raw_emp_no or "").strip()
+        emp_no = normalize_emp_no(raw_emp_no) or ""   # 0.12: the value is an employee number, normalised like every input
         if not alias or not emp_no:
             raise ValueError("operator_mapping keys and employee numbers cannot be empty")
         if alias in normalized and normalized[alias] != emp_no:
@@ -304,12 +305,60 @@ def work_ref_key(rec: dict, source: str, header_map: dict[str, str]) -> Optional
     ret:… with an op ret_<step>) counts — a client system sending its order number as work_ref keeps every event (two
     events of one person on one order are two records; the value is kept as reference number) — and the person is part
     of it: one completion step of one person is recorded once; two people on the same reference are two records."""
-    if source != "api" or header_map.get("work_ref") != "work_ref" or not rec.get("work_ref"):
+    if not _is_work_ref_event(rec, source, header_map):
         return None
-    if not is_wms_work_ref(rec["work_ref"], rec.get("op")):
+    # 0.12 (B 2.3 rule 2): the normalised employee number (yb-2026-012, YB-2026-012 and the full-width spelling are one
+    # key), or op:{operator} as received when there is no number. Never the employee_id: a record matched later (after
+    # an alias was added) would change its key.
+    number = normalize_emp_no(rec.get("emp_no"))
+    if number:
+        return f"work:{rec['work_ref']}:{number}"
+    return f"work:{rec['work_ref']}:op:{rec['operator']}" if rec.get("operator") else None
+
+
+def _is_work_ref_event(rec: dict, source: str, header_map: dict[str, str]) -> bool:
+    return (source == "api" and header_map.get("work_ref") == "work_ref" and bool(rec.get("work_ref"))
+            and is_wms_work_ref(rec["work_ref"], rec.get("op")))
+
+
+def received_work_ref_key(rec: dict, source: str, header_map: dict[str, str]) -> Optional[str]:
+    """The key the code before 0.12 stored for the same event: work:{work_ref}:{emp_no or operator} with the string as
+    received (only trimmed). Kept as a duplicate check for good (B 2.3 rule 3): an event booked before the release,
+    re-pushed as it is, is a duplicate — also one whose emp_no was lower case and has been normalised since."""
+    if not _is_work_ref_event(rec, source, header_map):
         return None
     person = rec.get("emp_no") or rec.get("operator")
     return f"work:{rec['work_ref']}:{person}" if person else None
+
+
+# B 2.3 rule 3, third spelling: the keys built with the person's other numbers (a number retired by a merge,
+# employee_number_aliases of plan item 6.8). The table does not exist yet: 6.8 appends a lookup here
+# ``lookup(db, normalised number) -> iterable of the same person's other numbers`` and its acceptance test covers it.
+OTHER_NUMBER_LOOKUPS: list[Callable[[Session, str], Iterable[str]]] = []
+
+
+def other_numbers(db: Session, number: Optional[str]) -> set[str]:
+    """The same person's other employee numbers (normalised), from the lookups 6.8 registers; empty until then."""
+    if not number:
+        return set()
+    out: set[str] = set()
+    for lookup in OTHER_NUMBER_LOOKUPS:
+        out.update(n for n in (normalize_emp_no(x) for x in (lookup(db, number) or ())) if n)
+    out.discard(number)
+    return out
+
+
+def duplicate_keys(db: Session, rec: dict, source: str, header_map: dict[str, str], namespace: str) -> list[str]:
+    """Every stored external_ref that means "this event is booked already", besides the new key itself: the key with the
+    string as received (before 0.12) and the keys with the person's other numbers (6.8 hook). Permanent, not a
+    transition rule."""
+    keys: list[str] = []
+    received = received_work_ref_key(rec, source, header_map)
+    if received:
+        keys.append(received)
+    if _is_work_ref_event(rec, source, header_map):
+        keys.extend(f"work:{rec['work_ref']}:{n}" for n in sorted(other_numbers(db, normalize_emp_no(rec.get("emp_no")))))
+    return [k for k in (build_external_reference(namespace, key) for key in keys) if k]
 
 
 def build_external_reference(namespace: str, external_ref: Any, *, max_length: int = 120) -> Optional[str]:
@@ -358,6 +407,54 @@ WMS_ACTION_CODES: dict[str, str] = {
 WMS_NOT_WORK_ACTIONS: dict[str, str] = {
     "destroy": "WMS 库存报废出库是库存动作，不计件；退货件销毁按 ret_destroy（DESTROY）计",
 }
+# Actions of our WMS that map to a code only for records dated on or after an effective date (C§3.5: a mapping changes
+# what already-priced packages see, so it switches by date; records before it stay as they were, nothing is
+# back-filled). 0.14: receipt → RECV, from SystemSetting RECEIPT_RECV_FROM_KEY (default: the release date, written by
+# database._migrate_operation_emp_no on the first start, else on first use). These RECV rows are employee piece rows
+# for pay only (OperationLog.pay_only): never an invoice-draft line, no verification cases — receiving is billed
+# through the INB_* billing units of 3.2. The other actions of C§3.5 (ship, count_adjust, task_*, new ones) stay in 3.3.
+RECEIPT_RECV_FROM_KEY = "ops_receipt_recv_from"
+DATED_WMS_ACTION_CODES: dict[str, tuple[str, str]] = {"receipt": ("RECV", RECEIPT_RECV_FROM_KEY)}
+PAY_ONLY_WMS_ACTIONS = frozenset({"receipt"})
+
+
+def dated_action_from(db: Session, key: str, *, create: bool = True) -> date:
+    """The effective date stored under ``key`` (JSON "YYYY-MM-DD"). Nothing stored: today (Europe/Berlin), written once
+    (the release date) unless ``create`` is False."""
+    from backend.models.system_setting import SystemSetting
+    from backend.services.access import business_date
+    row = db.get(SystemSetting, key)
+    if row is not None:
+        try:
+            return date.fromisoformat(str(json.loads(row.value)))
+        except (TypeError, ValueError):
+            pass
+    day = business_date()
+    if create and row is None:
+        from sqlalchemy.exc import IntegrityError
+        try:
+            with db.begin_nested():
+                db.add(SystemSetting(key=key, value=json.dumps(day.isoformat()), updated_by="system（上线日）"))
+                db.flush()
+        except IntegrityError:   # another request wrote it first: take that one
+            stored = db.get(SystemSetting, key)
+            if stored is not None:
+                return dated_action_from(db, key, create=False)
+    return day
+
+
+def receipt_recv_from(db: Session, *, create: bool = True) -> date:
+    """From which work date a WMS receipt becomes a RECV piece row for pay (0.14)."""
+    return dated_action_from(db, RECEIPT_RECV_FROM_KEY, create=create)
+
+
+def billable_operation_condition():
+    """SQL condition for the invoice draft's operation rows: leaves out the pay-only rows (0.14 receipt → RECV). The
+    invoice draft (routers/finance.build_invoice_lines) should add it to its OperationLog query; until then these rows
+    have no verification case, so the billing gate never lets them in either."""
+    return OperationLog.pay_only.is_not(True)
+
+
 # namespaces of our WMS's work events: a guess by keyword would put them on the wrong code (vas_relabel → LABEL through
 # 'label' was the reason for the map), so an unmapped one stays unmatched for a person to look at
 WMS_EVENT_PREFIXES = ("ret_", "vas_")
@@ -447,6 +544,34 @@ def returns_seed_ids(db: Session) -> set[int]:
     return derive_returns_seed_ids(db)
 
 
+def _employed_on(emp: Employee, day: date) -> bool:
+    """作业日有用工关系 for a candidate suggestion: the employment covers the day (join date on or before it, no leave
+    date before it); a record without a leave date must be active (an inactive one without a date is not suggested)."""
+    if emp.join_date is not None and emp.join_date > day:
+        return False
+    if emp.leave_date is not None:
+        return emp.leave_date >= day
+    return (emp.status or "") == "active"
+
+
+def _at_site(db: Session, emp: Employee, day: date, code: str) -> bool:
+    """当天在这个现场: home or secondary warehouse, or a placement at the site covering the day (the same people the
+    ingest admits, operations._placement_windows; a cancelled placement never counts)."""
+    if (emp.primary_warehouse or "").strip().upper() == code:
+        return True
+    try:
+        secondary = json.loads(emp.secondary_warehouses or "[]")
+    except (TypeError, ValueError):
+        secondary = []
+    if isinstance(secondary, list) and code in {str(c).strip().upper() for c in secondary if c}:
+        return True
+    from backend.models.domain import WorkAssignment
+    return db.scalar(select(WorkAssignment.id).where(
+        WorkAssignment.employee_id == emp.id, func.upper(WorkAssignment.warehouse_code) == code,
+        WorkAssignment.status.in_(("planned", "active", "completed")), WorkAssignment.effective_from <= day,
+        or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= day)).limit(1)) is not None
+
+
 class Matcher:
     """Per-batch cache for employee / operation-type resolution.
 
@@ -481,25 +606,62 @@ class Matcher:
         self._earlier_types = [t for t in self.op_types if t.id not in new]
         self._returns_types = [t for t in self.op_types if t.id in new]
         self._wms_sources: dict[int, bool] = {}
+        self._spellings: Optional[dict[str, list[int]]] = None      # normalised number → ids of non-normalised numbers
+        self._names: Optional[dict[str, list[int]]] = None          # normalised name → employee ids
+        self._candidates: dict[tuple, list[Employee]] = {}
+        self._dated_from: dict[str, date] = {}
+
+    def _by_number(self, number: Optional[str], raw: Optional[str] = None) -> Optional[Employee]:
+        """The employee with this (normalised) number: the number exactly as received first (an old record of a
+        non-normalised number), then the normalised number, then a unique employee whose stored number normalises to it
+        (employees.emp_no not cleaned up yet — the spelling list of services/emp_no)."""
+        if not number:
+            return None
+        db = self.db
+        if raw and raw != number:
+            emp = db.scalar(select(Employee).where(Employee.emp_no == raw))
+            if emp is not None:
+                return emp
+        emp = db.scalar(select(Employee).where(Employee.emp_no == number))
+        if emp is not None:
+            return emp
+        if self._spellings is None:
+            self._spellings = {}
+            for emp_id, stored in db.execute(select(Employee.id, Employee.emp_no)).all():
+                normalized = normalize_emp_no(stored)
+                if normalized and normalized != stored:
+                    self._spellings.setdefault(normalized, []).append(emp_id)
+        ids = self._spellings.get(number, [])
+        return db.get(Employee, ids[0]) if len(ids) == 1 else None
 
     def employee(self, emp_no: Optional[str], operator: Optional[str], work_date: Optional[date] = None) -> Optional[Employee]:
         """work_date: the day of the event (default today, Europe/Berlin). An operator alias stands for its person only up
         to its valid_until (set to the last day when the employment ends, 实施总计划 0.5 / 0.12): for a later event the
-        alias is not used, and the name / emp_no fallbacks do not hand the event to that same leaver either — the
-        record stays 「员工未识别」 for a person to resolve."""
+        alias is not used, and the emp_no fallback does not hand the event to that same leaver either — the record stays
+        「员工未识别」 for a person to resolve.
+
+        0.12 (B 2.8): the number is normalised (normalize_emp_no) before it is looked up; a new-format number with a wrong
+        check digit is nobody's (emp_no_problem). Then the source's operator mapping and operator aliases (external
+        account IDs only), then an operator that is itself an employee number. There is no name fallback any more: a name
+        only gives HR candidate suggestions (name_candidates), HR attaches the one record."""
         from backend.services.access import business_date
         day = work_date or business_date()
-        key = (emp_no, operator, day)
+        raw = str(emp_no).strip() if emp_no not in (None, "") else None
+        number = normalize_emp_no(raw)
+        key = (raw, operator, day)
         if key in self._emp_cache:
             return self._emp_cache[key]
         db, emp = self.db, None
         mapped_emp_no = self.operator_mapping.get(str(operator or "").strip().casefold())
         if mapped_emp_no is not None:
-            emp = db.scalar(select(Employee).where(Employee.emp_no == mapped_emp_no))
+            emp = self._by_number(mapped_emp_no)
             self._emp_cache[key] = emp
             return emp
-        if emp_no:
-            emp = db.scalar(select(Employee).where(Employee.emp_no == emp_no))
+        if number and emp_no_problem(number):
+            self._emp_cache[key] = None
+            return None
+        if number:
+            emp = self._by_number(number, raw)
         if emp is None and operator:
             aliases = db.scalars(select(OperatorAlias).where(
                 OperatorAlias.alias == operator, OperatorAlias.system.in_([self.system, "*"])
@@ -509,13 +671,53 @@ class Matcher:
             if alias:
                 emp = db.get(Employee, alias.employee_id)
             if emp is None:
-                emp = db.scalar(select(Employee).where(Employee.emp_no == operator))
-            if emp is None:
-                emp = db.scalar(select(Employee).where(func.lower(Employee.name) == operator.lower()))
+                op_number = normalize_emp_no(operator)
+                if op_number and not emp_no_problem(op_number):
+                    emp = self._by_number(op_number, str(operator).strip())
             if emp is not None and alias is None and emp.id in ended:
                 emp = None
         self._emp_cache[key] = emp
         return emp
+
+    def person_issue(self, emp_no: Optional[str], operator: Optional[str], work_date: Optional[date] = None,
+                     warehouse_code: Optional[str] = None) -> str:
+        """Why employee() found nobody, in Chinese, for match_issue: a wrong check digit, or 员工未识别 with the number of
+        candidate suggestions HR can confirm."""
+        number = normalize_emp_no(emp_no)
+        problem = emp_no_problem(number) if number else None
+        label = operator or emp_no or "-"
+        if problem:
+            return f"{problem}: {emp_no}"
+        n = len(self.name_candidates(operator, work_date, warehouse_code)) if operator else 0
+        hint = f"（{n} 个同名候选人，请 HR 在「作业记录 › 系统对接 › 待确认的人」确认）" if n else ""
+        return f"员工未识别: {label}{hint}"
+
+    def name_candidates(self, name: Optional[str], work_date: Optional[date],
+                        warehouse_code: Optional[str] = None) -> list[Employee]:
+        """Candidate suggestions for a record that names a person (B 2.8 rule 3): same normalised name, employed on the
+        work date (join date on or before it, no leave date before it), and at the record's site that day (home or
+        secondary warehouse, or a placement there covering the day — the people the ingest admits). Only a suggestion:
+        nothing is matched by it; HR confirms the one record (operations.assign_log_employee) and no alias is made."""
+        key_name = normalize_name(name)
+        if not key_name:
+            return []
+        from backend.services.access import business_date
+        day = work_date or business_date()
+        code = (warehouse_code or "").strip().upper() or None
+        cache_key = (key_name, day, code)
+        if cache_key in self._candidates:
+            return self._candidates[cache_key]
+        if self._names is None:
+            self._names = {}
+            for emp_id, emp_name in self.db.execute(select(Employee.id, Employee.name)).all():
+                self._names.setdefault(normalize_name(emp_name), []).append(emp_id)
+        out = []
+        for emp_id in self._names.get(key_name, []):
+            emp = self.db.get(Employee, emp_id)
+            if emp is not None and _employed_on(emp, day) and (code is None or _at_site(self.db, emp, day, code)):
+                out.append(emp)
+        self._candidates[cache_key] = out
+        return out
 
     def is_wms_source(self, ingest_source_id: Optional[int] = None) -> bool:
         """Do these records come from our WMS: system 'wms', or the ingest source a paired WmsInstance pushes with."""
@@ -569,10 +771,28 @@ class Matcher:
         tiers = self._tiers(self._earlier_types, client)
         return self._exact(s, tiers) or self._keyword(s, tiers, longest=False)
 
+    def dated_code(self, s: str, work_date: Optional[date]) -> Optional[str]:
+        """The code of a dated WMS action (DATED_WMS_ACTION_CODES) for a record of ``work_date``, or None — also without
+        a work date, and for a record dated before the action's effective date (it stays as it was)."""
+        entry = DATED_WMS_ACTION_CODES.get(s)
+        if entry is None or work_date is None:
+            return None
+        code, key = entry
+        if key not in self._dated_from:
+            self._dated_from[key] = dated_action_from(self.db, key)
+        return code if work_date >= self._dated_from[key] else None
+
+    def pay_only_action(self, op: Optional[str], ingest_source_id: Optional[int], work_date: Optional[date]) -> bool:
+        """Is this our WMS's receipt from its effective date on (0.14): a RECV piece row for pay only."""
+        s = (op or "").strip().lower()
+        return (s in PAY_ONLY_WMS_ACTIONS and self._wms_path(s, ingest_source_id)
+                and self.dated_code(s, work_date) is not None)
+
     def op_type(self, op: Optional[str], client: Optional[str] = None,
-                ingest_source_id: Optional[int] = None) -> Optional[OperationType]:
+                ingest_source_id: Optional[int] = None, work_date: Optional[date] = None) -> Optional[OperationType]:
         """Resolve an op text (see the class docstring for the order). ingest_source_id: the record's source, to know
-        whether it is our WMS."""
+        whether it is our WMS. work_date: the record's day, for the dated actions (DATED_WMS_ACTION_CODES; without it
+        they map as before)."""
         if not op:
             return None
         raw = op.strip()
@@ -595,7 +815,7 @@ class Matcher:
             if earlier is not None and earlier.client and earlier.client.lower() == client.lower():
                 return earlier
         tiers = self._tiers(self.op_types, client)
-        mapped = WMS_ACTION_CODES.get(s)
+        mapped = WMS_ACTION_CODES.get(s) or self.dated_code(s, work_date)
         if mapped:
             t = next((t for t in self.op_types if t.code.upper() == mapped), None)
             if t is not None and (not t.client or (client and t.client.lower() == client.lower())):
@@ -605,14 +825,15 @@ class Matcher:
             return exact
         return self._keyword(s, tiers, longest=True)
 
-    def unmatched_reason(self, op: Optional[str], ingest_source_id: Optional[int] = None) -> str:
+    def unmatched_reason(self, op: Optional[str], ingest_source_id: Optional[int] = None,
+                         work_date: Optional[date] = None) -> str:
         """Why op_type found nothing, in Chinese, for the record's match_issue."""
         raw = (op or "").strip()
         if raw in WMS_NOT_WORK_ACTIONS:
             return WMS_NOT_WORK_ACTIONS[raw]
         s = raw.lower()
         if self._wms_path(s, ingest_source_id):
-            mapped = WMS_ACTION_CODES.get(s)
+            mapped = WMS_ACTION_CODES.get(s) or self.dated_code(s, work_date)
             if mapped:
                 return f"WMS 动作 {raw} 对应作业类型 {mapped}，但它不存在、已停用或属于别的客户：请在作业类型里检查 {mapped}"
             if s.startswith(WMS_EVENT_PREFIXES):
@@ -625,21 +846,29 @@ def next_op_no(db: Session) -> str:
 
 
 def apply_match(log: OperationLog, matcher: Matcher) -> None:
-    """(Re)resolve employee and operation type; set status/match_issue accordingly."""
+    """(Re)resolve employee and operation type; set status/match_issue accordingly. The person by the number as received
+    (emp_no_raw; a row from before 0.12: its old emp_no), normalised by the matcher; emp_no then holds the person's
+    normalised number. A WMS receipt from its effective date on becomes RECV for pay only (pay_only, 0.14)."""
     issues = []
     if log.employee_id is None:
-        emp = matcher.employee(log.emp_no, log.operator_ref, log.work_date)
+        received = log.emp_no_raw or log.emp_no
+        emp = matcher.employee(received, log.operator_ref, log.work_date)
         if emp:
-            log.employee_id, log.emp_no, log.emp_name, log.supplier_id = emp.id, emp.emp_no, emp.name, emp.supplier_id
+            log.employee_id, log.emp_no, log.emp_name, log.supplier_id = (emp.id, normalize_emp_no(emp.emp_no), emp.name,
+                                                                          emp.supplier_id)
         else:
-            issues.append(f"员工未识别: {log.operator_ref or log.emp_no or '-'}")
+            issues.append(matcher.person_issue(received, log.operator_ref, log.work_date, log.warehouse_code))
     if log.op_type_id is None:
-        ot = matcher.op_type(log.op_code or log.op_label, log.client, log.ingest_source_id)
+        action = log.op_code or log.op_label
+        ot = matcher.op_type(action, log.client, log.ingest_source_id, log.work_date)
         if ot:
+            if ot.code == DATED_WMS_ACTION_CODES["receipt"][0] and matcher.pay_only_action(action, log.ingest_source_id,
+                                                                                          log.work_date):
+                log.pay_only = True
             log.op_type_id, log.op_code = ot.id, ot.code
             log.client = log.client or ot.client
         else:
-            issues.append(matcher.unmatched_reason(log.op_label or log.op_code, log.ingest_source_id))
+            issues.append(matcher.unmatched_reason(log.op_label or log.op_code, log.ingest_source_id, log.work_date))
     if issues:
         log.status = "unmatched"
         log.match_issue = "; ".join(issues)[:200]
@@ -654,6 +883,8 @@ def ensure_operation_verification_cases(
     """Create immutable worker/client/employer cases for matched piece/hour operation data. Werk / Dienst records get no
     client side (client_status not_applicable, 0.8): the client never confirms named per-person work there."""
     if not log.id or not log.employee_id or not log.op_type_id or not log.warehouse_code:
+        return 0
+    if log.pay_only:   # 0.14 receipt → RECV: pay only — no client, worker or employer case, so never billed
         return 0
     from backend.services.verification_cases import operation_client_status
     employee = db.get(Employee, log.employee_id)
@@ -810,6 +1041,7 @@ def ingest_records(
     allowed_ids = set(allowed_employee_ids) if allowed_employee_ids is not None else None
 
     created, duplicates, unmatched, errors, preview = 0, 0, 0, [], []
+    unmatched_records: list[dict] = []
     stock_legs = 0
     created_logs: list[OperationLog] = []
     seen_refs: set = set()
@@ -829,6 +1061,14 @@ def ingest_records(
         if not (rec["emp_no"] or rec["operator"]):
             errors.append({"row": idx, "error": "缺少操作人/工号"})
             continue
+        # 0.12: emp_no / emp_no_raw are 80 characters, operator_ref 100 (an over-long value used to fail the whole insert
+        # with a 500 on PostgreSQL, and the WMS outbox retried it for ever)
+        if len(rec["emp_no"] or "") > EMP_NO_MAX_LENGTH:
+            errors.append({"row": idx, "error": f"工号超过 {EMP_NO_MAX_LENGTH} 个字符"})
+            continue
+        if len(rec["operator"] or "") > 100:
+            errors.append({"row": idx, "error": "操作人超过 100 个字符"})
+            continue
         record_warehouse = (rec["warehouse_code"] or default_warehouse or "").strip().upper() or None
         namespace = dedupe_namespace
         if namespace is None and source == "import":
@@ -842,33 +1082,44 @@ def ingest_records(
             rec["ref_no"] = rec["work_ref"][:60]
         ext = build_external_reference(namespace or system, work_key or rec["external_ref"])
         legacy_ext = f"{system}:{str(rec['external_ref']).strip()}" if namespace and rec["external_ref"] and not work_key else None
-        # the key of an earlier version (work:<ref>, without the person): still a duplicate, for the same person only
+        # 0.12 / B 2.3 rule 3: besides the new key, the key with the string as received (rows booked before 0.12) and the
+        # keys of the person's other numbers (6.8 hook) — permanently
+        same_event = duplicate_keys(db, rec, source, header_map, namespace or system) if work_key else []
+        # the key of an earlier version (work:<ref>, without the person): still a duplicate, for the same person only —
+        # compared with the number as received (emp_no_raw; rows from before 0.12 got their old emp_no copied there
+        # before emp_no was normalised), the operator, and the normalised number
         person = rec["emp_no"] or rec["operator"]
+        number = normalize_emp_no(rec["emp_no"])
         earlier_work_ext = build_external_reference(namespace or system, f"work:{rec['work_ref']}") if work_key else None
         if ext:
             # Must match the unique constraint uq_oplog_source_ref (source, external_ref) exactly.
             # Legacy (un-namespaced) keys only count as duplicates for the same warehouse.
             legacy_match = and_(OperationLog.external_ref == legacy_ext,
                                 OperationLog.warehouse_code == record_warehouse) if legacy_ext else false()
-            earlier_work_match = and_(OperationLog.external_ref == earlier_work_ext,
-                                      or_(OperationLog.emp_no == person, OperationLog.operator_ref == person)) \
+            same_person = [OperationLog.emp_no_raw == person, OperationLog.operator_ref == person]
+            if number:
+                same_person.append(OperationLog.emp_no == number)
+            earlier_work_match = and_(OperationLog.external_ref == earlier_work_ext, or_(*same_person)) \
                 if earlier_work_ext else false()
             duplicate_query = select(OperationLog.id).where(
                 OperationLog.source == source,
-                or_(OperationLog.external_ref == ext, legacy_match, earlier_work_match),
+                or_(OperationLog.external_ref.in_([ext, *same_event]), legacy_match, earlier_work_match),
             )
-            if ext in seen_refs or (legacy_ext and legacy_ext in seen_refs) or db.scalar(duplicate_query):
+            if ext in seen_refs or (legacy_ext and legacy_ext in seen_refs) or any(k in seen_refs for k in same_event) \
+                    or db.scalar(duplicate_query.limit(1)):
                 duplicates += 1
                 continue
             seen_refs.add(ext)
+            seen_refs.update(same_event)
 
         hours = rec["hours"]
         if not hours and rec["start_time"] and rec["end_time"]:
             hours = compute_hours(rec["start_time"], rec["end_time"])
         log = OperationLog(
             op_no="",
-            emp_no=rec["emp_no"],
-            operator_ref=rec["operator"] or rec["emp_no"],
+            emp_no=number,                       # only the normalised number (the person's, once matched)
+            emp_no_raw=rec["emp_no"],            # as received
+            operator_ref=rec["operator"],        # only the operator (0.12: both values are kept)
             op_label=rec["op"],
             op_code=rec["op"][:30] if rec["op"] else None,
             work_date=wd,
@@ -901,6 +1152,13 @@ def ingest_records(
                 log.work_assignment_id, log.work_package_id = link
         if log.status == "unmatched":
             unmatched += 1
+            if len(unmatched_records) < 100:
+                # what the source needs to know (no person data of other employees: only how many candidates HR has)
+                unmatched_records.append({
+                    "row": idx, "external_ref": log.source_event_id, "reason": log.match_issue,
+                    "candidates": len(matcher.name_candidates(log.operator_ref, wd, record_warehouse))
+                    if log.employee_id is None and log.operator_ref else 0,
+                })
         elif auto_confirm:
             log.status = "confirmed"
             log.confirmed_by = created_by or "auto"
@@ -908,7 +1166,7 @@ def ingest_records(
         if dry_run:
             if len(preview) < 20:
                 preview.append({
-                    "row": idx, "work_date": str(wd), "operator": log.operator_ref, "emp_name": log.emp_name,
+                    "row": idx, "work_date": str(wd), "operator": log.operator_ref or log.emp_no_raw, "emp_name": log.emp_name,
                     "op_label": log.op_label, "op_code": log.op_code, "qty": log.qty, "hours": log.hours,
                     "ref_no": log.ref_no, "status": log.status, "match_issue": log.match_issue,
                 })
@@ -936,6 +1194,8 @@ def ingest_records(
         "would_create": created if dry_run else None,
         "duplicates": duplicates,
         "unmatched": unmatched,
+        # 0.12 (B 2.8 队列和反馈): which records wait for HR, why, and how many candidate suggestions HR has for them
+        "unmatched_records": unmatched_records,
         # stock-flow legs of a value-added service sent by an older WMS: a stock movement, not work (not recorded)
         "stock_legs_ignored": stock_legs,
         "errors": errors[:100],

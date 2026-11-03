@@ -169,7 +169,7 @@ class HoursTests(InvoicePackagePriceBase):
         package = self.package("aueg")
         rate = self.rate(package, "hour", 31.5)
         first = self.timesheet(date(2026, 9, 2), 8, package)   # linked to the package
-        second = self.timesheet(date(2026, 9, 3), 7.5)         # unlinked: the customer's one package at the site that day
+        second = self.timesheet(date(2026, 9, 3), 7.5, package)   # 0.14: an unlinked row is no longer attached to it
         lines, warnings = self.build()
         self.assertEqual(len(lines), 1, lines)
         line = lines[0]
@@ -239,7 +239,7 @@ class OperationAndContainerTests(InvoicePackagePriceBase):
         wide = self.rate(package, "piece", 0.8)                       # 件: also prices RELABEL
         self.rate(package, "piece", 3.0, unit_code="箱")               # another unit: never prices 件 / 托
         self.op_log(inspect, date(2026, 9, 2), qty=100, package=package)
-        self.op_log(inspect, date(2026, 9, 3), qty=20)                 # unlinked → the package
+        self.op_log(inspect, date(2026, 9, 3), qty=20, package=package)   # 0.14: linked (an unlinked one stays out)
         self.op_log(relabel, date(2026, 9, 3), qty=50, package=package)
         self.op_log(pallets, date(2026, 9, 3), qty=4, package=package)
         lines, warnings = self.build({"hours": False, "containers": False, "operations": True})
@@ -276,7 +276,7 @@ class OperationAndContainerTests(InvoicePackagePriceBase):
         own = self.rate(package, "container", 350.0, operation_code="CNT_U40")
         wide = self.rate(package, "container", 280.0)
         self.container(date(2026, 9, 2), "40HC", "unload", revenue=300.0, package=package)
-        self.container(date(2026, 9, 3), "20GP", "unload")
+        self.container(date(2026, 9, 3), "20GP", "unload", package=package)   # 0.14: linked (an unlinked one stays out)
         lines, warnings = self.build({"hours": False, "containers": True, "operations": False})
         by_rate = {l["rate_id"]: l for l in lines}
         self.assertEqual((by_rate[own.id]["qty"], by_rate[own.id]["unit_price"], by_rate[own.id]["work_package_id"]), (1, 350.0, package.id))
@@ -285,8 +285,8 @@ class OperationAndContainerTests(InvoicePackagePriceBase):
         self.assertTrue(any("客户收入和工作包价格不同" in w for w in warnings), warnings)
 
     def test_container_without_package_price_falls_back_with_a_warning(self):
-        self.package("aueg")                                           # a package, but no container price
-        self.container(date(2026, 9, 2), "40HC", "unload")
+        package = self.package("aueg")                                 # a package, but no container price
+        self.container(date(2026, 9, 2), "40HC", "unload", package=package)
         lines, warnings = self.build({"hours": False, "containers": True, "operations": False})
         self.assertEqual([(l["qty"], l["unit_price"], l["price_source"]) for l in lines], [(1, 260.0, "container_price")])
         self.assertIn("旧价格来源", lines[0]["warning"])
@@ -306,8 +306,8 @@ class FallbackAndWordingTests(InvoicePackagePriceBase):
         self.assertEqual(line["description"], "Dienstleistungen Lager Essen (1 Einsätze)")
 
     def test_fallback_wording_never_says_personaldienstleistung_for_a_werkvertrag_customer(self):
-        self.package("werkvertrag")                                    # no hourly price → fallback
-        self.timesheet(date(2026, 9, 2), 8)
+        package = self.package("werkvertrag")                          # no hourly price → fallback
+        self.timesheet(date(2026, 9, 2), 8, package)                   # 0.14: linked (an unlinked one stays out)
         line = self.build()[0][0]
         self.assertEqual(line["price_source"], "warehouse_rate")
         self.assertEqual(line["description"], "Werkleistung Lager Essen (1 Leistungsnachweise)")
@@ -355,17 +355,19 @@ class FallbackAndWordingTests(InvoicePackagePriceBase):
         self.assertEqual([(l["work_package_id"], l["qty"]) for l in lines], [(mine.id, 8.0)])
         self.assertTrue(any("其他客户的工作包" in w for w in warnings), warnings)
 
-    def test_unlinked_row_with_two_packages_takes_the_only_one_with_a_matching_price(self):
+    def test_an_unlinked_row_with_two_packages_is_attached_to_neither(self):
+        # 0.14 (G05): before, the only package with a matching price took it (and with two priced ones the warehouse rate)
         a = self.package("aueg", no="WP-A")
         b = self.package("aueg", no="WP-B")
-        rate = self.rate(b, "hour", 33.0)
+        self.rate(b, "hour", 33.0)
         self.timesheet(date(2026, 9, 2), 8)
-        lines, _ = self.build()
-        self.assertEqual((lines[0]["work_package_id"], lines[0]["rate_id"]), (b.id, rate.id))
-        self.rate(a, "hour", 34.0)                                     # now both have one: ambiguous → fallback
-        lines, _ = self.build()
-        self.assertEqual(lines[0]["price_source"], "warehouse_rate")
-        self.assertIn("多个工作包", lines[0]["warning"])
+        lines, warnings = self.build()
+        self.assertEqual(lines, [])
+        self.assertTrue(any("没挂工作包，未计入本账单" in w and "待归属" in w for w in warnings), warnings)
+        self.rate(a, "hour", 34.0)
+        lines, warnings = self.build()
+        self.assertEqual(lines, [])
+        self.assertFalse([w for w in warnings if "旧价格来源" in w], warnings)
 
 
 class DraftAndPdfTests(InvoicePackagePriceBase):
@@ -654,7 +656,7 @@ class WerkvertragHourlyHintTests(InvoicePackagePriceBase):
         package = self.package("werkvertrag", no="YB-REP-01")
         labor = self.op_type("REP_LABOR", unit="小时")
         self.rate(package, "hour", 52.0, operation_code="REP_LABOR")
-        self.op_log(labor, date(2026, 9, 5), hours=2.0, ref_no="RMA-9")       # unlinked: the customer's one package
+        self.op_log(labor, date(2026, 9, 5), hours=2.0, ref_no="RMA-9", package=package)   # 0.14: linked
         lines, warnings = self.build({"hours": False, "containers": False, "operations": True})
         self.assertEqual((lines[0]["qty"], lines[0]["unit"]), (2.0, "Std."))
         hints = [w for w in warnings if "隐性派遣" in w]
@@ -665,8 +667,9 @@ class WerkvertragHourlyHintTests(InvoicePackagePriceBase):
         package = self.package("dienstvertrag")
         labor = self.op_type("REP_LABOR", unit="小时")
         self.rate(package, "hour", 52.0, operation_code="REP_LABOR")
-        self.op_log(labor, date(2026, 9, 5), hours=2.0, ref_no="RMA-9")
-        _, warnings = self.build({"hours": False, "containers": False, "operations": True})
+        self.op_log(labor, date(2026, 9, 5), hours=2.0, ref_no="RMA-9", package=package)
+        lines, warnings = self.build({"hours": False, "containers": False, "operations": True})
+        self.assertEqual(len(lines), 1, lines)
         self.assertFalse([w for w in warnings if "隐性派遣" in w], warnings)
 
 
@@ -684,7 +687,7 @@ class SharedSiteTests(InvoicePackagePriceBase):
         self.timesheet(date(2026, 9, 2), 8)
         mine, warnings, theirs = self.both()
         self.assertEqual(mine, [])                                   # was: 8 h on the warehouse rate, besides B's 8 h
-        self.assertEqual([(l["qty"], l["unit_price"], l["work_package_id"]) for l in theirs], [(8.0, 33.0, theirs_package.id)])
+        self.assertEqual(theirs, [])                                 # 0.14: B's draft no longer attaches it to WP-B either
         site = [w for w in warnings if "需先确认归属" in w]
         self.assertEqual(len(site), 1, warnings)
         self.assertIn("这条工时没挂工作包，在客户 Anderer Kunde GmbH 的工作包现场（WP-B）", site[0])
@@ -696,14 +699,18 @@ class SharedSiteTests(InvoicePackagePriceBase):
         self.timesheet(date(2026, 9, 3), 4)
         mine, warnings, theirs = self.both()
         self.assertEqual(mine, [])
-        self.assertEqual([(l["qty"], l["price_source"]) for l in theirs], [(12.0, "warehouse_rate")])
+        self.assertEqual(theirs, [])                                 # 0.14: was 12 h on B's warehouse rate fallback
         self.assertTrue(any("2 条工时没挂工作包" in w for w in warnings), warnings)
 
-    def test_only_the_customer_whose_package_prices_the_row_bills_it(self):
+    def test_an_unlinked_row_priced_only_by_this_customer_waits_for_its_assignment(self):
         mine_package = self.package("aueg", no="WP-A")
         self.rate(mine_package, "hour", 30.0)
         self.package("aueg", customer=self.other, no="WP-B")         # B's package, no hourly price
-        self.timesheet(date(2026, 9, 2), 8)
+        row = self.timesheet(date(2026, 9, 2), 8)
+        mine, warnings, theirs = self.both()
+        self.assertEqual((mine, theirs), ([], []))                   # 0.14: was billed to A (its package priced it)
+        self.assertTrue(any("待归属" in w for w in warnings), warnings)
+        row.work_package_id = mine_package.id                         # assigned by hand
         mine, _, theirs = self.both()
         self.assertEqual([(l["qty"], l["work_package_id"]) for l in mine], [(8.0, mine_package.id)])
         self.assertEqual(theirs, [])
@@ -722,7 +729,7 @@ class SharedSiteTests(InvoicePackagePriceBase):
         include = {"hours": False, "containers": True, "operations": False}
         mine, warnings, theirs = self.both(include)
         self.assertEqual(mine, [])
-        self.assertEqual([(l["qty"], l["unit_price"]) for l in theirs], [(1, 350.0)])
+        self.assertEqual(theirs, [])                                 # 0.14: was attached to B's only package
         self.assertTrue(any("这个柜没挂工作包" in w for w in warnings), warnings)
 
     def test_the_other_customers_package_outside_the_work_date_does_not_claim_it(self):
@@ -739,13 +746,15 @@ class SharedSiteTests(InvoicePackagePriceBase):
         self.assertEqual([(l["qty"], l["price_source"]) for l in mine], [(8.0, "warehouse_rate")])
         self.assertFalse([w for w in warnings if "需先确认归属" in w or "共用的现场" in w], warnings)
 
-    def test_a_single_customer_site_is_unchanged(self):
+    def test_a_single_customer_site_bills_linked_rows_and_lists_unlinked_ones(self):
         package = self.package("aueg")
         self.rate(package, "hour", 30.0)
-        self.timesheet(date(2026, 9, 2), 8)
+        self.timesheet(date(2026, 9, 2), 8, package)
+        self.timesheet(date(2026, 9, 3), 4)                          # 0.14: no longer attached to the only package
         mine, warnings = self.build()
         self.assertEqual([(l["qty"], l["work_package_id"]) for l in mine], [(8.0, package.id)])
         self.assertFalse([w for w in warnings if "需先确认归属" in w], warnings)
+        self.assertTrue(any("这条工时没挂工作包，未计入本账单" in w and package.package_no in w for w in warnings), warnings)
 
     def test_the_remedy_is_worded_per_record_kind(self):
         theirs = self.package("werkvertrag", customer=self.other, no="WP-B")
@@ -802,10 +811,14 @@ class FinanceListSiteTests(InvoicePackagePriceBase):
         self.rate(mine, "hour", 30.0)
         self.rate(self.package("aueg", customer=self.other, no="WP-B"), "hour", 33.0)
         self.other.warehouse_codes = ""                                # B's list is empty
-        self.timesheet(date(2026, 9, 2), 8)
+        row = self.timesheet(date(2026, 9, 2), 8)
         lines, warnings = self.build()
-        self.assertEqual([(l["qty"], l["work_package_id"]) for l in lines], [(8.0, mine.id)])   # was: billed by neither
+        self.assertEqual(lines, [])                                    # 0.14: unlinked → 待归属, not attached to WP-A
+        self.assertTrue(any("待归属" in w for w in warnings), warnings)
         self.assertTrue(any("关联仓库" in w and "WP-B" in w for w in warnings), warnings)
+        row.work_package_id = mine.id
+        lines, warnings = self.build()
+        self.assertEqual([(l["qty"], l["work_package_id"]) for l in lines], [(8.0, mine.id)])
 
     def test_a_row_linked_to_such_a_package_warns_about_that_list(self):
         theirs = self.package("aueg", customer=self.other, no="WP-B")

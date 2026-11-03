@@ -11,12 +11,14 @@ Phase-0 rules (the full deemed-confirmation rules of both sides follow in 1.2 / 
 · worker confirmation = the worker has not disputed the row. A worker who disputes does not hold his own wages: the
   row is paid as the employer recorded it and listed (worker_disputes), the difference is settled in a later month;
 · a row whose pay depends on a quantity (piece, container, piece pay, an hourly_kpi row with pieces; quantity_row) also
-  needs OUR confirmation of the quantity: a site confirmation by the Vorarbeiter / site manager, the warehouse approval of
-  the container record the row was split from, our own employer decision in the verification ledger on the row's latest
-  piece case (confirmed / resolved at exactly the row's quantity — only the employer side of the case is read), or — at
-  the payroll cutoff — finance's cutoff confirmation of a row whose source is complete (source_gaps), paid as recorded and
-  flagged for a later review. A row whose source is incomplete is listed, not paid and never dropped. A difference found
-  in the review is corrected, never deducted from wages. Nobody confirms or reviews the quantity of their own row.
+  needs OUR confirmation of the quantity: a site confirmation by the Vorarbeiter / site manager (SITE_QTY_ROLES; finance
+  uses the cutoff), the warehouse approval of the container record the row was split from (the worker on its crew, not
+  above the share), our own employer decision in the verification ledger on the row's latest piece case (confirmed /
+  resolved at exactly the row's quantity by a site or finance user who is not the row's employee — only the employer side
+  of the case is read), or — at the payroll cutoff — finance's cutoff confirmation of a row whose source is complete
+  (source_gaps), paid as recorded and flagged for a later review. A row whose source is incomplete is listed, not paid and
+  never dropped. A difference found in the review is corrected, never deducted from wages. Nobody confirms or reviews the
+  quantity of their own row.
 · hourly_kpi rows without pieces or piece pay are time rows, and so is an hourly row whose pieces are only informational
   (no piece pay): the KPI ratio is recorded by our managers on the booked row.
 """
@@ -27,7 +29,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from typing import Iterable, Optional
 
-from sqlalchemy import and_, func, not_, or_, select
+from sqlalchemy import String, and_, cast, func, literal, not_, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from backend.models.container import ContainerRecord
@@ -38,6 +40,24 @@ QUANTITY_TYPES = ("piece", "container")
 CONTAINER_APPROVED = ("wh_approved", "fin_approved")
 OPERATION_LIVE = ("pending", "confirmed")
 EMPLOYER_DECIDED = ("confirmed", "resolved")
+# Our site: the people who see the work and may confirm a quantity on site (routers/finance.confirm_pay_quantities).
+# Finance confirms at the payroll cutoff instead, where the source is checked (R-M2).
+SITE_QTY_ROLES = frozenset({"admin", "wh", "mgr", "warehouse_manager", "team_leader", "regional_manager"})
+FIN_QTY_ROLES = frozenset({"admin", "fin"})
+# Whose employer decision on a piece case in the verification ledger is our quantity confirmation (R-M1): the site and
+# finance — not HR, which has no quantity route of its own — and never the row's own employee (four-eyes).
+LEDGER_QTY_ROLES = SITE_QTY_ROLES | FIN_QTY_ROLES
+# source_gaps texts that mean "more than the source holds": wages are never deducted later, so nobody pays such a row
+# from the office (cutoff, or an admin's site confirmation); only the site that saw the work can confirm it
+GAP_ABOVE_JOBS = "数量高于作业记录"
+GAP_ABOVE_SHARE = "金额高于柜记录的分摊"
+GAP_NOT_ON_CREW = "柜记录的人员名单里没有这个人"
+GAP_PIECES_ON_CONTAINER = "计件行只挂在柜记录上，柜记录没有件数，截止日核对不了：请现场确认数量"
+
+
+def above_source(gaps: Iterable[str]) -> list[str]:
+    """The gaps of a row that say it holds more than its source (or the worker is not on the container record)."""
+    return [g for g in gaps if g.startswith((GAP_ABOVE_JOBS, GAP_ABOVE_SHARE)) or g == GAP_NOT_ON_CREW]
 
 
 # ── which rows need a quantity confirmation ────────────────────────────────────
@@ -74,15 +94,41 @@ def _container_no(column):
     return func.upper(func.trim(column))
 
 
+def _crew_list(column):
+    """SQL: a container record's worker_ids JSON list ("[1, 2]", also with quoted ids) as ",1,2," — portable string
+    functions only (SQLite and PostgreSQL), so membership is a LIKE '%,<id>,%' and the size is the number of commas − 1."""
+    s = func.coalesce(column, "[]")
+    for ch in (" ", '"', "[", "]"):
+        s = func.replace(s, ch, "")
+    return literal(",") + s + literal(",")
+
+
 def _container_approved(t=Timesheet):
-    """SQL: a container row whose container record our warehouse approved (the quantity is that container). The numbers
-    are compared trimmed and upper case on both sides, as source_gaps does."""
+    """SQL: a container row whose container record our warehouse approved (the quantity is that container), the worker
+    is on that record's crew (worker_ids), and the worker's live container rows of that site, container and day together
+    pay no more than the worker's share of the approved records (group_pay ÷ crew size, as containers.split_to_timesheets
+    splits it; 1 cent rounding). A second row for the same container (an exact or near-duplicate number) or a row above
+    the share is not auto-confirmed: it falls back to the cutoff, which lists it with the gap (R-M3). The numbers are
+    compared trimmed and upper case on both sides, as source_gaps does."""
     cr = aliased(ContainerRecord)
+    t2 = aliased(Timesheet)
+    crew = _crew_list(cr.worker_ids)
+    on_crew = crew.like(literal("%,") + cast(t.employee_id, String) + literal(",%"))
+    crew_size = func.nullif(func.length(crew) - func.length(func.replace(crew, ",", "")) - 1, 0)
+    same = (cr.warehouse_code == t.warehouse_code, _container_no(cr.container_no) == _container_no(t.container_no),
+            cr.work_date == t.work_date, cr.approval_status.in_(CONTAINER_APPROVED), on_crew)
+    share = select(func.sum(func.coalesce(cr.group_pay, 0.0) / crew_size)).where(*same).scalar_subquery()
+    paid = select(func.sum(func.coalesce(t2.amount_hourly, 0) + func.coalesce(t2.amount_piece, 0)
+                           + func.coalesce(t2.amount_kpi, 0))).where(
+        t2.employee_id == t.employee_id, t2.warehouse_code == t.warehouse_code, t2.work_date == t.work_date,
+        _container_no(t2.container_no) == _container_no(t.container_no),
+        func.coalesce(t2.settlement_type, "hourly") == "container",
+        func.coalesce(t2.approval_status, "draft") != "rejected").scalar_subquery()
     return and_(
         func.coalesce(t.settlement_type, "hourly") == "container",
         t.container_no.is_not(None),
-        select(cr.id).where(cr.warehouse_code == t.warehouse_code, _container_no(cr.container_no) == _container_no(t.container_no),
-                            cr.work_date == t.work_date, cr.approval_status.in_(CONTAINER_APPROVED)).exists(),
+        select(cr.id).where(*same).exists(),
+        func.coalesce(paid, 0) <= func.coalesce(share, -1) + 0.01,
     )
 
 
@@ -91,20 +137,35 @@ def _ledger_confirmed(t=Timesheet):
     row's piece case has employer_status confirmed / resolved, and the quantity it decided — the employer's payable_qty
     when given, else the snapshot's reported_qty — is exactly the row's pieces. Only the employer side of the case is
     read (never the worker's or the client's columns, nor the combined state). A container row keeps its own path (the
-    approved container record); a row without pieces has no quantity to have decided."""
+    approved container record); a row without pieces has no quantity to have decided.
+    Four-eyes (R-M1): a decision by the row's own employee never counts (routers/verifications.employer_decision also
+    refuses it), and only a decision by our site or finance (LEDGER_QTY_ROLES) is a quantity confirmation — HR may close
+    the case, but the pay side then waits for the site or the cutoff.
+    The ledger confirms the quantity only (R-M5): the snapshot holds reported_qty, not the piece rate, and a later rate
+    change does not open a new revision or stop the row from being paid. The rate is HR's contract decision (pay model,
+    piece rate of the package), not something the site or the ledger confirms; the row is paid at the rate it carries."""
+    from backend.models.employee import Employee
+    from backend.models.user import User
     from backend.models.verification import VerificationCase
     vc = aliased(VerificationCase)
     latest = aliased(VerificationCase)
+    owner = aliased(Employee)
+    decider = aliased(User)
     latest_revision = (select(func.max(latest.revision_no))
                        .where(latest.reference_type == "timesheet", latest.reference_id == t.id, latest.kind == "piece")
                        .correlate_except(latest).scalar_subquery())
     decided = func.coalesce(vc.employer_payload["payable_qty"].as_float(), vc.source_snapshot["reported_qty"].as_float())
+    own_decision = select(owner.id).where(owner.id == t.employee_id, owner.user_id.is_not(None),
+                                          owner.user_id == vc.employer_user_id).correlate_except(owner).exists()
+    by_site_or_finance = select(decider.id).where(decider.id == vc.employer_user_id,
+                                                  decider.role.in_(sorted(LEDGER_QTY_ROLES))).correlate_except(decider).exists()
     return and_(
         func.coalesce(t.settlement_type, "hourly") != "container",
         func.coalesce(t.pieces, 0) > 0,
         select(vc.id).where(vc.reference_type == "timesheet", vc.reference_id == t.id, vc.kind == "piece",
                             vc.revision_no == latest_revision, vc.employer_status.in_(EMPLOYER_DECIDED),
-                            func.abs(decided - func.coalesce(t.pieces, 0)) < 0.005).exists(),
+                            func.abs(decided - func.coalesce(t.pieces, 0)) < 0.005,
+                            by_site_or_finance, not_(own_decision)).exists(),
     )
 
 
@@ -171,8 +232,10 @@ def worker_disputes(db: Session, timesheet_ids: Iterable[int]) -> dict[int, dict
 def source_gaps(db: Session, rows: list[Timesheet], disputes: Optional[dict[int, dict]] = None) -> dict[int, list[str]]:
     """Why a quantity row's source is not complete (empty list = complete). Complete (master plan 0.1):
     · it links to a job record or a container record: a container row to a non-rejected container record of the same
-      site, container and day; a piece row to a live operation record (作业记录) of the worker that day with a quantity,
-      or to such a container record;
+      site, container and day; a piece row to a live operation record (作业记录) of the worker that day with a quantity.
+      A piece row linked only to such a container record (no job record of the worker there that day) is linked, but
+      its pieces cannot be checked at the cutoff — container records carry no pieces — so it gets the explicit gap
+      GAP_PIECES_ON_CONTAINER and waits for the site's quantity confirmation (R-M4);
     · its quantity is > 0 (a container row's quantity is its container);
     · its quantity is not above the source (wages are never deducted, so an overpayment could not be taken back): a
       piece row's pieces — all of the worker's quantity rows of that day and site together — are not more than the
@@ -242,20 +305,24 @@ def source_gaps(db: Session, rows: list[Timesheet], disputes: Optional[dict[int,
             gaps.append("挂不上柜记录" if is_container else "挂不上作业单或柜记录")
         if not is_container and float(t.pieces or 0) <= 0:
             gaps.append("数量为 0")
-        if linked and not is_container and float(t.pieces or 0) > 0:
+        on_container_only = (linked and not is_container and bool(t.container_no) and container in containers
+                             and ops_qty.get((t.employee_id, t.work_date, t.warehouse_code), 0.0) <= 0)
+        if on_container_only and float(t.pieces or 0) > 0:
+            gaps.append(GAP_PIECES_ON_CONTAINER)
+        elif linked and not is_container and float(t.pieces or 0) > 0:
             have, claimed = ops_qty.get((t.employee_id, t.work_date, t.warehouse_code), 0.0), row_qty.get(
                 (t.employee_id, t.work_date, t.warehouse_code), float(t.pieces or 0))
             if claimed > have + 0.005:
-                gaps.append(f"数量高于作业记录（当天这个仓库的作业记录 {have:g} 件，工时行合计 {claimed:g} 件）")
+                gaps.append(f"{GAP_ABOVE_JOBS}（当天这个仓库的作业记录 {have:g} 件，工时行合计 {claimed:g} 件）")
         if linked and is_container:
             mine = [s for s, workers in shares.get(container, []) if not workers or t.employee_id in workers]
             if not mine:
-                gaps.append("柜记录的人员名单里没有这个人")
+                gaps.append(GAP_NOT_ON_CREW)
             else:
                 share = sum(mine)
                 paid = container_pay.get((t.employee_id,) + container, 0.0)
                 if paid > share + 0.01:
-                    gaps.append(f"金额高于柜记录的分摊（每人 € {share:.2f}，工时行合计 € {paid:.2f}）")
+                    gaps.append(f"{GAP_ABOVE_SHARE}（每人 € {share:.2f}，工时行合计 € {paid:.2f}）")
         if key not in clocked and key not in booked_time:
             gaps.append("当天没有打卡，也没有已入账的工时")
         if t.id in disputes:
@@ -280,15 +347,17 @@ def pending_quantity_rows(db: Session, end: date, start: Optional[date] = None) 
 
 
 def confirm_quantities(db: Session, rows: list[Timesheet], *, method: str, by: str, user_id: Optional[int] = None,
-                       period: Optional[str] = None, note: Optional[str] = None) -> list[PayQuantityConfirmation]:
+                       period: Optional[str] = None, note: Optional[str] = None,
+                       needs_review: Optional[bool] = None) -> list[PayQuantityConfirmation]:
     """Record our quantity confirmation of these rows at their current quantity and amount. ``cutoff`` confirmations
-    are flagged for a later review."""
+    are flagged for a later review (needs_review overrides it, e.g. an admin's site confirmation from the office)."""
     now = datetime.utcnow()
     out = []
+    review = (method == "cutoff") if needs_review is None else bool(needs_review)
     for t in rows:
         c = PayQuantityConfirmation(timesheet_id=t.id, method=method, qty=float(t.pieces or 0),
                                     amount=round(float(t.amount_total or 0), 2), period=period,
-                                    needs_review=method == "cutoff", confirmed_by=by, confirmed_by_user_id=user_id,
+                                    needs_review=review, confirmed_by=by, confirmed_by_user_id=user_id,
                                     confirmed_at=now, note=(note or "").strip()[:500] or None)
         db.add(c)
         out.append(c)
@@ -388,14 +457,31 @@ def backlog_rows(db: Session, before: date) -> tuple[list[Timesheet], list[Times
     return [t for t in payable if t.id not in on_slip], [t for t in held if t.id not in on_slip]
 
 
+def release_before(db: Session, period_start: date) -> date:
+    """Where the back-pay snapshot ends (R-M7): the start of the release month, or — when an earlier payroll month with
+    payslips of this process (timesheet list on them) is not closed yet — the start of the earliest such month. The
+    rows of a still-open month are its own normal rows (paid there or, booked late, as Nachberechnung in the next run);
+    they never waited for the client and are not part of the one-time back pay."""
+    from backend.models.finance import PayrollPeriod, Payslip
+    closed = select(PayrollPeriod.period).where(PayrollPeriod.status == "closed")
+    first_open = db.scalar(select(func.min(Payslip.period)).where(
+        Payslip.period < f"{period_start:%Y-%m}", Payslip.timesheet_ids.is_not(None), Payslip.period.not_in(closed)))
+    if not first_open:
+        return period_start
+    y, m = map(int, first_open.split("-"))
+    return min(period_start, date(y, m, 1))
+
+
 def backlog_report(db: Session, period_start: date, window_start: date) -> dict:
     """The back-pay list: booked, unpaid own rows of earlier months, summed per employee and employer company
     (contract_coverage.employer_on of each work date). ``outside_window`` = rows the normal run never pays any more
-    (older than payroll_carryover_months), only the one-time release pays them."""
+    (older than payroll_carryover_months), only the one-time release pays them. Only rows before release_before (the
+    earliest month not closed yet): the rows of an open month are that month's normal rows."""
     from backend.models.employee import Employee
     from backend.models.group import LegalEntity
     from backend.services.contract_coverage import Employers
-    payable, held = backlog_rows(db, period_start)
+    before = release_before(db, period_start)
+    payable, held = backlog_rows(db, before)
     employer = Employers(db, {t.employee_id for t in payable + held})
     names = {x.id: x.short_name or x.name for x in db.scalars(select(LegalEntity)).all()}
     emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_({t.employee_id for t in payable + held} or {-1}))).all()}
@@ -428,18 +514,22 @@ def backlog_report(db: Session, period_start: date, window_start: date) -> dict:
         "amount": round(sum(float(t.amount_total or 0) for t in payable), 2),
         "outside_window": sum(1 for t in payable if t.work_date < window_start),
         "window_start": window_start.isoformat(),
+        "rows_before": before.isoformat(),
         "quantity_unconfirmed": unconfirmed,
         "quantity_unconfirmed_complete": sum(1 for r in unconfirmed if r["complete"]),
     }
 
 
 def notify_backlog(db: Session, period: str, groups: list[dict], sender_display: str = "工资补发",
-                   waiting: Optional[dict[int, int]] = None) -> tuple[int, list[str]]:
+                   waiting: Optional[dict[int, int]] = None,
+                   own_waiting: Optional[dict[int, int]] = None) -> tuple[int, list[str]]:
     """Tell every affected worker with a login (SystemMessage, direct): which earlier rows the back pay of ``period``
     pays and how much; ``waiting`` (employee id → rows) = their quantity rows that still wait for our quantity
-    confirmation and follow once confirmed. Returns (sent, emp_no of the workers without a login: HR tells them another
-    way)."""
+    confirmation and follow once confirmed; ``own_waiting`` = those of them that are the releasing user's own rows
+    (four-eyes: another person confirms them, R-M6). Returns (sent, emp_no of the workers without a login: HR tells them
+    another way)."""
     waiting = waiting or {}
+    own_waiting = own_waiting or {}
     from backend.models.employee import Employee
     from backend.models.message import SystemMessage
     from backend.models.user import User
@@ -465,7 +555,9 @@ def notify_backlog(db: Session, period: str, groups: list[dict], sender_display:
                   f"会在 {m}/{y} 的工资条里作为补发（Nachzahlung）一起发给你。"
                   "工资条上逐月列出。对金额有疑问，请在工时页面对相应的记录提异议，或者联系人事。"
                   + (f"另有 {waiting[emp_id]} 条计件 / 卸柜记录还在等我们核对数量，核对后在下一次工资里补发，不会作废。"
-                     if waiting.get(emp_id) else "")),
+                     if waiting.get(emp_id) else "")
+                  + (f"其中 {own_waiting[emp_id]} 条是你自己的记录：你不能自己确认数量（四眼），"
+                     "要由另一位财务做截止日确认或由现场负责人确认。" if own_waiting.get(emp_id) else "")),
             msg_type="notice", priority="high"))
         sent += 1
     return sent, missing

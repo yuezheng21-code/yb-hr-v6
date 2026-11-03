@@ -22,7 +22,7 @@
   const HR_ROLE = {worker: '工人', supervisor: '组长'};
   const HR_JOB_STATUS = {open: '待开始', in_progress: '进行中', paused: '暂停'};
   const ROSTER_RESULT = {stale: '名单过期，没停用任何人', no_roster: 'HR 没有下发名单', disabled: '名单同步已关闭', error: '名单没处理成功'};
-  const JOBS_RESULT = {stale: '快照过期，HR 作业没更新', no_hr_jobs: '', skipped: '自营库存仓不接 HR 作业', error: 'HR 作业没处理成功'};
+  const JOBS_RESULT = {stale: '快照过期，HR 作业没更新', no_hr_jobs: '', skipped: '自营仓不接 HR 作业', error: 'HR 作业没处理成功'};
   HRS.rosterState = r => {
     if (!r || !r.sent_by_hr) return {state: 'todo', label: 'HR 还没有下发人员名单', short: '没有名单', cls: 'mute'};
     if (!r.enabled) return {state: 'todo', label: '名单同步已关闭（WMS_ROSTER_SYNC=0）：已建的账号保持现状', short: '名单同步已关闭', cls: 'warn'};

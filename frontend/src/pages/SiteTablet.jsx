@@ -9,7 +9,10 @@ import { JobBars } from './MyJobs.jsx';
 import LiveBoard from './LiveBoard.jsx';
 import InstallApp from '../components/InstallApp.jsx';
 
-const PAUSES = [['wait_goods', '等货'], ['wait_truck', '等车 / 等柜'], ['equipment', '设备故障'], ['break', '休息'], ['waiting_instruction', '等指令'], ['other', '其他']];
+// 0.14: the job's own list from the backend (job.pause_reasons): AÜG 「等指令」, Werk / Dienst 「等甲方放行 / 工单」;
+// switching to another job is done by starting it, so 「调去别的任务」 is not offered here
+const PAUSES = [['wait_goods', '等货'], ['wait_truck', '等车 / 等柜'], ['equipment', '设备故障'], ['break', '休息'], ['waiting_release', '等甲方放行 / 工单'], ['other', '其他']];
+const pausesFor = job => (job?.pause_reasons || PAUSES).filter(([k]) => k !== 'other_job');
 const RISK = { overdue: ['已超时', 'bad'], risk: ['有风险', 'warn'], stalled: ['停滞', 'warn'], waiting: ['待开工', ''], ok: ['进行中', 'ok'] };
 const hhmm = () => new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
@@ -117,7 +120,8 @@ function ClockWall({ token, wh }) {
       scanFeedback();
       if (r.needs_choice) { setChoose({ ...r, badge: raw }); return; }
       setChoose(null);
-      const note = r.missing_clock_out ? `；${r.missing_clock_out.work_date.slice(5)} ${r.missing_clock_out.clock_time} 那一班没有下班卡，已通知组长更正` : '';
+      const note = (r.missing_clock_out ? `；${r.missing_clock_out.work_date.slice(5)} ${r.missing_clock_out.clock_time} 那一班没有下班卡，已通知组长更正` : '')
+        + (r.site_note ? '；这个仓今天没有他的驻场，已照常记录为「待归属」，HR 会核对' : '');   // 0.6: recorded, never refused
       setLog(l => [{ ...r, ok: true, note, at: hhmm() }, ...l].slice(0, 12));
     } catch (e) {
       setChoose(null);
@@ -231,7 +235,7 @@ function JobDesk({ token, wh }) {
             <button className="st-act" disabled={!crew.length || !qty} onClick={() => act('qty', { qty: Number(qty) })}><Check size={22} /> 报数量</button></div>
           <button className="st-act stop" disabled={!crew.length} onClick={() => act('finish', qty ? { qty: Number(qty) } : {})}><Square size={20} /> 下工</button>
         </div>
-        <div className="st-pause">{PAUSES.map(([k, l]) => <button key={k} disabled={!crew.length} onClick={() => act('pause', { reason: k, ...(qty ? { qty: Number(qty) } : {}) })}><Pause size={14} /> {l}</button>)}</div>
+        <div className="st-pause">{pausesFor(job).map(([k, l]) => <button key={k} disabled={!crew.length} onClick={() => act('pause', { reason: k, ...(qty ? { qty: Number(qty) } : {}) })}><Pause size={14} /> {l}</button>)}</div>
         <button className="mz-btn mz-btn-s" onClick={() => setFix(job)}>记错了？更正</button>
       </section>}
       {fix && <JobCorrection token={token} job={fix} onClose={() => setFix(null)} onDone={load} />}

@@ -25,6 +25,7 @@ from backend.services.access import (require_site_scope, require_team_member, re
 from backend.services.live_issues import invalidate
 from backend.services.work_jobs import (PAUSE_REASONS, end_open_sessions, job_view, open_sessions, refresh_status,
                                         to_decimal, utcnow, worked_hours)
+from backend.services.work_jobs import pause_reasons_for, pause_refusal, unpackaged_aueg_refusal   # 0.14
 
 router = APIRouter(prefix="/api/v1/work-jobs", tags=["live work"])
 
@@ -141,7 +142,15 @@ def _employees_for(db: Session, warehouse_code: str, ids: list[int], user: Optio
         if warehouse_code not in employee_site_codes(db, e):
             raise HTTPException(400, f"{e.name} 未分配到仓库 {warehouse_code}，也没有派驻到这里的工作包")
     _require_placed(db, people, package_id)
+    _refuse_aueg_unpackaged(db, package_id, people)   # 0.14
     return list(people)
+
+
+def _refuse_aueg_unpackaged(db: Session, package_id: Optional[int], people, day: Optional[date] = None) -> None:
+    """0.14 (A:D3 / G05, full version 7.6): nobody with an AÜG placement that day takes a job without a work package."""
+    refusal = unpackaged_aueg_refusal(db, package_id, people, day or datetime.now(OPERATIONAL_TIMEZONE).date())
+    if refusal:
+        raise HTTPException(403, refusal)
 
 
 def _assign(db: Session, job: WorkJob, people: list[Employee], by: Optional[str]) -> None:
@@ -865,15 +874,18 @@ def my_jobs(user: User = Depends(get_current_user), db: Session = Depends(get_db
     clock = _on_site(db, employee)
     mine = {m.job_id for m in db.scalars(select(WorkJobMember).where(WorkJobMember.employee_id == employee.id)).all()}
     stmt = select(WorkJob).where(WorkJob.status.in_(["open", "in_progress", "paused"]))
+    # 0.14: a person with an AÜG placement today is not offered jobs without a package to pick up
+    aueg_today = unpackaged_aueg_refusal(db, None, [employee], datetime.now(OPERATIONAL_TIMEZONE).date()) is not None
     jobs = [j for j in db.scalars(stmt.order_by(WorkJob.created_at)).all()
             if j.id in mine or (clock and j.self_pick and j.warehouse_code == clock.warehouse_code
-                                and (not j.work_package_id or placement(db, employee.id, j.work_package_id)))]
+                                and (placement(db, employee.id, j.work_package_id) if j.work_package_id else not aueg_today))]
     active = db.scalar(select(WorkSession).where(WorkSession.employee_id == employee.id, WorkSession.ended_at.is_(None)))
     now = utcnow()
     return {"on_site": {"warehouse_code": clock.warehouse_code, "since": clock.clock_time} if clock else None,
             "active_job_id": active.job_id if active else None,
             "active_since": active.started_at.isoformat() + "Z" if active else None,
-            "pause_reasons": PAUSE_REASONS,
+            # 0.14: the reasons of the job being worked on (pause applies to it): AÜG 「等指令」, else 「等甲方放行 / 工单」
+            "pause_reasons": pause_reasons_for(db, db.get(WorkJob, active.job_id) if active else None),
             "jobs": [{**job_view(db, j, now), "assigned": j.id in mine} for j in jobs]}
 
 
@@ -885,6 +897,7 @@ def start(job_id: int, user: User = Depends(get_current_user), db: Session = Dep
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
     _refuse_held(job)   # also for people put on it before: no placement to check until 更正 links the package
+    _refuse_aueg_unpackaged(db, job.work_package_id, [employee])   # 0.14: also for people put on it before
     clock = _on_site(db, employee)
     if not clock:
         raise HTTPException(409, "请先扫码上班打卡")
@@ -942,6 +955,8 @@ def pause(job_id: int, body: PauseIn, user: User = Depends(get_current_user), db
         raise HTTPException(400, "请选择暂停原因")
     employee = _resolve_employee(user, db, lock=True)
     job = _job(db, job_id, lock=True)
+    if (refusal := pause_refusal(db, job, body.reason)):   # 0.14: 「等指令」 only on AÜG work
+        raise HTTPException(400, refusal)
     session = _report(db, employee, job, body.qty)
     if session is None:
         raise HTTPException(409, "你当前没有在做这个任务")
@@ -1035,11 +1050,14 @@ def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: 
         _refuse_held(job)
         crew_people = db.scalars(select(Employee).where(Employee.id.in_(body.employee_ids))).all()
         _require_placed(db, crew_people, job.work_package_id)
+        _refuse_aueg_unpackaged(db, job.work_package_id, crew_people)   # 0.14
         warnings = _require_qualified(db, crew_people, job.operation_type_id, job.work_package_id, sop_revision_id=job.sop_revision_id)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
     if body.action == "pause" and body.reason not in PAUSE_REASONS:
         raise HTTPException(400, "请选择暂停原因")
+    if body.action == "pause" and (refusal := pause_refusal(db, job, body.reason)):   # 0.14: 「等指令」 only on AÜG work
+        raise HTTPException(400, refusal)
     now = utcnow()
     local_now = datetime.now(OPERATIONAL_TIMEZONE)
     window = None

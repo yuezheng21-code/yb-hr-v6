@@ -461,3 +461,54 @@ class ClientAccountCustomer(Base):
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+# ── 集团内派遣合同（集团内 AÜV，实施总计划 0.3 / B§3.8「承揽、服务包的人」）──────────────────────────────────────
+# Rental 579（有派遣许可）按集团内 AÜV 把自己的员工借给 Yuan Bo 或 CDW：借来的人可以上借入公司的承揽 / 服务包，前提是
+# AÜV 在第一天前用 Textform 签好、这个人被点名（BAG 05.03.2024, 9 AZR 204/23）。services/may_work 每天按这两张表判断。
+class IntraGroupLeasingAgreement(Base):
+    """一份集团内派遣合同：出借公司（必须是有派遣许可的公司）→ 借入公司，有效期，Textform 签署日，合同文件。"""
+
+    __tablename__ = "intragroup_leasing_agreements"
+    __table_args__ = (
+        CheckConstraint("valid_until IS NULL OR valid_until >= valid_from", name="ck_intragroup_leasing_dates"),
+        CheckConstraint("status IN ('active', 'ended', 'cancelled')", name="ck_intragroup_leasing_status"),
+        CheckConstraint("lender_entity_id <> borrower_entity_id", name="ck_intragroup_leasing_parties"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agreement_no: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    lender_entity_id: Mapped[int] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=False, index=True)
+    borrower_entity_id: Mapped[int] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=False, index=True)
+    valid_from: Mapped[date] = mapped_column(Date, nullable=False)
+    valid_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    signed_on: Mapped[date] = mapped_column(Date, nullable=False)        # Textform 签署日（§ 12 Abs. 1 AÜG）
+    document_file_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("file_blobs.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
+    notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class IntraGroupLeasingNomination(Base):
+    """集团内 AÜV 的点名：哪个员工、从哪天到哪天按这份合同借出，点名书哪天发出。"""
+
+    __tablename__ = "intragroup_leasing_nominations"
+    __table_args__ = (
+        CheckConstraint("valid_until IS NULL OR valid_until >= valid_from", name="ck_intragroup_nomination_dates"),
+        CheckConstraint("status IN ('active', 'cancelled')", name="ck_intragroup_nomination_status"),
+        Index("ix_intragroup_nomination_employee", "employee_id", "valid_from"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agreement_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("intragroup_leasing_agreements.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False)
+    valid_from: Mapped[date] = mapped_column(Date, nullable=False)
+    valid_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    named_on: Mapped[date] = mapped_column(Date, nullable=False)         # 点名书发出日（Textform 存档）
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
+    notes: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())

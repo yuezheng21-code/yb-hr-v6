@@ -72,6 +72,8 @@ import AppCenter from './pages/AppCenter.jsx';
 import OrgChart from './pages/OrgChart.jsx';
 import LiveBoard from './pages/LiveBoard.jsx';
 import SiteDispatch from './pages/SiteDispatch.jsx';
+import RecordGaps from './pages/RecordGaps.jsx';   // 0.14 零计件与待归属
+import SiteAccess from './pages/SiteAccess.jsx';   // 0.6 进场与待归属
 import IssueMonitor from './pages/IssueMonitor.jsx';
 import WorkStats from './pages/WorkStats.jsx';
 import WmsLinks from './pages/WmsLinks.jsx';
@@ -92,6 +94,8 @@ const PATH_TO_KEY = {
   '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/customer-projects': 'customer_projects', '/finance': 'finance', '/cash-book': 'cash_book', '/wage-policy': 'wage_policy', '/short-term': 'short_term', '/compliance-hub': 'compliance_hub', '/research': 'research', '/ui-translations': 'ui_translations', '/tickets': 'tickets', '/inbox': 'inbox', '/sla-reports': 'sla_reports', '/ausbildung': 'ausbildung', '/skills': 'skills','/mail': 'mail', '/group': 'group', '/my-payslips': 'my_payslips',
   '/users': 'users', '/settings': 'settings',
   '/permission-delegation': 'permission_delegation',
+  '/record-gaps': 'record_gaps',   // 0.14 零计件与待归属
+  '/site-access': 'site_access',   // 0.6 进场与待归属
   '/client-bi': 'client_bi', '/client-preview': 'client_preview',
   '/overtime-rewards': 'overtime_rewards', '/management-reports': 'management_reports', '/worker-feedback': 'worker_feedback', '/executive': 'executive', '/relationship-scorecards': 'relationship_scorecards',
 };
@@ -247,6 +251,8 @@ export default function App() {
         <Route path="/warehouse-ops" element={<ProtectedRoute><WarehouseOps {...props} /></ProtectedRoute>} />
         <Route path="/work-stats" element={<ProtectedRoute><WorkStats {...props} /></ProtectedRoute>} />
         <Route path="/site-dispatch" element={<ProtectedRoute><SiteDispatch {...props} /></ProtectedRoute>} />
+        <Route path="/record-gaps" element={<ProtectedRoute><RecordGaps {...props} /></ProtectedRoute>} />
+        <Route path="/site-access" element={<ProtectedRoute><SiteAccess {...props} /></ProtectedRoute>} />
         <Route path="/org-chart" element={<ProtectedRoute><OrgChart {...props} /></ProtectedRoute>} />
         <Route path="/apps" element={<ProtectedRoute><AppCenter {...props} keyToPath={KEY_TO_PATH} /></ProtectedRoute>} />
         <Route path="/my-payslips" element={<ProtectedRoute><MyPayslips {...props} /></ProtectedRoute>} />

@@ -86,6 +86,7 @@ class LedgerConfirmationTests(Helpers):
         t = self.ts(date(2026, 10, 9), stype="piece", pieces=50, piece_rate=1.0)
         case = self.piece_case(t)
         case.employer_status, case.client_status, case.status = "confirmed", "disputed", "disputed"
+        case.employer_user_id = self.admin.id   # who decided our side (R-M1: a site or finance user, not the worker)
         self.db.commit()
         self.assertIn(t.id, self.payable())
         case.employer_status, case.client_status, case.status = "pending", "confirmed", "pending"

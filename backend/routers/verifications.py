@@ -526,6 +526,11 @@ def employer_decision(
     case = _get_case(db, case_id, user)
     if case.status == "closed":
         raise HTTPException(409, "Case is already closed")
+    # four-eyes (R-M1): nobody decides the employer side of their own record — the decision on a piece case pays the
+    # row (services/pay_gate._ledger_confirmed), and a decision on their own hours would confirm their own time
+    if user.id is not None and db.scalar(select(Employee.id).where(Employee.id == case.employee_id,
+                                                                    Employee.user_id == user.id)):
+        raise HTTPException(403, "这是你自己的记录，不能由你做雇主确认（四眼），请另一位负责人处理")
     if user.role not in EMPLOYER_ROLES:
         if user.role != "sup" or not user.bound_supplier_id or case.supplier_id != user.bound_supplier_id:
             raise HTTPException(403, "Only the employer or the responsible subcontractor can decide")

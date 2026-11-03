@@ -264,7 +264,8 @@ def _aueg_episodes(db, user: User) -> list[dict]:
                 continue
             package = episode["package"]
             rule = rules.get(package.customer_contract_id)
-            max_months = rule.max_assignment_months if rule else 18
+            # 0.3: above 18 months only with a stored agreement document; without one the count uses 18
+            max_months = aueg_effective_max_months(rule)
             equal_months = rule.equal_pay_months if rule else 9
             if rule and rule.extended_equal_pay_months:
                 equal_months = rule.extended_equal_pay_months
@@ -287,6 +288,8 @@ def _aueg_episodes(db, user: User) -> list[dict]:
                 flags.append("equal_pay_soon")
             if rule and rule.extended_equal_pay_months:
                 flags.append("tariff_basis_check")
+            if rule and int(rule.max_assignment_months or 0) > max_months:
+                flags.append("assignment_limit_document_missing")   # 0.3: a rule above 18 months without its agreement
             output.append({
                 "employee_id": episode["employee"].id,
                 "emp_no": episode["employee"].emp_no,
@@ -560,12 +563,11 @@ def roster(
             "payroll_data_status": "complete" if person.tax_id and person.social_security_no and person.iban else "review" if user.role in {"admin", "hr", "fin"} else None,
             "work_authorization_status": work_permit_statuses.get(person.id, "missing"),
         }
-        # 0.15: a sick day is health data — HR sees the sick days, everyone else (site managers, team leaders, finance)
-        # only the same days as 「缺勤」 without the reason
+        # 0.15 / R-P2: a sick day is health data (Art. 9 GDPR) — only HR gets the sick days. Everyone else (site
+        # managers, team leaders, finance, warehouse, supplier accounts) gets no sick or absence figure at all: a
+        # 「缺勤」 count of sick days alone is the same health figure under another label.
         if user.role in {"admin", "hr"}:
             row["sick_days"] = round(vacation["sick"], 2)
-        else:
-            row["absence_days"] = round(vacation["sick"], 2)
         if user.role not in {"admin", "hr"}:
             for key in ("phone", "email", "vacation_adjustment", "vacation_pending", "sick_days"):
                 row.pop(key, None)
@@ -1251,12 +1253,31 @@ def aueg_compliance(user: User = Depends(get_current_user), db=Depends(get_db)):
 
 class AuegRuleIn(BaseModel):
     customer_contract_id: int
+    # 0.3: up to 18 months (§ 1 Abs. 1b S. 1 AÜG); more only with a stored collective agreement of the client's industry or a
+    # works agreement based on it (§ 1 Abs. 1b S. 3 ff.) — extension_basis + the document (POST …/aueg-rules/{id}/document)
     max_assignment_months: int = Field(18, ge=1, le=36)
+    extension_basis: Optional[str] = Field(None, pattern="^(tarifvertrag|betriebsvereinbarung)$")
     equal_pay_months: int = Field(9, ge=1, le=24)
     extended_equal_pay_months: Optional[int] = Field(None, ge=9, le=36)
     tariff_reference: Optional[str] = None
     reviewed_on: Optional[date] = None
     notes: Optional[str] = None
+
+
+AUEG_STATUTORY_MAX_MONTHS = 18
+AUEG_EXTENSION_BASES = {"tarifvertrag": "甲方行业的劳资协议（Tarifvertrag der Einsatzbranche）",
+                        "betriebsvereinbarung": "基于该劳资协议的企业协议（Betriebsvereinbarung）"}
+
+
+def aueg_effective_max_months(rule) -> int:
+    """The maximum leasing period a rule may use: its own value up to 18, above 18 only with a stored agreement document
+    (a rule saved before 0.3 with more than 18 months and no document counts as 18 — never changed in the table)."""
+    if rule is None:
+        return AUEG_STATUTORY_MAX_MONTHS
+    months = int(rule.max_assignment_months or AUEG_STATUTORY_MAX_MONTHS)
+    if months > AUEG_STATUTORY_MAX_MONTHS and not (rule.extension_document_id and rule.extension_basis):
+        return AUEG_STATUTORY_MAX_MONTHS
+    return months
 
 
 @router.get("/compliance/aueg-rules")
@@ -1266,6 +1287,8 @@ def list_aueg_rules(user: User = Depends(get_current_user), db=Depends(get_db)):
     return [{
         "id": row.id, "customer_contract_id": row.customer_contract_id,
         "max_assignment_months": row.max_assignment_months, "equal_pay_months": row.equal_pay_months,
+        "effective_max_assignment_months": aueg_effective_max_months(row),
+        "extension_basis": row.extension_basis, "has_extension_document": bool(row.extension_document_id),
         "extended_equal_pay_months": row.extended_equal_pay_months,
         "tariff_reference": row.tariff_reference, "reviewed_on": _date_value(row.reviewed_on),
         "notes": row.notes, "updated_by": row.updated_by,
@@ -1280,15 +1303,63 @@ def save_aueg_rule(body: AuegRuleIn, user: User = Depends(get_current_user), db=
     row = db.scalar(select(AuegComplianceRule).where(
         AuegComplianceRule.customer_contract_id == body.customer_contract_id
     ))
+    if body.max_assignment_months > AUEG_STATUTORY_MAX_MONTHS:
+        # 0.3 / A§3.2: more than 18 months only with the agreement document stored for this contract
+        basis = body.extension_basis or (row.extension_basis if row is not None else None)
+        if row is None or not row.extension_document_id or not basis:
+            raise HTTPException(422, f"最长派遣月数超过 {AUEG_STATUTORY_MAX_MONTHS} 个月，必须先存甲方行业的劳资协议或基于它的企业协议文件"
+                                     "（§ 1 Abs. 1b S. 3 ff. AÜG）：先上传协议文件并选依据，再保存月数；没有文件就按 18 个月")
     if row is None:
         row = AuegComplianceRule(customer_contract_id=body.customer_contract_id)
         db.add(row)
-    for key, value in body.model_dump(exclude={"customer_contract_id"}).items():
+    for key, value in body.model_dump(exclude={"customer_contract_id", "extension_basis"}).items():
         setattr(row, key, value)
+    if body.extension_basis:
+        row.extension_basis = body.extension_basis
     row.updated_by = _actor(user)
     row.updated_at = datetime.utcnow()
     db.commit()
     return {"id": row.id, "customer_contract_id": row.customer_contract_id}
+
+
+from fastapi import File, Form, UploadFile  # noqa: E402  (0.3: the agreement document upload below)
+
+
+@router.post("/compliance/aueg-rules/{customer_contract_id}/document", status_code=201)
+async def upload_aueg_rule_document(customer_contract_id: int, basis: str = Form(...), reference: Optional[str] = Form(None),
+                                    file: UploadFile = File(...), user: User = Depends(get_current_user), db=Depends(get_db)):
+    """0.3：存档放宽最长派遣期限的劳资协议或企业协议文件（之后才能把最长派遣月数设到 18 以上）。"""
+    from backend.models.domain import CustomerContract
+    from backend.services.file_store import store_upload
+    require_permission(user, "hr.aueg.write")
+    if basis not in AUEG_EXTENSION_BASES:
+        raise HTTPException(422, "依据只能是 tarifvertrag（甲方行业的劳资协议）或 betriebsvereinbarung（基于它的企业协议）")
+    if db.get(CustomerContract, customer_contract_id) is None:
+        raise HTTPException(404, "甲方合同不存在")
+    row = db.scalar(select(AuegComplianceRule).where(AuegComplianceRule.customer_contract_id == customer_contract_id))
+    if row is None:
+        row = AuegComplianceRule(customer_contract_id=customer_contract_id, max_assignment_months=AUEG_STATUTORY_MAX_MONTHS,
+                                 equal_pay_months=9)
+        db.add(row)
+    blob = await store_upload(db, file, _actor(user))
+    row.extension_document_id, row.extension_basis = blob.id, basis
+    if reference:
+        row.tariff_reference = reference[:160]
+    row.updated_by = _actor(user)
+    row.updated_at = datetime.utcnow()
+    db.commit()
+    return {"id": row.id, "customer_contract_id": customer_contract_id, "extension_basis": basis,
+            "has_extension_document": True, "basis_label": AUEG_EXTENSION_BASES[basis]}
+
+
+@router.get("/compliance/aueg-rules/{customer_contract_id}/document")
+def download_aueg_rule_document(customer_contract_id: int, user: User = Depends(get_current_user), db=Depends(get_db)):
+    require_permission(user, "hr.aueg.read")
+    row = db.scalar(select(AuegComplianceRule).where(AuegComplianceRule.customer_contract_id == customer_contract_id))
+    blob = db.get(FileBlob, row.extension_document_id) if row is not None and row.extension_document_id else None
+    if blob is None:
+        raise HTTPException(404, "没有存档的协议文件")
+    return file_response(blob)
 
 
 @router.get("/minimum-wages")
@@ -1430,17 +1501,17 @@ def download_department_document(
     permission = _department_document_permission(department)
     document = db.get(EmployeeDocument, document_id)
     if document is None or document.is_deleted:
-        raise HTTPException(404, "Document not found")
+        raise HTTPException(404, "文件不存在")
     _employee_scope(db, document.employee_id, user, permission)
     if document.category not in DEPARTMENT_DOCUMENT_CATEGORIES[department]:
-        raise HTTPException(403, "Document category is not available through this department channel")
+        raise HTTPException(403, "这类文件不能通过这个部门渠道下载")
     if user.role not in {"admin", "hr"}:
         from backend.routers.personnel import is_sick_document
         if is_sick_document(db, document):
-            raise HTTPException(404, "Document not found")   # 0.15: a sick note stays with HR
+            raise HTTPException(404, "文件不存在")   # 0.15: a sick note stays with HR (same answer as a missing file)
     blob = db.get(FileBlob, document.file_id)
     if blob is None:
-        raise HTTPException(404, "File content not found")
+        raise HTTPException(404, "文件内容不存在")
     _record_access(db, user, department, f"document download:{document.category}",
                    ["employee_document_id", "category", "title"], 1)
     return file_response(blob, inline=inline)

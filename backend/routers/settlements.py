@@ -238,6 +238,12 @@ def generate_employee_settlements(
     claimed: set[int] = set()
     notes: list[str] = []
     noted: set[tuple] = set()
+    # the employer companies of each (employee, warehouse, business line, type) this month: a legacy settlement without a
+    # company needs a correction only when the month really splits (R-M9)
+    dim_entities: dict[tuple, set] = {}
+    for row in ts_rows:
+        dim_entities.setdefault((row["employee_id"], row["warehouse_code"], row["biz_line"], row["settlement_type"]),
+                                set()).add(row["entity_id"])
     for row in ts_rows:
         dims = (
             EmployeeSettlement.period == period,
@@ -260,6 +266,10 @@ def generate_employee_settlements(
                     claimed.update(x.id for x in legacy)
                     others = db.scalars(select(EmployeeSettlement).where(
                         *dims, EmployeeSettlement.entity_id.is_not(None))).all()
+                    if len(dim_entities[dim_key]) <= 1 and not others:
+                        # one employer all month (R-M9): the confirmed / paid legacy settlement is this employer's month,
+                        # left as it is without a correction note (as before settlements per employer)
+                        continue
                     notes.append(
                         f"{locked[0].emp_name}（{locked[0].emp_no}）{period} 已有旧版、没有记雇主公司的结算 "
                         f"{'、'.join(x.settle_no for x in locked)}"
