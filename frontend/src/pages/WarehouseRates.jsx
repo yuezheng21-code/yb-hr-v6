@@ -79,6 +79,9 @@ const BASIC_FIELDS = ['name', 'zone', 'biz_line', 'status', 'manager', 'phone', 
 const TEXT_FIELDS = new Set(['name', 'zone', 'biz_line', 'manager', 'phone', 'address']);
 const EMPTY_NEW = { code: '', name: '', zone: '', biz_line: '', status: 'active', wms_mode: 'none', manager: '', phone: '', address: '' };
 export const CODE_RE = /^[A-Z0-9-]{2,10}$/; // also the WMS warehouse code once lower-cased (contract P1: [a-z0-9-]{2,40})
+const CODE_RULE = '仓库代码只能用英文字母、数字和横线（-），2 到 10 位，例如 DO1 或 ESN-2'; // backend/schemas/warehouse.py
+// a 422 from the backend reads「code: Value error, 仓库代码只能…」: show the rule, not the validator's wording
+const plainError = message => String(message || '').replace(/(^|；)[\w.]*:? ?Value error, /g, '$1');
 
 // timestamps from the backend are naive UTC
 const when = value => {
@@ -217,7 +220,7 @@ export default function WarehouseRates({ token, user }) {
   // ── 新建仓库 (admin; POST /warehouses) ──
   const create = async () => {
     const code = String(creating.code || '').trim().toUpperCase();
-    if (!CODE_RE.test(code)) { toast('仓库代码 2-10 位，只用大写字母、数字和横线（开通 WMS 时，它的小写就是 WMS 仓代码）', 'err'); return; }
+    if (!CODE_RE.test(code)) { toast(`${CODE_RULE}（开通 WMS 时，它的小写就是 WMS 仓代码）`, 'err'); return; }
     if (warehouses.some(w => w.code.toUpperCase() === code)) { toast(`仓库代码 ${code} 已经有了`, 'err'); return; }
     if (!String(creating.name || '').trim()) { toast('请填写仓库名称', 'err'); return; }
     const body = { code, status: creating.status, wms_mode: creating.wms_mode, clock_radius_m: 1000 };
@@ -228,16 +231,19 @@ export default function WarehouseRates({ token, user }) {
       await loadList();
       await selectWH(code);
       toast(`已建仓库 ${code}。下一步：在「客户合同与工作包 › ① 甲方 × 仓库」关联甲方（自营仓跳过）`, 'ok');
-    } catch (e) { toast(e.message, 'err'); }
+    } catch (e) { toast(plainError(e.message), 'err'); }
   };
 
   // ── 开通 / 同步 / 停用 WMS ──
   const managedInst = rates?.wms?.instances?.find(i => i.active && i.managed);
   const manualActive = rates?.wms?.instances?.filter(i => i.active && !i.managed) || [];
+  // 停用 earlier: 开通 again takes the same WMS warehouse on the same deployment back (backend: what = '重新开通')
+  const reopenInst = !managedInst && rates?.wms?.status === 'inactive'
+    ? (rates.wms.instances || []).filter(i => i.managed && !i.active).slice(-1)[0] || null : null;
   const openProvision = () => {
     const def = activeDeployments.find(d => d.is_default) || (activeDeployments.length === 1 ? activeDeployments[0] : null);
-    setDialog({ kind: 'provision', step: 'confirm', rotate: false, deployment_id: managedInst?.deployment_id || def?.id || '', busy: false, error: '',
-      syncing: !!managedInst, slug: managedInst?.tenant_slug || rates.code.toLowerCase() });
+    setDialog({ kind: 'provision', step: 'confirm', rotate: false, deployment_id: managedInst?.deployment_id || reopenInst?.deployment_id || def?.id || '', busy: false, error: '',
+      syncing: !!managedInst, reopening: !!reopenInst, slug: managedInst?.tenant_slug || reopenInst?.tenant_slug || rates.code.toLowerCase() });
   };
   const runProvision = async (adopt = false) => {
     const body = { rotate: !!dialog.rotate, adopt };
@@ -295,6 +301,8 @@ export default function WarehouseRates({ token, user }) {
       if (wms.warnings?.length) return { label: '开通 WMS', sub: wms.warnings[0], state: 'bad', help: wms.warnings.join('；') };
       if (wms.status === 'active') return { label: '开通 WMS', sub: wms.managed ? `HR 托管 · ${when(managedInst?.last_sync_at)}` : '手工对接', state: 'done',
         help: '名称、模式、启用状态改过之后，点「同步到 WMS」；改甲方关联或片区不用同步，谁能进 WMS 下次进入时按新范围算。' };
+      if (reopenInst) return { label: '开通 WMS', sub: '已停用 · 点「重新开通 WMS」', state: 'cur',
+        help: 'WMS 停用过：点「重新开通 WMS」，同一个 WMS 仓（数据都在）重新启用，用原来的 WMS 登记和密钥；要换钥匙就勾选「同时更换密钥」。', onClick: isAdmin ? openProvision : undefined };
       return { label: '开通 WMS', sub: isAdmin && deployments && !activeDeployments.length ? '先登记 WMS 部署' : '点「开通 WMS」', state: 'cur',
         help: '点「开通 WMS」：本系统调用 WMS 平台接口，在 WMS 里建这个仓（仓代码 = 仓库代码小写），预置库位，单点登录密钥和推送密钥两边一次写好，不用复制粘贴对接码。',
         onClick: isAdmin ? (deployments && !activeDeployments.length ? () => navigate('/wms-links') : openProvision) : undefined };
@@ -497,7 +505,7 @@ export default function WarehouseRates({ token, user }) {
               <div><button type="button" className="mz-btn mz-btn-s" style={{ marginTop: 6 }} onClick={() => navigate('/wms-links')}>去登记 WMS 部署</button></div>
             </div>}
             {isAdmin && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {canOpen && !noPlatform && <button className="b bga" onClick={openProvision}>{managedInst ? '同步到 WMS' : '开通 WMS'}</button>}
+              {canOpen && !noPlatform && <button className="b bga" onClick={openProvision}>{managedInst ? '同步到 WMS' : reopenInst ? '重新开通 WMS' : '开通 WMS'}</button>}
               {managedInst && <button className="b bgr" disabled={editing} onClick={() => setDialog({ kind: 'deactivate', step: 'confirm', force: false, busy: false, error: '', slug: managedInst.tenant_slug })}>停用 WMS</button>}
               {rates.wms?.instances?.some(i => i.managed) && <button className="b bgh" disabled={remote?.loading} onClick={checkRemote}>{remote?.loading ? '查询中…' : '查 WMS 那边的状态'}</button>}
             </div>}
@@ -622,7 +630,9 @@ export default function WarehouseRates({ token, user }) {
         footer={<><button className="mz-btn" onClick={() => setCreating(null)}>取消</button><button className="mz-btn mz-btn-p" onClick={create}>建仓库</button></>}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
           <div className="mz-field"><label>仓库代码（2-10 位大写字母 / 数字 / 横线，建好不再改）</label>
-            <input className="mz-input" value={creating.code} maxLength={10} onChange={e => setCreating(v => ({ ...v, code: e.target.value.toUpperCase() }))} placeholder="例：DTM9" /></div>
+            <input className="mz-input mn" value={creating.code} maxLength={10} autoCapitalize="characters" autoComplete="off" spellCheck={false}
+              style={{ textTransform: 'uppercase' }} title={CODE_RULE}
+              onChange={e => setCreating(v => ({ ...v, code: e.target.value.toUpperCase().replace(/\s/g, '') }))} placeholder="例：DTM9 或 ESN-2" /></div>
           <div className="mz-field"><label>名称</label>
             <input className="mz-input" value={creating.name} maxLength={100} onChange={e => setCreating(v => ({ ...v, name: e.target.value }))} placeholder="例：Amazon DTM9 Dortmund" /></div>
           <div className="mz-field"><label>片区（从已有的选，或填新的）</label>
@@ -654,25 +664,34 @@ export default function WarehouseRates({ token, user }) {
       {/* ── 开通 / 同步 WMS ── */}
       {dialog?.kind === 'provision' && rates && (() => {
         const dep = (deployments || []).find(d => d.id === Number(dialog.deployment_id));
-        const { syncing, slug } = dialog; // as it was when the dialog opened (the refresh after success changes managedInst)
+        const { syncing, reopening, slug } = dialog; // as it was when the dialog opened (the refresh after success changes managedInst)
         const mode = MODE_LABEL[rates.wms_mode] || rates.wms_mode;
         const close = () => setDialog(null);
         if (dialog.step === 'result') {
           const r = dialog.result || {};
           const seeded = Array.isArray(r.locations_seeded) ? r.locations_seeded.length : r.locations_seeded;
-          return <Modal title={`${syncing ? '已同步' : '已开通'} · ${rates.code}`} onClose={close}
+          const what = r.what || (syncing ? '同步' : reopening ? '重新开通' : '开通'); // backend: 开通 / 重新开通 / 同步
+          const linkStyle = { display: 'inline-flex', alignItems: 'center', textDecoration: 'none' };
+          return <Modal title={`已${what} · ${rates.code}`} onClose={close}
             footer={<button className="mz-btn mz-btn-p" onClick={close}>好</button>}>
             <div style={{ display: 'grid', gap: 10, fontSize: 13, lineHeight: 1.7 }}>
               <div className="alert alert-gn" style={{ margin: 0 }}>{r.note || '完成'}</div>
               <div>WMS 仓 <b className="mn">{r.tenant_slug}</b>（部署「{r.deployment?.name || '—'}」）· 模式 {MODE_LABEL[r.wms_mode] || r.wms_mode}</div>
-              <div>在 WMS 里：{r.created_in_wms ? '新建了这个仓' : '更新了已有的仓'}；在本系统：{r.created_in_hr ? '新建了 WMS 登记' : '用原来的 WMS 登记'}{r.adopted_manual_instance ? '（手工对接的登记已改为 HR 托管）' : ''}</div>
+              <div>在 WMS 里：{r.reopened ? '重新启用了原来的仓（数据都在）' : r.created_in_wms ? '新建了这个仓' : '更新了已有的仓'}；在本系统：{r.created_in_hr ? '新建了 WMS 登记' : '用原来的 WMS 登记'}{r.adopted_manual_instance ? '（手工对接的登记已改为 HR 托管）' : ''}</div>
               <div>预置库位：{seeded == null ? '—' : seeded ? `${seeded} 个` : '没有新加（已经有库位）'}</div>
               <div>单点登录密钥：{r.rotated?.sso_secret ? '已换新的' : '不变'}；推送密钥：{r.rotated?.ingest_key ? '已换新的' : '不变'}（两边同时写好，不用复制粘贴）</div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                {okUrl(r.console_url) && <a className="mz-btn" href={r.console_url} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>WMS 后台地址</a>}
-                {okUrl(r.pda_url) && <a className="mz-btn" href={r.pda_url} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>PDA 地址</a>}
-                {r.instance_id && <button className="mz-btn mz-btn-p" onClick={() => enter(r.instance_id, 'console')}>用本系统账号进入后台</button>}
-              </div>
+              {r.instance_id && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button className="mz-btn mz-btn-p" onClick={() => enter(r.instance_id, 'console')}>进入 WMS 后台</button>
+                <button className="mz-btn mz-btn-p" onClick={() => enter(r.instance_id, 'pda')}>进入 PDA</button>
+              </div>}
+              <div className="mz-hint">推荐用「进入 WMS 后台 / 进入 PDA」：用本系统账号直接进这个仓，不用 WMS 密码，权限跟着派驻和任命走。以后在这里的 WMS 区块或「客户仓 WMS」也能一键进入。</div>
+              {(okUrl(r.console_url) || okUrl(r.pda_url)) && <div style={{ display: 'grid', gap: 6 }}>
+                <div className="mz-muted">下面两个是这个仓自己的 WMS 登录页（地址带 ?slug={r.tenant_slug}，打开就是这个仓）：要用 WMS 自己的账号和密码登录，只给没有本系统账号的人用，或存成书签。</div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {okUrl(r.console_url) && <a className="mz-btn" href={r.console_url} target="_blank" rel="noopener noreferrer" style={linkStyle}>WMS 登录页（后台）</a>}
+                  {okUrl(r.pda_url) && <a className="mz-btn" href={r.pda_url} target="_blank" rel="noopener noreferrer" style={linkStyle}>WMS 登录页（PDA）</a>}
+                </div>
+              </div>}
               <div className="mz-hint">下一步：在「驻场编制」把人派到这个仓；今天能在这里上岗的人才能进这个 WMS。</div>
             </div>
           </Modal>;
@@ -691,12 +710,13 @@ export default function WarehouseRates({ token, user }) {
             </div>
           </Modal>;
         }
-        return <Modal title={`${syncing ? '同步到 WMS' : '开通 WMS'} · ${rates.code}`} onClose={close}
+        const verb = syncing ? '同步' : reopening ? '重新开通' : '开通';
+        return <Modal title={`${syncing ? '同步到 WMS' : `${verb} WMS`} · ${rates.code}`} onClose={close}
           footer={<><button className="mz-btn" onClick={close}>取消</button>
-            <button className="mz-btn mz-btn-p" disabled={dialog.busy || (!syncing && activeDeployments.length > 1 && !dialog.deployment_id)} onClick={() => runProvision(false)}>
-              {dialog.busy ? (syncing ? '同步中…' : '开通中…') : syncing ? (dialog.rotate ? '确认同步并更换密钥' : '确认同步') : '确认开通'}</button></>}>
+            <button className="mz-btn mz-btn-p" disabled={dialog.busy || (!syncing && !reopening && activeDeployments.length > 1 && !dialog.deployment_id)} onClick={() => runProvision(false)}>
+              {dialog.busy ? `${verb}中…` : `确认${verb}${dialog.rotate ? '并更换密钥' : ''}`}</button></>}>
           <div style={{ display: 'grid', gap: 10, fontSize: 13, lineHeight: 1.7 }}>
-            {!syncing && activeDeployments.length > 1 && <div className="mz-field"><label>开在哪套 WMS 上</label>
+            {!syncing && !reopening && activeDeployments.length > 1 && <div className="mz-field"><label>开在哪套 WMS 上</label>
               <select className="mz-select" value={dialog.deployment_id} onChange={e => setDialog(d => ({ ...d, deployment_id: e.target.value }))}>
                 <option value="">选一套</option>
                 {activeDeployments.map(d => <option key={d.id} value={d.id}>{d.name} · {d.base_url}{d.is_default ? '（默认）' : ''}</option>)}
@@ -706,6 +726,11 @@ export default function WarehouseRates({ token, user }) {
               <li>把名称「{rates.name}」、模式「{mode}」和启用状态发给 WMS 仓 <b className="mn">{slug}</b>；</li>
               <li>{dialog.rotate ? '单点登录密钥和推送密钥两边同时换新的（旧的立刻作废）' : '密钥不变'}；</li>
               <li>不新建任何东西，也不删任何数据。</li>
+            </ol> : reopening ? <ol style={{ margin: 0, paddingLeft: 20 }}>
+              <li>WMS 仓 <b className="mn">{slug}</b> 之前停用了：重新启用它，名称「{rates.name}」、模式「{mode}」一起发给 WMS{dep ? `「${dep.name}」` : ''}；</li>
+              <li>用原来的 WMS 登记和原来的密钥{dialog.rotate ? '，但单点登录密钥和推送密钥两边同时换新的（旧的立刻作废）' : '（要换钥匙就勾选下面的「同时更换密钥」）'}；</li>
+              <li>库位、库存、单据、账号都还在：不新建，也不删任何数据；</li>
+              <li>WMS 接受之后，本系统才改；WMS 拒绝或连不上，本系统什么都不改。</li>
             </ol> : <ol style={{ margin: 0, paddingLeft: 20 }}>
               <li>在 WMS{dep ? `「${dep.name}」（${dep.base_url}）` : ''}里建仓 <b className="mn">{slug}</b>，模式「{mode}」；WMS 里已有同名的仓就更新它；</li>
               <li>第一次开通按模式预置库位（收货、存储、隔离、电池隔离 BATT-Q01、月台、拣货；「只记作业」只建最少的），已有库位就不加；</li>
@@ -714,8 +739,8 @@ export default function WarehouseRates({ token, user }) {
               <li>之后谁能进这个 WMS，跟着这个仓的派驻和任命走。</li>
             </ol>}
             {!syncing && manualActive.length > 0 && <div className="alert alert-og" style={{ margin: 0 }}>这个仓已经手工对接了 WMS：开通会把同一套 WMS 上的手工登记改为 HR 托管。手工对接的是另一套 WMS 时，本系统会拒绝开通，请先在「客户仓 WMS」停用它。</div>}
-            {syncing && <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <input type="checkbox" checked={!!dialog.rotate} onChange={e => setDialog(d => ({ ...d, rotate: e.target.checked }))} /> 同步并更换密钥（怀疑钥匙泄露时用）
+            {(syncing || reopening) && <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input type="checkbox" checked={!!dialog.rotate} onChange={e => setDialog(d => ({ ...d, rotate: e.target.checked }))} /> {syncing ? '同步并更换密钥（怀疑钥匙泄露时用；只点「同步」不换钥匙）' : '同时更换密钥（怀疑钥匙泄露时用；不勾就用原来的钥匙）'}
             </label>}
             {dialog.error && <div className="alert alert-rd" style={{ margin: 0 }}>{dialog.error}</div>}
           </div>
@@ -741,7 +766,7 @@ export default function WarehouseRates({ token, user }) {
             <ul style={{ margin: 0, paddingLeft: 20 }}>
               <li>WMS 拒绝这个仓的登录和单点登录，后台任务跳过它；</li>
               <li>本系统这边的 WMS 登记和推送密钥一起停用；</li>
-              <li>WMS 里的数据都保留，以后点「开通 WMS」即可恢复。</li>
+              <li>WMS 里的数据都保留，以后点「重新开通 WMS」即可恢复（同一个 WMS 仓，原来的密钥）。</li>
             </ul>
             <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <input type="checkbox" checked={!!dialog.force} onChange={e => setDialog(d => ({ ...d, force: e.target.checked }))} /> WMS 连不上也停用（只在本系统停用，WMS 那边还要有人再停一次）

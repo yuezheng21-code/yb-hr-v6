@@ -9,6 +9,9 @@ Where the key comes from (first match wins):
      other provider in PROVIDERS (OPENAI_API_KEY, DEEPSEEK_API_KEY …). Without ASSISTANT_PROVIDER the first provider in
      registry order that has a key is used, so the free Gemini tier still comes first.
   3. Nothing → provider() is None and the callers answer from rules.
+A row that belongs to one warehouse of a shared deployment (tenant_id set) and has no key of its own uses the
+environment key with the provider's registry address only: its base_url is ignored, so a warehouse admin can never
+send the deployment's key to an address of their choosing (rows without tenant_id, e.g. HR's, are the default).
 
 Three call families: Gemini over its REST API (httpx), Anthropic through the official SDK, and every OpenAI-compatible
 /chat/completions endpoint (OpenAI, DeepSeek, 通义千问, 豆包, 混元, NVIDIA NIM, anything custom) with httpx.
@@ -147,11 +150,16 @@ def _resolve(p: Optional[str] = None) -> dict:
         return {**empty, "reason": f"未知的供应商 {p}"}
     entry = PROVIDERS[p]
     row = _config_row(p) or {}
-    key = (row.get("api_key") or "").strip()
-    source = "db" if key else ("env" if _env_key(p) else None)
-    key = key or _env_key(p)
+    own_key = (row.get("api_key") or "").strip()
+    source = "db" if own_key else ("env" if _env_key(p) else None)
+    key = own_key or _env_key(p)
     model = (row.get("model") or "").strip() or (os.environ.get(entry["model_env"], "") if entry["model_env"] else "") or entry["default_model"]
-    base_url = ((row.get("base_url") or "").strip() or entry["base_url"]).rstrip("/")
+    saved_base = (row.get("base_url") or "").strip()
+    if row.get("tenant_id") and not own_key:
+        # a warehouse's own row (shared deployment) without a key of its own borrows the deployment's key: that key only
+        # ever goes to the provider's registry address, never to an address the warehouse typed in
+        saved_base = ""
+    base_url = (saved_base or entry["base_url"]).rstrip("/")
     reason = "" if key else f"{entry['label']} 没有密钥：在 系统设置 › 智能体模型 里粘贴并保存"
     return {"provider": p, "label": entry["label"], "model": model or None, "base_url": base_url or None, "api_key": key or None,
             "source": source, "reason": reason}

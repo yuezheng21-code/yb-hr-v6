@@ -54,6 +54,7 @@ class FakeWms:
 
     def __init__(self, key=PLATFORM_KEY, base=BASE):
         self.key, self.base, self.tenants, self.calls, self.fail = key, base, {}, [], None
+        self.platform_off = False   # a WMS without WMS_PLATFORM_KEY: 404 for every platform path, before the key check
 
     def manual_tenant(self, slug, warehouse_code=""):
         self.tenants[slug] = {"slug": slug, "name": "Hand", "warehouse_code": warehouse_code, "wms_mode": "", "active": True,
@@ -68,8 +69,14 @@ class FakeWms:
             raise httpx.ReadTimeout("slow", request=req)
         if isinstance(self.fail, int):
             return httpx.Response(self.fail, json={"detail": "kaputt"}, request=req)
+        if isinstance(self.fail, tuple):            # (status, text): a proxy / HTML answer, not JSON
+            return httpx.Response(self.fail[0], text=self.fail[1], request=req)
+        if self.platform_off:
+            return httpx.Response(404, json={"detail": "Not Found"}, request=req)
         if not hmac.compare_digest((headers or {}).get("Authorization", ""), f"Bearer {self.key}"):
             return httpx.Response(401, json={"detail": "Unauthorized"}, request=req)
+        if url == self.base + "/api/v1/platform/ping" and method == "GET":
+            return httpx.Response(200, json={"ok": True, "service": "wms"}, request=req)
         m = re.match(r"^/api/v1/platform/tenants/([a-z0-9-]{2,40})(/deactivate)?$", url[len(self.base):])
         if not url.startswith(self.base) or not m:
             return httpx.Response(404, json={"detail": "Not Found"}, request=req)
@@ -164,18 +171,135 @@ class ProvisioningTests(unittest.TestCase):
         self.assertEqual(defaults, [other["id"]])
 
     def test_connection_check(self):
-        out = wl.test_deployment(self.dep["id"], self.admin, self.db)          # the probe tenant does not exist: 404 = key accepted
-        self.assertTrue(out["ok"], out)
+        """测试连接 calls GET /api/v1/platform/ping: 200 ok; 401 wrong key; 404 = reachable but the platform API is off
+        (before: a 404 from the old tenant probe counted as ok, so a WMS without WMS_PLATFORM_KEY passed the check)."""
+        out = wl.test_deployment(self.dep["id"], self.admin, self.db)
+        self.assertEqual((out["ok"], out["message"]), (True, "连接正常，平台密钥有效"))
         probe = self.wms.calls[-1]
-        self.assertEqual((probe["method"], probe["url"]), ("GET", BASE + "/api/v1/platform/tenants/hr-connection-check"))
+        self.assertEqual((probe["method"], probe["url"]), ("GET", BASE + "/api/v1/platform/ping"))
         self.assertEqual(probe["headers"]["Authorization"], "Bearer " + PLATFORM_KEY)
         self.wms.key = "another-key-" + "y" * 30
         out = wl.test_deployment(self.dep["id"], self.admin, self.db)
         self.assertFalse(out["ok"])
-        self.assertIn("不认这把平台密钥", out["message"])
-        self.wms.fail = "network"
-        self.assertIn("连不上", wl.test_deployment(self.dep["id"], self.admin, self.db)["message"])
+        self.assertTrue(out["message"].startswith("平台密钥不对"), out["message"])
+        self.wms.key, self.wms.platform_off = PLATFORM_KEY, True
+        out = wl.test_deployment(self.dep["id"], self.admin, self.db)
+        self.assertEqual((out["ok"], out["message"]), (False, "能连上，但平台接口没有开启（WMS 没配 WMS_PLATFORM_KEY）"))
+        self.assertEqual(self.db.get(WmsDeployment, self.dep["id"]).last_check_result,
+                         "失败：能连上，但平台接口没有开启（WMS 没配 WMS_PLATFORM_KEY）")
+        self.wms.platform_off, self.wms.fail = False, "network"
+        message = wl.test_deployment(self.dep["id"], self.admin, self.db)["message"]
+        self.assertIn("连不上", message)
+        self.assertNotIn("本系统什么都没改", message)   # a check changes nothing anyway: the bare reason
         self.assertIn("失败", self.db.get(WmsDeployment, self.dep["id"]).last_check_result)
+
+    def test_non_json_answers_are_not_echoed_or_stored(self):
+        """A proxy / HTML error page is never copied into messages, last_check_result or last_sync_error: status only."""
+        page = "<html><body>internal debug: db=postgres://admin:hunter2@10.0.0.5 trace…</body></html>"
+        self.wms.fail = (502, page)
+        out = wl.test_deployment(self.dep["id"], self.admin, self.db)
+        self.assertFalse(out["ok"])
+        self.assertIn("HTTP 502", out["message"])
+        stored = self.db.get(WmsDeployment, self.dep["id"]).last_check_result
+        for text in (out["message"], stored):
+            self.assertNotIn("hunter2", text)
+            self.assertNotIn("<html", text)
+        self.wms.fail = (200, page)                      # 200 but not JSON: not that WMS
+        detail = self.refused(lambda: self.provision("W1", wms_mode="hub"), status=502)
+        self.assertNotIn("hunter2", str(detail))
+        self.assertIn("不是 JSON（HTTP 200）", str(detail))
+        self.assertEqual(self.db.scalar(select(func.count(WmsInstance.id))), 0)   # nothing saved
+        # a JSON answer still says what the WMS objected to
+        self.wms.fail = 500
+        out = wl.test_deployment(self.dep["id"], self.admin, self.db)
+        self.assertIn("HTTP 500：kaputt", out["message"])
+        # 200 JSON from something that is not the WMS platform API (no ok: true): not passed
+        self.wms.fail = None
+        with mock.patch.object(wl, "platform_call", return_value=(200, {"status": "up"})):
+            out = wl.test_deployment(self.dep["id"], self.admin, self.db)
+        self.assertEqual(out["ok"], False)
+        self.assertIn("不是 WMS 平台接口的回答", out["message"])
+
+    def test_moving_a_deployment_needs_the_platform_key_again(self):
+        """The stored platform key goes with every call to the deployment's address. Before: an edit could point the
+        address elsewhere and keep the key, and the next 测试连接 sent the key there. Now the key must be typed again."""
+        dep_id = self.dep["id"]
+        detail = self.refused(wl.update_deployment, dep_id, wl.DeploymentIn(name="Segen WMS", base_url="https://elsewhere.example.com"),
+                              self.admin, self.db, status=400)
+        self.assertEqual(detail, "改了 WMS 地址请重新填写平台密钥")
+        self.db.rollback()
+        self.assertEqual(self.db.get(WmsDeployment, dep_id).base_url, BASE)
+        wl.test_deployment(dep_id, self.admin, self.db)
+        self.assertTrue(all(c["url"].startswith(BASE) for c in self.wms.calls))          # the key never left for the new host
+        # same address (trailing slash only) without a key: fine; a new address with the key: fine, instances follow
+        wl.update_deployment(dep_id, wl.DeploymentIn(name="Segen WMS", base_url=BASE + "/"), self.admin, self.db)
+        self.provision(wms_mode="hub")
+        moved = wl.update_deployment(dep_id, wl.DeploymentIn(name="Segen WMS", base_url="https://wms2.example.com",
+                                                             platform_key="n" * 40), self.admin, self.db)
+        self.assertEqual((moved["base_url"], moved["key_hint"]), ("https://wms2.example.com", "nnnn"))
+        self.assertEqual(self.db.scalar(select(WmsInstance)).base_url, "https://wms2.example.com")
+
+    def test_deployment_address_may_not_be_an_internal_ip(self):
+        """IP literals that are private, loopback, link-local (cloud metadata) or otherwise not public are refused for a
+        deployment — also in the spellings a resolver accepts. Names (and the plain http://localhost for development) pass."""
+        for url in ("https://10.0.0.1:8443", "https://169.254.169.254", "https://127.0.0.1", "http://127.0.0.1:9", "https://[::1]",
+                    "https://[fd00::1]", "https://[fe80::1]", "https://192.168.1.10/wms", "https://172.16.0.3", "https://127.1",
+                    "https://2130706433", "https://0x7f000001", "https://[::ffff:10.0.0.1]", "https://100.64.0.1", "https://0.0.0.0"):
+            detail = self.refused(wl.create_deployment, wl.DeploymentIn(name="intern", base_url=url, platform_key="k" * 40),
+                                  self.admin, self.db, status=400)
+            self.assertIn("内网", detail, url)
+        for url in ("http://localhost:8001", "https://wms-c.example.com", "https://8.8.8.8"):
+            self.assertEqual(wl.create_deployment(wl.DeploymentIn(name="ok " + url[-6:], base_url=url, platform_key="k" * 40),
+                                                  self.admin, self.db)["base_url"], url)
+        self.refused(wl.update_deployment, self.dep["id"], wl.DeploymentIn(name="Segen WMS", base_url="https://10.1.2.3",
+                                                                          platform_key=PLATFORM_KEY), self.admin, self.db, status=400)
+        # an address stored before this rule is not called
+        self.db.rollback()
+        self.db.get(WmsDeployment, self.dep["id"]).base_url = "https://169.254.169.254"
+        self.db.commit()
+        calls = len(self.wms.calls)
+        out = wl.test_deployment(self.dep["id"], self.admin, self.db)
+        self.assertFalse(out["ok"])
+        self.assertEqual(len(self.wms.calls), calls)
+        # nor registered from the environment
+        for dep in self.db.scalars(select(WmsDeployment)).all():
+            self.db.delete(dep)
+        self.db.commit()
+        with mock.patch.dict(os.environ, {"WMS_PLATFORM_URL": "https://10.0.0.7", "WMS_PLATFORM_KEY": PLATFORM_KEY}):
+            self.assertEqual(wl.list_deployments(self.admin, self.db), [])
+
+    def test_open_again_after_stop_is_called_reopen(self):
+        first = self.provision(wms_mode="hub")
+        self.assertEqual((first["what"], first["reopened"]), ("开通", False))
+        synced = self.provision()
+        self.assertEqual((synced["what"], synced["reopened"], synced["note"][:3]), ("同步", False, "已同步"))
+        warehouses.deactivate_wms("W1", wl.DeactivateIn(), self.admin, self.db)
+        again = self.provision()
+        self.assertEqual((again["what"], again["reopened"], again["created_in_hr"]), ("重新开通", True, False))
+        self.assertTrue(again["note"].startswith("已重新开通："), again["note"])
+        log = self.db.scalars(select(AuditLog).where(AuditLog.action == "wms_provision").order_by(AuditLog.id.desc())).first()
+        self.assertTrue(log.detail.startswith("W1：重新开通 WMS"), log.detail)
+        later = self.provision()                                                   # open again: a sync
+        self.assertEqual((later["what"], later["reopened"]), ("同步", False))
+
+    def test_forced_stop_while_the_wms_is_down_does_not_say_nothing_changed(self):
+        """停用 with 「WMS 连不上也停用」: HR does stop the instance, so its warnings, last_sync_error and audit carry the
+        bare reason — not 「本系统什么都没改」, which the unforced refusal (rightly) says."""
+        self.provision(wms_mode="hub")
+        inst_id = self.db.scalar(select(WmsInstance.id))
+        for fail, words in (("network", "连不上 WMS"), ("timeout", "秒内没有回应")):
+            self.wms.fail = None
+            self.provision()                                   # open again
+            self.wms.fail = fail
+            refused = self.refused(warehouses.deactivate_wms, "W1", wl.DeactivateIn(), self.admin, self.db, status=502 if fail == "network" else 504)
+            self.assertIn("本系统什么都没改", refused)
+            forced = warehouses.deactivate_wms("W1", wl.DeactivateIn(force=True), self.admin, self.db)
+            inst = self.db.get(WmsInstance, inst_id)
+            audit = self.db.scalars(select(AuditLog).where(AuditLog.action == "wms_deactivate").order_by(AuditLog.id.desc())).first()
+            self.assertFalse(inst.active)
+            for text_ in (*forced["warnings"], inst.last_sync_error, audit.detail):
+                self.assertIn(words, text_)
+                self.assertNotIn("本系统什么都没改", text_)
 
     def test_env_deployment_is_registered_once(self):
         self.db.delete(self.db.get(WmsDeployment, self.dep["id"]))
@@ -197,6 +321,31 @@ class ProvisioningTests(unittest.TestCase):
         self.assertEqual(self.db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "warehouse_wms_mode")), 1)
         self.refused(warehouses.update_warehouse, "W1", WarehouseUpdate(wms_mode="hub"), self.hr, self.db, status=403)
         self.assertEqual(self.db.get(Warehouse, self.w2.id).wms_mode, "none")
+
+    def test_new_warehouse_code_is_checked_and_unique(self):
+        """The code becomes the WMS warehouse code (lower case) and keys every lookup. Before: any text was stored as
+        typed ('w 1', 'qa_2' — refused later at 开通), and a duplicate code surfaced as a database error (500)."""
+        from backend.schemas.warehouse import WarehouseCreate
+        made = warehouses.create_warehouse(WarehouseCreate(code="  esn-2 ", name="Essen 2"), self.admin, self.db)
+        self.assertEqual(made["code"], "ESN-2")
+        for bad in ("A", "ABCDEFGHIJK", "W 1", "W_1", "仓1", "ßß", "", None):
+            with self.assertRaises(ValidationError, msg=repr(bad)) as ctx:
+                WarehouseCreate(code=bad, name="x")
+            self.assertIn("仓库代码只能用英文字母、数字和横线", str(ctx.exception))
+        self.assertEqual(self.refused(warehouses.create_warehouse, WarehouseCreate(code="w1", name="Doppelt"), self.admin, self.db,
+                                      status=409), "仓库代码 W1 已经有了")
+        self.db.add(Warehouse(code="dor", name="Alt (klein geschrieben)"))           # a legacy lower-case code
+        self.db.commit()
+        self.assertEqual(self.refused(warehouses.create_warehouse, WarehouseCreate(code="DOR", name="Dortmund 2"), self.admin, self.db,
+                                      status=409), "仓库代码 DOR 已经有了")
+        # saved at the same moment by someone else: the unique index answers, still a 409
+        with mock.patch.object(self.db, "scalar", return_value=None):
+            detail = self.refused(warehouses.create_warehouse, WarehouseCreate(code="W2", name="Doppelt"), self.admin, self.db,
+                                  status=409)
+        self.assertEqual(detail, "仓库代码 W2 已经有了")
+        self.assertEqual(self.db.scalar(select(func.count(Warehouse.id)).where(Warehouse.code == "W2")), 1)
+        # existing odd codes are still read back as they are (the check is on create only)
+        self.assertIn("dor", [w["code"] for w in warehouses.list_warehouses(None, None, self.admin, self.db)])
 
     def test_derived_block_on_the_warehouse_api(self):
         today = business_date()

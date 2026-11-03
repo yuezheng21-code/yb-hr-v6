@@ -326,8 +326,10 @@ def update_employee(
         warehouse=data.get("primary_warehouse", emp.primary_warehouse),
         biz_line=data.get("biz_line", emp.biz_line),
     )
+    sites_before = (emp.primary_warehouse, emp.secondary_warehouses)
     for k, v in data.items():
         setattr(emp, k, v)
+    sites_changed = (emp.primary_warehouse, emp.secondary_warehouses) != sites_before
 
     if emp.user_id is None:
         _create_employee_account(
@@ -346,6 +348,11 @@ def update_employee(
     emp.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(emp)
+    if sites_changed and emp.user_id and (account := db.get(User, emp.user_id)) is not None:
+        # home / secondary warehouse changed: a worker's client-WMS access follows them (services/wms_sso.access_for),
+        # so end the sessions in every WMS they may no longer enter (in the background; an unreachable WMS never blocks)
+        from backend.services.wms_sso import revoke_lost
+        revoke_lost(db, account)
     return _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
 
 

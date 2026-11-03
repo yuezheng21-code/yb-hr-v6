@@ -30,8 +30,8 @@ from backend.models.employee import Employee
 from backend.models.supplier import Supplier
 from backend.models.container import ContainerRecord
 from backend.models.operation import OperatorAlias
-from backend.routers.operations import authenticate_source, source_scopes, ingest, API_SCOPES
-from backend.services.ops_ingest import Matcher, SYSTEM_PRESETS, build_external_reference, normalize_operator_mapping
+from backend.routers.operations import _placement_windows, authenticate_source, source_scopes, ingest, API_SCOPES
+from backend.services.ops_ingest import Matcher, SYSTEM_PRESETS, _placed_on, build_external_reference, normalize_operator_mapping
 from backend.services.sequence import next_sequence_no, make_prefix
 
 router = APIRouter(prefix="/api/v1/ext", tags=["external"])
@@ -144,6 +144,8 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
         raise HTTPException(422, "接入源的操作员映射无效，请修正后再推送") from exc
     matcher = Matcher(db, src.system, operator_mapping=operator_mapping)
     created, updated, skipped, errors, warnings = 0, 0, 0, [], []
+    # the same people the WMS gate and /ops/ingest admit: home / secondary warehouse, or a placement there on the day
+    windows = _placement_windows(db, src.default_warehouse) if (src.default_warehouse or "").strip() else {}
     for idx, r in enumerate(records, 1):
         try:
             raw_ext = str(_g(r, "external_id", "id", "record_id") or "").strip()
@@ -176,8 +178,8 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
                 emp = matcher.employee(str(key).strip(), str(key).strip()) if key not in (None, "") else None
                 if emp is None:
                     unknown.append(str(key))
-                elif not _employee_assigned_to_warehouse(emp, wh):
-                    raise ValueError(f"员工 {key} 不属于接入源绑定仓库")
+                elif not (_employee_assigned_to_warehouse(emp, wh) or _placed_on(windows, emp.id, fields["work_date"])):
+                    raise ValueError(f"员工 {key} 不属于接入源绑定仓库，作业日也没有派驻到这个仓")
                 elif emp.id not in ids:
                     ids.append(emp.id)
             if unknown:

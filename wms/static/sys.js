@@ -97,23 +97,81 @@
 
   /* ── 系统设置 ── */
   SYS.settings = async () => {
-    const [users, sync] = await Promise.all([get('/api/v2/users'), get('/api/v1/erp-sync')]);
+    const [users, sync, hr] = await Promise.all([get('/api/v2/users'), get('/api/v1/erp-sync'), get('/api/v1/settings/hr-link').catch(e => ({error: e.message}))]);
     main().innerHTML = `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">账号</h2>${act('新建账号', SYS.newUser, 'primary')}</div>
     ${table(users, [['username', '用户名'], ['display_name', '姓名'], ['role', '角色'], ['employee_no', '工号'], ['client_code', '客户'], [u => u.active ? badge('启用', {x: 'ok'}) : badge('停用', {x: 'mute'}), '状态'],
       [u => act(u.active ? '停用' : '启用', async () => { if (await run(() => put(`/api/v2/users/${u.id}/active`, {active: !u.active}), '已更新')) SYS.settings(); }, u.active ? 'danger' : ''), '']])}</div>
-    <div class="card">${(hr => `<div class="bar"><h2 class="grow" style="margin:0">对接 HR 系统</h2>${hr.error ? badge('读取失败', {x: 'bad'}) : hr.linked ? badge('已连接', {x: 'ok'}) : badge('未连接', {x: 'warn'})}</div>
-    <p class="muted">${hr.error ? esc(hr.error) : hr.linked ? `已连接 <b>${esc(hr.hr_url)}</b> · 仓库 <b>${esc(hr.warehouse_code)}</b> · 连接于 ${dt(hr.linked_at)}` : (hr.env_fallback && (hr.env_fallback.ingest || hr.env_fallback.sso) ? '未连接（现在用的是服务器环境变量里的旧配置；粘贴对接码后以对接码为准）' : '未连接：作业记录不会回传 HR，也不能用集团账号登录这个仓库')}</p>
-    <p class="muted">三步：① 在 HR → 客户仓 WMS → 点这个仓库的「生成对接码」 ② 把对接码粘贴到下面的框里 ③ 点「连接」。连上后作业记录自动回传 HR，HR 的账号可以一键进入这里。</p>
-    <label>粘贴 HR 生成的对接码<textarea id="hrCode" rows="3" style="width:100%;font-family:monospace;font-size:12px" placeholder="eyJ2IjoxLC…（整串粘贴）"></textarea></label>
-    <div class="bar" style="margin-top:8px">${act('连接', async () => { const code = $('#hrCode').value.trim(); if (!code) return W.toast('请先把 HR 生成的对接码粘贴进来', false); const r = await run(() => put('/api/v1/settings/hr-link', {code})); if (!r) return; if (r.ping && r.ping.ok) W.toast('已连接 HR，密钥验证通过', true); else W.toast('已保存，但 HR 没有确认：' + ((r.ping && r.ping.error) || '未知原因') + '。检查 HR 地址能否访问，或在 HR 里重新生成对接码', false); SYS.settings(); }, 'primary')}${hr.linked ? act('断开', async () => { if (!confirm('断开后作业记录不再回传 HR，集团账号也进不来这个仓库。继续？')) return; if (await run(() => W.api('/api/v1/settings/hr-link', {method: 'DELETE'}), '已断开')) SYS.settings(); }, 'danger') : ''}</div>
-    <details style="margin-top:10px"><summary class="muted">手动填写（旧方式）</summary><p class="muted">没有对接码时也可以手填：HR「作业记录 → WMS 接入」里接入源的 API Key 和本仓库在 HR 的仓库代码；推送地址取服务器环境变量 ERP_INGEST_URL。</p><div class="row" id="erpF"><label>HR 仓库代码<input name="warehouse_code" value="${esc(hr.warehouse_code || '')}"></label><label>API Key（至少 20 位，加密保存）<input name="api_key" type="password"></label></div>${act('保存 ERP 连接', async () => { if (await run(() => put('/api/v1/settings/erp', form('#erpF')), '已保存')) SYS.settings(); })}</details>
-    <h3>同步队列（最近）${hr.outbox ? `<span class="muted" style="font-weight:normal;margin-left:8px">待发 ${hr.outbox.pending} · 卡住 ${hr.outbox.blocked}${hr.outbox.sent_last ? ' · 最近发送 ' + dt(hr.outbox.sent_last) : ''}</span>` : ''}</h3>`)(await get('/api/v1/settings/hr-link').catch(e => ({error: e.message})))}${table(sync.slice(0, 200), [['operation_id', '事件'], [r => badge(r.state, {x: r.state === 'sent' ? 'ok' : r.state === 'blocked' ? 'bad' : 'warn'}), '状态'], ['attempts', '次数'], ['last_error', '错误'], [r => dt(r.sent_at), '发送'], [r => r.state !== 'sent' ? act('重试', async () => { if (await run(() => post(`/api/v1/erp-sync/${r.id}/retry`), '已重新排队')) SYS.settings(); }) : '', '']], {empty: '队列为空'})}</div>
+    ${SYS.hrLink(hr, sync)}
     <div class="card"><h2>全量演示数据 + 功能自检</h2><p class="muted">按真实业务流程走一遍全部功能（入库、上架、各类订单、实时面单、交接、拦截、缺货、退货、换标、盘点、快拆、月台、开放 API、标签、计费、监控），并把各状态的数据留在系统里供演示和培训。全部数据属于客户 DEMO-EC / DEMO-TL、DEMO- 库位和 demo.* 账号，不影响真实客户、报价和库存；可重复执行。约需 10–60 秒。</p>
     ${act('灌入全量演示数据并自检', SYS.demoFull, 'primary')} ${act('仅旧版练习数据', () => run(() => post('/api/v1/admin/demo-data'), '已添加'))}<div id="demoOut"></div></div>
     <div class="card" id="aiCard"><h2>智能体模型（AI）</h2><div class="empty">加载中…</div></div>
     <div class="card" id="i18nCard"><h2>界面翻译</h2><div class="empty">加载中…</div></div>`;
+    W.guideBind(main(), v => show(v));
     SYS.aiCard();
     SYS.i18nCard();
+  };
+  /* ── 对接 HR 系统: the flow (W.guide), the link, how it is made, and the sync queue (GET /api/v1/settings/hr-link).
+     managed_by 'hr' = HR opened this warehouse from its 仓库 page (platform API): HR wrote the address and both keys on
+     both sides, so there is no 对接码 box, 连接 / 断开 or manual ERP key here (the server answers 409 HR_MANAGED).
+     Records HR refused inside its answer (last_error 「HR 拒收：…」, state blocked) are not resent by themselves: they
+     are counted and explained, and 重试 sends them again once HR has fixed the person's placement. ── */
+  const HR_MANAGED = '这个仓由 HR 托管：连接、换钥匙、停用都在 HR 的仓库页操作';  // = main.HR_MANAGED
+  const HR_REJECTED = 'HR 拒收：';  // = main.HR_REJECTED
+  const REJECT_HELP = 'HR 没有收下这些作业记录（常见原因：这个工号在作业日期那天不在本仓的家仓或驻场安排里）。它们停在队列里、写着 HR 的原因，'
+    + '不会自动重发，也还没进 HR 的作业记录：请 HR 核对这些工号的安排，改好后点「重试」重新发送。';
+  const SYNC_STATE = {sent: ['已发送', 'ok'], pending: ['待发', 'warn'], blocked: ['卡住', 'bad'], skipped: ['不用发', 'mute']};
+  const pill = (text, cls) => `<span class="badge ${esc(cls || '')}">${esc(text)}</span>`;
+  const refused = r => r.state === 'blocked' && String(r.last_error || '').startsWith(HR_REJECTED);
+  SYS.hrLink = (hr, sync) => {
+    const managed = !hr.error && hr.managed_by === 'hr', linked = !hr.error && !!hr.linked;
+    const ob = Object.assign({pending: 0, blocked: 0, rejected: 0, sent_last: null}, hr.outbox || {});
+    const stuck = Math.max(0, ob.blocked - ob.rejected);  // blocked for another reason (no link, key refused …)
+    const again = sync.filter(refused);
+    const queue = {label: '作业记录回传', n: ob.pending || undefined, state: !linked ? 'todo' : ob.pending ? 'cur' : 'done',
+      sub: ob.pending ? `待发 ${ob.pending}` : ob.sent_last ? '最近发送 ' + dt(ob.sent_last) : '',
+      help: '扫码作业自动进下面的同步队列，几秒内发给 HR；作业日期按仓库当地的日期算。'};
+    const taken = {label: 'HR 收下', n: ob.rejected || stuck || undefined, state: !linked ? 'todo' : ob.rejected || stuck ? 'bad' : 'done',
+      sub: ob.rejected ? `HR 拒收 ${ob.rejected}` : stuck ? `卡住 ${stuck}` : '',
+      help: ob.rejected ? REJECT_HELP : stuck ? '卡住的记录写着原因（没连上 HR、HR 不认这把钥匙……）：原因解决后点「重试」。'
+        + (managed ? '换钥匙请 HR 在仓库页点「同步」。' : '') : 'HR 收下的记录进 HR 的作业记录，按 HR 的计件规则结算。'};
+    const steps = managed
+      ? [{label: 'HR 开通', state: linked ? 'done' : 'bad', sub: linked ? 'HR 托管' : '未连接',
+          help: linked ? 'HR 在「仓库」页点「开通 WMS」时，HR 地址、推送密钥和单点登录密钥两边同时写好，不用复制粘贴。换钥匙点「同步」，停用点「停用」，都在 HR 那边操作。'
+            : '这个仓由 HR 托管，但连接不完整：请 HR 在「仓库」页点「同步」重新写好。'}, queue, taken]
+      : [{label: 'HR 生成对接码', state: linked ? 'done' : 'cur', help: '在 HR → 客户仓 WMS → 点这个仓库的「生成对接码」。'},
+        {label: '粘贴对接码并连接', state: linked ? 'done' : 'todo', sub: linked ? '已连接' : '',
+          help: '把对接码整串粘贴到下面的框里，点「连接」：HR 地址、推送密钥和单点登录密钥一起加密保存，WMS 马上试一次钥匙。'}, queue, taken];
+    const guide = hr.error ? '' : W.guide({title: '对接 HR 系统的流程', page: '对接 HR 系统', note: managed ? '这个仓由 HR 托管' : '', steps,
+      facts: {已连接: linked ? '是' : '否', 托管: managed ? 'HR' : '本仓', 待发: ob.pending, 卡住: ob.blocked, HR拒收: ob.rejected},
+      warnings: [ob.rejected ? `HR 拒收 ${ob.rejected} 条作业记录` : '', stuck ? `${stuck} 条作业记录卡住` : ''].filter(Boolean)});
+    const status = hr.error ? esc(hr.error) : linked ? `已连接 <b>${esc(hr.hr_url)}</b> · 仓库 <b>${esc(hr.warehouse_code)}</b> · 连接于 ${dt(hr.linked_at)}`
+      : managed ? '未连接：作业记录不会回传 HR。请 HR 在「仓库」页点「同步」重新写好连接' : hr.env_fallback && (hr.env_fallback.ingest || hr.env_fallback.sso) ? '未连接（现在用的是服务器环境变量里的旧配置；粘贴对接码后以对接码为准）'
+        : '未连接：作业记录不会回传 HR，也不能用集团账号登录这个仓库';
+    const how = managed
+      ? `<p><b>${esc(HR_MANAGED)}</b></p><p class="muted">HR 开通这个仓时，把 HR 地址、推送密钥和单点登录密钥两边同时写好了：这里不需要对接码，也不能在这里断开或手填 ERP 连接。要换钥匙、改模式或停用，请 HR 在「仓库」页点「同步」或「停用」。</p>`
+      : `<p class="muted">三步：① 在 HR → 客户仓 WMS → 点这个仓库的「生成对接码」 ② 把对接码粘贴到下面的框里 ③ 点「连接」。连上后作业记录自动回传 HR，HR 的账号可以一键进入这里。</p>
+    <label>粘贴 HR 生成的对接码<textarea id="hrCode" rows="3" style="width:100%;font-family:monospace;font-size:12px" placeholder="eyJ2IjoxLC…（整串粘贴）"></textarea></label>
+    <div class="bar" style="margin-top:8px">${act('连接', async () => { const code = $('#hrCode').value.trim(); if (!code) return W.toast('请先把 HR 生成的对接码粘贴进来', false); const r = await run(() => put('/api/v1/settings/hr-link', {code})); if (!r) return; if (r.ping && r.ping.ok) W.toast('已连接 HR，密钥验证通过', true); else W.toast('已保存，但 HR 没有确认：' + ((r.ping && r.ping.error) || '未知原因') + '。检查 HR 地址能否访问，或在 HR 里重新生成对接码', false); SYS.settings(); }, 'primary')}${linked ? act('断开', async () => { if (!confirm('断开后作业记录不再回传 HR，集团账号也进不来这个仓库。继续？')) return; if (await run(() => W.api('/api/v1/settings/hr-link', {method: 'DELETE'}), '已断开')) SYS.settings(); }, 'danger') : ''}</div>
+    <details style="margin-top:10px"><summary class="muted">手动填写（旧方式）</summary><p class="muted">没有对接码时也可以手填：HR「作业记录 → WMS 接入」里接入源的 API Key 和本仓库在 HR 的仓库代码；推送地址取服务器环境变量 ERP_INGEST_URL。</p><div class="row" id="erpF"><label>HR 仓库代码<input name="warehouse_code" value="${esc(hr.warehouse_code || '')}"></label><label>API Key（至少 20 位，加密保存）<input name="api_key" type="password"></label></div>${act('保存 ERP 连接', async () => { if (await run(() => put('/api/v1/settings/erp', form('#erpF')), '已保存')) SYS.settings(); })}</details>`;
+    const counts = hr.outbox ? `<span class="muted" style="font-weight:normal;margin-left:8px">待发 ${ob.pending} · 卡住 ${ob.blocked}${ob.rejected ? `（其中 HR 拒收 ${ob.rejected}）` : ''}${ob.sent_last ? ' · 最近发送 ' + dt(ob.sent_last) : ''}</span>` : '';
+    const rejectBox = ob.rejected ? `<div class="wg-now bad" style="margin:0 0 10px"><b>HR 拒收 ${ob.rejected} 条</b><div class="wg-help">${esc(REJECT_HELP)}</div>`
+      + (again.length ? `<div class="bar" style="margin:8px 0 0">${act(`重试 HR 拒收的 ${again.length} 条`, () => SYS.retryRejected(again), 'primary')}${again.length < ob.rejected ? `<span class="muted">下面只列出最近的记录；其余的在列表里点「重试」</span>` : ''}</div>` : '') + '</div>' : '';
+    return guide + `<div class="card"><div class="bar"><h2 class="grow" style="margin:0">对接 HR 系统</h2>${managed ? pill('HR 托管', 'info') : ''}${hr.error ? pill('读取失败', 'bad') : linked ? pill('已连接', 'ok') : pill('未连接', 'warn')}</div>
+    <p class="muted">${status}</p>
+    ${how}
+    <h3>同步队列（最近）${counts}</h3>${rejectBox}
+    ${table(sync.slice(0, 200), [['operation_id', '事件'], [r => refused(r) ? pill('HR 拒收', 'bad') : pill((SYNC_STATE[r.state] || [r.state])[0], (SYNC_STATE[r.state] || [])[1]), '状态'], ['attempts', '次数'], ['last_error', '错误'], [r => dt(r.sent_at), '发送'],
+      [r => r.state !== 'sent' ? act('重试', async () => { if (await run(() => post(`/api/v1/erp-sync/${enc(r.id)}/retry`), '已重新排队')) SYS.settings(); }) : '', '']], {empty: '队列为空'})}</div>`;
+  };
+  SYS.retryRejected = async rows => {
+    if (!confirm(`把 HR 拒收的 ${rows.length} 条作业记录重新发给 HR？HR 还没改好安排的话，会再次拒收。`)) return;
+    let ok = 0, failed = '';
+    for (const r of rows) {
+      try { await post(`/api/v1/erp-sync/${enc(r.id)}/retry`); ok++; } catch (e) { failed = failed || e.message; }
+    }
+    W.toast(failed ? `已重新排队 ${ok} 条；其余没成功：${failed}` : `已重新排队 ${ok} 条，几秒内发给 HR`, !failed);
+    W.beep(!failed);
+    SYS.settings();
   };
   /* ── 智能体模型（AI）：管理员在这里粘贴模型密钥（加密保存，只显示末 4 位），保存后立刻生效，不用进 Railway。
      一行一个供应商：密钥 / 模型 / 接口地址（高级）→ 保存 → 测试连接 → 设为当前；问助手和界面翻译都用「当前」这一个。 ── */
@@ -124,9 +182,28 @@
     const tag = (t, cls) => `<span class="badge ${cls || ''}">${esc(t)}</span>`;
     const res = ov.resolved || {};
     const src = {db: '来自下面的设置', env: '来自服务器环境变量（Railway › Variables）'};
+    /* scope (ext/ai_admin.py): 'default' = this warehouse edits the whole deployment's default; 'own' = this warehouse's own
+       rows; 'inherited' = no own rows yet, the default is shown read-only and a save starts own rows. In a warehouse scope
+       (own / inherited) the address field is never pre-filled (the default's address is not this warehouse's; its own one
+       is shown as a hint) and an address is sent only together with this warehouse's own key, so the deployment's key
+       never goes to an address typed in here; empty field = unchanged. The server refuses the rest (400, shown as is). */
+    const scope = ov.scope || {kind: 'default', note: ''};
+    const wh = scope.kind !== 'default', inherited = scope.kind === 'inherited';
+    const SCOPE_TAG = {default: ['整套 WMS 的默认设置', 'info'], own: ['这个仓自己的设置', 'ok'], inherited: ['正在用默认设置（只读）', 'warn']};
+    const OWN_BASE = '这个仓自己的接口地址要和这个仓自己的密钥一起保存：请在同一行粘贴这个仓自己的密钥，再点保存（只改模型时把接口地址框留空）';
     const val = (cls, k) => { const el = $(`.${cls}[data-p="${k}"]`); return el ? el.value.trim() : ''; };
-    const dirty = p => !!val('aiKey', p.key) || val('aiModel', p.key) !== (p.model || '') || val('aiBase', p.key) !== (p.base_url_saved || '');
-    const body = p => { const b = {model: val('aiModel', p.key), base_url: val('aiBase', p.key)}; const k = val('aiKey', p.key); if (k) b.api_key = k; return b; };
+    const baseShown = p => (wh ? '' : p.base_url_saved || '');
+    const basePlaceholder = p => !wh ? (p.key === 'custom' ? '必填：接口地址 https://…/v1' : '默认 ' + p.base_url)
+      : !inherited && p.base_url_saved ? `已保存：${p.base_url_saved}（换地址要和密钥一起保存；留空 = 不变）`
+        : p.key === 'custom' ? '必填：公网接口地址 https://…/v1（和这个仓自己的密钥一起保存）' : '留空 = 用供应商的默认地址；自己的地址要和这个仓自己的密钥一起保存';
+    const dirty = p => !!val('aiKey', p.key) || val('aiModel', p.key) !== (p.model || '') || val('aiBase', p.key) !== baseShown(p);
+    const body = p => {
+      const b = {model: val('aiModel', p.key)}, k = val('aiKey', p.key), base = val('aiBase', p.key);
+      if (k) b.api_key = k;
+      if (!wh) b.base_url = base;
+      else if (base) { if (!k) throw new Error(OWN_BASE); b.base_url = base; }
+      return b;
+    };
     const save = (p, extra, msg) => run(() => put(A + p.key, Object.assign(body(p), extra || {})), msg || '已保存');
     const out = (p, html) => { const el = $('#aiTest-' + p.key); if (el) el.innerHTML = html; };
     const test = async (p) => {
@@ -137,22 +214,26 @@
       SYS.aiCard();
     };
     const lastTest = p => p.last_test_at == null ? '<span class="muted">还没测过</span>' : (p.last_test_ok ? tag('✓ ' + (p.last_test_note || '通过'), 'ok') : tag('✗ ' + (p.last_test_note || '失败'), 'bad')) + `<div class="muted" style="font-size:11px">${dt(p.last_test_at)}</div>`;
-    const state = p => p.active ? tag('✓ 当前', 'ok') : p.configured ? tag('已保存密钥', 'info') : p.env_key ? tag('环境变量有密钥', 'info') : tag('未填', 'mute');
-    box.innerHTML = `<div class="bar"><h2 class="grow" style="margin:0">智能体模型（AI）</h2>${res.provider ? tag('模型模式', 'ok') : tag('规则模式', 'warn')}</div>
+    const state = p => p.active ? tag('✓ 当前', 'ok') : p.configured ? tag(inherited ? '默认设置有密钥' : '已保存密钥', 'info') : p.env_key ? tag('环境变量有密钥', 'info') : tag('未填', 'mute');
+    const keyHint = p => p.configured ? (inherited ? `默认设置的密钥 ····${p.key_hint}；粘贴这个仓自己的密钥就改用自己的` : `已保存 ····${p.key_hint}（粘贴新密钥可替换）`)
+      : p.env_key ? '环境变量里已有密钥；粘到这里会优先用这里的' : '粘贴密钥';
+    const st = SCOPE_TAG[scope.kind] || SCOPE_TAG.default;
+    box.innerHTML = `<div class="bar"><h2 class="grow" style="margin:0">智能体模型（AI）</h2>${tag(st[0], st[1])}${res.provider ? tag('模型模式', 'ok') : tag('规则模式', 'warn')}</div>
+    ${scope.note ? `<p class="muted"><b>设置范围：</b>${esc(scope.note)}${wh ? '这个仓自己的接口地址只能是公网的 https:// 地址，并且要和这个仓自己的密钥一起保存。' : ''}</p>` : ''}
     <p class="muted">${res.provider ? `当前生效：<b>${esc(res.label)}</b> · 模型 <b>${esc(res.model || '')}</b> · ${src[res.source] || ''}。问助手和「界面翻译 › 翻译缺失」都用它。` : `${esc(res.reason || '没有可用的模型密钥')}。没有密钥时问助手只按流程说明回答，界面翻译不能用 AI 补齐。`}</p>
     <p class="muted">三步：① 到供应商网站申请密钥（每行「说明」里有网址；Google Gemini 有免费额度，够起步） ② 把密钥粘到那一行的「密钥」框，需要时填「模型」，点「保存」 ③ 点「测试连接」，看到 ✓ 后点「设为当前」。保存后立刻生效，不用重新部署，也不用进 Railway；密钥加密保存，页面只显示末 4 位。</p>
     ${table(ov.providers, [
       [p => `<b data-no-i18n>${esc(p.label)}</b> ${p.free ? tag('有免费额度', 'ok') : tag('按量付费', '')}<div class="muted" style="font-size:12px;max-width:260px">${esc(p.help || '')}</div>`, '供应商 / 说明'],
-      [p => `<input type="password" class="aiKey" data-p="${p.key}" autocomplete="new-password" style="min-width:200px" placeholder="${esc(p.configured ? `已保存 ····${p.key_hint}（粘贴新密钥可替换）` : p.env_key ? '环境变量里已有密钥；粘到这里会优先用这里的' : '粘贴密钥')}">`, '密钥'],
-      [p => `<input class="aiModel" data-p="${p.key}" value="${esc(p.model || '')}" style="min-width:170px" placeholder="${esc(p.needs_model ? '必填：模型 ID' : '默认 ' + p.default_model)}">`
-        + (p.key === 'custom' ? `<input class="aiBase" data-p="${p.key}" value="${esc(p.base_url_saved || '')}" style="min-width:170px;margin-top:4px" placeholder="必填：接口地址 https://…/v1">`
-          : `<details style="margin-top:4px"><summary class="muted" style="font-size:12px;cursor:pointer">高级：接口地址</summary><input class="aiBase" data-p="${p.key}" value="${esc(p.base_url_saved || '')}" style="min-width:170px;margin-top:4px" placeholder="${esc('默认 ' + p.base_url)}"></details>`), '模型'],
+      [p => `<input type="password" class="aiKey" data-p="${esc(p.key)}" autocomplete="new-password" style="min-width:200px" placeholder="${esc(keyHint(p))}">`, '密钥'],
+      [p => `<input class="aiModel" data-p="${esc(p.key)}" value="${esc(p.model || '')}" style="min-width:170px" placeholder="${esc(p.needs_model ? '必填：模型 ID' : '默认 ' + p.default_model)}">`
+        + (p.key === 'custom' ? `<input class="aiBase" data-p="${esc(p.key)}" value="${esc(baseShown(p))}" style="min-width:170px;margin-top:4px" placeholder="${esc(basePlaceholder(p))}">`
+          : `<details style="margin-top:4px"><summary class="muted" style="font-size:12px;cursor:pointer">高级：接口地址</summary><input class="aiBase" data-p="${esc(p.key)}" value="${esc(baseShown(p))}" style="min-width:170px;margin-top:4px" placeholder="${esc(basePlaceholder(p))}"></details>`), '模型'],
       [p => state(p) + `<div id="aiTest-${p.key}" style="margin-top:4px">${lastTest(p)}</div>`, '状态 / 最近测试'],
       [p => act('保存', async () => { if (await save(p)) SYS.aiCard(); })
         + act('测试连接', () => test(p))
         + (p.active ? act('取消当前', async () => { if (await save(p, {active: false}, '已取消，回到自动选择')) SYS.aiCard(); })
           : act('设为当前', async () => { if (await save(p, {active: true}, '已设为当前：问助手和界面翻译现在用 ' + p.label)) SYS.aiCard(); }, 'primary'))
-        + (p.configured ? act('清除密钥', async () => { if (!confirm('清除 ' + p.label + ' 的密钥？清除后退回服务器环境变量；两边都没有就是规则模式。')) return; if (await run(() => W.api(A + p.key, {method: 'DELETE'}), '已清除')) SYS.aiCard(); }, 'danger') : ''), '']], {empty: '没有可用的供应商'})}`;
+        + (p.configured && !inherited ? act('清除密钥', async () => { if (!confirm('清除 ' + p.label + ' 的密钥？' + (wh ? '这个仓自己的接口地址也一起清掉；' : '') + '清除后退回服务器环境变量；两边都没有就是规则模式。')) return; if (await run(() => W.api(A + p.key, {method: 'DELETE'}), '已清除')) SYS.aiCard(); }, 'danger') : ''), '']], {empty: '没有可用的供应商'})}`;
   };
   /* ── 界面翻译：中文是源语言；顶栏切语言后页面实时替换；没翻译的报回来，管理员在这里用 AI 批量翻译并核对 ── */
   SYS.i18nCard = async () => {

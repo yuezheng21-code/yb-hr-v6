@@ -15,6 +15,16 @@ const EMPTY = { name: '', warehouse_code: '', base_url: 'https://', tenant_slug:
 const EMPTY_DEP = { name: '', base_url: 'https://', platform_key: '', active: true, is_default: false, notes: '' };
 // where the instance came from: 开通 on the 仓库 page (HR 托管) or registered and paired by hand
 export const sourceLabel = inst => (inst.managed ? '自动开通 · HR 托管' : '手工对接');
+// 测试连接 as the backend stores it (last_check_result「通过：…」/「失败：…」): the verdict and the reason on their own
+export const checkVerdict = text => {
+  const value = String(text || '');
+  const ok = value.startsWith('通过'), bad = value.startsWith('失败');
+  return { ok, bad, label: ok ? '通过' : bad ? '失败' : '', reason: value.replace(/^(通过|失败)[：:]\s*/, '') };
+};
+// the deployment address, as the backend compares it (strip, trailing slashes off) and the rule it applies first
+const normUrl = url => String(url || '').trim().replace(/\/+$/, '');
+const httpsOk = url => /^https:\/\/[^\s/]+/.test(url) || /^http:\/\/localhost(:\d+)?(\/|$)/.test(url);
+const URL_HINT = 'WMS 地址须为 https://…，而且不能直接写内网、本机或链路本地的 IP（如 10.x、192.168.x、127.x、169.254.x）：请填那套 WMS 的域名';
 // timestamps from the backend are naive UTC
 const when = value => {
   if (!value) return '—';
@@ -37,6 +47,9 @@ export default function WmsLinks({ token, user }) {
   const [deps, setDeps] = useState(null);       // WMS 部署 (admin)
   const [depForm, setDepForm] = useState(null);
   const [testing, setTesting] = useState(null); // the deployment id whose connection test runs
+  // editing a deployment: a changed address needs the platform key typed again
+  const depOrig = depForm?.id ? (deps || []).find(d => d.id === depForm.id) : null;
+  const depMoved = !!depOrig && normUrl(depForm.base_url) !== normUrl(depOrig.base_url);
 
   const genPair = async inst => {
     if (inst.managed) { toast('这个 WMS 由 HR 托管，不用对接码：请在「仓库」页点「同步到 WMS」', 'err'); return; }
@@ -58,7 +71,10 @@ export default function WmsLinks({ token, user }) {
 
   const saveDep = async () => {
     const key = (depForm.platform_key || '').trim();
+    if (!httpsOk(normUrl(depForm.base_url))) { toast(URL_HINT, 'err'); return; }
     if (!depForm.id && key.length < 32) { toast('请填写平台密钥（和那套 WMS 的环境变量 WMS_PLATFORM_KEY 相同，至少 32 位）', 'err'); return; }
+    // the stored key goes with every call to the new address: whoever moves it must know the key (backend: 400, same text)
+    if (depMoved && !key) { toast('改了 WMS 地址请重新填写平台密钥', 'err'); return; }
     if (key && key.length < 32) { toast('平台密钥至少 32 位', 'err'); return; }
     const body = { name: depForm.name, base_url: depForm.base_url, platform_key: key || null, active: depForm.active,
       is_default: depForm.is_default, notes: depForm.notes || null };
@@ -71,7 +87,7 @@ export default function WmsLinks({ token, user }) {
     setTesting(dep.id);
     try {
       const r = await api(`/api/v1/wms/deployments/${dep.id}/test`, { method: 'POST', token });
-      toast(r.message, r.ok ? 'ok' : 'err');
+      toast(`${r.ok ? '通过' : '失败'}：${r.message}`, r.ok ? 'ok' : 'err');
     } catch (e) { toast(e.message, 'err'); }
     finally { setTesting(null); loadDeps(); }
   };
@@ -130,7 +146,7 @@ export default function WmsLinks({ token, user }) {
       help: '每套 WMS 服务登记一次：地址 + 平台密钥（和那套 WMS 的环境变量 WMS_PLATFORM_KEY 相同）。密钥加密保存，界面上只显示末 4 位。',
       onClick: () => setDepForm({ ...EMPTY_DEP }) },
     { label: '测试连接', sub: checkedOk ? '通过' : checkedBad ? '失败' : '还没测', state: checkedOk ? 'done' : checkedBad ? 'bad' : depList.length ? 'cur' : 'todo',
-      help: '点部署上的「测试连接」：能连上、平台密钥没被拒绝才算通过。' },
+      help: '点部署上的「测试连接」：能连上、那套 WMS 的平台接口已开启（设了 WMS_PLATFORM_KEY）、平台密钥正确，三样都对才算通过；失败会写明是哪一样。' },
     { label: '在仓库页开通', sub: managedCount ? `${managedCount} 个仓 HR 托管` : '还没有', state: managedCount ? 'done' : checkedOk ? 'cur' : 'todo',
       help: '在「仓库」页选仓、设好 WMS 模式，点「开通 WMS」：WMS 里自动建仓、预置库位、两边的钥匙一次写好，不用对接码。', onClick: () => navigate('/warehouses') },
     { label: '谁能进入', state: noWarehouse.length ? 'bad' : managedCount ? 'done' : 'todo', sub: noWarehouse.length ? `${noWarehouse.length} 个没对应仓库` : '跟着仓库走',
@@ -173,7 +189,14 @@ export default function WmsLinks({ token, user }) {
               <td style={{ wordBreak: 'break-all' }}>{d.base_url}</td>
               <td className="mn">{d.key_hint ? `…${d.key_hint}` : '—'}</td>
               <td>{d.instances}</td>
-              <td>{d.last_check_at ? <><span style={{ color: String(d.last_check_result || '').startsWith('通过') ? 'var(--gn)' : 'var(--rd)' }}>{d.last_check_result}</span><div className="tm">{when(d.last_check_at)}</div></> : <span className="tm">还没测</span>}</td>
+              <td style={{ maxWidth: 280, width: 280, minWidth: 160, boxSizing: 'border-box', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{d.last_check_at ? (() => {
+                const v = checkVerdict(d.last_check_result);
+                return <>
+                  {v.label && <span className="mz-tag" style={{ color: v.ok ? 'var(--gn)' : 'var(--rd)', fontWeight: 600 }}>{v.label}</span>}
+                  {v.reason && <div style={{ color: v.ok ? 'var(--tx2)' : 'var(--rd)', fontSize: 12, lineHeight: 1.5, marginTop: 4 }}>{v.reason}</div>}
+                  <div className="tm">{when(d.last_check_at)}</div>
+                </>;
+              })() : <span className="tm">还没测</span>}</td>
               <td style={{ whiteSpace: 'nowrap' }}>
                 <button className="mz-btn mz-btn-s" disabled={testing === d.id} onClick={() => testDep(d)}><PlugZap size={14} /> {testing === d.id ? '测试中…' : '测试连接'}</button>{' '}
                 <button className="mz-btn mz-btn-s" title="设置" onClick={() => setDepForm({ ...EMPTY_DEP, ...d, notes: d.notes || '', platform_key: '' })}><Settings2 size={14} /></button>{' '}
@@ -243,9 +266,11 @@ export default function WmsLinks({ token, user }) {
         footer={<><button className="mz-btn" onClick={() => setDepForm(null)}>取消</button><button className="mz-btn mz-btn-p" onClick={saveDep}>保存</button></>}>
         <div style={{ display: 'grid', gap: 12 }}>
           {df('name', '名称（例：共享 WMS · 法兰克福）')}
-          {df('base_url', 'WMS 地址（https://…）')}
-          {df('platform_key', depForm.id ? `平台密钥（留空 = 不修改${depForm.key_hint ? `，现在的末 4 位 …${depForm.key_hint}` : ''}）` : '平台密钥（和那套 WMS 的环境变量 WMS_PLATFORM_KEY 相同，至少 32 位）',
+          {df('base_url', 'WMS 地址（https:// 加那套 WMS 的域名；本机测试可用 http://localhost）')}
+          {df('platform_key', depMoved ? '平台密钥（改了地址，必须重新填写：和那套 WMS 的 WMS_PLATFORM_KEY 相同，至少 32 位）'
+            : depForm.id ? `平台密钥（留空 = 不修改${depForm.key_hint ? `，现在的末 4 位 …${depForm.key_hint}` : ''}）` : '平台密钥（和那套 WMS 的环境变量 WMS_PLATFORM_KEY 相同，至少 32 位）',
             { type: 'password', autoComplete: 'new-password' })}
+          {depMoved && !(depForm.platform_key || '').trim() && <div className="mz-hint" style={{ color: 'var(--rd)', marginTop: -6 }}>改了 WMS 地址：请重新填写平台密钥，否则不能保存（原来的地址是 {depOrig.base_url}）。</div>}
           {df('notes', '备注')}
           <label className="ab" style={{ gap: 8, alignItems: 'center' }}>
             <input type="checkbox" checked={!!depForm.is_default} onChange={e => setDepForm(v => ({ ...v, is_default: e.target.checked }))} /> 默认（开通新仓时用这一套）
@@ -253,7 +278,7 @@ export default function WmsLinks({ token, user }) {
           <label className="ab" style={{ gap: 8, alignItems: 'center' }}>
             <input type="checkbox" checked={!!depForm.active} onChange={e => setDepForm(v => ({ ...v, active: e.target.checked }))} /> 启用（停用后不能再在上面开通新仓，已开的照常用）
           </label>
-          <div className="mz-hint">平台密钥加密保存，任何页面和接口都不会再显示原文，只显示末 4 位。改了地址，这套 WMS 上 HR 开通的仓会跟着用新地址登录。</div>
+          <div className="mz-hint">平台密钥加密保存，任何页面和接口都不会再显示原文，只显示末 4 位。改地址时要重新填平台密钥；改了之后，这套 WMS 上 HR 开通的仓会跟着用新地址登录。地址不能直接写内网、本机或链路本地的 IP，请填域名。</div>
         </div>
       </Modal>}
 

@@ -8,6 +8,8 @@ Switch and authentication
   (constant time; the key length does not show either). Missing or wrong → 401 without a reason. The check runs before
   the body is read, so a caller without the key learns nothing from validation errors.
 
+GET  /api/v1/platform/ping                       HR's 测试连接 → {ok: true, instance_slug} (instance_slug = WMS_INSTANCE_SLUG,
+     '' on a shared deployment). Wrong key 401, feature off 404, like every endpoint here.
 PUT  /api/v1/platform/tenants/{slug}             create or update, idempotent. slug = HR warehouse code lower-case,
      [a-z0-9-]{2,40}. Body {name, warehouse_code, wms_mode labour|hub|stock, active, hr_url, sso_secret, ingest_key,
      admin? {username, display_name}, adopt?}. A missing warehouse is created (managed_by 'hr'); a warehouse set up by
@@ -25,6 +27,9 @@ erp_key_ciphertext, hr_url, the sign-on secret in hr_sso_secret_ciphertext (both
 WMS_ENCRYPTION_KEY) and hr_linked_at — so the HR pushes (hrjobs, hrkpis, the outbox), the HR downlink (hrsync) and
 single sign-on (sso) work unchanged. Events that were stuck because the link was missing or refused are queued again;
 events HR refused for a reason of its own (「HR 拒收：…」) wait for a person (系统设置 › 对接 HR 系统 › 重试).
+Once HR manages a warehouse (managed_by 'hr'), its own admins can no longer paste a 对接码, 断开 or set the manual ERP
+key (409 「这个仓由 HR 托管：…」, main.refuse_if_hr_managed); GET /api/v1/settings/hr-link shows managed_by.
+停用 also refuses the clients' open-API keys (/openapi/v1/*) and ERP task pushes (403 「这个仓的 WMS 已停用」).
 Data boundary: no people data travels here, except the optional first admin's username and display name; that account
 gets no usable password (sign in from HR, or set one once with WMS_ADMIN_RESET_ONCE)."""
 from __future__ import annotations
@@ -292,6 +297,13 @@ def tenant_status(db: Session, tenant: Tenant) -> dict:
 
 
 # ── endpoints ────────────────────────────────────────────────────────────────
+
+@router.get("/ping")
+def ping(_: None = Depends(require_platform)):
+    """HR's 测试连接: the address and the key are right. instance_slug = WMS_INSTANCE_SLUG ('' = a shared deployment; set =
+    this deployment serves that one warehouse only and a PUT for any other slug answers 409). Nothing else, no secret."""
+    return {"ok": True, "instance_slug": main.WMS_INSTANCE_SLUG or ""}
+
 
 @router.put("/tenants/{slug}")
 async def put_tenant(slug: str, request: Request, _: None = Depends(require_platform)):

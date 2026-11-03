@@ -1,4 +1,5 @@
 from __future__ import annotations
+import re
 from datetime import datetime
 from typing import Any, Optional
 from pydantic import BaseModel, field_validator
@@ -67,8 +68,20 @@ class WarehouseBase(BaseModel):
         return value
 
 
+WAREHOUSE_CODE_RE = re.compile(r"[A-Z0-9-]{2,10}")
+
+
 class WarehouseCreate(WarehouseBase):
-    pass
+    @field_validator("code", mode="before")
+    @classmethod
+    def validate_code(cls, value: Any) -> str:
+        """The code names the warehouse everywhere (lookups, push keys, WMS warehouse code = code lower case): trimmed,
+        upper case, 2–10 letters A–Z, digits or '-'. Only on create — existing codes are read back as they are."""
+        code = str(value if value is not None else "").strip()
+        code = code.upper() if code.isascii() else ""   # 'ß' / 'ı' would upper-case into ASCII letters
+        if not WAREHOUSE_CODE_RE.fullmatch(code):
+            raise ValueError("仓库代码只能用英文字母、数字和横线（-），2 到 10 位，例如 DO1 或 ESN-2")
+        return code
 
 
 class WarehouseUpdate(BaseModel):

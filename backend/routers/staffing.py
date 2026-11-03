@@ -229,6 +229,26 @@ def _revoke_lost_wms_access(db: Session, employee_id: int) -> None:
         revoke_lost(db, account)
 
 
+def _last_recorded_day(db: Session, assignment_id: int) -> Optional[date]:
+    """The last work day a timesheet, clock event or operation record names this placement for."""
+    return max([d for d in (
+        db.scalar(select(func.max(Timesheet.work_date)).where(Timesheet.work_assignment_id == assignment_id)),
+        db.scalar(select(func.max(ClockEvent.work_date)).where(ClockEvent.work_assignment_id == assignment_id)),
+        db.scalar(select(func.max(OperationLog.work_date)).where(OperationLog.work_assignment_id == assignment_id)),
+    ) if d], default=None)
+
+
+def _closing_day(db: Session, assignment: WorkAssignment, package: WorkPackage, start: date) -> date:
+    """The end date a placement gets when it is completed or cancelled without one: today (Europe/Berlin), never before
+    its start, not past a work package end, and not before a day already recorded on it. Without an end date a closed
+    placement would read as open-ended (the WMS push window, routers/operations._placement_windows)."""
+    day = max(business_date(), start)
+    if package.effective_until and package.effective_until >= start:
+        day = min(day, package.effective_until)
+    last_used = _last_recorded_day(db, assignment.id) if assignment.id else None
+    return max(day, last_used) if last_used else day
+
+
 def _audit(db: Session, user: User, action: str, assignment: WorkAssignment) -> None:
     db.add(AuditLog(
         username=getattr(user, "username", "") or "",
@@ -275,6 +295,8 @@ def _apply_assignment(
     )
     if not same_employer_record:
         _validate_employer_source(employee, body.employer_type, body.supplier_id)
+    if body.status in {"completed", "cancelled"} and body.effective_until is None:
+        body.effective_until = _closing_day(db, assignment, package, body.effective_from)
     _validate_assignment_dates(package, body.effective_from, body.effective_until, body.status, body.project_duration)
     # apprentices (BBiG): never on an AÜG work package (422); elsewhere only training-related work (warning)
     warnings = [] if closing_existing or body.status not in {"planned", "active"} else assignment_check(
@@ -327,11 +349,7 @@ def _apply_assignment(
         assignment.effective_from != body.effective_from,
     ))
     if assignment.id and body.effective_until and body.effective_until != assignment.effective_until:
-        last_used = max([d for d in (
-            db.scalar(select(func.max(Timesheet.work_date)).where(Timesheet.work_assignment_id == assignment.id)),
-            db.scalar(select(func.max(ClockEvent.work_date)).where(ClockEvent.work_assignment_id == assignment.id)),
-            db.scalar(select(func.max(OperationLog.work_date)).where(OperationLog.work_assignment_id == assignment.id)),
-        ) if d], default=None)
+        last_used = _last_recorded_day(db, assignment.id)
         if last_used and body.effective_until < last_used:
             raise HTTPException(409, f"End date cannot be before the last recorded work day ({last_used.isoformat()})")
     if identity_changed:

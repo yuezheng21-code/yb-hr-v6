@@ -132,3 +132,50 @@ def revoke_lost(db: Session, user: User, wait: bool = False) -> None:
     """After a role, site or status change: end the person in every WMS they may no longer enter."""
     lost = [i for i in db.scalars(select(WmsInstance).where(WmsInstance.active.is_(True))).all() if access_for(db, user, i)[0] is None]
     _revoke_at(lost, user.id, wait)
+
+
+PLACEMENT_END_JOB = "wms_revoke_ended_placements"   # AuditLog action of the daily run (also its once-a-day marker)
+PLACEMENT_END_LOOKBACK_DAYS = 7                     # first run, or the server was down: placements ended this far back
+
+
+def revoke_ended_placements(db: Session, today=None, wait: bool = True) -> int:
+    """Daily (hourly HR job runner, services/terminations._run_due_jobs; once per day): a placement that ran out by its
+    end date changes nothing in HR, so nobody revoked its WMS sessions. For everyone whose placement ended before today
+    (effective_until in the days since the last run, at most PLACEMENT_END_LOOKBACK_DAYS back) end the sessions in every
+    WMS they may no longer enter (revoke_lost: home warehouse and other placements keep theirs).
+
+    A placement ending today keeps its WMS access until the end of today (Europe/Berlin): its last day is a working day
+    (employee_site_codes still includes it), so the next day's run revokes. A placement completed, cancelled or shortened
+    in staffing is revoked at once there (routers/staffing._revoke_lost_wms_access). Returns the number of people."""
+    from datetime import date as _date
+
+    from backend.models.audit_log import AuditLog
+    from backend.models.domain import WorkAssignment
+    from backend.services.access import business_date
+    today = today or business_date()
+    last = db.scalar(select(AuditLog.target_id).where(AuditLog.action == PLACEMENT_END_JOB).order_by(AuditLog.id.desc()).limit(1))
+    try:
+        last_day = _date.fromisoformat(last) if last else None
+    except ValueError:
+        last_day = None
+    if last_day is not None and last_day >= today:
+        return 0
+    since = today - timedelta(days=PLACEMENT_END_LOOKBACK_DAYS)
+    if last_day is not None:
+        since = max(since, last_day)   # the run on last_day covered placements that ended before it
+    employee_ids = set(db.scalars(select(WorkAssignment.employee_id).where(
+        WorkAssignment.effective_until.is_not(None), WorkAssignment.effective_until >= since,
+        WorkAssignment.effective_until < today)).all())
+    accounts = list(db.scalars(select(User).join(Employee, Employee.user_id == User.id)
+                               .where(Employee.id.in_(employee_ids)).order_by(User.id)).all()) if employee_ids else []
+    if not accounts:
+        return 0
+    if db.scalar(select(WmsInstance.id).where(WmsInstance.active.is_(True)).limit(1)) is not None:
+        for account in accounts:
+            revoke_lost(db, account, wait=wait)
+    db.add(AuditLog(username="system", user_display="系统任务", action=PLACEMENT_END_JOB, target_table="work_assignments",
+                    target_id=today.isoformat(),
+                    detail=f"驻场到期：{len(accounts)} 人的客户仓 WMS 登录已按今天的权限重新核对（到期日 {since.isoformat()} 至 "
+                           f"{(today - timedelta(days=1)).isoformat()}）"))
+    db.commit()
+    return len(accounts)

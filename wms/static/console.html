@@ -91,10 +91,11 @@ const EXC_BONES = [['in', '来货 / 上架', c => c.startsWith('inbound_') || ['
   ['ret', '退货', c => c.startsWith('unknown_return') || c === 'return_difference'],
   ['sys', '客户 / 系统', () => true]];
 let excPick = null;
-// HR 工单 link of this warehouse (GET /api/v1/instance .hr_ticket_url, set when paired with HR): fetched once per page load, '' = not paired
+// HR 工单 link of the signed-in warehouse (GET /api/v1/instance?slug=<W.me.tenant_slug> .hr_ticket_url, set when paired
+// with HR; a shared deployment answers it only for the warehouse named): fetched once per page load, '' = not paired
 let hrTicketUrl = null;
 const hrTicket = async () => {
-  if (hrTicketUrl === null) { try { hrTicketUrl = (await fetch('/api/v1/instance').then(r => r.json())).hr_ticket_url || ''; } catch (e) { hrTicketUrl = ''; } }
+  if (hrTicketUrl === null) { try { hrTicketUrl = W.safeUrl((await fetch(W.instanceUrl((W.me && W.me.tenant_slug) || '')).then(r => r.json())).hr_ticket_url); } catch (e) { hrTicketUrl = ''; } }
   return hrTicketUrl;
 };
 // open the HR 工单 form (new tab) prefilled with this exception: HR Tickets reads ?new=1&kind=&title=&body=

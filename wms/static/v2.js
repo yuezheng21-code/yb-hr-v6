@@ -300,7 +300,20 @@
     : `<a title="${W.esc(W.PHOTO_LABELS[p.kind] || p.kind)}"><img data-photo="${W.esc(p.id)}" alt="${W.esc(p.kind)}" style="width:96px;height:72px;object-fit:cover;border-radius:6px;margin:0 6px 6px 0;background:#eee;cursor:zoom-in" onclick="window.open(this.src)"></a>`).join('');
 
   W.logout = function () { W.token = ''; sessionStorage.removeItem(tokenKey); location.reload(); };
-  /* Render a login box into `root` unless already signed in; resolves with /api/v1/me. */
+  /* The warehouse named in the address: HR's 开通 hands out /console?slug=<warehouse> (also /pda, /oms). '' when there is
+     none or it is not a warehouse code (letters, digits, . _ -; 2–80), so nothing else reaches the page or the query. */
+  W.loginSlug = function (search) {
+    let v = '';
+    try { v = new URLSearchParams(search === undefined ? location.search : search).get('slug') || ''; } catch (e) { v = ''; }
+    v = v.trim().toLowerCase();
+    return /^[\p{L}\p{N}._-]{2,80}$/u.test(v) ? v : '';
+  };
+  /* GET /api/v1/instance for one warehouse: a shared deployment answers HR links only for the warehouse it is asked about. */
+  W.instanceUrl = slug => '/api/v1/instance' + (slug ? '?slug=' + encodeURIComponent(slug) : '');
+  W.safeUrl = u => (/^https?:\/\/[^\s]+$/i.test(String(u || '')) ? String(u) : '');  // only http(s) links go on a page
+  /* Render a login box into `root` unless already signed in; resolves with /api/v1/me.
+     仓库代码: the address's ?slug= (read-only) or the deployment's pinned warehouse; 「用集团账号登录」 and 「反馈 / 工单 → HR」
+     come from /api/v1/instance?slug=<that warehouse>, asked again when a code is typed by hand. */
   W.boot = async function (root, allowedRoles, title) {
     if (W.token) {
       try { W.me = await W.get('/api/v1/me'); } catch (e) { W.token = ''; sessionStorage.removeItem(tokenKey); }
@@ -311,11 +324,24 @@
       '<label>仓库代码<input id="lt" autocomplete="organization"></label><label>用户名<input id="lu" autocomplete="username"></label>' +
       '<label>密码<input id="lp" type="password" autocomplete="current-password"></label><button id="lb" class="primary">登录</button>' +
       '<a id="lhr" class="sso" hidden>用集团账号登录 →</a><p class="muted" id="lm"></p></div>';
-    fetch('/api/v1/instance').then(r => r.json()).then(d => {
-      if (d.tenant_slug) { W.$('#lt').value = d.tenant_slug; W.$('#lt').readOnly = true; }
-      if (d.hr_login_url) { W.$('#lhr').href = d.hr_login_url; W.$('#lhr').hidden = false; }
-      if (d.hr_ticket_url) { const a = document.createElement('a'); a.className = 'sso'; a.href = d.hr_ticket_url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = '反馈 / 工单 → HR'; W.$('#lhr').after(a); }
-    }).catch(() => {});
+    const given = W.loginSlug();
+    if (given) { W.$('#lt').value = given; W.$('#lt').readOnly = true; }
+    let asked = 0, ticket = null;
+    const links = slug => {
+      const n = ++asked;  // only the answer for the code shown last counts
+      fetch(W.instanceUrl(slug)).then(r => r.json()).then(d => {
+        if (n !== asked) return;
+        if (d.tenant_slug) { W.$('#lt').value = d.tenant_slug; W.$('#lt').readOnly = true; }  // a one-warehouse deployment
+        const login = W.safeUrl(d.hr_login_url), help = W.safeUrl(d.hr_ticket_url), lhr = W.$('#lhr');
+        if (login) lhr.href = login; else lhr.removeAttribute('href');
+        lhr.hidden = !login;
+        if (ticket) { ticket.remove(); ticket = null; }
+        if (help) { ticket = document.createElement('a'); ticket.className = 'sso'; ticket.href = help; ticket.target = '_blank'; ticket.rel = 'noopener'; ticket.textContent = '反馈 / 工单 → HR'; lhr.after(ticket); }
+        W.$('#lm').textContent = d.inactive ? '这个仓的 WMS 已停用：请联系 HR 或仓库主管' : '';
+      }).catch(() => {});
+    };
+    links(given);
+    W.$('#lt').onchange = () => { if (!W.$('#lt').readOnly) links(W.loginSlug('?slug=' + encodeURIComponent(W.$('#lt').value))); };
     return new Promise(resolve => {
       const go = async () => {
         try {

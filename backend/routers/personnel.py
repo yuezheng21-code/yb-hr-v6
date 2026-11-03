@@ -717,6 +717,7 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     _hr(user)
     require_permission(user, "employees.write")
     emp = _scoped_emp(db, emp_id, user, "employees.write")
+    home_before = emp.primary_warehouse
     body.employer_entity_id = _contract_employer(db, emp, body.employer_entity_id)
     warnings, checked = _check_contract(body, db, emp.id)
     if body.status not in ("draft", "active"):
@@ -856,6 +857,11 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     ev = _event(db, emp, "contract", f"签订{'（草稿）' if c.status == 'draft' else ''}{'培训' if training else '劳动'}合同 {c.contract_no}", user,
                 event_date=c.signed_date or c.start_date, contract_id=c.id, details=details)
     db.commit()
+    if emp.primary_warehouse != home_before and emp.user_id and (account := db.get(User, emp.user_id)) is not None:
+        # the contract moved the home warehouse: client-WMS access follows it (services/wms_sso.access_for), so end the
+        # sessions in every WMS the person may no longer enter (in the background; an unreachable WMS never blocks)
+        from backend.services.wms_sso import revoke_lost
+        revoke_lost(db, account)
     out = {**_row(c), "event_id": ev.id, "warnings": warnings}
     if training:
         from backend.services.ausbildung import template_values

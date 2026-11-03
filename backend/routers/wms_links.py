@@ -8,12 +8,15 @@ Two ways a WMS warehouse (tenant) gets linked to an HR warehouse:
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
 from datetime import datetime
 from typing import Optional
+from urllib.parse import urlsplit
 
 import httpx
 from cryptography.fernet import InvalidToken
@@ -187,6 +190,39 @@ def _public_url_ok(url: str) -> bool:
     return bool(re.match(r"^https://[^\s/]+", url) or _LOCALHOST.match(url))
 
 
+def _ip_literal(host: str):
+    """The address when the host is written as an IP (also the forms a resolver accepts: 127.1, 0x7f.0.0.1,
+    2130706433, ::ffff:10.0.0.1), else None (a name)."""
+    host = (host or "").strip().strip("[]").split("%", 1)[0]
+    if not host:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if not re.fullmatch(r"[0-9a-fA-FxX.]+", host) or not re.search(r"\d", host):
+            return None
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            return None
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return mapped or ip
+
+
+def _deployment_url_ok(url: str) -> bool:
+    """A WMS deployment gets the platform key with every call: https (http only for a plain localhost, as
+    _public_url_ok), and never an IP written into the address that is private, loopback, link-local or otherwise not
+    public (10.x, 192.168.x, 127.x, 169.254.x — cloud metadata —, ::1, fc00::/7 …). Names are not resolved here."""
+    if not _public_url_ok(url):
+        return False
+    try:
+        host = urlsplit((url or "").strip()).hostname or ""
+    except ValueError:
+        return False
+    ip = _ip_literal(host)
+    return ip is None or ip.is_global
+
+
 def _hr_url(request: Optional[Request]) -> str:
     """The address the WMS will call back: PUBLIC_URL / APP_URL, else the address this request came in on."""
     url = (os.environ.get("PUBLIC_URL") or os.environ.get("APP_URL") or "").strip()
@@ -276,7 +312,6 @@ def launch(inst_id: int, body: LaunchIn, user: User = Depends(get_current_user),
 # platform API: PUT/GET /api/v1/platform/tenants/{slug}, POST …/{slug}/deactivate, with Authorization: Bearer <key>.
 
 PLATFORM_TIMEOUT = 15          # seconds per platform call; the WMS must answer within it
-PLATFORM_PROBE_SLUG = "hr-connection-check"
 SLUG_RE = re.compile(r"^[a-z0-9-]{2,40}$")
 PROVISION_MODES = ("labour", "hub", "stock")
 
@@ -300,7 +335,7 @@ def env_deployment(db: Session) -> Optional[WmsDeployment]:
     yet, HR registers that one as the default, so 开通 WMS works without the admin typing the key."""
     url = (os.environ.get("WMS_PLATFORM_URL") or "").strip().rstrip("/")
     key = (os.environ.get("WMS_PLATFORM_KEY") or "").strip()
-    if not url or len(key) < 32 or not _public_url_ok(url) or db.scalar(select(WmsDeployment.id).limit(1)) is not None:
+    if not url or len(key) < 32 or not _deployment_url_ok(url) or db.scalar(select(WmsDeployment.id).limit(1)) is not None:
         return None
     dep = WmsDeployment(name="默认 WMS 部署（环境变量）", base_url=url, platform_key_cipher=encrypt_secret(key), key_hint=_key_hint(key),
                         active=True, is_default=True, created_by="环境变量 WMS_PLATFORM_URL / WMS_PLATFORM_KEY")
@@ -326,11 +361,18 @@ class DeploymentIn(BaseModel):
         return value
 
 
+DEPLOYMENT_URL_HINT = ("WMS 地址须为 https://…，而且不能直接写内网、本机或链路本地的 IP（如 10.x、192.168.x、127.x、169.254.x）："
+                       "请填那套 WMS 的域名")
+
+
 def _apply_deployment(db: Session, dep: WmsDeployment, body: DeploymentIn) -> None:
     url = body.base_url.strip().rstrip("/")
-    if not _public_url_ok(url):
-        raise HTTPException(400, "WMS 地址须为 https://…")
+    if not _deployment_url_ok(url):
+        raise HTTPException(400, DEPLOYMENT_URL_HINT)
     moved = bool(dep.id) and url != dep.base_url
+    if moved and not body.platform_key:
+        # the stored key goes with every call to the new address: whoever changes it must know the key
+        raise HTTPException(400, "改了 WMS 地址请重新填写平台密钥")
     dep.name, dep.base_url, dep.active, dep.notes = body.name.strip(), url, body.active, body.notes
     if body.platform_key:
         dep.platform_key_cipher, dep.key_hint = encrypt_secret(body.platform_key), _key_hint(body.platform_key)
@@ -400,19 +442,27 @@ def delete_deployment(dep_id: int, user: User = Depends(get_current_user), db: S
 
 
 class PlatformError(Exception):
-    """A platform call that did not succeed; message is the Chinese text shown to the admin, status what HR answers."""
+    """A platform call that did not succeed. message: the Chinese text shown to the admin when HR changed nothing
+    because of it (it may say so); reason: the same failure without that ending, for callers that go on anyway (a
+    forced 停用 does change HR). status: what HR answers; wms_status: the WMS's HTTP status, if it answered."""
 
-    def __init__(self, status: int, message: str, wms_status: Optional[int] = None):
+    def __init__(self, status: int, message: str, wms_status: Optional[int] = None, reason: Optional[str] = None):
         super().__init__(message)
         self.status, self.message, self.wms_status = status, message, wms_status
+        self.reason = reason or message
+
+
+NOTHING_CHANGED = "：本系统什么都没改"
 
 
 def _wms_detail(resp: httpx.Response) -> str:
+    """The WMS's own explanation: the detail of a JSON answer only. Any other answer (an HTML error page, a proxy's
+    text) is never echoed or stored — only its status is (by the caller)."""
     try:
         detail = resp.json().get("detail")
-    except Exception:  # noqa: BLE001 — not JSON
-        detail = None
-    text = detail if isinstance(detail, str) else (json.dumps(detail, ensure_ascii=False) if detail else (resp.text or ""))
+    except Exception:  # noqa: BLE001 — not JSON, or JSON without an object
+        return ""
+    text = detail if isinstance(detail, str) else (json.dumps(detail, ensure_ascii=False) if detail else "")
     return " ".join(str(text).split())[:300]
 
 
@@ -421,8 +471,8 @@ def platform_call(dep: WmsDeployment, method: str, path: str, body: Optional[dic
     Chinese message that says what failed otherwise. TLS is verified, redirects are not followed, the key travels only
     in the Authorization header."""
     base = (dep.base_url or "").strip().rstrip("/")
-    if not _public_url_ok(base):
-        raise PlatformError(422, f"WMS 部署「{dep.name}」的地址不是 https://…：请先改地址")
+    if not _deployment_url_ok(base):
+        raise PlatformError(422, f"WMS 部署「{dep.name}」的地址不能用（{DEPLOYMENT_URL_HINT}）：请先改地址")
     try:
         key = decrypt_secret(dep.platform_key_cipher)
     except (InvalidToken, ValueError):
@@ -431,9 +481,11 @@ def platform_call(dep: WmsDeployment, method: str, path: str, body: Optional[dic
         resp = httpx.request(method, base + path, json=body, headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
                              timeout=PLATFORM_TIMEOUT, follow_redirects=False, verify=True)
     except httpx.TimeoutException:
-        raise PlatformError(504, f"WMS「{dep.name}」{PLATFORM_TIMEOUT} 秒内没有回应（{base}）：本系统什么都没改，请稍后再试")
+        reason = f"WMS「{dep.name}」{PLATFORM_TIMEOUT} 秒内没有回应（{base}）"
+        raise PlatformError(504, reason + NOTHING_CHANGED + "，请稍后再试", reason=reason)
     except httpx.HTTPError as exc:
-        raise PlatformError(502, f"连不上 WMS「{dep.name}」（{base}，{exc.__class__.__name__}）：本系统什么都没改")
+        reason = f"连不上 WMS「{dep.name}」（{base}，{exc.__class__.__name__}）"
+        raise PlatformError(502, reason + NOTHING_CHANGED, reason=reason)
     code = resp.status_code
     if code == 401:
         raise PlatformError(502, f"WMS「{dep.name}」不认这把平台密钥：请核对这里登记的平台密钥和那套 WMS 的 WMS_PLATFORM_KEY 是否一致", code)
@@ -448,27 +500,36 @@ def platform_call(dep: WmsDeployment, method: str, path: str, body: Optional[dic
     try:
         data = resp.json()
     except Exception:  # noqa: BLE001
-        raise PlatformError(502, f"WMS「{dep.name}」的回答不是 JSON：请检查地址是不是那套 WMS（{base}）", code)
+        raise PlatformError(502, f"WMS「{dep.name}」的回答不是 JSON（HTTP {code}）：请检查地址是不是那套 WMS（{base}）", code)
     return code, data if isinstance(data, dict) else {}
+
+
+PLATFORM_PING = "/api/v1/platform/ping"
 
 
 @router.post("/deployments/{dep_id}/test")
 def test_deployment(dep_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """测试连接: GET /api/v1/platform/tenants/{probe}. 200 / 404 = reachable and the key was not refused (a WMS whose
-    platform API is off answers 404 too: the first 开通 then says so); 401 = wrong key."""
+    """测试连接: GET /api/v1/platform/ping with the platform key. 200 = reachable and the key is right; 401 = wrong key;
+    404 = reachable, but the platform API is off (that WMS has no WMS_PLATFORM_KEY — it answers 404 for every platform
+    path then). Only a short status is stored (last_check_result), never what the WMS sent."""
     _admin(user)
     dep = db.get(WmsDeployment, dep_id)
     if dep is None:
         raise HTTPException(404, "不存在")
     ok, message = False, ""
     try:
-        platform_call(dep, "GET", f"/api/v1/platform/tenants/{PLATFORM_PROBE_SLUG}")
-        ok, message = True, "连接正常，平台密钥有效"
-    except PlatformError as exc:
-        if exc.wms_status == 404:
-            ok, message = True, "能连上，平台密钥没有被拒绝（如果那套 WMS 没设 WMS_PLATFORM_KEY，开通时会提示）"
+        _, answer = platform_call(dep, "GET", PLATFORM_PING)
+        if answer.get("ok") is True:
+            ok, message = True, "连接正常，平台密钥有效"
         else:
-            message = exc.message
+            message = "能连上，但回答不是 WMS 平台接口的回答：请检查地址是不是那套 WMS"
+    except PlatformError as exc:
+        if exc.wms_status == 401:
+            message = "平台密钥不对：请核对这里登记的平台密钥和那套 WMS 的 WMS_PLATFORM_KEY 是否一致"
+        elif exc.wms_status == 404:
+            message = "能连上，但平台接口没有开启（WMS 没配 WMS_PLATFORM_KEY）"
+        else:
+            message = exc.reason
     dep.last_check_at, dep.last_check_result = datetime.utcnow(), ("通过：" if ok else "失败：") + message[:280]
     db.commit()
     return {"ok": ok, "message": message, "checked_at": dep.last_check_at}
@@ -543,7 +604,7 @@ def provision(db: Session, request: Optional[Request], user: User, wh: Warehouse
     dep = _resolve_deployment(db, body, managed)
     if managed and managed[0].deployment_id != dep.id:
         raise HTTPException(409, "这个仓已经在另一套 WMS 部署上开通：要换部署，请先停用现在的 WMS")
-    adopting_manual = False
+    adopting_manual = reopening = False
     if managed:
         inst = managed[0]                                      # 同步
     elif manual:                                               # 接管 a 手工对接 instance on this deployment (slug kept)
@@ -552,9 +613,10 @@ def provision(db: Session, request: Optional[Request], user: User, wh: Warehouse
             raise HTTPException(409, f"这个仓已经手工对接了另一套 WMS（{manual[0].base_url}）：请先在「客户仓 WMS」停用它，"
                                      "或登记那套 WMS 的部署后在这里选它")
         inst, adopting_manual = same[0], True
-    else:                                                      # 开通, or again after 停用 (same row, same slug)
+    else:                                                      # 开通, or 重新开通 after 停用 (same row, same slug)
         inst = db.scalar(select(WmsInstance).where(func.upper(WmsInstance.warehouse_code) == code, WmsInstance.deployment_id == dep.id)
                          .order_by(WmsInstance.id.desc()).limit(1))
+        reopening = inst is not None and not inst.active
     slug = (inst.tenant_slug if inst is not None else code.lower()).strip().lower()
     if not SLUG_RE.match(slug):
         raise HTTPException(422, f"仓库代码「{code}」不能直接当 WMS 仓代码（只能用小写字母、数字和横线，2-40 位）")
@@ -599,7 +661,7 @@ def provision(db: Session, request: Optional[Request], user: User, wh: Warehouse
         wh.wms_mode = mode
         db.add(AuditLog(username=user.username, user_display=user.display_name, action="warehouse_wms_mode", target_table="warehouses",
                         target_id=code, detail=f"WMS 模式 {old_mode or 'none'} → {mode}（开通 / 同步 WMS 时）"))
-    what = "开通" if created_here or adopting_manual else "同步"
+    what = "开通" if created_here or adopting_manual else ("重新开通" if reopening else "同步")
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="wms_provision", target_table="wms_instances",
                     target_id=str(inst.id), detail=(
                         f"{code}：{what} WMS（部署「{dep.name}」，仓代码 {slug}，模式 {mode}"
@@ -610,7 +672,7 @@ def provision(db: Session, request: Optional[Request], user: User, wh: Warehouse
     seeded = answer.get("locations_seeded")
     return {"warehouse_code": code, "instance_id": inst.id, "tenant_slug": slug, "wms_mode": mode,
             "deployment": {"id": dep.id, "name": dep.name}, "created_in_wms": bool(answer.get("created")),
-            "created_in_hr": created_here, "adopted_manual_instance": adopting_manual,
+            "created_in_hr": created_here, "adopted_manual_instance": adopting_manual, "reopened": reopening, "what": what,
             "rotated": {"sso_secret": new_sso, "ingest_key": new_key},
             "locations_seeded": seeded if isinstance(seeded, (int, list)) else None,
             "console_url": answer.get("console_url") if _public_url_ok(str(answer.get("console_url") or "")) else None,
@@ -640,8 +702,9 @@ def deactivate(db: Session, user: User, wh: Warehouse, body: DeactivateIn) -> di
         except PlatformError as exc:
             if not body.force:
                 raise HTTPException(exc.status, exc.message + "（要只在本系统停用，请勾选「WMS 连不上也停用」）")
-            warnings.append(exc.message)
-            inst.last_sync_error = ("只在本系统停用了：" + exc.message)[:500]
+            # forced: HR does stop it here, so the bare reason (never "本系统什么都没改")
+            warnings.append(exc.reason)
+            inst.last_sync_error = ("只在本系统停用了：" + exc.reason)[:500]
         inst.active, inst.last_sync_at = False, datetime.utcnow()
         if inst.ingest_source_id and (src := db.get(IngestSource, inst.ingest_source_id)) is not None:
             src.enabled = False
@@ -670,6 +733,6 @@ def instance_status(db: Session, wh: Warehouse) -> dict:
                 row["remote"] = {k: data.get(k) for k in ("slug", "name", "warehouse_code", "wms_mode", "active", "managed_by",
                                                           "hr_linked", "users", "last_push_at", "last_downlink_at")}
             except PlatformError as exc:
-                row["remote_error"] = exc.message
+                row["remote_error"] = exc.reason
         out.append(row)
     return {"warehouse_code": code, "wms_mode": wh.wms_mode, "instances": out}

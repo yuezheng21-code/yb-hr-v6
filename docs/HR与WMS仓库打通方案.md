@@ -1,9 +1,9 @@
 # HR 与 WMS 仓库打通方案
 
-> 状态：设计稿，2026-11-03 改写。按老板已拍板的决定（1.4）和重复数据核查改过：**不建仓群**，甲方的仓只认甲方-仓库关联，片区就是仓库的 `zone`。阶段 1（第 3 节 a–g）本轮正在实施，本文只写方案和验收标准，**不表示已经做完**；每做完一项，在 3.2 的状态表里改状态、补实际文件。阶段 2、3 还没开始。
+> 状态：2026-11-03 改写。按老板已拍板的决定（1.4）和重复数据核查改过：**不建仓群**，甲方的仓只认甲方-仓库关联，片区就是仓库的 `zone`。阶段 1（第 3 节 a–g）的代码已经做完并有自动测试，实际改了哪些文件、哪些测试，以及还没做的事，都在 3.2 的状态表里；正式上线（部署共享 WMS、设密钥）还没做。阶段 2、3 还没开始。
 > 读者：老板看第 1、2、3 节；IT 看第 3–6 节。
 > 行号：文中的「文件:行号」都按提交 5fb5d53（本轮开工前）。
-> 相关文档：`docs/WMS对接HR说明.md`（现在的对接码流程）、`docs/WMS作业中枢与仓库方系统对接方案.md`（数据边界在第五、八节；价格模型在 P0-7 下面的「价格模型：合同价 + 工作包例外」）、`docs/组织任命与现场链条.md`。
+> 相关文档：`docs/WMS对接HR说明.md`（一键开通的操作步骤，和手工对接老实例的对接码）、`docs/WMS作业中枢与仓库方系统对接方案.md`（数据边界在第五、八节；价格模型在 P0-7 下面的「价格模型：合同价 + 工作包例外」）、`docs/组织任命与现场链条.md`。
 
 ## 1. 结论先说
 
@@ -59,7 +59,7 @@
 
 **推荐 B。** 代价有三项：
 - 新增一个共享密钥 `WMS_PLATFORM_KEY`，WMS 配成环境变量，HR 那边配同一个值（3.f）。
-- WMS 从"每个仓一套部署"改成"默认一套多仓部署"。`wms/README.md:3,179` 和 `wms/PARTNER_WMS_TEMPLATE.md:3` 里的说法要跟着改（3.g）。
+- WMS 从"每个仓一套部署"改成"默认一套多仓部署，由 HR 管"；只有甲方合同要求时才给它单独部署一套。`wms/README.md` 和 `wms/PARTNER_WMS_TEMPLATE.md` 开头的部署说法已改（3.g）。
 - 阶段 2 多出一条数据流（人员名单下发，4.1），上线前要写进处理活动记录。
 
 ### 1.4 已拍板的决定（默认值，可随时改）
@@ -84,8 +84,8 @@
 | 甲方-仓库关联 `CustomerWarehouseLink` | HR | **一个甲方有哪几个仓的唯一来源。** 多对多，共用现场在每家甲方下各有一条。在「① 甲方 × 仓库」维护。工作包、甲方任命、SLA 都读它 |
 | 仓库 `Warehouse` | HR | 主数据。`zone` = 片区，`biz_line` = 公司线。新增 `wms_mode`（2.3）。仓库代码到处都是连接键，开通 WMS 后**不再改代码** |
 | 任命 `StaffScopeAssignment` | HR | 范围：片区、甲方、仓、工作包；甲方任命可以加限一个片区（3.b） |
-| WMS 实例 `WmsInstance` | HR | 一个仓在 WMS 里的登记。HR 托管的，每个仓最多一个；`tenant_slug` = 仓库代码的小写（老实例保留原来的 slug） |
-| WMS 平台连接 | HR | 一处配置：WMS 服务地址 + 平台密钥（加密存放，只显示提示）。默认只有一套 WMS；要求单独部署的甲方以后再加 |
+| WMS 实例 `WmsInstance` | HR | 一个仓在 WMS 里的登记。HR 托管的（`deployment_id` 不为空），每个仓最多一个开着的；`tenant_slug` = 仓库代码的小写（老实例保留原来的 slug）。HR 托管的还存加密的推送密钥 `ingest_key_cipher`、发给 WMS 的模式、最近同步时间和错误 |
+| WMS 部署 `WmsDeployment` | HR | 每套 WMS 服务登记一条：地址 + 平台密钥（加密存放，只显示末 4 位），在「客户仓 WMS › WMS 部署」维护。默认一套共享的多仓部署；甲方合同要求单独部署时再登记一套。服务器设了 `WMS_PLATFORM_URL` 和 `WMS_PLATFORM_KEY` 时自动登记一套默认的 |
 | WMS 仓 `Tenant` | WMS | 由 HR 调平台接口来建和更新（3.e）。新增 `wms_mode`、`active`、`managed_by` 三个字段。**不加 `group_code`**：WMS 不需要知道甲方和片区 |
 
 **不建**：仓群表 `WarehouseGroup`、`Warehouse.group_id`、仓群路由和「仓群」页签、按仓群任命（scope_type `group`）、仓群价目表、`Tenant.group_code`。
@@ -155,7 +155,7 @@
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| 阶段 1（本轮） | a 仓库的 WMS 模式 + 「仓库」页；b 甲方 ∩ 片区任命；c WMS 权限跟着仓库走（安全修复）；d 计件记录静默丢失的修复；e WMS 平台开通接口；f HR 一键「开通 / 同步 WMS」，新开的仓不再复制粘贴对接码；g 文档 | 实施中 |
+| 阶段 1（本轮） | a 仓库的 WMS 模式 + 「仓库」页；b 甲方 ∩ 片区任命；c WMS 权限跟着仓库走（安全修复）；d 计件记录静默丢失的修复；e WMS 平台开通接口；f HR 一键「开通 / 同步 WMS」，新开的仓不再复制粘贴对接码；g 文档 | 代码已完成（3.2）；还没上线 |
 | 阶段 2 | 人员名单自动建号（按 1.4 第 5 条的姓名规则）；驻场结束就停用账号；工人手机门户「仓库扫码作业」；HR 派工显示到 PDA；HR 建的作业变成 WMS 任务；按仓总览；「仓库作业」菜单（甲方 → 片区 → 仓） | 未开始 |
 | 阶段 3 | 合同级价格（只做客户应收）；旧仓库价和 `OperationType.client_rate` 走建议单迁移；账单的甲方仓范围改读甲方-仓库关联；退役旧价格字段 | 未开始 |
 
@@ -163,17 +163,23 @@
 
 ### 3.2 阶段 1 状态表
 
-做完一项就改这张表：状态改「已完成」，补上实际改了哪些文件、哪些测试。
+2026-11-03 按代码逐项核对过。「已完成」指代码和自动测试都在；正式上线（部署共享 WMS、设密钥、处理老实例）见表下「还没做」。
 
-| 项 | 哪边 | 状态 | 实际文件和测试（做完后补） |
+| 项 | 哪边 | 状态 | 实际文件和测试 |
 |---|---|---|---|
-| a 仓库的 WMS 模式 + 「仓库」页 | HR | 实施中 | |
-| b 甲方 ∩ 片区任命 | HR | 实施中 | |
-| c WMS 权限跟着仓库走 | HR | 实施中 | |
-| d 计件记录静默丢失 | HR + WMS | 实施中 | |
-| e WMS 平台开通接口 | WMS | 实施中 | |
-| f 一键「开通 / 同步 WMS」 | HR | 实施中 | |
-| g 文档 | 文档 | 本文、P0-7 价格小节、知识库目录已写；3.g 列的其余文档等 e、f 上线后改 | 本文；`docs/WMS作业中枢与仓库方系统对接方案.md`；`backend/routers/knowledge.py` |
+| a 仓库的 WMS 模式 + 「仓库」页 | HR | 已完成 | `backend/models/warehouse.py`（`wms_mode`，四个值）；`backend/database.py`（`_add_warehouse_wms_mode`，SQLite 和 PostgreSQL；加列时已开着 WMS 的仓设成 `hub`，其余 `none`）；`backend/schemas/warehouse.py`（仓库代码去空格、转大写，`[A-Z0-9-]{2,10}`）；`backend/routers/warehouses.py`（新建、编辑，重复代码 409，列表带关联甲方、工作包、今天可上岗、WMS 状态）；`frontend/src/pages/WarehouseRates.jsx`；`frontend/src/router/index.jsx`（菜单「仓库」）；`frontend/src/i18n/zh.json` 等（`nav.warehouse_rates` 改成「仓库」）。测试：`backend/tests/test_wms_provisioning.py`（模式校验、加列迁移、建仓代码）、`backend/tests/test_warehouse_wms_pages_ui.py`、`backend/tests/test_warehouse_wms_fe_docs.py` |
+| b 甲方 ∩ 片区任命 | HR | 已完成 | `backend/models/domain.py`（`ck_staff_scope_target_v2`）；`backend/database.py`（`relax_staff_scope_target`：PostgreSQL 删旧约束建新约束；SQLite 选了重建一次表，行和索引都保留）；`backend/services/access.py`；`backend/routers/staffing.py`；`backend/routers/management_reporting.py`；`frontend/src/pages/StaffingAssignments.jsx`（「限片区」）。测试：`backend/tests/test_scope_customer_zone.py` |
+| c WMS 权限跟着仓库走 | HR | 已完成 | `backend/services/wms_sso.py`（`access_for`：工人只进今天能上岗的仓，没填仓库代码的实例只给 admin 和单独授权的人；`revoke_lost`；每天的 `revoke_ended_placements`）；`backend/routers/wms_links.py`（列表和进入）；`backend/routers/staffing.py`（驻场结束、取消、缩短当场收回）；`backend/routers/employees.py`（改家仓、副仓后收回）；`backend/services/terminations.py`（每天跑一次驻场到期收回）。测试：`backend/tests/test_wms_access_scope.py`、`backend/tests/test_wms_sso.py` |
+| d 计件记录静默丢失 | HR + WMS | 已完成 | HR：`backend/routers/operations.py`、`backend/services/ops_ingest.py`（按作业日期认驻场，记录带上驻场和工作包）、`backend/routers/external.py`（卸柜记录同样认驻场）；完成或取消时没填截止日的驻场，截止日记成当天（`backend/routers/staffing.py`）。WMS：`wms/main.py`（HR 在 200 里拒收的行记「卡住」并写「HR 拒收：原因」，不自动重发，每轮开一条异常；推送的作业日期按 `WMS_TIMEZONE` 算）。测试：`backend/tests/test_ops_placed_workers.py`、`wms/tests/test_platform.py`、`wms/tests/test_link_hardening.py` |
+| e WMS 平台开通接口 | WMS | 已完成 | `wms/ext/platform.py`（ping、建仓 / 更新、查状态、停用）；`wms/main.py`（`Tenant` 加 `wms_mode`、`active`、`managed_by` 并自动补列；停用后登录、已打开的会话、开放接口和 ERP 任务都拒；HR 托管的仓不能在 WMS 里粘贴对接码、断开或手填 ERP 密钥）；`wms/ext/sso.py`；`wms/ext/monitor.py`（后台循环跳过停用的仓）；`wms/ext/openapi.py`。约定里没写的三处已定：停用后会话下一次请求就拒；钉了 `WMS_INSTANCE_SLUG` 的部署收到别的仓回 409；每次开通或同步后，因没连上或钥匙被拒而卡住的条目重新排队，HR 因自己的原因拒收的（「HR 拒收：…」）不重排、等人点「重试」。测试：`wms/tests/test_platform.py`、`wms/tests/test_link_hardening.py`、`wms/tests/test_hrlink.py` |
+| f 一键「开通 / 同步 WMS」 | HR | 已完成 | `backend/models/wms_link.py`（`WmsDeployment`；`WmsInstance` 加 `deployment_id`、`ingest_key_cipher`、`wms_mode`、最近同步时间和错误）；`backend/database.py`；`backend/routers/wms_links.py`（部署登记和测试连接、开通 / 重新开通 / 同步 / 停用、查状态）；`backend/routers/warehouses.py`（只有 admin）；`frontend/src/pages/WarehouseRates.jsx`；`frontend/src/pages/WmsLinks.jsx`。测试：`backend/tests/test_wms_provisioning.py`、`backend/tests/test_wms_pairing.py`（手工对接照旧）、`backend/tests/test_warehouse_wms_pages_ui.py`、`backend/tests/test_warehouse_wms_fe_docs.py` |
+| g 文档 | 文档 | 已完成 | 本文 `docs/HR与WMS仓库打通方案.md`；`docs/WMS作业中枢与仓库方系统对接方案.md`（P0-7 价格小节）；`docs/WMS对接HR说明.md`（加了一键开通）；`wms/README.md`、`wms/PARTNER_WMS_TEMPLATE.md`（默认一套多仓部署）；`backend/routers/knowledge.py`。测试：`backend/tests/test_warehouse_wms_fe_docs.py` |
+
+还没做（阶段 1 范围内，老实说）：
+- **上线。** 部署一套共享 WMS、设 `WMS_PLATFORM_KEY`；在 HR「客户仓 WMS › WMS 部署」登记，「测试连接」显示「通过」；按 6.1 的检查清单处理老实例。
+- **共享部署的隔离（6.3）只做了一部分。** 已做：AI 配置按仓分开（`wms/ext/ai_admin.py`）；没钉仓的登录页只用 `WMS_HR_URL`，按 `?slug=` 给这个仓的链接。没做：`HR_JOBS_URL`、`WMS_SSO_SECRET` 仍是整个部署共用的变量（HR 托管的仓有自己的单点登录密钥，不受 `WMS_SSO_SECRET` 影响；`HR_JOBS_URL` 设了会把所有仓的作业推到同一个地址），共享部署里必须留空；有多个仓又设了这两个变量时的启动警告还没加。
+- **WMS 同步队列的「HR 拒收」计数。** 被拒的行算在「卡住」里，原因写在「错误」列，并在异常中心开一条说明找谁；接口（`GET /api/v1/settings/hr-link` 的 `outbox.rejected`）已经有单独的数，「系统设置 › 对接 HR 系统」页面上还没单独显示。
+- **自动同步。** 名称、模式、启用状态改了以后，要手动点「同步到 WMS」（页面会提示）；自动同步放到以后。
 
 ### 3.3 阶段 1 怎么做
 
@@ -182,12 +188,13 @@
 ### 3.a 仓库的 WMS 模式 + 「仓库」页（HR，S–M）
 
 做什么：
-- **模型。** `Warehouse` 加 `wms_mode`，默认 `none`，只接受 `none`、`labour`、`hub`、`stock` 四个值。新列在 `backend/database.py` 启动时补上，SQLite 和 PostgreSQL 都要（PostgreSQL 写法同 `_add_column_if_missing`，`database.py:391-406`）。老库现有的仓全部是 `none`。
+- **模型。** `Warehouse` 加 `wms_mode`，默认 `none`，只接受 `none`、`labour`、`hub`、`stock` 四个值。新列在 `backend/database.py` 启动时补上，SQLite 和 PostgreSQL 都要（PostgreSQL 写法同 `_add_column_if_missing`，`database.py:391-406`）。老库加列的那一次，已经开着 WMS 实例的仓设成 `hub`（配对过的 WMS 现在就是这种用法），其余全部是 `none`；以后管理员改过的模式不会被覆盖。
 - **接口。** 建仓和改仓的请求体（`backend/schemas/warehouse.py`）加 `wms_mode`，返回里也带上。
   - **更正原稿 :130。** 原稿说仓库更新接口"只能改费率和地址"，不对。后端的 `WarehouseUpdate`（`backend/schemas/warehouse.py:57-78`）早就接受名称、片区、地址、负责人、电话、公司线、状态；限制只在前端页面 `frontend/src/pages/WarehouseRates.jsx`。
   - 写权限沿用现在的接口：建仓和改仓都只有 admin（`backend/routers/warehouses.py:146-165`、`:196-234`）。
 - **页面。**
-  - 菜单「仓库价格配置」改名「仓库」（`frontend/src/router/index.jsx:36` 的 `nav.warehouse_rates`，各语言的文字在 `frontend/src/i18n/*.json`）。
+  - 菜单「仓库价格配置」改名「仓库」（`frontend/src/router/index.jsx:36`，菜单不再用 `nav.warehouse_rates`）。仪表盘的仓库数还用这个键，各语言的文字（`frontend/src/i18n/*.json`）也改成了「仓库」。
+  - 仓库代码：去掉空格、转大写，只能用英文字母、数字和横线，2 到 10 位；重复的代码（不分大小写）回 409。
   - 加「新建仓库」按钮。后端的 POST 早就有了（`warehouses.py:146`），只是页面上没有入口。
   - 可以编辑名称、片区、公司线、状态、WMS 模式。片区是自由文本（`String(20)`），而任命按文字精确匹配（`access.py:246-257`），所以做成"从现有片区里选，或者填一个新的"，免得同一个片区写成两种写法。
   - 显示这个仓关联的甲方（只读，数据来自「① 甲方 × 仓库」，带一个跳过去编辑的链接）。不在仓库页上另存一份甲方。
@@ -196,7 +203,7 @@
   - 页面加流程块（ProcessGuide）：建仓（代码、片区、公司线）→ 在「① 甲方 × 仓库」关联甲方（自营仓跳过）→ 合同和工作包 → 安排人 → 选 WMS 模式 → 开通 WMS。
 
 验收测试：
-- `wms_mode` 只接受四个值，别的值返回 422；老库启动后自动加列，现有的仓全部是 `none`。
+- `wms_mode` 只接受四个值，别的值返回 422；老库启动后自动加列，已开着 WMS 的仓是 `hub`，其余是 `none`。
 - 名称、片区、公司线、状态、模式都能改、能保存；非 admin 改仓库被拒。
 - 前端构建通过，「仓库」页有流程块。
 
@@ -231,7 +238,8 @@
 - **实例没填仓库代码**：只有 HR admin 和单独授权（`WmsUserLink`）的人能进，其他人一律不能进。
 - 单独授权照旧优先：管理员在「谁能进入」里明确给了的，就按给的算。
 - 「客户仓 WMS」的列表（`backend/routers/wms_links.py:47`）和进入（`:229`）都用这条规则，所以工人只看到今天能进的仓。
-- **本轮不做的**：已经打开的 WMS 会话不主动断开，最长到 WMS 会话过期（10 小时，`wms/main.py:941-946`）。驻场结束就停号属于阶段 2（4.2）。
+- **收回（已做）。** 这个人进不了的仓，HR 通知那套 WMS（`/api/v2/sso/revoke`）停用他在那里的账号，会话随之结束：在「驻场编制」里结束、取消或缩短驻场时当场通知；改了家仓或副仓时当场通知；驻场到了截止日自己结束的，第二天的定时任务通知（`revoke_ended_placements`，截止日当天还能进）。WMS 连不上不挡 HR 的操作，那边的会话最长到过期（10 小时，`wms/main.py:941-946`）。
+- **本轮不做的**：按名单在 WMS 里预先建号、名单里没有了就停号，属于阶段 2（4.1、4.2）。
 
 验收测试：
 - 工人家仓 A → 进 A 成功，进 B 被拒。
@@ -250,12 +258,12 @@
 
 做什么：
 - **HR**：放行规则改用 `employee_site_codes`，并且按**每条记录的作业日期**算：那一天的家仓，加上那一天有效的驻场安排。
-- **WMS**：HR 回的 200 里有行级错误时，这一条不记「已发送」，记「被拒」，写上 HR 给的原因，不自动重发。「系统设置 › 对接 HR 系统」的发件箱状态（`wms/main.py:927-938`）显示被拒的条数，流程块（W.guide）跟着说明"被拒是什么意思、找谁"。
+- **WMS**：HR 回的 200 里有行级错误时，这一条不记「已发送」，记「卡住」，错误写「HR 拒收：」加 HR 给的原因，不自动重发；每轮在异常中心开一条，说明被拒是什么意思、找谁、改好后点「重试」。发件箱状态接口（`wms/main.py:927-938`）单独数出被拒的条数（`outbox.rejected`）；「系统设置 › 对接 HR 系统」页面上单独显示这个数还没做（3.2）。
 - 收进来的记录照旧是「待确认」（`auto_confirm=False`，`operations.py:622-626`），不会自动进工资。这项修复只是把丢掉的记录补回来，不扣任何人的钱。
 
 验收测试：
 - 只靠驻场安排进 A 的工人，在 A 的 WMS 里计件 → HR 里出现一条待确认记录。
-- 作业日期那天驻场已经结束 → HR 拒收；WMS 这一条是「被拒」并带原因，不是「已发送」；发件箱状态里能看到被拒条数。
+- 作业日期那天驻场已经结束 → HR 拒收；WMS 这一条是「卡住」并写着「HR 拒收：原因」，不是「已发送」；发件箱状态接口里能看到被拒条数。
 - 家仓员工的记录和以前一样。
 
 ### 3.e WMS 平台开通接口（WMS，M）——接口约定 P1
@@ -279,10 +287,12 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
   - 后台循环跳过这个仓（`wms/ext/monitor.py:187,209`）；
   - 数据全部保留。不提供删除。
 - **新字段。** `Tenant`（`wms/main.py:84-97`）加 `wms_mode`、`active`、`managed_by`。WMS 的 `ensure_added_columns`（`wms/main.py:3371`）在 SQLite 和 PostgreSQL 上都会自动补列；老仓的 `active` 是 true，`managed_by` 是空（等于手工建的）。
-- **约定里没写、实施时确认后补进 3.2 的：**
-  - 已经登录的会话，停用后是不是下一次请求就拒。建议在 `current_user`（`wms/main.py:949-959`）里也查 `tenant.active`。
-  - 钉了 `WMS_INSTANCE_SLUG` 的部署（`wms/main.py:59`）收到别的 slug，建议拒绝。
-  - 换了推送密钥之后，卡住的发件箱条目是否像粘贴对接码那样重新排队（`_requeue_blocked`）。建议一样处理，否则换钥匙那几秒里被拒的条目要人工处理。
+- **约定里没写、实施时定下来的（也记在 3.2 的 e）：**
+  - 已经登录的会话，停用后下一次请求就拒：`current_user`（`wms/main.py:949-959`）也查仓是否停用。
+  - 钉了 `WMS_INSTANCE_SLUG` 的部署（`wms/main.py:59`）收到别的 slug，回 409；「测试连接」的 ping 会带回 `instance_slug`。
+  - 开通或同步之后，因没连上或钥匙被拒而卡住的发件箱条目，像粘贴对接码那样重新排队；HR 因自己的原因拒收的（「HR 拒收：…」，3.d）不重排，等人点「重试」。
+  - 停用的仓，客户的开放接口密钥（`/openapi/v1/*`）和 ERP 推任务（`/api/v1/integrations/erp/tasks`）也回 403「这个仓的 WMS 已停用」。
+  - HR 托管的仓（`managed_by='hr'`），WMS 管理员不能再粘贴对接码、断开或手填 ERP 密钥（409），只能从 HR 开通、同步、停用。
 
 验收测试（`wms/tests/`）：
 - 没设 `WMS_PLATFORM_KEY` → 三个接口都是 404。设了、但没带或带错密钥 → 401，返回里没有原因。
@@ -299,28 +309,32 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
 新开的仓一律走这里，不再生成和粘贴对接码。手工对接的老实例照旧（6.1）。
 
 做什么：
-- **平台连接配置。** HR 一处配置 WMS 服务地址和平台密钥（和 WMS 的 `WMS_PLATFORM_KEY` 是同一个值）。
+- **WMS 部署登记（`WmsDeployment`）。** 在「客户仓 WMS › WMS 部署」每套 WMS 服务登记一条：地址 + 平台密钥（和那套 WMS 的 `WMS_PLATFORM_KEY` 是同一个值）。服务器设了 `WMS_PLATFORM_URL` 和 `WMS_PLATFORM_KEY` 时自动登记一套默认的。
   - 密钥加密存放，做法同 `backend/services/wms_sso.py:33-43`（`encrypt_secret`）和 `backend/services/ai_config.py:31-37`。
-  - 任何接口都只返回提示（如末 4 位，同 `ai_config.hint`，`:49`），不返回原文。
-  - 没配 → 仓库页的 WMS 区块只显示「未配置 WMS 平台」，没有开通按钮。
-- **开通 / 同步**（admin 和运营总监），步骤：
-  1. 模式不能是 `none`，否则 422 中文提示。slug：已有 HR 托管的实例就用它的 slug；没有就用仓库代码的小写（要符合 3.e 的格式）。
-  2. 找到或新建这个仓的 `WmsInstance`（仓库代码 = 这个仓，地址 = 平台地址）和接入源。接入源复用 `_pairing_source`（`backend/routers/wms_links.py:176-191`），`default_warehouse` = 仓库代码。
-  3. 生成新的推送密钥和单点登录密钥。HR 只存推送密钥的哈希，没法重发旧的，所以每次同步都换一次。
-  4. **先**调 WMS 的 PUT（`active` = 仓库是不是启用），**成功之后**才在 HR 保存新推送密钥的哈希（`IngestSource.key_hash`）和加密后的单点登录密钥（`WmsInstance.secret_cipher`）。WMS 调用失败或连不上 → HR 什么都不改，只显示错误。
-  5. 页面显示返回的结果：新建还是更新、预置了几个库位、模式和状态。审计记一条，不含任何密钥。
-  - 这样做，一边换了钥匙、另一边没换的空档最小。现在的对接码一生成，旧钥匙就作废，要等 WMS 那边粘贴完才恢复（`wms_links.py:194-221`）。
+  - 任何接口都只返回末 4 位（同 `ai_config.hint`，`:49`），不返回原文，也不写进日志。
+  - 地址必须是 `https://` 加域名（本机测试可用 `http://localhost`），不能直接写内网、本机或链路本地的 IP；改地址时必须重新填平台密钥，否则 400。
+  - 「测试连接」调 WMS 的 `GET /api/v1/platform/ping`：能连上、平台接口开着、平台密钥对，才显示「通过」；平台接口没开（404）、密钥不对（401）、回答不是 WMS 平台接口的，都显示「失败」并写明原因。WMS 回的非 JSON 内容不显示也不保存。
+  - 没登记 → 仓库页的 WMS 区块只显示「未配置 WMS 平台」，没有开通按钮。
+- **开通 / 同步 / 停用**（只有 admin，别的角色回 403），步骤：
+  1. 模式不能是 `none`，否则 422 中文提示；仓库停用了也是 422。slug：已有 HR 托管的实例就用它的 slug；没有就用仓库代码的小写（要符合 3.e 的格式）。
+  2. 找到或新建这个仓的 `WmsInstance`（仓库代码 = 这个仓，地址 = 部署地址）和接入源。接入源复用 `_pairing_source`（`backend/routers/wms_links.py:176-191`），`default_warehouse` = 仓库代码。停用过的实例再开通时用回同一条（「重新开通」，同一个 slug）。
+  3. 钥匙：HR 把推送密钥加密存在 `WmsInstance.ingest_key_cipher`（接入源 `IngestSource.key_hash` 只有哈希），单点登录密钥加密存在 `WmsInstance.secret_cipher`。第一次开通时两把都新生成；**同步把同一套钥匙再发一次，不换**；只有勾选「同步并更换密钥」（`rotate`）才两边同时换新的。
+  4. **先**调 WMS 的 PUT（`active` 永远是 true：停用走「停用 WMS」，见下面），**成功之后**才在 HR 保存钥匙（新的推送密钥的哈希和密文、单点登录密钥的密文）、实例和模式。WMS 调用失败或连不上 → HR 什么都不改，只显示错误。
+  5. 页面显示返回的结果：开通、重新开通还是同步（`what`），WMS 里新建还是更新、预置了几个库位、模式、钥匙换没换；「进入 WMS 后台 / 进入 PDA」用本系统账号直接进。审计记一条，不含任何密钥。
+  - 这样做，一边换了钥匙、另一边没换的空档最小。手工对接的对接码一生成，旧钥匙就作废，要等 WMS 那边粘贴完才恢复（`wms_links.py:194-221`）。
+- **停用 WMS。** 调 WMS 的 deactivate，WMS 确认后，HR 这边的实例和推送密钥一起停用；WMS 里的数据都保留，点「重新开通 WMS」恢复。WMS 连不上时可以勾选「WMS 连不上也停用」只在 HR 停用，页面写明原因，提醒那边还要有人再停一次。
 - **接管手工建的 WMS 仓。** 平台接口回 409「手工建的」→ 页面说明后果，管理员确认后带 `adopt` 再发一次。
 - **查状态。** 转调 WMS 的 GET，显示模式、是否 HR 托管、各角色的账号数、最近一次推送和拉取下发的时间。
 - **哪些改动要同步。**
   - 名称、模式、启用状态：平台接口只收这几项。本轮同步是手动按钮，这几项改过之后页面提示「有改动，点同步」；自动同步放到以后。
   - **改了甲方关联或片区，不用同步 WMS。** WMS 不存甲方和片区，它们只决定 HR 里谁能进这个仓（b、c），下一次进入时就按新范围算。
-  - 仓库停用后点同步，WMS 仓也停用；数据都留着。
+  - 仓库停用，点「停用 WMS」：WMS 仓也停用，数据都留着。仓库停用了就不能再开通或同步（422）；仓库已停用而 WMS 还开着时，仓库页会提醒「请点「停用 WMS」」。
 - **HR 托管的实例**在「客户仓 WMS」里不能改仓库代码和 slug，也不显示「生成对接码」。现在改了仓库代码，会出现"推送落到旧仓、下发返回 409"（`wms_links.py:65-79`）。
-- **页面。** 仓库页的「WMS」区块：模式、状态，开通、同步、进入后台的按钮，流程块（ProcessGuide）说明开通和同步各做什么。「客户仓 WMS」的实例卡片标「HR 托管」或「手工对接」。
+- **页面。** 仓库页的「WMS」区块：模式、状态，开通（停用过的显示「重新开通 WMS」）、同步、停用、查 WMS 那边的状态、进入后台和 PDA 的按钮，流程块（ProcessGuide）说明开通和同步各做什么。开通结果里另给这个仓自己的 WMS 登录页（地址带 `?slug=`，要用 WMS 自己的账号密码），只给没有本系统账号的人用。「客户仓 WMS」的实例卡片标「HR 托管」或「手工对接」。
 
 验收测试（`backend/tests/`，用一个假的 WMS 接口）：
-- 开通 → 有了实例和接入源，接入源的 `default_warehouse` = 仓库代码，slug = 代码小写。再点一次（同步）→ 不新增任何一行。
+- 开通 → 有了实例和接入源，接入源的 `default_warehouse` = 仓库代码，slug = 代码小写。再点一次（同步）→ 不新增任何一行，两把钥匙不变；勾选更换密钥 → 两边都换新的。
+- 停用后再开通 → 用回同一个实例和 slug，结果写「重新开通」。
 - 发给 WMS 的请求带 `Authorization: Bearer` 平台密钥，请求体符合 3.e。
 - WMS 返回 500 或连不上 → HR 的密钥哈希、密文、实例字段都没变，错误显示出来。
 - 模式是 `none` → 422。
@@ -334,7 +348,7 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
 - `docs/WMS作业中枢与仓库方系统对接方案.md` 的 P0-7 下面加一小节「价格模型：合同价 + 工作包例外」（阶段 3 的设计，现在没有实施）。
 - 知识库目录（`backend/routers/knowledge.py`）收录本文。
 - 每个改到的流程页都要有流程块：HR 用 ProcessGuide（「仓库」页、驻场编制的任命），WMS 用 W.guide（「系统设置 › 对接 HR 系统」）。
-- 跟着 e、f 上线要改、本轮还没改的：`docs/WMS对接HR说明.md`（加「一键开通」，对接码降为老实例的办法）；`wms/README.md:3,179`、`wms/PARTNER_WMS_TEMPLATE.md:3`（"每个仓一套部署"改成"默认一套多仓部署"）。
+- 跟着 e、f 改的（已改）：`docs/WMS对接HR说明.md`（加「一键开通」，对接码降为手工对接老实例的办法）；`wms/README.md`、`wms/PARTNER_WMS_TEMPLATE.md`（"每个仓一套部署"改成"默认一套由 HR 管的多仓部署，甲方合同要求时才单独部署"）。
 
 ## 4. 阶段 2：人、派工和菜单
 
@@ -354,7 +368,7 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
 ### 4.2 驻场结束就停用
 
 - 名单里没有他了（驻场结束、家仓改了、离职）→ 下一轮同步（约 1 分钟）停用他的 WMS 账号，正在用的会话下一次请求就被拒。
-- 现在只有任命变更（`staffing.py:643-644,681-682`）和 HR 账号修改、停用（`backend/routers/admin.py:273-274,293-294`）会撤销 WMS 权限；驻场安排和家仓的改动不会。名单同步补上这一块。
+- 阶段 1 起，任命变更、HR 账号修改和停用、驻场结束、改家仓都会调 WMS 的 `/api/v2/sso/revoke`，停用这个人从 HR 单点登录建出的 WMS 账号（3.c）。名单同步要补的是：名单预先建出的账号也跟着名单停用，而且下一次单点登录不再自动把它启用（`sso.py:93`）。
 
 ### 4.3 工人入口「仓库扫码作业」
 
@@ -439,23 +453,23 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
 - 上线后列一张检查清单：仓库代码为空的实例（3.c 之后普通人进不去了）；同一个仓有多个实例的；slug 不等于代码的（不改，保留原 slug）。
 - **接管老实例**，三步：
   1. IT 在那套 WMS 上设好 `WMS_PLATFORM_KEY`。
-  2. 在 HR 的仓库页点「同步到 WMS」。WMS 回 409「手工建的」→ 确认后带 `adopt` 接管。这一步会换一次钥匙，两边一次完成。
+  2. 在 HR「客户仓 WMS › WMS 部署」登记那套 WMS，「测试连接」通过后，在仓库页点「开通 WMS」：同一套 WMS 上的手工登记改成 HR 托管。WMS 回 409「手工建的」→ 页面说明后果，确认后带 `adopt` 接管。钥匙两边一次写好（推送密钥换新的），WMS 里原来粘贴的对接码作废。
   3. 之后不再显示对接码按钮。
 - **多套 WMS 部署。** 现在每个仓一套的，可以继续这样跑。合并到共享部署要搬数据，不在本方案范围内，要做的话另行评估。
 - **本地账号。** 阶段 2 按工号接管。同一个仓里同一工号有多个账号的，列进检查清单，人工处理。
 
 ### 6.2 平台密钥
 
-- 拿到它就能建仓、换钥匙。它只放在 WMS 的环境变量和 HR 的加密配置里，HR 的接口只显示提示。
+- 拿到它就能建仓、换钥匙。它只放在 WMS 的环境变量和 HR 的加密登记（`WmsDeployment`）里，HR 的接口只显示末 4 位，日志里也没有。
 - HR 的 `WMS_LINK_KEY` 或 `JWT_SECRET` 必须固定不变，否则解不开加密的密钥（`backend/services/wms_sso.py:33-35`）。
-- 一旦泄露，两边同时换新密钥，再对所有 HR 托管的仓各做一次「同步」（每次同步都会换推送密钥和单点登录密钥）。
+- 一旦泄露：两边同时换新的平台密钥（WMS 的环境变量 `WMS_PLATFORM_KEY`，和 HR「WMS 部署」里那一条的平台密钥），「测试连接」通过后，对所有 HR 托管的仓各点一次「同步并更换密钥」（只点「同步」不换钥匙）。拿到平台密钥的人可能已经给某个仓写进了自己的钥匙，所以每个仓的推送密钥和单点登录密钥都要换。
 
-### 6.3 共享部署的隔离（还没排期，第二家甲方进同一套 WMS 之前必须做）
+### 6.3 共享部署的隔离（三处做了两处；第二家甲方进同一套 WMS 之前必须做完）
 
-- AI 供应商配置没有按仓区分（`wms/ext/models.py:874-897`），任何一个仓的 admin 都能改所有仓的配置（`wms/ext/ai_admin.py:132-160`）。改成只能由平台修改，或者在部署里有不止一个仓时，不让仓的 admin 改。
-- `HR_JOBS_URL` 和 `WMS_SSO_SECRET` 是整个部署共用的变量（`wms/ext/hrjobs.py:71-79`、`wms/ext/sso.py:42`），共享部署里必须留空。写进部署说明；启动时如果有多个仓又设了这两个变量，就给出警告。
-- 没钉 slug 时，登录页用的是"第一个已配对的仓"（`wms/main.py:1174-1178`）。改成用 `WMS_HR_URL` 作为 HR 登录地址。
-- 在这三处补完之前，共享部署里只放我们自己的仓，不放第二家甲方。
+- **已做。** AI 供应商配置原来没有按仓区分（`wms/ext/models.py:874-897`），任何一个仓的 admin 都能改所有仓的配置。现在按仓分开（`wms/ext/ai_admin.py`）：部署默认值只有指定的那个仓（`WMS_AI_DEFAULT_TENANT`）的 admin 能改，别的仓只能改自己的；仓自己填的地址只能配它自己的密钥、只能是公网 https 地址，部署级的密钥不会发到仓管理员填的地址。
+- **已做。** 没钉 slug 时，登录页原来用"第一个已配对的仓"（`wms/main.py:1174-1178`）。现在登录页按地址里的 `?slug=` 只给这个仓的 HR 链接；没有 slug 时只用 `WMS_HR_URL`，不露任何一个仓的。
+- **没做。** `HR_JOBS_URL` 和 `WMS_SSO_SECRET` 仍是整个部署共用的变量（`wms/ext/hrjobs.py:71-79`、`wms/ext/sso.py:42`），共享部署里必须留空（已写进 `wms/README.md`）。HR 托管的仓都有自己的单点登录密钥，不会用到 `WMS_SSO_SECRET`；但 `HR_JOBS_URL` 设了，所有仓的作业都推到同一个地址。启动时有多个仓又设了这两个变量的警告还没加。
+- 在最后这一处补完之前，共享部署里只放我们自己的仓，不放第二家甲方。
 
 ### 6.4 甲方关联收敛（阶段 3 的第一步）
 
@@ -476,7 +490,7 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
 
 - 全部是新增的列和接口，不删也不改老列（阶段 3 删旧价格字段除外，那一步有自己的观察期）。
 - WMS 去掉 `WMS_PLATFORM_KEY`，平台接口就关闭了（404）。
-- HR 没配平台连接，开通按钮就不出现；手工对接照常。
+- HR 没登记（或停用了）WMS 部署，开通按钮就不出现；手工对接照常。
 - 甲方 ∩ 片区任命不建，就和现在一样。
 - 阶段 2 的名单同步要有开关。关掉以后，WMS 不再按名单建号和停号，已经建的账号保留。
 
@@ -489,8 +503,8 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
 2. 在仓库页点「开通 WMS」。→ WMS 里出现仓 `dtm9`（HR 托管、模式 hub、库位已预置）；HR 里有了 HR 托管的实例；一分钟内 WMS 拉到快照。全程不用复制粘贴任何东西。
 3. 在 DTM9 建一个工作包，把工人 1043（家仓是别的仓）驻场安排到这个工作包，今天生效。→ 1043 能从 HR 进 `dtm9` 的 PDA；别的仓的工人 1050 进不去（403）。
 4. 1043 在 PDA 上完成一件计件作业。→ HR 里出现一条待确认的计件记录，不再丢失。
-5. 驻场截止日改成昨天。→ 1043 再从 HR 进 `dtm9` 被拒。WMS 里一条作业日期在驻场结束之后的计件记录（测试里直接造一条）推到 HR 时被拒，WMS 发件箱里这一条是「被拒」并带原因，不是「已发送」。
-6. 仓库停用，点同步。→ WMS 仓停用，登录和单点登录被拒，数据保留。
+5. 驻场截止日改成昨天。→ 1043 再从 HR 进 `dtm9` 被拒。WMS 里一条作业日期在驻场结束之后的计件记录（测试里直接造一条）推到 HR 时被拒，WMS 发件箱里这一条是「卡住」并写着「HR 拒收：原因」，不是「已发送」。
+6. 仓库停用，点「停用 WMS」。→ WMS 仓停用，登录、单点登录和已打开的会话都被拒，数据保留；再点「重新开通 WMS」→ 同一个仓恢复。
 
 **阶段 2 加上：**
 7. 下一轮同步后，WMS 里预先有 1043 的账号（显示名「Ahmed K.」或只有工号，按设置），1050 没有；客户门户里看不到工人姓名。
@@ -509,7 +523,7 @@ HR 和 WMS 两边都按这一份约定做，不能各改各的。
 4. WMS 配对：登录 WMS，粘贴对接码。
 5. 收尾：配外部系统 → 工单映射 → 人员授权 → 工人账号 → 检查。
 
-**阶段 1 之后**（IT 一次性：部署一套共享 WMS 并设 `WMS_PLATFORM_KEY`，HR 配好平台连接）：
+**阶段 1 之后**（IT 一次性：部署一套共享 WMS 并设 `WMS_PLATFORM_KEY`，在 HR「客户仓 WMS › WMS 部署」登记它）：
 1. 在 HR「仓库」页建仓库：代码、名称、片区、公司线、WMS 模式。
 2. 在「① 甲方 × 仓库」把它关联到甲方（自营仓不用）；建合同、工作包，安排人。
 3. 点「开通 WMS」。

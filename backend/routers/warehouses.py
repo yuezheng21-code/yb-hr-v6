@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from backend.models.audit_log import AuditLog
 from backend.services.warehouse_profiles import PROFILE_DEFAULTS, make_versioned_profile, validate_profile
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, func, or_, select
 from backend.database import get_db
@@ -241,6 +242,9 @@ def create_warehouse(
 ):
     if user.role != "admin":
         raise HTTPException(403, "Forbidden")
+    code = body.code  # trimmed, upper case, checked (WarehouseCreate)
+    if db.scalar(select(Warehouse.id).where(func.upper(func.trim(Warehouse.code)) == code).limit(1)) is not None:
+        raise HTTPException(409, f"仓库代码 {code} 已经有了")
     _validate_geofence(body.latitude, body.longitude, body.clock_radius_m)
     values = body.model_dump()
     try:
@@ -254,7 +258,11 @@ def create_warehouse(
     if wh.wms_mode != "none":
         db.add(AuditLog(username=user.username, user_display=user.display_name, action="warehouse_wms_mode",
                         target_table="warehouses", target_id=wh.code, detail=f"新建仓库，WMS 模式 {wh.wms_mode}"))
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:  # the same code saved at the same moment by someone else (unique warehouses.code)
+        db.rollback()
+        raise HTTPException(409, f"仓库代码 {code} 已经有了")
     db.refresh(wh)
     return _warehouse_out(wh, user, _derived(db, [wh], user))
 

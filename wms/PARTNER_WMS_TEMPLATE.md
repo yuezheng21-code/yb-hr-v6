@@ -1,6 +1,6 @@
 # Partner Warehouse WMS Template
 
-This is the reusable baseline for deploying one independent WMS instance per partner warehouse. Each deployment gets its own service, PostgreSQL database, secrets, domain, warehouse administrator, clients and workers. `WMS_INSTANCE_SLUG` pins that deployment to one warehouse. Tenant checks remain in the application as defense in depth; they are not a reason to share a database between partner deployments.
+This is the reusable baseline for partner-warehouse WMS operations. The default is one shared multi-warehouse deployment managed from HR: each partner warehouse is a tenant that HR opens, syncs and stops through the platform API (`WMS_PLATFORM_KEY`), with its own administrator, clients, workers, inventory and HR / ERP keys, and every query filtered by tenant. A single-warehouse deployment (its own service, PostgreSQL database, secrets and domain, pinned with `WMS_INSTANCE_SLUG`) is set up only when a client contract requires it; HR can manage it the same way.
 
 ## Product shape
 
@@ -37,7 +37,7 @@ A warehouse administrator reviews the evidence, may approve the recorded varianc
 
 ## Isolation rules
 
-1. A deployment has one partner warehouse and a separately provisioned database.
+1. Each partner warehouse is its own tenant; on the shared deployment every query is filtered by tenant, and a warehouse gets a separately provisioned deployment and database only when its client contract requires it.
 2. Inside that warehouse, every business record carries both warehouse and client ownership where applicable.
 3. Client portal reads are filtered by the authenticated client's code; client users cannot create warehouse operations.
 4. Workers see unassigned tasks and tasks assigned to their employee number; they cannot take another worker's assigned task.

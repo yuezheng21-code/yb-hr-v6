@@ -574,20 +574,72 @@ def authenticate_source(db: Session, x_api_key: Optional[str], scope: Optional[s
     return src
 
 
-def _placement_windows(db: Session, warehouse_code: str) -> dict[int, list[tuple[date, Optional[date]]]]:
-    """Placements (WorkAssignment) at this warehouse, per employee: (from, until). A person placed here only through a
-    work package — not home / secondary warehouse — passes the WMS gate (the downlink roster uses employee_site_codes),
-    so their pushed records must be taken for the days the placement covers, not rejected inside an HTTP 200 (the WMS
-    outbox treated them as sent: silent loss of piece records). A completed placement still covers its past days (late
-    pushes); a cancelled one never did."""
+CLOSED_PLACEMENT_STATES = ("completed", "cancelled")
+
+
+def _berlin_day(moment: Optional[datetime]) -> Optional[date]:
+    """A stored UTC timestamp (naive) as the operational day in Europe/Berlin (services/access.business_date)."""
+    if moment is None:
+        return None
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(ZoneInfo("Europe/Berlin")).date()
+
+
+def _closing_days(db: Session, rows: list) -> dict[int, date]:
+    """The day each completed / cancelled placement without an end date was closed: the staffing audit entry that set
+    the closed status (start of the last run of closed entries — a later edit of a closed placement does not move it),
+    else, with no such entry (rows written before the audit or outside staffing), the day it was created. Europe/Berlin.
+    WorkAssignment has no updated_at; staffing now always writes the end date when it closes a placement, so this only
+    caps older rows."""
+    if not rows:
+        return {}
+    from backend.models.audit_log import AuditLog
+    ids = {str(row.id): row for row in rows}
+    closed_since: dict[str, Optional[datetime]] = {}
+    for target_id, detail, created_at in db.execute(select(AuditLog.target_id, AuditLog.detail, AuditLog.created_at).where(
+            AuditLog.target_table == "work_assignments", AuditLog.target_id.in_(list(ids)),
+            AuditLog.action.in_(("staffing.assignment.create", "staffing.assignment.update")))
+            .order_by(AuditLog.created_at, AuditLog.id)).all():
+        status = (detail or "").rsplit("status=", 1)[-1].strip() if "status=" in (detail or "") else ""
+        if status in CLOSED_PLACEMENT_STATES:
+            closed_since.setdefault(target_id, created_at)
+        else:
+            closed_since.pop(target_id, None)   # re-opened: a later close starts a new run
+    return {row.id: _berlin_day(closed_since.get(key)) or _berlin_day(row.created_at) or row.effective_from
+            for key, row in ids.items()}
+
+
+def _placement_windows(db: Session, warehouse_code: str) -> dict[int, list[tuple[date, Optional[date], int, int]]]:
+    """Placements (WorkAssignment) at this warehouse, per employee: (from, until, assignment id, work package id). A
+    person placed here only through a work package — not home / secondary warehouse — passes the WMS gate (the downlink
+    roster uses employee_site_codes), so their pushed records must be taken for the days the placement covers, not
+    rejected inside an HTTP 200 (the WMS outbox treated them as sent: silent loss of piece records). A completed
+    placement still covers its past days (late pushes); a cancelled one never did. A completed placement without an end
+    date ends on the day it was completed (_closing_days), never open-ended."""
     from backend.models.domain import WorkAssignment
-    windows: dict[int, list[tuple[date, Optional[date]]]] = {}
-    for employee_id, start, until in db.execute(select(
-            WorkAssignment.employee_id, WorkAssignment.effective_from, WorkAssignment.effective_until).where(
+    rows = db.execute(select(
+            WorkAssignment.id, WorkAssignment.employee_id, WorkAssignment.work_package_id, WorkAssignment.effective_from,
+            WorkAssignment.effective_until, WorkAssignment.status, WorkAssignment.created_at).where(
             func.upper(WorkAssignment.warehouse_code) == warehouse_code.strip().upper(),
-            WorkAssignment.status.in_(("planned", "active", "completed")))).all():
-        windows.setdefault(employee_id, []).append((start, until))
+            WorkAssignment.status.in_(("planned", "active", "completed")))).all()
+    closing = _closing_days(db, [r for r in rows if r.status in CLOSED_PLACEMENT_STATES and r.effective_until is None])
+    windows: dict[int, list[tuple[date, Optional[date], int, int]]] = {}
+    for row in rows:
+        until = row.effective_until if row.effective_until is not None else closing.get(row.id)
+        windows.setdefault(row.employee_id, []).append((row.effective_from, until, row.id, row.work_package_id))
     return windows
+
+
+def _site_packages(db: Session, warehouse_code: str) -> list[tuple[int, date, Optional[date]]]:
+    """Work packages that run or ran at this warehouse (not draft / cancelled): (id, from, until). A home worker of a
+    site where another package runs may be doing that package's work, so their record is not tied to a placement."""
+    from backend.models.domain import WorkPackage
+    return [tuple(r) for r in db.execute(select(WorkPackage.id, WorkPackage.effective_from, WorkPackage.effective_until).where(
+        func.upper(WorkPackage.warehouse_code) == warehouse_code.strip().upper(),
+        WorkPackage.status.in_(("active", "paused", "completed")))).all()]
 
 
 @router.post("/ingest")
@@ -641,6 +693,7 @@ def ingest(
         ingest_source_id=src.id, default_warehouse=source_warehouse, default_client=src.default_client,
         auto_confirm=False, created_by=f"API:{src.name}", dry_run=dry_run,
         allowed_employee_ids=allowed_employee_ids, placement_windows=_placement_windows(db, source_warehouse),
+        site_packages=_site_packages(db, source_warehouse),
     )
     if dry_run:
         db.rollback()

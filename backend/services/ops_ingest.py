@@ -729,8 +729,31 @@ def ensure_operation_verification_cases(
         db.flush()
     return len(created)
 
-def _placed_on(windows: Optional[dict[int, list[tuple[date, Optional[date]]]]], employee_id: int, day: date) -> bool:
-    return any(start <= day and (until is None or until >= day) for start, until in (windows or {}).get(employee_id, ()))
+def _covers(window: tuple, day: date) -> bool:
+    start, until = window[0], window[1]
+    return start <= day and (until is None or until >= day)
+
+
+def _placed_on(windows: Optional[dict[int, list[tuple]]], employee_id: int, day: date) -> bool:
+    """Whether one of the person's placement windows ((from, until[, assignment id, package id])) covers the day."""
+    return any(_covers(w, day) for w in (windows or {}).get(employee_id, ()))
+
+
+def placement_link(windows: Optional[dict[int, list[tuple]]], employee_id: int, day: date, *, home: bool,
+                   site_packages: Optional[list[tuple]] = None) -> Optional[tuple[int, int]]:
+    """(work assignment id, work package id) a pushed record of this person on this day belongs to, or None.
+
+    Exactly one placement at the source warehouse covers the day → that placement (the invoice then bills the record to
+    its package's customer, also at a site several customers share). Several placements → ambiguous, None. A person whose
+    home / secondary warehouse it is (home=True) may be doing the work of another package that runs there that day: then
+    None as well (the invoice keeps its site / client rule); with no other package there, the placement."""
+    covering = [w for w in (windows or {}).get(employee_id, ()) if len(w) >= 4 and _covers(w, day)]
+    if len({w[2] for w in covering}) != 1:
+        return None
+    assignment_id, package_id = covering[0][2], covering[0][3]
+    if home and any(pid != package_id and _covers((start, until), day) for pid, start, until in (site_packages or ())):
+        return None
+    return assignment_id, package_id
 
 
 def ingest_records(
@@ -751,14 +774,18 @@ def ingest_records(
     created_by: str = "",
     dry_run: bool = False,
     allowed_employee_ids: Optional[set[int] | list[int]] = None,
-    placement_windows: Optional[dict[int, list[tuple[date, Optional[date]]]]] = None,
+    placement_windows: Optional[dict[int, list[tuple]]] = None,
+    site_packages: Optional[list[tuple]] = None,
 ) -> dict:
     """Normalize + match + persist a batch. Caller commits.
 
     allowed_employee_ids limits whose records are taken (None = anyone). placement_windows ({employee_id: [(from,
-    until or None)]}) additionally admits a person on the record's work date when one of their placements at the
-    source's warehouse covers that date — a WMS source admits the same people its gate admits (employee_site_codes:
-    home + secondary warehouses + a placement there that day). Everyone else stays a per-record error in the result."""
+    until or None, assignment id, package id)]}) additionally admits a person on the record's work date when one of
+    their placements at the source's warehouse covers that date — a WMS source admits the same people its gate admits
+    (employee_site_codes: home + secondary warehouses + a placement there that day). Everyone else stays a per-record
+    error in the result. A record that exactly one placement covers carries that placement and its work package
+    (placement_link; site_packages = the source warehouse's packages (id, from, until)), so the invoice bills it to the
+    right customer at a shared site."""
     headers: list[str] = []
     for r in records[:50]:
         for k in r.keys():
@@ -853,6 +880,11 @@ def ingest_records(
                 and not _placed_on(placement_windows, log.employee_id, wd):
             errors.append({"row": idx, "error": "员工不在当前账户的数据范围内"})
             continue
+        if placement_windows and log.employee_id is not None:
+            link = placement_link(placement_windows, log.employee_id, wd, site_packages=site_packages,
+                                  home=allowed_ids is None or log.employee_id in allowed_ids)
+            if link is not None:
+                log.work_assignment_id, log.work_package_id = link
         if log.status == "unmatched":
             unmatched += 1
         elif auto_confirm:

@@ -947,7 +947,9 @@ def _hr_link_status(db: Session, tenant: "Tenant") -> dict:
         Outbox.tenant_id == tenant.id, Outbox.state == "blocked", Outbox.last_error.startswith(HR_REJECTED))) or 0
     last = db.scalar(select(func.max(Outbox.sent_at)).where(Outbox.tenant_id == tenant.id, Outbox.state == "sent"))
     sso_env = len(os.getenv("WMS_SSO_SECRET", "")) >= 32
-    return {"linked": bool(tenant.hr_url), "hr_url": hr_base_url(tenant), "warehouse_code": tenant.erp_warehouse_code or "",
+    # managed_by 'hr' = opened by HR through the platform API: pairing code, 断开 and the manual ERP key answer 409 here
+    return {"linked": bool(tenant.hr_url), "managed_by": tenant.managed_by or "", "hr_url": hr_base_url(tenant),
+            "warehouse_code": tenant.erp_warehouse_code or "",
             "instance_name": "", "linked_at": as_utc(tenant.hr_linked_at).isoformat() if tenant.hr_linked_at else None,
             "sso_ready": bool(tenant.hr_sso_secret_ciphertext) or sso_env, "ingest_url": hr_ingest_url(tenant),
             "ingest_key_set": bool(tenant.erp_key_ciphertext),
@@ -1157,6 +1159,17 @@ def _json_body(response: Any) -> Any:
         return None
 
 
+def business_date(value: datetime) -> date:
+    """The warehouse's calendar day of an instant: WMS_TIMEZONE (IANA name, default Europe/Berlin; an unknown name falls
+    back to Europe/Berlin). HR checks placements by this day, so a scan at 23:30 UTC in winter belongs to the next day."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        zone = ZoneInfo((os.getenv("WMS_TIMEZONE", "") or "Europe/Berlin").strip())
+    except (ZoneInfoNotFoundError, ValueError):
+        zone = ZoneInfo("Europe/Berlin")
+    return as_utc(value).astimezone(zone).date()
+
+
 async def flush_outbox_once() -> None:
     rejected: dict[str, list[tuple[str, str, date, str]]] = {}
     with SessionLocal() as db:
@@ -1187,7 +1200,7 @@ async def flush_outbox_once() -> None:
                 # order, or free-text note fields from a partner WMS into the ERP.
                 data = {"records": [{"external_ref": f"wms:{tenant.erp_warehouse_code}:{op.id}",
                     "emp_no": op.employee_no, "operator": op.employee_no or op.actor_id,
-                    "work_date": op.occurred_at.date().isoformat(), "op": work["op"],
+                    "work_date": business_date(op.occurred_at).isoformat(), "op": work["op"],
                     "qty": work["qty"], "error_qty": op.error_qty, "hours": 0,
                     "warehouse_code": tenant.erp_warehouse_code, **({"work_ref": work["work_ref"]} if work.get("work_ref") else {})}]}
                 async with httpx.AsyncClient(timeout=15) as client:
@@ -1198,7 +1211,7 @@ async def flush_outbox_once() -> None:
                     refused = hr_rejected_rows(_json_body(response), data["records"]).get(0)
                     if refused is not None:
                         item.state, item.last_error = "blocked", (HR_REJECTED + refused)[:1000]
-                        rejected.setdefault(tenant.id, []).append((item.id, op.employee_no, op.occurred_at.date(), refused))
+                        rejected.setdefault(tenant.id, []).append((item.id, op.employee_no, business_date(op.occurred_at), refused))
                     else:
                         item.state, item.sent_at, item.last_error = "sent", utcnow(), ""
                 elif response.status_code in (401, 403, 422):
@@ -1318,7 +1331,10 @@ def login(body: Inbound, db: Session = Depends(db_session)):
 
 @app.get("/api/v1/me")
 def me(user: User = Depends(current_user), db: Session = Depends(db_session)):
-    return {"id": user.id, "username": user.username, "display_name": user.display_name, "role": user.role, "employee_no": user.employee_no, "client_code": user.client_code, "tenant": db.get(Tenant, user.tenant_id).name}
+    # tenant_slug: a shared deployment's console asks /api/v1/instance?slug=<this> for its own HR links
+    tenant = db.get(Tenant, user.tenant_id)
+    return {"id": user.id, "username": user.username, "display_name": user.display_name, "role": user.role, "employee_no": user.employee_no,
+            "client_code": user.client_code, "tenant": tenant.name, "tenant_slug": tenant.slug}
 
 
 @app.get("/api/v1/dashboard")
@@ -1599,7 +1615,7 @@ def export_bulk_dataset(dataset: str, user: User = Depends(require_roles("admin"
             "client_code", "document_ref", "location", "notes", "occurred_at"]
         rows = db.scalars(select(Operation).where(Operation.tenant_id == user.tenant_id,
             Operation.action.in_(action_map[dataset])).order_by(Operation.occurred_at.desc()).limit(10000)).all()
-        output = [{"event_id": x.external_ref, "work_date": as_utc(x.occurred_at).date().isoformat(),
+        output = [{"event_id": x.external_ref, "work_date": business_date(x.occurred_at).isoformat(),
             "employee_no": x.employee_no, "action": x.action, "sku": x.sku, "quantity": x.quantity,
             "error_qty": x.error_qty, "client_code": x.client_code, "document_ref": x.doc_ref,
             "location": x.location, "notes": x.notes, "occurred_at": as_utc(x.occurred_at).isoformat()} for x in rows]
@@ -1932,6 +1948,8 @@ def create_erp_task(body: TaskIn, x_api_key: str | None = Header(default=None),
         raise HTTPException(503, str(exc))
     if not keys_match(expected, x_api_key):
         raise HTTPException(401, "Invalid warehouse API key")
+    if tenant_inactive(tenant):  # 停用 (platform API): told only to a caller with the right key
+        raise HTTPException(403, TENANT_INACTIVE)
     existing = db.scalar(select(WorkTask).where(WorkTask.tenant_id == tenant.id,
                                                WorkTask.external_ref == body.external_ref))
     if existing:
@@ -2414,9 +2432,20 @@ def retry_erp_sync(outbox_id: str, user: User = Depends(require_roles("admin")),
     return {"state": item.state}
 
 
+HR_MANAGED = "这个仓由 HR 托管：连接、换钥匙、停用都在 HR 的仓库页操作"
+
+
+def refuse_if_hr_managed(tenant: Tenant) -> None:
+    """A warehouse HR opened or adopted through the platform API (managed_by 'hr'): its link (HR address, push key, SSO
+    secret) is HR's to change — a pasted 对接码, 断开 or a manual ERP key here would break sign-on and the pushes."""
+    if (tenant.managed_by or "") == "hr":
+        raise HTTPException(409, HR_MANAGED)
+
+
 @app.put("/api/v1/settings/erp")
 def configure_erp(body: IntegrationIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     tenant = db.get(Tenant, user.tenant_id)
+    refuse_if_hr_managed(tenant)
     tenant.erp_warehouse_code = body.warehouse_code
     # ERP scope is a warehouse/worksite only. Do not bind a partner client here.
     tenant.erp_client_code = ""
@@ -2445,8 +2474,9 @@ def hr_link_status(user: User = Depends(require_roles("admin")), db: Session = D
 def hr_link_connect(body: HrLinkIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     """Paste the 对接码 from HR: stores address, warehouse, push key and SSO secret (encrypted) for this
     warehouse, re-queues blocked events and tries the key against HR once."""
-    data = decode_pairing_code(body.code)
     tenant = db.get(Tenant, user.tenant_id)
+    refuse_if_hr_managed(tenant)
+    data = decode_pairing_code(body.code)
     if data["tenant_slug"] and data["tenant_slug"] != tenant.slug:
         raise HTTPException(422, f"对接码是给仓库 {data['tenant_slug']} 的，当前登录的是 {tenant.slug}")
     tenant.erp_warehouse_code = data["warehouse_code"]
@@ -2466,6 +2496,7 @@ def hr_link_connect(body: HrLinkIn, user: User = Depends(require_roles("admin"))
 def hr_link_disconnect(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     """断开: forget the HR address, push key and SSO secret (the warehouse code stays for a later re-link)."""
     tenant = db.get(Tenant, user.tenant_id)
+    refuse_if_hr_managed(tenant)
     tenant.hr_url, tenant.hr_sso_secret_ciphertext, tenant.hr_linked_at, tenant.erp_key_ciphertext = "", "", None, ""
     db.commit()
     return _hr_link_status(db, tenant)
@@ -2922,6 +2953,8 @@ def receive_channel_order(connector_id: str, body: ChannelInboundOrderIn,
         raise HTTPException(503, str(exc))
     if not keys_match(expected, x_connector_key):
         raise HTTPException(401, "Invalid connector key")
+    if tenant_inactive(db.get(Tenant, connector.tenant_id)):  # 停用 warehouse: no orders pile up where nobody can sign in
+        raise HTTPException(403, TENANT_INACTIVE)
     existing_event = db.scalar(select(ChannelSyncEvent).where(ChannelSyncEvent.tenant_id == connector.tenant_id,
         ChannelSyncEvent.connector_id == connector.id, ChannelSyncEvent.idempotency_key == body.idempotency_key))
     if existing_event:

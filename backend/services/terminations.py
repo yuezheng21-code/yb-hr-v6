@@ -82,6 +82,7 @@ def _run_due_jobs(db) -> None:
     from backend.services.short_term import remind_due as remind_short_term
     from backend.services.compliance_hub import remind_due as remind_compliance
     from backend.services.sla_report import monthly_notice as sla_monthly_notice
+    from backend.services.wms_sso import revoke_ended_placements
 
     jobs = (("termination(s)", apply_due_terminations), ("contract pay switch(es)", apply_due_contract_pay),
             ("employer switch(es)", apply_due_employers),
@@ -94,7 +95,8 @@ def _run_due_jobs(db) -> None:
             ("wage policy reminder(s)", remind_wage_policy),
             ("short-term limit reminder(s)", remind_short_term),
             ("compliance reminder(s)", remind_compliance),
-            ("SLA report notice(s)", sla_monthly_notice))
+            ("SLA report notice(s)", sla_monthly_notice),
+            ("client-WMS access re-checked after placement end(s)", revoke_ended_placements))
     for label, job in jobs:
         try:  # one failing job must not stop the others
             n = job(db)

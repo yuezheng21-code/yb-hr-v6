@@ -24,16 +24,23 @@ POST '/clear-cache'       drop the 60-second process cache (normally not needed;
 · Importing this module installs `ai_provider.config_loader`: a 60-second process cache in front of the table that
   opens main.SessionLocal() itself and swallows every exception — a deployment without the table simply sees no
   rows, i.e. environment-only behaviour. Every change here calls invalidate() so a saved key is used at once.
+· Where a key may go: base_url is parsed (urllib), https with a real host; plain http only for exactly localhost /
+  127.0.0.1 / ::1 and only in the deployment default. A warehouse's own rows (scope 'own' / 'inherited' → own) may set
+  a base_url only together with a key of their own and only to a public https address: the deployment's environment
+  key is never sent to an address a warehouse admin typed in (ai_provider ignores such a base_url; save and test answer
+  400). Clearing a warehouse's key also clears its base_url.
 · Changes are logged with the hint only, never the key."""
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import logging
 import os
 import threading
 import time
 from contextvars import ContextVar
 from typing import Iterator, Optional
+from urllib.parse import urlsplit
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException
@@ -89,12 +96,20 @@ def hint(key: str) -> str:
 # ── which warehouse: owner of the default, the request's warehouse ──────────────
 def default_owner(db: Session) -> str:
     """Id of the warehouse whose admin edits the deployment default; '' = nobody through the API.
-    WMS_AI_DEFAULT_TENANT (slug), else the pinned WMS_INSTANCE_SLUG, else the only warehouse of the deployment."""
+    WMS_AI_DEFAULT_TENANT (slug), else the pinned WMS_INSTANCE_SLUG, else the only warehouse of the deployment — but never
+    on a deployment with the platform API on (WMS_PLATFORM_KEY) and never an HR-managed warehouse: there nobody owns the
+    default through the API, only the env / WMS_AI_DEFAULT_TENANT does."""
     slug = (os.getenv("WMS_AI_DEFAULT_TENANT", "") or main.WMS_INSTANCE_SLUG or "").strip().lower()
     if slug:
         return db.scalar(select(Tenant.id).where(Tenant.slug == slug)) or ""
-    ids = db.scalars(select(Tenant.id).order_by(Tenant.created_at).limit(2)).all()
-    return ids[0] if len(ids) == 1 else ""
+    if os.getenv("WMS_PLATFORM_KEY", "").strip():
+        # a deployment HR provisions is shared by design: the first warehouse it opens must not own the default (its
+        # admin could point the default address somewhere else, and every later warehouse would send the env key there)
+        return ""
+    rows = db.execute(select(Tenant.id, Tenant.managed_by).order_by(Tenant.created_at).limit(2)).all()
+    if len(rows) != 1 or (rows[0][1] or "") == "hr":
+        return ""
+    return rows[0][0]
 
 
 def rows_for(rows: list[dict], owner: str, tenant_id: Optional[str]) -> list[dict]:
@@ -314,8 +329,54 @@ def _audit(user: User, action: str, provider: str, detail: str, scope: Optional[
     log.info("%s %s [%s] by %s/%s: %s", action, provider, where, user.tenant_id, user.username, detail[:300])
 
 
-def _valid_base_url(url: str) -> bool:
-    return url.startswith("https://") or url.startswith("http://localhost") or url.startswith("http://127.0.0.1")
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+BASE_URL_HTTPS = "接口地址必须以 https:// 开头（本机测试可用 http://localhost）"
+BASE_URL_PUBLIC = "这个仓自己的接口地址必须是公网的 https:// 地址：不能指向服务器本机或内网（本机模型只能放在整套 WMS 的默认设置里）"
+BASE_URL_OWN_KEY = ("这个仓自己的接口地址只能配这个仓自己的密钥：请在同一行粘贴这个仓自己的密钥再保存，"
+                    "或把接口地址清空用默认地址（整套 WMS 的密钥只发往供应商的默认地址）")
+
+
+def _valid_base_url(url: str, *, local_ok: bool = True) -> bool:
+    """Parsed, not prefix-matched: https with a real host and no credentials in the URL; plain http only for exactly
+    localhost / 127.0.0.1 / ::1 and only when local_ok (the deployment default). local_ok False (a warehouse's own row
+    on a shared deployment) also refuses the server's own machine and private / link-local network addresses."""
+    if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        parts.port  # noqa: B018 - raises ValueError for a port that is not a number in range
+    except ValueError:
+        return False
+    if not host or parts.username is not None or parts.password is not None:
+        return False
+    if parts.scheme == "http":
+        return local_ok and host in _LOCAL_HOSTS
+    if parts.scheme != "https":
+        return False
+    if local_ok:
+        return True
+    if host in _LOCAL_HOSTS or host.endswith((".localhost", ".local", ".internal")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True  # a name; not resolved here
+    return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
+
+
+def _base_url_problem(row: Optional[WmsAiProviderConfig]) -> Optional[str]:
+    """Why this row's saved base_url may not be used (None = fine). A warehouse's own row (tenant_id set) may only send its
+    own key to its own address; the deployment default (tenant_id '') may also use a local address."""
+    base = ((row.base_url if row else "") or "").strip()
+    if not base:
+        return None
+    warehouse = bool(row.tenant_id)
+    if not _valid_base_url(base, local_ok=not warehouse):
+        return BASE_URL_PUBLIC if warehouse else BASE_URL_HTTPS
+    if warehouse and not row.key_enc:
+        return BASE_URL_OWN_KEY
+    return None
 
 
 def _provider_view(entry: dict, row: Optional[WmsAiProviderConfig]) -> dict:
@@ -368,13 +429,21 @@ def save(provider: str, body: ProviderIn, user: User = Depends(require_roles("ad
         row.model = model or None
     if body.base_url is not None:
         base_url = body.base_url.strip().rstrip("/")
-        if base_url and not _valid_base_url(base_url):
-            raise HTTPException(400, "接口地址必须以 https:// 开头（本机测试可用 http://localhost）")
+        warehouse = scope["write"] != DEFAULT_SCOPE
+        if scope["kind"] == "inherited" and base_url:
+            shown = _row(db, provider, DEFAULT_SCOPE)
+            if shown and base_url == (shown.base_url or "").strip().rstrip("/"):
+                base_url = ""  # the default's address, shown read-only and sent back unchanged: not this warehouse's choice
+        if base_url and not _valid_base_url(base_url, local_ok=not warehouse):
+            raise HTTPException(400, BASE_URL_PUBLIC if warehouse else BASE_URL_HTTPS)
         if base_url == entry["base_url"].rstrip("/"):
             base_url = ""
         if base_url != (row.base_url or ""):
             changes.append(f"接口地址 {base_url or '（默认）'}")
         row.base_url = base_url or None
+    problem = _base_url_problem(row)  # a warehouse's own address needs its own key (also for a row saved before this check)
+    if problem:
+        raise HTTPException(400, problem)
     has_key = bool(row.key_enc) or bool(P._env_key(provider))
     effective_model = (row.model or "").strip() or entry["default_model"]
     effective_base = (row.base_url or "").strip() or entry["base_url"]
@@ -424,7 +493,13 @@ def clear_key(provider: str, user: User = Depends(require_roles("admin")), db: S
     row.active = False
     row.last_test_at = row.last_test_ok = row.last_test_note = None
     row.updated_by, row.updated_at = user.username, utcnow()
-    _audit(user, "ai_provider_clear", provider, f"{entry['label']}: 清除密钥 ····{old_hint or ''}", scope)
+    note = f"{entry['label']}: 清除密钥 ····{old_hint or ''}"
+    if scope["write"] != DEFAULT_SCOPE and row.base_url:
+        # a warehouse's own address only ever carries its own key: without the key it is forgotten too (the deployment
+        # key never goes there, and a leftover address would refuse the next save)
+        row.base_url = None
+        note += " · 接口地址回到默认"
+    _audit(user, "ai_provider_clear", provider, note, scope)
     db.commit()
     invalidate()
     return {"ok": True, "provider": _provider_view(entry, row), "resolved": P.resolved()}
@@ -437,6 +512,9 @@ def test_connection(provider: str, user: User = Depends(require_roles("admin")),
     row = _row(db, provider, scope["read"])  # the settings this warehouse uses (P.complete resolves the same ones)
     if not ((row and row.key_enc) or P._env_key(provider)):
         raise HTTPException(400, "还没有密钥：先粘贴密钥并保存，再测试")
+    problem = _base_url_problem(row)  # never test the deployment's key against a warehouse's own address
+    if problem:
+        raise HTTPException(400, problem)
     invalidate()
     started = time.time()
     try:

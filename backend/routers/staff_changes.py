@@ -241,9 +241,19 @@ def _execute_staff_change(db: Session, row: StaffChangeRequest, employee: Employ
     row.event_id = event.id
 
 
+def _revoke_wms_after_transfer(db: Session, employees: list[Employee]) -> None:
+    """A long-term warehouse transfer moved the home warehouse: client-WMS access follows it (services/wms_sso.access_for),
+    so end the sessions in every WMS the person may no longer enter. Runs after the commit, in the background."""
+    from backend.services.wms_sso import revoke_lost
+    for employee in employees:
+        if employee.user_id and (account := db.get(User, employee.user_id)) is not None:
+            revoke_lost(db, account)
+
+
 def apply_due_staff_changes(db: Session) -> int:
     """Execute HR-confirmed changes whose effective date has arrived (scheduled HR job)."""
     done = 0
+    moved: list[Employee] = []
     for row in db.scalars(select(StaffChangeRequest).where(StaffChangeRequest.status == "scheduled",
                                                             StaffChangeRequest.effective_date <= business_date())).all():
         employee = db.get(Employee, row.employee_id)
@@ -252,6 +262,8 @@ def apply_due_staff_changes(db: Session) -> int:
         try:
             with db.begin_nested():
                 _execute_staff_change(db, row, employee, "系统（定时生效）")
+            if row.change_type == "warehouse_transfer" and row.status == "executed":
+                moved.append(employee)
         except HTTPException as exc:  # e.g. target warehouse disabled meanwhile
             row.status = "pending"
             row.decision_note = ((row.decision_note + "；") if row.decision_note else "") + f"定时生效失败：{exc.detail}"
@@ -260,6 +272,7 @@ def apply_due_staff_changes(db: Session) -> int:
         done += 1
     if done:
         db.commit()
+        _revoke_wms_after_transfer(db, moved)
     return done
 
 
@@ -296,5 +309,7 @@ def decide_staff_change(request_id: int, body: StaffChangeDecisionIn,
                     target_table="staff_change_requests", target_id=str(row.id),
                     detail=f"{row.change_type}: employee={employee.emp_no}; {row.decision_note or ''}"))
     db.commit()
+    if row.change_type == "warehouse_transfer" and row.status == "executed":
+        _revoke_wms_after_transfer(db, [employee])
     db.refresh(row)
     return _payload(row, employee)

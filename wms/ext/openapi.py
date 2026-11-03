@@ -279,6 +279,8 @@ def api_user(x_api_key: str = Header(default=""), db: Session = Depends(db_sessi
     user = db.get(User, row.service_user_id)
     if user is None or not user.active:
         bad(401, "API key has no active service user")
+    if main.tenant_inactive(db.get(main.Tenant, user.tenant_id)):  # 停用 (platform API): told only to a valid key
+        bad(403, main.TENANT_INACTIVE)
     if not row.last_used_at or main.as_utc(row.last_used_at) < utcnow() - timedelta(minutes=5):
         row.last_used_at = utcnow()
         db.commit()
