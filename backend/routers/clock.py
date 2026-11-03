@@ -29,7 +29,7 @@ from backend.models.warehouse import Warehouse
 from backend.models.domain import WorkAssignment
 from backend.schemas.clock import ClockPunchIn
 from backend.services.access import (business_date, effective_warehouse_codes, require_permission, require_site_scope, require_team_member,
-                                     scoped_employee_related)
+                                     scoped_employee_related, team_leader_scope)
 from backend.services import sites as site_rules
 
 router = APIRouter(prefix="/api/v1/clock", tags=["clock"])
@@ -185,7 +185,8 @@ def _event_dict(event: ClockEvent, *, employee: Optional[Employee] = None) -> di
         "site_resolution": event.site_resolution,
     }
     if event.unassigned_site and event.site_resolution is None:
-        item["site_note"] = UNASSIGNED_NOTE
+        item["site_note"] = UNASSIGNED_NOTES.get(event.site_resolution_note or "", UNASSIGNED_NOTE)
+        item["site_reason"] = event.site_resolution_note or REASON_NO_PLACEMENT
     if employee is not None:
         item.update({"employee_id": employee.id, "emp_no": employee.emp_no, "emp_name": employee.name})
     return item
@@ -201,6 +202,23 @@ def _event_dict(event: ClockEvent, *, employee: Optional[Employee] = None) -> di
 UNASSIGNED_NOTE = "这个仓今天没有你的驻场：打卡已照常记录，标为「待归属」，HR 会核对"
 UNASSIGNED_ALERT = "[红色提醒] 没有驻场的打卡"
 SITE_ASSIGNED, SITE_REJECTED = "assigned", "rejected"
+# Why a shift is in the 待归属 queue. Kept in site_resolution_note while the shift is open (HR's note replaces it on the
+# decision; the audit log keeps both). B2-M3 / B2-P2: since K2 one person may hold a Werk and a Dienst placement (other
+# packages, other clients) at the same warehouse on the same day — the clock-in is then not linked to the newest one, the
+# shift waits for HR (billing may only be lower or wait, never too high for one client). B2-P4: a team leader's roll call
+# of someone outside their packages is recorded, never refused, and checked by HR.
+REASON_NO_PLACEMENT = "这个仓当天没有他的驻场"
+REASON_SEVERAL = "同一仓有多个驻场，请选工作包"
+REASON_OUTSIDE_TEAM = "组长代打卡：不是这个组长工作包上的人"
+UNASSIGNED_NOTES = {
+    REASON_SEVERAL: "你今天在这个仓有多个驻场（不同工作包）：打卡已照常记录，标为「待归属」，HR 会归到对的工作包",
+    REASON_OUTSIDE_TEAM: "组长代打卡已照常记录，标为「待归属」：你不在这个组长的工作包上，HR 会核对",
+}
+
+
+def _several_packages(rows: list) -> bool:
+    """More than one work package among these placements (one person, one warehouse, one day)."""
+    return len({row.work_package_id for row in rows}) > 1
 
 
 def _site_status(db: Session, employee: Employee, code: str, now: datetime, clock_type: str,
@@ -220,17 +238,22 @@ def _site_status(db: Session, employee: Employee, code: str, now: datetime, cloc
 
 
 def _unassigned_alert(db: Session, employee: Employee, event: ClockEvent, now: datetime) -> None:
-    """One red alert per person and work day to HR and the site leads of the warehouse (as the supplier alert)."""
+    """One red alert per person, work day and warehouse (B2-P7: a second site the same day has other site leads) to HR
+    and the site leads of the warehouse (as the supplier alert)."""
     from backend.models.message import SystemMessage
     from backend.models.work_job import LiveIssue
     from backend.services.live_issues import site_leads
-    subject = f"{UNASSIGNED_ALERT}：{employee.name}（{employee.emp_no}）{event.work_date.isoformat()}"[:200]
+    code = (event.warehouse_code or "—").strip().upper()
+    subject = f"{UNASSIGNED_ALERT}：{employee.name}（{employee.emp_no}）{event.work_date.isoformat()} {code}"[:200]
     if db.scalar(select(SystemMessage.id).where(SystemMessage.subject == subject).limit(1)):
         return
     how = {"gps": "手机定位", "qr": "手机扫码", "qr_gps": "手机扫码", "leader": "组长代打卡", "kiosk": "现场平板"}.get(
         event.clock_method or "", event.clock_method or "打卡")
+    reason = event.site_resolution_note or REASON_NO_PLACEMENT
+    why = {REASON_SEVERAL: "他今天在这个仓有多个驻场（不同工作包），系统不替 HR 选：这一班先不挂工作包。",
+           REASON_OUTSIDE_TEAM: f"代打卡的组长（{event.recorded_by or '—'}）不负责他的工作包。"}.get(reason, "这个仓今天没有他的驻场。")
     body = (f"{employee.name}（{employee.emp_no}）{event.work_date:%Y-%m-%d} {str(event.clock_time)[:5]} 在 "
-            f"{event.warehouse_code or '—'} {'上班' if event.clock_type == 'in' else '下班'}打卡（{how}），这个仓今天没有他的驻场。"
+            f"{code} {'上班' if event.clock_type == 'in' else '下班'}打卡（{how}），{why}"
             "打卡已照常记录，标为「待归属」，没有拒绝。请 HR 在「进场与待归属」里把这一班归到一段驻场（没有就先在「驻场编制」"
             "补驻场；派遣现场先发点名书），或者写明原因驳回。工时照常生成、照常审批发工资；归属之前这一班不挂工作包，"
             "开票前请先归属。")
@@ -321,7 +344,7 @@ def gps_punch(db: Session, user: User, body: ClockPunchIn, now: datetime) -> dic
         raise HTTPException(403, "该仓库没有员工当前有效的派工或人员分配")
     result = _punch(db, employee, body.clock_type, warehouse, assignments, now, latitude=latitude, longitude=longitude,
                     accuracy_m=accuracy_m, distance_m=distance_m, method="gps", new_shift=stale is not None,
-                    unassigned=unassigned)
+                    unassigned=unassigned, package_id=getattr(body, "work_package_id", None))
     if stale is not None:
         _missing_clock_out_task(db, employee, stale, now, "手机定位打卡")
         db.commit()
@@ -369,11 +392,16 @@ def _open_shift_left_behind(db: Session, employee: Employee, now: datetime) -> O
 
 def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehouse, assignments: list, now: datetime, *,
            latitude: Optional[float], longitude: Optional[float], accuracy_m: Optional[float], distance_m: Optional[float],
-           method: str, recorded_by: Optional[str] = None, new_shift: bool = False, unassigned: bool = False) -> dict:
+           method: str, recorded_by: Optional[str] = None, new_shift: bool = False, unassigned: bool = False,
+           reason: Optional[str] = None, package_id: Optional[int] = None) -> dict:
     """Shared by GPS, QR and team-leader clocking: sequence checks, night shifts, assignment link; clocking out ends open work.
     new_shift: the person chose 「今天上班」 over an open clock-in of yesterday (0.13) — it is not taken for the night shift.
-    unassigned (0.6 / K3, a clock-in): recorded at a site not on the person's sites that day → 待归属 + red alert. A
-    clock-out always takes the 待归属 state (and HR's decision) of the clock-in it closes."""
+    unassigned (0.6 / K3, a clock-in): recorded at a site not on the person's sites that day → 待归属 + red alert; reason
+    says why (default REASON_NO_PLACEMENT). A clock-out always takes the 待归属 state (and HR's decision) of the clock-in
+    it closes.
+    package_id (B2-M3 / B2-P2): the work package the punch names (tablet / QR / roll call choice). Several placements of
+    the person at this warehouse on other packages cover the day and the punch names none of them → the clock-in is not
+    linked (no placement, no package) and goes to 待归属 with REASON_SEVERAL: HR assigns it."""
     last_event = db.scalar(
         select(ClockEvent)
         .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
@@ -394,7 +422,14 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
         from backend.services.short_term import check_new_day
         check_new_day(db, employee, shift_date)  # short-term workers: no new day beyond 70 working days
         matching = [row for row in assignments if row.warehouse_code.upper() == warehouse.code.upper()]
-        assignment = sorted(matching, key=lambda row: (row.effective_from, row.id), reverse=True)[0] if matching else None
+        named = [row for row in matching if package_id and row.work_package_id == package_id]
+        candidates = named or matching
+        if unassigned:
+            assignment = None          # 待归属: HR decides which placement (if any) the shift belongs to
+        elif _several_packages(candidates):
+            assignment, unassigned, reason = None, True, REASON_SEVERAL
+        else:
+            assignment = sorted(candidates, key=lambda row: (row.effective_from, row.id), reverse=True)[0] if candidates else None
     else:
         assignment = db.get(WorkAssignment, last_event.work_assignment_id) if last_event and last_event.work_assignment_id else None
 
@@ -417,6 +452,8 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
     )
     if clock_type == "in":
         event.unassigned_site = bool(unassigned)
+        if unassigned:
+            event.site_resolution_note = (reason or REASON_NO_PLACEMENT)[:300]   # why it waits (replaced by HR's note)
     elif last_event is not None and last_event.unassigned_site:
         # the shift's 待归属 state is decided at its clock-in; HR's decision (if any) covers the clock-out too
         event.unassigned_site = True
@@ -667,7 +704,18 @@ def missing_clock_out_still_open(db: Session, stale: ClockEvent) -> bool:
 def escalate_missing_clock_out_tasks(db: Session, now: Optional[datetime] = None) -> int:
     """Hourly job (services/terminations._run_due_jobs): every 「漏打下班卡」 task older than 48 h whose shift is still
     open goes to HR as an urgent task, once (the escalation subject carries the same #<clock_event_id>). Returns the
-    number of escalations."""
+    number of escalations. The same hourly run re-checks the switch 「只凭驻场进场」 (B2-P11, services/sites.
+    alert_new_blocking_rows: from the effective date on, new blocking rows of the report → one HR alert); it has its own
+    error handling so it never stops the escalation."""
+    try:
+        site_rules.alert_new_blocking_rows(db, now.date() if now is not None else None)
+    except Exception as exc:  # noqa: BLE001 — a housekeeping check must not stop the escalation
+        db.rollback()
+        print(f"⚠ HR job site-access switch re-check failed: {type(exc).__name__}: {exc}")
+    return _escalate_missing_clock_out_tasks(db, now)
+
+
+def _escalate_missing_clock_out_tasks(db: Session, now: Optional[datetime] = None) -> int:
     from sqlalchemy import func
     from backend.models.audit_log import AuditLog
     from backend.models.message import SystemMessage
@@ -762,6 +810,16 @@ def qr_info(token: str, user: User = Depends(get_current_user), db: Session = De
         out["next"], _ = _auto_clock_type(db, employee, now)
         if _site_status(db, employee, code.warehouse_code, now, out["next"])[0]:
             out.update(unassigned_site=True, site_note=UNASSIGNED_NOTE)   # 0.6 / K3: recorded as 待归属, not refused
+        elif out["next"] == "in":
+            # B2-M3: several placements here on other packages — without a choice (work_package_id) the shift is 待归属
+            here = [a for a in _active_assignments(db, employee, now.date())
+                    if (a.warehouse_code or "").upper() == code.warehouse_code.upper()]
+            if _several_packages(here):
+                from backend.models.domain import WorkPackage
+                out.update(site_note=UNASSIGNED_NOTES[REASON_SEVERAL], package_choices=[
+                    {"work_package_id": p.id, "package_no": p.package_no, "name": p.name}
+                    for p in db.scalars(select(WorkPackage).where(WorkPackage.id.in_({a.work_package_id for a in here}))
+                                        .order_by(WorkPackage.package_no)).all()])
     except OpenShiftChoiceNeeded as need:   # 0.13: the phone shows 「昨天的班下班 / 今天上班」
         out.update(next="choose", **{k: v for k, v in _choice_detail(db, employee, code.warehouse_code, now, need).items()
                                      if k != "code"})
@@ -774,6 +832,7 @@ class QrPunchIn(BaseModel):
     longitude: Optional[float] = None
     accuracy_m: Optional[float] = None
     choice: Optional[Literal["close_previous", "start_today"]] = None   # 0.13: answer to next == "choose"
+    work_package_id: Optional[int] = None   # B2-M3: the package chosen when the person has several at this warehouse
 
 
 @router.post("/qr")
@@ -807,7 +866,7 @@ def qr_punch(body: QrPunchIn, user: User = Depends(get_current_user), db: Sessio
             method = "qr_gps"
     result = _punch(db, employee, clock_type, warehouse, assignments, now, latitude=latitude, longitude=longitude,
                     accuracy_m=accuracy_m, distance_m=distance_m, method=method, new_shift=stale is not None,
-                    unassigned=bool(unassigned))
+                    unassigned=bool(unassigned), package_id=body.work_package_id)
     if stale is not None:
         _missing_clock_out_task(db, employee, stale, now, "手机扫码")
         db.commit()
@@ -887,11 +946,16 @@ class RollCallIn(BaseModel):
     employee_ids: list[int] = Field(min_length=1, max_length=200)
     clock_type: str = Field(pattern=r"^(in|out)$")
     at: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")  # warehouse local time today; empty = now
+    work_package_id: Optional[int] = None   # B2-M3: the package the group works on (several placements at this warehouse)
 
 
 @router.post("/roll-call")
 def roll_call(body: RollCallIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Team leader clocks a group in or out. Each worker is checked on their own; the result lists who failed and why."""
+    """Team leader clocks a group in or out. Each worker is checked on their own; the result lists who failed and why.
+    B2-P4 (0.6 step 1, K3): a team leader's roll call records like the tablet — the warehouse must be one of the team
+    leader's sites, but people outside their packages are no longer refused as a batch: a person employed that day is
+    recorded, a clock-in of someone outside the team as 待归属 (recorded_by = the team leader, REASON_OUTSIDE_TEAM); a
+    person without an employment that day goes into ``failed`` on their own and the others are still recorded."""
     if user.role not in ROLL_CALL_ROLES:
         raise HTTPException(403, "只有组长、驻仓经理及授权管理人员可以代为打卡")
     code = require_site_scope(db, user, body.warehouse_code)
@@ -905,7 +969,8 @@ def roll_call(body: RollCallIn, user: User = Depends(get_current_user), db: Sess
         when = real_now.replace(hour=hh, minute=mm, second=0, microsecond=0)
         if when > real_now + timedelta(minutes=5) or real_now - when > timedelta(hours=ROLL_CALL_BACKDATE_HOURS):
             raise HTTPException(400, f"代打卡时间只能是现在或 {ROLL_CALL_BACKDATE_HOURS} 小时内")
-    require_team_member(db, user, body.employee_ids)
+    # B2-P4: no batch-wide require_team_member any more (one outsider made the whole batch 403, nothing was recorded)
+    team = team_leader_scope(db, user)
     actor = user.display_name or user.username
     done, failed = [], []
     for employee_id in dict.fromkeys(body.employee_ids):
@@ -914,7 +979,16 @@ def roll_call(body: RollCallIn, user: User = Depends(get_current_user), db: Sess
             failed.append({"employee_id": employee_id, "error": "员工不存在或已停用"})
             continue
         assignments = _active_assignments(db, employee, when.date())
-        unassigned, _ = _site_status(db, employee, code, when, body.clock_type, assignments)
+        unassigned, closing = _site_status(db, employee, code, when, body.clock_type, assignments)
+        outsider = team is not None and employee.id not in team["employee_ids"]
+        if outsider:
+            # someone outside the team leader's packages: recorded when employed that day (as 待归属 for a clock-in)
+            if not site_rules.employed_on(employee, closing.work_date if closing is not None else when.date()):
+                failed.append({"employee_id": employee_id, "name": employee.name,
+                               "error": f"{when:%Y-%m-%d} 没有用工关系，不能代打卡"})
+                continue
+            if body.clock_type == "in" or unassigned is None:
+                unassigned = True
         if unassigned is None:   # 0.6 / K3: only without an employment that day; otherwise recorded as 待归属
             failed.append({"employee_id": employee_id, "name": employee.name, "error": f"未分配到 {code}"})
             continue
@@ -924,12 +998,15 @@ def roll_call(body: RollCallIn, user: User = Depends(get_current_user), db: Sess
         # people-4: 上班 while a clock-in of an earlier day is open > 10 h → today's clock-in + correction task
         stale = _open_shift_left_behind(db, employee, when) if body.clock_type == "in" else None
         try:
+            reason = REASON_OUTSIDE_TEAM if outsider and body.clock_type == "in" else None
             event = _punch(db, employee, body.clock_type, warehouse, assignments, when, latitude=None, longitude=None,
                            accuracy_m=None, distance_m=None, method="leader", recorded_by=actor, new_shift=stale is not None,
-                           unassigned=bool(unassigned))
+                           unassigned=bool(unassigned), reason=reason, package_id=body.work_package_id)
             item = {"employee_id": employee_id, "name": employee.name, "clock_time": event["clock_time"]}
             if event.get("unassigned_site"):
-                item.update(unassigned_site=True, site_note=UNASSIGNED_NOTE)
+                item.update(unassigned_site=True, site_note=event.get("site_note") or UNASSIGNED_NOTE)
+                if event.get("site_reason"):
+                    item["site_reason"] = event["site_reason"]
             if stale is not None:
                 _missing_clock_out_task(db, employee, stale, when, f"组长代打卡 · {actor}")
                 db.commit()
@@ -985,6 +1062,7 @@ class KioskBadgeIn(BaseModel):
     badge: str = Field(min_length=1, max_length=60)
     # 0.13: the answer when the scan came back with needs_choice (open shift of yesterday older than 10 h)
     choice: Optional[Literal["close_previous", "start_today"]] = None
+    work_package_id: Optional[int] = None   # B2-M3: the package chosen when the person has several at this warehouse
 
 
 def kiosk_employee(db: Session, badge: str) -> Employee:
@@ -1029,7 +1107,7 @@ def kiosk_punch(db: Session, user: User, body: KioskBadgeIn, now: datetime) -> d
     by = f"现场平板 · {user.display_name or user.username}"
     event = _punch(db, employee, clock_type, warehouse, assignments, now, latitude=None, longitude=None,
                    accuracy_m=None, distance_m=None, method="kiosk", recorded_by=by, new_shift=stale is not None,
-                   unassigned=bool(unassigned))
+                   unassigned=bool(unassigned), package_id=body.work_package_id)
     out = {"employee_id": employee.id, "name": employee.name, "emp_no": employee.emp_no, "clock_type": clock_type,
            "clock_time": event["clock_time"], "unassigned_site": event["unassigned_site"]}
     if event.get("site_note"):
@@ -1051,7 +1129,7 @@ def kiosk_punch(db: Session, user: User, body: KioskBadgeIn, now: datetime) -> d
 #                                     the hours stay with the normal timesheet approval (wages are never cut by this)
 # GET  /site-access/report            HR / admin: who enters a site only through home / secondary warehouse (step 4)
 # GET  /site-access                   HR / admin / operations director: the switch
-# PUT  /site-access                   admin: switch on (confirmations + empty report, or an audited override) or off
+# PUT  /site-access                   admin: switch on (confirmations + empty report; no override, B2-P11) or off
 
 SITE_QUEUE_DECIDERS = {"admin", "hr"}
 SITE_REPORT_READERS = {"admin", "hr"}
@@ -1078,20 +1156,44 @@ def _shift_events(db: Session, event: ClockEvent, *, open_only: bool = False) ->
     return db.scalars(stmt.order_by(ClockEvent.id)).all()
 
 
-def _placement_candidates(db: Session, employee_id: int, warehouse_code: str, day: date) -> list[dict]:
-    """Placements of this person at this warehouse that cover the day (a completed one still covers its past days)."""
+def _placement_rows(db: Session, employee_id: int, warehouse_code: str, day: date) -> list[tuple]:
+    """(WorkAssignment, WorkPackage) of this person at this warehouse covering the day (a completed one still covers its
+    past days), newest first."""
     from backend.models.domain import WorkPackage
     from sqlalchemy import func as _f, or_ as _or
-    rows = db.execute(select(WorkAssignment, WorkPackage).join(WorkPackage, WorkPackage.id == WorkAssignment.work_package_id)
+    return db.execute(select(WorkAssignment, WorkPackage).join(WorkPackage, WorkPackage.id == WorkAssignment.work_package_id)
                       .where(WorkAssignment.employee_id == employee_id,
                              _f.upper(WorkAssignment.warehouse_code) == (warehouse_code or "").strip().upper(),
                              WorkAssignment.status.in_(("planned", "active", "completed")),
                              WorkAssignment.effective_from <= day,
                              _or(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= day))
                       .order_by(WorkAssignment.effective_from.desc(), WorkAssignment.id.desc())).all()
-    return [{"work_assignment_id": wa.id, "work_package_id": pkg.id, "package_no": pkg.package_no, "package_name": pkg.name,
-             "delivery_model": pkg.delivery_model, "status": wa.status, "effective_from": wa.effective_from.isoformat(),
-             "effective_until": wa.effective_until.isoformat() if wa.effective_until else None} for wa, pkg in rows]
+
+
+def _placement_blockers(db: Session, employee: Optional[Employee], wa: WorkAssignment, package, day: date) -> list:
+    """B2-P1 (clock half): the 0.3 hard AÜG / employer rules (services/may_work.placement_blockers) for this placement on
+    this one work day. A placement saved around them (e.g. as 'completed', or before 0.3) must not make a 待归属 shift
+    billable on the wrong package."""
+    from backend.services import may_work
+    if employee is None or package is None:
+        return []
+    return may_work.placement_blockers(db, employee=employee, package=package, start=day, end=day,
+                                       employer_type=wa.employer_type or "our_company", assignment_id=wa.id)
+
+
+def _placement_candidates(db: Session, employee_id: int, warehouse_code: str, day: date) -> list[dict]:
+    """Placements of this person at this warehouse that cover the day (a completed one still covers its past days).
+    Each says whether the 0.3 rules allow it for that day (``blocked`` = the reasons; assign refuses it with 422)."""
+    employee = db.get(Employee, employee_id)
+    out = []
+    for wa, pkg in _placement_rows(db, employee_id, warehouse_code, day):
+        blockers = _placement_blockers(db, employee, wa, pkg, day)
+        out.append({"work_assignment_id": wa.id, "work_package_id": pkg.id, "package_no": pkg.package_no,
+                    "package_name": pkg.name, "delivery_model": pkg.delivery_model, "status": wa.status,
+                    "effective_from": wa.effective_from.isoformat(),
+                    "effective_until": wa.effective_until.isoformat() if wa.effective_until else None,
+                    "blocked": [b.text for b in blockers]})
+    return out
 
 
 @router.get("/unassigned")
@@ -1126,10 +1228,12 @@ def list_unassigned(
                                "name": employee.name, "work_date": event.work_date.isoformat(),
                                "warehouse_code": event.warehouse_code, "events": [], "status": "open",
                                "resolution_note": None, "resolved_by": None, "resolved_at": None,
-                               "work_assignment_id": None, "package_no": None}
+                               "work_assignment_id": None, "package_no": None, "reason": None}
         g["events"].append({"id": event.id, "clock_type": event.clock_type, "clock_time": str(event.clock_time)[:5],
                             "clock_method": event.clock_method, "recorded_by": event.recorded_by,
                             "site_resolution": event.site_resolution})
+        if event.site_resolution is None and g["reason"] is None:
+            g["reason"] = event.site_resolution_note or REASON_NO_PLACEMENT   # why it waits (B2-M3, B2-P4)
         if event.site_resolution is not None:
             g.update(resolution_note=event.site_resolution_note, resolved_by=event.site_resolved_by,
                      resolved_at=event.site_resolved_at.isoformat() + "Z" if event.site_resolved_at else None)
@@ -1186,23 +1290,39 @@ def assign_unassigned(event_id: int, body: UnassignedAssignIn, user: User = Depe
     from backend.models.audit_log import AuditLog
     from backend.models.timesheet import Timesheet
     from sqlalchemy import func as _f
+    from backend.services import may_work
+    from backend.services.clock_drafts import day_package
     event, pending = _queue_event(db, user, event_id)
     wa = db.get(WorkAssignment, body.work_assignment_id)
-    candidates = {c["work_assignment_id"] for c in _placement_candidates(db, event.employee_id, event.warehouse_code, event.work_date)}
-    if wa is None or wa.id not in candidates:
+    rows = {a.id: pkg for a, pkg in _placement_rows(db, event.employee_id, event.warehouse_code, event.work_date)}
+    if wa is None or wa.id not in rows:
         raise HTTPException(422, f"只能归到这个人在 {event.warehouse_code} 覆盖 {event.work_date:%Y-%m-%d} 的驻场。"
                                  "没有的话先在「驻场编制」补驻场（派遣现场先发点名书）")
+    # B2-P1: a placement the 0.3 rules forbid on that day (saved as 'completed', or before 0.3) is not a target
+    blockers = _placement_blockers(db, db.get(Employee, event.employee_id), wa, rows[wa.id], event.work_date)
+    if blockers:
+        raise HTTPException(422, may_work.blocker_detail(
+            blockers, f"不能归到驻场 #{wa.id}（{rows[wa.id].package_no}）：{event.work_date:%Y-%m-%d} 这段驻场违反派驻规则"
+                      "，先在「驻场编制」改正或结束它，或者写明原因驳回这一班"))
     who, now = user.display_name or user.username, datetime.utcnow().replace(microsecond=0)
     note = (body.note or "").strip() or None
+    reason = next((e.site_resolution_note for e in pending if e.clock_type == "in" and e.site_resolution_note), None)
     for e in pending:
         e.work_assignment_id, e.work_package_id = wa.id, wa.work_package_id
         e.site_resolution, e.site_resolution_note, e.site_resolved_by, e.site_resolved_at = SITE_ASSIGNED, note, who, now
+    db.flush()
+    # B2-M3: the draft gets the package only when every clock event of that day and warehouse now carries this one
+    # package; a day with shifts on different packages (or still unassigned ones) stays without one (never too high)
+    day_events = db.scalars(select(ClockEvent).where(
+        ClockEvent.employee_id == event.employee_id, ClockEvent.work_date == event.work_date,
+        _f.upper(ClockEvent.warehouse_code) == (event.warehouse_code or "").upper())).all()
+    whole_day = day_package(day_events) == wa.work_package_id
     linked, to_correct = [], []
     for ts in db.scalars(select(Timesheet).where(
             Timesheet.employee_id == event.employee_id, Timesheet.work_date == event.work_date,
             _f.upper(Timesheet.warehouse_code) == (event.warehouse_code or "").upper(),
             Timesheet.work_package_id.is_(None))).all():
-        if ts.approval_status == "draft":
+        if ts.approval_status == "draft" and whole_day:
             ts.work_package_id, ts.work_assignment_id = wa.work_package_id, wa.id
             linked.append(ts.ts_no)
         elif ts.approval_status != "rejected":
@@ -1211,12 +1331,18 @@ def assign_unassigned(event_id: int, body: UnassignedAssignIn, user: User = Depe
                     target_table="clock_events", target_id=str(event.id),
                     detail=f"待归属 {event.work_date} {event.warehouse_code} 员工 #{event.employee_id} → 驻场 #{wa.id}"
                            f"（工作包 #{wa.work_package_id}），打卡 {len(pending)} 条"
+                           + (f"（待归属原因：{reason}）" if reason else "")
                            + (f"，草稿工时 {'、'.join(linked)} 挂上工作包" if linked else "")
-                           + (f"；已提交的工时 {'、'.join(to_correct)} 要在「工时」里更正" if to_correct else "")
+                           + (f"；工时 {'、'.join(to_correct)} 要在「工时」里更正" if to_correct else "")
+                           + ("；这一天这个仓还有别的工作包或待归属的班，草稿工时不挂工作包" if not whole_day else "")
                            + (f"；备注：{note}" if note else "")))
     db.commit()
-    return {"ok": True, "status": SITE_ASSIGNED, "events": [e.id for e in pending], "work_assignment_id": wa.id,
-            "work_package_id": wa.work_package_id, "timesheets_linked": linked, "timesheets_to_correct": to_correct}
+    out = {"ok": True, "status": SITE_ASSIGNED, "events": [e.id for e in pending], "work_assignment_id": wa.id,
+           "work_package_id": wa.work_package_id, "timesheets_linked": linked, "timesheets_to_correct": to_correct}
+    if not whole_day:
+        out["day_note"] = ("这一天这个仓还有别的工作包或还没归属的班：草稿工时没有挂工作包（不按一个工作包开票）。"
+                           "请在「工时」里按班拆开，各自挂工作包")
+    return out
 
 
 @router.post("/unassigned/{event_id}/reject")
@@ -1267,8 +1393,10 @@ def get_site_access(user: User = Depends(get_current_user), db: Session = Depend
 @router.put("/site-access")
 def set_site_access(body: SiteAccessIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Admin only. On: both confirmations, an effective date not in the past (default today) and a report without
-    blocking rows — or override_reason (audited with the rows it overrode). Off: no confirmation. Each change is audited.
-    The WMS snapshot / roster and single sign-on follow from the effective date; earlier dates keep the old rule."""
+    blocking rows for that date — no override (B2-P11: override_reason no longer switches anything on). Off: no
+    confirmation. Each change is audited. From the effective date the hourly job re-runs the report and alerts HR about
+    new blocking rows. The WMS snapshot / roster and single sign-on follow from the effective date; earlier dates keep
+    the old rule."""
     if user.role != "admin":
         raise HTTPException(403, "只有管理员可以打开或关闭「只凭驻场进场」")
     try:

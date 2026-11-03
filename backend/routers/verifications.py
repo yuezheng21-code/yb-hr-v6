@@ -21,6 +21,7 @@ from backend.models.user import User
 from backend.models.verification import VerificationAction, VerificationCase
 from backend.models.warehouse import Warehouse
 from backend.schemas.verification import EmployerDecisionIn, PartyConfirmationIn, VerificationGenerateIn
+from backend.services import pay_gate
 from backend.services.access import effective_warehouse_codes
 from backend.services.client_scope import (
     AUEG, CLIENT_NOT_APPLICABLE, ScopeResolver, client_side_applies, client_warehouses, hides_labour_input,
@@ -208,6 +209,49 @@ def _make_case(*, reference_type: str, reference_id: int, kind: str, employee_id
     )
 
 
+# Office roles: their employer decision on a piece case pays the row (services/pay_gate._ledger_confirmed) without
+# anybody on site having seen the work, so it is checked against the source first (B2-M4, the R-M2 rule in the ledger)
+OFFICE_QTY_ROLES = frozenset({"fin", "admin"})
+
+
+def _source_room(db: Session, row: Timesheet) -> float:
+    """How many pieces the worker's live job records (作业记录) of the row's day and site still hold for this row: the
+    job-record quantity minus the worker's other live quantity rows there that day (as pay_gate.source_gaps counts)."""
+    have = db.scalar(select(func.coalesce(func.sum(OperationLog.qty), 0.0)).where(
+        OperationLog.employee_id == row.employee_id, OperationLog.work_date == row.work_date,
+        OperationLog.warehouse_code == row.warehouse_code, OperationLog.status.in_(pay_gate.OPERATION_LIVE),
+        func.coalesce(OperationLog.qty, 0) > 0)) or 0.0
+    others = db.scalar(select(func.coalesce(func.sum(Timesheet.pieces), 0.0)).where(
+        Timesheet.employee_id == row.employee_id, Timesheet.work_date == row.work_date,
+        Timesheet.warehouse_code == row.warehouse_code, Timesheet.id != row.id,
+        func.coalesce(Timesheet.approval_status, "draft") != "rejected",
+        func.coalesce(Timesheet.settlement_type, "hourly") != "container",
+        pay_gate.quantity_row_condition())) or 0.0
+    return max(float(have) - float(others), 0.0)
+
+
+def _refuse_office_above_source(db: Session, case: VerificationCase, user: User, payload: dict) -> None:
+    """B2-M4: finance or an admin closing the piece case of a timesheet row whose pieces are above the job records
+    (pay_gate.above_source) would pay more than the source holds, and wages are never deducted later. Refused (409)
+    unless the decision gives a payable_qty within what the job records hold. Only the site that saw the work confirms
+    such a row (routers/finance.confirm_pay_quantities). Decisions made before this check keep counting."""
+    if case.reference_type != "timesheet" or case.kind != "piece" or user.role not in OFFICE_QTY_ROLES:
+        return
+    row = db.get(Timesheet, case.reference_id)
+    if row is None or (row.settlement_type or "hourly") == "container" or not pay_gate.is_quantity_row(row):
+        return
+    over = pay_gate.above_source(pay_gate.source_gaps(db, [row]).get(row.id, []))
+    if not over:
+        return
+    room = _source_room(db, row)
+    payable = payload.get("payable_qty")
+    if payable is not None and float(payable) <= room + 0.005:
+        return
+    raise HTTPException(409, f"{row.ts_no or '这一行'}：{over[0]}。财务 / 管理员在核验台账里不能按高于来源的数量结案"
+                             f"（工资发了就不能再扣）。请现场负责人在「工资闸门」做现场数量确认，或在雇主决定里把"
+                             f"「合同工资计件数量」改成不超过 {room:g} 件（作业记录还剩的件数）")
+
+
 def _source_client_status(db: Session, reference_type: str, source, resolver: ScopeResolver) -> str:
     """The client side of a new case / revision from its source record (0.8: none for Werk / Dienst)."""
     from backend.services.verification_cases import operation_client_status, timesheet_client_status
@@ -339,7 +383,10 @@ def generate_verification_cases(
                 existing.add((ref_type, ref_id, case_kind))
 
     if body.include_operations:
-        stmt = select(OperationLog).where(OperationLog.work_date.between(body.date_from, body.date_to))
+        # 0.14 receipt → RECV (B2-M2 / B2-I1): a pay-only row gets no case — a closed case is what lets a row onto the
+        # invoice draft, and the receipt is paid to the worker but never billed
+        stmt = select(OperationLog).where(OperationLog.work_date.between(body.date_from, body.date_to),
+                                          OperationLog.pay_only.is_not(True))
         if warehouse:
             stmt = stmt.where(OperationLog.warehouse_code == warehouse)
         elif visible_codes is not None:
@@ -431,6 +478,9 @@ def reopen_verification_case(case_id: int, user: User = Depends(get_current_user
         source = db.get(OperationLog, previous.reference_id)
         if source is None or source.employee_id is None:
             raise HTTPException(409, "Source operation is missing an employee match")
+        if source.pay_only:
+            # 0.14 receipt → RECV (B2-M2): a pay-only row is never billed, so it gets no new revision either
+            raise HTTPException(409, "这条作业记录只计工资、不进账单（收货 RECV），不再生成核验新版本")
         employee = db.get(Employee, source.employee_id)
         op_type = db.get(OperationType, source.op_type_id) if source.op_type_id else None
         snapshot = {
@@ -547,6 +597,7 @@ def employer_decision(
         raise HTTPException(422, "A manual resolution requires a reason")
 
     payload = _clean_payload(case.kind, "employer", body.payload)
+    _refuse_office_above_source(db, case, user, payload)
     now = datetime.utcnow()
     case.employer_status = "confirmed" if body.decision == "confirm" else "resolved"
     case.employer_decision = body.decision

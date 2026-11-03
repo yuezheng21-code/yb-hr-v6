@@ -37,6 +37,9 @@ from backend.models.group import LegalEntity
 # contract types that are training or an internship: never lent to a client (培训目的，§ 14 BBiG；实习同理，需确认)
 TRAINING_TYPES = {"ausbildung", "praktikum", "praktikum_pflicht", "praktikum_freiwillig"}
 LIVE = ("planned", "active")
+# B2-P1: the placements whose days count — a completed one still says who worked where on its days (补驻场 for past days is
+# saved as completed, and clock.assign_unassigned attaches 待归属 shifts to it), so the rules and the overlap check cover it
+COUNTED = LIVE + ("completed",)
 MODEL_LABELS = {"aueg": "派遣", "werkvertrag": "承揽", "dienstvertrag": "服务"}
 
 
@@ -143,6 +146,12 @@ class _Person:
         from backend.services.contract_coverage import contract_on
         return contract_on(self.covers, day)
 
+    def without_contract(self, day: date) -> bool:
+        """B2-P6: the person has labour contracts on file, but none covers ``day`` (e.g. after a fixed-term contract ended):
+        nobody employs them that day, the company on the record does not count. Legacy people without any contract on
+        file keep the record fallback (employer_on)."""
+        return bool(self.covers) and self.contract_on(day) is None
+
     def employer_on(self, day: date) -> Optional[int]:
         """contract_coverage.employer_on: the employer of the contract in force, else the company on the record."""
         c = self.contract_on(day)
@@ -160,6 +169,16 @@ class _Person:
 
 def _is_supplier_person(employee: Employee, employer_type: str = "our_company") -> bool:
     return employer_type == "subcontractor" or employee.source_type == "supplier" or employee.supplier_id is not None
+
+
+def _no_contract_text(person: "_Person", day: date) -> str:
+    """「{日期} 起没有劳动合同：先签续约合同」, with the contract that ended before that day when there is one."""
+    who = person.employee.name or person.employee.emp_no
+    before = [x for x in person.covers if x.end is not None and x.end < day]
+    last = max(before, key=lambda x: x.end) if before else None
+    tail = (f"（{who} 的合同 {last.contract.contract_no} 到 {_d(last.end)} 结束，之后没有生效的劳动合同；档案上的公司不算雇用）"
+            if last is not None else f"（{who} 这一天还没有生效的劳动合同；档案上的公司不算雇用）")
+    return f"{_d(day)} 起没有劳动合同：先签续约合同{tail}"
 
 
 def placement_blockers(db: Session, *, employee: Employee, package: WorkPackage, start: date, end: Optional[date],
@@ -205,7 +224,12 @@ def placement_blockers(db: Session, *, employee: Employee, package: WorkPackage,
                         f"请把驻场结束日设在 {_d(company.aueg_permit_until)} 或之前，或者先登记续期后的许可")
             add("aueg_permit", text, bad)
         if not supplier_person:
+            gap = next((d for d in pts if person.without_contract(d)), None)
+            if gap is not None:
+                add("no_contract_on_day", _no_contract_text(person, gap), gap)
             for d in pts:
+                if person.without_contract(d):
+                    continue   # reported once above; no employer to compare that day
                 employer = person.employer_on(d)
                 if employer != company.id:
                     add("aueg_employer",
@@ -230,7 +254,13 @@ def placement_blockers(db: Session, *, employee: Employee, package: WorkPackage,
             f"{model}工作包 {package.package_no} 的甲方合同{(' ' + contract.contract_no) if contract else ''}没有写签约公司："
             "雇主必须等于工作包的合同公司，没有合同公司就判断不了。请先在「客户合同与工作包」里选签约的集团公司", start)
         return out
-    for d in _points(start, end, person.boundaries()):
+    pts = _points(start, end, person.boundaries())
+    gap = next((d for d in pts if person.without_contract(d)), None)
+    if gap is not None:
+        add("no_contract_on_day", _no_contract_text(person, gap), gap)
+    for d in pts:
+        if person.without_contract(d):
+            continue   # reported once above
         employer_id = person.employer_on(d)
         if employer_id == company.id:
             continue
@@ -260,9 +290,10 @@ def blocker_detail(blockers: list[Blocker], message: str = "不能这样派驻")
 
 def overlap_conflicts(db: Session, *, employee_id: int, package: WorkPackage, start: date, end: Optional[date],
                       exclude_id: Optional[int] = None) -> list[Blocker]:
-    """K2: the planned / active placements of the person this placement may not overlap."""
+    """K2: the planned / active / completed placements of the person this placement may not overlap (B2-P1: a completed
+    one still covers its days — two placements on one package for the same past days are the same double count)."""
     stmt = (select(WorkAssignment, WorkPackage).join(WorkPackage, WorkPackage.id == WorkAssignment.work_package_id)
-            .where(WorkAssignment.employee_id == employee_id, WorkAssignment.status.in_(LIVE),
+            .where(WorkAssignment.employee_id == employee_id, WorkAssignment.status.in_(COUNTED),
                    WorkAssignment.effective_from <= (end or date.max),
                    or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= start))
             .order_by(WorkAssignment.effective_from, WorkAssignment.id))

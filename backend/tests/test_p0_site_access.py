@@ -135,9 +135,33 @@ class SiteBase(unittest.TestCase):
     def kiosk(self, when, badge=BADGE, wh="W1", user=None, choice=None):
         return C.kiosk_punch(self.db, user or self.admin, C.KioskBadgeIn(warehouse_code=wh, badge=badge, choice=choice), when)
 
-    def switch_on(self, **kw):
-        kw.setdefault("override_reason", "测试：开关打开时的行为（不看清单）")
-        return S.set_placement_only(self.db, self.admin, True, confirmations={k: True for k in S.SWITCH_CONFIRMATIONS}, **kw)
+    def switch_on(self, effective_from=None):
+        """The switch on, stored as set_placement_only stores it. B2-P11: there is no override any more (the switch opens
+        only with an empty list), so the tests that look at the behaviour with the switch on while the fixture's list still
+        has rows write the stored state directly."""
+        eff = effective_from or self.today
+        value = json.dumps({"enabled": True, "effective_from": eff.isoformat(), "confirmed_by": "Admin",
+                            "confirmations": {k: True for k in S.SWITCH_CONFIRMATIONS}, "override": None})
+        row = self.db.get(SystemSetting, S.PLACEMENT_ONLY_KEY)
+        if row is None:
+            self.db.add(SystemSetting(key=S.PLACEMENT_ONLY_KEY, value=value, updated_by="Admin"))
+        else:
+            row.value = value
+        self.db.commit()
+        return S.switch_view(self.db)
+
+    def legal_aueg(self, *people):
+        """AU-1 as 0.3 allows it: the client contract signed by Rental 579 (an AÜG permit), ``people`` employed by it."""
+        from backend.models.group import LegalEntity
+        r579 = LegalEntity(code="R579", name="Rental 579 GmbH", short_name="Rental 579", roles='["aueg"]',
+                           aueg_permit_no="AÜG-1", aueg_permit_unlimited=True)
+        self.db.add(r579)
+        self.db.flush()
+        self.db.get(CustomerContract, self.aueg.customer_contract_id).entity_id = r579.id
+        for emp in people:
+            emp.entity_id = r579.id
+        self.db.commit()
+        return r579
 
     def alerts(self, prefix=C.UNASSIGNED_ALERT):
         return self.db.scalars(select(SystemMessage).where(SystemMessage.subject.like(prefix + "%"))).all()
@@ -249,6 +273,7 @@ class UnassignedClockTests(SiteBase):
         with self.assertRaises(HTTPException) as ctx:
             C.assign_unassigned(group["event_id"], C.UnassignedAssignIn(work_assignment_id=self.placement.id), self.hr, self.db)
         self.assertEqual(ctx.exception.status_code, 422)      # P's placement, not V's
+        self.legal_aueg(self.v)                               # 0.3: Rental 579 signs AU-1 and employs V (B2-P1 check)
         wa = self.place(self.v, self.aueg, start=self.today, until=self.today + timedelta(days=30), status="planned")
         self.db.commit()
         group = self.queue()["rows"][0]
@@ -272,6 +297,7 @@ class UnassignedClockTests(SiteBase):
 
     def test_assigned_clock_in_gives_the_later_clock_out_the_placement(self):
         self.kiosk(self.at(6), badge=BADGE2)
+        self.legal_aueg(self.v)
         wa = self.place(self.v, self.aueg, start=self.today)
         self.db.commit()
         C.assign_unassigned(self.events(self.v)[0].id, C.UnassignedAssignIn(work_assignment_id=wa.id), self.admin, self.db)
@@ -413,6 +439,14 @@ class SitesOnTests(SiteBase):
         with self.assertRaises(HTTPException) as ctx:
             wj._employees_for(self.db, "W1", [self.y.id])
         self.assertEqual(ctx.exception.status_code, 400)
+        # B2-M5 / B2-P9: P1 is placed on the AÜG package AU-1 — 0.14 keeps refusing him a job without a package (403)
+        with self.assertRaises(HTTPException) as ctx:
+            wj._employees_for(self.db, "W1", [self.p.id])
+        self.assertEqual(ctx.exception.status_code, 403)
+        # placed at W1 on a Werk package instead (the AÜG placement ended yesterday): the job without a package takes him
+        self.placement.effective_until, self.placement.status = self.today - timedelta(days=1), "completed"
+        self.place(self.p, self.package("WV-W1", "W1", "werkvertrag"), start=self.today)
+        self.db.commit()
         self.assertEqual([e.emp_no for e in wj._employees_for(self.db, "W1", [self.p.id])], ["P1"])
 
     def test_match_sites_keeps_the_old_rule_and_the_contract_site_before_the_switch(self):
@@ -505,18 +539,18 @@ class ReportAndSwitchTests(SiteBase):
         self.assertFalse(off["enabled"])
         self.assertEqual(S.sites_on(self.db, self.s, self.today), {"W2", "W9"})
 
-    def test_override_is_audited(self):
-        with self.assertRaises(HTTPException):
-            C.set_site_access(C.SiteAccessIn(enabled=True, placements_added=True, lawyer_cases_handed_over=True,
-                                             override_reason="太短"), user=self.admin, db=self.db)
-        state = C.set_site_access(C.SiteAccessIn(enabled=True, placements_added=True, lawyer_cases_handed_over=True,
-                                                 override_reason="律师已确认，剩下的人这周补驻场"), user=self.admin, db=self.db)
-        self.assertTrue(state["enabled"])
-        self.assertEqual(state["override"]["blocking"], S.access_report(self.db)["blocking"])
-        self.assertIn("Y1@W1", state["override"]["rows"])
-        log = self.db.scalar(select(AuditLog).where(AuditLog.action == "site_access_override"))
-        self.assertIn("强行打开", log.detail)
-        self.assertIn("律师已确认", log.detail)
+    def test_there_is_no_override(self):
+        """B2-P11: a switch that changes who may work stays off until the list is cleared — a reason does not open it
+        (HEAD: 10+ characters of reason switched it on with blocking rows)."""
+        for reason in ("太短", "律师已确认，剩下的人这周补驻场"):
+            with self.assertRaises(HTTPException) as ctx:
+                C.set_site_access(C.SiteAccessIn(enabled=True, placements_added=True, lawyer_cases_handed_over=True,
+                                                 override_reason=reason), user=self.admin, db=self.db)
+            self.assertEqual((ctx.exception.status_code, ctx.exception.detail["code"]), (409, "report_not_empty"))
+            self.assertIn("Y1@W1", ctx.exception.detail["rows"])
+            self.assertIn("不能强行打开", ctx.exception.detail["message"])
+        self.assertFalse(S.switch_state(self.db)["enabled"])
+        self.assertIsNone(self.db.scalar(select(AuditLog.id).where(AuditLog.action.like("site_access%"))))
 
     def test_later_effective_date_keeps_today_on_the_old_rule(self):
         self.switch_on(effective_from=self.today + timedelta(days=7))

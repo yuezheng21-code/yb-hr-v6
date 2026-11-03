@@ -11,7 +11,8 @@
 · 开关之前的日期按旧规则：``sites_on`` 照旧，接入和重新匹配用 ``match_sites``（旧规则另加那天合同上的仓，调仓之前的
   记录仍然认得出；接到 operations 的重新匹配是 2.6 的事）。
 
-开关只能在「只靠家仓 / 副仓进场」清单（``access_report``）没有会被开关挡住的行时打开，或者带理由强行打开（留审计）。
+开关只能在「只靠家仓 / 副仓进场」清单（``access_report``）没有会被开关挡住的行时打开，不能强行打开（B2-P11）。生效日起，
+每小时的任务重新跑清单，开关之后新出现的挡住行发红色提醒给 HR（``alert_new_blocking_rows``）。
 这个设置不在 settings_store.DEFAULTS 里：系统设置的通用保存改不了它，只有 ``set_placement_only`` 能改。
 
 打卡从不因为现场被拒（A 规则 4，K3）：当天有用工关系（``employed_on``）的人在任何启用的仓打卡都记下来；不在
@@ -34,7 +35,6 @@ SWITCH_CONFIRMATIONS = {
     "placements_added": "清单里的人都已补了驻场，派遣现场先发了点名书",
     "lawyer_cases_handed_over": "已经在派遣现场没有驻场干过活的人，已交律师（5.1 R1）",
 }
-OVERRIDE_MIN_CHARS = 10
 VIA_LABELS = {"home": "家仓", "secondary": "副仓"}
 
 
@@ -275,9 +275,11 @@ class SwitchRefused(Exception):
 def set_placement_only(db: Session, user, enabled: bool, *, confirmations: Optional[dict] = None,
                        override_reason: Optional[str] = None, effective_from: Optional[date] = None) -> dict:
     """Switch 「只凭驻场进场」 on or off (admin; the router checks the role). On needs both confirmations, an effective
-    date not in the past (default today) and an empty report — or an override reason (at least OVERRIDE_MIN_CHARS
-    characters), kept on the setting and in the audit log with the number of rows it overrode. Off needs nothing.
-    Raises SwitchRefused (nothing changed). Commits."""
+    date not in the past (default today) and a report without blocking rows for that date. B2-P11: there is no override
+    any more — a switch that changes who may work stays off until the list is cleared; ``override_reason`` is only
+    accepted for older clients and never switches anything on. From the effective date the hourly job
+    (``alert_new_blocking_rows``) re-runs the report and alerts HR about blocking rows that appeared after the switch.
+    Off needs nothing. Raises SwitchRefused (nothing changed). Commits."""
     from backend.models.audit_log import AuditLog
     from backend.models.system_setting import SystemSetting
     who = getattr(user, "display_name", None) or user.username
@@ -293,22 +295,16 @@ def set_placement_only(db: Session, user, enabled: bool, *, confirmations: Optio
         if eff < today:
             raise SwitchRefused(422, "生效日不能早于今天：之前的记录按旧规则，不能倒着改")
         report = access_report(db, eff)
-        reason = (override_reason or "").strip()
-        override = None
         if report["blocking"]:
-            if len(reason) < OVERRIDE_MIN_CHARS:
-                raise SwitchRefused(409, {"code": "report_not_empty", "blocking": report["blocking"],
-                                          "message": f"清单里还有 {report['blocking']} 行会被开关挡住（只靠家仓进场，或派遣现场只靠副仓）："
-                                                     f"先补驻场（派遣现场先发点名书），或者写明理由（至少 {OVERRIDE_MIN_CHARS} 个字）强行打开。"
-                                                     "什么都没改"})
-            override = {"reason": reason[:500], "blocking": report["blocking"], "by": who, "at": now.isoformat() + "Z",
-                        "rows": [f"{r['emp_no']}@{r['warehouse_code']}" for r in report["rows"] if r["blocks_switch"]][:200]}
+            rows = [f"{r['emp_no']}@{r['warehouse_code']}" for r in report["rows"] if r["blocks_switch"]]
+            raise SwitchRefused(409, {"code": "report_not_empty", "blocking": report["blocking"], "rows": rows[:200],
+                                      "message": f"清单里还有 {report['blocking']} 行会被开关挡住（只靠家仓进场，或派遣现场只靠副仓）："
+                                                 f"先补驻场（派遣现场先发点名书），清单清空后才能打开（{eff:%d.%m.%Y} 那天的清单）。"
+                                                 "不能强行打开。什么都没改"})
         value = {"enabled": True, "effective_from": eff.isoformat(), "confirmed_by": who, "confirmed_at": now.isoformat() + "Z",
-                 "confirmations": {k: True for k in SWITCH_CONFIRMATIONS}, "override": override}
+                 "confirmations": {k: True for k in SWITCH_CONFIRMATIONS}, "override": None}
         detail = (f"只凭驻场进场：{'开 → 开（改生效日）' if old.get('enabled') else '关 → 开'}，生效日 {eff.isoformat()}；已确认："
-                  + "；".join(SWITCH_CONFIRMATIONS.values()))
-        if override:
-            detail += f"。强行打开：清单还有 {override['blocking']} 行，理由：{override['reason']}"
+                  + "；".join(SWITCH_CONFIRMATIONS.values()) + "；清单清空")
     else:
         value = {"enabled": False, "switched_off_by": who, "switched_off_at": now.isoformat() + "Z",
                  "last_effective_from": (old["effective_from"].isoformat() if isinstance(old.get("effective_from"), date)
@@ -321,10 +317,62 @@ def set_placement_only(db: Session, user, enabled: bool, *, confirmations: Optio
     else:
         row.value, row.updated_by, row.updated_at = encoded, who, now
     db.add(AuditLog(username=user.username, user_display=getattr(user, "display_name", None),
-                    action="site_access_override" if enabled and value.get("override") else "site_access_placement_only",
+                    action="site_access_placement_only",
                     target_table="system_settings", target_id=PLACEMENT_ONLY_KEY, detail=detail[:2000]))
     db.commit()
     return switch_view(db)
+
+
+# ── B2-P11: from the effective date on, the hourly job re-runs the report ────────────────────────────────────────────────
+# The list is checked at switch time for the effective date only. People hired or moved afterwards (a home-only hire, a
+# placement that ended) are stopped by the switch without anyone noticing. Each run from the effective date on compares the
+# blocking rows of today's report with the rows already reported and sends HR one alert with the new ones. A row that
+# disappears (placement added) is forgotten, so it is reported again if it comes back.
+SWITCH_ALERTED_KEY = "site_access_placement_only_alerted"   # SystemSetting (JSON); not in settings_store.DEFAULTS
+SWITCH_ALERT = "[红色提醒] 「只凭驻场进场」挡住了新的人"
+
+
+def alert_new_blocking_rows(db: Session, day: Optional[date] = None) -> int:
+    """Hourly (via routers/clock.escalate_missing_clock_out_tasks): with the switch on and ``day`` (default today) on or
+    after its effective date, alert HR about blocking rows of the report that were not reported yet. Returns the number
+    of new rows (0 = nothing sent). Commits only when something changed."""
+    from backend.models.message import SystemMessage
+    from backend.models.system_setting import SystemSetting
+    day = day or _today()
+    if not placement_only_on(db, day):
+        return 0
+    state = switch_state(db)
+    eff = state["effective_from"].isoformat()
+    row = db.get(SystemSetting, SWITCH_ALERTED_KEY)
+    try:
+        stored = json.loads(row.value) if row is not None and row.value else {}
+    except (TypeError, ValueError):
+        stored = {}
+    known = set(stored.get("rows") or []) if isinstance(stored, dict) and stored.get("effective_from") == eff else set()
+    report = access_report(db, day)
+    blocking = {f"{r['emp_no']}@{r['warehouse_code']}": r for r in report["rows"] if r["blocks_switch"]}
+    new = [blocking[k] for k in sorted(set(blocking) - known)]
+    keep = sorted(set(blocking))
+    if new:
+        lines = [f"· {r['name']}（{r['emp_no']}）在 {r['warehouse_code']}：只靠{r['via_label']}进场" +
+                 ("，这个现场有派遣包" if r["site_has_aueg"] else "") + f"。{r['action']}" for r in new[:50]]
+        more = f"\n……另外还有 {len(new) - 50} 行，见「进场与待归属」的清单" if len(new) > 50 else ""
+        db.add(SystemMessage(
+            sender="system", sender_display="进场规则", recipient_role="hr", msg_type="alert", priority="urgent",
+            subject=f"{SWITCH_ALERT}：{day:%Y-%m-%d} {len(new)} 行"[:200],
+            body=(f"「只凭驻场进场」从 {state['effective_from']:%d.%m.%Y} 起生效。{day:%d.%m.%Y} 的进场清单里有 {len(new)} 行是打开开关之后"
+                  "新出现的：这些人现在只靠家仓（或派遣现场只靠副仓）进场，开关挡住了他们的 WMS 快照、人员名单、单点登录和没挂工作包"
+                  "的任务。打卡照常记录（标「待归属」），工资照常。请尽快在「驻场编制」给他们补驻场（派遣现场先发点名书）；"
+                  "派遣现场没有驻场干过活的交律师。\n" + "\n".join(lines) + more)))
+    if new or keep != sorted(known):
+        value = json.dumps({"effective_from": eff, "rows": keep, "checked_on": day.isoformat()}, ensure_ascii=False)
+        now = datetime.utcnow().replace(microsecond=0)
+        if row is None:
+            db.add(SystemSetting(key=SWITCH_ALERTED_KEY, value=value, updated_by="system", updated_at=now))
+        else:
+            row.value, row.updated_by, row.updated_at = value, "system", now
+        db.commit()
+    return len(new)
 
 
 # ── for billing (interface): shifts still in the 待归属 queue ─────────────────────────────────────────────────────────────

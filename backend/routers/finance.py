@@ -39,6 +39,7 @@ from backend.models.finance import Payslip, Customer, Invoice, FinanceDocument, 
 from backend.models.audit_log import AuditLog
 from backend.models.personnel import EmployeeDocument, FileBlob
 from backend.services.performance import single_quantity_source_condition
+from backend.services.emp_no import normalize_emp_no
 from backend.services.labor_law import minimum_wage_floor
 from backend.services.sfn import split_bonus, summarize as sfn_summarize
 from backend.services import payroll_cycle
@@ -616,6 +617,31 @@ def _de_float(v) -> float:
         return 0.0
 
 
+def _employee_by_number(db: Session, raw: Optional[str], where: tuple, spellings: dict) -> Optional[Employee]:
+    """The employee with this number, found as ops_ingest.Matcher._by_number finds it (0.12): the number exactly as
+    written, then the normalised number (normalize_emp_no), then the one employee whose stored number normalises to it
+    (employees.emp_no not cleaned up yet; two such people → nobody). where: extra conditions (the company's scope).
+    spellings: a dict the caller keeps for one import; filled from the employees table on first use."""
+    raw = (raw or "").strip()
+    number = normalize_emp_no(raw)
+    if not number:
+        return None
+    for value in dict.fromkeys((raw, number)):
+        emp = db.scalar(select(Employee).where(Employee.emp_no == value, *where))
+        if emp is not None:
+            return emp
+    if not spellings:
+        spellings[""] = []   # read
+        for emp_id, stored in db.execute(select(Employee.id, Employee.emp_no)).all():
+            normalized = normalize_emp_no(stored)
+            if normalized and normalized != stored:
+                spellings.setdefault(normalized, []).append(emp_id)
+    ids = spellings.get(number, [])
+    if len(ids) != 1:
+        return None
+    return db.scalar(select(Employee).where(Employee.id == ids[0], *where))
+
+
 @router.post("/payslips/import-statutory")
 async def import_statutory(period: str = Query(...), file: UploadFile = File(...),
                            entity_id: Optional[int] = Query(None, description="集团公司（多家公司时必填：DATEV 人员编号只在一家公司内唯一）"),
@@ -643,13 +669,16 @@ async def import_statutory(period: str = Query(...), file: UploadFile = File(...
              "personalnummer": "pnr", "pers.-nr.": "pnr", "工号": "emp_no"}
     matched, unmatched, ambiguous, locked = 0, [], [], 0
     other_company: list[str] = []  # emp_no of another company's employee (also in unmatched): wrong company chosen?
+    spellings: dict[str, list[int]] = {}   # _employee_by_number: stored numbers not normalised yet, read once
     for row in reader:
         r = {alias.get((k or "").strip().lower(), (k or "").strip().lower()): (v or "").strip() for k, v in row.items()}
         key = r.get("emp_no") or r.get("pnr")
         emp = None
         if r.get("emp_no"):
-            emp = db.scalar(select(Employee).where(Employee.emp_no == r["emp_no"], *in_scope))
-            if emp is None and db.scalar(select(Employee.id).where(Employee.emp_no == r["emp_no"]).limit(1)) is not None:
+            # 0.12 (B2-I5): the number as the advisor's file writes it (lower case, full-width, spaces) finds its person
+            # the way the ingest does (ops_ingest.Matcher._by_number)
+            emp = _employee_by_number(db, r["emp_no"], in_scope, spellings)
+            if emp is None and _employee_by_number(db, r["emp_no"], (), spellings) is not None:
                 # the person is employed by another company: never fall back to the PNR (it repeats between the Mandanten)
                 unmatched.append(key)
                 other_company.append(r["emp_no"])
@@ -660,7 +689,8 @@ async def import_statutory(period: str = Query(...), file: UploadFile = File(...
                 ambiguous.append(r["pnr"])
                 continue
             emp = hits[0] if hits else None
-            if emp is not None and r.get("emp_no") and emp.emp_no != r["emp_no"]:  # PNR and emp_no name two people
+            if emp is not None and r.get("emp_no") and normalize_emp_no(emp.emp_no) != normalize_emp_no(r["emp_no"]):
+                # PNR and emp_no name two people
                 ambiguous.append(f"{r['pnr']}（CSV 工号 {r['emp_no']}，系统里这个 PNR 是 {emp.emp_no}）")
                 continue
         # the payslip of the selected company (a month with two employers has one payslip per company; a payslip from
@@ -1800,6 +1830,20 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             ContainerRecord.warehouse_code.in_(codes), ContainerRecord.work_date >= start, ContainerRecord.work_date <= end,
             ContainerRecord.approval_status.in_(["wh_approved", "fin_approved"]),
         ).order_by(ContainerRecord.work_date, ContainerRecord.id)).all()
+        # B2-M7: one container, day and direction entered twice (before containers.create / approve refused it) is billed
+        # once — the first record; the others are listed, never billed (billing may be lower, never too high)
+        seen_containers: set[tuple] = set()
+        first_records = []
+        for c in container_rows:
+            key = ((c.warehouse_code or "").strip().upper(), (c.container_no or "").strip().upper(), c.work_date,
+                   c.load_type or "unload")
+            if key not in seen_containers:
+                seen_containers.add(key)
+                first_records.append(c)
+        if len(first_records) < len(container_rows):
+            warnings.append(f"{len(container_rows) - len(first_records)} 条柜记录是同一个柜、同一天、同一装卸方向的第二条"
+                            "（录重了？），没有计费：请在「卸柜记录」核对重复的柜记录，驳回多余的一条")
+        container_rows = first_records
         container_ops = db.scalars(select(OperationLog).where(
             OperationLog.source == "container",
             OperationLog.warehouse_code.in_(codes),
@@ -1888,11 +1932,14 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                           "qty": g["n"], "unit": "Container", "unit_price": round(g["sum"] / g["n"], 4) if g["n"] else 0,
                           "source": "containers", "warehouse": code, "price_source": "container_price", "warning": warning})
     if include.get("operations", False):
+        from backend.services.ops_ingest import billable_operation_condition
         operation_rows = db.scalars(select(OperationLog).where(
             OperationLog.warehouse_code.in_(codes), OperationLog.work_date >= start,
             OperationLog.work_date <= end, OperationLog.status == "confirmed",
             OperationLog.source != "container", OperationLog.op_type_id.isnot(None),
             single_quantity_source_condition(["confirmed"]),
+            # 0.14 receipt → RECV (B2-M2 / B2-I1): a pay-only row is never on the draft, whatever its cases say
+            billable_operation_condition(),
         ).order_by(OperationLog.work_date, OperationLog.id)).all()
         operation_kinds: dict[int, set[str]] = {}
         for log in operation_rows:
@@ -2218,6 +2265,67 @@ def _same_number(a, b) -> bool:
         return False
 
 
+# whose work a built line is (the contract, so the company that may invoice it, 0.14-f): never dropped by an edit
+_LINE_PACKAGE_KEYS = ("work_package_id", "package_no", "delivery_model")
+
+
+def _match_stored_lines(stored: list[dict], stored_by_asset: dict, body_lines: list[dict], used: set[int]) -> dict[int, dict]:
+    """Which stored draft line each edited line (by its index in body_lines) is. First the sure matches: the asset_id the
+    client sends back, then the unchanged description (preferring the stored line of the package the client sends back).
+    Then, for a reworded line (0.14, B2-M1: rewording the text must not drop work_package_id and with it the company
+    check at issue): the work_package_id the client sends back when the draft carries it, the stored package line in the
+    same place when the client sent no keys back, or the one unmatched package line with the same quantity and price.
+    A work_package_id or asset_id the draft never carried is never taken from the client."""
+    package_ids = {s["work_package_id"] for s in stored if type(s.get("work_package_id")) is int}
+    out: dict[int, dict] = {}
+    places: dict[int, int] = {}
+    place = 0
+    for n, l in enumerate(body_lines):
+        if l.get("source") != "advance_deduction":
+            places[n], place = place, place + 1
+
+    def take(n: int, prev: Optional[dict]) -> None:
+        if prev is not None:
+            used.add(id(prev))
+            out[n] = prev
+
+    def sent_package(l: dict):
+        p = l.get("work_package_id")
+        return p if type(p) is int and p in package_ids else None
+
+    for n, l in enumerate(body_lines):
+        desc = str(l.get("description") or "").strip()[:300]
+        if not desc:
+            continue
+        prev = stored_by_asset.get(l.get("asset_id")) if type(l.get("asset_id")) is int else None
+        if prev is None:
+            same = [s for s in stored if id(s) not in used and s.get("description") == desc]
+            prev = next((s for s in same if sent_package(l) is not None and s.get("work_package_id") == sent_package(l)),
+                        same[0] if same else None)
+        take(n, prev)
+    for n, l in enumerate(body_lines):
+        if n in out or not str(l.get("description") or "").strip() or l.get("source") == "advance_deduction":
+            continue
+        free = [s for s in stored if id(s) not in used]
+        here = stored[places[n]] if places[n] < len(stored) else None
+        pkg = sent_package(l)
+        prev = None
+        if pkg is not None:
+            mine = [s for s in free if s.get("work_package_id") == pkg]
+            prev = here if any(here is s for s in mine) else (mine[0] if mine else None)
+        elif type(l.get("work_package_id")) is not int and type(l.get("asset_id")) is not int:
+            if (here is not None and id(here) not in used and type(here.get("work_package_id")) is int
+                    and (l.get("source") in (None, "") or l.get("source") == here.get("source"))):
+                prev = here
+            else:
+                same_numbers = [s for s in free if type(s.get("work_package_id")) is int
+                                and _same_number(l.get("qty"), s.get("qty"))
+                                and _same_number(l.get("unit_price"), s.get("unit_price"))]
+                prev = same_numbers[0] if len(same_numbers) == 1 else None
+        take(n, prev)
+    return out
+
+
 @router.put("/invoices/{iid}")
 def update_invoice(iid: int, body: InvoiceUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _need(user, FIN_ROLES)
@@ -2254,22 +2362,28 @@ def update_invoice(iid: int, body: InvoiceUpdate, user: User = Depends(get_curre
     lines = json.loads(inv.lines or "[]")
     if body.lines is not None:
         # what a stored line carries besides what the editor shows — asset_id (the asset-month a rent line bills, see
-        # group._billed_rent), source, warehouse … — stays on it when the client sends its asset_id back or the line keeps its
-        # description; an asset_id this draft never carried is not taken from the client
+        # group._billed_rent), source, warehouse, work_package_id … — stays on it when the client sends its asset_id or
+        # work_package_id back, the line keeps its description, or a reworded line stays in its place / keeps its numbers
+        # (_match_stored_lines); an asset_id or work_package_id this draft never carried is not taken from the client
         stored = [l for l in lines if isinstance(l, dict) and l.get("source") != "advance_deduction"]
         stored_by_asset = {l["asset_id"]: l for l in stored if type(l.get("asset_id")) is int}
         used: set[int] = set()
+        prevs = _match_stored_lines(stored, stored_by_asset, body.lines, used)
+        # 0.14 (B2-M1): the keys that say whose contract a line is work under; a line keeps them whenever it is one of the
+        # draft's package lines, so the company check at issue (_line_contract_problems) still sees it
+        package_keys = {s["work_package_id"]: {k: s[k] for k in _LINE_PACKAGE_KEYS if k in s}
+                        for s in stored if type(s.get("work_package_id")) is int}
         lines = []
-        for l in body.lines:
+        for n, l in enumerate(body.lines):
             desc = str(l.get("description") or "").strip()[:300]
             if not desc:
                 continue
-            prev = stored_by_asset.get(l.get("asset_id")) if type(l.get("asset_id")) is int else None
-            if prev is None:
-                prev = next((s for s in stored if id(s) not in used and s.get("description") == desc), None)
-            if prev is not None:
-                used.add(id(prev))
+            prev = prevs.get(n)
             kept = {k: v for k, v in (prev or {}).items() if k not in ("description", "qty", "unit", "unit_price", "amount")}
+            sent_package = l.get("work_package_id") if type(l.get("work_package_id")) is int else None
+            if prev is None and sent_package in package_keys:
+                # one more line of a package this draft carries (its stored lines are all matched): still that package's work
+                kept = dict(package_keys[sent_package])
             if prev is not None and not (_same_number(l.get("qty"), prev.get("qty"))
                                          and _same_number(l.get("unit_price"), prev.get("unit_price"))):
                 # an edited quantity / price is no longer what the work package price and the recorded minutes gave: the

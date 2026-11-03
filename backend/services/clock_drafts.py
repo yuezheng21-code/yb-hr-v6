@@ -65,6 +65,15 @@ def _pairs(events) -> Optional[list[tuple[int, int]]]:
     return pairs
 
 
+def day_package(events) -> Optional[int]:
+    """The work package of a day's clock events at one warehouse — only when every event carries the same one.
+    B2-M3: since K2 a person may hold placements on several packages (other clients) at one warehouse on one day; a day
+    whose shifts carry different packages, or where some shift has none (待归属, not linked), gets no package on the draft
+    timesheet: it then waits in the 0.14 待归属 list instead of billing the whole day to one client (never too high)."""
+    packages = {getattr(e, "work_package_id", None) for e in events}
+    return packages.pop() if len(packages) == 1 else None
+
+
 def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, actor: str = "system") -> dict:
     from backend.models.clock import ClockEvent
     from backend.models.employee import Employee
@@ -107,6 +116,9 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
             note = "Aus Stempelzeiten erzeugt / 由打卡记录自动生成"
             if brk > recorded_break:
                 note += f"；未打卡记录休息，按 § 4 ArbZG 计 {brk} 分钟，请核实"
+            package_id = day_package(rows)
+            if package_id is None and any(e.work_package_id for e in rows):
+                note += "；这一天的班挂在不同的工作包上（或有的班还待归属），工时没挂工作包：请按班拆开，各自挂工作包"
             settlement = employee.settlement_type if employee.settlement_type in {"hourly", "hourly_kpi"} else "hourly"
             rate = float(employee.hourly_rate or 0)
             floor = minimum_wage_floor(db, work_date, employee.id)
@@ -118,7 +130,7 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                 emp_grade=employee.grade, source_type=employee.source_type, supplier_id=employee.supplier_id,
                 biz_line=employee.biz_line, work_date=work_date,
                 warehouse_code=warehouse_code or employee.primary_warehouse,
-                work_package_id=next((e.work_package_id for e in rows if e.work_package_id), None),
+                work_package_id=package_id,
                 start_time=_hhmm(start), end_time=_hhmm(end), break_minutes=brk,
                 hours=round(max(0, gross - brk) / 60, 2), settlement_type=settlement,
                 base_rate=rate, approval_status="draft", origin="clock", notes=note,

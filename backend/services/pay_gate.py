@@ -53,11 +53,15 @@ GAP_ABOVE_JOBS = "数量高于作业记录"
 GAP_ABOVE_SHARE = "金额高于柜记录的分摊"
 GAP_NOT_ON_CREW = "柜记录的人员名单里没有这个人"
 GAP_PIECES_ON_CONTAINER = "计件行只挂在柜记录上，柜记录没有件数，截止日核对不了：请现场确认数量"
+# B2-M7: one container, day and direction entered twice with the worker on both records — the shares would add up
+GAP_DUPLICATE_RECORD = "同一个柜同一天同一装卸方向有两条柜记录，这个人都在名单上（录重了？）：先在「卸柜记录」驳回多余的一条"
 
 
 def above_source(gaps: Iterable[str]) -> list[str]:
-    """The gaps of a row that say it holds more than its source (or the worker is not on the container record)."""
-    return [g for g in gaps if g.startswith((GAP_ABOVE_JOBS, GAP_ABOVE_SHARE)) or g == GAP_NOT_ON_CREW]
+    """The gaps of a row that say it holds more than its source (or the worker is not on the container record, or the
+    container was entered twice with the worker on both records)."""
+    return [g for g in gaps if g.startswith((GAP_ABOVE_JOBS, GAP_ABOVE_SHARE)) or g in (GAP_NOT_ON_CREW,
+                                                                                       GAP_DUPLICATE_RECORD)]
 
 
 # ── which rows need a quantity confirmation ────────────────────────────────────
@@ -118,6 +122,16 @@ def _container_approved(t=Timesheet):
     same = (cr.warehouse_code == t.warehouse_code, _container_no(cr.container_no) == _container_no(t.container_no),
             cr.work_date == t.work_date, cr.approval_status.in_(CONTAINER_APPROVED), on_crew)
     share = select(func.sum(func.coalesce(cr.group_pay, 0.0) / crew_size)).where(*same).scalar_subquery()
+    # B2-M7: the same container, day and direction recorded twice with this worker on both approved records (entered
+    # twice before create / approve refused it): the summed share would pay the container twice, so nothing is
+    # auto-confirmed; the cutoff lists it (GAP_DUPLICATE_RECORD) until the extra record is rejected
+    twin = aliased(ContainerRecord)
+    twin_crew = _crew_list(twin.worker_ids)
+    doubled = select(twin.id).where(
+        twin.warehouse_code == cr.warehouse_code, _container_no(twin.container_no) == _container_no(cr.container_no),
+        twin.work_date == cr.work_date, func.coalesce(twin.load_type, "unload") == func.coalesce(cr.load_type, "unload"),
+        twin.id != cr.id, twin.approval_status.in_(CONTAINER_APPROVED),
+        twin_crew.like(literal("%,") + cast(t.employee_id, String) + literal(",%"))).exists()
     paid = select(func.sum(func.coalesce(t2.amount_hourly, 0) + func.coalesce(t2.amount_piece, 0)
                            + func.coalesce(t2.amount_kpi, 0))).where(
         t2.employee_id == t.employee_id, t2.warehouse_code == t.warehouse_code, t2.work_date == t.work_date,
@@ -128,6 +142,7 @@ def _container_approved(t=Timesheet):
         func.coalesce(t.settlement_type, "hourly") == "container",
         t.container_no.is_not(None),
         select(cr.id).where(*same).exists(),
+        not_(select(cr.id).where(*same, doubled).exists()),
         func.coalesce(paid, 0) <= func.coalesce(share, -1) + 0.01,
     )
 
@@ -240,7 +255,8 @@ def source_gaps(db: Session, rows: list[Timesheet], disputes: Optional[dict[int,
     · its quantity is not above the source (wages are never deducted, so an overpayment could not be taken back): a
       piece row's pieces — all of the worker's quantity rows of that day and site together — are not more than the
       worker's live job records (作业记录) there that day; a container row's pay is not more than its share of the
-      container record (group_pay ÷ workers, as containers.split_to_timesheets splits it) and the worker is on it;
+      container record (group_pay ÷ workers, as containers.split_to_timesheets splits it) and the worker is on it; the
+      container is not recorded twice for the same day and direction with the worker on both records (B2-M7);
     · the worker clocked in that day, or has a booked time row with hours that day;
     · the row has no open worker dispute (an open correction of a booked row sends it back out of 'booked').
     """
@@ -276,9 +292,11 @@ def source_gaps(db: Session, rows: list[Timesheet], disputes: Optional[dict[int,
             row_qty[(e, d, w)] += float(pieces or 0)
     containers: set[tuple] = set()
     shares: dict[tuple, list[tuple[float, set]]] = defaultdict(list)   # (site, container, day) → [(share, workers)]
-    for w, c, d, group_pay, group_size, worker_ids in db.execute(select(
+    directions: dict[tuple, list[tuple[str, set]]] = defaultdict(list)   # (site, container, day) → [(load_type, workers)]
+    for w, c, d, group_pay, group_size, worker_ids, load_type in db.execute(select(
             ContainerRecord.warehouse_code, ContainerRecord.container_no, ContainerRecord.work_date,
-            ContainerRecord.group_pay, ContainerRecord.group_size, ContainerRecord.worker_ids).where(
+            ContainerRecord.group_pay, ContainerRecord.group_size, ContainerRecord.worker_ids,
+            ContainerRecord.load_type).where(
             ContainerRecord.work_date >= lo, ContainerRecord.work_date <= hi,
             func.coalesce(ContainerRecord.approval_status, "pending") != "rejected")).all():
         key = (w, (c or "").strip().upper(), d)
@@ -289,6 +307,7 @@ def source_gaps(db: Session, rows: list[Timesheet], disputes: Optional[dict[int,
             workers = set()
         n = len(workers) or max(int(group_size or 1), 1)
         shares[key].append((float(group_pay or 0) / n, workers))
+        directions[key].append((load_type or "unload", workers))
     clocked = {(e, d) for e, d in db.execute(select(ClockEvent.employee_id, ClockEvent.work_date).where(
         ClockEvent.employee_id.in_(emp_ids), ClockEvent.work_date >= lo, ClockEvent.work_date <= hi)).all()}
     booked_time = {(e, d) for e, d in db.execute(select(Timesheet.employee_id, Timesheet.work_date).where(
@@ -316,6 +335,10 @@ def source_gaps(db: Session, rows: list[Timesheet], disputes: Optional[dict[int,
                 gaps.append(f"{GAP_ABOVE_JOBS}（当天这个仓库的作业记录 {have:g} 件，工时行合计 {claimed:g} 件）")
         if linked and is_container:
             mine = [s for s, workers in shares.get(container, []) if not workers or t.employee_id in workers]
+            mine_directions = [lt for lt, workers in directions.get(container, [])
+                               if not workers or t.employee_id in workers]
+            if len(mine_directions) != len(set(mine_directions)):   # B2-M7: entered twice, the worker on both
+                gaps.append(GAP_DUPLICATE_RECORD)
             if not mine:
                 gaps.append(GAP_NOT_ON_CREW)
             else:
