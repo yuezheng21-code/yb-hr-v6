@@ -175,6 +175,9 @@ def statement_dict(db: Session, st: Statement, *, lines: bool = False) -> dict:
 
 @router.post("/statements/generate")
 def generate_statements(body: StatementIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    # 0.10 / Q13: outside own stock the WMS never bills — not even fees booked before the switch. Those are voided by an
+    # admin with a reason (/fees/unreconciled) or, if they are a real receivable, invoiced from HR (billing only in HR).
+    main.require_own_stock(db, user.tenant_id)
     start = date.fromisoformat(body.period + "-01")
     end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
     if end > utcnow().date():  # only from the 1st of the next month: the last day still books fees
@@ -228,6 +231,7 @@ def get_statement(statement_id: str, user: User = Depends(require_roles("admin",
 
 @router.post("/statements/{statement_id}/issue")
 def issue_statement(statement_id: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    main.require_own_stock(db, user.tenant_id)  # 0.10: a draft made before the switch cannot be issued after it
     st = _statement(db, user, statement_id)
     if st.status != "draft":
         bad(409, "Statement already issued")

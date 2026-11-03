@@ -33,7 +33,7 @@ from ext.common import charge, raise_exception  # noqa: E402
 from ext.inbound import container_check_digit_ok  # noqa: E402
 from ext.models import (ApiKey, BalanceTxn, CarrierAccount, Client, ExternalSystem, FeeEntry, LabelPurchase, Manifest,  # noqa: E402
                         Package, PlatformConnection, PriceItem, ReturnOrder, ReturnUnit, WebhookDelivery, WebhookSubscription,
-                        WmsException, WorkOrderEvent, WorkOrderMapping)
+                        Statement, WmsException, WorkOrderEvent, WorkOrderMapping)
 
 client = TestClient(main.app)
 RUN = uuid.uuid4().hex[:6]
@@ -658,3 +658,41 @@ def test_platform_put_refuses_a_change_to_stock_and_runs_the_switch_check(monkey
 def test_console_hides_billing_and_integrations_outside_own_stock():
     src = client.get("/static/launch.js").text
     assert "OWN_STOCK_ONLY = new Set(['billing', 'integrations'])" in src and "W.me.own_stock !== false" in src
+
+
+# ── 0.10 statements: no WMS seller statement outside own stock (issue #128 review) ──
+
+def _old_posted_fee(tid: str) -> date:
+    """A posted, unbilled seller fee of last month, as left behind by a stock warehouse before the switch."""
+    last_month = (date.today().replace(day=1) - timedelta(days=1)).replace(day=1)
+    with main.SessionLocal() as db:
+        db.add(FeeEntry(tenant_id=tid, client_code=CL, fee_code="outbound_order", quantity=1, unit_price_minor=100,
+                        amount_minor=100, occurred_on=last_month, dedupe_key=f"old-{uuid.uuid4().hex}"))
+        db.commit()
+    return last_month
+
+
+def test_statements_cannot_be_generated_or_issued_outside_own_stock(monkeypatch):
+    t = make_tenant("stmt", "stock")
+    period = _old_posted_fee(t["id"]).strftime("%Y-%m")
+    monkeypatch.setenv("WMS_ALLOW_STOCK", "1")
+    draft = api(t, "POST", "/api/v2/statements/generate", json={"period": period, "client_code": CL})
+    assert len(draft) == 1 and draft[0]["status"] == "draft"
+    _old_posted_fee(t["id"])  # a second old fee, still unbilled
+    monkeypatch.setenv("WMS_ALLOW_STOCK", "0")  # the switch goes off: the WMS never bills from now on
+    r = client.post("/api/v2/statements/generate", headers=t["H"]["admin"], json={"period": period, "client_code": CL})
+    assert r.status_code == 409 and r.json()["detail"] == main.OWN_STOCK_OFF, r.text
+    r = client.post(f"/api/v2/statements/{draft[0]['id']}/issue", headers=t["H"]["admin"])
+    assert r.status_code == 409 and r.json()["detail"] == main.OWN_STOCK_OFF, r.text
+    with main.SessionLocal() as db:
+        st = db.get(Statement, draft[0]["id"])
+        assert st.status == "draft" and st.issued_at is None
+        assert db.scalar(select(func.count()).select_from(FeeEntry).where(
+            FeeEntry.tenant_id == t["id"], FeeEntry.statement_id.is_(None))) == 1  # left for the admin to void
+
+
+def test_hub_cannot_generate_statements_even_with_the_switch_on():
+    t = make_tenant("stmthub", "hub")
+    period = _old_posted_fee(t["id"]).strftime("%Y-%m")
+    r = client.post("/api/v2/statements/generate", headers=t["H"]["admin"], json={"period": period})
+    assert r.status_code == 409 and r.json()["detail"] == main.OWN_STOCK_OFF, r.text
