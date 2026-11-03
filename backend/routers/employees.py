@@ -330,13 +330,17 @@ def fix_emp_no_spelling(emp_id: int, user: User = Depends(get_current_user), db:
     if user.role not in _FULL_EMPLOYEE_ROLES:
         raise HTTPException(403, "只有人事可以改工号写法")
     from backend.models.audit_log import AuditLog
-    from backend.services.emp_no import normalize_emp_no
+    from backend.services.emp_no import normalize_emp_no, wms_roster_block
     emp = require_employee_access(db, emp_id, user, "employees.write")
     normalized = normalize_emp_no(emp.emp_no) or ""
     if not normalized or normalized == emp.emp_no:
         return {"ok": True, "emp_no": emp.emp_no, "changed": False}
     if db.scalar(select(Employee.id).where(Employee.emp_no == normalized, Employee.id != emp.id)) is not None:
         raise HTTPException(409, f"另一份档案已经是 {normalized}：这不是只改写法，请人工核对（可能要合并档案）")
+    # B2-I7 (until 2.3): the WMS keys a roster account without an HR login by the number — a new spelling orphans it
+    blocked = wms_roster_block(db, emp)
+    if blocked:
+        raise HTTPException(409, blocked)
     old = emp.emp_no
     emp.emp_no, emp.updated_at = normalized, datetime.utcnow()
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="employee.emp_no_spelling",

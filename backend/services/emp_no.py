@@ -118,6 +118,52 @@ def unnormalized_employee_numbers(db) -> list[dict]:
     return out
 
 
+def wms_roster_block(db, employee) -> Optional[str]:
+    """B2-I7, until plan 2.3 sends the employee id in the roster: why the spelling of this employee's number must not be
+    rewritten now (Chinese, for a 409), or None. The WMS keeps a roster account by warehouse + emp_no when the roster
+    entry has no HR user id (wms/ext/hrsync.apply_roster): a new spelling there creates a second worker account, switches
+    the old one off, and the tasks assigned to the old spelling are left without a worker. So: refused while the
+    employee is active, has no active HR login (the roster then carries no hr_user_id), the roster has been switched on
+    (now, or once before: its accounts stay when it is switched off), and today's roster of an active WMS instance lists
+    the person (services/sites.sites_on, or a planned / active placement on an active / paused package there — the rule of
+    the qualification snapshot)."""
+    from sqlalchemy import or_, select
+    from backend.models.domain import WorkAssignment, WorkPackage
+    from backend.models.user import User
+    from backend.models.wms_link import WmsInstance
+    from backend.services import wms_downlink as downlink
+    from backend.services.access import business_date
+    from backend.services.sites import sites_on
+    if employee is None or (employee.status or "") != "active":
+        return None
+    if employee.user_id and db.scalar(select(User.id).where(User.id == employee.user_id, User.is_active.is_(True))) is not None:
+        return None   # the roster carries hr_user_id: the WMS adopts the account by it
+    confirmation, _ = downlink._setting_json(db, downlink.ROSTER_CONFIRMATION_KEY)
+    if not downlink.roster_enabled(db) and not confirmation:
+        return None   # the roster was never sent: no roster accounts in any WMS
+    instances: dict[str, str] = {}
+    for code, name in db.execute(select(WmsInstance.warehouse_code, WmsInstance.name).where(WmsInstance.active.is_(True))).all():
+        if (code or "").strip():
+            instances.setdefault(code.strip().upper(), name)
+    if not instances:
+        return None
+    day = business_date()
+    codes = {c.strip().upper() for c in sites_on(db, employee, day) if c}
+    for code, in db.execute(select(WorkPackage.warehouse_code).join(WorkAssignment, WorkAssignment.work_package_id == WorkPackage.id)
+                            .where(WorkAssignment.employee_id == employee.id, WorkAssignment.status.in_(("planned", "active")),
+                                   WorkAssignment.effective_from <= day,
+                                   or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= day),
+                                   WorkPackage.status.in_(("active", "paused")))).all():
+        if code:
+            codes.add(code.strip().upper())
+    sites = sorted(codes & set(instances))
+    if not sites:
+        return None
+    return (f"这位员工在客户仓 WMS（{'、'.join(sites)}）有按人员名单建的账号，又没有关联的 HR 登录账号：WMS 按工号认这个账号，"
+            "现在改写法，WMS 会按新写法另建一个账号、停掉旧账号，派给旧账号的任务就没人接了。"
+            "请先给他开 HR 登录账号（名单会带上 HR 账号，WMS 按它接管原来的账号）再改；或者等 2.3 名单带上员工 ID 以后再改")
+
+
 def check_constraint_sql(dialect: str) -> list[str]:
     """The statements that add the CHECK (upper case, no whitespace). PostgreSQL: a real CHECK constraint; SQLite cannot
     add a constraint to an existing table, so two BEFORE triggers that refuse the row the same way."""
