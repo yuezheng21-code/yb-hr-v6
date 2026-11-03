@@ -30,6 +30,7 @@ input,select{font-size:18px;padding:13px}button{padding:13px 16px;font-size:16px
 <div class="top"><div><button class="back hide" id="back">‹</button><b id="ttl">PDA</b></div><div><span id="who" class="muted" style="color:#9a9ea5;font-size:12px"></span> <span id="langSlot"></span><button id="logout" class="sm hide">退出</button></div></div>
 <div class="pda" id="root"></div>
 <script src="/static/v2.js"></script>
+<script src="/static/awaitlabel.js"></script>
 <script src="/static/scan.js"></script>
 <script src="/static/icons.js"></script>
 <script src="/static/pda-returns.js"></script>
@@ -202,35 +203,68 @@ async function pickWave(id) {
   $('#short').onclick = async () => { const f = prompt(`${a.location} 实际找到 ${a.sku} 多少件？`, '0'); if (f === null) return; const r = await run(() => post(`/api/v2/waves/${w.id}/short-pick`, {allocation_id: a.id, location_code: a.location, found_qty: Number(f)}), x => `已登记缺货 ${x.short_qty}，补分配 ${x.reallocated_qty}`); if (r) pickWave(id); };
 }
 
+/* ── 补登面单: a 「待面单」 parcel (0.10, packed without the warehouse's label) gets its tracking number — and the label
+   file, if the warehouse sent one — before it can go on a truck (awaitlabel.js) ── */
+function awaitingItems(rows) {
+  return rows.length ? `<div class="tl-h">待面单 ${rows.length} 个包裹 · 面单到了点一下补登，补登后才能装车</div><div class="list">${rows.map(p =>
+    `<div class="it" data-al="${esc(p.id)}"><b>${esc(p.package_no)}</b> ${tPill('待面单', 'warn')}<div class="muted">${esc(p.order_ref || '')}${p.carrier ? ' · ' + esc(p.carrier) : ''} · ${esc(p.weight_g)} g</div></div>`).join('')}</div>` : '';
+}
+function bindAwaiting(rows, back) { $$('[data-al]').forEach(x => x.onclick = () => attachLabel(rows.find(p => p.id === x.dataset.al), back)); }
+function attachLabel(p, back) {
+  screen('补登面单', `<div class="step"><div class="hint">${esc(p.package_no)}<small>${esc(p.order_ref || '')}${p.carrier ? ' · ' + esc(p.carrier) : ''} · ${esc(W.AL.HELP)}</small></div></div>
+  <div class="step cur"><div class="hint">① 扫面单上的运单号</div><input id="atrk"></div>
+  <div class="step"><div class="hint">② 面单文件 <small>可选：仓库方发了 PDF / PNG / ZPL 就选上，没有就跳过</small></div><input id="afile" type="file" accept="${W.AL.ACCEPT}"></div>
+  <button class="primary big" id="ago">补登面单</button><button class="big" id="aback">返回</button>`);
+  onEnter('#atrk', () => $('#ago').click());
+  $('#ago').onclick = async () => { const file = $('#afile').files && $('#afile').files[0]; const r = await run(() => W.AL.submit(p.id, $('#atrk').value, file), '✓ 已补登面单，可以装车交接'); if (r) back(); else fail($('#atrk')); };
+  $('#aback').onclick = () => back();
+}
+const withRef = rows => rows.map(p => ({...p, order_ref: p.order_ref ? '订单 ' + p.order_ref : ''}));
+
 /* ── 打包复核 ── */
-function pack() {
-  screen('打包复核', `<div class="step cur"><div class="hint">扫订单号</div><input id="ord"></div>`);
+async function pack() {
+  screen('打包复核', `<div class="step cur"><div class="hint">扫订单号</div><input id="ord"></div><div id="aw"></div>`);
   onEnter('#ord', async (v, el) => { const o = await run(() => get('/api/v2/pack/order/' + encodeURIComponent(v))); if (!o) return fail(el); packOrder(o); });
+  const rows = withRef(await W.AL.list().catch(() => []));
+  const box = $('#aw');
+  if (!box) return;  // the operator already moved on
+  box.innerHTML = awaitingItems(rows);
+  bindAwaiting(rows, pack);
 }
 function packOrder(o) {
   const left = o.lines.reduce((s, l) => s + l.quantity - l.packed_qty, 0);
   const label = ['fba', 'wfs', 'temu'].includes(o.order_type);
+  const aw = W.AL.ofOrder(o).map(p => ({...p, order_ref: '订单 ' + o.external_ref}));
+  const again = () => run(() => get('/api/v2/pack/order/' + encodeURIComponent(o.external_ref))).then(x => (x ? packOrder(x) : pack()));
   screen('打包 ' + o.external_ref, `<div class="list">${o.lines.map(l => `<div class="it"><b>${esc(l.sku)}</b> ${l.packed_qty}/${l.quantity} ${l.packed_qty >= l.quantity ? '✓' : ''}</div>`).join('')}</div>
+  ${awaitingItems(aw)}
   ${left ? `<div class="step cur"><div class="hint">逐件扫商品 <small>还差 ${left} 件</small></div><input id="sku"></div>` : `
   <div class="step"><div class="hint">称重 g</div><input id="wt" type="number" inputmode="numeric"></div><div class="step"><div class="hint">扫面单 / 运单号 <small>还没有仓库方的面单就留空：包裹记成「待面单」，照样打包</small></div><input id="trk"></div>
   ${label ? '<div class="step"><div class="hint">扫箱标（FBA/WFS/TEMU 必填）</div><input id="lbl"></div>' : ''}<button class="primary big" id="go">生成包裹</button>`}<button class="big" id="re">重新打包</button>`);
   onEnter('#sku', async (v, el) => { const r = await run(() => post(`/api/v2/orders/${o.id}/pack-scan`, {event_id: uid(), sku: v})); if (!r) return fail(el); packOrder(r); });
   onEnter('#wt', () => $('#trk').focus()); onEnter('#trk', () => label ? $('#lbl').focus() : $('#go').click());
-  if ($('#go')) $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/orders/${o.id}/packages`, {tracking_no: $('#trk').value.trim(), weight_g: Number($('#wt').value || 0), box_label: label ? $('#lbl').value.trim() : '', last_package: true}), x => { const p = x.packages.filter(p => p.status !== 'voided').pop(); return p && p.awaiting_label ? '包裹完成：待面单（面单到了再贴，贴好才能交接）' : '包裹完成 ' + (p?.tracking_no || '') + '，放到交接区'; }); if (r) { const p = r.packages.filter(x => x.status !== 'voided').pop(); if (p && !p.awaiting_label && !$('#trk').value.trim()) await run(() => W.printLabels(`/api/v2/packages/${p.id}/label`, {name: p.tracking_no})); pack(); } else fail($('#wt')); };
+  bindAwaiting(aw, again);
+  // print only a stored label (a live label bought here); a 「待面单」 parcel has none until 「补登面单」
+  if ($('#go')) $('#go').onclick = async () => { const r = await run(() => post(`/api/v2/orders/${o.id}/packages`, {tracking_no: $('#trk').value.trim(), weight_g: Number($('#wt').value || 0), box_label: label ? $('#lbl').value.trim() : '', last_package: true}), x => { const p = x.packages.filter(p => p.status !== 'voided').pop(); return p && p.awaiting_label ? '包裹完成：待面单（面单到了点「补登面单」，补登后才能交接）' : '包裹完成 ' + (p?.tracking_no || '') + '，放到交接区'; }); if (r) { const p = r.packages.filter(x => x.status !== 'voided').pop(); if (p && p.has_label && !p.awaiting_label && !$('#trk').value.trim()) await run(() => W.printLabels(`/api/v2/packages/${p.id}/label`, {name: p.tracking_no})); pack(); } else fail($('#wt')); };
   $('#re').onclick = async () => { if (confirm('清空已扫商品，重新打包？') && await run(() => post(`/api/v2/orders/${o.id}/repack`), '已清空')) packOrder(await get('/api/v2/pack/order/' + encodeURIComponent(o.external_ref))); };
 }
 
 /* ── 装车交接 ── */
 async function load() {
-  const ms = await get('/api/v2/manifests?status=open');
+  const [ms, rows] = await Promise.all([get('/api/v2/manifests?status=open'), W.AL.list().catch(() => [])]);
+  const aw = withRef(rows);
   screen('装车交接', `<div class="list">${ms.map(m => `<div class="it" data-id="${m.id}"><b>${esc(m.carrier)}</b> ${esc(m.manifest_no)}<div class="muted">已扫 ${m.packages.length} · 待扫 ${m.not_yet_scanned.length}</div></div>`).join('')}</div>
-  <div class="step"><div class="hint">新建交接单：承运商</div><input id="car" placeholder="dhl / gls / dpd / ups"></div>`);
-  $$('.it').forEach(x => x.onclick = () => loadScan(x.dataset.id));
+  <div class="step"><div class="hint">新建交接单：承运商</div><input id="car" placeholder="dhl / gls / dpd / ups"></div>${awaitingItems(aw)}`);
+  $$('[data-id]').forEach(x => x.onclick = () => loadScan(x.dataset.id));
+  bindAwaiting(aw, load);
   onEnter('#car', async v => { const m = await run(() => post('/api/v2/manifests', {carrier: v})); if (m) loadScan(m.id); });
 }
 async function loadScan(id) {
-  const m = (await get('/api/v2/manifests?status=open')).find(x => x.id === id); if (!m) return load();
-  screen('装车 ' + m.carrier, `<div class="hint">已扫 ${m.packages.length} · 待扫 ${m.not_yet_scanned.length}</div><div class="step cur"><div class="hint">扫运单号</div><input id="trk"></div><button class="primary big" id="close">交接完成（确认发货）</button>`);
+  const [all, rows] = await Promise.all([get('/api/v2/manifests?status=open'), W.AL.list().catch(() => [])]);
+  const m = all.find(x => x.id === id); if (!m) return load();
+  const aw = withRef(rows.filter(p => p.carrier === m.carrier));
+  screen('装车 ' + m.carrier, `<div class="hint">已扫 ${m.packages.length} · 待扫 ${m.not_yet_scanned.length}</div><div class="step cur"><div class="hint">扫运单号</div><input id="trk"></div><button class="primary big" id="close">交接完成（确认发货）</button>${awaitingItems(aw)}`);
+  bindAwaiting(aw, () => loadScan(id));
   onEnter('#trk', async (v, el) => { const r = await run(() => post(`/api/v2/manifests/${id}/scan`, {tracking_no: v}), '✓ 已装车'); if (!r) return fail(el, null); loadScan(id); });
   $('#close').onclick = async () => { if (m.not_yet_scanned.length && !confirm(`还有 ${m.not_yet_scanned.length} 个包裹未扫，仍然关闭？未扫的订单不会发货`)) return; const r = await run(() => post(`/api/v2/manifests/${id}/close`), x => `已发货 ${x.shipped_orders.length} 单`); if (r) load(); };
 }

@@ -610,6 +610,10 @@ def queue_shipment_confirmation(db: Session, order: OMSOrder) -> None:
 
 
 def run_platform_tasks(db: Session, tenant_id: str, limit: int = 100) -> dict:
+    # 0.10: the seller shop channel is cut outside own stock — tasks queued before the switch are never pushed (they
+    # stay as they are; every caller, the retry included, ends here)
+    if not main.own_stock_enabled(db, tenant_id):
+        return {"done": 0, "failed": 0, "skipped": "own_stock_off"}
     done = failed = 0
     for task in db.scalars(select(PlatformTask).where(PlatformTask.tenant_id == tenant_id, PlatformTask.status == "pending",
                                                       PlatformTask.next_attempt_at <= utcnow()).limit(limit)).all():
@@ -798,6 +802,7 @@ def disable_connection(cid: str, user: User = Depends(require_roles("admin", "cl
 
 @router.post("/platform-tasks/{task_id}/retry")
 def retry_task(task_id: str, user: User = Depends(require_roles("admin", "client")), db: Session = Depends(db_session)):
+    main.require_own_stock(db, user.tenant_id)  # 0.10: no shop push outside own stock (like sync_now); the task is left as it is
     task = db.scalar(select(PlatformTask).where(PlatformTask.id == task_id, PlatformTask.tenant_id == user.tenant_id))
     if task is None:
         bad(404, "Task not found")

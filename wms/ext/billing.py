@@ -39,6 +39,19 @@ def list_fees(period: str = Query("", pattern=r"^(\d{4}-\d{2})?$"), client_code:
     return [{**as_dict(x), "label": FEE_CODES.get(x.fee_code, x.fee_code)} for x in rows]
 
 
+def unreconciled_fees_stmt(tenant_id: str):
+    """Seller fees not on a statement (posted, no statement): the mode switch report's 'unreconciled_fees' item."""
+    return select(FeeEntry).where(FeeEntry.tenant_id == tenant_id, FeeEntry.status == "posted", FeeEntry.statement_id.is_(None))
+
+
+@router.get("/fees/unreconciled")
+def list_unreconciled_fees(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    """0.10 / C§3.6: outside own stock the 费用 / 账单 page is hidden, but admins still void the seller fees left from
+    before the switch (with a reason) — the console's 「待作废的卖家费用」 lists them while there are any. Any mode."""
+    rows = db.scalars(unreconciled_fees_stmt(user.tenant_id).order_by(FeeEntry.occurred_on, FeeEntry.created_at).limit(5000)).all()
+    return [{**as_dict(x), "label": FEE_CODES.get(x.fee_code, x.fee_code)} for x in rows]
+
+
 class ManualFeeIn(BaseModel):
     client_code: str = Field(min_length=1, max_length=100)
     fee_code: str = Field(default="manual", max_length=40)

@@ -315,7 +315,7 @@ class BillingGateTests(Base08):
 
     def test_an_objection_blocks_and_a_corrected_accepted_proof_bills(self):
         first = self.record_proof()
-        SLA.decide_delivery_proof(first["id"], SLA.ProofDecisionIn(decision="object", on=date(2026, 11, 4), note="柜数不对"), self.fin, self.db)
+        SLA.decide_delivery_proof(first["id"], SLA.ProofDecisionIn(decision="object", on=date(2026, 11, 3), note="柜数不对"), self.fin, self.db)
         lines, warnings = self.draft(date(2026, 11, 20))
         self.assertEqual(lines, [])
         self.assertTrue(any("提了异议" in w for w in warnings), warnings)

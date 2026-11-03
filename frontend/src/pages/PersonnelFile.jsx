@@ -263,7 +263,9 @@ function Approvals({ approvals, token, user, onChange }) {
     {approvals.map(a => <tr key={a.id}><td>{a.approval_type}</td><td>{a.requested_by}</td><td>{a.requested_at?.slice(0, 16)}</td><td>{a.approval_type === 'salary' && <div>€{a.payload?.new_rate}/h · 申请生效 {a.payload?.effective_date}</div>}<div>{a.payload?.reason || a.payload?.notes || '—'}</div>
       {a.attachments?.map(file => <button key={file.id} className="mz-link" style={{ color: 'var(--ac2)', marginTop: 4 }}
         onClick={() => openFile(`${P}/approvals/${a.id}/attachments/${file.id}/file`, token).catch(e => showToast(e.message, 'err'))}>📎 {file.title}</button>)}</td>
-      <td>{canApprove(user, a.approval_type) && <><button className="mz-btn mz-btn-s" onClick={() => decide(a, 'approved')}>批准</button><button className="mz-btn mz-btn-d mz-btn-s" onClick={() => decide(a, 'rejected')}>驳回</button></>}</td></tr>)}
+      {/* people-6: the server says whether this account may decide (managers: ordinary leave only; never one's own request) */}
+      <td>{a.can_decide ? <><button className="mz-btn mz-btn-s" onClick={() => decide(a, 'approved')}>批准</button><button className="mz-btn mz-btn-d mz-btn-s" onClick={() => decide(a, 'rejected')}>驳回</button></>
+        : <span className="tm" style={{ fontSize: 11 }}>{a.requested_by === (user?.display_name || user?.username) ? '本人提交，由他人审批' : 'HR 审批'}</span>}</td></tr>)}
   </tbody></table></div>;
 }
 

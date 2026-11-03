@@ -1,7 +1,9 @@
 """政策变更联动：最低工资（或已配置的集体合同工资底线）上调时，提前算出影响并准备好所有后续动作。
 
-数据来源：minimum_wage_rules（按生效日期；DE_GENERAL 总是适用，其他范围如 GVP_EG1 在系统设置
-minimum_wage_scopes 里启用，取最高的那条）。新政策只需要在「最低工资规则」里登记一条，其余全部自动跟随。
+数据来源：minimum_wage_rules（按生效日期；DE_GENERAL 总是适用，其他「所有人」范围在系统设置 minimum_wage_scopes
+里启用，取最高的那条；「仅派遣」的规则只给 Rental 579 的派遣员工、受雇期间每天适用：派遣工资下限 DE_AUEG_LPUG 每个
+派遣员工都适用，GVP 工资等级 GVP_<等级> 只适用于本人等级相同的人，见 labor_law.minimum_wage_floor）。
+新政策只需要在「最低工资规则」里登记一条，其余全部自动跟随。
 
 影响（impact）：
   · 按小时计薪的员工：时薪或合同时薪低于新底线 → 需要调薪（走现有调薪审批：两人审批，生效日自动执行，
@@ -52,15 +54,36 @@ def _relevant(scopes):
 
 
 def aueg_floor(db: Session, on: date) -> float:
-    """Floor for an agency worker on an AÜG assignment: the general floor or a higher AÜG-only (GVP) rule."""
+    """The highest floor any agency worker of Rental 579 can have that day: the general floor or a higher AÜG-only rule
+    (the Lohnuntergrenze, or the highest GVP grade). Only for spotting a rise and for the cost check of AÜG sites — the
+    floor of one person is labor_law.minimum_wage_floor (Lohnuntergrenze for all, a GVP grade only for that grade)."""
     rates = db.scalars(select(MinimumWageRule.hourly_rate).where(
         MinimumWageRule.applies_to == "aueg", MinimumWageRule.effective_from <= on,
         or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= on))).all()
     return max([minimum_wage_floor(db, on), *rates])
 
 
+def _aueg_rises(db: Session, d: date) -> list[tuple[str, float, float]]:
+    """(scope, rate the day before, new rate) of every AÜG-only rule starting on d that raises its own scope (a new scope:
+    against the general floor of the day before). Per scope, because since people-7 each scope has its own people: the
+    Lohnuntergrenze rising under an unchanged higher GVP grade still affects everyone below it."""
+    prev = d - timedelta(days=1)
+    out = []
+    for r in db.scalars(select(MinimumWageRule).where(MinimumWageRule.applies_to == "aueg",
+                                                      MinimumWageRule.effective_from == d)).all():
+        before = db.scalar(select(MinimumWageRule.hourly_rate).where(
+            MinimumWageRule.applies_to == "aueg", MinimumWageRule.scope == r.scope, MinimumWageRule.effective_from <= prev,
+            or_(MinimumWageRule.effective_until.is_(None), MinimumWageRule.effective_until >= prev))
+            .order_by(MinimumWageRule.effective_from.desc()).limit(1))
+        before = float(before) if before is not None else minimum_wage_floor(db, prev)
+        if float(r.hourly_rate) > before + 0.001:
+            out.append((r.scope, before, float(r.hourly_rate)))
+    return out
+
+
 def upcoming_changes(db: Session, today: date, horizon_days: int = 400) -> list[dict]:
-    """Dates within the horizon on which the statutory floor (everyone) or the AÜG tariff floor (agency workers) rises."""
+    """Dates within the horizon on which the statutory floor (everyone) or an AÜG-only floor (Rental 579's agency workers:
+    the Lohnuntergrenze, a GVP grade) rises."""
     scopes = minimum_wage_scopes()
     dates = set(db.scalars(select(MinimumWageRule.effective_from).where(
         _relevant(scopes), MinimumWageRule.effective_from > today,
@@ -69,11 +92,17 @@ def upcoming_changes(db: Session, today: date, horizon_days: int = 400) -> list[
     for d in sorted(dates):
         prev = d - timedelta(days=1)
         new, old = minimum_wage_floor(db, d), minimum_wage_floor(db, prev)
-        a_new, a_old = aueg_floor(db, d), aueg_floor(db, prev)
-        if new > old + 0.001 or a_new > a_old + 0.001:
+        rises = _aueg_rises(db, d)
+        if rises:   # the highest rising one is named (subject, page); every rising scope is listed
+            _, a_old, a_new = max(rises, key=lambda x: x[2])
+        else:
+            a_new, a_old = aueg_floor(db, d), aueg_floor(db, prev)
+        aueg_change = bool(rises) or a_new > a_old + 0.001
+        if new > old + 0.001 or aueg_change:
             rules = db.scalars(select(MinimumWageRule).where(_relevant(scopes), MinimumWageRule.effective_from == d)).all()
             out.append({"effective_from": d, "old_floor": old, "new_floor": new, "aueg_old_floor": a_old, "aueg_new_floor": a_new,
-                        "general_change": new > old + 0.001, "aueg_change": a_new > a_old + 0.001, "days_left": (d - today).days,
+                        "aueg_rises": [{"scope": sc, "old": o, "new": n} for sc, o, n in rises],
+                        "general_change": new > old + 0.001, "aueg_change": aueg_change, "days_left": (d - today).days,
                         "scopes": [f"{r.scope}{' (nur AÜ)' if r.applies_to == 'aueg' else ''}" for r in rules],
                         "source_url": next((r.source_url for r in rules if r.source_url), None),
                         "old_minijob_limit": minijob_limit(old), "new_minijob_limit": minijob_limit(new)})
@@ -116,7 +145,7 @@ def impact(db: Session, effective: date) -> dict:
     hourly, salaried, minijob, piece = [], [], [], []
     for e in employees:
         c = _contract(db, e.id)
-        floor = minimum_wage_floor(db, effective, e.id)  # GVP grade only for agency workers on an AÜG assignment
+        floor = minimum_wage_floor(db, effective, e.id)  # Rental 579: Lohnuntergrenze every day, GVP only the own grade
         basis = "GVP/Tarif (AÜ)" if floor > new + 0.001 else "MiLoG"
         base = {"employee_id": e.id, "name": e.name, "emp_no": e.emp_no, "contract_no": c.contract_no if c else None, "basis": basis}
         if (e.pay_type or "hourly") == "salary" and e.monthly_salary:
@@ -246,7 +275,7 @@ def remind_due(db: Session) -> int:
         if milestone is None:
             continue
         what = (f"最低工资 {_de(ch['new_floor'])} €" if ch["general_change"] else "") + \
-               (("、" if ch["general_change"] else "") + f"派遣（GVP）{_de(ch['aueg_new_floor'])} €" if ch["aueg_change"] else "")
+               (("、" if ch["general_change"] else "") + f"派遣工资底线 {_de(ch['aueg_new_floor'])} €" if ch["aueg_change"] else "")
         subject = f"工资底线 {ch['effective_from']:%d.%m.%Y} 起 {what}：还剩 {milestone} 天内"
         if db.scalar(select(SystemMessage.id).where(SystemMessage.subject == subject[:200])):
             continue
@@ -254,9 +283,13 @@ def remind_due(db: Session) -> int:
         o = data["open"]
         if not any(o.values()):
             continue
+        rises = "、".join(f"{r['scope']} {_de(r['old'])} → {_de(r['new'])} €/小时" for r in ch.get("aueg_rises") or []) or (
+            f"{_de(ch['aueg_old_floor'])} → {_de(ch['aueg_new_floor'])} €/小时" if ch["aueg_change"] else "")
         body = (f"{ch['effective_from']:%d.%m.%Y} 起：法定最低工资 {_de(ch['old_floor'])} → {_de(ch['new_floor'])} €/小时"
-                f"（Minijob 上限 {ch['old_minijob_limit']} → {ch['new_minijob_limit']} €）；派遣员工（AÜG 派工期间）工资底线 "
-                f"{_de(ch['aueg_old_floor'])} → {_de(ch['aueg_new_floor'])} €/小时。承揽 / 服务合同的员工只适用法定最低工资。还没处理的：\n"
+                f"（Minijob 上限 {ch['old_minijob_limit']} → {ch['new_minijob_limit']} €）；Rental 579 的派遣员工工资底线："
+                f"{rises or '不变'}（受雇期间每天适用，不论当天在 AÜG、承揽还是服务"
+                f"工作包，也包括没有派工的日子；派遣工资下限每个派遣员工都适用，GVP 工资等级只适用于本人的等级）。"
+                f"其他公司（Yuan Bo / CDW）的员工只适用法定最低工资。还没处理的：\n"
                 f"· 需要调薪审批：{o['approvals']} 人\n· 需要书面通知 / 补充协议：{o['documents']} 份\n"
                 f"· Minijob 会超过上限：{o['minijob']} 人\n· 客户价格利润率低于目标：{o['prices']} 个仓库\n"
                 f"· 系统设置：{o['settings']} 项\n请到「人事 › 政策变更」一键准备。")

@@ -121,10 +121,14 @@ def _resolve_clock_warehouse(
     longitude: float,
     requested_code: Optional[str] = None,
     work_date: Optional[date] = None,
+    shift_date: Optional[date] = None,
 ) -> tuple[Warehouse, float]:
+    """shift_date: for a clock-out, the work day of the clock-in it closes — its placements count too (people-3)."""
     assigned_codes = _assigned_warehouse_codes(employee)
     assignments = _active_assignments(db, employee, work_date or business_date())
     assignment_codes = {row.warehouse_code.upper() for row in assignments}
+    if shift_date is not None and shift_date != (work_date or business_date()):
+        assignment_codes |= {row.warehouse_code.upper() for row in _active_assignments(db, employee, shift_date)}
     allowed_codes = assigned_codes | assignment_codes
     if requested_code:
         requested_code = requested_code.strip().upper()
@@ -223,7 +227,14 @@ def today_clocks(
         .order_by(ClockEvent.id)
     ).all()
     open_night = _open_previous_day_in(db, employee.id, now) if not events else None
-    return [_event_dict(event) for event in ([open_night] if open_night else []) + list(events)]
+    rows = [_event_dict(event) for event in ([open_night] if open_night else []) + list(events)]
+    hours = _hours_open(open_night, now) if open_night is not None else None
+    if hours is not None and hours > OPEN_SHIFT_CHOICE_HOURS:
+        # 0.13 / people-4: open longer than 10 h — the phone shows both buttons 「昨天的班下班 / 今天上班」 (no automatic
+        # clock-out); 「今天上班」 is a plain 上班 (clock_punch takes it as today's clock-in + a correction task)
+        need = OpenShiftChoiceNeeded(open_night, hours).detail()
+        rows[0].update(open_shift_choice=True, hours_open=round(hours, 1), choices=need["choices"], message=need["message"])
+    return rows
 
 
 @router.post("")
@@ -232,19 +243,69 @@ def clock_punch(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Record an in/out event after validating account linkage, position, and sequence."""
+    """Record an in/out event after validating account linkage, position, and sequence.
+    0.13 / people-4: a 上班 while the last clock-in before today has been open more than OPEN_SHIFT_CHOICE_HOURS is
+    「今天上班」 — today's clock-in, the open one left behind with a 「漏打下班卡」 correction task (as on the tablet)."""
+    return gps_punch(db, user, body, datetime.now(OPERATIONAL_TIMEZONE))
+
+
+def gps_punch(db: Session, user: User, body: ClockPunchIn, now: datetime) -> dict:
     if body.clock_type not in {"in", "out"}:
         raise HTTPException(400, "打卡类型必须为 in 或 out")
     latitude, longitude, accuracy_m = _validate_location(body)
     employee = _resolve_employee(user, db, lock=True)
-    now = datetime.now(OPERATIONAL_TIMEZONE)
     if employee.leave_date and employee.leave_date < now.date() and body.clock_type == "in":
         raise HTTPException(403, "劳动关系已结束，不能再打卡上班")
+    stale = _open_shift_left_behind(db, employee, now) if body.clock_type == "in" else None
     assignments = _active_assignments(db, employee, now.date())
     requested_code = body.warehouse_code.strip().upper() if body.warehouse_code else None
-    warehouse, distance_m = _resolve_clock_warehouse(db, employee, latitude, longitude, requested_code, now.date())
-    return _punch(db, employee, body.clock_type, warehouse, assignments, now,
-                  latitude=latitude, longitude=longitude, accuracy_m=accuracy_m, distance_m=distance_m, method="gps")
+    closing = _clock_in_to_close(db, employee.id, now) if body.clock_type == "out" else None
+    warehouse, distance_m = _resolve_clock_warehouse(db, employee, latitude, longitude, requested_code, now.date(),
+                                                     shift_date=closing.work_date if closing is not None else None)
+    result = _punch(db, employee, body.clock_type, warehouse, assignments, now, latitude=latitude, longitude=longitude,
+                    accuracy_m=accuracy_m, distance_m=distance_m, method="gps", new_shift=stale is not None)
+    if stale is not None:
+        _missing_clock_out_task(db, employee, stale, now, "手机定位打卡")
+        db.commit()
+        result["missing_clock_out"] = _open_shift_dict(stale, _hours_open(stale, now) or 0)
+    return result
+
+
+def _clock_in_to_close(db: Session, employee_id: int, now: datetime) -> Optional[ClockEvent]:
+    """The clock-in a clock-out now would close (the rule of _punch): today's last event when it is a clock-in, else
+    yesterday's open clock-in of a night shift (at most NIGHT_SHIFT_MAX_HOURS old)."""
+    last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee_id, ClockEvent.work_date == now.date())
+                     .order_by(ClockEvent.id.desc()))
+    if last is not None:
+        return last if last.clock_type == "in" else None
+    return _open_previous_day_in(db, employee_id, now)
+
+
+def _clock_site_codes(db: Session, employee: Employee, now: datetime, clock_type: str,
+                      assignments: Optional[list] = None) -> set[str]:
+    """Where this person may clock now: home warehouses + the placements valid today. A clock-out also where the
+    clock-in it closes was allowed — the placements of that clock-in's work day (people-3: a night shift whose placement
+    ends on its start day is clocked out the next morning). That the clock-out warehouse is the clock-in's warehouse
+    stays a check of _punch."""
+    if assignments is None:
+        assignments = _active_assignments(db, employee, now.date())
+    codes = _assigned_warehouse_codes(employee) | {a.warehouse_code.upper() for a in assignments}
+    if clock_type == "out":
+        closing = _clock_in_to_close(db, employee.id, now)
+        if closing is not None and closing.work_date != now.date():
+            codes |= {a.warehouse_code.upper() for a in _active_assignments(db, employee, closing.work_date)}
+    return codes
+
+
+def _open_shift_left_behind(db: Session, employee: Employee, now: datetime) -> Optional[ClockEvent]:
+    """people-4 — 0.13 for the entries where 上班 / 下班 is picked by hand (GPS button, team-leader roll call): a 上班 while
+    the last clock-in before today has been open more than OPEN_SHIFT_CHOICE_HOURS is 「今天上班」; returns that open
+    clock-in (it gets a 「漏打下班卡」 task). Open ≤ 10 h: None — a night shift is closed with 下班 first, as before."""
+    open_shift = _open_shift_before_today(db, employee.id, now)
+    if open_shift is None:
+        return None
+    event, hours = open_shift
+    return event if hours > OPEN_SHIFT_CHOICE_HOURS else None
 
 
 def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehouse, assignments: list, now: datetime, *,
@@ -468,7 +529,8 @@ def _missing_clock_out_task(db: Session, employee: Employee, stale: ClockEvent, 
     from backend.models.work_job import LiveIssue
     from backend.services.live_issues import site_leads
     marker = f"#{stale.id}"
-    subject = f"[更正任务] 漏打下班卡：{employee.name} {stale.work_date:%m-%d} {str(stale.clock_time)[:5]} 上班 {marker}"[:200]
+    head = f"{MISSING_CLOCK_OUT_TASK}：{employee.name} {stale.work_date:%m-%d} {str(stale.clock_time)[:5]} 上班 "
+    subject = head[:200 - len(marker)] + marker   # the marker always stays (escalate_missing_clock_out_tasks reads it)
     if db.scalar(select(SystemMessage.id).where(SystemMessage.subject == subject).limit(1)):
         return
     body = (f"{employee.name}（{employee.emp_no}）{stale.work_date:%Y-%m-%d} {str(stale.clock_time)[:5]} 在 {stale.warehouse_code or '—'} "
@@ -485,6 +547,85 @@ def _missing_clock_out_task(db: Session, employee: Employee, stale: ClockEvent, 
     db.add(AuditLog(username="system", user_display=by, action="clock_missing_clock_out_task", target_table="clock_events",
                     target_id=str(stale.id), detail=f"{employee.emp_no} {employee.name}：{stale.work_date} {stale.clock_time} 上班未下班，"
                                                      f"{now:%Y-%m-%d %H:%M} 记今天上班"))
+
+
+# ── escalation of the 「漏打下班卡」 task (people-5; until plan 1.2's ClockCorrection replaces the message) ─────────────
+# A shift without clock-out produces no timesheet until someone corrects it (services/clock_drafts), so it is not paid.
+# A task the site leads leave alone for MISSING_CLOCK_OUT_ESCALATE_HOURS goes to HR, once per open clock-in. The task
+# counts as answered as soon as the shift has a clock-out (after the clock-in, same work day) or the day has a timesheet
+# that is not rejected (hours entered by hand). Payroll sees the same shifts in its pre-close list (services/open_shifts).
+MISSING_CLOCK_OUT_TASK = "[更正任务] 漏打下班卡"
+MISSING_CLOCK_OUT_ESCALATION = "[升级 HR] 漏打下班卡"
+MISSING_CLOCK_OUT_ESCALATE_HOURS = 48
+MISSING_CLOCK_OUT_LOOKBACK_DAYS = 62   # tasks older than this are left to the payroll pre-close list
+
+
+def _marker_id(subject: Optional[str]) -> Optional[int]:
+    import re
+    m = re.search(r"#(\d+)$", subject or "")
+    return int(m.group(1)) if m else None
+
+
+def missing_clock_out_still_open(db: Session, stale: ClockEvent) -> bool:
+    """Is this clock-in still without clock-out and without hours entered for its day?"""
+    from backend.models.timesheet import Timesheet
+    following = db.scalar(select(ClockEvent).where(
+        ClockEvent.employee_id == stale.employee_id, ClockEvent.work_date == stale.work_date, ClockEvent.id > stale.id)
+        .order_by(ClockEvent.id).limit(1))
+    if following is not None and following.clock_type == "out":
+        return False
+    return db.scalar(select(Timesheet.id).where(
+        Timesheet.employee_id == stale.employee_id, Timesheet.work_date == stale.work_date,
+        Timesheet.approval_status != "rejected").limit(1)) is None
+
+
+def escalate_missing_clock_out_tasks(db: Session, now: Optional[datetime] = None) -> int:
+    """Hourly job (services/terminations._run_due_jobs): every 「漏打下班卡」 task older than 48 h whose shift is still
+    open goes to HR as an urgent task, once (the escalation subject carries the same #<clock_event_id>). Returns the
+    number of escalations."""
+    from sqlalchemy import func
+    from backend.models.audit_log import AuditLog
+    from backend.models.message import SystemMessage
+
+    now_utc = (now.astimezone(timezone.utc).replace(tzinfo=None) if now is not None else datetime.utcnow())
+    due = db.execute(select(SystemMessage.subject, func.min(SystemMessage.created_at)).where(
+        SystemMessage.msg_type == "task", SystemMessage.subject.like(MISSING_CLOCK_OUT_TASK + "%"),
+        SystemMessage.created_at <= now_utc - timedelta(hours=MISSING_CLOCK_OUT_ESCALATE_HOURS),
+        SystemMessage.created_at >= now_utc - timedelta(days=MISSING_CLOCK_OUT_LOOKBACK_DAYS),
+    ).group_by(SystemMessage.subject)).all()
+    if not due:
+        return 0
+    escalated = {_marker_id(s) for s in db.scalars(select(SystemMessage.subject).where(
+        SystemMessage.subject.like(MISSING_CLOCK_OUT_ESCALATION + "%"))).all()}
+    sent = 0
+    for subject, first_sent in due:
+        event_id = _marker_id(subject)
+        if event_id is None or event_id in escalated:
+            continue
+        stale = db.get(ClockEvent, event_id)
+        if stale is None or stale.clock_type != "in" or not missing_clock_out_still_open(db, stale):
+            continue
+        employee = db.get(Employee, stale.employee_id)
+        name, emp_no = (employee.name, employee.emp_no) if employee is not None else (stale.emp_name, "—")
+        marker = f"#{stale.id}"
+        head = (f"{MISSING_CLOCK_OUT_ESCALATION}（{MISSING_CLOCK_OUT_ESCALATE_HOURS} 小时未更正）：{name} "
+                f"{stale.work_date:%m-%d} {str(stale.clock_time)[:5]} 上班 ")
+        body = (f"{name}（{emp_no}）{stale.work_date:%Y-%m-%d} {str(stale.clock_time)[:5]} 在 {stale.warehouse_code or '—'} "
+                f"上班后没有下班打卡。现场负责人 {first_sent:%m-%d %H:%M}（UTC）收到「漏打下班卡」更正任务，"
+                f"{MISSING_CLOCK_OUT_ESCALATE_HOURS} 小时后这一班仍然没有下班时间、也没有补录工时。"
+                f"没有更正之前，这一班不会生成工时，也不会发工资（最低工资要按时支付）。"
+                f"请 HR 跟进：和本人、现场负责人核对实际下班时间，在「工时」里补录或更正（填原因；本人可以提异议）。")
+        db.add(SystemMessage(sender="system", sender_display="打卡", recipient_role="hr",
+                             subject=head[:200 - len(marker)] + marker, body=body, msg_type="task", priority="urgent"))
+        db.add(AuditLog(username="system", user_display="系统任务", action="clock_missing_clock_out_escalated",
+                        target_table="clock_events", target_id=str(stale.id),
+                        detail=f"{emp_no} {name}：{stale.work_date} {stale.clock_time} 上班未下班，更正任务 "
+                               f"{MISSING_CLOCK_OUT_ESCALATE_HOURS} 小时未处理，已转 HR"))
+        escalated.add(event_id)
+        sent += 1
+    if sent:
+        db.commit()
+    return sent
 
 
 # ── supplier staff clocking (实施总计划 0.17 (a), K25, A:0.7) ───────────────────────────────────────────────────────────
@@ -561,8 +702,7 @@ def qr_punch(body: QrPunchIn, user: User = Depends(get_current_user), db: Sessio
     if warehouse is None:
         raise HTTPException(409, "该仓库已停用")
     assignments = _active_assignments(db, employee, now.date())
-    allowed = _assigned_warehouse_codes(employee) | {a.warehouse_code.upper() for a in assignments}
-    if warehouse.code.upper() not in allowed:
+    if warehouse.code.upper() not in _clock_site_codes(db, employee, now, clock_type, assignments):
         raise HTTPException(403, f"你没有被分配到 {warehouse.code}，不能在这里打卡")
     latitude = longitude = accuracy_m = distance_m = None
     method = "qr"
@@ -683,14 +823,23 @@ def roll_call(body: RollCallIn, user: User = Depends(get_current_user), db: Sess
             failed.append({"employee_id": employee_id, "error": "员工不存在或已停用"})
             continue
         assignments = _active_assignments(db, employee, when.date())
-        allowed = _assigned_warehouse_codes(employee) | {a.warehouse_code.upper() for a in assignments}
-        if code not in allowed:
+        if code not in _clock_site_codes(db, employee, when, body.clock_type, assignments):
             failed.append({"employee_id": employee_id, "name": employee.name, "error": f"未分配到 {code}"})
             continue
+        if employee.leave_date and employee.leave_date < when.date() and body.clock_type == "in":
+            failed.append({"employee_id": employee_id, "name": employee.name, "error": "劳动关系已结束，不能再打卡上班"})
+            continue
+        # people-4: 上班 while a clock-in of an earlier day is open > 10 h → today's clock-in + correction task
+        stale = _open_shift_left_behind(db, employee, when) if body.clock_type == "in" else None
         try:
             event = _punch(db, employee, body.clock_type, warehouse, assignments, when, latitude=None, longitude=None,
-                           accuracy_m=None, distance_m=None, method="leader", recorded_by=actor)
-            done.append({"employee_id": employee_id, "name": employee.name, "clock_time": event["clock_time"]})
+                           accuracy_m=None, distance_m=None, method="leader", recorded_by=actor, new_shift=stale is not None)
+            item = {"employee_id": employee_id, "name": employee.name, "clock_time": event["clock_time"]}
+            if stale is not None:
+                _missing_clock_out_task(db, employee, stale, when, f"组长代打卡 · {actor}")
+                db.commit()
+                item["missing_clock_out"] = _open_shift_dict(stale, _hours_open(stale, when) or 0)
+            done.append(item)
         except HTTPException as exc:
             db.rollback()
             failed.append({"employee_id": employee_id, "name": employee.name, "error": exc.detail})
@@ -766,8 +915,8 @@ def kiosk_punch(db: Session, user: User, body: KioskBadgeIn, now: datetime) -> d
     require_team_member(db, user, [employee.id])
     employee = db.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
     assignments = _active_assignments(db, employee, now.date())
-    allowed = _assigned_warehouse_codes(employee) | {a.warehouse_code.upper() for a in assignments}
-    if code not in allowed:
+    # people-3: the clock-out of an open shift is also allowed where its clock-in was (placements of its work day)
+    if code not in _clock_site_codes(db, employee, now, "out", assignments):
         raise HTTPException(403, f"{employee.name} 没有被分配到 {code}")
     try:
         clock_type, stale = _auto_clock_type(db, employee, now, body.choice)
@@ -777,6 +926,8 @@ def kiosk_punch(db: Session, user: User, body: KioskBadgeIn, now: datetime) -> d
                 **{k: v for k, v in need.detail().items() if k != "code"}}
     if employee.leave_date and employee.leave_date < now.date() and clock_type == "in":
         raise HTTPException(403, "劳动关系已结束，不能再打卡上班")
+    if clock_type == "in" and code not in _clock_site_codes(db, employee, now, "in", assignments):
+        raise HTTPException(403, f"{employee.name} 没有被分配到 {code}")
     by = f"现场平板 · {user.display_name or user.username}"
     event = _punch(db, employee, clock_type, warehouse, assignments, now, latitude=None, longitude=None,
                    accuracy_m=None, distance_m=None, method="kiosk", recorded_by=by, new_shift=stale is not None)

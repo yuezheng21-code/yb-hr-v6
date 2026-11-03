@@ -567,7 +567,7 @@ class ProvisionIn(BaseModel):
     def _mode(cls, value: Optional[str]) -> Optional[str]:
         value = (value or "").strip().lower() or None
         if value is not None and value not in PROVISION_MODES:
-            raise ValueError("开通 WMS 的模式只能是 labour（只记作业）、hub（作业中枢）或 stock（自营库存）")
+            raise ValueError("开通 WMS 的模式只能是 labour（只记作业）、hub（作业中枢）或 stock「自营仓（暂不开放）」")
         return value
 
 
@@ -616,7 +616,7 @@ def provision(db: Session, request: Optional[Request], user: User, wh: Warehouse
         raise HTTPException(422, "仓库已停用，不能开通 WMS")
     mode = body.wms_mode or (wh.wms_mode or "none")
     if mode not in PROVISION_MODES:
-        raise HTTPException(422, "这个仓库的 WMS 模式是「不用 WMS」：先选一个模式（只记作业 / 作业中枢 / 自营库存）再开通")
+        raise HTTPException(422, "这个仓库的 WMS 模式是「不用 WMS」：先选一个模式（只记作业 / 作业中枢；自营仓暂不开放）再开通")
     current = _active_instances(db, code)
     managed = [i for i in current if i.deployment_id is not None]
     manual = [i for i in current if i.deployment_id is None]

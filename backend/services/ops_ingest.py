@@ -482,8 +482,14 @@ class Matcher:
         self._returns_types = [t for t in self.op_types if t.id in new]
         self._wms_sources: dict[int, bool] = {}
 
-    def employee(self, emp_no: Optional[str], operator: Optional[str]) -> Optional[Employee]:
-        key = (emp_no, operator)
+    def employee(self, emp_no: Optional[str], operator: Optional[str], work_date: Optional[date] = None) -> Optional[Employee]:
+        """work_date: the day of the event (default today, Europe/Berlin). An operator alias stands for its person only up
+        to its valid_until (set to the last day when the employment ends, 实施总计划 0.5 / 0.12): for a later event the
+        alias is not used, and the name / emp_no fallbacks do not hand the event to that same leaver either — the
+        record stays 「员工未识别」 for a person to resolve."""
+        from backend.services.access import business_date
+        day = work_date or business_date()
+        key = (emp_no, operator, day)
         if key in self._emp_cache:
             return self._emp_cache[key]
         db, emp = self.db, None
@@ -495,15 +501,19 @@ class Matcher:
         if emp_no:
             emp = db.scalar(select(Employee).where(Employee.emp_no == emp_no))
         if emp is None and operator:
-            alias = db.scalar(select(OperatorAlias).where(
+            aliases = db.scalars(select(OperatorAlias).where(
                 OperatorAlias.alias == operator, OperatorAlias.system.in_([self.system, "*"])
-            ).order_by(OperatorAlias.system.desc()))
+            ).order_by(OperatorAlias.system.desc(), OperatorAlias.id)).all()
+            ended = {a.employee_id for a in aliases if a.valid_until is not None and a.valid_until < day}
+            alias = next((a for a in aliases if a.valid_until is None or a.valid_until >= day), None)
             if alias:
                 emp = db.get(Employee, alias.employee_id)
             if emp is None:
                 emp = db.scalar(select(Employee).where(Employee.emp_no == operator))
             if emp is None:
                 emp = db.scalar(select(Employee).where(func.lower(Employee.name) == operator.lower()))
+            if emp is not None and alias is None and emp.id in ended:
+                emp = None
         self._emp_cache[key] = emp
         return emp
 
@@ -618,7 +628,7 @@ def apply_match(log: OperationLog, matcher: Matcher) -> None:
     """(Re)resolve employee and operation type; set status/match_issue accordingly."""
     issues = []
     if log.employee_id is None:
-        emp = matcher.employee(log.emp_no, log.operator_ref)
+        emp = matcher.employee(log.emp_no, log.operator_ref, log.work_date)
         if emp:
             log.employee_id, log.emp_no, log.emp_name, log.supplier_id = emp.id, emp.emp_no, emp.name, emp.supplier_id
         else:

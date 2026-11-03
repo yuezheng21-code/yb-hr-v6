@@ -254,7 +254,8 @@ def _apply(db: Session, slug: str, body: TenantIn, base: str) -> dict:
             from ext.common import raise_exception
             raise_exception(db, tenant.id, "mode_switch_open_items",
                             f"模式从 {old_mode} 切到 {body.wms_mode}：还有待决定的事项（单据按建单时的行为走完）— "
-                            + "；".join(f"{v['label']} {v['count']}：{v['decision']}" for v in open_items),
+                            + "；".join(f"{v['label']} {v['count']}：{v['decision']}" + modeswitch.fee_ids_note(v)
+                                       for v in open_items),
                             dedupe_key=f"mode-switch:{old_mode}:{body.wms_mode}:{utcnow():%Y%m%d}", severity="critical")
     tenant.name, tenant.wms_mode, tenant.active = body.name, body.wms_mode, body.active
     # exactly what pasting the 对接码 stores (main.hr_link_connect)

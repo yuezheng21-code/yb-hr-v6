@@ -4,8 +4,10 @@
 · 从甲方指定签认人收到的第二天起数 N 个 Werktage（周一到周六，不含现场所在州的法定节假日），N = 合同字段
   deemed_acceptance_werktage（默认 5），登记时抄到交付证明上；第 N 天结束时没有异议，第二天起视为认可。
   州节假日按系统设置的州（labor_law.public_holidays）；按现场的州在 4.1 做。
-· 甲方明确认可 → 当天起可开票；登记了异议 → 不开票，直到发出更正后的交付证明（新的一条）。
-· 只影响开票，永远不影响工资（Y7）。
+· 甲方明确认可 → 认可日当天起可开票（认可日期不能是将来）；登记了异议 → 不开票，直到发出更正后的交付证明（新的一条）。
+· 哪条证明说了算：同一范围（工作包 / 仓库 / 整份合同）以最新一条为准；有更窄范围的证明时按最窄的；更宽范围的新证明
+  不能盖过更窄范围的异议，更宽范围的异议比说了算的那条新时也停住（开票永远不越过异议）。
+· 只影响开票和 B2B 口径（供应商对账 / 结算、项目收入和供应商成本，ClientAcceptance），永远不影响工资（Y7）。
 """
 from __future__ import annotations
 
@@ -59,7 +61,8 @@ def contract_werktage(contract) -> int:
 
 def proof_state(proof, as_of: date) -> dict:
     """{state, deemed_on, billable, text}: accepted (explicitly) / deemed (no objection in time) / waiting / objected /
-    withdrawn."""
+    withdrawn. An acceptance counts from its date on (money-9): on a day before ``accepted_on`` the proof is judged as
+    if it were still only sent (deemed or waiting)."""
     received = proof.received_on or proof.sent_on
     deemed_on = deemed_acceptance_date(received, proof.deemed_werktage)
     if proof.status == "withdrawn":
@@ -67,7 +70,7 @@ def proof_state(proof, as_of: date) -> dict:
     if proof.status == "objected":
         return {"state": "objected", "deemed_on": deemed_on, "billable": False,
                 "text": f"甲方 {proof.objected_on or '—'} 提了异议：先处理异议、发更正后的交付证明再开票"}
-    if proof.status == "accepted":
+    if proof.status == "accepted" and (proof.accepted_on is None or proof.accepted_on <= as_of):
         return {"state": "accepted", "deemed_on": deemed_on, "billable": True,
                 "text": f"甲方 {proof.accepted_on or '—'} 明确认可"}
     if as_of >= deemed_on:
@@ -100,17 +103,35 @@ def proof_dict(db: Session, proof, as_of: date) -> dict:
     }
 
 
-class ProofIndex:
-    """The delivery proofs a draft reads: per contract, the newest proof covering a work date (a re-sent, corrected proof
-    replaces the earlier one), withdrawn ones ignored."""
+PACKAGE_SCOPE, WAREHOUSE_SCOPE, CONTRACT_SCOPE = 2, 1, 0
 
-    def __init__(self, db: Session, contract_ids: Iterable[int], start: date, end: date):
+
+def proof_scope(proof) -> int:
+    """How narrow a proof is: one work package (2), one site of the contract (1), the whole contract (0)."""
+    if proof.work_package_id is not None:
+        return PACKAGE_SCOPE
+    return WAREHOUSE_SCOPE if proof.warehouse_code is not None else CONTRACT_SCOPE
+
+
+class ProofIndex:
+    """The delivery proofs a draft reads, withdrawn ones ignored. ``contract_ids`` None = every contract (the B2B rule).
+
+    Which proof decides a record (money-10): per scope (work package / site / whole contract) the newest covering proof
+    replaces the earlier ones of the same scope (a re-sent, corrected proof); the narrowest scope that has a proof
+    decides; a broader proof never lifts a narrower objection (withdraw the objected one, or send a corrected proof of
+    the same scope). A broader proof the client objected to that is newer than the deciding one blocks the record too —
+    billing never goes over an objection."""
+
+    def __init__(self, db: Session, contract_ids: Optional[Iterable[int]], start: date, end: date):
         from backend.models.domain import DeliveryProof
+        stmt = select(DeliveryProof).where(
+            DeliveryProof.status != "withdrawn", DeliveryProof.period_from <= end, DeliveryProof.period_to >= start,
+        ).order_by(DeliveryProof.sent_on, DeliveryProof.id)
+        if contract_ids is None:
+            self.rows = db.scalars(stmt).all()
+            return
         ids = sorted({int(c) for c in contract_ids if c})
-        self.rows = db.scalars(select(DeliveryProof).where(
-            DeliveryProof.customer_contract_id.in_(ids or [-1]), DeliveryProof.status != "withdrawn",
-            DeliveryProof.period_from <= end, DeliveryProof.period_to >= start,
-        ).order_by(DeliveryProof.sent_on, DeliveryProof.id)).all() if ids else []
+        self.rows = db.scalars(stmt.where(DeliveryProof.customer_contract_id.in_(ids))).all() if ids else []
 
     def covering(self, contract_ids: Iterable[int], *, warehouse_code: Optional[str], package_id: Optional[int],
                  work_date: date):
@@ -118,7 +139,81 @@ class ProofIndex:
         found = [p for p in self.rows if p.customer_contract_id in wanted and p.period_from <= work_date <= p.period_to
                  and (p.warehouse_code is None or p.warehouse_code == warehouse_code)
                  and (p.work_package_id is None or package_id is None or p.work_package_id == package_id)]
-        return found[-1] if found else None
+        if not found:
+            return None
+        newest: dict[int, object] = {}
+        for p in found:   # ordered by (sent_on, id): the last one of a scope is its newest
+            newest[proof_scope(p)] = p
+        deciding = newest[max(newest)]
+        key = lambda p: (p.sent_on, p.id)   # noqa: E731
+        broader_objections = [p for scope, p in newest.items() if scope < proof_scope(deciding)
+                              and p.status == "objected" and key(p) > key(deciding)]
+        return max(broader_objections, key=key) if broader_objections else deciding
+
+
+def contracts_for(resolver, package, model: str, warehouse_code: Optional[str], day: date,
+                  customer_id: Optional[int] = None) -> list[int]:
+    """The contracts a record's delivery proof is recorded under: its package's contract, else the contracts of the
+    record's model running that day of the invoiced customer (``customer_id``) or of every customer of the site."""
+    if package is not None:
+        return [package.customer_contract_id]
+    customers = {customer_id} if customer_id is not None else resolver.site_customers(warehouse_code)
+    return [c.id for cid in customers for c in resolver.customer_contracts(cid)
+            if c.delivery_model == model and c.effective_from <= day and (c.effective_until is None or c.effective_until >= day)]
+
+
+def proof_acceptance(proofs: ProofIndex, resolver, model: str, *, explicit: bool, as_of: date, warehouse_code: Optional[str],
+                     work_date: date, customer_id: Optional[int] = None, **links) -> dict:
+    """The client acceptance of one Werk / Dienst record (0.8 transition rule), shared by the billing gate and the B2B
+    rule: {basis, proof, state, package}. basis = the proof (accepted explicitly / deemed), 'client_confirmed' (a record
+    from before 0.8 the client confirmed row by row, unless the client objected to the month's proof), or None (not
+    accepted: no proof, still waiting, objected)."""
+    package = resolver.record_package(warehouse_code=warehouse_code, work_date=work_date, **links)
+    proof = proofs.covering(contracts_for(resolver, package, model, warehouse_code, work_date, customer_id),
+                            warehouse_code=warehouse_code, package_id=package.id if package else None, work_date=work_date)
+    state = proof_state(proof, as_of) if proof is not None else None
+    if state is not None and state["billable"]:
+        basis = proof
+    elif explicit and (state is None or state["state"] != "objected"):
+        basis = "client_confirmed"
+    else:
+        basis = None
+    return {"basis": basis, "proof": proof, "state": state, "package": package}
+
+
+class ClientAcceptance:
+    """B2B / analysis rule (supplier statements, supplier settlements, project revenue and supplier cost) until the owner
+    decides 0.17 / 6.11 — money-12. Pay never reads it (wages = worker + employer, Y7).
+
+    A record counts only when the client accepted it, by delivery model:
+    · AÜG and legacy records (no package / contract at the site), and an unlinked record at a site with several models
+      (mixed): the client confirmed this person's row explicitly in the verification ledger (client_status
+      'confirmed' on every required latest case). A not-applicable client side is never a client confirmation.
+    · Werk / Dienst: the same acceptance the billing gate uses (proof_acceptance): a covering delivery proof the client
+      accepted (from its date on) or that counts as accepted after N Werktage without objection; a record the client
+      confirmed row by row before 0.8 counts unless the client objected to the month's proof.
+    A per-row client objection ('disputed') never counts. The worker / employer side is checked by the SQL conditions
+    of verification_cases; this class decides only the client side."""
+
+    def __init__(self, db: Session, start: date, end: date, as_of: Optional[date] = None):
+        from backend.services.access import business_date
+        from backend.services.client_scope import ScopeResolver
+        self.resolver = ScopeResolver(db)
+        self.as_of = as_of or business_date()
+        self.proofs = ProofIndex(db, None, start, end)
+
+    def accepts(self, cases: list, *, warehouse_code: Optional[str], work_date: date, **links) -> bool:
+        from backend.services.client_scope import DIENST, WERK
+        if not cases or any(c is None for c in cases):
+            return False
+        if any(c.client_status == "disputed" for c in cases):
+            return False
+        explicit = all(c.client_status == "confirmed" for c in cases)
+        model = self.resolver.record_model(warehouse_code=warehouse_code, work_date=work_date, **links)
+        if model not in (WERK, DIENST):
+            return explicit
+        return proof_acceptance(self.proofs, self.resolver, model, explicit=explicit, as_of=self.as_of,
+                                warehouse_code=warehouse_code, work_date=work_date, **links)["basis"] is not None
 
 
 def proofs_for_contracts(db: Session, contract_ids: list[int], start: date, end: date) -> list:

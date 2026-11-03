@@ -1448,9 +1448,14 @@ def me(user: User = Depends(current_user), db: Session = Depends(db_session)):
     # tenant_slug: a shared deployment's console asks /api/v1/instance?slug=<this> for its own HR links
     tenant = db.get(Tenant, user.tenant_id)
     # wms_mode / own_stock (0.10): the console and the PDA hide fees, labels, platforms and seller pages when own_stock is off
+    own_stock = own_stock_enabled(db, tenant)
+    open_fees = 0
+    if user.role == "admin" and not own_stock:  # old seller fees still to void (the console shows 待作废的卖家费用 while > 0)
+        from ext.billing import unreconciled_fees_stmt  # late import: ext imports main
+        open_fees = int(db.scalar(select(func.count()).select_from(unreconciled_fees_stmt(user.tenant_id).subquery())) or 0)
     return {"id": user.id, "username": user.username, "display_name": user.display_name, "role": user.role, "employee_no": user.employee_no,
             "client_code": user.client_code, "tenant": tenant.name, "tenant_slug": tenant.slug,
-            "wms_mode": tenant_mode(db, tenant), "own_stock": own_stock_enabled(db, tenant)}
+            "wms_mode": tenant_mode(db, tenant), "own_stock": own_stock, "open_fees": open_fees}
 
 
 @app.get("/api/v1/dashboard")
@@ -3217,10 +3222,12 @@ def create_shipment(order_id: str, body: ShipmentIn, user: User = Depends(requir
     own_stock = own_stock_enabled(db, user.tenant_id)
     if not content and body.label_format == "zpl" and own_stock:  # placeholder label: own stock only (0.10)
         content = f"^XA^PW800^LL400^FO40,40^A0N,38,38^FD{zpl_safe(order.external_ref, 38)}^FS^FO40,110^A0N,28,28^FD{zpl_safe(order.ship_to_name, 38)}^FS^FO40,160^A0N,24,24^FD{zpl_safe(order.ship_to_country)}^FS^FO40,230^BY3^BCN,90,Y,N,N^FD{zpl_safe(body.tracking_no or body.shipment_ref, 160)}^FS^XZ"
+    # outside own stock, as v2 add_package: a tracking number without a label = 'tracking_only' (the label is not in this
+    # system); neither = 「待面单」 until the warehouse's label comes
+    state = "label_ready" if content or own_stock else "tracking_only" if body.tracking_no.strip() else "awaiting_label"
     row = ShipmentRecord(tenant_id=user.tenant_id, order_id=order.id, shipment_ref=body.shipment_ref,
         carrier=body.carrier.lower(), carrier_service=body.carrier_service, tracking_no=body.tracking_no,
-        label_format=body.label_format, label_content=content,
-        state="label_ready" if content or own_stock else "awaiting_label")  # 「待面单」 until the warehouse's label comes
+        label_format=body.label_format, label_content=content, state=state)
     db.add(row)
     if body.tracking_no:
         order.tracking_no = body.tracking_no
@@ -3774,12 +3781,18 @@ def seed_qa_data_on_boot() -> None:
         if admin is None:
             print(f"TEST WMS data not loaded: tenant '{slug}' has no admin.")
             return
+        if not own_stock_enabled(db, tenant):  # seed_demo_data answers 409 there; at import time that stopped the start
+            print(f"TEST WMS data not loaded: own stock is off in tenant '{slug}' (needs mode stock and WMS_ALLOW_STOCK=1).")
+            return
         result = seed_demo_data(admin, db)
         print(f"TEST WMS demo data seeded for tenant '{slug}': {len(result['orders'])} orders, {len(result['locations'])} locations.")
 
 import ext  # noqa: E402  (overseas-warehouse extension: /api/v2, PDA, console, client portal)
 ext.register(app)
 
-bootstrap()
-reset_admin_password_on_boot()
-seed_qa_data_on_boot()
+# WMS_SKIP_BOOTSTRAP=1: import without touching the database (no create_all / added columns / clean-ups, no admin
+# bootstrap, no password reset, no demo seed) — the read-only mode switch report (scripts/mode_switch_report.py) sets it
+if os.getenv("WMS_SKIP_BOOTSTRAP", "").strip() != "1":
+    bootstrap()
+    reset_admin_password_on_boot()
+    seed_qa_data_on_boot()

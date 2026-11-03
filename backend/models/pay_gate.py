@@ -8,8 +8,9 @@ Wages = worker + employer confirmation, never the client's. Two records live her
   (needs_review until someone reviews it). The confirmation holds the quantity and amount it confirmed: when the row
   changes it no longer counts.
 · PayrollBacklogRelease — the one-time back pay (Nachzahlung) of the rows that waited for the client before 0.1: the
-  rows released (a snapshot), the payroll month that pays them regardless of payroll_carryover_months, who did it and
-  how many workers were told.
+  rows released (a snapshot), the payroll month that pays them regardless of payroll_carryover_months (a row that month
+  did not pay carries forward to every later open month until it is paid), the quantity rows still waiting for our
+  quantity confirmation (paid once confirmed), who did it and how many workers were told.
 """
 from __future__ import annotations
 
@@ -47,6 +48,10 @@ class PayrollBacklogRelease(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     period: Mapped[str] = mapped_column(String(7), nullable=False, unique=True, index=True)  # the payroll month that pays it
     timesheet_ids: Mapped[str] = mapped_column(Text, nullable=False, default="[]")            # JSON list, the snapshot
+    # JSON list: quantity rows of the backlog that at release time still waited for our quantity confirmation (source
+    # incomplete). Not paid now; paid as part of this back pay once our side confirms them (pay_gate.released_ids).
+    # Added after the table: backend/database._sync_columns adds it on SQLite and PostgreSQL (nullable, no default)
+    waiting_ids: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     employee_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)

@@ -322,3 +322,78 @@ def fully_confirmed_reference_ids(
         ):
             confirmed.add(reference_id)
     return confirmed
+
+
+# ── B2B / analysis rule (money-12) ──────────────────────────────────────────────────────────────────────────────────
+# Supplier statements, supplier settlements and the project analysis (revenue from containers, supplier cost) are B2B
+# figures, not wages: until the owner decides 0.17 / 6.11 they count a record only when the client accepted it, by
+# delivery model (delivery_proofs.ClientAcceptance): AÜG / legacy = the client confirmed this person's row explicitly;
+# Werk / Dienst = the same delivery-proof acceptance the invoice builder's billing gate uses (accepted from its date on,
+# or deemed after N Werktage without objection). timesheet_tripartite_verified_condition (a not-applicable client side
+# counts as done) stays the rule for pay and statistics only. Worker + employer are checked by the SQL conditions above.
+def _timesheet_links(row: Timesheet) -> dict:
+    return {"work_package_id": row.work_package_id, "work_assignment_id": row.work_assignment_id,
+            "container_no": row.container_no if row.settlement_type == "container" else None}
+
+
+def b2b_unaccepted_timesheet_ids(db: Session, rows: list[Timesheet], *, as_of=None) -> set[int]:
+    """The rows among ``rows`` whose verification cases exist but whose client side is not accepted (see above)."""
+    from backend.services.delivery_proofs import ClientAcceptance
+    if not rows:
+        return set()
+    kinds = {row.id: timesheet_verification_kinds(row) for row in rows}
+    latest = latest_cases(db, "timesheet", list(kinds), set().union(*kinds.values()))
+    rule = ClientAcceptance(db, min(r.work_date for r in rows), max(r.work_date for r in rows), as_of)
+    out: set[int] = set()
+    for row in rows:
+        cases = [latest.get((row.id, kind)) for kind in sorted(kinds[row.id])]
+        if any(case is None for case in cases):
+            continue   # not verified at all: timesheet_tripartite_verified_condition already leaves it out
+        if not rule.accepts(cases, warehouse_code=row.warehouse_code, work_date=row.work_date, **_timesheet_links(row)):
+            out.add(row.id)
+    return out
+
+
+def b2b_client_accepted_condition(db: Session, *where, as_of=None):
+    """SQL condition on Timesheet for the B2B paths, used together with timesheet_tripartite_verified_condition():
+    leaves out the rows matching ``where`` that lack the client's acceptance."""
+    from sqlalchemy import true
+    rows = db.scalars(select(Timesheet).where(*where, timesheet_tripartite_verified_condition())).all()
+    missing = b2b_unaccepted_timesheet_ids(db, rows, as_of=as_of)
+    return ~Timesheet.id.in_(sorted(missing)) if missing else true()
+
+
+def b2b_accepted_container_record_ids(db: Session, rows: list[ContainerRecord], *, as_of=None) -> set[int]:
+    """The container records of the project analysis: every worker's share fully verified (fully_confirmed_container_
+    record_ids) and the client accepted the container by its model (see above)."""
+    from backend.services.delivery_proofs import ClientAcceptance
+    verified = fully_confirmed_container_record_ids(db, rows)
+    chosen = [row for row in rows if row.id in verified]
+    if not chosen:
+        return set()
+    refs: dict[int, list[str]] = {}
+    for row in chosen:
+        try:
+            worker_ids = json.loads(row.worker_ids or "[]")
+        except (TypeError, json.JSONDecodeError):
+            worker_ids = []
+        refs[row.id] = [f"container:{row.cn_no}:{worker_id}" for worker_id in worker_ids]
+    logs = {log.external_ref: log for log in db.scalars(select(OperationLog).where(
+        OperationLog.source == "container", OperationLog.external_ref.in_({r for v in refs.values() for r in v}),
+        OperationLog.status == "confirmed")).all()}
+    kinds: dict[int, set[str]] = {}
+    for log in logs.values():
+        need = set()
+        if float(log.qty or 0) > 0 or float(log.hours or 0) <= 0:
+            need.add("piece")
+        if float(log.hours or 0) > 0:
+            need.add("time")
+        kinds[log.id] = need or {"piece"}
+    latest = latest_cases(db, "operation", list(kinds), set().union(*kinds.values()) if kinds else set())
+    rule = ClientAcceptance(db, min(r.work_date for r in chosen), max(r.work_date for r in chosen), as_of)
+    out: set[int] = set()
+    for row in chosen:
+        cases = [latest.get((logs[ref].id, kind)) for ref in refs[row.id] if ref in logs for kind in sorted(kinds[logs[ref].id])]
+        if rule.accepts(cases, warehouse_code=row.warehouse_code, work_date=row.work_date, work_package_id=row.work_package_id):
+            out.add(row.id)
+    return out

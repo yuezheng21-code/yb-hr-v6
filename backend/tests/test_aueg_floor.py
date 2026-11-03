@@ -42,7 +42,8 @@ class AuegFloorTests(unittest.TestCase):
             WorkPackage(package_no="P-WV", customer_contract_id=2, customer_id=1, warehouse_code="W2", name="Container Werkvertrag",
                         delivery_model="werkvertrag", effective_from=date(2026, 1, 1), status="active"),
         ])
-        self.agency = Employee(emp_no="A1", name="Agency", status="active", source_type="own", hourly_rate=14.00)
+        # people-7: a GVP grade rule applies to the person in that grade only (GVP_EG1 ↔ grade EG1)
+        self.agency = Employee(emp_no="A1", name="Agency", status="active", source_type="own", hourly_rate=14.00, grade="EG1")
         self.works = Employee(emp_no="W1", name="Werk", status="active", source_type="own", hourly_rate=14.70)
         self.db.add_all([self.agency, self.works])
         self.db.commit()

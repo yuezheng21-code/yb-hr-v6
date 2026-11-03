@@ -130,7 +130,12 @@ class ClientStateNeverGatesPayTests(PayGateFixture):
         from sqlalchemy.dialects import sqlite
         sql = str(pay_gate.pay_verified_condition().compile(dialect=sqlite.dialect()))
         self.assertNotIn("client", sql)
-        self.assertNotIn("verification_cases", sql)
+        # the ledger is read only for our own employer decision on the piece case (money-1), never another side
+        import re
+        read = set(re.findall(r"verification_cases(?:_\d+)?\.(\w+)", sql))
+        self.assertTrue(read)
+        self.assertLessEqual(read, {"id", "reference_type", "reference_id", "kind", "revision_no", "employer_status",
+                                    "employer_payload", "source_snapshot"})
         code = inspect.getsource(pay_gate).split('"""', 2)[2]   # the code below the module docstring
         for field in ("client_status", "client_payload", "client_comment", "VerificationCase.status"):
             self.assertNotIn(field, code)
@@ -187,7 +192,7 @@ class PieceRowTests(PayGateFixture):
         day = date(2026, 10, 7)
         t = self.ts(day, stype="piece", pieces=200, piece_rate=0.5)
         self.case(t, "piece", client="pending")
-        self.op(day)
+        self.op(day, qty=200)   # the job record holds the row's 200 pieces (more pieces than recorded: money-4)
         self.clock(day)
         out = F.generate_payslips(PERIOD, self.fin, self.db)
         self.assertNotIn(t.id, self.slip_ids())

@@ -236,6 +236,8 @@ def generate_employee_settlements(
 
     created = 0
     claimed: set[int] = set()
+    notes: list[str] = []
+    noted: set[tuple] = set()
     for row in ts_rows:
         dims = (
             EmployeeSettlement.period == period,
@@ -244,13 +246,35 @@ def generate_employee_settlements(
             _col_eq(EmployeeSettlement.biz_line, row["biz_line"]),
             _col_eq(EmployeeSettlement.settlement_type, row["settlement_type"]),
         )
+        if row["entity_id"] is not None:
+            # A settlement without a company (from before settlements per employer) covers the whole month of these
+            # dimensions. Once it is confirmed / paid it is never split up here: creating per-company rows next to it would
+            # count the month twice (project cost, a second payment). Only a draft one is taken over by an employer.
+            legacy = db.scalars(select(EmployeeSettlement).where(
+                *dims, EmployeeSettlement.entity_id.is_(None)).order_by(EmployeeSettlement.id)).all()
+            locked = [x for x in legacy if x.status != "draft"]
+            if locked:
+                dim_key = (row["employee_id"], row["warehouse_code"], row["biz_line"], row["settlement_type"])
+                if dim_key not in noted:
+                    noted.add(dim_key)
+                    claimed.update(x.id for x in legacy)
+                    others = db.scalars(select(EmployeeSettlement).where(
+                        *dims, EmployeeSettlement.entity_id.is_not(None))).all()
+                    notes.append(
+                        f"{locked[0].emp_name}（{locked[0].emp_no}）{period} 已有旧版、没有记雇主公司的结算 "
+                        f"{'、'.join(x.settle_no for x in locked)}"
+                        f"（{'、'.join({'confirmed': '已确认', 'paid': '已付款'}.get(x.status, x.status) for x in locked)}），覆盖整个月："
+                        "这次没有为任何雇主公司另建或改动结算，免得重复计算。按雇主公司分开需要先更正这张旧结算"
+                        "（核对后改回草稿或作废，再重新生成）"
+                        + (f"；同一维度还有按公司的结算 {'、'.join(x.settle_no for x in others)}，请一起核对是否重复" if others else ""))
+                continue
         existing = db.scalar(select(EmployeeSettlement).where(
             *dims, _col_eq(EmployeeSettlement.entity_id, row["entity_id"])).order_by(EmployeeSettlement.id).limit(1))
         if existing is None and row["entity_id"] is not None:
-            # a settlement from before settlements per employer (no company recorded) is this employer's
+            # a draft settlement from before settlements per employer (no company recorded) is this employer's
             existing = next((x for x in db.scalars(select(EmployeeSettlement).where(
-                *dims, EmployeeSettlement.entity_id.is_(None)).order_by(EmployeeSettlement.id)).all()
-                if x.id not in claimed), None)
+                *dims, EmployeeSettlement.entity_id.is_(None), EmployeeSettlement.status == "draft")
+                .order_by(EmployeeSettlement.id)).all() if x.id not in claimed), None)
         if existing is not None:
             claimed.add(existing.id)
         if existing and existing.status != "draft":
@@ -304,7 +328,7 @@ def generate_employee_settlements(
             created += 1
 
     db.commit()
-    return {"generated": created, "period": period}
+    return {"generated": created, "period": period, "notes": notes}
 
 
 @router.get("/employee/export/xlsx")
@@ -436,6 +460,17 @@ def generate_supplier_settlements(
             db.delete(ss)
         db.flush()
 
+    # B2B rule (money-12, until the owner decides 0.17 / 6.11): a supplier row counts when worker + employer confirmed it
+    # and the client accepted it — AÜG / legacy: the client confirmed this person's row; Werk / Dienst: the delivery
+    # proof the billing gate uses (accepted / deemed). Same rule as finance._supplier_statement_timesheets.
+    from backend.services.verification_cases import b2b_client_accepted_condition
+    supplier_rows = (
+        Timesheet.approval_status == "booked",
+        Timesheet.work_date >= date_from,
+        Timesheet.work_date < date_to,
+        Timesheet.source_type == "supplier",
+        Timesheet.supplier_id.isnot(None),
+    )
     ts_rows = db.execute(
         select(
             Timesheet.supplier_id,
@@ -446,12 +481,9 @@ def generate_supplier_settlements(
             func.sum(Timesheet.amount_total).label("total_amount"),
         )
         .where(
-            Timesheet.approval_status == "booked",
+            *supplier_rows,
             timesheet_tripartite_verified_condition(),
-            Timesheet.work_date >= date_from,
-            Timesheet.work_date < date_to,
-            Timesheet.source_type == "supplier",
-            Timesheet.supplier_id.isnot(None),
+            b2b_client_accepted_condition(db, *supplier_rows),
         )
         .group_by(Timesheet.supplier_id, Timesheet.biz_line)
     ).mappings().all()
@@ -603,12 +635,16 @@ def generate_project_settlements(
         .group_by(EmployeeSettlement.warehouse_code, EmployeeSettlement.biz_line)
     ).mappings().all()
 
+    # B2B rule (money-12, until the owner decides 0.17 / 6.11): revenue and supplier cost count a record only when the
+    # client accepted it — AÜG / legacy: the client confirmed every person's share; Werk / Dienst: the delivery proof the
+    # billing gate uses (accepted / deemed). Own labour cost (employee settlements) is pay and never waits for the client.
+    from backend.services.verification_cases import b2b_accepted_container_record_ids, b2b_client_accepted_condition
     approved_containers = db.scalars(select(ContainerRecord).where(
         ContainerRecord.work_date >= date_from,
         ContainerRecord.work_date < date_to,
         ContainerRecord.approval_status.in_(["wh_approved", "fin_approved"]),
     )).all()
-    verified_container_ids = fully_confirmed_container_record_ids(db, approved_containers)
+    verified_container_ids = b2b_accepted_container_record_ids(db, approved_containers)
     revenue_rows = db.execute(
         select(
             ContainerRecord.warehouse_code,
@@ -635,6 +671,12 @@ def generate_project_settlements(
     }
     # Supplier cost per (warehouse, biz_line), so pairs staffed only by supplier
     # workers are analysed too.
+    supplier_rows = (
+        Timesheet.work_date >= date_from,
+        Timesheet.work_date < date_to,
+        Timesheet.approval_status == "booked",
+        Timesheet.source_type == "supplier",
+    )
     sup_cost_rows = db.execute(
         select(
             Timesheet.warehouse_code,
@@ -642,11 +684,9 @@ def generate_project_settlements(
             func.sum(Timesheet.amount_total).label("sup_cost"),
         )
         .where(
-            Timesheet.work_date >= date_from,
-            Timesheet.work_date < date_to,
-            Timesheet.approval_status == "booked",
+            *supplier_rows,
             timesheet_tripartite_verified_condition(),
-            Timesheet.source_type == "supplier",
+            b2b_client_accepted_condition(db, *supplier_rows),
         )
         .group_by(Timesheet.warehouse_code, Timesheet.biz_line)
     ).mappings().all()

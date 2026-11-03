@@ -51,6 +51,9 @@ class ContractIn(BaseModel):
     currency: str = Field(default="EUR", min_length=3, max_length=3)
     status: CONTRACT_STATUSES = "draft"
     notes: Optional[str] = Field(default=None, max_length=2000)
+    # K12 视为认可 Werktage (1–30): the SLA report's deadline sentence and the billing gate read it; omitted = keep the
+    # stored value (a new contract: 5). A delivery proof keeps the value it was recorded with.
+    deemed_acceptance_werktage: Optional[int] = Field(default=None, ge=1, le=30)
 
 
 class SlaTargetsIn(BaseModel):
@@ -326,6 +329,11 @@ def _apply_contract(db: Session, user: User, contract: CustomerContract, body: C
     data["contract_no"] = body.contract_no.strip().upper()
     data["title"] = body.title.strip()
     data["currency"] = body.currency.upper()
+    if body.deemed_acceptance_werktage is None:
+        data.pop("deemed_acceptance_werktage")   # keep the stored N (column default 5 on create)
+    elif contract.id and contract.deemed_acceptance_werktage != body.deemed_acceptance_werktage:
+        _audit(db, user, "contract.deemed_werktage", "customer_contracts", contract.id,
+               f"{contract.deemed_acceptance_werktage} → {body.deemed_acceptance_werktage}")
     if contract.id:
         packages = db.scalars(select(WorkPackage).where(
             WorkPackage.customer_contract_id == contract.id

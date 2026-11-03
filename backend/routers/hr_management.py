@@ -560,6 +560,12 @@ def roster(
             "payroll_data_status": "complete" if person.tax_id and person.social_security_no and person.iban else "review" if user.role in {"admin", "hr", "fin"} else None,
             "work_authorization_status": work_permit_statuses.get(person.id, "missing"),
         }
+        # 0.15: a sick day is health data — HR sees the sick days, everyone else (site managers, team leaders, finance)
+        # only the same days as 「缺勤」 without the reason
+        if user.role in {"admin", "hr"}:
+            row["sick_days"] = round(vacation["sick"], 2)
+        else:
+            row["absence_days"] = round(vacation["sick"], 2)
         if user.role not in {"admin", "hr"}:
             for key in ("phone", "email", "vacation_adjustment", "vacation_pending", "sick_days"):
                 row.pop(key, None)
@@ -1306,7 +1312,8 @@ class MinimumWageRuleIn(BaseModel):
     def _upper_scope(cls, value: str) -> str:
         return value.strip().upper()
 
-    # all: every employee (statutory MiLoG); aueg: agency workers only, on AÜG assignment days (GVP tariff grade)
+    # all: every employee (statutory MiLoG); aueg: Rental 579 agency workers only, every day of the employment
+    # (Lohnuntergrenze for all of them; scope GVP_<grade>: only for that grade)
     applies_to: str = Field("all", pattern=r"^(all|aueg)$")
     hourly_rate: float = Field(..., gt=0)
     effective_from: date
@@ -1396,6 +1403,11 @@ def department_employee_documents(
         EmployeeDocument.category.in_(categories),
         EmployeeDocument.is_deleted.is_(False),
     ).order_by(EmployeeDocument.created_at.desc())).all()
+    if user.role not in {"admin", "hr"}:
+        # 0.15: a sick note filed as 「certificate」 is not an operations document
+        from backend.routers.personnel import sick_leave_refs
+        sick_events, sick_approvals = sick_leave_refs(db, [employee.id])
+        rows = [r for r in rows if r.event_id not in sick_events and r.approval_id not in sick_approvals]
     _record_access(db, user, department, f"employee documents:{employee.id}",
                    ["employee_document_id", "category", "title", "valid_until"], len(rows))
     return [{
@@ -1422,6 +1434,10 @@ def download_department_document(
     _employee_scope(db, document.employee_id, user, permission)
     if document.category not in DEPARTMENT_DOCUMENT_CATEGORIES[department]:
         raise HTTPException(403, "Document category is not available through this department channel")
+    if user.role not in {"admin", "hr"}:
+        from backend.routers.personnel import is_sick_document
+        if is_sick_document(db, document):
+            raise HTTPException(404, "Document not found")   # 0.15: a sick note stays with HR
     blob = db.get(FileBlob, document.file_id)
     if blob is None:
         raise HTTPException(404, "File content not found")

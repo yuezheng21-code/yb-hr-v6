@@ -799,15 +799,18 @@ def _supplier_scope(user: User, ss: SupplierSettlement) -> None:
 
 
 def _supplier_statement_timesheets(ss: SupplierSettlement):
-    """Timesheets behind one supplier settlement — same filter/grouping as settlements.generate (supplier + biz_line)."""
+    """Timesheets behind one supplier settlement — same filter/grouping as settlements.generate (supplier + biz_line).
+    B2B rule (money-12, until the owner decides 0.17 / 6.11): worker + employer confirmed and the client accepted the row
+    — AÜG / legacy: the client confirmed this person's row; Werk / Dienst: the delivery proof the billing gate uses
+    (verification_cases.b2b_client_accepted_condition)."""
+    from sqlalchemy.orm import object_session
+    from backend.services.verification_cases import b2b_client_accepted_condition
     start, end = _period(ss.period)
-    stmt = select(Timesheet).where(Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
-                                   timesheet_tripartite_verified_condition(),
-                                   Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start,
-                                   Timesheet.work_date <= end)
-    if ss.biz_line is None:
-        return stmt.where(Timesheet.biz_line.is_(None))
-    return stmt.where(Timesheet.biz_line == ss.biz_line)
+    where = [Timesheet.approval_status == "booked", Timesheet.source_type == "supplier",
+             Timesheet.supplier_id == ss.supplier_id, Timesheet.work_date >= start, Timesheet.work_date <= end,
+             Timesheet.biz_line.is_(None) if ss.biz_line is None else Timesheet.biz_line == ss.biz_line]
+    return select(Timesheet).where(*where, timesheet_tripartite_verified_condition(),
+                                   b2b_client_accepted_condition(object_session(ss), *where))
 
 
 def _supplier_workers(db: Session, ss: SupplierSettlement, user: User) -> list[dict]:
@@ -1510,7 +1513,8 @@ class BillingGate:
       没有异议。没有交付证明、还在等期限、甲方有异议 → 不进草稿并列出原因。既不是「n/a 不算确认 → 账单全停」，
       也不是「n/a 算确认 → 不验收就开票」。
     · 没挂工作包、现场同一天有不同模式（mixed）→ 不进草稿，挂上工作包再开。
-    · 甲方或公司确认的可计费量 / 工时低于源记录 → 不进草稿（账单不能高于确认的量），先更正源记录。
+    · 甲方或公司确认的可计费量 / 工时低于源记录（甲方 accepted_qty / billable_hours，公司 payable_qty / payable_hours /
+      billable_hours；承揽 / 服务还看工人确认的 completed_qty / actual_hours）→ 不进草稿（账单不能高于确认的量），先更正源记录。
     ``as_of``：判断「视为认可」的日期（默认今天，柏林时间）。"""
 
     STRICT_REASON = "unverified"
@@ -1542,25 +1546,27 @@ class BillingGate:
         return [self.latest.get((reference_type, ref_id, kind)) for kind in sorted(kinds)]
 
     @staticmethod
-    def _below_source(case) -> bool:
-        """A client / employer value on the case that is lower than the recorded quantity or hours."""
+    def _below_source(case, *, worker_counts: bool = False) -> bool:
+        """A value on the case that is lower than the recorded quantity or hours: the client's accepted_qty /
+        billable_hours, the employer's payable_qty / payable_hours / billable_hours (money-3: a company-confirmed lower
+        figure is the confirmed figure). ``worker_counts`` (Werk / Dienst, no client side): the worker's completed_qty /
+        actual_hours too — a case the employer closed over the worker's lower figure does not show the source is right.
+        The row then waits for the corrected source record (a new revision); the invoice never bills the source
+        figure over a lower confirmed one."""
         snap = case.source_snapshot or {}
+        client, employer, worker = case.client_payload or {}, case.employer_payload or {}, case.worker_payload or {}
         if case.kind == "time":
             source = snap.get("reported_hours")
-            confirmed = [p.get("billable_hours") for p in (case.client_payload or {}, case.employer_payload or {})]
+            confirmed = [client.get("billable_hours"), employer.get("billable_hours"), employer.get("payable_hours")]
+            if worker_counts:
+                confirmed.append(worker.get("actual_hours"))
         else:
             source = snap.get("reported_qty")
-            confirmed = [(case.client_payload or {}).get("accepted_qty")]
+            confirmed = [client.get("accepted_qty"), employer.get("payable_qty")]
+            if worker_counts:
+                confirmed.append(worker.get("completed_qty"))
         values = [float(v) for v in confirmed if isinstance(v, (int, float)) and not isinstance(v, bool)]
         return source is not None and any(v < float(source) - 0.005 for v in values)
-
-    def _contracts_for(self, package, model: str, warehouse_code: str, day: date) -> list[int]:
-        if package is not None:
-            return [package.customer_contract_id]
-        customers = ({self.prices.customer_id} if self.prices.customer_id is not None
-                     else self.resolver.site_customers(warehouse_code))
-        return [c.id for cid in customers for c in self.resolver.customer_contracts(cid)
-                if c.delivery_model == model and c.effective_from <= day and (c.effective_until is None or c.effective_until >= day)]
 
     def _block(self, source: str, reason: str, key: str = "", text: str = "") -> bool:
         self.blocked[(source, reason)] += 1
@@ -1574,7 +1580,7 @@ class BillingGate:
         """``cases``: the (reference type, id, required kinds) whose latest revisions decide this record (a container
         record: one per worker). ``links``: work_package_id / work_assignment_id / container_ref / container_no."""
         from backend.services.client_scope import AUEG, DIENST, MIXED, WERK, MODEL_LABELS
-        from backend.services.delivery_proofs import KIND_LABELS, proof_state
+        from backend.services.delivery_proofs import KIND_LABELS, proof_acceptance
         latest = [c for ref_type, ref_id, kinds in cases for c in self._cases(ref_type, ref_id, kinds)]
         model = self.resolver.record_model(warehouse_code=warehouse_code, work_date=work_date, **links)
         # every party confirmed explicitly — the client included (a not-applicable client side never counts)
@@ -1590,23 +1596,20 @@ class BillingGate:
         elif not latest or any(c is None or c.status != "closed" or c.employer_status not in {"confirmed", "resolved"}
                                for c in latest):
             return self._block(source, "employer")
-        if any(self._below_source(c) for c in latest):
+        if any(self._below_source(c, worker_counts=model in (WERK, DIENST)) for c in latest):
             return self._block(source, "below_source")
         if model not in (WERK, DIENST):
             return True
-        package = self.resolver.record_package(warehouse_code=warehouse_code, work_date=work_date, **links)
+        # the delivery proof (accepted from its date on / deemed), or — a record from before 0.8 that the client confirmed
+        # explicitly, row by row — that confirmation (stronger than a deemed acceptance) unless the client objected to the
+        # month's proof; the same rule decides supplier statements and project figures (delivery_proofs.ClientAcceptance)
+        found = proof_acceptance(self.proofs, self.resolver, model, explicit=explicit, as_of=self.as_of,
+                                 warehouse_code=warehouse_code, work_date=work_date,
+                                 customer_id=self.prices.customer_id, **links)
+        package, proof, state = found["package"], found["proof"], found["state"]
         label = f"工作包 {package.package_no}" if package is not None else f"Lager {warehouse_code} 没挂工作包的{MODEL_LABELS[model]}记录"
-        proof = self.proofs.covering(self._contracts_for(package, model, warehouse_code, work_date),
-                                     warehouse_code=warehouse_code, package_id=package.id if package else None,
-                                     work_date=work_date)
-        state = proof_state(proof, self.as_of) if proof is not None else None
-        if state is not None and state["billable"]:
-            self.basis[(source, record_id)] = proof
-            return True
-        if explicit and (state is None or state["state"] != "objected"):
-            # a record from before 0.8 that the client confirmed explicitly, row by row: billed on that confirmation
-            # (stronger than a deemed acceptance) unless the client objected to the month's delivery proof
-            self.basis[(source, record_id)] = "client_confirmed"
+        if found["basis"] is not None:
+            self.basis[(source, record_id)] = found["basis"]
             return True
         if proof is None:
             return self._block(source, "no_proof", f"{label}·{work_date:%Y-%m}",
@@ -1645,7 +1648,7 @@ class BillingGate:
             elif reason == "mixed":
                 out.append(f"另有 {n} {noun}没挂工作包，现场同一天有不同交付模式的工作包，分不清按哪种合同开：未计入，请挂工作包后重新生成草稿")
             elif reason == "below_source":
-                out.append(f"另有 {n} {noun}甲方或公司确认的可计费量低于源记录：未计入（账单不能高于确认的量），请先更正源记录")
+                out.append(f"另有 {n} {noun}甲方、公司或工人确认的量 / 工时低于源记录：未计入（账单不能高于确认的量），请先更正源记录")
             elif reason == "client_disputed":
                 out.append(f"另有 {n} {noun}甲方在核验台账里提了异议，未计入：先处理异议")
         for (source, reason, _key), item in self.blocked_detail.items():
@@ -3148,6 +3151,9 @@ def payroll_overview(period: str, user: User = Depends(get_current_user), db: Se
     pending = int(db.scalar(select(func.count(Timesheet.id)).where(
         Timesheet.source_type == "own", Timesheet.work_date >= start, Timesheet.work_date <= end,
         Timesheet.approval_status.not_in(["booked", "rejected"]))) or 0)
+    # pre-close check (warns, never blocks): shifts with a clock-in and no clock-out produce no timesheet until corrected
+    from backend.services.open_shifts import open_clock_ins_missing_out
+    missing_out = open_clock_ins_missing_out(db, period)
     return {
         "period": period, "status": p.status if p else "open", "closed_by": p.closed_by if p else None,
         "closed_at": p.closed_at if p else None, "previous_closed": payroll_cycle.is_closed(db, payroll_cycle.shift_month(period, -1)),
@@ -3161,6 +3167,7 @@ def payroll_overview(period: str, user: User = Depends(get_current_user), db: Se
         "worker_disputed": len(pay_gate.worker_disputes(db, [t.id for t in ts])),
         "cutoff_review_open": len(pay_gate.review_queue(db)),
         "backlog_released": bool(pay_gate.release_for(db, period)),
+        "missing_clock_out_count": len(missing_out), "missing_clock_out": missing_out,
     }
 
 
@@ -3226,8 +3233,9 @@ def reopen_payroll(period: str, user: User = Depends(get_current_user), db: Sess
 # ── 0.1 工资只看工人 + 雇主：数量确认、截止日确认、积压补发（services/pay_gate）──────────────
 SITE_QTY_ROLES = {"admin", "wh", "mgr", "warehouse_manager", "team_leader", "regional_manager"}
 PAY_GATE_RULE = ("工资 = 工人确认 + 雇主确认，永远不等甲方：已入账的本公司员工工时照发；工人提了异议的行按雇主记录发并列出；"
-                 "计件 / 卸柜行要有我方数量确认（现场确认、卸柜记录已审批，或工资截止日财务对来源完整的行做截止日确认，照发、事后复核）；"
-                 "来源不完整的行列出来，不发，也不丢。甲方的确认、异议、视为认可只影响开票。")
+                 "计件 / 卸柜行要有我方数量确认（现场确认、卸柜记录已审批、核对台账里我方已按这个数量确认，"
+                 "或工资截止日财务对来源完整的行做截止日确认，照发、事后复核）；数量高于作业记录或柜记录分摊的行算来源不完整；"
+                 "来源不完整的行列出来，不发，也不丢；自己的行不能自己确认或复核（四眼）。甲方的确认、异议、视为认可只影响开票。")
 
 
 class QuantityConfirmIn(BaseModel):
@@ -3318,7 +3326,8 @@ def payroll_cutoff_confirm(period: str, body: Optional[CutoffConfirmIn] = Body(N
                     target_table="pay_quantity_confirmations", target_id=period,
                     detail=(f"截止日确认 {len(out['confirmed'])} 条（照发，事后复核）"
                             f"；来源不完整、未发 {len(out['incomplete'])} 条"
-                            + (f"：{'、'.join(r['ts_no'] for r in out['incomplete'][:20])}" if out["incomplete"] else ""))[:500]))
+                            + (f"：{'、'.join(r['ts_no'] for r in out['incomplete'][:20])}" if out["incomplete"] else "")
+                            + (f"；本人的行不由本人确认（四眼）{len(out['own_rows'])} 条" if out["own_rows"] else ""))[:500]))
     db.commit()
     return {"period": period, **out}
 
@@ -3335,6 +3344,8 @@ def review_cutoff_confirmation(cid: int, body: CutoffReviewIn, user: User = Depe
         raise HTTPException(404, "找不到这条截止日确认")
     if not c.needs_review:
         raise HTTPException(409, "这条已经复核过了")
+    if pay_gate.own_row_ids(db, [t], user.id):
+        raise HTTPException(403, "这是你自己的工时行，不能由你复核数量（四眼），请另一位财务或现场负责人复核")
     note = (body.note or "").strip()
     if body.result == "difference" and not note:
         raise HTTPException(422, "有差额时请写明差多少、原因")
@@ -3362,6 +3373,7 @@ def payroll_backlog(period: str = Query(..., description="下一次要发的工�
             "release": None if done is None else {
                 "period": done.period, "rows": done.row_count, "employees": done.employee_count, "amount": done.total_amount,
                 "outside_window": done.outside_window, "notified": done.notified,
+                "waiting": len(json.loads(done.waiting_ids or "[]")),
                 "not_notified": json.loads(done.not_notified or "[]"), "created_by": done.created_by,
                 "created_at": done.created_at.isoformat() if done.created_at else None}}
 
@@ -3381,12 +3393,40 @@ def release_payroll_backlog(period: str = Body(..., embed=True), user: User = De
         raise HTTPException(409, f"积压补发只做一次，已经在 {done.period} 做过（{done.created_by}）；之后迟到的工时按正常补发窗口进工资")
     window = payroll_cycle.window_start(period)
     report = pay_gate.backlog_report(db, start, window)
+    # old quantity rows whose source is complete only miss finance's cutoff confirmation: do it first, so they are part
+    # of this one-time back pay instead of staying behind as too old
+    ready = [r for r in report["quantity_unconfirmed"] if r["complete"]]
+    if ready:
+        raise HTTPException(409, {
+            "code": "cutoff_confirm_first", "rows": ready,
+            "message": (f"还有 {len(ready)} 条以前月份的计件 / 卸柜行来源完整、只差我方数量确认"
+                        f"（{'、'.join(r['ts_no'] for r in ready[:10])}{' 等' if len(ready) > 10 else ''}）："
+                        f"请先在本页对 {period} 做「截止日确认」，它们就一起补发；然后再做积压补发")})
     ids = sorted(i for g in report["groups"] for i in g["timesheet_ids"])
     if not ids:
         raise HTTPException(400, "没有需要补发的积压工时")
-    sent, missing = pay_gate.notify_backlog(db, period, report["groups"])
+    # a payslip already issued in this month is never re-cut (generate_payslips skips the employee): the back pay of that
+    # person would not be on any payslip of this month
+    affected = {g["employee_id"] for g in report["groups"]}
+    issued = db.scalars(select(Payslip).where(Payslip.period == period, Payslip.employee_id.in_(affected),
+                                              Payslip.status != "draft").order_by(Payslip.emp_no, Payslip.id)).all()
+    if issued:
+        raise HTTPException(409, {
+            "code": "payslip_issued", "payslips": [{"id": p.id, "slip_no": p.slip_no, "emp_no": p.emp_no,
+                                                    "emp_name": p.emp_name} for p in issued],
+            "message": (f"{period} 已经有 {len(issued)} 张受影响员工的工资条签发了"
+                        f"（{'、'.join(f'{p.emp_name}（{p.slip_no}）' for p in issued[:10])}{' 等' if len(issued) > 10 else ''}），"
+                        f"补发进不了这些工资条：请选下一个开放的工资月做积压补发，或先撤回这些工资条")})
+    # quantity rows whose source is still incomplete: not paid now, kept with the release and paid as back pay as soon as
+    # our side confirms their quantity (pay_gate.released_ids)
+    waiting = [r for r in report["quantity_unconfirmed"] if not r["complete"]]
+    waiting_per_emp: dict[int, int] = defaultdict(int)
+    for r in waiting:
+        waiting_per_emp[r["employee_id"]] += 1
+    sent, missing = pay_gate.notify_backlog(db, period, report["groups"], waiting=waiting_per_emp)
     earliest = min(g["earliest"] for g in report["groups"] if g["earliest"])
     rel = PayrollBacklogRelease(period=period, timesheet_ids=json.dumps(ids), row_count=len(ids),
+                                waiting_ids=json.dumps(sorted(r["id"] for r in waiting)),
                                 employee_count=report["employees"], total_amount=report["amount"],
                                 earliest_work_date=date.fromisoformat(earliest), window_start=window,
                                 outside_window=report["outside_window"], notified=sent,
@@ -3396,11 +3436,12 @@ def release_payroll_backlog(period: str = Body(..., embed=True), user: User = De
                     target_table="payroll_backlog_releases", target_id=period,
                     detail=(f"一次性积压补发进 {period}：{len(ids)} 条 / {report['employees']} 人 / € {report['amount']:.2f}，"
                             f"其中 {report['outside_window']} 条超出补发窗口（payroll_carryover_months = {payroll_cycle.carry_months()}，"
-                            f"这一次放宽）；已通知 {sent} 人，{len(missing)} 人没有账号要另行通知")[:500]))
+                            f"这一次放宽）；{len(waiting)} 条计件 / 卸柜行来源还不完整，等我方数量确认后补发；"
+                            f"已通知 {sent} 人，{len(missing)} 人没有账号要另行通知")[:500]))
     db.commit()
     return {"period": period, "rows": len(ids), "employees": report["employees"], "amount": report["amount"],
             "outside_window": report["outside_window"], "notified": sent, "not_notified": missing,
-            "groups": report["groups"]}
+            "waiting": waiting, "groups": report["groups"]}
 
 
 @router.get("/pay-models")

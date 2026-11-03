@@ -149,6 +149,40 @@ def _mask_leave_fields(row: dict) -> dict:
     return row
 
 
+def sick_leave_refs(db: Session, employee_ids) -> tuple[set[int], set[int]]:
+    """(event ids, approval ids) that belong to the sick leaves of these employees (0.15): the leave approvals with a sick
+    leave type; every leave event of them — the request 「请假申请待审批」, the rejection 「请假申请被驳回」 (its note is HR's
+    free text), the executed 「请假（krank）…」 — found by details.approval_id or the approval's own event links; the events of a
+    sick LeaveRecord; and events titled 「…（krank）…」. One rule for the personnel file, its documents and the downloads."""
+    ids = list(employee_ids)
+    if not ids:
+        return set(), set()
+    approvals = [a for a in db.scalars(select(PersonnelApproval).where(
+        PersonnelApproval.employee_id.in_(ids), PersonnelApproval.approval_type == "leave")).all() if _is_sick_leave(a)]
+    approval_ids = {a.id for a in approvals}
+    event_ids = {i for a in approvals for i in (a.request_event_id, a.event_id) if i}
+    sick_leave_ids = set(db.scalars(select(LeaveRecord.id).where(
+        LeaveRecord.employee_id.in_(ids), LeaveRecord.leave_type.in_(SICK_LEAVE_TYPES))).all())
+    for e in db.scalars(select(EmployeeEvent).where(EmployeeEvent.employee_id.in_(ids), EmployeeEvent.event_type == "leave")).all():
+        try:
+            linked = (json.loads(e.details) if e.details else {}).get("approval_id")
+        except (TypeError, ValueError, AttributeError):
+            linked = None
+        if (e.leave_id in sick_leave_ids or linked in approval_ids
+                or any(f"（{code}）" in (e.title or "") for code in SICK_LEAVE_TYPES)):
+            event_ids.add(e.id)
+    return event_ids, approval_ids
+
+
+def is_sick_document(db: Session, doc: EmployeeDocument) -> bool:
+    """A file filed with a sick leave (sick note / AU, 0.15): attached to its approval or to one of its events. Outside HR
+    such a file does not exist — every route that serves employee documents asks this."""
+    if not doc.approval_id and not doc.event_id:
+        return False
+    event_ids, approval_ids = sick_leave_refs(db, [doc.employee_id])
+    return doc.approval_id in approval_ids or doc.event_id in event_ids
+
+
 def _actor(user: User) -> str:
     return user.display_name or user.username
 
@@ -455,12 +489,9 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
         if d.event_id:
             events_by_id.setdefault(d.event_id, []).append({"id": d.id, "title": d.title})
     if not _is_hr(user):
-        # 0.15: outside HR a sick day reads 「缺勤」 — leave rows, their events and the sick notes filed with them
-        sick_leave_ids = {l.id for l in leaves if l.leave_type in SICK_LEAVE_TYPES}
-        sick_event_ids = {e.id for e in events if e.event_type == "leave" and (
-            e.leave_id in sick_leave_ids or any(f"（{code}）" in (e.title or "") for code in SICK_LEAVE_TYPES))}
-        sick_approval_ids = {a.id for a in db.scalars(select(PersonnelApproval).where(
-            PersonnelApproval.employee_id == emp_id, PersonnelApproval.approval_type == "leave")).all() if _is_sick_leave(a)}
+        # 0.15: outside HR a sick day reads 「缺勤」 — leave rows, their events (request, rejection with HR's note,
+        # execution) and the sick notes filed with them
+        sick_event_ids, sick_approval_ids = sick_leave_refs(db, [emp_id])
         docs = [(d, b) for d, b in docs if d.event_id not in sick_event_ids and d.approval_id not in sick_approval_ids]
         for event_id in sick_event_ids:
             events_by_id.pop(event_id, None)
@@ -471,7 +502,7 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
         row = {**_row(e), "details": json.loads(e.details) if e.details else None, "documents": events_by_id.get(e.id, [])}
         if e.id in sick_event_ids:
             row["title"] = _mask_sick_text(row["title"])
-            row["details"] = {k: v for k, v in (row["details"] or {}).items() if k not in ("notes", "leave_type")} or None
+            row["details"] = {k: v for k, v in (row["details"] or {}).items() if k not in ("notes", "leave_type", "note")} or None
         return row
 
     return {
@@ -566,6 +597,8 @@ def download_document(doc_id: int, inline: bool = False, user: User = Depends(ge
                       db: Session = Depends(get_db)):
     _hr(user)
     doc = _scoped_document(db, doc_id, user)
+    if not _is_hr(user) and is_sick_document(db, doc):
+        raise HTTPException(404, "文件不存在")   # 0.15: a sick note stays with HR, whichever route asks for it
     blob = db.get(FileBlob, doc.file_id)
     if blob is None:
         raise HTTPException(404, "文件内容不存在")
@@ -584,6 +617,8 @@ def delete_document(doc_id: int, user: User = Depends(get_current_user), db: Ses
     _hr(user)
     require_permission(user, "employees.write")
     doc = _scoped_document(db, doc_id, user)
+    if not _is_hr(user) and is_sick_document(db, doc):
+        raise HTTPException(404, "文件不存在")   # 0.15
     doc.is_deleted, doc.deleted_by, doc.deleted_at = True, user.display_name, datetime.utcnow()
     _event(db, db.get(Employee, doc.employee_id), "note", f"删除文件：{doc.title}", user, details={"document_id": doc.id})
     db.commit()
@@ -1135,7 +1170,9 @@ def _approval_dict(
         return out
     try:
         _require_decision_right(viewer, approval)
-        out["can_decide"] = approval.approval_type in _decidable_types(viewer)
+        # the approval page shows 批准 / 驳回 only when this is true (decide_approval refuses the requester too)
+        out["can_decide"] = (approval.approval_type in _decidable_types(viewer)
+                             and approval.requested_by != _actor(viewer))
     except HTTPException:
         out["can_decide"] = False
     if not _is_hr(viewer) and _is_sick_leave(approval):
@@ -1486,7 +1523,10 @@ def _execute_approval(db: Session, approval: PersonnelApproval, emp: Employee, u
                 if not contract.end_date or contract.end_date > last_day:
                     contract.end_date = last_day
             if last_day < business_date() and termination_due(db, emp):
-                end_employment(db, emp, deactivate_login=bool(p.get("deactivate_login", True)), actor=_actor(user), commit=False)
+                # people-10: the WMS revoke waits for decide_approval's commit and runs in the background
+                # (start_pending_wms_revokes), so the request never waits N × 10 s for unreachable WMS
+                end_employment(db, emp, deactivate_login=bool(p.get("deactivate_login", True)), actor=_actor(user),
+                               commit=False, revoke_wms="after_commit")
         return _event(db, emp, "termination", f"离职（{p['termination_type']}），最后工作日 {last_day:%Y-%m-%d}", user,
                       event_date=date.fromisoformat(p["notice_date"]) if p.get("notice_date") else business_date(),
                       details={**p, "approval_id": approval.id, "approval_status": "executed"})
@@ -1645,6 +1685,8 @@ def decide_approval(approval_id: int, body: ApprovalDecisionIn, user: User = Dep
         approval.event_id = event.id
         _approval_audit(db, approval, "rejected", user, body.note)
     db.commit()
+    from backend.services.terminations import start_pending_wms_revokes
+    start_pending_wms_revokes(db)   # a termination ended now: WMS revoke after the commit, in the background
     return _approval_dict(approval, emp, attachments=_approval_documents(db, [approval.id]).get(approval.id), viewer=user)
 
 

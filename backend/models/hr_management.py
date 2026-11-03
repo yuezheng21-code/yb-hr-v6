@@ -198,7 +198,9 @@ class MinimumWageRule(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     scope: Mapped[str] = mapped_column(String(40), nullable=False, default="DE_GENERAL")
     # all = every employee (statutory MiLoG, scope enabled in minimum_wage_scopes);
-    # aueg = only temporary agency workers, on the days they are assigned to an AÜG work package (GVP tariff grades)
+    # aueg = only agency workers of the group's AÜG company (Rental 579), every day of that employment whatever the work
+    # package of the day (labor_law.is_rental579_employee): the Lohnuntergrenze (DE_AUEG_LPUG) for all of them, a GVP
+    # tariff grade (scope GVP_<grade>) only for the person whose grade it is (labor_law._aueg_rule_applies)
     applies_to: Mapped[Optional[str]] = mapped_column(String(10), default="all")
     hourly_rate: Mapped[float] = mapped_column(Float, nullable=False)
     effective_from: Mapped[date] = mapped_column(Date, nullable=False, index=True)

@@ -9,9 +9,10 @@ from backend.database import Base
 #   none   不用 WMS（甲方用自己的系统，我们只派人）
 #   labour 只记作业（卸柜场、项目现场：PDA 接任务、计件、拍照，不管库存）
 #   hub    作业中枢（甲方或其仓库方的系统给我们发工单，库存在对方系统里）
-#   stock  自营库存（我们自己的海外仓、退货/维修中心）
+#   stock  自营仓（暂不开放）：我们没有自己的仓（0.10 / K14）；新仓和改模式都不能选（routers/warehouses.py 422），
+#          已有的 stock 仓照常同步，按 WMS 的模式切换报告转成 hub。代码保留，以后有自营仓再开
 WMS_MODES = ("none", "labour", "hub", "stock")
-WMS_MODE_LABELS = {"none": "不用 WMS", "labour": "只记作业", "hub": "作业中枢", "stock": "自营库存"}
+WMS_MODE_LABELS = {"none": "不用 WMS", "labour": "只记作业", "hub": "作业中枢", "stock": "自营仓（暂不开放）"}
 
 
 class Warehouse(Base):

@@ -143,7 +143,8 @@ function Payslips({ token, user }) {
       const r = await api(`${F}/payslips/generate`, { method: 'POST', body: { period }, token });
       // employer changes, removed drafts, an old database that keeps one payslip per person: say so, never silently
       const notes = (r.notes || []).filter(n => /雇主公司|劳动关系|PostgreSQL/.test(n));
-      showToast(`新建 ${r.created}，更新 ${r.updated}，已签发未改动 ${r.skipped_issued}${r.unverified_timesheets ? `；${r.unverified_timesheets} 条已入账工时尚未三方确认，未计入` : ''}`
+      showToast(`新建 ${r.created}，更新 ${r.updated}，已签发未改动 ${r.skipped_issued}${r.unverified_timesheets ? `；${r.unverified_timesheets} 条计件 / 卸柜行还没有我方数量确认，这次不发；可在「工资月」页做截止日确认` : ''}`
+        + (r.worker_disputed?.length ? `；${r.worker_disputed.length} 条工人有异议的工时按雇主记录照发（「工资月 › 工资闸门」里列出）` : '')
         + (notes.length ? `。${notes.join('；')}` : ''), notes.some(n => /PostgreSQL|对不上/.test(n)) ? 'err' : undefined);
       load();
     }
@@ -872,7 +873,7 @@ function Datev({ token, user }) {
     ...(b.lodas_missing.length ? [['LODAS Lohnart 未配置（至少「工时」）：到「系统设置 → 财务 / DATEV」填写，编号找税务师要', '/settings']] : []),
   ];
   const hintsOf = b => [
-    ...(b.unverified_timesheets > 0 ? [`本月有 ${b.unverified_timesheets} 条已入账工时尚未完成员工/客户/雇主三方确认，工资条与 LODAS 不计入，请先在「核对」中处理`] : []),
+    ...(b.unverified_timesheets > 0 ? [`本月有 ${b.unverified_timesheets} 条计件 / 卸柜行还没有我方数量确认，这次不发，工资条与 LODAS 不计入；可在「工资月」页做截止日确认（来源完整的照发、事后复核）。工资不等甲方`] : []),
     ...(b.missing_pnr.length ? [`没有 DATEV 人员编号，LODAS 会跳过（在员工档案 → 个人信息中填写）：${b.missing_pnr.map(m => `${m.name}（${m.emp_no}）`).join('、')}`] : []),
     ...(b.duplicate_pnr?.length ? [`同一家公司里 DATEV 人员编号重复：${b.duplicate_pnr.join('、')}——LODAS 会把两个人的工资算到一起，请在员工档案 → 个人信息里改正`] : []),
     ...(fin && b.bookings.unmapped_revenue_invoices?.length ? [`Buchungsstapel 会被拦下：这些账单的税务处理没有收入科目（系统设置 → 财务 / DATEV）：${b.bookings.unmapped_revenue_invoices.join('、')}`] : []),

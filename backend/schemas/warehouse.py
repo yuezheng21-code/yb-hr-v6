@@ -12,7 +12,7 @@ def _check_wms_mode(value: Optional[str]) -> Optional[str]:
         return None
     value = str(value).strip().lower()
     if value not in WMS_MODES:
-        raise ValueError("WMS 模式只能是 none（不用 WMS）、labour（只记作业）、hub（作业中枢）或 stock（自营库存）")
+        raise ValueError("WMS 模式只能是 none（不用 WMS）、labour（只记作业）、hub（作业中枢）或 stock「自营仓（暂不开放）」")
     return value
 
 

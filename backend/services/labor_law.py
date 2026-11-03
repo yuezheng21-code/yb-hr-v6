@@ -96,8 +96,9 @@ def minimum_wage_floor(db, on_date: date, employee_id: Optional[int] = None, *, 
     Without an employee: the floor for everyone (statutory minimum and any scope enabled in
     ``minimum_wage_scopes`` for all employees). With an employee of the group's agency company that day
     (is_rental579_employee: employer of the day, whatever the work package of the day is — lent to a Werkvertrag
-    package, or no assignment at all), rules marked ``applies_to = "aueg"`` (the AÜG Lohnuntergrenze, GVP tariff
-    grades) count as well. So do they on a day the person is on an AÜG placement while the employer is recorded
+    package, or no assignment at all), rules marked ``applies_to = "aueg"`` count as well: the AÜG Lohnuntergrenze
+    (DE_AUEG_LPUG) for every one of them, a GVP tariff grade (GVP_<grade>) only for the person in that grade
+    (_aueg_rule_applies). So do they on a day the person is on an AÜG placement while the employer is recorded
     otherwise (legacy data): a floor never drops because a record is incomplete. Everyone else (Yuan Bo / CDW staff
     on Werkvertrag / Dienstvertrag work) gets the general floor (MiLoG).
     An apprentice that day has no hourly floor at all (§ 22 Abs. 3 MiLoG: the BBiG minimum allowance applies
@@ -115,8 +116,35 @@ def minimum_wage_floor(db, on_date: date, employee_id: Optional[int] = None, *, 
     if not rates:  # official rules not seeded yet: the statutory schedule
         rates = [statutory_minimum_wage(on_date)]
     if employee_id is not None and (is_rental579_employee(db, employee_id, on_date) or is_aueg_on(db, employee_id, on_date)):
-        rates += db.scalars(select(MinimumWageRule.hourly_rate).where(MinimumWageRule.applies_to == "aueg", *active)).all()
+        grade_scope = _gvp_grade_scope(db, employee_id)
+        for scope, rate in db.execute(select(MinimumWageRule.scope, MinimumWageRule.hourly_rate).where(
+                MinimumWageRule.applies_to == "aueg", *active)).all():
+            if _aueg_rule_applies(scope, grade_scope):
+                rates.append(rate)
     return float(max(rates))
+
+
+GVP_SCOPE_PREFIX = "GVP"
+
+
+def _gvp_grade_scope(db, employee_id: int) -> Optional[str]:
+    """The GVP grade scope of this employee, GVP_<grade> (grade as recorded on the employee, e.g. EG3 → GVP_EG3)."""
+    from backend.models.employee import Employee
+
+    grade = db.scalar(select(Employee.grade).where(Employee.id == employee_id))
+    grade = str(grade or "").strip().upper()
+    return f"{GVP_SCOPE_PREFIX}_{grade}" if grade else None
+
+
+def _aueg_rule_applies(scope: Optional[str], grade_scope: Optional[str]) -> bool:
+    """people-7: an AÜG-only rule (applies_to = aueg) for an agency worker of the day. A floor for every agency worker
+    (the Lohnuntergrenze DE_AUEG_LPUG, any scope not starting with GVP) always counts; a GVP tariff grade rule
+    (GVP_EG1 … GVP_EGn) only for the person in that grade (GVP_<employee.grade>) — never the highest grade for everyone,
+    which would raise every rate to it (an overpayment that cannot be taken back)."""
+    scope = str(scope or "").strip().upper()
+    if not scope.startswith(GVP_SCOPE_PREFIX):
+        return True
+    return grade_scope is not None and scope == grade_scope
 
 
 # ── ArbZG ───────────────────────────────────────────────────────────────────

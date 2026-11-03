@@ -34,7 +34,7 @@ const today = () => { const now = new Date(); return [now.getFullYear(), String(
 const newContract = () => ({
   contract_no: '', entity_id: '', customer_id: '', title: '', delivery_model: 'aueg',
   effective_from: today(), effective_until: '', settlement_cycle: 'monthly',
-  payment_terms_days: '', currency: 'EUR', status: 'draft', notes: '',
+  payment_terms_days: '', currency: 'EUR', status: 'draft', notes: '', deemed_acceptance_werktage: 5,
 });
 const newPackage = () => ({
   package_no: '', customer_contract_id: '', warehouse_code: '', name: '',
@@ -78,8 +78,8 @@ const secondaryStyle = {
 function Field({ label, children }) {
   return <label style={labelStyle}><span>{label}</span>{children}</label>;
 }
-function TextInput({ value, onChange, type = 'text', required = false, placeholder = '', step }) {
-  return <input style={fieldStyle} type={type} value={value ?? ''} onChange={onChange} required={required} placeholder={placeholder} step={step} />;
+function TextInput({ value, onChange, type = 'text', required = false, placeholder = '', step, min, max, title }) {
+  return <input style={fieldStyle} type={type} value={value ?? ''} onChange={onChange} required={required} placeholder={placeholder} step={step} min={min} max={max} title={title} />;
 }
 function SelectInput({ value, onChange, options, required = false, disabled = false, placeholder = '请选择' }) {
   return (
@@ -472,6 +472,7 @@ export default function DeliverySetup({ token, user }) {
       effective_until: dateText(contract.effective_until),
       payment_terms_days: contract.payment_terms_days ?? '',
       notes: contract.notes || '',
+      deemed_acceptance_werktage: contract.deemed_acceptance_werktage ?? 5,
     });
     setEditingContractId(contract.id);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -488,6 +489,7 @@ export default function DeliverySetup({ token, user }) {
       payment_terms_days: contractForm.payment_terms_days === '' ? null : Number(contractForm.payment_terms_days),
       effective_until: contractForm.effective_until || null,
       notes: contractForm.notes || null,
+      deemed_acceptance_werktage: contractForm.deemed_acceptance_werktage === '' ? null : Number(contractForm.deemed_acceptance_werktage),
     };
     try {
       await api('/api/v1/delivery/contracts' + (editingContractId ? '/' + editingContractId : ''), {
@@ -579,7 +581,7 @@ export default function DeliverySetup({ token, user }) {
   const steps = [
     { label: '甲方 × 仓库', sub: links.length ? `${links.length} 个关联` : '还没有', state: links.length ? 'done' : 'cur', help: '先在「财务中心 › 客户」建甲方，再在这里把甲方和它的仓库关联起来。只有关联后才能建工作包。' },
     { label: '客户合同', sub: noEntity ? `${noEntity} 份没选签约公司` : liveContracts.length ? `${liveContracts.length} 份有效` : '还没有', state: noEntity ? 'bad' : liveContracts.length ? 'done' : links.length ? 'cur' : 'todo',
-      help: '每份合同选交付模式（派遣 / 承揽 / 服务）和签约的集团公司：客户要自己指挥工人 → Rental 579 派遣；客户只要结果 → Yuan Bo 承揽。系统拒绝不匹配的组合。' },
+      help: '每份合同选交付模式（派遣 / 承揽 / 服务）和签约的集团公司：客户要自己指挥工人 → Rental 579 派遣；客户只要结果 → Yuan Bo 承揽。系统拒绝不匹配的组合。承揽 / 服务合同还要填「视为认可期限」（Werktage，默认 5）：甲方收到交付证明后这么多个 Werktage 没有异议就可以开票。' },
     { label: '工作包', sub: livePackages.length ? `${livePackages.length} 个在执行` : '还没有', state: livePackages.length ? 'done' : liveContracts.length ? 'cur' : 'todo', help: '合同下按仓库建工作包：计价方式（小时 / 柜 / 件）、结算周期、交付模式——工时、结算和内部结算都按它算。' },
     { label: '驻场派工', state: 'todo', help: '在「驻场编制」把员工派到工作包；派到派遣工作包的员工自动按 GVP 工资底线和 9 / 18 个月规则检查。', onClick: () => navigate('/staffing') },
     { label: '工时 → 结算 → 账单', state: 'todo', help: '工时记录按工作包入账 → 工资月 / 供应商结算 → 甲方账单按合同计价生成。', onClick: () => navigate('/timesheets') },
@@ -662,6 +664,7 @@ export default function DeliverySetup({ token, user }) {
           <Field label="付款期限（天）"><TextInput type="number" value={contractForm.payment_terms_days} onChange={e => setContractForm({ ...contractForm, payment_terms_days: e.target.value })} placeholder="沿用客户默认期限" /></Field>
           <Field label="币种"><TextInput value={contractForm.currency} required onChange={e => setContractForm({ ...contractForm, currency: e.target.value.toUpperCase() })} /></Field>
           <Field label="状态"><SelectInput value={contractForm.status} required onChange={e => setContractForm({ ...contractForm, status: e.target.value })} options={CONTRACT_STATUS} placeholder="选择状态" /></Field>
+          {contractForm.delivery_model !== 'aueg' && <Field label="视为认可期限（Werktage，1–30）"><TextInput type="number" min="1" max="30" step="1" value={contractForm.deemed_acceptance_werktage} required onChange={e => setContractForm({ ...contractForm, deemed_acceptance_werktage: e.target.value })} title="甲方收到交付证明 / SLA 月报后多少个 Werktage（周一到周六，不含法定节假日）内没有异议就视为认可；SLA 月报的期限句和承揽 / 服务的开票都按它，已登记的交付证明保留登记时的天数" /></Field>}
           <Field label="备注"><TextInput value={contractForm.notes} onChange={e => setContractForm({ ...contractForm, notes: e.target.value })} /></Field>
           <div style={{ display: 'flex', gap: 8, alignItems: 'end' }}>
             <button style={primaryStyle} disabled={saving}>{saving ? '保存中…' : editingContractId ? '保存合同' : '建立合同'}</button>
@@ -676,6 +679,7 @@ export default function DeliverySetup({ token, user }) {
             { key: 'delivery_model', label: '模式', render: row => DELIVERY_OPTIONS.find(x => x[0] === row.delivery_model)?.[1] || row.delivery_model },
             { key: 'period', label: '有效期', render: row => dateText(row.effective_from) + ' — ' + (dateText(row.effective_until) || '长期') },
             { key: 'settlement_cycle', label: '结算周期', render: row => CYCLE_OPTIONS.find(x => x[0] === row.settlement_cycle)?.[1] || row.settlement_cycle },
+            { key: 'deemed_acceptance_werktage', label: '视为认可', render: row => row.delivery_model === 'aueg' ? '—' : `${row.deemed_acceptance_werktage ?? 5} 个 Werktage` },
             { key: 'status', label: '状态', render: row => CONTRACT_STATUS.find(x => x[0] === row.status)?.[1] || row.status },
           ]}
           rows={contracts}

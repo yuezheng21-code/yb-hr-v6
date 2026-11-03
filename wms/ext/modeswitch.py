@@ -11,8 +11,9 @@ Covered warehouses (production rule: WMS_ALLOW_STOCK off):
   · empty mode never paired — counted as 'hub' in production (the switch this plan adds to the WMS paper);
   · explicit stock — production does not open WMS_ALLOW_STOCK, it is turned into hub (A question 17).
 Items per warehouse: open waves with reservations, mode-A returns (return orders / units), open handover manifests,
-fees not on a statement, active shop connections, webhook subscriptions, API keys, carrier accounts with live labels
-that were not voided, client (seller) users. Nothing here writes; the caller never commits.
+fees not on a statement (with their ids, to void one by one), active shop connections, webhook subscriptions, API keys,
+carrier accounts with live labels that were not voided, client (seller) users. Nothing here writes; the caller never
+commits (the script opens a read-only session).
 
 The platform PUT (ext/platform.py) runs the same checklist on every later mode change of a warehouse and opens one
 'mode_switch_open_items' exception when something is open (it does not block HR's sync)."""
@@ -80,6 +81,10 @@ def tenant_items(db: Session, tenant_id: str) -> dict:
                                                                ReturnUnit.status.notin_(["released", "cancelled"])))
     fees = db.execute(select(func.count(FeeEntry.id), func.coalesce(func.sum(FeeEntry.amount_minor), 0)).where(
         FeeEntry.tenant_id == tenant_id, FeeEntry.status == "posted", FeeEntry.statement_id.is_(None))).one()
+    # the ids to void one by one (console 「待作废的卖家费用」 or POST /api/v2/fees/{id}/void, a reason each)
+    fee_ids = list(db.scalars(select(FeeEntry.id).where(FeeEntry.tenant_id == tenant_id, FeeEntry.status == "posted",
+                                                         FeeEntry.statement_id.is_(None))
+                              .order_by(FeeEntry.occurred_on, FeeEntry.created_at, FeeEntry.id)).all())
     accounts = _count(db, select(func.count(func.distinct(CarrierAccount.id))).join(
         LabelPurchase, LabelPurchase.account_id == CarrierAccount.id).where(
         CarrierAccount.tenant_id == tenant_id, CarrierAccount.active.is_(True), LabelPurchase.status == "bought"))
@@ -87,7 +92,7 @@ def tenant_items(db: Session, tenant_id: str) -> dict:
         "open_waves": (len(waves), {"reserved_units": reserved}),
         "mode_a_returns": (returns + units, {"return_orders": returns, "return_units_mode_a": units}),
         "open_manifests": (_count(db, select(func.count(Manifest.id)).where(Manifest.tenant_id == tenant_id, Manifest.status == "open")), {}),
-        "unreconciled_fees": (int(fees[0] or 0), {"amount_minor": int(fees[1] or 0)}),
+        "unreconciled_fees": (int(fees[0] or 0), {"amount_minor": int(fees[1] or 0), "fee_ids": fee_ids}),
         "platform_connections": (_count(db, select(func.count(PlatformConnection.id)).where(
             PlatformConnection.tenant_id == tenant_id, PlatformConnection.status.in_(["active", "error", "pending"]))), {}),
         "webhook_subscriptions": (_count(db, select(func.count(WebhookSubscription.id)).where(
@@ -98,6 +103,14 @@ def tenant_items(db: Session, tenant_id: str) -> dict:
                                                                       User.active.is_(True), ~User.username.startswith("svc:"))), {}),
     }
     return {key: {"label": ITEMS[key][0], "decision": ITEMS[key][1], "count": n, **extra} for key, (n, extra) in counts.items()}
+
+
+def fee_ids_note(item: dict, limit: int = 20) -> str:
+    """「（费用 id：a，b … 等 N 条）」 for the unreconciled_fees item (exception text); '' for every other item."""
+    ids = item.get("fee_ids") or []
+    if not ids:
+        return ""
+    return "（费用 id：" + "，".join(ids[:limit]) + (f" … 共 {len(ids)} 条" if len(ids) > limit else "") + "）"
 
 
 def tenant_report(db: Session, tenant: Tenant) -> dict:
@@ -127,9 +140,11 @@ def render_text(rows: list[dict]) -> str:
             out.append("  没有待决定的事项。")
         for key in r["open_items"]:
             item = r["items"][key]
-            extra = {k: v for k, v in item.items() if k not in ("label", "decision", "count")}
+            extra = {k: v for k, v in item.items() if k not in ("label", "decision", "count") and not isinstance(v, list)}
             more = "（" + "，".join(f"{k}={v}" for k, v in extra.items()) + "）" if extra else ""
             out.append(f"  - {item['label']}：{item['count']}{more}　决定：{item['decision']}")
+            if item.get("fee_ids"):
+                out.append("    要作废的费用 id：" + "，".join(item["fee_ids"]))
         out.append("")
     out.append("规则：单据按建单时的行为走完；每一项都有决定后才上线 0.10。")
     return "\n".join(out)

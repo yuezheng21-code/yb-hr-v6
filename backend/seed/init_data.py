@@ -684,6 +684,15 @@ def seed_qa_activity(db: Session) -> None:
             db.flush()
         customers[name] = customer
 
+    # 0.9 甲方 ∩ 仓库: qa_client is TEST Amazon DE's account. Unbound it would see nothing at the shared sites QA2 / QA3
+    # (only QA1, where Amazon is the single customer). Added once; a binding an admin changed later is kept.
+    from backend.models.domain import ClientAccountCustomer
+    qa_client = db.scalar(select(User).where(User.username == "qa_client", User.role == "client"))
+    if qa_client is not None and db.scalar(select(ClientAccountCustomer.id).where(
+            ClientAccountCustomer.user_id == qa_client.id).limit(1)) is None:
+        db.add(ClientAccountCustomer(user_id=qa_client.id, customer_id=customers["TEST Amazon DE"].id))
+        db.flush()
+
     def add_op(ref, employee, operation, quantity, hours, workday, source, reference, warehouse_code, client):
         row = db.scalar(select(OperationLog).where(
             OperationLog.source == source, OperationLog.external_ref == ref))

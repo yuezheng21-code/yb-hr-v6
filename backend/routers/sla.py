@@ -341,6 +341,10 @@ def decide_delivery_proof(proof_id: int, body: ProofDecisionIn, user: User = Dep
     on = body.on or business_date()
     if on < proof.sent_on:
         raise HTTPException(422, "日期不能早于发送日期")
+    if on > business_date():
+        # money-9: an acceptance dated in the future would bill before the client accepted (proof_state also counts an
+        # acceptance only from its date on)
+        raise HTTPException(422, "日期不能是将来的日期：请在甲方实际认可 / 提异议的那天或之后登记")
     note = (body.note or "").strip() or None
     if body.decision == "accept":
         proof.status, proof.accepted_on = "accepted", on

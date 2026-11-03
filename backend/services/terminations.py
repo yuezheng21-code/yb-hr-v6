@@ -30,7 +30,8 @@ _STARTED = False
 # later of 00:00 (Europe/Berlin) after the last day and the end of a shift started on or before the last day — before
 # shift objects exist (plan 1.1): an open clock-in (the person's last clock event is a clock-in of the last day or
 # earlier) waits for its clock-out, at most until its start + SHIFT_CLOSE_MAX_HOURS. Then one job ends, in one go: the
-# HR login, every WMS session (revoke_everywhere, synchronously; a WMS that does not confirm leaves a reminder for HR),
+# HR login, every WMS session (revoke_everywhere; synchronously in the hourly job, in the background after the commit
+# when an approval of a past last day ends it at once; a WMS that does not confirm leaves a reminder for HR),
 # the badge (code cleared, time of voiding kept), the planned / active placements (end = last day) and the operator
 # aliases (valid until the last day). Known limit until plan 3.9: the WMS gate checks the calendar day, so a WMS task
 # after 00:00 of a night shift on the last day is refused there; the HR clock-out works.
@@ -63,14 +64,64 @@ def termination_due(db, emp, now: Optional[datetime] = None) -> bool:
     return open_last_shift(db, emp, now) is None
 
 
+PENDING_REVOKES_KEY = "termination_pending_wms_revokes"   # Session.info: revokes waiting for the caller's commit
+
+
+def _wms_unconfirmed_reminder(db, name: str, emp_no: str, leave, failed: list[str]) -> None:
+    body = (f"{name}（{emp_no}）最后一天 {leave.isoformat()}，HR 已收回权限，但以下 WMS 没有确认撤销："
+            f"{'、'.join(failed)}。已打开的 WMS 会话可能还能用（最长 10 小时）：请在这些 WMS 里手工停用这个账号，"
+            f"或等 WMS 恢复连接后在「系统 › 用户」里对这个账号再执行一次停用。")
+    from backend.models.message import SystemMessage
+    for role in ("hr", "admin"):
+        db.add(SystemMessage(sender="system", sender_display="离职收回", recipient_role=role,
+                             subject=f"WMS 撤销未确认：{name}（{emp_no}）"[:200], body=body,
+                             msg_type="alert", priority="high"))
+
+
+def _revoke_in_background(bind, user_id: int, name: str, emp_no: str, leave) -> None:
+    """Thread body: revoke at every WMS (each waits at most 10 s), then the reminder for the ones that did not confirm,
+    in a session of its own (the request's session is closed by then)."""
+    from sqlalchemy.orm import sessionmaker
+    from backend.services.wms_sso import revoke_everywhere
+
+    db = sessionmaker(bind=bind)()
+    try:
+        failed = revoke_everywhere(db, user_id, wait=True)
+        if failed:
+            _wms_unconfirmed_reminder(db, name, emp_no, leave, failed)
+            db.commit()
+    except Exception as exc:  # noqa: BLE001 — never let a background revoke crash anything; the hourly runs stay
+        db.rollback()
+        print(f"⚠ background WMS revoke for user {user_id} failed: {type(exc).__name__}: {exc}")
+    finally:
+        db.close()
+
+
+def start_pending_wms_revokes(db) -> list[threading.Thread]:
+    """Run right after the commit that ended the employments (people-10): the WMS revokes end_employment(revoke_wms=
+    "after_commit") recorded, each in a background thread — the HTTP request does not wait N × 10 s for unreachable WMS,
+    and a WMS is only told after HR's own change is committed. Returns the started threads (tests join them)."""
+    pending = db.info.pop(PENDING_REVOKES_KEY, None) or []
+    threads = []
+    bind = db.get_bind()
+    for user_id, name, emp_no, leave in pending:
+        t = threading.Thread(target=_revoke_in_background, args=(bind, user_id, name, emp_no, leave),
+                             name=f"yb-termination-revoke-{user_id}", daemon=True)
+        t.start()
+        threads.append(t)
+    return threads
+
+
 def end_employment(db, emp, *, now: Optional[datetime] = None, deactivate_login: Optional[bool] = None,
-                   actor: str = "系统任务", commit: bool = True) -> dict:
+                   actor: str = "系统任务", commit: bool = True, revoke_wms: str = "wait") -> dict:
     """Everything that ends with the employment, in one go (call only when termination_due). DB changes first (with
-    commit: committed), then the WMS revoke, synchronously; the WMS that did not confirm get a reminder to HR.
+    commit: committed), then the WMS revoke; the WMS that did not confirm get a reminder to HR.
+    ``revoke_wms``: "wait" (the hourly job) revokes synchronously here; "after_commit" (the approval request, which
+    commits itself) only records the revoke — the caller runs start_pending_wms_revokes(db) after its commit, and the
+    revoke runs in the background (people-10).
     ``deactivate_login`` None = as decided at approval (the latest termination event, default True); False keeps the
     account for the leaver's self-service (payslips) — the WMS sessions end either way. Returns what was done."""
     from backend.models.audit_log import AuditLog
-    from backend.models.message import SystemMessage
     from backend.models.operation import OperatorAlias
     from backend.models.personnel import EmployeeContract, EmployeeEvent
     from backend.models.user import User
@@ -113,17 +164,13 @@ def end_employment(db, emp, *, now: Optional[datetime] = None, deactivate_login:
     if commit:
         db.commit()
     failed: list[str] = []
-    if linked is not None:
+    if linked is not None and revoke_wms == "after_commit":
+        db.info.setdefault(PENDING_REVOKES_KEY, []).append((linked.id, emp.name, emp.emp_no, leave))
+    elif linked is not None:
         from backend.services.wms_sso import revoke_everywhere
         failed = revoke_everywhere(db, linked.id, wait=True)
         if failed:
-            body = (f"{emp.name}（{emp.emp_no}）最后一天 {leave.isoformat()}，HR 已收回权限，但以下 WMS 没有确认撤销："
-                    f"{'、'.join(failed)}。已打开的 WMS 会话可能还能用（最长 10 小时）：请在这些 WMS 里手工停用这个账号，"
-                    f"或等 WMS 恢复连接后在「系统 › 用户」里对这个账号再执行一次停用。")
-            for role in ("hr", "admin"):
-                db.add(SystemMessage(sender="system", sender_display="离职收回", recipient_role=role,
-                                     subject=f"WMS 撤销未确认：{emp.name}（{emp.emp_no}）"[:200], body=body,
-                                     msg_type="alert", priority="high"))
+            _wms_unconfirmed_reminder(db, emp.name, emp.emp_no, leave, failed)
             if commit:
                 db.commit()
     return {"employee_id": emp.id, "placements": placements, "aliases": aliases, "badge_voided": badge_voided,
@@ -228,6 +275,7 @@ def _run_due_jobs(db) -> None:
     from backend.services.compliance_hub import remind_due as remind_compliance
     from backend.services.sla_report import monthly_notice as sla_monthly_notice
     from backend.services.wms_sso import revoke_ended_placements
+    from backend.routers.clock import escalate_missing_clock_out_tasks
 
     jobs = (("termination(s)", apply_due_terminations),
             ("ended employment(s): badge / placements / aliases closed", close_leftovers_of_ended_employments),
@@ -238,6 +286,7 @@ def _run_due_jobs(db) -> None:
             ("timesheet draft(s) from clock", draft_due_from_clock),
             ("journal anchor", anchor_if_due), ("working-time statement(s)", generate_due_statements),
             ("clock location(s) purged", purge_clock_locations),
+            ("missing clock-out task(s) escalated to HR", escalate_missing_clock_out_tasks),
             ("referral milestone(s) waiting", remind_due_milestones),
             ("wage policy reminder(s)", remind_wage_policy),
             ("short-term limit reminder(s)", remind_short_term),

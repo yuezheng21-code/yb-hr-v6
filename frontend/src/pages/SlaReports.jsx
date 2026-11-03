@@ -261,6 +261,7 @@ const PROOF_KINDS = { sla_report: 'SLA 月报', leistungsnachweis: 'Leistungsnac
 const PROOF_STATE = { waiting: ['等期限', ''], deemed: ['视为认可', 'ok'], accepted: ['甲方已认可', 'ok'], objected: ['甲方有异议', 'bad'], withdrawn: ['已作废', ''] };
 const MODEL_LABEL = { aueg: '派遣', werkvertrag: '承揽', dienstvertrag: '服务' };
 const monthBounds = (y, m) => [`${y}-${String(m).padStart(2, '0')}-01`, new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)];
+const todayIso = () => { const t = new Date(); return `${ym(t)}-${String(t.getDate()).padStart(2, '0')}`; };
 
 /** 交付证明（阶段 0.8 计费闸门）：财务登记哪天把月度交付证明 / SLA 月报发给了甲方、甲方认可或异议；
  * 承揽 / 服务的账单草稿只生成「雇主已确认 + 交付证明已发 + N 个 Werktage 无异议（或明确认可）」的行。 */
@@ -273,7 +274,7 @@ function DeliveryProofs({ token, toast, y, m, report }) {
   if (!data) return null;
   const contracts = data.contracts.filter(c => c.delivery_model !== 'aueg');
   const newForm = () => setForm({ customer_contract_id: contracts[0]?.id || '', warehouse_code: report?.warehouse?.code || '', period_from: from, period_to: to,
-    kind: 'leistungsnachweis', sent_on: new Date().toISOString().slice(0, 10), received_on: '', document_ref: '', recipient: '' });
+    kind: 'leistungsnachweis', sent_on: todayIso(), received_on: '', document_ref: '', recipient: '' });
   const save = async () => {
     try {
       await api(`${A}/delivery-proofs`, { method: 'POST', token, body: { ...form, customer_contract_id: Number(form.customer_contract_id),
@@ -285,7 +286,8 @@ function DeliveryProofs({ token, toast, y, m, report }) {
     const note = decision === 'object' ? window.prompt('甲方异议的内容（必填）') : decision === 'withdraw' ? window.prompt('作废原因（例如：发错了 / 已被更正版取代）') : '';
     if (decision === 'object' && !note) return;
     if (decision === 'withdraw' && note === null) return;
-    const on = decision === 'withdraw' ? null : (window.prompt(decision === 'accept' ? '甲方认可的日期（YYYY-MM-DD）' : '甲方提异议的日期（YYYY-MM-DD）', new Date().toISOString().slice(0, 10)) || null);
+    const on = decision === 'withdraw' ? null : (window.prompt(decision === 'accept' ? '甲方认可的日期（YYYY-MM-DD，不能是将来）' : '甲方提异议的日期（YYYY-MM-DD，不能是将来）', todayIso()) || null);
+    if (on && on > todayIso()) { toast('日期不能是将来的日期：请在甲方实际认可 / 提异议的那天或之后登记', 'err'); return; }
     try { await api(`${A}/delivery-proofs/${p.id}/decision`, { method: 'POST', token, body: { decision, on, note: note || null } }); load(); }
     catch (e) { toast(e.message, 'err'); }
   };
@@ -301,7 +303,8 @@ function DeliveryProofs({ token, toast, y, m, report }) {
         <h3 style={{ margin: 0 }}>交付证明 · 视为认可（承揽 / 服务的开票依据）</h3>
         {data.can_record && <button className="mz-btn mz-btn-s" disabled={!contracts.length} onClick={newForm}>登记发送日期</button>}
       </div>
-      <div className="tm" style={{ margin: '6px 0 10px' }}>从这里发出的 SLA 月报自动登记；在系统外发的由财务登记。期限从甲方收到的第二天起数（周一到周六，不含法定节假日）。只影响开票，工资不等甲方。派遣的工时由甲方在「三方核验」逐人确认，不用登记。</div>
+      <div className="tm" style={{ margin: '6px 0 10px' }}>从这里发出的 SLA 月报自动登记；在系统外发的由财务登记。期限从甲方收到的第二天起数（周一到周六，不含法定节假日）。只影响开票，工资不等甲方。派遣的工时由甲方在「三方核验」逐人确认，不用登记。
+        同一范围（工作包 / 仓库 / 整份合同）以最新一条为准，有工作包级的证明时按工作包级；整份合同的新证明盖不过工作包的异议——是更正版就把有异议的那条作废，或发同一范围的更正版。供应商对账 / 结算和项目毛利里的承揽 / 服务行也按这里的认可算。</div>
       <table className="ws-t"><thead><tr><th>合同</th><th>仓库 / 工作包</th><th>期间</th><th>类型</th><th>发出 / 收到</th><th>期限</th><th>状态</th><th /></tr></thead>
         <tbody>{data.items.map(p => {
           const [label, tone] = PROOF_STATE[p.state] || [p.state, ''];
@@ -331,8 +334,8 @@ function DeliveryProofs({ token, toast, y, m, report }) {
           <label>类型<select className="mz-select" value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })}>{Object.entries(PROOF_KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
           <label>期间从<input type="date" className="mz-input" value={form.period_from} onChange={e => setForm({ ...form, period_from: e.target.value })} /></label>
           <label>期间到<input type="date" className="mz-input" value={form.period_to} onChange={e => setForm({ ...form, period_to: e.target.value })} /></label>
-          <label>发送日期<input type="date" className="mz-input" value={form.sent_on} onChange={e => setForm({ ...form, sent_on: e.target.value })} /></label>
-          <label>签认人收到日期（空 = 发送日期）<input type="date" className="mz-input" value={form.received_on} onChange={e => setForm({ ...form, received_on: e.target.value })} /></label>
+          <label>发送日期<input type="date" className="mz-input" value={form.sent_on} max={todayIso()} onChange={e => setForm({ ...form, sent_on: e.target.value })} /></label>
+          <label>签认人收到日期（空 = 发送日期）<input type="date" className="mz-input" value={form.received_on} min={form.sent_on || undefined} max={todayIso()} onChange={e => setForm({ ...form, received_on: e.target.value })} /></label>
           <label className="cb-wide">文件 / 编号<input className="mz-input" value={form.document_ref} onChange={e => setForm({ ...form, document_ref: e.target.value })} placeholder="Leistungsnachweis 10/2026" /></label>
           <label className="cb-wide">收件人<input className="mz-input" value={form.recipient} onChange={e => setForm({ ...form, recipient: e.target.value })} /></label>
         </div>

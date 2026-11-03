@@ -255,13 +255,15 @@ export default function HRManagement({ token, user }) {
           </div>
           <div className="tw"><div className="ts"><table><thead><tr>
             <th>员工</th><th>仓库 / 岗位</th><th>职级</th><th>合同到期</th><th>工作许可</th>
-            <th>年假余量</th><th>入职待办</th><th>培训</th><th>合同工时检查</th><th>文件</th>
+            <th>年假余量</th><th>{canHR ? '病假（今年）' : '缺勤（今年）'}</th><th>入职待办</th><th>培训</th><th>合同工时检查</th><th>文件</th>
           </tr></thead><tbody>{visibleRoster.map(row => <tr key={row.id}>
             <td><strong>{row.emp_no}</strong><br />{row.name}</td>
             <td>{row.warehouse || '—'}<br /><span className="tm">{row.position || '—'}</span></td>
             <td>{row.grade || '—'}</td><td>{row.contract_end || '无到期日'}</td>
             <td><span className="mz-badge">{statusLabel(row.work_authorization_status)}</span></td>
             <td>{row.vacation_remaining == null ? '—' : number(row.vacation_remaining) + ' 天'}</td>
+            {/* 0.15: HR sees sick days; everyone else the same days as 「缺勤」 without the reason */}
+            <td>{(row.sick_days ?? row.absence_days) == null ? '—' : number(row.sick_days ?? row.absence_days) + ' 天'}</td>
             <td>{row.onboarding_pending == null ? '—' : row.onboarding_pending + ' 项'}</td>
             <td>{row.training_records == null ? '—' : row.training_records + ' 条' + (row.training_expired ? ' · ' + row.training_expired + ' 已过期' : '')}</td>
             <td>{statusLabel(row.contract_hours_review)}{row.last_complete_week_hours != null ? ' · ' + number(row.last_complete_week_hours) + 'h' : ''}</td>
@@ -270,7 +272,7 @@ export default function HRManagement({ token, user }) {
               {canOpsFeed && <button className="mz-btn mz-btn-s" onClick={() => loadDocs(row, 'operations')}>运营文件</button>}{' '}
               {canFinanceFeed && <button className="mz-btn mz-btn-s" onClick={() => loadDocs(row, 'finance')}>财务文件</button>}
             </td>
-          </tr>)}{visibleRoster.length === 0 && <tr><td colSpan={10} className="tm" style={{ textAlign: 'center', padding: 20 }}>当前筛选条件下没有在职员工。请检查筛选词、账号权限或测试数据初始化状态。</td></tr>}</tbody></table></div></div>
+          </tr>)}{visibleRoster.length === 0 && <tr><td colSpan={11} className="tm" style={{ textAlign: 'center', padding: 20 }}>当前筛选条件下没有在职员工。请检查筛选词、账号权限或测试数据初始化状态。</td></tr>}</tbody></table></div></div>
         </section>}
 
         {tab === 'lifecycle' && <section>
@@ -319,8 +321,10 @@ export default function HRManagement({ token, user }) {
                     <td>{row.emp_no} · {row.employee_name}</td><td>{leaveTypeLabel(p.leave_type)}</td>
                     <td>{p.start_date || '—'} – {p.end_date || '—'}</td><td>{number(p.days)} 天</td>
                     <td>{p.notes || '—'}</td><td>{row.requested_at?.slice(0, 16).replace('T', ' ') || '—'}</td>
-                    <td><button className="mz-btn mz-btn-s mz-btn-primary" onClick={() => decideLeave(row, 'approved')}>批准</button>{' '}
-                      <button className="mz-btn mz-btn-s" onClick={() => decideLeave(row, 'rejected')}>驳回</button></td>
+                    {/* people-6: only what this account may decide (managers: ordinary leave; sick and other leave → HR) */}
+                    <td>{row.can_decide ? <><button className="mz-btn mz-btn-s mz-btn-primary" onClick={() => decideLeave(row, 'approved')}>批准</button>{' '}
+                      <button className="mz-btn mz-btn-s" onClick={() => decideLeave(row, 'rejected')}>驳回</button></>
+                      : <span className="tm" style={{ fontSize: 11 }}>{row.requested_by === (user?.display_name || user?.username) ? '本人提交，由他人审批' : 'HR 审批'}</span>}</td>
                   </tr>;
                 })}</tbody>
               </table></div></div>}

@@ -106,6 +106,8 @@ export default function Clock({ token, user }) {
 
   const last = logs[logs.length - 1];
   const isIn = last?.clock_type === 'in';
+  // 0.13 / people-4: yesterday's clock-in has been open more than 10 h — the worker chooses (no automatic clock-out)
+  const openChoice = last?.open_shift_choice ? last : null;
 
   const punch = async (clockType) => {
     if (!scannedWarehouse) {
@@ -118,13 +120,15 @@ export default function Clock({ token, user }) {
       const position = await getCurrentPosition();
       const { latitude, longitude, accuracy } = position.coords;
       setLocationStatus('正在验证打卡范围…');
-      await api('/api/v1/clock', {
+      const result = await api('/api/v1/clock', {
         method: 'POST',
         body: { clock_type: clockType, latitude, longitude, accuracy_m: accuracy, warehouse_code: scannedWarehouse },
         token,
       });
       await loadOwn();
-      showToast(clockType === 'in' ? '上班打卡成功' : '下班打卡成功');
+      showToast(result?.missing_clock_out
+        ? `已记今天上班。${result.missing_clock_out.work_date} ${result.missing_clock_out.clock_time} 那一班没有下班打卡，已通知现场负责人和你核对更正`
+        : (clockType === 'in' ? '上班打卡成功' : '下班打卡成功'));
     } catch (error) {
       showToast(error.message, 'err');
     } finally {
@@ -153,7 +157,17 @@ export default function Clock({ token, user }) {
             </div>
             {scannedWarehouse && <div className="tm" style={{ fontSize:11,marginTop:6 }}>当前选择：{scannedWarehouse} <button className="mz-link" type="button" onClick={() => setScannedWarehouse('')}>清除</button></div>}
           </div>
-          <button
+          {openChoice && (
+            <div style={{ width:'100%',maxWidth:400,display:'flex',flexDirection:'column',gap:10,alignItems:'stretch' }}>
+              <div style={{ padding:12,border:'1px solid var(--og)',borderRadius:12,fontSize:12,lineHeight:1.7 }}>{openChoice.message}</div>
+              <button type="button" className="mz-btn" disabled={punching} onClick={() => punch('out')}
+                style={{ padding:'14px 0',fontSize:15 }}>昨天的班下班</button>
+              <button type="button" className="mz-btn mz-btn-primary" disabled={punching} onClick={() => punch('in')}
+                style={{ padding:'14px 0',fontSize:15 }}>今天上班</button>
+              <div className="tm" style={{ fontSize:11 }}>选「今天上班」时，昨天那一班会交给现场负责人和你核对实际下班时间。</div>
+            </div>
+          )}
+          {!openChoice && <button
             type="button"
             onClick={() => punch(isIn ? 'out' : 'in')}
             disabled={punching}
@@ -169,7 +183,7 @@ export default function Clock({ token, user }) {
           >
             {isIn ? <LogOut size={28} strokeWidth={1.5} /> : <LogIn size={28} strokeWidth={1.5} />}
             <div style={{ fontSize:14,fontWeight:500 }}>{punching ? '定位中…' : (isIn ? t('clock.clock_out') : t('clock.clock_in'))}</div>
-          </button>
+          </button>}
 
           <div style={{ marginTop:12,fontSize:12,color:'var(--tx3)' }}>
             {isIn ? `${t('clock.clocked_in')} ${last.clock_time}` : t('clock.not_clocked')}

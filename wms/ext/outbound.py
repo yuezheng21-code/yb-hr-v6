@@ -109,16 +109,31 @@ def order_view(db: Session, order: OMSOrder, viewer: Optional[User] = None) -> d
     lines = db.scalars(select(OMSOrderLine).where(OMSOrderLine.order_id == order.id)).all()
     d["lines"] = [{"id": x.id, "sku": x.sku, "quantity": x.quantity, "picked_qty": x.picked_qty,
                    "packed_qty": x.packed_qty} for x in lines]
-    d["packages"] = [package_view(p) for p in db.scalars(select(Package).where(Package.order_id == order.id)).all()]
+    labelled = labelled_tracking_nos(db, order.id)
+    d["packages"] = [package_view(p, labelled) for p in db.scalars(select(Package).where(Package.order_id == order.id)).all()]
     d["address_problems"] = address_problems(order)
     return d
 
 
-def package_view(pkg: Package) -> dict:
-    """A parcel; one 待面单 (0.10) shows no tracking number (its key is internal) and label_status 「待面单」."""
+def labelled_tracking_nos(db: Session, order_id: str) -> set[str]:
+    """Tracking numbers of the order that have a stored label (what GET /packages/{id}/label would print)."""
+    return set(db.scalars(select(ShipmentRecord.tracking_no).where(ShipmentRecord.order_id == order_id,
+                                                                   ShipmentRecord.tracking_no != "",
+                                                                   ShipmentRecord.label_content != "")).all())
+
+
+def package_view(pkg: Package, labelled: Optional[set] = None) -> dict:
+    """A parcel; one 待面单 (0.10) shows no tracking number (its key is internal) and label_status 「待面单」.
+    has_label: a label is stored for it (the console / PDA print only then). labelled: labelled_tracking_nos of the order
+    (looked up when not given)."""
     d = as_dict(pkg)
     d["awaiting_label"] = awaiting(pkg)
     d["label_status"] = LABEL_STATES[AWAITING_LABEL] if awaiting(pkg) else ""
+    if labelled is None:
+        from sqlalchemy.orm import object_session
+        session = object_session(pkg)
+        labelled = labelled_tracking_nos(session, pkg.order_id) if session is not None else set()
+    d["has_label"] = not awaiting(pkg) and pkg.status != "voided" and pkg.tracking_no in labelled
     if awaiting(pkg):
         d["tracking_no"] = ""
     return d
@@ -667,6 +682,18 @@ def add_package(order_id: str, body: PackageIn, user: User = Depends(require_rol
         db.rollback()
         bad(409, "Tracking number already used")
     return order_view(db, order, user)
+
+
+@router.get("/packages/awaiting-label")
+def awaiting_label_packages(user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
+    """0.10 「待面单」 parcels of this warehouse (packed without the warehouse's label): the 「补登面单」 lists of the console
+    (打包复核 / 出库交接) and the PDA (打包复核 / 装车交接). No end-customer data, no internal key."""
+    rows = db.execute(select(Package, OMSOrder.external_ref).join(OMSOrder, OMSOrder.id == Package.order_id).where(
+        Package.tenant_id == user.tenant_id, Package.status == AWAITING_LABEL, OMSOrder.status != "cancelled")
+        .order_by(Package.created_at).limit(500)).all()
+    return [{"id": p.id, "package_no": p.package_no, "order_id": p.order_id, "order_ref": ref, "carrier": p.carrier,
+             "weight_g": p.weight_g, "box_label": p.box_label, "created_at": p.created_at.isoformat() if p.created_at else None}
+            for p, ref in rows]
 
 
 class LabelAttachIn(BaseModel):

@@ -16,7 +16,7 @@ export default function PayrollMonth({ token, user }) {
   const toast = useToast();
   const [period, setPeriod] = useState(lastMonth());
   const [ov, setOv] = useState(null);
-  const [tab, setTab] = useState('zeitkonto');
+  const [tab, setTab] = useState('gate');
   const [busy, setBusy] = useState(false);
   const load = () => { setOv(null); api(`${F}/payroll/${period}/overview`, { token }).then(setOv).catch(e => toast(e.message, 'err')); };
   useEffect(load, [period]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -33,14 +33,19 @@ export default function PayrollMonth({ token, user }) {
   };
   const closed = ov?.status === 'closed';
   const navigate = useNavigate();
-  const issues = ov ? (ov.salary_missing?.length ? 1 : 0) + (ov.too_old_unpaid ? 1 : 0) : 0;
+  const missingOut = ov?.missing_clock_out || [];
+  const issues = ov ? (ov.salary_missing?.length ? 1 : 0) + (ov.too_old_unpaid ? 1 : 0) + (missingOut.length ? 1 : 0) : 0;
   const steps = ov ? [
     { label: '工时确认', sub: ov.not_yet_booked_this_month ? `本月在审 ${ov.not_yet_booked_this_month} 条` : '本月没有在审的', state: closed ? 'done' : ov.not_yet_booked_this_month ? 'cur' : 'done',
       help: '仓库和财务在「工时记录」里审批本月工时。不用等全部到齐：锁定后才确认的工时自动进下个月。', onClick: () => navigate('/timesheets') },
+    { label: '截止日确认', sub: ov.quantity_unconfirmed ? `${ov.quantity_unconfirmed} 条计件 / 卸柜行待我方确认` : '没有待确认的数量',
+      state: closed ? 'done' : ov.quantity_unconfirmed ? 'cur' : 'done',
+      help: '工资只看工人和我们公司的确认，永远不等甲方。计件 / 卸柜行要有我方数量确认才发：现场负责人在下面「工资闸门」里做现场数量确认；到工资截止日，财务点「截止日确认」——来源完整的照发、标「事后复核」，来源不完整的列出缺什么，不发，也不丢。做完再生成工资条。',
+      onClick: () => setTab('gate') },
     { label: '生成工资条', sub: ov.payslips ? `${ov.payslips} 张` : '还没生成', state: ov.payslips ? 'done' : 'cur',
       help: '点「① 生成 / 重新生成工资条」。开放月可以反复生成，直到锁定。' },
     { label: '核对', sub: issues ? `${issues} 项要处理` : '没有异常', state: issues ? 'bad' : ov.payslips ? 'done' : 'todo',
-      help: '处理下面的红色提示：固定月薪没填月薪的员工（在「薪资方式」补上）、超过补发期限的旧工时（人工核对）。处理完再锁定。' },
+      help: '处理下面的红色提示：固定月薪没填月薪的员工（在「薪资方式」补上）、超过补发期限的旧工时（在「工资闸门」看积压补发）、没有下班卡的班（请现场负责人更正，否则那天没有工时）。没有下班卡不挡锁定，但不更正就发不了那天的工资。' },
     { label: '锁定本月', sub: closed ? `${ov.closed_by || ''}` : '', state: closed ? 'done' : ov.payslips && !issues ? 'cur' : 'todo',
       help: '点「② 锁定本月」。锁定后这些工时标记为已结算，固定月薪员工的 Zeitkonto 自动记账；要按月份顺序锁定。' },
     { label: '导出给税务师', state: closed ? (ov.issued ? 'done' : 'cur') : 'todo',
@@ -51,8 +56,10 @@ export default function PayrollMonth({ token, user }) {
   return (
     <div>
       {steps && <ProcessGuide title={`工资月 ${period}`} page="工资月" path="/finance?tab=payroll" token={token} steps={steps}
-        facts={{ 工资条: ov.payslips, 已签发: ov.issued, 本次结算工时: ov.timesheets_in_run, 迟到工时: ov.late_from_earlier_months, 在审工时: ov.not_yet_booked_this_month, 固定月薪员工: ov.salaried_employees, 状态: closed ? '已锁定' : '开放' }}
-        warnings={[ov.too_old_unpaid ? `有 ${ov.too_old_unpaid} 条超过 ${ov.carryover_months} 个月没结算的工时` : '', ov.salary_missing?.length ? `固定月薪未填月薪：${ov.salary_missing.map(e => e.name).join('、')}` : '', !ov.previous_closed ? '上个月还没锁定' : ''].filter(Boolean)}
+        facts={{ 工资条: ov.payslips, 已签发: ov.issued, 本次结算工时: ov.timesheets_in_run, 迟到工时: ov.late_from_earlier_months, 在审工时: ov.not_yet_booked_this_month, 固定月薪员工: ov.salaried_employees,
+          待我方数量确认: ov.quantity_unconfirmed, 工人有异议: ov.worker_disputed, 待事后复核: ov.cutoff_review_open, 没有下班卡的班: missingOut.length, 状态: closed ? '已锁定' : '开放' }}
+        warnings={[ov.too_old_unpaid ? `有 ${ov.too_old_unpaid} 条超过 ${ov.carryover_months} 个月没结算的工时` : '', ov.salary_missing?.length ? `固定月薪未填月薪：${ov.salary_missing.map(e => e.name).join('、')}` : '',
+          missingOut.length ? `有 ${missingOut.length} 个班没有下班卡，工时还没生成，请先更正` : '', !ov.previous_closed ? '上个月还没锁定' : ''].filter(Boolean)}
         note="每月固定一天出全部工资单，迟到的工时进下个月" />}
       <div className="mz-card">
         <div className="cb-actions">
@@ -60,9 +67,10 @@ export default function PayrollMonth({ token, user }) {
           <input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: 160 }} />
           {ov && <span className={`mj-tag ${closed ? 'ok' : 'warn'}`}>{closed ? `已锁定 · ${ov.closed_by || ''}` : '开放中（可以反复生成）'}</span>}
           <span className="mz-grow" />
-          {!closed && <button className="mz-btn" disabled={busy} onClick={() => run(`${F}/payslips/generate`, r => `已生成：新建 ${r.created}，更新 ${r.updated}${r.late_from_earlier_months ? `，含以前月份迟到工时 ${r.late_from_earlier_months} 条` : ''}`)}>① 生成 / 重新生成工资条</button>}
+          {!closed && <button className="mz-btn" disabled={busy} onClick={() => run(`${F}/payslips/generate`, r => `已生成：新建 ${r.created}，更新 ${r.updated}${r.late_from_earlier_months ? `，含以前月份迟到工时 ${r.late_from_earlier_months} 条` : ''}${r.unverified_timesheets ? `；${r.unverified_timesheets} 条计件 / 卸柜行还没有我方数量确认，这次不发；可在本页做截止日确认` : ''}`)}>① 生成 / 重新生成工资条</button>}
           {!closed && <button className="mz-btn mz-btn-p" disabled={busy || !ov?.payslips} onClick={() => run(`${F}/payroll/${period}/close`, r => `已锁定：${r.payslips} 张工资条，${r.timesheets} 条工时，Zeitkonto ${r.zeitkonto_postings.length} 笔`,
-            `锁定 ${period}？\n锁定后这个月的工资条不能再重新生成；之后才确认或更正的工时会自动进下个月，固定月薪员工的 Zeitkonto 同时记账。\n请在把数据交给税务师之前锁定。`)}>② 锁定本月</button>}
+            `锁定 ${period}？\n锁定后这个月的工资条不能再重新生成；之后才确认或更正的工时会自动进下个月，固定月薪员工的 Zeitkonto 同时记账。\n请在把数据交给税务师之前锁定。`
+            + (missingOut.length ? `\n\n注意：有 ${missingOut.length} 个班没有下班卡，工时还没生成，请先更正；不更正也可以锁定，更正后的工时进下一个开放的工资月。` : ''))}>② 锁定本月</button>}
           {closed && user?.role === 'admin' && <button className="mz-btn" disabled={busy} onClick={() => run(`${F}/payroll/${period}/reopen`, () => '已解锁', '解锁？只能在工资条签发之前，且下个月还没锁定。')}>解锁</button>}
         </div>
         {!ov ? <Loading /> : <>
@@ -72,10 +80,17 @@ export default function PayrollMonth({ token, user }) {
             <div className="mz-stat"><div className="mz-stat-v">{ov.late_from_earlier_months}</div><div className="mz-stat-l">其中以前月份迟到的</div></div>
             <div className="mz-stat"><div className="mz-stat-v">{ov.not_yet_booked_this_month}</div><div className="mz-stat-l">本月还在审批中的工时</div></div>
             <div className="mz-stat"><div className="mz-stat-v">{ov.salaried_employees}</div><div className="mz-stat-l">固定月薪员工</div></div>
+            <div className="mz-stat"><div className="mz-stat-v">{ov.quantity_unconfirmed}</div><div className="mz-stat-l">计件 / 卸柜行待我方数量确认</div></div>
+            <div className="mz-stat"><div className="mz-stat-v">{ov.worker_disputed}</div><div className="mz-stat-l">工人有异议（按雇主记录照发）</div></div>
+            <div className="mz-stat"><div className="mz-stat-v">{missingOut.length}</div><div className="mz-stat-l">没有下班卡的班</div></div>
           </div>
           <ul className="pm-checks">
             {!!ov.not_yet_booked_this_month && <li className="info">还有 {ov.not_yet_booked_this_month} 条本月工时在审批中——不用等：锁定后它们确认了会自动进下个月的工资（按小时计薪）或下个月的 Zeitkonto（固定月薪）。</li>}
-            {!!ov.unverified_timesheets && <li className="info">{ov.unverified_timesheets} 条已入账工时还没完成三方核验，这次不结算，核验后自动进下个月。</li>}
+            {!!missingOut.length && <li className="bad">有 {missingOut.length} 个班没有下班卡，工时还没生成，请先更正（现场负责人收到了「漏打下班卡」更正任务）。不挡锁定：更正后的工时进下一个开放的工资月。
+              <div className="mz-muted" style={{ marginTop: 4 }}>{missingOut.slice(0, 30).map(r => `${r.name}（${r.emp_no || '—'}）${r.warehouse_code || ''} ${String(r.clock_in_at || '').replace('T', ' ')} 上班`).join('；')}{missingOut.length > 30 ? ` 等 ${missingOut.length} 个` : ''}</div></li>}
+            {!!ov.unverified_timesheets && <li className="info">{ov.unverified_timesheets} 条计件 / 卸柜行还没有我方数量确认，这次不发；可在本页做截止日确认（下面「工资闸门」）。</li>}
+            {!!ov.worker_disputed && <li className="info">{ov.worker_disputed} 条工时工人提了异议：按雇主记录照发，差额以后补发或更正，绝不从工资里扣（「工资闸门」里列出）。</li>}
+            {!!ov.cutoff_review_open && <li className="info">{ov.cutoff_review_open} 条截止日确认还等事后复核（「工资闸门」）。</li>}
             {!!ov.too_old_unpaid && <li className="bad">有 {ov.too_old_unpaid} 条超过 {ov.carryover_months} 个月还没结算的工时，系统不会自动补发：请人工核对后处理（系统设置 payroll_carryover_months）。</li>}
             {!!ov.salary_missing.length && <li className="bad">这些员工设为固定月薪但没填月薪，不会出工资条：{ov.salary_missing.map(e => e.name).join('、')}——在下面「薪资方式」里补上。</li>}
             {!ov.previous_closed && <li className="info">上个月还没有在这里锁定。新流程开始的第一个月可以忽略；之后请按月顺序锁定。</li>}
@@ -84,10 +99,187 @@ export default function PayrollMonth({ token, user }) {
         </>}
       </div>
       <div className="tb" style={{ marginTop: 14 }}>
+        <button className={`tbn ${tab === 'gate' ? 'on' : ''}`} onClick={() => setTab('gate')}>工资闸门{ov?.quantity_unconfirmed ? ` (${ov.quantity_unconfirmed})` : ''}</button>
         <button className={`tbn ${tab === 'zeitkonto' ? 'on' : ''}`} onClick={() => setTab('zeitkonto')}>Zeitkonto</button>
         <button className={`tbn ${tab === 'models' ? 'on' : ''}`} onClick={() => setTab('models')}>薪资方式</button>
       </div>
-      {tab === 'zeitkonto' ? <Zeitkonto token={token} period={period} closed={closed} /> : <PayModels token={token} />}
+      {tab === 'gate' ? <PayGate token={token} period={period} closed={closed} reload={load} />
+        : tab === 'zeitkonto' ? <Zeitkonto token={token} period={period} closed={closed} /> : <PayModels token={token} />}
+    </div>
+  );
+}
+
+const STYPE = { piece: '计件', container: '卸柜', hourly_kpi: '计时 + KPI', hourly: '计时' };
+const rowLabel = r => `${r.ts_no} ${r.emp_name || ''}（${r.emp_no || '—'}）${r.work_date || ''}`;
+
+/** 工资闸门（0.1）：工资 = 工人确认 + 我方确认，永远不等甲方。计件 / 卸柜行的我方数量确认（现场确认、截止日确认、事后复核）、
+ * 工人有异议的行（按雇主记录照发）、一次性积压补发（先看清单，再确认补发）。 */
+function PayGate({ token, period, closed, reload }) {
+  const toast = useToast();
+  const [g, setG] = useState(null);
+  const [sel, setSel] = useState({});
+  const [cut, setCut] = useState(null);
+  const [backlog, setBacklog] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => { setG(null); api(`${F}/payroll/${period}/pay-gate`, { token }).then(setG).catch(e => toast(e.message, 'err')); };
+  useEffect(() => { load(); setSel({}); setCut(null); setBacklog(null); }, [period]); // eslint-disable-line react-hooks/exhaustive-deps
+  const post = async (path, body) => {
+    setBusy(true);
+    try { return await api(path, { method: 'POST', token, body }); } finally { setBusy(false); }
+  };
+  const after = () => { load(); reload(); };
+  const picked = Object.keys(sel).filter(k => sel[k]).map(Number);
+
+  const siteConfirm = async () => {
+    if (!picked.length) return;
+    const note = window.prompt(`现场数量确认 ${picked.length} 条：按现在的数量和金额记下，之后数量或金额改了要重新确认。自己的行不能自己确认（四眼）。\n备注（可不填，例如「组长点数」）：`, '');
+    if (note === null) return;
+    try {
+      const r = await post(`${F}/payroll/quantity-confirm`, { timesheet_ids: picked, note: note || null });
+      toast(`现场数量确认：${r.confirmed.length} 条`, 'ok');
+      (r.skipped || []).forEach(s => toast(`${s.ts_no || `#${s.id}`}：${s.reason}`, 'err'));
+      setSel({}); after();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const cutoff = async () => {
+    if (!window.confirm(`工资截止日确认 ${period}？\n到月底还没有我方数量确认、但来源完整的计件 / 卸柜行：按记录照发，标「事后复核」。\n来源不完整的行（例如挂不上作业单、数量高于作业记录）列出缺什么，不发，也不丢。\n你自己的行不由你确认（四眼）。`)) return;
+    try {
+      const r = await post(`${F}/payroll/${period}/cutoff-confirm`, {});
+      setCut(r);
+      toast(`截止日确认 ${r.confirmed.length} 条（照发、事后复核）；来源不完整、这次不发 ${r.incomplete.length} 条`, r.incomplete.length ? 'err' : 'ok');
+      after();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const review = async (r, result) => {
+    let note = '';
+    if (result === 'difference') {
+      note = window.prompt(`${rowLabel(r)}：差多少、为什么？\n差额走更正：下个月补发或冲正，绝不从工资里直接扣。`, '');
+      if (!note) return;
+    }
+    try {
+      await post(`${F}/payroll/cutoff-confirmations/${r.confirmation_id}/review`, { result, note: note || null });
+      toast(result === 'ok' ? `${r.ts_no}：数量对` : `${r.ts_no}：有差额，已记下，走更正`, 'ok');
+      after();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const loadBacklog = () => api(`${F}/payroll/backlog?period=${period}`, { token }).then(setBacklog).catch(e => toast(e.message, 'err'));
+  const release = async () => {
+    if (!backlog) return;
+    if (!window.confirm(`一次性积压补发进 ${period}？\n${backlog.rows} 条 / ${backlog.employees} 人 / ${eur(backlog.amount)}（税前），其中 ${backlog.outside_window} 条超出 ${backlog.carryover_months} 个月的补发窗口，只这一次放宽（记审计）。\n工资条上写「Nachzahlung MM/JJJJ」；这个月没发出去的会顺延到之后的工资月，直到发掉。\n每个受影响、有账号的工人收到站内消息。积压补发只能做一次，做了不能撤回。`)) return;
+    try {
+      const r = await post(`${F}/payroll/backlog/release`, { period });
+      toast(`已补发进 ${period}：${r.rows} 条 / ${r.employees} 人 / ${eur(r.amount)}；已通知 ${r.notified} 人${r.not_notified.length ? `，没有账号要另行通知：${r.not_notified.join('、')}` : ''}${r.waiting?.length ? `；${r.waiting.length} 条计件行来源还不完整，确认后补发` : ''}`, 'ok');
+      loadBacklog(); after();
+    } catch (e) {
+      toast(e.message, 'err');
+      if (e.detail?.code === 'cutoff_confirm_first') loadBacklog();
+    }
+  };
+
+  if (!g) return <Loading />;
+  const pending = g.quantity_pending || [];
+  const done = backlog?.release;
+  return (
+    <div>
+      <div className="mz-card">
+        <p className="mz-muted" style={{ marginTop: 0, lineHeight: 1.7 }}>{g.rule}</p>
+        <div className="cb-actions">
+          <b>现场数量确认 / 截止日确认</b>
+          <span className="mz-muted">还缺我方数量确认的计件 / 卸柜行（到本月底，含以前月份）：{pending.length} 条，来源完整 {pending.filter(r => r.complete).length} 条</span>
+          <span className="mz-grow" />
+          <button className="mz-btn" disabled={busy || closed || !picked.length} onClick={siteConfirm}
+            title="驻仓经理 / 组长（Vorarbeiter）对选中的行确认数量">现场数量确认（{picked.length}）</button>
+          <button className="mz-btn mz-btn-p" disabled={busy || closed || !pending.length} onClick={cutoff}
+            title="财务在工资截止日：来源完整的照发、标「事后复核」；来源不完整的列出来，不发也不丢">截止日确认</button>
+        </div>
+        {closed && <div className="mz-muted" style={{ margin: '6px 0' }}>本月已锁定：之后的确认在下一个开放的工资月做。</div>}
+        {!pending.length ? <div className="mz-empty">没有缺我方数量确认的计件 / 卸柜行</div> : (
+          <div className="mz-scroll"><table className="ws-t" style={{ width: '100%' }}>
+            <thead><tr><th><input type="checkbox" checked={pending.length > 0 && pending.every(r => sel[r.id])}
+              onChange={e => setSel(e.target.checked ? Object.fromEntries(pending.map(r => [r.id, true])) : {})} /></th>
+              <th>工时号</th><th>员工</th><th>日期</th><th>仓库</th><th>类型</th><th style={{ textAlign: 'right' }}>数量</th><th style={{ textAlign: 'right' }}>金额</th><th>来源</th></tr></thead>
+            <tbody>{pending.map(r => <tr key={r.id}>
+              <td><input type="checkbox" checked={!!sel[r.id]} onChange={e => setSel(p => ({ ...p, [r.id]: e.target.checked }))} /></td>
+              <td>{r.ts_no}</td><td>{r.emp_name} <span className="mz-muted">{r.emp_no}</span></td><td>{r.work_date}</td><td>{r.warehouse_code}</td>
+              <td>{STYPE[r.settlement_type] || r.settlement_type}{r.container_no ? ` · ${r.container_no}` : ''}</td>
+              <td style={{ textAlign: 'right' }}>{r.settlement_type === 'container' ? '1 柜' : r.pieces}</td><td style={{ textAlign: 'right' }}>{eur(r.amount)}</td>
+              <td>{r.complete ? <span className="mj-tag ok">来源完整，截止日可确认</span>
+                : r.gaps.map((x, i) => <div key={i} className="mj-tag bad" style={{ whiteSpace: 'normal', marginBottom: 3 }}>{x}</div>)}
+                {r.outside_window && <span className="mj-tag warn">超出补发窗口，看积压补发</span>}</td>
+            </tr>)}</tbody>
+          </table></div>
+        )}
+        {cut && <ul className="pm-checks" style={{ marginTop: 10 }}>
+          <li className="ok">截止日确认 {cut.confirmed.length} 条：照发，标「事后复核」{cut.confirmed.length ? `（${cut.confirmed.slice(0, 20).map(r => r.ts_no).join('、')}${cut.confirmed.length > 20 ? ' 等' : ''}）` : ''}。</li>
+          {!!cut.incomplete.length && <li className="bad">来源不完整、这次不发 {cut.incomplete.length} 条（不丢，补齐后再确认）：
+            {cut.incomplete.map(r => <div key={r.id}>{rowLabel(r)}：{r.gaps.join('；')}</div>)}</li>}
+          {!!cut.own_rows?.length && <li className="info">你自己的行不由你确认（四眼），请另一位财务或现场负责人处理：{cut.own_rows.map(r => r.ts_no).join('、')}</li>}
+        </ul>}
+      </div>
+
+      <div className="mz-card" style={{ marginTop: 14 }}>
+        <b>事后复核</b> <span className="mz-muted">截止日确认过、照发了的行：核对数量。差额走更正，下个月补发或冲正，绝不从工资里直接扣。</span>
+        {!g.cutoff_review?.length ? <div className="mz-empty">没有等待复核的截止日确认</div> : (
+          <div className="mz-scroll"><table className="ws-t" style={{ width: '100%', marginTop: 8 }}>
+            <thead><tr><th>工时号</th><th>员工</th><th>日期</th><th>类型</th><th style={{ textAlign: 'right' }}>数量</th><th style={{ textAlign: 'right' }}>金额</th><th>截止日确认</th><th /></tr></thead>
+            <tbody>{g.cutoff_review.map(r => <tr key={r.confirmation_id}>
+              <td>{r.ts_no}</td><td>{r.emp_name} <span className="mz-muted">{r.emp_no}</span></td><td>{r.work_date}</td><td>{STYPE[r.settlement_type] || r.settlement_type}</td>
+              <td style={{ textAlign: 'right' }}>{r.pieces}</td><td style={{ textAlign: 'right' }}>{eur(r.amount)}</td>
+              <td className="mz-muted">{r.period} · {r.confirmed_by}{r.paid_period ? ` · 已在 ${r.paid_period} 发` : ''}</td>
+              <td style={{ whiteSpace: 'nowrap' }}><button className="mz-btn mz-btn-s" disabled={busy} onClick={() => review(r, 'ok')}>数量对</button>{' '}
+                <button className="mz-btn mz-btn-s" disabled={busy} onClick={() => review(r, 'difference')}>有差额</button></td>
+            </tr>)}</tbody>
+          </table></div>
+        )}
+      </div>
+
+      <div className="mz-card" style={{ marginTop: 14 }}>
+        <b>工人有异议</b> <span className="mz-muted">本月工资里工人提了异议的行：按雇主记录照发，不扣着；差额在以后的月份补发或更正，绝不从工资里扣。</span>
+        {!g.worker_disputed?.length ? <div className="mz-empty">本月工资里没有工人异议</div> : (
+          <div className="mz-scroll"><table className="ws-t" style={{ width: '100%', marginTop: 8 }}>
+            <thead><tr><th>工时号</th><th>员工</th><th>日期</th><th style={{ textAlign: 'right' }}>工时</th><th style={{ textAlign: 'right' }}>数量</th><th style={{ textAlign: 'right' }}>照发金额</th><th>工人说</th></tr></thead>
+            <tbody>{g.worker_disputed.map(r => <tr key={r.id}>
+              <td>{r.ts_no}</td><td>{r.emp_name} <span className="mz-muted">{r.emp_no}</span></td><td>{r.work_date}</td>
+              <td style={{ textAlign: 'right' }}>{h(r.hours)}</td><td style={{ textAlign: 'right' }}>{r.pieces}</td><td style={{ textAlign: 'right' }}>{eur(r.amount)}</td>
+              <td>{r.comment || ''}{Object.keys(r.claimed || {}).length ? <span className="mz-muted">（{Object.entries(r.claimed).map(([k, v]) => `${k}: ${v}`).join('，')}）</span> : ''}</td>
+            </tr>)}</tbody>
+          </table></div>
+        )}
+      </div>
+
+      <div className="mz-card" style={{ marginTop: 14 }}>
+        <div className="cb-actions">
+          <b>积压补发（一次性）</b>
+          <span className="mz-muted">以前月份已入账、因为等甲方一直没发的工时，一次补发进 {period}（Nachzahlung）。先看清单，再补发。</span>
+          <span className="mz-grow" />
+          <button className="mz-btn" disabled={busy} onClick={loadBacklog}>{backlog ? '刷新清单' : '查看补发清单'}</button>
+          {backlog && !done && <button className="mz-btn mz-btn-p" disabled={busy || closed || !backlog.rows || backlog.quantity_unconfirmed_complete > 0} onClick={release}
+            title={backlog.quantity_unconfirmed_complete > 0 ? '还有来源完整、只差我方数量确认的旧计件行：先做截止日确认' : ''}>补发进 {period}</button>}
+        </div>
+        {backlog && <>
+          {done ? <ul className="pm-checks" style={{ marginTop: 8 }}><li className="ok">积压补发已经做过：{done.period}，{done.rows} 条 / {done.employees} 人 / {eur(done.amount)}，{done.created_by}{done.created_at ? ` · ${done.created_at.slice(0, 10)}` : ''}；已通知 {done.notified} 人{done.not_notified?.length ? `，没有账号要另行通知：${done.not_notified.join('、')}` : ''}{done.waiting ? `；${done.waiting} 条计件行等我方数量确认后补发` : ''}。没发出去的行自动顺延到之后的工资月。</li></ul> : null}
+          <div className="mz-stats" style={{ margin: '10px 0' }}>
+            <div className="mz-stat"><div className="mz-stat-v">{backlog.rows}</div><div className="mz-stat-l">可补发的工时</div></div>
+            <div className="mz-stat"><div className="mz-stat-v">{backlog.employees}</div><div className="mz-stat-l">员工</div></div>
+            <div className="mz-stat"><div className="mz-stat-v">{eur(backlog.amount)}</div><div className="mz-stat-l">税前合计</div></div>
+            <div className="mz-stat"><div className="mz-stat-v">{backlog.outside_window}</div><div className="mz-stat-l">超出 {backlog.carryover_months} 个月补发窗口</div></div>
+          </div>
+          {backlog.quantity_unconfirmed_complete > 0 && <ul className="pm-checks"><li className="bad">还有 {backlog.quantity_unconfirmed_complete} 条以前月份的计件 / 卸柜行来源完整、只差我方数量确认：先在上面做「截止日确认」，它们就一起补发；然后再补发。</li></ul>}
+          {!backlog.groups.length ? <div className="mz-empty">没有需要补发的积压工时</div> : (
+            <div className="mz-scroll"><table className="ws-t" style={{ width: '100%' }}>
+              <thead><tr><th>员工</th><th>雇主公司</th><th style={{ textAlign: 'right' }}>条数</th><th style={{ textAlign: 'right' }}>工时</th><th style={{ textAlign: 'right' }}>金额</th><th>最早</th><th style={{ textAlign: 'right' }}>超出窗口</th></tr></thead>
+              <tbody>{backlog.groups.map(x => <tr key={`${x.employee_id}-${x.entity_id}`}>
+                <td>{x.emp_name} <span className="mz-muted">{x.emp_no}</span></td><td>{x.entity}</td><td style={{ textAlign: 'right' }}>{x.rows}</td>
+                <td style={{ textAlign: 'right' }}>{h(x.hours)}</td><td style={{ textAlign: 'right' }}>{eur(x.amount)}</td><td>{x.earliest}</td><td style={{ textAlign: 'right' }}>{x.outside_window}</td>
+              </tr>)}</tbody>
+            </table></div>
+          )}
+          {!!backlog.quantity_unconfirmed?.length && <ul className="pm-checks" style={{ marginTop: 8 }}>
+            <li className="info">还缺我方数量确认的旧计件 / 卸柜行 {backlog.quantity_unconfirmed.length} 条（不在这次的金额里）：来源完整的先做截止日确认；来源不完整的跟着补发等着，补齐、确认后在之后的工资里补发，不会作废。
+              {backlog.quantity_unconfirmed.map(r => <div key={r.id}>{rowLabel(r)}：{r.complete ? '来源完整，做截止日确认' : r.gaps.join('；')}</div>)}</li>
+          </ul>}
+        </>}
+      </div>
     </div>
   );
 }

@@ -12,7 +12,7 @@
     ['逆向 & 增值', [['returns', '退货 / 无主件', 'undo-2'], ['runits', '退货逐件', 'scan-barcode', 1], ['ruapprove', '销毁 / 拆件审批', 'clipboard-check', 1],
       ['gradestd', '等级标准', 'scale', 1], ['vas', '增值服务', 'tag']]],
     ['库存', [['locmap', '库位架构图', 'warehouse'], ['stock', '库存查询', 'search'], ['invops', '移库 / 冻结 / 销毁', 'arrow-left-right'], ['counts', '盘点', 'clipboard-check'], ['flow', '盘点差异审核', 'scale'], ['replenish', '拣货位补货', 'refresh-cw'], ['locations', '库位管理', 'layers'], ['reports', '库龄 / 效期 / 流水', 'hourglass']]],
-    ['计费 & 主数据', [['clients', '客户 / 余额', 'users', 1], ['billing', '费用 / 账单', 'receipt', 1], ['prices', '报价 / 物流渠道', 'badge-euro', 1], ['skus', '商品资料', 'box'], ['labels', '标签 / 打印机', 'printer']]],
+    ['计费 & 主数据', [['clients', '客户 / 余额', 'users', 1], ['billing', '费用 / 账单', 'receipt', 1], ['feevoid', '待作废的卖家费用', 'receipt', 1], ['prices', '报价 / 物流渠道', 'badge-euro', 1], ['skus', '商品资料', 'box'], ['labels', '标签 / 打印机', 'printer']]],
     ['系统 / 集成', [['integrations', '物流商 / 平台 / 开放 API', 'plug', 1], ['tasks', 'ERP 作业指令', 'send'], ['bulk', '批量导入导出', 'file-spreadsheet', 1], ['history', '作业记录', 'history'], ['settings', '账号 / ERP / 演示数据', 'settings', 1]]],
   ];
   const BY_VIEW = Object.fromEntries(MODULES.flatMap(([, items]) => items.map(([v, label, icon, adminOnly]) => [v, {v, label, icon, adminOnly: !!adminOnly}])));
@@ -35,7 +35,10 @@
   // mode stock + WMS_ALLOW_STOCK); everywhere else the WMS never bills and never faces sellers, so they are hidden
   const OWN_STOCK_ONLY = new Set(['billing', 'integrations']);
   const ownStock = () => !W.me || W.me.own_stock !== false;
-  const shown = v => (admin || !BY_VIEW[v].adminOnly) && (ownStock() || !OWN_STOCK_ONLY.has(v));
+  // …except the void action: outside own stock an admin still voids the seller fees left from before the switch (with a
+  // reason, C§3.6); 「待作废的卖家费用」 shows only while there are any (/api/v1/me open_fees)
+  const OWN_STOCK_OFF_ONLY = {feevoid: () => !ownStock() && Number((W.me && W.me.open_fees) || 0) > 0};
+  const shown = v => (admin || !BY_VIEW[v].adminOnly) && (ownStock() || !OWN_STOCK_ONLY.has(v)) && (!OWN_STOCK_OFF_ONLY[v] || OWN_STOCK_OFF_ONLY[v]());
   const visible = layout => normalize(layout).map(g => ({group: g.group, items: g.items.filter(shown)})).filter(g => g.items.length);
 
   // Collapsible groups, remembered per browser; the group with the open page always stays open.
