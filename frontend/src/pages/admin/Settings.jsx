@@ -81,6 +81,9 @@ const GROUPS = [
     ['zeitkonto_max_negative', '时间账户下限', 'h'],
     ['ausbildung_fulltime_hours', '学徒全日制每周培训时间（含职业学校；低于它算 Teilzeitausbildung，§ 7a BBiG，20–48）', 'h'],
   ] },
+  { title: '组织层级', items: [
+    ['regions', '片区（用「、」或逗号分隔；仓库、区域经理的绑定片区和片区任命只能用这里的名称）', 'list'],
+  ] },
   { title: '安全', items: [
     ['session_timeout_minutes', '会话超时', '分钟'],
   ] },
@@ -100,11 +103,12 @@ export default function Settings({ token, user }) {
 
   const value = (k, unit) => {
     const v = dirty[k] !== undefined ? dirty[k] : config[k];
+    if (unit === 'list') return Array.isArray(v) ? v.join('、') : (v ?? '');
     return unit === '%' && typeof v === 'number' ? +(v * 100).toFixed(2) : (v ?? '');
   };
   const change = (k, unit, raw) => {
     let v = raw;
-    if (unit !== 'text') v = raw === '' ? '' : parseFloat(raw);
+    if (unit !== 'text' && unit !== 'list') v = raw === '' ? '' : parseFloat(raw);
     if (unit === '%' && v !== '') v = v / 100;
     setDirty({ ...dirty, [k]: v });
   };
@@ -123,7 +127,9 @@ export default function Settings({ token, user }) {
     datev_finance_mappings: (prev.datev_finance_mappings ?? config.datev_finance_mappings ?? []).filter((_, i) => i !== index),
   }));
   const save = async () => {
-    const body = Object.fromEntries(Object.entries(dirty).filter(([, v]) => v !== '' && !Number.isNaN(v)));
+    const lists = new Set(GROUPS.flatMap(g => g.items.filter(([, , unit]) => unit === 'list').map(([key]) => key)));
+    const body = Object.fromEntries(Object.entries(dirty).filter(([, v]) => v !== '' && !Number.isNaN(v))
+      .map(([k, v]) => [k, lists.has(k) && typeof v === 'string' ? v.split(/[,，、;；\n]/).map(x => x.trim()).filter(Boolean) : v]));
     if (!Object.keys(body).length) return;
     try {
       await api('/api/v1/admin/system-config', { method: 'PUT', body, token });
@@ -166,10 +172,10 @@ export default function Settings({ token, user }) {
                 {unit === 'bool'
                   ? <input type="checkbox" checked={!!(dirty[k] !== undefined ? dirty[k] : config[k])}
                       onChange={e => setDirty({ ...dirty, [k]: e.target.checked })} />
-                  : <input className="mz-input" style={{ width: unit === 'text' ? 240 : 120, textAlign: unit === 'text' ? 'left' : 'right' }}
-                      type={unit === 'text' ? 'text' : 'number'} step="any"
+                  : <input className="mz-input" style={{ width: ['text', 'list'].includes(unit) ? 240 : 120, textAlign: ['text', 'list'].includes(unit) ? 'left' : 'right' }}
+                      type={['text', 'list'].includes(unit) ? 'text' : 'number'} step="any"
                       value={value(k, unit)} onChange={e => change(k, unit, e.target.value)} />}
-                {unit !== 'text' && unit !== 'bool' && <span className="mz-muted" style={{ width: 32 }}>{unit}</span>}
+                {!['text', 'bool', 'list'].includes(unit) && <span className="mz-muted" style={{ width: 32 }}>{unit}</span>}
               </div>
             </div>
           ))}

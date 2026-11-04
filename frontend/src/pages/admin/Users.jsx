@@ -44,6 +44,7 @@ export default function Users({ token, user }) {
   const [status, setStatus] = useState('active');
   const [drawer, setDrawer] = useState(null); // { mode: 'new'|'edit', form }
   const [warehouses, setWarehouses] = useState([]);
+  const [orgMeta, setOrgMeta] = useState({ regions: [], role_tiers: {} });   // 组织层级: tiers and the region list
   const [suppliers, setSuppliers] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [permissionMatrix, setPermissionMatrix] = useState(null);
@@ -61,6 +62,7 @@ export default function Users({ token, user }) {
     if (user?.role !== 'admin') return;
     load();
     api('/api/v1/warehouses', { token }).then(setWarehouses).catch(() => {});
+    api('/api/v1/org/meta', { token }).then(setOrgMeta).catch(() => {});
     api('/api/v1/suppliers', { token }).then(setSuppliers).catch(() => {});
     api('/api/v1/employees?limit=5000', { token }).then(setEmployees).catch(() => {});
     api('/api/v1/admin/permission-matrix', { token }).then(data => {
@@ -350,7 +352,12 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
           <div className="mz-roles">
             {ROLES.map(r => (
               <button key={r} type="button" className={`mz-role ${f.role === r ? 'on' : ''}`} disabled={isSelf && r !== 'admin'}
-                onClick={() => set('role', r)}>
+                onClick={() => {
+                  set('role', r);
+                  const tier = orgMeta.role_tiers?.[r];   // 组织层级: drop the bindings this tier does not have
+                  if (tier === 'office') { set('bound_warehouse', ''); set('bound_zone', ''); }
+                  if (tier === 'region') set('bound_warehouse', '');
+                }}>
                 <span className="mz-tag" style={{ color: 'inherit' }}><span className="mz-dot" style={{ background: ROLE_META[r].color }} />{ROLE_META[r].label}</span>
                 <small>{ROLE_META[r].desc}</small>
               </button>
@@ -374,7 +381,14 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
           {f.can_delegate_permissions && <span className="mz-hint">该负责人只能给直属管理树内、同部门的在职员工授予低风险权限，授权最长 180 天；不能授权高风险权限或扩大数据范围。</span>}
 
           <div className="mz-section">数据范围</div>
-          {f.role !== 'client' && (
+          {(() => {
+            const tier = orgMeta.role_tiers?.[f.role];
+            const text = { office: '办公室序列：属于公司和部门，没有片区和仓库归属（全公司按权限看）；在办公室打卡点打卡，或记居家办公 / 出差。',
+              region: '片区序列：只归属片区（绑定片区或片区任命），不归属仓库；本片区的仓库都算他自己的地点（外勤）。',
+              site: '现场序列：归属仓库（绑定仓库或驻场任命）。' }[tier];
+            return text ? <span className="mz-hint">{text}</span> : null;
+          })()}
+          {f.role !== 'client' && !['office', 'region'].includes(orgMeta.role_tiers?.[f.role]) && (
             <div className="mz-field"><label>绑定仓库{f.role === 'wh' ? '（必填）' : ''}</label>
               <select className="mz-select" value={f.bound_warehouse} onChange={e => set('bound_warehouse', e.target.value)}>
                 <option value="">不限</option>
@@ -412,12 +426,13 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
                 {BIZ_LINES.map(b => <option key={b} value={b}>{b}</option>)}
               </select></div>
           )}
-          {f.role !== 'client' && (
-            <div className="mz-field"><label>绑定区域</label>
+          {f.role !== 'client' && orgMeta.role_tiers?.[f.role] !== 'office' && (
+            <div className="mz-field"><label>绑定片区</label>
               <select className="mz-select" value={f.bound_zone} onChange={e => set('bound_zone', e.target.value)}>
                 <option value="">不限</option>
-                {[...new Set(warehouses.map(w => w.zone).filter(Boolean))].map(zone => <option key={zone} value={zone}>{zone}</option>)}
-              </select><span className="mz-hint">区域范围会与仓库、供应商和业务线范围同时生效。</span></div>
+                {(orgMeta.regions?.length ? orgMeta.regions : [...new Set(warehouses.map(w => w.zone).filter(Boolean))])
+                  .map(zone => <option key={zone} value={zone}>{zone}</option>)}
+              </select><span className="mz-hint">片区从「系统设置 › 片区」的列表里选；片区范围会与仓库、供应商和业务线范围同时生效。</span></div>
           )}
           <div className="mz-section">权限矩阵</div>
           <span className="mz-hint">未自定义时使用该角色的默认权限；勾选后仅授予所选权限。</span>

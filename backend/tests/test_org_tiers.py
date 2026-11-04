@@ -200,6 +200,12 @@ class OrgTierTests(unittest.TestCase):
         self.assertNotIn("HQ", codes)
         self.assertIn("W1", codes)
 
+    def test_meta_for_the_pages(self):
+        from backend.routers.org import meta
+        m = meta(user=self.rm)
+        self.assertEqual((m["regions"], m["my_tier"], m["role_tiers"]["office_admin"]), (["鲁尔东", "鲁尔西", "南部"], "region", "office"))
+        self.assertEqual(m["exempt_roles"], ["ceo", "chair"])
+
     def test_regions_are_a_validated_list(self):
         self.assertEqual(org.regions(), ["鲁尔东", "鲁尔西", "南部"])
         with self.assertRaises(ValueError):

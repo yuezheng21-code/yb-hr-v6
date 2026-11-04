@@ -80,7 +80,7 @@ const WMS_ROLE = { admin: '管理员', worker: '作业员', client: '客户' }; 
 // the fields of the basic-info form (WarehouseUpdate); code never changes once created (it is the join key everywhere)
 const BASIC_FIELDS = ['name', 'zone', 'biz_line', 'status', 'manager', 'phone', 'address', 'latitude', 'longitude', 'clock_radius_m', 'wms_mode'];
 const TEXT_FIELDS = new Set(['name', 'zone', 'biz_line', 'manager', 'phone', 'address']);
-const EMPTY_NEW = { code: '', name: '', zone: '', biz_line: '', status: 'active', wms_mode: 'none', manager: '', phone: '', address: '' };
+const EMPTY_NEW = { code: '', name: '', site_type: 'warehouse', zone: '', biz_line: '', status: 'active', wms_mode: 'none', manager: '', phone: '', address: '' };
 export const CODE_RE = /^[A-Z0-9-]{2,10}$/; // also the WMS warehouse code once lower-cased (contract P1: [a-z0-9-]{2,40})
 const CODE_RULE = '仓库代码只能用英文字母、数字和横线（-），2 到 10 位，例如 DO1 或 ESN-2'; // backend/schemas/warehouse.py
 // a 422 from the backend reads「code: Value error, 仓库代码只能…」: show the rule, not the validator's wording
@@ -136,6 +136,7 @@ export default function WarehouseRates({ token, user }) {
   const [search, setSearch] = useState('');
   const [zoneFilter, setZoneFilter] = useState('');
   const [creating, setCreating] = useState(null);       // the 新建仓库 form
+  const [regions, setRegions] = useState([]);           // 组织层级: the region list (系统设置 › 片区)
   const [deployments, setDeployments] = useState(null); // admin: WMS 部署 (null = not loaded / not visible)
   const [doors, setDoors] = useState([]);               // GET /wms/instances: the WMS this account may enter
   const [dialog, setDialog] = useState(null);           // 开通 / 同步 / 停用 WMS
@@ -150,6 +151,7 @@ export default function WarehouseRates({ token, user }) {
   useEffect(() => {
     loadList().catch(e => toast(e.message, 'err')).finally(() => setLoading(false));
     api('/api/v1/wms/instances', { token }).then(setDoors).catch(() => setDoors([]));
+    api('/api/v1/org/meta', { token }).then(m => setRegions(m.regions || [])).catch(() => {});
     if (isAdmin) api('/api/v1/wms/deployments', { token }).then(setDeployments).catch(() => setDeployments(null));
   }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -226,8 +228,10 @@ export default function WarehouseRates({ token, user }) {
     if (!CODE_RE.test(code)) { toast(`${CODE_RULE}（开通 WMS 时，它的小写就是 WMS 仓代码）`, 'err'); return; }
     if (warehouses.some(w => w.code.toUpperCase() === code)) { toast(`仓库代码 ${code} 已经有了`, 'err'); return; }
     if (!String(creating.name || '').trim()) { toast('请填写仓库名称', 'err'); return; }
-    const body = { code, status: creating.status, wms_mode: creating.wms_mode, clock_radius_m: 1000 };
+    const office = creating.site_type === 'office';   // 组织层级: an office clock point has no region and no WMS
+    const body = { code, site_type: creating.site_type || 'warehouse', status: creating.status, wms_mode: office ? 'none' : creating.wms_mode, clock_radius_m: office ? 300 : 1000 };
     for (const key of ['name', 'zone', 'biz_line', 'manager', 'phone', 'address']) body[key] = clean(key, creating[key]);
+    if (office) body.zone = null;
     try {
       await api('/api/v1/warehouses', { method: 'POST', body, token });
       setCreating(null);
@@ -375,7 +379,7 @@ export default function WarehouseRates({ token, user }) {
             {shown.map(x => (
               <tr key={x.code} onClick={() => selectWH(x.code)} style={{ cursor: 'pointer', background: selWH === x.code ? 'color-mix(in srgb, var(--ac) 8%, transparent)' : undefined }}>
                 <td style={{ paddingLeft: 14, fontWeight: 600 }}>{x.code}</td>
-                <td>{x.name}</td>
+                <td>{x.name}{x.site_type === 'office' && <span className="mz-tag" style={{ marginLeft: 6 }}>办公室打卡点</span>}</td>
                 <td>{x.zone || <span className="mz-muted">未填</span>}</td>
                 <td>{x.biz_line || '—'}</td>
                 <td style={{ color: (x.status || 'active') === 'active' ? undefined : 'var(--tx3)' }}>{STATUS_LABEL[x.status || 'active'] || x.status}</td>
@@ -412,9 +416,13 @@ export default function WarehouseRates({ token, user }) {
               <Field label="名称">{editing
                 ? <input className="fi" value={form.name || ''} onChange={e => setForm({ ...form, name: e.target.value })} />
                 : <div>{rates.name}</div>}</Field>
-              <Field label="片区（从已有的选，或填新的）">{editing
-                ? <input className="fi" list="wh-zones" value={form.zone || ''} onChange={e => setForm({ ...form, zone: e.target.value })} maxLength={20} />
-                : <div>{rates.zone || '未填写'}</div>}</Field>
+              <Field label={rates.site_type === 'office' ? '片区（办公室打卡点不属于片区）' : '片区（从片区列表里选）'}>{editing && rates.site_type !== 'office'
+                ? <select className="fi" value={form.zone || ''} onChange={e => setForm({ ...form, zone: e.target.value })}>
+                    <option value="">未填</option>
+                    {(regions.length ? regions : zones).map(z => <option key={z} value={z}>{z}</option>)}
+                    {form.zone && !(regions.length ? regions : zones).includes(form.zone) && <option value={form.zone}>{form.zone}（不在片区列表里，请改）</option>}
+                  </select>
+                : <div>{rates.site_type === 'office' ? '—' : (rates.zone || '未填写')}</div>}</Field>
               <Field label="公司线">{editing
                 ? <input className="fi" list="wh-biz" value={form.biz_line || ''} onChange={e => setForm({ ...form, biz_line: e.target.value })} maxLength={10} />
                 : <div>{rates.biz_line || '未填写'}</div>}</Field>
@@ -638,9 +646,16 @@ export default function WarehouseRates({ token, user }) {
               onChange={e => setCreating(v => ({ ...v, code: e.target.value.toUpperCase().replace(/\s/g, '') }))} placeholder="例：DTM9 或 ESN-2" /></div>
           <div className="mz-field"><label>名称</label>
             <input className="mz-input" value={creating.name} maxLength={100} onChange={e => setCreating(v => ({ ...v, name: e.target.value }))} placeholder="例：Amazon DTM9 Dortmund" /></div>
-          <div className="mz-field"><label>片区（从已有的选，或填新的）</label>
-            <input className="mz-input" list="wh-zones-new" value={creating.zone} maxLength={20} onChange={e => setCreating(v => ({ ...v, zone: e.target.value }))} />
-            <datalist id="wh-zones-new">{zones.map(z => <option key={z} value={z} />)}</datalist></div>
+          <div className="mz-field"><label>地点类型</label>
+            <select className="mz-select" value={creating.site_type} onChange={e => setCreating(v => ({ ...v, site_type: e.target.value, ...(e.target.value === 'office' ? { zone: '', wms_mode: 'none' } : {}) }))}>
+              <option value="warehouse">仓库（客户现场）</option>
+              <option value="office">办公室打卡点（办公室序列在这里打卡）</option>
+            </select></div>
+          {creating.site_type !== 'office' && <div className="mz-field"><label>片区（从片区列表里选）</label>
+            <select className="mz-select" value={creating.zone} onChange={e => setCreating(v => ({ ...v, zone: e.target.value }))}>
+              <option value="">未填</option>
+              {(regions.length ? regions : zones).map(z => <option key={z} value={z}>{z}</option>)}
+            </select></div>}
           <div className="mz-field"><label>公司线</label>
             <input className="mz-input" list="wh-biz-new" value={creating.biz_line} maxLength={10} onChange={e => setCreating(v => ({ ...v, biz_line: e.target.value }))} />
             <datalist id="wh-biz-new">{bizLines.map(b => <option key={b} value={b} />)}</datalist></div>
@@ -648,10 +663,10 @@ export default function WarehouseRates({ token, user }) {
             <select className="mz-select" value={creating.status} onChange={e => setCreating(v => ({ ...v, status: e.target.value }))}>
               {STATUS_OPTIONS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select></div>
-          <div className="mz-field"><label>WMS 模式</label>
+          {creating.site_type !== 'office' && <div className="mz-field"><label>WMS 模式</label>
             <select className="mz-select" value={creating.wms_mode} onChange={e => setCreating(v => ({ ...v, wms_mode: e.target.value }))}>
               {modeOptions('none', false)}
-            </select></div>
+            </select></div>}
           <div className="mz-field"><label>负责人</label>
             <input className="mz-input" value={creating.manager} maxLength={100} onChange={e => setCreating(v => ({ ...v, manager: e.target.value }))} /></div>
           <div className="mz-field"><label>电话</label>
