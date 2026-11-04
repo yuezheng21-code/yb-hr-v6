@@ -56,7 +56,7 @@ class ClockDraftTests(DbCase):
         for t, k in (("07:58:10", "in"), ("12:00:00", "out"), ("12:30:00", "in"), ("16:31:00", "out")):
             self.punch(d1, k, t)
         self.punch(d2, "in", "08:00:00")
-        self.punch(d2, "out", "16:30:00")      # no break booked → statutory 30 min
+        self.punch(d2, "out", "16:30:00")      # no break booked, none declared → 1.7: booked as clocked (0), ArbZG finding
         self.punch(d3, "in", "08:00:00")       # still open → manual review
         result = draft_from_clock(self.db, d1, d3)
         self.assertEqual((result["created"], result["incomplete_days"]), (2, 1))
@@ -64,8 +64,9 @@ class ClockDraftTests(DbCase):
         self.assertEqual((rows[d1].start_time, rows[d1].end_time, rows[d1].break_minutes, rows[d1].hours),
                          ("07:58", "16:31", 30, 8.05))
         self.assertEqual((rows[d2].break_minutes, rows[d2].hours, rows[d2].approval_status, rows[d2].origin),
-                         (30, 8.0, "draft", "clock"))
-        self.assertIn("ArbZG", rows[d2].notes)
+                         (0, 8.5, "draft", "clock"))   # 1.7: before, the draft topped the break up to 30 min (8.0 h)
+        self.assertIn("未申报休息", rows[d2].notes)
+        self.assertTrue(rows[d2].arbzg_flags)
         self.assertGreater(rows[d2].amount_total, 0)
         # Running again does not duplicate days that already have a timesheet.
         self.assertEqual(draft_from_clock(self.db, d1, d3)["created"], 0)

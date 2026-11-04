@@ -138,9 +138,9 @@ class PackageSwitchTests(TwoPackagesBase):
                                            ("out", "15:00", self.dienst_b.id, False, "kiosk")])
         self.assertEqual(draft_from_clock(self.db, self.today, self.today)["created"], 2)
         rows = self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.v.id).order_by(Timesheet.start_time)).all()
-        # 9 h without a recorded pause: § 4 ArbZG 30 min for the day, booked on the longer segment; 8.5 h in all
+        # 9 h without a recorded pause. 1.7: nothing declared → no automatic § 4 top-up, 9.0 h in all, ArbZG finding
         self.assertEqual([(t.start_time, t.end_time, t.break_minutes, t.hours, t.work_package_id) for t in rows],
-                         [("06:00", "10:00", 0, 4.0, self.werk_a.id), ("10:00", "15:00", 30, 4.5, self.dienst_b.id)])
+                         [("06:00", "10:00", 0, 4.0, self.werk_a.id), ("10:00", "15:00", 0, 5.0, self.dienst_b.id)])
         self.assertTrue(all("分成 2 段" in t.notes for t in rows))
         audit = self.db.scalars(select(AuditLog.detail).where(AuditLog.action == "clock_package_switch")).all()
         self.assertEqual(len(audit), 1)
@@ -167,9 +167,9 @@ class PackageSwitchTests(TwoPackagesBase):
         draft_from_clock(self.db, yesterday, self.today)
         got = [(t.work_date, t.start_time, t.end_time, t.hours, t.work_package_id) for t in self.db.scalars(
             select(Timesheet).where(Timesheet.employee_id == self.v.id).order_by(Timesheet.work_date, Timesheet.id))]
-        # round 4 (R3-P2): the segment after the 换包 keeps the night shift's work date — one day, one § 4 break (30 min
-        # on the longer segment), 7.5 h as without the switch (HEAD: 3.0 h + 5.0 h on two days, no break)
-        self.assertEqual(got, [(yesterday, "22:00", "01:00", 3.0, self.werk_a.id), (yesterday, "01:00", "06:00", 4.5, self.dienst_b.id)])
+        # round 4 (R3-P2): the segment after the 换包 keeps the night shift's work date — one day (HEAD: two days). 1.7: no
+        # automatic § 4 top-up any more, nothing was declared → 8.0 h as clocked, the ArbZG finding is on the rows
+        self.assertEqual(got, [(yesterday, "22:00", "01:00", 3.0, self.werk_a.id), (yesterday, "01:00", "06:00", 5.0, self.dienst_b.id)])
 
     def test_what_a_switch_refuses_records_nothing(self):
         with fixed_now(self.at(9)), self.assertRaises(HTTPException) as ctx:      # not clocked in
@@ -270,7 +270,7 @@ class BlockedPlacementPunchTests(Helpers):
         self.assertIn("违反派驻规则", alert[0].body)
         draft_from_clock(self.db, self.today, self.today)
         self.assertIsNone(self.db.scalar(select(Timesheet.work_package_id).where(Timesheet.employee_id == self.p.id)))
-        self.assertEqual(self.db.scalar(select(Timesheet.hours).where(Timesheet.employee_id == self.p.id)), 7.5)  # pay goes on
+        self.assertEqual(self.db.scalar(select(Timesheet.hours).where(Timesheet.employee_id == self.p.id)), 8.0)  # pay goes on (1.7: no auto break)
 
     def test_permit_ended_under_an_open_aueg_placement(self):
         """Probe RS-S6 / R-gap: Rental 579's permit shortened in group admin while the AÜG placement runs. HEAD: the

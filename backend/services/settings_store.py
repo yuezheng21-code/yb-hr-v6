@@ -74,10 +74,12 @@ DEFAULTS: dict[str, Any] = {
     "timesheet_four_eyes": True,
     # Booking coordinates are removed after this many days (0 = keep); distance to the site is kept.
     "clock_location_retention_days": 90,
-    # Draft timesheets from complete clock-in/out days; breaks below § 4 ArbZG are booked at the
-    # statutory minimum ("statutory") or as recorded ("recorded").
+    # Draft timesheets from complete clock-in/out days. 1.7: the break is what was clocked plus what the worker declared
+    # at the clock-out ("declared"; the old "statutory" auto top-up is gone and a stored "statutory" acts as "declared");
+    # "recorded" books only the clocked breaks. A break short of § 4 ArbZG is an ArbZG finding, hours are never cut.
     "clock_auto_timesheets": True,
-    "auto_break_policy": "statutory",
+    "auto_break_policy": "declared",
+    "planned_break_minutes": 30,   # 1.7: 「Pause genommen: 30 min?」 — the break the clock-out asks about
     "invoice_payment_days": 14,
     # DATEV Buchungsstapel（EXTF）— 科目按税务师的 Kontenrahmen 配置
     "datev_berater_nr": "",
@@ -262,8 +264,8 @@ def validate(updates: dict[str, Any], allow_guarded: bool = False) -> dict[str, 
                 raise ValueError(f"{k} 不能为空")
             if k == "intercompany_tax_treatment" and v.strip() not in {"domestic_standard", "no_vat"}:
                 raise ValueError("intercompany_tax_treatment 须为 domestic_standard 或 no_vat")
-            if k == "auto_break_policy" and v.strip() not in {"statutory", "recorded"}:
-                raise ValueError("auto_break_policy 须为 statutory 或 recorded")
+            if k == "auto_break_policy" and v.strip() not in {"declared", "recorded", "statutory"}:
+                raise ValueError("auto_break_policy 须为 declared（按申报）或 recorded（只按打卡记录）")
             if k == "group_structure" and v.strip() not in {"sisters", "holding"}:
                 raise ValueError("group_structure 须为 sisters（姐妹公司，无集团主体）或 holding（控股）")
             if k == "wms_roster_name_policy" and v.strip() not in {"short", "emp_no"}:

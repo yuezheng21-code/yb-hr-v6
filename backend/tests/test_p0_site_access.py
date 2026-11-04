@@ -262,7 +262,7 @@ class UnassignedClockTests(SiteBase):
         self.assertEqual((r["clock_type"], r["unassigned_site"]), ("out", True))
         self.assertEqual(draft_from_clock(self.db, self.today, self.today)["created"], 1)
         ts = self.db.scalar(select(Timesheet).where(Timesheet.employee_id == self.v.id))
-        self.assertEqual((ts.warehouse_code, ts.approval_status, ts.hours, ts.work_package_id), ("W1", "draft", 8.0, None))
+        self.assertEqual((ts.warehouse_code, ts.approval_status, ts.hours, ts.work_package_id), ("W1", "draft", 8.5, None))  # 1.7: no automatic § 4 ArbZG top-up — nothing declared, the clocked break (none) counts, hours not cut
 
     def test_hr_assigns_the_shift_to_a_placement(self):
         from backend.services.clock_drafts import draft_from_clock
@@ -322,7 +322,7 @@ class UnassignedClockTests(SiteBase):
         self.assertEqual([(e.site_resolution, e.site_resolution_note) for e in self.events(self.v)],
                          [("rejected", "工牌借给了别人，人不在现场")] * 2)
         ts = self.db.scalar(select(Timesheet).where(Timesheet.employee_id == self.v.id))
-        self.assertEqual((ts.approval_status, ts.hours), ("draft", 8.0))           # the hours stay for the normal approval
+        self.assertEqual((ts.approval_status, ts.hours), ("draft", 8.5))           # the hours stay for the normal approval  # 1.7: no automatic § 4 ArbZG top-up — nothing declared, the clocked break (none) counts, hours not cut
         rows = self.queue(status="rejected")["rows"]
         self.assertEqual((rows[0]["status_label"], rows[0]["resolution_note"]), ("已驳回", "工牌借给了别人，人不在现场"))
 

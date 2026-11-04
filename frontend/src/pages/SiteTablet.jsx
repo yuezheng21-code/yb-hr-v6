@@ -121,12 +121,19 @@ function ClockWall({ token, wh }) {
   // 「换包」 during the shift: tap 换包, scan, pick, confirm. R3-P5: the mode lasts for one scan, a banner shows it.
   const [switchPick, setSwitchPick] = useState(null);  // { badge, name, package_choices, current_package_id, message, selected }
   const [switchMode, setSwitchMode] = useState(false);
+  // 1.7: 「Pause genommen: 30 min?」 after a clock-out of a shift over 6 h — the clock-out is already recorded; the answer
+  // within 2 minutes is the worker's own record (POST /clock/kiosk/break-declaration). No answer: the phone can answer
+  // within 48 h, or the team leader for the group.
+  const [breaks, setBreaks] = useState([]);  // [{ event_id, badge, name, planned_break_minutes, until, other }]
 
   const record = (raw, r, extra = '') => {
     if (r.duplicate) { setLog(l => [{ ...r, ok: true, note: `；${r.message}`, at: hhmm() }, ...l].slice(0, 12)); return; }   // 1.6 R2: nothing new
     const note = extra + (r.missing_clock_out ? `；${r.missing_clock_out.work_date.slice(5)} ${r.missing_clock_out.clock_time} 那一班没有下班卡，已通知组长更正` : '')
       + (r.needs_package ? '；已记上班（待归属），2 分钟内点工作包' : r.site_note ? `；${r.site_note}` : '');   // 0.6: recorded, never refused
     setLog(l => [{ ...r, ok: true, note, at: hhmm() }, ...l].slice(0, 12));
+    if (r.needs_break_declaration) {
+      setBreaks(bs => [...bs.filter(b => b.event_id !== r.event_id), { ...r, badge: raw, until: Date.now() + 115 * 1000, other: '' }].slice(-6));
+    }
     if (r.needs_package) {
       const until = Date.now() + (r.pick_seconds || 120) * 1000;
       setPicks(ps => [...ps.filter(p => p.event_id !== r.event_id), { ...r, badge: raw, selected: r.last_package_id || null, until }].slice(-6));
@@ -177,6 +184,24 @@ function ClockWall({ token, wh }) {
     return () => clearTimeout(t);
   }, [switchPick]);
   const pickLabel = c => `${c.package_no} · ${c.name || ''}`;
+  useEffect(() => {
+    if (!breaks.length) return undefined;
+    const t = setInterval(() => setBreaks(bs => bs.filter(b => b.until > Date.now())), 5000);
+    return () => clearInterval(t);
+  }, [breaks.length]);
+  const answerBreak = async (b, answer) => {
+    const minutes = answer === 'other' ? Number(b.other) : undefined;
+    if (answer === 'other' && !(minutes >= 0 && minutes <= 240)) { toast('请填休息分钟数（0–240）', 'err'); return; }
+    setBreaks(bs => bs.filter(x => x.event_id !== b.event_id));
+    try {
+      const r = await api('/api/v1/clock/kiosk/break-declaration', { method: 'POST', token,
+        body: { warehouse_code: wh, badge: b.badge, event_id: b.event_id, answer, ...(answer === 'other' ? { minutes } : {}) } });
+      setLog(l => [{ name: b.name, ok: true, clock_type: 'out', note: answer === 'no' ? ' · 申报：没有休息' : ` · 申报休息 ${r.declared_break_minutes} 分钟`, at: hhmm() }, ...l].slice(0, 12));
+    } catch (e) {
+      setLog(l => [{ name: b.name, error: e.message, at: hhmm() }, ...l].slice(0, 12));
+      toast(e.message, 'err');
+    }
+  };
   const confirmPick = async p => {
     const chosen = (p.package_choices || []).find(c => c.work_package_id === p.selected);
     if (!chosen) return;
@@ -236,6 +261,20 @@ function ClockWall({ token, wh }) {
             <p className="tm">换包：现在这一段到这一分钟结束，新的一段从这一分钟开始，挂到选的工作包；工时按段生成。60 秒没人点就不换。</p>
           </div>
         )}
+        {breaks.map(b => (
+          <div key={`brk-${b.event_id}`} className="st-choice" role="dialog" aria-label={`休息申报：${b.name}`}>
+            <b>{b.name} · 已记下班 {String(b.clock_time || '').slice(0, 5)}</b>
+            <p>{b.question || `Pause genommen: ${b.planned_break_minutes} min?`} 今天休息了吗？（2 分钟内点）</p>
+            <div className="st-choice-btns">
+              <button className="st-btn in" onClick={() => answerBreak(b, 'yes')}><Check size={18} /> 是，{b.planned_break_minutes} 分钟</button>
+              <button className="st-btn out" onClick={() => answerBreak(b, 'no')}><X size={18} /> 没有休息</button>
+              <input className="fi" style={{ width: 90 }} inputMode="numeric" placeholder="分钟" aria-label="其他休息分钟数" value={b.other}
+                onChange={e => setBreaks(bs => bs.map(x => (x.event_id === b.event_id ? { ...x, other: e.target.value.replace(/\D/g, '') } : x)))} />
+              <button className="st-btn" disabled={!b.other} onClick={() => answerBreak(b, 'other')}>其他时长</button>
+            </div>
+            <p className="tm">下班已经记上了。这是你自己的记录：不点也行，可以在手机上 48 小时内申报，或由组长统一申报（你可以提异议）。没有申报的，工时不扣休息。</p>
+          </div>
+        ))}
         {picks.map(p => (
           <div key={p.event_id} className="st-choice" role="dialog" aria-label={`选择工作包：${p.name}`}>
             <b>{p.name} · 已记上班 {String(p.clock_time || '').slice(0, 5)}</b>

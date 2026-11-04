@@ -94,7 +94,7 @@ class ScanIsRecordedAtOnceTests(Base):
         self.assertEqual(len(self.hr_alerts(C.UNASSIGNED_ALERT)), 1)
         self.assertEqual(self.queue()["rows"][0]["event_id"], r["event_id"])
         draft_from_clock(self.db, self.today, self.today)
-        self.assertEqual([(t.hours, t.work_package_id) for t in self.drafts()], [(7.5, None)])   # paid, waits for HR
+        self.assertEqual([(t.hours, t.work_package_id) for t in self.drafts()], [(8.0, None)])   # paid, waits for HR (1.7: no auto break)
 
     def test_the_tap_is_checked(self):
         r = self.badge(self.at(7), ask_package=True)
@@ -171,9 +171,11 @@ class NightSwitchTests(Base):
         got = [(t.work_date, t.start_time, t.end_time, t.break_minutes, t.hours, t.work_package_id,
                 [f["code"] for f in json.loads(t.arbzg_flags or "[]") if f["code"] != "sunday_holiday"])
                for t in self.drafts()]
-        self.assertEqual(got, [(yy, "22:00", "06:00", 30, 7.5, self.werk_a.id, []),
-                               (y, "22:00", "01:00", 0, 3.0, self.werk_a.id, []),
-                               (y, "01:00", "06:00", 30, 4.5, self.dienst_b.id, [])])
+        # 1.7: nothing declared → no automatic § 4 top-up: the clocked break (none) counts, the § 4 finding ('break') is
+        # on the rows; still one work date for the switch after midnight (R3-P2) and no false § 5 rest flag
+        self.assertEqual(got, [(yy, "22:00", "06:00", 0, 8.0, self.werk_a.id, ["break"]),
+                               (y, "22:00", "01:00", 0, 3.0, self.werk_a.id, ["break"]),
+                               (y, "01:00", "06:00", 0, 5.0, self.dienst_b.id, ["break"])])
         self.assertEqual(sorted(short_term.worked_days(self.db, self.v.id, self.today.year) & {y, self.today}), [y])
 
     def test_the_short_term_check_counts_the_shift_day(self):
