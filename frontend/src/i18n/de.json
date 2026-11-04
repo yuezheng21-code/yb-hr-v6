@@ -1,7 +1,7 @@
 {
   "login.title": "Einheitlicher Systemzugang",
   "login.admin": "Admin-Login",
-  "login.username": "Benutzername / E-Mail",
+  "login.username": "Benutzername / Personalnr. / E-Mail",
   "login.password": "Passwort",
   "login.btn": "Anmelden",
   "login.err_empty": "Bitte Benutzername und Passwort eingeben",

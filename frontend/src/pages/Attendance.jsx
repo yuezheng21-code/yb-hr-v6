@@ -202,7 +202,7 @@ export default function Attendance({ token, user }) {
               <div className="fg"><label className="fl">工人初始登录密码 *</label>
                 <input className="fi" type="password" value={form.account_password||''} placeholder="至少 8 位" required minLength={8} maxLength={72}
                   onChange={e => setForm({...form,account_password:e.target.value})} /></div>
-              <div className="fg ful mz-hint">用户名只用字母和数字（3–30 位），不要符号；不填就用姓名拼写（Anna Müller → annamueller）。工人登录时填用户名或邮箱（档案里填了邮箱以后）都可以，不分大小写。系统只保存密码哈希，员工账号会自动绑定到工号。</div>
+              <div className="fg ful mz-hint">用户名只用字母和数字（3–30 位），不要符号；不填就用姓名拼写（Anna Müller → annamueller）。工人登录时填用户名、工号（横线可以不打）或邮箱（档案里填了邮箱以后）都可以，不分大小写。系统只保存密码哈希，员工账号会自动绑定到工号。</div>
             </>}
             <div className="fg"><label className="fl">{t('emp.f_biz')}</label>
               <select className="fsl" value={form.biz_line||'渊博'} onChange={e => setForm({...form,biz_line:e.target.value})}>

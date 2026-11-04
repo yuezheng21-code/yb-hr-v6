@@ -2,10 +2,13 @@
 
 · A username is made of letters and digits only (3–30, stored in lower case): no spaces, dashes, underscores or dots, which
   need the symbol keyboard. Upper or lower case does not matter when logging in (a phone capitalises the first letter).
-· Login takes the username or an e-mail address: the account's e-mail (用户管理), else the e-mail on the employee record
-  (员工档案). An e-mail on more than one active person signs nobody in, so one e-mail belongs to one person
-  (check_employee_email / check_account_email).
-· The 工号 is not a login name (docs/工号与人员管理底层逻辑.md 2.4: 不当 HR 登录名).
+· Login takes the username, the 工号 or an e-mail address:
+  – the 工号 typed as on the badge, in any case, with or without its dashes, full-width too (YB-2026-012, yb2026012,
+    ＹＢ－２０２６－０１２) — decided 2026-11-04 (docs/工号与人员管理底层逻辑.md 2.4); it is a login name like the
+    username, never a credential: the password is still required;
+  – the account's e-mail (用户管理), else the e-mail on the employee record (员工档案). An e-mail on more than one
+    active person signs nobody in, so one e-mail belongs to one person (check_employee_email / check_account_email).
+  A username wins over a 工号 that reads the same.
 · An account HR does not name is named after the person (Anna Müller → annamueller; no Latin letters → emp{id}).
 
 Usernames made before this rule keep working as they are."""
@@ -101,8 +104,8 @@ def _one(users) -> Optional[User]:
 
 
 def find_account(db: Session, identifier: Optional[str]) -> Optional[User]:
-    """The account this login name means: an e-mail (account, else employee record) or the username in any case.
-    None when unknown or ambiguous."""
+    """The account this login name means: an e-mail (account, else employee record), the username in any case, or the
+    工号 (with or without dashes). None when unknown or ambiguous."""
     ident = (identifier or "").strip()
     if not ident:
         return None
@@ -117,4 +120,24 @@ def find_account(db: Session, identifier: Optional[str]) -> Optional[User]:
     exact = [u for u in users if u.username == ident]
     if exact:
         return exact[0]
-    return _one(users)   # two old accounts that differ only in case: ambiguous
+    if users:
+        return _one(users)   # two old accounts that differ only in case: ambiguous
+    return by_emp_no(db, ident)
+
+
+def by_emp_no(db: Session, typed: str) -> Optional[User]:
+    """The active account of the employee record with this 工号 (normalised: full-width, spaces, dash variants, case),
+    else the one whose 工号 reads the same without its dashes (YB2026012 for YB-2026-012). None when unknown or when
+    two active accounts match."""
+    from backend.services.emp_no import normalize_emp_no
+    number = normalize_emp_no(typed)
+    if not number:
+        return None
+    linked = select(User).join(Employee, Employee.user_id == User.id).where(User.is_active.is_(True))
+    found = db.scalars(linked.where(Employee.emp_no == number)).all()
+    if not found:
+        bare = number.replace("-", "")
+        if not bare:
+            return None
+        found = db.scalars(linked.where(func.replace(func.upper(Employee.emp_no), "-", "") == bare)).all()
+    return _one(found)

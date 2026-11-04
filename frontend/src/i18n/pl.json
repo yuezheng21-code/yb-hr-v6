@@ -1,7 +1,7 @@
 {
   "login.title": "Jedno logowanie do systemu",
   "login.admin": "Logowanie Admina",
-  "login.username": "Nazwa użytkownika / e-mail",
+  "login.username": "Nazwa użytkownika / nr pracownika / e-mail",
   "login.password": "Hasło",
   "login.btn": "Zaloguj",
   "login.err_empty": "Wprowadź nazwę użytkownika i hasło",

@@ -347,7 +347,7 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
               <input className="mz-input" value={f.username} autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={30}
                 onChange={e => set('username', e.target.value.trim().toLowerCase())} autoFocus />
               <div className="mz-hint" style={{ color: f.username && !/^[a-z0-9]{3,30}$/.test(f.username) ? 'var(--rd, #c0392b)' : undefined }}>
-                只用英文字母和数字（3–30 位），不要空格、横线、下划线、点；登录时不分大小写。填了邮箱以后也可以用邮箱登录。</div></div>
+                只用英文字母和数字（3–30 位），不要空格、横线、下划线、点；登录时不分大小写。员工也可以用工号登录，填了邮箱以后也可以用邮箱登录。</div></div>
           )}
           <div className="mz-field"><label>显示名称</label>
             <input className="mz-input" value={f.display_name} onChange={e => set('display_name', e.target.value)} />

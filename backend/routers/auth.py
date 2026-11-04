@@ -1,6 +1,6 @@
 """
 渊博579 HR V7 — Auth Router
-POST /api/v1/auth/login    — Login (username or e-mail + password)
+POST /api/v1/auth/login    — Login (username, 工号 or e-mail + password)
 GET  /api/v1/auth/me       — Current user info
 PUT  /api/v1/auth/password — Change password
 POST /api/v1/auth/refresh  — (placeholder)
@@ -106,8 +106,8 @@ def login(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    # 登录名 (services/login_id): username in any case or e-mail; the account-wide limit counts per account, whichever
-    # was typed
+    # 登录名 (services/login_id): username in any case, 工号 or e-mail; the account-wide limit counts per account,
+    # whichever was typed
     from backend.services.login_id import find_account
     typed = (body.username or "").strip().lower()
     key = f"pw:{login_guard.client_ip(request)}:{typed}"

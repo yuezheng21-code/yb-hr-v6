@@ -1,6 +1,6 @@
-"""登录名 (services/login_id, 2026-11-04): usernames are letters and digits only; login takes the username in any case
-or an e-mail (the account's, else the employee record's); an ambiguous e-mail signs nobody in; the 工号 is not a login
-name (docs/工号与人员管理底层逻辑.md 2.4); an account HR does not name is named after the person."""
+"""登录名 (services/login_id, 2026-11-04): usernames are letters and digits only; login takes the username in any case,
+the 工号 (with or without dashes, full-width too) or an e-mail (the account's, else the employee record's), always with the
+password; an ambiguous e-mail or 工号 signs nobody in; an account HR does not name is named after the person."""
 import unittest
 from types import SimpleNamespace
 
@@ -60,25 +60,42 @@ class LoginIdTests(unittest.TestCase):
         self.assertEqual(self.sign_in("  ANNA01 "), "anna01")
         self.assertEqual(self.sign_in("sg_worker9"), "sg_worker9")  # names made before the rule keep working
 
-    def test_emp_no_is_not_a_login_name(self):
-        for typed in ("YB-2026-012", "yb2026012"):
-            self.assertIsNone(find_account(self.db, typed), typed)
+    def test_emp_no_with_or_without_dashes(self):
+        for typed in ("YB-2026-012", "yb-2026-012", "yb2026012", " YB 2026 012 ", "ＹＢ－２０２６－０１２", "YB–2026–012"):
+            self.assertEqual(self.sign_in(typed), "anna01", typed)
+        with self.assertRaises(HTTPException) as e:   # a login name, never a credential: the password is still checked
+            self.sign_in("YB-2026-012", "wrong-password")
+        self.assertEqual(e.exception.status_code, 401)
+
+    def test_emp_no_of_an_inactive_account_or_an_unlinked_record_signs_nobody_in(self):
+        self.db.add(Employee(emp_no="YB-2026-020", name="No Account", status="active"))
+        self.anna.is_active = False
+        self.db.commit()
+        self.assertIsNone(find_account(self.db, "YB-2026-020"))
+        self.assertIsNone(find_account(self.db, "YB-2026-012"))
+
+    def test_a_username_wins_over_an_emp_no_that_reads_the_same(self):
+        pw = self.anna.password_hash
+        self.db.add(User(username="yb2026013", password_hash=pw, display_name="Other", role="worker", is_active=True))
+        self.db.commit()
+        self.assertEqual(find_account(self.db, "yb2026013").username, "yb2026013")   # Ben's 工号 without dashes
+        self.assertEqual(find_account(self.db, "YB-2026-013").username, "ben02")     # typed with dashes: Ben
 
     def test_email_of_account_or_employee_record(self):
         self.assertEqual(self.sign_in("Ben@Example.de"), "ben02")     # 用户管理 e-mail
         self.assertEqual(self.sign_in("anna@example.de"), "anna01")   # 员工档案 e-mail
 
     def test_wrong_password_and_unknown_are_the_same_answer(self):
-        for name, pw in (("anna@example.de", "wrong-password"), ("nobody@example.de", PASSWORD), ("YB-2026-012", PASSWORD)):
+        for name, pw in (("anna@example.de", "wrong-password"), ("nobody@example.de", PASSWORD), ("YB-2026-099", PASSWORD)):
             with self.assertRaises(HTTPException) as e:
                 self.sign_in(name, pw)
             self.assertEqual((e.exception.status_code, e.exception.detail), (401, "用户名或密码错误"))
 
     def test_lockout_counts_per_account_whichever_name_is_typed(self):
-        # 35 failures from 35 addresses (under the per-address limit), half by username, half by e-mail: the account limit
+        # 35 failures from 35 addresses (under the per-address limit) by username, e-mail and 工号: the account limit
         for i in range(35):
             with self.assertRaises(HTTPException):
-                self.sign_in("Anna01" if i % 2 else "anna@example.de", "wrong-password", ip=f"10.0.0.{i + 1}")
+                self.sign_in(("Anna01", "anna@example.de", "YB-2026-012")[i % 3], "wrong-password", ip=f"10.0.0.{i + 1}")
         with self.assertRaises(HTTPException) as e:
             self.sign_in("ANNA@example.de", ip="10.0.1.1")   # right password, new address: the same account, still locked
         self.assertEqual(e.exception.status_code, 429)
