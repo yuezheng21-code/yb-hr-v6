@@ -82,3 +82,15 @@ class NoDoublePunchTests(SiteBase):
         self.kiosk(self.at(6))
         self.assertEqual(self.kiosk(self.at(14))["clock_type"], "out")
         self.assertEqual(self.count(self.y), 2)
+
+
+class EarlyOutAfterBreakTests(SiteBase):
+    """Own review: R3 measures from the shift's start, not from the return from a break (1.1)."""
+    def test_a_clock_out_shortly_after_the_break_is_not_asked_again(self):
+        gps = lambda when, t, reason=None: C.gps_punch(self.db, self.wk_y, ClockPunchIn(  # noqa: E731
+            clock_type=t, reason=reason, latitude=50.0, longitude=8.0, accuracy_m=10), when)
+        gps(self.at(6), "in")
+        gps(self.at(10), "out", reason="break")
+        gps(self.at(10, 30), "in")
+        out = self.kiosk(self.at(10, 45))   # 15 minutes after the return, 4 h 45 after the shift began
+        self.assertEqual(out.get("clock_type"), "out", out)

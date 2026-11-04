@@ -552,7 +552,9 @@ def _early_out_question(db: Session, employee: Employee, now: datetime) -> Optio
     last = _latest_event(db, employee.id)
     if last is not None and last.clock_type != "in":
         last = None
-    age = _age(db, last, now) if last is not None else None   # the shift's own clock-in (a 换包 is never its start)
+    if last is not None:   # the shift's own clock-in: a 换包 or the return from a break is never its start (1.1)
+        last = _shift_start(db, last)
+    age = _age(db, last, now) if last is not None else None
     if age is None or not timedelta(minutes=REPEAT_AUTO_MINUTES) <= age < timedelta(minutes=EARLY_OUT_CONFIRM_MINUTES):
         return None
     return {"needs_choice": True, "code": "early_out", "employee_id": employee.id, "name": employee.name,

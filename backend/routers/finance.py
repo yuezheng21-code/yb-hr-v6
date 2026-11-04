@@ -1858,6 +1858,17 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
             Timesheet.approval_status.in_(["fin_pending", "booked"]),
             Timesheet.settlement_type != "container",
         ).order_by(Timesheet.work_date, Timesheet.id)).all()
+        # 0.6 / 1.8 (A§2.7 (6)): a shift still 待归属 (recorded at a site that was not the person's, HR has not decided) or
+        # rejected by HR is paid but not billed — its timesheet waits for HR's assignment (then it carries its package)
+        from backend.services import sites as site_rules
+        held_shifts = (site_rules.open_unassigned_shifts(db, start, end) | site_rules.rejected_unassigned_shifts(db, start, end))
+        held_unassigned = 0
+        timesheet_rows_all, timesheet_rows = timesheet_rows, []
+        for row in timesheet_rows_all:
+            if (row.employee_id, row.work_date, (row.warehouse_code or "").strip().upper()) in held_shifts:
+                held_unassigned += 1
+            else:
+                timesheet_rows.append(row)
         timesheet_kinds = {row.id: timesheet_verification_kinds(row) for row in timesheet_rows}
         gate.load("timesheet", timesheet_kinds)
         priced: dict[tuple, dict] = {}
@@ -1929,6 +1940,9 @@ def build_invoice_lines(db: Session, codes: list[str], start: date, end: date, i
                           "warehouse": code, "price_source": "warehouse_rate", "warning": warning})
         if other_customer:
             warnings.append(f"另有 {other_customer} 条工时挂在其他客户的工作包上，未计入本账单")
+        if held_unassigned:
+            warnings.append(f"另有 {held_unassigned} 条工时的班还在待归属（或已被 HR 驳回），未计入：HR 在「进场与待归属」"
+                            f"归到工作包后，下一次生成草稿再按工作包价格计。工资照常")
         unverified_timesheets = gate.blocked.get(("hours", BillingGate.STRICT_REASON), 0)
         if unverified_timesheets:
             warnings.append(f"另有 {unverified_timesheets} 条工时（派遣 / 旧数据）未完成工人、甲方、公司三方确认，未计入")
