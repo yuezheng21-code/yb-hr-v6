@@ -74,7 +74,10 @@ def plan(conn: Connection, slug: str) -> dict:
     return {"tenant": {"id": tid, "slug": slug, "name": tenant[1]}, "tables": tables, "kept_users": kept,
             "removed_users": len(removed), "removed_user_sample": removed[:60], "removed_tenants": others,
             "unknown_tables": sorted(present - set(Base.metadata.tables)),
-            "rows_to_delete": sum(t["delete"] for t in tables.values())}
+            "rows_to_delete": sum(t["delete"] for t in tables.values()),
+            "hr_links": [dict(r._mapping) for r in conn.execute(text(   # addresses and codes only, never keys
+                "SELECT slug, hr_url, erp_warehouse_code, erp_client_code, wms_mode, managed_by, hr_linked_at "
+                "FROM wms_tenants ORDER BY slug"))]}
 
 
 def purge(conn: Connection, slug: str, value: str, now: Optional[datetime] = None) -> dict:
@@ -129,6 +132,7 @@ def _print(report: dict, title: str) -> None:
         if t["delete"] or t["action"] == "partial":
             print(f"   {t['action']:<7} {name}: delete {t['delete']}, keep {t['keep']}")
     print(f"   removed users (first 60): {', '.join(report['removed_user_sample'])}")
+    print(f"   tenants and their HR link: {report.get('hr_links')}")
     if report["unknown_tables"]:
         print(f"   not touched (not in the data model): {', '.join(report['unknown_tables'])}")
     if report.get("backup_schema"):

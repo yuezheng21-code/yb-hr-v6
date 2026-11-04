@@ -135,7 +135,18 @@ def plan(conn: Connection) -> dict:
         "removed_user_sample": removed[:60],
         "unknown_tables": sorted(present - set(metadata.tables)),
         "rows_to_delete": sum(t["delete"] for t in tables.values()),
+        "wms_links": _wms_links(conn, present),
     }
+
+
+def _wms_links(conn: Connection, present: set) -> dict:
+    """Which WMS this HR talks to (addresses and names only, never keys): deployments are kept, instances go."""
+    out = {}
+    for table, cols in (("wms_deployments", "name, base_url, active, is_default"),
+                        ("wms_instances", "name, warehouse_code, base_url, tenant_slug, active")):
+        if table in present:
+            out[table] = [dict(r._mapping) for r in conn.execute(text(f"SELECT {cols} FROM {table} ORDER BY id"))]
+    return out
 
 
 def _guard_admin(report: dict) -> None:
@@ -224,6 +235,8 @@ def _print(report: dict, title: str) -> None:
             print(f"   {t['action']:<7} {name}: delete {t['delete']}, keep {t['keep']}")
     print(f"   kept tables: " + ", ".join(f"{n}={t['keep']}" for n, t in report["tables"].items() if t["action"] == "keep"))
     print(f"   removed users (first 60): {', '.join(report['removed_user_sample'])}")
+    for table, rows in report.get("wms_links", {}).items():
+        print(f"   {table}: {rows}")
     if report["unknown_tables"]:
         print(f"   not touched (not in the data model): {', '.join(report['unknown_tables'])}")
     if report.get("backup_schema"):
