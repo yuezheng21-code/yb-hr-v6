@@ -28,7 +28,10 @@ def request(ip="127.0.0.1"):
                     "server": ("testserver", 443)})
 
 
-class LoginIdTests(unittest.TestCase):
+class _AccountsCase(unittest.TestCase):
+    """Anna (account anna01, record YB-2026-012 with anna@example.de), Ben (ben02 with ben@example.de, YB-2026-013) and an
+    account named before the rule (sg_worker9)."""
+
     def setUp(self):
         login_guard._failures.clear()
         self.engine = create_engine("sqlite:///:memory:")
@@ -54,6 +57,9 @@ class LoginIdTests(unittest.TestCase):
 
     def sign_in(self, name, password=PASSWORD, ip="127.0.0.1"):
         return login(LoginIn(username=name, password=password), request(ip), Response(), self.db).user.username
+
+
+class LoginIdTests(_AccountsCase):
 
     def test_username_any_case_and_spaces(self):
         self.assertEqual(self.sign_in("Anna01"), "anna01")       # a phone capitalises the first letter
@@ -166,8 +172,6 @@ class LoginIdTests(unittest.TestCase):
         check_account_email(self.db, "anna@example.de", self.anna.id)     # her own account: fine
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class AccountEmailEditTests(unittest.TestCase):
@@ -199,6 +203,8 @@ class AccountEmailEditTests(unittest.TestCase):
 
     def test_saving_an_unchanged_email_is_not_blocked(self):
         self.assertEqual(self.update(display_name="Cem K.", email="cem@example.de")["display_name"], "Cem K.")
+        # the 用户管理 drawer always sends employee_id (null when unlinked): still not a change
+        self.assertEqual(self.update(display_name="Cem K2", email="cem@example.de", employee_id=None)["display_name"], "Cem K2")
 
     def test_linking_the_record_that_carries_the_same_email(self):
         self.update(email="cem@example.de", employee_id=self.record.id)
@@ -220,3 +226,28 @@ class SeedFallbackLoginTests(unittest.TestCase):
                                      ("testqa3", "worker", True), ("test_ceo", "ceo", False), ("testqa", "admin", False),
                                      ("annamueller", "worker", False)):
             self.assertIs(_is_fallback_login(SimpleNamespace(username=name, role=role), emp), expected, name)
+
+
+class AddressLimitTests(_AccountsCase):
+    """Ever new names from one address: the address-wide cap ends them before any work (and a success elsewhere is not
+    affected)."""
+
+    def test_new_names_every_time_reach_the_address_cap(self):
+        from unittest import mock
+        from backend.routers import auth as auth_router
+        with mock.patch.object(login_guard, "MAX_FAILURES_PER_ADDRESS", 5), \
+                mock.patch.object(auth_router, "_burn_password_check", wraps=auth_router._burn_password_check) as burn:
+            for i in range(5):
+                with self.assertRaises(HTTPException) as e:
+                    self.sign_in(f"random{i}@example.de", ip="10.7.7.7")
+                self.assertEqual(e.exception.status_code, 401)
+            with self.assertRaises(HTTPException) as e:
+                self.sign_in("random99@example.de", ip="10.7.7.7")
+            self.assertEqual(e.exception.status_code, 429)
+            self.assertIn("这个网络", e.exception.detail)
+            self.assertEqual(burn.call_count, 5)   # the 6th did no password work
+            self.assertEqual(self.sign_in("anna01", ip="10.8.8.8"), "anna01")   # another address: unaffected
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -261,11 +261,13 @@ def update_user(
     employee_id_marker = object()
     employee_id = update_data.pop("employee_id", employee_id_marker)
     new_email = update_data.get("email")
-    if new_email and (new_email != (target.email or "").strip().lower() or employee_id is not employee_id_marker):
+    # the drawer always sends employee_id (null or the current link): only a different link counts as a change
+    link_changed = employee_id is not employee_id_marker and employee_id != _employee_link_id(db, user_id)
+    if new_email and (new_email != (target.email or "").strip().lower() or link_changed):
         # the e-mail logs in: not on another person's employee record. Checked only when it changes (or the link does),
         # against the record this request links (its own record may carry the same e-mail)
         from backend.services.login_id import check_account_email
-        linking = db.get(Employee, employee_id) if employee_id not in (employee_id_marker, None) else None
+        linking = db.get(Employee, employee_id) if link_changed and employee_id is not None else None
         if linking is None or (linking.email or "").strip().lower() != new_email:
             check_account_email(db, new_email, user_id)
     if raw_password and (len(raw_password) < 8 or len(raw_password.encode()) > 72):

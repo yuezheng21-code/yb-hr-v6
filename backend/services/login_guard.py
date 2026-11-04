@@ -3,7 +3,9 @@
 
 防止用户名密码暴力尝试：
 · 同一来源 IP + 用户名在窗口期内失败 10 次后暂时拒绝（HTTP 429）；
-· 同一用户名不论来源累计失败 30 次后也暂时拒绝，防止换 IP 的分布式猜密码。
+· 同一用户名不论来源累计失败 30 次后也暂时拒绝，防止换 IP 的分布式猜密码；
+· 同一来源 IP 不论填什么名字，15 分钟内累计失败 200 次（LOGIN_MAX_FAILURES_PER_ADDRESS）后暂时拒绝，
+  限制每次换一个随机名字也要做的密码比对。
 成功登录会清除该来源的失败记录。
 
 来源 IP：X-Forwarded-For 的前面部分可由客户端任意伪造。只有在部署于可信反向代理之后
@@ -19,6 +21,10 @@ from fastapi import HTTPException, Request
 WINDOW_SECONDS = 15 * 60
 MAX_FAILURES = 10
 MAX_FAILURES_PER_ACCOUNT = 30
+# every failed login from one address, whatever name was typed: bounds the password-check work an anonymous client can
+# cause with ever new names (an unknown name costs a bcrypt check too, routers/auth.py). Generous on purpose: a whole
+# warehouse behind one router must never reach it by mistyping
+MAX_FAILURES_PER_ADDRESS = int(os.getenv("LOGIN_MAX_FAILURES_PER_ADDRESS", "200") or 200)
 MAX_TRACKED_KEYS = 50_000
 
 _lock = threading.Lock()
@@ -78,6 +84,16 @@ def check_account(username: str) -> None:
         if len(hits) >= MAX_FAILURES_PER_ACCOUNT:
             wait = int(WINDOW_SECONDS - (now - hits[0])) // 60 + 1
             raise HTTPException(status_code=429, detail=f"该账号登录失败次数过多，请 {wait} 分钟后再试")
+
+
+def check_address(ip: str) -> None:
+    """Address-wide limit across all login names (never cleared by a success)."""
+    now = time.time()
+    with _lock:
+        hits = _recent(f"addr:{ip}", now)
+        if len(hits) >= MAX_FAILURES_PER_ADDRESS:
+            wait = int(WINDOW_SECONDS - (now - hits[0])) // 60 + 1
+            raise HTTPException(status_code=429, detail=f"这个网络的登录失败次数过多，请 {wait} 分钟后再试")
 
 
 def success(key: str) -> None:

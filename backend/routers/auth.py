@@ -126,15 +126,18 @@ def login(
     # or inactive account costs the same bcrypt work, so the answer time does not tell which e-mails are known
     from backend.services.login_id import find_account
     typed = (body.username or "").strip().lower()
+    ip = login_guard.client_ip(request)
+    login_guard.check_address(ip)   # before any work: ever new names from one address end here
     user = find_account(db, body.username)
     account = (user.username if user is not None else typed).lower()
-    key = f"pw:{login_guard.client_ip(request)}:{account}"
+    key = f"pw:{ip}:{account}"
     login_guard.check(key)
     login_guard.check_account(account)
     password_ok = _password_ok(user, body.password) if user is not None else _burn_password_check(body.password)
     if user is None or not user.is_active or not password_ok:
         login_guard.fail(key)
         login_guard.fail(f"acct:{account}")
+        login_guard.fail(f"addr:{ip}")
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     login_guard.success(key)
     login_guard.success(f"acct:{account}")
