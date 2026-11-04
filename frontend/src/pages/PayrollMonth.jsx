@@ -46,7 +46,7 @@ export default function PayrollMonth({ token, user }) {
     { label: '生成工资条', sub: ov.payslips ? `${ov.payslips} 张` : '还没生成', state: ov.payslips ? 'done' : 'cur',
       help: '点「① 生成 / 重新生成工资条」。开放月可以反复生成，直到锁定。' },
     { label: '核对', sub: issues ? `${issues} 项要处理` : '没有异常', state: issues ? 'bad' : ov.payslips ? 'done' : 'todo',
-      help: '处理下面的红色提示：固定月薪没填月薪的员工（在「薪资方式」补上）、超过补发期限的旧工时（在「工资闸门」看积压补发）、没有下班卡的班（请现场负责人更正，否则那天没有工时）、工时缺失的计件 / 卸柜行（补录工时才发保底，系统不估算）。没有下班卡、工时缺失都不挡锁定，但不补就发不了那部分工资。' },
+      help: '处理下面的红色提示：固定月薪没填月薪的员工（在「薪资方式」补上）、超过补发期限的旧工时（在「工资闸门」看积压补发）、没有下班卡的班（请现场负责人更正，否则那天没有工时）、工时缺失的计件 / 卸柜行（在「工时」里点「更正工时」补录上下班时间才发保底，系统不估算）。没有下班卡、工时缺失都不挡锁定，但不补就发不了那部分工资。' },
     { label: '锁定本月', sub: closed ? `${ov.closed_by || ''}` : '', state: closed ? 'done' : ov.payslips && !issues ? 'cur' : 'todo',
       help: '点「② 锁定本月」。锁定后这些工时标记为已结算，固定月薪员工的 Zeitkonto 自动记账；要按月份顺序锁定。' },
     { label: '导出给税务师', state: closed ? (ov.issued ? 'done' : 'cur') : 'todo',
@@ -62,7 +62,7 @@ export default function PayrollMonth({ token, user }) {
           工人有异议: ov.worker_disputed, 待事后复核: ov.cutoff_review_open, 没有下班卡的班: missingOut.length, 状态: closed ? '已锁定' : '开放' }}
         warnings={[ov.too_old_unpaid ? `有 ${ov.too_old_unpaid} 条超过 ${ov.carryover_months} 个月没结算的工时` : '', ov.salary_missing?.length ? `固定月薪未填月薪：${ov.salary_missing.map(e => e.name).join('、')}` : '',
           missingOut.length ? `有 ${missingOut.length} 个班没有下班卡，工时还没生成，请先更正` : '',
-          missingHours ? `有 ${missingHours} 条计件 / 卸柜行工时缺失，保底发不了，请补录工时` : '', !ov.previous_closed ? '上个月还没锁定' : ''].filter(Boolean)}
+          missingHours ? `有 ${missingHours} 条计件 / 卸柜行工时缺失，保底发不了：请在「工时」里点「更正工时」补录` : '', !ov.previous_closed ? '上个月还没锁定' : ''].filter(Boolean)}
         note="每月固定一天出全部工资单，迟到的工时进下个月" />}
       <div className="mz-card">
         <div className="cb-actions">
@@ -97,7 +97,8 @@ export default function PayrollMonth({ token, user }) {
             {!!ov.unverified_timesheets && <li className="info">{ov.unverified_timesheets} 条计件 / 卸柜行还没有我方数量确认，这次不全额发；可在本页做截止日确认（下面「工资闸门」）。</li>}
             {!!ov.floor_parts && <li className="info">先发保底 {ov.floor_parts} 条，共 {eur(ov.floor_amount)}：数量还没确认的计件 / 卸柜行，这次先按工时 × 合同保底时薪或当天最低工资发；数量确认后，超出部分在以后的工资里单独发，计件低于保底也不扣回。</li>}
             {!!ov.excess_parts && <li className="info">超出部分 {ov.excess_parts} 条，共 {eur(ov.excess_amount)}：以前先发了保底、现在数量确认了的行，这次只发全额减去已发保底的部分（每行只发一次）。</li>}
-            {!!missingHours && <li className="bad">工时缺失 {missingHours} 条：计件 / 卸柜行没有工时，保底发不了，系统也不估算。请现场负责人或 HR 补录工时（工资截止日前 5 天起每天自动提醒；「工资闸门」里可以马上提醒）。</li>}
+            {!!missingHours && <li className="bad">工时缺失 {missingHours} 条：计件 / 卸柜行没有工时，保底发不了，系统也不估算。请现场负责人或 HR 到<a href="/timesheets" onClick={e => { e.preventDefault(); navigate('/timesheets'); }}>「工时」</a>里找到这一行，点「更正工时」填上下班时间和休息（写原因；件数和金额不变，本人可以提异议）。工资截止日前 5 天起每天自动提醒；「工资闸门」里可以马上提醒。</li>}
+            {!!ov.floor_duplicates_count && <li className="info">同一份活只发一次保底：{ov.floor_duplicates_count} 条计件 / 卸柜行和别的行是同一份活（同一个柜录了两行，或时间和别的行重叠），这次不发保底，见「工资闸门」。重复的行请在「卸柜记录」或「工时」里核对。</li>}
             {!!ov.worker_disputed && <li className="info">{ov.worker_disputed} 条工时工人提了异议：按雇主记录照发，差额以后补发或更正，绝不从工资里扣（「工资闸门」里列出）。</li>}
             {!!ov.cutoff_review_open && <li className="info">{ov.cutoff_review_open} 条截止日确认还等事后复核（「工资闸门」）。</li>}
             {!!ov.too_old_unpaid && <li className="bad">有 {ov.too_old_unpaid} 条超过 {ov.carryover_months} 个月还没结算的工时，系统不会自动补发：请人工核对后处理（系统设置 payroll_carryover_months）。</li>}
@@ -225,7 +226,8 @@ function PayGate({ token, period, closed, reload, user }) {
                 : r.gaps.map((x, i) => <div key={i} className="mj-tag bad" style={{ whiteSpace: 'normal', marginBottom: 3 }}>{x}</div>)}
                 {r.outside_window && <span className="mj-tag warn">超出补发窗口，看积压补发</span>}
                 {r.floor_now && <span className="mj-tag">本月先发保底</span>}
-                {r.missing_hours && <span className="mj-tag bad">工时缺失：保底发不了</span>}</td>
+                {r.missing_hours && <span className="mj-tag bad">工时缺失：保底发不了</span>}
+                {r.floor_duplicate_of && <span className="mj-tag">与 {r.floor_duplicate_of} 是同一份活，保底只发一次</span>}</td>
             </tr>)}</tbody>
           </table></div>
         )}
@@ -314,6 +316,7 @@ function FloorParts({ g, busy, closed, period, post, after }) {
   const floor = g.floor_parts || [];
   const excess = g.excess_parts || [];
   const missing = g.missing_hours || [];
+  const dupes = g.floor_duplicates || [];   // R3-M1: same work as another row, one floor
   const remind = async () => {
     try {
       const r = await post(`${F}/payroll/${period}/missing-hours/remind`, {});
@@ -336,7 +339,7 @@ function FloorParts({ g, busy, closed, period, post, after }) {
           <tr><th>工时号</th><th>员工</th><th>日期</th><th>仓库</th><th style={{ textAlign: 'right' }}>工时</th><th style={{ textAlign: 'right' }}>保底时薪</th><th style={{ textAlign: 'right' }}>保底</th><th style={{ textAlign: 'right' }}>全额（确认后）</th></tr></thead>
         <tbody>{floor.map(r => <tr key={`f${r.id}`}>
           <td>{r.ts_no}</td><td>{r.emp_name} <span className="mz-muted">{r.emp_no}</span></td><td>{r.work_date}</td><td>{r.warehouse_code}</td>
-          <td style={{ textAlign: 'right' }}>{h(r.hours)}</td>
+          <td style={{ textAlign: 'right' }}>{h(r.hours)}{r.overlap ? <div className="mz-muted">{r.overlap}</div> : ''}</td>
           <td style={{ textAlign: 'right' }}>{eur(r.rate)}{r.guaranteed ? <span className="mz-muted">（合同保底）</span> : <span className="mz-muted">（最低工资）</span>}</td>
           <td style={{ textAlign: 'right' }}>{eur(r.amount)}</td><td style={{ textAlign: 'right' }}>{eur(r.full)}</td>
         </tr>)}</tbody>
@@ -350,9 +353,18 @@ function FloorParts({ g, busy, closed, period, post, after }) {
           <td style={{ textAlign: 'right' }}>{eur(r.amount)}{Number(r.amount) === 0 ? <span className="mz-muted">（计件低于保底，不扣回）</span> : ''}</td>
         </tr>)}</tbody>
       </table></div>}
+      {!!dupes.length && <div className="mz-scroll" style={{ marginTop: 10 }}><table className="ws-t" style={{ width: '100%' }}>
+        <thead><tr><th colSpan={6}>同一份活只发一次保底（这些行这次不发保底）</th></tr>
+          <tr><th>工时号</th><th>员工</th><th>日期</th><th>仓库</th><th>类型</th><th>原因</th></tr></thead>
+        <tbody>{dupes.map(r => <tr key={`d${r.id}`}>
+          <td>{r.ts_no}</td><td>{r.emp_name} <span className="mz-muted">{r.emp_no}</span></td><td>{r.work_date}</td><td>{r.warehouse_code}</td>
+          <td>{STYPE[r.settlement_type] || r.settlement_type}{r.container_no ? ` · ${r.container_no}` : ''}</td><td>{r.reason}</td>
+        </tr>)}</tbody>
+      </table></div>}
       <div className="cb-actions" style={{ marginTop: 10 }}>
         <b>工时缺失</b>
-        <span className="mz-muted">计件 / 卸柜行没有工时：保底发不了，系统不估算。工资截止日（工资月最后一天）前 {g.remind_days || 5} 天起，每天自动提醒现场负责人和 HR 补录。</span>
+        <span className="mz-muted">计件 / 卸柜行没有工时：保底发不了，系统不估算。工资截止日（工资月最后一天）前 {g.remind_days || 5} 天起，每天自动提醒现场负责人和 HR。补录：{g.correct_hours_action || '在「工时」里找到这一行，点「更正工时」'}。</span>
+        <a className="mz-btn" href="/timesheets">去「工时」更正</a>
         <span className="mz-grow" />
         <button className="mz-btn" disabled={busy || closed || !missing.length} onClick={remind}>现在提醒现场和 HR</button>
       </div>

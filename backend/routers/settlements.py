@@ -217,20 +217,43 @@ def generate_employee_settlements(
             Timesheet.work_date < date_to,
         ).order_by(Timesheet.employee_id, Timesheet.work_date, Timesheet.id)
     ).all()
-    employer = Employers(db, {t.employee_id for t in ts_list})
+    # 0.1b / R3-M5: a quantity row counts as the payslip pays it. Its floor paid (pay_items or a payslip that is not a
+    # draft) and the quantity confirmed: the floor + the excess (as paid, or as owed now), the excess split like on the
+    # payslip (piece / KPI rest in base pay, the § 3b surcharge in bonus pay). Its floor paid and the quantity not confirmed
+    # yet: the floor only (hours, base pay; the pieces wait for the confirmation). Everything else: the full row as before.
+    floored = pay_gate.pending_quantity_rows(db, date.fromordinal(date_to.toordinal() - 1), date_from)
+    parts = pay_gate.paid_parts(db, {t.employee_id for t in ts_list} | {t.employee_id for t in floored})
+    floored = [t for t in floored if (t.id, pay_gate.FLOOR) in parts]
+    floor_only = {t.id for t in floored}
+    employer = Employers(db, {t.employee_id for t in ts_list + floored})
     groups: dict[tuple, dict] = {}
-    for t in ts_list:
+    for t in list(ts_list) + floored:
         key = (t.employee_id, employer(t.employee_id, t.work_date), t.warehouse_code, t.biz_line, t.settlement_type)
         g = groups.setdefault(key, {"ts_count": 0, "total_hours": 0.0, "total_pieces": 0, "base_pay": 0.0,
                                     "bonus_pay": 0.0, "deduction": 0.0, "gross_pay": 0.0})
         g["ts_count"] += 1
         g["total_hours"] += float(t.hours or 0)
+        g["emp_no"], g["emp_name"] = t.emp_no, t.emp_name   # fallback when the employee record is gone
+        floor = parts.get((t.id, pay_gate.FLOOR))
+        if floor is not None:
+            g["base_pay"] += float(floor["amount"] or 0)
+            g["gross_pay"] += float(floor["amount"] or 0)
+            if t.id in floor_only:
+                g["total_hours"] += float(floor["hours"] or 0) - float(t.hours or 0)
+                continue
+            x = pay_gate.excess_for(t, floor, parts.get((t.id, pay_gate.EXCESS)))
+            split = pay_gate.excess_split(x)
+            g["total_pieces"] += int(t.pieces or 0)
+            g["base_pay"] += split["piece"] + split["kpi"]
+            g["bonus_pay"] += split["tax_free"] + split["taxable_bonus"]
+            g["deduction"] += float(t.amount_deduction or 0)
+            g["gross_pay"] += float(x["amount"] or 0)
+            continue
         g["total_pieces"] += int(t.pieces or 0)
         g["base_pay"] += float(t.amount_hourly or 0) + float(t.amount_piece or 0) + float(t.amount_kpi or 0)
         g["bonus_pay"] += float(t.amount_bonus or 0)
         g["deduction"] += float(t.amount_deduction or 0)
         g["gross_pay"] += float(t.amount_total or 0)
-        g["emp_no"], g["emp_name"] = t.emp_no, t.emp_name   # fallback when the employee record is gone
     ts_rows = [{"employee_id": k[0], "entity_id": k[1], "warehouse_code": k[2], "biz_line": k[3],
                 "settlement_type": k[4], **g} for k, g in groups.items()]
 

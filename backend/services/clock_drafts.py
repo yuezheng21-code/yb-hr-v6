@@ -80,6 +80,8 @@ def _pair_events(events) -> Optional[list[tuple]]:
 # two segments stays with the earlier one, so the day's pauses are all on the rows (§ 4 ArbZG is checked over the day).
 # The statutory minimum break is computed for the whole day, as before, and the part not covered by recorded pauses is
 # booked on the longest segment. A day with one segment is drafted exactly as before.
+# Round 4: every 换包 starts a segment, also between two 待归属 runs (R3-P4); the segments' hours add up to the day's hours
+# (R3-P8); a 换包 after midnight keeps the work date of the night shift (R3-P2), and ArbZG is checked once over the day.
 
 def _pair_package(pair) -> Optional[int]:
     """The package of one in/out pair: the clock-in's when the clock-out carries the same one, else None (unknown)."""
@@ -88,16 +90,52 @@ def _pair_package(pair) -> Optional[int]:
     return package if package == getattr(last, "work_package_id", None) else None
 
 
+def _is_switch(event) -> bool:
+    """A clock-in recorded by 「换包」 (routers/clock.package_switch): always the start of a new segment (R3-P4)."""
+    return getattr(event, "clock_type", None) == "in" and getattr(event, "clock_method", None) == "switch"
+
+
 def segments(pairs) -> list[tuple[Optional[int], list]]:
-    """[(package or None, [pairs…])]: runs of consecutive pairs on the same package, in booking order."""
+    """[(package or None, [pairs…])]: runs of consecutive pairs on the same package, in booking order. R3-P4: every
+    换包 starts a new segment, also when neither side has a package (two 待归属 segments never merge: each waits for
+    HR with its own reason)."""
     out: list[tuple[Optional[int], list]] = []
     for pair in pairs:
         package = _pair_package(pair)
-        if out and out[-1][0] == package:
+        if out and out[-1][0] == package and not _is_switch(pair[2]):
             out[-1][1].append(pair)
         else:
             out.append((package, [pair]))
     return out
+
+
+def event_segments(events) -> list[list]:
+    """The day's clock events at one warehouse (booking order) cut where ``segments`` cuts the drafts: at every 换包 and
+    where the package of a clock-in changes. Works on an open day too. R3-P4: the 待归属 queue rows and HR's assignment
+    follow these segments, so each draft has its own queue row."""
+    out: list[list] = []
+    package = None
+    for e in events:
+        if e.clock_type == "in":
+            pkg = getattr(e, "work_package_id", None)
+            if not out or _is_switch(e) or pkg != package:
+                out.append([])
+            package = pkg
+        elif not out:
+            out.append([])
+        out[-1].append(e)
+    return out
+
+
+def _share_hours(nets: list[int], total: float) -> list[float]:
+    """R3-P8: the hours of the segments (net minutes each) so that they add up to the day's rounded hours ``total``
+    (never more than one shift of the same length): each floored to 0.01 h, the rest to the largest remainders first."""
+    hundredths = [n * 100 // 60 for n in nets]
+    rest = int(round(total * 100)) - sum(hundredths)
+    order = sorted(range(len(nets)), key=lambda i: (-((nets[i] * 100) % 60), i))
+    for i in order[:max(0, rest)]:
+        hundredths[i] += 1
+    return [h / 100 for h in hundredths]
 
 
 def _windows(parts) -> list[tuple[int, int, int]]:
@@ -127,6 +165,13 @@ def draft_package(events, start_time: str, end_time: str) -> Optional[int]:
     consecutive pairs that starts with a clock-in at ``start_time`` and ends with a clock-out at ``end_time`` (or right
     before the next clock-in at ``end_time``) — when all of them carry the same package (day_package). ``events`` in
     booking order. Used when HR assigns a 待归属 shift: only the draft of that segment gets the package."""
+    behind = draft_events(events, start_time, end_time)
+    return day_package(behind) if behind else None
+
+
+def draft_events(events, start_time: str, end_time: str) -> Optional[list]:
+    """The clock events behind a draft from ``start_time`` to ``end_time`` (see draft_package), or None when no run of
+    pairs matches (a draft entered or changed by hand)."""
     pairs = _pair_events(events)
     if pairs is None:
         return None
@@ -136,7 +181,7 @@ def draft_package(events, start_time: str, end_time: str) -> Optional[int]:
         for j in range(i, len(pairs)):
             ends = {_hhmm(pairs[j][1])} | ({_hhmm(pairs[j + 1][0])} if j + 1 < len(pairs) else set())
             if (end_time or "")[:5] in ends:
-                return day_package([e for run in pairs[i:j + 1] for e in run[2:]])
+                return [e for run in pairs[i:j + 1] for e in run[2:]]
     return None
 
 
@@ -190,6 +235,15 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
             parts = segments(pairs)            # F-P6: one draft per package segment (one segment = as before)
             windows = _windows(parts)
             shares = _share_extra(windows, brk_day - recorded_day)
+            # R3-P8: the segments' hours add up to the hours of the day as one shift (never more, each rounded alone
+            # could); R3-P2: § 3 / § 4 / § 5 ArbZG are checked once for the whole day (a 换包 after midnight keeps the
+            # work date, its segment starts on the next calendar day), before any of its drafts is added
+            day_hours = round(max(0, gross_day - brk_day) / 60, 2)
+            seg_hours = (_share_hours([max(0, (e - s) - (rb + x)) for (s, e, rb), x in zip(windows, shares)], day_hours)
+                         if len(parts) > 1 else None)
+            day_findings = (arbzg_violations(db, employee_id=employee.id, work_date=work_date, start_time=_hhmm(pairs[0][0]),
+                                             end_time=_hhmm(pairs[-1][1]), hours=day_hours, break_minutes=brk_day)
+                            if len(parts) > 1 else None)
             for k, ((package_id, _run), (start, end, recorded_break), extra) in enumerate(zip(parts, windows, shares)):
                 gross, brk = end - start, recorded_break + extra
                 note = "Aus Stempelzeiten erzeugt / 由打卡记录自动生成"
@@ -215,12 +269,14 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                     warehouse_code=warehouse_code or employee.primary_warehouse,
                     work_package_id=package_id,
                     start_time=_hhmm(start), end_time=_hhmm(end), break_minutes=brk,
-                    hours=round(max(0, gross - brk) / 60, 2), settlement_type=settlement,
+                    hours=seg_hours[k] if seg_hours is not None else round(max(0, gross - brk) / 60, 2),
+                    settlement_type=settlement,
                     base_rate=rate, approval_status="draft", origin="clock", notes=note,
                 )
                 _compute_and_set_amounts(ts, employee)
-                findings = arbzg_violations(db, employee_id=employee.id, work_date=work_date, start_time=ts.start_time,
-                                            end_time=ts.end_time, hours=ts.hours, break_minutes=ts.break_minutes)
+                findings = day_findings if day_findings is not None else arbzg_violations(
+                    db, employee_id=employee.id, work_date=work_date, start_time=ts.start_time,
+                    end_time=ts.end_time, hours=ts.hours, break_minutes=ts.break_minutes)
                 ts.arbzg_flags = json.dumps(findings, ensure_ascii=False) if findings else None
                 db.add(ts)
                 db.flush()

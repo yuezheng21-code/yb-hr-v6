@@ -748,12 +748,16 @@ def build(db: Session, year: int, month: int, warehouse_code: str, client: Optio
     report["delivery_model"] = model
     report["labour_input_hidden"] = model not in (None, "aueg")
     report["deemed_werktage"] = report_werktage(db, report)
-    # topic 4: Werk = 「Abnahme verlangt — Frist bis …」, Dienst = the objection period, as if sent today (the day the
-    # system mails it and records the proof)
+    # topic 4: Werk = 「Abnahme verlangt」, Dienst = the objection period; the last day as if sent today (the day the
+    # system mails it and records the proof). R3-M9: only the copy send_report mails prints that date (deadline_dated,
+    # set there: its proof is recorded the same day); a downloaded PDF / Markdown may be sent later (proof entered by hand
+    # with a later sent_on), so it prints 「innerhalb von N Werktagen … nach Zugang」 without a date. The internal page shows
+    # the date as if sent today (deadline_text_zh).
     report["deadline_sent_on"] = business_date().isoformat()
     report["deadlines"] = {m: {"werktage": d["werktage"], "until": d["until"].isoformat()}
                            for m, d in report_deadlines(db, report, business_date()).items()}
-    report["deadline_text_zh"] = deemed_text_zh(report)
+    report["deadline_dated"] = False
+    report["deadline_text_zh"] = deemed_text_zh(report, dated=True)
     return report
 
 
@@ -793,19 +797,29 @@ def _de_day(iso: str) -> str:
     return date.fromisoformat(iso).strftime("%d.%m.%Y")
 
 
-def deemed_text_de(report: dict) -> str:
+def _dated(report: dict, dated: Optional[bool]) -> bool:
+    """R3-M9: print the last day only in the mailed copy (send_report sets deadline_dated; its proof is recorded that
+    day); a download prints the period from receipt (「innerhalb von N Werktagen … nach Zugang」)."""
+    return bool(report.get("deadline_dated")) if dated is None else dated
+
+
+def deemed_text_de(report: dict, dated: Optional[bool] = None) -> str:
     """The deadline sentence of the customer's copy (PDF, Markdown, mail text) by delivery model (topic 4):
-    Werkvertrag 「Abnahme verlangt — Frist bis …」 (deemed acceptance after the contract's Werktage, § 640 Abs. 2 BGB);
-    Dienstvertrag the objection period (the invoice does not wait for it; a justified objection is settled by correction
-    or credit note); no Werk / Dienst contract: the general sentence."""
+    Werkvertrag 「Abnahme verlangt」 (deemed acceptance after the contract's Werktage, § 640 Abs. 2 BGB); Dienstvertrag
+    the objection period (the invoice does not wait for it; a justified objection is settled by correction or credit
+    note); no Werk / Dienst contract: the general sentence. The mailed copy adds the last day (「— Frist bis …」 /
+    「Einwandfrist bis …」); a download states only the Werktage from receipt (R3-M9)."""
     deadlines = report.get("deadlines") or {}
+    dated = _dated(report, dated)
     out = []
     if (w := deadlines.get("werkvertrag")):
-        out.append(f"Abnahme verlangt — Frist bis {_de_day(w['until'])}: Bitte nehmen Sie die Leistung ab oder verweigern "
+        head = f"Abnahme verlangt — Frist bis {_de_day(w['until'])}" if dated and w.get("until") else "Abnahme verlangt"
+        out.append(f"{head}: Bitte nehmen Sie die Leistung ab oder verweigern "
                    f"Sie die Abnahme unter Angabe mindestens eines Mangels innerhalb von {w['werktage']} {WERKTAGE_DE} nach "
                    "Zugang; danach gilt die Leistung als abgenommen (§ 640 Abs. 2 BGB)")
     if (d := deadlines.get("dienstvertrag")):
-        out.append(f"Einwandfrist bis {_de_day(d['until'])}: Einwände gegen diesen Leistungsnachweis bitte innerhalb von "
+        head = f"Einwandfrist bis {_de_day(d['until'])}" if dated and d.get("until") else "Einwandfrist"
+        out.append(f"{head}: Einwände gegen diesen Leistungsnachweis bitte innerhalb von "
                    f"{d['werktage']} {WERKTAGE_DE} nach Zugang; die Abrechnung erfolgt auf Grundlage dieses Nachweises, "
                    "berechtigte Einwände gleichen wir durch Korrektur oder Gutschrift aus")
     if out:
@@ -814,15 +828,19 @@ def deemed_text_de(report: dict) -> str:
     return f"Einwände bitte innerhalb von {n} {WERKTAGE_DE} nach Zugang; danach gilt der Nachweis als anerkannt"
 
 
-def deemed_text_zh(report: dict) -> str:
+def deemed_text_zh(report: dict, dated: Optional[bool] = None) -> str:
     deadlines = report.get("deadlines") or {}
+    dated = _dated(report, dated)
     out = []
     if (w := deadlines.get("werkvertrag")):
-        out.append(f"要求验收（Abnahme verlangt — Frist bis {_de_day(w['until'])}）：甲方收到后 {w['werktage']} {WERKTAGE_ZH}"
+        head = (f"要求验收（Abnahme verlangt — Frist bis {_de_day(w['until'])}）" if dated and w.get("until")
+                else "要求验收（Abnahme verlangt）")
+        out.append(f"{head}：甲方收到后 {w['werktage']} {WERKTAGE_ZH}"
                    "内没有写明至少一处缺陷拒绝验收的，视为验收")
     if (d := deadlines.get("dienstvertrag")):
-        out.append(f"服务证明的异议期到 {_de_day(d['until'])}（收到后 {d['werktage']} {WERKTAGE_ZH}）："
-                   "按这份证明开票，异议成立的走更正或贷记单")
+        period = (f"服务证明的异议期到 {_de_day(d['until'])}（收到后 {d['werktage']} {WERKTAGE_ZH}）" if dated and d.get("until")
+                  else f"服务证明的异议期为收到后 {d['werktage']} {WERKTAGE_ZH}")
+        out.append(f"{period}：按这份证明开票，异议成立的走更正或贷记单")
     if out:
         return "；".join(out)
     n = int(report.get("deemed_werktage") or 5)

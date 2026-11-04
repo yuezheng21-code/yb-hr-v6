@@ -3,9 +3,10 @@
 一条规则或发现一个测试，每个测试在 ebcb54c 上失败、改完通过：
 · 议题 4：服务合同的服务证明登记为已发出当天就能开票，不等期限；甲方异议照样登记，不挡开票，草稿里列出提示（走更正 / 贷记单）。
   承揽不变：交付证明 + 合同的 N 个 Werktage 无异议，异议挡开票。
-· 议题 4：承揽的月报（PDF、Markdown、邮件正文）写「Abnahme verlangt — Frist bis {日期}」，日期按合同的 deemed_acceptance_werktage
-  算；服务的月报写异议期。
-· issue #128（ChatGPT）：承揽 / 服务按小时的最低承诺量，邮件正文不再露出实际工时；补差只写金额 / 另行结算，补差账单只开一笔总额。
+· 议题 4：承揽的月报（PDF、Markdown、邮件正文）写「Abnahme verlangt」，期限按合同的 deemed_acceptance_werktage 算；服务的月报写
+  异议期。第四轮 R3-M9：日期（「Frist bis …」）只写在系统发出的那一份（当天登记交付证明），下载的只写「innerhalb von N Werktagen … nach
+  Zugang」。
+· issue #128（外部复核者）：承揽 / 服务按小时的最低承诺量，邮件正文不再露出实际工时；补差只写金额 / 另行结算，补差账单只开一笔总额。
 · F-M3：删掉派遣行、同一次保存里改了兜底工时行的文字，兜底行不会因为位置继承派遣行的工作包；顺序调换时工作包行保留 Leistungsnachweis。
 · F-M5：没拆分的柜记录可以改组员、人数和组薪（照样查权限范围），409 的提示指向这个入口。
 · F-M6：没有派遣许可的公司开的发票，没有工作包的行写了派遣字样（Überlassung / Arbeitnehmerüberlassung / AÜG / Personalgestellung）→ 409。
@@ -142,14 +143,18 @@ class SlaDocumentTextTests(G08.SlaReportTests):
     def test_werk_documents_demand_acceptance_with_the_deadline_from_the_contract(self):
         r, md, pdf, mail = self.texts()
         self.assertEqual(r["deadlines"], {"werkvertrag": {"werktage": 5, "until": "2026-11-07"}})
-        for text in (md, mail):
-            self.assertIn("Abnahme verlangt — Frist bis 07.11.2026", text)
+        # R3-M9: the mailed copy names the last day; a copy built for download (md, pdf) states the Werktage from receipt
+        self.assertIn("Abnahme verlangt — Frist bis 07.11.2026", mail)
         self.assertIn("Abnahme verlangt", pdf)
-        self.assertIn("07.11.2026", pdf)
-        self.assertIn("Frist bis 07.11.2026", md)
+        self.assertIn("Abnahme verlangt: ", md)
+        self.assertIn("innerhalb von 5 Werktagen", md)
+        self.assertNotIn("Frist bis", md)
+        self.assertIn("Abnahme verlangt — Frist bis 07.11.2026", S.to_markdown({**r, "deadline_dated": True}))
         # the contract field decides the date: 7 Werktage → Tue 3 … Tue 10 (Sunday not counted)
         SLA.set_contract_werktage(self.werk_contract.id, SLA.ContractWerktageIn(deemed_acceptance_werktage=7), self.fin, self.db)
-        self.assertIn("Abnahme verlangt — Frist bis 10.11.2026", S.to_markdown(S.build(self.db, 2026, 10, "W1", "Amazon")))
+        r7 = S.build(self.db, 2026, 10, "W1", "Amazon")
+        self.assertIn("innerhalb von 7 Werktagen", S.to_markdown(r7))
+        self.assertIn("Abnahme verlangt — Frist bis 10.11.2026", S.to_markdown({**r7, "deadline_dated": True}))
 
     def test_dienst_documents_name_the_objection_period_instead(self):
         _as_dienst(self)
@@ -158,9 +163,12 @@ class SlaDocumentTextTests(G08.SlaReportTests):
         for text in (md, mail, pdf):
             self.assertNotIn("Abnahme verlangt", text)
         for text in (md, mail):
-            self.assertIn("Einwandfrist bis 07.11.2026", text)
             self.assertIn("Gutschrift", text)
-        self.assertIn("异议期到 07.11.2026", md)
+        # R3-M9: the date only in the mailed copy
+        self.assertIn("Einwandfrist bis 07.11.2026", mail)
+        self.assertIn("Einwandfrist: ", md)
+        self.assertNotIn("Einwandfrist bis", md)
+        self.assertIn("异议期到 07.11.2026", S.to_markdown({**r, "deadline_dated": True}))
 
     def test_the_mail_text_of_an_hours_based_commitment_shows_no_hours_only_the_amount(self):
         """issue #128：承揽按小时的最低承诺量，邮件正文（以前用内部 verdict）露出了实际工时 1,5 h。"""

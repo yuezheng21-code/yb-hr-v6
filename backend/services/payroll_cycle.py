@@ -172,8 +172,11 @@ def pay_parts(db: Session, period: str, ts: Optional[list[Timesheet]] = None) ->
     · floor — quantity rows our side has not confirmed yet (pay_gate.pending_quantity_rows up to the month's end, inside
       the carry-over window or released by the back pay), on a day paid by the hour, with clocked hours: their floor now
       (pay_gate.floor_parts). A row whose floor is already on an issued payslip of this month keeps that part;
-    · excess — rows payable now whose floor an earlier payroll paid: max(0, full amount − floor), its own pay item;
-    · missing_hours — quantity rows not confirmed yet without clocked hours (工时缺失): nothing is estimated or paid.
+    · excess — rows payable now whose floor an earlier payroll paid: max(0, base pay − floor) + the § 3b surcharge, split
+      like a fully paid row (pay_gate.excess_part, R3-M5), its own pay item;
+    · missing_hours — quantity rows not confirmed yet without clocked hours (工时缺失): nothing is estimated or paid;
+    · floor_duplicates — candidates whose floor another row already pays (R3-M1, pay_gate.floor_once: the same container
+      twice, or clocked time that is paid or floored already that day): no floor, listed 「与 Tx 是同一份活，保底只发一次」.
     A part already paid (pay_items, or a payslip that is not a draft) is never paid again; a row on a non-draft payslip's
     timesheet list is paid there. Days covered by a fixed salary / training allowance get no floor (the salary pays their
     hours; their variable pay waits for the quantity as before). Closed month: exactly what it paid (its pay_items; the
@@ -187,13 +190,20 @@ def pay_parts(db: Session, period: str, ts: Optional[list[Timesheet]] = None) ->
         by_id = ({t.id: t for t in db.scalars(select(Timesheet).where(Timesheet.id.in_({c.timesheet_id for c in items}))).all()}
                  if items else {})
         done: dict[str, list] = {F_: [], X_: []}
+        # R3-M5: an excess keeps the split its payslip carried (a part recorded before the split: all piece, as then)
+        issued = {(int(x["id"]), part): x for s in (db.scalars(select(Payslip).where(
+            Payslip.id.in_({c.payslip_id for c in items if c.payslip_id}))).all() if items else [])
+            for part, xs in pay_gate.load_parts(s.pay_parts).items() for x in xs}
         for c in items:
             t = by_id.get(c.timesheet_id)
             if t is not None and c.part in done:
+                x = issued.get((c.timesheet_id, c.part), {}) if c.part == X_ else {}
                 done[c.part].append(pay_gate.part_brief(t, c.part, hours=c.hours, rate=c.rate, amount=c.amount,
-                                                        full=c.full_amount, floor_paid=c.floor_paid, payslip_id=c.payslip_id))
+                                                        full=c.full_amount, floor_paid=c.floor_paid, payslip_id=c.payslip_id,
+                                                        **{k: x[k] for k in pay_gate.EXCESS_SPLIT if k in x}))
         excess_ids = {x["id"] for x in done[X_]}
-        return {"full": [t for t in ts if t.id not in excess_ids], "floor": done[F_], "excess": done[X_], "missing_hours": []}
+        return {"full": [t for t in ts if t.id not in excess_ids], "floor": done[F_], "excess": done[X_], "missing_hours": [],
+                "floor_duplicates": []}
     _, end = month_range(period)
     window = window_start(period)
     released = pay_gate.released_ids(db, period)
@@ -206,8 +216,9 @@ def pay_parts(db: Session, period: str, ts: Optional[list[Timesheet]] = None) ->
         held |= {int(i) for i in json.loads(raw or "[]")}
 
     def from_slip(t: Timesheet, part: str, p: dict) -> dict:   # a part an issued payslip of this month already carries
+        split = {k: p[k] for k in pay_gate.EXCESS_SPLIT if k in p} if part == X_ else {}   # R3-M5: as it was issued
         return pay_gate.part_brief(t, part, hours=p.get("hours") or 0.0, rate=p.get("rate"), amount=p.get("amount") or 0.0,
-                                   payslip_id=p.get("payslip_id"))
+                                   payslip_id=p.get("payslip_id"), **split)
 
     full, floor, excess, missing = [], [], [], []
     for t in ts:
@@ -244,11 +255,14 @@ def pay_parts(db: Session, period: str, ts: Optional[list[Timesheet]] = None) ->
                 continue
         if float(t.hours or 0) <= 0:
             missing.append({**pay_gate.row_brief(t), "reason": f"{pay_gate.MISSING_HOURS}：这一行没有工时，保底发不了，系统不估算；"
-                                                                "请现场负责人或 HR 在「工时」里补录"})
+                                                                f"请现场负责人或 HR {pay_gate.CORRECT_HOURS_ACTION}"})
             continue
         candidates.append(t)
-    floor += [p for p in pay_gate.floor_parts(db, candidates) if p["amount"] > 0]
-    return {"full": full, "floor": floor, "excess": excess, "missing_hours": missing}
+    # R3-M1: one floor per unit of work — a duplicate row (the same container twice, overlapping hours, hours already paid
+    # that day) gets none, and is listed
+    parts, duplicates = pay_gate.floor_once(db, candidates, paid=paid, held=held)
+    floor += [p for p in parts if p["amount"] > 0]
+    return {"full": full, "floor": floor, "excess": excess, "missing_hours": missing, "floor_duplicates": duplicates}
 
 
 # ── 应工作时数 / 实际工时 ───────────────────────────────────────────────────

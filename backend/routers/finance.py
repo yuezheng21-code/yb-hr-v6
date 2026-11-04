@@ -356,13 +356,36 @@ def _part_lines(period: str, floor: list[dict], excess: list[dict]) -> list[dict
         g["amount"] += float(p["amount"] or 0)
     for p in excess:
         month = p["work_date"][:7]
+        # R3-M5: split like a fully paid row (_earnings_from_timesheets): the rest of the piece / container pay, the KPI
+        # premium, and the § 3b surcharge on its tax-free / taxable lines
+        x = pay_gate.excess_split(p)
         g = groups.setdefault(("excess", month, p["warehouse_code"], None), {
             "label": f"Mehrbetrag Stück-/Containerlohn {p['warehouse_code']} (Menge bestätigt, über dem Sockellohn)",
             "qty": None, "unit": "", "rate": None, "amount": 0.0, "part": pay_gate.EXCESS, "month": month})
-        g["amount"] += float(p["amount"] or 0)
+        g["amount"] += x["piece"]
+        if x["kpi"]:
+            g = groups.setdefault(("excess", month, "kpi", None), {
+                "label": "Leistungsprämie (KPI)", "qty": None, "unit": "", "rate": None, "amount": 0.0,
+                "part": pay_gate.EXCESS, "month": month})
+            g["amount"] += x["kpi"]
+        if x["tax_free"]:
+            g = groups.setdefault(("excess", month, "sfn", None), {
+                "label": "SFN-Zuschläge § 3b EStG (steuerfrei)", "qty": None, "unit": "", "rate": None, "amount": 0.0,
+                "tax_free": 0.0, "sv_free": 0.0, "part": pay_gate.EXCESS, "month": month})
+            g["amount"] += x["tax_free"]
+            g["tax_free"] += x["tax_free"]
+            g["sv_free"] += x["sv_free"]
+        if x["taxable_bonus"]:
+            g = groups.setdefault(("excess", month, "bonus", None), {
+                "label": "Schichtzulage (steuerpflichtig)", "qty": None, "unit": "", "rate": None, "amount": 0.0,
+                "part": pay_gate.EXCESS, "month": month})
+            g["amount"] += x["taxable_bonus"]
     out = []
     for g in sorted(groups.values(), key=lambda g: (g["part"] != pay_gate.FLOOR, g["month"], g["label"])):
         g["amount"] = _r(g["amount"])
+        for k in ("tax_free", "sv_free"):
+            if k in g:
+                g[k] = _r(g[k])
         if g["qty"] is not None:
             g["qty"] = round(g["qty"], 2)
         month = g.pop("month")
@@ -606,7 +629,9 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
             # 0.1b floor pay first: floors paid now, excesses paid now, rows without clocked hours (nothing estimated)
             "floor_parts": len(split_parts["floor"]), "floor_amount": _r(sum(p["amount"] for p in split_parts["floor"])),
             "excess_parts": len(split_parts["excess"]), "excess_amount": _r(sum(p["amount"] for p in split_parts["excess"])),
-            "missing_hours": split_parts["missing_hours"]}
+            "missing_hours": split_parts["missing_hours"],
+            # R3-M1: rows whose floor another row already pays (same work): no floor, listed
+            "floor_duplicates": split_parts["floor_duplicates"]}
 
 
 def _disputed_in_run(db: Session, rows: list[Timesheet]) -> list[dict]:
@@ -2365,8 +2390,9 @@ def _match_stored_lines(stored: list[dict], stored_by_asset: dict, body_lines: l
     check at issue): the work_package_id the client sends back when the draft carries it — for every edited line first —,
     then for a line that sent no keys back the stored package line in the same place, or the one unmatched package line
     with the same quantity and price. F-M3: those two fallbacks never take a stored line whose work_package_id another
-    edited line sends back, nor one whose price_source differs from the one the line sends (the builder's fallback hours
-    line comes back with 'warehouse_rate': it is not a package line, also when the package line before it was deleted).
+    edited line sends back and keeps (R3-M2: a line update_invoice drops claims nothing), nor one whose price_source
+    differs from the one the line sends (the builder's fallback hours line comes back with 'warehouse_rate': it is not a
+    package line, also when the package line before it was deleted).
     A work_package_id or asset_id the draft never carried is never taken from the client."""
     package_ids = {s["work_package_id"] for s in stored if type(s.get("work_package_id")) is int}
     out: dict[int, dict] = {}
@@ -2385,9 +2411,14 @@ def _match_stored_lines(stored: list[dict], stored_by_asset: dict, body_lines: l
         p = l.get("work_package_id")
         return p if type(p) is int and p in package_ids else None
 
+    def kept_line(l: dict) -> bool:
+        """update_invoice keeps only lines with a description; a sent advance_deduction line is dropped (the deductions
+        are rebuilt by _apply_advance_deductions). R3-M2: a dropped line matches no stored line and claims no package."""
+        return bool(str(l.get("description") or "").strip()) and l.get("source") != "advance_deduction"
+
     for n, l in enumerate(body_lines):
         desc = str(l.get("description") or "").strip()[:300]
-        if not desc:
+        if not kept_line(l):
             continue
         prev = stored_by_asset.get(l.get("asset_id")) if type(l.get("asset_id")) is int else None
         if prev is None:
@@ -2396,7 +2427,7 @@ def _match_stored_lines(stored: list[dict], stored_by_asset: dict, body_lines: l
                         same[0] if same else None)
         take(n, prev)
     def open_line(n: int, l: dict) -> bool:
-        return n not in out and bool(str(l.get("description") or "").strip()) and l.get("source") != "advance_deduction"
+        return n not in out and kept_line(l)
 
     # the package the client sends back, for every edited line before any fallback (F-M3: a reordered keyless line must
     # not take the place of the package line that comes later in the list)
@@ -2407,7 +2438,15 @@ def _match_stored_lines(stored: list[dict], stored_by_asset: dict, body_lines: l
         here = stored[places[n]] if places[n] < len(stored) else None
         mine = [s for s in stored if id(s) not in used and s.get("work_package_id") == pkg]
         take(n, here if any(here is s for s in mine) else (mine[0] if mine else None))
-    claimed = {sent_package(l) for l in body_lines} - {None}   # packages an edited line names itself
+    # packages an edited line names itself and keeps (R3-M2): only a kept line counts (not one with an empty description,
+    # not a sent advance_deduction line), and only when it carries that package after the edit — the stored line it is
+    # matched to is that package's line, or it is one more line of the package (update_invoice gives it the package's
+    # keys). A line that names a package but was matched to another stored line by its description does not carry it.
+    claimed = set()
+    for n, l in enumerate(body_lines):
+        pkg = sent_package(l)
+        if pkg is not None and kept_line(l) and (n not in out or out[n].get("work_package_id") == pkg):
+            claimed.add(pkg)
 
     def may_fall_back(l: dict, s: dict) -> bool:
         """A keyless edited line may be the stored package line ``s`` only when no edited line sends that package back
@@ -2627,10 +2666,17 @@ def _invoice_tax_missing(inv: Invoice, customer: Customer) -> list[str]:
 
 
 # F-M6: leasing wording on an invoice line (case-insensitive; 'ue' spellings too): Überlassung, Arbeitnehmerüberlassung,
-# AÜG / AUEG, Personalgestellung
+# AÜG / AUEG (also A.Ü.G.), Personalgestellung; R3-M7: Leiharbeit, Zeitarbeit, Arbeitnehmer- / Personal- /
+# Mitarbeiter- / Arbeitskräfteverleih, -leasing and -gestellung, and 「Gestellung / Verleih (von) … Personal / Arbeitskräften
+# / Mitarbeitern / Helfern」. A bare 「Verleih」 or 「Gestellung」 (Staplerverleih, Kfz-Gestellung) is equipment, not people.
 import re as _re   # noqa: E402 - kept next to its only use (this region of the file)
 
-_AUEG_WORDING = _re.compile(r"(?:ü|ue)berlassung|\ba(?:ü|ue)g\b|personalgestellung", _re.IGNORECASE)
+_AUEG_PEOPLE = r"(?:personal|arbeitskr(?:ä|ae)ft|mitarbeiter|arbeitnehmer|helfer)"
+_AUEG_WORDING = _re.compile(
+    r"(?:ü|ue)berlassung|\ba\.?(?:ü|ue)\.?g\b|leiharbeit|(?<!teil)(?<!voll)zeitarbeit"   # not Teilzeit- / Vollzeitarbeit
+    rf"|{_AUEG_PEOPLE}\w{{0,3}}[\s-]?(?:gestellung|verleih|leasing)"
+    rf"|\b(?:gestellung|verleih)\s+(?:(?:von|des|der|die|eines|einer)\s+)?(?:\S+\s+)?\S*{_AUEG_PEOPLE}",
+    _re.IGNORECASE)
 
 
 def _line_contract_problems(db: Session, inv: Invoice, lines: list[dict]) -> list[str]:
@@ -2640,7 +2686,9 @@ def _line_contract_problems(db: Session, inv: Invoice, lines: list[dict]) -> lis
     recorded, a line whose contract names no company cannot be checked and is refused too (billing may stop, never go
     wrong). Lines without a package (old price sources, hand-written lines) carry no contract; F-M6: on an invoice of a
     company without an AÜG permit such a line must not be worded as leasing (Überlassung / Arbeitnehmerüberlassung / AÜG /
-    Personalgestellung) either — that would still be a written AÜG invoice by a company without a permit."""
+    Personalgestellung; R3-M7 also Leiharbeit / Zeitarbeit / Personal- or Arbeitnehmerverleih / Personalleasing /
+    Gestellung von Personal, see _AUEG_WORDING) either — that would still be a written AÜG invoice by a company without a
+    permit."""
     from backend.models.domain import CustomerContract, WorkPackage
     from backend.models.group import LegalEntity
     from backend.services import group as G
@@ -3452,6 +3500,7 @@ def payroll_overview(period: str, user: User = Depends(get_current_user), db: Se
         "floor_parts": len(split_parts["floor"]), "floor_amount": _r(sum(p["amount"] for p in split_parts["floor"])),
         "excess_parts": len(split_parts["excess"]), "excess_amount": _r(sum(p["amount"] for p in split_parts["excess"])),
         "missing_hours_count": len(split_parts["missing_hours"]),
+        "floor_duplicates_count": len(split_parts["floor_duplicates"]),   # R3-M1: same work, one floor
         "period": period, "status": p.status if p else "open", "closed_by": p.closed_by if p else None,
         "closed_at": p.closed_at if p else None, "previous_closed": payroll_cycle.is_closed(db, payroll_cycle.shift_month(period, -1)),
         "payslips": len(slips), "issued": sum(1 for x in slips if x.status == "issued"),
@@ -3611,16 +3660,22 @@ def payroll_pay_gate(period: str, user: User = Depends(get_current_user), db: Se
     split_parts = payroll_cycle.pay_parts(db, period, ts)
     floor_ids = {p["id"] for p in split_parts["floor"]}
     missing_ids = {r["id"] for r in split_parts["missing_hours"]}
+    duplicate_of = {r["id"]: r["duplicate_of"] for r in split_parts["floor_duplicates"]}   # R3-M1
     return {"period": period, "rule": PAY_GATE_RULE,
             "quantity_pending": [{**pay_gate.row_brief(t), "complete": not gaps.get(t.id), "gaps": gaps.get(t.id, []),
                                   "outside_window": t.work_date < window and t.id not in released,
-                                  "floor_now": t.id in floor_ids, "missing_hours": t.id in missing_ids} for t in rows],
+                                  "floor_now": t.id in floor_ids, "missing_hours": t.id in missing_ids,
+                                  "floor_duplicate_of": duplicate_of.get(t.id)} for t in rows],
             "worker_disputed": _disputed_in_run(db, ts),
             "cutoff_review": pay_gate.review_queue(db),
             # 0.1b floor pay first: floor parts paid in this month, excess parts paid in this month, rows without hours
             "floor_rule": pay_gate.FLOOR_RULE, "remind_days": pay_gate.MISSING_HOURS_REMIND_DAYS,
             "floor_parts": split_parts["floor"], "excess_parts": split_parts["excess"],
-            "missing_hours": split_parts["missing_hours"]}
+            "missing_hours": split_parts["missing_hours"],
+            # R3-M1: candidates whose floor another row already pays: 「与 Tx 是同一份活，保底只发一次」
+            "floor_duplicates": split_parts["floor_duplicates"],
+            # R3-M4: where the hours of a 工时缺失 row are entered
+            "correct_hours_action": pay_gate.CORRECT_HOURS_ACTION}
 
 
 @router.post("/payroll/{period}/missing-hours/remind")
@@ -3997,6 +4052,19 @@ def sfn_report(period: str = Query(..., pattern=r"^\d{4}-\d{2}$"), employer_sv_r
     Rates are estimates for the overview (the payroll office computes the real figures)."""
     _need(user, PAYROLL_ROLES)
     ts, _ = payroll_cycle.payroll_timesheets(db, period)
+    # the rows whose surcharge this month's payslips pay (0.1b, R3-M5): paid in full, or paid as an excess (with its § 3b
+    # split, as on the payslip). A row whose floor is on this month's payslip pays its surcharge with its excess later; an
+    # excess recorded before the split paid it as piece pay; a row on another month's issued payslip is paid there.
+    split_parts = payroll_cycle.pay_parts(db, period, ts)
+    bonus_of = {t.id: float(t.amount_bonus or 0) for t in ts}
+
+    def surcharge_paid(p: dict) -> bool:
+        x = pay_gate.excess_split(p)
+        return bool(x["tax_free"] or x["taxable_bonus"] or not bonus_of.get(p["id"]))
+
+    paid_now = {t.id for t in split_parts["full"]} | {p["id"] for p in split_parts["excess"] if surcharge_paid(p)}
+    held = set() if payroll_cycle.is_closed(db, period) else _held_on_other_payslips(db, period, {t.employee_id for t in ts})
+    ts = [t for t in ts if t.id in paid_now and t.id not in held]
     by_emp: dict[int, list] = defaultdict(list)
     for t in ts:
         by_emp[t.employee_id].append(t)
@@ -4404,8 +4472,18 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
         owner = paid_by[t.id] if t.id in paid_by else employer(t.employee_id, t.work_date)
         if t.id in excess_of:
             a = bucket(t.employee_id, owner, e)
-            a["excess"] += float(excess_of[t.id]["amount"] or 0)
-            a["excess_wh"][t.warehouse_code] += float(excess_of[t.id]["amount"] or 0) or 0.001
+            # R3-M5: the rest of the piece / container pay on the piece wage type (the excess line); the KPI premium and
+            # the § 3b surcharge on the same wage types as a fully paid row (bonus, SFN tax-free / SV-free)
+            x = pay_gate.excess_split(excess_of[t.id])
+            a["excess"] += x["piece"]
+            a["excess_wh"][t.warehouse_code] += x["piece"] or 0.001
+            extra = x["kpi"] + x["taxable_bonus"] + x["tax_free"]
+            if extra:
+                a["bonus"] += x["kpi"] + x["taxable_bonus"]
+                a["sfn_free"] += x["sv_free"]
+                a["sfn_sv"] += x["tax_free"] - x["sv_free"]
+                a["gross"] += extra
+                a["wh"][t.warehouse_code] += 0.0
             continue
         if e is not None and e.id not in pay:
             pay[e.id] = payroll_cycle.DayPay(db, e)

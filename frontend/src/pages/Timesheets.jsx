@@ -12,6 +12,7 @@ import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 
 export default function Timesheets({ token, user }) {
   const [dm, setDm] = useState(null);  // 只读数据窗口：ArbZG 检查、修改历史
+  const [hoursFix, setHoursFix] = useState(null);  // R3-M4：更正已入账计件 / 卸柜行的上下班时间（工时缺失）
   const [ts, setTS] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filterStatus, setFilterStatus] = useState('');
@@ -236,6 +237,10 @@ export default function Timesheets({ token, user }) {
                 <div style={{ display: 'flex', gap: 4, flexWrap: 'nowrap' }}>
                   <button className="b bgh" style={{ fontSize: 9 }} title="谁在什么时候改了什么" onClick={() => setDm({ title: `修改历史 · ${row.ts_id || row.id}`, path: `/api/v1/timesheets/${row.id}/history`,
                     labels: { id: null, entry_hash: null, action: '操作', actor: '操作人', actor_role: '角色', recorded_at: '时间', changes: '改动' } })}>历史</button>
+                  {row.approval_status === 'booked' && ['piece', 'container'].includes(row.settlement_type) && HOURS_FIX_ROLES.includes(user?.role) && (
+                    <button className="b bgh" style={{ fontSize: 9 }} title="已入账的计件 / 卸柜行：补录或更正上下班时间和休息（填原因；件数和金额不变，已发工资的行不能改）"
+                      onClick={() => setHoursFix(row)}>更正工时</button>
+                  )}
                   {row.approval_status === 'draft' && canCreate && (
                     <button className="b bgn" style={{ fontSize: 9 }} onClick={() => submit(row.id)}>提交</button>
                   )}
@@ -326,8 +331,55 @@ export default function Timesheets({ token, user }) {
         </Modal>
       )}
 
+      {hoursFix && <HoursFix row={hoursFix} token={token} onClose={() => setHoursFix(null)} onDone={() => { setHoursFix(null); load(); }} />}
       {['admin', 'hr', 'fin', 'mgr', 'wh'].includes(user?.role) && <WorkTimeEvidence token={token} user={user} />}
       {dm && <DataModal token={token} {...dm} onClose={() => setDm(null)} />}
     </div>
+  );
+}
+
+// R3-M4：HR 和现场负责人更正已入账计件 / 卸柜行的上下班时间和休息（0.1b「工时缺失」的行先发不了保底）。
+// 必须写原因；件数和金额不变；已发工资的行后台拒绝；改动留审计，本人可以在「我的工时」对新工时提异议。
+const HOURS_FIX_ROLES = ['admin', 'hr', 'warehouse_manager', 'team_leader', 'wh', 'mgr'];
+
+function HoursFix({ row, token, onClose, onDone }) {
+  const showToast = useToast();
+  const [f, setF] = useState({ start_time: row.start_time || '', end_time: row.end_time || '', break_minutes: row.break_minutes || 0, reason: '' });
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (!f.start_time || !f.end_time) { showToast('请填写上班和下班时间', 'err'); return; }
+    if (f.reason.trim().length < 2) { showToast('请写更正原因', 'err'); return; }
+    setBusy(true);
+    try {
+      const r = await api(`/api/v1/timesheets/${row.id}/correct-hours`, { method: 'POST', token,
+        body: { start_time: f.start_time, end_time: f.end_time, break_minutes: Number(f.break_minutes) || 0, reason: f.reason.trim() } });
+      showToast(`${row.ts_no} 工时已更正为 ${r.hours} h（件数和金额不变，本人可以提异议）`);
+      onDone();
+    } catch (e) { showToast(e.message, 'err'); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`更正工时 · ${row.ts_no} ${row.emp_name} ${row.work_date}`} onClose={onClose}
+      footer={<>
+        <button className="b bgh" onClick={onClose}>取消</button>
+        <button className="b bga" disabled={busy} onClick={save}>保存更正</button>
+      </>}>
+      <div className="alert alert-ac" style={{ marginBottom: 10 }}>
+        已入账的{row.settlement_type === 'container' ? '卸柜' : '计件'}行：只改上下班时间和休息，工时按它们重算，件数和金额不变。
+        数量还没确认时，保底按这个工时发（工时 × 合同保底时薪或当天最低工资）。已经发过工资的行不能改。改动留审计，本人可以在「我的工时」提异议。
+      </div>
+      <div className="fr">
+        <div className="fg"><label className="fl">上班</label>
+          <input className="fi" type="time" value={f.start_time} onChange={e => setF({ ...f, start_time: e.target.value })} /></div>
+        <div className="fg"><label className="fl">下班</label>
+          <input className="fi" type="time" value={f.end_time} onChange={e => setF({ ...f, end_time: e.target.value })} /></div>
+        <div className="fg"><label className="fl">休息（分钟）</label>
+          <input className="fi" type="number" min={0} max={720} value={f.break_minutes} onChange={e => setF({ ...f, break_minutes: e.target.value })} /></div>
+      </div>
+      <div className="fg">
+        <label className="fl">更正原因 <span style={{ color: 'var(--rd)' }}>*</span></label>
+        <textarea className="fta" rows={2} value={f.reason} onChange={e => setF({ ...f, reason: e.target.value })}
+          placeholder="例如：和本人核对了打卡记录 / 现场签到表" autoFocus />
+      </div>
+    </Modal>
   );
 }

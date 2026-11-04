@@ -39,7 +39,10 @@ export default function QrClock({ token, qr, onDone, onCancel }) {
     setErr('');
     try {
       const position = await quickPosition();
-      setResult(await api('/api/v1/clock/qr', { method: 'POST', token, body: { token: qr, ...(position || {}), ...(choice ? { choice } : {}), ...(packageId ? { work_package_id: packageId } : {}) } }));
+      // R3-P1: without a package the punch is recorded at once (待归属); the answer brings the buttons for a tap within 2 minutes
+      const r = await api('/api/v1/clock/qr', { method: 'POST', token, body: { token: qr, ...(position || {}), ...(choice ? { choice } : {}), ...(packageId ? { work_package_id: packageId } : { ask_package: true }) } });
+      setResult(r);
+      if (r.needs_package) setPkg(r.last_package_id || null);
     } catch (e) {
       if (e.detail?.code === 'open_shift_choice') setInfo(i => ({ ...i, next: 'choose', ...e.detail }));
       setErr(e.message);
@@ -55,13 +58,23 @@ export default function QrClock({ token, qr, onDone, onCancel }) {
     } catch (e) { setErr(e.message); }
     finally { setBusy(false); }
   };
+  // R3-P1: the tap after the punch attaches the package to the clock-in just recorded (POST /clock/pick, within 2 minutes)
+  const doPick = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      const r = await api('/api/v1/clock/pick', { method: 'POST', token, body: { event_id: result.event_id, work_package_id: pkg } });
+      setResult(x => ({ ...x, needs_package: false, picked: true, linked: r.linked, picked_no: r.package_no, site_note: r.site_note }));
+    } catch (e) { setErr(e.message); }
+    finally { setBusy(false); }
+  };
 
   const isIn = info?.next === 'in';
   const choose = info?.next === 'choose';
   const choices = info?.package_choices || [];
   const switchChoices = info?.switch_choices || [];
   const pkgLabel = c => `${c.package_no} · ${c.name || ''}`;
-  const needPkg = isIn && choices.length > 0 && !pkg;
+  const needPkg = isIn && choices.length > 0 && !pkg;   // the punch is still recorded (待归属), never held back
   return (
     <div className="qrclock">
       {err && <div className="qrclock-err">{err}</div>}
@@ -97,11 +110,11 @@ export default function QrClock({ token, qr, onDone, onCancel }) {
                   ))}
                 </div>
               )}
-              <button className={`qrclock-btn ${isIn ? 'in' : 'out'}`} disabled={busy || needPkg} onClick={() => confirm(undefined, isIn ? pkg : null)}>
+              <button className={`qrclock-btn ${isIn ? 'in' : 'out'}`} disabled={busy} onClick={() => confirm(undefined, isIn ? pkg : null)}>
                 {isIn ? <LogIn size={30} /> : <LogOut size={30} />}
-                <span>{busy ? '提交中…' : needPkg ? '先选工作包' : isIn ? '上班打卡' : '下班打卡'}</span>
+                <span>{busy ? '提交中…' : isIn ? '上班打卡' : '下班打卡'}</span>
               </button>
-              {needPkg && <button className="mz-btn mz-btn-s" disabled={busy} onClick={() => confirm()}>不清楚，先打卡（记「待归属」，HR 会核对）</button>}
+              {needPkg && <div className="tm" style={{ textAlign: 'center' }}>没选工作包也可以先打卡：照常记上班（「待归属」），打卡后 2 分钟内还可以点选。</div>}
               {!isIn && <div className="tm" style={{ textAlign: 'center' }}>下班会自动暂停你手上未完成的作业。</div>}
               {!isIn && switchChoices.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%', marginTop: 8 }}>
@@ -126,8 +139,21 @@ export default function QrClock({ token, qr, onDone, onCancel }) {
       )}
       {result && (
         <>
-          <div className="qrclock-ok">{result.switched ? `已换包 → ${result.to_package_no || ''}` : result.clock_type === 'in' ? '已上班' : '已下班'} · {result.clock_time}</div>
-          {result.site_note && <div className="tm" style={{ textAlign: 'center' }}>{result.site_note}</div>}
+          <div className="qrclock-ok">{result.switched ? `已换包 → ${result.to_package_no || ''}` : result.clock_type === 'in' ? '已上班' : '已下班'} · {result.clock_time}{result.picked ? ` · ${result.picked_no || ''}` : ''}</div>
+          {result.needs_package && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }} role="radiogroup" aria-label="这一班的工作包">
+              <div className="tm" style={{ textAlign: 'center' }}>{result.message}</div>
+              {(result.package_choices || []).map(c => (
+                <button key={c.work_package_id} type="button" role="radio" aria-checked={pkg === c.work_package_id}
+                  className={`mz-btn${pkg === c.work_package_id ? ' mz-btn-p' : ''}`} onClick={() => setPkg(c.work_package_id)}>
+                  {pkg === c.work_package_id && <Check size={16} />} {pkgLabel(c)}
+                  {c.work_package_id === result.last_package_id ? '（上次）' : ''}{c.blocked ? '（要 HR 核对，记待归属）' : ''}
+                </button>
+              ))}
+              <button className="mz-btn mz-btn-p" disabled={!pkg || busy} onClick={doPick}>确认工作包</button>
+            </div>
+          )}
+          {result.site_note && !result.needs_package && <div className="tm" style={{ textAlign: 'center' }}>{result.site_note}</div>}
           {result.missing_clock_out && <div className="tm" style={{ textAlign: 'center' }}>{result.missing_clock_out.work_date.slice(5)} {result.missing_clock_out.clock_time} 上班的那一班没有下班卡，已通知组长和你核对更正。</div>}
           <div className="qrclock-site"><MapPin size={18} />{result.warehouse_name}</div>
           <button className="mz-btn mz-btn-p" onClick={() => onDone && onDone(result)}>{result.clock_type === 'in' || result.switched ? '去选今天的作业' : '完成'}</button>

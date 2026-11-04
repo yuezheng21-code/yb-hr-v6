@@ -378,6 +378,7 @@ def _run_due_jobs(db) -> None:
             ("short-term limit reminder(s)", remind_short_term),
             ("compliance reminder(s)", remind_compliance),
             ("SLA report notice(s)", sla_monthly_notice),
+            ("missing-hours reminder(s) before the payroll cutoff", lambda db: __import__("backend.services.pay_gate", fromlist=["pay_gate"]).remind_missing_hours(db)),
             ("client-WMS access re-checked after placement end(s)", revoke_ended_placements))
     for label, job in jobs:
         try:  # one failing job must not stop the others

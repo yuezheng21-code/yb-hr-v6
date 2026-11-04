@@ -149,20 +149,47 @@ def same_employee_no(a: Any, b: Any) -> bool:
     return bool(na) and na == normalize_emp_no(b)
 
 
-def assignee_spellings(db: Session, tenant_id: str, employee_no: Any, status: str = "") -> list[str]:
+def assignee_spellings(db: Session, tenant_id: str, employee_no: Any, status: str = "", *,
+                       among: Optional[Iterable[str]] = None) -> list[str]:
     """F-I2: every spelling under which this warehouse's tasks are assigned to this number (the account's own spelling
     first) — for GET /api/v1/tasks, which compares normalised numbers. Read from the tasks a worker's list can show: the
-    status asked for, else the open ones (a closed task under an older spelling is history, listed by the exact one)."""
+    status asked for, else the open ones (a closed task under an older spelling is history, listed by the exact one);
+    ``among`` instead checks just these spellings (transition_task: the task's own assignee).
+    R3-P7: other spellings count only while no other active account of this warehouse has an employee_no that is
+    another spelling of this number. Otherwise it is a 撞号 pair (two people whose numbers differ only in spelling; HR's
+    工号写法清单 lists them for manual handling): matching stays exact for every account of the number — a task under a
+    third spelling could be either person's, so it is nobody's by spelling — and one 'hr_roster' exception names the
+    spellings (numbers only, no names). The exception is committed with the caller's session, so call this before
+    changing anything (both callers only read before it)."""
     own = employee_no or ""
     number = normalize_emp_no(own)
     if not number:
         return [own] if own else []
-    query = select(WorkTask.assigned_employee_no).where(WorkTask.tenant_id == tenant_id, WorkTask.assigned_employee_no != "")
-    query = query.where(WorkTask.status == status) if status else query.where(WorkTask.status.in_(TASK_OPEN_STATUSES))
+    if among is None:
+        query = select(WorkTask.assigned_employee_no).where(WorkTask.tenant_id == tenant_id,
+                                                            WorkTask.assigned_employee_no != "")
+        query = query.where(WorkTask.status == status) if status else query.where(WorkTask.status.in_(TASK_OPEN_STATUSES))
+        among = db.scalars(query.distinct()).all()
     out = [own] if own else []
-    for spelling in db.scalars(query.distinct()).all():
-        if spelling and spelling not in out and normalize_emp_no(spelling) == number:
-            out.append(spelling)
+    others = [s for s in dict.fromkeys(among) if s and s not in out and normalize_emp_no(s) == number]
+    if not others:
+        return out
+    twins = sorted({e for e in db.scalars(select(User.employee_no).where(
+        User.tenant_id == tenant_id, User.active.is_(True), User.employee_no != "", User.employee_no != own)).all()
+        if normalize_emp_no(e) == number})
+    if not twins:
+        return out + others
+    spellings = sorted({own, *twins})
+    key = f"hr-roster-spelling:{number}"[:200]
+    row = db.scalar(select(WmsException).where(WmsException.tenant_id == tenant_id, WmsException.dedupe_key == key))
+    if row is None or row.status != "open" or not all(s in (row.message or "") for s in spellings):
+        _open_or_refresh(db, tenant_id, "hr_roster", key,
+                         f"工号写法撞号：{' 和 '.join(spellings)} 规范化以后都是 {number}，但在本仓是不同的在用账号。"
+                         "系统按原写法分开：指派给一种写法的任务只给工号正好是这种写法的账号，PDA 上不互相显示，也不能接对方的任务；"
+                         "别的写法下的任务谁的列表里都没有，请管理员在「作业指令」里重新指派。"
+                         "请 HR 在「工号写法清单」里核对：是同一个人，就统一成一个工号（WMS 的账号和没做完的任务跟着名单走）；"
+                         "不是同一个人，就给其中一人换一个号", ref_type="user", ref_no=number)
+        db.commit()
     return out
 
 

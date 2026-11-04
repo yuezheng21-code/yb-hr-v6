@@ -2134,8 +2134,11 @@ def transition_task(task_id: str, body: TaskTransitionIn,
     if user.role == "worker" and not user.employee_no:
         raise HTTPException(403, "Worker account has no employee number; ask an administrator to assign one")
     if user.role == "worker" and task.assigned_employee_no and task.assigned_employee_no != user.employee_no:
-        from ext.hrsync import same_employee_no  # F-I2: another spelling of the worker's own number is not another worker
-        if not same_employee_no(task.assigned_employee_no, user.employee_no):
+        # F-I2: another spelling of the worker's own number is not another worker — R3-P7: unless another active account
+        # here has exactly that spelling (撞号 pair: exact matching, one 'hr_roster' exception, committed before the 403)
+        from ext.hrsync import assignee_spellings
+        if task.assigned_employee_no not in assignee_spellings(db, user.tenant_id, user.employee_no,
+                                                               among=[task.assigned_employee_no]):
             raise HTTPException(403, "Task is assigned to another worker")
     transitions = {"released": {"accepted", "cancelled"}, "accepted": {"in_progress", "cancelled"},
                    "in_progress": {"completed", "exception"}, "exception": {"in_progress", "cancelled"}}

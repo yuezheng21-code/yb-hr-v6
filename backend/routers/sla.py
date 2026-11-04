@@ -193,6 +193,9 @@ def send_report(body: SendReportIn, user: User = Depends(get_current_user), db: 
     y, m = _period(body.year, body.month)
     code = _scope(db, user, body.warehouse_code)
     r = S.build(db, y, m, code, _client(body.client))
+    # R3-M9: the mailed copy (PDF and mail text) prints the last day of the period — its delivery proof is recorded with
+    # today's date below (_record_sent_report), the same day the deadlines were counted from; downloads print none
+    r["deadline_dated"] = r.get("deadline_sent_on") == business_date().isoformat()
     if not r.get("customer"):
         raise HTTPException(400, "没有找到这个仓库的甲方：先在「客户合同与工作包」把客户和仓库关联（或建工作包），再发")
     to = [x for x in body.to if x and x.strip()] or ([r["customer"]["email"]] if r["customer"].get("email") else [])

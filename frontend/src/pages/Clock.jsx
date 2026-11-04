@@ -55,6 +55,8 @@ export default function Clock({ token, user }) {
   const [pc, setPc] = useState(null);   // GET /clock/package-choices for the warehouse of the punch / the open shift
   const [pkg, setPkg] = useState(null);
   const [switchTo, setSwitchTo] = useState(null);
+  // R3-P1: a 上班 without a package is recorded at once (待归属); for 2 minutes the package can still be tapped
+  const [justIn, setJustIn] = useState(null);   // { event_id, package_choices, last_package_id, message, until, selected }
   const canTwoClients = ['hr', 'admin', 'operations_director'].includes(user?.role);
   const [tcDay, setTcDay] = useState(today());
   const [tc, setTc] = useState(null);
@@ -131,9 +133,31 @@ export default function Clock({ token, user }) {
   }, [canTwoClients, tcDay, token]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const choices = (!isIn && pc?.package_choices) || [];
-  const switchChoices = (isIn && pc?.open_clock_in && pc?.package_choices) || [];
-  const needPkg = !isIn && !openChoice && choices.length > 0 && !pkg;
+  // R3-P3: no 换包 while the 0.13 choice 「昨天的班下班 / 今天上班」 is shown
+  const switchChoices = (isIn && !openChoice && pc?.open_clock_in && pc?.package_choices) || [];
+  const needPkg = !isIn && !openChoice && choices.length > 0 && !pkg;   // the punch is still recorded (待归属), never held back
   const pkgLabel = c => `${c.package_no} · ${c.name || ''}`;
+
+  useEffect(() => {
+    if (!justIn) return undefined;
+    const t = setTimeout(() => setJustIn(null), Math.max(0, justIn.until - Date.now()));
+    return () => clearTimeout(t);
+  }, [justIn]);
+
+  const pickPackage = async () => {
+    setPunching(true);
+    try {
+      const r = await api('/api/v1/clock/pick', { method: 'POST', token, body: { event_id: justIn.event_id, work_package_id: justIn.selected } });
+      setJustIn(null);
+      await loadOwn();
+      showToast(`已挂工作包 ${r.package_no || ''}${r.linked ? '' : `（${r.site_note || '要 HR 核对，记待归属'}）`}`);
+    } catch (error) {
+      setJustIn(null);
+      showToast(error.message, 'err');
+    } finally {
+      setPunching(false);
+    }
+  };
 
   const switchPackage = async () => {
     setPunching(true);
@@ -163,9 +187,12 @@ export default function Clock({ token, user }) {
       const result = await api('/api/v1/clock', {
         method: 'POST',
         body: { clock_type: clockType, latitude, longitude, accuracy_m: accuracy, warehouse_code: scannedWarehouse,
-          ...(packageId ? { work_package_id: packageId } : {}) },
+          ...(packageId ? { work_package_id: packageId } : { ask_package: true }) },
         token,
       });
+      if (result?.needs_package) {
+        setJustIn({ ...result, selected: result.last_package_id || null, until: Date.now() + (result.pick_seconds || 120) * 1000 });
+      }
       await loadOwn();
       showToast(result?.missing_clock_out
         ? `已记今天上班。${result.missing_clock_out.work_date} ${result.missing_clock_out.clock_time} 那一班没有下班打卡，已通知现场负责人和你核对更正`
@@ -217,13 +244,25 @@ export default function Clock({ token, user }) {
                   {pkgLabel(c)}{c.work_package_id === pc.last_package_id ? '（上次）' : ''}{c.blocked ? '（要 HR 核对，记待归属）' : ''}
                 </button>
               ))}
-              {needPkg && <button type="button" className="mz-link" disabled={punching} onClick={() => punch('in', { skipPackage: true })}>不清楚，先打卡（记「待归属」，HR 会核对）</button>}
+              {needPkg && <div className="tm" style={{ fontSize:11 }}>没选工作包也可以先打卡：照常记上班（「待归属」），打卡后 2 分钟内还可以点选。</div>}
+            </div>
+          )}
+          {justIn && (
+            <div style={{ width:'100%',maxWidth:400,display:'flex',flexDirection:'column',gap:8,marginBottom:14,padding:14,border:'1px solid var(--og)',borderRadius:12 }} role="radiogroup" aria-label="刚才这一班的工作包">
+              <div className="tm" style={{ fontSize:12,lineHeight:1.7 }}>{justIn.message}</div>
+              {(justIn.package_choices || []).map(c => (
+                <button key={c.work_package_id} type="button" role="radio" aria-checked={justIn.selected === c.work_package_id}
+                  className={`mz-btn${justIn.selected === c.work_package_id ? ' mz-btn-primary' : ''}`} onClick={() => setJustIn(j => ({ ...j, selected: c.work_package_id }))}>
+                  {pkgLabel(c)}{c.work_package_id === justIn.last_package_id ? '（上次）' : ''}{c.blocked ? '（要 HR 核对，记待归属）' : ''}
+                </button>
+              ))}
+              <button type="button" className="mz-btn mz-btn-primary" disabled={!justIn.selected || punching} onClick={pickPackage}>确认工作包</button>
             </div>
           )}
           {!openChoice && <button
             type="button"
             onClick={() => punch(isIn ? 'out' : 'in')}
-            disabled={punching || needPkg}
+            disabled={punching}
             style={{
               width:148, height:148, borderRadius:'50%',
               border: `1.5px solid ${isIn ? 'var(--rd)' : 'var(--ac)'}`,
@@ -235,7 +274,7 @@ export default function Clock({ token, user }) {
             }}
           >
             {isIn ? <LogOut size={28} strokeWidth={1.5} /> : <LogIn size={28} strokeWidth={1.5} />}
-            <div style={{ fontSize:14,fontWeight:500 }}>{punching ? '定位中…' : needPkg ? '先选工作包' : (isIn ? t('clock.clock_out') : t('clock.clock_in'))}</div>
+            <div style={{ fontSize:14,fontWeight:500 }}>{punching ? '定位中…' : (isIn ? t('clock.clock_out') : t('clock.clock_in'))}</div>
           </button>}
           {switchChoices.length > 0 && (
             <div style={{ width:'100%',maxWidth:400,display:'flex',flexDirection:'column',gap:8,marginTop:14,padding:14,border:'1px solid var(--bd)',borderRadius:12 }}>

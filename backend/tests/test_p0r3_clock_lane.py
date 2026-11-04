@@ -64,9 +64,11 @@ class PackageButtonsTests(TwoPackagesBase):
         self.assertTrue(r["needs_package"])
         self.assertEqual([c["package_no"] for c in r["package_choices"]], ["A-WERK", "B-DIENST"])
         self.assertEqual(r["last_package_id"], self.dienst_b.id)     # pre-selected, not sent
-        self.assertEqual(len(self.events(self.v)), 2)                # nothing recorded for today yet
-        # one tap confirms: the tablet sends the badge again with the package
-        r = self.badge(self.at(7), work_package_id=self.dienst_b.id, ask_package=True)
+        # round 4 (R3-P1): the scan is recorded at once (待归属) — the next person's scan can no longer drop it
+        self.assertEqual((len(self.events(self.v)), r["clock_type"], r["unassigned_site"]), (3, "in", True))
+        # one tap confirms: the tablet attaches the package to that clock-in (POST /clock/kiosk/pick)
+        r = C.kiosk_pick_punch(self.db, self.admin, C.KioskPickIn(warehouse_code="W2", badge=BADGE2, event_id=r["event_id"],
+                                                                  work_package_id=self.dienst_b.id), self.at(7, 1))
         self.assertEqual((r["clock_type"], r["unassigned_site"], r["work_package_id"]), ("in", False, self.dienst_b.id))
         # an older tablet (no ask_package) is still recorded — as 待归属, never lost
         self.badge(self.at(15))
@@ -111,7 +113,9 @@ class PackageButtonsTests(TwoPackagesBase):
         r = self.badge(self.at(7), ask_package=True)
         self.assertEqual([(c["package_no"], c["blocked"]) for c in r["package_choices"]], [("A-WERK", False), ("AU-W2", True)])
         self.assertIsNone(r["last_package_id"])
-        r = self.badge(self.at(7), work_package_id=au.id)
+        # round 4 (R3-P1): recorded at once; the tap on the blocked package re-runs the blocker check (POST /kiosk/pick)
+        r = C.kiosk_pick_punch(self.db, self.admin, C.KioskPickIn(warehouse_code="W2", badge=BADGE2, event_id=r["event_id"],
+                                                                  work_package_id=au.id), self.at(7, 1))
         self.assertTrue(r["unassigned_site"])
         ev = self.events(self.v)[-1]
         self.assertEqual((ev.work_package_id, ev.work_assignment_id), (None, None))
@@ -162,8 +166,10 @@ class PackageSwitchTests(TwoPackagesBase):
         self.assertEqual(r["clock_type"], "out")
         draft_from_clock(self.db, yesterday, self.today)
         got = [(t.work_date, t.start_time, t.end_time, t.hours, t.work_package_id) for t in self.db.scalars(
-            select(Timesheet).where(Timesheet.employee_id == self.v.id).order_by(Timesheet.work_date))]
-        self.assertEqual(got, [(yesterday, "22:00", "01:00", 3.0, self.werk_a.id), (self.today, "01:00", "06:00", 5.0, self.dienst_b.id)])
+            select(Timesheet).where(Timesheet.employee_id == self.v.id).order_by(Timesheet.work_date, Timesheet.id))]
+        # round 4 (R3-P2): the segment after the 换包 keeps the night shift's work date — one day, one § 4 break (30 min
+        # on the longer segment), 7.5 h as without the switch (HEAD: 3.0 h + 5.0 h on two days, no break)
+        self.assertEqual(got, [(yesterday, "22:00", "01:00", 3.0, self.werk_a.id), (yesterday, "01:00", "06:00", 4.5, self.dienst_b.id)])
 
     def test_what_a_switch_refuses_records_nothing(self):
         with fixed_now(self.at(9)), self.assertRaises(HTTPException) as ctx:      # not clocked in

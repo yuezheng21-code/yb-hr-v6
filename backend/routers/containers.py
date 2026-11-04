@@ -130,7 +130,8 @@ def _duplicate_refusal(cn: ContainerRecord, other: ContainerRecord, approving: b
     what = "不能再审批这一条" if approving else "不能再建一条"
     fix = ("还没拆分，请在「卸柜记录」这一行点「改人员 / 组薪」直接改组员、人数和组薪（改了已确认的记录要重新点「完成」）"
            if not other.is_split_to_timesheet else
-           "已经拆分成工时，不能再改：请先在「卸柜记录」驳回它（驳回按钮，写原因），拆出的工时到「工时」里驳回，再重新建一条")
+           "已经拆分成工时，不能再改：请先在「卸柜记录」驳回它（驳回按钮，写原因）；拆出的工时还没入账的，在「工时」里驳回，"
+           "已经入账的请 HR 走工资更正（不能直接删）；再重新建一条")
     return HTTPException(409, f"柜 {cn.container_no}（{cn.warehouse_code}，{cn.work_date}，{direction}）已经有柜记录 "
                               f"{other.cn_no}（{state}），{what}：同一个柜同一天同一装卸方向只能有一条柜记录，"
                               f"否则组薪会发两次、客收会收两次。人员、时间或组薪不对：{other.cn_no} {fix}；两班人分开干的，"

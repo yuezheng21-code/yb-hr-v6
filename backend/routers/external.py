@@ -131,7 +131,11 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
       start_time / end_time  HH:MM     workers  工号或该系统操作员账号的数组
       seal_no 封条号     video_recorded 是否录像     notes 备注
     外部推送始终进入待审批；之后由工人、甲方和公司分别核对工时与计件。
+    同一个仓、同一个柜、同一天、同一装卸方向已经有一条没驳回的柜记录（比如现场已经录了）时，不再建第二条：
+    这一行进 errors，existing_cn_no 写明已有的柜记录号，组员在那一条上补（「卸柜记录 › 改人员 / 组薪」）。
     """
+    from types import SimpleNamespace
+    from backend.routers.containers import _duplicate_refusal, _same_container   # R3-M3: the B2-M7 key check
     src = authenticate_source(db, x_api_key, "containers:write")
     records = payload.get("records") if isinstance(payload, dict) else payload
     if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
@@ -212,10 +216,19 @@ def push_containers(payload: dict | list = Body(...), x_api_key: Optional[str] =
                 if legacy is not None:
                     legacy.external_ref = ext
                     existing = legacy
+            if existing is not None and existing.approval_status != "pending":
+                skipped += 1  # 已审批的记录不被外部覆盖
+                continue
+            # R3-M3 (B2-M7): one physical container is one record per site, day and direction. A second, crew-less record
+            # of a container the site already recorded would hold that crew's container pay (pay_gate, F-M2). Not created
+            # (and a pending record of ours is not moved onto that key); the row names the record to complete instead.
+            key = SimpleNamespace(id=existing.id if existing is not None else None, container_no=cno, warehouse_code=wh,
+                                  work_date=fields["work_date"], load_type=fields["load_type"])
+            if (other := _same_container(db, key)) is not None:
+                errors.append({"row": idx, "external_id": ext, "existing_cn_no": other.cn_no,
+                               "error": _duplicate_refusal(key, other).detail})
+                continue
             if existing is not None:
-                if existing.approval_status != "pending":
-                    skipped += 1  # 已审批的记录不被外部覆盖
-                    continue
                 for k, v in fields.items():
                     setattr(existing, k, v)
                 updated += 1

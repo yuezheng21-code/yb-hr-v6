@@ -114,64 +114,93 @@ function ClockWall({ token, wh }) {
     return () => clearTimeout(t);
   }, [choose]);
 
-  // F-P6 (issue #128 topic 3): a person with several packages here picks one — the last used is pre-selected, one tap on
-  // 「确认上班」 sends it; it is never sent on its own. 「换包」 during the shift: switch mode, scan, pick, confirm.
-  const [pick, setPick] = useState(null);  // { badge, name, package_choices, selected, mode: 'in' | 'switch', choice, current_package_id, last_package_id }
+  // F-P6 / R3-P1 (issue #128 topic 3): the scan of a person with several packages here is recorded at once (待归属) and
+  // comes back with the buttons — the last used pre-selected, one tap on 「确认工作包」 within 2 minutes attaches it
+  // (POST /clock/kiosk/pick). Another person's scan never drops it: every pending tap has its own card.
+  const [picks, setPicks] = useState([]);  // [{ event_id, badge, name, package_choices, selected, last_package_id, until }]
+  // 「换包」 during the shift: tap 换包, scan, pick, confirm. R3-P5: the mode lasts for one scan, a banner shows it.
+  const [switchPick, setSwitchPick] = useState(null);  // { badge, name, package_choices, current_package_id, message, selected }
   const [switchMode, setSwitchMode] = useState(false);
 
-  const badge = async (raw, choice, opts = {}) => {
+  const record = (raw, r, extra = '') => {
+    const note = extra + (r.missing_clock_out ? `；${r.missing_clock_out.work_date.slice(5)} ${r.missing_clock_out.clock_time} 那一班没有下班卡，已通知组长更正` : '')
+      + (r.needs_package ? '；已记上班（待归属），2 分钟内点工作包' : r.site_note ? `；${r.site_note}` : '');   // 0.6: recorded, never refused
+    setLog(l => [{ ...r, ok: true, note, at: hhmm() }, ...l].slice(0, 12));
+    if (r.needs_package) {
+      const until = Date.now() + (r.pick_seconds || 120) * 1000;
+      setPicks(ps => [...ps.filter(p => p.event_id !== r.event_id), { ...r, badge: raw, selected: r.last_package_id || null, until }].slice(-6));
+    }
+  };
+
+  const badge = async (raw, choice) => {
     try {
-      const body = { warehouse_code: wh, badge: raw, ...(choice ? { choice } : {}),
-        ...(opts.packageId ? { work_package_id: opts.packageId } : { ask_package: !opts.skip }) };
+      const body = { warehouse_code: wh, badge: raw, ...(choice ? { choice } : {}), ask_package: true };
       const r = await api('/api/v1/clock/kiosk/badge', { method: 'POST', token, body });
       scanFeedback();
       if (r.needs_choice) { setChoose({ ...r, badge: raw }); return; }
-      if (r.needs_package) { setChoose(null); setPick({ ...r, badge: raw, choice, mode: 'in', selected: r.last_package_id || null }); return; }
-      setChoose(null);
-      setPick(null);
-      const label = opts.packageLabel ? ` · ${opts.packageLabel}` : '';
-      const note = label + (r.missing_clock_out ? `；${r.missing_clock_out.work_date.slice(5)} ${r.missing_clock_out.clock_time} 那一班没有下班卡，已通知组长更正` : '')
-        + (r.site_note ? `；${r.site_note}` : '');   // 0.6: recorded, never refused (待归属 when it waits for HR)
-      setLog(l => [{ ...r, ok: true, note, at: hhmm() }, ...l].slice(0, 12));
+      setChoose(c => (c && c.badge === raw ? null : c));   // only this person's own 0.13 question is answered
+      record(raw, r);
     } catch (e) {
-      setChoose(null);
-      setPick(null);
+      setChoose(c => (c && c.badge === raw ? null : c));
       setLog(l => [{ name: raw, error: e.message, at: hhmm() }, ...l].slice(0, 12));
       toast(e.message, 'err');
     }
   };
 
   const switchBadge = async (raw, packageId) => {
+    setSwitchMode(false);   // R3-P5: one scan only, whatever the outcome (success, needs the package, error)
     try {
       const r = await api('/api/v1/clock/kiosk/switch', { method: 'POST', token, body: { warehouse_code: wh, badge: raw, ...(packageId ? { work_package_id: packageId } : {}) } });
       scanFeedback();
-      if (r.needs_package) { setPick({ ...r, badge: raw, mode: 'switch', selected: null }); return; }
-      setPick(null);
-      setSwitchMode(false);
+      if (r.switch_fallback) { setSwitchPick(null); record(raw, r, `；${r.fallback_note}`); return; }   // no open shift: a normal clock-in
+      if (r.needs_package) { setSwitchPick({ ...r, badge: raw, selected: null }); return; }
+      setSwitchPick(null);
       setLog(l => [{ name: r.name, ok: true, clock_type: 'switch', note: `换包 → ${r.to_package_no || ''}${r.site_note ? `；${r.site_note}` : ''}`, at: hhmm() }, ...l].slice(0, 12));
     } catch (e) {
-      setPick(null);
+      setSwitchPick(null);
       setLog(l => [{ name: raw, error: e.message, at: hhmm() }, ...l].slice(0, 12));
       toast(e.message, 'err');
     }
   };
 
-  // nobody tapped within 60 s: a clock-in is still recorded (without a package → 待归属, HR assigns it); a 换包 is dropped
+  // a tap not made within 2 minutes: the card goes, the clock-in stays recorded as 待归属 (HR assigns it); a 换包 not
+  // confirmed within 60 s is dropped (the shift goes on as it was)
   useEffect(() => {
-    if (!pick) return undefined;
-    const t = setTimeout(() => { if (pick.mode === 'in') badge(pick.badge, pick.choice, { skip: true }); else setPick(null); }, 60000);
+    if (!picks.length) return undefined;
+    const t = setInterval(() => setPicks(ps => ps.filter(p => p.until > Date.now())), 5000);
+    return () => clearInterval(t);
+  }, [picks.length]);
+  useEffect(() => {
+    if (!switchPick) return undefined;
+    const t = setTimeout(() => setSwitchPick(null), 60000);
     return () => clearTimeout(t);
-  }, [pick]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [switchPick]);
   const pickLabel = c => `${c.package_no} · ${c.name || ''}`;
-  const confirmPick = () => {
-    const chosen = (pick.package_choices || []).find(c => c.work_package_id === pick.selected);
+  const confirmPick = async p => {
+    const chosen = (p.package_choices || []).find(c => c.work_package_id === p.selected);
     if (!chosen) return;
-    if (pick.mode === 'switch') switchBadge(pick.badge, chosen.work_package_id);
-    else badge(pick.badge, pick.choice, { packageId: chosen.work_package_id, packageLabel: pickLabel(chosen) });
+    setPicks(ps => ps.filter(x => x.event_id !== p.event_id));
+    try {
+      const r = await api('/api/v1/clock/kiosk/pick', { method: 'POST', token, body: { warehouse_code: wh, badge: p.badge, event_id: p.event_id, work_package_id: chosen.work_package_id } });
+      setLog(l => [{ name: p.name, ok: true, clock_type: 'in', note: ` · ${pickLabel(chosen)}${r.linked ? '' : '（要 HR 核对，记待归属）'}`, at: hhmm() }, ...l].slice(0, 12));
+    } catch (e) {
+      setLog(l => [{ name: p.name, error: e.message, at: hhmm() }, ...l].slice(0, 12));
+      toast(e.message, 'err');
+    }
+  };
+  const confirmSwitch = () => {
+    const chosen = (switchPick?.package_choices || []).find(c => c.work_package_id === switchPick.selected);
+    if (chosen) switchBadge(switchPick.badge, chosen.work_package_id);
   };
 
   return (
     <div className="st-clock">
+      {switchMode && (
+        <div className="st-switch-banner" role="status" style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 16px', border: '2px solid var(--og)', borderRadius: 10, background: 'color-mix(in srgb, var(--og) 18%, transparent)', fontSize: 18, fontWeight: 600 }}>
+          <span><ArrowLeftRight size={20} /> 换包模式：下一个刷工牌的人是换包，只管这一次刷卡</span>
+          <button className="st-btn" onClick={() => setSwitchMode(false)}><X size={18} /> 退出换包</button>
+        </div>
+      )}
       <section className="st-qr">
         <h2>有手机：用手机扫这个码</h2>
         {img ? <img src={img} alt="打卡二维码" /> : <div className="st-qr-wait">二维码加载中…</div>}
@@ -180,39 +209,55 @@ function ClockWall({ token, wh }) {
       <section className="st-side">
         <h2>没手机：扫工牌</h2>
         <BadgeInput onBadge={x => (switchMode ? switchBadge(x) : badge(x))} placeholder={switchMode ? '换包：扫工牌，回车' : '扫工牌，回车'} />
-        <button className={`st-btn${switchMode ? ' in' : ''}`} onClick={() => { setSwitchMode(m => !m); setPick(null); }}>
+        <button className={`st-btn${switchMode ? ' in' : ''}`} onClick={() => { setSwitchMode(m => !m); setSwitchPick(null); }}>
           <ArrowLeftRight size={18} /> {switchMode ? '换包模式：扫要换包的人（再点退出）' : '换包（上班中改做另一个工作包）'}
         </button>
-        {pick && (
-          <div className="st-choice" role="dialog" aria-label={pick.mode === 'switch' ? '换包' : '选择工作包'}>
-            <b>{pick.name}</b>
-            <p>{pick.mode === 'switch' ? pick.message : '今天在这个仓有多个工作包：点这一班做的工作包，再点「确认上班」。上次用的已经选好，点一下确认就行。'}</p>
+        {switchPick && (
+          <div className="st-choice" role="dialog" aria-label="换包">
+            <b>{switchPick.name}</b>
+            <p>{switchPick.message}</p>
             <div className="st-choice-btns">
-              {(pick.package_choices || []).map(c => {
-                const current = pick.mode === 'switch' && c.work_package_id === pick.current_package_id;
-                const on = pick.selected === c.work_package_id;
+              {(switchPick.package_choices || []).map(c => {
+                const current = c.work_package_id === switchPick.current_package_id;
+                const on = switchPick.selected === c.work_package_id;
                 return (
                   <button key={c.work_package_id} className={`st-btn${on ? ' in' : ''}`} disabled={current} aria-pressed={on}
-                    onClick={() => setPick(p => ({ ...p, selected: c.work_package_id }))}>
-                    {on && <Check size={18} />} {pickLabel(c)}
-                    {c.work_package_id === pick.last_package_id ? '（上次）' : ''}{current ? '（现在）' : ''}{c.blocked ? '（要 HR 核对，记待归属）' : ''}
+                    onClick={() => setSwitchPick(p => ({ ...p, selected: c.work_package_id }))}>
+                    {on && <Check size={18} />} {pickLabel(c)}{current ? '（现在）' : ''}{c.blocked ? '（要 HR 核对，记待归属）' : ''}
                   </button>
                 );
               })}
             </div>
             <div className="st-choice-btns">
-              <button className="st-btn in" disabled={!pick.selected} onClick={confirmPick}>
-                {pick.mode === 'switch' ? <ArrowLeftRight size={22} /> : <Play size={22} />} {pick.mode === 'switch' ? '确认换包' : '确认上班'}
-              </button>
-              {pick.mode === 'in'
-                ? <button className="st-btn" onClick={() => badge(pick.badge, pick.choice, { skip: true })}>不清楚，先记上（待归属）</button>
-                : <button className="st-btn" onClick={() => setPick(null)}><X size={18} /> 取消</button>}
+              <button className="st-btn in" disabled={!switchPick.selected} onClick={confirmSwitch}><ArrowLeftRight size={22} /> 确认换包</button>
+              <button className="st-btn" onClick={() => setSwitchPick(null)}><X size={18} /> 取消</button>
             </div>
-            <p className="tm">{pick.mode === 'switch'
-              ? '换包：现在这一段到这一分钟结束，新的一段从这一分钟开始，挂到选的工作包；工时按段生成。'
-              : '不选也照常记上班，标「待归属」，HR 归到对的工作包；60 秒没人点也这样记。工资照常。'}</p>
+            <p className="tm">换包：现在这一段到这一分钟结束，新的一段从这一分钟开始，挂到选的工作包；工时按段生成。60 秒没人点就不换。</p>
           </div>
         )}
+        {picks.map(p => (
+          <div key={p.event_id} className="st-choice" role="dialog" aria-label={`选择工作包：${p.name}`}>
+            <b>{p.name} · 已记上班 {String(p.clock_time || '').slice(0, 5)}</b>
+            <p>今天在这个仓有多个工作包：点这一班做的工作包，再点「确认工作包」（2 分钟内）。上次用的已经选好，点一下确认就行。</p>
+            <div className="st-choice-btns">
+              {(p.package_choices || []).map(c => {
+                const on = p.selected === c.work_package_id;
+                return (
+                  <button key={c.work_package_id} className={`st-btn${on ? ' in' : ''}`} aria-pressed={on}
+                    onClick={() => setPicks(ps => ps.map(x => (x.event_id === p.event_id ? { ...x, selected: c.work_package_id } : x)))}>
+                    {on && <Check size={18} />} {pickLabel(c)}
+                    {c.work_package_id === p.last_package_id ? '（上次）' : ''}{c.blocked ? '（要 HR 核对，记待归属）' : ''}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="st-choice-btns">
+              <button className="st-btn in" disabled={!p.selected} onClick={() => confirmPick(p)}><Play size={22} /> 确认工作包</button>
+              <button className="st-btn" onClick={() => setPicks(ps => ps.filter(x => x.event_id !== p.event_id))}>不清楚（留待归属）</button>
+            </div>
+            <p className="tm">上班已经记上了。不选也照常算上班，标「待归属」，HR 归到对的工作包；2 分钟没人点也这样。工资照常。</p>
+          </div>
+        ))}
         {choose && (
           <div className="st-choice" role="dialog" aria-label="选择打卡类型">
             <b>{choose.name}</b>
@@ -228,7 +273,7 @@ function ClockWall({ token, wh }) {
             <p className="tm">选「今天上班」：昨天那一班保留为没有下班时间，系统给组长发一条「漏打下班卡」更正任务。</p>
           </div>
         )}
-        <p className="tm">第一次扫是上班，再扫是下班；记录标为「平板打卡」。上一班超过 10 小时还没下班时，会让本人选「昨天的班下班」或「今天上班」；超过 16 小时直接记今天上班，并给组长发更正任务。今天在这个仓有多个工作包的人，刷卡后点选这一班的工作包（上次用的已经选好）；上班中改做另一个工作包，先点「换包」再刷卡。只认工牌，输入工号无效；没带工牌找组长点名。工牌在「现场派工 › 工牌」打印。</p>
+        <p className="tm">第一次扫是上班，再扫是下班；记录标为「平板打卡」。上一班超过 10 小时还没下班时，会让本人选「昨天的班下班」或「今天上班」；超过 16 小时直接记今天上班，并给组长发更正任务。今天在这个仓有多个工作包的人，刷卡就记上班，再在 2 分钟内点选这一班的工作包（上次用的已经选好）；上班中改做另一个工作包，先点「换包」再刷卡（只管这一次刷卡，没上班的人这次刷卡照常记上班）。只认工牌，输入工号无效；没带工牌找组长点名。工牌在「现场派工 › 工牌」打印。</p>
         <ul className="st-log">
           {log.map((r, i) => (
             <li key={i} className={r.ok ? (r.clock_type === 'out' ? 'out' : 'in') : 'bad'}>

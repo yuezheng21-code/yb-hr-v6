@@ -612,11 +612,17 @@ PAY_PARTS = (FLOOR, EXCESS)
 MISSING_HOURS = "工时缺失"
 MISSING_HOURS_REMIND_DAYS = 5
 MISSING_HOURS_SUBJECT = "[工时缺失] 计件 / 卸柜行没有工时，发不了保底"
+# R3-M4: where the hours of such a row are entered (routers/timesheets.correct_booked_hours)
+CORRECT_HOURS_ACTION = ("在「工时」里找到这一行，点「更正工时」填上下班时间和休息（必须写原因；件数和金额不变，改动留审计，"
+                        "本人可以在「我的工时」对新的工时提异议）")
 FLOOR_RULE = ("先发保底（0.1b）：计件 / 卸柜行到工资截止日还没有我方数量确认的，先发保底 = 这一行打卡的工时 × max(合同保底时薪, "
-              "当天适用的最低工资：MiLoG 或派遣工资下限)；数量确认后，超出保底的部分（全额 − 已发保底，不低于 0）在当月或以后的"
-              "工资里单独一项发。计件总额低于保底只发保底，绝不扣回。每行的保底、超出各只发一次（锁定时记进付款记录）。"
-              "没有工时的行不估算，列在「工时缺失」，工资截止日（工资月最后一天）前 5 天起每天提醒现场负责人和 HR 补录。"
-              "数量在第一次发工资前就确认了的行照旧全额发，不拆。")
+              "当天适用的最低工资：MiLoG 或派遣工资下限)；数量确认后，超出保底的部分（计件 / 卸柜 / KPI 工资 − 已发保底，不低于 0，"
+              "再加这一行的夜班 / 周日 / 节假日补贴：和全额发的行一样按 § 3b 拆成免税 / 应税）在当月或以后的工资里单独发。"
+              "计件总额低于保底只发保底（补贴照发），绝不扣回。每行的保底、超出各只发一次（锁定时记进付款记录）。"
+              "同一份活只发一次保底：同一个柜（同一天、同一装卸方向）录了两行的，只有一行发保底；同一个人同一天时间重叠的行，"
+              "重叠的时间只发一次保底，已经发了工资的时间也不再发保底。"
+              "没有工时的行不估算，列在「工时缺失」，工资截止日（工资月最后一天）前 5 天起每天提醒现场负责人和 HR，"
+              "在「工时」里点「更正工时」补录。数量在第一次发工资前就确认了的行照旧全额发，不拆。")
 
 
 def _cents(v) -> float:
@@ -661,8 +667,9 @@ def part_brief(t: Timesheet, part: str, **kw) -> dict:
     return {**row_brief(t), "part": part, "full": _cents(t.amount_total), **kw}
 
 
-def floor_parts(db: Session, rows: list[Timesheet]) -> list[dict]:
-    """The floor of each of these rows (each with clocked hours > 0): hours × max(guaranteed, minimum of the day)."""
+def floor_parts(db: Session, rows: list[Timesheet], hours_of: Optional[dict[int, float]] = None) -> list[dict]:
+    """The floor of each of these rows (each with clocked hours > 0): hours × max(guaranteed, minimum of the day).
+    hours_of: the floor hours of a row whose clocked time is partly paid already (floor_once, R3-M1)."""
     from backend.services.labor_law import minimum_wage_floor
     guaranteed = guaranteed_hourly(db, rows)
     minimum: dict[tuple, float] = {}
@@ -672,18 +679,193 @@ def floor_parts(db: Session, rows: list[Timesheet]) -> list[dict]:
         if key not in minimum:
             minimum[key] = float(minimum_wage_floor(db, t.work_date, t.employee_id))
         rate = round(max(guaranteed.get(t.id, 0.0), minimum[key]), 4)
-        hours = round(float(t.hours or 0), 2)
+        hours = round(float(t.hours or 0) if hours_of is None or t.id not in hours_of else hours_of[t.id], 2)
         out.append(part_brief(t, FLOOR, hours=hours, rate=rate, amount=_cents(hours * rate), minimum=minimum[key],
                               guaranteed=guaranteed.get(t.id) or None))
     return out
 
 
+# R3-M1: one floor per unit of work. The pay gate holds a duplicate (the same container recorded twice, two piece rows
+# for the same hours) so that the work is not paid twice; its floor must not pay it twice either.
+DUPLICATE_FLOOR = "与 {} 是同一份活，保底只发一次"
+OVERLAP_FLOOR = "和 {} 的时间重叠：保底只按没有重叠的 {:g} h 发（原来 {:g} h）"
+
+
+def _minute(v) -> Optional[int]:
+    if v is None:
+        return None
+    if hasattr(v, "hour") and hasattr(v, "minute"):
+        return int(v.hour) * 60 + int(v.minute)
+    try:
+        h, m = str(v).strip().split(":")[:2]
+        return int(h) * 60 + int(m)
+    except ValueError:
+        return None
+
+
+def _window(t: Timesheet) -> Optional[tuple[int, int]]:
+    """The row's start–end in minutes of its work day (an end before the start is on the next day); None without both."""
+    s, e = _minute(t.start_time), _minute(t.end_time)
+    if s is None or e is None or s == e:
+        return None
+    return s, (e + 1440 if e < s else e)
+
+
+def _work_key(t: Timesheet) -> Optional[tuple]:
+    """A container row's unit of work: the worker, site, container (trimmed, upper case), day and direction."""
+    if (t.settlement_type or "hourly") != "container" or not (t.container_no or "").strip():
+        return None
+    return (t.employee_id, t.warehouse_code, t.container_no.strip().upper(), t.work_date, t.load_type or "unload")
+
+
+def _uncovered(w: tuple[int, int], spans: list[tuple]) -> tuple[int, Optional[str]]:
+    """Minutes of the window w no span covers, and the row number of the span that overlaps it most."""
+    s, e = w
+    cuts = sorted((max(s, a), min(e, b), no) for a, b, no, _ in spans if min(e, b) > max(s, a))
+    covered, cur, most = 0, s, defaultdict(int)
+    for a, b, no in cuts:
+        most[no] += b - a
+        a = max(a, cur)
+        if b > a:
+            covered += b - a
+            cur = b
+    return (e - s) - covered, (max(most, key=most.get) if most else None)
+
+
+def floor_once(db: Session, candidates: list[Timesheet], *, paid: dict, held: set[int]) -> tuple[list[dict], list[dict]]:
+    """R3-M1: the floors of these candidate rows, at most one per unit of work, and the duplicates that get none.
+    · container rows: one floor per (worker, site, container, day, direction) — the lowest row id, unless another row of
+      that key is paid, payable or has its floor paid already;
+    · per worker and day, a floor pays only the clocked time no other row pays: the row's hours × the share of its
+      start–end window that is not covered by a paid / payable row of that day, a row whose floor is paid (pay_items or
+      a payslip that is not a draft), or a candidate with a lower id. A row without both times is taken to overlap the
+      day's other work (nothing to tell them apart): it pays only the hours above those already paid that day.
+    paid: pay_gate.paid_parts of the candidates' employees; held: rows on a payslip that is not a draft.
+    Returns (floor parts, duplicates — row_brief + duplicate_of + reason 「与 Tx 是同一份活，保底只发一次」)."""
+    if not candidates:
+        return [], []
+    pairs = {(t.employee_id, t.work_date) for t in candidates}
+    cand_ids = {t.id for t in candidates}
+    others = [t for t in db.scalars(select(Timesheet).where(
+        Timesheet.employee_id.in_({e for e, _ in pairs}), Timesheet.work_date.in_({d for _, d in pairs}),
+        Timesheet.approval_status == "booked", Timesheet.source_type == "own",
+        Timesheet.id.not_in(cand_ids))).all() if (t.employee_id, t.work_date) in pairs]
+    payable = set(db.scalars(select(Timesheet.id).where(Timesheet.id.in_([t.id for t in others]),
+                                                        pay_verified_condition())).all()) if others else set()
+    state: dict[tuple, dict] = {}
+    first: dict[tuple, Timesheet] = {}
+
+    def day(t: Timesheet) -> dict:
+        return state.setdefault((t.employee_id, t.work_date), {"spans": [], "loose": 0.0, "loose_by": []})
+
+    for t in sorted(others, key=lambda r: r.id):
+        if t.id in payable or t.paid_period or t.id in held:
+            hours = float(t.hours or 0)
+        elif (t.id, FLOOR) in paid:
+            hours = float(paid[(t.id, FLOOR)].get("hours") or 0)
+        else:
+            continue   # not paid and not payable (e.g. still without our quantity confirmation and no floor yet)
+        key = _work_key(t)
+        if key is not None:
+            first.setdefault(key, t)
+        w, st = _window(t), day(t)
+        if w is not None:
+            st["spans"].append((w[0], w[1], t.ts_no, hours))
+        elif hours > 0:
+            st["loose"] += hours
+            st["loose_by"].append(t.ts_no)
+    hours_of: dict[int, float] = {}
+    notes: dict[int, str] = {}
+    duplicates: list[dict] = []
+    granted: list[Timesheet] = []
+    for t in sorted(candidates, key=lambda r: r.id):
+        key = _work_key(t)
+        if key is not None and key in first:
+            duplicates.append({**row_brief(t), "duplicate_of": first[key].ts_no,
+                               "reason": DUPLICATE_FLOOR.format(first[key].ts_no)})
+            continue
+        if key is not None:
+            first[key] = t
+        hours, w, st = float(t.hours or 0), _window(t), day(t)
+        loose_by = st["loose_by"][-1] if st["loose_by"] else None
+        if w is not None:
+            free, by = _uncovered(w, st["spans"])
+            h = hours * free / (w[1] - w[0])
+            if st["loose"] > 0 and h > 0:   # paid time of the day without times: taken to be this time (once)
+                take = min(h, st["loose"])
+                h, st["loose"] = h - take, st["loose"] - take
+                by = by or loose_by
+        else:   # no times: taken to overlap all the time of the day paid or floored so far
+            done = sum(x[3] for x in st["spans"]) + st["loose"]
+            h, by = max(0.0, hours - done), (loose_by or (st["spans"][-1][2] if st["spans"] else None))
+            st["loose"] = max(0.0, st["loose"] - hours)
+        h = round(max(0.0, h), 2)
+        if w is not None:
+            st["spans"].append((w[0], w[1], t.ts_no, h))
+        else:
+            st["loose"] += h
+            st["loose_by"].append(t.ts_no)
+        if h <= 0:
+            duplicates.append({**row_brief(t), "duplicate_of": by, "reason": DUPLICATE_FLOOR.format(by or "当天别的行")})
+            continue
+        if h < round(hours, 2):
+            hours_of[t.id] = h
+            notes[t.id] = OVERLAP_FLOOR.format(by or "当天别的行", h, round(hours, 2))
+        granted.append(t)
+    parts = floor_parts(db, granted, hours_of)
+    for p in parts:
+        if p["id"] in notes:
+            p["overlap"] = notes[p["id"]]
+    return parts, duplicates
+
+
+EXCESS_SPLIT = ("piece", "kpi", "taxable_bonus", "tax_free", "sv_free")
+
+
 def excess_part(t: Timesheet, floor: dict) -> dict:
-    """The excess of a row whose floor was paid: max(0, full amount − floor paid) — a piece total below the floor pays
-    nothing more and is never clawed back."""
+    """The excess of a row whose floor was paid, split like a fully paid row (R3-M5). The floor is base wage: it counts
+    against the row's hourly / piece / container pay and then its KPI premium (what counts towards the minimum), never
+    against its § 3b surcharge, which a fully paid row gets on top of its MiLoG difference. So the excess =
+    max(0, base − floor paid) + the surcharge: a base below the floor pays nothing more of the base and is never clawed
+    back; the surcharge keeps its SFN split (sfn.split_bonus: tax-free, of it SV-free, taxable) and goes on the same
+    payslip lines and LODAS wage types as on a fully paid row. piece = the rest of the hourly / piece / container pay
+    (piece wage type), kpi = the rest of the KPI premium, taxable_bonus / tax_free / sv_free = the surcharge."""
+    from backend.services.sfn import split_bonus
     paid = _cents(floor.get("amount"))
-    return part_brief(t, EXCESS, hours=0.0, rate=None, amount=_cents(max(0.0, float(t.amount_total or 0) - paid)),
-                      floor_paid=paid, floor_period=floor.get("period"))
+    kpi = float(t.amount_kpi or 0)
+    base = float(t.amount_hourly or 0) + float(t.amount_piece or 0) + kpi - float(t.amount_deduction or 0)
+    rest = max(0.0, base - paid)
+    kpi_rest = _cents(min(kpi, rest))
+    sfn = split_bonus(t)
+    tax_free, taxable = _cents(sfn["tax_free"]), _cents(sfn["taxable"])
+    amount = _cents(rest + tax_free + taxable)
+    return part_brief(t, EXCESS, hours=0.0, rate=None, amount=amount, floor_paid=paid, floor_period=floor.get("period"),
+                      piece=_cents(max(0.0, amount - kpi_rest - tax_free - taxable)), kpi=kpi_rest, taxable_bonus=taxable,
+                      tax_free=tax_free, sv_free=_cents(sfn["sv_free"]))
+
+
+def excess_for(t: Timesheet, floor: dict, paid: Optional[dict] = None) -> dict:
+    """The excess of a row whose floor was paid: as paid (``paid``: its pay record — pay_items or an issued payslip; a
+    record without its split gets the row's split when the amount is the same, else all piece pay, as it was paid then),
+    or, not paid yet, as owed now (excess_part)."""
+    now = excess_part(t, floor)
+    if paid is None:
+        return now
+    amount = _cents(paid.get("amount"))
+    if all(k in paid for k in EXCESS_SPLIT):
+        return {**now, **{k: _cents(paid[k]) for k in EXCESS_SPLIT}, "amount": amount}
+    if abs(amount - now["amount"]) < 0.005:
+        return now
+    return {**now, **{k: 0.0 for k in EXCESS_SPLIT}, "piece": amount, "amount": amount}
+
+
+def excess_split(p: dict) -> dict:
+    """The lines of an excess part: its own split, or — a part recorded before R3-M5 (no split stored) — all of it on the
+    piece wage type, as it was paid then (a closed or issued month never changes on a re-export)."""
+    amount = _cents(p.get("amount"))
+    if all(k in p for k in EXCESS_SPLIT) and abs(sum(float(p[k] or 0) for k in EXCESS_SPLIT if k != "sv_free") - amount) < 0.005:
+        return {k: _cents(p[k]) for k in EXCESS_SPLIT}
+    return {"piece": amount, "kpi": 0.0, "taxable_bonus": 0.0, "tax_free": 0.0, "sv_free": 0.0}
 
 
 def paid_parts(db: Session, employee_ids: Iterable[int]) -> dict[tuple[int, str], dict]:
@@ -706,7 +888,7 @@ def paid_parts(db: Session, employee_ids: Iterable[int]) -> dict[tuple[int, str]
             for x in items:
                 out.setdefault((int(x["id"]), part), {"amount": x.get("amount"), "hours": x.get("hours"),
                                                       "rate": x.get("rate"), "period": s.period, "payslip_id": s.id,
-                                                      "closed": False})
+                                                      "closed": False, **{k: x[k] for k in EXCESS_SPLIT if k in x}})
     return out
 
 
@@ -751,7 +933,7 @@ def record_paid_parts(db: Session, slip, by: str) -> list:
 
 
 def remind_missing_hours(db: Session, today: Optional[date] = None, period: Optional[str] = None) -> int:
-    """Hourly HR job (to be registered in services/terminations._run_due_jobs): from MISSING_HOURS_REMIND_DAYS days before
+    """Hourly HR job (registered in services/terminations._run_due_jobs): from MISSING_HOURS_REMIND_DAYS days before
     the payroll cutoff (the last day of the payroll month) until that month is closed, once a day: the quantity rows
     without clocked hours (工时缺失 — their floor cannot be paid, nothing is estimated) go to the site leads of their
     warehouse (one message each) and to HR (one message with all of them). ``period``: that payroll month now, whatever
@@ -784,8 +966,8 @@ def remind_missing_hours(db: Session, today: Optional[date] = None, period: Opti
     def body(items: list[dict]) -> str:
         cutoff = sorted({r["period"] for r in items})
         return (f"下面 {len(items)} 条计件 / 卸柜行没有工时（工资月 {'、'.join(cutoff)}）。数量还没确认的行先按工时发保底"
-                "（工时 × 合同保底时薪或最低工资），没有工时就发不了，系统也不估算。请和本人核对实际上下班时间，在「工时」里"
-                "补录或更正（填原因；本人可以提异议）。工资截止日是工资月的最后一天。\n" + "\n".join(line(r) for r in items[:60])
+                "（工时 × 合同保底时薪或最低工资），没有工时就发不了，系统也不估算。请和本人核对实际上下班时间，"
+                f"{CORRECT_HOURS_ACTION}。工资截止日是工资月的最后一天。\n" + "\n".join(line(r) for r in items[:60])
                 + (f"\n…… 共 {len(items)} 条" if len(items) > 60 else ""))
 
     sent = 0
