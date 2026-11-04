@@ -1,7 +1,7 @@
 import bcrypt
 import math
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 from fastapi import HTTPException
@@ -148,8 +148,10 @@ class ClockGeofenceTests(unittest.TestCase):
         self.assertTrue(again["duplicate"])
         self.assertEqual(again["id"], first["id"])
         self.assertEqual(self.db.scalar(select(func.count(ClockEvent.id))), 1)
-        # after the 2 minutes a second clock-in is still out of order
-        self.db.get(ClockEvent, first["id"]).created_at -= timedelta(minutes=3)
+        # after the 2 minutes a second clock-in is still out of order (the punch is moved 3 minutes back)
+        row = self.db.get(ClockEvent, first["id"])
+        moved = datetime.combine(row.work_date, datetime.strptime(row.clock_time, "%H:%M:%S").time()) - timedelta(minutes=3)
+        row.work_date, row.clock_time = moved.date(), moved.strftime("%H:%M:%S")
         self.db.commit()
         with self.assertRaises(HTTPException) as duplicate_start:
             self.punch("in")

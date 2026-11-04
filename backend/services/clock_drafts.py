@@ -226,10 +226,12 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
             by_warehouse[event.warehouse_code].append(event)
         for warehouse_code, rows in by_warehouse.items():
             pairs = _pair_events(rows)
-            if pairs is None:
-                incomplete += 1
+            if pairs is None or getattr(rows[-1], "reason", None) == "break":
+                incomplete += 1   # 1.1: a break without a return is a 「漏打下班卡」, not the end of the shift
                 continue
-            gross_day = pairs[-1][1] - pairs[0][0]
+            from backend.services.shifts import dst_minutes
+            dst = dst_minutes(rows)   # 1.1: durations in UTC (+60 over the October change, −60 in March)
+            gross_day = pairs[-1][1] - pairs[0][0] + dst
             recorded_day = gross_day - sum(b - a for a, b, _, _ in pairs)
             brk_day = statutory_break(gross_day, recorded_day) if policy == "statutory" else recorded_day
             parts = segments(pairs)            # F-P6: one draft per package segment (one segment = as before)
@@ -245,7 +247,7 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                                              end_time=_hhmm(pairs[-1][1]), hours=day_hours, break_minutes=brk_day)
                             if len(parts) > 1 else None)
             for k, ((package_id, _run), (start, end, recorded_break), extra) in enumerate(zip(parts, windows, shares)):
-                gross, brk = end - start, recorded_break + extra
+                gross, brk = end - start + (dst if len(parts) == 1 else 0), recorded_break + extra
                 note = "Aus Stempelzeiten erzeugt / 由打卡记录自动生成"
                 if len(parts) > 1:
                     note += (f"；这一天在这个仓按工作包分成 {len(parts)} 段（换包或不同工作包的班），这是第 {k + 1} 段"
@@ -254,6 +256,8 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                         note += f"；未打卡记录休息，按 § 4 ArbZG 全天要 {brk_day} 分钟，这一段计 {brk} 分钟，请核实"
                 elif brk > recorded_break:
                     note += f"；未打卡记录休息，按 § 4 ArbZG 计 {brk} 分钟，请核实"
+                if dst:
+                    note += f"；这一班跨过夏令时 / 冬令时切换，时长按实际经过的时间计（{'+' if dst > 0 else ''}{dst} 分钟）"
                 if len(parts) == 1 and package_id is None and any(e.work_package_id for e in rows):
                     note += "；这一天的班挂在不同的工作包上（或有的班还待归属），工时没挂工作包：请按班拆开，各自挂工作包"
                 settlement = employee.settlement_type if employee.settlement_type in {"hourly", "hourly_kpi"} else "hourly"

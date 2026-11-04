@@ -99,6 +99,11 @@ def findings(db: Session, now: datetime) -> list[dict]:
                         .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.id)).all():
         last[e.employee_id] = e
     on_site = {emp_id: e for emp_id, e in last.items() if e.clock_type == "in"}
+    from backend.services import shifts
+    for emp_id, e in last.items():   # 1.1: a break that never ended is a 「漏打下班卡」
+        if shifts.is_break(e) and shifts.state(db, emp_id, now.replace(tzinfo=timezone.utc))["state"] == "missing_clock_out":
+            add(f"missing_clock_out:{e.id}", "missing_clock_out", "bad", e.warehouse_code, "漏打下班卡（休息后没回来）",
+                f"{e.work_date} {e.clock_time[:5]} 开始休息后没有再打上班卡，也没有下班卡", employee_id=emp_id)
     if on_site:
         people = {p.id: p for p in db.scalars(select(Employee).where(Employee.id.in_(list(on_site)))).all()}
         wms_sites = {w.code for w in db.scalars(select(Warehouse).where(Warehouse.wms_mode.is_not(None),
@@ -106,7 +111,8 @@ def findings(db: Session, now: datetime) -> list[dict]:
         sessions = db.scalars(select(WorkSession).where(WorkSession.employee_id.in_(list(on_site)),
                                                         WorkSession.started_at >= now - timedelta(hours=20))).all()
         for emp_id, e in on_site.items():
-            since = _clock_utc(e)
+            start = shifts.shift_start(db, e)   # 1.1: the shift's own start (a break or 换包 does not restart it)
+            since = shifts.started_at(db, e) or _clock_utc(start)
             name = people[emp_id].name if emp_id in people else f"#{emp_id}"
             mine = [s for s in sessions if s.employee_id == emp_id and s.started_at >= since - timedelta(minutes=1)]
             hours = (now - since).total_seconds() / 3600

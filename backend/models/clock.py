@@ -29,6 +29,8 @@ class ClockEvent(Base):
     # gps = geofence; qr = fixed site QR (qr_gps with a position inside the fence); leader = recorded by the team leader
     clock_method: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     recorded_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # set when someone else recorded it
+    # 1.1: 'break' on a clock-out that starts a break — the shift and the work timing go on (services/shifts.py)
+    reason: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     # 0.6 / K3 待归属: recorded at an enabled warehouse that is not on the person's sites that day (services/sites.sites_on).
     # Never refused; HR assigns the shift to a placement (site_resolution 'assigned') or rejects it with a reason
     # ('rejected'). NULL resolution on an unassigned row = still in the queue. A clock-out takes its clock-in's state.

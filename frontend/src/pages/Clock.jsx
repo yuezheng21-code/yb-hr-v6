@@ -187,6 +187,7 @@ export default function Clock({ token, user }) {
       const result = await api('/api/v1/clock', {
         method: 'POST',
         body: { clock_type: clockType, latitude, longitude, accuracy_m: accuracy, warehouse_code: scannedWarehouse,
+          ...(opts.reason ? { reason: opts.reason } : {}),   // 1.1: 'break' = start a break, the shift goes on
           ...(packageId ? { work_package_id: packageId } : { ask_package: true }) },
         token,
       });
@@ -196,6 +197,8 @@ export default function Clock({ token, user }) {
       await loadOwn();
       showToast(result?.missing_clock_out
         ? `已记今天上班。${result.missing_clock_out.work_date} ${result.missing_clock_out.clock_time} 那一班没有下班打卡，已通知现场负责人和你核对更正`
+        : result?.duplicate ? result.message   // 1.6: a double tap records nothing new
+        : opts.reason === 'break' ? '已开始休息：回来时点「上班」，还是同一个班'
         : (clockType === 'in' ? '上班打卡成功' : '下班打卡成功') + (result?.site_note ? `（${result.site_note}）` : ''));   // 0.6 待归属
     } catch (error) {
       showToast(error.message, 'err');
@@ -258,6 +261,11 @@ export default function Clock({ token, user }) {
               ))}
               <button type="button" className="mz-btn mz-btn-primary" disabled={!justIn.selected || punching} onClick={pickPackage}>确认工作包</button>
             </div>
+          )}
+          {!openChoice && isIn && (
+            <button type="button" className="mz-btn" disabled={punching} onClick={() => punch('out', { reason: 'break' })}
+              title="休息不结束这个班：回来时点「上班」，工时按一个班算、休息时间单独记"
+              style={{ marginBottom: 10 }}>开始休息</button>
           )}
           {!openChoice && <button
             type="button"

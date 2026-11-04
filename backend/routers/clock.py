@@ -185,6 +185,7 @@ def _event_dict(event: ClockEvent, *, employee: Optional[Employee] = None) -> di
         "site_resolution": event.site_resolution,
         "work_package_id": event.work_package_id,   # F-P6: the phone marks the package of the open clock-in (换包)
         "clock_method": event.clock_method,
+        "reason": getattr(event, "reason", None),   # 1.1: 'break' on a break clock-out
     }
     if event.unassigned_site and event.site_resolution is None:
         item["site_note"] = UNASSIGNED_NOTES.get(_reason_key(event.site_resolution_note), UNASSIGNED_NOTE)
@@ -374,15 +375,12 @@ def _shift_start(db: Session, event: Optional[ClockEvent]) -> Optional[ClockEven
     other clock-in of the same person and work date before it, else the event itself. R3-P2: a 换包 after midnight keeps
     the shift's work date, so its own clock time lies on the next calendar day; R3-P3: a 换包 does not restart the
     10 h / 16 h of an open shift (0.13)."""
-    if event is None or event.clock_type != "in" or event.clock_method != "switch":
+    if event is None or event.clock_type != "in":
         return event
-    from sqlalchemy import or_ as _or
-    first = db.scalar(select(ClockEvent).where(
-        ClockEvent.employee_id == event.employee_id, ClockEvent.work_date == event.work_date,
-        ClockEvent.clock_type == "in", ClockEvent.id < event.id,
-        _or(ClockEvent.clock_method.is_(None), ClockEvent.clock_method != "switch"))
-        .order_by(ClockEvent.id.desc()).limit(1))
-    return first or event
+    # 1.1: the shift object decides — a 换包, the return from a break and a clock-in within 2 h of the clock-out all
+    # continue the shift (services/shifts.py)
+    from backend.services import shifts
+    return shifts.shift_start(db, event)
 
 
 @router.get("/today")
@@ -451,9 +449,11 @@ def gps_punch(db: Session, user: User, body: ClockPunchIn, now: datetime) -> dic
     choices = (_package_choices(db, employee, warehouse.code, now.date(), assignments)
                if body.clock_type == "in" and not unassigned and package_id is None and getattr(body, "ask_package", False)
                else [])
+    if body.reason not in (None, "", "break") or (body.reason == "break" and body.clock_type != "out"):
+        raise HTTPException(400, "reason 只能是 break，并且只用在下班打卡上（开始休息）")
     result = _punch(db, employee, body.clock_type, warehouse, assignments, now, latitude=latitude, longitude=longitude,
                     accuracy_m=accuracy_m, distance_m=distance_m, method="gps", new_shift=stale is not None,
-                    unassigned=unassigned, package_id=package_id, alert=not choices)
+                    unassigned=unassigned, package_id=package_id, alert=not choices, break_out=body.reason == "break")
     _offer_pick(db, employee, result, choices)
     if stale is not None:
         _missing_clock_out_task(db, employee, stale, now, "手机定位打卡")
@@ -520,16 +520,19 @@ def _latest_event(db: Session, employee_id: int) -> Optional[ClockEvent]:
                      .order_by(ClockEvent.id.desc()).limit(1))
 
 
-def _age(event: ClockEvent, now: datetime) -> Optional[timedelta]:
-    if event.created_at is None:
-        return None
-    return now.astimezone(timezone.utc).replace(tzinfo=None) - event.created_at
+def _age(db: Session, event: ClockEvent, now: datetime) -> Optional[timedelta]:
+    """Time since the punch itself (its work date and clock time, in UTC via the shift's timeline) — not since the row was
+    written: an imported, corrected or back-filled punch is written later than it happened."""
+    from backend.services import shifts
+    chunk = shifts.shift_events(db, event)
+    at = next((t for e, t in zip(chunk, shifts.instants(chunk)) if e.id == event.id), None)
+    return None if at is None else now.astimezone(timezone.utc).replace(tzinfo=None) - at
 
 
 def _repeat_of(db: Session, employee: Employee, clock_type: str, now: datetime, auto: bool) -> Optional[ClockEvent]:
     """R1 / R2: the person's last punch when this one repeats it, else None."""
     last = _latest_event(db, employee.id)
-    age = _age(last, now) if last is not None else None
+    age = _age(db, last, now) if last is not None else None
     if age is None or age < timedelta(0):
         return None
     if auto:
@@ -549,7 +552,7 @@ def _early_out_question(db: Session, employee: Employee, now: datetime) -> Optio
     last = _latest_event(db, employee.id)
     if last is not None and last.clock_type != "in":
         last = None
-    age = _age(last, now) if last is not None else None   # the shift's own clock-in (a 换包 is never its start)
+    age = _age(db, last, now) if last is not None else None   # the shift's own clock-in (a 换包 is never its start)
     if age is None or not timedelta(minutes=REPEAT_AUTO_MINUTES) <= age < timedelta(minutes=EARLY_OUT_CONFIRM_MINUTES):
         return None
     return {"needs_choice": True, "code": "early_out", "employee_id": employee.id, "name": employee.name,
@@ -561,7 +564,8 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
            latitude: Optional[float], longitude: Optional[float], accuracy_m: Optional[float], distance_m: Optional[float],
            method: str, recorded_by: Optional[str] = None, new_shift: bool = False, unassigned: bool = False,
            reason: Optional[str] = None, package_id: Optional[int] = None, alert: bool = True,
-           work_date: Optional[date] = None, switch_to: Optional[str] = None, auto: bool = False) -> dict:
+           work_date: Optional[date] = None, switch_to: Optional[str] = None, auto: bool = False,
+           break_out: bool = False) -> dict:
     """Shared by GPS, QR and team-leader clocking: sequence checks, night shifts, assignment link; clocking out ends open work.
     new_shift: the person chose 「今天上班」 over an open clock-in of yesterday (0.13) — it is not taken for the night shift.
     unassigned (0.6 / K3, a clock-in): recorded at a site not on the person's sites that day → 待归属 + red alert; reason
@@ -574,7 +578,8 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
     clock-out of a shift still waiting sends it. work_date (R3-P2, a 换包 clock-in): the work date of the shift it
     continues. switch_to (R3-P4): the package a 换包 goes to, kept in the 待归属 note of that segment.
     auto (1.6): the type was decided by the system (tablet badge, site QR) — R2 instead of R1. A repeat returns the
-    existing punch with duplicate=True and records nothing."""
+    existing punch with duplicate=True and records nothing.
+    break_out (1.1, a clock-out): starts a break — the shift and its open work go on; the next clock-in continues it."""
     if switch_to is None and work_date is None:   # a 换包 closes and reopens on purpose
         repeat = _repeat_of(db, employee, clock_type, now, auto)
         if repeat is not None:
@@ -590,6 +595,10 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
     shift_date = last_event.work_date if (clock_type == "out" and last_event and last_event.clock_type == "in") else now.date()
     if clock_type == "in" and work_date is not None:
         shift_date = work_date
+    elif clock_type == "in" and not new_shift:
+        # 1.1: back from a break, or in again within 2 h of the clock-out → the same shift and its work date
+        from backend.services import shifts
+        shift_date = shifts.continue_date(db, employee.id, now) or shift_date
     expected_type = "out" if last_event and last_event.clock_type == "in" else "in"
     if clock_type != expected_type:
         expected_label = "下班" if expected_type == "out" else "上班"
@@ -622,6 +631,8 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
         recorded_by=recorded_by,
         created_at=now.astimezone(timezone.utc).replace(tzinfo=None),
     )
+    if clock_type == "out" and break_out:
+        event.reason = "break"
     if clock_type == "in":
         event.unassigned_site = bool(unassigned)
         if unassigned:
@@ -633,7 +644,7 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
         event.site_resolution, event.site_resolution_note = last_event.site_resolution, last_event.site_resolution_note
         event.site_resolved_by, event.site_resolved_at = last_event.site_resolved_by, last_event.site_resolved_at
     db.add(event)
-    if clock_type == "out":
+    if clock_type == "out" and not break_out:   # 1.1: a break does not end the work timing
         from backend.services.work_jobs import end_open_sessions
         end_open_sessions(db, employee.id, "clock_out")
     if clock_type == "in":
