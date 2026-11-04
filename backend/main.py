@@ -71,6 +71,10 @@ def _init_db_background():
                 else:
                     raise  # re-raise on final attempt so outer except catches it
 
+        # ── Clean start: PURGE_TEST_DATA=report | confirm-<date> (before the seed, which then stays demo-free) ──
+        from backend.services.clean_start import run_on_boot as _purge_test_data
+        _purge_test_data(database.engine)
+
         # ── Seed data (with retry) ───────────────────────────────────────────
         with _db_lock:
             _db_status = "seeding_data"

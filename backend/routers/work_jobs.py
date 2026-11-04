@@ -1142,8 +1142,10 @@ PULSE_SLOTS = 18  # 3 hours of 10-minute slots
 
 @router.get("/live")
 def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Per warehouse: people on site / working / idle and every active job with progress against its time limit.
-    No names: the board can hang on a screen in the warehouse."""
+    """Per warehouse: people on site / working / arrived without a job yet, and every active job with progress against
+    its time limit. No names: the board can hang on a screen in the warehouse. 'idle' is a live count for dispatching
+    (到岗未派活), not an activity metric; it is None at warehouses that run a WMS, where the work is not recorded in HR
+    (1.9)."""
     if user.role not in BOARD_ROLES:
         raise HTTPException(403, "无权查看实时作业看板")
     visible = site_warehouse_codes(db, user)
@@ -1174,7 +1176,9 @@ def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_cu
                                             (WorkJob.status.in_(["open", "in_progress", "paused"])) |
                                             (WorkJob.finished_at >= now - timedelta(hours=12)))
                       .order_by(WorkJob.created_at)).all()
-    names = {w.code: w.name for w in db.scalars(select(Warehouse).where(Warehouse.code.in_(codes or ["-"]))).all()}
+    site_rows = db.scalars(select(Warehouse).where(Warehouse.code.in_(codes or ["-"]))).all()
+    names = {w.code: w.name for w in site_rows}
+    wms_sites = {w.code for w in site_rows if (w.wms_mode or "none") != "none"}
     # 心电图: people working in each 10-minute slot of the last 3 hours (a flat line = work stopped)
     slots = [now - timedelta(minutes=10 * (PULSE_SLOTS - i)) for i in range(PULSE_SLOTS)]
     pulse: dict[str, list[set]] = {c: [set() for _ in slots] for c in codes}
@@ -1194,7 +1198,7 @@ def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_cu
         active = [v for v in views if v["status"] in ("open", "in_progress", "paused")]
         out.append({"warehouse_code": code, "name": names.get(code, code),
                     "on_site": len(on_site.get(code, set())), "working": len(working.get(code, set())),
-                    "idle": len(on_site.get(code, set()) - working.get(code, set())),
+                    "idle": None if code in wms_sites else len(on_site.get(code, set()) - working.get(code, set())),
                     "jobs_active": len(active), "jobs_done": sum(1 for v in views if v["status"] == "done"),
                     "risk": {k: sum(1 for v in active if v["risk"] == k) for k in ("overdue", "risk", "stalled")},
                     "pulse": [len(x) for x in pulse.get(code, [])],
@@ -1205,8 +1209,9 @@ def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_cu
 # ── problem monitor ─────────────────────────────────────────────────────────
 
 def _issue_dict(row: LiveIssue, screen: bool) -> dict:
-    from backend.services.live_issues import CATEGORY_LABELS
+    from backend.services.live_issues import CATEGORY_LABELS, tier_of
     return {"id": row.id, "category": row.category, "category_label": CATEGORY_LABELS.get(row.category, row.category),
+            "tier": tier_of(row.category),
             "severity": row.severity, "warehouse_code": row.warehouse_code, "title": row.title, "detail": row.detail,
             "person": None if screen else row.person, "job_id": row.job_id, "status": row.status, "owner": row.owner,
             "note": row.note, "escalation": row.escalation,
@@ -1246,6 +1251,16 @@ def list_issues(status: str = Query("open"), screen: bool = False, user: User = 
     rank = {"bad": 0, "warn": 1}
     rows.sort(key=lambda r: (r.status != "open", rank.get(r.severity, 2), r.first_seen))
     return [_issue_dict(r, screen) for r in rows]
+
+
+@router.get("/issues/weekly")
+def weekly_issues(weeks: int = Query(8, ge=1, le=26), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """1.9 weekly tier: problem counts per week × warehouse × category. Trends only, no names."""
+    from backend.services.live_issues import weekly_report
+    if user.role not in BOARD_ROLES:
+        raise HTTPException(403, "无权查看问题监控")
+    visible = site_warehouse_codes(db, user)
+    return weekly_report(db, weeks, None if visible is None else set(visible))
 
 
 class IssueActionIn(BaseModel):

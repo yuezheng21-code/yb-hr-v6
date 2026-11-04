@@ -438,8 +438,12 @@ def seed_operation_types(db: Session) -> int:
 
 
 def run_seed(db: Session) -> None:
+    from backend.services.clean_start import demo_seed_enabled
+    demo = demo_seed_enabled(db)   # off for good once the test data was purged (clean start): admin + reference data only
     # ── Users ────────────────────────────────────────────────────────────────
     for u in USERS:
+        if not demo and u["username"] != "admin":
+            continue
         initial_password = _seed_password(u["username"])
         existing = db.scalar(select(User).where(User.username == u["username"]))
         if existing is None:
@@ -507,6 +511,70 @@ def run_seed(db: Session) -> None:
                 if u.get("bound_zone"):
                     existing.bound_zone = u["bound_zone"]
 
+    if demo:
+        _seed_demo_records(db)
+    from backend.routers.employees import _create_employee_account
+    for emp in db.scalars(select(Employee).where(Employee.user_id.is_(None))).all():
+        _create_employee_account(db, emp)
+
+    # ── Operation types ─────────────────────────────────────────────────────
+    seed_operation_types(db)
+
+    # ── Starter skill catalogue (only while the catalogue is still empty; HR edits are never overwritten) ──
+    from backend.models.qualification import Skill
+    from backend.services.qualification import seed_catalogue
+    if db.scalar(select(Skill.id).limit(1)) is None:
+        seed_catalogue(db, "系统")
+    from backend.seed.reverse_sops import seed_reverse_sop_templates
+    seed_reverse_sop_templates(db)   # 逆向处理 SOP 模板（R01–R14 + 锂电池）：只建一次、不发布，质量负责人审核后发布
+    from backend.services.qualification import seed_default_requirements
+    seed_default_requirements(db, "系统")   # 分级 / 功能测试 / 锂电池的默认技能要求：每个代码只建一次，HR 改了删了都不再补
+
+    # ── HR defaults (create once; HR-owned edits are never overwritten) ──
+    for grade in POSITION_GRADE_SEED:
+        if db.scalar(select(PositionGrade.id).where(PositionGrade.code == grade["code"])) is None:
+            db.add(PositionGrade(**grade, is_active=True, created_by="system"))
+    official_minimum_wage_url = "https://www.gesetze-im-internet.de/milov5/BJNR10C0A0025.html"
+    for rule in MINIMUM_WAGE_SEED:
+        if db.scalar(select(MinimumWageRule.id).where(
+            MinimumWageRule.scope == rule["scope"],
+            MinimumWageRule.effective_from == rule["effective_from"],
+        )) is None:
+            own = ("source_url", "verified_on", "notes")   # a seed row may bring its own (the AÜG floor rows do)
+            db.add(MinimumWageRule(
+                **{k: v for k, v in rule.items() if k not in own},
+                source_url=rule.get("source_url", official_minimum_wage_url),
+                verified_on=rule.get("verified_on", date(2026, 10, 21)),
+                notes=rule.get("notes", "一般法定最低工资。AÜG / 行业 Tarif 等更高规则须按实际适用范围另行登记。"),
+                created_by="system",
+            ))
+
+    # ── Group companies (created once; 行政 completes registry data in 集团 › 公司) ──
+    from backend.services.group import seed as seed_entities
+    seed_entities(db)
+
+    # ── Compliance obligations (only created once; 行政 edits are never overwritten) ──
+    from backend.services.compliance_hub import seed as seed_compliance
+    from backend.services.access import business_date as _bd
+    seed_compliance(db, _bd())
+
+    # ── Document templates (only created once; HR edits are never overwritten) ──
+    from backend.seed.group_templates import TEMPLATES as GROUP_TEMPLATES
+    from backend.seed.ops_templates import TEMPLATES as OPS_TEMPLATES
+    from backend.seed.customer_templates import TEMPLATES as CUSTOMER_TEMPLATES
+    for t in [*TEMPLATES, *GROUP_TEMPLATES, *OPS_TEMPLATES, *CUSTOMER_TEMPLATES]:
+        if db.scalar(select(DocTemplate).where(DocTemplate.code == t["code"])) is None:
+            db.add(DocTemplate(**t, updated_by="system"))
+
+    # ── UI strings for the run-time translator + hand-made core translations (only added, never overwritten) ──
+    from backend.routers.i18n import seed as seed_ui_translations
+    seed_ui_translations(db)
+
+    if demo:
+        seed_qa_activity(db)
+
+def _seed_demo_records(db: Session) -> None:
+    """Demo / QA suppliers, warehouses and employees with their links (not after a test data purge)."""
     # ── Suppliers ────────────────────────────────────────────────────────────
     for s in SUPPLIERS:
         existing = db.scalar(select(Supplier).where(Supplier.code == s["code"]))
@@ -580,64 +648,7 @@ def run_seed(db: Session) -> None:
                     linked_account.account_category = "unassigned"
                 emp.user_id = account.id
                 account.account_category = "employee"
-    from backend.routers.employees import _create_employee_account
-    for emp in db.scalars(select(Employee).where(Employee.user_id.is_(None))).all():
-        _create_employee_account(db, emp)
 
-    # ── Operation types ─────────────────────────────────────────────────────
-    seed_operation_types(db)
-
-    # ── Starter skill catalogue (only while the catalogue is still empty; HR edits are never overwritten) ──
-    from backend.models.qualification import Skill
-    from backend.services.qualification import seed_catalogue
-    if db.scalar(select(Skill.id).limit(1)) is None:
-        seed_catalogue(db, "系统")
-    from backend.seed.reverse_sops import seed_reverse_sop_templates
-    seed_reverse_sop_templates(db)   # 逆向处理 SOP 模板（R01–R14 + 锂电池）：只建一次、不发布，质量负责人审核后发布
-    from backend.services.qualification import seed_default_requirements
-    seed_default_requirements(db, "系统")   # 分级 / 功能测试 / 锂电池的默认技能要求：每个代码只建一次，HR 改了删了都不再补
-
-    # ── HR defaults (create once; HR-owned edits are never overwritten) ──
-    for grade in POSITION_GRADE_SEED:
-        if db.scalar(select(PositionGrade.id).where(PositionGrade.code == grade["code"])) is None:
-            db.add(PositionGrade(**grade, is_active=True, created_by="system"))
-    official_minimum_wage_url = "https://www.gesetze-im-internet.de/milov5/BJNR10C0A0025.html"
-    for rule in MINIMUM_WAGE_SEED:
-        if db.scalar(select(MinimumWageRule.id).where(
-            MinimumWageRule.scope == rule["scope"],
-            MinimumWageRule.effective_from == rule["effective_from"],
-        )) is None:
-            own = ("source_url", "verified_on", "notes")   # a seed row may bring its own (the AÜG floor rows do)
-            db.add(MinimumWageRule(
-                **{k: v for k, v in rule.items() if k not in own},
-                source_url=rule.get("source_url", official_minimum_wage_url),
-                verified_on=rule.get("verified_on", date(2026, 10, 21)),
-                notes=rule.get("notes", "一般法定最低工资。AÜG / 行业 Tarif 等更高规则须按实际适用范围另行登记。"),
-                created_by="system",
-            ))
-
-    # ── Group companies (created once; 行政 completes registry data in 集团 › 公司) ──
-    from backend.services.group import seed as seed_entities
-    seed_entities(db)
-
-    # ── Compliance obligations (only created once; 行政 edits are never overwritten) ──
-    from backend.services.compliance_hub import seed as seed_compliance
-    from backend.services.access import business_date as _bd
-    seed_compliance(db, _bd())
-
-    # ── Document templates (only created once; HR edits are never overwritten) ──
-    from backend.seed.group_templates import TEMPLATES as GROUP_TEMPLATES
-    from backend.seed.ops_templates import TEMPLATES as OPS_TEMPLATES
-    from backend.seed.customer_templates import TEMPLATES as CUSTOMER_TEMPLATES
-    for t in [*TEMPLATES, *GROUP_TEMPLATES, *OPS_TEMPLATES, *CUSTOMER_TEMPLATES]:
-        if db.scalar(select(DocTemplate).where(DocTemplate.code == t["code"])) is None:
-            db.add(DocTemplate(**t, updated_by="system"))
-
-    # ── UI strings for the run-time translator + hand-made core translations (only added, never overwritten) ──
-    from backend.routers.i18n import seed as seed_ui_translations
-    seed_ui_translations(db)
-
-    seed_qa_activity(db)
 
 def seed_qa_activity(db: Session) -> None:
     """Idempotently add TEST-only customers, workers, sites, and activity."""

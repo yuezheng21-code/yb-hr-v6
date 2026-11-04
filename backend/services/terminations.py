@@ -45,14 +45,17 @@ def open_last_shift(db, emp, now: datetime):
     clock-in on or before the last day without a clock-out, and its start + SHIFT_CLOSE_MAX_HOURS is still ahead."""
     from backend.models.clock import ClockEvent
 
+    from backend.services import shifts
+
     last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == emp.id)
                      .order_by(ClockEvent.work_date.desc(), ClockEvent.id.desc()).limit(1))
-    if last is None or last.clock_type != "in" or (emp.leave_date and last.work_date > emp.leave_date):
+    # 1.1: a shift on a break is still open (the revocation waits for its clock-out too)
+    if last is None or not (last.clock_type == "in" or shifts.is_break(last)) or (emp.leave_date and last.work_date > emp.leave_date):
         return None
-    try:
-        started = datetime.combine(last.work_date, datetime.strptime(str(last.clock_time)[:8], "%H:%M:%S").time(), tzinfo=BERLIN)
-    except ValueError:
+    start = shifts.started_at(db, last)   # the shift's own start, in UTC
+    if start is None:
         return None
+    started = start.replace(tzinfo=timezone.utc).astimezone(BERLIN)
     latest = started + timedelta(hours=SHIFT_CLOSE_MAX_HOURS)
     return (last, latest) if now.astimezone(BERLIN) < latest else None
 

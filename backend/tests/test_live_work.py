@@ -115,6 +115,7 @@ class LiveWorkTests(unittest.TestCase):
         self.scan(self.u2, latitude=51.4501, longitude=7.0101, accuracy_m=20)
         methods = {e.employee_id: e.clock_method for e in self.db.scalars(select(ClockEvent)).all()}
         self.assertEqual(methods, {self.e1.id: "qr", self.e2.id: "qr_gps"})
+        self.clock.tick(minutes=11)  # 1.6 R2: a scan within 10 minutes of the last punch is not recorded again
         self.assertEqual(self.scan(self.u1)["clock_type"], "out")
         self.e2.primary_warehouse = "W2"
         self.db.commit()
@@ -122,6 +123,7 @@ class LiveWorkTests(unittest.TestCase):
         # new clock-in at W1, no longer his site, is recorded as 待归属 (before: 403 for both)
         r = self.scan(self.u2)
         self.assertEqual((r["clock_type"], r["unassigned_site"]), ("out", False))
+        self.clock.tick(minutes=11)  # 1.6 R2
         r = self.scan(self.u2)
         self.assertEqual((r["clock_type"], r["unassigned_site"]), ("in", True))
         clock.deactivate_qr_code(1, self.mgr, self.db)
@@ -154,6 +156,7 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual(w1["jobs"][0]["done_qty"], 400)
         self.assertEqual((len(w1["pulse"]), w1["pulse"][-1], max(w1["pulse"])), (wj.PULSE_SLOTS, 2, 2))  # both worked in the last 10 minutes
         # clocking out ends the open session
+        self.clock.tick(minutes=11)  # 1.6 R2: a scan within 10 minutes of the last punch is not recorded again
         self.scan(self.u1)
         self.assertIsNone(self.db.scalar(select(WorkSession).where(WorkSession.employee_id == self.e1.id, WorkSession.ended_at.is_(None))))
         wj.start(job["id"], self.u2, self.db)
@@ -453,8 +456,10 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual(self.db.get(WorkJob, job["id"]).work_package_id, pb.id)
 
     def _problem_monitor_scenario(self) -> dict:
-        """A job 3 hours into its 120-minute limit, Ben idle for 40 minutes: findings, escalation,
-        acknowledgement, self-closing, then the job is finished. Returns today's statistics; what they
+        """A job 3 hours into its 120-minute limit, Ben on site for 40 minutes without a job: findings, escalation,
+        acknowledgement, then the job is finished. Since 1.9 being on site without a job is no finding (no person-level
+        activity monitoring), and a non-blocking problem such as an overdue job goes to the 收班清单: it is escalated to
+        the site leads after two days, not after 15 minutes. Returns today's statistics; what they
         say about the job hours depends on the time of day, so the caller asserts that part."""
         from backend.models.message import SystemMessage
         from backend.models.work_job import LiveIssue
@@ -474,12 +479,17 @@ class LiveWorkTests(unittest.TestCase):
         live_issues.scan(self.db, force=True)
         issues = {i["category"]: i for i in wj.list_issues("open", False, self.mgr, self.db)}
         self.assertEqual(issues["job_overdue"]["severity"], "bad")
-        self.assertEqual(issues["idle"]["person"], "Ben")
-        self.assertIsNone(next(i for i in wj.list_issues("open", True, self.mgr, self.db) if i["category"] == "idle")["person"])
-        # nobody reacts for 20 minutes → the site manager role is messaged
+        self.assertNotIn("idle", issues)  # 1.9: no person-level activity finding
+        self.assertEqual(issues["job_overdue"]["tier"], "shift_end")
+        # nobody reacts for 20 minutes → still nothing pushed (shift-end tier); two days later → the site manager
         self.db.add(User(username="sitemgr", password_hash="x", display_name="Site", role="warehouse_manager", bound_warehouse="W1"))
         for r in self.db.scalars(select(LiveIssue)).all():
             r.first_seen = self.clock.utc - timedelta(minutes=20)
+        self.db.commit()
+        live_issues.scan(self.db, force=True)
+        self.assertIsNone(self.db.scalar(select(SystemMessage).where(SystemMessage.recipient == "sitemgr")))
+        for r in self.db.scalars(select(LiveIssue)).all():
+            r.first_seen = self.clock.utc - timedelta(days=2, minutes=1)
         self.db.commit()
         live_issues.scan(self.db, force=True)
         self.assertTrue(self.db.scalar(select(SystemMessage).where(SystemMessage.recipient == "sitemgr")))
@@ -487,10 +497,7 @@ class LiveWorkTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             wj.act_on_issue(overdue["id"], wj.IssueActionIn(action="resolve"), self.mgr, self.db)  # needs a note
         self.assertEqual(wj.act_on_issue(overdue["id"], wj.IssueActionIn(action="assign", owner="组长 Tom"), self.mgr, self.db)["status"], "acked")
-        # Ben starts working: the idle finding closes itself
         wj.start(job["id"], self.u2, self.db)
-        live_issues.scan(self.db, force=True)
-        self.assertNotIn("idle", {i["category"] for i in wj.list_issues("open", False, self.mgr, self.db)})
         wj.finish(job["id"], wj.FinishIn(qty=1000, finish_job=True), self.u2, self.db)
         stats = wj.work_stats(None, None, None, self.mgr, self.db)
         self.assertEqual((stats["total"]["jobs_done"], stats["total"]["on_time_rate"], stats["total"]["qty"]), (1, 0.0, 1000.0))
@@ -498,6 +505,92 @@ class LiveWorkTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             wj.work_stats(None, None, None, self.u1, self.db)
         return stats
+
+    # ── 1.9 alert tiers; no person-level activity monitoring ────────────────────────────────────────────────────
+
+    def _clocked_in(self, emp, hours_ago: float, warehouse="W1"):
+        since = self.clock.local - timedelta(hours=hours_ago)
+        self.db.add(ClockEvent(employee_id=emp.id, emp_name=emp.name, warehouse_code=warehouse,
+                               clock_type="in", work_date=since.date(), clock_time=since.strftime("%H:%M:%S"), clock_method="tablet"))
+        self.db.commit()
+
+    def test_p1_9_no_idle_finding_and_old_idle_rows_are_deleted(self):
+        from backend.models.work_job import LiveIssue
+        self.clock.set("14:00")
+        wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=self.op.id, planned_qty=10, employee_ids=[self.e1.id]), self.mgr, self.db)
+        self._clocked_in(self.e2, 1)  # on site an hour, no job
+        self.db.add(LiveIssue(key="idle:1:0900", category="idle", severity="warn", warehouse_code="W1", title="在岗未作业",
+                              detail="已 40 分钟没有开工任何任务", person="Ben", employee_id=self.e2.id, status="auto_closed",
+                              first_seen=self.clock.utc - timedelta(days=3), last_seen=self.clock.utc - timedelta(days=3)))
+        self.db.commit()
+        live_issues.scan(self.db, force=True)
+        self.assertEqual(self.db.scalar(select(func.count(LiveIssue.id)).where(LiveIssue.category == "idle")), 0)
+        cats = {r.category for r in self.db.scalars(select(LiveIssue)).all()}
+        self.assertNotIn("idle", cats)
+        self.assertNotIn("idle", live_issues.CATEGORY_LABELS)
+
+    def test_p1_9_the_ten_hour_limit_is_realtime_and_escalates_within_the_shift(self):
+        from backend.models.message import SystemMessage
+        from backend.models.work_job import LiveIssue
+        self.clock.set("18:00")
+        self._clocked_in(self.e1, 10.2)
+        self.db.add(User(username="sitemgr", password_hash="x", display_name="Site", role="warehouse_manager", bound_warehouse="W1"))
+        self.db.commit()
+        live_issues.scan(self.db, force=True)
+        row = self.db.scalar(select(LiveIssue).where(LiveIssue.category == "long_shift_limit"))
+        self.assertEqual((row.severity, live_issues.tier_of(row.category)), ("bad", "realtime"))
+        row.first_seen = self.clock.utc - timedelta(minutes=16)
+        self.db.commit()
+        live_issues.scan(self.db, force=True)
+        self.assertTrue(self.db.scalar(select(SystemMessage).where(SystemMessage.recipient == "sitemgr")))
+
+    def test_p1_9_near_the_limit_and_no_break_are_shift_end_and_not_pushed_within_the_shift(self):
+        from backend.models.message import SystemMessage
+        from backend.models.work_job import LiveIssue
+        self.clock.set("18:00")
+        self._clocked_in(self.e1, 9.7)
+        self.db.add(User(username="sitemgr", password_hash="x", display_name="Site", role="warehouse_manager", bound_warehouse="W1"))
+        self.db.commit()
+        live_issues.scan(self.db, force=True)
+        rows = {r.category: r for r in self.db.scalars(select(LiveIssue)).all()}
+        self.assertIn("long_shift", rows)
+        self.assertIn("no_break", rows)
+        for r in rows.values():
+            self.assertEqual(live_issues.tier_of(r.category), "shift_end")
+            r.first_seen = self.clock.utc - timedelta(hours=5)
+        self.db.commit()
+        live_issues.scan(self.db, force=True)
+        self.assertIsNone(self.db.scalar(select(SystemMessage).where(SystemMessage.recipient == "sitemgr")))
+
+    def test_p1_9_no_break_and_arrived_without_job_are_off_at_a_wms_warehouse(self):
+        from backend.models.work_job import LiveIssue
+        self.clock.set("18:00")
+        w1 = self.db.scalar(select(Warehouse).where(Warehouse.code == "W1"))
+        w1.wms_mode = "hub"
+        self.db.commit()
+        self._clocked_in(self.e1, 7)
+        live_issues.scan(self.db, force=True)
+        self.assertNotIn("no_break", {r.category for r in self.db.scalars(select(LiveIssue)).all()})
+        board = {w["warehouse_code"]: w for w in wj.live_board(None, self.mgr, self.db)["warehouses"]}
+        self.assertIsNone(board["W1"]["idle"])  # people work in the WMS: HR does not count them as unassigned
+        self.assertEqual(board["W1"]["on_site"], 1)
+
+    def test_p1_9_weekly_report_has_counts_and_no_names(self):
+        from backend.models.work_job import LiveIssue
+        self.clock.set("18:00")
+        self._clocked_in(self.e1, 10.2)
+        live_issues.scan(self.db, force=True)
+        self.db.scalar(select(LiveIssue)).first_seen = self.clock.utc - timedelta(days=2)
+        self.db.commit()
+        rows = wj.weekly_issues(8, self.mgr, self.db)
+        self.assertTrue(rows)
+        row = next(r for r in rows if r["category"] == "long_shift_limit")
+        self.assertEqual((row["count"], row["open_over_a_day"], row["tier"], row["warehouse_code"]), (1, 1, "realtime", "W1"))
+        text = repr(rows)
+        self.assertNotIn("Ann", text)
+        self.assertNotIn("employee_id", text)
+        with self.assertRaises(HTTPException):
+            wj.weekly_issues(8, self.u1, self.db)
 
     def test_problem_monitor_rules_escalation_and_stats(self):
         self.clock.set("14:00")
@@ -549,6 +642,7 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual(([d["name"] for d in res["done"]], [f["name"] for f in res["failed"]]), (["Ann"], ["Ben"]))
         self.assertEqual(res["job"]["crew_working"], 1)
         # the roll call refuses a second clock-in and times outside the 3-hour window
+        self.clock.tick(minutes=3)  # 1.6 R1: within 2 minutes the same clock-in is the same punch, not a refusal
         self.assertEqual(len(clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e1.id], clock_type="in"), leader, self.db)["failed"]), 1)
         # (the window is day-bound: these two checks only apply when the frozen time of day leaves room for them)
         too_early = (self.clock.local - timedelta(hours=4)).strftime("%H:%M")
@@ -763,6 +857,7 @@ class LiveWorkTests(unittest.TestCase):
         self.db.get(WorkJob, job["id"]).self_pick = True
         self.db.get(WorkJob, theirs["id"]).self_pick = True
         self.db.commit()
+        self.clock.tick(minutes=11)  # 1.6 R2: a scan within 10 minutes of the last punch is not recorded again
         self.scan(self.u2)
         self.assertEqual([j["id"] for j in wj.my_jobs(self.u2, self.db)["jobs"]], [theirs["id"]])
         with self.assertRaises(HTTPException):

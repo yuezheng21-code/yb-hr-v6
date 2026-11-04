@@ -56,7 +56,8 @@ export default function Clock({ token, user }) {
   const [pkg, setPkg] = useState(null);
   const [switchTo, setSwitchTo] = useState(null);
   // R3-P1: a 上班 without a package is recorded at once (待归属); for 2 minutes the package can still be tapped
-  const [justIn, setJustIn] = useState(null);   // { event_id, package_choices, last_package_id, message, until, selected }
+  const [justIn, setJustIn] = useState(null);
+  const [breakQ, setBreakQ] = useState(null);   // 1.7: { event_id, planned_break_minutes, question, other } after a long shift's clock-out   // { event_id, package_choices, last_package_id, message, until, selected }
   const canTwoClients = ['hr', 'admin', 'operations_director'].includes(user?.role);
   const [tcDay, setTcDay] = useState(today());
   const [tc, setTc] = useState(null);
@@ -172,6 +173,16 @@ export default function Clock({ token, user }) {
     }
   };
 
+  const declareBreak = async answer => {   // 1.7: the worker's own break record for that clock-out
+    const minutes = answer === 'other' ? Number(breakQ.other) : undefined;
+    if (answer === 'other' && !(minutes >= 0 && minutes <= 240)) { showToast('请填休息分钟数（0–240）', 'err'); return; }
+    try {
+      const r = await api('/api/v1/clock/break-declaration', { method: 'POST', token,
+        body: { event_id: breakQ.event_id, answer, ...(answer === 'other' ? { minutes } : {}) } });
+      setBreakQ(null);
+      showToast(answer === 'no' ? '已申报：没有休息（工时不扣）' : `已申报休息 ${r.declared_break_minutes} 分钟`);
+    } catch (e) { showToast(e.message, 'err'); }
+  };
   const punch = async (clockType, opts = {}) => {
     const packageId = clockType === 'in' && !opts.skipPackage && choices.length > 0 ? pkg : null;
     if (!scannedWarehouse) {
@@ -187,15 +198,19 @@ export default function Clock({ token, user }) {
       const result = await api('/api/v1/clock', {
         method: 'POST',
         body: { clock_type: clockType, latitude, longitude, accuracy_m: accuracy, warehouse_code: scannedWarehouse,
+          ...(opts.reason ? { reason: opts.reason } : {}),   // 1.1: 'break' = start a break, the shift goes on
           ...(packageId ? { work_package_id: packageId } : { ask_package: true }) },
         token,
       });
+      if (result?.needs_break_declaration) setBreakQ({ ...result, other: '' });
       if (result?.needs_package) {
         setJustIn({ ...result, selected: result.last_package_id || null, until: Date.now() + (result.pick_seconds || 120) * 1000 });
       }
       await loadOwn();
       showToast(result?.missing_clock_out
         ? `已记今天上班。${result.missing_clock_out.work_date} ${result.missing_clock_out.clock_time} 那一班没有下班打卡，已通知现场负责人和你核对更正`
+        : result?.duplicate ? result.message   // 1.6: a double tap records nothing new
+        : opts.reason === 'break' ? '已开始休息：回来时点「上班」，还是同一个班'
         : (clockType === 'in' ? '上班打卡成功' : '下班打卡成功') + (result?.site_note ? `（${result.site_note}）` : ''));   // 0.6 待归属
     } catch (error) {
       showToast(error.message, 'err');
@@ -258,6 +273,26 @@ export default function Clock({ token, user }) {
               ))}
               <button type="button" className="mz-btn mz-btn-primary" disabled={!justIn.selected || punching} onClick={pickPackage}>确认工作包</button>
             </div>
+          )}
+          {breakQ && (
+            <div style={{ width:'100%',maxWidth:400,display:'flex',flexDirection:'column',gap:8,marginBottom:14 }} role="dialog" aria-label="休息申报">
+              <div style={{ padding:12,border:'1px solid var(--og)',borderRadius:12,fontSize:13,lineHeight:1.7 }}>
+                下班已经记上了。{breakQ.question || `Pause genommen: ${breakQ.planned_break_minutes} min?`} 这是你自己的记录（48 小时内可以申报）：
+              </div>
+              <button type="button" className="mz-btn mz-btn-primary" onClick={() => declareBreak('yes')}>是，休息了 {breakQ.planned_break_minutes} 分钟</button>
+              <button type="button" className="mz-btn" onClick={() => declareBreak('no')}>没有休息</button>
+              <div style={{ display:'flex',gap:8 }}>
+                <input className="fi" inputMode="numeric" placeholder="其他：分钟数" aria-label="其他休息分钟数" value={breakQ.other}
+                  onChange={e => setBreakQ(q => ({ ...q, other: e.target.value.replace(/\D/g, '') }))} />
+                <button type="button" className="mz-btn" disabled={!breakQ.other} onClick={() => declareBreak('other')}>确认</button>
+              </div>
+              <button type="button" className="mz-link" onClick={() => setBreakQ(null)}>以后再说</button>
+            </div>
+          )}
+          {!openChoice && isIn && (
+            <button type="button" className="mz-btn" disabled={punching} onClick={() => punch('out', { reason: 'break' })}
+              title="休息不结束这个班：回来时点「上班」，工时按一个班算、休息时间单独记"
+              style={{ marginBottom: 10 }}>开始休息</button>
           )}
           {!openChoice && <button
             type="button"

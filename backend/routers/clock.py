@@ -185,6 +185,7 @@ def _event_dict(event: ClockEvent, *, employee: Optional[Employee] = None) -> di
         "site_resolution": event.site_resolution,
         "work_package_id": event.work_package_id,   # F-P6: the phone marks the package of the open clock-in (换包)
         "clock_method": event.clock_method,
+        "reason": getattr(event, "reason", None),   # 1.1: 'break' on a break clock-out
     }
     if event.unassigned_site and event.site_resolution is None:
         item["site_note"] = UNASSIGNED_NOTES.get(_reason_key(event.site_resolution_note), UNASSIGNED_NOTE)
@@ -374,15 +375,12 @@ def _shift_start(db: Session, event: Optional[ClockEvent]) -> Optional[ClockEven
     other clock-in of the same person and work date before it, else the event itself. R3-P2: a 换包 after midnight keeps
     the shift's work date, so its own clock time lies on the next calendar day; R3-P3: a 换包 does not restart the
     10 h / 16 h of an open shift (0.13)."""
-    if event is None or event.clock_type != "in" or event.clock_method != "switch":
+    if event is None or event.clock_type != "in":
         return event
-    from sqlalchemy import or_ as _or
-    first = db.scalar(select(ClockEvent).where(
-        ClockEvent.employee_id == event.employee_id, ClockEvent.work_date == event.work_date,
-        ClockEvent.clock_type == "in", ClockEvent.id < event.id,
-        _or(ClockEvent.clock_method.is_(None), ClockEvent.clock_method != "switch"))
-        .order_by(ClockEvent.id.desc()).limit(1))
-    return first or event
+    # 1.1: the shift object decides — a 换包, the return from a break and a clock-in within 2 h of the clock-out all
+    # continue the shift (services/shifts.py)
+    from backend.services import shifts
+    return shifts.shift_start(db, event)
 
 
 @router.get("/today")
@@ -451,10 +449,16 @@ def gps_punch(db: Session, user: User, body: ClockPunchIn, now: datetime) -> dic
     choices = (_package_choices(db, employee, warehouse.code, now.date(), assignments)
                if body.clock_type == "in" and not unassigned and package_id is None and getattr(body, "ask_package", False)
                else [])
+    if body.reason not in (None, "", "break") or (body.reason == "break" and body.clock_type != "out"):
+        raise HTTPException(400, "reason 只能是 break，并且只用在下班打卡上（开始休息）")
+    _check_break_answer(getattr(body, "break_answer", None), getattr(body, "break_minutes", None))
     result = _punch(db, employee, body.clock_type, warehouse, assignments, now, latitude=latitude, longitude=longitude,
                     accuracy_m=accuracy_m, distance_m=distance_m, method="gps", new_shift=stale is not None,
-                    unassigned=unassigned, package_id=package_id, alert=not choices)
+                    unassigned=unassigned, package_id=package_id, alert=not choices, break_out=body.reason == "break")
     _offer_pick(db, employee, result, choices)
+    if body.clock_type == "out" and body.reason != "break" and not result.get("duplicate"):   # 1.7
+        result.update(_after_clock_out(db, result.get("id"), getattr(body, "break_answer", None),
+                                       getattr(body, "break_minutes", None), "self", now))
     if stale is not None:
         _missing_clock_out_task(db, employee, stale, now, "手机定位打卡")
         db.commit()
@@ -500,11 +504,74 @@ def _open_shift_left_behind(db: Session, employee: Employee, now: datetime) -> O
     return event if hours > OPEN_SHIFT_CHOICE_HOURS else None
 
 
+# 1.6 (A:A7, R1–R3): no double punches. Every entry writes through _punch.
+#   R1 an entry that names the type (phone GPS button, roll call): the same type again within 2 minutes → the existing
+#      punch is returned, nothing new is recorded.
+#   R2 a scan whose type the system decides (tablet badge, site QR): within 10 minutes of the person's last punch →
+#      nothing new, the answer says 「已于 06:00 上班打卡」.
+#   R3 a scanned clock-out within 30 minutes of the clock-in is asked again on the tablet (choice confirm_out).
+REPEAT_SAME_TYPE_SECONDS = 120
+REPEAT_AUTO_MINUTES = 10
+EARLY_OUT_CONFIRM_MINUTES = 30
+CONFIRM_OUT = "confirm_out"
+
+
+def _latest_event(db: Session, employee_id: int) -> Optional[ClockEvent]:
+    """The person's last own punch; a 换包 pair (clock_method 'switch') is a deliberate action, not a punch to repeat."""
+    from sqlalchemy import or_ as _or
+    return db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee_id,
+                                              _or(ClockEvent.clock_method.is_(None), ClockEvent.clock_method != "switch"))
+                     .order_by(ClockEvent.id.desc()).limit(1))
+
+
+def _age(db: Session, event: ClockEvent, now: datetime) -> Optional[timedelta]:
+    """Time since the punch itself (its work date and clock time, in UTC via the shift's timeline) — not since the row was
+    written: an imported, corrected or back-filled punch is written later than it happened."""
+    from backend.services import shifts
+    chunk = shifts.shift_events(db, event)
+    at = next((t for e, t in zip(chunk, shifts.instants(chunk)) if e.id == event.id), None)
+    return None if at is None else now.astimezone(timezone.utc).replace(tzinfo=None) - at
+
+
+def _repeat_of(db: Session, employee: Employee, clock_type: str, now: datetime, auto: bool) -> Optional[ClockEvent]:
+    """R1 / R2: the person's last punch when this one repeats it, else None."""
+    last = _latest_event(db, employee.id)
+    age = _age(db, last, now) if last is not None else None
+    if age is None or age < timedelta(0):
+        return None
+    if auto:
+        return last if age < timedelta(minutes=REPEAT_AUTO_MINUTES) else None
+    return last if last.clock_type == clock_type and age < timedelta(seconds=REPEAT_SAME_TYPE_SECONDS) else None
+
+
+def _repeat_answer(last: ClockEvent) -> dict:
+    out = _event_dict(last)
+    label = "上班" if last.clock_type == "in" else "下班"
+    out.update(duplicate=True, message=f"已于 {str(last.clock_time)[:5]} {label}打卡，没有再记一次")
+    return out
+
+
+def _early_out_question(db: Session, employee: Employee, now: datetime) -> Optional[dict]:
+    """R3: a scanned clock-out 10–30 minutes after the clock-in is asked again (the tablet sends choice confirm_out)."""
+    last = _latest_event(db, employee.id)
+    if last is not None and last.clock_type != "in":
+        last = None
+    if last is not None:   # the shift's own clock-in: a 换包 or the return from a break is never its start (1.1)
+        last = _shift_start(db, last)
+    age = _age(db, last, now) if last is not None else None
+    if age is None or not timedelta(minutes=REPEAT_AUTO_MINUTES) <= age < timedelta(minutes=EARLY_OUT_CONFIRM_MINUTES):
+        return None
+    return {"needs_choice": True, "code": "early_out", "employee_id": employee.id, "name": employee.name,
+            "emp_no": employee.emp_no, "choices": [{"value": CONFIRM_OUT, "label": "确认下班"}],
+            "message": f"{employee.name} {str(last.clock_time)[:5]} 才上班（{int(age.total_seconds() // 60)} 分钟前）：确认现在下班？"}
+
+
 def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehouse, assignments: list, now: datetime, *,
            latitude: Optional[float], longitude: Optional[float], accuracy_m: Optional[float], distance_m: Optional[float],
            method: str, recorded_by: Optional[str] = None, new_shift: bool = False, unassigned: bool = False,
            reason: Optional[str] = None, package_id: Optional[int] = None, alert: bool = True,
-           work_date: Optional[date] = None, switch_to: Optional[str] = None) -> dict:
+           work_date: Optional[date] = None, switch_to: Optional[str] = None, auto: bool = False,
+           break_out: bool = False) -> dict:
     """Shared by GPS, QR and team-leader clocking: sequence checks, night shifts, assignment link; clocking out ends open work.
     new_shift: the person chose 「今天上班」 over an open clock-in of yesterday (0.13) — it is not taken for the night shift.
     unassigned (0.6 / K3, a clock-in): recorded at a site not on the person's sites that day → 待归属 + red alert; reason
@@ -515,7 +582,14 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
     linked (no placement, no package) and goes to 待归属 with REASON_SEVERAL: HR assigns it.
     alert False (R3-P1): the 待归属 alert waits — the person can still tap the package within PICK_WINDOW_SECONDS; the
     clock-out of a shift still waiting sends it. work_date (R3-P2, a 换包 clock-in): the work date of the shift it
-    continues. switch_to (R3-P4): the package a 换包 goes to, kept in the 待归属 note of that segment."""
+    continues. switch_to (R3-P4): the package a 换包 goes to, kept in the 待归属 note of that segment.
+    auto (1.6): the type was decided by the system (tablet badge, site QR) — R2 instead of R1. A repeat returns the
+    existing punch with duplicate=True and records nothing.
+    break_out (1.1, a clock-out): starts a break — the shift and its open work go on; the next clock-in continues it."""
+    if switch_to is None and work_date is None:   # a 换包 closes and reopens on purpose
+        repeat = _repeat_of(db, employee, clock_type, now, auto)
+        if repeat is not None:
+            return _repeat_answer(repeat)
     last_event = db.scalar(
         select(ClockEvent)
         .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
@@ -527,6 +601,10 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
     shift_date = last_event.work_date if (clock_type == "out" and last_event and last_event.clock_type == "in") else now.date()
     if clock_type == "in" and work_date is not None:
         shift_date = work_date
+    elif clock_type == "in" and not new_shift:
+        # 1.1: back from a break, or in again within 2 h of the clock-out → the same shift and its work date
+        from backend.services import shifts
+        shift_date = shifts.continue_date(db, employee.id, now) or shift_date
     expected_type = "out" if last_event and last_event.clock_type == "in" else "in"
     if clock_type != expected_type:
         expected_label = "下班" if expected_type == "out" else "上班"
@@ -559,6 +637,8 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
         recorded_by=recorded_by,
         created_at=now.astimezone(timezone.utc).replace(tzinfo=None),
     )
+    if clock_type == "out" and break_out:
+        event.reason = "break"
     if clock_type == "in":
         event.unassigned_site = bool(unassigned)
         if unassigned:
@@ -570,7 +650,7 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
         event.site_resolution, event.site_resolution_note = last_event.site_resolution, last_event.site_resolution_note
         event.site_resolved_by, event.site_resolved_at = last_event.site_resolved_by, last_event.site_resolved_at
     db.add(event)
-    if clock_type == "out":
+    if clock_type == "out" and not break_out:   # 1.1: a break does not end the work timing
         from backend.services.work_jobs import end_open_sessions
         end_open_sessions(db, employee.id, "clock_out")
     if clock_type == "in":
@@ -1204,7 +1284,10 @@ def qr_punch(body: QrPunchIn, user: User = Depends(get_current_user), db: Sessio
                if clock_type == "in" and not unassigned and body.work_package_id is None and body.ask_package else [])
     result = _punch(db, employee, clock_type, warehouse, assignments, now, latitude=latitude, longitude=longitude,
                     accuracy_m=accuracy_m, distance_m=distance_m, method=method, new_shift=stale is not None,
-                    unassigned=bool(unassigned), package_id=body.work_package_id, alert=not choices)
+                    unassigned=bool(unassigned), package_id=body.work_package_id, alert=not choices, auto=True)
+    if result.get("duplicate"):   # 1.6 R2: nothing new recorded
+        db.rollback()
+        return {**result, "warehouse_name": warehouse.name}
     _offer_pick(db, employee, result, choices)
     if stale is not None:
         _missing_clock_out_task(db, employee, stale, now, "手机扫码")
@@ -1456,7 +1539,9 @@ class KioskBadgeIn(BaseModel):
     warehouse_code: str = Field(min_length=1, max_length=10)
     badge: str = Field(min_length=1, max_length=60)
     # 0.13: the answer when the scan came back with needs_choice (open shift of yesterday older than 10 h)
-    choice: Optional[Literal["close_previous", "start_today"]] = None
+    choice: Optional[Literal["close_previous", "start_today", "confirm_out"]] = None   # confirm_out: 1.6 R3
+    break_answer: Optional[Literal["yes", "no", "other"]] = None   # 1.7: 「Pause genommen?」 with the clock-out scan
+    break_minutes: Optional[int] = Field(default=None, ge=0, le=240)
     work_package_id: Optional[int] = None   # B2-M3: the package chosen when the person has several at this warehouse
     # F-P6 / R3-P1: the tablet can show the package buttons — a clock-in of a person with several packages here and no
     # work_package_id is recorded at once as 待归属 and comes back with needs_package, its event_id and the buttons; a tap
@@ -1509,12 +1594,22 @@ def kiosk_punch(db: Session, user: User, body: KioskBadgeIn, now: datetime) -> d
     choices = (_package_choices(db, employee, code, now.date(), assignments)
                if clock_type == "in" and not unassigned and body.ask_package and body.work_package_id is None else [])
     by = f"现场平板 · {user.display_name or user.username}"
+    if clock_type == "out" and body.choice != CONFIRM_OUT and (question := _early_out_question(db, employee, now)):
+        db.rollback()   # 1.6 R3: nothing recorded; the tablet asks and sends the badge again with confirm_out
+        return question
     event = _punch(db, employee, clock_type, warehouse, assignments, now, latitude=None, longitude=None,
                    accuracy_m=None, distance_m=None, method="kiosk", recorded_by=by, new_shift=stale is not None,
-                   unassigned=bool(unassigned), package_id=body.work_package_id, alert=not choices)
+                   unassigned=bool(unassigned), package_id=body.work_package_id, alert=not choices, auto=True)
+    if event.get("duplicate"):   # 1.6 R2: a second scan within 10 minutes records nothing
+        db.rollback()
+        return {"duplicate": True, "employee_id": employee.id, "name": employee.name, "emp_no": employee.emp_no,
+                "clock_type": event["clock_type"], "clock_time": event["clock_time"], "event_id": event["id"],
+                "message": event["message"]}
     out = {"employee_id": employee.id, "name": employee.name, "emp_no": employee.emp_no, "clock_type": clock_type,
            "clock_time": event["clock_time"], "unassigned_site": event["unassigned_site"],
            "work_package_id": event.get("work_package_id"), "event_id": event["id"]}
+    if clock_type == "out":   # 1.7: the answer given with the scan, or the question (the clock-out is recorded anyway)
+        out.update(_after_clock_out(db, event["id"], body.break_answer, body.break_minutes, "self", now))
     if event.get("site_note"):
         out["site_note"] = event["site_note"]
     offer = dict(event)
@@ -1578,6 +1673,241 @@ def kiosk_pick_punch(db: Session, user: User, body: KioskPickIn, now: datetime) 
     out = attach_package(db, employee, body.event_id, body.work_package_id, now,
                          recorded_by=f"现场平板 · {user.display_name or user.username}", warehouse_code=code)
     return {**out, "employee_id": employee.id, "name": employee.name, "emp_no": employee.emp_no}
+
+
+# ── 1.7 休息申报 (A:A8, A§2.10, G09; Q5) ─────────────────────────────────────────────────────────────────────────────
+# The clock-out that ends a shift asks 「Pause genommen: 30 min? ja / nein / andere」. The answer is the worker's own
+# record; the team leader can declare for the group, every worker is told and may object within 48 h (then it counts as no
+# answer). The draft adds the declared break to the clocked ones; 「nein」 or no answer books only the clocked breaks, the
+# hours are not cut and a break short of § 4 ArbZG is an ArbZG finding. A clock-out is never held back by the question.
+# POST /break-declaration                  the worker, for their own clock-out, within 48 h
+# POST /kiosk/break-declaration            the site tablet, the badge's own latest clock-out, within 2 minutes
+# POST /break-declaration/group            team leader / site manager: the group's clock-outs of one day at one warehouse
+# POST /break-declaration/{event_id}/object the worker against a group declaration, within 48 h of it
+BREAK_ANSWERS = ("yes", "no", "other")
+BREAK_DECLARATION_WINDOW = timedelta(hours=48)
+KIOSK_DECLARATION_WINDOW = timedelta(minutes=2)
+BREAK_QUESTION_AFTER_MINUTES = 6 * 60
+
+
+def _planned_break() -> int:
+    from backend.services import settings_store
+    return int(settings_store.get("planned_break_minutes") or 30)
+
+
+def _check_break_answer(answer: Optional[str], minutes: Optional[int]) -> None:
+    if answer is None:
+        return
+    if answer not in BREAK_ANSWERS:
+        raise HTTPException(400, "休息申报只能是 yes / no / other")
+    if answer == "other" and (minutes is None or not 0 <= int(minutes) <= 240):
+        raise HTTPException(400, "选「其他」要填休息分钟数（0–240）")
+
+
+def _shift_minutes(db: Session, event: ClockEvent) -> float:
+    """Gross minutes of the shift a clock-out ends (UTC, first clock-in to this clock-out)."""
+    from backend.services import shifts
+    chunk = shifts.shift_events(db, event)
+    times = shifts.instants(chunk)
+    start = next((t for e, t in zip(chunk, times) if e.clock_type == "in"), None)
+    end = next((t for e, t in zip(chunk, times) if e.id == event.id), None)
+    return 0.0 if start is None or end is None else (end - start).total_seconds() / 60
+
+
+def _redraft_day(db: Session, event: ClockEvent) -> bool:
+    """Draft the day again with the new declaration when its timesheets are still untouched clock drafts. False when a
+    timesheet of that day is past draft (HR corrects it in 「工时」). F-02 (T-06): a past day without any timesheet yet is
+    drafted now, as the hourly job drafts every completed day up to yesterday; today waits for that job."""
+    from backend.models.timesheet import Timesheet
+    from backend.services.clock_drafts import draft_from_clock
+    rows = db.scalars(select(Timesheet).where(Timesheet.employee_id == event.employee_id,
+                                              Timesheet.work_date == event.work_date)).all()
+    if not rows:
+        if event.work_date < business_date():
+            draft_from_clock(db, event.work_date, event.work_date, employee_ids=[event.employee_id], actor="break-declaration")
+        return True
+    if any(r.origin != "clock" or r.approval_status != "draft" for r in rows):
+        return False
+    for r in rows:
+        db.delete(r)
+    db.flush()
+    draft_from_clock(db, event.work_date, event.work_date, employee_ids=[event.employee_id], actor="break-declaration")
+    return True
+
+
+def _declare_break(db: Session, event: ClockEvent, answer: str, minutes: Optional[int], by: str, now: datetime) -> dict:
+    if event.clock_type != "out" or event.reason == "break":
+        raise HTTPException(409, "只能申报下班卡（一个班结束时）的休息")
+    event.break_declaration = answer
+    event.declared_break_minutes = int(minutes) if answer == "other" else (_planned_break() if answer == "yes" else 0)
+    event.break_declared_by, event.break_objection = by, None
+    event.break_declared_at = now.astimezone(timezone.utc).replace(tzinfo=None)
+    db.flush()
+    redrafted = _redraft_day(db, event)
+    db.commit()
+    return {"event_id": event.id, "break_declaration": event.break_declaration,
+            "declared_break_minutes": event.declared_break_minutes, "break_declared_by": by,
+            "timesheet_needs_correction": not redrafted}
+
+
+def _break_question(db: Session, event_id: int) -> dict:
+    """The answer of a clock-out without a declaration: the question when the shift ran more than 6 hours."""
+    event = db.get(ClockEvent, event_id)
+    if event is None or event.clock_type != "out" or event.reason == "break" or event.break_declaration:
+        return {}
+    if _shift_minutes(db, event) <= BREAK_QUESTION_AFTER_MINUTES:
+        return {}
+    planned = _planned_break()
+    return {"needs_break_declaration": True, "event_id": event.id, "planned_break_minutes": planned,
+            "question": f"Pause genommen: {planned} min?",
+            "break_choices": [{"value": "yes", "label": f"是（{planned} 分钟）"}, {"value": "no", "label": "没有休息"},
+                              {"value": "other", "label": "其他时长"}]}
+
+
+def _after_clock_out(db: Session, event_id: Optional[int], answer: Optional[str], minutes: Optional[int], by: str,
+                     now: datetime) -> dict:
+    """Shared by the phone and the tablet after a recorded clock-out: the answer given with it, or the question."""
+    if not event_id:
+        return {}
+    event = db.get(ClockEvent, event_id)
+    if event is None or event.clock_type != "out" or event.reason == "break":
+        return {}
+    if answer:
+        return {"break": _declare_break(db, event, answer, minutes, by, now)}
+    return _break_question(db, event_id)
+
+
+class BreakDeclarationIn(BaseModel):
+    event_id: int
+    answer: Literal["yes", "no", "other"]
+    minutes: Optional[int] = Field(default=None, ge=0, le=240)
+
+
+@router.post("/break-declaration")
+def declare_break(body: BreakDeclarationIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The worker declares the break of their own clock-out, within 48 hours."""
+    return declare_own_break(db, user, body, datetime.now(OPERATIONAL_TIMEZONE))
+
+
+def declare_own_break(db: Session, user: User, body: BreakDeclarationIn, now: datetime) -> dict:
+    _check_break_answer(body.answer, body.minutes)
+    employee = _resolve_employee(user, db)
+    event = db.get(ClockEvent, body.event_id)
+    if event is None or event.employee_id != employee.id:
+        raise HTTPException(404, "没有这条打卡记录")
+    age = _age(db, event, now)
+    if age is None or age > BREAK_DECLARATION_WINDOW:
+        raise HTTPException(409, "已超过 48 小时，不能再申报休息：请找组长或 HR 做打卡更正")
+    return _declare_break(db, event, body.answer, body.minutes, "self", now)
+
+
+class KioskBreakIn(BaseModel):
+    warehouse_code: str = Field(min_length=1, max_length=10)
+    badge: str = Field(min_length=1, max_length=60)
+    event_id: int
+    answer: Literal["yes", "no", "other"]
+    minutes: Optional[int] = Field(default=None, ge=0, le=240)
+
+
+@router.post("/kiosk/break-declaration")
+def kiosk_break(body: KioskBreakIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return kiosk_break_declaration(db, user, body, datetime.now(OPERATIONAL_TIMEZONE))
+
+
+def kiosk_break_declaration(db: Session, user: User, body: KioskBreakIn, now: datetime) -> dict:
+    """The tablet's answer right after the clock-out: only the badge's own latest clock-out, within 2 minutes."""
+    _kiosk_code(db, user, body.warehouse_code)
+    _check_break_answer(body.answer, body.minutes)
+    employee = kiosk_employee(db, body.badge)
+    event = db.get(ClockEvent, body.event_id)
+    latest = _latest_event(db, employee.id)
+    if event is None or event.employee_id != employee.id or latest is None or latest.id != event.id:
+        raise HTTPException(404, "不是这张工牌最近的下班卡")
+    age = _age(db, event, now)
+    if age is None or age > KIOSK_DECLARATION_WINDOW:
+        raise HTTPException(409, "平板上只能在下班后 2 分钟内申报：请在手机上申报（48 小时内）")
+    return {**_declare_break(db, event, body.answer, body.minutes, "self", now), "name": employee.name}
+
+
+class GroupBreakIn(BaseModel):
+    warehouse_code: str = Field(min_length=1, max_length=10)
+    work_date: date
+    employee_ids: list[int] = Field(min_length=1, max_length=200)
+    minutes: int = Field(ge=0, le=240)
+
+
+@router.post("/break-declaration/group")
+def declare_group_break(body: GroupBreakIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return group_break_declaration(db, user, body, datetime.now(OPERATIONAL_TIMEZONE))
+
+
+def group_break_declaration(db: Session, user: User, body: GroupBreakIn, now: datetime) -> dict:
+    """Team leader / site manager for the group: each worker is told and may object within 48 h. A worker's own answer
+    is never overwritten; nobody declares for themselves through the group."""
+    from backend.models.message import SystemMessage
+    if user.role not in ROLL_CALL_ROLES:
+        raise HTTPException(403, "无权替组员申报休息")
+    code = require_site_scope(db, user, body.warehouse_code)
+    own = db.scalar(select(Employee.id).where(Employee.user_id == user.id))
+    done, failed = [], []
+    for emp_id in dict.fromkeys(body.employee_ids):
+        if emp_id == own:
+            failed.append({"employee_id": emp_id, "error": "不能给自己申报：请自己在下班时申报"})
+            continue
+        event = db.scalar(select(ClockEvent).where(
+            ClockEvent.employee_id == emp_id, ClockEvent.work_date == body.work_date, ClockEvent.warehouse_code == code,
+            ClockEvent.clock_type == "out", (ClockEvent.reason.is_(None)) | (ClockEvent.reason != "break"))
+            .order_by(ClockEvent.id.desc()).limit(1))
+        if event is None:
+            failed.append({"employee_id": emp_id, "error": "这一天在这个仓没有下班卡"})
+            continue
+        if event.break_declared_by == "self" and event.break_declaration:
+            failed.append({"employee_id": emp_id, "error": "工人已经自己申报过，不覆盖"})
+            continue
+        age = _age(db, event, now)
+        if age is None or age > BREAK_DECLARATION_WINDOW:
+            failed.append({"employee_id": emp_id, "error": "已超过 48 小时"})
+            continue
+        result = _declare_break(db, event, "other", body.minutes, "group", now)
+        emp = db.get(Employee, emp_id)
+        recipient = db.get(User, emp.user_id) if emp and emp.user_id else None
+        if recipient is not None:
+            db.add(SystemMessage(sender="system", sender_display="打卡", recipient=recipient.username,
+                                 subject=f"组长为你申报了 {body.work_date:%m-%d} 的休息：{body.minutes} 分钟"[:200],
+                                 body=f"{user.display_name or user.username} 为你申报了 {body.work_date} 在 {code} 的休息 "
+                                      f"{body.minutes} 分钟。不对的话请在 48 小时内在「打卡」里提异议，提了异议就按没有申报处理。",
+                                 msg_type="notice", priority="normal"))
+            db.commit()
+        done.append({"employee_id": emp_id, "event_id": event.id, **{k: result[k] for k in ("declared_break_minutes",)}})
+    return {"done": done, "failed": failed}
+
+
+class BreakObjectionIn(BaseModel):
+    reason: str = Field(min_length=2, max_length=300)
+
+
+@router.post("/break-declaration/{event_id}/object")
+def object_break(event_id: int, body: BreakObjectionIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return object_group_break(db, user, event_id, body, datetime.now(OPERATIONAL_TIMEZONE))
+
+
+def object_group_break(db: Session, user: User, event_id: int, body: BreakObjectionIn, now: datetime) -> dict:
+    employee = _resolve_employee(user, db)
+    event = db.get(ClockEvent, event_id)
+    if event is None or event.employee_id != employee.id:
+        raise HTTPException(404, "没有这条打卡记录")
+    if event.break_declared_by != "group" or not event.break_declaration:
+        raise HTTPException(409, "这条下班卡没有组长代申报的休息")
+    declared = event.break_declared_at
+    if declared is None or now.astimezone(timezone.utc).replace(tzinfo=None) - declared > BREAK_DECLARATION_WINDOW:
+        raise HTTPException(409, "组长申报已超过 48 小时，不能再提异议：请找 HR 做打卡更正")
+    event.break_declaration, event.declared_break_minutes = None, None
+    event.break_objection = body.reason.strip()[:300]
+    db.flush()
+    redrafted = _redraft_day(db, event)
+    db.commit()
+    return {"event_id": event.id, "break_declaration": None, "objection": event.break_objection,
+            "timesheet_needs_correction": not redrafted}
 
 
 # ── 待归属队列、进场清单、「只凭驻场进场」开关 (实施总计划 0.6 steps 1, 4, 5) ─────────────────────────────────────────────

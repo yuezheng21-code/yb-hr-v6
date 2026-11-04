@@ -87,7 +87,7 @@ class SeveralPlacementsAtOneSiteTests(Helpers):
                           for e in self.v_events()], [("in", None, None, True, None), ("out", None, None, True, None)])
         draft_from_clock(self.db, self.today, self.today)
         ts = self.db.scalar(select(Timesheet).where(Timesheet.employee_id == self.v.id))
-        self.assertEqual((ts.warehouse_code, ts.work_package_id, ts.hours), ("W2", None, 7.5))   # pay goes on, no package
+        self.assertEqual((ts.warehouse_code, ts.work_package_id, ts.hours), ("W2", None, 8.0))   # pay goes on, no package  # 1.7: no automatic § 4 ArbZG top-up — nothing declared, the clocked break (none) counts, hours not cut
         # the queue says why and offers both placements; billing waits for it (sites.open_unassigned_shifts)
         row = self.queue()["rows"][0]
         self.assertEqual((row["warehouse_code"], row["status"], row["reason"]), ("W2", "open", SEVERAL))

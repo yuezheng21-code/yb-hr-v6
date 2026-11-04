@@ -4,10 +4,11 @@ Draft timesheets from clock bookings.
 For every employee and day with complete Kommen/Gehen pairs and no timesheet yet, a draft
 timesheet is created per warehouse: start = first clock-in, end = last clock-out, recorded
 pauses = gaps between the pairs. F-P6: when the day's pairs at a warehouse carry different work packages (a 「换包」 or
-shifts on other packages), one draft per package segment instead (see ``segments``). Under the default break policy ("statutory") a shift whose
-recorded pauses fall short of § 4 ArbZG (30 min > 6 h, 45 min > 9 h) is booked with the statutory
-minimum and the draft says so, so the warehouse can correct it before submitting. Drafts are
-never submitted automatically; ArbZG findings are recorded on the row, not enforced.
+shifts on other packages), one draft per package segment instead (see ``segments``). 1.7 (A:A8, G09): the break is
+what was clocked plus what the worker declared at the clock-out (「Pause genommen: 30 min? ja / nein / andere」, or the team
+leader for the group, objectable within 48 h). There is no automatic § 4 ArbZG top-up any more: an answer 「nein」 or no
+answer books the clocked breaks only, the hours are not cut, and a break short of § 4 ArbZG (30 min > 6 h, 45 min > 9 h)
+is an ArbZG finding on the row. Drafts are never submitted automatically; findings are recorded, not enforced.
 """
 from __future__ import annotations
 
@@ -39,6 +40,19 @@ def statutory_break(gross_minutes: int, recorded_break: int) -> int:
     if gross_minutes - brk > 9 * 60:
         brk = max(brk, 45)
     return brk
+
+
+def declared_break(rows, planned: int) -> tuple[Optional[str], int]:
+    """1.7: (answer, minutes) declared at the day's clock-outs that end a shift (not break clock-outs): yes = the planned
+    break, other = the minutes given; any yes / other wins (the longest), else no, else None (no answer)."""
+    answers = [(e.break_declaration, e.declared_break_minutes) for e in rows
+               if e.clock_type == "out" and getattr(e, "reason", None) != "break" and getattr(e, "break_declaration", None)]
+    minutes = [planned if a == "yes" else int(m or 0) for a, m in answers if a in ("yes", "other")]
+    if minutes:
+        return "yes", max(minutes)
+    if any(a == "no" for a, _ in answers):
+        return "no", 0
+    return None, 0
 
 
 def _pairs(events) -> Optional[list[tuple[int, int]]]:
@@ -202,7 +216,8 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
     from backend.services import settings_store
     from backend.services.labor_law import arbzg_violations, minimum_wage_floor
 
-    policy = str(settings_store.get("auto_break_policy") or "statutory")
+    policy = str(settings_store.get("auto_break_policy") or "declared")   # 1.7: "statutory" acts as "declared"
+    planned = int(settings_store.get("planned_break_minutes") or 30)
     stmt = select(ClockEvent).where(ClockEvent.work_date >= date_from, ClockEvent.work_date <= date_to)
     if employee_ids is not None:
         stmt = stmt.where(ClockEvent.employee_id.in_(list(employee_ids) or [-1]))
@@ -226,12 +241,16 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
             by_warehouse[event.warehouse_code].append(event)
         for warehouse_code, rows in by_warehouse.items():
             pairs = _pair_events(rows)
-            if pairs is None:
-                incomplete += 1
+            if pairs is None or getattr(rows[-1], "reason", None) == "break":
+                incomplete += 1   # 1.1: a break without a return is a 「漏打下班卡」, not the end of the shift
                 continue
-            gross_day = pairs[-1][1] - pairs[0][0]
+            from backend.services.shifts import dst_minutes
+            dst = dst_minutes(rows)   # 1.1: durations in UTC (+60 over the October change, −60 in March)
+            gross_day = pairs[-1][1] - pairs[0][0] + dst
             recorded_day = gross_day - sum(b - a for a, b, _, _ in pairs)
-            brk_day = statutory_break(gross_day, recorded_day) if policy == "statutory" else recorded_day
+            answer, declared = declared_break(rows, planned)
+            # 1.7: no automatic § 4 top-up any more — clocked breaks plus the worker's declaration; hours are not cut
+            brk_day = max(recorded_day, declared) if (policy != "recorded" and answer in ("yes", "other")) else recorded_day
             parts = segments(pairs)            # F-P6: one draft per package segment (one segment = as before)
             windows = _windows(parts)
             shares = _share_extra(windows, brk_day - recorded_day)
@@ -245,7 +264,7 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                                              end_time=_hhmm(pairs[-1][1]), hours=day_hours, break_minutes=brk_day)
                             if len(parts) > 1 else None)
             for k, ((package_id, _run), (start, end, recorded_break), extra) in enumerate(zip(parts, windows, shares)):
-                gross, brk = end - start, recorded_break + extra
+                gross, brk = end - start + (dst if len(parts) == 1 else 0), recorded_break + extra
                 note = "Aus Stempelzeiten erzeugt / 由打卡记录自动生成"
                 if len(parts) > 1:
                     note += (f"；这一天在这个仓按工作包分成 {len(parts)} 段（换包或不同工作包的班），这是第 {k + 1} 段"
@@ -253,7 +272,14 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                     if extra:
                         note += f"；未打卡记录休息，按 § 4 ArbZG 全天要 {brk_day} 分钟，这一段计 {brk} 分钟，请核实"
                 elif brk > recorded_break:
-                    note += f"；未打卡记录休息，按 § 4 ArbZG 计 {brk} 分钟，请核实"
+                    note += f"；工人申报休息 {brk} 分钟（打卡记录 {recorded_break} 分钟）"
+                if k == 0 and gross_day > 6 * 60:
+                    if answer == "no":
+                        note += "；工人申报没有休息：工时不减，按 § 4 ArbZG 记一条工时法问题"
+                    elif answer is None:
+                        note += "；未申报休息：按打卡记录计，工时不减；工人或组长可在 48 小时内申报"
+                if dst:
+                    note += f"；这一班跨过夏令时 / 冬令时切换，时长按实际经过的时间计（{'+' if dst > 0 else ''}{dst} 分钟）"
                 if len(parts) == 1 and package_id is None and any(e.work_package_id for e in rows):
                     note += "；这一天的班挂在不同的工作包上（或有的班还待归属），工时没挂工作包：请按班拆开，各自挂工作包"
                 settlement = employee.settlement_type if employee.settlement_type in {"hourly", "hourly_kpi"} else "hourly"

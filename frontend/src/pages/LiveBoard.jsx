@@ -24,7 +24,7 @@ export default function LiveBoard({ token }) {
   const jobs = shown.flatMap(w => w.jobs.map(j => ({ ...j, wh: w.warehouse_code })));
   const lanes = {};
   for (const j of jobs.filter(x => x.status !== 'cancelled')) (lanes[j.op_label || '其他作业'] ||= []).push(j);
-  const totals = shown.reduce((t, w) => ({ on: t.on + w.on_site, work: t.work + w.working, idle: t.idle + w.idle,
+  const totals = shown.reduce((t, w) => ({ on: t.on + w.on_site, work: t.work + w.working, idle: t.idle + (w.idle ?? 0),
     over: t.over + w.risk.overdue, risk: t.risk + w.risk.risk + w.risk.stalled }), { on: 0, work: 0, idle: 0, over: 0, risk: 0 });
 
   return (
@@ -36,7 +36,7 @@ export default function LiveBoard({ token }) {
 
       <div className="lb-kpis">
         <div><span>在岗</span><b>{totals.on}</b></div><div><span>作业中</span><b>{totals.work}</b></div>
-        <div className={totals.idle ? 'warn' : ''}><span>在岗未作业</span><b>{totals.idle}</b></div>
+        <div title="到了、还没派活的人数（实时，不留个人记录；在 WMS 里干活的仓不统计）"><span>到岗未派活</span><b>{totals.idle}</b></div>
         <div className={totals.over ? 'bad' : ''}><span>已超时</span><b>{totals.over}</b></div>
         <div className={totals.risk ? 'warn' : ''}><span>有风险 / 停滞</span><b>{totals.risk}</b></div>
       </div>

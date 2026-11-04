@@ -12,12 +12,12 @@ const OWNER_ROLES = ['admin', 'mgr', 'wh', 'operations_director', 'regional_mana
 // 鱼骨图: every problem type sits on the bone of its cause
 const BONES = [
   ['time', '时效', ['job_overdue', 'job_risk', 'job_stalled']],
-  ['people', '人员', ['job_unstaffed', 'idle']],
-  ['hours', '工时合规', ['long_shift', 'no_break', 'missing_clock_out']],
+  ['people', '人员', ['job_unstaffed']],
+  ['hours', '工时合规', ['long_shift_limit', 'long_shift', 'no_break', 'missing_clock_out']],
   ['data', '数据', ['ops_unmatched', 'feed_silent']],
 ];
-const SHORT = { job_overdue: '超时', job_risk: '有超时风险', job_stalled: '停滞', job_unstaffed: '无人开工', idle: '在岗未作业',
-  long_shift: '接近上限', no_break: '6 小时未休', missing_clock_out: '漏打下班卡', ops_unmatched: '记录未匹配', feed_silent: '数据中断' };
+const SHORT = { job_overdue: '超时', job_risk: '有超时风险', job_stalled: '停滞', job_unstaffed: '无人开工',
+  long_shift_limit: '到 10 小时上限', long_shift: '接近上限', no_break: '6 小时未休', missing_clock_out: '漏打下班卡', ops_unmatched: '记录未匹配', feed_silent: '数据中断' };
 
 const ago = iso => { const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)} 小时 ${m % 60} 分`; };
 
@@ -30,10 +30,13 @@ export default function IssueMonitor({ token }) {
   const [screen, setScreen] = useState(false);
   const [filter, setFilter] = useState({ wh: '', cat: '' });
   const [assign, setAssign] = useState(null); // { id, owners } — the small 指派 popover under one row
+  const [weekly, setWeekly] = useState(null);  // 周报: counts per week × warehouse × type, no names
   const box = useRef(null);
 
-  const load = useCallback(() => api(`/api/v1/work-jobs/issues?status=${tab}${screen ? '&screen=1' : ''}`, { token })
-    .then(setRows).catch(e => toast(e.message, 'err')), [token, tab, screen]);
+  const load = useCallback(() => (tab === 'weekly'
+    ? api('/api/v1/work-jobs/issues/weekly?weeks=8', { token }).then(w => { setWeekly(w); setRows([]); })
+    : api(`/api/v1/work-jobs/issues?status=${tab}${screen ? '&screen=1' : ''}`, { token }).then(setRows))
+    .catch(e => toast(e.message, 'err')), [token, tab, screen]);
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
 
   const act = async (row, action, extra = {}) => {
@@ -69,10 +72,11 @@ export default function IssueMonitor({ token }) {
   return (
     <div className={`mz im${screen ? ' im-screen' : ''}`} ref={box}>
       <div className="ab" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
-        <div><h2 style={{ margin: 0 }}>问题监控</h2><div className="tm" style={{ marginTop: 6 }}>每 15 秒检查：超时、停滞、无人开工、在岗未作业、工时上限、漏打卡、数据中断。原因消失会自动关闭；15 分钟没人认领会通知驻仓经理，45 分钟升级到区域经理。</div></div>
+        <div><h2 style={{ margin: 0 }}>问题监控</h2><div className="tm" style={{ marginTop: 6 }}>每 15 秒检查：超时、停滞、无人开工、工时上限、漏打卡、数据中断，原因消失会自动关闭。分三级：「实时」只限阻断性问题（如到每日 10 小时上限），15 分钟没人认领通知驻仓经理、45 分钟升级到区域经理；其余进「收班清单」，两天还没处理才通知驻仓经理；「周报」只看趋势，不含姓名。系统不监控个人是否在作业。</div></div>
         <div className="ab" style={{ gap: 8 }}>
           <button className={`mz-btn mz-btn-s${tab === 'open' ? ' mz-btn-p' : ''}`} onClick={() => setTab('open')}>进行中</button>
           <button className={`mz-btn mz-btn-s${tab === 'closed' ? ' mz-btn-p' : ''}`} onClick={() => setTab('closed')}>今天已关闭</button>
+          <button className={`mz-btn mz-btn-s${tab === 'weekly' ? ' mz-btn-p' : ''}`} onClick={() => setTab('weekly')}>周报</button>
           <button className="mz-btn mz-btn-s" onClick={toggleScreen}><Maximize2 size={14} /> 大屏（隐藏姓名）</button>
         </div>
       </div>
@@ -91,6 +95,15 @@ export default function IssueMonitor({ token }) {
         <Fishbone effect={`${inWh.length} 个问题`} sub={filter.wh || '全部仓库'} bones={bones} active={filter.cat} onPick={k => setFilter(f => ({ ...f, cat: k || '' }))} />
       </section>}
 
+      {tab === 'weekly' && <section className="vz-card" style={{ marginBottom: 14 }}>
+        <h3>周报 · 最近 8 周</h3>
+        <div className="vz-note">每周每个仓每类问题出现几次、几次超过一天才处理完。只看趋势，不含姓名。</div>
+        {!weekly?.length ? <div className="mz-empty">最近 8 周没有问题记录</div> : <table className="mz-table"><thead><tr><th>周</th><th>仓库</th><th>类型</th><th>级别</th><th>次数</th><th>超过一天</th></tr></thead>
+          <tbody>{weekly.map(w => <tr key={`${w.week}-${w.warehouse_code}-${w.category}`}><td>{w.week}</td><td>{w.warehouse_code || '—'}</td><td>{w.category_label}</td>
+            <td>{w.tier === 'realtime' ? '实时' : '收班清单'}</td><td>{w.count}</td><td>{w.open_over_a_day}</td></tr>)}</tbody></table>}
+      </section>}
+
+      {tab !== 'weekly' && <>
       <div className="im-filters">
         <button className={`sd-person${!filter.cat ? ' on' : ''}`} onClick={() => setFilter(f => ({ ...f, cat: '' }))}>全部类型</button>
         {cats.map(([k, label]) => <button key={k} className={`sd-person${filter.cat === k ? ' on' : ''}`} onClick={() => setFilter(f => ({ ...f, cat: f.cat === k ? '' : k }))}>{label} {rows.filter(r => r.category === k).length}</button>)}
@@ -103,6 +116,7 @@ export default function IssueMonitor({ token }) {
           <div className={`im-row sev-${r.severity} st-${r.status}`}>
             <div className="im-main">
               <div className="im-h"><span className={`mj-tag ${r.severity === 'bad' ? 'bad' : 'warn'}`}>{r.category_label}</span><b>{r.title}</b>
+                <span className={`mj-tag${r.tier === 'realtime' ? ' bad' : ''}`}>{r.tier === 'realtime' ? '实时' : '收班清单'}</span>
                 {r.escalation > 0 && <span className="mj-tag bad">已升级{r.escalation > 1 ? ' ×2' : ''}</span>}{r.status === 'acked' && <span className="mj-tag ok">处理中</span>}</div>
               <div className="tm">{[r.warehouse_code, r.person, r.detail].filter(Boolean).join(' · ')}</div>
               <div className="tm">{tab === 'open' ? `已持续 ${ago(r.first_seen)}` : `${r.status === 'auto_closed' ? '自动关闭' : '已处理'} · ${r.closed_by || ''}`}{r.owner ? ` · 负责人 ${r.owner}` : ''}{r.acked_by ? ` · ${r.acked_by} 认领` : ''}{r.note ? ` · ${r.note}` : ''}</div>
@@ -126,6 +140,7 @@ export default function IssueMonitor({ token }) {
           )}
         </Fragment>))}
       </div>
+      </>}
     </div>
   );
 }
