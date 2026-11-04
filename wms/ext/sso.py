@@ -15,16 +15,23 @@ by a sign-on when the roster switched it off (only the roster does that, the nex
 — or this sign-on when the fresh roster lists them). No account a WMS admin switched off (deactivated_by 'admin', roster
 or not) is switched on by a sign-on (「这个账号被 WMS 管理员停用了」); one HR revoked comes back, as before — a revoke
 keeps an admin's switch-off and ends the account's open sessions. The display name of a roster account is the roster's
-(HR's name setting)."""
+(HR's name setting).
+
+The link is one-time, but a browser may open it twice: Samsung Internet requests it a second time ~0.3 s after the
+first (seen in production 2026-11-04: 200, then 401 shown on screen). The same browser (same client IP and user agent)
+coming back with the same link within REPLAY_SECONDS — and while the token is still valid — is signed in again; anyone
+else, or later, is refused as before. A browser that opens /sso and is refused sees a short page (in Chinese) instead
+of the JSON answer API clients get."""
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
 from datetime import timedelta
 
 import jwt
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -37,6 +44,16 @@ from ext.models import SsoNonce
 router = APIRouter(tags=["wms single sign-on"])
 TARGETS = {"console": "/console", "pda": "/pda", "oms": "/oms"}
 ROLES = {"admin", "worker", "client"}
+REPLAY_SECONDS = 15  # the same browser opening the sign-on link again this soon is let in (Samsung Internet opens it twice)
+USED = "Sign-on token already used"
+
+
+def client_mark(request: Request | None) -> str:
+    """Who opened the link: SHA-256 of the client IP (first X-Forwarded-For hop behind the proxy) and the user agent."""
+    if request is None:
+        return ""
+    ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (request.client.host if request.client else "")
+    return hashlib.sha256(f"{ip}\n{request.headers.get('user-agent') or ''}".encode()).hexdigest()
 
 
 def _secret(tenant: Tenant | None = None) -> str:
@@ -55,7 +72,7 @@ def _secret(tenant: Tenant | None = None) -> str:
     return secret
 
 
-def _verify(db: Session, token: str, expect_action: str) -> tuple[dict, Tenant]:
+def _verify(db: Session, token: str, expect_action: str, client: str = "") -> tuple[dict, Tenant]:
     try:
         aud = jwt.decode(token, options={"verify_signature": False}).get("aud", "")
     except jwt.PyJWTError:
@@ -75,9 +92,13 @@ def _verify(db: Session, token: str, expect_action: str) -> tuple[dict, Tenant]:
     if claims.get("action", "login") != expect_action:
         bad(400, "Wrong sign-on action")
     db.execute(delete(SsoNonce).where(SsoNonce.used_at < utcnow() - timedelta(hours=1)))
-    if db.get(SsoNonce, str(claims["jti"])[:64]):
-        bad(401, "Sign-on token already used")
-    db.add(SsoNonce(jti=str(claims["jti"])[:64]))
+    jti = str(claims["jti"])[:64]
+    used = db.get(SsoNonce, jti)
+    if used is None:
+        db.add(SsoNonce(jti=jti, client_hash=client))
+    elif not (expect_action == "login" and client and used.client_hash == client
+              and main.as_utc(used.used_at) >= utcnow() - timedelta(seconds=REPLAY_SECONDS)):
+        bad(401, USED)
     return claims, tenant
 
 
@@ -94,10 +115,41 @@ def _find_account(db: Session, tenant: Tenant, hr_id: str, role: str, emp: str) 
     return (user, "roster") if user is not None else (None, "")
 
 
+ERROR_TEXT = {
+    USED: "这个登录链接已经用过了。",
+    "Invalid or expired sign-on token": "这个登录链接已过期或无效（链接只在 60 秒内有效）。",
+    "Invalid sign-on token": "这个登录链接无效。",
+}
+
+
+def _error_page(status: int, detail: str) -> HTMLResponse:
+    text = ERROR_TEXT.get(detail, detail)
+    return HTMLResponse(f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Segen WMS</title>
+<body style="font-family:sans-serif;background:#f6f5f2;color:#1c2430;display:grid;place-items:center;min-height:100vh;margin:0;padding:16px;box-sizing:border-box">
+<div style="max-width:420px;background:#fff;border-radius:12px;padding:24px;box-shadow:0 1px 4px rgba(0,0,0,.08)">
+<h2 style="margin:0 0 12px;font-size:18px">没能进入 WMS</h2>
+<p style="margin:0 0 12px;line-height:1.6">{html.escape(text)}</p>
+<p style="margin:0 0 16px;line-height:1.6;color:#5b6573">请回到 HR 系统，再点一次「进入 WMS」。</p>
+<a href="/" style="display:inline-block;background:#1c2430;color:#fff;text-decoration:none;padding:8px 16px;border-radius:8px">打开 WMS 首页</a>
+<p style="margin:16px 0 0;font-size:12px;color:#8a93a0">{status} · {html.escape(detail)}</p></div></body>""",
+                        status_code=status, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
 @router.get("/sso", include_in_schema=False, response_class=HTMLResponse)
-def sso_login(t: str, db: Session = Depends(db_session)):
+def sso_login(t: str, request: Request, db: Session = Depends(db_session)):
+    """A browser (Accept: text/html) that is refused gets a short page; API clients keep the JSON answer."""
+    try:
+        return _sso_login(t, request, db)
+    except HTTPException as e:
+        if "text/html" not in (request.headers.get("accept") or ""):
+            raise
+        return _error_page(e.status_code, str(e.detail))
+
+
+def _sso_login(t: str, request: Request, db: Session):
     from ext import hrsync
-    claims, tenant = _verify(db, t, "login")
+    claims, tenant = _verify(db, t, "login", client_mark(request))
     if main.tenant_inactive(tenant):  # 停用 (platform API): nobody comes in, the token stays unused; revoke still works
         bad(403, main.TENANT_INACTIVE + "：请联系 HR 或仓库主管")
     role = claims.get("role")
