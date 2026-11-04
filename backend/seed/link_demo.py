@@ -141,6 +141,8 @@ def rename_old_usernames(db: Session) -> int:
         if user is not None and db.scalar(select(User.id).where(User.username == new)) is None:
             user.username = new
             renamed += 1
+    if renamed:
+        db.flush()   # the boot session does not autoflush: _records must find the renamed accounts by their new name
     return renamed
 
 
@@ -151,13 +153,13 @@ def run(db: Session, value: str, wms_url: str, tenant_slug: str = DEFAULT_TENANT
     from backend.models.system_setting import SystemSetting
     from backend.services.access import business_date
 
-    wms_url, tenant_slug = (wms_url or "").strip().rstrip("/"), (tenant_slug or DEFAULT_TENANT).strip().lower()
-    if not wms_url:
-        raise ValueError(f"{ENV_URL} is not set")
     rename_old_usernames(db)
+    wms_url, tenant_slug = (wms_url or "").strip().rstrip("/"), (tenant_slug or DEFAULT_TENANT).strip().lower()
     marker = db.get(SystemSetting, MARKER_KEY)
     if marker is not None and json.loads(marker.value or "{}").get("value") == value:
         return None
+    if not wms_url:
+        raise ValueError(f"{ENV_URL} is not set")
     made = _records(db, today or business_date())
     instance_id = _registration(db, wms_url, tenant_slug)
     payload = json.dumps({"value": value, "at": datetime.utcnow().replace(microsecond=0).isoformat() + "Z",

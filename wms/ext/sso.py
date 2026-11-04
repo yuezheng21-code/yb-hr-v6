@@ -18,9 +18,11 @@ keeps an admin's switch-off and ends the account's open sessions. The display na
 (HR's name setting).
 
 The link is one-time, but a browser may open it twice: Samsung Internet requests it a second time ~0.3 s after the
-first (seen in production 2026-11-04: 200, then 401 shown on screen). The same browser (same client IP and user agent)
-coming back with the same link within REPLAY_SECONDS — and while the token is still valid — is signed in again; anyone
-else, or later, is refused as before. A browser that opens /sso and is refused sees a short page (in Chinese) instead
+first (seen in production 2026-11-04: 200, then 401 shown on screen). The same browser (same client IP as the trusted
+proxy saw it — client_ip, never a hop the client wrote itself — and the same user agent) coming back with the same link
+within REPLAY_SECONDS — and while the token is still valid — is signed in again; anyone else, or later, is refused as
+before. Two requests that overlap (the second arrives while the first is still running) do not fail: the second waits for
+the first and then takes the same replay check. A browser that opens /sso and is refused sees a short page (in Chinese) instead
 of the JSON answer API clients get."""
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ import jwt
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import main
@@ -48,12 +51,30 @@ REPLAY_SECONDS = 15  # the same browser opening the sign-on link again this soon
 USED = "Sign-on token already used"
 
 
+def _trusted_hops() -> int:
+    try:
+        return max(0, int(os.getenv("TRUSTED_PROXY_HOPS", "1")))
+    except ValueError:
+        return 1
+
+
+def client_ip(request: Request) -> str:
+    """The client address as the trusted proxy saw it. Railway's proxy appends the address it received the request from to
+    any X-Forwarded-For the client sent, so only the last TRUSTED_PROXY_HOPS entries can be trusted (default 1, as the HR
+    side's login_guard.client_ip); the leading ones are whatever the client wrote. No header / 0 hops: the TCP peer."""
+    peer = request.client.host if request.client else ""
+    hops = _trusted_hops()
+    parts = [p.strip() for p in (request.headers.get("x-forwarded-for") or "").split(",") if p.strip()] if hops else []
+    if not parts:
+        return peer
+    return parts[-hops] if len(parts) >= hops else parts[0]
+
+
 def client_mark(request: Request | None) -> str:
-    """Who opened the link: SHA-256 of the client IP (first X-Forwarded-For hop behind the proxy) and the user agent."""
+    """Who opened the link: SHA-256 of the client IP (client_ip) and the user agent."""
     if request is None:
         return ""
-    ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (request.client.host if request.client else "")
-    return hashlib.sha256(f"{ip}\n{request.headers.get('user-agent') or ''}".encode()).hexdigest()
+    return hashlib.sha256(f"{client_ip(request)}\n{request.headers.get('user-agent') or ''}".encode()).hexdigest()
 
 
 def _secret(tenant: Tenant | None = None) -> str:
@@ -95,9 +116,16 @@ def _verify(db: Session, token: str, expect_action: str, client: str = "") -> tu
     jti = str(claims["jti"])[:64]
     used = db.get(SsoNonce, jti)
     if used is None:
-        db.add(SsoNonce(jti=jti, client_hash=client))
-    elif not (expect_action == "login" and client and used.client_hash == client
-              and main.as_utc(used.used_at) >= utcnow() - timedelta(seconds=REPLAY_SECONDS)):
+        try:   # the second of two near-simultaneous requests waits here for the first, then takes the replay check
+            with db.begin_nested():
+                db.add(SsoNonce(jti=jti, client_hash=client))
+                db.flush()
+        except IntegrityError:
+            used = db.get(SsoNonce, jti, populate_existing=True)
+            if used is None:
+                bad(401, USED)
+    if used is not None and not (expect_action == "login" and client and used.client_hash == client
+                                 and main.as_utc(used.used_at) >= utcnow() - timedelta(seconds=REPLAY_SECONDS)):
         bad(401, USED)
     return claims, tenant
 

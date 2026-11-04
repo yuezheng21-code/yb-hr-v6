@@ -114,8 +114,11 @@ def find_account(db: Session, identifier: Optional[str]) -> Optional[User]:
         active = db.scalars(select(User).where(func.lower(User.email) == low, User.is_active.is_(True))).all()
         if active:
             return _one(active)
-        return _one(db.scalars(select(User).join(Employee, Employee.user_id == User.id).where(
-            func.lower(Employee.email) == low, User.is_active.is_(True))).all())
+        on_record = db.scalars(select(User).join(Employee, Employee.user_id == User.id).where(
+            func.lower(Employee.email) == low, User.is_active.is_(True))).all()
+        if on_record:
+            return _one(on_record)
+        # no e-mail matched at all: a username made before the rule may contain '@' — it keeps working
     users = db.scalars(select(User).where(func.lower(User.username) == low)).all()
     exact = [u for u in users if u.username == ident]
     if exact:

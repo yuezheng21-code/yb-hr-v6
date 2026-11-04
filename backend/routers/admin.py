@@ -257,11 +257,17 @@ def update_user(
         ))
         if duplicate_email:
             raise HTTPException(409, "该邮箱已关联其他账号")
-        from backend.services.login_id import check_account_email
-        check_account_email(db, update_data["email"], user_id)   # the e-mail logs in: not another person's record
     raw_password = update_data.pop("password", None)
     employee_id_marker = object()
     employee_id = update_data.pop("employee_id", employee_id_marker)
+    new_email = update_data.get("email")
+    if new_email and (new_email != (target.email or "").strip().lower() or employee_id is not employee_id_marker):
+        # the e-mail logs in: not on another person's employee record. Checked only when it changes (or the link does),
+        # against the record this request links (its own record may carry the same e-mail)
+        from backend.services.login_id import check_account_email
+        linking = db.get(Employee, employee_id) if employee_id not in (employee_id_marker, None) else None
+        if linking is None or (linking.email or "").strip().lower() != new_email:
+            check_account_email(db, new_email, user_id)
     if raw_password and (len(raw_password) < 8 or len(raw_password.encode()) > 72):
         raise HTTPException(400, "密码须为 8–72 字节")
     if "permissions" in update_data:

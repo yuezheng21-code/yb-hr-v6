@@ -695,7 +695,13 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
     if t.cv_file_id:  # 官网投递的简历归入员工档案
         db.add(EmployeeDocument(employee_id=emp.id, category="application", title="简历 / Lebenslauf",
                                 file_id=t.cv_file_id, event_id=ev.id, uploaded_by=user.display_name))
-    emp.email = emp.email or t.email
+    if not emp.email and t.email:   # the e-mail logs in (services/login_id): only when it is nobody else's
+        from backend.services.login_id import check_employee_email
+        try:
+            check_employee_email(db, t.email, emp)
+            emp.email = t.email
+        except HTTPException:
+            t.notes = ((t.notes + "\n") if t.notes else "") + f"邮箱 {t.email} 已经用在别人身上，没有写进员工档案"
     db.commit()
     return {"employee_id": emp.id, "emp_no": emp.emp_no}
 

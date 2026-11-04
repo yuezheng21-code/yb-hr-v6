@@ -381,7 +381,7 @@ def create_employee(
         from backend.services.org import check_employee
         check_employee(db, Employee(**emp_data))   # 组织层级: office / region tier records have no warehouse
     emp = _add_with_emp_no(db, lambda emp_no: Employee(**emp_data, emp_no=emp_no))
-    _create_employee_account(
+    account = _create_employee_account(
         db,
         emp,
         username=body.account_username,
@@ -392,7 +392,9 @@ def create_employee(
 
     db.commit()
     db.refresh(emp)
-    return _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
+    out = _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
+    out["account_username"] = account.username   # HR tells the worker (it may have been made from the name)
+    return out
 
 
 @router.get("/{emp_id}")

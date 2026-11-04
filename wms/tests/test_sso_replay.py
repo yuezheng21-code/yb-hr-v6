@@ -97,3 +97,51 @@ def test_revoke_is_never_replayed(monkeypatch):
     t = token(sub="502", action="revoke")
     assert client.post("/api/v2/sso/revoke", json={"token": t}, headers=SAMSUNG).json() == {"revoked": 1}
     assert client.post("/api/v2/sso/revoke", json={"token": t}, headers=SAMSUNG).status_code == 401
+
+
+def test_a_forwarded_for_the_client_wrote_itself_does_not_count(monkeypatch):
+    """Railway's proxy appends the address it saw: 'victim-ip, attacker-ip' is the attacker, not the victim."""
+    monkeypatch.setenv("WMS_SSO_SECRET", SECRET)
+    t = token()
+    assert client.get("/sso", params={"t": t}, headers=SAMSUNG).status_code == 200
+    spoofed = {**SAMSUNG, "X-Forwarded-For": "176.1.219.209, 6.6.6.6"}
+    assert client.get("/sso", params={"t": t}, headers=spoofed).status_code == 401
+    behind_proxy = {**SAMSUNG, "X-Forwarded-For": "1.2.3.4, 176.1.219.209"}   # whatever the client wrote first
+    assert client.get("/sso", params={"t": t}, headers=behind_proxy).status_code == 200
+
+
+def test_overlapping_requests_take_the_replay_check_instead_of_failing(monkeypatch):
+    """The second request did not see the first one's row yet (still running) and inserts too: the conflict is caught and
+    the committed row decides — same browser in, another one refused; nothing ends in a 500."""
+    monkeypatch.setenv("WMS_SSO_SECRET", SECRET)
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    def request(ua):
+        return Request({"type": "http", "method": "GET", "path": "/sso", "headers": [(b"user-agent", ua.encode()),
+                        (b"x-forwarded-for", b"176.1.219.209")], "client": ("10.0.0.1", 1), "query_string": b""})
+
+    for ua, expect_ok in (("Samsung", True), ("someone-else", False)):
+        t = token()
+        jti = pyjwt.decode(t, options={"verify_signature": False})["jti"]
+        with main.SessionLocal() as first:   # the first request, committed meanwhile
+            first.add(SsoNonce(jti=jti, client_hash=sso.client_mark(request("Samsung"))))
+            first.commit()
+        with main.SessionLocal() as db:
+            real_get, seen = db.get, []
+
+            def stale_get(model, key, **kw):   # this request read before the first one committed
+                if model is SsoNonce and not seen:
+                    seen.append(key)
+                    return None
+                return real_get(model, key, **kw)
+            db.get = stale_get
+            if expect_ok:
+                claims, tenant = sso._verify(db, t, "login", sso.client_mark(request(ua)))
+                assert claims["jti"] == jti and tenant.slug == SLUG and seen == [jti]
+            else:
+                try:
+                    sso._verify(db, t, "login", sso.client_mark(request(ua)))
+                    raise AssertionError("another browser must be refused")
+                except HTTPException as e:
+                    assert (e.status_code, e.detail) == (401, sso.USED)

@@ -258,6 +258,7 @@ class ClockGeofenceTests(unittest.TestCase):
 
         self.assertIsNotNone(account)
         self.assertEqual(account.username, "newemployee")
+        self.assertEqual(response["account_username"], "newemployee")   # HR is told the login name
         self.assertEqual(account.account_category, "employee")
         self.assertTrue(bcrypt.checkpw(b"safe-pass", account.password_hash.encode()))
 

@@ -80,9 +80,10 @@ export default function Attendance({ token, user }) {
       if (form.account_username?.trim() && !/^[a-z0-9]{3,30}$/i.test(form.account_username.trim())) { showToast('用户名只能用字母和数字（3–30 位）', 'err'); return; }
       if (!form.account_password || form.account_password.length < 8) { showToast('初始密码至少 8 位', 'err'); return; }
     }
+    let created = null;
     try {
       if (editModal === 'new') {
-        await api('/api/v1/employees', { method:'POST', body:form, token });
+        created = await api('/api/v1/employees', { method:'POST', body:form, token });
       } else {
         const body = { ...form };
         ['id', 'emp_no', 'created_at', 'updated_at', 'hourly_rate', 'status', 'leave_date', 'org_tier_effective', 'org_unit'].forEach(key => delete body[key]);
@@ -91,7 +92,7 @@ export default function Attendance({ token, user }) {
       setEditModal(null);
       load();
       showToast(editModal === 'new'
-        ? '员工档案和工人登录账号已创建'
+        ? `员工档案和工人登录账号已创建${created?.account_username ? `：用户名 ${created.account_username}（也可以用工号 ${created.emp_no || ''} 登录）` : ''}`
         : '员工已更新');
     } catch (e) {
       showToast(e.message, 'err');

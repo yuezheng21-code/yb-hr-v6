@@ -33,8 +33,9 @@ export default function HRAccountProvisioner({ token }) {
   const availableEmployees = useMemo(() => employees, [employees]);
   const chooseEmployee = value => {
     const employee = availableEmployees.find(item => String(item.id) === value);
+    // letters and digits only (services/login_id): the 工号 without its dashes, YB-2026-012 → yb2026012
     const suggestedUsername = employee?.emp_no
-      ? 'w_' + employee.emp_no.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 42)
+      ? employee.emp_no.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 30)
       : '';
     setCreated(null);
     setForm(current => ({
@@ -121,7 +122,7 @@ export default function HRAccountProvisioner({ token }) {
             <option value="employee">正式员工</option>
           </select>
         </label>
-        <label className="mz-field"><span>登录账号 *</span><input className="mz-input" autoComplete="off" maxLength={50} value={form.username} onChange={event => { setCreated(null); setForm({ ...form, username: event.target.value }); }} placeholder="选择员工后自动建议，可修改" /></label>
+        <label className="mz-field"><span>登录账号 *</span><input className="mz-input" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={30} value={form.username} onChange={event => { setCreated(null); setForm({ ...form, username: event.target.value.trim().toLowerCase() }); }} placeholder="选择员工后自动建议，可修改" /><small className="mz-muted">只用字母和数字（3–30 位）；员工也可以用工号或邮箱登录</small></label>
         <label className="mz-field"><span>显示姓名 *</span><input className="mz-input" maxLength={100} value={form.display_name} onChange={event => setForm({ ...form, display_name: event.target.value })} /></label>
         <label className="mz-field"><span>关联邮箱（可选）</span><input className="mz-input" type="email" autoComplete="email" value={form.email} onChange={event => setForm({ ...form, email: event.target.value })} placeholder="用于密码找回" /></label>
         <label className="mz-field"><span>初始登录密码 *</span>
