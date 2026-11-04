@@ -267,3 +267,53 @@ def run_on_boot(engine: Engine) -> Optional[dict]:
     except Exception as exc:   # the transaction rolled back: nothing changed
         print(f"❌ Test data purge failed, nothing changed: {type(exc).__name__}: {exc}")
         return None
+
+
+# ── Tables of an earlier version that the data model no longer has (the report lists them as "not touched") ──
+LEGACY_ENV = "PURGE_LEGACY_TABLES"
+LEGACY_MARKER_KEY = "legacy_tables_dropped"
+LEGACY_TABLES = ("doc_connections", "doc_sync_logs", "message_channels", "message_logs", "paper_transcripts",
+                 "permissions", "role_permissions", "roles")
+
+
+def drop_legacy(conn: Connection, value: str, now: Optional[datetime] = None) -> dict:
+    """Copy the legacy tables present (and still outside the data model) to schema legacy_backup_<UTC stamp>, then drop
+    them in one statement; PostgreSQL only, in the caller's transaction. Returns {tables, rows, backup_schema}."""
+    if conn.dialect.name != "postgresql":
+        raise RuntimeError("legacy tables are dropped on PostgreSQL only")
+    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    present = set(inspect(conn).get_table_names())
+    tables = [t for t in LEGACY_TABLES if t in present and t not in _metadata().tables]
+    rows = {t: conn.execute(text(f'SELECT COUNT(*) FROM "{t}"')).scalar_one() for t in tables}
+    backup = f"legacy_backup_{now:%Y%m%d_%H%M%S}"
+    if tables:
+        conn.execute(text(f'CREATE SCHEMA "{backup}"'))
+        for t in tables:
+            conn.execute(text(f'CREATE TABLE "{backup}"."{t}" AS TABLE public."{t}"'))
+        conn.execute(text("DROP TABLE " + ", ".join(f'public."{t}"' for t in tables)))
+    payload = json.dumps({"value": value, "at": now.isoformat() + "Z", "tables": rows, "backup_schema": backup if tables else None})
+    params = {"k": LEGACY_MARKER_KEY, "v": payload, "by": "purge", "at": now}
+    if conn.execute(text("SELECT 1 FROM system_settings WHERE key = :k"), params).first():
+        conn.execute(text("UPDATE system_settings SET value = :v, updated_by = :by, updated_at = :at WHERE key = :k"), params)
+    else:
+        conn.execute(text("INSERT INTO system_settings (key, value, updated_by, updated_at) VALUES (:k, :v, :by, :at)"), params)
+    return {"tables": rows, "backup_schema": backup if tables else None}
+
+
+def drop_legacy_on_boot(engine: Engine) -> Optional[dict]:
+    """PURGE_LEGACY_TABLES=confirm-<x>: back up and drop the legacy tables, once per value. Never raises."""
+    value = os.environ.get(LEGACY_ENV, "").strip()
+    if not value.startswith("confirm-"):
+        return None
+    try:
+        with engine.begin() as conn:
+            raw = conn.execute(text("SELECT value FROM system_settings WHERE key = :k"), {"k": LEGACY_MARKER_KEY}).scalar()
+            if raw and json.loads(raw).get("value") == value:
+                print(f"🧹 Legacy tables {value!r} already dropped; remove {LEGACY_ENV}")
+                return None
+            done = drop_legacy(conn, value)
+        print(f"🧹 Legacy tables dropped: {done['tables']}; backup schema {done['backup_schema']}")
+        return done
+    except Exception as exc:
+        print(f"❌ Legacy tables not dropped, nothing changed: {type(exc).__name__}: {exc}")
+        return None
