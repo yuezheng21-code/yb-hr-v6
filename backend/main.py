@@ -74,6 +74,8 @@ def _init_db_background():
         # ── Clean start: PURGE_TEST_DATA=report | confirm-<date> (before the seed, which then stays demo-free) ──
         from backend.services.clean_start import run_on_boot as _purge_test_data
         _purge_test_data(database.engine)
+        from backend.services.clean_start import drop_legacy_on_boot as _drop_legacy
+        _drop_legacy(database.engine)      # PURGE_LEGACY_TABLES=confirm-<date>: tables an earlier version left behind
 
         # ── Seed data (with retry) ───────────────────────────────────────────
         with _db_lock:
@@ -99,6 +101,9 @@ def _init_db_background():
                     time.sleep(_INIT_RETRY_DELAY)
                 else:
                     raise  # re-raise on final attempt
+
+        from backend.seed.link_demo import run_on_boot as _link_demo
+        _link_demo(database.SessionLocal)   # LINK_DEMO=<value>: TEST 联通演示 HR 仓库 SEGEN → segen WMS (off by default)
 
         try:
             from backend.services.time_audit import ensure_baseline
