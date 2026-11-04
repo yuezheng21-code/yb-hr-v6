@@ -235,6 +235,7 @@ class UnassignedClockTests(SiteBase):
         self.assertEqual(self.events(), [])
 
     def test_people_on_their_sites_are_unchanged(self):
+        self.legal_aueg(self.p)   # F-P2: P's AÜG placement as 0.3 allows it (else the punch waits as 待归属, REASON_BLOCKED)
         r = self.kiosk(self.at(7), badge=BADGE)                      # Y: home W1, switch off
         self.assertFalse(r["unassigned_site"])
         with fixed_now(self.at(7)):
@@ -427,6 +428,7 @@ class SitesOnTests(SiteBase):
         self.assertEqual((r["clock_type"], r["unassigned_site"]), ("in", True))
         self.assertEqual(len([m for m in self.alerts() if m.recipient_role == "hr"]), 1)
         self.assertEqual([(g["emp_no"], g["status"]) for g in self.queue()["rows"]], [("Y1", "open")])
+        self.legal_aueg(self.p)   # F-P2: P's AÜG placement as 0.3 allows it (Rental 579), so his punch links as before
         with fixed_now(self.at(7)):
             r = C.qr_punch(C.QrPunchIn(token="static-token-w1"), user=self.wk_p, db=self.db)
         self.assertFalse(r["unassigned_site"])

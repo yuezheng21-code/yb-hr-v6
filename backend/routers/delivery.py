@@ -258,6 +258,8 @@ def get_delivery_master_data(
         missing_ids = package_customer_ids - {customer.id for customer in customers}
         customers.extend(db.scalars(select(Customer).where(Customer.id.in_(missing_ids))).all())
 
+    from backend.services.may_work import werk_hourly_warnings
+    hourly = werk_hourly_warnings(db, package_ids=[package.id for package in packages])
     return {
         "customers": [
             {"id": customer.id, "name": customer.name, "is_active": customer.is_active}
@@ -276,8 +278,11 @@ def get_delivery_master_data(
             }
             for link in links
         ],
-        "contracts": [_contract_dict(contract) for contract in contracts],
-        "work_packages": [_package_dict(package) for package in packages],
+        # topic 3 (read-only, never blocks): a Werkvertrag package priced by the hour — on the package and on its contract
+        "contracts": [{**_contract_dict(contract), "compliance_warnings": [
+            w for w in hourly.values() if w["customer_contract_id"] == contract.id]} for contract in contracts],
+        "work_packages": [{**_package_dict(package), "compliance_warnings": [hourly[package.id]] if package.id in hourly else []}
+                          for package in packages],
     }
 
 
@@ -685,6 +690,12 @@ def _rate_dict(db: Session, rate: WorkPackageRate, on: date, names: dict) -> dic
     return out
 
 
+def _werk_hourly(db: Session, package: WorkPackage, on: date) -> dict:
+    """Topic 3 (2.15 合同价): services/may_work.werk_hourly_warnings for one package — read-only, never blocks."""
+    from backend.services.may_work import werk_hourly_warnings
+    return werk_hourly_warnings(db, package_ids=[package.id], on=on)
+
+
 def _hourly_margin(rates: list[WorkPackageRate], on: date, factor: float) -> dict:
     """客户价 − 员工时薪 × 雇主成本系数 = 毛利 / 小时, from the hourly rates valid on ``on``."""
     def pick(kind: str) -> Optional[WorkPackageRate]:
@@ -855,6 +866,8 @@ def list_package_rates(
         "shortfall_price": shortfall,
         "operation_options": operation_options,
         "can_write": can_write,
+        # topic 3 (read-only): a Werkvertrag package with an hourly customer price
+        "compliance_warnings": list(_werk_hourly(db, package, day).values()),
     }
 
 
@@ -896,8 +909,12 @@ def create_package_rate(
 
     hint = _minimum_wage_hint(db, _hourly_pay(rate.rate_kind, rate.rate_basis, rate.rate_amount, rate.guaranteed_hourly_floor),
                               rate.effective_from, rate.effective_until)
+    warnings = [hint] if hint else []
+    if rate.rate_kind == "customer_receivable" and rate.rate_basis == "hour":
+        # topic 3: saved all the same (read-only warning, never blocks)
+        warnings += [w["text"] for w in _werk_hourly(db, package, business_date()).values()]
     return {"rate": _rate_dict(db, rate, business_date(), _user_names(db, [rate])), "closed": closed,
-            "warnings": [hint] if hint else []}
+            "warnings": warnings}
 
 
 @router.post("/rates/{rate_id}/end")

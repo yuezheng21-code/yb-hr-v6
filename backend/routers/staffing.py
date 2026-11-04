@@ -6,7 +6,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select, true
+from sqlalchemy import or_, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -232,12 +232,9 @@ def _revoke_lost_wms_access(db: Session, employee_id: int) -> None:
 
 
 def _last_recorded_day(db: Session, assignment_id: int) -> Optional[date]:
-    """The last work day a timesheet, clock event or operation record names this placement for."""
-    return max([d for d in (
-        db.scalar(select(func.max(Timesheet.work_date)).where(Timesheet.work_assignment_id == assignment_id)),
-        db.scalar(select(func.max(ClockEvent.work_date)).where(ClockEvent.work_assignment_id == assignment_id)),
-        db.scalar(select(func.max(OperationLog.work_date)).where(OperationLog.work_assignment_id == assignment_id)),
-    ) if d], default=None)
+    """The last work day a timesheet, clock event or operation record names this placement for (may_work.
+    last_recorded_day: the same day is the end of a legacy completed placement without one, F-P4)."""
+    return may_work.last_recorded_day(db, assignment_id)
 
 
 def _closing_day(db: Session, assignment: WorkAssignment, package: WorkPackage, start: date) -> date:

@@ -502,7 +502,8 @@ function ActionDrawer({ action, emp, contract, entities, token, onClose, onDone 
         + (res.warnings?.length ? `。请注意：${res.warnings.join('；')}` : ''), res.warnings?.length ? 'warn' : 'ok');
       onDone(kind, res, file, useTpl, prefillFor(kind, f, emp));
     } catch (e) {
-      // old_contract_overlap (B2-P5): a contract of another company that already ended / was revised covers the new days
+      // F-P5: a contract of another company that already ended / was revised is part of employer_change_required now
+      // (confirming corrects it too); old_contract_overlap is kept for an older server
       if (e.status === 409 && ['employer_change_required', 'placement_conflict', 'old_contract_overlap'].includes(e.detail?.code)) setConflict(e.detail);
       else showToast(e.message, 'err');
     }
@@ -620,6 +621,11 @@ function ActionDrawer({ action, emp, contract, entities, token, onClose, onDone 
             {conflict.code === 'employer_change_required' && !conflict.placements && <div style={{ marginTop: 8 }}>
               <button className="mz-btn mz-btn-p" disabled={busy} onClick={() => submit({ employer_change: true })}>确认这是换公司并保存</button>
               <div style={{ marginTop: 6, color: 'var(--tx2)' }}>确认后原合同在新合同开始前一天结束，系统生成换公司清单（离职 / 入职申报、PNR、工作许可、年假和 Zeitkonto 结清等）。只是想在另一家公司多干几个小时的，不要确认：走 Rental 579 集团内派遣。</div>
+              {(conflict.contracts || []).some(c => ['ended', 'amended'].includes(c.status)) && <ul style={{ margin: '6px 0 0', paddingLeft: 18, color: 'var(--tx2)' }}>
+                {/* F-P5: a contract of the other company that already ended / was revised is corrected too (audited) */}
+                {conflict.contracts.map(c => <li key={c.contract_id}>{c.employer} {c.contract_no}（{c.status === 'ended' ? '已经结束' : c.status === 'amended' ? '已被修订' : '生效中'}）：确认后{c.on_confirm === 'cancel' ? '作废（它不早于新合同开始）' : '结束日改成新合同开始前一天'}</li>)}
+                <li>已经结束 / 已被修订的合同也一并更正，写入审计；会改动已发工资月份的，系统拒绝（409），按工资更正流程处理。</li>
+              </ul>}
             </div>}
             {(conflict.placements?.assignment_ids || conflict.assignment_ids || []).length > 0 && <div style={{ marginTop: 6 }}>
               请先在「驻场编制」结束或改派驻场 #{(conflict.placements?.assignment_ids || conflict.assignment_ids).join('、#')}，再签合同。</div>}

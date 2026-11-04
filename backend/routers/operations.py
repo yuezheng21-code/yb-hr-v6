@@ -954,20 +954,24 @@ def reject_logs(body: IdsIn, user: User = Depends(get_current_user), db: Session
 def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """补充员工映射/作业类型后，重新匹配所有 unmatched 记录。
 
-    A person this re-match attaches to a row that had none is admitted by the ingest's rules:
-      · a row of an ingest source: the source's warehouse is the person's site on the work date by sites.match_sites
-        (before the switch 「只凭驻场进场」 home + secondary + placements + the warehouse of that day's contract, so a record
-        from before a transfer still matches — B2-P12 / plan 2.6), or one of their placements there covers the day (a
-        completed one too, as the ingest takes late pushes); otherwise 「员工映射不属于接入源绑定仓库」;
-      · every row: the person is in the account's data scope or placed at the row's warehouse on the work date — the
-        file import refuses exactly the others (B2-I3); otherwise 「员工不在当前账户的数据范围内」.
+    A person this re-match attaches to a row that had none is admitted by the rule that row's way in applies:
+      · a row of an ingest source (F-I1): that source's own admission rule, the one operations.ingest applied — the
+        source's warehouse is the person's current primary or secondary warehouse (ingest's allowed_employee_ids), one of
+        their placements there covers the work date (a completed one too, as the ingest takes late pushes), or it was
+        their site that day by sites.match_sites (before the switch 「只凭驻场进场」 also the warehouse of that day's
+        contract, so a record from before a transfer still matches — B2-P12 / plan 2.6); otherwise
+        「员工映射不属于接入源绑定仓库」. The account's data scope is not applied to it: the ingest never did;
+      · a row without an ingest source (file import, manual): the person is in the account's data scope or placed at the
+        row's warehouse on the work date — the file import refuses exactly the others (B2-I3); otherwise
+        「员工不在当前账户的数据范围内」.
     A refused row goes back to unmatched without a person. A row that already had its person keeps it: that was
     decided when it was booked (the ingest admitted it) or by HR."""
-    from backend.services.ops_ingest import _placed_on, name_aliases, site_of_the_day
+    from backend.services.ops_ingest import _placed_on, name_aliases, site_of_the_day, source_home
     _require(user, WRITE_ROLES)
     # 0.12: also the records without a person (in the account's warehouses) — they were never re-matched before
     logs = _open_rows(db, user, OperationLog.status == "unmatched")
     matchers: dict = {}
+    shared: dict = {}   # F-I3: the employee-wide indexes of the matchers, read once for this request
     sources: dict[int, IngestSource] = {}
     windows: dict[str, dict] = {}
     scope_ids: Optional[set[int]] = None
@@ -991,7 +995,7 @@ def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(g
         cache_key = (log.source_system or "generic", source_id)
         if cache_key not in matchers:
             matchers[cache_key] = Matcher(
-                db, log.source_system or "generic", operator_mapping=operator_mapping
+                db, log.source_system or "generic", operator_mapping=operator_mapping, shared=shared
             )
         m = matchers[cache_key]
         before = (log.employee_id, log.emp_no, log.emp_name, log.supplier_id)
@@ -1000,10 +1004,11 @@ def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(g
         if before[0] is None and log.employee_id is not None:
             if source_config is not None:
                 source_warehouse = (source_config.default_warehouse or "").strip().upper()
-                if not (site_of_the_day(db, log.employee_id, log.work_date, source_warehouse)
-                        or placed_at(source_warehouse, log.employee_id, log.work_date)):
+                if not (source_home(db, log.employee_id, source_warehouse)
+                        or placed_at(source_warehouse, log.employee_id, log.work_date)
+                        or site_of_the_day(db, log.employee_id, log.work_date, source_warehouse)):
                     refusal = "员工映射不属于接入源绑定仓库"
-            if refusal is None:
+            else:
                 if scope_ids is None:
                     scope_ids = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
                 if log.employee_id not in scope_ids and not placed_at(log.warehouse_code, log.employee_id, log.work_date):
@@ -1023,7 +1028,7 @@ def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(g
     if user.role in CONFIG_ROLES:
         if scope_ids is None:
             scope_ids = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
-        listed_aliases = [a for a in name_aliases(db) if a["employee_id"] in scope_ids]
+        listed_aliases = [a for a in name_aliases(db, shared) if a["employee_id"] in scope_ids]
     return {"checked": len(logs), "matched": fixed, "still_unmatched": len(logs) - fixed,
             "verification_cases_created": verification_cases_created, "name_aliases": listed_aliases}
 

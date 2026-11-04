@@ -124,6 +124,66 @@ except ImportError:  # pragma: no cover
 _CACHE: dict[str, tuple[str, dict]] = {}  # tenant id → (version, parsed payload) of the current snapshot
 
 
+# ── employee numbers (0.12 / 2.1–2.2): the same normalisation as HR's services/emp_no.normalize_emp_no ─────────────
+
+# hyphen / dash variants → '-' and every whitespace character (plus the invisible ones) — HR's DASHES / SPACES exactly
+_EMP_DASHES = re.compile("[‐‑‒–—―⁃−⸺⸻﹘﹣－˗֊᠆]")
+_EMP_SPACES = re.compile("[\\s​‌‍⁠﻿\xad]+")
+TASK_OPEN_STATUSES = ("released", "accepted", "in_progress", "exception")      # a WorkTask still to be done
+WORK_ORDER_CLOSED_STATUSES = ("done", "rejected", "cancelled")                 # a WorkOrder that needs nobody any more
+
+
+def normalize_emp_no(value: Any) -> str:
+    """The normalised employee number ('' for none): Unicode NFKC (full-width ＹＢ－２０２６ → YB-2026), no whitespace,
+    every dash → '-', upper case — HR's rule, so yb-2026-099 and YB-2026-099 are one person on both sides."""
+    import unicodedata
+    if value is None:
+        return ""
+    text = unicodedata.normalize("NFKC", str(value))
+    return _EMP_DASHES.sub("-", _EMP_SPACES.sub("", text)).upper()
+
+
+def same_employee_no(a: Any, b: Any) -> bool:
+    """F-I2: do two employee numbers name the same person (equal after normalize_emp_no; empty never matches)."""
+    na = normalize_emp_no(a)
+    return bool(na) and na == normalize_emp_no(b)
+
+
+def assignee_spellings(db: Session, tenant_id: str, employee_no: Any, status: str = "") -> list[str]:
+    """F-I2: every spelling under which this warehouse's tasks are assigned to this number (the account's own spelling
+    first) — for GET /api/v1/tasks, which compares normalised numbers. Read from the tasks a worker's list can show: the
+    status asked for, else the open ones (a closed task under an older spelling is history, listed by the exact one)."""
+    own = employee_no or ""
+    number = normalize_emp_no(own)
+    if not number:
+        return [own] if own else []
+    query = select(WorkTask.assigned_employee_no).where(WorkTask.tenant_id == tenant_id, WorkTask.assigned_employee_no != "")
+    query = query.where(WorkTask.status == status) if status else query.where(WorkTask.status.in_(TASK_OPEN_STATUSES))
+    out = [own] if own else []
+    for spelling in db.scalars(query.distinct()).all():
+        if spelling and spelling not in out and normalize_emp_no(spelling) == number:
+            out.append(spelling)
+    return out
+
+
+def respell_open_work(db: Session, tenant_id: str, old: str, new: str) -> dict:
+    """F-I2: HR fixed only the spelling of a person's number (old and new normalise to the same) and the roster moved the
+    account to the new one: the open tasks (WorkTask.assigned_employee_no) and the open work orders
+    (WorkOrder.requested_employee_no) of this warehouse assigned to the old spelling follow — in the caller's transaction,
+    so the PDA keeps the running task. A different number is never re-pointed. Returns {tasks, work_orders}."""
+    if not old or not new or old == new or not same_employee_no(old, new):
+        return {"tasks": 0, "work_orders": 0}
+    tasks = db.scalars(select(WorkTask).where(WorkTask.tenant_id == tenant_id, WorkTask.assigned_employee_no == old,
+                                              WorkTask.status.in_(TASK_OPEN_STATUSES))).all()
+    for task in tasks:
+        task.assigned_employee_no = new
+    orders = db.scalars(select(WorkOrder).where(WorkOrder.tenant_id == tenant_id, WorkOrder.requested_employee_no == old,
+                                                WorkOrder.status.not_in(WORK_ORDER_CLOSED_STATUSES))).all()
+    for wo in orders:
+        wo.requested_employee_no = new
+    return {"tasks": len(tasks), "work_orders": len(orders)}
+
+
 # ── state and snapshot access ────────────────────────────────────────────────
 
 def paired(tenant: Tenant) -> bool:
@@ -1131,7 +1191,10 @@ def apply_roster(db: Session, tenant: Tenant, now: Optional[datetime] = None) ->
     worker account is created next to an admin account with the entry's emp_no. The
     account gets managed_by 'hr_roster', role worker, the roster's display name and hr_role; one the roster switched off
     is switched on again — never one an admin or HR switched off. Roster accounts not on the fresh roster are switched
-    off (deactivated_by 'roster'). Stale or not today's: nobody is touched, one 'hr_roster' exception is raised."""
+    off (deactivated_by 'roster'). Stale or not today's: nobody is touched, one 'hr_roster' exception is raised.
+    F-I2: when an account's employee_no changes only in spelling (HR fixed yb-2026-099 → YB-2026-099; the account is the
+    one with the entry's HR user id), its open tasks and open work orders move to the new spelling in the same transaction
+    (respell_open_work; counted in respelled_tasks / respelled_work_orders)."""
     st = roster_state(db, tenant, now)
     if not st["enabled"]:
         return {"status": "disabled"}
@@ -1162,7 +1225,8 @@ def apply_roster(db: Session, tenant: Tenant, now: Optional[datetime] = None) ->
     staff_emps = {u.employee_no for u in users if u.role != "worker" and u.employee_no}  # admin / client accounts' numbers
     taken = {u.username for u in users}
     listed: set[str] = set()
-    counts = dict.fromkeys(("created", "adopted", "updated", "reactivated", "deactivated", "kept_inactive", "skipped", "merged"), 0)
+    counts = dict.fromkeys(("created", "adopted", "updated", "reactivated", "deactivated", "kept_inactive", "skipped", "merged",
+                            "respelled_tasks", "respelled_work_orders"), 0)
     for entry in st["entries"]:
         emp = entry["emp_no"]
         hid = str(entry["hr_user_id"]) if entry.get("hr_user_id") is not None else ""
@@ -1207,6 +1271,10 @@ def apply_roster(db: Session, tenant: Tenant, now: Optional[datetime] = None) ->
             if not account.active and not account.deactivated_by and not account.hr_user_id:
                 account.deactivated_by = "admin"  # a local account switched off before: the roster does not switch it on
         before = (account.employee_no, account.display_name, account.hr_user_id, account.hr_role, account.role, account.active)
+        if account.employee_no and account.employee_no != emp:   # F-I2: only the spelling changed → open work follows
+            moved = respell_open_work(db, tenant.id, account.employee_no, emp)
+            counts["respelled_tasks"] += moved["tasks"]
+            counts["respelled_work_orders"] += moved["work_orders"]
         account.managed_by, account.role, account.employee_no, account.client_code = main.ROSTER_MANAGED, "worker", emp, ""
         account.display_name, account.hr_role = (entry.get("display_name") or emp)[:160], entry["role"]
         if hid:

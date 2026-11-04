@@ -348,35 +348,126 @@ def other_numbers(db: Session, number: Optional[str]) -> set[str]:
     return out
 
 
-def stored_spellings(db: Session, numbers: Iterable[str], source: Optional[str] = None) -> dict[str, set[str]]:
-    """B2-I2: {normalised number: the other spellings of it stored on its rows} — the emp_no_raw and operator_ref values of
-    the rows whose emp_no is that number (``source``: only that source's rows) that normalise to it, without the number
-    itself. A row the code before 0.12 booked kept its key work:{ref}:{the string as received}; after the migration its
-    emp_no holds the normalised number and emp_no_raw (operator_ref) the old spelling. One query for all numbers."""
-    wanted = sorted({n for n in numbers if n})
-    out: dict[str, set[str]] = {n: set() for n in wanted}
+def _key_namespace(namespace: Any) -> str:
+    """The namespace part of an idempotency key exactly as build_external_reference writes it."""
+    return str(namespace or "generic").strip()[:60] or "generic"
+
+
+def work_key_prefix(namespace: Any, work_ref: str) -> str:
+    """F-I3: '{namespace}:work:{work_ref}:' — what every stored key of one work event starts with (build_external_reference
+    of work:{ref}:{the person as sent then}) while the key is not hashed. A work_ref has no ':' after its own format
+    (WMS_WORK_REFS), so the rest of such a key is the person part: a number spelling, an operator, or op:{operator}."""
+    return f"{_key_namespace(namespace)}:work:{work_ref}:"
+
+
+def _hashed_key_prefix(namespace: Any) -> str:
+    """The start of a key build_external_reference hashed (key longer than 120): '{namespace[:48]}:sha256:'."""
+    return f"{_key_namespace(namespace)[:max(1, 120 - 72)]}:sha256:"
+
+
+# probes (a, b) with a < b by code point that every linguistic collation orders the other way (punctuation, case, dash,
+# full width): when one of them fails, a range on external_ref is not a prefix search (F-I3)
+_CODEPOINT_PROBES = (("a:z", "a;b"), ("B", "a"), ("a-z", "aa"), ("z", "Ｙ"), ("Z9", "a0"))
+_CODEPOINT_ORDER: dict[str, bool] = {}
+
+
+def external_ref_codepoint_order(db: Session) -> bool:
+    """F-I3: does this database compare operation_logs.external_ref by code point — SQLite (BINARY), PostgreSQL with the C /
+    POSIX / C.UTF-8 collation? Only then is the range [prefix, prefix with its last ':' → ';') on uq_oplog_source_ref the
+    same as "starts with prefix". A linguistic collation (glibc en_US / de_DE, ICU) skips punctuation on the first level,
+    so such a range misses most keys of the prefix: then stored_spellings goes through ix_operation_logs_emp_no instead.
+    Asked once per database (the column's own collation, else the database default), cached for the process."""
+    bind = db.get_bind()
+    engine = getattr(bind, "engine", bind)   # a Session bound to a Connection: its Engine
+    key = engine.url.render_as_string(hide_password=True)
+    if key in _CODEPOINT_ORDER:
+        return _CODEPOINT_ORDER[key]
+    name = bind.dialect.name
+    if name == "sqlite":
+        ordered = True
+    elif name == "postgresql":
+        from sqlalchemy import text as _text
+        collation = db.execute(_text(
+            "SELECT collation_name FROM information_schema.columns WHERE table_name = 'operation_logs' "
+            "AND column_name = 'external_ref' AND table_schema = current_schema()")).scalar()
+        collate = ' COLLATE "' + str(collation).replace('"', '""') + '"' if collation else ""
+        tests = " AND ".join(f"(CAST(:a{i} AS VARCHAR){collate} < CAST(:b{i} AS VARCHAR){collate})"
+                             for i in range(len(_CODEPOINT_PROBES)))
+        params = {}
+        for i, (a, b) in enumerate(_CODEPOINT_PROBES):
+            params[f"a{i}"], params[f"b{i}"] = a, b
+        ordered = bool(db.execute(_text(f"SELECT {tests}"), params).scalar())
+    else:
+        ordered = False
+    _CODEPOINT_ORDER[key] = ordered
+    return ordered
+
+
+def stored_spellings(db: Session, events: Iterable[tuple[Any, str, str]], source: Optional[str] = None
+                     ) -> dict[tuple[str, str], set[str]]:
+    """B2-I2 / F-I3: {(work_key_prefix, normalised number): the other spellings of the number stored in keys of THIS work
+    event} for every event (namespace, work_ref, normalised number) of a batch. Only the event's own keys are read:
+      · keys that are not hashed: the rows whose external_ref starts with '{namespace}:work:{ref}:' (``source``: only that
+        source's rows) — the rest of the key is the person as the code then sent it; every such rest that normalises to
+        the number (and is not the number itself) is a spelling. This finds the key whatever the row holds today: also an
+        old operator-only row nobody has matched yet (emp_no NULL — the residual of B2-I2), and a row HR re-assigned;
+      · hashed keys (longer than 120): '{namespace[:48]}:sha256:…' of the rows whose emp_no is the number — their
+        emp_no_raw / operator_ref spellings, from which duplicate_keys rebuilds (and hashes) the keys.
+    Access path: SQLite and a code-point collation → ranges on uq_oplog_source_ref (source, external_ref); a linguistic
+    PostgreSQL collation (external_ref_codepoint_order) → ix_operation_logs_emp_no (the number, or no number) with the
+    prefixes as a filter. One query per 200 events (an API push is one record)."""
+    wanted: dict[tuple[str, str], tuple[str, str]] = {}   # (prefix, number) → (hashed prefix, number)
+    for namespace, work_ref, number in events:
+        if number and work_ref:
+            wanted[(work_key_prefix(namespace, work_ref), number)] = (_hashed_key_prefix(namespace), number)
+    out: dict[tuple[str, str], set[str]] = {k: set() for k in wanted}
     if not wanted:
         return out
-    for start in range(0, len(wanted), 500):
-        stmt = select(OperationLog.emp_no, OperationLog.emp_no_raw, OperationLog.operator_ref).where(
-            OperationLog.emp_no.in_(wanted[start:start + 500]),
-            or_(OperationLog.emp_no_raw.is_not(None), OperationLog.operator_ref.is_not(None)))
-        if source is not None:
-            stmt = stmt.where(OperationLog.source == source)
-        for number, raw, operator in db.execute(stmt.distinct()).all():
-            for spelling in (raw, operator):
-                if spelling and spelling != number and normalize_emp_no(spelling) == number:
-                    out[number].add(spelling)
+    ranged = external_ref_codepoint_order(db)
+    items = sorted(wanted.items())
+    for start in range(0, len(items), 200):
+        chunk = items[start:start + 200]
+        prefixes = sorted({p for (p, _n), _h in chunk})
+        hashed: dict[str, set[str]] = {}
+        for _k, (hp, number) in chunk:
+            hashed.setdefault(hp, set()).add(number)
+        columns = (OperationLog.external_ref, OperationLog.emp_no, OperationLog.emp_no_raw, OperationLog.operator_ref)
+        same_source = [OperationLog.source == source] if source is not None else []
+        if ranged:
+            # a prefix ending in ':' is the code-point range [prefix, prefix[:-1] + ';'); source repeated in every branch
+            # so each one is a range on (source, external_ref)
+            branches = [and_(*same_source, OperationLog.external_ref >= p, OperationLog.external_ref < p[:-1] + ";")
+                        for p in prefixes]
+            branches += [and_(*same_source, OperationLog.external_ref >= hp, OperationLog.external_ref < hp[:-1] + ";",
+                              OperationLog.emp_no.in_(sorted(numbers))) for hp, numbers in sorted(hashed.items())]
+            stmt = select(*columns).where(or_(*branches))
+        else:
+            numbers = sorted({n for (_p, n), _h in chunk})
+            starts = [OperationLog.external_ref.startswith(p, autoescape=True) for p in prefixes + sorted(hashed)]
+            stmt = select(*columns).where(*same_source, or_(OperationLog.emp_no.in_(numbers), OperationLog.emp_no.is_(None)),
+                                          or_(*starts))
+        for ref, emp_no, raw, operator in db.execute(stmt).all():
+            ref = ref or ""
+            for (prefix, number), (hp, _n) in chunk:
+                if ref.startswith(prefix):
+                    spelling = ref[len(prefix):]
+                    if spelling and spelling != number and normalize_emp_no(spelling) == number:
+                        out[(prefix, number)].add(spelling)
+                elif ref.startswith(hp) and emp_no == number:
+                    for spelling in (raw, operator):
+                        if spelling and spelling != number and normalize_emp_no(spelling) == number:
+                            out[(prefix, number)].add(spelling)
     return out
 
 
 def duplicate_keys(db: Session, rec: dict, source: str, header_map: dict[str, str], namespace: str,
-                   spellings: Optional[dict[str, set[str]]] = None) -> list[str]:
+                   spellings: Optional[dict[tuple[str, str], set[str]]] = None) -> list[str]:
     """Every stored external_ref that means "this event is booked already", besides the new key itself: the key with the
-    string as received (before 0.12), the keys with every other spelling of the normalised number stored on its rows
-    (B2-I2: an event booked before 0.12 as yb-2026-012 and re-pushed after 2.1 / 2.2 as YB-2026-012), and the keys with
-    the person's other numbers (6.8 hook). Permanent, not a transition rule. ``spellings``: stored_spellings() of the
-    batch, computed once by the caller (else read here)."""
+    string as received (before 0.12), the keys with every other spelling of the normalised number stored in this event's
+    keys (B2-I2: an event booked before 0.12 as yb-2026-012 and re-pushed after 2.1 / 2.2 as YB-2026-012 — also when that
+    old row was operator-only and is still without a person, F-I3), and the keys with the person's other numbers (6.8
+    hook). Permanent, not a transition rule. ``spellings``: stored_spellings() of the batch, computed once by the caller
+    (else read here)."""
     keys: list[str] = []
     received = received_work_ref_key(rec, source, header_map)
     if received:
@@ -384,9 +475,10 @@ def duplicate_keys(db: Session, rec: dict, source: str, header_map: dict[str, st
     if _is_work_ref_event(rec, source, header_map):
         number = normalize_emp_no(rec.get("emp_no"))
         if number:
-            known = spellings.get(number) if spellings is not None and number in spellings else None
+            event = (work_key_prefix(namespace, rec["work_ref"]), number)
+            known = spellings.get(event) if spellings is not None and event in spellings else None
             if known is None:
-                known = stored_spellings(db, [number], source).get(number, set())
+                known = stored_spellings(db, [(namespace, rec["work_ref"], number)], source).get(event, set())
             variants = set(known)
             operator = str(rec.get("operator") or "").strip()
             if operator and normalize_emp_no(operator) == number:
@@ -633,10 +725,14 @@ class Matcher:
     returns codes: the longest matching keyword within that tier ('relabeling' → RELABEL by 'relabel', not LABEL by
     'label'); the earlier matching keeps its first hit."""
 
-    def __init__(self, db: Session, system: str = "generic", operator_mapping: Optional[dict[str, Any]] = None):
+    def __init__(self, db: Session, system: str = "generic", operator_mapping: Optional[dict[str, Any]] = None, *,
+                 shared: Optional[dict] = None):
+        """shared (F-I3): a dict the caller hands every Matcher of one request (operations.rematch_logs makes one per
+        source): the employee-wide indexes (names, number spellings) are then read once per request, not per Matcher."""
         self.db = db
         self.system = system
         self.operator_mapping = normalize_operator_mapping(operator_mapping)
+        self._shared: dict = shared if shared is not None else {}
         self._emp_cache: dict[tuple, Optional[Employee]] = {}
         self.op_types = db.scalars(select(OperationType).where(OperationType.is_active == True)  # noqa: E712
                                    .order_by(OperationType.id)).all()
@@ -646,8 +742,8 @@ class Matcher:
         self._earlier_types = [t for t in self.op_types if t.id not in new]
         self._returns_types = [t for t in self.op_types if t.id in new]
         self._wms_sources: dict[int, bool] = {}
-        self._spellings: Optional[dict[str, list[int]]] = None      # normalised number → ids of non-normalised numbers
-        self._names: Optional[dict[str, list[int]]] = None          # normalised name → employee ids
+        # self._shared["number_spellings"]: normalised number → ids of non-normalised numbers; ["names"]: normalised
+        # name → employee ids — each read on first use only (F-I3)
         self._candidates: dict[tuple, list[Employee]] = {}
         self._dated_from: dict[str, date] = {}
 
@@ -665,13 +761,14 @@ class Matcher:
         emp = db.scalar(select(Employee).where(Employee.emp_no == number))
         if emp is not None:
             return emp
-        if self._spellings is None:
-            self._spellings = {}
+        spellings = self._shared.get("number_spellings")
+        if spellings is None:
+            spellings = self._shared["number_spellings"] = {}
             for emp_id, stored in db.execute(select(Employee.id, Employee.emp_no)).all():
                 normalized = normalize_emp_no(stored)
                 if normalized and normalized != stored:
-                    self._spellings.setdefault(normalized, []).append(emp_id)
-        ids = self._spellings.get(number, [])
+                    spellings.setdefault(normalized, []).append(emp_id)
+        ids = spellings.get(number, [])
         return db.get(Employee, ids[0]) if len(ids) == 1 else None
 
     def employee(self, emp_no: Optional[str], operator: Optional[str], work_date: Optional[date] = None) -> Optional[Employee]:
@@ -694,9 +791,12 @@ class Matcher:
         db, emp = self.db, None
         # B2-I4: a source mapping key or an alias that is an employee's name (made before 0.12; new ones are refused) is
         # never used — a namesake's record would go to that person silently (H03). The record stays unmatched with
-        # candidate suggestions; HR finds these aliases by is_name (list_aliases) and in name_aliases().
-        operator_is_name = bool(operator) and self.is_employee_name(operator)
-        mapped_emp_no = None if operator_is_name else self.operator_mapping.get(str(operator or "").strip().casefold())
+        # candidate suggestions; HR finds these aliases by is_name (list_aliases) and in name_aliases(). F-I3: the names
+        # are read only when a mapping key or an alias actually matched the operator (our WMS sends an operator — its
+        # account id — with every record), not for every push.
+        mapped_emp_no = self.operator_mapping.get(str(operator or "").strip().casefold())
+        if mapped_emp_no is not None and operator and self.is_employee_name(operator):
+            mapped_emp_no = None
         if mapped_emp_no is not None:
             emp = self._by_number(mapped_emp_no)
             self._emp_cache[key] = emp
@@ -707,9 +807,11 @@ class Matcher:
         if number:
             emp = self._by_number(number, raw)
         if emp is None and operator:
-            aliases = [] if operator_is_name else db.scalars(select(OperatorAlias).where(
+            aliases = db.scalars(select(OperatorAlias).where(
                 OperatorAlias.alias == operator, OperatorAlias.system.in_([self.system, "*"])
             ).order_by(OperatorAlias.system.desc(), OperatorAlias.id)).all()
+            if aliases and self.is_employee_name(operator):
+                aliases = []
             ended = {a.employee_id for a in aliases if a.valid_until is not None and a.valid_until < day}
             alias = next((a for a in aliases if a.valid_until is None or a.valid_until >= day), None)
             if alias:
@@ -734,19 +836,22 @@ class Matcher:
             return f"{problem}: {emp_no}"
         n = len(self.name_candidates(operator, work_date, warehouse_code)) if operator else 0
         hint = f"（{n} 个同名候选人，请 HR 在「作业记录 › 系统对接 › 待确认的人」确认）" if n else ""
-        if operator and self.is_employee_name(operator) and self.db.scalar(select(OperatorAlias.id).where(
-                OperatorAlias.alias == operator, OperatorAlias.system.in_([self.system, "*"])).limit(1)) is not None:
+        if operator and self.db.scalar(select(OperatorAlias.id).where(
+                OperatorAlias.alias == operator, OperatorAlias.system.in_([self.system, "*"])).limit(1)) is not None \
+                and self.is_employee_name(operator):
             hint += "（别名是员工姓名，已不再用来认人：请在别名列表里改成外部账号或删掉）"
         return f"员工未识别: {label}{hint}"
 
     def _name_index(self) -> dict[str, list[int]]:
-        """normalised name → employee ids (every employee record), read once per batch."""
-        if self._names is None:
-            self._names = {}
+        """normalised name → employee ids (every employee record), read on first use, once per batch — once per request
+        when the caller shares the cache (shared)."""
+        names = self._shared.get("names")
+        if names is None:
+            names = self._shared["names"] = {}
             for emp_id, emp_name in self.db.execute(select(Employee.id, Employee.name)).all():
                 if normalize_name(emp_name):
-                    self._names.setdefault(normalize_name(emp_name), []).append(emp_id)
-        return self._names
+                    names.setdefault(normalize_name(emp_name), []).append(emp_id)
+        return names
 
     def is_employee_name(self, text: Optional[str]) -> bool:
         """Is this text (an operator, an alias) any employee's normalised name (services/emp_no.normalize_name)."""
@@ -898,10 +1003,14 @@ class Matcher:
         return f"作业类型未识别: {raw or '-'}"
 
 
-def name_aliases(db: Session) -> list[dict]:
+def name_aliases(db: Session, shared: Optional[dict] = None) -> list[dict]:
     """B2-I4: the operator aliases (made before 0.12) that are an employee's name. Matcher.employee no longer uses them;
-    HR converts each to an external account ID or deletes it (they are flagged is_name in the alias list too)."""
-    names = {normalize_name(n) for n in db.scalars(select(Employee.name)).all() if normalize_name(n)}
+    HR converts each to an external account ID or deletes it (they are flagged is_name in the alias list too). shared:
+    the request's Matcher cache (F-I3) — its name index is used when a matcher already read it."""
+    if shared is not None and shared.get("names") is not None:
+        names = set(shared["names"])
+    else:
+        names = {normalize_name(n) for n in db.scalars(select(Employee.name)).all() if normalize_name(n)}
     return [{"id": a.id, "system": a.system, "alias": a.alias, "employee_id": a.employee_id}
             for a in db.scalars(select(OperatorAlias).order_by(OperatorAlias.id)).all() if normalize_name(a.alias) in names]
 
@@ -1061,6 +1170,16 @@ def site_of_the_day(db: Session, employee_id: Optional[int], day: Optional[date]
     return employee is not None and code in match_sites(db, employee, day)
 
 
+def source_home(db: Session, employee_id: Optional[int], code: Optional[str]) -> bool:
+    """F-I1: is ``code`` (an ingest source's warehouse) this person's current primary or secondary warehouse — the people
+    operations.ingest admits for that source without a placement (its allowed_employee_ids, the same SQL)."""
+    code = (code or "").strip().upper()
+    if not employee_id or not code:
+        return False
+    return db.scalar(select(Employee.id).where(Employee.id == employee_id, or_(
+        Employee.primary_warehouse == code, Employee.secondary_warehouses.like(f'%"{code}"%')))) is not None
+
+
 def placement_link(windows: Optional[dict[int, list[tuple]]], employee_id: int, day: date, *, home: bool,
                    site_packages: Optional[list[tuple]] = None) -> Optional[tuple[int, int]]:
     """(work assignment id, work package id) a pushed record of this person on this day belongs to, or None.
@@ -1116,14 +1235,15 @@ def ingest_records(
     header_map = build_header_map(headers, system, field_mapping)
     matcher = Matcher(db, system, operator_mapping=operator_mapping)
     allowed_ids = set(allowed_employee_ids) if allowed_employee_ids is not None else None
-    # B2-I2: the stored spellings of every number of the batch's work events, read once (duplicate_keys)
-    batch_numbers: set[str] = set()
+    # B2-I2 / F-I3: the stored spellings in the keys of the batch's own work events, read once (duplicate_keys); a work
+    # event is an API push only, whose key namespace is dedupe_namespace (else the system)
+    batch_events: set[tuple[str, str, str]] = set()
     if source == "api" and header_map.get("work_ref") == "work_ref":
         for raw in records:
             rec = normalize_record(raw, header_map)
             if rec.get("emp_no") and _is_work_ref_event(rec, source, header_map):
-                batch_numbers.add(normalize_emp_no(rec["emp_no"]))
-    spellings = stored_spellings(db, batch_numbers, source)
+                batch_events.add((dedupe_namespace or system, rec["work_ref"], normalize_emp_no(rec["emp_no"])))
+    spellings = stored_spellings(db, batch_events, source)
 
     created, duplicates, unmatched, errors, preview = 0, 0, 0, [], []
     unmatched_records: list[dict] = []

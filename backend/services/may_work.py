@@ -20,7 +20,11 @@
 驻场重叠（K2）：承揽 / 服务驻场可以重叠（同一天不同现场、不同工作包）；同一个工作包不能有两段重叠的驻场；派遣驻场不能和
 同一甲方的其他驻场重叠，也不能和同一现场的承揽 / 服务驻场重叠。甲方法人在 7.1 之前按 HR 的客户（customer_id）近似。
 
-这里只读，不改任何记录；现有违规的驻场由 ``violation_report`` 列出来，HR 逐条处理。
+这里只读，不改任何记录；现有违规的驻场由 ``violation_report`` 列出来，HR 逐条处理。没有结束日的「已完成」驻场（旧版本保存的）
+只算到最后一个记录日，没有记录就只算开始那天（F-P4，``counted_until``）。
+
+合规提示（不挡任何操作，议题 3）：承揽工作包的客户价按小时 → 「承揽按工时计价：像派遣不像承揽，请律师确认」
+（``werk_hourly_warnings``：工作包 / 合同页面和违规清单都显示）。
 """
 from __future__ import annotations
 
@@ -28,7 +32,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Iterable, Optional
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from backend.models.domain import (CustomerContract, IntraGroupLeasingAgreement, IntraGroupLeasingNomination,
@@ -315,10 +319,34 @@ def blocker_detail(blockers: list[Blocker], message: str = "不能这样派驻")
             "blockers": [b.as_dict() for b in blockers]}
 
 
+def last_recorded_day(db: Session, assignment_id: int) -> Optional[date]:
+    """The last work day a timesheet, clock event or operation record names this placement for (None = none does)."""
+    from backend.models.clock import ClockEvent
+    from backend.models.operation import OperationLog
+    from backend.models.timesheet import Timesheet
+    return max([d for d in (
+        db.scalar(select(func.max(Timesheet.work_date)).where(Timesheet.work_assignment_id == assignment_id)),
+        db.scalar(select(func.max(ClockEvent.work_date)).where(ClockEvent.work_assignment_id == assignment_id)),
+        db.scalar(select(func.max(OperationLog.work_date)).where(OperationLog.work_assignment_id == assignment_id)),
+    ) if d], default=None)
+
+
+def counted_until(db: Session, assignment: WorkAssignment) -> Optional[date]:
+    """The last day a placement counts for in the rules and the K2 overlap: its end date (None = open-ended). F-P4: a
+    completed one saved without an end date (before staffing._closing_day gave every closed placement one; database.
+    _close_legacy_ended_placements fixes the rows at start-up) is never open-ended — it ends on its last recorded day,
+    else on its first day. A completed placement covers only the days it was worked, not every day after it."""
+    if assignment.effective_until is not None or assignment.status != "completed":
+        return assignment.effective_until
+    last = last_recorded_day(db, assignment.id) if assignment.id else None
+    return max(assignment.effective_from, last) if last else assignment.effective_from
+
+
 def overlap_conflicts(db: Session, *, employee_id: int, package: WorkPackage, start: date, end: Optional[date],
                       exclude_id: Optional[int] = None) -> list[Blocker]:
     """K2: the planned / active / completed placements of the person this placement may not overlap (B2-P1: a completed
-    one still covers its days — two placements on one package for the same past days are the same double count)."""
+    one still covers its days — two placements on one package for the same past days are the same double count; F-P4:
+    one without an end date only up to its last recorded day, counted_until)."""
     stmt = (select(WorkAssignment, WorkPackage).join(WorkPackage, WorkPackage.id == WorkAssignment.work_package_id)
             .where(WorkAssignment.employee_id == employee_id, WorkAssignment.status.in_(COUNTED),
                    WorkAssignment.effective_from <= (end or date.max),
@@ -328,7 +356,10 @@ def overlap_conflicts(db: Session, *, employee_id: int, package: WorkPackage, st
         stmt = stmt.where(WorkAssignment.id != exclude_id)
     out = []
     for other, opkg in db.execute(stmt).all():
-        span = f"驻场 #{other.id}（工作包 {opkg.package_no}，{_d(other.effective_from)} – {_d(other.effective_until) if other.effective_until else '长期'}）"
+        until = counted_until(db, other)
+        if until is not None and until < start:
+            continue   # F-P4: a legacy completed placement without an end date ended on its last recorded day
+        span = f"驻场 #{other.id}（工作包 {opkg.package_no}，{_d(other.effective_from)} – {_d(until) if until else '长期'}）"
         if opkg.id == package.id:
             code, text = "overlap_same_package", f"同一个工作包上已经有一段重叠的驻场：{span}"
         elif "aueg" in (package.delivery_model, opkg.delivery_model) and opkg.customer_id == package.customer_id:
@@ -360,14 +391,15 @@ def employee_problems(db: Session, employee_id: int) -> dict[tuple, Blocker]:
                              .join(WorkPackage, WorkPackage.id == WorkAssignment.work_package_id)
                              .where(WorkAssignment.employee_id == employee_id, WorkAssignment.status.in_(COUNTED))
                              .order_by(WorkAssignment.id)).all():
-        found = placement_blockers(db, employee=employee, package=pkg, start=a.effective_from, end=a.effective_until,
+        until = counted_until(db, a)   # F-P4: a completed one without an end date is not open-ended
+        found = placement_blockers(db, employee=employee, package=pkg, start=a.effective_from, end=until,
                                    employer_type=a.employer_type, assignment_id=a.id, person=person)
-        found += overlap_conflicts(db, employee_id=employee_id, package=pkg, start=a.effective_from, end=a.effective_until,
+        found += overlap_conflicts(db, employee_id=employee_id, package=pkg, start=a.effective_from, end=until,
                                    exclude_id=a.id)
         for b in found:
             b.extra.setdefault("package_no", pkg.package_no)
             out[b.key()] = b
-        out.uncovered[a.id] = _uncovered_spans(person, a.effective_from, a.effective_until)
+        out.uncovered[a.id] = _uncovered_spans(person, a.effective_from, until)
     return out
 
 
@@ -429,6 +461,46 @@ def placements_detail(problems: list[Blocker], message: str) -> dict:
             "assignment_ids": ids, "blockers": [b.as_dict() for b in problems]}
 
 
+WERK_HOURLY_TEXT = "承揽按工时计价：像派遣不像承揽，请律师确认"
+
+
+def werk_hourly_warnings(db: Session, package_ids: Optional[Iterable[int]] = None, on: Optional[date] = None,
+                         warehouse_codes: Optional[set[str]] = None) -> dict[int, dict]:
+    """Topic 3 (2.15 合同价 compliance check): a Werkvertrag work package whose customer price (customer_receivable) is per
+    hour — billed by the hour, a Werkvertrag looks like labour leasing (verdeckte Arbeitnehmerüberlassung), not like a
+    contract for a result. Read-only, never blocks: a warning on the package / contract view and in the placement
+    violation report, for the lawyer. Counts the active price versions not ended before ``on`` (default today); drafts and
+    ended versions do not count. {package id: {code, text, work_package_id, package_no, customer_contract_id, rates}}."""
+    from backend.models.domain import WorkPackageRate
+    from backend.services.access import business_date
+    day = on or business_date()
+    stmt = (select(WorkPackageRate, WorkPackage).join(WorkPackage, WorkPackage.id == WorkPackageRate.work_package_id)
+            .where(WorkPackage.delivery_model == "werkvertrag", WorkPackageRate.rate_kind == "customer_receivable",
+                   WorkPackageRate.rate_basis == "hour", WorkPackageRate.status == "active",
+                   or_(WorkPackageRate.effective_until.is_(None), WorkPackageRate.effective_until >= day))
+            .order_by(WorkPackage.id, WorkPackageRate.effective_from, WorkPackageRate.id))
+    if package_ids is not None:
+        ids = sorted(set(package_ids))
+        if not ids:
+            return {}
+        stmt = stmt.where(WorkPackage.id.in_(ids))
+    if warehouse_codes is not None:
+        stmt = stmt.where(WorkPackage.warehouse_code.in_(warehouse_codes) if warehouse_codes else WorkPackage.id == -1)
+    out: dict[int, dict] = {}
+    for rate, pkg in db.execute(stmt).all():
+        w = out.setdefault(pkg.id, {"code": "werk_hourly_rate", "work_package_id": pkg.id, "package_no": pkg.package_no,
+                                    "customer_contract_id": pkg.customer_contract_id, "rates": []})
+        w["rates"].append({"rate_id": rate.id, "amount": float(rate.rate_amount), "currency": rate.currency or "EUR",
+                           "operation_code": rate.operation_code, "effective_from": rate.effective_from.isoformat(),
+                           "effective_until": rate.effective_until.isoformat() if rate.effective_until else None})
+    for w in out.values():
+        prices = "、".join(f"{r['amount']:.2f} {r['currency']} / 小时" + (f"（作业 {r['operation_code']}）" if r["operation_code"] else "")
+                          + f"，{_d(date.fromisoformat(r['effective_from']))} 起" for r in w["rates"])
+        w["text"] = (f"{WERK_HOURLY_TEXT}（工作包 {w['package_no']} 是承揽合同，客户价按小时：{prices}。承揽应按结果计价，例如每件、每柜；"
+                     "只是提示，不挡任何操作）")
+    return out
+
+
 def violation_report(db: Session, *, include_completed: bool = False, warehouse_codes: Optional[set[str]] = None) -> dict:
     """上线前的现有驻场违规清单（只读）：每段计划中 / 进行中（可选：已完成）的驻场按上面的规则判断，每行写明原因。
     另列：派遣规则里最长派遣月数超过 18、却没有存劳资协议或企业协议文件的甲方合同（0.17(b)）。不改任何记录。"""
@@ -448,11 +520,12 @@ def violation_report(db: Session, *, include_completed: bool = False, warehouse_
     out = []
     for a, pkg, emp in rows:
         person = people.setdefault(emp.id, _Person(db, emp))
-        reasons = placement_blockers(db, employee=emp, package=pkg, start=a.effective_from, end=a.effective_until,
+        until = counted_until(db, a)   # F-P4
+        reasons = placement_blockers(db, employee=emp, package=pkg, start=a.effective_from, end=until,
                                      employer_type=a.employer_type, assignment_id=a.id, person=person)
         # completed placements count in the overlap too (B2-P1); they are listed only with include_completed
         reasons += overlap_conflicts(db, employee_id=emp.id, package=pkg, start=a.effective_from,
-                                     end=a.effective_until, exclude_id=a.id)
+                                     end=until, exclude_id=a.id)
         if not reasons:
             continue
         out.append({
@@ -472,5 +545,17 @@ def violation_report(db: Session, *, include_completed: bool = False, warehouse_
                           "max_assignment_months": rule.max_assignment_months,
                           "text": f"合同 {contract.contract_no} 的最长派遣月数是 {rule.max_assignment_months}，但没有存甲方行业的劳资协议或企业协议文件："
                                   "按 18 个月算，请上传文件或改回 18"})
-    return {"placements": out, "aueg_rules_without_document": rules, "checked": len(rows),
+    # topic 3: Werkvertrag packages priced by the hour (a warning for the lawyer, not a violation of a placement)
+    hourly = werk_hourly_warnings(db, warehouse_codes=warehouse_codes)
+    werk_hourly = []
+    for pkg in (db.scalars(select(WorkPackage).where(WorkPackage.id.in_(sorted(hourly))).order_by(WorkPackage.package_no)).all()
+                if hourly else []):
+        if pkg.status == "cancelled" or (pkg.status == "completed" and not include_completed):
+            continue
+        placed = db.scalar(select(func.count(WorkAssignment.id)).where(WorkAssignment.work_package_id == pkg.id,
+                                                                      WorkAssignment.status.in_(statuses))) or 0
+        werk_hourly.append({**hourly[pkg.id], "package_name": pkg.name, "warehouse_code": pkg.warehouse_code,
+                            "customer_id": pkg.customer_id, "customer_name": customers.get(pkg.customer_id),
+                            "package_status": pkg.status, "placements": placed})
+    return {"placements": out, "aueg_rules_without_document": rules, "werk_hourly_packages": werk_hourly, "checked": len(rows),
             "note": "只读清单：现有记录不会被自动修改，请逐条处理（结束或改派驻场、补签集团内派遣合同和点名、改合同公司）"}

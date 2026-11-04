@@ -3,7 +3,8 @@ Draft timesheets from clock bookings.
 
 For every employee and day with complete Kommen/Gehen pairs and no timesheet yet, a draft
 timesheet is created per warehouse: start = first clock-in, end = last clock-out, recorded
-pauses = gaps between the pairs. Under the default break policy ("statutory") a shift whose
+pauses = gaps between the pairs. F-P6: when the day's pairs at a warehouse carry different work packages (a 「换包」 or
+shifts on other packages), one draft per package segment instead (see ``segments``). Under the default break policy ("statutory") a shift whose
 recorded pauses fall short of § 4 ArbZG (30 min > 6 h, 45 min > 9 h) is booked with the statutory
 minimum and the draft says so, so the warehouse can correct it before submitting. Drafts are
 never submitted automatically; ArbZG findings are recorded on the row, not enforced.
@@ -44,7 +45,13 @@ def _pairs(events) -> Optional[list[tuple[int, int]]]:
     """In/out pairs in booking order as minutes on a running timeline (a booking earlier than the
     previous one rolls over midnight). Returns None when the day is still open or the sequence is
     broken (two clock-ins or a clock-out without clock-in), which needs manual review."""
-    pairs, start, offset, previous = [], None, 0, None
+    pairs = _pair_events(events)
+    return None if pairs is None else [(a, b) for a, b, _, _ in pairs]
+
+
+def _pair_events(events) -> Optional[list[tuple]]:
+    """_pairs with the clock-in and clock-out of each pair: [(start, end, in event, out event)]."""
+    pairs, start, first, offset, previous = [], None, None, 0, None
     for e in events:
         minute = _minutes(e.clock_time) + offset
         if previous is not None and minute < previous:
@@ -54,15 +61,83 @@ def _pairs(events) -> Optional[list[tuple[int, int]]]:
         if e.clock_type == "in":
             if start is not None:
                 return None
-            start = minute
+            start, first = minute, e
         elif e.clock_type == "out":
             if start is None:
                 return None
-            pairs.append((start, minute))
+            pairs.append((start, minute, first, e))
             start = None
     if start is not None or not pairs:
         return None
     return pairs
+
+
+# ── segments per package (F-P6; lead's decision on issue #128 topic 3, short term) ──────────────────────────────────────
+# Since K2 one person may work on several packages (other clients) at one warehouse on one day. The tablet / phone punch
+# names the package, and 「换包」 during the shift records a clock-out + clock-in at the same minute (routers/clock). The draft
+# then follows the segments: consecutive pairs on the same package form one segment, and each segment gets its own draft
+# timesheet with that package (a pair still 待归属 — no package — is a segment of its own and waits for HR). A pause between
+# two segments stays with the earlier one, so the day's pauses are all on the rows (§ 4 ArbZG is checked over the day).
+# The statutory minimum break is computed for the whole day, as before, and the part not covered by recorded pauses is
+# booked on the longest segment. A day with one segment is drafted exactly as before.
+
+def _pair_package(pair) -> Optional[int]:
+    """The package of one in/out pair: the clock-in's when the clock-out carries the same one, else None (unknown)."""
+    _, _, first, last = pair
+    package = getattr(first, "work_package_id", None)
+    return package if package == getattr(last, "work_package_id", None) else None
+
+
+def segments(pairs) -> list[tuple[Optional[int], list]]:
+    """[(package or None, [pairs…])]: runs of consecutive pairs on the same package, in booking order."""
+    out: list[tuple[Optional[int], list]] = []
+    for pair in pairs:
+        package = _pair_package(pair)
+        if out and out[-1][0] == package:
+            out[-1][1].append(pair)
+        else:
+            out.append((package, [pair]))
+    return out
+
+
+def _windows(parts) -> list[tuple[int, int, int]]:
+    """(start, end, recorded pause) per segment; a segment ends where the next one starts (the pause between stays with
+    the earlier segment), the last one at its last clock-out."""
+    out = []
+    for k, (_, run) in enumerate(parts):
+        start = run[0][0]
+        end = parts[k + 1][1][0][0] if k + 1 < len(parts) else run[-1][1]
+        out.append((start, end, end - start - sum(b - a for a, b, _, _ in run)))
+    return out
+
+
+def _share_extra(windows, extra: int) -> list[int]:
+    """The statutory break minutes not covered by recorded pauses, booked on the longest segment first."""
+    shares = [0] * len(windows)
+    for k in sorted(range(len(windows)), key=lambda i: -(windows[i][1] - windows[i][0] - windows[i][2])):
+        if extra <= 0:
+            break
+        take = min(extra, windows[k][1] - windows[k][0] - windows[k][2])
+        shares[k], extra = take, extra - take
+    return shares
+
+
+def draft_package(events, start_time: str, end_time: str) -> Optional[int]:
+    """The package of the clock events behind a draft from ``start_time`` to ``end_time`` (HH:MM): the run of
+    consecutive pairs that starts with a clock-in at ``start_time`` and ends with a clock-out at ``end_time`` (or right
+    before the next clock-in at ``end_time``) — when all of them carry the same package (day_package). ``events`` in
+    booking order. Used when HR assigns a 待归属 shift: only the draft of that segment gets the package."""
+    pairs = _pair_events(events)
+    if pairs is None:
+        return None
+    for i, pair in enumerate(pairs):
+        if _hhmm(pair[0]) != (start_time or "")[:5]:
+            continue
+        for j in range(i, len(pairs)):
+            ends = {_hhmm(pairs[j][1])} | ({_hhmm(pairs[j + 1][0])} if j + 1 < len(pairs) else set())
+            if (end_time or "")[:5] in ends:
+                return day_package([e for run in pairs[i:j + 1] for e in run[2:]])
+    return None
 
 
 def day_package(events) -> Optional[int]:
@@ -105,43 +180,51 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
         for event in events:
             by_warehouse[event.warehouse_code].append(event)
         for warehouse_code, rows in by_warehouse.items():
-            pairs = _pairs(rows)
+            pairs = _pair_events(rows)
             if pairs is None:
                 incomplete += 1
                 continue
-            start, end = pairs[0][0], pairs[-1][1]
-            gross = end - start
-            recorded_break = gross - sum(b - a for a, b in pairs)
-            brk = statutory_break(gross, recorded_break) if policy == "statutory" else recorded_break
-            note = "Aus Stempelzeiten erzeugt / 由打卡记录自动生成"
-            if brk > recorded_break:
-                note += f"；未打卡记录休息，按 § 4 ArbZG 计 {brk} 分钟，请核实"
-            package_id = day_package(rows)
-            if package_id is None and any(e.work_package_id for e in rows):
-                note += "；这一天的班挂在不同的工作包上（或有的班还待归属），工时没挂工作包：请按班拆开，各自挂工作包"
-            settlement = employee.settlement_type if employee.settlement_type in {"hourly", "hourly_kpi"} else "hourly"
-            rate = float(employee.hourly_rate or 0)
-            floor = minimum_wage_floor(db, work_date, employee.id)
-            if employee.source_type == "own" and rate < floor:
-                rate = floor
-                note += f"；员工档案时薪缺失或低于最低工资，暂按 €{rate:.2f}/h 计，请补全档案"
-            ts = Timesheet(
-                ts_no=_next_ts_no(db), employee_id=employee.id, emp_no=employee.emp_no, emp_name=employee.name,
-                emp_grade=employee.grade, source_type=employee.source_type, supplier_id=employee.supplier_id,
-                biz_line=employee.biz_line, work_date=work_date,
-                warehouse_code=warehouse_code or employee.primary_warehouse,
-                work_package_id=package_id,
-                start_time=_hhmm(start), end_time=_hhmm(end), break_minutes=brk,
-                hours=round(max(0, gross - brk) / 60, 2), settlement_type=settlement,
-                base_rate=rate, approval_status="draft", origin="clock", notes=note,
-            )
-            _compute_and_set_amounts(ts, employee)
-            findings = arbzg_violations(db, employee_id=employee.id, work_date=work_date, start_time=ts.start_time,
-                                        end_time=ts.end_time, hours=ts.hours, break_minutes=ts.break_minutes)
-            ts.arbzg_flags = json.dumps(findings, ensure_ascii=False) if findings else None
-            db.add(ts)
-            db.flush()
-            created += 1
+            gross_day = pairs[-1][1] - pairs[0][0]
+            recorded_day = gross_day - sum(b - a for a, b, _, _ in pairs)
+            brk_day = statutory_break(gross_day, recorded_day) if policy == "statutory" else recorded_day
+            parts = segments(pairs)            # F-P6: one draft per package segment (one segment = as before)
+            windows = _windows(parts)
+            shares = _share_extra(windows, brk_day - recorded_day)
+            for k, ((package_id, _run), (start, end, recorded_break), extra) in enumerate(zip(parts, windows, shares)):
+                gross, brk = end - start, recorded_break + extra
+                note = "Aus Stempelzeiten erzeugt / 由打卡记录自动生成"
+                if len(parts) > 1:
+                    note += (f"；这一天在这个仓按工作包分成 {len(parts)} 段（换包或不同工作包的班），这是第 {k + 1} 段"
+                             + ("；这一段还待归属，没挂工作包：HR 归属后挂上" if package_id is None else ""))
+                    if extra:
+                        note += f"；未打卡记录休息，按 § 4 ArbZG 全天要 {brk_day} 分钟，这一段计 {brk} 分钟，请核实"
+                elif brk > recorded_break:
+                    note += f"；未打卡记录休息，按 § 4 ArbZG 计 {brk} 分钟，请核实"
+                if len(parts) == 1 and package_id is None and any(e.work_package_id for e in rows):
+                    note += "；这一天的班挂在不同的工作包上（或有的班还待归属），工时没挂工作包：请按班拆开，各自挂工作包"
+                settlement = employee.settlement_type if employee.settlement_type in {"hourly", "hourly_kpi"} else "hourly"
+                rate = float(employee.hourly_rate or 0)
+                floor = minimum_wage_floor(db, work_date, employee.id)
+                if employee.source_type == "own" and rate < floor:
+                    rate = floor
+                    note += f"；员工档案时薪缺失或低于最低工资，暂按 €{rate:.2f}/h 计，请补全档案"
+                ts = Timesheet(
+                    ts_no=_next_ts_no(db), employee_id=employee.id, emp_no=employee.emp_no, emp_name=employee.name,
+                    emp_grade=employee.grade, source_type=employee.source_type, supplier_id=employee.supplier_id,
+                    biz_line=employee.biz_line, work_date=work_date,
+                    warehouse_code=warehouse_code or employee.primary_warehouse,
+                    work_package_id=package_id,
+                    start_time=_hhmm(start), end_time=_hhmm(end), break_minutes=brk,
+                    hours=round(max(0, gross - brk) / 60, 2), settlement_type=settlement,
+                    base_rate=rate, approval_status="draft", origin="clock", notes=note,
+                )
+                _compute_and_set_amounts(ts, employee)
+                findings = arbzg_violations(db, employee_id=employee.id, work_date=work_date, start_time=ts.start_time,
+                                            end_time=ts.end_time, hours=ts.hours, break_minutes=ts.break_minutes)
+                ts.arbzg_flags = json.dumps(findings, ensure_ascii=False) if findings else None
+                db.add(ts)
+                db.flush()
+                created += 1
     db.commit()
     return {"date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "created": created,
             "skipped_existing": skipped_existing, "incomplete_days": incomplete, "actor": actor}

@@ -2109,8 +2109,11 @@ def list_tasks(status_filter: str = Query(default="", alias="status"),
     if user.role == "client":
         statement = statement.where(WorkTask.client_code == user.client_code)
     elif user.role == "worker":
+        # F-I2: normalised numbers — a task assigned to yb-2026-099 is still this worker's once HR wrote YB-2026-099
+        from ext.hrsync import assignee_spellings
+        spellings = assignee_spellings(db, user.tenant_id, user.employee_no, status_filter)
         statement = statement.where((WorkTask.assigned_employee_no == "") |
-                                   (WorkTask.assigned_employee_no == user.employee_no))
+                                   (WorkTask.assigned_employee_no.in_(spellings or [""])))
     if status_filter:
         statement = statement.where(WorkTask.status == status_filter)
     rows = db.scalars(statement.order_by(WorkTask.priority.asc(), WorkTask.created_at.asc()).limit(500)).all()
@@ -2131,7 +2134,9 @@ def transition_task(task_id: str, body: TaskTransitionIn,
     if user.role == "worker" and not user.employee_no:
         raise HTTPException(403, "Worker account has no employee number; ask an administrator to assign one")
     if user.role == "worker" and task.assigned_employee_no and task.assigned_employee_no != user.employee_no:
-        raise HTTPException(403, "Task is assigned to another worker")
+        from ext.hrsync import same_employee_no  # F-I2: another spelling of the worker's own number is not another worker
+        if not same_employee_no(task.assigned_employee_no, user.employee_no):
+            raise HTTPException(403, "Task is assigned to another worker")
     transitions = {"released": {"accepted", "cancelled"}, "accepted": {"in_progress", "cancelled"},
                    "in_progress": {"completed", "exception"}, "exception": {"in_progress", "cancelled"}}
     if body.status not in transitions.get(task.status, set()):

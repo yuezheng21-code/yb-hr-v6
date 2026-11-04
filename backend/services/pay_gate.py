@@ -21,6 +21,9 @@ Phase-0 rules (the full deemed-confirmation rules of both sides follow in 1.2 / 
   quantity of their own row.
 · hourly_kpi rows without pieces or piece pay are time rows, and so is an hourly row whose pieces are only informational
   (no piece pay): the KPI ratio is recorded by our managers on the booked row.
+· 0.1b floor pay first: a quantity row not payable yet still pays its floor at the payroll cutoff (clocked hours × the
+  higher of its contract's guaranteed hourly rate and the day's minimum); the excess follows once the quantity is
+  confirmed, each part paid once (pay_items). See the section at the end of this module.
 """
 from __future__ import annotations
 
@@ -53,13 +56,14 @@ GAP_ABOVE_JOBS = "数量高于作业记录"
 GAP_ABOVE_SHARE = "金额高于柜记录的分摊"
 GAP_NOT_ON_CREW = "柜记录的人员名单里没有这个人"
 GAP_PIECES_ON_CONTAINER = "计件行只挂在柜记录上，柜记录没有件数，截止日核对不了：请现场确认数量"
-# B2-M7: one container, day and direction entered twice with the worker on both records — the shares would add up
-GAP_DUPLICATE_RECORD = "同一个柜同一天同一装卸方向有两条柜记录，这个人都在名单上（录重了？）：先在「卸柜记录」驳回多余的一条"
+# B2-M7 / F-M2: one container, day and direction entered twice (any second record that is not rejected, whatever its
+# crew — a record's workers cannot be edited, so a corrected crew is entered again): the container would be paid twice
+GAP_DUPLICATE_RECORD = "同一个柜同一天同一装卸方向有两条没驳回的柜记录（录重了？）：先在「卸柜记录」驳回多余的一条"
 
 
 def above_source(gaps: Iterable[str]) -> list[str]:
     """The gaps of a row that say it holds more than its source (or the worker is not on the container record, or the
-    container was entered twice with the worker on both records)."""
+    container was entered twice for the same day and direction)."""
     return [g for g in gaps if g.startswith((GAP_ABOVE_JOBS, GAP_ABOVE_SHARE)) or g in (GAP_NOT_ON_CREW,
                                                                                        GAP_DUPLICATE_RECORD)]
 
@@ -113,7 +117,10 @@ def _container_approved(t=Timesheet):
     pay no more than the worker's share of the approved records (group_pay ÷ crew size, as containers.split_to_timesheets
     splits it; 1 cent rounding). A second row for the same container (an exact or near-duplicate number) or a row above
     the share is not auto-confirmed: it falls back to the cutoff, which lists it with the gap (R-M3). The numbers are
-    compared trimmed and upper case on both sides, as source_gaps does."""
+    compared trimmed and upper case on both sides, as source_gaps does.
+    F-M2 / F-M4: a second record of the same site, container, day and direction that is not rejected — whatever its crew
+    or approval — holds every row of that container (GAP_DUPLICATE_RECORD); the check reads only the container records
+    (correlated to the matched record, no timesheet scan)."""
     cr = aliased(ContainerRecord)
     t2 = aliased(Timesheet)
     crew = _crew_list(cr.worker_ids)
@@ -122,16 +129,16 @@ def _container_approved(t=Timesheet):
     same = (cr.warehouse_code == t.warehouse_code, _container_no(cr.container_no) == _container_no(t.container_no),
             cr.work_date == t.work_date, cr.approval_status.in_(CONTAINER_APPROVED), on_crew)
     share = select(func.sum(func.coalesce(cr.group_pay, 0.0) / crew_size)).where(*same).scalar_subquery()
-    # B2-M7: the same container, day and direction recorded twice with this worker on both approved records (entered
-    # twice before create / approve refused it): the summed share would pay the container twice, so nothing is
-    # auto-confirmed; the cutoff lists it (GAP_DUPLICATE_RECORD) until the extra record is rejected
+    # B2-M7 / F-M2: the same container, day and direction recorded twice (entered twice before create / approve refused
+    # it, or entered again with a corrected crew): two group pays for one container, so nothing is auto-confirmed; the
+    # cutoff lists it (GAP_DUPLICATE_RECORD) until the extra record is rejected. F-M4: correlated to the matched record
+    # only — never to the outer timesheet — so no timesheets table is scanned inside it
     twin = aliased(ContainerRecord)
-    twin_crew = _crew_list(twin.worker_ids)
-    doubled = select(twin.id).where(
+    doubled = (select(twin.id).where(
         twin.warehouse_code == cr.warehouse_code, _container_no(twin.container_no) == _container_no(cr.container_no),
         twin.work_date == cr.work_date, func.coalesce(twin.load_type, "unload") == func.coalesce(cr.load_type, "unload"),
-        twin.id != cr.id, twin.approval_status.in_(CONTAINER_APPROVED),
-        twin_crew.like(literal("%,") + cast(t.employee_id, String) + literal(",%"))).exists()
+        twin.id != cr.id, func.coalesce(twin.approval_status, "pending") != "rejected")
+        .correlate(cr).exists())
     paid = select(func.sum(func.coalesce(t2.amount_hourly, 0) + func.coalesce(t2.amount_piece, 0)
                            + func.coalesce(t2.amount_kpi, 0))).where(
         t2.employee_id == t.employee_id, t2.warehouse_code == t.warehouse_code, t2.work_date == t.work_date,
@@ -256,7 +263,8 @@ def source_gaps(db: Session, rows: list[Timesheet], disputes: Optional[dict[int,
       piece row's pieces — all of the worker's quantity rows of that day and site together — are not more than the
       worker's live job records (作业记录) there that day; a container row's pay is not more than its share of the
       container record (group_pay ÷ workers, as containers.split_to_timesheets splits it) and the worker is on it; the
-      container is not recorded twice for the same day and direction with the worker on both records (B2-M7);
+      container is not recorded twice for the same day and direction (B2-M7, F-M2: any two records not rejected,
+      whatever their crews);
     · the worker clocked in that day, or has a booked time row with hours that day;
     · the row has no open worker dispute (an open correction of a booked row sends it back out of 'booked').
     """
@@ -335,9 +343,9 @@ def source_gaps(db: Session, rows: list[Timesheet], disputes: Optional[dict[int,
                 gaps.append(f"{GAP_ABOVE_JOBS}（当天这个仓库的作业记录 {have:g} 件，工时行合计 {claimed:g} 件）")
         if linked and is_container:
             mine = [s for s, workers in shares.get(container, []) if not workers or t.employee_id in workers]
-            mine_directions = [lt for lt, workers in directions.get(container, [])
-                               if not workers or t.employee_id in workers]
-            if len(mine_directions) != len(set(mine_directions)):   # B2-M7: entered twice, the worker on both
+            # B2-M7 / F-M2: entered twice for the same day and direction, whatever the crews of the two records
+            all_directions = [lt for lt, _ in directions.get(container, [])]
+            if len(all_directions) != len(set(all_directions)):
                 gaps.append(GAP_DUPLICATE_RECORD)
             if not mine:
                 gaps.append(GAP_NOT_ON_CREW)
@@ -477,6 +485,8 @@ def backlog_rows(db: Session, before: date) -> tuple[list[Timesheet], list[Times
             on_slip |= {int(i) for i in json.loads(raw or "[]")}
         except (TypeError, ValueError):
             continue
+    # 0.1b: a row whose floor is already paid is not back pay — its excess follows on its own once confirmed
+    on_slip |= floor_paid_ids(db, emp_ids) if emp_ids else set()
     return [t for t in payable if t.id not in on_slip], [t for t in held if t.id not in on_slip]
 
 
@@ -584,3 +594,218 @@ def notify_backlog(db: Session, period: str, groups: list[dict], sender_display:
             msg_type="notice", priority="high"))
         sent += 1
     return sent, missing
+
+
+# ── 0.1b floor pay first (先发保底) ─────────────────────────────────────────────
+# A quantity row (piece / container) that the pay gate does not pay yet still pays its FLOOR at the payroll cutoff:
+# floor = the row's clocked hours × max(the guaranteed hourly rate of its contract, the minimum of that day — MiLoG or
+# the AÜG floor, labor_law.minimum_wage_floor). The EXCESS = max(0, the row's full amount − the floor paid) follows when
+# our side confirms the quantity, in that or a later payroll, as its own pay item. The Timesheet stays one row; the
+# payslip carries the parts (Payslip.pay_parts) and the close writes them to pay_items, one per (timesheet, part): the
+# idempotency key, so neither part is paid twice. A piece total below the floor pays only the floor, never clawed back. A
+# row without clocked hours is never estimated: it is listed as 工时缺失, and the site leads and HR are reminded from
+# MISSING_HOURS_REMIND_DAYS days before the payroll cutoff (the last day of the payroll month). Rows payable in full
+# before their first payroll pay as before (no split). Only days paid by the hour: a fixed salary / training allowance
+# already pays the hours of its days, the variable pay of those days waits for the quantity as before.
+FLOOR, EXCESS = "floor", "excess"
+PAY_PARTS = (FLOOR, EXCESS)
+MISSING_HOURS = "工时缺失"
+MISSING_HOURS_REMIND_DAYS = 5
+MISSING_HOURS_SUBJECT = "[工时缺失] 计件 / 卸柜行没有工时，发不了保底"
+FLOOR_RULE = ("先发保底（0.1b）：计件 / 卸柜行到工资截止日还没有我方数量确认的，先发保底 = 这一行打卡的工时 × max(合同保底时薪, "
+              "当天适用的最低工资：MiLoG 或派遣工资下限)；数量确认后，超出保底的部分（全额 − 已发保底，不低于 0）在当月或以后的"
+              "工资里单独一项发。计件总额低于保底只发保底，绝不扣回。每行的保底、超出各只发一次（锁定时记进付款记录）。"
+              "没有工时的行不估算，列在「工时缺失」，工资截止日（工资月最后一天）前 5 天起每天提醒现场负责人和 HR 补录。"
+              "数量在第一次发工资前就确认了的行照旧全额发，不拆。")
+
+
+def _cents(v) -> float:
+    from decimal import ROUND_HALF_UP, Decimal
+    return float(Decimal(str(float(v or 0))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def load_parts(raw: Optional[str]) -> dict[str, list[dict]]:
+    """Payslip.pay_parts → {"floor": [...], "excess": [...]} (empty lists for a payslip without parts)."""
+    try:
+        data = json.loads(raw or "{}") or {}
+    except (TypeError, ValueError):
+        data = {}
+    return {p: [x for x in (data.get(p) or []) if isinstance(x, dict) and x.get("id") is not None] for p in PAY_PARTS}
+
+
+def guaranteed_hourly(db: Session, rows: list[Timesheet]) -> dict[int, float]:
+    """The contract's guaranteed hourly rate of each row (0 = none): the guaranteed_hourly_floor of the employee wage of
+    the row's work package valid on its day (计件 + 保底时薪, an active employee_payable price version); for an hourly /
+    hourly_kpi row with piece pay on top also its own hourly base rate (that hourly part never depended on the
+    quantity). Several versions valid that day (e.g. per operation): the highest."""
+    from backend.models.domain import WorkPackageRate
+    packages = {t.work_package_id for t in rows if t.work_package_id}
+    versions = db.scalars(select(WorkPackageRate).where(
+        WorkPackageRate.work_package_id.in_(packages), WorkPackageRate.rate_kind == "employee_payable",
+        WorkPackageRate.status == "active", WorkPackageRate.guaranteed_hourly_floor.is_not(None))).all() if packages else []
+    out: dict[int, float] = {}
+    for t in rows:
+        best = 0.0
+        for r in versions:
+            if (r.work_package_id == t.work_package_id and r.effective_from <= t.work_date
+                    and (r.effective_until is None or r.effective_until >= t.work_date)):
+                best = max(best, float(r.guaranteed_hourly_floor or 0))
+        if (t.settlement_type or "hourly") in ("hourly", "hourly_kpi") and float(t.amount_hourly or 0) > 0:
+            best = max(best, float(t.base_rate or 0))
+        out[t.id] = best
+    return out
+
+
+def part_brief(t: Timesheet, part: str, **kw) -> dict:
+    """One floor / excess part of a row, JSON-ready (what Payslip.pay_parts stores and the pay-gate list shows)."""
+    return {**row_brief(t), "part": part, "full": _cents(t.amount_total), **kw}
+
+
+def floor_parts(db: Session, rows: list[Timesheet]) -> list[dict]:
+    """The floor of each of these rows (each with clocked hours > 0): hours × max(guaranteed, minimum of the day)."""
+    from backend.services.labor_law import minimum_wage_floor
+    guaranteed = guaranteed_hourly(db, rows)
+    minimum: dict[tuple, float] = {}
+    out = []
+    for t in rows:
+        key = (t.work_date, t.employee_id)
+        if key not in minimum:
+            minimum[key] = float(minimum_wage_floor(db, t.work_date, t.employee_id))
+        rate = round(max(guaranteed.get(t.id, 0.0), minimum[key]), 4)
+        hours = round(float(t.hours or 0), 2)
+        out.append(part_brief(t, FLOOR, hours=hours, rate=rate, amount=_cents(hours * rate), minimum=minimum[key],
+                              guaranteed=guaranteed.get(t.id) or None))
+    return out
+
+
+def excess_part(t: Timesheet, floor: dict) -> dict:
+    """The excess of a row whose floor was paid: max(0, full amount − floor paid) — a piece total below the floor pays
+    nothing more and is never clawed back."""
+    paid = _cents(floor.get("amount"))
+    return part_brief(t, EXCESS, hours=0.0, rate=None, amount=_cents(max(0.0, float(t.amount_total or 0) - paid)),
+                      floor_paid=paid, floor_period=floor.get("period"))
+
+
+def paid_parts(db: Session, employee_ids: Iterable[int]) -> dict[tuple[int, str], dict]:
+    """The parts of these employees' rows already paid: pay_items (written at the close), and the parts on a payslip that
+    is not a draft any more (issued, its month not closed yet). (timesheet id, part) → {amount, hours, rate, period,
+    payslip_id, closed}."""
+    from backend.models.finance import PayrollPeriod, Payslip
+    from backend.models.pay_gate import PayItem
+    ids = sorted(set(employee_ids))
+    out: dict[tuple[int, str], dict] = {}
+    if not ids:
+        return out
+    for c in db.scalars(select(PayItem).where(PayItem.employee_id.in_(ids))).all():
+        out[(c.timesheet_id, c.part)] = {"amount": c.amount, "hours": c.hours, "rate": c.rate, "period": c.period,
+                                         "payslip_id": c.payslip_id, "closed": True}
+    closed = select(PayrollPeriod.period).where(PayrollPeriod.status == "closed")
+    for s in db.scalars(select(Payslip).where(Payslip.employee_id.in_(ids), Payslip.status != "draft",
+                                              Payslip.pay_parts.is_not(None), Payslip.period.not_in(closed))).all():
+        for part, items in load_parts(s.pay_parts).items():
+            for x in items:
+                out.setdefault((int(x["id"]), part), {"amount": x.get("amount"), "hours": x.get("hours"),
+                                                      "rate": x.get("rate"), "period": s.period, "payslip_id": s.id,
+                                                      "closed": False})
+    return out
+
+
+def floor_paid_ids(db: Session, employee_ids: Optional[Iterable[int]] = None) -> set[int]:
+    """Rows whose floor is paid (pay_items, or on a payslip that is not a draft): their excess is owed whatever their age
+    (payroll_cycle.payroll_timesheets pays it outside the carry-over window too)."""
+    from backend.models.finance import PayrollPeriod, Payslip
+    from backend.models.pay_gate import PayItem
+    stmt = select(PayItem.timesheet_id).where(PayItem.part == FLOOR)
+    slips = select(Payslip.pay_parts).where(Payslip.status != "draft", Payslip.pay_parts.is_not(None),
+                                            Payslip.period.not_in(select(PayrollPeriod.period)
+                                                                  .where(PayrollPeriod.status == "closed")))
+    if employee_ids is not None:
+        ids = sorted(set(employee_ids))
+        if not ids:
+            return set()
+        stmt, slips = stmt.where(PayItem.employee_id.in_(ids)), slips.where(Payslip.employee_id.in_(ids))
+    out = set(db.scalars(stmt).all())
+    for raw in db.scalars(slips).all():
+        out |= {int(x["id"]) for x in load_parts(raw)[FLOOR]}
+    return out
+
+
+def record_paid_parts(db: Session, slip, by: str) -> list:
+    """At the close of the payslip's month: one pay_items row per part on it (Payslip.pay_parts). Refuses (ValueError,
+    the caller answers 409) a part that is already recorded — the unique key (timesheet, part) is the last guard."""
+    from backend.models.pay_gate import PayItem
+    made = []
+    for part, items in load_parts(slip.pay_parts).items():
+        for x in items:
+            done = db.scalar(select(PayItem).where(PayItem.timesheet_id == int(x["id"]), PayItem.part == part))
+            if done is not None:
+                raise ValueError(f"{x.get('ts_no') or x['id']} 的{'保底' if part == FLOOR else '超出部分'}已在 {done.period} 发过")
+            c = PayItem(timesheet_id=int(x["id"]), part=part, period=slip.period, payslip_id=slip.id,
+                        employee_id=slip.employee_id, entity_id=slip.entity_id, hours=float(x.get("hours") or 0),
+                        rate=x.get("rate"), amount=_cents(x.get("amount")), full_amount=x.get("full"),
+                        floor_paid=x.get("floor_paid"), created_by=by)
+            db.add(c)
+            made.append(c)
+    db.flush()
+    return made
+
+
+def remind_missing_hours(db: Session, today: Optional[date] = None, period: Optional[str] = None) -> int:
+    """Hourly HR job (to be registered in services/terminations._run_due_jobs): from MISSING_HOURS_REMIND_DAYS days before
+    the payroll cutoff (the last day of the payroll month) until that month is closed, once a day: the quantity rows
+    without clocked hours (工时缺失 — their floor cannot be paid, nothing is estimated) go to the site leads of their
+    warehouse (one message each) and to HR (one message with all of them). ``period``: that payroll month now, whatever
+    the date (the 「提醒」 button on the payroll page). At most one message per recipient and day. Returns the number of
+    messages."""
+    from backend.models.message import SystemMessage
+    from backend.models.work_job import LiveIssue
+    from backend.services import payroll_cycle
+    from backend.services.access import business_date
+    from backend.services.live_issues import site_leads
+    today = today or business_date()
+    periods = [] if period is None or payroll_cycle.is_closed(db, period) else [period]
+    for p in ((payroll_cycle.shift_month(f"{today:%Y-%m}", -1), f"{today:%Y-%m}") if period is None else ()):
+        _, end = payroll_cycle.month_range(p)
+        if (end - today).days <= MISSING_HOURS_REMIND_DAYS and not payroll_cycle.is_closed(db, p):
+            periods.append(p)
+    rows: dict[int, dict] = {}
+    for p in periods:
+        for r in payroll_cycle.pay_parts(db, p)["missing_hours"]:
+            rows.setdefault(r["id"], {**r, "period": p})
+    if not rows:
+        return 0
+    marker = f"#{today:%Y-%m-%d}"
+    subject = f"{MISSING_HOURS_SUBJECT} {marker}"
+
+    def line(r: dict) -> str:
+        what = f"柜 {r['container_no']}" if r.get("settlement_type") == "container" else f"{r.get('pieces') or 0:g} 件"
+        return f"· {r['ts_no']} {r['emp_name']}（{r['emp_no']}）{r['work_date']} {r['warehouse_code']}：{what}，€ {r['amount']:.2f}"
+
+    def body(items: list[dict]) -> str:
+        cutoff = sorted({r["period"] for r in items})
+        return (f"下面 {len(items)} 条计件 / 卸柜行没有工时（工资月 {'、'.join(cutoff)}）。数量还没确认的行先按工时发保底"
+                "（工时 × 合同保底时薪或最低工资），没有工时就发不了，系统也不估算。请和本人核对实际上下班时间，在「工时」里"
+                "补录或更正（填原因；本人可以提异议）。工资截止日是工资月的最后一天。\n" + "\n".join(line(r) for r in items[:60])
+                + (f"\n…… 共 {len(items)} 条" if len(items) > 60 else ""))
+
+    sent = 0
+    by_lead: dict[str, list[dict]] = defaultdict(list)
+    for r in rows.values():
+        for u in site_leads(db, LiveIssue(warehouse_code=r["warehouse_code"], employee_id=r["employee_id"], job_id=None)):
+            by_lead[u.username].append(r)
+    for username, items in by_lead.items():
+        if db.scalar(select(SystemMessage.id).where(SystemMessage.subject == subject,
+                                                    SystemMessage.recipient == username).limit(1)):
+            continue
+        db.add(SystemMessage(sender="system", sender_display="工资", recipient=username, subject=subject[:200],
+                             body=body(items), msg_type="task", priority="high"))
+        sent += 1
+    if not db.scalar(select(SystemMessage.id).where(SystemMessage.subject == subject,
+                                                    SystemMessage.recipient_role == "hr").limit(1)):
+        db.add(SystemMessage(sender="system", sender_display="工资", recipient_role="hr", subject=subject[:200],
+                             body=body(sorted(rows.values(), key=lambda r: (r["work_date"], r["ts_no"]))),
+                             msg_type="task", priority="high"))
+        sent += 1
+    if sent:
+        db.commit()
+    return sent

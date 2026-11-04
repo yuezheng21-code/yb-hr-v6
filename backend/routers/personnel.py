@@ -876,15 +876,15 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     # 0.4: contracts with another group company covering a day of the new one (one employer per person and day); 0.3: the
     # violations of the person's placements before this contract, so that only the ones it adds block it (below)
     from backend.services import may_work
-    from backend.services.employer_contracts import (employer_change_checklist, employer_change_detail,
-                                                     old_contract_overlap_detail, other_employer_overlaps)
+    from backend.services.employer_contracts import (correct_stale_other_employer, employer_change_checklist,
+                                                     employer_change_detail, other_employer_overlaps)
     other_employers = other_employer_overlaps(db, emp, body.employer_entity_id, body.start_date, body.end_date) \
         if body.status == "active" else []
-    # B2-P5: the confirmation ends only contracts still in force (D−1 below); one of another company that has already
-    # ended or was revised and still covers a day of the new one would stay — two employers on the same days. 409 first
+    # B2-P5 / F-P5: a contract of another company that has already ended or was revised and still covers a day of the new
+    # one is corrected with the employer change too (below, inside the paid-month guard): it ends on D−1, or is cancelled
+    # when it starts on or after D — otherwise two employers would cover the same days
     stale = [o for o in other_employers if o["status"] != "active"]
-    if stale:
-        raise HTTPException(409, old_contract_overlap_detail(db, stale, body.employer_entity_id, body.start_date))
+    corrected: list[dict] = []
     placements_before = may_work.employee_problems(db, emp.id) if body.status == "active" else {}
     if body.status == "active":
         _guard_unrecorded_employment(db, emp, body.employer_entity_id, body.start_date, reference, skip)
@@ -933,6 +933,17 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
                 # replacement ends
                 if old.start_date <= c.start_date and (old.end_date is None or old.end_date >= c.start_date):
                     old.end_date = c.start_date - timedelta(days=1)
+            if stale:
+                # F-P5: the ended / revised contracts of another company inside the new one's days (audited; rolled back
+                # with everything else on any 409 below, and refused by the paid-month guard when a paid month would change)
+                corrected = correct_stale_other_employer(db, stale, c, user)
+                if emp.leave_date is not None and emp.leave_date >= c.start_date and (
+                        c.end_date is None or c.end_date > emp.leave_date):
+                    # the leave date of the employment that ended with the old company: the person keeps working under the
+                    # new contract after it (a later day would otherwise be hidden from payroll and the paid-month guard)
+                    warnings.append(f"员工档案上的离职日 {emp.leave_date:%d.%m.%Y} 是和旧公司那段劳动关系的，新合同在那以后仍然有效："
+                                    "离职日已清空。旧公司的离职申报照常办（见换公司清单）")
+                    emp.leave_date = None
             emp.position = c.position or emp.position
             emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
             emp.join_date = emp.join_date or c.start_date
@@ -1006,6 +1017,10 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     if training:
         details = {**details, "hourly_rate": None, "occupation": c.training_occupation, "months": c.training_months,
                    "allowance_by_year": c.allowance_by_year, "trainer": c.trainer_username}
+    if corrected:
+        details = {**details, "corrected_contracts": corrected}   # F-P5: the other company's contracts it ended / cancelled
+        warnings.append("另一家公司已经结束 / 已被修订的合同也一并更正（换公司确认）："
+                        + "；".join(x["text"] for x in corrected) + "。已写入审计")
     ev = _event(db, emp, "contract", f"签订{'（草稿）' if c.status == 'draft' else ''}{'培训' if training else '劳动'}合同 {c.contract_no}", user,
                 event_date=c.signed_date or c.start_date, contract_id=c.id, details=details)
     db.commit()
@@ -1014,7 +1029,8 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
         # sessions in every WMS the person may no longer enter (in the background; an unreachable WMS never blocks)
         from backend.services.wms_sso import revoke_lost
         revoke_lost(db, account)
-    out = {**_row(c), "event_id": ev.id, "warnings": warnings, "employer_change_checklist": checklist}
+    out = {**_row(c), "event_id": ev.id, "warnings": warnings, "employer_change_checklist": checklist,
+           "corrected_contracts": corrected}
     if training:
         from backend.services.ausbildung import template_values
         out["template_values"] = template_values(db, c)

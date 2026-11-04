@@ -130,6 +130,48 @@ def create_entity(body: EntityIn, user: User = Depends(get_current_user), db: Se
     return G.entity_dict(e)
 
 
+def _people_of_entity(db: Session, eid: int) -> list[int]:
+    """F-P2: whose placements a change of this company (AÜG permit, roles) can break — the planned / active / completed
+    placements on packages under the company's client contracts, and the placed people the company employs (record or
+    labour contract) or lends under an intra-group AÜV (Rental 579's permit decides intra-group leasing too)."""
+    from backend.models.domain import (IntraGroupLeasingAgreement, IntraGroupLeasingNomination, WorkAssignment,
+                                       WorkPackage)
+    from backend.models.personnel import EmployeeContract
+    from backend.services import may_work
+    package_ids = db.scalars(select(WorkPackage.id).join(CustomerContract, CustomerContract.id == WorkPackage.customer_contract_id)
+                             .where(CustomerContract.entity_id == eid)).all()
+    people = set(may_work.people_on_packages(db, package_ids))
+    placed = set(db.scalars(select(WorkAssignment.employee_id).where(WorkAssignment.status.in_(may_work.COUNTED))).all())
+    if placed - people:
+        tied = set(db.scalars(select(Employee.id).where(Employee.entity_id == eid)).all())
+        tied |= set(db.scalars(select(EmployeeContract.employee_id).where(EmployeeContract.employer_entity_id == eid)).all())
+        tied |= set(db.scalars(select(IntraGroupLeasingNomination.employee_id)
+                               .join(IntraGroupLeasingAgreement, IntraGroupLeasingAgreement.id == IntraGroupLeasingNomination.agreement_id)
+                               .where(IntraGroupLeasingAgreement.lender_entity_id == eid)).all())
+        people |= placed & tied
+    return sorted(people)
+
+
+def _apply_checked(db: Session, e: LegalEntity, body: EntityIn) -> None:
+    """F-P2: apply a company change so that it adds no 0.3 / K2 violation to existing placements — the same before /
+    after check as a change of client contracts (delivery._placements_unchanged): e.g. shortening Rental 579's AÜG
+    permit under an open AÜG placement, or dropping its aueg role. The change runs in a SAVEPOINT; a new violation rolls
+    it back → 409 placement_conflict naming the placements. Violations that existed before do not block."""
+    from backend.services import may_work
+    people = _people_of_entity(db, e.id)
+    if not people:
+        _apply(e, body)
+        return
+    before = may_work.problems_of(db, people)
+    with db.begin_nested():
+        _apply(e, body)
+        added = may_work.added_problems(db, before)   # flushes the change first
+        if added:
+            raise HTTPException(409, may_work.placements_detail(
+                added, f"这样改 {e.name} 会让下面的驻场违反派遣 / 雇主规则（例如驻场期间没有有效的派遣许可），没有保存。"
+                       "请先把这些驻场的结束日设在许可到期日或之前、改派或结束驻场，或者登记续期后的许可"))
+
+
 @router.put("/entities/{eid}")
 def update_entity(eid: int, body: EntityIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_global_roles(user, {"admin"})
@@ -138,7 +180,7 @@ def update_entity(eid: int, body: EntityIn, user: User = Depends(get_current_use
         raise HTTPException(404, "公司不存在")
     if body.code.strip().upper() != e.code and db.scalar(select(LegalEntity.id).where(LegalEntity.code == body.code.strip().upper())):
         raise HTTPException(409, "公司代码已存在")
-    _apply(e, body)
+    _apply_checked(db, e, body)
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="entity_updated", target_table="legal_entities",
                     target_id=str(e.id), detail=f"{e.code} {e.name} roles={e.roles}"))
     db.commit()

@@ -130,17 +130,21 @@ def payroll_timesheets(db: Session, period: str) -> tuple[list[Timesheet], int]:
     Closed month: exactly what it paid. Open month: everything confirmed and not yet paid up to its end
     (days covered by a fixed salary or a training allowance: only months before it — their variable pay always follows
     one month later; the days of such a month paid by the hour, e.g. an Aushilfe before the training start, are paid now).
-    The one-time back pay (pay_gate.released_ids, 0.1) adds its released rows to this month whatever their age."""
+    The one-time back pay (pay_gate.released_ids, 0.1) adds its released rows to this month whatever their age, and so
+    does 0.1b for a row whose floor is already paid (its excess is owed once the quantity is confirmed, pay_parts)."""
     start, end = month_range(period)
     if is_closed(db, period):
         return db.scalars(select(Timesheet).where(Timesheet.paid_period == period)).all(), 0
     window = window_start(period)
     rows = db.scalars(select(Timesheet).where(*_base_filter(), Timesheet.paid_period.is_(None),
                                               Timesheet.work_date >= window, Timesheet.work_date <= end)).all()
-    # older unpaid rows: only those of the one-time back pay are paid now, the rest is counted as too old
+    # older unpaid rows: only those of the one-time back pay (and 0.1b rows whose floor is paid) are paid now, the rest
+    # is counted as too old
     released = pay_gate.released_ids(db, period)
     older = db.scalars(select(Timesheet).where(*_base_filter(), Timesheet.paid_period.is_(None),
                                                Timesheet.work_date < window)).all()
+    if older:
+        released = released | pay_gate.floor_paid_ids(db, {t.employee_id for t in older})
     back_pay = [t for t in older if t.id in released]
     rows = list(rows) + back_pay
     ids = {t.employee_id for t in rows}
@@ -160,6 +164,91 @@ def payroll_timesheets(db: Session, period: str) -> tuple[list[Timesheet], int]:
         out.append(t)
     too_old = len(older) - len(back_pay)
     return out, too_old
+
+
+def pay_parts(db: Session, period: str, ts: Optional[list[Timesheet]] = None) -> dict:
+    """0.1b floor pay first: how this payroll month pays its quantity rows (services/pay_gate, 先发保底).
+    · full — the rows paid as before (payroll_timesheets ``ts``), minus the two kinds below;
+    · floor — quantity rows our side has not confirmed yet (pay_gate.pending_quantity_rows up to the month's end, inside
+      the carry-over window or released by the back pay), on a day paid by the hour, with clocked hours: their floor now
+      (pay_gate.floor_parts). A row whose floor is already on an issued payslip of this month keeps that part;
+    · excess — rows payable now whose floor an earlier payroll paid: max(0, full amount − floor), its own pay item;
+    · missing_hours — quantity rows not confirmed yet without clocked hours (工时缺失): nothing is estimated or paid.
+    A part already paid (pay_items, or a payslip that is not a draft) is never paid again; a row on a non-draft payslip's
+    timesheet list is paid there. Days covered by a fixed salary / training allowance get no floor (the salary pays their
+    hours; their variable pay waits for the quantity as before). Closed month: exactly what it paid (its pay_items; the
+    excess rows are among its paid rows)."""
+    from backend.models.pay_gate import PayItem
+    if ts is None:
+        ts, _ = payroll_timesheets(db, period)
+    F_, X_ = pay_gate.FLOOR, pay_gate.EXCESS
+    if is_closed(db, period):
+        items = db.scalars(select(PayItem).where(PayItem.period == period).order_by(PayItem.id)).all()
+        by_id = ({t.id: t for t in db.scalars(select(Timesheet).where(Timesheet.id.in_({c.timesheet_id for c in items}))).all()}
+                 if items else {})
+        done: dict[str, list] = {F_: [], X_: []}
+        for c in items:
+            t = by_id.get(c.timesheet_id)
+            if t is not None and c.part in done:
+                done[c.part].append(pay_gate.part_brief(t, c.part, hours=c.hours, rate=c.rate, amount=c.amount,
+                                                        full=c.full_amount, floor_paid=c.floor_paid, payslip_id=c.payslip_id))
+        excess_ids = {x["id"] for x in done[X_]}
+        return {"full": [t for t in ts if t.id not in excess_ids], "floor": done[F_], "excess": done[X_], "missing_hours": []}
+    _, end = month_range(period)
+    window = window_start(period)
+    released = pay_gate.released_ids(db, period)
+    pending = [t for t in pay_gate.pending_quantity_rows(db, end) if t.work_date >= window or t.id in released]
+    emp_ids = {t.employee_id for t in list(ts) + pending}
+    paid = pay_gate.paid_parts(db, emp_ids)
+    held: set[int] = set()
+    for raw in (db.scalars(select(Payslip.timesheet_ids).where(Payslip.employee_id.in_(emp_ids), Payslip.status != "draft",
+                                                               Payslip.timesheet_ids.is_not(None))).all() if pending else []):
+        held |= {int(i) for i in json.loads(raw or "[]")}
+
+    def from_slip(t: Timesheet, part: str, p: dict) -> dict:   # a part an issued payslip of this month already carries
+        return pay_gate.part_brief(t, part, hours=p.get("hours") or 0.0, rate=p.get("rate"), amount=p.get("amount") or 0.0,
+                                   payslip_id=p.get("payslip_id"))
+
+    full, floor, excess, missing = [], [], [], []
+    for t in ts:
+        f, x = paid.get((t.id, F_)), paid.get((t.id, X_))
+        if x is not None:
+            if x["period"] == period:
+                excess.append(from_slip(t, X_, x))
+            continue   # paid on another payslip
+        if f is None:
+            full.append(t)
+        elif f["period"] == period and not f["closed"]:
+            floor.append(from_slip(t, F_, f))   # the floor is on this month's issued payslip; the excess follows next month
+        else:
+            excess.append(pay_gate.excess_part(t, f))
+    emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_({t.employee_id for t in pending})))} if pending else {}
+    trainees = set(db.scalars(select(EmployeeContract.employee_id).where(
+        EmployeeContract.employee_id.in_(set(emps)), EmployeeContract.contract_type == "ausbildung",
+        EmployeeContract.status.in_(LIVE_CONTRACTS))).all()) if emps else set()
+    pay: dict[int, DayPay] = {}
+    candidates = []
+    for t in pending:
+        f = paid.get((t.id, F_))
+        if f is not None:
+            if f["period"] == period and not f["closed"]:
+                floor.append(from_slip(t, F_, f))
+            continue
+        e = emps.get(t.employee_id)
+        if t.id in held or e is None:
+            continue
+        if is_salaried(e) or e.id in trainees:
+            if e.id not in pay:
+                pay[e.id] = DayPay(db, e)
+            if pay[e.id](t.work_date) != "hourly":
+                continue
+        if float(t.hours or 0) <= 0:
+            missing.append({**pay_gate.row_brief(t), "reason": f"{pay_gate.MISSING_HOURS}：这一行没有工时，保底发不了，系统不估算；"
+                                                                "请现场负责人或 HR 在「工时」里补录"})
+            continue
+        candidates.append(t)
+    floor += [p for p in pay_gate.floor_parts(db, candidates) if p["amount"] > 0]
+    return {"full": full, "floor": floor, "excess": excess, "missing_hours": missing}
 
 
 # ── 应工作时数 / 实际工时 ───────────────────────────────────────────────────

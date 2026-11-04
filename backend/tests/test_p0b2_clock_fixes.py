@@ -147,27 +147,30 @@ class SeveralPlacementsAtOneSiteTests(Helpers):
         self.assertEqual(self.v_events()[0].work_package_id, self.werk_a.id)
 
     def test_a_split_day_is_not_billed_to_one_package(self):
-        """Morning shift named A, afternoon shift without a choice → the draft (one per day and warehouse) has no
-        package; HR assigning the afternoon to B leaves the draft without a package and says to split it.
-        HEAD: the afternoon was linked to B and the draft took the first package found (A) for all 8 h."""
+        """Morning shift named A, afternoon shift without a choice → F-P6 (lead's decision, topic 3): one draft per
+        package segment — A gets its 4 h, the afternoon waits without a package; HR assigning the afternoon to B links
+        only the afternoon's draft. HEAD (B2-M3): one draft for the day without a package, HR had to split it by hand.
+        Before B2-M3: the afternoon was linked to B and the draft took the first package found (A) for all 8 h."""
         C.kiosk_punch(self.db, self.admin, C.KioskBadgeIn(warehouse_code="W2", badge=BADGE2, work_package_id=self.werk_a.id),
                       self.at(6))
         self.kiosk(self.at(10), badge=BADGE2, wh="W2")
         self.kiosk(self.at(11), badge=BADGE2, wh="W2")
         self.kiosk(self.at(15), badge=BADGE2, wh="W2")
         draft_from_clock(self.db, self.today, self.today)
-        ts = self.db.scalar(select(Timesheet).where(Timesheet.employee_id == self.v.id))
-        self.assertIsNone(ts.work_package_id)
-        self.assertIn("不同的工作包", ts.notes)
+        am, pm = self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.v.id).order_by(Timesheet.start_time)).all()
+        self.assertEqual([(t.start_time, t.end_time, t.break_minutes, t.hours, t.work_package_id) for t in (am, pm)],
+                         [("06:00", "11:00", 60, 4.0, self.werk_a.id), ("11:00", "15:00", 0, 4.0, None)])
+        self.assertIn("待归属", pm.notes)
         row = self.queue()["rows"][0]
         out = C.assign_unassigned(row["event_id"], C.UnassignedAssignIn(work_assignment_id=self.pb.id), self.hr, self.db)
-        self.assertEqual((out["timesheets_linked"], out["timesheets_to_correct"]), ([], [ts.ts_no]))
-        self.assertIn("按班拆开", out["day_note"])
-        self.db.refresh(ts)
-        self.assertIsNone(ts.work_package_id)
+        self.assertEqual((out["timesheets_linked"], out["timesheets_to_correct"]), ([pm.ts_no], []))
+        self.db.refresh(am)
+        self.db.refresh(pm)
+        self.assertEqual((am.work_package_id, pm.work_package_id), (self.werk_a.id, self.dienst_b.id))
 
     def test_clock_drafts_keep_the_package_only_when_all_events_agree(self):
-        """services/clock_drafts directly, with events as they come from older data. HEAD: the first package found."""
+        """services/clock_drafts directly, with events as they come from older data. Before B2-M3: the first package
+        found. F-P6: one draft per package segment; a draft carries a package only when all its events agree."""
         def shift(day, pkg_in, pkg_out, start="06:00:00", end="10:00:00"):
             for typ, t, pkg in (("in", start, pkg_in), ("out", end, pkg_out)):
                 self.db.add(ClockEvent(employee_id=self.s.id, emp_name=self.s.name, work_date=day, clock_type=typ,
@@ -179,10 +182,14 @@ class SeveralPlacementsAtOneSiteTests(Helpers):
         shift(d2, None, None, "11:00:00", "15:00:00")                                # one shift without a package
         shift(d3, self.werk_a.id, self.werk_a.id)
         shift(d3, self.werk_a.id, self.werk_a.id, "11:00:00", "15:00:00")           # all on A
+        shift(d1 - timedelta(days=1), self.werk_a.id, self.dienst_b.id)               # in / out disagree (old data)
         self.db.commit()
-        self.assertEqual(draft_from_clock(self.db, d1, d3, employee_ids=[self.s.id])["created"], 3)
-        got = {t.work_date: t.work_package_id for t in self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.s.id))}
-        self.assertEqual(got, {d1: None, d2: None, d3: self.werk_a.id})
+        self.assertEqual(draft_from_clock(self.db, d1 - timedelta(days=1), d3, employee_ids=[self.s.id])["created"], 6)
+        got = sorted((t.work_date, t.start_time, t.work_package_id or 0)
+                     for t in self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.s.id)))
+        self.assertEqual(got, [(d1 - timedelta(days=1), "06:00", 0),
+                               (d1, "06:00", self.werk_a.id), (d1, "11:00", self.dienst_b.id),
+                               (d2, "06:00", self.werk_a.id), (d2, "11:00", 0), (d3, "06:00", self.werk_a.id)])
 
 
 # ── B2-P4: team-leader roll call ──────────────────────────────────────────────────────────────────────────────────────
@@ -201,10 +208,13 @@ class TeamLeaderRollCallTests(Helpers):
             return C.roll_call(C.RollCallIn(warehouse_code="W1", employee_ids=ids, clock_type=typ), user=self.tl, db=self.db)
 
     def test_own_member_and_outsider_are_both_recorded(self):
-        """Probe C1. HEAD: 403 「只能操作派驻到你负责工作包的人员」 for the whole batch, 0 events."""
+        """Probe C1. HEAD: 403 「只能操作派驻到你负责工作包的人员」 for the whole batch, 0 events.
+        F-P7: the outsider's row carries no name (id and status only)."""
+        self.legal_aueg(self.p)   # F-P2: P's AÜG placement as 0.3 allows it, so his clock-in links
         r = self.roll([self.p.id, self.v.id])
         self.assertEqual(r["failed"], [])
-        self.assertEqual(sorted(d["name"] for d in r["done"]), sorted([self.p.name, self.v.name]))
+        self.assertEqual(sorted((d["employee_id"], d.get("name"), d["status"]) for d in r["done"]),
+                         sorted([(self.p.id, self.p.name, "recorded"), (self.v.id, None, "recorded_unassigned")]))
         own = self.events(self.p)[0]
         self.assertEqual((own.unassigned_site, own.work_assignment_id, own.recorded_by), (False, self.placement.id, "TL Tom"))
         out = self.events(self.v)[0]

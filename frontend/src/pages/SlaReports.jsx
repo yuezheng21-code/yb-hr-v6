@@ -72,8 +72,8 @@ export default function SlaReports({ token }) {
       help: '点「发给甲方」：收件人默认是客户登记的邮箱，可以改；写一句备注（比如复盘会时间）；系统生成 PDF、从运营 / 财务邮箱发出。SLA 附件约定每月 5 日前发。' },
     { label: '存档', state: report?.sent ? 'done' : 'todo',
       help: '发送成功后，邮件和 PDF 自动记在「邮件与信函 › 已发送」并关联到这个客户，这里显示「已发送」；不用再手工存档。' },
-    { label: '视为认可（开票依据）', sub: report ? `${report.deemed_werktage} 个 Werktage` : '按合同', state: report?.sent ? 'cur' : 'todo',
-      help: '承揽 / 服务的账单只认交付证明：从系统发出的月报自动登记发送日期；在系统外发的（邮件、纸质、甲方门户），财务在下面「交付证明」手工登记发送日期。甲方收到后 N 个 Werktage（周一到周六，不含现场所在州的法定节假日；N 是合同字段，默认 5）没有异议就视为认可，账单草稿才会生成这些行；甲方明确认可当天就能开；有异议的先处理、发更正版。只影响开票，工资不等甲方。' },
+    { label: '验收 / 异议期（开票依据）', sub: report ? `${report.deemed_werktage} 个 Werktage` : '按合同', state: report?.sent ? 'cur' : 'todo',
+      help: '承揽 / 服务的账单只认交付证明：从系统发出的月报自动登记发送日期；在系统外发的（邮件、纸质、甲方门户），财务在下面「交付证明」手工登记发送日期。承揽：月报上写「Abnahme verlangt — Frist bis（日期）」，甲方收到后 N 个 Werktage（周一到周六，不含现场所在州的法定节假日；N 是合同字段，默认 5）没有写明缺陷拒绝验收就视为验收，账单草稿才会生成这些行；甲方明确认可当天就能开；有异议的先处理、发更正版。服务：服务证明发出当天就能开票，月报上写明异议期（同一个 N）；甲方有异议照样登记，不挡开票，异议成立的开票前改行、开票后开贷记单。只影响开票，工资不等甲方。' },
   ];
   const sendDisabledWhy = !meta.can_send ? '只有运营、财务、人事、行政和管理层可以从系统发邮件' : !meta.accounts.length ? '还没有可用的部门邮箱：请管理员在「邮件与信函 › 邮箱账号」登记' : !report?.customer ? '这个仓库没有关联甲方：先在「客户合同与工作包」把客户和仓库关联' : '';
 
@@ -214,7 +214,7 @@ export default function SlaReports({ token }) {
             <table className="ws-t"><thead><tr><th>日期</th><th>完成任务</th><th>准时率</th><th>完成量</th><th>作业量</th><th>错误</th><th>作业工时</th><th>打卡工时</th></tr></thead>
               <tbody>{report.days.map(d => <tr key={d.day}><td>{d.day}</td><td>{d.jobs_done}</td><td>{pct(d.on_time_rate)}</td><td>{num(d.qty)}</td><td>{num(d.op_qty)}</td><td>{num(d.error_qty)}</td><td>{num(d.job_hours)}</td><td>{num(d.clock_hours)}</td></tr>)}</tbody></table>
             {!report.days.length && <div className="tm">没有数据</div>}
-            <div className="tm" style={{ marginTop: 6 }}>自动生成 {de(report.generated_at)} · 甲方收到后 {report.deemed_werktage} 个 Werktage（周一到周六，不含法定节假日）内无异议视为认可（合同字段）。
+            <div className="tm" style={{ marginTop: 6 }}>自动生成 {de(report.generated_at)} · {report.deadline_text_zh || `甲方收到后 ${report.deemed_werktage} 个 Werktage（周一到周六，不含法定节假日）内无异议视为认可`}（合同字段；日期按今天发出算）。
               {report.labour_input_hidden && ' 承揽 / 服务：发给甲方的 PDF 和 Markdown 不含作业工时、打卡工时和每日工时列。'}</div>
           </section>
         </div>
@@ -258,13 +258,15 @@ function SendModal({ token, meta, report, y, m, toast, onClose, onSent }) {
 }
 
 const PROOF_KINDS = { sla_report: 'SLA 月报', leistungsnachweis: 'Leistungsnachweis（交付证明）', abnahmeprotokoll: 'Abnahmeprotokoll（验收记录）', service_proof: '服务证明' };
-const PROOF_STATE = { waiting: ['等期限', ''], deemed: ['视为认可', 'ok'], accepted: ['甲方已认可', 'ok'], objected: ['甲方有异议', 'bad'], withdrawn: ['已作废', ''] };
+const PROOF_STATE = { waiting: ['等期限', ''], deemed: ['视为认可', 'ok'], accepted: ['甲方已认可', 'ok'], objected: ['甲方有异议', 'bad'], withdrawn: ['已作废', ''],
+  sent: ['已发出 · 可开票', 'ok'] };   // sent = 服务合同：发出即可开票（异议也照常开，走更正 / 贷记单）
 const MODEL_LABEL = { aueg: '派遣', werkvertrag: '承揽', dienstvertrag: '服务' };
 const monthBounds = (y, m) => [`${y}-${String(m).padStart(2, '0')}-01`, new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)];
 const todayIso = () => { const t = new Date(); return `${ym(t)}-${String(t.getDate()).padStart(2, '0')}`; };
 
 /** 交付证明（阶段 0.8 计费闸门）：财务登记哪天把月度交付证明 / SLA 月报发给了甲方、甲方认可或异议；
- * 承揽 / 服务的账单草稿只生成「雇主已确认 + 交付证明已发 + N 个 Werktage 无异议（或明确认可）」的行。 */
+ * 承揽的账单草稿只生成「雇主已确认 + 交付证明已发 + N 个 Werktage 无异议（或明确认可）」的行；
+ * 服务：「雇主已确认 + 服务证明已发」即可，异议登记后不挡开票（议题 4）。 */
 function DeliveryProofs({ token, toast, y, m, report }) {
   const [from, to] = monthBounds(y, m);
   const [data, setData] = useState(null);
@@ -292,7 +294,7 @@ function DeliveryProofs({ token, toast, y, m, report }) {
     catch (e) { toast(e.message, 'err'); }
   };
   const setDays = async c => {
-    const v = window.prompt(`合同 ${c.contract_no} 的「视为认可 Werktage」（1–30，默认 5）`, String(c.deemed_acceptance_werktage));
+    const v = window.prompt(`合同 ${c.contract_no} 的「${c.delivery_model === 'dienstvertrag' ? '异议期' : '验收期限'} Werktage」（1–30，默认 5）`, String(c.deemed_acceptance_werktage));
     if (!v) return;
     try { await api(`${A}/contracts/${c.id}/deemed-werktage`, { method: 'PUT', token, body: { deemed_acceptance_werktage: Number(v) } }); toast('已保存', 'ok'); load(); }
     catch (e) { toast(e.message, 'err'); }
@@ -303,7 +305,7 @@ function DeliveryProofs({ token, toast, y, m, report }) {
         <h3 style={{ margin: 0 }}>交付证明 · 视为认可（承揽 / 服务的开票依据）</h3>
         {data.can_record && <button className="mz-btn mz-btn-s" disabled={!contracts.length} onClick={newForm}>登记发送日期</button>}
       </div>
-      <div className="tm" style={{ margin: '6px 0 10px' }}>从这里发出的 SLA 月报自动登记；在系统外发的由财务登记。期限从甲方收到的第二天起数（周一到周六，不含法定节假日）。只影响开票，工资不等甲方。派遣的工时由甲方在「三方核验」逐人确认，不用登记。
+      <div className="tm" style={{ margin: '6px 0 10px' }}>从这里发出的 SLA 月报自动登记；在系统外发的由财务登记。期限从甲方收到的第二天起数（周一到周六，不含法定节假日）：承揽是验收期限（到期没有写明缺陷的拒绝就视为验收），服务是异议期（服务证明发出就能开票，异议登记后走更正或贷记单，不挡开票）。只影响开票，工资不等甲方。派遣的工时由甲方在「三方核验」逐人确认，不用登记。
         同一范围（工作包 / 仓库 / 整份合同）以最新一条为准，有工作包级的证明时按工作包级；整份合同的新证明盖不过工作包的异议——是更正版就把有异议的那条作废，或发同一范围的更正版。供应商对账 / 结算和项目毛利里的承揽 / 服务行也按这里的认可算。</div>
       <table className="ws-t"><thead><tr><th>合同</th><th>仓库 / 工作包</th><th>期间</th><th>类型</th><th>发出 / 收到</th><th>期限</th><th>状态</th><th /></tr></thead>
         <tbody>{data.items.map(p => {
@@ -314,7 +316,7 @@ function DeliveryProofs({ token, toast, y, m, report }) {
             <td>{p.period_from} – {p.period_to}</td>
             <td>{p.kind_label}{p.source === 'sla_mail' && <span className="mj-tag" style={{ marginLeft: 4 }}>系统发出</span>}</td>
             <td>{p.sent_on}{p.received_on ? ` / ${p.received_on}` : ''}</td>
-            <td>{p.deemed_werktage} 个 Werktage · {p.deemed_on} 起</td>
+            <td>{p.deemed_werktage} 个 Werktage · {p.deadline_kind === 'objection' ? `异议期到 ${p.deadline_until}` : `验收期限到 ${p.deadline_until}`}</td>
             <td><span className={`mj-tag ${tone}`}>{label}</span><div className="mz-muted" style={{ fontSize: 11 }}>{p.state_text}</div></td>
             <td>{data.can_record && p.status !== 'withdrawn' && <span className="ab" style={{ gap: 4 }}>
               {p.status !== 'accepted' && <button className="mz-btn mz-btn-s" onClick={() => decide(p, 'accept')}>甲方认可</button>}

@@ -341,6 +341,36 @@ def _prefix(items: list[dict], text: str) -> list[dict]:
     return [{**g, "label": f"{text}: {g['label']}"} for g in items]
 
 
+def _part_lines(period: str, floor: list[dict], excess: list[dict]) -> list[dict]:
+    """0.1b: the payslip lines of the floor parts (quantity not confirmed yet: clocked hours × the floor rate, one line per
+    site, rate and work month) and of the excess parts (quantity confirmed: the rest of the row's amount above the floor
+    paid earlier, its own line per site and work month). Earlier work months carry 「Nachberechnung MM/JJJJ」. An excess
+    of 0 (piece total below the floor) gives no line: nothing more, nothing clawed back."""
+    groups: dict[tuple, dict] = {}
+    for p in floor:
+        month = p["work_date"][:7]
+        g = groups.setdefault(("floor", month, p["warehouse_code"], p["rate"]), {
+            "label": f"Sockellohn {p['warehouse_code']} (Stück-/Containerarbeit, Menge noch nicht bestätigt)",
+            "qty": 0.0, "unit": "Std.", "rate": p["rate"], "amount": 0.0, "part": pay_gate.FLOOR, "month": month})
+        g["qty"] += float(p["hours"] or 0)
+        g["amount"] += float(p["amount"] or 0)
+    for p in excess:
+        month = p["work_date"][:7]
+        g = groups.setdefault(("excess", month, p["warehouse_code"], None), {
+            "label": f"Mehrbetrag Stück-/Containerlohn {p['warehouse_code']} (Menge bestätigt, über dem Sockellohn)",
+            "qty": None, "unit": "", "rate": None, "amount": 0.0, "part": pay_gate.EXCESS, "month": month})
+        g["amount"] += float(p["amount"] or 0)
+    out = []
+    for g in sorted(groups.values(), key=lambda g: (g["part"] != pay_gate.FLOOR, g["month"], g["label"])):
+        g["amount"] = _r(g["amount"])
+        if g["qty"] is not None:
+            g["qty"] = round(g["qty"], 2)
+        month = g.pop("month")
+        if g["amount"]:
+            out.append(g if month == period else _prefix([g], f"Nachberechnung {payroll_cycle.label_month(month)}")[0])
+    return out
+
+
 def _slip_lines(db: Session, emp: Employee, period: str, rows: list[Timesheet], only=None) -> tuple[list, list, float, int, list[str]]:
     """Earnings of one payslip. Hourly: this month's rows as usual, earlier months' late rows as Nachberechnung.
     Salaried: the fixed salary, plus the variable pay of earlier months; the hours themselves go to the Zeitkonto.
@@ -413,15 +443,27 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
     """生成本月工资条草稿（可以反复生成，直到锁定）：
     按小时计薪 → 本月已确认工时 + 以前月份迟到的工时（Nachberechnung）；
     固定月薪 → 固定工资 + 上月及以前的变动部分（§3b 补贴、计件、KPI）；工时进 Zeitkonto。
+    0.1b 先发保底：数量还没确认的计件 / 卸柜行（按小时计薪的日子）先发保底一行（工时 × max(合同保底时薪, 当天最低工资)），
+    这一行不进 timesheet_ids、不算结算；以前发过保底、现在数量确认了的行只发超出部分（单独一行，进 timesheet_ids）。
+    两部分记在 Payslip.pay_parts，锁定时写进 pay_items（每行每部分一条）。没有工时的行列在 missing_hours，不估算。
     已签发的不动；草稿保留已录入的法定扣款与手工扣款。"""
     _need(user, PAYROLL_ROLES)
     start, end = _period(period)
     if payroll_cycle.is_closed(db, period):
         raise HTTPException(400, f"{period} 已锁定，不能再重新生成；之后的变化会自动进下个月")
     ts, too_old = payroll_cycle.payroll_timesheets(db, period)
+    # 0.1b floor pay first: a quantity row our side has not confirmed yet pays its floor now (not on the timesheet list:
+    # the row is not settled); a row whose floor an earlier payroll paid pays only its excess (on the timesheet list)
+    split_parts = payroll_cycle.pay_parts(db, period, ts)
+    excess_of = {p["id"]: p for p in split_parts["excess"]}
+    floor_of: dict[int, list] = defaultdict(list)
+    for p in split_parts["floor"]:
+        floor_of[p["employee_id"]].append(p)
     by_emp: dict[int, list] = defaultdict(list)
-    for t in ts:
+    for t in split_parts["full"] + [t for t in ts if t.id in excess_of]:
         by_emp[t.employee_id].append(t)
+    for emp_id in floor_of:
+        by_emp.setdefault(emp_id, [])
     # salaried staff get their fixed salary even in a month without variable pay
     for e in db.scalars(select(Employee).where(Employee.pay_type == "salary", Employee.status == "active")).all():
         if payroll_cycle.is_salaried(e) and (not e.join_date or e.join_date <= end):
@@ -443,6 +485,14 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
     label = lambda x: names.get(x) or (f"公司 #{x}" if x else "未指定公司")  # noqa: E731
     created = updated = skipped = split = removed = 0
     notes: list[str] = []
+    # 0.1b: a draft of this month that carried floor / excess parts while its employee has nothing left in this run (e.g.
+    # the floor was paid by the close of an earlier month in the meantime): it would pay a part twice — removed
+    for p in db.scalars(select(Payslip).where(Payslip.period == period, Payslip.status == "draft",
+                                              Payslip.pay_parts.is_not(None))).all():
+        if p.employee_id not in by_emp:
+            notes.append(f"{p.emp_name}：工资条草稿 {p.slip_no} 已删除——它的保底 / 超出部分已经在别的工资月发过，本月这个人没有要发的了")
+            db.delete(p)
+            removed += 1
     for emp_id, rows in by_emp.items():
         emp = db.get(Employee, emp_id)
         if emp is None:
@@ -451,8 +501,11 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
         if payroll_cycle.is_salaried(emp) or allowance_for_month(db, emp_id, period) is not None:
             pay = payroll_cycle.DayPay(db, emp)
             fixed_days = [d for d in payroll_cycle.employed_days(emp, period) if not pay.training or pay(d) != "hourly"]
-        order = employer.over(emp_id, [t.work_date for t in rows] + fixed_days) or [employer(emp_id, end)]
+        floor_days = [date.fromisoformat(p["work_date"]) for p in floor_of.get(emp_id, [])]
+        order = employer.over(emp_id, [t.work_date for t in rows] + floor_days + fixed_days) or [employer(emp_id, end)]
         parts = {x: [t for t in rows if employer(emp_id, t.work_date) == x] for x in order}
+        floors = {x: [p for p in floor_of.get(emp_id, []) if employer(emp_id, date.fromisoformat(p["work_date"])) == x]
+                  for x in order}
         many = len(parts) > 1
         split += many
         existing = db.scalars(select(Payslip).where(Payslip.period == period, Payslip.employee_id == emp_id)
@@ -496,7 +549,7 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
                 xrows = [t for t in xrows if t.id not in held]
                 notes.append(f"{emp.name}：{len(paid)} 条工时（{'、'.join(t.ts_no for t in paid[:5])}{' 等' if len(paid) > 5 else ''}）"
                              f"已经在签发的工资条上，{label(x)} 的工资条不再算一次。归属不对的话请撤回那张工资条后重新生成，或按工资更正流程处理")
-                if s is None and not xrows and not any(employer(emp_id, d) == x for d in fixed_days):
+                if s is None and not xrows and not floors[x] and not any(employer(emp_id, d) == x for d in fixed_days):
                     continue
             if s is None and legacy_unique and db.scalar(select(Payslip.id).where(
                     Payslip.period == period, Payslip.employee_id == emp_id).limit(1)):
@@ -506,8 +559,18 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
                              "每段劳动关系一张工资条需要 PostgreSQL（生产环境用的就是）；请联系管理员（需确认）")
                 continue
             only = (lambda d, x=x: employer(emp_id, d) == x) if many else None
-            earnings, auto_other, hours, days, n = _slip_lines(db, emp, period, xrows, only)
+            xfull = [t for t in xrows if t.id not in excess_of]
+            xexcess = [excess_of[t.id] for t in xrows if t.id in excess_of]
+            xfloor = floors[x]
+            earnings, auto_other, hours, days, n = _slip_lines(db, emp, period, xfull, only)
             notes += n
+            # 0.1b: the floor and the excess, each its own line (not part of the MiLoG top-up of the other rows: a floor
+            # pays at least the minimum of its own hours, an excess comes on top of a floor already paid)
+            earnings += _part_lines(period, xfloor, xexcess)
+            now_floor = [p for p in xfloor if p["work_date"][:7] == period]
+            hours = round(hours + sum(float(p["hours"] or 0) for p in now_floor), 2)
+            days += len({p["work_date"] for p in now_floor}
+                        - {t.work_date.isoformat() for t in xfull if t.work_date.strftime("%Y-%m") == period})
             if s is None:
                 s = Payslip(slip_no=next_sequence_no(db, Payslip, Payslip.slip_no, f"LA-{period.replace('-', '')}-"),
                             period=period, employee_id=emp_id, emp_no=emp.emp_no, emp_name=emp.name, entity_id=x,
@@ -525,6 +588,8 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
             s.other_deductions = json.dumps([{**o, "auto": True} for o in auto_other] + manual, ensure_ascii=False)
             s.total_hours, s.work_days = hours, days
             s.timesheet_ids = json.dumps(sorted(t.id for t in xrows))
+            s.pay_parts = (json.dumps({pay_gate.FLOOR: xfloor, pay_gate.EXCESS: xexcess}, ensure_ascii=False)
+                           if xfloor or xexcess else None)
             _recalc(s)
         if many:
             notes.append(f"{emp.name} 本月换了雇主公司：{' → '.join(label(y) for y in parts)}，每家公司一张工资条，只算自己的天数"
@@ -537,7 +602,11 @@ def generate_payslips(period: str = Body(..., embed=True), user: User = Depends(
             "unverified_timesheets": _unverified_payroll_count(db, start, end),
             # 0.1: rows the worker disputed are paid as the employer recorded them, and listed here
             "worker_disputed": _disputed_in_run(db, ts),
-            "backlog_rows": sum(1 for t in ts if t.id in released)}
+            "backlog_rows": sum(1 for t in ts if t.id in released),
+            # 0.1b floor pay first: floors paid now, excesses paid now, rows without clocked hours (nothing estimated)
+            "floor_parts": len(split_parts["floor"]), "floor_amount": _r(sum(p["amount"] for p in split_parts["floor"])),
+            "excess_parts": len(split_parts["excess"]), "excess_amount": _r(sum(p["amount"] for p in split_parts["excess"])),
+            "missing_hours": split_parts["missing_hours"]}
 
 
 def _disputed_in_run(db: Session, rows: list[Timesheet]) -> list[dict]:
@@ -1540,8 +1609,9 @@ class BillingGate:
     · 派遣（aueg）和没有任何工作包 / 合同的旧数据：最新一版核验里工人、甲方、公司三方都明确确认（甲方逐人逐天确认工时，
       不变；工人逐条确认在 4.8 才从计费闸门去掉）。甲方一侧 not_applicable 永远不算甲方确认。
     · 承揽（werkvertrag）/ 服务（dienstvertrag）：不再有甲方逐人核验。过渡规则 = 雇主已确认（最新一版核验公司一侧已确认或
-      已处理）+ 覆盖作业日的交付证明 / SLA 月报已发出（delivery_proofs）+ 甲方明确认可，或收到后合同的 N 个 Werktage 内
-      没有异议。没有交付证明、还在等期限、甲方有异议 → 不进草稿并列出原因。既不是「n/a 不算确认 → 账单全停」，
+      已处理）+ 覆盖作业日的交付证明 / SLA 月报已发出（delivery_proofs）+ 承揽：甲方明确认可，或收到后合同的 N 个
+      Werktage 内没有异议；服务：发出即可（议题 4：服务合同没有验收，不等期限，甲方异议登记后走更正或贷记单，不挡开票，
+      草稿里列出提示）。没有交付证明、承揽还在等期限或甲方有异议 → 不进草稿并列出原因。既不是「n/a 不算确认 → 账单全停」，
       也不是「n/a 算确认 → 不验收就开票」。
     · 没挂工作包、现场同一天有不同模式（mixed）→ 不进草稿，挂上工作包再开。
     · 甲方或公司确认的可计费量 / 工时低于源记录（甲方 accepted_qty / billable_hours，公司 payable_qty / payable_hours /
@@ -1561,6 +1631,9 @@ class BillingGate:
         self.blocked: dict[tuple[str, str], int] = defaultdict(int)        # (source, reason) → rows left out
         self.blocked_detail: dict[tuple[str, str, str], dict] = {}         # (source, reason, key) → {n, text}
         self.basis: dict[tuple[str, int], object] = {}                     # (source, record id) → proof
+        self.basis_model: dict[tuple[str, int], str] = {}                  # (source, record id) → delivery model
+        # topic 4: Dienstvertrag rows billed over a recorded client objection, (source, key) → {n, text}
+        self.billed_over_objection: dict[tuple[str, str], dict] = {}
         contract_ids = {p.customer_contract_id for p in prices.packages.values() if p is not None}
         if prices.customer_id is not None:
             contract_ids |= set(db.scalars(select(CustomerContract.id).where(
@@ -1641,11 +1714,22 @@ class BillingGate:
         label = f"工作包 {package.package_no}" if package is not None else f"Lager {warehouse_code} 没挂工作包的{MODEL_LABELS[model]}记录"
         if found["basis"] is not None:
             self.basis[(source, record_id)] = found["basis"]
+            self.basis_model[(source, record_id)] = model
+            if model == DIENST and state is not None and state["state"] == "objected":
+                # topic 4: a Dienstvertrag objection does not block — billed, and listed so finance corrects / credits
+                item = self.billed_over_objection.setdefault(
+                    (source, f"{label}·#{proof.id}"),
+                    {"n": 0, "text": f"{label}（{MODEL_LABELS[model]}）依据的{KIND_LABELS.get(proof.kind, proof.kind)} #{proof.id}"
+                                     f"（{proof.period_from} – {proof.period_to}）甲方 {proof.objected_on or '—'} 提了异议"
+                                     + (f"「{proof.objection_note[:80]}」" if proof.objection_note else "")})
+                item["n"] += 1
             return True
         if proof is None:
             return self._block(source, "no_proof", f"{label}·{work_date:%Y-%m}",
                                f"{label}（{MODEL_LABELS[model]}）{work_date:%Y-%m} 没有登记交付证明 / SLA 月报的发送日期")
-        return self._block(source, state["state"], f"{label}·#{proof.id}",
+        # a Dienstvertrag proof only waits when it is sent after the draft's date (topic 4: no period to wait for)
+        reason = "dienst_not_sent" if model == DIENST and state["state"] == "waiting" else state["state"]
+        return self._block(source, reason, f"{label}·#{proof.id}",
                            f"{label}（{MODEL_LABELS[model]}）依据的{KIND_LABELS.get(proof.kind, proof.kind)} #{proof.id}"
                            f"（{proof.period_from} – {proof.period_to}，{proof.sent_on} 发出）：{state['text']}")
 
@@ -1660,7 +1744,7 @@ class BillingGate:
                                                      "kind_label": "甲方逐条确认（0.8 之前的核验记录）", "state": "accepted"})
                 continue
             if proof is not None and proof.id not in seen:
-                state = proof_state(proof, self.as_of)
+                state = proof_state(proof, self.as_of, self.basis_model.get((source, rid)))
                 seen[proof.id] = {"proof_id": proof.id, "kind": proof.kind, "kind_label": KIND_LABELS.get(proof.kind, proof.kind),
                                   "period_from": proof.period_from.isoformat(), "period_to": proof.period_to.isoformat(),
                                   "sent_on": proof.sent_on.isoformat(),
@@ -1685,8 +1769,13 @@ class BillingGate:
         for (source, reason, _key), item in self.blocked_detail.items():
             noun = nouns.get(source, "条记录")
             hint = {"no_proof": "请在「SLA 月报」发给甲方，或在「SLA 月报 › 交付证明」手工登记发送日期",
-                    "waiting": "期限过了没有异议再生成草稿", "objected": "先处理异议，发更正后的交付证明"}.get(reason, "")
+                    "waiting": "期限过了没有异议再生成草稿", "objected": "先处理异议，发更正后的交付证明",
+                    "dienst_not_sent": "服务证明发出那天起再生成草稿"}.get(reason, "")
             out.append(f"{item['text']}：{item['n']} {noun}未计入" + (f"。{hint}" if hint else ""))
+        for (source, _key), item in self.billed_over_objection.items():
+            noun = nouns.get(source, "条记录")
+            out.append(f"{item['text']}：{item['n']} {noun}照常计入（服务合同发出服务证明即可开票，异议不挡开票）。"
+                       "请核对异议：成立的开票前改这一行，或开票后开贷记单（Gutschrift）；数量有错的先更正源记录")
         return out
 
 
@@ -2273,8 +2362,11 @@ def _match_stored_lines(stored: list[dict], stored_by_asset: dict, body_lines: l
     """Which stored draft line each edited line (by its index in body_lines) is. First the sure matches: the asset_id the
     client sends back, then the unchanged description (preferring the stored line of the package the client sends back).
     Then, for a reworded line (0.14, B2-M1: rewording the text must not drop work_package_id and with it the company
-    check at issue): the work_package_id the client sends back when the draft carries it, the stored package line in the
-    same place when the client sent no keys back, or the one unmatched package line with the same quantity and price.
+    check at issue): the work_package_id the client sends back when the draft carries it — for every edited line first —,
+    then for a line that sent no keys back the stored package line in the same place, or the one unmatched package line
+    with the same quantity and price. F-M3: those two fallbacks never take a stored line whose work_package_id another
+    edited line sends back, nor one whose price_source differs from the one the line sends (the builder's fallback hours
+    line comes back with 'warehouse_rate': it is not a package line, also when the package line before it was deleted).
     A work_package_id or asset_id the draft never carried is never taken from the client."""
     package_ids = {s["work_package_id"] for s in stored if type(s.get("work_package_id")) is int}
     out: dict[int, dict] = {}
@@ -2303,25 +2395,39 @@ def _match_stored_lines(stored: list[dict], stored_by_asset: dict, body_lines: l
             prev = next((s for s in same if sent_package(l) is not None and s.get("work_package_id") == sent_package(l)),
                         same[0] if same else None)
         take(n, prev)
+    def open_line(n: int, l: dict) -> bool:
+        return n not in out and bool(str(l.get("description") or "").strip()) and l.get("source") != "advance_deduction"
+
+    # the package the client sends back, for every edited line before any fallback (F-M3: a reordered keyless line must
+    # not take the place of the package line that comes later in the list)
     for n, l in enumerate(body_lines):
-        if n in out or not str(l.get("description") or "").strip() or l.get("source") == "advance_deduction":
-            continue
-        free = [s for s in stored if id(s) not in used]
-        here = stored[places[n]] if places[n] < len(stored) else None
         pkg = sent_package(l)
-        prev = None
-        if pkg is not None:
-            mine = [s for s in free if s.get("work_package_id") == pkg]
-            prev = here if any(here is s for s in mine) else (mine[0] if mine else None)
-        elif type(l.get("work_package_id")) is not int and type(l.get("asset_id")) is not int:
-            if (here is not None and id(here) not in used and type(here.get("work_package_id")) is int
-                    and (l.get("source") in (None, "") or l.get("source") == here.get("source"))):
-                prev = here
-            else:
-                same_numbers = [s for s in free if type(s.get("work_package_id")) is int
-                                and _same_number(l.get("qty"), s.get("qty"))
-                                and _same_number(l.get("unit_price"), s.get("unit_price"))]
-                prev = same_numbers[0] if len(same_numbers) == 1 else None
+        if not open_line(n, l) or pkg is None:
+            continue
+        here = stored[places[n]] if places[n] < len(stored) else None
+        mine = [s for s in stored if id(s) not in used and s.get("work_package_id") == pkg]
+        take(n, here if any(here is s for s in mine) else (mine[0] if mine else None))
+    claimed = {sent_package(l) for l in body_lines} - {None}   # packages an edited line names itself
+
+    def may_fall_back(l: dict, s: dict) -> bool:
+        """A keyless edited line may be the stored package line ``s`` only when no edited line sends that package back
+        and the line does not say it was priced otherwise (price_source)."""
+        price_source = l.get("price_source")
+        return (id(s) not in used and type(s.get("work_package_id")) is int and s["work_package_id"] not in claimed
+                and (price_source in (None, "") or price_source == s.get("price_source")))
+
+    for n, l in enumerate(body_lines):
+        if not open_line(n, l) or type(l.get("work_package_id")) is int or type(l.get("asset_id")) is int:
+            continue
+        here = stored[places[n]] if places[n] < len(stored) else None
+        if (here is not None and may_fall_back(l, here)
+                and (l.get("source") in (None, "") or l.get("source") == here.get("source"))):
+            prev = here
+        else:
+            same_numbers = [s for s in stored if may_fall_back(l, s)
+                            and _same_number(l.get("qty"), s.get("qty"))
+                            and _same_number(l.get("unit_price"), s.get("unit_price"))]
+            prev = same_numbers[0] if len(same_numbers) == 1 else None
         take(n, prev)
     return out
 
@@ -2520,12 +2626,21 @@ def _invoice_tax_missing(inv: Invoice, customer: Customer) -> list[str]:
     return miss
 
 
+# F-M6: leasing wording on an invoice line (case-insensitive; 'ue' spellings too): Überlassung, Arbeitnehmerüberlassung,
+# AÜG / AUEG, Personalgestellung
+import re as _re   # noqa: E402 - kept next to its only use (this region of the file)
+
+_AUEG_WORDING = _re.compile(r"(?:ü|ue)berlassung|\ba(?:ü|ue)g\b|personalgestellung", _re.IGNORECASE)
+
+
 def _line_contract_problems(db: Session, inv: Invoice, lines: list[dict]) -> list[str]:
     """0.14 (G06 smallest cut; the draft per company is 5.1): every line that carries a work package must be work under a
     contract of the invoicing company (CustomerContract.entity_id == Invoice.entity_id) and of the invoiced customer.
     A Rental 579 (AÜG) line on a Yuan Bo invoice would be written proof of leasing without a permit. With group companies
     recorded, a line whose contract names no company cannot be checked and is refused too (billing may stop, never go
-    wrong). Lines without a package (old price sources, hand-written lines) carry no contract and are not checked here."""
+    wrong). Lines without a package (old price sources, hand-written lines) carry no contract; F-M6: on an invoice of a
+    company without an AÜG permit such a line must not be worded as leasing (Überlassung / Arbeitnehmerüberlassung / AÜG /
+    Personalgestellung) either — that would still be a written AÜG invoice by a company without a permit."""
     from backend.models.domain import CustomerContract, WorkPackage
     from backend.models.group import LegalEntity
     from backend.services import group as G
@@ -2533,10 +2648,18 @@ def _line_contract_problems(db: Session, inv: Invoice, lines: list[dict]) -> lis
         return []
     entity = db.get(LegalEntity, inv.entity_id) if inv.entity_id else None
     issuer = entity.name if entity is not None else f"#{inv.entity_id}"
+    has_permit = entity is not None and bool((entity.aueg_permit_no or "").strip())
     problems: list[str] = []
     for n, line in enumerate(lines, 1):
         package_id = line.get("work_package_id")
-        if not package_id or line.get("source") == "advance_deduction":
+        if line.get("source") == "advance_deduction":
+            continue
+        if not package_id:
+            text = str(line.get("description") or "")
+            if not has_permit and _AUEG_WORDING.search(text):
+                problems.append(f"第 {n} 行（{text[:40]}）写的是派遣（{_AUEG_WORDING.search(text).group(0)}），开票公司 {issuer} "
+                                "没有派遣许可：派遣只能由有许可的公司（Rental 579）开票。是派遣的，删掉这一行、到 Rental 579 开；"
+                                "不是派遣的，改成承揽 / 服务的写法（Werkleistung / Serviceleistung）")
             continue
         what = f"第 {n} 行（{(line.get('package_no') or line.get('description') or '')[:40]}）"
         package = db.get(WorkPackage, package_id)
@@ -3324,7 +3447,11 @@ def payroll_overview(period: str, user: User = Depends(get_current_user), db: Se
     # pre-close check (warns, never blocks): shifts with a clock-in and no clock-out produce no timesheet until corrected
     from backend.services.open_shifts import open_clock_ins_missing_out
     missing_out = open_clock_ins_missing_out(db, period)
+    split_parts = payroll_cycle.pay_parts(db, period, ts)   # 0.1b floor pay first
     return {
+        "floor_parts": len(split_parts["floor"]), "floor_amount": _r(sum(p["amount"] for p in split_parts["floor"])),
+        "excess_parts": len(split_parts["excess"]), "excess_amount": _r(sum(p["amount"] for p in split_parts["excess"])),
+        "missing_hours_count": len(split_parts["missing_hours"]),
         "period": period, "status": p.status if p else "open", "closed_by": p.closed_by if p else None,
         "closed_at": p.closed_at if p else None, "previous_closed": payroll_cycle.is_closed(db, payroll_cycle.shift_month(period, -1)),
         "payslips": len(slips), "issued": sum(1 for x in slips if x.status == "issued"),
@@ -3359,18 +3486,47 @@ def close_payroll(period: str, user: User = Depends(get_current_user), db: Sessi
     if not slips:
         raise HTTPException(400, "这个月还没有生成工资条")
     ids = [i for x in slips for i in json.loads(x.timesheet_ids or "[]")]
+    _check_pay_parts_before_close(db, slips)
     for t in db.scalars(select(Timesheet).where(Timesheet.id.in_(ids))).all() if ids else []:
         if t.paid_period and t.paid_period != period:
             raise HTTPException(409, f"工时 {t.ts_no} 已在 {t.paid_period} 结算过，请重新生成本月工资条")
         t.paid_period = period
+    # 0.1b: the floor / excess parts on the payslips become pay records, one per (timesheet, part) — never paid twice
+    items = []
+    for x in slips:
+        try:
+            items += pay_gate.record_paid_parts(db, x, user.display_name)
+        except ValueError as exc:
+            raise HTTPException(409, f"{exc}：请重新生成本月工资条")
     posted = payroll_cycle.post_zeitkonto(db, period, user.display_name)
     p.status, p.closed_by, p.closed_at = "closed", user.display_name, datetime.utcnow()
-    p.summary = json.dumps({"payslips": len(slips), "timesheets": len(ids), "zeitkonto": len(posted)})
+    p.summary = json.dumps({"payslips": len(slips), "timesheets": len(ids), "zeitkonto": len(posted), "pay_items": len(items)})
     db.merge(p)
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="payroll_closed", target_table="payroll_periods",
                     target_id=period, detail=f"{len(slips)} 张工资条，{len(ids)} 条工时，Zeitkonto {len(posted)} 笔"))
     db.commit()
-    return {"period": period, "payslips": len(slips), "timesheets": len(ids), "zeitkonto_postings": posted}
+    return {"period": period, "payslips": len(slips), "timesheets": len(ids), "zeitkonto_postings": posted,
+            "pay_items": len(items)}
+
+
+def _check_pay_parts_before_close(db: Session, slips: list[Payslip]) -> None:
+    """0.1b: a payslip computed before another month's close may now pay a part twice — refuse the close (409, regenerate)
+    when a row it pays in full or as a floor already has its floor paid, a row it pays as a floor is already settled, or
+    the floor of a row it pays as an excess has no pay record (e.g. that month was reopened)."""
+    from backend.models.pay_gate import PayItem
+    floor_paid = set(db.scalars(select(PayItem.timesheet_id).where(PayItem.part == pay_gate.FLOOR)).all())
+    for s in slips:
+        parts = pay_gate.load_parts(s.pay_parts)
+        excess = {int(x["id"]) for x in parts[pay_gate.EXCESS]}
+        full = [i for i in json.loads(s.timesheet_ids or "[]") if i not in excess]
+        twice = [i for i in full if i in floor_paid] + [int(x["id"]) for x in parts[pay_gate.FLOOR] if int(x["id"]) in floor_paid]
+        settled = [int(x["id"]) for x in parts[pay_gate.FLOOR]
+                   if (t := db.get(Timesheet, int(x["id"]))) is not None and t.paid_period]
+        orphan = [i for i in excess if i not in floor_paid]
+        for bad, why in ((twice, "的保底已经发过"), (settled, "已经结算过"), (orphan, "的保底没有付款记录")):
+            if bad:
+                nos = "、".join((db.get(Timesheet, i).ts_no if db.get(Timesheet, i) else str(i)) for i in bad[:10])
+                raise HTTPException(409, f"工资条 {s.slip_no}：工时 {nos}{why}，这张工资条是之前算的：请重新生成本月工资条")
 
 
 @router.post("/payroll/{period}/reopen")
@@ -3386,6 +3542,10 @@ def reopen_payroll(period: str, user: User = Depends(get_current_user), db: Sess
         raise HTTPException(400, "下个月已经锁定，不能解锁")
     for t in db.scalars(select(Timesheet).where(Timesheet.paid_period == period)).all():
         t.paid_period = None
+    # 0.1b: nothing left the house — the month's floor / excess pay records go with its paid_period marks
+    from backend.models.pay_gate import PayItem
+    for c in db.scalars(select(PayItem).where(PayItem.period == period)).all():
+        db.delete(c)
     _, end = _period(period)
     from backend.models.hr_management import TimeAccountEntry
     for x in db.scalars(select(TimeAccountEntry).where(TimeAccountEntry.entry_date == end,
@@ -3406,7 +3566,8 @@ PAY_GATE_RULE = ("工资 = 工人确认 + 雇主确认，永远不等甲方：�
                  "计件 / 卸柜行要有我方数量确认（现场负责人的现场确认、卸柜记录已审批且没有超出每人分摊、"
                  "核对台账里现场或财务已按这个数量确认，或工资截止日财务对来源完整的行做截止日确认，照发、事后复核）；"
                  "财务不做现场确认，用截止日确认；数量高于作业记录或柜记录分摊的行算来源不完整；"
-                 "来源不完整的行列出来，不发，也不丢；自己的行不能自己确认或复核（四眼）。甲方的确认、异议、视为认可只影响开票。")
+                 "来源不完整的行列出来，不全额发，也不丢；自己的行不能自己确认或复核（四眼）。甲方的确认、异议、视为认可只影响开票。"
+                 "数量还没确认的计件 / 卸柜行先发保底（工时 × 合同保底时薪或当天最低工资），确认后再发超出部分（0.1b）。")
 
 
 class QuantityConfirmIn(BaseModel):
@@ -3447,11 +3608,36 @@ def payroll_pay_gate(period: str, user: User = Depends(get_current_user), db: Se
     window = payroll_cycle.window_start(period)
     released = pay_gate.released_ids(db, period)
     ts, _ = payroll_cycle.payroll_timesheets(db, period)
+    split_parts = payroll_cycle.pay_parts(db, period, ts)
+    floor_ids = {p["id"] for p in split_parts["floor"]}
+    missing_ids = {r["id"] for r in split_parts["missing_hours"]}
     return {"period": period, "rule": PAY_GATE_RULE,
             "quantity_pending": [{**pay_gate.row_brief(t), "complete": not gaps.get(t.id), "gaps": gaps.get(t.id, []),
-                                  "outside_window": t.work_date < window and t.id not in released} for t in rows],
+                                  "outside_window": t.work_date < window and t.id not in released,
+                                  "floor_now": t.id in floor_ids, "missing_hours": t.id in missing_ids} for t in rows],
             "worker_disputed": _disputed_in_run(db, ts),
-            "cutoff_review": pay_gate.review_queue(db)}
+            "cutoff_review": pay_gate.review_queue(db),
+            # 0.1b floor pay first: floor parts paid in this month, excess parts paid in this month, rows without hours
+            "floor_rule": pay_gate.FLOOR_RULE, "remind_days": pay_gate.MISSING_HOURS_REMIND_DAYS,
+            "floor_parts": split_parts["floor"], "excess_parts": split_parts["excess"],
+            "missing_hours": split_parts["missing_hours"]}
+
+
+@router.post("/payroll/{period}/missing-hours/remind")
+def remind_missing_hours(period: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """0.1b 工时缺失：现在就提醒现场负责人和 HR 补录这些计件 / 卸柜行的工时（每人每天一条；自动提醒从工资截止日前 5 天起每天一次）。"""
+    _need(user, PAYROLL_ROLES)
+    _period(period)
+    if payroll_cycle.is_closed(db, period):
+        raise HTTPException(400, f"{period} 已锁定；之后补录的工时在下一个开放的工资月发保底")
+    rows = payroll_cycle.pay_parts(db, period)["missing_hours"]
+    sent = pay_gate.remind_missing_hours(db, period=period) if rows else 0
+    if sent:
+        db.add(AuditLog(username=user.username, user_display=user.display_name, action="payroll_missing_hours_reminded",
+                        target_table="timesheets", target_id=period,
+                        detail=f"工时缺失提醒 {sent} 条：{'、'.join(r['ts_no'] for r in rows[:20])}"[:500]))
+        db.commit()
+    return {"period": period, "rows": len(rows), "sent": sent}
 
 
 @router.post("/payroll/quantity-confirm")
@@ -4176,29 +4362,55 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
     from backend.services.contract_coverage import Employers
     ts, _ = payroll_cycle.payroll_timesheets(db, period)
     closed = payroll_cycle.is_closed(db, period)
+    # 0.1b floor pay first: the floor parts and the excess parts are separate lines (floor_*, excess_*), never part of the
+    # row's normal hours / piece / gross (as on the payslip, _part_lines)
+    split_parts = payroll_cycle.pay_parts(db, period, ts)
+    excess_of = {p["id"]: p for p in split_parts["excess"]}
+    ts = split_parts["full"] + [t for t in ts if t.id in excess_of]
+    floor_parts = split_parts["floor"]
     if ts and not closed:
         held = _held_on_other_payslips(db, period, {t.employee_id for t in ts})
         ts = [t for t in ts if t.id not in held]
     agg: dict[tuple, dict] = {}
-    emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_({t.employee_id for t in ts}))).all()} if ts else {}
+    emp_ids = {t.employee_id for t in ts} | {p["employee_id"] for p in floor_parts}
+    emps = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_(emp_ids))).all()} if emp_ids else {}
     employer = Employers(db, emps)
     paid_by: dict[int, Optional[int]] = {}
-    if ts:
+    slip_entity: dict[int, Optional[int]] = {}
+    if emp_ids:
         settled = () if closed else (Payslip.status != "draft",)
         for s in db.scalars(select(Payslip).where(Payslip.period == period, Payslip.timesheet_ids.is_not(None),
                                                   Payslip.entity_id.is_not(None), *settled)).all():
+            slip_entity[s.id] = s.entity_id
             for i in json.loads(s.timesheet_ids or "[]"):
                 paid_by[i] = s.entity_id
+
+    def bucket(emp_id: int, owner, e) -> dict:
+        return agg.setdefault((emp_id, owner), {
+            "hours": 0.0, "piece": 0.0, "bonus": 0.0, "sfn_free": 0.0, "sfn_sv": 0.0, "deduction": 0.0,
+            "gross": 0.0, "wh": defaultdict(float), "hourly_rows": [], "salaried": bool(e and payroll_cycle.is_salaried(e)),
+            "floor": 0.0, "floor_hours": 0.0, "floor_wh": defaultdict(float), "excess": 0.0, "excess_wh": defaultdict(float)})
+
+    for p in floor_parts:
+        day = date.fromisoformat(p["work_date"])
+        owner = slip_entity[p["payslip_id"]] if p.get("payslip_id") in slip_entity else employer(p["employee_id"], day)
+        a = bucket(p["employee_id"], owner, emps.get(p["employee_id"]))
+        a["floor"] += float(p["amount"] or 0)
+        a["floor_hours"] += float(p["hours"] or 0)
+        a["floor_wh"][p["warehouse_code"]] += float(p["hours"] or 0)
     pay: dict[int, payroll_cycle.DayPay] = {}
     for t in ts:
         e = emps.get(t.employee_id)
+        owner = paid_by[t.id] if t.id in paid_by else employer(t.employee_id, t.work_date)
+        if t.id in excess_of:
+            a = bucket(t.employee_id, owner, e)
+            a["excess"] += float(excess_of[t.id]["amount"] or 0)
+            a["excess_wh"][t.warehouse_code] += float(excess_of[t.id]["amount"] or 0) or 0.001
+            continue
         if e is not None and e.id not in pay:
             pay[e.id] = payroll_cycle.DayPay(db, e)
         fixed = e is not None and pay[e.id](t.work_date) != "hourly"
-        owner = paid_by[t.id] if t.id in paid_by else employer(t.employee_id, t.work_date)
-        a = agg.setdefault((t.employee_id, owner), {
-            "hours": 0.0, "piece": 0.0, "bonus": 0.0, "sfn_free": 0.0, "sfn_sv": 0.0, "deduction": 0.0,
-            "gross": 0.0, "wh": defaultdict(float), "hourly_rows": [], "salaried": bool(e and payroll_cycle.is_salaried(e))})
+        a = bucket(t.employee_id, owner, e)
         part = split_bonus(t)
         if fixed:  # variable pay only; the fixed salary / allowance is in the DATEV master data
             piece = float(t.amount_piece or 0) if t.settlement_type != "container" else 0.0
@@ -4234,7 +4446,13 @@ def _payroll_rows(db: Session, period: str, scope: Optional[dict] = None) -> tup
              "bonus": _r(a["bonus"]), "sfn_free": _r(a["sfn_free"]), "sfn_sv": _r(a["sfn_sv"]),
              "deduction": _r(a["deduction"]), "gross": _r(gross), "salaried": a["salaried"],
              "kostenstelle": max(a["wh"], key=a["wh"].get) if a["wh"] else "", "entity_id": entity_id,
-             "employee_id": emp_id}
+             "employee_id": emp_id,
+             # 0.1b: separate lines — floor (hourly wage type), excess (piece wage type)
+             "floor": _r(a["floor"]), "floor_hours": round(a["floor_hours"], 2),
+             "floor_kostenstelle": max(a["floor_wh"], key=a["floor_wh"].get) if a["floor_wh"] else "",
+             "excess": _r(a["excess"]),
+             "excess_kostenstelle": max(a["excess_wh"], key=a["excess_wh"].get) if a["excess_wh"] else ""}
+        r["gross_total"] = _r(r["gross"] + r["floor"] + r["excess"])
         check = review.get((emp_id, entity_id))
         if check is not None:   # 0.16: this company's file uses the PNR finance confirmed for the month
             r["pnr_check"] = check
@@ -4358,6 +4576,8 @@ def _datev_check_block(db: Session, s: dict, scope: dict, period: str, start: da
     lodas_missing = [k for k in ("lodas_la_hours",) if not s.get(k)]
     if any(r.get("sfn_free") or r.get("sfn_sv") for r in rows):
         lodas_missing += [k for k in ("lodas_la_sfn_free", "lodas_la_sfn_sv") if not s.get(k)]
+    if any(r.get("excess") for r in rows) and not s.get("lodas_la_piece"):   # 0.1b: the excess goes on the piece type
+        lodas_missing.append("lodas_la_piece")
     seen: dict[str, int] = defaultdict(int)
     for r in rows:
         seen[str(r["pnr"])] += 1
@@ -4545,7 +4765,41 @@ def datev_lodas(period: str = Query(...),
     _datev_require_mandant(scope)
     rows, missing = _payroll_rows(db, period, scope)
     _refuse_unconfirmed_pnr(period, rows + missing)   # 0.16: closed month, PNR of a person with another / two employers
-    return _file(lodas_ascii(s, period, rows), _datev_filename("LODAS", scope, f"{period}.txt"), "text/plain; charset=windows-1252")
+    if any(r.get("excess") for r in rows) and not str(s.get("lodas_la_piece") or "").strip():
+        raise HTTPException(400, "这个月有计件 / 卸柜行数量确认后的超出部分（先发保底，0.1b），要用计件的 LODAS Lohnart："
+                                 "请先在系统设置里填 lodas_la_piece（和税务师确认），否则这部分工资进不了 LODAS")
+    return _file(_lodas_with_parts(s, period, rows), _datev_filename("LODAS", scope, f"{period}.txt"),
+                 "text/plain; charset=windows-1252")
+
+
+FLOOR_CSV_LABEL = "Sockellohn Stück-/Containerarbeit (Menge noch nicht bestätigt)"
+EXCESS_CSV_LABEL = "Mehrbetrag Stück-/Containerlohn (Menge bestätigt, über dem Sockellohn)"
+
+
+def _lodas_with_parts(s: dict, period: str, rows: list[dict]) -> bytes:
+    """0.1b: the LODAS file with the floor and the excess of quantity rows as lines of their own, after the normal lines:
+    the floor as an amount (Bearbeitungsschlüssel 4) on the hourly wage type (lodas_la_hours), the excess as an amount on
+    the piece wage type (lodas_la_piece). Neither is in the person's normal hours / piece lines (no double count). The
+    tax adviser confirms the Lohnarten (and whether the hourly one takes an amount)."""
+    main = lodas_ascii(s, period, rows)
+    floor_rows = [{"pnr": r["pnr"], "piece": r["floor"], "kostenstelle": r.get("floor_kostenstelle") or ""}
+                  for r in rows if r.get("floor")]
+    excess_rows = [{"pnr": r["pnr"], "piece": r["excess"], "kostenstelle": r.get("excess_kostenstelle") or ""}
+                   for r in rows if r.get("excess")]
+
+    def movements(data: bytes) -> list[str]:
+        lines = data.decode("cp1252").split("\r\n")
+        return [x for x in lines[lines.index("[Bewegungsdaten]") + 1:] if x.strip()] if "[Bewegungsdaten]" in lines else []
+
+    extra: list[str] = []
+    if floor_rows:
+        extra += movements(lodas_ascii({**s, "lodas_la_piece": s.get("lodas_la_hours")}, period, floor_rows))
+    if excess_rows:
+        extra += movements(lodas_ascii(s, period, excess_rows))
+    if not extra:
+        return main
+    return main + ("* 0.1b Sockellohn (Lohnart Stunden, Betrag) / Mehrbetrag Stücklohn (Lohnart Stück, Betrag)\r\n"
+                   + "\r\n".join(extra) + "\r\n").encode("cp1252", errors="replace")
 
 
 @router.get("/datev/lohn-csv")
@@ -4562,10 +4816,19 @@ def payroll_csv(period: str = Query(...),
     w = csv.writer(buf, delimiter=";")
     w.writerow(["Personalnummer DATEV", "Pers.-Nr.", "Name", "Zeitraum", "Stunden", "Stück-/Containerlohn", "Zulagen/Prämien (stpfl.)",
                 "SFN § 3b steuer-/SV-frei", "SFN § 3b steuerfrei, SV-pflichtig",
-                "Abzüge", "Brutto lt. Zeiterfassung", "Kostenstelle"])
+                "Abzüge", "Brutto lt. Zeiterfassung", "Kostenstelle", "Zeile"])
+    num = lambda v: f"{float(v or 0):.2f}".replace(".", ",")  # noqa: E731
+    keys = ("hours", "piece", "bonus", "sfn_free", "sfn_sv", "deduction", "gross")
     for r in rows + missing:
-        w.writerow([r["pnr"] or "", r["emp_no"], r["name"], period, *[f"{r[k]:.2f}".replace(".", ",") for k in
-                    ("hours", "piece", "bonus", "sfn_free", "sfn_sv", "deduction", "gross")], r["kostenstelle"]])
+        if any(r[k] for k in keys) or not (r.get("floor") or r.get("excess")):
+            w.writerow([r["pnr"] or "", r["emp_no"], r["name"], period, *[num(r[k]) for k in keys], r["kostenstelle"], ""])
+        # 0.1b: the floor (hours, amount) and the excess (piece amount) of quantity rows, each a line of its own
+        if r.get("floor"):
+            w.writerow([r["pnr"] or "", r["emp_no"], r["name"], period, num(r["floor_hours"]), num(0), num(0), num(0), num(0),
+                        num(0), num(r["floor"]), r.get("floor_kostenstelle") or "", FLOOR_CSV_LABEL])
+        if r.get("excess"):
+            w.writerow([r["pnr"] or "", r["emp_no"], r["name"], period, num(0), num(r["excess"]), num(0), num(0), num(0),
+                        num(0), num(r["excess"]), r.get("excess_kostenstelle") or "", EXCESS_CSV_LABEL])
     return _file(buf.getvalue().encode("utf-8"), _datev_filename("Lohnvorerfassung", scope, f"{period}.csv"), "text/csv; charset=utf-8")
 
 

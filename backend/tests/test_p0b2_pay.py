@@ -78,11 +78,15 @@ class LedgerFourEyesTests(Base):
         self.assertEqual(case.employer_status, "pending")
         self.assertNotIn(t.id, self.payable())
         F.generate_payslips(PERIOD, self.fin, self.db)
-        self.assertIsNone(self.slip(emp=e))
+        # 0.1b floor pay first: the unconfirmed row pays only its floor (8 h × the minimum), never its 500 pieces
+        s = self.slip(emp=e)
+        self.assertNotIn(t.id, set(json.loads(s.timesheet_ids or "[]")))
+        self.assertEqual(s.gross, 111.2)
 
     def test_own_decision_already_in_the_ledger_never_counts_another_finance_decision_does(self):
         u, e = self.staff("mgr", "mgr_own", "SM")
         t = self.ts(date(2026, 10, 7), e, stype="piece", pieces=500, piece_rate=1.0)
+        self.give_source(t)   # F-M1: finance decides only a row whose source is complete
         case = self.piece_case(t)
         # a decision recorded by the row's own employee (before the refusal existed)
         case.employer_status, case.employer_decision, case.employer_user_id, case.status = "resolved", "resolve", u.id, "closed"

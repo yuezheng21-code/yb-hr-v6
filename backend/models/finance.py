@@ -49,6 +49,10 @@ class Payslip(Base):
     document_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # employee_documents.id
     notes: Mapped[Optional[str]] = mapped_column(Text)
     timesheet_ids: Mapped[Optional[str]] = mapped_column(Text)  # JSON：这张工资条结算了哪些工时
+    # 0.1b 先发保底：JSON {"floor": [{id, hours, rate, amount, …}], "excess": [{id, amount, floor_paid, …}]}——这张工资条
+    # 付的计件 / 卸柜行的保底部分（数量还没确认，行不在 timesheet_ids 里）和超出部分（数量确认后，行在 timesheet_ids 里）；
+    # 锁定时写进 pay_items（每行每部分一条，services/pay_gate）
+    pay_parts: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
 

@@ -170,13 +170,13 @@ def _pick_account(db: Session, user: User, account_id: Optional[int]) -> MailAcc
 
 
 def _cover_letter(r: dict, note: Optional[str]) -> str:
+    """The mail text: the KPI lines come from the customer's copy (S.cover_kpi_lines_de — the same filtered model as the
+    PDF / Markdown), never from the internal verdict: a Werk / Dienst copy states no hours (0.7, issue #128)."""
     who = r["customer"]["name"] if r.get("customer") else (r.get("client_label") or "")
     lines = [f"Sehr geehrte Damen und Herren,", "",
              f"anbei erhalten Sie den SLA-Report / Leistungsnachweis für {r['period']} am Standort {r['warehouse']['code']} {r['warehouse']['name']}"
              + (f" ({who})" if who else "") + ".", "", "Kennzahlen des Monats:"]
-    for v in r["verdict"]:
-        if v["kpi"] in ("on_time_rate", "error_rate", "volume") or (v["kpi"].startswith("wms_") and v["actual"] is not None):
-            lines.append(f"- {v['label_de']}: {v['text']}")
+    lines += S.cover_kpi_lines_de(r)
     lines += ["", S.deemed_text_de(r) + ".", ""]
     if note and note.strip():
         lines += [note.strip(), ""]
@@ -416,10 +416,16 @@ def shortfall_invoice(body: ShortfallInvoiceIn, user: User = Depends(get_current
     first, last = date.fromisoformat(r["date_from"]), date.fromisoformat(r["date_to"])
     draft = F.create_draft(F.DraftIn(customer_id=r["customer"]["id"], entity_id=s.get("entity_id"), period_from=first, period_to=last,
                                      include={"hours": False, "containers": False, "operations": False}, service_date=last), user, db)
-    line = {"description": S.shortfall_line_description(r), "qty": s["shortfall"], "unit": s["unit"] or "", "unit_price": s["price"],
-            "source": S.SHORTFALL_SOURCE, "warehouse": code}
-    note = (f"Mindermengenausgleich gemäß Mindestabnahme des Leistungspakets {r['package']['package_no']} "
-            f"({S._qty(s['min'])} {s['unit']} / Monat; erbracht {S._qty(s['actual'])} {s['unit']}).")
+    if S.hours_shortfall_hidden(r):
+        # 0.7 (issue #128): a Werk / Dienst invoice never states hours — the shortfall as one lump sum, no actual hours
+        line = {"description": S.shortfall_line_description(r), "qty": 1, "unit": "pauschal", "unit_price": s["amount"],
+                "source": S.SHORTFALL_SOURCE, "warehouse": code}
+        note = f"Mindermengenausgleich gemäß Mindestabnahme des Leistungspakets {r['package']['package_no']} (Vertrag)."
+    else:
+        line = {"description": S.shortfall_line_description(r), "qty": s["shortfall"], "unit": s["unit"] or "", "unit_price": s["price"],
+                "source": S.SHORTFALL_SOURCE, "warehouse": code}
+        note = (f"Mindermengenausgleich gemäß Mindestabnahme des Leistungspakets {r['package']['package_no']} "
+                f"({S._qty(s['min'])} {s['unit']} / Monat; erbracht {S._qty(s['actual'])} {s['unit']}).")
     try:
         inv = F.update_invoice(draft["id"], F.InvoiceUpdate(lines=[line], notes=note), user, db)
     except Exception:

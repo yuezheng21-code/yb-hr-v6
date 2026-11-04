@@ -231,25 +231,39 @@ def _source_room(db: Session, row: Timesheet) -> float:
 
 
 def _refuse_office_above_source(db: Session, case: VerificationCase, user: User, payload: dict) -> None:
-    """B2-M4: finance or an admin closing the piece case of a timesheet row whose pieces are above the job records
-    (pay_gate.above_source) would pay more than the source holds, and wages are never deducted later. Refused (409)
-    unless the decision gives a payable_qty within what the job records hold. Only the site that saw the work confirms
-    such a row (routers/finance.confirm_pay_quantities). Decisions made before this check keep counting."""
+    """B2-M4 / F-M1: finance or an admin closing the piece case of a timesheet row from the office pays the row
+    (pay_gate._ledger_confirmed) without anybody on site having seen the work, and wages are never deducted later. So the
+    office decides only a row whose source is complete — the cutoff's completeness rule (pay_gate.source_gaps), not only
+    "above the source": a row without any job record (挂不上作业单或柜记录), a piece row only on a container record
+    (GAP_PIECES_ON_CONTAINER, R-M4: the site confirms it), a row whose job record was rejected after a 409, no clock-in,
+    … are all refused (409, naming the gaps). The worker's open dispute on this very piece case is what the decision
+    settles, so it is not counted against it. The one exception: a decision with a payable_qty within what the worker's
+    live job records still hold (_source_room; room 0 → only payable_qty 0 closes the case). Only the site that saw the
+    work confirms such a row (routers/finance.confirm_pay_quantities). Decisions made before this check keep counting."""
     if case.reference_type != "timesheet" or case.kind != "piece" or user.role not in OFFICE_QTY_ROLES:
         return
     row = db.get(Timesheet, case.reference_id)
     if row is None or (row.settlement_type or "hourly") == "container" or not pay_gate.is_quantity_row(row):
         return
-    over = pay_gate.above_source(pay_gate.source_gaps(db, [row]).get(row.id, []))
-    if not over:
+    disputes = pay_gate.worker_disputes(db, [row.id])
+    mine = disputes.get(row.id)
+    if mine is not None:   # the decision being made answers the worker's dispute of this piece case
+        kinds = [k for k in mine["kinds"] if k != "piece"]
+        if kinds:
+            disputes[row.id] = {**mine, "kinds": kinds}
+        else:
+            disputes.pop(row.id)
+    gaps = pay_gate.source_gaps(db, [row], disputes=disputes).get(row.id, [])
+    if not gaps:
         return
     room = _source_room(db, row)
     payable = payload.get("payable_qty")
     if payable is not None and float(payable) <= room + 0.005:
         return
-    raise HTTPException(409, f"{row.ts_no or '这一行'}：{over[0]}。财务 / 管理员在核验台账里不能按高于来源的数量结案"
-                             f"（工资发了就不能再扣）。请现场负责人在「工资闸门」做现场数量确认，或在雇主决定里把"
-                             f"「合同工资计件数量」改成不超过 {room:g} 件（作业记录还剩的件数）")
+    over = pay_gate.above_source(gaps)
+    raise HTTPException(409, f"{row.ts_no or '这一行'}：{'；'.join(gaps)}。财务 / 管理员在核验台账里只能给来源完整的行结案"
+                             f"（{'不能按高于来源的数量结案，' if over else ''}工资发了就不能再扣）。请现场负责人在「工资闸门」"
+                             f"做现场数量确认，或在雇主决定里把「合同工资计件数量」改成不超过 {room:g} 件（作业记录还剩的件数）")
 
 
 def _source_client_status(db: Session, reference_type: str, source, resolver: ScopeResolver) -> str:

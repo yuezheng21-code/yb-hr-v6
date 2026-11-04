@@ -193,36 +193,44 @@ class ClientContractAndPackageEdits(StaffingRulesFixture):
 
 
 class BackdatedContractOverAnEndedOne(StaffingRulesFixture):
-    """B2-P5：另一家公司的合同倒签进一份已经结束 / 已被修订的合同的日期 → 409「先更正旧合同的结束日」，什么都不改。"""
+    """B2-P5：另一家公司的合同倒签进一份已经结束 / 已被修订的合同的日期：没有确认 → 409（换公司确认），什么都不改。
+    F-P5（第三轮）改了确认后的结果：以前确认了也是 409「先更正旧合同的结束日」（已结束的合同在别处改不了，是死路）；现在
+    确认换公司会一并更正旧合同（D−1 结束，或作废），细节见 test_p0r3_staffing_lane.EmployerChangeOverAnEndedContract。"""
 
-    def test_backdated_cdw_contract_inside_an_ended_yuan_bo_contract_is_409(self):
+    def test_backdated_cdw_contract_inside_an_ended_yuan_bo_contract(self):
         old = self.db.scalar(select(EmployeeContract).where(EmployeeContract.employee_id == self.yb_worker.id))
         old.status, old.end_date = "ended", date(2026, 10, 31)
         self.db.commit()
-        for confirmed in (False, True):
-            d = self.refused(lambda: self.contract(self.yb_worker, date(2026, 10, 15), self.cdw, employer_change=confirmed),
-                             status=409)
-            self.assertEqual(d["code"], "old_contract_overlap")
-            self.assertIn("先更正旧合同的结束日", d["message"])
-            self.assertIn("01.11.2026", d["message"])
-            self.assertEqual([c["contract_no"] for c in d["contracts"]], ["AV-Y1"])
+        d = self.refused(lambda: self.contract(self.yb_worker, date(2026, 10, 15), self.cdw), status=409)
+        self.assertEqual(d["code"], "employer_change_required")
+        self.assertIn("已经结束", d["message"])
+        self.assertEqual([c["contract_no"] for c in d["contracts"]], ["AV-Y1"])
         self.db.rollback()
         rows = self.db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == self.yb_worker.id)).all()
         self.assertEqual([(c.contract_no, c.status, c.end_date) for c in rows], [("AV-Y1", "ended", date(2026, 10, 31))])
-        # from the day after it ended: a new employment with CDW, signed normally
-        self.contract(self.yb_worker, date(2026, 11, 1), self.cdw, employer_change=True)
+        # confirmed (F-P5): the ended contract now ends the day before the new one
+        self.contract(self.yb_worker, date(2026, 10, 15), self.cdw, employer_change=True)
+        self.db.refresh(old)
+        self.assertEqual((old.status, old.end_date), ("ended", date(2026, 10, 14)))
 
-    def test_an_amended_version_that_still_covers_the_days_is_409(self):
+    def test_an_amended_version_that_still_covers_the_days(self):
         # a transfer revision from 01.06.: the first version (amended) covers 01.01.–31.05.; a CDW contract from 01.03.
-        # would cancel the revision but leave the first version covering March to May
+        # cancels the revision and (F-P5) shortens the first version to 28.02., so nothing of March to May stays with Yuan Bo
         old = self.db.scalar(select(EmployeeContract).where(EmployeeContract.employee_id == self.yb_worker.id))
         old.status, old.end_date = "amended", date(2026, 5, 31)
-        self.db.add(EmployeeContract(employee_id=self.yb_worker.id, contract_no="AV-Y1-S1", parent_id=old.id, contract_type="unbefristet",
-                                     start_date=date(2026, 6, 1), hourly_rate=16.0, status="active", employer_entity_id=self.yb.id))
+        rev = EmployeeContract(employee_id=self.yb_worker.id, contract_no="AV-Y1-S1", parent_id=old.id, contract_type="unbefristet",
+                               start_date=date(2026, 6, 1), hourly_rate=16.0, status="active", employer_entity_id=self.yb.id)
+        self.db.add(rev)
         self.db.commit()
-        d = self.refused(lambda: self.contract(self.yb_worker, date(2026, 3, 1), self.cdw, employer_change=True), status=409)
-        self.assertEqual(d["code"], "old_contract_overlap")
+        d = self.refused(lambda: self.contract(self.yb_worker, date(2026, 3, 1), self.cdw), status=409)
+        self.assertEqual(d["code"], "employer_change_required")
         self.assertIn("已被修订", d["message"])
+        self.db.rollback()
+        self.contract(self.yb_worker, date(2026, 3, 1), self.cdw, employer_change=True)
+        self.db.refresh(old)
+        self.db.refresh(rev)
+        self.assertEqual((old.status, old.end_date), ("amended", date(2026, 2, 28)))
+        self.assertEqual(rev.status, "cancelled")
 
 
 class NoContractDays(StaffingRulesFixture):

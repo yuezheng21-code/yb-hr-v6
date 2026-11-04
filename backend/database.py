@@ -109,7 +109,8 @@ def _migrate_schema() -> None:
                               ("pay_type", "VARCHAR(10) DEFAULT 'hourly'"), ("monthly_salary", "FLOAT"),
                               ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER"), ("entity_id", "INTEGER")],
                 "timesheets": [("paid_period", "VARCHAR(7)")],
-                "payslips": [("timesheet_ids", "TEXT"), ("entity_id", "INTEGER")],
+                # 0.1b payslips.pay_parts (floor / excess parts of quantity rows; pay_items is a new table: create_all)
+                "payslips": [("timesheet_ids", "TEXT"), ("entity_id", "INTEGER"), ("pay_parts", "TEXT")],
                 "minimum_wage_rules": [("applies_to", "VARCHAR(10) DEFAULT 'all'")],
                 "customer_contracts": [("entity_id", "INTEGER"),
                                        # 0.8 / K12 视为认可 Werktage (delivery_proofs, client_account_customers: create_all)
@@ -149,6 +150,7 @@ def _migrate_schema() -> None:
                             _backfill_held_self_pick(conn)
             _add_warehouse_wms_mode(conn)
             _migrate_operation_emp_no(conn)   # 0.12 emp_no_raw + normalised emp_no (+ 0.14 pay_only), once
+            _index_operation_logs_emp_no(conn)   # F-I3 ix_operation_logs_emp_no on an existing table
         return  # SQLite does not support ALTER COLUMN TYPE; fresh DB is created from models
     with engine.begin() as conn:
         # ── 1. Fix employees.id TEXT → INTEGER (legacy V6 schema) ─────────────
@@ -373,6 +375,8 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "employees", "weekly_hours", "FLOAT")
         _add_column_if_missing(conn, "employees", "workdays_per_week", "INTEGER")
         _add_column_if_missing(conn, "payslips", "timesheet_ids", "TEXT")
+        # 0.1b payslips.pay_parts — the floor / excess parts of quantity rows a payslip pays (pay_items: create_all)
+        _add_column_if_missing(conn, "payslips", "pay_parts", "TEXT")
         # minimum_wage_rules.applies_to — tariff floors (GVP) only for agency workers on AÜG assignments
         _add_column_if_missing(conn, "minimum_wage_rules", "applies_to", "VARCHAR(10) DEFAULT 'all'")
         # group companies: which GmbH employs, contracts, invoices, holds the cash
@@ -396,6 +400,8 @@ def _migrate_schema() -> None:
         _add_warehouse_wms_mode(conn)
         # 0.12 operation_logs.emp_no_raw + normalised emp_no (VARCHAR(80)), 0.14 operation_logs.pay_only — once
         _migrate_operation_emp_no(conn)
+        # F-I3 ix_operation_logs_emp_no on an existing table (a new one gets it from create_all)
+        _index_operation_logs_emp_no(conn)
         # wms_instances.* — HR 托管 instances (开通 WMS on the warehouse page): the deployment that hosts the tenant, the
         # encrypted ingest key last sent (同步 resends it), the mode sent and the last sync; FK to wms_deployments is
         # left to the model (the table is created by create_all after this)
@@ -464,6 +470,21 @@ def _migrate_operation_emp_no(conn) -> bool:
         conn.execute(text("INSERT INTO system_settings (key, value, updated_by, updated_at) VALUES "
                           "('ops_receipt_recv_from', :v, 'system（上线日）', CURRENT_TIMESTAMP)"), {"v": _json.dumps(today)})
     print(f"   operation_logs: emp_no copied to emp_no_raw, {len(updates)} emp_no normalised (0.12)")
+    return True
+
+
+def _index_operation_logs_emp_no(conn) -> bool:
+    """F-I3: index operation_logs.emp_no (ix_operation_logs_emp_no, the name create_all gives the model's index=True). An
+    API push reads rows by number (the duplicate check, the stored spellings on a linguistic PostgreSQL collation); without
+    it that was a scan of the whole table per push. Existing SQLite and PostgreSQL databases: CREATE INDEX IF NOT EXISTS,
+    every start (nothing to do once it exists). True when the index was missing."""
+    insp = inspect(conn)
+    if "operation_logs" not in set(insp.get_table_names()):
+        return False   # a new database: create_all makes the table with the index
+    if "ix_operation_logs_emp_no" in {ix["name"] for ix in insp.get_indexes("operation_logs")}:
+        return False
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_operation_logs_emp_no ON operation_logs (emp_no)"))
+    print("   operation_logs: index ix_operation_logs_emp_no created (F-I3)")
     return True
 
 
@@ -870,6 +891,45 @@ def _payslip_unique_per_employer(conn) -> None:
                       "ON payslips (period, employee_id, COALESCE(entity_id, 0))"))
 
 
+def _close_legacy_ended_placements(conn) -> list[tuple]:
+    """F-P4: completed / cancelled placements saved before staffing._closing_day gave every closed placement an end date
+    have effective_until NULL and read as open-ended — in the K2 overlap (a new placement of the person on the same package
+    got 409 placement_overlap), the 0.3 rules and the WMS push window. Each gets its last recorded day (the latest work_date
+    of a timesheet, clock event or operation record naming it), else its own first day; never before its first day (the
+    date check). Data only, no schema change. Only rows still without an end date are touched, so only the first start
+    after the release changes anything; the rows it changed are listed in one AuditLog row. SQLite and PostgreSQL (plain
+    SQL; the computed day is handed back as the driver returned it). Returns [(id, status, new end)]."""
+    tables = set(inspect(conn).get_table_names())
+    if "work_assignments" not in tables:
+        return []
+    rows = conn.execute(text("SELECT id, status, effective_from FROM work_assignments WHERE effective_until IS NULL "
+                             "AND status IN ('completed', 'cancelled') ORDER BY id")).all()
+    if not rows:
+        return []
+    sources = [t for t in ("timesheets", "clock_events", "operation_logs")
+               if t in tables and {"work_assignment_id", "work_date"} <= {c["name"] for c in inspect(conn).get_columns(t)}]
+    last_sql = " UNION ALL ".join(f"SELECT MAX(work_date) AS d FROM {t} WHERE work_assignment_id = :i" for t in sources)
+    changed = []
+    for row_id, status, start in rows:
+        last = conn.execute(text(f"SELECT MAX(d) FROM ({last_sql}) AS recorded"), {"i": row_id}).scalar() if sources else None
+        # same type on both sides (SQLite: ISO text, PostgreSQL: date), so the later of the two is a plain comparison
+        end = last if last is not None and str(last)[:10] > str(start)[:10] else start
+        if conn.execute(text("UPDATE work_assignments SET effective_until = :e WHERE id = :i AND effective_until IS NULL"),
+                        {"e": end, "i": row_id}).rowcount:
+            changed.append((row_id, status, end, last is not None))
+    if changed and "audit_logs" in tables:
+        from backend.models.audit_log import AuditLog
+        conn.execute(AuditLog.__table__.insert().values(
+            username="system", user_display="系统（启动时修正）", action="staffing.assignment.legacy_end_backfill",
+            target_table="work_assignments",
+            detail=f"{len(changed)} 段已完成 / 已取消的驻场没有结束日（旧版本保存的），已补结束日：有工时、打卡或作业记录的按最后一个记录日，"
+                   "没有记录的按开始日（F-P4）。"
+                   + "、".join(f"#{i}（{'已完成' if s == 'completed' else '已取消'}，结束日 {str(e)[:10]}"
+                              f"{'，最后记录日' if recorded else '，没有记录，按开始日'}）" for i, s, e, recorded in changed)))
+    print(f"   work_assignments: {len(changed)} completed / cancelled placement(s) without an end date got one (F-P4)")
+    return [(i, s, e) for i, s, e, _ in changed]
+
+
 SOP_REVISION_IMMUTABLE_MESSAGE = "已发布的 SOP 版本不能修改或删除：请编辑草稿并发布新版本"
 SOP_GUARD_LOCK_TIMEOUT = "5s"   # how long a start waits for the lock to create a missing trigger on sop_revisions
 
@@ -952,6 +1012,8 @@ def init_db() -> None:
     with engine.begin() as conn:
         _backfill_employers(conn)
         _payslip_unique_per_employer(conn)
+    with engine.begin() as conn:
+        _close_legacy_ended_placements(conn)   # F-P4 (data only)
     with engine.begin() as conn:
         if "sop_revisions" in set(inspect(conn).get_table_names()):
             install_sop_revision_guards(conn)

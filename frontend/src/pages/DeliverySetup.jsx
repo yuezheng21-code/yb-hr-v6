@@ -157,6 +157,12 @@ function EndRateControl({ rate, ending, setEnding, onEnd, saving }) {
   return <button type="button" style={{ ...secondaryStyle, minHeight: 30 }} onClick={() => setEnding({ id: rate.id, date: suggestion })}>结束这一版</button>;
 }
 
+// 议题 3：承揽工作包的客户价按小时 →「承揽按工时计价：像派遣不像承揽，请律师确认」（只读，不挡任何操作）
+function ComplianceNotes({ items }) {
+  if (!(items || []).length) return <span style={{ color: 'var(--tx3)' }}>—</span>;
+  return <span style={{ color: '#a43521', fontSize: 12 }}>{items.map(w => <div key={w.work_package_id} title={w.text}>⚖ {w.package_no}：承揽按工时计价，请律师确认</div>)}</span>;
+}
+
 function PackageRates({ token, packageId, onClose }) {
   const [info, setInfo] = useState(null);
   const [form, setForm] = useState(blankRate(null));
@@ -247,6 +253,8 @@ function PackageRates({ token, packageId, onClose }) {
       </div>
       {error && <div role="alert" style={{ color: '#a43521', margin: '10px 0 0', fontSize: 13 }}>{error}</div>}
       {notice && <div role="status" style={{ color: '#257044', margin: '10px 0 0', fontSize: 13 }}>{notice}</div>}
+      {/* 议题 3（只读提示，不挡操作）：承揽工作包的客户价按小时 */}
+      {(info.compliance_warnings || []).map(w => <div key={w.work_package_id} role="note" style={{ color: '#a43521', border: '1px solid #d88873', borderRadius: 10, padding: '8px 10px', margin: '10px 0 0', fontSize: 13 }}>⚖ {w.text}</div>)}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, margin: '14px 0' }}>
         {RATE_KINDS.map(([kind, label]) => {
@@ -578,6 +586,8 @@ export default function DeliverySetup({ token, user }) {
   const liveContracts = contracts.filter(c => !['expired', 'cancelled'].includes(c.status));
   const noEntity = entities.length ? liveContracts.filter(c => !c.entity_id).length : 0;
   const livePackages = workPackages.filter(p => ['draft', 'active', 'paused'].includes(p.status));
+  // 议题 3（只读提示）：承揽工作包按小时计价
+  const werkHourly = livePackages.filter(p => (p.compliance_warnings || []).length).length;
   const steps = [
     { label: '甲方 × 仓库', sub: links.length ? `${links.length} 个关联` : '还没有', state: links.length ? 'done' : 'cur', help: '先在「财务中心 › 客户」建甲方，再在这里把甲方和它的仓库关联起来。只有关联后才能建工作包。' },
     { label: '客户合同', sub: noEntity ? `${noEntity} 份没选签约公司` : liveContracts.length ? `${liveContracts.length} 份有效` : '还没有', state: noEntity ? 'bad' : liveContracts.length ? 'done' : links.length ? 'cur' : 'todo',
@@ -591,7 +601,8 @@ export default function DeliverySetup({ token, user }) {
     <div style={{ maxWidth: 1320, margin: '0 auto', padding: '8px 0 28px' }}>
       <ProcessGuide title="客户合同与工作包的流程" page="客户合同与工作包" path="/delivery-setup" token={token} steps={steps}
         facts={{ 甲方: customers.length, 仓库: warehouses.length, 关联: links.length, 有效合同: liveContracts.length, 执行中工作包: livePackages.length }}
-        warnings={noEntity ? [`${noEntity} 份有效合同还没选签约公司`] : []} />
+        warnings={[...(noEntity ? [`${noEntity} 份有效合同还没选签约公司`] : []),
+          ...(werkHourly ? [`${werkHourly} 个承揽工作包按工时计价：像派遣不像承揽，请律师确认`] : [])]} />
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap', marginBottom: 18 }}>
         <div>
           <div style={{ color: 'var(--ac)', fontSize: 11, fontWeight: 900, letterSpacing: 1.5 }}>CUSTOMER · SITE · DELIVERY</div>
@@ -681,6 +692,8 @@ export default function DeliverySetup({ token, user }) {
             { key: 'settlement_cycle', label: '结算周期', render: row => CYCLE_OPTIONS.find(x => x[0] === row.settlement_cycle)?.[1] || row.settlement_cycle },
             { key: 'deemed_acceptance_werktage', label: '视为认可', render: row => row.delivery_model === 'aueg' ? '—' : `${row.deemed_acceptance_werktage ?? 5} 个 Werktage` },
             { key: 'status', label: '状态', render: row => CONTRACT_STATUS.find(x => x[0] === row.status)?.[1] || row.status },
+            // 议题 3（只读提示）：合同下有承揽工作包按小时计价
+            { key: 'compliance', label: '合规提示', render: row => <ComplianceNotes items={row.compliance_warnings} /> },
           ]}
           rows={contracts}
           onSelect={canWrite ? editContract : undefined}
@@ -744,6 +757,7 @@ export default function DeliverySetup({ token, user }) {
             { key: 'service_line', label: '服务线' },
             { key: 'period', label: '有效期', render: row => dateText(row.effective_from) + ' — ' + (dateText(row.effective_until) || '长期') },
             { key: 'status', label: '状态', render: row => PACKAGE_STATUS.find(x => x[0] === row.status)?.[1] || row.status },
+            { key: 'compliance', label: '合规提示', render: row => <ComplianceNotes items={row.compliance_warnings} /> },
             { key: 'prices', label: '价格', render: row => <button type="button" style={{ ...secondaryStyle, minHeight: 30 }} onClick={event => { event.stopPropagation(); openPrices(row.id); }}>{pricePackageId === row.id ? '价格（已打开）' : '价格'}</button> },
           ]}
           rows={workPackages}

@@ -35,6 +35,9 @@ export default function Containers({ token, user }) {
   const [duplicates, setDuplicates] = useState([]);
   const [rejectModal, setRejectModal] = useState(null);
   const [rejectReason, setRejectReason] = useState('');
+  // 改人员 / 组薪（没拆分的记录）：例如 WMS 推来的柜记录没认出组员，就在这条上补，不再建第二条
+  const [crewModal, setCrewModal] = useState(null);
+  const [crewForm, setCrewForm] = useState({ worker_ids: [], group_pay: '' });
   const [emps, setEmps] = useState([]);
   const { t } = useLang();
   const lt = useListTools(containers, { date: 'work_date', warehouse: 'warehouse_code' }, token);
@@ -77,6 +80,28 @@ export default function Containers({ token, user }) {
       showToast(rejectModal.is_split_to_timesheet ? '已驳回；这条记录已经拆分出的工时请到「工时」里驳回' : '已驳回');
     } catch (e) { showToast(e.message, 'err'); }
   };
+
+  const openCrew = (c) => {
+    let ids = [];
+    try { ids = JSON.parse(c.worker_ids || '[]'); } catch { ids = []; }
+    setCrewForm({ worker_ids: ids, group_pay: c.group_pay ?? '' });
+    setCrewModal(c);
+  };
+
+  const saveCrew = async () => {
+    if (!crewForm.worker_ids.length) { showToast('请至少选一个组员', 'err'); return; }
+    try {
+      await api(`/api/v1/containers/${crewModal.id}`, { method: 'PUT', token, body: {
+        worker_ids: JSON.stringify(crewForm.worker_ids), group_size: crewForm.worker_ids.length,
+        group_pay: parseFloat(crewForm.group_pay) || 0 } });
+      const wasApproved = ['wh_approved', 'fin_approved'].includes(crewModal.approval_status);
+      setCrewModal(null);
+      load();
+      showToast(wasApproved ? '已保存；这条记录回到待完成，请重新点「完成」审批' : '组员和组薪已保存');
+    } catch (e) { showToast(e.message, 'err'); }
+  };
+
+  const toggleCrew = (id) => setCrewForm(f => ({ ...f, worker_ids: f.worker_ids.includes(id) ? f.worker_ids.filter(w => w !== id) : [...f.worker_ids, id] }));
 
   useEffect(() => { load(); }, [lt.from, lt.to]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -145,7 +170,7 @@ export default function Containers({ token, user }) {
     { label: '卸柜', sub: working ? `${working} 条进行中` : '', n: working, state: working ? 'cur' : containers.length ? 'done' : 'todo',
       help: '卸完点该行「完成」：填结束时间，确认已录像（没录像的要在备注说明原因）。完成后状态变「仓库已确认」。' },
     { label: '核对', sub: toCheck ? `${toCheck} 条待拆分` : rejected ? `${rejected} 条被拒` : '', n: toCheck, state: rejected ? 'bad' : toCheck ? 'cur' : containers.length ? 'done' : 'todo',
-      help: '核对工人名单、总小时和组薪，没问题点该行「拆分」：组薪按人拆成工时记录，自动进「工时记录」走仓库 / 财务审批。被拒的先改记录再重新完成。' },
+      help: '核对工人名单、总小时和组薪，没问题点该行「拆分」：组薪按人拆成工时记录，自动进「工时记录」走仓库 / 财务审批。名单或组薪不对（例如 WMS 推来的记录没认出组员），点该行「改人员 / 组薪」直接改，不要再建一条（同一个柜同一天只能有一条）；改了已确认的记录要重新点「完成」。被拒的先改记录再重新完成。' },
     { label: '结算', sub: split ? `${split} 条已拆分` : '', state: split ? 'done' : 'todo',
       help: '拆分出的工时在「工时记录」审批到「已过账」后进工资和员工结算；客收进「结算 › 项目」和「甲方账单」。' },
   ];
@@ -229,6 +254,9 @@ export default function Containers({ token, user }) {
                   )}
                   {c.is_split_to_timesheet && (
                     <span style={{ fontSize: 9, color: 'var(--gn)' }}>✓ 已拆分</span>
+                  )}
+                  {canEdit && !c.is_split_to_timesheet && (
+                    <button className="b bgh" style={{ fontSize: 9 }} title="改这条记录的组员、人数和组薪（拆分之前）" onClick={() => openCrew(c)}>改人员 / 组薪</button>
                   )}
                   {canReject && c.approval_status !== 'rejected' && (
                     <button className="b bgh" style={{ fontSize: 9 }} onClick={() => { setRejectModal(c); setRejectReason(''); }}>驳回</button>
@@ -338,6 +366,39 @@ export default function Containers({ token, user }) {
             <textarea className="fta" value={rejectReason} onChange={e => setRejectReason(e.target.value)} autoFocus />
           </div>
           <div className="alert alert-ac">驳回后这条柜记录不再自动放行组薪，也不进账单。{rejectModal.is_split_to_timesheet ? '它已经拆分出工时，请到「工时」里把这些工时也驳回。' : '改好后可以重新点「完成」审批。'}</div>
+        </Modal>
+      )}
+
+      {/* Crew modal: 改人员 / 组薪 */}
+      {crewModal && (
+        <Modal title={`改人员 / 组薪 · ${crewModal.cn_no} · ${crewModal.container_no}`} onClose={() => setCrewModal(null)}
+          footer={<>
+            <button className="b bgh" onClick={() => setCrewModal(null)}>{t('c.cancel')}</button>
+            <button className="b bga" onClick={saveCrew}>保存</button>
+          </>}
+        >
+          <div className="fg" style={{ marginBottom: 10 }}>
+            <label className="fl">组员（{crewForm.worker_ids.length} 人）</label>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+              {emps.map(e => (
+                <label key={e.id} style={{
+                  display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, cursor: 'pointer',
+                  padding: '3px 8px', borderRadius: 6, border: '1px solid var(--bd)',
+                  background: crewForm.worker_ids.includes(e.id) ? 'color-mix(in srgb, var(--ac) 13%, transparent)' : 'var(--bg3)',
+                  color: crewForm.worker_ids.includes(e.id) ? 'var(--ac2)' : 'var(--tx3)',
+                }}>
+                  <input type="checkbox" style={{ display: 'none' }} checked={crewForm.worker_ids.includes(e.id)} onChange={() => toggleCrew(e.id)} />
+                  {e.name}
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className="fg" style={{ marginBottom: 10 }}>
+            <label className="fl">组薪(€)</label>
+            <input className="fi" type="number" step="0.01" value={crewForm.group_pay} onChange={e => setCrewForm({ ...crewForm, group_pay: e.target.value })} />
+          </div>
+          <div className="alert alert-ac">同一个柜同一天同一装卸方向只能有一条柜记录：组员没认全、组薪不对，就在这条上改，不要再建一条。
+            {['wh_approved', 'fin_approved'].includes(crewModal.approval_status) ? ' 这条记录已经确认，改了以后回到待完成，要重新点「完成」审批。' : ''}已经拆分成工时的记录不能改，只能驳回后重建。</div>
         </Modal>
       )}
 

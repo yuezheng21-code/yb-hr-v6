@@ -7,6 +7,10 @@
 · 甲方明确认可 → 认可日当天起可开票（认可日期不能是将来）；登记了异议 → 不开票，直到发出更正后的交付证明（新的一条）。
 · 哪条证明说了算：同一范围（工作包 / 仓库 / 整份合同）以最新一条为准；有更窄范围的证明时按最窄的；更宽范围的新证明
   不能盖过更窄范围的异议，更宽范围的异议比说了算的那条新时也停住（开票永远不越过异议）。
+· 以上「N 个 Werktage 无异议 / 异议挡开票」只适用于承揽（werkvertrag，§ 640 Abs. 2 BGB 的视为验收）。服务（dienstvertrag）
+  没有验收：服务证明（Leistungsnachweis / 交付证明）登记为已发出，当天就能开票，不等期限；甲方的异议照样登记，
+  按更正（发更正版、改下一张账单）或贷记单（Gutschrift）处理，不挡开票，也不倒回去挡下一张草稿。合同的 N 在服务合同
+  上是异议期（证明上写明到哪天）。（议题 4，主会话的决定）
 · 只影响开票和 B2B 口径（供应商对账 / 结算、项目收入和供应商成本，ClientAcceptance），永远不影响工资（Y7）。
 """
 from __future__ import annotations
@@ -59,14 +63,47 @@ def contract_werktage(contract) -> int:
     return value if 1 <= value <= 30 else DEFAULT_WERKTAGE
 
 
-def proof_state(proof, as_of: date) -> dict:
+WERK_MODEL, DIENST_MODEL = "werkvertrag", "dienstvertrag"
+
+
+def deadline_until(received: date, werktage: int, holidays_for: Callable[[int], set[date]] = _holidays) -> date:
+    """The last day of the period (Werk: the Abnahme deadline, Dienst: the objection period): the day before
+    deemed_acceptance_date — always a Werktag."""
+    return deemed_acceptance_date(received, werktage, holidays_for) - timedelta(days=1)
+
+
+def proof_model(db: Session, proof) -> Optional[str]:
+    """The delivery model of the contract a proof is recorded under."""
+    from backend.models.domain import CustomerContract
+    contract = db.get(CustomerContract, proof.customer_contract_id) if proof is not None else None
+    return contract.delivery_model if contract is not None else None
+
+
+def proof_state(proof, as_of: date, model: Optional[str] = None) -> dict:
     """{state, deemed_on, billable, text}: accepted (explicitly) / deemed (no objection in time) / waiting / objected /
     withdrawn. An acceptance counts from its date on (money-9): on a day before ``accepted_on`` the proof is judged as
-    if it were still only sent (deemed or waiting)."""
+    if it were still only sent (deemed or waiting).
+
+    ``model`` = the contract's delivery model. Dienstvertrag (topic 4): no acceptance to wait for — the proof is
+    billable from its sending day ('sent'); an objection is recorded (state 'objected') but stays billable, to be
+    handled by a correction or a credit note. Werkvertrag (and an unknown model) keep the deemed-acceptance rule."""
     received = proof.received_on or proof.sent_on
     deemed_on = deemed_acceptance_date(received, proof.deemed_werktage)
     if proof.status == "withdrawn":
         return {"state": "withdrawn", "deemed_on": deemed_on, "billable": False, "text": "已作废"}
+    if model == DIENST_MODEL:
+        until = deemed_on - timedelta(days=1)
+        if proof.sent_on > as_of:
+            return {"state": "waiting", "deemed_on": deemed_on, "billable": False,
+                    "text": f"{proof.sent_on} 才发出：服务证明发出当天起可开票"}
+        if proof.status == "objected":
+            return {"state": "objected", "deemed_on": deemed_on, "billable": True,
+                    "text": f"甲方 {proof.objected_on or '—'} 提了异议：服务合同照常开票，异议成立的走更正或贷记单（Gutschrift）"}
+        if proof.status == "accepted" and (proof.accepted_on is None or proof.accepted_on <= as_of):
+            return {"state": "accepted", "deemed_on": deemed_on, "billable": True,
+                    "text": f"甲方 {proof.accepted_on or '—'} 明确认可"}
+        return {"state": "sent", "deemed_on": deemed_on, "billable": True,
+                "text": f"{proof.sent_on} 发出，服务证明发出即可开票；异议期 {proof.deemed_werktage} 个 Werktage，到 {until}"}
     if proof.status == "objected":
         return {"state": "objected", "deemed_on": deemed_on, "billable": False,
                 "text": f"甲方 {proof.objected_on or '—'} 提了异议：先处理异议、发更正后的交付证明再开票"}
@@ -86,7 +123,8 @@ def proof_dict(db: Session, proof, as_of: date) -> dict:
     contract = db.get(CustomerContract, proof.customer_contract_id)
     customer = db.get(Customer, proof.customer_id)
     package = db.get(WorkPackage, proof.work_package_id) if proof.work_package_id else None
-    state = proof_state(proof, as_of)
+    model = contract.delivery_model if contract else None
+    state = proof_state(proof, as_of, model)
     return {
         "id": proof.id, "customer_contract_id": proof.customer_contract_id,
         "contract_no": contract.contract_no if contract else None,
@@ -100,6 +138,10 @@ def proof_dict(db: Session, proof, as_of: date) -> dict:
         "accepted_on": proof.accepted_on, "objected_on": proof.objected_on, "objection_note": proof.objection_note,
         "source": proof.source, "notes": proof.notes, "deemed_on": state["deemed_on"], "state": state["state"],
         "billable": state["billable"], "state_text": state["text"], "created_at": proof.created_at,
+        # the last day of the contract's period: Werk = Abnahme deadline (deemed accepted the day after), Dienst = end of
+        # the objection period (billable from sending already)
+        "deadline_until": state["deemed_on"] - timedelta(days=1),
+        "deadline_kind": "objection" if model == DIENST_MODEL else "acceptance",
     }
 
 
@@ -134,7 +176,9 @@ class ProofIndex:
         self.rows = db.scalars(stmt.where(DeliveryProof.customer_contract_id.in_(ids))).all() if ids else []
 
     def covering(self, contract_ids: Iterable[int], *, warehouse_code: Optional[str], package_id: Optional[int],
-                 work_date: date):
+                 work_date: date, model: Optional[str] = None):
+        """``model`` dienstvertrag: an objection never blocks (topic 4), so a broader newer objection does not override
+        the deciding proof either."""
         wanted = set(contract_ids)
         found = [p for p in self.rows if p.customer_contract_id in wanted and p.period_from <= work_date <= p.period_to
                  and (p.warehouse_code is None or p.warehouse_code == warehouse_code)
@@ -145,6 +189,8 @@ class ProofIndex:
         for p in found:   # ordered by (sent_on, id): the last one of a scope is its newest
             newest[proof_scope(p)] = p
         deciding = newest[max(newest)]
+        if model == DIENST_MODEL:
+            return deciding
         key = lambda p: (p.sent_on, p.id)   # noqa: E731
         broader_objections = [p for scope, p in newest.items() if scope < proof_scope(deciding)
                               and p.status == "objected" and key(p) > key(deciding)]
@@ -167,11 +213,13 @@ def proof_acceptance(proofs: ProofIndex, resolver, model: str, *, explicit: bool
     """The client acceptance of one Werk / Dienst record (0.8 transition rule), shared by the billing gate and the B2B
     rule: {basis, proof, state, package}. basis = the proof (accepted explicitly / deemed), 'client_confirmed' (a record
     from before 0.8 the client confirmed row by row, unless the client objected to the month's proof), or None (not
-    accepted: no proof, still waiting, objected)."""
+    accepted: no proof, still waiting, objected). Dienstvertrag (topic 4): the proof counts from its sending day, also
+    when the client objected (handled by correction / credit note)."""
     package = resolver.record_package(warehouse_code=warehouse_code, work_date=work_date, **links)
     proof = proofs.covering(contracts_for(resolver, package, model, warehouse_code, work_date, customer_id),
-                            warehouse_code=warehouse_code, package_id=package.id if package else None, work_date=work_date)
-    state = proof_state(proof, as_of) if proof is not None else None
+                            warehouse_code=warehouse_code, package_id=package.id if package else None, work_date=work_date,
+                            model=model)
+    state = proof_state(proof, as_of, model) if proof is not None else None
     if state is not None and state["billable"]:
         basis = proof
     elif explicit and (state is None or state["state"] != "objected"):
@@ -258,3 +306,19 @@ def report_werktage(db: Session, report: dict) -> int:
                 CustomerContract.customer_id == customer["id"],
                 CustomerContract.status.in_(["active", "expired", "draft"]))).all()}
     return max(values) if values else DEFAULT_WERKTAGE
+
+
+def report_deadlines(db: Session, report: dict, sent_on: date) -> dict:
+    """Topic 4: the deadline sentence(s) an SLA report / Leistungsnachweis states, per delivery model of the contracts it
+    proves delivery for, if the document goes out on ``sent_on`` (receipt = sending day, as the billing gate counts a
+    proof mailed from the system): {model: {"werktage": N, "until": last day}}. werkvertrag = 「Abnahme verlangt — Frist
+    bis」 (the contract's Werktage for the deemed acceptance), dienstvertrag = the objection period (billing does not wait
+    for it). N = the longest of the model's contracts (never a shorter deadline than a contract gives). Empty = no Werk /
+    Dienst contract (AÜG, legacy): the report keeps the general sentence."""
+    out: dict[str, dict] = {}
+    for contract in contracts_of_report(db, report):
+        if contract.delivery_model not in (WERK_MODEL, DIENST_MODEL):
+            continue
+        n = max(contract_werktage(contract), out.get(contract.delivery_model, {}).get("werktage", 0))
+        out[contract.delivery_model] = {"werktage": n, "until": deadline_until(sent_on, n)}
+    return out

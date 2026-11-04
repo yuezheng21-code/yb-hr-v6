@@ -42,8 +42,20 @@ class Helpers(PayGateFixture):
             .order_by(VerificationCase.revision_no.desc()))
 
     def decide(self, case, decision="resolve", payload=None, comment="现场点数和记录一致"):
+        # F-M1: the office (admin, fin) decides a piece case only when the row's source is complete — the row gets the
+        # job record of its pieces and the clock-in of its day first (as on a real site)
+        self.give_source(self.db.get(Timesheet, case.reference_id))
         V.employer_decision(case.id, EmployerDecisionIn(decision=decision, payload=payload or {}, comment=comment),
                             self.admin, self.db)
+
+    def give_source(self, t):
+        emp = self.db.get(Employee, t.employee_id)
+        if not self.db.scalar(select(OperationLog.id).where(OperationLog.employee_id == t.employee_id,
+                                                            OperationLog.work_date == t.work_date).limit(1)):
+            self.op(t.work_date, qty=float(t.pieces or 0), emp=emp)
+        if not self.db.scalar(select(ClockEvent.id).where(ClockEvent.employee_id == t.employee_id,
+                                                          ClockEvent.work_date == t.work_date).limit(1)):
+            self.clock(t.work_date, emp=emp)
 
     def fin_employee(self, username="fin2", emp_no="F2"):
         u = User(username=username, password_hash="x", display_name=f"Fin {emp_no}", role="fin")

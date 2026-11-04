@@ -49,7 +49,9 @@ class OperationLog(Base):
     # the matched person's number once matched), emp_no_raw the number exactly as received (whitespace around it trimmed),
     # operator_ref only the operator. Rows booked before 0.12 got their old emp_no copied into emp_no_raw first, then
     # emp_no normalised (database._migrate_operation_emp_no): duplicate checks of re-pushed old events compare emp_no_raw.
-    emp_no: Mapped[Optional[str]] = mapped_column(String(80))
+    # F-I3: indexed (ix_operation_logs_emp_no; existing databases get it from database._index_operation_logs_emp_no) —
+    # the duplicate check of an API push and the spelling lookup read rows by number.
+    emp_no: Mapped[Optional[str]] = mapped_column(String(80), index=True)
     emp_no_raw: Mapped[Optional[str]] = mapped_column(String(80))
     emp_name: Mapped[Optional[str]] = mapped_column(String(100))
     supplier_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)

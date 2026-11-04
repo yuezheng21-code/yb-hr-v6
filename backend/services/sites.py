@@ -12,7 +12,9 @@
   记录仍然认得出；接到 operations 的重新匹配是 2.6 的事）。
 
 开关只能在「只靠家仓 / 副仓进场」清单（``access_report``）没有会被开关挡住的行时打开，不能强行打开（B2-P11）。生效日起，
-每小时的任务重新跑清单，开关之后新出现的挡住行发红色提醒给 HR（``alert_new_blocking_rows``）。
+每小时的任务重新跑清单，开关之后新出现的挡住行发红色提醒给 HR（``alert_new_blocking_rows``）。生效日之前，同一个任务按
+生效日那天的清单提前提醒 HR：哪些行生效日起会被挡住，每行一次（F-P8，``prewarn_blocking_rows``）。
+只读核对清单「同一天两个甲方」（``two_clients_report``，F-P6）：同一天同一个仓给两个及以上甲方干活的人。
 这个设置不在 settings_store.DEFAULTS 里：系统设置的通用保存改不了它，只有 ``set_placement_only`` 能改。
 
 打卡从不因为现场被拒（A 规则 4，K3）：当天有用工关系（``employed_on``）的人在任何启用的仓打卡都记下来；不在
@@ -330,17 +332,81 @@ def set_placement_only(db: Session, user, enabled: bool, *, confirmations: Optio
 # disappears (placement added) is forgotten, so it is reported again if it comes back.
 SWITCH_ALERTED_KEY = "site_access_placement_only_alerted"   # SystemSetting (JSON); not in settings_store.DEFAULTS
 SWITCH_ALERT = "[红色提醒] 「只凭驻场进场」挡住了新的人"
+# F-P8: switched on for a later effective date, the hourly job also looks ahead — the report for the effective date — and
+# warns HR once per row that will be blocked from that date (a home-only hire between the switch and its effective date),
+# so the placement can be added before 00:00 of the effective date stops the WMS snapshot, roster and single sign-on.
+SWITCH_PREWARN = "[提醒] 「只凭驻场进场」生效日起会挡住的人"
+
+
+def _alerted(db: Session):
+    from backend.models.system_setting import SystemSetting
+    row = db.get(SystemSetting, SWITCH_ALERTED_KEY)
+    try:
+        stored = json.loads(row.value) if row is not None and row.value else {}
+    except (TypeError, ValueError):
+        stored = {}
+    return row, stored if isinstance(stored, dict) else {}
+
+
+def _store_alerted(db: Session, row, value: dict) -> None:
+    from backend.models.system_setting import SystemSetting
+    encoded = json.dumps(value, ensure_ascii=False)
+    now = datetime.utcnow().replace(microsecond=0)
+    if row is None:
+        db.add(SystemSetting(key=SWITCH_ALERTED_KEY, value=encoded, updated_by="system", updated_at=now))
+    else:
+        row.value, row.updated_by, row.updated_at = encoded, "system", now
+
+
+def _report_lines(rows: list[dict]) -> str:
+    lines = [f"· {r['name']}（{r['emp_no']}）在 {r['warehouse_code']}：只靠{r['via_label']}进场" +
+             ("，这个现场有派遣包" if r["site_has_aueg"] else "") + f"。{r['action']}" for r in rows[:50]]
+    more = f"\n……另外还有 {len(rows) - 50} 行，见「进场与待归属」的清单" if len(rows) > 50 else ""
+    return "\n".join(lines) + more
+
+
+def prewarn_blocking_rows(db: Session, day: Optional[date] = None) -> int:
+    """F-P8: with the switch on and ``day`` before its effective date, warn HR once per row of the report for the
+    effective date that will be blocked from then on. A row that disappears (placement added) is forgotten and warned
+    again if it comes back. Returns the number of rows warned now. Commits only when something changed."""
+    from backend.models.message import SystemMessage
+    day = day or _today()
+    state = switch_state(db)
+    if state.get("enabled") is not True or day >= state["effective_from"]:
+        return 0
+    eff = state["effective_from"]
+    row, stored = _alerted(db)
+    same = stored.get("effective_from") == eff.isoformat()
+    known = set(stored.get("prewarned") or []) if same else set()
+    report = access_report(db, eff)
+    blocking = {f"{r['emp_no']}@{r['warehouse_code']}": r for r in report["rows"] if r["blocks_switch"]}
+    new = [blocking[k] for k in sorted(set(blocking) - known)]
+    keep = sorted(set(blocking))
+    if new:
+        db.add(SystemMessage(
+            sender="system", sender_display="进场规则", recipient_role="hr", msg_type="alert", priority="high",
+            subject=f"{SWITCH_PREWARN}：{eff:%Y-%m-%d} 起 {len(new)} 行"[:200],
+            body=(f"「只凭驻场进场」从 {eff:%d.%m.%Y} 起生效。按 {eff:%d.%m.%Y} 那天的进场清单，下面 {len(new)} 行生效日起会被挡住"
+                  "（只靠家仓进场，或派遣现场只靠副仓）：从那天 00:00 起他们不在 WMS 快照和人员名单里，单点登录也会被拒。"
+                  "打卡照常记录（标「待归属」），工资照常。请在生效日之前在「驻场编制」给他们补驻场（派遣现场先发点名书）。\n"
+                  + _report_lines(new))))
+    if new or keep != sorted(known):
+        _store_alerted(db, row, {"effective_from": eff.isoformat(), "rows": (stored.get("rows") or []) if same else [],
+                                 "prewarned": keep, "checked_on": day.isoformat()})
+        db.commit()
+    return len(new)
 
 
 def alert_new_blocking_rows(db: Session, day: Optional[date] = None) -> int:
     """Hourly (via routers/clock.escalate_missing_clock_out_tasks): with the switch on and ``day`` (default today) on or
     after its effective date, alert HR about blocking rows of the report that were not reported yet. Returns the number
-    of new rows (0 = nothing sent). Commits only when something changed."""
+    of new rows (0 = nothing sent). Commits only when something changed. Before the effective date it looks ahead instead
+    (F-P8, prewarn_blocking_rows)."""
     from backend.models.message import SystemMessage
     from backend.models.system_setting import SystemSetting
     day = day or _today()
     if not placement_only_on(db, day):
-        return 0
+        return prewarn_blocking_rows(db, day)
     state = switch_state(db)
     eff = state["effective_from"].isoformat()
     row = db.get(SystemSetting, SWITCH_ALERTED_KEY)
@@ -373,6 +439,81 @@ def alert_new_blocking_rows(db: Session, day: Optional[date] = None) -> int:
             row.value, row.updated_by, row.updated_at = value, "system", now
         db.commit()
     return len(new)
+
+
+# ── F-P6 (lead's decision on issue #128 topic 3): two clients at one site on one day — read-only review list ──────────────
+# Since K2 one person may hold placements of different clients at one warehouse on the same day (e.g. Werk of client A and
+# Dienst of client B, or an AÜG package next to a Werk package). Who gives the instructions (Weisungsrecht) is then easily
+# mixed up: only an AÜG client may direct the person, a Werk / Dienst client may not. The daily list shows everyone who
+# clocked at a warehouse that day and whose clock segments or placements there that day belong to two or more clients.
+# Read-only, for HR, admin and the operations director (routers/clock GET /two-clients). Nothing is blocked or changed.
+TWO_CLIENTS_MODEL_LABELS = {"aueg": "派遣", "werkvertrag": "承揽", "dienstvertrag": "服务"}
+
+
+def two_clients_report(db: Session, day: Optional[date] = None) -> dict:
+    from collections import defaultdict
+    from backend.models.clock import ClockEvent
+    from backend.models.domain import WorkAssignment, WorkPackage
+    from backend.models.finance import Customer
+    from backend.services.clock_drafts import _pair_events, _pair_package
+    day = day or _today()
+    shifts: dict[tuple[int, str], list] = defaultdict(list)
+    for e in db.scalars(select(ClockEvent).where(ClockEvent.work_date == day)
+                        .order_by(ClockEvent.employee_id, ClockEvent.id)).all():
+        shifts[(e.employee_id, (e.warehouse_code or "").strip().upper())].append(e)
+    people = {k[0] for k in shifts}
+    placed: dict[tuple[int, str], set[int]] = defaultdict(set)
+    if people:
+        for emp_id, code, pkg_id in db.execute(select(
+                WorkAssignment.employee_id, WorkAssignment.warehouse_code, WorkAssignment.work_package_id).where(
+                WorkAssignment.employee_id.in_(people), WorkAssignment.status.in_(LIVE_PLACEMENT_STATES + ("completed",)),
+                WorkAssignment.effective_from <= day,
+                or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= day))).all():
+            placed[(emp_id, (code or "").strip().upper())].add(pkg_id)
+    pkg_ids = {e.work_package_id for evs in shifts.values() for e in evs if e.work_package_id}
+    pkg_ids |= {p for ids in placed.values() for p in ids}
+    packages = {p.id: p for p in db.scalars(select(WorkPackage).where(WorkPackage.id.in_(pkg_ids or {-1}))).all()}
+    names = dict(db.execute(select(Customer.id, Customer.name).where(
+        Customer.id.in_({p.customer_id for p in packages.values()} or {-1}))).all())
+    rows = []
+    for (emp_id, code), evs in shifts.items():
+        minutes: dict[int, int] = defaultdict(int)
+        for pair in _pair_events(evs) or []:
+            package = _pair_package(pair)
+            if package:
+                minutes[package] += pair[1] - pair[0]
+        clocked = {e.work_package_id for e in evs if e.work_package_id}
+        planned = placed.get((emp_id, code), set())
+        clients: dict[int, dict] = {}
+        for pkg_id in sorted(clocked | planned):
+            pkg = packages.get(pkg_id)
+            if pkg is None:
+                continue
+            c = clients.setdefault(pkg.customer_id, {"customer_id": pkg.customer_id, "customer": names.get(pkg.customer_id) or "—",
+                                                     "packages": [], "clocked_hours": 0.0, "from": []})
+            c["packages"].append({"work_package_id": pkg.id, "package_no": pkg.package_no, "delivery_model": pkg.delivery_model,
+                                  "delivery_label": TWO_CLIENTS_MODEL_LABELS.get(pkg.delivery_model, pkg.delivery_model)})
+            c["clocked_hours"] = round(c["clocked_hours"] + minutes.get(pkg_id, 0) / 60, 2)
+            for label, hit in (("打卡分段", pkg_id in clocked), ("驻场", pkg_id in planned)):
+                if hit and label not in c["from"]:
+                    c["from"].append(label)
+        if len(clients) < 2:
+            continue
+        emp = db.get(Employee, emp_id)
+        has_aueg = any(p["delivery_model"] == "aueg" for c in clients.values() for p in c["packages"])
+        rows.append({
+            "employee_id": emp_id, "emp_no": emp.emp_no if emp else None, "name": emp.name if emp else evs[0].emp_name,
+            "work_date": day.isoformat(), "warehouse_code": code, "clients": list(clients.values()),
+            "has_aueg": has_aueg, "switches": sum(1 for e in evs if e.clock_type == "in" and e.clock_method == "switch"),
+            "unassigned_open": sum(1 for e in evs if e.clock_type == "in" and e.unassigned_site and e.site_resolution is None),
+            "check": ("有派遣包：只有派遣甲方可以指挥他，其他甲方（承揽 / 服务）不能指挥。请核对这一天是谁给他下的指令、"
+                      "工时是不是按段分到各自的工作包" if has_aueg else
+                      "承揽 / 服务的甲方都不能直接指挥我们的人：请核对这一天现场是谁下的指令（应当是我们的组长），"
+                      "工时是不是按段分到各自的工作包")})
+    rows.sort(key=lambda r: (r["warehouse_code"], r["emp_no"] or "", r["employee_id"]))
+    return {"day": day.isoformat(), "rows": rows, "total": len(rows), "with_aueg": sum(1 for r in rows if r["has_aueg"]),
+            "note": "只读核对清单（Weisungsrecht 风险）：同一天同一个仓给两个及以上甲方干活的人（按打卡分段和驻场算）。"
+                    "不拦打卡，不改工时，不扣工资。"}
 
 
 # ── for billing (interface): shifts still in the 待归属 queue ─────────────────────────────────────────────────────────────

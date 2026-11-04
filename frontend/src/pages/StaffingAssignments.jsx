@@ -410,6 +410,11 @@ function PlacementViolationsPanel({ token }) {
       {(report?.aueg_rules_without_document || []).length > 0 && <div style={{ marginTop: 12, fontSize: 12, color: '#a43521' }}>
         {report.aueg_rules_without_document.map(r => <div key={r.rule_id}>{r.text}</div>)}
       </div>}
+      {/* 议题 3：合规提示（只读，不算违规、不挡操作）：承揽工作包的客户价按小时 */}
+      {(report?.werk_hourly_packages || []).length > 0 && <div style={{ marginTop: 12, fontSize: 12, color: '#a43521', border: '1px solid #d88873', borderRadius: 10, padding: '8px 10px' }}>
+        <div style={{ fontWeight: 700, marginBottom: 4 }}>⚖ 合规提示：承揽按工时计价（请律师确认）</div>
+        {report.werk_hourly_packages.map(w => <div key={w.work_package_id}>{w.package_no} · {w.customer_name || w.customer_id} · {w.warehouse_code}（驻场 {w.placements} 段）：{w.text}</div>)}
+      </div>}
     </section>
   );
 }

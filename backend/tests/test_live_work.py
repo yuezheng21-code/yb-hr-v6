@@ -730,10 +730,12 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual((effective_warehouse_codes(self.db, leader), site_warehouse_codes(self.db, leader)), (set(), {"W1"}))
         self.assertEqual([p["name"] for p in wj.site_people("W1", leader, self.db)], ["Ann"])
         self.assertEqual([p["id"] for p in wj.site_packages("W1", leader, self.db)], [temu.id])
-        # roll call and badges: only his people
+        # roll call: his people as before; someone outside his packages is recorded as 待归属, never refused (B2-P4)
         clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e1.id], clock_type="in"), leader, self.db)
-        with self.assertRaises(HTTPException):
-            clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e2.id], clock_type="in"), leader, self.db)
+        for typ in ("in", "out"):
+            r = clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e2.id], clock_type=typ), leader, self.db)
+            self.assertEqual((r["failed"], r["done"][0]["unassigned_site"]), ([], True))
+        # badges: only his people
         self.assertEqual([r["name"] for r in badges.badge_list("W1", leader, self.db)], ["Ann"])
         with self.assertRaises(HTTPException):
             badges.print_cards(badges.CardsIn(employee_ids=[self.e2.id]), leader, self.db)

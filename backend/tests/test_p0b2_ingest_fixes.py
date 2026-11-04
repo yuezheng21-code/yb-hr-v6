@@ -93,6 +93,10 @@ class RepushNormalisedTests(Base012):
         self.assertEqual(self.counts([{**STEP, "work_ref": "vas:o-4:4", "emp_no": "YB-2026-030", "external_ref": "n4"}]), (0, 1))
         # Ann on Ben's reference is another person's step: booked
         self.assertEqual(self.counts([{**STEP, "work_ref": "vas:o-4:4", "emp_no": "YB-2026-012", "external_ref": "n5"}]), (1, 0))
+        # F-I3: the spellings come from the event's own keys (vas:o-9:1): Ben's old row there, and an operator-only row
+        # of a WMS account on the same reference that is not a spelling of his number
+        self.old_row(9, "vas:o-9:1", emp_no="yb-2026-030", operator="wms-uuid-9", employee_id=self.ben.id, raw="yb-2026-030")
+        self.old_row(10, "vas:o-9:1", emp_no=None, operator="wms-uuid-9")
         keys = I.duplicate_keys(self.db, {**STEP, "work_ref": "vas:o-9:1", "emp_no": "YB-2026-030", "operator": "wms-uuid-9"},
                                 "api", {"work_ref": "work_ref", "op": "op", "emp_no": "emp_no", "operator": "operator"}, self.ns)
         self.assertIn(I.build_external_reference(self.ns, "work:vas:o-9:1:yb-2026-030"), keys)

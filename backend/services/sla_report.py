@@ -510,6 +510,10 @@ def _eur(value: Optional[float]) -> str:
 
 def shortfall_line_description(report: dict) -> str:
     s, pkg = report["shortfall"], report["package"]
+    if hours_shortfall_hidden(report):
+        # 0.7: a Werk / Dienst invoice never states the hours worked (min − actual would give them away): a lump sum
+        return (f"Mindermengenausgleich {report['period']} (pauschal gemäß Mindestabnahme des Vertrags)"
+                f" · Leistungspaket {pkg['package_no']} · {report['warehouse']['code']}")
     return (f"Mindermengenausgleich {report['period']} ({_qty(s['min'])} − {_qty(s['actual'])} {s['unit']} × {_eur(s['price'])})"
             f" · Leistungspaket {pkg['package_no']} · {report['warehouse']['code']}")
 
@@ -739,11 +743,17 @@ def build(db: Session, year: int, month: int, warehouse_code: str, client: Optio
     invoice = shortfall_invoice_for(db, report) if shortfall["state"] == "short" else None
     shortfall["invoice"] = {"id": invoice.id, "invoice_no": invoice.invoice_no, "status": invoice.status, "gross": invoice.gross} if invoice else None
     # 0.7 / 0.8: what the customer's copy may show, and the deemed-acceptance deadline of its contract
-    from backend.services.delivery_proofs import report_werktage
+    from backend.services.delivery_proofs import report_deadlines, report_werktage
     model = report_delivery_model(db, package, customer, first, last)
     report["delivery_model"] = model
     report["labour_input_hidden"] = model not in (None, "aueg")
     report["deemed_werktage"] = report_werktage(db, report)
+    # topic 4: Werk = 「Abnahme verlangt — Frist bis …」, Dienst = the objection period, as if sent today (the day the
+    # system mails it and records the proof)
+    report["deadline_sent_on"] = business_date().isoformat()
+    report["deadlines"] = {m: {"werktage": d["werktage"], "until": d["until"].isoformat()}
+                           for m, d in report_deadlines(db, report, business_date()).items()}
+    report["deadline_text_zh"] = deemed_text_zh(report)
     return report
 
 
@@ -775,19 +785,102 @@ def hides_hours(report: dict) -> bool:
     return bool(report.get("labour_input_hidden"))
 
 
+WERKTAGE_DE = "Werktagen (Montag bis Samstag, ohne gesetzliche Feiertage am Standort)"
+WERKTAGE_ZH = "个 Werktage（周一到周六，不含现场所在州的法定节假日）"
+
+
+def _de_day(iso: str) -> str:
+    return date.fromisoformat(iso).strftime("%d.%m.%Y")
+
+
 def deemed_text_de(report: dict) -> str:
+    """The deadline sentence of the customer's copy (PDF, Markdown, mail text) by delivery model (topic 4):
+    Werkvertrag 「Abnahme verlangt — Frist bis …」 (deemed acceptance after the contract's Werktage, § 640 Abs. 2 BGB);
+    Dienstvertrag the objection period (the invoice does not wait for it; a justified objection is settled by correction
+    or credit note); no Werk / Dienst contract: the general sentence."""
+    deadlines = report.get("deadlines") or {}
+    out = []
+    if (w := deadlines.get("werkvertrag")):
+        out.append(f"Abnahme verlangt — Frist bis {_de_day(w['until'])}: Bitte nehmen Sie die Leistung ab oder verweigern "
+                   f"Sie die Abnahme unter Angabe mindestens eines Mangels innerhalb von {w['werktage']} {WERKTAGE_DE} nach "
+                   "Zugang; danach gilt die Leistung als abgenommen (§ 640 Abs. 2 BGB)")
+    if (d := deadlines.get("dienstvertrag")):
+        out.append(f"Einwandfrist bis {_de_day(d['until'])}: Einwände gegen diesen Leistungsnachweis bitte innerhalb von "
+                   f"{d['werktage']} {WERKTAGE_DE} nach Zugang; die Abrechnung erfolgt auf Grundlage dieses Nachweises, "
+                   "berechtigte Einwände gleichen wir durch Korrektur oder Gutschrift aus")
+    if out:
+        return ". ".join(out)
     n = int(report.get("deemed_werktage") or 5)
-    return (f"Einwände bitte innerhalb von {n} Werktagen (Montag bis Samstag, ohne gesetzliche Feiertage am Standort) "
-            "nach Zugang; danach gilt der Nachweis als anerkannt")
+    return f"Einwände bitte innerhalb von {n} {WERKTAGE_DE} nach Zugang; danach gilt der Nachweis als anerkannt"
 
 
 def deemed_text_zh(report: dict) -> str:
+    deadlines = report.get("deadlines") or {}
+    out = []
+    if (w := deadlines.get("werkvertrag")):
+        out.append(f"要求验收（Abnahme verlangt — Frist bis {_de_day(w['until'])}）：甲方收到后 {w['werktage']} {WERKTAGE_ZH}"
+                   "内没有写明至少一处缺陷拒绝验收的，视为验收")
+    if (d := deadlines.get("dienstvertrag")):
+        out.append(f"服务证明的异议期到 {_de_day(d['until'])}（收到后 {d['werktage']} {WERKTAGE_ZH}）："
+                   "按这份证明开票，异议成立的走更正或贷记单")
+    if out:
+        return "；".join(out)
     n = int(report.get("deemed_werktage") or 5)
-    return f"甲方收到后 {n} 个 Werktage（周一到周六，不含现场所在州的法定节假日）内无异议，视为认可"
+    return f"甲方收到后 {n} {WERKTAGE_ZH}内无异议，视为认可"
 
 
 def _hours_volume(report: dict) -> bool:
     return report["kpis"].get("volume_basis") == "hours" or unit_key((report.get("package") or {}).get("min_volume_unit")) == "h"
+
+
+def hours_shortfall_hidden(report: dict) -> bool:
+    """A Werk / Dienst copy whose minimum commitment is in hours: the customer's copy never states the actual or the
+    missing hours (they are labour input, 0.7) — only the settlement amount."""
+    return hides_hours(report) and _hours_volume(report)
+
+
+def client_shortfall_de(report: dict) -> str:
+    """The shortfall as the customer's copy (PDF, mail text) states it; hours-based Werk / Dienst: the amount only."""
+    s = report.get("shortfall") or {"state": "none"}
+    if not hours_shortfall_hidden(report):
+        return _shortfall_de(s)
+    if s["state"] == "short":
+        return f"Ausgleichsbetrag {_eur(s['amount'])} gemäß Mindestabnahme des Vertrags (gesonderte Abrechnung) · 补差金额，按合同另行结算"
+    if s["state"] == "ok":
+        return "kein Ausgleich · 无需补差"
+    if s["state"] == "none":
+        return "keine Mindestabnahme vereinbart · 未设最低承诺量"
+    return "gesonderte Abrechnung gemäß Vertrag · 按合同另行结算"
+
+
+def client_shortfall_zh(report: dict) -> str:
+    s = report.get("shortfall") or {"state": "none"}
+    if s["state"] == "short":
+        return f"补差金额 {_eur(s['amount'])}，按合同另行结算（承揽 / 服务月报不列工时）"
+    if s["state"] == "ok":
+        return "无需补差"
+    return "按合同另行结算（承揽 / 服务月报不列工时）"
+
+
+def cover_kpi_lines_de(report: dict) -> list[str]:
+    """The KPI lines of the mail text sent with the report: built from the customer's copy (client_verdict, the WMS
+    table, the client shortfall) — the same filtered model as the PDF / Markdown, never the internal verdict (a Werk /
+    Dienst volume in hours would show the actual hours there)."""
+    word = {"ok": "erreicht", "bad": "verfehlt"}
+    out = []
+    for v in client_verdict(report):
+        if v["kpi"] in ("on_time_rate", "error_rate", "volume"):
+            target = f" · Ziel {_cell(v, 'target')}" if v.get("target") is not None else ""
+            out.append(f"- {v['label_de']}: Ist {_cell(v, 'actual')}{target}" + (f" ({word[v['state']]})" if v["state"] in word else ""))
+    w = report.get("wms") or {}
+    for v in (w.get("kpis") or []) if w.get("has_data") else []:
+        if v.get("actual") is not None:
+            target = f" · Ziel {_cell(v, 'target')}" if v.get("target") is not None else ""
+            out.append(f"- {v['label_de']}: Ist {_cell(v, 'actual')}{target}" + (f" ({word[v['state']]})" if v["state"] in word else ""))
+    s = report.get("shortfall") or {"state": "none"}
+    if s["state"] != "none":
+        out.append(f"- Mindermengenausgleich: {client_shortfall_de(report)}")
+    return out
 
 
 def client_verdict(report: dict) -> list[dict]:
@@ -977,8 +1070,9 @@ def to_markdown(report: dict) -> str:
     else:
         lines += [WMS_NONE_TEXT, ""]
     s = r.get("shortfall")
-    if s and hides_hours(r) and _hours_volume(r):
-        lines += ["## 最低承诺量补差 / Mindermengenausgleich", "", "- 按合同另行结算（承揽 / 服务月报不列工时）", ""]
+    if s and hours_shortfall_hidden(r):   # hours-based Werk / Dienst commitment: the settlement amount only, no hours
+        lines += ["## 最低承诺量补差 / Mindermengenausgleich", "", f"- {client_shortfall_zh(r)}",
+                  f"- {client_shortfall_de(r)}", ""]
         s = None
     if s:
         lines += ["## 最低承诺量补差 / Mindermengenausgleich", "", f"- {s['text']}"] + [f"- {n}" for n in s.get("notes") or []]
@@ -1035,8 +1129,7 @@ def to_pdf(report: dict, company: Optional[dict] = None) -> bytes:
              ("Wartezeiten / 等待", ", ".join(f"{p['label']} {p['minutes']} min" for p in k["pauses"]) or "—"),
              ("Störungen / 问题", ", ".join(f"{c['label']} {c['count']}" for c in k["issues"]["by_category"]) or "—"),
              ("Qualitätsereignisse / 质量事件", ", ".join(f"{c['label']} {c['count']}" for c in k["quality_events"]["by_type"]) or "—"),
-             ("Mindermengenausgleich / 最低承诺量补差",
-              "gesonderte Abrechnung gemäß Vertrag · 按合同另行结算" if hides_hours(r) and _hours_volume(r) else _shortfall_de(s))]
+             ("Mindermengenausgleich / 最低承诺量补差", client_shortfall_de(r))]
     if s.get("cancel_notice_days") is not None or s.get("cancel_fee_pct") is not None:
         facts.append(("Stornierung / 取消条款", f"Frist {s.get('cancel_notice_days') if s.get('cancel_notice_days') is not None else '—'} Tage, "
                                                f"Gebühr {_num(s.get('cancel_fee_pct')) if s.get('cancel_fee_pct') is not None else '—'} % "
