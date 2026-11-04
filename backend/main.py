@@ -112,6 +112,11 @@ def _init_db_background():
             start_termination_job()
             from backend.services.live_issues import start_monitor_loop
             start_monitor_loop()
+            try:
+                from backend.services.mail_sync import start_mail_sync
+                start_mail_sync()
+            except Exception as exc:
+                print(f"⚠ Mail sync did not start: {type(exc).__name__}")
         except Exception as exc:
             print(f"⚠ Termination job did not start: {type(exc).__name__}")
         try:
@@ -248,6 +253,8 @@ from backend.routers import i18n as i18n_v1
 from backend.routers import tickets as tickets_v1
 from backend.routers import directory as directory_v1
 from backend.routers import inbox as inbox_v1
+from backend.routers import sla as sla_v1
+from backend.routers import ausbildung as ausbildung_v1
 from backend.routers import mail as mail_v1
 from backend.routers import ai_admin as ai_admin_v1
 from backend.routers import delivery as delivery_v7
@@ -304,6 +311,14 @@ app.include_router(i18n_v1.router)
 app.include_router(tickets_v1.router)
 app.include_router(directory_v1.router)
 app.include_router(inbox_v1.router)
+app.include_router(sla_v1.router)
+from backend.routers import wms_downlink as wms_downlink_v1  # noqa: E402  (P0-8 HR → WMS 下发通道 + 工单映射)
+app.include_router(wms_downlink_v1.router)
+from backend.routers import skills as skills_v1  # noqa: E402  (P0-4 技能与资质)
+from backend.routers import sop_revisions as sop_revisions_v1  # noqa: E402  (P0-5 SOP 修订、绑定、纸面确认)
+app.include_router(skills_v1.router)
+app.include_router(sop_revisions_v1.router)
+app.include_router(ausbildung_v1.router)
 app.include_router(mail_v1.router)
 app.include_router(ai_admin_v1.router)
 app.include_router(delivery_v7.router)
@@ -319,6 +334,8 @@ from backend.routers import wms_links as wms_links_v1  # noqa: E402
 app.include_router(wms_links_v1.router)
 from backend.routers import badges as badges_v1  # noqa: E402
 app.include_router(badges_v1.router)
+from backend.routers import cost_model as cost_model_v1  # noqa: E402  (费用标准与毛利测算)
+app.include_router(cost_model_v1.router)
 
 # ── Static files + catch-all ─────────────────────────────────────────
 _REPO_ROOT = os.path.dirname(os.path.dirname(__file__))

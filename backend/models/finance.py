@@ -16,13 +16,18 @@ from backend.database import Base
 
 
 class Payslip(Base):
+    """One payslip per month, employee and employer (entity_id = the group company of the employment relationship: an
+    employee who changes employer during a month gets one payslip from each company, each with only its own days).
+    PostgreSQL also has a unique index on (period, employee_id, COALESCE(entity_id, 0)) (database.py). SQLite databases
+    created before keep their old one-per-employee constraint in the table definition (see payroll_cycle.legacy_payslip_unique)."""
     __tablename__ = "payslips"
-    __table_args__ = (UniqueConstraint("period", "employee_id", name="uq_payslip_period_emp"),)
+    __table_args__ = (UniqueConstraint("period", "employee_id", "entity_id", name="uq_payslip_period_emp_entity"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     slip_no: Mapped[str] = mapped_column(String(25), unique=True, nullable=False, index=True)
     period: Mapped[str] = mapped_column(String(7), nullable=False, index=True)  # "2026-10"
     employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    entity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=True, index=True)  # 雇主公司
     emp_no: Mapped[str] = mapped_column(String(20), nullable=False)
     emp_name: Mapped[str] = mapped_column(String(100), nullable=False)
     # [{label, qty, unit, rate, amount}]
@@ -44,6 +49,10 @@ class Payslip(Base):
     document_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # employee_documents.id
     notes: Mapped[Optional[str]] = mapped_column(Text)
     timesheet_ids: Mapped[Optional[str]] = mapped_column(Text)  # JSON：这张工资条结算了哪些工时
+    # 0.1b 先发保底：JSON {"floor": [{id, hours, rate, amount, …}], "excess": [{id, amount, floor_paid, …}]}——这张工资条
+    # 付的计件 / 卸柜行的保底部分（数量还没确认，行不在 timesheet_ids 里）和超出部分（数量确认后，行在 timesheet_ids 里）；
+    # 锁定时写进 pay_items（每行每部分一条，services/pay_gate）
+    pay_parts: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
 
@@ -159,6 +168,8 @@ class FinanceDocument(Base):
     party_email: Mapped[Optional[str]] = mapped_column(String(120))
     employee_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True, index=True)
     related_invoice_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("invoices.id"), nullable=True, index=True)
+    # 更正凭证: the recorded voucher this one corrects (recorded vouchers are locked; a correction is a voucher of its own)
+    corrects_document_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("finance_documents.id"), nullable=True, index=True)
     source_doc_no: Mapped[Optional[str]] = mapped_column(String(100))
     document_date: Mapped[date] = mapped_column(Date, nullable=False)
     service_from: Mapped[Optional[date]] = mapped_column(Date, nullable=True)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 from datetime import date, datetime
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, field_validator
 
 
@@ -20,6 +20,8 @@ class SupplierBase(BaseModel):
     rating: Optional[str] = None
     tax_handle: Optional[str] = None   # 供应商自行报税 / 我方代报税
     notes: Optional[str] = None
+    # 实施总计划 0.17 (a): lent_to_us 借给我们 / subcontract 分包 / non_compliant 不合规; None = 未分类
+    relationship: Optional[Literal["lent_to_us", "subcontract", "non_compliant"]] = None
 
 
 class SupplierCreate(SupplierBase):
@@ -41,6 +43,7 @@ class SupplierUpdate(BaseModel):
     rating: Optional[str] = None
     tax_handle: Optional[str] = None
     notes: Optional[str] = None
+    relationship: Optional[Literal["lent_to_us", "subcontract", "non_compliant"]] = None
 
 
 class SupplierOut(SupplierBase):

@@ -1,7 +1,7 @@
 from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
-from sqlalchemy import Boolean, String, Integer, Float, Date, ForeignKey
+from sqlalchemy import Boolean, String, Integer, Float, Date, DateTime, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.database import Base
 
@@ -29,6 +29,14 @@ class ClockEvent(Base):
     # gps = geofence; qr = fixed site QR (qr_gps with a position inside the fence); leader = recorded by the team leader
     clock_method: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     recorded_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # set when someone else recorded it
+    # 0.6 / K3 待归属: recorded at an enabled warehouse that is not on the person's sites that day (services/sites.sites_on).
+    # Never refused; HR assigns the shift to a placement (site_resolution 'assigned') or rejects it with a reason
+    # ('rejected'). NULL resolution on an unassigned row = still in the queue. A clock-out takes its clock-in's state.
+    unassigned_site: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    site_resolution: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    site_resolution_note: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    site_resolved_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    site_resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
 
 

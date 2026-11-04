@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,6 +19,7 @@ from backend.models.staff_change import StaffChangeRequest
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.services.access import business_date, effective_warehouse_codes, scoped_employees
+from backend.services.paid_months import paid_months_unchanged
 
 router = APIRouter(prefix="/api/v1/staff-changes", tags=["staff-changes"])
 REQUEST_ROLES = {"admin", "hr", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager"}
@@ -168,35 +169,43 @@ def _amend_contract(db: Session, row: StaffChangeRequest, employee: Employee, ac
     if active is None:
         return None
     effective_date = row.effective_date
-    original_end = active.end_date  # a fixed-term contract keeps its agreed end date in the revision
-    active.status = "amended"
-    active.end_date = effective_date.fromordinal(effective_date.toordinal() - 1)
-    # The old contract keeps its historical warehouse; only the revision carries the new one.
-    # Business line changes are recorded as a signed contract revision even if warehouse stays the same.
-    new_warehouse = row.to_value if row.change_type == "warehouse_transfer" else active.warehouse_code
-    revision = EmployeeContract(
-        employee_id=active.employee_id,
-        contract_no=f"{active.contract_no[:19]}-S{row.id}",
-        parent_id=active.id,
-        contract_type=active.contract_type,
-        position=active.position,
-        warehouse_code=new_warehouse,
-        start_date=effective_date,
-        end_date=original_end,
-        probation_end=active.probation_end,
-        weekly_hours=active.weekly_hours,
-        workdays_per_week=active.workdays_per_week,
-        hourly_rate=active.hourly_rate,
-        vacation_days=active.vacation_days,
-        notice_period=active.notice_period,
-        status="active",
-        signed_date=effective_date,
-        change_summary=f"{row.change_type}: {row.from_value or '—'} → {row.to_value}；{row.reason}",
-        notes=active.notes,
-        created_by=actor,
-    )
-    db.add(revision)
-    db.flush()
+    # The days before the change stay under the old version (services/contract_coverage.py); a contract signed ahead is
+    # revised from its own start, never started early. A Berufsausbildungsvertrag keeps its start like any amendment
+    # (§ 11 Abs. 1 Satz 2 Nr. 2 BBiG: training years, step-ups, probation and the end date count from it).
+    start = active.start_date if active.contract_type == "ausbildung" else max(effective_date, active.start_date)
+    data = {c.name: getattr(active, c.name) for c in EmployeeContract.__table__.columns
+            if c.name not in ("id", "contract_no", "parent_id", "status", "created_at", "created_by", "change_summary")}
+    # truncating the old version and starting the revision keeps the employer and pay basis of every day of a paid month
+    # (services/paid_months: same check as every change of contracts in personnel; 409 and nothing kept otherwise —
+    # the scheduled job then puts the request back to pending with the reason)
+    # 0.3 (the fifth contract path): like personnel.create_contract / amend_contract, the revision must add no AÜG /
+    # employer violation to the person's placements (e.g. it now wins over another company's contract on some days)
+    from backend.services import may_work
+    placements_before = may_work.employee_problems(db, employee.id)
+    with paid_months_unchanged(db, employee):
+        active.status = "amended"
+        if start > active.start_date:
+            active.end_date = start - timedelta(days=1)
+        active.pay_switch_pending = False  # the revision carries a pay switch still due (personnel.apply_due_contract_pay)
+        # The old contract keeps its historical warehouse; only the revision carries the new one.
+        # Business line changes are recorded as a signed contract revision even if warehouse stays the same.
+        # Every other term (a fixed-term end date, the Berufsausbildung fields) is carried over unchanged.
+        data.update(start_date=start, signed_date=effective_date,
+                    warehouse_code=row.to_value if row.change_type == "warehouse_transfer" else active.warehouse_code)
+        revision = EmployeeContract(
+            **data,
+            contract_no=f"{active.contract_no[:19]}-S{row.id}",
+            parent_id=active.id,
+            status="active",
+            change_summary=f"{row.change_type}: {row.from_value or '—'} → {row.to_value}；{row.reason}",
+            created_by=actor,
+        )
+        db.add(revision)
+        db.flush()
+        added = may_work.new_problems(db, employee.id, placements_before)
+        if added:
+            raise HTTPException(409, may_work.placements_detail(
+                added, "这次调动生成的合同修订会让下面的驻场违反派遣 / 雇主规则，请先结束或改派这些驻场，再确认调动"))
     return revision
 
 
@@ -240,9 +249,19 @@ def _execute_staff_change(db: Session, row: StaffChangeRequest, employee: Employ
     row.event_id = event.id
 
 
+def _revoke_wms_after_transfer(db: Session, employees: list[Employee]) -> None:
+    """A long-term warehouse transfer moved the home warehouse: client-WMS access follows it (services/wms_sso.access_for),
+    so end the sessions in every WMS the person may no longer enter. Runs after the commit, in the background."""
+    from backend.services.wms_sso import revoke_lost
+    for employee in employees:
+        if employee.user_id and (account := db.get(User, employee.user_id)) is not None:
+            revoke_lost(db, account)
+
+
 def apply_due_staff_changes(db: Session) -> int:
     """Execute HR-confirmed changes whose effective date has arrived (scheduled HR job)."""
     done = 0
+    moved: list[Employee] = []
     for row in db.scalars(select(StaffChangeRequest).where(StaffChangeRequest.status == "scheduled",
                                                             StaffChangeRequest.effective_date <= business_date())).all():
         employee = db.get(Employee, row.employee_id)
@@ -251,14 +270,18 @@ def apply_due_staff_changes(db: Session) -> int:
         try:
             with db.begin_nested():
                 _execute_staff_change(db, row, employee, "系统（定时生效）")
-        except HTTPException as exc:  # e.g. target warehouse disabled meanwhile
+            if row.change_type == "warehouse_transfer" and row.status == "executed":
+                moved.append(employee)
+        except HTTPException as exc:  # e.g. target warehouse disabled meanwhile, or the revision would break a placement
             row.status = "pending"
-            row.decision_note = ((row.decision_note + "；") if row.decision_note else "") + f"定时生效失败：{exc.detail}"
+            reason = exc.detail.get("message", exc.detail) if isinstance(exc.detail, dict) else exc.detail
+            row.decision_note = ((row.decision_note + "；") if row.decision_note else "") + f"定时生效失败：{reason}"
         db.add(AuditLog(username="system", user_display="系统（定时生效）", action=f"staff_change_{row.status}",
                         target_table="staff_change_requests", target_id=str(row.id), detail=row.change_type))
         done += 1
     if done:
         db.commit()
+        _revoke_wms_after_transfer(db, moved)
     return done
 
 
@@ -295,5 +318,7 @@ def decide_staff_change(request_id: int, body: StaffChangeDecisionIn,
                     target_table="staff_change_requests", target_id=str(row.id),
                     detail=f"{row.change_type}: employee={employee.emp_no}; {row.decision_note or ''}"))
     db.commit()
+    if row.change_type == "warehouse_transfer" and row.status == "executed":
+        _revoke_wms_after_transfer(db, [employee])
     db.refresh(row)
     return _payload(row, employee)

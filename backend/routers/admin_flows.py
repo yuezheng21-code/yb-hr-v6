@@ -20,11 +20,13 @@ from backend.models.admin_workspace import (
 )
 from backend.models.audit_log import AuditLog
 from backend.models.employee import Employee
+from backend.models.group import LegalEntity
 from backend.models.message import SystemMessage
 from backend.models.personnel import FileBlob
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.routers.directory import clean_usernames, load_people, role_label
+from backend.services.access import business_date
 from backend.services.file_store import blob_meta, file_response, store_upload
 from backend.services.idempotency import existing_response, record_response
 
@@ -159,6 +161,9 @@ class AssetCreate(BaseModel):
     start_date: Optional[date] = None
     end_date: Optional[date] = None
     next_action_date: Optional[date] = None
+    owner_entity_id: Optional[int] = Field(None, ge=1)       # 所属公司
+    user_entity_id: Optional[int] = Field(None, ge=1)        # 使用公司
+    intercompany_rent_monthly: Optional[float] = Field(None, ge=0, le=100_000)  # 集团内部月租，净额 €
     details: dict = Field(default_factory=dict)
     notes: Optional[str] = Field(None, max_length=8000)
 
@@ -202,6 +207,9 @@ class AssetUpdate(BaseModel):
     start_date: Optional[date] = None
     end_date: Optional[date] = None
     next_action_date: Optional[date] = None
+    owner_entity_id: Optional[int] = Field(None, ge=1)
+    user_entity_id: Optional[int] = Field(None, ge=1)
+    intercompany_rent_monthly: Optional[float] = Field(None, ge=0, le=100_000)
     details: Optional[dict] = None
     notes: Optional[str] = Field(None, max_length=8000)
 
@@ -445,8 +453,91 @@ def _asset_dict(row: AdminManagedAsset) -> dict:
         "assigned_to": row.assigned_to, "status": row.status, "monthly_cost": row.monthly_cost,
         "start_date": row.start_date, "end_date": row.end_date,
         "next_action_date": row.next_action_date, "details": details, "notes": row.notes,
+        "owner_entity_id": row.owner_entity_id, "user_entity_id": row.user_entity_id,
+        "intercompany_rent_monthly": row.intercompany_rent_monthly,
         "created_by": row.created_by, "created_at": row.created_at, "updated_at": row.updated_at,
     }
+
+
+def _check_asset_terms(db: Session, owner_id: Optional[int], user_id: Optional[int], rent: Optional[float],
+                       start: Optional[date], end: Optional[date]) -> None:
+    """所属公司 / 使用公司 must exist; a group-internal rent needs two different companies (a GmbH cannot rent to itself).
+    The owner is never filled in silently here: the form proposes the rental company, the person decides."""
+    for entity_id, label in ((owner_id, "所属公司"), (user_id, "使用公司")):
+        if entity_id is not None and db.get(LegalEntity, entity_id) is None:
+            raise HTTPException(422, f"{label}不存在，请在下拉里重新选择")
+    if rent:
+        if not owner_id or not user_id:
+            raise HTTPException(422, "集团内部月租只在「所属公司」和「使用公司」都选了、且不是同一家时填写")
+        if owner_id == user_id:
+            raise HTTPException(422, "所属公司和使用公司是同一家：自己不能向自己收租，请把集团内部月租清空")
+        if not start:
+            raise HTTPException(422, "填了集团内部月租就必须填「开始使用（起租）」日期：租金从这一天起算，没有日期系统不知道从哪个月开始收")
+    if start and end and end < start:
+        raise HTTPException(422, "结束日期不能早于开始日期")
+
+
+def _check_rent_terms_change(db: Session, row: AdminManagedAsset, merged) -> None:
+    """所属公司 / 使用公司 / 集团内部月租 are read from this one row for every month (group.vehicle_rentals), so changing them in
+    place rewrites the months already past or invoiced: the old user's invoiced month shows up again for the new user, the
+    uninvoiced ones move to the new company or price. Once the row has counted for an earlier month (or is on an invoice) such a
+    change goes through a new row: end this one the day before the handover, register the next one from the handover day
+    (that month is then split by days). Before that — a row starting this month or later — it can still be corrected in place."""
+    def terms(owner, user_, rent):
+        return owner, user_, round(float(rent or 0), 2)
+    old = terms(row.owner_entity_id, row.user_entity_id, row.intercompany_rent_monthly)
+    new = terms(merged("owner_entity_id"), merged("user_entity_id"), merged("intercompany_rent_monthly"))
+    if old == new:
+        return
+    from backend.services.group import asset_invoice_id
+    month_start = business_date().replace(day=1)
+    rented = lambda owner, user_, rent: bool(owner and user_ and owner != user_ and rent > 0)  # noqa: E731
+    past = row.start_date is None or row.start_date < month_start
+    invoice_id = asset_invoice_id(db, row.id)
+    if invoice_id:
+        reason = f"这项资产的租金已经开进发票 #{invoice_id}"
+    elif rented(*old) and past:
+        reason = f"这项资产已经按现在的所属 / 使用公司和月租算过 {month_start:%Y-%m} 之前的月份"
+    elif rented(*new) and past and row.start_date and merged("start_date") == row.start_date:
+        reason = (f"这项资产的「开始使用」是 {row.start_date:%d.%m.%Y}，在本月之前：直接改成集团内部收租，会把从那天起已经过去的月份"
+                  "全部算成新的租金")
+    else:
+        return
+    raise HTTPException(422, f"{reason}，不能直接改所属公司 / 使用公司 / 月租（会改写已经过去或已开票的月份）。车辆交接或调价请这样做："
+                             "① 在这条记录把「结束（退租）」填成交接（调价）前一天、状态选「已结束」，保存；② 点「＋ 新建资产」再登记一条，选新的使用公司、填新的月租，"
+                             "「开始使用（起租）」填交接当天。交接那个月系统按天拆开，分别算给两家")
+
+
+def _check_rent_dates_change(db: Session, row: AdminManagedAsset, merged) -> None:
+    """开始使用 / 结束（退租） decide which days of every month count (group.vehicle_rentals): a change that moves the days of a
+    month whose rent of this asset is already on an invoice would make the statement disagree with that invoice, so it is
+    refused like a change of 所属 / 使用公司 / 月租. Ending the row after the invoiced months (the handover way) stays allowed."""
+    old, new = (row.start_date, row.end_date), (merged("start_date"), merged("end_date"))
+    if old == new:
+        return
+    from backend.services.group import asset_billed_months
+
+    def in_month(dates, first, last):  # the days of that month the row counts for, as vehicle_rentals takes them
+        start, end = dates
+        if start is None:  # no start date: never billed (vehicle_rentals)
+            return None
+        a_from, a_to = max(first, start), min(last, end or last)
+        return (a_from, a_to) if a_from <= a_to else None
+
+    for invoice_id, first, last in asset_billed_months(db, row.id):
+        before, after = in_month(old, first, last), in_month(new, first, last)
+        if before == after:
+            continue
+        shown = lambda span: f"{span[0]:%d.%m.}–{span[1]:%d.%m.%Y}" if span else "不计租"  # noqa: E731
+        raise HTTPException(422, f"这项资产 {first:%m/%Y} 的租金已经开进发票 #{invoice_id}（{shown(before)}），这样改「开始使用」/「结束（退租）」"
+                                 f"会把那个月变成 {shown(after)}，和发票对不上（会改写已开票的月份），不能直接改。车辆交接请把「结束（退租）」"
+                                 "填在已开票的月份之后；日期确实填错了：草稿发票先在「财务中心 › 甲方账单」删掉，已开具的先作废（红字发票），改好日期再重新生成")
+
+
+def _asset_audit_detail(row: AdminManagedAsset) -> str:
+    if row.owner_entity_id and row.user_entity_id and row.owner_entity_id != row.user_entity_id:
+        return f"{row.asset_type} 公司 {row.owner_entity_id}→{row.user_entity_id} 月租 {row.intercompany_rent_monthly or 0:.2f}"
+    return row.asset_type
 
 
 def _stage_for_new(request_type: str) -> str:
@@ -751,6 +842,7 @@ def get_workflow_attachment(
 @router.get("/assets")
 def list_assets(
     asset_type: Optional[str] = Query(None), q: Optional[str] = Query(None, max_length=150),
+    owner_entity_id: Optional[int] = Query(None, ge=1), user_entity_id: Optional[int] = Query(None, ge=1),
     user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
     if user.role != "admin":
@@ -760,6 +852,10 @@ def list_assets(
         if asset_type not in ASSET_TYPES:
             raise HTTPException(400, "未知资产类别")
         stmt = stmt.where(AdminManagedAsset.asset_type == asset_type)
+    if owner_entity_id:
+        stmt = stmt.where(AdminManagedAsset.owner_entity_id == owner_entity_id)
+    if user_entity_id:
+        stmt = stmt.where(AdminManagedAsset.user_entity_id == user_entity_id)
     if q and q.strip():
         needle = f"%{q.strip()}%"
         stmt = stmt.where(or_(AdminManagedAsset.name.ilike(needle), AdminManagedAsset.asset_code.ilike(needle),
@@ -773,6 +869,7 @@ def list_assets(
 def create_asset(body: AssetCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if user.role != "admin":
         raise HTTPException(403, "仅管理员可维护公司资产")
+    _check_asset_terms(db, body.owner_entity_id, body.user_entity_id, body.intercompany_rent_monthly, body.start_date, body.end_date)
     row = AdminManagedAsset(
         **{**body.model_dump(exclude={"details"}), "details_json": json.dumps(body.details, ensure_ascii=False)},
         created_by=_actor(user),
@@ -780,7 +877,7 @@ def create_asset(body: AssetCreate, user: User = Depends(get_current_user), db: 
     db.add(row)
     db.flush()
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="admin_asset_create",
-                    target_table="admin_managed_assets", target_id=str(row.id), detail=body.asset_type))
+                    target_table="admin_managed_assets", target_id=str(row.id), detail=_asset_audit_detail(row)))
     db.commit()
     db.refresh(row)
     return _asset_dict(row)
@@ -794,7 +891,13 @@ def update_asset(asset_id: int, body: AssetUpdate,
     row = db.get(AdminManagedAsset, asset_id)
     if row is None:
         raise HTTPException(404, "资产档案不存在")
-    for key, value in body.model_dump(exclude_unset=True).items():
+    changes = body.model_dump(exclude_unset=True)
+    merged = lambda k: changes[k] if k in changes else getattr(row, k)  # noqa: E731 — the state after this update
+    _check_asset_terms(db, merged("owner_entity_id"), merged("user_entity_id"), merged("intercompany_rent_monthly"),
+                       merged("start_date"), merged("end_date"))
+    _check_rent_terms_change(db, row, merged)
+    _check_rent_dates_change(db, row, merged)
+    for key, value in changes.items():
         if key == "details":
             row.details_json = json.dumps(value or {}, ensure_ascii=False)
         elif key == "name" and value is not None:
@@ -802,7 +905,7 @@ def update_asset(asset_id: int, body: AssetUpdate,
         else:
             setattr(row, key, value)
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="admin_asset_update",
-                    target_table="admin_managed_assets", target_id=str(row.id), detail=row.asset_type))
+                    target_table="admin_managed_assets", target_id=str(row.id), detail=_asset_audit_detail(row)))
     db.commit()
     db.refresh(row)
     return _asset_dict(row)

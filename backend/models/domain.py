@@ -12,6 +12,7 @@ from typing import Optional
 from sqlalchemy import (
     CheckConstraint,
     Date,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -19,6 +20,7 @@ from sqlalchemy import (
     JSON,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -81,6 +83,9 @@ class CustomerContract(Base):
     effective_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     settlement_cycle: Mapped[str] = mapped_column(String(20), nullable=False, default="monthly")
     payment_terms_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # 视为认可的期限（K12）：甲方指定签认人收到确认件 / 交付证明 / SLA 月报的第二天起，数 N 个 Werktage（周一到周六，
+    # 不含现场所在州的法定节假日）内没有异议，就视为认可——只对开票有效，工资永远不等甲方。默认 5（合同模板写的是 fünf Werktage）
+    deemed_acceptance_werktage: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="EUR")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", index=True)
     notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
@@ -144,6 +149,19 @@ class WorkPackage(Base):
     client_reporting_profile: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     external_project_key: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    # SLA annex (KUNDE_SLA_ANLAGE) targets the monthly SLA report is measured against:
+    # on-time rate of jobs with a time limit (e.g. 0.95) and error rate error_qty / qty (e.g. 0.005)
+    sla_on_time_target: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sla_error_target: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # 最低承诺量 (Mindestabnahme) per month in the package unit, and the cancellation terms:
+    # notice days before a booked shift / container can be cancelled free, else cancel_fee_pct of the committed volume
+    min_monthly_volume: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    min_volume_unit: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    cancel_notice_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    cancel_fee_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # warehouse-side SLA targets measured with the paired WMS's daily KPIs, JSON:
+    # {receiving_accuracy, same_day_rate, inventory_accuracy} as ratios 0–1, damage_per_10k as a count per 10 000 units
+    sla_targets_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(
         default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow()
@@ -210,8 +228,25 @@ class WorkAssignment(Base):
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
 
 
+# Which target column each scope type fills. A customer appointment may also carry region_code (甲方 ∩ 片区): that
+# customer's linked warehouses (CustomerWarehouseLink) whose Warehouse.zone == region_code. This replaced the earlier
+# ck_staff_scope_target, which forbade region_code on a customer appointment; database.relax_staff_scope_target swaps it
+# on existing databases (PostgreSQL: drop + add; SQLite: table rebuild only while the old constraint is in the table).
+STAFF_SCOPE_TARGET_CHECK_NAME = "ck_staff_scope_target_v2"
+STAFF_SCOPE_TARGET_CHECK = (
+    "(scope_type = 'region' AND region_code IS NOT NULL AND customer_id IS NULL "
+    "AND warehouse_code IS NULL AND work_package_id IS NULL) OR "
+    "(scope_type = 'customer' AND customer_id IS NOT NULL "
+    "AND warehouse_code IS NULL AND work_package_id IS NULL) OR "
+    "(scope_type = 'warehouse' AND warehouse_code IS NOT NULL AND region_code IS NULL "
+    "AND customer_id IS NULL AND work_package_id IS NULL) OR "
+    "(scope_type = 'work_package' AND work_package_id IS NOT NULL AND region_code IS NULL "
+    "AND customer_id IS NULL AND warehouse_code IS NULL)"
+)
+
+
 class StaffScopeAssignment(Base):
-    """Multi-role internal responsibilities scoped by region, client, site, or package."""
+    """Multi-role internal responsibilities scoped by region, client (optionally limited to one region), site, or package."""
 
     __tablename__ = "staff_scope_assignments"
     __table_args__ = (
@@ -223,17 +258,7 @@ class StaffScopeAssignment(Base):
             "scope_type IN ('region', 'customer', 'warehouse', 'work_package')",
             name="ck_staff_scope_type",
         ),
-        CheckConstraint(
-            "(scope_type = 'region' AND region_code IS NOT NULL AND customer_id IS NULL "
-            "AND warehouse_code IS NULL AND work_package_id IS NULL) OR "
-            "(scope_type = 'customer' AND customer_id IS NOT NULL AND region_code IS NULL "
-            "AND warehouse_code IS NULL AND work_package_id IS NULL) OR "
-            "(scope_type = 'warehouse' AND warehouse_code IS NOT NULL AND region_code IS NULL "
-            "AND customer_id IS NULL AND work_package_id IS NULL) OR "
-            "(scope_type = 'work_package' AND work_package_id IS NOT NULL AND region_code IS NULL "
-            "AND customer_id IS NULL AND warehouse_code IS NULL)",
-            name="ck_staff_scope_target",
-        ),
+        CheckConstraint(STAFF_SCOPE_TARGET_CHECK, name=STAFF_SCOPE_TARGET_CHECK_NAME),
         CheckConstraint(
             "effective_until IS NULL OR effective_until >= effective_from",
             name="ck_staff_scope_dates",
@@ -309,6 +334,10 @@ class WorkPackageRate(Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="EUR")
     wage_model: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     guaranteed_hourly_floor: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 4), nullable=True)
+    # 计费取整（分钟）, hourly prices only (rate_basis 'hour', never employee_payable): the time of each timesheet row / job is
+    # rounded UP to a multiple of this many minutes before pricing (e.g. 15 = Abrechnung im 15-Minuten-Takt, CDW
+    # KUNDE_DIENSTVERTRAG_SERVICE § 3 (1)); a divisor of 60; None = exact hours. Checked in delivery._clean_rate.
+    billing_increment_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     effective_from: Mapped[date] = mapped_column(Date, nullable=False)
     effective_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
@@ -359,4 +388,127 @@ class WarehouseTask(Base):
     worker_note: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     accepted_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+DELIVERY_PROOF_KINDS = ("sla_report", "leistungsnachweis", "abnahmeprotokoll", "service_proof")
+DELIVERY_PROOF_STATUSES = ("sent", "accepted", "objected", "withdrawn")
+
+
+class DeliveryProof(Base):
+    """承揽 / 服务的月度交付证明（SLA 月报、Leistungsnachweis、Abnahmeprotokoll、服务证明）发给甲方的登记。
+
+    阶段 0.8 的计费闸门过渡规则读它：承揽 / 服务的行 = 雇主已确认 + 这里登记了覆盖作业日的交付证明 + 甲方明确认可，或者
+    收到后 N 个 Werktage（合同字段 deemed_acceptance_werktage，登记时抄进 deemed_werktage）没有异议。4.2 的甲方确认单
+    （ClientStatement）上线之前由财务手工登记发送日期、认可和异议；SLA 月报从系统发出时自动登记一条。只影响开票，不影响工资。"""
+
+    __tablename__ = "delivery_proofs"
+    __table_args__ = (
+        CheckConstraint("kind IN ('sla_report', 'leistungsnachweis', 'abnahmeprotokoll', 'service_proof')",
+                        name="ck_delivery_proof_kind"),
+        CheckConstraint("status IN ('sent', 'accepted', 'objected', 'withdrawn')", name="ck_delivery_proof_status"),
+        CheckConstraint("period_to >= period_from", name="ck_delivery_proof_period"),
+        CheckConstraint("deemed_werktage >= 1 AND deemed_werktage <= 30", name="ck_delivery_proof_werktage"),
+        Index("ix_delivery_proof_contract_period", "customer_contract_id", "period_from", "period_to"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    customer_contract_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("customer_contracts.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("customers.id", ondelete="RESTRICT"), nullable=False, index=True)
+    # 空 = 合同在这个仓（或所有仓）的全部工作包
+    work_package_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("work_packages.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    warehouse_code: Mapped[Optional[str]] = mapped_column(String(10), nullable=True, index=True)
+    period_from: Mapped[date] = mapped_column(Date, nullable=False)
+    period_to: Mapped[date] = mapped_column(Date, nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="sla_report")
+    document_ref: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    recipient: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    sent_on: Mapped[date] = mapped_column(Date, nullable=False)
+    # 指定签认人收到的日期（K12 从第二天起数）；空 = 按发送日期
+    received_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    deemed_werktage: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="sent", index=True)
+    accepted_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    objected_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    objection_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="manual")   # manual / sla_mail
+    outbound_mail_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    recorded_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow()
+    )
+
+
+class ClientAccountCustomer(Base):
+    """甲方账号（role=client）属于哪个甲方：账号能看的范围 = 这里的甲方 ∩ users.client_warehouses（K27 / 0.9）。
+    没有登记时，只在「这个仓只有一个甲方」的仓里按那个甲方看；共享仓什么都看不到，直到登记。"""
+
+    __tablename__ = "client_account_customers"
+    __table_args__ = (UniqueConstraint("user_id", "customer_id", name="uq_client_account_customer"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id: Mapped[int] = mapped_column(Integer, ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    granted_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+# ── 集团内派遣合同（集团内 AÜV，实施总计划 0.3 / B§3.8「承揽、服务包的人」）──────────────────────────────────────
+# Rental 579（有派遣许可）按集团内 AÜV 把自己的员工借给 Yuan Bo 或 CDW：借来的人可以上借入公司的承揽 / 服务包，前提是
+# AÜV 在第一天前用 Textform 签好、这个人被点名（BAG 05.03.2024, 9 AZR 204/23）。services/may_work 每天按这两张表判断。
+class IntraGroupLeasingAgreement(Base):
+    """一份集团内派遣合同：出借公司（必须是有派遣许可的公司）→ 借入公司，有效期，Textform 签署日，合同文件。"""
+
+    __tablename__ = "intragroup_leasing_agreements"
+    __table_args__ = (
+        CheckConstraint("valid_until IS NULL OR valid_until >= valid_from", name="ck_intragroup_leasing_dates"),
+        CheckConstraint("status IN ('active', 'ended', 'cancelled')", name="ck_intragroup_leasing_status"),
+        CheckConstraint("lender_entity_id <> borrower_entity_id", name="ck_intragroup_leasing_parties"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agreement_no: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    lender_entity_id: Mapped[int] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=False, index=True)
+    borrower_entity_id: Mapped[int] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=False, index=True)
+    valid_from: Mapped[date] = mapped_column(Date, nullable=False)
+    valid_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    signed_on: Mapped[date] = mapped_column(Date, nullable=False)        # Textform 签署日（§ 12 Abs. 1 AÜG）
+    document_file_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("file_blobs.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
+    notes: Mapped[Optional[str]] = mapped_column(String(2000), nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
+
+class IntraGroupLeasingNomination(Base):
+    """集团内 AÜV 的点名：哪个员工、从哪天到哪天按这份合同借出，点名书哪天发出。"""
+
+    __tablename__ = "intragroup_leasing_nominations"
+    __table_args__ = (
+        CheckConstraint("valid_until IS NULL OR valid_until >= valid_from", name="ck_intragroup_nomination_dates"),
+        CheckConstraint("status IN ('active', 'cancelled')", name="ck_intragroup_nomination_status"),
+        Index("ix_intragroup_nomination_employee", "employee_id", "valid_from"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agreement_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("intragroup_leasing_agreements.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False)
+    valid_from: Mapped[date] = mapped_column(Date, nullable=False)
+    valid_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    named_on: Mapped[date] = mapped_column(Date, nullable=False)         # 点名书发出日（Textform 存档）
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
+    notes: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())

@@ -4,6 +4,7 @@ import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 
 const STAGES = ['available', 'contacted', 'interviewing', 'matched', 'hired', 'rejected'];
 
@@ -25,6 +26,8 @@ const STAGE_COLORS = {
   rejected:     '#ef4444',
 };
 
+const daysSince = d => (d ? Math.floor((Date.now() - new Date(d).getTime()) / 86400000) : 0);
+
 function stageLabel(stage, lang) {
   return (STAGE_LABELS[stage] || {})[lang] || (STAGE_LABELS[stage] || {}).en || stage;
 }
@@ -45,7 +48,7 @@ export default function Recruit({ token, user }) {
   const load = useCallback(() => {
     setLoading(true);
     Promise.all([
-      api('/api/v1/talent', { token }),
+      api('/api/v1/talent?limit=5000', { token }),  // full list (server default is the 200 newest), so the 7-day 待联系 check sees the oldest candidates too
       api('/api/v1/talent/stats', { token }).catch(() => null),
     ]).then(([t, s]) => {
       setTalents(t);
@@ -95,6 +98,22 @@ export default function Recruit({ token, user }) {
 
   if (loading) return <Loading />;
 
+  // 流程块：各阶段人数来自 /talent/stats（全部人才，不受搜索框和列表条数影响；统计接口不可用时退回按已加载列表数）；进来超过 7 天还没联系的是断点
+  const cnt = st => stats?.by_status ? (stats.by_status[st] || 0) : talents.filter(p => p.pool_status === st).length;
+  const staleNew = talents.filter(p => p.pool_status === 'available' && daysSince(p.created_at) > 7);
+  const steps = [
+    { label: '来源 / 线索', sub: cnt('available') ? `${cnt('available')} 人待联系` : '没有待联系的人', n: cnt('available'), state: staleNew.length ? 'bad' : cnt('available') ? 'cur' : 'done',
+      help: '官网投递、员工推荐、招聘网站来的人自动进「待联系」列；手工录入到「人才储备」点「+ 添加人才」。点卡片 → 状态选「已联系」→ 保存。进来超过 7 天还没联系的先打电话。' },
+    { label: '筛选', sub: cnt('contacted') ? `${cnt('contacted')} 人已联系` : '', n: cnt('contacted'), state: cnt('contacted') ? 'cur' : 'done',
+      help: '电话里确认意向岗位、可到岗日期、期望时薪和语言；合适的点卡片把状态改为「面试中」，不合适的改为「已拒绝」。' },
+    { label: '面试', sub: cnt('interviewing') ? `${cnt('interviewing')} 人面试中` : '', n: cnt('interviewing'), state: cnt('interviewing') ? 'cur' : 'done',
+      help: '面试后到「人才储备」选中这个人点「录用 & 匹配」挑一条用工需求，状态自动变「已匹配需求」；不录用改为「已拒绝」。' },
+    { label: '试工', sub: cnt('matched') ? `${cnt('matched')} 人已匹配` : '', n: cnt('matched'), state: cnt('matched') ? 'cur' : 'done',
+      help: '已匹配的人先到仓库试工；通过后在「人才储备」点「转为员工 · 建档」，系统建人事档案并把状态改为「已录用」（这里不能手动改成已录用）。' },
+    { label: '入职', sub: cnt('hired') ? `已录用 ${cnt('hired')} 人` : '', state: cnt('hired') ? 'done' : 'todo',
+      help: '入职当天在员工档案签合同、收资料；员工推荐来的到「推荐奖励」点「确认入职」。' },
+  ];
+
   return (
     <div style={{ padding: '16px' }}>
       {/* Header */}
@@ -114,6 +133,10 @@ export default function Recruit({ token, user }) {
           }}
         />
       </div>
+
+      <ProcessGuide title="招聘漏斗的流程" page="招聘漏斗" path="/recruit" token={token} steps={steps} jamAt={8}
+        facts={{ 待联系: cnt('available'), 已联系: cnt('contacted'), 面试中: cnt('interviewing'), 已匹配需求: cnt('matched'), 已录用: cnt('hired') }}
+        warnings={staleNew.map(p => `${p.name} 待联系已 ${daysSince(p.created_at)} 天`).slice(0, 8)} />
 
       {/* Stats bar */}
       {stats && (

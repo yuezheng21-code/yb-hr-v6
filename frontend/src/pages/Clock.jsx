@@ -50,6 +50,16 @@ export default function Clock({ token, user }) {
   const canViewRecords = hasPermission(user, 'employees.read');
   const canReport = user?.role === 'worker';
   const ownAvailable = ownStatus === 'ready';
+  // F-P6 (issue #128 topic 3): several packages at the warehouse — buttons, the last used pre-selected (one tap confirms),
+  // 「换包」 during the shift; HR / admin / operations director: the read-only list 「同一天两个甲方」
+  const [pc, setPc] = useState(null);   // GET /clock/package-choices for the warehouse of the punch / the open shift
+  const [pkg, setPkg] = useState(null);
+  const [switchTo, setSwitchTo] = useState(null);
+  // R3-P1: a 上班 without a package is recorded at once (待归属); for 2 minutes the package can still be tapped
+  const [justIn, setJustIn] = useState(null);   // { event_id, package_choices, last_package_id, message, until, selected }
+  const canTwoClients = ['hr', 'admin', 'operations_director'].includes(user?.role);
+  const [tcDay, setTcDay] = useState(today());
+  const [tc, setTc] = useState(null);
 
   const loadOwn = useCallback(async () => {
     setOwnStatus('loading');
@@ -106,8 +116,64 @@ export default function Clock({ token, user }) {
 
   const last = logs[logs.length - 1];
   const isIn = last?.clock_type === 'in';
+  // 0.13 / people-4: yesterday's clock-in has been open more than 10 h — the worker chooses (no automatic clock-out)
+  const openChoice = last?.open_shift_choice ? last : null;
+  const pcWarehouse = isIn ? (last?.warehouse_code || '') : scannedWarehouse;
 
-  const punch = async (clockType) => {
+  useEffect(() => {
+    if (!ownAvailable || !pcWarehouse) { setPc(null); return; }
+    api(`/api/v1/clock/package-choices?warehouse_code=${encodeURIComponent(pcWarehouse)}`, { token })
+      .then(r => { setPc(r); setPkg(r.last_package_id || null); setSwitchTo(null); })
+      .catch(() => setPc(null));
+  }, [ownAvailable, pcWarehouse, logs.length, token]);
+
+  useEffect(() => {
+    if (!canTwoClients) return;
+    api(`/api/v1/clock/two-clients?day=${tcDay}`, { token }).then(setTc).catch(error => showToast(error.message, 'err'));
+  }, [canTwoClients, tcDay, token]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const choices = (!isIn && pc?.package_choices) || [];
+  // R3-P3: no 换包 while the 0.13 choice 「昨天的班下班 / 今天上班」 is shown
+  const switchChoices = (isIn && !openChoice && pc?.open_clock_in && pc?.package_choices) || [];
+  const needPkg = !isIn && !openChoice && choices.length > 0 && !pkg;   // the punch is still recorded (待归属), never held back
+  const pkgLabel = c => `${c.package_no} · ${c.name || ''}`;
+
+  useEffect(() => {
+    if (!justIn) return undefined;
+    const t = setTimeout(() => setJustIn(null), Math.max(0, justIn.until - Date.now()));
+    return () => clearTimeout(t);
+  }, [justIn]);
+
+  const pickPackage = async () => {
+    setPunching(true);
+    try {
+      const r = await api('/api/v1/clock/pick', { method: 'POST', token, body: { event_id: justIn.event_id, work_package_id: justIn.selected } });
+      setJustIn(null);
+      await loadOwn();
+      showToast(`已挂工作包 ${r.package_no || ''}${r.linked ? '' : `（${r.site_note || '要 HR 核对，记待归属'}）`}`);
+    } catch (error) {
+      setJustIn(null);
+      showToast(error.message, 'err');
+    } finally {
+      setPunching(false);
+    }
+  };
+
+  const switchPackage = async () => {
+    setPunching(true);
+    try {
+      const r = await api('/api/v1/clock/switch', { method: 'POST', token, body: { work_package_id: switchTo, warehouse_code: last?.warehouse_code } });
+      await loadOwn();
+      showToast(`已换包 → ${r.to_package_no || ''}${r.site_note ? `（${r.site_note}）` : ''}`);
+    } catch (error) {
+      showToast(error.message, 'err');
+    } finally {
+      setPunching(false);
+    }
+  };
+
+  const punch = async (clockType, opts = {}) => {
+    const packageId = clockType === 'in' && !opts.skipPackage && choices.length > 0 ? pkg : null;
     if (!scannedWarehouse) {
       showToast('请先扫描仓库固定打卡码', 'err');
       return;
@@ -118,13 +184,19 @@ export default function Clock({ token, user }) {
       const position = await getCurrentPosition();
       const { latitude, longitude, accuracy } = position.coords;
       setLocationStatus('正在验证打卡范围…');
-      await api('/api/v1/clock', {
+      const result = await api('/api/v1/clock', {
         method: 'POST',
-        body: { clock_type: clockType, latitude, longitude, accuracy_m: accuracy, warehouse_code: scannedWarehouse },
+        body: { clock_type: clockType, latitude, longitude, accuracy_m: accuracy, warehouse_code: scannedWarehouse,
+          ...(packageId ? { work_package_id: packageId } : { ask_package: true }) },
         token,
       });
+      if (result?.needs_package) {
+        setJustIn({ ...result, selected: result.last_package_id || null, until: Date.now() + (result.pick_seconds || 120) * 1000 });
+      }
       await loadOwn();
-      showToast(clockType === 'in' ? '上班打卡成功' : '下班打卡成功');
+      showToast(result?.missing_clock_out
+        ? `已记今天上班。${result.missing_clock_out.work_date} ${result.missing_clock_out.clock_time} 那一班没有下班打卡，已通知现场负责人和你核对更正`
+        : (clockType === 'in' ? '上班打卡成功' : '下班打卡成功') + (result?.site_note ? `（${result.site_note}）` : ''));   // 0.6 待归属
     } catch (error) {
       showToast(error.message, 'err');
     } finally {
@@ -153,7 +225,41 @@ export default function Clock({ token, user }) {
             </div>
             {scannedWarehouse && <div className="tm" style={{ fontSize:11,marginTop:6 }}>当前选择：{scannedWarehouse} <button className="mz-link" type="button" onClick={() => setScannedWarehouse('')}>清除</button></div>}
           </div>
-          <button
+          {openChoice && (
+            <div style={{ width:'100%',maxWidth:400,display:'flex',flexDirection:'column',gap:10,alignItems:'stretch' }}>
+              <div style={{ padding:12,border:'1px solid var(--og)',borderRadius:12,fontSize:12,lineHeight:1.7 }}>{openChoice.message}</div>
+              <button type="button" className="mz-btn" disabled={punching} onClick={() => punch('out')}
+                style={{ padding:'14px 0',fontSize:15 }}>昨天的班下班</button>
+              <button type="button" className="mz-btn mz-btn-primary" disabled={punching} onClick={() => punch('in')}
+                style={{ padding:'14px 0',fontSize:15 }}>今天上班</button>
+              <div className="tm" style={{ fontSize:11 }}>选「今天上班」时，昨天那一班会交给现场负责人和你核对实际下班时间。</div>
+            </div>
+          )}
+          {!openChoice && choices.length > 0 && (
+            <div style={{ width:'100%',maxWidth:400,display:'flex',flexDirection:'column',gap:8,marginBottom:14 }} role="radiogroup" aria-label="这一班的工作包">
+              <div className="tm" style={{ fontSize:12,lineHeight:1.7 }}>{pc?.last_package_id ? '你今天在这个仓有多个工作包：上次用的已经选好，点「上班」确认；做别的就先点那个。' : '你今天在这个仓有多个工作包：先点这一班做的工作包，再点「上班」。'}</div>
+              {choices.map(c => (
+                <button key={c.work_package_id} type="button" role="radio" aria-checked={pkg === c.work_package_id}
+                  className={`mz-btn${pkg === c.work_package_id ? ' mz-btn-primary' : ''}`} onClick={() => setPkg(c.work_package_id)}>
+                  {pkgLabel(c)}{c.work_package_id === pc.last_package_id ? '（上次）' : ''}{c.blocked ? '（要 HR 核对，记待归属）' : ''}
+                </button>
+              ))}
+              {needPkg && <div className="tm" style={{ fontSize:11 }}>没选工作包也可以先打卡：照常记上班（「待归属」），打卡后 2 分钟内还可以点选。</div>}
+            </div>
+          )}
+          {justIn && (
+            <div style={{ width:'100%',maxWidth:400,display:'flex',flexDirection:'column',gap:8,marginBottom:14,padding:14,border:'1px solid var(--og)',borderRadius:12 }} role="radiogroup" aria-label="刚才这一班的工作包">
+              <div className="tm" style={{ fontSize:12,lineHeight:1.7 }}>{justIn.message}</div>
+              {(justIn.package_choices || []).map(c => (
+                <button key={c.work_package_id} type="button" role="radio" aria-checked={justIn.selected === c.work_package_id}
+                  className={`mz-btn${justIn.selected === c.work_package_id ? ' mz-btn-primary' : ''}`} onClick={() => setJustIn(j => ({ ...j, selected: c.work_package_id }))}>
+                  {pkgLabel(c)}{c.work_package_id === justIn.last_package_id ? '（上次）' : ''}{c.blocked ? '（要 HR 核对，记待归属）' : ''}
+                </button>
+              ))}
+              <button type="button" className="mz-btn mz-btn-primary" disabled={!justIn.selected || punching} onClick={pickPackage}>确认工作包</button>
+            </div>
+          )}
+          {!openChoice && <button
             type="button"
             onClick={() => punch(isIn ? 'out' : 'in')}
             disabled={punching}
@@ -169,7 +275,23 @@ export default function Clock({ token, user }) {
           >
             {isIn ? <LogOut size={28} strokeWidth={1.5} /> : <LogIn size={28} strokeWidth={1.5} />}
             <div style={{ fontSize:14,fontWeight:500 }}>{punching ? '定位中…' : (isIn ? t('clock.clock_out') : t('clock.clock_in'))}</div>
-          </button>
+          </button>}
+          {switchChoices.length > 0 && (
+            <div style={{ width:'100%',maxWidth:400,display:'flex',flexDirection:'column',gap:8,marginTop:14,padding:14,border:'1px solid var(--bd)',borderRadius:12 }}>
+              <div className="fw6">换包：上班中改做另一个工作包</div>
+              {switchChoices.map(c => {
+                const current = c.work_package_id === pc.current_package_id;
+                return (
+                  <button key={c.work_package_id} type="button" disabled={current || punching}
+                    className={`mz-btn${switchTo === c.work_package_id ? ' mz-btn-primary' : ''}`} onClick={() => setSwitchTo(c.work_package_id)}>
+                    {pkgLabel(c)}{current ? '（现在）' : ''}{c.blocked ? '（要 HR 核对）' : ''}
+                  </button>
+                );
+              })}
+              <button type="button" className="mz-btn mz-btn-primary" disabled={!switchTo || punching} onClick={switchPackage}>确认换包</button>
+              <div className="tm" style={{ fontSize:11 }}>现在这一段到这一分钟结束，新的一段从这一分钟开始，工时按段分到各自的工作包。</div>
+            </div>
+          )}
 
           <div style={{ marginTop:12,fontSize:12,color:'var(--tx3)' }}>
             {isIn ? `${t('clock.clocked_in')} ${last.clock_time}` : t('clock.not_clocked')}
@@ -264,6 +386,38 @@ export default function Clock({ token, user }) {
             </tbody>
           </table></div></div>
           {recordsLoading && <div className="mz-muted" style={{ paddingTop:10 }}>加载中…</div>}
+        </section>
+      )}
+
+      {canTwoClients && (
+        <section className="mz-card" style={{ marginTop:8,padding:16 }} aria-label="同一天两个甲方">
+          <div style={{ fontSize:15,fontWeight:600,marginBottom:6 }}>同一天两个甲方（核对指挥权）</div>
+          <div className="tm" style={{ fontSize:11,lineHeight:1.7,marginBottom:10 }}>
+            {tc?.note || '只读核对清单：同一天同一个仓给两个及以上甲方干活的人（按打卡分段和驻场算）。'}
+            只有派遣甲方可以指挥派遣的人；承揽 / 服务的甲方不能直接指挥我们的人（Weisungsrecht）。请核对谁下的指令、工时是不是按段分到各自的工作包。
+          </div>
+          <div style={{ display:'flex',gap:8,alignItems:'center',marginBottom:10 }}>
+            <input className="fi" type="date" aria-label="日期" value={tcDay} onChange={e => setTcDay(e.target.value || today())} />
+            <span className="tm" style={{ fontSize:11 }}>{tc ? `${tc.total} 人${tc.with_aueg ? `，其中 ${tc.with_aueg} 人有派遣包` : ''}` : ''}</span>
+          </div>
+          <div className="tw"><div className="ts"><table>
+            <thead><tr><th>员工</th><th>仓库</th><th>甲方 · 工作包</th><th>打卡小时</th><th>依据</th><th>换包</th><th>待归属</th><th>要核对</th></tr></thead>
+            <tbody>
+              {(tc?.rows || []).map(row => (
+                <tr key={`${row.employee_id}-${row.warehouse_code}`}>
+                  <td>{row.emp_no} · {row.name}</td>
+                  <td>{row.warehouse_code}</td>
+                  <td>{row.clients.map(c => <div key={c.customer_id}>{c.customer}：{c.packages.map(p => `${p.package_no}（${p.delivery_label}）`).join('、')}</div>)}</td>
+                  <td className="mn">{row.clients.map(c => <div key={c.customer_id}>{c.clocked_hours} h</div>)}</td>
+                  <td>{row.clients.map(c => <div key={c.customer_id}>{c.from.join(' + ')}</div>)}</td>
+                  <td className="mn">{row.switches}</td>
+                  <td className="mn">{row.unassigned_open}</td>
+                  <td style={{ fontSize:11 }}>{row.check}</td>
+                </tr>
+              ))}
+              {tc && !tc.rows.length && <tr><td colSpan="8" className="mz-empty">这一天没有人在同一个仓给两个甲方干活</td></tr>}
+            </tbody>
+          </table></div></div>
         </section>
       )}
     </div>

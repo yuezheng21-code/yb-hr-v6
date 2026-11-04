@@ -7,7 +7,7 @@ import ProcessGuide from '../components/ProcessGuide.jsx';
 
 const A = '/api/v1/inbox';
 const SEV_LABEL = { bad: '紧急', warn: '待处理', ok: '等对方' };
-const URGENT_SEV = { issues: 'bad', compliance: 'bad', mail: 'bad' };   // a red item in these groups makes the step a 断点
+const URGENT_SEV = { issues: 'bad', compliance: 'bad', mail: 'bad', assets: 'bad' };   // a red item in these groups makes the step a 断点
 
 // the flow steps on top: which groups feed each step, and where to click
 const STEPS = [
@@ -15,6 +15,8 @@ const STEPS = [
   ['工单', ['tickets_handle', 'tickets_mine'], '/tickets', 'IT 在「全部」里接单、交验证；提出人在「我的工单」里补充或点「确认完成」。'],
   ['现场问题', ['issues'], '/issue-monitor', '到「问题监控」认领、指派或处理完；是系统的毛病就点「转工单」交给 IT。'],
   ['合规到期', ['compliance'], '/compliance-hub', '到「外部顾问与合规 › 必须项」点「完成」并上传凭证；不会做点「向行政提问」。'],
+  // only when the server sends the group (行政 keeps the asset register, so only they see it); a step without its group is left out below
+  ['到期资产', ['assets'], '/admin-flows?tab=assets', '到「行政 › 车辆 / 油卡 / 网络」打开那项资产：TÜV / HU 做完、保险或合同续好后，把「下次续约 / 检查」日期改成新的日期，它就不再出现在这里；已经不用的改成「已结束」并填结束日期。'],
   ['邮件 / 信函', ['mail'], '/mail?tab=outbox', '「已发送」里失败的重发；「信函 / 挂号信」里登记送达并上传回执。'],
   ['消息', ['messages'], '/messages', '到「消息」看未读的，看完自动标为已读。'],
 ];

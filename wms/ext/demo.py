@@ -359,8 +359,10 @@ def scenario(r: Runner, run: str) -> None:  # noqa: C901 - one long, linear scri
                      "lines": [{"sku": "DEMO-MUG", "expected_qty": 2}]})
         r.call("POST", "/api/v2/returns/receive", "w1", json={"code": f"retdemo{run}"})
         r.call("POST", f"/api/v2/returns/{rma['id']}/inspect", "w1", 409, json={"sku": "DEMO-MUG", "quantity": 1, "grade": "C", "disposition": "restock"})
-        r.call("POST", f"/api/v2/returns/{rma['id']}/inspect", "w1", json={"sku": "DEMO-MUG", "quantity": 1, "grade": "A", "disposition": "restock"})
-        r.call("POST", f"/api/v2/returns/{rma['id']}/inspect", "w1", json={"sku": "DEMO-MUG", "quantity": 1, "grade": "C", "disposition": "quarantine"})
+        r.call("POST", f"/api/v2/returns/{rma['id']}/inspect", "w1", json={"sku": "DEMO-MUG", "quantity": 1, "grade": "A", "disposition": "restock",
+                                                                         "use_state": "sealed"})  # 快速质检: use state required (UWG)
+        r.call("POST", f"/api/v2/returns/{rma['id']}/inspect", "w1", json={"sku": "DEMO-MUG", "quantity": 1, "grade": "C", "disposition": "quarantine",
+                                                                         "use_state": "used"})
         r.call("POST", f"/api/v2/returns/{rma['id']}/complete", "w1")
         unk = r.call("POST", "/api/v2/returns/receive", "w1", json={"code": f"DEMOUNK{run}"})
         assert unk["matched"] is False
@@ -600,5 +602,8 @@ def run_demo(admin: User) -> dict:
 
 @router.post("/admin/demo-full")
 def demo_full(user: User = Depends(require_roles("admin"))):
-    """Load full demo data and run the functional self-test (all flows, through the real API)."""
+    """Load full demo data and run the functional self-test (all flows, through the real API).
+    0.10: it creates sellers, top-ups, price lists, API keys and stock in this warehouse, so only where own stock is on."""
+    with main.SessionLocal() as db:
+        main.require_own_stock(db, user.tenant_id)
     return run_demo(user)

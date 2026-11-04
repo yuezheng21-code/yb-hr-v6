@@ -62,7 +62,11 @@ class EmployeeContract(Base):
     employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
     contract_no: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
     parent_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employee_contracts.id"), nullable=True)
-    # befristet / unbefristet / minijob / werkstudent / aushilfe
+    # Arbeitgeber: the group company (GmbH) that is party to this contract. Every day under the contract belongs to it —
+    # payroll, payslip letterhead, LODAS Mandant, intra-group leasing (contract_coverage.employer_on). Another employer is
+    # a new employment relationship: a new contract, never an amendment. Employee.entity_id caches today's employer.
+    employer_entity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=True, index=True)
+    # befristet / unbefristet / minijob / werkstudent / aushilfe / kurzfristig / ausbildung
     contract_type: Mapped[str] = mapped_column(String(20), default="befristet")
     position: Mapped[Optional[str]] = mapped_column(String(100))
     warehouse_code: Mapped[Optional[str]] = mapped_column(String(10))
@@ -74,13 +78,39 @@ class EmployeeContract(Base):
     hourly_rate: Mapped[float] = mapped_column(Float, default=0.0)
     vacation_days: Mapped[int] = mapped_column(Integer, default=20)
     notice_period: Mapped[Optional[str]] = mapped_column(String(100))
-    # draft / active / amended (superseded by a revision) / ended
+    # draft / active / amended (superseded by a revision) / ended / cancelled (replaced before its start: never in force);
+    # which days each version covers: services/contract_coverage.py
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
     signed_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     change_summary: Mapped[Optional[str]] = mapped_column(Text)  # for amendments
     notes: Mapped[Optional[str]] = mapped_column(Text)
     created_by: Mapped[Optional[str]] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    # Berufsausbildung (contract_type "ausbildung", BBiG) — empty for every other contract type; checks in services/ausbildung.py
+    training_occupation: Mapped[Optional[str]] = mapped_column(String(120))   # Ausbildungsberuf
+    training_months: Mapped[Optional[int]] = mapped_column(Integer)           # 24 / 36 / 42 (Ausbildungsordnung)
+    entry_year: Mapped[Optional[int]] = mapped_column(Integer)                # year training began → MAV table (§ 17 Abs. 2 BBiG)
+    monthly_allowance: Mapped[Optional[float]] = mapped_column(Float)         # € gross / month of the current training year
+    allowance_by_year: Mapped[Optional[str]] = mapped_column(Text)            # JSON, e.g. [724, 854, 977]
+    school_days_per_week: Mapped[Optional[float]] = mapped_column(Float)      # Berufsschule
+    ihk_registered_at: Mapped[Optional[date]] = mapped_column(Date)           # Eintragung beantragt (§ 36 BBiG)
+    trainer_username: Mapped[Optional[str]] = mapped_column(String(50))       # Ausbilder/in (active account)
+    trainer_aevo: Mapped[Optional[bool]] = mapped_column(Boolean, default=False)  # Ausbildereignung (§ 30 BBiG, AEVO)
+    training_plan_file_id: Mapped[Optional[int]] = mapped_column(Integer)     # betrieblicher Ausbildungsplan (file_blobs.id)
+    report_checked_months: Mapped[Optional[str]] = mapped_column(Text)        # JSON ["2026-09", …]: Ausbildungsnachweis checked
+    interim_exam_registered_at: Mapped[Optional[date]] = mapped_column(Date)  # Zwischenprüfung / Teil 1 angemeldet
+    final_exam_registered_at: Mapped[Optional[date]] = mapped_column(Date)    # Abschlussprüfung angemeldet (§ 43 BBiG)
+    health_exam_initial_at: Mapped[Optional[date]] = mapped_column(Date)      # Erstuntersuchung (§ 32 JArbSchG)
+    health_exam_followup_at: Mapped[Optional[date]] = mapped_column(Date)     # erste Nachuntersuchung (§ 33 JArbSchG)
+    # months of the same Berufsausbildung already done (employer change) or credited (§§ 7, 8 BBiG): the training year,
+    # the step-ups and the minimum-allowance row count from the original start = start_date − credited_months
+    credited_months: Mapped[Optional[int]] = mapped_column(Integer)
+    # bound by a collective agreement: its allowance counts as adequate even below the statutory minimum (§ 17 Abs. 3 BBiG)
+    tarif_bound: Mapped[Optional[bool]] = mapped_column(Boolean, default=False)
+    tariff_name: Mapped[Optional[str]] = mapped_column(String(120))
+    # signed before it starts: the employee's pay model (allowance / back to hourly after the training) is switched by the
+    # scheduled HR job on start_date (personnel.apply_due_contract_pay), not on signing
+    pay_switch_pending: Mapped[Optional[bool]] = mapped_column(Boolean, default=False)
 
 
 class ShortTermYear(Base):
@@ -198,7 +228,9 @@ class SopDocument(Base):
     description: Mapped[Optional[str]] = mapped_column(Text)
     content: Mapped[Optional[str]] = mapped_column(Text)  # inline text (optional)
     file_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("file_blobs.id"), nullable=True)
-    version: Mapped[str] = mapped_column(String(20), default="1.0")
+    version: Mapped[str] = mapped_column(String(20), default="1.0")  # label of the current published revision
+    # short code frozen on jobs / work orders with the revision (e.g. SOP-RET-01); empty → "SOP-<id>"
+    code: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     required: Mapped[bool] = mapped_column(Boolean, default=False)  # 必学
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[Optional[str]] = mapped_column(String(100))
@@ -212,11 +244,18 @@ class SopAck(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     sop_id: Mapped[int] = mapped_column(Integer, ForeignKey("sop_documents.id"), nullable=False, index=True)
-    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    # None: a paper acknowledgement of a worker without a system account (method "paper", recorded by a team leader);
+    # PostgreSQL relaxes the old NOT NULL in database._migrate_schema
+    user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     employee_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True)
     display_name: Mapped[str] = mapped_column(String(100), nullable=False)
     version: Mapped[str] = mapped_column(String(20), nullable=False)
     acked_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    # the immutable revision acknowledged (models.qualification.SopRevision); None = a legacy row of an older version
+    revision_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("sop_revisions.id"), nullable=True, index=True)
+    method: Mapped[Optional[str]] = mapped_column(String(10), default="self")   # self (own account) / paper (signed sheet)
+    recorded_by: Mapped[Optional[str]] = mapped_column(String(100))            # who entered a paper acknowledgement
+    evidence_file_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("file_blobs.id"), nullable=True)  # the signed sheet
 
 
 class SopMedia(Base):

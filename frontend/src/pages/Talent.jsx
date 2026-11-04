@@ -5,6 +5,7 @@ import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 import { openFile } from './PersonnelFile.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 
@@ -24,6 +25,7 @@ const fmtE = v => v != null ? `€${Number(v).toFixed(2)}` : '-';
 
 export default function Talent({ token, user }) {
   const [talents, setTalents] = useState([]);
+  const [pool, setPool] = useState([]);  // 全部人才（不受筛选 / 搜索和 200 条默认上限影响），供流程块看数据许可
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const lt = useListTools(talents, { date: 'created_at', supplier: 'supplier_id' }, token);
@@ -66,9 +68,11 @@ export default function Talent({ token, user }) {
     Promise.all([
       api(`/api/v1/talent?${params}`, { token }),
       api('/api/v1/talent/stats', { token }).catch(() => null),
-    ]).then(([t, s]) => {
+      api('/api/v1/talent?limit=5000', { token }).catch(() => null),
+    ]).then(([t, s, p]) => {
       setTalents(t);
       setStats(s);
+      setPool(p || t);  // if the full list cannot be read, fall back to the loaded list rather than showing 0
     }).finally(() => setLoading(false));
   };
 
@@ -157,8 +161,34 @@ export default function Talent({ token, user }) {
 
   const funnelSteps = ['available', 'contacted', 'interviewing', 'matched', 'hired'];
 
+  // 流程块：状态人数来自 /talent/stats（不受筛选影响）；数据许可从全部人才（pool，不受筛选影响）看
+  const today = new Date().toISOString().slice(0, 10);
+  const bs = stats?.by_status || {};
+  const c = st => bs[st] || 0;
+  const active = pool.filter(t => !['hired', 'rejected'].includes(t.pool_status));
+  const consentOk = t => t.consent_status === 'granted' && !(t.consent_expires_on && t.consent_expires_on < today);
+  const noConsent = active.filter(t => !consentOk(t));
+  const consentLost = active.filter(t => ['withdrawn', 'expired'].includes(t.consent_status) || (t.consent_status === 'granted' && t.consent_expires_on && t.consent_expires_on < today));
+  const inPipe = c('available') + c('contacted') + c('interviewing');
+  const steps = [
+    { label: '入池', sub: stats?.total ? `共 ${stats.total} 人` : '池子还是空的', state: stats?.total ? 'done' : 'cur', onClick: canEdit ? () => setAddModal(true) : undefined,
+      help: '点「+ 添加人才」填姓名、电话、用工来源（自有 / 供应商）、招聘渠道、意向业务线和可到岗日期；官网投递的自动进池并带简历（选中后点「查看简历」）。' },
+    { label: '同意 / 资料齐', sub: noConsent.length ? `${noConsent.length} 人没有数据许可` : '资料齐', n: noConsent.length, state: consentLost.length ? 'bad' : noConsent.length ? 'cur' : 'done',
+      help: '选中人看「隐私记录」：必须是「已记录许可」（添加时在「数据使用记录」选，并填记录日期和复核日期）。没有许可、已撤回或已到期的不能匹配需求，撤回的要删除资料。电话、可到岗日期、意向班次、期望时薪填齐。' },
+    { label: '可用', sub: inPipe ? `可用 ${c('available')} · 已联系 ${c('contacted')} · 面试 ${c('interviewing')}` : '没有可用的人', n: inPipe, state: inPipe ? 'cur' : 'done',
+      onClick: () => setFilterStatus(c('available') ? 'available' : c('contacted') ? 'contacted' : 'interviewing'),
+      help: '选中人依次点「联系」→「→ 面试」→「录用 & 匹配」挑一条用工需求；每次联系在「来源与招聘跟进」点「记录」并填下次跟进日期。不合适点「拒绝」。' },
+    { label: '已派', sub: c('matched') + c('hired') ? `已匹配 ${c('matched')} · 已录用 ${c('hired')}` : '', state: c('matched') + c('hired') ? 'done' : 'todo', onClick: () => setFilterStatus(c('matched') ? 'matched' : 'hired'),
+      help: '匹配后到「用工需求」看填满进度；试工通过点「转为员工 · 建档」，系统建人事档案并改为「已录用」，接着在档案里签合同。' },
+  ];
+
   return (
     <div>
+      {(stats || !loading) && (
+        <ProcessGuide title="人才储备池的流程" page="人才储备池" path="/talent" token={token} steps={steps} jamAt={8}
+          facts={{ 入池总数: stats?.total || 0, 可用: c('available'), 已匹配需求: c('matched'), 已录用: c('hired'), 没有数据许可: noConsent.length }}
+          warnings={consentLost.map(t => `${t.name} 数据许可${t.consent_status === 'withdrawn' ? '已撤回' : '已到期'}，不能再匹配`).slice(0, 8)} />
+      )}
       {/* Stats + funnel */}
       {stats && (
         <div style={{ marginBottom: 16 }}>

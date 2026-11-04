@@ -58,3 +58,9 @@ from backend.models.work_job import LiveIssue, WorkJob, WorkJobMember, WorkSessi
 from backend.models.clock import ClockQrCode  # noqa: F401
 from backend.models.wms_link import WmsInstance, WmsUserLink  # noqa: F401
 from backend.models.ai_config import AiProviderConfig  # noqa: F401
+from backend.models.mail import InboundMail  # noqa: F401
+from backend.models.wms_kpi import WmsKpiDaily  # noqa: F401
+from backend.models.admin_workspace import AdminManagedAsset, AdminWorkflowRequest, AdminWorkspaceItem  # noqa: F401,E402  (asset register / workflow tables: group.statement reads the assets, create_all must know them)
+from backend.models.qualification import Skill, EmployeeSkill, SkillRequirement, SopRevision, SopBinding  # noqa: F401,E402  (P0-4 qualifications, P0-5 immutable SOP revisions)
+from backend.models.wms_link import WmsOrderMapping  # noqa: F401,E402  (P0-8 工单映射 sent to the client-warehouse WMS with the downlink)
+from backend.models.cost_model import CostParameterSet, OperationCostStandard  # noqa: F401,E402  (费用标准与毛利测算: cost parameters per entity + standard minutes per code, versioned)

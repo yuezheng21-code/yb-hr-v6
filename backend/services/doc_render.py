@@ -182,3 +182,87 @@ def to_docx(text: str, title: Optional[str] = None) -> bytes:
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
+
+
+# ── PDF ────────────────────────────────────────────────────────────────
+def _pdf_markup(content: str, cjk_font: str, cjk_re) -> str:
+    """Paragraph markup for reportlab: escape, CJK runs in the embedded font, **bold** → <b>, newline → <br/>."""
+    from xml.sax.saxutils import escape
+    parts = []
+    for part in cjk_re.split(escape(content or "")):
+        if not part:
+            continue
+        parts.append(f'<font name="{cjk_font}">{part}</font>' if cjk_re.fullmatch(part) else part)
+    out = "".join(parts).replace("\n", "<br/>")
+    return _BOLD.sub(r"<b>\1</b>", out)
+
+
+def to_pdf(text: str, title: Optional[str] = None, letterhead: Optional[dict] = None) -> bytes:
+    """A4 PDF (2.5 cm margins) with the same block grammar as to_docx: # h1 / ## h2 / paragraphs with **bold** / --- page break.
+
+    Latin text is set in Helvetica, CJK runs switch to the embedded CJK font registered by finance_pdf, so Chinese and
+    German umlauts both render in every viewer. ``letterhead`` ({name, address, register, …}) is printed at the top of
+    page 1; every page gets a "Seite N" footer. Empty text yields a valid (blank) PDF.
+    """
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import cm
+    from reportlab.lib import fonts as rl_fonts
+    from reportlab.platypus import HRFlowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer
+    from backend.services.finance_pdf import CJK_FONT, GREY, LINE, _CJK
+
+    # <b> inside a CJK run must resolve to a face: map bold / italic of the CJK font onto itself (once, idempotent)
+    try:
+        rl_fonts.tt2ps(CJK_FONT, 1, 0)
+    except ValueError:
+        for b in (0, 1):
+            for i in (0, 1):
+                rl_fonts.addMapping(CJK_FONT, b, i, CJK_FONT)
+
+    base = ParagraphStyle("tpl_base", fontName="Helvetica", fontSize=10.5, leading=15, spaceAfter=6)
+    sty = {
+        "p": base,
+        "h1": ParagraphStyle("tpl_h1", parent=base, fontName="Helvetica-Bold", fontSize=15, leading=19, spaceBefore=4, spaceAfter=8),
+        "h2": ParagraphStyle("tpl_h2", parent=base, fontName="Helvetica-Bold", fontSize=12, leading=16, spaceBefore=8, spaceAfter=4),
+        "lh": ParagraphStyle("tpl_lh", parent=base, fontSize=8, leading=10, textColor=GREY, spaceAfter=0),
+        "lh_name": ParagraphStyle("tpl_lh_name", parent=base, fontName="Helvetica-Bold", fontSize=9, leading=11, spaceAfter=1),
+    }
+    mk = lambda s: _pdf_markup(s, CJK_FONT, _CJK)  # noqa: E731
+
+    story: list = []
+    if letterhead:
+        name = letterhead.get("name") or letterhead.get("company_name") or ""
+        address = (letterhead.get("address") or letterhead.get("company_address") or "").replace("\n", " · ")
+        register = letterhead.get("register") or letterhead.get("company_register") or ""
+        extra = " · ".join(str(x) for x in (letterhead.get("phone"), letterhead.get("email"), letterhead.get("vat_id")) if x)
+        lines = [(name, "lh_name"), (address, "lh"), (register, "lh"), (extra, "lh")]
+        if any(v for v, _ in lines):
+            story += [Paragraph(mk(v), sty[s]) for v, s in lines if v]
+            story += [Spacer(1, 0.2 * cm), HRFlowable(width="100%", thickness=0.6, color=LINE, spaceAfter=0.6 * cm)]
+    for kind, content in _blocks(text or ""):
+        if kind == "pagebreak":
+            story.append(PageBreak())
+        else:
+            story.append(Paragraph(mk(content), sty.get(kind, base)))
+    if not story:
+        story.append(Spacer(1, 1))
+
+    foot_title = (title or "")[:90]
+
+    def _footer(canvas, doc):
+        canvas.saveState()
+        canvas.setStrokeColor(LINE)
+        canvas.line(2.5 * cm, 1.9 * cm, A4[0] - 2.5 * cm, 1.9 * cm)
+        canvas.setFillColor(GREY)
+        canvas.setFont("Helvetica", 7.5)
+        canvas.drawRightString(A4[0] - 2.5 * cm, 1.3 * cm, f"Seite {doc.page}")
+        if foot_title:
+            canvas.setFont(CJK_FONT if _CJK.search(foot_title) else "Helvetica", 7.5)
+            canvas.drawString(2.5 * cm, 1.3 * cm, foot_title)
+        canvas.restoreState()
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=2.5 * cm, rightMargin=2.5 * cm, topMargin=2.5 * cm, bottomMargin=2.5 * cm,
+                            title=title or "", author=(letterhead or {}).get("name") or (letterhead or {}).get("company_name") or "")
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    return buf.getvalue()

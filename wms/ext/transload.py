@@ -201,7 +201,7 @@ def create_container(body: ContainerIn, user: User = Depends(require_roles("admi
     if not code:
         bad(422, "client_code is required")
     client = get_client(db, user.tenant_id, code)
-    if client.status != "active":
+    if client.status != "active" and main.own_stock_enabled(db, user.tenant_id):  # 0.10: seller freeze is own-stock only
         bad(409, f"Client {code} is frozen")
     number = norm(body.container_no)
     if "|" in number:
@@ -1094,6 +1094,8 @@ def transload_monitors(db: Session, tenant_id: str, now: datetime, flag) -> None
     if stuck:
         flag("pallet_return_pending", f"{len(stuck)} pallet(s) taken off trucks are not confirmed back: "
              + ", ".join(f"{h.dest}-{h.seq_no}" for h in stuck[:20]), f"tl-return:{now.date()}")
+    if not main.own_stock_enabled(db, tenant_id):  # 0.10: free storage days are seller billing, own stock only
+        return
     from ext.models import Client
     soon: dict[str, int] = {}
     for hu in db.scalars(select(HandlingUnit).where(HandlingUnit.tenant_id == tenant_id, HandlingUnit.container_type == "transload",

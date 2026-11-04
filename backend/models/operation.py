@@ -8,7 +8,7 @@
 from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
-from sqlalchemy import String, Integer, Float, Boolean, Text, Date, ForeignKey, UniqueConstraint
+from sqlalchemy import String, Integer, Float, Boolean, Text, Date, ForeignKey, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.database import Base
 
@@ -45,10 +45,20 @@ class OperationLog(Base):
     op_no: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
 
     employee_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True, index=True)
-    emp_no: Mapped[Optional[str]] = mapped_column(String(20))
+    # 0.12 (docs/工号与人员管理底层逻辑.md 2.3): emp_no holds only the normalised number (services/emp_no.normalize_emp_no;
+    # the matched person's number once matched), emp_no_raw the number exactly as received (whitespace around it trimmed),
+    # operator_ref only the operator. Rows booked before 0.12 got their old emp_no copied into emp_no_raw first, then
+    # emp_no normalised (database._migrate_operation_emp_no): duplicate checks of re-pushed old events compare emp_no_raw.
+    # F-I3: indexed (ix_operation_logs_emp_no; existing databases get it from database._index_operation_logs_emp_no) —
+    # the duplicate check of an API push and the spelling lookup read rows by number.
+    emp_no: Mapped[Optional[str]] = mapped_column(String(80), index=True)
+    emp_no_raw: Mapped[Optional[str]] = mapped_column(String(80))
     emp_name: Mapped[Optional[str]] = mapped_column(String(100))
     supplier_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)
-    operator_ref: Mapped[Optional[str]] = mapped_column(String(100))  # WMS 原始操作员账号
+    operator_ref: Mapped[Optional[str]] = mapped_column(String(100))  # WMS 原始操作员账号（只放 operator）
+    # 0.14 receipt → RECV: an employee piece row for pay only. It never becomes an invoice-draft line (receiving is billed
+    # through the INB_* billing units of 3.2) and gets no verification cases (ops_ingest.ensure_operation_verification_cases)
+    pay_only: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default=false())
     work_package_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("work_packages.id"), nullable=True, index=True
     )
@@ -103,7 +113,12 @@ class QualityEvent(Base):
     event_type: Mapped[str] = mapped_column(String(20), nullable=False)
     severity: Mapped[str] = mapped_column(String(10), default="minor")  # minor/major/critical/positive
     qty: Mapped[float] = mapped_column(Float, default=1.0)
-    deduction: Mapped[float] = mapped_column(Float, default=0.0)  # 扣款 €
+    # 客户扣款（公司承担）€: a penalty / chargeback the CUSTOMER levied on the COMPANY for this event (SLA penalty,
+    # damage claim). A company cost that goes into pricing and the SLA report — NEVER deducted from the employee's pay
+    # (§ 394 BGB, § 850c ZPO, §§ 307 / 309 BGB, BAG GS 1/89; docs/逆向处理与售后维修专项方案.md 5.5). The employee side of
+    # the event is only the quality record (training, closer sampling). No payroll path reads this column
+    # (backend/tests/test_quality_chargeback.py guards it). Column name kept for existing data.
+    deduction: Mapped[float] = mapped_column(Float, default=0.0)
     ref_no: Mapped[Optional[str]] = mapped_column(String(60))
     description: Mapped[Optional[str]] = mapped_column(Text)
     created_by: Mapped[Optional[str]] = mapped_column(String(100))
@@ -119,6 +134,9 @@ class OperatorAlias(Base):
     system: Mapped[str] = mapped_column(String(20), nullable=False)  # mabang/lingxing/eccang/generic/*
     alias: Mapped[str] = mapped_column(String(100), nullable=False)
     employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id"), nullable=False, index=True)
+    # last work day the alias stands for this person (None = open): set to the last day of the employment when it ends
+    # (services/terminations.end_employment, 实施总计划 0.5)
+    valid_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
 
 

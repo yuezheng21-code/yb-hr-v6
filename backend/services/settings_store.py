@@ -33,10 +33,25 @@ DEFAULTS: dict[str, Any] = {
     "intercompany_tax_treatment": "domestic_standard",
     # 智能助手（每个流程页的「问助手」）：关掉后只给规则回答，不调用 AI；密钥在 系统设置 › 智能体模型（AI） 里加密保存（或运行环境变量）
     "assistant_enabled": True,
+    # SLA 月报：每月 2 日提醒运营「上月 SLA 月报已可生成」（只提醒，从不自动发给甲方）
+    "sla_report_auto": True,
     # 集团结构：sisters = 三家独立 GmbH、同一批股东、没有集团主体（现状）；holding = 已设控股公司持有三家股权
     "group_structure": "sisters",
     # 品牌名（例如「神益集团」）：只用于内部显示和信头上的 "Ein Unternehmen der … Gruppe"，不是法律名称
     "group_brand": "",
+    # 下发给客户仓 WMS 的人员名单和单点登录带的显示名：short = 名 + 姓的首字母（如「Ahmed K.」）；emp_no = 只带工号
+    # （docs/HR与WMS仓库打通方案.md 1.4 第 5 条；services/wms_downlink.roster_name_policy 每次从数据库读）
+    "wms_roster_name_policy": "short",
+    # 给客户仓 WMS 下发人员名单（docs/HR与WMS仓库打通方案.md 4.1 / 6.6 / 6.7）：默认关。关着时下发快照里没有 roster，WMS 按阶段 1
+    # 的做法（单点登录时建号）。只能用 PUT /api/v1/wms/roster-sync 打开，而且要确认处理活动记录已更新、员工已告知（GUARDED_KEYS）
+    "wms_roster_enabled": False,
+    # 法定最低培训津贴（Mindestausbildungsvergütung，§ 17 Abs. 2 BBiG）：按「入学年份」→ 第 1 / 2 / 3 / 4 培训年 € / 月（税前）。
+    # 第 2–4 年 = 第 1 年 +18 % / +35 % / +40 %。BIBB 每年秋天公布下一年的数字：管理员在「学徒 / Ausbildung」页补上新的一年。
+    "mav_table": {"2024": [649, 766, 876, 909], "2025": [682, 805, 921, 955], "2026": [724, 854, 977, 1014],
+                  "2027": [764, 902, 1031, 1070]},
+    # 全日制培训的每周小时数（含职业学校）：合同周时数低于它 = Teilzeitausbildung（§ 7a BBiG），
+    # 法定最低津贴按比例折算（§ 17 Abs. 5 BBiG）。可填 38.5 等小数。
+    "ausbildung_fulltime_hours": 40.0,
     "session_timeout_minutes": cfg.ACCESS_TOKEN_EXPIRE_MINUTES,
     "company_name": "渊博579 GmbH",
     "company_address": "",
@@ -110,12 +125,19 @@ _RANGES: dict[str, tuple[float, float]] = {
     "clock_location_retention_days": (0, 3650),
     "vat_rate": (0, 0.5), "invoice_payment_days": (0, 365), "datev_fiscal_year_start": (1, 12),
     "datev_account_length": (4, 8),
+    "ausbildung_fulltime_hours": (20, 48),
     "datev_debitor_start": (1, 99999999), "datev_kreditor_start": (1, 99999999),
 }
 
 PRICE_MATRIX_KEY = "price_matrix"  # quotation price matrix override (JSON), see quotation_builder
 
 _REQUIRED_TEXT = {"company_name", "company_timezone", "holiday_state"}
+# Keys the generic 系统设置 save (PUT /api/v1/admin/system-config) must not change: each has its own audited endpoint
+# with preconditions; that endpoint saves with allow_guarded=True.
+GUARDED_KEYS: dict[str, str] = {
+    "wms_roster_enabled": "wms_roster_enabled 不能在这里改：请在「客户仓 WMS：人员名单」里打开或关闭"
+                          "（打开前要确认处理活动记录已更新、员工已告知）",
+}
 _BUNDESLAENDER = {"BW", "BY", "BE", "BB", "HB", "HH", "HE", "MV", "NI", "NW", "RP", "SL", "SN", "ST", "SH", "TH"}
 
 _lock = threading.Lock()
@@ -208,12 +230,15 @@ def meta() -> dict[str, Any]:
         return dict(_meta)
 
 
-def validate(updates: dict[str, Any]) -> dict[str, Any]:
-    """Return cleaned updates; raise ValueError with a readable message."""
+def validate(updates: dict[str, Any], allow_guarded: bool = False) -> dict[str, Any]:
+    """Return cleaned updates; raise ValueError with a readable message. A GUARDED_KEYS key is refused unless the
+    caller is that key's own endpoint (allow_guarded)."""
     clean: dict[str, Any] = {}
     for k, v in updates.items():
         if k not in DEFAULTS:
             continue
+        if k in GUARDED_KEYS and not allow_guarded:
+            raise ValueError(GUARDED_KEYS[k])
         default = DEFAULTS[k]
         if k == "datev_finance_mappings":
             from backend.services.finance_exports import validate_datev_finance_mappings
@@ -222,6 +247,10 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
         if k == "datev_cash_accounts":
             from backend.services.cash import validate_cash_accounts
             clean[k] = validate_cash_accounts(v)
+            continue
+        if k == "mav_table":
+            from backend.services.ausbildung import validate_mav_table
+            clean[k] = validate_mav_table(v)
             continue
         if isinstance(default, bool):
             if not isinstance(v, bool):
@@ -237,6 +266,8 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("auto_break_policy 须为 statutory 或 recorded")
             if k == "group_structure" and v.strip() not in {"sisters", "holding"}:
                 raise ValueError("group_structure 须为 sisters（姐妹公司，无集团主体）或 holding（控股）")
+            if k == "wms_roster_name_policy" and v.strip() not in {"short", "emp_no"}:
+                raise ValueError("wms_roster_name_policy 须为 short（名 + 姓的首字母）或 emp_no（只带工号）")
             if k == "holiday_state" and v.strip().upper() not in _BUNDESLAENDER:
                 raise ValueError("holiday_state 须为联邦州代码，如 NW、BY、HE")
             clean[k] = v.strip().upper() if k in {"holiday_state", "minimum_wage_scopes"} else v.strip()
@@ -252,10 +283,11 @@ def validate(updates: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
-def save(db: Session, updates: dict[str, Any], username: str) -> dict[str, Any]:
-    """Validate, persist and refresh cache. Returns {key: (old, new)} for changed keys. Caller commits."""
+def save(db: Session, updates: dict[str, Any], username: str, allow_guarded: bool = False) -> dict[str, Any]:
+    """Validate, persist and refresh cache. Returns {key: (old, new)} for changed keys. Caller commits.
+    allow_guarded: only for the own endpoint of a GUARDED_KEYS key."""
     from backend.models.system_setting import SystemSetting
-    clean = validate(updates)
+    clean = validate(updates, allow_guarded)
     current = get_all()
     changed = {k: (current.get(k), v) for k, v in clean.items() if current.get(k) != v}
     now = datetime.utcnow()

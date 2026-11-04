@@ -5,12 +5,14 @@ import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 import { StatusBadge, fmtE } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 
 const GRADES = ['P1','P2','P3','P4','P5','P6','P7','P8','P9'];
 
 const STATUS_ORDER = ['submitted','verified','onboarded','day14_confirmed','month1','month3','month6','month12','completed','cancelled'];
+const daysSince = d => (d ? Math.floor((Date.now() - new Date(d).getTime()) / 86400000) : 0);
 
 const TIER_COLORS = {
   submitted: '#6a7498', verified: '#4f6ef7', onboarded: '#f5a623',
@@ -44,7 +46,8 @@ export default function Referrals({ token, user }) {
   const [onboardDate, setOnboardDate] = useState(new Date().toISOString().slice(0,10));
   const [milestoneTarget, setMilestoneTarget] = useState('month1');
   const showToast = useToast();
-  const lt = useListTools(referrals, { date: 'submitted_at' }, token);
+  const rows = statusFilter ? referrals.filter(r => r.status === statusFilter) : referrals;
+  const lt = useListTools(rows, { date: 'submitted_at' }, token);
   const COLS = [
     { label: '推荐编号', value: 'referral_no' }, { label: '推荐人', value: 'referrer_name' }, { label: '推荐人职级', value: 'referrer_grade' },
     { label: '被推荐人', value: 'referee_name' }, { label: '电话', value: 'referee_phone' }, { label: '目标职级', value: 'referee_target_grade' },
@@ -69,16 +72,16 @@ export default function Referrals({ token, user }) {
 
   const load = () => {
     setLoading(true);
-    const params = statusFilter ? `?status=${statusFilter}` : '';
     Promise.all([
-      api(`/api/v1/referrals${params}`, { token }),
+      // Full set (the server defaults to the 200 newest): the status filter, the 流程块 counts and the 待发 / 已发 sums are all computed client-side from this list.
+      api('/api/v1/referrals?limit=5000', { token }),
       api('/api/v1/referrals/my-stats', { token }),
-    ]).then(([rows, s]) => { setReferrals(rows); setStats(s); })
+    ]).then(([list, s]) => { setReferrals(list); setStats(s); })
       .catch(e => showToast(e.message, 'err'))
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { load(); }, [statusFilter]); // eslint-disable-line
+  useEffect(() => { load(); }, []); // eslint-disable-line
 
   const submitReferral = async () => {
     if (!form.referee_name.trim()) { showToast('请填写被推荐人姓名', 'err'); return; }
@@ -128,8 +131,38 @@ export default function Referrals({ token, user }) {
   const MILESTONES = ['month1','month3','month6','month12'];
   const MILESTONE_LABELS = { month1:'满1个月', month3:'满3个月', month6:'满6个月', month12:'满12个月' };
 
+  // 流程块：从加载的推荐列表（人事看全部，员工看自己的）按状态数；提交超过 7 天没审核的是断点
+  const cnt = st => referrals.filter(r => r.status === st).length;
+  const staleSubmitted = referrals.filter(r => r.status === 'submitted' && daysSince(r.submitted_at) > 7);
+  const inMilestones = ['day14_confirmed', 'month1', 'month3', 'month6'].reduce((sum, k) => sum + cnt(k), 0);
+  const pending = referrals.reduce((sum, r) => sum + (r.reward_total_pending || 0), 0);
+  const paid = referrals.reduce((sum, r) => sum + (r.reward_total_paid || 0), 0);
+  const flagged = referrals.filter(r => r.fraud_flag && !['completed', 'cancelled'].includes(r.status));
+  const firstOf = keys => keys.find(k => cnt(k) > 0) || keys[0];
+  const steps = [
+    { label: '推荐', sub: cnt('submitted') ? `${cnt('submitted')} 条待审核` : referrals.length ? '' : '还没有推荐', n: cnt('submitted'),
+      state: staleSubmitted.length ? 'bad' : cnt('submitted') || !referrals.length ? 'cur' : 'done', onClick: isHR ? () => setStatusFilter('submitted') : () => setAddModal(true),
+      help: '员工点「+ 提交推荐」填被推荐人姓名、电话、目标职级（紧缺岗位 / 淡季 / 跨区勾上）；人事在列表点「审核」——推荐人要在职且过了试用期，被推荐人不能已经在池子里。7 天内审完。' },
+    { label: '入职', sub: cnt('verified') + cnt('onboarded') ? `待确认入职 ${cnt('verified')} · 待 14 天确认 ${cnt('onboarded')}` : '', n: cnt('verified') + cnt('onboarded'),
+      state: cnt('verified') + cnt('onboarded') ? 'cur' : 'done', onClick: () => setStatusFilter(firstOf(['verified', 'onboarded'])),
+      help: '被推荐人入职当天点「确认入职」填入职日期；干满 14 天点「14天确认」，入职奖解锁进「待发」。14 天内走人的不发。' },
+    { label: '满试用期', sub: inMilestones ? `${inMilestones} 条在等下一个里程碑` : '', n: inMilestones, state: inMilestones ? 'cur' : 'done',
+      onClick: () => setStatusFilter(firstOf(['day14_confirmed', 'month1', 'month3', 'month6'])),
+      help: '每到满 1 / 3 / 6 / 12 个月点「确认里程碑」→「确认发放」；点上方「待确认里程碑」看哪些已经到期，系统每天也会在消息里提醒人事。' },
+    { label: '发放', sub: `待发 €${fmtE(pending)} · 已发 €${fmtE(paid)}`, state: cnt('completed') || paid > 0 ? 'done' : 'todo', onClick: () => setStatusFilter('completed'),
+      help: '每月点「本月发放汇总」交给财务，随工资一起发；12 个月都发完状态自动变「已完成」。发之前点「防作弊检查」看同 IP / 自荐 / 短期离职。' },
+  ];
+
   return (
     <div>
+      {(stats || !loading) && (
+        <ProcessGuide title="推荐奖励的流程" page="推荐奖励" path="/referrals" token={token} steps={steps} jamAt={5}
+          facts={{ 待审核: cnt('submitted'), 待确认入职: cnt('verified'), 里程碑进行中: inMilestones, 已完成: cnt('completed'), 待发奖励: `€${fmtE(pending)}` }}
+          warnings={[
+            ...staleSubmitted.map(r => `${r.referral_no} 推荐 ${r.referee_name} 提交 ${daysSince(r.submitted_at)} 天未审核`),
+            ...flagged.map(r => `${r.referral_no} 被标记可疑，先看「防作弊检查」`),
+          ].slice(0, 8)} />
+      )}
       {/* Stats bar */}
       {stats && (
         <div className="sr" style={{ marginBottom: 12 }}>
@@ -169,7 +202,7 @@ export default function Referrals({ token, user }) {
 
       <ListToolbar lt={lt} title="推荐奖励" columns={COLS} token={token} dateLabel="提交日期" />
       {loading ? <Loading /> : (
-        referrals.length === 0
+        rows.length === 0
           ? <div style={{ textAlign:'center', padding:40, color:'var(--tx3)' }}>暂无推荐记录</div>
           : (
             <div className="tw"><div className="ts"><table>

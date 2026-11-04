@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { IdCard, Printer, QrCode, UserPlus, X } from 'lucide-react';
 import { api, apiClient } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
@@ -14,8 +15,12 @@ const EMPTY = { operation_type_id: '', title: '', reference_no: '', client: '', 
 /** 现场派工: the site manager creates jobs, assigns workers and watches each crew; also prints the clock-in QR. */
 export default function SiteDispatch({ token }) {
   const toast = useToast();
+  const location = useLocation();
+  const navigate = useNavigate();
+  // deep link from SLA 月报 (?warehouse=…, state.fixJob): a job without a package that blocks the shortfall opens in 更正
+  const linkJob = location.state?.fixJob || null;
   const [warehouses, setWarehouses] = useState([]);
-  const [wh, setWh] = useState('');
+  const [wh, setWh] = useState(linkJob?.warehouse_code || new URLSearchParams(location.search).get('warehouse') || '');
   const [types, setTypes] = useState([]);
   const [packages, setPackages] = useState([]);
   const [people, setPeople] = useState([]);
@@ -25,9 +30,10 @@ export default function SiteDispatch({ token }) {
   const [showQr, setShowQr] = useState(false);
   const [picked, setPicked] = useState([]);
   const [rollAt, setRollAt] = useState('');
-  const [fixJob, setFixJob] = useState(null);
+  const [fixJob, setFixJob] = useState(linkJob);
   const [showDone, setShowDone] = useState(false);
   const [showBadges, setShowBadges] = useState(false);
+  useEffect(() => { if (linkJob) navigate(location.pathname + location.search, { replace: true, state: null }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     api('/api/v1/warehouses?status=active', { token }).then(list => { setWarehouses(list); if (list[0]) setWh(w => w || list[0].code); }).catch(e => toast(e.message, 'err'));
@@ -83,7 +89,8 @@ export default function SiteDispatch({ token }) {
     if (!ids.length) { toast('先给任务加人', 'err'); return; }
     const body = { action, employee_ids: ids };
     if (action === 'pause') {
-      const reasons = { wait_goods: '等货', wait_truck: '等车 / 等柜', equipment: '设备故障', break: '休息', other_job: '调去别的任务', waiting_instruction: '等指令', other: '其他' };
+      // 0.14: the job's own list (job.pause_reasons): AÜG 「等指令」, Werk / Dienst and jobs without a package 「等甲方放行 / 工单」
+      const reasons = Object.fromEntries(job.pause_reasons || [['wait_goods', '等货'], ['wait_truck', '等车 / 等柜'], ['equipment', '设备故障'], ['break', '休息'], ['other_job', '调去别的任务'], ['waiting_release', '等甲方放行 / 工单'], ['other', '其他']]);
       const pick = window.prompt(`暂停原因（输入编号）：\n${Object.values(reasons).map((r, i) => `${i + 1}. ${r}`).join('\n')}`, '1');
       const key = Object.keys(reasons)[Number(pick) - 1];
       if (!key) return;
@@ -207,7 +214,10 @@ export default function SiteDispatch({ token }) {
         {jobs.map(j => (
           <div key={j.id} id={`sd-job-${j.id}`} className={`mz-card sd-job risk-${j.risk}`}>
             <div className="ab" style={{ justifyContent: 'space-between', gap: 8 }}>
-              <div><b>{j.title}</b><div className="tm">{[j.package_no, j.op_label, j.reference_no, j.client, j.job_no].filter(Boolean).join(' · ')}</div></div>
+              <div><b>{j.title}</b><div className="tm">{[j.package_no, j.op_label, j.reference_no, j.client, j.job_no].filter(Boolean).join(' · ')}</div>
+                {j.sop_revision && <div className="tm" title={`内容哈希 ${j.sop_revision.sha256 || '—'}`}>
+                  SOP：{j.sop_revision.code || 'SOP'} 第 {j.sop_revision.no ?? '?'} 版（派工时冻结{j.sop_revision.matched === false ? '；HR 里对不上，只记了 WMS 的引用' : ''}）</div>}
+                {j.ingest_note && <div className="tm" style={{ color: 'var(--og)' }}>⚠ {j.ingest_note}</div>}</div>
               <span className={`mj-tag ${RISK[j.risk]?.[1] || ''}`}>{RISK[j.risk]?.[0] || j.status}</span>
             </div>
             <JobBars job={j} />

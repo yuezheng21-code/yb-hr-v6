@@ -75,7 +75,7 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(g["flows_mine"]["count"], 1)
         item = g["flows_mine"]["items"][0]
         self.assertIn("Q4 仓储服务价格调整", item["title"])
-        self.assertEqual((item["sev"], item["href"], item["kind"]), ("bad", "/admin-flows", "flow"))   # high priority → red
+        self.assertEqual((item["sev"], item["href"], item["kind"]), ("bad", f"/admin-flows?open={self.flow['id']}", "flow"))   # high priority → red; the link opens that request
         self.assertIn("财务确认", item["sub"])
         self.assertEqual(g["flows_requested"]["count"], 0)
         self.assertEqual(g["tickets_mine"]["count"], 1)
@@ -87,6 +87,8 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(g["compliance"]["items"][0]["sev"], "bad")
         self.assertEqual(g["mail"]["count"], 2)
         self.assertEqual({i["kind"] for i in g["mail"]["items"]}, {"mail", "letter"})
+        for it in g["mail"]["items"]:   # the link opens that failed mail / that letter, not just the list
+            self.assertEqual(it["href"], f"/mail?tab={'outbox' if it['kind'] == 'mail' else 'letters'}&open={it['id']}")
         self.assertEqual(g["messages"]["count"], MS.unread_count(self.fin, self.db)["unread"])
         self.assertGreaterEqual(g["messages"]["count"], 1)
         self.assertEqual(r["total"], sum(x["count"] for x in r["groups"]))

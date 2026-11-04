@@ -107,7 +107,12 @@ class SettlementGroupingTests(DbTestCase):
 
     def test_employee_regeneration_keeps_settlement_type_rows_apart(self):
         self._ts(self.own, "hourly", 300)
-        self._ts(self.own, "piece", 50)
+        piece = self._ts(self.own, "piece", 50)
+        # 0.1 (实施总计划): pay no longer reads the client's confirmation (the confirmed cases above no longer matter for
+        # pay); a piece row needs OUR quantity confirmation instead — here the site manager's.
+        from backend.services import pay_gate
+        pay_gate.confirm_quantities(self.db, [piece], method="site", by="Site Manager")
+        self.db.commit()
         for _ in range(2):
             settlements.generate_employee_settlements(period=PERIOD, overwrite=False, user=self.admin, db=self.db)
         rows = {r.settlement_type: r.gross_pay for r in self.db.scalars(select(EmployeeSettlement)).all()}

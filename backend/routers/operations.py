@@ -16,6 +16,7 @@ from datetime import date, datetime
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Header, Body
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy import select, func, or_
 from sqlalchemy.orm import Session
 from backend.database import get_db
@@ -35,6 +36,7 @@ from backend.services.ops_ingest import (
     next_op_no, normalize_record, parse_mapping, ensure_operation_verification_cases, normalize_operator_mapping,
     read_tabular_file,
 )
+from backend.services.emp_no import normalize_emp_no, normalize_name
 from backend.services.performance import compute_performance, GROUP_BY_OPTIONS, QUALITY_POINTS
 from backend.services.settlement_calc import compute_hours
 from backend.services.idempotency import existing_response, record_response
@@ -157,8 +159,8 @@ def _new_log(db: Session, emp: Employee, t: OperationType, *, work_date: date, q
              warehouse_code=None, client=None, ref_no=None, notes=None) -> OperationLog:
     if not hours and start_time and end_time:
         hours = compute_hours(start_time, end_time)
-    log = OperationLog(
-        op_no=next_op_no(db), employee_id=emp.id, emp_no=emp.emp_no, emp_name=emp.name,
+    log = OperationLog(   # B2-I6: emp_no holds only the normalised number (0.12), also before HR fixes the spelling
+        op_no=next_op_no(db), employee_id=emp.id, emp_no=normalize_emp_no(emp.emp_no), emp_name=emp.name,
         supplier_id=emp.supplier_id, op_type_id=t.id, op_code=t.code, op_label=t.name,
         work_date=work_date, warehouse_code=warehouse_code or t.warehouse_code or emp.primary_warehouse,
         client=client or t.client, ref_no=ref_no, qty=qty, error_qty=error_qty, hours=hours or 0.0,
@@ -363,7 +365,7 @@ def performance_dashboard(
         for row in rows:
             row.pop("client_amount", None)
             row.pop("piece_amount", None)
-            row.pop("deductions", None)
+            row.pop("customer_chargebacks", None)
     total_piece_amount = round(sum(float(row.get("piece_amount") or 0) for row in rows), 2) if money_access else None
     rows.sort(key=lambda row: float(row.get("score") or -1), reverse=True)
     for rank, row in enumerate(rows, 1):
@@ -492,7 +494,8 @@ def update_log(log_id: int, body: OperationLogUpdate, user: User = Depends(get_c
     target_warehouse = _check_wh(user, data.get("warehouse_code", log.warehouse_code), db)
     if "employee_id" in data:
         emp = require_employee_access(db, data.pop("employee_id"), user)
-        log.employee_id, log.emp_no, log.emp_name, log.supplier_id = emp.id, emp.emp_no, emp.name, emp.supplier_id
+        log.employee_id, log.emp_no, log.emp_name, log.supplier_id = (emp.id, normalize_emp_no(emp.emp_no), emp.name,
+                                                                      emp.supplier_id)   # B2-I6: normalised
     if "op_type_id" in data:
         t = db.get(OperationType, data.pop("op_type_id"))
         if t is None:
@@ -531,23 +534,41 @@ def _source_operator_mapping(source: IngestSource) -> dict[str, str]:
         raise HTTPException(422, "接入源的操作员映射无效，请修正后再推送") from exc
 
 
-def _validate_operator_mapping(db: Session, warehouse_code: str, mapping) -> dict[str, str]:
+def _employee_name_keys(db: Session) -> set[str]:
+    """Every employee's normalised name (services/emp_no.normalize_name)."""
+    return {normalize_name(n) for n in db.scalars(select(Employee.name)).all() if n}
+
+
+def _refuse_name_alias(db: Session, aliases) -> None:
+    """0.12 (B 2.8): an alias is an external account ID (WMS account, the client system's login), never a name — a name
+    alias would silently hand a later namesake's records to the first person (H03). 422 when one equals any employee's
+    normalised name."""
+    names = _employee_name_keys(db)
+    named = sorted({str(a) for a in aliases if normalize_name(a) in names})
+    if named:
+        raise HTTPException(422, "别名不能是员工姓名（" + "、".join(named[:10]) + "）：只能填外部账号 ID（WMS 账号、甲方系统登录名）。"
+                                 "只有姓名的记录请在「待确认的人」里按候选人逐条确认")
+
+
+def _validate_operator_mapping(db: Session, warehouse_code: str, mapping, previous: Optional[dict] = None) -> dict[str, str]:
     try:
         normalized = normalize_operator_mapping(mapping)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if not normalized:
         return {}
-    allowed_emp_nos = set(db.scalars(select(Employee.emp_no).where(
+    # 0.12: the employee numbers compared normalised on both sides; a new account key must not be a person's name
+    allowed_emp_nos = {normalize_emp_no(n) for n in db.scalars(select(Employee.emp_no).where(
         Employee.emp_no.is_not(None),
         or_(
             Employee.primary_warehouse == warehouse_code,
             Employee.secondary_warehouses.like(f'%"{warehouse_code}"%'),
         ),
-    )).all())
+    )).all()}
     invalid = sorted(set(normalized.values()) - allowed_emp_nos)
     if invalid:
         raise HTTPException(422, "操作员映射员工必须属于接入源绑定仓库：" + ", ".join(invalid[:20]))
+    _refuse_name_alias(db, set(normalized) - set(previous or {}))
     return normalized
 
 
@@ -572,6 +593,74 @@ def authenticate_source(db: Session, x_api_key: Optional[str], scope: Optional[s
         if not warehouse_code or not db.scalar(select(Warehouse.code).where(Warehouse.code == warehouse_code)):
             raise HTTPException(403, "接入源必须绑定一个有效仓库")
     return src
+
+
+CLOSED_PLACEMENT_STATES = ("completed", "cancelled")
+
+
+def _berlin_day(moment: Optional[datetime]) -> Optional[date]:
+    """A stored UTC timestamp (naive) as the operational day in Europe/Berlin (services/access.business_date)."""
+    if moment is None:
+        return None
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(ZoneInfo("Europe/Berlin")).date()
+
+
+def _closing_days(db: Session, rows: list) -> dict[int, date]:
+    """The day each completed / cancelled placement without an end date was closed: the staffing audit entry that set
+    the closed status (start of the last run of closed entries — a later edit of a closed placement does not move it),
+    else, with no such entry (rows written before the audit or outside staffing), the day it was created. Europe/Berlin.
+    WorkAssignment has no updated_at; staffing now always writes the end date when it closes a placement, so this only
+    caps older rows."""
+    if not rows:
+        return {}
+    from backend.models.audit_log import AuditLog
+    ids = {str(row.id): row for row in rows}
+    closed_since: dict[str, Optional[datetime]] = {}
+    for target_id, detail, created_at in db.execute(select(AuditLog.target_id, AuditLog.detail, AuditLog.created_at).where(
+            AuditLog.target_table == "work_assignments", AuditLog.target_id.in_(list(ids)),
+            AuditLog.action.in_(("staffing.assignment.create", "staffing.assignment.update")))
+            .order_by(AuditLog.created_at, AuditLog.id)).all():
+        status = (detail or "").rsplit("status=", 1)[-1].strip() if "status=" in (detail or "") else ""
+        if status in CLOSED_PLACEMENT_STATES:
+            closed_since.setdefault(target_id, created_at)
+        else:
+            closed_since.pop(target_id, None)   # re-opened: a later close starts a new run
+    return {row.id: _berlin_day(closed_since.get(key)) or _berlin_day(row.created_at) or row.effective_from
+            for key, row in ids.items()}
+
+
+def _placement_windows(db: Session, warehouse_code: str) -> dict[int, list[tuple[date, Optional[date], int, int]]]:
+    """Placements (WorkAssignment) at this warehouse, per employee: (from, until, assignment id, work package id). A
+    person placed here only through a work package — not home / secondary warehouse — passes the WMS gate (the downlink
+    roster uses employee_site_codes), so their pushed records must be taken for the days the placement covers, not
+    rejected inside an HTTP 200 (the WMS outbox treated them as sent: silent loss of piece records). A completed
+    placement still covers its past days (late pushes); a cancelled one never did. A completed placement without an end
+    date ends on the day it was completed (_closing_days), never open-ended."""
+    from backend.models.domain import WorkAssignment
+    rows = db.execute(select(
+            WorkAssignment.id, WorkAssignment.employee_id, WorkAssignment.work_package_id, WorkAssignment.effective_from,
+            WorkAssignment.effective_until, WorkAssignment.status, WorkAssignment.created_at).where(
+            func.upper(WorkAssignment.warehouse_code) == warehouse_code.strip().upper(),
+            WorkAssignment.status.in_(("planned", "active", "completed")))).all()
+    closing = _closing_days(db, [r for r in rows if r.status in CLOSED_PLACEMENT_STATES and r.effective_until is None])
+    windows: dict[int, list[tuple[date, Optional[date], int, int]]] = {}
+    for row in rows:
+        until = row.effective_until if row.effective_until is not None else closing.get(row.id)
+        windows.setdefault(row.employee_id, []).append((row.effective_from, until, row.id, row.work_package_id))
+    return windows
+
+
+def _site_packages(db: Session, warehouse_code: str) -> list[tuple[int, date, Optional[date]]]:
+    """Work packages that run or ran at this warehouse (not draft / cancelled): (id, from, until). A home worker of a
+    site where another package runs may be doing that package's work, so their record is not tied to a placement."""
+    from backend.models.domain import WorkPackage
+    return [tuple(r) for r in db.execute(select(WorkPackage.id, WorkPackage.effective_from, WorkPackage.effective_until).where(
+        func.upper(WorkPackage.warehouse_code) == warehouse_code.strip().upper(),
+        WorkPackage.status.in_(("active", "paused", "completed")))).all()]
 
 
 @router.post("/ingest")
@@ -624,7 +713,8 @@ def ingest(
         operator_mapping=operator_mapping, dedupe_namespace=f"{src.id}:{src.system}:{source_warehouse}",
         ingest_source_id=src.id, default_warehouse=source_warehouse, default_client=src.default_client,
         auto_confirm=False, created_by=f"API:{src.name}", dry_run=dry_run,
-        allowed_employee_ids=allowed_employee_ids,
+        allowed_employee_ids=allowed_employee_ids, placement_windows=_placement_windows(db, source_warehouse),
+        site_packages=_site_packages(db, source_warehouse),
     )
     if dry_run:
         db.rollback()
@@ -721,7 +811,7 @@ def update_source(source_id: int, body: IngestSourceUpdate, user: User = Depends
         data["field_mapping"] = json.dumps(data["field_mapping"], ensure_ascii=False) if data["field_mapping"] else None
     if "operator_mapping" in data or "default_warehouse" in data:
         operator_mapping = _validate_operator_mapping(
-            db, default_warehouse, data.get("operator_mapping", _source_operator_mapping(s))
+            db, default_warehouse, data.get("operator_mapping", _source_operator_mapping(s)), _source_operator_mapping(s)
         )
         data["operator_mapping"] = json.dumps(operator_mapping, ensure_ascii=False) if operator_mapping else None
     data["auto_confirm"] = False
@@ -862,13 +952,40 @@ def reject_logs(body: IdsIn, user: User = Depends(get_current_user), db: Session
 
 @router.post("/logs/rematch")
 def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """补充员工映射/作业类型后，重新匹配所有 unmatched 记录"""
+    """补充员工映射/作业类型后，重新匹配所有 unmatched 记录。
+
+    A person this re-match attaches to a row that had none is admitted by the rule that row's way in applies:
+      · a row of an ingest source (F-I1): that source's own admission rule, the one operations.ingest applied — the
+        source's warehouse is the person's current primary or secondary warehouse (ingest's allowed_employee_ids), one of
+        their placements there covers the work date (a completed one too, as the ingest takes late pushes), or it was
+        their site that day by sites.match_sites (before the switch 「只凭驻场进场」 also the warehouse of that day's
+        contract, so a record from before a transfer still matches — B2-P12 / plan 2.6); otherwise
+        「员工映射不属于接入源绑定仓库」. The account's data scope is not applied to it: the ingest never did;
+      · a row without an ingest source (file import, manual): the person is in the account's data scope or placed at the
+        row's warehouse on the work date — the file import refuses exactly the others (B2-I3); otherwise
+        「员工不在当前账户的数据范围内」.
+    A refused row goes back to unmatched without a person. A row that already had its person keeps it: that was
+    decided when it was booked (the ingest admitted it) or by HR."""
+    from backend.services.ops_ingest import _placed_on, name_aliases, site_of_the_day, source_home
     _require(user, WRITE_ROLES)
-    logs = db.scalars(_scope_logs(select(OperationLog).where(OperationLog.status == "unmatched"), user, db)).all()
+    # 0.12: also the records without a person (in the account's warehouses) — they were never re-matched before
+    logs = _open_rows(db, user, OperationLog.status == "unmatched")
     matchers: dict = {}
+    shared: dict = {}   # F-I3: the employee-wide indexes of the matchers, read once for this request
     sources: dict[int, IngestSource] = {}
+    windows: dict[str, dict] = {}
+    scope_ids: Optional[set[int]] = None
     fixed = 0
     verification_cases_created = 0
+
+    def placed_at(code: Optional[str], employee_id: int, day: date) -> bool:
+        code = (code or "").strip().upper()
+        if not code:
+            return False
+        if code not in windows:
+            windows[code] = _placement_windows(db, code)
+        return _placed_on(windows[code], employee_id, day)
+
     for log in logs:
         source_id = log.ingest_source_id
         if source_id and source_id not in sources:
@@ -878,27 +995,42 @@ def rematch_logs(user: User = Depends(get_current_user), db: Session = Depends(g
         cache_key = (log.source_system or "generic", source_id)
         if cache_key not in matchers:
             matchers[cache_key] = Matcher(
-                db, log.source_system or "generic", operator_mapping=operator_mapping
+                db, log.source_system or "generic", operator_mapping=operator_mapping, shared=shared
             )
         m = matchers[cache_key]
-        reported_emp_no = log.emp_no
+        before = (log.employee_id, log.emp_no, log.emp_name, log.supplier_id)
         apply_match(log, m)
-        if source_config and log.employee_id:
-            matched_employee = db.get(Employee, log.employee_id)
-            source_warehouse = (source_config.default_warehouse or "").strip().upper()
-            if not matched_employee or source_warehouse not in _employee_warehouses(matched_employee):
-                log.employee_id = None
-                log.emp_no = reported_emp_no
-                log.emp_name = None
-                log.supplier_id = None
-                log.status = "unmatched"
-                log.match_issue = "员工映射不属于接入源绑定仓库"
+        refusal = None
+        if before[0] is None and log.employee_id is not None:
+            if source_config is not None:
+                source_warehouse = (source_config.default_warehouse or "").strip().upper()
+                if not (source_home(db, log.employee_id, source_warehouse)
+                        or placed_at(source_warehouse, log.employee_id, log.work_date)
+                        or site_of_the_day(db, log.employee_id, log.work_date, source_warehouse)):
+                    refusal = "员工映射不属于接入源绑定仓库"
+            else:
+                if scope_ids is None:
+                    scope_ids = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
+                if log.employee_id not in scope_ids and not placed_at(log.warehouse_code, log.employee_id, log.work_date):
+                    refusal = "员工不在当前账户的数据范围内"
+        if refusal is not None:
+            op_issue = log.match_issue if log.op_type_id is None and log.match_issue else None
+            log.employee_id, log.emp_no, log.emp_name, log.supplier_id = before
+            log.status = "unmatched"
+            log.match_issue = (refusal + (f"; {op_issue}" if op_issue else ""))[:200]
         if log.status != "unmatched":
             fixed += 1
             verification_cases_created += ensure_operation_verification_cases(db, log, created_by=user.id)
     db.commit()
+    # B2-I4: aliases that are an employee's name are no longer used to match; HR converts or deletes them (only the
+    # aliases of the account's own employees, as in list_aliases)
+    listed_aliases = []
+    if user.role in CONFIG_ROLES:
+        if scope_ids is None:
+            scope_ids = set(db.scalars(scoped_employees(select(Employee.id), user)).all())
+        listed_aliases = [a for a in name_aliases(db, shared) if a["employee_id"] in scope_ids]
     return {"checked": len(logs), "matched": fixed, "still_unmatched": len(logs) - fixed,
-            "verification_cases_created": verification_cases_created}
+            "verification_cases_created": verification_cases_created, "name_aliases": listed_aliases}
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -1059,8 +1191,8 @@ def sync_containers(body: SyncContainersIn, user: User = Depends(get_current_use
             if next_no is None:
                 next_no = next_op_no(db)
             prefix, seq = next_no.rsplit("-", 1)
-            log = OperationLog(
-                op_no=next_no, employee_id=emp.id, emp_no=emp.emp_no, emp_name=emp.name,
+            log = OperationLog(   # B2-I6: emp_no normalised, like every other OperationLog row
+                op_no=next_no, employee_id=emp.id, emp_no=normalize_emp_no(emp.emp_no), emp_name=emp.name,
                 supplier_id=emp.supplier_id, op_type_id=t.id if t else None, op_code=t.code if t else code,
                 op_label=f"{cn.container_type} {'装柜' if cn.load_type == 'load' else '卸柜'}",
                 work_date=cn.work_date, warehouse_code=cn.warehouse_code, ref_no=cn.container_no,
@@ -1095,8 +1227,12 @@ def list_aliases(user: User = Depends(get_current_user), db: Session = Depends(g
         user,
     )
     rows = db.execute(stmt).all()
+    # 0.12: an alias made before the rule that is a person's name — HR checks it (a namesake's records would go to this
+    # person); new ones are refused (create_alias)
+    names = _employee_name_keys(db)
     return [{"id": a.id, "system": a.system, "alias": a.alias, "employee_id": a.employee_id,
-             "emp_name": name, "emp_no": no} for a, name, no in rows]
+             "emp_name": name, "emp_no": no, "valid_until": a.valid_until, "is_name": normalize_name(a.alias) in names}
+            for a, name, no in rows]
 
 
 
@@ -1104,29 +1240,179 @@ def list_aliases(user: User = Depends(get_current_user), db: Session = Depends(g
 def unmatched_operators(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """未识别的操作员账号（便于逐个映射）"""
     _require(user, WRITE_ROLES)
-    stmt = _scope_logs(select(OperationLog).where(OperationLog.status == "unmatched",
-                                                  OperationLog.employee_id.is_(None)), user, db)
+    stmt = select(OperationLog).where(OperationLog.status == "unmatched", _personless_scope(user, db))
     counts: dict = {}
     for l in db.scalars(stmt).all():
-        k = (l.source_system or "generic", l.operator_ref or l.emp_no or "")
+        k = (l.source_system or "generic", l.operator_ref or l.emp_no_raw or l.emp_no or "")
         counts[k] = counts.get(k, 0) + 1
-    return [{"system": s, "alias": a, "records": n} for (s, a), n in sorted(counts.items(), key=lambda x: -x[1])]
+    # 0.12: a value that is an employee's name cannot become an alias (create_alias → 422); those records are confirmed
+    # one by one in 「待确认的人」 (unmatched-people)
+    names = _employee_name_keys(db)
+    return [{"system": s, "alias": a, "records": n, "is_name": normalize_name(a) in names}
+            for (s, a), n in sorted(counts.items(), key=lambda x: -x[1])]
 
+
+
+class OperatorAliasBindIn(OperatorAliasIn):
+    """0.12: re-binding an alias to another person needs a reason (kept in the audit log)."""
+    reason: Optional[str] = None
+
+
+def _audit_ops(db: Session, user: User, action: str, table: str, target_id, detail: str) -> None:
+    from backend.models.audit_log import AuditLog
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action=action, target_table=table,
+                    target_id=str(target_id), detail=detail[:2000]))
 
 
 @router.post("/aliases", status_code=201)
-def create_alias(body: OperatorAliasIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def create_alias(body: OperatorAliasBindIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """0.12 (B 2.8): an alias is an external account ID — one equal to an employee's normalised name is refused (422);
+    moving an existing alias to another person needs a reason (409 without) and is audited."""
     _require(user, CONFIG_ROLES)
     require_employee_access(db, body.employee_id, user)
     alias = body.alias.strip()
+    if not alias:
+        raise HTTPException(422, "请填写外部账号")
     existing = db.scalar(select(OperatorAlias).where(OperatorAlias.system == body.system,
                                                      OperatorAlias.alias == alias))
+    if existing and existing.employee_id == body.employee_id:
+        return {"ok": True, "unchanged": True}
+    _refuse_name_alias(db, [alias])
     if existing:
-        existing.employee_id = body.employee_id
+        reason = (body.reason or "").strip()
+        if not reason:
+            raise HTTPException(409, f"账号 {alias} 已经映射给另一位员工：改绑必须填写理由")
+        _audit_ops(db, user, "ops.alias.rebind", "operator_aliases", existing.id,
+                   f"{body.system}:{alias} 员工 {existing.employee_id} → {body.employee_id}；理由：{reason}")
+        existing.employee_id, existing.valid_until = body.employee_id, None
     else:
         db.add(OperatorAlias(system=body.system, alias=alias, employee_id=body.employee_id))
+        db.flush()
+        _audit_ops(db, user, "ops.alias.create", "operator_aliases", alias, f"{body.system}:{alias} → 员工 {body.employee_id}")
     db.commit()
     return {"ok": True}
+
+
+# ── 0.12 待确认的人：姓名只给候选人建议，HR 逐条确认（B 2.8 第 3 条）──────────────────────────────────────────────────
+CANDIDATE_ROLES = {"admin", "hr"}
+
+
+def _personless_scope(user: User, db: Session):
+    """Which records without a person (employee_id NULL: 员工未识别) this account may see and re-match. _scope_logs goes
+    through the employee scope, so such a record was visible to nobody — the re-match and the 待映射账号 list never
+    reached it. Now: by the record's warehouse (an unscoped account: every warehouse); an account bound to a supplier
+    or business line, a team leader, a worker or a client: none (the record has no person to check that against)."""
+    if user.role in {"worker", "client", "sup", "team_leader"} or getattr(user, "bound_supplier_id", None) \
+            or getattr(user, "bound_biz_line", None):
+        return OperationLog.id == -1
+    codes = effective_warehouse_codes(db, user)
+    condition = OperationLog.employee_id.is_(None)
+    if codes is not None:
+        condition = condition & OperationLog.warehouse_code.in_(sorted(codes) or [""])
+    return condition
+
+
+def _open_rows(db: Session, user: User, *where) -> list[OperationLog]:
+    """The account's records matching ``where``: those of its employees (_scope_logs) and those without a person in its
+    warehouses (_personless_scope)."""
+    rows = {log.id: log for log in db.scalars(_scope_logs(select(OperationLog).where(*where), user, db)).all()}
+    for log in db.scalars(select(OperationLog).where(*where, _personless_scope(user, db))).all():
+        rows.setdefault(log.id, log)
+    return [rows[i] for i in sorted(rows)]
+
+
+class AssignEmployeeIn(BaseModel):
+    employee_id: int
+    reason: Optional[str] = None
+
+
+def _candidate_dicts(matcher: Matcher, log: OperationLog) -> list[dict]:
+    if log.employee_id is not None or not log.operator_ref:
+        return []
+    return [{"employee_id": e.id, "emp_no": e.emp_no, "name": e.name, "primary_warehouse": e.primary_warehouse}
+            for e in matcher.name_candidates(log.operator_ref, log.work_date, log.warehouse_code)]
+
+
+@router.get("/unmatched-people")
+def unmatched_people(limit: int = Query(300, le=1000), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The records whose person HR has not been able to tell (status unmatched, no employee), with candidate suggestions:
+    same normalised name, employed on the work date, at the record's site that day. Confirming one attaches only that
+    record (assign_log_employee); no alias is made."""
+    _require(user, CANDIDATE_ROLES)
+    logs = db.scalars(select(OperationLog).where(OperationLog.status == "unmatched", _personless_scope(user, db))
+                      .order_by(OperationLog.work_date.desc(), OperationLog.id.desc()).limit(limit)).all()
+    matchers: dict[str, Matcher] = {}
+    items = []
+    for log in logs:
+        m = matchers.setdefault(log.source_system or "generic", Matcher(db, log.source_system or "generic"))
+        items.append({"id": log.id, "op_no": log.op_no, "work_date": log.work_date, "warehouse_code": log.warehouse_code,
+                      "operator": log.operator_ref, "emp_no_raw": log.emp_no_raw, "op_label": log.op_label, "qty": log.qty,
+                      "source": log.source, "source_system": log.source_system, "match_issue": log.match_issue,
+                      "candidates": _candidate_dicts(m, log)})
+    return {"total": len(items), "items": items}
+
+
+@router.post("/logs/{log_id}/assign-employee")
+def assign_log_employee(log_id: int, body: AssignEmployeeIn, user: User = Depends(get_current_user),
+                        db: Session = Depends(get_db)):
+    """HR attaches this one record to a person (0.12): only this record — no name alias is created, a later record with
+    the same name is again a suggestion. A person who is not among the candidates, and re-binding a record that already
+    has a person, need a reason (409 without); both are audited."""
+    _require(user, CANDIDATE_ROLES)
+    log = db.scalar(select(OperationLog).where(OperationLog.id == log_id, _personless_scope(user, db))) \
+        or _get_scoped_log(db, log_id, user)
+    reason = (body.reason or "").strip()
+    if log.status == "confirmed":
+        raise HTTPException(409, "已确认的记录不能改人，请先驳回并注明原因")
+    emp = require_employee_access(db, body.employee_id, user)
+    matcher = Matcher(db, log.source_system or "generic")
+    if log.employee_id is not None and log.employee_id != emp.id and not reason:
+        raise HTTPException(409, "这条记录已经挂在另一位员工名下：改绑必须填写理由")
+    if log.employee_id is None and emp.id not in {c["employee_id"] for c in _candidate_dicts(matcher, log)} and not reason:
+        raise HTTPException(409, "这位员工不在候选人里（同名、作业日有用工关系、当天在这个现场）：请填写理由")
+    previous = log.employee_id
+    log.employee_id, log.emp_no, log.emp_name, log.supplier_id = emp.id, normalize_emp_no(emp.emp_no), emp.name, emp.supplier_id
+    log.status, log.match_issue = "pending", None
+    apply_match(log, matcher)   # the operation type, if that is still open
+    _audit_ops(db, user, "ops.log.assign_employee", "operation_logs", log.id,
+               f"{log.op_no}：{log.operator_ref or log.emp_no_raw or '-'} → 员工 {emp.id}（原 {previous or '无'}）"
+               + (f"；理由：{reason}" if reason else "；候选人确认"))
+    db.flush()
+    created = ensure_operation_verification_cases(db, log, created_by=user.id) if log.status != "unmatched" else 0
+    db.commit()
+    return {"ok": True, "status": log.status, "employee_id": emp.id, "match_issue": log.match_issue,
+            "verification_cases_created": created}
+
+
+@router.get("/receipt-recv-from")
+def get_receipt_recv_from(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """0.14: from which work date our WMS's receipt becomes an RECV piece row (pay only, never billed)."""
+    _require(user, CONFIG_ROLES | {"fin"})
+    from backend.services.ops_ingest import receipt_recv_from
+    day = receipt_recv_from(db)
+    db.commit()
+    return {"effective_from": day.isoformat()}
+
+
+@router.put("/receipt-recv-from")
+def put_receipt_recv_from(body: dict = Body(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Admin only. Records dated before the date stay as they are (unmatched, not paid by this rule); a later date never
+    turns rows already made RECV back."""
+    _require(user, {"admin"})
+    from backend.models.system_setting import SystemSetting
+    from backend.services.ops_ingest import RECEIPT_RECV_FROM_KEY
+    try:
+        day = date.fromisoformat(str(body.get("effective_from") or ""))
+    except ValueError:
+        raise HTTPException(422, "effective_from 应为 YYYY-MM-DD")
+    row = db.get(SystemSetting, RECEIPT_RECV_FROM_KEY)
+    if row is None:
+        db.add(SystemSetting(key=RECEIPT_RECV_FROM_KEY, value=json.dumps(day.isoformat()), updated_by=user.display_name))
+    else:
+        row.value, row.updated_by = json.dumps(day.isoformat()), user.display_name
+    _audit_ops(db, user, "ops.receipt_recv_from", "system_settings", RECEIPT_RECV_FROM_KEY, day.isoformat())
+    db.commit()
+    return {"effective_from": day.isoformat()}
 
 
 
@@ -1217,8 +1503,8 @@ def performance_export(
         headers.append("piece_amount_€")
     if not hide_client_amount:
         headers.append("client_amount_€")
-    if not hide_employee_pay:
-        headers.append("deductions_€")
+    if not hide_employee_pay:  # 客户扣款（公司承担）: empty on employee rows, never deducted from pay
+        headers.append("customer_chargebacks_company_€")
     headers.append("ops")
     w.writerow(headers)
     for r in rows:
@@ -1231,7 +1517,7 @@ def performance_export(
         if not hide_client_amount:
             values.append(r["client_amount"])
         if not hide_employee_pay:
-            values.append(r["deductions"])
+            values.append("" if r.get("customer_chargebacks") is None else r["customer_chargebacks"])
         values.append("; ".join(f"{k}={v}" for k, v in r["ops"].items()))
         w.writerow(values)
     return StreamingResponse(io.BytesIO(buf.getvalue().encode("utf-8-sig")), media_type="text/csv",
@@ -1279,3 +1565,94 @@ def my_summary(user: User = Depends(get_current_user), db: Session = Depends(get
     }
 
 
+
+
+# ── 0.14：零计件的 WMS 作业、未匹配的 WMS 动作（只读报表）和待归属清单（services/record_gaps） ─────────────────────
+GAP_REPORT_ROLES = {"admin", "hr", "mgr", "fin", "wh", "operations_director", "regional_manager", "warehouse_manager",
+                    "team_leader", "ceo", "chair"}
+UNASSIGNED_ROLES = {"admin", "hr", "fin", "mgr", "operations_director", "ceo", "chair"}
+UNASSIGNED_ASSIGN_ROLES = {"admin", "hr", "fin"}
+
+
+from pydantic import BaseModel as _GapModel, Field as _GapField   # noqa: E402 - this block's own imports (0.14)
+
+
+class UnassignedAssignBody(_GapModel):
+    kind: str = _GapField(pattern=r"^(timesheet|container|operation)$")
+    id: int = _GapField(ge=1)
+    work_package_id: int = _GapField(ge=1)
+    reason: str = _GapField(min_length=1, max_length=300)
+
+
+def _gap_call(fn, *args, **kwargs):
+    from backend.services.record_gaps import GapError
+    try:
+        return fn(*args, **kwargs)
+    except GapError as exc:
+        raise HTTPException(exc.status, exc.detail)
+
+
+@router.get("/gaps/zero-piece-jobs")
+def gap_zero_piece_jobs(date_from: Optional[date] = Query(None), date_to: Optional[date] = Query(None),
+                        warehouse_code: Optional[str] = Query(None), user: User = Depends(get_current_user),
+                        db: Session = Depends(get_db)):
+    """WMS 作业关闭时没有产生任何计件记录（K21、C§6.1 P0）：过渡期 Vorarbeiter 按这张表补录。"""
+    from backend.services import record_gaps as RG
+    from backend.services.access import site_warehouse_codes, team_leader_scope
+    _require(user, GAP_REPORT_ROLES)
+    start, end = _gap_call(RG.default_window, date_from, date_to)
+    codes = site_warehouse_codes(db, user)
+    if warehouse_code:
+        code = warehouse_code.strip().upper()
+        if codes is not None and code not in codes:
+            raise HTTPException(403, "这个仓库不在你的数据范围内")
+        codes = {code}
+    scope = team_leader_scope(db, user)
+    return RG.zero_piece_wms_jobs(db, start, end, codes=codes, packages=scope["packages"] if scope is not None else None,
+                                  with_names=True)
+
+
+@router.get("/gaps/unmatched-wms")
+def gap_unmatched_wms(date_from: Optional[date] = Query(None), date_to: Optional[date] = Query(None),
+                      warehouse_code: Optional[str] = Query(None), user: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    """HR 接入里「未匹配」的 WMS 动作，按仓 × 动作 × 原因汇总（不列个人）。"""
+    from backend.services import record_gaps as RG
+    _require(user, GAP_REPORT_ROLES - {"team_leader"})
+    start, end = _gap_call(RG.default_window, date_from, date_to)
+    codes = effective_warehouse_codes(db, user)
+    if warehouse_code:
+        code = warehouse_code.strip().upper()
+        if codes is not None and code not in codes:
+            raise HTTPException(403, "这个仓库不在你的数据范围内")
+        codes = {code}
+    return RG.unmatched_wms_actions(db, start, end, codes=codes)
+
+
+@router.get("/gaps/unassigned")
+def gap_unassigned(date_from: Optional[date] = Query(None), date_to: Optional[date] = Query(None),
+                   warehouse_code: Optional[str] = Query(None), user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    """待归属清单：没挂工作包、账单不再自动算到唯一工作包上的工时 / 柜记录 / 作业记录（0.14，G05）。"""
+    from backend.services import record_gaps as RG
+    _require(user, UNASSIGNED_ROLES)
+    start, end = _gap_call(RG.default_window, date_from, date_to, 62)
+    codes = effective_warehouse_codes(db, user)
+    if warehouse_code:
+        code = warehouse_code.strip().upper()
+        if codes is not None and code not in codes:
+            raise HTTPException(403, "这个仓库不在你的数据范围内")
+        codes = {code}
+    out = RG.unassigned_records(db, start, end, codes=codes)
+    out["can_assign"] = user.role in UNASSIGNED_ASSIGN_ROLES
+    return out
+
+
+@router.post("/gaps/unassigned/assign")
+def gap_assign(body: UnassignedAssignBody, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """把一条待归属的记录人工归到工作包（同仓、作业日生效、人当天派驻在上面），留审计，核验生成新版本。"""
+    from backend.services import record_gaps as RG
+    _require(user, UNASSIGNED_ASSIGN_ROLES)
+    result = _gap_call(RG.assign_record, db, user, body.kind, body.id, body.work_package_id, body.reason)
+    db.commit()
+    return result

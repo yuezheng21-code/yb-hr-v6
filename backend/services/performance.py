@@ -34,6 +34,9 @@ ERROR_RATE_PENALTY = 10  # 每 1% 差错率扣 10 分
 EFFICIENCY_CAP = 125.0
 GRADE_THRESHOLDS = [(90, "A"), (75, "B"), (60, "C")]
 GROUP_BY_OPTIONS = ("employee", "supplier", "op_type", "client", "warehouse", "date")
+# groupings that show 客户扣款（公司承担）: per customer / site / day, and per subcontractor (a B2B recourse under its
+# contract is possible). Never per employee: the company bears it, it is never deducted from wages.
+CHARGEBACK_GROUPS = ("supplier", "client", "warehouse", "date")
 
 
 def grade_for(score: Optional[float]) -> str:
@@ -250,7 +253,7 @@ def compute_performance(
             continue
         qpoints[k] += QUALITY_POINTS.get(q.severity, 5)
         qcount[k] += 1
-        qdeduct[k] += q.deduction or 0.0
+        qdeduct[k] += q.deduction or 0.0  # 客户扣款（公司承担）: a company cost, see CHARGEBACK_GROUPS
 
     # ── 4. Labels ────────────────────────────────────────────────────────
     labels: dict = {}
@@ -301,7 +304,9 @@ def compute_performance(
             "grade": grade_for(score),
             "piece_amount": round(g["piece_amount"], 2),
             "client_amount": round(g["client_amount"], 2),
-            "deductions": round(qdeduct.get(k, 0.0), 2),
+            # 客户扣款（公司承担）: what customers charged the company (QualityEvent.deduction). Never on a person's
+            # row — it is not the employee's money and never comes off pay (docs/逆向处理与售后维修专项方案.md 5.5)
+            "customer_chargebacks": round(qdeduct.get(k, 0.0), 2) if group_by in CHARGEBACK_GROUPS else None,
             "hours_sources": sorted(s for s in g["hours_sources"] if s),
             "ops": {c: round(v, 2) for c, v in g["ops"].items()},
         }

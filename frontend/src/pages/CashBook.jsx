@@ -263,14 +263,24 @@ function CountForm({ box, meta, token, toast, onClose, onDone }) {
 
 function BoxForm({ data, token, toast, onClose, onSaved }) {
   const isNew = !data.id;
-  const [v, setV] = useState({ ...data, max_balance: data.max_balance ?? '' });
+  const [v, setV] = useState({ ...data, max_balance: data.max_balance ?? '', entity_id: data.entity_id || '' });
   const set = (k, x) => setV(p => ({ ...p, [k]: x }));
+  // 集团公司: the box's cash entries go into that company's DATEV Buchungsstapel; several companies → must be chosen
+  const [entities, setEntities] = useState([]);
+  useEffect(() => { api('/api/v1/group/entities', { token }).then(setEntities).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const activeEntities = entities.filter(e => e.status === 'active');
+  const multiEntity = activeEntities.length > 1;
+  const onlyEntityId = activeEntities.length === 1 ? activeEntities[0].id : null;
+  useEffect(() => { if (onlyEntityId) setV(p => (p.entity_id ? p : { ...p, entity_id: onlyEntityId })); }, [onlyEntityId]);
+  const needEntity = multiEntity && !v.entity_id;
   const save = async (extra = {}) => {
+    if (needEntity && !extra.status) { toast('请先选「公司」：这个现金箱是哪家公司的现金（有多家公司时必须选，否则现金流水不会进 DATEV）', 'err'); return; }
     try {
+      const entity_id = v.entity_id ? Number(v.entity_id) : null;
       const body = isNew
-        ? { code: v.code, name: v.name, warehouse_code: v.warehouse_code || null, custodian_username: v.custodian_username || null, datev_account: v.datev_account || null,
+        ? { code: v.code, name: v.name, entity_id, warehouse_code: v.warehouse_code || null, custodian_username: v.custodian_username || null, datev_account: v.datev_account || null,
             opening_balance: Number(v.opening_balance || 0), opening_date: v.opening_date, max_balance: v.max_balance ? Number(v.max_balance) : null }
-        : { name: v.name, warehouse_code: v.warehouse_code || '', custodian_username: v.custodian_username || '', datev_account: v.datev_account || '', max_balance: v.max_balance ? Number(v.max_balance) : 0, ...extra };
+        : { name: v.name, ...(entity_id ? { entity_id } : {}), warehouse_code: v.warehouse_code || '', custodian_username: v.custodian_username || '', datev_account: v.datev_account || '', max_balance: v.max_balance ? Number(v.max_balance) : 0, ...extra };
       const b = await api(isNew ? `${A}/boxes` : `${A}/boxes/${data.id}`, { method: isNew ? 'POST' : 'PUT', token, body });
       toast('已保存', 'ok'); onSaved(b);
     } catch (e) { toast(e.message, 'err'); }
@@ -283,6 +293,13 @@ function BoxForm({ data, token, toast, onClose, onSaved }) {
       <div className="cb-form">
         {isNew && <label>编号<input className="mz-input" value={v.code} onChange={e => set('code', e.target.value.toUpperCase())} placeholder="HQ / DUS1" /></label>}
         <label>名称<input className="mz-input" value={v.name} onChange={e => set('name', e.target.value)} placeholder="公司保险柜 / 杜塞仓备用金" /></label>
+        {entities.length > 0 && <label>公司（谁的现金）{multiEntity && <span style={{ color: 'var(--bad)' }}> *必选</span>}
+          <select className="mz-select" value={v.entity_id || ''} onChange={e => set('entity_id', e.target.value ? Number(e.target.value) : '')} style={needEntity ? { borderColor: 'var(--bad)' } : undefined}>
+            <option value="">{multiEntity ? '请选择公司' : '不指定公司'}</option>
+            {activeEntities.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+            {v.entity_id && !activeEntities.some(e => e.id === v.entity_id) && <option value={v.entity_id}>{entities.find(e => e.id === v.entity_id)?.name || `#${v.entity_id}`}（已停用）</option>}
+          </select></label>}
+        {needEntity && <p className="cb-wide" style={{ color: 'var(--bad)', margin: 0 }}>有 {activeEntities.length} 家公司，每家公司的现金账分开交给税务师：没选公司的现金箱，流水不会进任何一家公司的 DATEV。{!isNew && '已有流水的现金箱选定公司后不能再换。'}</p>}
         <label>所在仓库代码<input className="mz-input" value={v.warehouse_code || ''} onChange={e => set('warehouse_code', e.target.value.toUpperCase())} /></label>
         <label>保管人账号<input className="mz-input" value={v.custodian_username || ''} onChange={e => set('custodian_username', e.target.value)} placeholder="登录用户名" /></label>
         <label>DATEV 现金科目<input className="mz-input" value={v.datev_account || ''} onChange={e => set('datev_account', e.target.value)} placeholder="SKR03 1000 / SKR04 1600" /></label>
@@ -298,16 +315,10 @@ function BoxForm({ data, token, toast, onClose, onSaved }) {
 function Advances({ token, toast }) {
   const [rows, setRows] = useState(null);
   const [all, setAll] = useState(false);
+  const [deducting, setDeducting] = useState(null);
   const load = () => api(`${A}/advances?only_open=${!all}`, { token }).then(setRows).catch(e => toast(e.message, 'err'));
   useEffect(() => { load(); }, [all]); // eslint-disable-line react-hooks/exhaustive-deps
-  const deduct = async r => {
-    const period = window.prompt(`从 ${r.name} 哪个月的工资条扣回？（YYYY-MM，工资条草稿要先生成）`, lastMonth());
-    if (!period) return;
-    const amount = window.prompt(`扣回金额 €（未结清 ${eur(r.open)}，可以分月扣）`, String(r.open));
-    if (!amount) return;
-    try { const x = await api(`${A}/advances/${r.employee_id}/deduct`, { method: 'POST', token, body: { period, amount: Number(amount.replace(',', '.')) } });
-      toast(`已写进工资条 ${x.slip_no}，实发 ${eur(x.payout)}`, 'ok'); load(); } catch (e) { toast(e.message, 'err'); }
-  };
+  const deduct = r => setDeducting(r);
   if (!rows) return <Loading />;
   return (
     <div className="mz-card">
@@ -325,6 +336,64 @@ function Advances({ token, toast }) {
           </tr>)}</tbody>
         </table>
       )}
+      {deducting && <DeductDialog row={deducting} token={token} toast={toast} onClose={() => setDeducting(null)}
+        onDone={() => { setDeducting(null); load(); }} />}
     </div>
+  );
+}
+
+/**
+ * 从工资扣回: month + amount; when the payroll cannot tell whose advance it is (open advances at several group companies,
+ * or several payslips that month) the API answers 422 with the companies to choose from — they appear here as a select and
+ * the same request is sent again with entity_id. An advance of another group company's cash box recovered on the
+ * employer's payslip comes back with a note: the two companies settle it between them (Verrechnung).
+ */
+function DeductDialog({ row, token, toast, onClose, onDone }) {
+  const [period, setPeriod] = useState(lastMonth());
+  const [amount, setAmount] = useState(String(row.open));
+  const [choice, setChoice] = useState(null);       // { message, options } from a 422 asking for entity_id
+  const [entityId, setEntityId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);       // a recovery that needs a settlement between two companies
+  const send = async () => {
+    if (!/^\d{4}-\d{2}$/.test(period)) { toast('请选月份', 'err'); return; }
+    if (choice && !entityId) { toast('请先选公司：是哪家公司付的这笔预支', 'err'); return; }
+    setBusy(true);
+    try {
+      const x = await api(`${A}/advances/${row.employee_id}/deduct`, { method: 'POST', token,
+        body: { period, amount: Number(String(amount).replace(',', '.')), ...(entityId ? { entity_id: Number(entityId) } : {}) } });
+      toast(`已写进工资条 ${x.slip_no}，实发 ${eur(x.payout)}`, 'ok');
+      if (x.note) setResult(x); else onDone();
+    } catch (e) {
+      if (e.status === 422 && e.detail?.field === 'entity_id') {
+        setChoice({ message: e.message, options: e.detail.options || [] });
+        setEntityId(o => ((e.detail.options || []).some(x => String(x.id) === String(o)) ? o : ''));
+      } else toast(e.message, 'err');
+    } finally { setBusy(false); }
+  };
+  if (result) {
+    return (
+      <Modal title={`已扣回 · ${row.name}`} onClose={onDone} footer={<button className="mz-btn mz-btn-p" onClick={onDone}>知道了</button>}>
+        <p style={{ marginTop: 0 }}>已写进工资条 {result.slip_no}，实发 {eur(result.payout)}，还没结清 {eur(result.open)}。</p>
+        <p className="mz-muted" style={{ marginBottom: 0 }}>{result.note}</p>
+      </Modal>
+    );
+  }
+  return (
+    <Modal title={`从工资扣回预支 · ${row.name}`} onClose={onClose}
+      footer={<><button className="mz-btn" onClick={onClose}>取消</button>
+        <button className="mz-btn mz-btn-p" disabled={busy} onClick={send}>{choice ? '按所选公司扣回' : '扣回'}</button></>}>
+      <div className="cb-form">
+        <label>哪个月的工资条<input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} /></label>
+        <label>扣回金额 €（未结清 {eur(row.open)}，可以分月扣）<input className="mz-input" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} /></label>
+        {choice && <label className="cb-wide">公司（是哪家公司付的这笔预支） <span style={{ color: 'var(--bad)' }}>*必选</span>
+          <select className="mz-select" value={entityId} onChange={e => setEntityId(e.target.value)} style={!entityId ? { borderColor: 'var(--bad)' } : undefined}>
+            <option value="">请选择公司</option>
+            {choice.options.map(o => <option key={o.id} value={o.id}>{o.name}{o.open > 0 ? `（未结清 ${eur(o.open)}）` : ''}</option>)}
+          </select></label>}
+        {choice && <p className="cb-wide" style={{ color: 'var(--bad)', margin: 0 }}>{choice.message}</p>}
+        <p className="mz-muted cb-wide" style={{ margin: 0 }}>工资条草稿要先在「工资条」生成；已签发的工资条不能再扣，请选下个月。</p>
+      </div>
+    </Modal>
   );
 }

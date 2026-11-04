@@ -65,6 +65,56 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(G.invoice_prefix(self.yb, date(2026, 11, 3), "proforma"), "YB-PF-2026-")
         self.assertEqual(G.invoice_prefix(None, date(2026, 11, 3), "service_invoice"), "RE-2026-")
 
+    def test_company_for_never_fills_from_the_global_settings_with_several_companies(self):
+        """Three active GmbHs: the global company data belongs to none of them in particular, so a company's empty field stays
+        empty — never another GmbH's address, tax number or IBAN on its payslip / invoice / letter."""
+        glob = {**SETTINGS, "company_tax_number": "999/999/99999", "company_vat_id": "DE999", "company_iban": "DE00 GLOBAL",
+                "company_bank": "Globalbank", "company_register": "AG Global HRB 9", "datev_mandant_nr": "9999"}
+        with mock.patch("backend.services.settings_store.get_all", return_value=glob):
+            c = G.company_for(self.db, self.cdw.id)  # CDW: nothing filled in but its name
+            self.assertEqual(c["company_name"], "CDW Projekt GmbH")
+            for key in ("company_address", "company_representative", "company_tax_number", "company_vat_id", "company_iban",
+                        "company_bank", "company_register", "datev_mandant_nr"):
+                self.assertEqual(c[key], "", key)
+            self.assertEqual(c["company_timezone"], "Europe/Berlin")  # non-company settings still come from the settings
+            self.assertEqual(c["entity_code"], "CDW")
+            self.assertIn("公司地址", F._company_missing(c))  # so invoices / receipts of CDW refuse to issue
+            yb = G.company_for(self.db, self.yb.id)
+            self.assertEqual((yb["company_vat_id"], yb["company_tax_number"], yb["company_iban"]), ("DE111", "133/1", ""))
+            self.assertEqual(G.company_for(self.db, None)["company_iban"], "DE00 GLOBAL")  # no company: the global letterhead
+        self.assertEqual(G.missing_fields(self.cdw), ["地址", "商业登记", "总经理", "Steuernummer 或 USt-IdNr.", "IBAN"])
+        self.assertEqual(G.missing_fields(self.yb), ["商业登记", "总经理", "IBAN"])
+
+    def test_company_for_keeps_the_global_fallback_with_one_company(self):
+        self.yb.status = self.cdw.status = "closed"
+        self.db.commit()
+        glob = {**SETTINGS, "company_iban": "DE00 GLOBAL", "company_tax_number": "999/999/99999"}
+        with mock.patch("backend.services.settings_store.get_all", return_value=glob):
+            c = G.company_for(self.db, self.r579.id)
+        self.assertEqual(c["company_address"], "Rentalstr. 2, 40210 Düsseldorf")  # its own data wins
+        self.assertEqual((c["company_representative"], c["company_iban"], c["company_tax_number"]), ("GF", "DE00 GLOBAL", "999/999/99999"))
+        # the global data is the active company's: a closed GmbH next to it does not get it
+        with mock.patch("backend.services.settings_store.get_all", return_value=glob):
+            closed = G.company_for(self.db, self.cdw.id)
+        self.assertEqual((closed["company_representative"], closed["company_iban"], closed["company_address"]), ("", "", ""))
+        self.cdw.status = "active"
+        self.r579.status = self.yb.status = "closed"
+        self.db.commit()
+        with mock.patch("backend.services.settings_store.get_all", return_value=glob):
+            self.assertEqual(G.company_for(self.db, self.cdw.id)["company_iban"], "DE00 GLOBAL")
+
+    def test_group_page_lists_missing_fields_also_for_readers_without_bank_access(self):
+        self.cdw.tax_number = "133/3"  # St.-Nr. is enough; readers do not see it, the server still counts it
+        self.db.commit()
+        hr = User(username="hr", password_hash="x", display_name="HR", role="hr")
+        self.db.add(hr)
+        self.db.commit()
+        rows = {e["code"]: e for e in R.entities(hr, self.db)}
+        self.assertIsNone(rows["CDW"]["tax_number"])
+        self.assertNotIn("Steuernummer 或 USt-IdNr.", rows["CDW"]["missing_fields"])
+        self.assertIn("IBAN", rows["CDW"]["missing_fields"])
+        self.assertEqual(rows["YUANBO"]["missing_fields"], ["商业登记", "总经理", "IBAN"])
+
     def test_contract_model_must_match_company(self):
         self.assertIsNone(G.check_contract_model(self.yb, "werkvertrag"))
         self.assertIn("不签", G.check_contract_model(self.yb, "aueg"))
@@ -127,6 +177,44 @@ class GroupTests(unittest.TestCase):
             F.issue_invoice(inv.id, date(2026, 11, 3), self.fin, self.db)
         self.assertTrue(inv.invoice_no.startswith("R579-RE-2026-"))
 
+    def test_intercompany_draft_keeps_its_issuing_company(self):
+        """r7d: the statement finds its invoice by issuer (_existing_invoice: the lender). Moved to another company, the draft
+        leaves that guard and the same hours are invoiced again, one of them by a company without an AÜ permit:
+        PUT /entity refuses, and the invoice drawer hides the 开票公司 select for such drafts."""
+        from pathlib import Path
+        self._leasing_setup()
+        inv = G.create_intercompany_invoice(self.db, "2026-10", self.r579.id, self.yb.id, self.fin)
+        self.db.commit()
+        for target in (self.yb.id, self.cdw.id):
+            with self.assertRaises(HTTPException) as cm:
+                F.set_invoice_entity(inv.id, F.InvoiceEntityIn(entity_id=target), self.fin, self.db)
+            self.assertEqual(cm.exception.status_code, 409)
+            self.assertIn("集团内部发票的开票公司由内部结算决定，不能改", cm.exception.detail)
+            self.db.rollback()
+        self.assertEqual(self.db.get(Invoice, inv.id).entity_id, self.r579.id)
+        self.assertEqual(G.statement(self.db, "2026-10")["pairs"][0]["invoice_id"], inv.id)
+        with self.assertRaises(ValueError):  # still invoiced once
+            G.create_intercompany_invoice(self.db, "2026-10", self.r579.id, self.yb.id, self.fin)
+        # an ordinary draft to the same group customer (no intercompany note) still changes its issuer
+        manual = Invoice(customer_id=inv.customer_id, customer_name=inv.customer_name, entity_id=self.r579.id, period_from=date(2026, 10, 1),
+                         period_to=date(2026, 10, 31), lines="[]", net=0, vat=0, gross=0, status="draft", notes="Sonderleistung")
+        self.db.add(manual)
+        self.db.commit()
+        self.assertEqual(F.set_invoice_entity(manual.id, F.InvoiceEntityIn(entity_id=self.cdw.id), self.fin, self.db)["entity_id"], self.cdw.id)
+        fee = Invoice(customer_id=inv.customer_id, customer_name=inv.customer_name, entity_id=self.cdw.id, period_from=date(2026, 10, 1),
+                      period_to=date(2026, 10, 31), lines="[]", net=0, vat=0, gross=0, status="draft", notes="Konzernumlage 2026-10")
+        self.db.add(fee)
+        self.db.commit()
+        with self.assertRaises(HTTPException) as cm:  # the shared-services fee draft is found by its issuer the same way
+            F.set_invoice_entity(fee.id, F.InvoiceEntityIn(entity_id=self.r579.id), self.fin, self.db)
+        self.assertEqual(cm.exception.status_code, 409)
+        page =(Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "Finance.jsx").read_text(encoding="utf-8")
+        drawer = page[page.index("function InvoiceDrawer("):page.index("const EMPTY_CUST")]
+        self.assertIn("Konzernüberlassung|Konzernumlage", drawer)
+        self.assertIn("group_entity_id", drawer)
+        self.assertIn("!intercompany && <div", drawer)  # the select is rendered only for other drafts
+        self.assertIn("customers={customers}", page[:page.index("function InvoiceDrawer(")])
+
     def test_lender_without_permit_is_flagged(self):
         emp, _ = self._leasing_setup()
         self.r579.aueg_permit_no = None
@@ -171,6 +259,20 @@ class GroupTests(unittest.TestCase):
         self.assertEqual((d["register_no"], d["iban"]), ("AG Düsseldorf HRB 1", "DE1234567890"))
         with self.assertRaises(HTTPException):
             R.update_entity(self.yb.id, body, self.fin, self.db)
+
+
+    def test_models_package_registers_the_asset_register(self):
+        """`import backend.models` alone must register every table G.statement reads (the asset register for vehicle rent):
+        checked in a fresh interpreter, where no other test module has imported backend.models.admin_workspace yet."""
+        import os
+        import subprocess
+        import sys
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        code = ("import sys, backend.models\n"
+                "from backend.database import Base\n"
+                "sys.exit(0 if {'admin_managed_assets', 'admin_workflow_requests'} <= set(Base.metadata.tables) else 3)\n")
+        r = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../../services/api.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Loading } from '../../components/Spinner.jsx';
@@ -74,9 +75,11 @@ const GROUPS = [
     ['timesheet_four_eyes', '工时审批四眼原则（录入人/上一级审批人不能审批）', 'bool'],
     ['clock_location_retention_days', '打卡定位坐标保存天数（0 = 不删除；打卡记录本身保留）', '天'],
     ['clock_auto_timesheets', '每天由打卡记录自动生成工时草稿', 'bool'],
+    ['sla_report_auto', '每月 2 日提醒运营生成上月 SLA 月报（只提醒，不自动发给甲方）', 'bool'],
     ['auto_break_policy', '打卡未记录休息时：statutory = 按法定最低休息计；recorded = 按实际打卡', 'text'],
     ['zeitkonto_max_positive', '时间账户上限', 'h'],
     ['zeitkonto_max_negative', '时间账户下限', 'h'],
+    ['ausbildung_fulltime_hours', '学徒全日制每周培训时间（含职业学校；低于它算 Teilzeitausbildung，§ 7a BBiG，20–48）', 'h'],
   ] },
   { title: '安全', items: [
     ['session_timeout_minutes', '会话超时', '分钟'],
@@ -146,6 +149,10 @@ export default function Settings({ token, user }) {
 
       <AiProviderBox token={token} />
 
+      <RosterSyncBox token={token} />
+
+      <RosterNamePolicyBox token={token} />
+
       {GROUPS.map(g => (
         <div key={g.title} className="mz-card">
           <div className="mz-card-t" style={{ marginBottom: 8 }}>{g.title}</div>
@@ -208,6 +215,121 @@ export default function Settings({ token, user }) {
         ))}
       </div>
       <div className="mz-hint">所有修改都会写入审计日志（修改前 → 修改后）。</div>
+    </div>
+  );
+}
+
+// 客户仓 WMS 人员名单同步 (docs/HR与WMS仓库打通方案.md 6.6 / 6.7; GET / PUT /api/v1/wms/roster-sync): the roster is a new
+// data flow to the WMS (工号、短名、HR 账号号、工人 / 组长), off by default. An admin switches it on only after ticking both
+// confirmations (the backend refuses with 422 otherwise); switching it off needs none. The codes come from the backend
+// (required_confirmations), the box text is ours.
+export const ROSTER_SYNC_CHECKS = { vvt_updated: '已更新处理活动记录（VVT）', employees_informed: '已告知员工' };
+export const ROSTER_SYNC_DOC = '/research?doc=wms_roster_vvt'; // VVT draft + employee notice (zh / de)
+function RosterSyncBox({ token }) {
+  const showToast = useToast();
+  const navigate = useNavigate();
+  const [state, setState] = useState(null);
+  const [err, setErr] = useState('');
+  const [checks, setChecks] = useState({});
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { api('/api/v1/wms/roster-sync', { token }).then(setState).catch(e => setErr(e.message)); }, [token]);
+  const loaded = !!state;
+  useEffect(() => { // deep link from 仓库作业 (#wms-roster-sync)
+    if (loaded && window.location.hash === '#wms-roster-sync') document.getElementById('wms-roster-sync')?.scrollIntoView({ block: 'start' });
+  }, [loaded]);
+  const required = state?.required_confirmations || [];
+  const ready = required.length > 0 && required.every(c => checks[c.code] === true);
+  const save = async enabled => {
+    if (!enabled && !window.confirm('关闭人员名单同步？\nWMS 下一轮同步（约 1 分钟）起不再按名单建号、停号；已经建的账号保留，工人照样从 HR 进入。')) return;
+    setSaving(true);
+    try {
+      const body = enabled ? { enabled: true, ...Object.fromEntries(required.map(c => [c.code, checks[c.code] === true])) } : { enabled: false };
+      setState(await api('/api/v1/wms/roster-sync', { method: 'PUT', token, body }));
+      setChecks({});
+      showToast(enabled ? '已打开：WMS 下一轮同步（约 1 分钟）起按名单建号、停号' : '已关闭：WMS 下一轮同步起不再按名单建号、停号，已建的账号保留');
+    } catch (e) { showToast(e.message, 'err'); }
+    finally { setSaving(false); }
+  };
+  return (
+    <div id="wms-roster-sync" className="mz-card">
+      <div className="mz-card-t" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
+        客户仓 WMS：人员名单同步
+        {state && <span className={`mz-tag ${state.enabled ? 'mz-ok' : 'mz-warn'}`}>{state.enabled ? '已打开' : `没打开${state.default === false ? '（默认关）' : ''}`}</span>}
+      </div>
+      {err && <div className="mz-hint" style={{ color: 'var(--rd)' }}>{err}</div>}
+      {!err && !state && <div className="mz-hint">加载中…</div>}
+      {state && <>
+        <div className="mz-hint" style={{ fontSize: 12, lineHeight: 1.6 }}>
+          打开后，HR 每次给开通了 WMS 的仓下发快照时带上<b>今天能在这个仓干活的人</b>（家仓、第二仓库、当天驻场的人，和这个仓的组长），WMS 按名单预先建号；名单里没有了的人（驻场结束、改了家仓、离职），下一轮同步（约 1 分钟）就停用。
+          每人只带四项：<b>工号、显示名（按下面「人员名单带的名字」）、HR 账号号、工人 / 组长</b>；没有地址、证件、工资、合同和健康信息。
+          只在 WMS 里我们员工用的界面（后台、PDA）显示，<b>客户门户和甲方账号永远看不到</b>。
+          没打开时快照里没有名单，WMS 照旧在工人第一次从 HR 进入时建号。
+        </div>
+        <div className="mz-hint" style={{ fontSize: 12, marginTop: 6 }}>
+          这是一条新的员工数据流：打开前要先把它写进处理活动记录（VVT，Art. 30 DSGVO），并告知员工（Art. 13 DSGVO）。
+          <button type="button" className="mz-link" style={{ textDecoration: 'underline', color: 'var(--ac2)' }} onClick={() => navigate(ROSTER_SYNC_DOC)}>处理活动记录草稿和员工告知（中文 / 德文）</button>
+        </div>
+        {!state.enabled && <div style={{ marginTop: 10 }}>
+          {required.map(c => (
+            <label key={c.code} className="mz-row" style={{ gap: 8, alignItems: 'flex-start', cursor: 'pointer', fontSize: 12 }}>
+              <input type="checkbox" checked={checks[c.code] === true} disabled={saving} onChange={e => setChecks(prev => ({ ...prev, [c.code]: e.target.checked }))} />
+              <span><b>{ROSTER_SYNC_CHECKS[c.code] || c.label}</b><small className="mz-hint" style={{ display: 'block' }}>{c.label}</small></span>
+            </label>))}
+          <div className="mz-actions" style={{ marginTop: 8 }}>
+            <button type="button" className="mz-btn mz-btn-p" disabled={!ready || saving} onClick={() => save(true)}>打开人员名单同步</button>
+            {!ready && <span className="mz-hint">两项都勾上才能打开</span>}
+          </div>
+        </div>}
+        {state.enabled && <div style={{ marginTop: 10 }}>
+          <div className="mz-hint">已确认：{required.map(c => `${ROSTER_SYNC_CHECKS[c.code] || c.label}${state.confirmations?.[c.code] ? ' ✓' : ''}`).join(' · ')}
+            {state.confirmed_by && <> · {state.confirmed_by}{state.confirmed_at ? ` · ${timeAgo(state.confirmed_at)}` : ''}</>}</div>
+          <div className="mz-actions" style={{ marginTop: 8 }}>
+            <button type="button" className="mz-btn" disabled={saving} onClick={() => save(false)}>关闭人员名单同步</button>
+            <span className="mz-hint">关闭后已建的账号保留，WMS 不再按名单建号、停号</span>
+          </div>
+        </div>}
+        <div className="mz-hint" style={{ marginTop: 8 }}>{state.note}</div>
+        {state.changed_by && <div className="mz-hint">上次修改：{state.changed_by}{state.changed_at ? ` · ${timeAgo(state.changed_at)}` : ''}</div>}
+      </>}
+    </div>
+  );
+}
+
+// 客户仓 WMS 人员名单带的名字 (docs/HR与WMS仓库打通方案.md 1.4 第 5 条 / 2.6): the roster and single sign-on carry
+// 「名 + 姓的首字母」 or only the emp_no into the WMS. Own audited endpoint (GET / PUT /api/v1/wms/roster-name-policy).
+const ROSTER_NAME_EXAMPLE = { short: '例：Ahmed Khan → Ahmed K.', emp_no: '例：WMS 里只看到工号 E1024' };
+function RosterNamePolicyBox({ token }) {
+  const showToast = useToast();
+  const [policy, setPolicy] = useState(null);
+  const [err, setErr] = useState('');
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { api('/api/v1/wms/roster-name-policy', { token }).then(setPolicy).catch(e => setErr(e.message)); }, [token]);
+  const loaded = !!policy;
+  useEffect(() => { // deep link from 仓库作业 (#wms-roster-name)
+    if (loaded && window.location.hash === '#wms-roster-name') document.getElementById('wms-roster-name')?.scrollIntoView({ block: 'start' });
+  }, [loaded]);
+  const pick = async code => {
+    if (!policy || code === policy.policy) return;
+    setSaving(true);
+    try {
+      setPolicy(await api('/api/v1/wms/roster-name-policy', { method: 'PUT', token, body: { policy: code } }));
+      showToast('已保存：WMS 下一轮同步（约 1 分钟）生效');
+    } catch (e) { showToast(e.message, 'err'); }
+    finally { setSaving(false); }
+  };
+  return (
+    <div id="wms-roster-name" className="mz-card">
+      <div className="mz-card-t" style={{ marginBottom: 8 }}>客户仓 WMS：人员名单带的名字</div>
+      {err && <div className="mz-hint" style={{ color: 'var(--rd)' }}>{err}</div>}
+      {!err && !policy && <div className="mz-hint">加载中…</div>}
+      {policy && <>
+        <div className="mz-roles">{policy.options.map(o => (
+          <button key={o.code} type="button" className={`mz-role${policy.policy === o.code ? ' on' : ''}`} disabled={saving} aria-pressed={policy.policy === o.code} onClick={() => pick(o.code)}>
+            {o.label}{o.code === policy.default ? '（默认）' : ''}<small>{ROSTER_NAME_EXAMPLE[o.code] || ''}</small>
+          </button>))}</div>
+        <div className="mz-hint" style={{ marginTop: 8 }}>{policy.note} 名单里永远没有地址、证件、工资和健康信息。</div>
+        {policy.updated_by && <div className="mz-hint">上次修改：{policy.updated_by}{policy.updated_at ? ` · ${timeAgo(policy.updated_at)}` : ''}</div>}
+      </>}
     </div>
   );
 }

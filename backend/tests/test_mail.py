@@ -12,7 +12,7 @@ from sqlalchemy.pool import StaticPool
 import backend.models  # noqa: F401
 from backend.database import Base
 from backend.models.finance import Customer
-from backend.models.mail import MailAccount, OutboundMail
+from backend.models.mail import InboundMail, MailAccount, OutboundMail
 from backend.models.personnel import FileBlob
 from backend.models.user import User
 from backend.routers import mail as R
@@ -108,6 +108,54 @@ class MailTests(unittest.TestCase):
         meta = R.meta(self.fin, self.db)
         self.assertTrue(meta["providers"]["manual"]["ready"])
         self.assertFalse(meta["providers"]["epost"]["ready"])
+
+    def test_file_attachment_ownership(self):
+        """A fin user may attach what they uploaded themselves or what arrived in their department's mailbox — never a
+        file HR uploaded or received, by e-mail or as a letter; admin may attach anything. A bare file id is not enough
+        because every department's inbound attachments share the FileBlob table."""
+        hr_acc = R.create_account(R.AccountIn(name="人事邮箱", address="hr@yuanbo.example", owner_dept="hr", smtp_host="smtp.example.com"), self.admin, self.db)
+        mine = FileBlob(filename="Angebot.pdf", content_type="application/pdf", size=4, sha256="a", data=b"%PDF", uploaded_by="Fin")   # display name
+        hr_blob = FileBlob(filename="AU_Krankmeldung.pdf", content_type="application/pdf", size=4, sha256="b", data=b"%PDF", uploaded_by="HR")
+        fin_in = FileBlob(filename="Rechnung_Mueller.pdf", content_type="application/pdf", size=4, sha256="c", data=b"%PDF", uploaded_by="收件箱 finance@yuanbo.example")
+        hr_in = FileBlob(filename="Bewerbung.pdf", content_type="application/pdf", size=4, sha256="d", data=b"%PDF", uploaded_by="收件箱 hr@yuanbo.example")
+        self.db.add_all([mine, hr_blob, fin_in, hr_in])
+        self.db.flush()
+        att = lambda b, fid=None: json.dumps([{"file_id": fid or b.id, "filename": b.filename, "size": 4, "content_type": "application/pdf"}], ensure_ascii=False)  # noqa: E731
+        self.db.add_all([InboundMail(account_id=self.acc["id"], message_id="<r1@mueller.example>", from_address="buchhaltung@mueller.example", subject="Rechnung",
+                                     has_attachments=True, attachments_json=att(fin_in)),
+                         InboundMail(account_id=hr_acc["id"], message_id="<b1@bewerber.example>", from_address="max@bewerber.example", subject="Bewerbung",
+                                     has_attachments=True, attachments_json=att(hr_in)),
+                         # a finance mail whose attachment id merely starts with hr_blob's id (4 vs 40) must not unlock it
+                         InboundMail(account_id=self.acc["id"], message_id="<r2@mueller.example>", from_address="buchhaltung@mueller.example", subject="Rechnung 2",
+                                     has_attachments=True, attachments_json=att(hr_blob, hr_blob.id * 10))])
+        self.db.commit()
+        address = "Weg 1\n40210 Düsseldorf"
+
+        def send(user, file_id):
+            with mock.patch.object(M, "smtp_send"):
+                return R.send(R.SendIn(account_id=self.acc["id"], to=["ap@amazon.example"], subject="Weiterleitung", body="Anbei", attachments=[f"file:{file_id}"]), user, self.db)
+
+        self.assertEqual(send(self.fin, mine.id)["status"], "sent")
+        self.assertEqual(send(self.fin, fin_in.id)["status"], "sent")
+        self.assertEqual([json.loads(m.attachments_json)[0]["filename"] for m in self.db.scalars(select(OutboundMail).order_by(OutboundMail.id)).all()],
+                         ["Angebot.pdf", "Rechnung_Mueller.pdf"])
+        for blob in (hr_blob, hr_in):
+            with self.assertRaises(HTTPException) as cm:
+                send(self.fin, blob.id)
+            self.assertEqual(cm.exception.status_code, 403)
+            self.assertIn("不是你上传的", cm.exception.detail)
+            with self.assertRaises(HTTPException) as cm:
+                R.create_letter(R.LetterIn(recipient_name="Max", recipient_address=address, subject="Brief", attachment=f"file:{blob.id}"), self.fin, self.db)
+            self.assertEqual(cm.exception.status_code, 403)
+        self.assertEqual(len(self.db.scalars(select(OutboundMail)).all()), 2)        # refused sends record nothing
+        self.assertEqual(R.letters(None, 300, self.fin, self.db), [])
+        with self.assertRaises(HTTPException) as cm:                                   # a missing file is still 404
+            send(self.fin, 9999)
+        self.assertEqual(cm.exception.status_code, 404)
+        # letters follow the same rule: own inbox file fine; admin may use anything, by letter or by mail
+        self.assertEqual(R.create_letter(R.LetterIn(recipient_name="Max", recipient_address=address, subject="Brief", attachment=f"file:{fin_in.id}"), self.fin, self.db)["file_id"], fin_in.id)
+        self.assertEqual(R.create_letter(R.LetterIn(recipient_name="Max", recipient_address=address, subject="Brief", attachment=f"file:{hr_in.id}"), self.admin, self.db)["file_id"], hr_in.id)
+        self.assertEqual(send(self.admin, hr_blob.id)["status"], "sent")
 
 
 if __name__ == "__main__":

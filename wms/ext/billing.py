@@ -39,6 +39,19 @@ def list_fees(period: str = Query("", pattern=r"^(\d{4}-\d{2})?$"), client_code:
     return [{**as_dict(x), "label": FEE_CODES.get(x.fee_code, x.fee_code)} for x in rows]
 
 
+def unreconciled_fees_stmt(tenant_id: str):
+    """Seller fees not on a statement (posted, no statement): the mode switch report's 'unreconciled_fees' item."""
+    return select(FeeEntry).where(FeeEntry.tenant_id == tenant_id, FeeEntry.status == "posted", FeeEntry.statement_id.is_(None))
+
+
+@router.get("/fees/unreconciled")
+def list_unreconciled_fees(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    """0.10 / C§3.6: outside own stock the 费用 / 账单 page is hidden, but admins still void the seller fees left from
+    before the switch (with a reason) — the console's 「待作废的卖家费用」 lists them while there are any. Any mode."""
+    rows = db.scalars(unreconciled_fees_stmt(user.tenant_id).order_by(FeeEntry.occurred_on, FeeEntry.created_at).limit(5000)).all()
+    return [{**as_dict(x), "label": FEE_CODES.get(x.fee_code, x.fee_code)} for x in rows]
+
+
 class ManualFeeIn(BaseModel):
     client_code: str = Field(min_length=1, max_length=100)
     fee_code: str = Field(default="manual", max_length=40)
@@ -50,6 +63,7 @@ class ManualFeeIn(BaseModel):
 
 @router.post("/fees/manual", status_code=201)
 def manual_fee(body: ManualFeeIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    main.require_own_stock(db, user.tenant_id)  # 0.10: the WMS never bills outside own stock — a clear 409, not "exists"
     if body.fee_code not in FEE_CODES:
         bad(422, "Unknown fee code")
     get_client(db, user.tenant_id, body.client_code)
@@ -97,7 +111,11 @@ def _tier_price(item, age_days: int) -> int:
 
 def accrue_storage(db: Session, tenant_id: str, day: date) -> dict:
     """Charge one day of storage per client: Σ lot volume (m³) × price of the lot's age tier.
-    Idempotent per client/day/tier; SKUs without dimensions are reported, not guessed."""
+    Idempotent per client/day/tier; SKUs without dimensions are reported, not guessed.
+    0.10: outside own stock (mode stock + WMS_ALLOW_STOCK) nothing — no storage fee, no missing-dimension exception for
+    the seller."""
+    if not main.own_stock_enabled(db, tenant_id):
+        return {"day": day.isoformat(), "entries": 0, "clients_missing_dimensions": [], "skipped": "own_stock_off"}
     totals: dict[tuple[str, int], float] = {}
     missing: dict[str, set[str]] = {}
     lots = db.execute(select(InventoryLot, SKU).join(SKU, SKU.id == InventoryLot.sku_id).where(
@@ -157,6 +175,9 @@ def statement_dict(db: Session, st: Statement, *, lines: bool = False) -> dict:
 
 @router.post("/statements/generate")
 def generate_statements(body: StatementIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    # 0.10 / Q13: outside own stock the WMS never bills — not even fees booked before the switch. Those are voided by an
+    # admin with a reason (/fees/unreconciled) or, if they are a real receivable, invoiced from HR (billing only in HR).
+    main.require_own_stock(db, user.tenant_id)
     start = date.fromisoformat(body.period + "-01")
     end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
     if end > utcnow().date():  # only from the 1st of the next month: the last day still books fees
@@ -210,6 +231,7 @@ def get_statement(statement_id: str, user: User = Depends(require_roles("admin",
 
 @router.post("/statements/{statement_id}/issue")
 def issue_statement(statement_id: str, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
+    main.require_own_stock(db, user.tenant_id)  # 0.10: a draft made before the switch cannot be issued after it
     st = _statement(db, user, statement_id)
     if st.status != "draft":
         bad(409, "Statement already issued")

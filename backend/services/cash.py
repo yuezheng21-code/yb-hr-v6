@@ -163,6 +163,26 @@ def book_document(db: Session, box_id: int, doc: FinanceDocument, entry_date: da
     if live_document_entry(db, doc.id):
         raise HTTPException(400, "这张凭证已经记过现金账")
     box = lock_box(db, box_id)
+    # each company's cash book holds only its own payments (§ 238 Abs. 1 HGB, § 146 Abs. 1 AO): the DATEV entry follows
+    # the box's company, so a box of another company would book this voucher into the wrong Mandant
+    if (box.entity_id or None) != (doc.entity_id or None):
+        from backend.models.group import LegalEntity
+        from backend.services.group import active_entities
+        if (box.entity_id and doc.entity_id) or len(active_entities(db)) > 1:
+            def name(eid: Optional[int]) -> str:
+                e = db.get(LegalEntity, eid) if eid else None
+                return (e.short_name or e.name) if e else (f"#{eid}" if eid else "未指定公司")
+            # a voucher recorded before vouchers had a company can no longer get one: say how it can still be paid.
+            # A new box only pays it when it opens on or before the payment date and holds the cash (book())
+            new_box = (f"新建时「启用日期」要填收付日期 {entry_date:%d.%m.%Y} 当天或更早，否则会提示日期早于启用日" +
+                       ("" if doc.direction == "receivable" else
+                        "；付款前先把现金记进去（「期初余额」填箱里实有的现金，或先记一笔收入，如从银行取现），否则会提示现金不够"))
+            way_out = (f"请选这家公司的现金箱；还没有的话，到「现金账」给这家公司建一个现金箱（{new_box}），或改用银行转账" if doc.entity_id else
+                       "草稿请先在凭证里选公司；已登记的凭证（多半是凭证还不分公司时登记的）不能再改公司，只能从不选公司的现金箱收付："
+                       f"到「现金账」新建一个不选公司的现金箱（{new_box}）。这张凭证和这笔现金在 DATEV 检查里都列在「未指定公司」，"
+                       "请交给税务师手工记到对的公司")
+            raise HTTPException(400, f"现金箱「{box.name}」属于「{name(box.entity_id)}」，这张凭证属于「{name(doc.entity_id)}」："
+                                     f"每家公司的现金账只能记自己的收付，否则 DATEV 会记到别的公司。{way_out}")
     if doc.direction == "receivable":
         return book(db, box, entry_date=entry_date, direction="in", amount=doc.gross, category="document_receipt",
                     description=f"{doc.document_no or ''} {doc.party_name}".strip(), counterparty=doc.party_name,
@@ -280,6 +300,34 @@ def advance_totals(db: Session, employee_ids: Optional[list[int]] = None) -> dic
             row[k] = round(row[k], 2)
         row["open"] = round(row["given"] - row["returned"] - row["deducted"], 2)
     return out
+
+
+def advance_open_by_employer(db: Session, employee_id: int) -> dict[Optional[int], float]:
+    """The employee's open advance per group company (legal_entities.id, None = no company known). An advance and its cash
+    repayment belong to the company of the cash box that booked them, for a box without a company to the employer on the
+    advance date (contract_coverage.employer_on); a recovery on a payslip to that payslip's company (its entity_id, for a
+    payslip from before that the company recorded on the employee), unless the line names the company whose advance it
+    recovers (advance_entity_id: another group company's box paid it and the two settle it between them — Verrechnung,
+    cash.deduct_advance; None = an advance without any company). Each employer recovers its own advances on its own
+    payslip, also from a former employee who now works for another GmbH; only an advance another company's box paid to
+    someone it never employed is recovered on the employer's payslip, and stays that company's advance here."""
+    from backend.models.employee import Employee
+    from backend.services.contract_coverage import Employers
+    employer = Employers(db, [employee_id])
+    out: dict[Optional[int], float] = {}
+    for e, box_entity in db.execute(select(CashEntry, CashBox.entity_id).join(CashBox, CashBox.id == CashEntry.box_id).where(
+            CashEntry.employee_id == employee_id, CashEntry.category.in_(["advance", "advance_return"]))).all():
+        company = box_entity if box_entity is not None else employer(employee_id, e.entry_date)
+        paid_out = (e.direction == "out") if e.category == "advance" else (e.direction != "in")
+        out[company] = out.get(company, 0.0) + (e.amount if paid_out else -e.amount)
+    emp = db.get(Employee, employee_id)
+    for s in db.scalars(select(Payslip).where(Payslip.employee_id == employee_id)).all():
+        slip_company = s.entity_id if s.entity_id is not None else (emp.entity_id if emp is not None else None)
+        for o in json.loads(s.other_deductions or "[]"):
+            if o.get("advance") and float(o.get("amount") or 0):
+                company = o["advance_entity_id"] if "advance_entity_id" in o else slip_company
+                out[company] = out.get(company, 0.0) - float(o.get("amount") or 0)
+    return {k: round(v, 2) for k, v in out.items()}
 
 
 # ── DATEV ─────────────────────────────────────────────────────────────────

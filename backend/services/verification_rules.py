@@ -5,11 +5,12 @@ from typing import Any
 
 
 def next_case_status(worker_status: str, client_status: str, employer_status: str = "pending") -> str:
+    """client_status 'not_applicable' (Werk / Dienst, 0.8): only the worker and the employer take part."""
     if employer_status in {"confirmed", "resolved"}:
         return "closed"
     if worker_status == "disputed" or client_status == "disputed":
         return "disputed"
-    if worker_status == "confirmed" and client_status == "confirmed":
+    if worker_status == "confirmed" and client_status in {"confirmed", "not_applicable"}:
         return "awaiting_employer"
     return "pending"
 

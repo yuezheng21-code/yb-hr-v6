@@ -157,6 +157,11 @@ class AdminManagedAsset(Base):
     start_date: Mapped[Optional[date]] = mapped_column(Date)
     end_date: Mapped[Optional[date]] = mapped_column(Date, index=True)
     next_action_date: Mapped[Optional[date]] = mapped_column(Date, index=True)
+    # 所属公司 (legal owner, books the asset) / 使用公司 (the group company that uses it). When they differ the owner rents
+    # it to the user at arm's length: intercompany_rent_monthly (net €) goes into the monthly intercompany statement.
+    owner_entity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=True, index=True)
+    user_entity_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("legal_entities.id"), nullable=True, index=True)
+    intercompany_rent_monthly: Mapped[Optional[float]] = mapped_column(Float)
     details_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     notes: Mapped[Optional[str]] = mapped_column(Text)
     created_by: Mapped[str] = mapped_column(String(100), nullable=False)

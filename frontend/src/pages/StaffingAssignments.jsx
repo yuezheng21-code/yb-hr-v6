@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { Loading } from '../components/Spinner.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 
 const today = () => {
   const now = new Date();
@@ -78,12 +80,22 @@ function AssignmentsTable({ rows, onSelect, empty }) {
   );
 }
 
+// which scope types each appointment role may use (backend staffing.SCOPE_TARGET_TYPES)
+export const SCOPE_TYPES_BY_ROLE = {
+  regional_manager: [['region', '区域'], ['customer', '甲方客户']],
+  warehouse_manager: [['customer', '甲方客户'], ['warehouse', '仓库']],
+  team_leader: [['work_package', '工作包']],
+};
+const scopeTypeLabel = row => (row.scope_type === 'customer' && row.region_code ? '甲方 ∩ 片区'
+  : { region: '区域', customer: '甲方', warehouse: '仓库', work_package: '工作包' }[row.scope_type] || row.scope_type);
+const freshScopeForm = () => ({
+  user_id: '', staff_role: 'regional_manager', scope_type: 'region', target: '', region_code: '',
+  effective_from: today(), effective_until: '',
+});
+
 function StaffScopeAssignmentsPanel({ token, user }) {
   const [data, setData] = useState(null);
-  const [form, setForm] = useState({
-    user_id: '', staff_role: 'regional_manager', scope_type: 'region', target: '',
-    effective_from: today(), effective_until: '',
-  });
+  const [form, setForm] = useState(freshScopeForm());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -103,11 +115,11 @@ function StaffScopeAssignmentsPanel({ token, user }) {
   }
   useEffect(() => { reload(); }, [token]);
 
-  const scopeTypeOptions = form.staff_role === 'regional_manager'
-    ? [['region', '区域']]
-    : form.staff_role === 'warehouse_manager'
-      ? [['customer', '甲方客户'], ['warehouse', '仓库']]
-      : [['work_package', '工作包']];
+  const scopeTypeOptions = SCOPE_TYPES_BY_ROLE[form.staff_role] || SCOPE_TYPES_BY_ROLE.team_leader;
+  // 甲方 ∩ 片区: the regions this customer's linked warehouses are in (scope-master-data customers[].zones)
+  const customerZones = form.scope_type === 'customer'
+    ? ((data?.customers || []).find(item => String(item.id) === String(form.target))?.zones || [])
+    : [];
   const targetOptions = form.scope_type === 'region'
     ? (data?.regions || []).map(item => [item.code, item.name])
     : form.scope_type === 'customer'
@@ -128,15 +140,13 @@ function StaffScopeAssignmentsPanel({ token, user }) {
         body: {
           ...form,
           user_id: Number(form.user_id),
+          region_code: form.scope_type === 'customer' && form.region_code ? form.region_code : null,
           effective_until: form.effective_until || null,
         },
       });
       setNotice('组织任命已建立，生效范围会用于经理账号的数据过滤');
       window.setTimeout(() => setNotice(''), 4000);
-      setForm({
-        user_id: '', staff_role: 'regional_manager', scope_type: 'region', target: '',
-        effective_from: today(), effective_until: '',
-      });
+      setForm(freshScopeForm());
       await reload();
     } catch (err) {
       setError(err.message || '保存组织任命失败');
@@ -181,7 +191,7 @@ function StaffScopeAssignmentsPanel({ token, user }) {
         <div>
           <h2 style={{ margin: '0 0 5px', color: 'var(--tx)', fontSize: 17 }}>组织任命与数据范围</h2>
           <div style={{ color: 'var(--tx2)', fontSize: 12 }}>
-            区域经理管区域、驻仓经理管客户或仓库、组长管工作包；多个任命按范围合并，并与账号旧绑定取交集；没有有效任命时按账号绑定，两者都没有则看不到任何仓库。
+            区域经理管区域或某个甲方（可限一个片区）、驻仓经理管客户或仓库、组长管工作包；按甲方任命时可以再限一个片区（甲方 ∩ 片区），只管这个甲方在该片区的仓，同一甲方分给几个人就任命几条。多个任命按范围合并，并与账号旧绑定取交集；没有有效任命时按账号绑定，两者都没有则看不到任何仓库。
             组长在工作包所在的仓库做现场操作（点名、派工、现场平板、工牌、看板），但只能操作派驻到自己工作包的人和这个工作包的任务。
             任命变化当天生效，结束后进入客户仓 WMS 的权限会一并收回。
           </div>
@@ -197,12 +207,8 @@ function StaffScopeAssignmentsPanel({ token, user }) {
         <Field label="组织职责">
           <Select value={form.staff_role} required onChange={event => {
             const role = event.target.value;
-            const types = role === 'regional_manager'
-              ? [['region', '区域']]
-              : role === 'warehouse_manager'
-                ? [['customer', '甲方客户'], ['warehouse', '仓库']]
-                : [['work_package', '工作包']];
-            setForm({ ...form, staff_role: role, scope_type: types[0][0], target: '' });
+            const types = SCOPE_TYPES_BY_ROLE[role] || SCOPE_TYPES_BY_ROLE.team_leader;
+            setForm({ ...form, staff_role: role, scope_type: types[0][0], target: '', region_code: '' });
           }} options={[
             ['regional_manager', '区域经理'],
             ['warehouse_manager', '驻仓经理'],
@@ -210,11 +216,17 @@ function StaffScopeAssignmentsPanel({ token, user }) {
           ]} />
         </Field>
         <Field label="任命范围">
-          <Select value={form.scope_type} required onChange={event => setForm({ ...form, scope_type: event.target.value, target: '' })} options={scopeTypeOptions} />
+          <Select value={form.scope_type} required onChange={event => setForm({ ...form, scope_type: event.target.value, target: '', region_code: '' })} options={scopeTypeOptions} />
         </Field>
         <Field label="范围对象">
-          <Select value={form.target} required onChange={event => setForm({ ...form, target: event.target.value })} options={targetOptions} placeholder={targetOptions.length ? '选择范围' : '当前没有可选范围'} />
+          <Select value={form.target} required onChange={event => setForm({ ...form, target: event.target.value, region_code: '' })} options={targetOptions} placeholder={targetOptions.length ? '选择范围' : '当前没有可选范围'} />
         </Field>
+        {form.scope_type === 'customer' && <Field label="限片区（可选）">
+          <Select value={form.region_code} onChange={event => setForm({ ...form, region_code: event.target.value })}
+            options={customerZones.map(zone => [zone, zone])}
+            placeholder={!form.target ? '先选甲方' : customerZones.length ? '不限片区（这个甲方的全部仓）' : '这个甲方的仓都没填片区'} />
+          <span style={{ fontWeight: 400, color: 'var(--tx3)', fontSize: 11 }}>只管这个甲方在该片区的仓</span>
+        </Field>}
         <Field label="生效日期"><Input type="date" required value={form.effective_from} onChange={event => setForm({ ...form, effective_from: event.target.value })} /></Field>
         <Field label="结束日期（可空）"><Input type="date" value={form.effective_until} onChange={event => setForm({ ...form, effective_until: event.target.value })} /></Field>
         <div style={{ display: 'flex', gap: 8, alignItems: 'end' }}>
@@ -237,7 +249,7 @@ function StaffScopeAssignmentsPanel({ token, user }) {
               : data.assignments.map(row => <tr key={row.id}>
                 <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{row.user_name}</td>
                 <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{staffRoleLabel(row.staff_role)}</td>
-                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{row.target_label} · {row.scope_type}</td>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{row.target_label} · {scopeTypeLabel(row)}</td>
                 <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)', whiteSpace: 'nowrap' }}>{dateText(row.effective_from)} — {dateText(row.effective_until) || '长期'}</td>
                 <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', color: 'var(--tx)' }}>{statusText(row.status)}</td>
                 {canManage && <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}>
@@ -253,6 +265,160 @@ function StaffScopeAssignmentsPanel({ token, user }) {
   );
 }
 
+// 0.3 / 0.6: why a placement was refused (422 派遣和雇主规则 / 409 驻场重叠), one line per reason with the date
+function ReasonList({ items }) {
+  if (!items?.length) return null;
+  return <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 12, lineHeight: 1.6 }}>
+    {items.map((item, i) => <li key={i}>{item.text}{item.date ? `（${item.date} 起）` : ''}</li>)}
+  </ul>;
+}
+
+const blankLease = () => ({ lender_entity_id: '', borrower_entity_id: '', valid_from: today(), valid_until: '', signed_on: today(), notes: '' });
+const blankNomination = () => ({ agreement_id: '', employee_id: '', valid_from: today(), valid_until: '', named_on: today() });
+
+// 集团内派遣合同（集团内 AÜV）：Rental 579 把自己的员工借给 Yuan Bo / CDW 的承揽、服务包时，先登记合同（Textform，第一天前签）
+// 再点名这个人；没有合同和点名，驻场会被拒（雇主必须等于工作包的合同公司）
+function IntraGroupLeasingPanel({ token, user, employees }) {
+  const [rows, setRows] = useState([]);
+  const [entities, setEntities] = useState([]);
+  const [lease, setLease] = useState(blankLease());
+  const [nomination, setNomination] = useState(blankNomination());
+  const [error, setError] = useState('');
+  const [items, setItems] = useState([]);
+  const [notice, setNotice] = useState('');
+  const canWrite = ['admin', 'hr'].includes(user?.role);
+  async function reload() {
+    try { setRows(await api('/api/v1/staffing/intragroup-aueg', { token })); } catch (err) { setError(err.message || '读取集团内派遣合同失败'); }
+  }
+  useEffect(() => {
+    reload();
+    api('/api/v1/group/entities', { token }).then(list => setEntities((list || []).filter(e => e.status === 'active'))).catch(() => setEntities([]));
+  }, [token]);
+  const fail = err => { setError(err.message || '保存失败'); setItems(err.detail?.blockers || []); };
+  const done = text => { setError(''); setItems([]); setNotice(text); window.setTimeout(() => setNotice(''), 3500); reload(); };
+  async function addLease(event) {
+    event.preventDefault();
+    try {
+      await api('/api/v1/staffing/intragroup-aueg', { method: 'POST', token, body: {
+        ...lease, lender_entity_id: Number(lease.lender_entity_id), borrower_entity_id: Number(lease.borrower_entity_id),
+        valid_until: lease.valid_until || null, notes: lease.notes || null } });
+      setLease(blankLease());
+      done('集团内派遣合同已登记，请再点名借出的人');
+    } catch (err) { fail(err); }
+  }
+  async function addNomination(event) {
+    event.preventDefault();
+    try {
+      await api('/api/v1/staffing/intragroup-aueg/' + nomination.agreement_id + '/nominations', { method: 'POST', token, body: {
+        employee_id: Number(nomination.employee_id), valid_from: nomination.valid_from, valid_until: nomination.valid_until || null,
+        named_on: nomination.named_on } });
+      setNomination(blankNomination());
+      done('已点名');
+    } catch (err) { fail(err); }
+  }
+  async function endRow(path, body, text) {
+    try { await api(path, { method: 'PUT', token, body }); done(text); } catch (err) { fail(err); }
+  }
+  const agencies = entities.filter(e => (e.roles || []).includes('aueg'));
+  const own = employees.filter(e => e.source_type === 'own');
+  return (
+    <section style={cardStyle}>
+      <h2 style={{ margin: '0 0 5px', color: 'var(--tx)', fontSize: 17 }}>集团内派遣合同（集团内 AÜV）</h2>
+      <div style={{ color: 'var(--tx2)', fontSize: 12 }}>
+        集团公司之间借人一律由 Rental 579 出借：先登记出借公司 → 借入公司的派遣合同（Textform，借出第一天之前签好），再点名借出的人（点名书在第一天之前发出）。
+        这样借来的人才能上借入公司的承揽 / 服务工作包；派遣工作包只能派 Rental 579 自己雇用的人。还有驻场依赖时，合同和点名不能提前结束。
+      </div>
+      {error && <div role="alert" style={{ ...cardStyle, marginTop: 12, color: '#a43521', borderColor: '#d88873' }}>{error}<ReasonList items={items} /></div>}
+      {notice && <div role="status" style={{ ...cardStyle, marginTop: 12, color: '#257044', borderColor: '#77b68c' }}>{notice}</div>}
+      {canWrite && <form onSubmit={addLease} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginTop: 14 }}>
+        <Field label="出借公司（派遣公司）"><Select value={lease.lender_entity_id} required onChange={e => setLease({ ...lease, lender_entity_id: e.target.value })} options={agencies.map(x => [String(x.id), x.short_name || x.name])} /></Field>
+        <Field label="借入公司"><Select value={lease.borrower_entity_id} required onChange={e => setLease({ ...lease, borrower_entity_id: e.target.value })} options={entities.filter(x => String(x.id) !== lease.lender_entity_id).map(x => [String(x.id), x.short_name || x.name])} /></Field>
+        <Field label="合同开始"><Input type="date" required value={lease.valid_from} onChange={e => setLease({ ...lease, valid_from: e.target.value })} /></Field>
+        <Field label="合同结束（可空）"><Input type="date" value={lease.valid_until} onChange={e => setLease({ ...lease, valid_until: e.target.value })} /></Field>
+        <Field label="Textform 签署日"><Input type="date" required value={lease.signed_on} onChange={e => setLease({ ...lease, signed_on: e.target.value })} /></Field>
+        <div style={{ display: 'flex', alignItems: 'end' }}><button style={buttonStyle}>登记合同</button></div>
+      </form>}
+      {canWrite && rows.some(r => r.status === 'active') && <form onSubmit={addNomination} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginTop: 12 }}>
+        <Field label="点名到合同"><Select value={nomination.agreement_id} required onChange={e => setNomination({ ...nomination, agreement_id: e.target.value })} options={rows.filter(r => r.status === 'active').map(r => [String(r.id), r.agreement_no + ' · ' + r.lender + ' → ' + r.borrower])} /></Field>
+        <Field label="借出的人"><Select value={nomination.employee_id} required onChange={e => setNomination({ ...nomination, employee_id: e.target.value })} options={own.map(x => [String(x.id), x.name + ' · ' + x.emp_no])} /></Field>
+        <Field label="借出开始"><Input type="date" required value={nomination.valid_from} onChange={e => setNomination({ ...nomination, valid_from: e.target.value })} /></Field>
+        <Field label="借出结束（可空）"><Input type="date" value={nomination.valid_until} onChange={e => setNomination({ ...nomination, valid_until: e.target.value })} /></Field>
+        <Field label="点名书发出日"><Input type="date" required value={nomination.named_on} onChange={e => setNomination({ ...nomination, named_on: e.target.value })} /></Field>
+        <div style={{ display: 'flex', alignItems: 'end' }}><button style={buttonStyle}>点名</button></div>
+      </form>}
+      <div style={{ overflowX: 'auto', border: '1px solid var(--bd)', borderRadius: 12, marginTop: 14 }}>
+        <table style={{ width: '100%', minWidth: 760, borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead><tr>{['合同', '出借 → 借入', '期间', '签署日', '状态', '点名'].map(h => <th key={h} style={{ textAlign: 'left', padding: '10px 12px', background: 'var(--bg)', color: 'var(--tx2)', borderBottom: '1px solid var(--bd)' }}>{h}</th>)}</tr></thead>
+          <tbody>
+            {rows.length === 0 ? <tr><td colSpan={6} style={{ padding: 16, textAlign: 'center', color: 'var(--tx3)' }}>还没有集团内派遣合同</td></tr>
+              : rows.map(r => <tr key={r.id}>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}>{r.agreement_no}</td>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}>{r.lender} → {r.borrower}</td>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', whiteSpace: 'nowrap' }}>{dateText(r.valid_from)} — {dateText(r.valid_until) || '长期'}</td>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}>{dateText(r.signed_on)}</td>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}>{{ active: '有效', ended: '已结束', cancelled: '已作废' }[r.status] || r.status}
+                  {canWrite && r.status === 'active' && <button style={{ ...secondaryStyle, marginLeft: 8 }} type="button" onClick={() => endRow('/api/v1/staffing/intragroup-aueg/' + r.id, { status: 'ended', valid_until: today() }, '合同已结束')}>结束</button>}</td>
+                <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}>{(r.nominations || []).map(n => <div key={n.id}>
+                  {n.employee_name} · {dateText(n.valid_from)} — {dateText(n.valid_until) || '长期'}（点名书 {dateText(n.named_on)}）{n.status !== 'active' ? ' · 已取消' : ''}
+                  {canWrite && n.status === 'active' && !n.valid_until && <button style={{ ...secondaryStyle, marginLeft: 6, minHeight: 28 }} type="button" onClick={() => endRow('/api/v1/staffing/intragroup-aueg/nominations/' + n.id, { status: 'active', valid_until: today() }, '点名已结束')}>结束点名</button>}
+                </div>)}</td>
+              </tr>)}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+// 0.3：上线前的现有驻场违规清单（只读，HR / 管理员）：逐条处理，系统不会自动改
+function PlacementViolationsPanel({ token }) {
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState('');
+  const [withCompleted, setWithCompleted] = useState(false);
+  async function load(completed = withCompleted) {
+    setError('');
+    try { setReport(await api('/api/v1/staffing/placement-violations' + (completed ? '?include_completed=true' : ''), { token })); }
+    catch (err) { setError(err.message || '读取违规清单失败'); }
+  }
+  const rows = report?.placements || [];
+  return (
+    <section style={cardStyle}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div>
+          <h2 style={{ margin: '0 0 5px', color: 'var(--tx)', fontSize: 17 }}>现有驻场违规清单</h2>
+          <div style={{ color: 'var(--tx2)', fontSize: 12 }}>按派遣和雇主硬规则、驻场重叠规则检查计划中和进行中的驻场。只读：现有记录不会被自动修改，请逐条结束或改派、补集团内派遣合同和点名、改合同公司。已经在派遣现场违规干过活的（勾选「含已完成」），交律师。</div>
+        </div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <label style={{ fontSize: 12, color: 'var(--tx2)' }}><input type="checkbox" checked={withCompleted} onChange={e => { setWithCompleted(e.target.checked); if (report) load(e.target.checked); }} /> 含已完成</label>
+          <button style={secondaryStyle} type="button" onClick={() => load()}>{report ? '重新检查' : '生成清单'}</button>
+        </div>
+      </div>
+      {error && <div role="alert" style={{ ...cardStyle, marginTop: 12, color: '#a43521', borderColor: '#d88873' }}>{error}</div>}
+      {report && <div style={{ marginTop: 12, fontSize: 12, color: 'var(--tx2)' }}>检查了 {report.checked} 段驻场，{rows.length} 段违规。</div>}
+      {rows.length > 0 && <div style={{ overflowX: 'auto', border: '1px solid var(--bd)', borderRadius: 12, marginTop: 10 }}>
+        <table style={{ width: '100%', minWidth: 820, borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead><tr>{['驻场', '人员', '工作包 / 甲方 / 仓库', '期间', '原因'].map(h => <th key={h} style={{ textAlign: 'left', padding: '10px 12px', background: 'var(--bg)', color: 'var(--tx2)', borderBottom: '1px solid var(--bd)' }}>{h}</th>)}</tr></thead>
+          <tbody>{rows.map(r => <tr key={r.assignment_id}>
+            <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}>#{r.assignment_id} · {statusLabel(r.status)}</td>
+            <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}>{r.employee_name} · {r.emp_no}</td>
+            <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}>{r.package_no} · {r.customer_name || r.customer_id} · {r.warehouse_code}</td>
+            <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)', whiteSpace: 'nowrap' }}>{dateText(r.effective_from)} — {dateText(r.effective_until) || '长期'}</td>
+            <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--bd)' }}><ReasonList items={r.reasons} /></td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      {(report?.aueg_rules_without_document || []).length > 0 && <div style={{ marginTop: 12, fontSize: 12, color: '#a43521' }}>
+        {report.aueg_rules_without_document.map(r => <div key={r.rule_id}>{r.text}</div>)}
+      </div>}
+      {/* 议题 3：合规提示（只读，不算违规、不挡操作）：承揽工作包的客户价按小时 */}
+      {(report?.werk_hourly_packages || []).length > 0 && <div style={{ marginTop: 12, fontSize: 12, color: '#a43521', border: '1px solid #d88873', borderRadius: 10, padding: '8px 10px' }}>
+        <div style={{ fontWeight: 700, marginBottom: 4 }}>⚖ 合规提示：承揽按工时计价（请律师确认）</div>
+        {report.werk_hourly_packages.map(w => <div key={w.work_package_id}>{w.package_no} · {w.customer_name || w.customer_id} · {w.warehouse_code}（驻场 {w.placements} 段）：{w.text}</div>)}
+      </div>}
+    </section>
+  );
+}
+
 export default function StaffingAssignments({ token, user }) {
   const [data, setData] = useState(null);
   const [form, setForm] = useState(freshForm());
@@ -260,8 +426,10 @@ export default function StaffingAssignments({ token, user }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [errorItems, setErrorItems] = useState([]);
   const [notice, setNotice] = useState('');
   const canWrite = ['admin', 'hr', 'mgr'].includes(user?.role);
+  const navigate = useNavigate();
 
   async function reload() {
     setLoading(true);
@@ -313,6 +481,7 @@ export default function StaffingAssignments({ token, user }) {
     event.preventDefault();
     setSaving(true);
     setError('');
+    setErrorItems([]);
     const body = {
       ...form,
       employee_id: Number(form.employee_id),
@@ -331,15 +500,31 @@ export default function StaffingAssignments({ token, user }) {
       reset();
       await reload();
     } catch (err) {
-      setError(err.message || '派工保存失败');
+      // 422 派遣和雇主规则 / 409 驻场重叠: the reasons come as a list (err.detail.blockers), one per rule with its first day
+      setError(err.detail?.blockers?.length ? (err.status === 409 ? '驻场日期重叠，不能保存：' : '不能这样派驻：') : (err.message || '派工保存失败'));
+      setErrorItems(err.detail?.blockers || []);
     } finally {
       setSaving(false);
     }
   }
 
   if (loading && !data) return <Loading />;
+  const live = assignments.filter(row => ['planned', 'active'].includes(row.status));
+  const steps = [
+    { label: '工作包', sub: packages.length ? `${packages.length} 个可派` : '还没有', state: packages.length ? 'done' : 'cur',
+      help: '先在「客户合同与工作包」把甲方和仓库关联、建合同和工作包；派工只能挂在工作包上。', onClick: () => navigate('/delivery-setup') },
+    { label: '建立派工', sub: live.length ? `${live.length} 条待开始 / 执行中` : '还没有', state: live.length ? 'done' : packages.length ? 'cur' : 'todo',
+      help: '选人员和工作包、起止日期和计划周工时。短期项目必须填结束日期。派工生效当天，这个人就能在工作包所在的仓打卡、进它的 WMS；结束、取消或缩短后，WMS 权限当天收回。'
+        + '派遣工作包只能派 Rental 579 雇用的人（甲方合同由 Rental 579 签、许可在整段期间有效，不是供应商的人、不是培训生）；承揽 / 服务工作包只能派合同公司自己的人，或按「集团内派遣合同」点名借来的人。'
+        + '承揽 / 服务驻场可以重叠（同一天不同现场）；派遣驻场不能和同一甲方的其他驻场、也不能和同一现场的承揽 / 服务驻场重叠。' },
+    { label: '组织任命', state: 'todo',
+      help: '在下面「组织任命与数据范围」给经理和组长定范围：区域、甲方（可限一个片区，甲方 ∩ 片区）、仓库或工作包。任命决定他们能看到、能管哪些仓，以及进 WMS 的权限。' },
+    { label: '现场作业', state: live.length ? 'cur' : 'todo', help: '现场派工、打卡、计件；工时和作业记录按工作包入账。', onClick: () => navigate('/site-dispatch') },
+  ];
   return (
     <div style={{ maxWidth: 1320, margin: '0 auto', padding: '8px 0 28px' }}>
+      <ProcessGuide title="驻场编制的流程" page="驻场编制" path="/staffing" token={token} steps={steps}
+        facts={{ 可派工作包: packages.length, 派工记录: assignments.length, 待开始或执行中: live.length }} />
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, alignItems: 'flex-start', flexWrap: 'wrap', marginBottom: 18 }}>
         <div>
           <div style={{ color: 'var(--ac)', fontSize: 11, fontWeight: 900, letterSpacing: 1.5 }}>PEOPLE · PACKAGE · SCOPE</div>
@@ -348,7 +533,7 @@ export default function StaffingAssignments({ token, user }) {
         </div>
         <button style={secondaryStyle} onClick={reload} disabled={loading}>刷新数据</button>
       </div>
-      {error && <div role="alert" style={{ ...cardStyle, color: '#a43521', borderColor: '#d88873' }}>{error}</div>}
+      {error && <div role="alert" style={{ ...cardStyle, color: '#a43521', borderColor: '#d88873' }}>{error}<ReasonList items={errorItems} /></div>}
       {notice && <div role="status" style={{ ...cardStyle, color: '#257044', borderColor: '#77b68c' }}>{notice}</div>}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, marginBottom: 16 }}>
@@ -414,6 +599,8 @@ export default function StaffingAssignments({ token, user }) {
           empty="当前范围没有派工记录"
         />
       </section>
+      {['admin', 'hr', 'operations_director'].includes(user?.role) && <IntraGroupLeasingPanel token={token} user={user} employees={employees} />}
+      {['admin', 'hr'].includes(user?.role) && <PlacementViolationsPanel token={token} />}
       {['admin', 'hr', 'mgr', 'wh'].includes(user?.role) && <StaffScopeAssignmentsPanel token={token} user={user} />}
     </div>
   );

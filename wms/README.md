@@ -1,6 +1,6 @@
 # Segen WMS (standalone service)
 
-This directory is the reusable partner-warehouse WMS template. It is deployed as a separate service and database for each partner warehouse; it is not mounted inside the ERP/CRM. Each deployment has a warehouse administrator, client portal accounts, worker accounts, inventory, operation history and a warehouse-specific ERP API credential. Clients within that warehouse are isolated by client code. `WMS_INSTANCE_SLUG` pins a deployment to its assigned warehouse; application tenant checks remain as defense in depth.
+This directory is the reusable partner-warehouse WMS template. It runs as its own service and database, not mounted inside the ERP/CRM. The default is one shared multi-warehouse deployment managed from HR: every warehouse is a tenant that HR opens, syncs and stops through the platform API (`WMS_PLATFORM_KEY`, `ext/platform.py`; in HR: 仓库 › 开通 WMS). Each warehouse has its own administrator, client portal accounts, worker accounts, inventory, operation history and warehouse-specific HR / ERP keys; every query is filtered by tenant, and clients within a warehouse are isolated by client code. A single-warehouse deployment (its own service and database, pinned with `WMS_INSTANCE_SLUG`) is set up only when a client contract requires it.
 
 ## Architecture and data flow
 
@@ -163,7 +163,8 @@ export WMS_BOOTSTRAP_TENANT=demo-warehouse
 export WMS_BOOTSTRAP_TENANT_NAME="Demo Warehouse"
 export WMS_BOOTSTRAP_ADMIN=admin
 export WMS_BOOTSTRAP_PASSWORD='change-this-demo-password'
-# For a dedicated partner deployment, pin it to its warehouse slug:
+# Only for a single-warehouse deployment a client contract requires, pin it to that warehouse's slug
+# (the shared multi-warehouse deployment leaves it unset; HR opens its warehouses through the platform API):
 export WMS_INSTANCE_SLUG=demo-warehouse
 uvicorn main:app --reload --port 8000
 ```
@@ -176,15 +177,17 @@ For local-only use, SQLite is the default. Production must set a managed Postgre
 
 ## Deploy as a separate Render service
 
-For every partner warehouse, create a **new Web Service and a separate managed PostgreSQL database** connected to this repository, set **Root Directory** to `wms`, and deploy its Dockerfile. Set a unique `WMS_INSTANCE_SLUG`, `DATABASE_URL`, `WMS_JWT_SECRET`, and `WMS_ENCRYPTION_KEY` for that warehouse; set `ERP_INGEST_URL` to the ERP receiver (not needed when the warehouse is paired with HR by 对接码). Provision the first tenant/admin through a one-off shell/console command after deploy. A sample variable file is in `.env.example`; do not use its placeholder values in production.
+**Default: one shared multi-warehouse deployment, managed from HR.** Create one **Web Service and one managed PostgreSQL database** connected to this repository, set **Root Directory** to `wms`, and deploy its Dockerfile. Set `DATABASE_URL`, `WMS_JWT_SECRET`, `WMS_ENCRYPTION_KEY` and `WMS_PLATFORM_KEY` (at least 32 random characters); leave `WMS_INSTANCE_SLUG`, `WMS_SSO_SECRET` and `HR_JOBS_URL` unset, because they would apply to every warehouse of the deployment. In HR, register the service under 客户仓 WMS › WMS 部署 (address + the same platform key, then 测试连接), and open each warehouse from HR's 仓库 page (开通 WMS): the WMS creates the tenant, seeds locations and stores the HR address and keys, with no pairing code and no first-admin command. `WMS_HR_URL` (the HR address, https) gives the login page its 用集团账号登录 link when no warehouse is named in the address.
+
+**Single-warehouse deployment, only when a client contract requires it:** a new Web Service and database as above, plus a unique `WMS_INSTANCE_SLUG` for that warehouse (the platform API then refuses any other warehouse with 409). With `WMS_PLATFORM_KEY` set it is still opened and managed from HR (register it as its own WMS 部署); without it, set `ERP_INGEST_URL` or pair it by 对接码 and provision the first tenant/admin through a one-off shell/console command. A sample variable file is in `.env.example`; do not use its placeholder values in production.
 
 This repository change does not create a Render service or database. Those are separate billable resources and should be provisioned after service size, region, and database plan are chosen.
 
 ## Single sign-on from HR
 
-HR (yb-hr-v6) is the account source. In HR, an admin adds this deployment under **客户仓 WMS** (address, tenant slug, shared secret); people then enter with one click, without a WMS password.
+HR (yb-hr-v6) is the account source. On the default shared deployment, HR's 开通 WMS writes each warehouse's sign-on secret and push key on both sides at once (no pairing code); people then enter with one click from HR, without a WMS password. A warehouse HR manages (`managed_by` 'hr') refuses a pasted pairing code, 断开 and the manual ERP key with 409; its link changes only from HR (同步, 同步并更换密钥, 停用 WMS). For a hand-made warehouse, an admin adds it in HR under **客户仓 WMS** (address, tenant slug, shared secret):
 
-- **Easiest: the pairing code.** In HR → 客户仓 WMS → 生成对接码, then in this WMS → 系统设置 → 对接 HR 系统 → paste → 连接. That stores the HR address, the ingest key and the single-sign-on secret for this tenant (encrypted with `WMS_ENCRYPTION_KEY`); no environment variables are needed. See `docs/WMS对接HR说明.md`.
+- **Hand-made warehouses: the pairing code.** In HR → 客户仓 WMS → 生成对接码, then in this WMS → 系统设置 → 对接 HR 系统 → paste → 连接. That stores the HR address, the ingest key and the single-sign-on secret for this tenant (encrypted with `WMS_ENCRYPTION_KEY`); no environment variables are needed. See `docs/WMS对接HR说明.md`.
 - Older deployments can still set `WMS_SSO_SECRET` (at least 32 characters, the same value in HR) and `WMS_HR_URL` (the HR address, https) as environment variables; they are the fallback when the tenant has not been paired. Without either, `/sso` is off.
 - With the HR address known (paired or `WMS_HR_URL`), the WMS login page shows **用集团账号登录** (opens HR at the WMS entrance) and **反馈 / 工单 → HR**.
 - HR signs a one-time link valid for 60 seconds (`/sso?t=…`, HS256, issuer `yb-hr`, audience = tenant slug). Each link works once.

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../services/api.js';
 import ProcessGuide from '../components/ProcessGuide.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -9,6 +9,7 @@ import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 import FinanceDocuments from './FinanceDocuments.jsx';
 import SfnReport from './SfnReport.jsx';
 import PayrollMonth from './PayrollMonth.jsx';
+import MailHistory from '../components/MailHistory.jsx';
 
 const F = '/api/v1/finance';
 const eur = (v) => (v == null ? '—' : `€${Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -73,6 +74,47 @@ export default function Finance({ token, user }) {
   );
 }
 
+/** 导入税/社保扣款 CSV — each GmbH is its own DATEV Mandant and PNRs repeat between companies: with several companies
+ *  the file is imported for one company and only its employees are matched; a PNR that is still ambiguous is not applied.
+ *  The companies offered are those of the month's DATEV check: the active ones and 已停用 ones that still have payroll that month. */
+function StatutoryImport({ token, period, showToast, onDone }) {
+  const [check, setCheck] = useState(null);   // null = still loading
+  const [entityId, setEntityId] = useState('');
+  useEffect(() => { setCheck(null); api(`${F}/datev/check?period=${period}`, { token }).then(setCheck).catch(() => setCheck({})); }, [period]); // eslint-disable-line react-hooks/exhaustive-deps
+  const choices = (check?.blocks || []).filter(b => b.entity).map(b => b.entity);
+  const multi = !!check?.multi_entity;
+  // one active company: it is preselected (a closed one with payroll this month can still be picked)
+  const chosen = choices.some(e => String(e.id) === entityId) ? entityId : (!multi && choices.length ? String(choices[0].id) : '');
+  const label = e => (e ? `${e.short_name || e.name}${e.status !== 'active' ? '（已停用）' : ''}` : '');
+  const chosenLabel = label(choices.find(e => String(e.id) === chosen));
+  const importCsv = async (file) => {
+    const fd = new FormData(); fd.append('file', file);
+    const q = new URLSearchParams({ period, ...(chosen ? { entity_id: chosen } : {}) });
+    const res = await fetch(`${F}/payslips/import-statutory?${q}`, { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: fd, credentials: 'same-origin' });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(r.detail || '导入失败', 'err'); return; }
+    const ambiguous = r.ambiguous || [];
+    const other = r.other_company || [];
+    const msg = `已导入 ${r.matched} 人${r.unmatched?.length ? `；未匹配：${r.unmatched.join(', ')}` : ''}${r.skipped_issued ? `；已签发未改动 ${r.skipped_issued} 张` : ''}`
+      + (other.length ? `；其中 ${other.join(', ')} 是别的公司的员工，没有导入（这份 CSV 可能不是「${chosenLabel || '所选公司'}」的：请在左边选对公司再导入）` : '')
+      + (ambiguous.length ? `；人员编号重复或和工号对不上、没有导入：${ambiguous.join(', ')}（同一个 PNR 对应多名员工，或 CSV 里的 PNR 和工号不是同一个人——到「工资月 › 薪资方式」核对 DATEV PNR，或在 CSV 里只用工号 emp_no）` : '');
+    showToast(msg, ambiguous.length || r.unmatched?.length ? 'err' : undefined); onDone();
+  };
+  const pick = e => {
+    if (check === null) { e.preventDefault(); showToast('正在读取本月有哪些公司，请稍等一下再点', 'err'); return; }
+    if (multi && !chosen) { e.preventDefault(); showToast('先选公司：每家公司在 DATEV 是单独的 Mandant，人员编号会重复。请选这份工资核算结果是哪家公司的', 'err'); }
+  };
+  return (
+    <>
+      {choices.length > 1 && <select className="mz-select" value={chosen} onChange={e => setEntityId(e.target.value)} title="这份 CSV 是哪家公司的工资核算结果（每家公司一个 DATEV Mandant；已停用的公司只在本月还有工资时出现）"
+        style={{ width: 200, ...(!chosen ? { borderColor: 'var(--bad)' } : {}) }}>
+        {multi && <option value="">导入哪家公司？</option>}{choices.map(e => <option key={e.id} value={e.id}>{label(e)}</option>)}</select>}
+      <label className="mz-btn" style={{ cursor: 'pointer' }} onClick={pick}>导入税/社保扣款 CSV{choices.length > 1 && chosenLabel ? `（${chosenLabel}）` : ''}
+        <input type="file" accept=".csv,.txt" style={{ display: 'none' }} onChange={e => { if (e.target.files[0]) importCsv(e.target.files[0]); e.target.value = ''; }} /></label>
+    </>
+  );
+}
+
 // ─────────────────────────────────────────────────────────────────────
 function Payslips({ token, user }) {
   const showToast = useToast();
@@ -80,19 +122,32 @@ function Payslips({ token, user }) {
   const [list, setList] = useState(null);
   const [sel, setSel] = useState(null);
   const [checked, setChecked] = useState([]);
+  const [entities, setEntities] = useState([]);   // the employer company of each payslip (one payslip per employment relationship)
   const load = () => api(`${F}/payslips?period=${period}`, { token }).then(l => { setList(l); setChecked([]); }).catch(e => showToast(e.message, 'err'));
   const lt = useListTools(list || [], { warehouse: 'warehouse_code' }, token);
+  const company = id => { const x = entities.find(en => en.id === id); return x ? (x.short_name || x.name) : (id ? `公司 #${id}` : '未指定公司'); };
+  const showCompany = entities.length > 0;
   const COLS = [
-    { label: '工资条号', value: 'slip_no' }, { label: '工号', value: 'emp_no' }, { label: '姓名', value: 'emp_name' }, { label: '仓库', value: 'warehouse_code' },
+    { label: '工资条号', value: 'slip_no' }, { label: '工号', value: 'emp_no' }, { label: '姓名', value: 'emp_name' },
+    ...(showCompany ? [{ label: '雇主公司', value: s => company(s.entity_id) }] : []), { label: '仓库', value: 'warehouse_code' },
     { label: 'DATEV PNR', value: s => s.employee?.datev_pnr }, { label: '天数', value: 'work_days', type: 'int' }, { label: '工时', value: 'total_hours', type: 'num', sum: true },
     { label: '税前', value: 'gross', type: 'money', sum: true }, { label: '税/社保', value: 'statutory_total', type: 'money', sum: true },
     { label: '其他扣款', value: s => (s.other_deductions || []).reduce((a, o) => a + o.amount, 0), type: 'money', sum: true },
     { label: '实发', value: 'payout', type: 'money', sum: true }, { label: '状态', value: s => (s.status === 'issued' ? '已签发' : '草稿') },
   ];
   useEffect(() => { load(); }, [period]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { api('/api/v1/group/entities', { token }).then(setEntities).catch(() => setEntities([])); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const generate = async () => {
-    try { const r = await api(`${F}/payslips/generate`, { method: 'POST', body: { period }, token }); showToast(`新建 ${r.created}，更新 ${r.updated}，已签发未改动 ${r.skipped_issued}${r.unverified_timesheets ? `；${r.unverified_timesheets} 条已入账工时尚未三方确认，未计入` : ''}`); load(); }
+    try {
+      const r = await api(`${F}/payslips/generate`, { method: 'POST', body: { period }, token });
+      // employer changes, removed drafts, an old database that keeps one payslip per person: say so, never silently
+      const notes = (r.notes || []).filter(n => /雇主公司|劳动关系|PostgreSQL/.test(n));
+      showToast(`新建 ${r.created}，更新 ${r.updated}，已签发未改动 ${r.skipped_issued}${r.unverified_timesheets ? `；${r.unverified_timesheets} 条计件 / 卸柜行还没有我方数量确认，这次不发；可在「工资月」页做截止日确认` : ''}`
+        + (r.worker_disputed?.length ? `；${r.worker_disputed.length} 条工人有异议的工时按雇主记录照发（「工资月 › 工资闸门」里列出）` : '')
+        + (notes.length ? `。${notes.join('；')}` : ''), notes.some(n => /PostgreSQL|对不上/.test(n)) ? 'err' : undefined);
+      load();
+    }
     catch (e) { showToast(e.message, 'err'); }
   };
   const issue = async (ids) => {
@@ -100,13 +155,6 @@ function Payslips({ token, user }) {
     if (!window.confirm(`签发 ${ids.length} 张工资条？签发后锁定，PDF 存入员工档案，工人可在「我的工资条」查看。`)) return;
     try { const r = await api(`${F}/payslips/issue`, { method: 'POST', body: { ids }, token }); showToast(`已签发 ${r.issued} 张`); load(); }
     catch (e) { showToast(e.message, 'err'); }
-  };
-  const importCsv = async (file) => {
-    const fd = new FormData(); fd.append('file', file);
-    const res = await fetch(`${F}/payslips/import-statutory?period=${period}`, { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: fd });
-    const r = await res.json().catch(() => ({}));
-    if (!res.ok) { showToast(r.detail || '导入失败', 'err'); return; }
-    showToast(`已导入 ${r.matched} 人${r.unmatched.length ? `，未匹配：${r.unmatched.join(', ')}` : ''}`); load();
   };
   if (!list) return <Loading />;
   const drafts = list.filter(s => s.status === 'draft');
@@ -117,8 +165,7 @@ function Payslips({ token, user }) {
         <div className="mz-actions" style={{ flexWrap: 'wrap' }}>
           <input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: 150 }} />
           <button className="mz-btn mz-btn-p" onClick={generate}>从已入账工时生成</button>
-          <label className="mz-btn" style={{ cursor: 'pointer' }}>导入税/社保扣款 CSV
-            <input type="file" accept=".csv,.txt" style={{ display: 'none' }} onChange={e => { if (e.target.files[0]) importCsv(e.target.files[0]); e.target.value = ''; }} /></label>
+          <StatutoryImport token={token} period={period} showToast={showToast} onDone={load} />
           <button className="mz-btn" disabled={!checked.length} onClick={() => issue(checked)}>签发所选 {checked.length || ''}</button>
           <button className="mz-btn" disabled={!drafts.length} onClick={() => issue(drafts.map(s => s.id))}>全部签发 {drafts.length || ''}</button>
         </div>
@@ -145,7 +192,8 @@ function Payslips({ token, user }) {
               return (
                 <tr key={s.id}>
                   <td><input type="checkbox" disabled={s.status !== 'draft'} checked={checked.includes(s.id)} onChange={e => setChecked(e.target.checked ? [...checked, s.id] : checked.filter(x => x !== s.id))} /></td>
-                  <td><div style={{ fontWeight: 500 }}>{s.emp_name}</div><div className="mz-muted">{s.emp_no}{s.employee?.datev_pnr ? ` · PNR ${s.employee.datev_pnr}` : ''}</div></td>
+                  <td><div style={{ fontWeight: 500 }}>{s.emp_name}</div><div className="mz-muted">{s.emp_no}{s.employee?.datev_pnr ? ` · PNR ${s.employee.datev_pnr}` : ''}
+                    {showCompany && <span title="这张工资条的雇主公司（抬头、LODAS Mandant）：月中换公司的员工每家公司一张"> · {company(s.entity_id)}</span>}</div></td>
                   <td className="mz-num" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{s.total_hours} h · {s.work_days} 天</td>
                   <td className="mz-num" style={{ textAlign: 'right' }}>{eur(s.gross)}</td>
                   <td className="mz-num" style={{ textAlign: 'right', color: s.statutory_source === 'none' ? 'var(--og)' : undefined }}>{s.statutory_source === 'none' ? '未录入' : eur(s.statutory_total)}</td>
@@ -312,6 +360,7 @@ function SupplierStatements({ token, user }) {
 // ─────────────────────────────────────────────────────────────────────
 function Invoices({ token, user }) {
   const showToast = useToast();
+  const navigate = useNavigate();
   const [list, setList] = useState(null);
   const [customers, setCustomers] = useState([]);
   const [filter, setFilter] = useState('');
@@ -452,7 +501,8 @@ function Invoices({ token, user }) {
                 <td className="mz-num" style={{ textAlign: 'right' }}>{eur(i.net)}</td>
                 <td className="mz-num" style={{ textAlign: 'right', fontWeight: 600 }}>{eur(i.gross)}</td>
                 <td><Tag color={i.document_type === 'proforma' ? 'var(--tx3)' : i.overdue ? 'var(--rd)' : INV_STATUS[i.status][1]}>{i.document_type === 'proforma' && i.status === 'issued' ? '形式发票已签发' : i.overdue ? '逾期' : INV_STATUS[i.status][0]}</Tag></td>
-                <td style={{ textAlign: 'right' }}><button className="mz-btn mz-btn-s" onClick={e => { e.stopPropagation(); openFile(`${F}/invoices/${i.id}/pdf`, token).catch(x => showToast(x.message, 'err')); }}>PDF</button></td>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}><button className="mz-btn mz-btn-s" onClick={e => { e.stopPropagation(); openFile(`${F}/invoices/${i.id}/pdf`, token).catch(x => showToast(x.message, 'err')); }}>PDF</button>
+                  {i.status === 'issued' && i.invoice_no && <>{' '}<button className="mz-btn mz-btn-s" title="跳到「邮件与信函 › 发邮件」：发票 PDF 和客户邮箱已带上" onClick={e => { e.stopPropagation(); const q = new URLSearchParams({ tab: 'compose', attach: `invoice:${i.id}`, attach_name: `${i.invoice_no}.pdf`, to: customers.find(c => c.id === i.customer_id)?.email || '', subject: `Rechnung ${i.invoice_no}`, related_type: 'invoice', related_id: String(i.id), related_label: i.invoice_no }); navigate(`/mail?${q}`); }}>发邮件</button></>}</td>
               </tr>
             ))}</tbody>
           </table></div>
@@ -538,13 +588,17 @@ function Invoices({ token, user }) {
           <div className="mz-hint">单价取自「仓库价格配置」与「作业类型」中的客户单价；同一项工作不要同时按工时和计件计费。生成后可逐行修改、增删明细。</div>
         </Drawer>
       )}
-      {edit && <InvoiceDrawer key={`${edit.id}-${edit.status}-${edit.updated_at}`} inv={edit} token={token} canWrite={canWrite} onClose={() => setEdit(null)} onChange={(x) => { load(); if (x) setEdit(x); else setEdit(null); }} />}
+      {edit && <InvoiceDrawer key={`${edit.id}-${edit.status}-${edit.updated_at}`} inv={edit} token={token} canWrite={canWrite} entities={entities} customers={customers} onClose={() => setEdit(null)} onChange={(x) => { load(); if (x) setEdit(x); else setEdit(null); }} />}
     </>
   );
 }
 
-function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
+function InvoiceDrawer({ inv, token, canWrite, entities = [], customers = [], onClose, onChange }) {
   const showToast = useToast();
+  // intercompany draft (集团 › 内部结算: group customer, note "Konzernüberlassung…" / "Konzernumlage…"): its issuer is the
+  // lender and stays (PUT /entity refuses): the statement finds the invoice by issuer, another one would bill the hours again
+  const intercompany = inv.kind === 'invoice' && /^(Konzernüberlassung|Konzernumlage)/.test(inv.notes || '')
+    && !!customers.find(c => c.id === inv.customer_id)?.group_entity_id;
   const [lines, setLines] = useState(inv.lines.map(l => ({ ...l })));
   const [notes, setNotes] = useState(inv.notes || '');
   const initialMeta = {
@@ -580,6 +634,13 @@ function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
     if (!window.confirm('删除此草稿？')) return;
     try { await api(`${F}/invoices/${inv.id}`, { method: 'DELETE', token }); showToast('已删除'); onChange(null); } catch (e) { showToast(e.message, 'err'); }
   };
+  // draft only (PUT /entity): the issuer decides letterhead, number series and which advance invoices a final invoice deducts
+  const setEntity = async (entityId) => {
+    if (!entityId) return;
+    if (dirty) { showToast('请先保存修改，再改开票公司（改公司后会按新公司重新计算预付款扣除）', 'err'); return; }
+    try { const r = await api(`${F}/invoices/${inv.id}/entity`, { method: 'PUT', token, body: { entity_id: Number(entityId) } }); showToast(meta.document_type === 'final_invoice' ? '开票公司已更改，预付款扣除已按新公司重新计算' : '开票公司已更改'); onChange(r); }
+    catch (e) { showToast(e.message, 'err'); }
+  };
   const cancel = () => { const r = window.prompt('作废原因（会写在红字发票上）：'); if (r && r.trim().length >= 2) call('/cancel', { reason: r.trim() }, '已作废并生成红字发票'); };
   const paid = () => { const d = window.prompt('收款日期（YYYY-MM-DD）：', new Date().toISOString().slice(0, 10)); if (d) call('/paid', { paid_at: d }, '已登记收款'); };
   const set = (i, k, v) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
@@ -597,6 +658,12 @@ function InvoiceDrawer({ inv, token, canWrite, onClose, onChange }) {
       </>}>
       {inv.warnings?.length > 0 && <div className="mz-card" style={{ background: 'var(--bg3)', padding: 10 }}>{inv.warnings.map(w => <div key={w} className="mz-hint" style={{ color: 'var(--og)' }}>⚠ {w}</div>)}</div>}
       {draft && <div className="mz-card" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12 }}>
+        {entities.length > 0 && intercompany && <div className="mz-hint" style={{ gridColumn: '1 / -1' }}>开票公司：{entities.find(e => e.id === inv.entity_id)?.name || '—'}（集团内部发票的开票公司由内部结算决定，不能改）</div>}
+        {entities.length > 0 && !intercompany && <div className="mz-field" style={{ gridColumn: '1 / -1' }}><label>开票公司（抬头、发票编号、可扣的预付款都跟着公司）</label>
+          <select className="mz-select" disabled={!canWrite} value={inv.entity_id || ''} onChange={e => setEntity(e.target.value)}>
+            {!inv.entity_id && <option value="">未选择（开具前必须选）</option>}
+            {entities.filter(e => e.status === 'active' || e.id === inv.entity_id).map(e => <option key={e.id} value={e.id}>{e.name}{e.status !== 'active' ? '（已停用）' : ''}</option>)}
+          </select></div>}
         <div className="mz-field"><label>票据模板</label><select className="mz-select" value={meta.document_type} onChange={e => setMeta({ ...meta, document_type: e.target.value, tax_treatment: e.target.value === 'proforma' ? 'no_vat' : meta.tax_treatment })}>
           <option value="service_invoice">服务账单</option><option value="standard_invoice">非出口账单</option><option value="export_invoice">出口/国际账单</option><option value="proforma">形式发票</option><option value="advance_invoice">预付款账单</option><option value="final_invoice">结算账单</option>
         </select></div>
@@ -700,7 +767,7 @@ function Customers({ token, user }) {
         )}
       </div>
       {f && (
-        <Drawer title={f.id ? '编辑客户' : '添加客户'} onClose={() => setForm(null)}
+        <Drawer title={f.id ? '编辑客户' : '添加客户'} width={f.id ? 720 : 560} onClose={() => setForm(null)}
           footer={<><button className="mz-btn" onClick={() => setForm(null)}>取消</button><button className="mz-btn mz-btn-p" onClick={save}>保存</button></>}>
           <div className="mz-field"><label>公司名称（开票抬头）*</label>
             <div className="mz-actions"><input className="mz-input" value={f.name} onChange={e => { set('name', e.target.value); setCompanyLookup(null); }} placeholder="输入法定公司名称" />
@@ -738,6 +805,10 @@ function Customers({ token, user }) {
             </div></div>
           <label className="mz-switch">欧盟其他国家企业客户：§ 13b 反向征收（0% 增值税）<input type="checkbox" checked={f.reverse_charge} onChange={e => set('reverse_charge', e.target.checked)} /></label>
           <label className="mz-switch">启用<input type="checkbox" checked={f.is_active} onChange={e => set('is_active', e.target.checked)} /></label>
+          {f.id && <>
+            <div className="mz-section">邮件往来（发给 / 收自这个客户的邮件、发票邮件和信函）</div>
+            <MailHistory token={token} type="customer" id={f.id} name={f.name} email={f.email} address={f.address} label={f.name} />
+          </>}
         </Drawer>
       )}
     </>
@@ -747,58 +818,234 @@ function Customers({ token, user }) {
 // ─────────────────────────────────────────────────────────────────────
 function Datev({ token, user }) {
   const showToast = useToast();
+  const navigate = useNavigate();
   const [period, setPeriod] = useState(lastMonth());
+  // each GmbH is its own DATEV client (Mandant): the chosen company is kept while switching months
+  const [entityId, setEntityId] = useState('');
   const [check, setCheck] = useState(null);
   const [ustva, setUstva] = useState(null);
+  const [ustvaErr, setUstvaErr] = useState('');
+  const [reload, setReload] = useState(0);
+  const [got, setGot] = useState({});
+  const [pnrIn, setPnrIn] = useState({});   // 0.16: PNR typed per (person, company) of a closed month
   const fin = ['admin', 'fin'].includes(user.role);
   useEffect(() => {
-    setCheck(null); setUstva(null);
-    api(`${F}/datev/check?period=${period}`, { token }).then(setCheck).catch(e => showToast(e.message, 'err'));
-    if (fin) api(`${F}/tax/ustva?period=${period}`, { token }).then(setUstva).catch(() => {});
-  }, [period]); // eslint-disable-line react-hooks/exhaustive-deps
-  const dl = (path, name) => saveFile(path, token, name).catch(e => showToast(e.message, 'err'));
+    setCheck(null);
+    api(`${F}/datev/check?period=${period}`, { token }).then(c => {
+      setCheck(c);
+      // the companies of the check blocks: the active ones and 已停用 ones that still have records this month
+      const ids = (c.blocks || []).filter(b => b.entity).map(b => String(b.entity.id));
+      setEntityId(prev => (ids.includes(prev) ? prev : !c.multi_entity && ids.length ? ids[0] : ''));
+    }).catch(e => showToast(e.message, 'err'));
+  }, [period, reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  // UStVA of the company chosen above (each GmbH files its own, § 18 UStG); no company = the Organschaft's group total,
+  // which the server refuses without an Organschaft (400 → shown in the card)
+  useEffect(() => {
+    if (!fin) return undefined;
+    let live = true;
+    setUstva(null); setUstvaErr('');
+    api(`${F}/tax/ustva?period=${period}${entityId ? `&entity_id=${entityId}` : ''}`, { token })
+      .then(u => { if (live) setUstva(u); })
+      .catch(e => { if (live) setUstvaErr(e.message); });
+    return () => { live = false; };
+  }, [period, entityId, reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  const multi = !!check?.multi_entity;
+  const blocks = check?.blocks || [];
+  const block = blocks.find(b => b.entity && String(b.entity.id) === entityId) || (multi ? undefined : blocks[0]);
+  const ent = block?.entity;
+  // what can be exported: one company per block (a closed GmbH still has its final months: 已停用)
+  const choices = blocks.filter(b => b.entity).map(b => b.entity);
+  const closedTag = e => (e && e.status !== 'active' ? '（已停用）' : '');
+  const ready = !!block;
+  const wait = !check ? '检查中…' : '先在上方选公司';
+  const q = ent ? `&entity_id=${ent.id}` : '';
+  const files = block?.files || {};
+  const unassigned = check?.unassigned?.warnings || [];
+  const key = k => `${period}|${entityId}|${k}`;
+  const dl = (k, path, name) => {
+    if (!ready) { showToast('请先在上方「公司」下拉框选择公司：每家公司在 DATEV 是单独的 Mandant，要分别导出', 'err'); return; }
+    saveFile(path, token, name).then(() => setGot(g => ({ ...g, [key(k)]: true }))).catch(e => showToast(e.message, 'err'));
+  };
+  // 0.16 PNR interim rule: closed month, a person whose employer that month is not today's file employer (or who had two):
+  // finance confirms the PNR this company's file uses before the month is exported again (the server refuses until then)
+  const pnrTodo = b => (b.pnr_confirm || []).filter(x => !x.confirmed);
+  const pnrKey = x => `${period}|${x.employee_id}|${x.entity_id}`;
+  const confirmPnr = async x => {
+    const pnr = String(pnrIn[pnrKey(x)] ?? x.confirmed_pnr ?? x.file_pnr ?? '').trim();
+    if (!pnr) { showToast('请填写这家公司这个月用的 DATEV 人员编号（PNR）', 'err'); return; }
+    if (!window.confirm(`确认 ${x.name}（${x.emp_no}）在 ${x.entity} ${period} 的 PNR = ${pnr}？\n${x.reason}。\n档案上现在的 PNR：${x.file_pnr || '—'}。拿不准请先问税务师（这家公司账套里这个人的编号）。确认会记审计。`)) return;
+    try {
+      await api(`${F}/datev/pnr-confirm`, { method: 'POST', token, body: { period, employee_id: x.employee_id, entity_id: x.entity_id, pnr } });
+      showToast(`${x.name}：${x.entity} ${period} 的 PNR 已确认为 ${pnr}`, 'ok');
+      setReload(v => v + 1);
+    } catch (e) { showToast(e.message, 'err'); }
+  };
+  // what stops a company's export (with the page where it is fixed) and what is only a hint
+  const problems = b => [
+    ...(pnrTodo(b).length ? [[`已锁定月份重新导出：${pnrTodo(b).length} 人的 PNR 要先由财务确认（当月雇主不是档案上现在的雇主，或当月有两个雇主）：${pnrTodo(b).map(x => `${x.name}（${x.emp_no}）`).join('、')}`, null]] : []),
+    ...(b.settings_missing.includes('datev_mandant_nr') ? [[b.entity ? `DATEV Mandantennummer 未填写：到「集团 › 公司资料」点「${b.entity.short_name}」的「编辑」填写（找税务师要这家公司的 Mandantennummer）` : 'DATEV Mandantennummer 未填写：到「系统设置 → 财务 / DATEV」填写', b.entity ? '/group' : '/settings']] : []),
+    ...(b.settings_missing.includes('datev_berater_nr') ? [['DATEV Beraternummer 未填写：到「系统设置 → 财务 / DATEV」填写（三家公司共用同一个税务师编号）', '/settings']] : []),
+    ...(b.company_missing.length ? [[`公司资料缺：${b.company_missing.join('、')}——到${b.entity ? '「集团 › 公司资料」' : '「系统设置 → 公司」'}补全`, b.entity ? '/group' : '/settings']] : []),
+    ...(b.lodas_missing.length ? [['LODAS Lohnart 未配置（至少「工时」）：到「系统设置 → 财务 / DATEV」填写，编号找税务师要', '/settings']] : []),
+  ];
+  const hintsOf = b => [
+    ...(b.unverified_timesheets > 0 ? [`本月有 ${b.unverified_timesheets} 条计件 / 卸柜行还没有我方数量确认，这次不发，工资条与 LODAS 不计入；可在「工资月」页做截止日确认（来源完整的照发、事后复核）。工资不等甲方`] : []),
+    ...(b.missing_pnr.length ? [`没有 DATEV 人员编号，LODAS 会跳过（在员工档案 → 个人信息中填写）：${b.missing_pnr.map(m => `${m.name}（${m.emp_no}）`).join('、')}`] : []),
+    ...(b.duplicate_pnr?.length ? [`同一家公司里 DATEV 人员编号重复：${b.duplicate_pnr.join('、')}——LODAS 会把两个人的工资算到一起，请在员工档案 → 个人信息里改正`] : []),
+    ...(fin && b.bookings.unmapped_revenue_invoices?.length ? [`Buchungsstapel 会被拦下：这些账单的税务处理没有收入科目（系统设置 → 财务 / DATEV）：${b.bookings.unmapped_revenue_invoices.join('、')}`] : []),
+    ...(fin && b.bookings.missing_finance_mappings?.length ? [`Buchungsstapel 会被拦下：${b.bookings.missing_finance_mappings.length} 个凭证缺科目 / 税码映射（系统设置 → 财务 / DATEV），例如 ${b.bookings.missing_finance_mappings.slice(0, 3).join('；')}`] : []),
+    // e.g. 冲红金额与原发票不符 (stornos of final invoices from before the advance deduction was reversed correctly)
+    ...(fin ? (b.warnings || []).map(w => `${w.label}：${w.items.join('、')}。${w.fix}`) : []),
+  ];
+  const bad = block ? problems(block) : [];
+  const gotPay = got[key('lodas')] || got[key('csv')];
+  const steps = [
+    ...(choices.length > 1 ? [{ label: '选公司', sub: ent ? `${ent.short_name}${closedTag(ent)} · Mandant ${block.mandant || '—'}` : '还没选', state: ent ? 'done' : 'cur', help: '每家公司在 DATEV 是独立客户（Mandant）。在上方「公司」下拉框选一家，下面的下载只导出这家公司的数据；做完一家再换下一家。标「已停用」的公司本月还有工资或账单，也要单独导出交给税务师。' }] : []),
+    { label: '补资料', sub: block ? (bad.length ? `缺 ${bad.length} 项` : '齐全') : '', state: !block ? 'todo' : bad.length ? 'bad' : 'done', help: '公司资料、Mandantennummer、Beraternummer、LODAS Lohnart 缺了就导不出来：按下面红字点「去填写」。重新导出已锁定的月份时，当月雇主不是档案上现在的雇主、或当月有两个雇主的人，要先由财务在公司卡片里确认这家公司用的 PNR（留审计），确认前 LODAS / CSV 导不出来。' },
+    ...(multi ? [{ label: '未指定公司的记录', sub: unassigned.length ? `${unassigned.reduce((a, w) => a + w.items.length, 0)} 条` : '没有', state: unassigned.length ? 'jam' : 'done', help: '没有指定公司的员工、账单、凭证、现金账不会进入任何一家公司的导出：按下面黄色框里「怎么改」逐条处理。' }] : []),
+    ...(fin ? [{ label: '下载 Buchungsstapel', sub: got[key('stapel')] ? '已下载' : '', state: got[key('stapel')] ? 'done' : ready && !bad.length ? 'cur' : 'todo', help: '会计凭证（账单、供应商结算、费用凭证、现金账）；文件头里写的是这家公司的 Mandantennummer。' }] : []),
+    { label: '下载 LODAS / CSV', sub: gotPay ? '已下载' : '', state: gotPay ? 'done' : ready && !bad.length ? 'cur' : 'todo', help: '工资录入数据：只含雇主是这家公司的员工。税务师用 LODAS ASCII 导入，或按通用 CSV 录入。' },
+    { label: '交给税务师', state: gotPay && (!fin || got[key('stapel')]) ? 'cur' : 'todo', help: '把这家公司的文件发给税务师（文件名里有公司代码，例如 LODAS_RENTAL579_2026-10.txt），写清是哪家公司、哪个月。首次使用请先做一次测试导入。' },
+  ];
   return (
     <>
+      <ProcessGuide title="DATEV 导出的流程" page="DATEV / 税务" path="/finance?tab=datev" token={token} steps={steps}
+        note={multi ? '每家公司单独导出' : undefined}
+        facts={{ 月份: period, 公司: ent?.short_name || '未选', Mandant: block?.mandant || '', 员工: block?.payroll_employees ?? 0, 账单: block?.bookings?.invoices ?? 0 }}
+        warnings={[...bad.map(p => p[0]), ...unassigned.map(w => `${w.label}：${w.items.length} 条`)]} />
       <div className="mz-card" style={{ padding: 12 }}>
         <div className="mz-actions"><input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: 150 }} />
+          {choices.length > 0 && (
+            <select className="mz-select" value={entityId} onChange={e => setEntityId(e.target.value)} title="每家公司是单独的 DATEV Mandant；已停用的公司只在本月还有记录时出现"
+              style={{ width: 260, ...(multi && !entityId ? { borderColor: 'var(--bad)' } : {}) }}>
+              {multi && <option value="">请选择公司（必选）</option>}
+              {choices.map(e => <option key={e.id} value={e.id}>{e.short_name}{closedTag(e)} · {e.datev_mandant_nr ? `Mandant ${e.datev_mandant_nr}` : '缺 Mandantennummer'}</option>)}
+            </select>
+          )}
+          <button className="mz-btn" onClick={() => setReload(x => x + 1)}>重新检查</button>
           <span className="mz-muted">导出文件交给税务师（Steuerberater）导入 DATEV；科目与 Lohnart 在「系统设置 → 财务 / DATEV」中配置。</span></div>
+        {multi && !entityId && <div className="mz-hint" style={{ marginTop: 8, color: 'var(--bad)' }}>三家公司在 DATEV 是三个独立客户（Mandant）：先在左边「公司」下拉框选一家，再下载这家公司的文件；每家公司分别下载、分别交给税务师。</div>}
       </div>
-      {check && (check.settings_missing.length > 0 || check.company_missing.length > 0 || check.missing_pnr.length > 0 || check.lodas_missing.length > 0 || check.unverified_timesheets > 0) && (
+      {blocks.length > 0 && (
+        <div className="mz-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))' }}>
+          {blocks.map(b => {
+            const p = problems(b), h = hintsOf(b);
+            const sel = choices.length > 1 && b.entity && String(b.entity.id) === entityId;
+            return (
+              <div key={b.entity?.id || 'all'} className="mz-card" style={sel ? { outline: '2px solid var(--ac)' } : undefined}>
+                <div className="mz-actions" style={{ justifyContent: 'space-between' }}>
+                  <div className="mz-card-t">{b.entity ? `${b.entity.short_name}${closedTag(b.entity)}` : '本公司'} · Mandant {b.mandant || '未填写'}</div>
+                  {p.length ? <span className="mj-tag bad">缺资料，不能导出</span> : h.length ? <span className="mj-tag warn">可以导出，有提示</span> : <span className="mj-tag ok">可以导出</span>}
+                </div>
+                <div className="mz-muted" style={{ margin: '4px 0 8px' }}>员工 {b.payroll_employees} 人{fin ? ` · 账单 ${b.bookings.invoices} 张 · 供应商结算 ${b.bookings.supplier_settlements} 笔 · 费用凭证 ${b.bookings.finance_documents} 份 · 现金账 ${b.bookings.cash_entries || 0} 笔` : ''}</div>
+                {p.map(([text, to]) => <div key={text} className="mz-hint" style={{ color: 'var(--bad)' }}>{text} {to && <button className="mz-btn mz-btn-s" onClick={() => navigate(to)}>去填写</button>}</div>)}
+                {(b.pnr_confirm || []).length > 0 && (
+                  <div style={{ margin: '6px 0', padding: 8, borderRadius: 8, background: 'var(--bg3)' }}>
+                    <div className="mz-hint" style={{ marginBottom: 6 }}>{check?.pnr_rule}</div>
+                    {b.pnr_confirm.map(x => (
+                      <div key={pnrKey(x)} className="mz-actions" style={{ marginBottom: 6, alignItems: 'center' }}>
+                        <span><b>{x.name}</b> <span className="mz-muted">{x.emp_no}</span> · {x.reason} · 档案 PNR {x.file_pnr || '—'}</span>
+                        {x.confirmed ? <span className="mj-tag ok">已确认 PNR {x.confirmed_pnr}（{x.confirmed_by}）</span> : <span className="mj-tag bad">待确认</span>}
+                        {fin && <>
+                          <input className="mz-input" style={{ width: 110 }} placeholder="PNR" value={pnrIn[pnrKey(x)] ?? x.confirmed_pnr ?? x.file_pnr ?? ''}
+                            onChange={e => setPnrIn(v => ({ ...v, [pnrKey(x)]: e.target.value }))} />
+                          <button className="mz-btn mz-btn-s" onClick={() => confirmPnr(x)}>{x.confirmed ? '重新确认' : '确认 PNR'}</button>
+                        </>}
+                      </div>
+                    ))}
+                    {!fin && pnrTodo(b).length > 0 && <div className="mz-hint">PNR 由财务确认。</div>}
+                  </div>
+                )}
+                {b.entity && b.entity.status !== 'active' && <div className="mz-hint" style={{ color: 'var(--og)' }}>这家公司已停用，但本月还有它的工资或账单：请单独导出（用它自己的 Mandantennummer）交给税务师，不要并到别的公司。</div>}
+                {h.map(t => <div key={t} className="mz-hint">{t}</div>)}
+                {choices.length > 1 && b.entity && !sel && <button className="mz-btn mz-btn-s" style={{ marginTop: 8 }} onClick={() => setEntityId(String(b.entity.id))}>选这家公司导出</button>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {multi && unassigned.length > 0 && (
         <div className="mz-card" style={{ background: 'var(--bg3)' }}>
-          <div className="mz-section" style={{ color: 'var(--og)' }}>需要补充</div>
-          {check.company_missing.length > 0 && <div className="mz-hint">公司开票信息：{check.company_missing.join('、')}</div>}
-          {check.settings_missing.length > 0 && <div className="mz-hint">DATEV：Beraternummer / Mandantennummer 未填写</div>}
-          {check.lodas_missing.length > 0 && <div className="mz-hint">LODAS：工时 Lohnart 未配置</div>}
-          {check.unverified_timesheets > 0 && <div className="mz-hint">本月有 {check.unverified_timesheets} 条已入账工时尚未完成员工/客户/雇主三方确认，工资条与 LODAS 不计入，请先在「核对」中处理</div>}
-          {check.missing_pnr.length > 0 && <div className="mz-hint">以下员工没有 DATEV 人员编号（在员工档案 → 个人信息中填写），LODAS 导出将跳过：{check.missing_pnr.map(m => `${m.name}（${m.emp_no}）`).join('、')}</div>}
+          <div className="mz-section" style={{ color: 'var(--og)' }}>没有指定公司的记录：不会进入任何一家公司的导出</div>
+          {unassigned.map(w => (
+            <div key={w.kind} className="mz-hint" style={{ marginBottom: 10 }}>
+              <span className="mj-tag warn">{w.label} · {w.items.length}</span>{' '}
+              {w.items.slice(0, 15).join('、')}{w.items.length > 15 ? ` 等 ${w.items.length} 条` : ''}
+              <div>怎么改：{w.fix}</div>
+              {w.kind === 'employees' && <button className="mz-btn mz-btn-s" style={{ marginTop: 4 }} onClick={() => navigate('/finance?tab=payroll')}>去设置雇主公司</button>}
+            </div>
+          ))}
         </div>
       )}
       <div className="mz-grid mz-g2">
         {fin && (
           <div className="mz-card">
-            <div className="mz-card-t">会计凭证 · DATEV Buchungsstapel</div>
-            <div className="mz-hint" style={{ margin: '6px 0 12px' }}>EXTF 格式（CSV）。包含本月开具的甲方账单（应收，含红字发票）与已开票的供应商结算（应付）。{check && `本月：账单 ${check.bookings.invoices} 张，供应商结算 ${check.bookings.supplier_settlements} 笔${check.bookings.skipped_supplier_drafts ? `（另有 ${check.bookings.skipped_supplier_drafts} 笔未开票未导出）` : ''}`}</div>
-            <button className="mz-btn mz-btn-p" onClick={() => { const [a, b] = monthRange(period); dl(`${F}/datev/buchungsstapel?date_from=${a}&date_to=${b}`, `EXTF_Buchungsstapel_${period}.csv`); }}>下载 Buchungsstapel</button>
+            <div className="mz-card-t">会计凭证 · DATEV Buchungsstapel{ent ? ` · ${ent.short_name}` : ''}</div>
+            <div className="mz-hint" style={{ margin: '6px 0 12px' }}>EXTF 格式（CSV），文件头写这家公司的 Mandantennummer。包含本月开具的甲方账单（应收，含红字发票）、已开票的供应商结算（应付）、已登记的费用凭证和现金账。{block && `本月：账单 ${block.bookings.invoices} 张，供应商结算 ${block.bookings.supplier_settlements} 笔${block.bookings.skipped_supplier_drafts ? `（另有 ${block.bookings.skipped_supplier_drafts} 笔未开票未导出）` : ''}`}</div>
+            <button className="mz-btn mz-btn-p" disabled={!ready} onClick={() => { const [a, b] = monthRange(period); dl('stapel', `${F}/datev/buchungsstapel?date_from=${a}&date_to=${b}${q}`, files.buchungsstapel || `EXTF_Buchungsstapel_${period}.csv`); }}>{ready ? '下载 Buchungsstapel' : wait}</button>
           </div>
         )}
         <div className="mz-card">
-          <div className="mz-card-t">工资录入 · DATEV LODAS / Lohn und Gehalt</div>
-          <div className="mz-hint" style={{ margin: '6px 0 12px' }}>按员工汇总本月已入账的工时、计件/卸柜金额、奖金与扣款。{check && `涉及 ${check.payroll_employees} 名自有员工。`}税与社保由 DATEV 计算，结果可再导入工资条。</div>
+          <div className="mz-card-t">工资录入 · DATEV LODAS / Lohn und Gehalt{ent ? ` · ${ent.short_name}` : ''}</div>
+          <div className="mz-hint" style={{ margin: '6px 0 12px' }}>按员工汇总本月已入账的工时、计件/卸柜金额、奖金与扣款{multi ? '，只含雇主是这家公司的员工' : ''}。{block && `涉及 ${block.payroll_employees} 名自有员工。`}税与社保由 DATEV 计算，结果可再导入工资条。</div>
           <div className="mz-actions">
-            <button className="mz-btn mz-btn-p" onClick={() => dl(`${F}/datev/lodas?period=${period}`, `LODAS_${period}.txt`)}>LODAS ASCII</button>
-            <button className="mz-btn" onClick={() => dl(`${F}/datev/lohn-csv?period=${period}`, `Lohnvorerfassung_${period}.csv`)}>通用 CSV</button>
+            <button className="mz-btn mz-btn-p" disabled={!ready} onClick={() => dl('lodas', `${F}/datev/lodas?period=${period}${q}`, files.lodas || `LODAS_${period}.txt`)}>{ready ? 'LODAS ASCII' : wait}</button>
+            <button className="mz-btn" disabled={!ready} onClick={() => dl('csv', `${F}/datev/lohn-csv?period=${period}${q}`, files.lohn_csv || `Lohnvorerfassung_${period}.csv`)}>通用 CSV</button>
           </div>
         </div>
       </div>
-      {fin && ustva && (
+      {fin && (ustva || ustvaErr) && (
         <div className="mz-card">
-          <div className="mz-card-t">增值税预申报预估 · UStVA {period}</div>
-          <div className="mz-grid mz-g4" style={{ marginTop: 12 }}>
-            {[['Kz 81 应税收入 19%', ustva.kz81_net, `税额 ${eur(ustva.kz81_tax)}`], ['Kz 60 § 13b 收入', ustva.kz60_net, '税由客户承担'], ['Kz 66 进项税', ustva.kz66_input_tax, '供应商结算'], ['应缴 / 退税', ustva.payable, '预估']].map(([l, v, n]) => (
-              <div key={l}><div className="mz-kpi-l">{l}</div><div className="mz-kpi-v" style={{ fontSize: 20 }}>{eur(v)}</div><div className="mz-kpi-n">{n}</div></div>
-            ))}
-          </div>
-          <div className="mz-hint" style={{ marginTop: 10 }}>{ustva.note} 申报通过 ELSTER 进行，一般由税务师经 DATEV 提交。</div>
+          <div className="mz-card-t">增值税预申报预估 · UStVA {period}{ustva?.entity ? ` · ${ustva.entity.short_name}${closedTag(ustva.entity)}` : ustva?.scope === 'group' ? ' · 集团合计（Organschaft）' : ''}</div>
+          {ustvaErr && (
+            <div className="mz-hint" style={{ marginTop: 8, color: 'var(--bad)' }}>
+              {ustvaErr}{multi && !entityId ? '：在页面上方「公司」下拉框选一家公司，这里就显示这家公司的 Kennzahlen。每家公司分别看、分别交给税务师。' : ''}
+            </div>
+          )}
+          {ustva && (
+            <>
+              {ustva.organschaft && multi && ustva.scope !== 'group' && (
+                <div className="mz-hint" style={{ marginTop: 8, color: 'var(--og)' }}>
+                  已设置增值税 Organschaft：这家公司不单独申报，要申报的是集团合计（Organträger 的申报）。{' '}
+                  <button className="mz-btn mz-btn-s" onClick={() => setEntityId('')}>看集团合计</button>
+                </div>
+              )}
+              <div className="mz-scroll" style={{ marginTop: 10 }}><table className="mz-table">
+                <thead><tr><th>Kennzahl</th><th>内容</th><th style={{ textAlign: 'right' }}>净额</th><th style={{ textAlign: 'right' }}>税额</th></tr></thead>
+                <tbody>
+                  {(ustva.kennzahlen || []).map(r => (
+                    <tr key={r.kz} style={r.kz === 'Kz 83' ? { fontWeight: 600 } : undefined}>
+                      <td style={{ whiteSpace: 'nowrap' }}>{r.kz}</td>
+                      <td>{r.label}{r.count ? <span className="mz-muted">（{r.count} 笔）</span> : null}{r.hint ? <div className="mz-muted">{r.hint}</div> : null}</td>
+                      <td className="mz-num" style={{ textAlign: 'right' }}>{r.net == null ? '' : eur(r.net)}</td>
+                      <td className="mz-num" style={{ textAlign: 'right' }}>{r.tax == null ? '' : eur(r.tax)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+              {ustva.intercompany?.count > 0 && (
+                <div className="mz-hint" style={{ marginTop: 8 }}>
+                  集团公司之间的账单 / 凭证 {ustva.intercompany.count} 笔（净额 {eur(ustva.intercompany.net)}）：
+                  {ustva.intercompany.treatment === 'excluded' ? '没有计入——Organschaft 下是不征税的内部交易（Innenumsätze）。' : '和其他账单一样计税——没有 Organschaft，每家公司是独立的纳税人。'}
+                </div>
+              )}
+              {(ustva.warnings || []).length > 0 && (
+                <div style={{ marginTop: 10, padding: 10, borderRadius: 8, background: 'var(--bg3)' }}>
+                  {ustva.warnings.map(w => (
+                    <div key={w.kind} className="mz-hint" style={{ marginBottom: 8 }}>
+                      <span className="mj-tag warn">{w.label}{w.count ? ` · ${w.count} 条` : ''}</span>{' '}
+                      {w.net != null && w.count ? `净额 ${eur(w.net)}，${w.tax_label || '税额'} ${eur(w.tax)}。` : ''}
+                      {(w.items || []).slice(0, 10).join('、')}{(w.items || []).length > 10 ? ` 等 ${w.count} 条` : ''}
+                      <div>怎么办：{w.fix}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="mz-hint" style={{ marginTop: 10 }}>
+                <b>预估值，正式申报以税务师 / ELSTER 为准。</b>{(ustva.note || '').replace('预估值，正式申报以税务师 / ELSTER 为准。', '')} 申报通过 ELSTER 进行，一般由税务师经 DATEV 提交。
+              </div>
+            </>
+          )}
         </div>
       )}
     </>

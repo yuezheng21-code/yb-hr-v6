@@ -44,7 +44,9 @@ function Entities({ token, meta, user, toast, onTab }) {
   if (!rows) return <Loading />;
   const isAdmin = user?.role === 'admin';
   const active = rows.filter(e => e.status === 'active');
-  const incomplete = active.filter(e => !e.address || !e.register_no || !e.vat_id || !e.datev_mandant_nr);
+  const missingOf = e => e.missing_fields || [];   // computed by the server (name, address, register, GF, St.-Nr./USt-IdNr., IBAN)
+  const incomplete = active.filter(e => missingOf(e).length || !e.datev_mandant_nr);
+  const multi = active.length > 1;   // several companies: nothing is borrowed from 系统设置 → an empty field stays empty on paper
   const noPermit = active.filter(e => e.roles.includes('aueg') && !e.aueg_permit_valid);
   const staffed = active.reduce((a, e) => a + (e.employees || 0), 0), contracts = active.reduce((a, e) => a + (e.contracts || 0), 0);
   const holding = meta.group_structure === 'holding';
@@ -62,11 +64,17 @@ function Entities({ token, meta, user, toast, onTab }) {
     <>
       <ProcessGuide title="集团公司设置的流程" page="集团 › 公司" path="/group" token={token} steps={steps}
         facts={{ 公司数: active.length, 在职员工已归属: staffed, 客户合同: contracts }}
-        warnings={[...incomplete.map(e => `${e.name} 资料不全`), ...noPermit.map(e => `${e.name} 缺派遣许可`)]} />
+        warnings={[...incomplete.map(e => `${e.name} 资料不全：${[...missingOf(e), ...(e.datev_mandant_nr ? [] : ['DATEV 客户号'])].join('、')}`), ...noPermit.map(e => `${e.name} 缺派遣许可`)]} />
       <div className="cb-boxes">{rows.map(e => (
         <div key={e.id} className={`cb-box${e.status !== 'active' ? ' off' : ''}`} style={{ cursor: 'default' }}>
           <div className="cb-box-h"><b>{e.name}</b><span className="mz-muted">{e.code}</span></div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, margin: '6px 0' }}>{e.role_labels.map(l => <span key={l} className="mj-tag">{l}</span>)}</div>
+          {e.status === 'active' && missingOf(e).length > 0 && <div style={{ margin: '0 0 6px' }}>
+            <span className="mj-tag bad" style={{ whiteSpace: 'normal' }} title={multi ? '有多家公司时，系统不会用「系统设置」里的公司资料补空格（那可能是另一家公司的）：这些空着的地方在发票、工资条、信函上就是空的，发票和收据开不出来。' : '只有一家公司时，空着的项目暂时用「系统设置 → 公司」里的资料；以后加第二家公司就不会再补。'}>
+              资料不全：{missingOf(e).join('、')}</span>
+            {isAdmin && <> <button className="mz-link" onClick={() => setEdit(e)}>去补全</button></>}
+            {multi && <div className="mz-muted" style={{ fontSize: 12, marginTop: 2 }}>多家公司时不会借用系统设置里的资料，发票 / 工资条 / 信函上这些项目会是空的</div>}
+          </div>}
           <div className="mz-muted" style={{ fontSize: 12, lineHeight: 1.7 }}>
             {e.address || <span style={{ color: 'var(--rd)' }}>地址未填</span>}<br />
             {e.register_no || <span style={{ color: 'var(--rd)' }}>商业登记未填</span>} · {e.vat_id ? `USt-IdNr. ${e.vat_id}` : <span style={{ color: 'var(--rd)' }}>USt-IdNr. 未填</span>}<br />
@@ -98,7 +106,7 @@ function EntityForm({ data, meta, token, toast, onClose, onSaved }) {
   const save = async () => {
     const body = { ...v, shared_service_fee_monthly: v.shared_service_fee_monthly === '' || v.shared_service_fee_monthly == null ? null : Number(v.shared_service_fee_monthly),
       gewerbesteuer_hebesatz: v.gewerbesteuer_hebesatz ? Number(v.gewerbesteuer_hebesatz) : null, aueg_permit_until: v.aueg_permit_until || null };
-    ['id', 'role_labels', 'aueg_permit_valid', 'employees', 'contracts', 'register', 'created_at', 'updated_at'].forEach(k => delete body[k]);
+    ['id', 'role_labels', 'aueg_permit_valid', 'missing_fields', 'employees', 'contracts', 'register', 'created_at', 'updated_at'].forEach(k => delete body[k]);
     try { await api(v.id ? `${A}/entities/${v.id}` : `${A}/entities`, { method: v.id ? 'PUT' : 'POST', token, body }); toast('已保存', 'ok'); onSaved(); }
     catch (e) { toast(e.message, 'err'); }
   };
@@ -132,7 +140,7 @@ function Intercompany({ token, meta, toast }) {
   const load = () => { setSt(null); api(`${A}/intercompany/${period}`, { token }).then(setSt).catch(e => toast(e.message, 'err')); };
   useEffect(load, [period]); // eslint-disable-line react-hooks/exhaustive-deps
   const invoice = async (lender_id, borrower_id, shared) => {
-    if (!window.confirm(shared ? '为这个月的共享服务费生成内部发票草稿？' : '为这个月的集团内派遣生成内部发票草稿（出借方开给借用方，成本加成）？')) return;
+    if (!window.confirm(shared ? '为这个月的共享服务费生成内部发票草稿？' : '为这个月的集团内派遣和车辆租金生成一张内部发票草稿（出借方 / 车辆所属公司开给使用方）？')) return;
     try { const r = await api(`${A}/intercompany/${period}/invoice`, { method: 'POST', token, body: { lender_id, borrower_id, shared } }); toast(`已生成发票草稿 #${r.invoice_id}（${eur(r.gross)}），在财务中心 › 甲方账单里开具`, 'ok'); load(); }
     catch (e) { toast(e.message, 'err'); }
   };
@@ -141,10 +149,13 @@ function Intercompany({ token, meta, toast }) {
     const all = [...st.pairs, ...st.shared_services];
     const invoiced = all.filter(x => x.invoice_id).length;
     const warnings = st.pairs.reduce((a, p) => a + p.warnings.length, 0);
+    const leasing = st.pairs.filter(p => p.lines.length);
+    const vehicles = st.vehicle_rentals || [];
     return [
       { label: '员工设雇主公司', sub: st.entities_without_staff.length ? `${st.entities_without_staff.map(e => e.short_name).join('、')} 没有员工` : '已设置', state: st.entities_without_staff.length ? 'cur' : 'done', help: '「工资月 › 薪资方式」给每个员工选雇主公司。', onClick: () => navigate('/finance?tab=payroll') },
-      { label: '跨公司派工', sub: st.pairs.length ? `${st.pairs.length} 对公司` : '本月没有', state: st.pairs.length ? 'done' : 'todo', help: '「驻场编制」把一家公司的员工派到另一家公司的工作包上，系统按工时自动识别为集团内派遣。出借方必须有派遣许可。' },
-      { label: '月度结算', sub: st.pairs.length ? `结算 ${eur(st.pairs.reduce((a, p) => a + p.charge, 0))}` : '', state: st.pairs.length ? 'done' : 'todo', help: `工资 × 成本系数 ${st.cost_factor} × (1 + 加成 ${Math.round(st.markup * 100)} %)；共享服务费按公司资料里的月费。` },
+      { label: '跨公司派工', sub: leasing.length ? `${leasing.length} 对公司` : '本月没有', state: leasing.length ? 'done' : 'todo', help: '「驻场编制」把一家公司的员工派到另一家公司的工作包上，系统按工时自动识别为集团内派遣。出借方必须有派遣许可。' },
+      { label: '集团内租车', sub: vehicles.length ? `${vehicles.length} 项 · ${eur(vehicles.reduce((a, v) => a + v.amount, 0))}` : '本月没有', state: (st.vehicle_hints || []).length ? 'bad' : vehicles.length ? 'done' : 'todo', help: '行政在「部门流转 / 行政协调 › 车辆 / 油卡 / 网络」给资产选所属公司和使用公司；两家不同就填集团内部月租（市场价）。这里按使用天数自动折算，和派遣开在同一张内部发票上。', onClick: () => navigate('/admin-flows?tab=assets') },
+      { label: '月度结算', sub: st.pairs.length ? `结算 ${eur(st.pairs.reduce((a, p) => a + (p.total ?? p.charge), 0))}` : '', state: st.pairs.length ? 'done' : 'todo', help: `派遣：工资 × 成本系数 ${st.cost_factor} × (1 + 加成 ${Math.round(st.markup * 100)} %)；车辆：月租按天折算；共享服务费按公司资料里的月费。` },
       { label: '处理提醒', sub: warnings ? `${warnings} 条` : '无', state: warnings ? 'bad' : 'done', help: '红色提醒：出借方没有许可、第 9 个月同工同酬、18 个月上限——先处理再开票。' },
       { label: '生成内部发票', sub: all.length ? `${invoiced} / ${all.length}` : '', state: !all.length ? 'todo' : invoiced < all.length ? 'cur' : 'done', help: '点「生成内部发票」：出借方（或共享服务公司）开给对方的草稿，走它自己的发票序列。' },
       { label: '开具并导出', state: invoiced ? 'cur' : 'todo', help: '在「财务中心 › 甲方账单」打开草稿并开具；DATEV 导出时按开票公司分开给税务师。', onClick: () => navigate('/finance?tab=invoices') },
@@ -154,7 +165,7 @@ function Intercompany({ token, meta, toast }) {
     <div className="mz-card">
       {steps && <ProcessGuide title={`${period} 内部结算的流程`} page="集团 › 内部结算" path="/group" token={token} steps={steps}
         facts={{ 成本系数: st.cost_factor, 加成: st.markup, 增值税处理: meta.intercompany_tax_treatment }}
-        warnings={st.pairs.flatMap(p => p.warnings).slice(0, 10)} />}
+        warnings={[...st.pairs.flatMap(p => p.warnings), ...(st.vehicle_hints || [])].slice(0, 10)} />}
       <div className="cb-actions">
         <span className="mz-muted">月份</span><input className="mz-input" type="month" value={period} onChange={e => setPeriod(e.target.value)} style={{ width: 160 }} />
         <span className="mz-grow" />
@@ -169,17 +180,29 @@ function Intercompany({ token, meta, toast }) {
         {st.pairs.map((p, i) => (
           <div key={i} className="mz-card" style={{ marginTop: 10 }}>
             <div className="cb-actions"><b>{p.lender?.short_name || '?'} → {p.borrower?.short_name || '?'}</b>
-              <span className="mz-muted">{p.hours} h · 工资 {eur(p.wage)} · 全成本 {eur(p.cost)} · <b>结算 {eur(p.charge)}</b></span><span className="mz-grow" />
+              <span className="mz-muted">{p.lines.length ? <>{p.hours} h · 工资 {eur(p.wage)} · 全成本 {eur(p.cost)} · 派遣 {eur(p.charge)}</> : '没有派遣工时'}{p.rent ? <> · 车辆租金 {eur(p.rent)}</> : ''} · <b>结算 {eur(p.total ?? p.charge)}</b></span><span className="mz-grow" />
               {p.invoice_id ? <span className="mj-tag ok">已开发票 #{p.invoice_id}</span> : meta.can_write && <button className="mz-btn mz-btn-p mz-btn-s" onClick={() => invoice(p.lender.id, p.borrower.id, false)}>生成内部发票</button>}</div>
             {p.warnings.map((w, j) => <div key={j} className="mj-tag bad" style={{ whiteSpace: 'normal', margin: '6px 0' }}>{w}</div>)}
-            <table className="ws-t" style={{ width: '100%', marginTop: 6 }}>
+            {!!p.lines.length && <table className="ws-t" style={{ width: '100%', marginTop: 6 }}>
               <thead><tr><th>员工</th><th style={{ textAlign: 'right' }}>小时</th><th style={{ textAlign: 'right' }}>工资</th><th style={{ textAlign: 'right' }}>结算</th><th style={{ textAlign: 'right' }}>€/h</th><th>派驻自</th><th>月数</th></tr></thead>
               <tbody>{p.lines.map(l => <tr key={l.employee_id}><td>{l.name} <span className="mz-muted">{l.emp_no}</span></td><td style={{ textAlign: 'right' }}>{l.hours}</td>
                 <td style={{ textAlign: 'right' }}>{eur(l.wage)}</td><td style={{ textAlign: 'right' }}>{eur(l.charge)}</td><td style={{ textAlign: 'right' }}>{eur(l.rate)}</td>
                 <td>{de(l.since)}</td><td>{l.months}{l.max_duration_due ? <span className="mj-tag bad" style={{ marginLeft: 4 }}>超 18 个月</span> : l.equal_pay_due ? <span className="mj-tag warn" style={{ marginLeft: 4 }}>Equal Pay</span> : ''}</td></tr>)}</tbody>
-            </table>
+            </table>}
           </div>
         ))}
+        <div className="mz-card" style={{ marginTop: 10 }}><b>车辆租赁</b>
+          <p className="mz-muted" style={{ margin: '4px 0 6px', lineHeight: 1.7 }}>车辆登记在一家公司名下、由另一家使用时，所属公司按集团内部月租（市场价，净额）向使用公司收租；不满一个月按天折算。租金和同一对公司的派遣开在同一张内部发票上（上面「生成内部发票」）。月租在「部门流转 / 行政协调 › 车辆 / 油卡 / 网络」里由行政填写。</p>
+          {(st.vehicle_hints || []).map((h, j) => <div key={j} className="mj-tag bad" style={{ whiteSpace: 'normal', margin: '6px 0' }}>{h}</div>)}
+          {!(st.vehicle_rentals || []).length ? <div className="mz-empty">这个月没有集团内租车（资产的所属公司和使用公司相同，或还没在资产台账里选公司）</div> :
+            <table className="ws-t" style={{ width: '100%', marginTop: 6 }}>
+              <thead><tr><th>车辆 / 资产</th><th>车牌 / 编号</th><th>所属公司 → 使用公司</th><th>使用期间</th><th style={{ textAlign: 'right' }}>天数</th><th style={{ textAlign: 'right' }}>月租</th><th style={{ textAlign: 'right' }}>本月金额</th><th>提示</th></tr></thead>
+              <tbody>{st.vehicle_rentals.map(v => <tr key={v.asset_id}>
+                <td>{v.asset}</td><td>{v.plate || '—'}</td><td>{v.owner.short_name} → {v.user.short_name}</td><td>{de(v.from)} – {de(v.to)}</td>
+                <td style={{ textAlign: 'right' }}>{v.days} / {v.month_days}</td><td style={{ textAlign: 'right' }}>{eur(v.rent_monthly)}</td><td style={{ textAlign: 'right' }}>{eur(v.amount)}</td>
+                <td style={{ whiteSpace: 'normal' }}>{v.full_month ? '' : <span className="mj-tag warn">按天折算</span>}{v.warnings.map((w, j) => <div key={j} className="mj-tag warn" style={{ whiteSpace: 'normal', marginTop: 2 }}>{w}</div>)}</td></tr>)}</tbody>
+            </table>}
+        </div>
         {!!st.shared_services.length && <div className="mz-card" style={{ marginTop: 10 }}><b>共享服务费</b>
           <table className="ws-t" style={{ width: '100%', marginTop: 6 }}><tbody>{st.shared_services.map((f, i) => <tr key={i}>
             <td>{f.provider.short_name} → {f.payer.short_name}</td><td style={{ textAlign: 'right' }}>{eur(f.fee)}</td>
@@ -191,6 +214,7 @@ function Intercompany({ token, meta, toast }) {
 }
 
 function Templates({ token, toast }) {
+  const navigate = useNavigate();
   const [list, setList] = useState(null);
   const [entities, setEntities] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -205,6 +229,18 @@ function Templates({ token, toast }) {
     api('/api/v1/finance/customers', { token }).then(setCustomers).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const body = mode => ({ entity_id: Number(entityId), ...(sel?.counterparty === 'entity' ? { counterparty_entity_id: other ? Number(other) : null } : { customer_id: other ? Number(other) : null }), values, mode });
+  // 一键：生成 PDF（存为文件）→ 跳到「邮件与信函」，附件 file:<id>、对方邮箱 / 地址、主题已带上
+  const oneClick = async (target) => {
+    try {
+      const r = await api(`${A}/templates/${sel.code}/render`, { method: 'POST', token, body: body('save_pdf') });
+      const q = new URLSearchParams({ attach: `file:${r.file_id}`, attach_name: r.filename || '', subject: r.title || sel.name });
+      if (sel.counterparty === 'customer' && other) { q.set('related_type', 'customer'); q.set('related_id', other); q.set('related_label', r.counterparty_name || ''); }
+      if (target === 'mail') { q.set('tab', 'compose'); if (r.counterparty_email) q.set('to', r.counterparty_email); }
+      else { q.set('tab', 'letters'); q.set('new', '1'); q.set('recipient_name', r.counterparty_name || ''); q.set('recipient_address', r.counterparty_address || ''); }
+      toast(target === 'mail' ? 'PDF 已生成，请确认收件人后点「发送」' : 'PDF 已生成，请确认地址后点「创建」', 'ok');
+      navigate(`/mail?${q}`);
+    } catch (e) { toast(e.message, 'err'); }
+  };
   useEffect(() => {
     if (!sel || !entityId) { setPreview(null); return; }
     const t = setTimeout(() => api(`${A}/templates/${sel.code}/render`, { method: 'POST', token, body: body('preview') }).then(setPreview).catch(e => toast(e.message, 'err')), 400);
@@ -223,7 +259,7 @@ function Templates({ token, toast }) {
   if (!list) return <Loading />;
   return (
     <div className="mz-card">
-      <p className="mz-muted" style={{ marginTop: 0, lineHeight: 1.7 }}>选模板、我方公司和对方，填空后下载 Word 文件。模板正式使用前请律师审核一次；修改模板内容在「文书模板」页（类别 group）。</p>
+      <p className="mz-muted" style={{ marginTop: 0, lineHeight: 1.7 }}>选模板、我方公司和对方，填空后：下载 Word / PDF，或直接点「生成并发邮件」「生成并建信函」——PDF 自动生成并带到「邮件与信函」，收件人、主题已填好。模板正式使用前请律师审核一次；修改模板内容在「文书模板」页（类别 group）。</p>
       <div className="cb-form">
         <label className="cb-wide">模板<select className="mz-select" value={sel?.code || ''} onChange={e => { const t = list.find(x => x.code === e.target.value); setSel(t); setValues({}); setOther(''); }}>
           <option value="">请选择</option>{list.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}</select></label>
@@ -238,9 +274,11 @@ function Templates({ token, toast }) {
             <input className="mz-input" value={values[f.key] || ''} onChange={e => setValues(p => ({ ...p, [f.key]: e.target.value }))} /></label>)}
           <div className="cb-wide cb-actions">
             <span className="mz-muted">{preview ? (preview.missing.length ? `还有 ${preview.missing.length} 个字段未填（预览中以 [方括号] 显示）` : '所有字段已填写') : ''}</span><span className="mz-grow" />
-            <button className="mz-btn mz-btn-p" disabled={!entityId || !preview || preview.missing.length > 0}
-              onClick={() => saveFile(`${A}/templates/${sel.code}/render`, token, `${sel.code}_${entities.find(e => String(e.id) === entityId)?.code || ''}.docx`,
-                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body('docx')) }).catch(e => toast(e.message, 'err'))}>下载 Word</button>
+            {[['docx', '下载 Word'], ['pdf', '下载 PDF']].map(([fmt, label]) => <button key={fmt} className="mz-btn" disabled={!entityId || !preview || preview.missing.length > 0}
+              onClick={() => saveFile(`${A}/templates/${sel.code}/render`, token, `${sel.code}_${entities.find(e => String(e.id) === entityId)?.code || ''}.${fmt}`,
+                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(fmt)) }).catch(e => toast(e.message, 'err'))}>{label}</button>)}
+            <button className="mz-btn mz-btn-p" disabled={!entityId || !preview || preview.missing.length > 0} title="生成 PDF 并跳到「发邮件」：附件、收件人、主题已带上" onClick={() => oneClick('mail')}>生成并发邮件</button>
+            <button className="mz-btn mz-btn-p" disabled={!entityId || !preview || preview.missing.length > 0} title="生成 PDF 并跳到「信函 / 挂号信」新建表单：收件人地址已带上" onClick={() => oneClick('letter')}>生成并建信函</button>
           </div>
         </>}
       </div>

@@ -237,9 +237,9 @@ def test_full_warehouse_flow():
     api("POST", f"/api/v2/returns/{rma['id']}/inspect", "worker", expect=409,
         json={"sku": "SKU-A", "quantity": 1, "grade": "C", "disposition": "restock"})
     api("POST", f"/api/v2/returns/{rma['id']}/inspect", "worker", json={"sku": "SKU-A", "quantity": 1, "grade": "A",
-        "disposition": "restock"})
+        "disposition": "restock", "use_state": "sealed"})                # 快速质检: the use state is required (UWG)
     api("POST", f"/api/v2/returns/{rma['id']}/inspect", "worker", json={"sku": "SKU-A", "quantity": 1, "grade": "C",
-        "disposition": "quarantine"})
+        "disposition": "quarantine", "use_state": "used"})
     api("POST", f"/api/v2/returns/{rma['id']}/complete", "worker")
     unknown = api("POST", "/api/v2/returns/receive", "worker", json={"code": "ZZ999888777"})
     assert unknown["matched"] is False
@@ -305,3 +305,24 @@ def test_client_isolation():
         "lines": [{"sku": "SKU-A", "quantity": 1}]})
     api("POST", "/api/v2/inbound", "client2", expect=403, json={"client_code": "CL1", "inbound_type": "parcel",
         "lines": [{"sku": "SKU-A", "expected_qty": 1}]})
+
+
+def test_carrier_cutoff_never_lands_on_a_weekend():
+    # Regression: a stored cutoff_at (order SLA monitor, same-day dispatch KPI) is always on a working day (Mon–Fri)
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from ext.outbound import WAREHOUSE_TZ, _cutoff
+
+    channel = SimpleNamespace(cutoff_time="14:00")
+
+    def at(day, hour):
+        return datetime(2026, 6, day, hour, 0, tzinfo=WAREHOUSE_TZ)   # 2026-06-10 is a Wednesday
+
+    assert _cutoff(None) is None
+    assert _cutoff(channel, now=at(10, 9)) == at(10, 14)    # Wednesday before the cutoff → today
+    assert _cutoff(channel, now=at(10, 15)) == at(11, 14)   # Wednesday after → Thursday
+    assert _cutoff(channel, now=at(12, 9)) == at(12, 14)    # Friday before → Friday
+    assert _cutoff(channel, now=at(12, 15)) == at(15, 14)   # Friday after → Monday
+    for day, hour in ((13, 9), (13, 15), (14, 10), (14, 22)):   # Saturday / Sunday, before or after the cutoff → Monday
+        assert _cutoff(channel, now=at(day, hour)) == at(15, 14), (day, hour)

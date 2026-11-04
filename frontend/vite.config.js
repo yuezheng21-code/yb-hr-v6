@@ -43,6 +43,22 @@ export default defineConfig({
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/health/, /^\/docs/, /^\/static\//],
         runtimeCaching: [
+          // 仓库扫码作业: who may enter which WMS today, and the one-time sign-on link, are never kept by the service
+          // worker (both answers say Cache-Control: no-store): offline they fail instead of answering yesterday's list or
+          // a used link. Workbox takes the first matching rule, so these come before the generic /api/v1/ rule.
+          {
+            urlPattern: /\/api\/v1\/wms-links\/mine(?:[?#]|$)/,
+            handler: 'NetworkOnly',
+          },
+          {
+            urlPattern: /\/api\/v1\/wms\/instances\/[^/]+\/launch(?:[?#]|$)/,
+            handler: 'NetworkOnly',
+            method: 'POST',
+          },
+          {
+            urlPattern: /\/api\/v1\/wms\/instances\/[^/]+\/launch(?:[?#]|$)/,
+            handler: 'NetworkOnly',
+          },
           {
             // Cache all API GET requests with network-first strategy (fresh data preferred,
             // falls back to cache when offline). Mutations (POST/PUT/DELETE) are never cached.

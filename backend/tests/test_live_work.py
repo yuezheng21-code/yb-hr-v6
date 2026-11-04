@@ -118,8 +118,12 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual(self.scan(self.u1)["clock_type"], "out")
         self.e2.primary_warehouse = "W2"
         self.db.commit()
-        with self.assertRaises(HTTPException):
-            self.scan(self.u2)
+        # 0.6 / K3: never refused any more — Ben's clock-out closes his W1 shift (its state is the clock-in's), and a
+        # new clock-in at W1, no longer his site, is recorded as 待归属 (before: 403 for both)
+        r = self.scan(self.u2)
+        self.assertEqual((r["clock_type"], r["unassigned_site"]), ("out", False))
+        r = self.scan(self.u2)
+        self.assertEqual((r["clock_type"], r["unassigned_site"]), ("in", True))
         clock.deactivate_qr_code(1, self.mgr, self.db)
         with self.assertRaises(HTTPException):
             clock.qr_info(self.qr, self.u1, self.db)
@@ -205,6 +209,248 @@ class LiveWorkTests(unittest.TestCase):
         self.db.refresh(row)
         self.assertEqual(row.status, "done")
 
+    def test_wms_job_at_a_site_with_several_customers_gets_the_package_its_client_names(self):
+        """Regression (r7e, AÜG separation / team leader scope): ingest stopped linking pushed jobs at all, so at a site
+        with TEMU's AÜG package (Ann placed) and another customer's Werkvertrag package (Ben placed) TEMU's pushed job was
+        unlinked: Ben saw it in my_jobs and started it, TEMU's team leader neither listed it nor could run or 更正 it
+        (403 这个任务不属于你负责的工作包). At a site with packages of several customers a new job gets the package its
+        client (the operation type's, else the source's) names when exactly one is valid and active that day, marked
+        automatic; without a client, with a client that names no package or with a paused one besides, it stays
+        unlinked (never a guess). A push never moves an existing job's link."""
+        from backend.models.domain import StaffScopeAssignment
+        from backend.models.operation import IngestSource
+        from backend.routers.operations import _hash_key
+        src = IngestSource(name="Segen WMS", system="wms", key_prefix="k", key_hash=_hash_key("wms-key-123"),
+                           default_warehouse="W1", default_client="Kunde WP-TEMU", enabled=True, scopes="ops:write")
+        self.db.add(src)
+        temu = self._package("WP-TEMU", "W1", [self.e1.id])     # Ann on TEMU's AÜG package
+        other = self._package("WP-OTHER", "W1", [self.e2.id])   # Ben on another customer's Werkvertrag package
+        temu.delivery_model, temu.status, other.status = "aueg", "active", "active"
+        leader = User(username="lead", password_hash="x", display_name="TEMU Leader", role="team_leader")
+        self.db.add(leader)
+        self.db.flush()
+        self.db.add(StaffScopeAssignment(user_id=leader.id, staff_role="team_leader", scope_type="work_package", work_package_id=temu.id,
+                                         effective_from=date(2026, 1, 1), status="active", granted_by_user_id=self.mgr.id))
+        self.op.client = None
+        self.db.commit()
+        refs = iter(range(1, 100))
+
+        def push(**extra):
+            """A new WMS job pushed now."""
+            ref = f"wms:W1:wave:{next(refs)}"
+            row = {"external_ref": ref, "title": "TEMU 出库", "unit": "件", **extra}
+            self.assertEqual(wj.ingest_jobs({"jobs": [row]}, "wms-key-123", self.db)["created"], 1)
+            return self.db.scalar(select(WorkJob).where(WorkJob.external_ref == ref))
+
+        job = push()
+        self.assertEqual((job.work_package_id, job.package_auto, job.client), (temu.id, True, "Kunde WP-TEMU"))
+        self.scan(self.u2)   # Ben is on site, placed only on the other customer's package
+        self.assertNotIn(job.id, [j["id"] for j in wj.my_jobs(self.u2, self.db)["jobs"]])
+        with self.assertRaises(HTTPException) as ctx:
+            wj.start(job.id, self.u2, self.db)
+        self.assertEqual((ctx.exception.status_code, ctx.exception.detail), (403, "这个任务属于别的客户合同，你没有派驻在这里"))
+        with self.assertRaises(HTTPException) as ctx:
+            wj.assign(job.id, wj.AssignIn(employee_ids=[self.e2.id]), self.mgr, self.db)
+        self.assertEqual(ctx.exception.status_code, 400)
+        # TEMU's team leader lists it and runs it with Ann
+        self.assertEqual([j["id"] for j in wj.list_jobs("W1", "active", 1, leader, self.db)], [job.id])
+        clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e1.id], clock_type="in"), leader, self.db)
+        out = wj.crew(job.id, wj.CrewIn(action="start", employee_ids=[self.e1.id]), leader, self.db)
+        self.assertEqual(([d["name"] for d in out["done"]], out["failed"]), (["Ann"], []))
+        # the client names the other customer → its package; no client / a client that names nobody → not linked
+        for client, expected in (("Kunde WP-OTHER", other.id), (None, None), ("Unbekannt GmbH", None)):
+            src.default_client = client
+            self.db.commit()
+            j = push()
+            self.assertEqual((j.work_package_id, j.package_auto, j.client), (expected, expected is not None, client), client)
+        # the operation type's client wins over the source's
+        self.op.client = "Kunde WP-TEMU"
+        self.db.commit()
+        self.assertEqual(push(op_code=self.op.code).work_package_id, temu.id)
+        # a paused TEMU package valid besides the active one: ambiguous, not linked; an existing job keeps its link
+        paused = self._package("WP-TEMU-B", "W1", [])
+        paused.customer_id, paused.status = temu.customer_id, "paused"
+        self.db.commit()
+        self.assertIsNone(push(op_code=self.op.code).work_package_id)
+        wj.ingest_jobs({"jobs": [{"external_ref": job.external_ref, "title": "TEMU 出库 改", "unit": "件", "done_qty": 5}]}, "wms-key-123", self.db)
+        self.db.refresh(job)
+        self.assertEqual((job.work_package_id, job.package_auto), (temu.id, True))
+
+    def test_package_auto_column_works_on_databases_from_either_schema(self):
+        """Regression (r7e, deployment): b2b9083's create_all made work_jobs.package_auto BOOLEAN NOT NULL without a
+        default; the next model dropped the column, so every WorkJob insert there failed (NOT NULL constraint failed:
+        work_jobs.package_auto). The column is back, nullable with default False (model, SQLite and PostgreSQL migration
+        lists): inserts work on a database with that NOT NULL column, the SQLite migration adds a missing column, and a
+        new database gets a nullable one."""
+        import inspect as pyinspect
+        import re
+        from sqlalchemy import inspect as sa_inspect, text
+        from sqlalchemy.schema import CreateTable
+        from backend import database
+        ddl = str(CreateTable(WorkJob.__table__).compile(self.engine))
+        self.assertIn("package_auto", ddl)
+        cols = {c["name"]: c for c in sa_inspect(self.engine).get_columns("work_jobs")}
+        self.assertTrue(cols["package_auto"]["nullable"])
+        # a database created from b2b9083: NOT NULL without default
+        legacy = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        with legacy.begin() as conn:
+            conn.execute(text(re.sub(r"package_auto BOOLEAN[^,]*", "package_auto BOOLEAN NOT NULL", ddl)))
+        self.assertFalse({c["name"]: c for c in sa_inspect(legacy).get_columns("work_jobs")}["package_auto"]["nullable"])
+        db = sessionmaker(bind=legacy)()
+        db.add(WorkJob(job_no="X1", warehouse_code="W1", title="t", status="open", source="manual"))
+        db.commit()
+        self.assertEqual(db.scalar(select(WorkJob.package_auto)), False)
+        db.close()
+        # a database created from ffd9278 (no column): the SQLite migration list adds it with a default
+        old = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        with old.begin() as conn:
+            conn.execute(text("CREATE TABLE work_jobs (id INTEGER PRIMARY KEY, job_no VARCHAR(30))"))
+            conn.execute(text("INSERT INTO work_jobs (id, job_no) VALUES (1, 'OLD')"))
+        with mock.patch.object(database, "engine", old), mock.patch.object(database, "_is_sqlite", True):
+            database._migrate_schema()
+        with old.connect() as conn:
+            self.assertEqual(conn.execute(text("SELECT package_auto FROM work_jobs")).scalar(), 0)
+        self.assertIn('_add_column_if_missing(conn, "work_jobs", "package_auto", "BOOLEAN DEFAULT FALSE")', pyinspect.getsource(database._migrate_schema))
+
+
+    def _wms_source(self, client=None):
+        from backend.models.operation import IngestSource
+        from backend.routers.operations import _hash_key
+        self.db.add(IngestSource(name="Segen WMS", system="wms", key_prefix="k", key_hash=_hash_key("wms-key-123"),
+                                 default_warehouse="W1", default_client=client, enabled=True, scopes="ops:write"))
+        self.db.commit()
+
+    def test_wms_job_at_a_site_with_one_package_stays_open_to_site_staff(self):
+        """Regression: at a site with one active package every pushed WMS job got that package, so my_jobs / start /
+        assign then required a placement (驻场编制) on it: the job was hidden from Ann, start answered 403 and assigning
+        Ben 400 — site staff the warehouse assigns without a placement were locked out. The SLA month counts unlinked
+        jobs for a site's only package anyway, so the job is not linked there (also when the source names the client)."""
+        self._wms_source("Kunde WP-A")
+        self._package("WP-A", "W1", []).status = "active"   # nobody is placed on it
+        self.db.commit()
+        wj.ingest_jobs({"jobs": [{"external_ref": "wms:W1:transload:7", "title": "卸柜", "planned_qty": 900, "unit": "箱"}]},
+                       "wms-key-123", self.db)
+        row = self.db.scalar(select(WorkJob).where(WorkJob.external_ref == "wms:W1:transload:7"))
+        self.assertIsNone(row.work_package_id)
+        self.scan(self.u1)
+        self.assertIn(row.id, [j["id"] for j in wj.my_jobs(self.u1, self.db)["jobs"]])
+        self.assertEqual(wj.start(row.id, self.u1, self.db)["status"], "in_progress")
+        self.assertIn("Ben", [m["name"] for m in wj.assign(row.id, wj.AssignIn(employee_ids=[self.e2.id]), self.mgr, self.db)["members"]])
+
+    def test_finishing_moves_an_automatic_package_link_to_the_package_valid_that_day(self):
+        """Regression (r7e): with ingest linking restored at sites with several customers, the link is the package valid
+        on the push day but a quantity job counts on the day it finishes. Pushed on the last day of a contract year and
+        finished the next morning, finishing re-resolves an automatic link for the finish day (audit
+        work_job_auto_relinked): the customer's one package valid then, or none (unlinked, attributed by client and day)
+        when the customer has no package that day. The link stays when someone on the job is not placed on the new
+        package (AÜG separation, audit work_job_auto_relink_skipped); a link made by hand never moves."""
+        from backend.models.audit_log import AuditLog
+        self._wms_source("Kunde WP-A")
+        old = self._package("WP-A", "W1", [self.e1.id, self.e2.id])   # this contract year ends today
+        new = self._package("WP-A-2027", "W1", [self.e1.id])           # the same customer's next year: only Ann is placed
+        other = self._package("WP-C", "W1", [])                        # another customer at the site, also ends today
+        new.customer_id = old.customer_id
+        old.effective_until, new.effective_from, other.effective_until = FROZEN_DAY, FROZEN_DAY + timedelta(days=1), FROZEN_DAY
+        old.status = new.status = other.status = "active"
+        self.op.client = "Kunde WP-C"
+        self.db.commit()
+        refs = ("wms:W1:unload:1", "wms:W1:unload:2")
+        wj.ingest_jobs({"jobs": [{"external_ref": r, "title": "卸柜", "unit": "箱", "planned_qty": 300} for r in refs]
+                        + [{"external_ref": "wms:W1:c:1", "op_code": self.op.code, "title": "WP-C 卸柜", "unit": "箱"}]}, "wms-key-123", self.db)
+        ann_job, ben_job, c_job = (self.db.scalar(select(WorkJob).where(WorkJob.external_ref == r)) for r in (*refs, "wms:W1:c:1"))
+        self.assertEqual([(j.work_package_id, j.package_auto) for j in (ann_job, ben_job, c_job)], [(old.id, True), (old.id, True), (other.id, True)])
+        manual = wj.create_job(wj.JobIn(warehouse_code="W1", title="卸柜 手工", work_package_id=old.id), self.mgr, self.db)
+        self.scan(self.u1)
+        self.scan(self.u2)
+        wj.start(ann_job.id, self.u1, self.db)
+        wj.start(ben_job.id, self.u2, self.db)
+        self.clock.set("06:00", FROZEN_DAY + timedelta(days=1))   # the night shift ends in the new contract year
+        wj.ingest_jobs({"jobs": [{"external_ref": r, "title": "卸柜", "unit": "箱", "done_qty": 300, "status": "done"} for r in (refs[0], "wms:W1:c:1")]},
+                       "wms-key-123", self.db)
+        wj.finish(ben_job.id, wj.FinishIn(finish_job=True), self.u2, self.db)
+        wj.close_job(manual["id"], self.mgr, self.db)
+        for j in (ann_job, ben_job, c_job):
+            self.db.refresh(j)
+        self.assertEqual((ann_job.status, ann_job.work_package_id, ann_job.package_auto), ("done", new.id, True))
+        self.assertEqual((ben_job.status, ben_job.work_package_id), ("done", old.id))   # Ben is not placed on WP-A-2027
+        self.assertEqual((c_job.status, c_job.work_package_id, c_job.package_auto, c_job.client), ("done", None, False, "Kunde WP-C"))
+        self.assertEqual((self.db.get(WorkJob, manual["id"]).work_package_id, self.db.get(WorkJob, manual["id"]).package_auto), (old.id, False))
+        audit = {a.target_id: a for a in self.db.scalars(select(AuditLog).where(AuditLog.target_table == "work_jobs")).all()}
+        self.assertEqual(audit[str(ann_job.id)].action, "work_job_auto_relinked")
+        self.assertIn("WP-A → WP-A-2027", audit[str(ann_job.id)].detail)
+        self.assertEqual(audit[str(ben_job.id)].action, "work_job_auto_relink_skipped")
+        self.assertIn("Ben 没有派驻到 WP-A-2027", audit[str(ben_job.id)].detail)
+        self.assertIn("WP-C → —", audit[str(c_job.id)].detail)
+        self.assertNotIn(str(manual["id"]), audit)
+
+    def test_correct_unlinks_a_package_but_never_for_a_team_leader(self):
+        """Regression (r7e): 更正 could only move a job to another package valid on its finish day, never unlink it, so an
+        hours job linked by hand across a contract-year rollover kept one month blocked for good. work_package_id sent as
+        null unlinks it (the job keeps its customer: an empty client becomes the package's customer); leaving the field
+        out changes nothing; a team leader is refused (403) — the job would leave their packages."""
+        from backend.models.domain import StaffScopeAssignment
+        pa = self._package("WP-A", "W1", [self.e1.id])
+        pa.status = "active"
+        leader = User(username="lead", password_hash="x", display_name="Leader", role="team_leader")
+        self.db.add(leader)
+        self.db.flush()
+        self.db.add(StaffScopeAssignment(user_id=leader.id, staff_role="team_leader", scope_type="work_package", work_package_id=pa.id,
+                                         effective_from=date(2026, 1, 1), status="active", granted_by_user_id=self.mgr.id))
+        self.db.commit()
+        job = wj.create_job(wj.JobIn(warehouse_code="W1", title="卸柜", work_package_id=pa.id, employee_ids=[self.e1.id]), self.mgr, self.db)
+        self.assertEqual(wj.correct_job(job["id"], wj.CorrectIn(reason="改名", title="卸柜 2"), self.mgr, self.db)["job"]["work_package_id"], pa.id)
+        with self.assertRaises(HTTPException) as ctx:
+            wj.correct_job(job["id"], wj.CorrectIn(reason="取消挂接", work_package_id=None), leader, self.db)
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertIn("组长不能取消任务的工作包", ctx.exception.detail)
+        self.assertEqual(self.db.get(WorkJob, job["id"]).work_package_id, pa.id)
+        # an OPEN job keeps its package: unlinking it would let people not placed on WP-A work it (AÜG separation)
+        with self.assertRaises(HTTPException) as ctx:
+            wj.correct_job(job["id"], wj.CorrectIn.model_validate({"reason": "取消挂接", "work_package_id": None}), self.mgr, self.db)
+        self.assertEqual(ctx.exception.status_code, 409)
+        with self.assertRaises(HTTPException):  # Ben (not placed on WP-A) still cannot be put on it
+            wj.assign(job["id"], wj.AssignIn(employee_ids=[self.e2.id]), self.mgr, self.db)
+        row = self.db.get(WorkJob, job["id"])
+        row.status, row.finished_at = "done", datetime.utcnow()
+        row.client = "Kunde WP-B"  # a label naming ANOTHER customer must not carry the volume away on unlink
+        self.db.commit()
+        out = wj.correct_job(job["id"], wj.CorrectIn.model_validate({"reason": "取消挂接", "work_package_id": None}), self.mgr, self.db)
+        self.assertEqual(out["changes"], ["工作包 WP-A → —（取消挂接，按客户和日期归属）", "客户 Kunde WP-B → Kunde WP-A"])
+        row = self.db.get(WorkJob, job["id"])
+        self.assertEqual((row.work_package_id, row.package_auto, row.client), (None, False, "Kunde WP-A"))
+
+    def test_correcting_the_package_checks_the_placement_of_everyone_on_the_job(self):
+        """Regression (AÜG separation): 更正 linked a job to a package without checking that its workers are placed on
+        it, as create / assign / crew do: a job worked by unplaced Ann was moved onto WP-B and her pay record rebuilt on
+        WP-B without a placement. Refused now; with Ann placed on the job's day it is accepted, also days later after
+        that placement has ended."""
+        from backend.models.domain import WorkAssignment
+        pb = self._package("WP-B", "W1", [])   # nobody is placed on it
+        pb.status = "active"
+        self.db.commit()
+        with self.assertRaises(HTTPException) as ctx:
+            wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=self.op.id, title="卸柜", employee_ids=[self.e1.id],
+                                   work_package_id=pb.id), self.mgr, self.db)
+        self.assertEqual(ctx.exception.status_code, 400)
+        job = wj.create_job(wj.JobIn(warehouse_code="W1", operation_type_id=self.op.id, title="卸柜", employee_ids=[self.e1.id]), self.mgr, self.db)
+        self.scan(self.u1)
+        wj.start(job["id"], self.u1, self.db)
+        self.clock.tick(minutes=30)
+        wj.close_job(job["id"], self.mgr, self.db)
+        with self.assertRaises(HTTPException) as ctx:
+            wj.correct_job(job["id"], wj.CorrectIn(reason="挂工作包", work_package_id=pb.id), self.mgr, self.db)
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("Ann 没有派驻", ctx.exception.detail)
+        log = self.db.scalar(select(OperationLog).where(OperationLog.source == "work_job"))
+        self.assertEqual((self.db.get(WorkJob, job["id"]).work_package_id, log.work_package_id), (None, None))
+        # placed on WP-B on the job's day; corrected three days later, after the placement has ended
+        self.db.add(WorkAssignment(employee_id=self.e1.id, work_package_id=pb.id, warehouse_code="W1", effective_from=FROZEN_DAY - timedelta(days=30),
+                                   effective_until=FROZEN_DAY, status="completed"))
+        self.db.commit()
+        self.clock.set("10:00", FROZEN_DAY + timedelta(days=3))
+        out = wj.correct_job(job["id"], wj.CorrectIn(reason="挂工作包", work_package_id=pb.id), self.mgr, self.db)
+        self.assertEqual(out["changes"], ["工作包 — → WP-B"])
+        self.assertEqual(self.db.get(WorkJob, job["id"]).work_package_id, pb.id)
 
     def _problem_monitor_scenario(self) -> dict:
         """A job 3 hours into its 120-minute limit, Ben idle for 40 minutes: findings, escalation,
@@ -473,6 +719,7 @@ class LiveWorkTests(unittest.TestCase):
         from backend.services.access import effective_warehouse_codes, site_warehouse_codes
         temu = self._package("WP-TEMU", "W1", [self.e1.id])      # Ann on TEMU
         other = self._package("WP-OTHER", "W1", [self.e2.id])    # Ben on another client's package
+        temu.status = other.status = "active"   # running contracts (a draft is not offered for jobs)
         leader = User(username="lead", password_hash="x", display_name="Leader Tom", role="team_leader")
         self.db.add(leader)
         self.db.flush()
@@ -483,10 +730,12 @@ class LiveWorkTests(unittest.TestCase):
         self.assertEqual((effective_warehouse_codes(self.db, leader), site_warehouse_codes(self.db, leader)), (set(), {"W1"}))
         self.assertEqual([p["name"] for p in wj.site_people("W1", leader, self.db)], ["Ann"])
         self.assertEqual([p["id"] for p in wj.site_packages("W1", leader, self.db)], [temu.id])
-        # roll call and badges: only his people
+        # roll call: his people as before; someone outside his packages is recorded as 待归属, never refused (B2-P4)
         clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e1.id], clock_type="in"), leader, self.db)
-        with self.assertRaises(HTTPException):
-            clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e2.id], clock_type="in"), leader, self.db)
+        for typ in ("in", "out"):
+            r = clock.roll_call(clock.RollCallIn(warehouse_code="W1", employee_ids=[self.e2.id], clock_type=typ), leader, self.db)
+            self.assertEqual((r["failed"], r["done"][0]["unassigned_site"]), ([], True))
+        # badges: only his people
         self.assertEqual([r["name"] for r in badges.badge_list("W1", leader, self.db)], ["Ann"])
         with self.assertRaises(HTTPException):
             badges.print_cards(badges.CardsIn(employee_ids=[self.e2.id]), leader, self.db)

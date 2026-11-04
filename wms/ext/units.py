@@ -251,6 +251,8 @@ def receive_carton(body: CartonReceiveIn, user: User = Depends(require_roles("ad
     if hu.status == "received":
         bad(409, f"Carton {hu.seq_no} was already received at {hu.received_at:%Y-%m-%d %H:%M} (duplicate scan, not counted)")
     row = db.get(InboundOrder, hu.container_id)
+    from ext.hrsync import gate_inbound  # P0-4: check the worker before a carton difference is raised (a refusal commits)
+    gate_inbound(db, user, row, "receive")
     parent = None
     if body.pallet_code:
         parent = _unit(db, user, body.pallet_code)

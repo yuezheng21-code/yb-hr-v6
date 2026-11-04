@@ -301,9 +301,13 @@ def export_quotation_xlsx(quotation, cost_calcs: list) -> bytes:
         subtotal += item.get("amount", 0)
         r += 1
 
-    # Hourly cost line if no items
+    # Hourly cost line if no items, worded by the quotation's project type (its delivery model): Überlassung only for
+    # dispatch (AÜ); Werk- / Serviceleistung for Werk- / Dienstvertrag; neutral when the model is not known (快转仓 …)
     if not items and quotation.quote_hourly_rate:
-        ws.cell(row=r, column=2, value="Personaldienstleistung (Stundenlohn)")
+        hourly_label = {"dispatch": "Arbeitnehmerüberlassung (Stundensatz)", "werkvertrag": "Werkleistung (Stundensatz)",
+                        "dienstvertrag": "Serviceleistung (Stundensatz)"}.get(quotation.project_type or "",
+                                                                             "Dienstleistung (Stundensatz)")
+        ws.cell(row=r, column=2, value=hourly_label)
         ws.cell(row=r, column=3, value="Std.")
         ws.cell(row=r, column=5, value=round(quotation.quote_hourly_rate, 2))
         r += 1

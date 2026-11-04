@@ -25,6 +25,7 @@ from backend.services.access import (require_site_scope, require_team_member, re
 from backend.services.live_issues import invalidate
 from backend.services.work_jobs import (PAUSE_REASONS, end_open_sessions, job_view, open_sessions, refresh_status,
                                         to_decimal, utcnow, worked_hours)
+from backend.services.work_jobs import pause_reasons_for, pause_refusal, unpackaged_aueg_refusal   # 0.14
 
 router = APIRouter(prefix="/api/v1/work-jobs", tags=["live work"])
 
@@ -67,25 +68,67 @@ def _team_filter(db: Session, user: User):
     return (lambda job: job.work_package_id in scope["packages"]), (lambda employee_id: employee_id in scope["employee_ids"])
 
 
-def placement(db: Session, employee_id: int, package_id: Optional[int]):
-    """The person's current placement (驻场编制) on this work package, or None."""
+def placement(db: Session, employee_id: int, package_id: Optional[int], day: Optional[date] = None):
+    """The person's current placement (驻场编制) on this work package, or None. With `day`, the placement on that past
+    day (a placement completed since still counts for work done while it ran)."""
     from backend.models.domain import WorkAssignment
     if not package_id:
         return None
-    today = datetime.now(OPERATIONAL_TIMEZONE).date()
+    states = ["planned", "active"] if day is None else ["planned", "active", "completed"]
+    day = day or datetime.now(OPERATIONAL_TIMEZONE).date()
     return db.scalar(select(WorkAssignment).where(
         WorkAssignment.employee_id == employee_id, WorkAssignment.work_package_id == package_id,
-        WorkAssignment.status.in_(["planned", "active"]), WorkAssignment.effective_from <= today,
-        (WorkAssignment.effective_until.is_(None)) | (WorkAssignment.effective_until >= today)).order_by(WorkAssignment.id.desc()))
+        WorkAssignment.status.in_(states), WorkAssignment.effective_from <= day,
+        (WorkAssignment.effective_until.is_(None)) | (WorkAssignment.effective_until >= day)).order_by(WorkAssignment.id.desc()))
 
 
-def _require_placed(db: Session, people, package_id: Optional[int]) -> None:
+def _require_placed(db: Session, people, package_id: Optional[int], day: Optional[date] = None) -> None:
     """Work under a client contract is done by the people placed on it (AÜG and Werkvertrag must not mix)."""
     if not package_id:
         return
-    missing = [e.name for e in people if placement(db, e.id, package_id) is None]
+    missing = [e.name for e in people if placement(db, e.id, package_id, day) is None]
     if missing:
         raise HTTPException(400, f"{'、'.join(missing)} 没有派驻到这个任务的工作包，请先在「驻场编制」里派驻")
+
+
+def _require_qualified(db: Session, people, operation_type_id: Optional[int], package_id: Optional[int],
+                       day: Optional[date] = None, sop_revision_id: Optional[int] = None) -> list[dict]:
+    """Skills, certificates and SOP acknowledgement of everyone dispatched (services.qualification.require_qualified):
+    422 {message, problems} naming who, which skill / SOP and why; else the 30-day expiry warnings for the response
+    (HR gets one message per assessment and expiry date). With the job's frozen SOP revision (sop_revision_id), that
+    SOP must be acknowledged too when it is not one of the SOPs bound to the package / operation type."""
+    from backend.services.qualification import check_qualified, require_qualified
+    from backend.services.work_job_ingest import frozen_sop_problems
+    people = list(people)
+    day = day or datetime.now(OPERATIONAL_TIMEZONE).date()
+    frozen = frozen_sop_problems(db, people, sop_revision_id, operation_type_id, package_id)
+    if not frozen:
+        return require_qualified(db, people, operation_type_id, package_id, day)
+    warnings: list[dict] = []
+    problems = check_qualified(db, people, operation_type_id, package_id, day, warnings) + frozen
+    raise HTTPException(422, {"message": "资质检查未通过，不能派工：" + "；".join(p["message"] for p in problems), "problems": problems})
+
+
+def _refuse_held(job: WorkJob) -> None:
+    """A WMS job HR holds back as package work whose package it could not link (work_job_ingest.held_back) has no
+    package to check placements against: nobody is assigned to it, run onto it by the crew or starts it — also not the
+    people put on it before — until 更正 links the package (AÜG separation: no leased or unplaced worker on Werkvertrag /
+    Dienstvertrag work). Pausing, finishing and reporting quantities stay possible."""
+    from backend.services.work_job_ingest import HELD_REFUSAL, held_back
+    if held_back(job):
+        raise HTTPException(409, HELD_REFUSAL)
+
+
+def _with_warnings(view: dict, warnings: list[dict]) -> dict:
+    if warnings:
+        view["qualification_warnings"] = warnings
+    return view
+
+
+def _job_people(db: Session, job: WorkJob) -> list[Employee]:
+    """Everyone on the job (assigned, picked it themselves or recorded by the leader)."""
+    return list(db.scalars(select(Employee).join(WorkJobMember, WorkJobMember.employee_id == Employee.id)
+                           .where(WorkJobMember.job_id == job.id).order_by(Employee.id)).all())
 
 
 def _employees_for(db: Session, warehouse_code: str, ids: list[int], user: Optional[User] = None,
@@ -99,7 +142,15 @@ def _employees_for(db: Session, warehouse_code: str, ids: list[int], user: Optio
         if warehouse_code not in employee_site_codes(db, e):
             raise HTTPException(400, f"{e.name} 未分配到仓库 {warehouse_code}，也没有派驻到这里的工作包")
     _require_placed(db, people, package_id)
+    _refuse_aueg_unpackaged(db, package_id, people)   # 0.14
     return list(people)
+
+
+def _refuse_aueg_unpackaged(db: Session, package_id: Optional[int], people, day: Optional[date] = None) -> None:
+    """0.14 (A:D3 / G05, full version 7.6): nobody with an AÜG placement that day takes a job without a work package."""
+    refusal = unpackaged_aueg_refusal(db, package_id, people, day or datetime.now(OPERATIONAL_TIMEZONE).date())
+    if refusal:
+        raise HTTPException(403, refusal)
 
 
 def _assign(db: Session, job: WorkJob, people: list[Employee], by: Optional[str]) -> None:
@@ -167,14 +218,15 @@ def _package_for_job(db: Session, user: User, code: str, package_id: Optional[in
 
 @router.get("/packages")
 def site_packages(warehouse_code: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Work packages done at this site (a team leader: only theirs), to tie a job to its client contract."""
+    """Work packages done at this site (a team leader: only theirs), to tie a job to its client contract: active and
+    paused ones (a draft counts for no SLA month, so a job on it would count for nobody)."""
     from backend.models.domain import WorkPackage
     _dispatcher(user)
     code = require_site_scope(db, user, warehouse_code)
     scope = team_leader_scope(db, user)
     rows = db.scalars(select(WorkPackage).where(func.upper(WorkPackage.warehouse_code) == code).order_by(WorkPackage.package_no)).all()
     return [{"id": p.id, "package_no": p.package_no, "name": p.name} for p in rows
-            if (scope is None or p.id in scope["packages"]) and p.status not in ("completed", "cancelled")]
+            if (scope is None or p.id in scope["packages"]) and p.status in ("active", "paused")]
 
 
 @router.post("", status_code=201)
@@ -195,6 +247,7 @@ def create_job(body: JobIn, user: User = Depends(get_current_user), db: Session 
         local = body.due_at if body.due_at.tzinfo else body.due_at.replace(tzinfo=OPERATIONAL_TIMEZONE)
         due = local.astimezone(timezone.utc).replace(tzinfo=None)
     people = _employees_for(db, code, body.employee_ids, user, package_id)
+    warnings = _require_qualified(db, people, op.id if op else None, package_id)
     job = WorkJob(work_package_id=package_id, job_no=f"JOB-{secrets.token_hex(4).upper()}", warehouse_code=code, client=body.client or (op.client if op else None),
                   operation_type_id=op.id if op else None, op_label=op.name if op else "", title=title,
                   reference_no=(body.reference_no or "").strip() or None, source="manual", planned_qty=body.planned_qty,
@@ -202,10 +255,12 @@ def create_job(body: JobIn, user: User = Depends(get_current_user), db: Session 
                   self_pick=body.self_pick, status="open", created_by=_actor(user))
     db.add(job)
     db.flush()
+    from backend.services.work_job_ingest import freeze_sop
+    freeze_sop(db, job)  # P0-5: the SOP revision in force when the job is dispatched stays on the job
     _assign(db, job, people, _actor(user))
     db.commit()
     invalidate()
-    return job_view(db, job, with_names=True)
+    return _with_warnings(job_view(db, job, with_names=True), warnings)
 
 
 @router.get("")
@@ -237,10 +292,13 @@ def assign(job_id: int, body: AssignIn, user: User = Depends(get_current_user), 
     job = _job_for(db, user, job_id, lock=True)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
-    _assign(db, job, _employees_for(db, job.warehouse_code, body.employee_ids, user, job.work_package_id), _actor(user))
+    _refuse_held(job)
+    people = _employees_for(db, job.warehouse_code, body.employee_ids, user, job.work_package_id)
+    warnings = _require_qualified(db, people, job.operation_type_id, job.work_package_id, sop_revision_id=job.sop_revision_id)
+    _assign(db, job, people, _actor(user))
     db.commit()
     invalidate()
-    return job_view(db, job, with_names=True)
+    return _with_warnings(job_view(db, job, with_names=True), warnings)
 
 
 @router.post("/{job_id}/unassign/{employee_id}")
@@ -291,7 +349,40 @@ def _complete(db: Session, job: WorkJob, user: Optional[User], actor: Optional[s
     db.flush()
     actor = actor or _actor(user)
     job.status, job.finished_at, job.finished_by = "done", now, actor
+    _relink_auto(db, job, user, actor)
     _write_logs(db, job, user, actor)
+
+
+def _relink_auto(db: Session, job: WorkJob, user: Optional[User], actor: str) -> None:
+    """An automatic link (package_auto: picked at WMS ingest for the push day) is re-resolved for the day the job
+    finishes, the day the SLA month counts a quantity job: when that package does not count on the finish day (the
+    contract year rolled over, the package ended), the job moves to its customer's one package that counts that day at
+    the site — unless someone on the job is not placed on it that day (AÜG separation: the link stays, audit
+    work_job_auto_relink_skipped) — or, with none or several such packages, is unlinked (the SLA month then attributes it
+    by its client and day, and blocks when it cannot). A link made by hand (create / 更正) is never moved. Either way the
+    SLA month never drops the work: on a day the automatic link does not count it is attributed by the link's customer."""
+    from backend.models.audit_log import AuditLog
+    from backend.models.domain import WorkPackage
+    from backend.services.sla_report import job_day, package_counts_on
+    old = db.get(WorkPackage, job.work_package_id) if job.package_auto and job.work_package_id else None
+    day = job_day(job)
+    if old is None or package_counts_on(old, day):
+        return
+    rows = [p for p in db.scalars(select(WorkPackage).where(WorkPackage.customer_id == old.customer_id,
+                                                            func.upper(WorkPackage.warehouse_code) == (job.warehouse_code or "").upper())
+                                  .order_by(WorkPackage.id)).all() if package_counts_on(p, day)]
+    new = rows[0] if len(rows) == 1 else None
+    unplaced = [e.name for e in _job_people(db, job) if new and placement(db, e.id, new.id, day) is None]
+    if unplaced:
+        detail = (f"{job.job_no}：推送那天自动挂的工作包 {old.package_no} 在完成那天（{day:%d.%m.%Y}）不生效；"
+                  f"{'、'.join(unplaced)} 没有派驻到 {new.package_no}，没有自动改挂，请在「现场派工」更正")
+    else:
+        job.work_package_id, job.package_auto = (new.id, True) if new else (None, False)
+        detail = (f"{job.job_no}：工作包 {old.package_no} → {new.package_no if new else '—（不挂，按客户和日期归属）'}"
+                  f"（推送那天自动挂的工作包在完成那天（{day:%d.%m.%Y}）不生效，按完成那天重新选"
+                  + ("" if new else f"：那天这个客户在本仓{'有不止一个' if rows else '没有'}有效的工作包") + "）")
+    db.add(AuditLog(username=user.username if user else "system", user_display=actor, target_table="work_jobs",
+                    action="work_job_auto_relink_skipped" if unplaced else "work_job_auto_relinked", target_id=str(job.id), detail=detail))
 
 
 def _job_logs(db: Session, job: WorkJob) -> list[OperationLog]:
@@ -383,26 +474,110 @@ class CorrectIn(BaseModel):
     planned_qty: Optional[float] = Field(default=None, ge=0, le=10_000_000)
     title: Optional[str] = Field(default=None, min_length=1, max_length=160)
     sessions: list[SessionFix] = Field(default_factory=list, max_length=200)
+    # link the job to its package later (e.g. a WMS job); sent as null explicitly: unlink it (left out: no change)
+    work_package_id: Optional[int] = Field(default=None, ge=1)
+
+
+def _package_for_fix(db: Session, user: User, job: WorkJob, package_id: int) -> int:
+    """The package a job is linked to later (更正): at the job's site, one the SLA month counts on the job's day
+    (active / paused / completed and valid that day — never a draft or a cancelled one, the job would count for
+    nobody), everyone on the job placed on it that day (as create / assign require); a team leader only one of theirs.
+    The day of an open job nobody has started yet is today: it will be worked from today on (e.g. a job the WMS released
+    the day before its new package started is linked on the package's first day, not refused for its creation day)."""
+    from backend.models.domain import WorkPackage
+    from backend.services.sla_report import COUNTED_STATUSES, job_day, package_counts_on
+    package = db.get(WorkPackage, package_id)
+    if package is None or (package.warehouse_code or "").upper() != (job.warehouse_code or "").upper():
+        raise HTTPException(400, "工作包不存在或不在这个仓库")
+    if package.status not in COUNTED_STATUSES:
+        raise HTTPException(409, f"工作包 {package.package_no} 还是草稿：先在「客户合同与工作包」启用，再挂任务" if package.status == "draft"
+                            else f"工作包 {package.package_no} 已取消，不能再挂任务")
+    unstarted = job.status == "open" and job.started_at is None
+    day = datetime.now(OPERATIONAL_TIMEZONE).date() if unstarted else job_day(job)
+    if not package_counts_on(package, day):
+        state = "还不生效" if package.effective_from > day else "已经不生效"
+        raise HTTPException(400, f"工作包 {package.package_no} {'今天' if unstarted else '在任务那天'}（{day:%d.%m.%Y}）{state}"
+                                 + ("（任务还没人开始，按今天判断）" if unstarted else ""))
+    scope = team_leader_scope(db, user)
+    if scope is not None and package.id not in scope["packages"]:
+        raise HTTPException(403, "这个工作包不是你负责的")
+    _require_placed(db, _job_people(db, job), package.id, day)
+    return package.id
+
+
+def _unlink_package(db: Session, user: User, job: WorkJob) -> list[str]:
+    """更正 without a package: the job is not tied to one package any more and the SLA month attributes it by its client
+    and day (e.g. an hours job worked across a contract-year rollover, which a link can only cover on one side). It stays
+    the package's customer's work: a client that names no customer becomes that customer's name. Never for a team
+    leader (the job would leave their packages; the site manager decides)."""
+    from backend.models.domain import WorkPackage
+    from backend.models.finance import Customer
+    from backend.services.sla_report import names_customer
+    if user.role == "team_leader":
+        raise HTTPException(403, "组长不能取消任务的工作包（取消后任务就不在你负责的工作包里了），请驻仓经理在「现场派工」更正")
+    if job.status != "done":
+        # an open job without a package drops the placement check (§ 1 AÜG separation of customers' crews): only a
+        # finished job may be unlinked, for the SLA attribution of its hours / quantity
+        raise HTTPException(409, "进行中的任务不能取消工作包：取消后没有派驻在这个工作包的人也能接这个任务。完工后再更正")
+    old = db.get(WorkPackage, job.work_package_id)
+    changes = [f"工作包 {old.package_no if old else '—'} → —（取消挂接，按客户和日期归属）"]
+    customer = db.get(Customer, old.customer_id) if old else None
+    # the job stays this customer's work: a client label that does not name THIS customer (empty, another customer,
+    # an unknown short name) becomes the customer's name, so the month never moves its volume to someone else
+    if customer is not None and not names_customer(job.client, customer.name):
+        changes.append(f"客户 {job.client or '—'} → {customer.name}")
+        job.client = (customer.name or "")[:100] or None
+    job.work_package_id, job.package_auto = None, False
+    return changes
 
 
 @router.post("/{job_id}/correct")
 def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Fix quantities, titles and work periods at any time; the reason and the before / after go to the
     audit log. A finished job's pay records are rebuilt, unless one was already confirmed (then the
-    confirmed record is corrected in 作业记录, where its approval is undone)."""
+    confirmed record is corrected in 作业记录, where its approval is undone). Linking a job that is still running to a
+    package runs today's placement check and the dispatch gate for its people; a changed link drops the ingest notes
+    about the old one."""
     from backend.models.audit_log import AuditLog
+    from backend.services.work_job_ingest import drop_package_notes
     _dispatcher(user)
     job = _job_for(db, user, job_id, lock=True)
     logs = _job_logs(db, job) if job.status == "done" else []
     if any(l.status == "confirmed" for l in logs):
         raise HTTPException(409, "这个任务的作业记录已确认，请在「作业记录」里更正（需管理员或经理）")
     changes = []
+    warnings: list[dict] = []
+    linked_before = job.work_package_id
     if body.title is not None and body.title.strip() != job.title:
         changes.append(f"名称 {job.title} → {body.title.strip()}")
         job.title = body.title.strip()
     if body.planned_qty is not None and float(job.planned_qty or 0) != body.planned_qty:
         changes.append(f"计划 {float(job.planned_qty or 0):g} → {body.planned_qty:g}")
         job.planned_qty = to_decimal(body.planned_qty)
+    if body.work_package_id is not None and body.work_package_id != job.work_package_id:
+        from backend.models.domain import WorkPackage
+        old = db.get(WorkPackage, job.work_package_id) if job.work_package_id else None
+        package_id = _package_for_fix(db, user, job, body.work_package_id)
+        if job.status in ("open", "in_progress", "paused"):
+            # the people on a job that is still running go on working under this package: today's placement (AÜG /
+            # Werkvertrag separation) and the dispatch gate (skills, certificates, SOPs incl. the job's frozen one) as for
+            # create / assign — refused with who and why, nothing changed
+            people = _job_people(db, job)
+            _require_placed(db, people, package_id)
+            warnings = _require_qualified(db, people, job.operation_type_id, package_id, sop_revision_id=job.sop_revision_id)
+        held = job.held_self_pick
+        job.work_package_id, job.package_auto = package_id, False   # by hand
+        changes.append(f"工作包 {old.package_no if old else '—'} → {db.get(WorkPackage, job.work_package_id).package_no}")
+        if held is not None:
+            # HR held it back only because the package was missing (ingest): the source's own self_pick again (a job the
+            # source sent as dispatcher-only stays so); self-pick is placement-checked
+            job.self_pick, job.held_self_pick = held, None
+            if held:
+                changes.append("员工自己接单 否 → 是（只限派驻在这个工作包的人）")
+    elif "work_package_id" in body.model_fields_set and body.work_package_id is None and job.work_package_id is not None:
+        changes += _unlink_package(db, user, job)
+    if job.work_package_id != linked_before:
+        job.ingest_note = drop_package_notes(job.ingest_note)   # the warnings about the old link no longer apply
     for fix in body.sessions:
         s = db.get(WorkSession, fix.id)
         if s is None or s.job_id != job.id:
@@ -443,7 +618,7 @@ def correct_job(job_id: int, body: CorrectIn, user: User = Depends(get_current_u
                     target_id=str(job.id), detail=f"{job.job_no}：{'；'.join(changes)}。原因：{body.reason.strip()}"))
     db.commit()
     invalidate()
-    return {"changes": changes, "job": job_view(db, job, with_names=True)}
+    return _with_warnings({"changes": changes, "job": job_view(db, job, with_names=True)}, warnings)
 
 
 # ── jobs from our WMS / a client system ─────────────────────────────────────
@@ -459,14 +634,116 @@ class ExternalJobIn(BaseModel):
     due_at: Optional[datetime] = None
     status: str = Field(default="open", pattern=r"^(open|done|cancelled)$")
     self_pick: bool = True
+    # P0-3 (from the WMS work order / its mapping, when known): codes only — never SKUs, serials or customer data
+    work_package_code: Optional[str] = Field(default=None, max_length=30)
+    operation_code: Optional[str] = Field(default=None, max_length=30)   # HR OperationType.code; wins over op_code
+    delivery_model: Optional[str] = Field(default=None, max_length=20)   # the mapping's; HR's package decides
+    sop_revision: Optional[dict] = None                                  # {id, code, no, sha256} (work_job_ingest.sop_ref_in)
+    required_skills: Optional[list] = None                               # [{code, min_level}]: checked against HR's requirements
+
+
+def _ingest_package(db: Session, code: str, client: Optional[str], day: date) -> Optional[int]:
+    """The package a pushed job is linked to automatically (package_auto), only at a site where packages of several
+    customers are valid (active / paused) on the push day — there AÜG and Werkvertrag must not mix: the job then needs
+    people placed on the package (_require_placed, my_jobs / start) and is run by that package's team leader. The client
+    (the operation type's, else the source's; the report's name rule) must name a customer with exactly one package
+    valid that day at the site, and that package must be active (a paused one valid besides makes it ambiguous). Else
+    None: without a client or with several candidates the SLA month attributes the job by client and day (it blocks
+    when it cannot) and the site manager links it in 现场派工 (更正). At a one-customer site nothing is linked: the SLA
+    month attributes unlinked jobs there anyway, and a link would lock out site staff the warehouse assigns without
+    a placement."""
+    from backend.models.domain import WorkPackage
+    from backend.models.finance import Customer
+    from backend.services.sla_report import names_customer
+    rows = [p for p in db.scalars(select(WorkPackage).where(func.upper(WorkPackage.warehouse_code) == code,
+                                                            WorkPackage.status.in_(("active", "paused")),
+                                                            WorkPackage.effective_from <= day)).all()
+            if p.effective_until is None or p.effective_until >= day]
+    if len({p.customer_id for p in rows}) < 2 or not (client or "").strip():
+        return None
+    named = {c.id for c in db.scalars(select(Customer).where(Customer.id.in_({p.customer_id for p in rows}))).all()
+             if names_customer(client, c.name)}
+    rows = [p for p in rows if p.customer_id in named]
+    return rows[0].id if len(rows) == 1 and rows[0].status == "active" else None
+
+
+HR_REF_PREFIX = "hr:"   # = services.wms_downlink.HR_REF_PREFIX (contract R2 / R4)
+
+
+def _paired_hr_jobs_wms(db: Session, src, code: str) -> bool:
+    """R4 is accepted only from the WMS HR sends hr_jobs to: the source is the push key of an active WmsInstance of this
+    warehouse (WmsInstance.ingest_source_id, set by the 对接码 / 开通 WMS), and the warehouse is in a mode that gets
+    HR's jobs (labour / hub). Any other ops:write source of the warehouse (an unloading app, a client system) is not."""
+    from backend.models.wms_link import WmsInstance
+    from backend.services.wms_downlink import sends_hr_jobs
+    inst = db.scalar(select(WmsInstance).where(WmsInstance.ingest_source_id == src.id))
+    return (inst is not None and inst.active and (inst.warehouse_code or "").strip().upper() == code
+            and sends_hr_jobs(db, code, inst))
+
+
+def _ingest_hr_job(db: Session, item: ExternalJobIn, code: str, actor: str, src=None) -> tuple[str, Optional[dict]]:
+    """Contract R4 (docs/HR与WMS仓库打通方案.md 4.5): the WMS ran an HR job as a task (hr_jobs in the downlink) and pushes
+    it back with external_ref hr:{job_no}. HR UPDATES that job — never creates one: the pushed quantity (absolute, never
+    below what HR's workers reported) and done → the job is closed as when a manager closes it (pay records from the time
+    on it). Title, package, operation, SOP, people and self-pick stay HR's. A task cancelled in the WMS does not cancel the
+    HR job: it is noted for 现场派工. Only the paired WMS of a labour / hub warehouse may do this (_paired_hr_jobs_wms),
+    and only for an HR job of that warehouse: anything else — another source, another mode, an unknown job, a job of
+    another warehouse, one a WMS pushed itself — gets the same 'missing' note and changes nothing (the answer never tells
+    whether a job number exists elsewhere). Returns (outcome, notes entry or None)."""
+    job_no = item.external_ref[len(HR_REF_PREFIX):].strip()
+    missing = ("missing", {"external_ref": item.external_ref, "job_no": None,
+                           "notes": [f"HR 里没有作业 {job_no or '（空）'}：hr: 引用只能指向 HR 建的作业，没有新建"]})
+    if not job_no or src is None or not _paired_hr_jobs_wms(db, src, code):
+        return missing
+    job = db.scalar(select(WorkJob).where(WorkJob.job_no == job_no).with_for_update())
+    if (job is None or job.source == "wms" or (job.external_ref or "").startswith("wms:")
+            or (job.warehouse_code or "").strip().upper() != code):
+        return missing
+    if job.status in ("done", "cancelled"):
+        return "skipped", None
+    if item.done_qty is not None and to_decimal(item.done_qty) > to_decimal(job.done_qty or 0):
+        job.done_qty = to_decimal(item.done_qty)
+    if item.status == "done":
+        job.ingest_note = None
+        _complete(db, job, None, actor)
+        return "closed", None
+    if item.status == "cancelled":
+        note = "WMS 里的对应任务已取消：HR 的作业没有跟着取消，请在「现场派工」决定继续还是取消"
+        job.ingest_note = note
+        return "updated", {"external_ref": item.external_ref, "job_no": job.job_no, "notes": [note]}
+    job.ingest_note = None
+    return "updated", None
 
 
 @router.post("/ingest")
 def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(None), db: Session = Depends(get_db)):
     """Jobs pushed by our WMS (or a client system) with the warehouse's ingest key (scope ops:write).
     Upserts by external_ref; quantities come from the source's scans; done / cancelled closes the job.
-    Who works on a job and for how long stays in HR (site manager assigns, workers start on their phone)."""
+    Who works on a job and for how long stays in HR (site manager assigns, workers start on their phone).
+    A new job carries the client (the operation type's, else the source's). At a site with several customers it is
+    linked to the package the client names when that is unambiguous on the push day (_ingest_package, package_auto;
+    finishing re-resolves it for the finish day); otherwise it stays unlinked and the SLA month attributes it by client
+    and day (sla_report._attribution) — an ambiguous one is linked by hand in 现场派工 (更正). A push never moves the
+    link of an existing job.
+    P0-3: a job from a WMS work order / its mapping names its work package (work_package_code: linked when it is a package
+    of the source's warehouse that is active or paused and valid on the push day — or on the day the job is due, when that
+    is later: a job released the day before its new package starts — else unlinked with a note — never the automatic
+    guess; package work HR cannot link — a code, or a Werkvertrag / Dienstvertrag model — is dispatcher-only (self_pick
+    false, on every later push too; held_self_pick keeps the source's own self_pick) until 更正 links the package and
+    gives the source's value back, so nobody unplaced picks it up; nobody is assigned to it or starts it before either:
+    _refuse_held), the HR
+    operation code (operation_code, wins over op_code when HR has it) and the SOP revision (frozen once on the job;
+    without one HR freezes the current revision of the SOP bound to the package / operation type). The dispatch gate
+    (skills, certificates, SOP acknowledgement incl. the frozen SOP) then applies to these jobs like to any other.
+    A row HR cannot read is skipped and reported (errors) instead of failing the whole push; what HR could not take over
+    is reported per job (notes, also kept on the job as ingest_note: rewritten on every push with what is still open,
+    None when nothing is). Both keys only appear when there is something.
+    Phase 2 (contract R4): an external_ref hr:{job_no} is an HR job the WMS ran as a task (downlink hr_jobs): that job is
+    updated (_ingest_hr_job), never a new one created."""
+    from pydantic import ValidationError
+    from backend.models.domain import WorkPackage
     from backend.routers.operations import authenticate_source
+    from backend.services import work_job_ingest as ingest
     src = authenticate_source(db, x_api_key, "ops:write")
     code = src.default_warehouse.strip().upper()
     rows = payload.get("jobs") if isinstance(payload, dict) else None
@@ -474,35 +751,95 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
         raise HTTPException(400, "jobs must be a list of at most 500 objects")
     actor = f"接入源 {src.name}"
     src.last_used_at = utcnow()
+    today = datetime.now(OPERATIONAL_TIMEZONE).date()
     created = updated = closed = 0
-    for raw in rows:
-        item = ExternalJobIn.model_validate(raw)
+    errors: list[dict] = []
+    notes_out: list[dict] = []
+    for index, raw in enumerate(rows):
+        try:
+            item = ExternalJobIn.model_validate(raw)
+        except ValidationError as exc:
+            ref = raw.get("external_ref") if isinstance(raw, dict) else None
+            errors.append({"index": index, "external_ref": str(ref)[:120] if ref else None,
+                           "error": "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors())[:300]})
+            continue
+        if item.external_ref.startswith(HR_REF_PREFIX):   # R4: an HR job the WMS ran as a task → update that job
+            outcome, hr_note = _ingest_hr_job(db, item, code, actor, src)
+            updated += outcome in ("updated", "closed")
+            closed += outcome == "closed"
+            notes_out += [hr_note] if hr_note else []
+            continue
         job = db.scalar(select(WorkJob).where(WorkJob.source == "wms", WorkJob.external_ref == item.external_ref).with_for_update())
+        notes: list[str] = []
         op = db.scalar(select(OperationType).where(OperationType.code == item.op_code.strip().upper())) if item.op_code else None
-        due = None
+        if item.operation_code:
+            mapped, note = ingest.operation_by_code(db, item.operation_code, code)
+            op = mapped or op
+            if note:
+                notes.append(note + (f"；先按 {op.code} 记" if op else ""))
+        due = due_day = None
         if item.due_at:
             local = item.due_at if item.due_at.tzinfo else item.due_at.replace(tzinfo=OPERATIONAL_TIMEZONE)
             due = local.astimezone(timezone.utc).replace(tzinfo=None)
+            due_day = local.astimezone(OPERATIONAL_TIMEZONE).date()
         if job is None:
             if item.status != "open":
                 continue  # finished before HR ever saw it: nothing to schedule
+            client = (op.client if op else None) or src.default_client
+            package, auto = None, False
+            if item.work_package_code:
+                package, note = ingest.package_by_code(db, item.work_package_code, code, today)
+                if package is None and due_day is not None and due_day > today:
+                    # released before its package starts (e.g. the day before): linked when the package is valid on the
+                    # day the job is due; assigning / starting it still needs a placement on the package valid that day
+                    package = ingest.package_by_code(db, item.work_package_code, code, due_day)[0]
+                    note = "" if package is not None else note
+                notes += [note] if note else []
+                package_id = package.id if package else None
+            else:
+                package_id = _ingest_package(db, code, client, today)
+                auto = package_id is not None
+            if package is not None:  # the package names the customer (the SLA month counts the job by its package)
+                from backend.models.finance import Customer
+                customer = db.get(Customer, package.customer_id)
+                client = (customer.name if customer else None) or client
             job = WorkJob(job_no=f"JOB-{secrets.token_hex(4).upper()}", warehouse_code=code, source="wms",
-                          external_ref=item.external_ref, status="open", created_by=actor)
+                          external_ref=item.external_ref, status="open", created_by=actor, client=client,
+                          work_package_id=package_id, package_auto=auto)
             db.add(job)
             created += 1
         elif job.warehouse_code != code:
             raise HTTPException(403, "该任务属于其他仓库")
         else:
             updated += 1
+            if job.status not in ("done", "cancelled") and job.work_package_id is None and item.work_package_code:
+                notes.append(ingest.unlinked_note(db, item.work_package_code, code, today))   # still unlinked: why
         if job.status in ("done", "cancelled"):
             continue
-        job.title, job.reference_no, job.unit, job.self_pick = item.title.strip(), item.reference_no, item.unit, item.self_pick
+        linked = db.get(WorkPackage, job.work_package_id) if job.work_package_id else None
+        notes += [n for n in (ingest.delivery_model_note(item.delivery_model, linked),) if n]
+        # fail closed (AÜG separation): package work HR could not link stays dispatcher-only — also on later pushes,
+        # with or without the codes — until 更正 links the package; never self-pick work without the placement check
+        dispatch_only = job.work_package_id is None and (ingest.needs_package(item.work_package_code, item.delivery_model)
+                                                         or ingest.made_dispatch_only(job))
+        if dispatch_only:
+            notes.insert(0, ingest.DISPATCH_ONLY_NOTE)
+        job.title, job.reference_no, job.unit = item.title.strip(), item.reference_no, item.unit
+        job.self_pick = item.self_pick and not dispatch_only
+        job.held_self_pick = item.self_pick if dispatch_only else None   # the source's own value, for 更正
         job.operation_type_id, job.op_label = (op.id, op.name) if op else (job.operation_type_id, job.op_label or "")
         job.planned_qty = item.planned_qty
         if item.done_qty is not None:
             job.done_qty = to_decimal(item.done_qty)
         job.due_at = due or job.due_at
         db.flush()
+        note = ingest.freeze_sop(db, job, ingest.sop_ref_in(item.sop_revision))
+        notes += [n for n in (note, ingest.skills_note(db, ingest.skills_in(item.required_skills), job.operation_type_id,
+                                                       job.work_package_id)) if n]
+        # what is still to report on this push (None when nothing is: a fixed mapping clears the note)
+        job.ingest_note = "；".join(notes)[:500] or None
+        if notes:
+            notes_out.append({"external_ref": item.external_ref, "job_no": job.job_no, "notes": notes})
         if item.status == "done":
             _complete(db, job, None, actor)
             closed += 1
@@ -513,7 +850,12 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
             closed += 1
     db.commit()
     invalidate()
-    return {"created": created, "updated": updated, "closed": closed}
+    out: dict = {"created": created, "updated": updated, "closed": closed}
+    if notes_out:
+        out["notes"] = notes_out
+    if errors:
+        out["errors"] = errors
+    return out
 
 
 # ── workers (own phone, own account) ────────────────────────────────────────
@@ -532,15 +874,18 @@ def my_jobs(user: User = Depends(get_current_user), db: Session = Depends(get_db
     clock = _on_site(db, employee)
     mine = {m.job_id for m in db.scalars(select(WorkJobMember).where(WorkJobMember.employee_id == employee.id)).all()}
     stmt = select(WorkJob).where(WorkJob.status.in_(["open", "in_progress", "paused"]))
+    # 0.14: a person with an AÜG placement today is not offered jobs without a package to pick up
+    aueg_today = unpackaged_aueg_refusal(db, None, [employee], datetime.now(OPERATIONAL_TIMEZONE).date()) is not None
     jobs = [j for j in db.scalars(stmt.order_by(WorkJob.created_at)).all()
             if j.id in mine or (clock and j.self_pick and j.warehouse_code == clock.warehouse_code
-                                and (not j.work_package_id or placement(db, employee.id, j.work_package_id)))]
+                                and (placement(db, employee.id, j.work_package_id) if j.work_package_id else not aueg_today))]
     active = db.scalar(select(WorkSession).where(WorkSession.employee_id == employee.id, WorkSession.ended_at.is_(None)))
     now = utcnow()
     return {"on_site": {"warehouse_code": clock.warehouse_code, "since": clock.clock_time} if clock else None,
             "active_job_id": active.job_id if active else None,
             "active_since": active.started_at.isoformat() + "Z" if active else None,
-            "pause_reasons": PAUSE_REASONS,
+            # 0.14: the reasons of the job being worked on (pause applies to it): AÜG 「等指令」, else 「等甲方放行 / 工单」
+            "pause_reasons": pause_reasons_for(db, db.get(WorkJob, active.job_id) if active else None),
             "jobs": [{**job_view(db, j, now), "assigned": j.id in mine} for j in jobs]}
 
 
@@ -551,6 +896,8 @@ def start(job_id: int, user: User = Depends(get_current_user), db: Session = Dep
     job = _job(db, job_id, lock=True)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
+    _refuse_held(job)   # also for people put on it before: no placement to check until 更正 links the package
+    _refuse_aueg_unpackaged(db, job.work_package_id, [employee])   # 0.14: also for people put on it before
     clock = _on_site(db, employee)
     if not clock:
         raise HTTPException(409, "请先扫码上班打卡")
@@ -562,10 +909,20 @@ def start(job_id: int, user: User = Depends(get_current_user), db: Session = Dep
             raise HTTPException(403, "这个任务需要驻仓经理分配")
         if job.work_package_id and placement(db, employee.id, job.work_package_id) is None:
             raise HTTPException(403, "这个任务属于别的客户合同，你没有派驻在这里")
+    elif job.work_package_id and placement(db, employee.id, job.work_package_id) is None:
+        # checked again at every start, like the qualification: the placement may have ended or moved to another package
+        # since dispatch (AÜG and Werkvertrag must not mix)
+        from backend.models.domain import WorkPackage
+        package = db.get(WorkPackage, job.work_package_id)
+        raise HTTPException(403, f"你现在没有派驻在这个任务的工作包（{package.package_no if package else job.work_package_id}）上，"
+                                 "不能开工：请驻仓经理在「驻场编制」里派驻，或把任务改派给派驻在这里的人")
+    # checked again at every start: an assessment may have expired or a new SOP revision been published since dispatch
+    warnings = _require_qualified(db, [employee], job.operation_type_id, job.work_package_id, sop_revision_id=job.sop_revision_id)
+    if not member:
         db.add(WorkJobMember(job_id=job.id, employee_id=employee.id, assigned_by=None))
     current = open_sessions(db, employee_id=employee.id)
     if any(s.job_id == job.id for s in current):
-        return job_view(db, job)
+        return _with_warnings(job_view(db, job), warnings)
     end_open_sessions(db, employee.id, "switch", "other_job")
     now = utcnow()
     db.add(WorkSession(job_id=job.id, employee_id=employee.id, started_at=now))
@@ -573,7 +930,7 @@ def start(job_id: int, user: User = Depends(get_current_user), db: Session = Dep
     job.status = "in_progress"
     db.commit()
     invalidate()
-    return job_view(db, job)
+    return _with_warnings(job_view(db, job), warnings)
 
 
 class PauseIn(BaseModel):
@@ -598,6 +955,8 @@ def pause(job_id: int, body: PauseIn, user: User = Depends(get_current_user), db
         raise HTTPException(400, "请选择暂停原因")
     employee = _resolve_employee(user, db, lock=True)
     job = _job(db, job_id, lock=True)
+    if (refusal := pause_refusal(db, job, body.reason)):   # 0.14: 「等指令」 only on AÜG work
+        raise HTTPException(400, refusal)
     session = _report(db, employee, job, body.qty)
     if session is None:
         raise HTTPException(409, "你当前没有在做这个任务")
@@ -686,12 +1045,19 @@ def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: 
     job = _job_for(db, user, job_id, lock=True)
     code = job.warehouse_code
     require_team_member(db, user, body.employee_ids)
+    warnings: list[dict] = []
     if body.action in ("start", "record"):
-        _require_placed(db, db.scalars(select(Employee).where(Employee.id.in_(body.employee_ids))).all(), job.work_package_id)
+        _refuse_held(job)
+        crew_people = db.scalars(select(Employee).where(Employee.id.in_(body.employee_ids))).all()
+        _require_placed(db, crew_people, job.work_package_id)
+        _refuse_aueg_unpackaged(db, job.work_package_id, crew_people)   # 0.14
+        warnings = _require_qualified(db, crew_people, job.operation_type_id, job.work_package_id, sop_revision_id=job.sop_revision_id)
     if job.status in ("done", "cancelled"):
         raise HTTPException(409, "任务已结束")
     if body.action == "pause" and body.reason not in PAUSE_REASONS:
         raise HTTPException(400, "请选择暂停原因")
+    if body.action == "pause" and (refusal := pause_refusal(db, job, body.reason)):   # 0.14: 「等指令」 only on AÜG work
+        raise HTTPException(400, refusal)
     now = utcnow()
     local_now = datetime.now(OPERATIONAL_TIMEZONE)
     window = None
@@ -766,7 +1132,7 @@ def crew(job_id: int, body: CrewIn, user: User = Depends(get_current_user), db: 
     refresh_status(db, job)
     db.commit()
     invalidate()
-    return {"done": done, "failed": failed, "job": job_view(db, job, with_names=True)}
+    return _with_warnings({"done": done, "failed": failed, "job": job_view(db, job, with_names=True)}, warnings)
 
 
 # ── live board (task progress only) ─────────────────────────────────────────

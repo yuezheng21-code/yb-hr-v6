@@ -95,6 +95,68 @@ class Tenant(Base):
     hr_sso_secret_ciphertext: Mapped[str] = mapped_column(Text, default="")
     hr_linked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # 平台开通 (contract P1, ext/platform.py — HR opens and updates the warehouse through the platform API):
+    # wms_mode labour / hub / stock ('' = set up by hand before modes existed); active False = 停用 (logins, sign-on and
+    # the background loops stop for this warehouse, every record is kept); managed_by 'hr' = created or adopted by HR,
+    # '' or 'manual' = set up by hand (manage.py, WMS_BOOTSTRAP_*), which the platform API only takes over with adopt.
+    wms_mode: Mapped[str] = mapped_column(String(10), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    managed_by: Mapped[str] = mapped_column(String(10), default="")
+
+
+TENANT_INACTIVE = "这个仓的 WMS 已停用"
+
+
+def tenant_inactive(tenant: Optional["Tenant"]) -> bool:
+    """停用 by the platform API (POST /api/v1/platform/tenants/{slug}/deactivate); None (a row from before the column) is active."""
+    return tenant is not None and tenant.active is False
+
+
+# ── 模式与自营开关（docs/实施总计划_打卡人员与WMS.md 0.10 / K14）─────────────────
+# The WMS never bills: billing lives in HR only. Everything that faces sellers or keeps our own stock — fees and
+# balances, storage accrual, carrier labels, shop platforms, seller webhooks, the client (seller) role, demo data, the
+# stock leg of /api/v1/scans — runs only when own_stock_enabled(): mode 'stock' AND the deployment switch
+# WMS_ALLOW_STOCK=1 (tests and demos; never set in production, Q13). tenant_mode(): an explicit wms_mode wins; an empty
+# one (set up by hand before modes existed) takes the wms_mode of the HR snapshot (HR sends it since 0.10); without one
+# (never paired, or an older HR) it counts as 'stock' only with WMS_ALLOW_STOCK, else 'hub' — so in production nothing
+# bills, whatever is stored (billing may be too low or blocked, never too high). ext/hrsync.apply_hr_jobs keeps its
+# literal check.
+WMS_MODES = ("labour", "hub", "stock")
+OWN_STOCK_OFF = "本仓是甲方仓作业模式：这项功能以仓库方为准（WMS 不计费、不面对卖家、不出面单）"
+CLIENT_ROLE_OFF = "本仓是甲方仓作业模式：卖家账号已停用，请联系仓库方"
+
+
+def allow_stock() -> bool:
+    """Deployment switch for own-stock (自营仓) behaviour; read on every call so a test can switch it."""
+    return os.getenv("WMS_ALLOW_STOCK", "").strip() == "1"
+
+
+def tenant_mode(db: Session, tenant: Optional["Tenant"]) -> str:
+    """labour / hub / stock — the mode this warehouse runs in (see the block comment above)."""
+    mode = ((tenant.wms_mode if tenant is not None else "") or "").strip().lower()
+    if mode in WMS_MODES:
+        return mode
+    if tenant is not None:
+        from ext import hrsync  # late import: ext.hrsync imports main
+        mode = str(hrsync.snapshot_payload(hrsync.current_snapshot(db, tenant.id)).get("wms_mode") or "").strip().lower()
+        if mode in WMS_MODES:
+            return mode
+    return "stock" if allow_stock() else "hub"
+
+
+def own_stock_enabled(db: Session, tenant: Any) -> bool:
+    """Mode 'stock' AND WMS_ALLOW_STOCK=1. tenant: a Tenant or a tenant id. Off → no fees, no seller-facing functions."""
+    if not allow_stock():
+        return False
+    if isinstance(tenant, str):
+        tenant = db.get(Tenant, tenant)
+    return tenant_mode(db, tenant) == "stock"
+
+
+def require_own_stock(db: Session, tenant: Any) -> None:
+    """409 for an own-stock-only endpoint (demo data, label purchase, seller functions) when the switch is off."""
+    if not own_stock_enabled(db, tenant):
+        raise HTTPException(409, OWN_STOCK_OFF)
 
 
 class User(Base):
@@ -111,6 +173,35 @@ class User(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     # set for accounts that come from the HR system by single sign-on (no own password)
     hr_user_id: Mapped[str] = mapped_column(String(40), default="", index=True)
+    # 阶段 2 人员名单 (docs/HR与WMS仓库打通方案.md 4.1, ext/hrsync.apply_roster): managed_by 'hr_roster' = created or adopted
+    # from HR's roster (key: warehouse + employee_no; password sign-in refused, HR is the way in); hr_role = the role on
+    # HR's roster (worker / supervisor — both are WMS workers for now); deactivated_by = who switched the account off:
+    # 'roster' (no longer on HR's fresh roster; only the roster switches it on again), 'hr' (revoked by HR), 'admin'.
+    managed_by: Mapped[str] = mapped_column(String(20), default="")
+    hr_role: Mapped[str] = mapped_column(String(20), default="")
+    deactivated_by: Mapped[str] = mapped_column(String(20), default="")
+    # sessions issued before this moment no longer count (current_user compares the token's iat): set when the roster
+    # takes over a local password account and whenever the account is switched off (roster, admin, HR, merged), so a
+    # session from before does not come back when the account is switched on again. NULL = no such cut.
+    sessions_valid_after: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+ROSTER_MANAGED = "hr_roster"
+ROSTER_LOGIN_REFUSED = "这个账号由 HR 管理：请从 HR 进入"
+# one answer for an unknown user name, a wrong password and an HR roster account (no known password): no enumeration
+LOGIN_FAILED = "用户名或密码不对；工人请从 HR 进入"
+SESSION_ENDED = "登录已失效：请重新登录（工人请从 HR 进入）"
+
+
+def end_sessions(user: "User") -> None:
+    """Every session of this account issued until now stops working at its next request (current_user)."""
+    user.sessions_valid_after = utcnow()
+
+
+def unusable_password_hash() -> str:
+    """The password hash of an account without a password of its own (HR roster / single sign-on): a fresh random
+    secret per account, never kept anywhere."""
+    return pwd.hash(secrets.token_urlsafe(32))
 
 
 class SKU(Base):
@@ -927,23 +1018,42 @@ def hr_ping(hr_url: str, ingest_key: str) -> dict:
 def _hr_link_status(db: Session, tenant: "Tenant") -> dict:
     counts = {state: db.scalar(select(func.count()).select_from(Outbox).where(Outbox.tenant_id == tenant.id, Outbox.state == state)) or 0
               for state in ("pending", "blocked")}
+    # of the blocked ones: refused by HR inside a 200 (the person was not at this warehouse on the work date …)
+    counts["rejected"] = db.scalar(select(func.count()).select_from(Outbox).where(
+        Outbox.tenant_id == tenant.id, Outbox.state == "blocked", Outbox.last_error.startswith(HR_REJECTED))) or 0
     last = db.scalar(select(func.max(Outbox.sent_at)).where(Outbox.tenant_id == tenant.id, Outbox.state == "sent"))
     sso_env = len(os.getenv("WMS_SSO_SECRET", "")) >= 32
-    return {"linked": bool(tenant.hr_url), "hr_url": hr_base_url(tenant), "warehouse_code": tenant.erp_warehouse_code or "",
+    # managed_by 'hr' = opened by HR through the platform API: pairing code, 断开 and the manual ERP key answer 409 here
+    return {"linked": bool(tenant.hr_url), "managed_by": tenant.managed_by or "", "hr_url": hr_base_url(tenant),
+            "warehouse_code": tenant.erp_warehouse_code or "",
             "instance_name": "", "linked_at": as_utc(tenant.hr_linked_at).isoformat() if tenant.hr_linked_at else None,
             "sso_ready": bool(tenant.hr_sso_secret_ciphertext) or sso_env, "ingest_url": hr_ingest_url(tenant),
             "ingest_key_set": bool(tenant.erp_key_ciphertext),
             "env_fallback": {"hr_url": not tenant.hr_url and bool(WMS_HR_URL), "sso": not tenant.hr_sso_secret_ciphertext and sso_env,
                              "ingest": not tenant.hr_url and bool(ERP_INGEST_URL)},
-            "outbox": {"pending": counts["pending"], "blocked": counts["blocked"], "sent_last": last.isoformat() if last else None}}
+            "outbox": {"pending": counts["pending"], "blocked": counts["blocked"], "rejected": counts["rejected"],
+                       "sent_last": last.isoformat() if last else None}}
 
 
 def make_token(user: User) -> str:
     if not JWT_SECRET:
         raise HTTPException(503, "WMS_JWT_SECRET is not configured")
     now = utcnow()
+    # iat to the microsecond (a JSON number): a session issued in the same second as a cut (User.sessions_valid_after)
+    # is told apart from one issued after it
     return jwt.encode({"sub": user.id, "tenant": user.tenant_id, "role": user.role,
-                       "iat": now, "exp": now + timedelta(hours=10)}, JWT_SECRET, algorithm="HS256")
+                       "iat": now.timestamp(), "exp": now + timedelta(hours=10)}, JWT_SECRET, algorithm="HS256")
+
+
+def session_ended(user: User, payload: dict) -> bool:
+    """True when the token was issued before the account's sessions_valid_after (adopted by the roster, switched off)."""
+    if user.sessions_valid_after is None:
+        return False
+    try:
+        issued = float(payload.get("iat"))
+    except (TypeError, ValueError):
+        return True
+    return issued < as_utc(user.sessions_valid_after).timestamp()
 
 
 def current_user(authorization: str | None = Header(default=None), db: Session = Depends(db_session)):
@@ -956,6 +1066,13 @@ def current_user(authorization: str | None = Header(default=None), db: Session =
     user = db.get(User, payload.get("sub"))
     if not user or not user.active or user.tenant_id != payload.get("tenant"):
         raise HTTPException(401, "Session is no longer valid")
+    if session_ended(user, payload):  # issued before the roster took the account over, or before a switch-off
+        raise HTTPException(401, SESSION_ENDED)
+    tenant = db.get(Tenant, user.tenant_id)
+    if tenant_inactive(tenant):  # 停用 ends open sessions at their next request, not after 10 h
+        raise HTTPException(401, TENANT_INACTIVE)
+    if user.role == "client" and not own_stock_enabled(db, tenant):  # 0.10: seller sessions end at their next request
+        raise HTTPException(401, CLIENT_ROLE_OFF)
     return user
 
 
@@ -1070,9 +1187,90 @@ def find_dedupe(db: Session, tenant_id: str, scope: str, event_id: str, fingerpr
     return row
 
 
+HR_REJECTED = "HR 拒收："  # last_error prefix of an outbox row HR refused inside a 2xx answer (state blocked, not resent by itself)
+
+
+def _row_number(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return int(value) if isinstance(value, str) and value.strip().isdigit() else None
+
+
+def hr_rejected_rows(body: Any, records: list[dict]) -> dict[int, str]:
+    """{position in records: HR's reason} for the records HR refused inside a 2xx answer.
+
+    HR's /api/v1/ext/operations (the same handler as /api/v1/ops/ingest, backend/routers/operations.py → ingest_records
+    in backend/services/ops_ingest.py) answers 200 with {"created", "duplicates", "unmatched", "errors": [{"row", "error"}]}:
+    row is the 1-based position in the request. An error that names an external_ref is matched by it (another record's
+    ref is not ours). Created, duplicate and unmatched records are in HR — unmatched ones wait for a person there — and
+    count as sent."""
+    if not isinstance(body, dict) or not isinstance(body.get("errors"), list):
+        return {}
+    by_ref = {str(r.get("external_ref")): i for i, r in enumerate(records)}
+    out: dict[int, str] = {}
+    for err in body["errors"]:
+        index: Optional[int] = None
+        if isinstance(err, dict):
+            reason = str(err.get("error") or err.get("detail") or err.get("message") or "")
+            ref, row = err.get("external_ref"), _row_number(err.get("row"))
+            if ref not in (None, ""):
+                index = by_ref.get(str(ref))
+            elif row is not None:
+                index = row - 1 if 1 <= row <= len(records) else None
+            elif len(records) == 1:
+                index = 0
+        else:
+            reason = str(err or "")
+            index = 0 if len(records) == 1 else None
+        if index is not None:
+            out.setdefault(index, " ".join(reason.split())[:500] or "HR 没有说明原因")
+    return out
+
+
+def report_hr_rejections(db: Session, tenant_id: str, rows: list[tuple[str, str, date, str]]) -> None:
+    """One exception for the records of one flush round that HR refused: (outbox id, emp_no, work date, reason)."""
+    from ext.common import raise_exception
+    by_reason: dict[str, list[str]] = {}
+    for _, emp_no, day, reason in rows:
+        by_reason.setdefault(reason, []).append(f"工号 {emp_no or '（无）'} · {day:%d.%m.%Y}")
+    parts = [f"{reason}（{len(items)} 条：{'、'.join(items[:5])}{' 等' if len(items) > 5 else ''}）" for reason, items in by_reason.items()]
+    message = (f"HR 没有收下 {len(rows)} 条作业记录：" + "；".join(parts) + "。这些记录在「系统设置 › 对接 HR 系统」的同步队列里是"
+               "「卡住」并写着 HR 的原因，不会自动重发：请 HR 核对这些工号在作业日期那天的家仓或驻场安排，改好后在队列里点「重试」。"
+               "在 HR 确认之前，这些作业不会进 HR 的作业记录。")
+    key = "hr-rejected:" + hashlib.sha256(",".join(sorted(r[0] for r in rows)).encode()).hexdigest()[:40]
+    row = raise_exception(db, tenant_id, "hr_ingest_rejected", message, dedupe_key=key, ref_type="erp_outbox", ref_id=rows[0][0],
+                          ref_no=f"{len(rows)} 条", severity="warning")
+    if row.status != "open":  # the same records refused again after a retry: open the same exception again
+        row.status, row.message, row.resolution, row.resolved_at, row.resolved_by = "open", message[:4000], "", None, ""
+
+
+def _json_body(response: Any) -> Any:
+    try:
+        return response.json()
+    except Exception:  # noqa: BLE001 - an empty or plain-text answer has no per-record errors
+        return None
+
+
+def business_date(value: datetime) -> date:
+    """The warehouse's calendar day of an instant: WMS_TIMEZONE (IANA name, default Europe/Berlin; an unknown name falls
+    back to Europe/Berlin). HR checks placements by this day, so a scan at 23:30 UTC in winter belongs to the next day."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        zone = ZoneInfo((os.getenv("WMS_TIMEZONE", "") or "Europe/Berlin").strip())
+    except (ZoneInfoNotFoundError, ValueError):
+        zone = ZoneInfo("Europe/Berlin")
+    return as_utc(value).astimezone(zone).date()
+
+
 async def flush_outbox_once() -> None:
+    rejected: dict[str, list[tuple[str, str, date, str]]] = {}
     with SessionLocal() as db:
-        due = db.scalars(select(Outbox).where(Outbox.state == "pending", Outbox.next_attempt_at <= utcnow()).order_by(Outbox.next_attempt_at).limit(30)).all()
+        # a 停用 warehouse's events wait (pending, kept) until it is active again
+        due = db.scalars(select(Outbox).join(Tenant, Tenant.id == Outbox.tenant_id).where(
+            Outbox.state == "pending", Outbox.next_attempt_at <= utcnow(), Tenant.active.is_not(False))
+            .order_by(Outbox.next_attempt_at).limit(30)).all()
         for item in due:
             tenant = db.get(Tenant, item.tenant_id)
             op = db.get(Operation, item.operation_id)
@@ -1084,17 +1282,32 @@ async def flush_outbox_once() -> None:
                 continue
             try:
                 api_key = decrypt_key(tenant.erp_key_ciphertext)
+                # what HR gets for this row (ext.hrjobs.hr_work_event): a stock leg of a VAS order is not work and is
+                # skipped; its work event is one per completion with the real quantity (6.2 #11)
+                from ext.hrjobs import hr_work_event
+                work = hr_work_event(op)
+                if work is None:
+                    item.state, item.last_error = "skipped", "库存流水（增值服务出 / 入库的一条腿），不是作业事件：按完成事件计件"
+                    db.commit()
+                    continue
                 # Strict work-scope allowlist: never export customer, cargo, bin, shipment,
                 # order, or free-text note fields from a partner WMS into the ERP.
                 data = {"records": [{"external_ref": f"wms:{tenant.erp_warehouse_code}:{op.id}",
                     "emp_no": op.employee_no, "operator": op.employee_no or op.actor_id,
-                    "work_date": op.occurred_at.date().isoformat(), "op": op.action,
-                    "qty": op.quantity if op.action == "count_adjust" else abs(op.quantity), "error_qty": op.error_qty, "hours": 0,
-                    "warehouse_code": tenant.erp_warehouse_code}]}
+                    "work_date": business_date(op.occurred_at).isoformat(), "op": work["op"],
+                    "qty": work["qty"], "error_qty": op.error_qty, "hours": 0,
+                    "warehouse_code": tenant.erp_warehouse_code, **({"work_ref": work["work_ref"]} if work.get("work_ref") else {})}]}
                 async with httpx.AsyncClient(timeout=15) as client:
                     response = await client.post(ingest_url, json=data, headers={"X-API-Key": api_key})
                 if response.status_code < 300:
-                    item.state, item.sent_at, item.last_error = "sent", utcnow(), ""
+                    # 200 with per-record errors = HR did NOT take that record (e.g. the person is not at this warehouse
+                    # on the work date): never 'sent', or the piece record is silently lost (docs/HR与WMS仓库打通方案.md 3.d)
+                    refused = hr_rejected_rows(_json_body(response), data["records"]).get(0)
+                    if refused is not None:
+                        item.state, item.last_error = "blocked", (HR_REJECTED + refused)[:1000]
+                        rejected.setdefault(tenant.id, []).append((item.id, op.employee_no, business_date(op.occurred_at), refused))
+                    else:
+                        item.state, item.sent_at, item.last_error = "sent", utcnow(), ""
                 elif response.status_code in (401, 403, 422):
                     item.state, item.last_error = "blocked", f"ERP rejected event ({response.status_code}): {response.text[:400]}"
                 else:
@@ -1104,6 +1317,13 @@ async def flush_outbox_once() -> None:
                 item.last_error = str(exc)[:1000]
                 item.next_attempt_at = utcnow() + timedelta(seconds=min(3600, 15 * (2 ** min(item.attempts, 8))))
             db.commit()
+        for tenant_id, rows in rejected.items():  # one exception per warehouse and round, never one per record
+            try:
+                report_hr_rejections(db, tenant_id, rows)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001 - the rows are already blocked with HR's reason; the board is extra
+                db.rollback()
+                print(f"WMS outbox: could not open the HR rejection exception: {type(exc).__name__}: {exc}")
 
 
 async def outbox_loop():
@@ -1116,6 +1336,11 @@ async def outbox_loop():
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(engine)
     ensure_added_columns()
+    try:  # 6.3: deployment-wide HR_JOBS_URL / WMS_SSO_SECRET on a deployment with several warehouses (log + exception)
+        from ext.hrsync import warn_shared_env_on_startup
+        warn_shared_env_on_startup()
+    except Exception as exc:  # noqa: BLE001 - a warning never stops the start
+        print(f"WMS shared-deployment check failed: {type(exc).__name__}: {exc}")
     tasks = [asyncio.create_task(outbox_loop())]
     if os.getenv("WMS_DISABLE_MONITOR") != "1":
         import ext
@@ -1159,19 +1384,40 @@ def health():
 
 
 @app.get("/api/v1/instance")
-def instance_info(db: Session = Depends(db_session)):
-    """Login-page facts: which warehouse this deployment is, and where HR is (paired tenant first, env second)."""
+def instance_info(slug: str = Query(default="", max_length=80), db: Session = Depends(db_session)):
+    """Login-page facts: which warehouse this deployment is, and where HR is.
+
+    One-warehouse deployment (WMS_INSTANCE_SLUG): that warehouse's HR link, as before (?slug is ignored).
+    Shared deployment: only the warehouse the person is signing in to (?slug=) has its HR link shown — never another
+    warehouse's; without a known slug only the deployment-wide WMS_HR_URL is offered. A 停用 warehouse offers none."""
     tenant = None
     if WMS_INSTANCE_SLUG:
         tenant = db.scalar(select(Tenant).where(Tenant.slug == WMS_INSTANCE_SLUG))
-    if tenant is None:
-        tenant = db.scalar(select(Tenant).where(Tenant.hr_url != "").order_by(Tenant.created_at).limit(1))
+        if tenant is None:  # pinned to a warehouse that does not exist (yet): unchanged fallback of one-warehouse set-ups
+            tenant = db.scalar(select(Tenant).where(Tenant.hr_url != "").order_by(
+                (Tenant.hr_sso_secret_ciphertext == "").asc(), Tenant.created_at).limit(1))
+    elif slug.strip():
+        tenant = db.scalar(select(Tenant).where(Tenant.slug == slug.strip().lower()))
+    if tenant_inactive(tenant):
+        return {"service": "standalone-wms", "tenant_slug": WMS_INSTANCE_SLUG or "", "hr_login_url": "", "hr_ticket_url": "",
+                "inactive": True}
+    if tenant is None and not WMS_INSTANCE_SLUG:
+        # shared deployment, no warehouse chosen yet: the deployment's own HR (WMS_HR_URL), nothing of any warehouse
+        return {"service": "standalone-wms", "tenant_slug": "",
+                "hr_login_url": f"{WMS_HR_URL}/login?entry=wms" if WMS_HR_URL else "", "hr_ticket_url": ""}
     hr_url = hr_base_url(tenant)
     sso_ready = bool(tenant and tenant.hr_sso_secret_ciphertext) or bool(os.getenv("WMS_SSO_SECRET"))
     linked = bool(tenant and tenant.hr_url)
     return {"service": "standalone-wms", "tenant_slug": WMS_INSTANCE_SLUG or "",
             "hr_login_url": f"{hr_url}/login?entry=wms" if hr_url and sso_ready else "",
             "hr_ticket_url": f"{hr_url}/tickets?from=wms" if linked else ""}
+
+
+def _password_ok(password: str, password_hash: str) -> bool:
+    try:
+        return pwd.verify(password, password_hash)
+    except (ValueError, TypeError):  # a hash passlib does not know (a row from an old import): never a match
+        return False
 
 
 @app.post("/api/v1/auth/login")
@@ -1181,15 +1427,35 @@ def login(body: Inbound, db: Session = Depends(db_session)):
         raise HTTPException(401, "This WMS instance is assigned to another warehouse")
     tenant = db.scalar(select(Tenant).where(Tenant.slug == requested_slug))
     users = db.scalars(select(User).where(User.username == body.username, User.active.is_(True), User.tenant_id == (tenant.id if tenant else ""))).all()
-    user = next((u for u in users if pwd.verify(body.password, u.password_hash)), None)
+    user = next((u for u in users if _password_ok(body.password, u.password_hash)), None)
+    if not users:
+        pwd.dummy_verify()  # an unknown user name takes as long as a wrong password
+    # Unknown user name, wrong password and an HR roster account (4.1: no password of its own, nobody knows the random
+    # one) get the same answer, so the login does not tell which user names exist or which are HR's workers.
     if not user:
-        raise HTTPException(401, "Username or password is incorrect")
+        raise HTTPException(401, LOGIN_FAILED)
+    if (user.managed_by or "") == ROSTER_MANAGED:  # (cannot happen: the random password is never shown) HR is the way in
+        raise HTTPException(403, ROSTER_LOGIN_REFUSED)
+    if tenant_inactive(tenant):  # told only to someone with a valid password; nothing about other warehouses
+        raise HTTPException(403, TENANT_INACTIVE + "：请联系 HR 或仓库主管")
+    if user.role == "client" and not own_stock_enabled(db, tenant):  # 0.10: no seller sign-in outside own stock
+        raise HTTPException(403, CLIENT_ROLE_OFF)
     return {"access_token": make_token(user), "token_type": "bearer", "user": {"username": user.username, "display_name": user.display_name, "role": user.role, "tenant": db.get(Tenant, user.tenant_id).name}}
 
 
 @app.get("/api/v1/me")
 def me(user: User = Depends(current_user), db: Session = Depends(db_session)):
-    return {"id": user.id, "username": user.username, "display_name": user.display_name, "role": user.role, "employee_no": user.employee_no, "client_code": user.client_code, "tenant": db.get(Tenant, user.tenant_id).name}
+    # tenant_slug: a shared deployment's console asks /api/v1/instance?slug=<this> for its own HR links
+    tenant = db.get(Tenant, user.tenant_id)
+    # wms_mode / own_stock (0.10): the console and the PDA hide fees, labels, platforms and seller pages when own_stock is off
+    own_stock = own_stock_enabled(db, tenant)
+    open_fees = 0
+    if user.role == "admin" and not own_stock:  # old seller fees still to void (the console shows 待作废的卖家费用 while > 0)
+        from ext.billing import unreconciled_fees_stmt  # late import: ext imports main
+        open_fees = int(db.scalar(select(func.count()).select_from(unreconciled_fees_stmt(user.tenant_id).subquery())) or 0)
+    return {"id": user.id, "username": user.username, "display_name": user.display_name, "role": user.role, "employee_no": user.employee_no,
+            "client_code": user.client_code, "tenant": tenant.name, "tenant_slug": tenant.slug,
+            "wms_mode": tenant_mode(db, tenant), "own_stock": own_stock, "open_fees": open_fees}
 
 
 @app.get("/api/v1/dashboard")
@@ -1351,8 +1617,27 @@ def task_dict(task: WorkTask) -> dict[str, Any]:
             "created_at": task.created_at.isoformat(), "updated_at": task.updated_at.isoformat()}
 
 
+def client_task_dict(task: WorkTask) -> dict[str, Any]:
+    """A task as a client account sees it (0.7): assigned 是 / 否 only — never the employee number, the payload (delivery
+    model, work package, HR's people) or anything else about who works."""
+    return {"id": task.id, "external_ref": task.external_ref, "client_code": task.client_code, "kind": task.kind,
+            "status": task.status, "priority": task.priority, "assigned": bool(task.assigned_employee_no),
+            "assigned_label": "已指派" if task.assigned_employee_no else "未指派",
+            "due_at": task.due_at.isoformat() if task.due_at else None,
+            "created_at": task.created_at.isoformat(), "updated_at": task.updated_at.isoformat()}
+
+
 def bulk_module_headers(module_code: str) -> list[str]:
     return BULK_COMMON_FIELDS + BULK_MODULES[module_code]["fields"]
+
+
+# assigned_employee_no is optional in an import file: only aueg (Rental 579) work packages may name our workers
+# (ext/workorders.py · bulk_assignee_policy); Werkvertrag / Dienstvertrag templates do not offer the column.
+BULK_OPTIONAL_FIELDS = {"assigned_employee_no"}
+
+
+def bulk_template_headers(module_code: str, aueg: bool = False) -> list[str]:
+    return [h for h in bulk_module_headers(module_code) if aueg or h not in BULK_OPTIONAL_FIELDS]
 
 
 CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -1392,17 +1677,20 @@ def bulk_job_dict(job: BulkImportJob) -> dict[str, Any]:
 @app.get("/api/v1/bulk/modules")
 def list_bulk_modules(user: User = Depends(require_roles("admin"))):
     return [{"code": code, "department": spec["department"], "title": spec["title"],
-        "kind": spec["kind"], "headers": bulk_module_headers(code),
+        "kind": spec["kind"], "headers": bulk_template_headers(code),
+        "optional": sorted(BULK_OPTIONAL_FIELDS),
         "required": ["work_ref", "client_code", *spec["required"]],
         "exports": [{"dataset": dataset, "title": title} for dataset, title in BULK_DATA_EXPORTS.get(code, [])]}
         for code, spec in BULK_MODULES.items()]
 
 
 @app.get("/api/v1/bulk/templates/{module_code}.csv")
-def download_bulk_template(module_code: str, user: User = Depends(require_roles("admin"))):
+def download_bulk_template(module_code: str, aueg: bool = False, user: User = Depends(require_roles("admin"))):
+    """Template for the warehouse owner. Without ?aueg=1 (派遣 work packages only) there is no named-worker column."""
     if module_code not in BULK_MODULES:
         raise HTTPException(404, "Bulk module was not found")
-    return bulk_csv_response([], bulk_module_headers(module_code), f"{module_code}_template.csv")
+    return bulk_csv_response([], bulk_template_headers(module_code, aueg),
+                             f"{module_code}_template{'_aueg' if aueg else ''}.csv")
 
 
 @app.get("/api/v1/bulk/exports/{module_code}.csv")
@@ -1458,7 +1746,7 @@ def export_bulk_dataset(dataset: str, user: User = Depends(require_roles("admin"
             "client_code", "document_ref", "location", "notes", "occurred_at"]
         rows = db.scalars(select(Operation).where(Operation.tenant_id == user.tenant_id,
             Operation.action.in_(action_map[dataset])).order_by(Operation.occurred_at.desc()).limit(10000)).all()
-        output = [{"event_id": x.external_ref, "work_date": as_utc(x.occurred_at).date().isoformat(),
+        output = [{"event_id": x.external_ref, "work_date": business_date(x.occurred_at).isoformat(),
             "employee_no": x.employee_no, "action": x.action, "sku": x.sku, "quantity": x.quantity,
             "error_qty": x.error_qty, "client_code": x.client_code, "document_ref": x.doc_ref,
             "location": x.location, "notes": x.notes, "occurred_at": as_utc(x.occurred_at).isoformat()} for x in rows]
@@ -1558,7 +1846,7 @@ def preview_bulk_import(body: BulkImportPreviewIn, user: User = Depends(require_
         required_headers = bulk_module_headers(module_code)
         if len(headers) != len(set(headers)):
             raise ValueError("CSV has duplicate column names")
-        missing = sorted(set(required_headers) - set(headers))
+        missing = sorted(set(required_headers) - set(headers) - BULK_OPTIONAL_FIELDS)
         allowed_output = set(BULK_OUTPUT_FIELDS) | {"import_result"}
         unexpected = sorted(set(headers) - set(required_headers) - allowed_output)
         if missing or unexpected:
@@ -1584,7 +1872,19 @@ def preview_bulk_import(body: BulkImportPreviewIn, user: User = Depends(require_
         existing_refs.update(db.scalars(select(WorkTask.external_ref).where(
             WorkTask.tenant_id == user.tenant_id,
             WorkTask.external_ref.in_(all_refs[offset:offset + 500]))).all())
-    employee_nos = {row.get("assigned_employee_no", "") for row in parsed_rows if row.get("assigned_employee_no", "")}
+    # AÜG rule: a named worker is kept only on aueg work packages; otherwise it is ignored (logged at commit)
+    from ext.workorders import bulk_assignee_policy
+    policies: dict[str, dict[str, Any]] = {}
+    for row in parsed_rows:
+        if row.get("client_code", "") not in policies:
+            policies[row.get("client_code", "")] = bulk_assignee_policy(db, user.tenant_id, module_code, row.get("client_code", ""))
+    ignored_assignees: dict[int, str] = {}
+    for row_num, row in enumerate(parsed_rows, start=2):
+        policy = policies.get(row.get("client_code", ""))
+        if row.get("assigned_employee_no", "") and not (policy and policy["allowed"]):
+            ignored_assignees[row_num] = policy["delivery_model"] if policy else ""
+    employee_nos = {row.get("assigned_employee_no", "") for row_num, row in enumerate(parsed_rows, start=2)
+                    if row.get("assigned_employee_no", "") and row_num not in ignored_assignees}
     active_employees = set()
     if employee_nos:
         active_employees.update(db.scalars(select(User.employee_no).where(
@@ -1622,9 +1922,13 @@ def preview_bulk_import(body: BulkImportPreviewIn, user: User = Depends(require_
             priority = 50
             problems.append("priority must be an integer")
         employee_no = row.get("assigned_employee_no", "")
-        if len(employee_no) > 80:
+        notes_out = []
+        if row_num in ignored_assignees:
+            notes_out.append("assigned_employee_no ignored: only aueg (派遣) work packages may name a worker; "
+                             "the task stays unassigned (logged)")
+        elif len(employee_no) > 80:
             problems.append("assigned_employee_no exceeds 80 characters")
-        if employee_no and employee_no not in active_employees:
+        elif employee_no and employee_no not in active_employees:
             problems.append("assigned_employee_no is not an active worker in this warehouse")
         for field in integer_fields & set(BULK_MODULES[module_code]["fields"]):
             value = row.get(field, "")
@@ -1656,11 +1960,17 @@ def preview_bulk_import(body: BulkImportPreviewIn, user: User = Depends(require_
             if len(value) > 1000:
                 problems.append(f"{field} exceeds 1,000 characters")
         result = {"row": row_num, "work_ref": work_ref,
-            "result": "rejected" if problems else "ready", "message": "; ".join(problems), "source": row}
+            "result": "rejected" if problems else "ready", "message": "; ".join(problems or notes_out), "source": row}
         row_results.append(result)
         if not problems:
             normalized = dict(row)
             normalized["priority"] = str(priority)
+            policy = policies.get(row.get("client_code", "")) or {}
+            normalized["_work_package"] = {k: policy.get(k) for k in ("work_package_code", "operation_code", "delivery_model")} \
+                if policy.get("work_package_code") else None
+            if row_num in ignored_assignees:
+                normalized["_ignored_assignee"] = employee_no
+                normalized["assigned_employee_no"] = ""
             valid_rows.append(normalized)
 
     job = BulkImportJob(tenant_id=user.tenant_id, module_code=module_code,
@@ -1681,7 +1991,7 @@ def commit_bulk_import(job_id: str, body: BulkImportCommitIn,
         raise HTTPException(422, "Explicit confirmation is required to create the work tasks")
     job = db.scalar(select(BulkImportJob).where(
         BulkImportJob.id == job_id, BulkImportJob.tenant_id == user.tenant_id).with_for_update())
-    if not job:
+    if not job or job.module_code not in BULK_MODULES:  # work-order file imports (wo:…) have their own endpoints
         raise HTTPException(404, "Bulk import job not found")
     if job.status != "previewed":
         raise HTTPException(409, "This import job has already been committed")
@@ -1690,17 +2000,42 @@ def commit_bulk_import(job_id: str, body: BulkImportCommitIn,
         raise HTTPException(409, "There are no valid rows to import")
     spec = BULK_MODULES[job.module_code]
     result_by_ref = {x["work_ref"]: x for x in json.loads(job.row_results_json or "[]") if x["result"] == "ready"}
+    from ext.workorders import bulk_assignee_policy, log_assignee_ignored
+    policies: dict[str, dict[str, Any]] = {}
     for row in rows:
         due_at = _parse_bulk_datetime(row["due_at"]) if row.get("due_at") else None
+        assignee, ignored = row.get("assigned_employee_no", ""), row.get("_ignored_assignee", "")
+        # the work package as mapped now, not at preview: a mapping changed or removed since then must not leave a stale
+        # package (or a stale aueg model) on the task
+        if row["client_code"] not in policies:
+            policies[row["client_code"]] = bulk_assignee_policy(db, user.tenant_id, job.module_code, row["client_code"])
+        policy = policies[row["client_code"]]
+        package = {k: policy[k] for k in ("work_package_code", "operation_code", "delivery_model")} \
+            if policy["work_package_code"] else {}
+        if assignee and not policy["allowed"]:  # only an aueg package at commit time keeps the named worker
+            assignee, ignored = "", assignee
+        if ignored:
+            # dropped at preview (not aueg then) while the package is aueg now: the name was never checked → still unassigned
+            late_aueg = policy["allowed"]
+            log_assignee_ignored(db, user.tenant_id, row["work_ref"], ignored, package.get("delivery_model") or "",
+                                 actor_id=user.id, source=f"批量导入 {job.module_code} · {job.file_name}",
+                                 note=policy.get("note", ""),
+                                 detail=f"指定工号 {ignored}：预览时不是派遣工作包，指定工号已忽略；提交时映射已改为派遣，仍不指派，"
+                                        "请调度员派人。" if late_aueg else "")
         payload = {"department_code": job.module_code, "department": spec["department"],
             "work_type": spec["title"],
             "custom_fields": {field: row.get(field, "") for field in spec["fields"]},
             "notes": row.get("notes", ""),
             "import_job_id": job.id, "source_file": job.file_name,
             "source_row": result_by_ref.get(row["work_ref"], {}).get("row")}
+        if package.get("work_package_code"):
+            payload.update(work_package_code=package["work_package_code"], operation_code=package.get("operation_code"),
+                           delivery_model=package.get("delivery_model"))
+        if ignored:
+            payload["assignee_ignored"] = True
         db.add(WorkTask(tenant_id=user.tenant_id, external_ref=row["work_ref"],
             client_code=row["client_code"], kind=spec["kind"], priority=int(row["priority"]),
-            assigned_employee_no=row.get("assigned_employee_no", ""),
+            assigned_employee_no=assignee,
             payload=json.dumps(payload, ensure_ascii=False), due_at=due_at, status="released"))
     job.status = "committed"
     job.committed_at = utcnow()
@@ -1718,7 +2053,7 @@ def export_bulk_import_errors(job_id: str, user: User = Depends(require_roles("a
                               db: Session = Depends(db_session)):
     job = db.scalar(select(BulkImportJob).where(
         BulkImportJob.id == job_id, BulkImportJob.tenant_id == user.tenant_id))
-    if not job:
+    if not job or job.module_code not in BULK_MODULES:  # work-order imports: /api/v2/work-orders/imports/{id}/errors.csv
         raise HTTPException(404, "Bulk import job not found")
     failed = [x for x in json.loads(job.row_results_json or "[]") if x["result"] == "rejected"]
     headers = bulk_module_headers(job.module_code) + ["import_result"]
@@ -1744,6 +2079,8 @@ def create_erp_task(body: TaskIn, x_api_key: str | None = Header(default=None),
         raise HTTPException(503, str(exc))
     if not keys_match(expected, x_api_key):
         raise HTTPException(401, "Invalid warehouse API key")
+    if tenant_inactive(tenant):  # 停用 (platform API): told only to a caller with the right key
+        raise HTTPException(403, TENANT_INACTIVE)
     existing = db.scalar(select(WorkTask).where(WorkTask.tenant_id == tenant.id,
                                                WorkTask.external_ref == body.external_ref))
     if existing:
@@ -1772,12 +2109,19 @@ def list_tasks(status_filter: str = Query(default="", alias="status"),
     if user.role == "client":
         statement = statement.where(WorkTask.client_code == user.client_code)
     elif user.role == "worker":
+        # F-I2: normalised numbers — a task assigned to yb-2026-099 is still this worker's once HR wrote YB-2026-099
+        from ext.hrsync import assignee_spellings
+        spellings = assignee_spellings(db, user.tenant_id, user.employee_no, status_filter)
         statement = statement.where((WorkTask.assigned_employee_no == "") |
-                                   (WorkTask.assigned_employee_no == user.employee_no))
+                                   (WorkTask.assigned_employee_no.in_(spellings or [""])))
     if status_filter:
         statement = statement.where(WorkTask.status == status_filter)
     rows = db.scalars(statement.order_by(WorkTask.priority.asc(), WorkTask.created_at.asc()).limit(500)).all()
-    return [task_dict(row) for row in rows]
+    if user.role == "client":  # 0.7 / K17, every mode: only whether someone is assigned — no employee number, no payload
+        return [client_task_dict(row) for row in rows]
+    # 4.4 HR 派工 on the PDA: a task HR dispatched to named people is shown to them only, pinned on top (hr_dispatched)
+    from ext.hrsync import dispatch_view
+    return dispatch_view(db, user, rows)
 
 
 @app.post("/api/v1/tasks/{task_id}/transition")
@@ -1790,7 +2134,12 @@ def transition_task(task_id: str, body: TaskTransitionIn,
     if user.role == "worker" and not user.employee_no:
         raise HTTPException(403, "Worker account has no employee number; ask an administrator to assign one")
     if user.role == "worker" and task.assigned_employee_no and task.assigned_employee_no != user.employee_no:
-        raise HTTPException(403, "Task is assigned to another worker")
+        # F-I2: another spelling of the worker's own number is not another worker — R3-P7: unless another active account
+        # here has exactly that spelling (撞号 pair: exact matching, one 'hr_roster' exception, committed before the 403)
+        from ext.hrsync import assignee_spellings
+        if task.assigned_employee_no not in assignee_spellings(db, user.tenant_id, user.employee_no,
+                                                               among=[task.assigned_employee_no]):
+            raise HTTPException(403, "Task is assigned to another worker")
     transitions = {"released": {"accepted", "cancelled"}, "accepted": {"in_progress", "cancelled"},
                    "in_progress": {"completed", "exception"}, "exception": {"in_progress", "cancelled"}}
     if body.status not in transitions.get(task.status, set()):
@@ -1798,8 +2147,23 @@ def transition_task(task_id: str, body: TaskTransitionIn,
     # Cancelling work and resuming a task from exception are supervisor (admin) decisions.
     if user.role != "admin" and (body.status == "cancelled" or task.status == "exception"):
         raise HTTPException(403, "Only a warehouse administrator can cancel a task or resume it from exception")
-    if body.status == "accepted" and user.role == "worker":
-        task.assigned_employee_no = user.employee_no
+    if body.status == "completed":  # mode B returns / repair: every unit released, cancelled or queued for repair first
+        from ext.return_units import task_open_units_message
+        open_units = task_open_units_message(db, task)
+        if open_units:
+            raise HTTPException(409, open_units)
+    # A worker's completion is gated too: an admin may have started the task while it was unassigned, so the worker who
+    # finishes it was never checked (an admin completing is a supervisor action, as before).
+    if body.status in ("accepted", "in_progress") or (body.status == "completed" and user.role == "worker"):
+        from ext.hrsync import gate_task  # P0-4 WMS 侧资质门禁: tasks of a work package only (403 + logged when refused)
+        gate_task(db, user, task, body.status)
+    if user.role == "worker":  # 4.4: a task HR dispatched to named people is theirs only (also without a work package)
+        from ext.hrsync import dispatch_refusal
+        refusal = dispatch_refusal(db, user, task)
+        if refusal:
+            raise HTTPException(403, refusal)
+    if user.role == "worker" and not task.assigned_employee_no and body.status in ("accepted", "in_progress", "completed"):
+        task.assigned_employee_no = user.employee_no  # the worker who takes on or finishes an unassigned task is its assignee
     task.status = body.status
     task.updated_at = utcnow()
     action = {"accepted": "task_accept", "in_progress": "task_start", "completed": "task_complete",
@@ -1812,7 +2176,11 @@ def transition_task(task_id: str, body: TaskTransitionIn,
     db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
     db.commit()
     db.refresh(task)
-    return task_dict(task)
+    row = task_dict(task)
+    if user.role == "worker":  # a worker never gets the co-workers' employee numbers of an HR job (hr_team_size / hr_mine)
+        from ext.hrsync import worker_task_payload
+        row["payload"] = worker_task_payload(row["payload"], user)
+    return row
 
 
 @app.post("/api/v1/scans", status_code=201)
@@ -1820,6 +2188,9 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
     prior = db.scalar(select(Operation).where(Operation.tenant_id == user.tenant_id, Operation.external_ref == body.event_id))
     if prior:
         return {"id": prior.id, "duplicate": True, "inventory_delta": 0}
+    if body.doc_ref.strip():
+        from ext.hrsync import gate_scan  # P0-4: a scan on a work-package task passes the qualification gate first
+        gate_scan(db, user, body.doc_ref, body.action)
     if body.quantity < 0 and body.action not in {"count_adjust"}:
         raise HTTPException(422, "Use count adjustment for negative quantity")
     if body.action in {"receipt", "return", "ship", "count_adjust"} and body.quantity == 0:
@@ -1869,10 +2240,15 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
     event_action = "count" if body.action == "count_adjust" else body.action
     event_quantity = count_value if body.action == "count_adjust" and count_value is not None else body.quantity
     delta = body.quantity if body.action in {"receipt", "return"} else -body.quantity if body.action == "ship" else 0
+    # 0.10: outside own stock (mode stock + WMS_ALLOW_STOCK) a scan only records — the Operation and the outbox row for
+    # HR; no lot, no SKU.on_hand, no SKU location changes (the warehouse's own system holds the stock)
+    record_only = not own_stock_enabled(db, user.tenant_id)
+    if record_only:
+        delta = 0
     tracked_lots = bool(sku and db.scalar(select(InventoryLot.id).where(
         InventoryLot.tenant_id == user.tenant_id, InventoryLot.sku_id == sku.id).limit(1)))
     movement_location = body.location.strip()
-    if sku and body.action in {"receipt", "return"}:
+    if sku and body.action in {"receipt", "return"} and not record_only:
         default_code = "RCV-01" if body.action == "receipt" else "RET-01"
         if not movement_location:
             movement_location = default_code if db.scalar(select(WarehouseLocation.id).where(
@@ -1891,7 +2267,7 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
                     lot_code=lot_code, quantity=body.quantity))
             tracked_lots = True
             movement_location = target_loc.code
-    if sku and body.action in {"putaway", "transfer"} and tracked_lots:
+    if sku and body.action in {"putaway", "transfer"} and tracked_lots and not record_only:
         source_loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
             WarehouseLocation.code == body.from_location.strip(), WarehouseLocation.active.is_(True))) if body.from_location.strip() else None
         target_loc = db.scalar(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
@@ -1930,7 +2306,7 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
             if remaining == 0:
                 break
         movement_location = target_loc.code
-    if sku and body.action == "ship" and tracked_lots:
+    if sku and body.action == "ship" and tracked_lots and not record_only:
         pick_locations = db.scalars(select(WarehouseLocation).where(WarehouseLocation.tenant_id == user.tenant_id,
             WarehouseLocation.zone_type == "pick", WarehouseLocation.active.is_(True))).all()
         pick_ids = [x.id for x in pick_locations]
@@ -1963,7 +2339,7 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
                 reason=body.notes[:2000])
             db.add(flow_item)
     db.add(event)
-    location_change = sku and body.action in {"putaway", "transfer"} and body.location.strip()
+    location_change = sku and body.action in {"putaway", "transfer"} and body.location.strip() and not record_only
     if sku and (delta or location_change):
         values = {"on_hand": SKU.on_hand + delta, "updated_at": utcnow()}
         if location_change:
@@ -1986,7 +2362,7 @@ def scan(body: ScanIn, user: User = Depends(require_roles("admin", "worker")), d
         raise
     if sku:
         db.refresh(sku)
-    return {"id": event_id, "duplicate": False, "inventory_delta": delta,
+    return {"id": event_id, "duplicate": False, "inventory_delta": delta, "record_only": record_only,
             "on_hand": sku.on_hand if sku else None,
             "pending_variance": variance,
             "flow_pool_id": flow_item.id if flow_item else None,
@@ -2001,6 +2377,10 @@ def operations(limit: int = Query(100, ge=1, le=500), user: User = Depends(curre
     elif user.role == "worker":
         statement = statement.where(Operation.actor_id == user.id)
     rows = db.scalars(statement.order_by(Operation.occurred_at.desc()).limit(limit)).all()
+    if user.role == "client":  # 0.7 / K17, every mode: who scanned is never shown to a client (no employee_no)
+        return [{"id": r.id, "event_id": r.external_ref, "action": r.action, "sku": r.sku, "quantity": r.quantity,
+                 "error_qty": r.error_qty, "doc_ref": r.doc_ref, "client_code": r.client_code, "location": r.location,
+                 "occurred_at": r.occurred_at.isoformat()} for r in rows]
     return [{"id": r.id, "event_id": r.external_ref, "employee_no": r.employee_no, "action": r.action, "sku": r.sku, "quantity": r.quantity, "error_qty": r.error_qty, "doc_ref": r.doc_ref, "client_code": r.client_code, "location": r.location, "notes": r.notes, "occurred_at": r.occurred_at.isoformat()} for r in rows]
 
 
@@ -2213,9 +2593,20 @@ def retry_erp_sync(outbox_id: str, user: User = Depends(require_roles("admin")),
     return {"state": item.state}
 
 
+HR_MANAGED = "这个仓由 HR 托管：连接、换钥匙、停用都在 HR 的仓库页操作"
+
+
+def refuse_if_hr_managed(tenant: Tenant) -> None:
+    """A warehouse HR opened or adopted through the platform API (managed_by 'hr'): its link (HR address, push key, SSO
+    secret) is HR's to change — a pasted 对接码, 断开 or a manual ERP key here would break sign-on and the pushes."""
+    if (tenant.managed_by or "") == "hr":
+        raise HTTPException(409, HR_MANAGED)
+
+
 @app.put("/api/v1/settings/erp")
 def configure_erp(body: IntegrationIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     tenant = db.get(Tenant, user.tenant_id)
+    refuse_if_hr_managed(tenant)
     tenant.erp_warehouse_code = body.warehouse_code
     # ERP scope is a warehouse/worksite only. Do not bind a partner client here.
     tenant.erp_client_code = ""
@@ -2244,8 +2635,9 @@ def hr_link_status(user: User = Depends(require_roles("admin")), db: Session = D
 def hr_link_connect(body: HrLinkIn, user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     """Paste the 对接码 from HR: stores address, warehouse, push key and SSO secret (encrypted) for this
     warehouse, re-queues blocked events and tries the key against HR once."""
-    data = decode_pairing_code(body.code)
     tenant = db.get(Tenant, user.tenant_id)
+    refuse_if_hr_managed(tenant)
+    data = decode_pairing_code(body.code)
     if data["tenant_slug"] and data["tenant_slug"] != tenant.slug:
         raise HTTPException(422, f"对接码是给仓库 {data['tenant_slug']} 的，当前登录的是 {tenant.slug}")
     tenant.erp_warehouse_code = data["warehouse_code"]
@@ -2265,6 +2657,7 @@ def hr_link_connect(body: HrLinkIn, user: User = Depends(require_roles("admin"))
 def hr_link_disconnect(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     """断开: forget the HR address, push key and SSO secret (the warehouse code stays for a later re-link)."""
     tenant = db.get(Tenant, user.tenant_id)
+    refuse_if_hr_managed(tenant)
     tenant.hr_url, tenant.hr_sso_secret_ciphertext, tenant.hr_linked_at, tenant.erp_key_ciphertext = "", "", None, ""
     db.commit()
     return _hr_link_status(db, tenant)
@@ -2278,6 +2671,11 @@ def add_user(body: UserIn, user: User = Depends(require_roles("admin")), db: Ses
         raise HTTPException(422, "client_code is required for client portal users")
     if body.role == "worker" and not body.employee_no.strip():
         raise HTTPException(422, "employee_no is required for worker accounts")
+    if body.role == "worker":  # 4.1: a worker HR's roster manages comes in from HR, never with a second, local password
+        from ext.hrsync import roster_local_refusal
+        refusal = roster_local_refusal(db, db.get(Tenant, user.tenant_id), body.employee_no)
+        if refusal:
+            raise HTTPException(409, refusal)
     record = User(tenant_id=user.tenant_id, username=body.username.strip(), display_name=body.display_name.strip(), password_hash=pwd.hash(body.password), role=body.role, employee_no=body.employee_no.strip(), client_code=body.client_code.strip())
     db.add(record)
     try:
@@ -2721,6 +3119,8 @@ def receive_channel_order(connector_id: str, body: ChannelInboundOrderIn,
         raise HTTPException(503, str(exc))
     if not keys_match(expected, x_connector_key):
         raise HTTPException(401, "Invalid connector key")
+    if tenant_inactive(db.get(Tenant, connector.tenant_id)):  # 停用 warehouse: no orders pile up where nobody can sign in
+        raise HTTPException(403, TENANT_INACTIVE)
     existing_event = db.scalar(select(ChannelSyncEvent).where(ChannelSyncEvent.tenant_id == connector.tenant_id,
         ChannelSyncEvent.connector_id == connector.id, ChannelSyncEvent.idempotency_key == body.idempotency_key))
     if existing_event:
@@ -2809,7 +3209,8 @@ def queue_channel_order_push(connector_id: str, order_id: str, user: User = Depe
 def list_shipments(user: User = Depends(require_roles("admin", "worker")), db: Session = Depends(db_session)):
     rows = db.scalars(select(ShipmentRecord).where(ShipmentRecord.tenant_id == user.tenant_id)
         .order_by(ShipmentRecord.created_at.desc()).limit(300)).all()
-    return [shipment_dict(x) for x in rows]
+    # 0.7 / C§5.5: the list never carries the label itself (end-customer data); a label is printed per shipment / parcel
+    return [{**{k: v for k, v in shipment_dict(x).items() if k != "label_content"}, "has_label": bool(x.label_content)} for x in rows]
 
 
 @app.post("/api/v1/oms/orders/{order_id}/shipments", status_code=201)
@@ -2826,11 +3227,15 @@ def create_shipment(order_id: str, body: ShipmentIn, user: User = Depends(requir
             raise HTTPException(409, "Shipment reference is already assigned to another order")
         return {**shipment_dict(duplicate), "duplicate": True}
     content = body.label_content
-    if not content and body.label_format == "zpl":
+    own_stock = own_stock_enabled(db, user.tenant_id)
+    if not content and body.label_format == "zpl" and own_stock:  # placeholder label: own stock only (0.10)
         content = f"^XA^PW800^LL400^FO40,40^A0N,38,38^FD{zpl_safe(order.external_ref, 38)}^FS^FO40,110^A0N,28,28^FD{zpl_safe(order.ship_to_name, 38)}^FS^FO40,160^A0N,24,24^FD{zpl_safe(order.ship_to_country)}^FS^FO40,230^BY3^BCN,90,Y,N,N^FD{zpl_safe(body.tracking_no or body.shipment_ref, 160)}^FS^XZ"
+    # outside own stock, as v2 add_package: a tracking number without a label = 'tracking_only' (the label is not in this
+    # system); neither = 「待面单」 until the warehouse's label comes
+    state = "label_ready" if content or own_stock else "tracking_only" if body.tracking_no.strip() else "awaiting_label"
     row = ShipmentRecord(tenant_id=user.tenant_id, order_id=order.id, shipment_ref=body.shipment_ref,
         carrier=body.carrier.lower(), carrier_service=body.carrier_service, tracking_no=body.tracking_no,
-        label_format=body.label_format, label_content=content, state="label_ready")
+        label_format=body.label_format, label_content=content, state=state)
     db.add(row)
     if body.tracking_no:
         order.tracking_no = body.tracking_no
@@ -3168,6 +3573,7 @@ def ship_oms_order(order_id: str, body: ShipOrderIn, user: User = Depends(requir
 @app.post("/api/v1/admin/demo-data")
 def seed_demo_data(user: User = Depends(require_roles("admin")), db: Session = Depends(db_session)):
     """Idempotently add clearly named, removable WMS/OMS exercise data to this tenant."""
+    require_own_stock(db, user.tenant_id)  # 0.10: demo sellers, balances and stock only where own stock is on (409 else)
     tenant_id = user.tenant_id
     locations_data = [
         ("RCV-01", "收货暂存位", "receiving", 0), ("RES-A01", "储存区 A 01", "storage", 0),
@@ -3308,6 +3714,12 @@ def ensure_added_columns() -> None:
             ddl = f'ALTER TABLE {table.name} ADD COLUMN {column.name} {column_type}{_sql_default(column, engine.dialect.name)}'
             with engine.begin() as connection:
                 connection.execute(text(ddl))
+    # 智能体模型 keys per warehouse: provider stops being unique on its own (tenant_id + provider is), SQLite and PostgreSQL
+    from ext.ai_admin import migrate_tenant_scope
+    migrate_tenant_scope(engine)
+    # one-off data clean-ups of earlier releases (SQLite and PostgreSQL alike; idempotent, a cheap no-op once done)
+    from ext.workorders import cleanup_legacy_data
+    cleanup_legacy_data(engine)
 
 
 def bootstrap() -> None:
@@ -3377,12 +3789,18 @@ def seed_qa_data_on_boot() -> None:
         if admin is None:
             print(f"TEST WMS data not loaded: tenant '{slug}' has no admin.")
             return
+        if not own_stock_enabled(db, tenant):  # seed_demo_data answers 409 there; at import time that stopped the start
+            print(f"TEST WMS data not loaded: own stock is off in tenant '{slug}' (needs mode stock and WMS_ALLOW_STOCK=1).")
+            return
         result = seed_demo_data(admin, db)
         print(f"TEST WMS demo data seeded for tenant '{slug}': {len(result['orders'])} orders, {len(result['locations'])} locations.")
 
 import ext  # noqa: E402  (overseas-warehouse extension: /api/v2, PDA, console, client portal)
 ext.register(app)
 
-bootstrap()
-reset_admin_password_on_boot()
-seed_qa_data_on_boot()
+# WMS_SKIP_BOOTSTRAP=1: import without touching the database (no create_all / added columns / clean-ups, no admin
+# bootstrap, no password reset, no demo seed) — the read-only mode switch report (scripts/mode_switch_report.py) sets it
+if os.getenv("WMS_SKIP_BOOTSTRAP", "").strip() != "1":
+    bootstrap()
+    reset_admin_password_on_boot()
+    seed_qa_data_on_boot()

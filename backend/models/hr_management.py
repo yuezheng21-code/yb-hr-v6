@@ -182,6 +182,10 @@ class AuegComplianceRule(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     customer_contract_id: Mapped[int] = mapped_column(Integer, ForeignKey("customer_contracts.id"), nullable=False, index=True)
     max_assignment_months: Mapped[int] = mapped_column(Integer, default=18)
+    # 0.3 / A§3.2：超过 18 个月只能凭甲方行业（Einsatzbranche）的劳资协议或基于它的企业协议放宽（§ 1 Abs. 1b S. 3 ff. AÜG）；
+    # 依据的种类（tarifvertrag / betriebsvereinbarung）和存档的协议文件（file_blobs）。没有文件时上限按 18 算
+    extension_basis: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    extension_document_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("file_blobs.id"), nullable=True)
     equal_pay_months: Mapped[int] = mapped_column(Integer, default=9)
     extended_equal_pay_months: Mapped[Optional[int]] = mapped_column(Integer)
     tariff_reference: Mapped[Optional[str]] = mapped_column(String(160))
@@ -198,7 +202,9 @@ class MinimumWageRule(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     scope: Mapped[str] = mapped_column(String(40), nullable=False, default="DE_GENERAL")
     # all = every employee (statutory MiLoG, scope enabled in minimum_wage_scopes);
-    # aueg = only temporary agency workers, on the days they are assigned to an AÜG work package (GVP tariff grades)
+    # aueg = only agency workers of the group's AÜG company (Rental 579), every day of that employment whatever the work
+    # package of the day (labor_law.is_rental579_employee): the Lohnuntergrenze (DE_AUEG_LPUG) for all of them, a GVP
+    # tariff grade (scope GVP_<grade>) only for the person whose grade it is (labor_law._aueg_rule_applies)
     applies_to: Mapped[Optional[str]] = mapped_column(String(10), default="all")
     hourly_rate: Mapped[float] = mapped_column(Float, nullable=False)
     effective_from: Mapped[date] = mapped_column(Date, nullable=False, index=True)

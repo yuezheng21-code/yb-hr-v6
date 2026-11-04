@@ -44,7 +44,8 @@ CATEGORY_LABELS = {
     "platform_order_rejected": "平台订单导入失败", "platform_sync_failed": "店铺同步失败", "platform_push_failed": "运单回传平台失败",
     "booking_off_slot": "未按预约时段到仓", "walk_in_no_booking": "无预约到仓", "yard_waiting": "等待月台超时",
     "yard_not_checked_out": "作业完成未签出", "container_dropped_long": "甩柜超时", "parcel_not_advised": "包裹不在预报内",
-    "parcels_missing": "预报包裹未到",
+    "parcels_missing": "预报包裹未到", "hr_ingest_rejected": "HR 拒收作业记录",
+    "client_named_worker": "仓库方指定作业人员（已忽略）", "mode_switch_open_items": "模式切换待决定事项",
 }
 
 
@@ -136,7 +137,9 @@ def run_monitors(db: Session, tenant_id: str) -> int:
             PickWave.created_at < now - timedelta(hours=48))).all():
         flag("stale_reservation", f"Wave {wave.wave_no} is open for more than 48 h; its stock stays reserved",
              f"stale-wave:{wave.id}", ref_type="wave", ref_id=wave.id, ref_no=wave.wave_no)
-    for client in db.scalars(select(Client).where(Client.tenant_id == tenant_id)).all():
+    # 0.10: the seller balance monitor runs only where own stock is on (mode stock + WMS_ALLOW_STOCK)
+    for client in (db.scalars(select(Client).where(Client.tenant_id == tenant_id)).all()
+                   if main.own_stock_enabled(db, tenant_id) else []):
         if client.balance_minor + client.credit_limit_minor < 0:
             flag("client_balance", f"{client.code} balance {client.balance_minor / 100:.2f} {client.currency} is below the credit line",
                  f"balance:{client.code}:{today}", client_code=client.code, needs_client=True)
@@ -184,10 +187,12 @@ async def monitor_loop(interval_seconds: int = 600) -> None:
     while True:
         try:
             with main.SessionLocal() as db:
-                for tenant in db.scalars(select(Tenant)).all():
+                # a 停用 warehouse (platform API) is skipped: no monitors, no storage accrual; its data stays as it is
+                for tenant in db.scalars(select(Tenant).where(Tenant.active.is_not(False))).all():
                     run_monitors(db, tenant.id)
                     yesterday = utcnow().date() - timedelta(days=1)
-                    if last_accrual.get(tenant.id) != yesterday:
+                    # 0.10: storage accrual only where own stock is on (accrue_storage also checks it itself)
+                    if last_accrual.get(tenant.id) != yesterday and main.own_stock_enabled(db, tenant):
                         accrue_storage(db, tenant.id, yesterday)
                         last_accrual[tenant.id] = yesterday
         except Exception as exc:  # never stop the loop
@@ -196,16 +201,23 @@ async def monitor_loop(interval_seconds: int = 600) -> None:
 
 
 def run_integrations_once(include_tracking: bool = False) -> None:
-    """Webhook deliveries, shop order pull + shipment confirmations, jobs for the HR live board and (less often) carrier tracking.
+    """Webhook deliveries, shop order pull + shipment confirmations, jobs and daily KPIs for HR (live board, SLA report)
+    and (less often) carrier tracking.
     Runs in a worker thread: these jobs call external HTTP APIs and must not block request handling."""
     from ext.hrjobs import push_jobs
+    from ext.hrkpis import push_kpis
+    from ext.hrsync import sync_round as hr_snapshot_round  # P0-8: pull HR's downlink snapshot, stale → gate stops
     from ext.openapi import deliver_webhooks
     from ext.platforms import sync_due
     from ext.shipping import poll_tracking
     with main.SessionLocal() as db:
-        for tenant in db.scalars(select(Tenant)).all():
-            for job in (lambda: deliver_webhooks(db, tenant.id), lambda: sync_due(db, tenant.id), lambda: push_jobs(db, tenant),
-                        *([lambda: poll_tracking(db, tenant.id)] if include_tracking else [])):
+        # a 停用 warehouse is skipped: no webhooks, shop sync, pushes to HR or HR snapshot pulls until it is active again
+        for tenant in db.scalars(select(Tenant).where(Tenant.active.is_not(False))).all():
+            # 0.10: seller webhooks, shop sync and carrier tracking only where own stock is on (each also checks itself)
+            seller = main.own_stock_enabled(db, tenant)
+            for job in (*([lambda: deliver_webhooks(db, tenant.id), lambda: sync_due(db, tenant.id)] if seller else []),
+                        lambda: push_jobs(db, tenant), lambda: push_kpis(db, tenant), lambda: hr_snapshot_round(db, tenant),
+                        *([lambda: poll_tracking(db, tenant.id)] if include_tracking and seller else [])):
                 try:
                     job()
                 except Exception as exc:  # one failing integration must not stop the others

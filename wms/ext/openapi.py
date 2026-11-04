@@ -49,6 +49,11 @@ EVENTS = {
     "parcel.tracking": "物流轨迹更新", "inbound.arrived": "入库单到货", "inbound.received": "入库收货完成（含差异）",
     "inbound.closed": "入库单已上架关闭", "return.received": "退件签收", "return.completed": "退货质检完成",
     "booking.scheduled": "入仓预约已排期（待确认）", "transload.closed": "快拆柜已结柜", "transload.loaded": "快拆装车出库", "exception.created": "需要客户处理的异常",
+    # 退货逐件（ext/return_units.py）：载荷只有单件号、单号、SKU、等级 / 状态和处置，没有序列号、终端客户信息和我方工号；
+    # return.destroy_approval_needed 带结构化原因 reason_code / reason_label（+ 故障代码 fault_code），不带处置原因原文
+    # （原文只留在 WMS 单件记录里）
+    "return.unit_graded": "退货逐件分级完成", "return.unit_dispositioned": "退货逐件处置已定 / 已审批 / 已执行",
+    "return.unit_battery_quarantine": "锂电隔离（电池损坏或鼓包，流程已停）", "return.destroy_approval_needed": "销毁 / 拆件 / 回收等处置等待客户审批",
 }
 BACKOFF = [60, 300, 1800, 7200, 21600, 86400]
 HTTP_CLIENT: Optional[httpx.Client] = None  # tests inject a mock transport
@@ -69,8 +74,9 @@ def service_user(db: Session, tenant_id: str, client_code: str, label: str) -> U
 # ── events ───────────────────────────────────────────────────────────────────
 
 def emit(db: Session, tenant_id: str, client_code: str, event: str, payload: dict) -> int:
-    """Queue the event for every matching subscription of the client (caller commits)."""
-    if not client_code:
+    """Queue the event for every matching subscription of the client (caller commits).
+    0.10: the subscriptions are the sellers' — outside own stock (mode stock + WMS_ALLOW_STOCK) nothing is queued."""
+    if not client_code or not main.own_stock_enabled(db, tenant_id):
         return 0
     subs = db.scalars(select(WebhookSubscription).where(WebhookSubscription.tenant_id == tenant_id,
         WebhookSubscription.client_code == client_code, WebhookSubscription.active.is_(True))).all()
@@ -107,6 +113,8 @@ def _safe_url(url: str) -> None:
 
 
 def deliver_webhooks(db: Session, tenant_id: str, limit: int = 200) -> dict:
+    if not main.own_stock_enabled(db, tenant_id):  # 0.10: no seller webhooks outside own stock (queued ones stay unsent)
+        return {"sent": 0, "failed": 0, "skipped": "own_stock_off"}
     now = utcnow()
     sent = failed = 0
     client = HTTP_CLIENT or httpx.Client(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False)
@@ -274,6 +282,10 @@ def api_user(x_api_key: str = Header(default=""), db: Session = Depends(db_sessi
     user = db.get(User, row.service_user_id)
     if user is None or not user.active:
         bad(401, "API key has no active service user")
+    if main.tenant_inactive(db.get(main.Tenant, user.tenant_id)):  # 停用 (platform API): told only to a valid key
+        bad(403, main.TENANT_INACTIVE)
+    if not main.own_stock_enabled(db, user.tenant_id):  # 0.10: the seller open API is part of the client role
+        bad(403, main.CLIENT_ROLE_OFF)
     if not row.last_used_at or main.as_utc(row.last_used_at) < utcnow() - timedelta(minutes=5):
         row.last_used_at = utcnow()
         db.commit()
@@ -347,7 +359,7 @@ def post_orders(body: OrderBatchIn, user: User = Depends(api_user), db: Session 
 @open_router.get("/orders/{external_ref}")
 def get_order_by_ref(external_ref: str, user: User = Depends(api_user), db: Session = Depends(db_session)):
     from ext.outbound import order_view
-    return order_view(db, _order_by_ref(db, user, external_ref))
+    return order_view(db, _order_by_ref(db, user, external_ref), user)
 
 
 @open_router.post("/orders/{external_ref}/cancel")

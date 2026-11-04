@@ -162,6 +162,8 @@ export default function ClientBI({ token, user }) {
 
   const k = data?.kpi;
   const comparison = data?.comparison?.kpi;
+  // 承揽 / 服务（0.7）：后端不给人数、工时、时产、效率、缺勤；金额一律以正式账单为准
+  const labour = data?.labour_visible !== false;
   const whLabel = wh ? (whs.find(w => w.code === wh)?.name || wh) : whs.map(w => w.name).join('、');
   const exportScopes = wh ? whs.filter(w => w.code === wh) : whs;
   const commonGranularities = ['summary','operation','daily_operation'].filter(key =>
@@ -186,7 +188,7 @@ export default function ClientBI({ token, user }) {
         <div>
           <div style={{ fontSize: 18, fontWeight: 600 }}>{whLabel || '仓库运营看板'}</div>
           <div className="mz-sub" style={{ marginTop: 4 }}>
-            {data ? `${data.period.from} — ${data.period.to} · 仅统计已确认的作业记录` : '作业量、工时、效率与质量'}
+            {data ? `${data.period.from} — ${data.period.to} · 仅统计已确认的作业记录` : (labour ? '作业量、工时、效率与质量' : '作业量与质量')}
             {!isClient && ' · 预览：甲方账号看到的就是这个页面'}
           </div>
         </div>
@@ -215,27 +217,34 @@ export default function ClientBI({ token, user }) {
         </div>
       </div>
 
+      {['admin', 'hr'].includes(user?.role) && <ClientAccounts token={token} showToast={showToast} />}
       {err && <div className="mz-card mz-empty">{err}</div>}
       {!err && !data && <Loading />}
 
       {data && <>
+        {!labour && <div className="mz-hint">承揽 / 服务按结果交付：本页只显示作业量、时效和质量，不显示人数、工时和效率；金额以正式账单为准。</div>}
         <div className="mz-grid mz-g4">
-          <Tile label="作业工时" value={`${fmt(k.total_hours, 1)} h`} note={`${k.working_days} 个作业日 · ${k.headcount} 名作业人员`} />
-          <Tile label="综合效率" value={k.efficiency != null ? `${k.efficiency}%` : '—'} note="实际产出 ÷ 标准工效，100% 为达标" color={effColor(k.efficiency)} />
+          {labour ? <>
+            <Tile label="作业工时" value={`${fmt(k.total_hours, 1)} h`} note={`${k.working_days} 个作业日 · ${k.headcount} 名作业人员`} />
+            <Tile label="综合效率" value={k.efficiency != null ? `${k.efficiency}%` : '—'} note="实际产出 ÷ 标准工效，100% 为达标" color={effColor(k.efficiency)} />
+          </> : <>
+            <Tile label="作业量" value={fmt(k.qty)} note={`${k.working_days} 个作业日`} />
+            <Tile label="作业记录" value={fmt(k.records)} note="已确认的作业记录" />
+          </>}
           <Tile label="差错率" value={`${fmt(k.error_rate, 2)}%`} note={`${k.quality_events} 起质量事件`} />
-          <Tile label="装卸柜" value={fmt(k.containers)} note={k.client_amount ? `预估作业结算 €${fmt(k.client_amount, 2)}` : `${fmt(k.records)} 条作业记录`} />
+          <Tile label="装卸柜" value={fmt(k.containers)} note={`${fmt(k.records)} 条作业记录`} />
         </div>
         {comparison && <div className="mz-hint">
           与上一同长度周期（{data.comparison.period.from} — {data.comparison.period.to}）相比：
-          工时 {periodChange(k.total_hours, comparison.total_hours)} · 作业量 {periodChange(
+          {labour && <>工时 {periodChange(k.total_hours, comparison.total_hours)} · </>}作业量 {periodChange(
             data.by_operation.reduce((sum, row) => sum + Number(row.qty || 0), 0), comparison.qty
-          )} · 效率 {k.efficiency == null || comparison.efficiency == null
+          )}{labour && <> · 效率 {k.efficiency == null || comparison.efficiency == null
             ? '—'
-            : ((k.efficiency - comparison.efficiency) > 0 ? '+' : '') + (k.efficiency - comparison.efficiency).toFixed(1) + ' 个百分点'}
+            : ((k.efficiency - comparison.efficiency) > 0 ? '+' : '') + (k.efficiency - comparison.efficiency).toFixed(1) + ' 个百分点'}</>}
         </div>}
         {k.pending_records > 0 && <div className="mz-hint">另有 {k.pending_records} 条作业记录正在核对，确认后计入。</div>}
 
-        <div className="mz-grid mz-g2">
+        {labour ? <div className="mz-grid mz-g2">
           <div className="mz-card">
             <div className="mz-card-h"><div className="mz-card-t">每日作业工时</div></div>
             <Columns data={data.daily} valueKey="hours" format={v => `${fmt(v)}h`} />
@@ -244,21 +253,26 @@ export default function ClientBI({ token, user }) {
             <div className="mz-card-h"><div className="mz-card-t">每日综合效率</div><span className="mz-muted">参考线 = 100% 达标</span></div>
             <EfficiencyLine data={data.daily} />
           </div>
-        </div>
+        </div> : <div className="mz-card">
+          <div className="mz-card-h"><div className="mz-card-t">每日作业量</div></div>
+          <Columns data={data.daily} valueKey="qty" format={v => fmt(v)} />
+        </div>}
 
         <div className="mz-card">
           <div className="mz-card-h"><div className="mz-card-t">按作业类型</div></div>
           {data.by_operation.length === 0 ? <div className="mz-empty">该期间暂无已确认的作业记录</div> : (
             <div className="mz-scroll"><table className="mz-table">
-              <thead><tr><th>作业</th><th style={{ textAlign: 'right' }}>作业量</th><th style={{ textAlign: 'right' }}>工时</th><th style={{ textAlign: 'right' }}>人均时产</th><th style={{ textAlign: 'right' }}>标准</th><th style={{ width: 200 }}>效率</th><th style={{ textAlign: 'right' }}>差错率</th></tr></thead>
+              <thead><tr><th>作业</th><th style={{ textAlign: 'right' }}>作业量</th>{labour && <><th style={{ textAlign: 'right' }}>工时</th><th style={{ textAlign: 'right' }}>人均时产</th><th style={{ textAlign: 'right' }}>标准</th><th style={{ width: 200 }}>效率</th></>}<th style={{ textAlign: 'right' }}>差错率</th></tr></thead>
               <tbody>{data.by_operation.map(r => (
                 <tr key={r.key}>
                   <td>{r.label}</td>
                   <td className="mz-num" style={{ textAlign: 'right' }}>{fmt(r.qty, r.unit === '柜' ? 2 : 0)} <span className="mz-muted">{r.unit}</span></td>
-                  <td className="mz-num" style={{ textAlign: 'right' }}>{fmt(r.total_hours, 1)} h</td>
-                  <td className="mz-num" style={{ textAlign: 'right' }}>{r.uph != null ? fmt(r.uph, 1) : '—'}</td>
-                  <td className="mz-num mz-muted" style={{ textAlign: 'right' }}>{r.standard_uph ? fmt(r.standard_uph, r.standard_uph < 1 ? 2 : 0) : '—'}</td>
-                  <td><Meter value={r.efficiency} /></td>
+                  {labour && <>
+                    <td className="mz-num" style={{ textAlign: 'right' }}>{fmt(r.total_hours, 1)} h</td>
+                    <td className="mz-num" style={{ textAlign: 'right' }}>{r.uph != null ? fmt(r.uph, 1) : '—'}</td>
+                    <td className="mz-num mz-muted" style={{ textAlign: 'right' }}>{r.standard_uph ? fmt(r.standard_uph, r.standard_uph < 1 ? 2 : 0) : '—'}</td>
+                    <td><Meter value={r.efficiency} /></td>
+                  </>}
                   <td className="mz-num" style={{ textAlign: 'right' }}>{fmt(r.error_rate, 2)}%</td>
                 </tr>
               ))}</tbody>
@@ -272,8 +286,10 @@ export default function ClientBI({ token, user }) {
             {data.by_client.length === 0 ? <div className="mz-empty">暂无数据</div> : data.by_client.map(r => (
               <div key={r.key} className="mz-row">
                 <span className="mz-grow">{r.label === '-' ? '未指定' : r.label}</span>
-                <span className="mz-muted mz-num">{fmt(r.total_hours, 1)} h</span>
-                <span className="mz-num" style={{ width: 64, textAlign: 'right', color: effColor(r.efficiency) }}>{r.efficiency != null ? `${r.efficiency}%` : '—'}</span>
+                {labour ? <>
+                  <span className="mz-muted mz-num">{fmt(r.total_hours, 1)} h</span>
+                  <span className="mz-num" style={{ width: 64, textAlign: 'right', color: effColor(r.efficiency) }}>{r.efficiency != null ? `${r.efficiency}%` : '—'}</span>
+                </> : <span className="mz-num">{fmt(r.qty)}</span>}
               </div>
             ))}
           </div>
@@ -329,6 +345,44 @@ function Meter({ value }) {
         <div style={{ width: `${Math.min(value, 150) / 1.5}%`, background: effColor(value) }} />
       </div>
       <span className="mz-num" style={{ width: 48, textAlign: 'right' }}>{value}%</span>
+    </div>
+  );
+}
+
+/** 甲方账号属于哪个甲方（0.9）：账号只看「这里勾的甲方 ∩ 账号的仓库」；不勾时只在只有一个甲方的仓里能看，共享仓什么都看不到。 */
+function ClientAccounts({ token, showToast }) {
+  const [rows, setRows] = useState(null);
+  const [open, setOpen] = useState(false);
+  const load = () => api('/api/v1/client-bi/accounts', { token }).then(setRows).catch(e => showToast(e.message, 'err'));
+  useEffect(() => { if (open && !rows) load(); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toggle = async (a, cid) => {
+    const now = a.customers.map(c => c.id);
+    const next = now.includes(cid) ? now.filter(x => x !== cid) : [...now, cid];
+    try { await api(`/api/v1/client-bi/accounts/${a.id}`, { method: 'PUT', token, body: { customer_ids: next } }); load(); }
+    catch (e) { showToast(e.message, 'err'); }
+  };
+  const unbound = (rows || []).filter(a => a.sites.some(s => s.shared_unbound)).length;
+  return (
+    <div className="mz-card">
+      <div className="mz-card-h"><div className="mz-card-t">甲方账号的范围（甲方 ∩ 仓库）</div>
+        <button className="mz-btn" onClick={() => setOpen(!open)}>{open ? '收起' : '查看 / 设置'}</button></div>
+      {open && !rows && <Loading />}
+      {open && rows && <>
+        <div className="mz-hint">甲方账号只看自己甲方在这些仓库的记录。共享仓（一个仓有几个甲方）必须勾上账号属于哪个甲方，否则这个账号在共享仓什么都看不到{unbound ? `；现在有 ${unbound} 个账号在共享仓没有勾` : ''}。</div>
+        <div className="mz-scroll"><table className="mz-table">
+          <thead><tr><th>账号</th><th>仓库</th><th>属于哪个甲方</th></tr></thead>
+          <tbody>{rows.map(a => (
+            <tr key={a.id}>
+              <td>{a.display_name} <span className="mz-muted">{a.username}</span></td>
+              <td>{a.sites.map(s => <span key={s.warehouse_code} className="mz-tag" style={{ marginRight: 4 }}>{s.warehouse_code}{s.shared_unbound ? ' · 共享仓未勾' : ''}</span>)}</td>
+              <td>{a.choices.length === 0 ? <span className="mz-muted">这些仓库还没有关联甲方</span> : a.choices.map(c => (
+                <label key={c.id} style={{ marginRight: 10, whiteSpace: 'nowrap' }}>
+                  <input type="checkbox" checked={a.customers.some(x => x.id === c.id)} onChange={() => toggle(a, c.id)} /> {c.name}
+                </label>))}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      </>}
     </div>
   );
 }

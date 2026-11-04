@@ -7,8 +7,8 @@ from datetime import date, datetime
 from typing import Optional
 
 from sqlalchemy import event
-from sqlalchemy import (BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text,
-                        UniqueConstraint)
+from sqlalchemy import (BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text,
+                        UniqueConstraint, text)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from main import Base, utcnow
@@ -870,15 +870,20 @@ class SsoNonce(Base):
     used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
-# ── 智能体模型（AI）密钥: one row per provider the admin configured in 系统设置 › 智能体模型 ─────────
-# Deployment-wide on purpose (no tenant_id): the model keys belong to the company running this WMS,
-# not to one warehouse. The key is Fernet-encrypted with WMS_ENCRYPTION_KEY, only the last 4 characters
-# stay readable as a hint and the API never returns the key. `active` marks the one provider in use.
+# ── 智能体模型（AI）密钥: one row per provider and scope configured in 系统设置 › 智能体模型 ─────────
+# tenant_id '' = the deployment default (every row saved before keys were kept per warehouse is one); a warehouse's id =
+# that warehouse's own settings. Several warehouses (several clients) can share one deployment, so a warehouse admin
+# changes only their own rows; the default is edited only by the admin of the warehouse that owns it (ext/ai_admin.py
+# default_owner: WMS_AI_DEFAULT_TENANT, else the pinned WMS_INSTANCE_SLUG, else the only warehouse of the deployment).
+# The key is Fernet-encrypted with WMS_ENCRYPTION_KEY, only the last 4 characters stay readable as a hint and the API
+# never returns the key. `active` marks the one provider in use within a scope.
 
 class WmsAiProviderConfig(Base):
     __tablename__ = "wms_ai_provider_configs"
+    __table_args__ = (UniqueConstraint("tenant_id", "provider", name="uq_wms_ai_provider_tenant"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    provider: Mapped[str] = mapped_column(String(20), nullable=False, unique=True)   # key of ai_provider.PROVIDERS
+    tenant_id: Mapped[str] = mapped_column(String(36), default="", nullable=False)  # '' = deployment default
+    provider: Mapped[str] = mapped_column(String(20), nullable=False)                 # key of ai_provider.PROVIDERS
     model: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)          # empty → provider default
     base_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)      # empty → provider default
     key_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)              # Fernet, never returned
@@ -890,3 +895,398 @@ class WmsAiProviderConfig(Base):
     last_test_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_test_ok: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     last_test_note: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+
+
+# ── 作业中枢 (work hub): external systems, ID map, cursors, canonical work orders (标准工单) ──────────
+# docs/WMS作业中枢与仓库方系统对接方案.md 3.3–3.5 · wms/OUTSOURCED_OPERATIONS.md 第 8 节. The warehouse owner's
+# WMS / ERP stays the stock master; it sends work (file / API / EDI) that becomes one WorkOrder per
+# (system, doc no, version). A work order describes the result only and never names our workers, except on
+# aueg (Rental 579) work packages. Logic: ext/workorders.py.
+
+class ExternalSystem(Base):
+    """A warehouse owner's system this warehouse takes work from (连接器登记). No secrets in here:
+    settings_json holds the column template, AVV flag and defaults only."""
+    __tablename__ = "wms_external_systems"
+    __table_args__ = (UniqueConstraint("tenant_id", "code", name="uq_wms_external_system_code"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    code: Mapped[str] = mapped_column(String(60))
+    name: Mapped[str] = mapped_column(String(160), default="")
+    kind: Mapped[str] = mapped_column(String(12), default="file")  # file / api / edi
+    system_type: Mapped[str] = mapped_column(String(30), default="generic_csv")  # lingxing / eccang / mabang / jtl / xentral / generic_csv …
+    owner_scope: Mapped[str] = mapped_column(Text, default="")  # comma list of owner codes (货主) in our contract; '' = any
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    settings_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ExternalIdMap(Base):
+    """External ID ↔ local ID (we never rename the owner's codes)."""
+    __tablename__ = "wms_external_id_map"
+    __table_args__ = (UniqueConstraint("tenant_id", "system_id", "object_type", "external_id", name="uq_wms_external_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    system_id: Mapped[str] = mapped_column(ForeignKey("wms_external_systems.id"), index=True)
+    object_type: Mapped[str] = mapped_column(String(30))  # work_order / return_order / vas_order / inbound_order / work_task …
+    external_id: Mapped[str] = mapped_column(String(160))
+    internal_id: Mapped[str] = mapped_column(String(36), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SyncCursor(Base):
+    """Pull progress per external system and stream (updated_at / sequence of the last message read)."""
+    __tablename__ = "wms_sync_cursors"
+    __table_args__ = (UniqueConstraint("tenant_id", "system_id", "stream", name="uq_wms_sync_cursor"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    system_id: Mapped[str] = mapped_column(ForeignKey("wms_external_systems.id"), index=True)
+    stream: Mapped[str] = mapped_column(String(60))
+    cursor: Mapped[str] = mapped_column(String(300), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class WorkOrder(Base):
+    """Canonical work order (标准工单, design 3.3). (tenant, system, doc no, version) is the idempotency key.
+    status: received (mapped, 待接单) / pending_mapping (待映射) / accepted (已接单, SLA runs from accepted_at) /
+    rejected / released (internal object created, 可派工) / in_progress / done / exception / cancelled."""
+    __tablename__ = "wms_work_orders"
+    __table_args__ = (UniqueConstraint("tenant_id", "external_system_id", "external_doc_no", "external_version",
+                                       name="uq_wms_work_order_version"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    external_system_id: Mapped[str] = mapped_column(ForeignKey("wms_external_systems.id"), index=True)
+    external_doc_type: Mapped[str] = mapped_column(String(30), default="")  # asn / outbound / return / vas / repair / destruction …
+    external_doc_no: Mapped[str] = mapped_column(String(120), index=True)
+    external_version: Mapped[str] = mapped_column(String(40), default="1")
+    owner_code: Mapped[str] = mapped_column(String(100), default="", index=True)  # 货主 in the owner's system
+    warehouse_code: Mapped[str] = mapped_column(String(80), default="")  # our (HR) warehouse code
+    work_package_code: Mapped[Optional[str]] = mapped_column(String(80), nullable=True, index=True)
+    task_type: Mapped[str] = mapped_column(String(30), index=True)
+    operation_code: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    delivery_model: Mapped[str] = mapped_column(String(20), default="")  # werkvertrag / dienstvertrag / aueg; '' = not mapped
+    mapping_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    priority: Mapped[str] = mapped_column(String(10), default="standard")  # standard / rush (contract SLA class, not a ranking)
+    earliest_start: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    result_spec: Mapped[str] = mapped_column(Text, default="")  # the result required, never instructions to people
+    required_evidence_json: Mapped[str] = mapped_column(Text, default="[]")  # [{"type": "photo", "count": 2}]
+    contains_personal_data: Mapped[bool] = mapped_column(Boolean, default=False)
+    sop_revision_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # frozen at release: {id, sop_code, version, hash}
+    requested_employee_no: Mapped[str] = mapped_column(String(80), default="")  # kept only on aueg packages
+    status: Mapped[str] = mapped_column(String(20), default="received", index=True)
+    reject_reason_code: Mapped[str] = mapped_column(String(40), default="")
+    reject_note: Mapped[str] = mapped_column(String(500), default="")
+    source_channel: Mapped[str] = mapped_column(String(12), default="file")  # file / api / manual
+    import_job_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)  # SLA start
+    accepted_by: Mapped[str] = mapped_column(String(36), default="")
+    work_day: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)  # capacity day (due date, else acceptance day)
+    rejected_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_by: Mapped[str] = mapped_column(String(36), default="")
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancel_reason: Mapped[str] = mapped_column(String(500), default="")
+    # the internal object made at release: inbound / return / vas / task, and its id and number
+    internal_type: Mapped[str] = mapped_column(String(12), default="")
+    internal_no: Mapped[str] = mapped_column(String(160), default="")
+    inbound_order_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    return_order_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    vas_order_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    work_task_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class WorkOrderLine(Base):
+    """Goods on a work order. Stays in this WMS: SKUs, serials and LPNs never go to HR."""
+    __tablename__ = "wms_work_order_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    work_order_id: Mapped[str] = mapped_column(ForeignKey("wms_work_orders.id"), index=True)
+    line_no: Mapped[int] = mapped_column(Integer, default=1)
+    sku: Mapped[str] = mapped_column(String(120), default="")
+    fnsku: Mapped[str] = mapped_column(String(60), default="")
+    lpn: Mapped[str] = mapped_column(String(120), default="")
+    serial_no: Mapped[str] = mapped_column(String(120), default="")
+    qty: Mapped[int] = mapped_column(Integer, default=0)
+    disposition_hint: Mapped[str] = mapped_column(String(40), default="")  # platform pre-disposition (e.g. Amazon removal)
+    target_sku: Mapped[str] = mapped_column(String(120), default="")  # relabel: the new label's SKU
+
+
+class WorkOrderMapping(Base):
+    """(system, doc type, owner, task type) → work package + operation code + delivery model (design 3.4).
+    source 'hr_snapshot' rows come from HR over the downlink (HR is the master); 'local' rows are entered
+    here until the downlink exists. NULL system / owner = any. daily_capacity 0 = no limit."""
+    __tablename__ = "wms_work_order_mappings"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    external_system_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    external_doc_type: Mapped[str] = mapped_column(String(30), default="")  # '' = any
+    owner_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    task_type: Mapped[str] = mapped_column(String(30), default="")  # '' = any
+    work_package_code: Mapped[str] = mapped_column(String(80))
+    operation_code: Mapped[str] = mapped_column(String(60), default="")
+    delivery_model: Mapped[str] = mapped_column(String(20), default="werkvertrag")  # werkvertrag / dienstvertrag / aueg
+    source: Mapped[str] = mapped_column(String(16), default="local", index=True)  # hr_snapshot / local
+    snapshot_version: Mapped[str] = mapped_column(String(40), default="")
+    daily_capacity: Mapped[int] = mapped_column(Integer, default=0)
+    capacity_unit: Mapped[str] = mapped_column(String(10), default="orders")  # orders / units
+    release_target: Mapped[str] = mapped_column(String(12), default="auto")  # auto / task / return / vas / inbound
+    sop_revision_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    required_evidence_json: Mapped[str] = mapped_column(Text, default="[]")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    notes: Mapped[str] = mapped_column(String(300), default="")
+    updated_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class WorkOrderEvent(Base):
+    """Audit trail of the work hub (指令留痕): received, mapped, accepted, rejected, released, cancelled,
+    superseded, assignee_ignored … work_order_id is NULL for bulk-import rows (ref_no = work_ref)."""
+    __tablename__ = "wms_work_order_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    work_order_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    ref_no: Mapped[str] = mapped_column(String(160), default="", index=True)
+    event: Mapped[str] = mapped_column(String(40), index=True)
+    detail: Mapped[str] = mapped_column(Text, default="")
+    actor_id: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+for _cls in (ExternalSystem, ExternalIdMap, SyncCursor, WorkOrder, WorkOrderLine, WorkOrderMapping, WorkOrderEvent):
+    event.listen(_cls, "init", _apply_scalar_defaults)
+
+
+# ── HR → WMS 下发通道 (P0-8) and the WMS-side qualification gate (P0-4). Logic: ext/hrsync.py ──────────────────
+# HR serves one versioned snapshot per warehouse at /api/v1/wms/downlink (work packages, 工单映射, qualifications
+# emp_no → skill codes / levels / allowed packages / delivery models, dispatch lists of open HR jobs). No names, no SKUs.
+
+class HrSnapshot(Base):
+    """One version of HR's downlink snapshot for this warehouse. confirmed_at = the last time HR said this version is
+    still current (a 304 counts); the gate refuses qualification-gated work once that is older than the setting."""
+    __tablename__ = "wms_hr_snapshots"
+    __table_args__ = (UniqueConstraint("tenant_id", "version", name="uq_wms_hr_snapshot_version"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    version: Mapped[str] = mapped_column(String(64))
+    generated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)  # HR's clock
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    summary_json: Mapped[str] = mapped_column(Text, default="{}")  # counts, mapping apply result
+
+
+class HrSyncState(Base):
+    """Per warehouse: the staleness setting (max_age_hours, default 6) and the last pull's outcome (no secrets)."""
+    __tablename__ = "wms_hr_sync_state"
+    __table_args__ = (UniqueConstraint("tenant_id", name="uq_wms_hr_sync_state"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    max_age_hours: Mapped[int] = mapped_column(Integer, default=6)
+    current_version: Mapped[str] = mapped_column(String(64), default="")
+    last_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_success_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_status: Mapped[str] = mapped_column(String(20), default="")  # updated / not_modified / error / not_paired
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    updated_by: Mapped[str] = mapped_column(String(36), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+for _cls in (HrSnapshot, HrSyncState):
+    event.listen(_cls, "init", _apply_scalar_defaults)
+
+
+# ── 退货与售后逐件记录 (docs/逆向处理与售后维修专项方案.md W1 / W2 / W4 / W12). Logic: ext/return_units.py, ext/grading.py ──
+# One ReturnUnit per physical piece, in both modes: A = our stock (ReturnOrder; stock moves when the disposition is
+# executed), B = the warehouse owner's stock (a WorkTask released from a WorkOrder; no stock, results kept for write-back).
+# End-customer data (names, addresses, device contents) is never stored here; serial / IMEI stay in the WMS.
+
+class GradeStandard(Base):
+    """A grading standard (等级标准) per tenant; client_code '' = any client, work_package_code '' = any package; the most
+    specific current version wins. Never edited in place: an edit adds version + 1 and the old row is kept (current=False),
+    so a unit keeps the version it was handled with. content_json: grades, channels by use state, required photos per
+    step, approval list, test rule, video threshold (ext/grading.py DEFAULT_CONTENT)."""
+    __tablename__ = "wms_grade_standards"
+    __table_args__ = (UniqueConstraint("tenant_id", "client_code", "work_package_code", "version", name="uq_wms_grade_standard_version"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    client_code: Mapped[str] = mapped_column(String(100), default="", index=True)
+    work_package_code: Mapped[str] = mapped_column(String(80), default="", index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    name: Mapped[str] = mapped_column(String(160), default="")
+    current: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    content_json: Mapped[str] = mapped_column(Text, default="{}")
+    change_note: Mapped[str] = mapped_column(String(500), default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    superseded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ReturnUnit(Base):
+    """One physical returned unit. status: received → inspecting → inspected → graded → dispositioned → released;
+    awaiting_repair (handed to the module-swap repair queue); battery_quarantine (damaged / swollen battery: the flow
+    stops); cancelled. disposition_status: proposed / awaiting_approval / approved / rejected / done."""
+    __tablename__ = "wms_return_units"
+    __table_args__ = (UniqueConstraint("tenant_id", "unit_no", name="uq_wms_return_unit_no"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    unit_no: Mapped[str] = mapped_column(String(40))
+    mode: Mapped[str] = mapped_column(String(1), default="A")  # A = our stock (return order) / B = owner's stock (work task)
+    return_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    work_order_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    task_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    work_package_code: Mapped[str] = mapped_column(String(80), default="")
+    client_code: Mapped[str] = mapped_column(String(100), default="", index=True)
+    sku_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    sku: Mapped[str] = mapped_column(String(120), default="")
+    serial_no: Mapped[str] = mapped_column(String(120), default="", index=True)
+    imei: Mapped[str] = mapped_column(String(40), default="", index=True)
+    category: Mapped[str] = mapped_column(String(40), default="")
+    return_reason: Mapped[str] = mapped_column(String(60), default="")
+    declared_value_minor: Mapped[int] = mapped_column(BigInteger, default=0)
+    platform_disposition_code: Mapped[str] = mapped_column(String(60), default="")
+    lock_state: Mapped[str] = mapped_column(String(20), default="unknown")  # none / activation_lock / frp / mdm / blacklist / unknown
+    use_state: Mapped[str] = mapped_column(String(20), default="")  # sealed / opened_unused / used / refurbished
+    accessories_complete: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    function_result: Mapped[str] = mapped_column(String(12), default="untested")  # untested / pass / ntf / fail
+    fault_code: Mapped[str] = mapped_column(String(60), default="")
+    test_tool: Mapped[str] = mapped_column(String(120), default="")
+    battery_state: Mapped[str] = mapped_column(String(12), default="")  # '' not checked / none / ok / damaged / swollen
+    battery_health_pct: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    data_state: Mapped[str] = mapped_column(String(20), default="")  # no_storage / pending_wipe / wiped / media_destroyed
+    data_certificate_ref: Mapped[str] = mapped_column(String(120), default="")
+    has_defect: Mapped[bool] = mapped_column(Boolean, default=False)
+    grade: Mapped[str] = mapped_column(String(12), default="")
+    grade_label: Mapped[str] = mapped_column(String(80), default="")
+    grade_sellable: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    grade_standard_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    grade_standard_version: Mapped[int] = mapped_column(Integer, default=0)
+    channel: Mapped[str] = mapped_column(String(20), default="")
+    channel_label: Mapped[str] = mapped_column(String(120), default="")
+    disposition: Mapped[str] = mapped_column(String(20), default="")
+    disposition_status: Mapped[str] = mapped_column(String(20), default="")
+    disposition_reason: Mapped[str] = mapped_column(String(500), default="")
+    approver_name: Mapped[str] = mapped_column(String(160), default="")  # the client's person who approved (not our staff)
+    approval_reason: Mapped[str] = mapped_column(String(500), default="")
+    waste_decision: Mapped[str] = mapped_column(String(10), default="")  # product / waste (KrWG: 产品还是废物)
+    approved_by: Mapped[str] = mapped_column(String(36), default="")  # user who recorded the approval / rejection
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    approval_ref: Mapped[str] = mapped_column(String(160), default="")  # the client's written approval (mail / letter id); admin entries
+    espr_exemption: Mapped[str] = mapped_column(String(40), default="")  # ESPR Art. 25 ground for destroying apparel / footwear (grading.ESPR_EXEMPTIONS)
+    dispositioned_by_id: Mapped[str] = mapped_column(String(36), default="")  # account that set the disposition (four eyes on approval)
+    handover_ref: Mapped[str] = mapped_column(String(160), default="")
+    warranty_repair: Mapped[bool] = mapped_column(Boolean, default=False)
+    return_to_consumer_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    sop_revision_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # {id, code, no, sha256} frozen on the order / task
+    status: Mapped[str] = mapped_column(String(20), default="received", index=True)
+    status_before_quarantine: Mapped[str] = mapped_column(String(20), default="")
+    # packed as dangerous goods by the BATTERY holder (battery result 'packed'): every later handling (process, evidence,
+    # release / handover) needs the BATTERY qualification (ADR 1.3)
+    battery_handled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # compare-and-set counter: every step claims the unit with UPDATE … WHERE id AND row_version AND status (no double booking)
+    row_version: Mapped[int] = mapped_column(Integer, default=0)
+    legacy: Mapped[bool] = mapped_column(Boolean, default=False)  # made by the old POST /returns/{id}/inspect (one per piece)
+    # stock booked for this unit (mode A only): '' none / hold / damaged / available / out
+    stock_state: Mapped[str] = mapped_column(String(12), default="")
+    stock_location_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    stock_lot_code: Mapped[str] = mapped_column(String(120), default="")
+    putaway_task_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    # who did each step (employee no from the WMS account; user id kept for accounts without one), when, minutes
+    received_by: Mapped[str] = mapped_column(String(80), default="")
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    inspected_by: Mapped[str] = mapped_column(String(80), default="")
+    inspected_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    inspect_minutes: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    tested_by: Mapped[str] = mapped_column(String(80), default="")
+    tested_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    test_minutes: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    graded_by: Mapped[str] = mapped_column(String(80), default="")
+    graded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    grade_minutes: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    dispositioned_by: Mapped[str] = mapped_column(String(80), default="")
+    dispositioned_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_by: Mapped[str] = mapped_column(String(80), default="")
+    released_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    release_minutes: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    battery_by: Mapped[str] = mapped_column(String(80), default="")
+    battery_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    battery_minutes: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    processes_json: Mapped[str] = mapped_column(Text, default="{}")  # relabel / repack / clean → {by, at, minutes}
+    evidence_json: Mapped[str] = mapped_column(Text, default="{}")  # {photo_set_complete, video}
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ReturnUnitEvent(Base):
+    """Append-only trail of a unit: every change writes one row (step, who, when, what, photos with their SHA-256)."""
+    __tablename__ = "wms_return_unit_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("wms_tenants.id"), index=True)
+    unit_id: Mapped[str] = mapped_column(String(36), index=True)
+    step: Mapped[str] = mapped_column(String(30), index=True)
+    actor_id: Mapped[str] = mapped_column(String(36), default="")
+    actor_employee_no: Mapped[str] = mapped_column(String(80), default="")
+    # detail = the structured result written by the system (labels, codes, references); never free text, never an employee
+    # number: it is what client accounts see of the trail
+    detail: Mapped[str] = mapped_column(Text, default="")
+    notes: Mapped[str] = mapped_column(Text, default="")  # free text typed by staff (notes, reasons): staff only
+    staff_note: Mapped[str] = mapped_column(Text, default="")  # staff / qualification text (BATTERY checked for employee no …): staff only
+    sop_revision_id: Mapped[str] = mapped_column(String(40), default="")  # the unit's frozen SOP revision when the step was done
+    photos_json: Mapped[str] = mapped_column(Text, default="[]")  # [{id, kind, sha256, size_bytes}]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+# One open unit per device: a serial / IMEI may be in process only once per tenant (a released or cancelled unit may come back
+# as a new return). Partial unique indexes (SQLite and PostgreSQL) close the check-then-insert race of two registrations at
+# once; the API answers 409 「这个序列号已经有一件在处理」.
+_OPEN_UNIT_SQL = "status NOT IN ('released', 'cancelled')"
+RETURN_UNIT_OPEN_INDEXES = (
+    Index("uq_wms_return_unit_open_serial", ReturnUnit.tenant_id, ReturnUnit.serial_no, unique=True,
+          sqlite_where=text(f"serial_no <> '' AND {_OPEN_UNIT_SQL}"), postgresql_where=text(f"serial_no <> '' AND {_OPEN_UNIT_SQL}")),
+    Index("uq_wms_return_unit_open_imei", ReturnUnit.tenant_id, ReturnUnit.imei, unique=True,
+          sqlite_where=text(f"imei <> '' AND {_OPEN_UNIT_SQL}"), postgresql_where=text(f"imei <> '' AND {_OPEN_UNIT_SQL}")),
+)
+
+
+def ensure_return_unit_indexes(connection) -> list[str]:
+    """Migration helper: create_all creates the indexes with a new table, an existing table gets them here (idempotent,
+    SQLite and PostgreSQL). Open duplicates left by an earlier release would make CREATE UNIQUE INDEX fail: that index is
+    skipped and reported (the API check still refuses new duplicates); clean them up (cancel one unit) and restart."""
+    from sqlalchemy import inspect as sa_inspect
+    if ReturnUnit.__tablename__ not in sa_inspect(connection).get_table_names():
+        return []
+    present = {i["name"] for i in sa_inspect(connection).get_indexes(ReturnUnit.__tablename__)}
+    problems = []
+    for idx, col in zip(RETURN_UNIT_OPEN_INDEXES, ("serial_no", "imei")):
+        if idx.name in present:
+            continue
+        dupes = connection.execute(text(
+            f"SELECT tenant_id, {col}, COUNT(*) FROM {ReturnUnit.__tablename__} WHERE {col} <> '' AND {_OPEN_UNIT_SQL} "
+            f"GROUP BY tenant_id, {col} HAVING COUNT(*) > 1")).all()
+        if dupes:
+            problems.append(f"{idx.name}: {len(dupes)} open duplicate {col} value(s), e.g. {dupes[0][1]}")
+            continue
+        idx.create(connection, checkfirst=True)
+    for p in problems:
+        print(f"WMS migration: unique index not created, {p}; cancel the duplicate return units and restart")
+    return problems
+
+
+@event.listens_for(Base.metadata, "after_create")
+def _return_unit_indexes_after_create(target, connection, **kw):  # runs on every create_all (also when no table was new)
+    ensure_return_unit_indexes(connection)
+
+
+for _cls in (GradeStandard, ReturnUnit, ReturnUnitEvent):
+    event.listen(_cls, "init", _apply_scalar_defaults)
+
+
+@event.listens_for(ReturnUnitEvent, "before_update")
+def _return_unit_event_append_only(mapper, connection, target):  # pragma: no cover - guard
+    raise ValueError("ReturnUnitEvent rows are append-only")

@@ -602,7 +602,7 @@ def sync_connection(db: Session, conn: PlatformConnection) -> dict:
 
 
 def queue_shipment_confirmation(db: Session, order: OMSOrder) -> None:
-    if not order.source_connection_id:
+    if not order.source_connection_id or not main.own_stock_enabled(db, order.tenant_id):  # 0.10: no shop push outside own stock
         return
     if not db.scalar(select(PlatformTask.id).where(PlatformTask.connection_id == order.source_connection_id,
                                                    PlatformTask.kind == "confirm_shipment", PlatformTask.order_id == order.id)):
@@ -610,6 +610,10 @@ def queue_shipment_confirmation(db: Session, order: OMSOrder) -> None:
 
 
 def run_platform_tasks(db: Session, tenant_id: str, limit: int = 100) -> dict:
+    # 0.10: the seller shop channel is cut outside own stock — tasks queued before the switch are never pushed (they
+    # stay as they are; every caller, the retry included, ends here)
+    if not main.own_stock_enabled(db, tenant_id):
+        return {"done": 0, "failed": 0, "skipped": "own_stock_off"}
     done = failed = 0
     for task in db.scalars(select(PlatformTask).where(PlatformTask.tenant_id == tenant_id, PlatformTask.status == "pending",
                                                       PlatformTask.next_attempt_at <= utcnow()).limit(limit)).all():
@@ -649,6 +653,8 @@ def run_platform_tasks(db: Session, tenant_id: str, limit: int = 100) -> dict:
 
 
 def sync_due(db: Session, tenant_id: str) -> None:
+    if not main.own_stock_enabled(db, tenant_id):  # 0.10: no shop order pull / push outside own stock
+        return
     for conn in db.scalars(select(PlatformConnection).where(PlatformConnection.tenant_id == tenant_id,
                                                             PlatformConnection.status.in_(["active", "error"]))).all():
         interval = int(json.loads(conn.settings_json or "{}").get("sync_minutes", 15))
@@ -761,6 +767,7 @@ def oauth_callback(request: Request, db: Session = Depends(db_session)):
 
 @router.post("/platform-connections/{cid}/sync")
 def sync_now(cid: str, user: User = Depends(require_roles("admin", "client")), db: Session = Depends(db_session)):
+    main.require_own_stock(db, user.tenant_id)  # 0.10: no shop pull / push outside own stock (like sync_due)
     conn = _conn(db, user, cid)
     if conn.status not in ("active", "error"):
         bad(409, "Authorise the shop first")
@@ -795,6 +802,7 @@ def disable_connection(cid: str, user: User = Depends(require_roles("admin", "cl
 
 @router.post("/platform-tasks/{task_id}/retry")
 def retry_task(task_id: str, user: User = Depends(require_roles("admin", "client")), db: Session = Depends(db_session)):
+    main.require_own_stock(db, user.tenant_id)  # 0.10: no shop push outside own stock (like sync_now); the task is left as it is
     task = db.scalar(select(PlatformTask).where(PlatformTask.id == task_id, PlatformTask.tenant_id == user.tenant_id))
     if task is None:
         bad(404, "Task not found")

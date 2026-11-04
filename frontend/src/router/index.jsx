@@ -5,7 +5,7 @@
  */
 
 import {
-  BadgePercent, Boxes, CalendarClock, Coins, Languages, Library, LifeBuoy, MailOpen, Scale, ShieldCheck, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
+  BadgeCheck, BadgePercent, Boxes, CalendarClock, Coins, GraduationCap,Languages, Library, LifeBuoy, MailOpen, Scale, ShieldCheck, LayoutGrid, Network, Share2, MonitorPlay, ListChecks, Siren, ChartColumn, FileChartColumn, BarChart3, Banknote, Receipt, BookOpen, FileSignature, Building2, Calculator, ClipboardList, Clock3, Container, FileText, Gauge, Gift, Hourglass, Inbox, LayoutDashboard, Link2, Mail, QrCode, ScrollText, Send, Settings, Star, Target, Timer, Trophy, UserCog, Users, Wallet, Warehouse,
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
@@ -22,17 +22,26 @@ export const NAV_ITEMS = [
   { key: 'live_board',      icon: MonitorPlay, label: '实时作业看板',     roles: ['admin','hr','mgr','wh','fin','warehouse_manager','team_leader','operations_director','regional_manager','ceo','chair'] },
   { key: 'issue_monitor',   icon: Siren, label: '问题监控',           roles: ['admin','hr','mgr','wh','fin','warehouse_manager','team_leader','operations_director','regional_manager','ceo','chair'] },
   { key: 'work_stats',      icon: ChartColumn, label: '统计看板',     roles: ['admin','hr','mgr','wh','fin','warehouse_manager','team_leader','operations_director','regional_manager','ceo','chair'] },
+  { key: 'sla_reports',     icon: FileChartColumn, label: 'SLA 月报',   roles: ['admin','hr','mgr','wh','fin','warehouse_manager','team_leader','operations_director','regional_manager','ceo','chair'] },
   { key: 'site_dispatch',   icon: ListChecks, label: '现场派工',         roles: ['admin','hr','mgr','wh','warehouse_manager','team_leader','operations_director','regional_manager'] },
-  { key: 'wms_links',       icon: Boxes, label: '客户仓 WMS',       roles: ['admin','mgr','wh','warehouse_manager','team_leader','operations_director','regional_manager','worker','client'] },
+  // 0.14 零计件与待归属: WMS jobs closed without pieces, unmatched WMS actions (read-only) and unlinked records to assign
+  { key: 'record_gaps',     icon: ClipboardList, label: '零计件与待归属', roles: ['admin','hr','mgr','fin','wh','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
+  // 仓库作业 (docs/HR与WMS仓库打通方案.md 4.7): 甲方 → 片区 → 仓, WMS status, people today, open jobs; backend SITE_OPS_ROLES
+  { key: 'warehouse_ops',   icon: Warehouse, label: '仓库作业',      roles: ['admin','operations_director','regional_manager','warehouse_manager','mgr','wh','team_leader'] },
+  // 客户仓 WMS is admin's 高级设置 now (deployments, hand-made pairing, overrides); managers enter the WMS from 仓库作业,
+  // workers from 我的作业 (仓库扫码作业), clients from /client-bi. operations_director stays for 工单映射 (backend MAPPING_ROLES).
+  { key: 'wms_links',       icon: Boxes, label: '客户仓 WMS（高级设置）', roles: ['admin','operations_director'] },
   { key: 'operations',      icon: ClipboardList, labelKey: 'nav.operations',       roles: ['admin','hr','wh','fin','mgr','sup','operations_director','regional_manager','warehouse_manager','team_leader'] },
   { key: 'containers',      icon: Container, labelKey: 'nav.containers',       roles: ['admin','hr','wh','mgr'] },
   { key: 'staffing',        icon: Users, label: '驻场编制', roles: ['admin','hr','mgr','wh','sup'] },
+  // 0.6 进场与待归属: the 待归属 queue (site leads read their sites'), the home / secondary report and the switch (HR / admin)
+  { key: 'site_access',     icon: ListChecks, label: '进场与待归属', roles: ['admin','hr','mgr','wh','warehouse_manager','operations_director','regional_manager'] },
   { key: 'dispatch',        icon: Send, label: '用工需求',         roles: ['admin','hr','mgr'] },
   { key: 'schedules',       icon: Hourglass, labelKey: 'nav.schedules',        roles: ['admin','hr','mgr'] },
   { key: 'timesheets',      icon: Clock3, labelKey: 'nav.timesheets',       roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'verifications',   icon: ClipboardList, label: '三方核验', roles: ['admin','hr','wh','fin','mgr','sup','worker','client'] },
   { key: 'performance',     icon: Trophy, labelKey: 'nav.performance',      roles: ['admin','wh','fin','mgr','sup','worker','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
-  { key: 'warehouses',      icon: Warehouse, labelKey: 'nav.warehouse_rates',  roles: ['admin','hr','mgr','wh'] },
+  { key: 'warehouses',      icon: Warehouse, label: '仓库',  roles: ['admin','hr','mgr','wh'] }, // was 仓库价格配置 (nav.warehouse_rates); route and key unchanged
   { group: '人事' },
   { key: 'employees',       icon: Users, labelKey: 'nav.employees',       roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'org_chart',       icon: Network, label: '组织架构图',      roles: ['admin','hr','wh','fin','mgr','sup'] },
@@ -43,11 +52,14 @@ export const NAV_ITEMS = [
   { key: 'talent',          icon: Star, labelKey: 'nav.talent',           roles: ['admin','hr','mgr'] },
   { key: 'referrals',       icon: Gift, labelKey: 'nav.referrals',        roles: ['admin','hr','mgr'] },
   { key: 'short_term',      icon: CalendarClock, label: '临时用工 70 天',   roles: ['admin','hr','fin'] },
+  { key: 'ausbildung',      icon: GraduationCap, label: '学徒 / Ausbildung', roles: ['admin','hr','fin','ceo','chair'] },
+  { key: 'skills',          icon: BadgeCheck, label: '技能与资质', roles: ['admin','hr','mgr','wh','sup','warehouse_manager','team_leader','operations_director','regional_manager'] },
   { key: 'wage_policy',     icon: Scale, label: '政策变更',         roles: ['admin','hr','fin'] },
   { key: 'templates',       icon: FileSignature, labelKey: 'nav.templates',  roles: ['admin','hr'] },
   { group: '财务' },
   { key: 'settlements',     icon: Wallet, labelKey: 'nav.settlement',       roles: ['admin','hr','fin','sup','mgr'] },
   { key: 'finance',         icon: Banknote, labelKey: 'nav.finance',        roles: ['admin','hr','fin','sup','mgr'] },
+  { key: 'cost_model',      icon: Calculator, label: '费用标准与毛利测算', roles: ['admin','fin','mgr'] },
   { key: 'cash_book',       icon: Coins, label: '现金账',           roles: ['admin','fin','hr','mgr','wh','warehouse_manager','operations_director','regional_manager'] },
   { key: 'commissions',     icon: BadgePercent, labelKey: 'nav.commissions',      roles: ['admin','fin'] },
   { key: 'suppliers',       icon: Building2, labelKey: 'nav.suppliers',        roles: ['admin','hr','mgr'] },

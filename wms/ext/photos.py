@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import re
 
 import hashlib
@@ -32,6 +33,16 @@ KINDS = {"gate_in", "door_closed", "doors_open", "seal", "empty", "plate", "dock
 VIDEO_KINDS = {"unload_video"}
 LABELS = {"door_closed": "带柜号的闭门照", "doors_open": "双开门照", "seal": "铅封照", "gate_in": "收柜照", "empty": "空柜照",
           "plate": "车牌照", "dock": "垛口照", "full": "柜满照", "unplanned": "来货照片（含面单/唛头）", "unload_video": "开柜全过程视频"}
+# 退货与维修的证据（专项方案 3.2 / W4）：每一步必拍哪些由等级标准定（ext/grading.py），服务端检查（ext/return_units.py）
+RETURN_KINDS = {"outer_box": "外箱照（含面单）", "shipping_label": "面单照", "parcel_seal": "封口 / 胶带照",
+                "contents": "开箱内容照（含配件）", "serial_plate": "序列号 / IMEI 铭牌照", "defect": "缺陷照",
+                "test_record": "测试记录（截图或文件照片）", "after_repair": "维修后照片", "packed": "包装完成照（含标签）",
+                "destruction": "销毁 / 回收前照片", "handover": "交接单 / 证书照", "battery": "电池状况照"}
+RETURN_VIDEO_KINDS = {"unbox_video": "开箱全过程视频"}
+KINDS |= set(RETURN_KINDS)
+VIDEO_KINDS |= set(RETURN_VIDEO_KINDS)
+LABELS.update(RETURN_KINDS)
+LABELS.update(RETURN_VIDEO_KINDS)
 # A container at the door: number visible with doors shut, both doors open, the seal. Clients who ask
 # for it also get the whole opening on video (client setting 开柜需录像).
 CONTAINER_IN = ("door_closed", "doors_open", "seal")
@@ -110,11 +121,39 @@ def photo_list(db: Session, ref_type: str, ref_id: str) -> list[dict]:
     return [{**as_dict(r, "id", "kind", "size_bytes", "created_at"), "video": r.content_type.startswith("video/")} for r in rows]
 
 
+# Label photos show the end customer's name and address (外箱照含面单 / 面单照): data minimisation (Art. 5 (1) c DSGVO) — the
+# client portal never gets them unless the client's own grade standard explicitly sets client_label_photos: true (the default
+# standard never does). Retention: docs/逆向处理默认标准.md (照片 / 个人数据).
+LABEL_PHOTO_KINDS = ("outer_box", "shipping_label")
+LABEL_PHOTO_REFUSED = ("外箱照 / 面单照上有终端客户的姓名和地址：客户账号默认看不到（数据最少原则）。需要核对面单时请联系仓库；"
+                       "要长期开放，须在贵方的等级标准里明确约定（client_label_photos）")
+
+
+def client_may_see_kind(db: Session, tenant_id: str, client_code: str, kind: str) -> bool:
+    """Client accounts see every evidence kind except the label photos, unless a current grade standard of that client
+    (any work package) explicitly enables them (client_label_photos: true)."""
+    if kind not in LABEL_PHOTO_KINDS:
+        return True
+    if not client_code:
+        return False
+    from ext.models import GradeStandard
+    for raw in db.scalars(select(GradeStandard.content_json).where(GradeStandard.tenant_id == tenant_id, GradeStandard.client_code == client_code,
+                                                                   GradeStandard.current.is_(True))).all():
+        try:
+            if json.loads(raw or "{}").get("client_label_photos") is True:
+                return True
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return False
+
+
 @router.get("/photos/{photo_id}")
 def get_photo(photo_id: str, user: User = Depends(current_user), db: Session = Depends(db_session)):
     row = db.scalar(select(Photo).where(Photo.id == photo_id, Photo.tenant_id == user.tenant_id))
     if row is None or (user.role == "client" and row.client_code != user.client_code):
         bad(404, "Photo not found")
+    if user.role == "client" and not client_may_see_kind(db, user.tenant_id, row.client_code, row.kind):
+        bad(403, LABEL_PHOTO_REFUSED)
     return Response(row.data, media_type=row.content_type, headers={"Cache-Control": "private, max-age=86400"})
 
 

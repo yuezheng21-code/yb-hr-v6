@@ -87,9 +87,20 @@ def _scope_assignment_users(
                  select(WorkPackage.id).where(WorkPackage.warehouse_code.in_(warehouse_codes))
              )),
         and_(StaffScopeAssignment.scope_type == "customer",
+             StaffScopeAssignment.region_code.is_(None),
              StaffScopeAssignment.customer_id.in_(
                  select(CustomerWarehouseLink.customer_id).where(CustomerWarehouseLink.warehouse_code.in_(warehouse_codes))
              )),
+        # 甲方 ∩ 片区: responsible only for that customer's linked warehouses in the appointment's zone
+        and_(StaffScopeAssignment.scope_type == "customer",
+             StaffScopeAssignment.region_code.is_not(None),
+             select(CustomerWarehouseLink.id)
+             .join(Warehouse, Warehouse.code == CustomerWarehouseLink.warehouse_code)
+             .where(CustomerWarehouseLink.customer_id == StaffScopeAssignment.customer_id,
+                    CustomerWarehouseLink.warehouse_code.in_(warehouse_codes),
+                    Warehouse.zone == StaffScopeAssignment.region_code)
+             .correlate(StaffScopeAssignment)
+             .exists()),
     ]
     if regions:
         scope_filters.append(and_(

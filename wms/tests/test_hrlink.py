@@ -247,8 +247,20 @@ def test_instance_info_and_disconnect(monkeypatch):
     monkeypatch.delenv("WMS_SSO_SECRET", raising=False)
     info = client.get("/api/v1/instance").json()
     assert info["hr_login_url"] == HR_URL + "/login?entry=wms" and info["hr_ticket_url"] == HR_URL + "/tickets?from=wms"
-    monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", "")  # multi-tenant deployment: the first paired warehouse decides
-    assert client.get("/api/v1/instance").json()["hr_login_url"] == HR_URL + "/login?entry=wms"
+    # shared deployment (no WMS_INSTANCE_SLUG): never another warehouse's HR link — only the one being signed in to (?slug=)
+    monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", "")
+    assert client.get("/api/v1/instance").json() == {"service": "standalone-wms", "tenant_slug": "", "hr_login_url": "", "hr_ticket_url": ""}
+    info = client.get("/api/v1/instance", params={"slug": SLUG}).json()
+    assert info["hr_login_url"] == HR_URL + "/login?entry=wms" and info["hr_ticket_url"] == HR_URL + "/tickets?from=wms"
+    assert client.get("/api/v1/instance", params={"slug": SLUG + "-2"}).json()["hr_login_url"] == ""   # unpaired one: nothing
+    assert client.get("/api/v1/instance", params={"slug": "no-such-wh"}).json()["hr_login_url"] == ""
+    monkeypatch.setattr(main, "WMS_HR_URL", "https://group-hr.example.com")   # the deployment's own HR may be offered
+    assert client.get("/api/v1/instance").json()["hr_login_url"] == "https://group-hr.example.com/login?entry=wms"
+    assert client.get("/api/v1/instance", params={"slug": SLUG}).json()["hr_login_url"] == HR_URL + "/login?entry=wms"
+    monkeypatch.setattr(main, "WMS_HR_URL", "")
+    monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", SLUG)  # one-warehouse deployment: exactly as before, ?slug ignored
+    assert client.get("/api/v1/instance", params={"slug": SLUG + "-2"}).json()["hr_login_url"] == HR_URL + "/login?entry=wms"
+    monkeypatch.setattr(main, "WMS_INSTANCE_SLUG", "")
     st = api("DELETE", "/api/v1/settings/hr-link")
     assert st["linked"] is False and st["sso_ready"] is False and st["ingest_url"] == ""
     t = tenant()

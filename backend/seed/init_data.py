@@ -65,6 +65,17 @@ MINIMUM_WAGE_SEED = [
     {"scope": "DE_GENERAL", "hourly_rate": 12.82, "effective_from": date(2025, 1, 1), "effective_until": date(2025, 12, 31)},
     {"scope": "DE_GENERAL", "hourly_rate": 13.90, "effective_from": date(2026, 1, 1), "effective_until": date(2026, 12, 31)},
     {"scope": "DE_GENERAL", "hourly_rate": 14.60, "effective_from": date(2027, 1, 1), "effective_until": None},
+    # 实施总计划 0.2: the AÜG wage floor (Lohnuntergrenze in der Arbeitnehmerüberlassung, § 3a AÜG). applies_to = aueg:
+    # labor_law.minimum_wage_floor adds it for every day a person is employed by the group's agency company
+    # (is_rental579_employee), whatever the work package of the day is.
+    {"scope": "DE_AUEG_LPUG", "applies_to": "aueg", "hourly_rate": 15.33, "effective_from": date(2026, 9, 1),
+     "effective_until": date(2027, 3, 31), "source_url": None, "verified_on": None,
+     "notes": "派遣工资下限（§ 3a AÜG）：Rental 579 的派遣员工每天适用（派遣日、集团内借到承揽 / 服务包的日子、没有派遣的日子都算）。"
+              "数额按实施总计划 0.2 登记，上线前请 HR 对照联邦公报里的条例原文核对并填写来源。"},
+    {"scope": "DE_AUEG_LPUG", "applies_to": "aueg", "hourly_rate": 15.87, "effective_from": date(2027, 4, 1),
+     "effective_until": date(2027, 9, 30), "source_url": None, "verified_on": None,
+     "notes": "派遣工资下限（§ 3a AÜG）：Rental 579 的派遣员工每天适用（派遣日、集团内借到承揽 / 服务包的日子、没有派遣的日子都算）。"
+              "数额按实施总计划 0.2 登记，上线前请 HR 对照联邦公报里的条例原文核对并填写来源。"},
 ]
 
 
@@ -328,7 +339,102 @@ OPERATION_TYPES = [
     {"code": "CNT_LLKW", "name": "装货 LKW",  "name_de": "Beladung LKW",   "category": "container", "unit": "柜", "standard_uph": 0.25},
     {"code": "PROJ",  "name": "项目作业(计时)", "name_de": "Projektarbeit", "category": "project", "unit": "小时", "standard_uph": 0,
      "keywords": "项目,project,projekt"},
+    # ── Codes our WMS sends (docs/WMS作业中枢与仓库方系统对接方案.md 6.2 #12, P0-6). Matched by exact code only (no
+    # keywords: they must never capture file imports of other systems); rates 0 until HR / finance set them.
+    # Job types (/work-jobs/ingest op_code): the dispatch gate checks the skill requirements set on them.
+    {"code": "WMS_RECEIVE",   "name": "收货（WMS 任务）",     "name_de": "Wareneingang (WMS)",      "category": "inbound",   "unit": "件"},
+    {"code": "WMS_UNLOAD",    "name": "卸柜收货（WMS 任务）", "name_de": "Containerentladung (WMS)", "category": "inbound",   "unit": "件"},
+    {"code": "WMS_TRANSLOAD", "name": "快拆卸柜（WMS 任务）", "name_de": "Transload (WMS)",          "category": "container", "unit": "托"},
+    {"code": "WMS_PICK",      "name": "波次拣货（WMS 任务）", "name_de": "Wellenkommissionierung (WMS)", "category": "picking", "unit": "件"},
+    {"code": "WMS_RETURN",    "name": "退货收货 / 鉴定（WMS 任务）", "name_de": "Retourenprüfung (WMS)", "category": "returns", "unit": "件"},
+    {"code": "WMS_VAS",       "name": "增值服务（WMS 任务）", "name_de": "Value-Added-Service (WMS)", "category": "other",    "unit": "件"},
+    {"code": "WMS_TASK",      "name": "仓内作业指令（WMS 任务）", "name_de": "Lagerauftrag (WMS)",   "category": "other",     "unit": "件"},
+    # Work events of a value-added service (/ops/ingest op = vas_<service>, one per completion with the real quantity,
+    # 6.2 #11). Relabel (vas_relabel) stays on LABEL, now through the WMS action map (ops_ingest.WMS_ACTION_CODES).
+    {"code": "VAS_KITTING",    "name": "组套",     "name_de": "Kitting",          "category": "other",   "unit": "套"},
+    {"code": "VAS_DEKITTING",  "name": "拆套",     "name_de": "De-Kitting",       "category": "other",   "unit": "套"},
+    {"code": "VAS_PHOTO",      "name": "拍照（增值）", "name_de": "Fotoservice",  "category": "other",   "unit": "件"},
+    {"code": "VAS_INSPECTION", "name": "质检（增值）", "name_de": "Qualitätsprüfung", "category": "other", "unit": "件"},
+    {"code": "VAS_REPACK",     "name": "重新包装", "name_de": "Umverpackung",     "category": "packing", "unit": "件"},
+    # ── Returns / after-sales repair (docs/逆向处理与售后维修专项方案.md 4.0 / 4.1 / 8.2 H3). One code = fee code = HR
+    # operation code = WorkPackageRate.operation_code. Prices 0 (finance fills them per work package); standard_uph from the
+    # default standard minutes (cost model, C3); safety steps (REP_SAFETY, BATT) carry no efficiency target (方案 5.5:
+    # safety tests are never paced). Matched by the WMS action map (ret_* events), exact code or exact name; no keywords —
+    # except RELABEL's 'relabel' / 'umetikett', so a relabel text no longer lands on LABEL through 'label'. Names differ
+    # from the existing ones (换标 → LABEL, 重新包装 → VAS_REPACK keep matching as before). Repair depth: module swap
+    # only (R05a test / triage, no component-level repair, no R05b fault diagnosis).
+    # Per-customer variants are NOT seeded: REP_TEST_<品类> (test tier per product category, e.g. REP_TEST_PHONE) and
+    # REP_FLAT_<类别> (flat repair price per repair class, e.g. REP_FLAT_SCREEN) are added by HR in 作业记录 › 作业类型 with
+    # that exact code when a customer contract has such tiers, then priced on the work package.
+    {"code": "RET_RECEIPT",   "name": "退货收货登记（按包裹）", "name_de": "Retoureneingang (Erfassung je Paket)", "category": "returns", "unit": "单", "standard_uph": 40},
+    {"code": "RET_UNKNOWN",   "name": "无主件处理",       "name_de": "Klärung unbekannter Retouren",  "category": "returns", "unit": "件", "standard_uph": 10},
+    {"code": "RET_INSPECT",   "name": "退货初检",         "name_de": "Retouren-Erstprüfung",          "category": "returns", "unit": "件", "standard_uph": 20},
+    {"code": "RET_GRADE",     "name": "退货分级",         "name_de": "Retouren-Klassifizierung (Grading)", "category": "returns", "unit": "件", "standard_uph": 30},
+    {"code": "RET_PHOTO",     "name": "退货标准照片组",   "name_de": "Retouren-Fotoset",              "category": "returns", "unit": "件", "standard_uph": 40},
+    {"code": "RET_VIDEO",     "name": "开箱视频",         "name_de": "Auspackvideo",                  "category": "returns", "unit": "件", "standard_uph": 20},
+    {"code": "REP_TEST",      "name": "功能测试 / 分流（R05a）", "name_de": "Funktionstest / Triage (R05a)", "category": "other", "unit": "件", "standard_uph": 5},
+    {"code": "REP_DIAG",      "name": "诊断费（R05a 范围）", "name_de": "Diagnosepauschale (Umfang R05a)", "category": "other", "unit": "件", "standard_uph": 3},
+    {"code": "REP_LABOR",     "name": "维修工时（换模块，15 分钟计）", "name_de": "Reparaturzeit Modultausch (15-Minuten-Takt)", "category": "other", "unit": "小时"},
+    {"code": "REP_PARTS",     "name": "备件（采购价加成）", "name_de": "Ersatzteile (Einkaufspreis + Handling)", "category": "other", "unit": "件"},
+    {"code": "REP_SAFETY",    "name": "维修后电气安全测试（VDE 0701）", "name_de": "Sicherheitsprüfung nach Reparatur (VDE 0701)", "category": "other", "unit": "件"},
+    {"code": "DATA_WIPE",     "name": "数据擦除 + 证书",  "name_de": "Datenlöschung mit Zertifikat",  "category": "other", "unit": "件", "standard_uph": 10},
+    {"code": "MEDIA_DESTROY", "name": "存储介质物理销毁", "name_de": "Physische Datenträgervernichtung", "category": "other", "unit": "件", "standard_uph": 20},
+    {"code": "RELABEL",       "name": "退货换标",         "name_de": "Umetikettierung (Retoure)",     "category": "labeling", "unit": "件", "standard_uph": 120,
+     "keywords": "relabel,umetikett"},
+    {"code": "REPACK",        "name": "退货重新包装",     "name_de": "Neuverpackung (Retoure)",       "category": "packing", "unit": "件", "standard_uph": 20},
+    {"code": "CLEAN",         "name": "清洁 / 外观翻新",  "name_de": "Reinigung / optische Aufbereitung", "category": "returns", "unit": "件", "standard_uph": 10},
+    {"code": "RTV",           "name": "退回供应商处理",   "name_de": "Rücksendung an Lieferanten (RTV)", "category": "returns", "unit": "单", "standard_uph": 7.5},
+    {"code": "LIQ_PREP",      "name": "清货批次准备",     "name_de": "Vorbereitung Restpostenverkauf", "category": "returns", "unit": "托", "standard_uph": 3},
+    {"code": "DESTROY",       "name": "销毁处理（经审批）", "name_de": "Vernichtung (freigegeben)",   "category": "returns", "unit": "件", "standard_uph": 30},
+    {"code": "BATT",          "name": "锂电池隔离 / 危险品包装", "name_de": "Lithiumbatterie: Quarantäne / Gefahrgutverpackung", "category": "returns", "unit": "件"},
+    {"code": "STORE_RET",     "name": "退货区存储（托·天）", "name_de": "Retourenlagerung (Palette × Tag)", "category": "returns", "unit": "托"},
 ]
+
+
+def seed_operation_types(db: Session) -> int:
+    """Create the default operation types (incl. the WMS codes) once, by code; an existing row — HR's edits of rates,
+    names, keywords — is never overwritten. Returns how many were added.
+
+    The ids of the rows it inserts for the returns codes are kept in system setting RETURNS_SEED_KEY (JSON list): only
+    those rows are new to customer files (ops_ingest.Matcher); a type HR had created with such a code before is not.
+    A database the returns seed ran on before that record existed gets it derived once (derive_returns_seed_ids). Ids
+    whose row is gone are dropped. Concurrent startups: the first one holds the record, the other one skips."""
+    from sqlalchemy.exc import IntegrityError
+    from backend.services.ops_ingest import RETURNS_CODES, RETURNS_SEED_KEY, derive_returns_seed_ids
+
+    marker = db.scalar(select(SystemSetting).where(SystemSetting.key == RETURNS_SEED_KEY).with_for_update())
+    first = marker is None
+    if first:
+        try:
+            with db.begin_nested():
+                marker = SystemSetting(key=RETURNS_SEED_KEY, value="[]", updated_by="系统")
+                db.add(marker)
+                db.flush()
+        except IntegrityError:
+            return 0   # another process is seeding right now
+    try:
+        seeded = {int(i) for i in json.loads(marker.value or "[]")}
+    except (TypeError, ValueError):
+        seeded, first = set(), True
+    inserted = []
+    for t in OPERATION_TYPES:
+        if db.scalar(select(OperationType).where(OperationType.code == t["code"])) is None:
+            row = OperationType(**t)
+            db.add(row)
+            inserted.append(row)
+    db.flush()
+    seeded |= {row.id for row in inserted if row.code in RETURNS_CODES}
+    if first:   # after this run's rows: they are part of the creation times the seed date is read from
+        seeded |= derive_returns_seed_ids(db, OPERATION_TYPES)
+    if seeded:
+        seeded = set(db.scalars(select(OperationType.id).where(OperationType.id.in_(seeded),
+                                                               OperationType.code.in_(RETURNS_CODES))).all())
+    value = json.dumps(sorted(seeded))
+    if marker.value != value:
+        marker.value = value
+        marker.updated_by = "系统"
+    db.flush()
+    return len(inserted)
 
 
 def run_seed(db: Session) -> None:
@@ -479,9 +585,17 @@ def run_seed(db: Session) -> None:
         _create_employee_account(db, emp)
 
     # ── Operation types ─────────────────────────────────────────────────────
-    for t in OPERATION_TYPES:
-        if db.scalar(select(OperationType).where(OperationType.code == t["code"])) is None:
-            db.add(OperationType(**t))
+    seed_operation_types(db)
+
+    # ── Starter skill catalogue (only while the catalogue is still empty; HR edits are never overwritten) ──
+    from backend.models.qualification import Skill
+    from backend.services.qualification import seed_catalogue
+    if db.scalar(select(Skill.id).limit(1)) is None:
+        seed_catalogue(db, "系统")
+    from backend.seed.reverse_sops import seed_reverse_sop_templates
+    seed_reverse_sop_templates(db)   # 逆向处理 SOP 模板（R01–R14 + 锂电池）：只建一次、不发布，质量负责人审核后发布
+    from backend.services.qualification import seed_default_requirements
+    seed_default_requirements(db, "系统")   # 分级 / 功能测试 / 锂电池的默认技能要求：每个代码只建一次，HR 改了删了都不再补
 
     # ── HR defaults (create once; HR-owned edits are never overwritten) ──
     for grade in POSITION_GRADE_SEED:
@@ -493,11 +607,12 @@ def run_seed(db: Session) -> None:
             MinimumWageRule.scope == rule["scope"],
             MinimumWageRule.effective_from == rule["effective_from"],
         )) is None:
+            own = ("source_url", "verified_on", "notes")   # a seed row may bring its own (the AÜG floor rows do)
             db.add(MinimumWageRule(
-                **rule,
-                source_url=official_minimum_wage_url,
-                verified_on=date(2026, 10, 21),
-                notes="一般法定最低工资。AÜG / 行业 Tarif 等更高规则须按实际适用范围另行登记。",
+                **{k: v for k, v in rule.items() if k not in own},
+                source_url=rule.get("source_url", official_minimum_wage_url),
+                verified_on=rule.get("verified_on", date(2026, 10, 21)),
+                notes=rule.get("notes", "一般法定最低工资。AÜG / 行业 Tarif 等更高规则须按实际适用范围另行登记。"),
                 created_by="system",
             ))
 
@@ -568,6 +683,15 @@ def seed_qa_activity(db: Session) -> None:
             db.add(customer)
             db.flush()
         customers[name] = customer
+
+    # 0.9 甲方 ∩ 仓库: qa_client is TEST Amazon DE's account. Unbound it would see nothing at the shared sites QA2 / QA3
+    # (only QA1, where Amazon is the single customer). Added once; a binding an admin changed later is kept.
+    from backend.models.domain import ClientAccountCustomer
+    qa_client = db.scalar(select(User).where(User.username == "qa_client", User.role == "client"))
+    if qa_client is not None and db.scalar(select(ClientAccountCustomer.id).where(
+            ClientAccountCustomer.user_id == qa_client.id).limit(1)) is None:
+        db.add(ClientAccountCustomer(user_id=qa_client.id, customer_id=customers["TEST Amazon DE"].id))
+        db.flush()
 
     def add_op(ref, employee, operation, quantity, hours, workday, source, reference, warehouse_code, client):
         row = db.scalar(select(OperationLog).where(

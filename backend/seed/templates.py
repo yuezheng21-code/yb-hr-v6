@@ -581,3 +581,101 @@ Alle übrigen Bestimmungen des Arbeitsvertrages bleiben unverändert. Diese Mitt
 """ + _SIGN,
     },
 ]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 学徒（Berufsausbildung，BBiG）：培训合同 Muster。优先用 IHK 的合同表格；系统检查见 services/ausbildung.py。
+# ─────────────────────────────────────────────────────────────────────────────
+TEMPLATES += [
+    {
+        "code": "AV_AUSBILDUNG",
+        "name": "Berufsausbildungsvertrag – Muster（双元制培训合同 · 优先用 IHK 表格）",
+        "category": "contract",
+        "language": "de",
+        "description": "学徒培训合同（Berufsausbildungsvertrag，§§ 10–26 BBiG）的德语 Muster。⚠ 正式签约请优先用当地 IHK 的合同表格"
+                       "（Vertragsformular der zuständigen IHK，或 IHK 网上登记生成的合同）——IHK 登记（§ 36 BBiG）按它的格式审核；"
+                       "这份只用来提前准备内容和内部存档。占位符：培训职业、培训月数、每个培训年的月津贴（不能低于入学年份的法定最低标准，"
+                       "§ 17 Abs. 2 BBiG，且每年上涨）、职业学校天数、试用期（1–4 个月，§ 20 BBiG）、带教人（要有 AEVO 资格）。"
+                       "在「人事档案 › 签订合同」选合同类型「培训合同 Ausbildung」保存后，这些值会自动带进来。"
+                       "未成年人要由父母（法定代理人）一起签字，并且入职前要有体检证明（§ 32 JArbSchG）。"
+                       "合同里写明学徒不作为派遣员工出借（需 IHK / 律师确认）。" + LEGAL_NOTE,
+        "body": """# Berufsausbildungsvertrag (Muster)
+
+**Hinweis:** Vorrangig ist das Vertragsformular der zuständigen IHK ({{ihk|Zuständige IHK, z. B. IHK zu Dortmund}}) zu verwenden; es enthält alle Angaben für die Eintragung in das Verzeichnis der Berufsausbildungsverhältnisse (§§ 34–36 BBiG). Dieses Muster dient nur der Vorbereitung und ersetzt keine Rechtsberatung.
+
+Zwischen dem/der Ausbildenden **{{company.name}}**, {{company.address}}, vertreten durch {{company.representative}}
+
+und dem/der Auszubildenden **{{employee.name}}**, geboren am {{employee.birth_date}}, wohnhaft in {{employee.address}},
+gesetzlich vertreten durch {{gesetzlicher_vertreter|Gesetzliche Vertreter bei Minderjährigen: Name, Anschrift (optional)}}
+
+wird nach Maßgabe des Berufsbildungsgesetzes (BBiG) und der Ausbildungsordnung folgender Vertrag zur Ausbildung im Ausbildungsberuf **{{beruf|Ausbildungsberuf, z. B. Fachlagerist/in}}** geschlossen:
+
+## § 1 Ausbildungszeit und Probezeit
+(1) Die Ausbildungszeit beträgt nach der Ausbildungsordnung {{dauer_monate|Ausbildungsdauer in Monaten}} Monate. Das Berufsausbildungsverhältnis beginnt am {{contract.start_date}} und endet am {{contract.end_date}}.
+(2) Besteht der/die Auszubildende vor Ablauf der Ausbildungszeit die Abschlussprüfung, endet das Berufsausbildungsverhältnis mit der Bekanntgabe des Ergebnisses durch den Prüfungsausschuss. Besteht er/sie die Abschlussprüfung nicht, verlängert sich das Berufsausbildungsverhältnis auf sein/ihr Verlangen bis zur nächstmöglichen Wiederholungsprüfung, höchstens um ein Jahr (§ 21 BBiG).
+(3) Die Probezeit beträgt {{probezeit|Probezeit in Monaten (1 bis 4)}} Monate (§ 20 BBiG). Wird die Ausbildung während der Probezeit um mehr als ein Drittel dieser Zeit unterbrochen, verlängert sich die Probezeit um den Zeitraum der Unterbrechung.
+
+## § 2 Ausbildungsstätte und Ausbildungsplan
+(1) Die Ausbildung findet in {{ausbildungsstaette|Ausbildungsstätte (Betrieb, Anschrift)}} statt.
+(2) Ausbildungsmaßnahmen außerhalb der Ausbildungsstätte (z. B. Abschnitte in einem Partnerbetrieb im Rahmen einer Verbundausbildung): {{massnahmen_extern|Maßnahmen außerhalb der Ausbildungsstätte (optional)}}
+(3) Die Ausbildung erfolgt nach der Ausbildungsordnung und dem als Anlage beigefügten betrieblichen Ausbildungsplan (sachliche und zeitliche Gliederung). Ausbilder/in ist {{ausbilder|Name des Ausbilders / der Ausbilderin (mit AEVO)}}.
+(4) Der/Die Auszubildende wird nicht als Leiharbeitnehmer/in an Dritte überlassen; ihm/ihr werden nur Aufgaben übertragen, die dem Ausbildungszweck dienen (§ 14 Abs. 3 BBiG).
+
+## § 3 Pflichten des/der Ausbildenden
+Der/Die Ausbildende verpflichtet sich insbesondere (§§ 14, 15 BBiG),
+1. dafür zu sorgen, dass dem/der Auszubildenden die berufliche Handlungsfähigkeit vermittelt wird, die zum Erreichen des Ausbildungsziels erforderlich ist, und die Ausbildung planmäßig, zeitlich und sachlich gegliedert durchzuführen;
+2. selbst auszubilden oder eine/n persönlich und fachlich geeignete/n Ausbilder/in ausdrücklich damit zu beauftragen;
+3. Ausbildungsmittel, insbesondere Werkzeuge, Werkstoffe und Fachliteratur, die zur Berufsausbildung und zum Ablegen der Prüfungen erforderlich sind, kostenlos zur Verfügung zu stellen;
+4. den/die Auszubildende/n zum Besuch der Berufsschule anzuhalten und dafür sowie für Prüfungen und Ausbildungsmaßnahmen außerhalb der Ausbildungsstätte freizustellen;
+5. den/die Auszubildende/n zum Führen des Ausbildungsnachweises anzuhalten, ihm/ihr dafür Zeit während der Ausbildungszeit zu geben und den Ausbildungsnachweis regelmäßig durchzusehen;
+6. den Vertrag unverzüglich nach Abschluss bei der zuständigen Stelle zur Eintragung anzumelden (§ 36 BBiG) und den/die Auszubildende/n rechtzeitig zu den Prüfungen anzumelden;
+7. sich bei Minderjährigen die Bescheinigungen über die ärztlichen Untersuchungen nach §§ 32, 33 JArbSchG vorlegen zu lassen.
+
+## § 4 Pflichten des/der Auszubildenden
+Der/Die Auszubildende hat sich zu bemühen, die berufliche Handlungsfähigkeit zu erwerben, die zum Erreichen des Ausbildungsziels erforderlich ist (§ 13 BBiG). Er/Sie verpflichtet sich insbesondere, die übertragenen Aufgaben sorgfältig auszuführen, am Berufsschulunterricht, an Prüfungen und an Ausbildungsmaßnahmen teilzunehmen, den Weisungen der Ausbildenden und Ausbilder/innen zu folgen, die Betriebsordnung zu beachten, Werkzeuge und Einrichtungen pfleglich zu behandeln, über Betriebs- und Geschäftsgeheimnisse Stillschweigen zu wahren und den Ausbildungsnachweis zu führen. Eine Verhinderung (z. B. Krankheit) ist unverzüglich mitzuteilen; ab dem vierten Kalendertag ist eine ärztliche Feststellung vorzulegen bzw. die elektronische AU abrufbar zu machen.
+
+## § 5 Ausbildungszeit und Berufsschule
+(1) Die regelmäßige wöchentliche Ausbildungszeit beträgt {{contract.weekly_hours}} Stunden, die regelmäßige tägliche Ausbildungszeit {{taegliche_zeit|Regelmäßige tägliche Ausbildungszeit in Stunden}} Stunden. Für Jugendliche gelten die Grenzen des Jugendarbeitsschutzgesetzes (insbesondere höchstens 8 Stunden täglich und 40 Stunden wöchentlich, Fünf-Tage-Woche, grundsätzlich keine Nachtarbeit, keine Akkordarbeit).
+(2) Der Berufsschulunterricht findet in der Regel an {{berufsschultage|Berufsschultage pro Woche}} Tag(en) pro Woche statt ({{berufsschule|Berufsschule (optional)}}). Berufsschulzeiten werden nach § 15 Abs. 2 BBiG auf die Ausbildungszeit angerechnet; ein Berufsschultag mit mehr als fünf Unterrichtsstunden von mindestens je 45 Minuten wird einmal in der Woche mit der durchschnittlichen täglichen Ausbildungszeit angerechnet.
+(3) Eine über die regelmäßige Ausbildungszeit hinausgehende Beschäftigung wird besonders vergütet oder durch entsprechende Freizeit ausgeglichen (§ 17 Abs. 7 BBiG).
+
+## § 6 Vergütung
+(1) Der/Die Auszubildende erhält eine monatliche Ausbildungsvergütung (brutto):
+1. Ausbildungsjahr: {{verguetung_1|Vergütung 1. Ausbildungsjahr (z. B. 724,00 EUR)}}
+2. Ausbildungsjahr: {{verguetung_2|Vergütung 2. Ausbildungsjahr}}
+3. Ausbildungsjahr: {{verguetung_3|Vergütung 3. Ausbildungsjahr oder „entfällt“}}
+4. Ausbildungsjahr: {{verguetung_4|Vergütung 4. Ausbildungsjahr oder „entfällt“}}
+(2) Die Vergütung ist angemessen (§ 17 Abs. 1 und 4 BBiG), liegt nicht unter der Mindestvergütung nach § 17 Abs. 2 BBiG für das Jahr des Ausbildungsbeginns und steigt mit fortschreitender Berufsausbildung mindestens jährlich an.
+(3) Die Vergütung für den laufenden Kalendermonat wird spätestens am letzten Arbeitstag des Monats auf ein vom/von der Auszubildenden benanntes Konto gezahlt (§ 18 Abs. 2 BBiG). Sie wird fortgezahlt für die Zeit der Freistellung (Berufsschule, Prüfungen, Maßnahmen außerhalb der Ausbildungsstätte), bei unverschuldeter Krankheit bis zur Dauer von sechs Wochen sowie in den übrigen Fällen des § 19 BBiG.
+(4) Das Mindestlohngesetz findet auf das Berufsausbildungsverhältnis keine Anwendung (§ 22 Abs. 3 MiLoG).
+
+## § 7 Urlaub
+Der/Die Auszubildende erhält Urlaub nach dem Jugendarbeitsschutzgesetz bzw. dem Bundesurlaubsgesetz, mindestens {{contract.vacation_days}} Arbeitstage pro Kalenderjahr. Der Urlaub soll in der Zeit der Berufsschulferien erteilt und genommen werden.
+
+## § 8 Kündigung
+(1) Während der Probezeit kann das Berufsausbildungsverhältnis von beiden Seiten jederzeit ohne Einhalten einer Kündigungsfrist gekündigt werden.
+(2) Nach der Probezeit kann es nur gekündigt werden a) aus einem wichtigen Grund ohne Einhalten einer Kündigungsfrist, b) von dem/der Auszubildenden mit einer Frist von vier Wochen, wenn er/sie die Berufsausbildung aufgeben oder sich für eine andere Berufstätigkeit ausbilden lassen will (§ 22 Abs. 2 BBiG).
+(3) Die Kündigung muss schriftlich und nach der Probezeit unter Angabe der Kündigungsgründe erfolgen (§ 22 Abs. 3 BBiG). Eine Kündigung aus wichtigem Grund ist unwirksam, wenn die zugrunde liegenden Tatsachen dem/der Kündigungsberechtigten länger als zwei Wochen bekannt sind (§ 22 Abs. 4 BBiG).
+(4) Vor Anrufung des Arbeitsgerichts ist der Schlichtungsausschuss der zuständigen Stelle anzurufen, soweit ein solcher besteht (§ 111 Abs. 2 ArbGG).
+
+## § 9 Zeugnis und Weiterbeschäftigung
+(1) Bei Beendigung des Berufsausbildungsverhältnisses erhält der/die Auszubildende ein schriftliches Zeugnis (§ 16 BBiG).
+(2) Wird der/die Auszubildende im Anschluss an das Berufsausbildungsverhältnis beschäftigt, ohne dass hierüber ausdrücklich etwas vereinbart worden ist, gilt ein Arbeitsverhältnis auf unbestimmte Zeit als begründet (§ 24 BBiG). Vereinbarungen über eine Weiterbeschäftigung können erst in den letzten sechs Monaten des Berufsausbildungsverhältnisses getroffen werden (§ 12 Abs. 1 BBiG).
+
+## § 10 Sonstige Vereinbarungen
+(1) Nichtig sind Vereinbarungen über Vertragsstrafen, über eine Entschädigung für die Berufsausbildung sowie über den Ausschluss oder die Beschränkung von Schadensersatzansprüchen (§ 12 BBiG).
+(2) Auf das Berufsausbildungsverhältnis anzuwendende Tarifverträge, Betriebs- oder Dienstvereinbarungen: {{tarif_hinweis|Hinweis auf Tarifverträge / Betriebsvereinbarungen, z. B. „keine“}}
+(3) Der Ausbildungsnachweis wird {{nachweis_form|Form des Ausbildungsnachweises: schriftlich oder elektronisch}} geführt.
+(4) {{besondere_vereinbarungen|Besondere Vereinbarungen (optional)}}
+
+Anlage: Betrieblicher Ausbildungsplan (sachliche und zeitliche Gliederung)
+
+{{company.address}}, den {{today}}
+
+______________________________          ______________________________
+Ausbildende/r                                       Auszubildende/r ({{employee.name}})
+
+______________________________
+Gesetzliche/r Vertreter/in (bei Minderjährigen beide Elternteile, soweit gemeinsam sorgeberechtigt)
+""",
+    },
+]

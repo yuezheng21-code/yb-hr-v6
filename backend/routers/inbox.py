@@ -82,7 +82,7 @@ def _flows_mine(db: Session, user: User) -> dict:
         if r.due_date:
             bits.append(("已过期限 " if overdue else "期限 ") + r.due_date.isoformat())
         items.append(_item(r.id, "flow", f"{F.FLOW_TYPES.get(r.request_type, r.request_type)}：{r.title}", " · ".join(bits),
-                           "/admin-flows", r.updated_at, "bad" if overdue or r.priority in ("high", "urgent") else "warn"))
+                           f"/admin-flows?open={r.id}", r.updated_at, "bad" if overdue or r.priority in ("high", "urgent") else "warn"))
     return _group("flows_mine", "流转待我处理", "/admin-flows", items,
                   "到「部门流转 / 行政协调」打开这一条，看完说明后点「处理」：通过 / 退回 / 驳回，或指定下一步处理人。")
 
@@ -97,7 +97,7 @@ def _flows_requested(db: Session, user: User) -> dict:
     ).order_by(AdminWorkflowRequest.updated_at.desc()).limit(300)
     items = [_item(r.id, "flow", f"{'已退回' if r.status == 'returned' else '已驳回'}：{r.title}",
                    f"{r.request_no} · {F.FLOW_TYPES.get(r.request_type, r.request_type)} · 看流转记录里的说明",
-                   "/admin-flows", r.updated_at, "warn") for r in db.scalars(stmt).all()]
+                   f"/admin-flows?open={r.id}", r.updated_at, "warn") for r in db.scalars(stmt).all()]
     return _group("flows_requested", "我发起的流转被退回 / 驳回", "/admin-flows", items,
                   "到「部门流转 / 行政协调」打开，读流转记录里对方写的原因；补齐后重新发起。")
 
@@ -180,9 +180,32 @@ def _compliance(db: Session, user: User) -> dict:
         when = f"已逾期 {-left} 天" if left < 0 else ("今天到期" if left == 0 else f"{left} 天后到期")
         items.append(_item(o.id, "compliance", o.title,
                            f"{when} · {o.next_due.isoformat()} · 负责 {CH.DEPTS.get(o.owner_dept, o.owner_dept)} · {CH.FREQUENCIES.get(o.frequency, o.frequency)}",
-                           "/compliance-hub", o.next_due, "bad" if left < 0 else "warn"))
+                           f"/compliance-hub?open={o.id}", o.next_due, "bad" if left < 0 else "warn"))
     return _group("compliance", "合规必须项到期", "/compliance-hub", items,
                   "到「外部顾问与合规 › 必须项」找到这一条：做完点「完成」并上传凭证；不会做点「向行政提问」。")
+
+
+# ── 资产到期 ────────────────────────────────────────────────────────────────
+def _assets(db: Session, user: User) -> dict:
+    """Company assets (vehicles: TÜV / HU, insurance; fuel cards, contracts …) whose 下次续约 / 检查 date is overdue or
+    within 30 days. Only 行政 keeps the asset register (admin_flows: assets are admin-only), so only admin sees this."""
+    from backend.models.admin_workspace import AdminManagedAsset
+    labels = {"vehicle": "车辆", "fuel_card": "油卡", "internet": "网络", "mobile": "手机 / 通讯", "office": "办公物料",
+              "equipment": "设备", "insurance": "保险", "other": "资产"}
+    today = business_date()
+    stmt = select(AdminManagedAsset).where(
+        AdminManagedAsset.status != "ended", AdminManagedAsset.next_action_date.is_not(None),
+        AdminManagedAsset.next_action_date <= today + timedelta(days=COMPLIANCE_DUE_DAYS),
+    ).order_by(AdminManagedAsset.next_action_date.asc(), AdminManagedAsset.id.asc()).limit(300)
+    items = []
+    for a in db.scalars(stmt).all():
+        left = (a.next_action_date - today).days
+        when = f"已逾期 {-left} 天" if left < 0 else ("今天到期" if left == 0 else f"{left} 天后到期")
+        bits = [when, a.next_action_date.isoformat(), a.asset_code, f"保管 {a.assigned_to}" if a.assigned_to else None]
+        items.append(_item(a.id, "asset", f"{labels.get(a.asset_type, '资产')}：{a.name}", " · ".join(b for b in bits if b),
+                           "/admin-flows?tab=assets", a.next_action_date, "bad" if left < 0 else "warn"))
+    return _group("assets", "资产到期（车辆 TÜV / 保险 / 合同）", "/admin-flows?tab=assets", items,
+                  "到「部门流转 / 行政协调 › 车辆 / 油卡 / 网络」点这项资产：办完（TÜV、保险续保、合同续约）后把「下次续约 / 检查」改成下一次的日期并保存。")
 
 
 # ── 邮件 / 信函 ─────────────────────────────────────────────────────────────
@@ -195,7 +218,7 @@ def _mail(db: Session, user: User) -> dict:
         ids = [a.id for a in ML._visible_accounts(db, user)]
         stmt = stmt.where((OutboundMail.sent_by == user.username) | OutboundMail.account_id.in_(ids or [-1]))
     items = [_item(m.id, "mail", f"邮件发送失败：{m.subject}", f"{m.to} · {(m.error or '')[:80]} · 修好邮箱后重新发",
-                   "/mail?tab=outbox", m.created_at, "bad")
+                   f"/mail?tab=outbox&open={m.id}", m.created_at, "bad")
              for m in db.scalars(stmt.order_by(OutboundMail.created_at.desc()).limit(300)).all()]
     cutoff = now - timedelta(days=LETTER_STALE_DAYS)
     stmt = select(PostalLetter).where(
@@ -206,7 +229,7 @@ def _mail(db: Session, user: User) -> dict:
         since = l.sent_at or l.created_at
         items.append(_item(l.id, "letter", f"信函还没有送达记录：{l.subject}",
                            f"{l.letter_no} · {l.recipient_name} · {LETTER_STATUSES.get(l.status, l.status)} {(now - since).days} 天 · 查单号，登记送达并上传回执",
-                           "/mail?tab=letters", since, "warn"))
+                           f"/mail?tab=letters&open={l.id}", since, "warn"))
     return _group("mail", "邮件发送失败 / 信函未送达", "/mail?tab=outbox", items,
                   "到「邮件与信函」：「已发送」里失败的重发（先让管理员在「邮箱账号」点测试连接）；「信函 / 挂号信」里登记送达状态和回执。")
 
@@ -231,6 +254,8 @@ def _groups(db: Session, user: User) -> list[dict]:
         out.append(_issues(db, user))
     if user.role in C.READ:
         out.append(_compliance(db, user))
+    if user.role == "admin":
+        out.append(_assets(db, user))
     if user.role in ML.SEND_ROLES:
         out.append(_mail(db, user))
     if user.role != "client":

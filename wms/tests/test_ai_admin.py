@@ -39,6 +39,9 @@ def _clear_rows() -> None:
 
 
 def setup_module():
+    # this module tests the deployment default (one-warehouse behaviour): other modules share the database, so name this
+    # warehouse as the default's owner; per-warehouse isolation is tested in test_platform.py
+    os.environ["WMS_AI_DEFAULT_TENANT"] = SLUG
     main.Base.metadata.create_all(main.engine)
     with main.SessionLocal() as db:
         if not db.scalar(select(main.Tenant).where(main.Tenant.slug == SLUG)):
@@ -57,6 +60,8 @@ def setup_module():
 
 def teardown_module():
     _clear_rows()   # the other test modules share this database and expect environment-only behaviour
+    os.environ.pop("WMS_AI_DEFAULT_TENANT", None)
+    R.invalidate()
 
 
 def _row(provider: str):

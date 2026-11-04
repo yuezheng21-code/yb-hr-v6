@@ -156,6 +156,10 @@ class AdvanceInvoiceTests(DbCase):
                          period_from=date(2026, 10, 1), period_to=date(2026, 10, 31), status="draft", vat_rate=0.19)
         self.db.add(second)
         self.db.flush()
+        # a draft that holds the deduction does not use the advance up (r7c) — the first one issued deducts it
+        self.assertEqual([l["advance_invoice_id"] for l in finance._apply_advance_deductions(self.db, second, [])], [adv.id])
+        final.status, final.invoice_no, final.issue_date = "issued", "RE-2", date(2026, 10, 31)
+        self.db.flush()
         self.assertEqual(finance._apply_advance_deductions(self.db, second, []), [])
 
 

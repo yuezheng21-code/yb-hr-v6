@@ -1,7 +1,7 @@
 import asyncio
 import json
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 from fastapi import HTTPException
@@ -22,7 +22,7 @@ from backend.routers.personnel import (
     _request_approval,
     decide_approval,
 )
-from backend.services.access import require_approval_permission, scoped_employees
+from backend.services.access import business_date, require_approval_permission, scoped_employees
 from backend.services.performance import compute_performance
 
 
@@ -199,11 +199,15 @@ class PersonnelSecurityTests(unittest.TestCase):
         )
         self.db.add(contract)
         requester = account("requester", ["personnel.request"])
+        # 实施总计划 0.5 (K4): the last day itself is still a working day — only a last day already over ends the
+        # employment at approval (before, a last day of today ended it at once and the shift of that day lost its
+        # clock-out). So the immediate case is a last day of yesterday; test_termination_on_the_last_day_waits covers today.
+        last_day = business_date() - timedelta(days=1)
         approval = _request_approval(
             self.db,
             self.own,
             "termination",
-            {"last_day": date.today().isoformat(), "termination_type": "ordentlich", "deactivate_login": True},
+            {"last_day": last_day.isoformat(), "termination_type": "ordentlich", "deactivate_login": True},
             requester,
         )
         self.db.commit()
@@ -223,9 +227,33 @@ class PersonnelSecurityTests(unittest.TestCase):
         self.db.refresh(worker)
 
         self.assertEqual(self.own.status, "inactive")
-        self.assertEqual(self.own.leave_date, date.today())
+        self.assertEqual(self.own.leave_date, last_day)
         self.assertEqual(contract.status, "ended")
         self.assertFalse(worker.is_active)
+
+    def test_termination_on_the_last_day_waits(self):
+        """0.5: approved with the last day = today → still employed, contract and login running; the hourly job ends
+        it after 00:00."""
+        worker = User(username="worker2", password_hash="x", display_name="Worker", role="worker", is_active=True)
+        self.db.add(worker)
+        self.db.flush()
+        self.own.user_id = worker.id
+        contract = EmployeeContract(employee_id=self.own.id, contract_no="AV-2", contract_type="unbefristet",
+                                    start_date=date(2026, 1, 1), hourly_rate=14, status="active")
+        self.db.add(contract)
+        approval = _request_approval(self.db, self.own, "termination",
+                                     {"last_day": business_date().isoformat(), "termination_type": "ordentlich",
+                                      "deactivate_login": True}, account("requester", ["personnel.request"]))
+        self.db.commit()
+        decide_approval(approval.id, ApprovalDecisionIn(status="approved", note="ok"),
+                        account("approver", ["personnel.approve.termination"]), self.db)
+        self.db.refresh(self.own)
+        self.db.refresh(contract)
+        self.db.refresh(worker)
+        self.assertEqual(self.own.status, "active")
+        self.assertEqual(self.own.leave_date, business_date())
+        self.assertEqual((contract.status, contract.end_date), ("active", business_date()))
+        self.assertTrue(worker.is_active)
 
 
 if __name__ == "__main__":

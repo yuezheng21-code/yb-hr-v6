@@ -195,6 +195,18 @@ def history(db: Session, record_type: str, record_id: int) -> list[dict]:
              "entry_hash": r.entry_hash} for r in rows]
 
 
+def _differs(journaled: dict, live: dict) -> bool:
+    """Does the live record differ from its last journal snapshot? A column the model gained after that entry (e.g.
+    clock_events.unassigned_site, 实施总计划 0.6) is absent from the old snapshot: its neutral value (NULL / false) on the
+    live row is the migration's back-fill, not an edit. Any other value, or any other difference, still counts."""
+    for key in set(journaled) | set(live):
+        if key not in journaled and live.get(key) in (None, False):
+            continue
+        if journaled.get(key) != live.get(key) or (key in journaled) != (key in live):
+            return True
+    return False
+
+
 def verify_chain(db: Session, max_issues: int = 50) -> dict:
     """Recompute the whole chain and compare every live record with its last journal snapshot."""
     from backend.models.time_audit import TimeRecordAudit
@@ -223,7 +235,7 @@ def verify_chain(db: Session, max_issues: int = 50) -> dict:
             last = latest.get((record_type, obj.id))
             if last is None:
                 untracked += 1
-            elif last[0] == "delete" or json.loads(last[1]) != json.loads(_canonical(snapshot(obj))):
+            elif last[0] == "delete" or _differs(json.loads(last[1]), json.loads(_canonical(snapshot(obj)))):
                 if len(issues) < max_issues:
                     issues.append({"record_type": record_type, "record_id": obj.id, "problem": "record_differs",
                                    "detail": "当前数据与最后一次留痕不一致（绕过系统直接改库）"})

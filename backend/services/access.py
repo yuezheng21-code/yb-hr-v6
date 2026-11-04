@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import aliased
 
 from backend.models.employee import Employee
 from backend.models.warehouse import Warehouse
@@ -246,8 +247,19 @@ def warehouse_scope_query(user):
     region_codes = select(StaffScopeAssignment.region_code).where(
         *scope_filters, StaffScopeAssignment.scope_type == "region"
     )
+    # a plain customer appointment: every warehouse linked to that customer
     customer_ids = select(StaffScopeAssignment.customer_id).where(
-        *scope_filters, StaffScopeAssignment.scope_type == "customer"
+        *scope_filters, StaffScopeAssignment.scope_type == "customer", StaffScopeAssignment.region_code.is_(None)
+    )
+    # 甲方 ∩ 片区: a customer appointment with region_code covers that customer's linked warehouses in that zone only —
+    # matched per appointment (Amazon ∩ 鲁尔东 and TEMU ∩ 南部 never give Amazon's 南部 sites)
+    zoned_site = aliased(Warehouse)
+    customer_region_codes = (
+        select(CustomerWarehouseLink.warehouse_code)
+        .join(StaffScopeAssignment, StaffScopeAssignment.customer_id == CustomerWarehouseLink.customer_id)
+        .join(zoned_site, zoned_site.code == CustomerWarehouseLink.warehouse_code)
+        .where(*scope_filters, StaffScopeAssignment.scope_type == "customer",
+               StaffScopeAssignment.region_code.is_not(None), zoned_site.zone == StaffScopeAssignment.region_code)
     )
     direct_warehouses = select(StaffScopeAssignment.warehouse_code).where(
         *scope_filters, StaffScopeAssignment.scope_type == "warehouse"
@@ -261,6 +273,7 @@ def warehouse_scope_query(user):
                     CustomerWarehouseLink.customer_id.in_(customer_ids)
                 )
             ),
+            and_(Warehouse.zone.is_not(None), Warehouse.code.in_(customer_region_codes)),
         ),
         *_bound_warehouse_filters(user),
     )

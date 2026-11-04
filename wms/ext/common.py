@@ -16,6 +16,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import main
 from main import (SKU, InventoryLot, Operation, Outbox, User, WarehouseLocation, adjust_lot_quantity, utcnow)
 from ext.models import BalanceTxn, Client, FeeEntry, PriceItem, SkuBarcode, WmsException
 
@@ -108,14 +109,17 @@ def check_location_accepts(db: Session, loc: WarehouseLocation, sku: SKU, qty: i
 # ── Ledger ───────────────────────────────────────────────────────────────────
 
 def ledger(db: Session, user: User, action: str, sku: Optional[SKU], quantity: int, *, doc_ref: str = "",
-           location: str = "", notes: str = "", client_code: str = "", ref: str = "") -> Operation:
+           location: str = "", notes: str = "", client_code: str = "", ref: str = "", to_hr: bool = True) -> Operation:
+    """One ledger row; to_hr=False keeps it out of the ERP outbox (a stock movement that is not a unit of work, e.g.
+    the out / in legs of a VAS order, whose work event is booked once per completion — 6.2 #11)."""
     event = Operation(tenant_id=user.tenant_id, external_ref=ref or f"ext:{action}:{uuid.uuid4()}",
         actor_id=user.id, employee_no=user.employee_no, action=action[:40], sku=sku.sku if sku else "",
         quantity=quantity, doc_ref=doc_ref[:160], client_code=client_code or (sku.client_code if sku else ""),
         location=location[:120], notes=notes[:2000])
     db.add(event)
     db.flush()
-    db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
+    if to_hr:
+        db.add(Outbox(tenant_id=user.tenant_id, operation_id=event.id))
     return event
 
 
@@ -129,7 +133,7 @@ def _bump_on_hand(db: Session, sku: SKU, delta: int) -> None:
 
 def stock_in(db: Session, user: User, sku: SKU, loc: WarehouseLocation, qty: int, *, lot_code: str,
              action: str, doc_ref: str = "", expiry: Optional[date] = None, status: str = "available",
-             hold_reason: str = "", notes: str = "") -> InventoryLot:
+             hold_reason: str = "", notes: str = "", to_hr: bool = True) -> InventoryLot:
     if qty <= 0:
         bad(422, "Quantity must be positive")
     if loc.zone_type not in STOCK_ZONES:
@@ -149,12 +153,12 @@ def stock_in(db: Session, user: User, sku: SKU, loc: WarehouseLocation, qty: int
         db.add(lot)
         db.flush()
     _bump_on_hand(db, sku, qty)
-    ledger(db, user, action, sku, qty, doc_ref=doc_ref, location=loc.code, notes=notes)
+    ledger(db, user, action, sku, qty, doc_ref=doc_ref, location=loc.code, notes=notes, to_hr=to_hr)
     return lot
 
 
 def stock_out_lot(db: Session, user: User, sku: SKU, lot: InventoryLot, qty: int, *, action: str,
-                  doc_ref: str = "", notes: str = "", from_reserved: bool = False) -> None:
+                  doc_ref: str = "", notes: str = "", from_reserved: bool = False, to_hr: bool = True) -> None:
     if from_reserved:
         result = db.execute(update(InventoryLot).where(InventoryLot.id == lot.id,
             InventoryLot.quantity >= qty, InventoryLot.reserved_qty >= qty).values(
@@ -166,7 +170,7 @@ def stock_out_lot(db: Session, user: User, sku: SKU, lot: InventoryLot, qty: int
         adjust_lot_quantity(db, lot.id, -qty)
     _bump_on_hand(db, sku, -qty)
     loc = db.get(WarehouseLocation, lot.location_id)
-    ledger(db, user, action, sku, -qty, doc_ref=doc_ref, location=loc.code if loc else "", notes=notes)
+    ledger(db, user, action, sku, -qty, doc_ref=doc_ref, location=loc.code if loc else "", notes=notes, to_hr=to_hr)
 
 
 def available_lots(db: Session, tenant_id: str, sku_id: str, *, location_id: Optional[str] = None,
@@ -242,7 +246,7 @@ def raise_exception(db: Session, tenant_id: str, category: str, message: str, *,
         needs_client=needs_client)
     db.add(row)
     db.flush()
-    if needs_client and client_code:
+    if needs_client and client_code and main.own_stock_enabled(db, tenant_id):  # 0.10: never to sellers outside own stock
         from ext.openapi import emit
         emit(db, tenant_id, client_code, "exception.created", {"id": row.id, "category": category, "ref_no": ref_no,
              "message": message[:1000], "severity": severity})
@@ -269,6 +273,10 @@ FEE_CODES = {
     "transload_pallet_in": "快拆入库费 / 托", "transload_box": "快拆入库费 / 箱", "transload_pallet_out": "快拆装车费 / 托",
     "transload_pallet_day": "快拆仓租 / 托·天（超免堆期）", "vas_label": "贴标费 / 张",
     "carrier_postage": "物流运费（面单）",
+    # 退货逐件计费（模式 A，专项方案 4.1 / W7）：按件、按步骤收；和 return_unit 二选一定价（见 ext/return_units.py）
+    "return_inspect": "退货初检费 / 件", "return_grade": "退货分级费 / 件", "return_photo": "退货标准照片组 / 件",
+    "return_video": "开箱视频 / 次", "return_test": "功能测试（CDW，由 HR 开票，WMS 不收）", "battery_handling": "锂电隔离和危险品包装 / 件",
+    "return_relabel": "退货换标费 / 件", "return_repack": "退货重新包装费 / 件（材料另计）", "return_clean": "清洁 / 外观翻新费 / 件",
 }
 
 
@@ -284,7 +292,12 @@ def price_for(db: Session, tenant_id: str, client_code: str, fee_code: str) -> O
 def charge(db: Session, tenant_id: str, client_code: str, fee_code: str, quantity: float, *, dedupe_key: str,
            ref_type: str = "", ref_id: str = "", ref_no: str = "", on: Optional[date] = None, note: str = "",
            unit_price_minor: Optional[int] = None, actor_id: str = "") -> Optional[FeeEntry]:
-    """Post a fee and deduct it from the client's prepaid balance (idempotent per dedupe_key)."""
+    """Post a fee and deduct it from the client's prepaid balance (idempotent per dedupe_key).
+    0.10 / K14: the WMS never bills — outside own stock (mode stock + WMS_ALLOW_STOCK) this returns None and posts
+    nothing, whatever price list exists (also a default one). The dedupe keys stay the keys of the billing units HR
+    gets later (3.2), so nothing is lost by not posting here."""
+    if not main.own_stock_enabled(db, tenant_id):
+        return None
     if not client_code or quantity <= 0:
         return None
     if db.scalar(select(FeeEntry.id).where(FeeEntry.tenant_id == tenant_id, FeeEntry.dedupe_key == dedupe_key)):
@@ -314,6 +327,8 @@ def charge(db: Session, tenant_id: str, client_code: str, fee_code: str, quantit
 
 
 def balance_ok(db: Session, tenant_id: str, client_code: str) -> tuple[bool, str]:
+    if not main.own_stock_enabled(db, tenant_id):  # 0.10: no seller balance, no freeze outside own stock — always passes
+        return True, ""
     client = get_client(db, tenant_id, client_code, required=False)
     if client is None:
         return True, ""

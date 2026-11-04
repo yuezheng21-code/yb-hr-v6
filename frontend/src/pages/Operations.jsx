@@ -1,14 +1,17 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api, downloadCsv } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
+import ProcessGuide from '../components/ProcessGuide.jsx';
 import StaffChangeCenter from '../components/StaffChangeCenter.jsx';
 import ExceptionTickets from '../components/ExceptionTickets.jsx';
 import Sop from './Sop.jsx';
 import CameraScanButton from '../components/CameraScanButton.jsx';
+import OpsCandidateQueue, { EmpNoSpellingList } from '../components/OpsCandidateQueue.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => today().slice(0, 8) + '01';
@@ -44,10 +47,18 @@ async function uploadForm(path, formData, token) {
 }
 
 export default function Operations({ token, user }) {
+  const navigate = useNavigate();
   const [tab, setTab] = useState('logs');
   const [types, setTypes] = useState([]);
   const [emps, setEmps] = useState([]);
   const [meta, setMeta] = useState(null);
+  // 流程块的数字：本月作业记录按状态计数（和「作业记录」页签同一个接口，换页签时刷新）
+  const [sum, setSum] = useState(null);
+  useEffect(() => {
+    api(`/api/v1/ops/logs?date_from=${monthStart()}&date_to=${today()}&limit=2000`, { token })
+      .then(d => setSum((d.items || []).reduce((c, l) => ({ ...c, total: c.total + 1, [l.status]: (c[l.status] || 0) + 1 }), { total: 0 })))
+      .catch(() => setSum({ total: 0 }));
+  }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
   const canWrite = ['admin', 'hr', 'mgr', 'wh'].includes(user?.role);
   const canViewEfficiency = user?.role !== 'hr';
   const canConfig = ['admin', 'hr', 'mgr'].includes(user?.role);
@@ -67,8 +78,24 @@ export default function Operations({ token, user }) {
       || (canWrite && k !== 'types' && k !== 'tickets' && k !== 'staffChanges') || (k === 'types' && canWrite));
   const shared = { token, user, types, emps, meta, canWrite, canConfig, canViewEfficiency, reloadTypes: loadTypes };
 
+  const s = sum || { total: 0 };
+  const nPending = s.pending || 0, nUnmatched = s.unmatched || 0, nConfirmed = s.confirmed || 0, nRejected = s.rejected || 0;
+  const steps = [
+    { label: '推送 / 录入', sub: s.total ? `本月 ${s.total} 条` : '本月还没有记录', state: s.total ? 'done' : 'cur', onClick: canWrite ? () => setTab('entry') : undefined,
+      help: '三条来路：WMS 和「现场派工」的作业任务自动推送；组长在「班组录入」按天按人填数量和工时；Excel 在「文件导入」上传。来源系统账号对不上员工的会变成「未匹配」。' },
+    { label: '核对', sub: nPending + nUnmatched ? `待确认 ${nPending}${nUnmatched ? ` · 未匹配 ${nUnmatched}` : ''}` : '没有待核对', n: nPending + nUnmatched, state: nUnmatched ? 'bad' : nPending ? 'cur' : 'done', onClick: () => setTab('logs'),
+      help: '「作业记录」页签：状态选「待确认」→ 勾选 → 「✓ 确认」或「✕ 驳回」（写原因）。「未匹配」的先到「系统对接 / 账号映射」把账号对到员工，再点「↻ 重新匹配」。' },
+    { label: '绩效 / 结算', sub: nConfirmed ? `已确认 ${nConfirmed} 条${nRejected ? ` · 驳回 ${nRejected}` : ''}` : '', state: nConfirmed ? 'done' : 'todo', onClick: () => navigate('/performance'),
+      help: '确认后的记录进「绩效」（UPH、效率、差错率）和「结算」（按件 / 按时）。错拣、破损等在「质量事件」页签登记，扣分进绩效；现场卡住的在「异常工单」。' },
+  ];
+
   return (
     <div>
+      {sum && (
+        <ProcessGuide title="作业记录的流程" page="作业记录" path="/operations" token={token} steps={steps} jamAt={30}
+          facts={{ 本月记录: s.total, 待确认: nPending, 未匹配: nUnmatched, 已确认: nConfirmed, 已驳回: nRejected }}
+          warnings={nUnmatched ? [`${nUnmatched} 条未匹配到员工：到「系统对接 / 账号映射」补账号映射后点「重新匹配」`] : []} />
+      )}
       <div className="tb">
         {visibleTabs.map(([k, label]) => (
           <button key={k} className={`tbn ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{label}</button>
@@ -99,7 +126,7 @@ function LogsTab({ token, types, emps, canWrite, canViewEfficiency }) {
     { from: f.date_from, to: f.date_to });
   useEffect(() => { if (lt.from !== f.date_from || lt.to !== f.date_to) setF(x => ({ ...x, date_from: lt.from, date_to: lt.to })); }, [lt.from, lt.to]); // eslint-disable-line react-hooks/exhaustive-deps
   const COLS = [
-    { label: '日期', value: 'work_date', type: 'date' }, { label: '工号', value: 'emp_no' }, { label: '员工', value: r => r.emp_name || r.operator_ref },
+    { label: '日期', value: 'work_date', type: 'date' }, { label: '工号', value: 'emp_no' }, { label: '员工', value: r => r.emp_name || r.operator_ref || r.emp_no_raw },
     { label: '供应商', value: r => lt.supName(r.supplier_id) || '自有' }, { label: '作业', value: r => r.op_name || r.op_label },
     { label: '数量', value: 'qty', type: 'num', sum: true }, { label: '单位', value: 'unit' }, { label: '工时', value: 'hours', type: 'num', sum: true },
     { label: 'UPH', value: 'uph', type: 'num' }, { label: '效率%', value: 'efficiency', type: 'pct' }, { label: '差错', value: 'error_qty', type: 'num', sum: true },
@@ -192,7 +219,7 @@ function LogsTab({ token, types, emps, canWrite, canViewEfficiency }) {
             <tr key={l.id}>
               <td>{canWrite && l.status !== 'unmatched' && <input type="checkbox" checked={sel.includes(l.id)} onChange={() => toggle(l.id)} />}</td>
               <td className="mn">{l.work_date}</td>
-              <td className="fw6">{l.emp_name || <span style={{ color: 'var(--rd)' }}>{l.operator_ref}</span>}</td>
+              <td className="fw6">{l.emp_name || <span style={{ color: 'var(--rd)' }}>{l.operator_ref || l.emp_no_raw}</span>}</td>
               <td>{l.op_name || <span style={{ color: 'var(--rd)' }}>{l.op_label}</span>}</td>
               <td className="mn">{l.qty} <span className="tm">{l.unit || ''}</span></td>
               <td className="mn">{l.hours ? `${l.hours}h` : '—'}</td>
@@ -477,8 +504,17 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
   const addAlias = async (preset) => {
     const body = preset || aliasForm;
     if (!body.alias || !body.employee_id) { showToast('请填写账号并选择员工', 'err'); return; }
+    const save = (reason) => api('/api/v1/ops/aliases', { method: 'POST', body: { ...body, employee_id: parseInt(body.employee_id), reason }, token });
     try {
-      await api('/api/v1/ops/aliases', { method: 'POST', body: { ...body, employee_id: parseInt(body.employee_id) }, token });
+      try {
+        await save(null);
+      } catch (e) {
+        // 0.12: moving an existing alias to another person needs a reason (409)
+        if (!String(e.message).includes('改绑必须填写理由')) throw e;
+        const reason = window.prompt(`${e.message}\n请填写改绑理由：`);
+        if (!reason || !reason.trim()) return;
+        await save(reason.trim());
+      }
       await api('/api/v1/ops/logs/rematch', { method: 'POST', token });
       setAliasForm({ system: '*', alias: '', employee_id: '' });
       showToast('映射已保存并重新匹配'); load();
@@ -558,17 +594,22 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
         </div>
       )}
 
+      {/* 0.12 待确认的人：姓名只给候选人建议，HR 逐条确认（不建别名） */}
+      {['admin', 'hr'].includes(user?.role) && <OpsCandidateQueue token={token} emps={emps} onChanged={load} />}
+      {['admin', 'hr'].includes(user?.role) && <EmpNoSpellingList token={token} />}
+
       {/* Alias mapping */}
       <div className="cd" style={{ padding: 14 }}>
         <div className="fw6" style={{ marginBottom: 6 }}>全局 WMS 操作员账号 ↔ 员工备用映射</div>
-        <div className="tm" style={{ fontSize: 11, marginBottom: 8 }}>接入源内配置的仓库专属映射优先；此处全局别名作为备用映射。保存后会重新匹配历史未匹配记录。</div>
+        <div className="tm" style={{ fontSize: 11, marginBottom: 8 }}>接入源内配置的仓库专属映射优先；此处全局别名作为备用映射。保存后会重新匹配历史未匹配记录。别名只能是外部账号 ID（WMS 账号、甲方系统登录名），不能是员工姓名；改绑到另一位员工要填理由。</div>
         {unmatched.length > 0 && (
           <div className="alert alert-og" style={{ fontSize: 11, marginBottom: 8 }}>
             <div className="fw6" style={{ marginBottom: 4 }}>待映射账号（{unmatched.length}）</div>
             {unmatched.slice(0, 30).map(u => (
               <div key={`${u.system}:${u.alias}`} style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
                 <span className="mn" style={{ minWidth: 160 }}>{u.alias} <span className="tm">({systems[u.system] || u.system} · {u.records}条)</span></span>
-                {canConfig && <select className="fsl" style={{ width: 200 }} defaultValue=""
+                {canConfig && u.is_name && <span className="tm">是员工姓名，不能建别名：请在上面「待确认的人」逐条确认</span>}
+                {canConfig && !u.is_name && <select className="fsl" style={{ width: 200 }} defaultValue=""
                   onChange={e => e.target.value && addAlias({ system: u.system, alias: u.alias, employee_id: e.target.value })}>
                   <option value="">→ 选择员工</option>
                   {emps.map(e => <option key={e.id} value={e.id}>{e.emp_no} {e.name}</option>)}
@@ -595,7 +636,8 @@ function IntegrationTab({ token, user, emps, meta, canConfig }) {
           <thead><tr><th>系统</th><th>账号</th><th>员工</th><th></th></tr></thead>
           <tbody>{aliases.map(a => (
             <tr key={a.id}>
-              <td>{a.system === '*' ? '所有系统' : (systems[a.system] || a.system)}</td><td className="mn">{a.alias}</td>
+              <td>{a.system === '*' ? '所有系统' : (systems[a.system] || a.system)}</td>
+              <td className="mn">{a.alias}{a.is_name && <div style={{ fontSize: 10, color: 'var(--rd)' }}>是员工姓名：请核对，同名的人的记录会被挂到这里</div>}</td>
               <td className="fw6">{a.emp_no} {a.emp_name}</td>
               <td>{canConfig && <button className="b bgh xs" onClick={() => delAlias(a.id)}>删除</button>}</td>
             </tr>
@@ -745,7 +787,7 @@ function QualityTab({ token, user, emps, canWrite, canConfig }) {
   const COLS = [
     { label: '日期', value: 'event_date', type: 'date' }, { label: '员工', value: 'emp_name' },
     { label: '类型', value: r => EVENT_LABELS[r.event_type] || r.event_type }, { label: '程度', value: r => SEVERITY_LABELS[r.severity] || r.severity },
-    { label: '数量', value: 'qty', type: 'num', sum: true }, { label: '扣款', value: 'deduction', type: 'money', sum: true },
+    { label: '数量', value: 'qty', type: 'num', sum: true }, { label: '客户扣款（公司承担）', value: 'deduction', type: 'money', sum: true },
     { label: '仓库', value: 'warehouse_code' }, { label: '客户', value: 'client' }, { label: '单号', value: 'ref_no' },
     { label: '说明', value: 'description' }, { label: '记录人', value: 'created_by' },
   ];
@@ -774,9 +816,13 @@ function QualityTab({ token, user, emps, canWrite, canConfig }) {
         })}>+ 记录质量事件</button>}</div>
       </div>
       <div className="tm" style={{ fontSize: 11, margin: '6px 0' }}>质量分扣分：轻微 −5 · 严重 −15 · 重大 −40 · 表扬 +5；另按差错率每 1% 扣 10 分。</div>
+      <div className="tm" style={{ fontSize: 11, margin: '0 0 6px', color: 'var(--og)' }}>
+        「客户扣款（公司承担）」记的是客户因这个事件向公司收的罚款或扣款，由公司承担，算进成本和报价，<b>绝不从员工工资里扣</b>
+        （§ 394 BGB、§§ 307 / 309 BGB）。员工这边只记质量事件，用来安排培训和加严抽检；个别重大过失走书面的损害分担流程，由 HR 审批。
+      </div>
       <ListToolbar lt={lt} title="质量事件" columns={COLS} token={token} />
       <div className="tw"><div className="ts"><table>
-        <thead><tr><th>日期</th><th>员工</th><th>类型</th><th>程度</th><th>数量</th><th>扣款</th><th>仓库</th><th>客户</th><th>单号</th><th>说明</th><th>记录人</th><th></th></tr></thead>
+        <thead><tr><th>日期</th><th>员工</th><th>类型</th><th>程度</th><th>数量</th><th title="客户向公司收的罚款 / 扣款，公司承担，不扣员工工资">客户扣款（公司承担）</th><th>仓库</th><th>客户</th><th>单号</th><th>说明</th><th>记录人</th><th></th></tr></thead>
         <tbody>{lt.rows.map(q => (
           <tr key={q.id}>
             <td className="mn">{q.event_date}</td><td className="fw6">{q.emp_name}</td>
@@ -811,7 +857,7 @@ function QualityTab({ token, user, emps, canWrite, canConfig }) {
               <select className="fsl" value={form.severity} onChange={e => setForm({ ...form, severity: e.target.value })}>
                 {Object.entries(SEVERITY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select></div>
-            {[['qty', '数量', 'number'], ['deduction', '扣款 €', 'number'], ['warehouse_code', '仓库', 'text'],
+            {[['qty', '数量', 'number'], ['deduction', '客户扣款（公司承担）€', 'number'], ['warehouse_code', '仓库', 'text'],
               ['client', '客户', 'text'], ['ref_no', '单号', 'text']].map(([k, label, type]) => (
               <div className="fg" key={k}><label className="fl">{label}</label>
                 <input className="fi" type={type} step="any" value={form[k]} onChange={e => setForm({ ...form, [k]: e.target.value })} /></div>

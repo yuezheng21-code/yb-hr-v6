@@ -215,6 +215,70 @@ def timesheet_history(ts_id: int, user: User = Depends(get_current_user), db: Se
     return history(db, "timesheet", ts_id)
 
 
+# R3-M4: the 0.1b 工时缺失 rows (booked piece / container rows without clocked hours get no floor) need their hours
+# entered, and a booked row cannot be edited (update_timesheet) or sent back (reject_timesheet). HR and the site leads
+# correct its clock times here; its pieces and amounts stay as booked.
+HOURS_CORRECTION_ROLES = frozenset({"admin", "hr", "warehouse_manager", "team_leader", "wh", "mgr"})
+from pydantic import Field  # noqa: E402 — kept next to the correction endpoint
+
+
+class HoursCorrectionIn(BaseModel):
+    start_time: str = Field(..., pattern=r"^\d{2}:\d{2}$")
+    end_time: str = Field(..., pattern=r"^\d{2}:\d{2}$")
+    break_minutes: int = Field(0, ge=0, le=720)
+    reason: str = Field(..., min_length=2, max_length=300)
+    arbzg_ack_reason: Optional[str] = Field(None, max_length=500)
+
+
+@router.post("/{ts_id}/correct-hours", response_model=TimesheetOut)
+def correct_booked_hours(ts_id: int, body: HoursCorrectionIn, user: User = Depends(get_current_user),
+                         db: Session = Depends(get_db)):
+    """更正已入账计件 / 卸柜行的上下班时间和休息（R3-M4，0.1b「工时缺失」的补录入口）：HR 和现场负责人（驻仓经理、组长），
+    必须写原因。只改开始、结束、休息，工时按它们重算；件数和金额不变。只限还没发工资的行（没有 paid_period、没有付款记录、
+    不在已签发的工资条上）。不能更正自己的行（四眼）。改动写审计和工时日志，并给这一行开一版新的工时核验，本人可以在
+    「我的工时」确认或提异议。违反 ArbZG 的照样记录（这是实际干的活），原因进合规清单。"""
+    from backend.models.audit_log import AuditLog
+    from backend.models.finance import Payslip
+    from backend.models.pay_gate import PayItem
+    from backend.services import pay_gate
+    if user.role not in HOURS_CORRECTION_ROLES:
+        raise HTTPException(403, "只有 HR 和现场负责人（驻仓经理、组长）可以更正工时")
+    ts = _get_scoped_timesheet(db, ts_id, user)
+    if ts.approval_status != "booked" or (ts.settlement_type or "hourly") not in ("piece", "container"):
+        raise HTTPException(409, "这里只更正已入账的计件 / 卸柜行的上下班时间；草稿和被拒的直接编辑，按小时计薪的行按原来的流程更正")
+    emp = db.get(Employee, ts.employee_id)
+    if emp is not None and emp.user_id is not None and emp.user_id == user.id:
+        raise HTTPException(403, "这是你自己的工时行，不能由你更正（四眼），请另一位 HR 或现场负责人处理")
+    issued = any(ts.id in {int(i) for i in json.loads(raw or "[]")} for raw in db.scalars(select(Payslip.timesheet_ids).where(
+        Payslip.employee_id == ts.employee_id, Payslip.status != "draft", Payslip.timesheet_ids.is_not(None))).all())
+    parts = [k for k in pay_gate.paid_parts(db, [ts.employee_id]) if k[0] == ts.id]
+    if ts.paid_period or issued or parts or db.scalar(select(PayItem.id).where(PayItem.timesheet_id == ts.id).limit(1)):
+        raise HTTPException(409, f"{ts.ts_no} 已经发过工资（{ts.paid_period or '已签发的工资条 / 付款记录'}），工时不能再改：差额走工资更正")
+    start, end, brk = body.start_time, body.end_time, int(body.break_minutes)
+    if (ts.start_time, ts.end_time, int(ts.break_minutes or 0)) == (start, end, brk):
+        raise HTTPException(400, "上下班时间和休息都没有变")
+    hours = compute_hours(start, end, brk)
+    if hours <= 0:
+        raise HTTPException(400, "按这个上下班时间和休息算出来没有工时：请检查时间")
+    before = f"{ts.start_time or '—'}–{ts.end_time or '—'}，休息 {int(ts.break_minutes or 0)} 分钟，{float(ts.hours or 0):g} h"
+    violations = arbzg_violations(db, employee_id=ts.employee_id, work_date=ts.work_date, start_time=start, end_time=end,
+                                  hours=hours, break_minutes=brk, exclude_id=ts.id)
+    ack = (body.arbzg_ack_reason or "").strip() or body.reason.strip()
+    ts.start_time, ts.end_time, ts.break_minutes, ts.hours = start, end, brk, hours
+    ts.arbzg_flags = enforce_arbzg(violations, ack)
+    ts.arbzg_ack_reason = ack[:500] if ts.arbzg_flags else ts.arbzg_ack_reason
+    ts.updated_at = datetime.utcnow()
+    # the worker confirms or disputes the corrected time (a new revision of the row's time case; its pieces are unchanged)
+    revisions = ensure_timesheet_verification_cases(db, ts, created_by=user.id)
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="timesheet_hours_correction",
+                    target_table="timesheets", target_id=str(ts.id),
+                    detail=(f"{ts.ts_no} {ts.emp_name}（{ts.emp_no}）{ts.work_date}：{before} → {start}–{end}，休息 {brk} 分钟，"
+                            f"{hours:g} h；件数和金额不变；新核验 {revisions} 条；原因：{body.reason.strip()}")[:500]))
+    db.commit()
+    db.refresh(ts)
+    return ts
+
+
 @router.get("/arbzg-findings")
 def arbzg_findings(
     date_from: Optional[date] = Query(None), date_to: Optional[date] = Query(None),

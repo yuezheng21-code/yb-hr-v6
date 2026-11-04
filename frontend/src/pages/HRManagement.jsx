@@ -255,13 +255,15 @@ export default function HRManagement({ token, user }) {
           </div>
           <div className="tw"><div className="ts"><table><thead><tr>
             <th>员工</th><th>仓库 / 岗位</th><th>职级</th><th>合同到期</th><th>工作许可</th>
-            <th>年假余量</th><th>入职待办</th><th>培训</th><th>合同工时检查</th><th>文件</th>
+            <th>年假余量</th>{canHR && <th>病假（今年）</th>}<th>入职待办</th><th>培训</th><th>合同工时检查</th><th>文件</th>
           </tr></thead><tbody>{visibleRoster.map(row => <tr key={row.id}>
             <td><strong>{row.emp_no}</strong><br />{row.name}</td>
             <td>{row.warehouse || '—'}<br /><span className="tm">{row.position || '—'}</span></td>
             <td>{row.grade || '—'}</td><td>{row.contract_end || '无到期日'}</td>
             <td><span className="mz-badge">{statusLabel(row.work_authorization_status)}</span></td>
             <td>{row.vacation_remaining == null ? '—' : number(row.vacation_remaining) + ' 天'}</td>
+            {/* 0.15 / R-P2: sick days are health data — the column exists only for HR; other accounts get no figure */}
+            {canHR && <td>{row.sick_days == null ? '—' : number(row.sick_days) + ' 天'}</td>}
             <td>{row.onboarding_pending == null ? '—' : row.onboarding_pending + ' 项'}</td>
             <td>{row.training_records == null ? '—' : row.training_records + ' 条' + (row.training_expired ? ' · ' + row.training_expired + ' 已过期' : '')}</td>
             <td>{statusLabel(row.contract_hours_review)}{row.last_complete_week_hours != null ? ' · ' + number(row.last_complete_week_hours) + 'h' : ''}</td>
@@ -270,7 +272,7 @@ export default function HRManagement({ token, user }) {
               {canOpsFeed && <button className="mz-btn mz-btn-s" onClick={() => loadDocs(row, 'operations')}>运营文件</button>}{' '}
               {canFinanceFeed && <button className="mz-btn mz-btn-s" onClick={() => loadDocs(row, 'finance')}>财务文件</button>}
             </td>
-          </tr>)}{visibleRoster.length === 0 && <tr><td colSpan={10} className="tm" style={{ textAlign: 'center', padding: 20 }}>当前筛选条件下没有在职员工。请检查筛选词、账号权限或测试数据初始化状态。</td></tr>}</tbody></table></div></div>
+          </tr>)}{visibleRoster.length === 0 && <tr><td colSpan={canHR ? 11 : 10} className="tm" style={{ textAlign: 'center', padding: 20 }}>当前筛选条件下没有在职员工。请检查筛选词、账号权限或测试数据初始化状态。</td></tr>}</tbody></table></div></div>
         </section>}
 
         {tab === 'lifecycle' && <section>
@@ -319,8 +321,10 @@ export default function HRManagement({ token, user }) {
                     <td>{row.emp_no} · {row.employee_name}</td><td>{leaveTypeLabel(p.leave_type)}</td>
                     <td>{p.start_date || '—'} – {p.end_date || '—'}</td><td>{number(p.days)} 天</td>
                     <td>{p.notes || '—'}</td><td>{row.requested_at?.slice(0, 16).replace('T', ' ') || '—'}</td>
-                    <td><button className="mz-btn mz-btn-s mz-btn-primary" onClick={() => decideLeave(row, 'approved')}>批准</button>{' '}
-                      <button className="mz-btn mz-btn-s" onClick={() => decideLeave(row, 'rejected')}>驳回</button></td>
+                    {/* people-6: only what this account may decide (managers: ordinary leave; sick and other leave → HR) */}
+                    <td>{row.can_decide ? <><button className="mz-btn mz-btn-s mz-btn-primary" onClick={() => decideLeave(row, 'approved')}>批准</button>{' '}
+                      <button className="mz-btn mz-btn-s" onClick={() => decideLeave(row, 'rejected')}>驳回</button></>
+                      : <span className="tm" style={{ fontSize: 11 }}>{row.requested_by === (user?.display_name || user?.username) ? '本人提交，由他人审批' : 'HR 审批'}</span>}</td>
                   </tr>;
                 })}</tbody>
               </table></div></div>}
@@ -375,7 +379,7 @@ export default function HRManagement({ token, user }) {
               <tbody>{auegEpisodes.map((row, i) => <tr key={i}><td>{row.employee_name}</td><td>{row.customer_name || row.customer_id}</td><td>{row.period_start} – {row.period_end}</td><td>{row.assignment_months} / {row.max_assignment_months} 月</td><td>{row.equal_pay_months_elapsed} / {row.equal_pay_limit_months} 月</td><td>{(row.flags || []).join('；') || '正常'}</td></tr>)}</tbody>
             </table></div></div>
             <div className="tm" style={{ marginTop: 8 }}>延长 equal pay 必须填写 Tarifvertrag、复核日期和适用说明；按实际客户合同记录规则。</div>
-            {auegRules.length > 0 && <div className="tm" style={{ marginTop: 8 }}>已配置规则：{auegRules.map(x => '合同 ' + x.customer_contract_id + ' (' + x.max_assignment_months + ' 月)').join('、')}</div>}
+            {auegRules.length > 0 && <div className="tm" style={{ marginTop: 8 }}>已配置规则：{auegRules.map(x => '合同 ' + x.customer_contract_id + ' (' + x.max_assignment_months + ' 月' + (x.effective_max_assignment_months != null && x.effective_max_assignment_months < x.max_assignment_months ? '，缺协议文件，按 ' + x.effective_max_assignment_months + ' 月算' : '') + ')').join('、')}</div>}
           </div>
           <div className="mz-card" style={{ padding: 14 }}>
             <div className="ab" style={{ justifyContent: 'space-between' }}><strong>工资底线（按生效日）：法定最低工资适用全部员工；GVP 等集体合同工资只适用派遣期间</strong>
@@ -484,6 +488,8 @@ export default function HRManagement({ token, user }) {
           {field('复核日', auegForm.reviewed_on, v => setAuegForm({ ...auegForm, reviewed_on: v }), 'date')}
           {field('适用说明', auegForm.notes, v => setAuegForm({ ...auegForm, notes: v }))}
         </div>
+        <AuegExtensionDocument token={token} contractId={auegForm.customer_contract_id} months={Number(auegForm.max_assignment_months)}
+          rule={auegRules.find(x => String(x.customer_contract_id) === String(auegForm.customer_contract_id))} onDone={load} toast={toast} />
         <button className="mz-btn mz-btn-primary" disabled={saving} onClick={saveAueg}>保存规则</button>
       </Modal>}
       {modal === 'wage' && <Modal title="新增最低工资规则" onClose={() => setModal('')}>
@@ -588,5 +594,42 @@ function OnboardingPanel({ employee, token, toast }) {
       <span>{row.status === 'issued' && !row.acknowledged_at && <button className="btn" onClick={async () => { try { await api('/api/v1/hr/ppe-issues/' + row.id + '/acknowledge', { method: 'POST', token }); await load(); } catch (err) { toast(err.message, 'err'); } }}>确认签收</button>}
       {row.status === 'issued' && <button className="btn" style={{ marginLeft: 6 }} onClick={async () => { try { await api('/api/v1/hr/ppe-issues/' + row.id, { method: 'PATCH', body: { status: 'returned' }, token }); await load(); } catch (err) { toast(err.message, 'err'); } }}>登记归还</button>}</span>
     </div>)}
+  </div>;
+}
+
+// 0.3: the maximum leasing period above 18 months needs the collective agreement of the client's industry (or a works
+// agreement based on it) stored for the contract — upload it here before saving more than 18 months
+function AuegExtensionDocument({ token, contractId, months, rule, onDone, toast }) {
+  const [basis, setBasis] = useState(rule?.extension_basis || 'tarifvertrag');
+  const [file, setFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const upload = async () => {
+    if (!contractId || !file) { toast('请先填客户合同 ID，再选协议文件', 'err'); return; }
+    setBusy(true);
+    try {
+      const form = new FormData();
+      form.append('basis', basis);
+      form.append('file', file);
+      const headers = token ? { Authorization: 'Bearer ' + token } : {};
+      const res = await fetch(H + '/compliance/aueg-rules/' + contractId + '/document', { method: 'POST', body: form, headers, credentials: 'same-origin' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '上传失败');
+      toast('协议文件已存档，现在可以把最长派遣月数设到 18 以上', 'ok');
+      setFile(null);
+      await onDone?.();
+    } catch (e) { toast(e.message, 'err'); }
+    finally { setBusy(false); }
+  };
+  return <div className="mz-hint" style={{ margin: '10px 0', padding: 10, border: '1px solid var(--bd)', borderRadius: 8 }}>
+    <div>最长派遣期限法定 18 个月（§ 1 Abs. 1b AÜG）。超过 18 个月只能凭甲方行业的劳资协议或基于它的企业协议，并且要把协议文件存在这里；没有文件，保存 18 以上会被拒，提醒也按 18 个月算。</div>
+    {rule?.has_extension_document && <div style={{ marginTop: 6 }}>已存档：{rule.extension_basis === 'betriebsvereinbarung' ? '企业协议' : '劳资协议'} · <a href={H + '/compliance/aueg-rules/' + rule.customer_contract_id + '/document'} target="_blank" rel="noreferrer">查看文件</a></div>}
+    {(months > 18 || rule?.has_extension_document) && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 8 }}>
+      <select className="mz-select" value={basis} onChange={e => setBasis(e.target.value)}>
+        <option value="tarifvertrag">甲方行业的劳资协议（Tarifvertrag）</option>
+        <option value="betriebsvereinbarung">基于该协议的企业协议（Betriebsvereinbarung）</option>
+      </select>
+      <input type="file" onChange={e => setFile(e.target.files?.[0] || null)} />
+      <button className="mz-btn mz-btn-s" type="button" disabled={busy} onClick={upload}>{busy ? '上传中…' : '存档协议文件'}</button>
+    </div>}
   </div>;
 }

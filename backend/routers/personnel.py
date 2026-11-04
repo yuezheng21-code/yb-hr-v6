@@ -32,11 +32,14 @@ from backend.models.personnel import (
 )
 from backend.models.audit_log import AuditLog
 from backend.services.labor_law import minimum_wage_floor, public_holidays
-from backend.services import settings_store
-from backend.services.doc_render import fields_of, build_context, fill, to_html, to_docx, AUTO_FIELDS
+from backend.services.doc_render import fields_of, build_context, fill, to_html, to_docx, to_pdf, AUTO_FIELDS
 from backend.services.file_store import store_upload, store_bytes, file_response, blob_meta
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services.performance import compute_performance
+# A paid month (closed with a payslip of the employee, or with an issued one) keeps the employer and the pay basis of every
+# day: every change of contracts here runs inside paid_months_unchanged (one check for all of them, 409 naming the month)
+from backend.services.paid_months import (EMPLOYER_CHANGE_IN_PAID_MONTH, PAY_BASIS_CHANGE_IN_PAID_MONTH,  # noqa: F401
+                                          paid_months_unchanged)
 from backend.services.access import (
     business_date,
     approval_types,
@@ -54,7 +57,11 @@ SOP_EDIT_ROLES = {"admin", "hr", "mgr"}
 DOC_CATEGORIES = ["id_doc", "work_permit", "application", "contract", "amendment", "salary", "performance",
                   "leave", "warning", "termination", "certificate", "training", "other"]
 LEAVE_TYPES = ["urlaub", "krank", "kind_krank", "unbezahlt", "sonderurlaub", "elternzeit", "sonstiges"]
-CONTRACT_TYPES = ["befristet", "unbefristet", "minijob", "werkstudent", "aushilfe", "kurzfristig"]
+CONTRACT_TYPES = ["befristet", "unbefristet", "minijob", "werkstudent", "aushilfe", "kurzfristig", "ausbildung"]
+# Berufsausbildungsvertrag fields (contract type "ausbildung"); cleared on every other contract type
+TRAINING_INPUT_FIELDS = ("training_occupation", "training_months", "entry_year", "allowance_by_year", "school_days_per_week",
+                         "ihk_registered_at", "trainer_username", "trainer_aevo", "health_exam_initial_at",
+                         "credited_months", "tarif_bound", "tariff_name")
 TERMINATION_TYPES = ["ordentlich", "fristlos", "aufhebung", "befristung_ende", "eigenkuendigung", "probezeit"]
 TEMPLATE_CATEGORIES = ["contract", "amendment", "warning", "termination", "certificate", "other", "group"]  # group: 集团 / 客户合同，在「集团」页生成
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -83,6 +90,97 @@ def _row(obj) -> dict:
 
 APPROVAL_LABELS = {"leave": "请假", "salary": "调薪", "termination": "离职"}
 PENDING_APPROVAL_STATUSES = {"pending", "requested"}
+
+# 实施总计划 0.15 (B:0.8, H07, K29). Personnel approvals: a site manager (any account outside HR that holds an approval
+# right) decides ordinary leave only; terminations and pay changes are decided by HR — managers may still request them.
+# A sick day is health data (Art. 9 GDPR): outside HR it reads 「缺勤」 — no leave type, no notes, no sick note.
+# (The working-time day sign-off of plan 1.4 is a separate right.)
+HR_DECIDER_ROLES = {"admin", "hr"}
+HR_ONLY_APPROVAL_TYPES = {"salary", "termination"}
+ORDINARY_LEAVE_TYPES = {"urlaub", "unbezahlt", "sonderurlaub", "sonstiges"}
+SICK_LEAVE_TYPES = {"krank", "kind_krank"}
+ABSENCE_LABEL = "缺勤"
+
+
+def _is_hr(user) -> bool:
+    return getattr(user, "role", None) in HR_DECIDER_ROLES
+
+
+def _decidable_types(user) -> set[str]:
+    """The approval types this account may decide: approval_types() less termination / pay change outside HR."""
+    allowed = approval_types(user)
+    return allowed if _is_hr(user) else allowed - HR_ONLY_APPROVAL_TYPES
+
+
+def _is_sick_leave(approval_or_type) -> bool:
+    if isinstance(approval_or_type, str):
+        return approval_or_type in SICK_LEAVE_TYPES
+    return (approval_or_type.approval_type == "leave"
+            and str(_approval_payload(approval_or_type).get("leave_type") or "") in SICK_LEAVE_TYPES)
+
+
+def _require_decision_right(user, approval) -> None:
+    """403 unless this account may decide this approval (on top of require_approval_permission)."""
+    if _is_hr(user):
+        return
+    if approval.approval_type in HR_ONLY_APPROVAL_TYPES:
+        raise HTTPException(403, f"{APPROVAL_LABELS[approval.approval_type]}只能由 HR 审批；驻仓经理可以提交申请")
+    if approval.approval_type == "leave":
+        leave_type = str(_approval_payload(approval).get("leave_type") or "")
+        if leave_type not in ORDINARY_LEAVE_TYPES:
+            raise HTTPException(403, f"{ABSENCE_LABEL if leave_type in SICK_LEAVE_TYPES else '这类请假'}由 HR 处理；驻仓经理只审批普通请假")
+
+
+def _mask_sick_text(text):
+    """「请假（krank）…」→「请假（缺勤）…」 for viewers outside HR."""
+    if not isinstance(text, str):
+        return text
+    for code in sorted(SICK_LEAVE_TYPES, key=len, reverse=True):
+        text = text.replace(f"（{code}）", f"（{ABSENCE_LABEL}）").replace(code, ABSENCE_LABEL)
+    return text
+
+
+def _mask_leave_fields(row: dict) -> dict:
+    """A leave row / payload as a viewer outside HR sees it: a sick leave becomes 「缺勤」 without notes or sick-note flag."""
+    if str(row.get("leave_type") or "") in SICK_LEAVE_TYPES:
+        row = {**row, "leave_type": ABSENCE_LABEL, "notes": None}
+        if "certificate_required" in row:
+            row["certificate_required"] = None
+    return row
+
+
+def sick_leave_refs(db: Session, employee_ids) -> tuple[set[int], set[int]]:
+    """(event ids, approval ids) that belong to the sick leaves of these employees (0.15): the leave approvals with a sick
+    leave type; every leave event of them — the request 「请假申请待审批」, the rejection 「请假申请被驳回」 (its note is HR's
+    free text), the executed 「请假（krank）…」 — found by details.approval_id or the approval's own event links; the events of a
+    sick LeaveRecord; and events titled 「…（krank）…」. One rule for the personnel file, its documents and the downloads."""
+    ids = list(employee_ids)
+    if not ids:
+        return set(), set()
+    approvals = [a for a in db.scalars(select(PersonnelApproval).where(
+        PersonnelApproval.employee_id.in_(ids), PersonnelApproval.approval_type == "leave")).all() if _is_sick_leave(a)]
+    approval_ids = {a.id for a in approvals}
+    event_ids = {i for a in approvals for i in (a.request_event_id, a.event_id) if i}
+    sick_leave_ids = set(db.scalars(select(LeaveRecord.id).where(
+        LeaveRecord.employee_id.in_(ids), LeaveRecord.leave_type.in_(SICK_LEAVE_TYPES))).all())
+    for e in db.scalars(select(EmployeeEvent).where(EmployeeEvent.employee_id.in_(ids), EmployeeEvent.event_type == "leave")).all():
+        try:
+            linked = (json.loads(e.details) if e.details else {}).get("approval_id")
+        except (TypeError, ValueError, AttributeError):
+            linked = None
+        if (e.leave_id in sick_leave_ids or linked in approval_ids
+                or any(f"（{code}）" in (e.title or "") for code in SICK_LEAVE_TYPES)):
+            event_ids.add(e.id)
+    return event_ids, approval_ids
+
+
+def is_sick_document(db: Session, doc: EmployeeDocument) -> bool:
+    """A file filed with a sick leave (sick note / AU, 0.15): attached to its approval or to one of its events. Outside HR
+    such a file does not exist — every route that serves employee documents asks this."""
+    if not doc.approval_id and not doc.event_id:
+        return False
+    event_ids, approval_ids = sick_leave_refs(db, [doc.employee_id])
+    return doc.approval_id in approval_ids or doc.event_id in event_ids
 
 
 def _actor(user: User) -> str:
@@ -229,12 +327,21 @@ def _change_rows(db: Session, user: User, employee_id: Optional[int] = None, war
     if approval_status:
         stmt = stmt.where(_approval_status_filter(approval_status))
     rows = []
+    hr_view = _is_hr(user)
     for event, emp, approval in db.execute(stmt.order_by(EmployeeEvent.event_date.desc(), EmployeeEvent.id.desc())).all():
+        details = json.loads(event.details) if event.details else None
+        title = event.title
+        if not hr_view and event.event_type == "leave" and (
+                (approval is not None and _is_sick_leave(approval))
+                or any(f"（{code}）" in (title or "") for code in SICK_LEAVE_TYPES)):
+            # 0.15: outside HR a sick leave reads 「缺勤」
+            title = _mask_sick_text(title)
+            details = {k: v for k, v in (details or {}).items() if k not in ("notes", "leave_type", "note")} or None
         rows.append({
             "id": event.id,
             "date": event.event_date,
             "type": event.event_type,
-            "title": event.title,
+            "title": title,
             "employee_id": emp.id,
             "employee": emp.name,
             "emp_no": emp.emp_no,
@@ -243,7 +350,7 @@ def _change_rows(db: Session, user: User, employee_id: Optional[int] = None, war
             "biz_line": emp.biz_line,
             "created_by": event.created_by,
             "approval_status": "pending" if approval and approval.status == "requested" else (approval.status if approval else None),
-            "details": json.loads(event.details) if event.details else None,
+            "details": details,
         })
     return rows
 
@@ -280,6 +387,50 @@ def _active_contract(db: Session, emp_id: int) -> Optional[EmployeeContract]:
     return db.scalar(select(EmployeeContract).where(EmployeeContract.employee_id == emp_id,
                                                     EmployeeContract.status == "active")
                      .order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc()))
+
+
+def _contract_before(db: Session, emp_id: int, start: date) -> Optional[EmployeeContract]:
+    """The contract a new one starting on ``start`` takes over from (services/contract_coverage: drafts and cancelled
+    versions never count, an amended one only up to its revision): the one in force on the day before ``start``, across
+    a gap the last one in force before it. A contract that starts on ``start`` or later is replaced, not followed."""
+    from backend.services.contract_coverage import contract_on, coverage
+    day = start - timedelta(days=1)
+    covers = coverage(db, emp_id, end=day)
+    last = max((min(x.end or day, day) for x in covers), default=None)
+    return contract_on(covers, last) if last else None
+
+
+def _replaced_before_start(old: EmployeeContract, start: date, today: date) -> bool:
+    """An active contract that a new active one from ``start`` replaces before its first day (e.g. a training or an
+    Übernahme signed ahead): create_contract cancels it, so it never takes effect, never covers a day and its pay switch
+    never runs. Every other active contract is superseded ('ended')."""
+    return old.status == "active" and today < old.start_date and start <= old.start_date
+
+
+def _contract_in_force(db: Session, emp_id: int, day: date, skip: set[int]) -> Optional[EmployeeContract]:
+    """The contract in force on ``day`` (services/contract_coverage) before a new contract is added, without the versions
+    in ``skip`` (the ones the new contract cancels). Unlike _contract_before it also finds a training that has started on
+    ``day`` itself, i.e. the training a new contract replaces from its own first day (HR correcting the contract type)."""
+    from backend.services.contract_coverage import contract_on, coverage
+    return contract_on([x for x in coverage(db, emp_id, start=day, end=day) if x.contract.id not in skip], day)
+
+
+def _rate_set_by_salary_approval(db: Session, c: EmployeeContract) -> bool:
+    """Was the rate of this contract (any version of its chain) set by an executed salary approval (_apply_salary)."""
+    ids, cur, seen = [], c, set()
+    while cur is not None and cur.id not in seen:
+        seen.add(cur.id)
+        ids.append(cur.id)
+        cur = db.get(EmployeeContract, cur.parent_id) if cur.parent_id else None
+    for raw in db.scalars(select(EmployeeEvent.details).where(EmployeeEvent.contract_id.in_(ids),
+                                                              EmployeeEvent.event_type == "salary")).all():
+        try:
+            d = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            continue
+        if d.get("approval_id") and d.get("approval_status") == "executed":
+            return True
+    return False
 
 
 def _doc_dict(d: EmployeeDocument, blob: Optional[FileBlob]) -> dict:
@@ -337,14 +488,30 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
     for d, b in docs:
         if d.event_id:
             events_by_id.setdefault(d.event_id, []).append({"id": d.id, "title": d.title})
+    if not _is_hr(user):
+        # 0.15: outside HR a sick day reads 「缺勤」 — leave rows, their events (request, rejection with HR's note,
+        # execution) and the sick notes filed with them
+        sick_event_ids, sick_approval_ids = sick_leave_refs(db, [emp_id])
+        docs = [(d, b) for d, b in docs if d.event_id not in sick_event_ids and d.approval_id not in sick_approval_ids]
+        for event_id in sick_event_ids:
+            events_by_id.pop(event_id, None)
+    else:
+        sick_event_ids = set()
+
+    def _event_row(e):
+        row = {**_row(e), "details": json.loads(e.details) if e.details else None, "documents": events_by_id.get(e.id, [])}
+        if e.id in sick_event_ids:
+            row["title"] = _mask_sick_text(row["title"])
+            row["details"] = {k: v for k, v in (row["details"] or {}).items() if k not in ("notes", "leave_type", "note")} or None
+        return row
+
     return {
         "employee": _row(emp),
         "active_contract": _row(active) if active else None,
         "contracts": [_row(c) for c in contracts],
         "documents": [_doc_dict(d, b) for d, b in docs],
-        "events": [{**_row(e), "details": json.loads(e.details) if e.details else None,
-                    "documents": events_by_id.get(e.id, [])} for e in events],
-        "leaves": [_row(l) for l in leaves],
+        "events": [_event_row(e) for e in events],
+        "leaves": [_row(l) if _is_hr(user) else _mask_leave_fields(_row(l)) for l in leaves],
         "leave_summary": {
             "year": year,
             "vacation_entitlement": active.vacation_days if active else None,
@@ -352,7 +519,8 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
             "vacation_used": used,
             "vacation_pending": pending_vacation,
             "vacation_remaining": float(active.vacation_days + vacation_adjustments - used) if active else None,
-            "sick_days": sick,
+            # 0.15: outside HR only the absence days (「缺勤」), not that they were sick days
+            **({"sick_days": sick} if _is_hr(user) else {"sick_days": None, "absence_days": sick}),
         },
         "performance_month": perf[0] if perf else None,
     }
@@ -429,6 +597,8 @@ def download_document(doc_id: int, inline: bool = False, user: User = Depends(ge
                       db: Session = Depends(get_db)):
     _hr(user)
     doc = _scoped_document(db, doc_id, user)
+    if not _is_hr(user) and is_sick_document(db, doc):
+        raise HTTPException(404, "文件不存在")   # 0.15: a sick note stays with HR, whichever route asks for it
     blob = db.get(FileBlob, doc.file_id)
     if blob is None:
         raise HTTPException(404, "文件内容不存在")
@@ -447,6 +617,8 @@ def delete_document(doc_id: int, user: User = Depends(get_current_user), db: Ses
     _hr(user)
     require_permission(user, "employees.write")
     doc = _scoped_document(db, doc_id, user)
+    if not _is_hr(user) and is_sick_document(db, doc):
+        raise HTTPException(404, "文件不存在")   # 0.15
     doc.is_deleted, doc.deleted_by, doc.deleted_at = True, user.display_name, datetime.utcnow()
     _event(db, db.get(Employee, doc.employee_id), "note", f"删除文件：{doc.title}", user, details={"document_id": doc.id})
     db.commit()
@@ -530,6 +702,9 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
 
 class ContractIn(BaseModel):
     contract_type: str = "befristet"
+    # Arbeitgeber: the group company that signs this contract (required with several active companies; default = the
+    # employee's current employer). Another employer = a new employment relationship = a new contract (never an amendment)
+    employer_entity_id: Optional[int] = None
     position: Optional[str] = None
     warehouse_code: Optional[str] = None
     start_date: date
@@ -537,23 +712,96 @@ class ContractIn(BaseModel):
     probation_end: Optional[date] = None
     weekly_hours: float = Field(40.0, gt=0, le=60)
     workdays_per_week: int = Field(5, ge=1, le=6)
-    hourly_rate: float = Field(..., gt=0)
+    hourly_rate: Optional[float] = Field(None, gt=0)  # required except for "ausbildung" (paid a monthly allowance)
     vacation_days: Optional[int] = Field(None, ge=0, le=60)
     notice_period: Optional[str] = None
     signed_date: Optional[date] = None
     status: str = "active"  # draft / active
     notes: Optional[str] = None
+    # Berufsausbildung only (BBiG); checked in services/ausbildung.check_contract
+    training_occupation: Optional[str] = Field(None, max_length=120)
+    training_months: Optional[int] = Field(None, ge=1, le=63)  # Teilzeit up to 1.5 × 42 (§ 7a Abs. 2 BBiG)
+    entry_year: Optional[int] = Field(None, ge=2000, le=2100)
+    allowance_by_year: Optional[list[float]] = Field(None, max_length=6)  # one per training year, Teilzeit up to 6
+    school_days_per_week: Optional[float] = Field(None, ge=0, le=5)
+    ihk_registered_at: Optional[date] = None
+    trainer_username: Optional[str] = Field(None, max_length=50)
+    trainer_aevo: Optional[bool] = None
+    health_exam_initial_at: Optional[date] = None
+    credited_months: Optional[int] = Field(None, ge=0, le=47)    # already done elsewhere / credited (§§ 7, 8 BBiG)
+    tarif_bound: Optional[bool] = None                          # binding collective agreement (§ 17 Abs. 3 BBiG)
+    tariff_name: Optional[str] = Field(None, max_length=120)
+    # 0.4: a contract with another group company that overlaps the current one is refused (409) unless HR confirms this
+    # is a change of employer — then the old contract ends the day before and the employer-change checklist is created
+    employer_change: bool = False
+
+
+EMPLOYER_CHANGE_BY_AMENDMENT = "换雇主公司是新的劳动关系：请签一份新的劳动合同（或书面转移协议），从新公司开始的那天起"
+
+
+def _contract_employer(db: Session, emp: Employee, wanted: Optional[int]) -> Optional[int]:
+    """The employer (Arbeitgeber) a new contract names: the company chosen, else the employee's current employer, else the
+    only active group company. With more than one active company the contract must name one (422), and it must be an
+    active company: a closed GmbH signs no new contracts. None only while no company is set up at all."""
+    from backend.models.group import LegalEntity
+    from backend.services.group import active_entities
+    actives = active_entities(db)
+    eid = wanted if wanted is not None else (emp.entity_id or (actives[0].id if len(actives) == 1 else None))
+    if eid is None:
+        if len(actives) > 1:
+            raise HTTPException(422, "请选「雇主公司」：集团有几家公司，劳动合同必须写明是哪家公司雇用（Arbeitgeber），"
+                                     "这份合同期间的工资条、LODAS 和集团内派遣都按这家公司算")
+        return None
+    e = db.get(LegalEntity, eid)
+    if e is None:
+        raise HTTPException(422, "雇主公司不存在：请从下拉框里选一家集团公司")
+    if e.status != "active":
+        raise HTTPException(422, f"{e.name} 已停用，不能再签新的劳动合同：请选一家在用的集团公司")
+    return eid
+
+
+def _employer_label(db: Session, entity_id: Optional[int]) -> str:
+    from backend.models.group import LegalEntity
+    e = db.get(LegalEntity, entity_id) if entity_id else None
+    return (e.short_name or e.name) if e else "—"
+
+
+def _guard_unrecorded_employment(db: Session, emp: Employee, new_employer: Optional[int], start: date,
+                                 reference: Optional[EmployeeContract], skip: set[int]) -> None:
+    """An employee without any contract whose recorded company already has days of theirs (timesheets before ``start``)
+    first gets that contract recorded before a contract with another company (409), also in a month nobody has paid yet:
+    otherwise those days would follow the new company once the cached company switches on the new start
+    (apply_due_employers). After a gap between contracts (a rehire) nothing moves. Paid months: paid_months_unchanged."""
+    from backend.services.contract_coverage import coverage
+    if reference is not None or any(x.contract.id not in skip for x in coverage(db, emp.id)):
+        return
+    current = emp.entity_id
+    if not new_employer or not current or current == new_employer:
+        return
+    if db.scalar(select(Timesheet.id).where(
+            Timesheet.employee_id == emp.id, Timesheet.work_date < start, Timesheet.approval_status != "rejected").limit(1)):
+        old = _employer_label(db, current)
+        raise HTTPException(409, f"这位员工记在「{old}」名下、已经有工时，但系统里还没有劳动合同：请先把和「{old}」现有的劳动合同补录进来"
+                                 f"（雇主公司选「{old}」，从入职那天起），再签和「{_employer_label(db, new_employer)}」的新合同——"
+                                 f"这样 {start:%d.%m.%Y} 之前的天数仍归「{old}」，工资条和 LODAS 不会被挪到新公司")
 
 
 def _minimum_wage_floor(db, effective_date: date, employee_id: Optional[int] = None) -> float:
     return minimum_wage_floor(db, effective_date, employee_id)
 
 
-def _check_contract(body, db: Session, employee_id: Optional[int] = None) -> None:
+def _check_contract(body, db: Session, employee_id: Optional[int] = None) -> tuple[list[str], dict]:
+    """422/400 on a statutory problem → (warnings, values to store). An apprenticeship is checked against the BBiG /
+    JArbSchG (minimum allowance instead of MiLoG); every other type clears the training fields."""
     if body.contract_type not in CONTRACT_TYPES:
         raise HTTPException(400, f"未知合同类型 {body.contract_type}")
     if body.end_date and body.end_date < body.start_date:
         raise HTTPException(400, "结束日期早于开始日期")
+    if body.contract_type == "ausbildung":
+        from backend.services import ausbildung
+        return ausbildung.check_contract(db, body, employee_id)
+    if getattr(body, "hourly_rate", None) is None:
+        raise HTTPException(422, "请填写时薪")
     if body.contract_type == "befristet" and not body.end_date:
         raise HTTPException(400, "定期合同需填写结束日期")
     if body.contract_type == "kurzfristig":
@@ -563,9 +811,29 @@ def _check_contract(body, db: Session, employee_id: Optional[int] = None) -> Non
             raise HTTPException(400, "短期用工框架协议需填写结束日期（最长 1 年）")
         if (body.end_date - body.start_date).days >= 366:
             raise HTTPException(400, "短期用工框架协议最长 1 年；到期后重新签")
-    floor = _minimum_wage_floor(db, body.start_date, employee_id)
+    # a worker contract (also the Übernahme after the exam) always has the MiLoG floor, even while training still runs
+    floor = minimum_wage_floor(db, body.start_date, employee_id, apprentice_exempt=False)
     if body.hourly_rate < floor:
         raise HTTPException(400, f"合同起始日适用的工资底线（法定最低工资；派遣期间含集体合同工资）为 €{floor:.2f}/h，请核对适用工资规则")
+    return [], {k: None for k in TRAINING_INPUT_FIELDS if hasattr(body, k)}
+
+
+def _apply_contract_pay(emp: Employee, c: EmployeeContract, from_training: bool, today: date) -> list[str]:
+    """Pay model of a contract that has started (on signing, or by the HR job on its start date): a training contract
+    pays the monthly allowance (§ 17 BBiG, payroll never pays hours × rate); the contract after a training goes back
+    to hourly pay. Other contracts only set the hourly rate."""
+    emp.hourly_rate = c.hourly_rate
+    c.pay_switch_pending = False
+    if c.contract_type == "ausbildung":
+        from backend.services.ausbildung import allowance_on
+        amount = allowance_on(c, max(today, c.start_date))
+        c.monthly_allowance = amount if amount is not None else c.monthly_allowance
+        emp.pay_type, emp.monthly_salary = "salary", c.monthly_allowance
+        return []
+    if from_training and emp.pay_type == "salary":
+        emp.pay_type, emp.monthly_salary = "hourly", None
+        return ["学徒转正式合同：薪资方式已改回按小时计薪。如果签的是固定月薪合同，请在员工档案改成固定月薪并填月薪"]
+    return []
 
 
 @router.post("/employees/{emp_id}/contracts", status_code=201)
@@ -573,7 +841,9 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     _hr(user)
     require_permission(user, "employees.write")
     emp = _scoped_emp(db, emp_id, user, "employees.write")
-    _check_contract(body, db, emp.id)
+    home_before = emp.primary_warehouse
+    body.employer_entity_id = _contract_employer(db, emp, body.employer_entity_id)
+    warnings, checked = _check_contract(body, db, emp.id)
     if body.status not in ("draft", "active"):
         raise HTTPException(400, "status 只能是 draft 或 active")
     require_employee_assignment_scope(
@@ -584,28 +854,152 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
         biz_line=emp.biz_line,
     )
     active_contract = _active_contract(db, emp.id)
-    if body.status == "active" and active_contract and body.hourly_rate != emp.hourly_rate:
-        raise HTTPException(409, "已有生效合同的调薪必须先提交并执行调薪审批")
-    data = body.model_dump()
-    data["vacation_days"] = body.vacation_days if body.vacation_days is not None else round(24 * body.workdays_per_week / 6)
-    data["probation_end"] = body.probation_end or (body.start_date + timedelta(days=182))  # default: 6 months
+    # the contract in force up to the new start, not one this contract replaces before its first day (cancelled below)
+    previous = _contract_before(db, emp.id, body.start_date)
+    training = body.contract_type == "ausbildung"
+    today = business_date()
+    replaced_ahead = [] if body.status != "active" else [
+        o for o in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id,
+                                                             EmployeeContract.status == "active")).all()
+        if _replaced_before_start(o, body.start_date, today)]
+    skip = {o.id for o in replaced_ahead}
+    # what this contract replaces from its first day (a training that has started, corrected from its own start date),
+    # else the one it follows without a gap; across a gap (a rehire) neither
+    in_force = _contract_in_force(db, emp.id, body.start_date, skip)
+    reference = in_force or _contract_in_force(db, emp.id, body.start_date - timedelta(days=1), skip)
+    # a rate set through a salary approval is only changed through one, even on a contract that has not started yet
+    approved = next((o for o in replaced_ahead if o.contract_type != "ausbildung" and _rate_set_by_salary_approval(db, o)), None)
+    # another employer than the contract it follows: a new employment relationship; the old one ends the day before (below).
+    # Its rate is no exception to the salary approval (a round trip through another group company would bypass it)
+    old_employer = (reference.employer_entity_id or emp.entity_id) if reference is not None else None
+    employer_change = bool(body.employer_entity_id and old_employer and old_employer != body.employer_entity_id)
+    # 0.4: contracts with another group company covering a day of the new one (one employer per person and day); 0.3: the
+    # violations of the person's placements before this contract, so that only the ones it adds block it (below)
+    from backend.services import may_work
+    from backend.services.employer_contracts import (correct_stale_other_employer, employer_change_checklist,
+                                                     employer_change_detail, other_employer_overlaps)
+    other_employers = other_employer_overlaps(db, emp, body.employer_entity_id, body.start_date, body.end_date) \
+        if body.status == "active" else []
+    # B2-P5 / F-P5: a contract of another company that has already ended or was revised and still covers a day of the new
+    # one is corrected with the employer change too (below, inside the paid-month guard): it ends on D−1, or is cancelled
+    # when it starts on or after D — otherwise two employers would cover the same days
+    stale = [o for o in other_employers if o["status"] != "active"]
+    corrected: list[dict] = []
+    placements_before = may_work.employee_problems(db, emp.id) if body.status == "active" else {}
+    if body.status == "active":
+        _guard_unrecorded_employment(db, emp, body.employer_entity_id, body.start_date, reference, skip)
+    if body.status == "active" and not training:
+        if approved and body.hourly_rate != approved.hourly_rate:
+            raise HTTPException(409, f"被替换的合同 {approved.contract_no} 还没开始，但它的时薪 €{approved.hourly_rate:.2f} 是经调薪审批定的："
+                                     "改成别的时薪必须先提交并执行调薪审批。未经调薪审批的转正合同（培训期间签的）由合同本身定首份工资，"
+                                     "可以直接换成新时薪")
+        # an apprenticeship is paid its allowance and the contract after it (or replacing it) sets the first wage
+        # (MiLoG floor checked above); a rehire after a gap sets a new first wage
+        if (active_contract and reference and reference.contract_type != "ausbildung"
+                and body.hourly_rate != emp.hourly_rate):
+            raise HTTPException(409, "合同起始日有在用合同（或紧接着上一份合同）时，改时薪必须先提交并执行调薪审批"
+                                     "（换到另一家集团公司的新合同也一样：同样的时薪可以直接签，新时薪先走调薪审批）。"
+                                     "不需要调薪审批的：培训合同之后或替换培训合同的合同（定首份工资），中断后重新入职的合同")
+    data = {**body.model_dump(exclude={"employer_change"}), **checked}
+    data["vacation_days"] = data["vacation_days"] if data["vacation_days"] is not None else round(24 * body.workdays_per_week / 6)
+    data["probation_end"] = data["probation_end"] or (body.start_date + timedelta(days=182))  # default: 6 months
     c = EmployeeContract(employee_id=emp.id, created_by=user.display_name,
                          contract_no=next_sequence_no(db, EmployeeContract, EmployeeContract.contract_no, make_prefix("AV")),
                          **data)
-    if c.status == "active":
-        for old in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id,
-                                                             EmployeeContract.status == "active")).all():
-            old.status = "ended"
-            # a superseded contract ends the day before the new one starts (e.g. framework → Minijob mid-year)
-            if old.start_date < c.start_date and (old.end_date is None or old.end_date >= c.start_date):
-                old.end_date = c.start_date - timedelta(days=1)
-        emp.hourly_rate = c.hourly_rate
-        emp.position = c.position or emp.position
-        emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
-        emp.join_date = emp.join_date or c.start_date
-        emp.status = "active"
-    db.add(c)
-    db.flush()
+    # everything below that ends, cancels or truncates a contract (and the pay fields that go with it) is one change:
+    # refused with 409, and nothing kept, when it would move a day of a paid month to another employer or pay basis —
+    # e.g. a backdated contract with the old employer that cancels a later contract whose payslip is issued
+    with paid_months_unchanged(db, emp):
+        if c.status == "active":
+            for old in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id,
+                                                                 EmployeeContract.status == "active")).all():
+                if old.id in skip:
+                    # replaced before its first day (e.g. a training signed ahead, then a contract that starts earlier):
+                    # it never takes effect, never covers a day and its pay switch never runs
+                    old.status, old.pay_switch_pending = "cancelled", False
+                    continue
+                if old.start_date > c.start_date:
+                    # the new contract starts before this one and replaces it entirely (e.g. backdated from 01.10 over a
+                    # training that starts 02.11): it covers no day and its pay switch never runs
+                    old.status, old.pay_switch_pending = "cancelled", False
+                    continue
+                old.status = "ended"
+                if old.start_date >= c.start_date:
+                    # replaced from its own first day once it has started (e.g. HR correcting a training entered with the
+                    # wrong type): a pay switch still due today must not run after this one
+                    old.pay_switch_pending = False
+                # a superseded contract ends the day before the new one starts (e.g. framework → Minijob mid-year); one
+                # replaced from its own first day then covers no day at all (contract_coverage), also not after a shorter
+                # replacement ends
+                if old.start_date <= c.start_date and (old.end_date is None or old.end_date >= c.start_date):
+                    old.end_date = c.start_date - timedelta(days=1)
+            if stale:
+                # F-P5: the ended / revised contracts of another company inside the new one's days (audited; rolled back
+                # with everything else on any 409 below, and refused by the paid-month guard when a paid month would change)
+                corrected = correct_stale_other_employer(db, stale, c, user)
+                if emp.leave_date is not None and emp.leave_date >= c.start_date and (
+                        c.end_date is None or c.end_date > emp.leave_date):
+                    # the leave date of the employment that ended with the old company: the person keeps working under the
+                    # new contract after it (a later day would otherwise be hidden from payroll and the paid-month guard)
+                    warnings.append(f"员工档案上的离职日 {emp.leave_date:%d.%m.%Y} 是和旧公司那段劳动关系的，新合同在那以后仍然有效："
+                                    "离职日已清空。旧公司的离职申报照常办（见换公司清单）")
+                    emp.leave_date = None
+            emp.position = c.position or emp.position
+            emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
+            emp.join_date = emp.join_date or c.start_date
+            emp.status = "active"
+            if emp.leave_date is not None and c.start_date > emp.leave_date:
+                # rehired on the same record: the old leave date no longer ends the employment (it would otherwise hide
+                # every later day from payroll and from the paid-month guard)
+                emp.leave_date = None
+            # Employee.entity_id caches the employer of the contract in force today; a contract that starts later switches
+            # it on its start date (apply_due_employers, HR job)
+            if c.employer_entity_id and c.start_date <= today and (c.end_date is None or c.end_date >= today):
+                emp.entity_id = c.employer_entity_id
+            if employer_change:
+                old_name, new_name = _employer_label(db, old_employer), _employer_label(db, c.employer_entity_id)
+                warnings.append(
+                    f"这是新的劳动关系：{old_name} 的合同到 {c.start_date - timedelta(days=1):%d.%m.%Y} 结束，"
+                    f"{c.start_date:%d.%m.%Y} 起由 {new_name} 雇用。工资按天分开：之前的天数进 {old_name} 的工资条和 LODAS，"
+                    f"之后的进 {new_name} 的。{old_name} 要办离职申报（Abmeldung，§ 28a SGB IV）、出 Urlaubsbescheinigung"
+                    f"（§ 6 Abs. 2 BUrlG），没休的年假折现（§ 7 Abs. 4 BUrlG）、Zeitkonto 最晚在下个月结清（§ 2 Abs. 2 MiLoG）——"
+                    f"书面转移协议约定由 {new_name} 接管的除外（需确认）；{new_name} 办入职申报（Anmeldung）。"
+                    "公司整体或部门转过去属于企业转让（§ 613a BGB，劳动关系自动转移，要书面告知员工），请先和律师确认（需确认）")
+            # coming from a training when a training is in force up to the new start (a cancelled one never paid an
+            # allowance; a running one does until the new start even when its signed-ahead follow-up is replaced), or when
+            # it replaces a training that has started from that training's own first day (HR correcting the contract type)
+            from_training = any(x is not None and x.contract_type == "ausbildung" for x in (previous, in_force))
+            if c.start_date > today:
+                # signed ahead: the current contract keeps paying until the start date (for a training § 17 Abs. 1, § 18
+                # Abs. 1 BBiG); the scheduled HR job (apply_due_contract_pay) switches pay model and rate on that day, so a
+                # new rate never reaches hours worked before the contract starts
+                c.pay_switch_pending = True
+                warnings.append(
+                    f"培训合同 {c.start_date:%d.%m.%Y} 才开始：在那之前照旧按现在的合同和时薪发工资；到开始那天系统自动改成按月发培训津贴"
+                    "（§ 17 Abs. 1、§ 18 Abs. 1 BBiG）" if training else
+                    f"正式合同 {c.start_date:%d.%m.%Y} 才开始：培训结束前照发培训津贴（§ 17 Abs. 1、§ 18 Abs. 1 BBiG，上职业学校的时间照付，"
+                    "§ 15 BBiG）；到开始那天系统自动改回按小时计薪。签的是固定月薪的，请在那天以后到员工档案改成固定月薪" if from_training else
+                    f"新合同 {c.start_date:%d.%m.%Y} 才开始：在那之前照旧按现在的合同和时薪 €{emp.hourly_rate or 0:.2f} 发工资；"
+                    f"到开始那天系统自动启用新时薪 €{c.hourly_rate:.2f}")
+            else:
+                warnings += _apply_contract_pay(emp, c, from_training, today)
+        db.add(c)
+        db.flush()
+        if c.status == "active":
+            # 0.3 (contract create is one of the four entry points of the AÜG / employer rules) and 0.4: refused with 409 and
+            # nothing kept (the savepoint is rolled back) — the other company's contract stays as it was
+            added = may_work.new_problems(db, emp.id, placements_before)
+            placements = may_work.placements_detail(
+                added, "这份合同会让下面的驻场违反派遣 / 雇主规则，请先结束或改派这些驻场，再签合同") if added else None
+            if other_employers and not body.employer_change:
+                raise HTTPException(409, employer_change_detail(db, other_employers, c.employer_entity_id, c.start_date, placements))
+            if placements:
+                raise HTTPException(409, placements)
+    checklist = []
+    if c.status == "active" and (employer_change or other_employers):
+        # the employer-change checklist (B§3.4): tasks on the person's checklist, not only a hint
+        checklist = employer_change_checklist(
+            db, emp, c, old_employer if employer_change else other_employers[0]["employer_entity_id"], user.display_name)
     if c.status == "active":
         for old_comp in db.scalars(select(EmployeeCompensation).where(
             EmployeeCompensation.employee_id == emp.id,
@@ -618,17 +1012,35 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
             base_hourly_rate=c.hourly_rate, components_json="[]", status="active",
             notes="由生效劳动合同初始化", created_by=user.display_name,
         ))
-    ev = _event(db, emp, "contract", f"签订{'（草稿）' if c.status == 'draft' else ''}劳动合同 {c.contract_no}", user,
-                event_date=c.signed_date or c.start_date, contract_id=c.id,
-                details={"type": c.contract_type, "start": c.start_date, "end": c.end_date, "hourly_rate": c.hourly_rate,
-                         "weekly_hours": c.weekly_hours})
+    details = {"type": c.contract_type, "start": c.start_date, "end": c.end_date, "hourly_rate": c.hourly_rate,
+               "weekly_hours": c.weekly_hours, "employer": _employer_label(db, c.employer_entity_id) if c.employer_entity_id else None}
+    if training:
+        details = {**details, "hourly_rate": None, "occupation": c.training_occupation, "months": c.training_months,
+                   "allowance_by_year": c.allowance_by_year, "trainer": c.trainer_username}
+    if corrected:
+        details = {**details, "corrected_contracts": corrected}   # F-P5: the other company's contracts it ended / cancelled
+        warnings.append("另一家公司已经结束 / 已被修订的合同也一并更正（换公司确认）："
+                        + "；".join(x["text"] for x in corrected) + "。已写入审计")
+    ev = _event(db, emp, "contract", f"签订{'（草稿）' if c.status == 'draft' else ''}{'培训' if training else '劳动'}合同 {c.contract_no}", user,
+                event_date=c.signed_date or c.start_date, contract_id=c.id, details=details)
     db.commit()
-    return {**_row(c), "event_id": ev.id}
+    if emp.primary_warehouse != home_before and emp.user_id and (account := db.get(User, emp.user_id)) is not None:
+        # the contract moved the home warehouse: client-WMS access follows it (services/wms_sso.access_for), so end the
+        # sessions in every WMS the person may no longer enter (in the background; an unreachable WMS never blocks)
+        from backend.services.wms_sso import revoke_lost
+        revoke_lost(db, account)
+    out = {**_row(c), "event_id": ev.id, "warnings": warnings, "employer_change_checklist": checklist,
+           "corrected_contracts": corrected}
+    if training:
+        from backend.services.ausbildung import template_values
+        out["template_values"] = template_values(db, c)
+    return out
 
 
 class AmendIn(BaseModel):
     effective_date: date
     change_summary: str
+    employer_entity_id: Optional[int] = None   # never changed by an amendment (422): another employer = a new contract
     position: Optional[str] = None
     warehouse_code: Optional[str] = None
     end_date: Optional[date] = None
@@ -637,6 +1049,16 @@ class AmendIn(BaseModel):
     hourly_rate: Optional[float] = Field(None, gt=0)
     vacation_days: Optional[int] = Field(None, ge=0, le=60)
     notice_period: Optional[str] = None
+    # Berufsausbildung only (e.g. extension § 8 Abs. 2 / § 21 Abs. 3 BBiG, higher allowance, new trainer)
+    training_occupation: Optional[str] = Field(None, max_length=120)
+    training_months: Optional[int] = Field(None, ge=1, le=63)
+    allowance_by_year: Optional[list[float]] = Field(None, max_length=6)
+    school_days_per_week: Optional[float] = Field(None, ge=0, le=5)
+    trainer_username: Optional[str] = Field(None, max_length=50)
+    trainer_aevo: Optional[bool] = None
+    credited_months: Optional[int] = Field(None, ge=0, le=47)
+    tarif_bound: Optional[bool] = None
+    tariff_name: Optional[str] = Field(None, max_length=120)
 
 
 @router.post("/contracts/{contract_id}/amend", status_code=201)
@@ -650,6 +1072,10 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
     if old.status != "active":
         raise HTTPException(400, "只能修改生效中的合同")
     emp = _scoped_emp(db, old.employee_id, user, "employees.write")
+    if body.employer_entity_id is not None and body.employer_entity_id != (old.employer_entity_id or emp.entity_id):
+        # the employer is a party to the contract: another one is a new employment relationship (new contract or a
+        # written transfer agreement; a Betriebsübergang § 613a BGB moves it by law — 需确认 with the lawyer)
+        raise HTTPException(422, EMPLOYER_CHANGE_BY_AMENDMENT)
     if body.hourly_rate is not None and body.hourly_rate != old.hourly_rate:
         raise HTTPException(409, "调薪必须先提交并执行调薪审批")
     require_employee_assignment_scope(
@@ -659,7 +1085,10 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
         warehouse=body.warehouse_code or emp.primary_warehouse,
         biz_line=emp.biz_line,
     )
-    changes = body.model_dump(exclude_unset=True, exclude={"effective_date", "change_summary"})
+    changes = body.model_dump(exclude_unset=True, exclude={"effective_date", "change_summary", "employer_entity_id"})
+    training = old.contract_type == "ausbildung"
+    if not training:
+        changes = {k: v for k, v in changes.items() if k not in TRAINING_INPUT_FIELDS}
     data = {c.name: getattr(old, c.name) for c in EmployeeContract.__table__.columns
             if c.name not in ("id", "contract_no", "parent_id", "status", "created_at", "created_by", "change_summary",
                               "signed_date")}
@@ -669,19 +1098,47 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
     ):
         old_days = max(1, int(old.workdays_per_week or 5))
         data["vacation_days"] = round(float(old.vacation_days or 0) * body.workdays_per_week / old_days)
-    new = EmployeeContract(**data, contract_no=f"{old.contract_no}-N{db.scalar(select(func.count(EmployeeContract.id)).where(EmployeeContract.parent_id == old.id)) + 1}",
-                           parent_id=old.id, status="active", change_summary=body.change_summary,
-                           created_by=user.display_name)
-    old.status = "amended"
-    if new.position:
-        emp.position = new.position
-    db.add(new)
-    db.flush()
-    diff = {k: {"from": getattr(old, k), "to": v} for k, v in changes.items() if v is not None and getattr(old, k) != v}
+    warnings: list[str] = []
+    # 0.3: a revision is one of the four entry points of the AÜG / employer rules (e.g. a training extended into the days of
+    # an AÜG placement): only the violations it adds to the person's placements block it
+    from backend.services import may_work
+    placements_before = may_work.employee_problems(db, emp.id)
+    # a revision with another end date, training period or allowance must not change a paid month either (e.g. a training
+    # shortened into a month whose allowance is issued): same check as create_contract, 409 and nothing kept
+    with paid_months_unchanged(db, emp):
+        if training:  # the amended version must still meet BBiG / JArbSchG (allowance, hours, vacation, period)
+            from types import SimpleNamespace
+            # the entry year follows start − credited months: re-derived (and the rule checked) only when the credited
+            # months are part of the amendment (start and entry year cannot be amended); otherwise the stored value is
+            # kept — a contract saved before the rule is checked against its own row, with a warning
+            rederive = "credited_months" in changes
+            if rederive:
+                data["entry_year"] = None
+            warnings, checked = _check_contract(SimpleNamespace(**data, keep_entry_year=not rederive), db, emp.id)
+            data.update(checked)
+            # pay follows the contract only once it has started; before that the HR job applies it on the start date
+            if data["start_date"] <= business_date() and not data.get("pay_switch_pending"):
+                emp.hourly_rate = data["hourly_rate"]
+                if emp.pay_type == "salary":
+                    emp.monthly_salary = data["monthly_allowance"]
+        new = EmployeeContract(**data, contract_no=f"{old.contract_no}-N{db.scalar(select(func.count(EmployeeContract.id)).where(EmployeeContract.parent_id == old.id)) + 1}",
+                               parent_id=old.id, status="active", change_summary=body.change_summary,
+                               created_by=user.display_name)
+        old.status = "amended"
+        old.pay_switch_pending = False  # the new version carries the switch still due; the HR job only runs active / ended rows
+        if new.position:
+            emp.position = new.position
+        db.add(new)
+        db.flush()
+        added = may_work.new_problems(db, emp.id, placements_before)
+        if added:
+            raise HTTPException(409, may_work.placements_detail(
+                added, "这次修订会让下面的驻场违反派遣 / 雇主规则，请先结束或改派这些驻场，再修订合同"))
+    diff ={k: {"from": getattr(old, k), "to": v} for k, v in changes.items() if v is not None and getattr(old, k) != v}
     ev = _event(db, emp, "amendment", f"合同修订 {new.contract_no}：{body.change_summary[:80]}", user,
                 event_date=body.effective_date, contract_id=new.id, details={"changes": diff, "parent": old.contract_no})
     db.commit()
-    return {**_row(new), "event_id": ev.id}
+    return {**_row(new), "event_id": ev.id, "warnings": warnings}
 
 
 class SalaryIn(BaseModel):
@@ -725,7 +1182,7 @@ def _scoped_approval_row(db: Session, approval_id: int, user: User):
 
 
 def _require_approval_view(user: User, approval: PersonnelApproval) -> None:
-    if approval.approval_type in approval_types(user):
+    if approval.approval_type in _decidable_types(user):
         return
     require_permission(user, "personnel.request")
     if approval.requested_by != _actor(user):
@@ -753,8 +1210,9 @@ def _approval_dict(
     *,
     attachments: Optional[list[dict]] = None,
     audits: Optional[list[PersonnelApprovalAudit]] = None,
+    viewer: Optional[User] = None,
 ) -> dict:
-    return {
+    out = {
         **_row(approval),
         "status": "pending" if approval.status == "requested" else approval.status,
         "payload": _approval_payload(approval),
@@ -763,6 +1221,22 @@ def _approval_dict(
         "attachments": attachments or [],
         "audit": [{**_row(audit)} for audit in (audits or [])],
     }
+    if viewer is None:
+        return out
+    try:
+        _require_decision_right(viewer, approval)
+        # the approval page shows 批准 / 驳回 only when this is true (decide_approval refuses the requester too)
+        out["can_decide"] = (approval.approval_type in _decidable_types(viewer)
+                             and approval.requested_by != _actor(viewer))
+    except HTTPException:
+        out["can_decide"] = False
+    if not _is_hr(viewer) and _is_sick_leave(approval):
+        # 0.15: outside HR a sick leave is 「缺勤」 — no type, notes, sick note or comments about it
+        out["payload"] = _mask_leave_fields(out["payload"])
+        out["decision_note"] = None
+        out["attachments"] = []
+        out["audit"] = [{**a, "note": None} for a in out["audit"]]
+    return out
 
 
 @router.post("/employees/{emp_id}/salary", status_code=201)
@@ -918,10 +1392,10 @@ class ApprovalDecisionIn(BaseModel):
 @router.get("/approvals")
 def list_approvals(status: Optional[str] = Query(None), employee_id: Optional[int] = Query(None),
                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    allowed_types = approval_types(user)
+    allowed_types = _decidable_types(user)   # 0.15: outside HR no terminations / pay changes to decide (own requests stay)
     stmt = scoped_employees(select(PersonnelApproval, Employee).join(Employee, Employee.id == PersonnelApproval.employee_id), user)
     if allowed_types:
-        stmt = stmt.where(PersonnelApproval.approval_type.in_(allowed_types))
+        stmt = stmt.where(or_(PersonnelApproval.approval_type.in_(allowed_types), PersonnelApproval.requested_by == _actor(user)))
     else:
         require_permission(user, "personnel.request")
         stmt = stmt.where(PersonnelApproval.requested_by == _actor(user))
@@ -931,7 +1405,7 @@ def list_approvals(status: Optional[str] = Query(None), employee_id: Optional[in
         stmt = stmt.where(PersonnelApproval.employee_id == employee_id)
     rows = db.execute(stmt.order_by(PersonnelApproval.requested_at.desc())).all()
     attachments = _approval_documents(db, [approval.id for approval, _ in rows])
-    return [_approval_dict(approval, employee, attachments=attachments.get(approval.id)) for approval, employee in rows]
+    return [_approval_dict(approval, employee, attachments=attachments.get(approval.id), viewer=user) for approval, employee in rows]
 
 
 @router.get("/approvals/{approval_id}")
@@ -951,6 +1425,7 @@ def get_approval(approval_id: int, user: User = Depends(get_current_user), db: S
         employee,
         attachments=_approval_documents(db, [approval.id]).get(approval.id),
         audits=audits,
+        viewer=user,
     )
 
 
@@ -1008,6 +1483,8 @@ def download_approval_attachment(
         raise HTTPException(404, "审批不存在")
     approval, _ = row
     _require_approval_view(user, approval)
+    if not _is_hr(user) and _is_sick_leave(approval):
+        raise HTTPException(404, "文件不存在")   # 0.15: a sick note stays with HR
     document = db.scalar(select(EmployeeDocument).where(
         EmployeeDocument.id == doc_id,
         EmployeeDocument.approval_id == approval.id,
@@ -1087,23 +1564,24 @@ def _execute_approval(db: Session, approval: PersonnelApproval, emp: Employee, u
                                                                       "approval_status": "executed", "notes": p.get("notes")})
     if approval.approval_type == "termination":
         last_day = date.fromisoformat(p["last_day"])
-        emp.leave_date = last_day
-        effective_now = last_day <= business_date()
-        if effective_now:
-            emp.status = "inactive"
-        # During the notice period the contract keeps running until the last day; the hourly
-        # termination job (services/terminations.py) ends it and the login once the day has passed.
-        for contract in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id, EmployeeContract.status == "active")):
-            if not contract.end_date or contract.end_date > last_day:
-                contract.end_date = last_day
-            if effective_now:
-                contract.status = "ended"
-        if emp.user_id and effective_now:
-            linked = db.get(User, emp.user_id)
-            if linked:
-                if p.get("deactivate_login"):
-                    linked.is_active = False
-                linked.account_category = "terminated"
+        # 实施总计划 0.5 (K4): the last day itself is an ordinary working day — only a last day already over ends the
+        # employment now (and only when no shift of that day is still open; otherwise the hourly job does it after the
+        # clock-out). The end runs through services/terminations.end_employment: login, WMS, badge, placements, aliases.
+        from backend.services.terminations import end_employment, termination_due
+        # the contracts end on the last day: the days up to it keep their employer and pay basis in every paid month
+        # (same check as every other change of contracts; the days after it nobody pays)
+        with paid_months_unchanged(db, emp):
+            emp.leave_date = last_day
+            # During the notice period the contract keeps running until the last day; the hourly
+            # termination job (services/terminations.py) ends it and the login once the day has passed.
+            for contract in db.scalars(select(EmployeeContract).where(EmployeeContract.employee_id == emp.id, EmployeeContract.status == "active")):
+                if not contract.end_date or contract.end_date > last_day:
+                    contract.end_date = last_day
+            if last_day < business_date() and termination_due(db, emp):
+                # people-10: the WMS revoke waits for decide_approval's commit and runs in the background
+                # (start_pending_wms_revokes), so the request never waits N × 10 s for unreachable WMS
+                end_employment(db, emp, deactivate_login=bool(p.get("deactivate_login", True)), actor=_actor(user),
+                               commit=False, revoke_wms="after_commit")
         return _event(db, emp, "termination", f"离职（{p['termination_type']}），最后工作日 {last_day:%Y-%m-%d}", user,
                       event_date=date.fromisoformat(p["notice_date"]) if p.get("notice_date") else business_date(),
                       details={**p, "approval_id": approval.id, "approval_status": "executed"})
@@ -1155,6 +1633,68 @@ def apply_due_salary_changes(db: Session) -> int:
     return done
 
 
+def apply_due_contract_pay(db: Session) -> int:
+    """Switch the pay model of contracts signed before they start, on the start date (called by the HR scheduled job):
+    a training contract → monthly allowance, the contract after a training → hourly (§ 17 Abs. 1, § 18 Abs. 1 BBiG).
+    Idempotent: each contract is switched once (pay_switch_pending is cleared); a contract superseded or over before
+    its turn only loses the flag."""
+    today = business_date()
+    rows = db.scalars(select(EmployeeContract).where(
+        EmployeeContract.pay_switch_pending == True,  # noqa: E712
+        EmployeeContract.status.in_(("active", "ended")), EmployeeContract.start_date <= today,
+    ).order_by(EmployeeContract.start_date, EmployeeContract.id)).all()
+    done = 0
+    for c in rows:
+        c.pay_switch_pending = False
+        emp = db.get(Employee, c.employee_id)
+        if emp is None or (c.end_date is not None and c.end_date < today):
+            continue
+        before = f"{emp.pay_type or 'hourly'} {emp.monthly_salary or emp.hourly_rate or '—'}"
+        # back to hourly only when this contract follows a training (a fixed-salary employee's ordinary follow-up
+        # contract keeps the salary pay model; it only brings its hourly rate)
+        prev = _contract_in_force(db, emp.id, c.start_date - timedelta(days=1), {c.id})
+        from_training = c.contract_type != "ausbildung" and prev is not None and prev.contract_type == "ausbildung"
+        _apply_contract_pay(emp, c, from_training, today)
+        after = (f"每月培训津贴 {emp.monthly_salary} €" if c.contract_type == "ausbildung" else
+                 f"按小时计薪 {emp.hourly_rate} €/h" if emp.pay_type != "salary" else f"固定月薪 {emp.monthly_salary} €")
+        _event(db, emp, "salary", f"合同 {c.contract_no} 开始，薪资方式自动生效：{after}", _SystemActor(),
+               event_date=c.start_date, contract_id=c.id, details={"before": before, "after": after, "contract": c.contract_no})
+        done += 1
+    if rows:
+        db.commit()
+    return done
+
+
+def apply_due_employers(db: Session) -> int:
+    """Employee.entity_id caches the employer of the contract in force today (called by the HR scheduled job, run at startup
+    and hourly): on the first day of a contract with another employer — a new employment relationship signed ahead — the
+    employee's company switches to it. Idempotent: only employees whose contract today names another employer than the
+    cached one. Payroll never reads the cache for a day with a contract (contract_coverage.employer_on)."""
+    from backend.services.contract_coverage import contract_on, coverage
+    today = business_date()
+    ids = set(db.scalars(select(EmployeeContract.employee_id).where(
+        EmployeeContract.employer_entity_id.is_not(None), EmployeeContract.status.in_(("active", "amended", "ended")),
+        EmployeeContract.start_date <= today,
+        or_(EmployeeContract.end_date.is_(None), EmployeeContract.end_date >= today))).all())
+    if not ids:
+        return 0
+    covers = coverage(db, ids, today, today)
+    done = 0
+    for emp in db.scalars(select(Employee).where(Employee.id.in_(ids)).order_by(Employee.id)).all():
+        c = contract_on([x for x in covers if x.contract.employee_id == emp.id], today)
+        if c is None or not c.employer_entity_id or c.employer_entity_id == emp.entity_id:
+            continue
+        before = emp.entity_id
+        emp.entity_id = c.employer_entity_id
+        _event(db, emp, "contract", f"合同 {c.contract_no} 开始：雇主公司 {_employer_label(db, before)} → {_employer_label(db, c.employer_entity_id)}",
+               _SystemActor(), event_date=c.start_date, contract_id=c.id,
+               details={"from_entity_id": before, "to_entity_id": c.employer_entity_id, "contract": c.contract_no})
+        done += 1
+    if done:
+        db.commit()
+    return done
+
+
 @router.post("/approvals/{approval_id}/decision")
 def decide_approval(approval_id: int, body: ApprovalDecisionIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     row = _scoped_approval_row(db, approval_id, user)
@@ -1162,6 +1702,7 @@ def decide_approval(approval_id: int, body: ApprovalDecisionIn, user: User = Dep
         raise HTTPException(404, "审批不存在")
     approval, emp = row
     require_approval_permission(user, approval.approval_type)
+    _require_decision_right(user, approval)   # 0.15: managers decide ordinary leave only
     # A salary change approved for a future date can still be withdrawn until it takes effect.
     revoking_scheduled = approval.status == "scheduled" and body.status == "rejected"
     if approval.status not in PENDING_APPROVAL_STATUSES and not revoking_scheduled:
@@ -1199,7 +1740,9 @@ def decide_approval(approval_id: int, body: ApprovalDecisionIn, user: User = Dep
         approval.event_id = event.id
         _approval_audit(db, approval, "rejected", user, body.note)
     db.commit()
-    return _approval_dict(approval, emp, attachments=_approval_documents(db, [approval.id]).get(approval.id))
+    from backend.services.terminations import start_pending_wms_revokes
+    start_pending_wms_revokes(db)   # a termination ended now: WMS revoke after the commit, in the background
+    return _approval_dict(approval, emp, attachments=_approval_documents(db, [approval.id]).get(approval.id), viewer=user)
 
 
 class NoteIn(BaseModel):
@@ -1283,18 +1826,28 @@ def update_template(tpl_id: int, body: TemplateUpdate, user: User = Depends(get_
     return _tpl_dict(t)
 
 
+def _employee_email(db: Session, emp: Employee) -> Optional[str]:
+    """E-mail from the employee record, else from the linked login account."""
+    if emp.email:
+        return emp.email
+    if emp.user_id:
+        u = db.get(User, emp.user_id)
+        return u.email if u is not None else None
+    return None
+
+
 class RenderIn(BaseModel):
     employee_id: int
     contract_id: Optional[int] = None
     values: dict = {}
-    mode: str = "preview"  # preview / save / docx
+    mode: str = "preview"  # preview / docx / pdf (download) / save / save_pdf (store into the employee's documents)
     title: Optional[str] = None
     event_id: Optional[int] = None
 
 
 @router.post("/templates/{tpl_id}/render")
 def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """按模板为员工生成文书：preview 返回 HTML；docx 直接下载；save 生成 DOCX 存入员工档案。"""
+    """按模板为员工生成文书：preview 返回 HTML；docx / pdf 直接下载；save / save_pdf 生成 DOCX / PDF 存入员工档案。"""
     _hr(user)
     t = db.get(DocTemplate, tpl_id)
     if t is None:
@@ -1306,7 +1859,10 @@ def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_curren
             .order_by(EmployeeContract.start_date.desc(), EmployeeContract.id.desc())))
     if contract is not None and contract.employee_id != emp.id:
         raise HTTPException(400, "合同不属于该员工")
-    ctx = build_context(emp, contract, settings_store.get_all())
+    # company data of the employer that is party to the contract (falls back to the employee's employer / global settings)
+    from backend.services.group import company_for
+    settings = company_for(db, (contract.employer_entity_id if contract is not None else None) or emp.entity_id)
+    ctx = build_context(emp, contract, settings)
     values = {k: str(v) for k, v in (body.values or {}).items() if v not in (None, "")}
     warnings: list[str] = []
     if t.code == "EINSATZ_KURZFRISTIG":
@@ -1329,14 +1885,20 @@ def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_curren
     if body.mode == "preview":
         return {"html": to_html(text), "missing": missing, "title": title, "warnings": warnings,
                 "fields": [{**f, "value": values.get(f["key"]) or ctx.get(f["key"], "")} for f in fields_of(t.body)]}
-    data = to_docx(text, title)
-    fname = f"{t.code}_{emp.emp_no}_{business_date():%Y%m%d}.docx"
-    if body.mode == "docx":
-        return Response(content=data, media_type=DOCX_MIME,
+    if body.mode not in ("docx", "pdf", "save", "save_pdf"):
+        raise HTTPException(400, "mode 只能是 preview / docx / pdf / save / save_pdf")
+    as_pdf = body.mode in ("pdf", "save_pdf")
+    if as_pdf:
+        data = to_pdf(text, title, letterhead={"name": settings.get("company_name"), "address": settings.get("company_address"),
+                                               "register": settings.get("company_register")})
+        mime = "application/pdf"
+    else:
+        data, mime = to_docx(text, title), DOCX_MIME
+    fname = f"{t.code}_{emp.emp_no}_{business_date():%Y%m%d}.{'pdf' if as_pdf else 'docx'}"
+    if body.mode in ("docx", "pdf"):
+        return Response(content=data, media_type=mime,
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}",
                                  "Cache-Control": "private, no-store"})
-    if body.mode != "save":
-        raise HTTPException(400, "mode 只能是 preview / docx / save")
     require_permission(user, "employees.write")
     if missing:
         raise HTTPException(400, f"还有未填写的字段：{', '.join(missing)}")
@@ -1355,7 +1917,11 @@ def render_template(tpl_id: int, body: RenderIn, user: User = Depends(get_curren
     if not event_id:
         _event(db, emp, "document", f"生成文书：{title}", user, details={"template": t.code, "version": t.version, "document_id": doc.id})
     db.commit()
-    return _doc_dict(doc, blob)
+    out = _doc_dict(doc, blob)
+    if body.mode == "save_pdf":  # one-click flows need the document ref + where to send it
+        out.update({"document_id": doc.id, "filename": blob.filename, "title": title, "employee_email": _employee_email(db, emp),
+                    "employee_name": emp.name, "employee_address": emp.address})
+    return out
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -1384,28 +1950,71 @@ def _sop_visible_to(s: SopDocument, user: User) -> bool:
     return isinstance(roles, list) and user.role in roles
 
 
+def _sop_published(db: Session, s: SopDocument, rev) -> dict:
+    """What readers see: the current published revision (P0-5), never the working copy."""
+    from types import SimpleNamespace
+    from backend.services.sop_revisions import revision_media
+    body = _sop_body(SimpleNamespace(content=rev.content))
+    media = [{**m, "sop_id": s.id, "file": blob_meta(db.get(FileBlob, m.get("file_id"))) if m.get("file_id") else None}
+             for m in revision_media(rev)]
+    return {"title": rev.title, "category": rev.category, "language": rev.language, "warehouse_code": rev.warehouse_code,
+            "description": rev.description, "content": rev.content, "file_id": rev.file_id, "version": rev.version_label,
+            "code": rev.sop_code, "file": blob_meta(db.get(FileBlob, rev.file_id)) if rev.file_id else None, "media": media,
+            "audience_roles": body.get("audience_roles", []), "steps": body.get("steps", []),
+            "flowchart": body.get("flowchart", []), "intro": body.get("intro", "")}
+
+
+def _sop_draft(db: Session, s: SopDocument) -> dict:
+    body = _sop_body(s)
+    media = [{**_row(item), "file": blob_meta(db.get(FileBlob, item.file_id))}
+             for item in db.scalars(select(SopMedia).where(SopMedia.sop_id == s.id).order_by(SopMedia.created_at)).all()]
+    return {"title": s.title, "category": s.category, "language": s.language, "warehouse_code": s.warehouse_code,
+            "description": s.description, "content": s.content, "file_id": s.file_id, "code": s.code, "required": s.required,
+            "is_active": s.is_active, "file": blob_meta(db.get(FileBlob, s.file_id)) if s.file_id else None, "media": media,
+            "audience_roles": body.get("audience_roles", []), "steps": body.get("steps", []),
+            "flowchart": body.get("flowchart", []), "intro": body.get("intro", "")}
+
+
 @router.get("/sop")
 def list_sop(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """SOPs as published (current immutable revision). Editors also get the working copy (draft), whether it has
+    unpublished changes, the revision count and how many people acknowledged the revision that counts."""
+    from types import SimpleNamespace
+    from backend.services import sop_revisions as sr
     _sop_reader(user)
+    if sr.backfill_legacy(db):
+        db.commit()
+    editor = user.role in SOP_EDIT_ROLES
     stmt = select(SopDocument).order_by(SopDocument.required.desc(), SopDocument.category, SopDocument.title)
-    if user.role not in SOP_EDIT_ROLES:
+    if not editor:
         stmt = stmt.where(SopDocument.is_active == True)  # noqa: E712
-    sops = [s for s in db.scalars(stmt).all() if _sop_visible_to(s, user)]
-    mine = {(a.sop_id, a.version) for a in db.scalars(select(SopAck).where(SopAck.user_id == user.id)).all()}
-    # 只统计当前版本的确认人数（SOP 更新版本后需重新学习）
-    counts = {(sid, ver): n for sid, ver, n in db.execute(
-        select(SopAck.sop_id, SopAck.version, func.count(SopAck.id)).group_by(SopAck.sop_id, SopAck.version)).all()}
+    me = db.scalar(select(Employee).where(Employee.user_id == user.id))
+    rows, unpublished = [], []
+    for s in db.scalars(stmt).all():
+        rev = sr.current_revision(db, s.id)
+        if rev is None and editor:
+            unpublished.append(s)   # a seeded template (never published): only editors see it, to review and publish
+            continue
+        if rev is None or not _sop_visible_to(SimpleNamespace(content=rev.content), user):
+            continue
+        rows.append((s, rev))
+    counts = sr.ack_counts(db, [s.id for s, _ in rows]) if editor else {}
     out = []
-    for s in sops:
-        blob = db.get(FileBlob, s.file_id) if s.file_id else None
-        body = _sop_body(s)
-        media = []
-        for item in db.scalars(select(SopMedia).where(SopMedia.sop_id == s.id).order_by(SopMedia.created_at)).all():
-            media.append({**_row(item), "file": blob_meta(db.get(FileBlob, item.file_id))})
-        out.append({**_row(s), "file": blob_meta(blob), "media": media, "acked": (s.id, s.version) in mine,
-                    "audience_roles": body.get("audience_roles", []), "steps": body.get("steps", []),
-                    "flowchart": body.get("flowchart", []), "intro": body.get("intro", ""),
-                    "ack_count": counts.get((s.id, s.version), 0) if user.role in SOP_EDIT_ROLES else None})
+    for s, rev in rows:
+        base = sr.ack_baseline(db, s.id)
+        item = {**_row(s), **_sop_published(db, s, rev), "revision": sr.revision_dict(rev),
+                "ack_revision_no": base.revision_no if base else rev.revision_no,
+                "acked": sr.has_acknowledged(db, s.id, me, user.id),
+                "ack_count": counts.get(s.id, 0) if editor else None}
+        if editor:
+            item.update({"draft": _sop_draft(db, s), "draft_dirty": sr.draft_hash(db, s) != rev.content_sha256,
+                         "revision_count": rev.revision_no, "binding_count": sr.binding_count(db, s.id)})
+        out.append(item)
+    for s in unpublished:
+        draft = _sop_draft(db, s)
+        out.append({**_row(s), **draft, "version": "—", "revision": None, "unpublished": True, "template": sr.is_template(s),
+                    "ack_revision_no": None, "acked": False, "ack_count": 0, "draft": draft, "draft_dirty": True,
+                    "revision_count": 0, "binding_count": sr.binding_count(db, s.id)})
     return out
 
 
@@ -1444,16 +2053,35 @@ async def create_sop(
     title: str = Form(...), category: str = Form("process"), language: str = Form("zh"),
     warehouse_code: Optional[str] = Form(None), description: Optional[str] = Form(None),
     content: Optional[str] = Form(None), version: str = Form("1.0"), required: bool = Form(False),
-    file: Optional[UploadFile] = File(None),
+    file: Optional[UploadFile] = File(None), code: Optional[str] = Form(None),
     user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
     if user.role not in SOP_EDIT_ROLES:
         raise HTTPException(403, "Forbidden")
+    from backend.services import sop_revisions as sr
     s = SopDocument(created_by=user.display_name)
     await _sop_save(db, user, s, title, category, language, warehouse_code, description, content, version, required, file)
     db.add(s)
+    db.flush()
+    s.code = _sop_code_checked(db, s, code)
+    # a new SOP is published right away as revision 1 (the free-text version field is no longer used: numbers count up)
+    rev = sr.publish(db, s, user.display_name, "major", "首次发布")
     db.commit()
-    return _row(s)
+    return {**_row(s), "revision": sr.revision_dict(rev)}
+
+
+def _sop_code_checked(db: Session, s: SopDocument, code: Optional[str]) -> Optional[str]:
+    """Optional short code (A–Z, 0–9, - _; 2–40), unique across SOPs; None keeps the automatic SOP-<id>."""
+    import re
+    value = (code or "").strip().upper()
+    if not value:
+        return None
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{1,39}", value):
+        raise HTTPException(400, "SOP 代码只能用字母、数字、- 和 _（2–40 位），例如 SOP-RET-01")
+    clash = db.scalar(select(SopDocument.id).where(func.upper(SopDocument.code) == value, SopDocument.id != s.id))
+    if clash or (value.startswith("SOP-") and value[4:].isdigit() and int(value[4:]) != s.id):
+        raise HTTPException(409, f"SOP 代码 {value} 已被别的 SOP 使用")
+    return value
 
 
 @router.put("/sop/{sop_id}")
@@ -1462,27 +2090,58 @@ async def update_sop(
     title: str = Form(...), category: str = Form("process"), language: str = Form("zh"),
     warehouse_code: Optional[str] = Form(None), description: Optional[str] = Form(None),
     content: Optional[str] = Form(None), version: str = Form("1.0"), required: bool = Form(False),
-    is_active: bool = Form(True), file: Optional[UploadFile] = File(None),
+    is_active: bool = Form(True), file: Optional[UploadFile] = File(None), code: Optional[str] = Form(None),
     user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
+    """Edits the working copy (草稿) only: published revisions never change (P0-5). Readers, acknowledgements and the
+    dispatch gate keep using the current revision until POST /sop/{id}/publish makes the draft the next revision.
+    Active / required take effect at once (they are not part of the content)."""
     if user.role not in SOP_EDIT_ROLES:
         raise HTTPException(403, "Forbidden")
+    from backend.services import sop_revisions as sr
     s = db.get(SopDocument, sop_id)
     if s is None:
         raise HTTPException(404, "SOP 不存在")
+    sr.backfill_legacy(db, [s.id])   # a SOP from before revisions keeps what readers saw as revision 1
+    label = s.version
     await _sop_save(db, user, s, title, category, language, warehouse_code, description, content, version, required, file)
+    s.version = label                # the version label belongs to the published revision, not to the draft
+    s.code = _sop_code_checked(db, s, code) if code is not None else s.code
     s.is_active = is_active
+    db.flush()
+    rev = sr.current_revision(db, s.id)
+    dirty = rev is None or sr.draft_hash(db, s) != rev.content_sha256
     db.commit()
-    return _row(s)
+    return {**_row(s), "revision": sr.revision_dict(rev), "draft_dirty": dirty,
+            "message": "草稿已保存。点「发布新版本」后员工才能看到，并按改版类别决定是否需要重新确认" if dirty else "已保存（内容和当前版本一样）"}
 
 
 @router.get("/sop/{sop_id}/file")
-def sop_file(sop_id: int, inline: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def sop_file(sop_id: int, inline: bool = False, draft: bool = False, revision_id: Optional[int] = None,
+             user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The attachment of the current published revision; editors may also open the draft's (draft=1) or an older
+    revision's (revision_id)."""
+    from types import SimpleNamespace
+    from backend.models.qualification import SopRevision
+    from backend.services import sop_revisions as sr
     _sop_reader(user)
     s = db.get(SopDocument, sop_id)
-    if s is None or not _sop_visible_to(s, user) or not s.file_id or (not s.is_active and user.role not in SOP_EDIT_ROLES):
+    editor = user.role in SOP_EDIT_ROLES
+    if s is None or (not s.is_active and not editor):
         raise HTTPException(404, "文件不存在")
-    return file_response(db.get(FileBlob, s.file_id), inline=inline)
+    if draft and editor:
+        file_id = s.file_id
+    else:
+        rev = db.get(SopRevision, revision_id) if revision_id and editor else sr.current_revision(db, s.id)
+        if rev is None and editor:
+            file_id = s.file_id   # a SOP not migrated yet: its row is what readers saw
+        elif rev is None or rev.sop_id != s.id or not _sop_visible_to(SimpleNamespace(content=rev.content), user):
+            raise HTTPException(404, "文件不存在")
+        else:
+            file_id = rev.file_id
+    if not file_id:
+        raise HTTPException(404, "文件不存在")
+    return file_response(db.get(FileBlob, file_id), inline=inline)
 
 
 @router.post("/sop/{sop_id}/media", status_code=201)
@@ -1537,12 +2196,27 @@ def get_sop_media(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from types import SimpleNamespace
+    from backend.services import sop_revisions as sr
     _sop_reader(user)
     sop = db.get(SopDocument, sop_id)
     media = db.scalar(select(SopMedia).where(SopMedia.id == media_id, SopMedia.sop_id == sop_id))
-    if sop is None or media is None or not sop.is_active and user.role not in SOP_EDIT_ROLES or not _sop_visible_to(sop, user):
+    editor = user.role in SOP_EDIT_ROLES
+    if sop is None or not sop.is_active and not editor:
         raise HTTPException(404, "图片不存在")
-    blob = db.get(FileBlob, media.file_id)
+    file_id = None
+    if editor:
+        # the draft's image, or one kept in a published revision (deleted from the draft since)
+        file_id = media.file_id if media else next((m.get("file_id") for r in sr.revisions(db, sop.id) for m in sr.revision_media(r)
+                                                    if m.get("id") == media_id), None)
+    else:
+        # readers see the images of the current published revision only
+        rev = sr.current_revision(db, sop.id)
+        if rev is not None and _sop_visible_to(SimpleNamespace(content=rev.content), user):
+            file_id = next((m.get("file_id") for m in sr.revision_media(rev) if m.get("id") == media_id), None)
+        elif rev is None and media is not None and not sr.is_template(sop) and _sop_visible_to(sop, user):
+            file_id = media.file_id   # a SOP not migrated yet (never a seeded template: readers see nothing of it)
+    blob = db.get(FileBlob, file_id) if file_id else None
     if blob is None:
         raise HTTPException(404, "图片不存在")
     return file_response(blob, inline=True)
@@ -1550,23 +2224,34 @@ def get_sop_media(
 
 @router.post("/sop/{sop_id}/ack")
 def ack_sop(sop_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """确认已学习（按版本记录；SOP 更新版本后需重新确认）。"""
+    """确认已学习当前发布的版本（按修订版本记录；大改 / 安全相关的新版本需重新确认，小改不需要）。"""
+    from types import SimpleNamespace
+    from backend.services import sop_revisions as sr
+    from backend.services.qualification import qualification_changed
     _sop_reader(user)
     s = db.get(SopDocument, sop_id)
-    if s is None or not s.is_active or not _sop_visible_to(s, user):
+    if s is None or not s.is_active:
         raise HTTPException(404, "SOP 不存在")
-    exists = db.scalar(select(SopAck.id).where(SopAck.sop_id == sop_id, SopAck.user_id == user.id, SopAck.version == s.version))
-    if not exists:
-        emp = db.scalar(select(Employee).where(Employee.user_id == user.id)) or \
-            db.scalar(select(Employee).where(Employee.name == user.display_name))
-        db.add(SopAck(sop_id=sop_id, user_id=user.id, employee_id=emp.id if emp else None,
-                      display_name=user.display_name, version=s.version))
-        db.commit()
-    return {"ok": True}
+    sr.backfill_legacy(db, [s.id])
+    rev = sr.current_revision(db, s.id)
+    if rev is None or not _sop_visible_to(SimpleNamespace(content=rev.content), user):
+        raise HTTPException(404, "SOP 不存在")
+    # only the account's own employee record (never a name match: that could acknowledge for someone else)
+    emp = db.scalar(select(Employee).where(Employee.user_id == user.id))
+    _, created = sr.record_ack(db, s, rev, display_name=user.display_name, user_id=user.id, employee=emp, method="self")
+    db.commit()
+    if created and emp is not None:
+        qualification_changed(db, [emp.id])
+    return {"ok": True, "revision": sr.revision_dict(rev)}
 
 
 @router.get("/sop/{sop_id}/acks")
 def sop_acks(sop_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Every acknowledgement, newest first, with the revision it was for (revision_no None = an older legacy version)."""
+    from backend.models.qualification import SopRevision
     if user.role not in SOP_EDIT_ROLES:
         raise HTTPException(403, "Forbidden")
-    return [_row(a) for a in db.scalars(select(SopAck).where(SopAck.sop_id == sop_id).order_by(SopAck.acked_at.desc())).all()]
+    numbers = {r.id: r.revision_no for r in db.scalars(select(SopRevision).where(SopRevision.sop_id == sop_id)).all()}
+    return [{**_row(a), "revision_no": numbers.get(a.revision_id), "method": a.method or "self",
+             "has_evidence": bool(a.evidence_file_id)}
+            for a in db.scalars(select(SopAck).where(SopAck.sop_id == sop_id).order_by(SopAck.acked_at.desc())).all()]
