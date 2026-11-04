@@ -344,12 +344,15 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
           <div className="mz-section">账号</div>
           {isNew && (
             <div className="mz-field"><label>用户名</label>
-              <input className="mz-input" value={f.username} onChange={e => set('username', e.target.value.trim())} autoFocus /></div>
+              <input className="mz-input" value={f.username} autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={30}
+                onChange={e => set('username', e.target.value.trim().toLowerCase())} autoFocus />
+              <div className="mz-hint" style={{ color: f.username && !/^[a-z0-9]{3,30}$/.test(f.username) ? 'var(--rd, #c0392b)' : undefined }}>
+                只用英文字母和数字（3–30 位），不要空格、横线、下划线、点；登录时不分大小写。填了邮箱以后也可以用邮箱登录。</div></div>
           )}
           <div className="mz-field"><label>显示名称</label>
             <input className="mz-input" value={f.display_name} onChange={e => set('display_name', e.target.value)} />
           </div>
-          <div className="mz-field"><label>关联邮箱（用于找回密码）</label>
+          <div className="mz-field"><label>关联邮箱（可以用来登录，也用于找回密码）</label>
             <input className="mz-input" type="email" value={f.email || ''} onChange={e => set('email', e.target.value)} placeholder="name@example.com" disabled={f.username === 'admin'} />
             <span className="mz-hint">{f.username === 'admin' ? '管理员邮箱由 Railway 变量 ADMIN_RECOVERY_EMAIL 管理。' : '密码重置链接只发送到此账号关联的邮箱。'}</span>
           </div>

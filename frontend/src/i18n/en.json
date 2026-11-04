@@ -1,7 +1,7 @@
 {
   "login.title": "Unified system login",
   "login.admin": "Admin Login",
-  "login.username": "Username",
+  "login.username": "Username / email",
   "login.password": "Password",
   "login.btn": "Sign In",
   "login.err_empty": "Please enter username and password",

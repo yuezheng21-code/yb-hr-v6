@@ -1,6 +1,6 @@
 """
 渊博579 HR V7 — Auth Router
-POST /api/v1/auth/login    — Login (username + password)
+POST /api/v1/auth/login    — Login (username or e-mail + password)
 GET  /api/v1/auth/me       — Current user info
 PUT  /api/v1/auth/password — Change password
 POST /api/v1/auth/refresh  — (placeholder)
@@ -106,17 +106,21 @@ def login(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    username = body.username.lower()
-    key = f"pw:{login_guard.client_ip(request)}:{username}"
+    # 登录名 (services/login_id): username in any case or e-mail; the account-wide limit counts per account, whichever
+    # was typed
+    from backend.services.login_id import find_account
+    typed = (body.username or "").strip().lower()
+    key = f"pw:{login_guard.client_ip(request)}:{typed}"
     login_guard.check(key)
-    login_guard.check_account(username)
-    user = db.scalar(select(User).where(User.username == body.username))
+    user = find_account(db, body.username)
+    account = (user.username if user is not None else typed).lower()
+    login_guard.check_account(account)
     if user is None or not user.is_active or not _password_ok(user, body.password):
         login_guard.fail(key)
-        login_guard.fail(f"acct:{username}")
+        login_guard.fail(f"acct:{account}")
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     login_guard.success(key)
-    login_guard.success(f"acct:{username}")
+    login_guard.success(f"acct:{account}")
     user.last_login = datetime.utcnow()
     db.commit()
     token = token_for(user)

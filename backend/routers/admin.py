@@ -189,9 +189,10 @@ def create_user(
             raise HTTPException(409, "该员工已经关联登录账号")
     elif body.role not in ROLES_ALLOWED:
         raise HTTPException(400, f"Invalid role: {body.role}")
-    existing = db.scalar(select(User).where(User.username == body.username))
-    if existing:
-        raise HTTPException(409, f"Username '{body.username}' already exists")
+    from backend.services.login_id import clean_username, username_taken
+    body.username = clean_username(body.username)   # letters and digits only (workers type it on a phone)
+    if username_taken(db, body.username):
+        raise HTTPException(409, f"用户名「{body.username}」已被使用")
     password_length = len(body.password.encode("utf-8"))
     if len(body.password) < (12 if not is_admin else 8):
         raise HTTPException(400, "人事创建的初始密码至少 12 位" if not is_admin else "密码至少 8 位")
@@ -199,6 +200,11 @@ def create_user(
         raise HTTPException(400, "密码不能超过 72 个 UTF-8 字节")
     if body.email and db.scalar(select(User.id).where(func.lower(User.email) == body.email)):
         raise HTTPException(409, "该邮箱已关联其他账号")
+    from backend.services.login_id import check_account_email
+    if body.email:   # the e-mail logs in: not another person's employee record either
+        linked = db.get(Employee, body.employee_id) if body.employee_id else None
+        if linked is None or (linked.email or "").strip().lower() != body.email:
+            check_account_email(db, body.email)
     hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
     new_user = User(
         username=body.username,
@@ -251,6 +257,8 @@ def update_user(
         ))
         if duplicate_email:
             raise HTTPException(409, "该邮箱已关联其他账号")
+        from backend.services.login_id import check_account_email
+        check_account_email(db, update_data["email"], user_id)   # the e-mail logs in: not another person's record
     raw_password = update_data.pop("password", None)
     employee_id_marker = object()
     employee_id = update_data.pop("employee_id", employee_id_marker)

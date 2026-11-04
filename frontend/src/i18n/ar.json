@@ -1,7 +1,7 @@
 {
   "login.title": "تسجيل دخول موحد للنظام",
   "login.admin": "تسجيل المشرف",
-  "login.username": "اسم المستخدم",
+  "login.username": "اسم المستخدم / البريد الإلكتروني",
   "login.password": "كلمة المرور",
   "login.btn": "تسجيل الدخول",
   "login.err_empty": "أدخل اسم المستخدم وكلمة المرور",

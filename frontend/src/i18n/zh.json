@@ -1,7 +1,7 @@
 {
   "login.title": "统一系统登录",
   "login.admin": "管理员登录",
-  "login.username": "用户名",
+  "login.username": "用户名 / 邮箱",
   "login.password": "密码",
   "login.btn": "登 录",
   "login.err_empty": "请填写用户名和密码",
