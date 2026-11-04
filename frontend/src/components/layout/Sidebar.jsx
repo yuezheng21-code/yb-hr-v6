@@ -7,7 +7,7 @@ import { useTheme } from '../../context/ThemeContext.jsx';
 import { ChevronDown, LogOut, Moon, Sun } from 'lucide-react';
 import { brandMotto, brandCompanyName } from '../../brand.js';
 
-const ROLE_COLORS = { client:'#0ea5a4',admin:'#4f6ef7',hr:'#a78bfa',wh:'#f5a623',fin:'#2dd4a0',mgr:'#ff6b9d',sup:'#f0526c',worker:'#38bdf8',chair:'#6d5ce8',ceo:'#7b61ff',operations_director:'#ef7b45',regional_manager:'#ef9a3d',warehouse_manager:'#dea336',team_leader:'#48a898' };
+const ROLE_COLORS = { client:'#0ea5a4',admin:'#4f6ef7',hr:'#a78bfa',wh:'#f5a623',fin:'#2dd4a0',mgr:'#ff6b9d',sup:'#f0526c',worker:'#38bdf8',chair:'#6d5ce8',ceo:'#7b61ff',operations_director:'#ef7b45',regional_manager:'#ef9a3d',warehouse_manager:'#dea336',team_leader:'#48a898',office_admin:'#8a7f5c' };
 
 function useUnreadCount(token, enabled = true) {
   const [count, setCount] = useState(0);

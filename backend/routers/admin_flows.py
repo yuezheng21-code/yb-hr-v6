@@ -60,7 +60,7 @@ STAGE_ROLE = {
 ASSET_TYPES = {"fuel_card", "vehicle", "internet", "mobile", "office", "equipment", "insurance", "other"}
 ASSET_STATUSES = {"active", "pending", "maintenance", "ended"}
 PRIORITIES = {"low", "normal", "high", "urgent"}
-WORKFLOW_ROLES = {"admin", "hr", "fin", "mgr", "wh"}
+WORKFLOW_ROLES = {"admin", "hr", "fin", "mgr", "wh", "office_admin"}
 MAX_DETAILS_BYTES = 40_000
 MAX_HANDLERS = 10
 

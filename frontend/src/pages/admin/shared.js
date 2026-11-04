@@ -1,5 +1,6 @@
 export const ROLE_META = {
-  admin:  { label: '管理员',   desc: '全部功能与系统配置', color: '#4f6ef7' },
+  admin:  { label: '管理员',   desc: '系统管理员（IT）：全部功能与系统配置', color: '#4f6ef7' },
+  office_admin: { label: '行政', desc: '办公室序列：行政工作台、部门流转、合规、邮件与信函、集团公司资料', color: '#8a7f5c' },
   hr:     { label: 'HR',       desc: '员工、工时、报价、派遣', color: '#a78bfa' },
   mgr:    { label: '运营经理', desc: '运营数据与审批', color: '#ff6b9d' },
   fin:    { label: '财务',     desc: '工时审批、月度结算', color: '#2dd4a0' },

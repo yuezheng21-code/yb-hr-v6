@@ -14,3 +14,6 @@ class ClockPunchIn(BaseModel):
     longitude: Optional[float] = None
     accuracy_m: Optional[float] = None
     warehouse_code: Optional[str] = None
+    # 组织层级 (services/org.py): office / region tier only — home (居家办公) or trip (出差): recorded without a location
+    # check and without a stored position
+    place: Optional[str] = None

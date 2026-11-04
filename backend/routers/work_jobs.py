@@ -233,6 +233,8 @@ def site_packages(warehouse_code: str, user: User = Depends(get_current_user), d
 def create_job(body: JobIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _dispatcher(user)
     code = require_site_scope(db, user, body.warehouse_code)
+    from backend.services.org import refuse_office
+    refuse_office(db, code, "派工")
     package_id = _package_for_job(db, user, code, body.work_package_id)
     op = db.get(OperationType, body.operation_type_id) if body.operation_type_id else None
     if body.operation_type_id and (op is None or not op.is_active):
@@ -1149,8 +1151,9 @@ def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_cu
     if user.role not in BOARD_ROLES:
         raise HTTPException(403, "无权查看实时作业看板")
     visible = site_warehouse_codes(db, user)
+    from backend.services.org import is_office
     codes = [w.code for w in db.scalars(select(Warehouse).where(Warehouse.status == "active").order_by(Warehouse.code)).all()
-             if visible is None or w.code in visible]
+             if (visible is None or w.code in visible) and not is_office(w)]   # 组织层级: an office is no site
     if warehouse_code:
         code = warehouse_code.strip().upper()
         if code not in codes:

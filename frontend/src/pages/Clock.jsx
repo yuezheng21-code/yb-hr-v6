@@ -37,6 +37,8 @@ export default function Clock({ token, user }) {
   const [ownStatus, setOwnStatus] = useState('loading');
   const [ownError, setOwnError] = useState('');
   const [punching, setPunching] = useState(false);
+  const [myTier, setMyTier] = useState(null);   // 组织层级: office / region tier may record 居家办公 / 出差
+  useEffect(() => { api('/api/v1/org/meta', { token }).then(m => setMyTier(m.my_tier)).catch(() => {}); }, [token]);
   const [locationStatus, setLocationStatus] = useState('');
   const [scannedWarehouse, setScannedWarehouse] = useState('');
   const [mine, setMine] = useState(null);
@@ -183,6 +185,21 @@ export default function Clock({ token, user }) {
       showToast(answer === 'no' ? '已申报：没有休息（工时不扣）' : `已申报休息 ${r.declared_break_minutes} 分钟`);
     } catch (e) { showToast(e.message, 'err'); }
   };
+  // 组织层级 (decision 2026-11-04): 居家办公 / 出差 — recorded without a location check and without a stored position
+  const remotePunch = async (clockType, place) => {
+    setPunching(true);
+    try {
+      const result = await api('/api/v1/clock', { method: 'POST', body: { clock_type: clockType, place }, token });
+      if (result?.needs_break_declaration) setBreakQ({ ...result, other: '' });
+      await loadOwn();
+      showToast(result?.duplicate ? result.message : `${place === 'home' ? '居家办公' : '出差'}${clockType === 'in' ? '上班' : '下班'}已记录（不记录位置）`);
+    } catch (error) {
+      showToast(error.message, 'err');
+    } finally {
+      setPunching(false);
+    }
+  };
+
   const punch = async (clockType, opts = {}) => {
     const packageId = clockType === 'in' && !opts.skipPackage && choices.length > 0 ? pkg : null;
     if (!scannedWarehouse) {
@@ -311,6 +328,19 @@ export default function Clock({ token, user }) {
             {isIn ? <LogOut size={28} strokeWidth={1.5} /> : <LogIn size={28} strokeWidth={1.5} />}
             <div style={{ fontSize:14,fontWeight:500 }}>{punching ? '定位中…' : (isIn ? t('clock.clock_out') : t('clock.clock_in'))}</div>
           </button>}
+          {!openChoice && ['office', 'region'].includes(myTier) && (
+            <div style={{ display:'flex',flexDirection:'column',alignItems:'center',gap:8,marginTop:14 }}>
+              <div className="mz-muted" style={{ fontSize:12 }}>
+                {myTier === 'office' ? '办公室序列：在办公室扫办公室打卡码，或记居家办公 / 出差' : '区域经理：本片区的仓库都算你的地点（外勤），出差不在仓库时用下面的按钮'}
+              </div>
+              <div style={{ display:'flex',gap:8,flexWrap:'wrap',justifyContent:'center' }}>
+                {myTier === 'office' && <button type="button" className="mz-btn" disabled={punching} onClick={() => remotePunch(isIn ? 'out' : 'in', 'home')}>
+                  居家办公 · {isIn ? '下班' : '上班'}</button>}
+                <button type="button" className="mz-btn" disabled={punching} onClick={() => remotePunch(isIn ? 'out' : 'in', 'trip')}>
+                  出差 · {isIn ? '下班' : '上班'}</button>
+              </div>
+            </div>
+          )}
           {switchChoices.length > 0 && (
             <div style={{ width:'100%',maxWidth:400,display:'flex',flexDirection:'column',gap:8,marginTop:14,padding:14,border:'1px solid var(--bd)',borderRadius:12 }}>
               <div className="fw6">换包：上班中改做另一个工作包</div>

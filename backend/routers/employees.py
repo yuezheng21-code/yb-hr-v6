@@ -29,13 +29,13 @@ router = APIRouter(prefix="/api/v1/employees", tags=["employees"])
 
 _FULL_EMPLOYEE_ROLES = {"admin", "hr"}
 _FINANCE_EMPLOYEE_FIELDS = {
-    "id", "emp_no", "name", "source_type", "biz_line", "department", "primary_warehouse",
+    "id", "emp_no", "name", "source_type", "biz_line", "department", "primary_warehouse", "org_tier_effective", "org_unit",
     "position", "grade", "settlement_type", "hourly_rate", "status", "join_date", "leave_date",
     "health_insurance", "tax_mode", "tax_id", "social_security_no", "iban", "datev_pnr",
     "created_at", "updated_at",
 }
 _OPERATIONAL_EMPLOYEE_FIELDS = {
-    "id", "emp_no", "name", "phone", "email", "source_type", "biz_line", "department",
+    "id", "emp_no", "name", "phone", "email", "source_type", "biz_line", "department", "org_tier_effective", "org_unit",
     "primary_warehouse", "secondary_warehouses", "position", "grade", "status", "languages",
     "skills", "shoe_size", "join_date", "leave_date", "created_at", "updated_at",
 }
@@ -248,9 +248,12 @@ def list_employees(
             found = found | Employee.emp_no.ilike(f"%{q_number}%")
         stmt = stmt.where(found)
     emps = db.scalars(stmt.offset(skip).limit(limit)).all()
+    from backend.services.org import describe
+    tiers = describe(db, emps)   # 组织层级 for the org chart (按层级)
     result = []
     for emp in emps:
         d = EmployeeOut.model_validate(emp).model_dump()
+        d["org_tier_effective"], d["org_unit"] = tiers.get(emp.id, (None, None))
         result.append(_strip_sensitive(d, user.role))
     return result
 
@@ -379,6 +382,9 @@ def create_employee(
             raise HTTPException(400, f"时薪 €{body.hourly_rate:.2f} 低于适用的最低工资 €{floor:.2f}/h（MiLoG）")
 
     emp_data = body.model_dump(exclude={"account_username", "account_password"})
+    if emp_data.get("org_tier"):
+        from backend.services.org import check_employee
+        check_employee(db, Employee(**emp_data))   # 组织层级: office / region tier records have no warehouse
     emp = _add_with_emp_no(db, lambda emp_no: Employee(**emp_data, emp_no=emp_no))
     _create_employee_account(
         db,
@@ -430,6 +436,9 @@ def update_employee(
     sites_before = (emp.primary_warehouse, emp.secondary_warehouses)
     for k, v in data.items():
         setattr(emp, k, v)
+    if {"org_tier", "primary_warehouse", "secondary_warehouses"} & set(data):
+        from backend.services.org import check_employee
+        check_employee(db, emp)   # 组织层级: office / region tier records have no warehouse
     sites_changed = (emp.primary_warehouse, emp.secondary_warehouses) != sites_before
 
     if emp.user_id is None:

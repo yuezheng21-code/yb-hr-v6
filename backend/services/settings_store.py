@@ -42,6 +42,8 @@ DEFAULTS: dict[str, Any] = {
     # 下发给客户仓 WMS 的人员名单和单点登录带的显示名：short = 名 + 姓的首字母（如「Ahmed K.」）；emp_no = 只带工号
     # （docs/HR与WMS仓库打通方案.md 1.4 第 5 条；services/wms_downlink.roster_name_policy 每次从数据库读）
     "wms_roster_name_policy": "short",
+    # 组织层级的片区（services/org.py）：仓库、区域经理的绑定片区和片区任命都只能用这里的名称
+    "regions": ["鲁尔东", "鲁尔西", "南部"],
     # 给客户仓 WMS 下发人员名单（docs/HR与WMS仓库打通方案.md 4.1 / 6.6 / 6.7）：默认关。关着时下发快照里没有 roster，WMS 按阶段 1
     # 的做法（单点登录时建号）。只能用 PUT /api/v1/wms/roster-sync 打开，而且要确认处理活动记录已更新、员工已告知（GUARDED_KEYS）
     "wms_roster_enabled": False,
@@ -249,6 +251,10 @@ def validate(updates: dict[str, Any], allow_guarded: bool = False) -> dict[str, 
         if k == "datev_cash_accounts":
             from backend.services.cash import validate_cash_accounts
             clean[k] = validate_cash_accounts(v)
+            continue
+        if k == "regions":
+            from backend.services.org import validate_regions
+            clean[k] = validate_regions(v)
             continue
         if k == "mav_table":
             from backend.services.ausbildung import validate_mav_table

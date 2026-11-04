@@ -8,7 +8,12 @@ import { useLang } from '../context/LangContext.jsx';
 import { brandCompanyName } from '../brand.js';
 
 // Branch by: warehouse and department can be changed by dragging a person onto another branch.
+// 组织层级 (services/org.py): 办公室序列 → 部门, 片区序列 → 片区, 现场序列 → 仓库; reporting line 工人 → 组长 → 驻仓经理 →
+// 区域经理 → 运营总监 → CEO → 董事长, 人事 / 财务 / 行政 → CEO
+const TIER_LABEL = { office: '办公室序列', region: '片区序列', site: '现场序列' };
+const TIER_ORDER = { office: 0, region: 1, site: 2 };
 const DIMENSIONS = {
+  tier: { label: '按层级', field: '_tier', empty: '未分层级', movable: false },
   warehouse: { label: '按仓库', field: 'primary_warehouse', empty: '未分配仓库', movable: true },
   department: { label: '按部门', field: 'department', empty: '未分配部门', movable: true },
   biz_line: { label: '按业务线', field: 'biz_line', empty: '未分业务线', movable: false },
@@ -24,7 +29,7 @@ export default function OrgChart({ token, user }) {
   const navigate = useNavigate();
   const [rows, setRows] = useState(null);
   const [whNames, setWhNames] = useState({});
-  const [dim, setDim] = useState('warehouse');
+  const [dim, setDim] = useState('tier');
   const [open, setOpen] = useState({});
   const [query, setQuery] = useState('');
   const [drag, setDrag] = useState(null);
@@ -32,7 +37,9 @@ export default function OrgChart({ token, user }) {
 
   const load = useCallback(async () => {
     try {
-      setRows(await api('/api/v1/employees?status=active&limit=5000', { token }));
+      const list = await api('/api/v1/employees?status=active&limit=5000', { token });
+      setRows((list || []).map(r => ({ ...r, _tier: r.org_tier_effective ? `${TIER_LABEL[r.org_tier_effective] || r.org_tier_effective} · ${r.org_unit || ''}` : '',
+                                        _tierOrder: TIER_ORDER[r.org_tier_effective] ?? 9 })));
     } catch (e) { setRows([]); toast(e.message, 'err'); }
   }, [token]);
   useEffect(() => { load(); }, [load]);
@@ -47,13 +54,14 @@ export default function OrgChart({ token, user }) {
       const key = e[d.field] || '';
       (map[key] ||= []).push(e);
     }
-    return Object.entries(map).sort(([a, x], [b, y]) => (!a) - (!b) || y.length - x.length)
+    const byTier = (x, y) => (x[0]?._tierOrder ?? 9) - (y[0]?._tierOrder ?? 9);
+    return Object.entries(map).sort(([a, x], [b, y]) => (!a) - (!b) || (dim === 'tier' ? byTier(x, y) || a.localeCompare(b, 'zh') : y.length - x.length))
       .map(([key, people]) => {
         const positions = {};
         for (const p of people) (positions[p.position || p.grade || '未填职位'] ||= []).push(p);
         return { key, people, positions: Object.entries(positions).sort(([, x], [, y]) => y.length - x.length) };
       });
-  }, [rows, d]);
+  }, [rows, d, dim]);
   const branchName = key => !key ? d.empty : dim === 'warehouse' ? `${key}${whNames[key] ? ' · ' + whNames[key] : ''}` : dim === 'source' ? (SOURCE[key] || key) : key;
   const hit = p => query && (p.name || '').toLowerCase().includes(query.toLowerCase()) || (query && (p.emp_no || '').toLowerCase().includes(query.toLowerCase()));
 

@@ -252,6 +252,36 @@ def refuse_new_stock(new_mode: Optional[str], current_mode: Optional[str] = None
         raise HTTPException(422, STOCK_NOT_OPEN)
 
 
+def _check_site(db: Session, values: dict, wh: Optional[Warehouse] = None) -> None:
+    """组织层级 (services/org.py): a warehouse's region is one of the listed regions; an office clock point has no region,
+    no WMS, and — when an existing warehouse becomes one — no client link, work package or WMS registration."""
+    from backend.models.domain import CustomerWarehouseLink, WorkPackage
+    from backend.services import org
+    site_type = values.get("site_type") or (getattr(wh, "site_type", None) if wh is not None else None) or org.SITE_WAREHOUSE
+    if site_type not in org.SITE_TYPES:
+        raise HTTPException(422, "地点类型须为 warehouse（仓库）或 office（办公室打卡点）")
+    if "site_type" in values or wh is None:
+        values["site_type"] = site_type
+    zone = values["zone"] if "zone" in values else (wh.zone if wh is not None else None)
+    if site_type == org.SITE_OFFICE:
+        if (zone or "").strip():
+            raise HTTPException(422, "办公室打卡点不属于任何片区：请清空片区")
+        mode = values.get("wms_mode") or (wh.wms_mode if wh is not None else "none") or "none"
+        if mode != "none":
+            raise HTTPException(422, "办公室打卡点不用 WMS：WMS 模式请选「不用 WMS」")
+        if wh is not None and not org.is_office(wh):
+            code = wh.code.upper()
+            used = [what for what, query in (
+                ("甲方关联", select(CustomerWarehouseLink.id).where(func.upper(CustomerWarehouseLink.warehouse_code) == code)),
+                ("工作包", select(WorkPackage.id).where(func.upper(WorkPackage.warehouse_code) == code)),
+                ("WMS 登记", select(WmsInstance.id).where(func.upper(WmsInstance.warehouse_code) == code)),
+            ) if db.scalar(query.limit(1)) is not None]
+            if used:
+                raise HTTPException(409, f"这个仓库还有{'、'.join(used)}，不能改成办公室打卡点")
+    elif "zone" in values:
+        values["zone"] = org.require_region(zone, "片区")
+
+
 @router.post("", response_model=WarehouseOut, status_code=201)
 def create_warehouse(
     body: WarehouseCreate,
@@ -265,6 +295,7 @@ def create_warehouse(
     refuse_new_stock(body.wms_mode)  # 0.10: a new warehouse is never stock
     _validate_geofence(body.latitude, body.longitude, body.clock_radius_m)
     values = body.model_dump()
+    _check_site(db, values)
     try:
         for field in PROFILE_DEFAULTS:
             settings = validate_profile(field, values.get(field))
@@ -592,6 +623,10 @@ def update_warehouse(
     updates = body.model_dump(exclude_unset=True)
     if "wms_mode" in updates and updates["wms_mode"] is None:
         updates.pop("wms_mode")
+    if "site_type" in updates and updates["site_type"] is None:
+        updates.pop("site_type")
+    if {"site_type", "zone", "wms_mode"} & set(updates):
+        _check_site(db, updates, wh)
     mode_change = None
     if "wms_mode" in updates and updates["wms_mode"] != (wh.wms_mode or "none"):
         refuse_new_stock(updates["wms_mode"], wh.wms_mode)  # 0.10: changing to stock → 422; stock kept as it is passes

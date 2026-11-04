@@ -514,6 +514,11 @@ def _scope_write_target(db: Session, user: User, body: StaffScopeAssignmentIn) -
     region_limit = (body.region_code or "").strip() or None
     if region_limit and body.scope_type != "customer":
         raise HTTPException(422, "只有按甲方任命时才能再限定一个片区（甲方 ∩ 片区）")
+    from backend.services.org import require_region
+    if region_limit:
+        require_region(region_limit)            # 组织层级: only the listed regions
+    if body.scope_type == "region":
+        require_region(body.target)
     target_value = body.target.strip()
     target_fields = {
         "region_code": None,

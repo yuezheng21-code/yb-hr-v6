@@ -85,7 +85,7 @@ export default function Attendance({ token, user }) {
         await api('/api/v1/employees', { method:'POST', body:form, token });
       } else {
         const body = { ...form };
-        ['id', 'emp_no', 'created_at', 'updated_at', 'hourly_rate', 'status', 'leave_date'].forEach(key => delete body[key]);
+        ['id', 'emp_no', 'created_at', 'updated_at', 'hourly_rate', 'status', 'leave_date', 'org_tier_effective', 'org_unit'].forEach(key => delete body[key]);
         await api(`/api/v1/employees/${editModal}`, { method:'PUT', body, token });
       }
       setEditModal(null);
@@ -207,10 +207,18 @@ export default function Attendance({ token, user }) {
               <select className="fsl" value={form.biz_line||'渊博'} onChange={e => setForm({...form,biz_line:e.target.value})}>
                 <option>渊博</option><option>579</option>
               </select></div>
-            <div className="fg"><label className="fl">{t('emp.f_wh')}</label>
+            <div className="fg"><label className="fl">层级</label>
+              <select className="fsl" value={form.org_tier||''} onChange={e => setForm({...form, org_tier: e.target.value,
+                  ...(['office', 'region'].includes(e.target.value) ? { primary_warehouse: '' } : {})})}>
+                <option value="">按登录帐号的角色</option>
+                <option value="office">办公室序列（无片区、无仓库）</option>
+                <option value="region">片区序列（区域经理，归属片区）</option>
+                <option value="site">现场序列（归属仓库）</option>
+              </select></div>
+            {!['office', 'region'].includes(form.org_tier) && <div className="fg"><label className="fl">{t('emp.f_wh')}</label>
               <select className="fsl" value={form.primary_warehouse||''} onChange={e => setForm({...form,primary_warehouse:e.target.value})}>
                 <option value="">-</option>{WHS.map(w => <option key={w}>{w}</option>)}
-              </select></div>
+              </select></div>}
             <div className="fg"><label className="fl">{t('emp.f_pos')}</label>
               <input className="fi" value={form.position||''} onChange={e => setForm({...form,position:e.target.value})} /></div>
             <div className="fg"><label className="fl">{t('emp.f_grade')}</label>

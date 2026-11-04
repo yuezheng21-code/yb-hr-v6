@@ -44,5 +44,8 @@ class Warehouse(Base):
     status: Mapped[str] = mapped_column(String(20), default="active")
     # WMS_MODES; decides whether HR may 开通 a WMS tenant for this warehouse and which locations the WMS seeds
     wms_mode: Mapped[str] = mapped_column(String(10), nullable=False, default="none")
+    # 组织层级 (services/org.py): warehouse (a client site, NULL = warehouse) or office — the clock point of the office tier;
+    # an office has no region, no WMS, no client, no work package and no dispatch
+    site_type: Mapped[Optional[str]] = mapped_column(String(10), nullable=True, default="warehouse")
     notes: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())

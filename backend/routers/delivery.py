@@ -300,6 +300,8 @@ def create_customer_warehouse_link(
     warehouse = _require_warehouse_access(db, user, code)
     if warehouse.status != "active":
         raise HTTPException(422, "Cannot link an inactive warehouse")
+    from backend.services.org import refuse_office
+    refuse_office(db, code, "关联甲方")
     existing = db.scalar(select(CustomerWarehouseLink).where(
         CustomerWarehouseLink.customer_id == body.customer_id,
         CustomerWarehouseLink.warehouse_code == code,
@@ -498,6 +500,8 @@ def _apply_package(
         targets = {k: v for k, v in (targets or {}).items() if v is not None}
         data["sla_targets_json"] = json.dumps(targets, sort_keys=True) if targets else None
     data["customer_id"] = contract.customer_id
+    from backend.services.org import refuse_office
+    refuse_office(db, code, "建工作包")
     data["warehouse_code"] = code
     data["package_no"] = body.package_no.strip().upper()
     data["name"] = body.name.strip()

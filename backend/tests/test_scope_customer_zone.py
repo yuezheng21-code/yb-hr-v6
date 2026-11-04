@@ -117,6 +117,12 @@ class CustomerZoneScopeTests(unittest.TestCase):
         self.assertEqual(set(lookup(self.db, roles={"warehouse_manager"}, warehouse_codes={"BER1"})), {self.wm.id})
 
     def test_staffing_api_creates_validates_and_labels(self):
+        # 组织层级: appointments name a listed region; this test's company has a fourth one (系统设置 › 片区 extended)
+        from unittest import mock
+        from backend.services import org
+        extended = mock.patch.object(org, "regions", lambda: ["鲁尔东", "鲁尔西", "南部", "柏林"])
+        extended.start()
+        self.addCleanup(extended.stop)
         fresh = User(username="rm3", password_hash="x", display_name="RM three", role="regional_manager")
         self.db.add(fresh)
         self.db.commit()

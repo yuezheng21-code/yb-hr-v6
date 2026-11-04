@@ -28,7 +28,7 @@ from backend.services.file_store import file_response, store_bytes
 from backend.services.sequence import make_prefix, next_sequence_no
 
 router = APIRouter(prefix="/api/v1/mail", tags=["mail"])
-SEND_ROLES = {"admin", "fin", "hr", "mgr", "operations_director", "regional_manager", "ceo", "chair"}
+SEND_ROLES = {"admin", "fin", "hr", "mgr", "operations_director", "regional_manager", "ceo", "chair", "office_admin"}
 DEPT_OF_ROLE = {"fin": "fin", "hr": "hr", "admin": "admin", "mgr": "ops", "operations_director": "ops", "regional_manager": "ops", "ceo": "all", "chair": "all"}
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MAX_FILE = 15 * 1024 * 1024

@@ -43,7 +43,10 @@ export default function Users({ token, user }) {
   const [category, setCategory] = useState('');
   const [status, setStatus] = useState('active');
   const [drawer, setDrawer] = useState(null); // { mode: 'new'|'edit', form }
+  const [resetFor, setResetFor] = useState(null);   // the account whose password the admin resets (row button)
+  const [resetPw, setResetPw] = useState('');
   const [warehouses, setWarehouses] = useState([]);
+  const [orgMeta, setOrgMeta] = useState({ regions: [], role_tiers: {} });   // 组织层级: tiers and the region list
   const [suppliers, setSuppliers] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [permissionMatrix, setPermissionMatrix] = useState(null);
@@ -61,6 +64,7 @@ export default function Users({ token, user }) {
     if (user?.role !== 'admin') return;
     load();
     api('/api/v1/warehouses', { token }).then(setWarehouses).catch(() => {});
+    api('/api/v1/org/meta', { token }).then(setOrgMeta).catch(() => {});
     api('/api/v1/suppliers', { token }).then(setSuppliers).catch(() => {});
     api('/api/v1/employees?limit=5000', { token }).then(setEmployees).catch(() => {});
     api('/api/v1/admin/permission-matrix', { token }).then(data => {
@@ -124,6 +128,15 @@ export default function Users({ token, user }) {
       client_warehouses: u.client_warehouses || '',
     },
   });
+
+  const resetPassword = async () => {
+    if (resetPw.length < 8) { showToast('新密码至少 8 位', 'err'); return; }
+    try {
+      await api(`/api/v1/admin/users/${resetFor.id}/reset-password`, { method: 'POST', token, body: { new_password: resetPw } });
+      showToast(`${resetFor.display_name || resetFor.username} 的密码已重置`);
+      setResetFor(null); setResetPw('');
+    } catch (e) { showToast(e.message, 'err'); }
+  };
 
   const save = async () => {
     const f = drawer.form;
@@ -266,7 +279,10 @@ export default function Users({ token, user }) {
                     <td className="mz-muted">{(LANGS.find(l => l[0] === u.lang) || [, u.lang])[1]}</td>
                     <td className="mz-muted">{timeAgo(u.last_login)}</td>
                     <td><span className="mz-tag"><span className="mz-dot" style={{ background: u.is_active ? 'var(--gn)' : 'var(--tx3)' }} />{u.is_active ? '启用' : '停用'}</span></td>
-                    <td style={{ textAlign: 'right' }}><span className="mz-link">编辑</span></td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <button type="button" className="mz-link" style={{ marginRight: 10 }}
+                        onClick={e => { e.stopPropagation(); setResetPw(''); setResetFor(u); }}>重置密码</button>
+                      <span className="mz-link">编辑</span></td>
                   </tr>
                 ))}
               </tbody>
@@ -280,14 +296,28 @@ export default function Users({ token, user }) {
         <UserDrawer
           drawer={drawer} setDrawer={setDrawer} onSave={save} onToggle={toggleActive}
           warehouses={warehouses} suppliers={suppliers} employees={employees} users={users}
-          isSelf={drawer.form.id === user.id}
+          isSelf={drawer.form.id === user.id} orgMeta={orgMeta}
         />
+      )}
+      {resetFor && (
+        <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) setResetFor(null); }}>
+          <div className="mz-card" style={{ maxWidth: 380, margin: '15vh auto', padding: 18 }}>
+            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>重置密码：{resetFor.display_name}</div>
+            <div className="mz-muted" style={{ marginBottom: 12 }}>{resetFor.username} · 新密码 8–72 位；把它告诉本人，本人登录后可自己再改</div>
+            <input className="mz-input" type="password" autoFocus value={resetPw} placeholder="新密码" onChange={e => setResetPw(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') resetPassword(); }} style={{ width: '100%' }} />
+            <div className="mz-actions" style={{ marginTop: 14, justifyContent: 'flex-end' }}>
+              <button className="mz-btn" onClick={() => setResetFor(null)}>取消</button>
+              <button className="mz-btn mz-btn-p" disabled={resetPw.length < 8} onClick={resetPassword}>重置密码</button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
 }
 
-function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers, employees, users, isSelf }) {
+function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers, employees, users, isSelf, orgMeta = { regions: [], role_tiers: {} } }) {
   const f = drawer.form;
   const isNew = drawer.mode === 'new';
   const set = (k, v) => setDrawer({ ...drawer, form: { ...f, [k]: v } });
@@ -350,7 +380,12 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
           <div className="mz-roles">
             {ROLES.map(r => (
               <button key={r} type="button" className={`mz-role ${f.role === r ? 'on' : ''}`} disabled={isSelf && r !== 'admin'}
-                onClick={() => set('role', r)}>
+                onClick={() => {
+                  set('role', r);
+                  const tier = orgMeta.role_tiers?.[r];   // 组织层级: drop the bindings this tier does not have
+                  if (tier === 'office') { set('bound_warehouse', ''); set('bound_zone', ''); }
+                  if (tier === 'region') set('bound_warehouse', '');
+                }}>
                 <span className="mz-tag" style={{ color: 'inherit' }}><span className="mz-dot" style={{ background: ROLE_META[r].color }} />{ROLE_META[r].label}</span>
                 <small>{ROLE_META[r].desc}</small>
               </button>
@@ -374,7 +409,14 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
           {f.can_delegate_permissions && <span className="mz-hint">该负责人只能给直属管理树内、同部门的在职员工授予低风险权限，授权最长 180 天；不能授权高风险权限或扩大数据范围。</span>}
 
           <div className="mz-section">数据范围</div>
-          {f.role !== 'client' && (
+          {(() => {
+            const tier = orgMeta.role_tiers?.[f.role];
+            const text = { office: '办公室序列：属于公司和部门，没有片区和仓库归属（全公司按权限看）；在办公室打卡点打卡，或记居家办公 / 出差。',
+              region: '片区序列：只归属片区（绑定片区或片区任命），不归属仓库；本片区的仓库都算他自己的地点（外勤）。',
+              site: '现场序列：归属仓库（绑定仓库或驻场任命）。' }[tier];
+            return text ? <span className="mz-hint">{text}</span> : null;
+          })()}
+          {f.role !== 'client' && !['office', 'region'].includes(orgMeta.role_tiers?.[f.role]) && (
             <div className="mz-field"><label>绑定仓库{f.role === 'wh' ? '（必填）' : ''}</label>
               <select className="mz-select" value={f.bound_warehouse} onChange={e => set('bound_warehouse', e.target.value)}>
                 <option value="">不限</option>
@@ -412,12 +454,13 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
                 {BIZ_LINES.map(b => <option key={b} value={b}>{b}</option>)}
               </select></div>
           )}
-          {f.role !== 'client' && (
-            <div className="mz-field"><label>绑定区域</label>
+          {f.role !== 'client' && orgMeta.role_tiers?.[f.role] !== 'office' && (
+            <div className="mz-field"><label>绑定片区</label>
               <select className="mz-select" value={f.bound_zone} onChange={e => set('bound_zone', e.target.value)}>
                 <option value="">不限</option>
-                {[...new Set(warehouses.map(w => w.zone).filter(Boolean))].map(zone => <option key={zone} value={zone}>{zone}</option>)}
-              </select><span className="mz-hint">区域范围会与仓库、供应商和业务线范围同时生效。</span></div>
+                {(orgMeta.regions?.length ? orgMeta.regions : [...new Set(warehouses.map(w => w.zone).filter(Boolean))])
+                  .map(zone => <option key={zone} value={zone}>{zone}</option>)}
+              </select><span className="mz-hint">片区从「系统设置 › 片区」的列表里选；片区范围会与仓库、供应商和业务线范围同时生效。</span></div>
           )}
           <div className="mz-section">权限矩阵</div>
           <span className="mz-hint">未自定义时使用该角色的默认权限；勾选后仅授予所选权限。</span>

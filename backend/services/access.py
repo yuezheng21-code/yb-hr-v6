@@ -57,6 +57,9 @@ ROLE_PERMISSIONS = {
     "team_leader": {"dashboard.read", "employees.read", "hr.roster.read", "hr.time.read",
             "management.report.read", "management.report.write", "hr.overtime.read", "relationship.scorecard.read",
             "relationship.scorecard.write", "relationship.restriction.read"},
+    # 行政 (office tier, services/org.py): 行政工作台, 部门流转, 合规与外部顾问, 邮件与信函, 集团公司资料 — no PII, payroll or accounts
+    "office_admin": {"dashboard.read", "management.report.read", "management.report.write", "relationship.scorecard.read",
+                     "relationship.restriction.read", "relationship.documents.read"},
     "worker": {"management.report.feedback", "management.report.read"},
     "client": set(),
 }

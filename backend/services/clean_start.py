@@ -286,18 +286,27 @@ def drop_legacy(conn: Connection, value: str, now: Optional[datetime] = None) ->
     tables = [t for t in LEGACY_TABLES if t in present and t not in _metadata().tables]
     rows = {t: conn.execute(text(f'SELECT COUNT(*) FROM "{t}"')).scalar_one() for t in tables}
     backup = f"legacy_backup_{now:%Y%m%d_%H%M%S}"
+    # foreign keys from tables that stay (e.g. an old users.role_id → roles): only the constraint goes, the column and its
+    # values stay; the definition is kept in the marker
+    outside = [dict(r._mapping) for r in conn.execute(text(
+        "SELECT c.conrelid::regclass::text AS on_table, c.conname AS name, pg_get_constraintdef(c.oid) AS definition "
+        "FROM pg_constraint c WHERE c.contype = 'f' AND c.confrelid::regclass::text = ANY(:legacy) "
+        "AND NOT (c.conrelid::regclass::text = ANY(:legacy)) ORDER BY 1, 2"), {"legacy": tables})] if tables else []
     if tables:
         conn.execute(text(f'CREATE SCHEMA "{backup}"'))
         for t in tables:
             conn.execute(text(f'CREATE TABLE "{backup}"."{t}" AS TABLE public."{t}"'))
+        for fk in outside:
+            conn.execute(text(f'ALTER TABLE {fk["on_table"]} DROP CONSTRAINT "{fk["name"]}"'))
         conn.execute(text("DROP TABLE " + ", ".join(f'public."{t}"' for t in tables)))
-    payload = json.dumps({"value": value, "at": now.isoformat() + "Z", "tables": rows, "backup_schema": backup if tables else None})
+    payload = json.dumps({"value": value, "at": now.isoformat() + "Z", "tables": rows, "backup_schema": backup if tables else None,
+                          "dropped_foreign_keys": outside})
     params = {"k": LEGACY_MARKER_KEY, "v": payload, "by": "purge", "at": now}
     if conn.execute(text("SELECT 1 FROM system_settings WHERE key = :k"), params).first():
         conn.execute(text("UPDATE system_settings SET value = :v, updated_by = :by, updated_at = :at WHERE key = :k"), params)
     else:
         conn.execute(text("INSERT INTO system_settings (key, value, updated_by, updated_at) VALUES (:k, :v, :by, :at)"), params)
-    return {"tables": rows, "backup_schema": backup if tables else None}
+    return {"tables": rows, "backup_schema": backup if tables else None, "dropped_foreign_keys": outside}
 
 
 def drop_legacy_on_boot(engine: Engine) -> Optional[dict]:
@@ -312,7 +321,8 @@ def drop_legacy_on_boot(engine: Engine) -> Optional[dict]:
                 print(f"🧹 Legacy tables {value!r} already dropped; remove {LEGACY_ENV}")
                 return None
             done = drop_legacy(conn, value)
-        print(f"🧹 Legacy tables dropped: {done['tables']}; backup schema {done['backup_schema']}")
+        print(f"🧹 Legacy tables dropped: {done['tables']}; backup schema {done['backup_schema']}; foreign keys from kept "
+              f"tables removed (columns kept): {[(fk['on_table'], fk['name']) for fk in done['dropped_foreign_keys']]}")
         return done
     except Exception as exc:
         print(f"❌ Legacy tables not dropped, nothing changed: {type(exc).__name__}: {exc}")

@@ -28,6 +28,8 @@ const ROLE_PERMISSIONS = {
     'relationship.scorecard.read','relationship.scorecard.write','relationship.restriction.read','relationship.restriction.write','relationship.documents.read'],
   team_leader: ['dashboard.read','employees.read','hr.roster.read','hr.time.read','management.report.read','management.report.write','hr.overtime.read',
     'relationship.scorecard.read','relationship.scorecard.write','relationship.restriction.read'],
+  office_admin: ['dashboard.read','management.report.read','management.report.write','relationship.scorecard.read',
+    'relationship.restriction.read','relationship.documents.read'],
   worker: ['management.report.read','management.report.feedback'],
   client: [],
 }
