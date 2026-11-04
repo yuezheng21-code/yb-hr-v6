@@ -34,7 +34,9 @@ class BreakDeclarationTests(SiteBase):
         return self.db.scalars(select(Timesheet).where(Timesheet.employee_id == emp.id)).all()
 
     def findings(self, row):
-        return json.loads(row.arbzg_flags) if row.arbzg_flags else []
+        """§ 4 findings only: the Sunday / public-holiday finding depends on the weekday the suite runs on (d = yesterday)."""
+        flags = json.loads(row.arbzg_flags) if row.arbzg_flags else []
+        return [f for f in flags if f.get("code") != "sunday_holiday"]
 
     def test_the_clock_out_asks_and_a_yes_books_the_planned_break(self):
         d = self.today - timedelta(days=1)

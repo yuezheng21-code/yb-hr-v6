@@ -1716,12 +1716,15 @@ def _shift_minutes(db: Session, event: ClockEvent) -> float:
 
 def _redraft_day(db: Session, event: ClockEvent) -> bool:
     """Draft the day again with the new declaration when its timesheets are still untouched clock drafts. False when a
-    timesheet of that day is past draft (HR corrects it in 「工时」)."""
+    timesheet of that day is past draft (HR corrects it in 「工时」). F-02 (T-06): a past day without any timesheet yet is
+    drafted now, as the hourly job drafts every completed day up to yesterday; today waits for that job."""
     from backend.models.timesheet import Timesheet
     from backend.services.clock_drafts import draft_from_clock
     rows = db.scalars(select(Timesheet).where(Timesheet.employee_id == event.employee_id,
                                               Timesheet.work_date == event.work_date)).all()
     if not rows:
+        if event.work_date < business_date():
+            draft_from_clock(db, event.work_date, event.work_date, employee_ids=[event.employee_id], actor="break-declaration")
         return True
     if any(r.origin != "clock" or r.approval_status != "draft" for r in rows):
         return False

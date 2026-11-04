@@ -9,8 +9,11 @@ Rules (实施总计划 0.7 / 0.9, K17):
 - a shared site shows only the account's own customer; an unbound account there sees nothing
 The existing ClientScopeTests (test_billing_gate_per_model.py) cover the shared-site Werk/AÜG pair; this matrix adds
 Dienstvertrag, the employee number on AÜG surfaces, the single-customer site per model and the other surfaces."""
+import io
 import json
 from datetime import date
+
+from fastapi import HTTPException
 
 from backend.models.domain import ClientAccountCustomer, CustomerWarehouseLink, WorkAssignment
 from backend.models.employee import Employee
@@ -73,12 +76,31 @@ class ClientVisibilityMatrixTests(Base08):
         out = {"overview": json.dumps(self.bi(user, warehouse), ensure_ascii=False, default=str),
                "warehouses": json.dumps(BI.my_warehouses(user=user, db=self.db), ensure_ascii=False, default=str),
                "verifications": json.dumps(self.client_list(user), ensure_ascii=False, default=str)}
-        for report in ("operations", "settlement"):
-            resp = BI.export(warehouse=warehouse, date_from="2026-10-01", date_to="2026-10-31", report=report,
-                             export_format="csv", granularity="operation" if report == "operations" else None,
-                             customer_id=None, user=user, db=self.db)
-            out[f"export_{report}"] = resp.body.decode("utf-8-sig")
+        # T-08: every export format, and every granularity of the operations report
+        for report, granularities in (("operations", ("summary", "operation", "daily_operation")), ("settlement", (None,))):
+            for fmt in ("csv", "xlsx", "pdf"):
+                for gran in granularities:
+                    key = f"export_{report}" + ("" if fmt == "csv" and gran in ("operation", None) else f"_{fmt}_{gran}")
+                    try:
+                        resp = BI.export(warehouse=warehouse, date_from="2026-10-01", date_to="2026-10-31", report=report,
+                                         export_format=fmt, granularity=gran, customer_id=None, user=user, db=self.db)
+                    except HTTPException as exc:   # a granularity the site's export profile does not offer: nothing sent
+                        out[key] = f"refused {exc.status_code}"
+                        continue
+                    out[key] = self.as_text(resp.body, fmt)
         return out
+
+    @staticmethod
+    def as_text(body: bytes, fmt: str) -> str:
+        if fmt == "csv":
+            return body.decode("utf-8-sig")
+        if fmt == "xlsx":
+            from openpyxl import load_workbook
+            wb = load_workbook(io.BytesIO(body), read_only=True)
+            return "\n".join(",".join("" if v is None else str(v) for v in row)
+                             for ws in wb.worksheets for row in ws.iter_rows(values_only=True))
+        from pypdf import PdfReader
+        return "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(body)).pages)
 
     def test_no_surface_ever_shows_an_employee_number(self):
         numbers = [s["emp"].emp_no for s in self.sites.values()] + [self.ann.emp_no, self.bob.emp_no]
@@ -106,6 +128,12 @@ class ClientVisibilityMatrixTests(Base08):
                         self.assertNotIn(key, blob)
                     self.assertEqual(json.loads(got["verifications"])["total"], 0)
                     self.assertNotIn("工时", got["export_operations"].splitlines()[0])
+                for key, text in got.items():   # T-08: every export format and granularity, whole text
+                    if key.startswith("export") and not text.startswith("refused"):
+                        with self.subTest(model=model, warehouse=warehouse, surface=key, check="no hours / UPH"):
+                            self.assertTrue(text.strip())
+                            for word in ("统计工时", "时产", "效率"):
+                                self.assertNotIn(word, text)
 
     def test_aueg_keeps_the_per_person_hours_without_the_number(self):
         s = self.sites["aueg"]
