@@ -3778,6 +3778,11 @@ def seed_qa_data_on_boot() -> None:
     if not slug:
         print("TEST WMS data not loaded: set WMS_INSTANCE_SLUG to target one tenant.")
         return
+    from ext.clean_start import marker
+    with engine.connect() as conn:
+        if marker(conn, slug):
+            print(f"TEST WMS data not loaded: tenant '{slug}' had a clean start (test data purged); remove WMS_SEED_DEMO_DATA_ON_BOOT.")
+            return
     with SessionLocal() as db:
         tenant = db.scalar(select(Tenant).where(Tenant.slug == slug))
         if tenant is None:
@@ -3802,5 +3807,7 @@ ext.register(app)
 # bootstrap, no password reset, no demo seed) — the read-only mode switch report (scripts/mode_switch_report.py) sets it
 if os.getenv("WMS_SKIP_BOOTSTRAP", "").strip() != "1":
     bootstrap()
+    from ext.clean_start import run_on_boot as _purge_test_data
+    _purge_test_data(engine)   # WMS_PURGE_TEST_DATA=report | confirm-<date>: clean start, admin + HR pairing only
     reset_admin_password_on_boot()
     seed_qa_data_on_boot()
