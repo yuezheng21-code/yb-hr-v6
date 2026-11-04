@@ -44,7 +44,7 @@ MAX_DETAILS_BYTES = 20_000
 
 
 def _admin_only(user: User) -> None:
-    if user.role != "admin":
+    if user.role not in {"admin", "office_admin"}:   # 行政 (services/org.py) and the system administrator
         raise HTTPException(status_code=403, detail="仅管理员可访问行政工作台")
 
 

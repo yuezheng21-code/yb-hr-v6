@@ -26,7 +26,7 @@ from backend.services import settings_store
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 
-ROLES_ALLOWED = {"admin", "hr", "fin", "wh", "sup", "mgr", "worker", "client", "chair", "ceo", "operations_director", "regional_manager", "warehouse_manager", "team_leader"}
+ROLES_ALLOWED = {"admin", "hr", "fin", "wh", "sup", "mgr", "worker", "client", "chair", "ceo", "operations_director", "regional_manager", "warehouse_manager", "team_leader", "office_admin"}
 DEPARTMENT_DELEGATOR_ROLES = {"hr", "fin", "operations_director"}
 
 
@@ -81,7 +81,10 @@ def _set_employee_link(db: Session, target: User, employee_id: Optional[int]) ->
 
 
 def _validate_user_org_settings(db: Session, target: User) -> None:
-    """Keep manager links inside a real employee department and reject cycles."""
+    """Keep manager links inside a real employee department and reject cycles; bindings follow the account's tier
+    (services/org.py: office → no region / warehouse, region → a listed region and no warehouse)."""
+    from backend.services.org import check_account
+    check_account(target.role, target.bound_warehouse, target.bound_zone)
     target_employee = db.scalar(select(Employee).where(
         Employee.user_id == target.id, Employee.status == "active"
     ))
@@ -261,7 +264,8 @@ def update_user(
         target.password_hash = bcrypt.hashpw(raw_password.encode(), bcrypt.gensalt()).decode()
     if employee_id is not employee_id_marker:
         _set_employee_link(db, target, employee_id)
-    if "manager_user_id" in update_data or "can_delegate_permissions" in update_data or employee_id is not employee_id_marker or "role" in update_data:
+    if ("manager_user_id" in update_data or "can_delegate_permissions" in update_data or employee_id is not employee_id_marker
+            or {"role", "bound_warehouse", "bound_zone"} & set(update_data)):
         _validate_user_org_settings(db, target)
     changed_fields = sorted(update_data) + (["password"] if raw_password else []) + \
         (["employee_id"] if employee_id is not employee_id_marker else [])

@@ -35,8 +35,8 @@ from backend.services.doc_render import fields_of, fill, fmt_value, to_docx, to_
 from backend.services.file_store import store_bytes
 
 router = APIRouter(prefix="/api/v1/group", tags=["group"])
-READ = {"admin", "fin", "hr", "mgr", "ceo", "chair", "operations_director"}
-WRITE = {"admin", "fin"}
+READ = {"admin", "fin", "hr", "mgr", "ceo", "chair", "operations_director", "office_admin"}
+WRITE = {"admin", "fin", "office_admin"}
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 

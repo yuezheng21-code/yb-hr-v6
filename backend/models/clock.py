@@ -42,6 +42,9 @@ class ClockEvent(Base):
     # Never refused; HR assigns the shift to a placement (site_resolution 'assigned') or rejects it with a reason
     # ('rejected'). NULL resolution on an unassigned row = still in the queue. A clock-out takes its clock-in's state.
     unassigned_site: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    # 组织层级: where an office / region tier punch was made — office (办公室打卡点), field (片区仓库外勤), home (居家办公,
+    # no position stored), trip (出差, no position stored); NULL = a site punch as before
+    place: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     site_resolution: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     site_resolution_note: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     site_resolved_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)

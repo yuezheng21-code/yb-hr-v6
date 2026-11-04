@@ -33,6 +33,8 @@ class Employee(Base):
     supplier_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)
     biz_line: Mapped[str] = mapped_column(String(10), default="渊博")
     department: Mapped[Optional[str]] = mapped_column(String(50))
+    # 组织层级 office / region / site set by HR; NULL = from the linked account's role (services/org.employee_tier)
+    org_tier: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     primary_warehouse: Mapped[Optional[str]] = mapped_column(String(10))
     secondary_warehouses: Mapped[Optional[str]] = mapped_column(Text)  # JSON array
     position: Mapped[Optional[str]] = mapped_column(String(30))

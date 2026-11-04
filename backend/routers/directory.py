@@ -22,7 +22,7 @@ ROLE_LABELS = {
     "admin": "管理员", "hr": "人事", "fin": "财务", "mgr": "运营经理", "wh": "仓库管理", "sup": "劳务供应商",
     "worker": "工人", "client": "甲方（仓库方）", "chair": "集团董事长", "ceo": "CEO",
     "operations_director": "运营总监", "regional_manager": "区域经理", "warehouse_manager": "驻仓经理",
-    "team_leader": "驻仓组长",
+    "team_leader": "驻仓组长", "office_admin": "行政",
 }
 EXCLUDED_ROLES = {"worker", "client"}
 OUTSIDE_ROLES = EXCLUDED_ROLES | {"sup"}          # may not read the staff directory at all

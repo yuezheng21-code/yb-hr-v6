@@ -19,6 +19,8 @@ def _check_wms_mode(value: Optional[str]) -> Optional[str]:
 class WarehouseBase(BaseModel):
     code: str
     name: str
+    # 组织层级 (services/org.py): warehouse = a client site; office = the office tier's clock point (no region, WMS or client)
+    site_type: Optional[str] = "warehouse"
     zone: Optional[str] = None
     address: Optional[str] = None
     latitude: Optional[float] = None
@@ -86,6 +88,7 @@ class WarehouseCreate(WarehouseBase):
 
 class WarehouseUpdate(BaseModel):
     name: Optional[str] = None
+    site_type: Optional[str] = None
     zone: Optional[str] = None
     address: Optional[str] = None
     latitude: Optional[float] = None

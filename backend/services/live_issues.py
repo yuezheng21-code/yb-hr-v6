@@ -98,6 +98,9 @@ def findings(db: Session, now: datetime) -> list[dict]:
     for e in db.scalars(select(ClockEvent).where(ClockEvent.work_date >= today - timedelta(days=1))
                         .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.id)).all():
         last[e.employee_id] = e
+    from backend.services.org import exempt_employee_ids
+    for emp_id in exempt_employee_ids(db, list(last)):   # 组织层级: 董事长 / CEO are not subject to time recording
+        last.pop(emp_id, None)
     on_site = {emp_id: e for emp_id, e in last.items() if e.clock_type == "in"}
     from backend.services import shifts
     for emp_id, e in last.items():   # 1.1: a break that never ended is a 「漏打下班卡」
@@ -162,7 +165,13 @@ def site_leads(db: Session, issue: LiveIssue) -> list:
 def _notify(db: Session, issue: LiveIssue, level: int) -> None:
     label = CATEGORY_LABELS.get(issue.category, issue.category)
     body = f"{issue.title}\n{issue.detail or ''}\n仓库 {issue.warehouse_code or '—'} · 发现于 {issue.first_seen:%H:%M} UTC，仍未处理。请到「问题监控」认领。"
-    if level == 1:
+    from backend.services.org import office_codes
+    if (issue.warehouse_code or "").upper() in office_codes(db):
+        # 组织层级: an office clock point has no site leads and is no region's business — HR follows office staff's time
+        db.add(SystemMessage(sender="system", sender_display="问题监控", recipient_role="hr",
+                             subject=f"[{'升级·' if level > 1 else ''}{label}] {issue.title}"[:200], body=body, msg_type="alert",
+                             priority="urgent" if level > 1 else "high"))
+    elif level == 1:
         for u in site_leads(db, issue):
             db.add(SystemMessage(sender="system", sender_display="问题监控", recipient=u.username, subject=f"[{label}] {issue.title}"[:200],
                                  body=body, msg_type="alert", priority="high"))

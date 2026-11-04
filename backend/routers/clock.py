@@ -30,6 +30,7 @@ from backend.models.domain import WorkAssignment
 from backend.schemas.clock import ClockPunchIn
 from backend.services.access import (business_date, effective_warehouse_codes, require_permission, require_site_scope, require_team_member,
                                      scoped_employee_related, team_leader_scope)
+from backend.services import org
 from backend.services import sites as site_rules
 
 router = APIRouter(prefix="/api/v1/clock", tags=["clock"])
@@ -122,6 +123,7 @@ def _resolve_clock_warehouse(
     records such a punch as 待归属 (never refused). Without a match the errors are the ones of the person's own sites."""
     day = work_date or business_date()
     allowed_codes = set(site_rules.sites_on(db, employee, day))
+    allowed_codes |= org.clock_codes(db, employee, day)   # office clock points / a regional manager's region (组织层级)
     if shift_date is not None and shift_date != day:
         allowed_codes |= site_rules.placement_codes(db, employee.id, shift_date)
     allowed_codes |= {c.strip().upper() for c in (extra_codes or set()) if c}
@@ -186,6 +188,7 @@ def _event_dict(event: ClockEvent, *, employee: Optional[Employee] = None) -> di
         "work_package_id": event.work_package_id,   # F-P6: the phone marks the package of the open clock-in (换包)
         "clock_method": event.clock_method,
         "reason": getattr(event, "reason", None),   # 1.1: 'break' on a break clock-out
+        "place": getattr(event, "place", None),     # 组织层级: office / field / home / trip
     }
     if event.unassigned_site and event.site_resolution is None:
         item["site_note"] = UNASSIGNED_NOTES.get(_reason_key(event.site_resolution_note), UNASSIGNED_NOTE)
@@ -428,6 +431,8 @@ def clock_punch(
 def gps_punch(db: Session, user: User, body: ClockPunchIn, now: datetime) -> dict:
     if body.clock_type not in {"in", "out"}:
         raise HTTPException(400, "打卡类型必须为 in 或 out")
+    if getattr(body, "place", None):
+        return _remote_punch(db, user, body, now)
     latitude, longitude, accuracy_m = _validate_location(body)
     employee = _resolve_employee(user, db, lock=True)
     if employee.leave_date and employee.leave_date < now.date() and body.clock_type == "in":
@@ -455,12 +460,65 @@ def gps_punch(db: Session, user: User, body: ClockPunchIn, now: datetime) -> dic
     result = _punch(db, employee, body.clock_type, warehouse, assignments, now, latitude=latitude, longitude=longitude,
                     accuracy_m=accuracy_m, distance_m=distance_m, method="gps", new_shift=stale is not None,
                     unassigned=unassigned, package_id=package_id, alert=not choices, break_out=body.reason == "break")
+    _mark_place(db, employee, warehouse, result)
     _offer_pick(db, employee, result, choices)
     if body.clock_type == "out" and body.reason != "break" and not result.get("duplicate"):   # 1.7
         result.update(_after_clock_out(db, result.get("id"), getattr(body, "break_answer", None),
                                        getattr(body, "break_minutes", None), "self", now))
     if stale is not None:
         _missing_clock_out_task(db, employee, stale, now, "手机定位打卡")
+        db.commit()
+        result["missing_clock_out"] = _open_shift_dict(stale, _hours_open(stale, now) or 0)
+    return result
+
+
+def _mark_place(db: Session, employee: Employee, warehouse: Warehouse, result: dict, explicit: Optional[str] = None) -> None:
+    """组织层级: an office / region tier punch says where it was made (office, field, home, trip)."""
+    place = org.place_of(db, employee, warehouse, explicit)
+    event = db.get(ClockEvent, result.get("id")) if place and result.get("id") and not result.get("duplicate") else None
+    if event is not None and event.place != place:
+        event.place = place
+        db.commit()
+    if place:
+        result["place"] = place
+
+
+def _remote_punch(db: Session, user: User, body: ClockPunchIn, now: datetime) -> dict:
+    """组织层级: 居家办公 (home) / 出差 (trip) — office and region tier only (decision 2026-11-04). No location check and no
+    stored position; booked on the site of the shift it continues or closes, else the first office clock point."""
+    place = body.place
+    if place not in org.REMOTE_PLACES:
+        raise HTTPException(400, "place 只能是 home（居家办公）或 trip（出差）")
+    employee = _resolve_employee(user, db, lock=True)
+    tier = org.employee_tier(db, employee)
+    if tier not in (org.TIER_OFFICE, org.TIER_REGION):
+        raise HTTPException(403, "居家办公 / 出差打卡只给办公室序列和区域经理；现场人员请在仓库打卡")
+    if employee.leave_date and employee.leave_date < now.date() and body.clock_type == "in":
+        raise HTTPException(403, "劳动关系已结束，不能再打卡上班")
+    if body.reason not in (None, "", "break") or (body.reason == "break" and body.clock_type != "out"):
+        raise HTTPException(400, "reason 只能是 break，并且只用在下班打卡上（开始休息）")
+    _check_break_answer(getattr(body, "break_answer", None), getattr(body, "break_minutes", None))
+    stale = _open_shift_left_behind(db, employee, now) if body.clock_type == "in" else None
+    closing = _clock_in_to_close(db, employee.id, now) if body.clock_type == "out" else None
+    open_in = closing
+    if open_in is None and body.clock_type == "in":   # back from a break / within the closing window: the same shift
+        from backend.services import shifts
+        st = shifts.state(db, employee.id, now)
+        open_in = st["event"] if st["state"] in ("break", "closing") else None
+    code = org.remote_site(db, open_in.warehouse_code if open_in is not None else None)
+    warehouse = db.scalar(select(Warehouse).where(Warehouse.code == code)) if code else None
+    if warehouse is None:
+        raise HTTPException(409, "还没有办公室打卡点：请管理员在「仓库」里新建一个类型为「办公室打卡点」的地点")
+    assignments = _active_assignments(db, employee, now.date())
+    result = _punch(db, employee, body.clock_type, warehouse, assignments, now, latitude=None, longitude=None,
+                    accuracy_m=None, distance_m=None, method="gps", new_shift=stale is not None, unassigned=False,
+                    break_out=body.reason == "break")
+    _mark_place(db, employee, warehouse, result, place)
+    if body.clock_type == "out" and body.reason != "break" and not result.get("duplicate"):   # 1.7
+        result.update(_after_clock_out(db, result.get("id"), getattr(body, "break_answer", None),
+                                       getattr(body, "break_minutes", None), "self", now))
+    if stale is not None:
+        _missing_clock_out_task(db, employee, stale, now, "居家办公 / 出差打卡")
         db.commit()
         result["missing_clock_out"] = _open_shift_dict(stale, _hours_open(stale, now) or 0)
     return result
@@ -484,6 +542,7 @@ def _clock_site_codes(db: Session, employee: Employee, now: datetime, clock_type
     is clocked out the next morning). That the clock-out warehouse is the clock-in's warehouse stays a check of _punch.
     A warehouse outside this set is not refused for a person employed that day: _site_status records it as 待归属."""
     codes = set(site_rules.sites_on(db, employee, now.date()))
+    codes |= org.clock_codes(db, employee, now.date())   # 组织层级: never 待归属 there
     if assignments:
         codes |= {a.warehouse_code.upper() for a in assignments}
     if clock_type == "out":

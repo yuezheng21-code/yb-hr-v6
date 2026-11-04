@@ -19,6 +19,7 @@ class EmployeeBase(BaseModel):
     supplier_id: Optional[int] = None
     biz_line: str = "渊博"
     department: Optional[str] = None
+    org_tier: Optional[str] = None   # 组织层级 office / region / site; empty = from the account's role (services/org.py)
     primary_warehouse: Optional[str] = None
     secondary_warehouses: Optional[str] = None
     position: Optional[str] = None
@@ -56,6 +57,7 @@ class EmployeeUpdate(BaseModel):
     supplier_id: Optional[int] = None
     biz_line: Optional[str] = None
     department: Optional[str] = None
+    org_tier: Optional[str] = None
     primary_warehouse: Optional[str] = None
     position: Optional[str] = None
     grade: Optional[str] = None
@@ -83,5 +85,7 @@ class EmployeeOut(EmployeeBase):
     social_security_no: Optional[str] = None
     iban: Optional[str] = None
     datev_pnr: Optional[str] = None
+    org_tier_effective: Optional[str] = None   # 组织层级 as used (HR's setting, else from the account's role)
+    org_unit: Optional[str] = None             # 办公室: the department; 片区: the region(s); 现场: the home warehouse
 
     model_config = {"from_attributes": True}

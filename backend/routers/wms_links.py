@@ -95,6 +95,8 @@ def _apply(db: Session, inst: WmsInstance, body: InstanceIn) -> None:
         raise HTTPException(400, "WMS 地址须为 https://…")
     if body.warehouse_code and not db.scalar(select(Warehouse.code).where(Warehouse.code == body.warehouse_code.strip().upper())):
         raise HTTPException(400, "仓库代码不存在")
+    from backend.services.org import refuse_office
+    refuse_office(db, body.warehouse_code, "对接 WMS")
     code = body.warehouse_code.strip().upper() if body.warehouse_code else None
     base_url, slug = body.base_url.strip().rstrip("/"), body.tenant_slug.strip().lower()
     if inst.deployment_id is not None and (code != inst.warehouse_code or base_url != inst.base_url or slug != inst.tenant_slug
@@ -614,6 +616,8 @@ def provision(db: Session, request: Optional[Request], user: User, wh: Warehouse
     code = wh.code.strip().upper()
     if (wh.status or "active") != "active":
         raise HTTPException(422, "仓库已停用，不能开通 WMS")
+    from backend.services.org import refuse_office
+    refuse_office(db, code, "开通 WMS")
     mode = body.wms_mode or (wh.wms_mode or "none")
     if mode not in PROVISION_MODES:
         raise HTTPException(422, "这个仓库的 WMS 模式是「不用 WMS」：先选一个模式（只记作业 / 作业中枢；自营仓暂不开放）再开通")

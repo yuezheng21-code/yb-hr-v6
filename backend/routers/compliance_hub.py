@@ -28,7 +28,7 @@ from backend.services.file_store import file_response, store_upload
 
 router = APIRouter(prefix="/api/v1/compliance-hub", tags=["compliance-hub"])
 
-READ = {"admin", "hr", "fin", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager", "ceo", "chair"}
+READ = {"admin", "hr", "fin", "mgr", "wh", "operations_director", "regional_manager", "warehouse_manager", "ceo", "chair", "office_admin"}
 ASK = {"admin", "hr", "fin", "mgr", "wh"}
 FEES = {"admin", "fin", "ceo", "chair"}
 
@@ -39,12 +39,12 @@ def _read(user: User) -> None:
 
 
 def _admin(user: User) -> None:
-    if user.role != "admin":
+    if user.role not in {"admin", "office_admin"}:
         raise HTTPException(403, "只有行政（管理员）可以维护服务商")
 
 
 def _can_edit(user: User, o: ComplianceObligation) -> bool:
-    return user.role == "admin" or (user.role in {"hr", "fin", "mgr"} and H.DEPT_ROLE.get(o.owner_dept) == user.role)
+    return user.role in {"admin", "office_admin"} or (user.role in {"hr", "fin", "mgr"} and H.DEPT_ROLE.get(o.owner_dept) == user.role)
 
 
 def _get(db: Session, oid: int) -> ComplianceObligation:
