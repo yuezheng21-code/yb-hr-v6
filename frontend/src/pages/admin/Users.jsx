@@ -43,6 +43,8 @@ export default function Users({ token, user }) {
   const [category, setCategory] = useState('');
   const [status, setStatus] = useState('active');
   const [drawer, setDrawer] = useState(null); // { mode: 'new'|'edit', form }
+  const [resetFor, setResetFor] = useState(null);   // the account whose password the admin resets (row button)
+  const [resetPw, setResetPw] = useState('');
   const [warehouses, setWarehouses] = useState([]);
   const [orgMeta, setOrgMeta] = useState({ regions: [], role_tiers: {} });   // 组织层级: tiers and the region list
   const [suppliers, setSuppliers] = useState([]);
@@ -126,6 +128,15 @@ export default function Users({ token, user }) {
       client_warehouses: u.client_warehouses || '',
     },
   });
+
+  const resetPassword = async () => {
+    if (resetPw.length < 8) { showToast('新密码至少 8 位', 'err'); return; }
+    try {
+      await api(`/api/v1/admin/users/${resetFor.id}/reset-password`, { method: 'POST', token, body: { new_password: resetPw } });
+      showToast(`${resetFor.display_name || resetFor.username} 的密码已重置`);
+      setResetFor(null); setResetPw('');
+    } catch (e) { showToast(e.message, 'err'); }
+  };
 
   const save = async () => {
     const f = drawer.form;
@@ -268,7 +279,10 @@ export default function Users({ token, user }) {
                     <td className="mz-muted">{(LANGS.find(l => l[0] === u.lang) || [, u.lang])[1]}</td>
                     <td className="mz-muted">{timeAgo(u.last_login)}</td>
                     <td><span className="mz-tag"><span className="mz-dot" style={{ background: u.is_active ? 'var(--gn)' : 'var(--tx3)' }} />{u.is_active ? '启用' : '停用'}</span></td>
-                    <td style={{ textAlign: 'right' }}><span className="mz-link">编辑</span></td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <button type="button" className="mz-link" style={{ marginRight: 10 }}
+                        onClick={e => { e.stopPropagation(); setResetPw(''); setResetFor(u); }}>重置密码</button>
+                      <span className="mz-link">编辑</span></td>
                   </tr>
                 ))}
               </tbody>
@@ -282,14 +296,28 @@ export default function Users({ token, user }) {
         <UserDrawer
           drawer={drawer} setDrawer={setDrawer} onSave={save} onToggle={toggleActive}
           warehouses={warehouses} suppliers={suppliers} employees={employees} users={users}
-          isSelf={drawer.form.id === user.id}
+          isSelf={drawer.form.id === user.id} orgMeta={orgMeta}
         />
+      )}
+      {resetFor && (
+        <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) setResetFor(null); }}>
+          <div className="mz-card" style={{ maxWidth: 380, margin: '15vh auto', padding: 18 }}>
+            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>重置密码：{resetFor.display_name}</div>
+            <div className="mz-muted" style={{ marginBottom: 12 }}>{resetFor.username} · 新密码 8–72 位；把它告诉本人，本人登录后可自己再改</div>
+            <input className="mz-input" type="password" autoFocus value={resetPw} placeholder="新密码" onChange={e => setResetPw(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') resetPassword(); }} style={{ width: '100%' }} />
+            <div className="mz-actions" style={{ marginTop: 14, justifyContent: 'flex-end' }}>
+              <button className="mz-btn" onClick={() => setResetFor(null)}>取消</button>
+              <button className="mz-btn mz-btn-p" disabled={resetPw.length < 8} onClick={resetPassword}>重置密码</button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
 }
 
-function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers, employees, users, isSelf }) {
+function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers, employees, users, isSelf, orgMeta = { regions: [], role_tiers: {} } }) {
   const f = drawer.form;
   const isNew = drawer.mode === 'new';
   const set = (k, v) => setDrawer({ ...drawer, form: { ...f, [k]: v } });
