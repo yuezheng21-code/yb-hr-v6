@@ -48,7 +48,8 @@ def open_clock_ins_missing_out(db: Session, period: str, now: Optional[datetime]
 
     start, end = month_range(period)
     now = (now or _now()).astimezone(BERLIN)
-    events = db.scalars(select(ClockEvent).where(ClockEvent.work_date >= start, ClockEvent.work_date <= end)
+    events = db.scalars(select(ClockEvent).where(ClockEvent.work_date >= start, ClockEvent.work_date <= end,
+                                                ClockEvent.voided_at.is_(None))
                         .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.id)).all()
     open_ins: list = []
     day_key, pending = None, None
@@ -88,3 +89,4 @@ def open_clock_ins_missing_out(db: Session, period: str, now: Optional[datetime]
                     "clock_in_at": started.replace(tzinfo=None).isoformat(timespec="minutes"),
                     "clock_event_id": e.id, "work_date": e.work_date.isoformat()})
     return out
+

@@ -74,6 +74,7 @@ def _continues(prev, prev_at: datetime, event, at: datetime) -> bool:
 
 def split(events) -> list[list]:
     """A person's events of one work date (booking order) as shifts."""
+    events = [e for e in events if getattr(e, "voided_at", None) is None]
     shifts: list[list] = []
     times = instants(events)
     for k, e in enumerate(events):
@@ -87,7 +88,10 @@ def split(events) -> list[list]:
 def shift_events(db: Session, event) -> list:
     """All events of the shift ``event`` belongs to."""
     from backend.models.clock import ClockEvent
-    day = db.scalars(select(ClockEvent).where(ClockEvent.employee_id == event.employee_id,
+    if event is None or getattr(event, "voided_at", None) is not None:
+        return []
+    day = db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None),
+                                              ClockEvent.employee_id == event.employee_id,
                                               ClockEvent.work_date == event.work_date).order_by(ClockEvent.id)).all()
     for chunk in split(day):
         if any(e.id == event.id for e in chunk):
@@ -97,7 +101,7 @@ def shift_events(db: Session, event) -> list:
 
 def shift_start(db: Session, event):
     """The clock-in that started the shift ``event`` belongs to (the event itself when it starts one)."""
-    if event is None:
+    if event is None or getattr(event, "voided_at", None) is not None:
         return None
     first = next((e for e in shift_events(db, event) if e.clock_type == "in"), None)
     return first or event
@@ -114,7 +118,7 @@ def state(db: Session, employee_id: int, now: datetime) -> dict:
     """{"state": off | on | break | closing | missing_clock_out, "event": last event, "work_date": the shift's date,
     "since": UTC start of the shift}. ``now`` is aware (any zone)."""
     from backend.models.clock import ClockEvent
-    last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee_id)
+    last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee_id, ClockEvent.voided_at.is_(None))
                      .order_by(ClockEvent.id.desc()).limit(1))
     if last is None:
         return {"state": "off", "event": None, "work_date": None, "since": None}
@@ -149,7 +153,9 @@ def continue_date(db: Session, employee_id: int, now: datetime) -> Optional[date
 def dst_minutes(events) -> int:
     """UTC minutes minus wall-clock minutes between the first and the last of ``events`` (one work date): +60 over the
     October change, −60 over the March change, else 0."""
+    events = [e for e in events if getattr(e, "voided_at", None) is None]
     if len(events) < 2:
         return 0
     loc, utc = local_times(events), instants(events)
     return int(round(((utc[-1] - utc[0]) - (loc[-1] - loc[0])).total_seconds() / 60))
+
