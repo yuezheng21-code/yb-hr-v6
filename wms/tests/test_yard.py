@@ -268,7 +268,8 @@ def test_sso_from_hr(monkeypatch):
     session = r.text.split("sessionStorage.setItem('segen_wms_session', \"")[1].split('"')[0]
     me = client.get("/api/v1/me", headers={"Authorization": "Bearer " + session}).json()
     assert (me["role"], me["employee_no"], me["display_name"]) == ("worker", "E-77", "Ann Worker")
-    assert client.get("/sso", params={"t": t}).status_code == 401  # one-time
+    # one-time: another browser (another user agent) is refused; the same browser again within seconds gets in (ext/sso.py)
+    assert client.get("/sso", params={"t": t}, headers={"User-Agent": "someone-else"}).status_code == 401
     expired = pyjwt.encode({"iss": "yb-hr", "aud": SLUG, "sub": "77", "jti": "x1", "iat": datetime.utcnow() - timedelta(minutes=5),
                             "exp": datetime.utcnow() - timedelta(minutes=4), "role": "worker"}, secret, algorithm="HS256")
     assert client.get("/sso", params={"t": expired}).status_code == 401

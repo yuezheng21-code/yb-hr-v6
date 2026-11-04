@@ -66,7 +66,7 @@ class LinkDemoTests(unittest.TestCase):
             self.assertEqual((inst.warehouse_code, inst.base_url, inst.tenant_slug, inst.active, inst.ingest_source_id),
                              ("SEGEN", WMS_URL, "segen-demo-warehouse", True, None))   # no push key before 生成对接码
             self.assertGreaterEqual(len(decrypt_secret(inst.secret_cipher)), 32)
-            for username in ("sg_manager", "sg_worker1"):   # no known password before 重置密码 (a random one per account)
+            for username in ("sgmanager", "sgworker1"):   # no known password before 重置密码 (a random one per account)
                 account = db.scalar(select(User).where(User.username == username))
                 self.assertFalse(bcrypt.checkpw(b"", account.password_hash.encode()))
                 self.assertTrue(account.is_active)
@@ -90,12 +90,12 @@ class LinkDemoTests(unittest.TestCase):
             inst = db.get(WmsInstance, inst.id)
             self.assertEqual(decrypt_secret(inst.secret_cipher), payload["sso_secret"])
             self.assertEqual(db.get(IngestSource, inst.ingest_source_id).key_hash, _hash_key(payload["ingest_key"]))
-            worker = db.scalar(select(User).where(User.username == "sg_worker1"))
+            worker = db.scalar(select(User).where(User.username == "sgworker1"))
             admin_router.reset_password(worker.id, {"new_password": "Worker-pass-123"}, admin, db)
             self.assertTrue(bcrypt.checkpw(b"Worker-pass-123", db.get(User, worker.id).password_hash.encode()))
             roles = {u: access_for(db, db.scalar(select(User).where(User.username == u)), inst)[0]
-                     for u in ("sg_manager", "sg_leader", "sg_worker1", "sg_worker3")}
-            self.assertEqual(roles, {"sg_manager": "admin", "sg_leader": "worker", "sg_worker1": "worker", "sg_worker3": "worker"})
+                     for u in ("sgmanager", "sgleader", "sgworker1", "sgworker3")}
+            self.assertEqual(roles, {"sgmanager": "admin", "sgleader": "worker", "sgworker1": "worker", "sgworker3": "worker"})
             snap = dl.build_snapshot(db, inst)
             self.assertEqual([j["job_no"] for j in snap["dispatch"]], [L.JOB_NO])
             self.assertEqual(sorted(snap["dispatch"][0]["emp_nos"]), ["TEST-SG-003", "TEST-SG-004"])
@@ -118,6 +118,52 @@ class LinkDemoTests(unittest.TestCase):
     def test_legacy_tables_drop_only_on_postgresql(self):
         with mock.patch.dict(os.environ, {clean_start.LEGACY_ENV: "confirm-test"}):
             self.assertIsNone(clean_start.drop_legacy_on_boot(self.engine))
+
+    def test_old_usernames_are_renamed_once(self):
+        """Set up on 2026-11-04 with an underscore (sg_worker1 …): the next boot renames the TEST logins to letters and
+        digits only (services/login_id), keeping the same accounts, passwords and links; nothing else is set up again."""
+        self.setup_demo()
+        with self.Session() as db:
+            for old, new in L.OLD_USERNAMES.items():   # as they were set up before the rule
+                db.scalar(select(User).where(User.username == new)).username = old
+            worker = db.scalar(select(User).where(User.username == "sg_worker1"))
+            worker_id, worker_hash = worker.id, worker.password_hash
+            db.commit()
+        self.assertIsNone(self.setup_demo())   # same value: already set up, only the rename runs
+        with self.Session() as db:
+            names = set(db.scalars(select(User.username).where(User.username.in_(list(L.OLD_USERNAMES.values())))).all())
+            self.assertEqual(names, set(L.OLD_USERNAMES.values()))
+            self.assertIsNone(db.scalar(select(User.id).where(User.username.in_(list(L.OLD_USERNAMES)))))
+            worker = db.get(User, worker_id)
+            self.assertEqual((worker.username, worker.password_hash), ("sgworker1", worker_hash))
+            self.assertEqual(L.rename_old_usernames(db), 0)
+
+    def test_rename_then_a_new_value_in_a_boot_session_without_autoflush(self):
+        """Production's SessionLocal does not autoflush: the renamed accounts must be found by their new name when a new
+        LINK_DEMO value sets the records up again (no second sgmanager, no unique violation)."""
+        self.setup_demo()
+        with self.Session() as db:
+            for old, new in L.OLD_USERNAMES.items():
+                db.scalar(select(User).where(User.username == new)).username = old
+            db.commit()
+        boot = sessionmaker(bind=self.engine, autoflush=False)
+        with boot() as db:
+            self.assertIsNotNone(L.run(db, "2026-11-05", WMS_URL))
+            db.commit()
+        with self.Session() as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(User).where(User.username == "sgmanager")), 1)
+            self.assertIsNone(db.scalar(select(User.id).where(User.username.in_(list(L.OLD_USERNAMES)))))
+
+    def test_rename_runs_even_without_the_wms_address(self):
+        self.setup_demo()
+        with self.Session() as db:
+            db.scalar(select(User).where(User.username == "sgworker1")).username = "sg_worker1"
+            db.commit()
+        with self.Session() as db:
+            self.assertIsNone(L.run(db, "2026-11-04", ""))   # same value: already set up, the address is not needed
+            db.commit()
+        with self.Session() as db:
+            self.assertIsNotNone(db.scalar(select(User.id).where(User.username == "sgworker1")))
 
 
 if __name__ == "__main__":

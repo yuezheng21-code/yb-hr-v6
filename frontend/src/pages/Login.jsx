@@ -84,7 +84,8 @@ export default function Login({ onLogin, srvReady = true, srvStatus = '' }) {
           )}
 
           <label className="lg-field"><span>{t('login.username')}</span>
-            <input value={username} autoFocus autoComplete="username" onChange={e => { setUsername(e.target.value); setErr(''); }} /></label>
+            <input value={username} autoFocus autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+              onChange={e => { setUsername(e.target.value); setErr(''); }} /></label>
           <label className="lg-field"><span>{t('login.password')}</span>
             <input type="password" value={password} autoComplete="current-password" onChange={e => { setPassword(e.target.value); setErr(''); }} /></label>
           <button className="lg-go" disabled={loading || !srvReady}>

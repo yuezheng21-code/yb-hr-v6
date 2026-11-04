@@ -1,6 +1,6 @@
 """
 渊博579 HR V7 — Auth Router
-POST /api/v1/auth/login    — Login (username + password)
+POST /api/v1/auth/login    — Login (username, 工号 or e-mail + password)
 GET  /api/v1/auth/me       — Current user info
 PUT  /api/v1/auth/password — Change password
 POST /api/v1/auth/refresh  — (placeholder)
@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import logging
 import os
+import secrets
 import time
 import bcrypt
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
@@ -40,6 +41,20 @@ def _password_ok(user: User, password: str) -> bool:
         return bcrypt.checkpw(password.encode(), user.password_hash.encode())
     except ValueError:
         return False
+
+
+_BURN_HASH: list[bytes] = []
+
+
+def _burn_password_check(password: str) -> bool:
+    """The same bcrypt work as a real check, for a login name that matches no account (always False)."""
+    if not _BURN_HASH:
+        _BURN_HASH.append(bcrypt.hashpw(secrets.token_bytes(16).hex().encode(), bcrypt.gensalt()))
+    try:
+        bcrypt.checkpw((password or "").encode()[:72], _BURN_HASH[0])
+    except ValueError:
+        pass
+    return False
 
 
 def _reset_fingerprint(user: User) -> str:
@@ -106,17 +121,26 @@ def login(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    username = body.username.lower()
-    key = f"pw:{login_guard.client_ip(request)}:{username}"
+    # 登录名 (services/login_id): username in any case, 工号 or e-mail; the account-wide limit counts per account,
+    # whichever was typed, and so does the per-address limit (three names of one account give no extra tries); an unknown
+    # or inactive account costs the same bcrypt work, so the answer time does not tell which e-mails are known
+    from backend.services.login_id import find_account
+    typed = (body.username or "").strip().lower()
+    ip = login_guard.client_ip(request)
+    login_guard.check_address(ip)   # before any work: ever new names from one address end here
+    user = find_account(db, body.username)
+    account = (user.username if user is not None else typed).lower()
+    key = f"pw:{ip}:{account}"
     login_guard.check(key)
-    login_guard.check_account(username)
-    user = db.scalar(select(User).where(User.username == body.username))
-    if user is None or not user.is_active or not _password_ok(user, body.password):
+    login_guard.check_account(account)
+    password_ok = _password_ok(user, body.password) if user is not None else _burn_password_check(body.password)
+    if user is None or not user.is_active or not password_ok:
         login_guard.fail(key)
-        login_guard.fail(f"acct:{username}")
+        login_guard.fail(f"acct:{account}")
+        login_guard.fail(f"addr:{ip}")
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     login_guard.success(key)
-    login_guard.success(f"acct:{username}")
+    login_guard.success(f"acct:{account}")
     user.last_login = datetime.utcnow()
     db.commit()
     token = token_for(user)

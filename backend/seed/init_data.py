@@ -437,6 +437,18 @@ def seed_operation_types(db: Session) -> int:
     return len(inserted)
 
 
+def _is_fallback_login(account, emp) -> bool:
+    """The login the seed made for an employee without one (_create_employee_account without a name): employee_{id}
+    before 2026-11-04, now the name in plain letters (+ a number when taken) or emp{id} (services/login_id)."""
+    import re
+    from backend.services.login_id import from_name
+    name = account.username or ""
+    if name in (f"employee_{emp.id}", f"emp{emp.id}"):
+        return True
+    base = from_name(emp.name)
+    return account.role == "worker" and len(base) >= 3 and re.fullmatch(re.escape(base) + r"\d*", name) is not None
+
+
 def run_seed(db: Session) -> None:
     from backend.services.clean_start import demo_seed_enabled
     demo = demo_seed_enabled(db)   # off for good once the test data was purged (clean start): admin + reference data only
@@ -638,7 +650,7 @@ def _seed_demo_records(db: Session) -> None:
             select(Employee.id).where(Employee.user_id == account.id)
         ):
             linked_account = db.get(User, emp.user_id) if emp.user_id is not None else None
-            is_seeded_fallback = linked_account is not None and linked_account.username == f"employee_{emp.id}"
+            is_seeded_fallback = linked_account is not None and _is_fallback_login(linked_account, emp)
             if emp.user_id is None or is_seeded_fallback:
                 # Earlier seed runs could create a random employee_* login before the
                 # named QA users were included. Retire that fallback and link the

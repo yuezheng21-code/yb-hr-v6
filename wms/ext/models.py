@@ -864,10 +864,12 @@ class UiLayout(Base):
 
 
 class SsoNonce(Base):
-    """One-time HR sign-on tokens already used (replay protection)."""
+    """One-time HR sign-on tokens already used (replay protection). client_hash: SHA-256 of the IP and browser that used
+    it (never the raw values), so the same browser opening the link twice within seconds gets in again (ext/sso.py)."""
     __tablename__ = "wms_sso_nonces"
     jti: Mapped[str] = mapped_column(String(64), primary_key=True)
     used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    client_hash: Mapped[str] = mapped_column(String(64), default="")
 
 
 # ── 智能体模型（AI）密钥: one row per provider and scope configured in 系统设置 › 智能体模型 ─────────

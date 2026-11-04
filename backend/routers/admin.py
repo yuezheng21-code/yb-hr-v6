@@ -189,9 +189,10 @@ def create_user(
             raise HTTPException(409, "该员工已经关联登录账号")
     elif body.role not in ROLES_ALLOWED:
         raise HTTPException(400, f"Invalid role: {body.role}")
-    existing = db.scalar(select(User).where(User.username == body.username))
-    if existing:
-        raise HTTPException(409, f"Username '{body.username}' already exists")
+    from backend.services.login_id import clean_username, username_taken
+    body.username = clean_username(body.username)   # letters and digits only (workers type it on a phone)
+    if username_taken(db, body.username):
+        raise HTTPException(409, f"用户名「{body.username}」已被使用")
     password_length = len(body.password.encode("utf-8"))
     if len(body.password) < (12 if not is_admin else 8):
         raise HTTPException(400, "人事创建的初始密码至少 12 位" if not is_admin else "密码至少 8 位")
@@ -199,6 +200,11 @@ def create_user(
         raise HTTPException(400, "密码不能超过 72 个 UTF-8 字节")
     if body.email and db.scalar(select(User.id).where(func.lower(User.email) == body.email)):
         raise HTTPException(409, "该邮箱已关联其他账号")
+    from backend.services.login_id import check_account_email
+    if body.email:   # the e-mail logs in: not another person's employee record either
+        linked = db.get(Employee, body.employee_id) if body.employee_id else None
+        if linked is None or (linked.email or "").strip().lower() != body.email:
+            check_account_email(db, body.email)
     hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
     new_user = User(
         username=body.username,
@@ -254,6 +260,16 @@ def update_user(
     raw_password = update_data.pop("password", None)
     employee_id_marker = object()
     employee_id = update_data.pop("employee_id", employee_id_marker)
+    new_email = update_data.get("email")
+    # the drawer always sends employee_id (null or the current link): only a different link counts as a change
+    link_changed = employee_id is not employee_id_marker and employee_id != _employee_link_id(db, user_id)
+    if new_email and (new_email != (target.email or "").strip().lower() or link_changed):
+        # the e-mail logs in: not on another person's employee record. Checked only when it changes (or the link does),
+        # against the record this request links (its own record may carry the same e-mail)
+        from backend.services.login_id import check_account_email
+        linking = db.get(Employee, employee_id) if link_changed and employee_id is not None else None
+        if linking is None or (linking.email or "").strip().lower() != new_email:
+            check_account_email(db, new_email, user_id)
     if raw_password and (len(raw_password) < 8 or len(raw_password.encode()) > 72):
         raise HTTPException(400, "密码须为 8–72 字节")
     if "permissions" in update_data:

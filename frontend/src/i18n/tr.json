@@ -1,7 +1,7 @@
 {
   "login.title": "Birleşik sistem girişi",
   "login.admin": "Yönetici Girişi",
-  "login.username": "Kullanıcı Adı",
+  "login.username": "Kullanıcı adı / personel no / e-posta",
   "login.password": "Şifre",
   "login.btn": "Giriş Yap",
   "login.err_empty": "Kullanıcı adı ve şifre giriniz",

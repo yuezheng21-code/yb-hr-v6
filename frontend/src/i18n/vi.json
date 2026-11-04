@@ -1,7 +1,7 @@
 {
   "login.title": "Đăng nhập hệ thống",
   "login.admin": "Đăng nhập Quản trị",
-  "login.username": "Tên đăng nhập",
+  "login.username": "Tên đăng nhập / mã NV / email",
   "login.password": "Mật khẩu",
   "login.btn": "Đăng nhập",
   "login.err_empty": "Nhập tên đăng nhập và mật khẩu",

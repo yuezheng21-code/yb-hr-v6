@@ -176,24 +176,15 @@ def _create_employee_account(
     username: Optional[str] = None,
     initial_secret: Optional[str] = None,
 ) -> User:
-    """Create the normal login account required for a newly filed employee."""
-    requested_username = (username or "").strip()
-    account_username = requested_username or f"employee_{employee.id}"
-    if not account_username:
-        raise HTTPException(400, "员工账号用户名不能为空")
-    if len(account_username) > 50:
-        raise HTTPException(400, "员工账号用户名不能超过 50 个字符")
-    if db.scalar(select(User.id).where(User.username == account_username)):
-        if requested_username:
-            raise HTTPException(409, "员工账号用户名已被使用")
-        suffix = 1
-        while True:
-            base = account_username[: 49 - len(str(suffix))]
-            candidate = f"{base}_{suffix}"
-            if not db.scalar(select(User.id).where(User.username == candidate)):
-                account_username = candidate
-                break
-            suffix += 1
+    """Create the normal login account required for a newly filed employee. The username is HR's (letters and digits
+    only), else the person's name in plain letters (services/login_id); the worker can also log in with an e-mail."""
+    from backend.services.login_id import clean_username, default_username, username_taken
+    if (username or "").strip():
+        account_username = clean_username(username)
+        if username_taken(db, account_username):
+            raise HTTPException(409, f"员工账号用户名「{account_username}」已被使用")
+    else:
+        account_username = default_username(db, employee)
     if initial_secret is not None and initial_secret != "" and len(initial_secret) < 8:
         raise HTTPException(400, "初始密码至少 8 位")
 
@@ -359,8 +350,9 @@ def create_employee(
     db: Session = Depends(get_db),
 ):
     require_permission(user, "employees.write")
-    if not body.account_username or len(body.account_username.strip()) < 3:
-        raise HTTPException(422, "登录用户名至少 3 个字符")
+    if (body.account_username or "").strip():   # optional: without it the account is named after the person
+        from backend.services.login_id import clean_username
+        clean_username(body.account_username)
     if not body.account_password or len(body.account_password) < 8:
         raise HTTPException(422, "新员工必须设置至少 8 位初始密码")
     if len(body.account_password.encode("utf-8")) > 72:
@@ -382,11 +374,14 @@ def create_employee(
             raise HTTPException(400, f"时薪 €{body.hourly_rate:.2f} 低于适用的最低工资 €{floor:.2f}/h（MiLoG）")
 
     emp_data = body.model_dump(exclude={"account_username", "account_password"})
+    if emp_data.get("email"):
+        from backend.services.login_id import check_employee_email
+        check_employee_email(db, emp_data["email"])   # the e-mail logs the worker in: one person each
     if emp_data.get("org_tier"):
         from backend.services.org import check_employee
         check_employee(db, Employee(**emp_data))   # 组织层级: office / region tier records have no warehouse
     emp = _add_with_emp_no(db, lambda emp_no: Employee(**emp_data, emp_no=emp_no))
-    _create_employee_account(
+    account = _create_employee_account(
         db,
         emp,
         username=body.account_username,
@@ -397,7 +392,9 @@ def create_employee(
 
     db.commit()
     db.refresh(emp)
-    return _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
+    out = _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
+    out["account_username"] = account.username   # HR tells the worker (it may have been made from the name)
+    return out
 
 
 @router.get("/{emp_id}")
@@ -434,6 +431,9 @@ def update_employee(
         biz_line=data.get("biz_line", emp.biz_line),
     )
     sites_before = (emp.primary_warehouse, emp.secondary_warehouses)
+    if (data.get("email") or "").strip().lower() not in ("", (emp.email or "").strip().lower()):
+        from backend.services.login_id import check_employee_email
+        check_employee_email(db, data["email"], emp)   # a changed e-mail logs the worker in: one person each
     for k, v in data.items():
         setattr(emp, k, v)
     if {"org_tier", "primary_warehouse", "secondary_warehouses"} & set(data):

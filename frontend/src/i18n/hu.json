@@ -1,7 +1,7 @@
 {
   "login.title": "Egységes rendszerbejelentkezés",
   "login.admin": "Rendszergazda bejelentkezés",
-  "login.username": "Felhasználónév",
+  "login.username": "Felhasználónév / törzsszám / e-mail",
   "login.password": "Jelszó",
   "login.btn": "Bejelentkezés",
   "login.err_empty": "Adja meg a felhasználónevet és jelszót",

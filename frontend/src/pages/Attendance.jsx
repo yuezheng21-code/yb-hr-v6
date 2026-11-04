@@ -77,12 +77,13 @@ export default function Attendance({ token, user }) {
 
   const save = async () => {
     if (editModal === 'new') {
-      if (!form.account_username?.trim()) { showToast('请设置工人登录用户名', 'err'); return; }
+      if (form.account_username?.trim() && !/^[a-z0-9]{3,30}$/i.test(form.account_username.trim())) { showToast('用户名只能用字母和数字（3–30 位）', 'err'); return; }
       if (!form.account_password || form.account_password.length < 8) { showToast('初始密码至少 8 位', 'err'); return; }
     }
+    let created = null;
     try {
       if (editModal === 'new') {
-        await api('/api/v1/employees', { method:'POST', body:form, token });
+        created = await api('/api/v1/employees', { method:'POST', body:form, token });
       } else {
         const body = { ...form };
         ['id', 'emp_no', 'created_at', 'updated_at', 'hourly_rate', 'status', 'leave_date', 'org_tier_effective', 'org_unit'].forEach(key => delete body[key]);
@@ -91,7 +92,7 @@ export default function Attendance({ token, user }) {
       setEditModal(null);
       load();
       showToast(editModal === 'new'
-        ? '员工档案和工人登录账号已创建'
+        ? `员工档案和工人登录账号已创建${created?.account_username ? `：用户名 ${created.account_username}（也可以用工号 ${created.emp_no || ''} 登录）` : ''}`
         : '员工已更新');
     } catch (e) {
       showToast(e.message, 'err');
@@ -195,13 +196,14 @@ export default function Attendance({ token, user }) {
             <div className="fg"><label className="fl">{t('emp.f_phone')}</label>
               <input className="fi" value={form.phone||''} onChange={e => setForm({...form,phone:e.target.value})} /></div>
             {editModal === 'new' && <>
-              <div className="fg"><label className="fl">工人登录用户名 *</label>
-                <input className="fi" value={form.account_username||''} placeholder="设置员工登录用户名" required minLength={3} maxLength={50}
-                  onChange={e => setForm({...form,account_username:e.target.value})} /></div>
+              <div className="fg"><label className="fl">工人登录用户名（可不填）</label>
+                <input className="fi" value={form.account_username||''} placeholder="不填就用姓名拼写（如 annamueller）" maxLength={30}
+                  autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                  onChange={e => setForm({...form,account_username:e.target.value.trim().toLowerCase()})} /></div>
               <div className="fg"><label className="fl">工人初始登录密码 *</label>
                 <input className="fi" type="password" value={form.account_password||''} placeholder="至少 8 位" required minLength={8} maxLength={72}
                   onChange={e => setForm({...form,account_password:e.target.value})} /></div>
-              <div className="fg ful mz-hint">人事在入职建档时设置用户名和初始密码；系统只保存密码哈希，员工账号会自动绑定到工号。</div>
+              <div className="fg ful mz-hint">用户名只用字母和数字（3–30 位），不要符号；不填就用姓名拼写（Anna Müller → annamueller）。工人登录时填用户名、工号（横线可以不打）或邮箱（档案里填了邮箱以后）都可以，不分大小写。系统只保存密码哈希，员工账号会自动绑定到工号。</div>
             </>}
             <div className="fg"><label className="fl">{t('emp.f_biz')}</label>
               <select className="fsl" value={form.biz_line||'渊博'} onChange={e => setForm({...form,biz_line:e.target.value})}>
