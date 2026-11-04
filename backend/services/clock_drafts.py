@@ -46,7 +46,7 @@ def declared_break(rows, planned: int) -> tuple[Optional[str], int]:
     """1.7: (answer, minutes) declared at the day's clock-outs that end a shift (not break clock-outs): yes = the planned
     break, other = the minutes given; any yes / other wins (the longest), else no, else None (no answer)."""
     answers = [(e.break_declaration, e.declared_break_minutes) for e in rows
-               if e.clock_type == "out" and getattr(e, "reason", None) != "break" and getattr(e, "break_declaration", None)]
+               if getattr(e, "voided_at", None) is None and e.clock_type == "out" and getattr(e, "reason", None) != "break" and getattr(e, "break_declaration", None)]
     minutes = [planned if a == "yes" else int(m or 0) for a, m in answers if a in ("yes", "other")]
     if minutes:
         return "yes", max(minutes)
@@ -67,6 +67,8 @@ def _pair_events(events) -> Optional[list[tuple]]:
     """_pairs with the clock-in and clock-out of each pair: [(start, end, in event, out event)]."""
     pairs, start, first, offset, previous = [], None, None, 0, None
     for e in events:
+        if getattr(e, "voided_at", None) is not None:
+            continue
         minute = _minutes(e.clock_time) + offset
         if previous is not None and minute < previous:
             offset += 24 * 60
@@ -130,6 +132,8 @@ def event_segments(events) -> list[list]:
     out: list[list] = []
     package = None
     for e in events:
+        if getattr(e, "voided_at", None) is not None:
+            continue
         if e.clock_type == "in":
             pkg = getattr(e, "work_package_id", None)
             if not out or _is_switch(e) or pkg != package:
@@ -204,7 +208,7 @@ def day_package(events) -> Optional[int]:
     B2-M3: since K2 a person may hold placements on several packages (other clients) at one warehouse on one day; a day
     whose shifts carry different packages, or where some shift has none (待归属, not linked), gets no package on the draft
     timesheet: it then waits in the 0.14 待归属 list instead of billing the whole day to one client (never too high)."""
-    packages = {getattr(e, "work_package_id", None) for e in events}
+    packages = {getattr(e, "work_package_id", None) for e in events if getattr(e, "voided_at", None) is None}
     return packages.pop() if len(packages) == 1 else None
 
 
@@ -218,7 +222,8 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
 
     policy = str(settings_store.get("auto_break_policy") or "declared")   # 1.7: "statutory" acts as "declared"
     planned = int(settings_store.get("planned_break_minutes") or 30)
-    stmt = select(ClockEvent).where(ClockEvent.work_date >= date_from, ClockEvent.work_date <= date_to)
+    stmt = select(ClockEvent).where(ClockEvent.work_date >= date_from, ClockEvent.work_date <= date_to,
+                                    ClockEvent.voided_at.is_(None))
     if employee_ids is not None:
         stmt = stmt.where(ClockEvent.employee_id.in_(list(employee_ids) or [-1]))
     groups: dict[tuple, list] = defaultdict(list)
@@ -322,3 +327,4 @@ def draft_due_from_clock(db) -> int:
     yesterday = business_date() - timedelta(days=1)
     db.info["actor"] = ("system", None)
     return draft_from_clock(db, yesterday - timedelta(days=AUTO_DRAFT_LOOKBACK_DAYS - 1), yesterday)["created"]
+
