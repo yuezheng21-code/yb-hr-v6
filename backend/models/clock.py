@@ -1,7 +1,7 @@
 from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
-from sqlalchemy import Boolean, String, Integer, Float, Date, DateTime, ForeignKey
+from sqlalchemy import Boolean, String, Integer, Float, Date, DateTime, ForeignKey, CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.database import Base
 
@@ -51,6 +51,50 @@ class ClockEvent(Base):
     site_resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
 
+    # 1.2: retain the original punch. No writer is enabled until correction workflows
+    # and all attendance readers understand voids. Logical back-reference avoids a
+    # cyclic FK during create_all() followed by _sync_columns() on existing databases.
+    voided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    voided_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+
+class ClockCorrection(Base):
+    """1.2 correction journal; application/approval is implemented separately.
+
+    requested_by / approved_by retain the account username, as other attendance
+    audit fields do. Timestamps are naive UTC; work_date is the Berlin work day.
+    New tables are created by create_all; nullable ClockEvent columns are added
+    by the existing _sync_columns startup migration, without rewriting punches.
+    """
+    __tablename__ = "clock_corrections"
+    __table_args__ = (
+        CheckConstraint("kind IN ('add', 'void')", name="ck_clock_correction_kind"),
+        CheckConstraint("clock_type IN ('in', 'out')", name="ck_clock_correction_type"),
+        CheckConstraint("source IN ('leader', 'worker', 'paper')", name="ck_clock_correction_source"),
+        CheckConstraint("status IN ('applied', 'pending_approval', 'rejected')", name="ck_clock_correction_status"),
+        CheckConstraint("worker_status IN ('pending', 'confirmed', 'deemed', 'objected', 'n/a')",
+                        name="ck_clock_correction_worker_status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    event_id: Mapped[Optional[int]] = mapped_column(ForeignKey("clock_events.id"), nullable=True, index=True)
+    clock_type: Mapped[str] = mapped_column(String(10), nullable=False)
+    work_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    clock_time: Mapped[str] = mapped_column(String(8), nullable=False)
+    warehouse_code: Mapped[str] = mapped_column(String(10), nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    source: Mapped[str] = mapped_column(String(10), nullable=False)
+    photo_file_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    requested_by: Mapped[str] = mapped_column(String(100), nullable=False)
+    approved_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending_approval", index=True)
+    worker_status: Mapped[str] = mapped_column(String(10), nullable=False, default="n/a")
+    worker_objection: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=lambda: datetime.utcnow())
+    applied_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
 
 class ClockQrCode(Base):
     """Fixed QR code posted at a site; scanning it with the logged-in phone clocks in or out there."""
@@ -63,3 +107,4 @@ class ClockQrCode(Base):
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_by: Mapped[Optional[str]] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+
