@@ -1,11 +1,20 @@
 """Problem monitor: rules over the live data. Each finding is upserted by key; findings whose cause is
-gone close themselves. Unacknowledged problems are escalated by system message (15 min: site
-manager and team leader of the warehouse; 45 min: regional manager and operations director).
+gone close themselves.
+
+Three tiers (master plan 1.9, K7):
+- realtime: blocking problems only (REALTIME_CATEGORIES). Unacknowledged ones are escalated by system message
+  (15 min: site manager and team leader of the warehouse; 45 min: regional manager and operations director).
+- shift_end: everything else. Listed in the monitor (the 收班清单); escalated to the site leads only when still
+  open after two days (D+2), never within the shift.
+- weekly: counts per week × warehouse × category, without names (weekly_report).
+
+There is no person-level activity rule: being on site without a job is not a finding and nothing about it is
+stored per person. The dispatch view shows who has arrived and has no job yet, live, without history.
 
 Rules
 - job_overdue (bad) / job_risk / job_stalled / job_unstaffed: active jobs against their time limit
-- idle: on site 15+ min without working on a job, at a site that runs jobs
-- long_shift (9.5 h warn, 10 h bad, § 3 ArbZG) / no_break (6 h without a break pause, § 4 ArbZG)
+- long_shift (9.5 h, warn) / long_shift_limit (10 h, § 3 ArbZG: realtime) / no_break (6 h without a break pause,
+  § 4 ArbZG; not at warehouses that run a WMS, where the work and its pauses are not recorded in HR)
 - missing_clock_out (bad): clocked in 14+ h ago and never out
 - ops_unmatched: today's operation records that could not be matched to an employee (data break)
 - feed_silent (bad): a WMS / client feed with open jobs sent nothing for 20 min (data break)"""
@@ -14,7 +23,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from backend.models.clock import ClockEvent
@@ -22,15 +31,27 @@ from backend.models.employee import Employee
 from backend.models.message import SystemMessage
 from backend.models.operation import IngestSource, OperationLog
 from backend.models.user import User
+from backend.models.warehouse import Warehouse
 from backend.models.work_job import LiveIssue, WorkJob, WorkSession
 from backend.services.work_jobs import job_view, utcnow
 
 LOCAL_TZ = None  # set lazily from the clock router to avoid an import cycle
 CATEGORY_LABELS = {
     "job_overdue": "任务超时", "job_risk": "任务有超时风险", "job_stalled": "任务停滞", "job_unstaffed": "任务无人开工",
-    "idle": "在岗未作业", "long_shift": "工时接近上限", "no_break": "超 6 小时未休息", "missing_clock_out": "漏打下班卡",
-    "ops_unmatched": "作业记录未匹配员工", "feed_silent": "数据中断",
+    "long_shift": "工时接近上限", "long_shift_limit": "已到每日 10 小时上限", "no_break": "超 6 小时未休息",
+    "missing_clock_out": "漏打下班卡", "ops_unmatched": "作业记录未匹配员工", "feed_silent": "数据中断",
 }
+# 1.9: only blocking problems are pushed and escalated within the shift. The names reserved for the blocking rules of
+# later items (not on the nomination letter, AÜG workers at a struck site, Werk shift without a lead, work without a
+# placement, safety, no-show 15 min after the planned start) are listed so that they land in this tier when added.
+REALTIME_CATEGORIES = {"long_shift_limit", "not_nominated", "strike_aueg", "no_shift_lead", "unplaced_work", "safety",
+                       "no_show"}
+SHIFT_END_ESCALATION = timedelta(days=2)
+RETIRED_CATEGORIES = ("idle",)  # person-level activity findings: removed with their stored rows
+
+
+def tier_of(category: str) -> str:
+    return "realtime" if category in REALTIME_CATEGORIES else "shift_end"
 _last_scan: Optional[datetime] = None
 
 
@@ -56,9 +77,7 @@ def findings(db: Session, now: datetime) -> list[dict]:
 
     hhmm = lambda dt: dt.replace(tzinfo=timezone.utc).astimezone(_tz()).strftime("%H:%M") if dt else ""  # noqa: E731
     active = db.scalars(select(WorkJob).where(WorkJob.status.in_(["open", "in_progress", "paused"]))).all()
-    job_sites = set()
     for job in active:
-        job_sites.add(job.warehouse_code)
         v = job_view(db, job, now)
         name = f"{job.title}" + (f"（{job.reference_no}）" if job.reference_no and job.reference_no not in job.title else "")
         progress = f"进度 {int((v['progress'] or 0) * 100)}%" if v["progress"] is not None else f"已做 {v['done_qty']:g}"
@@ -82,6 +101,8 @@ def findings(db: Session, now: datetime) -> list[dict]:
     on_site = {emp_id: e for emp_id, e in last.items() if e.clock_type == "in"}
     if on_site:
         people = {p.id: p for p in db.scalars(select(Employee).where(Employee.id.in_(list(on_site)))).all()}
+        wms_sites = {w.code for w in db.scalars(select(Warehouse).where(Warehouse.wms_mode.is_not(None),
+                                                                        Warehouse.wms_mode != "none")).all()}
         sessions = db.scalars(select(WorkSession).where(WorkSession.employee_id.in_(list(on_site)),
                                                         WorkSession.started_at >= now - timedelta(hours=20))).all()
         for emp_id, e in on_site.items():
@@ -92,17 +113,15 @@ def findings(db: Session, now: datetime) -> list[dict]:
             if hours >= 14:
                 add(f"missing_clock_out:{e.id}", "missing_clock_out", "bad", e.warehouse_code, "漏打下班卡", f"{e.work_date} {e.clock_time[:5]} 上班后一直没有下班打卡", person=name, employee_id=emp_id)
                 continue
-            if hours >= 9.5:
-                add(f"long_shift:{e.id}", "long_shift", "bad" if hours >= 10 else "warn", e.warehouse_code,
-                    "已到每日 10 小时上限" if hours >= 10 else "工时接近每日 10 小时上限", f"{e.clock_time[:5]} 上班，已 {hours:.1f} 小时", person=name, employee_id=emp_id)
-            if hours >= 6 and not any(s.pause_reason == "break" for s in mine):
+            if hours >= 10:
+                add(f"long_shift_limit:{e.id}", "long_shift_limit", "bad", e.warehouse_code, "已到每日 10 小时上限",
+                    f"{e.clock_time[:5]} 上班，已 {hours:.1f} 小时", person=name, employee_id=emp_id)
+            elif hours >= 9.5:
+                add(f"long_shift:{e.id}", "long_shift", "warn", e.warehouse_code, "工时接近每日 10 小时上限",
+                    f"{e.clock_time[:5]} 上班，已 {hours:.1f} 小时", person=name, employee_id=emp_id)
+            # § 4 ArbZG reminder from HR's own job sessions: meaningless where the work runs in a WMS (1.9)
+            if hours >= 6 and e.warehouse_code not in wms_sites and not any(s.pause_reason == "break" for s in mine):
                 add(f"no_break:{e.id}", "no_break", "warn", e.warehouse_code, "超过 6 小时未登记休息", f"{e.clock_time[:5]} 上班，已 {hours:.1f} 小时", person=name, employee_id=emp_id)
-            working = any(s.ended_at is None for s in mine)
-            if e.warehouse_code in job_sites and not working:
-                idle_since = max([since] + [s.ended_at for s in mine if s.ended_at])
-                idle = (now - idle_since).total_seconds() / 60
-                if idle >= 15:
-                    add(f"idle:{e.id}:{idle_since:%H%M}", "idle", "warn", e.warehouse_code, "在岗未作业", f"已 {int(idle)} 分钟没有开工任何任务", person=name, employee_id=emp_id)
     # data breaks
     for code, n in db.execute(select(OperationLog.warehouse_code, func.count(OperationLog.id)).where(
             OperationLog.status == "unmatched", OperationLog.work_date == today).group_by(OperationLog.warehouse_code)).all():
@@ -163,6 +182,9 @@ def scan(db: Session, force: bool = False) -> None:
     if not force and _last_scan and now - _last_scan < timedelta(seconds=20):
         return
     _last_scan = now
+    # 1.9: no person-level activity history — retired rules' rows are deleted, not kept as closed history
+    if db.scalar(select(func.count(LiveIssue.id)).where(LiveIssue.category.in_(RETIRED_CATEGORIES))):
+        db.execute(delete(LiveIssue).where(LiveIssue.category.in_(RETIRED_CATEGORIES)))
     current = {f["key"]: f for f in findings(db, now)}
     rows = {r.key: r for r in db.scalars(select(LiveIssue).where(LiveIssue.key.in_(list(current) or ["-"]))).all()}
     for key, f in current.items():
@@ -178,13 +200,37 @@ def scan(db: Session, force: bool = False) -> None:
             row.status, row.closed_at, row.closed_by = "auto_closed", now, "系统（原因已消失）"
         elif row.status == "open":
             age = now - row.first_seen
-            if row.escalation < 1 and age >= timedelta(minutes=15):
+            if tier_of(row.category) == "realtime":
+                if row.escalation < 1 and age >= timedelta(minutes=15):
+                    row.escalation = 1
+                    _notify(db, row, 1)
+                if row.escalation < 2 and age >= timedelta(minutes=45):
+                    row.escalation = 2
+                    _notify(db, row, 2)
+            elif row.escalation < 1 and age >= SHIFT_END_ESCALATION:  # 收班清单: D+2, site leads only
                 row.escalation = 1
                 _notify(db, row, 1)
-            if row.escalation < 2 and age >= timedelta(minutes=45):
-                row.escalation = 2
-                _notify(db, row, 2)
     db.commit()
+
+
+def weekly_report(db: Session, weeks: int, codes: Optional[set] = None) -> list[dict]:
+    """1.9 weekly tier: how many problems per ISO week × warehouse × category, and how many stayed open longer than a
+    day. Trends only — no names, no employee ids."""
+    since = utcnow() - timedelta(weeks=weeks)
+    out: dict[tuple, dict] = {}
+    for r in db.scalars(select(LiveIssue).where(LiveIssue.first_seen >= since)).all():
+        if codes is not None and r.warehouse_code not in codes:
+            continue
+        year, week, _ = r.first_seen.isocalendar()
+        key = (f"{year}-W{week:02d}", r.warehouse_code or "", r.category)
+        row = out.setdefault(key, {"week": key[0], "warehouse_code": key[1], "category": r.category,
+                                   "category_label": CATEGORY_LABELS.get(r.category, r.category),
+                                   "tier": tier_of(r.category), "count": 0, "open_over_a_day": 0})
+        row["count"] += 1
+        end = r.closed_at or utcnow()
+        if end - r.first_seen > timedelta(days=1):
+            row["open_over_a_day"] += 1
+    return sorted(out.values(), key=lambda x: (x["week"], x["warehouse_code"], x["category"]), reverse=True)
 
 
 _LOOP_STARTED = False

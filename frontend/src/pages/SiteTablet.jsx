@@ -123,6 +123,7 @@ function ClockWall({ token, wh }) {
   const [switchMode, setSwitchMode] = useState(false);
 
   const record = (raw, r, extra = '') => {
+    if (r.duplicate) { setLog(l => [{ ...r, ok: true, note: `；${r.message}`, at: hhmm() }, ...l].slice(0, 12)); return; }   // 1.6 R2: nothing new
     const note = extra + (r.missing_clock_out ? `；${r.missing_clock_out.work_date.slice(5)} ${r.missing_clock_out.clock_time} 那一班没有下班卡，已通知组长更正` : '')
       + (r.needs_package ? '；已记上班（待归属），2 分钟内点工作包' : r.site_note ? `；${r.site_note}` : '');   // 0.6: recorded, never refused
     setLog(l => [{ ...r, ok: true, note, at: hhmm() }, ...l].slice(0, 12));
@@ -270,7 +271,7 @@ function ClockWall({ token, wh }) {
               ))}
               <button className="st-btn" onClick={() => setChoose(null)}><X size={18} /> 取消</button>
             </div>
-            <p className="tm">选「今天上班」：昨天那一班保留为没有下班时间，系统给组长发一条「漏打下班卡」更正任务。</p>
+            {(choose.choices || []).some(c => c.value === 'start_today') && <p className="tm">选「今天上班」：昨天那一班保留为没有下班时间，系统给组长发一条「漏打下班卡」更正任务。</p>}
           </div>
         )}
         <p className="tm">第一次扫是上班，再扫是下班；记录标为「平板打卡」。上一班超过 10 小时还没下班时，会让本人选「昨天的班下班」或「今天上班」；超过 16 小时直接记今天上班，并给组长发更正任务。今天在这个仓有多个工作包的人，刷卡就记上班，再在 2 分钟内点选这一班的工作包（上次用的已经选好）；上班中改做另一个工作包，先点「换包」再刷卡（只管这一次刷卡，没上班的人这次刷卡照常记上班）。只认工牌，输入工号无效；没带工牌找组长点名。工牌在「现场派工 › 工牌」打印。</p>

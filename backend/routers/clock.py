@@ -500,11 +500,68 @@ def _open_shift_left_behind(db: Session, employee: Employee, now: datetime) -> O
     return event if hours > OPEN_SHIFT_CHOICE_HOURS else None
 
 
+# 1.6 (A:A7, R1–R3): no double punches. Every entry writes through _punch.
+#   R1 an entry that names the type (phone GPS button, roll call): the same type again within 2 minutes → the existing
+#      punch is returned, nothing new is recorded.
+#   R2 a scan whose type the system decides (tablet badge, site QR): within 10 minutes of the person's last punch →
+#      nothing new, the answer says 「已于 06:00 上班打卡」.
+#   R3 a scanned clock-out within 30 minutes of the clock-in is asked again on the tablet (choice confirm_out).
+REPEAT_SAME_TYPE_SECONDS = 120
+REPEAT_AUTO_MINUTES = 10
+EARLY_OUT_CONFIRM_MINUTES = 30
+CONFIRM_OUT = "confirm_out"
+
+
+def _latest_event(db: Session, employee_id: int) -> Optional[ClockEvent]:
+    """The person's last own punch; a 换包 pair (clock_method 'switch') is a deliberate action, not a punch to repeat."""
+    from sqlalchemy import or_ as _or
+    return db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee_id,
+                                              _or(ClockEvent.clock_method.is_(None), ClockEvent.clock_method != "switch"))
+                     .order_by(ClockEvent.id.desc()).limit(1))
+
+
+def _age(event: ClockEvent, now: datetime) -> Optional[timedelta]:
+    if event.created_at is None:
+        return None
+    return now.astimezone(timezone.utc).replace(tzinfo=None) - event.created_at
+
+
+def _repeat_of(db: Session, employee: Employee, clock_type: str, now: datetime, auto: bool) -> Optional[ClockEvent]:
+    """R1 / R2: the person's last punch when this one repeats it, else None."""
+    last = _latest_event(db, employee.id)
+    age = _age(last, now) if last is not None else None
+    if age is None or age < timedelta(0):
+        return None
+    if auto:
+        return last if age < timedelta(minutes=REPEAT_AUTO_MINUTES) else None
+    return last if last.clock_type == clock_type and age < timedelta(seconds=REPEAT_SAME_TYPE_SECONDS) else None
+
+
+def _repeat_answer(last: ClockEvent) -> dict:
+    out = _event_dict(last)
+    label = "上班" if last.clock_type == "in" else "下班"
+    out.update(duplicate=True, message=f"已于 {str(last.clock_time)[:5]} {label}打卡，没有再记一次")
+    return out
+
+
+def _early_out_question(db: Session, employee: Employee, now: datetime) -> Optional[dict]:
+    """R3: a scanned clock-out 10–30 minutes after the clock-in is asked again (the tablet sends choice confirm_out)."""
+    last = _latest_event(db, employee.id)
+    if last is not None and last.clock_type != "in":
+        last = None
+    age = _age(last, now) if last is not None else None   # the shift's own clock-in (a 换包 is never its start)
+    if age is None or not timedelta(minutes=REPEAT_AUTO_MINUTES) <= age < timedelta(minutes=EARLY_OUT_CONFIRM_MINUTES):
+        return None
+    return {"needs_choice": True, "code": "early_out", "employee_id": employee.id, "name": employee.name,
+            "emp_no": employee.emp_no, "choices": [{"value": CONFIRM_OUT, "label": "确认下班"}],
+            "message": f"{employee.name} {str(last.clock_time)[:5]} 才上班（{int(age.total_seconds() // 60)} 分钟前）：确认现在下班？"}
+
+
 def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehouse, assignments: list, now: datetime, *,
            latitude: Optional[float], longitude: Optional[float], accuracy_m: Optional[float], distance_m: Optional[float],
            method: str, recorded_by: Optional[str] = None, new_shift: bool = False, unassigned: bool = False,
            reason: Optional[str] = None, package_id: Optional[int] = None, alert: bool = True,
-           work_date: Optional[date] = None, switch_to: Optional[str] = None) -> dict:
+           work_date: Optional[date] = None, switch_to: Optional[str] = None, auto: bool = False) -> dict:
     """Shared by GPS, QR and team-leader clocking: sequence checks, night shifts, assignment link; clocking out ends open work.
     new_shift: the person chose 「今天上班」 over an open clock-in of yesterday (0.13) — it is not taken for the night shift.
     unassigned (0.6 / K3, a clock-in): recorded at a site not on the person's sites that day → 待归属 + red alert; reason
@@ -515,7 +572,13 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
     linked (no placement, no package) and goes to 待归属 with REASON_SEVERAL: HR assigns it.
     alert False (R3-P1): the 待归属 alert waits — the person can still tap the package within PICK_WINDOW_SECONDS; the
     clock-out of a shift still waiting sends it. work_date (R3-P2, a 换包 clock-in): the work date of the shift it
-    continues. switch_to (R3-P4): the package a 换包 goes to, kept in the 待归属 note of that segment."""
+    continues. switch_to (R3-P4): the package a 换包 goes to, kept in the 待归属 note of that segment.
+    auto (1.6): the type was decided by the system (tablet badge, site QR) — R2 instead of R1. A repeat returns the
+    existing punch with duplicate=True and records nothing."""
+    if switch_to is None and work_date is None:   # a 换包 closes and reopens on purpose
+        repeat = _repeat_of(db, employee, clock_type, now, auto)
+        if repeat is not None:
+            return _repeat_answer(repeat)
     last_event = db.scalar(
         select(ClockEvent)
         .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
@@ -1204,7 +1267,10 @@ def qr_punch(body: QrPunchIn, user: User = Depends(get_current_user), db: Sessio
                if clock_type == "in" and not unassigned and body.work_package_id is None and body.ask_package else [])
     result = _punch(db, employee, clock_type, warehouse, assignments, now, latitude=latitude, longitude=longitude,
                     accuracy_m=accuracy_m, distance_m=distance_m, method=method, new_shift=stale is not None,
-                    unassigned=bool(unassigned), package_id=body.work_package_id, alert=not choices)
+                    unassigned=bool(unassigned), package_id=body.work_package_id, alert=not choices, auto=True)
+    if result.get("duplicate"):   # 1.6 R2: nothing new recorded
+        db.rollback()
+        return {**result, "warehouse_name": warehouse.name}
     _offer_pick(db, employee, result, choices)
     if stale is not None:
         _missing_clock_out_task(db, employee, stale, now, "手机扫码")
@@ -1456,7 +1522,7 @@ class KioskBadgeIn(BaseModel):
     warehouse_code: str = Field(min_length=1, max_length=10)
     badge: str = Field(min_length=1, max_length=60)
     # 0.13: the answer when the scan came back with needs_choice (open shift of yesterday older than 10 h)
-    choice: Optional[Literal["close_previous", "start_today"]] = None
+    choice: Optional[Literal["close_previous", "start_today", "confirm_out"]] = None   # confirm_out: 1.6 R3
     work_package_id: Optional[int] = None   # B2-M3: the package chosen when the person has several at this warehouse
     # F-P6 / R3-P1: the tablet can show the package buttons — a clock-in of a person with several packages here and no
     # work_package_id is recorded at once as 待归属 and comes back with needs_package, its event_id and the buttons; a tap
@@ -1509,9 +1575,17 @@ def kiosk_punch(db: Session, user: User, body: KioskBadgeIn, now: datetime) -> d
     choices = (_package_choices(db, employee, code, now.date(), assignments)
                if clock_type == "in" and not unassigned and body.ask_package and body.work_package_id is None else [])
     by = f"现场平板 · {user.display_name or user.username}"
+    if clock_type == "out" and body.choice != CONFIRM_OUT and (question := _early_out_question(db, employee, now)):
+        db.rollback()   # 1.6 R3: nothing recorded; the tablet asks and sends the badge again with confirm_out
+        return question
     event = _punch(db, employee, clock_type, warehouse, assignments, now, latitude=None, longitude=None,
                    accuracy_m=None, distance_m=None, method="kiosk", recorded_by=by, new_shift=stale is not None,
-                   unassigned=bool(unassigned), package_id=body.work_package_id, alert=not choices)
+                   unassigned=bool(unassigned), package_id=body.work_package_id, alert=not choices, auto=True)
+    if event.get("duplicate"):   # 1.6 R2: a second scan within 10 minutes records nothing
+        db.rollback()
+        return {"duplicate": True, "employee_id": employee.id, "name": employee.name, "emp_no": employee.emp_no,
+                "clock_type": event["clock_type"], "clock_time": event["clock_time"], "event_id": event["id"],
+                "message": event["message"]}
     out = {"employee_id": employee.id, "name": employee.name, "emp_no": employee.emp_no, "clock_type": clock_type,
            "clock_time": event["clock_time"], "unassigned_site": event["unassigned_site"],
            "work_package_id": event.get("work_package_id"), "event_id": event["id"]}
