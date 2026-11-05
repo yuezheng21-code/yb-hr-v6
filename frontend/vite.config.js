@@ -43,6 +43,11 @@ export default defineConfig({
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/health/, /^\/docs/, /^\/static\//],
         runtimeCaching: [
+          {
+            // Evidence and site scope must never fall back to another session's cached cases.
+            urlPattern: /\/api\/v1\/clock\/cases(?:[/?]|$)/,
+            handler: 'NetworkOnly',
+          },
           // 仓库扫码作业: who may enter which WMS today, and the one-time sign-on link, are never kept by the service
           // worker (both answers say Cache-Control: no-store): offline they fail instead of answering yesterday's list or
           // a used link. Workbox takes the first matching rule, so these come before the generic /api/v1/ rule.
