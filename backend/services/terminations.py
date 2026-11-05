@@ -47,8 +47,8 @@ def open_last_shift(db, emp, now: datetime):
 
     from backend.services import shifts
 
-    last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == emp.id)
-                     .order_by(ClockEvent.work_date.desc(), ClockEvent.id.desc()).limit(1))
+    last = db.scalar(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == emp.id)
+                     .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc()).limit(1))
     # 1.1: a shift on a break is still open (the revocation waits for its clock-out too)
     if last is None or not (last.clock_type == "in" or shifts.is_break(last)) or (emp.leave_date and last.work_date > emp.leave_date):
         return None
@@ -355,6 +355,7 @@ def _run_due_jobs(db) -> None:
     from backend.routers.personnel import apply_due_contract_pay, apply_due_employers, apply_due_salary_changes
     from backend.routers.staff_changes import apply_due_staff_changes
     from backend.services.time_anchor import anchor_if_due
+    from backend.services.clock_corrections import hourly as correction_hourly
     from backend.services.clock_drafts import draft_due_from_clock
     from backend.services.time_statements import generate_due_statements
     from backend.routers.referrals import remind_due_milestones
@@ -372,6 +373,7 @@ def _run_due_jobs(db) -> None:
             ("employer switch(es)", apply_due_employers),
             ("salary change(s)", apply_due_salary_changes),
             ("staff change(s)", apply_due_staff_changes),
+            ("clock correction follow-up(s)", correction_hourly),
             ("timesheet draft(s) from clock", draft_due_from_clock),
             ("journal anchor", anchor_if_due), ("working-time statement(s)", generate_due_statements),
             ("clock location(s) purged", purge_clock_locations),

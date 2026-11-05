@@ -36,9 +36,9 @@ def _statement_lines(db, employee_id: int, start: date, end: date) -> list[dict]
         Timesheet.approval_status != "rejected",
     ).order_by(Timesheet.work_date, Timesheet.start_time, Timesheet.id)).all()
     punches: dict[date, list[ClockEvent]] = defaultdict(list)
-    for event in db.scalars(select(ClockEvent).where(
+    for event in db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None),
             ClockEvent.employee_id == employee_id, ClockEvent.work_date >= start, ClockEvent.work_date <= end)
-            .order_by(ClockEvent.work_date, ClockEvent.clock_time)).all():
+            .order_by(ClockEvent.work_date, ClockEvent.order_key)).all():
         punches[event.work_date].append(event)
     lines = []
     for t in rows:

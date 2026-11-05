@@ -210,7 +210,7 @@ def access_report(db: Session, day: Optional[date] = None, employee_ids: Optiona
                 upcoming[(emp_id, code)] = start
         for emp_id, code, n, last in db.execute(select(
                 ClockEvent.employee_id, func.upper(ClockEvent.warehouse_code), func.count(func.distinct(ClockEvent.work_date)),
-                func.max(ClockEvent.work_date)).where(
+                func.max(ClockEvent.work_date)).where(ClockEvent.voided_at.is_(None),
                 ClockEvent.employee_id.in_(ids), ClockEvent.clock_type == "in", ClockEvent.work_assignment_id.is_(None))
                 .group_by(ClockEvent.employee_id, func.upper(ClockEvent.warehouse_code))).all():
             worked[(emp_id, code)] = (int(n or 0), last)
@@ -458,8 +458,8 @@ def two_clients_report(db: Session, day: Optional[date] = None) -> dict:
     from backend.services.clock_drafts import _pair_events, _pair_package
     day = day or _today()
     shifts: dict[tuple[int, str], list] = defaultdict(list)
-    for e in db.scalars(select(ClockEvent).where(ClockEvent.work_date == day)
-                        .order_by(ClockEvent.employee_id, ClockEvent.id)).all():
+    for e in db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.work_date == day)
+                        .order_by(ClockEvent.employee_id, ClockEvent.order_key)).all():
         shifts[(e.employee_id, (e.warehouse_code or "").strip().upper())].append(e)
     people = {k[0] for k in shifts}
     placed: dict[tuple[int, str], set[int]] = defaultdict(set)
@@ -525,7 +525,7 @@ def open_unassigned_shifts(db: Session, start: date, end: date) -> set[tuple[int
     placement and should not be billed either: see rejected_unassigned_shifts."""
     from backend.models.clock import ClockEvent
     return {(emp, day, (code or "").strip().upper()) for emp, day, code in db.execute(select(
-        ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.warehouse_code).where(
+        ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.warehouse_code).where(ClockEvent.voided_at.is_(None),
         ClockEvent.unassigned_site.is_(True), ClockEvent.site_resolution.is_(None),
         ClockEvent.work_date >= start, ClockEvent.work_date <= end).distinct()).all()}
 
@@ -534,6 +534,6 @@ def rejected_unassigned_shifts(db: Session, start: date, end: date) -> set[tuple
     """(employee_id, work_date, warehouse code) of the 待归属 shifts HR rejected (they belong to no placement)."""
     from backend.models.clock import ClockEvent
     return {(emp, day, (code or "").strip().upper()) for emp, day, code in db.execute(select(
-        ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.warehouse_code).where(
+        ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.warehouse_code).where(ClockEvent.voided_at.is_(None),
         ClockEvent.unassigned_site.is_(True), ClockEvent.site_resolution == "rejected",
         ClockEvent.work_date >= start, ClockEvent.work_date <= end).distinct()).all()}

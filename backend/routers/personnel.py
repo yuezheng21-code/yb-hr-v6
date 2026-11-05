@@ -268,7 +268,7 @@ def attendance_cost(month: str = Query(..., pattern=r"^\d{4}-\d{2}$"), warehouse
     employee_ids = [emp.id for emp in employees]
     if not employee_ids:
         return {"month": month, "employees": [], "summary": {"scheduled_days": 0, "attended_days": 0, "no_show_days": 0, "paid_absence_cost": 0, "late_paperwork_days": 0}}
-    clocked = {(row.employee_id, row.work_date) for row in db.scalars(select(ClockEvent).where(
+    clocked = {(row.employee_id, row.work_date) for row in db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None),
         ClockEvent.employee_id.in_(employee_ids), ClockEvent.clock_type == "in", ClockEvent.work_date >= month_start, ClockEvent.work_date < next_month)).all()}
     documented = {(row.employee_id, row.work_date) for row in db.scalars(select(Timesheet).where(
         Timesheet.employee_id.in_(employee_ids), Timesheet.work_date >= month_start, Timesheet.work_date < next_month)).all()}

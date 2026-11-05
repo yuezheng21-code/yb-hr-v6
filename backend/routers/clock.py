@@ -35,6 +35,64 @@ from backend.services import sites as site_rules
 
 router = APIRouter(prefix="/api/v1/clock", tags=["clock"])
 
+# Public helpers preserve the Issue #128 acceptance interface; persistence lives in the service.
+from backend.schemas.clock_correction import CorrectionIn, CorrectionRequestIn, CorrectionObjectionIn
+from backend.services.clock_corrections import (
+    create_correction, request_correction, approve_correction, reject_correction,
+    confirm_correction, object_correction, deem_corrections, escalate_open_days,
+)
+
+
+@router.post('/corrections')
+def correction_create(body: CorrectionIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return create_correction(db, user, body, datetime.now(OPERATIONAL_TIMEZONE))
+
+
+@router.post('/corrections/request')
+def correction_request(body: CorrectionRequestIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return request_correction(db, user, body, datetime.now(OPERATIONAL_TIMEZONE))
+
+
+@router.post('/corrections/{correction_id}/approve')
+def correction_approve(correction_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return approve_correction(db, user, correction_id, datetime.now(OPERATIONAL_TIMEZONE))
+
+
+@router.post('/corrections/{correction_id}/reject')
+def correction_reject(correction_id: int, body: CorrectionObjectionIn,
+                      user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return reject_correction(db, user, correction_id, body, datetime.now(OPERATIONAL_TIMEZONE))
+
+
+@router.post('/corrections/{correction_id}/confirm')
+def correction_confirm(correction_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return confirm_correction(db, user, correction_id, datetime.now(OPERATIONAL_TIMEZONE))
+
+
+@router.post('/corrections/{correction_id}/object')
+def correction_object(correction_id: int, body: CorrectionObjectionIn,
+                      user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return object_correction(db, user, correction_id, body, datetime.now(OPERATIONAL_TIMEZONE))
+
+
+@router.get('/corrections')
+def correction_list(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from backend.models.clock import ClockCorrection
+    from backend.services.clock_corrections import _view
+    stmt = select(ClockCorrection)
+    if user.role in ROLL_CALL_ROLES:
+        codes = effective_warehouse_codes(db, user)
+        if codes is not None:
+            stmt = stmt.where(ClockCorrection.warehouse_code.in_(codes))
+        scope = team_leader_scope(db, user)
+        if scope is not None:
+            stmt = stmt.where(ClockCorrection.employee_id.in_(scope['employee_ids']))
+    else:
+        emp = _resolve_employee(user, db)
+        stmt = stmt.where(ClockCorrection.employee_id == emp.id)
+    return [_view(r) for r in db.scalars(stmt.order_by(ClockCorrection.id.desc()).offset(skip).limit(limit))]
+
 EARTH_RADIUS_M = 6_371_000.0
 MAX_LOCATION_ACCURACY_M = 200.0
 OPERATIONAL_TIMEZONE = ZoneInfo("Europe/Berlin")
@@ -175,6 +233,8 @@ def _in_fence(warehouses, latitude: float, longitude: float) -> tuple[Optional[t
 def _event_dict(event: ClockEvent, *, employee: Optional[Employee] = None) -> dict:
     item = {
         "id": event.id,
+        "voided_at": event.voided_at.isoformat() if event.voided_at else None,
+        "voided_by": event.voided_by,
         "clock_type": event.clock_type,
         "clock_time": event.clock_time,
         "work_date": event.work_date.isoformat(),
@@ -291,10 +351,10 @@ def _last_package_id(db: Session, employee_id: int, code: str, choices: list[dic
     ids = [c["work_package_id"] for c in choices if not c.get("blocked")]
     if not ids:
         return None
-    return db.scalar(select(ClockEvent.work_package_id).where(
+    return db.scalar(select(ClockEvent.work_package_id).where(ClockEvent.voided_at.is_(None),
         ClockEvent.employee_id == employee_id, ClockEvent.clock_type == "in",
         _f.upper(ClockEvent.warehouse_code) == (code or "").strip().upper(), ClockEvent.work_package_id.in_(ids))
-        .order_by(ClockEvent.work_date.desc(), ClockEvent.id.desc()).limit(1))
+        .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc()).limit(1))
 
 
 def _site_status(db: Session, employee: Employee, code: str, now: datetime, clock_type: str,
@@ -359,8 +419,8 @@ def _open_previous_day_in(db: Session, employee_id: int, now: datetime) -> Optio
     yesterday = now.date() - timedelta(days=1)
     last = db.scalar(
         select(ClockEvent)
-        .where(ClockEvent.employee_id == employee_id, ClockEvent.work_date == yesterday)
-        .order_by(ClockEvent.id.desc())
+        .where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee_id, ClockEvent.work_date == yesterday)
+        .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc())
     )
     if last is None or last.clock_type != "in":
         return None
@@ -396,8 +456,8 @@ def today_clocks(
     now = datetime.now(OPERATIONAL_TIMEZONE)
     events = db.scalars(
         select(ClockEvent)
-        .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
-        .order_by(ClockEvent.id)
+        .where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
+        .order_by(ClockEvent.work_date, ClockEvent.order_key)
     ).all()
     open_night = _open_previous_day_in(db, employee.id, now) if not events else None
     rows = [_event_dict(event) for event in ([open_night] if open_night else []) + list(events)]
@@ -527,8 +587,8 @@ def _remote_punch(db: Session, user: User, body: ClockPunchIn, now: datetime) ->
 def _clock_in_to_close(db: Session, employee_id: int, now: datetime) -> Optional[ClockEvent]:
     """The clock-in a clock-out now would close (the rule of _punch): today's last event when it is a clock-in, else
     yesterday's open clock-in of a night shift (at most NIGHT_SHIFT_MAX_HOURS old)."""
-    last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee_id, ClockEvent.work_date == now.date())
-                     .order_by(ClockEvent.id.desc()))
+    last = db.scalar(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee_id, ClockEvent.work_date == now.date())
+                     .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc()))
     if last is not None:
         return last if last.clock_type == "in" else None
     return _open_previous_day_in(db, employee_id, now)
@@ -578,9 +638,9 @@ CONFIRM_OUT = "confirm_out"
 def _latest_event(db: Session, employee_id: int) -> Optional[ClockEvent]:
     """The person's last own punch; a 换包 pair (clock_method 'switch') is a deliberate action, not a punch to repeat."""
     from sqlalchemy import or_ as _or
-    return db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee_id,
+    return db.scalar(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee_id,
                                               _or(ClockEvent.clock_method.is_(None), ClockEvent.clock_method != "switch"))
-                     .order_by(ClockEvent.id.desc()).limit(1))
+                     .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc()).limit(1))
 
 
 def _age(db: Session, event: ClockEvent, now: datetime) -> Optional[timedelta]:
@@ -651,8 +711,8 @@ def _punch(db: Session, employee: Employee, clock_type: str, warehouse: Warehous
             return _repeat_answer(repeat)
     last_event = db.scalar(
         select(ClockEvent)
-        .where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
-        .order_by(ClockEvent.id.desc())
+        .where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
+        .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc())
     )
     if last_event is None and not new_shift:
         # Night shift: clocked in yesterday evening, clocking out after midnight.
@@ -762,13 +822,13 @@ def attach_package(db: Session, employee: Employee, event_id: int, package_id: i
     from backend.models.audit_log import AuditLog
     from backend.models.domain import WorkPackage
     event = db.get(ClockEvent, event_id)
-    if event is None or event.employee_id != employee.id or event.clock_type != "in":
+    if event is None or event.voided_at is not None or event.employee_id != employee.id or event.clock_type != "in":
         raise HTTPException(404, "这条上班打卡不是这个人的，不能挂工作包")
     code = (event.warehouse_code or "").strip().upper()
     if warehouse_code and code != warehouse_code.strip().upper():
         raise HTTPException(409, f"这条上班打卡在 {code}，不在 {warehouse_code.strip().upper()}")
-    latest = db.scalar(select(ClockEvent.id).where(ClockEvent.employee_id == employee.id)
-                       .order_by(ClockEvent.id.desc()).limit(1))
+    latest = db.scalar(select(ClockEvent.id).where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee.id)
+                       .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc()).limit(1))
     if latest != event.id:
         raise HTTPException(409, "这一班后面已经有别的打卡了：这一班照常记着，标「待归属」，HR 会归到对的工作包")
     if not event.unassigned_site or event.site_resolution is not None \
@@ -956,7 +1016,7 @@ def list_clock_records(
     stmt = (
         select(ClockEvent, Employee)
         .join(Employee, Employee.id == ClockEvent.employee_id)
-        .order_by(ClockEvent.work_date.desc(), ClockEvent.id.desc())
+        .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc())
     )
     stmt = scoped_employee_related(stmt, user, ClockEvent.employee_id, ClockEvent.warehouse_code)
     visible = effective_warehouse_codes(db, user)
@@ -1018,8 +1078,8 @@ def _qr(db: Session, token: str) -> ClockQrCode:
 
 
 def _next_type(db: Session, employee: Employee, now: datetime) -> str:
-    last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
-                     .order_by(ClockEvent.id.desc())) or _open_previous_day_in(db, employee.id, now)
+    last = db.scalar(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
+                     .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc())) or _open_previous_day_in(db, employee.id, now)
     return "out" if last and last.clock_type == "in" else "in"
 
 
@@ -1039,10 +1099,10 @@ OPEN_SHIFT_CHOICES = {CLOSE_PREVIOUS: "昨天的班下班", START_TODAY: "今天
 def _open_shift_before_today(db: Session, employee_id: int, now: datetime) -> Optional[tuple[ClockEvent, float]]:
     """(clock-in, hours open) when the person has no clock event today yet and their last one before today is a
     clock-in without clock-out; else None."""
-    if db.scalar(select(ClockEvent.id).where(ClockEvent.employee_id == employee_id, ClockEvent.work_date == now.date()).limit(1)):
+    if db.scalar(select(ClockEvent.id).where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee_id, ClockEvent.work_date == now.date()).limit(1)):
         return None
-    last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee_id, ClockEvent.work_date < now.date())
-                     .order_by(ClockEvent.work_date.desc(), ClockEvent.id.desc()).limit(1))
+    last = db.scalar(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee_id, ClockEvent.work_date < now.date())
+                     .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc()).limit(1))
     if last is None or last.clock_type != "in":
         return None
     hours = _hours_open(last, now, db)
@@ -1159,9 +1219,11 @@ def _marker_id(subject: Optional[str]) -> Optional[int]:
 def missing_clock_out_still_open(db: Session, stale: ClockEvent) -> bool:
     """Is this clock-in still without clock-out and without hours entered for its day?"""
     from backend.models.timesheet import Timesheet
-    following = db.scalar(select(ClockEvent).where(
-        ClockEvent.employee_id == stale.employee_id, ClockEvent.work_date == stale.work_date, ClockEvent.id > stale.id)
-        .order_by(ClockEvent.id).limit(1))
+    if stale.voided_at is not None:
+        return False
+    following = db.scalar(select(ClockEvent).where(ClockEvent.voided_at.is_(None),
+        ClockEvent.employee_id == stale.employee_id, ClockEvent.work_date == stale.work_date, ClockEvent.order_key > stale.order_key)
+        .order_by(ClockEvent.work_date, ClockEvent.order_key).limit(1))
     if following is not None and following.clock_type == "out":
         return False
     return db.scalar(select(Timesheet.id).where(
@@ -1812,7 +1874,7 @@ def _declare_break(db: Session, event: ClockEvent, answer: str, minutes: Optiona
 def _break_question(db: Session, event_id: int) -> dict:
     """The answer of a clock-out without a declaration: the question when the shift ran more than 6 hours."""
     event = db.get(ClockEvent, event_id)
-    if event is None or event.clock_type != "out" or event.reason == "break" or event.break_declaration:
+    if event is None or event.voided_at is not None or event.clock_type != "out" or event.reason == "break" or event.break_declaration:
         return {}
     if _shift_minutes(db, event) <= BREAK_QUESTION_AFTER_MINUTES:
         return {}
@@ -1829,7 +1891,7 @@ def _after_clock_out(db: Session, event_id: Optional[int], answer: Optional[str]
     if not event_id:
         return {}
     event = db.get(ClockEvent, event_id)
-    if event is None or event.clock_type != "out" or event.reason == "break":
+    if event is None or event.voided_at is not None or event.clock_type != "out" or event.reason == "break":
         return {}
     if answer:
         return {"break": _declare_break(db, event, answer, minutes, by, now)}
@@ -1852,7 +1914,7 @@ def declare_own_break(db: Session, user: User, body: BreakDeclarationIn, now: da
     _check_break_answer(body.answer, body.minutes)
     employee = _resolve_employee(user, db)
     event = db.get(ClockEvent, body.event_id)
-    if event is None or event.employee_id != employee.id:
+    if event is None or event.voided_at is not None or event.employee_id != employee.id:
         raise HTTPException(404, "没有这条打卡记录")
     age = _age(db, event, now)
     if age is None or age > BREAK_DECLARATION_WINDOW:
@@ -1880,7 +1942,7 @@ def kiosk_break_declaration(db: Session, user: User, body: KioskBreakIn, now: da
     employee = kiosk_employee(db, body.badge)
     event = db.get(ClockEvent, body.event_id)
     latest = _latest_event(db, employee.id)
-    if event is None or event.employee_id != employee.id or latest is None or latest.id != event.id:
+    if event is None or event.voided_at is not None or event.employee_id != employee.id or latest is None or latest.id != event.id:
         raise HTTPException(404, "不是这张工牌最近的下班卡")
     age = _age(db, event, now)
     if age is None or age > KIOSK_DECLARATION_WINDOW:
@@ -1913,10 +1975,10 @@ def group_break_declaration(db: Session, user: User, body: GroupBreakIn, now: da
         if emp_id == own:
             failed.append({"employee_id": emp_id, "error": "不能给自己申报：请自己在下班时申报"})
             continue
-        event = db.scalar(select(ClockEvent).where(
+        event = db.scalar(select(ClockEvent).where(ClockEvent.voided_at.is_(None),
             ClockEvent.employee_id == emp_id, ClockEvent.work_date == body.work_date, ClockEvent.warehouse_code == code,
             ClockEvent.clock_type == "out", (ClockEvent.reason.is_(None)) | (ClockEvent.reason != "break"))
-            .order_by(ClockEvent.id.desc()).limit(1))
+            .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc()).limit(1))
         if event is None:
             failed.append({"employee_id": emp_id, "error": "这一天在这个仓没有下班卡"})
             continue
@@ -1953,7 +2015,7 @@ def object_break(event_id: int, body: BreakObjectionIn, user: User = Depends(get
 def object_group_break(db: Session, user: User, event_id: int, body: BreakObjectionIn, now: datetime) -> dict:
     employee = _resolve_employee(user, db)
     event = db.get(ClockEvent, event_id)
-    if event is None or event.employee_id != employee.id:
+    if event is None or event.voided_at is not None or event.employee_id != employee.id:
         raise HTTPException(404, "没有这条打卡记录")
     if event.break_declared_by != "group" or not event.break_declaration:
         raise HTTPException(409, "这条下班卡没有组长代申报的休息")
@@ -2002,9 +2064,9 @@ def _shift_events(db: Session, event: ClockEvent, *, open_only: bool = False) ->
     of that day (services/clock_drafts.event_segments: cut at every 换包 and where the package changes), so HR decides
     each segment (each draft) on its own."""
     from backend.services.clock_drafts import event_segments
-    day = db.scalars(select(ClockEvent).where(
+    day = db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None),
         ClockEvent.employee_id == event.employee_id, ClockEvent.work_date == event.work_date,
-        ClockEvent.warehouse_code == event.warehouse_code).order_by(ClockEvent.id)).all()
+        ClockEvent.warehouse_code == event.warehouse_code).order_by(ClockEvent.work_date, ClockEvent.order_key)).all()
     segment = next((seg for seg in event_segments(day) if any(e.id == event.id for e in seg)), [])
     return [e for e in segment if e.unassigned_site and (not open_only or e.site_resolution is None)]
 
@@ -2016,9 +2078,9 @@ def _segment_index(db: Session, keys: set[tuple]) -> dict[int, int]:
     if not keys:
         return {}
     days: dict[tuple, list] = defaultdict(list)
-    for e in db.scalars(select(ClockEvent).where(
+    for e in db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None),
             ClockEvent.employee_id.in_({k[0] for k in keys}), ClockEvent.work_date.in_({k[1] for k in keys}))
-            .order_by(ClockEvent.id)).all():
+            .order_by(ClockEvent.work_date, ClockEvent.order_key)).all():
         key = (e.employee_id, e.work_date, e.warehouse_code)
         if key in keys:
             days[key].append(e)
@@ -2080,7 +2142,7 @@ def list_unassigned(
     from backend.models.domain import WorkPackage
     require_permission(user, "employees.read")
     stmt = _unassigned_scope(select(ClockEvent, Employee).join(Employee, Employee.id == ClockEvent.employee_id)
-                             .where(ClockEvent.unassigned_site.is_(True)), db, user)
+                             .where(ClockEvent.voided_at.is_(None), ClockEvent.unassigned_site.is_(True)), db, user)
     if warehouse_code:
         stmt = stmt.where(ClockEvent.warehouse_code == warehouse_code.strip().upper())
     if date_from:
@@ -2088,7 +2150,7 @@ def list_unassigned(
     if date_to:
         stmt = stmt.where(ClockEvent.work_date <= date_to)
     groups: dict[tuple, dict] = {}
-    found = db.execute(stmt.order_by(ClockEvent.work_date.desc(), ClockEvent.id)).all()
+    found = db.execute(stmt.order_by(ClockEvent.work_date.desc(), ClockEvent.order_key)).all()
     segment_of = _segment_index(db, {(e.employee_id, e.work_date, e.warehouse_code) for e, _ in found})
     for event, employee in found:
         key = (event.employee_id, event.work_date, event.warehouse_code, segment_of.get(event.id, 0))
@@ -2145,7 +2207,7 @@ def _queue_event(db: Session, user: User, event_id: int) -> tuple[ClockEvent, li
     if user.role not in SITE_QUEUE_DECIDERS:
         raise HTTPException(403, "只有 HR 和管理员可以处理待归属的打卡")
     event = db.get(ClockEvent, event_id)
-    if event is None or not event.unassigned_site:
+    if event is None or event.voided_at is not None or not event.unassigned_site:
         raise HTTPException(404, "这条打卡不在待归属队列里")
     pending = _shift_events(db, event, open_only=True)
     if not pending:
@@ -2186,9 +2248,9 @@ def assign_unassigned(event_id: int, body: UnassignedAssignIn, user: User = Depe
     # B2-M3: the draft gets the package only when every clock event behind it now carries this one package; F-P6: a day
     # drafted per package segment (clock_drafts.segments) links the draft of this shift's segment — a draft over shifts on
     # different packages (or still unassigned ones) stays without one (never too high)
-    day_events = db.scalars(select(ClockEvent).where(
+    day_events = db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None),
         ClockEvent.employee_id == event.employee_id, ClockEvent.work_date == event.work_date,
-        _f.upper(ClockEvent.warehouse_code) == (event.warehouse_code or "").upper()).order_by(ClockEvent.id)).all()
+        _f.upper(ClockEvent.warehouse_code) == (event.warehouse_code or "").upper()).order_by(ClockEvent.work_date, ClockEvent.order_key)).all()
     whole_day = day_package(day_events) == wa.work_package_id
     pending_ids = {e.id for e in pending}
     linked, to_correct = [], []

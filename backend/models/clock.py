@@ -1,7 +1,8 @@
 from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
-from sqlalchemy import Boolean, String, Integer, Float, Date, DateTime, ForeignKey, CheckConstraint
+from sqlalchemy import Boolean, String, Integer, Float, Date, DateTime, ForeignKey, CheckConstraint, Text, func
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.database import Base
 
@@ -51,15 +52,26 @@ class ClockEvent(Base):
     site_resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
 
-    # 1.2: retain the original punch. No writer is enabled until correction workflows
-    # and all attendance readers understand voids. Logical back-reference avoids a
+    # 1.2: retain the original punch; effective attendance readers exclude voids.
+    # The correction service applies writes atomically. Logical back-reference avoids a
     # cyclic FK during create_all() followed by _sync_columns() on existing databases.
     voided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     voided_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
+    # Backfills can occur between older bookings. Original ids/order are immutable.
+    sequence_position: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
+    @hybrid_property
+    def order_key(self):
+        return self.sequence_position if self.sequence_position is not None else self.id
+
+    @order_key.expression
+    def order_key(cls):
+        return func.coalesce(cls.sequence_position, cls.id)
+
 
 class ClockCorrection(Base):
-    """1.2 correction journal; application/approval is implemented separately.
+    """1.2 correction journal; application/approval lives in services/clock_corrections.py.
 
     requested_by / approved_by retain the account username, as other attendance
     audit fields do. Timestamps are naive UTC; work_date is the Berlin work day.
@@ -94,6 +106,9 @@ class ClockCorrection(Base):
     worker_objection: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=lambda: datetime.utcnow())
     applied_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    day_offset: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    time_fold: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    prior_findings: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
 class ClockQrCode(Base):

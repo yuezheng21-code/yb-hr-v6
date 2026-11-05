@@ -539,7 +539,8 @@ def warehouse_overview(wh_ref: str, user: User = Depends(get_current_user), db: 
 
     home_ids, placed_map = home[code], placed[code]
     clock_rows = db.execute(select(ClockEvent.employee_id, ClockEvent.clock_type, ClockEvent.clock_time).where(
-        ClockEvent.work_date == today, func.upper(ClockEvent.warehouse_code) == code).order_by(ClockEvent.clock_time, ClockEvent.id)).all()
+        ClockEvent.voided_at.is_(None), ClockEvent.work_date == today,
+        func.upper(ClockEvent.warehouse_code) == code).order_by(ClockEvent.order_key, ClockEvent.id)).all()
     clocked: dict[int, dict] = {}
     for eid, kind, at in clock_rows:
         entry = clocked.setdefault(eid, {"first_in": None, "on_site": False})

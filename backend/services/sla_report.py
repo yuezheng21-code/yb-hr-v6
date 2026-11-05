@@ -641,9 +641,9 @@ def build(db: Session, year: int, month: int, warehouse_code: str, client: Optio
         day(local_day(max(s.started_at, start)))["job_hours"] += h
 
     # clocked hours at the site (in → out pairs; the site's attendance is not split by client)
-    events = db.scalars(select(ClockEvent).where(ClockEvent.warehouse_code == code, ClockEvent.work_date >= first - timedelta(days=1),
+    events = db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.warehouse_code == code, ClockEvent.work_date >= first - timedelta(days=1),
                                                  ClockEvent.work_date <= last)
-                        .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.id)).all()
+                        .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.order_key)).all()
     open_in: dict[int, ClockEvent] = {}
     for e in events:
         if e.clock_type == "in":

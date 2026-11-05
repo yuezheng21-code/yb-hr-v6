@@ -50,7 +50,7 @@ def open_clock_ins_missing_out(db: Session, period: str, now: Optional[datetime]
     now = (now or _now()).astimezone(BERLIN)
     events = db.scalars(select(ClockEvent).where(ClockEvent.work_date >= start, ClockEvent.work_date <= end,
                                                 ClockEvent.voided_at.is_(None))
-                        .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.id)).all()
+                        .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.order_key)).all()
     open_ins: list = []
     day_key, pending = None, None
     for e in events:

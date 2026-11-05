@@ -61,8 +61,9 @@ def _my_rows(db: Session, employee_id: int, start: date, end: date):
         Timesheet.employee_id == employee_id, Timesheet.work_date >= start, Timesheet.work_date <= end)
         .order_by(Timesheet.work_date, Timesheet.start_time, Timesheet.id)).all()
     punches = db.scalars(select(ClockEvent).where(
-        ClockEvent.employee_id == employee_id, ClockEvent.work_date >= start, ClockEvent.work_date <= end)
-        .order_by(ClockEvent.work_date, ClockEvent.clock_time, ClockEvent.id)).all()
+        ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee_id,
+        ClockEvent.work_date >= start, ClockEvent.work_date <= end)
+        .order_by(ClockEvent.work_date, ClockEvent.order_key, ClockEvent.id)).all()
     return timesheets, punches
 
 
