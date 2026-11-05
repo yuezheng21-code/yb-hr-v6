@@ -864,8 +864,8 @@ def ingest_jobs(payload: dict = Body(...), x_api_key: Optional[str] = Header(Non
 
 def _on_site(db: Session, employee: Employee) -> Optional[ClockEvent]:
     now = datetime.now(OPERATIONAL_TIMEZONE)
-    last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
-                     .order_by(ClockEvent.id.desc())) or _open_previous_day_in(db, employee.id, now)
+    last = db.scalar(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee.id, ClockEvent.work_date == now.date())
+                     .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc())) or _open_previous_day_in(db, employee.id, now)
     return last if last and last.clock_type == "in" else None
 
 
@@ -1024,8 +1024,8 @@ class CrewIn(BaseModel):
 def _attendance_intervals(db: Session, employee_id: int, code: str, day: date, now_utc: datetime) -> list[tuple[datetime, datetime]]:
     """Today's clocked periods at this site, in UTC; an open clock-in runs until now."""
     from backend.services.live_issues import _clock_utc
-    events = db.scalars(select(ClockEvent).where(ClockEvent.employee_id == employee_id, ClockEvent.work_date == day)
-                        .order_by(ClockEvent.id)).all()
+    events = db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.employee_id == employee_id, ClockEvent.work_date == day)
+                        .order_by(ClockEvent.work_date, ClockEvent.order_key)).all()
     out, start = [], None
     for e in events:
         if e.clock_type == "in" and e.warehouse_code == code:
@@ -1161,8 +1161,8 @@ def live_board(warehouse_code: Optional[str] = None, user: User = Depends(get_cu
         codes = [code]
     now = utcnow()
     today = datetime.now(OPERATIONAL_TIMEZONE).date()
-    events = db.scalars(select(ClockEvent).where(ClockEvent.work_date >= today - timedelta(days=1), ClockEvent.warehouse_code.in_(codes or ["-"]))
-                        .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.id)).all()
+    events = db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.work_date >= today - timedelta(days=1), ClockEvent.warehouse_code.in_(codes or ["-"]))
+                        .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.order_key)).all()
     last: dict[int, ClockEvent] = {}
     for e in events:
         last[e.employee_id] = e
@@ -1386,8 +1386,8 @@ def work_stats(date_from: Optional[date] = None, date_to: Optional[date] = None,
         by_op.setdefault(j.op_label or "其他作业", blank())["job_hours"] += h
         by_day.setdefault(local_day(max(s.started_at, start)), blank())["job_hours"] += h
     # clocked hours: in → out pairs (an open shift counts up to now)
-    events = db.scalars(select(ClockEvent).where(ClockEvent.work_date >= date_from - timedelta(days=1), ClockEvent.work_date <= date_to)
-                        .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.id)).all()
+    events = db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.work_date >= date_from - timedelta(days=1), ClockEvent.work_date <= date_to)
+                        .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.order_key)).all()
     open_in: dict[int, ClockEvent] = {}
     for e in events:
         if e.clock_type == "in":

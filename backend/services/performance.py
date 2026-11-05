@@ -50,7 +50,7 @@ def grade_for(score: Optional[float]) -> str:
 
 def _clock_hours(events: list[ClockEvent]) -> float:
     total, start = 0.0, None
-    for e in sorted(events, key=lambda x: (x.id or 0, x.clock_time)):  # booking order handles overnight shifts
+    for e in sorted((e for e in events if e.voided_at is None), key=lambda x: (x.order_key or 0, x.clock_time)):  # booking order handles overnight shifts
         h, m, *rest = (int(p) for p in e.clock_time.split(":"))
         minutes = h * 60 + m
         if e.clock_type == "in":
@@ -79,7 +79,7 @@ def _fallback_hours(db: Session, emp_ids: set, date_from: date, date_to: date, *
         h = out.get(key, (0.0, "timesheet"))[0]
         out[key] = (h + (ts.hours or 0.0), "timesheet")
     clocks: dict = defaultdict(list)
-    for ce in db.scalars(select(ClockEvent).where(
+    for ce in db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None),
             ClockEvent.employee_id.in_(emp_ids), ClockEvent.work_date >= date_from,
             ClockEvent.work_date <= date_to)).all():
         clocks[(ce.employee_id, ce.work_date)].append(ce)

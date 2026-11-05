@@ -92,7 +92,7 @@ def shift_events(db: Session, event) -> list:
         return []
     day = db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None),
                                               ClockEvent.employee_id == event.employee_id,
-                                              ClockEvent.work_date == event.work_date).order_by(ClockEvent.id)).all()
+                                              ClockEvent.work_date == event.work_date).order_by(ClockEvent.work_date, ClockEvent.order_key)).all()
     for chunk in split(day):
         if any(e.id == event.id for e in chunk):
             return chunk
@@ -119,7 +119,7 @@ def state(db: Session, employee_id: int, now: datetime) -> dict:
     "since": UTC start of the shift}. ``now`` is aware (any zone)."""
     from backend.models.clock import ClockEvent
     last = db.scalar(select(ClockEvent).where(ClockEvent.employee_id == employee_id, ClockEvent.voided_at.is_(None))
-                     .order_by(ClockEvent.id.desc()).limit(1))
+                     .order_by(ClockEvent.work_date.desc(), ClockEvent.order_key.desc()).limit(1))
     if last is None:
         return {"state": "off", "event": None, "work_date": None, "since": None}
     chunk = shift_events(db, last)

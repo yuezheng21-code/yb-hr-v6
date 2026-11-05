@@ -53,7 +53,7 @@ def short_term_employee_ids(db: Session, year: int) -> list[int]:
 
 def worked_days(db: Session, employee_id: int, year: int) -> set[date]:
     start, end = date(year, 1, 1), date(year, 12, 31)
-    days = set(db.scalars(select(ClockEvent.work_date).where(
+    days = set(db.scalars(select(ClockEvent.work_date).where(ClockEvent.voided_at.is_(None),
         ClockEvent.employee_id == employee_id, ClockEvent.clock_type == "in",
         ClockEvent.work_date >= start, ClockEvent.work_date <= end)).all())
     days |= set(db.scalars(select(Timesheet.work_date).where(

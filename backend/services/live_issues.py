@@ -95,8 +95,8 @@ def findings(db: Session, now: datetime) -> list[dict]:
     # people on site: last clock event per employee in the last two days
     today = datetime.now(_tz()).date()
     last: dict[int, ClockEvent] = {}
-    for e in db.scalars(select(ClockEvent).where(ClockEvent.work_date >= today - timedelta(days=1))
-                        .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.id)).all():
+    for e in db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.work_date >= today - timedelta(days=1))
+                        .order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.order_key)).all():
         last[e.employee_id] = e
     from backend.services.org import exempt_employee_ids
     for emp_id in exempt_employee_ids(db, list(last)):   # 组织层级: 董事长 / CEO are not subject to time recording

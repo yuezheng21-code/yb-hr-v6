@@ -212,7 +212,7 @@ def day_package(events) -> Optional[int]:
     return packages.pop() if len(packages) == 1 else None
 
 
-def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, actor: str = "system") -> dict:
+def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, actor: str = "system", commit: bool = True) -> dict:
     from backend.models.clock import ClockEvent
     from backend.models.employee import Employee
     from backend.models.timesheet import Timesheet
@@ -227,7 +227,7 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
     if employee_ids is not None:
         stmt = stmt.where(ClockEvent.employee_id.in_(list(employee_ids) or [-1]))
     groups: dict[tuple, list] = defaultdict(list)
-    for event in db.scalars(stmt.order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.id)).all():
+    for event in db.scalars(stmt.order_by(ClockEvent.employee_id, ClockEvent.work_date, ClockEvent.order_key)).all():
         groups[(event.employee_id, event.work_date)].append(event)
 
     existing = {(row.employee_id, row.work_date) for row in db.execute(
@@ -312,7 +312,10 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                 db.add(ts)
                 db.flush()
                 created += 1
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return {"date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "created": created,
             "skipped_existing": skipped_existing, "incomplete_days": incomplete, "actor": actor}
 

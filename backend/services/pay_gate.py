@@ -316,7 +316,7 @@ def source_gaps(db: Session, rows: list[Timesheet], disputes: Optional[dict[int,
         n = len(workers) or max(int(group_size or 1), 1)
         shares[key].append((float(group_pay or 0) / n, workers))
         directions[key].append((load_type or "unload", workers))
-    clocked = {(e, d) for e, d in db.execute(select(ClockEvent.employee_id, ClockEvent.work_date).where(
+    clocked = {(e, d) for e, d in db.execute(select(ClockEvent.employee_id, ClockEvent.work_date).where(ClockEvent.voided_at.is_(None),
         ClockEvent.employee_id.in_(emp_ids), ClockEvent.work_date >= lo, ClockEvent.work_date <= hi)).all()}
     booked_time = {(e, d) for e, d in db.execute(select(Timesheet.employee_id, Timesheet.work_date).where(
         Timesheet.employee_id.in_(emp_ids), Timesheet.work_date >= lo, Timesheet.work_date <= hi,
