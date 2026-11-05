@@ -114,7 +114,8 @@ class CorrectionBoundaryTests(SiteBase):
         d = self.today-timedelta(days=1)
         clock_drafts.draft_from_clock(self.db, d, d)
         row = self.db.scalar(select(Timesheet))
-        for status, origin in [('submitted','clock'), ('approved','clock'), ('draft','manual')]:
+        for status, origin in [('submitted','clock'), ('approved','clock'), ('wh_pending','clock'),
+                               ('fin_pending','clock'), ('booked','clock'), ('draft','manual')]:
             row.approval_status, row.origin = status, origin
             self.db.commit()
             self.expect(409, lambda: self.void(end))
@@ -209,12 +210,55 @@ class CorrectionBoundaryTests(SiteBase):
         now = self.when(self.today,22).astimezone(__import__('datetime').timezone.utc).replace(tzinfo=None)
         self.assertFalse(any(x.get('employee_id') == self.y.id for x in findings(self.db, now)))
 
-    def test_applied_correction_excludes_day_from_escalation(self):
+    def test_void_keeps_escalating_until_replacement_completes_day(self):
         self.punch('in', 6)
         end = self.punch('out', 14)
         self.void(end)
-        self.assertEqual(C.escalate_open_days(self.db, self.when(self.today + timedelta(days=6), 16)),
+        now = self.when(self.today + timedelta(days=1), 16)
+        self.assertEqual(C.escalate_open_days(self.db, now), {'to_site': 1, 'to_hr': 0})
+        self.assertEqual(C.escalate_open_days(self.db, now + timedelta(hours=1)),
                          {'to_site': 0, 'to_hr': 0})
+        C.create_correction(self.db, self.wm1, self.body(), now)
+        self.assertEqual(C.escalate_open_days(self.db, now + timedelta(days=5)),
+                         {'to_site': 0, 'to_hr': 0})
+
+    def test_unresolved_void_still_reaches_hr_after_seven_days(self):
+        self.punch('in', 6)
+        end = self.punch('out', 14)
+        self.void(end)
+        for elapsed in (5, 6, 8):
+            now = self.when(self.today + timedelta(days=elapsed), 16)
+            self.assertEqual(C.escalate_open_days(self.db, now), {'to_site': 1, 'to_hr': 1})
+            count = self.count(SystemMessage)
+            self.assertEqual(C.escalate_open_days(self.db, now + timedelta(hours=1)),
+                             {'to_site': 0, 'to_hr': 0})
+            self.assertEqual(self.count(SystemMessage), count)
+
+    def test_scope_normalizes_whitespace_and_lowercase_warehouse(self):
+        self.punch('in', 6)
+        self.expect(403, lambda: self.correct(warehouse_code=' w2 '))
+        result = self.correct(warehouse_code=' w1 ')
+        self.assertEqual((result['warehouse_code'], result['status']), ('W1', 'applied'))
+
+    def test_complete_historical_day_does_not_take_employee_write_lock(self):
+        self.punch('in', 6)
+        self.punch('out', 14)
+        with patch.object(S, '_lock', side_effect=AssertionError('complete day must not take write lock')):
+            self.assertEqual(C.escalate_open_days(self.db, self.when(self.today + timedelta(days=8), 16)),
+                             {'to_site': 0, 'to_hr': 0})
+
+    def test_pending_approval_rechecks_window_without_partial_writes(self):
+        day = self.today - timedelta(days=7)
+        self.punch('in', 6, day=day)
+        body = C.CorrectionRequestIn(**self.body(work_date=day).model_dump(
+            exclude={'employee_id', 'source', 'photo_file_id'}))
+        req = C.request_correction(self.db, self.wk_y, body, self.when(self.today, 16))
+        models = (ClockEvent, ClockCorrection, SystemMessage, Timesheet)
+        counts = [self.count(model) for model in models]
+        self.expect(409, lambda: C.approve_correction(self.db, self.wm1, req['id'],
+                    self.when(self.today + timedelta(days=1), 16)))
+        self.assertEqual([self.count(model) for model in models], counts)
+        self.assertEqual(self.db.get(ClockCorrection, req['id']).status, 'pending_approval')
 
     def test_paper_requires_real_attachment_owned_by_recorder(self):
         self.punch('in', 6)

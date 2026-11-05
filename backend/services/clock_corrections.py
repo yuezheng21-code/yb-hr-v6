@@ -385,11 +385,14 @@ def escalate_open_days(db, now):
         .distinct().order_by(ClockEvent.employee_id, ClockEvent.work_date)).all()
     counts = {'to_site': 0, 'to_hr': 0}
     for emp_id, day in keys:
-        _lock(db, emp_id)
-        # T-10 escalation contract excludes days already handled by an applied correction.
-        if db.scalar(select(ClockCorrection.id).where(ClockCorrection.employee_id == emp_id,
-                ClockCorrection.work_date == day, ClockCorrection.status == 'applied').limit(1)):
+        # Completion is determined by the effective punches, not the existence of
+        # an applied correction: voiding an out-punch can leave the day open again.
+        events = _day(db, emp_id, day)
+        if not events or (_pairs(events) is not None and not shifts.is_break(events[-1])):
             continue
+        # Do not acquire employee write locks for historical complete days. A
+        # concurrent correction may finish this candidate while we wait for its lock.
+        _lock(db, emp_id)
         events = _day(db, emp_id, day)
         if not events or (_pairs(events) is not None and not shifts.is_break(events[-1])):
             continue
