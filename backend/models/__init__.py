@@ -5,6 +5,7 @@ from backend.models.warehouse import Warehouse
 from backend.models.timesheet import Timesheet
 from backend.models.container import ContainerRecord
 from backend.models.clock import ClockEvent
+from backend.models.clock_correction_case import ClockCorrectionCase, ClockCorrectionCaseEvent
 from backend.models.settlement import EmployeeSettlement, SupplierSettlement, ProjectSettlement
 from backend.models.referral import ReferralRecord
 from backend.models.commission import CommissionRecord, CommissionMonthly

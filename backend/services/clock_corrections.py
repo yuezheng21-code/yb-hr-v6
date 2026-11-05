@@ -96,6 +96,11 @@ def _validate(db, employee, body, now, source):
     today = now.astimezone(TZ).date()
     if not today - timedelta(days=7) <= body.work_date <= today:
         raise HTTPException(409, '只能更正今天及此前 7 天的打卡')
+    from backend.models.clock_correction_case import ClockCorrectionCase
+    if db.scalar(select(ClockCorrectionCase.id).where(
+            ClockCorrectionCase.active_key == f'{employee.id}:{body.work_date}').limit(1)):
+        raise HTTPException(409, {'code': 'correction_case_open',
+            'message': '当天已有未结运营更正案件，请驻仓经理在案件中处理；普通更正暂不可写入'})
     reason = _reason(body.reason)
     code = body.warehouse_code.strip().upper()
     if db.scalar(select(Warehouse.id).where(Warehouse.code == code)) is None:

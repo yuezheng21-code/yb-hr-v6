@@ -35,6 +35,9 @@ from backend.services import sites as site_rules
 
 router = APIRouter(prefix="/api/v1/clock", tags=["clock"])
 
+from backend.routers.clock_cases import router as cases_router
+router.include_router(cases_router)
+
 # Public helpers preserve the Issue #128 acceptance interface; persistence lives in the service.
 from backend.schemas.clock_correction import CorrectionIn, CorrectionRequestIn, CorrectionObjectionIn
 from backend.services.clock_corrections import (
