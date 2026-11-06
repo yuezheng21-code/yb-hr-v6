@@ -27,7 +27,7 @@ import Sidebar from '../src/components/layout/Sidebar.jsx';
 import Header from '../src/components/layout/Header.jsx';
 import { badgeHtml, printBadges } from '../src/components/BadgeCards.jsx';
 import QrClock, { qrTokenFrom } from '../src/components/QrClock.jsx';
-import CameraScanButton from '../src/components/CameraScanButton.jsx';
+import CameraScanButton, { scannerStatusContent } from '../src/components/CameraScanButton.jsx';
 import { api, downloadCsv, downloadBlob } from '../src/services/api.js';
 import { setUiLanguage } from '../src/services/uiTranslate.js';
 
@@ -110,9 +110,21 @@ test('template values and unknown business data remain verbatim',()=>{
  assert.equal(uiText('{count} 项','de',{count:12}),'12 Anwendungen');
  assert.equal(uiText('登录失败次数过多，请 15 分钟后再试','en'),'Too many failed sign-ins. Try again in 15 minutes.');
  assert.equal(validTranslation('Hello {name}','Hallo'),false);assert.equal(validTranslation('{0} {0}','{0}'),false);
- assert.ok(uiText('已扫：{value}，可继续扫下一个','ar',{value:'SKU-123'}).includes('SKU-123'));
  assert.equal(qrTokenFrom(' RAW-SITE-TOKEN '),'RAW-SITE-TOKEN');
  assert.equal(qrTokenFrom('https://example.test/clock?qr=SITE%2F42'),'SITE/42');
+});
+
+test('scanner status isolates values and re-renders failure text in the selected language',()=>{
+ const scanned={kind:'scanned',value:'SKU-123/אב'};
+ const de=renderToStaticMarkup(scannerStatusContent(scanned,'de'));
+ const ar=renderToStaticMarkup(scannerStatusContent(scanned,'ar'));
+ assert.ok(de.includes('<bdi>SKU-123/אב</bdi>'));assert.ok(ar.includes('<bdi>SKU-123/אב</bdi>'));
+ assert.notEqual(de,ar);assert.ok(!CJK.test(ar.replace(/<[^>]+>/g,'')));
+ for(const lang of languages){
+  const denied=renderToStaticMarkup(scannerStatusContent({key:'摄像头权限未开启；在浏览器设置里允许摄像头后重试，或用扫描枪 / 手动输入。'},lang));
+  const unavailable=renderToStaticMarkup(scannerStatusContent({key:'此页面无法使用摄像头（需要 https）；可用手持扫描枪扫描，或在下方输入。'},lang));
+  if(lang!=='zh'){assert.ok(!CJK.test(denied));assert.ok(!CJK.test(unavailable));}
+ }
 });
 test('printing reuses the already-opened window',()=>{
  activateLanguage('ar');let body='',closed=false;

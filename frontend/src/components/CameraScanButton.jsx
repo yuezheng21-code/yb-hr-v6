@@ -4,6 +4,11 @@ import { canUseCamera, scanFeedback, startScanner } from '../services/scanner.js
 import { useLang } from '../context/LangContext.jsx';
 import { uiText as ui } from '../i18n/uiText.js';
 
+export function scannerStatusContent(status, lang) {
+  if (status?.kind === 'scanned') return <>{ui('已扫：', lang)}<bdi>{status.value}</bdi>{ui('，可继续扫下一个', lang)}</>;
+  return ui(status?.key || '', lang, status?.values);
+}
+
 export default function CameraScanButton({ onScan, title = '扫码输入', label = '扫码', continuous = false, big = false }) {
   const { lang } = useLang();
   const tr = (source, values) => ui(source, lang, values);
@@ -41,7 +46,7 @@ export default function CameraScanButton({ onScan, title = '扫码输入', label
           if (stopped || (value === last && Date.now() - lastAt < 2500)) return;
           last = value; lastAt = Date.now();
           scanFeedback();
-          if (continuousRef.current) { scanHandler.current?.(value); setStatus({ key: '已扫：{value}，可继续扫下一个', values: { value } }); return; }
+          if (continuousRef.current) { scanHandler.current?.(value); setStatus({ kind: 'scanned', value }); return; }
           stopped = true; stop(); scanHandler.current?.(value); setOpen(false);
         });
         if (stopped) stop();
@@ -77,7 +82,7 @@ export default function CameraScanButton({ onScan, title = '扫码输入', label
           <strong>{displayTitle}</strong>
           <button type="button" className="b bgs" onClick={() => setOpen(false)} aria-label={tr('关闭扫码窗口')} style={{ minHeight: 36, padding: '6px 10px' }}><X size={16} /></button>
         </div>
-        <p className="tm" style={{ fontSize: 12, margin: '4px 0 10px' }}>{tr(status.key, status.values)}</p>
+        <p className="tm" style={{ fontSize: 12, margin: '4px 0 10px' }}>{scannerStatusContent(status, lang)}</p>
         {mode === 'camera'
           ? <video ref={videoRef} muted playsInline autoPlay style={{ display: 'block', width: '100%', maxHeight: '55vh', objectFit: 'cover', borderRadius: 10, background: '#111' }} />
           : null}

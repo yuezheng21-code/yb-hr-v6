@@ -1249,10 +1249,15 @@
     "en": "Place the barcode or QR code in the centre of the frame. It will be entered automatically when recognised.",
     "ar": "ضع الباركود أو رمز QR في وسط الإطار، وسيُدخل تلقائياً بعد التعرّف عليه."
   },
-  "已扫：{value}，可继续扫下一个": {
-    "de": "Gescannt: {value}. Der nächste Code kann gescannt werden.",
-    "en": "Scanned: {value}. You can scan the next code.",
-    "ar": "تم المسح: {value}. يمكنك مسح الرمز التالي."
+  "已扫：": {
+    "de": "Gescannt: ",
+    "en": "Scanned: ",
+    "ar": "تم المسح: "
+  },
+  "，可继续扫下一个": {
+    "de": ". Der nächste Code kann gescannt werden.",
+    "en": ". You can scan the next code.",
+    "ar": ". يمكنك مسح الرمز التالي."
   },
   "摄像头权限未开启；在浏览器设置里允许摄像头后重试，或用扫描枪 / 手动输入。": {
     "de": "Die Kameraberechtigung fehlt. Erlauben Sie die Kamera in den Browsereinstellungen und versuchen Sie es erneut, oder nutzen Sie Scanner bzw. manuelle Eingabe.",
