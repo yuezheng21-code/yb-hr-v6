@@ -6,7 +6,7 @@
 · 没有密钥、被关掉或调用失败时，退回「规则回答」：直接用流程图里每一步的「怎么做」文字组成答案。
   所以按钮永远有用，AI 只是锦上添花。
 · 发给 AI 的内容只有前端页面上已经显示的流程状态；这里再删掉键名像 IBAN / 密码 / 税号 / 电话 / 邮箱 / 地址的字段并限长。
-· 每次提问记审计日志（谁、哪个页面、哪个技能、规则还是 AI），不记完整答案。
+· 每次提问只记审计元数据（谁、技能、回答来源、问题长度、是否有上下文），不记问题、页面自由文本或答案。
 · 不是法律或税务意见：答案末尾固定提醒。
 """
 from __future__ import annotations
@@ -227,7 +227,9 @@ def ask(db, user, skill: str, question: str, context: Optional[dict], page: str 
                 note = f"AI 暂时不可用（{exc if isinstance(exc, ai_provider.ProviderError) else type(exc).__name__}），改为规则回答"
     if not answer:
         answer = rules_answer(skill, question, ctx)
+    # Free-form questions, page labels and provider failures can contain personal
+    # data. Keep only bounded operational metadata in durable audit storage.
     db.add(AuditLog(username=user.username, user_display=user.display_name, action="assistant_ask", target_table="assistant",
-                    target_id=skill, detail=f"{page or ctx.get('page') or ''} · {source}" + (f" · {note}" if note else "") + f" · {question[:160]}"))
+                    target_id=skill, detail=f"source={source}; question_chars={len(question)}; has_context={bool(context)}"))
     db.commit()
     return {"skill": skill, "source": source, "model": model, "note": note, "answer": answer, "disclaimer": DISCLAIMER}

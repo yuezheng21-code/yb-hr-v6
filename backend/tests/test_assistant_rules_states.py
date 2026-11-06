@@ -63,5 +63,56 @@ class RulesStatesTests(unittest.TestCase):
             steps = [step for step in steps if step["label"] != expected]
 
 
+class AuditPrivacyTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = []
+        self.commits = []
+        self.db = types.SimpleNamespace(add=self.rows.append, commit=lambda: self.commits.append(True))
+        self.user = types.SimpleNamespace(username="hr-test", display_name="HR")
+        audit_module = types.ModuleType("backend.models.audit_log")
+        audit_module.AuditLog = lambda **values: types.SimpleNamespace(**values)
+        self.modules = patch.dict("sys.modules", {"backend.models.audit_log": audit_module})
+        self.modules.start()
+        self.addCleanup(self.modules.stop)
+        self.canary = "PRIVATE-IBAN-DE123-MEDICAL-DETAIL"
+
+    def call(self):
+        return A.ask(self.db, self.user, "next_step", self.canary,
+                     {"page": self.canary, "warnings": [self.canary]},
+                     page=self.canary, path="/" + self.canary)
+
+    def check_metadata_only(self, source):
+        self.assertEqual(len(self.rows), 1)
+        self.assertEqual(len(self.commits), 1)
+        row = self.rows[0]
+        self.assertEqual((row.username, row.target_id, row.action), ("hr-test", "next_step", "assistant_ask"))
+        self.assertEqual(row.detail, f"source={source}; question_chars={len(self.canary)}; has_context=True")
+        self.assertNotIn(self.canary, repr(vars(row)))
+
+    def test_rules_audit_excludes_question_page_context_and_reason(self):
+        with patch.object(A, "mode", return_value=("rules", self.canary)):
+            self.call()
+        self.check_metadata_only("rules")
+
+    def test_model_audit_excludes_answer_and_user_content(self):
+        with patch.object(A, "mode", return_value=("gemini", "")), \
+                patch.object(A, "_allow", return_value=True), \
+                patch.object(A, "ai_answer", return_value=(self.canary, "test-model")):
+            result = self.call()
+        self.assertEqual(result["answer"], self.canary)
+        self.check_metadata_only("gemini")
+
+    def test_fallback_audit_excludes_provider_error_detail(self):
+        class ProviderFailure(Exception):
+            pass
+        with patch.object(A, "mode", return_value=("gemini", "")), \
+                patch.object(A, "_allow", return_value=True), \
+                patch.object(A.ai_provider, "ProviderError", ProviderFailure, create=True), \
+                patch.object(A, "ai_answer", side_effect=ProviderFailure(self.canary)):
+            result = self.call()
+        self.assertEqual(result["source"], "rules")
+        self.check_metadata_only("rules")
+
+
 if __name__ == "__main__":
     unittest.main()
