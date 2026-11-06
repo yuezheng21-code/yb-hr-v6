@@ -1,6 +1,6 @@
 # T-14a：首次未到岗案件流程核心
 
-基准 main@1e56fab；任务 #143，协作 #128。此增量仅提供纯函数工作流，尚无数据库表、HTTP接口或页面，正式系统行为不变。
+任务 #143，协作 #128。T-14a工作流已合并；T-14b基于main@80ff11b补案件与修订表和持久化适配。尚无HTTP接口或页面，正式业务入口不变。
 
 ## 工作流与边界
 
@@ -23,3 +23,13 @@ verifying → contacting / awaiting_evidence / hr_review；联系与补证可互
 
 命令：python -m unittest backend.tests.test_first_attendance_case -v。
 纯流程测试不需要数据库或模型供应商；不计为HTTP权限、数据库并发、PostgreSQL、浏览器或生产E2E通过。实际执行结果以PR及#128记录为准。
+
+## T-14b 持久化适配
+
+`first_attendance_cases`保存当前快照及版本；`first_attendance_revisions`保存每次完整修订（包括事件历史）。同一员工/合同只建一个首次到岗案件，改期或补件通过原案件修订/重开，不能通过修改首班时间绕过重复约束。该约束用于首次到岗案件去重，不判断工资或劳动关系。
+
+`create_case`、`save_case`使用保存点，调用方负责最终commit/rollback。SQLite在保存点前确保真实事务已开启，避免释放保存点提前提交。保存时通过SQL `UPDATE ... WHERE id=:id AND version=:expected`执行版本比较；更新失败拒绝写入。新快照与修订插入同一保存点，修订插入失败会撤销当前快照更新。适配层禁止改写开案身份/事实及旧事件。
+
+注册表走现有Base元数据create_all，不引入独立迁移框架；上线前仍需在完整应用测试库验证现有初始化路径。SQLite专项使用真实SQLAlchemy模型/适配代码、隔离Base与仅含id的员工/合同/雇主外键目标表；不代表员工与雇主关联、权限或原系统全套已验证。外键只验证目标存在，合同属于该员工/雇主必须由后续业务接口检查。
+
+执行：`python -m unittest backend.tests.test_first_attendance_case backend.tests.test_first_attendance_store -v`。覆盖快照往返、重复建案、建案/更新整体回滚、修订失败回滚、两会话旧版本及SQL条件更新竞争模拟、外键保护、重开历史和基础字段篡改拒绝。两会话测试和过期读取注入不等于真正并行压力测试；PostgreSQL实库、HTTP/证据权限、完整应用初始化和浏览器尚未运行。

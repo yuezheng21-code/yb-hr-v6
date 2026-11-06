@@ -1,4 +1,5 @@
 from backend.models.user import User
+from backend.models.first_attendance_case import FirstAttendanceCase, FirstAttendanceRevision  # noqa: F401
 from backend.models.employee import Employee
 from backend.models.supplier import Supplier
 from backend.models.warehouse import Warehouse
