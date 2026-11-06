@@ -1,3 +1,5 @@
+import { formatCount } from '../i18n/counts.js';
+import { uiText as ui } from '../i18n/uiText.js';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../services/api.js';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -45,7 +47,7 @@ export default function AppCenter({ token, user, keyToPath }) {
   const groups = useMemo(() => editing
     ? draft.map(g => ({ group: g.group, items: g.items.map(k => ITEM_BY_KEY[k]).filter(Boolean) }))
     : buildMenu(user, saved), [editing, draft, user, saved]);
-  const label = item => item.label || t(item.labelKey);
+  const label = item => (item.label ? ui(item.label) : t(item.labelKey));
 
   const moveItem = (key, toGroup, beforeKey) => setDraft(prev => {
     const next = prev.map(g => ({ ...g, items: g.items.filter(k => k !== key) }));
@@ -80,32 +82,32 @@ export default function AppCenter({ token, user, keyToPath }) {
   };
 
   return (
-    <div className="mz app-center">
+    <div className="mz app-center" data-no-i18n>
       <div className="ab" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 10 }}>
         <div>
-          <h2 style={{ margin: 0 }}>应用中心</h2>
+          <h2 style={{ margin: 0 }}>{ui("应用中心")}</h2>
           <div className="tm" style={{ marginTop: 6 }}>
-            {editing ? '拖动图标到其他分组或位置；保存后左侧菜单和所有人的应用中心同步更新（各角色仍只看到自己有权限的功能）。'
-              : isAdmin ? '管理员可见全部功能。点「编辑布局」可拖拽调整分类和顺序。' : '点击图标进入对应功能。'}
+            {ui(editing ? '拖动图标到其他分组或位置；保存后左侧菜单和所有人的应用中心同步更新（各角色仍只看到自己有权限的功能）。'
+              : isAdmin ? '管理员可见全部功能。点「编辑布局」可拖拽调整分类和顺序。' : '点击图标进入对应功能。')}
           </div>
         </div>
-        {!editing && <div className="vz-switch" role="tablist" aria-label="视图">
-          <button className={view === 'tiles' ? 'on' : ''} onClick={() => pickView('tiles')}>磁贴</button>
-          <button className={view === 'mind' ? 'on' : ''} onClick={() => pickView('mind')}>脑图</button>
+        {!editing && <div className="vz-switch" role="tablist" aria-label={ui("视图")}>
+          <button className={view === 'tiles' ? 'on' : ''} onClick={() => pickView('tiles')}>{ui("磁贴")}</button>
+          <button className={view === 'mind' ? 'on' : ''} onClick={() => pickView('mind')}>{ui("脑图")}</button>
         </div>}
         {isAdmin && <div className="ab" style={{ gap: 8 }}>
-          {!editing && <button className="mz-btn mz-btn-primary" onClick={() => { pickView('tiles'); setDraft(normalizeLayout(saved)); }}>编辑布局</button>}
+          {!editing && <button className="mz-btn mz-btn-primary" onClick={() => { pickView('tiles'); setDraft(normalizeLayout(saved)); }}>{ui("编辑布局")}</button>}
           {editing && <>
-            <button className="mz-btn" disabled={busy} onClick={() => setDraft(prev => [...prev, { group: '新分组', items: [] }])}>+ 新分组</button>
-            <button className="mz-btn" disabled={busy} onClick={() => window.confirm('恢复系统默认的分组和顺序？') && save(null)}>恢复默认</button>
-            <button className="mz-btn" disabled={busy} onClick={() => setDraft(null)}>取消</button>
-            <button className="mz-btn mz-btn-primary" disabled={busy} onClick={() => save(draft)}>保存布局</button>
+            <button className="mz-btn" disabled={busy} onClick={() => setDraft(prev => [...prev, { group: '新分组', items: [] }])}>{ui("+ 新分组")}</button>
+            <button className="mz-btn" disabled={busy} onClick={() => window.confirm(ui('恢复系统默认的分组和顺序？')) && save(null)}>{ui("恢复默认")}</button>
+            <button className="mz-btn" disabled={busy} onClick={() => setDraft(null)}>{ui("取消")}</button>
+            <button className="mz-btn mz-btn-primary" disabled={busy} onClick={() => save(draft)}>{ui("保存布局")}</button>
           </>}
         </div>}
       </div>
 
       {!editing && view === 'mind' && <div className="vz-card"><MindMap center={brandShortName(lang)}
-        branches={groups.map(g => ({ label: g.group, children: g.items.map(item => ({ key: item.key, label: label(item), icon: item.icon, n: counts[item.key], onClick: () => navigate(keyToPath[item.key] || '/') })) }))} /></div>}
+        branches={groups.map(g => ({ label: ui(g.group), children: g.items.map(item => ({ key: item.key, label: label(item), icon: item.icon, n: counts[item.key], onClick: () => navigate(keyToPath[item.key] || '/') })) }))} /></div>}
 
       {(editing || view === 'tiles') && groups.map((g, gi) => {
         const color = GROUP_COLORS[gi % GROUP_COLORS.length];
@@ -116,12 +118,12 @@ export default function AppCenter({ token, user, keyToPath }) {
               {editing
                 ? <>
                     <input className="ac-name" value={draft[gi].group} maxLength={20} onChange={e => updateGroup(gi, { group: e.target.value })} />
-                    <button className="mz-btn mz-btn-s" onClick={() => moveGroup(gi, -1)} disabled={gi === 0} title="上移分组">↑</button>
-                    <button className="mz-btn mz-btn-s" onClick={() => moveGroup(gi, 1)} disabled={gi === groups.length - 1} title="下移分组">↓</button>
-                    {!g.items.length && <button className="mz-btn mz-btn-s" onClick={() => setDraft(prev => prev.filter((_, i) => i !== gi))}>删除空分组</button>}
+                    <button className="mz-btn mz-btn-s" onClick={() => moveGroup(gi, -1)} disabled={gi === 0} title={ui("上移分组")}>↑</button>
+                    <button className="mz-btn mz-btn-s" onClick={() => moveGroup(gi, 1)} disabled={gi === groups.length - 1} title={ui("下移分组")}>↓</button>
+                    {!g.items.length && <button className="mz-btn mz-btn-s" onClick={() => setDraft(prev => prev.filter((_, i) => i !== gi))}>{ui("删除空分组")}</button>}
                   </>
-                : <h3>{g.group}</h3>}
-              <span className="tm">{g.items.length} 项</span>
+                : <h3>{ui(g.group)}</h3>}
+              <span className="tm">{formatCount(g.items.length, 'apps', lang)}</span>
             </div>
             <div className="ac-grid">
               {g.items.map(item => {
@@ -138,7 +140,7 @@ export default function AppCenter({ token, user, keyToPath }) {
                   </button>
                 );
               })}
-              {editing && !g.items.length && <div className="ac-empty">把图标拖到这里</div>}
+              {editing && !g.items.length && <div className="ac-empty">{ui("把图标拖到这里")}</div>}
             </div>
           </section>
         );

@@ -1,3 +1,5 @@
+import { currentLanguage } from '../i18n/locale.js';
+import { uiText } from '../i18n/uiText.js';
 /**
  * Unified API client for YB-HR-V7 backend.
  * Uses Axios with the HttpOnly session cookie.
@@ -14,6 +16,7 @@ export const apiClient = axios.create({
 
 // Cookies authenticate ordinary requests; preserve an explicitly supplied bearer token.
 apiClient.interceptors.request.use((config) => {
+  config.headers['Accept-Language'] = currentLanguage();
   const token = typeof config.headers.Authorization === 'string'
     ? config.headers.Authorization.slice(7)
     : null;
@@ -38,7 +41,7 @@ apiClient.interceptors.response.use(
 let _sessionExpired = false;
 
 export async function api(path, { method = 'GET', body, token, idempotencyKey, queueOnNetworkError = false, username } = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = { 'Content-Type': 'application/json', 'Accept-Language': currentLanguage() };
   if (token) headers['Authorization'] = 'Bearer ' + token;
   if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
 
@@ -72,7 +75,8 @@ export async function api(path, { method = 'GET', body, token, idempotencyKey, q
     const detail = Array.isArray(payload.detail)
       ? payload.detail.map(d => [(d.loc || []).filter(x => x !== 'body').join('.'), d.msg].filter(Boolean).join(': ')).join('；')
       : (payload.detail && typeof payload.detail === 'object' ? payload.detail.message || JSON.stringify(payload.detail) : payload.detail);
-    const error = new Error(detail || res.statusText);
+    const error = new Error(uiText(detail || '请求失败，请稍后重试。'));
+    error.sourceMessage = detail;
     error.status = res.status;
     try { window.__lastApiError = { path, method, status: res.status, detail: String(detail || res.statusText).slice(0, 300), at: new Date().toISOString() }; } catch { /* no window */ }
     if (payload.detail && typeof payload.detail === 'object' && !Array.isArray(payload.detail)) error.detail = payload.detail;
@@ -88,12 +92,12 @@ export function resetSessionGuard() {
 }
 
 export async function downloadCsv(path, token, filename) {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = { 'Content-Type': 'application/json', 'Accept-Language': currentLanguage() };
   if (token) headers['Authorization'] = 'Bearer ' + token;
   const res = await fetch(path, { method: 'GET', headers });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Download failed' }));
-    throw new Error(err.detail || res.statusText);
+    throw new Error(uiText(typeof err.detail === 'string' ? err.detail : '请求失败，请稍后重试。'));
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -105,12 +109,12 @@ export async function downloadCsv(path, token, filename) {
 }
 
 export async function downloadBlob(path, token, filename) {
-  const headers = {};
+  const headers = { 'Accept-Language': currentLanguage() };
   if (token) headers['Authorization'] = 'Bearer ' + token;
   const res = await fetch(path, { method: 'GET', headers });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Download failed' }));
-    throw new Error(err.detail || res.statusText);
+    throw new Error(uiText(typeof err.detail === 'string' ? err.detail : '请求失败，请稍后重试。'));
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);

@@ -1,3 +1,4 @@
+import { roleLabel, uiText as ui } from '../../i18n/uiText.js';
 import { useState, useEffect } from 'react';
 import { useLang, LangSwitcher } from '../../context/LangContext.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -70,14 +71,14 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
         <div className="sb-logo" aria-hidden="true"><img src="/shenyi-mark.svg" alt="" /></div>
         <div><div className="sb-t" lang={lang}>{companyName}</div><div className="sb-s">{motto}</div></div>
       </div>
-      <div className="nav">
+      <div className="nav" data-no-i18n>
         {groups.map((g, gi) => {
           const active = g.items.some(n => n.key === currentPage);
           const isOpen = active || !collapsed[g.group];
           return (
-            <div key={g.group} className={`ngrp-box${isOpen ? ' open' : ''}`} style={{ '--gc': GROUP_COLORS[gi % GROUP_COLORS.length] }}>
+            <div key={ui(g.group)} className={`ngrp-box${isOpen ? ' open' : ''}`} style={{ '--gc': GROUP_COLORS[gi % GROUP_COLORS.length] }}>
               <button className="ngrp" onClick={() => toggleGroup(g.group)} aria-expanded={isOpen}>
-                <span className="ngrp-dot" />{g.group}<span className="ngrp-n">{g.items.length}</span>
+                <span className="ngrp-dot" />{ui(g.group)}<span className="ngrp-n">{g.items.length}</span>
                 <ChevronDown size={14} className="ngrp-chev" />
               </button>
               {isOpen && g.items.map(n => {
@@ -85,7 +86,7 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
                 return (
                   <button key={n.key} className={`ni ${currentPage === n.key ? 'on' : ''}`} onClick={() => onNavigate(n.key)}>
                     <span className="ni-i">{Icon && <Icon size={16} strokeWidth={1.75} />}</span>
-                    <span style={{ flex: 1 }}>{n.label || t(n.labelKey)}</span>
+                    <span style={{ flex: 1 }}>{n.label ? ui(n.label) : t(n.labelKey)}</span>
                     {n.key === 'messages' && unreadCount > 0 && (
                       <span className="ni-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>
                     )}
@@ -99,17 +100,17 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
           );
         })}
       </div>
-      <div className="sb-ft">
+      <div className="sb-ft" data-no-i18n>
         <div className="sb-user">
           <div className="ua" style={{ background: roleColor }}>{user?.display_name?.[0] || '?'}</div>
           <div style={{ minWidth: 0 }}>
-            <div className="un" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user?.display_name}</div>
-            <div className="ur">{user?.role}</div>
+            <div className="un" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><bdi data-no-i18n>{user?.display_name}</bdi></div>
+            <div className="ur">{roleLabel(user?.role)}</div>
           </div>
         </div>
         <div className="sb-tools">
           <LangSwitcher />
-          <button className="icon-btn" onClick={toggle} title={theme === 'light' ? '深色模式' : '浅色模式'}>
+          <button className="icon-btn" onClick={toggle} title={ui(theme === 'light' ? '深色模式' : '浅色模式')}>
             {theme === 'light' ? <Moon size={15} strokeWidth={1.75} /> : <Sun size={15} strokeWidth={1.75} />}
           </button>
         </div>

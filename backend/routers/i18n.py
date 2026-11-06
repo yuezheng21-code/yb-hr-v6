@@ -32,7 +32,7 @@ NUM = re.compile(r"\d[\d.,:/-]*")
 SEED_DIR = Path(__file__).resolve().parents[1] / "seed"
 BATCH = 60
 
-_cache: dict[str, tuple[float, dict]] = {}
+_cache: dict[tuple[str, bool], tuple[float, dict]] = {}
 _lock = threading.Lock()
 
 
@@ -50,21 +50,24 @@ def templated(text: str) -> str:
 def invalidate(lang: Optional[str] = None) -> None:
     with _lock:
         if lang:
-            _cache.pop(lang, None)
+            _cache.pop((lang, False), None)
+            _cache.pop((lang, True), None)
         else:
             _cache.clear()
 
 
-def dictionary(db: Session, lang: str) -> dict[str, str]:
+def dictionary(db: Session, lang: str, approved_only: bool = False) -> dict[str, str]:
+    cache_key = (lang, approved_only)
     with _lock:
-        hit = _cache.get(lang)
+        hit = _cache.get(cache_key)
         if hit and time.time() - hit[0] < 300:
             return hit[1]
     rows = db.execute(select(UiSource.text, UiTranslation.text).join(UiTranslation, UiTranslation.source_id == UiSource.id)
-                      .where(UiTranslation.lang == lang)).all()
+                      .where(UiTranslation.lang == lang,
+                             UiTranslation.approved.is_(True) if approved_only else True)).all()
     d = {src: tr for src, tr in rows}
     with _lock:
-        _cache[lang] = (time.time(), d)
+        _cache[cache_key] = (time.time(), d)
     return d
 
 
@@ -107,7 +110,7 @@ def seed(db: Session) -> dict:
 def get_dictionary(lang: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if lang not in LANGS:
         raise HTTPException(404, "没有这个语言")
-    return {"lang": lang, "entries": dictionary(db, lang)}
+    return {"lang": lang, "entries": dictionary(db, lang, approved_only=True)}
 
 
 class ReportIn(BaseModel):

@@ -5,6 +5,7 @@ import { BrowserRouter } from 'react-router-dom';
 import './styles/theme.css';
 import './styles/minimal.css';
 import './styles/shenyi.css';
+import './styles/localization.css';
 import './i18n/index.js';
 import { LangProvider } from './context/LangContext.jsx';
 import { ToastProvider } from './context/ToastContext.jsx';

@@ -1,0 +1,570 @@
+{
+  "de": {
+    "nav": {
+      "services": "Leistungen",
+      "approach": "Ablauf",
+      "business": "Unternehmen",
+      "jobs": "Bewerber",
+      "login": "Systemzugang"
+    },
+    "hero": {
+      "kicker": "Personaldienstleistung · Lagerlogistik · Onsite-Management",
+      "title": "Das passende Team für Ihren Lagerbetrieb.",
+      "sub": "Personal und operative Unterstützung für E-Commerce, Lager und Containerabwicklung – flexibel nach Bedarf und klar organisiert.",
+      "cta1": "Unternehmen anfragen",
+      "cta2": "Stellen ansehen"
+    },
+    "audience": {
+      "title": "Was suchen Sie?",
+      "company": "Personal, klar abgegrenzte Lagerleistungen oder operative Unterstützung direkt am Standort.",
+      "candidate": "Aktuelle Einsätze in Lager, Kommissionierung, Staplerbetrieb und Containerhandling."
+    },
+    "services": {
+      "title": "Leistungen",
+      "sub": "Einzeln oder kombiniert – passend zu Aufgabe, Volumen und Saison.",
+      "items": [
+        [
+          "Personalüberlassung",
+          "Flexible Kapazität über zugelassene Partner nach AÜG – mit klaren Zuständigkeiten."
+        ],
+        [
+          "Lager & E-Commerce",
+          "Wareneingang, Kommissionierung, Verpackung, FBA-Vorbereitung und Retouren."
+        ],
+        [
+          "Containerhandling",
+          "Entladung, Sortierung, Palettierung und Verladung von 20′/40′/45′-Containern."
+        ],
+        [
+          "Werk-/Dienstleistungen & Onsite",
+          "Abgegrenzte Prozessmodule mit Einsatzplanung, Teamkoordination und Qualitätsnachweis."
+        ]
+      ]
+    },
+    "approach": {
+      "title": "So arbeiten wir",
+      "lead": "Ein klarer Rahmen vor dem Einsatz. Nachvollziehbare Leistung im laufenden Betrieb.",
+      "steps": [
+        [
+          "01",
+          "Bedarf klären",
+          "Aufgabe, Standort, Volumen und Zeitraum gemeinsam festlegen."
+        ],
+        [
+          "02",
+          "Team & Ablauf planen",
+          "Qualifikationen, Schichten und Verantwortlichkeiten abstimmen."
+        ],
+        [
+          "03",
+          "Leistung nachweisen",
+          "Mengen, Zeiten und Abweichungen nachvollziehbar dokumentieren."
+        ]
+      ],
+      "compliance": "AÜG-Überlassung und Werk-/Dienstleistungen werden nach tatsächlicher Tätigkeit und Weisungsstruktur getrennt ausgestaltet."
+    },
+    "business": {
+      "title": "Für Unternehmen",
+      "sub": "Beschreiben Sie kurz Standort und Bedarf. Wir melden uns in der Regel innerhalb eines Werktags.",
+      "company": "Firma *",
+      "contact": "Ansprechpartner *",
+      "email": "E-Mail *",
+      "phone": "Telefon",
+      "location": "Standort / Lager",
+      "services": "Benötigte Leistungen",
+      "headcount": "Personalbedarf (ca.)",
+      "volume": "Volumen (z. B. 15 Container/Woche)",
+      "start": "Start ab",
+      "duration": "Dauer",
+      "durations": [
+        "Kurzfristig / Saison",
+        "Bis 6 Monate",
+        "Langfristig"
+      ],
+      "shifts": "Schichten (z. B. Früh/Spät, Wochenende)",
+      "message": "Weitere Informationen",
+      "submit": "Anfrage senden",
+      "done": "Vielen Dank! Ihre Anfrage ist eingegangen. Referenz: "
+    },
+    "svc": {
+      "amazon": "Amazon / FBA",
+      "temu": "TEMU / E-Commerce",
+      "container": "Container Be-/Entladung",
+      "warehouse": "Lagerprozesse",
+      "project": "Projekt / Werkvertrag",
+      "leasing": "Personalüberlassung",
+      "operations": "Betriebsführung vor Ort"
+    },
+    "jobs": {
+      "title": "Karriere",
+      "sub": "Lager, Kommissionierung, Stapler, Container und Teamleitung – aktuelle Einsätze und Bewerbung hier.",
+      "open": "Offene Stellen",
+      "none": "Aktuell keine ausgeschriebenen Stellen – Initiativbewerbungen sind jederzeit willkommen.",
+      "apply": "Bewerben",
+      "people": "Personen",
+      "from": "ab",
+      "name": "Vor- und Nachname *",
+      "phone": "Telefon / WhatsApp *",
+      "email": "E-Mail",
+      "nationality": "Staatsangehörigkeit",
+      "languages": "Sprachen",
+      "position": "Gewünschte Tätigkeit",
+      "positions": [
+        "Lagerhelfer",
+        "Kommissionierer",
+        "Staplerfahrer",
+        "Container-Entlader",
+        "Teamleiter"
+      ],
+      "location": "Bevorzugter Ort",
+      "available": "Verfügbar ab",
+      "forklift": "Ich habe einen Staplerschein",
+      "permit": "Arbeitserlaubnis",
+      "permits": [
+        "EU-Bürger/in",
+        "Aufenthaltstitel mit Arbeitserlaubnis",
+        "Benötige Unterstützung"
+      ],
+      "experience": "Erfahrung (kurz)",
+      "cv": "Lebenslauf (PDF, Foto oder Word, max. 15 MB)",
+      "submit": "Bewerbung senden",
+      "forJob": "Bewerbung für",
+      "done": "Vielen Dank für Ihre Bewerbung! Wir melden uns telefonisch oder per WhatsApp."
+    },
+    "consent": "Ich stimme der Verarbeitung meiner Angaben zur Bearbeitung meiner Anfrage zu (DSGVO). *",
+    "footer": {
+      "contact": "Kontakt",
+      "staff": "Systemzugang",
+      "imprint": "Impressum",
+      "privacy": "Datenschutz",
+      "rights": "Alle Rechte vorbehalten."
+    },
+    "err": "Senden fehlgeschlagen: "
+  },
+  "zh": {
+    "nav": {
+      "services": "服务范围",
+      "approach": "合作流程",
+      "business": "企业客户",
+      "jobs": "求职者",
+      "login": "系统登录"
+    },
+    "hero": {
+      "kicker": "仓储运营 · 人力服务 · 驻场管理",
+      "title": "为仓库运营匹配合适的人与团队。",
+      "sub": "面向电商仓、物流仓和装卸柜项目，提供派遣、项目承接及驻场运营支持。",
+      "cta1": "企业需求咨询",
+      "cta2": "查看岗位"
+    },
+    "audience": {
+      "title": "您是企业客户，还是求职者？",
+      "company": "需要弹性人力、边界清晰的仓库作业，或驻场运营支持。",
+      "candidate": "查看仓库操作、拣货、叉车、卸柜等岗位，并直接提交申请。"
+    },
+    "services": {
+      "title": "服务范围",
+      "sub": "可单独或组合使用，按任务、业务量和旺季需求安排。",
+      "items": [
+        [
+          "人员派遣（AÜG）",
+          "通过合规合作方补充日常或旺季人力，明确雇主与现场指挥关系。"
+        ],
+        [
+          "电商与仓内作业",
+          "收货、拣货、打包、FBA 备货和退货处理。"
+        ],
+        [
+          "装卸柜与货物处理",
+          "20/40/45 尺柜卸货、分拣、打托和装车。"
+        ],
+        [
+          "项目承接与驻场管理",
+          "承接边界清晰的作业模块，负责排班、现场协调和质量记录。"
+        ]
+      ]
+    },
+    "approach": {
+      "title": "合作流程",
+      "lead": "进场前明确范围，作业中记录结果。",
+      "steps": [
+        [
+          "01",
+          "明确需求",
+          "共同确认任务、仓库地点、业务量和周期。"
+        ],
+        [
+          "02",
+          "安排团队与流程",
+          "确认技能、班次和现场责任人。"
+        ],
+        [
+          "03",
+          "记录并核对结果",
+          "记录件量、工时和异常，支持后续核对。"
+        ]
+      ],
+      "compliance": "根据实际工作内容和指挥关系，分别确定 AÜG 派遣或 Werk-/Dienstvertrag 模式。"
+    },
+    "business": {
+      "title": "企业合作",
+      "sub": "简单说明仓库地点和用工需求，我们通常会在一个工作日内联系。",
+      "company": "公司名称 *",
+      "contact": "联系人 *",
+      "email": "邮箱 *",
+      "phone": "电话",
+      "location": "仓库地点",
+      "services": "需要的服务",
+      "headcount": "预计人数",
+      "volume": "业务量（如每周 15 个柜）",
+      "start": "期望开始",
+      "duration": "合作期限",
+      "durations": [
+        "短期 / 旺季",
+        "6 个月以内",
+        "长期"
+      ],
+      "shifts": "班次（早/晚班、周末等）",
+      "message": "补充说明",
+      "submit": "提交需求",
+      "done": "提交成功！我们会尽快与您联系。编号："
+    },
+    "svc": {
+      "amazon": "Amazon / FBA",
+      "temu": "TEMU / 跨境电商",
+      "container": "装卸柜",
+      "warehouse": "仓内作业",
+      "project": "项目承包",
+      "leasing": "人员派遣",
+      "operations": "驻场运营管理"
+    },
+    "jobs": {
+      "title": "加入我们",
+      "sub": "仓库操作、拣货、叉车、卸柜和班组岗位，可查看当前岗位并直接申请。",
+      "open": "在招岗位",
+      "none": "暂无公开岗位，欢迎直接投递简历。",
+      "apply": "投递",
+      "people": "人",
+      "from": "起",
+      "name": "姓名 *",
+      "phone": "电话 / WhatsApp *",
+      "email": "邮箱",
+      "nationality": "国籍",
+      "languages": "语言",
+      "position": "意向岗位",
+      "positions": [
+        "仓库操作员",
+        "拣货员",
+        "叉车司机",
+        "卸柜工",
+        "班组长"
+      ],
+      "location": "期望工作地点",
+      "available": "可到岗日期",
+      "forklift": "我有叉车证（Staplerschein）",
+      "permit": "工作许可",
+      "permits": [
+        "欧盟公民",
+        "持工作许可的居留",
+        "需要协助办理"
+      ],
+      "experience": "工作经验（简述）",
+      "cv": "简历（PDF、照片或 Word，最大 15 MB）",
+      "submit": "提交申请",
+      "forJob": "应聘",
+      "done": "感谢投递！我们会通过电话或 WhatsApp 联系您。"
+    },
+    "consent": "我同意贵公司为处理本次申请而使用我提交的信息（GDPR）。*",
+    "footer": {
+      "contact": "联系方式",
+      "staff": "系统登录",
+      "imprint": "法律声明",
+      "privacy": "隐私政策",
+      "rights": "版权所有。"
+    },
+    "err": "提交失败："
+  },
+  "en": {
+    "nav": {
+      "services": "Services",
+      "approach": "How it works",
+      "business": "Companies",
+      "jobs": "Candidates",
+      "login": "System login"
+    },
+    "hero": {
+      "kicker": "Staffing · Warehouse operations · On-site management",
+      "title": "The right team for your warehouse operation.",
+      "sub": "Flexible staffing and operational support for e-commerce, warehouse and container work.",
+      "cta1": "Talk to our team",
+      "cta2": "View jobs"
+    },
+    "audience": {
+      "title": "What are you looking for?",
+      "company": "Staffing, clearly scoped warehouse services or operational support on site.",
+      "candidate": "Explore warehouse, picking, forklift and container roles and apply directly."
+    },
+    "services": {
+      "title": "Services",
+      "sub": "Use one service or combine them to match your task, volume and season.",
+      "items": [
+        [
+          "Staff leasing (AÜG)",
+          "Flexible capacity through authorised partners, with clear employer and instruction roles."
+        ],
+        [
+          "E-commerce & warehouse",
+          "Receiving, picking, packing, FBA preparation and returns."
+        ],
+        [
+          "Container handling",
+          "Unloading, sorting, palletising and loading 20/40/45 ft containers."
+        ],
+        [
+          "Contracted modules & onsite",
+          "Clearly scoped process modules with workforce planning, team coordination and quality records."
+        ]
+      ]
+    },
+    "approach": {
+      "title": "How we work",
+      "lead": "Agree the scope before the assignment. Track delivery as work progresses.",
+      "steps": [
+        [
+          "01",
+          "Understand the need",
+          "Agree the task, location, volume and timeframe."
+        ],
+        [
+          "02",
+          "Plan the team and workflow",
+          "Confirm qualifications, shifts and on-site responsibilities."
+        ],
+        [
+          "03",
+          "Record the result",
+          "Track quantities, hours and exceptions for clear follow-up."
+        ]
+      ],
+      "compliance": "Staff leasing and contracted services are scoped separately according to the actual work and instruction structure."
+    },
+    "business": {
+      "title": "For companies",
+      "sub": "Tell us about your site and requirements. We usually reply within one business day.",
+      "company": "Company *",
+      "contact": "Contact person *",
+      "email": "Email *",
+      "phone": "Phone",
+      "location": "Location / warehouse",
+      "services": "Services needed",
+      "headcount": "Headcount (approx.)",
+      "volume": "Volume (e.g. 15 containers/week)",
+      "start": "Start from",
+      "duration": "Duration",
+      "durations": [
+        "Short-term / season",
+        "Up to 6 months",
+        "Long-term"
+      ],
+      "shifts": "Shifts (e.g. early/late, weekends)",
+      "message": "Further details",
+      "submit": "Send inquiry",
+      "done": "Thank you! We received your inquiry. Reference: "
+    },
+    "svc": {
+      "amazon": "Amazon / FBA",
+      "temu": "TEMU / e-commerce",
+      "container": "Container handling",
+      "warehouse": "Warehouse processes",
+      "project": "Project / contract work",
+      "leasing": "Staff leasing",
+      "operations": "On-site management"
+    },
+    "jobs": {
+      "title": "Careers",
+      "sub": "Warehouse, picking, forklift, container and team-lead roles. See current openings and apply here.",
+      "open": "Open positions",
+      "none": "No open positions listed right now – speculative applications are always welcome.",
+      "apply": "Apply",
+      "people": "people",
+      "from": "from",
+      "name": "Full name *",
+      "phone": "Phone / WhatsApp *",
+      "email": "Email",
+      "nationality": "Nationality",
+      "languages": "Languages",
+      "position": "Preferred role",
+      "positions": [
+        "Warehouse operative",
+        "Picker",
+        "Forklift driver",
+        "Container unloader",
+        "Team lead"
+      ],
+      "location": "Preferred location",
+      "available": "Available from",
+      "forklift": "I have a forklift licence",
+      "permit": "Work permit",
+      "permits": [
+        "EU citizen",
+        "Residence permit with work authorisation",
+        "Need support"
+      ],
+      "experience": "Experience (short)",
+      "cv": "CV (PDF, photo or Word, max. 15 MB)",
+      "submit": "Send application",
+      "forJob": "Applying for",
+      "done": "Thank you for applying! We will contact you by phone or WhatsApp."
+    },
+    "consent": "I agree to the processing of my details to handle my request (GDPR). *",
+    "footer": {
+      "contact": "Contact",
+      "staff": "System access",
+      "imprint": "Imprint",
+      "privacy": "Privacy",
+      "rights": "All rights reserved."
+    },
+    "err": "Sending failed: "
+  },
+  "ar": {
+    "nav": {
+      "services": "الخدمات",
+      "approach": "طريقة العمل",
+      "business": "للشركات",
+      "jobs": "للباحثين عن عمل",
+      "login": "دخول النظام"
+    },
+    "hero": {
+      "kicker": "خدمات القوى العاملة · تشغيل المستودعات · إدارة المواقع",
+      "title": "الفريق المناسب لتشغيل مستودعك.",
+      "sub": "نوفر القوى العاملة والدعم التشغيلي لمستودعات التجارة الإلكترونية والخدمات اللوجستية ومناولة الحاويات، وفق احتياجات واضحة وخطة عمل منظمة.",
+      "cta1": "طلب خدمات للشركات",
+      "cta2": "استعراض الوظائف"
+    },
+    "audience": {
+      "title": "كيف يمكننا مساعدتك؟",
+      "company": "قوى عاملة مرنة، وخدمات مستودعات محددة النطاق، ودعم تشغيلي في موقعك.",
+      "candidate": "فرص عمل في المستودعات وتجهيز الطلبات وقيادة الرافعات الشوكية ومناولة الحاويات."
+    },
+    "services": {
+      "title": "خدماتنا",
+      "sub": "خدمات منفردة أو متكاملة، بحسب المهمة وحجم العمل والموسم.",
+      "items": [
+        [
+          "توفير العمالة المؤقتة",
+          "قدرات مرنة عبر شركاء مرخّصين وفق AÜG، مع تحديد مسؤوليات كل طرف."
+        ],
+        [
+          "المستودعات والتجارة الإلكترونية",
+          "استلام البضائع وتجهيز الطلبات والتغليف والتحضير لشحنات FBA ومعالجة المرتجعات."
+        ],
+        [
+          "مناولة الحاويات",
+          "تفريغ الحاويات وفرز البضائع وتجهيز الطبليات وتحميل حاويات 20 و40 و45 قدماً."
+        ],
+        [
+          "عقود الأعمال والخدمات وإدارة الموقع",
+          "مهام تشغيلية محددة تشمل تخطيط الموارد وتنسيق الفرق وتوثيق الجودة."
+        ]
+      ]
+    },
+    "approach": {
+      "title": "طريقة العمل",
+      "lead": "نتفق على نطاق واضح قبل بدء العمل، ونوثّق الأداء طوال التشغيل.",
+      "steps": [
+        [
+          "01",
+          "تحديد الاحتياجات",
+          "الاتفاق على المهمة والموقع وحجم العمل والفترة."
+        ],
+        [
+          "02",
+          "تخطيط الفريق والتنفيذ",
+          "تنسيق المؤهلات والورديات وتوزيع المسؤوليات."
+        ],
+        [
+          "03",
+          "توثيق الأداء",
+          "تسجيل الكميات والأوقات والانحرافات بصورة قابلة للتتبع."
+        ]
+      ],
+      "compliance": "يُفصل بين توفير العمالة وفق AÜG وعقود الأعمال والخدمات بحسب طبيعة النشاط الفعلية وتسلسل إصدار التعليمات."
+    },
+    "business": {
+      "title": "للشركات",
+      "sub": "أخبرنا بإيجاز عن الموقع واحتياجاتك. نتواصل معك عادةً خلال يوم عمل واحد.",
+      "company": "اسم الشركة *",
+      "contact": "الشخص المسؤول *",
+      "email": "البريد الإلكتروني *",
+      "phone": "الهاتف",
+      "location": "الموقع / المستودع",
+      "services": "الخدمات المطلوبة",
+      "headcount": "عدد العاملين المطلوب تقريباً",
+      "volume": "حجم العمل (مثلاً 15 حاوية أسبوعياً)",
+      "start": "تاريخ البدء",
+      "duration": "المدة",
+      "durations": [
+        "قصيرة / موسمية",
+        "حتى 6 أشهر",
+        "طويلة الأجل"
+      ],
+      "shifts": "الورديات (مثلاً صباحية / مسائية، عطلة نهاية الأسبوع)",
+      "message": "معلومات إضافية",
+      "submit": "إرسال الاستفسار",
+      "done": "شكراً لك. تم استلام استفسارك. الرقم المرجعي: "
+    },
+    "svc": {
+      "amazon": "Amazon / FBA",
+      "temu": "TEMU / التجارة الإلكترونية",
+      "container": "تحميل الحاويات وتفريغها",
+      "warehouse": "عمليات المستودع",
+      "project": "مشروع / عقد إنجاز عمل",
+      "leasing": "توفير العمالة المؤقتة",
+      "operations": "إدارة العمليات في الموقع"
+    },
+    "jobs": {
+      "title": "فرص العمل",
+      "sub": "وظائف في المستودعات وتجهيز الطلبات وقيادة الرافعات ومناولة الحاويات وقيادة الفرق. اطّلع على الفرص وقدّم طلبك هنا.",
+      "open": "الوظائف المتاحة",
+      "none": "لا توجد وظائف معلنة حالياً. نرحّب بطلبات التوظيف العامة في أي وقت.",
+      "apply": "التقديم",
+      "people": "أشخاص",
+      "from": "ابتداءً من",
+      "name": "الاسم الكامل *",
+      "phone": "الهاتف / WhatsApp *",
+      "email": "البريد الإلكتروني",
+      "nationality": "الجنسية",
+      "languages": "اللغات",
+      "position": "الوظيفة المطلوبة",
+      "positions": [
+        "مساعد مستودع",
+        "مجهّز طلبات",
+        "سائق رافعة شوكية",
+        "عامل تفريغ حاويات",
+        "قائد فريق"
+      ],
+      "location": "الموقع المفضّل",
+      "available": "متاح للعمل ابتداءً من",
+      "forklift": "لدي رخصة قيادة رافعة شوكية",
+      "permit": "تصريح العمل",
+      "permits": [
+        "مواطن في الاتحاد الأوروبي",
+        "إقامة مع تصريح عمل",
+        "أحتاج إلى مساعدة"
+      ],
+      "experience": "الخبرة بإيجاز",
+      "cv": "السيرة الذاتية (PDF أو صورة أو Word، بحد أقصى 15 MB)",
+      "submit": "إرسال طلب التوظيف",
+      "forJob": "التقديم لوظيفة",
+      "done": "شكراً لتقديمك. سنتواصل معك هاتفياً أو عبر WhatsApp."
+    },
+    "consent": "أوافق على معالجة بياناتي للتعامل مع طلبي وفق اللائحة العامة لحماية البيانات (GDPR). *",
+    "footer": {
+      "contact": "اتصل بنا",
+      "staff": "دخول النظام",
+      "imprint": "البيانات القانونية",
+      "privacy": "الخصوصية",
+      "rights": "جميع الحقوق محفوظة."
+    },
+    "err": "تعذّر الإرسال: "
+  }
+}

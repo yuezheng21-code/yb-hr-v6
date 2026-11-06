@@ -1,10 +1,13 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { getToken, getUser, persistSession, clearSession } from '../services/auth.js';
+import { useLang } from './LangContext.jsx';
+import { setUiLanguage } from '../services/uiTranslate.js';
 import { api } from '../services/api.js';
 
 export const AuthCtx = createContext({ token: null, user: null, setAuth: () => {}, clearAuth: () => {} });
 
 export function AuthProvider({ children }) {
+  const { lang } = useLang();
   const [token, setToken] = useState(() => getToken());
   const [user, setUser] = useState(() => getUser());
 
@@ -23,6 +26,8 @@ export function AuthProvider({ children }) {
       });
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => { setUiLanguage(lang, token).catch(() => {}); }, [lang, token]);
 
   const setAuth = (tk, u) => { persistSession(tk, u); setToken(tk); setUser(u); };
   const clearAuth = () => { clearSession(); setToken(null); setUser(null); };

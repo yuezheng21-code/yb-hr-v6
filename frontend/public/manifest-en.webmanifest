@@ -1,0 +1,75 @@
+{
+  "id": "/apps",
+  "name": "Shenyi Industries",
+  "short_name": "Shenyi Industries",
+  "description": "Warehouse Operations & Workforce Solutions",
+  "lang": "en",
+  "dir": "ltr",
+  "start_url": "/apps?source=app",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#1c2430",
+  "background_color": "#f6f5f2",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "My work / Clock in",
+      "url": "/my-jobs?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Site tablet",
+      "url": "/site-tablet?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Live work board",
+      "url": "/live-board?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "App centre",
+      "url": "/apps?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    }
+  ]
+}

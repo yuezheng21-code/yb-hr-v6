@@ -68,6 +68,26 @@ class I18nTests(unittest.TestCase):
         self.assertEqual((st["languages"]["en"]["translated"], st["languages"]["en"]["approved"]), (1, 1))
         self.assertIsNone(st["provider"])
 
+    def test_runtime_only_publishes_reviewed_translations(self):
+        self.db.add(UiSource(text="测试词", origin="source"))
+        self.db.commit()
+        source = self.db.scalar(select(UiSource).where(UiSource.text == "测试词"))
+        self.db.add(UiTranslation(source_id=source.id, lang="en", text="Draft text", approved=False))
+        self.db.commit()
+        # Admin export includes drafts, while runtime must not share that cache entry.
+        self.assertEqual(I.export("en", self.admin, self.db)["测试词"], "Draft text")
+        self.assertNotIn("测试词", I.get_dictionary("en", self.fin, self.db)["entries"])
+        I.put_entry(I.EntryIn(source_id=source.id, lang="en", text="Reviewed text", approved=True), self.admin, self.db)
+        self.assertEqual(I.get_dictionary("en", self.fin, self.db)["entries"]["测试词"], "Reviewed text")
+        I.put_entry(I.EntryIn(source_id=source.id, lang="en", text="Under review", approved=False), self.admin, self.db)
+        self.assertNotIn("测试词", I.get_dictionary("en", self.fin, self.db)["entries"])
+        self.assertEqual(I.export("en", self.admin, self.db)["测试词"], "Under review")
+
+    def test_runtime_rejects_unsupported_language(self):
+        with self.assertRaises(HTTPException) as caught:
+            I.get_dictionary("xx", self.fin, self.db)
+        self.assertEqual(caught.exception.status_code, 404)
+
     def test_batch_translate_with_provider(self):
         for t in ("保存", "取消", "本月在审 {0} 条"):
             self.db.add(UiSource(text=t, origin="source"))
@@ -101,3 +121,4 @@ class I18nTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

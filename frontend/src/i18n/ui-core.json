@@ -1,0 +1,2057 @@
+{
+  "应用中心": {
+    "en": "App center",
+    "de": "App-Center",
+    "ar": "مركز التطبيقات"
+  },
+  "仪表盘": {
+    "en": "Dashboard",
+    "de": "Dashboard",
+    "ar": "لوحة التحكم"
+  },
+  "集团公司与内部结算": {
+    "en": "Group companies & intercompany",
+    "de": "Konzernfirmen & Verrechnung",
+    "ar": "شركات المجموعة والتسوية الداخلية"
+  },
+  "集团董事长 / CEO": {
+    "en": "Chairman / CEO",
+    "de": "Vorsitz / CEO",
+    "ar": "رئيس المجموعة / الرئيس التنفيذي"
+  },
+  "周报 / 月报 / 通告": {
+    "en": "Weekly / monthly reports · notices",
+    "de": "Wochen- / Monatsbericht · Mitteilungen",
+    "ar": "التقارير الأسبوعية / الشهرية · الإعلانات"
+  },
+  "关系网": {
+    "en": "Relationship map",
+    "de": "Beziehungsnetz",
+    "ar": "شبكة العلاقات"
+  },
+  "合作方 / 人员评分": {
+    "en": "Partner / staff scorecards",
+    "de": "Partner- / Mitarbeiterbewertung",
+    "ar": "تقييم الشركاء / الأفراد"
+  },
+  "实时作业看板": {
+    "en": "Live work board",
+    "de": "Live-Board",
+    "ar": "لوحة العمل المباشرة"
+  },
+  "问题监控": {
+    "en": "Issue monitor",
+    "de": "Störungsmonitor",
+    "ar": "مراقبة المشكلات"
+  },
+  "统计看板": {
+    "en": "Statistics",
+    "de": "Statistik",
+    "ar": "لوحة الإحصاءات"
+  },
+  "现场派工": {
+    "en": "Site dispatch",
+    "de": "Einsatzplanung vor Ort",
+    "ar": "توزيع العمل في الموقع"
+  },
+  "客户仓 WMS": {
+    "en": "Client warehouse WMS",
+    "de": "Kundenlager-WMS",
+    "ar": "نظام WMS لمستودع العميل"
+  },
+  "作业记录": {
+    "en": "Operations Log",
+    "de": "Tätigkeitserfassung",
+    "ar": "سجل العمليات"
+  },
+  "卸柜记录": {
+    "en": "Container Records",
+    "de": "Container-Protokoll",
+    "ar": "سجلات الحاويات"
+  },
+  "驻场编制": {
+    "en": "Site staffing",
+    "de": "Standortbesetzung",
+    "ar": "تشكيل الموقع"
+  },
+  "用工需求": {
+    "en": "Staffing demand",
+    "de": "Personalbedarf",
+    "ar": "طلبات العمالة"
+  },
+  "排班": {
+    "en": "Schedules",
+    "de": "Schichtplan",
+    "ar": "الجداول"
+  },
+  "工时记录": {
+    "en": "Timesheets",
+    "de": "Arbeitszeiterfassung",
+    "ar": "سجلات الدوام"
+  },
+  "三方核验": {
+    "en": "Three-party verification",
+    "de": "Dreifach-Bestätigung",
+    "ar": "التحقق الثلاثي"
+  },
+  "绩效": {
+    "en": "Perf.",
+    "de": "Leistung",
+    "ar": "Perf."
+  },
+  "员工": {
+    "en": "Employee",
+    "de": "Mitarbeiter",
+    "ar": "Employee"
+  },
+  "员工档案": {
+    "en": "Employees",
+    "de": "Personalakten",
+    "ar": "ملفات الموظفين"
+  },
+  "组织架构图": {
+    "en": "Org chart",
+    "de": "Organigramm",
+    "ar": "الهيكل التنظيمي"
+  },
+  "人事管理": {
+    "en": "HR management",
+    "de": "Personalverwaltung",
+    "ar": "إدارة شؤون الموظفين"
+  },
+  "工人变更汇总": {
+    "en": "Worker changes",
+    "de": "Änderungen Mitarbeiter",
+    "ar": "ملخص تغييرات العمال"
+  },
+  "奖励积分": {
+    "en": "Reward points",
+    "de": "Bonuspunkte",
+    "ar": "نقاط المكافآت"
+  },
+  "招聘": {
+    "en": "Recruiting",
+    "de": "Recruiting",
+    "ar": "التوظيف"
+  },
+  "人才库": {
+    "en": "Talent pool",
+    "de": "Talentpool",
+    "ar": "مجمع المواهب"
+  },
+  "内推": {
+    "en": "Referrals",
+    "de": "Empfehlungen",
+    "ar": "الإحالات"
+  },
+  "临时用工 70 天": {
+    "en": "Short-term workers · 70 days",
+    "de": "Kurzfristig Beschäftigte · 70 Tage",
+    "ar": "العمالة المؤقتة · 70 يومًا"
+  },
+  "政策变更": {
+    "en": "Policy changes",
+    "de": "Gesetzesänderungen",
+    "ar": "تغييرات السياسة"
+  },
+  "文书模板": {
+    "en": "Document Templates",
+    "de": "Vorlagen",
+    "ar": "قوالب المستندات"
+  },
+  "结算": {
+    "en": "Settlements",
+    "de": "Abrechnungen",
+    "ar": "التسويات"
+  },
+  "财务中心": {
+    "en": "Finance",
+    "de": "Finanzen",
+    "ar": "المالية"
+  },
+  "现金账": {
+    "en": "Cash book",
+    "de": "Kassenbuch",
+    "ar": "دفتر النقدية"
+  },
+  "佣金": {
+    "en": "Commissions",
+    "de": "Provisionen",
+    "ar": "العمولات"
+  },
+  "供应商": {
+    "en": "Supplier",
+    "de": "Lieferant",
+    "ar": "Supplier"
+  },
+  "外部顾问与合规": {
+    "en": "Advisors & compliance",
+    "de": "Berater & Compliance",
+    "ar": "المستشارون الخارجيون والامتثال"
+  },
+  "企业研究 / 知识库": {
+    "en": "Research / knowledge base",
+    "de": "Wissensbasis",
+    "ar": "الأبحاث / قاعدة المعرفة"
+  },
+  "界面翻译": {
+    "en": "UI translations",
+    "de": "Oberflächen-Übersetzung",
+    "ar": "ترجمة الواجهة"
+  },
+  "部门流转 / 行政协调": {
+    "en": "Department workflows / admin",
+    "de": "Abteilungsvorgänge / Verwaltung",
+    "ar": "سير العمل بين الأقسام / التنسيق الإداري"
+  },
+  "行政工作台": {
+    "en": "Admin workspace",
+    "de": "Verwaltungs-Arbeitsplatz",
+    "ar": "مكتب الإدارة"
+  },
+  "消息": {
+    "en": "Messages",
+    "de": "Nachrichten",
+    "ar": "الرسائل"
+  },
+  "部门员工权限": {
+    "en": "Department permissions",
+    "de": "Abteilungsrechte",
+    "ar": "صلاحيات موظفي القسم"
+  },
+  "系统设置": {
+    "en": "Settings",
+    "de": "Einstellungen",
+    "ar": "الإعدادات"
+  },
+  "客户项目全流程": {
+    "en": "Customer projects",
+    "de": "Kundenprojekte",
+    "ar": "مشاريع العملاء"
+  },
+  "客户合同与工作包": {
+    "en": "Customer contracts & work packages",
+    "de": "Kundenverträge & Arbeitspakete",
+    "ar": "عقود العملاء وحزم العمل"
+  },
+  "报价": {
+    "en": "Quotations",
+    "de": "Angebote",
+    "ar": "عروض الأسعار"
+  },
+  "现场平板": {
+    "en": "Site tablet",
+    "de": "Standort-Tablet",
+    "ar": "جهاز الموقع اللوحي"
+  },
+  "公司": {
+    "en": "Company",
+    "de": "Unternehmen",
+    "ar": "الشركة"
+  },
+  "运营": {
+    "en": "Operations",
+    "de": "Betrieb",
+    "ar": "العمليات"
+  },
+  "人事": {
+    "en": "HR",
+    "de": "Personal",
+    "ar": "الموارد البشرية"
+  },
+  "财务": {
+    "en": "Finance",
+    "de": "Finanzen",
+    "ar": "المالية"
+  },
+  "行政": {
+    "en": "Administration",
+    "de": "Verwaltung",
+    "ar": "الإدارة"
+  },
+  "客户": {
+    "en": "Customers",
+    "de": "Kunden",
+    "ar": "العملاء"
+  },
+  "前端": {
+    "en": "Front line",
+    "de": "Vor Ort",
+    "ar": "الخط الأمامي"
+  },
+  "退出登录": {
+    "en": "Logout",
+    "de": "Abmelden",
+    "ar": "تسجيل الخروج"
+  },
+  "返回": {
+    "en": "Back",
+    "de": "Zurück",
+    "ar": "رجوع"
+  },
+  "系统管理员": {
+    "en": "System administrator",
+    "de": "Systemadministrator",
+    "ar": "مدير النظام"
+  },
+  "流程": {
+    "en": "Process",
+    "de": "Ablauf",
+    "ar": "سير العمل"
+  },
+  "怎么做": {
+    "en": "How to",
+    "de": "So geht's",
+    "ar": "كيف تفعل ذلك"
+  },
+  "收起说明": {
+    "en": "Hide steps",
+    "de": "Schritte ausblenden",
+    "ar": "إخفاء الشرح"
+  },
+  "✦ 问助手": {
+    "en": "✦ Ask the assistant",
+    "de": "✦ Assistent fragen",
+    "ar": "✦ اسأل المساعد"
+  },
+  "去处理": {
+    "en": "Go",
+    "de": "Erledigen",
+    "ar": "معالجة"
+  },
+  "现在做": {
+    "en": "Do now",
+    "de": "Jetzt",
+    "ar": "الآن"
+  },
+  "断点": {
+    "en": "Blocked",
+    "de": "Blockiert",
+    "ar": "نقطة توقف"
+  },
+  "堵点": {
+    "en": "Backlog",
+    "de": "Stau",
+    "ar": "اختناق"
+  },
+  "这个流程本期已经走完。": {
+    "en": "This process is complete for the period.",
+    "de": "Dieser Ablauf ist für den Zeitraum abgeschlossen.",
+    "ar": "اكتملت هذه العملية لهذه الفترة."
+  },
+  "已完成": {
+    "en": "Done",
+    "de": "Erledigt",
+    "ar": "مكتمل"
+  },
+  "当前": {
+    "en": "Current",
+    "de": "Aktuell",
+    "ar": "الحالي"
+  },
+  "待做": {
+    "en": "To do",
+    "de": "Offen",
+    "ar": "قيد الانتظار"
+  },
+  "提问": {
+    "en": "Ask",
+    "de": "Fragen",
+    "ar": "اسأل"
+  },
+  "思考中…": {
+    "en": "Thinking…",
+    "de": "Denkt nach…",
+    "ar": "جارٍ التفكير…"
+  },
+  "复制答案": {
+    "en": "Copy answer",
+    "de": "Antwort kopieren",
+    "ar": "نسخ الإجابة"
+  },
+  "规则回答": {
+    "en": "Rule-based answer",
+    "de": "Regelbasierte Antwort",
+    "ar": "إجابة قائمة على القواعد"
+  },
+  "我现在该做什么？": {
+    "en": "What should I do now?",
+    "de": "Was soll ich jetzt tun?",
+    "ar": "ماذا أفعل الآن؟"
+  },
+  "解释这个提示 / 数字": {
+    "en": "Explain this hint / number",
+    "de": "Hinweis / Zahl erklären",
+    "ar": "اشرح هذا التنبيه / الرقم"
+  },
+  "给我一张检查清单": {
+    "en": "Give me a checklist",
+    "de": "Checkliste erstellen",
+    "ar": "أعطني قائمة تحقق"
+  },
+  "帮我写一条消息（中 / 德）": {
+    "en": "Draft a message (ZH / DE)",
+    "de": "Nachricht entwerfen (ZH / DE)",
+    "ar": "اكتب لي رسالة (صيني / ألماني)"
+  },
+  "这里有什么合规风险？": {
+    "en": "What compliance risks are here?",
+    "de": "Welche Compliance-Risiken gibt es?",
+    "ar": "ما مخاطر الامتثال هنا؟"
+  },
+  "翻译（中 / 英 / 德 / 阿）": {
+    "en": "Translate (ZH / EN / DE / AR)",
+    "de": "Übersetzen (ZH / EN / DE / AR)",
+    "ar": "ترجمة (صيني / إنجليزي / ألماني / عربي)"
+  },
+  "保存": {
+    "en": "Save",
+    "de": "Speichern",
+    "ar": "Save"
+  },
+  "取消": {
+    "en": "Cancel",
+    "de": "Abbrechen",
+    "ar": "إلغاء"
+  },
+  "关闭": {
+    "en": "Close",
+    "de": "Schließen",
+    "ar": "إغلاق"
+  },
+  "确定": {
+    "en": "OK",
+    "de": "OK",
+    "ar": "موافق"
+  },
+  "确认": {
+    "en": "Confirm",
+    "de": "Bestätigen",
+    "ar": "تأكيد"
+  },
+  "删除": {
+    "en": "Delete",
+    "de": "Löschen",
+    "ar": "حذف"
+  },
+  "编辑": {
+    "en": "Edit",
+    "de": "Bearbeiten",
+    "ar": "تعديل"
+  },
+  "新建": {
+    "en": "New",
+    "de": "Neu",
+    "ar": "جديد"
+  },
+  "刷新": {
+    "en": "Refresh",
+    "de": "Aktualisieren",
+    "ar": "تحديث"
+  },
+  "导出": {
+    "en": "Export",
+    "de": "Exportieren",
+    "ar": "تصدير"
+  },
+  "导出 CSV": {
+    "en": "Export CSV",
+    "de": "CSV exportieren",
+    "ar": "تصدير CSV"
+  },
+  "搜索": {
+    "en": "Search",
+    "de": "Suchen",
+    "ar": "بحث"
+  },
+  "提交": {
+    "en": "Submit",
+    "de": "Absenden",
+    "ar": "إرسال"
+  },
+  "打印": {
+    "en": "Print",
+    "de": "Drucken",
+    "ar": "طباعة"
+  },
+  "下载 Word": {
+    "en": "Download Word",
+    "de": "Word herunterladen",
+    "ar": "تنزيل Word"
+  },
+  "生成": {
+    "en": "Generate",
+    "de": "Erzeugen",
+    "ar": "إنشاء"
+  },
+  "详情": {
+    "en": "Detail",
+    "de": "Details",
+    "ar": "Detail"
+  },
+  "打开": {
+    "en": "Open",
+    "de": "Öffnen",
+    "ar": "فتح"
+  },
+  "设置": {
+    "en": "Settings",
+    "de": "Einstellungen",
+    "ar": "الإعدادات"
+  },
+  "加载中…": {
+    "en": "Loading…",
+    "de": "Lädt…",
+    "ar": "جارٍ التحميل…"
+  },
+  "暂无数据": {
+    "en": "No data",
+    "de": "Keine Daten",
+    "ar": "لا توجد بيانات"
+  },
+  "全部": {
+    "en": "All",
+    "de": "Alle",
+    "ar": "All"
+  },
+  "请选择": {
+    "en": "Please select",
+    "de": "Bitte wählen",
+    "ar": "يرجى الاختيار"
+  },
+  "操作": {
+    "en": "Action",
+    "de": "Aktion",
+    "ar": "Action"
+  },
+  "状态": {
+    "en": "Status",
+    "de": "Status",
+    "ar": "Status"
+  },
+  "日期": {
+    "en": "Date",
+    "de": "Datum",
+    "ar": "Date"
+  },
+  "金额": {
+    "en": "Amount",
+    "de": "Betrag",
+    "ar": "المبلغ"
+  },
+  "仓库": {
+    "en": "Warehouse",
+    "de": "Lager",
+    "ar": "Warehouse"
+  },
+  "合同": {
+    "en": "Contract",
+    "de": "Vertrag",
+    "ar": "العقد"
+  },
+  "类型": {
+    "en": "Type",
+    "de": "Typ",
+    "ar": "Type"
+  },
+  "数量": {
+    "en": "Quantity",
+    "de": "Menge",
+    "ar": "الكمية"
+  },
+  "备注": {
+    "en": "Notes",
+    "de": "Notizen",
+    "ar": "ملاحظات"
+  },
+  "负责": {
+    "en": "Owner",
+    "de": "Zuständig",
+    "ar": "المسؤول"
+  },
+  "到期": {
+    "en": "Due",
+    "de": "Fällig",
+    "ar": "الاستحقاق"
+  },
+  "姓名": {
+    "en": "Name",
+    "de": "Name",
+    "ar": "الاسم"
+  },
+  "工号": {
+    "en": "Employee no.",
+    "de": "Personalnummer",
+    "ar": "رقم الموظف"
+  },
+  "开始": {
+    "en": "Start",
+    "de": "Start",
+    "ar": "Start"
+  },
+  "结束": {
+    "en": "End",
+    "de": "Ende",
+    "ar": "End"
+  },
+  "小时": {
+    "en": "Hours",
+    "de": "Stunden",
+    "ar": "الساعات"
+  },
+  "工资": {
+    "en": "Wage",
+    "de": "Lohn",
+    "ar": "الأجر"
+  },
+  "成本": {
+    "en": "Cost",
+    "de": "Kosten",
+    "ar": "التكلفة"
+  },
+  "月份": {
+    "en": "Month",
+    "de": "Monat",
+    "ar": "الشهر"
+  },
+  "部门": {
+    "en": "Department",
+    "de": "Abteilung",
+    "ar": "القسم"
+  },
+  "角色": {
+    "en": "Role",
+    "de": "Rolle",
+    "ar": "الدور"
+  },
+  "用户名": {
+    "en": "Username",
+    "de": "Benutzername",
+    "ar": "اسم المستخدم"
+  },
+  "密码": {
+    "en": "Password",
+    "de": "Passwort",
+    "ar": "كلمة المرور"
+  },
+  "邮箱": {
+    "en": "E-mail",
+    "de": "E-Mail",
+    "ar": "البريد الإلكتروني"
+  },
+  "电话": {
+    "en": "Phone",
+    "de": "Telefon",
+    "ar": "Phone"
+  },
+  "地址": {
+    "en": "Address",
+    "de": "Adresse",
+    "ar": "العنوان"
+  },
+  "工资月 / Zeitkonto": {
+    "en": "Payroll month / Zeitkonto",
+    "de": "Lohnmonat / Zeitkonto",
+    "ar": "شهر الرواتب / Zeitkonto"
+  },
+  "工资条": {
+    "en": "Payslips",
+    "de": "Lohnabrechnungen",
+    "ar": "قسائم الرواتب"
+  },
+  "免税补贴 §3b": {
+    "en": "Tax-free supplements § 3b",
+    "de": "Steuerfreie Zuschläge § 3b",
+    "ar": "البدلات المعفاة § 3b"
+  },
+  "供应商结算单": {
+    "en": "Supplier statements",
+    "de": "Lieferantenabrechnungen",
+    "ar": "كشوف الموردين"
+  },
+  "甲方账单": {
+    "en": "Customer invoices",
+    "de": "Kundenrechnungen",
+    "ar": "فواتير العملاء"
+  },
+  "费用与票据": {
+    "en": "Expenses & vouchers",
+    "de": "Belege & Ausgaben",
+    "ar": "المصروفات والمستندات"
+  },
+  "DATEV / 税务": {
+    "en": "DATEV / tax",
+    "de": "DATEV / Steuern",
+    "ar": "DATEV / الضرائب"
+  },
+  "工资月": {
+    "en": "Payroll month",
+    "de": "Lohnmonat",
+    "ar": "شهر الرواتب"
+  },
+  "工时确认": {
+    "en": "Confirm hours",
+    "de": "Stunden bestätigen",
+    "ar": "تأكيد الساعات"
+  },
+  "生成工资条": {
+    "en": "Generate payslips",
+    "de": "Abrechnungen erstellen",
+    "ar": "إنشاء قسائم الرواتب"
+  },
+  "核对": {
+    "en": "Check",
+    "de": "Prüfen",
+    "ar": "مراجعة"
+  },
+  "锁定本月": {
+    "en": "Close the month",
+    "de": "Monat abschließen",
+    "ar": "إقفال الشهر"
+  },
+  "导出给税务师": {
+    "en": "Export to tax advisor",
+    "de": "Export an Steuerberater",
+    "ar": "تصدير إلى المستشار الضريبي"
+  },
+  "签发工资条": {
+    "en": "Issue payslips",
+    "de": "Abrechnungen ausgeben",
+    "ar": "إصدار قسائم الرواتب"
+  },
+  "已锁定": {
+    "en": "Closed",
+    "de": "Abgeschlossen",
+    "ar": "مُقفل"
+  },
+  "解锁": {
+    "en": "Reopen",
+    "de": "Wieder öffnen",
+    "ar": "إعادة فتح"
+  },
+  "薪资方式": {
+    "en": "Pay models",
+    "de": "Vergütungsmodelle",
+    "ar": "نماذج الأجر"
+  },
+  "内部结算": {
+    "en": "Intercompany settlement",
+    "de": "Konzernverrechnung",
+    "ar": "التسوية الداخلية"
+  },
+  "合同模板": {
+    "en": "Contract templates",
+    "de": "Vertragsvorlagen",
+    "ar": "قوالب العقود"
+  },
+  "必须项": {
+    "en": "Obligations",
+    "de": "Pflichten",
+    "ar": "الالتزامات"
+  },
+  "应急流程": {
+    "en": "Emergency playbooks",
+    "de": "Notfallabläufe",
+    "ar": "إجراءات الطوارئ"
+  },
+  "服务商": {
+    "en": "Service providers",
+    "de": "Dienstleister",
+    "ar": "مقدمو الخدمات"
+  },
+  "去哪找 · 怎么选": {
+    "en": "Where to find · how to choose",
+    "de": "Wo finden · wie auswählen",
+    "ar": "أين تجد · كيف تختار"
+  },
+  "现金箱": {
+    "en": "Cash boxes",
+    "de": "Kassen",
+    "ar": "صناديق النقد"
+  },
+  "工人预支": {
+    "en": "Worker advances",
+    "de": "Vorschüsse",
+    "ar": "سلف العمال"
+  },
+  "记流水": {
+    "en": "Record entries",
+    "de": "Buchungen erfassen",
+    "ar": "تسجيل الحركات"
+  },
+  "收据": {
+    "en": "Receipts",
+    "de": "Belege",
+    "ar": "الإيصالات"
+  },
+  "点钞日结": {
+    "en": "Daily cash count",
+    "de": "Kassensturz",
+    "ar": "الجرد اليومي للنقد"
+  },
+  "限额": {
+    "en": "Limit",
+    "de": "Höchstbestand",
+    "ar": "الحد الأقصى"
+  },
+  "月末交财务": {
+    "en": "Hand over at month end",
+    "de": "Monatsende an Finanzen",
+    "ar": "التسليم للمالية نهاية الشهر"
+  },
+  "+ 记收入": {
+    "en": "+ Income",
+    "de": "+ Einnahme",
+    "ar": "+ تسجيل إيراد"
+  },
+  "− 记支出": {
+    "en": "− Expense",
+    "de": "− Ausgabe",
+    "ar": "− تسجيل مصروف"
+  },
+  "签框架协议": {
+    "en": "Sign framework agreement",
+    "de": "Rahmenvertrag schließen",
+    "ar": "توقيع الاتفاقية الإطارية"
+  },
+  "书面申报": {
+    "en": "Written declaration",
+    "de": "Schriftliche Erklärung",
+    "ar": "إقرار كتابي"
+  },
+  "上班计数": {
+    "en": "Count working days",
+    "de": "Arbeitstage zählen",
+    "ar": "عدّ أيام العمل"
+  },
+  "到期提醒": {
+    "en": "Due reminders",
+    "de": "Fälligkeitserinnerung",
+    "ar": "تذكيرات الاستحقاق"
+  },
+  "到上限": {
+    "en": "Limit reached",
+    "de": "Grenze erreicht",
+    "ar": "بلوغ الحد"
+  },
+  "登记新规": {
+    "en": "Register new rule",
+    "de": "Neue Regel erfassen",
+    "ar": "تسجيل قاعدة جديدة"
+  },
+  "看影响": {
+    "en": "Review impact",
+    "de": "Auswirkung prüfen",
+    "ar": "مراجعة الأثر"
+  },
+  "准备审批和通知": {
+    "en": "Prepare approvals & notices",
+    "de": "Genehmigungen & Schreiben vorbereiten",
+    "ar": "تجهيز الموافقات والإشعارات"
+  },
+  "同事审批": {
+    "en": "Peer approval",
+    "de": "Freigabe durch Kollegen",
+    "ar": "موافقة الزميل"
+  },
+  "调客户价格": {
+    "en": "Adjust customer prices",
+    "de": "Kundenpreise anpassen",
+    "ar": "تعديل أسعار العملاء"
+  },
+  "生效日自动执行": {
+    "en": "Applied automatically on the effective date",
+    "de": "Automatisch am Stichtag",
+    "ar": "يُطبَّق تلقائيًا في تاريخ السريان"
+  },
+  "草稿": {
+    "en": "Draft",
+    "de": "Entwurf",
+    "ar": "Draft"
+  },
+  "开具": {
+    "en": "Issue",
+    "de": "Ausstellen",
+    "ar": "إصدار"
+  },
+  "发送客户": {
+    "en": "Send to customer",
+    "de": "An Kunden senden",
+    "ar": "إرسال إلى العميل"
+  },
+  "待收款": {
+    "en": "Awaiting payment",
+    "de": "Offen",
+    "ar": "بانتظار السداد"
+  },
+  "逾期催收": {
+    "en": "Overdue collection",
+    "de": "Mahnwesen",
+    "ar": "تحصيل المتأخرات"
+  },
+  "已收款": {
+    "en": "Paid",
+    "de": "Bezahlt",
+    "ar": "مسدَّد"
+  },
+  "新建账单": {
+    "en": "New invoice",
+    "de": "Neue Rechnung",
+    "ar": "فاتورة جديدة"
+  },
+  "逾期": {
+    "en": "Overdue",
+    "de": "Überfällig",
+    "ar": "متأخر"
+  },
+  "录入凭证": {
+    "en": "Enter voucher",
+    "de": "Beleg erfassen",
+    "ar": "إدخال المستند"
+  },
+  "登记入账": {
+    "en": "Record",
+    "de": "Buchen",
+    "ar": "قيد"
+  },
+  "付款": {
+    "en": "Payment",
+    "de": "Zahlung",
+    "ar": "الدفع"
+  },
+  "导出 DATEV": {
+    "en": "Export to DATEV",
+    "de": "DATEV-Export",
+    "ar": "تصدير DATEV"
+  },
+  "从一个问题开始": {
+    "en": "Start from a question",
+    "de": "Mit einer Frage beginnen",
+    "ar": "ابدأ بسؤال"
+  },
+  "全部主题": {
+    "en": "All topics",
+    "de": "Alle Themen",
+    "ar": "كل الموضوعات"
+  },
+  "搜标题、摘要或全文…": {
+    "en": "Search titles, summaries or full text…",
+    "de": "Titel, Zusammenfassung oder Volltext suchen…",
+    "ar": "ابحث في العناوين أو الملخصات أو النص الكامل…"
+  },
+  "没有匹配的文档": {
+    "en": "No matching documents",
+    "de": "Keine passenden Dokumente",
+    "ar": "لا توجد مستندات مطابقة"
+  },
+  "用工模式与合同": {
+    "en": "Employment models & contracts",
+    "de": "Beschäftigungsformen & Verträge",
+    "ar": "نماذج التوظيف والعقود"
+  },
+  "工资与财务操作": {
+    "en": "Payroll & finance operations",
+    "de": "Lohn & Finanzabläufe",
+    "ar": "الرواتب والعمليات المالية"
+  },
+  "财税与资金": {
+    "en": "Tax & funding",
+    "de": "Steuern & Finanzierung",
+    "ar": "الضرائب والتمويل"
+  },
+  "法务与合规": {
+    "en": "Legal & compliance",
+    "de": "Recht & Compliance",
+    "ar": "القانون والامتثال"
+  },
+  "安全与健康": {
+    "en": "Safety & health",
+    "de": "Sicherheit & Gesundheit",
+    "ar": "السلامة والصحة"
+  },
+  "学徒与降本": {
+    "en": "Apprentices & cost reduction",
+    "de": "Ausbildung & Kostensenkung",
+    "ar": "التدريب المهني وخفض التكاليف"
+  },
+  "集团结构": {
+    "en": "Group structure",
+    "de": "Konzernstruktur",
+    "ar": "هيكل المجموعة"
+  },
+  "现场与运营": {
+    "en": "Site & operations",
+    "de": "Vor Ort & Betrieb",
+    "ar": "الموقع والعمليات"
+  },
+  "系统说明": {
+    "en": "System guides",
+    "de": "Systemhinweise",
+    "ar": "إرشادات النظام"
+  },
+  "集团": {
+    "en": "Group",
+    "de": "Konzern",
+    "ar": "المجموعة"
+  },
+  "姐妹公司（无集团主体）": {
+    "en": "Sister companies (no group entity)",
+    "de": "Schwestergesellschaften (keine Konzernmutter)",
+    "ar": "شركات شقيقة (بدون كيان للمجموعة)"
+  },
+  "公司资料": {
+    "en": "Company data",
+    "de": "Firmendaten",
+    "ar": "بيانات الشركة"
+  },
+  "派遣许可": {
+    "en": "Leasing licence (AÜG)",
+    "de": "AÜG-Erlaubnis",
+    "ar": "ترخيص التأجير (AÜG)"
+  },
+  "员工归属": {
+    "en": "Employee assignment",
+    "de": "Mitarbeiterzuordnung",
+    "ar": "انتماء الموظفين"
+  },
+  "客户合同选签约公司": {
+    "en": "Contracting company per customer contract",
+    "de": "Vertragsgesellschaft je Kundenvertrag",
+    "ar": "الشركة المتعاقدة لكل عقد عميل"
+  },
+  "月度内部结算": {
+    "en": "Monthly intercompany settlement",
+    "de": "Monatliche Verrechnung",
+    "ar": "التسوية الداخلية الشهرية"
+  },
+  "翻译缺失（英 / 德 / 阿）": {
+    "en": "Translate missing (EN / DE / AR)",
+    "de": "Fehlendes übersetzen (EN / DE / AR)",
+    "ar": "ترجمة الناقص (إنجليزي / ألماني / عربي)"
+  },
+  "只看没翻译的": {
+    "en": "Only untranslated",
+    "de": "Nur Unübersetztes",
+    "ar": "غير المترجم فقط"
+  },
+  "中文": {
+    "en": "Chinese",
+    "de": "Chinesisch",
+    "ar": "الصينية"
+  },
+  "来源": {
+    "en": "Source",
+    "de": "Quelle",
+    "ar": "Source"
+  },
+  "已核": {
+    "en": "Approved",
+    "de": "Geprüft",
+    "ar": "معتمد"
+  },
+  "缺": {
+    "en": "Missing",
+    "de": "Fehlt",
+    "ar": "ناقص"
+  },
+  "系统登录": {
+    "en": "Sign in",
+    "de": "Anmelden",
+    "ar": "تسجيل الدخول"
+  },
+  "一个入口：登录后系统按账号角色自动进入对应界面。": {
+    "en": "One entrance: after login the system opens the area of your role.",
+    "de": "Ein Zugang: nach der Anmeldung öffnet das System den Bereich Ihrer Rolle.",
+    "ar": "مدخل واحد: بعد تسجيل الدخول يفتح النظام الواجهة المناسبة لدورك."
+  },
+  "工单 / 改进建议": {
+    "en": "Tickets / improvements",
+    "de": "Tickets / Verbesserungen",
+    "ar": "التذاكر / مقترحات التحسين"
+  },
+  "邮件与信函": {
+    "en": "Mail & letters",
+    "de": "E-Mail & Briefe",
+    "ar": "البريد الإلكتروني والرسائل"
+  },
+  "反馈 / 工单": {
+    "en": "Feedback / ticket",
+    "de": "Feedback / Ticket",
+    "ar": "ملاحظات / تذكرة"
+  },
+  "我的工单": {
+    "en": "My tickets",
+    "de": "Meine Tickets",
+    "ar": "تذاكري"
+  },
+  "改进看板": {
+    "en": "Improvement board",
+    "de": "Verbesserungs-Board",
+    "ar": "لوحة التحسينات"
+  },
+  "发邮件": {
+    "en": "Compose",
+    "de": "E-Mail schreiben",
+    "ar": "إنشاء بريد"
+  },
+  "已发送": {
+    "en": "Sent",
+    "de": "Gesendet",
+    "ar": "المرسلة"
+  },
+  "信函 / 挂号信": {
+    "en": "Letters / registered mail",
+    "de": "Briefe / Einschreiben",
+    "ar": "الرسائل / البريد المسجل"
+  },
+  "邮箱账号": {
+    "en": "Mailboxes",
+    "de": "Postfächer",
+    "ar": "حسابات البريد"
+  },
+  "发送": {
+    "en": "Send",
+    "de": "Senden",
+    "ar": "إرسال"
+  },
+  "交寄": {
+    "en": "Hand over",
+    "de": "Aufgeben",
+    "ar": "تسليم للإرسال"
+  },
+  "统一系统登录": {
+    "en": "Unified system login",
+    "de": "Einheitlicher Systemzugang",
+    "ar": "تسجيل دخول موحد للنظام"
+  },
+  "管理员登录": {
+    "en": "Admin Login",
+    "de": "Admin-Login",
+    "ar": "تسجيل المشرف"
+  },
+  "用户名 / 工号 / 邮箱": {
+    "en": "Username / staff no. / email",
+    "de": "Benutzername / Personalnr. / E-Mail",
+    "ar": "اسم المستخدم / رقم الموظف / البريد الإلكتروني"
+  },
+  "登 录": {
+    "en": "Sign In",
+    "de": "Anmelden",
+    "ar": "تسجيل الدخول"
+  },
+  "请填写用户名和密码": {
+    "en": "Please enter username and password",
+    "de": "Bitte Benutzername und Passwort eingeben",
+    "ar": "أدخل اسم المستخدم وكلمة المرور"
+  },
+  "如需帮助，请联系系统管理员": {
+    "en": "Contact your system administrator for access",
+    "de": "Wenden Sie sich an Ihren Systemadministrator",
+    "ar": "يرجى التواصل مع مسؤول النظام للحصول على بيانات الدخول"
+  },
+  "加载中...": {
+    "en": "Loading...",
+    "de": "Laden...",
+    "ar": "جارٍ التحميل..."
+  },
+  "加载失败": {
+    "en": "Load failed",
+    "de": "Ladefehler",
+    "ar": "فشل التحميل"
+  },
+  "新增": {
+    "en": "Add",
+    "de": "Hinzufügen",
+    "ar": "إضافة"
+  },
+  "系统正在启动…": {
+    "en": "System starting…",
+    "de": "System startet…",
+    "ar": "جارٍ تشغيل النظام…"
+  },
+  "首次运行约需 1–3 分钟完成数据库初始化，请稍候": {
+    "en": "First run takes 1–3 minutes for database initialization",
+    "de": "Erster Start: ~30–60 s für Datenbankinitialisierung",
+    "ar": "التشغيل الأول يستغرق ~30–60 ث لتهيئة قاعدة البيانات"
+  },
+  "正在等待数据库连接…": {
+    "en": "Waiting for database connection…",
+    "de": "Warte auf Datenbankverbindung…",
+    "ar": "انتظار الاتصال بقاعدة البيانات…"
+  },
+  "正在初始化数据库结构（首次运行）…": {
+    "en": "Initializing database schema (first run)…",
+    "de": "Datenbankschema initialisieren (Erststart)…",
+    "ar": "تهيئة هيكل قاعدة البيانات (التشغيل الأول)…"
+  },
+  "正在写入初始数据…": {
+    "en": "Seeding initial data…",
+    "de": "Initiale Daten werden eingespielt…",
+    "ar": "كتابة البيانات الأولية…"
+  },
+  "正在连接服务器…": {
+    "en": "Connecting to server…",
+    "de": "Verbindung zum Server wird hergestellt…",
+    "ar": "الاتصال بالخادم…"
+  },
+  "服务器 3 分钟内未响应，请刷新页面重试": {
+    "en": "Server did not become ready after 3 minutes — please refresh",
+    "de": "Server nach 3 Minuten nicht bereit — bitte Seite neu laden",
+    "ar": "لم يصبح الخادم جاهزاً بعد 3 دقائق — يرجى تحديث الصفحة"
+  },
+  "系统初始化失败，请联系管理员或刷新页面重试": {
+    "en": "System initialization failed — please contact an administrator or refresh",
+    "de": "Systeminitialisierung fehlgeschlagen — Administrator kontaktieren oder Seite neu laden",
+    "ar": "فشل تهيئة النظام — يرجى التواصل مع المسؤول أو تحديث الصفحة"
+  },
+  "点击重试": {
+    "en": "Click to Retry",
+    "de": "Erneut versuchen",
+    "ar": "إعادة المحاولة"
+  },
+  "员工花名册": {
+    "en": "Employees",
+    "de": "Mitarbeiter",
+    "ar": "سجل الموظفين"
+  },
+  "工时账户（Zeitkonto）": {
+    "en": "Working-time account (Zeitkonto)",
+    "de": "Arbeitszeitkonto",
+    "ar": "حساب ساعات العمل (Zeitkonto)"
+  },
+  "月度结算": {
+    "en": "Monthly Settlement",
+    "de": "Monatsabrechnung",
+    "ar": "التسوية الشهرية"
+  },
+  "承揽合同项目（Werkvertrag）": {
+    "en": "Work-contract projects (Werkvertrag)",
+    "de": "Werkvertragsprojekte",
+    "ar": "مشاريع عقود إنجاز العمل (Werkvertrag)"
+  },
+  "书面警告（Abmahnung）": {
+    "en": "Formal warnings (Abmahnung)",
+    "de": "Abmahnungen",
+    "ar": "الإنذارات الخطية (Abmahnung)"
+  },
+  "打卡": {
+    "en": "Clock In/Out",
+    "de": "Stempeluhr",
+    "ar": "تسجيل الحضور"
+  },
+  "职级薪资体系": {
+    "en": "Grade & Pay Structure",
+    "de": "Lohn- & Gehaltsstufen",
+    "ar": "Grade & Pay Structure"
+  },
+  "岗位成本测算": {
+    "en": "Cost Calculator",
+    "de": "Kostenkalkulation",
+    "ar": "حساب التكلفة"
+  },
+  "企业文档库": {
+    "en": "Company Docs",
+    "de": "Unternehmensdoku",
+    "ar": "Company Docs"
+  },
+  "审计日志": {
+    "en": "Audit Logs",
+    "de": "Audit-Protokoll",
+    "ar": "سجل المراجعة"
+  },
+  "供应商管理": {
+    "en": "Suppliers",
+    "de": "Lieferanten",
+    "ar": "الموردون"
+  },
+  "排班/Zeitkonto": {
+    "en": "Schedules/Zeitkonto",
+    "de": "Zeitkonto/Planung",
+    "ar": "الجدولة/Zeitkonto"
+  },
+  "员工考勤": {
+    "en": "Attendance",
+    "de": "Anwesenheit",
+    "ar": "الحضور"
+  },
+  "工程报价": {
+    "en": "Quotations",
+    "de": "Angebote",
+    "ar": "عروض الأسعار"
+  },
+  "推荐奖励": {
+    "en": "Referral Rewards",
+    "de": "Empfehlungsprämie",
+    "ar": "مكافآت الإحالة"
+  },
+  "返佣管理": {
+    "en": "Commissions",
+    "de": "Vermittlungsgebühr",
+    "ar": "إدارة العمولات"
+  },
+  "派遣需求": {
+    "en": "Dispatch Demands",
+    "de": "Einsatzplanung",
+    "ar": "طلبات الإرسال"
+  },
+  "人才储备池": {
+    "en": "Talent Pool",
+    "de": "Talentpool",
+    "ar": "مجموعة المواهب"
+  },
+  "招聘漏斗": {
+    "en": "Recruit Funnel",
+    "de": "Recruiting-Trichter",
+    "ar": "قمع التوظيف"
+  },
+  "系统消息": {
+    "en": "Messages",
+    "de": "Nachrichten",
+    "ar": "الرسائل"
+  },
+  "后台看板": {
+    "en": "Admin Dashboard",
+    "de": "Admin-Übersicht",
+    "ar": "لوحة الإدارة"
+  },
+  "集成管理": {
+    "en": "Integrations",
+    "de": "Integrationen",
+    "ar": "التكاملات"
+  },
+  "在职员工": {
+    "en": "Active Staff",
+    "de": "Aktive Mitarbeiter",
+    "ar": "Active Staff"
+  },
+  "待审批工时": {
+    "en": "Pending Approval",
+    "de": "Ausstehende Genehmigungen",
+    "ar": "Pending Approval"
+  },
+  "本期总工时": {
+    "en": "Total Hours (Period)",
+    "de": "Gesamtstunden (Periode)",
+    "ar": "Total Hours (Period)"
+  },
+  "有效Abmahnung": {
+    "en": "Active Abmahnungen",
+    "de": "Aktive Abmahnungen",
+    "ar": "Active Abmahnungen"
+  },
+  "Zeitkonto预警": {
+    "en": "Zeitkonto Alerts",
+    "de": "Zeitkonto-Warnungen",
+    "ar": "Zeitkonto Alerts"
+  },
+  "WV项目进行中": {
+    "en": "Active WV Projects",
+    "de": "Aktive WV-Projekte",
+    "ar": "Active WV Projects"
+  },
+  "近7日工时分布": {
+    "en": "Last 7 Days Hours",
+    "de": "Arbeitsstunden letzte 7 Tage",
+    "ar": "Last 7 Days Hours"
+  },
+  "暂无工时数据": {
+    "en": "No timesheet data",
+    "de": "Keine Zeitdaten vorhanden",
+    "ar": "No timesheet data"
+  },
+  "+ 新增员工": {
+    "en": "+ New Employee",
+    "de": "+ Neuer Mitarbeiter",
+    "ar": "+ موظف جديد"
+  },
+  "搜索姓名/ID/电话...": {
+    "en": "Search name/ID/phone...",
+    "de": "Name/ID/Telefon suchen...",
+    "ar": "بحث عن الاسم/المعرف/الهاتف..."
+  },
+  "在职": {
+    "en": "Active",
+    "de": "Aktiv",
+    "ar": "Active"
+  },
+  "离职": {
+    "en": "Inactive",
+    "de": "Inaktiv",
+    "ar": "Inactive"
+  },
+  "ID": {
+    "en": "ID",
+    "de": "ID",
+    "ar": "ID"
+  },
+  "业务线": {
+    "en": "Business Line",
+    "de": "Geschäftsbereich",
+    "ar": "Business Line"
+  },
+  "职位": {
+    "en": "Position",
+    "de": "Position",
+    "ar": "المنصب"
+  },
+  "级别": {
+    "en": "Grade",
+    "de": "Stufe",
+    "ar": "Grade"
+  },
+  "时薪": {
+    "en": "Rate",
+    "de": "Stundenlohn",
+    "ar": "الأجر"
+  },
+  "入职": {
+    "en": "Join Date",
+    "de": "Eintrittsdatum",
+    "ar": "تاريخ الانضمام"
+  },
+  "新增员工": {
+    "en": "New Employee",
+    "de": "Neuer Mitarbeiter",
+    "ar": "موظف جديد"
+  },
+  "编辑员工": {
+    "en": "Edit Employee",
+    "de": "Mitarbeiter bearbeiten",
+    "ar": "تعديل الموظف"
+  },
+  "姓名 *": {
+    "en": "Name *",
+    "de": "Name *",
+    "ar": "الاسم *"
+  },
+  "职级": {
+    "en": "Grade",
+    "de": "Stufe",
+    "ar": "Grade"
+  },
+  "时薪 (€/h)": {
+    "en": "Hourly Rate (€/h)",
+    "de": "Stundenlohn (€/h)",
+    "ar": "الأجر بالساعة (€/h)"
+  },
+  "结算方式": {
+    "en": "Settlement Type",
+    "de": "Abrechnungsart",
+    "ar": "طريقة التسوية"
+  },
+  "合同工时/日": {
+    "en": "Contract Hours/Day",
+    "de": "Vertragliche Stunden/Tag",
+    "ar": "Contract Hours/Day"
+  },
+  "国籍": {
+    "en": "Nationality",
+    "de": "Nationalität",
+    "ar": "الجنسية"
+  },
+  "入职日期": {
+    "en": "Join Date",
+    "de": "Eintrittsdatum",
+    "ar": "تاريخ الانضمام"
+  },
+  "报税方式": {
+    "en": "Tax Handling",
+    "de": "Steuerbehandlung",
+    "ar": "Tax Handling"
+  },
+  "自有": {
+    "en": "Own",
+    "de": "Eigen",
+    "ar": "Own"
+  },
+  "+ 录入工时": {
+    "en": "+ Log Hours",
+    "de": "+ Stunden erfassen",
+    "ar": "+ Log Hours"
+  },
+  "✓ 批量审批": {
+    "en": "✓ Batch Approve",
+    "de": "✓ Sammelgenehmigung",
+    "ar": "✓ Batch Approve"
+  },
+  "录入工时": {
+    "en": "Log Hours",
+    "de": "Stunden erfassen",
+    "ar": "Log Hours"
+  },
+  "班次": {
+    "en": "Shift",
+    "de": "Schicht",
+    "ar": "Shift"
+  },
+  "工时": {
+    "en": "Hours",
+    "de": "Stunden",
+    "ar": "Hours"
+  },
+  "基础薪": {
+    "en": "Base",
+    "de": "Grundlohn",
+    "ar": "Base"
+  },
+  "班次+": {
+    "en": "Shift+",
+    "de": "Schicht+",
+    "ar": "Shift+"
+  },
+  "实际率": {
+    "en": "Eff. Rate",
+    "de": "Eff. Satz",
+    "ar": "Eff. Rate"
+  },
+  "Brutto": {
+    "en": "Brutto",
+    "de": "Brutto",
+    "ar": "Brutto"
+  },
+  "Net": {
+    "en": "Net",
+    "de": "Netto",
+    "ar": "Net"
+  },
+  "员工 *": {
+    "en": "Employee *",
+    "de": "Mitarbeiter *",
+    "ar": "Employee *"
+  },
+  "工作日期": {
+    "en": "Work Date",
+    "de": "Arbeitsdatum",
+    "ar": "Work Date"
+  },
+  "开始时间": {
+    "en": "Start Time",
+    "de": "Startzeit",
+    "ar": "Start Time"
+  },
+  "结束时间": {
+    "en": "End Time",
+    "de": "Endzeit",
+    "ar": "End Time"
+  },
+  "仓库（留空=员工默认仓库）": {
+    "en": "Warehouse (leave blank = employee default)",
+    "de": "Lager (leer = Standard)",
+    "ar": "Warehouse (leave blank = employee default)"
+  },
+  "工时、Brutto、SSI、Net 由系统根据员工时薪自动计算": {
+    "en": "Hours, Brutto, SSI, Net calculated automatically from employee rate",
+    "de": "Stunden, Brutto, SSI und Netto werden automatisch berechnet",
+    "ar": "Hours, Brutto, SSI, Net calculated automatically from employee rate"
+  },
+  "✓仓库": {
+    "en": "✓WH",
+    "de": "✓Lager",
+    "ar": "✓WH"
+  },
+  "✓财务": {
+    "en": "✓Fin",
+    "de": "✓Fin",
+    "ar": "✓Fin"
+  },
+  "+ 手动录入": {
+    "en": "+ Manual Entry",
+    "de": "+ Manueller Eintrag",
+    "ar": "+ Manual Entry"
+  },
+  "手工记录工时账户变动": {
+    "en": "Manual working-time account entry",
+    "de": "Manuelle Buchung im Arbeitszeitkonto",
+    "ar": "تسجيل يدوي في حساب ساعات العمل"
+  },
+  "合规状态": {
+    "en": "Compliance",
+    "de": "Compliance",
+    "ar": "Compliance"
+  },
+  "安排休息": {
+    "en": "Schedule Rest",
+    "de": "Ausgleich planen",
+    "ar": "Schedule Rest"
+  },
+  "工时（h）": {
+    "en": "Hours (h)",
+    "de": "Stunden (h)",
+    "ar": "Hours (h)"
+  },
+  "原因说明": {
+    "en": "Reason",
+    "de": "Begründung",
+    "ar": "Reason"
+  },
+  "安排调休": {
+    "en": "Schedule compensatory time off",
+    "de": "Freizeitausgleich planen",
+    "ar": "جدولة إجازة تعويضية"
+  },
+  "消化工时（h）": {
+    "en": "Hours to compensate (h)",
+    "de": "Stunden ausgleichen (h)",
+    "ar": "Hours to compensate (h)"
+  },
+  "确认安排": {
+    "en": "Confirm",
+    "de": "Bestätigen",
+    "ar": "Confirm"
+  },
+  "当前余额：+{{h}} 小时": {
+    "en": "Current balance: +{{h}} hours",
+    "de": "Aktuelles Guthaben: +{{h}} Stunden",
+    "ar": "الرصيد الحالي: +{{h}} ساعة"
+  },
+  "请输入有效工时": {
+    "en": "Please enter valid hours",
+    "de": "Bitte gültige Stunden eingeben",
+    "ar": "Please enter valid hours"
+  },
+  "工时记录请在\"工时管理\"页面操作": {
+    "en": "Please use the Timesheet Management page to record work hours",
+    "de": "Bitte Arbeitsstunden in der Zeiterfassung erfassen",
+    "ar": "Please use the Timesheet Management page to record work hours"
+  },
+  "Freizeitausgleich 已记录，请在工时记录中补录休假": {
+    "en": "Freizeitausgleich recorded — please add a leave record in Timesheets",
+    "de": "Freizeitausgleich vermerkt — bitte Urlaub in der Zeiterfassung nachtragen",
+    "ar": "Freizeitausgleich recorded — please add a leave record in Timesheets"
+  },
+  "员工数": {
+    "en": "Employees",
+    "de": "Mitarbeiter",
+    "ar": "Employees"
+  },
+  "总工时": {
+    "en": "Total Hours",
+    "de": "Gesamtstunden",
+    "ar": "Total Hours"
+  },
+  "税前金额合计": {
+    "en": "Total gross amount",
+    "de": "Gesamtbrutto",
+    "ar": "إجمالي المبلغ قبل الاستقطاعات"
+  },
+  "税后金额合计": {
+    "en": "Total net amount",
+    "de": "Gesamtnetto",
+    "ar": "إجمالي المبلغ الصافي"
+  },
+  "记录数": {
+    "en": "Records",
+    "de": "Einträge",
+    "ar": "Records"
+  },
+  "员工结算": {
+    "en": "Employee Settlement",
+    "de": "Mitarbeiterabrechnung",
+    "ar": "Employee Settlement"
+  },
+  "供应商结算": {
+    "en": "Supplier Settlement",
+    "de": "Lieferantenabrechnung",
+    "ar": "Supplier Settlement"
+  },
+  "项目毛利": {
+    "en": "Project P&L",
+    "de": "Projekt-GuV",
+    "ar": "Project P&L"
+  },
+  "生成结算": {
+    "en": "Generate",
+    "de": "Generieren",
+    "ar": "Generate"
+  },
+  "综合成本": {
+    "en": "Total Cost",
+    "de": "Gesamtkosten",
+    "ar": "Total Cost"
+  },
+  "供应商数": {
+    "en": "Suppliers",
+    "de": "Lieferanten",
+    "ar": "Suppliers"
+  },
+  "应付金额": {
+    "en": "Total Amount",
+    "de": "Zahlbetrag",
+    "ar": "Total Amount"
+  },
+  "项目数": {
+    "en": "Projects",
+    "de": "Projekte",
+    "ar": "Projects"
+  },
+  "客户收入": {
+    "en": "Revenue",
+    "de": "Kundenerlöse",
+    "ar": "Revenue"
+  },
+  "毛利": {
+    "en": "Gross Profit",
+    "de": "Rohertrag",
+    "ar": "Gross Profit"
+  },
+  "+ 新增卸柜记录": {
+    "en": "+ New Container",
+    "de": "+ Neues Container-Protokoll",
+    "ar": "+ New Container"
+  },
+  "新增卸柜记录": {
+    "en": "New Container Record",
+    "de": "Container-Protokoll erfassen",
+    "ar": "New Container Record"
+  },
+  "柜号": {
+    "en": "Container No.",
+    "de": "Container-Nr.",
+    "ar": "Container No."
+  },
+  "人数": {
+    "en": "Workers",
+    "de": "Arbeiter",
+    "ar": "Workers"
+  },
+  "视频": {
+    "en": "Video",
+    "de": "Video",
+    "ar": "Video"
+  },
+  "完成": {
+    "en": "Complete",
+    "de": "Abschließen",
+    "ar": "Complete"
+  },
+  "柜号 *": {
+    "en": "Container No. *",
+    "de": "Container-Nr. *",
+    "ar": "Container No. *"
+  },
+  "柜型": {
+    "en": "Type",
+    "de": "Typ",
+    "ar": "Type"
+  },
+  "作业日期": {
+    "en": "Work Date",
+    "de": "Datum",
+    "ar": "Work Date"
+  },
+  "铅封号": {
+    "en": "Seal No.",
+    "de": "Plomben-Nr.",
+    "ar": "Seal No."
+  },
+  "客户结算(€)": {
+    "en": "Client Revenue (€)",
+    "de": "Kundenabrechnung (€)",
+    "ar": "Client Revenue (€)"
+  },
+  "参与工人": {
+    "en": "Workers",
+    "de": "Arbeiter",
+    "ar": "Workers"
+  },
+  "完成卸柜": {
+    "en": "Complete Container",
+    "de": "Container abschließen",
+    "ar": "Complete Container"
+  },
+  "✓ 确认完成": {
+    "en": "✓ Confirm Complete",
+    "de": "✓ Abschluss bestätigen",
+    "ar": "✓ Confirm Complete"
+  },
+  "将货柜标记为已完成，并标记视频已记录。": {
+    "en": "Mark the container as completed and the video as recorded.",
+    "de": "Container als abgeschlossen und Video als dokumentiert markieren.",
+    "ar": "وضع علامة اكتمال للحاوية وتسجيل وجود توثيق بالفيديو."
+  },
+  "上班打卡": {
+    "en": "Clock In",
+    "de": "Einstempeln",
+    "ar": "Clock In"
+  },
+  "下班打卡": {
+    "en": "Clock Out",
+    "de": "Ausstempeln",
+    "ar": "Clock Out"
+  },
+  "✓ 已上班打卡": {
+    "en": "✓ Clocked In",
+    "de": "✓ Eingestempelt",
+    "ar": "✓ Clocked In"
+  },
+  "○ 尚未打卡": {
+    "en": "○ Not Clocked In",
+    "de": "○ Noch nicht gestempelt",
+    "ar": "○ Not Clocked In"
+  },
+  "时间": {
+    "en": "Time",
+    "de": "Zeit",
+    "ar": "Time"
+  },
+  "用户": {
+    "en": "User",
+    "de": "Benutzer",
+    "ar": "User"
+  },
+  "对象": {
+    "en": "Object",
+    "de": "Objekt",
+    "ar": "Object"
+  },
+  "搜索文档...": {
+    "en": "Search documents...",
+    "de": "Dokumente suchen...",
+    "ar": "Search documents..."
+  },
+  "⎙ 打印": {
+    "en": "⎙ Print",
+    "de": "⎙ Drucken",
+    "ar": "⎙ Print"
+  },
+  "倍数": {
+    "en": "Mult.",
+    "de": "Faktor",
+    "ar": "Mult."
+  },
+  "月Brutto": {
+    "en": "Gross/Month",
+    "de": "Brutto/Monat",
+    "ar": "Gross/Month"
+  },
+  "管理津贴": {
+    "en": "Mgmt Allow.",
+    "de": "Führungszuschlag",
+    "ar": "Mgmt Allow."
+  },
+  "超时h": {
+    "en": "OT h",
+    "de": "ÜSt h",
+    "ar": "OT h"
+  },
+  "真实成本": {
+    "en": "True Cost",
+    "de": "Echte Kosten",
+    "ar": "True Cost"
+  },
+  "等效时薪": {
+    "en": "Hourly Eq.",
+    "de": "Effekt. Std.",
+    "ar": "Hourly Eq."
+  },
+  "描述": {
+    "en": "Description",
+    "de": "Beschreibung",
+    "ar": "Description"
+  },
+  "← 选择仓库": {
+    "en": "← Select Warehouse",
+    "de": "← Lager auswählen",
+    "ar": "← Select Warehouse"
+  },
+  "编辑价格": {
+    "en": "Edit Rates",
+    "de": "Tarife bearbeiten",
+    "ar": "Edit Rates"
+  },
+  "岗位用工成本测算": {
+    "en": "Staffing cost by position",
+    "de": "Personalkosten je Position",
+    "ar": "تقدير تكلفة التوظيف حسب الوظيفة"
+  },
+  "测算": {
+    "en": "Calculate",
+    "de": "Berechnen",
+    "ar": "Calculate"
+  },
+  "雇佣类型": {
+    "en": "Employment Type",
+    "de": "Beschäftigungsart",
+    "ar": "Employment Type"
+  },
+  "周工时": {
+    "en": "Weekly Hours",
+    "de": "Wochenstunden",
+    "ar": "Weekly Hours"
+  },
+  "月数": {
+    "en": "Months",
+    "de": "Monate",
+    "ar": "Months"
+  },
+  "+ 新增供应商": {
+    "en": "+ New Supplier",
+    "de": "+ Neuer Lieferant",
+    "ar": "+ مورد جديد"
+  },
+  "搜索供应商...": {
+    "en": "Search suppliers...",
+    "de": "Lieferanten suchen...",
+    "ar": "بحث عن الموردين..."
+  },
+  "编号": {
+    "en": "ID",
+    "de": "ID",
+    "ar": "ID"
+  },
+  "名称": {
+    "en": "Name",
+    "de": "Name",
+    "ar": "Name"
+  },
+  "联系人": {
+    "en": "Contact Person",
+    "de": "Kontaktperson",
+    "ar": "Contact Person"
+  },
+  "邮件": {
+    "en": "Email",
+    "de": "E-Mail",
+    "ar": "Email"
+  },
+  "评级": {
+    "en": "Rating",
+    "de": "Bewertung",
+    "ar": "Rating"
+  },
+  "新增供应商": {
+    "en": "New Supplier",
+    "de": "Neuer Lieferant",
+    "ar": "مورد جديد"
+  },
+  "编辑供应商": {
+    "en": "Edit Supplier",
+    "de": "Lieferant bearbeiten",
+    "ar": "تعديل المورد"
+  },
+  "供应商名称 *": {
+    "en": "Supplier Name *",
+    "de": "Lieferantenname *",
+    "ar": "اسم المورد *"
+  },
+  "撤销 Abmahnung": {
+    "en": "Revoke Abmahnung",
+    "de": "Abmahnung widerrufen",
+    "ar": "Revoke Abmahnung"
+  },
+  "撤销原因 *": {
+    "en": "Reason *",
+    "de": "Grund *",
+    "ar": "Reason *"
+  },
+  "确认撤销": {
+    "en": "Confirm Revoke",
+    "de": "Widerruf bestätigen",
+    "ar": "Confirm Revoke"
+  },
+  "请填写撤销原因...": {
+    "en": "Enter reason for revocation...",
+    "de": "Grund eingeben...",
+    "ar": "Enter reason for revocation..."
+  },
+  "请填写撤销原因": {
+    "en": "Please provide a reason",
+    "de": "Bitte Grund angeben",
+    "ar": "Please provide a reason"
+  },
+  "仓库待审": {
+    "en": "WH Pending",
+    "de": "Lager ausstehend",
+    "ar": "WH Pending"
+  },
+  "财务待审": {
+    "en": "Fin Pending",
+    "de": "Finanz ausstehend",
+    "ar": "Fin Pending"
+  },
+  "已过账": {
+    "en": "Booked",
+    "de": "Gebucht",
+    "ar": "Booked"
+  },
+  "已拒绝": {
+    "en": "Rejected",
+    "de": "Abgelehnt",
+    "ar": "Rejected"
+  },
+  "待处理": {
+    "en": "Pending",
+    "de": "Ausstehend",
+    "ar": "قيد الانتظار"
+  },
+  "仓库已批": {
+    "en": "WH Approved",
+    "de": "Lager genehmigt",
+    "ar": "معتمد (المستودع)"
+  },
+  "财务已批": {
+    "en": "Fin Approved",
+    "de": "Finanz genehmigt",
+    "ar": "معتمد (المالية)"
+  },
+  "已确认": {
+    "en": "Confirmed",
+    "de": "Bestätigt",
+    "ar": "مؤكد"
+  },
+  "已付款": {
+    "en": "Paid",
+    "de": "Bezahlt",
+    "ar": "مدفوع"
+  },
+  "绩效看板": {
+    "en": "Performance",
+    "de": "Leistungsauswertung",
+    "ar": "الأداء"
+  },
+  "未匹配": {
+    "en": "Unmatched",
+    "de": "Nicht zugeordnet",
+    "ar": "غير مطابق"
+  },
+  "用户管理": {
+    "en": "Users",
+    "de": "Benutzerverwaltung",
+    "ar": "المستخدمون"
+  },
+  "仓库运营看板": {
+    "en": "Warehouse Operations",
+    "de": "Lagerbetrieb",
+    "ar": "عمليات المستودع"
+  },
+  "甲方看板预览": {
+    "en": "Client View Preview",
+    "de": "Kundenansicht (Vorschau)",
+    "ar": "معاينة عرض العميل"
+  },
+  "SOP 学习资料": {
+    "en": "SOP Library",
+    "de": "SOP-Bibliothek",
+    "ar": "مكتبة SOP"
+  },
+  "客户线索": {
+    "en": "Leads",
+    "de": "Anfragen / Leads",
+    "ar": "العملاء المحتملون"
+  },
+  "返回官网": {
+    "en": "Back to website",
+    "de": "Zur Website",
+    "ar": "العودة إلى الموقع"
+  },
+  "我的工资条": {
+    "en": "My Payslips",
+    "de": "Meine Abrechnungen",
+    "ar": "قسائم راتبي"
+  },
+  "员工、供应商、甲方及办公室账号共用此入口；登录后将按账号权限进入对应工作台。": {
+    "en": "Employees, suppliers, clients and office users share this sign-in. After authentication, each account opens its permitted workspace.",
+    "de": "Mitarbeiter, Lieferanten, Kunden und interne Bürokonten nutzen denselben Zugang. Nach der Anmeldung öffnet sich der jeweils berechtigte Arbeitsbereich.",
+    "ar": "يستخدم الموظفون والموردون والعملاء وموظفو المكتب بوابة الدخول نفسها. بعد تسجيل الدخول، تظهر مساحة العمل المصرح بها للحساب."
+  }
+}

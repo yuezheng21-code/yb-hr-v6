@@ -6,17 +6,22 @@
     <meta name="theme-color" content="#1c2430" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="神益工作台" />
+    <meta name="apple-mobile-web-app-title" content="神益实业" />
     <meta name="mobile-web-app-capable" content="yes" />
     <link rel="icon" type="image/svg+xml" href="/shenyi-mark.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <title>Segen &amp; Yi Gruppe · Lagerbetrieb &amp; Personallösungen</title>
+    <title>Segen &amp; Yi Industrie · Lagerbetrieb &amp; Personallösungen</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Noto+Sans+SC:wght@300;400;500;700&family=Noto+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <script>
       // Apply theme before first paint: saved choice → blue warehouse default
       (function () {
+        var language = 'zh';
+        try { language = (localStorage.getItem('hr7_lang') || 'zh').toLowerCase().split('-')[0]; } catch (e) {}
+        if (!['zh','de','en','ar','tr','pl','hu','vi'].includes(language)) language = 'zh';
+        document.documentElement.lang = language;
+        document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr';
         var t = null;
         try { t = localStorage.getItem('hr7_theme'); } catch (e) {}
         if (t !== 'light' && t !== 'dark') {

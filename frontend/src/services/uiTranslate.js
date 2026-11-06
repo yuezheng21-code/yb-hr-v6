@@ -6,23 +6,26 @@
  *
  * Numbers are matched by template: "本月在审 3 条" ↔ dictionary key "本月在审 {0} 条".
  * Skipped: inputs' values, textareas, code, document bodies (.kb-article), assistant answers, anything with data-no-i18n.
- * Chinese with no translation is reported back (deduplicated, capped) so the admin can translate it.
+ * Unknown text is left unchanged. Never upload rendered names, notes or business data as translation candidates.
  */
 import { api } from './api.js';
+import { bundledDictionary } from '../i18n/uiText.js';
+import { normalizeLanguage } from '../i18n/locale.js';
+import { validTranslation } from '../i18n/catalog.js';
 
 const CJK = /[一-鿿]/;
 const NUM = /\d[\d.,:/-]*/g;
-const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE', 'NOSCRIPT']);
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE', 'NOSCRIPT', 'BDI']);
 const SKIP_SEL = '.kb-article, .as-answer, [data-no-i18n], [contenteditable]';
 const ATTRS = ['placeholder', 'title', 'aria-label'];
 
-let lang = 'zh', dict = null, observer = null, token = null;
+let lang = 'zh', dict = null, observer = null;
+let generation = 0;
 const original = new WeakMap();   // text node → its Chinese
 const applied = new WeakMap();    // text node → the translation we wrote (to tell our own mutations from React's)
 const attrOriginal = new WeakMap(); // element → { attr: Chinese }
 const attrNodes = new Set();      // elements whose attributes we changed
-const reported = new Set();
-let pending = [], flushTimer = null;
+const attrApplied = new WeakMap();
 
 function templated(text) {
   let n = 0;
@@ -38,20 +41,9 @@ function lookup(text) {
   const [key, nums] = templated(t);
   const hit = dict[key];
   if (hit) return hit.replace(/\{(\d+)\}/g, (_, i) => nums[Number(i)] ?? '');
-  if (t.length <= 120) report(key);
   return null;
 }
 
-function report(key) {
-  if (reported.has(key) || reported.size > 600) return;
-  reported.add(key);
-  pending.push(key);
-  clearTimeout(flushTimer);
-  flushTimer = setTimeout(() => {
-    const texts = pending.splice(0, 200);
-    if (texts.length) api('/api/v1/i18n/report', { method: 'POST', token, body: { texts, page: location.pathname } }).catch(() => {});
-  }, 2500);
-}
 
 function translateText(node) {
   const src = original.get(node) ?? node.nodeValue;
@@ -69,15 +61,17 @@ function translateAttrs(el) {
   if (typeof el.getAttribute !== 'function') return;
   for (const a of ATTRS) {
     const v = el.getAttribute(a);
+    const last = attrApplied.get(el) || {};
+    if (v === last[a]) continue;
+    const o = attrOriginal.get(el) || {};
+    // React updated an attribute: forget its old source, even if the new value is empty.
+    delete o[a]; delete last[a];
+    attrOriginal.set(el, o); attrApplied.set(el, last);
     if (!v || !CJK.test(v)) continue;
     const tr = lookup(v);
     if (!tr) continue;
-    const o = attrOriginal.get(el) || {};
-    if (!(a in o)) { o[a] = v; attrOriginal.set(el, o); attrNodes.add(el); }
+    o[a] = v; last[a] = tr; attrNodes.add(el);
     el.setAttribute(a, tr);
-  }
-  if (el.tagName === 'INPUT' && ['button', 'submit'].includes(el.type) && CJK.test(el.value)) {
-    const tr = lookup(el.value); if (tr) el.value = tr;
   }
 }
 
@@ -103,11 +97,14 @@ function restore() {
   let n;
   while ((n = it.nextNode())) {
     const o = original.get(n);
-    if (o != null) { applied.delete(n); if (n.nodeValue !== o) n.nodeValue = o; original.delete(n); }
+    if (o != null) { if (n.nodeValue === applied.get(n)) n.nodeValue = o; applied.delete(n); original.delete(n); }
   }
   attrNodes.forEach(el => {
     const o = attrOriginal.get(el) || {};
-    for (const a of Object.keys(o)) el.setAttribute(a, o[a]);
+    for (const a of Object.keys(o)) {
+      if (el.getAttribute(a) === (attrApplied.get(el) || {})[a]) el.setAttribute(a, o[a]);
+    }
+    attrApplied.delete(el);
     attrOriginal.delete(el);
   });
   attrNodes.clear();
@@ -134,17 +131,27 @@ function observe() {
 }
 
 /** Switch the run-time translator to `l` (zh = off). `tk` is the session token for the API. */
-export async function setUiLanguage(l, tk) {
-  token = tk || token;
+export async function setUiLanguage(value, token) {
+  const l = normalizeLanguage(value);
+  const revision = ++generation;
   lang = l;
-  if (l === 'zh' || !l) { dict = null; restore(); return; }
+  // Restore synchronously, before awaiting any network request. Failed fetches cannot leave the old language.
+  observer?.disconnect(); observer = null;
+  dict = null; restore();
+  if (l === 'zh') return;
+  dict = bundledDictionary(l);
+  walk(document.body); observe();
+  // Public / offline UI works without a session. Only fetch approved server additions when authenticated.
+  if (!token) return;
   let entries;
-  try { entries = (await api(`/api/v1/i18n/${l}`, { token })).entries || {}; } catch { dict = null; return; }
-  if (lang !== l) return;                       // changed again meanwhile
-  dict = null; restore();                       // back to Chinese first, then apply the new language
-  dict = entries;
-  walk(document.body);
-  observe();
+  try { entries = (await api(`/api/v1/i18n/${l}`, { token })).entries || {}; } catch { return; }
+  if (revision !== generation || lang !== l) return;
+  entries = Object.fromEntries(Object.entries(entries).filter(([src, tr]) => validTranslation(src, tr)));
+  observer?.disconnect(); observer = null;
+  dict = null; restore();
+  // Checked-in product copy is authoritative; server dictionaries extend legacy coverage.
+  dict = { ...entries, ...bundledDictionary(l) };
+  walk(document.body); observe();
 }
 
 export function currentUiLanguage() { return lang; }

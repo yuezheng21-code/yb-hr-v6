@@ -1,4 +1,5 @@
 import i18n from 'i18next';
+import { currentLanguage } from './locale.js';
 import { initReactI18next } from 'react-i18next';
 import zh from './zh.json';
 import en from './en.json';
@@ -13,10 +14,10 @@ export const RTL_LANGS = new Set(['ar']);
 
 export const LANG_OPTIONS = [
   ['zh', '中文'],
-  ['en', 'English'],
   ['de', 'Deutsch'],
-  ['tr', 'Türkçe'],
+  ['en', 'English'],
   ['ar', 'العربية'],
+  ['tr', 'Türkçe'],
   ['hu', 'Magyar'],
   ['vi', 'Tiếng Việt'],
   ['pl', 'Polski'],
@@ -33,7 +34,7 @@ i18n.use(initReactI18next).init({
     vi: { translation: vi },
     pl: { translation: pl },
   },
-  lng: localStorage.getItem('hr7_lang') || 'zh',
+  lng: currentLanguage(),
   fallbackLng: 'en',
   interpolation: { escapeValue: false },
   keySeparator: false,
