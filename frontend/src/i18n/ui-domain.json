@@ -1108,5 +1108,180 @@
     "de": "Sperren",
     "en": "Revoke",
     "ar": "إلغاء"
+  },
+  "读取二维码…": {
+    "de": "QR-Code wird gelesen…",
+    "en": "Reading QR code…",
+    "ar": "جارٍ قراءة رمز QR…"
+  },
+  "提交中…": {
+    "de": "Wird gesendet…",
+    "en": "Submitting…",
+    "ar": "جارٍ الإرسال…"
+  },
+  "昨天的班下班": {
+    "de": "Vortagsschicht beenden",
+    "en": "Clock out yesterday's shift",
+    "ar": "تسجيل انصراف وردية الأمس"
+  },
+  "今天上班": {
+    "de": "Heute einstempeln",
+    "en": "Clock in today",
+    "ar": "تسجيل حضور اليوم"
+  },
+  "选「今天上班」：昨天那一班保留为没有下班时间，组长会收到更正任务，和你核对实际下班时间。": {
+    "de": "Bei „Heute einstempeln“ bleibt die Vortagsschicht ohne Endzeit. Die Teamleitung erhält eine Korrekturaufgabe und klärt die tatsächliche Endzeit mit Ihnen.",
+    "en": "If you choose “Clock in today”, yesterday's shift remains without an end time. The team lead receives a correction task and will confirm the actual end time with you.",
+    "ar": "عند اختيار «تسجيل حضور اليوم»، تبقى وردية الأمس بلا وقت انتهاء. يتلقى قائد الفريق مهمة تصحيح ويتحقق معك من وقت الانتهاء الفعلي."
+  },
+  "这一班的工作包": {
+    "de": "Arbeitspaket dieser Schicht",
+    "en": "Work package for this shift",
+    "ar": "حزمة عمل هذه الوردية"
+  },
+  "上次用的工作包已经选好，点「上班打卡」确认；做别的就先点那个。": {
+    "de": "Das zuletzt verwendete Arbeitspaket ist vorausgewählt. Mit „Einstempeln“ bestätigen; für ein anderes Paket wählen Sie es zuerst aus.",
+    "en": "The last work package is preselected. Tap “Clock in” to confirm it, or select another package first.",
+    "ar": "حزمة العمل السابقة محددة مسبقاً. اضغط «تسجيل الحضور» لتأكيدها، أو اختر حزمة أخرى أولاً."
+  },
+  "先点这一班做的工作包，再点「上班打卡」。": {
+    "de": "Zuerst das Arbeitspaket dieser Schicht wählen, dann „Einstempeln“.",
+    "en": "Select the work package for this shift, then tap “Clock in”.",
+    "ar": "اختر حزمة عمل هذه الوردية أولاً، ثم اضغط «تسجيل الحضور»."
+  },
+  "（上次）": {
+    "de": " (zuletzt)",
+    "en": " (last used)",
+    "ar": " (المستخدمة سابقاً)"
+  },
+  "（要 HR 核对，记待归属）": {
+    "de": " (HR-Prüfung; vorläufig nicht zugeordnet)",
+    "en": " (HR review; temporarily unassigned)",
+    "ar": " (تحتاج مراجعة الموارد البشرية؛ غير معيّنة مؤقتاً)"
+  },
+  "没选工作包也可以先打卡：照常记上班（「待归属」），打卡后 2 分钟内还可以点选。": {
+    "de": "Sie können auch ohne Arbeitspaket einstempeln: Der Arbeitsbeginn wird als „nicht zugeordnet“ erfasst. Das Paket kann noch innerhalb von 2 Minuten gewählt werden.",
+    "en": "You can clock in without choosing a work package. The clock-in is recorded as “unassigned”, and you can select the package within 2 minutes.",
+    "ar": "يمكنك تسجيل الحضور من دون اختيار حزمة عمل. يُسجّل الحضور كـ«غير معيّن»، ويمكنك اختيار الحزمة خلال دقيقتين."
+  },
+  "下班会自动暂停你手上未完成的作业。": {
+    "de": "Beim Ausstempeln werden Ihre noch laufenden Aufgaben automatisch pausiert.",
+    "en": "Clocking out automatically pauses your unfinished tasks.",
+    "ar": "يؤدي تسجيل الانصراف إلى إيقاف مهامك غير المكتملة مؤقتاً تلقائياً."
+  },
+  "换包：上班中改做另一个工作包": {
+    "de": "Paket wechseln: während der Schicht an einem anderen Arbeitspaket arbeiten",
+    "en": "Switch package: work on another package during the shift",
+    "ar": "تبديل الحزمة: العمل على حزمة أخرى أثناء الوردية"
+  },
+  "（现在）": {
+    "de": " (aktuell)",
+    "en": " (current)",
+    "ar": " (الحالية)"
+  },
+  "（要 HR 核对）": {
+    "de": " (HR-Prüfung erforderlich)",
+    "en": " (HR review required)",
+    "ar": " (تحتاج مراجعة الموارد البشرية)"
+  },
+  "确认换包": {
+    "de": "Paketwechsel bestätigen",
+    "en": "Confirm package switch",
+    "ar": "تأكيد تبديل الحزمة"
+  },
+  "现在这一段到这一分钟结束，新的一段从这一分钟开始，工时按段分到各自的工作包。": {
+    "de": "Der aktuelle Abschnitt endet in dieser Minute, der neue beginnt in derselben Minute. Die Arbeitszeit wird abschnittsweise den jeweiligen Paketen zugeordnet.",
+    "en": "The current segment ends at this minute and the new one starts at this minute. Work time is allocated to each package by segment.",
+    "ar": "ينتهي المقطع الحالي عند هذه الدقيقة ويبدأ المقطع الجديد منها. يُوزّع وقت العمل على كل حزمة حسب المقطع."
+  },
+  "已换包": {
+    "de": "Paket gewechselt",
+    "en": "Package switched",
+    "ar": "تم تبديل الحزمة"
+  },
+  "已上班": {
+    "de": "Eingestempelt",
+    "en": "Clocked in",
+    "ar": "تم تسجيل الحضور"
+  },
+  "已下班": {
+    "de": "Ausgestempelt",
+    "en": "Clocked out",
+    "ar": "تم تسجيل الانصراف"
+  },
+  "确认工作包": {
+    "de": "Arbeitspaket bestätigen",
+    "en": "Confirm work package",
+    "ar": "تأكيد حزمة العمل"
+  },
+  "上班的那一班没有下班卡，已通知组长和你核对更正。": {
+    "de": "Für diese Schicht fehlt die Ausstempelung. Die Teamleitung wurde benachrichtigt und klärt die Korrektur mit Ihnen.",
+    "en": "This shift has no clock-out record. The team lead has been notified to review the correction with you.",
+    "ar": "لا يوجد سجل انصراف لهذه الوردية. تم إشعار قائد الفريق لمراجعة التصحيح معك."
+  },
+  "去选今天的作业": {
+    "de": "Heutige Aufgabe auswählen",
+    "en": "Choose today's task",
+    "ar": "اختيار مهمة اليوم"
+  },
+  "扫码输入": {
+    "de": "Code scannen",
+    "en": "Scan a code",
+    "ar": "مسح رمز"
+  },
+  "正在准备摄像头…": {
+    "de": "Kamera wird vorbereitet…",
+    "en": "Preparing camera…",
+    "ar": "جارٍ تجهيز الكاميرا…"
+  },
+  "用手持扫描枪扫描，或手动输入。": {
+    "de": "Mit einem Handscanner scannen oder manuell eingeben.",
+    "en": "Use a handheld scanner or enter the value manually.",
+    "ar": "استخدم ماسحاً يدوياً أو أدخل القيمة يدوياً."
+  },
+  "此页面无法使用摄像头（需要 https）；可用手持扫描枪扫描，或在下方输入。": {
+    "de": "Die Kamera ist auf dieser Seite nicht verfügbar (HTTPS erforderlich). Nutzen Sie einen Handscanner oder geben Sie den Code unten ein.",
+    "en": "The camera is unavailable on this page (HTTPS is required). Use a handheld scanner or enter the code below.",
+    "ar": "الكاميرا غير متاحة في هذه الصفحة (يلزم HTTPS). استخدم ماسحاً يدوياً أو أدخل الرمز أدناه."
+  },
+  "将条码或二维码放入画面中央，识别后自动填入。": {
+    "de": "Barcode oder QR-Code mittig ins Bild halten; nach dem Erkennen wird er automatisch übernommen.",
+    "en": "Place the barcode or QR code in the centre of the frame. It will be entered automatically when recognised.",
+    "ar": "ضع الباركود أو رمز QR في وسط الإطار، وسيُدخل تلقائياً بعد التعرّف عليه."
+  },
+  "已扫：{value}，可继续扫下一个": {
+    "de": "Gescannt: {value}. Der nächste Code kann gescannt werden.",
+    "en": "Scanned: {value}. You can scan the next code.",
+    "ar": "تم المسح: {value}. يمكنك مسح الرمز التالي."
+  },
+  "摄像头权限未开启；在浏览器设置里允许摄像头后重试，或用扫描枪 / 手动输入。": {
+    "de": "Die Kameraberechtigung fehlt. Erlauben Sie die Kamera in den Browsereinstellungen und versuchen Sie es erneut, oder nutzen Sie Scanner bzw. manuelle Eingabe.",
+    "en": "Camera permission is disabled. Allow camera access in browser settings and try again, or use a scanner or manual entry.",
+    "ar": "إذن الكاميرا غير مفعّل. اسمح بالوصول إلى الكاميرا في إعدادات المتصفح ثم أعد المحاولة، أو استخدم ماسحاً أو الإدخال اليدوي."
+  },
+  "无法启动摄像头；请检查设备权限，或用扫描枪 / 手动输入。": {
+    "de": "Die Kamera konnte nicht gestartet werden. Prüfen Sie die Geräteberechtigungen oder nutzen Sie Scanner bzw. manuelle Eingabe.",
+    "en": "The camera could not be started. Check device permissions, or use a scanner or manual entry.",
+    "ar": "تعذر تشغيل الكاميرا. تحقق من أذونات الجهاز، أو استخدم ماسحاً أو الإدخال اليدوي."
+  },
+  "关闭扫码窗口": {
+    "de": "Scanfenster schließen",
+    "en": "Close scanner",
+    "ar": "إغلاق نافذة المسح"
+  },
+  "扫不出来？": {
+    "de": "Scan funktioniert nicht? ",
+    "en": "Can't scan? ",
+    "ar": "تعذر المسح؟ "
+  },
+  "手动输入": {
+    "de": "Manuell eingeben",
+    "en": "Enter manually",
+    "ar": "إدخال يدوي"
+  },
+  "用手持扫描枪扫描，或输入编码": {
+    "de": "Mit Handscanner scannen oder Code eingeben",
+    "en": "Use a handheld scanner or enter the code",
+    "ar": "استخدم ماسحاً يدوياً أو أدخل الرمز"
   }
 }

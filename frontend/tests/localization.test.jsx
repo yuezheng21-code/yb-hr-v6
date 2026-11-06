@@ -26,6 +26,8 @@ import ClockCorrectionCases, { Records } from '../src/pages/ClockCorrectionCases
 import Sidebar from '../src/components/layout/Sidebar.jsx';
 import Header from '../src/components/layout/Header.jsx';
 import { badgeHtml, printBadges } from '../src/components/BadgeCards.jsx';
+import QrClock, { qrTokenFrom } from '../src/components/QrClock.jsx';
+import CameraScanButton from '../src/components/CameraScanButton.jsx';
 import { api, downloadCsv, downloadBlob } from '../src/services/api.js';
 import { setUiLanguage } from '../src/services/uiTranslate.js';
 
@@ -81,6 +83,15 @@ for (const lang of languages) {
   assert.ok(html.includes(`dir="${direction(lang)}"`));assert.ok(html.includes('A &lt;B&gt;'));assert.ok(html.includes('EMP-012'));
   if(lang!=='zh')assert.ok(!CJK.test(html.replace(/<style>[\s\S]*?<\/style>/g,'').replace(/<[^>]*>/g,'')));
  });
+ test(`${lang}: QR clock and scanner initial states are native`, async()=> {
+  activateLanguage(lang);await i18n.changeLanguage(lang);
+  const qr=renderToStaticMarkup(<LangProvider><QrClock token="t" qr="RAW-SITE-TOKEN"/></LangProvider>);
+  const scanner=renderToStaticMarkup(<LangProvider><CameraScanButton onScan={()=>{}}/></LangProvider>);
+  if(lang!=='zh'){
+   assert.ok(!CJK.test(qr.replace(/<[^>]+>/g,'')),qr);
+   assert.ok(!CJK.test(scanner.replace(/<[^>]+>/g,'')),scanner);
+  }
+ });
 }
 test('stored language normalizes tags and survives blocked storage',()=>{
  assert.equal(normalizeLanguage('AR-eg'),'ar');assert.equal(normalizeLanguage('de_DE'),'de');assert.equal(normalizeLanguage('invalid'),'zh');
@@ -99,6 +110,9 @@ test('template values and unknown business data remain verbatim',()=>{
  assert.equal(uiText('{count} 项','de',{count:12}),'12 Anwendungen');
  assert.equal(uiText('登录失败次数过多，请 15 分钟后再试','en'),'Too many failed sign-ins. Try again in 15 minutes.');
  assert.equal(validTranslation('Hello {name}','Hallo'),false);assert.equal(validTranslation('{0} {0}','{0}'),false);
+ assert.ok(uiText('已扫：{value}，可继续扫下一个','ar',{value:'SKU-123'}).includes('SKU-123'));
+ assert.equal(qrTokenFrom(' RAW-SITE-TOKEN '),'RAW-SITE-TOKEN');
+ assert.equal(qrTokenFrom('https://example.test/clock?qr=SITE%2F42'),'SITE/42');
 });
 test('printing reuses the already-opened window',()=>{
  activateLanguage('ar');let body='',closed=false;
@@ -176,8 +190,8 @@ for (const lang of languages) {
  });
 }
 
-test('worker and badge workflow strings include native dialogs and dynamic states',()=>{
- const files=['src/pages/MyPayslips.jsx','src/pages/MyWorkTime.jsx','src/components/BadgeCards.jsx'];
+test('worker, badge and QR workflow strings include native dialogs and dynamic states',()=>{
+ const files=['src/pages/MyPayslips.jsx','src/pages/MyWorkTime.jsx','src/components/BadgeCards.jsx','src/components/QrClock.jsx','src/components/CameraScanButton.jsx'];
  for(const file of files){
   const ast=parse(fs.readFileSync(file,'utf8'),{sourceType:'module',plugins:['jsx']});
   const strings=[];
