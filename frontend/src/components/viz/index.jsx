@@ -11,6 +11,8 @@
  * The 串联图 (series, one step after another) is components/Flow.jsx; the 树图 is the org chart.
  */
 import '../../styles/viz.css';
+import { currentLanguage, LOCALES } from '../../i18n/locale.js';
+import { uiText } from '../../i18n/uiText.js';
 
 export const VIZ_TONES = ['#1c2430', '#a8864f', '#5a6472', '#c9b48a', '#8a909a', '#3f7d5a', '#7d6a4a', '#b9bcc2'];
 const tone = i => VIZ_TONES[i % VIZ_TONES.length];
@@ -41,7 +43,7 @@ export function Pulse({ series, labels = [], unit = '', flatAfter = 2 }) {
               {dead && <polyline points={pts.slice(deadFrom).map((v, i) => `${x(deadFrom + i).toFixed(1)},${y(v).toFixed(1)}`).join(' ')} className="vz-trace bad" />}
               <circle cx={x(pts.length - 1)} cy={y(last)} r="3.2" className={`vz-beat${dead ? ' bad' : ''}`} />
             </svg>
-            <div className="vz-pulse-v"><b>{last}</b>{unit && <span>{unit}</span>}{dead && <em>停了</em>}</div>
+            <div className="vz-pulse-v"><b>{Number(last).toLocaleString(LOCALES[currentLanguage()])}</b>{unit && <span>{unit}</span>}{dead && <em>{uiText('停了')}</em>}</div>
           </div>
         );
       })}
@@ -100,8 +102,8 @@ export function Ring({ parts, center, centerSub, unit = '', onPick, size = 168 }
         {parts.map((p, i) => (
           <li key={p.label} onClick={() => onPick?.(p)} className={onPick ? 'click' : ''}>
             <i style={{ background: p.color || tone(i) }} /><span>{p.label}</span>
-            <b>{Number(p.value || 0).toLocaleString('de-DE', { maximumFractionDigits: 1 })}{unit}</b>
-            <em>{total ? Math.round((p.value / total) * 100) : 0}%</em>
+            <b>{Number(p.value || 0).toLocaleString(LOCALES[currentLanguage()], { maximumFractionDigits: 1 })}{unit}</b>
+            <em>{(total ? p.value / total : 0).toLocaleString(LOCALES[currentLanguage()], { style: 'percent', maximumFractionDigits: 0 })}</em>
           </li>
         ))}
       </ul>
@@ -136,12 +138,12 @@ export function Mosaic({ items, height = 260, unit = '' }) {
   const tiles = total ? squarify(list.map(it => ({ ...it, area: (it.value / total) * 100 * 100 })), 0, 0, 100, 100) : [];
   return (
     <div className="vz-mosaic" style={{ height }}>
-      {!tiles.length && <div className="vz-empty">没有数据</div>}
+      {!tiles.length && <div className="vz-empty">{uiText('没有数据')}</div>}
       {tiles.map((t, i) => (
         <button type="button" key={t.label} className={`vz-tile ${t.tone || ''}${t.onClick ? ' click' : ''}`} onClick={t.onClick}
                 style={{ left: `${t.x}%`, top: `${t.y}%`, width: `${t.w}%`, height: `${t.h}%`, '--vz-t': t.tone ? undefined : tone(i) }}>
           <b>{t.label}</b>
-          <span>{Number(t.value).toLocaleString('de-DE', { maximumFractionDigits: 1 })}{unit}{t.sub ? ` · ${t.sub}` : ''}</span>
+          <span>{Number(t.value).toLocaleString(LOCALES[currentLanguage()], { maximumFractionDigits: 1 })}{unit}{t.sub ? ` · ${t.sub}` : ''}</span>
         </button>
       ))}
     </div>

@@ -1,9 +1,9 @@
 {
   "scope": "Static JSX text, visible attributes, message calls and conditional literals. Lower bound; excludes dynamic payloads, PDFs, emails, WMS and browser validation.",
-  "catalog_sources": 854,
+  "catalog_sources": 947,
   "files": 106,
-  "candidates": 5306,
-  "missing_candidates": 4323,
+  "candidates": 5324,
+  "missing_candidates": 4225,
   "by_file": {
     "src/components/AiProviderBox.jsx": {
       "candidates": 29,
@@ -51,7 +51,7 @@
     },
     "src/components/ListTools.jsx": {
       "candidates": 15,
-      "missing": 13
+      "missing": 11
     },
     "src/components/MailHistory.jsx": {
       "candidates": 16,
@@ -79,7 +79,7 @@
     },
     "src/components/UserPicker.jsx": {
       "candidates": 6,
-      "missing": 6
+      "missing": 5
     },
     "src/components/WmsOrderMappings.jsx": {
       "candidates": 51,
@@ -99,7 +99,7 @@
     },
     "src/components/viz/index.jsx": {
       "candidates": 2,
-      "missing": 2
+      "missing": 0
     },
     "src/context/LangContext.jsx": {
       "candidates": 1,
@@ -127,11 +127,11 @@
     },
     "src/pages/ClientBI.jsx": {
       "candidates": 58,
-      "missing": 49
+      "missing": 46
     },
     "src/pages/Clock.jsx": {
       "candidates": 80,
-      "missing": 55
+      "missing": 54
     },
     "src/pages/ClockCorrectionCases.jsx": {
       "candidates": 57,
@@ -139,7 +139,7 @@
     },
     "src/pages/Commissions.jsx": {
       "candidates": 55,
-      "missing": 45
+      "missing": 43
     },
     "src/pages/ComplianceHub.jsx": {
       "candidates": 107,
@@ -151,15 +151,15 @@
     },
     "src/pages/CostModel.jsx": {
       "candidates": 98,
-      "missing": 88
+      "missing": 87
     },
     "src/pages/CustomerProjects.jsx": {
       "candidates": 35,
       "missing": 32
     },
     "src/pages/Dashboard.jsx": {
-      "candidates": 18,
-      "missing": 18
+      "candidates": 25,
+      "missing": 0
     },
     "src/pages/DeliverySetup.jsx": {
       "candidates": 119,
@@ -167,15 +167,15 @@
     },
     "src/pages/Dispatch.jsx": {
       "candidates": 40,
-      "missing": 34
+      "missing": 33
     },
     "src/pages/ExecutiveDashboard.jsx": {
       "candidates": 47,
-      "missing": 44
+      "missing": 43
     },
     "src/pages/Finance.jsx": {
       "candidates": 261,
-      "missing": 234
+      "missing": 233
     },
     "src/pages/FinanceDocuments.jsx": {
       "candidates": 105,
@@ -187,7 +187,7 @@
     },
     "src/pages/HRManagement.jsx": {
       "candidates": 194,
-      "missing": 173
+      "missing": 172
     },
     "src/pages/Inbox.jsx": {
       "candidates": 18,
@@ -199,7 +199,7 @@
     },
     "src/pages/IssueMonitor.jsx": {
       "candidates": 41,
-      "missing": 33
+      "missing": 31
     },
     "src/pages/Landing.jsx": {
       "candidates": 4,
@@ -210,8 +210,8 @@
       "missing": 17
     },
     "src/pages/LiveBoard.jsx": {
-      "candidates": 20,
-      "missing": 17
+      "candidates": 28,
+      "missing": 0
     },
     "src/pages/Login.jsx": {
       "candidates": 1,
@@ -247,11 +247,11 @@
     },
     "src/pages/Operations.jsx": {
       "candidates": 171,
-      "missing": 143
+      "missing": 142
     },
     "src/pages/OrgChart.jsx": {
       "candidates": 11,
-      "missing": 9
+      "missing": 8
     },
     "src/pages/OvertimeRewards.jsx": {
       "candidates": 30,
@@ -259,7 +259,7 @@
     },
     "src/pages/PayrollMonth.jsx": {
       "candidates": 167,
-      "missing": 151
+      "missing": 150
     },
     "src/pages/Performance.jsx": {
       "candidates": 29,
@@ -271,11 +271,11 @@
     },
     "src/pages/PersonnelChanges.jsx": {
       "candidates": 24,
-      "missing": 18
+      "missing": 17
     },
     "src/pages/PersonnelFile.jsx": {
       "candidates": 122,
-      "missing": 108
+      "missing": 107
     },
     "src/pages/Quotations.jsx": {
       "candidates": 63,
@@ -283,7 +283,7 @@
     },
     "src/pages/RecordGaps.jsx": {
       "candidates": 37,
-      "missing": 29
+      "missing": 27
     },
     "src/pages/Recruit.jsx": {
       "candidates": 6,
@@ -323,11 +323,11 @@
     },
     "src/pages/SiteAccess.jsx": {
       "candidates": 68,
-      "missing": 55
+      "missing": 54
     },
     "src/pages/SiteDispatch.jsx": {
       "candidates": 61,
-      "missing": 54
+      "missing": 53
     },
     "src/pages/SiteTablet.jsx": {
       "candidates": 57,
@@ -335,11 +335,11 @@
     },
     "src/pages/Skills.jsx": {
       "candidates": 110,
-      "missing": 98
+      "missing": 97
     },
     "src/pages/SlaReports.jsx": {
       "candidates": 180,
-      "missing": 161
+      "missing": 151
     },
     "src/pages/Sop.jsx": {
       "candidates": 156,
@@ -355,7 +355,7 @@
     },
     "src/pages/Talent.jsx": {
       "candidates": 45,
-      "missing": 38
+      "missing": 37
     },
     "src/pages/Templates.jsx": {
       "candidates": 30,
@@ -363,7 +363,7 @@
     },
     "src/pages/Tickets.jsx": {
       "candidates": 42,
-      "missing": 33
+      "missing": 32
     },
     "src/pages/Timesheets.jsx": {
       "candidates": 36,
@@ -375,11 +375,11 @@
     },
     "src/pages/WagePolicy.jsx": {
       "candidates": 37,
-      "missing": 34
+      "missing": 33
     },
     "src/pages/WarehouseOps.jsx": {
       "candidates": 77,
-      "missing": 68
+      "missing": 66
     },
     "src/pages/WarehouseRates.jsx": {
       "candidates": 191,
@@ -390,8 +390,8 @@
       "missing": 81
     },
     "src/pages/WorkStats.jsx": {
-      "candidates": 26,
-      "missing": 20
+      "candidates": 29,
+      "missing": 0
     },
     "src/pages/WorkerMobilePortal.jsx": {
       "candidates": 24,

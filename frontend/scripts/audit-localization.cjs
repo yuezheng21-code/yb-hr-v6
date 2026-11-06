@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path');
 process.chdir(path.resolve(__dirname,'..'));
 const parser=require('@babel/parser'), traverse=require('@babel/traverse').default;
 const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
-const catalog={...read('src/i18n/ui-core.json'),...read('src/i18n/ui-domain.json'),...read('src/i18n/ui-verifications.json')};
+const catalog={...read('src/i18n/ui-core.json'),...read('src/i18n/ui-domain.json'),...read('src/i18n/ui-verifications.json'),...read('src/i18n/ui-operations-overview.json')};
 const CJK=/[\u3400-\u9fff]/,lang=['en','de','ar'];
 const findings=[];const byFile={};
 function files(dir){return fs.readdirSync(dir,{withFileTypes:true}).flatMap(d=>d.isDirectory()?files(path.join(dir,d.name)):/\.(jsx|js)$/.test(d.name)?[path.join(dir,d.name)]:[]);}

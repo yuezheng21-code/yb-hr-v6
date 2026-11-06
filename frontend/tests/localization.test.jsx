@@ -251,6 +251,9 @@ import { JobsView, JobsContent } from '../src/pages/MyJobs.jsx';
 import { parseWorkQuantity, quantityPrompt, pauseLabel } from '../src/i18n/worker.js';
 import Verifications, { SourceSummary, verificationPayload } from '../src/pages/Verifications.jsx';
 import ProcessGuide from '../src/components/ProcessGuide.jsx';
+import { DashboardView } from '../src/pages/Dashboard.jsx';
+import { LiveBoardView } from '../src/pages/LiveBoard.jsx';
+import { WorkStatsView } from '../src/pages/WorkStats.jsx';
 const taskFixture = {id:71,title:'Task ABC-12',op_label:'Packing',reference_no:'REF-7',unit:'件',done_qty:12.5,planned_qty:100,progress:.125,time_used:.5,crew_working:2,due_at:'2026-11-06T14:00:00Z'};
 const jobsFixture = {jobs:[taskFixture,{...taskFixture,id:72,title:'Task 2',risk:'overdue',assigned:true}],active_job_id:71,active_since:'2026-11-06T10:00:00Z',on_site:{warehouse_code:'MG-1',since:'08:00:00'},pause_reasons:{waiting_release:'等甲方放行 / 工单',equipment:'设备故障'}};
 const feedbackFixture = {recipients:[{id:12,display_name:'Leader ABC',kind:'supervisor'}],recipientId:'12',title:'Hours ABC',content:'Please review 08:30–17:00',sent:[{id:1,title:'Hours ABC',content:'Please review 08:30–17:00',status:'read',recipients:[{user_id:12,display_name:'Leader ABC',status:'acknowledged',response:'Review REF-7'}]}],busy:false,loading:false,loadError:false};
@@ -343,6 +346,59 @@ test('verification and shared flow UI strings have four-language catalog entries
    if(node.type==='JSXText')assert.ok(!CJK.test(node.value),`${file}: hardcoded JSX ${node.value}`);
    if(node.type==='TemplateElement')assert.ok(!CJK.test(node.value.raw),`${file}: untranslated template ${node.value.raw}`);
    for(const [k,value] of Object.entries(node))if(!['loc','comments','leadingComments','trailingComments','innerComments'].includes(k)){
+    if(Array.isArray(value))value.forEach(visit);else if(value&&typeof value==='object')visit(value);
+   }
+  };visit(ast);
+  for(const source of strings)for(const target of languages.filter(value=>value!=='zh')) assert.ok(validTranslation(source,UI_CATALOG[source]?.[target]),`${file}: ${target}: ${source}`);
+ }
+});
+
+const overviewFixture = {
+ stats:{active_employees:12,pending_timesheets:2,current_month_hours:173.5,month_over_month_change_pct:5.2,total_suppliers:3,total_warehouses:2},
+ charts:{monthly_hours:[{label:'2026-10',value:160}],monthly_amount:[{label:'2026-10',value:4200}],warehouse_distribution:[{label:'仓 A/אב',value:12.5}],biz_line_distribution:[{label:'承揽/包装',value:9.5}]},
+ margin:{has_data:true,by_period:[{period:'2026-10',revenue:12000,profit:2300,margin:19.2}]},
+ referralSummary:{total:4,active:2,completed:1,this_month:1,total_paid:500,total_pending:200},
+ commissionSummary:{total:3,active:2,tier_breakdown:{gold:2},total_paid:800,total_pending:100},
+ dispatchSummary:{demand_by_status:{open:1,recruiting:2,filled:3,closed:4},open_headcount:5,matched_count:4,fill_rate:80,talent_total:7,talent_by_status:{available:1,contacted:2,interviewing:3,hired:1}},
+};
+const liveFixture = {generated_at:'2026-11-06T14:00:00Z',warehouses:[{warehouse_code:'WH-אב',name:'仓一/אב',on_site:4,working:3,idle:1,jobs_active:1,risk:{overdue:1,risk:0,stalled:0},pulse:[2,0,0],jobs:[{id:71,title:'任务 ABC/张',op_label:'包装/אב',reference_no:'REF-7/אב',client:'客户甲',status:'active',risk:'overdue',crew_working:2,crew_total:3,done_qty:12.5,planned_qty:20,progress:.625,time_used:.8,due_at:'2026-11-06T14:30:00Z'}]}]};
+const statsFixture = {date_from:'2026-11-01',date_to:'2026-11-06',total:{jobs_done:6,on_time_rate:.9,qty:1250.5,job_hours:40.5,clock_hours:48,utilization:.84375},
+ warehouses:[{warehouse_code:'WH-אב',jobs_done:6,on_time_rate:.9,qty:1250.5,job_hours:40.5,clock_hours:48,utilization:.84375}],
+ operations:[{operation:'包装/אב',jobs_done:6,qty:1250.5,job_hours:40.5,uph:30.9,standard_uph:32}],
+ days:[{day:'2026-11-06',job_hours:8.5,clock_hours:9,jobs_done:2}],pauses:[{reason:'等货/אב',minutes:25}]};
+
+for (const lang of languages) {
+ test(`${lang}: populated operations overview keeps source data and localizes summaries`, async()=>{
+  activateLanguage(lang);await i18n.changeLanguage(lang);
+  const snapshot=JSON.stringify({overviewFixture,liveFixture,statsFixture});
+  const views=[
+   <DashboardView {...overviewFixture} user={{role:'admin'}}/>,
+   <LiveBoardView data={liveFixture} boxRef={{current:null}}/>,
+   <WorkStatsView data={statsFixture}/>,
+  ];
+  const html=views.map(view=>renderToStaticMarkup(<LangProvider>{view}</LangProvider>)).join('\n');
+  assert.ok(html.includes('仓 A/אב'));assert.ok(html.includes('REF-7/אב'));assert.ok(html.includes('包装/אב'));assert.ok(html.includes('<bdi>WH-אב</bdi>'));
+  assert.ok(html.includes(formatNumber(1250.5,lang,{maximumFractionDigits:1})));
+  assert.ok(html.includes('width:84%'));
+  assert.equal(JSON.stringify({overviewFixture,liveFixture,statsFixture}),snapshot);
+  if(lang!=='zh'){
+   const visible=plain(html).replaceAll('仓 A/אב','').replaceAll('承揽/包装','').replaceAll('仓一/אב','').replaceAll('任务 ABC/张','').replaceAll('包装/אב','').replaceAll('客户甲','').replaceAll('等货/אב','');
+   assert.ok(!CJK.test(visible),visible.match(/.{0,30}[\u3400-\u9fff].{0,45}/g)?.join('\n'));
+  }
+ });
+}
+
+test('operations overview and shared visualization strings have four-language catalog entries',()=>{
+ const files=['src/pages/Dashboard.jsx','src/pages/LiveBoard.jsx','src/pages/WorkStats.jsx','src/components/viz/index.jsx'];
+ for(const file of files){
+  const ast=parse(fs.readFileSync(file,'utf8'),{sourceType:'module',plugins:['jsx']});
+  const strings=[];
+  const visit=node=>{
+   if(!node||typeof node!=='object')return;
+   if(node.type==='StringLiteral'&&CJK.test(node.value))strings.push(node.value);
+   if(node.type==='JSXText')assert.ok(!CJK.test(node.value),`${file}: hardcoded JSX ${node.value}`);
+   if(node.type==='TemplateElement')assert.ok(!CJK.test(node.value.raw),`${file}: untranslated template ${node.value.raw}`);
+   for(const [key,value] of Object.entries(node))if(!['loc','comments','leadingComments','trailingComments','innerComments'].includes(key)){
     if(Array.isArray(value))value.forEach(visit);else if(value&&typeof value==='object')visit(value);
    }
   };visit(ast);
