@@ -1,9 +1,9 @@
 {
   "scope": "Static JSX text, visible attributes, message calls and conditional literals. Lower bound; excludes dynamic payloads, PDFs, emails, WMS and browser validation.",
-  "catalog_sources": 614,
+  "catalog_sources": 650,
   "files": 106,
-  "candidates": 5288,
-  "missing_candidates": 4523,
+  "candidates": 5270,
+  "missing_candidates": 4475,
   "by_file": {
     "src/components/AiProviderBox.jsx": {
       "candidates": 29,
@@ -22,8 +22,8 @@
       "missing": 0
     },
     "src/components/CameraScanButton.jsx": {
-      "candidates": 7,
-      "missing": 6
+      "candidates": 4,
+      "missing": 0
     },
     "src/components/DataModal.jsx": {
       "candidates": 4,
@@ -35,7 +35,7 @@
     },
     "src/components/Feedback.jsx": {
       "candidates": 16,
-      "missing": 13
+      "missing": 12
     },
     "src/components/Flow.jsx": {
       "candidates": 2,
@@ -70,8 +70,8 @@
       "missing": 0
     },
     "src/components/QrClock.jsx": {
-      "candidates": 26,
-      "missing": 22
+      "candidates": 11,
+      "missing": 0
     },
     "src/components/StaffChangeCenter.jsx": {
       "candidates": 27,
@@ -131,7 +131,7 @@
     },
     "src/pages/Clock.jsx": {
       "candidates": 80,
-      "missing": 68
+      "missing": 56
     },
     "src/pages/ClockCorrectionCases.jsx": {
       "candidates": 57,
@@ -227,7 +227,7 @@
     },
     "src/pages/ManagementReports.jsx": {
       "candidates": 26,
-      "missing": 25
+      "missing": 24
     },
     "src/pages/Messages.jsx": {
       "candidates": 25,
@@ -331,7 +331,7 @@
     },
     "src/pages/SiteTablet.jsx": {
       "candidates": 57,
-      "missing": 50
+      "missing": 45
     },
     "src/pages/Skills.jsx": {
       "candidates": 110,
@@ -379,7 +379,7 @@
     },
     "src/pages/WarehouseOps.jsx": {
       "candidates": 77,
-      "missing": 70
+      "missing": 69
     },
     "src/pages/WarehouseRates.jsx": {
       "candidates": 191,
