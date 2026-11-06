@@ -1,3 +1,7 @@
+import { uiText } from '../i18n/uiText.js';
+import { useLang } from '../context/LangContext.jsx';
+import { formatNumber, LOCALES, BUSINESS_TIMEZONE } from '../i18n/locale.js';
+import { parseWorkQuantity, quantityPrompt, pauseLabel, unitLabel } from '../i18n/worker.js';
 import { useCallback, useEffect, useState } from 'react';
 import { Pause, Play, Plus, CheckCheck, Flag, ScanLine, IdCard, X, MonitorSmartphone } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -8,12 +12,13 @@ import QrClock, { qrTokenFrom } from '../components/QrClock.jsx';
 
 const RISK = { overdue: ['已超时', 'bad'], risk: ['有超时风险', 'warn'], stalled: ['停滞', 'warn'], late: ['超时完成', 'bad'], done: ['完成', 'ok'] };
 const pct = v => `${Math.round(Math.min(1, v || 0) * 100)}%`;
-const clockText = iso => (iso ? new Date(iso).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '');
+const clockText = (iso, lang) => (iso ? new Date(iso).toLocaleTimeString(LOCALES[lang], { hour: '2-digit', minute: '2-digit', timeZone: BUSINESS_TIMEZONE }) : '');
 const parts = (...xs) => xs.filter(Boolean).join(' · ');
 const minutesSince = iso => Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
 
 /** Worker phone: clock in with the site QR, pick a job, start / pause / report / finish. */
 export default function MyJobs({ token }) {
+  const { ui } = useLang();
   const toast = useToast();
   const navigate = useNavigate();
   const [d, setD] = useState(null);
@@ -36,12 +41,12 @@ export default function MyJobs({ token }) {
     setOpening(site.instance_id);
     try {
       const { url } = await api(`/api/v1/wms/instances/${site.instance_id}/launch`, { method: 'POST', token, body: { target: 'pda' } });
-      if (!url) { toast('这个仓的 WMS 暂时连不上，请找驻仓经理', 'err'); return; }
+      if (!url) { toast(ui("这个仓的 WMS 暂时连不上，请找驻仓经理"), 'err'); return; }
       window.location.assign(url);
     } catch (e) {
       // 403 / 404: no longer allowed here today (placement ended, home warehouse changed, WMS stopped) → the list is re-read
       if (e.status === 403 || e.status === 404) loadWms();
-      toast(e.status === 404 ? '这个仓的 WMS 已停用：请找驻仓经理' : e.message || '这个仓的 WMS 暂时进不去，请找驻仓经理', 'err');
+      toast(e.status === 404 ? ui("这个仓的 WMS 已停用：请找驻仓经理") : e.message || ui("这个仓的 WMS 暂时进不去，请找驻仓经理"), 'err');
     } finally { setOpening(null); }
   };
 
@@ -54,12 +59,26 @@ export default function MyJobs({ token }) {
   const askQty = (label) => {
     const v = window.prompt(label, '');
     if (v === null) return undefined;
-    const n = Number(String(v).replace(',', '.'));
-    return Number.isFinite(n) && n >= 0 ? n : undefined;
+    const n = parseWorkQuantity(v);
+    if (n === undefined) toast(ui('请输入非负数量，不要使用千位分隔符。'), 'err');
+    return n;
   };
 
   if (qr) return <QrClock token={token} qr={qr} onCancel={() => setQr(null)} onDone={() => { setQr(null); load(); }} />;
-  if (!d) return <div className="tm">加载中…</div>;
+  if (!d) return <div className="tm">{ui("加载中…")}</div>;
+  return <JobsView d={d} wms={wms} opening={opening} badge={badge} pauseFor={pauseFor}
+    openPda={openPda} setQr={setQr} navigate={navigate} showBadge={showBadge} setBadge={setBadge}
+    askQty={askQty} act={act} setPauseFor={setPauseFor} />;
+}
+
+export function JobsView(props) {
+  const { lang } = useLang();
+  return <JobsContent {...props} lang={lang} />;
+}
+
+export function JobsContent({ d, wms = [], opening, badge, pauseFor, openPda, setQr, navigate,
+  showBadge, setBadge, askQty, act, setPauseFor, lang }) {
+  const ui = (source, values) => uiText(source, lang, values);
   const active = d.jobs.find(j => j.id === d.active_job_id);
   const others = d.jobs.filter(j => j.id !== d.active_job_id);
   // the warehouse clocked in at first, then today's sites, then the rest (a single grant)
@@ -67,87 +86,88 @@ export default function MyJobs({ token }) {
   const sites = [...wms].sort((a, b) => (b.warehouse_code === here) - (a.warehouse_code === here) || (b.here_today - a.here_today));
 
   return (
-    <div className="myjobs">
+    <div className="myjobs" data-no-i18n>
       {sites.length > 0 && (
         <div className="mj-wms">
-          <div className="mj-k">仓库扫码作业</div>
+          <div className="mj-k">{ui("仓库扫码作业")}</div>
           {sites.map(site => (
             <button key={site.instance_id} type="button" className={`mj-wms-go${site.here_today ? '' : ' other'}`} disabled={opening === site.instance_id} onClick={() => openPda(site)}>
               <MonitorSmartphone size={24} />
-              <span><b>{site.warehouse_name || site.warehouse_code}</b>
-                <small>{[site.warehouse_code, site.warehouse_code === here ? '已在这里上班' : site.here_today ? '今天在这个仓' : '单独开通'].filter(Boolean).join(' · ')}</small></span>
-              <em>{opening === site.instance_id ? '正在打开…' : '进入 PDA'}</em>
+              <span><b><bdi>{site.warehouse_name || site.warehouse_code}</bdi></b>
+                <small><bdi>{site.warehouse_code}</bdi> · {ui(site.warehouse_code === here ? '已在这里上班' : site.here_today ? '今天在这个仓' : '单独开通')}</small></span>
+              <em>{opening === site.instance_id ? ui("正在打开…") : ui("进入 PDA")}</em>
             </button>
           ))}
-          <div className="mj-wms-note">点一下直接进这个仓的 PDA 扫码接任务、计件，用本系统账号，不用另外的密码。</div>
+          <div className="mj-wms-note">{ui("点一下直接进这个仓的 PDA 扫码接任务、计件，用本系统账号，不用另外的密码。")}</div>
         </div>
       )}
       <div className={`mj-site${d.on_site ? ' on' : ''}`}>
         <div>
-          <b>{d.on_site ? `已在 ${d.on_site.warehouse_code} 上班` : '还没有上班打卡'}</b>
-          <span>{d.on_site ? `自 ${d.on_site.since.slice(0, 5)}` : '扫仓库门口的二维码上班'}</span>
+          <b>{d.on_site ? <>{ui('已在仓库上班')} · <bdi>{d.on_site.warehouse_code}</bdi></> : ui('还没有上班打卡')}</b>
+          <span>{d.on_site ? <>{ui('开始时间')} · <bdi>{d.on_site.since.slice(0, 5)}</bdi></> : ui('扫仓库门口的二维码上班')}</span>
         </div>
-        <CameraScanButton big label={d.on_site ? '扫码下班' : '扫码上班'} title={d.on_site ? '扫码下班' : '扫码上班'} onScan={v => setQr(qrTokenFrom(v))} />
+        <CameraScanButton big label={d.on_site ? ui("扫码下班") : ui("扫码上班")} title={d.on_site ? ui("扫码下班") : ui("扫码上班")} onScan={v => setQr(qrTokenFrom(v))} />
       </div>
-      <div className="mj-alt">门口没有二维码？<button type="button" className="mj-link" onClick={() => navigate('/clock')}>用定位打卡</button>
-        <span> · </span><button type="button" className="mj-link" onClick={showBadge}><IdCard size={13} /> 我的工牌</button></div>
+      <div className="mj-alt">{ui("门口没有二维码？")}<button type="button" className="mj-link" onClick={() => navigate('/clock')}>{ui("用定位打卡")}</button>
+        <span> · </span><button type="button" className="mj-link" onClick={showBadge}><IdCard size={13} />{ui("我的工牌")}</button></div>
       {badge && <div className="mj-badge" onClick={() => setBadge(null)}>
         <div className="mj-badge-card" onClick={e => e.stopPropagation()}>
-          <button type="button" className="mj-badge-x" onClick={() => setBadge(null)} aria-label="关闭"><X size={20} /></button>
-          <b>{badge.name}</b><span>工号 {badge.emp_no}</span>
+          <button type="button" className="mj-badge-x" onClick={() => setBadge(null)} aria-label={ui("关闭")}><X size={20} /></button>
+          <b><bdi>{badge.name}</bdi></b><span>{ui("工号")} <bdi>{badge.emp_no}</bdi></span>
           <div className="mj-badge-qr" dangerouslySetInnerHTML={{ __html: badge.qr_svg.replace(/<\?xml[^>]*>/, '') }} />
-          <code>{badge.badge_code}</code>
-          <p>在现场平板上把屏幕对准摄像头，或让组长扫。屏幕调亮一点更好扫。和纸质工牌是同一张，补发后旧码一起失效。</p>
+          <code dir="ltr">{badge.badge_code}</code>
+          <p>{ui("在现场平板上把屏幕对准摄像头，或让组长扫。屏幕调亮一点更好扫。和纸质工牌是同一张，补发后旧码一起失效。")}</p>
         </div>
       </div>}
 
       {active && (
         <div className="mj-active">
-          <div className="mj-k">正在做 · 已 {minutesSince(d.active_since)} 分钟</div>
-          <div className="mj-title">{active.title}</div>
-          <div className="mj-sub">{parts(active.op_label, active.reference_no, active.due_at && `截止 ${clockText(active.due_at)}`)}</div>
+          <div className="mj-k">{ui("正在做")} · {ui("已用分钟")} <bdi>{formatNumber(minutesSince(d.active_since), lang)}</bdi></div>
+          <div className="mj-title"><bdi>{active.title}</bdi></div>
+          <div className="mj-sub"><bdi>{parts(active.op_label, active.reference_no)}</bdi>{active.due_at && <> · {ui("截止")} <bdi>{clockText(active.due_at, lang)}</bdi></>}</div>
           <JobBars job={active} />
           <div className="mj-actions">
-            <button className="mj-btn" onClick={() => { const q = askQty(`本次增加多少${active.unit || '件'}？`); if (q) act(active, 'progress', { qty: q }); }}><Plus size={20} />报数量</button>
-            <button className="mj-btn" onClick={() => setPauseFor(active)}><Pause size={20} />暂停</button>
-            <button className="mj-btn" onClick={() => { const q = askQty(`你这段完成了多少${active.unit || '件'}？（没有可留空）`); if (q !== undefined) act(active, 'finish', { qty: q || null }); }}><Flag size={20} />我的部分完成</button>
-            <button className="mj-btn dark" onClick={() => { const q = askQty('整个任务已全部完成。你这段完成了多少？（没有可留空）'); if (q !== undefined && window.confirm('确认整个任务已完成？')) act(active, 'finish', { qty: q || null, finish_job: true }); }}><CheckCheck size={20} />整个任务完成</button>
+            <button className="mj-btn" onClick={() => { const q = askQty(quantityPrompt('progress', active.unit, lang)); if (q) act(active, 'progress', { qty: q }); }}><Plus size={20} />{ui("报数量")}</button>
+            <button className="mj-btn" onClick={() => setPauseFor(active)}><Pause size={20} />{ui("暂停")}</button>
+            <button className="mj-btn" onClick={() => { const q = askQty(quantityPrompt('finish', active.unit, lang)); if (q !== undefined) act(active, 'finish', { qty: q || null }); }}><Flag size={20} />{ui("我的部分完成")}</button>
+            <button className="mj-btn dark" onClick={() => { const q = askQty(quantityPrompt('finish', active.unit, lang)); if (q !== undefined && window.confirm(ui("确认整个任务已完成？"))) act(active, 'finish', { qty: q || null, finish_job: true }); }}><CheckCheck size={20} />{ui("整个任务完成")}</button>
           </div>
         </div>
       )}
 
       {pauseFor && (
         <div className="mj-pause">
-          <b>为什么暂停？</b>
+          <b>{ui("为什么暂停？")}</b>
           <div className="mj-reasons">{Object.entries(d.pause_reasons).map(([k, label]) => (
-            <button key={k} className="mj-btn" onClick={() => { const job = pauseFor; setPauseFor(null); act(job, 'pause', { reason: k }); }}>{label}</button>
+            <button key={k} className="mj-btn" onClick={() => { const job = pauseFor; setPauseFor(null); act(job, 'pause', { reason: k }); }}>{pauseLabel(k, label, lang)}</button>
           ))}</div>
-          <button className="mz-btn mz-btn-s" onClick={() => setPauseFor(null)}>取消</button>
+          <button className="mz-btn mz-btn-s" onClick={() => setPauseFor(null)}>{ui("取消")}</button>
         </div>
       )}
 
-      <div className="mj-h">{d.on_site ? '可以做的作业' : '分配给我的作业'}</div>
-      {!others.length && <div className="mz-empty">{d.on_site ? '暂时没有作业，等驻仓经理派工' : '上班打卡后会显示本仓的作业'}</div>}
+      <div className="mj-h">{d.on_site ? ui("可以做的作业") : ui("分配给我的作业")}</div>
+      {!others.length && <div className="mz-empty">{d.on_site ? ui("暂时没有作业，等驻仓经理派工") : ui("上班打卡后会显示本仓的作业")}</div>}
       {others.map(job => (
         <div key={job.id} className="mj-job">
           <div className="mj-job-main">
-            <div className="mj-title">{job.title}{job.assigned && <span className="mj-tag">派给我</span>}{RISK[job.risk] && <span className={`mj-tag ${RISK[job.risk][1]}`}>{RISK[job.risk][0]}</span>}</div>
-            <div className="mj-sub">{parts(job.op_label, job.reference_no, `${job.crew_working} 人在做`, job.due_at && `截止 ${clockText(job.due_at)}`)}</div>
+            <div className="mj-title"><bdi>{job.title}</bdi>{job.assigned && <span className="mj-tag">{ui("派给我")}</span>}{RISK[job.risk] && <span className={`mj-tag ${RISK[job.risk][1]}`}>{ui(RISK[job.risk][0])}</span>}</div>
+            <div className="mj-sub"><bdi>{parts(job.op_label, job.reference_no)}</bdi> · {ui("正在作业人数")} <bdi>{formatNumber(job.crew_working, lang)}</bdi>{job.due_at && <> · {ui("截止")} <bdi>{clockText(job.due_at, lang)}</bdi></>}</div>
             <JobBars job={job} />
           </div>
-          <button className="mj-start" disabled={!d.on_site} onClick={() => act(job, 'start')}><Play size={22} />{job.started_at ? '加入 / 继续' : '开工'}</button>
+          <button className="mj-start" disabled={!d.on_site} onClick={() => act(job, 'start')}><Play size={22} />{job.started_at ? ui("加入 / 继续") : ui("开工")}</button>
         </div>
       ))}
-      {!d.on_site && <div className="tm" style={{ marginTop: 10, display: 'flex', gap: 6, alignItems: 'center' }}><ScanLine size={14} />手机相机直接扫门口二维码也可以。</div>}
+      {!d.on_site && <div className="tm" style={{ marginTop: 10, display: 'flex', gap: 6, alignItems: 'center' }}><ScanLine size={14} />{ui("手机相机直接扫门口二维码也可以。")}</div>}
     </div>
   );
 }
 
 export function JobBars({ job }) {
+  const { ui, lang } = useLang();
   return (
     <div className="mj-bars">
-      <div className="mj-bar"><span>进度</span><i><b style={{ width: pct(job.progress) }} /></i><em>{job.planned_qty ? `${job.done_qty}/${job.planned_qty} ${job.unit || ''}` : `${job.done_qty} ${job.unit || ''}`}</em></div>
-      {job.time_used != null && <div className={`mj-bar time ${job.time_used > 1 ? 'bad' : job.risk === 'risk' ? 'warn' : ''}`}><span>时间</span><i><b style={{ width: pct(job.time_used) }} /></i><em>{pct(job.time_used)}</em></div>}
+      <div className="mj-bar"><span>{ui("进度")}</span><i><b style={{ width: pct(job.progress) }} /></i><em><bdi>{formatNumber(job.done_qty, lang)}{job.planned_qty ? `/${formatNumber(job.planned_qty, lang)}` : ""} {unitLabel(job.unit, lang)}</bdi></em></div>
+      {job.time_used != null && <div className={`mj-bar time ${job.time_used > 1 ? 'bad' : job.risk === 'risk' ? 'warn' : ''}`}><span>{ui("时间")}</span><i><b style={{ width: pct(job.time_used) }} /></i><em><bdi>{formatNumber(Math.min(1, job.time_used || 0), lang, { style: "percent" })}</bdi></em></div>}
     </div>
   );
 }

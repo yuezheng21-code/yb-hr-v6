@@ -1288,5 +1288,490 @@
     "de": "Mit Handscanner scannen oder Code eingeben",
     "en": "Use a handheld scanner or enter the code",
     "ar": "استخدم ماسحاً يدوياً أو أدخل الرمز"
+  },
+  "已超时": {
+    "de": "Überfällig",
+    "en": "Overdue",
+    "ar": "متأخر"
+  },
+  "有超时风险": {
+    "de": "Termin gefährdet",
+    "en": "At risk of delay",
+    "ar": "معرض للتأخير"
+  },
+  "停滞": {
+    "de": "Stillstand",
+    "en": "Stalled",
+    "ar": "متوقف"
+  },
+  "超时完成": {
+    "de": "Verspätet abgeschlossen",
+    "en": "Completed late",
+    "ar": "اكتمل متأخراً"
+  },
+  "这个仓的 WMS 暂时连不上，请找驻仓经理": {
+    "de": "Das WMS ist derzeit nicht erreichbar. Bitte die Lagerleitung kontaktieren.",
+    "en": "The warehouse system is unavailable. Contact the warehouse manager.",
+    "ar": "نظام المستودع غير متاح حالياً. تواصل مع مدير المستودع."
+  },
+  "这个仓的 WMS 已停用：请找驻仓经理": {
+    "de": "Das WMS dieses Lagers wurde deaktiviert. Bitte die Lagerleitung kontaktieren.",
+    "en": "This warehouse system has been disabled. Contact the warehouse manager.",
+    "ar": "تم إيقاف نظام هذا المستودع. تواصل مع مدير المستودع."
+  },
+  "这个仓的 WMS 暂时进不去，请找驻仓经理": {
+    "de": "Der WMS-Zugang ist derzeit nicht möglich. Bitte die Lagerleitung kontaktieren.",
+    "en": "You cannot enter this warehouse system right now. Contact the warehouse manager.",
+    "ar": "يتعذر الدخول إلى نظام المستودع حالياً. تواصل مع مدير المستودع."
+  },
+  "请输入非负数量，不要使用千位分隔符。": {
+    "de": "Bitte eine Zahl ab 0 ohne Tausendertrennzeichen eingeben.",
+    "en": "Enter a number of 0 or more, without thousands separators.",
+    "ar": "أدخل عدداً يساوي صفراً أو أكثر، دون فواصل الآلاف."
+  },
+  "仓库扫码作业": {
+    "de": "Lageraufgaben per Scan",
+    "en": "Warehouse scanning tasks",
+    "ar": "مهام المستودع بالمسح"
+  },
+  "已在这里上班": {
+    "de": "Hier eingestempelt",
+    "en": "Clocked in here",
+    "ar": "تم تسجيل الحضور هنا"
+  },
+  "今天在这个仓": {
+    "de": "Heute in diesem Lager",
+    "en": "At this warehouse today",
+    "ar": "في هذا المستودع اليوم"
+  },
+  "单独开通": {
+    "de": "Zusätzlicher Zugang",
+    "en": "Additional access",
+    "ar": "صلاحية دخول إضافية"
+  },
+  "正在打开…": {
+    "de": "Wird geöffnet…",
+    "en": "Opening…",
+    "ar": "جارٍ الفتح…"
+  },
+  "进入 PDA": {
+    "de": "PDA öffnen",
+    "en": "Open PDA",
+    "ar": "فتح جهاز المسح"
+  },
+  "点一下直接进这个仓的 PDA 扫码接任务、计件，用本系统账号，不用另外的密码。": {
+    "de": "PDA für dieses Lager öffnen, Aufgaben scannen und Mengen erfassen. Ihr bestehendes Konto genügt; kein zusätzliches Passwort nötig.",
+    "en": "Open this warehouse’s PDA to scan tasks and record quantities with your existing account. No extra password is needed.",
+    "ar": "افتح واجهة المسح لهذا المستودع لاستلام المهام وتسجيل الكميات بحسابك الحالي، دون كلمة مرور إضافية."
+  },
+  "已在仓库上班": {
+    "de": "Im Lager eingestempelt",
+    "en": "Clocked in at warehouse",
+    "ar": "تم تسجيل الحضور في المستودع"
+  },
+  "还没有上班打卡": {
+    "de": "Noch nicht eingestempelt",
+    "en": "Not clocked in yet",
+    "ar": "لم تسجل الحضور بعد"
+  },
+  "扫仓库门口的二维码上班": {
+    "de": "Zum Einstempeln den QR-Code am Lagereingang scannen.",
+    "en": "Scan the QR code at the warehouse entrance to clock in.",
+    "ar": "امسح رمز الاستجابة السريعة عند مدخل المستودع لتسجيل الحضور."
+  },
+  "扫码下班": {
+    "de": "Zum Ausstempeln scannen",
+    "en": "Scan to clock out",
+    "ar": "امسح لتسجيل الانصراف"
+  },
+  "扫码上班": {
+    "de": "Zum Einstempeln scannen",
+    "en": "Scan to clock in",
+    "ar": "امسح لتسجيل الحضور"
+  },
+  "门口没有二维码？": {
+    "de": "Kein QR-Code am Eingang?",
+    "en": "No QR code at the entrance?",
+    "ar": "لا يوجد رمز عند المدخل؟"
+  },
+  "用定位打卡": {
+    "de": "Mit Standort stempeln",
+    "en": "Clock in or out using location",
+    "ar": "تسجيل الحضور أو الانصراف بالموقع"
+  },
+  "我的工牌": {
+    "de": "Mein Mitarbeiterausweis",
+    "en": "My staff badge",
+    "ar": "بطاقتي الوظيفية"
+  },
+  "在现场平板上把屏幕对准摄像头，或让组长扫。屏幕调亮一点更好扫。和纸质工牌是同一张，补发后旧码一起失效。": {
+    "de": "Den Bildschirm vor die Kamera des Standort-Tablets halten oder von der Teamleitung scannen lassen. Eine höhere Helligkeit erleichtert das Scannen. Digitaler und gedruckter Ausweis nutzen denselben Code. Nach einer Neuausstellung sind beide alten Codes ungültig.",
+    "en": "Show this screen to the site tablet camera or ask your team leader to scan it. Increase screen brightness if needed. This uses the same code as your printed badge. Reissuing a badge invalidates both old copies.",
+    "ar": "اعرض الشاشة أمام كاميرا جهاز الموقع أو اطلب من قائد الفريق مسحها. ارفع سطوع الشاشة لتسهيل المسح. تستخدم البطاقة الرقمية والورقية الرمز نفسه، وعند إعادة إصدار البطاقة يبطل الرمز القديم في النسختين."
+  },
+  "正在做": {
+    "de": "In Bearbeitung",
+    "en": "Working now",
+    "ar": "قيد العمل"
+  },
+  "已用分钟": {
+    "de": "Verstrichene Minuten",
+    "en": "Minutes elapsed",
+    "ar": "الدقائق المنقضية"
+  },
+  "截止": {
+    "de": "Fällig um",
+    "en": "Due by",
+    "ar": "الموعد النهائي"
+  },
+  "报数量": {
+    "de": "Menge melden",
+    "en": "Report quantity",
+    "ar": "تسجيل الكمية"
+  },
+  "暂停": {
+    "de": "Pausieren",
+    "en": "Pause",
+    "ar": "إيقاف مؤقت"
+  },
+  "我的部分完成": {
+    "de": "Meinen Anteil abschließen",
+    "en": "Finish my part",
+    "ar": "إنهاء حصتي"
+  },
+  "整个任务已全部完成。你这段完成了多少？（没有可留空）": {
+    "de": "Die gesamte Aufgabe ist erledigt. Welche Menge haben Sie zuletzt erledigt? Ohne weitere Menge leer lassen.",
+    "en": "The whole task is complete. How much did you complete in this session? Leave blank for no additional quantity.",
+    "ar": "اكتملت المهمة بالكامل. ما الكمية التي أنجزتها في هذه الفترة؟ اترك الحقل فارغاً إن لم تكن هناك كمية إضافية."
+  },
+  "确认整个任务已完成？": {
+    "de": "Ist die gesamte Aufgabe wirklich abgeschlossen?",
+    "en": "Confirm that the entire task is complete?",
+    "ar": "هل تؤكد اكتمال المهمة بالكامل؟"
+  },
+  "整个任务完成": {
+    "de": "Gesamte Aufgabe abschließen",
+    "en": "Finish entire task",
+    "ar": "إنهاء المهمة بالكامل"
+  },
+  "为什么暂停？": {
+    "de": "Warum wird pausiert?",
+    "en": "Why are you pausing?",
+    "ar": "ما سبب الإيقاف المؤقت؟"
+  },
+  "可以做的作业": {
+    "de": "Verfügbare Aufgaben",
+    "en": "Available tasks",
+    "ar": "المهام المتاحة"
+  },
+  "分配给我的作业": {
+    "de": "Mir zugewiesene Aufgaben",
+    "en": "Tasks assigned to me",
+    "ar": "المهام المسندة إليّ"
+  },
+  "暂时没有作业，等驻仓经理派工": {
+    "de": "Noch keine Aufgaben. Bitte auf die Zuweisung durch die Lagerleitung warten.",
+    "en": "No tasks yet. Wait for the warehouse manager to assign work.",
+    "ar": "لا توجد مهام حالياً. انتظر إسناد العمل من مدير المستودع."
+  },
+  "上班打卡后会显示本仓的作业": {
+    "de": "Nach dem Einstempeln werden die Aufgaben dieses Lagers angezeigt.",
+    "en": "Tasks for this warehouse appear after you clock in.",
+    "ar": "تظهر مهام هذا المستودع بعد تسجيل الحضور."
+  },
+  "派给我": {
+    "de": "Mir zugewiesen",
+    "en": "Assigned to me",
+    "ar": "مسندة إليّ"
+  },
+  "正在作业人数": {
+    "de": "Aktive Mitarbeitende",
+    "en": "People working",
+    "ar": "عدد العاملين حالياً"
+  },
+  "加入 / 继续": {
+    "de": "Mitmachen / Fortsetzen",
+    "en": "Join / Resume",
+    "ar": "الانضمام / المتابعة"
+  },
+  "开工": {
+    "de": "Starten",
+    "en": "Start work",
+    "ar": "بدء العمل"
+  },
+  "手机相机直接扫门口二维码也可以。": {
+    "de": "Sie können den QR-Code am Eingang auch direkt mit der Handykamera scannen.",
+    "en": "You can also scan the entrance QR code directly with your phone camera.",
+    "ar": "يمكنك أيضاً مسح الرمز عند المدخل مباشرة بكاميرا هاتفك."
+  },
+  "进度": {
+    "de": "Fortschritt",
+    "en": "Progress",
+    "ar": "التقدم"
+  },
+  "我的作业": {
+    "de": "Meine Aufgaben",
+    "en": "My tasks",
+    "ar": "مهامي"
+  },
+  "反馈组长": {
+    "de": "Rückmeldung",
+    "en": "Contact team leader",
+    "ar": "مراسلة قائد الفريق"
+  },
+  "工时单": {
+    "de": "Stundennachweis",
+    "en": "Time statement",
+    "ar": "كشف ساعات العمل"
+  },
+  "逐条核对": {
+    "de": "Einträge prüfen",
+    "en": "Check each record",
+    "ar": "مراجعة كل سجل"
+  },
+  "未读": {
+    "de": "Ungelesen",
+    "en": "Unread",
+    "ar": "غير مقروء"
+  },
+  "已读": {
+    "de": "Gelesen",
+    "en": "Read",
+    "ar": "مقروء"
+  },
+  "现场主管": {
+    "de": "Standortleitung",
+    "en": "Site supervisor",
+    "ar": "مشرف الموقع"
+  },
+  "管理层": {
+    "de": "Geschäftsleitung",
+    "en": "Management",
+    "ar": "الإدارة"
+  },
+  "公告接收人": {
+    "de": "Mitteilungsempfänger",
+    "en": "Announcement recipient",
+    "ar": "مستلم الإعلان"
+  },
+  "反馈已发送。": {
+    "de": "Ihre Rückmeldung wurde gesendet.",
+    "en": "Your feedback has been sent.",
+    "ar": "تم إرسال ملاحظاتك."
+  },
+  "反馈列表暂时无法加载；已填写内容保留，请刷新重试。": {
+    "de": "Die Rückmeldungen konnten nicht geladen werden. Ihre Eingaben bleiben erhalten. Bitte aktualisieren.",
+    "en": "Feedback could not be loaded. Your entries are preserved. Refresh to try again.",
+    "ar": "تعذر تحميل قائمة الملاحظات. تم الاحتفاظ بما كتبته. حدّث القائمة للمحاولة مجدداً."
+  },
+  "发送未确认；请先刷新列表核对，避免重复提交。": {
+    "de": "Der Versand konnte nicht bestätigt werden. Bitte zuerst die Liste aktualisieren, um doppelte Meldungen zu vermeiden.",
+    "en": "Sending could not be confirmed. Refresh the list before resubmitting to avoid duplicates.",
+    "ar": "لم يتأكد الإرسال. حدّث القائمة وتحقق منها قبل إعادة الإرسال لتجنب التكرار."
+  },
+  "向组长反馈": {
+    "de": "Rückmeldung an die Teamleitung",
+    "en": "Send feedback to your team leader",
+    "ar": "إرسال ملاحظات إلى قائد الفريق"
+  },
+  "反馈只发送给当前岗位链中的组长或现场管理人员。": {
+    "de": "Die Rückmeldung geht nur an die für Ihren Einsatz zuständige Team- oder Standortleitung.",
+    "en": "Feedback is sent only to the team leader or site manager responsible for your current assignment.",
+    "ar": "تُرسل الملاحظات فقط إلى قائد الفريق أو مسؤول الموقع المختص بتكليفك الحالي."
+  },
+  "反馈接收人": {
+    "de": "Empfänger",
+    "en": "Feedback recipient",
+    "ar": "مستلم الملاحظات"
+  },
+  "暂无可用接收人，请联系驻仓经理。": {
+    "de": "Kein Empfänger verfügbar. Bitte die Lagerleitung kontaktieren.",
+    "en": "No recipient is available. Contact the warehouse manager.",
+    "ar": "لا يوجد مستلم متاح. تواصل مع مدير المستودع."
+  },
+  "反馈主题": {
+    "de": "Betreff",
+    "en": "Subject",
+    "ar": "الموضوع"
+  },
+  "反馈内容": {
+    "de": "Ihre Rückmeldung",
+    "en": "Your feedback",
+    "ar": "ملاحظاتك"
+  },
+  "请写下工时、工作条件、建议或需要协助的事项": {
+    "de": "Arbeitszeiten, Arbeitsbedingungen, Vorschläge oder benötigte Unterstützung beschreiben.",
+    "en": "Describe hours, working conditions, suggestions or anything you need help with.",
+    "ar": "اكتب عن ساعات العمل أو ظروفه أو اقتراحاتك أو ما تحتاج فيه إلى مساعدة."
+  },
+  "发送中…": {
+    "de": "Wird gesendet…",
+    "en": "Sending…",
+    "ar": "جارٍ الإرسال…"
+  },
+  "提交反馈": {
+    "de": "Rückmeldung senden",
+    "en": "Send feedback",
+    "ar": "إرسال الملاحظات"
+  },
+  "我的反馈": {
+    "de": "Meine Rückmeldungen",
+    "en": "My feedback",
+    "ar": "ملاحظاتي"
+  },
+  "还没有提交反馈。": {
+    "de": "Noch keine Rückmeldungen gesendet.",
+    "en": "You have not sent any feedback yet.",
+    "ar": "لم ترسل أي ملاحظات بعد."
+  },
+  "工人工作台": {
+    "de": "Mitarbeiterportal",
+    "en": "Worker portal",
+    "ar": "بوابة العامل"
+  },
+  "退出": {
+    "de": "Abmelden",
+    "en": "Sign out",
+    "ar": "تسجيل الخروج"
+  },
+  "确认表示你已查看这条记录；如工时或数量不符，请选择“提出异议”并写明原因。": {
+    "de": "Mit der Bestätigung erklären Sie, dass Sie den Eintrag geprüft haben. Stimmen Stunden oder Mengen nicht, wählen Sie „Einwand erheben“ und begründen Sie ihn.",
+    "en": "Confirming means you have reviewed this record. If hours or quantities are incorrect, choose “Raise an objection” and explain why.",
+    "ar": "يعني التأكيد أنك راجعت هذا السجل. إذا كانت الساعات أو الكميات غير صحيحة، فاختر «تقديم اعتراض» واذكر السبب."
+  },
+  "工人手机端导航": {
+    "de": "Navigation im Mitarbeiterportal",
+    "en": "Worker mobile navigation",
+    "ar": "التنقل في بوابة العامل"
+  },
+  "件": {
+    "de": "Stück",
+    "en": "items",
+    "ar": "قطع"
+  },
+  "箱": {
+    "de": "Kartons",
+    "en": "cartons",
+    "ar": "صناديق"
+  },
+  "托盘": {
+    "de": "Paletten",
+    "en": "pallets",
+    "ar": "منصات تحميل"
+  },
+  "单": {
+    "de": "Aufträge",
+    "en": "orders",
+    "ar": "طلبات"
+  },
+  "等货": {
+    "de": "Warten auf Ware",
+    "en": "Waiting for goods",
+    "ar": "انتظار البضائع"
+  },
+  "等车 / 等柜": {
+    "de": "Warten auf Lkw / Container",
+    "en": "Waiting for truck / container",
+    "ar": "انتظار الشاحنة / الحاوية"
+  },
+  "设备故障": {
+    "de": "Gerätestörung",
+    "en": "Equipment fault",
+    "ar": "عطل في المعدات"
+  },
+  "调去别的任务": {
+    "de": "Wechsel zu anderer Aufgabe",
+    "en": "Moved to another task",
+    "ar": "الانتقال إلى مهمة أخرى"
+  },
+  "等指令": {
+    "de": "Warten auf Anweisung",
+    "en": "Waiting for instructions",
+    "ar": "انتظار التعليمات"
+  },
+  "等甲方放行 / 工单": {
+    "de": "Warten auf Freigabe / Arbeitsauftrag des Kunden",
+    "en": "Waiting for client release / work order",
+    "ar": "انتظار موافقة العميل / أمر العمل"
+  },
+  "其他": {
+    "de": "Sonstiges",
+    "en": "Other",
+    "ar": "أخرى"
+  },
+  "本次增加数量": {
+    "de": "Zusätzlich erledigte Menge",
+    "en": "Additional quantity completed",
+    "ar": "الكمية الإضافية المنجزة"
+  },
+  "本次完成数量（没有可留空）": {
+    "de": "Erledigte Menge in diesem Abschnitt (ohne weitere Menge leer lassen)",
+    "en": "Quantity completed this session (leave blank for no additional quantity)",
+    "ar": "الكمية المنجزة في هذه الفترة (اتركها فارغة إن لم تكن هناك كمية إضافية)"
+  },
+  "单位": {
+    "de": "Einheit",
+    "en": "Unit",
+    "ar": "الوحدة"
+  },
+  "收件人超出当前组织范围": {
+    "de": "Der Empfänger liegt außerhalb Ihres zuständigen Organisationsbereichs.",
+    "en": "The recipient is outside your current organisational scope.",
+    "ar": "المستلم خارج نطاقك التنظيمي الحالي."
+  },
+  "工人账号未关联员工档案，无法创建异常工单": {
+    "de": "Das Konto ist keinem Mitarbeiterprofil zugeordnet. Es kann kein Vorgang erstellt werden.",
+    "en": "Your account is not linked to an employee record. A case cannot be created.",
+    "ar": "حسابك غير مرتبط بملف موظف. يتعذر إنشاء طلب معالجة."
+  },
+  "任务已结束": {
+    "de": "Die Aufgabe ist bereits beendet.",
+    "en": "The task has already ended.",
+    "ar": "انتهت المهمة بالفعل."
+  },
+  "请先扫码上班打卡": {
+    "de": "Bitte zuerst per Scan einstempeln.",
+    "en": "Scan to clock in first.",
+    "ar": "امسح الرمز لتسجيل الحضور أولاً."
+  },
+  "这个任务需要驻仓经理分配": {
+    "de": "Diese Aufgabe muss von der Lagerleitung zugewiesen werden.",
+    "en": "The warehouse manager must assign this task.",
+    "ar": "يجب أن يسند مدير المستودع هذه المهمة."
+  },
+  "这个任务属于别的客户合同，你没有派驻在这里": {
+    "de": "Die Aufgabe gehört zu einem anderen Kundenvertrag. Sie sind dort nicht eingesetzt.",
+    "en": "This task belongs to another client contract. You are not assigned there.",
+    "ar": "تتبع هذه المهمة عقد عميل آخر، وأنت غير مكلّف بالعمل ضمنه."
+  },
+  "请选择暂停原因": {
+    "de": "Bitte einen Pausengrund wählen.",
+    "en": "Select a reason for pausing.",
+    "ar": "اختر سبب الإيقاف المؤقت."
+  },
+  "你当前没有在做这个任务": {
+    "de": "Sie arbeiten derzeit nicht an dieser Aufgabe.",
+    "en": "You are not currently working on this task.",
+    "ar": "أنت لا تعمل على هذه المهمة حالياً."
+  },
+  "请先开工": {
+    "de": "Bitte zuerst die Aufgabe starten.",
+    "en": "Start the task first.",
+    "ar": "ابدأ المهمة أولاً."
+  },
+  "只有参与这个任务的人可以完结它": {
+    "de": "Nur Beteiligte können diese Aufgabe abschließen.",
+    "en": "Only people taking part in this task can close it.",
+    "ar": "يمكن للمشاركين في هذه المهمة فقط إنهاؤها."
+  },
+  "承揽 / 服务的活没有「等指令」：甲方不给我们的人下指令，等的是甲方放行或工单，请选「等甲方放行 / 工单」": {
+    "de": "Bei Werk- oder Dienstverträgen ist „Warten auf Anweisung“ nicht vorgesehen. Der Kunde erteilt unserem Personal keine Anweisungen. Bitte „Warten auf Freigabe / Arbeitsauftrag des Kunden“ wählen.",
+    "en": "For work or service contracts, “Waiting for instructions” is not available: the client does not direct our staff. Select “Waiting for client release / work order”.",
+    "ar": "لا يتاح خيار «انتظار التعليمات» في عقود المقاولة أو الخدمات، إذ لا يوجّه العميل موظفينا. اختر «انتظار موافقة العميل / أمر العمل»."
+  },
+  "派遣的活由甲方指挥，等的是甲方的指令，请选「等指令」": {
+    "de": "Bei Arbeitnehmerüberlassung erteilt der Kunde die Anweisungen. Bitte „Warten auf Anweisung“ wählen.",
+    "en": "For temporary agency work, the client directs the work. Select “Waiting for instructions”.",
+    "ar": "في العمل المؤقت لدى العميل، يوجّه العميل العمل. اختر «انتظار التعليمات»."
   }
 }
