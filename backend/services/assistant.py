@@ -129,14 +129,15 @@ def rules_answer(skill: str, question: str, context: Optional[dict]) -> str:
     facts = ctx.get("facts") or {}
     page = ctx.get("page") or "这个流程"
     now = next((s for s in steps if s.get("state") == "bad"), None) or next((s for s in steps if s.get("state") == "jam"), None) \
-        or next((s for s in steps if s.get("state") == "cur"), None)
+        or next((s for s in steps if s.get("state") == "cur"), None) \
+        or next((s for s in steps if s.get("state") == "todo"), None)
     lines: list[str] = []
     if skill == "next_step":
         if now:
             lines.append(f"现在做：{now.get('label')}" + (f"（{now.get('sub')}）" if now.get("sub") else ""))
             if now.get("help"):
                 lines.append(f"怎么做：{now['help']}")
-        elif steps:
+        elif steps and all(s.get("state") == "done" for s in steps):
             lines.append(f"{page}本期已经走完，没有要处理的步骤。")
         rest = [s for s in steps if s is not now and s.get("state") in ("cur", "todo", "bad", "jam")]
         if rest:
