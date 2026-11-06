@@ -39,6 +39,9 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,webmanifest}'],
+        // The offline app shell includes the reviewed four-language catalog. Keep the cap explicit so a
+        // translated workflow is still precached; 3 MiB remains a hard build-time ceiling for the main chunk.
+        maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         // the app shell opens offline; API calls and server pages are never answered with it
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/health/, /^\/docs/, /^\/static\//],

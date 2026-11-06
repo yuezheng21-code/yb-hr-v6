@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import Flow, { markJam } from './Flow.jsx';
 import Assistant from './Assistant.jsx';
+import { useLang } from '../context/LangContext.jsx';
 
 /**
  * ProcessGuide — the same block at the top of every page that is a process:
@@ -12,6 +13,7 @@ import Assistant from './Assistant.jsx';
  * facts / warnings are shown to the assistant as the page's numbers and hints (what the page itself displays).
  */
 export default function ProcessGuide({ title = '流程', page, path, steps, jamAt, facts, warnings, note, token, children }) {
+  const { ui } = useLang();
   const [how, setHow] = useState(false);
   const marked = markJam(steps || [], jamAt);
   const now = marked.find(s => s.state === 'bad') || marked.find(s => s.state === 'jam') || marked.find(s => s.state === 'cur');
@@ -20,28 +22,28 @@ export default function ProcessGuide({ title = '流程', page, path, steps, jamA
   return (
     <div className="mz-card pg">
       <div className="pg-h">
-        <span className="pg-t">{title}</span>
-        {note && <span className="mz-muted">{note}</span>}
+        <span className="pg-t">{ui(title)}</span>
+        {note && <span className="mz-muted">{ui(note)}</span>}
         <span className="mz-grow" />
-        <button type="button" className="mz-btn mz-btn-s" onClick={() => setHow(!how)}>{how ? '收起说明' : '怎么做'}</button>
+        <button type="button" className="mz-btn mz-btn-s" onClick={() => setHow(!how)}>{ui(how ? '收起说明' : '怎么做')}</button>
         <Assistant token={token} page={page || title} path={path} steps={marked} facts={facts} warnings={warnings} />
       </div>
       <div style={{ overflowX: 'auto' }}><Flow steps={marked} jamAt={Infinity} /></div>
       {now && (
         <div className={`pg-now ${now.state}`}>
-          <b>{word}：{now.label}</b>
-          {now.sub && <span className="mz-muted">{now.sub}</span>}
-          {now.onClick && <button type="button" className="mz-btn mz-btn-s" onClick={now.onClick}>去处理</button>}
-          {now.help && <div className="pg-help">{now.help}</div>}
+          <b>{ui(word)}：{ui(now.label)}</b>
+          {now.sub && <span className="mz-muted">{ui(now.sub)}</span>}
+          {now.onClick && <button type="button" className="mz-btn mz-btn-s" onClick={now.onClick}>{ui('去处理')}</button>}
+          {now.help && <div className="pg-help">{ui(now.help)}</div>}
         </div>
       )}
-      {!now && finished && <div className="pg-now done">这个流程本期已经走完。</div>}
+      {!now && finished && <div className="pg-now done">{ui('这个流程本期已经走完。')}</div>}
       {how && (
         <ol className="pg-steps">
           {marked.map((s, i) => (
             <li key={i} className={s.state || 'todo'}>
-              <b>{s.label}</b>{s.sub && <span className="mz-muted"> · {s.sub}</span>}
-              {s.help && <div className="pg-help">{s.help}</div>}
+              <b>{ui(s.label)}</b>{s.sub && <span className="mz-muted"> · {ui(s.sub)}</span>}
+              {s.help && <div className="pg-help">{ui(s.help)}</div>}
             </li>
           ))}
         </ol>
