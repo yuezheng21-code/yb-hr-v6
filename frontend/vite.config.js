@@ -12,8 +12,8 @@ export default defineConfig({
       // and long-press shortcuts to the screens used most on site.
       manifest: {
         id: '/apps',
-        name: '神益工作台 · Segen & Yi',
-        short_name: '神益工作台',
+        name: '神益实业 · Shenyi Industries',
+        short_name: '神益实业',
         description: '打卡、作业、现场派工、实时看板与人事管理',
         theme_color: '#1c2430',
         background_color: '#f6f5f2',
@@ -38,7 +38,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,webmanifest}'],
         // the app shell opens offline; API calls and server pages are never answered with it
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/health/, /^\/docs/, /^\/static\//],

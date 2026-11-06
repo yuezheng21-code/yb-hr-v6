@@ -37,7 +37,7 @@ DEFAULTS: dict[str, Any] = {
     "sla_report_auto": True,
     # 集团结构：sisters = 三家独立 GmbH、同一批股东、没有集团主体（现状）；holding = 已设控股公司持有三家股权
     "group_structure": "sisters",
-    # 品牌名（例如「神益集团」）：只用于内部显示和信头上的 "Ein Unternehmen der … Gruppe"，不是法律名称
+    # 品牌名（例如「神益实业」）：只用于内部显示和信头上的 "Ein Unternehmen der … Gruppe"，不是法律名称
     "group_brand": "",
     # 下发给客户仓 WMS 的人员名单和单点登录带的显示名：short = 名 + 姓的首字母（如「Ahmed K.」）；emp_no = 只带工号
     # （docs/HR与WMS仓库打通方案.md 1.4 第 5 条；services/wms_downlink.roster_name_policy 每次从数据库读）

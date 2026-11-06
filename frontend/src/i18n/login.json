@@ -1,0 +1,18 @@
+{
+  "zh": {
+    "door": "选择入口",
+    "any": "同一个账号，按权限进入对应入口；没有权限时进入你的默认首页。"
+  },
+  "de": {
+    "door": "Zugang wählen",
+    "any": "Ein Konto für alle Zugänge – ohne Berechtigung öffnet sich Ihre Startseite."
+  },
+  "en": {
+    "door": "Choose a door",
+    "any": "One account for every door – without access you land on your own home page."
+  },
+  "ar": {
+    "door": "اختر بوابة الدخول",
+    "any": "حساب واحد لجميع البوابات. يفتح النظام المساحة المسموح بها بحسب صلاحيات حسابك."
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "id": "/apps",
+  "name": "神益实业",
+  "short_name": "神益实业",
+  "description": "仓储运营与人力服务平台",
+  "lang": "zh",
+  "dir": "ltr",
+  "start_url": "/apps?source=app",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#1c2430",
+  "background_color": "#f6f5f2",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "我的作业 / 打卡",
+      "url": "/my-jobs?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "现场平板",
+      "url": "/site-tablet?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "实时作业看板",
+      "url": "/live-board?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "应用中心",
+      "url": "/apps?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    }
+  ]
+}

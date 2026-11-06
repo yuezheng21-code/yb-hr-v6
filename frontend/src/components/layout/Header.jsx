@@ -1,3 +1,4 @@
+import { roleLabel, uiText as ui } from '../../i18n/uiText.js';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ChevronRight, LayoutGrid, Menu } from 'lucide-react';
 import { useLang } from '../../context/LangContext.jsx';
@@ -35,52 +36,52 @@ export default function Header({ user, currentPage, onMobileMenuOpen }) {
   const layout = useNavLayout(token);
   const roleColor = user ? (ROLE_COLORS[user.role] || '#6a7498') : '#6a7498';
   const navItem = NAV_ITEMS.find(n => n.key === currentPage);
-  const pageLabel = navItem?.label || (navItem?.labelKey ? t(navItem.labelKey) : currentPage);
+  const pageLabel = (navItem?.label ? ui(navItem.label) : null) || (navItem?.labelKey ? t(navItem.labelKey) : currentPage);
   const group = normalizeLayout(layout).find(g => g.items.includes(currentPage))?.group;
   const depth = location.pathname.split('/').filter(Boolean).length;
   const atHome = location.pathname === HOME;
   const pagePath = '/' + (location.pathname.split('/')[1] || '');
 
   const crumbs = (
-    <nav className="crumbs" aria-label="位置">
-      <button type="button" onClick={() => navigate(HOME)}>应用中心</button>
-      {group && !atHome && <><ChevronRight size={12} /><button type="button" onClick={() => navigate(`${HOME}?g=${encodeURIComponent(group)}`)}>{group}</button></>}
+    <nav className="crumbs" aria-label={ui("位置")}>
+      <button type="button" onClick={() => navigate(HOME)}>{ui("应用中心")}</button>
+      {group && !atHome && <><ChevronRight size={12} /><button type="button" onClick={() => navigate(`${HOME}?g=${encodeURIComponent(group)}`)}>{ui(group)}</button></>}
       {!atHome && <><ChevronRight size={12} />{depth > 1 ? <button type="button" onClick={() => navigate(pagePath)}>{pageLabel}</button> : <b>{pageLabel}</b>}</>}
-      {depth > 1 && <><ChevronRight size={12} /><b>详情</b></>}
+      {depth > 1 && <><ChevronRight size={12} /><b>{ui("详情")}</b></>}
     </nav>
   );
 
   return (
     <>
-      <div className="mob-hdr">
+      <div className="mob-hdr" data-no-i18n>
         <button
-          type="button" className="mob-menu-btn" aria-label="打开菜单"
+          type="button" className="mob-menu-btn" aria-label={ui("打开菜单")}
           onClick={onMobileMenuOpen}
           // Respond to the touch directly and suppress the synthesized click, so the menu opens
           // even where tap→click conversion is unreliable, without firing twice.
           onTouchEnd={e => { e.preventDefault(); onMobileMenuOpen(); }}
         ><Menu size={20} strokeWidth={1.75} /></button>
-        {!atHome && <button type="button" className="nav-back" aria-label="返回" onClick={back}><ArrowLeft size={18} strokeWidth={1.75} /></button>}
-        <h1 style={{ fontSize:14,fontWeight:600 }}>{depth > 1 ? `${pageLabel} · 详情` : pageLabel}</h1>
+        {!atHome && <button type="button" className="nav-back" aria-label={ui("返回")} onClick={back}><ArrowLeft size={18} strokeWidth={1.75} /></button>}
+        <h1 style={{ fontSize:14,fontWeight:600 }}>{depth > 1 ? `${pageLabel} · ${ui('详情')}` : pageLabel}</h1>
         <InstallApp compact />
-        {!atHome && <button type="button" className="nav-home" aria-label="应用中心" onClick={() => navigate(HOME)}><LayoutGrid size={18} strokeWidth={1.6} /></button>}
+        {!atHome && <button type="button" className="nav-home" aria-label={ui("应用中心")} onClick={() => navigate(HOME)}><LayoutGrid size={18} strokeWidth={1.6} /></button>}
       </div>
-      <div className="hdr">
+      <div className="hdr" data-no-i18n>
         <div className="hdr-l">
-          {!atHome && <button type="button" className="nav-back" onClick={back} title="返回上一级"><ArrowLeft size={16} strokeWidth={1.75} /> 返回</button>}
+          {!atHome && <button type="button" className="nav-back" onClick={back} title={ui("返回上一级")}><ArrowLeft size={16} strokeWidth={1.75} />{ui("返回")}</button>}
           <div>
             {crumbs}
-            <h1>{depth > 1 ? `${pageLabel} · 详情` : pageLabel}</h1>
+            <h1>{depth > 1 ? `${pageLabel} · ${ui('详情')}` : pageLabel}</h1>
           </div>
         </div>
         <div className="hdr-r">
           <InstallApp />
-          {!atHome && <button type="button" className="nav-home" onClick={() => navigate(HOME)} title="应用中心"><LayoutGrid size={16} strokeWidth={1.6} /></button>}
+          {!atHome && <button type="button" className="nav-home" onClick={() => navigate(HOME)} title={ui("应用中心")}><LayoutGrid size={16} strokeWidth={1.6} /></button>}
           <div className="uc">
             <div className="ua" style={{ background:roleColor }}>{user?.display_name?.[0]}</div>
             <div>
-              <div className="un">{user?.display_name}</div>
-              <div className="ur">{user?.role}</div>
+              <div className="un"><bdi data-no-i18n>{user?.display_name}</bdi></div>
+              <div className="ur">{roleLabel(user?.role)}</div>
             </div>
           </div>
         </div>

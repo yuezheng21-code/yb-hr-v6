@@ -1,0 +1,75 @@
+{
+  "id": "/apps",
+  "name": "Segen & Yi Industrie",
+  "short_name": "Segen & Yi Industrie",
+  "description": "Lagerbetrieb & Personallösungen",
+  "lang": "de",
+  "dir": "ltr",
+  "start_url": "/apps?source=app",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#1c2430",
+  "background_color": "#f6f5f2",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Meine Arbeit / Stempeln",
+      "url": "/my-jobs?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Standort-Tablet",
+      "url": "/site-tablet?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Live-Arbeitsübersicht",
+      "url": "/live-board?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "App-Center",
+      "url": "/apps?source=app",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    }
+  ]
+}

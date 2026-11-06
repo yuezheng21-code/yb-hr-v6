@@ -1,0 +1,1112 @@
+{
+  "神益实业": {
+    "en": "Shenyi Industries",
+    "de": "Segen & Yi Industrie",
+    "ar": "شين يي للصناعة"
+  },
+  "工时更正案件": {
+    "en": "Time correction cases",
+    "de": "Fälle zur Zeitkorrektur",
+    "ar": "طلبات تصحيح أوقات العمل"
+  },
+  "待复核": {
+    "en": "Awaiting review",
+    "de": "Zur Prüfung",
+    "ar": "بانتظار المراجعة"
+  },
+  "待处理规则确认": {
+    "en": "Awaiting processing policy",
+    "de": "Verfahrensentscheidung ausstehend",
+    "ar": "بانتظار تحديد إجراء المعالجة"
+  },
+  "已拒绝": {
+    "en": "Rejected",
+    "de": "Abgelehnt",
+    "ar": "مرفوض"
+  },
+  "已撤回": {
+    "en": "Withdrawn",
+    "de": "Zurückgezogen",
+    "ar": "تم السحب"
+  },
+  "建案": {
+    "en": "Create case",
+    "de": "Fall anlegen",
+    "ar": "إنشاء طلب"
+  },
+  "补充意见": {
+    "en": "Add note",
+    "de": "Stellungnahme ergänzen",
+    "ar": "إضافة ملاحظة"
+  },
+  "转待规则确认": {
+    "en": "Request policy decision",
+    "de": "Verfahrensentscheidung anfordern",
+    "ar": "طلب تحديد الإجراء"
+  },
+  "拒绝": {
+    "en": "Reject",
+    "de": "Ablehnen",
+    "ar": "رفض"
+  },
+  "撤回": {
+    "en": "Withdraw",
+    "de": "Zurückziehen",
+    "ar": "سحب"
+  },
+  "待现场审批": {
+    "en": "Awaiting site approval",
+    "de": "Freigabe am Standort ausstehend",
+    "ar": "بانتظار موافقة الموقع"
+  },
+  "待财务审批": {
+    "en": "Awaiting finance approval",
+    "de": "Finanzfreigabe ausstehend",
+    "ar": "بانتظار موافقة المالية"
+  },
+  "已入账": {
+    "en": "Posted",
+    "de": "Gebucht",
+    "ar": "مرحّل محاسبياً"
+  },
+  "已提交": {
+    "en": "Submitted",
+    "de": "Eingereicht",
+    "ar": "مقدّم"
+  },
+  "已批准": {
+    "en": "Approved",
+    "de": "Genehmigt",
+    "ar": "معتمد"
+  },
+  "原打卡（含作废记录）": {
+    "en": "Original punches, including voided records",
+    "de": "Ursprüngliche Stempelungen einschließlich ungültiger Einträge",
+    "ar": "البصمات الأصلية، بما فيها الملغاة"
+  },
+  "类型": {
+    "en": "Type",
+    "de": "Typ",
+    "ar": "النوع"
+  },
+  "时间": {
+    "en": "Time",
+    "de": "Zeit",
+    "ar": "الوقت"
+  },
+  "上班／返岗": {
+    "en": "Clock in / return",
+    "de": "Arbeitsbeginn / Rückkehr",
+    "ar": "بدء العمل / العودة"
+  },
+  "开始休息": {
+    "en": "Start break",
+    "de": "Pause beginnen",
+    "ar": "بدء الاستراحة"
+  },
+  "下班": {
+    "en": "Clock out",
+    "de": "Arbeitsende",
+    "ar": "انتهاء العمل"
+  },
+  "已作废": {
+    "en": "Voided",
+    "de": "Ungültig",
+    "ar": "ملغى"
+  },
+  "有效": {
+    "en": "Valid",
+    "de": "Gültig",
+    "ar": "ساري"
+  },
+  "休息申报": {
+    "en": "Declared break",
+    "de": "Pausenangabe",
+    "ar": "الاستراحة المصرّح بها"
+  },
+  "分钟": {
+    "en": "minutes",
+    "de": "Minuten",
+    "ar": "دقائق"
+  },
+  "无打卡记录": {
+    "en": "No punches recorded",
+    "de": "Keine Stempelungen vorhanden",
+    "ar": "لا توجد بصمات مسجلة"
+  },
+  "工时记录": {
+    "en": "Time records",
+    "de": "Arbeitszeitnachweise",
+    "ar": "سجلات ساعات العمل"
+  },
+  "单号": {
+    "en": "Record number",
+    "de": "Belegnummer",
+    "ar": "رقم السجل"
+  },
+  "起止": {
+    "en": "Start–end",
+    "de": "Beginn–Ende",
+    "ar": "البداية–النهاية"
+  },
+  "小时": {
+    "en": "Hours",
+    "de": "Stunden",
+    "ar": "الساعات"
+  },
+  "已付期间": {
+    "en": "Paid period",
+    "de": "Abgerechneter Zeitraum",
+    "ar": "الفترة المدفوعة"
+  },
+  "无工时记录": {
+    "en": "No time records",
+    "de": "Keine Zeitnachweise vorhanden",
+    "ar": "لا توجد سجلات ساعات"
+  },
+  "操作已保存，但列表刷新失败。请刷新页面核对。": {
+    "en": "Saved, but the list could not be refreshed. Reload the page to check.",
+    "de": "Gespeichert, aber die Liste konnte nicht aktualisiert werden. Bitte Seite neu laden und prüfen.",
+    "ar": "تم الحفظ، لكن تعذّر تحديث القائمة. أعد تحميل الصفحة للتحقق."
+  },
+  "案件已保存，原工时与账务未修改。": {
+    "en": "Case saved. Original hours and accounting records are unchanged.",
+    "de": "Fall gespeichert. Ursprüngliche Zeiten und Buchungen bleiben unverändert.",
+    "ar": "تم حفظ الطلب دون تغيير ساعات العمل أو القيود المحاسبية الأصلية."
+  },
+  "请填写至少 5 个字的处理意见": {
+    "en": "Enter a note of at least 5 characters.",
+    "de": "Bitte eine Stellungnahme mit mindestens 5 Zeichen eingeben.",
+    "ar": "أدخل ملاحظة من 5 أحرف على الأقل."
+  },
+  "处理意见已保存并发送状态反馈。": {
+    "en": "Note saved and status notification sent.",
+    "de": "Stellungnahme gespeichert und Statusmeldung versendet.",
+    "ar": "تم حفظ الملاحظة وإرسال إشعار بالحالة."
+  },
+  "运营工时更正案件": {
+    "en": "Operations · time correction cases",
+    "de": "Betrieb · Fälle zur Zeitkorrektur",
+    "ar": "العمليات · طلبات تصحيح أوقات العمل"
+  },
+  "由驻仓经理及以上核对原记录、保存证据并反馈处理状态。未结案件期间，普通更正暂停写入；缺卡催办仍按原流程进行。": {
+    "en": "Site managers and higher roles review original records, retain evidence and report progress. Standard corrections are blocked while a case remains open; missing-punch reminders continue.",
+    "de": "Standortleitung und übergeordnete Rollen prüfen Originalbelege, sichern Nachweise und melden den Bearbeitungsstand. Offene Fälle sperren reguläre Korrekturen; Erinnerungen an fehlende Stempelungen laufen weiter.",
+    "ar": "يراجع مديرو المواقع ومن فوقهم السجلات الأصلية ويحفظون الأدلة ويبلّغون بحالة المعالجة. تُمنع التصحيحات العادية أثناء بقاء الطلب مفتوحاً، وتستمر تذكيرات البصمات الناقصة."
+  },
+  "新建案件": {
+    "en": "New case",
+    "de": "Neuer Fall",
+    "ar": "طلب جديد"
+  },
+  "工作日期": {
+    "en": "Work date",
+    "de": "Arbeitstag",
+    "ar": "تاريخ العمل"
+  },
+  "现场": {
+    "en": "Site",
+    "de": "Standort",
+    "ar": "الموقع"
+  },
+  "请选择现场": {
+    "en": "Select a site",
+    "de": "Standort auswählen",
+    "ar": "اختر الموقع"
+  },
+  "请选择有记录的员工": {
+    "en": "Select an employee with records",
+    "de": "Mitarbeiter mit vorhandenen Nachweisen auswählen",
+    "ar": "اختر موظفاً له سجلات"
+  },
+  "请选择有打卡或工时记录的日期；没有记录时不能建案。": {
+    "en": "Select a date with punches or time records. A case requires an existing record.",
+    "de": "Bitte einen Tag mit Stempelungen oder Zeitnachweisen wählen. Ohne Nachweis kann kein Fall angelegt werden.",
+    "ar": "اختر تاريخاً به بصمات أو سجلات ساعات. لا يمكن إنشاء طلب دون سجل موجود."
+  },
+  "建议上班时间": {
+    "en": "Proposed start time",
+    "de": "Vorgeschlagener Arbeitsbeginn",
+    "ar": "وقت البدء المقترح"
+  },
+  "建议下班时间": {
+    "en": "Proposed end time",
+    "de": "Vorgeschlagenes Arbeitsende",
+    "ar": "وقت الانتهاء المقترح"
+  },
+  "次日结束（跨夜）": {
+    "en": "Ends the next day (overnight)",
+    "de": "Ende am Folgetag (Nachtschicht)",
+    "ar": "ينتهي في اليوم التالي (عمل ليلي)"
+  },
+  "建议时间仅供核对；保存案件不会生成新工时或调整工资。": {
+    "en": "Proposed times are for review only. Saving a case does not create hours or adjust pay.",
+    "de": "Zeitvorschläge dienen nur der Prüfung. Ein gespeicherter Fall erzeugt weder neue Stunden noch eine Lohnänderung.",
+    "ar": "الأوقات المقترحة للمراجعة فقط. حفظ الطلب لا ينشئ ساعات جديدة ولا يعدّل الأجر."
+  },
+  "更正理由": {
+    "en": "Reason for correction",
+    "de": "Korrekturgrund",
+    "ar": "سبب التصحيح"
+  },
+  "证据说明": {
+    "en": "Evidence description",
+    "de": "Beschreibung der Nachweise",
+    "ar": "وصف الأدلة"
+  },
+  "记录签到表、主管核对结果或相关凭证编号": {
+    "en": "Reference the attendance sheet, supervisor check or supporting record number.",
+    "de": "Anwesenheitsliste, Prüfung durch Vorgesetzte oder Belegnummer angeben.",
+    "ar": "اذكر كشف الحضور أو نتيجة تحقق المشرف أو رقم المستند الداعم."
+  },
+  "保存案件": {
+    "en": "Save case",
+    "de": "Fall speichern",
+    "ar": "حفظ الطلب"
+  },
+  "现场案件（最近 500 条）": {
+    "en": "Site cases (latest 500)",
+    "de": "Standortfälle (letzte 500)",
+    "ar": "طلبات الموقع (آخر 500)"
+  },
+  "暂无可见案件": {
+    "en": "No cases available",
+    "de": "Keine sichtbaren Fälle",
+    "ar": "لا توجد طلبات متاحة"
+  },
+  "正在读取案件…": {
+    "en": "Loading case…",
+    "de": "Fall wird geladen…",
+    "ar": "جارٍ تحميل الطلب…"
+  },
+  "案件": {
+    "en": "Case",
+    "de": "Fall",
+    "ar": "الطلب"
+  },
+  "建议": {
+    "en": "Proposal",
+    "de": "Vorschlag",
+    "ar": "المقترح"
+  },
+  "（次日）": {
+    "en": "(next day)",
+    "de": "(Folgetag)",
+    "ar": "(اليوم التالي)"
+  },
+  "仅供核对": {
+    "en": "For review only",
+    "de": "Nur zur Prüfung",
+    "ar": "للمراجعة فقط"
+  },
+  "原记录已变化，请对照建案快照重新核对。": {
+    "en": "Original records have changed. Compare them with the snapshot taken when the case was created.",
+    "de": "Die Originalbelege haben sich geändert. Bitte mit dem Stand bei Fallanlage abgleichen.",
+    "ar": "تغيّرت السجلات الأصلية. قارنها بالنسخة المحفوظة عند إنشاء الطلب."
+  },
+  "查看建案时快照": {
+    "en": "View snapshot at creation",
+    "de": "Stand bei Fallanlage ansehen",
+    "ar": "عرض النسخة عند إنشاء الطلب"
+  },
+  "处理意见（会通知建案人和员工）": {
+    "en": "Processing note (notifies creator and employee)",
+    "de": "Stellungnahme (Benachrichtigung an Ersteller und Mitarbeiter)",
+    "ar": "ملاحظة المعالجة (يُخطَر منشئ الطلب والموظف)"
+  },
+  "拒绝案件": {
+    "en": "Reject case",
+    "de": "Fall ablehnen",
+    "ar": "رفض الطلب"
+  },
+  "撤回案件": {
+    "en": "Withdraw case",
+    "de": "Fall zurückziehen",
+    "ar": "سحب الطلب"
+  },
+  "需另一位具现场权限的负责人复核。撤回仅结束本案件，不撤回工时单。": {
+    "en": "Another authorised site manager must review this case. Withdrawal closes the case only; it does not withdraw the timesheet.",
+    "de": "Eine andere berechtigte Führungskraft muss den Fall prüfen. Das Zurückziehen beendet nur den Fall, nicht den Zeitnachweis.",
+    "ar": "يجب أن يراجع الطلب مسؤول آخر مخوّل بالموقع. السحب يُنهي الطلب فقط ولا يسحب كشف الساعات."
+  },
+  "工时执行方式尚待确认；此页不能将案件标记为已执行完成。": {
+    "en": "The method of applying corrections is still pending. This page cannot mark a case as implemented.",
+    "de": "Das Verfahren zur Umsetzung ist noch offen. Hier kann kein Fall als umgesetzt markiert werden.",
+    "ar": "لا تزال طريقة تنفيذ التصحيح قيد التحديد. لا يمكن وضع علامة «تم التنفيذ» على الطلب هنا."
+  },
+  "此入口仅记录案件，不能重开期间或调整账务。": {
+    "en": "This page records cases only. It cannot reopen periods or change accounting entries.",
+    "de": "Hier werden nur Fälle erfasst. Abrechnungszeiträume können weder geöffnet noch Buchungen geändert werden.",
+    "ar": "هذه الصفحة لتسجيل الطلبات فقط. لا يمكن إعادة فتح الفترات أو تعديل القيود المحاسبية."
+  },
+  "涉及已入账、已付或锁定期间": {
+    "en": "Includes posted, paid or locked periods",
+    "de": "Betrifft gebuchte, bezahlte oder gesperrte Zeiträume",
+    "ar": "يشمل فترات مرحّلة أو مدفوعة أو مقفلة"
+  },
+  "位置": {
+    "en": "Location",
+    "de": "Position",
+    "ar": "الموضع"
+  },
+  "详情": {
+    "en": "Details",
+    "de": "Details",
+    "ar": "التفاصيل"
+  },
+  "打开菜单": {
+    "en": "Open menu",
+    "de": "Menü öffnen",
+    "ar": "فتح القائمة"
+  },
+  "返回": {
+    "en": "Back",
+    "de": "Zurück",
+    "ar": "رجوع"
+  },
+  "返回上一级": {
+    "en": "Back to parent page",
+    "de": "Zur übergeordneten Seite",
+    "ar": "الرجوع إلى الصفحة السابقة"
+  },
+  "深色模式": {
+    "en": "Dark mode",
+    "de": "Dunkler Modus",
+    "ar": "الوضع الداكن"
+  },
+  "浅色模式": {
+    "en": "Light mode",
+    "de": "Heller Modus",
+    "ar": "الوضع الفاتح"
+  },
+  "语言": {
+    "en": "Language",
+    "de": "Sprache",
+    "ar": "اللغة"
+  },
+  "视图": {
+    "en": "View",
+    "de": "Ansicht",
+    "ar": "العرض"
+  },
+  "磁贴": {
+    "en": "Tiles",
+    "de": "Kacheln",
+    "ar": "البطاقات"
+  },
+  "脑图": {
+    "en": "Mind map",
+    "de": "Mindmap",
+    "ar": "الخريطة الذهنية"
+  },
+  "编辑布局": {
+    "en": "Edit layout",
+    "de": "Layout bearbeiten",
+    "ar": "تعديل التخطيط"
+  },
+  "+ 新分组": {
+    "en": "+ New group",
+    "de": "+ Neue Gruppe",
+    "ar": "+ مجموعة جديدة"
+  },
+  "恢复默认": {
+    "en": "Restore defaults",
+    "de": "Standard wiederherstellen",
+    "ar": "استعادة الافتراضي"
+  },
+  "保存布局": {
+    "en": "Save layout",
+    "de": "Layout speichern",
+    "ar": "حفظ التخطيط"
+  },
+  "上移分组": {
+    "en": "Move group up",
+    "de": "Gruppe nach oben",
+    "ar": "نقل المجموعة لأعلى"
+  },
+  "下移分组": {
+    "en": "Move group down",
+    "de": "Gruppe nach unten",
+    "ar": "نقل المجموعة لأسفل"
+  },
+  "删除空分组": {
+    "en": "Delete empty group",
+    "de": "Leere Gruppe löschen",
+    "ar": "حذف المجموعة الفارغة"
+  },
+  "把图标拖到这里": {
+    "en": "Drag an app here",
+    "de": "Anwendung hierher ziehen",
+    "ar": "اسحب التطبيق إلى هنا"
+  },
+  "分组名称不能为空": {
+    "en": "Group name is required.",
+    "de": "Gruppenname darf nicht leer sein.",
+    "ar": "اسم المجموعة مطلوب."
+  },
+  "布局已保存，所有人的菜单同步更新": {
+    "en": "Layout saved. Menus are updated for everyone.",
+    "de": "Layout gespeichert. Die Menüs werden für alle aktualisiert.",
+    "ar": "تم حفظ التخطيط وتحديث القوائم للجميع."
+  },
+  "已恢复默认布局": {
+    "en": "Default layout restored.",
+    "de": "Standardlayout wiederhergestellt.",
+    "ar": "تمت استعادة التخطيط الافتراضي."
+  },
+  "恢复系统默认的分组和顺序？": {
+    "en": "Restore default groups and order?",
+    "de": "Standardgruppen und Reihenfolge wiederherstellen?",
+    "ar": "استعادة المجموعات والترتيب الافتراضي؟"
+  },
+  "拖动图标到其他分组或位置；保存后左侧菜单和所有人的应用中心同步更新（各角色仍只看到自己有权限的功能）。": {
+    "en": "Drag apps between groups or positions. Saving updates everyone's menu and app centre; role permissions remain in effect.",
+    "de": "Anwendungen in andere Gruppen oder Positionen ziehen. Speichern aktualisiert Menüs und App-Center für alle; die Rollenrechte bleiben bestehen.",
+    "ar": "اسحب التطبيقات بين المجموعات أو المواضع. يؤدي الحفظ إلى تحديث القوائم ومركز التطبيقات للجميع مع بقاء صلاحيات الأدوار سارية."
+  },
+  "管理员可见全部功能。点「编辑布局」可拖拽调整分类和顺序。": {
+    "en": "Administrators can see all features. Choose Edit layout to rearrange groups and apps.",
+    "de": "Administratoren sehen alle Funktionen. Unter „Layout bearbeiten“ lassen sich Gruppen und Anwendungen verschieben.",
+    "ar": "يرى المسؤولون جميع الوظائف. اختر «تعديل التخطيط» لإعادة ترتيب المجموعات والتطبيقات."
+  },
+  "点击图标进入对应功能。": {
+    "en": "Select an app to open it.",
+    "de": "Zum Öffnen eine Anwendung auswählen.",
+    "ar": "اختر تطبيقاً لفتحه."
+  },
+  "待办中心": {
+    "en": "Task inbox",
+    "de": "Aufgabeneingang",
+    "ar": "المهام الواردة"
+  },
+  "零计件与待归属": {
+    "en": "Missing output / unassigned work",
+    "de": "Fehlende Stückzahlen / ungeklärte Zuordnung",
+    "ar": "الإنتاج المفقود / العمل غير المنسوب"
+  },
+  "客户仓 WMS（高级设置）": {
+    "en": "Client warehouse WMS (advanced)",
+    "de": "Kundenlager-WMS (erweitert)",
+    "ar": "نظام مستودع العميل (إعدادات متقدمة)"
+  },
+  "进场与待归属": {
+    "en": "Site entry / pending assignment",
+    "de": "Standortzugang / offene Zuordnung",
+    "ar": "دخول الموقع / بانتظار التعيين"
+  },
+  "工人变更汇总": {
+    "en": "Employee changes",
+    "de": "Mitarbeiteränderungen",
+    "ar": "تغييرات الموظفين"
+  },
+  "部门员工权限": {
+    "en": "Department staff permissions",
+    "de": "Berechtigungen im Fachbereich",
+    "ar": "صلاحيات موظفي القسم"
+  },
+  "客户项目全流程": {
+    "en": "Client project lifecycle",
+    "de": "Kundenprojekte von Anfang bis Ende",
+    "ar": "دورة حياة مشاريع العملاء"
+  },
+  "客户合同与工作包": {
+    "en": "Client contracts / work packages",
+    "de": "Kundenverträge / Arbeitspakete",
+    "ar": "عقود العملاء / حزم العمل"
+  },
+  "工人": {
+    "en": "Workers",
+    "de": "Mitarbeiter",
+    "ar": "الموظفون"
+  },
+  "现场管理": {
+    "en": "Site management",
+    "de": "Standortleitung",
+    "ar": "إدارة الموقع"
+  },
+  "运营后台": {
+    "en": "Operations office",
+    "de": "Betriebsverwaltung",
+    "ar": "إدارة العمليات"
+  },
+  "客户门户": {
+    "en": "Client portal",
+    "de": "Kundenportal",
+    "ar": "بوابة العملاء"
+  },
+  "仓储系统 WMS": {
+    "en": "Warehouse management system",
+    "de": "Lagerverwaltungssystem",
+    "ar": "نظام إدارة المستودعات"
+  },
+  "管理员": {
+    "en": "Administrator",
+    "de": "Administrator",
+    "ar": "مسؤول النظام"
+  },
+  "人事": {
+    "en": "Human resources",
+    "de": "Personalwesen",
+    "ar": "الموارد البشرية"
+  },
+  "财务": {
+    "en": "Finance",
+    "de": "Finanzen",
+    "ar": "المالية"
+  },
+  "运营经理": {
+    "en": "Operations manager",
+    "de": "Betriebsleitung",
+    "ar": "مدير العمليات"
+  },
+  "供应商": {
+    "en": "Supplier",
+    "de": "Dienstleister",
+    "ar": "المورّد"
+  },
+  "员工": {
+    "en": "Employee",
+    "de": "Mitarbeiter",
+    "ar": "الموظف"
+  },
+  "董事长": {
+    "en": "Chair",
+    "de": "Vorsitz",
+    "ar": "رئيس مجلس الإدارة"
+  },
+  "运营总监": {
+    "en": "Director of operations",
+    "de": "Betriebsdirektion",
+    "ar": "مدير إدارة العمليات"
+  },
+  "区域经理": {
+    "en": "Regional manager",
+    "de": "Regionalleitung",
+    "ar": "المدير الإقليمي"
+  },
+  "驻仓经理": {
+    "en": "Site manager",
+    "de": "Standortleitung",
+    "ar": "مدير الموقع"
+  },
+  "驻仓组长": {
+    "en": "Team leader",
+    "de": "Teamleitung",
+    "ar": "قائد الفريق"
+  },
+  "行政": {
+    "en": "Administration",
+    "de": "Verwaltung",
+    "ar": "الشؤون الإدارية"
+  },
+  "网络连接失败，请重试。": {
+    "en": "Connection failed. Please try again.",
+    "de": "Verbindung fehlgeschlagen. Bitte erneut versuchen.",
+    "ar": "تعذّر الاتصال. يُرجى المحاولة مجدداً."
+  },
+  "请求失败，请稍后重试。": {
+    "en": "Request failed. Please try again later.",
+    "de": "Anfrage fehlgeschlagen. Bitte später erneut versuchen.",
+    "ar": "فشل الطلب. يُرجى المحاولة لاحقاً."
+  },
+  "现场工牌": {
+    "en": "Site badge",
+    "de": "Standortausweis",
+    "ar": "بطاقة الموقع"
+  },
+  "工号": {
+    "en": "Staff number",
+    "de": "Personalnummer",
+    "ar": "الرقم الوظيفي"
+  },
+  "仓库": {
+    "en": "Warehouse",
+    "de": "Lager",
+    "ar": "المستودع"
+  },
+  "在现场平板扫二维码打卡、开工": {
+    "en": "Scan the QR code at the site tablet to clock in and start work.",
+    "de": "QR-Code am Standort-Tablet scannen, um sich anzumelden und die Arbeit zu beginnen.",
+    "ar": "امسح رمز QR على جهاز الموقع لتسجيل الحضور وبدء العمل."
+  },
+  "旧卡已作废": {
+    "en": "Previous badge voided",
+    "de": "Vorheriger Ausweis ungültig",
+    "ar": "البطاقة السابقة ملغاة"
+  },
+  "拾到请交还仓库": {
+    "en": "If found, return to the warehouse.",
+    "de": "Bei Fund bitte im Lager abgeben.",
+    "ar": "يُرجى تسليمها إلى المستودع عند العثور عليها."
+  },
+  "浏览器拦截了打印窗口，请允许弹出窗口后重试": {
+    "en": "Print window blocked. Allow pop-ups and try again.",
+    "de": "Druckfenster blockiert. Bitte Pop-ups erlauben und erneut versuchen.",
+    "ar": "حُظرت نافذة الطباعة. اسمح بالنوافذ المنبثقة ثم حاول مجدداً."
+  },
+  "按实际大小打印（不要“适合页面”）。沿虚线剪下，建议过塑或放进卡套；可贴在工作证背面。": {
+    "en": "Print at actual size, without fitting to page. Cut along the dashed lines; laminate or use a badge holder.",
+    "de": "In Originalgröße ohne Seitenanpassung drucken. An der gestrichelten Linie ausschneiden; laminieren oder eine Ausweishülle verwenden.",
+    "ar": "اطبع بالحجم الفعلي دون ملاءمة الصفحة. قصّ على الخطوط المتقطعة ثم غلّف البطاقة أو ضعها في حامل."
+  },
+  "正在生成工牌…": {
+    "en": "Generating badges…",
+    "de": "Ausweise werden erstellt…",
+    "ar": "جارٍ إنشاء البطاقات…"
+  },
+  "安装 App": {
+    "en": "Install app",
+    "de": "App installieren",
+    "ar": "تثبيت التطبيق"
+  },
+  "把神益实业安装到桌面 / 主屏幕": {
+    "en": "Install Shenyi Industries on your home screen",
+    "de": "Segen & Yi Industrie auf dem Startbildschirm installieren",
+    "ar": "تثبيت شين يي للصناعة على الشاشة الرئيسية"
+  },
+  "安装到 iPhone / iPad 主屏幕": {
+    "en": "Install on your iPhone / iPad home screen",
+    "de": "Auf dem iPhone- / iPad-Startbildschirm installieren",
+    "ar": "التثبيت على الشاشة الرئيسية لجهاز iPhone / iPad"
+  },
+  "在 Safari 中打开本页面，然后点击分享按钮。": {
+    "en": "Open this page in Safari, then tap Share.",
+    "de": "Diese Seite in Safari öffnen und auf „Teilen“ tippen.",
+    "ar": "افتح هذه الصفحة في Safari ثم اضغط على زر المشاركة."
+  },
+  "选择「添加到主屏幕」，再点击「添加」。": {
+    "en": "Choose Add to Home Screen, then tap Add.",
+    "de": "„Zum Home-Bildschirm“ und anschließend „Hinzufügen“ wählen.",
+    "ar": "اختر «إضافة إلى الشاشة الرئيسية» ثم اضغط «إضافة»."
+  },
+  "之后可从主屏幕的应用图标打开神益实业。": {
+    "en": "Open Shenyi Industries from its icon on your home screen.",
+    "de": "Segen & Yi Industrie anschließend über das Symbol auf dem Startbildschirm öffnen.",
+    "ar": "يمكنك بعد ذلك فتح شين يي للصناعة من رمز التطبيق على الشاشة الرئيسية."
+  },
+  "{count} 项": {
+    "en": "{count} apps",
+    "de": "{count} Anwendungen",
+    "ar": "{count} تطبيقات"
+  },
+  "工牌 · {count} 张": {
+    "en": "Badges · {count}",
+    "de": "Ausweise · {count}",
+    "ar": "البطاقات · {count}"
+  },
+  "第 {count} 张": {
+    "en": "Badge {count}",
+    "de": "Ausweis {count}",
+    "ar": "البطاقة {count}"
+  },
+  "{count} 分钟": {
+    "en": "{count} minutes",
+    "de": "{count} Minuten",
+    "ar": "{count} دقيقة"
+  },
+  "用户名或密码错误": {
+    "en": "Incorrect username or password.",
+    "de": "Benutzername oder Passwort falsch.",
+    "ar": "اسم المستخدم أو كلمة المرور غير صحيحة."
+  },
+  "重置链接无效或已过期": {
+    "en": "The reset link is invalid or has expired.",
+    "de": "Der Link zum Zurücksetzen ist ungültig oder abgelaufen.",
+    "ar": "رابط إعادة التعيين غير صالح أو منتهي الصلاحية."
+  },
+  "会话已超过最长期限，请重新登录": {
+    "en": "Your session has expired. Please sign in again.",
+    "de": "Ihre Sitzung ist abgelaufen. Bitte erneut anmelden.",
+    "ar": "انتهت صلاحية الجلسة. يُرجى تسجيل الدخول مجدداً."
+  },
+  "系统正在启动，请稍候…": {
+    "en": "The system is starting. Please wait…",
+    "de": "Das System startet. Bitte warten…",
+    "ar": "جارٍ بدء تشغيل النظام. يُرجى الانتظار…"
+  },
+  "服务器内部错误，请稍后重试或联系管理员": {
+    "en": "Server error. Try again later or contact an administrator.",
+    "de": "Serverfehler. Bitte später erneut versuchen oder die Administration kontaktieren.",
+    "ar": "خطأ في الخادم. حاول لاحقاً أو اتصل بمسؤول النظام."
+  },
+  "仅运营端驻仓经理及以上可处理更正案件": {
+    "en": "Only site managers and higher operations roles may process correction cases.",
+    "de": "Nur Standortleitungen und übergeordnete Betriebsrollen dürfen Korrekturfälle bearbeiten.",
+    "ar": "معالجة طلبات التصحيح متاحة لمديري المواقع والأدوار التشغيلية الأعلى فقط."
+  },
+  "所选现场与日期没有可核对记录": {
+    "en": "No records are available for the selected site and date.",
+    "de": "Für Standort und Datum liegen keine prüfbaren Belege vor.",
+    "ar": "لا توجد سجلات قابلة للمراجعة للموقع والتاريخ المحددين."
+  },
+  "案件不存在": {
+    "en": "Case not found.",
+    "de": "Fall nicht gefunden.",
+    "ar": "الطلب غير موجود."
+  },
+  "不能处理本人的工时更正案件": {
+    "en": "You cannot process your own time correction case.",
+    "de": "Eigene Zeitkorrekturfälle dürfen nicht bearbeitet werden.",
+    "ar": "لا يمكنك معالجة طلب تصحيح ساعاتك الشخصية."
+  },
+  "不能为未来工作日建案": {
+    "en": "Cases cannot be created for future work dates.",
+    "de": "Für zukünftige Arbeitstage können keine Fälle angelegt werden.",
+    "ar": "لا يمكن إنشاء طلب لتاريخ عمل مستقبلي."
+  },
+  "跨夜请勾选次日结束，否则结束时间须晚于开始时间": {
+    "en": "For overnight work, select Ends the next day. Otherwise the end must be after the start.",
+    "de": "Bei Nachtschichten „Ende am Folgetag“ wählen. Andernfalls muss das Ende nach dem Beginn liegen.",
+    "ar": "للعمل الليلي، حدّد الانتهاء في اليوم التالي. وإلا يجب أن يكون وقت الانتهاء بعد وقت البدء."
+  },
+  "该员工在所选现场与日期没有可核对记录": {
+    "en": "This employee has no records for the selected site and date.",
+    "de": "Für diese Person liegen am gewählten Standort und Tag keine prüfbaren Belege vor.",
+    "ar": "لا توجد سجلات لهذا الموظف في الموقع والتاريخ المحددين."
+  },
+  "同一天已有未结案件，请交有跨现场权限的负责人协调": {
+    "en": "An open case already exists for this date. Ask a manager with access to both sites to coordinate.",
+    "de": "Für diesen Tag besteht bereits ein offener Fall. Bitte eine standortübergreifend berechtigte Führungskraft einschalten.",
+    "ar": "يوجد طلب مفتوح لهذا اليوم. اطلب التنسيق من مسؤول لديه صلاحية الوصول إلى الموقعين."
+  },
+  "当天已有未结案件，请打开原案件补充意见": {
+    "en": "An open case already exists for this date. Add a note to the existing case.",
+    "de": "Für diesen Tag besteht bereits ein offener Fall. Bitte dort eine Stellungnahme ergänzen.",
+    "ar": "يوجد طلب مفتوح لهذا اليوم. أضف ملاحظتك إلى الطلب الموجود."
+  },
+  "案件已更新或结束，请刷新": {
+    "en": "This case was updated or closed. Please refresh.",
+    "de": "Der Fall wurde geändert oder beendet. Bitte aktualisieren.",
+    "ar": "تم تحديث الطلب أو إغلاقه. يُرجى التحديث."
+  },
+  "原记录状态已变化，请刷新后重新核对": {
+    "en": "The original records have changed. Refresh and review them again.",
+    "de": "Die Originalbelege haben sich geändert. Bitte aktualisieren und erneut prüfen.",
+    "ar": "تغيّرت حالة السجلات الأصلية. حدّث الصفحة وراجعها مجدداً."
+  },
+  "不能处理本人的案件": {
+    "en": "You cannot process your own case.",
+    "de": "Eigene Fälle dürfen nicht bearbeitet werden.",
+    "ar": "لا يمكنك معالجة طلبك الشخصي."
+  },
+  "只有建案人可以撤回案件": {
+    "en": "Only the case creator may withdraw it.",
+    "de": "Nur die Person, die den Fall angelegt hat, darf ihn zurückziehen.",
+    "ar": "يمكن لمنشئ الطلب فقط سحبه."
+  },
+  "需另一位具现场权限的负责人复核": {
+    "en": "Another manager with site access must review this case.",
+    "de": "Eine andere Führungskraft mit Standortberechtigung muss den Fall prüfen.",
+    "ar": "يجب أن يراجع الطلب مسؤول آخر لديه صلاحية الموقع."
+  },
+  "登录失败次数过多，请 {0} 分钟后再试": {
+    "en": "Too many failed sign-ins. Try again in {0} minutes.",
+    "de": "Zu viele fehlgeschlagene Anmeldungen. In {0} Minuten erneut versuchen.",
+    "ar": "محاولات دخول فاشلة كثيرة. حاول مجدداً بعد {0} دقيقة."
+  },
+  "该账号登录失败次数过多，请 {0} 分钟后再试": {
+    "en": "Too many failed sign-ins for this account. Try again in {0} minutes.",
+    "de": "Zu viele Fehlversuche für dieses Konto. In {0} Minuten erneut versuchen.",
+    "ar": "محاولات دخول فاشلة كثيرة لهذا الحساب. حاول مجدداً بعد {0} دقيقة."
+  },
+  "这个网络的登录失败次数过多，请 {0} 分钟后再试": {
+    "en": "Too many failed sign-ins from this network. Try again in {0} minutes.",
+    "de": "Zu viele Fehlversuche aus diesem Netzwerk. In {0} Minuten erneut versuchen.",
+    "ar": "محاولات دخول فاشلة كثيرة من هذه الشبكة. حاول مجدداً بعد {0} دقيقة."
+  },
+  "SLA 月报": {
+    "en": "Monthly SLA report",
+    "de": "Monatlicher SLA-Bericht",
+    "ar": "تقرير SLA الشهري"
+  },
+  "仓库作业": {
+    "en": "Warehouse operations",
+    "de": "Lagerbetrieb",
+    "ar": "عمليات المستودع"
+  },
+  "学徒 / Ausbildung": {
+    "en": "Apprenticeships / Ausbildung",
+    "de": "Ausbildung",
+    "ar": "التدريب المهني / Ausbildung"
+  },
+  "技能与资质": {
+    "en": "Skills and qualifications",
+    "de": "Kompetenzen und Qualifikationen",
+    "ar": "المهارات والمؤهلات"
+  },
+  "费用标准与毛利测算": {
+    "en": "Cost rates and margin planning",
+    "de": "Kostensätze und Margenplanung",
+    "ar": "معايير التكلفة وتقدير هامش الربح"
+  },
+  "点击查看或下载工资条 PDF": {
+    "de": "Lohnabrechnung als PDF öffnen oder herunterladen",
+    "en": "View or download the payslip PDF",
+    "ar": "عرض قسيمة الراتب أو تنزيلها بصيغة PDF"
+  },
+  "还没有已签发的工资条": {
+    "de": "Noch keine ausgestellten Lohnabrechnungen",
+    "en": "No payslips have been issued yet",
+    "ar": "لم تُصدر أي قسائم راتب بعد"
+  },
+  "实发": {
+    "de": "Auszahlungsbetrag",
+    "en": "Net payment",
+    "ar": "المبلغ المدفوع"
+  },
+  "税前": {
+    "de": "Brutto",
+    "en": "Gross pay",
+    "ar": "الأجر الإجمالي"
+  },
+  "天数：{count}": {
+    "de": "Tage: {count}",
+    "en": "Days: {count}",
+    "ar": "عدد الأيام: {count}"
+  },
+  "小时数：{count}": {
+    "de": "Stunden: {count}",
+    "en": "Hours: {count}",
+    "ar": "عدد الساعات: {count}"
+  },
+  "分钟数：{count}": {
+    "de": "Minuten: {count}",
+    "en": "Minutes: {count}",
+    "ar": "عدد الدقائق: {count}"
+  },
+  "版本：{count}": {
+    "de": "Version: {count}",
+    "en": "Version: {count}",
+    "ar": "الإصدار: {count}"
+  },
+  "税和社保明细请查看工资核算": {
+    "de": "Steuern und Sozialabgaben sind in der Lohnabrechnung aufgeführt",
+    "en": "See payroll calculation for tax and social insurance details",
+    "ar": "راجع حساب الراتب لتفاصيل الضرائب والتأمينات الاجتماعية"
+  },
+  "每月核对工时单；所有打卡和工时记录随时可查、可导出": {
+    "de": "Prüfen Sie Ihre monatlichen Arbeitszeitnachweise. Alle Stempel- und Arbeitszeitdaten können eingesehen und exportiert werden.",
+    "en": "Review your monthly time statements. View and export all your clock and working-time records.",
+    "ar": "راجع كشف ساعات العمل كل شهر. يمكنك عرض جميع سجلات الحضور والعمل وتصديرها."
+  },
+  "还没有工时单（每月初自动生成上个月的工时单）": {
+    "de": "Noch keine Nachweise. Der Nachweis für den Vormonat wird jeweils zu Monatsbeginn automatisch erstellt.",
+    "en": "No time statements yet. The previous month’s statement is generated automatically at the start of each month.",
+    "ar": "لا توجد كشوف بعد. يُنشأ كشف الشهر السابق تلقائيًا في بداية كل شهر."
+  },
+  "确认 {period} 工时单完整无误？小时数：{hours}；天数：{days}。": {
+    "de": "Ist der Arbeitszeitnachweis für {period} vollständig und richtig? Stunden: {hours}; Tage: {days}.",
+    "en": "Confirm that the time statement for {period} is complete and correct? Hours: {hours}; days: {days}.",
+    "ar": "هل تؤكد أن كشف العمل للفترة {period} كامل وصحيح؟ عدد الساعات: {hours}؛ عدد الأيام: {days}."
+  },
+  "请写明哪一天、哪里不对（例如：10 月 5 日实际 17:30 下班）": {
+    "de": "Bitte Datum und Abweichung angeben, z. B.: Am 5. Oktober tatsächlich um 17:30 Uhr Feierabend.",
+    "en": "Describe the date and discrepancy, e.g. actually finished at 17:30 on 5 October.",
+    "ar": "اذكر التاريخ والخطأ، مثل: انتهى العمل فعليًا في 5 أكتوبر الساعة 17:30."
+  },
+  "异议已提交，人事会核实": {
+    "de": "Einwand eingereicht. Die Personalabteilung prüft ihn.",
+    "en": "Dispute submitted. HR will review it.",
+    "ar": "تم تقديم الاعتراض. ستراجعه الموارد البشرية."
+  },
+  "月度工时单": {
+    "de": "Monatlicher Arbeitszeitnachweis",
+    "en": "Monthly time statements",
+    "ar": "كشوف ساعات العمل الشهرية"
+  },
+  "我的异议": {
+    "de": "Mein Einwand",
+    "en": "My dispute",
+    "ar": "اعتراضي"
+  },
+  "人事答复": {
+    "de": "Antwort der Personalabteilung",
+    "en": "HR response",
+    "ar": "رد الموارد البشرية"
+  },
+  "我的全部记录": {
+    "de": "Alle meine Aufzeichnungen",
+    "en": "All my records",
+    "ar": "جميع سجلاتي"
+  },
+  "合计 {hours} 小时（不含已驳回）": {
+    "de": "Gesamt: {hours} Stunden (ohne abgelehnte Einträge)",
+    "en": "Total: {hours} hours (excluding rejected records)",
+    "ar": "الإجمالي: {hours} ساعة (باستثناء السجلات المرفوضة)"
+  },
+  "本月没有工时记录": {
+    "de": "Keine Arbeitszeitdaten für diesen Monat",
+    "en": "No working-time records this month",
+    "ar": "لا توجد سجلات ساعات عمل لهذا الشهر"
+  },
+  "本月没有打卡记录": {
+    "de": "Keine Stempelzeiten für diesen Monat",
+    "en": "No clock records this month",
+    "ar": "لا توجد سجلات حضور لهذا الشهر"
+  },
+  "已提出异议": {
+    "de": "Einwand eingereicht",
+    "en": "Disputed",
+    "ar": "تم الاعتراض"
+  },
+  "已被新版本取代": {
+    "de": "Durch neue Version ersetzt",
+    "en": "Replaced by a newer version",
+    "ar": "استُبدل بإصدار أحدث"
+  },
+  "定位打卡": {
+    "de": "Standortbasierte Zeiterfassung",
+    "en": "Location-based clocking",
+    "ar": "تسجيل الحضور بالموقع"
+  },
+  "扫码 + 定位": {
+    "de": "QR-Code und Standort",
+    "en": "QR code and location",
+    "ar": "رمز QR والموقع"
+  },
+  "组长代打": {
+    "de": "Durch Teamleitung erfasst",
+    "en": "Recorded by team leader",
+    "ar": "سجّله قائد الفريق"
+  },
+  "平板刷工牌": {
+    "de": "Ausweisscan am Tablet",
+    "en": "Badge scan on tablet",
+    "ar": "مسح البطاقة بالجهاز اللوحي"
+  },
+  "自己打卡": {
+    "de": "Selbst erfasst",
+    "en": "Self-recorded",
+    "ar": "تسجيل ذاتي"
+  },
+  "给选中的 {count} 人补发新工牌？他们手上的旧卡会立刻失效。": {
+    "de": "Neue Ausweise für {count} ausgewählte Personen ausstellen? Ihre bisherigen Ausweise werden sofort ungültig.",
+    "en": "Reissue badges for {count} selected people? Their old badges will stop working immediately.",
+    "ar": "هل تريد إعادة إصدار بطاقات للأشخاص المحددين وعددهم {count}؟ ستُلغى بطاقاتهم القديمة فورًا."
+  },
+  "作废 {name} 的工牌？作废后这张卡不能再打卡，可以随时补发新卡。": {
+    "de": "Ausweis von {name} sperren? Er kann danach nicht mehr zur Zeiterfassung genutzt werden. Ein neuer Ausweis kann jederzeit ausgestellt werden.",
+    "en": "Revoke the badge for {name}? It will no longer work for clocking. A replacement can be issued at any time.",
+    "ar": "هل تريد إلغاء بطاقة {name}؟ لن يمكن استخدامها لتسجيل الحضور. يمكن إصدار بديل في أي وقت."
+  },
+  "选中还没有工牌的 {count} 人": {
+    "de": "{count} Personen ohne Ausweis auswählen",
+    "en": "Select {count} people without badges",
+    "ar": "تحديد الأشخاص الذين لا يملكون بطاقة وعددهم {count}"
+  },
+  "选择员工 {name}": {
+    "de": "Mitarbeiter auswählen: {name}",
+    "en": "Select employee: {name}",
+    "ar": "تحديد الموظف: {name}"
+  },
+  "补发选中（旧卡作废）": {
+    "de": "Auswahl neu ausstellen (alte Ausweise sperren)",
+    "en": "Reissue selected (revoke old badges)",
+    "ar": "إعادة إصدار المحدد (إلغاء البطاقات القديمة)"
+  },
+  "打印选中": {
+    "de": "Auswahl drucken",
+    "en": "Print selected",
+    "ar": "طباعة المحدد"
+  },
+  "工牌二维码是随机码，输入工号不能打卡。补发后旧码立即失效；离职后工牌自动失效。重复打印已有工牌不会换码。手机“我的作业”中的电子工牌与纸质工牌相同。": {
+    "de": "Der QR-Code ist zufällig; eine Personalnummer reicht nicht zum Stempeln. Bei Neuausstellung wird der alte Code sofort gesperrt; beim Austritt wird der Ausweis automatisch ungültig. Ein Nachdruck behält den Code. Der digitale Ausweis unter „Meine Arbeit“ entspricht dem Papierausweis.",
+    "en": "The badge QR code is random; entering an employee number cannot clock you in. Reissuing immediately revokes the old code, and badges expire when employment ends. Reprinting keeps the same code. The digital badge under “My work” is the same as the paper badge.",
+    "ar": "رمز البطاقة عشوائي؛ لا يكفي إدخال رقم الموظف لتسجيل الحضور. إعادة الإصدار تلغي الرمز القديم فورًا، وتُلغى البطاقة تلقائيًا عند انتهاء العمل. إعادة الطباعة لا تغير الرمز. البطاقة الرقمية ضمن «مهامي» مطابقة للبطاقة الورقية."
+  },
+  "还没有": {
+    "de": "Noch nicht vorhanden",
+    "en": "Not yet issued",
+    "ar": "لم تُصدر بعد"
+  },
+  "这个仓库还没有分配员工": {
+    "de": "Diesem Lager sind noch keine Beschäftigten zugewiesen",
+    "en": "No employees are assigned to this warehouse yet",
+    "ar": "لم يُعيّن موظفون لهذا المستودع بعد"
+  },
+  "浏览器拦截了打印窗口，请允许本站弹出窗口后重试": {
+    "de": "Der Browser hat das Druckfenster blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut.",
+    "en": "Your browser blocked the print window. Allow pop-ups for this site and try again.",
+    "ar": "حظر المتصفح نافذة الطباعة. اسمح بالنوافذ المنبثقة لهذا الموقع ثم أعد المحاولة."
+  },
+  "待确认": {
+    "de": "Bestätigung ausstehend",
+    "en": "Awaiting confirmation",
+    "ar": "بانتظار التأكيد"
+  },
+  "仓库审核": {
+    "de": "Lagerprüfung",
+    "en": "Warehouse review",
+    "ar": "مراجعة المستودع"
+  },
+  "财务审核": {
+    "de": "Finanzprüfung",
+    "en": "Finance review",
+    "ar": "مراجعة المالية"
+  },
+  "已驳回": {
+    "de": "Abgelehnt",
+    "en": "Rejected",
+    "ar": "مرفوض"
+  },
+  "扫码": {
+    "de": "QR-Code scannen",
+    "en": "Scan QR code",
+    "ar": "مسح رمز QR"
+  },
+  "我的工时": {
+    "de": "Meine Arbeitszeiten",
+    "en": "My working time",
+    "ar": "ساعات عملي"
+  },
+  "查看 PDF": {
+    "de": "PDF öffnen",
+    "en": "View PDF",
+    "ar": "عرض PDF"
+  },
+  "确认无误": {
+    "de": "Als richtig bestätigen",
+    "en": "Confirm as correct",
+    "ar": "تأكيد صحة البيانات"
+  },
+  "提出异议": {
+    "de": "Einwand einreichen",
+    "en": "Raise a dispute",
+    "ar": "تقديم اعتراض"
+  },
+  "休息": {
+    "de": "Pause",
+    "en": "Break",
+    "ar": "استراحة"
+  },
+  "打卡记录": {
+    "de": "Stempelzeiten",
+    "en": "Clock records",
+    "ar": "سجلات الحضور"
+  },
+  "方式": {
+    "de": "Erfassungsart",
+    "en": "Method",
+    "ar": "الطريقة"
+  },
+  "上班": {
+    "de": "Arbeitsbeginn",
+    "en": "Clock in",
+    "ar": "بدء العمل"
+  },
+  "工牌": {
+    "de": "Mitarbeiterausweis",
+    "en": "Employee badge",
+    "ar": "بطاقة الموظف"
+  },
+  "全选": {
+    "de": "Alle auswählen",
+    "en": "Select all",
+    "ar": "تحديد الكل"
+  },
+  "作废": {
+    "de": "Sperren",
+    "en": "Revoke",
+    "ar": "إلغاء"
+  }
+}

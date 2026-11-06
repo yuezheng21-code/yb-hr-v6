@@ -1,3 +1,5 @@
+import { currentLanguage } from '../i18n/locale.js';
+import { uiText } from '../i18n/uiText.js';
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
@@ -43,10 +45,10 @@ function prefillFor(kind, f, emp) {
 const sizeLabel = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.ceil(b / 1024)} KB`);
 
 async function fetchBlob(path, token, opts = {}) {
-  const res = await fetch(path, { ...opts, headers: { Authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
+  const res = await fetch(path, { ...opts, headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), 'Accept-Language': currentLanguage(), ...(opts.headers || {}) } });
   if (!res.ok) {
     const e = await res.json().catch(() => ({}));
-    throw new Error(e.detail || res.statusText);
+    throw new Error(uiText(typeof e.detail === 'string' ? e.detail : e.detail?.message || res.statusText));
   }
   return res.blob();
 }

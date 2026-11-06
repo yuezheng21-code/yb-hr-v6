@@ -1,4 +1,6 @@
+import T from '../i18n/public-site.json';
 import { useState, useEffect } from 'react';
+import { uiText } from '../i18n/uiText.js';
 import { useLang } from '../context/LangContext.jsx';
 import { brandMotto, brandSystemName, brandCompanyName, brandShortName } from '../brand.js';
 import { ArrowRight, LogIn } from 'lucide-react';
@@ -10,174 +12,7 @@ import '../styles/landing.css';
  * business inquiry → leads, job application → talent pool, and the login entry. No auth required.
  */
 
-const T = {
-  de: {
-    nav: { services: 'Leistungen', approach: 'Ablauf', business: 'Unternehmen', jobs: 'Bewerber', login: 'Systemzugang' },
-    hero: {
-      kicker: 'Personaldienstleistung · Lagerlogistik · Onsite-Management',
-      title: 'Das passende Team für Ihren Lagerbetrieb.',
-      sub: 'Personal und operative Unterstützung für E-Commerce, Lager und Containerabwicklung – flexibel nach Bedarf und klar organisiert.',
-      cta1: 'Unternehmen anfragen', cta2: 'Stellen ansehen',
-    },
-    audience: {
-      title: 'Was suchen Sie?',
-      company: 'Personal, klar abgegrenzte Lagerleistungen oder operative Unterstützung direkt am Standort.',
-      candidate: 'Aktuelle Einsätze in Lager, Kommissionierung, Staplerbetrieb und Containerhandling.',
-    },
-    services: {
-      title: 'Leistungen',
-      sub: 'Einzeln oder kombiniert – passend zu Aufgabe, Volumen und Saison.',
-      items: [
-        ['Personalüberlassung', 'Flexible Kapazität über zugelassene Partner nach AÜG – mit klaren Zuständigkeiten.'],
-        ['Lager & E-Commerce', 'Wareneingang, Kommissionierung, Verpackung, FBA-Vorbereitung und Retouren.'],
-        ['Containerhandling', 'Entladung, Sortierung, Palettierung und Verladung von 20′/40′/45′-Containern.'],
-        ['Werk-/Dienstleistungen & Onsite', 'Abgegrenzte Prozessmodule mit Einsatzplanung, Teamkoordination und Qualitätsnachweis.'],
-      ],
-    },
-    approach: {
-      title: 'So arbeiten wir',
-      lead: 'Ein klarer Rahmen vor dem Einsatz. Nachvollziehbare Leistung im laufenden Betrieb.',
-      steps: [
-        ['01', 'Bedarf klären', 'Aufgabe, Standort, Volumen und Zeitraum gemeinsam festlegen.'],
-        ['02', 'Team & Ablauf planen', 'Qualifikationen, Schichten und Verantwortlichkeiten abstimmen.'],
-        ['03', 'Leistung nachweisen', 'Mengen, Zeiten und Abweichungen nachvollziehbar dokumentieren.'],
-      ],
-      compliance: 'AÜG-Überlassung und Werk-/Dienstleistungen werden nach tatsächlicher Tätigkeit und Weisungsstruktur getrennt ausgestaltet.',
-    },
-    business: {
-      title: 'Für Unternehmen', sub: 'Beschreiben Sie kurz Standort und Bedarf. Wir melden uns in der Regel innerhalb eines Werktags.',
-      company: 'Firma *', contact: 'Ansprechpartner *', email: 'E-Mail *', phone: 'Telefon', location: 'Standort / Lager',
-      services: 'Benötigte Leistungen', headcount: 'Personalbedarf (ca.)', volume: 'Volumen (z. B. 15 Container/Woche)',
-      start: 'Start ab', duration: 'Dauer', durations: ['Kurzfristig / Saison', 'Bis 6 Monate', 'Langfristig'], shifts: 'Schichten (z. B. Früh/Spät, Wochenende)',
-      message: 'Weitere Informationen', submit: 'Anfrage senden', done: 'Vielen Dank! Ihre Anfrage ist eingegangen. Referenz: ',
-    },
-    svc: { amazon: 'Amazon / FBA', temu: 'TEMU / E-Commerce', container: 'Container Be-/Entladung', warehouse: 'Lagerprozesse', project: 'Projekt / Werkvertrag', leasing: 'Personalüberlassung', operations: 'Betriebsführung vor Ort' },
-    jobs: {
-      title: 'Karriere', sub: 'Lager, Kommissionierung, Stapler, Container und Teamleitung – aktuelle Einsätze und Bewerbung hier.',
-      open: 'Offene Stellen', none: 'Aktuell keine ausgeschriebenen Stellen – Initiativbewerbungen sind jederzeit willkommen.',
-      apply: 'Bewerben', people: 'Personen', from: 'ab',
-      name: 'Vor- und Nachname *', phone: 'Telefon / WhatsApp *', email: 'E-Mail', nationality: 'Staatsangehörigkeit', languages: 'Sprachen',
-      position: 'Gewünschte Tätigkeit', positions: ['Lagerhelfer', 'Kommissionierer', 'Staplerfahrer', 'Container-Entlader', 'Teamleiter'],
-      location: 'Bevorzugter Ort', available: 'Verfügbar ab', forklift: 'Ich habe einen Staplerschein',
-      permit: 'Arbeitserlaubnis', permits: ['EU-Bürger/in', 'Aufenthaltstitel mit Arbeitserlaubnis', 'Benötige Unterstützung'],
-      experience: 'Erfahrung (kurz)', cv: 'Lebenslauf (PDF, Foto oder Word, max. 15 MB)', submit: 'Bewerbung senden', forJob: 'Bewerbung für',
-      done: 'Vielen Dank für Ihre Bewerbung! Wir melden uns telefonisch oder per WhatsApp.',
-    },
-    consent: 'Ich stimme der Verarbeitung meiner Angaben zur Bearbeitung meiner Anfrage zu (DSGVO). *',
-    footer: { contact: 'Kontakt', staff: 'Systemzugang', imprint: 'Impressum', privacy: 'Datenschutz', rights: 'Alle Rechte vorbehalten.' },
-    err: 'Senden fehlgeschlagen: ',
-  },
-  zh: {
-    nav: { services: '服务范围', approach: '合作流程', business: '企业客户', jobs: '求职者', login: '系统登录' },
-    hero: {
-      kicker: '仓储运营 · 人力服务 · 驻场管理',
-      title: '为仓库运营匹配合适的人与团队。',
-      sub: '面向电商仓、物流仓和装卸柜项目，提供派遣、项目承接及驻场运营支持。',
-      cta1: '企业需求咨询', cta2: '查看岗位',
-    },
-    audience: {
-      title: '您是企业客户，还是求职者？',
-      company: '需要弹性人力、边界清晰的仓库作业，或驻场运营支持。',
-      candidate: '查看仓库操作、拣货、叉车、卸柜等岗位，并直接提交申请。',
-    },
-    services: {
-      title: '服务范围',
-      sub: '可单独或组合使用，按任务、业务量和旺季需求安排。',
-      items: [
-        ['人员派遣（AÜG）', '通过合规合作方补充日常或旺季人力，明确雇主与现场指挥关系。'],
-        ['电商与仓内作业', '收货、拣货、打包、FBA 备货和退货处理。'],
-        ['装卸柜与货物处理', '20/40/45 尺柜卸货、分拣、打托和装车。'],
-        ['项目承接与驻场管理', '承接边界清晰的作业模块，负责排班、现场协调和质量记录。'],
-      ],
-    },
-    approach: {
-      title: '合作流程',
-      lead: '进场前明确范围，作业中记录结果。',
-      steps: [
-        ['01', '明确需求', '共同确认任务、仓库地点、业务量和周期。'],
-        ['02', '安排团队与流程', '确认技能、班次和现场责任人。'],
-        ['03', '记录并核对结果', '记录件量、工时和异常，支持后续核对。'],
-      ],
-      compliance: '根据实际工作内容和指挥关系，分别确定 AÜG 派遣或 Werk-/Dienstvertrag 模式。',
-    },
-    business: {
-      title: '企业合作', sub: '简单说明仓库地点和用工需求，我们通常会在一个工作日内联系。',
-      company: '公司名称 *', contact: '联系人 *', email: '邮箱 *', phone: '电话', location: '仓库地点',
-      services: '需要的服务', headcount: '预计人数', volume: '业务量（如每周 15 个柜）',
-      start: '期望开始', duration: '合作期限', durations: ['短期 / 旺季', '6 个月以内', '长期'], shifts: '班次（早/晚班、周末等）',
-      message: '补充说明', submit: '提交需求', done: '提交成功！我们会尽快与您联系。编号：',
-    },
-    svc: { amazon: 'Amazon / FBA', temu: 'TEMU / 跨境电商', container: '装卸柜', warehouse: '仓内作业', project: '项目承包', leasing: '人员派遣', operations: '驻场运营管理' },
-    jobs: {
-      title: '加入我们', sub: '仓库操作、拣货、叉车、卸柜和班组岗位，可查看当前岗位并直接申请。',
-      open: '在招岗位', none: '暂无公开岗位，欢迎直接投递简历。', apply: '投递', people: '人', from: '起',
-      name: '姓名 *', phone: '电话 / WhatsApp *', email: '邮箱', nationality: '国籍', languages: '语言',
-      position: '意向岗位', positions: ['仓库操作员', '拣货员', '叉车司机', '卸柜工', '班组长'],
-      location: '期望工作地点', available: '可到岗日期', forklift: '我有叉车证（Staplerschein）',
-      permit: '工作许可', permits: ['欧盟公民', '持工作许可的居留', '需要协助办理'],
-      experience: '工作经验（简述）', cv: '简历（PDF、照片或 Word，最大 15 MB）', submit: '提交申请', forJob: '应聘',
-      done: '感谢投递！我们会通过电话或 WhatsApp 联系您。',
-    },
-    consent: '我同意贵公司为处理本次申请而使用我提交的信息（GDPR）。*',
-    footer: { contact: '联系方式', staff: '系统登录', imprint: '法律声明', privacy: '隐私政策', rights: '版权所有。' },
-    err: '提交失败：',
-  },
-  en: {
-    nav: { services: 'Services', approach: 'How it works', business: 'Companies', jobs: 'Candidates', login: 'System login' },
-    hero: {
-      kicker: 'Staffing · Warehouse operations · On-site management',
-      title: 'The right team for your warehouse operation.',
-      sub: 'Flexible staffing and operational support for e-commerce, warehouse and container work.',
-      cta1: 'Talk to our team', cta2: 'View jobs',
-    },
-    audience: {
-      title: 'What are you looking for?',
-      company: 'Staffing, clearly scoped warehouse services or operational support on site.',
-      candidate: 'Explore warehouse, picking, forklift and container roles and apply directly.',
-    },
-    services: {
-      title: 'Services',
-      sub: 'Use one service or combine them to match your task, volume and season.',
-      items: [
-        ['Staff leasing (AÜG)', 'Flexible capacity through authorised partners, with clear employer and instruction roles.'],
-        ['E-commerce & warehouse', 'Receiving, picking, packing, FBA preparation and returns.'],
-        ['Container handling', 'Unloading, sorting, palletising and loading 20/40/45 ft containers.'],
-        ['Contracted modules & onsite', 'Clearly scoped process modules with workforce planning, team coordination and quality records.'],
-      ],
-    },
-    approach: {
-      title: 'How we work',
-      lead: 'Agree the scope before the assignment. Track delivery as work progresses.',
-      steps: [
-        ['01', 'Understand the need', 'Agree the task, location, volume and timeframe.'],
-        ['02', 'Plan the team and workflow', 'Confirm qualifications, shifts and on-site responsibilities.'],
-        ['03', 'Record the result', 'Track quantities, hours and exceptions for clear follow-up.'],
-      ],
-      compliance: 'Staff leasing and contracted services are scoped separately according to the actual work and instruction structure.',
-    },
-    business: {
-      title: 'For companies', sub: 'Tell us about your site and requirements. We usually reply within one business day.',
-      company: 'Company *', contact: 'Contact person *', email: 'Email *', phone: 'Phone', location: 'Location / warehouse',
-      services: 'Services needed', headcount: 'Headcount (approx.)', volume: 'Volume (e.g. 15 containers/week)',
-      start: 'Start from', duration: 'Duration', durations: ['Short-term / season', 'Up to 6 months', 'Long-term'], shifts: 'Shifts (e.g. early/late, weekends)',
-      message: 'Further details', submit: 'Send inquiry', done: 'Thank you! We received your inquiry. Reference: ',
-    },
-    svc: { amazon: 'Amazon / FBA', temu: 'TEMU / e-commerce', container: 'Container handling', warehouse: 'Warehouse processes', project: 'Project / contract work', leasing: 'Staff leasing', operations: 'On-site management' },
-    jobs: {
-      title: 'Careers', sub: 'Warehouse, picking, forklift, container and team-lead roles. See current openings and apply here.',
-      open: 'Open positions', none: 'No open positions listed right now – speculative applications are always welcome.', apply: 'Apply', people: 'people', from: 'from',
-      name: 'Full name *', phone: 'Phone / WhatsApp *', email: 'Email', nationality: 'Nationality', languages: 'Languages',
-      position: 'Preferred role', positions: ['Warehouse operative', 'Picker', 'Forklift driver', 'Container unloader', 'Team lead'],
-      location: 'Preferred location', available: 'Available from', forklift: 'I have a forklift licence',
-      permit: 'Work permit', permits: ['EU citizen', 'Residence permit with work authorisation', 'Need support'],
-      experience: 'Experience (short)', cv: 'CV (PDF, photo or Word, max. 15 MB)', submit: 'Send application', forJob: 'Applying for',
-      done: 'Thank you for applying! We will contact you by phone or WhatsApp.',
-    },
-    consent: 'I agree to the processing of my details to handle my request (GDPR). *',
-    footer: { contact: 'Contact', staff: 'System access', imprint: 'Imprint', privacy: 'Privacy', rights: 'All rights reserved.' },
-    err: 'Sending failed: ',
-  },
-};
+
 const SVC_KEYS = ['amazon', 'temu', 'container', 'warehouse', 'project', 'leasing', 'operations'];
 
 async function post(path, body, isForm) {
@@ -192,7 +27,7 @@ async function post(path, body, isForm) {
 
 export default function Landing({ onLogin }) {
   const { lang, setLang } = useLang();
-  const L = lang === 'zh' ? 'zh' : lang === 'de' ? 'de' : 'en';
+  const L = ['zh', 'de', 'en', 'ar'].includes(lang) ? lang : 'en';
   const motto = brandMotto(lang);
   const systemName = brandSystemName(lang);
   const t = T[L];
@@ -207,7 +42,7 @@ export default function Landing({ onLogin }) {
   const name = brandShortName(lang);
 
   return (
-    <div className="lp">
+    <div className="lp" data-no-i18n>
       <header className="lp-nav">
         <div className="lp-wrap lp-nav-in">
           <button className="lp-brand" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
@@ -217,11 +52,11 @@ export default function Landing({ onLogin }) {
             {['services', 'approach', 'business', 'jobs'].map(k => <button key={k} onClick={() => go(k)}>{t.nav[k]}</button>)}
           </nav>
           <div className="lp-nav-r">
-            <select className="lp-lang" value={L} onChange={e => setLang(e.target.value)} aria-label="Language">
-              <option value="de">DE</option><option value="en">EN</option><option value="zh">中文</option>
+            <select className="lp-lang" value={L} onChange={e => setLang(e.target.value)} aria-label={uiText('语言', lang)}>
+              <option value="ar">العربية</option><option value="de">Deutsch</option><option value="en">English</option><option value="zh">中文</option>
             </select>
             <button className="lp-btn lp-btn-s" onClick={() => onLogin()}>{t.nav.login}</button>
-            <button className="lp-burger" aria-label="Menu" onClick={() => setMenu(!menu)}>☰</button>
+            <button className="lp-burger" aria-label={uiText('打开菜单', lang)} onClick={() => setMenu(!menu)}>☰</button>
           </div>
         </div>
       </header>
@@ -245,7 +80,7 @@ export default function Landing({ onLogin }) {
               <span className="lp-door-t"><b>{t.nav.login}</b><small>{ENTRANCES.map(e => entranceText(e, L)[0]).join(' · ')}</small></span>
               <ArrowRight className="lp-door-go" size={16} strokeWidth={1.5} />
             </button>
-            <div className="lp-door-note">{L === 'de' ? 'Ein Zugang für alle: nach der Anmeldung öffnet das System den Bereich Ihrer Rolle.' : L === 'en' ? 'One sign-in for everyone: after login the system opens the area of your role.' : '一个入口：登录后系统按账号角色自动进入对应界面。'}</div>
+            <div className="lp-door-note">{L === 'ar' ? 'تسجيل دخول واحد: يفتح النظام المساحة المناسبة لدور حسابك بعد تسجيل الدخول.' : L === 'de' ? 'Ein Zugang für alle: nach der Anmeldung öffnet das System den Bereich Ihrer Rolle.' : L === 'en' ? 'One sign-in for everyone: after login the system opens the area of your role.' : '一个入口：登录后系统按账号角色自动进入对应界面。'}</div>
           </div>
         </div>
       </section>
@@ -357,16 +192,16 @@ function InquiryForm({ t, lang }) {
     try {
       const body = { ...f, language: lang, headcount: f.headcount ? Number(f.headcount) : null, start_date: f.start_date || null };
       const r = await post('/api/v1/public/inquiry', body);
-      setState({ done: b.done + (r.ref || '') }); setF(empty);
-    } catch (x) { setState({ err: t.err + x.message }); }
+      setState({ done: true, ref: r.ref || '' }); setF(empty);
+    } catch (x) { setState({ err: x.message }); }
   };
-  if (state.done) return <div className="lp-form lp-done">✓ {state.done}</div>;
+  if (state.done) return <div className="lp-form lp-done">✓ {b.done}<bdi>{state.ref}</bdi></div>;
   return (
     <form className="lp-form" onSubmit={submit}>
       <Field label={b.company}><input required minLength={2} value={f.company} onChange={e => set('company', e.target.value)} /></Field>
       <Field label={b.contact}><input required minLength={2} value={f.contact_name} onChange={e => set('contact_name', e.target.value)} /></Field>
-      <Field label={b.email}><input required type="email" value={f.email} onChange={e => set('email', e.target.value)} /></Field>
-      <Field label={b.phone}><input type="tel" value={f.phone} onChange={e => set('phone', e.target.value)} /></Field>
+      <Field label={b.email}><input required dir="ltr" type="email" value={f.email} onChange={e => set('email', e.target.value)} /></Field>
+      <Field label={b.phone}><input dir="ltr" type="tel" value={f.phone} onChange={e => set('phone', e.target.value)} /></Field>
       <Field label={b.services} wide>
         <div className="lp-chips">
           {SVC_KEYS.map(k => (
@@ -379,18 +214,19 @@ function InquiryForm({ t, lang }) {
       <Field label={b.headcount}><input type="number" min="1" value={f.headcount} onChange={e => set('headcount', e.target.value)} /></Field>
       <Field label={b.volume} wide><input value={f.volume} onChange={e => set('volume', e.target.value)} /></Field>
       <Field label={b.start}><input type="date" value={f.start_date} onChange={e => set('start_date', e.target.value)} /></Field>
-      <Field label={b.duration}><select value={f.duration} onChange={e => set('duration', e.target.value)}><option value="">—</option>{b.durations.map(d => <option key={d}>{d}</option>)}</select></Field>
+      <Field label={b.duration}><select value={f.duration} onChange={e => set('duration', e.target.value)}><option value="">—</option>{b.durations.map((d, i) => <option key={i} value={T.de.business.durations[i]}>{d}</option>)}</select></Field>
       <Field label={b.shifts} wide><input value={f.shifts} onChange={e => set('shifts', e.target.value)} /></Field>
       <Field label={b.message} wide><textarea rows={4} value={f.message} onChange={e => set('message', e.target.value)} /></Field>
       <input className="lp-hp" tabIndex={-1} autoComplete="off" value={f.website} onChange={e => set('website', e.target.value)} aria-hidden="true" />
       <label className="lp-consent wide"><input type="checkbox" required checked={f.consent} onChange={e => set('consent', e.target.checked)} /> {t.consent}</label>
-      {state.err && <div className="lp-err wide">{state.err}</div>}
+      {state.err && <div className="lp-err wide">{t.err}{uiText(state.err, lang)}</div>}
       <button className="lp-btn lp-btn-p wide" disabled={state.busy}>{state.busy ? '…' : b.submit}</button>
     </form>
   );
 }
 
 function ApplyForm({ t, job, clearJob }) {
+  const { lang } = useLang();
   const j = t.jobs;
   const empty = { name: '', phone: '', email: '', nationality: '', languages: '', position: '', location: '', available_from: '', forklift: false, work_permit: '', experience: '', consent: false, website: '' };
   const [f, setF] = useState(empty);
@@ -407,27 +243,27 @@ function ApplyForm({ t, job, clearJob }) {
       if (cv) fd.append('cv', cv);
       await post('/api/v1/public/apply', fd, true);
       setState({ done: true }); setF(empty); setCv(null); clearJob();
-    } catch (x) { setState({ err: t.err + x.message }); }
+    } catch (x) { setState({ err: x.message }); }
   };
   if (state.done) return <div className="lp-form lp-done">✓ {j.done}</div>;
   return (
     <form id="apply-form" className="lp-form" onSubmit={submit}>
       {job && <div className="lp-forjob wide">{j.forJob}: <b>{job.position}</b> {job.location && `· ${job.location}`} <button type="button" onClick={clearJob}>×</button></div>}
       <Field label={j.name}><input required minLength={2} value={f.name} onChange={e => set('name', e.target.value)} /></Field>
-      <Field label={j.phone}><input required type="tel" minLength={5} value={f.phone} onChange={e => set('phone', e.target.value)} /></Field>
-      <Field label={j.email}><input type="email" value={f.email} onChange={e => set('email', e.target.value)} /></Field>
+      <Field label={j.phone}><input required dir="ltr" type="tel" minLength={5} value={f.phone} onChange={e => set('phone', e.target.value)} /></Field>
+      <Field label={j.email}><input dir="ltr" type="email" value={f.email} onChange={e => set('email', e.target.value)} /></Field>
       <Field label={j.nationality}><input value={f.nationality} onChange={e => set('nationality', e.target.value)} /></Field>
       <Field label={j.languages}><input value={f.languages} onChange={e => set('languages', e.target.value)} placeholder="DE, EN, PL…" /></Field>
-      <Field label={j.position}><select value={f.position} onChange={e => set('position', e.target.value)}><option value="">—</option>{j.positions.map(p => <option key={p}>{p}</option>)}</select></Field>
+      <Field label={j.position}><select value={f.position} onChange={e => set('position', e.target.value)}><option value="">—</option>{j.positions.map((p, i) => <option key={i} value={T.de.jobs.positions[i]}>{p}</option>)}</select></Field>
       <Field label={j.location}><input value={f.location} onChange={e => set('location', e.target.value)} /></Field>
       <Field label={j.available}><input type="date" value={f.available_from} onChange={e => set('available_from', e.target.value)} /></Field>
-      <Field label={j.permit}><select value={f.work_permit} onChange={e => set('work_permit', e.target.value)}><option value="">—</option>{j.permits.map(p => <option key={p}>{p}</option>)}</select></Field>
+      <Field label={j.permit}><select value={f.work_permit} onChange={e => set('work_permit', e.target.value)}><option value="">—</option>{j.permits.map((p, i) => <option key={i} value={T.de.jobs.permits[i]}>{p}</option>)}</select></Field>
       <label className="lp-consent" style={{ alignSelf: 'end' }}><input type="checkbox" checked={f.forklift} onChange={e => set('forklift', e.target.checked)} /> {j.forklift}</label>
       <Field label={j.experience} wide><textarea rows={3} value={f.experience} onChange={e => set('experience', e.target.value)} /></Field>
       <Field label={j.cv} wide><input type="file" accept=".pdf,.png,.jpg,.jpeg,.heic,.webp,.doc,.docx" onChange={e => setCv(e.target.files[0] || null)} /></Field>
       <input className="lp-hp" tabIndex={-1} autoComplete="off" value={f.website} onChange={e => set('website', e.target.value)} aria-hidden="true" />
       <label className="lp-consent wide"><input type="checkbox" required checked={f.consent} onChange={e => set('consent', e.target.checked)} /> {t.consent}</label>
-      {state.err && <div className="lp-err wide">{state.err}</div>}
+      {state.err && <div className="lp-err wide">{t.err}{uiText(state.err, lang)}</div>}
       <button className="lp-btn lp-btn-p wide" disabled={state.busy}>{state.busy ? '…' : j.submit}</button>
     </form>
   );

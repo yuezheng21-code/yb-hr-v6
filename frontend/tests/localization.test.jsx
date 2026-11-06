@@ -1,0 +1,213 @@
+import { parse } from '@babel/parser';
+import { WorkTimeView } from '../src/pages/MyWorkTime.jsx';
+import { PayslipList } from '../src/pages/MyPayslips.jsx';
+import { openFile, saveFile } from '../src/pages/PersonnelFile.jsx';
+import { formatCount } from '../src/i18n/counts.js';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router-dom';
+import { activateLanguage, normalizeLanguage, persistLanguage, savedLanguage, direction, formatDate, formatMoney, formatNumber, businessToday } from '../src/i18n/locale.js';
+import { validTranslation } from '../src/i18n/catalog.js';
+import { uiText, UI_CATALOG, bundledDictionary } from '../src/i18n/uiText.js';
+import { brandCompanyName } from '../src/brand.js';
+import i18n from '../src/i18n/index.js';
+import { LangProvider } from '../src/context/LangContext.jsx';
+import { AuthCtx } from '../src/context/AuthContext.jsx';
+import { NAV_ITEMS } from '../src/router/index.jsx';
+import { ENTRANCES } from '../src/services/entrances.js';
+import Landing from '../src/pages/Landing.jsx';
+import Login from '../src/pages/Login.jsx';
+import PasswordRecovery from '../src/pages/PasswordRecovery.jsx';
+import AppCenter from '../src/pages/AppCenter.jsx';
+import ClockCorrectionCases, { Records } from '../src/pages/ClockCorrectionCases.jsx';
+import Sidebar from '../src/components/layout/Sidebar.jsx';
+import Header from '../src/components/layout/Header.jsx';
+import { badgeHtml, printBadges } from '../src/components/BadgeCards.jsx';
+import { api, downloadCsv, downloadBlob } from '../src/services/api.js';
+import { setUiLanguage } from '../src/services/uiTranslate.js';
+
+const languages = ['zh', 'de', 'en', 'ar'];
+const CJK = /[\u3400-\u9fff]/;
+const read = f => JSON.parse(fs.readFileSync(f, 'utf8'));
+const flatten = (v, prefix='') => typeof v === 'string' ? [prefix] : Object.entries(v).flatMap(([k,x])=>flatten(x, prefix+'.'+k));
+let storage = new Map();
+globalThis.localStorage = { getItem: k=>storage.get(k)||null, setItem:(k,v)=>storage.set(k,v) };
+globalThis.window = { location: { search:'', pathname:'/apps' }, matchMedia:()=>({matches:false}), navigator:{}, addEventListener:()=>{}, history:{state:{idx:0}} };
+globalThis.document = { documentElement:{getAttribute:()=> 'light'}, querySelector:()=>null };
+
+for (const lang of languages) {
+ test(`${lang}: primary keys, placeholders and public copy have parity`, ()=> {
+  const zh=read('src/i18n/zh.json'), target=read(`src/i18n/${lang}.json`);
+  assert.deepEqual(Object.keys(target).sort(), Object.keys(zh).sort());
+  for(const [key,value] of Object.entries(zh)) assert.ok(validTranslation(value,target[key]), key);
+  for(const name of ['public-site','login','password-recovery']) {
+   const copy=read(`src/i18n/${name}.json`);assert.deepEqual(flatten(copy[lang]),flatten(copy.zh));
+  }
+  for(const entry of ENTRANCES) assert.equal(entry[lang]?.length,2, entry.id);
+  for(const item of NAV_ITEMS) for(const label of [item.label,item.group].filter(Boolean)) {
+   const translated=uiText(label,lang);if(lang!=='zh')assert.ok(!CJK.test(translated),label);
+  }
+  for(const [src, entries] of Object.entries(UI_CATALOG)) if(lang!=='zh') {
+   assert.ok(validTranslation(src,entries[lang]),src);assert.ok(!CJK.test(entries[lang]),src);
+  }
+ });
+ test(`${lang}: public, auth, navigation and initial case page render without mixed Chinese UI`, async()=>{
+  activateLanguage(lang);await i18n.changeLanguage(lang);
+  const user={role:'admin',display_name:'Test User',username:'test'};
+  const pages=[<Landing onLogin={()=>{}}/>,<Login onLogin={()=>{}}/>,<PasswordRecovery/>,<AppCenter user={user} keyToPath={{}}/>,<ClockCorrectionCases/>,<Sidebar user={user} currentPage="apps"/>,<Header user={user} currentPage="apps"/>];
+  for(let index=0;index<pages.length;index++){
+   const html=renderToStaticMarkup(<MemoryRouter initialEntries={['/apps']}><LangProvider><AuthCtx.Provider value={{user,token:null}}>{pages[index]}</AuthCtx.Provider></LangProvider></MemoryRouter>);
+   const visible=html.replace(/<select[^>]*class="[^"]*(?:lp-lang|lang-sw)[^"]*"[^>]*>[\s\S]*?<\/select>/g,'').replace(/<[^>]+>/g,'');
+   if(lang!=='zh')assert.ok(!CJK.test(visible),`${index}: ${visible.match(/.{0,30}[\u3400-\u9fff].{0,45}/g)?.join('\n')}`);
+   assert.ok(!html.includes('神益集团'));
+  }
+ });
+ test(`${lang}: case evidence preserves source identifiers and localizes record state`, async()=>{
+  activateLanguage(lang);await i18n.changeLanguage(lang);
+  const data={closed_periods:['2026-10'],accounting_restricted:true,punches:[{id:1,clock_type:'in',clock_time:'08:00',voided_at:null,break_declaration:true,declared_break_minutes:30}],timesheets:[{id:1,ts_no:'TS-001',start_time:'08:00',end_time:'16:00',hours:8,approval_status:'booked',paid_period:'2026-10'}]};
+  const html=renderToStaticMarkup(<LangProvider><Records data={data}/></LangProvider>);
+  assert.ok(html.includes('TS-001'));assert.ok(html.includes('2026-10'));assert.ok(html.includes('08:00'));
+  if(lang!=='zh')assert.ok(!CJK.test(html.replace(/<[^>]+>/g,'')));
+ });
+ test(`${lang}: installed manifest and printable badges match language`,()=> {
+  const manifest=read(`public/manifest-${lang}.webmanifest`);
+  assert.equal(manifest.name,brandCompanyName(lang));assert.equal(manifest.dir,direction(lang));assert.equal(manifest.id,'/apps');
+  assert.equal(manifest.shortcuts.length,4);
+  const html=badgeHtml([{name:'A <B>',emp_no:'EMP-012',warehouse_code:'MG-1',badge_seq:2,badge_code:'TOKEN-8',qr_svg:'<svg/>'}],null,lang);
+  assert.ok(html.includes(`dir="${direction(lang)}"`));assert.ok(html.includes('A &lt;B&gt;'));assert.ok(html.includes('EMP-012'));
+  if(lang!=='zh')assert.ok(!CJK.test(html.replace(/<style>[\s\S]*?<\/style>/g,'').replace(/<[^>]*>/g,'')));
+ });
+}
+test('stored language normalizes tags and survives blocked storage',()=>{
+ assert.equal(normalizeLanguage('AR-eg'),'ar');assert.equal(normalizeLanguage('de_DE'),'de');assert.equal(normalizeLanguage('invalid'),'zh');
+ const previous=globalThis.localStorage;globalThis.localStorage={getItem(){throw Error('blocked');},setItem(){throw Error('blocked');}};
+ assert.equal(savedLanguage(),'zh');assert.equal(persistLanguage('ar'),'ar');globalThis.localStorage=previous;
+});
+test('numeric and monetary displays preserve values; date-only does not shift',()=>{
+ assert.match(formatMoney(1234.5,'de'),/1\.234,50/);assert.match(formatMoney(1234.5,'en'),/1,234\.50/);assert.match(formatMoney(1234.5,'ar'),/€/);
+ assert.equal(formatNumber(null,'ar'),'—');assert.equal(formatNumber('bad','de'),'—');assert.equal(formatDate('2026-11-05','de'),'05.11.2026');
+ assert.equal(formatDate('bad','de'),'—');assert.equal(businessToday(new Date('2026-11-04T23:30:00Z')),'2026-11-05');
+ assert.equal(businessToday(new Date('2026-03-29T22:30:00Z')),'2026-03-30');
+ assert.match(formatDate('2026-11-05','ar'),/٢٠٢٦/);
+});
+test('template values and unknown business data remain verbatim',()=>{
+ assert.equal(uiText('未知客户 李明','ar'),'未知客户 李明');
+ assert.equal(uiText('{count} 项','de',{count:12}),'12 Anwendungen');
+ assert.equal(uiText('登录失败次数过多，请 15 分钟后再试','en'),'Too many failed sign-ins. Try again in 15 minutes.');
+ assert.equal(validTranslation('Hello {name}','Hallo'),false);assert.equal(validTranslation('{0} {0}','{0}'),false);
+});
+test('printing reuses the already-opened window',()=>{
+ activateLanguage('ar');let body='',closed=false;
+ printBadges([],null,{document:{write:html=>{body=html;},close:()=>{closed=true;}}});assert.ok(closed);assert.ok(body.includes('dir="rtl"'));
+});
+test('API and both download paths carry display language without changing the payload',async()=>{
+ activateLanguage('de');const requests=[];let clicks=0;
+ globalThis.fetch=async(path,options)=>{requests.push({path,options});return {ok:true,json:async()=>({ok:true}),blob:async()=>new Blob(['x'])};};
+ document.createElement=()=>({click:()=>clicks++});
+ const payload={hours:8.5,work_date:'2026-11-05',employee_name:'张三'};
+ await api('/fixture',{method:'POST',body:payload});await downloadCsv('/fixture',null);await downloadBlob('/fixture',null);
+ assert.deepEqual(JSON.parse(requests[0].options.body),payload);assert.equal(clicks,2);
+ for(const r of requests)assert.equal(r.options.headers['Accept-Language'],'de');
+});
+test('known API errors translate without losing HTTP status',async()=>{
+ activateLanguage('ar');globalThis.fetch=async()=>({ok:false,status:409,statusText:'Conflict',json:async()=>({detail:'案件已更新或结束，请刷新'})});
+ await assert.rejects(api('/fixture'),e=>e.status===409&&!CJK.test(e.message)&&e.sourceMessage==='案件已更新或结束，请刷新');
+});
+// Lightweight DOM fixture for asynchronous translation state, not a browser/layout substitute.
+class TextNode {constructor(value){this.nodeType=3;this.nodeValue=value;this.parentElement={tagName:'SPAN',closest:()=>null};}}
+class Element {constructor(attrs={}){this.nodeType=1;this.tagName='INPUT';this.attrs={...attrs};}getAttribute(k){return this.attrs[k]??null;}setAttribute(k,v){this.attrs[k]=v;}closest(){return null;}}
+let nodes=[],callback;
+function domFixture(){
+ globalThis.Node={TEXT_NODE:3,ELEMENT_NODE:1};globalThis.NodeFilter={SHOW_TEXT:4,SHOW_ELEMENT:1,FILTER_ACCEPT:1,FILTER_REJECT:2};
+ globalThis.MutationObserver=class{constructor(cb){callback=cb;}observe(){}disconnect(){}};
+ document.body=new Element();document.createTreeWalker=(_root,what)=>{let i=0;const filtered=nodes.filter(n=>what===4?n.nodeType===3:true);return {nextNode:()=>filtered[i++]||null};};
+}
+test('fallback handles offline switch, live attribute updates, stale fetches and no raw-text uploads',async()=>{
+ domFixture();const node=new TextNode('保存'),input=new Element({placeholder:'姓名'});nodes=[node,input];
+ let requests=0;globalThis.fetch=async()=>{requests++;throw Error('offline');};
+ await setUiLanguage('ar');assert.equal(node.nodeValue,bundledDictionary('ar')['保存']);assert.equal(requests,0);
+ await setUiLanguage('de','token');assert.equal(node.nodeValue,'Speichern');assert.equal(requests,1);
+ input.attrs.placeholder='电话号码';callback([{type:'attributes',target:input}]);
+ await setUiLanguage('zh');assert.equal(node.nodeValue,'保存');assert.equal(input.attrs.placeholder,'电话号码');
+ let resolve;globalThis.fetch=()=>new Promise(r=>resolve=r);
+ const slow=setUiLanguage('ar','token');await setUiLanguage('en');
+ resolve({ok:true,json:async()=>({entries:{保存:'STALE'}})});await slow;assert.equal(node.nodeValue,'Save');
+ nodes=[new TextNode('客户姓名 张三 12345')];await setUiLanguage('ar');assert.equal(nodes[0].nodeValue,'客户姓名 张三 12345');
+});
+
+test('Arabic cardinal forms handle zero, singular, dual, few and many',()=>{
+ assert.equal(formatCount(0,'apps','ar'),'لا توجد تطبيقات');
+ assert.equal(formatCount(1,'apps','ar'),'تطبيق واحد');
+ assert.equal(formatCount(2,'apps','ar'),'تطبيقان');
+ assert.equal(formatCount(3,'apps','ar'),'٣ تطبيقات');
+ assert.equal(formatCount(11,'apps','ar'),'١١ تطبيقاً');
+ assert.equal(formatCount(1,'apps','de'),'1 Anwendung');
+ assert.equal(formatCount(2,'apps','en'),'2 apps');
+});
+
+// Loaded worker views exercise statuses, notes and numbers that empty-page tests miss.
+for (const lang of languages) {
+ test(`${lang}: populated worker records and payslips localize labels while retaining evidence`, async () => {
+  activateLanguage(lang); await i18n.changeLanguage(lang);
+  const noop = () => {};
+  const statements = ['issued', 'confirmed', 'disputed', 'superseded'].map((status, id) => ({id, status,
+   period:'2026-10',total_hours:173.5,work_days:21,revision:2,worker_note:'张三 <原始备注>',resolution_note:'原始答复',resolved_by:'HR-01'}));
+  const records = { total_hours:173.5, timesheets:['draft','wh_pending','fin_pending','booked','rejected'].map((approval_status,id)=>({id,approval_status,work_date:'2026-10-05',warehouse_code:'MG-01',start_time:'08:00',end_time:'16:30',break_minutes:30,hours:8,reject_reason:'原始理由'})),
+   clock_events:['gps','qr','qr_gps','leader','kiosk','unknown'].map((clock_method,id)=>({id,clock_method,work_date:'2026-10-05',clock_type:id%2?'out':'in',clock_time:'08:00',warehouse_code:'MG-01',recorded_by:'USER-1'})) };
+  const source = JSON.stringify({statements,records});
+  const views = [<WorkTimeView {...{statements,records}} month="2026-10" setMonth={noop} confirm={noop} dispute={noop} exportCsv={noop} viewPdf={noop}/>,
+   <WorkTimeView statements={[]} records={{timesheets:[],clock_events:[],total_hours:0}} month="2026-10"/>,
+   <PayslipList list={[{id:1,period:'2026-10',payout:1234.5,gross:2000,work_days:21,total_hours:173.5,has_statutory:false}]} onOpen={noop}/>,
+   <PayslipList list={[]} onOpen={noop}/>];
+  const output = views.map(view=>renderToStaticMarkup(<LangProvider>{view}</LangProvider>));
+  assert.ok(output[0].includes('张三 &lt;原始备注&gt;'));
+  assert.ok(output[0].includes('<bdi>MG-01</bdi>'));
+  assert.ok(output[0].includes('<bdi>08:00</bdi>'));
+  assert.ok(output[2].includes(formatMoney(1234.5,lang)));
+  for (const html of output) if(lang!=='zh') {
+   const visible=html.replace(/<[^>]+>/g,'').replaceAll('张三 &lt;原始备注&gt;','').replaceAll('原始答复','');
+   assert.ok(!CJK.test(visible),visible.match(/.{0,30}[\u3400-\u9fff].{0,45}/g)?.join('\n'));
+  }
+  assert.equal(JSON.stringify({statements,records}),source);
+ });
+}
+
+test('worker and badge workflow strings include native dialogs and dynamic states',()=>{
+ const files=['src/pages/MyPayslips.jsx','src/pages/MyWorkTime.jsx','src/components/BadgeCards.jsx'];
+ for(const file of files){
+  const ast=parse(fs.readFileSync(file,'utf8'),{sourceType:'module',plugins:['jsx']});
+  const strings=[];
+  const visit=node=>{
+   if(!node||typeof node!=='object')return;
+   if(node.type==='StringLiteral'&&CJK.test(node.value))strings.push(node.value);
+   if(node.type==='JSXText')assert.ok(!CJK.test(node.value),`${file}: hardcoded JSX ${node.value}`);
+   if(node.type==='TemplateElement')assert.ok(!CJK.test(node.value.raw),`${file}: untranslated template ${node.value.raw}`);
+   for(const [k,value] of Object.entries(node))if(!['loc','comments','leadingComments','trailingComments','innerComments'].includes(k)){
+    if(Array.isArray(value))value.forEach(visit);else if(value&&typeof value==='object')visit(value);
+   }
+  };visit(ast);
+  for(const source of strings)for(const lang of languages.filter(l=>l!=='zh')){
+   assert.ok(validTranslation(source,UI_CATALOG[source]?.[lang]),`${file}: ${lang}: ${source}`);
+  }
+ }
+});
+
+test('PDF preview and file download send locale without altering routes or payloads',async()=>{
+ activateLanguage('ar');const requests=[];const opened={location:null,close(){}};
+ const previousOpen=window.open, previousTimeout=globalThis.setTimeout;
+ window.open=()=>opened;globalThis.setTimeout=()=>0;
+ globalThis.fetch=async(path,options)=>{requests.push({path,options});return {ok:true,blob:async()=>new Blob(['PDF'])};};
+ document.createElement=()=>({click(){}});
+ try{
+  await openFile('/api/v1/finance/my/payslips/7/pdf',null);
+  await saveFile('/api/v1/work-time/statements/7/pdf','token','statement.pdf');
+  assert.equal(requests[0].path,'/api/v1/finance/my/payslips/7/pdf?inline=true');
+  assert.equal(requests[0].options.headers['Accept-Language'],'ar');
+  assert.equal(requests[0].options.headers.Authorization,undefined);
+  assert.equal(requests[1].options.headers.Authorization,'Bearer token');
+  assert.equal(requests[1].options.headers['Accept-Language'],'ar');
+ }finally{window.open=previousOpen;globalThis.setTimeout=previousTimeout;}
+});

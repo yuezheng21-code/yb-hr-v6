@@ -1,8 +1,10 @@
+import { useLang } from './LangContext.jsx';
 import { createContext, useContext, useState, useCallback, useRef } from 'react';
 
 export const ToastCtx = createContext(() => {});
 
 export function ToastProvider({ children }) {
+  const { ui } = useLang();
   const [toast, setToast] = useState(null);
   const timerRef = useRef(null);
 
@@ -17,7 +19,7 @@ export function ToastProvider({ children }) {
       {children}
       {toast && (
         <div className={`toast ${toast.type === 'err' ? 'ter' : toast.type === 'warn' ? 'tow' : 'tok'}`}>
-          {toast.message}
+          {ui(toast.message)}
         </div>
       )}
     </ToastCtx.Provider>
