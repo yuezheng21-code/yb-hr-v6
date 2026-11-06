@@ -27,3 +27,19 @@ input:is([type="email"], [type="tel"], [type="url"], [type="number"], [type="dat
   [dir="rtl"] body { direction: rtl; }
   bdi, code, [data-identifier] { unicode-bidi: isolate; }
 }
+/* Worker controls must fit long German labels and Arabic reading direction. */
+.worker-header .lang-sw { max-width: 10rem; }
+.worker-nav button { min-height: 48px; overflow-wrap: anywhere; }
+.worker-nav span { line-height: 1.35; }
+.myjobs :is(.mj-title, .mj-wms-go span, .mj-sub) { min-width: 0; overflow-wrap: anywhere; }
+.myjobs :is(.mj-actions, .mj-reasons) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.myjobs .mj-site { flex-wrap: wrap; }
+.myjobs .mj-site > button { max-width: 100%; white-space: normal !important; }
+.myjobs .mj-bar { grid-template-columns: minmax(0, max-content) minmax(24px, 1fr) minmax(0, max-content); }
+.myjobs .mj-bar em { text-align: end; min-width: 0; overflow-wrap: anywhere; }
+.myjobs .mj-wms-go { text-align: start; }
+html[lang="ar"] .myjobs :is(.mj-k, .mj-h, .mj-tag) { letter-spacing: normal; }
+[dir="rtl"] .mj-h::before { margin-right: 0; margin-inline-end: 8px; }
+.myjobs .mj-btn { white-space: normal; height: auto; min-height: 44px; }
+[dir="rtl"] .mj-badge-x { right: auto; left: 10px; }
+[dir="rtl"] .mj-bar i { direction: rtl; }

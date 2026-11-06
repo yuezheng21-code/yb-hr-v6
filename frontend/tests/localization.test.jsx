@@ -203,7 +203,7 @@ for (const lang of languages) {
 }
 
 test('worker, badge and QR workflow strings include native dialogs and dynamic states',()=>{
- const files=['src/pages/MyPayslips.jsx','src/pages/MyWorkTime.jsx','src/components/BadgeCards.jsx','src/components/QrClock.jsx','src/components/CameraScanButton.jsx'];
+ const files=['src/pages/MyPayslips.jsx','src/pages/MyWorkTime.jsx','src/components/BadgeCards.jsx','src/components/QrClock.jsx','src/components/CameraScanButton.jsx','src/pages/MyJobs.jsx','src/pages/WorkerMobilePortal.jsx','src/i18n/worker.js'];
  for(const file of files){
   const ast=parse(fs.readFileSync(file,'utf8'),{sourceType:'module',plugins:['jsx']});
   const strings=[];
@@ -243,4 +243,67 @@ test('PDF preview and file download send locale without altering routes or paylo
   assert.equal(requests[1].options.headers.Authorization,'Bearer token');
   assert.equal(requests[1].options.headers['Accept-Language'],'ar');
  }finally{window.open=previousOpen;globalThis.setTimeout=previousTimeout;}
+});
+
+// Loaded workflow coverage: keep business text verbatim while translating controls.
+import WorkerMobilePortal, { FeedbackView, feedbackPayload } from '../src/pages/WorkerMobilePortal.jsx';
+import { JobsView, JobsContent } from '../src/pages/MyJobs.jsx';
+import { parseWorkQuantity, quantityPrompt, pauseLabel } from '../src/i18n/worker.js';
+const taskFixture = {id:71,title:'Task ABC-12',op_label:'Packing',reference_no:'REF-7',unit:'件',done_qty:12.5,planned_qty:100,progress:.125,time_used:.5,crew_working:2,due_at:'2026-11-06T14:00:00Z'};
+const jobsFixture = {jobs:[taskFixture,{...taskFixture,id:72,title:'Task 2',risk:'overdue',assigned:true}],active_job_id:71,active_since:'2026-11-06T10:00:00Z',on_site:{warehouse_code:'MG-1',since:'08:00:00'},pause_reasons:{waiting_release:'等甲方放行 / 工单',equipment:'设备故障'}};
+const feedbackFixture = {recipients:[{id:12,display_name:'Leader ABC',kind:'supervisor'}],recipientId:'12',title:'Hours ABC',content:'Please review 08:30–17:00',sent:[{id:1,title:'Hours ABC',content:'Please review 08:30–17:00',status:'read',recipients:[{user_id:12,display_name:'Leader ABC',status:'acknowledged',response:'Review REF-7'}]}],busy:false,loading:false,loadError:false};
+const plain = html => html.replace(/<select[^>]*class="[^"]*lang-sw[^\"]*"[^>]*>[\s\S]*?<\/select>/g,'').replace(/<[^>]+>/g,'');
+for (const lang of languages) {
+ test(`${lang}: populated jobs, pause reasons, badge and feedback states localize`, async()=>{
+  activateLanguage(lang);await i18n.changeLanguage(lang);
+  const badge={name:'Worker ABC',emp_no:'EMP-42',badge_code:'RAW-TOKEN-42',qr_svg:'<svg/>'};
+  const views=[<JobsView d={jobsFixture} pauseFor={taskFixture} badge={badge} wms={[{instance_id:2,warehouse_code:'MG-1',warehouse_name:'Site ABC',here_today:true}]} />,
+    <JobsView d={{jobs:[],on_site:null}}/>, <JobsView d={{jobs:[],on_site:jobsFixture.on_site}}/>,
+    <FeedbackView {...feedbackFixture}/>,<FeedbackView {...feedbackFixture} loadError notice="反馈已发送。"/>,
+    <FeedbackView {...feedbackFixture} sendError="收件人超出当前组织范围"/>,
+    <WorkerMobilePortal user={{role:'worker',display_name:'Worker ABC'}}/>];
+  for(const view of views){
+   const html=renderToStaticMarkup(<MemoryRouter initialEntries={['/worker-feedback']}><LangProvider>{view}</LangProvider></MemoryRouter>);
+   if(lang!=='zh')assert.ok(!CJK.test(plain(html)),plain(html));
+  }
+  const html=renderToStaticMarkup(<LangProvider><JobsView d={jobsFixture} badge={badge}/></LangProvider>);
+  assert.ok(html.includes('<bdi>MG-1</bdi>'));assert.ok(html.includes('<bdi>Task ABC-12</bdi>'));assert.ok(html.includes('RAW-TOKEN-42'));
+  assert.ok(html.includes(formatNumber(12.5,lang)));
+ });
+}
+test('worker quantity input accepts Arabic digits without corrupting submitted numbers',()=>{
+ for(const [input,expected] of [['١٢٫٥',12.5],['۱۲٫۵',12.5],['12,5',12.5],['12.5',12.5],[' 0 ',0],['',0]]) assert.equal(parseWorkQuantity(input),expected);
+ for(const input of [null,'-2','NaN','Infinity','1e3','1,234.5','١٬٢٣٤','1 000','0x10','9007199254740992']) assert.equal(parseWorkQuantity(input),undefined,input);
+ for(const lang of languages){assert.ok(quantityPrompt('finish','RAW-Unit/אב',lang).includes('\u2068RAW-Unit/אב\u2069'));assert.equal(pauseLabel('custom','RAW-Reason',lang),'RAW-Reason');}
+});
+function elements(tree) {
+ if(!tree||typeof tree!=='object')return [];
+ if(Array.isArray(tree))return tree.flatMap(elements);
+ return [tree,...elements(tree.props?.children)];
+}
+test('actual job action callbacks keep IDs, pause enums, scan values and numeric payloads across locales',()=>{
+ const savedConfirm=window.confirm;window.confirm=()=>true;
+ try{for(const lang of languages){
+  const calls=[],scans=[];
+  const tree=JobsContent({d:jobsFixture,lang,pauseFor:taskFixture,askQty:()=>parseWorkQuantity('١٢٫٥'),act:(...args)=>calls.push(args),setPauseFor:()=>{},setQr:q=>scans.push(q)});
+  const els=elements(tree),buttons=els.filter(e=>e.type==='button');
+  const click=label=>{const button=buttons.find(e=>e.props.children?.some?.(x=>x===uiText(label,lang))||e.props.children===uiText(label,lang));assert.ok(button,label);button.props.onClick();};
+  click('报数量');click('我的部分完成');click('整个任务完成');click('等甲方放行 / 工单');
+  assert.deepEqual(calls.map(([job,action,body])=>[job.id,action,body]),[[71,'progress',{qty:12.5}],[71,'finish',{qty:12.5}],[71,'finish',{qty:12.5,finish_job:true}],[71,'pause',{reason:'waiting_release'}]]);
+  els.find(e=>e.type===CameraScanButton).props.onScan('https://site.test/?qr=RAW%2F42');assert.deepEqual(scans,['RAW/42']);
+ }}finally{window.confirm=savedConfirm;}
+});
+test('feedback rerender retains draft, recipient values and verbatim user data',async()=>{
+ const raw={...feedbackFixture,title:'检查 ABC',content:'请核对 08:30–17:00',sent:[{id:1,title:'保存',content:'确认 工时 ABC',status:'read',recipients:[{user_id:12,display_name:'张三',status:'acknowledged',response:'保存原文'}]}]};
+ for(const lang of ['ar','de']){
+  activateLanguage(lang);await i18n.changeLanguage(lang);
+  const html=renderToStaticMarkup(<LangProvider><FeedbackView {...raw}/></LangProvider>);
+  assert.ok(html.includes('value="检查 ABC"'));assert.ok(html.includes('请核对 08:30–17:00'));assert.ok(html.includes('value="12" selected=""'));assert.ok(html.includes('<bdi>保存</bdi>'));assert.ok(html.includes('保存原文'));
+  assert.deepEqual(feedbackPayload('12',raw.title,raw.content),{report_type:'feedback',title:'检查 ABC',content:'请核对 08:30–17:00',priority:'normal',recipient_user_ids:[12]});
+ }
+});
+test('feedback saved and refresh-error states remain distinguishable from empty history',async()=>{
+ activateLanguage('en');await i18n.changeLanguage('en');
+ const html=renderToStaticMarkup(<LangProvider><FeedbackView {...feedbackFixture} sent={[]} loadError notice="反馈已发送。"/></LangProvider>);
+ assert.ok(html.includes('Your feedback has been sent.'));assert.ok(html.includes('Feedback could not be loaded.'));assert.ok(!html.includes('You have not sent any feedback yet.'));
 });

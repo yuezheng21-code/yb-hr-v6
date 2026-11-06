@@ -1,9 +1,9 @@
 {
   "scope": "Static JSX text, visible attributes, message calls and conditional literals. Lower bound; excludes dynamic payloads, PDFs, emails, WMS and browser validation.",
-  "catalog_sources": 650,
+  "catalog_sources": 747,
   "files": 106,
-  "candidates": 5270,
-  "missing_candidates": 4475,
+  "candidates": 5284,
+  "missing_candidates": 4407,
   "by_file": {
     "src/components/AiProviderBox.jsx": {
       "candidates": 29,
@@ -83,7 +83,7 @@
     },
     "src/components/WmsOrderMappings.jsx": {
       "candidates": 51,
-      "missing": 46
+      "missing": 44
     },
     "src/components/WorkTimeEvidence.jsx": {
       "candidates": 22,
@@ -151,7 +151,7 @@
     },
     "src/pages/CostModel.jsx": {
       "candidates": 98,
-      "missing": 89
+      "missing": 88
     },
     "src/pages/CustomerProjects.jsx": {
       "candidates": 35,
@@ -175,11 +175,11 @@
     },
     "src/pages/Finance.jsx": {
       "candidates": 261,
-      "missing": 235
+      "missing": 234
     },
     "src/pages/FinanceDocuments.jsx": {
       "candidates": 105,
-      "missing": 94
+      "missing": 92
     },
     "src/pages/Group.jsx": {
       "candidates": 107,
@@ -195,7 +195,7 @@
     },
     "src/pages/Integrations.jsx": {
       "candidates": 22,
-      "missing": 20
+      "missing": 19
     },
     "src/pages/IssueMonitor.jsx": {
       "candidates": 41,
@@ -211,7 +211,7 @@
     },
     "src/pages/LiveBoard.jsx": {
       "candidates": 20,
-      "missing": 18
+      "missing": 17
     },
     "src/pages/Login.jsx": {
       "candidates": 1,
@@ -219,7 +219,7 @@
     },
     "src/pages/Mail.jsx": {
       "candidates": 112,
-      "missing": 93
+      "missing": 92
     },
     "src/pages/MailInbox.jsx": {
       "candidates": 76,
@@ -234,8 +234,8 @@
       "missing": 22
     },
     "src/pages/MyJobs.jsx": {
-      "candidates": 39,
-      "missing": 33
+      "candidates": 45,
+      "missing": 0
     },
     "src/pages/MyPayslips.jsx": {
       "candidates": 8,
@@ -247,7 +247,7 @@
     },
     "src/pages/Operations.jsx": {
       "candidates": 171,
-      "missing": 147
+      "missing": 146
     },
     "src/pages/OrgChart.jsx": {
       "candidates": 11,
@@ -279,7 +279,7 @@
     },
     "src/pages/Quotations.jsx": {
       "candidates": 63,
-      "missing": 53
+      "missing": 52
     },
     "src/pages/RecordGaps.jsx": {
       "candidates": 37,
@@ -299,7 +299,7 @@
     },
     "src/pages/RelationshipScorecards.jsx": {
       "candidates": 83,
-      "missing": 80
+      "missing": 79
     },
     "src/pages/Research.jsx": {
       "candidates": 10,
@@ -327,11 +327,11 @@
     },
     "src/pages/SiteDispatch.jsx": {
       "candidates": 61,
-      "missing": 55
+      "missing": 54
     },
     "src/pages/SiteTablet.jsx": {
       "candidates": 57,
-      "missing": 45
+      "missing": 42
     },
     "src/pages/Skills.jsx": {
       "candidates": 110,
@@ -339,7 +339,7 @@
     },
     "src/pages/SlaReports.jsx": {
       "candidates": 180,
-      "missing": 165
+      "missing": 164
     },
     "src/pages/Sop.jsx": {
       "candidates": 156,
@@ -383,7 +383,7 @@
     },
     "src/pages/WarehouseRates.jsx": {
       "candidates": 191,
-      "missing": 184
+      "missing": 183
     },
     "src/pages/WmsLinks.jsx": {
       "candidates": 92,
@@ -394,8 +394,8 @@
       "missing": 21
     },
     "src/pages/WorkerMobilePortal.jsx": {
-      "candidates": 16,
-      "missing": 14
+      "candidates": 24,
+      "missing": 0
     },
     "src/pages/admin/AdminDashboard.jsx": {
       "candidates": 21,
@@ -403,11 +403,11 @@
     },
     "src/pages/admin/AdminFlows.jsx": {
       "candidates": 117,
-      "missing": 109
+      "missing": 108
     },
     "src/pages/admin/AdminWorkspace.jsx": {
       "candidates": 88,
-      "missing": 78
+      "missing": 77
     },
     "src/pages/admin/HRAccountProvisioner.jsx": {
       "candidates": 30,
@@ -415,7 +415,7 @@
     },
     "src/pages/admin/Settings.jsx": {
       "candidates": 55,
-      "missing": 53
+      "missing": 52
     },
     "src/pages/admin/UiTranslations.jsx": {
       "candidates": 28,
