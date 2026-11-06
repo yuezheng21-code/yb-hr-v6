@@ -254,6 +254,7 @@ import ProcessGuide from '../src/components/ProcessGuide.jsx';
 import { DashboardView } from '../src/pages/Dashboard.jsx';
 import { LiveBoardView } from '../src/pages/LiveBoard.jsx';
 import { WorkStatsView } from '../src/pages/WorkStats.jsx';
+import { Mosaic, Ring } from '../src/components/viz/index.jsx';
 const taskFixture = {id:71,title:'Task ABC-12',op_label:'Packing',reference_no:'REF-7',unit:'件',done_qty:12.5,planned_qty:100,progress:.125,time_used:.5,crew_working:2,due_at:'2026-11-06T14:00:00Z'};
 const jobsFixture = {jobs:[taskFixture,{...taskFixture,id:72,title:'Task 2',risk:'overdue',assigned:true}],active_job_id:71,active_since:'2026-11-06T10:00:00Z',on_site:{warehouse_code:'MG-1',since:'08:00:00'},pause_reasons:{waiting_release:'等甲方放行 / 工单',equipment:'设备故障'}};
 const feedbackFixture = {recipients:[{id:12,display_name:'Leader ABC',kind:'supervisor'}],recipientId:'12',title:'Hours ABC',content:'Please review 08:30–17:00',sent:[{id:1,title:'Hours ABC',content:'Please review 08:30–17:00',status:'read',recipients:[{user_id:12,display_name:'Leader ABC',status:'acknowledged',response:'Review REF-7'}]}],busy:false,loading:false,loadError:false};
@@ -377,9 +378,11 @@ for (const lang of languages) {
    <WorkStatsView data={statsFixture}/>,
   ];
   const html=views.map(view=>renderToStaticMarkup(<LangProvider>{view}</LangProvider>)).join('\n');
+  const viz=renderToStaticMarkup(<LangProvider><><Ring parts={[{label:'RAW/אב',value:2}]}/><Mosaic items={[{label:'RAW/אב',value:2}]}/></></LangProvider>);
   assert.ok(html.includes('仓 A/אב'));assert.ok(html.includes('REF-7/אב'));assert.ok(html.includes('包装/אב'));assert.ok(html.includes('<bdi>WH-אב</bdi>'));
   assert.ok(html.includes(formatNumber(1250.5,lang,{maximumFractionDigits:1})));
   assert.ok(html.includes('width:84%'));
+  assert.ok(viz.includes('<span dir="auto"><bdi>RAW/אב</bdi></span>'));assert.ok(viz.includes('<b><bdi>RAW/אב</bdi></b>'));
   assert.equal(JSON.stringify({overviewFixture,liveFixture,statsFixture}),snapshot);
   if(lang!=='zh'){
    const visible=plain(html).replaceAll('仓 A/אב','').replaceAll('承揽/包装','').replaceAll('仓一/אב','').replaceAll('任务 ABC/张','').replaceAll('包装/אב','').replaceAll('客户甲','').replaceAll('等货/אב','');
