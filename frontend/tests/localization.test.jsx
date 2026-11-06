@@ -249,6 +249,8 @@ test('PDF preview and file download send locale without altering routes or paylo
 import WorkerMobilePortal, { FeedbackView, feedbackPayload } from '../src/pages/WorkerMobilePortal.jsx';
 import { JobsView, JobsContent } from '../src/pages/MyJobs.jsx';
 import { parseWorkQuantity, quantityPrompt, pauseLabel } from '../src/i18n/worker.js';
+import Verifications, { SourceSummary, verificationPayload } from '../src/pages/Verifications.jsx';
+import ProcessGuide from '../src/components/ProcessGuide.jsx';
 const taskFixture = {id:71,title:'Task ABC-12',op_label:'Packing',reference_no:'REF-7',unit:'件',done_qty:12.5,planned_qty:100,progress:.125,time_used:.5,crew_working:2,due_at:'2026-11-06T14:00:00Z'};
 const jobsFixture = {jobs:[taskFixture,{...taskFixture,id:72,title:'Task 2',risk:'overdue',assigned:true}],active_job_id:71,active_since:'2026-11-06T10:00:00Z',on_site:{warehouse_code:'MG-1',since:'08:00:00'},pause_reasons:{waiting_release:'等甲方放行 / 工单',equipment:'设备故障'}};
 const feedbackFixture = {recipients:[{id:12,display_name:'Leader ABC',kind:'supervisor'}],recipientId:'12',title:'Hours ABC',content:'Please review 08:30–17:00',sent:[{id:1,title:'Hours ABC',content:'Please review 08:30–17:00',status:'read',recipients:[{user_id:12,display_name:'Leader ABC',status:'acknowledged',response:'Review REF-7'}]}],busy:false,loading:false,loadError:false};
@@ -306,4 +308,44 @@ test('feedback saved and refresh-error states remain distinguishable from empty 
  activateLanguage('en');await i18n.changeLanguage('en');
  const html=renderToStaticMarkup(<LangProvider><FeedbackView {...feedbackFixture} sent={[]} loadError notice="反馈已发送。"/></LangProvider>);
  assert.ok(html.includes('Your feedback has been sent.'));assert.ok(html.includes('Feedback could not be loaded.'));assert.ok(!html.includes('You have not sent any feedback yet.'));
+});
+
+for (const lang of languages) {
+ test(`${lang}: verification page, source values and shared process controls localize`, async()=>{
+  activateLanguage(lang);await i18n.changeLanguage(lang);
+  const item={kind:'piece',source_snapshot:{reported_qty:12.5,unit:'RAW-Unit/אב',task_ref:'REF-7/张三'}};
+  const page=renderToStaticMarkup(<LangProvider><Verifications token="token" user={{role:'admin'}}/></LangProvider>);
+  const guide=renderToStaticMarkup(<LangProvider><ProcessGuide title="三方核验的流程" page="三方核验" steps={[{label:'待工人确认',sub:uiText('{count} 条',lang,{count:2}),state:'cur',help:'提出异议时请写明原因'}]}/></LangProvider>);
+  const summary=renderToStaticMarkup(<LangProvider><SourceSummary item={item}/></LangProvider>);
+  assert.ok(summary.includes('RAW-Unit/אב'));assert.ok(summary.includes('REF-7/张三'));assert.ok(summary.includes('<bdi>'));
+  if(lang!=='zh'){
+   assert.ok(!CJK.test(plain(page)),plain(page));
+   assert.ok(!CJK.test(plain(guide)),plain(guide));
+   assert.ok(!CJK.test(plain(summary).replace('REF-7/张三','')),plain(summary));
+  }
+ });
+}
+
+test('verification payload accepts Arabic digits while preserving field names and bounds',()=>{
+ assert.deepEqual(verificationPayload({actual_hours:'٨٫٥',break_minutes:'۳۰',completed_qty:12.5}),{actual_hours:8.5,break_minutes:30,completed_qty:12.5});
+ assert.throws(()=>verificationPayload({actual_hours:'٢٥'}),/允许范围/);
+ assert.throws(()=>verificationPayload({completed_qty:'١٬٠٠٠'}),/千位分隔符/);
+});
+
+test('verification and shared flow UI strings have four-language catalog entries',()=>{
+ const files=['src/pages/Verifications.jsx','src/components/ProcessGuide.jsx','src/components/Flow.jsx','src/components/Assistant.jsx'];
+ for(const file of files){
+  const ast=parse(fs.readFileSync(file,'utf8'),{sourceType:'module',plugins:['jsx']});
+  const strings=[];
+  const visit=node=>{
+   if(!node||typeof node!=='object')return;
+   if(node.type==='StringLiteral'&&CJK.test(node.value))strings.push(node.value);
+   if(node.type==='JSXText')assert.ok(!CJK.test(node.value),`${file}: hardcoded JSX ${node.value}`);
+   if(node.type==='TemplateElement')assert.ok(!CJK.test(node.value.raw),`${file}: untranslated template ${node.value.raw}`);
+   for(const [k,value] of Object.entries(node))if(!['loc','comments','leadingComments','trailingComments','innerComments'].includes(k)){
+    if(Array.isArray(value))value.forEach(visit);else if(value&&typeof value==='object')visit(value);
+   }
+  };visit(ast);
+  for(const source of strings)for(const target of languages.filter(value=>value!=='zh')) assert.ok(validTranslation(source,UI_CATALOG[source]?.[target]),`${file}: ${target}: ${source}`);
+ }
 });

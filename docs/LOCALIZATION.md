@@ -78,3 +78,12 @@ npm run audit:localization
 浏览器尝试：本地 Chromium 在启动阶段报 `socket() failed: Operation not permitted`。未运行浏览器/设备排版、摄像头、PWA、端到端反馈网络状态测试；未运行 PostgreSQL 或修改后端业务流程。
 
 本阶段不改 `Verifications`：它还依赖 `ProcessGuide`、`Flow`、`Assistant` 以及动态差异提示，作为下一批完整流程一起处理。邮件/PDF/CSV/XLSX、独立 WMS 和其他后台页面仍开放。
+
+## 2026-11-06 第四阶段：逐条核验与流程控件
+
+- `Verifications` 的清单、筛选、状态、来源快照、三方确认、人工处理、修订历史和流程说明已接入中德英阿词库；姓名、工号、案件号、任务号、单位、意见、证据和后端信号原文不经翻译层改写，并用 `<bdi>` / `dir="auto"` 处理阿语混排。
+- 核验输入接受西文、阿拉伯和波斯数字，提交前转换为原有数值字段；仍执行非负、24 小时、1440 分钟和数量上限检查。日期按界面语言显示，业务日期和时间仍使用 Europe/Berlin。
+- 共用 `ProcessGuide`、`Flow` 和 `Assistant` 的按钮、状态、说明、占位符及隐私提示使用四语显示。助手返回的规则或模型正文保持服务端原文并自动选择文字方向；服务端回答语言尚未改造，因此不能把“助手正文四语”列为完成。
+- 新增独立 `ui-verifications.json`，供运行词库和静态审计共同读取。四语长流程说明使离线主包超过 Workbox 默认 2 MiB，因此将预缓存硬上限显式设为 3 MiB；主包仍会离线预缓存，构建会在超过 3 MiB 时失败。
+
+本轮实际执行：`npm run test:localization` **50 passed**；生产构建与 PWA 预缓存生成通过，`git diff --check` 通过。静态候选缺口由 4,407 降至 4,323。未运行真实浏览器、PostgreSQL、生产核验流程或助手真实网络调用；这些不能算验收通过。
