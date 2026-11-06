@@ -24,7 +24,7 @@ export function Records({ data }) {
     </table>{!data.punches.length && <p>{ui("无打卡记录")}</p>}</div>
     <div className="overflow-x-auto"><table className="w-full text-sm"><caption className="text-start font-semibold">{ui("工时记录")}</caption>
       <thead><tr><th>{ui("单号")}</th><th>{ui("起止")}</th><th>{ui("小时")}</th><th>{ui("状态")}</th><th>{ui("已付期间")}</th></tr></thead>
-      <tbody>{data.timesheets.map(t => <tr key={t.id}><td><bdi>{t.ts_no}</bdi></td><td>{t.start_time}–{t.end_time}</td><td>{formatNumber(t.hours, lang)}</td><td>{ui(TS_STATUS[t.approval_status] || t.approval_status)}</td><td>{t.paid_period || '—'}</td></tr>)}</tbody>
+      <tbody>{data.timesheets.map(t => <tr key={t.id}><td><bdi>{t.ts_no}</bdi></td><td><bdi>{t.start_time}–{t.end_time}</bdi></td><td>{formatNumber(t.hours, lang)}</td><td>{ui(TS_STATUS[t.approval_status] || t.approval_status)}</td><td>{t.paid_period ? <bdi>{t.paid_period}</bdi> : '—'}</td></tr>)}</tbody>
     </table>{!data.timesheets.length && <p>{ui("无工时记录")}</p>}</div>
   </div>;
 }
@@ -131,11 +131,11 @@ export default function ClockCorrectionCases({ token }) {
         {detail && <article className="border-t pt-4 space-y-4">
           <h3 className="font-bold">{ui('案件')} <bdi>#{detail.id}</bdi> · {ui(STATUS[detail.status])}</h3>
           <p>{detail.reason}</p><p className="whitespace-pre-wrap">{ui('证据说明')}: {detail.evidence}</p>
-          <p>{ui('建议')}: {detail.proposal.start}–{detail.proposal.end}{detail.proposal.end_day_offset ? ui('（次日）') : ''} · {ui('仅供核对')}</p>
+          <p>{ui('建议')}: <bdi>{detail.proposal.start}–{detail.proposal.end}</bdi>{detail.proposal.end_day_offset ? ui('（次日）') : ''} · {ui('仅供核对')}</p>
           {detail.source_changed && <p role="alert" className="text-amber-800">{ui("原记录已变化，请对照建案快照重新核对。")}</p>}
           <Records data={detail.current} />
           <details><summary>{ui("查看建案时快照")}</summary><Records data={detail.original} /></details>
-          <ol className="space-y-2 text-sm">{detail.events.map((e, i) => <li key={i} className="border-s-2 ps-3"><strong>{ui(ACTION[e.action] || e.action)}</strong> · {e.actor} · {formatDateTime(e.at, lang)}<p className="whitespace-pre-wrap">{e.note}</p></li>)}</ol>
+          <ol className="space-y-2 text-sm">{detail.events.map((e, i) => <li key={i} className="border-s-2 ps-3"><strong>{ui(ACTION[e.action] || e.action)}</strong> · <bdi>{e.actor}</bdi> · {formatDateTime(e.at, lang)}<p className="whitespace-pre-wrap">{e.note}</p></li>)}</ol>
           {['open', 'waiting_policy'].includes(detail.status) && <div className="space-y-3">
             <label className="block">{ui("处理意见（会通知建案人和员工）")}<textarea className={field} minLength={5} maxLength={2000} value={note} onChange={e => setNote(e.target.value)} /></label>
             <div className="flex flex-wrap gap-2"><button className={button} disabled={busy || !detail.can_note} onClick={() => act('note')}>{ui("补充意见")}</button>

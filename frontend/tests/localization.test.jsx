@@ -70,6 +70,7 @@ for (const lang of languages) {
   const data={closed_periods:['2026-10'],accounting_restricted:true,punches:[{id:1,clock_type:'in',clock_time:'08:00',voided_at:null,break_declaration:true,declared_break_minutes:30}],timesheets:[{id:1,ts_no:'TS-001',start_time:'08:00',end_time:'16:00',hours:8,approval_status:'booked',paid_period:'2026-10'}]};
   const html=renderToStaticMarkup(<LangProvider><Records data={data}/></LangProvider>);
   assert.ok(html.includes('TS-001'));assert.ok(html.includes('2026-10'));assert.ok(html.includes('08:00'));
+  assert.ok(html.includes('<bdi>08:00–16:00</bdi>'));assert.ok(html.includes('<bdi>2026-10</bdi>'));
   if(lang!=='zh')assert.ok(!CJK.test(html.replace(/<[^>]+>/g,'')));
  });
  test(`${lang}: installed manifest and printable badges match language`,()=> {
@@ -193,6 +194,12 @@ test('worker and badge workflow strings include native dialogs and dynamic state
    assert.ok(validTranslation(source,UI_CATALOG[source]?.[lang]),`${file}: ${lang}: ${source}`);
   }
  }
+});
+
+test('correction case isolates identifiers and time ranges in bidirectional text',()=>{
+ const source=fs.readFileSync('src/pages/ClockCorrectionCases.jsx','utf8');
+ assert.ok(source.includes('<bdi>{detail.proposal.start}–{detail.proposal.end}</bdi>'));
+ assert.ok(source.includes('<bdi>{e.actor}</bdi>'));
 });
 
 test('PDF preview and file download send locale without altering routes or payloads',async()=>{
