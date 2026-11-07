@@ -348,6 +348,9 @@ app.include_router(badges_v1.router)
 from backend.routers import cost_model as cost_model_v1  # noqa: E402  (费用标准与毛利测算)
 app.include_router(cost_model_v1.router)
 
+from backend.routers import first_attendance as first_attendance_v1  # noqa: E402
+app.include_router(first_attendance_v1.router)
+
 # ── Static files + catch-all ─────────────────────────────────────────
 _REPO_ROOT = os.path.dirname(os.path.dirname(__file__))
 _DIST_DIR = os.path.join(_REPO_ROOT, "frontend", "dist")
