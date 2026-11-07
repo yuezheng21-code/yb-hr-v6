@@ -21,6 +21,7 @@ from collections import deque
 from typing import Any, Optional
 
 from backend.services import ai_provider, settings_store
+from backend.services.assistant_context import validate_context
 
 MAX_CONTEXT_CHARS = 12_000
 MAX_QUESTION_CHARS = 2_000
@@ -205,13 +206,11 @@ def ai_answer(skill: str, question: str, context: Optional[dict]) -> tuple[str, 
 
 
 def ask(db, user, skill: str, question: str, context: Optional[dict], page: str = "", path: str = "") -> dict:
-    from backend.models.audit_log import AuditLog
     if skill not in SKILLS:
         raise ValueError("未知的助手技能")
     question = (question or "")[:MAX_QUESTION_CHARS]
-    ctx = dict(context or {})
-    ctx.setdefault("page", page)
-    ctx.setdefault("path", path)
+    ctx = validate_context(context, page=page, path=path, max_chars=MAX_CONTEXT_CHARS)
+    from backend.models.audit_log import AuditLog
     m, reason = mode()
     source, model, note = "rules", None, reason
     answer = ""
