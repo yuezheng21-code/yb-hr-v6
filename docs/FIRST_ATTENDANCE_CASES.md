@@ -1,6 +1,6 @@
 # T-14a：首次未到岗案件流程核心
 
-任务 #143，协作 #128。T-14a工作流已合并；T-14b基于main@80ff11b补案件与修订表和持久化适配。尚无HTTP接口或页面，正式业务入口不变。
+任务 #143，协作 #128。T-14a/b工作流与存储已合并；T-14c基于main@b238c34接HR专用人工入案HTTP接口。尚无前端页面或结案执行接口。
 
 ## 工作流与边界
 
@@ -33,3 +33,11 @@ verifying → contacting / awaiting_evidence / hr_review；联系与补证可互
 注册表走现有Base元数据create_all，不引入独立迁移框架；上线前仍需在完整应用测试库验证现有初始化路径。SQLite专项使用真实SQLAlchemy模型/适配代码、隔离Base与仅含id的员工/合同/雇主外键目标表；不代表员工与雇主关联、权限或原系统全套已验证。外键只验证目标存在，合同属于该员工/雇主必须由后续业务接口检查。
 
 执行：`python -m unittest backend.tests.test_first_attendance_case backend.tests.test_first_attendance_store -v`。覆盖快照往返、重复建案、建案/更新整体回滚、修订失败回滚、两会话旧版本及SQL条件更新竞争模拟、外键保护、重开历史和基础字段篡改拒绝。两会话测试和过期读取注入不等于真正并行压力测试；PostgreSQL实库、HTTP/证据权限、完整应用初始化和浏览器尚未运行。
+
+## T-14c HR专用入案接口
+
+`/api/v1/first-attendance`支持POST建案、GET `/employees/{employee_id}`列表、GET `/{id}`详情、GET `/{id}/revisions`修订及POST `/{id}/notes`联系/说明/材料记录。所有入口限定admin/hr并复用`require_employee_access`的employees读写权限与配置范围。暂不向主管、财务、员工、供应商或甲方开放自由说明和医疗关联信息；主管视图须另做字段遮蔽后开放。
+
+请求不接受actor、source、employer_id或recorded_at；由认证用户、合同和服务器时间确定。建案验证合同属于该员工、有雇主，状态不是草稿/取消，且约定首班的柏林日期处于合同覆盖期间；允许历史已结束合同的事实补录。缺打卡不会自动触发接口。材料只接受同员工、未删除的档案document_id，写成`document:<id>`引用，不接收任意文件路径。入案与备注不执行工资、解约、社保或权限恢复。
+
+本批使用实际FastAPI路由、SQLAlchemy存储和当前access模块的权限/员工范围函数进行HTTP+SQLite测试。认证依赖被测试身份替代，动态权限矩阵加载替代为空操作；员工/合同/文档/仓库为最小ORM fixture。覆盖HR与非HR、配置权限/供应商范围、伪造字段、合同归属/日期、他人/删除材料、旧版本与写入后异常回滚。不是生产token、中间件、完整应用启动、真实多仓组织授权、PostgreSQL或浏览器验收。完整集成、四语UI与主管去敏视图仍待交付。
