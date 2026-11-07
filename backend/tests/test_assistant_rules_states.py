@@ -89,13 +89,26 @@ class AuditPrivacyTests(unittest.TestCase):
         self.assertEqual(row.detail, f"source={source}; question_chars={len(self.canary)}; has_context=True")
         self.assertNotIn(self.canary, repr(vars(row)))
 
+    def check_log(self, capture, reason, level):
+        self.assertEqual(len(capture.records), 1)
+        record = capture.records[0]
+        self.assertEqual(record.getMessage(), f"assistant_fallback reason={reason}")
+        self.assertEqual(record.levelname, level)
+        self.assertEqual(record.args, ())
+        self.assertIsNone(record.exc_info)
+        self.assertIsNone(record.stack_info)
+        self.assertNotIn(self.canary, repr(vars(record)))
+
     def test_rules_audit_excludes_question_page_context_and_reason(self):
-        with patch.object(A, "mode", return_value=("rules", self.canary)):
+        with self.assertLogs(A.__name__, level="INFO") as logs, \
+                patch.object(A, "mode", return_value=("rules", self.canary)):
             self.call()
+        self.check_log(logs, "rules_mode", "INFO")
         self.check_metadata_only("rules")
 
     def test_model_audit_excludes_answer_and_user_content(self):
-        with patch.object(A, "mode", return_value=("gemini", "")), \
+        with self.assertNoLogs(A.__name__, level="INFO"), \
+                patch.object(A, "mode", return_value=("gemini", "")), \
                 patch.object(A, "_allow", return_value=True), \
                 patch.object(A, "ai_answer", return_value=(self.canary, "test-model")):
             result = self.call()
@@ -107,12 +120,14 @@ class AuditPrivacyTests(unittest.TestCase):
     def test_fallback_audit_excludes_provider_error_detail(self):
         class ProviderFailure(Exception):
             pass
-        with patch.object(A, "mode", return_value=("gemini", "")), \
+        with self.assertLogs(A.__name__, level="INFO") as logs, \
+                patch.object(A, "mode", return_value=("gemini", "")), \
                 patch.object(A, "_allow", return_value=True), \
                 patch.object(A.ai_provider, "ProviderError", ProviderFailure, create=True), \
                 patch.object(A, "ai_answer", side_effect=ProviderFailure(self.canary)):
             result = self.call()
         self.assertEqual(result["source"], "rules")
+        self.check_log(logs, "model_error", "WARNING")
         self.assertIsNone(result["model"])
         self.assertNotIn(self.canary, repr(result))
         self.assertEqual(result["answer"], A.rules_answer("next_step", self.canary,
@@ -121,12 +136,14 @@ class AuditPrivacyTests(unittest.TestCase):
 
     def test_unexpected_failure_classname_is_not_exposed(self):
         failure = type(self.canary, (Exception,), {})
-        with patch.object(A, "mode", return_value=("gemini", "")), \
+        with self.assertLogs(A.__name__, level="INFO") as logs, \
+                patch.object(A, "mode", return_value=("gemini", "")), \
                 patch.object(A, "_allow", return_value=True), \
                 patch.object(A.ai_provider, "ProviderError", RuntimeError, create=True), \
                 patch.object(A, "ai_answer", side_effect=failure(self.canary)):
             result = self.call()
         self.assertNotIn(self.canary, repr(result))
+        self.check_log(logs, "model_error", "WARNING")
         self.assertEqual(result["source"], "rules")
         self.check_metadata_only("rules")
 
@@ -134,22 +151,38 @@ class AuditPrivacyTests(unittest.TestCase):
         class UnprintableError(Exception):
             def __str__(self):
                 raise AssertionError("Exception details must not be formatted")
-        with patch.object(A, "mode", return_value=("gemini", "")), \
+        with self.assertLogs(A.__name__, level="INFO") as logs, \
+                patch.object(A, "mode", return_value=("gemini", "")), \
                 patch.object(A, "_allow", return_value=True), \
                 patch.object(A.ai_provider, "ProviderError", UnprintableError, create=True), \
                 patch.object(A, "ai_answer", side_effect=UnprintableError()):
             result = self.call()
         self.assertEqual(result["source"], "rules")
         self.assertTrue(result["answer"])
+        self.check_log(logs, "model_error", "WARNING")
         self.check_metadata_only("rules")
 
     def test_refusal_remains_distinct_from_provider_failure(self):
-        with patch.object(A, "mode", return_value=("gemini", "")), \
+        with self.assertLogs(A.__name__, level="INFO") as logs, \
+                patch.object(A, "mode", return_value=("gemini", "")), \
                 patch.object(A, "_allow", return_value=True), \
                 patch.object(A, "ai_answer", return_value=("", None)):
             result = self.call()
         self.assertEqual(result["source"], "rules")
         self.assertEqual(result["note"], "AI 拒绝了这个问题，改为规则回答")
+        self.check_log(logs, "refused", "INFO")
+        self.check_metadata_only("rules")
+
+    def test_rate_limit_logs_fixed_reason_without_calling_model(self):
+        with self.assertLogs(A.__name__, level="INFO") as logs, \
+                patch.object(A, "mode", return_value=("gemini", "")), \
+                patch.object(A, "_allow", return_value=False), \
+                patch.object(A, "ai_answer") as model:
+            result = self.call()
+        model.assert_not_called()
+        self.assertEqual(result["source"], "rules")
+        self.assertIn("提问次数已达", result["note"])
+        self.check_log(logs, "rate_limited", "WARNING")
         self.check_metadata_only("rules")
 
 

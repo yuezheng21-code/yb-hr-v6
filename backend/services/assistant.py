@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -58,6 +59,7 @@ SYSTEM = """你是一家德国劳务与项目承揽集团（三家 GmbH：Yuan B
 _SENSITIVE = re.compile(r"iban|bic|passw|token|secret|tax_number|steuer|vat_id|ust|phone|telefon|email|mail|address|adresse|birth|geburt|ssn|svnr|sozialversicherungsnummer|personal_id", re.I)
 _lock = threading.Lock()
 _recent: dict[str, deque] = {}
+_logger = logging.getLogger(__name__)
 
 
 _MODE_BY_PROVIDER = {"gemini": "gemini", "anthropic": "claude"}   # every other provider (OpenAI-compatible …) is 'ai'
@@ -213,8 +215,13 @@ def ask(db, user, skill: str, question: str, context: Optional[dict], page: str 
     m, reason = mode()
     source, model, note = "rules", None, reason
     answer = ""
+    # Fixed event vocabulary only. No user/page text, exceptions, class names or
+    # stack traces enter operational logs; deployment controls INFO collection.
+    if m == "rules":
+        _logger.info("assistant_fallback reason=rules_mode")
     if m != "rules":
         if not _allow(user.username):
+            _logger.warning("assistant_fallback reason=rate_limited")
             note = f"这一小时的提问次数已达 {RATE_LIMIT[0]} 次，先给规则回答"
         else:
             try:
@@ -222,10 +229,12 @@ def ask(db, user, skill: str, question: str, context: Optional[dict], page: str 
                 if answer:
                     source, note = m, ""
                 else:
+                    _logger.info("assistant_fallback reason=refused")
                     note = "AI 拒绝了这个问题，改为规则回答"
             except Exception:  # network, auth, quota … the page must still answer
                 # Provider errors (including class names) are untrusted text and
                 # can echo prompts, credentials or URLs. Do not format or return them.
+                _logger.warning("assistant_fallback reason=model_error")
                 note = "AI 暂时不可用，改为规则回答"
     if not answer:
         answer = rules_answer(skill, question, ctx)
