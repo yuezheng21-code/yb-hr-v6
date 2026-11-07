@@ -1,6 +1,11 @@
-"""Actual validator/ask with provider/settings and audit/db doubles; no HTTP."""
+"""Validator/ask and isolated real HR HTTP router; auth/provider/ORM/db doubles.
+
+Not full app startup, production authentication, database or WMS validation.
+"""
 import copy
+import importlib.util
 import json
+from pathlib import Path
 import types
 import unittest
 from unittest.mock import patch
@@ -114,6 +119,95 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(len(commits), 1)
         self.assertEqual(rows[0].detail, "source=gemini; question_chars=8; has_context=True")
         self.assertNotIn("RAW-张/אב", repr(vars(rows[0])))
+
+
+class RouterContextTests(unittest.TestCase):
+    def setUp(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import backend.services
+
+        self.rows, self.commits = [], []
+        self.db = types.SimpleNamespace(add=self.rows.append, commit=lambda: self.commits.append(True))
+        self.user = types.SimpleNamespace(username="hr-fixture", display_name="HR")
+        self.authenticate = lambda: self.user
+
+        def module(name, **values):
+            result = types.ModuleType(name)
+            result.__dict__.update(values)
+            return result
+
+        orm = module("sqlalchemy.orm", Session=object)
+        # The router only uses Session/User as annotations. No ORM behavior is
+        # substituted for a claimed database test; all writes use the fake db.
+        subjects = {
+            "sqlalchemy": module("sqlalchemy", orm=orm), "sqlalchemy.orm": orm,
+            "backend.database": module("backend.database", get_db=lambda: self.db),
+            "backend.middleware.auth": module("backend.middleware.auth", get_current_user=self.authenticate),
+            "backend.models.user": module("backend.models.user", User=object),
+            "backend.models.audit_log": module("backend.models.audit_log", AuditLog=lambda **v: types.SimpleNamespace(**v)),
+            "backend.services.assistant": A,
+        }
+        path = Path(__file__).resolve().parents[1] / "routers" / "assistant.py"
+        spec = importlib.util.spec_from_file_location("_assistant_router_subject", path)
+        self.router = importlib.util.module_from_spec(spec)
+        subjects[spec.name] = self.router
+        patches = [patch.dict("sys.modules", subjects),
+                   patch.object(backend.services, "assistant", A, create=True)]
+        for item in patches:
+            item.start(); self.addCleanup(item.stop)
+        spec.loader.exec_module(self.router)
+        self.app = FastAPI()
+        self.app.include_router(self.router.router)
+        self.client = TestClient(self.app)
+        self.addCleanup(self.client.close)
+        self.mode = patch.object(A, "mode", return_value=("rules", "fixture"))
+        self.mode_mock = self.mode.start(); self.addCleanup(self.mode.stop)
+        self.model = patch.object(A, "ai_answer")
+        self.model_mock = self.model.start(); self.addCleanup(self.model.stop)
+
+    def post(self, **values):
+        return self.client.post("/api/v1/assistant/ask", json={"skill": "next_step", **values})
+
+    def test_hr_payload_accepts_numeric_subtitle_and_returns_rules_answer(self):
+        result = self.post(page="入职", path="/hr/7", context={"steps": [
+            {"label": "核实", "sub": 3, "state": "cur", "help": "联系核实"}], "facts": {"数量": 3}})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["source"], "rules")
+        self.assertIn("现在做：核实（3）", result.json()["answer"])
+        self.assertEqual((len(self.rows), len(self.commits)), (1, 1))
+        self.model_mock.assert_not_called()
+
+    def test_invalid_context_is_fixed_400_not_500_and_has_no_side_effects(self):
+        invalid = [{"role": "admin"}, {"facts": []}, {"path": "/hr#" + "x" * 161},
+                   {"warnings": ["PRIVATE" * 100]}, {"steps": [{}] * 61}]
+        invalid += [{"steps": [{field: 3}]} for field in ("label", "state", "help")]
+        for context in invalid:
+            with self.subTest(context=context):
+                response = self.post(context=context)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json(), {"detail": ERROR})
+        self.mode_mock.assert_not_called()
+        self.model_mock.assert_not_called()
+        self.assertEqual((self.rows, self.commits), ([], []))
+
+    def test_outer_schema_limits_remain_422(self):
+        for values in ({"page": "x" * 121}, {"path": "x" * 161},
+                       {"question": "x" * 2001}, {"context": []}):
+            with self.subTest(values=values):
+                self.assertEqual(self.post(**values).status_code, 422)
+        self.mode_mock.assert_not_called()
+        self.assertEqual((self.rows, self.commits), ([], []))
+
+    def test_unauthenticated_fixture_stops_before_service(self):
+        from fastapi import HTTPException
+        def reject():
+            raise HTTPException(401, "Authentication required")
+        self.app.dependency_overrides[self.authenticate] = reject
+        self.assertEqual(self.post().status_code, 401)
+        self.mode_mock.assert_not_called()
+        self.model_mock.assert_not_called()
+        self.assertEqual((self.rows, self.commits), ([], []))
 
 
 if __name__ == "__main__":
