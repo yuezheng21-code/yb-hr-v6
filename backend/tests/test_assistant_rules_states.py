@@ -100,6 +100,8 @@ class AuditPrivacyTests(unittest.TestCase):
                 patch.object(A, "ai_answer", return_value=(self.canary, "test-model")):
             result = self.call()
         self.assertEqual(result["answer"], self.canary)
+        self.assertEqual((result["source"], result["model"], result["note"]),
+                         ("gemini", "test-model", ""))
         self.check_metadata_only("gemini")
 
     def test_fallback_audit_excludes_provider_error_detail(self):
@@ -111,6 +113,43 @@ class AuditPrivacyTests(unittest.TestCase):
                 patch.object(A, "ai_answer", side_effect=ProviderFailure(self.canary)):
             result = self.call()
         self.assertEqual(result["source"], "rules")
+        self.assertIsNone(result["model"])
+        self.assertNotIn(self.canary, repr(result))
+        self.assertEqual(result["answer"], A.rules_answer("next_step", self.canary,
+                         {"page": self.canary, "warnings": [self.canary], "path": "/" + self.canary}))
+        self.check_metadata_only("rules")
+
+    def test_unexpected_failure_classname_is_not_exposed(self):
+        failure = type(self.canary, (Exception,), {})
+        with patch.object(A, "mode", return_value=("gemini", "")), \
+                patch.object(A, "_allow", return_value=True), \
+                patch.object(A.ai_provider, "ProviderError", RuntimeError, create=True), \
+                patch.object(A, "ai_answer", side_effect=failure(self.canary)):
+            result = self.call()
+        self.assertNotIn(self.canary, repr(result))
+        self.assertEqual(result["source"], "rules")
+        self.check_metadata_only("rules")
+
+    def test_failure_does_not_evaluate_untrusted_exception_formatting(self):
+        class UnprintableError(Exception):
+            def __str__(self):
+                raise AssertionError("Exception details must not be formatted")
+        with patch.object(A, "mode", return_value=("gemini", "")), \
+                patch.object(A, "_allow", return_value=True), \
+                patch.object(A.ai_provider, "ProviderError", UnprintableError, create=True), \
+                patch.object(A, "ai_answer", side_effect=UnprintableError()):
+            result = self.call()
+        self.assertEqual(result["source"], "rules")
+        self.assertTrue(result["answer"])
+        self.check_metadata_only("rules")
+
+    def test_refusal_remains_distinct_from_provider_failure(self):
+        with patch.object(A, "mode", return_value=("gemini", "")), \
+                patch.object(A, "_allow", return_value=True), \
+                patch.object(A, "ai_answer", return_value=("", None)):
+            result = self.call()
+        self.assertEqual(result["source"], "rules")
+        self.assertEqual(result["note"], "AI 拒绝了这个问题，改为规则回答")
         self.check_metadata_only("rules")
 
 
