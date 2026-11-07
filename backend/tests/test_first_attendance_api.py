@@ -228,6 +228,102 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(detail["version"], 1)
         self.assertEqual(len(self.client.get(f"/api/v1/first-attendance/{case_id}/revisions").json()), 1)
 
+    def move(self, case_id, version, target, **fields):
+        return self.client.post(f"/api/v1/first-attendance/{case_id}/transition", json=dict(
+            expected_version=version, target=target, reason="HR reviewed the contact record", **fields))
+
+    def close(self, case_id, outcome="absence_recorded", **fields):
+        response = self.move(case_id, 1, "hr_review")
+        self.assertEqual(response.status_code, 200, response.text)
+        response = self.move(case_id, 2, "resolved", outcome=outcome, **fields)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_lifecycle_resolution_reopen_and_late_evidence_preserve_history(self):
+        case_id = self.create()
+        closed = self.close(case_id, "termination_referred")
+        blocked_note = self.client.post(f"/api/v1/first-attendance/{case_id}/notes", json=dict(
+            expected_version=3, kind="evidence_received", note="Late proof", document_ids=[1]))
+        self.assertEqual(blocked_note.status_code, 400)
+        reopened = self.client.post(f"/api/v1/first-attendance/{case_id}/reopen", json=dict(
+            expected_version=3, reason="Late proof received"))
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json()["state"], "hr_review")
+        saved = self.client.post(f"/api/v1/first-attendance/{case_id}/notes", json=dict(
+            expected_version=4, kind="evidence_received", note="Original evidence", document_ids=[1]))
+        self.assertEqual(saved.status_code, 200)
+        history = self.client.get(f"/api/v1/first-attendance/{case_id}/revisions").json()
+        self.assertEqual([row["version"] for row in history], [1, 2, 3, 4, 5])
+        self.assertEqual(history[2]["outcome"], "termination_referred")
+        self.assertEqual(history[3]["events"][-1]["actor"], self.user.username)
+        with Session(self.engine) as db:
+            contract = db.get(Contract, 1)
+            self.assertEqual((contract.status, contract.start_date, contract.end_date),
+                             ("active", date(2026, 1, 1), None))
+
+    def test_review_required_and_unsupported_outcomes_rejected(self):
+        case_id = self.create()
+        self.assertEqual(self.move(case_id, 1, "resolved", outcome="absence_recorded").status_code, 400)
+        self.assertEqual(self.move(case_id, 1, "hr_review", outcome="absence_recorded").status_code, 400)
+        self.assertEqual(self.move(case_id, 1, "hr_review", actor="forged").status_code, 422)
+        self.assertEqual(self.move(case_id, 1, "resolved", outcome="terminate_contract").status_code, 422)
+        self.assertEqual(self.client.get(f"/api/v1/first-attendance/{case_id}").json()["version"], 1)
+
+    def test_stale_transition_and_reopen_are_409(self):
+        case_id = self.create()
+        self.close(case_id)
+        self.assertEqual(self.move(case_id, 1, "contacting").status_code, 409)
+        response = self.client.post(f"/api/v1/first-attendance/{case_id}/reopen", json=dict(
+            expected_version=2, reason="New facts"))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.client.get(f"/api/v1/first-attendance/{case_id}").json()["version"], 3)
+
+    def test_decision_permission_required_even_with_employee_write(self):
+        case_id = self.create()
+        self.user.permissions = '["personnel.read", "employees.read", "employees.write"]'
+        self.assertEqual(self.move(case_id, 1, "hr_review").status_code, 403)
+        self.assertEqual(self.client.post(f"/api/v1/first-attendance/{case_id}/reopen", json=dict(
+            expected_version=1, reason="New facts")).status_code, 403)
+        self.user.permissions = None
+        self.user.bound_supplier_id = 2
+        self.assertEqual(self.move(case_id, 1, "hr_review").status_code, 404)
+        self.user.role = "mgr"
+        self.assertEqual(self.move(case_id, 1, "hr_review").status_code, 403)
+
+    def test_attendance_and_later_arrangement_require_valid_resolution_fields(self):
+        case_id = self.create()
+        self.assertEqual(self.move(case_id, 1, "hr_review").status_code, 200)
+        for fields in ({"outcome": "attended"},
+                       {"outcome": "attended", "actual_attendance_at": "2026-11-06T10:00:00"},
+                       {"outcome": "attended", "actual_attendance_at": "2099-01-01T10:00:00Z"},
+                       {"outcome": "later_attendance_agreed"}):
+            self.assertEqual(self.move(case_id, 2, "resolved", **fields).status_code, 400)
+        response = self.move(case_id, 2, "resolved", outcome="attended",
+                             actual_attendance_at="2026-11-06T09:00:00+01:00")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotEqual(response.json()["actual_attendance_at"], response.json()["scheduled_at"])
+
+    def test_reopen_needs_nonblank_reason_and_resolved_state(self):
+        case_id = self.create()
+        path = f"/api/v1/first-attendance/{case_id}/reopen"
+        self.assertEqual(self.client.post(path, json=dict(expected_version=1, reason="New facts")).status_code, 400)
+        self.close(case_id, "later_attendance_agreed", agreement_reference="HR agreement REF-2")
+        self.assertEqual(self.client.post(path, json=dict(expected_version=3, reason=" ")).status_code, 400)
+
+    def test_decision_write_failure_rolls_back_snapshot_and_revision(self):
+        case_id = self.create()
+        original = S.save_case
+        def fail_after_write(*args, **kwargs):
+            original(*args, **kwargs)
+            raise RuntimeError("fixture decision write failure")
+        with patch.object(S, "save_case", side_effect=fail_after_write), \
+                TestClient(self.app, raise_server_exceptions=False) as client:
+            response = client.post(f"/api/v1/first-attendance/{case_id}/transition", json=dict(
+                expected_version=1, target="hr_review", reason="Review"))
+            self.assertEqual(response.status_code, 500)
+        self.assertEqual(self.client.get(f"/api/v1/first-attendance/{case_id}").json()["version"], 1)
+        self.assertEqual(len(self.client.get(f"/api/v1/first-attendance/{case_id}/revisions").json()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

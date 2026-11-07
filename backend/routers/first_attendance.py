@@ -38,6 +38,23 @@ class NoteIn(BaseModel):
     document_ids: list[int] = Field(default_factory=list, max_length=20)
 
 
+class TransitionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    target: Literal["contacting", "awaiting_evidence", "hr_review", "resolved"]
+    reason: str = Field(min_length=1, max_length=2000)
+    outcome: Literal["attended", "later_attendance_agreed", "evidence_referred",
+                     "absence_recorded", "termination_referred"] | None = None
+    actual_attendance_at: datetime | None = None
+    agreement_reference: str | None = Field(default=None, max_length=500)
+
+
+class ReopenIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    reason: str = Field(min_length=1, max_length=2000)
+
+
 def _employee(db, user, employee_id, *, write=False):
     if user.role not in {"admin", "hr"}:
         raise HTTPException(403, "This case intake is restricted to HR")
@@ -136,3 +153,43 @@ def note(case_id: int, body: NoteIn, user: User = Depends(get_current_user), db:
     except Exception:
         db.rollback()
         raise
+
+
+def _apply_command(db, case_id, expected_version, command):
+    try:
+        updated = command()
+        S.save_case(db, case_id, updated, expected_version=expected_version)
+        db.commit()
+        return _result(case_id, updated)
+    except W.CaseError as exc:
+        _error(db, exc)
+    except Exception:
+        db.rollback()
+        raise
+
+
+@router.post("/{case_id}/transition")
+def transition(case_id: int, body: TransitionIn, user: User = Depends(get_current_user),
+               db: Session = Depends(get_db)):
+    case = _case(db, user, case_id, write=True)
+    require_permission(user, "personnel.approve")
+    if case.version != body.expected_version:
+        raise HTTPException(409, "case version changed")
+    # Outcomes are operational case labels, never legal termination or pay decisions.
+    return _apply_command(db, case_id, body.expected_version, lambda: W.transition(
+        case, expected_version=body.expected_version, actor=user.username,
+        recorded_at=datetime.now(timezone.utc), target=body.target, reason=body.reason,
+        outcome=body.outcome, actual_attendance_at=body.actual_attendance_at,
+        agreement_reference=body.agreement_reference))
+
+
+@router.post("/{case_id}/reopen")
+def reopen(case_id: int, body: ReopenIn, user: User = Depends(get_current_user),
+           db: Session = Depends(get_db)):
+    case = _case(db, user, case_id, write=True)
+    require_permission(user, "personnel.approve")
+    if case.version != body.expected_version:
+        raise HTTPException(409, "case version changed")
+    return _apply_command(db, case_id, body.expected_version, lambda: W.reopen(
+        case, expected_version=body.expected_version, actor=user.username,
+        recorded_at=datetime.now(timezone.utc), reason=body.reason))
