@@ -223,8 +223,10 @@ def ask(db, user, skill: str, question: str, context: Optional[dict], page: str 
                     source, note = m, ""
                 else:
                     note = "AI 拒绝了这个问题，改为规则回答"
-            except Exception as exc:  # network, auth, quota … the page must still answer
-                note = f"AI 暂时不可用（{exc if isinstance(exc, ai_provider.ProviderError) else type(exc).__name__}），改为规则回答"
+            except Exception:  # network, auth, quota … the page must still answer
+                # Provider errors (including class names) are untrusted text and
+                # can echo prompts, credentials or URLs. Do not format or return them.
+                note = "AI 暂时不可用，改为规则回答"
     if not answer:
         answer = rules_answer(skill, question, ctx)
     # Free-form questions, page labels and provider failures can contain personal
