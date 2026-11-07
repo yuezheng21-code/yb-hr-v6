@@ -30,6 +30,7 @@ import QrClock, { qrTokenFrom } from '../src/components/QrClock.jsx';
 import CameraScanButton, { scannerStatusContent } from '../src/components/CameraScanButton.jsx';
 import { api, downloadCsv, downloadBlob } from '../src/services/api.js';
 import { setUiLanguage } from '../src/services/uiTranslate.js';
+import FirstAttendanceCases, { CaseList, canReadCases, intakeBody, commandBody, caseWriteGate } from '../src/components/FirstAttendanceCases.jsx';
 
 const languages = ['zh', 'de', 'en', 'ar'];
 const CJK = /[\u3400-\u9fff]/;
@@ -391,8 +392,8 @@ for (const lang of languages) {
  });
 }
 
-test('operations overview and shared visualization strings have four-language catalog entries',()=>{
- const files=['src/pages/Dashboard.jsx','src/pages/LiveBoard.jsx','src/pages/WorkStats.jsx','src/components/viz/index.jsx'];
+test('operations overview, first attendance and shared visualization strings have four-language catalog entries',()=>{
+ const files=['src/pages/Dashboard.jsx','src/pages/LiveBoard.jsx','src/pages/WorkStats.jsx','src/components/viz/index.jsx','src/components/FirstAttendanceCases.jsx'];
  for(const file of files){
   const ast=parse(fs.readFileSync(file,'utf8'),{sourceType:'module',plugins:['jsx']});
   const strings=[];
@@ -407,4 +408,52 @@ test('operations overview and shared visualization strings have four-language ca
   };visit(ast);
   for(const source of strings)for(const target of languages.filter(value=>value!=='zh')) assert.ok(validTranslation(source,UI_CATALOG[source]?.[target]),`${file}: ${target}: ${source}`);
  }
+});
+
+const firstCase = {id:91,employee_id:7,contract_id:22,version:3,state:'hr_review',scheduled_at:'2026-11-06T08:00:00+01:00',location:'仓库/אב',verification_basis:'现场核实',instruction_reference:'通知/AB',events:[{version:1,action:'opened',actor:'HR/אב',recorded_at:'2026-11-06T09:00:00Z',note:'原始说明',evidence_refs:['document:42']},{version:2,action:'resolved',actor:'HR/אב',recorded_at:'2026-11-06T10:00:00Z',note:'原始说明',outcome:'later_attendance_agreed',agreement_reference:'安排/AB'}]};
+for(const lang of languages) {
+ test(`${lang}: first-attendance records preserve evidence and localize open and resolved controls`,async()=>{
+  activateLanguage(lang);await i18n.changeLanguage(lang);
+  const rows=[firstCase,{...firstCase,id:92,state:'resolved',outcome:'attended',actual_attendance_at:'2026-11-06T10:00:00Z'}];
+  const snapshot=JSON.stringify(rows);
+  const html=renderToStaticMarkup(<LangProvider><CaseList rows={rows} user={{role:'hr'}} documents={[{id:42,title:'档案/אב'}]}/></LangProvider>);
+  for(const value of ['仓库/אב','现场核实','通知/AB','原始说明','安排/AB','document:42','档案/אב'])assert.ok(html.includes(value),value);
+  assert.ok(html.includes('<bdi>HR/אב</bdi>'));assert.ok(html.includes('dir="auto"'));assert.ok(html.includes(uiText('重开案件',lang)));assert.ok(html.includes('value="transition"'));
+  assert.equal(JSON.stringify(rows),snapshot);
+  if(lang!=='zh')assert.ok(!CJK.test(plain(html).replaceAll('仓库/אב','').replaceAll('现场核实','').replaceAll('通知/AB','').replaceAll('原始说明','').replaceAll('安排/AB','').replaceAll('档案/אב','')));
+ });
+}
+test('first-attendance UI excludes non-HR and respects explicit read/write/approve permissions',()=>{
+ for(const role of ['mgr','worker','fin','sup','client']) {
+  const user={role,permissions:['*']};assert.equal(canReadCases(user),false);
+  assert.equal(renderToStaticMarkup(<LangProvider><FirstAttendanceCases employeeId={7} user={user}/><CaseList rows={[firstCase]} user={user}/></LangProvider>),'');
+ }
+ const render=permissions=>renderToStaticMarkup(<LangProvider><CaseList rows={[firstCase,{...firstCase,id:92,state:'resolved'}]} user={{role:'hr',permissions}}/></LangProvider>);
+ const read=['personnel.read','employees.read'];
+ assert.ok(!render(read).includes('<form'));
+ const note=render([...read,'employees.write']);assert.equal((note.match(/<form/g)||[]).length,1);assert.ok(!note.includes('value="transition"'));
+ assert.equal((render([...read,'employees.write','personnel.approve']).match(/<form/g)||[]).length,2);
+ assert.equal(render(['employees.read','employees.write']),'');
+});
+test('first-attendance payloads preserve exact timezone and send only case fields',()=>{
+ const input={contract_id:'22',scheduled_at:'2026-11-06T08:00:00+01:00',location:' 仓 A ',verification_basis:' 核实 ',instruction_reference:' 通知 ',actor:'forged',employer_id:888};
+ assert.deepEqual(intakeBody(7,input),{employee_id:7,contract_id:22,scheduled_at:input.scheduled_at,location:'仓 A',verification_basis:'核实',instruction_reference:'通知'});
+ for(const patch of [{contract_id:''},{scheduled_at:'2026-11-06T08:00:00'},{verification_basis:' '}])assert.throws(()=>intakeBody(7,{...input,...patch}));
+ assert.deepEqual(commandBody(firstCase,'notes',{kind:'evidence_received',text:' 收件 ',document_ids:['42']}),{expected_version:3,kind:'evidence_received',note:'收件',document_ids:[42]});
+ assert.deepEqual(commandBody(firstCase,'reopen',{text:' 补件 ',outcome:'attended',actual_attendance_at:'bad'}),{expected_version:3,reason:'补件'});
+ const fields={text:'说明',target:'resolved',outcome:'attended',actual_attendance_at:'2026-11-06T09:00:00+01:00',agreement_reference:'old'};
+ assert.deepEqual(commandBody(firstCase,'transition',fields),{expected_version:3,reason:'说明',target:'resolved',outcome:'attended',actual_attendance_at:fields.actual_attendance_at});
+ assert.deepEqual(commandBody(firstCase,'transition',{...fields,outcome:'later_attendance_agreed'}),{expected_version:3,reason:'说明',target:'resolved',outcome:'later_attendance_agreed',agreement_reference:'old'});
+ assert.deepEqual(commandBody(firstCase,'transition',{...fields,outcome:'termination_referred'}),{expected_version:3,reason:'说明',target:'resolved',outcome:'termination_referred'});
+ assert.throws(()=>commandBody(firstCase,'transition',{...fields,actual_attendance_at:'2026-11-06T09:00:00'}));
+ assert.throws(()=>commandBody(firstCase,'reopen',{text:' '}));
+});
+test('first-attendance write gate rejects simultaneous writes and preserves draft callbacks on failure/stale results',async()=>{
+ const gate=caseWriteGate();let calls=0,saved=0,release;
+ const first=gate(()=>{calls++;return new Promise(resolve=>{release=resolve;});},()=>{saved++;});
+ assert.equal(await gate(async()=>{calls++;},()=>{saved++;}),false);assert.equal(calls,1);
+ release({id:91});assert.equal(await first,true);assert.equal(saved,1);
+ await assert.rejects(gate(async()=>{throw Object.assign(Error('conflict'),{status:409});},()=>{saved++;}),/conflict/);assert.equal(saved,1);
+ assert.equal(await gate(async()=>null,()=>{saved++;}),false);assert.equal(saved,1);
+ assert.equal(await gate(async()=>({id:91}),()=>{saved++;}),true);assert.equal(saved,2);
 });

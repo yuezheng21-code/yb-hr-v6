@@ -10,6 +10,8 @@ import { canApprove, hasPermission } from '../services/permissions.js';
 import Flow from '../components/Flow.jsx';
 import MailHistory from '../components/MailHistory.jsx';
 import { AusbildungFields } from '../components/AusbildungFields.jsx';
+import FirstAttendanceCases, { canReadCases } from '../components/FirstAttendanceCases.jsx';
+import { useLang } from '../context/LangContext.jsx';
 
 const P = '/api/v1/personnel';
 const today = () => new Date().toISOString().slice(0, 10);
@@ -106,6 +108,7 @@ function lifecycle(e, d, left, setTab) {
 }
 
 export default function PersonnelFile({ token, user }) {
+  const { ui } = useLang();
   const { id } = useParams();
   const navigate = useNavigate();
   const showToast = useToast();
@@ -208,7 +211,7 @@ export default function PersonnelFile({ token, user }) {
 
       <div className="mz-card">
         <div className="tb" style={{ marginBottom: 16 }}>
-          {[['timeline', `时间线 ${d.events.length}`], ['approvals', `待审批 ${approvals.length}`], ['changes', `变更汇总 ${changes.length}`], ['contracts', `合同 ${d.contracts.length}`], ['documents', `档案文件 ${d.documents.length}`], ['leaves', `请假 ${d.leaves.length}`], ['basic', '个人信息'], ...(['admin', 'hr'].includes(user?.role) ? [['mail', '邮件往来']] : [])].map(([k, l]) => (
+          {[['timeline', `时间线 ${d.events.length}`], ['approvals', `待审批 ${approvals.length}`], ['changes', `变更汇总 ${changes.length}`], ['contracts', `合同 ${d.contracts.length}`], ['documents', `档案文件 ${d.documents.length}`], ['leaves', `请假 ${d.leaves.length}`], ['basic', '个人信息'], ...(canReadCases(user) ? [['first_attendance', ui('首次未到岗案件')]] : []), ...(['admin', 'hr'].includes(user?.role) ? [['mail', '邮件往来']] : [])].map(([k, l]) => (
             <button key={k} className={`tbn ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{l}</button>
           ))}
         </div>
@@ -219,6 +222,7 @@ export default function PersonnelFile({ token, user }) {
         {tab === 'documents' && <Documents docs={d.documents} token={token} canWrite={canWrite} onChange={load} />}
         {tab === 'leaves' && <Leaves leaves={d.leaves} token={token} onChange={load} />}
         {tab === 'basic' && <Basic emp={e} token={token} canWrite={canWrite} onSaved={load} />}
+        {tab === 'first_attendance' && canReadCases(user) && String(e.id) === String(id) && <FirstAttendanceCases key={`${id}:${user?.username || user?.id || ''}`} employeeId={e.id} token={token} user={user} contracts={d.contracts} documents={d.documents} />}
         {tab === 'mail' && ['admin', 'hr'].includes(user?.role) && <MailHistory token={token} type="employee" id={e.id} name={e.name} email={e.email} address={e.address} label={`${e.name} ${e.emp_no}`} />}
       </div>
 

@@ -1,8 +1,8 @@
 {
   "scope": "Static JSX text, visible attributes, message calls and conditional literals. Lower bound; excludes dynamic payloads, PDFs, emails, WMS and browser validation.",
-  "catalog_sources": 947,
-  "files": 106,
-  "candidates": 5324,
+  "catalog_sources": 999,
+  "files": 107,
+  "candidates": 5356,
   "missing_candidates": 4225,
   "by_file": {
     "src/components/AiProviderBox.jsx": {
@@ -36,6 +36,10 @@
     "src/components/Feedback.jsx": {
       "candidates": 16,
       "missing": 12
+    },
+    "src/components/FirstAttendanceCases.jsx": {
+      "candidates": 31,
+      "missing": 0
     },
     "src/components/Flow.jsx": {
       "candidates": 2,
@@ -274,7 +278,7 @@
       "missing": 17
     },
     "src/pages/PersonnelFile.jsx": {
-      "candidates": 122,
+      "candidates": 123,
       "missing": 107
     },
     "src/pages/Quotations.jsx": {
