@@ -19,11 +19,12 @@ _db_ready = False
 _db_failed = False   # True when initialisation has permanently failed
 _db_error: str = ""
 _db_status: str = "starting"
+_automation_stop = None
 _MAX_DB_ATTEMPTS = 40  # 40 × (5s connect_timeout + 5s sleep) ≈ 400s max DB wait
 
 
 def _init_db_background():
-    global _db_ready, _db_failed, _db_error, _db_status
+    global _db_ready, _db_failed, _db_error, _db_status, _automation_stop
     import traceback as _tb
 
     try:
@@ -133,6 +134,8 @@ def _init_db_background():
             start_backup_scheduler()
         except Exception as exc:
             print(f"⚠ Backup scheduler did not start: {type(exc).__name__}")
+        from backend.services.automation import start_scheduler
+        _automation_stop = start_scheduler(database.SessionLocal)
         print("🚀 Application fully ready — Shenyi Industries operations platform")
     except Exception as exc:
         # Public summary only (shown on the login page); the full traceback is in the logs.
@@ -156,6 +159,8 @@ async def lifespan(application: FastAPI):
     try:
         yield
     finally:
+        if _automation_stop is not None:
+            _automation_stop.set()
         if _init_thread is not None and _init_thread.is_alive():
             print("⏳ Waiting for DB init thread to finish before shutdown...")
             _init_thread.join(timeout=30)
@@ -350,6 +355,9 @@ app.include_router(cost_model_v1.router)
 
 from backend.routers import first_attendance as first_attendance_v1  # noqa: E402
 app.include_router(first_attendance_v1.router)
+
+from backend.routers import automation as automation_v1
+app.include_router(automation_v1.router)
 
 # ── Static files + catch-all ─────────────────────────────────────────
 _REPO_ROOT = os.path.dirname(os.path.dirname(__file__))

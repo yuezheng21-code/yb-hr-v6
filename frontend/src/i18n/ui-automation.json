@@ -1,0 +1,277 @@
+{
+  "自动化中心": {
+    "de": "Automatisierungszentrum",
+    "en": "Automation center",
+    "ar": "مركز الأتمتة"
+  },
+  "首次未到岗跟进": {
+    "de": "Nachverfolgung des ersten Arbeitsantritts",
+    "en": "First-attendance follow-up",
+    "ar": "متابعة عدم الحضور الأول"
+  },
+  "工时异常跟进": {
+    "de": "Nachverfolgung von Arbeitszeitfällen",
+    "en": "Working-time case follow-up",
+    "ar": "متابعة حالات ساعات العمل"
+  },
+  "物料申请跟进": {
+    "de": "Nachverfolgung von Materialanträgen",
+    "en": "Material request follow-up",
+    "ar": "متابعة طلبات المواد"
+  },
+  "已登记案件": {
+    "de": "Erfasste Fälle",
+    "en": "Registered cases",
+    "ar": "الحالات المسجلة"
+  },
+  "检查处理状态": {
+    "de": "Bearbeitungsstatus prüfen",
+    "en": "Check case status",
+    "ar": "فحص حالة المعالجة"
+  },
+  "生成跟进待办": {
+    "de": "Folgeaufgaben erstellen",
+    "en": "Create follow-up tasks",
+    "ar": "إنشاء مهام المتابعة"
+  },
+  "人事核实处理": {
+    "de": "Prüfung durch Personalabteilung",
+    "en": "HR verification",
+    "ar": "تحقق الموارد البشرية"
+  },
+  "已登记工时案件": {
+    "de": "Erfasste Arbeitszeitfälle",
+    "en": "Registered working-time cases",
+    "ar": "حالات ساعات العمل المسجلة"
+  },
+  "运营复核处理": {
+    "de": "Prüfung durch Betriebsleitung",
+    "en": "Operations review",
+    "ar": "مراجعة العمليات"
+  },
+  "已提交物料申请": {
+    "de": "Eingereichte Materialanträge",
+    "en": "Submitted material requests",
+    "ar": "طلبات المواد المقدمة"
+  },
+  "检查审批进度": {
+    "de": "Freigabestatus prüfen",
+    "en": "Check approval progress",
+    "ar": "فحص تقدم الموافقة"
+  },
+  "原审批链处理": {
+    "de": "Bestehenden Freigabeweg nutzen",
+    "en": "Use existing approval chain",
+    "ar": "المعالجة عبر سلسلة الموافقة الحالية"
+  },
+  "跟进人事已登记的案件；缺打卡不会自动判定未到岗。": {
+    "de": "Erfasste HR-Fälle verfolgen. Fehlende Stempelungen gelten nicht automatisch als Nichtantritt.",
+    "en": "Follow cases registered by HR. Missing punches do not automatically establish absence.",
+    "ar": "متابعة الحالات المسجلة لدى الموارد البشرية. غياب تسجيل الحضور لا يثبت عدم الحضور تلقائياً."
+  },
+  "跟进工时更正案件；结算与工资仍通过原业务入口处理。": {
+    "de": "Arbeitszeitfälle verfolgen. Abrechnung und Lohn bleiben in den bestehenden Fachmodulen.",
+    "en": "Follow working-time correction cases. Settlement and pay remain in the existing business modules.",
+    "ar": "متابعة حالات تصحيح ساعات العمل. تبقى التسوية والأجور في وحدات العمل الحالية."
+  },
+  "跟进物料申请及审批进度，保留区域运营与行政的处理职责。": {
+    "de": "Materialanträge und Freigaben verfolgen; Zuständigkeiten von Regionalleitung und Verwaltung bleiben erhalten.",
+    "en": "Track material requests and approvals, retaining regional operations and administration responsibilities.",
+    "ar": "متابعة طلبات المواد والموافقات مع الحفاظ على مسؤوليات العمليات الإقليمية والإدارة."
+  },
+  "定时检查已开启": {
+    "de": "Regelmäßige Prüfung aktiv",
+    "en": "Scheduled checks enabled",
+    "ar": "الفحص المجدول مفعل"
+  },
+  "定时检查已暂停": {
+    "de": "Regelmäßige Prüfung pausiert",
+    "en": "Scheduled checks paused",
+    "ar": "الفحص المجدول متوقف"
+  },
+  "流程步骤": {
+    "de": "Ablaufschritte",
+    "en": "Workflow steps",
+    "ar": "خطوات سير العمل"
+  },
+  "最近检查": {
+    "de": "Letzte Prüfung",
+    "en": "Last check",
+    "ar": "آخر فحص"
+  },
+  "尚未检查": {
+    "de": "Noch nicht geprüft",
+    "en": "Not checked yet",
+    "ar": "لم يتم الفحص بعد"
+  },
+  "下次检查": {
+    "de": "Nächste Prüfung",
+    "en": "Next check",
+    "ar": "الفحص التالي"
+  },
+  "本批扫描 / 变化": {
+    "de": "Dieser Stapel: geprüft / geändert",
+    "en": "This batch: scanned / changed",
+    "ar": "هذه الدفعة: مفحوص / متغير"
+  },
+  "还有记录待检查，下次将继续扫描。": {
+    "de": "Weitere Datensätze werden bei der nächsten Prüfung verarbeitet.",
+    "en": "More records remain; the next check continues scanning.",
+    "ar": "توجد سجلات أخرى؛ يستمر فحصها في المرة القادمة."
+  },
+  "检查失败，未保存部分结果；可重试。": {
+    "de": "Prüfung fehlgeschlagen. Keine Teilergebnisse gespeichert; erneut versuchen.",
+    "en": "Check failed. No partial results saved; you can retry.",
+    "ar": "فشل الفحص. لم تحفظ نتائج جزئية؛ يمكنك إعادة المحاولة."
+  },
+  "权限变化，流程已暂停。": {
+    "de": "Berechtigungen geändert; Ablauf pausiert.",
+    "en": "Access changed; workflow paused.",
+    "ar": "تغيرت الصلاحيات؛ تم إيقاف سير العمل."
+  },
+  "暂停检查": {
+    "de": "Prüfung pausieren",
+    "en": "Pause checks",
+    "ar": "إيقاف الفحص"
+  },
+  "开启每小时检查": {
+    "de": "Stündliche Prüfung aktivieren",
+    "en": "Enable hourly checks",
+    "ar": "تفعيل الفحص كل ساعة"
+  },
+  "立即检查": {
+    "de": "Jetzt prüfen",
+    "en": "Check now",
+    "ar": "افحص الآن"
+  },
+  "进入业务办理": {
+    "de": "Fachmodul öffnen",
+    "en": "Open business module",
+    "ar": "فتح وحدة المعالجة"
+  },
+  "核实中": {
+    "de": "In Prüfung",
+    "en": "Verifying",
+    "ar": "جارٍ التحقق"
+  },
+  "联系中": {
+    "de": "Kontaktaufnahme",
+    "en": "Contacting",
+    "ar": "جارٍ التواصل"
+  },
+  "等待补件": {
+    "de": "Unterlagen ausstehend",
+    "en": "Awaiting evidence",
+    "ar": "بانتظار المستندات"
+  },
+  "人事审核": {
+    "de": "HR-Prüfung",
+    "en": "HR review",
+    "ar": "مراجعة الموارد البشرية"
+  },
+  "案件已结案": {
+    "de": "Fall abgeschlossen",
+    "en": "Case resolved",
+    "ar": "تم إغلاق الحالة"
+  },
+  "待复核": {
+    "de": "Prüfung ausstehend",
+    "en": "Awaiting review",
+    "ar": "بانتظار المراجعة"
+  },
+  "待处理规则确认": {
+    "de": "Regelklärung ausstehend",
+    "en": "Awaiting policy decision",
+    "ar": "بانتظار تحديد قواعد المعالجة"
+  },
+  "已拒绝": {
+    "de": "Abgelehnt",
+    "en": "Rejected",
+    "ar": "مرفوض"
+  },
+  "已撤回": {
+    "de": "Zurückgezogen",
+    "en": "Withdrawn",
+    "ar": "مسحوب"
+  },
+  "已退回": {
+    "de": "Zurückgegeben",
+    "en": "Returned",
+    "ar": "معاد"
+  },
+  "区域审批": {
+    "de": "Regionale Freigabe",
+    "en": "Regional approval",
+    "ar": "موافقة إقليمية"
+  },
+  "运营转交": {
+    "de": "Weitergabe durch Betriebsleitung",
+    "en": "Operations handoff",
+    "ar": "إحالة العمليات"
+  },
+  "行政办理": {
+    "de": "Verwaltungsbearbeitung",
+    "en": "Administration processing",
+    "ar": "معالجة إدارية"
+  },
+  "流程已完成": {
+    "de": "Vorgang abgeschlossen",
+    "en": "Workflow completed",
+    "ar": "اكتمل سير العمل"
+  },
+  "原流程已结束": {
+    "de": "Ursprungsvorgang beendet",
+    "en": "Source workflow ended",
+    "ar": "انتهى سير العمل الأصلي"
+  },
+  "等待原流程处理": {
+    "de": "Bearbeitung im Fachmodul ausstehend",
+    "en": "Awaiting source workflow action",
+    "ar": "بانتظار معالجة سير العمل الأصلي"
+  },
+  "显示最新业务状态，等待下次检查记录。": {
+    "de": "Aktueller Fachstatus angezeigt; nächste Protokollprüfung steht aus.",
+    "en": "Showing live business status; the next recorded check is pending.",
+    "ar": "تعرض الحالة الحالية؛ بانتظار تسجيل الفحص التالي."
+  },
+  "定时检查、跟进待办、人工处理、状态追踪": {
+    "de": "Regelmäßig prüfen, Aufgaben verfolgen, manuell bearbeiten, Status überwachen",
+    "en": "Scheduled checks, follow-up tasks, human action, status tracking",
+    "ar": "فحص مجدول ومهام متابعة ومعالجة بشرية وتتبع الحالة"
+  },
+  "第一阶段：跟进已有案件和申请。每小时分批检查，仅发送站内更新；不自动审批、改薪、开票或对外发送。": {
+    "de": "Phase 1: Bestehende Fälle und Anträge stündlich stapelweise verfolgen. Nur interne Hinweise; keine automatische Freigabe, Lohnänderung, Rechnungsstellung oder externe Nachricht.",
+    "en": "Phase 1: Follow existing cases and requests in hourly batches. Internal updates only; no automatic approvals, pay changes, invoicing or external messages.",
+    "ar": "المرحلة الأولى: متابعة الحالات والطلبات الحالية بدفعات كل ساعة. تحديثات داخلية فقط دون موافقات أو تعديل أجور أو إصدار فواتير أو رسائل خارجية تلقائية."
+  },
+  "当前账号没有可用流程。": {
+    "de": "Keine Abläufe für dieses Konto verfügbar.",
+    "en": "No workflows available for this account.",
+    "ar": "لا توجد إجراءات متاحة لهذا الحساب."
+  },
+  "跟进记录": {
+    "de": "Nachverfolgung",
+    "en": "Follow-up records",
+    "ar": "سجلات المتابعة"
+  },
+  "按单号进入原业务页面处理；结束状态不代表工资或结算已执行。": {
+    "de": "Anhand der Vorgangsnummer im Fachmodul bearbeiten. Ein Endstatus bestätigt keine Lohnzahlung oder Abrechnung.",
+    "en": "Use the reference number in the source module. An ended status does not mean pay or settlement was executed.",
+    "ar": "استخدم رقم المرجع في الوحدة الأصلية. انتهاء الحالة لا يعني تنفيذ الأجور أو التسوية."
+  },
+  "暂无可见跟进记录。": {
+    "de": "Keine sichtbaren Folgevorgänge.",
+    "en": "No visible follow-up records.",
+    "ar": "لا توجد سجلات متابعة مرئية."
+  },
+  "加载失败，请刷新重试。": {
+    "de": "Laden fehlgeschlagen. Bitte aktualisieren.",
+    "en": "Loading failed. Refresh and try again.",
+    "ar": "فشل التحميل. حدّث الصفحة وأعد المحاولة."
+  },
+  "操作未确认，请刷新核对状态后重试。": {
+    "de": "Vorgang nicht bestätigt. Status aktualisieren und vor erneutem Versuch prüfen.",
+    "en": "Action not confirmed. Refresh and verify status before retrying.",
+    "ar": "لم يتم تأكيد الإجراء. حدّث الحالة وتحقق منها قبل إعادة المحاولة."
+  }
+}
