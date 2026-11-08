@@ -50,45 +50,65 @@ export function FollowupCard({ item, lang }) {
 
 export default function AutomationCenter({ token, user }) {
   const { lang } = useLang();
+  const account = useRef({ token, userId: user?.id });
+  if (account.current.token !== token || account.current.userId !== user?.id) {
+    account.current = { token, userId: user?.id };
+  }
+  const owner = account.current;
+  const [stateOwner, setStateOwner] = useState(owner);
   const [rules, setRules] = useState([]), [items, setItems] = useState([]), [cursor, setCursor] = useState(null);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const generation = useRef(0), active = useRef(true);
-  const refresh = useCallback(async () => {
-    const request = ++generation.current;
+  const isCurrent = useCallback(request => active.current && account.current === owner && request === generation.current, [owner]);
+  const refresh = useCallback(async request => {
+    if (!isCurrent(request)) return;
     const nextRules = await api('/api/v1/automation/templates', { token });
+    if (!isCurrent(request)) return;
     const data = nextRules.length ? await api('/api/v1/automation/followups', { token }) : { items: [], next_cursor: null };
-    if (active.current && request === generation.current) { setRules(nextRules); setItems(data.items); setCursor(data.next_cursor); }
-  }, [token]);
+    if (isCurrent(request)) { setRules(nextRules); setItems(data.items); setCursor(data.next_cursor); }
+  }, [token, isCurrent]);
   useEffect(() => {
-    active.current = true; setRules([]); setItems([]); setCursor(null); setError(''); setLoading(true);
-    refresh().catch(() => { if (active.current) setError('加载失败，请刷新重试。'); }).finally(() => { if (active.current) setLoading(false); });
+    active.current = true; setStateOwner(owner); setRules([]); setItems([]); setCursor(null); setError(''); setLoading(true); setBusy(false);
+    const request = ++generation.current;
+    refresh(request).catch(() => { if (isCurrent(request)) setError('加载失败，请刷新重试。'); }).finally(() => { if (isCurrent(request)) setLoading(false); });
     return () => { active.current = false; generation.current++; };
-  }, [refresh, user?.id]);
+  }, [refresh, isCurrent, owner]);
   async function change(rule, run) {
-    if (busy) return;
+    if (busy || !active.current || account.current !== owner) return;
+    const request = ++generation.current;
     setBusy(true); setError('');
     try {
       await api(`/api/v1/automation/templates/${rule.template}${run ? '/run' : ''}`, { token,
         method: run ? 'POST' : 'PUT', body: run ? { expected_version: rule.version } : { enabled: !rule.enabled, expected_version: rule.version } });
-      await refresh();
-    } catch { setError('操作未确认，请刷新核对状态后重试。'); }
-    finally { if (active.current) setBusy(false); }
+      if (isCurrent(request)) await refresh(request);
+    } catch { if (isCurrent(request)) setError('操作未确认，请刷新核对状态后重试。'); }
+    finally { if (isCurrent(request)) setBusy(false); }
   }
   async function more() {
-    if (busy || cursor == null) return;
+    if (busy || cursor == null || !active.current || account.current !== owner) return;
+    const request = ++generation.current;
     setBusy(true); setError('');
     try {
       const data = await api(`/api/v1/automation/followups?after=${cursor}`, { token });
-      if (active.current) { setItems(old => [...old, ...data.items]); setCursor(data.next_cursor); }
-    } catch { setError('加载失败，请刷新重试。'); }
-    finally { if (active.current) setBusy(false); }
+      if (isCurrent(request)) { setItems(old => [...old, ...data.items]); setCursor(data.next_cursor); }
+    } catch { if (isCurrent(request)) setError('加载失败，请刷新重试。'); }
+    finally { if (isCurrent(request)) setBusy(false); }
   }
+  async function reload() {
+    if (busy || loading || !active.current || account.current !== owner) return;
+    const request = ++generation.current;
+    setBusy(true); setError('');
+    try { await refresh(request); }
+    catch { if (isCurrent(request)) setError('加载失败，请刷新重试。'); }
+    finally { if (isCurrent(request)) setBusy(false); }
+  }
+  const visible = stateOwner === owner;
   return <main className="p-4 md:p-6 space-y-5 max-w-7xl mx-auto" data-no-i18n>
     <header className="flex flex-wrap justify-between gap-3"><div><h1 className="text-2xl font-bold">{ui('自动化中心', lang)}</h1><p>{ui('定时检查、跟进待办、人工处理、状态追踪', lang)}</p></div>
-      <button disabled={busy || loading} className={button} onClick={async () => { setBusy(true); setError(''); try { await refresh(); } catch { setError('加载失败，请刷新重试。'); } finally { setBusy(false); } }}>{ui('刷新', lang)}</button></header>
+      <button disabled={busy || loading || !visible} className={button} onClick={reload}>{ui('刷新', lang)}</button></header>
     <p className="rounded-xl bg-blue-50 text-blue-900 p-4 text-sm">{ui('第一阶段：跟进已有案件和申请。每小时分批检查，仅发送站内更新；不自动审批、改薪、开票或对外发送。', lang)}</p>
-    {error && <p role="alert" className="text-red-700">{ui(error, lang)}</p>}
-    {loading ? <p role="status">{ui('正在加载', lang)}</p> : <>
+    {visible && error && <p role="alert" className="text-red-700">{ui(error, lang)}</p>}
+    {loading || !visible ? <p role="status">{ui('正在加载', lang)}</p> : <>
       {!rules.length && <p>{ui('当前账号没有可用流程。', lang)}</p>}
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">{rules.map(rule => <WorkflowCard key={rule.template} rule={rule} busy={busy} onToggle={r => change(r, false)} onRun={r => change(r, true)} lang={lang} />)}</section>
       <h2 className="text-xl font-semibold">{ui('跟进记录', lang)}</h2><p className="text-sm">{ui('按单号进入原业务页面处理；结束状态不代表工资或结算已执行。', lang)}</p>
