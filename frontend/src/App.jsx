@@ -35,6 +35,7 @@ import Messages from './pages/Messages.jsx';
 import AdminDashboard from './pages/admin/AdminDashboard.jsx';
 import AdminWorkspace from './pages/admin/AdminWorkspace.jsx';
 import AdminFlows from './pages/admin/AdminFlows.jsx';
+import AutomationCenter from './pages/AutomationCenter.jsx';
 import Users from './pages/admin/Users.jsx';
 import Settings from './pages/admin/Settings.jsx';
 import Integrations from './pages/Integrations.jsx';
@@ -84,6 +85,7 @@ import QrClock from './components/QrClock.jsx';
 import RelationNetwork from './pages/RelationNetwork.jsx';
 
 const PATH_TO_KEY = {
+  '/automation': 'automation',
   '/clock-cases': 'clock_cases',
   '/': 'dashboard', '/apps': 'apps', '/live-board': 'live_board', '/site-dispatch': 'site_dispatch', '/issue-monitor': 'issue_monitor', '/work-stats': 'work_stats', '/wms-links': 'wms_links', '/warehouse-ops': 'warehouse_ops', '/org-chart': 'org_chart', '/relation-network': 'relation_network', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
   '/schedules': 'schedules', '/clock': 'clock', '/settlements': 'settlements',
@@ -288,6 +290,7 @@ export default function App() {
         <Route path="/performance" element={<ProtectedRoute><Performance {...props} /></ProtectedRoute>} />
         <Route path="/admin" element={<ProtectedRoute><AdminDashboard {...props} /></ProtectedRoute>} />
         <Route path="/admin-workspace" element={<ProtectedRoute><AdminWorkspace {...props} /></ProtectedRoute>} />
+        <Route path="/automation" element={<ProtectedRoute><AutomationCenter {...props} /></ProtectedRoute>} />
         <Route path="/admin-flows" element={<ProtectedRoute><AdminFlows {...props} /></ProtectedRoute>} />
         <Route path="/users" element={<ProtectedRoute><Users {...props} /></ProtectedRoute>} />
         <Route path="/settings" element={<ProtectedRoute><Settings {...props} /></ProtectedRoute>} />
