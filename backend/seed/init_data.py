@@ -526,6 +526,9 @@ def run_seed(db: Session) -> None:
     if demo:
         _seed_demo_records(db)
     from backend.routers.employees import _create_employee_account
+    # F-21: the boot session does not autoflush — write the links made above first, or SQL still sees those
+    # employees without an account and their fallback login would overwrite the link to the named account
+    db.flush()
     for emp in db.scalars(select(Employee).where(Employee.user_id.is_(None))).all():
         _create_employee_account(db, emp)
 
