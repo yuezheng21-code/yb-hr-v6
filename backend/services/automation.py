@@ -7,10 +7,11 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
+import time
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
-from backend.models.automation import AutomationSubscription as Subscription, AutomationFollowup as Followup
+from backend.models.automation import AutomationSubscription as Subscription, AutomationFollowup as Followup, AutomationRun as Run
 from backend.models.user import User
 from backend.models.message import SystemMessage
 from backend.models.audit_log import AuditLog
@@ -20,6 +21,9 @@ from backend.models.admin_workspace import AdminWorkflowRequest
 from backend.services.access import require_employee_access, require_permission
 
 PAGE_SIZE = 200
+# One check reads up to MAX_BATCHES pages in a row (T-17: a backlog beyond one page waited a whole hour). The cursor and
+# the next run time stay as before, so nothing tells an account how many records exist outside its scope.
+MAX_BATCHES = 5
 INTERVAL = timedelta(hours=1)
 MODELS = {'first_attendance': FirstAttendanceCase, 'clock_cases': ClockCorrectionCase,
           'materials': AdminWorkflowRequest}
@@ -29,6 +33,16 @@ ROLES = {
     'materials': {'admin', 'hr', 'fin', 'mgr', 'wh', 'office_admin'},
 }
 logger = logging.getLogger('yb_hr.automation')
+# T-20 workflow canvas: run history kept per subscription, the stages of each source process in order, and how many
+# tracked follow-ups the stage counts read (each one is re-authorized against its live source).
+RUN_RETENTION = timedelta(days=30)
+RUNS_SHOWN = 20
+STAGE_SAMPLE = 300
+STAGE_ORDER = {
+    'first_attendance': ['verifying', 'contacting', 'awaiting_evidence', 'hr_review', 'resolved'],
+    'clock_cases': ['open', 'waiting_policy', 'rejected', 'withdrawn'],
+    'materials': ['regional_review', 'operations_forward', 'admin_processing', 'completed', 'returned', 'rejected'],
+}
 
 
 def utcnow():
@@ -157,6 +171,7 @@ def scan(db, user, template, *, expected_version=None, scheduled=False, now=None
         return None
     if row.last_run_at and row.last_run_at > now - timedelta(minutes=1):
         raise HTTPException(409, 'Workflow was just checked; refresh first')
+    trigger, clock = ('scheduled' if scheduled else 'manual'), time.perf_counter()
     try:
         changed = db.execute(update(Subscription).where(Subscription.id == row.id,
             Subscription.version == version, Subscription.enabled.is_(True)).values(
@@ -164,13 +179,20 @@ def scan(db, user, template, *, expected_version=None, scheduled=False, now=None
         if changed.rowcount != 1:
             raise HTTPException(409, 'Workflow changed; refresh first')
         model = MODELS[template]
-        query = select(model).where(model.id > row.cursor).order_by(model.id).limit(PAGE_SIZE + 1)
-        if template == 'materials':
-            query = query.where(model.request_type == 'material_requisition')
-        sources = list(db.scalars(query))
-        more, sources = len(sources) > PAGE_SIZE, sources[:PAGE_SIZE]
+        start, sources, more = row.cursor, [], False
+        for _ in range(MAX_BATCHES):
+            query = select(model).where(model.id > start).order_by(model.id).limit(PAGE_SIZE + 1)
+            if template == 'materials':
+                query = query.where(model.request_type == 'material_requisition')
+            batch = list(db.scalars(query))
+            more, batch = len(batch) > PAGE_SIZE, batch[:PAGE_SIZE]
+            sources += batch
+            if not more:
+                break
+            start = batch[-1].id
         changed_count = 0
         visible_count = 0
+        new_count = updated_count = unchanged_count = closed_skipped = 0
         for source in sources:
             view = source_view(db, user, template, source)
             if view is None:
@@ -182,14 +204,19 @@ def scan(db, user, template, *, expected_version=None, scheduled=False, now=None
             if item is None:
                 # Old closed cases aren't new work. Previously tracked cases retain their final state.
                 if view['terminal']:
+                    closed_skipped += 1
                     continue
                 item = Followup(subscription_id=row.id, source_id=source.id, fingerprint=digest,
                                 first_seen_at=now, checked_at=now)
                 db.add(item)
                 changed_count += 1
+                new_count += 1
             else:
                 if item.fingerprint != digest:
                     changed_count += 1
+                    updated_count += 1
+                else:
+                    unchanged_count += 1
                 item.fingerprint, item.checked_at = digest, now
         db.execute(update(Subscription).where(Subscription.id == row.id).values(
             cursor=sources[-1].id if more else 0, last_run_at=now, next_run_at=now + INTERVAL,
@@ -197,8 +224,10 @@ def scan(db, user, template, *, expected_version=None, scheduled=False, now=None
             .execution_options(synchronize_session=False))
         if changed_count:
             # Generic notification: safe to retain after the recipient's source permissions change.
-            db.add(SystemMessage(sender='automation', sender_display='Workflow', recipient=user.username,
-                subject='Workflow update', body='/automation', msg_type='task', is_broadcast=False))
+            db.add(SystemMessage(sender='automation', sender_display='自动化中心', recipient=user.username,
+                subject='自动化中心有新的跟进', body='/automation', msg_type='task', is_broadcast=False))
+        _record_run(db, subscription_id, trigger, now, clock, 'ok', visible=visible_count, new=new_count,
+                    updated=updated_count, unchanged=unchanged_count, closed=closed_skipped, notified=bool(changed_count))
         db.commit()
         db.refresh(row)
         return _config(row, template)
@@ -211,9 +240,64 @@ def scan(db, user, template, *, expected_version=None, scheduled=False, now=None
         db.execute(update(Subscription).where(Subscription.id == subscription_id,
             Subscription.version == version).values(version=version + 1, last_result='failed',
             next_run_at=now + INTERVAL).execution_options(synchronize_session=False))
+        _record_run(db, subscription_id, trigger, now, clock, 'failed')
         db.commit()
         logger.warning('scan_failed')
         raise HTTPException(503, 'Workflow check failed; no partial changes saved') from None
+
+
+def _record_run(db, subscription_id, trigger, now, clock, result, *, visible=0, new=0, updated=0, unchanged=0,
+                closed=0, notified=False):
+    """One run row (counts only) in the caller's transaction; runs older than RUN_RETENTION go."""
+    db.execute(delete(Run).where(Run.subscription_id == subscription_id, Run.started_at < now - RUN_RETENTION))
+    elapsed = int((time.perf_counter() - clock) * 1000) if clock is not None else 0
+    db.add(Run(subscription_id=subscription_id, trigger=trigger, started_at=now, duration_ms=max(elapsed, 0),
+               result=result, visible_count=visible, new_count=new, updated_count=updated,
+               unchanged_count=unchanged, closed_skipped=closed, notified=notified))
+
+
+def _stage_key(template, view):
+    """Materials move through stages while open; a finished request is counted by its final status."""
+    if template == 'materials' and not view['terminal']:
+        return view['stage']
+    return view['state']
+
+
+def flow(db, user, template):
+    """The workflow canvas of one template for this account: its configuration, its last runs (counts only) and how its
+    tracked follow-ups stand in the source process. Every follow-up is re-authorized against its live source; sources
+    this account can no longer see are left out. Raw source counts (which would reveal records in other warehouses)
+    are never returned."""
+    require_template(user, template)
+    row = db.scalar(select(Subscription).where(Subscription.user_id == user.id, Subscription.template == template))
+    runs, stages, tracked, sampled, more = [], {}, 0, 0, False
+    if row is not None:
+        for run in db.scalars(select(Run).where(Run.subscription_id == row.id)
+                              .order_by(Run.started_at.desc(), Run.id.desc()).limit(RUNS_SHOWN)):
+            runs.append({'id': run.id, 'trigger': run.trigger, 'started_at': run.started_at.isoformat() + 'Z',
+                         'duration_ms': run.duration_ms, 'result': run.result, 'visible': run.visible_count,
+                         'new': run.new_count, 'updated': run.updated_count, 'unchanged': run.unchanged_count,
+                         'closed_skipped': run.closed_skipped, 'notified': run.notified})
+        items = list(db.scalars(select(Followup).where(Followup.subscription_id == row.id)
+                                .order_by(Followup.id.desc()).limit(STAGE_SAMPLE + 1)))
+        more, items = len(items) > STAGE_SAMPLE, items[:STAGE_SAMPLE]
+        sampled = len(items)
+        model = MODELS[template]
+        for item in items:
+            view = source_view(db, user, template, db.get(model, item.source_id))
+            if view is None:
+                continue
+            tracked += 1
+            key = _stage_key(template, view)
+            stages[key] = stages.get(key, 0) + 1
+    order = STAGE_ORDER[template]
+    ordered = [{'key': key, 'count': stages.get(key, 0)} for key in order]
+    ordered += [{'key': key, 'count': n} for key, n in sorted(stages.items()) if key not in order]
+    terminal = {'resolved', 'rejected', 'withdrawn', 'completed', 'returned'}
+    return {'config': _config(row, template), 'runs': runs,
+            'stages': [{**s, 'terminal': s['key'] in terminal} for s in ordered],
+            'tracked': tracked, 'open': sum(s['count'] for s in ordered if s['key'] not in terminal),
+            'sampled': sampled, 'more_tracked': more}
 
 
 def followups(db, user, *, after=0, limit=50):
@@ -254,6 +338,10 @@ def run_due(session_factory, *, now=None):
                 if exc.status_code == 403:
                     db.execute(update(Subscription).where(Subscription.id == sid).values(
                         enabled=False, version=Subscription.version + 1, last_result='access_revoked'))
+                    _record_run(db, sid, 'scheduled', now, None, 'access_revoked')
+                    db.add(AuditLog(username=user.username if user is not None else 'system',
+                                    action='automation.access_revoked', target_table='automation', target_id=str(sid),
+                                    detail=json.dumps({'template': row.template})))
                     db.commit()
             except Exception:
                 db.rollback()

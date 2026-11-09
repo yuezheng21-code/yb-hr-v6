@@ -273,5 +273,335 @@
     "de": "Vorgang nicht bestätigt. Status aktualisieren und vor erneutem Versuch prüfen.",
     "en": "Action not confirmed. Refresh and verify status before retrying.",
     "ar": "لم يتم تأكيد الإجراء. حدّث الحالة وتحقق منها قبل إعادة المحاولة."
+  },
+  "这个流程还没有运行记录。开启每小时检查，或点「执行流程」立即检查一次。": {
+    "de": "Für diesen Ablauf gibt es noch keine Läufe. Aktivieren Sie die stündliche Prüfung oder klicken Sie auf „Ablauf ausführen“.",
+    "en": "This workflow has not run yet. Turn on hourly checks or click “Run workflow” to check once now.",
+    "ar": "لم يُشغَّل هذا المسار بعد. فعِّل الفحص كل ساعة أو اضغط «تشغيل المسار» للفحص الآن."
+  },
+  "上次检查：{when}，{trigger}，用时 {ms} 毫秒。": {
+    "de": "Letzte Prüfung: {when}, {trigger}, Dauer {ms} ms.",
+    "en": "Last check: {when}, {trigger}, took {ms} ms.",
+    "ar": "آخر فحص: {when}، {trigger}، استغرق {ms} مللي ثانية."
+  },
+  "这次检查失败，没有保存任何部分结果；可以再执行一次。": {
+    "de": "Diese Prüfung ist fehlgeschlagen; es wurden keine Teilergebnisse gespeichert. Sie können sie erneut ausführen.",
+    "en": "This check failed and saved no partial results; you can run it again.",
+    "ar": "فشل هذا الفحص ولم تُحفظ أي نتائج جزئية؛ يمكنك تشغيله مرة أخرى."
+  },
+  "账号权限变化，流程已自动暂停。": {
+    "de": "Die Kontoberechtigungen haben sich geändert; der Ablauf wurde automatisch pausiert.",
+    "en": "Account permissions changed; the workflow was paused automatically.",
+    "ar": "تغيّرت صلاحيات الحساب، فأُوقف المسار مؤقتاً تلقائياً."
+  },
+  "在你的范围内看到 {visible} 条：新增 {new} 条，状态变化 {updated} 条，未变 {unchanged} 条。": {
+    "de": "In Ihrem Bereich sichtbar: {visible} – neu {new}, Status geändert {updated}, unverändert {unchanged}.",
+    "en": "Visible in your scope: {visible} — {new} new, {updated} changed status, {unchanged} unchanged.",
+    "ar": "المرئي ضمن نطاقك: {visible} — جديد {new}، تغيّرت حالته {updated}، دون تغيير {unchanged}."
+  },
+  "已结束的旧记录 {closed} 条，不再跟进。": {
+    "de": "{closed} bereits abgeschlossene ältere Einträge werden nicht weiterverfolgt.",
+    "en": "{closed} older records were already closed and are not followed up.",
+    "ar": "{closed} من السجلات القديمة مُغلقة بالفعل ولن تُتابَع."
+  },
+  "原流程里还有 {open} 件等待处理，点下排的阶段进入办理。": {
+    "de": "Im ursprünglichen Prozess warten noch {open} Vorgänge; klicken Sie unten auf eine Stufe, um sie zu bearbeiten.",
+    "en": "{open} items are still waiting in the original process; click a stage below to handle them.",
+    "ar": "لا تزال {open} معاملات بانتظار المعالجة في المسار الأصلي؛ اضغط على مرحلة في الصف السفلي لمعالجتها."
+  },
+  "定时触发": {
+    "de": "Zeitgesteuert",
+    "en": "Scheduled trigger",
+    "ar": "تشغيل مجدول"
+  },
+  "读取来源": {
+    "de": "Quelle lesen",
+    "en": "Read sources",
+    "ar": "قراءة المصادر"
+  },
+  "权限复核": {
+    "de": "Berechtigung prüfen",
+    "en": "Permission check",
+    "ar": "تحقق الصلاحيات"
+  },
+  "只保留你有权查看的": {
+    "de": "Nur was Sie sehen dürfen",
+    "en": "Only what you may see",
+    "ar": "ما يحق لك رؤيته فقط"
+  },
+  "分批": {
+    "de": "in Stapeln",
+    "en": "in batches",
+    "ar": "على دفعات"
+  },
+  "状态比对": {
+    "de": "Status vergleichen",
+    "en": "Compare status",
+    "ar": "مقارنة الحالة"
+  },
+  "和上次检查对比": {
+    "de": "Mit letzter Prüfung vergleichen",
+    "en": "Against the last check",
+    "ar": "مقارنة بالفحص السابق"
+  },
+  "{n} 条可见": {
+    "de": "{n} sichtbar",
+    "en": "{n} visible",
+    "ar": "{n} مرئي"
+  },
+  "生成跟进": {
+    "de": "Nachverfolgung anlegen",
+    "en": "Create follow-ups",
+    "ar": "إنشاء المتابعات"
+  },
+  "新增 {a} · 变化 {b}": {
+    "de": "neu {a} · geändert {b}",
+    "en": "{a} new · {b} changed",
+    "ar": "جديد {a} · متغيّر {b}"
+  },
+  "只跟进未结束的": {
+    "de": "Nur offene Vorgänge",
+    "en": "Open items only",
+    "ar": "المفتوحة فقط"
+  },
+  "{n} 条有变化": {
+    "de": "{n} geändert",
+    "en": "{n} changed",
+    "ar": "{n} متغيّر"
+  },
+  "站内提醒": {
+    "de": "Interne Nachricht",
+    "en": "In-app notice",
+    "ar": "تنبيه داخلي"
+  },
+  "{n} 条提醒": {
+    "de": "{n} Nachricht(en)",
+    "en": "{n} notice(s)",
+    "ar": "{n} تنبيه"
+  },
+  "上次": {
+    "de": "Zuletzt",
+    "en": "Last",
+    "ar": "الأخير"
+  },
+  "下次": {
+    "de": "Nächste",
+    "en": "Next",
+    "ar": "التالي"
+  },
+  "自动检查": {
+    "de": "Automatische Prüfung",
+    "en": "Automatic check",
+    "ar": "الفحص التلقائي"
+  },
+  "原业务流程 · 人工处理": {
+    "de": "Ursprünglicher Prozess · manuelle Bearbeitung",
+    "en": "Original process · handled by people",
+    "ar": "المسار الأصلي · معالجة يدوية"
+  },
+  "还没有跟进中的记录。": {
+    "de": "Noch keine nachverfolgten Einträge.",
+    "en": "No tracked records yet.",
+    "ar": "لا توجد سجلات قيد المتابعة بعد."
+  },
+  "阶段件数只统计最近 300 条跟进。": {
+    "de": "Die Stufenzahlen zählen nur die letzten 300 Nachverfolgungen.",
+    "en": "Stage counts cover the latest 300 follow-ups only.",
+    "ar": "تحسب أعداد المراحل آخر 300 متابعة فقط."
+  },
+  "运行说明": {
+    "de": "Erläuterung",
+    "en": "Run summary",
+    "ar": "ملخص التشغيل"
+  },
+  "运行记录": {
+    "de": "Laufprotokoll",
+    "en": "Run log",
+    "ar": "سجل التشغيل"
+  },
+  "最近 {n} 次": {
+    "de": "letzte {n}",
+    "en": "last {n}",
+    "ar": "آخر {n}"
+  },
+  "可见 {v} · 新增 {a} · 变化 {b} · {ms} 毫秒": {
+    "de": "sichtbar {v} · neu {a} · geändert {b} · {ms} ms",
+    "en": "visible {v} · new {a} · changed {b} · {ms} ms",
+    "ar": "مرئي {v} · جديد {a} · متغيّر {b} · {ms} مللي ثانية"
+  },
+  "尚未运行": {
+    "de": "Noch nicht ausgeführt",
+    "en": "Not run yet",
+    "ar": "لم يُشغَّل بعد"
+  },
+  "输出": {
+    "de": "Ausgabe",
+    "en": "Output",
+    "ar": "المخرجات"
+  },
+  "已提醒": {
+    "de": "Benachrichtigt",
+    "en": "Notified",
+    "ar": "تم التنبيه"
+  },
+  "统计只含你有权查看的记录。": {
+    "de": "Die Zahlen enthalten nur Einträge, die Sie sehen dürfen.",
+    "en": "Counts include only records you may see.",
+    "ar": "تشمل الأعداد السجلات التي يحق لك رؤيتها فقط."
+  },
+  "正在加载": {
+    "de": "Wird geladen",
+    "en": "Loading",
+    "ar": "جارٍ التحميل"
+  },
+  "加载更多": {
+    "de": "Mehr laden",
+    "en": "Load more",
+    "ar": "تحميل المزيد"
+  },
+  "定时": {
+    "de": "geplant",
+    "en": "scheduled",
+    "ar": "مجدول"
+  },
+  "手动": {
+    "de": "manuell",
+    "en": "manual",
+    "ar": "يدوي"
+  },
+  "有变化，已发一条站内提醒。": {
+    "de": "Es gab Änderungen; eine interne Nachricht wurde gesendet.",
+    "en": "Something changed; one in-app notice was sent.",
+    "ar": "حدثت تغييرات؛ أُرسل تنبيه داخلي واحد."
+  },
+  "没有变化，不发提醒。": {
+    "de": "Keine Änderungen, keine Nachricht.",
+    "en": "Nothing changed, no notice sent.",
+    "ar": "لا تغييرات، لم يُرسل تنبيه."
+  },
+  "每小时一次，也可手动": {
+    "de": "Stündlich, auch manuell",
+    "en": "Hourly, or run manually",
+    "ar": "كل ساعة، أو يدوياً"
+  },
+  "已暂停，可手动执行": {
+    "de": "Pausiert, manuell ausführbar",
+    "en": "Paused, run manually",
+    "ar": "متوقف، يمكن تشغيله يدوياً"
+  },
+  "已发一条提醒": {
+    "de": "Eine Nachricht gesendet",
+    "en": "One notice sent",
+    "ar": "أُرسل تنبيه واحد"
+  },
+  "无变化，不提醒": {
+    "de": "Keine Änderung, keine Nachricht",
+    "en": "No change, no notice",
+    "ar": "لا تغيير، لا تنبيه"
+  },
+  "已结束": {
+    "de": "Abgeschlossen",
+    "en": "Closed",
+    "ar": "مُنتهٍ"
+  },
+  "执行中…": {
+    "de": "Läuft…",
+    "en": "Running…",
+    "ar": "قيد التشغيل…"
+  },
+  "执行流程": {
+    "de": "Ablauf ausführen",
+    "en": "Run workflow",
+    "ar": "تشغيل المسار"
+  },
+  "失败": {
+    "de": "Fehlgeschlagen",
+    "en": "Failed",
+    "ar": "فشل"
+  },
+  "权限变化，流程已暂停": {
+    "de": "Berechtigung geändert, Ablauf pausiert",
+    "en": "Permissions changed, workflow paused",
+    "ar": "تغيّرت الصلاحيات، أُوقف المسار"
+  },
+  "成功": {
+    "de": "Erfolgreich",
+    "en": "Succeeded",
+    "ar": "نجح"
+  },
+  "是": {
+    "de": "Ja",
+    "en": "Yes",
+    "ar": "نعم"
+  },
+  "否": {
+    "de": "Nein",
+    "en": "No",
+    "ar": "لا"
+  },
+  "人事已登记的案件": {
+    "de": "Von HR erfasste Fälle",
+    "en": "Cases recorded by HR",
+    "ar": "حالات سجلتها الموارد البشرية"
+  },
+  "已登记的工时案件": {
+    "de": "Erfasste Arbeitszeitfälle",
+    "en": "Recorded working-time cases",
+    "ar": "حالات ساعات العمل المسجلة"
+  },
+  "已提交的物料申请": {
+    "de": "Eingereichte Materialanträge",
+    "en": "Submitted material requests",
+    "ar": "طلبات المواد المقدّمة"
+  },
+  "上次检查失败": {
+    "de": "Letzte Prüfung fehlgeschlagen",
+    "en": "Last check failed",
+    "ar": "فشل الفحص الأخير"
+  },
+  "已开启 · 每小时检查": {
+    "de": "Aktiv · stündliche Prüfung",
+    "en": "On · checked hourly",
+    "ar": "مفعّل · فحص كل ساعة"
+  },
+  "已暂停": {
+    "de": "Pausiert",
+    "en": "Paused",
+    "ar": "متوقف مؤقتاً"
+  },
+  "有变化才提醒": {
+    "de": "Nachricht nur bei Änderungen",
+    "en": "Notifies only on changes",
+    "ar": "ينبّه عند التغيير فقط"
+  },
+  "可见": {
+    "de": "Sichtbar",
+    "en": "Visible",
+    "ar": "مرئي"
+  },
+  "状态变化": {
+    "de": "Status geändert",
+    "en": "Status changed",
+    "ar": "تغيّرت الحالة"
+  },
+  "未变": {
+    "de": "Unverändert",
+    "en": "Unchanged",
+    "ar": "دون تغيير"
+  },
+  "已结束跳过": {
+    "de": "Abgeschlossen, übersprungen",
+    "en": "Closed, skipped",
+    "ar": "مُنتهٍ، تم تخطيه"
+  },
+  "等待处理": {
+    "de": "Wartet auf Bearbeitung",
+    "en": "Waiting to be handled",
+    "ar": "بانتظار المعالجة"
+  },
+  "流程刚在后台更新过，已刷新，请再操作一次。": {
+    "de": "Der Ablauf wurde gerade im Hintergrund aktualisiert. Die Ansicht ist neu geladen – bitte erneut versuchen.",
+    "en": "The workflow was just updated in the background. The view has been refreshed — please try again.",
+    "ar": "حُدِّث المسار للتو في الخلفية. أُعيد تحميل العرض — يُرجى المحاولة مرة أخرى."
   }
 }

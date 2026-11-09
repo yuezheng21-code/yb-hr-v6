@@ -30,3 +30,21 @@ class AutomationFollowup(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))
     first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     checked_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class AutomationRun(Base):
+    """One check of one subscription (T-20 workflow canvas): counts only — no source ids, names or text. Rows older
+    than RUN_RETENTION (services/automation) are removed when a new run is written."""
+    __tablename__ = 'automation_runs'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subscription_id: Mapped[int] = mapped_column(ForeignKey('automation_subscriptions.id', ondelete='CASCADE'), index=True)
+    trigger: Mapped[str] = mapped_column(String(12))            # manual / scheduled
+    started_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    result: Mapped[str] = mapped_column(String(30))             # ok / failed / access_revoked
+    visible_count: Mapped[int] = mapped_column(Integer, default=0)   # sources this account may see in the batch
+    new_count: Mapped[int] = mapped_column(Integer, default=0)       # new follow-ups
+    updated_count: Mapped[int] = mapped_column(Integer, default=0)   # tracked follow-ups whose state changed
+    unchanged_count: Mapped[int] = mapped_column(Integer, default=0)
+    closed_skipped: Mapped[int] = mapped_column(Integer, default=0)  # already-closed sources never tracked
+    notified: Mapped[bool] = mapped_column(Boolean, default=False)

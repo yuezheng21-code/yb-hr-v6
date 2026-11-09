@@ -42,6 +42,12 @@ def run(template: str, body: RunIn, user: User = Depends(get_current_user), db: 
     return S.scan(db, user, template, expected_version=body.expected_version)
 
 
+@router.get('/templates/{template}/flow')
+def flow(template: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """T-20 workflow canvas: this account's runs (counts only) and its follow-ups by stage, re-authorized."""
+    return S.flow(db, user, template)
+
+
 @router.get('/followups')
 def followups(after: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
               user: User = Depends(get_current_user), db: Session = Depends(get_db)):
