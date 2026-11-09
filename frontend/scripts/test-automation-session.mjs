@@ -70,6 +70,9 @@ function harness() {
     if (name.endsWith('/api.js')) return { api };
     if (name.endsWith('/locale.js')) return { formatDateTime: String, formatNumber: String };
     if (name.endsWith('/uiText.js')) return { uiText: value => value };
+    // T-20 canvas: icons and the stylesheet are presentation only
+    if (name === 'lucide-react') return new Proxy({}, { get: (_, icon) => icon });
+    if (name.endsWith('.css')) return {};
     throw Error('Unexpected import: ' + name);
   };
   vm.runInNewContext(`(function(require,module,exports){${compiled}\n})`, {})(require, module, module.exports);

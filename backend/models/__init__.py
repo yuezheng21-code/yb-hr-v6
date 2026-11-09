@@ -67,4 +67,4 @@ from backend.models.qualification import Skill, EmployeeSkill, SkillRequirement,
 from backend.models.wms_link import WmsOrderMapping  # noqa: F401,E402  (P0-8 工单映射 sent to the client-warehouse WMS with the downlink)
 from backend.models.cost_model import CostParameterSet, OperationCostStandard  # noqa: F401,E402  (费用标准与毛利测算: cost parameters per entity + standard minutes per code, versioned)
 
-from backend.models.automation import AutomationSubscription, AutomationFollowup  # noqa: F401
+from backend.models.automation import AutomationSubscription, AutomationFollowup, AutomationRun  # noqa: F401
