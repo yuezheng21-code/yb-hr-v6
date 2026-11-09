@@ -99,11 +99,13 @@ class AssistantTests(unittest.TestCase):
             r = A.ask(self.db, self.user, "risk", "", CONTEXT)
             self.assertEqual(r["source"], "rules")
             self.assertIn("拒绝", r["note"])
-            # a provider error too — the page must still answer, with the readable reason
+            # a provider error too — the page must still answer; T-15b (#151): a fixed note, never the provider's
+            # own error text (the reason category goes to the server log only)
             complete.side_effect = A.ai_provider.ProviderError("Gemini 429 quota")
             r = A.ask(self.db, self.user, "checklist", "", CONTEXT)
             self.assertEqual(r["source"], "rules")
-            self.assertIn("429", r["note"])
+            self.assertEqual(r["note"], "AI 暂时不可用，改为规则回答")
+            self.assertNotIn("429", r["note"])
         with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "g"}), \
                 mock.patch("backend.services.ai_provider.complete", return_value=("【English】Save", "gemini-2.5-flash")) as complete:
             self.assertEqual(A.mode()[0], "gemini")

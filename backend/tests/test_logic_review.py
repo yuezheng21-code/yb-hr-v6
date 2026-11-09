@@ -60,8 +60,9 @@ class VacationTests(unittest.TestCase):
 
 class ClockHoursTests(unittest.TestCase):
     def test_overnight_shift_counts(self):
-        events = [SimpleNamespace(id=1, clock_type="in", clock_time="22:00:00"),
-                  SimpleNamespace(id=2, clock_type="out", clock_time="06:00:00")]
+        # T-09: the reader skips voided punches and orders by order_key (a backfilled punch keeps its place)
+        events = [SimpleNamespace(id=1, order_key=1, voided_at=None, clock_type="in", clock_time="22:00:00"),
+                  SimpleNamespace(id=2, order_key=2, voided_at=None, clock_type="out", clock_time="06:00:00")]
         self.assertEqual(_clock_hours(events), 8.0)
 
 
