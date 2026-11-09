@@ -5,6 +5,7 @@ import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { hasPermission } from '../services/permissions.js';
+import ClockCorrections from '../components/ClockCorrections.jsx';
 import CameraScanButton from '../components/CameraScanButton.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -239,6 +240,7 @@ export default function Clock({ token, user }) {
 
   return (
     <div>
+      <ClockCorrections token={token} user={user} />
       {ownAvailable && (
         <div style={{ display:'flex',flexDirection:'column',alignItems:'center',padding:'40px 0' }}>
           <div style={{ fontSize:56,fontWeight:300,color:'var(--tx)',letterSpacing:-1,fontVariantNumeric:'tabular-nums' }}>
