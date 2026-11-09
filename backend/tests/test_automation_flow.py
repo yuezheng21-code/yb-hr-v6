@@ -162,3 +162,43 @@ class AutomationFlowTests(SiteBase):
                 self.assertEqual(denied.status_code, 403)
         asyncio.run(check())
         self.assertEqual(self.db.scalar(select(func.count()).select_from(AutomationRun)), 1)
+
+
+    # ── T-17 findings on the automation center, fixed with T-20 ──
+
+    def test_a_backlog_beyond_one_page_is_read_in_the_same_check(self):
+        for _ in range(5):
+            self.case()
+        rule = self.enable()
+        with patch.object(S, "PAGE_SIZE", 2):
+            result = S.scan(self.db, self.wm1, "clock_cases", expected_version=rule["version"])
+        self.assertEqual(result["last_scanned"], 5)                 # three pages of two in one check
+        sub = self.db.scalar(select(AutomationSubscription).where(AutomationSubscription.user_id == self.wm1.id))
+        self.assertEqual(sub.cursor, 0)                              # backlog done: the next check starts over
+        self.assertEqual(result["next_run_at"][:16], (sub.last_run_at + S.INTERVAL).isoformat()[:16])
+
+    def test_more_than_the_batch_cap_continues_next_time_without_a_sooner_run(self):
+        for _ in range(5):
+            self.case()
+        rule = self.enable()
+        with patch.object(S, "PAGE_SIZE", 1), patch.object(S, "MAX_BATCHES", 2):
+            result = S.scan(self.db, self.wm1, "clock_cases", expected_version=rule["version"])
+        self.assertEqual(result["last_scanned"], 2)
+        sub = self.db.scalar(select(AutomationSubscription).where(AutomationSubscription.user_id == self.wm1.id))
+        self.assertGreater(sub.cursor, 0)
+        self.assertEqual(sub.next_run_at, sub.last_run_at + S.INTERVAL)   # same hourly rhythm: no hint of the backlog
+
+    def test_notification_is_in_the_source_language_and_revoked_access_is_audited(self):
+        from backend.models.audit_log import AuditLog
+        from backend.models.message import SystemMessage
+        self.case()
+        rule = self.enable()
+        S.scan(self.db, self.wm1, "clock_cases", expected_version=rule["version"])
+        msg = self.db.scalar(select(SystemMessage).where(SystemMessage.sender == "automation"))
+        self.assertEqual((msg.subject, msg.sender_display), ("自动化中心有新的跟进", "自动化中心"))
+        self.wm1.is_active = False
+        self.db.commit()
+        S.run_due(lambda: self._session(), now=S.utcnow() + timedelta(hours=2))
+        audit = self.db.scalar(select(AuditLog).where(AuditLog.action == "automation.access_revoked"))
+        self.assertIsNotNone(audit)
+        self.assertIn("clock_cases", audit.detail)

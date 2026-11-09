@@ -1,6 +1,14 @@
 /* T-20 自动化中心 · 流程画布：节点、连线（带件数）、运行说明 / 运行记录 / 输出三栏。
    只用主题变量（theme.css），亮色 / 暗色自动跟随；阿语从右到左时连线方向和流动动画一起翻转。 */
-.wf-page { color: var(--tx); }
+/* 页面骨架：项目没有启用 Tailwind 编译（样式表里没有 @tailwind 指令），这里只用自己的类 */
+.wf-page { color: var(--tx); max-width: 1280px; margin: 0 auto; padding: 16px; display: grid; gap: 18px; }
+@media (min-width: 768px) { .wf-page { padding: 24px; } }
+.wf-page > * { min-width: 0; }
+.wf-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.wf-h1 { font-size: 24px; font-weight: 800; margin: 0 0 4px; }
+.wf-h2 { font-size: 19px; font-weight: 700; margin: 6px 0 0; }
+.wf-small { font-size: 13px; }
+.wf-list { display: grid; gap: 10px; }
 .wf-muted { color: var(--tx3); }
 .wf-note { border: 1px solid var(--bd); background: var(--bg3); color: var(--tx2); border-radius: 14px; padding: 12px 16px; font-size: 13px; }
 .wf-btn { display: inline-flex; align-items: center; gap: 6px; border-radius: 12px; border: 1px solid var(--bd); background: var(--bg2);

@@ -205,7 +205,14 @@ export default function AutomationCenter({ token, user }) {
       await api(`/api/v1/automation/templates/${rule.template}${run ? '/run' : ''}`, { token,
         method: run ? 'POST' : 'PUT', body: run ? { expected_version: rule.version } : { enabled: !rule.enabled, expected_version: rule.version } });
       if (isCurrent(request)) await refresh(request);
-    } catch { if (isCurrent(request)) setError('操作未确认，请刷新核对状态后重试。'); }
+    } catch (err) {
+      if (!isCurrent(request)) return;
+      // 409: the hourly scheduler (or another tab) just checked or changed this workflow — reload, then ask again
+      if (err?.status === 409) {
+        try { await refresh(request); } catch { /* the message below still applies */ }
+        if (isCurrent(request)) setError('流程刚在后台更新过，已刷新，请再操作一次。');
+      } else setError('操作未确认，请刷新核对状态后重试。');
+    }
     finally { if (isCurrent(request)) { setBusy(false); setRunning(''); } }
   }
   async function more() {
@@ -228,13 +235,13 @@ export default function AutomationCenter({ token, user }) {
   }
   const visible = stateOwner === owner;
   const current = rules.find(rule => rule.template === selected) || rules[0];
-  return <main className="wf-page p-4 md:p-6 space-y-5 max-w-7xl mx-auto" data-no-i18n>
-    <header className="flex flex-wrap justify-between gap-3"><div><h1 className="text-2xl font-bold">{ui('自动化中心', lang)}</h1><p className="wf-muted">{ui('定时检查、跟进待办、人工处理、状态追踪', lang)}</p></div>
+  return <main className="wf-page" data-no-i18n>
+    <header className="wf-head"><div><h1 className="wf-h1">{ui('自动化中心', lang)}</h1><p className="wf-muted">{ui('定时检查、跟进待办、人工处理、状态追踪', lang)}</p></div>
       <button disabled={busy || loading || !visible} className="wf-btn" onClick={reload}>{ui('刷新', lang)}</button></header>
     <p className="wf-note">{ui('第一阶段：跟进已有案件和申请。每小时分批检查，仅发送站内更新；不自动审批、改薪、开票或对外发送。', lang)}</p>
     {visible && error && <p role="alert" style={{ color: 'var(--rd)' }}>{ui(error, lang)}</p>}
     {loading || !visible ? <p role="status">{ui('正在加载', lang)}</p> : <>
-      {!rules.length && <p>{ui('当前账号没有可用流程。', lang)}</p>}
+      {!rules.length && !error && <p>{ui('当前账号没有可用流程。', lang)}</p>}
       {rules.length > 1 && <div className="wf-tabs" role="tablist" aria-label={ui('流程', lang)}>{rules.map(rule => {
         const [tone] = status(rule);
         return <button key={rule.template} role="tab" className="wf-tab" aria-selected={rule === current ? 'true' : 'false'} onClick={() => setSelected(rule.template)}>
@@ -242,8 +249,8 @@ export default function AutomationCenter({ token, user }) {
       })}</div>}
       {current && <WorkflowCard key={current.template} rule={current} flow={flows[current.template]} busy={busy}
         running={running === current.template} onToggle={r => change(r, false)} onRun={r => change(r, true)} lang={lang} />}
-      <h2 className="text-xl font-semibold">{ui('跟进记录', lang)}</h2><p className="wf-muted text-sm">{ui('按单号进入原业务页面处理；结束状态不代表工资或结算已执行。', lang)}</p>
-      <section className="space-y-3">{items.map(item => <FollowupCard key={item.id} item={item} lang={lang} />)}{!items.length && <p>{ui('暂无可见跟进记录。', lang)}</p>}</section>
+      <h2 className="wf-h2">{ui('跟进记录', lang)}</h2><p className="wf-muted wf-small">{ui('按单号进入原业务页面处理；结束状态不代表工资或结算已执行。', lang)}</p>
+      <section className="wf-list">{items.map(item => <FollowupCard key={item.id} item={item} lang={lang} />)}{!items.length && <p>{ui('暂无可见跟进记录。', lang)}</p>}</section>
       {cursor != null && <button className="wf-btn" disabled={busy} onClick={more}>{ui('加载更多', lang)}</button>}
     </>}
   </main>;

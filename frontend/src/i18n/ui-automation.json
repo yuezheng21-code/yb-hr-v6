@@ -598,5 +598,10 @@
     "de": "Wartet auf Bearbeitung",
     "en": "Waiting to be handled",
     "ar": "بانتظار المعالجة"
+  },
+  "流程刚在后台更新过，已刷新，请再操作一次。": {
+    "de": "Der Ablauf wurde gerade im Hintergrund aktualisiert. Die Ansicht ist neu geladen – bitte erneut versuchen.",
+    "en": "The workflow was just updated in the background. The view has been refreshed — please try again.",
+    "ar": "حُدِّث المسار للتو في الخلفية. أُعيد تحميل العرض — يُرجى المحاولة مرة أخرى."
   }
 }

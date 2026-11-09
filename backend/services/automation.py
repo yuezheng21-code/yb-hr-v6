@@ -21,6 +21,9 @@ from backend.models.admin_workspace import AdminWorkflowRequest
 from backend.services.access import require_employee_access, require_permission
 
 PAGE_SIZE = 200
+# One check reads up to MAX_BATCHES pages in a row (T-17: a backlog beyond one page waited a whole hour). The cursor and
+# the next run time stay as before, so nothing tells an account how many records exist outside its scope.
+MAX_BATCHES = 5
 INTERVAL = timedelta(hours=1)
 MODELS = {'first_attendance': FirstAttendanceCase, 'clock_cases': ClockCorrectionCase,
           'materials': AdminWorkflowRequest}
@@ -176,11 +179,17 @@ def scan(db, user, template, *, expected_version=None, scheduled=False, now=None
         if changed.rowcount != 1:
             raise HTTPException(409, 'Workflow changed; refresh first')
         model = MODELS[template]
-        query = select(model).where(model.id > row.cursor).order_by(model.id).limit(PAGE_SIZE + 1)
-        if template == 'materials':
-            query = query.where(model.request_type == 'material_requisition')
-        sources = list(db.scalars(query))
-        more, sources = len(sources) > PAGE_SIZE, sources[:PAGE_SIZE]
+        start, sources, more = row.cursor, [], False
+        for _ in range(MAX_BATCHES):
+            query = select(model).where(model.id > start).order_by(model.id).limit(PAGE_SIZE + 1)
+            if template == 'materials':
+                query = query.where(model.request_type == 'material_requisition')
+            batch = list(db.scalars(query))
+            more, batch = len(batch) > PAGE_SIZE, batch[:PAGE_SIZE]
+            sources += batch
+            if not more:
+                break
+            start = batch[-1].id
         changed_count = 0
         visible_count = 0
         new_count = updated_count = unchanged_count = closed_skipped = 0
@@ -215,8 +224,8 @@ def scan(db, user, template, *, expected_version=None, scheduled=False, now=None
             .execution_options(synchronize_session=False))
         if changed_count:
             # Generic notification: safe to retain after the recipient's source permissions change.
-            db.add(SystemMessage(sender='automation', sender_display='Workflow', recipient=user.username,
-                subject='Workflow update', body='/automation', msg_type='task', is_broadcast=False))
+            db.add(SystemMessage(sender='automation', sender_display='自动化中心', recipient=user.username,
+                subject='自动化中心有新的跟进', body='/automation', msg_type='task', is_broadcast=False))
         _record_run(db, subscription_id, trigger, now, clock, 'ok', visible=visible_count, new=new_count,
                     updated=updated_count, unchanged=unchanged_count, closed=closed_skipped, notified=bool(changed_count))
         db.commit()
@@ -330,6 +339,9 @@ def run_due(session_factory, *, now=None):
                     db.execute(update(Subscription).where(Subscription.id == sid).values(
                         enabled=False, version=Subscription.version + 1, last_result='access_revoked'))
                     _record_run(db, sid, 'scheduled', now, None, 'access_revoked')
+                    db.add(AuditLog(username=user.username if user is not None else 'system',
+                                    action='automation.access_revoked', target_table='automation', target_id=str(sid),
+                                    detail=json.dumps({'template': row.template})))
                     db.commit()
             except Exception:
                 db.rollback()
