@@ -302,6 +302,15 @@ class CorrectionT21Tests(SiteBase):
         right = self.worker_request("add", "out", d, "17:00", now=self.when(self.today, 10, 15))
         C.approve_correction(self.db, self.wm1, right["id"], self.when(self.today, 11))
         self.assertEqual(self.events(d), [("in", "08:00"), ("out", "17:00")])
+        # the same when the punch that would be in the way is one they already asked to void
+        d2 = self.today - timedelta(days=2)
+        self.leader_add("in", d2, "08:00")
+        wrong = self.leader_add("out", d2, "12:00")
+        self.worker_request("void", "out", d2, "12:00", event_id=wrong["event_id"])
+        self.worker_request("add", "out", d2, "16:00")          # the typo
+        with self.assertRaises(HTTPException) as bad:
+            self.worker_request("add", "out", d2, "17:00")
+        self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.CLASHES_WITH_WAITING))
         applied = self.leader_add("in", self.today - timedelta(days=3), "08:00")
         with self.assertRaises(HTTPException) as bad:           # only a waiting request of their own, nothing a lead applied
             C.withdraw_correction(self.db, self.wk_y, applied["id"], self.when(self.today, 11, 5))

@@ -482,13 +482,16 @@ def request_correction(db, user, body: CorrectionRequestIn, now):
         try:
             _place(events, emp, body, code, now, recorded_by=user.username, open_before=before)   # dry run, nothing is saved
         except HTTPException as refusal:
-            # A refusal that points at a punch to void or to complete, while the request fits the day as it stands:
-            # what is in the way is a request of their own that still waits (a typo they want to replace). Say that,
-            # instead of pointing at a punch that does not exist.
+            # A refusal that points at a punch to void or to complete, while the request fits the day without the
+            # punches they asked to add (the ones they asked to void taken out): what is in the way is an add of
+            # their own that still waits — a typo they want to replace. Say that, instead of pointing at a punch
+            # that does not exist.
             if refusal.detail not in (SAME_DIRECTION, SAME_PUNCH, IN_AFTER_LEADING_OUT):
                 raise
+            asked_to_void = {r.event_id for r in waiting if r.kind == 'void'}
+            standing = [e for e in _day(db, emp.id, body.work_date) if e.id not in asked_to_void]
             try:
-                _place(_day(db, emp.id, body.work_date), emp, body, code, now, recorded_by=user.username, open_before=before)
+                _place(standing, emp, body, code, now, recorded_by=user.username, open_before=before)
             except HTTPException:
                 raise refusal
             raise HTTPException(409, CLASHES_WITH_WAITING)
