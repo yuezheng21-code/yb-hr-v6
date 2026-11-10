@@ -3,6 +3,7 @@
 An employee write lock serializes corrections on SQLite and PostgreSQL. All state, audit,
 drafts and messages commit together. Submitted/manual timesheets require a separate workflow.
 """
+from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 from functools import wraps
 import json
@@ -70,11 +71,21 @@ def _lock(db, employee_id):
     return db.scalar(select(Employee).where(Employee.id == employee_id).execution_options(populate_existing=True))
 
 
+OUTSIDE_MY_SITES = '这个仓库不在你负责的范围内'
+AFTER_LEAVING = '这一天在员工的离职日期之后，不能补卡'
+# Refusals of shared helpers that the correction routes pass on as they are (routers/clock._resolve_employee,
+# services/access.require_team_member): listed so that they are translated with the service's own texts.
+PASSED_ON = ('当前账号未关联在职员工档案，请联系管理员在用户管理中关联员工账号。', '只能操作派驻到你负责工作包的人员')
+
+
 def _leader_scope(db, user, employee, code):
     from backend.routers.clock import ROLL_CALL_ROLES
     if user.role not in ROLL_CALL_ROLES or employee.user_id == user.id:
         raise HTTPException(403, '无更正权限，不能批准或直接更正本人的打卡')
-    require_site_scope(db, user, code)
+    try:
+        require_site_scope(db, user, code)
+    except HTTPException as refused:   # the shared helper answers in English; a refusal here is read by site staff
+        raise HTTPException(refused.status_code, '仓库不存在' if refused.status_code == 400 else OUTSIDE_MY_SITES) from None
     require_team_member(db, user, [employee.id])
 
 
@@ -117,10 +128,14 @@ def _validate(db, employee, body, now, source):
             raise HTTPException(409, '打卡已经作废')
     elif body.event_id is not None:
         raise HTTPException(400, '新增打卡不能指定已有打卡编号')
-    # An existing punch proves historical presence at a pending/unassigned site.
+    # The date decides, not the status: the last working days of someone already set inactive stay correctable.
+    if body.kind == 'add' and employee.leave_date and body.work_date > employee.leave_date:
+        raise HTTPException(409, AFTER_LEAVING)
+    # A punch of that day at the site proves historical presence at a pending/unassigned site. A voided one counts
+    # too: the void says its time or direction was wrong, and its replacement must still be possible afterwards.
     at_site = db.scalar(select(ClockEvent.id).where(
         ClockEvent.employee_id == employee.id, ClockEvent.work_date == body.work_date,
-        ClockEvent.warehouse_code == code, ClockEvent.voided_at.is_(None)).limit(1))
+        ClockEvent.warehouse_code == code).limit(1))
     if code not in employee_site_codes(db, employee, body.work_date) and not at_site:
         raise HTTPException(403, '员工不在该现场范围内')
     if source == 'paper':
@@ -160,12 +175,27 @@ def _moment(body):
     if not candidates:
         raise HTTPException(409, '此时间位于夏令时跳过的小时，请核实实际时间')
     if len({v for _, v in candidates}) > 1 and body.time_fold is None:
-        raise HTTPException(409, '此时间在冬令时切换时出现两次，请指定 time_fold（0/1）')
+        raise HTTPException(409, '此时间在冬令时切换当晚出现两次，请在「冬令时重复小时」里选第一次或第二次')
     return next(v for f, v in candidates if f == (body.time_fold or 0))
 
 
+def _times(events):
+    """UTC instants of a day's effective punches. shifts.instants reads a punch after midnight as 「次日」 only from the
+    punch before it; once that punch is voided (a night shift's clock-in), the clock-out left at the head of the day
+    would read a day early and the corrected clock-in would be put after it. The punch's own record says when it was
+    (created_at: the moment of a live punch, the entered instant of a correction punch), so the day is read where it
+    really was."""
+    local = shifts.local_times(events)
+    first = getattr(events[0], 'created_at', None) if events else None
+    if first is not None:
+        real = first.replace(tzinfo=timezone.utc).astimezone(TZ).replace(tzinfo=None)
+        if abs(real - local[0] - timedelta(days=1)) <= timedelta(minutes=2):
+            local = [t + timedelta(days=1) for t in local]
+    return [shifts.to_utc(t, getattr(e, 'created_at', None)) for t, e in zip(local, events)]
+
+
 def _position(events, instant):
-    times = shifts.instants(events)
+    times = _times(events)
     if times != sorted(times):
         raise HTTPException(409, '原打卡时间顺序异常，请先核实')
     i = next((i for i, at in enumerate(times) if at > instant), len(events))
@@ -182,13 +212,182 @@ def _view(row):
             for v in [getattr(row, c.name)]}
 
 
+def _who(db, employee_id):
+    """「姓名（工号）」 for a message — never the internal record id, which nobody outside the database knows."""
+    emp = db.get(Employee, employee_id)
+    if emp is None:
+        return f'员工 #{employee_id}'
+    return f'{emp.name}（{emp.emp_no}）' if (emp.emp_no or '').strip() else emp.name
+
+
 def _message(db, row, subject, *, recipient=None, role=None, text=None):
     # Never turn a worker with no linked login into a broadcast.
     if recipient is None and role is None:
         role = 'hr'
     db.add(SystemMessage(sender='system', sender_display='打卡更正', recipient=recipient, recipient_role=role,
-        subject=subject, body=text or f'更正 #{row.id} · 员工 #{row.employee_id} · {row.work_date} {row.clock_time} · {row.reason}',
+        subject=subject, body=text or f'更正 #{row.id} · {_who(db, row.employee_id)} · {row.work_date} {row.clock_time} · {row.reason}',
         msg_type='task', priority='high'))
+
+
+def _approvers(db, row, requester):
+    """Usernames of the people who can decide a worker's request: the site leads of that warehouse for this person
+    (services/live_issues.site_leads), never the requester. Empty → the HR role gets it."""
+    from backend.services.live_issues import site_leads
+    leads = site_leads(db, SimpleNamespace(warehouse_code=row.warehouse_code, employee_id=row.employee_id, job_id=None))
+    return sorted({u.username for u in leads if u.username != requester})
+
+
+# decisions of 2026-11-05 / 11-07: operations (warehouse manager and above) correct submitted hours through a case;
+# locked hours are never edited, only adjusted in the next financial period
+SUBMITTED_DAY = ('当天的工时已经提交、入账或是人工录入的，这里不会覆盖：请联系驻仓经理走工时更正案件；'
+                 '已锁期的工时只在下一个财务期做调整')
+
+
+def _day_timesheets(db, employee, work_date, *, lock):
+    """The day's timesheets when a correction may still rewrite the day: only untouched clock drafts. 409 otherwise
+    (submitted, approved, booked or entered by hand: operations handle those — decision of 2026-11-05)."""
+    stmt = select(Timesheet).where(Timesheet.employee_id == employee.id, Timesheet.work_date == work_date)
+    if lock:
+        stmt = stmt.with_for_update()
+    rows = list(db.scalars(stmt.execution_options(populate_existing=True)))
+    if any(r.approval_status != 'draft' or r.origin != 'clock' for r in rows):
+        raise HTTPException(409, SUBMITTED_DAY)
+    return rows
+
+
+OUT_BEFORE_OPEN_SHIFT = ('下班时间早于当天第一张打卡，而当天的班还没有下班卡：夜班跨零点的下班请选「次日」；'
+                         '如果是更早一段班的下班，请先补齐后面这段班的下班卡')
+IN_AFTER_LEADING_OUT = ('当天第一张有效打卡是下班卡，它前面还缺上班卡：请先补那张上班卡；'
+                        '如果它其实是夜班次日的下班，请先作废它，补完上班卡后再按「次日」补下班')
+NEXT_DAY_NEEDS_SHIFT = '按「次日」填的时间接不上当天的班：夜班请先补当天的上班卡，再补次日的这张卡；不是夜班请去掉「次日」'
+NEXT_DAY_IN_IS_ITS_OWN_DAY = ('上班卡在次日，而当天没有更早的打卡，这一班就该记在次日那天：请把工作日填成那一天，不选「次日」；'
+                              '当天剩下的打卡如果属于这一班，请作废后一起改到那一天')
+OUT_CLOSES_YESTERDAY = ('这个下班时间接在前一天还没下班的班后面：请把工作日填成前一天，并选「次日」；'
+                        '如果前一天的班其实早就结束了，请先给前一天补下班卡')
+CLASHES_WITH_WAITING = '和你还在等审批的申请对不上：请先撤回那条申请，或等现场负责人处理后再提交'
+SAME_DIRECTION = '已有同方向打卡，请先作废错误记录再补录'
+SAME_PUNCH = '已有相同的有效打卡'
+
+
+def _place(events, employee, row, code, now, *, recorded_by, open_before=None):
+    """Where a punch to add belongs among ``events`` (a day's effective punches in booking order), or 409 when it
+    does not fit. Returns the unsaved ClockEvent and its index. One rule for applying a correction and — on the day
+    as it will be — for filing a worker's request, so no request is filed that could never be approved (T-21).
+
+    A day can only be repaired one punch at a time, so a punch may leave it unpaired for the moment (the worker is
+    told so, see _apply). Refused are the shapes that are a mistake in themselves: a clock-out before the first punch
+    of a shift that is still open (F-14: the night shift's clock-out without 「次日」), and a clock-in after a clock-out
+    that heads the day (it could never pair up). open_before (see _open_before): a clock-out on the work date that
+    follows yesterday's still open shift belongs to that shift — entered on its calendar date it would head today's
+    punches and take today's timesheet away."""
+    instant = _moment(row)
+    if instant > _utc(now):
+        raise HTTPException(409, '不能补录尚未发生的打卡时间')
+    pos, i = _position(events, instant)
+    if any(e.clock_type == row.clock_type and e.warehouse_code == code and at == instant
+           for e, at in zip(events, _times(events))):
+        raise HTTPException(409, SAME_PUNCH)
+    event = ClockEvent(employee_id=employee.id, emp_name=employee.name, work_date=row.work_date,
+        clock_type=row.clock_type, clock_time=row.clock_time + ':00', warehouse_code=code,
+        clock_method='correction', recorded_by=recorded_by, created_at=instant, sequence_position=pos)
+    trial = events[:i] + [event] + events[i:]
+    # Work-date/day-offset must agree with the established night-shift timeline.
+    if shifts.instants(trial)[i] != instant:
+        if not (row.day_offset or 0):
+            raise HTTPException(409, '日期与当天的打卡顺序对不上，请核实工作日和「次日」选项')
+        raise HTTPException(409, NEXT_DAY_IN_IS_ITS_OWN_DAY if row.clock_type == 'in' and i == 0 else NEXT_DAY_NEEDS_SHIFT)
+    if (row.clock_type == 'out' and i == 0 and not (row.day_offset or 0) and open_before is not None
+            and timedelta(0) < instant - open_before <= shifts.MAX_SHIFT):
+        raise HTTPException(409, OUT_CLOSES_YESTERDAY)
+    if (i and events[i-1].clock_type == row.clock_type) or (i < len(events) and events[i].clock_type == row.clock_type):
+        raise HTTPException(409, SAME_DIRECTION)
+    # F-14: a clock-out before the first punch of a shift that is still open (it ends on a clock-in or a break) is the
+    # night shift's clock-out entered without 「次日」 — the day would read 「下班、上班」 and give no timesheet. Unless
+    # its 「次日」 reading is still in the future: then it cannot be that, it closes an earlier segment of a day whose
+    # shift is running right now.
+    if (row.clock_type == 'out' and i == 0 and events and (events[-1].clock_type == 'in' or shifts.is_break(events[-1]))
+            and instant + timedelta(days=1) <= _utc(now)):
+        raise HTTPException(409, OUT_BEFORE_OPEN_SHIFT)
+    # the mirror: a clock-in after a clock-out that heads the day can never pair up with it
+    if row.clock_type == 'in' and i and events[0].clock_type == 'out':
+        raise HTTPException(409, IN_AFTER_LEADING_OUT)
+    neighbor = events[i-1] if row.clock_type == 'out' and i else (events[i] if row.clock_type == 'in' and i < len(events) else None)
+    if neighbor is not None and neighbor.warehouse_code != code:
+        raise HTTPException(409, '同一班的上下班仓库必须一致')
+    if neighbor is not None:
+        for key in ('work_package_id', 'work_assignment_id', 'unassigned_site', 'site_resolution',
+                    'site_resolution_note', 'site_resolved_by', 'site_resolved_at'):
+            setattr(event, key, getattr(neighbor, key))
+    else:
+        # Do not infer a billable package for an isolated historical punch.
+        event.unassigned_site = True
+        event.site_resolution_note = '补录打卡待 HR 核实驻场归属'
+    return event, i
+
+
+def _open_before(db, employee_id, work_date):
+    """The instant of the last punch of the day before when that day's shift is still open (it ends on a clock-in or
+    a break clock-out), else None."""
+    before = _day(db, employee_id, work_date - timedelta(days=1))
+    if before and (before[-1].clock_type == 'in' or shifts.is_break(before[-1])):
+        return _times(before)[-1]
+    return None
+
+
+def _requested_day(db, employee, work_date, now):
+    """The day as it will be once this person's requests still waiting are approved in the order they were filed:
+    a punch asked to be voided goes where its request stands, a punch asked to be added is placed by the same rule
+    as an approval. An add that does not fit yet is tried again after the others (it may build on a later one); one
+    that never fits is left out — it is refused when someone tries to approve it. Returns the punches and the waiting
+    requests. Nothing is saved."""
+    waiting = list(db.scalars(select(ClockCorrection).where(
+        ClockCorrection.employee_id == employee.id, ClockCorrection.work_date == work_date,
+        ClockCorrection.status == 'pending_approval').order_by(ClockCorrection.id)))
+    events, open_before = _day(db, employee.id, work_date), _open_before(db, employee.id, work_date)
+    todo, moved = list(waiting), True
+    while moved:
+        moved = False
+        for r in list(todo):
+            if r.kind == 'void':
+                events = [e for e in events if e.id != r.event_id]
+            else:
+                try:
+                    event, i = _place(events, employee, r, r.warehouse_code, now, recorded_by=r.requested_by,
+                                      open_before=open_before)
+                except HTTPException:
+                    continue
+                events.insert(i, event)
+            todo.remove(r)
+            moved = True
+    return events, waiting
+
+
+def _day_state(events, now):
+    """'empty'; 'complete' — the punches of every warehouse pair up, which is what gives the day its timesheets
+    (clock_drafts.draft_from_clock pairs per warehouse); 'running' — unpaired only because the shift is still going
+    on (it ends on a clock-in younger than MAX_SHIFT or a break clock-out younger than CLOSING_WINDOW, everything
+    before pairs up); else 'unpaired'."""
+    from backend.services.clock_drafts import _pair_events
+    if not events:
+        return 'empty'
+    by_warehouse = defaultdict(list)
+    for e in events:
+        by_warehouse[e.warehouse_code].append(e)
+
+    def paired(rows):
+        return _pair_events(rows) is not None and not shifts.is_break(rows[-1])
+    if all(paired(rows) for rows in by_warehouse.values()):
+        return 'complete'
+    last, age = events[-1], _utc(now) - _times(events)[-1]
+    own = by_warehouse[last.warehouse_code]
+    others = all(paired(rows) for code, rows in by_warehouse.items() if code != last.warehouse_code)
+    if others and own[-1] is last and timedelta(0) <= age:
+        # what stands before the open clock-in pairs up — also when it ends on a break clock-out, which this clock-in answers
+        if last.clock_type == 'in' and age <= shifts.MAX_SHIFT and (len(own) == 1 or _pair_events(own[:-1]) is not None):
+            return 'running'
+        if shifts.is_break(last) and age <= shifts.CLOSING_WINDOW and _pair_events(own) is not None:
+            return 'running'
+    return 'unpaired'
 
 
 def _audit(db, row, user, action, detail=None):
@@ -198,10 +397,7 @@ def _audit(db, row, user, action, detail=None):
 
 def _apply(db, row, employee, user, now):
     from backend.services.clock_drafts import draft_from_clock
-    rows = list(db.scalars(select(Timesheet).where(Timesheet.employee_id == employee.id,
-        Timesheet.work_date == row.work_date).with_for_update().execution_options(populate_existing=True)))
-    if any(r.approval_status != 'draft' or r.origin != 'clock' for r in rows):
-        raise HTTPException(409, '当天已有提交或人工工时，请交 HR 处理；此入口不会覆盖')
+    rows = _day_timesheets(db, employee, row.work_date, lock=True)
     findings = []
     for old in db.scalars(select(ClockCorrection).where(ClockCorrection.employee_id == employee.id,
             ClockCorrection.work_date == row.work_date, ClockCorrection.status == 'applied')):
@@ -211,7 +407,6 @@ def _apply(db, row, employee, user, now):
     findings = list({json.dumps(x, sort_keys=True, ensure_ascii=False): x for x in findings}.values())
     row.prior_findings = json.dumps(findings, ensure_ascii=False)
     code, _, target = _validate(db, employee, row, now, row.source)
-    events = _day(db, employee.id, row.work_date)
     if row.kind == 'void':
         # Employee lock serializes all correction writes; ORM mutation preserves the time audit journal.
         db.refresh(target)
@@ -219,33 +414,8 @@ def _apply(db, row, employee, user, now):
             raise HTTPException(409, '打卡已经作废')
         target.voided_at, target.voided_by = _utc(now), row.id
     else:
-        instant = _moment(row)
-        if instant > _utc(now):
-            raise HTTPException(409, '不能补录尚未发生的打卡时间')
-        pos, i = _position(events, instant)
-        if any(e.clock_type == row.clock_type and e.warehouse_code == code and at == instant
-               for e, at in zip(events, shifts.instants(events))):
-            raise HTTPException(409, '已有相同的有效打卡')
-        event = ClockEvent(employee_id=employee.id, emp_name=employee.name, work_date=row.work_date,
-            clock_type=row.clock_type, clock_time=row.clock_time + ':00', warehouse_code=code,
-            clock_method='correction', recorded_by=user.username, created_at=instant, sequence_position=pos)
-        trial = events[:i] + [event] + events[i:]
-        # Work-date/day-offset must agree with the established night-shift timeline.
-        if shifts.instants(trial)[i] != instant:
-            raise HTTPException(409, '日期与夜班时间线不一致，请核实 work_date / day_offset')
-        if (i and events[i-1].clock_type == row.clock_type) or (i < len(events) and events[i].clock_type == row.clock_type):
-            raise HTTPException(409, '已有同方向打卡，请先作废错误记录再补录')
-        neighbor = events[i-1] if row.clock_type == 'out' and i else (events[i] if row.clock_type == 'in' and i < len(events) else None)
-        if neighbor is not None and neighbor.warehouse_code != code:
-            raise HTTPException(409, '同一班的上下班仓库必须一致')
-        if neighbor is not None:
-            for key in ('work_package_id', 'work_assignment_id', 'unassigned_site', 'site_resolution',
-                        'site_resolution_note', 'site_resolved_by', 'site_resolved_at'):
-                setattr(event, key, getattr(neighbor, key))
-        else:
-            # Do not infer a billable package for an isolated historical punch.
-            event.unassigned_site = True
-            event.site_resolution_note = '补录打卡待 HR 核实驻场归属'
+        event, _ = _place(_day(db, employee.id, row.work_date), employee, row, code, now, recorded_by=user.username,
+                          open_before=_open_before(db, employee.id, row.work_date))
         db.add(event)
         db.flush()
         row.event_id = event.id
@@ -266,10 +436,14 @@ def _apply(db, row, employee, user, now):
         if findings:
             ts.notes = (ts.notes or '') + '；更正前的工时法问题保留，请核实'
     account = db.get(User, employee.user_id) if employee.user_id else None
-    _message(db, row, '打卡更正已生效，请核对', recipient=account.username if account else None)
+    # "took effect" is not "the day is in order": a day repaired punch by punch is unpaired in between
+    state = _day_state(_day(db, employee.id, row.work_date), now)
+    note = ' · 注意：当天的有效打卡还不成对（缺上班卡或下班卡），没配上对的部分补齐之前不生成工时' if state == 'unpaired' else ''
+    _message(db, row, '打卡更正已生效，请核对', recipient=account.username if account else None,
+             text=f'更正 #{row.id} · {_who(db, row.employee_id)} · {row.work_date} {row.clock_time} · {row.reason}{note}')
     _audit(db, row, user, 'apply')
     db.flush()
-    return _view(row)
+    return {**_view(row), 'day_state': state}
 
 
 @_atomic
@@ -292,12 +466,40 @@ def request_correction(db, user, body: CorrectionRequestIn, now):
     code, reason, _ = _validate(db, emp, body, now, 'worker')
     if body.kind == 'add' and _moment(body) > _utc(now):
         raise HTTPException(409, '不能申请尚未发生的打卡时间')
+    # T-21: what would stop the approval is checked now (and again when it is approved), so no request is filed that
+    # nobody can ever approve: a day whose hours are submitted or entered by hand, or a punch that does not fit the day
+    _day_timesheets(db, emp, body.work_date, lock=False)
+    events, waiting = _requested_day(db, emp, body.work_date, now)
+    asked = (body.clock_type, body.clock_time, body.day_offset or 0, body.time_fold or 0, code)
+    if any(r.kind == body.kind and (r.event_id == body.event_id if r.kind == 'void' else
+                                    (r.clock_type, r.clock_time, r.day_offset or 0, r.time_fold or 0, r.warehouse_code) == asked)
+           for r in waiting):
+        raise HTTPException(409, '相同的申请已经在等待审批，不用重复提交')
+    if body.kind == 'add':
+        # on the day as it will be with this person's other waiting requests: 「作废错的 + 补对的」 and a clock-in
+        # with its clock-out can be filed together
+        before = _open_before(db, emp.id, body.work_date)
+        try:
+            _place(events, emp, body, code, now, recorded_by=user.username, open_before=before)   # dry run, nothing is saved
+        except HTTPException as refusal:
+            # A refusal that points at a punch to void or to complete, while the request fits the day as it stands:
+            # what is in the way is a request of their own that still waits (a typo they want to replace). Say that,
+            # instead of pointing at a punch that does not exist.
+            if refusal.detail not in (SAME_DIRECTION, SAME_PUNCH, IN_AFTER_LEADING_OUT):
+                raise
+            try:
+                _place(_day(db, emp.id, body.work_date), emp, body, code, now, recorded_by=user.username, open_before=before)
+            except HTTPException:
+                raise refusal
+            raise HTTPException(409, CLASHES_WITH_WAITING)
     row = ClockCorrection(**body.model_dump(), employee_id=emp.id, source='worker', requested_by=user.username,
         created_at=_utc(now), status='pending_approval', worker_status='n/a')
     row.warehouse_code, row.reason = code, reason
     db.add(row)
     db.flush()
-    _message(db, row, '打卡更正申请待审批', role='hr')
+    # to the people who can decide it — the site leads of that warehouse — and to HR only when there are none
+    for name in _approvers(db, row, user.username) or [None]:
+        _message(db, row, '打卡更正申请待审批', recipient=name, role=None if name else 'hr')
     _audit(db, row, user, 'request')
     return _view(row)
 
@@ -333,8 +535,26 @@ def reject_correction(db, user, correction_id, body: CorrectionObjectionIn, now)
     reason = _reason(body.reason)
     row.status, row.approved_by = 'rejected', user.username
     _audit(db, row, user, 'reject', reason)
-    _message(db, row, '打卡更正申请已驳回', recipient=row.requested_by, text=reason)
+    _message(db, row, '打卡更正申请已驳回', recipient=row.requested_by,
+             text=f'更正 #{row.id} · {row.work_date} {row.clock_time} 未通过：{reason}')
     return _view(row)
+
+
+@_atomic
+def withdraw_correction(db, user, correction_id, now):
+    """The worker takes back their own request while it still waits (a typo, a wrong tap). It ends like a rejected
+    one — the journal has no other state for it — with the worker as the one who closed it and 「本人撤回」 as reason."""
+    row, emp = _locked_row(db, correction_id)
+    if emp.user_id != user.id or row.requested_by != user.username or row.source != 'worker':
+        raise HTTPException(403, '只能撤回本人提交的申请')
+    if row.status != 'pending_approval':
+        raise HTTPException(409, '该申请已处理')
+    row.status, row.approved_by = 'rejected', user.username
+    _audit(db, row, user, 'withdraw', WITHDRAWN)
+    return {**_view(row), 'reject_reason': WITHDRAWN, 'withdrawn': True}
+
+
+WITHDRAWN = '本人撤回'
 
 
 def _own_pending(db, user, correction_id, now):
@@ -382,7 +602,6 @@ def deem_corrections(db, now):
 
 @_atomic
 def escalate_open_days(db, now):
-    from backend.services.clock_drafts import _pairs
     from backend.services.live_issues import site_leads
     today = now.astimezone(TZ).date()
     keys = db.execute(select(ClockEvent.employee_id, ClockEvent.work_date).where(
@@ -393,26 +612,33 @@ def escalate_open_days(db, now):
         # Completion is determined by the effective punches, not the existence of
         # an applied correction: voiding an out-punch can leave the day open again.
         events = _day(db, emp_id, day)
-        if not events or (_pairs(events) is not None and not shifts.is_break(events[-1])):
+        if _day_state(events, now) in ('empty', 'complete'):
             continue
         # Do not acquire employee write locks for historical complete days. A
         # concurrent correction may finish this candidate while we wait for its lock.
         _lock(db, emp_id)
         events = _day(db, emp_id, day)
-        if not events or (_pairs(events) is not None and not shifts.is_break(events[-1])):
+        if _day_state(events, now) in ('empty', 'complete'):
             continue
         for role, threshold in (('site', 2), ('hr', 6)):
             if (today - day).days < threshold:
                 continue
-            marker = f'[correction:{emp_id}:{day}:{today}:{role}]'
-            if db.scalar(select(SystemMessage.id).where(SystemMessage.subject == marker).limit(1)):
+            # one per person, day, date and level: the subject is the marker (the old raw form is still recognised, so
+            # a message sent before this change is not sent again the same day)
+            age = (today - day).days
+            subject = f'[缺卡跟进·{"HR" if role == "hr" else "现场"}] {_who(db, emp_id)} {day} 打卡不完整，已 {age} 天'[:200]
+            legacy = f'[correction:{emp_id}:{day}:{today}:{role}]'
+            if db.scalar(select(SystemMessage.id).where(SystemMessage.subject.in_([subject, legacy])).limit(1)):
                 continue
             recipients = ([u.username for u in site_leads(db, SimpleNamespace(
                 warehouse_code=events[-1].warehouse_code, employee_id=emp_id, job_id=None))] if role == 'site' else [])
             for name in recipients or [None]:
                 db.add(SystemMessage(sender='system', sender_display='缺卡跟进', recipient=name,
-                    recipient_role=None if name else 'hr', subject=marker,
-                    body=f'员工 #{emp_id} · {day} 打卡不完整，请核实补录（D+{threshold}）', msg_type='task', priority='high'))
+                    recipient_role=None if name else 'hr', subject=subject,
+                    body=(f'{_who(db, emp_id)} · {day} · 仓库 {events[-1].warehouse_code or "—"}：有效打卡不完整，已过去 {age} 天。'
+                          f'请和本人核对后补录或作废（打卡更正）；补齐之前这一天不生成工时。'
+                          + ('现场 6 天内没有处理，转 HR 跟进。' if role == 'hr' else '')),
+                    msg_type='task', priority='high'))
             counts['to_' + role] += 1
             db.flush()
     return counts
@@ -421,3 +647,65 @@ def escalate_open_days(db, now):
 def hourly(db):
     now = datetime.now(TZ)
     return deem_corrections(db, now)['deemed'] + sum(escalate_open_days(db, now).values())
+
+
+def day_punches(db, user, work_date, now, employee_id=None):
+    """F-16: the punches of one person on one work date — what a correction needs to name the punch to void (its id,
+    direction, time, warehouse) without anyone typing ids from memory. Voided punches are listed too, marked.
+
+    Without employee_id: the caller's own punches (a worker preparing a request). With employee_id: for the roles that
+    may correct others, inside the same scope as the correction itself (site scope and, for a team leader, the people
+    of their work packages) — only the punches at warehouses the caller may act at. Limited to the correction window
+    (today and the 7 days before)."""
+    from backend.routers.clock import ROLL_CALL_ROLES
+    from backend.services.access import site_warehouse_codes
+    today = now.astimezone(TZ).date()
+    if not today - timedelta(days=7) <= work_date <= today:
+        raise HTTPException(409, '只能更正今天及此前 7 天的打卡')
+    own = _worker_or_none(db, user)
+    mine = employee_id is None or (own is not None and own.id == employee_id)
+    if mine:
+        if own is None:
+            raise HTTPException(404, '当前账号没有关联员工档案')
+        employee, codes = own, None
+    else:
+        if user.role not in ROLL_CALL_ROLES:
+            raise HTTPException(403, '只能查看本人的打卡')
+        employee, codes = db.get(Employee, employee_id), site_warehouse_codes(db, user)
+    rows = [] if employee is None else list(db.scalars(select(ClockEvent).where(
+        ClockEvent.employee_id == employee.id, ClockEvent.work_date == work_date).order_by(ClockEvent.order_key, ClockEvent.id)))
+    if not mine:
+        # Someone outside the caller's correction scope reads exactly like an id that does not exist: neither a name
+        # nor the fact that the person exists is given away (as roll call does, F-P7).
+        inside = employee is not None
+        if inside:
+            try:
+                require_team_member(db, user, [employee.id])
+            except HTTPException:
+                inside = False
+        if inside and codes is not None:
+            from backend.routers.clock import employee_site_codes
+            at = {(e.warehouse_code or '').strip().upper() for e in rows}
+            at |= {c.strip().upper() for c in employee_site_codes(db, employee, work_date)}
+            inside = bool(at & codes)
+        if not inside:
+            raise HTTPException(404, '员工不存在')
+    effective = [e for e in rows if e.voided_at is None]
+    offsets = {e.id: (at.replace(tzinfo=timezone.utc).astimezone(TZ).date() - work_date).days
+               for e, at in zip(effective, _times(effective))}
+    out = []
+    for e in rows:
+        code = (e.warehouse_code or '').strip().upper()
+        if codes is not None and code not in codes:
+            continue
+        out.append({'id': e.id, 'work_date': work_date.isoformat(), 'clock_type': e.clock_type,
+                    'clock_time': str(e.clock_time)[:5], 'warehouse_code': code, 'day_offset': offsets.get(e.id, 0),
+                    'method': e.clock_method, 'voided': e.voided_at is not None})
+    return {'employee_id': employee.id, 'employee': _who(db, employee.id), 'work_date': work_date.isoformat(), 'punches': out}
+
+
+def _worker_or_none(db, user):
+    try:
+        return _worker(db, user)
+    except HTTPException:
+        return None

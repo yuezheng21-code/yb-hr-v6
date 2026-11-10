@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:localization": "node scripts/test-localization.mjs",
+    "test:units": "node --test scripts/test-automation-session.mjs scripts/test-offline-copy.mjs",
     "audit:localization": "node scripts/audit-localization.cjs",
     "prebuild": "node scripts/generate-manifests.mjs",
     "generate:i18n": "node scripts/generate-ui-core.mjs"

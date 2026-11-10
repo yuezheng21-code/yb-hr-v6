@@ -4,6 +4,7 @@
  * through the HttpOnly server cookie, which JavaScript cannot read.
  */
 import { api, resetSessionGuard } from './api.js';
+import { claimOfflineCopy, dropOfflineCopy } from './offlineCopy.js';
 
 let sessionToken = null;
 let sessionUser = null;
@@ -21,6 +22,8 @@ export function getUser() {
 /** Persist token + user. */
 export function persistSession(token, user) {
   resetSessionGuard();
+  // another account than the one the offline copy was filled for: it goes before this session reads anything
+  claimOfflineCopy(user);
   sessionToken = token;
   sessionUser = user;
 }
@@ -63,6 +66,6 @@ export async function logout(token) {
     clearSession();
     // the offline copy of API answers belongs to this person: a shared phone or the site tablet
     // must not show it to the next one who signs in
-    try { if (typeof caches !== 'undefined') await caches.delete('api-cache-v1'); } catch { /* no cache storage */ }
+    await dropOfflineCopy();
   }
 }

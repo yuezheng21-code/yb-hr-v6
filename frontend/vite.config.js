@@ -52,6 +52,13 @@ export default defineConfig({
             handler: 'NetworkOnly',
           },
           {
+            // 打卡更正: a request, its state and the punch to void are read from the server or not at all — an old
+            // list after 「已保存」 makes a worker file the same request again, and a punch already voided is no
+            // punch to pick.
+            urlPattern: /\/api\/v1\/clock\/corrections(?:[/?]|$)/,
+            handler: 'NetworkOnly',
+          },
+          {
             // 自动化中心: the answers are per account and say no-store (routers/automation.py); they are never kept on
             // the device, so nothing of them is left after the session ends without a logout.
             urlPattern: /\/api\/v1\/automation(?:[/?]|$)/,

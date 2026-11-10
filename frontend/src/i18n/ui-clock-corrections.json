@@ -1,0 +1,247 @@
+{
+  "仓库不存在": {
+    "de": "Standort nicht gefunden.",
+    "en": "Warehouse not found.",
+    "ar": "المستودع غير موجود."
+  },
+  "新增打卡不能指定已有打卡编号": {
+    "de": "Beim Ergänzen einer Stempelzeit darf keine vorhandene Stempel-ID angegeben werden.",
+    "en": "A punch to add must not name an existing punch ID.",
+    "ar": "عند إضافة تسجيل لا يجوز تحديد معرّف تسجيل موجود."
+  },
+  "纸质考勤必须上传凭证": {
+    "de": "Für die Anwesenheit auf Papier muss ein Beleg hochgeladen werden.",
+    "en": "A paper attendance entry needs an uploaded proof.",
+    "ar": "يجب رفع مستند إثبات لتسجيل الحضور الورقي."
+  },
+  "请上传有效的照片或 PDF 凭证": {
+    "de": "Bitte ein gültiges Foto oder PDF als Beleg hochladen.",
+    "en": "Please upload a valid photo or PDF as proof.",
+    "ar": "يرجى رفع صورة أو ملف PDF صالح كإثبات."
+  },
+  "请填写至少 5 个字的原因": {
+    "de": "Bitte eine Begründung mit mindestens 5 Zeichen angeben.",
+    "en": "Please give a reason of at least 5 characters.",
+    "ar": "يرجى كتابة سبب لا يقل عن 5 أحرف."
+  },
+  "不能使用他人上传的凭证": {
+    "de": "Ein von einer anderen Person hochgeladener Beleg kann nicht verwendet werden.",
+    "en": "A proof uploaded by someone else cannot be used.",
+    "ar": "لا يمكن استخدام مستند رفعه شخص آخر."
+  },
+  "不能审批自己的申请": {
+    "de": "Der eigene Antrag kann nicht selbst genehmigt werden.",
+    "en": "You cannot approve your own request.",
+    "ar": "لا يمكنك الموافقة على طلبك أنت."
+  },
+  "不能更正其他员工或仓库的打卡": {
+    "de": "Stempelzeiten anderer Beschäftigter oder Standorte können nicht korrigiert werden.",
+    "en": "Punches of another employee or warehouse cannot be corrected.",
+    "ar": "لا يمكن تصحيح تسجيلات موظف آخر أو مستودع آخر."
+  },
+  "只能查看本人的打卡": {
+    "de": "Es können nur die eigenen Stempelzeiten angezeigt werden.",
+    "en": "You can only view your own punches.",
+    "ar": "يمكنك عرض تسجيلاتك فقط."
+  },
+  "只能确认或提出本人打卡的异议": {
+    "de": "Nur Korrekturen der eigenen Stempelzeiten können bestätigt oder beanstandet werden.",
+    "en": "You can only confirm or object to corrections of your own punches.",
+    "ar": "يمكنك تأكيد تصحيحات تسجيلاتك أو الاعتراض عليها فقط."
+  },
+  "员工不在该现场范围内": {
+    "de": "Die Person gehört an diesem Tag nicht zu diesem Standort.",
+    "en": "The employee does not belong to this site on that day.",
+    "ar": "الموظف لا يتبع هذا الموقع في ذلك اليوم."
+  },
+  "无更正权限，不能批准或直接更正本人的打卡": {
+    "de": "Keine Berechtigung zur Korrektur; eigene Stempelzeiten können nicht selbst genehmigt oder direkt korrigiert werden.",
+    "en": "No permission to correct; you cannot approve or directly correct your own punches.",
+    "ar": "لا توجد صلاحية للتصحيح؛ لا يمكنك الموافقة على تسجيلاتك أو تصحيحها مباشرة."
+  },
+  "员工不存在": {
+    "de": "Beschäftigte Person nicht gefunden.",
+    "en": "Employee not found.",
+    "ar": "الموظف غير موجود."
+  },
+  "当前账号没有关联员工档案": {
+    "de": "Dieses Konto ist mit keiner Personalakte verknüpft.",
+    "en": "This account is not linked to an employee record.",
+    "ar": "هذا الحساب غير مرتبط بملف موظف."
+  },
+  "待作废打卡不存在": {
+    "de": "Der zu entwertende Stempel wurde nicht gefunden.",
+    "en": "The punch to void was not found.",
+    "ar": "التسجيل المطلوب إبطاله غير موجود."
+  },
+  "更正申请不存在": {
+    "de": "Korrekturantrag nicht gefunden.",
+    "en": "Correction request not found.",
+    "ar": "طلب التصحيح غير موجود."
+  },
+  "不能申请尚未发生的打卡时间": {
+    "de": "Eine Stempelzeit in der Zukunft kann nicht beantragt werden.",
+    "en": "A punch time that has not happened yet cannot be requested.",
+    "ar": "لا يمكن طلب وقت تسجيل لم يحن بعد."
+  },
+  "不能补录尚未发生的打卡时间": {
+    "de": "Eine Stempelzeit in der Zukunft kann nicht nachgetragen werden.",
+    "en": "A punch time that has not happened yet cannot be added.",
+    "ar": "لا يمكن إضافة وقت تسجيل لم يحن بعد."
+  },
+  "原打卡时间顺序异常，请先核实": {
+    "de": "Die Reihenfolge der vorhandenen Stempelzeiten ist fehlerhaft; bitte zuerst prüfen.",
+    "en": "The existing punches are out of order; please check them first.",
+    "ar": "ترتيب التسجيلات الحالية غير سليم؛ يرجى التحقق أولاً."
+  },
+  "只能更正今天及此前 7 天的打卡": {
+    "de": "Korrigiert werden können nur Stempelzeiten von heute und den 7 Tagen davor.",
+    "en": "Only punches from today and the 7 days before can be corrected.",
+    "ar": "يمكن تصحيح تسجيلات اليوم والأيام السبعة السابقة فقط."
+  },
+  "同一班的上下班仓库必须一致": {
+    "de": "Arbeitsbeginn und Arbeitsende einer Schicht müssen am selben Standort liegen.",
+    "en": "Clock-in and clock-out of one shift must be at the same warehouse.",
+    "ar": "يجب أن يكون تسجيل بدء الوردية ونهايتها في المستودع نفسه."
+  },
+  "已有同方向打卡，请先作废错误记录再补录": {
+    "de": "Direkt daneben liegt bereits ein Stempel derselben Richtung. Bitte zuerst den falschen Stempel entwerten und dann nachtragen.",
+    "en": "There is already a punch in the same direction next to it. Void the wrong punch first, then add this one.",
+    "ar": "يوجد تسجيل بالاتجاه نفسه بجواره. أبطل التسجيل الخاطئ أولاً ثم أضف هذا التسجيل."
+  },
+  "已有相同的有效打卡": {
+    "de": "Ein identischer gültiger Stempel ist bereits vorhanden.",
+    "en": "An identical valid punch already exists.",
+    "ar": "يوجد تسجيل صالح مطابق بالفعل."
+  },
+  "已超过 48 小时，请联系 HR": {
+    "de": "Die 48 Stunden sind abgelaufen. Bitte an HR wenden.",
+    "en": "The 48 hours have passed. Please contact HR.",
+    "ar": "انقضت مهلة 48 ساعة. يرجى التواصل مع الموارد البشرية."
+  },
+  "打卡已经作废": {
+    "de": "Der Stempel ist bereits entwertet.",
+    "en": "The punch has already been voided.",
+    "ar": "تم إبطال التسجيل من قبل."
+  },
+  "更正内容与原打卡不一致，请刷新": {
+    "de": "Die Angaben stimmen nicht mit dem Originalstempel überein. Bitte aktualisieren.",
+    "en": "The details do not match the original punch. Please refresh.",
+    "ar": "البيانات لا تطابق التسجيل الأصلي. يرجى التحديث."
+  },
+  "此时间位于夏令时跳过的小时，请核实实际时间": {
+    "de": "Diese Uhrzeit liegt in der Stunde, die bei der Umstellung auf Sommerzeit übersprungen wird. Bitte die tatsächliche Zeit prüfen.",
+    "en": "This time falls in the hour skipped at the change to summer time. Please check the actual time.",
+    "ar": "هذا الوقت يقع في الساعة التي تُحذف عند التحول إلى التوقيت الصيفي. يرجى التحقق من الوقت الفعلي."
+  },
+  "此时间在冬令时切换当晚出现两次，请在「冬令时重复小时」里选第一次或第二次": {
+    "de": "Diese Uhrzeit kommt in der Nacht der Zeitumstellung zweimal vor. Bitte unter „Doppelte Stunde bei Zeitumstellung“ das erste oder das zweite Vorkommen wählen.",
+    "en": "This time occurs twice on the night of the clock change. Choose the first or the second occurrence under \"Repeated hour at clock change\".",
+    "ar": "هذا الوقت يتكرر مرتين ليلة تغيير التوقيت. اختر المرة الأولى أو الثانية في «الساعة المكررة عند تغيير التوقيت»."
+  },
+  "日期与当天的打卡顺序对不上，请核实工作日和「次日」选项": {
+    "de": "Das Datum passt nicht zur Reihenfolge der Stempel dieses Tages. Bitte den Arbeitstag und die Auswahl „Am Folgetag“ prüfen.",
+    "en": "The date does not fit the order of that day's punches. Please check the work date and the \"Next day\" option.",
+    "ar": "التاريخ لا يتوافق مع ترتيب تسجيلات ذلك اليوم. يرجى التحقق من يوم العمل وخيار «اليوم التالي»."
+  },
+  "相同的申请已经在等待审批，不用重复提交": {
+    "de": "Derselbe Antrag wartet bereits auf Prüfung und muss nicht erneut gesendet werden.",
+    "en": "The same request is already awaiting approval; there is no need to send it again.",
+    "ar": "الطلب نفسه بانتظار الموافقة بالفعل، ولا حاجة لإرساله مرة أخرى."
+  },
+  "纸质考勤只能录今天或昨天": {
+    "de": "Anwesenheit auf Papier kann nur für heute oder gestern erfasst werden.",
+    "en": "Paper attendance can only be entered for today or yesterday.",
+    "ar": "يمكن إدخال الحضور الورقي لليوم أو الأمس فقط."
+  },
+  "记录正在更新，请刷新后重试": {
+    "de": "Der Datensatz wird gerade geändert. Bitte aktualisieren und erneut versuchen.",
+    "en": "The record is being updated. Please refresh and try again.",
+    "ar": "السجل قيد التحديث. يرجى التحديث ثم المحاولة مرة أخرى."
+  },
+  "该时间点更正过多，请交 HR 核实": {
+    "de": "Zu viele Korrekturen an diesem Zeitpunkt. Bitte HR zur Prüfung einschalten.",
+    "en": "Too many corrections at this point in time. Please have HR check it.",
+    "ar": "تصحيحات كثيرة جداً عند هذا الوقت. يرجى إحالتها إلى الموارد البشرية للتحقق."
+  },
+  "该更正不在待确认状态": {
+    "de": "Diese Korrektur wartet nicht auf Bestätigung.",
+    "en": "This correction is not awaiting confirmation.",
+    "ar": "هذا التصحيح ليس بانتظار التأكيد."
+  },
+  "该申请已处理": {
+    "de": "Dieser Antrag wurde bereits bearbeitet.",
+    "en": "This request has already been handled.",
+    "ar": "تمت معالجة هذا الطلب بالفعل."
+  },
+  "当天的工时已经提交、入账或是人工录入的，这里不会覆盖：请联系驻仓经理走工时更正案件；已锁期的工时只在下一个财务期做调整": {
+    "de": "Die Stunden dieses Tages sind bereits eingereicht, gebucht oder von Hand erfasst und werden hier nicht überschrieben. Bitte die Standortleitung ansprechen (Zeitkorrektur-Fall); gesperrte Zeiten werden nur in der nächsten Abrechnungsperiode ausgeglichen.",
+    "en": "The hours for this day are already submitted, booked or entered by hand and are not overwritten here. Please contact your site manager (time correction case); locked hours are only adjusted in the next financial period.",
+    "ar": "ساعات هذا اليوم مقدَّمة أو مرحَّلة محاسبياً أو مُدخلة يدوياً ولا تُستبدل هنا. يرجى التواصل مع مدير الموقع (حالة تصحيح أوقات العمل)؛ الساعات المقفلة تُسوّى في الفترة المالية التالية فقط."
+  },
+  "下班时间早于当天第一张打卡，而当天的班还没有下班卡：夜班跨零点的下班请选「次日」；如果是更早一段班的下班，请先补齐后面这段班的下班卡": {
+    "de": "Das Arbeitsende liegt vor dem ersten Stempel des Tages, und die Schicht des Tages hat noch kein Arbeitsende. Bei einer Nachtschicht über Mitternacht bitte „Am Folgetag (Nachtschicht)“ wählen; gehört es zu einem früheren Abschnitt, bitte zuerst das Arbeitsende des späteren Abschnitts nachtragen.",
+    "en": "The clock-out is earlier than the first punch of the day, and the day's shift has no clock-out yet. For a night shift across midnight choose \"Next day (night shift)\"; if it belongs to an earlier part of the day, first add the clock-out of the later part.",
+    "ar": "وقت نهاية العمل أسبق من أول تسجيل في اليوم، ووردية اليوم لم تُسجَّل نهايتها بعد. للوردية الليلية التي تتجاوز منتصف الليل اختر «اليوم التالي (وردية ليلية)»؛ وإذا كان يخص فترة عمل أسبق فأضف أولاً نهاية الفترة اللاحقة."
+  },
+  "当天第一张有效打卡是下班卡，它前面还缺上班卡：请先补那张上班卡；如果它其实是夜班次日的下班，请先作废它，补完上班卡后再按「次日」补下班": {
+    "de": "Der erste gültige Stempel des Tages ist ein Arbeitsende; davor fehlt der Arbeitsbeginn. Bitte zuerst diesen Arbeitsbeginn nachtragen. Ist es in Wahrheit das Arbeitsende einer Nachtschicht am Folgetag, bitte den Stempel entwerten, den Arbeitsbeginn nachtragen und das Arbeitsende dann mit „Am Folgetag (Nachtschicht)“ ergänzen.",
+    "en": "The first valid punch of the day is a clock-out; the clock-in before it is missing. Add that clock-in first. If it is really the next-day clock-out of a night shift, void it, add the clock-in, then add the clock-out again with \"Next day (night shift)\".",
+    "ar": "أول تسجيل صالح في اليوم هو نهاية عمل، وينقصه تسجيل بدء العمل قبله. أضف تسجيل البدء أولاً. وإذا كان في الحقيقة نهاية وردية ليلية في اليوم التالي فأبطله، ثم أضف تسجيل البدء، ثم أضف نهاية العمل باختيار «اليوم التالي (وردية ليلية)»."
+  },
+  "按「次日」填的时间接不上当天的班：夜班请先补当天的上班卡，再补次日的这张卡；不是夜班请去掉「次日」": {
+    "de": "Die mit „Am Folgetag“ eingetragene Zeit schließt an keine Schicht des Arbeitstags an. Bei einer Nachtschicht bitte zuerst den Arbeitsbeginn am Arbeitstag nachtragen und dann diesen Stempel; sonst „Am Folgetag“ nicht wählen.",
+    "en": "The time entered as \"Next day\" does not follow a shift of the work date. For a night shift, first add the clock-in on the work date, then this punch; otherwise do not choose \"Next day\".",
+    "ar": "الوقت المُدخل على أنه «اليوم التالي» لا يتصل بوردية في يوم العمل. للوردية الليلية أضف أولاً تسجيل البدء في يوم العمل ثم هذا التسجيل؛ وإن لم تكن وردية ليلية فلا تختر «اليوم التالي»."
+  },
+  "当天已有未结运营更正案件，请驻仓经理在案件中处理；普通更正暂不可写入": {
+    "de": "Für diesen Tag ist ein Zeitkorrektur-Fall offen. Bitte von der Standortleitung im Fall klären lassen; normale Korrekturen können solange nicht gespeichert werden.",
+    "en": "A time correction case is open for this day. Please have the site manager handle it in the case; ordinary corrections cannot be saved meanwhile.",
+    "ar": "توجد حالة تصحيح أوقات عمل مفتوحة لهذا اليوم. يرجى معالجتها من مدير الموقع ضمن الحالة؛ لا يمكن حفظ التصحيحات العادية حالياً."
+  },
+  "上班卡在次日，而当天没有更早的打卡，这一班就该记在次日那天：请把工作日填成那一天，不选「次日」；当天剩下的打卡如果属于这一班，请作废后一起改到那一天": {
+    "de": "Der Arbeitsbeginn liegt am Folgetag, und am Arbeitstag gibt es keinen früheren Stempel: Diese Schicht gehört dann zum Folgetag. Bitte diesen Tag als Arbeitstag eintragen und „Am Folgetag“ nicht wählen; gehören die übrigen Stempel des Tages zu dieser Schicht, bitte entwerten und ebenfalls auf diesen Tag eintragen.",
+    "en": "The clock-in is on the next day and the work date has no earlier punch, so this shift belongs to that next day. Enter that day as the work date and do not choose \"Next day\"; if the remaining punches of the day belong to this shift, void them and enter them on that day as well.",
+    "ar": "تسجيل بدء العمل يقع في اليوم التالي ولا يوجد تسجيل أسبق في يوم العمل، فهذه الوردية تخص اليوم التالي. أدخل ذلك اليوم كيوم عمل ولا تختر «اليوم التالي»؛ وإذا كانت بقية تسجيلات اليوم تخص هذه الوردية فأبطلها وأدخلها في ذلك اليوم أيضاً."
+  },
+  "这个下班时间接在前一天还没下班的班后面：请把工作日填成前一天，并选「次日」；如果前一天的班其实早就结束了，请先给前一天补下班卡": {
+    "de": "Dieses Arbeitsende schließt an die Schicht des Vortags an, die noch kein Arbeitsende hat. Bitte den Vortag als Arbeitstag eintragen und „Am Folgetag (Nachtschicht)“ wählen; war die Schicht des Vortags in Wahrheit längst beendet, bitte zuerst deren Arbeitsende nachtragen.",
+    "en": "This clock-out follows the previous day's shift, which has no clock-out yet. Enter the previous day as the work date and choose \"Next day (night shift)\"; if the previous day's shift had in fact ended long before, add its clock-out first.",
+    "ar": "وقت نهاية العمل هذا يتبع وردية اليوم السابق التي لم تُسجَّل نهايتها بعد. أدخل اليوم السابق كيوم عمل واختر «اليوم التالي (وردية ليلية)»؛ وإذا كانت وردية اليوم السابق قد انتهت فعلاً قبل ذلك بوقت طويل فأضف أولاً تسجيل نهايتها."
+  },
+  "和你还在等审批的申请对不上：请先撤回那条申请，或等现场负责人处理后再提交": {
+    "de": "Das passt nicht zu Ihrem Antrag, der noch auf Prüfung wartet. Bitte diesen Antrag zuerst zurückziehen oder warten, bis die Standortleitung ihn bearbeitet hat, und dann erneut senden.",
+    "en": "This does not fit with your request that is still awaiting approval. Withdraw that request first, or wait until the site lead has handled it, then send this one again.",
+    "ar": "هذا لا يتوافق مع طلبك الذي ما زال بانتظار الموافقة. اسحب ذلك الطلب أولاً، أو انتظر حتى يعالجه مسؤول الموقع، ثم أرسل هذا الطلب من جديد."
+  },
+  "只能撤回本人提交的申请": {
+    "de": "Es kann nur ein selbst gestellter Antrag zurückgezogen werden.",
+    "en": "You can only withdraw a request you filed yourself.",
+    "ar": "يمكنك سحب الطلبات التي قدّمتها أنت فقط."
+  },
+  "本人撤回": {
+    "de": "Selbst zurückgezogen",
+    "en": "Withdrawn by the requester",
+    "ar": "سحبه مقدّم الطلب"
+  },
+  "这个仓库不在你负责的范围内": {
+    "de": "Dieser Standort liegt nicht in Ihrem Zuständigkeitsbereich.",
+    "en": "This warehouse is outside the sites you are responsible for.",
+    "ar": "هذا المستودع خارج المواقع التي تتولى مسؤوليتها."
+  },
+  "这一天在员工的离职日期之后，不能补卡": {
+    "de": "Dieser Tag liegt nach dem Austrittsdatum der Person; es kann keine Stempelzeit ergänzt werden.",
+    "en": "This day is after the employee's leaving date; no punch can be added.",
+    "ar": "هذا اليوم يقع بعد تاريخ انتهاء خدمة الموظف؛ لا يمكن إضافة تسجيل."
+  },
+  "当前账号未关联在职员工档案，请联系管理员在用户管理中关联员工账号。": {
+    "de": "Dieses Konto ist mit keiner aktiven Personalakte verknüpft. Bitte die Administration bitten, das Konto in der Benutzerverwaltung zu verknüpfen.",
+    "en": "This account is not linked to an active employee record. Please ask an administrator to link it in user management.",
+    "ar": "هذا الحساب غير مرتبط بملف موظف على رأس العمل. يرجى الطلب من المسؤول ربطه في إدارة المستخدمين."
+  },
+  "只能操作派驻到你负责工作包的人员": {
+    "de": "Sie können nur für Personen handeln, die Ihren Arbeitspaketen zugeordnet sind.",
+    "en": "You can only act for people placed on the work packages you are responsible for.",
+    "ar": "يمكنك التصرف فقط للأشخاص المعيّنين في حزم العمل التي تتولى مسؤوليتها."
+  }
+}
