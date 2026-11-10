@@ -17,6 +17,9 @@ export const WORKFLOWS = {
 };
 export const STAGES = { verifying: '核实中', contacting: '联系中', awaiting_evidence: '等待补件', hr_review: '人事审核', resolved: '案件已结案', open: '待复核', waiting_policy: '待处理规则确认', rejected: '已拒绝', withdrawn: '已撤回', returned: '已退回', regional_review: '区域审批', operations_forward: '运营转交', admin_processing: '行政办理', completed: '流程已完成' };
 
+// the canvas data of one workflow did not load (its /flow request failed): say so instead of looking like "never run"
+const LOAD_FAILED = '这个流程的运行数据没有加载出来，请点「刷新」再试。';
+
 function status(rule) {
   if (rule.last_result === 'failed') return ['bad', '上次检查失败'];
   if (rule.last_result === 'access_revoked') return ['warn', '权限变化，流程已暂停'];
@@ -52,9 +55,10 @@ function Lane({ nodes, live, className }) {
 function story(rule, flow, lang) {
   const last = flow?.runs?.[0];
   const n = value => formatNumber(value ?? 0, lang);
+  if (flow?.failed) return [ui(LOAD_FAILED, lang)];
   if (!last) return [ui('这个流程还没有运行记录。开启每小时检查，或点「执行流程」立即检查一次。', lang)];
-  const lines = [ui('上次检查：{when}，{trigger}，用时 {ms} 毫秒。', lang, {
-    when: formatDateTime(last.started_at, lang), trigger: ui(last.trigger === 'scheduled' ? '定时' : '手动', lang), ms: n(last.duration_ms) })];
+  const lines = [ui('上次检查：{when}，{trigger}，用时约 {s} 秒。', lang, {
+    when: formatDateTime(last.started_at, lang), trigger: ui(last.trigger === 'scheduled' ? '定时' : '手动', lang), s: n(last.seconds) })];
   if (last.result === 'failed') lines.push(ui('这次检查失败，没有保存任何部分结果；可以再执行一次。', lang));
   else if (last.result === 'access_revoked') lines.push(ui('账号权限变化，流程已自动暂停。', lang));
   else {
@@ -115,7 +119,8 @@ export function WorkflowCard({ rule, flow, busy, running, onToggle, onRun, lang 
       <Lane key={last?.id || 'none'} className="wf-auto wf-replay" live={live} nodes={auto.map(x => ({ ...x, lang }))} />
       <div className="wf-turn" data-live={live ? 'true' : 'false'} aria-hidden="true"><span /></div>
       <p className="wf-lane-title"><UserCheck size={14} aria-hidden="true" />{ui('原业务流程 · 人工处理', lang)}</p>
-      {stages.length ? <Lane live={false} nodes={stages} /> : <p className="wf-sub">{ui('还没有跟进中的记录。', lang)}</p>}
+      {flow?.failed ? <p role="alert" className="wf-sub" style={{ color: 'var(--rd)' }}>{ui(LOAD_FAILED, lang)}</p>
+        : stages.length ? <Lane live={false} nodes={stages} /> : <p className="wf-sub">{ui('还没有跟进中的记录。', lang)}</p>}
       {flow?.more_tracked && <p className="wf-sub" style={{ marginTop: 8 }}>{ui('阶段件数只统计最近 300 条跟进。', lang)}</p>}
     </div>
     <div className="wf-actions" style={{ padding: '0 18px 16px' }}>
@@ -134,9 +139,9 @@ export function WorkflowCard({ rule, flow, busy, running, onToggle, onRun, lang 
         {flow?.runs?.length ? <ol className="wf-log">{flow.runs.map(run => <li key={run.id}>
           <span className="wf-dot" data-tone={run.result === 'ok' ? 'on' : run.result === 'failed' ? 'bad' : 'warn'} />
           <span><b><bdi>#{run.id}</bdi></b> <bdi>{formatDateTime(run.started_at, lang)}</bdi> · {ui(run.trigger === 'scheduled' ? '定时' : '手动', lang)}</span>
-          <small>{ui(run.result === 'ok' ? '成功' : run.result === 'failed' ? '失败' : '权限变化，流程已暂停', lang)} · {ui('可见 {v} · 新增 {a} · 变化 {b} · {ms} 毫秒', lang,
-            { v: n(run.visible), a: n(run.new), b: n(run.updated), ms: n(run.duration_ms) })}</small>
-        </li>)}</ol> : <p className="wf-sub">{ui('尚未运行', lang)}</p>}
+          <small>{ui(run.result === 'ok' ? '成功' : run.result === 'failed' ? '失败' : '权限变化，流程已暂停', lang)} · {ui('可见 {v} · 新增 {a} · 变化 {b} · 约 {s} 秒', lang,
+            { v: n(run.visible), a: n(run.new), b: n(run.updated), s: n(run.seconds) })}</small>
+        </li>)}</ol> : <p className="wf-sub">{ui(flow?.failed ? LOAD_FAILED : '尚未运行', lang)}</p>}
       </section>
       <section className="wf-panel" aria-label={ui('输出', lang)}>
         <h3><FileJson size={15} aria-hidden="true" />{ui('输出', lang)}{last && <span className="wf-pill">{ui(last.result === 'ok' ? '成功' : '失败', lang)}</span>}</h3>
@@ -155,7 +160,7 @@ export function WorkflowCard({ rule, flow, busy, running, onToggle, onRun, lang 
 export function FollowupCard({ item, lang }) {
   const template = WORKFLOWS[item.template];
   return <article className="wf-item">
-    <div><h3>{ui(template?.title || item.template, lang)} · <bdi>#{item.source_id}</bdi></h3>
+    <div><h3>{ui(template?.title || item.template, lang)} · <bdi>{item.ref || `#${item.source_id}`}</bdi></h3>
       <p className="wf-sub" style={{ fontSize: 13, color: 'var(--tx)' }}>{ui(STAGES[item.stage] || item.stage, lang)}</p>
       <p className="wf-sub">{ui(item.terminal ? '原流程已结束' : '等待原流程处理', lang)} · {ui('最近检查', lang)} <bdi>{formatDateTime(item.checked_at, lang)}</bdi></p>
       {item.changed_since_check && <p className="wf-sub" style={{ color: 'var(--cy)' }}>{ui('显示最新业务状态，等待下次检查记录。', lang)}</p>}
@@ -183,7 +188,7 @@ export default function AutomationCenter({ token, user }) {
     if (!isCurrent(request)) return;
     const [data, nextFlows] = await Promise.all([
       nextRules.length ? api('/api/v1/automation/followups', { token }) : { items: [], next_cursor: null },
-      Promise.all(nextRules.map(rule => api(`/api/v1/automation/templates/${rule.template}/flow`, { token }).catch(() => null))),
+      Promise.all(nextRules.map(rule => api(`/api/v1/automation/templates/${rule.template}/flow`, { token }).catch(() => ({ failed: true })))),
     ]);
     if (isCurrent(request)) {
       setRules(nextRules); setItems(data.items); setCursor(data.next_cursor);

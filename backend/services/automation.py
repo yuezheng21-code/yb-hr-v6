@@ -96,17 +96,26 @@ def source_view(db, user, template, row):
                 return None
             state, stage = row.status, row.current_stage
             revision = row.updated_at.isoformat()
-            href, terminal = '/admin-flows', state in {'completed', 'rejected', 'returned'}
-        return {'source_id': row.id, 'template': template, 'state': state, 'stage': stage,
+            # ?open=<id> opens this request on the page (AdminFlows.jsx); ref is the number people know it by
+            href, terminal = f'/admin-flows?open={row.id}', state in {'completed', 'rejected', 'returned'}
+        view = {'source_id': row.id, 'template': template, 'state': state, 'stage': stage,
                 'revision': revision, 'terminal': terminal, 'href': href}
+        if template == 'materials' and row.request_no:
+            view['ref'] = row.request_no
+        return view
     except HTTPException as exc:
         if exc.status_code in {403, 404}:
             return None
         raise
 
 
+PRESENTATION_KEYS = ('href', 'ref')   # where the page links to and what it calls the record: not business state
+
+
 def fingerprint(source):
-    return hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
+    """Hash of the business state only, so a changed link or label never counts as a change of the record."""
+    state = {key: value for key, value in source.items() if key not in PRESENTATION_KEYS}
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
 
 
 def _config(row, template):
@@ -266,22 +275,24 @@ def _stage_key(template, view):
 def flow(db, user, template):
     """The workflow canvas of one template for this account: its configuration, its last runs (counts only) and how its
     tracked follow-ups stand in the source process. Every follow-up is re-authorized against its live source; sources
-    this account can no longer see are left out. Raw source counts (which would reveal records in other warehouses)
-    are never returned."""
+    this account can no longer see are left out. Never returned (review of T-20): raw source counts and how many
+    follow-ups were read before re-authorization (either would hint at records outside the account's scope), and the
+    exact duration of a run — a check also reads records outside the scope, so its time follows the total volume; the
+    page gets whole seconds only (the exact value stays in automation_runs for operations)."""
     require_template(user, template)
     row = db.scalar(select(Subscription).where(Subscription.user_id == user.id, Subscription.template == template))
-    runs, stages, tracked, sampled, more = [], {}, 0, 0, False
+    runs, stages, tracked, more = [], {}, 0, False
     if row is not None:
         for run in db.scalars(select(Run).where(Run.subscription_id == row.id)
                               .order_by(Run.started_at.desc(), Run.id.desc()).limit(RUNS_SHOWN)):
             runs.append({'id': run.id, 'trigger': run.trigger, 'started_at': run.started_at.isoformat() + 'Z',
-                         'duration_ms': run.duration_ms, 'result': run.result, 'visible': run.visible_count,
+                         'seconds': max(1, -(-run.duration_ms // 1000)), 'result': run.result,
+                         'visible': run.visible_count,
                          'new': run.new_count, 'updated': run.updated_count, 'unchanged': run.unchanged_count,
                          'closed_skipped': run.closed_skipped, 'notified': run.notified})
         items = list(db.scalars(select(Followup).where(Followup.subscription_id == row.id)
                                 .order_by(Followup.id.desc()).limit(STAGE_SAMPLE + 1)))
         more, items = len(items) > STAGE_SAMPLE, items[:STAGE_SAMPLE]
-        sampled = len(items)
         model = MODELS[template]
         for item in items:
             view = source_view(db, user, template, db.get(model, item.source_id))
@@ -297,7 +308,7 @@ def flow(db, user, template):
     return {'config': _config(row, template), 'runs': runs,
             'stages': [{**s, 'terminal': s['key'] in terminal} for s in ordered],
             'tracked': tracked, 'open': sum(s['count'] for s in ordered if s['key'] not in terminal),
-            'sampled': sampled, 'more_tracked': more}
+            'more_tracked': more}
 
 
 def followups(db, user, *, after=0, limit=50):
@@ -321,6 +332,14 @@ def run_due(session_factory, *, now=None):
     """One bounded scheduler tick; each subscription commits independently."""
     now = now or utcnow()
     with session_factory() as db:
+        # run history of every subscription leaves after RUN_RETENTION — also of paused or revoked ones, which write no
+        # new run that would clear their old rows (_record_run)
+        try:
+            db.execute(delete(Run).where(Run.started_at < now - RUN_RETENTION))
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.warning('run_retention_failed')
         ids = list(db.scalars(select(Subscription.id).where(Subscription.enabled.is_(True),
             Subscription.next_run_at <= now).order_by(Subscription.next_run_at, Subscription.id).limit(100)))
     for sid in ids:

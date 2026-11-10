@@ -36,6 +36,8 @@ from backend.database import SessionLocal, engine
 from backend.models.automation import AutomationSubscription
 assert engine.url.get_backend_name() == "sqlite"
 assert Path(engine.url.database).resolve().is_relative_to(Path.cwd()), "database escaped disposable copy"
+# the inherited PYTHONPATH may name the real checkout: the app under test must be the disposable copy
+assert Path(main.__file__).resolve().is_relative_to(Path.cwd()), "imported the app from outside the disposable copy"
 
 async def check():
     async with main.app.router.lifespan_context(main.app):
@@ -111,7 +113,7 @@ class AutomationStartupTests(unittest.TestCase):
                        JWT_SECRET=secrets.token_hex(32), ADMIN_PASSWORD=secrets.token_urlsafe(24),
                        CORS_ORIGINS="http://smoke", PYTHONDONTWRITEBYTECODE="1")
             result = subprocess.run([sys.executable, "-c", CHILD], cwd=root, env=env,
-                                    capture_output=True, text=True, timeout=45)
+                                    capture_output=True, text=True, timeout=120)   # ~15 s here; slow runners need room
             self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-6000:])
             markers = [x for x in result.stdout.splitlines() if x.startswith("SMOKE_RESULT=")]
             self.assertEqual(len(markers), 1, "subprocess did not complete the full smoke flow")

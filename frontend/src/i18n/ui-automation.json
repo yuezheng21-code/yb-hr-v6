@@ -279,11 +279,6 @@
     "en": "This workflow has not run yet. Turn on hourly checks or click “Run workflow” to check once now.",
     "ar": "لم يُشغَّل هذا المسار بعد. فعِّل الفحص كل ساعة أو اضغط «تشغيل المسار» للفحص الآن."
   },
-  "上次检查：{when}，{trigger}，用时 {ms} 毫秒。": {
-    "de": "Letzte Prüfung: {when}, {trigger}, Dauer {ms} ms.",
-    "en": "Last check: {when}, {trigger}, took {ms} ms.",
-    "ar": "آخر فحص: {when}، {trigger}، استغرق {ms} مللي ثانية."
-  },
   "这次检查失败，没有保存任何部分结果；可以再执行一次。": {
     "de": "Diese Prüfung ist fehlgeschlagen; es wurden keine Teilergebnisse gespeichert. Sie können sie erneut ausführen.",
     "en": "This check failed and saved no partial results; you can run it again.",
@@ -423,11 +418,6 @@
     "de": "letzte {n}",
     "en": "last {n}",
     "ar": "آخر {n}"
-  },
-  "可见 {v} · 新增 {a} · 变化 {b} · {ms} 毫秒": {
-    "de": "sichtbar {v} · neu {a} · geändert {b} · {ms} ms",
-    "en": "visible {v} · new {a} · changed {b} · {ms} ms",
-    "ar": "مرئي {v} · جديد {a} · متغيّر {b} · {ms} مللي ثانية"
   },
   "尚未运行": {
     "de": "Noch nicht ausgeführt",
@@ -603,5 +593,20 @@
     "de": "Der Ablauf wurde gerade im Hintergrund aktualisiert. Die Ansicht ist neu geladen – bitte erneut versuchen.",
     "en": "The workflow was just updated in the background. The view has been refreshed — please try again.",
     "ar": "حُدِّث المسار للتو في الخلفية. أُعيد تحميل العرض — يُرجى المحاولة مرة أخرى."
+  },
+  "上次检查：{when}，{trigger}，用时约 {s} 秒。": {
+    "de": "Letzte Prüfung: {when}, {trigger}, Dauer etwa {s} s.",
+    "en": "Last check: {when}, {trigger}, took about {s} s.",
+    "ar": "آخر فحص: {when}، {trigger}، استغرق نحو {s} ثانية."
+  },
+  "可见 {v} · 新增 {a} · 变化 {b} · 约 {s} 秒": {
+    "de": "sichtbar {v} · neu {a} · geändert {b} · etwa {s} s",
+    "en": "visible {v} · new {a} · changed {b} · about {s} s",
+    "ar": "مرئي {v} · جديد {a} · متغيّر {b} · نحو {s} ثانية"
+  },
+  "这个流程的运行数据没有加载出来，请点「刷新」再试。": {
+    "de": "Die Laufdaten dieses Ablaufs konnten nicht geladen werden. Bitte auf „Aktualisieren“ klicken.",
+    "en": "The run data of this workflow could not be loaded. Click “Refresh” to try again.",
+    "ar": "تعذّر تحميل بيانات تشغيل هذا المسار. اضغط «تحديث» للمحاولة مرة أخرى."
   }
 }
