@@ -2,7 +2,7 @@
 // (tr, pl, hu, vi) show English, not Chinese. {n} is replaced by the component.
 const zh = {
   title: '打卡更正', open: '申请更正', pendingN: '{n} 条待处理',
-  help: '漏打卡、打错卡，在这里申请更正。申请由现场负责人批准，批准后才生效；批准后的 48 小时内你可以确认，或提出异议。这一天的工时如果已经提交或批准，这里改不了，请联系驻仓经理；已锁定期间的工时不会被修改，只能在下一个财务周期针对那一条另做修正。',
+  help: '漏打卡、打错卡，在这里申请更正。你的申请由现场负责人批准，批准后才生效，生效时你会收到消息；负责人替你直接更正时，你有 48 小时可以确认或提出异议。这一天的工时如果已经提交或批准，这里改不了，请联系驻仓经理；已锁定期间的工时不会被修改，只能在下一个财务周期针对那一条另做修正。',
   kindAdd: '补一张漏打的卡', kindVoid: '作废一张打错的卡',
   date: '这一班的工作日', time: '实际打卡时间', direction: '方向', in: '上班', out: '下班',
   site: '仓库代码', siteHint: '这一天没有打卡记录时，请填仓库代码（门口二维码旁有）。',
@@ -22,10 +22,11 @@ const zh = {
   reasonInvalid: '原因要写 5 到 500 个字。', timeInvalid: '请填写正确的日期和时间。', dateRange: '只能更正今天及此前 7 天的打卡。',
   siteInvalid: '请填写仓库代码（最多 10 个字符）。', eventInvalid: '请先选择要作废的那张打卡。', stateInvalid: '这条记录现在不能这样操作，请刷新。',
   unknown: '操作没有确认成功。请先点「刷新」核对，再决定要不要重试。',
+  punchesFailed: '这一天的打卡没有读出来，请点「刷新」再试。', refused: '服务器拒绝了这个操作，请刷新后再试。',
 };
 const de = {
   title: 'Stempelzeit korrigieren', open: 'Korrektur beantragen', pendingN: '{n} offen',
-  help: 'Haben Sie eine Stempelung vergessen oder falsch gemacht, beantragen Sie hier die Korrektur. Die Standortleitung genehmigt den Antrag, erst danach gilt er; innerhalb von 48 Stunden nach der Genehmigung können Sie bestätigen oder Einwand erheben. Sind die Stunden dieses Tages schon eingereicht oder genehmigt, lässt sich das hier nicht ändern: bitte die Standortleitung ansprechen. Gesperrte Zeiten werden nicht verändert; sie können nur in der nächsten Abrechnungsperiode gesondert ausgeglichen werden.',
+  help: 'Haben Sie eine Stempelung vergessen oder falsch gemacht, beantragen Sie hier die Korrektur. Die Standortleitung genehmigt Ihren Antrag, erst danach gilt er; Sie erhalten dann eine Nachricht. Korrigiert die Standortleitung eine Stempelung direkt für Sie, können Sie innerhalb von 48 Stunden bestätigen oder Einwand erheben. Sind die Stunden dieses Tages schon eingereicht oder genehmigt, lässt sich das hier nicht ändern: bitte die Standortleitung ansprechen. Gesperrte Zeiten werden nicht verändert; sie können nur in der nächsten Abrechnungsperiode gesondert ausgeglichen werden.',
   kindAdd: 'Vergessene Stempelzeit nachtragen', kindVoid: 'Falsche Stempelzeit entwerten',
   date: 'Arbeitstag der Schicht', time: 'Tatsächliche Uhrzeit', direction: 'Richtung', in: 'Arbeitsbeginn', out: 'Arbeitsende',
   site: 'Standortcode', siteHint: 'Gibt es an diesem Tag keine Stempelung, bitte den Standortcode eintragen (steht am QR-Code am Eingang).',
@@ -46,10 +47,11 @@ const de = {
   reasonInvalid: 'Die Begründung muss 5 bis 500 Zeichen lang sein.', timeInvalid: 'Bitte ein gültiges Datum und eine gültige Uhrzeit angeben.', dateRange: 'Korrigiert werden können nur Stempelzeiten von heute und den 7 Tagen davor.',
   siteInvalid: 'Bitte einen Standortcode angeben (höchstens 10 Zeichen).', eventInvalid: 'Bitte zuerst den zu entwertenden Stempel wählen.', stateInvalid: 'Das ist für diesen Eintrag gerade nicht möglich. Bitte aktualisieren.',
   unknown: 'Der Erfolg ist nicht bestätigt. Bitte zuerst aktualisieren und prüfen, bevor Sie es erneut versuchen.',
+  punchesFailed: 'Die Stempelzeiten dieses Tages konnten nicht geladen werden. Bitte „Aktualisieren“ tippen.', refused: 'Der Server hat diese Aktion abgelehnt. Bitte aktualisieren und erneut versuchen.',
 };
 const en = {
   title: 'Clock corrections', open: 'Request a correction', pendingN: '{n} open',
-  help: 'If you forgot to clock in or out, or clocked wrongly, request a correction here. The site lead approves it and it only takes effect then; within 48 hours of approval you can confirm it or object. If the hours of that day are already submitted or approved, this cannot change them: please contact your site manager. Locked hours are never changed; they can only be adjusted separately in the next financial period.',
+  help: 'If you forgot to clock in or out, or clocked wrongly, request a correction here. The site lead approves your request and it only takes effect then; you get a message when it does. If a lead corrects a punch for you directly, you can confirm it or object within 48 hours. If the hours of that day are already submitted or approved, this cannot change them: please contact your site manager. Locked hours are never changed; they can only be adjusted separately in the next financial period.',
   kindAdd: 'Add a punch I forgot', kindVoid: 'Void a wrong punch',
   date: 'Work date of the shift', time: 'Actual time', direction: 'Direction', in: 'Clock in', out: 'Clock out',
   site: 'Warehouse code', siteHint: 'If there is no punch on that day, enter the warehouse code (it is next to the QR code at the entrance).',
@@ -69,10 +71,11 @@ const en = {
   reasonInvalid: 'The reason must be 5 to 500 characters.', timeInvalid: 'Please enter a valid date and time.', dateRange: 'Only punches from today and the 7 days before can be corrected.',
   siteInvalid: 'Please enter a warehouse code (at most 10 characters).', eventInvalid: 'Please choose the punch to void first.', stateInvalid: 'That is not possible for this entry right now. Please refresh.',
   unknown: 'Success was not confirmed. Refresh and check before trying again.',
+  punchesFailed: 'The punches of that day could not be loaded. Tap “Refresh”.', refused: 'The server refused this action. Refresh and try again.',
 };
 const ar = {
   title: 'تصحيح تسجيل الحضور', open: 'طلب تصحيح', pendingN: '{n} قيد الانتظار',
-  help: 'إذا نسيت تسجيل الحضور أو سجّلته خطأً فقدّم طلب تصحيح هنا. يوافق على الطلب مسؤول الموقع ولا يسري إلا بعد الموافقة؛ وخلال 48 ساعة من الموافقة يمكنك التأكيد أو الاعتراض. إذا كانت ساعات ذلك اليوم قد قُدِّمت أو اعتُمدت فلا يمكن تغييرها من هنا، فتواصل مع مدير الموقع. الساعات المقفلة لا تُعدَّل، ويمكن تسويتها بشكل منفصل في الفترة المالية التالية فقط.',
+  help: 'إذا نسيت تسجيل الحضور أو سجّلته خطأً فقدّم طلب تصحيح هنا. يوافق مسؤول الموقع على طلبك ولا يسري إلا بعد الموافقة، وستصلك رسالة عند ذلك. وإذا صحّح مسؤول الموقع تسجيلاً لك مباشرة فيمكنك التأكيد أو الاعتراض خلال 48 ساعة. إذا كانت ساعات ذلك اليوم قد قُدِّمت أو اعتُمدت فلا يمكن تغييرها من هنا، فتواصل مع مدير الموقع. الساعات المقفلة لا تُعدَّل، ويمكن تسويتها بشكل منفصل في الفترة المالية التالية فقط.',
   kindAdd: 'إضافة تسجيل منسي', kindVoid: 'إبطال تسجيل خاطئ',
   date: 'يوم عمل الوردية', time: 'الوقت الفعلي', direction: 'الاتجاه', in: 'بدء العمل', out: 'نهاية العمل',
   site: 'رمز المستودع', siteHint: 'إذا لم يكن لديك تسجيل في ذلك اليوم فأدخل رمز المستودع (بجانب رمز QR عند المدخل).',
@@ -92,6 +95,7 @@ const ar = {
   reasonInvalid: 'يجب أن يتراوح السبب بين 5 و500 حرف.', timeInvalid: 'أدخل تاريخاً ووقتاً صحيحين.', dateRange: 'يمكن تصحيح تسجيلات اليوم والأيام السبعة السابقة فقط.',
   siteInvalid: 'أدخل رمز المستودع (10 أحرف كحد أقصى).', eventInvalid: 'اختر أولاً التسجيل المراد إبطاله.', stateInvalid: 'لا يمكن تنفيذ هذا الإجراء الآن. حدّث الصفحة.',
   unknown: 'لم يتأكد نجاح العملية. حدّث أولاً وتحقق قبل أن تعيد المحاولة.',
+  punchesFailed: 'تعذر تحميل تسجيلات ذلك اليوم. اضغط «تحديث».', refused: 'رفض الخادم هذا الإجراء. حدّث الصفحة وحاول مرة أخرى.',
 };
 
 export const TEXT = { zh, de, en, ar };

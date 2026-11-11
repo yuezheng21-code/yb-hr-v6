@@ -49,6 +49,7 @@ export function correctionRequest(form, today) {
   if (form.kind === 'void') {
     const punch = form.punch;
     if (!punch || !Number.isSafeInteger(punch.id) || punch.id < 1 || punch.voided) throw new Error('eventInvalid');
+    if (punch.work_date && punch.work_date !== work_date) throw new Error('eventInvalid');   // a punch of another day (the list was still loading)
     // a void repeats the punch exactly as it stands; the server compares every field
     ({ clock_type, warehouse_code } = punch);
     clock_time = punch.clock_time;
@@ -82,7 +83,29 @@ export const pageOf = result => {
 export const punchesUrl = workDate => `${ROOT}/punches?work_date=${encodeURIComponent(workDate)}`;
 export const usablePunches = result => (Array.isArray(result?.punches) ? result.punches : []);
 
+/** Smooth scrolling unless the person asked their device for less motion. */
+export const scrollBehavior = () => (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 'auto' : 'smooth');
+
+/** The warehouse code field follows the day: filled with the one site the person was at, and changed along with the day as long as
+ *  the worker has not typed one. current: what is in the field; auto: what this function put there last (null: nothing yet). */
+export function siteSuggestion({ current, auto, codes }) {
+  const only = codes.length === 1 ? codes[0] : '';
+  const typed = current !== '' && current !== auto;
+  return typed ? { value: current, auto } : { value: only, auto: only || null };
+}
+
 // ── failures ──
+const CJK = /[㐀-鿿]/;
+/** The server's refusal as the page's language reads it, or null when there is nothing the reader can read (then the panel's own
+ *  generic text is shown). api() puts error.message through the catalogue for the page language at the time of the failure; the
+ *  original (Chinese) text is error.sourceMessage, so a later change of language can translate it again. own: the page language has
+ *  its own panel texts; the others (tr, pl, hu, vi) read English. translate(source, lang): services/uiText. */
+export function refusalText(error, { lang, own, translate }) {
+  const source = typeof error?.sourceMessage === 'string' ? error.sourceMessage : String(error?.message ?? '');
+  if (lang === 'zh') return source;
+  const shown = translate(source, own ? lang : 'en');
+  return CJK.test(shown) ? null : shown;
+}
 const NETWORK_TEXTS = new Set(['Failed to fetch', 'Network error', 'Load failed', 'NetworkError when attempting to fetch resource.']);
 /** Which of the panel's own texts says what went wrong, or null when the server's refusal itself is to be shown (already in
  *  the page's language: services/api.js runs it through the catalogue). */

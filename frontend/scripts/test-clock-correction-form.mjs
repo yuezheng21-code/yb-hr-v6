@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import {
   PAGE, canWithdraw, correctionRequest, dayPunchesUrl, dayStateKey, directBody, earliestDate, employeeSearchUrl, failureKey, lastSundayOfOctober,
   DESK_ROLES, mayNeedFold, mayUseDesk, needsAnswer, openCount, pageOf, pageUrl, pendingUrl, personOf, punchesUrl, reasonLength, recentPeople, rowStatus, sendCorrection,
-  sendDesk, usablePunches,
+  refusalText, scrollBehavior, sendDesk, siteSuggestion, usablePunches,
 } from '../src/components/clockCorrectionForm.js';
 import { TEXT, fill, textFor } from '../src/components/clockCorrectionText.js';
 import { DESK, deskText } from '../src/components/clockDeskText.js';
@@ -255,4 +255,82 @@ test('desk roles: the page, the sidebar entry and the server agree on who decide
   for (const role of DESK_ROLES) assert.equal(mayUseDesk({ role }), true, role);
   for (const role of ['worker', 'client', 'fin', 'sup', undefined, 'constructor']) assert.equal(mayUseDesk({ role }), false, String(role));
   assert.equal(mayUseDesk(null), false);
+});
+
+// ── review of the worker panel (aabf483): rules that nothing pinned, and the fixes ──
+test('the repeated hour: the choice is sent only on the day it exists; the last Sunday of October in other years', () => {
+  assert.equal('time_fold' in correctionRequest(add({ work_date: '2026-10-25', time_fold: '' }), '2026-10-27'), false);   // not chosen: not sent
+  assert.equal(correctionRequest(add({ work_date: '2026-10-25', time_fold: '0' }), '2026-10-27').time_fold, 0);          // '0' is a choice
+  assert.equal(correctionRequest(add({ work_date: '2026-10-25', time_fold: 'x' }), '2026-10-27').time_fold, undefined);
+  assert.deepEqual([2027, 2028, 2032].map(lastSundayOfOctober), ['2027-10-31', '2028-10-29', '2032-10-31']);
+  assert.equal(mayNeedFold('2027-10-31', '0'), true);
+  assert.equal(mayNeedFold('2026-10-31', '0'), false);
+});
+
+test('the request fields at their edges: a 10-character warehouse code, a void of a punch with a broken id or of another day', () => {
+  assert.equal(correctionRequest(add({ warehouse_code: 'ABCDEFGHIJ' }), TODAY).warehouse_code, 'ABCDEFGHIJ');
+  for (const id of [0, -1, 1.5, '7', NaN, null]) refusal(add({ kind: 'void', punch: punch({ id }) }), 'eventInvalid');
+  refusal(add({ kind: 'void', work_date: '2026-11-09', punch: punch({ work_date: '2026-11-08' }) }), 'eventInvalid');   // the list of another day was still on screen
+  assert.equal(correctionRequest(add({ kind: 'void', work_date: '2026-11-09', punch: punch({ work_date: '2026-11-09' }) }), TODAY).event_id, 7);
+  assert.equal(correctionRequest(add({ kind: 'void', punch: punch() }), TODAY).event_id, 7);   // the punch list of the day always has work_date; one without is not refused here
+});
+
+test('confirm, object and withdraw: method, address and the session token; the objection is trimmed', async () => {
+  const r = recorder({ id: 5 });
+  const applied = { id: 9, status: 'applied', worker_status: 'pending' };
+  await sendCorrection(r.api, 'tk', 'confirm', { row: applied });
+  await sendCorrection(r.api, 'tk', 'object', { row: applied, reason: '   时间不对，我 17:00 才下班   ' });
+  await sendCorrection(r.api, 'tk', 'withdraw', { row: { id: 4, status: 'pending_approval', source: 'worker' } });
+  assert.deepEqual(r.calls.map(([path, o]) => [path, o.method, o.token]), [
+    ['/api/v1/clock/corrections/9/confirm', 'POST', 'tk'], ['/api/v1/clock/corrections/9/object', 'POST', 'tk'], ['/api/v1/clock/corrections/4/withdraw', 'POST', 'tk']]);
+  assert.deepEqual(r.calls[1][1].body, { reason: '时间不对，我 17:00 才下班' });
+  assert.equal(r.calls[0][1].body, undefined);
+});
+
+test('the site code follows the day until the worker has typed one', () => {
+  const only = codes => ({ codes });
+  assert.deepEqual(siteSuggestion({ current: '', auto: null, ...only(['QA1']) }), { value: 'QA1', auto: 'QA1' });          // one site that day: suggested
+  assert.deepEqual(siteSuggestion({ current: 'QA1', auto: 'QA1', ...only(['QB2']) }), { value: 'QB2', auto: 'QB2' });      // another day, another site: follows
+  assert.deepEqual(siteSuggestion({ current: 'QA1', auto: 'QA1', ...only([]) }), { value: '', auto: null });               // a day without a punch: the old suggestion goes
+  assert.deepEqual(siteSuggestion({ current: 'QA1', auto: 'QA1', ...only(['QA1', 'QB2']) }), { value: '', auto: null });   // two sites that day: no guess
+  assert.deepEqual(siteSuggestion({ current: 'XX9', auto: 'QA1', ...only(['QB2']) }), { value: 'XX9', auto: 'QA1' });      // typed by the worker: never replaced
+  assert.deepEqual(siteSuggestion({ current: 'QA1', auto: null, ...only(['QB2']) }), { value: 'QA1', auto: null });        // typed (auto is cleared by typing), even if equal to a suggestion
+});
+
+test('a refusal of the server reads in the page language; tr / pl / hu / vi read English; what has no translation is not shown in Chinese', () => {
+  const dictionary = { '只能更正今天及此前 7 天的打卡': { de: 'Nur heute und die 7 Tage davor.', en: 'Only today and the 7 days before.', ar: 'اليوم والأيام السبعة السابقة فقط.' } };
+  const translate = (source, lang) => dictionary[source]?.[lang] ?? source;
+  const error = Object.assign(new Error('Nur heute und die 7 Tage davor.'), { status: 409, sourceMessage: '只能更正今天及此前 7 天的打卡' });
+  const of = (lang, own, e = error) => refusalText(e, { lang, own, translate });
+  assert.equal(of('zh', true), '只能更正今天及此前 7 天的打卡');
+  assert.equal(of('de', true), 'Nur heute und die 7 Tage davor.');
+  assert.equal(of('ar', true), 'اليوم والأيام السبعة السابقة فقط.');
+  assert.equal(of('hu', false), 'Only today and the 7 days before.');              // no panel texts of its own: English, not Chinese
+  const unknown = Object.assign(new Error('没有译文的新提示'), { status: 409, sourceMessage: '没有译文的新提示' });
+  assert.equal(of('de', true, unknown), null);                                      // nothing the reader can read: the panel's generic text
+  assert.equal(of('hu', false, unknown), null);
+  assert.equal(of('zh', true, unknown), '没有译文的新提示');
+  assert.equal(of('de', true, new Error('Server said: 42')), 'Server said: 42');    // no sourceMessage: the message itself
+});
+
+test('scrolling is smooth unless the device asks for less motion', () => {
+  assert.equal(scrollBehavior(), 'smooth');
+  const before = globalThis.matchMedia;
+  try {
+    globalThis.matchMedia = query => ({ matches: query.includes('reduce') });
+    assert.equal(scrollBehavior(), 'auto');
+    globalThis.matchMedia = () => ({ matches: false });
+    assert.equal(scrollBehavior(), 'smooth');
+  } finally { if (before === undefined) delete globalThis.matchMedia; else globalThis.matchMedia = before; }
+});
+
+test('the help texts say who can confirm: only a correction a lead entered directly; an approved request just takes effect', () => {
+  for (const lang of ['zh', 'de', 'en', 'ar']) {
+    assert.ok(TEXT[lang].help.includes('48'), `${lang}: the 48 hours are still named`);
+    assert.ok(DESK[lang].lead.includes('48'), `${lang} desk`);
+  }
+  assert.match(TEXT.en.help, /corrects a punch for you directly, you can confirm it or object within 48 hours/);
+  assert.match(DESK.en.lead, /correct it directly for the person; then they have 48 hours/);
+  assert.match(TEXT.zh.help, /替你直接更正时，你有 48 小时/);
+  assert.doesNotMatch(TEXT.en.help, /within 48 hours of approval/);
 });
