@@ -4,10 +4,12 @@ import domain from './ui-domain.json';
 import verifications from './ui-verifications.json';
 import operationsOverview from './ui-operations-overview.json';
 import firstAttendance from './ui-first-attendance.json';
+import clockCorrections from './ui-clock-corrections.json';
+import staff from './ui-staff.json';
 import { buildDictionary, translate } from './catalog.js';
 import { currentLanguage, normalizeLanguage } from './locale.js';
 
-export const UI_CATALOG = { ...core, ...domain, ...verifications, ...operationsOverview, ...firstAttendance, ...automation };
+export const UI_CATALOG = { ...core, ...domain, ...verifications, ...operationsOverview, ...firstAttendance, ...automation, ...clockCorrections, ...staff };
 const dictionaries = Object.fromEntries(['zh', 'de', 'en', 'ar', 'tr', 'pl', 'hu', 'vi'].map(lang => [lang, buildDictionary(UI_CATALOG, lang)]));
 export const bundledDictionary = lang => dictionaries[normalizeLanguage(lang)] || {};
 export function uiText(source, lang = currentLanguage(), values = {}) {

@@ -5,6 +5,7 @@ import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { hasPermission } from '../services/permissions.js';
+import ClockCorrections from '../components/ClockCorrections.jsx';
 import CameraScanButton from '../components/CameraScanButton.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -437,10 +438,10 @@ export default function Clock({ token, user }) {
             <thead><tr><th>日期</th><th>员工</th><th>类型</th><th>仓库</th><th>时间</th><th>距离</th><th>定位精度</th></tr></thead>
             <tbody>
               {records.map(record => (
-                <tr key={record.id}>
+                <tr key={record.id} className={record.voided_at ? 'cx-voided' : undefined}>
                   <td className="mn">{record.work_date}</td>
                   <td>{record.emp_no} · {record.emp_name}</td>
-                  <td>{record.clock_type === 'in' ? '上班' : '下班'}</td>
+                  <td>{record.clock_type === 'in' ? '上班' : '下班'}{record.voided_at && <span className="cx-chip" data-tone="bad" style={{ marginInlineStart: 6 }}>已作废</span>}</td>
                   <td>{record.warehouse_code || '—'}</td>
                   <td className="mn">{record.clock_time}</td>
                   <td className="mn">{record.distance_m == null ? '—' : `${Math.round(record.distance_m)} m`}</td>
@@ -485,6 +486,7 @@ export default function Clock({ token, user }) {
           </table></div></div>
         </section>
       )}
+      <ClockCorrections token={token} user={user} />
     </div>
   );
 }

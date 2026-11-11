@@ -41,7 +41,7 @@ router.include_router(cases_router)
 # Public helpers preserve the Issue #128 acceptance interface; persistence lives in the service.
 from backend.schemas.clock_correction import CorrectionIn, CorrectionRequestIn, CorrectionObjectionIn
 from backend.services.clock_corrections import (
-    create_correction, request_correction, approve_correction, reject_correction,
+    create_correction, request_correction, approve_correction, reject_correction, withdraw_correction,
     confirm_correction, object_correction, deem_corrections, escalate_open_days,
 )
 
@@ -67,6 +67,12 @@ def correction_reject(correction_id: int, body: CorrectionObjectionIn,
     return reject_correction(db, user, correction_id, body, datetime.now(OPERATIONAL_TIMEZONE))
 
 
+@router.post('/corrections/{correction_id}/withdraw')
+def correction_withdraw(correction_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The worker takes back their own request while it still waits."""
+    return withdraw_correction(db, user, correction_id, datetime.now(OPERATIONAL_TIMEZONE))
+
+
 @router.post('/corrections/{correction_id}/confirm')
 def correction_confirm(correction_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return confirm_correction(db, user, correction_id, datetime.now(OPERATIONAL_TIMEZONE))
@@ -78,23 +84,75 @@ def correction_object(correction_id: int, body: CorrectionObjectionIn,
     return object_correction(db, user, correction_id, body, datetime.now(OPERATIONAL_TIMEZONE))
 
 
+@router.get('/corrections/punches')
+def correction_punches(work_date: date, employee_id: Optional[int] = Query(None, ge=1),
+                       user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """F-16: the punches of one person and work date, to pick the punch a correction is about (own punches without
+    employee_id; someone else's only inside the caller's correction scope)."""
+    from backend.services.clock_corrections import day_punches
+    return day_punches(db, user, work_date, datetime.now(OPERATIONAL_TIMEZONE), employee_id)
+
+
+@router.get('/corrections/people')
+def correction_people_search(q: str = Query('', max_length=60), limit: int = Query(8, ge=1, le=20),
+                             user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """T-18: whom a lead can pick for a direct correction (the reach of the correction, not of the employee list)."""
+    from backend.services.clock_corrections import correction_people
+    return correction_people(db, user, q, datetime.now(OPERATIONAL_TIMEZONE), limit)
+
+
 @router.get('/corrections')
 def correction_list(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+                    status: Optional[Literal['pending_approval', 'applied', 'rejected']] = None,
                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     from backend.models.clock import ClockCorrection
     from backend.services.clock_corrections import _view
     stmt = select(ClockCorrection)
     if user.role in ROLL_CALL_ROLES:
-        codes = effective_warehouse_codes(db, user)
+        # the scope of the correction itself (services/clock_corrections._leader_scope): a team leader appointed to a
+        # work package acts at that package's site, so the requests they are told about are in their list
+        from sqlalchemy import and_, or_
+        from backend.services.access import site_warehouse_codes
+        inside = []
+        codes = site_warehouse_codes(db, user)
         if codes is not None:
-            stmt = stmt.where(ClockCorrection.warehouse_code.in_(codes))
+            inside.append(ClockCorrection.warehouse_code.in_(codes))
         scope = team_leader_scope(db, user)
         if scope is not None:
-            stmt = stmt.where(ClockCorrection.employee_id.in_(scope['employee_ids']))
+            inside.append(ClockCorrection.employee_id.in_(scope['employee_ids']))
+        if inside:
+            # … and the corrections of their own punches, wherever those were: a lead who clocks in too has to read
+            # why a request was turned down, and to confirm or object
+            own = db.scalar(select(Employee.id).where(Employee.user_id == user.id, Employee.status == "active"))
+            stmt = stmt.where(or_(and_(*inside), ClockCorrection.employee_id == own) if own else and_(*inside))
     else:
         emp = _resolve_employee(user, db)
         stmt = stmt.where(ClockCorrection.employee_id == emp.id)
-    return [_view(r) for r in db.scalars(stmt.order_by(ClockCorrection.id.desc()).offset(skip).limit(limit))]
+    if status:   # the approval desk asks for the requests that wait, not the whole history
+        stmt = stmt.where(ClockCorrection.status == status)
+    out = [_view(r) for r in db.scalars(stmt.order_by(ClockCorrection.id.desc()).offset(skip).limit(limit))]
+    # who it is about: the people a lead may act for (or the worker's own name), never the internal id alone
+    names = {i: (n, no, uid) for i, n, no, uid in db.execute(select(Employee.id, Employee.name, Employee.emp_no, Employee.user_id).where(
+        Employee.id.in_({r['employee_id'] for r in out} or {-1})))}
+    # a login that is deactivated (the default after a termination) cannot answer a correction either
+    working = set(db.scalars(select(User.id).where(User.id.in_({u for _, _, u in names.values() if u} or {-1}), User.is_active.is_(True))))
+    for r in out:
+        r['emp_name'], r['emp_no'], login = names.get(r['employee_id'], (None, None, None))
+        # own: a punch of the caller's own (they cannot decide it); has_login: the person can answer a correction at all
+        r['own'], r['has_login'] = login is not None and login == user.id, login in working
+    # why a request was turned down, or that the worker took it back: kept in the audit trail, shown with the row
+    # (the worker has no other way to read it)
+    rejected = [str(r['id']) for r in out if r['status'] == 'rejected']
+    reasons = {}
+    if rejected:
+        from backend.models.audit_log import AuditLog
+        for target, action, detail in db.execute(select(AuditLog.target_id, AuditLog.action, AuditLog.detail).where(
+                AuditLog.action.in_(['clock_correction_reject', 'clock_correction_withdraw']),
+                AuditLog.target_table == 'clock_corrections', AuditLog.target_id.in_(rejected)).order_by(AuditLog.id)):
+            reasons[target] = (detail, action == 'clock_correction_withdraw')
+    for r in out:
+        r['reject_reason'], r['withdrawn'] = reasons.get(str(r['id']), (None, False))
+    return out
 
 EARTH_RADIUS_M = 6_371_000.0
 MAX_LOCATION_ACCURACY_M = 200.0

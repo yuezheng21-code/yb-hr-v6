@@ -20,6 +20,7 @@ export const NAV_ITEMS = [
   { key: 'relation_network', icon: Share2, label: '关系网',          roles: ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { key: 'relationship_scorecards', icon: Star, label: '合作方 / 人员评分', roles: ['admin','hr','fin','mgr','wh','operations_director','regional_manager','warehouse_manager','team_leader','ceo','chair'] },
   { group: '运营' },
+  { key: 'clock_corrections', icon: Clock3, label: '打卡更正', roles: ['admin','hr','mgr','wh','warehouse_manager','team_leader','operations_director','regional_manager'] },
   { key: 'clock_cases', icon: ClipboardList, label: '工时更正案件', roles: ['admin','chair','ceo','operations_director','regional_manager','warehouse_manager','mgr','wh'] },
   { key: 'live_board',      icon: MonitorPlay, label: '实时作业看板',     roles: ['admin','hr','mgr','wh','fin','warehouse_manager','team_leader','operations_director','regional_manager','ceo','chair'] },
   { key: 'issue_monitor',   icon: Siren, label: '问题监控',           roles: ['admin','hr','mgr','wh','fin','warehouse_manager','team_leader','operations_director','regional_manager','ceo','chair'] },

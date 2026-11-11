@@ -17,6 +17,7 @@ import OvertimeRewards from './pages/OvertimeRewards.jsx';
 import ManagementReports from './pages/ManagementReports.jsx';
 import Timesheets from './pages/Timesheets.jsx';
 import ClockCorrectionCases from './pages/ClockCorrectionCases.jsx';
+import ClockCorrectionDesk from './pages/ClockCorrectionDesk.jsx';
 import Verifications from './pages/Verifications.jsx';
 import Schedules from './pages/Schedules.jsx';
 import Clock from './pages/Clock.jsx';
@@ -87,6 +88,7 @@ import RelationNetwork from './pages/RelationNetwork.jsx';
 const PATH_TO_KEY = {
   '/automation': 'automation',
   '/clock-cases': 'clock_cases',
+  '/clock-corrections': 'clock_corrections',
   '/': 'dashboard', '/apps': 'apps', '/live-board': 'live_board', '/site-dispatch': 'site_dispatch', '/issue-monitor': 'issue_monitor', '/work-stats': 'work_stats', '/wms-links': 'wms_links', '/warehouse-ops': 'warehouse_ops', '/org-chart': 'org_chart', '/relation-network': 'relation_network', '/worker': 'worker_mobile', '/warehouse-terminal': 'warehouse_terminal', '/employees': 'employees', '/hr-management': 'hr_management', '/personnel-changes': 'personnel_changes', '/timesheets': 'timesheets', '/verifications': 'verifications',
   '/schedules': 'schedules', '/clock': 'clock', '/settlements': 'settlements',
   '/containers': 'containers', '/quotations': 'quotations', '/cost-calc': 'cost_calc',
@@ -266,6 +268,7 @@ export default function App() {
         <Route path="/sop" element={<ProtectedRoute><Sop {...props} /></ProtectedRoute>} />
         <Route path="/timesheets" element={<ProtectedRoute><Timesheets {...props} /></ProtectedRoute>} />
         <Route path="/clock-cases" element={<ProtectedRoute><ClockCorrectionCases {...props} /></ProtectedRoute>} />
+        <Route path="/clock-corrections" element={<ProtectedRoute><ClockCorrectionDesk {...props} /></ProtectedRoute>} />
         <Route path="/verifications" element={<ProtectedRoute><Verifications {...props} /></ProtectedRoute>} />
         <Route path="/schedules" element={<ProtectedRoute><Schedules {...props} /></ProtectedRoute>} />
         <Route path="/clock" element={<ProtectedRoute><Clock {...props} /></ProtectedRoute>} />

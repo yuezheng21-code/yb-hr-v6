@@ -102,6 +102,11 @@ class AutomationFlowTests(SiteBase):
         self.assertTrue(stages["withdrawn"]["terminal"] and not stages["open"]["terminal"])
         self.assertEqual((view["tracked"], view["open"], view["more_tracked"]), (2, 2, False))
         self.assertNotIn("read", run)               # no raw source count: it would reveal other warehouses' records
+        # review of T-20: no pre-authorization count, and the duration only in whole seconds (a check also reads
+        # records outside the scope, so its exact time would follow the total volume)
+        self.assertNotIn("sampled", view)
+        self.assertNotIn("duration_ms", run)
+        self.assertEqual(run["seconds"], 1)
         # the case moves to another warehouse: the stage counts drop it at once, the run history stays as it was
         self.db.get(ClockCorrectionCase, a.id).warehouse_code = "W2"
         self.db.commit()
@@ -187,6 +192,79 @@ class AutomationFlowTests(SiteBase):
         sub = self.db.scalar(select(AutomationSubscription).where(AutomationSubscription.user_id == self.wm1.id))
         self.assertGreater(sub.cursor, 0)
         self.assertEqual(sub.next_run_at, sub.last_run_at + S.INTERVAL)   # same hourly rhythm: no hint of the backlog
+
+    def test_a_backlog_beyond_the_cap_is_finished_by_the_next_checks(self):
+        cases = [self.case() for _ in range(5)]
+        self.enable()
+        with patch.object(S, "PAGE_SIZE", 1), patch.object(S, "MAX_BATCHES", 2):
+            seen = [self.later_scan(2 * (i + 1))["last_scanned"] for i in range(3)]   # 2 + 2 + 1
+            sub = self.db.scalar(select(AutomationSubscription).where(AutomationSubscription.user_id == self.wm1.id))
+            self.assertEqual((seen, sub.cursor), ([2, 2, 1], 0))                       # done: the next check starts over
+        view = S.flow(self.db, self.wm1, "clock_cases")
+        self.assertEqual((view["tracked"], len(cases)), (5, 5))                        # every case tracked exactly once
+        self.assertEqual([r["new"] for r in view["runs"]], [1, 2, 2])                  # newest first
+
+    def test_seconds_are_rounded_up(self):
+        self.case()
+        rule = self.enable()
+        S.scan(self.db, self.wm1, "clock_cases", expected_version=rule["version"])
+        run = self.runs()[0]
+        for ms, seconds in ((0, 1), (999, 1), (1000, 1), (1001, 2), (4200, 5)):
+            run.duration_ms = ms
+            self.db.commit()
+            self.assertEqual(S.flow(self.db, self.wm1, "clock_cases")["runs"][0]["seconds"], seconds, ms)
+
+    def test_old_runs_of_paused_and_revoked_subscriptions_leave_too(self):
+        self.case()
+        rule = self.enable()
+        S.scan(self.db, self.wm1, "clock_cases", expected_version=rule["version"])
+        sub = self.db.scalar(select(AutomationSubscription).where(AutomationSubscription.user_id == self.wm1.id))
+        S.configure(self.db, self.wm1, "clock_cases", False, sub.version)             # paused: it writes no new run
+        self.runs()[0].started_at = S.utcnow() - S.RUN_RETENTION - timedelta(hours=1)
+        self.db.commit()
+        S.run_due(lambda: self._session(), now=S.utcnow())
+        self.db.expire_all()
+        self.assertEqual(self.runs(), [])
+
+    def test_material_followup_links_to_the_request_and_a_link_change_is_no_change(self):
+        from backend.models.admin_workspace import AdminWorkflowRequest
+        self.hr.bound_warehouse = "W1"
+        row = AdminWorkflowRequest(request_no="ADM-T20-1", request_type="material_requisition", source_module="operations",
+                                   title="Supplies", warehouse_code="W1", status="open", current_stage="regional_review",
+                                   current_owner_role="mgr", requested_by=self.hr.username)
+        self.db.add(row)
+        self.db.commit()
+        rule = S.configure(self.db, self.hr, "materials", True, 0)
+        S.scan(self.db, self.hr, "materials", expected_version=rule["version"])
+        (item,) = S.followups(self.db, self.hr)["items"]
+        self.assertEqual((item["href"], item["ref"]), (f"/admin-flows?open={row.id}", "ADM-T20-1"))
+        self.assertFalse(item["changed_since_check"])
+        view = S.source_view(self.db, self.hr, "materials", row)
+        self.assertEqual(S.fingerprint(view), S.fingerprint({**view, "href": "/elsewhere", "ref": "X"}))   # presentation
+        self.assertNotEqual(S.fingerprint(view), S.fingerprint({**view, "stage": "admin_processing"}))     # business state
+
+    def test_the_service_worker_never_keeps_automation_answers(self):
+        import json
+        import shutil
+        import subprocess
+        from pathlib import Path
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not installed")
+        config = (Path(__file__).resolve().parents[2] / "frontend" / "vite.config.js").read_text(encoding="utf-8")
+        start = config.index("runtimeCaching: [")
+        array = config[start + len("runtimeCaching: "):config.index("\n        ],", start) + len("\n        ]")]
+
+        def first_rule(url):
+            script = (f"const rc = {array};\nconst url = {json.dumps(url)};\n"
+                      "const hit = rc.find(r => r.urlPattern.test(url) && (r.method || 'GET') === 'GET');\n"
+                      "process.stdout.write(hit ? hit.handler : 'none');")
+            return subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=True).stdout
+
+        for path in ("/api/v1/automation/templates", "/api/v1/automation/templates/clock_cases/flow",
+                     "/api/v1/automation/followups?after=3"):
+            self.assertEqual(first_rule("https://hr.example.com" + path), "NetworkOnly", path)
+        self.assertEqual(first_rule("https://hr.example.com/api/v1/automation-reports"), "NetworkFirst")   # another API
 
     def test_notification_is_in_the_source_language_and_revoked_access_is_audited(self):
         from backend.models.audit_log import AuditLog

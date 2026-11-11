@@ -36,12 +36,15 @@ from backend.database import SessionLocal, engine
 from backend.models.automation import AutomationSubscription
 assert engine.url.get_backend_name() == "sqlite"
 assert Path(engine.url.database).resolve().is_relative_to(Path.cwd()), "database escaped disposable copy"
+# the inherited PYTHONPATH may name the real checkout: the app under test must be the disposable copy
+assert Path(main.__file__).resolve().is_relative_to(Path.cwd()), "imported the app from outside the disposable copy"
 
 async def check():
     async with main.app.router.lifespan_context(main.app):
         # _db_ready flips before the background jobs start (backend/main.py): wait for the scheduler too, or the
-        # check races the start-up sequence (failed 2 of 6 runs before this wait)
-        for _ in range(300):
+        # check races the start-up sequence (failed 2 of 6 runs before this wait). A cold start takes ~14 s alone and
+        # longer when the suite runs 8 workers on 4 CPUs (15 s was missed twice there): wait up to 60 s
+        for _ in range(1200):
             if main._db_failed:
                 raise AssertionError("app initialisation failed: " + main._db_error)
             if main._db_ready and main._automation_stop is not None:
@@ -111,7 +114,7 @@ class AutomationStartupTests(unittest.TestCase):
                        JWT_SECRET=secrets.token_hex(32), ADMIN_PASSWORD=secrets.token_urlsafe(24),
                        CORS_ORIGINS="http://smoke", PYTHONDONTWRITEBYTECODE="1")
             result = subprocess.run([sys.executable, "-c", CHILD], cwd=root, env=env,
-                                    capture_output=True, text=True, timeout=45)
+                                    capture_output=True, text=True, timeout=120)   # ~15 s here; slow runners need room
             self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-6000:])
             markers = [x for x in result.stdout.splitlines() if x.startswith("SMOKE_RESULT=")]
             self.assertEqual(len(markers), 1, "subprocess did not complete the full smoke flow")

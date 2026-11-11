@@ -51,6 +51,19 @@ export default defineConfig({
             urlPattern: /\/api\/v1\/clock\/cases(?:[/?]|$)/,
             handler: 'NetworkOnly',
           },
+          {
+            // 打卡更正: a request, its state and the punch to void are read from the server or not at all — an old
+            // list after 「已保存」 makes a worker file the same request again, and a punch already voided is no
+            // punch to pick.
+            urlPattern: /\/api\/v1\/clock\/corrections(?:[/?]|$)/,
+            handler: 'NetworkOnly',
+          },
+          {
+            // 自动化中心: the answers are per account and say no-store (routers/automation.py); they are never kept on
+            // the device, so nothing of them is left after the session ends without a logout.
+            urlPattern: /\/api\/v1\/automation(?:[/?]|$)/,
+            handler: 'NetworkOnly',
+          },
           // 仓库扫码作业: who may enter which WMS today, and the one-time sign-on link, are never kept by the service
           // worker (both answers say Cache-Control: no-store): offline they fail instead of answering yesterday's list or
           // a used link. Workbox takes the first matching rule, so these come before the generic /api/v1/ rule.
