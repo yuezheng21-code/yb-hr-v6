@@ -179,6 +179,13 @@ def _moment(body):
     return next(v for f, v in candidates if f == (body.time_fold or 0))
 
 
+def _next_day_instant(row):
+    """The instant of the same wall-clock time one calendar day later than the punch is entered. Not +24 hours: on
+    the two clock-change days a day is 23 or 25 hours long."""
+    wall = datetime.combine(row.work_date + timedelta(days=(row.day_offset or 0) + 1), time.fromisoformat(row.clock_time))
+    return shifts.to_utc(wall)
+
+
 def _times(events):
     """UTC instants of a day's effective punches. shifts.instants reads a punch after midnight as 「次日」 only from the
     punch before it; once that punch is voided (a night shift's clock-in), the clock-out left at the head of the day
@@ -306,7 +313,7 @@ def _place(events, employee, row, code, now, *, recorded_by, open_before=None):
     # its 「次日」 reading is still in the future: then it cannot be that, it closes an earlier segment of a day whose
     # shift is running right now.
     if (row.clock_type == 'out' and i == 0 and events and (events[-1].clock_type == 'in' or shifts.is_break(events[-1]))
-            and instant + timedelta(days=1) <= _utc(now)):
+            and _next_day_instant(row) <= _utc(now)):
         raise HTTPException(409, OUT_BEFORE_OPEN_SHIFT)
     # the mirror: a clock-in after a clock-out that heads the day can never pair up with it
     if row.clock_type == 'in' and i and events[0].clock_type == 'out':

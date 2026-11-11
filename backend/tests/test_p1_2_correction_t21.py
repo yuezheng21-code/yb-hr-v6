@@ -378,6 +378,18 @@ class CorrectionT21Tests(SiteBase):
             self.leader_add("in", d, "00:10", day_offset=1, now=self.when(self.today, 11))
         self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.NEXT_DAY_IN_IS_ITS_OWN_DAY))
 
+    def test_the_next_day_reading_follows_the_wall_clock_on_clock_change_days(self):
+        from datetime import date
+        from types import SimpleNamespace as P
+        # 27 March 2027 06:00 → the next morning is already summer time: 28 March 06:00 CEST = 04:00 UTC (not 05:00)
+        self.assertEqual(S._next_day_instant(P(work_date=date(2027, 3, 27), clock_time="06:00", day_offset=0)),
+                         datetime(2027, 3, 28, 4, 0))
+        # 30 October 2027: the next morning is winter time again: 31 October 06:00 CET = 05:00 UTC (not 04:00)
+        self.assertEqual(S._next_day_instant(P(work_date=date(2027, 10, 30), clock_time="06:00", day_offset=0)),
+                         datetime(2027, 10, 31, 5, 0))
+        self.assertEqual(S._next_day_instant(P(work_date=date(2027, 3, 26), clock_time="06:00", day_offset=1)),
+                         datetime(2027, 3, 28, 4, 0))
+
     def test_a_day_is_complete_when_every_warehouse_pairs_up(self):
         from types import SimpleNamespace as P
         d = self.today - timedelta(days=2)
