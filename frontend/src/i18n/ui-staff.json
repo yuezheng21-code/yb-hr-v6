@@ -1718,5 +1718,505 @@
     "de": "Konto aktivieren",
     "en": "Enable account",
     "ar": "تفعيل الحساب"
+  },
+  "/h（请通过人事档案中的调薪审批变更）": {
+    "de": "/h (Änderung bitte über die Genehmigung der Lohnanpassung in der Personalakte)",
+    "en": "/h (please change via the pay adjustment approval in the HR file)",
+    "ar": "/h (يُرجى التغيير عبر اعتماد تعديل الأجر في ملف الموظف)"
+  },
+  "许可状态": {
+    "de": "Status Arbeitserlaubnis",
+    "en": "Work permit status",
+    "ar": "حالة تصريح العمل"
+  },
+  "合计": {
+    "de": "Gesamt",
+    "en": "Total",
+    "ar": "الإجمالي"
+  },
+  "安全鞋码 Schuhgröße（如 EU 42）": {
+    "de": "Sicherheitsschuhgröße (z. B. EU 42)",
+    "en": "Safety shoe size (e.g. EU 42)",
+    "ar": "مقاس حذاء السلامة (مثل EU 42)"
+  },
+  "培训": {
+    "de": "Schulungen",
+    "en": "Training",
+    "ar": "التدريبات"
+  },
+  "供应商报税": {
+    "de": "Steueranmeldung durch den Lieferanten",
+    "en": "Tax filed by supplier",
+    "ar": "التصريح الضريبي عبر المورد"
+  },
+  "应出勤": {
+    "de": "Soll-Tage",
+    "en": "Scheduled days",
+    "ar": "أيام الدوام المقررة"
+  },
+  "本月到今天为止：应出勤天数、实际打卡、无请假缺勤及按时薪估算的成本；漏工时单 = 打了卡但没有工时记录。": {
+    "de": "Vom Monatsanfang bis heute: Soll-Arbeitstage, tatsächliche Stempelungen, Fehltage ohne genehmigte Abwesenheit und die anhand des Stundenlohns geschätzten Kosten; fehlender Stundenzettel = gestempelt, aber kein Zeiteintrag vorhanden.",
+    "en": "Month to date: scheduled working days, actual clock-ins, absences without approved leave, and the cost estimated at the hourly rate; missing timesheet = clocked in but no working-hours record.",
+    "ar": "منذ بداية الشهر حتى اليوم: أيام الدوام المقررة، وتسجيلات الحضور الفعلية، والغياب دون إجازة معتمدة، والتكلفة المقدّرة بحسب الأجر بالساعة؛ أيام بلا سجل ساعات عمل = تم تسجيل الحضور دون وجود سجل لساعات العمل."
+  },
+  "证件到期": {
+    "de": "Dokument läuft ab",
+    "en": "Document expires",
+    "ar": "انتهاء صلاحية الوثيقة"
+  },
+  "出勤成本": {
+    "de": "Anwesenheitskosten",
+    "en": "Attendance cost",
+    "ar": "تكلفة الحضور"
+  },
+  "用户名只用字母和数字（3–30 位），不要符号；不填就用姓名拼写（Anna Müller → annamueller）。工人登录时填用户名、工号（横线可以不打）或邮箱（档案里填了邮箱以后）都可以，不分大小写。系统只保存密码哈希，员工账号会自动绑定到工号。": {
+    "de": "Der Benutzername darf nur aus Buchstaben und Ziffern bestehen (3–30 Zeichen), ohne Sonderzeichen; bleibt das Feld leer, wird er aus dem Namen gebildet (Anna Müller → annamueller). Zur Anmeldung kann der Mitarbeiter den Benutzernamen, die Personalnummer (Bindestriche dürfen entfallen) oder die E-Mail-Adresse (sobald sie in der Personalakte hinterlegt ist) verwenden; Groß- und Kleinschreibung spielt keine Rolle. Das System speichert nur den Passwort-Hash; das Mitarbeiterkonto wird automatisch mit der Personalnummer verknüpft.",
+    "en": "The username may contain only letters and digits (3–30 characters), no symbols; if left blank, it is generated from the name (Anna Müller → annamueller). Workers can sign in with their username, staff number (hyphens may be omitted) or email (once an email is entered in the HR file), and case does not matter. The system stores only the password hash; the employee account is bound to the staff number automatically.",
+    "ar": "يتكوّن اسم المستخدم من أحرف لاتينية وأرقام فقط (3–30 حرفًا) ودون رموز؛ وإذا تُرك فارغًا يُستخدم الاسم مكتوبًا بالأحرف اللاتينية (Anna Müller → annamueller). يمكن للعامل تسجيل الدخول باسم المستخدم أو برقم الموظف (يمكن حذف الشرطة) أو بالبريد الإلكتروني (بعد إدخاله في ملف الموظف)، دون تمييز بين الأحرف الكبيرة والصغيرة. يحفظ النظام تجزئة كلمة المرور (Hash) فقط، ويُربط حساب الموظف تلقائيًا برقم الموظف."
+  },
+  "出勤与缺勤成本 ·": {
+    "de": "Kosten für Anwesenheit und Fehlzeiten ·",
+    "en": "Attendance and absence cost ·",
+    "ar": "تكلفة الحضور والغياب ·"
+  },
+  "工人初始登录密码 *": {
+    "de": "Startpasswort für die Anmeldung des Mitarbeiters *",
+    "en": "Worker's initial login password *",
+    "ar": "كلمة المرور الأولية لتسجيل دخول العامل *"
+  },
+  "不填就用姓名拼写（如 annamueller）": {
+    "de": "Leer lassen: wird aus dem Namen gebildet (z. B. annamueller)",
+    "en": "Leave blank to generate it from the name (e.g. annamueller)",
+    "ar": "اتركه فارغًا لاستخدام الاسم بالأحرف اللاتينية (مثل annamueller)"
+  },
+  "入职待办": {
+    "de": "Offene Onboarding-Aufgaben",
+    "en": "Pending onboarding tasks",
+    "ar": "مهام الانضمام المعلّقة"
+  },
+  "缺勤": {
+    "de": "Fehltage",
+    "en": "Days absent",
+    "ar": "أيام الغياب"
+  },
+  "统计到": {
+    "de": "Ausgewertet bis",
+    "en": "Counted up to",
+    "ar": "الاحتساب حتى"
+  },
+  "缺勤成本 €": {
+    "de": "Fehlzeitenkosten €",
+    "en": "Absence cost €",
+    "ar": "تكلفة الغياب €"
+  },
+  "档案": {
+    "de": "Personalakte",
+    "en": "HR file",
+    "ar": "ملف الموظف"
+  },
+  "合同到期": {
+    "de": "Vertrag läuft aus",
+    "en": "Contract expires",
+    "ar": "انتهاء العقد"
+  },
+  "每个人": {
+    "de": "Pro Mitarbeiter",
+    "en": "Per employee",
+    "ar": "لكل موظف"
+  },
+  "层级": {
+    "de": "Ebene",
+    "en": "Tier",
+    "ar": "المستوى"
+  },
+  "合同工时请在员工档案的正式劳动合同中维护；此处员工卡片不保存合同工时。": {
+    "de": "Die Vertragsarbeitszeit bitte im förmlichen Arbeitsvertrag in der Personalakte pflegen; die Mitarbeiterkarte hier speichert keine Vertragsarbeitszeit.",
+    "en": "Maintain contract hours in the formal employment contract in the employee HR file; the employee card here does not store contract hours.",
+    "ar": "تُدار ساعات العمل التعاقدية في عقد العمل الرسمي داخل ملف الموظف؛ ولا تُحفظ في بطاقة الموظف هنا."
+  },
+  "用户名只能用字母和数字（3–30 位）": {
+    "de": "Der Benutzername darf nur Buchstaben und Ziffern enthalten (3–30 Zeichen)",
+    "en": "Username may contain only letters and digits (3–30 characters)",
+    "ar": "يجب أن يتكوّن اسم المستخدم من أحرف لاتينية وأرقام فقط (3–30 حرفًا)"
+  },
+  "按柜 (Container)": {
+    "de": "Nach Container (Container)",
+    "en": "By the container (Container)",
+    "ar": "بالحاوية (Container)"
+  },
+  "我方报税": {
+    "de": "Steueranmeldung durch uns",
+    "en": "Tax filed by us",
+    "ar": "التصريح الضريبي عبر شركتنا"
+  },
+  "员工已更新": {
+    "de": "Mitarbeiter aktualisiert",
+    "en": "Employee updated",
+    "ar": "تم تحديث بيانات الموظف"
+  },
+  "漏工时单天数": {
+    "de": "Tage ohne Stundenzettel",
+    "en": "Days missing timesheet",
+    "ar": "أيام بلا سجل ساعات عمل"
+  },
+  "出勤率 %": {
+    "de": "Anwesenheitsquote %",
+    "en": "Attendance rate %",
+    "ar": "نسبة الحضور %"
+  },
+  "工人登录用户名（可不填）": {
+    "de": "Benutzername für die Anmeldung des Mitarbeiters (optional)",
+    "en": "Worker login username (optional)",
+    "ar": "اسم المستخدم لتسجيل دخول العامل (اختياري)"
+  },
+  "住址 Anschrift（用于合同）": {
+    "de": "Anschrift (für den Vertrag)",
+    "en": "Home address (for the contract)",
+    "ar": "العنوان السكني (للعقد)"
+  },
+  "出勤": {
+    "de": "Anwesenheitstage",
+    "en": "Days attended",
+    "ar": "أيام الحضور"
+  },
+  "晋升标准 P1–P9": {
+    "de": "Beförderungskriterien P1–P9",
+    "en": "Promotion criteria P1–P9",
+    "ar": "معايير الترقية P1–P9"
+  },
+  "培训过期": {
+    "de": "Abgelaufene Schulungen",
+    "en": "Expired training",
+    "ar": "تدريبات منتهية الصلاحية"
+  },
+  "岗位": {
+    "de": "Position",
+    "en": "Position",
+    "ar": "المنصب"
+  },
+  "条件": {
+    "de": "Voraussetzungen",
+    "en": "Requirements",
+    "ar": "الشروط"
+  },
+  "过期": {
+    "de": "abgelaufen",
+    "en": "expired",
+    "ar": "منتهية الصلاحية"
+  },
+  "现场序列（归属仓库）": {
+    "de": "Standort-Ebene (einem Lager zugeordnet)",
+    "en": "Site tier (assigned to a warehouse)",
+    "ar": "مستوى الموقع (تابع لمستودع)"
+  },
+  "按登录帐号的角色": {
+    "de": "Nach Rolle des Anmeldekontos",
+    "en": "By login account role",
+    "ar": "حسب دور حساب الدخول"
+  },
+  "办公室序列（无片区、无仓库）": {
+    "de": "Büro-Ebene (ohne Region, ohne Lager)",
+    "en": "Office tier (no region, no warehouse)",
+    "ar": "مستوى المكتب (بلا منطقة ولا مستودع)"
+  },
+  "年假余额": {
+    "de": "Resturlaub",
+    "en": "Annual leave balance",
+    "ar": "رصيد الإجازة السنوية"
+  },
+  "片区序列（区域经理，归属片区）": {
+    "de": "Regions-Ebene (Regionalleitung, einer Region zugeordnet)",
+    "en": "Regional tier (regional manager, assigned to a region)",
+    "ar": "مستوى المنطقة (المدير الإقليمي، تابع لمنطقة)"
+  },
+  "试用期结束": {
+    "de": "Probezeit endet",
+    "en": "Probation ends",
+    "ar": "انتهاء فترة التجربة"
+  },
+  "工时检查": {
+    "de": "Arbeitszeitprüfung",
+    "en": "Hours check",
+    "ar": "فحص ساعات العمل"
+  },
+  "初始密码至少 8 位": {
+    "de": "Das Startpasswort muss mindestens 8 Zeichen lang sein",
+    "en": "Initial password must be at least 8 characters",
+    "ar": "يجب ألا تقل كلمة المرور الأولية عن 8 أحرف"
+  },
+  "最短任职（月）": {
+    "de": "Mindestdienstzeit (Monate)",
+    "en": "Minimum tenure (months)",
+    "ar": "الحد الأدنى لمدة الخدمة (بالأشهر)"
+  },
+  "晋升标准": {
+    "de": "Beförderungskriterien",
+    "en": "Promotion criteria",
+    "ar": "معايير الترقية"
+  },
+  "· 财务": {
+    "de": "· Finanzen",
+    "en": "· Finance",
+    "ar": "· المالية"
+  },
+  "工时已更正为": {
+    "de": "Arbeitszeit korrigiert auf",
+    "en": "hours corrected to",
+    "ar": "تم تصحيح ساعات العمل إلى"
+  },
+  "修改历史 ·": {
+    "de": "Änderungsverlauf ·",
+    "en": "Change history ·",
+    "ar": "سجل التعديلات ·"
+  },
+  "h（件数和金额不变，本人可以提异议）": {
+    "de": "h (Stückzahl und Betrag bleiben unverändert; die betroffene Person kann Einwand erheben)",
+    "en": "h (piece counts and amounts stay unchanged; the employee can raise an objection)",
+    "ar": "h (عدد القطع والمبلغ لا يتغيران؛ ويمكن للعامل نفسه تقديم اعتراض)"
+  },
+  "更正工时 ·": {
+    "de": "Arbeitszeit korrigieren ·",
+    "en": "Correct hours ·",
+    "ar": "تصحيح ساعات العمل ·"
+  },
+  "已记今天上班。": {
+    "de": "Der Arbeitsbeginn für heute wurde erfasst.",
+    "en": "Today's clock-in has been recorded.",
+    "ar": "تم تسجيل حضور اليوم."
+  },
+  "已挂工作包": {
+    "de": "Arbeitspaket zugeordnet",
+    "en": "Work package linked",
+    "ar": "تم ربط حزمة العمل"
+  },
+  "当前选择：": {
+    "de": "Aktuelle Auswahl:",
+    "en": "Current selection:",
+    "ar": "الاختيار الحالي:"
+  },
+  "已申报休息": {
+    "de": "Pause angegeben für",
+    "en": "Break declared for",
+    "ar": "تم التصريح بالاستراحة لمدة"
+  },
+  "这是你自己的记录（48 小时内可以申报）：": {
+    "de": "Das ist Ihr eigener Eintrag (Angabe innerhalb von 48 Stunden möglich):",
+    "en": "This is your own record (you can declare within 48 hours):",
+    "ar": "هذا سجلك الخاص (يمكنك التصريح خلال 48 ساعة):"
+  },
+  "出差 ·": {
+    "de": "Dienstreise ·",
+    "en": "Business trip ·",
+    "ar": "رحلة عمل ·"
+  },
+  "已换包 →": {
+    "de": "Paket gewechselt →",
+    "en": "Package switched →",
+    "ar": "تم تبديل الحزمة ←"
+  },
+  "是，休息了": {
+    "de": "Ja, Pause von",
+    "en": "Yes, I took a break for",
+    "ar": "نعم، استرحتُ لمدة"
+  },
+  "下班已经记上了。": {
+    "de": "Ihr Arbeitsende wurde erfasst.",
+    "en": "Your clock-out has been recorded.",
+    "ar": "تم تسجيل انصرافك."
+  },
+  "居家办公 ·": {
+    "de": "Homeoffice ·",
+    "en": "Working from home ·",
+    "ar": "العمل من المنزل ·"
+  },
+  "那一班没有下班打卡，已通知现场负责人和你核对更正": {
+    "de": "Diese Schicht wurde nicht ausgestempelt; die Standortleitung wurde informiert und klärt die Korrektur mit Ihnen",
+    "en": "That shift has no clock-out; the site lead has been notified and will check and correct it with you",
+    "ar": "لم يُسجَّل انصراف لتلك الوردية؛ تم إبلاغ مسؤول الموقع لمراجعتها وتصحيحها معك"
+  },
+  "只有派遣甲方可以指挥派遣的人；承揽 / 服务的甲方不能直接指挥我们的人（Weisungsrecht）。请核对谁下的指令、工时是不是按段分到各自的工作包。": {
+    "de": "Nur ein Kunde im Rahmen der Arbeitnehmerüberlassung (AÜG) darf die überlassenen Personen anweisen; ein Kunde bei Werk- / Dienstverträgen darf unsere Beschäftigten nicht direkt anweisen (Weisungsrecht). Bitte prüfen: Wer hat die Anweisungen erteilt, und wurden die Arbeitszeiten abschnittsweise den jeweiligen Arbeitspaketen zugeordnet?",
+    "en": "Only a client under temporary agency work (AÜG) may direct the workers placed with it; a client under a contract for work / services may not instruct our people directly (Weisungsrecht). Please check who gave the instructions and whether the hours were allocated by segment to the respective work packages.",
+    "ar": "لا يملك حق توجيه العاملين المُعارين إلا العميل في إطار الإعارة (AÜG)؛ أما العميل في عقود المقاولة / الخدمات فلا يملك حق إصدار التعليمات مباشرةً إلى عاملينا (Weisungsrecht). يرجى التحقق ممن أصدر التعليمات، وهل وُزّعت ساعات العمل على كل حزمة عمل حسب المقطع."
+  },
+  "工资截止日确认": {
+    "de": "Bestätigung zum Abrechnungsstichtag",
+    "en": "Payroll cut-off confirmation",
+    "ar": "تأكيد الموعد النهائي للرواتب"
+  },
+  "已生成：新建": {
+    "de": "Erstellt: neu",
+    "en": "Generated: new",
+    "ar": "تم الإنشاء: جديد"
+  },
+  "已签发": {
+    "de": "Ausgegeben",
+    "en": "Issued",
+    "ar": "صادرة"
+  },
+  "积压补发已经做过：": {
+    "de": "Die Nachzahlung des Rückstands wurde bereits durchgeführt:",
+    "en": "Backlog back-payment has already been done:",
+    "ar": "سبق تنفيذ صرف المتأخرات المتراكمة:"
+  },
+  "以前月份已入账、因为等甲方一直没发的工时，一次补发进": {
+    "de": "Stunden aus früheren Monaten, die bereits verbucht, aber bisher nicht ausgezahlt wurden, weil auf den Kunden gewartet wurde, werden einmalig nachgezahlt im Abrechnungsmonat",
+    "en": "Hours booked in earlier months that have not been paid so far because of waiting for the client are paid out in a single back-payment into payroll month",
+    "ar": "ساعات العمل التي سُجِّلت في أشهر سابقة ولم يُدفع أجرها حتى الآن بسبب انتظار العميل تُصرف دفعة واحدة ضمن شهر الرواتب"
+  },
+  "已锁定 ·": {
+    "de": "Abgeschlossen ·",
+    "en": "Closed ·",
+    "ar": "مُقفل ·"
+  },
+  "已锁定：": {
+    "de": "Abgeschlossen:",
+    "en": "Closed:",
+    "ar": "مُقفل:"
+  },
+  "本月发超出部分": {
+    "de": "Mehrbetrag diesen Monat ausgezahlt",
+    "en": "Excess portion paid this month",
+    "ar": "الجزء الزائد المصروف هذا الشهر"
+  },
+  "固定月薪员工：记入 = 实际工时 + 带薪假/病假抵扣 − 应工作时数。": {
+    "de": "Beschäftigte mit festem Monatsgehalt: Buchung = Ist-Stunden + Anrechnung für bezahlten Urlaub/Krankheit − Soll-Stunden.",
+    "en": "Fixed-salary employees: booked = actual hours + paid leave/sick leave credit − required hours.",
+    "ar": "الموظفون ذوو الراتب الشهري الثابت: المسجَّل = ساعات العمل الفعلية + احتساب الإجازة المدفوعة/المرضية − الساعات المطلوبة."
+  },
+  "本月在审": {
+    "de": "Diesen Monat zur Genehmigung offen",
+    "en": "Pending approval this month",
+    "ar": "قيد الاعتماد هذا الشهر"
+  },
+  "一次性积压补发进": {
+    "de": "Einmalige Nachzahlung des Rückstands in den Abrechnungsmonat",
+    "en": "One-time backlog back-payment into payroll month",
+    "ar": "صرف المتأخرات المتراكمة لمرة واحدة ضمن شهر الرواتب"
+  },
+  "工资条（已签发": {
+    "de": "Lohnabrechnungen （ausgegeben",
+    "en": "Payslips （issued",
+    "ar": "قسائم الرواتب （صادرة"
+  },
+  "锁定": {
+    "de": "Monat abschließen",
+    "en": "Close month",
+    "ar": "إقفال شهر"
+  },
+  "超出部分": {
+    "de": "Mehrbetrag",
+    "en": "Excess portion",
+    "ar": "الجزء الزائد"
+  },
+  "现场数量确认": {
+    "de": "Mengenbestätigung vor Ort",
+    "en": "On-site quantity confirmation",
+    "ar": "تأكيد الكمية في الموقع"
+  },
+  "（Nachzahlung）。先看清单，再补发。": {
+    "de": "(Nachzahlung). Zuerst die Liste prüfen, dann nachzahlen.",
+    "en": "(Nachzahlung). Review the list first, then back-pay.",
+    "ar": "(Nachzahlung). راجع القائمة أولًا، ثم نفّذ الصرف."
+  },
+  "补发进": {
+    "de": "Nachzahlung in den Abrechnungsmonat",
+    "en": "Back-pay into payroll month",
+    "ar": "صرف المتأخرات ضمن شهر الرواتب"
+  },
+  "先发保底": {
+    "de": "Garantielohn vorab",
+    "en": "Guaranteed minimum paid first",
+    "ar": "صرف الحد الأدنى المضمون أولًا"
+  },
+  "现场数量确认：": {
+    "de": "Mengenbestätigung vor Ort:",
+    "en": "On-site quantity confirmation:",
+    "ar": "تأكيد الكمية في الموقع:"
+  },
+  "工资闸门": {
+    "de": "Lohnfreigabe",
+    "en": "Payroll gate",
+    "ar": "بوابة صرف الرواتب"
+  },
+  "已补发进": {
+    "de": "Nachgezahlt in den Abrechnungsmonat",
+    "en": "Back-paid into payroll month",
+    "ar": "تم صرف المتأخرات ضمن شهر الرواتب"
+  },
+  "固定月薪未填月薪：": {
+    "de": "Beschäftigte mit festem Monatsgehalt ohne eingetragenes Gehalt:",
+    "en": "Fixed-salary employees with no salary entered:",
+    "ar": "الموظفون ذوو الراتب الشهري الثابت الذين لم يُسجَّل لهم راتب:"
+  },
+  "Zeitkonto 对账单 ·": {
+    "de": "Kontoauszug Zeitkonto ·",
+    "en": "Zeitkonto statement ·",
+    "ar": "كشف حساب Zeitkonto ·"
+  },
+  "同一份活只发一次保底：": {
+    "de": "Garantielohn nur einmal je Arbeitsleistung:",
+    "en": "Guaranteed minimum paid only once per job:",
+    "ar": "يُصرف الحد الأدنى المضمون مرة واحدة فقط للعمل الواحد:"
+  },
+  "以前月份迟到的工时在下次锁定时按差额补记（Nachtrag）。MiLoG 要求：每月记入不超过合同工时的 50 %，加班小时 12 个月内结清。": {
+    "de": "Stunden aus früheren Monaten, die verspätet eintreffen, werden beim nächsten Abschluss als Differenz nachgebucht (Nachtrag). Vorgabe nach MiLoG: Pro Monat dürfen höchstens 50 % der vertraglichen Arbeitszeit ins Zeitkonto eingestellt werden; Überstunden sind innerhalb von 12 Monaten auszugleichen.",
+    "en": "Hours from earlier months that arrive late are booked as a difference (Nachtrag) at the next closing. MiLoG requirement: no more than 50 % of the contractual hours are credited per month, and overtime hours are settled within 12 months.",
+    "ar": "الساعات التي تصل متأخرة من أشهر سابقة تُسجَّل عند الإقفال التالي بقيمة الفرق (Nachtrag). اشتراط MiLoG: يُقيَّد شهريًا ما لا يزيد على 50 % من ساعات العقد، وتُسوّى ساعات العمل الإضافي خلال 12 شهرًا."
+  },
+  "绑定仓库": {
+    "de": "Zugeordnetes Lager",
+    "en": "Assigned warehouse",
+    "ar": "المستودع المرتبط"
+  },
+  "供应商 #": {
+    "de": "Lieferant #",
+    "en": "Supplier #",
+    "ar": "المورد #"
+  },
+  "· 新密码 8–72 位；把它告诉本人，本人登录后可自己再改": {
+    "de": "· Neues Passwort mit 8–72 Zeichen; geben Sie es der betreffenden Person weiter, die es nach der Anmeldung selbst ändern kann",
+    "en": "· New password 8–72 characters; pass it on to the account holder, who can change it themselves after logging in",
+    "ar": "· كلمة المرور الجديدة بطول 8–72 حرفًا؛ أبلغ صاحب الحساب بها، وبإمكانه تغييرها بنفسه بعد تسجيل الدخول"
+  },
+  "绑定供应商": {
+    "de": "Zugeordneter Lieferant",
+    "en": "Assigned supplier",
+    "ar": "المورد المرتبط"
+  },
+  "区域": {
+    "de": "Region",
+    "en": "Region",
+    "ar": "المنطقة"
+  },
+  "重置密码：": {
+    "de": "Passwort zurücksetzen:",
+    "en": "Reset password:",
+    "ar": "إعادة تعيين كلمة المرور:"
+  },
+  "员工 #": {
+    "de": "Mitarbeiter #",
+    "en": "Employee #",
+    "ar": "الموظف #"
+  },
+  "可见仓库": {
+    "de": "Sichtbare Lager",
+    "en": "Visible warehouses",
+    "ar": "المستودعات المرئية"
+  },
+  "· 创建于": {
+    "de": "· Erstellt am",
+    "en": "· Created on",
+    "ar": "· أُنشئ في"
+  },
+  "已提交工单": {
+    "de": "Ticket eingereicht",
+    "en": "Ticket submitted",
+    "ar": "تم إرسال التذكرة"
+  },
+  "最近接口错误：": {
+    "de": "Letzter API-Fehler:",
+    "en": "Latest API error:",
+    "ar": "آخر خطأ في واجهة API:"
   }
 }
