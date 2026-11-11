@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
-  PAGE, canWithdraw, correctionRequest, dayPunchesUrl, dayStateKey, directBody, earliestDate, employeeSearchUrl, failureKey, lastSundayOfOctober,
+  PAGE, SEARCH_MAX, canWithdraw, correctionRequest, dayPunchesUrl, dayStateKey, directBody, earliestDate, employeeSearchUrl, failureKey, lastSundayOfOctober,
   DESK_ROLES, mayNeedFold, mayUseDesk, needsAnswer, openCount, pageOf, pageUrl, pendingUrl, personOf, punchesUrl, reasonLength, recentPeople, rowStatus, sendCorrection,
-  foldMark, isOwn, pendingBadge, refusalText, scrollBehavior, sendDesk, siteSuggestion, tabTarget, usablePunches,
+  foldMark, isOwn, ownBefore, pendingBadge, refusalText, scrollBehavior, sendDesk, siteSuggestion, tabTarget, usablePunches,
 } from '../src/components/clockCorrectionForm.js';
 import { TEXT, fill, textFor } from '../src/components/clockCorrectionText.js';
 import { DESK, deskText } from '../src/components/clockDeskText.js';
@@ -167,6 +167,8 @@ test('desk urls: the waiting requests, the punches of another person\'s day, the
   // the correction's own people route (the reach of the correction: secondary warehouses, placements, people who left in the window), no status filter
   assert.equal(employeeSearchUrl(' Müller & Co '), '/api/v1/clock/corrections/people?limit=8&q=M%C3%BCller%20%26%20Co');
   assert.equal(employeeSearchUrl('a&limit=500'), '/api/v1/clock/corrections/people?limit=8&q=a%26limit%3D500');   // no way to add a parameter
+  assert.equal(SEARCH_MAX, 60);
+  assert.equal(decodeURIComponent(employeeSearchUrl('x'.repeat(200)).split('&q=')[1]).length, 60);   // the route refuses a longer text
 });
 
 test('desk people: a row names its person once; a row without a name falls back to the id, never to nothing', () => {
@@ -186,6 +188,13 @@ test('desk badge: what the lead can decide, counted over the pages; "+" when ano
   assert.deepEqual(pendingBadge(list({ skip: 50, rows: [waiting({ id: 1 })] })), { count: 51, more: false });   // page 2 of 51: 51, not 1
   assert.deepEqual(pendingBadge(list({ rows: [waiting({ id: 1, own: true }), waiting({ id: 2 })] })), { count: 1, more: false });   // one's own is not theirs to decide
   for (const state of ['loading', 'idle', 'failed']) assert.deepEqual(pendingBadge(list({ state })), { count: 0, more: false }, state);
+  // own requests on the pages before the one on screen are not decidable either: 60 waiting, 25 of them own on page 1 → 35, on both pages
+  assert.deepEqual(pendingBadge(list({ skip: 50, ownBefore: 25, rows: Array.from({ length: 10 }, (_, i) => waiting({ id: i + 1 })) })), { count: 35, more: false });
+  assert.deepEqual(pendingBadge(list({ skip: 50, ownBefore: 1, rows: [waiting({ id: 1 }), waiting({ id: 2, own: true })] })), { count: 50, more: false });
+  assert.deepEqual(pendingBadge(list({ skip: 50, ownBefore: 99, rows: [] })), { count: 0, more: false });   // never below nothing
+  const pages = { 0: 3, 50: 2, 100: 4 };
+  assert.deepEqual([0, 50, 100, 150].map(skip => ownBefore(pages, skip)), [0, 3, 5, 9]);   // the own rows of the pages before, a page not read counts none
+  assert.equal(ownBefore(undefined, 50), 0);
 });
 
 test('desk tabs: arrows move between the tabs and wrap, mirrored in a right-to-left page; Home / End jump; other keys are left alone', () => {
@@ -194,6 +203,8 @@ test('desk tabs: arrows move between the tabs and wrap, mirrored in a right-to-l
   assert.equal(tabTarget('ArrowRight', 2, 3, false), 0);
   assert.equal(tabTarget('ArrowLeft', 0, 3, false), 2);
   for (const k of ['Enter', ' ', 'Tab', 'ArrowDown', 'a']) assert.equal(tabTarget(k, 1, 3, false), null, k);
+  // Alt / Ctrl / Meta held: the browser's own shortcut (Alt+← is "back"), never the tabs'
+  for (const k of ['ArrowRight', 'ArrowLeft', 'Home', 'End']) assert.equal(tabTarget(k, 1, 3, false, true), null, k);
 });
 
 test('desk: what the day looks like after a correction reads as the key of a text; an unknown state reads as nothing', () => {
@@ -364,4 +375,14 @@ test('rows say which of the two repeated hours was named', () => {
   assert.equal(foldMark({ time_fold: 1 }, text), ` · ${text.foldSecond}`);
   for (const none of [null, undefined, 2, '1']) assert.equal(foldMark({ time_fold: none }, text), '');
   assert.equal(foldMark({}, text), '');
+});
+
+test('desk texts: no text points at a 「Refresh」 button the desk does not have; an answer that did not come points at the History tab', () => {
+  for (const lang of ['zh', 'de', 'en', 'ar']) {
+    const text = deskText(lang);
+    for (const key of ['network', 'unknown', 'stateInvalid', 'refused']) assert.ok(!text[key].includes(text.refresh), `${lang}.${key} names ${text.refresh}`);
+    for (const key of ['network', 'unknown']) assert.ok(text[key].includes(text.tabHistory), `${lang}.${key} names ${text.tabHistory}`);
+  }
+  // the worker's panel keeps its own (it has a Refresh button)
+  assert.ok(textFor('en').network.includes(textFor('en').refresh));
 });

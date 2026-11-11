@@ -148,20 +148,26 @@ export const pendingUrl = skip => `${ROOT}?status=pending_approval&skip=${skip}&
 export const dayPunchesUrl = (workDate, employeeId) => `${punchesUrl(workDate)}&employee_id=${encodeURIComponent(employeeId)}`;
 /** The people a lead may pick: asked of the correction's own route (its reach — secondary warehouses, placements, the last working days of
  *  someone who left — not the employee list's, which is narrower). */
-export const employeeSearchUrl = q => `${ROOT}/people?limit=8&q=${encodeURIComponent(String(q).trim())}`;
+export const SEARCH_MAX = 60;   // the route's limit on the text
+export const employeeSearchUrl = q => `${ROOT}/people?limit=8&q=${encodeURIComponent(String(q).trim().slice(0, SEARCH_MAX))}`;
 export const personOf = row => ({ id: row.employee_id, name: row.emp_name || `#${row.employee_id}`, emp_no: row.emp_no || '' });
 /** A row about the caller's own punch (the server says so): the caller cannot decide it, a colleague has to. */
 export const isOwn = row => row?.own === true;
 /** The people the corrections in view are about, once each — a quick pick for the direct form (never the caller: nobody corrects their own punches). */
 export const recentPeople = rows => [...new Map(rows.filter(row => !isOwn(row)).map(row => [row.employee_id, personOf(row)])).values()];
+/** How many of the caller's own requests lay on the pages before `skip` — `pages` is {skip of a page read: its own rows}; a page not read
+ *  counts none. The rows before the page on screen are not all decidable: the badge leaves the caller's own out on every page. */
+export const ownBefore = (pages, skip) => Object.entries(pages || {}).reduce((sum, [at, n]) => (Number(at) < skip ? sum + n : sum), 0);
 /** The count on the 「to approve」 tab: the requests waiting that this person can decide (their own are not theirs to decide). It is the
- *  rows before the page on screen plus the rows on it, and `more` when another page follows ("50+"); nothing while the list is not read. */
+ *  rows before the page on screen (minus the own ones among them, list.ownBefore) plus the rows on it, and `more` when another page
+ *  follows ("50+"); nothing while the list is not read. */
 export const pendingBadge = list => (list.state === 'ready'
-  ? { count: list.skip + list.rows.filter(row => !isOwn(row)).length, more: Boolean(list.more) }
+  ? { count: Math.max(0, list.skip - (list.ownBefore || 0)) + list.rows.filter(row => !isOwn(row)).length, more: Boolean(list.more) }
   : { count: 0, more: false });
 /** Which tab a key moves to (the tabs follow the ARIA pattern: arrows move, Home / End jump; in a right-to-left page the arrows mirror),
- *  or null for any other key. */
-export function tabTarget(key, index, count, rtl) {
+ *  or null for any other key or a key with Alt / Ctrl / Meta held (those are the browser's: Alt+← is "back"). */
+export function tabTarget(key, index, count, rtl, modified = false) {
+  if (modified) return null;
   const step = key === 'ArrowRight' ? (rtl ? -1 : 1) : key === 'ArrowLeft' ? (rtl ? 1 : -1) : 0;
   if (step) return (index + step + count) % count;
   return key === 'Home' ? 0 : key === 'End' ? count - 1 : null;

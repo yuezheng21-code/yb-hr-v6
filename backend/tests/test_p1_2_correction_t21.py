@@ -19,6 +19,7 @@ from backend.models.employee import Employee
 from backend.models.message import SystemMessage
 from backend.models.timesheet import Timesheet
 from backend.models.user import User
+from backend.models.warehouse import Warehouse
 from backend.routers import clock as C
 from backend.schemas.clock import ClockPunchIn
 from backend.services import clock_corrections as S
@@ -668,6 +669,124 @@ class CorrectionT21Tests(SiteBase):
         self.db.commit()
         self.assertEqual([p["name"] for p in self.people("Yuan")], ["Yuan Zed", "Yuan Alt"])   # active first, then the one who left; no 'Yuan Lead'
         self.assertEqual(len(self.people("Yuan", user=self.admin, limit=1)), 1)
+
+    def test_each_part_of_the_reach_counts_where_and_when_it_counts(self):
+        """V is home W9: only a punch or a placement can make W1's lead find them, and only inside the window and at W1."""
+        names = lambda: [p["name"] for p in self.people("Visiting")]
+        day = lambda n: self.today - timedelta(days=n)
+
+        def punch(wh, d):
+            self.db.add(ClockEvent(employee_id=self.v.id, emp_name=self.v.name, work_date=d, clock_type="in", clock_time="08:00:00",
+                                   warehouse_code=wh, unassigned_site=True))
+            self.db.commit()
+            found = names()
+            for e in list(self.db.scalars(select(ClockEvent))):
+                self.db.delete(e)
+            self.db.commit()
+            return found
+        self.assertEqual(punch("W2", self.today), [])                           # a punch at another site is not W1's business
+        self.assertEqual(punch("W1", day(9)), [])
+        self.assertEqual(punch("W1", day(8)), [])
+        self.assertEqual(punch("W1", day(7)), ["Visiting Vera"])                # the first day of the window
+        self.assertEqual(punch("W1", self.today), ["Visiting Vera"])
+        self.assertEqual(punch("W1", self.today + timedelta(days=1)), [])       # nothing that has not happened yet
+
+        def placed(pkg=None, start=None, until=None, status="active"):
+            row = self.place(self.v, pkg or self.aueg, start or self.start, until, status)
+            self.db.commit()
+            found = names()
+            self.db.delete(row)
+            self.db.commit()
+            return found
+        self.assertEqual(placed(until=day(10)), [])                             # the placement ended before the window
+        self.assertEqual(placed(until=day(8)), [])
+        self.assertEqual(placed(until=day(7)), ["Visiting Vera"])               # … and on its first day
+        self.assertEqual(placed(), ["Visiting Vera"])
+        self.assertEqual(placed(status="cancelled"), [])
+        self.assertEqual(placed(status="completed"), [])
+        self.assertEqual(placed(status="planned"), ["Visiting Vera"])
+        self.assertEqual(placed(start=self.today + timedelta(days=1), status="planned"), [])   # not started yet
+        self.assertEqual(placed(pkg=self.werk), [])                             # placed at W2: W2's lead, not W1's
+        row = self.place(self.v, self.werk)
+        self.db.commit()
+        self.assertEqual([p["name"] for p in self.people("Visiting", user=self.wm2)], ["Visiting Vera"])
+        self.db.delete(row)
+        self.db.commit()
+
+    def test_the_bindings_of_the_account_narrow_the_search_as_they_do_the_employee_list(self):
+        self.db.scalar(select(Warehouse).where(Warehouse.code == "W1")).biz_line = "其他"   # the line of the lead's own site
+        self.y.biz_line, self.p.biz_line = "渊博", "其他"
+        self.y.supplier_id, self.p.supplier_id = 7, 8
+        self.p.primary_warehouse = "W1"                                         # both are W1's people now
+        self.db.commit()
+        names = lambda q="Person": sorted(p["name"] for p in self.people(q))
+        self.assertEqual(names(), ["Placed Person"])
+        self.assertEqual([p["name"] for p in self.people("Yuan")], ["Yuan Worker"])
+        self.wm1.bound_biz_line = "其他"
+        self.db.commit()
+        self.assertEqual(self.people("Yuan"), [])                               # a line-bound lead finds the people of that line only
+        self.assertEqual(names(), ["Placed Person"])
+        self.wm1.bound_biz_line, self.wm1.bound_supplier_id = None, 7
+        self.db.commit()
+        self.assertEqual([p["name"] for p in self.people("Yuan")], ["Yuan Worker"])
+        self.assertEqual(names(), [])                                           # … a supplier-bound lead the people of that supplier
+
+    def test_an_employee_number_is_found_however_it_is_typed_and_the_last_day_of_the_window_counts(self):
+        self.assertEqual([p["name"] for p in self.people("Ｙ１")], ["Yuan Worker"])      # full-width characters
+        self.assertEqual([p["name"] for p in self.people(" y 1 ")], ["Yuan Worker"])
+        self.y.status, self.y.leave_date = "inactive", self.today - timedelta(days=7)
+        self.db.commit()
+        self.assertEqual([p["name"] for p in self.people("Yuan")], ["Yuan Worker"])    # exactly 7 days back is still inside
+        self.y.leave_date = self.today - timedelta(days=8)
+        self.db.commit()
+        self.assertEqual(self.people("Yuan"), [])
+
+    def test_a_nul_character_in_the_text_is_no_error(self):
+        self.assertEqual([p["name"] for p in self.people("Yu\x00an")], ["Yuan Worker"])
+        self.assertEqual(self.people("\x00\x00"), [])
+
+    def test_names_that_only_look_like_a_match_do_not_fill_the_candidates_of_the_lead(self):
+        """'W1' is in the text of '["W10"]': 450 people of W10 whose names match first must not hide the one of W1."""
+        self.db.add_all([Employee(emp_no=f"A{i:04d}", name=f"Aar {i:04d}", status="active", source_type="own", primary_warehouse="W9",
+                                  secondary_warehouses='["W10"]', join_date=self.start) for i in range(450)])
+        self.db.add(Employee(emp_no="Z1", name="Zar Real", status="active", source_type="own", primary_warehouse="W9",
+                             secondary_warehouses='["w1", "W5"]', join_date=self.start))
+        self.db.add(Employee(emp_no="Z2", name="Zar Old", status="active", source_type="own", primary_warehouse="W9",
+                             secondary_warehouses="W5, W1", join_date=self.start))      # the old comma list
+        self.db.commit()
+        self.assertEqual([p["name"] for p in self.people("ar")], ["Zar Old", "Zar Real"])
+
+    def test_with_the_switch_only_by_placement_the_search_offers_those_the_correction_accepts(self):
+        names = lambda **kw: [p["name"] for p in self.people("Yuan", **kw)]
+        d = self.today - timedelta(days=1)
+        self.assertEqual(names(), ["Yuan Worker"])                              # switch off: the home warehouse grants
+        self.switch_on(self.today - timedelta(days=30))
+        self.assertEqual(names(), [])                                           # the home warehouse grants nothing any more …
+        with self.assertRaises(HTTPException) as refused:
+            self.leader_add("in", d, "08:00")                                   # … and the correction says so
+        self.assertEqual(refused.exception.status_code, 403)
+        self.switch_on(self.today - timedelta(days=3))
+        self.assertEqual(names(), ["Yuan Worker"])                              # days before the switch still follow the old rule
+        self.switch_on(self.today + timedelta(days=3))
+        self.assertEqual(names(), ["Yuan Worker"])
+        # a secondary warehouse grants only at a site without an AÜG package (W1 has one, W2 has none)
+        self.s.secondary_warehouses = '["W1", "W2"]'
+        self.db.commit()
+        self.switch_on(self.today - timedelta(days=30))
+        self.assertEqual([p["name"] for p in self.people("Second")], [])
+        self.assertEqual([p["name"] for p in self.people("Second", user=self.wm2)], ["Second Site"])
+        self.place(self.y, self.aueg)                                           # placed at W1: found again
+        self.db.commit()
+        self.assertEqual(names(), ["Yuan Worker"])
+
+    def test_a_deactivated_login_is_not_a_person_who_was_told(self):
+        self.wk_y.is_active = False                                             # what a termination does by default
+        self.db.commit()
+        d = self.today - timedelta(days=1)
+        self.assertIs(self.leader_add("in", d, "08:00")["notified"], False)
+        self.assertEqual(self.messages(subject="打卡更正已生效，请核对")[-1].recipient_role, "hr")    # HR got it, not an account nobody reads
+        flags = {r["employee_id"]: r["has_login"] for r in C.correction_list(skip=0, limit=100, user=self.wm1, db=self.db)}
+        self.assertIs(flags[self.y.id], False)
 
     def test_a_package_team_leader_finds_the_people_of_the_package_only(self):
         tl = self.package_leader()

@@ -31,7 +31,7 @@
 .cx-punch:has(input:checked) { border-color: var(--ac); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ac) 18%, transparent); }
 /* a voided punch: struck through and in the muted text colour (not faded: faded text drops below 4.5:1); the marker itself is not struck */
 .cx-punch[data-voided="true"] { cursor: default; text-decoration: line-through; color: var(--tx2); }
-.cx-punch[data-voided="true"] small { display: inline-block; text-decoration: none; }
+.cx-punch[data-voided="true"] small { display: inline-block; margin-inline-start: .35em; text-decoration: none; }   /* an inline-block loses the space in front of its text */
 .cx-punch b { font-variant-numeric: tabular-nums; }
 .cx-punch small { color: var(--tx2); }
 .cx-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--bd); background: var(--bg2); color: var(--tx); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
@@ -42,7 +42,7 @@
 .cx-note { margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--bd); border-inline-start-width: 4px; font-size: 13px; line-height: 1.55; }
 .cx-note[data-tone="error"] { border-color: var(--rd); background: color-mix(in srgb, var(--rd) 9%, transparent); }
 .cx-note[data-tone="ok"] { border-color: var(--gn); background: color-mix(in srgb, var(--gn) 9%, transparent); }
-.cx-note:focus-visible, .cx-desk [tabindex="-1"]:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
+.cx-note:focus-visible, .cx-desk [tabindex="-1"]:focus-visible, .cx-panel:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
 .cx-note[data-tone="warn"] { border-color: var(--og); background: color-mix(in srgb, var(--og) 10%, transparent); }
 .cx-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .cx-row { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--bd); border-radius: 12px; background: var(--bg); min-width: 0; }
@@ -61,8 +61,8 @@
 .cx-pager { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
 .cx-empty { margin: 0; font-size: 13px; color: var(--tx2); text-align: center; padding: 10px 0; }
 
-/* F-15 · /clock 考勤记录：已作废的打卡划掉、变淡，并带「已作废」标记（接口给 voided_at）；标记本身不划线 */
-.cx-voided td { opacity: .6; text-decoration: line-through; }
+/* F-15 · /clock 考勤记录：已作废的打卡划掉、用次要文字色（不用透明度：变淡的字对比度不到 4.5:1），并带「已作废」标记（接口给 voided_at）；标记本身不划线 */
+.cx-voided td { color: var(--tx2); text-decoration: line-through; }
 .cx-voided .cx-chip { display: inline-flex; text-decoration: none; }
 
 /* 打卡更正 · 审批与直接更正台（pages/ClockCorrectionDesk.jsx）：组长、驻仓经理、HR 用的整页；复用上面的卡片、按钮和提示 */

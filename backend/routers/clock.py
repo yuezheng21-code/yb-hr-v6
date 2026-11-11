@@ -134,10 +134,12 @@ def correction_list(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le
     # who it is about: the people a lead may act for (or the worker's own name), never the internal id alone
     names = {i: (n, no, uid) for i, n, no, uid in db.execute(select(Employee.id, Employee.name, Employee.emp_no, Employee.user_id).where(
         Employee.id.in_({r['employee_id'] for r in out} or {-1})))}
+    # a login that is deactivated (the default after a termination) cannot answer a correction either
+    working = set(db.scalars(select(User.id).where(User.id.in_({u for _, _, u in names.values() if u} or {-1}), User.is_active.is_(True))))
     for r in out:
         r['emp_name'], r['emp_no'], login = names.get(r['employee_id'], (None, None, None))
         # own: a punch of the caller's own (they cannot decide it); has_login: the person can answer a correction at all
-        r['own'], r['has_login'] = login is not None and login == user.id, login is not None
+        r['own'], r['has_login'] = login is not None and login == user.id, login in working
     # why a request was turned down, or that the worker took it back: kept in the audit trail, shown with the row
     # (the worker has no other way to read it)
     rejected = [str(r['id']) for r in out if r['status'] == 'rejected']

@@ -5,7 +5,7 @@ import { businessToday, formatDate, formatDateTime, formatNumber } from '../i18n
 import { uiText } from '../i18n/uiText.js';
 import { DESK, deskText } from '../components/clockDeskText.js';
 import {
-  PAGE, dayPunchesUrl, dayStateKey, earliestDate, employeeSearchUrl, failureKey, isOwn, isRealDate, mayNeedFold, mayUseDesk, pageOf, pageUrl,
+  PAGE, SEARCH_MAX, dayPunchesUrl, dayStateKey, earliestDate, employeeSearchUrl, failureKey, isOwn, isRealDate, mayNeedFold, mayUseDesk, ownBefore, pageOf, pageUrl,
   pendingBadge, pendingUrl, foldMark, reasonOk, recentPeople, refusalText, rowLabelKey, rowStatus, scrollBehavior, sendDesk, siteSuggestion,
   tabTarget, usablePunches,
 } from '../components/clockCorrectionForm.js';
@@ -36,6 +36,7 @@ function Desk({ token }) {
   const active = useRef(false), locked = useRef(false), shown = useRef(null), where = useRef('direct');
   // which read of a list / of a request's day is the current one: an answer of an older read (or one a decision has made stale) is dropped
   const reads = useRef({ pending: 0, history: 0 }), dayReads = useRef({});
+  const ownPages = useRef({});   // {skip of a page of the pending list that was read: how many of its rows are the lead's own} — for the count on the tab
   const pendingFocus = useRef(null), tabRefs = useRef({});   // where the keyboard focus goes once the element it was on is gone
   // direct correction
   const [form, setForm] = useState(() => initialForm(today)), [query, setQuery] = useState(''), [found, setFound] = useState({ state: 'idle', list: [] });
@@ -57,7 +58,8 @@ function Desk({ token }) {
     catch (e) { if (mine !== reads.current[name]) return null; throw e; }
     if (!active.current || mine !== reads.current[name]) return null;
     if (!page.rows.length && skip > 0) return load(name, Math.max(0, skip - PAGE));   // the last row of a later page is gone
-    setList(name, { ...page, skip, state: 'ready' });
+    if (name === 'pending') ownPages.current[skip] = page.rows.filter(isOwn).length;
+    setList(name, { ...page, skip, state: 'ready', ...(name === 'pending' ? { ownBefore: ownBefore(ownPages.current, skip) } : {}) });
     return page;
   };
   // a decision made the list stale: what was read before is not shown as it stands, and a read still on its way is dropped
@@ -119,7 +121,7 @@ function Desk({ token }) {
     const timer = setTimeout(() => {
       setFound(f => ({ ...f, state: 'loading' }));
       api(employeeSearchUrl(q), { token })
-        .then(r => { if (active.current && mine === searchSeq.current) setFound({ state: 'ready', list: Array.isArray(r) ? r.filter(x => Number.isSafeInteger(x?.id)).slice(0, 8) : [] }); })
+        .then(r => { if (active.current && mine === searchSeq.current) setFound({ state: 'ready', q, list: Array.isArray(r) ? r.filter(x => Number.isSafeInteger(x?.id)).slice(0, 8) : [] }); })
         .catch(() => { if (active.current && mine === searchSeq.current) setFound({ state: 'failed', list: [] }); });
     }, 300);
     return () => clearTimeout(timer);
@@ -194,12 +196,12 @@ function Desk({ token }) {
       <div className="cx-row-top"><b id={`cxd-t${row.id}`}>{who(row)}</b><span className="cx-chip" data-tone="wait">{text[rowLabelKey(row)]}</span></div>
       {meta(row)}
       <p className="cx-text" dir="auto">{row.reason}</p>
-      {day && <div className="cx-punches">
+      {day && <div className="cx-punches" id={`cxd-d${row.id}`} tabIndex={-1}>
         <span className="cx-lab">{text.dayPunches}</span>
         {day.state === 'loading' && <p className="cx-hint" role="status">{text.punchesLoading}</p>}
         {day.state === 'failed' && <>
           <p className="cx-hint" role="alert">{text.punchesFailed}</p>
-          <div className="cx-actions"><button type="button" className="cx-btn" data-quiet="true" onClick={() => readDay(row)}>{text.refresh}</button></div>
+          <div className="cx-actions"><button type="button" className="cx-btn" data-quiet="true" onClick={() => { pendingFocus.current = `cxd-d${row.id}`; readDay(row); }}>{text.refresh}</button></div>
         </>}
         {day.state === 'ready' && !day.list.length && <p className="cx-hint">{text.noPunchesDay}</p>}
         {day.list.map(p => <div key={p.id} className="cx-punch" data-voided={p.voided ? 'true' : 'false'} style={row.event_id === p.id ? { borderColor: 'var(--rd)' } : undefined}><span>{punchLine(p)}{row.event_id === p.id && <small> · {text.thisOne}</small>}</span></div>)}
@@ -229,15 +231,15 @@ function Desk({ token }) {
     {row.worker_objection && <><span className="cx-lab">{text.objection}</span><p className="cx-text" dir="auto">{row.worker_objection}</p></>}
     {row.status === 'applied' && text[wsKey(row)] && <div className="cx-meta">{text[wsKey(row)]}</div>}
   </li>;
-  const pager = name => <div className="cx-pager">
-    <button type="button" className="cx-btn" data-quiet="true" disabled={busy || lists[name].skip === 0} onClick={() => run('page', { list: name, skip: Math.max(0, lists[name].skip - PAGE) }, 'pager')}>{text.prev}</button>
-    <button type="button" className="cx-btn" data-quiet="true" disabled={busy} onClick={() => run('page', { list: name, skip: lists[name].skip }, 'pager')}>{text.refresh}</button>
-    <button type="button" className="cx-btn" data-quiet="true" disabled={busy || !lists[name].more} onClick={() => run('page', { list: name, skip: lists[name].skip + PAGE }, 'pager')}>{text.pageNext}</button>
-  </div>;
+  const pager = name => { const waiting = lists[name].state === 'loading' || lists[name].state === 'idle'; return <div className="cx-pager">
+    <button type="button" className="cx-btn" data-quiet="true" disabled={busy || waiting || lists[name].skip === 0} onClick={() => run('page', { list: name, skip: Math.max(0, lists[name].skip - PAGE) }, 'pager')}>{text.prev}</button>
+    <button type="button" className="cx-btn" data-quiet="true" disabled={busy || waiting} onClick={() => run('page', { list: name, skip: lists[name].skip }, 'pager')}>{text.refresh}</button>
+    <button type="button" className="cx-btn" data-quiet="true" disabled={busy || waiting || !lists[name].more} onClick={() => run('page', { list: name, skip: lists[name].skip + PAGE }, 'pager')}>{text.pageNext}</button>
+  </div>; };
   const listBody = (name, render, empty) => { const l = lists[name]; return l.state === 'loading' || l.state === 'idle' ? <p className="cx-empty" role="status">{text.loading}</p>
     : l.state === 'failed' ? <>
       <p className="cx-note" data-tone="error" role="alert">{text.loadFailed}</p>
-      <div className="cx-actions"><button type="button" className="cx-btn" data-quiet="true" disabled={busy} onClick={() => show(name)}>{text.refresh}</button></div>
+      <div className="cx-actions"><button type="button" className="cx-btn" data-quiet="true" disabled={busy} onClick={() => { pendingFocus.current = `cxd-panel-${name}`; show(name); }}>{text.refresh}</button></div>
     </>
     : !l.rows.length ? <p className="cx-empty">{empty}</p> : <ul className="cx-list">{l.rows.map(render)}</ul>; };
   const recents = recentPeople([...lists.pending.rows, ...lists.history.rows]).slice(0, 6);
@@ -245,7 +247,7 @@ function Desk({ token }) {
   const pick = p => choose({ id: p.id, name: p.name, emp_no: p.emp_no, left: p.status !== undefined && p.status !== 'active' });
   const tabs = [['pending', text.tabPending], ['direct', text.tabDirect], ['history', text.tabHistory]];
   const tabKey = (e, index) => {   // arrows move the focus between the tabs (mirrored in a right-to-left page), Enter / Space opens the one in focus
-    const to = tabTarget(e.key, index, tabs.length, lang === 'ar');
+    const to = tabTarget(e.key, index, tabs.length, lang === 'ar', e.altKey || e.ctrlKey || e.metaKey);
     if (to === null) return;
     e.preventDefault();
     tabRefs.current[tabs[to][0]]?.focus();
@@ -261,7 +263,7 @@ function Desk({ token }) {
         </button>)}
     </div>
 
-    {tab === 'pending' && <section role="tabpanel" id="cxd-panel-pending" aria-labelledby="cxd-tab-pending" className="cx-panel">
+    {tab === 'pending' && <section role="tabpanel" id="cxd-panel-pending" aria-labelledby="cxd-tab-pending" tabIndex={0} className="cx-panel">
       {noteAt('list')}
       {listBody('pending', pendingCard, text.pendingEmpty)}
       {noteAt('pager')}
@@ -274,9 +276,9 @@ function Desk({ token }) {
           {form.person ? <div className="cx-row-top"><b id="cx-desk-who" tabIndex={-1}>{text.forPerson} <bdi>{form.person.name}</bdi>{form.person.emp_no && <small> · <bdi>{form.person.emp_no}</bdi></small>}{form.person.left && <small> · {text.personLeft}</small>}</b>
             <button type="button" className="cx-btn" data-quiet="true" onClick={() => { pendingFocus.current = 'cx-desk-search'; update('person', null); }}>{text.personChange}</button></div>
             : <div className="cx-punches">
-              {/* Enter here must not send the whole form: with exactly one result it picks that person, otherwise it does nothing */}
+              {/* Enter here must not send the whole form: with exactly one result — for the text that is in the box now, not for an earlier one — it picks that person, otherwise it does nothing */}
               {field(text.person, <input id="cx-desk-search" type="search" dir="auto" autoComplete="off" value={query} placeholder={text.personSearch} onChange={e => setQuery(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing) { e.preventDefault(); if (found.state === 'ready' && found.list.length === 1) pick(found.list[0]); } }} />)}
+                maxLength={SEARCH_MAX} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) { e.preventDefault(); if (found.state === 'ready' && found.q === query.trim() && found.list.length === 1) pick(found.list[0]); } }} />)}
               {found.state === 'loading' && <p className="cx-hint" role="status">{text.loading}</p>}
               {found.state === 'failed' && <p className="cx-hint">{text.searchFailed}</p>}
               {found.state === 'ready' && !found.list.length && <p className="cx-hint">{text.personNone}</p>}
@@ -287,13 +289,13 @@ function Desk({ token }) {
             {[['add', 'kindAdd'], ['void', 'kindVoid']].map(([value, key]) => <label key={value}><input type="radio" name="cx-desk-kind" value={value} checked={form.kind === value} onChange={() => update('kind', value)} /><span>{text[key]}</span></label>)}
           </div>
           {field(text.date, <input type="date" required value={form.work_date} min={earliestDate(today)} max={today} onChange={e => update('work_date', e.target.value)} />)}
-          {form.kind === 'void' ? <div className="cx-punches" role="radiogroup" aria-label={text.pickPunch}>
+          {form.kind === 'void' ? <div className="cx-punches" id="cx-desk-punches" tabIndex={-1} role="radiogroup" aria-label={text.pickPunch}>
             <span className="cx-lab">{text.pickPunch}</span>
             {!form.person && <p className="cx-hint">{text.personInvalid}</p>}
             {form.person && formDay.state === 'loading' && <p className="cx-hint" role="status">{text.punchesLoading}</p>}
             {form.person && formDay.state === 'failed' && <>
               <p className="cx-hint" role="alert">{text.punchesFailed}</p>
-              <div className="cx-actions"><button type="button" className="cx-btn" data-quiet="true" onClick={() => setReload(n => n + 1)}>{text.refresh}</button></div>
+              <div className="cx-actions"><button type="button" className="cx-btn" data-quiet="true" onClick={() => { pendingFocus.current = 'cx-desk-punches'; setReload(n => n + 1); }}>{text.refresh}</button></div>
             </>}
             {form.person && formDay.state === 'ready' && !formDay.list.some(p => !p.voided) && <p className="cx-hint">{text.noPunches}</p>}
             {form.person && formDay.list.map(p => <label key={p.id} className="cx-punch" data-voided={p.voided ? 'true' : 'false'}>
@@ -315,7 +317,7 @@ function Desk({ token }) {
       </form>
     </section>}
 
-    {tab === 'history' && <section role="tabpanel" id="cxd-panel-history" aria-labelledby="cxd-tab-history" className="cx-panel">
+    {tab === 'history' && <section role="tabpanel" id="cxd-panel-history" aria-labelledby="cxd-tab-history" tabIndex={0} className="cx-panel">
       {listBody('history', historyRow, text.empty)}
       {noteAt('pager')}
       {(lists.history.more || lists.history.skip > 0) && pager('history')}

@@ -37,5 +37,7 @@ test('F-15: the attendance table of /clock marks a voided punch (the API sends v
   const clock = fs.readFileSync(new URL('../src/pages/Clock.jsx', import.meta.url), 'utf8');
   assert.match(clock, /className=\{record\.voided_at \? 'cx-voided' : undefined\}/);
   assert.match(clock, /record\.voided_at && <span className="cx-chip" data-tone="bad"[^>]*>已作废<\/span>/);
-  assert.match(css('corrections.css'), /\.cx-voided td \{ opacity: \.6; text-decoration: line-through; \}/);
+  // struck through and in the muted text colour — not faded (opacity .6 took the light theme below 4.5:1)
+  assert.match(css('corrections.css'), /\.cx-voided td \{ color: var\(--tx2\); text-decoration: line-through; \}/);
+  assert.doesNotMatch(css('corrections.css'), /\.cx-voided td \{[^}]*opacity/);
 });

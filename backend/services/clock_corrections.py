@@ -474,6 +474,8 @@ def _apply(db, row, employee, user, now):
         if findings:
             ts.notes = (ts.notes or '') + '；更正前的工时法问题保留，请核实'
     account = db.get(User, employee.user_id) if employee.user_id else None
+    if account is not None and not account.is_active:
+        account = None   # a deactivated login (the default after a termination) can neither read the message nor answer: HR gets it
     # "took effect" is not "the day is in order": a day repaired punch by punch is unpaired in between
     state = _day_state(_day(db, employee.id, row.work_date), now)
     note = ' · 注意：当天的有效打卡还不成对（缺上班卡或下班卡），没配上对的部分补齐之前不生成工时' if state == 'unpaired' else ''
@@ -481,7 +483,7 @@ def _apply(db, row, employee, user, now):
              text=f'更正 #{row.id} · {_who(db, row.employee_id)} · {row.work_date} {row.clock_time} · {row.reason}{note}')
     _audit(db, row, user, 'apply')
     db.flush()
-    # notified: the person has a login and got the message; otherwise it went to HR (the desk says so instead of 「the person was told」)
+    # notified: the person has a working login and got the message; otherwise it went to HR (the desk says so instead of 「the person was told」)
     return {**_view(row), 'day_state': state, 'notified': account is not None}
 
 
@@ -759,14 +761,14 @@ def correction_people(db, user, q, now, limit=PEOPLE_FOUND):
     — the people of those packages. Someone who left within the window is still found (the server lets the last working days
     be corrected); the lead's own record never is (nobody corrects their own punches). Only what the list shows is returned:
     id, number, name, and whether the person has left."""
-    from sqlalchemy import and_, case, func, or_
+    from sqlalchemy import and_, case, func, literal, or_
     from backend.models.domain import WorkAssignment
     from backend.routers.clock import ROLL_CALL_ROLES
     from backend.services import sites as site_rules
     from backend.services.access import site_warehouse_codes, team_leader_scope
     if user.role not in ROLL_CALL_ROLES:
         raise HTTPException(403, '无更正权限，不能查找员工')
-    q = (q or '').strip()
+    q = (q or '').replace('\x00', '').strip()   # a NUL byte in the text is an error on PostgreSQL, and nobody's name
     if len(q) < 2:
         return []
     today = now.astimezone(TZ).date()
@@ -799,16 +801,29 @@ def correction_people(db, user, q, now, limit=PEOPLE_FOUND):
             or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= first))
         punched = select(ClockEvent.employee_id).where(
             ClockEvent.warehouse_code.in_(codes), ClockEvent.work_date >= first, ClockEvent.work_date <= today)
+        # the secondary warehouses are a JSON list (or an old comma list): compared as whole entries (',QA1,' in ',QA1,QA10,'), so the
+        # 400 candidates below are not filled with the people of 'QA10' for a lead of 'QA1'
+        entries = literal(',').concat(func.upper(func.replace(func.replace(func.replace(func.replace(
+            Employee.secondary_warehouses, '[', ''), ']', ''), '"', ''), ' ', ''))).concat(literal(','))
         stmt = stmt.where(or_(
             func.upper(Employee.primary_warehouse).in_(codes),
-            *[func.upper(Employee.secondary_warehouses).contains(c.upper()) for c in codes],
+            *[entries.contains(f',{c.upper()},', autoescape=True) for c in codes],
             Employee.id.in_(placed), Employee.id.in_(punched)))
     rows = list(db.scalars(stmt.order_by(case((Employee.status == 'active', 0), else_=1), Employee.name, Employee.id)
                            .limit(PEOPLE_CANDIDATES)))
-    if codes is not None and rows:   # the text match on the secondary warehouses was a pre-filter ('W1' is in 'W10'): decide exactly
+    if codes is not None and rows:   # the query was a pre-filter: decide by the rule of the correction itself (sites_on, day by day)
         ids = [e.id for e in rows]
         near = set(db.scalars(placed.where(WorkAssignment.employee_id.in_(ids)))) | set(db.scalars(punched.where(ClockEvent.employee_id.in_(ids))))
-        rows = [e for e in rows if site_rules.assigned_codes(e) & codes or e.id in near]
+        # From the day the switch 「only by placement」 applies the home warehouse grants nothing and a secondary warehouse only where no
+        # AÜG package runs that day; before it (or with the switch off) home and secondary warehouses grant. At most one query per day
+        # of the window, and none while the switch is off.
+        switch = site_rules.switch_state(db)
+        since = switch.get('effective_from') if switch.get('enabled') else None
+        old_rule = since is None or first < since
+        held = [set(site_rules.aueg_sites(db, d)) for d in (first + timedelta(days=i) for i in range((today - first).days + 1))
+                if since is not None and d >= since]
+        rows = [e for e in rows if e.id in near or (old_rule and site_rules.assigned_codes(e) & codes)
+                or any((site_rules.secondary_codes(e) - on_site) & codes for on_site in held)]
     return [{'id': e.id, 'emp_no': e.emp_no, 'name': e.name, 'status': e.status} for e in rows[:max(1, min(limit, 20))]]
 
 
