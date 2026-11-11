@@ -3,20 +3,22 @@ import { roleLabel } from '../i18n/uiText.js';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
-import { CalendarCheck, HardHat, Receipt, LogOut, ListChecks, MessageSquare } from 'lucide-react';
+import { Bell, CalendarCheck, HardHat, Receipt, LogOut, ListChecks, MessageSquare } from 'lucide-react';
 import Clock from './Clock.jsx';
 import Verifications from './Verifications.jsx';
 import MyPayslips from './MyPayslips.jsx';
 import MyWorkTime from './MyWorkTime.jsx';
 import MyJobs from './MyJobs.jsx';
 import InstallApp from '../components/InstallApp.jsx';
+import WorkerMessages, { useUnreadCount } from '../components/WorkerMessages.jsx';
 
-// Four doors for a worker: what to do today, my hours, my pay, talk to the leader.
+// Five doors for a worker: what to do today, my hours, my pay, talk to the leader, what the system has told me (F-17).
 const TABS = [
   { path: '/my-jobs', label: '我的作业', icon: ListChecks, also: ['/clock'] },
   { path: '/my-work-time', label: '我的工时', icon: CalendarCheck, also: ['/verifications'] },
   { path: '/my-payslips', label: '工资条', icon: Receipt },
   { path: '/worker-feedback', label: '反馈组长', icon: MessageSquare },
+  { path: '/messages', label: '消息', icon: Bell },
 ];
 
 /** 我的工时: the monthly time statement and the per-record checks in one place. */
@@ -138,6 +140,8 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
   const { ui, lang } = useLang();
   const location = useLocation();
   const navigate = useNavigate();
+  const [messagesVersion, setMessagesVersion] = useState(0);
+  const unread = useUnreadCount(token, `${location.pathname}:${messagesVersion}`);
   const active = TABS.find(tab => tab.path === location.pathname || (tab.also || []).includes(location.pathname)) || TABS[0];
   const content = location.pathname === '/clock'
     ? <Clock token={token} user={user} />
@@ -147,7 +151,9 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
     ? <MyHours token={token} user={user} />
     : active.path === '/my-payslips'
       ? <MyPayslips token={token} />
-      : <WorkerFeedback token={token} user={user} />;
+      : active.path === '/messages'
+        ? <WorkerMessages token={token} onChange={() => setMessagesVersion(v => v + 1)} />
+        : <WorkerFeedback token={token} user={user} />;
 
   return (
     <div className="worker-shell" style={{ minHeight: '100dvh', background: 'var(--bg)', color: 'var(--tx)', paddingBottom: 84 }}>
@@ -182,7 +188,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
                   borderRadius: 12, padding: '0 13px', background: selected ? 'color-mix(in srgb, var(--ac) 10%, var(--bg))' : 'var(--bg2)',
                   color: selected ? 'var(--ac)' : 'var(--tx2)', font: 'inherit', fontSize: 12, fontWeight: 650,
                 }}>
-                <Icon size={16} />{ui(tab.label)}
+                <Icon size={16} />{ui(tab.label)}{tab.path === '/messages' && unread > 0 && <span className="cx-badge" style={{ marginInlineStart: 2 }}>{unread}</span>}
               </button>
             );
           })}
@@ -202,7 +208,7 @@ export default function WorkerMobilePortal({ token, user, onLogout }) {
           return (
             <button key={tab.path} type="button" aria-current={selected ? "page" : undefined} onClick={() => navigate(tab.path)}
               style={{ border: 0, background: 'transparent', color: selected ? 'var(--ac)' : 'var(--tx3)', display: 'grid', justifyItems: 'center', gap: 3, padding: '4px 2px', font: 'inherit', fontSize: 10, fontWeight: selected ? 700 : 500 }}>
-              <Icon size={19} strokeWidth={selected ? 2.3 : 1.8} /><span>{ui(tab.label)}</span>
+              <span style={{ position: 'relative', display: 'grid', justifyItems: 'center' }}><Icon size={19} strokeWidth={selected ? 2.3 : 1.8} />{tab.path === '/messages' && unread > 0 && <span aria-label={String(unread)} style={{ position: 'absolute', insetBlockStart: -4, insetInlineEnd: -8, minWidth: 15, height: 15, padding: '0 4px', borderRadius: 999, background: 'var(--rd)', color: '#fff', fontSize: 10, lineHeight: '15px', textAlign: 'center' }}>{unread}</span>}</span><span>{ui(tab.label)}</span>
             </button>
           );
         })}

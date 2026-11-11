@@ -23,3 +23,12 @@ test('F-20: the worker feedback recipient list cannot be wider than the phone sc
   assert.match(select, /minWidth: 0/);
   assert.match(page, /<label style=\{\{ display: 'grid', gap: 6, minWidth: 0 \}\}>\{ui\('反馈接收人'\)\}/, 'the label is a grid that may shrink');
 });
+
+test('F-17: a worker has a door to the system messages (corrections and case notices are sent as messages)', () => {
+  const portal = fs.readFileSync(new URL('../src/pages/WorkerMobilePortal.jsx', import.meta.url), 'utf8');
+  assert.match(portal, /\{ path: '\/messages', label: '消息', icon: Bell \}/, 'the tab exists');
+  assert.match(portal, /active\.path === '\/messages'\s*\n?\s*\? <WorkerMessages token=\{token\}/, 'and shows the inbox');
+  assert.match(portal, /useUnreadCount\(token,/, 'with the unread count on the tab');
+  const inbox = fs.readFileSync(new URL('../src/components/WorkerMessages.jsx', import.meta.url), 'utf8');
+  for (const route of ['/api/v1/messages?skip=', '/api/v1/messages/unread-count', '/read-all']) assert.ok(inbox.includes(route), route);
+});
