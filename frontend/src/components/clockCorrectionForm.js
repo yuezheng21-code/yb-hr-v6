@@ -1,0 +1,115 @@
+// Pure helpers of the worker's 打卡更正 panel (no React): what the form may send, what a row allows, how a failure reads.
+// The server decides everything that matters (scope, window, timeline); this only keeps obvious mistakes from being sent
+// and tells the worker, in the page's language, what happened.
+export const WINDOW_DAYS = 7;
+export const PAGE = 50;
+export const REASON_MIN = 5;
+export const REASON_MAX = 500;
+const ROOT = '/api/v1/clock/corrections';
+
+const pad = n => String(n).padStart(2, '0');
+export const isRealDate = iso => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return false;
+  const [y, m, d] = iso.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+};
+export const addDays = (iso, n) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d + n));
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+};
+/** The first day a correction may still name: today and the 7 days before. */
+export const earliestDate = today => addDays(today, -WINDOW_DAYS);
+/** The reason is counted in characters (code points), as the server counts it — an emoji is one. */
+export const reasonLength = value => [...String(value ?? '').trim()].length;
+export const reasonOk = value => reasonLength(value) >= REASON_MIN && reasonLength(value) <= REASON_MAX;
+
+/** The repeated hour of the October clock change lies on the last Sunday of October (Europe/Berlin). */
+export const lastSundayOfOctober = year => {
+  const date = new Date(Date.UTC(year, 9, 31));
+  while (date.getUTCDay() !== 0) date.setUTCDate(date.getUTCDate() - 1);
+  return `${year}-10-${pad(date.getUTCDate())}`;
+};
+/** Does the time the worker names fall on a day with a repeated hour (the work date, or the day after it for a night shift)? */
+export const mayNeedFold = (workDate, dayOffset) => {
+  if (!isRealDate(workDate)) return false;
+  const day = Number(dayOffset) === 1 ? addDays(workDate, 1) : workDate;
+  return day === lastSundayOfOctober(Number(day.slice(0, 4)));
+};
+
+/** The request body for the worker endpoint, or throws Error(key) with the key of the text to show. */
+export function correctionRequest(form, today) {
+  if (!['add', 'void'].includes(form.kind)) throw new Error('timeInvalid');
+  if (!reasonOk(form.reason)) throw new Error('reasonInvalid');
+  let { clock_type, clock_time, warehouse_code, day_offset } = form;
+  const work_date = form.work_date;
+  if (!isRealDate(work_date) || work_date > today || work_date < earliestDate(today)) throw new Error(isRealDate(work_date) ? 'dateRange' : 'timeInvalid');
+  let event_id;
+  if (form.kind === 'void') {
+    const punch = form.punch;
+    if (!punch || !Number.isSafeInteger(punch.id) || punch.id < 1 || punch.voided) throw new Error('eventInvalid');
+    // a void repeats the punch exactly as it stands; the server compares every field
+    ({ clock_type, warehouse_code } = punch);
+    clock_time = punch.clock_time;
+    day_offset = punch.day_offset;
+    event_id = punch.id;
+  }
+  if (!['in', 'out'].includes(clock_type) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clock_time))) throw new Error('timeInvalid');
+  warehouse_code = String(warehouse_code ?? '').trim().toUpperCase();
+  if (!warehouse_code || warehouse_code.length > 10) throw new Error('siteInvalid');
+  day_offset = Number(day_offset);
+  if (![0, 1].includes(day_offset)) throw new Error('timeInvalid');
+  const body = { kind: form.kind, clock_type, work_date, clock_time, warehouse_code, reason: form.reason.trim(), day_offset };
+  if (event_id !== undefined) body.event_id = event_id;
+  if (form.kind === 'add' && mayNeedFold(work_date, day_offset) && ['0', '1'].includes(String(form.time_fold))) body.time_fold = Number(form.time_fold);
+  return body;
+}
+
+// ── rows ──
+/** Shown status: a request the worker took back is stored as rejected, but reads 「withdrawn」. */
+export const rowStatus = row => (row.withdrawn ? 'withdrawn' : row.status);
+export const needsAnswer = row => row.status === 'applied' && row.worker_status === 'pending';
+export const canWithdraw = row => row.status === 'pending_approval' && row.source === 'worker';
+export const rowLabelKey = row => `${row.kind}_${row.clock_type}`;
+export const openCount = rows => rows.filter(row => needsAnswer(row) || row.status === 'pending_approval').length;
+/** Ask for one row more than a page: a full page followed by nothing must not offer 「next」. */
+export const pageUrl = skip => `${ROOT}?skip=${skip}&limit=${PAGE + 1}`;
+export const pageOf = result => {
+  const list = Array.isArray(result) ? result : [];   // a 401 answers nothing: never store undefined as rows
+  return { rows: list.slice(0, PAGE), more: list.length > PAGE };
+};
+export const punchesUrl = workDate => `${ROOT}/punches?work_date=${encodeURIComponent(workDate)}`;
+export const usablePunches = result => (Array.isArray(result?.punches) ? result.punches : []);
+
+// ── failures ──
+const NETWORK_TEXTS = new Set(['Failed to fetch', 'Network error', 'Load failed', 'NetworkError when attempting to fetch resource.']);
+/** Which of the panel's own texts says what went wrong, or null when the server's refusal itself is to be shown (already in
+ *  the page's language: services/api.js runs it through the catalogue). */
+export function failureKey(error) {
+  if (error && typeof error.message === 'string' && Object.hasOwn(KNOWN, error.message)) return error.message;
+  if (!error || error.status === undefined || NETWORK_TEXTS.has(error.message)) return 'network';
+  if (error.status >= 500) return 'server';
+  if (error.status === 422) return 'invalid';
+  return null;
+}
+const KNOWN = Object.fromEntries(['reasonInvalid', 'timeInvalid', 'dateRange', 'siteInvalid', 'eventInvalid', 'stateInvalid', 'unknown'].map(k => [k, 1]));
+
+// ── sending ──
+const checked = async promise => {
+  const result = await promise;
+  if (!result || !Number.isSafeInteger(result.id) || result.id < 1) throw new Error('unknown');   // an empty answer is no success
+  return result;
+};
+/** One action of the panel. api: services/api.js; throws Error(key) for what is wrong before sending. */
+export async function sendCorrection(api, token, action, { form, row, reason, today } = {}) {
+  if (action === 'request') return checked(api(`${ROOT}/request`, { method: 'POST', token, body: correctionRequest(form, today) }));
+  if (!row || !Number.isSafeInteger(row.id) || row.id < 1) throw new Error('stateInvalid');
+  if (action === 'confirm' && needsAnswer(row)) return checked(api(`${ROOT}/${row.id}/confirm`, { method: 'POST', token }));
+  if (action === 'object' && needsAnswer(row)) {
+    if (!reasonOk(reason)) throw new Error('reasonInvalid');
+    return checked(api(`${ROOT}/${row.id}/object`, { method: 'POST', token, body: { reason: String(reason).trim() } }));
+  }
+  if (action === 'withdraw' && canWithdraw(row)) return checked(api(`${ROOT}/${row.id}/withdraw`, { method: 'POST', token }));
+  throw new Error('stateInvalid');
+}
