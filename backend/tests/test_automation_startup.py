@@ -42,8 +42,9 @@ assert Path(main.__file__).resolve().is_relative_to(Path.cwd()), "imported the a
 async def check():
     async with main.app.router.lifespan_context(main.app):
         # _db_ready flips before the background jobs start (backend/main.py): wait for the scheduler too, or the
-        # check races the start-up sequence (failed 2 of 6 runs before this wait)
-        for _ in range(300):
+        # check races the start-up sequence (failed 2 of 6 runs before this wait). A cold start takes ~14 s alone and
+        # longer when the suite runs 8 workers on 4 CPUs (15 s was missed twice there): wait up to 60 s
+        for _ in range(1200):
             if main._db_failed:
                 raise AssertionError("app initialisation failed: " + main._db_error)
             if main._db_ready and main._automation_stop is not None:
