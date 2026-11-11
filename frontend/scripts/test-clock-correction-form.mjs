@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import {
   PAGE, canWithdraw, correctionRequest, dayPunchesUrl, dayStateKey, directBody, earliestDate, employeeSearchUrl, failureKey, lastSundayOfOctober,
   DESK_ROLES, mayNeedFold, mayUseDesk, needsAnswer, openCount, pageOf, pageUrl, pendingUrl, personOf, punchesUrl, reasonLength, recentPeople, rowStatus, sendCorrection,
-  refusalText, scrollBehavior, sendDesk, siteSuggestion, usablePunches,
+  foldMark, refusalText, scrollBehavior, sendDesk, siteSuggestion, usablePunches,
 } from '../src/components/clockCorrectionForm.js';
 import { TEXT, fill, textFor } from '../src/components/clockCorrectionText.js';
 import { DESK, deskText } from '../src/components/clockDeskText.js';
@@ -333,4 +333,12 @@ test('the help texts say who can confirm: only a correction a lead entered direc
   assert.match(DESK.en.lead, /correct it directly for the person; then they have 48 hours/);
   assert.match(TEXT.zh.help, /替你直接更正时，你有 48 小时/);
   assert.doesNotMatch(TEXT.en.help, /within 48 hours of approval/);
+});
+
+test('rows say which of the two repeated hours was named', () => {
+  const text = TEXT.en;
+  assert.equal(foldMark({ time_fold: 0 }, text), ` · ${text.foldFirst}`);
+  assert.equal(foldMark({ time_fold: 1 }, text), ` · ${text.foldSecond}`);
+  for (const none of [null, undefined, 2, '1']) assert.equal(foldMark({ time_fold: none }, text), '');
+  assert.equal(foldMark({}, text), '');
 });

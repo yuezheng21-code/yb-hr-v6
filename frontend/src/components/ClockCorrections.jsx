@@ -6,7 +6,7 @@ import { uiText } from '../i18n/uiText.js';
 import { TEXT, fill, textFor } from './clockCorrectionText.js';
 import {
   PAGE, canWithdraw, earliestDate, failureKey, isRealDate, mayNeedFold, needsAnswer, openCount, pageOf, pageUrl, punchesUrl,
-  reasonOk, refusalText, rowLabelKey, rowStatus, scrollBehavior, sendCorrection, siteSuggestion, usablePunches,
+  foldMark, reasonOk, refusalText, rowLabelKey, rowStatus, scrollBehavior, sendCorrection, siteSuggestion, usablePunches,
 } from './clockCorrectionForm.js';
 import '../styles/corrections.css';
 
@@ -157,7 +157,7 @@ export function WorkerCorrections({ token }) {
       {loading ? <p className="cx-empty" role="status">{text.loading}</p> : !rows.length ? <p className="cx-empty">{text.empty}</p> : <ul className="cx-list">
         {rows.map(row => <li key={row.id} className="cx-row">
           <div className="cx-row-top"><b id={`cx-t${row.id}`}>{text[rowLabelKey(row)]}</b><span className="cx-chip" data-tone={TONE[rowStatus(row)]}>{text[rowStatus(row)] || rowStatus(row)}</span></div>
-          <div className="cx-meta" id={`cx-m${row.id}`}><bdi lang={lang}>{formatDate(row.work_date, lang)}</bdi> · <bdi dir="ltr">{row.clock_time}</bdi> · <bdi>{row.warehouse_code}</bdi>{row.day_offset === 1 && <> · {text.nextDayMark}</>}</div>
+          <div className="cx-meta" id={`cx-m${row.id}`}><bdi lang={lang}>{formatDate(row.work_date, lang)}</bdi> · <bdi dir="ltr">{row.clock_time}</bdi> · <bdi>{row.warehouse_code}</bdi>{row.day_offset === 1 && <> · {text.nextDayMark}</>}{foldMark(row, text)}</div>
           <p className="cx-text" dir="auto">{row.reason}</p>
           {row.status === 'rejected' && !row.withdrawn && row.reject_reason && <><span className="cx-lab">{text.rejectReason}</span><p className="cx-text" dir="auto">{row.reject_reason}</p></>}
           {row.worker_objection && <><span className="cx-lab">{text.objection}</span><p className="cx-text" dir="auto">{row.worker_objection}</p></>}

@@ -191,7 +191,10 @@ def _times(events):
     punch before it; once that punch is voided (a night shift's clock-in), the clock-out left at the head of the day
     would read a day early and the corrected clock-in would be put after it. The punch's own record says when it was
     (created_at: the moment of a live punch, the entered instant of a correction punch), so the day is read where it
-    really was."""
+    really was. This holds for every writer of ClockEvent (routers/clock._punch: now, whatever the method —
+    gps, qr, qr_gps, switch, leader, kiosk; corrections: the entered instant) and the column is a naive UTC
+    DateTime. A writer that stored the time of a later sync instead (an offline queue) would have to keep it true or
+    be left out here."""
     local = shifts.local_times(events)
     first = getattr(events[0], 'created_at', None) if events else None
     if first is not None:

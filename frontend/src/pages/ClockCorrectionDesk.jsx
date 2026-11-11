@@ -6,7 +6,7 @@ import { uiText } from '../i18n/uiText.js';
 import { DESK, deskText } from '../components/clockDeskText.js';
 import {
   PAGE, dayPunchesUrl, dayStateKey, earliestDate, employeeSearchUrl, failureKey, isRealDate, mayNeedFold, mayUseDesk, pageOf, pageUrl, pendingUrl,
-  reasonOk, recentPeople, refusalText, rowLabelKey, rowStatus, scrollBehavior, sendDesk, siteSuggestion, usablePunches,
+  foldMark, reasonOk, recentPeople, refusalText, rowLabelKey, rowStatus, scrollBehavior, sendDesk, siteSuggestion, usablePunches,
 } from '../components/clockCorrectionForm.js';
 import '../styles/corrections.css';
 
@@ -148,7 +148,7 @@ function Desk({ token }) {
   const punchLine = p => <><b dir="ltr">{p.clock_time}</b> · {text[p.clock_type]} · <bdi>{p.warehouse_code}</bdi>{p.day_offset === 1 && <small> · {text.nextDayMark}</small>}{p.voided && <small> · {text.voided}</small>}</>;
   const about = row => `cxd-t${row.id} cxd-m${row.id}`;   // what a button of the row is about, for a screen reader
   const who = row => <><bdi>{row.emp_name || `#${row.employee_id}`}</bdi>{row.emp_no && <small> · <bdi>{row.emp_no}</bdi></small>}</>;
-  const meta = row => <div className="cx-meta" id={`cxd-m${row.id}`}><bdi lang={lang}>{formatDate(row.work_date, lang)}</bdi> · <bdi dir="ltr">{row.clock_time}</bdi> · <bdi>{row.warehouse_code}</bdi>{row.day_offset === 1 && <> · {text.nextDayMark}</>}{row.created_at && <> · {text.filedAt} <bdi lang={lang}>{formatDateTime(`${row.created_at}Z`, lang)}</bdi></>}</div>;
+  const meta = row => <div className="cx-meta" id={`cxd-m${row.id}`}><bdi lang={lang}>{formatDate(row.work_date, lang)}</bdi> · <bdi dir="ltr">{row.clock_time}</bdi> · <bdi>{row.warehouse_code}</bdi>{row.day_offset === 1 && <> · {text.nextDayMark}</>}{foldMark(row, text)}{row.created_at && <> · {text.filedAt} <bdi lang={lang}>{formatDateTime(`${row.created_at}Z`, lang)}</bdi></>}</div>;
   const nPending = lists.pending.rows.length;
   const showFold = form.kind === 'add' && mayNeedFold(form.work_date, form.day_offset);
 
@@ -183,7 +183,7 @@ function Desk({ token }) {
   };
   const historyRow = row => <li key={row.id} className="cx-row">
     <div className="cx-row-top"><b>{who(row)}</b><span className="cx-chip" data-tone={TONE[rowStatus(row)]}>{text[rowStatus(row)] || rowStatus(row)}</span></div>
-    <div className="cx-meta">{text[rowLabelKey(row)]} · <bdi lang={lang}>{formatDate(row.work_date, lang)}</bdi> · <bdi dir="ltr">{row.clock_time}</bdi> · <bdi>{row.warehouse_code}</bdi>{row.day_offset === 1 && <> · {text.nextDayMark}</>}</div>
+    <div className="cx-meta">{text[rowLabelKey(row)]} · <bdi lang={lang}>{formatDate(row.work_date, lang)}</bdi> · <bdi dir="ltr">{row.clock_time}</bdi> · <bdi>{row.warehouse_code}</bdi>{row.day_offset === 1 && <> · {text.nextDayMark}</>}{foldMark(row, text)}</div>
     <p className="cx-text" dir="auto">{row.reason}</p>
     {row.status === 'rejected' && !row.withdrawn && row.reject_reason && <><span className="cx-lab">{text.rejectReason}</span><p className="cx-text" dir="auto">{row.reject_reason}</p></>}
     {row.worker_objection && <><span className="cx-lab">{text.objection}</span><p className="cx-text" dir="auto">{row.worker_objection}</p></>}

@@ -73,6 +73,9 @@ export const rowStatus = row => (row.withdrawn ? 'withdrawn' : row.status);
 export const needsAnswer = row => row.status === 'applied' && row.worker_status === 'pending';
 export const canWithdraw = row => row.status === 'pending_approval' && row.source === 'worker';
 export const rowLabelKey = row => `${row.kind}_${row.clock_type}`;
+/** Which of the two 2-a.m. hours of the October clock change a correction names (time_fold 0 / 1), as a text to append to the row's
+ *  line; nothing when none was named. */
+export const foldMark = (row, text) => (row.time_fold === 0 ? ` · ${text.foldFirst}` : row.time_fold === 1 ? ` · ${text.foldSecond}` : '');
 export const openCount = rows => rows.filter(row => needsAnswer(row) || row.status === 'pending_approval').length;
 /** Ask for one row more than a page: a full page followed by nothing must not offer 「next」. */
 export const pageUrl = skip => `${ROOT}?skip=${skip}&limit=${PAGE + 1}`;
