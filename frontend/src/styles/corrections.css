@@ -56,3 +56,7 @@
 .cx-reply { display: grid; gap: 8px; padding-top: 6px; border-top: 1px dashed var(--bd); }
 .cx-pager { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
 .cx-empty { margin: 0; font-size: 13px; color: var(--tx3); text-align: center; padding: 10px 0; }
+
+/* F-15 · /clock 考勤记录：已作废的打卡划掉、变淡，并带「已作废」标记（接口给 voided_at）；标记本身不划线 */
+.cx-voided td { opacity: .6; text-decoration: line-through; }
+.cx-voided .cx-chip { display: inline-flex; text-decoration: none; }

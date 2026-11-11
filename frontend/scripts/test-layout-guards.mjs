@@ -32,3 +32,10 @@ test('F-17: a worker has a door to the system messages (corrections and case not
   const inbox = fs.readFileSync(new URL('../src/components/WorkerMessages.jsx', import.meta.url), 'utf8');
   for (const route of ['/api/v1/messages?skip=', '/api/v1/messages/unread-count', '/read-all']) assert.ok(inbox.includes(route), route);
 });
+
+test('F-15: the attendance table of /clock marks a voided punch (the API sends voided_at)', () => {
+  const clock = fs.readFileSync(new URL('../src/pages/Clock.jsx', import.meta.url), 'utf8');
+  assert.match(clock, /className=\{record\.voided_at \? 'cx-voided' : undefined\}/);
+  assert.match(clock, /record\.voided_at && <span className="cx-chip" data-tone="bad"[^>]*>已作废<\/span>/);
+  assert.match(css('corrections.css'), /\.cx-voided td \{ opacity: \.6; text-decoration: line-through; \}/);
+});
