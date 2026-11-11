@@ -366,7 +366,102 @@ class CorrectionT21Tests(SiteBase):
         self.db.commit()
         with self.assertRaises(HTTPException) as bad:
             self.leader_add("out", d, "06:00")
-        self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.OUT_BEFORE_OPEN_SHIFT))
+        self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.OUT_BEFORE_OPEN_SHIFT_BREAK))
+        # the advice leads somewhere: the return after the break, then the clock-out (next day), or void the break
+        self.leader_add("in", d, "01:30", day_offset=1)
+        self.assertEqual(self.leader_add("out", d, "06:00", day_offset=1)["day_state"], "complete")
+        d2 = self.today - timedelta(days=4)
+        self.leader_add("in", d2, "22:00")
+        pause2 = self.leader_add("out", d2, "01:00", day_offset=1)
+        self.db.get(ClockEvent, pause2["event_id"]).reason = "break"
+        self.db.commit()
+        self.void(self.db.get(ClockEvent, pause2["event_id"]))
+        self.assertEqual(self.leader_add("out", d2, "06:00", day_offset=1)["day_state"], "complete")
+
+    def test_the_advice_for_yesterdays_shift_that_stands_on_a_break_leads_somewhere(self):
+        d = self.today - timedelta(days=3)
+        nxt = d + timedelta(days=1)
+        self.leader_add("in", d, "22:00")
+        pause = self.leader_add("out", d, "01:00", day_offset=1)
+        self.db.get(ClockEvent, pause["event_id"]).reason = "break"       # the worker tapped Pause and went home
+        self.db.commit()
+        for ask in (lambda: self.leader_add("out", nxt, "06:00"), lambda: self.worker_request("add", "out", nxt, "06:00")):
+            with self.assertRaises(HTTPException) as bad:                 # entered on its calendar date
+                ask()
+            self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.OUT_CLOSES_YESTERDAY_BREAK))
+        self.leader_add("in", d, "01:30", day_offset=1)                   # as the text says: the return, yesterday + 次日
+        self.assertEqual(self.leader_add("out", d, "06:00", day_offset=1)["day_state"], "complete")
+        self.assertEqual(self.timesheets(d)[0].hours, 7.5)
+        # … or void the break clock-out and enter an ordinary one
+        d2 = self.today - timedelta(days=6)
+        self.leader_add("in", d2, "22:00")
+        pause2 = self.leader_add("out", d2, "01:00", day_offset=1)
+        self.db.get(ClockEvent, pause2["event_id"]).reason = "break"
+        self.db.commit()
+        self.void(self.db.get(ClockEvent, pause2["event_id"]))
+        self.assertEqual(self.leader_add("out", d2, "06:00", day_offset=1)["day_state"], "complete")
+        self.assertEqual(self.timesheets(d2)[0].hours, 8.0)
+
+    def test_requests_see_the_day_before_as_it_will_be(self):
+        """A night shift forgotten entirely: the clock-in is filed on the work date, the clock-out on the next calendar
+        date without 「次日」. The second would be refused when approved (it belongs to yesterday's shift), so it is
+        refused when filed — yesterday's waiting request counts."""
+        d = self.today - timedelta(days=3)
+        nxt = d + timedelta(days=1)
+        self.worker_request("add", "in", d, "22:00")
+        with self.assertRaises(HTTPException) as bad:
+            self.worker_request("add", "out", nxt, "02:00")
+        self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.OUT_CLOSES_YESTERDAY))
+        ok = self.worker_request("add", "out", d, "02:00", day_offset=1)
+        self.assertEqual(ok["status"], "pending_approval")
+        for k, a in enumerate(self.corrections()):
+            C.approve_correction(self.db, self.wm1, a.id, self.when(self.today, 11, k))
+        self.assertEqual(self.events(d), [("in", "22:00"), ("out", "02:00")])
+        self.assertEqual(self.timesheets(d)[0].hours, 4.0)
+
+    def test_a_typo_is_named_even_when_the_request_builds_on_another_waiting_one(self):
+        d = self.today - timedelta(days=2)
+        self.worker_request("add", "in", d, "22:00")
+        self.worker_request("add", "out", d, "02:00", day_offset=1)       # meant 06:00
+        with self.assertRaises(HTTPException) as bad:
+            self.worker_request("add", "out", d, "06:00", day_offset=1)
+        self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.CLASHES_WITH_WAITING))
+
+    def test_the_same_punch_with_a_pointless_fold_is_the_same_request(self):
+        d = self.today - timedelta(days=1)
+        self.leader_add("in", d, "08:00")
+        self.worker_request("add", "out", d, "17:00")
+        with self.assertRaises(HTTPException) as bad:                     # time_fold means nothing at 17:00
+            self.worker_request("add", "out", d, "17:00", time_fold=1)
+        self.assertEqual(bad.exception.status_code, 409)
+        self.assertIn("已经在等待审批", bad.exception.detail)
+
+    def test_a_day_takes_a_limited_number_of_waiting_requests(self):
+        d = self.today - timedelta(days=2)
+        for k in range(S.MAX_WAITING_PER_DAY):                            # in 06:00, out 06:30, in 07:00 … all fit
+            self.worker_request("add", "in" if k % 2 == 0 else "out", d, f"{6 + k // 2:02d}:{'00' if k % 2 == 0 else '30'}")
+        before = len(self.corrections())
+        with self.assertRaises(HTTPException) as bad:
+            self.worker_request("add", "in", d, "17:00")
+        self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.TOO_MANY_WAITING))
+        self.assertEqual(len(self.corrections()), before)
+
+    def test_the_approvers_are_told_what_was_asked(self):
+        d = self.today - timedelta(days=1)
+        self.leader_add("in", d, "08:00")
+        self.worker_request("add", "out", d, "16:00")
+        (msg,) = self.messages(subject="打卡更正申请待审批")
+        self.assertIn("补下班卡", msg.body)
+        self.assertIn("16:00", msg.body)
+
+    def test_a_voided_punch_of_the_next_morning_is_listed_on_its_own_day(self):
+        d = self.today - timedelta(days=2)
+        self.leader_add("in", d, "22:00")
+        out = self.leader_add("out", d, "02:00", day_offset=1)
+        self.void(self.db.get(ClockEvent, out["event_id"]))
+        view = S.day_punches(self.db, self.wm1, d, self.when(self.today, 11), self.y.id)
+        self.assertEqual([(x["clock_type"], x["day_offset"], x["voided"]) for x in view["punches"]],
+                         [("in", 0, False), ("out", 1, True)])             # not 02:00 on the work date, before the clock-in
 
     def test_a_next_day_clock_in_with_nothing_before_it_is_its_own_day(self):
         d = self.today - timedelta(days=3)
@@ -599,7 +694,9 @@ class CorrectionT21Tests(SiteBase):
 class CorrectionMessagesTest(unittest.TestCase):
     def test_every_refusal_of_the_correction_service_has_german_english_and_arabic(self):
         """The page shows a refusal through uiText(detail): a text missing from the catalogue reaches a worker who
-        reads German, English or Arabic in Chinese (found in the check of the worker panel, 2026-11-10)."""
+        reads German, English or Arabic in Chinese (found in the check of the worker panel, 2026-11-10). Covers the
+        refusals the service raises itself (and the two it passes on, PASSED_ON); not the English texts the framework
+        gives for malformed input (a reason over 500 characters): the page has to stop those before sending."""
         import ast
         import json
         from pathlib import Path

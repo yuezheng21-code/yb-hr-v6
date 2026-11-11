@@ -204,11 +204,6 @@
     "en": "The clock-in is on the next day and the work date has no earlier punch, so this shift belongs to that next day. Enter that day as the work date and do not choose \"Next day\"; if the remaining punches of the day belong to this shift, void them and enter them on that day as well.",
     "ar": "تسجيل بدء العمل يقع في اليوم التالي ولا يوجد تسجيل أسبق في يوم العمل، فهذه الوردية تخص اليوم التالي. أدخل ذلك اليوم كيوم عمل ولا تختر «اليوم التالي»؛ وإذا كانت بقية تسجيلات اليوم تخص هذه الوردية فأبطلها وأدخلها في ذلك اليوم أيضاً."
   },
-  "这个下班时间接在前一天还没下班的班后面：请把工作日填成前一天，并选「次日」；如果前一天的班其实早就结束了，请先给前一天补下班卡": {
-    "de": "Dieses Arbeitsende schließt an die Schicht des Vortags an, die noch kein Arbeitsende hat. Bitte den Vortag als Arbeitstag eintragen und „Am Folgetag (Nachtschicht)“ wählen; war die Schicht des Vortags in Wahrheit längst beendet, bitte zuerst deren Arbeitsende nachtragen.",
-    "en": "This clock-out follows the previous day's shift, which has no clock-out yet. Enter the previous day as the work date and choose \"Next day (night shift)\"; if the previous day's shift had in fact ended long before, add its clock-out first.",
-    "ar": "وقت نهاية العمل هذا يتبع وردية اليوم السابق التي لم تُسجَّل نهايتها بعد. أدخل اليوم السابق كيوم عمل واختر «اليوم التالي (وردية ليلية)»؛ وإذا كانت وردية اليوم السابق قد انتهت فعلاً قبل ذلك بوقت طويل فأضف أولاً تسجيل نهايتها."
-  },
   "和你还在等审批的申请对不上：请先撤回那条申请，或等现场负责人处理后再提交": {
     "de": "Das passt nicht zu Ihrem Antrag, der noch auf Prüfung wartet. Bitte diesen Antrag zuerst zurückziehen oder warten, bis die Standortleitung ihn bearbeitet hat, und dann erneut senden.",
     "en": "This does not fit with your request that is still awaiting approval. Withdraw that request first, or wait until the site lead has handled it, then send this one again.",
@@ -243,5 +238,25 @@
     "de": "Sie können nur für Personen handeln, die Ihren Arbeitspaketen zugeordnet sind.",
     "en": "You can only act for people placed on the work packages you are responsible for.",
     "ar": "يمكنك التصرف فقط للأشخاص المعيّنين في حزم العمل التي تتولى مسؤوليتها."
+  },
+  "这个下班时间接在前一天还没下班的班后面：请把工作日填成前一天，并选「次日」；如果前一天的班其实早就结束了，请先给前一天补下班卡；如果前一天的上班卡本身是错的，请先作废它": {
+    "de": "Dieses Arbeitsende schließt an die Schicht des Vortags an, die noch kein Arbeitsende hat. Bitte den Vortag als Arbeitstag eintragen und „Am Folgetag (Nachtschicht)“ wählen; war die Schicht des Vortags in Wahrheit längst beendet, bitte zuerst deren Arbeitsende nachtragen; ist der Arbeitsbeginn des Vortags selbst falsch, bitte diesen Stempel zuerst entwerten.",
+    "en": "This clock-out follows the previous day's shift, which has no clock-out yet. Enter the previous day as the work date and choose \"Next day (night shift)\"; if the previous day's shift had in fact ended long before, add its clock-out first; if the previous day's clock-in itself is wrong, void it first.",
+    "ar": "وقت نهاية العمل هذا يتبع وردية اليوم السابق التي لم تُسجَّل نهايتها بعد. أدخل اليوم السابق كيوم عمل واختر «اليوم التالي (وردية ليلية)»؛ وإذا كانت وردية اليوم السابق قد انتهت فعلاً قبل ذلك بوقت طويل فأضف أولاً تسجيل نهايتها؛ وإذا كان تسجيل بدء العمل في اليوم السابق نفسه خاطئاً فأبطله أولاً."
+  },
+  "前一天的班停在「休息」下班卡上，没有返岗：请补返岗的上班卡（工作日填前一天并选「次日」），再补这张下班卡；或者先作废那张休息下班卡，再补普通的下班卡": {
+    "de": "Die Schicht des Vortags endet mit einem Pausen-Stempel, ein Wiederbeginn fehlt. Bitte den Arbeitsbeginn nach der Pause nachtragen (Vortag als Arbeitstag, „Am Folgetag (Nachtschicht)“ wählen) und danach dieses Arbeitsende; oder zuerst den Pausen-Stempel entwerten und dann ein normales Arbeitsende nachtragen.",
+    "en": "The previous day's shift ends on a break clock-out and there is no return. Add the clock-in after the break (previous day as the work date, choose \"Next day (night shift)\") and then this clock-out; or void the break clock-out first and then add an ordinary clock-out.",
+    "ar": "انتهت وردية اليوم السابق عند تسجيل خروج للاستراحة دون تسجيل عودة. أضف تسجيل العودة بعد الاستراحة (اختر اليوم السابق كيوم عمل و«اليوم التالي (وردية ليلية)») ثم أضف تسجيل الخروج هذا؛ أو أبطل تسجيل خروج الاستراحة أولاً ثم أضف تسجيل خروج عادياً."
+  },
+  "当天的班停在「休息」下班卡上，没有返岗，这张下班卡排在它前面：请先补返岗的上班卡，再补这张下班卡；或者先作废那张休息下班卡": {
+    "de": "Die Schicht des Tages endet mit einem Pausen-Stempel ohne Wiederbeginn, und dieses Arbeitsende liegt davor. Bitte zuerst den Arbeitsbeginn nach der Pause nachtragen und dann dieses Arbeitsende; oder zuerst den Pausen-Stempel entwerten.",
+    "en": "The day's shift ends on a break clock-out with no return, and this clock-out comes before it. Add the clock-in after the break first and then this clock-out; or void the break clock-out first.",
+    "ar": "تنتهي وردية اليوم عند تسجيل خروج للاستراحة دون عودة، وتسجيل الخروج هذا يسبقه. أضف أولاً تسجيل العودة بعد الاستراحة ثم تسجيل الخروج هذا؛ أو أبطل تسجيل خروج الاستراحة أولاً."
+  },
+  "这一天等待审批的申请已经很多：请等现场负责人处理，或先撤回不需要的": {
+    "de": "Für diesen Tag warten bereits viele Anträge auf Prüfung. Bitte die Bearbeitung durch die Standortleitung abwarten oder nicht mehr benötigte Anträge zurückziehen.",
+    "en": "Many requests for this day are already awaiting approval. Please wait for the site lead to handle them, or withdraw the ones you no longer need.",
+    "ar": "يوجد بالفعل عدد كبير من الطلبات لهذا اليوم بانتظار الموافقة. يرجى انتظار معالجتها من مسؤول الموقع أو سحب ما لا تحتاجه منها."
   }
 }
