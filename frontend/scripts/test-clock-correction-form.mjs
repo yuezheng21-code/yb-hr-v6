@@ -169,6 +169,12 @@ test('desk urls: the waiting requests, the punches of another person\'s day, the
   assert.equal(employeeSearchUrl('a&limit=500'), '/api/v1/clock/corrections/people?limit=8&q=a%26limit%3D500');   // no way to add a parameter
   assert.equal(SEARCH_MAX, 60);
   assert.equal(decodeURIComponent(employeeSearchUrl('x'.repeat(200)).split('&q=')[1]).length, 60);   // the route refuses a longer text
+  // a cut through an emoji (or a stray half of one, e.g. from a paste) must not make the url builder throw — the search would hang on "Loading"
+  const q = url => decodeURIComponent(url.split('&q=')[1]);
+  assert.equal(q(employeeSearchUrl('x'.repeat(59) + '😀😀')), 'x'.repeat(59));
+  assert.equal(q(employeeSearchUrl('ab\uD83Dcd')), 'abcd');
+  assert.equal(q(employeeSearchUrl('ab\uDE00cd')), 'abcd');
+  assert.equal(q(employeeSearchUrl('Müller 😀')), 'Müller 😀');               // a whole pair stays
 });
 
 test('desk people: a row names its person once; a row without a name falls back to the id, never to nothing', () => {
@@ -375,6 +381,14 @@ test('rows say which of the two repeated hours was named', () => {
   assert.equal(foldMark({ time_fold: 1 }, text), ` · ${text.foldSecond}`);
   for (const none of [null, undefined, 2, '1']) assert.equal(foldMark({ time_fold: none }, text), '');
   assert.equal(foldMark({}, text), '');
+});
+
+test('desk texts: a rejection or a direct correction that reached nobody says so (zh / de / en / ar), and a failed page read has its own words', () => {
+  for (const lang of ['zh', 'de', 'en', 'ar']) {
+    const text = deskText(lang);
+    for (const key of ['rejectedDoneNoLogin', 'directDoneNoLogin']) assert.ok(text[key] && text[key] !== text[key === 'directDoneNoLogin' ? 'directDone' : 'rejectedDone'], `${lang}.${key}`);
+    assert.ok(text.loadFailed.includes(text.refresh), `${lang}: a failed read points at the Refresh button the pager has`);
+  }
 });
 
 test('desk texts: no text points at a 「Refresh」 button the desk does not have; an answer that did not come points at the History tab', () => {

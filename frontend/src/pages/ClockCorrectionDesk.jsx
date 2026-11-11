@@ -135,12 +135,12 @@ function Desk({ token }) {
     if (locked.current) return;
     locked.current = true; setBusy(true); setMessage(null); where.current = at;
     try {
-      if (action === 'page') await load(row.list, row.skip);
+      if (action === 'page') { await load(row.list, row.skip); pendingFocus.current = `cxd-panel-${row.list}`; }   // the pressed button is disabled while it works: the keyboard stays in the panel
       else {
         const result = await sendDesk(api, token, action, { form, row, reason: rejecting[row?.id] || '', today });
         if (!active.current) return;
         // the request leaves the list once it is decided: its answer is shown above the list, where it stays
-        say('ok', action === 'approve' ? 'approvedDone' : action === 'reject' ? 'rejectedDone' : result.notified === false ? 'directDoneNoLogin' : 'directDone', { dayState: result.day_state }, row ? 'list' : at);
+        say('ok', action === 'approve' ? 'approvedDone' : action === 'reject' ? (result.notified === false ? 'rejectedDoneNoLogin' : 'rejectedDone') : result.notified === false ? 'directDoneNoLogin' : 'directDone', { dayState: result.day_state }, row ? 'list' : at);
         if (action === 'direct') { setForm(initialForm(today)); setQuery(''); setFormDay(emptyDay); }
         if (row) {
           dayReads.current[row.id] = (dayReads.current[row.id] || 0) + 1;
@@ -151,13 +151,14 @@ function Desk({ token }) {
       }
     } catch (e) {
       if (!active.current) return;
-      fail(e);
+      // a failed READ (paging) saved nothing: it says so, instead of the texts for an action whose answer did not come
+      if (action === 'page') setMessage({ tone: 'error', at: where.current, key: 'loadFailed' }); else fail(e);
       // the day changed under the lead (the punch to void was voided meanwhile, the person's sites changed): read it again, so that the
       // list shows how it stands and a repeated attempt does not meet the same refusal
       if (action === 'direct' && [403, 404, 409].includes(e?.status)) setReload(n => n + 1);
       // the request changed under the lead (someone else decided it, the day was submitted): show how the list stands now; the refusal
       // stays — next to the request if it is still there, above the list if it is gone
-      if (row && [403, 404, 409].includes(e?.status)) {
+      if (action !== 'page' && row && ([403, 404, 409].includes(e?.status) || ['network', 'server', 'unknown'].includes(failureKey(e)))) {
         load('pending', lists.pending.skip).then(page => { if (page && !page.rows.some(r => r.id === row.id)) setMessage(m => (m && m.at === where.current ? { ...m, at: 'list' } : m)); }).catch(() => {});
       }
     }

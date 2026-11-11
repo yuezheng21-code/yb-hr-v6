@@ -578,9 +578,12 @@ def reject_correction(db, user, correction_id, body: CorrectionObjectionIn, now)
     reason = _reason(body.reason)
     row.status, row.approved_by = 'rejected', user.username
     _audit(db, row, user, 'reject', reason)
-    _message(db, row, '打卡更正申请已驳回', recipient=row.requested_by,
-             text=f'更正 #{row.id} · {row.work_date} {row.clock_time} 未通过：{reason}')
-    return _view(row)
+    # the requester's login may be deactivated meanwhile (the default after a termination): nobody reads that account, HR gets the message
+    account = db.scalar(select(User).where(User.username == row.requested_by, User.is_active.is_(True))) if row.requested_by else None
+    _message(db, row, '打卡更正申请已驳回', recipient=account.username if account else None,
+             text=(f'更正 #{row.id} · {row.work_date} {row.clock_time} 未通过：{reason}' if account
+                   else f'更正 #{row.id} · {_who(db, row.employee_id)} · {row.work_date} {row.clock_time} 未通过：{reason}（申请人没有可用的登录账号，没有收到通知）'))
+    return {**_view(row), 'notified': account is not None}
 
 
 @_atomic
@@ -751,7 +754,7 @@ def day_punches(db, user, work_date, now, employee_id=None):
 
 
 PEOPLE_FOUND = 8
-PEOPLE_CANDIDATES = 400
+PEOPLE_CHUNK, PEOPLE_CHUNKS = 400, 5   # candidates are read 400 at a time, up to 2000, until enough of them pass the exact check
 
 
 def correction_people(db, user, q, now, limit=PEOPLE_FOUND):
@@ -761,7 +764,7 @@ def correction_people(db, user, q, now, limit=PEOPLE_FOUND):
     — the people of those packages. Someone who left within the window is still found (the server lets the last working days
     be corrected); the lead's own record never is (nobody corrects their own punches). Only what the list shows is returned:
     id, number, name, and whether the person has left."""
-    from sqlalchemy import and_, case, func, literal, or_
+    from sqlalchemy import and_, case, func, or_
     from backend.models.domain import WorkAssignment
     from backend.routers.clock import ROLL_CALL_ROLES
     from backend.services import sites as site_rules
@@ -801,30 +804,39 @@ def correction_people(db, user, q, now, limit=PEOPLE_FOUND):
             or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= first))
         punched = select(ClockEvent.employee_id).where(
             ClockEvent.warehouse_code.in_(codes), ClockEvent.work_date >= first, ClockEvent.work_date <= today)
-        # the secondary warehouses are a JSON list (or an old comma list): compared as whole entries (',QA1,' in ',QA1,QA10,'), so the
-        # 400 candidates below are not filled with the people of 'QA10' for a lead of 'QA1'
-        entries = literal(',').concat(func.upper(func.replace(func.replace(func.replace(func.replace(
-            Employee.secondary_warehouses, '[', ''), ']', ''), '"', ''), ' ', ''))).concat(literal(','))
+        # a pre-filter that never leaves out anyone the exact check below would let through (the secondary warehouses are free text: a JSON
+        # list in any layout, or an old comma list); it may let through more ('W1' is in '["W10"]'), which the check drops
         stmt = stmt.where(or_(
             func.upper(Employee.primary_warehouse).in_(codes),
-            *[entries.contains(f',{c.upper()},', autoescape=True) for c in codes],
+            *[func.upper(Employee.secondary_warehouses).contains(c.upper(), autoescape=True) for c in codes],
             Employee.id.in_(placed), Employee.id.in_(punched)))
-    rows = list(db.scalars(stmt.order_by(case((Employee.status == 'active', 0), else_=1), Employee.name, Employee.id)
-                           .limit(PEOPLE_CANDIDATES)))
-    if codes is not None and rows:   # the query was a pre-filter: decide by the rule of the correction itself (sites_on, day by day)
-        ids = [e.id for e in rows]
-        near = set(db.scalars(placed.where(WorkAssignment.employee_id.in_(ids)))) | set(db.scalars(punched.where(ClockEvent.employee_id.in_(ids))))
-        # From the day the switch 「only by placement」 applies the home warehouse grants nothing and a secondary warehouse only where no
-        # AÜG package runs that day; before it (or with the switch off) home and secondary warehouses grant. At most one query per day
-        # of the window, and none while the switch is off.
-        switch = site_rules.switch_state(db)
-        since = switch.get('effective_from') if switch.get('enabled') else None
-        old_rule = since is None or first < since
-        held = [set(site_rules.aueg_sites(db, d)) for d in (first + timedelta(days=i) for i in range((today - first).days + 1))
-                if since is not None and d >= since]
-        rows = [e for e in rows if e.id in near or (old_rule and site_rules.assigned_codes(e) & codes)
-                or any((site_rules.secondary_codes(e) - on_site) & codes for on_site in held)]
-    return [{'id': e.id, 'emp_no': e.emp_no, 'name': e.name, 'status': e.status} for e in rows[:max(1, min(limit, 20))]]
+    ordered = stmt.order_by(case((Employee.status == 'active', 0), else_=1), Employee.name, Employee.id)
+    wanted = max(1, min(limit, 20))
+    reaches = None
+    found_rows = []
+    for chunk in range(PEOPLE_CHUNKS):
+        rows = list(db.scalars(ordered.limit(PEOPLE_CHUNK).offset(chunk * PEOPLE_CHUNK)))
+        fetched = len(rows)
+        if codes is not None and rows:   # decide by the rule of the correction itself (sites_on, day by day), chunk by chunk
+            if reaches is None:
+                # From the day the switch 「only by placement」 applies the home warehouse grants nothing and a secondary warehouse only
+                # where no AÜG package runs that day; before it (or with the switch off) home and secondary warehouses grant. At most
+                # one query per day of the window, and none while the switch is off.
+                switch = site_rules.switch_state(db)
+                since = switch.get('effective_from') if switch.get('enabled') else None
+                old_rule = since is None or first < since
+                held = [set(site_rules.aueg_sites(db, d)) for d in (first + timedelta(days=i) for i in range((today - first).days + 1))
+                        if since is not None and d >= since]
+                reaches = lambda e, near: (e.id in near or (old_rule and site_rules.assigned_codes(e) & codes)
+                                           or any((site_rules.secondary_codes(e) - on_site) & codes for on_site in held))
+            ids = [e.id for e in rows]
+            near = set(db.scalars(placed.where(WorkAssignment.employee_id.in_(ids)))) | set(db.scalars(punched.where(ClockEvent.employee_id.in_(ids))))
+            rows = [e for e in rows if reaches(e, near)]
+        found_rows.extend(rows)
+        if len(found_rows) >= wanted or fetched < PEOPLE_CHUNK:
+            break
+    rows = found_rows
+    return [{'id': e.id, 'emp_no': e.emp_no, 'name': e.name, 'status': e.status} for e in rows[:wanted]]
 
 
 def _worker_or_none(db, user):

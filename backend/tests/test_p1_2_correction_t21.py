@@ -6,23 +6,27 @@ F-16  whoever may correct a punch could not list the punches (a void needs the p
 and   a worker's request is checked when it is filed (not only when approved), goes to the people who can decide it,
       and the messages name the person and the real age of an open day."""
 import asyncio
+import json
 import unittest
 from datetime import datetime, time, timedelta
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from backend.models.clock import ClockCorrection, ClockEvent
 from backend.models.domain import StaffScopeAssignment
 from backend.models.employee import Employee
+from backend.models.domain import WorkPackage
 from backend.models.message import SystemMessage
+from backend.models.system_setting import SystemSetting
 from backend.models.timesheet import Timesheet
 from backend.models.user import User
 from backend.models.warehouse import Warehouse
 from backend.routers import clock as C
 from backend.schemas.clock import ClockPunchIn
 from backend.services import clock_corrections as S
+from backend.services import sites as site_rules
 from backend.tests.test_p0_site_access import BADGE2, TZ, SiteBase
 
 
@@ -778,6 +782,86 @@ class CorrectionT21Tests(SiteBase):
         self.place(self.y, self.aueg)                                           # placed at W1: found again
         self.db.commit()
         self.assertEqual(names(), ["Yuan Worker"])
+
+    def test_a_secondary_warehouse_list_in_any_layout_still_finds_the_person(self):
+        """The column is free text: a JSON list pretty-printed, with tabs or a line break, in lower case, or an old comma list."""
+        for layout in ('[\n  "W1"\n]', '["W2",\n "W1"]', 'W2,\tW1', 'W2,\nW1', '["w1"]', '[ "W1" ]', 'W2, W1'):
+            self.s.secondary_warehouses = layout
+            self.db.commit()
+            self.assertEqual([p["name"] for p in self.people("Second")], ["Second Site"], repr(layout))
+        self.s.secondary_warehouses = '["W10", "W11"]'
+        self.db.commit()
+        self.assertEqual(self.people("Second"), [])
+
+    def test_the_search_is_case_sensitive_safe_on_postgresql(self):
+        """PostgreSQL's LIKE is case-sensitive, SQLite's is not: a lower-case entry is found only if the column is upper-cased."""
+        self.db.execute(text("PRAGMA case_sensitive_like = ON"))
+        self.s.secondary_warehouses = '["w1"]'
+        self.db.commit()
+        self.assertEqual([p["name"] for p in self.people("Second")], ["Second Site"])
+
+    def test_people_the_switch_rules_out_do_not_hide_those_it_lets_in(self):
+        """Home-W1 people fill more than one chunk of candidates; with the switch on the exact check drops them all, and the one
+        placed at W1 (sorting after them) must still be found."""
+        self.db.add_all([Employee(emp_no=f"A{i:04d}", name=f"Aar {i:04d}", status="active", source_type="own", primary_warehouse="W1",
+                                  join_date=self.start) for i in range(450)])
+        zar = Employee(emp_no="Z1", name="Zar Placed", status="active", source_type="own", primary_warehouse="W9", join_date=self.start)
+        self.db.add(zar)
+        self.db.flush()
+        self.place(zar, self.aueg)
+        self.db.commit()
+        self.assertEqual(len(self.people("ar", limit=20)), 20)                  # switch off: the home warehouse grants
+        self.switch_on(self.today - timedelta(days=30))
+        self.assertEqual([p["name"] for p in self.people("ar", limit=20)], ["Zar Placed"])
+
+    def test_the_switch_rule_holds_at_the_edges_of_the_window(self):
+        first = self.today - timedelta(days=7)
+        names = lambda q, user=None: [p["name"] for p in self.people(q, user=user)]
+        # the home warehouse: the switch applies from the first day of the window on → nothing grants; from the day after → the first day still does
+        self.switch_on(first)
+        self.assertEqual(names("Yuan"), [])
+        self.switch_on(first + timedelta(days=1))
+        self.assertEqual(names("Yuan"), ["Yuan Worker"])
+        self.switch_on(self.today)
+        self.assertEqual(names("Yuan"), ["Yuan Worker"])
+        # a secondary warehouse grants on the days no AÜG package covers: one uncovered day anywhere in the window is enough
+        pkg = self.package("AU-2", "W2", "aueg")
+        self.switch_on(self.today - timedelta(days=30))
+        found = lambda: names("Second", self.wm2)
+        pkg.effective_until = self.today - timedelta(days=1)                    # ended yesterday: today is uncovered
+        self.db.commit()
+        self.assertEqual(found(), ["Second Site"])
+        pkg.effective_until, pkg.effective_from = None, self.today              # starts today: the days before are uncovered
+        self.db.commit()
+        self.assertEqual(found(), ["Second Site"])
+        pkg.effective_from = first + timedelta(days=1)                          # covers all but the first day
+        self.db.commit()
+        self.assertEqual(found(), ["Second Site"])
+        self.switch_on(first)                                                   # … and the switch applies from that very day
+        self.assertEqual(found(), ["Second Site"])
+        pkg.effective_from = first                                              # covers every day: nothing grants
+        self.db.commit()
+        self.assertEqual(found(), [])
+        # an enabled switch with a date nobody can read is no switch (the old rule), and no error
+        row = self.db.get(SystemSetting, site_rules.PLACEMENT_ONLY_KEY)
+        row.value = json.dumps({"enabled": True, "effective_from": "garbage"})
+        self.db.commit()
+        self.assertEqual(names("Yuan"), ["Yuan Worker"])
+
+    def test_a_rejection_goes_to_hr_when_the_requesters_login_is_deactivated(self):
+        d = self.today - timedelta(days=1)
+        first = self.worker_request("add", "in", d, "08:00")
+        second = self.worker_request("add", "out", d, "16:00")                  # both filed while the login worked
+        reject = lambda row: C.reject_correction(self.db, self.wm1, row["id"], C.CorrectionObjectionIn(reason="排班表上不是这个时间"),
+                                                 self.when(self.today, 11))
+        self.assertIs(reject(first)["notified"], True)
+        self.assertEqual(self.messages(subject="打卡更正申请已驳回")[-1].recipient, "wy")
+        self.wk_y.is_active = False                                             # a termination deactivates the login by default
+        self.db.commit()
+        self.assertIs(reject(second)["notified"], False)
+        msg = self.messages(subject="打卡更正申请已驳回")[-1]
+        self.assertEqual((msg.recipient, msg.recipient_role), (None, "hr"))     # HR gets it, not an account nobody reads
+        self.assertIn("Yuan Worker", msg.body)                                  # … and it says who it is about
 
     def test_a_deactivated_login_is_not_a_person_who_was_told(self):
         self.wk_y.is_active = False                                             # what a termination does by default

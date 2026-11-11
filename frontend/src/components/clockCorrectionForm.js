@@ -149,7 +149,9 @@ export const dayPunchesUrl = (workDate, employeeId) => `${punchesUrl(workDate)}&
 /** The people a lead may pick: asked of the correction's own route (its reach — secondary warehouses, placements, the last working days of
  *  someone who left — not the employee list's, which is narrower). */
 export const SEARCH_MAX = 60;   // the route's limit on the text
-export const employeeSearchUrl = q => `${ROOT}/people?limit=8&q=${encodeURIComponent(String(q).trim().slice(0, SEARCH_MAX))}`;
+// a cut through a pair of surrogates (an emoji at the end) or a stray half of one would make encodeURIComponent throw: such halves are dropped
+const wellFormed = text => text.replace(/([\uD800-\uDBFF][\uDC00-\uDFFF])|[\uD800-\uDFFF]/g, (_, pair) => pair || '');
+export const employeeSearchUrl = q => `${ROOT}/people?limit=8&q=${encodeURIComponent(wellFormed(String(q).trim().slice(0, SEARCH_MAX)))}`;
 export const personOf = row => ({ id: row.employee_id, name: row.emp_name || `#${row.employee_id}`, emp_no: row.emp_no || '' });
 /** A row about the caller's own punch (the server says so): the caller cannot decide it, a colleague has to. */
 export const isOwn = row => row?.own === true;
