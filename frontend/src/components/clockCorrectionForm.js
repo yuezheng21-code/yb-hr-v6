@@ -146,10 +146,26 @@ export const DESK_ROLES = ['admin', 'hr', 'mgr', 'wh', 'warehouse_manager', 'tea
 export const mayUseDesk = user => Boolean(user) && DESK_ROLES.includes(user.role);
 export const pendingUrl = skip => `${ROOT}?status=pending_approval&skip=${skip}&limit=${PAGE + 1}`;
 export const dayPunchesUrl = (workDate, employeeId) => `${punchesUrl(workDate)}&employee_id=${encodeURIComponent(employeeId)}`;
-export const employeeSearchUrl = q => `/api/v1/employees?status=active&limit=8&q=${encodeURIComponent(String(q).trim())}`;
+/** The people a lead may pick: asked of the correction's own route (its reach — secondary warehouses, placements, the last working days of
+ *  someone who left — not the employee list's, which is narrower). */
+export const employeeSearchUrl = q => `${ROOT}/people?limit=8&q=${encodeURIComponent(String(q).trim())}`;
 export const personOf = row => ({ id: row.employee_id, name: row.emp_name || `#${row.employee_id}`, emp_no: row.emp_no || '' });
-/** The people the corrections in view are about, once each — a quick pick for the direct form. */
-export const recentPeople = rows => [...new Map(rows.map(row => [row.employee_id, personOf(row)])).values()];
+/** A row about the caller's own punch (the server says so): the caller cannot decide it, a colleague has to. */
+export const isOwn = row => row?.own === true;
+/** The people the corrections in view are about, once each — a quick pick for the direct form (never the caller: nobody corrects their own punches). */
+export const recentPeople = rows => [...new Map(rows.filter(row => !isOwn(row)).map(row => [row.employee_id, personOf(row)])).values()];
+/** The count on the 「to approve」 tab: the requests waiting that this person can decide (their own are not theirs to decide). It is the
+ *  rows before the page on screen plus the rows on it, and `more` when another page follows ("50+"); nothing while the list is not read. */
+export const pendingBadge = list => (list.state === 'ready'
+  ? { count: list.skip + list.rows.filter(row => !isOwn(row)).length, more: Boolean(list.more) }
+  : { count: 0, more: false });
+/** Which tab a key moves to (the tabs follow the ARIA pattern: arrows move, Home / End jump; in a right-to-left page the arrows mirror),
+ *  or null for any other key. */
+export function tabTarget(key, index, count, rtl) {
+  const step = key === 'ArrowRight' ? (rtl ? -1 : 1) : key === 'ArrowLeft' ? (rtl ? 1 : -1) : 0;
+  if (step) return (index + step + count) % count;
+  return key === 'Home' ? 0 : key === 'End' ? count - 1 : null;
+}
 /** What the day looks like after a correction (the service's day_state), as the key of the text to show. */
 const DAY_STATE_KEYS = { complete: 'dayComplete', unpaired: 'dayUnpaired', running: 'dayRunning', empty: 'dayEmpty' };
 export const dayStateKey = state => (Object.hasOwn(DAY_STATE_KEYS, state) ? DAY_STATE_KEYS[state] : null);

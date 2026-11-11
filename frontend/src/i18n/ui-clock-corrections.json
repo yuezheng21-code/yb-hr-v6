@@ -263,5 +263,10 @@
     "de": "Stempelzeiten korrigieren",
     "en": "Clock corrections",
     "ar": "تصحيح تسجيلات الحضور"
+  },
+  "无更正权限，不能查找员工": {
+    "de": "Keine Berechtigung zur Korrektur; Personen können nur von Standortleitung und Personalabteilung gesucht werden.",
+    "en": "No permission to correct; only site leads and HR can search for people here.",
+    "ar": "لا توجد صلاحية للتصحيح؛ البحث عن الأشخاص هنا لمسؤولي المواقع والموارد البشرية فقط."
   }
 }

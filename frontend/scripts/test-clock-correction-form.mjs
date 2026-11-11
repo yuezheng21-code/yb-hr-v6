@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import {
   PAGE, canWithdraw, correctionRequest, dayPunchesUrl, dayStateKey, directBody, earliestDate, employeeSearchUrl, failureKey, lastSundayOfOctober,
   DESK_ROLES, mayNeedFold, mayUseDesk, needsAnswer, openCount, pageOf, pageUrl, pendingUrl, personOf, punchesUrl, reasonLength, recentPeople, rowStatus, sendCorrection,
-  foldMark, refusalText, scrollBehavior, sendDesk, siteSuggestion, usablePunches,
+  foldMark, isOwn, pendingBadge, refusalText, scrollBehavior, sendDesk, siteSuggestion, tabTarget, usablePunches,
 } from '../src/components/clockCorrectionForm.js';
 import { TEXT, fill, textFor } from '../src/components/clockCorrectionText.js';
 import { DESK, deskText } from '../src/components/clockDeskText.js';
@@ -164,8 +164,9 @@ test('desk urls: the waiting requests, the punches of another person\'s day, the
   assert.equal(pendingUrl(0), '/api/v1/clock/corrections?status=pending_approval&skip=0&limit=51');
   assert.equal(pendingUrl(50), '/api/v1/clock/corrections?status=pending_approval&skip=50&limit=51');
   assert.equal(dayPunchesUrl('2026-11-09', 21), '/api/v1/clock/corrections/punches?work_date=2026-11-09&employee_id=21');
-  assert.equal(employeeSearchUrl(' Müller & Co '), '/api/v1/employees?status=active&limit=8&q=M%C3%BCller%20%26%20Co');
-  assert.equal(employeeSearchUrl('a&status=left'), '/api/v1/employees?status=active&limit=8&q=a%26status%3Dleft');   // no way to add a parameter
+  // the correction's own people route (the reach of the correction: secondary warehouses, placements, people who left in the window), no status filter
+  assert.equal(employeeSearchUrl(' Müller & Co '), '/api/v1/clock/corrections/people?limit=8&q=M%C3%BCller%20%26%20Co');
+  assert.equal(employeeSearchUrl('a&limit=500'), '/api/v1/clock/corrections/people?limit=8&q=a%26limit%3D500');   // no way to add a parameter
 });
 
 test('desk people: a row names its person once; a row without a name falls back to the id, never to nothing', () => {
@@ -173,6 +174,26 @@ test('desk people: a row names its person once; a row without a name falls back 
   assert.deepEqual(personOf({ employee_id: 5 }), { id: 5, name: '#5', emp_no: '' });
   assert.deepEqual(recentPeople([waiting({ id: 3 }), waiting({ id: 2 }), waiting({ id: 1, employee_id: 8, emp_name: 'B', emp_no: 'E8' })]).map(p => p.id), [21, 8]);
   assert.deepEqual(recentPeople([]), []);
+  // the caller's own record is never offered (nobody corrects their own punches), however often it appears
+  assert.deepEqual(recentPeople([waiting({ id: 3, own: true }), waiting({ id: 2, employee_id: 8, emp_name: 'B', emp_no: 'E8' }), waiting({ id: 1, own: false })]).map(p => p.id), [8, 21]);
+  assert.deepEqual([isOwn({ own: true }), isOwn({ own: false }), isOwn({}), isOwn(null), isOwn({ own: 'true' })], [true, false, false, false, false]);
+});
+
+test('desk badge: what the lead can decide, counted over the pages; "+" when another page follows; nothing while the list is not read', () => {
+  const list = over => ({ state: 'ready', skip: 0, more: false, rows: [waiting({ id: 1 }), waiting({ id: 2 })], ...over });
+  assert.deepEqual(pendingBadge(list()), { count: 2, more: false });
+  assert.deepEqual(pendingBadge(list({ more: true })), { count: 2, more: true });
+  assert.deepEqual(pendingBadge(list({ skip: 50, rows: [waiting({ id: 1 })] })), { count: 51, more: false });   // page 2 of 51: 51, not 1
+  assert.deepEqual(pendingBadge(list({ rows: [waiting({ id: 1, own: true }), waiting({ id: 2 })] })), { count: 1, more: false });   // one's own is not theirs to decide
+  for (const state of ['loading', 'idle', 'failed']) assert.deepEqual(pendingBadge(list({ state })), { count: 0, more: false }, state);
+});
+
+test('desk tabs: arrows move between the tabs and wrap, mirrored in a right-to-left page; Home / End jump; other keys are left alone', () => {
+  assert.deepEqual(['ArrowRight', 'ArrowLeft', 'Home', 'End'].map(k => tabTarget(k, 1, 3, false)), [2, 0, 0, 2]);
+  assert.deepEqual(['ArrowRight', 'ArrowLeft'].map(k => tabTarget(k, 1, 3, true)), [0, 2]);
+  assert.equal(tabTarget('ArrowRight', 2, 3, false), 0);
+  assert.equal(tabTarget('ArrowLeft', 0, 3, false), 2);
+  for (const k of ['Enter', ' ', 'Tab', 'ArrowDown', 'a']) assert.equal(tabTarget(k, 1, 3, false), null, k);
 });
 
 test('desk: what the day looks like after a correction reads as the key of a text; an unknown state reads as nothing', () => {
@@ -261,6 +282,8 @@ test('desk roles: the page, the sidebar entry and the server agree on who decide
 test('the repeated hour: the choice is sent only on the day it exists; the last Sunday of October in other years', () => {
   assert.equal('time_fold' in correctionRequest(add({ work_date: '2026-10-25', time_fold: '' }), '2026-10-27'), false);   // not chosen: not sent
   assert.equal(correctionRequest(add({ work_date: '2026-10-25', time_fold: '0' }), '2026-10-27').time_fold, 0);          // '0' is a choice
+  // a void repeats the punch as it stands: a fold chosen for an add before the form was switched to void is not sent (the row would read 「second 2 a.m. hour」)
+  assert.equal('time_fold' in correctionRequest(add({ kind: 'void', punch: punch(), work_date: '2026-10-25', time_fold: '1' }), '2026-10-27'), false);
   assert.equal(correctionRequest(add({ work_date: '2026-10-25', time_fold: 'x' }), '2026-10-27').time_fold, undefined);
   assert.deepEqual([2027, 2028, 2032].map(lastSundayOfOctober), ['2027-10-31', '2028-10-29', '2032-10-31']);
   assert.equal(mayNeedFold('2027-10-31', '0'), true);

@@ -93,6 +93,14 @@ def correction_punches(work_date: date, employee_id: Optional[int] = Query(None,
     return day_punches(db, user, work_date, datetime.now(OPERATIONAL_TIMEZONE), employee_id)
 
 
+@router.get('/corrections/people')
+def correction_people_search(q: str = Query('', max_length=60), limit: int = Query(8, ge=1, le=20),
+                             user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """T-18: whom a lead can pick for a direct correction (the reach of the correction, not of the employee list)."""
+    from backend.services.clock_corrections import correction_people
+    return correction_people(db, user, q, datetime.now(OPERATIONAL_TIMEZONE), limit)
+
+
 @router.get('/corrections')
 def correction_list(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
                     status: Optional[Literal['pending_approval', 'applied', 'rejected']] = None,
@@ -124,10 +132,12 @@ def correction_list(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le
         stmt = stmt.where(ClockCorrection.status == status)
     out = [_view(r) for r in db.scalars(stmt.order_by(ClockCorrection.id.desc()).offset(skip).limit(limit))]
     # who it is about: the people a lead may act for (or the worker's own name), never the internal id alone
-    names = {i: (n, no) for i, n, no in db.execute(select(Employee.id, Employee.name, Employee.emp_no).where(
+    names = {i: (n, no, uid) for i, n, no, uid in db.execute(select(Employee.id, Employee.name, Employee.emp_no, Employee.user_id).where(
         Employee.id.in_({r['employee_id'] for r in out} or {-1})))}
     for r in out:
-        r['emp_name'], r['emp_no'] = names.get(r['employee_id'], (None, None))
+        r['emp_name'], r['emp_no'], login = names.get(r['employee_id'], (None, None, None))
+        # own: a punch of the caller's own (they cannot decide it); has_login: the person can answer a correction at all
+        r['own'], r['has_login'] = login is not None and login == user.id, login is not None
     # why a request was turned down, or that the worker took it back: kept in the audit trail, shown with the row
     # (the worker has no other way to read it)
     rejected = [str(r['id']) for r in out if r['status'] == 'rejected']

@@ -29,7 +29,9 @@
 .cx-punches { display: grid; gap: 6px; }
 .cx-punch { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--bd); border-radius: 10px; background: var(--bg2); font-size: 14px; cursor: pointer; min-height: 44px; }
 .cx-punch:has(input:checked) { border-color: var(--ac); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ac) 18%, transparent); }
-.cx-punch[data-voided="true"] { opacity: .55; cursor: default; text-decoration: line-through; }
+/* a voided punch: struck through and in the muted text colour (not faded: faded text drops below 4.5:1); the marker itself is not struck */
+.cx-punch[data-voided="true"] { cursor: default; text-decoration: line-through; color: var(--tx2); }
+.cx-punch[data-voided="true"] small { display: inline-block; text-decoration: none; }
 .cx-punch b { font-variant-numeric: tabular-nums; }
 .cx-punch small { color: var(--tx2); }
 .cx-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--bd); background: var(--bg2); color: var(--tx); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
@@ -40,7 +42,7 @@
 .cx-note { margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--bd); border-inline-start-width: 4px; font-size: 13px; line-height: 1.55; }
 .cx-note[data-tone="error"] { border-color: var(--rd); background: color-mix(in srgb, var(--rd) 9%, transparent); }
 .cx-note[data-tone="ok"] { border-color: var(--gn); background: color-mix(in srgb, var(--gn) 9%, transparent); }
-.cx-note:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
+.cx-note:focus-visible, .cx-desk [tabindex="-1"]:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
 .cx-note[data-tone="warn"] { border-color: var(--og); background: color-mix(in srgb, var(--og) 10%, transparent); }
 .cx-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .cx-row { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--bd); border-radius: 12px; background: var(--bg); min-width: 0; }

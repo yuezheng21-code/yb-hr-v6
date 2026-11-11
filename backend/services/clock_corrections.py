@@ -481,7 +481,8 @@ def _apply(db, row, employee, user, now):
              text=f'更正 #{row.id} · {_who(db, row.employee_id)} · {row.work_date} {row.clock_time} · {row.reason}{note}')
     _audit(db, row, user, 'apply')
     db.flush()
-    return {**_view(row), 'day_state': state}
+    # notified: the person has a login and got the message; otherwise it went to HR (the desk says so instead of 「the person was told」)
+    return {**_view(row), 'day_state': state, 'notified': account is not None}
 
 
 @_atomic
@@ -745,6 +746,70 @@ def day_punches(db, user, work_date, now, employee_id=None):
                     'clock_time': str(e.clock_time)[:5], 'warehouse_code': code, 'day_offset': offsets.get(e.id, 0),
                     'method': e.clock_method, 'voided': e.voided_at is not None})
     return {'employee_id': employee.id, 'employee': _who(db, employee.id), 'work_date': work_date.isoformat(), 'punches': out}
+
+
+PEOPLE_FOUND = 8
+PEOPLE_CANDIDATES = 400
+
+
+def correction_people(db, user, q, now, limit=PEOPLE_FOUND):
+    """T-18: the people a lead can pick for a direct correction — the reach of the correction itself, which is wider than the
+    employee list's (that one knows the home warehouse and today's placements only): the home and secondary warehouses, a
+    placement or a punch at one of the lead's sites in the correction window, and — for a team leader appointed to work packages
+    — the people of those packages. Someone who left within the window is still found (the server lets the last working days
+    be corrected); the lead's own record never is (nobody corrects their own punches). Only what the list shows is returned:
+    id, number, name, and whether the person has left."""
+    from sqlalchemy import and_, case, func, or_
+    from backend.models.domain import WorkAssignment
+    from backend.routers.clock import ROLL_CALL_ROLES
+    from backend.services import sites as site_rules
+    from backend.services.access import site_warehouse_codes, team_leader_scope
+    if user.role not in ROLL_CALL_ROLES:
+        raise HTTPException(403, '无更正权限，不能查找员工')
+    q = (q or '').strip()
+    if len(q) < 2:
+        return []
+    today = now.astimezone(TZ).date()
+    first = today - timedelta(days=7)
+
+    def like(text):
+        return '%' + text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+    from backend.services.emp_no import normalize_emp_no
+    found = or_(Employee.name.ilike(like(q), escape='\\'), Employee.emp_no.ilike(like(q), escape='\\'))
+    number = normalize_emp_no(q)   # an employee number typed full-width, with spaces or another dash finds the same person
+    if number:
+        found = or_(found, Employee.emp_no.ilike(like(number), escape='\\'))
+    stmt = select(Employee).where(
+        found,
+        or_(Employee.status == 'active', and_(Employee.leave_date.is_not(None), Employee.leave_date >= first)),
+        or_(Employee.user_id.is_(None), Employee.user_id != user.id))
+    if getattr(user, 'bound_supplier_id', None):   # the account's own bindings, as for the employee list
+        stmt = stmt.where(Employee.supplier_id == user.bound_supplier_id)
+    if getattr(user, 'bound_biz_line', None):
+        stmt = stmt.where(Employee.biz_line == user.bound_biz_line)
+    scope = team_leader_scope(db, user)
+    if scope is not None:
+        stmt = stmt.where(Employee.id.in_(scope['employee_ids'] or [-1]))
+    codes = site_warehouse_codes(db, user)
+    placed = punched = None
+    if codes is not None:
+        placed = select(WorkAssignment.employee_id).where(
+            WorkAssignment.warehouse_code.in_(codes), WorkAssignment.status.in_(site_rules.LIVE_PLACEMENT_STATES),
+            WorkAssignment.effective_from <= today,
+            or_(WorkAssignment.effective_until.is_(None), WorkAssignment.effective_until >= first))
+        punched = select(ClockEvent.employee_id).where(
+            ClockEvent.warehouse_code.in_(codes), ClockEvent.work_date >= first, ClockEvent.work_date <= today)
+        stmt = stmt.where(or_(
+            func.upper(Employee.primary_warehouse).in_(codes),
+            *[func.upper(Employee.secondary_warehouses).contains(c.upper()) for c in codes],
+            Employee.id.in_(placed), Employee.id.in_(punched)))
+    rows = list(db.scalars(stmt.order_by(case((Employee.status == 'active', 0), else_=1), Employee.name, Employee.id)
+                           .limit(PEOPLE_CANDIDATES)))
+    if codes is not None and rows:   # the text match on the secondary warehouses was a pre-filter ('W1' is in 'W10'): decide exactly
+        ids = [e.id for e in rows]
+        near = set(db.scalars(placed.where(WorkAssignment.employee_id.in_(ids)))) | set(db.scalars(punched.where(ClockEvent.employee_id.in_(ids))))
+        rows = [e for e in rows if site_rules.assigned_codes(e) & codes or e.id in near]
+    return [{'id': e.id, 'emp_no': e.emp_no, 'name': e.name, 'status': e.status} for e in rows[:max(1, min(limit, 20))]]
 
 
 def _worker_or_none(db, user):

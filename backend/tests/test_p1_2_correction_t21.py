@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from backend.models.clock import ClockCorrection, ClockEvent
 from backend.models.domain import StaffScopeAssignment
+from backend.models.employee import Employee
 from backend.models.message import SystemMessage
 from backend.models.timesheet import Timesheet
 from backend.models.user import User
@@ -586,6 +587,98 @@ class CorrectionT21Tests(SiteBase):
         mine = C.correction_list(skip=0, limit=100, status="applied", user=self.wk_y, db=self.db)
         self.assertEqual([r["status"] for r in mine], ["applied"])          # the worker reads their own, filtered the same way
         self.assertEqual(C.correction_list(skip=0, limit=100, status="pending_approval", user=self.wm2, db=self.db), [])   # W2's lead: nothing of W1
+
+    # ── T-18: the desk's list flags and its search for people ──
+
+    def people(self, q, user=None, limit=8):
+        return C.correction_people_search(q=q, limit=limit, user=user or self.wm1, db=self.db)
+
+    def leader_add_s(self, day, at, now=None):
+        """S has W2 as secondary warehouse and no login: W2's lead corrects them (leader_add is W1's)."""
+        body = C.CorrectionIn(employee_id=self.s.id, kind="add", clock_type="in", work_date=day, clock_time=at,
+                              warehouse_code="W2", reason="和本人核对后补录")
+        return C.create_correction(self.db, self.wm2, body, now or self.when(self.today, 10))
+
+    def test_the_list_says_which_rows_are_the_callers_own_and_whether_the_person_has_a_login(self):
+        lead = Employee(emp_no="L1", name="Lead Person", status="active", source_type="own", primary_warehouse="W1",
+                        user_id=self.wm1.id, join_date=self.start)
+        self.db.add(lead)
+        self.db.commit()
+        d = self.today - timedelta(days=1)
+        self.worker_request("add", "in", d, "08:00", user=self.wm1)             # the lead files a request for their own day
+        self.worker_request("add", "in", d, "08:00")
+        self.leader_add_s(d, "09:00")                                           # S has no login
+        rows = {r["employee_id"]: r for r in C.correction_list(skip=0, limit=100, user=self.wm1, db=self.db) if r["status"] == "pending_approval"}
+        self.assertEqual((rows[lead.id]["own"], rows[lead.id]["has_login"]), (True, True))
+        self.assertEqual((rows[self.y.id]["own"], rows[self.y.id]["has_login"]), (False, True))
+        theirs = [r for r in C.correction_list(skip=0, limit=100, user=self.wm2, db=self.db) if r["employee_id"] == self.s.id]
+        self.assertEqual([(r["own"], r["has_login"]) for r in theirs], [(False, False)])
+        self.assertEqual({r["own"] for r in C.correction_list(skip=0, limit=100, user=self.wk_y, db=self.db)}, {True})
+
+    def test_a_direct_correction_says_whether_the_person_was_told(self):
+        d = self.today - timedelta(days=1)
+        self.assertIs(self.leader_add("in", d, "08:00")["notified"], True)
+        self.assertIs(self.leader_add_s(d, "08:00")["notified"], False)         # no login: HR got the message
+        self.assertEqual(self.messages(subject="打卡更正已生效，请核对")[-1].recipient_role, "hr")
+
+    def test_the_search_reaches_whoever_the_correction_reaches_and_nobody_else(self):
+        names = lambda q, **kw: [p["name"] for p in self.people(q, **kw)]
+        self.assertEqual(names("Yuan"), ["Yuan Worker"])                        # home W1
+        self.assertEqual(names("Placed"), ["Placed Person"])                    # placed at W1, home W9: the employee list knows this one too
+        self.assertEqual(names("Second"), [])                                   # W2 is not W1's
+        self.assertEqual(names("Second", user=self.wm2), ["Second Site"])       # … but a secondary warehouse is W2's reach, which the list does not know
+        self.assertEqual(names("Visiting"), [])                                 # home W9, no placement, never punched at W1
+        d = self.today - timedelta(days=2)
+        self.db.add(ClockEvent(employee_id=self.v.id, emp_name=self.v.name, work_date=d, clock_type="in", clock_time="08:00:00",
+                               warehouse_code="W1", unassigned_site=True))      # a punch at W1 without a placement (待归属)
+        self.db.commit()
+        self.assertEqual(names("Visiting"), ["Visiting Vera"])                  # punched at W1 in the window: correctable there
+        for name in ("Yuan", "Placed", "Second", "Visiting"):                    # HR and admin reach every site
+            self.assertEqual(len(names(name, user=self.admin)), 1, name)
+            self.assertEqual(len(names(name, user=self.hr)), 1, name)
+        self.assertEqual(self.people("Y1")[0]["emp_no"], "Y1")                  # by number too
+
+    def test_the_search_is_exact_about_site_codes_and_text(self):
+        self.s.secondary_warehouses = '["W10"]'                                 # 'W1' is in the text of 'W10', but W10 is not W1
+        self.db.commit()
+        self.assertEqual(self.people("Second"), [])
+        self.assertEqual(self.people("%%"), [])                                 # a wildcard is no wildcard
+        self.assertEqual(self.people("_"), [])
+        self.assertEqual(self.people("Y"), [])                                  # fewer than two characters ask for nothing
+        self.assertEqual(self.people("  "), [])
+
+    def test_someone_who_left_in_the_window_is_found_and_marked_someone_long_gone_is_not(self):
+        self.y.status, self.y.leave_date = "inactive", self.today - timedelta(days=2)
+        self.db.commit()
+        (found,) = self.people("Yuan")
+        self.assertEqual((found["name"], found["status"]), ("Yuan Worker", "inactive"))
+        self.assertEqual(set(found), {"id", "emp_no", "name", "status"})        # nothing else about the person is given away
+        self.y.leave_date = self.today - timedelta(days=9)
+        self.db.commit()
+        self.assertEqual(self.people("Yuan"), [])
+        self.assertEqual(self.people("Yuan", user=self.admin), [])
+
+    def test_the_active_come_first_and_the_callers_own_record_is_never_offered(self):
+        self.s.name, self.y.name = "Yuan Alt", "Yuan Zed"
+        self.s.secondary_warehouses = '["W1"]'
+        self.s.status, self.s.leave_date = "inactive", self.today - timedelta(days=1)
+        lead = Employee(emp_no="L1", name="Yuan Lead", status="active", source_type="own", primary_warehouse="W1",
+                        user_id=self.wm1.id, join_date=self.start)
+        self.db.add(lead)
+        self.db.commit()
+        self.assertEqual([p["name"] for p in self.people("Yuan")], ["Yuan Zed", "Yuan Alt"])   # active first, then the one who left; no 'Yuan Lead'
+        self.assertEqual(len(self.people("Yuan", user=self.admin, limit=1)), 1)
+
+    def test_a_package_team_leader_finds_the_people_of_the_package_only(self):
+        tl = self.package_leader()
+        self.assertEqual([p["name"] for p in self.people("Person", user=tl)], ["Placed Person"])
+        self.assertEqual(self.people("Yuan", user=tl), [])                      # at W1 as well, but not on the package
+        self.assertEqual([p["name"] for p in self.people("Yuan")], ["Yuan Worker"])
+
+    def test_only_the_roles_that_may_correct_can_search(self):
+        with self.assertRaises(HTTPException) as bad:
+            self.people("Yuan", user=self.wk_y)
+        self.assertEqual(bad.exception.status_code, 403)
 
     def test_a_rejected_request_carries_the_reason_to_the_worker(self):
         d = self.today - timedelta(days=1)
