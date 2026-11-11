@@ -112,7 +112,7 @@ export function FeedbackView({ recipients, recipientId, setRecipientId, title, s
     <form className="mz-card" style={{ padding: 14 }} onSubmit={submit}>
       <h3 style={{ marginTop: 0 }}>{ui('向组长反馈')}</h3>
       <p className="tm">{ui('反馈只发送给当前岗位链中的组长或现场管理人员。')}</p>
-      <label>{ui('反馈接收人')}<select aria-label={ui('反馈接收人')} value={recipientId} onChange={event => setRecipientId(event.target.value)} required disabled={busy || loading || loadError}>
+      <label style={{ display: 'grid', gap: 6, minWidth: 0 }}>{ui('反馈接收人')}<select aria-label={ui('反馈接收人')} value={recipientId} onChange={event => setRecipientId(event.target.value)} required disabled={busy || loading || loadError} style={{ width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box', textOverflow: 'ellipsis' }}>
         {!recipients.length && <option value="">{ui(loading ? '加载中…' : '暂无可用接收人，请联系驻仓经理。')}</option>}
         {recipients.map(item => <option key={item.id} value={item.id}>{'\u2068' + item.display_name + '\u2069'} · {RECIPIENT_KIND[item.kind] ? ui(RECIPIENT_KIND[item.kind]) : item.kind}</option>)}
       </select></label>

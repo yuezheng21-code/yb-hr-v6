@@ -18,6 +18,10 @@ input:is([type="email"], [type="tel"], [type="url"], [type="number"], [type="dat
 [dir="rtl"] .lg-side { border-right: 0; border-inline-end: 1px solid var(--lp-bd); }
 [dir="rtl"] .mz-stat { border-left: 0; border-inline-start: 1px solid var(--bd); }
 [dir="rtl"] .mz-stat:first-child { border-inline-start: 0; }
+/* The floating 反馈 / 工单 button sits in the bottom corner at the end of the reading direction. In RTL that is the
+   side of the sidebar, and its logout button is at the bottom: the button covered it and a tap on 退出 opened the form. */
+[dir="rtl"] .fb-btn { right: auto; left: 18px; }
+@media (max-width: 760px) { [dir="rtl"] .fb-btn { right: auto; left: 12px; } }
 @media (max-width: 768px) {
   [dir="rtl"] .sidebar { left: auto; right: 0; transform: translateX(105%); }
   [dir="rtl"] .sidebar.open { transform: none; }
