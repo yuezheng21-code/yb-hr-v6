@@ -1,0 +1,43 @@
+/* 运营工时更正案件（pages/ClockCorrectionCases.jsx）。项目没有启用 Tailwind 编译，所以只用自己的类和主题变量；
+   亮色 / 暗色跟随主题，阿语从右到左用逻辑属性。 */
+.cc-s2, .cc-s3, .cc-s4, .cc-s5 { display: grid; min-width: 0; }
+.cc-s2 { gap: 8px; } .cc-s3 { gap: 12px; } .cc-s4 { gap: 16px; } .cc-s5 { gap: 20px; }
+ul.cc-s2 { list-style: none; margin: 0; padding: 0; }
+main.cc-s5 { color: var(--tx); max-width: 1280px; margin: 0 auto; padding: 16px; }
+.cc-h1 { font-size: 24px; font-weight: 800; margin: 0; }
+.cc-h2 { font-size: 18px; font-weight: 700; margin: 0; }
+.cc-h3 { font-size: 15px; font-weight: 700; margin: 0; }
+.cc-lead { margin: 8px 0 0; color: var(--tx2); }
+.cc-note { margin: 0; font-size: 13px; line-height: 1.55; color: var(--tx3); }
+.cc-small { font-size: 13px; }
+.cc-block { display: block; }
+.cc-pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; }
+.cc-warn { color: var(--og); font-weight: 600; margin: 0; }
+.cc-card { background: var(--bg2); border: 1px solid var(--bd); border-radius: 14px; padding: 18px; display: grid; gap: 16px; min-width: 0; align-content: start; }
+.cc-columns { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 1280px) { .cc-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cc-grid2 { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 640px) { .cc-grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cc-card label { display: grid; gap: 5px; font-size: 13px; font-weight: 600; color: var(--tx2); min-width: 0; }
+.cc-card label.cc-check { display: flex; align-items: center; gap: 8px; }
+.cc-card fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 16px; }
+.cc-field { width: 100%; max-width: 100%; min-height: 40px; box-sizing: border-box; font: inherit; font-size: 14px; color: var(--tx); background: var(--bg); border: 1px solid var(--bd); border-radius: 10px; padding: 8px 10px; }
+.cc-field:focus { outline: 2px solid color-mix(in srgb, var(--ac) 55%, transparent); outline-offset: 1px; border-color: var(--ac); }
+textarea.cc-field { min-height: 84px; resize: vertical; }
+.cc-btn { min-height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--ac); background: var(--ac); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.cc-btn:disabled { opacity: .5; cursor: not-allowed; }
+.cc-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.cc-alert, .cc-ok { margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--bd); border-inline-start-width: 4px; font-size: 13px; line-height: 1.55; }
+.cc-alert { border-color: var(--rd); background: color-mix(in srgb, var(--rd) 9%, transparent); }
+.cc-ok { border-color: var(--gn); background: color-mix(in srgb, var(--gn) 9%, transparent); }
+.cc-scroll { overflow-x: auto; }
+.cc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.cc-table th, .cc-table td { padding: 6px 8px; border-bottom: 1px solid var(--bd); text-align: start; }
+.cc-table th { color: var(--tx3); font-weight: 700; }
+.cc-cap { caption-side: top; text-align: start; font-weight: 700; padding-bottom: 6px; }
+.cc-pick { width: 100%; text-align: start; padding: 10px 12px; border: 1px solid var(--bd); border-radius: 10px; background: var(--bg); color: var(--tx); font: inherit; cursor: pointer; }
+.cc-pick:hover:not(:disabled) { border-color: var(--ac); }
+.cc-pick[aria-current="true"] { border-color: var(--ac); background: color-mix(in srgb, var(--ac) 6%, var(--bg)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ac) 16%, transparent); }
+.cc-detail { border-top: 1px solid var(--bd); padding-top: 16px; display: grid; gap: 16px; min-width: 0; }
+ol.cc-s2 { list-style: none; margin: 0; padding: 0; }
+.cc-event { border-inline-start: 2px solid var(--bd); padding-inline-start: 12px; }
