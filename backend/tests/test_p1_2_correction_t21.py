@@ -575,6 +575,18 @@ class CorrectionT21Tests(SiteBase):
         done = C.approve_correction(self.db, tl, asked["id"], self.when(self.today, 11))
         self.assertEqual(done["status"], "applied")
 
+    def test_the_list_names_the_person_and_can_ask_for_the_waiting_requests_only(self):
+        d = self.today - timedelta(days=1)
+        self.leader_add("in", d, "08:00")
+        asked = self.worker_request("add", "out", d, "16:00")
+        everything = C.correction_list(skip=0, limit=100, status=None, user=self.wm1, db=self.db)
+        self.assertTrue(everything and all(r["emp_name"] == "Yuan Worker" and r["emp_no"] == "Y1" for r in everything))
+        waiting = C.correction_list(skip=0, limit=100, status="pending_approval", user=self.wm1, db=self.db)
+        self.assertEqual([r["id"] for r in waiting], [asked["id"]])
+        mine = C.correction_list(skip=0, limit=100, status="applied", user=self.wk_y, db=self.db)
+        self.assertEqual([r["status"] for r in mine], ["applied"])          # the worker reads their own, filtered the same way
+        self.assertEqual(C.correction_list(skip=0, limit=100, status="pending_approval", user=self.wm2, db=self.db), [])   # W2's lead: nothing of W1
+
     def test_a_rejected_request_carries_the_reason_to_the_worker(self):
         d = self.today - timedelta(days=1)
         self.leader_add("in", d, "08:00")

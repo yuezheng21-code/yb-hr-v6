@@ -60,3 +60,14 @@
 /* F-15 · /clock 考勤记录：已作废的打卡划掉、变淡，并带「已作废」标记（接口给 voided_at）；标记本身不划线 */
 .cx-voided td { opacity: .6; text-decoration: line-through; }
 .cx-voided .cx-chip { display: inline-flex; text-decoration: none; }
+
+/* 打卡更正 · 审批与直接更正台（pages/ClockCorrectionDesk.jsx）：组长、驻仓经理、HR 用的整页；复用上面的卡片、按钮和提示 */
+.cx-desk { width: 100%; max-width: 760px; margin: 0 auto; padding: 18px 16px 40px; color: var(--tx); display: grid; gap: 14px; }
+.cx-desk * { box-sizing: border-box; }
+.cx-h1 { margin: 0 0 4px; font-size: 20px; font-weight: 700; }
+.cx-tabs { display: flex; border-bottom: 1px solid var(--bd); }
+/* three tabs share the width and wrap their label (a long German or Arabic label must not push the last tab out of sight) */
+.cx-tab { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; min-height: 48px; padding: 4px 6px; border: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--tx2); font: inherit; font-size: 14px; font-weight: 600; line-height: 1.25; text-align: center; cursor: pointer; }
+.cx-tab[aria-selected="true"] { color: var(--tx); border-bottom-color: var(--ac); }
+.cx-tab .cx-badge { margin-inline-start: 0; }
+.cx-panel { display: grid; gap: 12px; }

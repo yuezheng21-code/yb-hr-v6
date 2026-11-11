@@ -1,0 +1,231 @@
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../services/api.js';
+import { useLang } from '../context/LangContext.jsx';
+import { businessToday, formatDate, formatDateTime, formatNumber } from '../i18n/locale.js';
+import { deskText } from '../components/clockDeskText.js';
+import {
+  PAGE, dayPunchesUrl, dayStateKey, earliestDate, employeeSearchUrl, failureKey, isRealDate, mayNeedFold, pageOf, pageUrl, pendingUrl, reasonOk,
+  mayUseDesk, recentPeople, rowLabelKey, rowStatus, sendDesk, usablePunches,
+} from '../components/clockCorrectionForm.js';
+import '../styles/corrections.css';
+
+// 打卡更正 · 审批与直接更正：给现场负责人（组长、驻仓经理…）和 HR。工人的申请在这里批准或驳回，漏打卡、打错卡也可以直接替工人更正。
+// 范围、窗口和时间线规则都由服务端裁决（services/clock_corrections.py）；这里只拦明显的错误，并把结果和「这一天现在是什么样」讲清楚。
+const TONE = { pending_approval: 'wait', applied: 'ok', rejected: 'bad', withdrawn: '' };
+const initialForm = today => ({ person: null, kind: 'add', clock_type: 'out', work_date: today, clock_time: '', warehouse_code: '', day_offset: '0', time_fold: '', punch: null, reason: '' });
+const emptyDay = { state: 'idle', list: [] };
+
+// A different account gets a fresh subtree at once, including what was typed and callbacks still on their way.
+export default function ClockCorrectionDesk({ token, user }) {
+  const { lang } = useLang();
+  if (!mayUseDesk(user)) return <main className="cx-desk" dir={lang === 'ar' ? 'rtl' : 'ltr'} data-no-i18n><p className="cx-note" data-tone="warn" role="status">{deskText(lang).noAccess}</p></main>;
+  return <Desk key={`${token ?? ''}:${user?.id}:${user?.username}`} token={token} />;
+}
+
+function Desk({ token }) {
+  const { lang } = useLang();
+  const text = deskText(lang);
+  const today = businessToday();
+  const [tab, setTab] = useState('pending');
+  const [lists, setLists] = useState({ pending: { rows: [], more: false, skip: 0, state: 'loading' }, history: { rows: [], more: false, skip: 0, state: 'idle' } });
+  const [days, setDays] = useState({}), [rejecting, setRejecting] = useState({});
+  const [busy, setBusy] = useState(false), [message, setMessage] = useState(null);
+  const active = useRef(false), locked = useRef(false), shown = useRef(null), where = useRef('direct');
+  // direct correction
+  const [form, setForm] = useState(() => initialForm(today)), [query, setQuery] = useState(''), [found, setFound] = useState({ state: 'idle', list: [] });
+  const [formDay, setFormDay] = useState(emptyDay);
+  const seq = useRef(0), searchSeq = useRef(0);
+
+  const say = (tone, key, extra, at = where.current) => setMessage({ tone, at, key, ...(extra || {}) });
+  const fail = e => { const key = failureKey(e); setMessage({ tone: 'error', at: where.current, ...(key ? { key } : { raw: e?.message || '' }) }); };
+  const setList = (name, patch) => setLists(l => ({ ...l, [name]: { ...l[name], ...patch } }));
+  const load = async (name, skip = 0) => {
+    const page = pageOf(await api(name === 'pending' ? pendingUrl(skip) : pageUrl(skip), { token }));
+    if (active.current) setList(name, { ...page, skip, state: 'ready' });
+  };
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  // a list is read again whenever its tab is opened (others decide requests and workers answer meanwhile); what was read before stays
+  // on screen until the new answer comes, and stays if the new read fails
+  const show = name => {
+    setLists(l => (l[name].state === 'ready' ? l : { ...l, [name]: { ...l[name], state: 'loading' } }));
+    load(name).catch(() => { if (active.current) setLists(l => (l[name].rows.length ? l : { ...l, [name]: { ...l[name], state: 'failed' } })); });
+  };
+  useEffect(() => { if (tab !== 'direct') show(tab); }, [tab, token]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // the direct form offers the people corrected lately: the history is read for them too, and again once a decision made it stale
+  useEffect(() => { if (tab === 'direct' && lists.history.state === 'idle') show('history'); }, [tab, lists.history.state]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (message && shown.current?.scrollIntoView) shown.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [message]);
+
+  // the day of the person chosen for a direct correction: the punches to void, and the site
+  const windowOk = isRealDate(form.work_date) && form.work_date <= today && form.work_date >= earliestDate(today);
+  useEffect(() => {
+    if (!form.person || !windowOk) { setFormDay(emptyDay); return undefined; }
+    const mine = ++seq.current;
+    setFormDay(d => ({ ...d, state: 'loading' }));
+    api(dayPunchesUrl(form.work_date, form.person.id), { token })
+      .then(r => { if (active.current && mine === seq.current) setFormDay({ state: 'ready', list: usablePunches(r) }); })
+      .catch(() => { if (active.current && mine === seq.current) setFormDay({ state: 'failed', list: [] }); });
+    return undefined;
+  }, [form.person?.id, form.work_date, windowOk, token]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const codes = [...new Set(formDay.list.map(p => p.warehouse_code).filter(Boolean))];
+  useEffect(() => { if (form.kind === 'add' && !form.warehouse_code && codes.length === 1) setForm(f => (f.warehouse_code ? f : { ...f, warehouse_code: codes[0] })); }, [formDay.state]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // searching for the person: the employee list is the lead's own data scope
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) { setFound({ state: 'idle', list: [] }); return undefined; }
+    const mine = ++searchSeq.current;
+    const timer = setTimeout(() => {
+      setFound(f => ({ ...f, state: 'loading' }));
+      api(employeeSearchUrl(q), { token })
+        .then(r => { if (active.current && mine === searchSeq.current) setFound({ state: 'ready', list: Array.isArray(r) ? r.filter(x => Number.isSafeInteger(x?.id)).slice(0, 8) : [] }); })
+        .catch(() => { if (active.current && mine === searchSeq.current) setFound({ state: 'failed', list: [] }); });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [query, token]);
+
+  const update = (key, value) => setForm(f => ({ ...f, [key]: value, ...(key === 'work_date' || key === 'kind' ? { punch: null } : {}) }));
+  const run = async (action, row, at) => {
+    if (locked.current) return;
+    locked.current = true; setBusy(true); setMessage(null); where.current = at;
+    try {
+      if (action === 'page') await load(row.list, row.skip);
+      else {
+        const result = await sendDesk(api, token, action, { form, row, reason: rejecting[row?.id] || '', today });
+        if (!active.current) return;
+        // the request leaves the list once it is decided: its answer is shown above the list, where it stays
+        say('ok', action === 'approve' ? 'approvedDone' : action === 'reject' ? 'rejectedDone' : 'directDone', { dayState: result.day_state }, row ? 'list' : at);
+        if (action === 'direct') { setForm(initialForm(today)); setQuery(''); setFormDay(emptyDay); }
+        if (row) { setRejecting(r => ({ ...r, [row.id]: undefined })); setDays(d => ({ ...d, [row.id]: undefined })); }
+        setList('history', { state: 'idle' });
+        try { await load('pending'); } catch { if (active.current) setList('pending', { state: 'failed' }); }
+      }
+    } catch (e) { if (active.current) fail(e); }
+    finally { if (active.current) setBusy(false); locked.current = false; }
+  };
+  const toggleDay = async row => {
+    if (days[row.id]) { setDays(d => ({ ...d, [row.id]: undefined })); return; }
+    setDays(d => ({ ...d, [row.id]: { state: 'loading', list: [] } }));
+    try {
+      const r = await api(dayPunchesUrl(row.work_date, row.employee_id), { token });
+      if (active.current) setDays(d => ({ ...d, [row.id]: { state: 'ready', list: usablePunches(r) } }));
+    } catch { if (active.current) setDays(d => ({ ...d, [row.id]: { state: 'failed', list: [] } })); }
+  };
+
+  const noteAt = at => message && message.at === at && <>
+    <p ref={shown} className="cx-note" data-tone={message.tone} role={message.tone === 'error' ? 'alert' : 'status'}>{message.key ? text[message.key] : message.raw}</p>
+    {message.dayState && dayStateKey(message.dayState) && <p className="cx-note" data-tone={message.dayState === 'unpaired' ? 'warn' : 'ok'} role="status">{text[dayStateKey(message.dayState)]}</p>}
+  </>;
+  const field = (label, control) => <label className="cx-field"><span>{label}</span>{control}</label>;
+  const punchLine = p => <><b dir="ltr">{p.clock_time}</b> · {text[p.clock_type]} · <bdi>{p.warehouse_code}</bdi>{p.day_offset === 1 && <small> · {text.nextDayMark}</small>}{p.voided && <small> · {text.voided}</small>}</>;
+  const who = row => <><bdi>{row.emp_name || `#${row.employee_id}`}</bdi>{row.emp_no && <small> · <bdi>{row.emp_no}</bdi></small>}</>;
+  const meta = row => <div className="cx-meta"><bdi>{formatDate(row.work_date, lang)}</bdi> · <bdi dir="ltr">{row.clock_time}</bdi> · <bdi>{row.warehouse_code}</bdi>{row.day_offset === 1 && <> · {text.nextDayMark}</>}{row.created_at && <> · {text.filedAt} <bdi>{formatDateTime(`${row.created_at}Z`, lang)}</bdi></>}</div>;
+  const nPending = lists.pending.rows.length;
+  const showFold = form.kind === 'add' && mayNeedFold(form.work_date, form.day_offset);
+
+  const pendingCard = row => {
+    const day = days[row.id], reject = rejecting[row.id];
+    return <li key={row.id} className="cx-row">
+      <div className="cx-row-top"><b>{who(row)}</b><span className="cx-chip" data-tone="wait">{text[rowLabelKey(row)]}</span></div>
+      {meta(row)}
+      <p className="cx-text" dir="auto">{row.reason}</p>
+      {day && <div className="cx-punches" aria-label={text.dayPunches}>
+        <span className="cx-lab">{text.dayPunches}</span>
+        {day.state === 'loading' && <p className="cx-hint" role="status">{text.punchesLoading}</p>}
+        {day.state === 'failed' && <p className="cx-hint">{text.punchesFailed}</p>}
+        {day.state === 'ready' && !day.list.length && <p className="cx-hint">{text.noPunches}</p>}
+        {day.list.map(p => <div key={p.id} className="cx-punch" data-voided={p.voided ? 'true' : 'false'} style={row.event_id === p.id ? { borderColor: 'var(--rd)' } : undefined}><span>{punchLine(p)}{row.event_id === p.id && <small> · {text.thisOne}</small>}</span></div>)}
+      </div>}
+      {reject === undefined ? <div className="cx-actions">
+        <button type="button" className="cx-btn" data-primary="true" disabled={busy} onClick={() => run('approve', row, `row:${row.id}`)}>{text.approve}</button>
+        <button type="button" className="cx-btn" disabled={busy} onClick={() => setRejecting(r => ({ ...r, [row.id]: '' }))}>{text.reject}</button>
+        <button type="button" className="cx-btn" data-quiet="true" disabled={busy && !day} onClick={() => toggleDay(row)}>{day ? text.hideDay : text.showDay}</button>
+      </div> : <div className="cx-reply">
+        <label className="cx-field"><span>{text.rejectReason}</span><textarea dir="auto" value={reject} onChange={e => setRejecting(r => ({ ...r, [row.id]: e.target.value }))} /></label>
+        <div className="cx-actions">
+          <button type="button" className="cx-btn" data-primary="true" disabled={busy || !reasonOk(reject)} onClick={() => run('reject', row, `row:${row.id}`)}>{text.rejectConfirm}</button>
+          <button type="button" className="cx-btn" data-quiet="true" disabled={busy} onClick={() => setRejecting(r => ({ ...r, [row.id]: undefined }))}>{text.cancel}</button>
+        </div></div>}
+      {noteAt(`row:${row.id}`)}
+    </li>;
+  };
+  const historyRow = row => <li key={row.id} className="cx-row">
+    <div className="cx-row-top"><b>{who(row)}</b><span className="cx-chip" data-tone={TONE[rowStatus(row)]}>{text[rowStatus(row)] || rowStatus(row)}</span></div>
+    <div className="cx-meta">{text[rowLabelKey(row)]} · <bdi>{formatDate(row.work_date, lang)}</bdi> · <bdi dir="ltr">{row.clock_time}</bdi> · <bdi>{row.warehouse_code}</bdi>{row.day_offset === 1 && <> · {text.nextDayMark}</>}</div>
+    <p className="cx-text" dir="auto">{row.reason}</p>
+    {row.status === 'rejected' && !row.withdrawn && row.reject_reason && <><span className="cx-lab">{text.rejectReason}</span><p className="cx-text" dir="auto">{row.reject_reason}</p></>}
+    {row.worker_objection && <><span className="cx-lab">{text.objection}</span><p className="cx-text" dir="auto">{row.worker_objection}</p></>}
+    {row.status === 'applied' && text[`ws_${row.worker_status}`] && <div className="cx-meta">{text[`ws_${row.worker_status}`]}</div>}
+  </li>;
+  const pager = name => <div className="cx-pager">
+    <button type="button" className="cx-btn" data-quiet="true" disabled={busy || lists[name].skip === 0} onClick={() => run('page', { list: name, skip: Math.max(0, lists[name].skip - PAGE) }, 'pager')}>{text.prev}</button>
+    <button type="button" className="cx-btn" data-quiet="true" disabled={busy} onClick={() => run('page', { list: name, skip: lists[name].skip }, 'pager')}>{text.refresh}</button>
+    <button type="button" className="cx-btn" data-quiet="true" disabled={busy || !lists[name].more} onClick={() => run('page', { list: name, skip: lists[name].skip + PAGE }, 'pager')}>{text.pageNext}</button>
+  </div>;
+  const listBody = (name, render, empty) => { const l = lists[name]; return l.state === 'loading' || l.state === 'idle' ? <p className="cx-empty" role="status">{text.loading}</p>
+    : l.state === 'failed' ? <p className="cx-note" data-tone="error" role="alert">{text.loadFailed}</p>
+    : !l.rows.length ? <p className="cx-empty">{empty}</p> : <ul className="cx-list">{l.rows.map(render)}</ul>; };
+  const recents = recentPeople([...lists.pending.rows, ...lists.history.rows]).slice(0, 6);
+  const choose = person => { setForm(f => ({ ...f, person, punch: null })); setQuery(''); setFound({ state: 'idle', list: [] }); };
+
+  return <main className="cx-desk" dir={lang === 'ar' ? 'rtl' : 'ltr'} data-no-i18n>
+    <header><h1 className="cx-h1">{text.title}</h1><p className="cx-help">{text.lead}</p></header>
+    <div className="cx-tabs" role="tablist">
+      {[['pending', text.tabPending, nPending], ['direct', text.tabDirect, 0], ['history', text.tabHistory, 0]].map(([key, label, n]) =>
+        <button key={key} type="button" role="tab" aria-selected={tab === key} className="cx-tab" onClick={() => { setTab(key); setMessage(null); }}>{label}{n > 0 && <span className="cx-badge">{formatNumber(n, lang)}</span>}</button>)}
+    </div>
+
+    {tab === 'pending' && <section role="tabpanel" className="cx-panel">
+      {noteAt('list')}
+      {listBody('pending', pendingCard, text.pendingEmpty)}
+      {noteAt('pager')}
+      {(lists.pending.more || lists.pending.skip > 0) && pager('pending')}
+    </section>}
+
+    {tab === 'direct' && <section role="tabpanel" className="cx-panel">
+      <form className="cx-form" onSubmit={e => { e.preventDefault(); run('direct', null, 'direct'); }}>
+        <fieldset disabled={busy}>
+          {form.person ? <div className="cx-row-top"><b>{text.forPerson} <bdi>{form.person.name}</bdi>{form.person.emp_no && <small> · <bdi>{form.person.emp_no}</bdi></small>}</b>
+            <button type="button" className="cx-btn" data-quiet="true" onClick={() => update('person', null)}>{text.personChange}</button></div>
+            : <div className="cx-punches">
+              {field(text.person, <input type="search" dir="auto" autoComplete="off" value={query} placeholder={text.personSearch} onChange={e => setQuery(e.target.value)} />)}
+              {found.state === 'loading' && <p className="cx-hint" role="status">{text.loading}</p>}
+              {found.state === 'failed' && <p className="cx-hint">{text.searchFailed}</p>}
+              {found.state === 'ready' && !found.list.length && <p className="cx-hint">{text.personNone}</p>}
+              {found.list.map(p => <button key={p.id} type="button" className="cx-punch" onClick={() => choose({ id: p.id, name: p.name, emp_no: p.emp_no })}><span><bdi>{p.name}</bdi> <small>· <bdi>{p.emp_no}</bdi></small></span></button>)}
+              {!found.list.length && recents.length > 0 && <><span className="cx-lab">{text.personRecent}</span>{recents.map(p => <button key={p.id} type="button" className="cx-punch" onClick={() => choose(p)}><span><bdi>{p.name}</bdi> <small>· <bdi>{p.emp_no}</bdi></small></span></button>)}</>}
+            </div>}
+          <div className="cx-seg" role="radiogroup" aria-label={text.tabDirect}>
+            {[['add', 'kindAdd'], ['void', 'kindVoid']].map(([value, key]) => <label key={value}><input type="radio" name="cx-desk-kind" value={value} checked={form.kind === value} onChange={() => update('kind', value)} />{text[key]}</label>)}
+          </div>
+          {field(text.date, <input type="date" required value={form.work_date} min={earliestDate(today)} max={today} onChange={e => update('work_date', e.target.value)} />)}
+          {form.kind === 'void' ? <div className="cx-punches" role="radiogroup" aria-label={text.pickPunch}>
+            <span className="cx-lab">{text.pickPunch}</span>
+            {!form.person && <p className="cx-hint">{text.personInvalid}</p>}
+            {form.person && formDay.state === 'loading' && <p className="cx-hint" role="status">{text.punchesLoading}</p>}
+            {form.person && formDay.state === 'failed' && <p className="cx-hint">{text.punchesFailed}</p>}
+            {form.person && formDay.state === 'ready' && !formDay.list.some(p => !p.voided) && <p className="cx-hint">{text.noPunches}</p>}
+            {formDay.list.map(p => <label key={p.id} className="cx-punch" data-voided={p.voided ? 'true' : 'false'}>
+              <input type="radio" name="cx-desk-punch" disabled={p.voided} checked={form.punch?.id === p.id} onChange={() => setForm(f => ({ ...f, punch: p }))} /><span>{punchLine(p)}</span></label>)}
+          </div> : <>
+            <div className="cx-grid">
+              {field(text.direction, <select value={form.clock_type} onChange={e => update('clock_type', e.target.value)}><option value="in">{text.in}</option><option value="out">{text.out}</option></select>)}
+              {field(text.time, <input type="time" required value={form.clock_time} onChange={e => update('clock_time', e.target.value)} />)}
+            </div>
+            {field(text.offset, <select value={form.day_offset} onChange={e => update('day_offset', e.target.value)}><option value="0">{text.same}</option><option value="1">{text.nextDay}</option></select>)}
+            {showFold && field(text.fold, <select value={form.time_fold} onChange={e => update('time_fold', e.target.value)}><option value="">{text.foldAuto}</option><option value="0">{text.foldFirst}</option><option value="1">{text.foldSecond}</option></select>)}
+            {field(text.site, <input dir="ltr" list="cx-desk-codes" required maxLength={10} autoCapitalize="characters" value={form.warehouse_code} onChange={e => update('warehouse_code', e.target.value.toUpperCase())} />)}
+            <datalist id="cx-desk-codes">{codes.map(c => <option key={c} value={c} />)}</datalist>
+          </>}
+          {field(text.reason, <textarea dir="auto" required value={form.reason} onChange={e => update('reason', e.target.value)} />)}
+          <button type="submit" className="cx-btn" data-primary="true" disabled={busy}>{busy ? text.sending : text.directSubmit}</button>
+        </fieldset>
+        {noteAt('direct')}
+      </form>
+    </section>}
+
+    {tab === 'history' && <section role="tabpanel" className="cx-panel">
+      {listBody('history', historyRow, text.empty)}
+      {noteAt('pager')}
+      {(lists.history.more || lists.history.skip > 0) && pager('history')}
+    </section>}
+  </main>;
+}

@@ -258,5 +258,10 @@
     "de": "Für diesen Tag warten bereits viele Anträge auf Prüfung. Bitte die Bearbeitung durch die Standortleitung abwarten oder nicht mehr benötigte Anträge zurückziehen.",
     "en": "Many requests for this day are already awaiting approval. Please wait for the site lead to handle them, or withdraw the ones you no longer need.",
     "ar": "يوجد بالفعل عدد كبير من الطلبات لهذا اليوم بانتظار الموافقة. يرجى انتظار معالجتها من مسؤول الموقع أو سحب ما لا تحتاجه منها."
+  },
+  "打卡更正": {
+    "de": "Stempelzeiten korrigieren",
+    "en": "Clock corrections",
+    "ar": "تصحيح تسجيلات الحضور"
   }
 }

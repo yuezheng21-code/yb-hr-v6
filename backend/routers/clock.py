@@ -95,6 +95,7 @@ def correction_punches(work_date: date, employee_id: Optional[int] = Query(None,
 
 @router.get('/corrections')
 def correction_list(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+                    status: Optional[Literal['pending_approval', 'applied', 'rejected']] = None,
                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     from backend.models.clock import ClockCorrection
     from backend.services.clock_corrections import _view
@@ -119,7 +120,14 @@ def correction_list(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le
     else:
         emp = _resolve_employee(user, db)
         stmt = stmt.where(ClockCorrection.employee_id == emp.id)
+    if status:   # the approval desk asks for the requests that wait, not the whole history
+        stmt = stmt.where(ClockCorrection.status == status)
     out = [_view(r) for r in db.scalars(stmt.order_by(ClockCorrection.id.desc()).offset(skip).limit(limit))]
+    # who it is about: the people a lead may act for (or the worker's own name), never the internal id alone
+    names = {i: (n, no) for i, n, no in db.execute(select(Employee.id, Employee.name, Employee.emp_no).where(
+        Employee.id.in_({r['employee_id'] for r in out} or {-1})))}
+    for r in out:
+        r['emp_name'], r['emp_no'] = names.get(r['employee_id'], (None, None))
     # why a request was turned down, or that the worker took it back: kept in the audit trail, shown with the row
     # (the worker has no other way to read it)
     rejected = [str(r['id']) for r in out if r['status'] == 'rejected']

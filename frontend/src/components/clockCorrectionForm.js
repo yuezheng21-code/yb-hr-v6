@@ -93,7 +93,7 @@ export function failureKey(error) {
   if (error.status === 422) return 'invalid';
   return null;
 }
-const KNOWN = Object.fromEntries(['reasonInvalid', 'timeInvalid', 'dateRange', 'siteInvalid', 'eventInvalid', 'stateInvalid', 'unknown'].map(k => [k, 1]));
+const KNOWN = Object.fromEntries(['reasonInvalid', 'timeInvalid', 'dateRange', 'siteInvalid', 'eventInvalid', 'stateInvalid', 'personInvalid', 'unknown'].map(k => [k, 1]));
 
 // ── sending ──
 const checked = async promise => {
@@ -111,5 +111,37 @@ export async function sendCorrection(api, token, action, { form, row, reason, to
     return checked(api(`${ROOT}/${row.id}/object`, { method: 'POST', token, body: { reason: String(reason).trim() } }));
   }
   if (action === 'withdraw' && canWithdraw(row)) return checked(api(`${ROOT}/${row.id}/withdraw`, { method: 'POST', token }));
+  throw new Error('stateInvalid');
+}
+
+// ── the desk of the people who decide (site leads, HR): approve / reject a request, or correct directly ──
+/** Who may open the desk — the roles the server lets decide a correction (routers/clock.py ROLL_CALL_ROLES; a test keeps them equal). */
+export const DESK_ROLES = ['admin', 'hr', 'mgr', 'wh', 'warehouse_manager', 'team_leader', 'operations_director', 'regional_manager'];
+export const mayUseDesk = user => Boolean(user) && DESK_ROLES.includes(user.role);
+export const pendingUrl = skip => `${ROOT}?status=pending_approval&skip=${skip}&limit=${PAGE + 1}`;
+export const dayPunchesUrl = (workDate, employeeId) => `${punchesUrl(workDate)}&employee_id=${encodeURIComponent(employeeId)}`;
+export const employeeSearchUrl = q => `/api/v1/employees?status=active&limit=8&q=${encodeURIComponent(String(q).trim())}`;
+export const personOf = row => ({ id: row.employee_id, name: row.emp_name || `#${row.employee_id}`, emp_no: row.emp_no || '' });
+/** The people the corrections in view are about, once each — a quick pick for the direct form. */
+export const recentPeople = rows => [...new Map(rows.map(row => [row.employee_id, personOf(row)])).values()];
+/** What the day looks like after a correction (the service's day_state), as the key of the text to show. */
+const DAY_STATE_KEYS = { complete: 'dayComplete', unpaired: 'dayUnpaired', running: 'dayRunning', empty: 'dayEmpty' };
+export const dayStateKey = state => (Object.hasOwn(DAY_STATE_KEYS, state) ? DAY_STATE_KEYS[state] : null);
+
+/** The body of a direct correction (POST /corrections): the request's fields, the person, and who enters it. */
+export function directBody(form, today) {
+  const id = Number(form.person?.id);
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error('personInvalid');
+  return { ...correctionRequest(form, today), employee_id: id, source: 'leader' };
+}
+/** approve | reject | direct. api: services/api.js; throws Error(key) for what is wrong before sending. */
+export async function sendDesk(api, token, action, { form, row, reason, today } = {}) {
+  if (action === 'direct') return checked(api(ROOT, { method: 'POST', token, body: directBody(form, today) }));
+  if (!row || !Number.isSafeInteger(row.id) || row.id < 1 || row.status !== 'pending_approval') throw new Error('stateInvalid');
+  if (action === 'approve') return checked(api(`${ROOT}/${row.id}/approve`, { method: 'POST', token }));
+  if (action === 'reject') {
+    if (!reasonOk(reason)) throw new Error('reasonInvalid');
+    return checked(api(`${ROOT}/${row.id}/reject`, { method: 'POST', token, body: { reason: String(reason).trim() } }));
+  }
   throw new Error('stateInvalid');
 }

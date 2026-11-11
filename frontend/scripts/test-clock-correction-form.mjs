@@ -1,11 +1,14 @@
 // The worker's 打卡更正 panel: what it sends, what a row allows, how failures read, and that every language has every text.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import {
-  PAGE, canWithdraw, correctionRequest, earliestDate, failureKey, lastSundayOfOctober, mayNeedFold, needsAnswer, openCount, pageOf, pageUrl,
-  punchesUrl, reasonLength, rowStatus, sendCorrection, usablePunches,
+  PAGE, canWithdraw, correctionRequest, dayPunchesUrl, dayStateKey, directBody, earliestDate, employeeSearchUrl, failureKey, lastSundayOfOctober,
+  DESK_ROLES, mayNeedFold, mayUseDesk, needsAnswer, openCount, pageOf, pageUrl, pendingUrl, personOf, punchesUrl, reasonLength, recentPeople, rowStatus, sendCorrection,
+  sendDesk, usablePunches,
 } from '../src/components/clockCorrectionForm.js';
 import { TEXT, fill, textFor } from '../src/components/clockCorrectionText.js';
+import { DESK, deskText } from '../src/components/clockDeskText.js';
 
 const TODAY = '2026-11-10';
 const add = over => ({ kind: 'add', clock_type: 'out', work_date: '2026-11-09', clock_time: '17:00', warehouse_code: ' qa1 ', day_offset: '0', time_fold: '', punch: null, reason: '手机没电漏打卡了', ...over });
@@ -151,4 +154,105 @@ test('the help text keeps the owner\'s rules apart: submitted or approved hours 
   assert.match(TEXT.en.help, /submitted or approved[^.]*site manager/);
   assert.match(TEXT.en.help, /Locked hours are never changed[^.]*next financial period/);
   assert.match(TEXT.de.help, /Gesperrte Zeiten werden nicht verändert[^.]*nächsten Abrechnungsperiode/);
+});
+
+// ── the desk of the people who decide (pages/ClockCorrectionDesk.jsx) ──
+const waiting = over => ({ id: 31, status: 'pending_approval', source: 'worker', employee_id: 21, emp_name: 'Test Worker', emp_no: 'E021', ...over });
+const person = { id: 21, name: 'Test Worker', emp_no: 'E021' };
+
+test('desk urls: the waiting requests, the punches of another person\'s day, the employee search (always encoded)', () => {
+  assert.equal(pendingUrl(0), '/api/v1/clock/corrections?status=pending_approval&skip=0&limit=51');
+  assert.equal(pendingUrl(50), '/api/v1/clock/corrections?status=pending_approval&skip=50&limit=51');
+  assert.equal(dayPunchesUrl('2026-11-09', 21), '/api/v1/clock/corrections/punches?work_date=2026-11-09&employee_id=21');
+  assert.equal(employeeSearchUrl(' Müller & Co '), '/api/v1/employees?status=active&limit=8&q=M%C3%BCller%20%26%20Co');
+  assert.equal(employeeSearchUrl('a&status=left'), '/api/v1/employees?status=active&limit=8&q=a%26status%3Dleft');   // no way to add a parameter
+});
+
+test('desk people: a row names its person once; a row without a name falls back to the id, never to nothing', () => {
+  assert.deepEqual(personOf(waiting()), person);
+  assert.deepEqual(personOf({ employee_id: 5 }), { id: 5, name: '#5', emp_no: '' });
+  assert.deepEqual(recentPeople([waiting({ id: 3 }), waiting({ id: 2 }), waiting({ id: 1, employee_id: 8, emp_name: 'B', emp_no: 'E8' })]).map(p => p.id), [21, 8]);
+  assert.deepEqual(recentPeople([]), []);
+});
+
+test('desk: what the day looks like after a correction reads as the key of a text; an unknown state reads as nothing', () => {
+  assert.deepEqual(['complete', 'unpaired', 'running', 'empty'].map(dayStateKey), ['dayComplete', 'dayUnpaired', 'dayRunning', 'dayEmpty']);
+  for (const odd of [undefined, null, 'constructor', 'toString', 'x']) assert.equal(dayStateKey(odd), null);
+});
+
+test('desk: a direct correction names the person and enters as the site lead; an add and a void each send what the server compares', () => {
+  const body = directBody(add({ person, warehouse_code: 'qa1' }), TODAY);
+  assert.equal(body.employee_id, 21);
+  assert.equal(body.source, 'leader');
+  assert.equal(body.warehouse_code, 'QA1');
+  const gone = directBody(add({ person, kind: 'void', punch: punch({ day_offset: 1 }) }), TODAY);
+  assert.deepEqual([gone.kind, gone.event_id, gone.clock_time, gone.day_offset, gone.employee_id], ['void', 7, '08:05', 1, 21]);
+  for (const bad of [null, undefined, { id: 0 }, { id: -3 }, { id: 'x' }, { id: 1.5 }, {}]) {
+    assert.throws(() => directBody(add({ person: bad }), TODAY), e => e.message === 'personInvalid', JSON.stringify(bad));
+  }
+  assert.throws(() => directBody(add({ person, reason: 'kurz' }), TODAY), e => e.message === 'reasonInvalid');   // the same checks as the worker's form
+  assert.throws(() => directBody(add({ person, work_date: '2026-11-01' }), TODAY), e => e.message === 'dateRange');
+});
+
+test('desk sending: approve, reject and direct use their routes; nothing is sent for a request that is not waiting or without a reason', async () => {
+  const r = recorder({ id: 31, day_state: 'complete' });
+  await sendDesk(r.api, 'tk', 'approve', { row: waiting() });
+  assert.deepEqual([r.calls[0][0], r.calls[0][1].method], ['/api/v1/clock/corrections/31/approve', 'POST']);
+  await sendDesk(r.api, 'tk', 'reject', { row: waiting(), reason: '  时间对不上门禁记录  ' });
+  assert.equal(r.calls[1][0], '/api/v1/clock/corrections/31/reject');
+  assert.deepEqual(r.calls[1][1].body, { reason: '时间对不上门禁记录' });
+  const out = await sendDesk(r.api, 'tk', 'direct', { form: add({ person }), today: TODAY });
+  assert.equal(r.calls[2][0], '/api/v1/clock/corrections');
+  assert.equal(r.calls[2][1].body.employee_id, 21);
+  assert.equal(out.day_state, 'complete');
+  const before = r.calls.length;
+  for (const [action, row, reason] of [['approve', waiting({ status: 'applied' })], ['approve', waiting({ status: 'rejected' })], ['approve', null], ['approve', waiting({ id: 0 })],
+                                        ['reject', waiting(), 'no'], ['reject', waiting(), ''], ['reject', waiting({ status: 'applied' }), '原因很清楚的一条'], ['confirm', waiting()], ['withdraw', waiting()]]) {
+    await assert.rejects(sendDesk(r.api, 'tk', action, { row, reason }), e => ['stateInvalid', 'reasonInvalid'].includes(e.message), `${action} ${row?.status} ${reason}`);
+  }
+  await assert.rejects(sendDesk(r.api, 'tk', 'direct', { form: add({ person: null }), today: TODAY }), e => e.message === 'personInvalid');
+  assert.equal(r.calls.length, before);
+  for (const answer of [undefined, {}, { id: 0 }]) await assert.rejects(sendDesk(recorder(answer).api, 'tk', 'approve', { row: waiting() }), e => e.message === 'unknown');
+});
+
+test('desk texts: every language has every desk text; de / en / ar hold no Chinese; the others read English', () => {
+  const keys = Object.keys(DESK.zh);
+  for (const lang of ['de', 'en', 'ar']) {
+    assert.deepEqual(Object.keys(DESK[lang]).sort(), [...keys].sort(), `${lang}: the same keys as zh`);
+    for (const key of keys) {
+      assert.ok(DESK[lang][key].trim(), `${lang}.${key} is empty`);
+      assert.ok(!/[㐀-鿿]/.test(DESK[lang][key]), `${lang}.${key} has Chinese`);
+    }
+  }
+  assert.equal(deskText('hu').approve, DESK.en.approve);
+  assert.equal(deskText('constructor').approve, DESK.en.approve);
+  assert.equal(deskText('de').loading, TEXT.de.loading);          // the shared texts come from the worker panel
+  assert.equal(deskText('de').title, DESK.de.title);              // … and the desk's own win
+  assert.notEqual(deskText('zh').objection, TEXT.zh.objection);   // the lead reads the person's objection, not "your" objection
+});
+
+test('desk page: every text it asks for exists in every language, and the workflow states of the rows each have a label', () => {
+  const page = readFileSync(new URL('../src/pages/ClockCorrectionDesk.jsx', import.meta.url), 'utf8');
+  const asked = new Set([...page.matchAll(/\btext\.([A-Za-z_]\w*)/g)].map(m => m[1]));
+  for (const key of ['nextDayMark', 'voided', 'in', 'out']) asked.add(key);
+  assert.ok(asked.size > 40, `found ${asked.size} text keys`);
+  for (const lang of ['zh', 'de', 'en', 'ar']) {
+    const text = deskText(lang);
+    for (const key of asked) assert.ok(Object.hasOwn(text, key) && String(text[key]).trim(), `${lang}.${key}`);
+    for (const state of ['pending', 'confirmed', 'objected', 'deemed']) assert.ok(text[`ws_${state}`], `${lang}.ws_${state}`);
+    for (const k of ['add_in', 'add_out', 'void_in', 'void_out', 'pending_approval', 'applied', 'rejected', 'withdrawn']) assert.ok(text[k], `${lang}.${k}`);
+  }
+});
+
+test('desk roles: the page, the sidebar entry and the server agree on who decides a correction', () => {
+  const list = text => [...text.matchAll(/'([a-z_]+)'/g)].map(m => m[1]).sort();
+  const server = readFileSync(new URL('../../backend/routers/clock.py', import.meta.url), 'utf8').match(/^ROLL_CALL_ROLES = \{([^}]*)\}/m);
+  assert.ok(server, 'ROLL_CALL_ROLES not found');
+  assert.deepEqual([...DESK_ROLES].sort(), list(server[1].replace(/"/g, "'")));
+  const nav = readFileSync(new URL('../src/router/index.jsx', import.meta.url), 'utf8').match(/key: 'clock_corrections'[^\n]*roles: \[([^\]]*)\]/);
+  assert.ok(nav, 'nav entry not found');
+  assert.deepEqual([...DESK_ROLES].sort(), list(nav[1]));
+  for (const role of DESK_ROLES) assert.equal(mayUseDesk({ role }), true, role);
+  for (const role of ['worker', 'client', 'fin', 'sup', undefined, 'constructor']) assert.equal(mayUseDesk({ role }), false, String(role));
+  assert.equal(mayUseDesk(null), false);
 });
