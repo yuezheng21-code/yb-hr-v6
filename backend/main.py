@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 import backend.database as database
 from backend.config import CORS_ORIGINS
+from backend.middleware.nul_guard import NulGuard
 
 # ── Startup readiness flag ────────────────────────────────────────────
 _db_lock = threading.Lock()
@@ -167,6 +168,7 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="神益实业 · 仓储运营与人力服务平台", version="7.0.0", lifespan=lifespan)
+app.add_middleware(NulGuard)   # F-26: a NUL character in a request is dropped before any route reads it (PostgreSQL refuses it)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
