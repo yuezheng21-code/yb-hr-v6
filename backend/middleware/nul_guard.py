@@ -1,22 +1,42 @@
-"""F-26: a NUL character (U+0000) is never real text in a request, and PostgreSQL refuses it in a string (the driver raises,
-the caller gets a 500). It is dropped from the path, the query string and from every string of a JSON body before anything reads them.
+"""F-26: a NUL character (U+0000) is never real text in a request, and PostgreSQL refuses it in a string (the driver raises, the
+caller gets a 500). Two layers:
 
-A pure ASGI middleware: the body of a JSON request up to MAX_BODY bytes is read once (and only looked at when the text for a NUL
-escape is in it), everything else — other content types, bigger bodies, uploads — passes through untouched."""
+* this middleware drops it from the path, the query string and every string of a JSON body before anything reads them, so a route
+  and its checks work with clean text;
+* database.install_nul_filter drops it from every string bound to a statement, whatever way it came in — form and multipart
+  fields, names of uploaded files, cells of an imported file, a mail from outside, a body of unknown length (chunked), a body
+  over MAX_BODY, a JSON body in a charset other than UTF-8.
+
+A pure ASGI middleware, the outermost one (also in front of the start-up gate, which looks at the path): the body of a JSON
+request up to MAX_BODY bytes is read once (and only looked at when the text for a NUL escape is in it), everything else passes
+through untouched."""
 import json
+from email.message import Message
+
+from backend.nul import strip_nul   # noqa: F401 — also importable from here
 
 MAX_BODY = 2_000_000   # bytes of a JSON body that are read and looked at; a bigger one goes through as it is
 
 
-def strip_nul(value):
-    """``value`` (a parsed JSON document) without U+0000 in any string, keys included."""
-    if isinstance(value, str):
-        return value.replace("\x00", "")
-    if isinstance(value, list):
-        return [strip_nul(v) for v in value]
-    if isinstance(value, dict):
-        return {strip_nul(k): strip_nul(v) for k, v in value.items()}
-    return value
+def strip_percent_00(query: bytes) -> bytes:
+    """``query`` without every "%00" — also one that the removal itself forms ("%%0000" → "%00" → ""): a stack, so linear time
+    even for a long run of '%' (a "%2500" is a literal "%00" and stays)."""
+    out = bytearray()
+    for b in query:
+        out.append(b)
+        if b == 0x30 and out.endswith(b"%00"):
+            del out[-3:]
+    return bytes(out)
+
+
+def is_json(content_type: bytes) -> bool:
+    """Does FastAPI read a body with this content type as JSON? Without the header, application/json and application/*+json."""
+    if not content_type:
+        return True
+    message = Message()
+    message["content-type"] = content_type.decode("latin-1")
+    subtype = message.get_content_subtype()
+    return message.get_content_maintype() == "application" and (subtype == "json" or subtype.endswith("+json"))
 
 
 class NulGuard:
@@ -28,15 +48,15 @@ class NulGuard:
             return await self.app(scope, receive, send)
         query = scope.get("query_string") or b""
         if b"%00" in query:   # "%2500" is a literal "%00": the '%' there is followed by "25", so it does not match
-            scope = {**scope, "query_string": query.replace(b"%00", b"")}
+            scope = {**scope, "query_string": strip_percent_00(query)}
         if "\x00" in (scope.get("path") or ""):   # a string path parameter ends up in a query as well
-            scope = {**scope, "path": scope["path"].replace("\x00", ""), "raw_path": (scope.get("raw_path") or b"").replace(b"%00", b"")}
+            scope = {**scope, "path": scope["path"].replace("\x00", ""), "raw_path": strip_percent_00(scope.get("raw_path") or b"")}
         headers = dict(scope.get("headers") or [])
         try:
             length = int(headers.get(b"content-length", b"-1"))
         except ValueError:
             length = -1
-        if not (0 <= length <= MAX_BODY and headers.get(b"content-type", b"").lower().startswith(b"application/json")):
+        if not (0 < length <= MAX_BODY and is_json(headers.get(b"content-type", b""))):
             return await self.app(scope, receive, send)
         chunks, more = [], True
         while more:
@@ -48,9 +68,11 @@ class NulGuard:
         body = b"".join(chunks)
         if b"\\u0000" in body:
             try:
-                body = json.dumps(strip_nul(json.loads(body)), ensure_ascii=False).encode("utf-8")
-            except ValueError:
-                pass   # not JSON after all: the route answers with its own 422
+                # ASCII output (the escapes of non-ASCII text come back as they were): a lone surrogate in the document cannot
+                # break the encoding, and the NUL is dropped all the same
+                body = json.dumps(strip_nul(json.loads(body))).encode("ascii")
+            except (ValueError, RecursionError):
+                pass   # not JSON after all (or nested beyond reason): the route answers with its own 422
             else:
                 scope = {**scope, "headers": [(k, str(len(body)).encode() if k == b"content-length" else v) for k, v in scope["headers"]]}
         sent = False

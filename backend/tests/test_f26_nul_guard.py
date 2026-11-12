@@ -1,11 +1,17 @@
-"""F-26: a NUL character in a request never reaches a route (PostgreSQL refuses it in a string with a 500)."""
+"""F-26: a NUL character in a request never reaches a route (PostgreSQL refuses it in a string with a 500).
+
+The middleware's part: the path, the query string and JSON bodies. What it leaves alone (forms, uploads, bodies of unknown length
+or over the limit, other charsets) is the database layer's: test_f26_nul_database.py."""
 import asyncio
+import json
+import time
 import unittest
+from unittest import mock
 
 import httpx
 from fastapi import FastAPI, Request
 
-from backend.middleware.nul_guard import MAX_BODY, NulGuard, strip_nul
+from backend.middleware.nul_guard import MAX_BODY, NulGuard, is_json, strip_nul, strip_percent_00
 
 
 def make_app():
@@ -20,6 +26,10 @@ def make_app():
     @app.post("/raw")
     async def raw(request: Request):
         return {"body": (await request.body()).decode("latin-1")}
+
+    @app.post("/nul")
+    async def nul(request: Request):
+        return {"has_nul": "\x00" in (await request.json())["a"]}
 
     @app.get("/p/{name}")
     async def p(name: str):
@@ -38,39 +48,107 @@ def call(method, url, **kw):
     return asyncio.run(go())
 
 
+JSON = {"content-type": "application/json"}
+
+
+def padded(escape: str, size: int) -> bytes:
+    """A JSON document of exactly ``size`` bytes with a NUL escape in a string."""
+    head, tail = b'{"r": "a' + escape.encode() + b'b", "pad": "', b'"}'
+    return head + b"x" * (size - len(head) - len(tail)) + tail
+
+
+def asgi(*, headers, messages, path="/x", raw_path=None, query=b"", reads=1, after=None):
+    """Drive the guard at the ASGI level, in front of an app that calls receive() ``reads`` times and records what it got. The
+    server hands out ``messages`` one by one, then ``after`` (default: a marker of its own) for every further receive(). Returns
+    (the scope the app was called with, what its receive() calls returned)."""
+    queue, seen = list(messages), {}
+    after = after or {"type": "http.request", "body": b"SERVER", "more_body": False}
+
+    async def receive():
+        return queue.pop(0) if queue else after
+
+    async def inner(scope, recv, send):
+        seen["scope"] = scope
+        seen["reads"] = [await recv() for _ in range(reads)]
+
+    async def send(_):
+        pass
+    scope = {"type": "http", "method": "POST", "path": path, "raw_path": raw_path if raw_path is not None else path.encode(),
+             "query_string": query, "headers": [(k.encode(), v.encode()) for k, v in headers.items()]}
+    asyncio.run(NulGuard(inner)(scope, receive, send))
+    return seen["scope"], seen["reads"]
+
+
+def chunk(body: bytes, more: bool = False):
+    return {"type": "http.request", "body": body, "more_body": more}
+
+
 class NulGuardTests(unittest.TestCase):
     def test_a_nul_in_a_json_string_is_dropped_keys_and_nested_values_included(self):
         body = '{"reason": "Zq\\u0000 ok", "n": 3, "list": ["a\\u0000b", {"k\\u0000ey": "v\\u0000"}], "none": null, "t": true}'
-        r = call("POST", "/echo", content=body, headers={"content-type": "application/json"})
+        r = call("POST", "/echo", content=body, headers=JSON)
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["json"], {"reason": "Zq ok", "n": 3, "list": ["ab", {"key": "v"}], "none": None, "t": True})
         self.assertEqual(r.json()["length"], str(r.json()["actual"]))               # the length the route is told is the one it reads
 
+    def test_every_nul_of_a_string_goes_not_only_the_first(self):
+        r = call("POST", "/echo", content='{"a": "\\u0000x\\u0000\\u0000y\\u0000"}', headers=JSON)
+        self.assertEqual(r.json()["json"], {"a": "xy"})
+
     def test_a_backslash_u0000_typed_as_text_is_not_a_nul(self):
         body = r'{"reason": "the text \\u0000 stays"}'                    # JSON for: the text \u0000 stays (a backslash, then u0000)
-        r = call("POST", "/echo", content=body, headers={"content-type": "application/json"})
+        r = call("POST", "/echo", content=body, headers=JSON)
         self.assertEqual(r.json()["json"], {"reason": "the text \\u0000 stays"})
 
     def test_a_body_without_a_nul_is_passed_on_byte_for_byte(self):
         body = '{"a":  "ü  ö", "b": [1, 2]}'                             # spacing and escapes of the client stay
-        r = call("POST", "/raw", content=body.encode(), headers={"content-type": "application/json"})
+        r = call("POST", "/raw", content=body.encode(), headers=JSON)
         self.assertEqual(r.json()["body"].encode("latin-1").decode("utf-8"), body)
 
-    def test_other_content_types_and_bodies_that_are_not_json_pass_through(self):
-        r = call("POST", "/raw", content=b"x\\u0000y", headers={"content-type": "text/plain"})
-        self.assertEqual(r.json()["body"], "x\\u0000y")
-        r = call("POST", "/raw", content=b'{"a": "\\u0000" broken', headers={"content-type": "application/json"})
+    def test_unicode_survives_the_rewrite(self):
+        r = call("POST", "/echo", content='{"a": "ü\\u0000漢字😀", "b": "\\ud83d\\ude00\\u0000"}'.encode(), headers=JSON)
+        self.assertEqual(r.json()["json"], {"a": "ü漢字😀", "b": "😀"})
+
+    def test_a_lone_surrogate_does_not_stop_the_nul_from_being_dropped(self):
+        r = call("POST", "/nul", content='{"a": "cut \\ud83d here \\u0000"}', headers=JSON)
+        self.assertEqual(r.json(), {"has_nul": False})
+
+    def test_json_in_another_content_type_is_not_touched(self):
+        for content_type in ("text/plain", "multipart/form-data; boundary=x", "application/x-www-form-urlencoded", "application/xml"):
+            r = call("POST", "/raw", content=b'{"a": "\\u0000"}', headers={"content-type": content_type})
+            self.assertEqual(r.json()["body"], '{"a": "\\u0000"}', content_type)
+        r = call("POST", "/raw", content=b'{"a": "\\u0000" broken', headers=JSON)
         self.assertEqual(r.json()["body"], '{"a": "\\u0000" broken')           # not valid JSON: the route decides
 
-    def test_a_body_over_the_limit_is_not_read(self):
-        big = '{"pad": "' + "x" * MAX_BODY + '", "r": "a\\u0000b"}'
-        r = call("POST", "/raw", content=big.encode(), headers={"content-type": "application/json"})
-        self.assertIn("a\\u0000b", r.json()["body"])
+    def test_the_content_types_fastapi_reads_as_json_are_all_guarded(self):
+        for headers in ({"content-type": "Application/JSON"}, {"content-type": "application/json; charset=utf-8"},
+                        {"content-type": "application/merge-patch+json"}, {}):    # no header: FastAPI reads the body as JSON too
+            r = call("POST", "/nul", content=b'{"a": "\\u0000"}', headers=headers)
+            self.assertEqual(r.json(), {"has_nul": False}, headers)
+        self.assertTrue(is_json(b"") and is_json(b"application/problem+json") and is_json(b"APPLICATION/JSON"))
+        self.assertFalse(is_json(b"text/json") or is_json(b"text/plain") or is_json(b"multipart/form-data") or is_json(b"application/jsonx"))
+
+    def test_the_limit_is_inclusive(self):
+        at, over = padded("\\u0000", MAX_BODY), padded("\\u0000", MAX_BODY + 1)
+        self.assertEqual((len(at), len(over)), (MAX_BODY, MAX_BODY + 1))
+        self.assertNotIn("\\u0000", call("POST", "/raw", content=at, headers=JSON).json()["body"])
+        self.assertIn("\\u0000", call("POST", "/raw", content=over, headers=JSON).json()["body"])   # too big to be read: the database layer's
 
     def test_a_nul_in_the_query_string_is_dropped_a_literal_percent_00_is_not(self):
         self.assertEqual(call("GET", "/q?q=Zq%00an&other=x").json(), {"q": "Zqan", "other": "x"})
         self.assertEqual(call("GET", "/q?q=%00%00").json(), {"q": "", "other": ""})
         self.assertEqual(call("GET", "/q?q=100%2500").json()["q"], "100%00")   # an encoded percent sign followed by 00
+
+    def test_a_percent_00_that_the_removal_itself_forms_is_dropped_too(self):
+        self.assertEqual(call("GET", "/q?q=ab%%0000c").json()["q"], "abc")
+        self.assertEqual(call("GET", "/q?q=%0%0000").json()["q"], "0")
+        self.assertEqual(call("GET", "/q?q=%%%000000").json()["q"], "")
+        self.assertEqual(strip_percent_00(b"q=ab%%0000c&r=%2500"), b"q=abc&r=%2500")
+
+    def test_a_long_run_of_percent_signs_costs_linear_time(self):
+        start = time.monotonic()
+        self.assertEqual(strip_percent_00(b"%" * 60_000 + b"00" * 60_000), b"")
+        self.assertLess(time.monotonic() - start, 1.0)
 
     def test_a_nul_in_a_path_parameter_is_dropped(self):
         self.assertEqual(call("GET", "/p/ab%00cd").json(), {"name": "abcd"})
@@ -79,9 +157,69 @@ class NulGuardTests(unittest.TestCase):
     def test_strip_nul(self):
         self.assertEqual(strip_nul({"a\x00": ["\x00x", 1, None]}), {"a": ["x", 1, None]})
 
-    def test_the_app_has_the_guard(self):
+    def test_the_guard_is_the_outermost_layer_so_the_start_up_gate_cannot_be_walked_around(self):
         from backend import main
-        self.assertIn(NulGuard, [m.cls for m in main.app.user_middleware])
+        self.assertIs(main.app.user_middleware[0].cls, NulGuard)
+
+        async def get(path):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://t") as client:
+                return await client.get(path)
+        with mock.patch.object(main, "_db_ready", False), mock.patch.object(main, "_db_failed", False):
+            for path in ("/api/v1/employees", "/%00api/v1/employees", "/api%00/v1/employees", "/ap%00i/v1/employees"):
+                r = asyncio.run(get(path))
+                self.assertEqual((path, r.status_code, r.headers.get("retry-after")), (path, 503, "5"))
+
+
+class NulGuardAsgiTests(unittest.TestCase):
+    """The parts httpx cannot show: the messages of a body, the replay, a client that goes away, the raw path."""
+
+    def test_a_body_of_several_messages_is_read_whole_and_replayed_once(self):
+        parts = [b'{"a": "x\\u0000y", ', b'"b": [1, ', b'2]}']
+        scope, reads = asgi(headers={"content-type": "application/json", "content-length": str(len(b"".join(parts)))},
+                            messages=[chunk(parts[0], True), chunk(parts[1], True), chunk(parts[2])], reads=3)
+        self.assertEqual(json.loads(reads[0]["body"]), {"a": "xy", "b": [1, 2]})
+        self.assertFalse(reads[0]["more_body"])
+        self.assertEqual([r["body"] for r in reads[1:]], [b"SERVER", b"SERVER"])      # after the replay: the server's own messages
+        self.assertEqual(dict(scope["headers"])[b"content-length"], str(len(reads[0]["body"])).encode())
+
+    def test_a_body_without_a_nul_is_replayed_as_it_was_sent(self):
+        whole = b'{"a":   1}'
+        _, reads = asgi(headers={"content-type": "application/json", "content-length": str(len(whole))},
+                        messages=[chunk(whole[:4], True), chunk(whole[4:])], reads=2)
+        self.assertEqual([r["body"] for r in reads], [whole, b"SERVER"])
+
+    def test_a_client_that_goes_away_before_the_body_is_complete_is_the_apps_to_handle(self):
+        gone = {"type": "http.disconnect"}
+        _, reads = asgi(headers={"content-type": "application/json", "content-length": "40"}, messages=[chunk(b'{"a": "x\\u00', True), gone],
+                        reads=1, after=gone)                                   # a server keeps answering "disconnected"
+        self.assertEqual(reads[0], gone)
+
+    def test_a_body_of_unknown_length_passes_through_for_the_database_layer(self):
+        body = b'{"a": "x\\u0000y"}'
+        _, reads = asgi(headers={"content-type": "application/json"}, messages=[chunk(body)], reads=2)      # no content-length (chunked)
+        self.assertEqual([r["body"] for r in reads], [body, b"SERVER"])
+
+    def test_an_empty_body_is_not_read(self):
+        _, reads = asgi(headers={"content-type": "application/json", "content-length": "0"}, messages=[chunk(b"")], reads=1)
+        self.assertEqual(reads[0]["body"], b"")
+
+    def test_a_body_nested_beyond_reason_is_left_to_the_route(self):
+        body = b"[" * 6000 + b'"\\u0000"' + b"]" * 6000
+        _, reads = asgi(headers={"content-type": "application/json", "content-length": str(len(body))}, messages=[chunk(body)], reads=1)
+        self.assertEqual(reads[0]["body"], body)
+
+    def test_the_raw_path_loses_its_nul_too(self):
+        scope, _ = asgi(headers={}, messages=[], path="/a\x00pi/x", raw_path=b"/a%00pi/x", query=b"q=1%00")
+        self.assertEqual((scope["path"], scope["raw_path"], scope["query_string"]), ("/api/x", b"/api/x", b"q=1"))
+
+    def test_other_scopes_are_not_touched(self):
+        seen = []
+
+        async def inner(scope, recv, send):
+            seen.append(scope)
+        scope = {"type": "websocket", "path": "/a\x00b", "headers": []}
+        asyncio.run(NulGuard(inner)(scope, None, None))
+        self.assertEqual(seen, [scope])
 
 
 if __name__ == "__main__":

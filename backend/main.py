@@ -168,7 +168,6 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="神益实业 · 仓储运营与人力服务平台", version="7.0.0", lifespan=lifespan)
-app.add_middleware(NulGuard)   # F-26: a NUL character in a request is dropped before any route reads it (PostgreSQL refuses it)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -205,6 +204,11 @@ async def db_readiness_gate(request: Request, call_next):
         import traceback
         traceback.print_exc()
         return JSONResponse(status_code=500, content={"detail": "服务器内部错误，请稍后重试或联系管理员"})
+
+
+# F-26: a NUL character in a request is dropped before any route reads it (PostgreSQL refuses it). Added last, so it is the
+# outermost layer: the start-up gate above tests the path, which must not carry a NUL ("/%00api/…") past it.
+app.add_middleware(NulGuard)
 
 
 @app.get("/health")
