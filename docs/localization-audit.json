@@ -1,9 +1,9 @@
 {
-  "scope": "Static JSX text, visible attributes, message calls and conditional literals. Lower bound; excludes dynamic payloads, PDFs, emails, WMS and browser validation.",
-  "catalog_sources": 1690,
+  "scope": "Static JSX text, visible attributes, message calls and conditional literals; worker / site / shared files need en + de + ar, office files de only. Lower bound; excludes dynamic payloads, PDFs, emails, WMS and browser validation.",
+  "catalog_sources": 1714,
   "files": 108,
-  "candidates": 5440,
-  "missing_candidates": 3731,
+  "candidates": 5442,
+  "missing_candidates": 3723,
   "by_file": {
     "src/components/AiProviderBox.jsx": {
       "candidates": 29,
@@ -27,7 +27,7 @@
     },
     "src/components/DataModal.jsx": {
       "candidates": 4,
-      "missing": 1
+      "missing": 0
     },
     "src/components/ExceptionTickets.jsx": {
       "candidates": 11,
@@ -207,7 +207,7 @@
     },
     "src/pages/IssueMonitor.jsx": {
       "candidates": 41,
-      "missing": 31
+      "missing": 30
     },
     "src/pages/Landing.jsx": {
       "candidates": 4,
@@ -231,7 +231,7 @@
     },
     "src/pages/MailInbox.jsx": {
       "candidates": 76,
-      "missing": 65
+      "missing": 64
     },
     "src/pages/ManagementReports.jsx": {
       "candidates": 26,
@@ -255,7 +255,7 @@
     },
     "src/pages/Operations.jsx": {
       "candidates": 171,
-      "missing": 137
+      "missing": 136
     },
     "src/pages/OrgChart.jsx": {
       "candidates": 11,
@@ -283,7 +283,7 @@
     },
     "src/pages/PersonnelFile.jsx": {
       "candidates": 123,
-      "missing": 103
+      "missing": 102
     },
     "src/pages/Quotations.jsx": {
       "candidates": 63,
@@ -335,15 +335,15 @@
     },
     "src/pages/SiteDispatch.jsx": {
       "candidates": 61,
-      "missing": 51
+      "missing": 50
     },
     "src/pages/SiteTablet.jsx": {
-      "candidates": 57,
+      "candidates": 58,
       "missing": 0
     },
     "src/pages/Skills.jsx": {
       "candidates": 110,
-      "missing": 90
+      "missing": 89
     },
     "src/pages/SlaReports.jsx": {
       "candidates": 180,
@@ -374,7 +374,7 @@
       "missing": 31
     },
     "src/pages/Timesheets.jsx": {
-      "candidates": 36,
+      "candidates": 37,
       "missing": 2
     },
     "src/pages/Verifications.jsx": {
@@ -395,7 +395,7 @@
     },
     "src/pages/WmsLinks.jsx": {
       "candidates": 92,
-      "missing": 78
+      "missing": 77
     },
     "src/pages/WorkStats.jsx": {
       "candidates": 29,
@@ -447,9 +447,7 @@
       "kind": "conditional",
       "source": "已设为当前使用的模型",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -458,9 +456,7 @@
       "kind": "message",
       "source": "清除这个供应商保存的密钥？清除后如果它是当前使用的模型，系统会回到环境变量或规则模式。",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -469,9 +465,7 @@
       "kind": "conditional",
       "source": "· 来自后台设置",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -480,9 +474,7 @@
       "kind": "conditional",
       "source": "· 来自运行环境变量",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -491,9 +483,7 @@
       "kind": "jsx",
       "source": "智能体模型（AI）",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -502,9 +492,7 @@
       "kind": "jsx",
       "source": "三步：① 到供应商网站申请密钥 ② 粘贴到对应行并保存 ③ 点「测试连接」，再点「设为当前」。不用进 Railway。 密钥加密保存，保存后不会再显示（只显示末 4 位）；助手「问助手」和「界面翻译」都用这里设的模型。",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -513,9 +501,7 @@
       "kind": "jsx",
       "source": "注意：下面「assistant_enabled」关闭时助手只给规则回答。",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -524,9 +510,7 @@
       "kind": "conditional",
       "source": "有免费额度",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -535,9 +519,7 @@
       "kind": "conditional",
       "source": "按量付费",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -546,9 +528,7 @@
       "kind": "conditional",
       "source": "✓ 当前",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -557,9 +537,7 @@
       "kind": "jsx",
       "source": "已保存密钥 ····",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -568,9 +546,7 @@
       "kind": "jsx",
       "source": "密钥来自运行环境变量",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -579,9 +555,7 @@
       "kind": "jsx",
       "source": "密钥",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -590,9 +564,7 @@
       "kind": "conditional",
       "source": "粘贴密钥",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -601,9 +573,7 @@
       "kind": "conditional",
       "source": "（留空用默认）",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -612,9 +582,7 @@
       "kind": "jsx",
       "source": "接口地址 base_url",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -623,9 +591,7 @@
       "kind": "conditional",
       "source": "收起高级",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -634,9 +600,7 @@
       "kind": "conditional",
       "source": "高级",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -645,9 +609,7 @@
       "kind": "conditional",
       "source": "测试中…",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -656,9 +618,7 @@
       "kind": "conditional",
       "source": "测试连接",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -667,9 +627,7 @@
       "kind": "conditional",
       "source": "设为当前",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -678,9 +636,7 @@
       "kind": "jsx",
       "source": "清除密钥",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -689,9 +645,7 @@
       "kind": "jsx",
       "source": "优先级：后台设置里「设为当前」的供应商 › 运行环境变量 › 规则模式。每次保存、测试、清除都记审计日志（只记末 4 位）。",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -700,9 +654,7 @@
       "kind": "jsx",
       "source": "培训合同（Berufsausbildungsvertrag）",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -711,9 +663,7 @@
       "kind": "jsx",
       "source": "培训职业 *",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -722,9 +672,7 @@
       "kind": "attribute",
       "source": "从列表选，或直接输入",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -733,9 +681,7 @@
       "kind": "jsx",
       "source": "个月",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -744,9 +690,7 @@
       "kind": "jsx",
       "source": "这份合同的培训期（月）*",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -755,9 +699,7 @@
       "kind": "conditional",
       "source": "一般 24 / 36 / 42 个月；缩短 / 延长要有 IHK 批准（§ 8 BBiG），最多 48 个月",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     },
     {
@@ -766,9 +708,7 @@
       "kind": "jsx",
       "source": "已完成 / 已认可的培训月数（没有就空着）",
       "missing": [
-        "en",
-        "de",
-        "ar"
+        "de"
       ]
     }
   ]
