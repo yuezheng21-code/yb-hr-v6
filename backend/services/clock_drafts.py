@@ -19,6 +19,8 @@ from typing import Optional
 
 from sqlalchemy import select
 
+from backend.services.shifts import instants, local_times
+
 AUTO_DRAFT_LOOKBACK_DAYS = 7
 
 
@@ -156,24 +158,45 @@ def _share_hours(nets: list[int], total: float) -> list[float]:
     return [h / 100 for h in hundredths]
 
 
-def _windows(parts) -> list[tuple[int, int, int]]:
-    """(start, end, recorded pause) per segment; a segment ends where the next one starts (the pause between stays with
-    the earlier segment), the last one at its last clock-out."""
+def clock_shifts(events) -> dict:
+    """F-23: for every event of a day (id(event) → minutes): the UTC minutes since the day's first event minus the wall-clock
+    minutes since it. 0 until a clock change; after it +60 (the repeated hour of October) or −60 (the missing hour of March).
+    What lies between two events in real time is the wall-clock difference plus the difference of these."""
+    events = [e for e in events if getattr(e, "voided_at", None) is None]
+    if len(events) < 2:
+        return {id(e): 0 for e in events}
+    loc, utc = local_times(events), instants(events)
+    return {id(e): int(round(((u - utc[0]) - (l - loc[0])).total_seconds() / 60)) for e, l, u in zip(events, loc, utc)}
+
+
+def _real(a: int, b: int, first, last, shift) -> int:
+    """Minutes that really passed between two events on the day's wall-clock timeline (a → b), ``shift`` from clock_shifts."""
+    return (b - a) + shift.get(id(last), 0) - shift.get(id(first), 0)
+
+
+def _windows(parts, shift=None) -> list[tuple[int, int, int, int]]:
+    """(start, end, recorded pause, real length) per segment — start / end on the wall-clock timeline (they are shown as
+    HH:MM), the length and the pause in minutes that really passed (F-23: a clock change inside the segment or inside a
+    pause counts; with no ``shift`` the wall-clock difference is taken). A segment ends where the next one starts (the
+    pause between stays with the earlier segment), the last one at its last clock-out."""
+    shift = shift or {}
     out = []
     for k, (_, run) in enumerate(parts):
         start = run[0][0]
         end = parts[k + 1][1][0][0] if k + 1 < len(parts) else run[-1][1]
-        out.append((start, end, end - start - sum(b - a for a, b, _, _ in run)))
+        last = parts[k + 1][1][0][2] if k + 1 < len(parts) else run[-1][3]
+        length = _real(start, end, run[0][2], last, shift)
+        out.append((start, end, length - sum(_real(a, b, i, o, shift) for a, b, i, o in run), length))
     return out
 
 
 def _share_extra(windows, extra: int) -> list[int]:
     """The statutory break minutes not covered by recorded pauses, booked on the longest segment first."""
     shares = [0] * len(windows)
-    for k in sorted(range(len(windows)), key=lambda i: -(windows[i][1] - windows[i][0] - windows[i][2])):
+    for k in sorted(range(len(windows)), key=lambda i: -(windows[i][3] - windows[i][2])):
         if extra <= 0:
             break
-        take = min(extra, windows[k][1] - windows[k][0] - windows[k][2])
+        take = min(extra, windows[k][3] - windows[k][2])
         shares[k], extra = take, extra - take
     return shares
 
@@ -251,25 +274,28 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                 continue
             from backend.services.shifts import dst_minutes
             dst = dst_minutes(rows)   # 1.1: durations in UTC (+60 over the October change, −60 in March)
+            # F-23: the pairs and the pauses between them are measured in the time that really passed, not on the wall clock:
+            # the missing hour of March / the repeated hour of October lies in a pair or in a pause
+            shift = clock_shifts(rows)
             gross_day = pairs[-1][1] - pairs[0][0] + dst
-            recorded_day = gross_day - sum(b - a for a, b, _, _ in pairs)
+            recorded_day = gross_day - sum(_real(a, b, i, o, shift) for a, b, i, o in pairs)
             answer, declared = declared_break(rows, planned)
             # 1.7: no automatic § 4 top-up any more — clocked breaks plus the worker's declaration; hours are not cut
             brk_day = max(recorded_day, declared) if (policy != "recorded" and answer in ("yes", "other")) else recorded_day
             parts = segments(pairs)            # F-P6: one draft per package segment (one segment = as before)
-            windows = _windows(parts)
+            windows = _windows(parts, shift)
             shares = _share_extra(windows, brk_day - recorded_day)
             # R3-P8: the segments' hours add up to the hours of the day as one shift (never more, each rounded alone
             # could); R3-P2: § 3 / § 4 / § 5 ArbZG are checked once for the whole day (a 换包 after midnight keeps the
             # work date, its segment starts on the next calendar day), before any of its drafts is added
             day_hours = round(max(0, gross_day - brk_day) / 60, 2)
-            seg_hours = (_share_hours([max(0, (e - s) - (rb + x)) for (s, e, rb), x in zip(windows, shares)], day_hours)
+            seg_hours = (_share_hours([max(0, length - (rb + x)) for (_, _, rb, length), x in zip(windows, shares)], day_hours)
                          if len(parts) > 1 else None)
             day_findings = (arbzg_violations(db, employee_id=employee.id, work_date=work_date, start_time=_hhmm(pairs[0][0]),
                                              end_time=_hhmm(pairs[-1][1]), hours=day_hours, break_minutes=brk_day)
                             if len(parts) > 1 else None)
-            for k, ((package_id, _run), (start, end, recorded_break), extra) in enumerate(zip(parts, windows, shares)):
-                gross, brk = end - start + (dst if len(parts) == 1 else 0), recorded_break + extra
+            for k, ((package_id, _run), (start, end, recorded_break, gross), extra) in enumerate(zip(parts, windows, shares)):
+                brk = recorded_break + extra
                 note = "Aus Stempelzeiten erzeugt / 由打卡记录自动生成"
                 if len(parts) > 1:
                     note += (f"；这一天在这个仓按工作包分成 {len(parts)} 段（换包或不同工作包的班），这是第 {k + 1} 段"
