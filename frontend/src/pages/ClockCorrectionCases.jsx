@@ -12,7 +12,7 @@ const TS_STATUS = { draft: '草稿', wh_pending: '待现场审批', fin_pending:
   rejected: '已拒绝', submitted: '已提交', approved: '已批准' };
 /** A correction request the 7-day window overtook (F-24), worded in the reader's language from the structured fields the server
  *  keeps (the worker's own reason is the only free text). `site`: the case's warehouse — shown when the request came from another. */
-const parseRequest = note => { try { const r = JSON.parse(note); return r && typeof r === 'object' && r.id ? r : null; } catch { return null; } };
+export const parseRequest = note => { try { const r = JSON.parse(note); return r && typeof r === 'object' && r.id ? r : null; } catch { return null; } };
 export function ExpiredRequest({ request: r, site, lead, lang }) {
   return <>{ui(lead)} <bdi>#{r.id}</bdi>: {ui(`${r.kind === 'add' ? '补' : '作废'}${r.clock_type === 'in' ? '上班卡' : '下班卡'}`)} <bdi dir="ltr">{r.clock_time}</bdi>{r.day_offset ? ui('（次日）') : ''}
     {r.requested_by && <> · <bdi>{r.requested_by}</bdi></>}{r.created_at && <> · {ui('提交于')} {formatDateTime(r.created_at, lang)}</>}
@@ -39,10 +39,10 @@ export function Records({ data }) {
 }
 
 /** The note of a case event: an attached expired request is stored as the structured request (see the server), anything else is free text. */
-const eventNote = (e, site, lang) => {
+export const eventNote = (e, site, lang) => {
   const r = e.action === 'expired_request' ? parseRequest(e.note) : null;
-  if (!r) return <p className="cc-pre">{e.note}</p>;
-  return <p className="cc-pre"><ExpiredRequest request={r} site={site} lead="并入的超期更正申请" lang={lang} />{r.reason && <><br />{ui('申请人写的原因')}: {r.reason}</>}</p>;
+  if (!r) return <p className="cc-pre"><bdi>{e.note}</bdi></p>;
+  return <p className="cc-pre"><ExpiredRequest request={r} site={site} lead="并入的超期更正申请" lang={lang} />{r.reason && <><br />{ui('申请人写的原因')}: <bdi>{r.reason}</bdi></>}</p>;
 };
 
 export default function ClockCorrectionCases({ token }) {
@@ -146,7 +146,7 @@ export default function ClockCorrectionCases({ token }) {
         {loadingDetail && <p role="status">{ui("正在读取案件…")}</p>}
         {detail && <article className="cc-detail">
           <h3 className="cc-h3">{ui('案件')} <bdi>#{detail.id}</bdi> · {ui(STATUS[detail.status])}{detail.created_by === 'system' && <> · {ui('系统转入')}</>}</h3>
-          <p>{detail.proposal.request && <>{ui('申请人写的原因')}: </>}{detail.reason}</p>{detail.evidence && <p className="cc-pre">{ui('证据说明')}: {detail.evidence}</p>}
+          <p>{detail.proposal.request && <>{ui('申请人写的原因')}: </>}<bdi>{detail.reason}</bdi></p>{detail.evidence && <p className="cc-pre">{ui('证据说明')}: <bdi>{detail.evidence}</bdi></p>}
           {detail.proposal.request
             ? <p><ExpiredRequest request={detail.proposal.request} site={detail.warehouse_code} lead="来自超期的更正申请" lang={lang} /> · {ui('仅供核对')}</p>
             : <p>{ui('建议')}: <bdi>{detail.proposal.start}–{detail.proposal.end}</bdi>{detail.proposal.end_day_offset ? ui('（次日）') : ''} · {ui('仅供核对')}</p>}

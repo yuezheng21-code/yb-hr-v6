@@ -742,19 +742,22 @@ def _is_moot(db, row, emp):
 
 
 def _case_handlers(db, code, emp, requester):
-    """Usernames to tell that a case of site ``code`` waits for review: the site's leads — and, if none of them may open a case
-    (a site without a warehouse manager), those above them who have the site in scope. Never the requester or the person."""
+    """([(username, role)], manager): who to tell that a case of site ``code`` waits — the site's leads and, if none of them may
+    open a case (a site without a warehouse manager), those above them who have the site in scope — never the requester or
+    the person; and whether the site has a lead who may open cases (``manager``). Only some of them may open the case page
+    (clock_correction_cases.ROLES; a team leader may not): they are asked to review, the others are only told."""
     from backend.services import clock_correction_cases as cases
     from backend.services.access import effective_warehouse_codes
     leads = _site_leads(db, code, emp.id, requester)
-    names = {u.username for u in leads}
-    if not any(u.role in cases.ROLES for u in leads):
+    people = {u.username: u.role for u in leads}
+    manager = any(u.role in cases.ROLES for u in leads)
+    if not manager:
         above = ('regional_manager', 'operations_director', 'mgr', 'wh')       # the roles of clock_correction_cases.ROLES above a site's own lead
         for u in db.scalars(select(User).where(User.is_active.is_(True), User.role.in_(above))):
             scope = effective_warehouse_codes(db, u)
             if (scope is None or code in scope) and u.username != requester and u.id != emp.user_id:
-                names.add(u.username)
-    return sorted(names)
+                people[u.username] = u.role
+    return sorted(people.items()), manager
 
 
 @_atomic
@@ -772,28 +775,36 @@ def _expire_one(db, correction_id, now, system, cases):
             _message(db, row, '打卡更正申请已关闭', recipient=requester.username,
                      text=f'{what}\n这条申请已超过 7 天审批期限；现场负责人已经直接更正了这一天，申请不再需要，已自动关闭。原打卡和工时没有再修改。')
         return True
-    _audit(db, row, system, 'expire', EXPIRED)
     case, created = cases.open_for_expired(db, row, emp, now=now)
+    handlers, manager = _case_handlers(db, case.warehouse_code, emp, row.requested_by)
+    # what the desk's history line says: where the request went (another site's case, or a site that has no manager) and whether
+    # the worker was told — as it was when it happened, not as the login is later
+    into = 'other_site' if case.warehouse_code != row.warehouse_code else (None if manager else 'no_manager')
+    _audit(db, row, system, 'expire', json.dumps({'text': EXPIRED, 'into': into, 'reached': requester is not None}, ensure_ascii=False))
     subject = '打卡更正申请已过期，已转运营处理'
     verb = '转为' if created else '并入'
+    who = '驻仓经理' if manager else '运营负责人'
     told = set()
 
     def tell(name, text):
         if name not in told:
             told.add(name)
             _message(db, row, subject, recipient=name, text=text)
+    # who is asked to review (they can open the case page) and who is only told (a team leader, HR: the page is not theirs)
+    review = '请在「工时更正案件」里复核；系统没有另提申请。'
+    inform = f'由{who}在「工时更正案件」里处理，无需你操作；系统没有另提申请。'
     if case.warehouse_code == row.warehouse_code:
-        mine = (f'已{verb}运营更正案件 #{case.id}，由驻仓经理在「工时更正案件」里处理，请等候结果；系统没有替你另提申请。')
-        staff = f'已{verb}运营更正案件 #{case.id}，请在「工时更正案件」里复核；系统没有另提申请。'
-        for name in _case_handlers(db, case.warehouse_code, emp, row.requested_by):
-            tell(name, f'{what}\n{closed}{staff}')
+        mine = f'已{verb}运营更正案件 #{case.id}，由{who}在「工时更正案件」里处理，请等候结果；系统没有替你另提申请。'
+        for name, role in handlers:
+            tell(name, f'{what}\n{closed}已{verb}运营更正案件 #{case.id}，{review if role in cases.ROLES else inform}')
+        staff = f'已{verb}运营更正案件 #{case.id}，{inform}'
     else:
         # the person already has an open case at another site (one case per person and day): the request went into it. Its number
         # and site are for that site's people only (a lead cannot open a case of a site they do not run)
         mine = '你当天在其他现场已有未结的运营案件，申请已并入，由有跨现场权限的负责人协调处理，请等候结果；系统没有替你另提申请。'
-        for name in _case_handlers(db, case.warehouse_code, emp, row.requested_by):
+        for name, role in handlers:
             tell(name, f'{what}\n来自现场 {row.warehouse_code} 的更正申请已超过 7 天审批期限，已自动关闭，没有生效，'
-                       f'已并入你们现场的运营更正案件 #{case.id}，请在「工时更正案件」里复核；原打卡和工时没有修改。')
+                       f'已并入你们现场的运营更正案件 #{case.id}，{review if role in cases.ROLES else inform}原打卡和工时没有修改。')
         for name in _approvers(db, row, row.requested_by):
             tell(name, f'{what}\n{closed}这个人当天在其他现场已有未结的运营案件，申请已并入那个案件，本现场看不到它；'
                        f'请与有跨现场权限的负责人协调，系统没有另提申请。')

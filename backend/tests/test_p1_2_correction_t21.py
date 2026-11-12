@@ -905,10 +905,13 @@ class CorrectionT21Tests(SiteBase):
         by = {(m.recipient or m.recipient_role): m.body for m in told}
         self.assertIn("系统没有替你另提申请", by["wy"])                                  # the worker is told to wait …
         self.assertIn("请等候结果", by["wy"])
-        for who in ("wm1", "hr"):                                                      # … the lead and HR are told what to do, not to wait
-            self.assertIn("请在「工时更正案件」里复核", by[who])
+        self.assertIn("请在「工时更正案件」里复核", by["wm1"])                           # … the lead who can open the case is asked to review it,
+        self.assertIn("无需你操作", by["hr"])                                             # … HR cannot open the page: only told, and by whom it is handled
+        self.assertNotIn("复核", by["hr"])
+        for who in ("wm1", "hr"):                                                      # … neither is told to wait for a result or that a request was made for them
             self.assertNotIn("你另提", by[who])
             self.assertNotIn("请等候结果", by[who])
+        self.assertEqual((listed["expired_into"], listed["worker_reached"]), (None, True))   # the desk's history line: same site, the worker was told
         # nothing is done twice
         self.assertEqual(S.expire_overdue(self.db, later), {"expired": 0})
         self.assertEqual(len(self.messages(subject="打卡更正申请已过期，已转运营处理")), 3)
@@ -1092,6 +1095,187 @@ class CorrectionT21Tests(SiteBase):
         self.expire_all()
         w1 = [m for m in self.messages(subject="打卡更正申请已过期，已转运营处理") if "Yuan Worker" in m.body]
         self.assertEqual(sorted(((m.recipient or "", m.recipient_role or "") for m in w1)), [("", "hr"), ("wm1", ""), ("wy", "")])
+
+    def test_a_team_leader_and_hr_are_told_who_handles_the_case_not_asked_to_review_a_page_that_is_not_theirs(self):
+        self.package_leader()                                                           # sees the people of the package, cannot open the case page
+        d = self.today - timedelta(days=7)
+        self.worker_request("add", "in", d, "08:00", user=self.wk_p)
+        self.assertEqual(self.expire_all(), {"expired": 1})
+        told = {(m.recipient or m.recipient_role): m.body for m in self.messages(subject="打卡更正申请已过期，已转运营处理")}
+        self.assertEqual(sorted(told), ["hr", "tl1", "wm1", "wp"])
+        self.assertIn("请在「工时更正案件」里复核", told["wm1"])
+        for who in ("tl1", "hr"):
+            self.assertIn("由驻仓经理在「工时更正案件」里处理，无需你操作", told[who], who)
+            self.assertNotIn("复核", told[who], who)
+        (case,) = self.db.scalars(select(ClockCorrectionCase)).all()
+        with self.assertRaises(HTTPException) as refused:                                # … the page really is closed to them
+            CC.get_case(self.db, self.db.scalar(select(User).where(User.username == "tl1")), case.id)
+        self.assertEqual(refused.exception.status_code, 403)
+
+    def listed_expiry(self, request_id, user=None):
+        return {r["id"]: r for r in C.correction_list(skip=0, limit=100, user=user or self.wm1, db=self.db)}[request_id]
+
+    def test_the_desk_can_say_where_an_expired_request_went_and_whether_the_worker_was_told(self):
+        d = self.today - timedelta(days=7)
+        same = self.worker_request("add", "in", d, "08:00")
+        self.assertEqual(self.expire_all(), {"expired": 1})
+        row = self.listed_expiry(same["id"])
+        self.assertEqual((row["expired_into"], row["worker_reached"]), (None, True))
+        self.wk_y.is_active = False                                                     # deactivated AFTER the worker was told
+        self.db.commit()
+        row = self.listed_expiry(same["id"])
+        self.assertEqual((row["has_login"], row["worker_reached"]), (False, True))      # the history line does not send HR after someone who was told
+
+    def test_a_request_not_told_because_the_login_was_dead_stays_marked_when_the_login_returns(self):
+        self.wk_y.is_active = False
+        self.db.commit()
+        d = self.today - timedelta(days=7)
+        row = ClockCorrection(employee_id=self.y.id, kind="add", clock_type="in", work_date=d, clock_time="08:00", warehouse_code="W1",
+                              reason="手机没电漏打卡了", source="worker", status="pending_approval", requested_by="wy", worker_status="n/a")
+        self.db.add(row)
+        self.db.commit()
+        self.assertEqual(self.expire_all(), {"expired": 1})
+        self.wk_y.is_active = True
+        self.db.commit()
+        listed = self.listed_expiry(row.id)
+        self.assertEqual((listed["has_login"], listed["worker_reached"]), (True, False))
+
+    def test_a_request_that_joined_a_case_of_another_site_says_so_to_the_desk(self):
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d)
+        self.expire_all()
+        self.assertEqual(self.listed_expiry(asked["id"])["expired_into"], "other_site")
+
+    def test_an_expiry_written_before_the_details_were_kept_still_lists(self):
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.expire_all()
+        entry = self.db.scalars(select(AuditLog).where(AuditLog.action == "clock_correction_expire")).one()
+        entry.detail = S.EXPIRED                                                        # a plain sentence, as the first version wrote it
+        self.db.commit()
+        row = self.listed_expiry(asked["id"])
+        self.assertEqual((row["expired"], row["expired_into"], row["worker_reached"]), (True, None, None))
+
+    def test_a_team_leader_of_the_site_that_holds_the_case_is_told_not_asked_when_a_request_joins_it(self):
+        self.place(self.y, self.werk)                                                   # Y works on the W2 package: its team leader leads Y at W2
+        tl = User(username="tl2", password_hash="x", display_name="Team Lead W2", role="team_leader", is_active=True)
+        self.db.add(tl)
+        self.db.flush()
+        self.db.add(StaffScopeAssignment(user_id=tl.id, staff_role="team_leader", scope_type="work_package", work_package_id=self.werk.id,
+                                         effective_from=self.start, status="active"))
+        self.db.commit()
+        d = self.today - timedelta(days=7)
+        self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d)
+        self.expire_all()
+        told = {(m.recipient or m.recipient_role): m.body for m in self.messages(subject="打卡更正申请已过期，已转运营处理")}
+        self.assertIn("请在「工时更正案件」里复核", told["wm2"])
+        self.assertIn("无需你操作", told["tl2"])
+        self.assertNotIn("复核", told["tl2"])
+
+    def test_a_site_without_a_manager_is_named_as_such_to_the_worker_the_desk_and_the_audit(self):
+        od = User(username="od", password_hash="x", display_name="Ops Director", role="operations_director", is_active=True)
+        self.db.add(od)
+        self.db.commit()
+        d = self.today - timedelta(days=7)
+        body = C.CorrectionRequestIn(kind="add", clock_type="in", work_date=d, clock_time="08:00", warehouse_code="W9", reason="手机没电漏打卡了")
+        asked = C.request_correction(self.db, self.wk_v, body, self.when(self.today, 10))
+        self.expire_all()
+        told = {(m.recipient or m.recipient_role): m.body for m in self.messages(subject="打卡更正申请已过期，已转运营处理")}
+        self.assertIn("由运营负责人在「工时更正案件」里处理", told["wv"])                     # not "the site manager": there is none
+        self.assertNotIn("驻仓经理", told["wv"])
+        self.assertIn("请在「工时更正案件」里复核", told["od"])
+        self.assertIn("由运营负责人", told["hr"])
+        self.assertEqual(self.listed_expiry(asked["id"], user=od)["expired_into"], "no_manager")
+
+    def test_the_fallback_reaches_those_above_inside_their_scope_only(self):
+        self.db.add_all([
+            User(username="rm_in", password_hash="x", display_name="RM in", role="regional_manager", is_active=True),
+            User(username="rm_out", password_hash="x", display_name="RM out", role="regional_manager", is_active=True),
+            User(username="mgr_in", password_hash="x", display_name="Mgr in", role="mgr", is_active=True, bound_warehouse="W9"),
+            User(username="mgr_out", password_hash="x", display_name="Mgr out", role="mgr", is_active=True, bound_warehouse="W1"),
+            User(username="wh_in", password_hash="x", display_name="Wh in", role="wh", is_active=True, bound_warehouse="W9"),
+            User(username="od_all", password_hash="x", display_name="OD", role="operations_director", is_active=True)])
+        self.db.flush()
+        for name, code in (("rm_in", "W9"), ("rm_out", "W1")):
+            uid = self.db.scalar(select(User.id).where(User.username == name))
+            self.db.add(StaffScopeAssignment(user_id=uid, staff_role="regional_manager", scope_type="warehouse", warehouse_code=code,
+                                             effective_from=self.start, status="active"))
+        self.db.commit()
+        d = self.today - timedelta(days=7)
+        C.request_correction(self.db, self.wk_v, C.CorrectionRequestIn(kind="add", clock_type="in", work_date=d, clock_time="08:00",
+                                                                        warehouse_code="W9", reason="手机没电漏打卡了"), self.when(self.today, 10))
+        self.expire_all()
+        told = self.messages(subject="打卡更正申请已过期，已转运营处理")
+        # the unscoped director and those whose scope has W9, and the worker; not the regional manager of W1, not the mgr bound to W1
+        self.assertEqual(sorted(m.recipient for m in told if m.recipient), ["mgr_in", "od_all", "rm_in", "wh_in", "wv"])
+
+    def test_a_lead_of_both_sites_is_told_once_when_a_request_joins_a_case_of_another_site(self):
+        both = User(username="both", password_hash="x", display_name="Both", role="warehouse_manager", is_active=True)
+        self.db.add(both)
+        self.db.flush()
+        for code in ("W1", "W2"):
+            self.db.add(StaffScopeAssignment(user_id=both.id, staff_role="warehouse_manager", scope_type="warehouse", warehouse_code=code,
+                                             effective_from=self.start, status="active"))
+        self.db.commit()
+        d = self.today - timedelta(days=7)
+        self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d)
+        self.expire_all()
+        mine = [m for m in self.messages(subject="打卡更正申请已过期，已转运营处理") if m.recipient == "both"]
+        self.assertEqual(len(mine), 1)
+
+    def test_a_void_request_whose_punch_is_still_there_goes_to_a_case(self):
+        d = self.today - timedelta(days=7)
+        wrong = self.leader_add("in", d, "22:00")
+        self.worker_request("void", "in", d, "22:00", event_id=wrong["event_id"])           # the punch is NOT voided
+        self.assertEqual(self.expire_all(), {"expired": 1})
+        self.assertEqual(len(self.db.scalars(select(ClockCorrectionCase)).all()), 1)
+        self.assertEqual(self.db.scalars(select(AuditLog).where(AuditLog.action == "clock_correction_moot")).all(), [])
+
+    def test_the_same_instant_in_the_other_direction_is_not_the_same_punch(self):
+        d = self.today - timedelta(days=7)
+        self.worker_request("add", "out", d, "17:00")
+        self.leader_add("in", d, "17:00")                                                # the same minute, but a clock-in
+        self.assertEqual(self.expire_all(), {"expired": 1})
+        self.assertEqual(len(self.db.scalars(select(ClockCorrectionCase)).all()), 1)
+        self.assertEqual(self.db.scalars(select(AuditLog).where(AuditLog.action == "clock_correction_moot")).all(), [])
+
+    def test_the_same_instant_and_direction_at_the_other_site_is_not_the_same_punch(self):
+        d = self.today - timedelta(days=7)
+        self.y.secondary_warehouses = '["W2"]'
+        self.db.commit()
+        self.worker_request("add", "in", d, "08:00")
+        C.create_correction(self.db, self.wm2, C.CorrectionIn(employee_id=self.y.id, kind="add", clock_type="in", work_date=d, clock_time="08:00",
+                                                              warehouse_code="W2", reason="和本人核对后补录"), self.when(self.today, 10))
+        self.assertEqual(self.expire_all(), {"expired": 1})
+        self.assertEqual(self.db.scalars(select(AuditLog).where(AuditLog.action == "clock_correction_moot")).all(), [])
+        self.assertEqual(len(self.db.scalars(select(ClockCorrectionCase)).all()), 1)
+
+    def test_a_request_that_was_decided_while_the_expiry_waited_for_the_lock_is_left_alone(self):
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        C.approve_correction(self.db, self.wm1, asked["id"], self.when(self.today, 12))
+        before = (len(self.messages()), len(self.db.scalars(select(AuditLog)).all()))
+        system = S.SimpleNamespace(username="system", display_name="打卡更正")
+        self.assertIs(S._expire_one(self.db, asked["id"], self.when(self.today + timedelta(days=2), 1), system, CC), False)
+        self.assertEqual(self.corrections()[0].status, "applied")
+        self.assertEqual((len(self.messages()), len(self.db.scalars(select(AuditLog)).all())), before)
+        self.assertEqual(self.db.scalars(select(ClockCorrectionCase)).all(), [])
+
+    def test_the_outcome_of_a_hand_made_case_does_not_go_to_hr_when_the_worker_cannot_read_it(self):
+        d = self.today - timedelta(days=7)
+        self.foreign_case(d)
+        (case,) = self.db.scalars(select(ClockCorrectionCase)).all()
+        case.warehouse_code = "W1"
+        self.wk_y.is_active = False
+        self.db.commit()
+        detail = CC.get_case(self.db, self.wm1, case.id)
+        CC.act(self.db, self.wm1, case.id, CaseActionIn(action="reject", note="核对过门禁记录，不予更正", expected_version=detail["version"],
+                                                        expected_fingerprint=detail["fingerprint"]), self.when(self.today + timedelta(days=1), 9))
+        self.assertEqual(sorted((m.recipient or "", m.recipient_role or "") for m in self.messages(subject=f"工时更正案件 #{case.id} 状态更新")),
+                         [("wm2", ""), ("wy", "")])                                       # the creator and the worker, not HR: that line is for the system's own cases
 
     def test_the_outcome_of_a_system_case_reaches_hr_when_the_worker_cannot_read_it(self):
         d = self.today - timedelta(days=7)

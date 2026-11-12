@@ -90,8 +90,12 @@ test('rows: a withdrawn request reads withdrawn; what the worker may do depends 
   for (const lang of ['zh', 'de', 'en', 'ar']) {
     assert.ok(textFor(lang).expired && textFor(lang).expiredNote, `${lang}: the worker panel says what expired means`);
     assert.ok(textFor(lang).moot && textFor(lang).mootNote, `${lang}: the worker panel says why a request was not needed any more`);
-    assert.ok(deskText(lang).expiredLead && deskText(lang).expiredLeadNoLogin && deskText(lang).mootLead, `${lang}: the desk says where an expired request went, and when the worker was not reached`);
-    assert.notEqual(deskText(lang).expiredLeadNoLogin, deskText(lang).expiredLead, `${lang}: the no-login line is its own text`);
+    const desk = deskText(lang);
+    for (const key of ['expiredWhere', 'expiredWhereOther', 'expiredWhereNoManager', 'expiredTold', 'expiredToldNoLogin', 'mootLead']) {
+      assert.ok(desk[key], `${lang}: the desk has ${key}`);
+    }
+    assert.equal(new Set([desk.expiredWhere, desk.expiredWhereOther, desk.expiredWhereNoManager]).size, 3, `${lang}: each place an expired request can go has its own text`);
+    assert.notEqual(desk.expiredToldNoLogin, desk.expiredTold, `${lang}: the line for a worker who was not reached is its own text`);
   }
   assert.equal(canWithdraw({ status: 'pending_approval', source: 'worker' }), true);
   assert.equal(canWithdraw({ status: 'pending_approval', source: 'leader' }), false);

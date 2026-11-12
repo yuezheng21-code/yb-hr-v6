@@ -22,7 +22,7 @@ import Landing from '../src/pages/Landing.jsx';
 import Login from '../src/pages/Login.jsx';
 import PasswordRecovery from '../src/pages/PasswordRecovery.jsx';
 import AppCenter from '../src/pages/AppCenter.jsx';
-import ClockCorrectionCases, { Records } from '../src/pages/ClockCorrectionCases.jsx';
+import ClockCorrectionCases, { Records, ExpiredRequest, eventNote, parseRequest } from '../src/pages/ClockCorrectionCases.jsx';
 import Sidebar from '../src/components/layout/Sidebar.jsx';
 import Header from '../src/components/layout/Header.jsx';
 import { badgeHtml, printBadges } from '../src/components/BadgeCards.jsx';
@@ -75,6 +75,27 @@ for (const lang of languages) {
   assert.ok(html.includes('TS-001'));assert.ok(html.includes('2026-10'));assert.ok(html.includes('08:00'));
   assert.ok(html.includes('<bdi>08:00–16:00</bdi>'));assert.ok(html.includes('<bdi>2026-10</bdi>'));
   if(lang!=='zh')assert.ok(!CJK.test(html.replace(/<[^>]+>/g,'')));
+ });
+ test(`${lang}: an expired request on the case page is worded in the reader's language and the worker's words are isolated`, async()=>{
+  activateLanguage(lang);await i18n.changeLanguage(lang);
+  const request={id:12,kind:'add',clock_type:'out',clock_time:'06:00',day_offset:1,requested_by:'test6',created_at:'2026-11-05T09:30Z',warehouse_code:'W1'};
+  const reason='Ich konnte nicht ausstempeln, weil der Akku leer war.';
+  const attached=renderToStaticMarkup(<LangProvider>{eventNote({action:'expired_request',note:JSON.stringify({...request,reason})},'W2',lang)}</LangProvider>);
+  assert.ok(attached.includes('<bdi>#12</bdi>'));assert.ok(attached.includes('<bdi dir="ltr">06:00</bdi>'));assert.ok(attached.includes('<bdi>test6</bdi>'));
+  assert.ok(attached.includes('<bdi>W1</bdi>'),'the request came from another site than the case: the site is named');
+  assert.ok(attached.includes(`<bdi>${reason}</bdi>`),'the worker\'s own words are isolated (an Arabic page would move the full stop)');
+  assert.ok(!/expired_request|"id"|"kind"/.test(attached),'no raw key or JSON');
+  if(lang!=='zh'){
+   assert.ok(!CJK.test(attached.replace(/<[^>]+>/g,'')),'nothing Chinese outside what the worker wrote');
+   assert.ok(/<\/bdi> ?[(（][^)）]+[)）]/.test(attached) && !/<\/bdi>[(（]/.test(attached),'a space between the time and the next-day mark');
+  }
+  const same=renderToStaticMarkup(<LangProvider><ExpiredRequest request={{...request,warehouse_code:'W2'}} site="W2" lead="来自超期的更正申请" lang={lang}/></LangProvider>);
+  assert.ok(!same.includes('<bdi>W2</bdi>'),'the site is only named when it differs from the case\'s');
+  const plain=renderToStaticMarkup(<LangProvider>{eventNote({action:'note',note:'Bitte prüfen.'},'W2',lang)}</LangProvider>);
+  assert.ok(plain.includes('<bdi>Bitte prüfen.</bdi>'));
+  const jsonLike=renderToStaticMarkup(<LangProvider>{eventNote({action:'note',note:'{"id":5}'},'W2',lang)}</LangProvider>);
+  assert.ok(jsonLike.includes('{&quot;id&quot;:5}'),'only an attached expired request is read as structure');
+  assert.equal(parseRequest('not json'),null);assert.equal(parseRequest('{"kind":"add"}'),null);assert.equal(parseRequest('{"id":3}').id,3);
  });
  test(`${lang}: installed manifest and printable badges match language`,()=> {
   const manifest=read(`public/manifest-${lang}.webmanifest`);
