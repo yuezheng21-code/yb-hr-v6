@@ -2,6 +2,7 @@
 import hashlib
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 from fastapi import HTTPException
 from sqlalchemy import or_, select
 from backend.models.clock import ClockEvent
@@ -131,7 +132,7 @@ def _record(db, row, user, action, note, now):
                     detail=_json({'status': row.status, 'version': row.version, 'note': note})))
     emp = db.get(Employee, row.employee_id)
     worker = db.get(User, emp.user_id) if emp.user_id else None
-    recipients = {row.created_by}
+    recipients = {row.created_by} - {'system'}   # a case the system opened (F-24) has no mailbox of its own: the worker is told
     if worker:
         recipients.add(worker.username)
     for name in recipients:
@@ -175,6 +176,46 @@ def create_case(db, user, body, now):
     db.flush()
     _record(db, row, user, 'create', row.reason, now)
     return _view(db, row, detail=True, user=user)
+
+
+def open_for_expired(db, row, emp, *, what, now):
+    """F-24: a worker's correction request that the 7-day window has overtaken goes on as an operations case, created by the
+    system (so any warehouse manager or above with the site's scope can review it — the review needs someone other than the
+    creator). It carries the request as the proposal; the day may have no punches and no hours at all (that is often why the
+    punch was asked for), which a case made by hand may not. If that person and day already have an open case, the request
+    is attached to it as an event instead. Nothing here touches punches, hours, pay or invoices. The caller holds the employee
+    lock and commits; the people concerned are told by the caller. Returns (case, created)."""
+    system = SimpleNamespace(username='system', display_name='打卡更正')
+    code = row.warehouse_code
+    key = f'{emp.id}:{row.work_date}'
+    offset = row.day_offset or 0
+    note = (f'{what}\n更正申请 #{row.id} 超过 7 天审批期限，已自动关闭并转入运营案件。'
+            f'申请人 {row.requested_by}，提交于 {row.created_at:%Y-%m-%d %H:%M} UTC。原因：{row.reason}')
+    existing = db.scalar(select(Case).where(Case.active_key == key))
+    if existing is not None:
+        existing.version += 1
+        existing.updated_at = _utc(now)
+        db.add(Event(case_id=existing.id, action='expired_request', actor=system.username, note=note, created_at=_utc(now)))
+        db.add(AuditLog(username=system.username, user_display=system.display_name, action='clock_case_expired_request',
+                        target_table='clock_correction_cases', target_id=str(existing.id),
+                        detail=_json({'status': existing.status, 'version': existing.version, 'correction': row.id})))
+        db.flush()
+        return existing, False
+    proposal = {'start': row.clock_time[:5] if row.clock_type == 'in' else '', 'end': row.clock_time[:5] if row.clock_type == 'out' else '',
+                'end_day_offset': offset,
+                'request': {'id': row.id, 'kind': row.kind, 'clock_type': row.clock_type, 'clock_time': row.clock_time[:5], 'day_offset': offset}}
+    case = Case(employee_id=emp.id, work_date=row.work_date, warehouse_code=code, active_key=key,
+                reason=f'更正申请 #{row.id} 已超期：{row.reason}'[:500], evidence=note, proposal=_json(proposal),
+                original_snapshot=_json(_snapshot(db, emp.id, row.work_date, code, offset)),
+                created_by=system.username, created_at=_utc(now), updated_at=_utc(now))
+    db.add(case)
+    db.flush()
+    db.add(Event(case_id=case.id, action='create', actor=system.username, note=note, created_at=_utc(now)))
+    db.add(AuditLog(username=system.username, user_display=system.display_name, action='clock_case_create',
+                    target_table='clock_correction_cases', target_id=str(case.id),
+                    detail=_json({'status': case.status, 'version': case.version, 'correction': row.id})))
+    db.flush()
+    return case, True
 
 
 @_atomic

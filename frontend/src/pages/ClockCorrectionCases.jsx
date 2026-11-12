@@ -130,9 +130,11 @@ export default function ClockCorrectionCases({ token }) {
           <bdi>{r.emp_name}</bdi> · {formatDate(r.work_date, lang)} · <bdi>{r.warehouse_code}</bdi><span className="cc-block cc-small">#{r.id} · {ui(STATUS[r.status])}</span></button></li>)}</ul>
         {loadingDetail && <p role="status">{ui("正在读取案件…")}</p>}
         {detail && <article className="cc-detail">
-          <h3 className="cc-h3">{ui('案件')} <bdi>#{detail.id}</bdi> · {ui(STATUS[detail.status])}</h3>
+          <h3 className="cc-h3">{ui('案件')} <bdi>#{detail.id}</bdi> · {ui(STATUS[detail.status])}{detail.created_by === 'system' && <> · {ui('系统转入')}</>}</h3>
           <p>{detail.reason}</p><p className="cc-pre">{ui('证据说明')}: {detail.evidence}</p>
-          <p>{ui('建议')}: <bdi>{detail.proposal.start}–{detail.proposal.end}</bdi>{detail.proposal.end_day_offset ? ui('（次日）') : ''} · {ui('仅供核对')}</p>
+          {detail.proposal.request
+            ? <p>{ui('来自超期的更正申请')} <bdi>#{detail.proposal.request.id}</bdi>: {ui(`${detail.proposal.request.kind === 'add' ? '补' : '作废'}${detail.proposal.request.clock_type === 'in' ? '上班卡' : '下班卡'}`)} <bdi dir="ltr">{detail.proposal.request.clock_time}</bdi>{detail.proposal.request.day_offset ? ui('（次日）') : ''} · {ui('仅供核对')}</p>
+            : <p>{ui('建议')}: <bdi>{detail.proposal.start}–{detail.proposal.end}</bdi>{detail.proposal.end_day_offset ? ui('（次日）') : ''} · {ui('仅供核对')}</p>}
           {detail.source_changed && <p role="alert" className="cc-warn">{ui("原记录已变化，请对照建案快照重新核对。")}</p>}
           <Records data={detail.current} />
           <details><summary>{ui("查看建案时快照")}</summary><Records data={detail.original} /></details>

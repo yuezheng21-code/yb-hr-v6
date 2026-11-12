@@ -82,6 +82,12 @@ test('the punch list of a day comes from the punches route and tolerates an odd 
 test('rows: a withdrawn request reads withdrawn; what the worker may do depends on the state', () => {
   assert.equal(rowStatus({ status: 'rejected', withdrawn: true }), 'withdrawn');
   assert.equal(rowStatus({ status: 'rejected', withdrawn: false }), 'rejected');
+  // closed by the system when the 7 days ran out (F-24): stored as rejected, shown as expired, with its own texts in every language
+  assert.equal(rowStatus({ status: 'rejected', withdrawn: false, expired: true }), 'expired');
+  for (const lang of ['zh', 'de', 'en', 'ar']) {
+    assert.ok(textFor(lang).expired && textFor(lang).expiredNote, `${lang}: the worker panel says what expired means`);
+    assert.ok(deskText(lang).expiredLead, `${lang}: the desk says where an expired request went`);
+  }
   assert.equal(canWithdraw({ status: 'pending_approval', source: 'worker' }), true);
   assert.equal(canWithdraw({ status: 'pending_approval', source: 'leader' }), false);
   assert.equal(canWithdraw({ status: 'applied', source: 'worker' }), false);

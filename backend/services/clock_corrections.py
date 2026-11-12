@@ -4,6 +4,7 @@ An employee write lock serializes corrections on SQLite and PostgreSQL. All stat
 drafts and messages commit together. Submitted/manual timesheets require a separate workflow.
 """
 from collections import defaultdict
+import logging
 from datetime import datetime, time, timedelta, timezone
 from functools import wraps
 import json
@@ -25,6 +26,7 @@ from backend.services import shifts
 from backend.services.access import require_site_scope, require_team_member
 
 TZ = ZoneInfo('Europe/Berlin')
+logger = logging.getLogger(__name__)
 WINDOW = timedelta(hours=48)
 
 
@@ -690,9 +692,58 @@ def escalate_open_days(db, now):
     return counts
 
 
+# F-24 (owner decision 2026-11-12, option A): a worker's request that the 7-day window has overtaken is not approved any more —
+# it is closed by the system, the worker, HR and the site leads are told, and it goes on as an operations case. No new request is
+# made for the worker.
+EXPIRED = '超过 7 天审批期限，已自动关闭'
+
+
+def expire_overdue(db, now):
+    """Close the waiting worker requests whose work date has left the correction window (the same rule as _validate's: today and
+    the 7 days before), tell the people concerned, and hand each over as an operations case (an existing open case of that
+    person and day gets the request attached instead). Each request is processed on its own: one that cannot be handed over stays
+    waiting and is tried again at the next run. Returns {'expired': n}."""
+    from backend.services import clock_correction_cases as cases
+    system = SimpleNamespace(username='system', display_name='打卡更正')
+    today = now.astimezone(TZ).date()
+    ids = list(db.scalars(select(ClockCorrection.id).where(ClockCorrection.status == 'pending_approval',
+        ClockCorrection.source == 'worker', ClockCorrection.work_date < today - timedelta(days=7))
+        .order_by(ClockCorrection.employee_id, ClockCorrection.id)))
+    done = 0
+    for correction_id in ids:
+        try:
+            if _expire_one(db, correction_id, now, system, cases):
+                done += 1
+        except Exception:   # one request must not stop the others; it is tried again at the next run
+            db.rollback()
+            logger.exception('expire_overdue failed for correction %s', correction_id)
+    return {'expired': done}
+
+
+@_atomic
+def _expire_one(db, correction_id, now, system, cases):
+    row, emp = _locked_row(db, correction_id)
+    if row.status != 'pending_approval' or row.source != 'worker':
+        return False                       # decided or withdrawn while we waited for the lock (the work date cannot change)
+    row.status, row.approved_by = 'rejected', system.username
+    _audit(db, row, system, 'expire', EXPIRED)
+    case, created = cases.open_for_expired(db, row, emp, what=_what_text(db, row), now=now)
+    text = (f'{_what_text(db, row)}\n这条申请已超过 7 天审批期限，已自动关闭，没有生效，原打卡和工时没有修改。'
+            f'已{"转为" if created else "并入"}运营更正案件 #{case.id}，由驻仓经理在「工时更正案件」里处理，请等候结果；系统没有替你另提申请。')
+    requester = db.scalar(select(User).where(User.username == row.requested_by, User.is_active.is_(True))) if row.requested_by else None
+    subject = '打卡更正申请已过期，已转运营处理'
+    if requester is not None:
+        _message(db, row, subject, recipient=requester.username, text=text)
+    for name in _approvers(db, row, row.requested_by):   # the leads who were told about the request, and could not decide it any more
+        _message(db, row, subject, recipient=name, text=text)
+    _message(db, row, subject, role='hr', text=text)
+    return True
+
+
 def hourly(db):
     now = datetime.now(TZ)
-    return deem_corrections(db, now)['deemed'] + sum(escalate_open_days(db, now).values())
+    return (deem_corrections(db, now)['deemed'] + sum(escalate_open_days(db, now).values())
+            + expire_overdue(db, now)['expired'])
 
 
 def day_punches(db, user, work_date, now, employee_id=None):

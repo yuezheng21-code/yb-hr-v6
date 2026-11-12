@@ -147,11 +147,13 @@ def correction_list(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le
     if rejected:
         from backend.models.audit_log import AuditLog
         for target, action, detail in db.execute(select(AuditLog.target_id, AuditLog.action, AuditLog.detail).where(
-                AuditLog.action.in_(['clock_correction_reject', 'clock_correction_withdraw']),
+                AuditLog.action.in_(['clock_correction_reject', 'clock_correction_withdraw', 'clock_correction_expire']),
                 AuditLog.target_table == 'clock_corrections', AuditLog.target_id.in_(rejected)).order_by(AuditLog.id)):
-            reasons[target] = (detail, action == 'clock_correction_withdraw')
+            reasons[target] = (None if action == 'clock_correction_expire' else detail, action)
     for r in out:
-        r['reject_reason'], r['withdrawn'] = reasons.get(str(r['id']), (None, False))
+        r['reject_reason'], closed_by = reasons.get(str(r['id']), (None, None))
+        # taken back by the worker / closed by the system when the 7 days ran out (F-24): stored as rejected, shown as such
+        r['withdrawn'], r['expired'] = closed_by == 'clock_correction_withdraw', closed_by == 'clock_correction_expire'
     return out
 
 EARTH_RADIUS_M = 6_371_000.0

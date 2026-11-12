@@ -268,5 +268,40 @@
     "de": "Keine Berechtigung zur Korrektur; Personen können nur von Standortleitung und Personalabteilung gesucht werden.",
     "en": "No permission to correct; only site leads and HR can search for people here.",
     "ar": "لا توجد صلاحية للتصحيح؛ البحث عن الأشخاص هنا لمسؤولي المواقع والموارد البشرية فقط."
+  },
+  "超过 7 天审批期限，已自动关闭": {
+    "de": "Die Genehmigungsfrist von 7 Tagen ist abgelaufen; automatisch geschlossen.",
+    "en": "The 7-day approval period ran out; closed automatically.",
+    "ar": "انتهت مهلة الموافقة البالغة 7 أيام؛ أُغلق الطلب تلقائياً."
+  },
+  "来自超期的更正申请": {
+    "de": "Aus einem abgelaufenen Korrekturantrag",
+    "en": "From an expired correction request",
+    "ar": "من طلب تصحيح انتهت مهلته"
+  },
+  "系统转入": {
+    "de": "Vom System übernommen",
+    "en": "Opened by the system",
+    "ar": "فتحه النظام"
+  },
+  "补上班卡": {
+    "de": "Arbeitsbeginn nachtragen",
+    "en": "Add a clock-in",
+    "ar": "إضافة تسجيل بدء"
+  },
+  "补下班卡": {
+    "de": "Arbeitsende nachtragen",
+    "en": "Add a clock-out",
+    "ar": "إضافة تسجيل نهاية"
+  },
+  "作废上班卡": {
+    "de": "Arbeitsbeginn entwerten",
+    "en": "Void a clock-in",
+    "ar": "إبطال تسجيل بدء"
+  },
+  "作废下班卡": {
+    "de": "Arbeitsende entwerten",
+    "en": "Void a clock-out",
+    "ar": "إبطال تسجيل نهاية"
   }
 }

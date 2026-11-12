@@ -68,8 +68,9 @@ export function correctionRequest(form, today) {
 }
 
 // ── rows ──
-/** Shown status: a request the worker took back is stored as rejected, but reads 「withdrawn」. */
-export const rowStatus = row => (row.withdrawn ? 'withdrawn' : row.status);
+/** Shown status: a request the worker took back, or the system closed when its 7 days ran out (F-24), is stored as rejected, but reads
+ *  「withdrawn」 / 「expired」. */
+export const rowStatus = row => (row.withdrawn ? 'withdrawn' : row.expired ? 'expired' : row.status);
 export const needsAnswer = row => row.status === 'applied' && row.worker_status === 'pending';
 export const canWithdraw = row => row.status === 'pending_approval' && row.source === 'worker';
 export const rowLabelKey = row => `${row.kind}_${row.clock_type}`;
