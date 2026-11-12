@@ -31,16 +31,37 @@ def _clock(event) -> time:
     return datetime.strptime(str(event.clock_time)[:8], "%H:%M:%S").time()
 
 
+def steps_back_in_repeated_hour(previous: datetime, moment: datetime) -> bool:
+    """Does the wall clock go from ``previous`` back to ``moment`` because the hour of the October change (03:00 → 02:00)
+    happens twice — a summer-time 02:30 followed by a winter-time 02:15 — and not because midnight passed? True for a step
+    back of at most an hour onto a wall time that exists twice (the first and the second time lie apart in UTC, the first one
+    earlier: the missing hour of March is no repeated hour)."""
+    if not timedelta(0) < previous - moment <= timedelta(hours=1):
+        return False
+    return (moment.replace(tzinfo=TZ, fold=0).astimezone(timezone.utc)
+            < moment.replace(tzinfo=TZ, fold=1).astimezone(timezone.utc))
+
+
 def local_times(events) -> list[datetime]:
     """Naive local wall-clock times of a person's events of one work date, in booking order; a time earlier than the
-    previous one rolls over midnight (a night shift's events after 00:00 keep the shift's work date)."""
+    previous one rolls over midnight (a night shift's events after 00:00 keep the shift's work date) — unless it is the
+    wall clock stepping back inside the repeated hour of the October change (F-23), which is no new day."""
     out: list[datetime] = []
     for e in events:
         moment = datetime.combine(e.work_date, _clock(e))
-        while out and moment < out[-1]:
+        while out and moment < out[-1] and not steps_back_in_repeated_hour(out[-1], moment):
             moment += timedelta(days=1)
         out.append(moment)
     return out
+
+
+def spans_clock_change(work_date: date) -> bool:
+    """Can a shift of this work date lie across a clock change (the last Sunday of March and of October)? Its events run
+    from the work date into the next day, so the Saturday before the change counts (a night shift, or a segment that begins
+    after midnight, crosses it) and so does the Sunday itself; the Friday does not."""
+    start = datetime.combine(work_date, time(0)).replace(tzinfo=TZ).utcoffset()
+    end = datetime.combine(work_date + timedelta(days=2), time(0)).replace(tzinfo=TZ).utcoffset()
+    return start != end
 
 
 def to_utc(local: datetime, created_at: Optional[datetime] = None) -> datetime:

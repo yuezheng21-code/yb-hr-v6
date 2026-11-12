@@ -13,7 +13,10 @@ Shift bonuses (on top of base, pro rata for the minutes inside each window):
   Holiday:               +100%   (whole shift)
 """
 from __future__ import annotations
-from datetime import date
+from datetime import date, datetime, time, timedelta
+from typing import Optional
+
+from backend.services.shifts import spans_clock_change, to_utc
 
 
 def _time_to_minutes(t: str) -> int:
@@ -65,15 +68,22 @@ def calc_shift_bonus_rate(work_date: date, start_time: str = "08:00", end_time: 
     return round(weighted / total, 4)
 
 
-def compute_hours(start_time: str, end_time: str, break_minutes: int = 0) -> float:
-    """Compute effective work hours from start/end times."""
+def compute_hours(start_time: str, end_time: str, break_minutes: int = 0, work_date: Optional[date] = None) -> float:
+    """Compute effective work hours from start/end times. With the ``work_date`` the shift starts on, the time that really
+    passed is counted (F-23): the night of the March clock change is 7 hours between 22:00 and 06:00, the October one 9.
+    A start after midnight that belongs to the shift of ``work_date`` (a segment of a night shift) is read on the work date
+    itself, so a change in front of it is not seen — that case is the draft's, which knows the punches."""
     start_m = _time_to_minutes(start_time)
     end_m = _time_to_minutes(end_time)
     if end_m == start_m:
         return 0.0  # identical start/end is a data-entry error, not a 24h shift
     if end_m < start_m:
         end_m += 24 * 60  # overnight shift
-    net_minutes = end_m - start_m - break_minutes
+    elapsed = end_m - start_m
+    if work_date is not None and spans_clock_change(work_date):
+        midnight = datetime.combine(work_date, time(0, 0))
+        elapsed = int((to_utc(midnight + timedelta(minutes=end_m)) - to_utc(midnight + timedelta(minutes=start_m))).total_seconds() // 60)
+    net_minutes = elapsed - break_minutes
     return round(max(0.0, net_minutes / 60), 2)
 
 

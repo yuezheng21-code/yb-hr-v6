@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Optional
 
 from sqlalchemy import select
 
-from backend.services.shifts import instants, local_times
+from backend.services.shifts import instants, local_times, steps_back_in_repeated_hour
 
 AUTO_DRAFT_LOOKBACK_DAYS = 7
 
@@ -65,14 +65,38 @@ def _pairs(events) -> Optional[list[tuple[int, int]]]:
     return None if pairs is None else [(a, b) for a, b, _, _ in pairs]
 
 
-def _pair_events(events) -> Optional[list[tuple]]:
-    """_pairs with the clock-in and clock-out of each pair: [(start, end, in event, out event)]."""
+def day_timeline(events) -> dict:
+    """F-23: id(event) → minutes on the wall clock since midnight of the work date, for a person's events of ONE work date
+    (all warehouses, booking order). A time earlier than the one before rolls over midnight — except the wall clock stepping
+    back inside the repeated hour of the October change (shifts.local_times). Taken over the whole day, the timeline of one
+    warehouse's events is right even when they begin after midnight, where that warehouse's events alone know no date."""
+    events = [e for e in events if getattr(e, "voided_at", None) is None]
+    return {id(e): int((loc - datetime.combine(e.work_date, time(0, 0))).total_seconds() // 60)
+            for e, loc in zip(events, local_times(events))}
+
+
+def _repeated_hour(event, previous: int, minute: int) -> bool:
+    """Is the step back from ``previous`` to ``minute`` (minutes on the running timeline of ``event``'s work date) the wall clock
+    stepping back inside the repeated hour of the October change, and not midnight? Right when the events begin on the work
+    date; a warehouse's events that begin after midnight need the day's ``timeline`` (day_timeline)."""
+    day = getattr(event, "work_date", None)
+    if day is None:
+        return False
+    midnight = datetime.combine(day, time(0, 0))
+    return steps_back_in_repeated_hour(midnight + timedelta(minutes=previous), midnight + timedelta(minutes=minute))
+
+
+def _pair_events(events, timeline: Optional[dict] = None) -> Optional[list[tuple]]:
+    """_pairs with the clock-in and clock-out of each pair: [(start, end, in event, out event)]. Minutes run on a timeline
+    where a booking earlier than the one before rolls over midnight; ``timeline`` (day_timeline of the whole day) gives them
+    ready, which is what the draft needs when a person is at two warehouses on the night of a clock change. Every other
+    caller only needs the pairing (and the minutes of a pair as a rough length), and does without."""
     pairs, start, first, offset, previous = [], None, None, 0, None
     for e in events:
         if getattr(e, "voided_at", None) is not None:
             continue
-        minute = _minutes(e.clock_time) + offset
-        if previous is not None and minute < previous:
+        minute = timeline[id(e)] if timeline is not None else _minutes(e.clock_time) + offset
+        if timeline is None and previous is not None and minute < previous and not _repeated_hour(e, previous, minute):
             offset += 24 * 60
             minute += 24 * 60
         previous = minute
@@ -267,16 +291,18 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
         by_warehouse: dict[Optional[str], list] = defaultdict(list)
         for event in events:
             by_warehouse[event.warehouse_code].append(event)
+        timeline = day_timeline(events)   # F-23: of the whole day, so that every warehouse's events sit on the right calendar day
         for warehouse_code, rows in by_warehouse.items():
-            pairs = _pair_events(rows)
+            pairs = _pair_events(rows, timeline)
             if pairs is None or getattr(rows[-1], "reason", None) == "break":
                 incomplete += 1   # 1.1: a break without a return is a 「漏打下班卡」, not the end of the shift
                 continue
-            from backend.services.shifts import dst_minutes
-            dst = dst_minutes(rows)   # 1.1: durations in UTC (+60 over the October change, −60 in March)
             # F-23: the pairs and the pauses between them are measured in the time that really passed, not on the wall clock:
-            # the missing hour of March / the repeated hour of October lies in a pair or in a pause
-            shift = clock_shifts(rows)
+            # the missing hour of March / the repeated hour of October lies in a pair or in a pause. The shifts are those of the
+            # person's whole day (not of this warehouse's events alone): the day's first event is always on the work date,
+            # while a warehouse's first event may be after midnight, where a clock change would be placed on the wrong day
+            shift = clock_shifts(events)
+            dst = shift.get(id(rows[-1]), 0) - shift.get(id(rows[0]), 0)   # 1.1: durations in UTC (+60 over the October change, −60 in March)
             gross_day = pairs[-1][1] - pairs[0][0] + dst
             recorded_day = gross_day - sum(_real(a, b, i, o, shift) for a, b, i, o in pairs)
             answer, declared = declared_break(rows, planned)
@@ -330,7 +356,7 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                     settlement_type=settlement,
                     base_rate=rate, approval_status="draft", origin="clock", notes=note,
                 )
-                _compute_and_set_amounts(ts, employee)
+                _compute_and_set_amounts(ts, employee, keep_hours=True)   # the hours are counted above, also when they are 0
                 findings = day_findings if day_findings is not None else arbzg_violations(
                     db, employee_id=employee.id, work_date=work_date, start_time=ts.start_time,
                     end_time=ts.end_time, hours=ts.hours, break_minutes=ts.break_minutes)

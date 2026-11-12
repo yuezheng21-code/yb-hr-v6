@@ -22,6 +22,7 @@ from backend.schemas.timesheet import TimesheetCreate, TimesheetUpdate, Timeshee
 from backend.middleware.auth import get_current_user
 from backend.services import payroll_cycle
 from backend.services.settlement_calc import calc_settlement, calc_shift_bonus_rate, compute_hours
+from backend.services.shifts import spans_clock_change
 from backend.services.idempotency import existing_response, record_response
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import settings_store
@@ -63,10 +64,11 @@ def _get_scoped_timesheet(db: Session, ts_id: int, user: User) -> Timesheet:
     return ts
 
 
-def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = False) -> None:
-    """Recalculate hours and amounts for a timesheet row."""
-    if ts.start_time and ts.end_time:
-        computed_hours = compute_hours(ts.start_time, ts.end_time, ts.break_minutes)
+def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = False, keep_hours: bool = False) -> None:
+    """Recalculate hours (when they are 0, unless ``keep_hours``: a draft from the punches has counted them already — a segment
+    the break consumed whole really has none) and amounts for a timesheet row."""
+    if ts.start_time and ts.end_time and not keep_hours:
+        computed_hours = compute_hours(ts.start_time, ts.end_time, ts.break_minutes, getattr(ts, "work_date", None))
         if ts.hours == 0.0:
             ts.hours = computed_hours
 
@@ -257,7 +259,7 @@ def correct_booked_hours(ts_id: int, body: HoursCorrectionIn, user: User = Depen
     start, end, brk = body.start_time, body.end_time, int(body.break_minutes)
     if (ts.start_time, ts.end_time, int(ts.break_minutes or 0)) == (start, end, brk):
         raise HTTPException(400, "上下班时间和休息都没有变")
-    hours = compute_hours(start, end, brk)
+    hours = compute_hours(start, end, brk, ts.work_date)
     if hours <= 0:
         raise HTTPException(400, "按这个上下班时间和休息算出来没有工时：请检查时间")
     before = f"{ts.start_time or '—'}–{ts.end_time or '—'}，休息 {int(ts.break_minutes or 0)} 分钟，{float(ts.hours or 0):g} h"
@@ -658,10 +660,17 @@ def update_timesheet(
         raise HTTPException(400, "Only draft/rejected timesheets can be edited")
     changes = body.model_dump(exclude_unset=True)
     ack_reason = changes.pop("arbzg_ack_reason", None)
+    was = (ts.start_time, ts.end_time, int(ts.break_minutes or 0), float(ts.hours or 0))
     for k, v in changes.items():
         setattr(ts, k, v)
     if "hours" not in changes and {"start_time", "end_time", "break_minutes"} & changes.keys():
-        ts.hours = 0.0  # recomputed from the new clock times below
+        if (ts.start_time, ts.end_time) == was[:2] and was[3] > 0 and spans_clock_change(ts.work_date):
+            # F-23: only the break changed on a shift that may cross a clock change: the hours were counted in the time that
+            # really passed (a draft from the punches), so they move by the difference of the break — recomputed from start and
+            # end on the wall clock they would be an hour off. A change of start or end is recomputed below, from the work date.
+            ts.hours = round(max(0.0, was[3] + (was[2] - int(ts.break_minutes or 0)) / 60), 2)
+        else:
+            ts.hours = 0.0  # recomputed from the new clock times below
     emp = db.get(Employee, ts.employee_id)
     if emp:
         _compute_and_set_amounts(ts, emp)
