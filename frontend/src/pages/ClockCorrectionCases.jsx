@@ -7,9 +7,17 @@ import '../styles/cases.css';
 
 const ROOT = '/api/v1/clock/cases';
 const STATUS = { open: '待复核', waiting_policy: '待处理规则确认', rejected: '已拒绝', withdrawn: '已撤回' };
-const ACTION = { create: '建案', note: '补充意见', waiting_policy: '转待规则确认', reject: '拒绝', withdraw: '撤回' };
+const ACTION = { create: '建案', note: '补充意见', waiting_policy: '转待规则确认', reject: '拒绝', withdraw: '撤回', expired_request: '超期申请并入' };
 const TS_STATUS = { draft: '草稿', wh_pending: '待现场审批', fin_pending: '待财务审批', booked: '已入账',
   rejected: '已拒绝', submitted: '已提交', approved: '已批准' };
+/** A correction request the 7-day window overtook (F-24), worded in the reader's language from the structured fields the server
+ *  keeps (the worker's own reason is the only free text). `site`: the case's warehouse — shown when the request came from another. */
+const parseRequest = note => { try { const r = JSON.parse(note); return r && typeof r === 'object' && r.id ? r : null; } catch { return null; } };
+export function ExpiredRequest({ request: r, site, lead, lang }) {
+  return <>{ui(lead)} <bdi>#{r.id}</bdi>: {ui(`${r.kind === 'add' ? '补' : '作废'}${r.clock_type === 'in' ? '上班卡' : '下班卡'}`)} <bdi dir="ltr">{r.clock_time}</bdi>{r.day_offset ? ui('（次日）') : ''}
+    {r.requested_by && <> · <bdi>{r.requested_by}</bdi></>}{r.created_at && <> · {ui('提交于')} {formatDateTime(r.created_at, lang)}</>}
+    {r.warehouse_code && r.warehouse_code !== site && <> · {ui('现场')} <bdi>{r.warehouse_code}</bdi></>}</>;
+}
 const field = 'cc-field';
 const button = 'cc-btn';
 const today = businessToday;
@@ -29,6 +37,13 @@ export function Records({ data }) {
     </table>{!data.timesheets.length && <p>{ui("无工时记录")}</p>}</div>
   </div>;
 }
+
+/** The note of a case event: an attached expired request is stored as the structured request (see the server), anything else is free text. */
+const eventNote = (e, site, lang) => {
+  const r = e.action === 'expired_request' ? parseRequest(e.note) : null;
+  if (!r) return <p className="cc-pre">{e.note}</p>;
+  return <p className="cc-pre"><ExpiredRequest request={r} site={site} lead="并入的超期更正申请" lang={lang} />{r.reason && <><br />{ui('申请人写的原因')}: {r.reason}</>}</p>;
+};
 
 export default function ClockCorrectionCases({ token }) {
   const { lang } = useLang();
@@ -131,14 +146,14 @@ export default function ClockCorrectionCases({ token }) {
         {loadingDetail && <p role="status">{ui("正在读取案件…")}</p>}
         {detail && <article className="cc-detail">
           <h3 className="cc-h3">{ui('案件')} <bdi>#{detail.id}</bdi> · {ui(STATUS[detail.status])}{detail.created_by === 'system' && <> · {ui('系统转入')}</>}</h3>
-          <p>{detail.reason}</p><p className="cc-pre">{ui('证据说明')}: {detail.evidence}</p>
+          <p>{detail.proposal.request && <>{ui('申请人写的原因')}: </>}{detail.reason}</p>{detail.evidence && <p className="cc-pre">{ui('证据说明')}: {detail.evidence}</p>}
           {detail.proposal.request
-            ? <p>{ui('来自超期的更正申请')} <bdi>#{detail.proposal.request.id}</bdi>: {ui(`${detail.proposal.request.kind === 'add' ? '补' : '作废'}${detail.proposal.request.clock_type === 'in' ? '上班卡' : '下班卡'}`)} <bdi dir="ltr">{detail.proposal.request.clock_time}</bdi>{detail.proposal.request.day_offset ? ui('（次日）') : ''} · {ui('仅供核对')}</p>
+            ? <p><ExpiredRequest request={detail.proposal.request} site={detail.warehouse_code} lead="来自超期的更正申请" lang={lang} /> · {ui('仅供核对')}</p>
             : <p>{ui('建议')}: <bdi>{detail.proposal.start}–{detail.proposal.end}</bdi>{detail.proposal.end_day_offset ? ui('（次日）') : ''} · {ui('仅供核对')}</p>}
           {detail.source_changed && <p role="alert" className="cc-warn">{ui("原记录已变化，请对照建案快照重新核对。")}</p>}
           <Records data={detail.current} />
           <details><summary>{ui("查看建案时快照")}</summary><Records data={detail.original} /></details>
-          <ol className="cc-s2 cc-small">{detail.events.map((e, i) => <li key={i} className="cc-event"><strong>{ui(ACTION[e.action] || e.action)}</strong> · <bdi>{e.actor}</bdi> · {formatDateTime(e.at, lang)}<p className="cc-pre">{e.note}</p></li>)}</ol>
+          <ol className="cc-s2 cc-small">{detail.events.map((e, i) => <li key={i} className="cc-event"><strong>{ui(ACTION[e.action] || e.action)}</strong> · {e.actor === 'system' ? ui('系统') : <bdi>{e.actor}</bdi>} · {formatDateTime(e.at, lang)}{eventNote(e, detail.warehouse_code, lang)}</li>)}</ol>
           {['open', 'waiting_policy'].includes(detail.status) && <div className="cc-s3">
             <label className="cc-block">{ui("处理意见（会通知建案人和员工）")}<textarea className={field} minLength={5} maxLength={2000} value={note} onChange={e => setNote(e.target.value)} /></label>
             <div className="cc-actions"><button className={button} disabled={busy || !detail.can_note} onClick={() => act('note')}>{ui("补充意见")}</button>

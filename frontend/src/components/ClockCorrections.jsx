@@ -11,7 +11,7 @@ import {
 import '../styles/corrections.css';
 
 const initialForm = today => ({ kind: 'add', clock_type: 'out', work_date: today, clock_time: '', warehouse_code: '', day_offset: '0', time_fold: '', punch: null, reason: '' });
-const TONE = { pending_approval: 'wait', applied: 'ok', rejected: 'bad', withdrawn: '', expired: '' };
+const TONE = { pending_approval: 'wait', applied: 'ok', rejected: 'bad', withdrawn: '', expired: '', moot: '' };
 
 // A different account gets a fresh subtree at once, including what was typed and callbacks still on their way.
 export default function ClockCorrections({ token, user }) {
@@ -161,6 +161,7 @@ export function WorkerCorrections({ token }) {
           <p className="cx-text" dir="auto">{row.reason}</p>
           {row.status === 'rejected' && !row.withdrawn && row.reject_reason && <><span className="cx-lab">{text.rejectReason}</span><p className="cx-text" dir="auto">{row.reject_reason}</p></>}
           {row.expired && <div className="cx-meta">{text.expiredNote}</div>}
+          {row.moot && <div className="cx-meta">{text.mootNote}</div>}
           {row.worker_objection && <><span className="cx-lab">{text.objection}</span><p className="cx-text" dir="auto">{row.worker_objection}</p></>}
           {row.status === 'applied' && text[row.worker_status] && <div className="cx-meta">{text[row.worker_status]}</div>}
           {canWithdraw(row) && <div className="cx-actions"><button type="button" className="cx-btn" data-quiet="true" aria-describedby={`cx-t${row.id} cx-m${row.id}`} disabled={busy || loading} onClick={() => run('withdraw', row)}>{text.withdraw}</button></div>}

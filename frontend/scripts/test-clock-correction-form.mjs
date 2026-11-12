@@ -84,9 +84,14 @@ test('rows: a withdrawn request reads withdrawn; what the worker may do depends 
   assert.equal(rowStatus({ status: 'rejected', withdrawn: false }), 'rejected');
   // closed by the system when the 7 days ran out (F-24): stored as rejected, shown as expired, with its own texts in every language
   assert.equal(rowStatus({ status: 'rejected', withdrawn: false, expired: true }), 'expired');
+  // … or because a lead had already made the same correction directly (nothing was handed over): shown as moot
+  assert.equal(rowStatus({ status: 'rejected', withdrawn: false, expired: false, moot: true }), 'moot');
+  assert.equal(rowStatus({ status: 'rejected', withdrawn: false, expired: true, moot: false }), 'expired');
   for (const lang of ['zh', 'de', 'en', 'ar']) {
     assert.ok(textFor(lang).expired && textFor(lang).expiredNote, `${lang}: the worker panel says what expired means`);
-    assert.ok(deskText(lang).expiredLead, `${lang}: the desk says where an expired request went`);
+    assert.ok(textFor(lang).moot && textFor(lang).mootNote, `${lang}: the worker panel says why a request was not needed any more`);
+    assert.ok(deskText(lang).expiredLead && deskText(lang).expiredLeadNoLogin && deskText(lang).mootLead, `${lang}: the desk says where an expired request went, and when the worker was not reached`);
+    assert.notEqual(deskText(lang).expiredLeadNoLogin, deskText(lang).expiredLead, `${lang}: the no-login line is its own text`);
   }
   assert.equal(canWithdraw({ status: 'pending_approval', source: 'worker' }), true);
   assert.equal(canWithdraw({ status: 'pending_approval', source: 'leader' }), false);
