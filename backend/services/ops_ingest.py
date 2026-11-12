@@ -24,7 +24,7 @@ from typing import Any, Callable, Iterable, Optional
 from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.orm import Session
 
-from backend.nul import strip_nul
+from backend.nul import clean_text
 from backend.models.employee import Employee
 from backend.models.operation import OperationLog, OperationType, OperatorAlias
 from backend.models.verification import VerificationCase
@@ -260,7 +260,7 @@ def read_tabular_file(filename: str, content: bytes) -> list[dict]:
             break
         except UnicodeDecodeError:
             continue
-    text = strip_nul(text)   # F-26: two rows that differ only by a NUL are the same row (the database drops it, the key would collide)
+    text = clean_text(text)   # F-26: two rows that differ only by a NUL are the same row (the database drops it, the key would collide)
     sample = text[:4096]
     delim = ";" if sample.count(";") > sample.count(",") else ("\t" if sample.count("\t") > sample.count(",") else ",")
     reader = csv.DictReader(io.StringIO(text), delimiter=delim)
@@ -1230,7 +1230,7 @@ def ingest_records(
     error in the result. A record that exactly one placement covers carries that placement and its work package
     (placement_link; site_packages = the source warehouse's packages (id, from, until)), so the invoice bills it to the
     right customer at a shared site."""
-    records = strip_nul(records)   # F-26: a pushed batch the request guard did not read (chunked, large): same text the database keeps
+    records = clean_text(records)   # F-26: a pushed batch the request guard did not read (chunked, large): same text the database keeps
     headers: list[str] = []
     for r in records[:50]:
         for k in r.keys():

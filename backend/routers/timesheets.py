@@ -22,6 +22,7 @@ from backend.schemas.timesheet import TimesheetCreate, TimesheetUpdate, Timeshee
 from backend.middleware.auth import get_current_user
 from backend.services import payroll_cycle
 from backend.services.settlement_calc import calc_settlement, calc_shift_bonus_rate, compute_hours
+from backend.services.bonus_audit import bonus_difference_rows
 from backend.services.clock_drafts import segment_start_day
 from backend.services.shifts import spans_clock_change
 from backend.services.idempotency import existing_response, record_response
@@ -114,6 +115,23 @@ def _timesheet_fully_confirmed(db: Session, ts: Timesheet) -> bool:
     return ts.id in fully_confirmed_reference_ids(
         db, "timesheet", {ts.id: timesheet_verification_kinds(ts)}
     )
+
+
+@router.get("/bonus-differences")
+def bonus_differences_list(
+    date_from: Optional[date] = Query(None), date_to: Optional[date] = Query(None),
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """F-28: saved clock drafts whose night / weekend bonus differs from what the rules give now (see services/bonus_audit.py).
+    Read-only; at most 92 days at a time (default: the last 92 days)."""
+    require_permission(user, "employees.read")
+    if user.role not in {"admin", "hr", "fin"}:
+        raise HTTPException(403, "Forbidden")
+    base = _apply_row_filter(select(Timesheet), user, db)
+    try:
+        return bonus_difference_rows(db, base, date_from, date_to)
+    except ValueError as error:
+        raise HTTPException(400, str(error))
 
 
 @router.get("", response_model=list[TimesheetOut])
@@ -669,8 +687,9 @@ def update_timesheet(
     for k, v in changes.items():
         setattr(ts, k, v)
     touches_times = bool({"start_time", "end_time", "break_minutes"} & changes.keys())
-    # F-23: a draft from the punches on a night that may cross a clock change: where its segment began (after midnight or not)
-    start_day = segment_start_day(db, ts, was[0]) if ts.origin == "clock" and spans_clock_change(ts.work_date) else 0
+    # F-23 / F-28: a draft from the punches: did its segment begin after midnight of the work date (the hours on the night of a
+    # clock change and the weekday of the weekend bonus depend on it)
+    start_day = segment_start_day(db, ts, was[0]) if ts.origin == "clock" else 0
     if "hours" not in changes and touches_times:
         if (ts.start_time, ts.end_time) == was[:2] and was[3] > 0 and spans_clock_change(ts.work_date):
             # only the break changed on a shift that may cross a clock change: the hours were counted in the time that

@@ -11,14 +11,27 @@ from unittest import mock
 
 import httpx
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field
 
 from backend.middleware import nul_guard
-from backend.middleware.nul_guard import MAX_BODY, NulGuard, drop_nul_escapes, is_json, strip_nul, strip_percent_00
+from backend.middleware.nul_guard import (MAX_BODY, NulGuard, clean_text, drop_nul_escapes, fix_surrogate_escapes, is_json,
+                                          strip_nul, strip_percent_00, validation_error_response)
 
 
-def make_app():
+class Named(BaseModel):
+    name: str = Field(min_length=3)
+
+
+def make_app(handler=True):
     app = FastAPI()
+    if handler:
+        app.add_exception_handler(RequestValidationError, validation_error_response)
     app.add_middleware(NulGuard)
+
+    @app.post("/named")
+    async def named(body: Named):
+        return {"name": body.name}
 
     @app.post("/echo")
     async def echo(request: Request):
@@ -43,9 +56,9 @@ def make_app():
     return app
 
 
-def call(method, url, **kw):
+def call(method, url, handler=True, **kw):
     async def go():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app()), base_url="http://t") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(handler), raise_app_exceptions=False), base_url="http://t") as client:
             return await client.request(method, url, **kw)
     return asyncio.run(go())
 
@@ -159,6 +172,10 @@ class NulGuardTests(unittest.TestCase):
     def test_strip_nul(self):
         self.assertEqual(strip_nul({"a\x00": ["\x00x", 1, None]}), {"a": ["x", 1, None]})
 
+    def test_the_application_answers_a_422_with_the_cleaned_handler(self):
+        from backend import main
+        self.assertIs(main.app.exception_handlers[RequestValidationError], validation_error_response)
+
     def test_the_guard_is_the_outermost_layer_so_the_start_up_gate_cannot_be_walked_around(self):
         from backend import main
         self.assertIs(main.app.user_middleware[0].cls, NulGuard)
@@ -217,6 +234,86 @@ class DropNulEscapesTests(unittest.TestCase):
     def test_spacing_and_other_escapes_of_a_body_with_a_nul_stay_as_sent(self):
         r = call("POST", "/raw", content=b'{ "a" :  "x\\u0000\\u00e9\\n",  "b":[1 , 2] }', headers=JSON)
         self.assertEqual(r.json()["body"], '{ "a" :  "x\\u00e9\\n",  "b":[1 , 2] }')
+
+
+class LoneSurrogateTests(unittest.TestCase):
+    """F-27: half an emoji (a JSON escape of a surrogate with no partner) cannot be encoded to UTF-8: the database driver and the
+    422 answer fail with a 500. It becomes U+FFFD; a real pair (what clients that escape non-ASCII text send) stays."""
+
+    def test_a_lone_surrogate_escape_becomes_the_replacement_character_and_a_pair_stays(self):
+        cases = {
+            b'"a\\ud83d"': b'"a\\ufffd"',
+            b'"\\ud83d\\ude00"': b'"\\ud83d\\ude00"',
+            b'"\\ude00\\ud83d"': b'"\\ufffd\\ufffd"',                    # reversed: both are alone
+            b'"\\\\ud83d"': b'"\\\\ud83d"',                           # an escaped backslash and the text ud83d: no escape
+            b'"\\ud83d\\\\ude00"': b'"\\ufffd\\\\ude00"',               # the second is typed text, so the first is alone
+            b'"\\uD83D\\uDE00x\\uD800"': b'"\\uD83D\\uDE00x\\ufffd"',     # upper-case hex
+            b'"\\ud83d\\u0041"': b'"\\ufffd\\u0041"',                      # a high one followed by an ordinary escape
+            b'"\\ud83d \\ude00"': b'"\\ufffd \\ufffd"',                    # not adjacent: not a pair
+            b'"\\u00e9\\ud7ff\\ue000"': b'"\\u00e9\\ud7ff\\ue000"',       # the neighbours of the surrogate range are characters
+            b'"nothing"': b'"nothing"',
+        }
+        for body, want in cases.items():
+            self.assertEqual(fix_surrogate_escapes(body), want, body)
+            self.assertEqual(len(fix_surrogate_escapes(body)), len(body))
+            json.loads(fix_surrogate_escapes(body))
+
+    def test_it_agrees_with_a_parse_and_a_clean_over_random_documents(self):
+        tokens = ["a", "\\\\", "\\u0000", "\\n", "é", "0", "\\\\\\\\", "\\ud83d\\ude00", "\\ud83d", "\\ude00", "\\uD800", "\\uDFFF",
+                  "\\uD83D\\uDE00", "\\ud83dx", "\\\\ud83d", "x\\\\\\ude00", "\\\\\\ud83d", "\\ud83d\\ud83d", "\\ude00\\ude00", "\\udbff\\udfff"]
+        rng = random.Random(27)
+        checked = 0
+        while checked < 20000:
+            value = "".join(rng.choice(tokens) for _ in range(rng.randrange(0, 9)))
+            key = "".join(rng.choice(tokens) for _ in range(rng.randrange(0, 3)))
+            body = ('{"%s": ["%s", {"x": "%s"}], "k": 1}' % (key, value, value)).encode()
+            if b"\\u0000" in body and any(h in body for h in (b"\\ud8", b"\\ud9", b"\\uD8", b"\\uD9", b"\\uda", b"\\udb", b"\\uDA", b"\\uDB")):
+                continue                                                    # a NUL escape between the halves of a pair: the byte path joins them, a parse cannot
+            self.assertEqual(json.loads(fix_surrogate_escapes(drop_nul_escapes(body))), clean_text(json.loads(body)), body)
+            checked += 1
+
+    def test_a_long_run_is_one_linear_pass(self):
+        body = b'["' + b"\\ud83d" * 300000 + b'"]'
+        self.assertEqual(fix_surrogate_escapes(body), b'["' + b"\\ufffd" * 300000 + b'"]')
+        pairs = b'["' + b"\\ud83d\\ude00" * 150000 + b'"]'
+        self.assertEqual(fix_surrogate_escapes(pairs), pairs)
+
+    def test_the_guard_cleans_a_json_body_with_a_lone_surrogate_and_keeps_a_pair(self):
+        r = call("POST", "/echo", content='{"a": "x\\ud83d y", "b": "\\ud83d\\ude00 ok"}', headers=JSON)
+        self.assertEqual(r.json()["json"], {"a": "x\ufffd y", "b": "😀 ok"})
+        self.assertEqual(r.json()["length"], str(r.json()["actual"]))
+        r = call("POST", "/echo", content='{"a": "\\ud83d\\u0000", "n": 1}', headers=JSON)
+        self.assertEqual(r.json()["json"], {"a": "\ufffd", "n": 1})                 # both kinds in one string
+
+    def test_a_body_with_no_surrogate_escape_is_passed_on_byte_for_byte(self):
+        body = '{"a":  "ü  \\ud7ff ö😀", "b": [1, 2]}'.encode()
+        r = call("POST", "/raw", content=body, headers=JSON)
+        self.assertEqual(r.json()["body"].encode("latin-1"), body)
+
+    def test_a_body_that_is_not_json_is_left_alone(self):
+        r = call("POST", "/raw", content=b'{"a": "\\ud83d" broken', headers=JSON)
+        self.assertEqual(r.json()["body"], '{"a": "\\ud83d" broken')
+
+    def test_the_422_answer_to_an_unread_body_does_not_fail_to_encode(self):
+        async def chunks():
+            yield b'{"name": "\\ud'
+            yield b'83d"}'                                                           # chunked: the guard does not read it
+        r = call("POST", "/named", content=chunks(), headers=JSON)
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(r.json()["detail"][0]["input"], "\ufffd")
+        r = call("POST", "/named", handler=False, content=chunks(), headers=JSON)
+        self.assertEqual(r.status_code, 500)                                         # what the default answer did
+
+    def test_the_422_answer_to_a_body_the_guard_read_is_the_cleaned_one(self):
+        r = call("POST", "/named", content='{"name": "\\ud83d"}', headers=JSON)
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("\ufffd", r.json()["detail"][0]["input"])
+
+    def test_clean_text(self):
+        self.assertEqual(clean_text("a\x00b\ud83dc\ude00"), "ab\ufffdc\ufffd")
+        self.assertEqual(clean_text(["a\ud800", ("\x00", {"k\udfff": "v"})]), ["a\ufffd", ("", {"k\ufffd": "v"})])
+        for same in ("abc", "ü😀", ["a", ("b", 1)], {"k": ["v"]}, b"x\x00\xed\xa0\x80y", 3, None):
+            self.assertIs(clean_text(same), same)
 
 
 class NulGuardAsgiTests(unittest.TestCase):

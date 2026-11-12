@@ -7,12 +7,13 @@ import os, time, threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 import backend.database as database
 from backend.config import CORS_ORIGINS
-from backend.middleware.nul_guard import NulGuard
+from backend.middleware.nul_guard import NulGuard, validation_error_response
 
 # ── Startup readiness flag ────────────────────────────────────────────
 _db_lock = threading.Lock()
@@ -206,6 +207,8 @@ async def db_readiness_gate(request: Request, call_next):
         return JSONResponse(status_code=500, content={"detail": "服务器内部错误，请稍后重试或联系管理员"})
 
 
+# F-27: the 422 answer can echo input that cannot be encoded (half an emoji): it is cleaned first.
+app.add_exception_handler(RequestValidationError, validation_error_response)
 # F-26: a NUL character in a request is dropped before any route reads it (PostgreSQL refuses it). Added last, so it is the
 # outermost layer: the start-up gate above tests the path, which must not carry a NUL ("/%00api/…") past it.
 app.add_middleware(NulGuard)

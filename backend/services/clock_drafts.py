@@ -19,7 +19,7 @@ from typing import Optional
 
 from sqlalchemy import select
 
-from backend.services.shifts import instants, local_times, spans_clock_change, steps_back_in_repeated_hour
+from backend.services.shifts import instants, local_times, steps_back_in_repeated_hour
 
 AUTO_DRAFT_LOOKBACK_DAYS = 7
 
@@ -251,17 +251,18 @@ def draft_events(events, start_time: str, end_time: str) -> Optional[list]:
 
 
 def segment_start_day(db, ts, was_start: Optional[str] = None) -> int:
-    """F-23: 1 when the draft ``ts`` (a timesheet made from the punches) begins after midnight of its work date — a package
-    switch or a second warehouse in the second half of a night shift — else 0. The row only holds HH:MM, so the hours of an
-    edit on the night of a clock change would otherwise be counted from the work date and miss the change in front of the
-    segment (settlement_calc.compute_hours). Read from the punches: the draft is the n-th of the person's drafts at that
+    """F-23 / F-28: 1 when the draft ``ts`` (a timesheet made from the punches) begins after midnight of its work date — a
+    package switch or a second warehouse in the second half of a night shift — else 0. The row only holds HH:MM, so an edit
+    would otherwise be counted from the work date: on the night of a clock change it would miss the change in front of the
+    segment (settlement_calc.compute_hours), and on any night it would give the segment the weekday of the work date for the
+    weekend bonus instead of the day it is on (settlement_calc.calc_shift_bonus_rate). Read from the punches: the draft is the n-th of the person's drafts at that
     warehouse that day, and the n-th segment of the punches is where it began — also after HR changed its times. When the
     drafts and the segments do not match any more (a draft was deleted, a punch corrected), the segment that began at
     ``was_start``; 0 when there is none, which is the reading from the work date."""
     from backend.models.clock import ClockEvent
     from backend.models.timesheet import Timesheet
 
-    if getattr(ts, "origin", None) != "clock" or not spans_clock_change(ts.work_date):
+    if getattr(ts, "origin", None) != "clock":
         return 0
     events = list(db.scalars(select(ClockEvent).where(
         ClockEvent.employee_id == ts.employee_id, ClockEvent.work_date == ts.work_date, ClockEvent.voided_at.is_(None))

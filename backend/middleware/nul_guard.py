@@ -8,6 +8,10 @@ caller gets a 500). Two layers:
   over MAX_BODY, a JSON body in a charset other than UTF-8; the working-time journal (time_audit.snapshot) is cleaned the same
   way, so it records what the column holds.
 
+F-27: half an emoji (a lone surrogate: a JSON escape such as "\\ud83d" with no partner) cannot be encoded to UTF-8 either (the driver
+and the 422 answer fail, a 500). In a JSON body it becomes the replacement character U+FFFD here (fix_surrogate_escapes; a real pair
+stays), in every other place the database layer and the 422 handler (validation_error_response) do the same.
+
 A pure ASGI middleware, the outermost one (also in front of the start-up gate, which looks at the path): the body of a JSON
 request up to MAX_BODY bytes is read once (and only looked at when the text for a NUL escape is in it), everything else passes
 through untouched.
@@ -18,9 +22,10 @@ answers 422. Whitespace alone does the same on every request, no check gives a h
 without it, and a browser sends none of these shapes; cleaning a multipart body would mean reading the files in it.
 """
 import json
+import re
 from email.message import Message
 
-from backend.nul import strip_nul   # noqa: F401 — also importable from here
+from backend.nul import clean_text, strip_nul   # noqa: F401 — also importable from here
 
 MAX_BODY = 2_000_000   # bytes of a JSON body that are read and looked at; a bigger one goes through as it is
 NUL_ESCAPE = b"\\u0000"   # the six characters \u0000 of a JSON string
@@ -41,6 +46,35 @@ def drop_nul_escapes(body: bytes) -> bytes:
         # else: with the backslash that starts the escape the run is odd, a real escape, dropped
         out += part
         run = len(part) - len(part.rstrip(b"\\"))   # even before a part (a kept escape ends in '0'; after a dropped one the run was even)
+    return bytes(out)
+
+
+# an escape of a surrogate code point (D800–DFFF) in the text of a JSON document, with the run of backslashes before its 'u'
+_SURROGATE_ESCAPE = re.compile(rb"(\\+)u([dD][89a-fA-F][0-9a-fA-F]{2})")
+_SURROGATE_HINT = re.compile(rb"\\u[dD][89a-fA-F]")
+
+
+def fix_surrogate_escapes(body: bytes) -> bytes:
+    """F-27: the text of a JSON document with every LONE surrogate escape replaced by ``\\ufffd`` (the replacement character) —
+    a high surrogate escape that is not directly followed by a low one, and a low one with no high one before it. A pair
+    (``\\ud83d\\ude00``, what clients that escape non-ASCII text send for an emoji) is one character and stays. Backslashes pair
+    up as in drop_nul_escapes: only an odd run before the 'u' is an escape. Six bytes for six bytes: the length does not change,
+    and valid JSON stays valid."""
+    found = [m for m in _SURROGATE_ESCAPE.finditer(body) if len(m.group(1)) % 2 == 1]
+    if not found:
+        return body
+    out, pos, i = bytearray(), 0, 0
+    while i < len(found):
+        m = found[i]
+        nxt = found[i + 1] if i + 1 < len(found) else None
+        high = m.group(2)[1:2] in b"89abAB"
+        if high and nxt is not None and nxt.start() == m.end() and len(nxt.group(1)) == 1 and nxt.group(2)[1:2] in b"cdefCDEF":
+            i += 2   # a pair
+            continue
+        out += body[pos:m.start()] + m.group(1)[:-1] + b"\\ufffd"
+        pos = m.end()
+        i += 1
+    out += body[pos:]
     return bytes(out)
 
 
@@ -92,13 +126,13 @@ class NulGuard:
             chunks.append(message.get("body", b""))
             more = message.get("more_body", False)
         body = b"".join(chunks)
-        if NUL_ESCAPE in body:
+        if NUL_ESCAPE in body or _SURROGATE_HINT.search(body):
             try:
                 json.loads(body)   # only a document that is JSON is rewritten; the parse costs a fraction of a walk over it
             except (ValueError, RecursionError):
                 pass   # not JSON after all (or nested beyond reason): the route answers with its own 422
             else:
-                body = drop_nul_escapes(body)
+                body = fix_surrogate_escapes(drop_nul_escapes(body))
                 scope = {**scope, "headers": [(k, str(len(body)).encode() if k == b"content-length" else v) for k, v in scope["headers"]]}
         sent = False
 
@@ -110,3 +144,12 @@ class NulGuard:
             return await receive()
 
         return await self.app(scope, replay, send)
+
+
+async def validation_error_response(request, exc):
+    """F-27: FastAPI's own 422 answer, with U+0000 and lone surrogates (half an emoji) taken out of the echoed input: a body the
+    guard does not read (chunked, over the limit, another charset) can still carry one, and the answer would fail to encode — a
+    500 instead of the 422 the caller should get."""
+    from fastapi.encoders import jsonable_encoder
+    from starlette.responses import JSONResponse
+    return JSONResponse(status_code=422, content={"detail": clean_text(jsonable_encoder(exc.errors()))})

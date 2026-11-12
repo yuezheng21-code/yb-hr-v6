@@ -2588,5 +2588,65 @@
     "en": "Clock-in/out QR code",
     "de": "Stempel-QR-Code",
     "ar": "رمز QR لتسجيل الحضور والانصراف"
+  },
+  "工作日": {
+    "de": "Arbeitstag",
+    "en": "Work date",
+    "ar": "يوم العمل"
+  },
+  "附加费核对": {
+    "de": "Zuschläge prüfen",
+    "en": "Check bonuses",
+    "ar": "مراجعة العلاوات"
+  },
+  "没有记录": {
+    "de": "Keine Einträge",
+    "en": "No records",
+    "ar": "لا توجد سجلات"
+  },
+  "差额": {
+    "de": "Differenz",
+    "en": "Difference",
+    "ar": "الفرق"
+  },
+  "怎么办": {
+    "de": "Vorgehen",
+    "en": "What to do",
+    "ar": "الإجراء"
+  },
+  "现有附加费": {
+    "de": "Gespeicherter Zuschlag",
+    "en": "Saved bonus",
+    "ar": "العلاوة المحفوظة"
+  },
+  "按规则应为": {
+    "de": "Laut Regel",
+    "en": "By the rules",
+    "ar": "وفق القواعد"
+  },
+  "后半夜才开始的段，星期按实际所在的日子": {
+    "de": "Segment nach Mitternacht: Wochentag nach dem tatsächlichen Kalendertag",
+    "en": "Segment after midnight: weekday by the actual calendar day",
+    "ar": "مقطع بعد منتصف الليل: يوم الأسبوع حسب اليوم التقويمي الفعلي"
+  },
+  "换时间的夜晚，权重按实际经过的分钟": {
+    "de": "Nacht der Zeitumstellung: Gewichtung nach den tatsächlich vergangenen Minuten",
+    "en": "Night of the clock change: weighted by the minutes that really pass",
+    "ar": "ليلة تغيير الساعة: الترجيح حسب الدقائق التي مرّت فعلاً"
+  },
+  "草稿或已拒绝，重新保存一次即可更新": {
+    "de": "Entwurf oder abgelehnt: erneutes Speichern genügt",
+    "en": "Draft or rejected: saving it again is enough",
+    "ar": "مسودة أو مرفوضة: يكفي حفظها مرة أخرى"
+  },
+  "已提交或入账，不改原记录，在下一财务期另做修正": {
+    "de": "Eingereicht oder gebucht: Originalzeile bleibt, Korrektur in der nächsten Finanzperiode",
+    "en": "Submitted or booked: the original row stays; correct it in the next financial period",
+    "ar": "مقدَّمة أو مرحَّلة: يبقى السجل الأصلي كما هو ويُصحَّح في الفترة المالية التالية"
+  },
+  "按现在的规则（夜班 +25%，周六、周日 +50%，每一分钟按它所在的日子算）把打卡生成的工时重新算一遍，列出附加费对不上的。草稿和被拒绝的重新保存一次就会更新；已提交或入账的不改原记录，在下一财务期另做修正。范围用页面上方的日期筛选，不选就查最近 92 天，一次最多 92 天。": {
+    "de": "Berechnet die aus den Stempelungen erzeugten Arbeitszeiten nach den heutigen Regeln neu (Nachtzuschlag +25 %, Samstag und Sonntag +50 %, jede Minute nach dem Kalendertag, auf dem sie liegt) und listet die Zeilen, deren Zuschlag nicht stimmt. Entwürfe und abgelehnte Zeilen werden durch erneutes Speichern aktualisiert; eingereichte oder gebuchte Zeilen bleiben unverändert und werden in der nächsten Finanzperiode korrigiert. Der Zeitraum richtet sich nach dem Datumsfilter oberhalb der Liste; ohne Filter werden die letzten 92 Tage geprüft, höchstens 92 Tage pro Abfrage.",
+    "en": "Recalculates the working hours generated from clock punches under today's rules (night +25 %, Saturday and Sunday +50 %, every minute by the calendar day it falls on) and lists the rows whose bonus does not match. Drafts and rejected rows are updated by saving them again; submitted or booked rows stay unchanged and are corrected in the next financial period. The range follows the date filter above the list; without a filter the last 92 days are checked, at most 92 days per query.",
+    "ar": "يعيد احتساب ساعات العمل المولَّدة من تسجيلات الحضور وفق القواعد الحالية (علاوة الليل 25٪، السبت والأحد 50٪، وتُحتسب كل دقيقة حسب اليوم التقويمي الذي تقع فيه) ويعرض الصفوف التي لا تطابق علاوتها هذه القواعد. تُحدَّث المسودات والصفوف المرفوضة بإعادة حفظها؛ أما الصفوف المقدَّمة أو المرحَّلة فتبقى كما هي وتُصحَّح في الفترة المالية التالية. تتبع الفترة مرشّح التاريخ أعلى القائمة؛ وبدون مرشّح تُفحص آخر 92 يوماً، بحد أقصى 92 يوماً في كل استعلام."
   }
 }

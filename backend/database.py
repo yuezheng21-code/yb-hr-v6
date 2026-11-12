@@ -9,7 +9,7 @@ from sqlalchemy.sql import quoted_name
 from sqlalchemy.orm import sessionmaker, DeclarativeBase, Session
 from typing import Generator
 
-from backend.nul import strip_nul
+from backend.nul import clean_text
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 
@@ -44,13 +44,14 @@ if _is_sqlite:
 
 
 def install_nul_filter(target) -> None:
-    """F-26: the last line of defence — every string bound to a statement loses its U+0000 before the driver sees it (PostgreSQL
-    refuses it with an error, the caller gets a 500). Covers what the NulGuard middleware does not: form and multipart fields,
+    """F-26 / F-27: the last line of defence — every string bound to a statement loses its U+0000 and gets its lone surrogates
+    replaced by U+FFFD before the driver sees it (PostgreSQL refuses a NUL, the UTF-8 encoder refuses half an emoji; the caller
+    gets a 500). Covers what the NulGuard middleware does not: form and multipart fields,
     names of uploaded files, cells of an imported file, a mail from outside, a body of unknown length. bytes (file contents) are
     left alone."""
     @event.listens_for(target, "before_cursor_execute", retval=True)
     def _drop_nul(_conn, _cursor, statement, parameters, _context, _executemany):
-        return statement, strip_nul(parameters)
+        return statement, clean_text(parameters)
 
 
 install_nul_filter(engine)

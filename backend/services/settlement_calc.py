@@ -36,10 +36,10 @@ HOLIDAY_BONUS = 1.0    # public holiday (replaces the other bonuses)
 def _real_time_rate(work_date: date, start_day: int, start_m: int, end_m: int) -> Optional[float]:
     """The same weighting on a night of a clock change (F-23), where the hours are counted in the time that really passed: each
     stretch between 06:00, 22:00 and midnight counts with the minutes it really lasted (the 02:00–03:00 of the October night
-    is two hours long, the one of the March night has none), so the rate is the one of the hours that are paid. Only the length
-    of each stretch is real: which day of the week a stretch lies on is read from the work date, as for every other night.
-    None when the times do not make a positive span in real time (a time in the hour that March skips): the wall clock then
-    decides."""
+    is two hours long, the one of the March night has none), so the rate is the one of the hours that are paid. The day of
+    the week of a stretch is that of the calendar day it lies on (``start_day``: a segment that begins after midnight is on the
+    day after the work date). None when the times do not make a positive span in real time (a time in the hour that March
+    skips): the wall clock then decides."""
     base = datetime.combine(work_date + timedelta(days=start_day), time(0, 0))
     weighted, total, minute = 0.0, 0, start_m
     while minute < end_m:
@@ -48,7 +48,7 @@ def _real_time_rate(work_date: date, start_day: int, start_m: int, end_m: int) -
         segment_end = min(end_m, day_offset * 24 * 60 + boundaries[0])
         length = int((to_utc(base + timedelta(minutes=segment_end)) - to_utc(base + timedelta(minutes=minute))).total_seconds() // 60)
         rate = NIGHT_BONUS if (clock < 6 * 60 or clock >= 22 * 60) else 0.0
-        if (work_date.weekday() + day_offset) % 7 >= 5:
+        if (work_date.weekday() + start_day + day_offset) % 7 >= 5:
             rate += WEEKEND_BONUS
         weighted += rate * length
         total += length
@@ -61,9 +61,12 @@ def calc_shift_bonus_rate(work_date: date, start_time: str = "08:00", end_time: 
     """
     Effective bonus rate for the whole shift, weighted by the minutes that actually fall into
     each bonus window (e.g. 18:00–02:00 → 4 of 8 hours at night → +12.5 %).
-    Night and weekend bonuses stack minute by minute; a public holiday on the shift date
-    returns +100 % for the shift. On the nights of a clock change the minutes are the ones that really pass
-    (``_real_time_rate``); ``start_day`` is 1 for a segment that begins after midnight (see compute_hours).
+    Night and weekend bonuses stack minute by minute, each minute on the calendar day it lies on; a public holiday on the
+    shift date returns +100 % for the shift. ``start_day`` is 1 for a segment that begins after midnight of its work date
+    (a package switch or a second warehouse in the second half of a night shift, see compute_hours): its minutes are on the
+    day after, so a Sunday night's second half is Monday (no weekend bonus) and a Friday night's is Saturday (weekend bonus),
+    exactly as when the same night is booked as one shift. On the nights of a clock change the minutes are the ones that
+    really pass (``_real_time_rate``).
     """
     if is_holiday:
         return HOLIDAY_BONUS
@@ -89,7 +92,7 @@ def calc_shift_bonus_rate(work_date: date, start_time: str = "08:00", end_time: 
         rate = 0.0
         if clock < 6 * 60 or clock >= 22 * 60:
             rate += NIGHT_BONUS
-        if (work_date.weekday() + day_offset) % 7 >= 5:
+        if (work_date.weekday() + start_day + day_offset) % 7 >= 5:
             rate += WEEKEND_BONUS
         weighted += rate * length
         minute = segment_end

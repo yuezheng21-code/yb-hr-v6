@@ -73,6 +73,21 @@ class DatabaseNulTests(unittest.TestCase):
         self.db.commit()
         self.assertEqual(self.db.scalar(select(Warehouse.name).where(Warehouse.code == "W1")), "Neu")
 
+    def test_a_lone_surrogate_becomes_the_replacement_character_before_the_driver_sees_it(self):
+        """F-27: half an emoji cannot be encoded to UTF-8 — the driver raises, the caller gets a 500."""
+        plain = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(plain)
+        with self.assertRaises(Exception):
+            with plain.begin() as c:
+                c.execute(text("insert into warehouses (code, name, status) values ('W0', :n, 'active')"), {"n": "Lager \ud83d"})
+        plain.dispose()
+        self.db.add_all([Warehouse(code="W1", name="Lager \ud83d", status="active"), Warehouse(code="W2", name="\ude00 Zwei\x00", status="active"),
+                         Warehouse(code="W3", name="Paar \U0001F600 bleibt", status="active")])
+        self.db.commit()
+        self.assertEqual(dict(self.db.execute(select(Warehouse.code, Warehouse.name)).all()),
+                         {"W1": "Lager \ufffd", "W2": "\ufffd Zwei", "W3": "Paar \U0001F600 bleibt"})
+        self.assertEqual(self.db.scalar(select(Warehouse.code).where(Warehouse.name == "Lager \ud83d")), "W1")
+
     def test_a_where_parameter_and_a_text_statement_are_cleaned_and_bytes_are_not(self):
         self.db.add(Warehouse(code="W1", name="Lager", status="active"))
         self.db.commit()
@@ -141,6 +156,16 @@ class JournalNulTests(unittest.TestCase):
         self.assertEqual((check["ok"], check["issues"]), (True, []))
         last = self.db.execute(text("SELECT snapshot FROM time_record_audit ORDER BY id DESC LIMIT 1")).scalar()
         self.assertNotIn("\\u0000", last)
+
+    def test_a_lone_surrogate_in_a_tracked_record_is_journaled_as_the_column_holds_it(self):
+        self.db.info["actor"] = ("hr1", "hr")
+        ts = Timesheet(ts_no="T3", employee_id=self.emp.id, emp_no="E1", emp_name="Ann", work_date=date(2026, 6, 6),
+                       warehouse_code="W1", start_time="08:00", end_time="16:00", hours=8.0, notes="halb \ud83d", origin="manual")
+        self.db.add(ts)
+        self.db.commit()
+        self.assertEqual(self.db.get(Timesheet, ts.id).notes, "halb \ufffd")
+        check = time_audit.verify_chain(self.db)
+        self.assertEqual((check["ok"], check["issues"]), (True, []))
 
     def test_the_snapshot_of_an_object_has_no_nul(self):
         row = Timesheet(ts_no="T2", employee_id=1, emp_no="E1", emp_name="A\x00nn", work_date=date(2026, 6, 6), warehouse_code="W1",
@@ -216,6 +241,13 @@ class PostgresNulTests(unittest.TestCase):
                 self.assertEqual(c.execute(text("select count(*) from t where v = :v"), {"v": "a\x00b"}).scalar(), 1)
             self.assertEqual([r[0] for r in rows], ["ab", "cd", "ef", "gh", "i"])
             self.assertEqual(bytes(rows[0][1]), b"x\x00y")                           # file contents are not text: kept
+            with self.assertRaises(Exception):   # the driver: half an emoji cannot be encoded to UTF-8
+                with plain.begin() as c:
+                    c.execute(text("insert into t (v) values (:v)"), {"v": "x\ud83dy"})
+            with filtered.begin() as c:
+                c.execute(text("insert into t (v) values (:v)"), {"v": "x\ud83dy"})
+            with filtered.connect() as c:
+                self.assertEqual(c.execute(text("select v from t where v like 'x%'")).scalar(), "x\ufffdy")
         finally:
             plain.dispose()
             filtered.dispose()
