@@ -18,6 +18,11 @@ export function ExpiredRequest({ request: r, site, lead, lang }) {
     {r.requested_by && <> · <bdi>{r.requested_by}</bdi></>}{r.created_at && <> · {ui('提交于')} {formatDateTime(r.created_at, lang)}</>}
     {r.warehouse_code && r.warehouse_code !== site && <> · {ui('现场')} <bdi>{r.warehouse_code}</bdi></>}</>;
 }
+/** The words of a case: the reason (a worker's own, for an expired request) and the evidence note, each isolated — they are what a
+ *  person typed, in any language, next to our label. */
+export function CaseWords({ detail }) {
+  return <><p>{detail.proposal?.request && <>{ui('申请人写的原因')}: </>}<bdi>{detail.reason}</bdi></p>{detail.evidence && <p className="cc-pre">{ui('证据说明')}: <bdi>{detail.evidence}</bdi></p>}</>;
+}
 const field = 'cc-field';
 const button = 'cc-btn';
 const today = businessToday;
@@ -146,7 +151,7 @@ export default function ClockCorrectionCases({ token }) {
         {loadingDetail && <p role="status">{ui("正在读取案件…")}</p>}
         {detail && <article className="cc-detail">
           <h3 className="cc-h3">{ui('案件')} <bdi>#{detail.id}</bdi> · {ui(STATUS[detail.status])}{detail.created_by === 'system' && <> · {ui('系统转入')}</>}</h3>
-          <p>{detail.proposal.request && <>{ui('申请人写的原因')}: </>}<bdi>{detail.reason}</bdi></p>{detail.evidence && <p className="cc-pre">{ui('证据说明')}: <bdi>{detail.evidence}</bdi></p>}
+          <CaseWords detail={detail} />
           {detail.proposal.request
             ? <p><ExpiredRequest request={detail.proposal.request} site={detail.warehouse_code} lead="来自超期的更正申请" lang={lang} /> · {ui('仅供核对')}</p>
             : <p>{ui('建议')}: <bdi>{detail.proposal.start}–{detail.proposal.end}</bdi>{detail.proposal.end_day_offset ? ui('（次日）') : ''} · {ui('仅供核对')}</p>}

@@ -42,6 +42,19 @@ def steps_back_in_repeated_hour(previous: datetime, moment: datetime) -> bool:
             < moment.replace(tzinfo=TZ, fold=1).astimezone(timezone.utc))
 
 
+def repeated_hour_minutes(start: datetime, end: datetime) -> Optional[int]:
+    """Minutes that really passed from ``start`` (the first time of its wall clock time) to ``end`` when the wall clock steps
+    back between them inside the repeated hour of the October change (a pair 02:30 → 02:10 is 40 minutes, not 23 h 40). None
+    when ``end`` is no such step back, or when the two times do not lie in that order (a start that exists only once, after
+    the repeated hour: 03:30 → 02:45 is a step back of the clock but no pair)."""
+    if not steps_back_in_repeated_hour(start, end):
+        return None
+    real = (end.replace(tzinfo=TZ, fold=1).astimezone(timezone.utc)
+            - start.replace(tzinfo=TZ, fold=0).astimezone(timezone.utc))
+    minutes = int(real.total_seconds() // 60)
+    return minutes if 0 < minutes <= 60 else None
+
+
 def local_times(events) -> list[datetime]:
     """Naive local wall-clock times of a person's events of one work date, in booking order; a time earlier than the
     previous one rolls over midnight (a night shift's events after 00:00 keep the shift's work date) — unless it is the

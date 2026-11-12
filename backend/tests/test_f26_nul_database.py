@@ -4,22 +4,30 @@ import asyncio
 import os
 import unittest
 import uuid
+from datetime import date
 
 import httpx
 from fastapi import FastAPI
-from sqlalchemy import create_engine, event, select, text
+from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import backend.models  # noqa: F401 - register every table
 from backend import database
 from backend.database import Base, get_db, install_nul_filter
+from backend.models.clock import ClockEvent
 from backend.models.dispatch import TalentPool
+from backend.models.employee import Employee
+from backend.models.operation import OperationLog
 from backend.models.personnel import FileBlob
+from backend.models.timesheet import Timesheet
 from backend.models.warehouse import Warehouse
 from backend.nul import strip_nul
 from backend.routers import website
+from backend.seed.init_data import seed_operation_types
+from backend.services import time_audit
 from backend.services.file_store import store_bytes
+from backend.services.ops_ingest import ingest_records, read_tabular_file
 
 PG_URL = os.environ.get("HR_TEST_PG_URL", "postgresql://hr:hr@localhost/hrtest")
 
@@ -95,6 +103,88 @@ class DatabaseNulTests(unittest.TestCase):
         self.assertEqual(urlencoded.status_code, 201, urlencoded.text)
         rows = self.db.execute(select(TalentPool.name, TalentPool.phone).order_by(TalentPool.id)).all()
         self.assertEqual(rows, [("Max Muster", "+49 170 1234567"), ("Eva Beispiel", "+49 170 1234567")])
+
+
+class JournalNulTests(unittest.TestCase):
+    """The working-time journal looks at an object before the database layer drops its NULs: it must journal what the column holds,
+    else verify_chain calls a record edited directly in the database that nobody touched (a request the guard does not read)."""
+
+    def setUp(self):
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        install_nul_filter(self.engine)
+        Base.metadata.create_all(self.engine)
+        self.db = sessionmaker(bind=self.engine)()
+        time_audit.register()
+        self.db.add(Employee(emp_no="E1", name="Ann", status="active"))
+        self.db.commit()
+        self.emp = self.db.scalars(select(Employee)).first()
+
+    def tearDown(self):
+        self.db.close()
+        self.engine.dispose()
+
+    def test_a_nul_in_a_tracked_record_is_journaled_as_the_column_holds_it(self):
+        self.db.info["actor"] = ("hr1", "hr")
+        ts = Timesheet(ts_no="T1", employee_id=self.emp.id, emp_no="E1", emp_name="Ann", work_date=date(2026, 6, 6),
+                       warehouse_code="W1", start_time="08:00", end_time="16:00", hours=8.0, notes="ge\x00prüft", origin="manual")
+        ev = ClockEvent(employee_id=self.emp.id, emp_name="Ann", work_date=date(2026, 6, 6), clock_type="in", clock_time="08:00:00",
+                        warehouse_code="W1", break_objection="ich wider\x00spreche")
+        self.db.add_all([ts, ev])
+        self.db.commit()
+        self.assertEqual((self.db.get(Timesheet, ts.id).notes, self.db.get(ClockEvent, ev.id).break_objection),
+                         ("geprüft", "ich widerspreche"))
+        check = time_audit.verify_chain(self.db)
+        self.assertEqual((check["ok"], check["issues"]), (True, []))
+        ts.notes = "noch\x00mal"                                  # an update takes the same way
+        self.db.commit()
+        check = time_audit.verify_chain(self.db)
+        self.assertEqual((check["ok"], check["issues"]), (True, []))
+        last = self.db.execute(text("SELECT snapshot FROM time_record_audit ORDER BY id DESC LIMIT 1")).scalar()
+        self.assertNotIn("\\u0000", last)
+
+    def test_the_snapshot_of_an_object_has_no_nul(self):
+        row = Timesheet(ts_no="T2", employee_id=1, emp_no="E1", emp_name="A\x00nn", work_date=date(2026, 6, 6), warehouse_code="W1",
+                        notes="x\x00y")
+        snap = time_audit.snapshot(row)
+        self.assertEqual((snap["emp_name"], snap["notes"]), ("Ann", "xy"))
+
+
+class IngestNulTests(unittest.TestCase):
+    """Two rows of an import that differ only by a NUL are one row: the database drops the NUL, the key would collide."""
+
+    def setUp(self):
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        install_nul_filter(self.engine)
+        Base.metadata.create_all(self.engine)
+        self.db = sessionmaker(bind=self.engine, autoflush=False)()          # as the application's own sessions: nothing is flushed between rows
+        self.db.add_all([Warehouse(code="W1", name="Essen"),
+                         Employee(emp_no="E1", name="Ann", status="active", source_type="own", primary_warehouse="W1")])
+        self.db.commit()
+        seed_operation_types(self.db)
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+        self.engine.dispose()
+
+    def rows(self, ref_a, ref_b):
+        return [{"工号": "E1", "日期": "2026-11-02", "作业类型": "贴标", "数量": 30, "作业单号": ref_a},
+                {"工号": "E1", "日期": "2026-11-02", "作业类型": "贴标", "数量": 20, "作业单号": ref_b}]
+
+    def test_a_pushed_batch_with_two_rows_that_differ_only_by_a_nul_creates_one_and_reports_one_duplicate(self):
+        out = ingest_records(self.db, self.rows("B-0002", "B\x00-0002"), source="import", system="generic", default_warehouse="W1")
+        self.db.commit()
+        self.assertEqual((out["created"], out["duplicates"]), (1, 1))
+        self.assertEqual(self.db.scalar(select(func.count()).select_from(OperationLog)), 1)
+
+    def test_a_csv_with_a_nul_in_a_header_and_in_cells_is_read_clean(self):
+        content = "工\x00号,日期,作业类型,数量,作业单号\nE1,2026-11-02,贴标,30,B-0002\nE1,2026-11-02,贴标,20,B\x00-0002\n\x00,,,,\n".encode("utf-8")
+        rows = read_tabular_file("rows.csv", content)
+        self.assertEqual(rows[0]["工号"], "E1")
+        self.assertEqual({r["作业单号"] for r in rows if r.get("作业单号")}, {"B-0002"})
+        self.assertEqual(len(rows), 2)                                           # a row of nothing but a NUL is an empty row
+        out = ingest_records(self.db, rows, source="import", system="generic", default_warehouse="W1")
+        self.assertEqual((out["created"], out["duplicates"]), (1, 1))
 
 
 class PostgresNulTests(unittest.TestCase):

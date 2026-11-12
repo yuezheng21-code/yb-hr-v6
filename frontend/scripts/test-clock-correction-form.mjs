@@ -7,8 +7,8 @@ import {
   DESK_ROLES, mayNeedFold, mayUseDesk, needsAnswer, openCount, pageOf, pageUrl, pendingUrl, personOf, punchesUrl, reasonLength, recentPeople, rowStatus, sendCorrection,
   foldMark, isOwn, ownBefore, pendingBadge, refusalText, scrollBehavior, sendDesk, siteSuggestion, tabTarget, usablePunches,
 } from '../src/components/clockCorrectionForm.js';
-import { TEXT, fill, textFor } from '../src/components/clockCorrectionText.js';
-import { DESK, deskText } from '../src/components/clockDeskText.js';
+import { TEXT, expiredNoteKey, fill, textFor } from '../src/components/clockCorrectionText.js';
+import { DESK, deskText, expiredKeys } from '../src/components/clockDeskText.js';
 
 const TODAY = '2026-11-10';
 const add = over => ({ kind: 'add', clock_type: 'out', work_date: '2026-11-09', clock_time: '17:00', warehouse_code: ' qa1 ', day_offset: '0', time_fold: '', punch: null, reason: '手机没电漏打卡了', ...over });
@@ -88,14 +88,15 @@ test('rows: a withdrawn request reads withdrawn; what the worker may do depends 
   assert.equal(rowStatus({ status: 'rejected', withdrawn: false, expired: false, moot: true }), 'moot');
   assert.equal(rowStatus({ status: 'rejected', withdrawn: false, expired: true, moot: false }), 'expired');
   for (const lang of ['zh', 'de', 'en', 'ar']) {
-    assert.ok(textFor(lang).expired && textFor(lang).expiredNote, `${lang}: the worker panel says what expired means`);
+    assert.ok(textFor(lang).expired && textFor(lang).expiredNote && textFor(lang).expiredNoteNoManager, `${lang}: the worker panel says what expired means`);
+    assert.notEqual(textFor(lang).expiredNoteNoManager, textFor(lang).expiredNote, `${lang}: at a site with no manager the worker is not pointed at one`);
     assert.ok(textFor(lang).moot && textFor(lang).mootNote, `${lang}: the worker panel says why a request was not needed any more`);
     const desk = deskText(lang);
-    for (const key of ['expiredWhere', 'expiredWhereOther', 'expiredWhereNoManager', 'expiredTold', 'expiredToldNoLogin', 'mootLead']) {
+    for (const key of ['expiredWhere', 'expiredWhereOther', 'expiredWhereNoManager', 'expiredTold', 'expiredToldNoLogin', 'expiredToldNoManager', 'expiredToldNoManagerNoLogin', 'mootLead']) {
       assert.ok(desk[key], `${lang}: the desk has ${key}`);
     }
     assert.equal(new Set([desk.expiredWhere, desk.expiredWhereOther, desk.expiredWhereNoManager]).size, 3, `${lang}: each place an expired request can go has its own text`);
-    assert.notEqual(desk.expiredToldNoLogin, desk.expiredTold, `${lang}: the line for a worker who was not reached is its own text`);
+    assert.equal(new Set([desk.expiredTold, desk.expiredToldNoLogin, desk.expiredToldNoManager, desk.expiredToldNoManagerNoLogin]).size, 4, `${lang}: who was told has a text for each place and each state of the worker`);
   }
   assert.equal(canWithdraw({ status: 'pending_approval', source: 'worker' }), true);
   assert.equal(canWithdraw({ status: 'pending_approval', source: 'leader' }), false);
@@ -103,6 +104,23 @@ test('rows: a withdrawn request reads withdrawn; what the worker may do depends 
   assert.equal(needsAnswer({ status: 'applied', worker_status: 'pending' }), true);
   assert.equal(needsAnswer({ status: 'applied', worker_status: 'confirmed' }), false);
   assert.equal(openCount([{ status: 'pending_approval' }, { status: 'applied', worker_status: 'pending' }, { status: 'rejected' }, { status: 'applied', worker_status: 'confirmed' }]), 2);
+});
+
+test('expired requests: the desk and the worker panel pick the sentences by where the request went and whether the worker was reached', () => {
+  assert.deepEqual(expiredKeys({ expired_into: null, worker_reached: true }), ['expiredWhere', 'expiredTold']);
+  assert.deepEqual(expiredKeys({ expired_into: null, worker_reached: false }), ['expiredWhere', 'expiredToldNoLogin']);
+  assert.deepEqual(expiredKeys({ expired_into: 'other_site', worker_reached: true }), ['expiredWhereOther', 'expiredTold']);
+  assert.deepEqual(expiredKeys({ expired_into: 'other_site', worker_reached: false }), ['expiredWhereOther', 'expiredToldNoLogin']);
+  assert.deepEqual(expiredKeys({ expired_into: 'no_manager', worker_reached: true }), ['expiredWhereNoManager', 'expiredToldNoManager']);
+  assert.deepEqual(expiredKeys({ expired_into: 'no_manager', worker_reached: false }), ['expiredWhereNoManager', 'expiredToldNoManagerNoLogin']);
+  // an entry from before the details were kept (worker_reached unknown), a place this version does not know, today's has_login: no guess
+  assert.deepEqual(expiredKeys({ expired_into: null, worker_reached: null, has_login: false }), ['expiredWhere', 'expiredTold']);
+  assert.deepEqual(expiredKeys({ expired_into: 'elsewhere', worker_reached: true }), ['expiredWhere', 'expiredTold']);
+  assert.deepEqual(expiredKeys({ expired_into: 'constructor' }), ['expiredWhere', 'expiredTold']);
+  assert.deepEqual(expiredKeys(undefined), ['expiredWhere', 'expiredTold']);
+  assert.equal(expiredNoteKey({ expired_into: 'no_manager' }), 'expiredNoteNoManager');
+  for (const into of [null, undefined, 'other_site', 'elsewhere']) assert.equal(expiredNoteKey({ expired_into: into }), 'expiredNote');
+  assert.equal(expiredNoteKey(undefined), 'expiredNote');
 });
 
 test('failures: the network, the server and bad input each read in the panel\'s own words; a refusal is shown as the server gave it', () => {

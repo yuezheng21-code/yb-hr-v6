@@ -19,7 +19,7 @@ from typing import Optional
 
 from sqlalchemy import select
 
-from backend.services.shifts import instants, local_times, steps_back_in_repeated_hour
+from backend.services.shifts import instants, local_times, spans_clock_change, steps_back_in_repeated_hour
 
 AUTO_DRAFT_LOOKBACK_DAYS = 7
 
@@ -250,6 +250,38 @@ def draft_events(events, start_time: str, end_time: str) -> Optional[list]:
     return None
 
 
+def segment_start_day(db, ts, was_start: Optional[str] = None) -> int:
+    """F-23: 1 when the draft ``ts`` (a timesheet made from the punches) begins after midnight of its work date — a package
+    switch or a second warehouse in the second half of a night shift — else 0. The row only holds HH:MM, so the hours of an
+    edit on the night of a clock change would otherwise be counted from the work date and miss the change in front of the
+    segment (settlement_calc.compute_hours). Read from the punches: the draft is the n-th of the person's drafts at that
+    warehouse that day, and the n-th segment of the punches is where it began — also after HR changed its times. When the
+    drafts and the segments do not match any more (a draft was deleted, a punch corrected), the segment that began at
+    ``was_start``; 0 when there is none, which is the reading from the work date."""
+    from backend.models.clock import ClockEvent
+    from backend.models.timesheet import Timesheet
+
+    if getattr(ts, "origin", None) != "clock" or not spans_clock_change(ts.work_date):
+        return 0
+    events = list(db.scalars(select(ClockEvent).where(
+        ClockEvent.employee_id == ts.employee_id, ClockEvent.work_date == ts.work_date, ClockEvent.voided_at.is_(None))
+        .order_by(ClockEvent.order_key)).all())
+    rows = [e for e in events if e.warehouse_code == ts.warehouse_code]
+    pairs = _pair_events(rows, day_timeline(events)) if rows else None
+    if pairs is None:
+        return 0
+    parts = segments(pairs)
+    mine = list(db.scalars(select(Timesheet.id).where(
+        Timesheet.employee_id == ts.employee_id, Timesheet.work_date == ts.work_date, Timesheet.origin == "clock",
+        Timesheet.warehouse_code == ts.warehouse_code).order_by(Timesheet.id)).all())
+    if ts.id in mine and len(mine) == len(parts):
+        return parts[mine.index(ts.id)][1][0][0] // (24 * 60)
+    for _, run in parts:
+        if was_start and _hhmm(run[0][0]) == str(was_start)[:5]:
+            return run[0][0] // (24 * 60)
+    return 0
+
+
 def day_package(events) -> Optional[int]:
     """The work package of a day's clock events at one warehouse — only when every event carries the same one.
     B2-M3: since K2 a person may hold placements on several packages (other clients) at one warehouse on one day; a day
@@ -356,7 +388,7 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                     settlement_type=settlement,
                     base_rate=rate, approval_status="draft", origin="clock", notes=note,
                 )
-                _compute_and_set_amounts(ts, employee, keep_hours=True)   # the hours are counted above, also when they are 0
+                _compute_and_set_amounts(ts, employee, keep_hours=True, start_day=start // (24 * 60))   # the hours are counted above, also when they are 0
                 findings = day_findings if day_findings is not None else arbzg_violations(
                     db, employee_id=employee.id, work_date=work_date, start_time=ts.start_time,
                     end_time=ts.end_time, hours=ts.hours, break_minutes=ts.break_minutes)

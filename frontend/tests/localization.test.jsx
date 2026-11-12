@@ -22,7 +22,11 @@ import Landing from '../src/pages/Landing.jsx';
 import Login from '../src/pages/Login.jsx';
 import PasswordRecovery from '../src/pages/PasswordRecovery.jsx';
 import AppCenter from '../src/pages/AppCenter.jsx';
-import ClockCorrectionCases, { Records, ExpiredRequest, eventNote, parseRequest } from '../src/pages/ClockCorrectionCases.jsx';
+import { ExpiredLine } from '../src/pages/ClockCorrectionDesk.jsx';
+import { ExpiredNote } from '../src/components/ClockCorrections.jsx';
+import { deskText } from '../src/components/clockDeskText.js';
+import { textFor } from '../src/components/clockCorrectionText.js';
+import ClockCorrectionCases, { CaseWords, Records, ExpiredRequest, eventNote, parseRequest } from '../src/pages/ClockCorrectionCases.jsx';
 import Sidebar from '../src/components/layout/Sidebar.jsx';
 import Header from '../src/components/layout/Header.jsx';
 import { badgeHtml, printBadges } from '../src/components/BadgeCards.jsx';
@@ -96,6 +100,22 @@ for (const lang of languages) {
   const jsonLike=renderToStaticMarkup(<LangProvider>{eventNote({action:'note',note:'{"id":5}'},'W2',lang)}</LangProvider>);
   assert.ok(jsonLike.includes('{&quot;id&quot;:5}'),'only an attached expired request is read as structure');
   assert.equal(parseRequest('not json'),null);assert.equal(parseRequest('{"kind":"add"}'),null);assert.equal(parseRequest('{"id":3}').id,3);
+  const words=renderToStaticMarkup(<LangProvider><CaseWords detail={{reason:'Akku leer.',evidence:'Liste geprüft (Nr. 5).',proposal:{request:{id:1}}}}/></LangProvider>);
+  assert.ok(words.includes('<bdi>Akku leer.</bdi>'),'the reason is isolated');assert.ok(words.includes('<bdi>Liste geprüft (Nr. 5).</bdi>'),'the evidence note is isolated');
+  // the lines under an expired request, on the desk and in the worker's panel: by where it went and whether the worker was told
+  const desk=deskText(lang), worker=textFor(lang);
+  const line=row=>renderToStaticMarkup(<LangProvider><ExpiredLine row={row} text={desk}/></LangProvider>);
+  assert.ok(line({expired_into:null,worker_reached:true}).includes(desk.expiredWhere)&&line({expired_into:null,worker_reached:true}).includes(desk.expiredTold));
+  const noManager=line({expired_into:'no_manager',worker_reached:true});
+  assert.ok(noManager.includes(desk.expiredWhereNoManager)&&noManager.includes(desk.expiredToldNoManager),'at a site with no manager who can review it, operations leadership was told');
+  const noManagerLost=line({expired_into:'no_manager',worker_reached:false});
+  assert.ok(noManagerLost.includes(desk.expiredToldNoManagerNoLogin)&&!noManagerLost.includes(desk.expiredToldNoLogin));
+  assert.ok(line({expired_into:'other_site',worker_reached:false}).includes(desk.expiredToldNoLogin));
+  const note=row=>renderToStaticMarkup(<LangProvider><ExpiredNote row={row} text={worker}/></LangProvider>);
+  assert.ok(note({expired_into:'no_manager'}).includes(worker.expiredNoteNoManager)&&!note({expired_into:'no_manager'}).includes(worker.expiredNote+'<'));
+  assert.ok(note({expired_into:null}).includes(worker.expiredNote));
+  const byHand=renderToStaticMarkup(<LangProvider><CaseWords detail={{reason:'Von Hand.',evidence:'',proposal:{}}}/></LangProvider>);
+  assert.ok(byHand.includes('<bdi>Von Hand.</bdi>')&&!byHand.includes('cc-pre'),'no evidence paragraph without evidence');
  });
  test(`${lang}: installed manifest and printable badges match language`,()=> {
   const manifest=read(`public/manifest-${lang}.webmanifest`);

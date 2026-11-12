@@ -455,12 +455,18 @@ def two_clients_report(db: Session, day: Optional[date] = None) -> dict:
     from backend.models.clock import ClockEvent
     from backend.models.domain import WorkAssignment, WorkPackage
     from backend.models.finance import Customer
-    from backend.services.clock_drafts import _pair_events, _pair_package
+    from backend.services.clock_drafts import _pair_events, _pair_package, _real, clock_shifts, day_timeline
     day = day or _today()
     shifts: dict[tuple[int, str], list] = defaultdict(list)
+    day_events: dict[int, list] = defaultdict(list)
     for e in db.scalars(select(ClockEvent).where(ClockEvent.voided_at.is_(None), ClockEvent.work_date == day)
                         .order_by(ClockEvent.employee_id, ClockEvent.order_key)).all():
         shifts[(e.employee_id, (e.warehouse_code or "").strip().upper())].append(e)
+        day_events[e.employee_id].append(e)
+    # F-23: the minutes of a pair are those that really passed, measured on the person's whole day (all warehouses): on the
+    # night of a clock change one warehouse's events alone know neither the day they lie on nor the change in front of them
+    timeline = {emp: day_timeline(evs) for emp, evs in day_events.items()}
+    shift = {emp: clock_shifts(evs) for emp, evs in day_events.items()}
     people = {k[0] for k in shifts}
     placed: dict[tuple[int, str], set[int]] = defaultdict(set)
     if people:
@@ -478,10 +484,10 @@ def two_clients_report(db: Session, day: Optional[date] = None) -> dict:
     rows = []
     for (emp_id, code), evs in shifts.items():
         minutes: dict[int, int] = defaultdict(int)
-        for pair in _pair_events(evs) or []:
+        for pair in _pair_events(evs, timeline[emp_id]) or []:
             package = _pair_package(pair)
             if package:
-                minutes[package] += pair[1] - pair[0]
+                minutes[package] += _real(pair[0], pair[1], pair[2], pair[3], shift[emp_id])
         clocked = {e.work_package_id for e in evs if e.work_package_id}
         planned = placed.get((emp_id, code), set())
         clients: dict[int, dict] = {}

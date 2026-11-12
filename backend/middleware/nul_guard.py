@@ -5,17 +5,43 @@ caller gets a 500). Two layers:
   and its checks work with clean text;
 * database.install_nul_filter drops it from every string bound to a statement, whatever way it came in — form and multipart
   fields, names of uploaded files, cells of an imported file, a mail from outside, a body of unknown length (chunked), a body
-  over MAX_BODY, a JSON body in a charset other than UTF-8.
+  over MAX_BODY, a JSON body in a charset other than UTF-8; the working-time journal (time_audit.snapshot) is cleaned the same
+  way, so it records what the column holds.
 
 A pure ASGI middleware, the outermost one (also in front of the start-up gate, which looks at the path): the body of a JSON
 request up to MAX_BODY bytes is read once (and only looked at when the text for a NUL escape is in it), everything else passes
-through untouched."""
+through untouched.
+
+What the second layer alone sees, the first does not: a route there reads the NUL text (a ``min_length`` or "reason required"
+check passes a text made only of NULs, which is then stored as ''), the same input in a plain JSON request is cleaned first and
+answers 422. Whitespace alone does the same on every request, no check gives a hand-built request a right it would not have
+without it, and a browser sends none of these shapes; cleaning a multipart body would mean reading the files in it.
+"""
 import json
 from email.message import Message
 
 from backend.nul import strip_nul   # noqa: F401 — also importable from here
 
 MAX_BODY = 2_000_000   # bytes of a JSON body that are read and looked at; a bigger one goes through as it is
+NUL_ESCAPE = b"\\u0000"   # the six characters \u0000 of a JSON string
+
+
+def drop_nul_escapes(body: bytes) -> bytes:
+    """The text of a JSON document without its ``\\u0000`` escapes, in one linear pass and without parsing it again. Backslashes
+    pair up in a string: when an odd number of them stands before the ``u`` the last one starts the escape (a NUL, dropped),
+    when an even number does, the last two are an escaped backslash and what follows is the typed text u0000 (kept). Everything
+    else, spacing and the escapes of other characters included, is as the client sent it. Valid JSON stays valid: an escape
+    is dropped whole, from inside a string."""
+    parts = body.split(NUL_ESCAPE)
+    out = bytearray(parts[0])
+    run = len(parts[0]) - len(parts[0].rstrip(b"\\"))   # backslashes at the very end of what is built
+    for part in parts[1:]:
+        if run % 2:        # the backslash before it is itself escaped: the typed text \\u0000
+            out += NUL_ESCAPE
+        # else: with the backslash that starts the escape the run is odd, a real escape, dropped
+        out += part
+        run = len(part) - len(part.rstrip(b"\\"))   # even before a part (a kept escape ends in '0'; after a dropped one the run was even)
+    return bytes(out)
 
 
 def strip_percent_00(query: bytes) -> bytes:
@@ -66,14 +92,13 @@ class NulGuard:
             chunks.append(message.get("body", b""))
             more = message.get("more_body", False)
         body = b"".join(chunks)
-        if b"\\u0000" in body:
+        if NUL_ESCAPE in body:
             try:
-                # ASCII output (the escapes of non-ASCII text come back as they were): a lone surrogate in the document cannot
-                # break the encoding, and the NUL is dropped all the same
-                body = json.dumps(strip_nul(json.loads(body))).encode("ascii")
+                json.loads(body)   # only a document that is JSON is rewritten; the parse costs a fraction of a walk over it
             except (ValueError, RecursionError):
                 pass   # not JSON after all (or nested beyond reason): the route answers with its own 422
             else:
+                body = drop_nul_escapes(body)
                 scope = {**scope, "headers": [(k, str(len(body)).encode() if k == b"content-length" else v) for k, v in scope["headers"]]}
         sent = False
 

@@ -13,6 +13,7 @@ const zh = {
   history: '我的更正记录', refresh: '刷新', prev: '上一页', pageNext: '下一页', empty: '暂无更正', loading: '加载中…',
   pending_approval: '待审批', applied: '已生效', rejected: '已驳回', withdrawn: '已撤回', expired: '已过期',
   expiredNote: '超过 7 天审批期限，已自动关闭，没有生效，已转运营处理；结果会发消息通知你。系统不会替你另提申请，需要的话请联系驻仓经理。',
+  expiredNoteNoManager: '超过 7 天审批期限，已自动关闭，没有生效，已转运营处理；结果会发消息通知你。系统不会替你另提申请，需要的话请联系运营负责人。',
   moot: '无需处理', mootNote: '超过 7 天审批期限，但现场负责人已经直接更正了这一天，这条申请不再需要，已自动关闭；关闭这条申请没有再修改打卡和工时。',
   pending: '待你确认', confirmed: '你已确认', objected: '你已提出异议', deemed: '已视为确认', 'n/a': '',
   add_in: '补上班卡', add_out: '补下班卡', void_in: '作废上班卡', void_out: '作废下班卡',
@@ -39,6 +40,7 @@ const de = {
   history: 'Meine Korrekturen', refresh: 'Aktualisieren', prev: 'Vorherige Seite', pageNext: 'Nächste Seite', empty: 'Keine Korrekturen', loading: 'Wird geladen…',
   pending_approval: 'Wartet auf Genehmigung', applied: 'Wirksam', rejected: 'Abgelehnt', withdrawn: 'Zurückgezogen', expired: 'Abgelaufen',
   expiredNote: 'Die Genehmigungsfrist von 7 Tagen war abgelaufen: Der Antrag wurde automatisch geschlossen, ist nicht wirksam und liegt jetzt beim Betrieb. Das Ergebnis kommt per Nachricht. Das System stellt keinen neuen Antrag für Sie; wenden Sie sich bei Bedarf an die Standortleitung.',
+  expiredNoteNoManager: 'Die Genehmigungsfrist von 7 Tagen war abgelaufen: Der Antrag wurde automatisch geschlossen, ist nicht wirksam und liegt jetzt beim Betrieb. Das Ergebnis kommt per Nachricht. Das System stellt keinen neuen Antrag für Sie; wenden Sie sich bei Bedarf an die Betriebsleitung.',
   moot: 'Erledigt', mootNote: 'Die Frist von 7 Tagen war abgelaufen, aber die Standortleitung hatte den Tag schon direkt korrigiert: Der Antrag wird nicht mehr gebraucht und wurde automatisch geschlossen. Das Schließen ändert an Stempelungen und Stunden nichts weiter.',
   pending: 'Wartet auf Ihre Bestätigung', confirmed: 'Von Ihnen bestätigt', objected: 'Einwand erhoben', deemed: 'Als bestätigt behandelt', 'n/a': '',
   add_in: 'Arbeitsbeginn nachtragen', add_out: 'Arbeitsende nachtragen', void_in: 'Arbeitsbeginn entwerten', void_out: 'Arbeitsende entwerten',
@@ -66,6 +68,7 @@ const en = {
   history: 'My corrections', refresh: 'Refresh', prev: 'Previous page', pageNext: 'Next page', empty: 'No corrections', loading: 'Loading…',
   pending_approval: 'Awaiting approval', applied: 'In effect', rejected: 'Rejected', withdrawn: 'Withdrawn', expired: 'Expired',
   expiredNote: 'The 7-day approval period ran out: the request was closed automatically, did not take effect, and is now with operations. You will get a message with the result. The system does not file a new request for you; contact your site manager if you need one.',
+  expiredNoteNoManager: 'The 7-day approval period ran out: the request was closed automatically, did not take effect, and is now with operations. You will get a message with the result. The system does not file a new request for you; contact operations leadership if you need one.',
   moot: 'Not needed', mootNote: 'The 7-day approval period ran out, but a site lead had already corrected the day directly: the request is no longer needed and was closed automatically. Closing it changes nothing further.',
   pending: 'Awaiting your confirmation', confirmed: 'You confirmed it', objected: 'You objected', deemed: 'Deemed confirmed', 'n/a': '',
   add_in: 'Add clock-in', add_out: 'Add clock-out', void_in: 'Void clock-in', void_out: 'Void clock-out',
@@ -92,6 +95,7 @@ const ar = {
   history: 'تصحيحاتي', refresh: 'تحديث', prev: 'الصفحة السابقة', pageNext: 'الصفحة التالية', empty: 'لا توجد تصحيحات', loading: 'جارٍ التحميل…',
   pending_approval: 'بانتظار الموافقة', applied: 'سارٍ', rejected: 'مرفوض', withdrawn: 'مسحوب', expired: 'منتهي المهلة',
   expiredNote: 'انتهت مهلة الموافقة البالغة 7 أيام: أُغلق الطلب تلقائياً ولم يسرِ، وهو الآن لدى العمليات. ستصلك رسالة بالنتيجة. لا يقدّم النظام طلباً جديداً نيابةً عنك؛ تواصل مع مدير الموقع إن احتجت.',
+  expiredNoteNoManager: 'انتهت مهلة الموافقة البالغة 7 أيام: أُغلق الطلب تلقائياً ولم يسرِ، وهو الآن لدى العمليات. ستصلك رسالة بالنتيجة. لا يقدّم النظام طلباً جديداً نيابةً عنك؛ تواصل مع إدارة العمليات إن احتجت.',
   moot: 'لم يعد مطلوباً', mootNote: 'انتهت مهلة الموافقة البالغة 7 أيام، لكن مسؤول الموقع كان قد صحّح اليوم مباشرةً: لم يعد الطلب مطلوباً وأُغلق تلقائياً. ولا يُحدث إغلاقه أي تغيير آخر في البصمات أو الساعات.',
   pending: 'بانتظار تأكيدك', confirmed: 'أكّدتَه', objected: 'قدّمتَ اعتراضاً', deemed: 'اعتُبر مؤكداً', 'n/a': '',
   add_in: 'إضافة بدء العمل', add_out: 'إضافة نهاية العمل', void_in: 'إبطال بدء العمل', void_out: 'إبطال نهاية العمل',
@@ -110,3 +114,7 @@ export const TEXT = { zh, de, en, ar };
 /** The table of a language; the languages without their own table (tr, pl, hu, vi) read English. */
 export const textFor = lang => Object.hasOwn(TEXT, lang) ? TEXT[lang] : TEXT.en;
 export const fill = (template, values) => String(template).replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(values, k) ? String(values[k]) : m));
+
+/** The key of the note under an expired request in the worker's panel: at a site with no manager who can review the request
+ * (clock.correction_list: expired_into) the worker is pointed at operations leadership, not at a site manager who is not there. */
+export const expiredNoteKey = row => (row?.expired_into === 'no_manager' ? 'expiredNoteNoManager' : 'expiredNote');

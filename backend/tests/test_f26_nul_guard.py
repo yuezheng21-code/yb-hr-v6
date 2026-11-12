@@ -4,6 +4,7 @@ The middleware's part: the path, the query string and JSON bodies. What it leave
 or over the limit, other charsets) is the database layer's: test_f26_nul_database.py."""
 import asyncio
 import json
+import random
 import time
 import unittest
 from unittest import mock
@@ -11,7 +12,8 @@ from unittest import mock
 import httpx
 from fastapi import FastAPI, Request
 
-from backend.middleware.nul_guard import MAX_BODY, NulGuard, is_json, strip_nul, strip_percent_00
+from backend.middleware import nul_guard
+from backend.middleware.nul_guard import MAX_BODY, NulGuard, drop_nul_escapes, is_json, strip_nul, strip_percent_00
 
 
 def make_app():
@@ -170,6 +172,53 @@ class NulGuardTests(unittest.TestCase):
                 self.assertEqual((path, r.status_code, r.headers.get("retry-after")), (path, 503, "5"))
 
 
+class DropNulEscapesTests(unittest.TestCase):
+    """The rewrite works on the text of the document, not on a parse of it: an escape \\u0000 behind an even number of backslashes
+    is an escaped backslash followed by the typed text u0000, not a NUL."""
+
+    def test_an_escape_is_dropped_whatever_the_backslashes_before_it_say_only_when_it_is_one(self):
+        cases = {
+            b'"x\\u0000y"': b'"xy"',                         # \u0000: a NUL
+            b'"x\\\\u0000y"': b'"x\\\\u0000y"',                 # \\u0000: an escaped backslash, then the text u0000
+            b'"x\\\\\\u0000y"': b'"x\\\\y"',                   # \\\u0000: an escaped backslash, then a NUL
+            b'"x\\\\\\\\u0000y"': b'"x\\\\\\\\u0000y"',           # four backslashes: two escaped backslashes, the text
+            b'"\\u0000\\u0000"': b'""',
+            b'"\\\\u0000\\u0000"': b'"\\\\u0000"',             # the text u0000 behind an escaped backslash stays, the NUL after it goes
+            b'"\\u0000\\\\u0000"': b'"\\\\u0000"',
+            b'"\\u0000u0000"': b'"u0000"',
+            b'"no nul"': b'"no nul"',
+        }
+        for body, want in cases.items():
+            self.assertEqual(drop_nul_escapes(body), want, body)
+            json.loads(drop_nul_escapes(body))                 # and it is still a document
+
+    def test_it_agrees_with_a_parse_and_a_strip_over_random_documents(self):
+        tokens = ["a", "\\\\", "\\u0000", "u0000", "\\n", '\\"', "\\u00e9", "é", "0", "00", "\\\\\\\\", "\\u0000\\u0000",
+                  "\\ud83d\\ude00", "/", "\\/", "\\\\u0000", "x\\\\\\u0000"]
+        rng = random.Random(26)
+        for _ in range(20000):
+            value = "".join(rng.choice(tokens) for _ in range(rng.randrange(0, 10)))
+            key = "".join(rng.choice(tokens) for _ in range(rng.randrange(0, 4)))
+            body = ('{"%s": ["%s", {"x": "%s"}], "k": 1}' % (key, value, value)).encode()
+            self.assertEqual(json.loads(drop_nul_escapes(body)), strip_nul(json.loads(body)), body)
+
+    def test_a_long_run_of_escapes_and_of_backslashes_is_one_linear_pass(self):
+        self.assertEqual(drop_nul_escapes(b'["' + b"\\u0000" * 300000 + b'"]'), b'[""]')
+        typed = b'["' + b"\\\\u0000" * 100000 + b'"]'
+        self.assertEqual(drop_nul_escapes(typed), typed)
+        self.assertEqual(drop_nul_escapes(b'["' + b"\\\\" * 400000 + b"\\u0000" * 1000 + b'"]'), b'["' + b"\\\\" * 400000 + b'"]')
+
+    def test_the_guard_does_not_walk_the_document(self):
+        calls = []
+        with mock.patch.object(nul_guard, "strip_nul", side_effect=lambda v: calls.append(v)):
+            r = call("POST", "/echo", content='{"a": ["x\\u0000", [], {}], "b": 1}', headers=JSON)
+        self.assertEqual((r.json()["json"], calls), ({"a": ["x", [], {}], "b": 1}, []))
+
+    def test_spacing_and_other_escapes_of_a_body_with_a_nul_stay_as_sent(self):
+        r = call("POST", "/raw", content=b'{ "a" :  "x\\u0000\\u00e9\\n",  "b":[1 , 2] }', headers=JSON)
+        self.assertEqual(r.json()["body"], '{ "a" :  "x\\u00e9\\n",  "b":[1 , 2] }')
+
+
 class NulGuardAsgiTests(unittest.TestCase):
     """The parts httpx cannot show: the messages of a body, the replay, a client that goes away, the raw path."""
 
@@ -203,10 +252,11 @@ class NulGuardAsgiTests(unittest.TestCase):
         _, reads = asgi(headers={"content-type": "application/json", "content-length": "0"}, messages=[chunk(b"")], reads=1)
         self.assertEqual(reads[0]["body"], b"")
 
-    def test_a_body_nested_beyond_reason_is_left_to_the_route(self):
+    def test_a_body_nested_beyond_reason_is_never_an_error_of_the_guard(self):
         body = b"[" * 6000 + b'"\\u0000"' + b"]" * 6000
         _, reads = asgi(headers={"content-type": "application/json", "content-length": str(len(body))}, messages=[chunk(body)], reads=1)
-        self.assertEqual(reads[0]["body"], body)
+        # a parser that gives up (RecursionError, as older Pythons do) leaves it to the route; one that does not gets it cleaned
+        self.assertIn(reads[0]["body"], (body, body.replace(b"\\u0000", b"")))
 
     def test_the_raw_path_loses_its_nul_too(self):
         scope, _ = asgi(headers={}, messages=[], path="/a\x00pi/x", raw_path=b"/a%00pi/x", query=b"q=1%00")

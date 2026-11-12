@@ -3,7 +3,7 @@ import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
 import { businessToday, formatDate, formatDateTime, formatNumber } from '../i18n/locale.js';
 import { uiText } from '../i18n/uiText.js';
-import { DESK, deskText } from '../components/clockDeskText.js';
+import { DESK, deskText, expiredKeys } from '../components/clockDeskText.js';
 import {
   PAGE, SEARCH_MAX, dayPunchesUrl, dayStateKey, earliestDate, employeeSearchUrl, failureKey, isOwn, isRealDate, mayNeedFold, mayUseDesk, ownBefore, pageOf, pageUrl,
   pendingBadge, pendingUrl, foldMark, reasonOk, recentPeople, refusalText, rowLabelKey, rowStatus, scrollBehavior, sendDesk, siteSuggestion,
@@ -13,8 +13,8 @@ import '../styles/corrections.css';
 
 // 打卡更正 · 审批与直接更正：给现场负责人（组长、驻仓经理…）和 HR。工人的申请在这里批准或驳回，漏打卡、打错卡也可以直接替工人更正。
 // 范围、窗口和时间线规则都由服务端裁决（services/clock_corrections.py）；这里只拦明显的错误，并把结果和「这一天现在是什么样」讲清楚。
-// where an expired request went → the desk text that says so (default: the case of its own site, handled by the site manager)
-const EXPIRED_WHERE = { other_site: 'expiredWhereOther', no_manager: 'expiredWhereNoManager' };
+/** Under an expired request: where it went and who was told (see expiredKeys). */
+export const ExpiredLine = ({ row, text }) => <div className="cx-meta">{expiredKeys(row).map(key => text[key]).join(' ')}</div>;
 const TONE = { pending_approval: 'wait', applied: 'ok', rejected: 'bad', withdrawn: '', expired: '', moot: '' };
 const initialForm = today => ({ person: null, kind: 'add', clock_type: 'out', work_date: today, clock_time: '', warehouse_code: '', day_offset: '0', time_fold: '', punch: null, reason: '' });
 const emptyDay = { state: 'idle', list: [] };
@@ -231,7 +231,7 @@ function Desk({ token }) {
     <div className="cx-meta">{text[rowLabelKey(row)]} · <bdi lang={lang}>{formatDate(row.work_date, lang)}</bdi> · <bdi dir="ltr">{row.clock_time}</bdi> · <bdi>{row.warehouse_code}</bdi>{row.day_offset === 1 && <> · {text.nextDayMark}</>}{foldMark(row, text)}</div>
     <p className="cx-text" dir="auto">{row.reason}</p>
     {row.status === 'rejected' && !row.withdrawn && row.reject_reason && <><span className="cx-lab">{text.rejectReason}</span><p className="cx-text" dir="auto">{row.reject_reason}</p></>}
-    {row.expired && <div className="cx-meta">{text[EXPIRED_WHERE[row.expired_into] || 'expiredWhere']} {row.worker_reached === false ? text.expiredToldNoLogin : text.expiredTold}</div>}
+    {row.expired && <ExpiredLine row={row} text={text} />}
     {row.moot && <div className="cx-meta">{text.mootLead}</div>}
     {row.worker_objection && <><span className="cx-lab">{text.objection}</span><p className="cx-text" dir="auto">{row.worker_objection}</p></>}
     {row.status === 'applied' && text[wsKey(row)] && <div className="cx-meta">{text[wsKey(row)]}</div>}

@@ -38,6 +38,16 @@ class CorrectionT21Tests(SiteBase):
     def when(self, day, hh, mm=0):
         return datetime.combine(day, time(hh, mm), tzinfo=TZ)
 
+    def real_hours(self, day, t_in, t_out, break_minutes=0, next_day=1):
+        """The hours that really pass from ``t_in`` on ``day`` to ``t_out`` ``next_day`` days later in Berlin: the same eight
+        hours on a night between 22:00 and 06:00 — except the nights of the clock change, which have seven (March) or nine
+        (October), and the tests run on whatever day it is today."""
+        from backend.services.shifts import to_utc
+        clock = lambda t: time(int(t[:2]), int(t[3:5]))
+        start = to_utc(datetime.combine(day, clock(t_in)))
+        end = to_utc(datetime.combine(day + timedelta(days=next_day), clock(t_out)))
+        return round(((end - start).total_seconds() / 60 - break_minutes) / 60, 2)
+
     def leader_add(self, clock_type, day, at, now=None, user=None, **kw):
         body = C.CorrectionIn(employee_id=kw.pop("employee_id", self.y.id), kind="add", clock_type=clock_type, work_date=day,
                               clock_time=at, warehouse_code="W1", reason="和本人核对后补录", **kw)
@@ -100,13 +110,13 @@ class CorrectionT21Tests(SiteBase):
         d = self.today - timedelta(days=2)
         self.leader_add("in", d, "22:00")
         with self.assertRaises(HTTPException) as bad:
-            self.leader_add("out", d, "02:00")                  # 02:00 on the work date is before the 22:00 clock-in
+            self.leader_add("out", d, "05:00")                  # 05:00 on the work date is before the 22:00 clock-in
         self.assertEqual(bad.exception.status_code, 409)
-        done = self.leader_add("out", d, "02:00", day_offset=1)
+        done = self.leader_add("out", d, "05:00", day_offset=1)
         self.assertEqual(done["status"], "applied")
-        self.assertEqual(self.events(d), [("in", "22:00"), ("out", "02:00")])
+        self.assertEqual(self.events(d), [("in", "22:00"), ("out", "05:00")])
         (ts,) = self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.y.id, Timesheet.work_date == d)).all()
-        self.assertEqual(ts.hours, 4.0)
+        self.assertEqual(ts.hours, self.real_hours(d, "22:00", "05:00"))
 
     def test_a_lone_clock_out_on_an_empty_day_is_still_possible_and_completed_by_the_clock_in(self):
         d = self.today - timedelta(days=2)
@@ -188,10 +198,10 @@ class CorrectionT21Tests(SiteBase):
         d = self.today - timedelta(days=2)
         self.leader_add("in", d, "22:00")
         with self.assertRaises(HTTPException) as bad:
-            self.worker_request("add", "out", d, "02:00")       # the same mistake by the worker: told at once
+            self.worker_request("add", "out", d, "05:00")       # the same mistake by the worker: told at once
         self.assertEqual(bad.exception.status_code, 409)
         self.assertEqual([c.status for c in self.corrections()], ["applied"])
-        ok = self.worker_request("add", "out", d, "02:00", day_offset=1)
+        ok = self.worker_request("add", "out", d, "05:00", day_offset=1)
         self.assertEqual(ok["status"], "pending_approval")
         self.assertEqual(self.events(d), [("in", "22:00")])     # a request changes no punch
 
@@ -222,7 +232,7 @@ class CorrectionT21Tests(SiteBase):
         C.approve_correction(self.db, self.wm1, first["id"], self.when(self.today, 11))
         C.approve_correction(self.db, self.wm1, second["id"], self.when(self.today, 11, 5))
         self.assertEqual(self.events(d), [("in", "22:00"), ("out", "06:00")])
-        self.assertEqual(self.timesheets(d)[0].hours, 8.0)
+        self.assertEqual(self.timesheets(d)[0].hours, self.real_hours(d, "22:00", "06:00"))
         # the second half of a day after the break: clock-in back and clock-out
         d2 = self.today - timedelta(days=4)
         self.leader_add("in", d2, "06:00")
@@ -333,14 +343,15 @@ class CorrectionT21Tests(SiteBase):
         self.leader_add("in", d, "22:00")                       # the clock-out at 06:00 was forgotten
         self.leader_add("in", nxt, "22:00")
         self.leader_add("out", nxt, "06:00", day_offset=1)      # the next night is complete: 8 h
-        self.assertEqual(self.timesheets(nxt)[0].hours, 8.0)
+        night = self.real_hours(nxt, "22:00", "06:00")
+        self.assertEqual(self.timesheets(nxt)[0].hours, night)
         for ask in (lambda: self.leader_add("out", nxt, "06:00"), lambda: self.worker_request("add", "out", nxt, "06:00")):
             with self.assertRaises(HTTPException) as bad:
                 ask()
             self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.OUT_CLOSES_YESTERDAY))
-        self.assertEqual(self.timesheets(nxt)[0].hours, 8.0)    # the next night kept its timesheet
+        self.assertEqual(self.timesheets(nxt)[0].hours, night)  # the next night kept its timesheet
         self.leader_add("out", d, "06:00", day_offset=1)        # as the text says: yesterday + 「次日」
-        self.assertEqual(self.timesheets(d)[0].hours, 8.0)
+        self.assertEqual(self.timesheets(d)[0].hours, self.real_hours(d, "22:00", "06:00"))
         self.leader_add("out", nxt, "21:00")                    # yesterday is closed now: an earlier segment of the day
         self.leader_add("in", nxt, "20:00")                     # can be added again, clock-out first
         self.assertEqual(self.events(nxt), [("in", "20:00"), ("out", "21:00"), ("in", "22:00"), ("out", "06:00")])
@@ -401,7 +412,7 @@ class CorrectionT21Tests(SiteBase):
             self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.OUT_CLOSES_YESTERDAY_BREAK))
         self.leader_add("in", d, "01:30", day_offset=1)                   # as the text says: the return, yesterday + 次日
         self.assertEqual(self.leader_add("out", d, "06:00", day_offset=1)["day_state"], "complete")
-        self.assertEqual(self.timesheets(d)[0].hours, 7.5)
+        self.assertEqual(self.timesheets(d)[0].hours, self.real_hours(d, "22:00", "06:00", break_minutes=30))
         # … or void the break clock-out and enter an ordinary one
         d2 = self.today - timedelta(days=6)
         self.leader_add("in", d2, "22:00")
@@ -410,7 +421,7 @@ class CorrectionT21Tests(SiteBase):
         self.db.commit()
         self.void(self.db.get(ClockEvent, pause2["event_id"]))
         self.assertEqual(self.leader_add("out", d2, "06:00", day_offset=1)["day_state"], "complete")
-        self.assertEqual(self.timesheets(d2)[0].hours, 8.0)
+        self.assertEqual(self.timesheets(d2)[0].hours, self.real_hours(d2, "22:00", "06:00"))
 
     def test_requests_see_the_day_before_as_it_will_be(self):
         """A night shift forgotten entirely: the clock-in is filed on the work date, the clock-out on the next calendar
@@ -420,19 +431,19 @@ class CorrectionT21Tests(SiteBase):
         nxt = d + timedelta(days=1)
         self.worker_request("add", "in", d, "22:00")
         with self.assertRaises(HTTPException) as bad:
-            self.worker_request("add", "out", nxt, "02:00")
+            self.worker_request("add", "out", nxt, "05:00")
         self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.OUT_CLOSES_YESTERDAY))
-        ok = self.worker_request("add", "out", d, "02:00", day_offset=1)
+        ok = self.worker_request("add", "out", d, "05:00", day_offset=1)
         self.assertEqual(ok["status"], "pending_approval")
         for k, a in enumerate(self.corrections()):
             C.approve_correction(self.db, self.wm1, a.id, self.when(self.today, 11, k))
-        self.assertEqual(self.events(d), [("in", "22:00"), ("out", "02:00")])
-        self.assertEqual(self.timesheets(d)[0].hours, 4.0)
+        self.assertEqual(self.events(d), [("in", "22:00"), ("out", "05:00")])
+        self.assertEqual(self.timesheets(d)[0].hours, self.real_hours(d, "22:00", "05:00"))
 
     def test_a_typo_is_named_even_when_the_request_builds_on_another_waiting_one(self):
         d = self.today - timedelta(days=2)
         self.worker_request("add", "in", d, "22:00")
-        self.worker_request("add", "out", d, "02:00", day_offset=1)       # meant 06:00
+        self.worker_request("add", "out", d, "05:00", day_offset=1)       # meant 06:00
         with self.assertRaises(HTTPException) as bad:
             self.worker_request("add", "out", d, "06:00", day_offset=1)
         self.assertEqual((bad.exception.status_code, bad.exception.detail), (409, S.CLASHES_WITH_WAITING))
@@ -467,11 +478,11 @@ class CorrectionT21Tests(SiteBase):
     def test_a_voided_punch_of_the_next_morning_is_listed_on_its_own_day(self):
         d = self.today - timedelta(days=2)
         self.leader_add("in", d, "22:00")
-        out = self.leader_add("out", d, "02:00", day_offset=1)
+        out = self.leader_add("out", d, "05:00", day_offset=1)
         self.void(self.db.get(ClockEvent, out["event_id"]))
         view = S.day_punches(self.db, self.wm1, d, self.when(self.today, 11), self.y.id)
         self.assertEqual([(x["clock_type"], x["day_offset"], x["voided"]) for x in view["punches"]],
-                         [("in", 0, False), ("out", 1, True)])             # not 02:00 on the work date, before the clock-in
+                         [("in", 0, False), ("out", 1, True)])             # not 05:00 on the work date, before the clock-in
 
     def test_a_next_day_clock_in_with_nothing_before_it_is_its_own_day(self):
         d = self.today - timedelta(days=3)
@@ -935,6 +946,7 @@ class CorrectionT21Tests(SiteBase):
         self.assertEqual(sorted(((m.recipient or "", m.recipient_role or "") for m in told)), [("", "hr"), ("wm1", "")])
         hr = [m for m in told if m.recipient_role == "hr"][0]
         self.assertIn("没有收到通知，请人事联系本人", hr.body)                              # HR is told the worker was not reached …
+        self.assertNotIn("无需你操作", hr.body)                                          # … and not, one line before, that there is nothing to do
         self.assertNotIn("没有收到通知", [m for m in told if m.recipient == "wm1"][0].body)   # … the lead needs no such line
         listed = {r["id"]: r for r in C.correction_list(skip=0, limit=100, user=self.wm1, db=self.db)}[asked["id"]]
         self.assertEqual((listed["expired"], listed["has_login"]), (True, False))        # … and the desk can say so (expiredLeadNoLogin)
@@ -1052,12 +1064,25 @@ class CorrectionT21Tests(SiteBase):
         listed = {r["id"]: r for r in C.correction_list(skip=0, limit=100, user=self.wm1, db=self.db)}[asked["id"]]
         self.assertEqual((listed["moot"], listed["expired"]), (True, False))
 
-    def foreign_case(self, d):
-        """An open case of the same person and day at W2, made by W2's lead."""
-        self.db.add(ClockCorrectionCase(employee_id=self.y.id, work_date=d, warehouse_code="W2", active_key=f"{self.y.id}:{d}",
-                                        reason="W2 的案件", evidence="核对过", proposal=json.dumps({"start": "08:00", "end": "16:00", "end_day_offset": 0}),
-                                        original_snapshot=json.dumps({"punches": [], "timesheets": []}), created_by="wm2"))
+    def foreign_case(self, d, creator="wm2", code="W2"):
+        """An open case of the same person and day at W2 (``code``), made by hand by W2's lead (``creator``)."""
+        self.db.add(ClockCorrectionCase(employee_id=self.y.id, work_date=d, warehouse_code=code, active_key=f"{self.y.id}:{d}",
+                                        reason=f"{code} 的案件", evidence="核对过", proposal=json.dumps({"start": "08:00", "end": "16:00", "end_day_offset": 0}),
+                                        original_snapshot=json.dumps({"punches": [], "timesheets": []}), created_by=creator))
         self.db.commit()
+
+    def regional(self, name, *codes):
+        user = User(username=name, password_hash="x", display_name=name, role="regional_manager", is_active=True)
+        self.db.add(user)
+        self.db.flush()
+        for code in codes:
+            self.db.add(StaffScopeAssignment(user_id=user.id, staff_role="regional_manager", scope_type="warehouse", warehouse_code=code,
+                                             effective_from=self.start, status="active"))
+        self.db.commit()
+        return user
+
+    def told_by_name(self):
+        return {(m.recipient or m.recipient_role): m.body for m in self.messages(subject="打卡更正申请已过期，已转运营处理")}
 
     def test_a_request_joining_a_case_of_another_site_tells_that_sites_leads_and_hides_the_case_from_this_one(self):
         d = self.today - timedelta(days=7)
@@ -1147,6 +1172,17 @@ class CorrectionT21Tests(SiteBase):
         self.expire_all()
         self.assertEqual(self.listed_expiry(asked["id"])["expired_into"], "other_site")
 
+    def test_an_expiry_entry_that_is_not_an_object_lists_as_having_no_details(self):
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.expire_all()
+        entry = self.db.scalars(select(AuditLog).where(AuditLog.action == "clock_correction_expire")).one()
+        for detail in ("{not json", "[1, 2]", "5", '"text"', "null", ""):
+            entry.detail = detail
+            self.db.commit()
+            row = self.listed_expiry(asked["id"])
+            self.assertEqual((row["expired"], row["expired_into"], row["worker_reached"]), (True, None, None), detail)
+
     def test_an_expiry_written_before_the_details_were_kept_still_lists(self):
         d = self.today - timedelta(days=7)
         asked = self.worker_request("add", "in", d, "08:00")
@@ -1167,12 +1203,105 @@ class CorrectionT21Tests(SiteBase):
         self.db.commit()
         d = self.today - timedelta(days=7)
         self.worker_request("add", "in", d, "08:00")
-        self.foreign_case(d)
+        self.foreign_case(d, creator="od")                                              # opened by somebody else: wm2 reviews it
         self.expire_all()
-        told = {(m.recipient or m.recipient_role): m.body for m in self.messages(subject="打卡更正申请已过期，已转运营处理")}
+        told = self.told_by_name()
         self.assertIn("请在「工时更正案件」里复核", told["wm2"])
         self.assertIn("无需你操作", told["tl2"])
         self.assertNotIn("复核", told["tl2"])
+
+    # ── review 6: the creator of a hand-made case cannot review it (four eyes), so he is not the one asked ──
+    def test_the_only_manager_who_opened_a_case_by_hand_is_told_not_asked_and_those_above_him_are(self):
+        rm2 = self.regional("rm2", "W2")
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d)                                                            # wm2, W2's only manager, opened it
+        self.expire_all()
+        told = self.told_by_name()
+        self.assertNotIn("请在「工时更正案件」里复核", told["wm2"])
+        self.assertIn("不能自己复核", told["wm2"])
+        self.assertIn("由运营负责人", told["wm2"])
+        self.assertIn("无需你操作", told["wm2"])
+        self.assertIn("请在「工时更正案件」里复核", told["rm2"])
+        self.assertIn("由运营负责人", told["wm2"])
+        case_id = self.db.scalars(select(ClockCorrectionCase)).one().id
+        self.assertTrue(CC.get_case(self.db, rm2, case_id)["can_review"])
+        self.assertFalse(CC.get_case(self.db, self.wm2, case_id)["can_review"])            # the page says the same as the message
+        self.assertEqual(self.listed_expiry(asked["id"])["expired_into"], "other_site")
+
+    def test_the_same_site_case_of_its_only_manager_asks_those_above_and_the_desk_does_not_say_the_manager_handles_it(self):
+        rm1 = self.regional("rm1", "W1")
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d, creator="wm1", code="W1")                                  # wm1, W1's only manager, opened it
+        self.expire_all()
+        told = self.told_by_name()
+        self.assertIn("不能自己复核", told["wm1"])
+        self.assertNotIn("请在「工时更正案件」里复核", told["wm1"])
+        self.assertIn("请在「工时更正案件」里复核", told["rm1"])
+        self.assertIn("由运营负责人", told["wy"])                                         # the worker is not pointed at the manager who cannot review
+        self.assertNotIn("驻仓经理", told["wy"])
+        self.assertIn("由运营负责人", told["hr"])
+        self.assertEqual(self.listed_expiry(asked["id"], user=rm1)["expired_into"], "no_manager")
+
+    def test_a_second_manager_reviews_and_the_creator_is_only_told(self):
+        wm1b = User(username="wm1b", password_hash="x", display_name="WM1 b", role="warehouse_manager", is_active=True)
+        self.db.add(wm1b)
+        self.db.flush()
+        self.db.add(StaffScopeAssignment(user_id=wm1b.id, staff_role="warehouse_manager", scope_type="warehouse", warehouse_code="W1",
+                                         effective_from=self.start, status="active"))
+        self.db.commit()
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d, creator="wm1", code="W1")
+        self.expire_all()
+        told = self.told_by_name()
+        self.assertIn("请在「工时更正案件」里复核", told["wm1b"])
+        self.assertIn("不能自己复核", told["wm1"])
+        self.assertIn("由另一位驻仓经理", told["wm1"])                                    # not "the site manager": he is one
+        self.assertIn("由驻仓经理", told["wy"])
+        self.assertIsNone(self.listed_expiry(asked["id"])["expired_into"])
+
+    def test_a_team_leader_alone_at_a_site_does_not_make_it_a_site_with_a_manager(self):
+        od = User(username="od", password_hash="x", display_name="Ops Director", role="operations_director", is_active=True)
+        tl = User(username="tl9", password_hash="x", display_name="Team Lead W9", role="team_leader", is_active=True)
+        self.db.add_all([od, tl])
+        self.db.flush()
+        pkg = self.package("X-9", "W9", "werkvertrag")
+        self.place(self.v, pkg)
+        self.db.add(StaffScopeAssignment(user_id=tl.id, staff_role="team_leader", scope_type="work_package", work_package_id=pkg.id,
+                                         effective_from=self.start, status="active"))
+        self.db.commit()
+        d = self.today - timedelta(days=7)
+        asked = C.request_correction(self.db, self.wk_v, C.CorrectionRequestIn(kind="add", clock_type="in", work_date=d, clock_time="08:00",
+                                                                                warehouse_code="W9", reason="手机没电漏打卡了"), self.when(self.today, 10))
+        self.expire_all()
+        told = self.told_by_name()
+        self.assertIn("无需你操作", told["tl9"])
+        self.assertNotIn("复核", told["tl9"])
+        self.assertIn("请在「工时更正案件」里复核", told["od"])
+        self.assertIn("由运营负责人", told["wv"])
+        self.assertEqual(self.listed_expiry(asked["id"], user=od)["expired_into"], "no_manager")
+
+    def test_neither_the_requester_nor_the_person_nor_the_creator_is_asked_among_those_above(self):
+        for name in ("od_a", "od_b", "od_c"):
+            self.db.add(User(username=name, password_hash="x", display_name=name, role="operations_director", is_active=True))
+        self.db.flush()
+        d = self.today - timedelta(days=7)
+        C.request_correction(self.db, self.wk_v, C.CorrectionRequestIn(kind="add", clock_type="in", work_date=d, clock_time="08:00",
+                                                                        warehouse_code="W9", reason="手机没电漏打卡了"), self.when(self.today, 10))
+        self.v.user_id = self.db.scalar(select(User.id).where(User.username == "od_b"))   # the person was relinked to another account since
+        self.wk_v.role = "operations_director"                                          # and the account that asked is one of those above too
+        self.db.add(ClockCorrectionCase(employee_id=self.v.id, work_date=d, warehouse_code="W9", active_key=f"{self.v.id}:{d}",
+                                        reason="W9", evidence="x", proposal=json.dumps({"start": "08:00", "end": "16:00", "end_day_offset": 0}),
+                                        original_snapshot=json.dumps({"punches": [], "timesheets": []}), created_by="od_c"))
+        self.db.commit()
+        self.expire_all()
+        told = self.messages(subject="打卡更正申请已过期，已转运营处理")
+        asked = sorted(m.recipient for m in told if m.recipient and "请在「工时更正案件」里复核" in m.body)
+        self.assertEqual(asked, ["od_a"])                                                # not od_b (the person), od_c (the creator), wv (the requester)
+        self.assertEqual([m.recipient for m in told if m.recipient == "wv"], ["wv"])      # the requester has the worker's message only
+        self.assertEqual([m.recipient for m in told if m.recipient in ("od_b", "od_c")], [])
 
     def test_a_site_without_a_manager_is_named_as_such_to_the_worker_the_desk_and_the_audit(self):
         od = User(username="od", password_hash="x", display_name="Ops Director", role="operations_director", is_active=True)
@@ -1382,13 +1511,13 @@ class CorrectionT21Tests(SiteBase):
         C.create_correction(self.db, self.wm1, C.CorrectionIn(employee_id=self.y.id, kind="void", clock_type="out",
                             work_date=d, clock_time="23:00", warehouse_code="W1", event_id=wrong["event_id"],
                             reason="时间记错了要作废"), self.when(self.today, 10, 5))
-        self.leader_add("out", d, "02:00", day_offset=1, now=self.when(self.today, 10, 10))
+        self.leader_add("out", d, "05:00", day_offset=1, now=self.when(self.today, 10, 10))
         now = self.when(self.today, 11)
         for user, employee_id in ((self.wk_y, None), (self.wm1, self.y.id), (self.hr, self.y.id)):
             view = S.day_punches(self.db, user, d, now, employee_id)
             self.assertEqual(view["employee"], "Yuan Worker（Y1）")
             self.assertEqual([(x["clock_type"], x["clock_time"], x["day_offset"], x["voided"]) for x in view["punches"]],
-                             [("in", "22:00", 0, False), ("out", "23:00", 0, True), ("out", "02:00", 1, False)], user.username)
+                             [("in", "22:00", 0, False), ("out", "23:00", 0, True), ("out", "05:00", 1, False)], user.username)
             self.assertEqual(view["punches"][1]["id"], wrong["event_id"])
             self.assertTrue(all(x["warehouse_code"] == "W1" for x in view["punches"]))
 

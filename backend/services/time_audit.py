@@ -22,6 +22,8 @@ from typing import Any, Optional
 from sqlalchemy import event, inspect, insert, select, text
 from sqlalchemy.orm import Session
 
+from backend.nul import strip_nul
+
 GENESIS = "0" * 64
 _ADVISORY_LOCK_KEY = 727_001  # serialises journal appends across workers (PostgreSQL)
 _IGNORED_FIELDS = {"updated_at"}
@@ -57,15 +59,19 @@ def _normalized(column, value: Any) -> Any:
 
 
 def snapshot(obj) -> dict:
+    """The record as it will read back from the database. A NUL character (U+0000) never does: the database layer drops it from
+    every bound string (F-26, database.install_nul_filter) after this journal has looked at the object, so it is dropped here too
+    — else a text that came in through a request the guard does not read (chunked, over the limit, a form) is journaled with
+    the NUL and verify_chain reports the record as edited directly in the database."""
     out = {}
     for attr in inspect(obj).mapper.column_attrs:
         if attr.key in _IGNORED_FIELDS:
             continue
         column = attr.columns[0]
         try:
-            out[attr.key] = _normalized(column, getattr(obj, attr.key))
+            out[attr.key] = strip_nul(_normalized(column, getattr(obj, attr.key)))
         except NotImplementedError:  # types without python_type
-            out[attr.key] = _plain(getattr(obj, attr.key))
+            out[attr.key] = strip_nul(_plain(getattr(obj, attr.key)))
     return out
 
 
