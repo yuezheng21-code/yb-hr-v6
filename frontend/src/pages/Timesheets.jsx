@@ -12,9 +12,9 @@ import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
 
 // 附加费核对 (F-28)：接口返回的列名 → 表头
-const BONUS_LABELS = { ts_no: '单号', emp_no: null, emp_name: '姓名', warehouse_code: null, work_date: '工作日', start_time: '开始', end_time: '结束',
-  hours: '小时', status: '状态', paid_period: '已付期间', stored_bonus: '现有附加费', correct_bonus: '按规则应为', difference: '差额', reason: '原因', action: '怎么办' };
-const BONUS_WRAP = ['reason', 'action'];   // 长句换行，不然「怎么办」被挤到窗口外面
+const BONUS_LABELS = { ts_no: '单号', emp_no: null, emp_name: '姓名', warehouse_code: null, work_date: '工作日', start_time: '起止', end_time: null,
+  hours: '小时', status: '状态', paid_period: null, stored_bonus: '现有附加费', correct_bonus: '按规则应为', difference: '差额', reason: '原因', action: '怎么办' };
+const BONUS_WRAP = ['emp_name', 'reason', 'action'];   // 长句和姓名换行，不然「怎么办」被挤到窗口外面
 const BONUS_ROLES = ['admin', 'hr', 'fin'];   // 接口只给这三个角色
 
 export default function Timesheets({ token, user }) {
@@ -37,7 +37,9 @@ export default function Timesheets({ token, user }) {
   });
   const [emps, setEmps] = useState([]);
   const { t, lang } = useLang();
-  const bonusFormats = { stored_bonus: v => formatMoney(v, lang), correct_bonus: v => formatMoney(v, lang), difference: v => formatMoney(v, lang) };
+  // 起止 and 状态 each take two of the API's columns (the table is narrow): 22:00–06:00; 已入账 · 2026-06 (the period a booked row was paid in)
+  const bonusFormats = { stored_bonus: v => formatMoney(v, lang), correct_bonus: v => formatMoney(v, lang), difference: v => formatMoney(v, lang),
+    start_time: (v, r) => <bdi dir="ltr">{v}–{r.end_time}</bdi>, status: (v, r) => <>{v}{r.paid_period ? <> · <bdi>{r.paid_period}</bdi></> : null}</> };
   const showToast = useToast();
   const lt = useListTools(ts, { date: 'work_date', warehouse: 'warehouse_code', supplier: 'supplier_id' }, token);
   const COLS = [

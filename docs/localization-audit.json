@@ -1,13 +1,13 @@
 {
   "scope": "Static JSX text, visible attributes, message calls and conditional literals; worker / site / shared files need en + de + ar, office files de only. Lower bound; excludes dynamic payloads, PDFs, emails, WMS and browser validation.",
-  "catalog_sources": 1714,
+  "catalog_sources": 5099,
   "files": 108,
   "candidates": 5442,
-  "missing_candidates": 3723,
+  "missing_candidates": 84,
   "by_file": {
     "src/components/AiProviderBox.jsx": {
       "candidates": 29,
-      "missing": 23
+      "missing": 2
     },
     "src/components/Assistant.jsx": {
       "candidates": 11,
@@ -15,7 +15,7 @@
     },
     "src/components/AusbildungFields.jsx": {
       "candidates": 43,
-      "missing": 43
+      "missing": 3
     },
     "src/components/BadgeCards.jsx": {
       "candidates": 20,
@@ -31,11 +31,11 @@
     },
     "src/components/ExceptionTickets.jsx": {
       "candidates": 11,
-      "missing": 10
+      "missing": 0
     },
     "src/components/Feedback.jsx": {
       "candidates": 16,
-      "missing": 1
+      "missing": 0
     },
     "src/components/FirstAttendanceCases.jsx": {
       "candidates": 31,
@@ -51,15 +51,15 @@
     },
     "src/components/JobCorrection.jsx": {
       "candidates": 23,
-      "missing": 14
+      "missing": 0
     },
     "src/components/ListTools.jsx": {
       "candidates": 15,
-      "missing": 11
+      "missing": 0
     },
     "src/components/MailHistory.jsx": {
       "candidates": 16,
-      "missing": 12
+      "missing": 0
     },
     "src/components/Modal.jsx": {
       "candidates": 1,
@@ -67,7 +67,7 @@
     },
     "src/components/OpsCandidateQueue.jsx": {
       "candidates": 29,
-      "missing": 22
+      "missing": 0
     },
     "src/components/ProcessGuide.jsx": {
       "candidates": 7,
@@ -79,19 +79,19 @@
     },
     "src/components/StaffChangeCenter.jsx": {
       "candidates": 27,
-      "missing": 25
+      "missing": 0
     },
     "src/components/UserPicker.jsx": {
       "candidates": 6,
-      "missing": 5
+      "missing": 0
     },
     "src/components/WmsOrderMappings.jsx": {
       "candidates": 51,
-      "missing": 40
+      "missing": 2
     },
     "src/components/WorkTimeEvidence.jsx": {
       "candidates": 22,
-      "missing": 19
+      "missing": 0
     },
     "src/components/layout/Header.jsx": {
       "candidates": 6,
@@ -115,7 +115,7 @@
     },
     "src/pages/Attendance.jsx": {
       "candidates": 37,
-      "missing": 3
+      "missing": 0
     },
     "src/pages/AuditLogs.jsx": {
       "candidates": 1,
@@ -123,7 +123,7 @@
     },
     "src/pages/Ausbildung.jsx": {
       "candidates": 81,
-      "missing": 75
+      "missing": 2
     },
     "src/pages/AutomationCenter.jsx": {
       "candidates": 75,
@@ -131,11 +131,11 @@
     },
     "src/pages/CashBook.jsx": {
       "candidates": 129,
-      "missing": 107
+      "missing": 3
     },
     "src/pages/ClientBI.jsx": {
       "candidates": 58,
-      "missing": 44
+      "missing": 3
     },
     "src/pages/Clock.jsx": {
       "candidates": 81,
@@ -147,23 +147,23 @@
     },
     "src/pages/Commissions.jsx": {
       "candidates": 55,
-      "missing": 42
+      "missing": 0
     },
     "src/pages/ComplianceHub.jsx": {
       "candidates": 107,
-      "missing": 86
+      "missing": 1
     },
     "src/pages/Containers.jsx": {
       "candidates": 45,
-      "missing": 40
+      "missing": 0
     },
     "src/pages/CostModel.jsx": {
       "candidates": 98,
-      "missing": 84
+      "missing": 7
     },
     "src/pages/CustomerProjects.jsx": {
       "candidates": 35,
-      "missing": 32
+      "missing": 0
     },
     "src/pages/Dashboard.jsx": {
       "candidates": 25,
@@ -171,43 +171,43 @@
     },
     "src/pages/DeliverySetup.jsx": {
       "candidates": 119,
-      "missing": 111
+      "missing": 1
     },
     "src/pages/Dispatch.jsx": {
       "candidates": 40,
-      "missing": 28
+      "missing": 0
     },
     "src/pages/ExecutiveDashboard.jsx": {
       "candidates": 47,
-      "missing": 41
+      "missing": 0
     },
     "src/pages/Finance.jsx": {
       "candidates": 261,
-      "missing": 228
+      "missing": 3
     },
     "src/pages/FinanceDocuments.jsx": {
       "candidates": 105,
-      "missing": 92
+      "missing": 1
     },
     "src/pages/Group.jsx": {
       "candidates": 107,
-      "missing": 88
+      "missing": 2
     },
     "src/pages/HRManagement.jsx": {
       "candidates": 194,
-      "missing": 162
+      "missing": 1
     },
     "src/pages/Inbox.jsx": {
       "candidates": 18,
-      "missing": 13
+      "missing": 0
     },
     "src/pages/Integrations.jsx": {
       "candidates": 22,
-      "missing": 18
+      "missing": 0
     },
     "src/pages/IssueMonitor.jsx": {
       "candidates": 41,
-      "missing": 30
+      "missing": 2
     },
     "src/pages/Landing.jsx": {
       "candidates": 4,
@@ -215,7 +215,7 @@
     },
     "src/pages/Leads.jsx": {
       "candidates": 23,
-      "missing": 17
+      "missing": 1
     },
     "src/pages/LiveBoard.jsx": {
       "candidates": 28,
@@ -223,19 +223,19 @@
     },
     "src/pages/Login.jsx": {
       "candidates": 1,
-      "missing": 1
+      "missing": 0
     },
     "src/pages/Mail.jsx": {
       "candidates": 112,
-      "missing": 87
+      "missing": 2
     },
     "src/pages/MailInbox.jsx": {
       "candidates": 76,
-      "missing": 64
+      "missing": 1
     },
     "src/pages/ManagementReports.jsx": {
       "candidates": 26,
-      "missing": 22
+      "missing": 0
     },
     "src/pages/Messages.jsx": {
       "candidates": 25,
@@ -255,87 +255,87 @@
     },
     "src/pages/Operations.jsx": {
       "candidates": 171,
-      "missing": 136
+      "missing": 1
     },
     "src/pages/OrgChart.jsx": {
       "candidates": 11,
-      "missing": 8
+      "missing": 0
     },
     "src/pages/OvertimeRewards.jsx": {
       "candidates": 30,
-      "missing": 25
+      "missing": 0
     },
     "src/pages/PayrollMonth.jsx": {
       "candidates": 167,
-      "missing": 42
+      "missing": 6
     },
     "src/pages/Performance.jsx": {
       "candidates": 29,
-      "missing": 20
+      "missing": 0
     },
     "src/pages/PermissionDelegation.jsx": {
       "candidates": 16,
-      "missing": 14
+      "missing": 1
     },
     "src/pages/PersonnelChanges.jsx": {
       "candidates": 24,
-      "missing": 15
+      "missing": 0
     },
     "src/pages/PersonnelFile.jsx": {
       "candidates": 123,
-      "missing": 102
+      "missing": 1
     },
     "src/pages/Quotations.jsx": {
       "candidates": 63,
-      "missing": 51
+      "missing": 0
     },
     "src/pages/RecordGaps.jsx": {
       "candidates": 37,
-      "missing": 25
+      "missing": 1
     },
     "src/pages/Recruit.jsx": {
       "candidates": 6,
-      "missing": 3
+      "missing": 0
     },
     "src/pages/Referrals.jsx": {
       "candidates": 41,
-      "missing": 32
+      "missing": 0
     },
     "src/pages/RelationNetwork.jsx": {
       "candidates": 16,
-      "missing": 14
+      "missing": 0
     },
     "src/pages/RelationshipScorecards.jsx": {
       "candidates": 83,
-      "missing": 79
+      "missing": 0
     },
     "src/pages/Research.jsx": {
       "candidates": 10,
-      "missing": 4
+      "missing": 1
     },
     "src/pages/Schedules.jsx": {
       "candidates": 30,
-      "missing": 26
+      "missing": 0
     },
     "src/pages/Settlements.jsx": {
       "candidates": 30,
-      "missing": 18
+      "missing": 1
     },
     "src/pages/SfnReport.jsx": {
       "candidates": 25,
-      "missing": 23
+      "missing": 0
     },
     "src/pages/ShortTerm.jsx": {
       "candidates": 26,
-      "missing": 21
+      "missing": 0
     },
     "src/pages/SiteAccess.jsx": {
       "candidates": 68,
-      "missing": 49
+      "missing": 1
     },
     "src/pages/SiteDispatch.jsx": {
       "candidates": 61,
-      "missing": 50
+      "missing": 2
     },
     "src/pages/SiteTablet.jsx": {
       "candidates": 58,
@@ -343,39 +343,39 @@
     },
     "src/pages/Skills.jsx": {
       "candidates": 110,
-      "missing": 89
+      "missing": 3
     },
     "src/pages/SlaReports.jsx": {
       "candidates": 180,
-      "missing": 146
+      "missing": 7
     },
     "src/pages/Sop.jsx": {
       "candidates": 156,
-      "missing": 146
+      "missing": 8
     },
     "src/pages/StaffingAssignments.jsx": {
       "candidates": 97,
-      "missing": 90
+      "missing": 0
     },
     "src/pages/Suppliers.jsx": {
       "candidates": 19,
-      "missing": 16
+      "missing": 2
     },
     "src/pages/Talent.jsx": {
       "candidates": 45,
-      "missing": 36
+      "missing": 2
     },
     "src/pages/Templates.jsx": {
       "candidates": 30,
-      "missing": 23
+      "missing": 0
     },
     "src/pages/Tickets.jsx": {
       "candidates": 42,
-      "missing": 31
+      "missing": 0
     },
     "src/pages/Timesheets.jsx": {
       "candidates": 37,
-      "missing": 2
+      "missing": 0
     },
     "src/pages/Verifications.jsx": {
       "candidates": 83,
@@ -383,19 +383,19 @@
     },
     "src/pages/WagePolicy.jsx": {
       "candidates": 37,
-      "missing": 32
+      "missing": 0
     },
     "src/pages/WarehouseOps.jsx": {
       "candidates": 77,
-      "missing": 65
+      "missing": 5
     },
     "src/pages/WarehouseRates.jsx": {
       "candidates": 191,
-      "missing": 179
+      "missing": 1
     },
     "src/pages/WmsLinks.jsx": {
       "candidates": 92,
-      "missing": 77
+      "missing": 0
     },
     "src/pages/WorkStats.jsx": {
       "candidates": 29,
@@ -407,31 +407,31 @@
     },
     "src/pages/admin/AdminDashboard.jsx": {
       "candidates": 21,
-      "missing": 18
+      "missing": 0
     },
     "src/pages/admin/AdminFlows.jsx": {
       "candidates": 117,
-      "missing": 106
+      "missing": 0
     },
     "src/pages/admin/AdminWorkspace.jsx": {
       "candidates": 88,
-      "missing": 72
+      "missing": 0
     },
     "src/pages/admin/HRAccountProvisioner.jsx": {
       "candidates": 30,
-      "missing": 26
+      "missing": 0
     },
     "src/pages/admin/Settings.jsx": {
       "candidates": 55,
-      "missing": 51
+      "missing": 1
     },
     "src/pages/admin/UiTranslations.jsx": {
       "candidates": 28,
-      "missing": 16
+      "missing": 0
     },
     "src/pages/admin/Users.jsx": {
       "candidates": 83,
-      "missing": 2
+      "missing": 0
     },
     "src/services/api.js": {
       "candidates": 1,
@@ -441,24 +441,6 @@
   "findings_are_sample": true,
   "sample_limit": 30,
   "findings": [
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 40,
-      "kind": "conditional",
-      "source": "已设为当前使用的模型",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 52,
-      "kind": "message",
-      "source": "清除这个供应商保存的密钥？清除后如果它是当前使用的模型，系统会回到环境变量或规则模式。",
-      "missing": [
-        "de"
-      ]
-    },
     {
       "file": "src/components/AiProviderBox.jsx",
       "line": 61,
@@ -478,235 +460,253 @@
       ]
     },
     {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 66,
-      "kind": "jsx",
-      "source": "智能体模型（AI）",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 67,
-      "kind": "jsx",
-      "source": "三步：① 到供应商网站申请密钥 ② 粘贴到对应行并保存 ③ 点「测试连接」，再点「设为当前」。不用进 Railway。 密钥加密保存，保存后不会再显示（只显示末 4 位）；助手「问助手」和「界面翻译」都用这里设的模型。",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 75,
-      "kind": "jsx",
-      "source": "注意：下面「assistant_enabled」关闭时助手只给规则回答。",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 88,
+      "file": "src/components/AusbildungFields.jsx",
+      "line": 136,
       "kind": "conditional",
-      "source": "有免费额度",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 88,
-      "kind": "conditional",
-      "source": "按量付费",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 120,
-      "kind": "conditional",
-      "source": "✓ 当前",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 90,
-      "kind": "jsx",
-      "source": "已保存密钥 ····",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 91,
-      "kind": "jsx",
-      "source": "密钥来自运行环境变量",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 100,
-      "kind": "jsx",
-      "source": "密钥",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 102,
-      "kind": "conditional",
-      "source": "粘贴密钥",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 105,
-      "kind": "conditional",
-      "source": "（留空用默认）",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 110,
-      "kind": "jsx",
-      "source": "接口地址 base_url",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 117,
-      "kind": "conditional",
-      "source": "收起高级",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 117,
-      "kind": "conditional",
-      "source": "高级",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 119,
-      "kind": "conditional",
-      "source": "测试中…",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 119,
-      "kind": "conditional",
-      "source": "测试连接",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 120,
-      "kind": "conditional",
-      "source": "设为当前",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 121,
-      "kind": "jsx",
-      "source": "清除密钥",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AiProviderBox.jsx",
-      "line": 126,
-      "kind": "jsx",
-      "source": "优先级：后台设置里「设为当前」的供应商 › 运行环境变量 › 规则模式。每次保存、测试、清除都记审计日志（只记末 4 位）。",
+      "source": "全日制",
       "missing": [
         "de"
       ]
     },
     {
       "file": "src/components/AusbildungFields.jsx",
-      "line": 101,
+      "line": 151,
       "kind": "jsx",
-      "source": "培训合同（Berufsausbildungsvertrag）",
+      "source": "第",
       "missing": [
         "de"
       ]
     },
     {
       "file": "src/components/AusbildungFields.jsx",
-      "line": 103,
+      "line": 152,
       "kind": "jsx",
-      "source": "培训职业 *",
+      "source": "年",
       "missing": [
         "de"
       ]
     },
     {
-      "file": "src/components/AusbildungFields.jsx",
-      "line": 104,
-      "kind": "attribute",
-      "source": "从列表选，或直接输入",
-      "missing": [
-        "de"
-      ]
-    },
-    {
-      "file": "src/components/AusbildungFields.jsx",
-      "line": 110,
+      "file": "src/components/WmsOrderMappings.jsx",
+      "line": 141,
       "kind": "jsx",
-      "source": "个月",
+      "source": "第",
       "missing": [
         "de"
       ]
     },
     {
-      "file": "src/components/AusbildungFields.jsx",
-      "line": 107,
+      "file": "src/components/WmsOrderMappings.jsx",
+      "line": 141,
       "kind": "jsx",
-      "source": "这份合同的培训期（月）*",
+      "source": "版",
       "missing": [
         "de"
       ]
     },
     {
-      "file": "src/components/AusbildungFields.jsx",
-      "line": 113,
+      "file": "src/pages/Ausbildung.jsx",
+      "line": 286,
+      "kind": "jsx",
+      "source": "第",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/Ausbildung.jsx",
+      "line": 286,
+      "kind": "jsx",
+      "source": "年 €",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/CashBook.jsx",
+      "line": 187,
       "kind": "conditional",
-      "source": "一般 24 / 36 / 42 个月；缩短 / 延长要有 IHK 批准（§ 8 BBiG），最多 48 个月",
+      "source": "记收入",
       "missing": [
         "de"
       ]
     },
     {
-      "file": "src/components/AusbildungFields.jsx",
-      "line": 115,
+      "file": "src/pages/CashBook.jsx",
+      "line": 187,
+      "kind": "conditional",
+      "source": "记支出",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/CashBook.jsx",
+      "line": 334,
+      "kind": "conditional",
+      "source": "（草稿）",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/ClientBI.jsx",
+      "line": 237,
       "kind": "jsx",
-      "source": "已完成 / 已认可的培训月数（没有就空着）",
+      "source": "与上一同长度周期（",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/ClientBI.jsx",
+      "line": 238,
+      "kind": "jsx",
+      "source": "）相比：",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/ClientBI.jsx",
+      "line": 311,
+      "kind": "jsx",
+      "source": "起",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/ClockCorrectionCases.jsx",
+      "line": 17,
+      "kind": "conditional",
+      "source": "补",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/ClockCorrectionCases.jsx",
+      "line": 17,
+      "kind": "conditional",
+      "source": "上班卡",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/ClockCorrectionCases.jsx",
+      "line": 17,
+      "kind": "conditional",
+      "source": "下班卡",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/ComplianceHub.jsx",
+      "line": 269,
+      "kind": "conditional",
+      "source": "登记候选",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/CostModel.jsx",
+      "line": 48,
+      "kind": "jsx",
+      "source": "按",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/CostModel.jsx",
+      "line": 49,
+      "kind": "jsx",
+      "source": "的参数（",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/CostModel.jsx",
+      "line": 58,
+      "kind": "jsx",
+      "source": "起）",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/CostModel.jsx",
+      "line": 233,
+      "kind": "conditional",
+      "source": "（用默认）",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/CostModel.jsx",
+      "line": 264,
+      "kind": "jsx",
+      "source": "起",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/CostModel.jsx",
+      "line": 303,
+      "kind": "jsx",
+      "source": "· 按",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/CostModel.jsx",
+      "line": 303,
+      "kind": "jsx",
+      "source": "的参数",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/DeliverySetup.jsx",
+      "line": 270,
+      "kind": "jsx",
+      "source": "起",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/Finance.jsx",
+      "line": 649,
+      "kind": "conditional",
+      "source": "· § 13b 反向征收",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/Finance.jsx",
+      "line": 888,
+      "kind": "conditional",
+      "source": "「集团 › 公司资料」",
+      "missing": [
+        "de"
+      ]
+    },
+    {
+      "file": "src/pages/Finance.jsx",
+      "line": 888,
+      "kind": "conditional",
+      "source": "「系统设置 → 公司」",
       "missing": [
         "de"
       ]

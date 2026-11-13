@@ -10,7 +10,9 @@ import office from './ui-office.json';
 import { buildDictionary, translate } from './catalog.js';
 import { currentLanguage, normalizeLanguage } from './locale.js';
 
-export const UI_CATALOG = { ...core, ...domain, ...verifications, ...operationsOverview, ...firstAttendance, ...automation, ...clockCorrections, ...staff, ...office };
+// later files win per language: an entry of the office pages (German only) must not take the English / Arabic of the same text from an earlier file
+const mergeCatalogs = (...catalogs) => catalogs.reduce((all, catalog) => { for (const [source, entry] of Object.entries(catalog)) all[source] = { ...all[source], ...entry }; return all; }, {});
+export const UI_CATALOG = mergeCatalogs(core, domain, verifications, operationsOverview, firstAttendance, automation, clockCorrections, staff, office);
 const dictionaries = Object.fromEntries(['zh', 'de', 'en', 'ar', 'tr', 'pl', 'hu', 'vi'].map(lang => [lang, buildDictionary(UI_CATALOG, lang)]));
 export const bundledDictionary = lang => dictionaries[normalizeLanguage(lang)] || {};
 export function uiText(source, lang = currentLanguage(), values = {}) {

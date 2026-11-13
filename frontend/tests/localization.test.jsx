@@ -22,6 +22,7 @@ import Landing from '../src/pages/Landing.jsx';
 import Login from '../src/pages/Login.jsx';
 import PasswordRecovery from '../src/pages/PasswordRecovery.jsx';
 import AppCenter from '../src/pages/AppCenter.jsx';
+import OFFICE_DE_ONLY from '../src/i18n/ui-office.json';
 import { ExpiredLine } from '../src/pages/ClockCorrectionDesk.jsx';
 import { ExpiredNote } from '../src/components/ClockCorrections.jsx';
 import { deskText, expiredKeys } from '../src/components/clockDeskText.js';
@@ -58,6 +59,8 @@ for (const lang of languages) {
    const translated=uiText(label,lang);if(lang!=='zh')assert.ok(!CJK.test(translated),label);
   }
   for(const [src, entries] of Object.entries(UI_CATALOG)) if(lang!=='zh') {
+   // the office pages (ui-office.json) are German only (owner decision of 2026-11-13): English and Arabic read the Chinese there
+   if(entries[lang]===undefined&&lang!=='de'){assert.ok(Object.hasOwn(OFFICE_DE_ONLY,src)&&entries.de,src);continue;}
    assert.ok(validTranslation(src,entries[lang]),src);assert.ok(!CJK.test(entries[lang]),src);
   }
  });
