@@ -157,6 +157,23 @@ class SegmentDraftTests(SiteBase):
         self.assertEqual([r["ts_no"] for r in self.listed()], [f2.ts_no])                  # the draft is right now, the booked row stays listed
         self.assertEqual(f2.amount_bonus, round(f2.amount_hourly * 0.25, 2))                 # and was not changed by listing it
 
+    def test_a_fridays_second_half_after_6_that_got_no_bonus_at_all_is_listed(self):
+        f1, f2 = self.night(FRIDAY, switch=(6, 30), end=(8, 0))                                  # 06:30–08:00 is Saturday morning: weekend, no night
+        self.assertEqual(f2.amount_bonus, round(f2.amount_hourly * 0.5, 2))
+        f2.amount_bonus = 0.0                                                                     # as the old rule saved it
+        self.db.commit()
+        rows = {r["ts_no"]: r for r in self.listed()}
+        self.assertEqual(list(rows), [f2.ts_no])
+        self.assertEqual((rows[f2.ts_no]["stored_bonus"], rows[f2.ts_no]["correct_bonus"]), (0.0, round(f2.amount_hourly * 0.5, 2)))
+
+    def test_only_the_nights_that_can_differ_are_looked_at(self):
+        for day in (date(2026, 6, 1), date(2026, 6, 2), date(2026, 6, 3), date(2026, 6, 4), SATURDAY):            # Monday to Thursday and Saturday
+            rows = self.night(day)
+            for row in rows:
+                row.amount_bonus = 99.0                                                           # wrong on purpose: the rule is not asked
+            self.db.commit()
+        self.assertEqual(self.listed(date_from=date(2026, 6, 1), date_to=date(2026, 6, 7)), [])
+
     def test_a_row_the_rules_agree_with_is_not_listed_and_hand_rows_are_not_looked_at(self):
         self.night(SUNDAY)
         self.assertEqual(self.listed(), [])

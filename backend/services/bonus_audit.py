@@ -37,6 +37,8 @@ def bonus_differences(db: Session, rows) -> list[dict]:
     for ts in rows:
         if getattr(ts, "origin", None) != "clock" or not ts.start_time or not ts.end_time:
             continue
+        if ts.work_date.weekday() not in (4, 6) and not spans_clock_change(ts.work_date):
+            continue   # only a Friday night (its second half is Saturday), a Sunday night (Monday) or a night of a clock change can differ
         start_day, start_fold = segment_start(db, ts)
         rate = calc_shift_bonus_rate(ts.work_date, ts.start_time, ts.end_time, is_holiday=is_public_holiday(ts.work_date),
                                      start_day=start_day, start_fold=start_fold)
@@ -62,7 +64,8 @@ def bonus_difference_rows(db: Session, base_stmt, date_from: Optional[date], dat
     begin = date_from or end - timedelta(days=MAX_DAYS - 1)
     if begin > end or (end - begin).days >= MAX_DAYS:
         raise ValueError(f"最多一次查 {MAX_DAYS} 天")
+    # (rows with no bonus at all too: a Friday night's second half after 06:00 got nothing and is a Saturday morning)
     stmt = base_stmt.where(Timesheet.origin == "clock", Timesheet.work_date >= begin, Timesheet.work_date <= end,
-                           Timesheet.amount_bonus > 0, Timesheet.start_time.is_not(None), Timesheet.end_time.is_not(None))
+                           Timesheet.start_time.is_not(None), Timesheet.end_time.is_not(None))
     rows = db.scalars(stmt.order_by(Timesheet.work_date.desc(), Timesheet.id)).all()
     return bonus_differences(db, rows)
