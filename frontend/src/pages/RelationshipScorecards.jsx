@@ -275,7 +275,7 @@ export default function RelationshipScorecards({ token, user }) {
       ['供应人员', m.employee_count], ['已批准工时', Number(m.approved_hours || 0).toLocaleString() + ' h'],
       ['确认作业量', Number(m.confirmed_units || 0).toLocaleString()], ['人效', m.units_per_hour == null ? '—' : m.units_per_hour + ' / h'],
       ['质量事件', m.quality_issues], ['已付结算比例', percent(m.paid_settlement_rate_pct)],
-      ['材料过期 / 待复核', m.compliance_documents.expired + ' / ' + m.compliance_documents.pending_review],
+      ['材料过期 / 待复核', (m.compliance_documents?.expired ?? 0) + ' / ' + (m.compliance_documents?.pending_review ?? 0)],
     ];
     return [
       ['岗位 / 职级', [item.profile.position, item.profile.grade].filter(Boolean).join(' · ') || '—'],
@@ -295,7 +295,7 @@ export default function RelationshipScorecards({ token, user }) {
 
     <div className="ab" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
       {TYPES.map(type => <button key={type.key} className={'mz-btn mz-btn-s ' + (entityType === type.key ? 'mz-btn-primary' : '')}
-        onClick={() => { setEntityType(type.key); setOpen(null); setEvaluationItem(null); setRestrictionItem(null); }}>{type.label}</button>)}
+        onClick={() => { setItems([]); setLoading(true); setEntityType(type.key); setOpen(null); setEvaluationItem(null); setRestrictionItem(null); }}>{type.label}</button>)}
       <span className="tm">限制记录：{restrictions.length} 条</span>
     </div>
 

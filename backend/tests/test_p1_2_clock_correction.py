@@ -95,7 +95,7 @@ class ClockCorrectionAcceptanceTests(SiteBase):
         created = self.when(d, 15)
         r = C.create_correction(self.db, self.wm1, self.correction_in(work_date=d, clock_time="14:30"), created)
         corr_id = r["id"]
-        out = C.deem_corrections(self.db, created + timedelta(hours=48, minutes=1))
+        out = C.deem_corrections(self.db, self.real_later(created, hours=48, minutes=1))
         self.assertGreaterEqual(out.get("deemed", out.get("count", 1)), 1)
         row = C.get_correction(self.db, corr_id) if hasattr(C, "get_correction") else None
         if row is None:
@@ -289,7 +289,7 @@ class ClockCorrectionAcceptanceTests(SiteBase):
             C.object_correction(
                 self.db, self.wk_y, r["id"],
                 C.CorrectionObjectionIn(reason="太晚了才发现"),
-                created + timedelta(hours=48, minutes=1),
+                self.real_later(created, hours=48, minutes=1),
             )
         self.assertEqual(late.exception.status_code, 409)
 

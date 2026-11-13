@@ -12,7 +12,7 @@ override); then the home warehouse grants nothing, a secondary warehouse nothing
 the old rule."""
 import json
 import unittest
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from unittest import mock
 from zoneinfo import ZoneInfo
 
@@ -128,6 +128,21 @@ class SiteBase(unittest.TestCase):
         self.db.add(row)
         self.db.flush()
         return row
+
+    def real_hours(self, day, t_in, t_out, break_minutes=0, next_day=1):
+        """The hours that really pass from ``t_in`` on ``day`` to ``t_out`` ``next_day`` days later in Berlin: the same eight
+        hours on a night between 22:00 and 06:00 — except the nights of the clock change, which have seven (March) or nine
+        (October), and the tests run on whatever day it is today."""
+        from backend.services.shifts import to_utc
+        clock = lambda t: time(int(t[:2]), int(t[3:5]))
+        start = to_utc(datetime.combine(day, clock(t_in)))
+        end = to_utc(datetime.combine(day + timedelta(days=next_day), clock(t_out)))
+        return round(((end - start).total_seconds() / 60 - break_minutes) / 60, 2)
+
+    def real_later(self, moment, **delta):
+        """``moment`` (aware, Berlin) plus a span of REAL time: ``moment + timedelta`` on an aware datetime adds wall-clock time,
+        which is an hour more or less across a clock change."""
+        return (moment.astimezone(timezone.utc) + timedelta(**delta)).astimezone(moment.tzinfo)
 
     def at(self, hh, mm=0, day=None):
         return datetime.combine(day or self.today, time(hh, mm), tzinfo=TZ)

@@ -281,6 +281,12 @@ class CorrectBookedHoursTests(_Lane):
     def test_the_site_lead_may_correct_too(self):
         self.assertEqual(self.fix(self.lead).hours, 7.5)
 
+    def test_a_correction_on_the_night_of_a_clock_change_counts_the_time_that_passed(self):
+        self.t.work_date = date(2027, 3, 27)            # the clocks go forward on Sunday 28 March at 02:00: 22:00 → 06:00 is 7 hours
+        self.db.commit()
+        out = self.fix(start_time="22:00", end_time="06:00", break_minutes=30)
+        self.assertEqual((out.hours, out.start_time, out.end_time), (6.5, "22:00", "06:00"))
+
     def test_refused_without_a_reason_for_other_roles_for_ones_own_row_and_once_paid(self):
         from backend.routers import timesheets as T
         with self.assertRaises(ValidationError):

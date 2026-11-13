@@ -268,5 +268,70 @@
     "de": "Keine Berechtigung zur Korrektur; Personen können nur von Standortleitung und Personalabteilung gesucht werden.",
     "en": "No permission to correct; only site leads and HR can search for people here.",
     "ar": "لا توجد صلاحية للتصحيح؛ البحث عن الأشخاص هنا لمسؤولي المواقع والموارد البشرية فقط."
+  },
+  "超过 7 天审批期限，已自动关闭": {
+    "de": "Die Genehmigungsfrist von 7 Tagen ist abgelaufen; automatisch geschlossen.",
+    "en": "The 7-day approval period ran out; closed automatically.",
+    "ar": "انتهت مهلة الموافقة البالغة 7 أيام؛ أُغلق الطلب تلقائياً."
+  },
+  "来自超期的更正申请": {
+    "de": "Aus einem abgelaufenen Korrekturantrag",
+    "en": "From an expired correction request",
+    "ar": "من طلب تصحيح انتهت مهلته"
+  },
+  "系统转入": {
+    "de": "Vom System übernommen",
+    "en": "Opened by the system",
+    "ar": "فتحه النظام"
+  },
+  "补上班卡": {
+    "de": "Arbeitsbeginn nachtragen",
+    "en": "Add a clock-in",
+    "ar": "إضافة تسجيل بدء"
+  },
+  "补下班卡": {
+    "de": "Arbeitsende nachtragen",
+    "en": "Add a clock-out",
+    "ar": "إضافة تسجيل نهاية"
+  },
+  "作废上班卡": {
+    "de": "Arbeitsbeginn entwerten",
+    "en": "Void a clock-in",
+    "ar": "إبطال تسجيل بدء"
+  },
+  "作废下班卡": {
+    "de": "Arbeitsende entwerten",
+    "en": "Void a clock-out",
+    "ar": "إبطال تسجيل نهاية"
+  },
+  "超过 7 天审批期限，但现场负责人已直接更正了这一天，申请不再需要，已自动关闭": {
+    "de": "Die Frist von 7 Tagen war abgelaufen, aber die Standortleitung hatte den Tag schon direkt korrigiert: Der Antrag wird nicht mehr gebraucht und wurde automatisch geschlossen.",
+    "en": "The 7-day approval period ran out, but a site lead had already corrected the day directly: the request is no longer needed and was closed automatically.",
+    "ar": "انتهت مهلة الموافقة البالغة 7 أيام، لكن مسؤول الموقع كان قد صحّح اليوم مباشرةً: لم يعد الطلب مطلوباً وأُغلق تلقائياً."
+  },
+  "提交于": {
+    "de": "eingereicht am",
+    "en": "filed on",
+    "ar": "قُدّم في"
+  },
+  "申请人写的原因": {
+    "de": "Grund des Antragstellers",
+    "en": "Reason given by the applicant",
+    "ar": "السبب الذي ذكره مقدّم الطلب"
+  },
+  "系统": {
+    "de": "System",
+    "en": "System",
+    "ar": "النظام"
+  },
+  "超期申请并入": {
+    "de": "Abgelaufener Antrag angefügt",
+    "en": "Expired request added",
+    "ar": "أُضيف طلب منتهي المهلة"
+  },
+  "并入的超期更正申请": {
+    "de": "Angefügter abgelaufener Korrekturantrag",
+    "en": "Expired correction request added",
+    "ar": "طلب تصحيح منتهي المهلة أُضيف"
   }
 }

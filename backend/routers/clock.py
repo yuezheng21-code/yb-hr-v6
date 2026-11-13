@@ -143,15 +143,32 @@ def correction_list(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le
     # why a request was turned down, or that the worker took it back: kept in the audit trail, shown with the row
     # (the worker has no other way to read it)
     rejected = [str(r['id']) for r in out if r['status'] == 'rejected']
-    reasons = {}
+    reasons, expiry = {}, {}
     if rejected:
         from backend.models.audit_log import AuditLog
         for target, action, detail in db.execute(select(AuditLog.target_id, AuditLog.action, AuditLog.detail).where(
-                AuditLog.action.in_(['clock_correction_reject', 'clock_correction_withdraw']),
+                AuditLog.action.in_(['clock_correction_reject', 'clock_correction_withdraw', 'clock_correction_expire', 'clock_correction_moot']),
                 AuditLog.target_table == 'clock_corrections', AuditLog.target_id.in_(rejected)).order_by(AuditLog.id)):
-            reasons[target] = (detail, action == 'clock_correction_withdraw')
+            reasons[target] = (None if action in ('clock_correction_expire', 'clock_correction_moot') else detail, action)
+            if action == 'clock_correction_expire':
+                try:
+                    expiry[target] = json.loads(detail or '')
+                except ValueError:
+                    expiry[target] = None
     for r in out:
-        r['reject_reason'], r['withdrawn'] = reasons.get(str(r['id']), (None, False))
+        r['reject_reason'], closed_by = reasons.get(str(r['id']), (None, None))
+        # taken back by the worker / closed by the system when the 7 days ran out (F-24; 'moot': a lead had made the same correction
+        # directly, so no case was opened): stored as rejected, shown as such
+        r['withdrawn'], r['expired'] = closed_by == 'clock_correction_withdraw', closed_by == 'clock_correction_expire'
+        r['moot'] = closed_by == 'clock_correction_moot'
+        # what the expiry did, as it happened (kept in its audit entry): 'expired_into' — 'other_site' (it joined a case of another
+        # site, which this site cannot open), 'no_manager' (the site has no warehouse manager who can review it — none at all, or
+        # only the one who opened the case by hand — so operations leadership handles it) or 'nobody' (nobody at all can review the
+        # case: HR was asked to appoint somebody);
+        # 'worker_reached' — whether the worker's login could be told then (has_login is today's state, which may have changed)
+        info = expiry.get(str(r['id']))
+        info = info if isinstance(info, dict) else {}
+        r['expired_into'], r['worker_reached'] = info.get('into'), info.get('reached')
     return out
 
 EARTH_RADIUS_M = 6_371_000.0

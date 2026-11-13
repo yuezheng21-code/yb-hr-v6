@@ -8,6 +8,7 @@ import { scanFeedback } from '../services/scanner.js';
 import { JobBars } from './MyJobs.jsx';
 import LiveBoard from './LiveBoard.jsx';
 import InstallApp from '../components/InstallApp.jsx';
+import { uiText as ui } from '../i18n/uiText.js';
 
 // 0.14: the job's own list from the backend (job.pause_reasons): AÜG 「等指令」, Werk / Dienst 「等甲方放行 / 工单」;
 // switching to another job is done by starting it, so 「调去别的任务」 is not offered here
@@ -229,7 +230,7 @@ function ClockWall({ token, wh }) {
       )}
       <section className="st-qr">
         <h2>有手机：用手机扫这个码</h2>
-        {img ? <img src={img} alt="打卡二维码" /> : <div className="st-qr-wait">二维码加载中…</div>}
+        {img ? <img src={img} alt={ui('打卡二维码')} /> : <div className="st-qr-wait">二维码加载中…</div>}
         <p>每 30 秒自动更换，拍照转发给别人无效。扫码后在手机上确认上班 / 下班。</p>
       </section>
       <section className="st-side">

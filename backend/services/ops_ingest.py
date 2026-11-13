@@ -14,6 +14,7 @@
       首次接入时请用 dry_run 预览核对，必要时在接入源上配置 field_mapping 覆盖。
 """
 from __future__ import annotations
+import codecs
 import csv
 import hashlib
 import io
@@ -23,6 +24,8 @@ from datetime import date, datetime, timedelta
 from typing import Any, Callable, Iterable, Optional
 from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.orm import Session
+
+from backend.nul import clean_text
 from backend.models.employee import Employee
 from backend.models.operation import OperationLog, OperationType, OperatorAlias
 from backend.models.verification import VerificationCase
@@ -252,12 +255,24 @@ def read_tabular_file(filename: str, content: bytes) -> list[dict]:
             out.append({header[i]: row[i] for i in range(min(len(header), len(row))) if header[i]})
         wb.close()
         return out
-    for enc in ("utf-8-sig", "gb18030", "latin-1"):
+    # a UTF-32 / UTF-16 file (Excel's 「Unicode 文本」) is decoded as that — by its byte order mark, BEFORE the NULs are taken out: as
+    # latin-1 its mark would be the first characters of the first column name (外部单号 would silently be unknown) and every other
+    # character would be followed by a NUL that the cleaning below removes
+    if content.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        encodings = ("utf-32",)
+    elif content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encodings = ("utf-16",)
+    else:
+        encodings = ("utf-8-sig", "gb18030", "latin-1")
+    for enc in encodings:
         try:
             text = content.decode(enc)
             break
         except UnicodeDecodeError:
             continue
+    else:
+        raise ValueError("文件编码无法识别（UTF-16 / UTF-32 文件损坏）")
+    text = clean_text(text)   # F-26: two rows that differ only by a NUL are the same row (the database drops it, the key would collide)
     sample = text[:4096]
     delim = ";" if sample.count(";") > sample.count(",") else ("\t" if sample.count("\t") > sample.count(",") else ",")
     reader = csv.DictReader(io.StringIO(text), delimiter=delim)
@@ -1227,6 +1242,7 @@ def ingest_records(
     error in the result. A record that exactly one placement covers carries that placement and its work package
     (placement_link; site_packages = the source warehouse's packages (id, from, until)), so the invoice bills it to the
     right customer at a shared site."""
+    records = clean_text(records)   # F-26: a pushed batch the request guard did not read (chunked, large): same text the database keeps
     headers: list[str] = []
     for r in records[:50]:
         for k in r.keys():

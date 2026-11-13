@@ -169,7 +169,9 @@ class PackageSwitchTests(TwoPackagesBase):
             select(Timesheet).where(Timesheet.employee_id == self.v.id).order_by(Timesheet.work_date, Timesheet.id))]
         # round 4 (R3-P2): the segment after the 换包 keeps the night shift's work date — one day (HEAD: two days). 1.7: no
         # automatic § 4 top-up any more, nothing was declared → 8.0 h as clocked, the ArbZG finding is on the rows
-        self.assertEqual(got, [(yesterday, "22:00", "01:00", 3.0, self.werk_a.id), (yesterday, "01:00", "06:00", 5.0, self.dienst_b.id)])
+        # (hours in the time that really passes: the nights of a clock change have one hour more or less)
+        self.assertEqual(got, [(yesterday, "22:00", "01:00", self.real_hours(yesterday, "22:00", "01:00"), self.werk_a.id),
+                               (yesterday, "01:00", "06:00", self.real_hours(self.today, "01:00", "06:00", next_day=0), self.dienst_b.id)])
 
     def test_what_a_switch_refuses_records_nothing(self):
         with fixed_now(self.at(9)), self.assertRaises(HTTPException) as ctx:      # not clocked in

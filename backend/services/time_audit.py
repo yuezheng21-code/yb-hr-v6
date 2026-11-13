@@ -22,6 +22,8 @@ from typing import Any, Optional
 from sqlalchemy import event, inspect, insert, select, text
 from sqlalchemy.orm import Session
 
+from backend.nul import clean_text
+
 GENESIS = "0" * 64
 _ADVISORY_LOCK_KEY = 727_001  # serialises journal appends across workers (PostgreSQL)
 _IGNORED_FIELDS = {"updated_at"}
@@ -57,15 +59,19 @@ def _normalized(column, value: Any) -> Any:
 
 
 def snapshot(obj) -> dict:
+    """The record as it will read back from the database. A NUL character (U+0000) never does, and a lone surrogate comes back as
+    U+FFFD: the database layer cleans every bound string (F-26 / F-27, database.install_nul_filter) after this journal has looked at
+    the object, so it is cleaned here too — else a text that came in through a request the guard does not read (chunked, over the
+    limit, a form) is journaled as sent and verify_chain reports the record as edited directly in the database."""
     out = {}
     for attr in inspect(obj).mapper.column_attrs:
         if attr.key in _IGNORED_FIELDS:
             continue
         column = attr.columns[0]
         try:
-            out[attr.key] = _normalized(column, getattr(obj, attr.key))
+            out[attr.key] = clean_text(_normalized(column, getattr(obj, attr.key)))
         except NotImplementedError:  # types without python_type
-            out[attr.key] = _plain(getattr(obj, attr.key))
+            out[attr.key] = clean_text(_plain(getattr(obj, attr.key)))
     return out
 
 
@@ -235,7 +241,9 @@ def verify_chain(db: Session, max_issues: int = 50) -> dict:
             last = latest.get((record_type, obj.id))
             if last is None:
                 untracked += 1
-            elif last[0] == "delete" or _differs(json.loads(last[1]), json.loads(_canonical(snapshot(obj)))):
+            elif last[0] == "delete" or _differs(clean_text(json.loads(last[1])), json.loads(_canonical(snapshot(obj)))):
+                # (the earlier entry is read through the same cleaning as a new snapshot: an entry written before the cleaning
+                # held the NUL that the database dropped from the row, and the journal cannot be rewritten)
                 if len(issues) < max_issues:
                     issues.append({"record_type": record_type, "record_id": obj.id, "problem": "record_differs",
                                    "detail": "当前数据与最后一次留痕不一致（绕过系统直接改库）"})

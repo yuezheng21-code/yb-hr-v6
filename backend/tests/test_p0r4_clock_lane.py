@@ -173,9 +173,10 @@ class NightSwitchTests(Base):
                for t in self.drafts()]
         # 1.7: nothing declared → no automatic § 4 top-up: the clocked break (none) counts, the § 4 finding ('break') is
         # on the rows; still one work date for the switch after midnight (R3-P2) and no false § 5 rest flag
-        self.assertEqual(got, [(yy, "22:00", "06:00", 0, 8.0, self.werk_a.id, ["break"]),
-                               (y, "22:00", "01:00", 0, 3.0, self.werk_a.id, ["break"]),
-                               (y, "01:00", "06:00", 0, 5.0, self.dienst_b.id, ["break"])])
+        # (hours in the time that really passes: the nights of a clock change have one hour more or less)
+        self.assertEqual(got, [(yy, "22:00", "06:00", 0, self.real_hours(yy, "22:00", "06:00"), self.werk_a.id, ["break"]),
+                               (y, "22:00", "01:00", 0, self.real_hours(y, "22:00", "01:00"), self.werk_a.id, ["break"]),
+                               (y, "01:00", "06:00", 0, self.real_hours(self.today, "01:00", "06:00", next_day=0), self.dienst_b.id, ["break"])])
         self.assertEqual(sorted(short_term.worked_days(self.db, self.v.id, self.today.year) & {y, self.today}), [y])
 
     def test_the_short_term_check_counts_the_shift_day(self):

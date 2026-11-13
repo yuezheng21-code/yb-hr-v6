@@ -97,12 +97,12 @@
   "绩效": {
     "en": "Perf.",
     "de": "Leistung",
-    "ar": "Perf."
+    "ar": "الأداء"
   },
   "员工": {
     "en": "Employee",
     "de": "Mitarbeiter",
-    "ar": "Employee"
+    "ar": "الموظف"
   },
   "员工档案": {
     "en": "Employees",
@@ -182,7 +182,7 @@
   "供应商": {
     "en": "Supplier",
     "de": "Lieferant",
-    "ar": "Supplier"
+    "ar": "مورد"
   },
   "外部顾问与合规": {
     "en": "Advisors & compliance",
@@ -407,7 +407,7 @@
   "保存": {
     "en": "Save",
     "de": "Speichern",
-    "ar": "Save"
+    "ar": "حفظ"
   },
   "取消": {
     "en": "Cancel",
@@ -487,7 +487,7 @@
   "详情": {
     "en": "Detail",
     "de": "Details",
-    "ar": "Detail"
+    "ar": "التفاصيل"
   },
   "打开": {
     "en": "Open",
@@ -512,7 +512,7 @@
   "全部": {
     "en": "All",
     "de": "Alle",
-    "ar": "All"
+    "ar": "الكل"
   },
   "请选择": {
     "en": "Please select",
@@ -522,17 +522,17 @@
   "操作": {
     "en": "Action",
     "de": "Aktion",
-    "ar": "Action"
+    "ar": "الإجراء"
   },
   "状态": {
     "en": "Status",
     "de": "Status",
-    "ar": "Status"
+    "ar": "الحالة"
   },
   "日期": {
     "en": "Date",
     "de": "Datum",
-    "ar": "Date"
+    "ar": "التاريخ"
   },
   "金额": {
     "en": "Amount",
@@ -542,7 +542,7 @@
   "仓库": {
     "en": "Warehouse",
     "de": "Lager",
-    "ar": "Warehouse"
+    "ar": "المستودع"
   },
   "合同": {
     "en": "Contract",
@@ -552,7 +552,7 @@
   "类型": {
     "en": "Type",
     "de": "Typ",
-    "ar": "Type"
+    "ar": "النوع"
   },
   "数量": {
     "en": "Quantity",
@@ -587,12 +587,12 @@
   "开始": {
     "en": "Start",
     "de": "Start",
-    "ar": "Start"
+    "ar": "البداية"
   },
   "结束": {
     "en": "End",
     "de": "Ende",
-    "ar": "End"
+    "ar": "النهاية"
   },
   "小时": {
     "en": "Hours",
@@ -642,7 +642,7 @@
   "电话": {
     "en": "Phone",
     "de": "Telefon",
-    "ar": "Phone"
+    "ar": "الهاتف"
   },
   "地址": {
     "en": "Address",
@@ -867,7 +867,7 @@
   "草稿": {
     "en": "Draft",
     "de": "Entwurf",
-    "ar": "Draft"
+    "ar": "مسودة"
   },
   "开具": {
     "en": "Issue",
@@ -1042,7 +1042,7 @@
   "来源": {
     "en": "Source",
     "de": "Quelle",
-    "ar": "Source"
+    "ar": "المصدر"
   },
   "已核": {
     "en": "Approved",
@@ -1242,7 +1242,7 @@
   "职级薪资体系": {
     "en": "Grade & Pay Structure",
     "de": "Lohn- & Gehaltsstufen",
-    "ar": "Grade & Pay Structure"
+    "ar": "نظام الدرجات الوظيفية والأجور"
   },
   "岗位成本测算": {
     "en": "Cost Calculator",
@@ -1252,7 +1252,7 @@
   "企业文档库": {
     "en": "Company Docs",
     "de": "Unternehmensdoku",
-    "ar": "Company Docs"
+    "ar": "مكتبة مستندات الشركة"
   },
   "审计日志": {
     "en": "Audit Logs",
@@ -1322,42 +1322,42 @@
   "在职员工": {
     "en": "Active Staff",
     "de": "Aktive Mitarbeiter",
-    "ar": "Active Staff"
+    "ar": "الموظفون العاملون"
   },
   "待审批工时": {
     "en": "Pending Approval",
     "de": "Ausstehende Genehmigungen",
-    "ar": "Pending Approval"
+    "ar": "ساعات بانتظار الاعتماد"
   },
   "本期总工时": {
     "en": "Total Hours (Period)",
     "de": "Gesamtstunden (Periode)",
-    "ar": "Total Hours (Period)"
+    "ar": "إجمالي ساعات العمل لهذه الفترة"
   },
   "有效Abmahnung": {
     "en": "Active Abmahnungen",
     "de": "Aktive Abmahnungen",
-    "ar": "Active Abmahnungen"
+    "ar": "الإنذارات الخطية السارية (Abmahnung)"
   },
   "Zeitkonto预警": {
     "en": "Zeitkonto Alerts",
     "de": "Zeitkonto-Warnungen",
-    "ar": "Zeitkonto Alerts"
+    "ar": "تنبيهات حساب ساعات العمل (Zeitkonto)"
   },
   "WV项目进行中": {
     "en": "Active WV Projects",
     "de": "Aktive WV-Projekte",
-    "ar": "Active WV Projects"
+    "ar": "مشاريع WV الجارية"
   },
   "近7日工时分布": {
     "en": "Last 7 Days Hours",
     "de": "Arbeitsstunden letzte 7 Tage",
-    "ar": "Last 7 Days Hours"
+    "ar": "توزيع ساعات العمل خلال آخر 7 أيام"
   },
   "暂无工时数据": {
     "en": "No timesheet data",
     "de": "Keine Zeitdaten vorhanden",
-    "ar": "No timesheet data"
+    "ar": "لا توجد بيانات ساعات عمل بعد"
   },
   "+ 新增员工": {
     "en": "+ New Employee",
@@ -1372,12 +1372,12 @@
   "在职": {
     "en": "Active",
     "de": "Aktiv",
-    "ar": "Active"
+    "ar": "نشط"
   },
   "离职": {
     "en": "Inactive",
     "de": "Inaktiv",
-    "ar": "Inactive"
+    "ar": "مغادر"
   },
   "ID": {
     "en": "ID",
@@ -1387,7 +1387,7 @@
   "业务线": {
     "en": "Business Line",
     "de": "Geschäftsbereich",
-    "ar": "Business Line"
+    "ar": "خط العمل"
   },
   "职位": {
     "en": "Position",
@@ -1397,7 +1397,7 @@
   "级别": {
     "en": "Grade",
     "de": "Stufe",
-    "ar": "Grade"
+    "ar": "الدرجة"
   },
   "时薪": {
     "en": "Rate",
@@ -1427,7 +1427,7 @@
   "职级": {
     "en": "Grade",
     "de": "Stufe",
-    "ar": "Grade"
+    "ar": "الدرجة"
   },
   "时薪 (€/h)": {
     "en": "Hourly Rate (€/h)",
@@ -1442,7 +1442,7 @@
   "合同工时/日": {
     "en": "Contract Hours/Day",
     "de": "Vertragliche Stunden/Tag",
-    "ar": "Contract Hours/Day"
+    "ar": "ساعات العقد/اليوم"
   },
   "国籍": {
     "en": "Nationality",
@@ -1457,92 +1457,92 @@
   "报税方式": {
     "en": "Tax Handling",
     "de": "Steuerbehandlung",
-    "ar": "Tax Handling"
+    "ar": "طريقة التصريح الضريبي"
   },
   "自有": {
     "en": "Own",
     "de": "Eigen",
-    "ar": "Own"
+    "ar": "داخلي"
   },
   "+ 录入工时": {
     "en": "+ Log Hours",
     "de": "+ Stunden erfassen",
-    "ar": "+ Log Hours"
+    "ar": "+ إدخال الساعات"
   },
   "✓ 批量审批": {
     "en": "✓ Batch Approve",
     "de": "✓ Sammelgenehmigung",
-    "ar": "✓ Batch Approve"
+    "ar": "✓ اعتماد جماعي"
   },
   "录入工时": {
     "en": "Log Hours",
     "de": "Stunden erfassen",
-    "ar": "Log Hours"
+    "ar": "إدخال ساعات العمل"
   },
   "班次": {
     "en": "Shift",
     "de": "Schicht",
-    "ar": "Shift"
+    "ar": "الوردية"
   },
   "工时": {
     "en": "Hours",
     "de": "Stunden",
-    "ar": "Hours"
+    "ar": "الساعات"
   },
   "基础薪": {
     "en": "Base",
     "de": "Grundlohn",
-    "ar": "Base"
+    "ar": "الأجر الأساسي"
   },
   "班次+": {
     "en": "Shift+",
     "de": "Schicht+",
-    "ar": "Shift+"
+    "ar": "الوردية+"
   },
   "实际率": {
     "en": "Eff. Rate",
     "de": "Eff. Satz",
-    "ar": "Eff. Rate"
+    "ar": "الأجر الفعلي"
   },
   "Brutto": {
     "en": "Brutto",
     "de": "Brutto",
-    "ar": "Brutto"
+    "ar": "الإجمالي (Brutto)"
   },
   "Net": {
     "en": "Net",
     "de": "Netto",
-    "ar": "Net"
+    "ar": "الصافي (Net)"
   },
   "员工 *": {
     "en": "Employee *",
     "de": "Mitarbeiter *",
-    "ar": "Employee *"
+    "ar": "الموظف *"
   },
   "工作日期": {
     "en": "Work Date",
     "de": "Arbeitsdatum",
-    "ar": "Work Date"
+    "ar": "تاريخ العمل"
   },
   "开始时间": {
     "en": "Start Time",
     "de": "Startzeit",
-    "ar": "Start Time"
+    "ar": "وقت البدء"
   },
   "结束时间": {
     "en": "End Time",
     "de": "Endzeit",
-    "ar": "End Time"
+    "ar": "وقت الانتهاء"
   },
   "仓库（留空=员工默认仓库）": {
     "en": "Warehouse (leave blank = employee default)",
     "de": "Lager (leer = Standard)",
-    "ar": "Warehouse (leave blank = employee default)"
+    "ar": "المستودع (اتركه فارغًا = المستودع الافتراضي للموظف)"
   },
   "工时、Brutto、SSI、Net 由系统根据员工时薪自动计算": {
     "en": "Hours, Brutto, SSI, Net calculated automatically from employee rate",
     "de": "Stunden, Brutto, SSI und Netto werden automatisch berechnet",
-    "ar": "Hours, Brutto, SSI, Net calculated automatically from employee rate"
+    "ar": "يحتسب النظام الساعات والإجمالي (Brutto) والتأمينات الاجتماعية (SSI) والصافي (Net) تلقائيًا بحسب الأجر بالساعة للموظف"
   },
   "✓仓库": {
     "en": "✓WH",
@@ -1552,12 +1552,12 @@
   "✓财务": {
     "en": "✓Fin",
     "de": "✓Fin",
-    "ar": "✓Fin"
+    "ar": "✓المالية"
   },
   "+ 手动录入": {
     "en": "+ Manual Entry",
     "de": "+ Manueller Eintrag",
-    "ar": "+ Manual Entry"
+    "ar": "+ إدخال يدوي"
   },
   "手工记录工时账户变动": {
     "en": "Manual working-time account entry",
@@ -1567,22 +1567,22 @@
   "合规状态": {
     "en": "Compliance",
     "de": "Compliance",
-    "ar": "Compliance"
+    "ar": "حالة الامتثال"
   },
   "安排休息": {
     "en": "Schedule Rest",
     "de": "Ausgleich planen",
-    "ar": "Schedule Rest"
+    "ar": "جدولة إجازة تعويضية"
   },
   "工时（h）": {
     "en": "Hours (h)",
     "de": "Stunden (h)",
-    "ar": "Hours (h)"
+    "ar": "ساعات العمل (h)"
   },
   "原因说明": {
     "en": "Reason",
     "de": "Begründung",
-    "ar": "Reason"
+    "ar": "السبب"
   },
   "安排调休": {
     "en": "Schedule compensatory time off",
@@ -1592,12 +1592,12 @@
   "消化工时（h）": {
     "en": "Hours to compensate (h)",
     "de": "Stunden ausgleichen (h)",
-    "ar": "Hours to compensate (h)"
+    "ar": "الساعات المراد تعويضها (h)"
   },
   "确认安排": {
     "en": "Confirm",
     "de": "Bestätigen",
-    "ar": "Confirm"
+    "ar": "تأكيد الجدولة"
   },
   "当前余额：+{{h}} 小时": {
     "en": "Current balance: +{{h}} hours",
@@ -1607,27 +1607,27 @@
   "请输入有效工时": {
     "en": "Please enter valid hours",
     "de": "Bitte gültige Stunden eingeben",
-    "ar": "Please enter valid hours"
+    "ar": "يرجى إدخال عدد ساعات صالح"
   },
   "工时记录请在\"工时管理\"页面操作": {
     "en": "Please use the Timesheet Management page to record work hours",
     "de": "Bitte Arbeitsstunden in der Zeiterfassung erfassen",
-    "ar": "Please use the Timesheet Management page to record work hours"
+    "ar": "يرجى تسجيل ساعات العمل من صفحة \"إدارة ساعات العمل\""
   },
   "Freizeitausgleich 已记录，请在工时记录中补录休假": {
     "en": "Freizeitausgleich recorded — please add a leave record in Timesheets",
     "de": "Freizeitausgleich vermerkt — bitte Urlaub in der Zeiterfassung nachtragen",
-    "ar": "Freizeitausgleich recorded — please add a leave record in Timesheets"
+    "ar": "تم تسجيل الإجازة التعويضية (Freizeitausgleich) — يرجى استكمال تسجيل الإجازة في سجلات ساعات العمل"
   },
   "员工数": {
     "en": "Employees",
     "de": "Mitarbeiter",
-    "ar": "Employees"
+    "ar": "عدد الموظفين"
   },
   "总工时": {
     "en": "Total Hours",
     "de": "Gesamtstunden",
-    "ar": "Total Hours"
+    "ar": "إجمالي ساعات العمل"
   },
   "税前金额合计": {
     "en": "Total gross amount",
@@ -1642,127 +1642,127 @@
   "记录数": {
     "en": "Records",
     "de": "Einträge",
-    "ar": "Records"
+    "ar": "عدد السجلات"
   },
   "员工结算": {
     "en": "Employee Settlement",
     "de": "Mitarbeiterabrechnung",
-    "ar": "Employee Settlement"
+    "ar": "تسوية الموظفين"
   },
   "供应商结算": {
     "en": "Supplier Settlement",
     "de": "Lieferantenabrechnung",
-    "ar": "Supplier Settlement"
+    "ar": "تسوية الموردين"
   },
   "项目毛利": {
     "en": "Project P&L",
     "de": "Projekt-GuV",
-    "ar": "Project P&L"
+    "ar": "الربح الإجمالي للمشاريع"
   },
   "生成结算": {
     "en": "Generate",
     "de": "Generieren",
-    "ar": "Generate"
+    "ar": "إنشاء التسوية"
   },
   "综合成本": {
     "en": "Total Cost",
     "de": "Gesamtkosten",
-    "ar": "Total Cost"
+    "ar": "التكلفة الإجمالية"
   },
   "供应商数": {
     "en": "Suppliers",
     "de": "Lieferanten",
-    "ar": "Suppliers"
+    "ar": "عدد الموردين"
   },
   "应付金额": {
     "en": "Total Amount",
     "de": "Zahlbetrag",
-    "ar": "Total Amount"
+    "ar": "المبلغ المستحق الدفع"
   },
   "项目数": {
     "en": "Projects",
     "de": "Projekte",
-    "ar": "Projects"
+    "ar": "عدد المشاريع"
   },
   "客户收入": {
     "en": "Revenue",
     "de": "Kundenerlöse",
-    "ar": "Revenue"
+    "ar": "إيرادات العملاء"
   },
   "毛利": {
     "en": "Gross Profit",
     "de": "Rohertrag",
-    "ar": "Gross Profit"
+    "ar": "الربح الإجمالي"
   },
   "+ 新增卸柜记录": {
     "en": "+ New Container",
     "de": "+ Neues Container-Protokoll",
-    "ar": "+ New Container"
+    "ar": "+ سجل تفريغ حاوية جديد"
   },
   "新增卸柜记录": {
     "en": "New Container Record",
     "de": "Container-Protokoll erfassen",
-    "ar": "New Container Record"
+    "ar": "سجل تفريغ حاوية جديد"
   },
   "柜号": {
     "en": "Container No.",
     "de": "Container-Nr.",
-    "ar": "Container No."
+    "ar": "رقم الحاوية"
   },
   "人数": {
     "en": "Workers",
     "de": "Arbeiter",
-    "ar": "Workers"
+    "ar": "عدد العمال"
   },
   "视频": {
     "en": "Video",
     "de": "Video",
-    "ar": "Video"
+    "ar": "الفيديو"
   },
   "完成": {
     "en": "Complete",
     "de": "Abschließen",
-    "ar": "Complete"
+    "ar": "إتمام"
   },
   "柜号 *": {
     "en": "Container No. *",
     "de": "Container-Nr. *",
-    "ar": "Container No. *"
+    "ar": "رقم الحاوية *"
   },
   "柜型": {
     "en": "Type",
     "de": "Typ",
-    "ar": "Type"
+    "ar": "نوع الحاوية"
   },
   "作业日期": {
     "en": "Work Date",
     "de": "Datum",
-    "ar": "Work Date"
+    "ar": "تاريخ العمل"
   },
   "铅封号": {
     "en": "Seal No.",
     "de": "Plomben-Nr.",
-    "ar": "Seal No."
+    "ar": "رقم الختم"
   },
   "客户结算(€)": {
     "en": "Client Revenue (€)",
     "de": "Kundenabrechnung (€)",
-    "ar": "Client Revenue (€)"
+    "ar": "مبلغ تسوية العميل (€)"
   },
   "参与工人": {
     "en": "Workers",
     "de": "Arbeiter",
-    "ar": "Workers"
+    "ar": "العمال المشاركون"
   },
   "完成卸柜": {
     "en": "Complete Container",
     "de": "Container abschließen",
-    "ar": "Complete Container"
+    "ar": "إتمام تفريغ الحاوية"
   },
   "✓ 确认完成": {
     "en": "✓ Confirm Complete",
     "de": "✓ Abschluss bestätigen",
-    "ar": "✓ Confirm Complete"
+    "ar": "✓ تأكيد الإتمام"
   },
   "将货柜标记为已完成，并标记视频已记录。": {
     "en": "Mark the container as completed and the video as recorded.",
@@ -1772,62 +1772,62 @@
   "上班打卡": {
     "en": "Clock In",
     "de": "Einstempeln",
-    "ar": "Clock In"
+    "ar": "تسجيل الحضور"
   },
   "下班打卡": {
     "en": "Clock Out",
     "de": "Ausstempeln",
-    "ar": "Clock Out"
+    "ar": "تسجيل الانصراف"
   },
   "✓ 已上班打卡": {
     "en": "✓ Clocked In",
     "de": "✓ Eingestempelt",
-    "ar": "✓ Clocked In"
+    "ar": "✓ تم تسجيل الحضور"
   },
   "○ 尚未打卡": {
     "en": "○ Not Clocked In",
     "de": "○ Noch nicht gestempelt",
-    "ar": "○ Not Clocked In"
+    "ar": "○ لم يتم تسجيل الحضور بعد"
   },
   "时间": {
     "en": "Time",
     "de": "Zeit",
-    "ar": "Time"
+    "ar": "الوقت"
   },
   "用户": {
     "en": "User",
     "de": "Benutzer",
-    "ar": "User"
+    "ar": "المستخدم"
   },
   "对象": {
     "en": "Object",
     "de": "Objekt",
-    "ar": "Object"
+    "ar": "العنصر"
   },
   "搜索文档...": {
     "en": "Search documents...",
     "de": "Dokumente suchen...",
-    "ar": "Search documents..."
+    "ar": "بحث في المستندات..."
   },
   "⎙ 打印": {
     "en": "⎙ Print",
     "de": "⎙ Drucken",
-    "ar": "⎙ Print"
+    "ar": "⎙ طباعة"
   },
   "倍数": {
     "en": "Mult.",
     "de": "Faktor",
-    "ar": "Mult."
+    "ar": "المضاعف"
   },
   "月Brutto": {
     "en": "Gross/Month",
     "de": "Brutto/Monat",
-    "ar": "Gross/Month"
+    "ar": "الإجمالي الشهري (Brutto)"
   },
   "管理津贴": {
     "en": "Mgmt Allow.",
     "de": "Führungszuschlag",
-    "ar": "Mgmt Allow."
+    "ar": "بدل الإدارة"
   },
   "超时h": {
     "en": "OT h",
@@ -1837,27 +1837,27 @@
   "真实成本": {
     "en": "True Cost",
     "de": "Echte Kosten",
-    "ar": "True Cost"
+    "ar": "التكلفة الفعلية"
   },
   "等效时薪": {
     "en": "Hourly Eq.",
     "de": "Effekt. Std.",
-    "ar": "Hourly Eq."
+    "ar": "الأجر الساعي المكافئ"
   },
   "描述": {
     "en": "Description",
     "de": "Beschreibung",
-    "ar": "Description"
+    "ar": "الوصف"
   },
   "← 选择仓库": {
     "en": "← Select Warehouse",
     "de": "← Lager auswählen",
-    "ar": "← Select Warehouse"
+    "ar": "← اختر المستودع"
   },
   "编辑价格": {
     "en": "Edit Rates",
     "de": "Tarife bearbeiten",
-    "ar": "Edit Rates"
+    "ar": "تعديل الأسعار"
   },
   "岗位用工成本测算": {
     "en": "Staffing cost by position",
@@ -1867,22 +1867,22 @@
   "测算": {
     "en": "Calculate",
     "de": "Berechnen",
-    "ar": "Calculate"
+    "ar": "احتساب"
   },
   "雇佣类型": {
     "en": "Employment Type",
     "de": "Beschäftigungsart",
-    "ar": "Employment Type"
+    "ar": "نوع التوظيف"
   },
   "周工时": {
     "en": "Weekly Hours",
     "de": "Wochenstunden",
-    "ar": "Weekly Hours"
+    "ar": "ساعات العمل الأسبوعية"
   },
   "月数": {
     "en": "Months",
     "de": "Monate",
-    "ar": "Months"
+    "ar": "عدد الأشهر"
   },
   "+ 新增供应商": {
     "en": "+ New Supplier",
@@ -1902,22 +1902,22 @@
   "名称": {
     "en": "Name",
     "de": "Name",
-    "ar": "Name"
+    "ar": "الاسم"
   },
   "联系人": {
     "en": "Contact Person",
     "de": "Kontaktperson",
-    "ar": "Contact Person"
+    "ar": "جهة الاتصال"
   },
   "邮件": {
     "en": "Email",
     "de": "E-Mail",
-    "ar": "Email"
+    "ar": "البريد الإلكتروني"
   },
   "评级": {
     "en": "Rating",
     "de": "Bewertung",
-    "ar": "Rating"
+    "ar": "التقييم"
   },
   "新增供应商": {
     "en": "New Supplier",
@@ -1937,47 +1937,47 @@
   "撤销 Abmahnung": {
     "en": "Revoke Abmahnung",
     "de": "Abmahnung widerrufen",
-    "ar": "Revoke Abmahnung"
+    "ar": "إلغاء إنذار خطي (Abmahnung)"
   },
   "撤销原因 *": {
     "en": "Reason *",
     "de": "Grund *",
-    "ar": "Reason *"
+    "ar": "سبب الإلغاء *"
   },
   "确认撤销": {
     "en": "Confirm Revoke",
     "de": "Widerruf bestätigen",
-    "ar": "Confirm Revoke"
+    "ar": "تأكيد الإلغاء"
   },
   "请填写撤销原因...": {
     "en": "Enter reason for revocation...",
     "de": "Grund eingeben...",
-    "ar": "Enter reason for revocation..."
+    "ar": "يرجى إدخال سبب الإلغاء..."
   },
   "请填写撤销原因": {
     "en": "Please provide a reason",
     "de": "Bitte Grund angeben",
-    "ar": "Please provide a reason"
+    "ar": "يرجى إدخال سبب الإلغاء"
   },
   "仓库待审": {
     "en": "WH Pending",
     "de": "Lager ausstehend",
-    "ar": "WH Pending"
+    "ar": "بانتظار اعتماد المستودع"
   },
   "财务待审": {
     "en": "Fin Pending",
     "de": "Finanz ausstehend",
-    "ar": "Fin Pending"
+    "ar": "بانتظار اعتماد المالية"
   },
   "已过账": {
     "en": "Booked",
     "de": "Gebucht",
-    "ar": "Booked"
+    "ar": "مرحّل محاسبيًا"
   },
   "已拒绝": {
     "en": "Rejected",
     "de": "Abgelehnt",
-    "ar": "Rejected"
+    "ar": "مرفوض"
   },
   "待处理": {
     "en": "Pending",

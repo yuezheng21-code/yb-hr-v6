@@ -22,6 +22,9 @@ from backend.schemas.timesheet import TimesheetCreate, TimesheetUpdate, Timeshee
 from backend.middleware.auth import get_current_user
 from backend.services import payroll_cycle
 from backend.services.settlement_calc import calc_settlement, calc_shift_bonus_rate, compute_hours
+from backend.services.bonus_audit import bonus_difference_rows
+from backend.services.clock_drafts import SegmentInfo, segment_info
+from backend.services.shifts import spans_clock_change
 from backend.services.idempotency import existing_response, record_response
 from backend.services.sequence import next_sequence_no, make_prefix
 from backend.services import settings_store
@@ -63,10 +66,15 @@ def _get_scoped_timesheet(db: Session, ts_id: int, user: User) -> Timesheet:
     return ts
 
 
-def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = False) -> None:
-    """Recalculate hours and amounts for a timesheet row."""
-    if ts.start_time and ts.end_time:
-        computed_hours = compute_hours(ts.start_time, ts.end_time, ts.break_minutes)
+def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = False, keep_hours: bool = False,
+                             start_day: int = 0, start_fold: int = 0, end_fold: int = 0) -> None:
+    """Recalculate hours (when they are 0, unless ``keep_hours``: a draft from the punches has counted them already — a segment
+    the break consumed whole really has none) and amounts for a timesheet row. ``start_day`` is 1 for a segment that begins
+    after midnight of its work date (clock_drafts.segment_info): on the night of a clock change its hours and its bonus
+    rate are counted from the day after; ``start_fold`` / ``end_fold`` are 1 when it began / ended in the second pass of the
+    repeated October hour."""
+    if ts.start_time and ts.end_time and not keep_hours:
+        computed_hours = compute_hours(ts.start_time, ts.end_time, ts.break_minutes, getattr(ts, "work_date", None), start_day, start_fold, end_fold)
         if ts.hours == 0.0:
             ts.hours = computed_hours
 
@@ -75,6 +83,9 @@ def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = Fa
         ts.start_time or "08:00",
         ts.end_time or "16:00",
         is_holiday=is_holiday or is_public_holiday(ts.work_date),
+        start_day=start_day,
+        start_fold=start_fold,
+        end_fold=end_fold,
     )
 
     amounts = calc_settlement(
@@ -88,6 +99,19 @@ def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = Fa
     )
     for k, v in amounts.items():
         setattr(ts, k, v)
+
+
+def _refresh_clock_amounts(db: Session, ts: Timesheet) -> None:
+    """A clock draft that is submitted (or sent again) is counted under the rules of NOW: the night / weekend bonus of a draft saved
+    under an earlier reading (F-28: the weekday of a segment after midnight; the weights on the nights of a clock change) is
+    corrected here, since the page has no way to save a draft again. The hours are kept as they were counted."""
+    if ts.origin != "clock" or not ts.start_time or not ts.end_time:
+        return
+    emp = db.get(Employee, ts.employee_id)
+    if emp is None:
+        return
+    info = segment_info(db, ts, ts.start_time)
+    _compute_and_set_amounts(ts, emp, keep_hours=True, start_day=info.day, start_fold=info.start_fold, end_fold=info.end_fold)
 
 
 def _check_statutory(db: Session, ts: Timesheet, ack_reason: Optional[str]) -> None:
@@ -107,6 +131,23 @@ def _timesheet_fully_confirmed(db: Session, ts: Timesheet) -> bool:
     return ts.id in fully_confirmed_reference_ids(
         db, "timesheet", {ts.id: timesheet_verification_kinds(ts)}
     )
+
+
+@router.get("/bonus-differences")
+def bonus_differences_list(
+    date_from: Optional[date] = Query(None), date_to: Optional[date] = Query(None),
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """F-28: saved clock drafts whose night / weekend bonus differs from what the rules give now (see services/bonus_audit.py).
+    Read-only; at most 92 days at a time (default: the last 92 days)."""
+    require_permission(user, "employees.read")
+    if user.role not in {"admin", "hr", "fin"}:
+        raise HTTPException(403, "Forbidden")
+    base = _apply_row_filter(select(Timesheet), user, db)
+    try:
+        return bonus_difference_rows(db, base, date_from, date_to)
+    except ValueError as error:
+        raise HTTPException(400, str(error))
 
 
 @router.get("", response_model=list[TimesheetOut])
@@ -257,7 +298,7 @@ def correct_booked_hours(ts_id: int, body: HoursCorrectionIn, user: User = Depen
     start, end, brk = body.start_time, body.end_time, int(body.break_minutes)
     if (ts.start_time, ts.end_time, int(ts.break_minutes or 0)) == (start, end, brk):
         raise HTTPException(400, "上下班时间和休息都没有变")
-    hours = compute_hours(start, end, brk)
+    hours = compute_hours(start, end, brk, ts.work_date)
     if hours <= 0:
         raise HTTPException(400, "按这个上下班时间和休息算出来没有工时：请检查时间")
     before = f"{ts.start_time or '—'}–{ts.end_time or '—'}，休息 {int(ts.break_minutes or 0)} 分钟，{float(ts.hours or 0):g} h"
@@ -653,18 +694,38 @@ def update_timesheet(
 ):
     if user.role not in {"admin", "hr", "wh", "mgr"}:
         raise HTTPException(403, "Forbidden")
+    # one edit of a row at a time: two saves that change different fields (start / break) would each recount the hours from the
+    # row as they read it and leave hours that match neither (and a journal that reports a change made behind the system's back)
+    db.execute(select(Timesheet.id).where(Timesheet.id == ts_id).with_for_update())
     ts = _get_scoped_timesheet(db, ts_id, user)
     if ts.approval_status not in {"draft", "rejected"}:
         raise HTTPException(400, "Only draft/rejected timesheets can be edited")
     changes = body.model_dump(exclude_unset=True)
     ack_reason = changes.pop("arbzg_ack_reason", None)
+    was = (ts.start_time, ts.end_time, int(ts.break_minutes or 0), float(ts.hours or 0))
     for k, v in changes.items():
         setattr(ts, k, v)
-    if "hours" not in changes and {"start_time", "end_time", "break_minutes"} & changes.keys():
-        ts.hours = 0.0  # recomputed from the new clock times below
+    touches_times = bool({"start_time", "end_time", "break_minutes"} & changes.keys())
+    # F-23 / F-28: a draft from the punches: did its segment begin after midnight of the work date (the hours on the night of a
+    # clock change and the weekday of the weekend bonus depend on it)
+    start_day, start_fold, end_fold = segment_info(db, ts, was[0]) if ts.origin == "clock" else SegmentInfo()
+    delta_rule = False
+    if "hours" not in changes and touches_times:
+        if (ts.start_time, ts.end_time) == was[:2] and was[3] > 0 and spans_clock_change(ts.work_date):
+            # only the break changed on a shift that may cross a clock change: the hours were counted in the time that
+            # really passed (a draft from the punches), so they move by the difference of the break — recomputed from start and
+            # end on the wall clock they would be an hour off. A change of start or end is recomputed below, in real time
+            # from the day the segment began on.
+            ts.hours = round(max(0.0, was[3] + (was[2] - int(ts.break_minutes or 0)) / 60), 2)
+            delta_rule = True   # a result of 0.0 is a segment the break consumed whole, not the signal to count it again
+        else:
+            ts.hours = 0.0  # recomputed from the new clock times below
     emp = db.get(Employee, ts.employee_id)
     if emp:
-        _compute_and_set_amounts(ts, emp)
+        # a draft's hours were counted from the punches (a segment the break consumed whole has none): an edit that touches
+        # neither its times nor its break (notes, rate…) leaves them, instead of counting them again from start and end
+        keep = ts.origin == "clock" and "hours" not in changes and (not touches_times or delta_rule)
+        _compute_and_set_amounts(ts, emp, keep_hours=keep, start_day=start_day, start_fold=start_fold, end_fold=end_fold)
     _check_statutory(db, ts, ack_reason or ts.arbzg_ack_reason)
     ts.updated_at = datetime.utcnow()
     db.commit()
@@ -685,6 +746,7 @@ def submit_timesheet(
     if ts.approval_status not in {"draft", "rejected"}:
         raise HTTPException(400, "Only draft or rejected timesheets can be submitted")
     was_rejected = ts.approval_status == "rejected"
+    _refresh_clock_amounts(db, ts)
     ensure_timesheet_verification_cases(db, ts, created_by=user.id, force_revision=was_rejected)
     ts.approval_status = "wh_pending"
     ts.reject_reason = None

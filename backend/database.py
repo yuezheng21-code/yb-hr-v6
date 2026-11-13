@@ -3,11 +3,14 @@
 SQLAlchemy 2.0+ — PostgreSQL (prod) / SQLite (dev)
 """
 from __future__ import annotations
+import json
 import os
 from sqlalchemy import create_engine, event, text, inspect
 from sqlalchemy.sql import quoted_name
 from sqlalchemy.orm import sessionmaker, DeclarativeBase, Session
 from typing import Generator
+
+from backend.nul import clean_text
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 
@@ -26,11 +29,21 @@ _url = _build_url()
 _is_sqlite = _url.startswith("sqlite")
 
 _connect_args = {"check_same_thread": False} if _is_sqlite else {}
+
+
+def json_serializer(value) -> str:
+    """The text a JSON column is written as. SQLAlchemy serialises the object BEFORE the statement runs (with ensure_ascii, so half an
+    emoji becomes the six characters \\ud83d and the NUL filter below never sees a lone surrogate), and a stored lone surrogate
+    makes every later read of the row fail to encode: it is cleaned (U+0000 dropped, lone surrogates replaced) first."""
+    return json.dumps(clean_text(value))
+
+
 engine = create_engine(
     _url,
     connect_args=_connect_args,
     pool_pre_ping=True,
     echo=False,
+    json_serializer=json_serializer,
 )
 
 if _is_sqlite:
@@ -38,6 +51,21 @@ if _is_sqlite:
     def _set_sqlite_pragmas(conn, _record):
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
+
+
+
+def install_nul_filter(target) -> None:
+    """F-26 / F-27: the last line of defence — every string bound to a statement loses its U+0000 and gets its lone surrogates
+    replaced by U+FFFD before the driver sees it (PostgreSQL refuses a NUL, the UTF-8 encoder refuses half an emoji; the caller
+    gets a 500). Covers what the NulGuard middleware does not: form and multipart fields,
+    names of uploaded files, cells of an imported file, a mail from outside, a body of unknown length. bytes (file contents) are
+    left alone."""
+    @event.listens_for(target, "before_cursor_execute", retval=True)
+    def _drop_nul(_conn, _cursor, statement, parameters, _context, _executemany):
+        return statement, clean_text(parameters)
+
+
+install_nul_filter(engine)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 

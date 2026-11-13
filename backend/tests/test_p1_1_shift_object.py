@@ -44,7 +44,7 @@ class ShiftObjectTests(SiteBase):
         draft_from_clock(self.db, d, d + timedelta(days=1))
         rows = self.drafts()
         self.assertEqual([(r.work_date, r.start_time, r.end_time, r.break_minutes, r.hours) for r in rows],
-                         [(d, "22:00", "06:00", 30, 7.5)])
+                         [(d, "22:00", "06:00", 30, self.real_hours(d, "22:00", "06:00", 30))])   # 7.5 h; the nights of a change differ
 
     def test_the_october_change_night_is_nine_hours(self):
         d = date(2026, 10, 24)   # Sunday 25 October 2026, 03:00 CEST → 02:00 CET

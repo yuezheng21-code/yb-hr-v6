@@ -4,11 +4,18 @@ import WorkTimeEvidence from '../components/WorkTimeEvidence.jsx';
 import ProcessGuide from '../components/ProcessGuide.jsx';
 import { api } from '../services/api.js';
 import { useLang } from '../context/LangContext.jsx';
+import { formatMoney } from '../i18n/locale.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
+
+// 附加费核对 (F-28)：接口返回的列名 → 表头
+const BONUS_LABELS = { ts_no: '单号', emp_no: null, emp_name: '姓名', warehouse_code: null, work_date: '工作日', start_time: '起止', end_time: null,
+  hours: '小时', status: '状态', paid_period: null, stored_bonus: '现有附加费', correct_bonus: '按规则应为', difference: '差额', reason: '原因', action: '怎么办' };
+const BONUS_WRAP = ['emp_name', 'reason', 'action'];   // 长句和姓名换行，不然「怎么办」被挤到窗口外面
+const BONUS_ROLES = ['admin', 'hr', 'fin'];   // 接口只给这三个角色
 
 export default function Timesheets({ token, user }) {
   const [dm, setDm] = useState(null);  // 只读数据窗口：ArbZG 检查、修改历史
@@ -29,7 +36,10 @@ export default function Timesheets({ token, user }) {
     notes: '',
   });
   const [emps, setEmps] = useState([]);
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  // 起止 and 状态 each take two of the API's columns (the table is narrow): 22:00–06:00; 已入账 · 2026-06 (the period a booked row was paid in)
+  const bonusFormats = { stored_bonus: v => formatMoney(v, lang), correct_bonus: v => formatMoney(v, lang), difference: v => formatMoney(v, lang),
+    start_time: (v, r) => <bdi dir="ltr">{v}–{r.end_time}</bdi>, status: (v, r) => <>{v}{r.paid_period ? <> · <bdi>{r.paid_period}</bdi></> : null}</> };
   const showToast = useToast();
   const lt = useListTools(ts, { date: 'work_date', warehouse: 'warehouse_code', supplier: 'supplier_id' }, token);
   const COLS = [
@@ -191,6 +201,11 @@ export default function Timesheets({ token, user }) {
           )}
           <button className="b bgh" onClick={() => setDm({ title: 'ArbZG 合规检查', path: '/api/v1/timesheets/arbzg-findings',
             hint: '保存时违反《工作时间法》的工时记录（超 10 小时、休息不足 11 小时、超 6 天连续工作等），需要跟进处理。' })}>ArbZG 检查</button>
+          {BONUS_ROLES.includes(user?.role) && (
+            <button className="b bgh" onClick={() => setDm({ title: '附加费核对', path: `/api/v1/timesheets/bonus-differences?${lt.from ? `date_from=${lt.from}&` : ''}${lt.to ? `date_to=${lt.to}` : ''}`, labels: BONUS_LABELS,
+              formats: bonusFormats, wrap: BONUS_WRAP,
+              hint: '按现在的规则（夜班 +25%，周六、周日 +50%，每一分钟按它所在的日子算）把打卡生成的工时重新算一遍，列出附加费对不上的。草稿和被拒绝的，提交时会自动按现在的规则重算；已提交或入账的不改原记录，在下一财务期另做修正。范围用页面上方的日期筛选，不选就查最近 92 天，一次最多 92 天。' })}>附加费核对</button>
+          )}
           {canCreate && (
             <button className="b bgh" onClick={draftFromClock} title="按已完成的打卡记录生成工时草稿（已有工时的日期跳过）">从打卡生成草稿</button>
           )}

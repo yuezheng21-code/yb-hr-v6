@@ -4,6 +4,7 @@ An employee write lock serializes corrections on SQLite and PostgreSQL. All stat
 drafts and messages commit together. Submitted/manual timesheets require a separate workflow.
 """
 from collections import defaultdict
+import logging
 from datetime import datetime, time, timedelta, timezone
 from functools import wraps
 import json
@@ -25,6 +26,7 @@ from backend.services import shifts
 from backend.services.access import require_site_scope, require_team_member
 
 TZ = ZoneInfo('Europe/Berlin')
+logger = logging.getLogger(__name__)
 WINDOW = timedelta(hours=48)
 
 
@@ -258,12 +260,16 @@ def _same_request(r, body, code):
         return False
 
 
+def _site_leads(db, code, employee_id, requester):
+    from backend.services.live_issues import site_leads
+    leads = site_leads(db, SimpleNamespace(warehouse_code=code, employee_id=employee_id, job_id=None))
+    return [u for u in leads if u.username != requester]
+
+
 def _approvers(db, row, requester):
     """Usernames of the people who can decide a worker's request: the site leads of that warehouse for this person
     (services/live_issues.site_leads), never the requester. Empty → the HR role gets it."""
-    from backend.services.live_issues import site_leads
-    leads = site_leads(db, SimpleNamespace(warehouse_code=row.warehouse_code, employee_id=row.employee_id, job_id=None))
-    return sorted({u.username for u in leads if u.username != requester})
+    return sorted({u.username for u in _site_leads(db, row.warehouse_code, row.employee_id, requester)})
 
 
 # decisions of 2026-11-05 / 11-07: operations (warehouse manager and above) correct submitted hours through a case;
@@ -690,9 +696,173 @@ def escalate_open_days(db, now):
     return counts
 
 
+# F-24 (owner decision 2026-11-12, option A): a worker's request that the 7-day window has overtaken is not approved any more —
+# it is closed by the system, the worker, HR and the site leads are told, and it goes on as an operations case. No new request is
+# made for the worker.
+EXPIRED = '超过 7 天审批期限，已自动关闭'
+# … unless a lead has meanwhile made the same correction directly: then nothing is left to hand over
+MOOT = '超过 7 天审批期限，但现场负责人已直接更正了这一天，申请不再需要，已自动关闭'
+
+
+def expire_overdue(db, now):
+    """Close the waiting worker requests whose work date has left the correction window (the same rule as _validate's: today and
+    the 7 days before), tell the people concerned, and hand each over as an operations case (an existing open case of that
+    person and day gets the request attached instead). Each request is processed on its own: one that cannot be handed over stays
+    waiting and is tried again at the next run. Returns {'expired': n}."""
+    from backend.services import clock_correction_cases as cases
+    system = SimpleNamespace(username='system', display_name='打卡更正')
+    today = now.astimezone(TZ).date()
+    ids = list(db.scalars(select(ClockCorrection.id).where(ClockCorrection.status == 'pending_approval',
+        ClockCorrection.source == 'worker', ClockCorrection.work_date < today - timedelta(days=7))
+        .order_by(ClockCorrection.employee_id, ClockCorrection.id)))
+    done = 0
+    for correction_id in ids:
+        try:
+            if _expire_one(db, correction_id, now, system, cases):
+                done += 1
+        except Exception:   # one request must not stop the others; it is tried again at the next run
+            db.rollback()
+            logger.exception('expire_overdue failed for correction %s', correction_id)
+    return {'expired': done}
+
+
+def _is_moot(db, row, emp):
+    """Has a lead already done what the request asks (the same punch is there, or the punch to void is voided)? Approving it
+    would be refused, and a case for it would only ask operations to look at a day that is in order."""
+    if row.kind == 'void':
+        target = db.get(ClockEvent, row.event_id) if row.event_id else None
+        return target is not None and target.voided_at is not None
+    try:
+        instant = _moment(row)
+    except HTTPException:   # a time the clock change swallows or doubles: leave it to a person
+        return False
+    day = _day(db, emp.id, row.work_date)
+    return any(e.clock_type == row.clock_type and e.warehouse_code == row.warehouse_code and at == instant
+               for e, at in zip(day, _times(day)))
+
+
+def _case_handlers(db, code, emp, requester, creator=None):
+    """([(username, role)], reviewer, anyone): who to tell that a case of site ``code`` waits — the site's leads and, if none of
+    them can review it, those above them who have the site in scope, and if there is nobody, the top roles that have it in scope — never the requester, the person or (for the review) the case's creator; whether the site has a lead who can review it
+    (``reviewer``); and whether anybody at all can (``anyone``: if not, HR must appoint somebody). Only some of them may open the
+    case page (clock_correction_cases.ROLES; a team leader may not): they are asked to review, the others are only told. The review
+    needs someone other than the case's ``creator`` (four eyes) and other than the person (a manager's own punches): a case that the
+    site's only manager opened by hand has no reviewer there, and those above are asked."""
+    from backend.services import clock_correction_cases as cases
+    from backend.services.access import effective_warehouse_codes
+    leads = [u for u in _site_leads(db, code, emp.id, requester) if u.id != emp.user_id]
+    people = {u.username: u.role for u in leads}
+
+    def can(name, role):
+        return role in cases.ROLES and name != creator
+
+    reviewer = any(can(u.username, u.role) for u in leads)
+    if not reviewer:
+        above = ('regional_manager', 'operations_director', 'mgr', 'wh')       # the roles of clock_correction_cases.ROLES above a site's own lead
+        for u in db.scalars(select(User).where(User.is_active.is_(True), User.role.in_(above))):
+            scope = effective_warehouse_codes(db, u)
+            if (scope is None or code in scope) and u.username not in (requester, creator) and u.id != emp.user_id:
+                people[u.username] = u.role
+        if not any(can(name, role) for name, role in people.items()):
+            for u in db.scalars(select(User).where(User.is_active.is_(True), User.role.in_(('admin', 'chair', 'ceo')))):
+                scope = effective_warehouse_codes(db, u)   # (an account bound to a business line or a site cannot open this case either)
+                if (scope is None or code in scope) and u.username not in (requester, creator) and u.id != emp.user_id:
+                    people[u.username] = u.role
+    anyone = any(can(name, role) for name, role in people.items())
+    return sorted(people.items()), reviewer, anyone
+
+
+@_atomic
+def _expire_one(db, correction_id, now, system, cases):
+    row, emp = _locked_row(db, correction_id)
+    if row.status != 'pending_approval' or row.source != 'worker':
+        return False                       # decided or withdrawn while we waited for the lock (the work date cannot change)
+    row.status, row.approved_by = 'rejected', system.username
+    what = _what_text(db, row)
+    closed = '这条申请已超过 7 天审批期限，已自动关闭，没有生效，原打卡和工时没有修改。'
+    requester = db.scalar(select(User).where(User.username == row.requested_by, User.is_active.is_(True))) if row.requested_by else None
+    if _is_moot(db, row, emp):
+        _audit(db, row, system, 'moot', MOOT)
+        if requester is not None:
+            _message(db, row, '打卡更正申请已关闭', recipient=requester.username,
+                     text=f'{what}\n这条申请已超过 7 天审批期限；现场负责人已经直接更正了这一天，申请不再需要，已自动关闭。原打卡和工时没有再修改。')
+        return True
+    case, created = cases.open_for_expired(db, row, emp, now=now)
+    handlers, reviewer, anyone = _case_handlers(db, case.warehouse_code, emp, row.requested_by, creator=case.created_by)
+    # what the desk's history line says: where the request went (another site's case, a site with no manager who can review it, or
+    # a case that nobody can review) and whether the worker was told — as it was when it happened, not as the login is later
+    into = 'nobody' if not anyone else ('other_site' if case.warehouse_code != row.warehouse_code else (None if reviewer else 'no_manager'))
+    _audit(db, row, system, 'expire', json.dumps({'text': EXPIRED, 'into': into, 'reached': requester is not None}, ensure_ascii=False))
+    subject = '打卡更正申请已过期，已转运营处理'
+    verb = '转为' if created else '并入'
+    who = '驻仓经理' if reviewer else '运营负责人'
+    nobody = '目前没有人能复核这个案件（需要一位有权看这个现场的驻仓经理及以上，而且不是案件的创建人、申请人或当事人本人），已请人事指定复核人'
+    told = set()
+
+    def tell(name, text):
+        if name not in told:
+            told.add(name)
+            _message(db, row, subject, recipient=name, text=text)
+    # who is asked to review (they can open the case page, and did not open the case: four eyes) and who is only told (a team
+    # leader, HR: the page is not theirs; the case's creator: somebody else reviews it)
+    review = '请在「工时更正案件」里复核；系统没有另提申请。'
+    inform = (f'由{who}在「工时更正案件」里处理，无需你操作；系统没有另提申请。' if anyone
+              else f'{nobody}，无需你操作；系统没有另提申请。')
+    other = '另一位驻仓经理' if reviewer else '运营负责人'
+    own_case = (f'这个案件是你开的，不能自己复核，由{other}在「工时更正案件」里复核，无需你操作；系统没有另提申请。' if anyone
+                else f'这个案件是你开的，不能自己复核；{nobody}，无需你操作；系统没有另提申请。')
+
+    def asked(name, role, other=inform):
+        return review if role in cases.ROLES and name != case.created_by else (own_case if name == case.created_by else other)
+    if case.warehouse_code == row.warehouse_code:
+        mine = (f'已{verb}运营更正案件 #{case.id}，由{who}在「工时更正案件」里处理，请等候结果；系统没有替你另提申请。' if anyone
+                else f'已{verb}运营更正案件 #{case.id}，目前还没有人可以复核，已请人事安排，请等候结果；系统没有替你另提申请。')
+        for name, role in handlers:
+            tell(name, f'{what}\n{closed}已{verb}运营更正案件 #{case.id}，{asked(name, role)}')
+        # HR: nothing to review — but when the worker could not be reached HR is the one who has to, said below, so the line
+        # that says "nothing for you to do" is left out then
+        staff = (f'已{verb}运营更正案件 #{case.id}，' + (inform if requester is not None else f'由{who}在「工时更正案件」里处理；系统没有另提申请。')
+                 if anyone else f'已{verb}运营更正案件 #{case.id}，但{nobody}：请人事为这个现场指定能复核的负责人（或给相应的人开通权限）；系统没有另提申请。')
+    else:
+        # the person already has an open case at another site (one case per person and day): the request went into it. Its number
+        # and site are for that site's people only (a lead cannot open a case of a site they do not run)
+        mine = ('你当天在其他现场已有未结的运营案件，申请已并入，由有跨现场权限的负责人协调处理，请等候结果；系统没有替你另提申请。' if anyone
+                else '你当天在其他现场已有未结的运营案件，申请已并入；目前还没有人可以复核那个案件，已请人事安排，请等候结果；系统没有替你另提申请。')
+        for name, role in handlers:
+            tell(name, f'{what}\n来自现场 {row.warehouse_code} 的更正申请已超过 7 天审批期限，已自动关闭，没有生效，'
+                       f'已并入你们现场的运营更正案件 #{case.id}，{asked(name, role)}原打卡和工时没有修改。')
+        for name in _approvers(db, row, row.requested_by):
+            tell(name, f'{what}\n{closed}这个人当天在其他现场已有未结的运营案件，申请已并入那个案件，本现场看不到它；'
+                       + ('请与有跨现场权限的负责人协调，系统没有另提申请。' if anyone
+                          else '目前还没有人可以复核那个案件，已请人事安排；系统没有另提申请。'))
+        staff = ('这个人当天在其他现场已有未结的运营案件，申请已并入那个案件；系统没有另提申请。' if anyone
+                 else f'这个人当天在其他现场（{case.warehouse_code}）已有未结的运营案件 #{case.id}，申请已并入，但{nobody}：'
+                      f'请人事为现场 {case.warehouse_code} 指定能复核的负责人（或给相应的人开通权限）；系统没有另提申请。')
+    if requester is not None:
+        _message(db, row, subject, recipient=requester.username, text=f'{what}\n{closed}{mine}')
+    hr = f'{what}\n{closed}{staff}'
+    if requester is None:   # a deactivated or missing login (the default after a termination) cannot read it: HR must reach the person
+        hr += '\n申请人的账号已停用或没有关联，没有收到通知，请人事联系本人。'
+    _message(db, row, subject, role='hr', text=hr)
+    return True
+
+
 def hourly(db):
+    """The hourly follow-ups of the correction desk. Each step runs even if an earlier one failed (the first failure is
+    raised at the end, for the job log): a step that cannot finish must not keep the others from running."""
     now = datetime.now(TZ)
-    return deem_corrections(db, now)['deemed'] + sum(escalate_open_days(db, now).values())
+    total, failure = 0, None
+    for step in (lambda: deem_corrections(db, now)['deemed'], lambda: sum(escalate_open_days(db, now).values()),
+                 lambda: expire_overdue(db, now)['expired']):
+        try:
+            total += step()
+        except Exception as error:
+            db.rollback()
+            logger.exception('clock correction hourly step failed')
+            failure = failure or error
+    if failure is not None:
+        raise failure
+    return total
 
 
 def day_punches(db, user, work_date, now, employee_id=None):

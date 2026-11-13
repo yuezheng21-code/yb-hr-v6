@@ -2218,5 +2218,445 @@
     "de": "Letzter API-Fehler:",
     "en": "Latest API error:",
     "ar": "آخر خطأ في واجهة API:"
+  },
+  "网络断开：打卡和作业操作要等网络恢复后再做（之前已提交的记录不受影响）。": {
+    "en": "Network disconnected: clocking and work actions have to wait until the connection is back (records already submitted are not affected).",
+    "de": "Netzwerk getrennt: Stempeln und Arbeitsaktionen sind erst wieder möglich, wenn die Verbindung steht (bereits übermittelte Einträge bleiben unberührt).",
+    "ar": "انقطع الاتصال بالشبكة: لا يمكن تسجيل الحضور والانصراف ولا تنفيذ إجراءات العمل إلا بعد عودة الاتصال (السجلات المرسلة سابقاً لا تتأثر)."
+  },
+  "请选择仓库": {
+    "en": "Please select a warehouse",
+    "de": "Bitte ein Lager auswählen",
+    "ar": "يرجى اختيار المستودع"
+  },
+  "摄像头扫工牌": {
+    "en": "Scan badge with camera",
+    "de": "Ausweis mit der Kamera scannen",
+    "ar": "مسح البطاقة بالكاميرا"
+  },
+  "扫工牌": {
+    "en": "Scan badge",
+    "de": "Ausweis scannen",
+    "ar": "مسح البطاقة"
+  },
+  "；已记上班（待归属），2 分钟内点工作包": {
+    "en": "; clock-in recorded (unassigned), tap the work package within 2 minutes",
+    "de": "; Arbeitsbeginn erfasst (nicht zugeordnet), Arbeitspaket innerhalb von 2 Minuten antippen",
+    "ar": "؛ سُجّل بدء العمل (غير معيّن)، اضغط حزمة العمل خلال دقيقتين"
+  },
+  "· 申报：没有休息": {
+    "en": "· Declared: no break",
+    "de": "· Angabe: keine Pause",
+    "ar": "· التصريح: بدون استراحة"
+  },
+  "换包模式：下一个刷工牌的人是换包，只管这一次刷卡": {
+    "en": "Package-switch mode: the next person to scan a badge switches package; this applies to that one scan only",
+    "de": "Paketwechsel-Modus: Die nächste Person, die ihren Ausweis scannt, wechselt das Paket – gilt nur für diesen einen Scan",
+    "ar": "وضع تبديل الحزمة: الشخص التالي الذي يمسح بطاقته يبدّل حزمته، ويسري ذلك على هذه المسحة وحدها"
+  },
+  "退出换包": {
+    "en": "Exit package switch",
+    "de": "Paketwechsel beenden",
+    "ar": "إنهاء تبديل الحزمة"
+  },
+  "有手机：用手机扫这个码": {
+    "en": "Have a phone: scan this code with your phone",
+    "de": "Mit Handy: diesen Code mit dem Handy scannen",
+    "ar": "لديك هاتف: امسح هذا الرمز بهاتفك"
+  },
+  "二维码加载中…": {
+    "en": "Loading QR code…",
+    "de": "QR-Code wird geladen …",
+    "ar": "جارٍ تحميل رمز QR…"
+  },
+  "每 30 秒自动更换，拍照转发给别人无效。扫码后在手机上确认上班 / 下班。": {
+    "en": "Changes automatically every 30 seconds; a photo forwarded to someone else does not work. After scanning, confirm clock-in / clock-out on your phone.",
+    "de": "Wechselt automatisch alle 30 Sekunden; ein weitergeleitetes Foto ist wirkungslos. Nach dem Scannen auf dem Handy Arbeitsbeginn / Arbeitsende bestätigen.",
+    "ar": "يتغيّر تلقائياً كل 30 ثانية، ولا تنفع صورة له تُرسل إلى شخص آخر. بعد المسح، أكّد بدء العمل / انتهاءه على هاتفك."
+  },
+  "没手机：扫工牌": {
+    "en": "No phone: scan your badge",
+    "de": "Ohne Handy: Ausweis scannen",
+    "ar": "بدون هاتف: امسح بطاقتك"
+  },
+  "换包：扫工牌，回车": {
+    "en": "Package switch: scan badge, press Enter",
+    "de": "Paketwechsel: Ausweis scannen, Enter drücken",
+    "ar": "تبديل الحزمة: امسح البطاقة ثم اضغط Enter"
+  },
+  "扫工牌，回车": {
+    "en": "Scan badge, press Enter",
+    "de": "Ausweis scannen, Enter drücken",
+    "ar": "امسح البطاقة ثم اضغط Enter"
+  },
+  "换包模式：扫要换包的人（再点退出）": {
+    "en": "Package-switch mode: scan the person who is switching (then tap Exit)",
+    "de": "Paketwechsel-Modus: Ausweis der Person scannen, die wechselt (danach auf Beenden tippen)",
+    "ar": "وضع تبديل الحزمة: امسح بطاقة من سيبدّل حزمته (ثم اضغط إنهاء)"
+  },
+  "换包（上班中改做另一个工作包）": {
+    "en": "Switch package (change to another work package while clocked in)",
+    "de": "Paketwechsel (während der Schicht auf ein anderes Arbeitspaket wechseln)",
+    "ar": "تبديل الحزمة (التحوّل إلى حزمة عمل أخرى أثناء الدوام)"
+  },
+  "换包：现在这一段到这一分钟结束，新的一段从这一分钟开始，挂到选的工作包；工时按段生成。60 秒没人点就不换。": {
+    "en": "Package switch: the current segment ends at this minute, a new segment starts at this minute and is booked to the work package you choose; hours are generated per segment. If nobody taps within 60 seconds, nothing is switched.",
+    "de": "Paketwechsel: Der aktuelle Abschnitt endet in dieser Minute, ein neuer beginnt in dieser Minute und wird dem gewählten Arbeitspaket zugeordnet; die Arbeitszeit wird je Abschnitt erzeugt. Wird innerhalb von 60 Sekunden nichts angetippt, wird nicht gewechselt.",
+    "ar": "تبديل الحزمة: ينتهي المقطع الحالي عند هذه الدقيقة ويبدأ مقطع جديد منها وتُنسب مدته إلى حزمة العمل التي تختارها؛ وتُحتسب ساعات العمل لكل مقطع. وإذا لم يضغط أحد خلال 60 ثانية فلا يتم التبديل."
+  },
+  "· 已记下班": {
+    "en": "· Clock-out recorded",
+    "de": "· Arbeitsende erfasst",
+    "ar": "· سُجّل انتهاء العمل"
+  },
+  "今天休息了吗？（2 分钟内点）": {
+    "en": "Did you take a break today? (tap within 2 minutes)",
+    "de": "Haben Sie heute Pause gemacht? (innerhalb von 2 Minuten antippen)",
+    "ar": "هل أخذت استراحة اليوم؟ (اضغط خلال دقيقتين)"
+  },
+  "是，": {
+    "en": "Yes, ",
+    "de": "Ja, ",
+    "ar": "نعم، "
+  },
+  "其他时长": {
+    "en": "Other duration",
+    "de": "Andere Dauer",
+    "ar": "مدة أخرى"
+  },
+  "下班已经记上了。这是你自己的记录：不点也行，可以在手机上 48 小时内申报，或由组长统一申报（你可以提异议）。没有申报的，工时不扣休息。": {
+    "en": "Your clock-out is already recorded. This is your own record: you do not have to tap anything — you can declare the break on your phone within 48 hours, or the team leader can declare it for the group (you can object). If nothing is declared, no break is deducted from the hours.",
+    "de": "Ihr Arbeitsende ist bereits erfasst. Das ist Ihr eigener Eintrag: Sie müssen nichts antippen – Sie können die Pause innerhalb von 48 Stunden am Handy angeben, oder die Teamleitung gibt sie gesammelt an (Sie können widersprechen). Ohne Angabe wird keine Pause von der Arbeitszeit abgezogen.",
+    "ar": "تم تسجيل انتهاء عملك. هذا سجلك الخاص: لا يلزمك الضغط على شيء، ويمكنك التصريح بالاستراحة من هاتفك خلال 48 ساعة، أو يصرّح بها قائد الفريق للمجموعة (ولك أن تعترض). وما لم يُصرَّح بها فلا تُخصم استراحة من ساعات العمل."
+  },
+  "· 已记上班": {
+    "en": "· Clock-in recorded",
+    "de": "· Arbeitsbeginn erfasst",
+    "ar": "· سُجّل بدء العمل"
+  },
+  "今天在这个仓有多个工作包：点这一班做的工作包，再点「确认工作包」（2 分钟内）。上次用的已经选好，点一下确认就行。": {
+    "en": "You have several work packages at this warehouse today: tap the work package for this shift, then tap “Confirm work package” (within 2 minutes). The one used last time is already selected — just tap to confirm.",
+    "de": "Heute gibt es in diesem Lager mehrere Arbeitspakete: Tippen Sie auf das Arbeitspaket dieser Schicht und dann auf „Arbeitspaket bestätigen“ (innerhalb von 2 Minuten). Das zuletzt verwendete ist bereits vorausgewählt – einmal tippen zum Bestätigen genügt.",
+    "ar": "لديك اليوم عدة حزم عمل في هذا المستودع: اضغط حزمة العمل الخاصة بهذه الوردية ثم اضغط «تأكيد حزمة العمل» (خلال دقيقتين). الحزمة التي استخدمتها آخر مرة محددة مسبقاً، وتكفي ضغطة واحدة للتأكيد."
+  },
+  "不清楚（留待归属）": {
+    "en": "Not sure (leave unassigned)",
+    "de": "Unklar (bleibt nicht zugeordnet)",
+    "ar": "غير متأكد (تُترك دون تعيين)"
+  },
+  "上班已经记上了。不选也照常算上班，标「待归属」，HR 归到对的工作包；2 分钟没人点也这样。工资照常。": {
+    "en": "Your clock-in is already recorded. If you do not choose, it still counts as work time, marked “Unassigned”, and HR assigns it to the right work package; the same happens if nobody taps within 2 minutes. Pay is not affected.",
+    "de": "Ihr Arbeitsbeginn ist bereits erfasst. Auch ohne Auswahl zählt er ganz normal und wird als „Nicht zugeordnet“ markiert; HR ordnet ihn dem richtigen Arbeitspaket zu. Dasselbe gilt, wenn innerhalb von 2 Minuten niemand antippt. Die Bezahlung bleibt unverändert.",
+    "ar": "تم تسجيل بدء عملك. وإن لم تختر فيُحتسب الدوام كالمعتاد ويُوسَم بـ«غير معيّن» وتنسبه الموارد البشرية إلى حزمة العمل الصحيحة؛ وكذلك إذا لم يضغط أحد خلال دقيقتين. ولا يتأثر الأجر."
+  },
+  "选择打卡类型": {
+    "en": "Choose clock type",
+    "de": "Stempelart wählen",
+    "ar": "اختر نوع التسجيل"
+  },
+  "选「今天上班」：昨天那一班保留为没有下班时间，系统给组长发一条「漏打下班卡」更正任务。": {
+    "en": "Choose “Clock in today”: yesterday's shift stays without a clock-out time, and the system sends the team leader a “missing clock-out” correction task.",
+    "de": "„Heute einstempeln“ wählen: Die gestrige Schicht bleibt ohne Ausstempelzeit, und das System schickt der Teamleitung eine Korrekturaufgabe „fehlende Ausstempelung“.",
+    "ar": "اختر «تسجيل حضور اليوم»: تبقى وردية الأمس بلا وقت انتهاء، ويرسل النظام إلى قائد الفريق مهمة تصحيح بعنوان «انصراف غير مسجَّل»."
+  },
+  "第一次扫是上班，再扫是下班；记录标为「平板打卡」。上一班超过 10 小时还没下班时，会让本人选「昨天的班下班」或「今天上班」；超过 16 小时直接记今天上班，并给组长发更正任务。今天在这个仓有多个工作包的人，刷卡就记上班，再在 2 分钟内点选这一班的工作包（上次用的已经选好）；上班中改做另一个工作包，先点「换包」再刷卡（只管这一次刷卡，没上班的人这次刷卡照常记上班）。只认工牌，输入工号无效；没带工牌找组长点名。工牌在「现场派工 › 工牌」打印。": {
+    "en": "The first scan is a clock-in, the next one a clock-out; the record is marked “tablet clock-in”. If the previous shift has been open for more than 10 hours, the person chooses “Clock out yesterday's shift” or “Clock in today”; after more than 16 hours it is recorded directly as clock-in today and a correction task goes to the team leader. Someone with several work packages at this warehouse today is recorded as clocking in when scanning, then taps the work package of this shift within 2 minutes (the one used last time is already selected); to change to another work package while clocked in, tap “Switch package” first and then scan (this applies to that one scan only; someone who is not clocked in is simply recorded as clocking in). Only the badge counts — typing an employee number does not work; if you have no badge, ask your team leader for roll call. Badges are printed under “Site dispatch › Badges”.",
+    "de": "Der erste Scan ist ein Arbeitsbeginn, der nächste ein Arbeitsende; der Eintrag wird als „Tablet-Stempelung“ gekennzeichnet. Ist die vorherige Schicht länger als 10 Stunden offen, wählt die Person „Vortagsschicht beenden“ oder „Heute einstempeln“; nach mehr als 16 Stunden wird direkt der Arbeitsbeginn von heute erfasst und die Teamleitung erhält eine Korrekturaufgabe. Wer heute in diesem Lager mehrere Arbeitspakete hat, wird beim Scannen als Arbeitsbeginn erfasst und tippt innerhalb von 2 Minuten das Arbeitspaket dieser Schicht an (das zuletzt verwendete ist vorausgewählt); um während der Schicht auf ein anderes Arbeitspaket zu wechseln, zuerst „Paketwechsel“ antippen und dann scannen (gilt nur für diesen einen Scan; wer nicht eingestempelt ist, wird ganz normal als Arbeitsbeginn erfasst). Es zählt nur der Ausweis – die Eingabe einer Personalnummer funktioniert nicht; ohne Ausweis wendet man sich an die Teamleitung (Anwesenheitsliste). Ausweise werden unter „Einsatzplanung vor Ort › Ausweise“ gedruckt.",
+    "ar": "المسحة الأولى تسجيل بدء العمل والتالية تسجيل انتهائه؛ ويُوسَم السجل بـ«تسجيل بالجهاز اللوحي». إذا بقيت الوردية السابقة مفتوحة أكثر من 10 ساعات فيختار الشخص «تسجيل انصراف وردية الأمس» أو «تسجيل حضور اليوم»؛ وبعد أكثر من 16 ساعة يُسجَّل مباشرةً بدء عمل اليوم ويُرسَل إلى قائد الفريق مهمة تصحيح. ومن لديه اليوم عدة حزم عمل في هذا المستودع يُسجَّل بدء عمله عند المسح، ثم يضغط خلال دقيقتين حزمة عمل هذه الوردية (الحزمة التي استُخدمت آخر مرة محددة مسبقاً)؛ وللتحوّل إلى حزمة عمل أخرى أثناء الدوام اضغط «تبديل الحزمة» أولاً ثم امسح (ويسري ذلك على هذه المسحة وحدها؛ ومن لم يبدأ دوامه يُسجَّل بدء عمله كالمعتاد). المعتمد هو البطاقة فقط — إدخال رقم الموظف لا يجدي؛ ومن لم يحضر بطاقته فليراجع قائد الفريق لتسجيل الحضور. وتُطبع البطاقات من «توزيع العمل في الموقع › البطاقات»."
+  },
+  "今天在这台平板上还没有人刷卡": {
+    "en": "Nobody has scanned a badge on this tablet today",
+    "de": "Auf diesem Tablet hat heute noch niemand gestempelt",
+    "ar": "لم يمسح أحد بطاقته على هذا الجهاز اللوحي اليوم"
+  },
+  "① 扫工牌（可以扫几个人一起）": {
+    "en": "① Scan badges (you can scan several people together)",
+    "de": "① Ausweise scannen (mehrere Personen nacheinander möglich)",
+    "ar": "① امسح البطاقات (يمكن مسح عدة أشخاص معاً)"
+  },
+  "还没扫人": {
+    "en": "Nobody scanned yet",
+    "de": "Noch niemand gescannt",
+    "ar": "لم يُمسح أحد بعد"
+  },
+  "② 点任务": {
+    "en": "② Tap a task",
+    "de": "② Aufgabe antippen",
+    "ar": "② اضغط على مهمة"
+  },
+  "人在做": {
+    "en": "people working",
+    "de": "Personen arbeiten",
+    "ar": "أشخاص يعملون"
+  },
+  "本仓现在没有进行中的任务（在「现场派工」建任务）": {
+    "en": "There are no tasks in progress at this warehouse right now (create a task under “Site dispatch”)",
+    "de": "In diesem Lager läuft derzeit keine Aufgabe (Aufgabe unter „Einsatzplanung vor Ort“ anlegen)",
+    "ar": "لا توجد مهام جارية في هذا المستودع حالياً (أنشئ مهمة في «توزيع العمل في الموقع»)"
+  },
+  "先扫工牌": {
+    "en": "Scan badges first",
+    "de": "Erst Ausweise scannen",
+    "ar": "امسح البطاقات أولاً"
+  },
+  "下工": {
+    "en": "End work",
+    "de": "Feierabend",
+    "ar": "إنهاء العمل"
+  },
+  "记错了？更正": {
+    "en": "Recorded wrongly? Correct it",
+    "de": "Falsch erfasst? Korrigieren",
+    "ar": "سُجّل خطأ؟ صحّح"
+  },
+  "确定删除此消息？": {
+    "en": "Delete this message?",
+    "de": "Diese Nachricht wirklich löschen?",
+    "ar": "هل تريد حذف هذه الرسالة؟"
+  },
+  "收件箱": {
+    "en": "Inbox",
+    "de": "Posteingang",
+    "ar": "صندوق الوارد"
+  },
+  "只看未读": {
+    "en": "Unread only",
+    "de": "Nur ungelesene",
+    "ar": "غير المقروءة فقط"
+  },
+  "全部标为已读": {
+    "en": "Mark all as read",
+    "de": "Alle als gelesen markieren",
+    "ar": "تحديد الكل كمقروء"
+  },
+  "发送消息": {
+    "en": "Send message",
+    "de": "Nachricht senden",
+    "ar": "إرسال رسالة"
+  },
+  "发件人:": {
+    "en": "From:",
+    "de": "Von:",
+    "ar": "من:"
+  },
+  "@ 全员": {
+    "en": "@ Everyone",
+    "de": "@ Alle",
+    "ar": "@ الجميع"
+  },
+  "没有未读消息 ✓": {
+    "en": "No unread messages ✓",
+    "de": "Keine ungelesenen Nachrichten ✓",
+    "ar": "لا توجد رسائل غير مقروءة ✓"
+  },
+  "暂无消息": {
+    "en": "No messages",
+    "de": "Keine Nachrichten",
+    "ar": "لا توجد رسائل"
+  },
+  "全员广播": {
+    "en": "Broadcast to everyone",
+    "de": "Rundschreiben an alle",
+    "ar": "بث للجميع"
+  },
+  "→ 角色:": {
+    "en": "→ Role:",
+    "de": "→ Rolle:",
+    "ar": "← الدور:"
+  },
+  "← 选择左侧消息查看详情": {
+    "en": "← Select a message on the left to see its details",
+    "de": "← Nachricht links auswählen, um Details zu sehen",
+    "ar": "→ اختر رسالة من القائمة لعرض تفاصيلها"
+  },
+  "主题": {
+    "en": "Subject",
+    "de": "Betreff",
+    "ar": "الموضوع"
+  },
+  "可选": {
+    "en": "Optional",
+    "de": "Optional",
+    "ar": "اختياري"
+  },
+  "消息内容 *": {
+    "en": "Message *",
+    "de": "Nachricht *",
+    "ar": "نص الرسالة *"
+  },
+  "消息内容...": {
+    "en": "Message…",
+    "de": "Nachricht …",
+    "ar": "نص الرسالة…"
+  },
+  "消息类型": {
+    "en": "Message type",
+    "de": "Nachrichtenart",
+    "ar": "نوع الرسالة"
+  },
+  "优先级": {
+    "en": "Priority",
+    "de": "Priorität",
+    "ar": "الأولوية"
+  },
+  "发送给角色 (可选)": {
+    "en": "Send to role (optional)",
+    "de": "An Rolle senden (optional)",
+    "ar": "إرسال إلى دور (اختياري)"
+  },
+  "选择角色...": {
+    "en": "Select role…",
+    "de": "Rolle wählen …",
+    "ar": "اختر دوراً…"
+  },
+  "发送给用户名 (可选)": {
+    "en": "Send to username (optional)",
+    "de": "An Benutzernamen senden (optional)",
+    "ar": "إرسال إلى اسم مستخدم (اختياري)"
+  },
+  "具体用户名": {
+    "en": "Specific username",
+    "de": "Bestimmter Benutzername",
+    "ar": "اسم مستخدم محدد"
+  },
+  "居家办公": {
+    "en": "Working from home",
+    "de": "Homeoffice",
+    "ar": "العمل من المنزل"
+  },
+  "出差": {
+    "en": "Business trip",
+    "de": "Dienstreise",
+    "ar": "رحلة عمل"
+  },
+  "通知": {
+    "en": "Notice",
+    "de": "Mitteilung",
+    "ar": "إشعار"
+  },
+  "警告": {
+    "en": "Warning",
+    "de": "Warnung",
+    "ar": "تحذير"
+  },
+  "重要": {
+    "en": "Important",
+    "de": "Wichtig",
+    "ar": "مهم"
+  },
+  "紧急": {
+    "en": "Urgent",
+    "de": "Dringend",
+    "ar": "عاجل"
+  },
+  "经理": {
+    "en": "Manager",
+    "de": "Manager",
+    "ar": "المدير"
+  },
+  "全部已读": {
+    "en": "All marked as read",
+    "de": "Alle als gelesen markiert",
+    "ar": "تم تحديد الكل كمقروء"
+  },
+  "消息内容不能为空": {
+    "en": "The message must not be empty",
+    "de": "Die Nachricht darf nicht leer sein",
+    "ar": "لا يمكن أن تكون الرسالة فارغة"
+  },
+  "消息已发送": {
+    "en": "Message sent",
+    "de": "Nachricht gesendet",
+    "ar": "تم إرسال الرسالة"
+  },
+  "已删除": {
+    "en": "Deleted",
+    "de": "Gelöscht",
+    "ar": "تم الحذف"
+  },
+  "作业台": {
+    "en": "Workstation",
+    "de": "Arbeitsstation",
+    "ar": "محطة العمل"
+  },
+  "看板": {
+    "en": "Board",
+    "de": "Board",
+    "ar": "لوحة العمل"
+  },
+  "打卡二维码": {
+    "en": "Clock-in/out QR code",
+    "de": "Stempel-QR-Code",
+    "ar": "رمز QR لتسجيل الحضور والانصراف"
+  },
+  "工作日": {
+    "de": "Arbeitstag",
+    "en": "Work date",
+    "ar": "يوم العمل"
+  },
+  "附加费核对": {
+    "de": "Zuschläge prüfen",
+    "en": "Check bonuses",
+    "ar": "مراجعة العلاوات"
+  },
+  "没有记录": {
+    "de": "Keine Einträge",
+    "en": "No records",
+    "ar": "لا توجد سجلات"
+  },
+  "差额": {
+    "de": "Differenz",
+    "en": "Difference",
+    "ar": "الفرق"
+  },
+  "怎么办": {
+    "de": "Vorgehen",
+    "en": "What to do",
+    "ar": "الإجراء"
+  },
+  "现有附加费": {
+    "de": "Gespeicherter Zuschlag",
+    "en": "Saved bonus",
+    "ar": "العلاوة المحفوظة"
+  },
+  "按规则应为": {
+    "de": "Laut Regel",
+    "en": "By the rules",
+    "ar": "وفق القواعد"
+  },
+  "后半夜才开始的段，星期按实际所在的日子": {
+    "de": "Segment nach Mitternacht: Wochentag nach dem tatsächlichen Kalendertag",
+    "en": "Segment after midnight: weekday by the actual calendar day",
+    "ar": "مقطع بعد منتصف الليل: يوم الأسبوع حسب اليوم التقويمي الفعلي"
+  },
+  "换时间的夜晚，权重按实际经过的分钟": {
+    "de": "Nacht der Zeitumstellung: Gewichtung nach den tatsächlich vergangenen Minuten",
+    "en": "Night of the clock change: weighted by the minutes that really pass",
+    "ar": "ليلة تغيير الساعة: الترجيح حسب الدقائق التي مرّت فعلاً"
+  },
+  "已提交或入账，不改原记录，在下一财务期另做修正": {
+    "de": "Eingereicht oder gebucht: Originalzeile bleibt, Korrektur in der nächsten Finanzperiode",
+    "en": "Submitted or booked: the original row stays; correct it in the next financial period",
+    "ar": "مقدَّمة أو مرحَّلة: يبقى السجل الأصلي كما هو ويُصحَّح في الفترة المالية التالية"
+  },
+  "草稿或已拒绝，提交时会按现在的规则自动重算": {
+    "de": "Entwurf oder abgelehnt: wird beim Einreichen automatisch nach den heutigen Regeln neu berechnet",
+    "en": "Draft or rejected: recalculated automatically under today's rules when it is submitted",
+    "ar": "مسودة أو مرفوضة: يُعاد احتسابها تلقائياً وفق القواعد الحالية عند تقديمها"
+  },
+  "按现在的规则（夜班 +25%，周六、周日 +50%，每一分钟按它所在的日子算）把打卡生成的工时重新算一遍，列出附加费对不上的。草稿和被拒绝的，提交时会自动按现在的规则重算；已提交或入账的不改原记录，在下一财务期另做修正。范围用页面上方的日期筛选，不选就查最近 92 天，一次最多 92 天。": {
+    "de": "Berechnet die aus den Stempelungen erzeugten Arbeitszeiten nach den heutigen Regeln neu (Nachtzuschlag +25 %, Samstag und Sonntag +50 %, jede Minute nach dem Kalendertag, auf dem sie liegt) und listet die Zeilen, deren Zuschlag nicht passt. Entwürfe und abgelehnte Zeilen werden beim Einreichen automatisch nach den heutigen Regeln neu berechnet; eingereichte oder gebuchte Zeilen bleiben unverändert und werden in der nächsten Finanzperiode korrigiert. Den Zeitraum wählen Sie mit dem Datumsfilter oben auf der Seite; ohne Auswahl werden die letzten 92 Tage geprüft, höchstens 92 Tage auf einmal.",
+    "en": "Recalculates the working hours generated from clock punches under today's rules (night +25 %, Saturday and Sunday +50 %, every minute by the calendar day it falls on) and lists the rows whose bonus does not match. Drafts and rejected rows are recalculated automatically under today's rules when they are submitted; submitted or booked rows are not changed and are corrected in the next financial period. Use the date filter at the top of the page to choose the range; without one the last 92 days are checked, at most 92 days at a time.",
+    "ar": "يعيد احتساب ساعات العمل المولَّدة من تسجيلات الحضور وفق القواعد الحالية (علاوة الليل 25٪، السبت والأحد 50٪، وكل دقيقة حسب اليوم التقويمي الذي تقع فيه) ويعرض السجلات التي لا تتطابق علاوتها. تُعاد المسودات والسجلات المرفوضة تلقائياً وفق القواعد الحالية عند تقديمها؛ أما السجلات المقدَّمة أو المرحَّلة فلا تتغير وتُصحَّح في الفترة المالية التالية. حدّد النطاق بمرشح التاريخ أعلى الصفحة؛ وبدونه يُفحص آخر 92 يوماً، بحد أقصى 92 يوماً في المرة الواحدة."
+  },
+  "最多一次查 92 天": {
+    "de": "Höchstens 92 Tage auf einmal",
+    "en": "At most 92 days at a time",
+    "ar": "بحد أقصى 92 يوماً في المرة الواحدة"
+  },
+  "开始日期不能晚于结束日期（没选结束日期时按今天算）": {
+    "de": "Das Startdatum darf nicht nach dem Enddatum liegen (ohne Enddatum gilt heute)",
+    "en": "The start date cannot be later than the end date (without an end date, today is used)",
+    "ar": "لا يمكن أن يكون تاريخ البداية بعد تاريخ النهاية (وبدون تاريخ نهاية يُستخدم اليوم)"
   }
 }

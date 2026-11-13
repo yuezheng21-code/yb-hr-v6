@@ -22,7 +22,12 @@ import Landing from '../src/pages/Landing.jsx';
 import Login from '../src/pages/Login.jsx';
 import PasswordRecovery from '../src/pages/PasswordRecovery.jsx';
 import AppCenter from '../src/pages/AppCenter.jsx';
-import ClockCorrectionCases, { Records } from '../src/pages/ClockCorrectionCases.jsx';
+import OFFICE_DE_ONLY from '../src/i18n/ui-office.json';
+import { ExpiredLine } from '../src/pages/ClockCorrectionDesk.jsx';
+import { ExpiredNote } from '../src/components/ClockCorrections.jsx';
+import { deskText, expiredKeys } from '../src/components/clockDeskText.js';
+import { textFor, expiredNoteKey } from '../src/components/clockCorrectionText.js';
+import ClockCorrectionCases, { CaseWords, Records, ExpiredRequest, eventNote, parseRequest } from '../src/pages/ClockCorrectionCases.jsx';
 import Sidebar from '../src/components/layout/Sidebar.jsx';
 import Header from '../src/components/layout/Header.jsx';
 import { badgeHtml, printBadges } from '../src/components/BadgeCards.jsx';
@@ -54,6 +59,8 @@ for (const lang of languages) {
    const translated=uiText(label,lang);if(lang!=='zh')assert.ok(!CJK.test(translated),label);
   }
   for(const [src, entries] of Object.entries(UI_CATALOG)) if(lang!=='zh') {
+   // the office pages (ui-office.json) are German only (owner decision of 2026-11-13): English and Arabic read the Chinese there
+   if(entries[lang]===undefined&&lang!=='de'){assert.ok(Object.hasOwn(OFFICE_DE_ONLY,src)&&entries.de,src);continue;}
    assert.ok(validTranslation(src,entries[lang]),src);assert.ok(!CJK.test(entries[lang]),src);
   }
  });
@@ -75,6 +82,79 @@ for (const lang of languages) {
   assert.ok(html.includes('TS-001'));assert.ok(html.includes('2026-10'));assert.ok(html.includes('08:00'));
   assert.ok(html.includes('<bdi>08:00–16:00</bdi>'));assert.ok(html.includes('<bdi>2026-10</bdi>'));
   if(lang!=='zh')assert.ok(!CJK.test(html.replace(/<[^>]+>/g,'')));
+ });
+ test(`${lang}: an expired request on the case page is worded in the reader's language and the worker's words are isolated`, async()=>{
+  activateLanguage(lang);await i18n.changeLanguage(lang);
+  const request={id:12,kind:'add',clock_type:'out',clock_time:'06:00',day_offset:1,requested_by:'test6',created_at:'2026-11-05T09:30Z',warehouse_code:'W1'};
+  const reason='Ich konnte nicht ausstempeln, weil der Akku leer war.';
+  const attached=renderToStaticMarkup(<LangProvider>{eventNote({action:'expired_request',note:JSON.stringify({...request,reason})},'W2',lang)}</LangProvider>);
+  assert.ok(attached.includes('<bdi>#12</bdi>'));assert.ok(attached.includes('<bdi dir="ltr">06:00</bdi>'));assert.ok(attached.includes('<bdi>test6</bdi>'));
+  assert.ok(attached.includes('<bdi>W1</bdi>'),'the request came from another site than the case: the site is named');
+  assert.ok(attached.includes(`<bdi>${reason}</bdi>`),'the worker\'s own words are isolated (an Arabic page would move the full stop)');
+  assert.ok(!/expired_request|"id"|"kind"/.test(attached),'no raw key or JSON');
+  if(lang!=='zh'){
+   assert.ok(!CJK.test(attached.replace(/<[^>]+>/g,'')),'nothing Chinese outside what the worker wrote');
+   assert.ok(/<\/bdi> ?[(（][^)）]+[)）]/.test(attached) && !/<\/bdi>[(（]/.test(attached),'a space between the time and the next-day mark');
+  }
+  const same=renderToStaticMarkup(<LangProvider><ExpiredRequest request={{...request,warehouse_code:'W2'}} site="W2" lead="来自超期的更正申请" lang={lang}/></LangProvider>);
+  assert.ok(!same.includes('<bdi>W2</bdi>'),'the site is only named when it differs from the case\'s');
+  const plain=renderToStaticMarkup(<LangProvider>{eventNote({action:'note',note:'Bitte prüfen.'},'W2',lang)}</LangProvider>);
+  assert.ok(plain.includes('<bdi>Bitte prüfen.</bdi>'));
+  const jsonLike=renderToStaticMarkup(<LangProvider>{eventNote({action:'note',note:'{"id":5}'},'W2',lang)}</LangProvider>);
+  assert.ok(jsonLike.includes('{&quot;id&quot;:5}'),'only an attached expired request is read as structure');
+  assert.equal(parseRequest('not json'),null);assert.equal(parseRequest('{"kind":"add"}'),null);assert.equal(parseRequest('{"id":3}').id,3);
+  const words=renderToStaticMarkup(<LangProvider><CaseWords detail={{reason:'Akku leer.',evidence:'Liste geprüft (Nr. 5).',proposal:{request:{id:1}}}}/></LangProvider>);
+  assert.ok(words.includes('<bdi>Akku leer.</bdi>'),'the reason is isolated');assert.ok(words.includes('<bdi>Liste geprüft (Nr. 5).</bdi>'),'the evidence note is isolated');
+  // the lines under an expired request, on the desk and in the worker's panel: by where it went and whether the worker was told
+  const desk=deskText(lang), worker=textFor(lang);
+  const line=row=>renderToStaticMarkup(<LangProvider><ExpiredLine row={row} text={desk}/></LangProvider>);
+  assert.ok(line({expired_into:null,worker_reached:true}).includes(desk.expiredWhere)&&line({expired_into:null,worker_reached:true}).includes(desk.expiredTold));
+  const noManager=line({expired_into:'no_manager',worker_reached:true});
+  assert.ok(noManager.includes(desk.expiredWhereNoManager)&&noManager.includes(desk.expiredToldNoManager),'at a site with no manager who can review it, operations leadership was told');
+  const noManagerLost=line({expired_into:'no_manager',worker_reached:false});
+  assert.ok(noManagerLost.includes(desk.expiredToldNoManagerNoLogin)&&!noManagerLost.includes(desk.expiredToldNoLogin));
+  assert.ok(line({expired_into:'other_site',worker_reached:false}).includes(desk.expiredToldNoLogin));
+  const note=row=>renderToStaticMarkup(<LangProvider><ExpiredNote row={row} text={worker}/></LangProvider>);
+  assert.ok(note({expired_into:'no_manager'}).includes(worker.expiredNoteNoManager)&&!note({expired_into:'no_manager'}).includes(worker.expiredNote+'<'));
+  assert.ok(note({expired_into:null}).includes(worker.expiredNote));
+  const byHand=renderToStaticMarkup(<LangProvider><CaseWords detail={{reason:'Von Hand.',evidence:'',proposal:{}}}/></LangProvider>);
+  assert.ok(byHand.includes('<bdi>Von Hand.</bdi>')&&!byHand.includes('cc-pre'),'no evidence paragraph without evidence');
+  // the labels: an expired request's reason is the applicant's own words, a hand-made case's is not; the evidence has its own label
+  const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+  const applicant=esc(uiText('申请人写的原因')), evidenceLabel=esc(uiText('证据说明'));
+  assert.ok(words.includes(`${applicant}: <bdi>Akku leer.</bdi>`),'the reason of an expired request is labelled as the applicant\'s');
+  assert.ok(!byHand.includes(applicant),'the reason of a case made by hand is not labelled as written by the worker');
+  assert.ok(words.includes(`${evidenceLabel}: <bdi>Liste geprüft (Nr. 5).</bdi>`)&&applicant!==evidenceLabel,'the evidence note keeps its own label');
+  const handWithEvidence=renderToStaticMarkup(<LangProvider><CaseWords detail={{reason:'Von Hand.',evidence:'Liste.',proposal:{}}}/></LangProvider>);
+  assert.ok(!handWithEvidence.includes(applicant)&&handWithEvidence.includes(`${evidenceLabel}: <bdi>Liste.</bdi>`));
+  // the sentences under an expired request are joined with a space (a full stop is glued to the next sentence otherwise), and the
+  // two pages really show them
+  for(const row of [{expired_into:null,worker_reached:true},{expired_into:'no_manager',worker_reached:false},{expired_into:'other_site',worker_reached:true}]){
+   const joined=expiredKeys(row).map(key=>desk[key]).join(' ');
+   assert.ok(expiredKeys(row).length>1&&line(row).includes(`>${esc(joined)}<`),`the desk line is one sentence after the other: ${JSON.stringify(row)}`);
+  }
+  // the keys by name, not by the function's own answer: where it went × whether the worker was told
+  const expectedKeys=[
+   [{},['expiredWhere','expiredTold']],
+   [{expired_into:null,worker_reached:true},['expiredWhere','expiredTold']],
+   [{expired_into:null,worker_reached:false},['expiredWhere','expiredToldNoLogin']],
+   [{expired_into:null,worker_reached:null},['expiredWhere','expiredTold']],
+   [{expired_into:'other_site',worker_reached:true},['expiredWhereOther','expiredTold']],
+   [{expired_into:'other_site',worker_reached:false},['expiredWhereOther','expiredToldNoLogin']],
+   [{expired_into:'no_manager',worker_reached:true},['expiredWhereNoManager','expiredToldNoManager']],
+   [{expired_into:'no_manager',worker_reached:false},['expiredWhereNoManager','expiredToldNoManagerNoLogin']],
+   [{expired_into:'nobody',worker_reached:true},['expiredWhereNobody','expiredToldNobody']],
+   [{expired_into:'nobody',worker_reached:false},['expiredWhereNobody','expiredToldNobodyNoLogin']],
+  ];
+  for(const [row,keys] of expectedKeys){
+   assert.deepEqual(expiredKeys(row),keys,JSON.stringify(row));
+   for(const key of keys){assert.ok(typeof desk[key]==='string'&&desk[key].length>10,`${lang}: ${key}`);if(lang!=='zh'&&/Nobody|NoManager/.test(key))assert.ok(!CJK.test(desk[key]),`${lang}: ${key} has Chinese`);}
+  }
+  assert.deepEqual([null,'other_site','no_manager','nobody'].map(into=>expiredNoteKey({expired_into:into})),['expiredNote','expiredNote','expiredNoteNoManager','expiredNoteNobody']);
+  for(const key of ['expiredNote','expiredNoteNoManager','expiredNoteNobody']){assert.ok(worker[key]&&worker[key].length>10,`${lang}: ${key}`);if(lang!=='zh')assert.ok(!CJK.test(worker[key]),`${lang}: ${key} has Chinese`);}
+  assert.equal(new Set(['expiredNote','expiredNoteNoManager','expiredNoteNobody'].map(key=>worker[key])).size,3,'three different notes');
+  assert.match(fs.readFileSync('src/pages/ClockCorrectionDesk.jsx','utf8'),/row\.expired && <ExpiredLine row=\{row\} text=\{text\} \/>/,'the desk shows the line under an expired request');
+  assert.match(fs.readFileSync('src/components/ClockCorrections.jsx','utf8'),/row\.expired && <ExpiredNote row=\{row\} text=\{text\} \/>/,'the worker\'s panel shows the note under an expired request');
  });
  test(`${lang}: installed manifest and printable badges match language`,()=> {
   const manifest=read(`public/manifest-${lang}.webmanifest`);
