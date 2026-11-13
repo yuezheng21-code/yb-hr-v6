@@ -18,6 +18,7 @@ const NUM = /\d[\d.,:/-]*/g;
 const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE', 'NOSCRIPT', 'BDI']);
 const SKIP_SEL = '.kb-article, .as-answer, [data-no-i18n], [contenteditable]';
 const ATTRS = ['placeholder', 'title', 'aria-label'];
+const ONLY_SPACE = /^\s*$/;
 
 let lang = 'zh', dict = null, observer = null;
 let generation = 0;
@@ -34,9 +35,7 @@ function templated(text) {
   return [key, nums];
 }
 
-function lookup(text) {
-  const t = text.trim();
-  if (!t || !CJK.test(t) || !dict) return null;
+function lookupWhole(t) {
   if (dict[t]) return dict[t];
   const [key, nums] = templated(t);
   const hit = dict[key];
@@ -44,13 +43,67 @@ function lookup(text) {
   return null;
 }
 
+function lookup(text) {
+  const t = text.trim();
+  if (!t || !CJK.test(t) || !dict) return null;
+  const whole = lookupWhole(t);
+  if (whole) return whole;
+  // "Label · code · code": translate the Chinese parts, keep codes and names as they are.
+  if (t.includes(' · ')) {
+    const parts = t.split(' · ');
+    const out = parts.map(p => (CJK.test(p) ? lookupWhole(p.trim()) : null));
+    // Names and other data stay as they are; at least one part must be interface text.
+    if (out.some(Boolean)) return parts.map((p, i) => out[i] || p).join(' · ');
+  }
+  // "Label：value" where the value is data: translate the label only.
+  const m = t.match(/^([^：]{1,40})：(.+)$/s);
+  if (m && !CJK.test(m[2])) {
+    const label = lookupWhole(m[1].trim() + '：') || lookupWhole(m[1].trim());
+    if (label) return `${label.replace(/[:：]\s*$/, '')}: ${m[2]}`;
+  }
+  return null;
+}
+
+// Full-width punctuation that sits in a text node of its own between translated parts ("）", "：").
+const FULL_WIDTH = { '（': ' (', '）': ')', '：': ': ', '，': ', ', '；': '; ', '。': '. ', '、': ', ' };
+const ONLY_FULL_WIDTH = /^[\s（）：，；。、]+$/;
+
+/** Translate one message for a native dialog (confirm / prompt / alert): whole text, else line by line. */
+export function translateMessage(message) {
+  if (typeof message !== 'string' || !dict || !CJK.test(message)) return message;
+  const whole = lookup(message);
+  if (whole) return whole;
+  return message.split('\n').map(line => lookup(line) || line).join('\n');
+}
+
+function patchDialogs() {
+  if (typeof window === 'undefined') return;
+  for (const name of ['confirm', 'prompt', 'alert']) {
+    const original = window[name];
+    if (typeof original !== 'function' || original.uiTranslated) continue;
+    const translated = function translatedDialog(message, ...rest) { return original.call(window, translateMessage(message), ...rest); };
+    translated.uiTranslated = true;
+    window[name] = translated;
+  }
+}
+
 
 function translateText(node) {
   const src = original.get(node) ?? node.nodeValue;
+  if (ONLY_FULL_WIDTH.test(src) && !ONLY_SPACE.test(src)) {
+    const out = src.replace(/[（）：，；。、]/g, c => FULL_WIDTH[c]);
+    if (!original.has(node)) original.set(node, src);
+    applied.set(node, out);
+    if (node.nodeValue !== out) node.nodeValue = out;
+    return;
+  }
   if (!CJK.test(src)) return;
   const lead = src.match(/^\s*/)[0], trail = src.match(/\s*$/)[0];
-  const tr = lookup(src);
+  let tr = lookup(src);
   if (!tr) return;
+  // Chinese needs no space after full-width punctuation; the translation does when another text node follows.
+  if (/[：。；！？，]\s*$/.test(src) && /[:.;!?,]$/.test(tr) && !trail) tr += ' ';
+  if (/^\s*（/.test(src) && /^\(/.test(tr) && !lead) tr = ' ' + tr;
   if (!original.has(node)) original.set(node, src);
   const out = lead + tr + trail;
   applied.set(node, out);
@@ -76,14 +129,18 @@ function translateAttrs(el) {
 }
 
 function skip(el) { return !el || SKIP_TAGS.has(el.tagName) || (typeof el.closest === 'function' && el.closest(SKIP_SEL)); }
+// A textarea's value is the user's text and stays as it is, but its placeholder / title is interface text.
+function attributesOnly(el) { return el?.tagName === 'TEXTAREA' && !(typeof el.closest === 'function' && el.closest(SKIP_SEL)); }
 
 function walk(root) {
   if (!root) return;
   if (root.nodeType === Node.TEXT_NODE) { if (!skip(root.parentElement)) translateText(root); return; }
+  if (root.nodeType === Node.ELEMENT_NODE && attributesOnly(root)) { translateAttrs(root); return; }
   if (root.nodeType !== Node.ELEMENT_NODE || skip(root)) return;
   translateAttrs(root);
   const it = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
-    acceptNode: n => n.nodeType === Node.ELEMENT_NODE ? (skip(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
+    acceptNode: n => n.nodeType === Node.ELEMENT_NODE
+      ? (attributesOnly(n) ? (translateAttrs(n), NodeFilter.FILTER_REJECT) : skip(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
       : (skip(n.parentElement) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
   });
   let n;
@@ -122,7 +179,7 @@ function observe() {
           original.delete(node); applied.delete(node);              // React changed the text: translate the new text
           if (!skip(node.parentElement)) translateText(node);
         } else if (m.type === 'attributes') {
-          if (m.target.nodeType === 1 && !skip(m.target)) translateAttrs(m.target);
+          if (m.target.nodeType === 1 && (attributesOnly(m.target) || !skip(m.target))) translateAttrs(m.target);
         } else m.addedNodes.forEach(walk);
       } catch { /* keep observing */ }
     }
@@ -139,6 +196,7 @@ export async function setUiLanguage(value, token) {
   observer?.disconnect(); observer = null;
   dict = null; restore();
   if (l === 'zh') return;
+  patchDialogs();
   dict = bundledDictionary(l);
   walk(document.body); observe();
   // Public / offline UI works without a session. Only fetch approved server additions when authenticated.

@@ -234,7 +234,7 @@ export default function Integrations({ token, user }) {
               {/* Header */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span className="mz-av" style={{ background: 'var(--bg3)', color: 'var(--tx2)', borderRadius: 8 }}>{(p.label || p.platform || '?').slice(0, 1)}</span>
+                  <span className="mz-av" style={{ background: 'var(--bg3)', color: 'var(--tx2)', borderRadius: 8 }}>{(p.platform || p.label || '?').slice(0, 1).toUpperCase()}</span>
                   <div>
                     <div style={{ fontWeight: 700, fontSize: 14 }}>{p.label}</div>
                     <div style={{ fontSize: 10, color: 'var(--tx3)', marginTop: 1 }}>{p.platform}</div>

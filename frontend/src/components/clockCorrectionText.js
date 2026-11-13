@@ -121,4 +121,4 @@ export const fill = (template, values) => String(template).replace(/\{(\w+)\}/g,
 
 /** The key of the note under an expired request in the worker's panel: at a site with no manager who can review the request
  * (clock.correction_list: expired_into) the worker is pointed at operations leadership, not at a site manager who is not there. */
-export const expiredNoteKey = row => (row?.expired_into === 'nobody' ? 'expiredNoteNobody' : row?.expired_into === 'no_manager' ? 'expiredNoteNoManager' : 'expiredNote');
+export const expiredNoteKey = row => (['nobody', 'other_site_nobody'].includes(row?.expired_into) ? 'expiredNoteNobody' : row?.expired_into === 'no_manager' ? 'expiredNoteNoManager' : 'expiredNote');

@@ -215,7 +215,7 @@ export default function HRManagement({ token, user }) {
         <div><div className="pt">人事管理</div><div className="ps">招聘、合同、入职、工时与文件通过花名册串联；部门读取按权限和用途留痕。</div></div>
         <div className="ab">
           <select className="si" value={year} onChange={e => setYear(Number(e.target.value))}>
-            {[year - 1, year, year + 1].map(y => <option key={y} value={y}>{y} 年</option>)}
+            {[year - 1, year, year + 1].map(y => <option key={y} value={y}>{y}</option>)}
           </select>
           <button className="mz-btn mz-btn-s" onClick={load}>刷新</button>
         </div>

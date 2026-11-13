@@ -75,7 +75,7 @@ export default function SiteAccess({ token, user }) {
 
       <div className="mz-card" style={{ marginTop: 14 }}>
         <b>待归属的打卡</b>
-        {!queue ? <Loading /> : !queue.rows.length ? <div className="mz-empty">没有{STATUS[status]?.[0] || ''}的打卡</div> : (
+        {!queue ? <Loading /> : !queue.rows.length ? <div className="mz-empty">{status && STATUS[status] ? `没有${STATUS[status][0]}的打卡` : '没有打卡'}</div> : (
           <div className="mz-scroll"><table className="ws-t" style={{ width: '100%' }}>
             <thead><tr><th>员工</th><th>日期</th><th>仓库</th><th>打卡</th><th>原因</th><th>状态</th><th>处理</th><th /></tr></thead>
             <tbody>{queue.rows.map(r => (

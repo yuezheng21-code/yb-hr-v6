@@ -295,7 +295,7 @@ export default function RelationshipScorecards({ token, user }) {
 
     <div className="ab" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
       {TYPES.map(type => <button key={type.key} className={'mz-btn mz-btn-s ' + (entityType === type.key ? 'mz-btn-primary' : '')}
-        onClick={() => { setItems([]); setLoading(true); setEntityType(type.key); setOpen(null); setEvaluationItem(null); setRestrictionItem(null); }}>{type.label}</button>)}
+        onClick={() => { if (type.key === entityType) return; setItems([]); setLoading(true); setEntityType(type.key); setOpen(null); setEvaluationItem(null); setRestrictionItem(null); }}>{type.label}</button>)}
       <span className="tm">限制记录：{restrictions.length} 条</span>
     </div>
 

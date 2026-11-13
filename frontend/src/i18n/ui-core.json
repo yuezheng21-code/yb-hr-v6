@@ -331,7 +331,7 @@
   },
   "堵点": {
     "en": "Backlog",
-    "de": "Stau",
+    "de": "Engpass",
     "ar": "اختناق"
   },
   "这个流程本期已经走完。": {
@@ -1286,7 +1286,7 @@
   },
   "返佣管理": {
     "en": "Commissions",
-    "de": "Vermittlungsgebühr",
+    "de": "Empfehlungsprovision",
     "ar": "إدارة العمولات"
   },
   "派遣需求": {

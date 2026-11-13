@@ -125,7 +125,7 @@ export default function Sop({ token, user }) {
               {s.description && <div className="mz-muted" style={{ lineHeight: 1.5 }}>{s.description}</div>}
               <div className="mz-muted">适用岗位：{(s.audience_roles || []).map(r => ROLE_NAMES[r] || r).join('、') || '全部内部岗位'}</div>
               <div className="mz-muted" style={{ marginTop: 'auto' }} title={s.revision ? `SHA-256 ${s.revision.content_sha256}` : ''}>
-                {s.code || s.revision?.sop_code} · 第 {s.revision?.revision_no ?? '—'} 版{s.revision && ` · ${CLASS[s.revision.change_class]?.[0] || ''} · ${String(s.revision.published_at).slice(0, 10)} · #${short(s.revision.content_sha256)}`}{s.file ? ` · ${s.file.filename}` : ''}</div>
+                {`${s.code || s.revision?.sop_code} · 第 ${s.revision?.revision_no ?? '—'} 版${s.revision ? ` · ${CLASS[s.revision.change_class]?.[0] || ''} · ${String(s.revision.published_at).slice(0, 10)} · #${short(s.revision.content_sha256)}` : ''}${s.file ? ` · ${s.file.filename}` : ''}`}</div>
               {canEdit && (s.draft_dirty || s.binding_count > 0) && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 {s.draft_dirty && <span className="mz-tag" style={{ color: 'var(--og)' }}>{s.unpublished ? '审核、按客户要求修改后发布第 1 版' : '草稿有未发布的修改'}</span>}
                 {s.binding_count > 0 && <span className="mz-tag">绑定 {s.binding_count} 处 · 派工检查确认</span>}
@@ -151,7 +151,7 @@ export default function Sop({ token, user }) {
       {acks && (
         <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) setAcks(null); }}>
           <div className="mz-drawer">
-            <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>学习记录</div><div className="mz-muted" style={{ marginTop: 2 }}>{acks.sop.title} · 当前第 {acks.sop.revision?.revision_no} 版 · 第 {acks.sop.ack_revision_no} 版起的确认有效</div></div>
+            <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>学习记录</div><div className="mz-muted" style={{ marginTop: 2 }}>{`${acks.sop.title} · 当前第 ${acks.sop.revision?.revision_no} 版 · 第 ${acks.sop.ack_revision_no} 版起的确认有效`}</div></div>
               <button className="mz-link" style={{ fontSize: 18 }} onClick={() => setAcks(null)}>×</button></div>
             <div className="mz-drawer-b" style={{ gap: 0 }}>
               {acks.rows.length === 0 && <div className="mz-empty">还没有人确认</div>}
@@ -173,7 +173,7 @@ function SopReader({ sop, token, onClose, onAck }) {
   const body = decode(sop.content);
   return <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
     <div className="mz-drawer" style={{ width: 720 }}>
-      <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{sop.title}</div><div className="mz-muted" style={{ marginTop: 2 }}>{CAT[sop.category]} · {sop.code || sop.revision?.sop_code} 第 {sop.revision?.revision_no ?? sop.version} 版{sop.revision?.change_note ? ` · 本版：${sop.revision.change_note}` : ''}</div></div>
+      <div className="mz-drawer-h"><div><div style={{ fontSize: 15, fontWeight: 600 }}>{sop.title}</div><div className="mz-muted" style={{ marginTop: 2 }}>{`${CAT[sop.category]} · ${sop.code || sop.revision?.sop_code} · 第 ${sop.revision?.revision_no ?? sop.version} 版${sop.revision?.change_note ? ` · 本版：${sop.revision.change_note}` : ''}`}</div></div>
         <button className="mz-link" style={{ fontSize: 18 }} onClick={onClose}>×</button></div>
       <div className="mz-drawer-b">
         {sop.description && <div className="mz-muted">{sop.description}</div>}
@@ -398,7 +398,7 @@ function SopEditor({ init, token, onClose, onSaved }) {
             <div className="mz-muted">只点「只保存草稿」：还是模板，员工看不到。</div>
           </div>}
           {f.id && !f.unpublished && <div className="mz-card" style={{ display: 'grid', gap: 8, borderColor: 'var(--og)' }}>
-            <b>发布新版本（当前第 {f.revision?.revision_no ?? '—'} 版不会被改动，发布后是第 {(f.revision?.revision_no || 0) + 1} 版）</b>
+            <b>{`发布新版本（当前第 ${f.revision?.revision_no ?? '—'} 版不会被改动，发布后是第 ${(f.revision?.revision_no || 0) + 1} 版）`}</b>
             {Object.entries(CLASS).map(([k, [label, help]]) => <label key={k} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
               <input type="radio" name="sop-change-class" checked={pub.change_class === k} onChange={() => setPub({ ...pub, change_class: k })} />
               <span><b>{label}</b> <span className="mz-muted">{help}</span></span></label>)}
@@ -458,7 +458,7 @@ function RevisionsDrawer({ sop, token, onClose, onChanged }) {
         {!d ? <Loading /> : <>
           <section className="mz-card" style={{ display: 'grid', gap: 8 }}>
             <b>绑定（派工检查）</b>
-            <div className="mz-muted">绑定后，派到这个工作包 / 这类作业的人必须确认过第 {d.ack_revision_no ?? '—'} 版或之后的版本，否则系统拒绝派工；没有系统账号的工人由组长录入纸面签字。</div>
+            <div className="mz-muted">{`绑定后，派到这个工作包 / 这类作业的人必须确认过第 ${d.ack_revision_no ?? '—'} 版或之后的版本，否则系统拒绝派工；没有系统账号的工人由组长录入纸面签字。`}</div>
             {d.bindings.length === 0 && <div className="mz-empty">还没有绑定：这份 SOP 现在只是学习资料，派工不检查。</div>}
             {d.bindings.map(x => <div key={x.id} className="mz-row"><div className="mz-grow">
               {x.package_no ? `${x.package_no} ${x.package_name}（${x.warehouse_code} · ${MODEL[x.delivery_model] || x.delivery_model}）` : '所有工作包'} / {x.operation_name ? `${x.operation_code} ${x.operation_name}` : '所有作业类型'}</div>
@@ -475,7 +475,7 @@ function RevisionsDrawer({ sop, token, onClose, onChanged }) {
             <b style={{ marginBottom: 6 }}>发布历史</b>
             {d.revisions.length === 0 && <div className="mz-empty">还没有发布的版本：员工看不到这份 SOP，也不能绑定。先点「审核模板」改好并发布。</div>}
             {d.revisions.map(r => <div key={r.id} className="mz-row" style={{ flexWrap: 'wrap', alignItems: 'baseline' }}>
-              <div className="mz-grow"><b>第 {r.revision_no} 版</b>{r.version_label !== String(r.revision_no) && <span className="mz-muted">（{r.version_label}）</span>}
+              <div className="mz-grow"><b>{`第 ${r.revision_no} 版`}</b>{r.version_label !== String(r.revision_no) && <span className="mz-muted">（{r.version_label}）</span>}
                 {' '}<span className="mz-tag">{CLASS[r.change_class]?.[0] || r.change_class}</span>{r.is_current && <span className="mz-tag" style={{ color: 'var(--gn)' }}>当前</span>}
                 <div className="mz-muted">{r.published_by} · {String(r.published_at).slice(0, 16).replace('T', ' ')}{r.change_note ? ` · ${r.change_note}` : ''}</div>
                 <div className="mz-muted mz-num" title={r.content_sha256} style={{ cursor: 'copy' }} onClick={() => copy(r.content_sha256)}>SHA-256 {r.content_sha256}</div></div>
@@ -485,7 +485,7 @@ function RevisionsDrawer({ sop, token, onClose, onChanged }) {
             </div>)}
           </section>
           {view && <section className="mz-card" style={{ display: 'grid', gap: 6 }}>
-            <div className="mz-actions"><b>第 {view.revision_no} 版内容（只读）</b><span className="mz-grow" /><button className="mz-link" onClick={() => setView(null)}>收起</button></div>
+            <div className="mz-actions"><b>{`第 ${view.revision_no} 版内容（只读）`}</b><span className="mz-grow" /><button className="mz-link" onClick={() => setView(null)}>收起</button></div>
             <div style={{ fontWeight: 600 }}>{view.title}</div>
             {view.description && <div className="mz-muted">{view.description}</div>}
             {(() => { const body = decode(view.content); return <>

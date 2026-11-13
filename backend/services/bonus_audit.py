@@ -94,7 +94,10 @@ def bonus_difference_rows(db: Session, base_stmt, date_from: Optional[date], dat
     """``base_stmt``: a select of Timesheet already restricted to what the caller may see."""
     from backend.models.timesheet import Timesheet
     end = date_to or business_date()
-    begin = date_from or end - timedelta(days=MAX_DAYS - 1)
+    try:
+        begin = date_from or end - timedelta(days=MAX_DAYS - 1)
+    except OverflowError:   # an end date in the first days of year 1
+        begin = date.min
     if begin > end:
         raise ValueError("开始日期不能晚于结束日期（没选结束日期时按今天算）")
     if (end - begin).days >= MAX_DAYS:

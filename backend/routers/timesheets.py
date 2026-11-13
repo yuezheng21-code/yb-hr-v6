@@ -742,6 +742,9 @@ def submit_timesheet(
     """Submit a draft timesheet for warehouse approval."""
     if user.role not in {"admin", "hr", "wh", "mgr"}:
         raise HTTPException(403, "Only admin, hr, wh, and mgr roles can submit timesheets")
+    # the same row lock as an edit: submit recounts the bonus of a clock draft from the row it reads, so it must not read the
+    # row while an edit of it is still open (it would write amounts of the old start next to the hours of the new one)
+    db.execute(select(Timesheet.id).where(Timesheet.id == ts_id).with_for_update())
     ts = _get_scoped_timesheet(db, ts_id, user)
     if ts.approval_status not in {"draft", "rejected"}:
         raise HTTPException(400, "Only draft or rejected timesheets can be submitted")

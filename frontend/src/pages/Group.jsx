@@ -172,7 +172,7 @@ function Intercompany({ token, meta, toast }) {
         <button className="mz-btn" onClick={() => saveFile(`${A}/intercompany/${period}/csv`, token, `Konzernverrechnung_${period}.csv`).catch(e => toast(e.message, 'err'))}>导出 CSV</button>
       </div>
       <p className="mz-muted" style={{ lineHeight: 1.7 }}>
-        一家公司的员工在另一家公司的工作包上干活 = 集团内派遣：出借方必须有派遣许可，按「工资 × (1 + 雇主附加成本率 {st ? st.cost_factor : '…'}) × (1 + 加成 {st ? Math.round(st.markup * 100) : '…'} %)」结算；
+        一家公司的员工在另一家公司的工作包上干活 = 集团内派遣：出借方必须有派遣许可，按「工资 × 成本系数 {st ? st.cost_factor : '…'} × (1 + 加成 {st ? Math.round(st.markup * 100) : '…'} %)」结算；
         第 9 个月起同工同酬、18 个月上限同样适用。增值税：{meta.intercompany_tax_treatment === 'no_vat' ? '不征税内部交易（税务集团）' : '各公司独立纳税，内部发票含增值税'}（系统设置 intercompany_tax_treatment）。
       </p>
       {!st ? <Loading /> : <>

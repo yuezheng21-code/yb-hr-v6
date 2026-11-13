@@ -321,6 +321,43 @@ class LoneSurrogateTests(unittest.TestCase):
         r = call("POST", "/echo", content='{"a": "\\ud83d\\u0000", "n": 1}', headers=JSON)
         self.assertEqual(r.json()["json"], {"a": "\ufffd", "n": 1})                 # both kinds in one string
 
+    def test_a_large_body_is_rewritten_in_a_worker_thread_a_small_one_on_the_loop(self):
+        """2 MB of lone escapes costs most of a second in the rewrite: it must not hold the event loop (other requests wait)."""
+        import threading
+        threads, real = [], nul_guard.rewrite_json_body
+
+        def spy(body):
+            threads.append(threading.get_ident())
+            return real(body)
+        small = b'{"a": "x\\ud83d y"}'
+        large = b'{"a": "' + b"\\ud83d" * ((nul_guard.INLINE_REWRITE // 6) + 10) + b'"}'
+        loop_thread = {}
+
+        async def inner(scope, recv, send):
+            loop_thread["id"] = threading.get_ident()
+            loop_thread["body"] = (await recv())["body"]
+
+        async def send(_):
+            pass
+        with mock.patch.object(nul_guard, "rewrite_json_body", side_effect=spy):
+            for body in (small, large):
+                async def receive(body=body):
+                    return {"type": "http.request", "body": body, "more_body": False}
+                scope = {"type": "http", "method": "POST", "path": "/x", "raw_path": b"/x", "query_string": b"",
+                         "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]}
+                asyncio.run(NulGuard(inner)(scope, receive, send))
+                self.assertEqual(json.loads(loop_thread["body"])["a"].count("\ufffd"), json.loads(body)["a"].count("\ud83d"))
+                threads.append(("loop", loop_thread["id"]))
+        self.assertEqual(threads[0], threads[1][1])        # the small body: on the event loop's thread
+        self.assertNotEqual(threads[2], threads[3][1])     # the large one: in another thread
+
+    def test_the_application_itself_answers_with_the_safe_response_and_handler(self):
+        """The F-27 tests build their own app; this pins the two lines of backend.main that wire the safe answers in."""
+        from starlette.exceptions import HTTPException as StarletteHTTPException
+        from backend.main import app
+        self.assertIs(app.router.default_response_class.value if hasattr(app.router.default_response_class, "value") else app.router.default_response_class, SafeJSONResponse)
+        self.assertIs(app.exception_handlers.get(StarletteHTTPException), http_exception_response)
+
     def test_a_body_with_no_surrogate_escape_is_passed_on_byte_for_byte(self):
         body = '{"a":  "ü  \\ud7ff ö😀", "b": [1, 2]}'.encode()
         r = call("POST", "/raw", content=body, headers=JSON)

@@ -23,6 +23,8 @@ without it, and a browser sends none of these shapes; cleaning a multipart body 
 """
 import json
 import re
+
+import anyio
 from email.message import Message
 
 from backend.nul import clean_text, strip_nul   # noqa: F401 — also importable from here
@@ -81,6 +83,19 @@ def fix_surrogate_escapes(body: bytes) -> bytes:
     return bytes(out)
 
 
+INLINE_REWRITE = 64 * 1024   # bodies up to this size are rewritten on the event loop (well under a millisecond)
+
+
+def rewrite_json_body(body: bytes):
+    """The body with NUL escapes dropped and lone surrogate escapes replaced, or None when it is not JSON (the route then
+    answers with its own 422)."""
+    try:
+        json.loads(body)   # only a document that is JSON is rewritten; the parse costs a fraction of a walk over it
+    except (ValueError, RecursionError):
+        return None
+    return fix_surrogate_escapes(drop_nul_escapes(body))
+
+
 def strip_percent_00(query: bytes) -> bytes:
     """``query`` without every "%00" — also one that the removal itself forms ("%%0000" → "%00" → ""): a stack, so linear time
     even for a long run of '%' (a "%2500" is a literal "%00" and stays)."""
@@ -133,12 +148,11 @@ class NulGuard:
         # escape can be ordinary characters ("畜〰〰"), and an escape is spelled in 16-bit units there, so none is found. Such a
         # body is left to the database layer, which takes the NULs out of the parsed text
         if (NUL_ESCAPE in body or _SURROGATE_HINT.search(body)) and json.detect_encoding(body) in ("utf-8", "utf-8-sig"):
-            try:
-                json.loads(body)   # only a document that is JSON is rewritten; the parse costs a fraction of a walk over it
-            except (ValueError, RecursionError):
-                pass   # not JSON after all (or nested beyond reason): the route answers with its own 422
-            else:
-                body = fix_surrogate_escapes(drop_nul_escapes(body))
+            # the rewrite is a Python loop over every escape: a large body of escapes (2 MB of "\\ud83d" is 330,000 of them)
+            # costs most of a second, so it runs in a worker thread and other requests are served meanwhile
+            rewritten = rewrite_json_body(body) if len(body) <= INLINE_REWRITE else await anyio.to_thread.run_sync(rewrite_json_body, body)
+            if rewritten is not None:
+                body = rewritten
                 scope = {**scope, "headers": [(k, str(len(body)).encode() if k == b"content-length" else v) for k, v in scope["headers"]]}
         sent = False
 
