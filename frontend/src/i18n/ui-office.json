@@ -10774,5 +10774,1310 @@
   },
   "打卡更正": {
     "de": "Stempelzeitenkorrektur"
+  },
+  "({0} € + 津贴 {1} €) × ({2} + {3} %) ÷ ({4} − {5} %) + 管理费 {6} € = {7} € / 生产小时": {
+    "de": "({0} € + Zulage {1} €) × ({2} + {3} %) ÷ ({4} − {5} %) + Gemeinkosten {6} € = {7} € / Produktionsstunde"
+  },
+  "AI 供应商": {
+    "de": "KI-Anbieter"
+  },
+  "Ausbildung 与合法降本研究": {
+    "de": "Ausbildung und rechtmäßige Kostensenkung (Studie)"
+  },
+  "CDW Projekt GmbH（服务合同（Dienstvertrag）、双元制学徒培训）": {
+    "de": "CDW Projekt GmbH (Dienstvertrag, duale Berufsausbildung)"
+  },
+  "DeepSeek 深度求索": {
+    "de": "DeepSeek"
+  },
+  "EFK 电气专业人员": {
+    "de": "Elektrofachkraft (EFK)"
+  },
+  "ESD 培训（要证书）": {
+    "de": "ESD-Schulung (Nachweis erforderlich)"
+  },
+  "Elektrofachkraft für festgelegte Tätigkeiten（EFKffT）（要证书）\n法定角色：书面限定范围（方案 {0}）": {
+    "de": "Elektrofachkraft für festgelegte Tätigkeiten (EFKffT) (Nachweis erforderlich)\nGesetzliche Rolle: schriftlich begrenzter Umfang (Plan {0})"
+  },
+  "Elektrotechnisch unterwiesene Person（EuP）（要证书）\n法定角色：证书 + 书面任命；电气类每年安全指导（方案 {0} / {1}）": {
+    "de": "Elektrotechnisch unterwiesene Person (EuP) (Nachweis erforderlich)\nGesetzliche Rolle: Zertifikat + schriftliche Bestellung; bei Elektroarbeiten jährliche Unterweisung (Plan {0} / {1})"
+  },
+  "Google Docs API — 创建与导出文档到 Google Drive": {
+    "de": "Google Docs API — Dokumente in Google Drive erstellen und exportieren"
+  },
+  "HR 与 WMS 仓库打通方案": {
+    "de": "Konzept: HR und WMS im Lager verbinden"
+  },
+  "HR 归属或驳回": {
+    "de": "HR-Zuordnung oder Ablehnung"
+  },
+  "HR 接入": {
+    "de": "HR-Anbindung"
+  },
+  "IT 接单": {
+    "de": "IT-Annahme"
+  },
+  "JWT 密钥": {
+    "de": "JWT-Schlüssel"
+  },
+  "L{0} {1} € / 生产小时": {
+    "de": "L{0} {1} € / Produktionsstunde"
+  },
+  "L{0} 合格": {
+    "de": "L{0} qualifiziert"
+  },
+  "L{0} 在训 / 基础": {
+    "de": "L{0} in Ausbildung / Grundlagen"
+  },
+  "L{0} 按当天法定最低工资": {
+    "de": "L{0} nach gesetzlichem Mindestlohn am Tag"
+  },
+  "L{0} 熟练 / 放行": {
+    "de": "L{0} geübt / Freigabe"
+  },
+  "Microsoft Graph API — Teams 通知与 SharePoint 文档": {
+    "de": "Microsoft Graph API — Teams-Benachrichtigungen und SharePoint-Dokumente"
+  },
+  "Minijob：按合同工时会超过 €{0}": {
+    "de": "Minijob: Nach den Vertragsstunden würde die Grenze von €{0} überschritten"
+  },
+  "Rental {0} GmbH（派遣（AÜG）、租车）": {
+    "de": "Rental {0} GmbH (Arbeitnehmerüberlassung (AÜG), Fahrzeugvermietung)"
+  },
+  "Rental {0} 缺许可": {
+    "de": "Rental {0}: Erlaubnis fehlt"
+  },
+  "R{0} WH · 仓管": {
+    "de": "R{0} WH · Lagerleitung"
+  },
+  "WMS 作业中枢与仓库方系统对接方案": {
+    "de": "Konzept: WMS-Arbeitsdrehscheibe und Anbindung an Lagersysteme"
+  },
+  "WMS 同步出错": {
+    "de": "WMS-Synchronisierungsfehler"
+  },
+  "WMS 对接 HR 说明：一个对接码": {
+    "de": "WMS-Anbindung an HR: ein Anbindungscode"
+  },
+  "WMS 当日发出率目标（%，如 {0}）": {
+    "de": "WMS-Ziel Tagesversandquote (%, z. B. {0})"
+  },
+  "WMS 快照已过期：超过 {0} 分钟没有拉取": {
+    "de": "WMS-Snapshot veraltet: seit mehr als {0} Minuten nicht abgerufen"
+  },
+  "WMS 推作业和动作": {
+    "de": "WMS-Übermittlung von Arbeiten und Aktionen"
+  },
+  "WMS 推来 {0} 条 · HR 建的 {1} 条": {
+    "de": "Aus dem WMS: {0} · von HR angelegt: {1}"
+  },
+  "WMS 收货准确率目标（%，如 {0}）": {
+    "de": "WMS-Ziel Wareneingangsgenauigkeit (%, z. B. {0})"
+  },
+  "WMS 正常：{0} 分钟内拉过快照": {
+    "de": "WMS in Ordnung: Snapshot in den letzten {0} Minuten abgerufen"
+  },
+  "WMS 账实相符率目标（%，如 {0}）": {
+    "de": "WMS-Ziel Bestandsgenauigkeit (%, z. B. {0})"
+  },
+  "WMS 货损上限（每万件，如 {0}）": {
+    "de": "WMS-Obergrenze Schäden (je 10.000 Stück, z. B. {0})"
+  },
+  "WPS 开放平台 — 文档通知与协作": {
+    "de": "WPS Open Platform — Dokumentbenachrichtigungen und Zusammenarbeit"
+  },
+  "WhatsApp Business Cloud API (Meta) — 发送 WhatsApp 消息": {
+    "de": "WhatsApp Business Cloud API (Meta) — WhatsApp-Nachrichten senden"
+  },
+  "Yuan Bo GmbH（项目承揽（Werkvertrag）、集团共享服务（行政 / 人事 / 财务 / IT））": {
+    "de": "Yuan Bo GmbH (Projekt-Werkvertrag, Konzern-Shared-Services (Verwaltung / Personal / Finanzen / IT))"
+  },
+  "Zeitkonto 结转": {
+    "de": "Zeitkonto-Übertrag"
+  },
+  "aistudio.google.com → Get API key；有免费额度": {
+    "de": "aistudio.google.com → Get API key; kostenloses Kontingent"
+  },
+  "build.nvidia.com → Get API Key；有免费调用额度": {
+    "de": "build.nvidia.com → Get API Key; kostenloses Aufrufkontingent"
+  },
+  "console.anthropic.com → API Keys；按量付费": {
+    "de": "console.anthropic.com → API Keys; nutzungsabhängig bezahlt"
+  },
+  "platform.deepseek.com；便宜": {
+    "de": "platform.deepseek.com; günstig"
+  },
+  "platform.openai.com → API keys；按量付费": {
+    "de": "platform.openai.com → API keys; nutzungsabhängig bezahlt"
+  },
+  "{0} / {1} 个仓库有记录": {
+    "de": "{0} / {1} Lager mit Einträgen"
+  },
+  "{0} € / {1} 分钟": {
+    "de": "{0} € / {1} Minuten"
+  },
+  "{0} 个 Werktage": {
+    "de": "{0} Werktage"
+  },
+  "{0} 个仓": {
+    "de": "Lager: {0}"
+  },
+  "{0} 个仓今天没人": {
+    "de": "Lager ohne Personal heute: {0}"
+  },
+  "{0} 个仓库利润不够": {
+    "de": "Lager mit zu geringem Gewinn: {0}"
+  },
+  "{0} 个仓用 WMS": {
+    "de": "Lager mit WMS: {0}"
+  },
+  "{0} 个仓还没关联": {
+    "de": "Lager noch ohne Zuordnung: {0}"
+  },
+  "{0} 个代码": {
+    "de": "Codes: {0}"
+  },
+  "{0} 个任务": {
+    "de": "Aufgaben: {0}"
+  },
+  "{0} 个作业代码": {
+    "de": "Tätigkeitscodes: {0}"
+  },
+  "{0} 个关联": {
+    "de": "Zuordnungen: {0}"
+  },
+  "{0} 个在执行": {
+    "de": "In Ausführung: {0}"
+  },
+  "{0} 个甲方 · {1} 个仓未挂甲方": {
+    "de": "Kunden: {0} · Lager ohne Kunde: {1}"
+  },
+  "{0} 个账号从未登录": {
+    "de": "Konten ohne Anmeldung: {0}"
+  },
+  "{0} 个问题": {
+    "de": "Probleme: {0}"
+  },
+  "{0} 人 Minijob 超限 · {1} 项设置": {
+    "de": "Minijob-Grenze überschritten: {0} · Einstellungen: {1}"
+  },
+  "{0} 人本年有已入账工时": {
+    "de": "Personen mit gebuchten Stunden in diesem Jahr: {0}"
+  },
+  "{0} 人没有合同工时": {
+    "de": "Personen ohne Vertragsstunden: {0}"
+  },
+  "{0} 件 · {1} 小时": {
+    "de": "{0} Stück · {1} Std."
+  },
+  "{0} 份 SOP · {1} 份模板待审核": {
+    "de": "SOP: {0} · Vorlagen zur Prüfung: {1}"
+  },
+  "{0} 份已绑定": {
+    "de": "Verknüpft: {0}"
+  },
+  "{0} 份没选签约公司": {
+    "de": "Ohne Vertragsgesellschaft: {0}"
+  },
+  "{0} 份草稿未发布": {
+    "de": "Nicht veröffentlichte Entwürfe: {0}"
+  },
+  "{0} 分钟前": {
+    "de": "vor {0} Min."
+  },
+  "{0} 名自有员工": {
+    "de": "Eigene Mitarbeiter: {0}"
+  },
+  "{0} 天": {
+    "de": "{0} Tage"
+  },
+  "{0} 天后到期 · {1} · 负责 财务 · 每月": {
+    "de": "Läuft in {0} Tagen ab · {1} · Zuständig: Finanzen · monatlich"
+  },
+  "{0} 天（最后 {1}）": {
+    "de": "{0} Tage (zuletzt {1})"
+  },
+  "{0} 家合作中": {
+    "de": "In Zusammenarbeit: {0}"
+  },
+  "{0} 家没合同号 · {1} 家关系未核查": {
+    "de": "Ohne Vertragsnummer: {0} · Beziehung nicht geprüft: {1}"
+  },
+  "{0} 家独立 GmbH": {
+    "de": "Eigenständige GmbH: {0}"
+  },
+  "{0} 家缺资料": {
+    "de": "Unterlagen fehlen: {0}"
+  },
+  "{0} 小时": {
+    "de": "{0} Std."
+  },
+  "{0} 小时前": {
+    "de": "vor {0} Std."
+  },
+  "{0} 岁以下：每天最多 {1} 小时、每周 {2} 小时、{3} 天工作周、{4}–{5} 不上班、不计件；入职前和满一年要体检（JArbSchG）。": {
+    "de": "Unter {0} Jahren: höchstens {1} Stunden pro Tag, {2} Stunden pro Woche, {3}-Tage-Woche, keine Arbeit von {4} bis {5}, keine Akkordarbeit; Untersuchung vor Beginn und nach einem Jahr (JArbSchG)."
+  },
+  "{0} 年短期用工的流程": {
+    "de": "Ablauf der kurzfristigen Beschäftigung {0}"
+  },
+  "{0} 条 · {1} 已过期": {
+    "de": "{0} Einträge · {1} abgelaufen"
+  },
+  "{0} 条作业记录": {
+    "de": "Tätigkeitseinträge: {0}"
+  },
+  "{0} 条已入账": {
+    "de": "Gebucht: {0}"
+  },
+  "{0} 条已到作业日": {
+    "de": "Arbeitstag erreicht: {0}"
+  },
+  "{0} 条待开始 / 执行中": {
+    "de": "Offen / in Ausführung: {0}"
+  },
+  "{0} 条待确认": {
+    "de": "Zu bestätigen: {0}"
+  },
+  "{0} 条有效评定": {
+    "de": "Gültige Bewertungen: {0}"
+  },
+  "{0} 条未来上调": {
+    "de": "Künftige Erhöhungen: {0}"
+  },
+  "{0} 条要求": {
+    "de": "Anforderungen: {0}"
+  },
+  "{0} 条记录": {
+    "de": "Einträge: {0}"
+  },
+  "{0} 条进行中": {
+    "de": "In Bearbeitung: {0}"
+  },
+  "{0} 条（运行时新发现 {1}）": {
+    "de": "{0} Einträge (zur Laufzeit neu gefunden: {1})"
+  },
+  "{0} 行会被开关挡住": {
+    "de": "{0} Zeilen werden vom Schalter blockiert"
+  },
+  "{0} 起质量事件": {
+    "de": "Qualitätsvorfälle: {0}"
+  },
+  "{0} 过期": {
+    "de": "{0} abgelaufen"
+  },
+  "{0} 项 {1} 天内到期": {
+    "de": "{0} Punkte laufen innerhalb von {1} Tagen ab"
+  },
+  "{0} 项没有顾问": {
+    "de": "{0} Punkte ohne Berater"
+  },
+  "{0} 项还没做过": {
+    "de": "{0} Punkte noch nie durchgeführt"
+  },
+  "{0} 项适用": {
+    "de": "{0} Punkte zutreffend"
+  },
+  "{0} 员工结算的流程": {
+    "de": "Ablauf der Mitarbeiterabrechnung {0}"
+  },
+  "{0} 还没生成": {
+    "de": "{0} noch nicht erzeugt"
+  },
+  "{0} — {1} · 仅统计已确认的作业记录": {
+    "de": "{0} — {1} · nur bestätigte Tätigkeitseinträge"
+  },
+  "{0} — 长期": {
+    "de": "{0} — unbefristet"
+  },
+  "{0} 生效": {
+    "de": "gültig ab {0}"
+  },
+  "· 派遣期间（GVP）€{0}h": {
+    "de": "· Überlassungszeit (GVP) €{0}Std."
+  },
+  "· 预览：甲方账号看到的就是这个页面": {
+    "de": "· Vorschau: So sieht das Kundenkonto diese Seite"
+  },
+  "▼ {0} 个职位": {
+    "de": "▼ Stellen: {0}"
+  },
+  "「作业记录」页签：状态选「待确认」→ 勾选 → 「✓ 确认」或「✕ 驳回」（写原因）。「未匹配」的先到「系统对接 / 账号映射」把账号对到员工，再点「↻ 重新匹配」。": {
+    "de": "Tab „Tätigkeitserfassung“: Status „Bestätigung ausstehend“ wählen → markieren → „✓ Bestätigen“ oder „✕ Ablehnen“ (mit Begründung). „Nicht zugeordnete“ zuerst unter „System-Anbindung / Kontenzuordnung“ dem Mitarbeiter zuordnen, dann „↻ Erneut zuordnen“."
+  },
+  "一线工人、班组长、驻仓组长、仓库经理、仓库主管": {
+    "de": "Mitarbeiter im Lager, Schichtleiter, Teamleitung vor Ort, Lagerleiter, Lageraufsicht"
+  },
+  "一键进入": {
+    "de": "Direkt öffnen"
+  },
+  "三家公司、无主体集团、内部结算、定价": {
+    "de": "Drei Firmen, Konzern ohne Rechtsträger, interne Verrechnung, Preisgestaltung"
+  },
+  "三方核验流程": {
+    "de": "Ablauf der Dreifach-Bestätigung"
+  },
+  "不做（已说明）": {
+    "de": "Nicht vorgesehen (erklärt)"
+  },
+  "不能作为派遣员工派到客户那里（按 AÜG 出借学徒一般不允许，需 IHK / 律师确认）——「驻场编制」里直接拒绝。": {
+    "de": "Darf nicht als Leiharbeitnehmer zum Kunden entsandt werden (die Überlassung von Auszubildenden nach AÜG ist in der Regel unzulässig, Klärung mit IHK / Rechtsanwalt erforderlich) — in „Standortbesetzung“ wird dies direkt abgelehnt."
+  },
+  "与上一同长度周期（": {
+    "de": "Im Vergleich zum vorigen Zeitraum gleicher Länge ("
+  },
+  "中 / 英 / 德 / 阿还缺 {0} 条": {
+    "de": "In zh / en / de / ar fehlen noch {0} Einträge"
+  },
+  "临时用工与 GVP 操作说明（人事 / 财务）": {
+    "de": "Anleitung kurzfristige Beschäftigung und GVP (Personal / Finanzen)"
+  },
+  "举报渠道": {
+    "de": "Meldekanal"
+  },
+  "事件通道梳理与待办中心：出了事归谁、在哪看": {
+    "de": "Ereigniskanäle und Aufgabenzentrale: Wer ist bei einem Vorfall zuständig und wo sieht man ihn"
+  },
+  "人事档案模块说明": {
+    "de": "Beschreibung des Personalakten-Moduls"
+  },
+  "人员 × 技能": {
+    "de": "Personen × Qualifikationen"
+  },
+  "人员名单下发：处理活动记录与员工告知（草稿）": {
+    "de": "Personalliste übermitteln: Verarbeitungsverzeichnis und Information der Mitarbeiter (Entwurf)"
+  },
+  "人员名单同步未开启": {
+    "de": "Automatische Personalliste ist nicht aktiviert"
+  },
+  "人员名单自动同步": {
+    "de": "Automatische Synchronisierung der Personalliste"
+  },
+  "今天 {0} 人": {
+    "de": "Heute {0} Personen"
+  },
+  "今天日期": {
+    "de": "Heutiges Datum"
+  },
+  "仓库 {0} · 财务 {1}": {
+    "de": "Lager {0} · Finanzen {1}"
+  },
+  "仓管账号绑定": {
+    "de": "Zuordnung der Lagerkonten"
+  },
+  "任何兼容 OpenAI /chat/completions 的服务：Groq、Moonshot/Kimi、智谱、Ollama 等；填 base_url 和模型": {
+    "de": "Jeder mit OpenAI /chat/completions kompatible Dienst: Groq, Moonshot/Kimi, Zhipu, Ollama usw.; base_url und Modell angeben"
+  },
+  "份客户合同": {
+    "de": "Kundenverträge"
+  },
+  "企业微信": {
+    "de": "WeCom"
+  },
+  "企业微信群机器人 — 通过 Webhook 发送消息通知": {
+    "de": "WeCom-Gruppenroboter — Benachrichtigungen per Webhook senden"
+  },
+  "作业要求（{0}）": {
+    "de": "Anforderungen an die Arbeit ({0})"
+  },
+  "例：Ahmed Khan → Ahmed K.": {
+    "de": "Beispiel: Ahmed Khan → Ahmed K."
+  },
+  "例：WMS 里只看到工号 E{0}": {
+    "de": "Beispiel: Im WMS ist nur die Personalnummer E{0} zu sehen"
+  },
+  "供应商账号绑定": {
+    "de": "Zuordnung der Lieferantenkonten"
+  },
+  "先发保底（{0}b）：计件 / 卸柜行到工资截止日还没有我方数量确认的，先发保底 = 这一行打卡的工时 × max(合同保底时薪, 当天适用的最低工资：MiLoG 或派遣工资下限)；数量确认后，超出保底的部分（计件 / 卸柜 / KPI 工资 − 已发保底，不低于 {1}，再加这一行的夜班 / 周日 / 节假日补贴：和全额发的行一样按 § {2}b 拆成免税 / 应税）在当月或以后的工资里单独发。计件总额低于保底只发保底（补贴照发），绝不扣回。每行的保底、超出各只发一次（锁定时记进付款记录）。同一份活只发一次保底：同一个柜（同一天、同一装卸方向）录了两行的，只有一行发保底；同一个人同一天时间重叠的行，重叠的时间只发一次保底，已经发了工资的时间也不再发保底。没有工时的行不估算，列在「工时缺失」，工资截止日（工资月最后一天）前 {3} 天起每天提醒现场负责人和 HR，在「工时」里点「更正工时」补录。数量在第一次发工资前就确认了的行照旧全额发，不拆。": {
+    "de": "Garantiebetrag vorab ({0}b): Für Stücklohn- / Containerentladungszeilen, für die bis zum Lohnstichtag noch keine Mengenbestätigung unserer Seite vorliegt, wird vorab ein Garantiebetrag gezahlt = gestempelte Arbeitszeit dieser Zeile × max(vertraglicher Garantie-Stundenlohn, am Tag geltender Mindestlohn: MiLoG oder Lohnuntergrenze der Arbeitnehmerüberlassung). Nach der Mengenbestätigung wird der Teil, der den Garantiebetrag übersteigt (Stücklohn / Containerentladung / KPI-Lohn − bereits gezahlter Garantiebetrag, mindestens {1}, zuzüglich der Nacht- / Sonntags- / Feiertagszuschläge dieser Zeile: wie bei vollständig gezahlten Zeilen nach § {2}b in steuerfrei / steuerpflichtig aufgeteilt) im laufenden oder in einem späteren Lohnmonat gesondert ausgezahlt. Liegt die Stücklohnsumme unter dem Garantiebetrag, wird nur der Garantiebetrag gezahlt (Zuschläge werden gezahlt) und niemals zurückgefordert. Garantiebetrag und Differenz werden je Zeile nur einmal gezahlt (beim Sperren in den Zahlungsnachweis eingetragen). Für dieselbe Arbeit wird nur einmal ein Garantiebetrag gezahlt: Wurden für denselben Container (derselbe Tag, dieselbe Be- / Entladerichtung) zwei Zeilen erfasst, erhält nur eine Zeile den Garantiebetrag; bei Zeilen derselben Person am selben Tag mit überlappender Zeit wird die überlappende Zeit nur einmal mit Garantiebetrag vergütet, und bereits vergütete Zeit erhält keinen Garantiebetrag mehr. Zeilen ohne Arbeitszeit werden nicht geschätzt, sondern unter „Fehlende Arbeitszeit“ aufgeführt; ab {3} Tagen vor dem Lohnstichtag (letzter Tag des Lohnmonats) werden Standortleitung und HR täglich erinnert und tragen die Zeit unter „Stunden“ über „Arbeitszeit korrigieren“ nach. Zeilen, deren Menge schon vor der ersten Lohnzahlung bestätigt wurde, werden wie bisher voll gezahlt und nicht aufgeteilt."
+  },
+  "全部已关联": {
+    "de": "Alle zugeordnet"
+  },
+  "全部已绑定": {
+    "de": "Alle verknüpft"
+  },
+  "全部（IT）": {
+    "de": "Alle (IT)"
+  },
+  "公司代表": {
+    "de": "Vertreter der Firma"
+  },
+  "公司要被 IHK 认可为培训企业（培训场所合格、比例合理，§ {0} BBiG），并有通过 AEVO 带教资格考试的带教人（§§ {1}–{2} BBiG）。先约 IHK 培训顾问，认可后在「集团 › 公司」勾选。": {
+    "de": "Die Firma muss von der IHK als Ausbildungsbetrieb anerkannt sein (geeignete Ausbildungsstätte, angemessenes Verhältnis, § {0} BBiG) und Ausbilder mit bestandener AEVO-Prüfung haben (§§ {1}–{2} BBiG). Zuerst einen Termin bei der IHK-Ausbildungsberatung vereinbaren, nach der Anerkennung unter „Konzern › Firmen“ ankreuzen."
+  },
+  "共享仓库按甲方维度无法归因，需先在合同/工作包层分账。": {
+    "de": "Gemeinsam genutzte Lager lassen sich nicht einem einzelnen Kunden zuordnen; die Kosten müssen zuerst auf Vertrags- bzw. Arbeitspaketebene aufgeteilt werden."
+  },
+  "关联甲方": {
+    "de": "Kunde zuordnen"
+  },
+  "其他 OpenAI 兼容接口": {
+    "de": "Andere OpenAI-kompatible Schnittstelle"
+  },
+  "写邮件 · 选附件": {
+    "de": "E-Mail schreiben · Anhang wählen"
+  },
+  "列表筛选与导出": {
+    "de": "Listenfilter und Export"
+  },
+  "利润率 {0}%": {
+    "de": "Gewinnmarge {0} %"
+  },
+  "到 {0} 小时上限": {
+    "de": "Bis zur Obergrenze von {0} Stunden"
+  },
+  "到「外部顾问与合规 › 必须项」找到这一条：做完点「完成」并上传凭证；不会做点「向行政提问」。": {
+    "de": "Unter „Berater & Compliance › Pflichten“ diesen Punkt suchen: Nach Erledigung „Abgeschlossen“ klicken und den Nachweis hochladen; bei Unsicherheit „Verwaltung fragen“."
+  },
+  "到「工单 / 改进建议 › 全部」打开：新的点「接单」，做完点「交验证」；{0} 天没人接的会标红。": {
+    "de": "Unter „Tickets / Verbesserungen › Alle“ öffnen: Neue mit „Annehmen“ übernehmen, nach Erledigung „Zur Prüfung übergeben“; Tickets, die {0} Tage niemand angenommen hat, werden rot markiert."
+  },
+  "到「工单 / 改进建议 › 我的工单」打开：「等提出人补充」就在评论里回答；「待提出人验证」就点「确认完成」或「退回」。": {
+    "de": "Unter „Tickets / Verbesserungen › Meine Tickets“ öffnen: Bei „Rückfrage an den Melder“ im Kommentar antworten; bei „Prüfung durch den Melder ausstehend“ „Abschluss bestätigen“ oder „Zurückweisen“ wählen."
+  },
+  "到「消息」打开未读的；看完会自动标为已读。": {
+    "de": "Unter „Nachrichten“ ungelesene öffnen; sie werden danach automatisch als gelesen markiert."
+  },
+  "到「部门流转 / 行政协调 › 车辆 / 油卡 / 网络」点这项资产：办完（TÜV、保险续保、合同续约）后把「下次续约 / 检查」改成下一次的日期并保存。": {
+    "de": "Unter „Abteilungsvorgänge / Verwaltung › Fahrzeuge / Tankkarten / Netzwerk“ den Posten anklicken: Nach Erledigung (TÜV, Versicherungsverlängerung, Vertragsverlängerung) „Nächster Termin (Verlängerung / Prüfung)“ auf das nächste Datum setzen und speichern."
+  },
+  "到「部门流转 / 行政协调」打开这一条，看完说明后点「处理」：通过 / 退回 / 驳回，或指定下一步处理人。": {
+    "de": "Unter „Abteilungsvorgänge / Verwaltung“ diesen Vorgang öffnen, nach dem Lesen der Beschreibung „Bearbeitung“ klicken: genehmigen / zurückweisen / ablehnen oder den nächsten Bearbeiter bestimmen."
+  },
+  "到「部门流转 / 行政协调」打开，读流转记录里对方写的原因；补齐后重新发起。": {
+    "de": "Unter „Abteilungsvorgänge / Verwaltung“ öffnen, im Verlauf die Begründung der Gegenseite lesen; nach der Ergänzung erneut einreichen."
+  },
+  "到「问题监控」：先点「认领」，交给别人点「指派」，解决了点「处理完」并写一句结果。是系统本身的毛病就点「转工单」交给 IT。": {
+    "de": "Im „Störungsmonitor“: Zuerst „Übernehmen“, zur Weitergabe „Zuweisen“, nach der Lösung „Abschließen“ und das Ergebnis in einem Satz notieren. Liegt der Fehler im System selbst, „In Ticket umwandeln“ und an die IT übergeben."
+  },
+  "到期复训": {
+    "de": "Fällige Wiederholungsschulung"
+  },
+  "到期资产": {
+    "de": "Fällige Anlagen"
+  },
+  "到期（{0}）": {
+    "de": "Fällig ({0})"
+  },
+  "南部 · 自有员工 {0} 人": {
+    "de": "Süd · eigene Mitarbeiter: {0}"
+  },
+  "叉车驾驶（要证书）\n书面驾驶委托（Fahrauftrag）；每年安全指导（方案 {0}）": {
+    "de": "Gabelstaplerfahren (Nachweis erforderlich)\nSchriftlicher Fahrauftrag; jährliche Unterweisung (Plan {0})"
+  },
+  "双元制 Ausbildung、合法降本工具": {
+    "de": "Duale Ausbildung, Werkzeuge zur rechtmäßigen Kostensenkung"
+  },
+  "双元制学徒培训": {
+    "de": "Duale Berufsausbildung"
+  },
+  "发布前每个人的合同里要有每周工时和每周工作天数（「员工」→ 打开该员工 → 合同），否则账户算不出应出勤、Plus / Minus 都不准。排好后在「现场派工」发布，工人手机上就能看到。": {
+    "de": "Vor der Veröffentlichung muss im Vertrag jeder Person die Wochenarbeitszeit und die Anzahl der Wochenarbeitstage stehen („Mitarbeiter“ → Mitarbeiter öffnen → Vertrag), sonst kann das Konto weder Sollzeit noch Plus / Minus richtig berechnen. Nach der Planung unter „Einsatzplanung vor Ort“ veröffentlichen; dann sehen es die Mitarbeiter auf dem Handy."
+  },
+  "发布时选改版类别：小改不用重新确认；大改、安全相关要所有人重新确认。发布的版本带哈希，永远不改。": {
+    "de": "Bei der Veröffentlichung die Art der Überarbeitung wählen: Kleine Änderungen müssen nicht neu bestätigt werden; große und sicherheitsrelevante müssen von allen neu bestätigt werden. Veröffentlichte Versionen tragen einen Hash und werden nie geändert."
+  },
+  "发布版本": {
+    "de": "Veröffentlichte Version"
+  },
+  "只带工号": {
+    "de": "Nur Personalnummer"
+  },
+  "合同岗位": {
+    "de": "Vertragsposition"
+  },
+  "合规到期": {
+    "de": "Compliance-Fristen"
+  },
+  "合规必须项到期": {
+    "de": "Fällige Compliance-Pflichten"
+  },
+  "合规提示": {
+    "de": "Compliance-Hinweis"
+  },
+  "合规资料": {
+    "de": "Compliance-Unterlagen"
+  },
+  "同意 / 资料齐": {
+    "de": "Einwilligung / Unterlagen vollständig"
+  },
+  "同步出错": {
+    "de": "Synchronisierungsfehler"
+  },
+  "名 + 姓的首字母（如「Ahmed K.」）": {
+    "de": "Vorname + Anfangsbuchstabe des Nachnamens (z. B. „Ahmed K.“)"
+  },
+  "名单和单点登录都按这个设置把名字带进 WMS；客户门户和甲方账号永远看不到工人姓名。改了以后，WMS 下一轮同步（约 {0} 分钟）生效。": {
+    "de": "Liste und Single Sign-on übernehmen die Namen nach dieser Einstellung ins WMS; Kundenportal und Kundenkonten sehen nie die Namen der Mitarbeiter. Nach einer Änderung gilt sie ab der nächsten WMS-Synchronisierung (ca. {0} Minuten)."
+  },
+  "名在职员工 ·": {
+    "de": "Mitarbeiter im Dienst ·"
+  },
+  "员工姓名": {
+    "de": "Name des Mitarbeiters"
+  },
+  "员工已被告知（工号和短名会下发到客户仓 WMS）": {
+    "de": "Mitarbeiter informiert (Personalnummer und Kurzname werden an das Kundenlager-WMS übermittelt)"
+  },
+  "员工点「+ 提交推荐」填被推荐人姓名、电话、目标职级（紧缺岗位 / 淡季 / 跨区勾上）；人事在列表点「审核」——推荐人要在职且过了试用期，被推荐人不能已经在池子里。{0} 天内审完。": {
+    "de": "Mitarbeiter klicken „+ Empfehlung einreichen“ und tragen Name, Telefon und Zielstufe des Empfohlenen ein (Engpassstelle / Nebensaison / regionsübergreifend ankreuzen); Personal klickt in der Liste „Prüfen“ — der Empfehlende muss beschäftigt und nach der Probezeit sein, der Empfohlene darf noch nicht im Talentpool sein. Prüfung innerhalb von {0} Tagen."
+  },
+  "员工确认": {
+    "de": "Bestätigung durch den Mitarbeiter"
+  },
+  "回推计件": {
+    "de": "Akkord zurückmelden"
+  },
+  "图形与导航规范（VISUAL_GUIDE）": {
+    "de": "Grafik- und Navigationsrichtlinie (VISUAL_GUIDE)"
+  },
+  "在「仓库」页给每个仓选模式：不用 WMS（甲方用自己的系统，我们只派人）、只记作业、作业中枢、自营仓（暂不开放）。只有「只记作业」和「作业中枢」会把 HR 建的作业下发成 WMS 任务。": {
+    "de": "Auf der Seite „Lager“ für jedes Lager den Modus wählen: kein WMS (der Kunde nutzt sein eigenes System, wir stellen nur Personal), nur Tätigkeiten erfassen, Arbeitsdrehscheibe, eigenes Lager (noch nicht freigegeben). Nur „nur Tätigkeiten erfassen“ und „Arbeitsdrehscheibe“ geben von HR angelegte Arbeiten als WMS-Aufgaben aus."
+  },
+  "在「客户合同与工作包 › ① 甲方 × 仓库」关联；自营仓跳过。": {
+    "de": "Verknüpfen unter „Kundenverträge / Arbeitspakete › ① Kunde × Lager“; eigene Lager überspringen."
+  },
+  "在「工时」里找到这一行，点「更正工时」填上下班时间和休息（必须写原因；件数和金额不变，改动留审计，本人可以在「我的工时」对新的工时提异议）": {
+    "de": "Unter „Stunden“ diese Zeile suchen, „Arbeitszeit korrigieren“ klicken und Beginn, Ende und Pause eintragen (Begründung erforderlich; Stückzahl und Betrag bleiben, die Änderung wird protokolliert, die Person kann unter „Meine Arbeitszeiten“ der neuen Arbeitszeit widersprechen)"
+  },
+  "在矩阵里点格子：选等级（L{0} 在训 / L{1} 合格 / L{2} 带教放行）、有效期、评估人；要证书的技能一定要上传证书，否则派工不认。": {
+    "de": "In der Matrix auf das Feld klicken: Stufe (L{0} in Ausbildung / L{1} qualifiziert / L{2} Freigabe mit Anleitung), Gültigkeit und Bewerter wählen; bei Qualifikationen mit Nachweispflicht muss der Nachweis hochgeladen werden, sonst wird die Zuteilung nicht anerkannt."
+  },
+  "地址、商业登记、总经理、Steuernummer 或 USt-IdNr.、IBAN": {
+    "de": "Adresse, Handelsregister, Geschäftsführer, Steuernummer oder USt-IdNr., IBAN"
+  },
+  "填模型 ID": {
+    "de": "Modell-ID eingeben"
+  },
+  "处理活动记录（VVT）已写进这条人员名单数据流": {
+    "de": "Das Verarbeitungsverzeichnis (VVT) wurde in diesen Datenfluss der Personalliste aufgenommen"
+  },
+  "处置审批与交接\n销毁要审批人（方案 {0}）": {
+    "de": "Entsorgungsfreigabe und Übergabe\nVernichtung erfordert Genehmiger (Plan {0})"
+  },
+  "外部数据保护官": {
+    "de": "Externer Datenschutzbeauftragter"
+  },
+  "外部顾问、必须项、风险事件、工时证据效力": {
+    "de": "Externe Berater, Pflichten, Risikoereignisse, Beweiskraft von Arbeitszeitnachweisen"
+  },
+  "外部顾问与合规指导（财税 / 法务 / 安全员 / 企业医生 / 保险 / 协会）": {
+    "de": "Externe Berater und Compliance-Leitfaden (Steuern / Recht / Sicherheitsbeauftragter / Betriebsarzt / Versicherung / Verbände)"
+  },
+  "字节 豆包（火山方舟）": {
+    "de": "ByteDance Doubao (Volcano Ark)"
+  },
+  "学徒不是廉价劳动力：只能安排和培训有关的工作，带教人要真的带（§ {0} Abs. {1} BBiG）。": {
+    "de": "Auszubildende sind keine billigen Arbeitskräfte: Es dürfen nur ausbildungsbezogene Tätigkeiten übertragen werden, und der Ausbilder muss wirklich ausbilden (§ {0} Abs. {1} BBiG)."
+  },
+  "学徒全日制每周培训时间（含职业学校；低于它算 Teilzeitausbildung，§ {0}a BBiG，{1}–{2}）": {
+    "de": "Wöchentliche Ausbildungszeit bei Vollzeit (einschließlich Berufsschule; darunter gilt als Teilzeitausbildung, § {0}a BBiG, {1}–{2})"
+  },
+  "安全员、企业医生、岗前培训、事故处理": {
+    "de": "Sicherheitsbeauftragter, Betriebsarzt, Einweisung, Unfallbearbeitung"
+  },
+  "安全员与企业医生（节选自外部顾问与合规指导）": {
+    "de": "Sicherheitsbeauftragter und Betriebsarzt (Auszug aus dem Leitfaden Externe Berater und Compliance)"
+  },
+  "安全指导": {
+    "de": "Sicherheitsunterweisung"
+  },
+  "安全指导（Unterweisung）（要证书）\n方案 {0} 引 § {1} ArbSchG、DGUV Vorschrift {2} § {3}（至少每年一次并留书面记录）": {
+    "de": "Unterweisung (Nachweis erforderlich)\nPlan {0} nennt § {1} ArbSchG, DGUV Vorschrift {2} § {3} (mindestens jährlich, schriftlich dokumentiert)"
+  },
+  "完成 · 上看板": {
+    "de": "Fertig · aufs Board"
+  },
+  "客户价格：成本价 = 工资底线 × {0}（含社保、休假、病假）": {
+    "de": "Kundenpreis: Selbstkosten = Lohnuntergrenze × {0} (inkl. Sozialversicherung, Urlaub, Krankheit)"
+  },
+  "家仓 / 第二仓库 {0} 人，只靠驻场 {1} 人": {
+    "de": "Stamm- / Zweitlager: {0} Personen, nur über Standorteinsatz: {1} Personen"
+  },
+  "对外接口（YBKPI 与卸柜软件）": {
+    "de": "Externe Schnittstellen (YBKPI und Container-Software)"
+  },
+  "对方 USt-IdNr.": {
+    "de": "USt-IdNr. der Gegenseite"
+  },
+  "对方代表": {
+    "de": "Vertreter der Gegenseite"
+  },
+  "对方公司": {
+    "de": "Firma der Gegenseite"
+  },
+  "对方商业登记": {
+    "de": "Handelsregister der Gegenseite"
+  },
+  "对方地址": {
+    "de": "Adresse der Gegenseite"
+  },
+  "对比客户价": {
+    "de": "Mit Kundenpreis vergleichen"
+  },
+  "工人合同与 GVP 说明": {
+    "de": "Arbeitsverträge und GVP-Erläuterung"
+  },
+  "工人手机端与仓库终端说明": {
+    "de": "Erläuterung Mitarbeiter-Handy und Lagerterminal"
+  },
+  "工人账号关联员工": {
+    "de": "Mitarbeiterkonto mit Mitarbeiter verknüpfen"
+  },
+  "工单待 IT 处理": {
+    "de": "Tickets zur Bearbeitung durch die IT"
+  },
+  "工单（IT 改进）与邮件 / 信函：怎么想、怎么做": {
+    "de": "Tickets (IT-Verbesserungen) und E-Mails / Briefe: Denkweise und Vorgehen"
+  },
+  "工时 {0} · 作业 {1} · 未匹配 {2}": {
+    "de": "Stunden {0} · Tätigkeiten {1} · Nicht zugeordnet {2}"
+  },
+  "工时、三方核验、组织链条、运营口径、WMS 对接": {
+    "de": "Arbeitszeiten, Dreifach-Bestätigung, Organisationsketten, betriebliche Kennzahlen, WMS-Anbindung"
+  },
+  "工时记录合规与证据效力": {
+    "de": "Arbeitszeitnachweise: Compliance und Beweiskraft"
+  },
+  "工资月、Zeitkonto、§ {0}b 免税补贴、现金账、账单与 DATEV": {
+    "de": "Lohnmonat, Zeitkonto, steuerfreie Zulagen nach § {0}b, Kassenbuch, Rechnungen und DATEV"
+  },
+  "已修改默认密码": {
+    "de": "Standardpasswort geändert"
+  },
+  "已告知员工": {
+    "de": "Mitarbeiter informiert"
+  },
+  "已确认 {0} 条": {
+    "de": "Bestätigt: {0}"
+  },
+  "平板 / 点名 / 扫码 / 定位": {
+    "de": "Tablet / Anwesenheitsaufruf / Scannen / Ortung"
+  },
+  "年假天数": {
+    "de": "Urlaubstage"
+  },
+  "应收账款保理与信用保险指导": {
+    "de": "Leitfaden Forderungsabtretung (Factoring) und Kreditversicherung"
+  },
+  "开票 / 发放": {
+    "de": "Rechnungsstellung / Auszahlung"
+  },
+  "当前时薪": {
+    "de": "Aktueller Stundensatz"
+  },
+  "待发 €{0} · 已发 €{1}": {
+    "de": "Auszuzahlen €{0} · ausgezahlt €{1}"
+  },
+  "待提出人验证": {
+    "de": "Prüfung durch den Melder ausstehend"
+  },
+  "待确认 {0}": {
+    "de": "Zu bestätigen {0}"
+  },
+  "德国员工入职与试工流程": {
+    "de": "Einstellung und Probearbeit deutscher Mitarbeiter"
+  },
+  "快照过期": {
+    "de": "Snapshot veraltet"
+  },
+  "成本与最低报价": {
+    "de": "Kosten und Mindestangebot"
+  },
+  "我发起的流转被退回 / 驳回": {
+    "de": "Von mir angestoßener Vorgang zurückgewiesen / abgelehnt"
+  },
+  "我方 BIC": {
+    "de": "Unsere BIC"
+  },
+  "我方 IBAN": {
+    "de": "Unsere IBAN"
+  },
+  "我方 USt-IdNr.": {
+    "de": "Unsere USt-IdNr."
+  },
+  "我方代表": {
+    "de": "Unser Vertreter"
+  },
+  "我方商业登记": {
+    "de": "Unser Handelsregister"
+  },
+  "我方地址": {
+    "de": "Unsere Adresse"
+  },
+  "我方派遣许可": {
+    "de": "Unsere Überlassungserlaubnis"
+  },
+  "我的工单需要我补充 / 验收": {
+    "de": "Mein Ticket braucht meine Ergänzung / Abnahme"
+  },
+  "我的进行中 {0}": {
+    "de": "Meine laufenden {0}"
+  },
+  "所有金额逐步向上取整到分：最低报价只会偏高，不会偏低": {
+    "de": "Alle Beträge werden Schritt für Schritt auf den Cent aufgerundet: Das Mindestangebot fällt höchstens zu hoch aus, nie zu niedrig"
+  },
+  "打卡照常记录": {
+    "de": "Stempelungen werden wie gewohnt erfasst"
+  },
+  "批量翻译": {
+    "de": "Stapelübersetzung"
+  },
+  "技能目录": {
+    "de": "Qualifikationskatalog"
+  },
+  "报税缴税、延期、保理与信用保险、稽查应对": {
+    "de": "Steuererklärung und -zahlung, Fristverlängerung, Factoring und Kreditversicherung, Umgang mit Prüfungen"
+  },
+  "抽查修正": {
+    "de": "Stichprobenkorrektur"
+  },
+  "招生（实习 / EQ）": {
+    "de": "Einschreibung (Praktikum / EQ)"
+  },
+  "按德国当地日期 {0}": {
+    "de": "Nach deutschem Ortsdatum {0}"
+  },
+  "换模块维修\n需要 ESD 培训；接市电的设备至少是 EuP，在 EFK 监督下做（方案 {0}）": {
+    "de": "Modulaustausch-Reparatur\nESD-Schulung erforderlich; an Geräten mit Netzanschluss mindestens EuP, unter Aufsicht einer EFK (Plan {0})"
+  },
+  "接受 / 转合同": {
+    "de": "Annehmen / in Vertrag überführen"
+  },
+  "收集界面文字": {
+    "de": "Oberflächentexte sammeln"
+  },
+  "数据保密承诺（要证书）\n法定角色：书面承诺（方案 {0} 引 Art. {1} Abs. {2} lit. b、Art. {3} DSGVO）": {
+    "de": "Verschwiegenheitsverpflichtung zum Datenschutz (Nachweis erforderlich)\nGesetzliche Rolle: schriftliche Verpflichtung (Plan {0} nennt Art. {1} Abs. {2} lit. b, Art. {3} DSGVO)"
+  },
+  "数据擦除与保密": {
+    "de": "Datenlöschung und Geheimhaltung"
+  },
+  "数据擦除（要证书）\n擦除培训 + 保密承诺（方案 {0} 引 Art. {1} Abs. {2} lit. b、Art. {3} DSGVO）": {
+    "de": "Datenlöschung (Nachweis erforderlich)\nLöschschulung + Verschwiegenheitsverpflichtung (Plan {0} nennt Art. {1} Abs. {2} lit. b, Art. {3} DSGVO)"
+  },
+  "数据齐全": {
+    "de": "Daten vollständig"
+  },
+  "更新于 {0}": {
+    "de": "Aktualisiert um {0}"
+  },
+  "月报用的全是系统里已有的数据：「现场派工」完成的任务（准时率）、「作业记录」的数量和错误数（错误率）、打卡（工时）、问题监控和质量事件；对接了 WMS 的仓库还有 WMS 每天推送的仓内指标（收货准确率、当日发出率、账实相符率、货损）。哪个仓库没数据，先去把上月的任务 / 作业记录补齐，再回来。没对接 WMS 的仓库：在「客户仓 WMS」点「生成对接码」，粘到 WMS 的「系统设置 › 对接 HR 系统」。": {
+    "de": "Der Monatsbericht verwendet nur Daten, die bereits im System vorhanden sind: erledigte Aufgaben aus „Einsatzplanung vor Ort“ (Termintreue), Anzahl und Fehler der „Tätigkeitserfassung“ (Fehlerquote), Stempelzeiten (Arbeitszeit), Störungsmonitor und Qualitätsvorfälle; bei Lagern mit WMS-Anbindung zusätzlich die täglich vom WMS übermittelten Lagerkennzahlen (Wareneingangsgenauigkeit, Tagesversandquote, Bestandsgenauigkeit, Schäden). Hat ein Lager keine Daten, zuerst die Aufgaben / Tätigkeitseinträge des Vormonats nachtragen und dann zurückkommen. Lager ohne WMS-Anbindung: in „Kundenlager-WMS“ auf „Anbindungscode erzeugen“ klicken und den Code im WMS unter „Systemeinstellungen › HR-System anbinden“ einfügen."
+  },
+  "服务合同（Dienstvertrag）": {
+    "de": "Dienstvertrag"
+  },
+  "未匹配的 WMS 动作": {
+    "de": "Nicht zugeordnete WMS-Aktionen"
+  },
+  "未指定举报渠道": {
+    "de": "Meldekanal nicht festgelegt"
+  },
+  "未指定企业医生": {
+    "de": "Betriebsarzt nicht festgelegt"
+  },
+  "未指定保险经纪": {
+    "de": "Versicherungsmakler nicht festgelegt"
+  },
+  "未指定劳动法律师": {
+    "de": "Fachanwalt für Arbeitsrecht nicht festgelegt"
+  },
+  "未指定外国人法律师": {
+    "de": "Fachanwalt für Ausländerrecht nicht festgelegt"
+  },
+  "未指定外部数据保护官": {
+    "de": "Externer Datenschutzbeauftragter nicht festgelegt"
+  },
+  "未指定安全专员": {
+    "de": "Sicherheitsbeauftragter nicht festgelegt"
+  },
+  "未指定工伤保险机构": {
+    "de": "Berufsgenossenschaft nicht festgelegt"
+  },
+  "未指定税务师": {
+    "de": "Steuerberater nicht festgelegt"
+  },
+  "未指定行业协会": {
+    "de": "Branchenverband nicht festgelegt"
+  },
+  "未绑定仓库：r{0}wh": {
+    "de": "Nicht zugeordnetes Lager: r{0}wh"
+  },
+  "未读消息": {
+    "de": "Ungelesene Nachrichten"
+  },
+  "本人确认或纸面签字": {
+    "de": "Bestätigung durch die Person oder Unterschrift auf Papier"
+  },
+  "本月在审 {0} 条": {
+    "de": "{0} Einträge in diesem Monat in Prüfung"
+  },
+  "标准工时": {
+    "de": "Regelarbeitszeit"
+  },
+  "核对（未达标项）": {
+    "de": "Abgleich (nicht erreichte Punkte)"
+  },
+  "每个现场里只靠家仓或副仓进场、没有驻场的人。HR 给他们补驻场；派遣现场先发点名书；已经在派遣现场没驻场干过活的交律师。": {
+    "de": "Personen, die an einem Standort nur über das Stamm- oder Zweitlager Zugang haben und keinen Standorteinsatz besitzen. HR ergänzt den Standorteinsatz; an Standorten mit Arbeitnehmerüberlassung zuerst das Konkretisierungsschreiben senden; Personen, die an einem Überlassungsstandort bereits ohne Standorteinsatz gearbeitet haben, gehen an die Rechtsberatung."
+  },
+  "每套 WMS 服务登记一次：地址 + 平台密钥（和那套 WMS 的环境变量 WMS_PLATFORM_KEY 相同）。密钥加密保存，界面上只显示末 {0} 位。": {
+    "de": "Jede WMS-Instanz wird einmal registriert: Adresse + Plattformschlüssel (identisch mit der Umgebungsvariable WMS_PLATFORM_KEY dieser WMS-Instanz). Der Schlüssel wird verschlüsselt gespeichert; in der Oberfläche werden nur die letzten {0} Stellen angezeigt."
+  },
+  "每家合作中的供应商点「编辑」填合同号、合同开始 / 结束和结算周期；到期的先续签再派活。派遣类供应商还要核 AÜG 许可，许可和到期提醒在「外部顾问与合规」。「关系」由 HR 核查后选：借给我们（有 AÜG 许可、签了派遣合同、点名到人）/ 分包（只登记进出，不按小时结算）/ 不合规（不再安排）；未核查的供应商的人一打卡，HR 和运营总监就收到红色提醒。": {
+    "de": "Bei jedem laufenden Lieferanten auf „Bearbeiten“ klicken und Vertragsnummer, Vertragsbeginn / -ende sowie Abrechnungszeitraum eintragen; abgelaufene Verträge zuerst verlängern, dann Arbeit zuweisen. Bei Überlassungslieferanten zusätzlich die AÜG-Erlaubnis prüfen; Erlaubnis und Ablaufhinweise stehen unter „Externe Berater und Compliance“. Die „Beziehung“ wählt HR nach der Prüfung: an uns verliehen (AÜG-Erlaubnis vorhanden, Überlassungsvertrag geschlossen, namentlich benannt) / Subunternehmer (nur Ein- und Ausgang erfasst, keine Abrechnung nach Stunden) / nicht konform (keine weitere Einplanung). Sobald eine Person eines ungeprüften Lieferanten stempelt, erhalten HR und die Betriebsleitung eine rote Warnung."
+  },
+  "每月 {0} 日提醒运营生成上月 SLA 月报（只提醒，不自动发给甲方）": {
+    "de": "Am {0}. jedes Monats wird der Betrieb daran erinnert, den SLA-Monatsbericht des Vormonats zu erstellen (nur Erinnerung, es wird nicht automatisch an den Kunden gesendet)"
+  },
+  "没打开（默认关）": {
+    "de": "Nicht aktiviert (standardmäßig aus)"
+  },
+  "没打开：下发给 WMS 的快照里没有人员名单，WMS 照阶段 {0} 的做法在单点登录时建号。打开前请确认处理活动记录已更新、员工已告知。": {
+    "de": "Nicht aktiviert: Der an das WMS übermittelte Snapshot enthält keine Personalliste; das WMS legt Konten wie in Phase {0} beim Single Sign-on an. Vor dem Aktivieren bitte prüfen, dass das Verarbeitungsverzeichnis aktualisiert und die Mitarbeiter informiert sind."
+  },
+  "没打开：家仓、副仓和驻场都放行（和以前一样）。清单清空后再打开。": {
+    "de": "Nicht aktiviert: Stamm-, Zweitlager und Standorteinsatz werden zugelassen (wie bisher). Erst nach Abarbeiten der Liste aktivieren."
+  },
+  "没挂工作包的工时、柜记录、作业记录，账单不再自动算到甲方在这个仓唯一的工作包上，也就不进账单草稿。在这里逐条归到正确的工作包：只能选作业日生效、记录上的人当天派驻在上面的工作包（派遣和承揽不混用）。": {
+    "de": "Arbeitszeiten, Containerprotokolle und Tätigkeitseinträge ohne Arbeitspaket werden nicht mehr automatisch dem einzigen Arbeitspaket des Kunden in diesem Lager zugerechnet und gelangen daher nicht in den Rechnungsentwurf. Hier einzeln dem richtigen Arbeitspaket zuordnen: Wählbar sind nur Arbeitspakete, die am Arbeitstag gültig sind und in denen die Person an diesem Tag eingesetzt war (Überlassung und Werkvertrag werden nicht vermischt)."
+  },
+  "没有报价单先点右上「+ 新建报价单」（在「客户线索」点「生成报价单」会自动带过来）。选中左侧草稿 → 点「成本测算」填平均职级、人数、目标毛利率 → 得到每小时成本和建议报价。「等级成本表」是内部资料，不要发给客户。": {
+    "de": "Ohne Angebot zuerst oben rechts auf „+ Neues Angebot“ klicken (in „Kunden-Leads“ wird bei „Angebot erstellen“ alles automatisch übernommen). Den Entwurf links auswählen → „Kostenkalkulation“: durchschnittliche Stufe, Personenzahl und Zielmarge eintragen → Kosten je Stunde und empfohlenes Angebot erscheinen. Die „Kostentabelle je Stufe“ ist intern und darf nicht an Kunden weitergegeben werden."
+  },
+  "没确认的派不了": {
+    "de": "Unbestätigte können nicht eingeteilt werden"
+  },
+  "津贴不能低于入学年份的法定最低标准，并且每年上涨（§ {0} BBiG）；学徒不适用最低工资（§ {1} Abs. {2} MiLoG）。": {
+    "de": "Die Vergütung darf den gesetzlichen Mindestsatz des Einstiegsjahres nicht unterschreiten und steigt jährlich (§ {0} BBiG); für Auszubildende gilt kein Mindestlohn (§ {1} Abs. {2} MiLoG)."
+  },
+  "派工自动检查": {
+    "de": "Automatische Prüfung der Einsatzplanung"
+  },
+  "派遣 / 到岗": {
+    "de": "Überlassung / Anwesenheit"
+  },
+  "派遣 €{0} → €{1}": {
+    "de": "Überlassung €{0} → €{1}"
+  },
+  "派遣现场：先发点名书，再补派遣驻场": {
+    "de": "Überlassungsstandort: zuerst das Konkretisierungsschreiben senden, dann den Standorteinsatz nachtragen"
+  },
+  "派遣（AÜG）": {
+    "de": "Überlassung (AÜG)"
+  },
+  "派驻 {0} 人": {
+    "de": "{0} Personen eingesetzt"
+  },
+  "派驻人员": {
+    "de": "Eingesetzte Personen"
+  },
+  "流程图与助手、图形规范、权限、接口": {
+    "de": "Flussdiagramm und Assistent, Grafikrichtlinie, Berechtigungen, Schnittstellen"
+  },
+  "流程图与智能助手说明": {
+    "de": "Erläuterung zu Flussdiagramm und intelligentem Assistenten"
+  },
+  "清单：只靠家仓 / 副仓进场": {
+    "de": "Liste: Zugang nur über Stamm- / Zweitlager"
+  },
+  "满试用期": {
+    "de": "Probezeit abgeschlossen"
+  },
+  "火山方舟 console.volcengine.com/ark → API Key；模型填方舟里的模型 ID 或接入点 ep-…": {
+    "de": "Volcano Ark: console.volcengine.com/ark → API Key; als Modell die Modell-ID aus Ark oder den Endpunkt ep-… eintragen"
+  },
+  "点「+ 添加人才」填姓名、电话、用工来源（自有 / 供应商）、招聘渠道、意向业务线和可到岗日期；官网投递的自动进池并带简历（选中后点「查看简历」）。": {
+    "de": "Auf „+ Talent hinzufügen“ klicken und Name, Telefon, Beschäftigungsquelle (eigene Mitarbeiter / Lieferant), Recruiting-Kanal, gewünschten Geschäftsbereich und mögliches Eintrittsdatum eintragen; Bewerbungen über die Website landen automatisch im Pool, samt Lebenslauf (nach Auswahl auf „Lebenslauf ansehen“ klicken)."
+  },
+  "点右上「+ 新建用工需求」：填仓库代码、业务线、岗位、人数、开始 / 结束日期、班次、客户结算方式和单价。优先级选「高」的排在前面。": {
+    "de": "Oben rechts auf „+ Neuer Personalbedarf“ klicken: Lagercode, Geschäftsbereich, Stelle, Anzahl, Beginn / Ende, Schicht, Abrechnungsart des Kunden und Preis eintragen. Priorität „Hoch“ erscheint zuerst."
+  },
+  "片区（用「、」或逗号分隔；仓库、区域经理的绑定片区和片区任命只能用这里的名称）": {
+    "de": "Regionen (getrennt durch „、“ oder Komma; Zuordnungen von Lagern, Regionalleitungen und Regionsbestellungen können nur diese Namen verwenden)"
+  },
+  "现场序列 · BOC": {
+    "de": "Standortkette · BOC"
+  },
+  "现场序列 · DBG": {
+    "de": "Standortkette · DBG"
+  },
+  "现场序列 · UNA": {
+    "de": "Standortkette · UNA"
+  },
+  "现场派工、打卡、计件；工时和作业记录按工作包入账。": {
+    "de": "Einsatzplanung vor Ort, Stempeln, Stücklohn; Arbeitszeiten und Tätigkeitseinträge werden je Arbeitspaket verbucht."
+  },
+  "现场问题": {
+    "de": "Probleme vor Ort"
+  },
+  "现场问题（问题监控）": {
+    "de": "Probleme vor Ort (Störungsmonitor)"
+  },
+  "生产数据库": {
+    "de": "Produktionsdatenbank"
+  },
+  "用户切换语言": {
+    "de": "Sprachwechsel durch den Benutzer"
+  },
+  "甲方合同附件：SLA、变更单（CO）与配套模板": {
+    "de": "Kundenvertragsanlagen: SLA, Änderungsauftrag (CO) und zugehörige Vorlagen"
+  },
+  "界面翻译与 AI 供应商说明": {
+    "de": "Erläuterung zur Oberflächenübersetzung und zu KI-Anbietern"
+  },
+  "登记部门邮箱": {
+    "de": "Abteilungs-E-Mail-Adresse erfassen"
+  },
+  "离职日期": {
+    "de": "Austrittsdatum"
+  },
+  "等提出人补充": {
+    "de": "Wartet auf Ergänzung durch den Melder"
+  },
+  "签约 + IHK 登记": {
+    "de": "Vertragsabschluss + IHK-Eintragung"
+  },
+  "签署日期": {
+    "de": "Unterschriftsdatum"
+  },
+  "管理员密码": {
+    "de": "Administratorpasswort"
+  },
+  "管理员点右上「+ 新建返佣协议」：推荐人（个人要税号和 IBAN）、客户（从下拉选客户主数据，发票才能自动汇总）、层级（决定 {0}–{1} % 返佣率）、合同开始日期。建好后在列表点「生效」。": {
+    "de": "Als Administrator oben rechts auf „+ Neue Provisionsvereinbarung“ klicken: Vermittler (bei Privatpersonen mit Steuernummer und IBAN), Kunde (aus den Kundenstammdaten wählen, damit Rechnungen automatisch zusammengefasst werden), Stufe (bestimmt den Provisionssatz von {0}–{1} %), Vertragsbeginn. Nach dem Anlegen in der Liste auf „Wirksam“ klicken."
+  },
+  "组织任命": {
+    "de": "Organisatorische Bestellung"
+  },
+  "组织任命与现场链条": {
+    "de": "Organisatorische Bestellung und Standortkette"
+  },
+  "绑定作业 / 工作包": {
+    "de": "Tätigkeit / Arbeitspaket zuordnen"
+  },
+  "结业 / 转正": {
+    "de": "Ausbildungsende / Übernahme"
+  },
+  "结业后没有约定就继续上班 = 自动成为无固定期限劳动关系（§ {0} BBiG）：结业前书面说清楚留不留。": {
+    "de": "Wird nach dem Ausbildungsende ohne Vereinbarung weitergearbeitet, entsteht automatisch ein unbefristetes Arbeitsverhältnis (§ {0} BBiG): Vor Ausbildungsende schriftlich klären, ob die Person bleibt."
+  },
+  "给员工评定": {
+    "de": "Mitarbeiter beurteilen"
+  },
+  "绩效 / 结算": {
+    "de": "Leistung / Abrechnung"
+  },
+  "联系 / 报价": {
+    "de": "Kontakt / Angebot"
+  },
+  "腾讯 混元": {
+    "de": "Tencent Hunyuan"
+  },
+  "腾讯云 console.cloud.tencent.com/hunyuan → API Key；hunyuan-lite 免费": {
+    "de": "Tencent Cloud: console.cloud.tencent.com/hunyuan → API Key; hunyuan-lite ist kostenlos"
+  },
+  "腾讯文档": {
+    "de": "Tencent Docs"
+  },
+  "腾讯文档 Open API — 文档共享与通知": {
+    "de": "Tencent Docs Open API — Dokumentenfreigabe und Benachrichtigungen"
+  },
+  "行业协会": {
+    "de": "Branchenverband"
+  },
+  "行政流转与数据备份试运行": {
+    "de": "Probebetrieb Verwaltungsabläufe und Datensicherung"
+  },
+  "补驻场（挂到对的工作包上）": {
+    "de": "Standorteinsatz nachtragen (dem richtigen Arbeitspaket zuordnen)"
+  },
+  "规则模式（没有可用密钥）：没有可用的模型密钥：管理员可以在 系统设置 › 智能体模型 里粘贴密钥，或在运行环境设置 GEMINI_API_KEY / ANTHROPIC_API_KEY；现在只给规则回答": {
+    "de": "Regelmodus (kein verwendbarer Schlüssel): Es ist kein verwendbarer Modellschlüssel vorhanden; Administratoren können unter Systemeinstellungen › Agentenmodell einen Schlüssel einfügen oder in der Laufzeitumgebung GEMINI_API_KEY / ANTHROPIC_API_KEY setzen; derzeit werden nur regelbasierte Antworten gegeben"
+  },
+  "视为认可": {
+    "de": "Gilt als anerkannt"
+  },
+  "计算月份 {0}": {
+    "de": "Abrechnungsmonat {0}"
+  },
+  "认不出人：在「作业记录 › 操作员映射」把操作员账号映射到员工，再「重新匹配」；认不出作业类型：检查作业类型（WMS 动作和代码的映射见计划 {0}；receipt 按生效日期映射到 RECV）。未匹配的记录不计工资、不进账单": {
+    "de": "Person nicht erkennbar: Unter „Tätigkeitserfassung › Bediener-Mapping“ das Bedienerkonto einem Mitarbeiter zuordnen und dann „Erneut zuordnen“ klicken; Tätigkeitsart nicht erkennbar: Tätigkeitsarten prüfen (Zuordnung von WMS-Aktionen und Codes siehe Plan {0}; receipt wird je nach Gültigkeitsdatum auf RECV abgebildet). Nicht zugeordnete Einträge werden weder vergütet noch abgerechnet"
+  },
+  "记录到相关记录": {
+    "de": "In verwandte Aufzeichnungen übernehmen"
+  },
+  "记录工时 / 无工时": {
+    "de": "Arbeitszeit erfassen / keine Arbeitszeit"
+  },
+  "设 WMS 模式": {
+    "de": "WMS-Modus festlegen"
+  },
+  "试用期 {0}–{1} 个月，过了试用期企业只能因重大理由解约（§§ {2} {3} BBiG）；不得约定违约金、培训费（§ {4} BBiG）。": {
+    "de": "Probezeit {0}–{1} Monate; danach kann der Betrieb nur aus wichtigem Grund kündigen (§§ {2} {3} BBiG); Vertragsstrafen und Ausbildungskosten dürfen nicht vereinbart werden (§ {4} BBiG)."
+  },
+  "调价 / 接受": {
+    "de": "Preisanpassung / Annahme"
+  },
+  "财务 › 账单": {
+    "de": "Finanzen › Rechnungen"
+  },
+  "财务中心：工资条、账单、DATEV": {
+    "de": "Finanzzentrum: Gehaltsabrechnungen, Rechnungen, DATEV"
+  },
+  "财务操作说明（工资月 / Zeitkonto / § {0}b / 现金账）": {
+    "de": "Erläuterung zu den Finanzvorgängen (Lohnmonat / Zeitkonto / § {0}b / Kassenbuch)"
+  },
+  "财务票据与公司信息查找": {
+    "de": "Finanzbelege und Firmeninformationen nachschlagen"
+  },
+  "资产到期（车辆 TÜV / 保险 / 合同）": {
+    "de": "Fälligkeit von Anlagen (Fahrzeug-TÜV / Versicherung / Vertrag)"
+  },
+  "跨域限制": {
+    "de": "Zugriffsbeschränkung"
+  },
+  "车到了先对柜号和封条号，和记录不一致的在备注里写清楚并拍照；开始时间按实际改。": {
+    "de": "Bei Ankunft des Fahrzeugs Containernummer und Siegelnummer abgleichen; Abweichungen im Bemerkungsfeld erläutern und fotografieren; die Startzeit auf die tatsächliche Zeit setzen."
+  },
+  "较上月同期 -{0}%": {
+    "de": "-{0} % gegenüber dem gleichen Zeitraum des Vormonats"
+  },
+  "过渡期（{0} 执行事件上线之前）：Vorarbeiter 按波次在「作业记录」补录这些任务的拣货 / 打包件数（作业单号填任务号，写明原因，留审计）。补录之后这条任务就不再出现在这里": {
+    "de": "Übergangszeit (bis {0} Ausführungsereignisse online sind): Vorarbeiter tragen die Kommissionier- / Verpackungsstückzahlen dieser Aufgaben je Welle in der „Tätigkeitserfassung“ nach (als Arbeitsscheinnummer die Aufgabennummer, mit Begründung; wird protokolliert). Nach dem Nachtrag erscheint die Aufgabe hier nicht mehr"
+  },
+  "运营模块闭环与数据口径": {
+    "de": "Geschlossener Kreislauf der Betriebsmodule und Datenbasis"
+  },
+  "还差审批 {0} · 通知 {1}": {
+    "de": "Es fehlen noch Genehmigungen: {0} · Benachrichtigungen: {1}"
+  },
+  "还有 {0} 天": {
+    "de": "Noch {0} Tage"
+  },
+  "退货收货与处置": {
+    "de": "Retourenannahme und -verwertung"
+  },
+  "逆向处理与售后维修专项方案": {
+    "de": "Sonderkonzept Retourenabwicklung und After-Sales-Reparatur"
+  },
+  "逆向处理默认标准：等级、证据、SOP、费用（只换模块）": {
+    "de": "Standards für die Retourenabwicklung: Stufen, Nachweise, SOP, Kosten (nur Modulaustausch)"
+  },
+  "邮件 / 信函": {
+    "de": "E-Mail / Brief"
+  },
+  "邮件发送失败 / 信函未送达": {
+    "de": "E-Mail-Versand fehlgeschlagen / Brief nicht zugestellt"
+  },
+  "重新生成账单草稿": {
+    "de": "Rechnungsentwurf neu erzeugen"
+  },
+  "锂电池处理（要证书）\nADR {0} 培训，定期复训（方案 {1} / {2}；周期需确认）": {
+    "de": "Umgang mit Lithiumbatterien (Nachweis erforderlich)\nADR-Schulung {0}, regelmäßige Wiederholung (Plan {1} / {2}; Intervall noch zu bestätigen)"
+  },
+  "阿里云 通义千问": {
+    "de": "Alibaba Cloud Tongyi Qianwen"
+  },
+  "阿里云百炼 bailian.console.aliyun.com → API-KEY；新账号有免费额度": {
+    "de": "Alibaba Cloud Bailian: bailian.console.aliyun.com → API-KEY; neue Konten erhalten ein kostenloses Kontingent"
+  },
+  "集团共享服务（行政 / 人事 / 财务 / IT）": {
+    "de": "Konzern-Shared-Services (Verwaltung / Personal / Finanzen / IT)"
+  },
+  "集团没有法律主体：怎么处理": {
+    "de": "Konzern ohne Rechtsträger: Wie geht man damit um"
+  },
+  "集团结构优化方案（三家公司）": {
+    "de": "Optimierungskonzept der Konzernstruktur (drei Firmen)"
+  },
+  "零星用工三种模式、派遣与承揽、合同模板、入职试工": {
+    "de": "Die drei Modelle der Aushilfsbeschäftigung, Überlassung und Werkvertrag, Vertragsvorlagen, Einstellung und Probearbeit"
+  },
+  "零星用工三种模式（短期 / Minijob / 随叫随到）": {
+    "de": "Die drei Modelle der Aushilfsbeschäftigung (kurzfristig / Minijob / Abrufarbeit)"
+  },
+  "零计件的 WMS 作业": {
+    "de": "WMS-Arbeiten ohne Stückzahl"
+  },
+  "需求登记": {
+    "de": "Bedarfserfassung"
+  },
+  "需要处理": {
+    "de": "Bearbeitung erforderlich"
+  },
+  "需要纸质 · 挂号信": {
+    "de": "Papierform erforderlich · Einschreiben"
+  },
+  "项目启动": {
+    "de": "Projektstart"
+  },
+  "项目承揽（Werkvertrag）": {
+    "de": "Projekt-Werkvertrag"
+  },
+  "风险事件处理手册（稽查 / 事故 / 罢工 / 工资晚发 / 加量 / 理赔 / 回款拖延）": {
+    "de": "Handbuch zur Behandlung von Risikoereignissen (Prüfung / Unfall / Streik / verspätete Lohnzahlung / Mehrmengen / Schadensfälle / Zahlungsverzug)"
+  },
+  "飞书机器人 — 通过 Webhook 发送消息通知": {
+    "de": "Feishu-Roboter — Benachrichtigungen per Webhook senden"
+  },
+  "验收 / 异议期（开票依据）": {
+    "de": "Abnahme- / Widerspruchsfrist (Grundlage für die Rechnungsstellung)"
+  },
+  "鲁尔东 · 自有员工 {0} 人": {
+    "de": "Ruhr-Ost · eigene Mitarbeiter: {0}"
+  },
+  "鲁尔西 · 自有员工 {0} 人": {
+    "de": "Ruhr-West · eigene Mitarbeiter: {0}"
+  },
+  "（用默认）": {
+    "de": "(Standard verwenden)"
+  },
+  "）相比：": {
+    "de": "):"
+  },
+  "{0} 条": {
+    "de": "{0} Einträge"
+  },
+  "{0} 人": {
+    "de": "{0} Pers."
+  },
+  "B 级": {
+    "de": "Stufe B"
+  },
+  "C 级": {
+    "de": "Stufe C"
+  },
+  "D 级": {
+    "de": "Stufe D"
+  },
+  "不分组": {
+    "de": "Nicht gruppieren"
+  },
+  "按片区": {
+    "de": "Nach Region"
+  },
+  "按甲方": {
+    "de": "Nach Kunde"
+  },
+  "按层级": {
+    "de": "Nach Hierarchieebene"
+  },
+  "发布": {
+    "de": "Veröffentlichen"
+  },
+  "存档": {
+    "de": "Archiv"
+  },
+  "已开通": {
+    "de": "Aktiviert"
+  },
+  "未开通": {
+    "de": "Nicht aktiviert"
+  },
+  "已派": {
+    "de": "Vermittelt"
+  },
+  "预约": {
+    "de": "Terminiert"
+  },
+  "试工": {
+    "de": "Probearbeit"
+  },
+  "待验证": {
+    "de": "Zu verifizieren"
+  },
+  "新提交": {
+    "de": "Neu eingereicht"
+  },
+  "未核查": {
+    "de": "Nicht geprüft"
+  },
+  "签署日": {
+    "de": "Unterschriftsdatum"
+  },
+  "片区": {
+    "de": "Region"
+  },
+  "参数": {
+    "de": "Parameter"
+  },
+  "锂电池": {
+    "de": "Lithiumbatterie"
+  },
+  "叉车": {
+    "de": "Gabelstapler"
+  },
+  "培训中": {
+    "de": "In Ausbildung"
+  },
+  "考试": {
+    "de": "Prüfung"
+  },
+  "资质": {
+    "de": "Qualifikation"
+  },
+  "维修": {
+    "de": "Reparatur"
+  },
+  "租车": {
+    "de": "Mietwagen"
+  },
+  "测试与翻新": {
+    "de": "Test und Aufbereitung"
+  },
+  "筛选": {
+    "de": "Filtern"
+  },
+  "报价计算用的 P1 时薪低于新最低工资": {
+    "de": "Der für die Angebotskalkulation verwendete Stundensatz P1 liegt unter dem neuen Mindestlohn"
+  },
+  "管理员在「邮箱账号」登记 finance@ / admin@ / ops@（SMTP 主机、端口、加密、用户名、密码——密码加密保存）；点「测试连接」。各部门只看到自己的邮箱。": {
+    "de": "Administratoren erfassen unter „E-Mail-Konten“ finance@ / admin@ / ops@ (SMTP-Host, Port, Verschlüsselung, Benutzername, Passwort – das Passwort wird verschlüsselt gespeichert) und klicken auf „Verbindung testen“. Jede Abteilung sieht nur ihr eigenes Postfach."
+  },
+  "Elektrofachkraft（EFK）（要证书）\n法定角色：证书 + 书面任命；电气安全测试放行 R{0}（方案 {1}）": {
+    "de": "Elektrofachkraft (EFK) (Nachweis erforderlich)\nGesetzliche Rolle: Zertifikat + schriftliche Bestellung; Freigabe der elektrischen Sicherheitsprüfung R{0} (Plan {1})"
+  },
+  "到「邮件与信函」：「已发送」里失败的重发（先让管理员在「邮箱账号」点测试连接）；「信函 / 挂号信」里登记送达状态和回执。": {
+    "de": "Unter „E-Mail und Briefe“: fehlgeschlagene Sendungen unter „Gesendet“ erneut senden (zuvor den Administrator unter „E-Mail-Konten“ die Verbindung testen lassen); unter „Briefe / Einschreiben“ Zustellstatus und Empfangsbestätigung erfassen."
+  },
+  "家仓": {
+    "de": "Stammlager"
+  },
+  "主仓库": {
+    "de": "Hauptlager"
+  },
+  "到港": {
+    "de": "Eingetroffen"
+  },
+  "平均": {
+    "de": "Durchschnitt"
+  },
+  "电气": {
+    "de": "Elektro"
+  },
+  "分级": {
+    "de": "Einstufung"
+  },
+  "派工": {
+    "de": "Einteilung"
+  },
+  "推荐": {
+    "de": "Empfehlung"
+  },
+  "按事件": {
+    "de": "Nach Ereignis"
+  },
+  "计算": {
+    "de": "Berechnen"
+  },
+  "发放": {
+    "de": "Ausgabe"
+  },
+  "飞书": {
+    "de": "Feishu"
   }
 }
