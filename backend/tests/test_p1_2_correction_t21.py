@@ -38,16 +38,6 @@ class CorrectionT21Tests(SiteBase):
     def when(self, day, hh, mm=0):
         return datetime.combine(day, time(hh, mm), tzinfo=TZ)
 
-    def real_hours(self, day, t_in, t_out, break_minutes=0, next_day=1):
-        """The hours that really pass from ``t_in`` on ``day`` to ``t_out`` ``next_day`` days later in Berlin: the same eight
-        hours on a night between 22:00 and 06:00 — except the nights of the clock change, which have seven (March) or nine
-        (October), and the tests run on whatever day it is today."""
-        from backend.services.shifts import to_utc
-        clock = lambda t: time(int(t[:2]), int(t[3:5]))
-        start = to_utc(datetime.combine(day, clock(t_in)))
-        end = to_utc(datetime.combine(day + timedelta(days=next_day), clock(t_out)))
-        return round(((end - start).total_seconds() / 60 - break_minutes) / 60, 2)
-
     def leader_add(self, clock_type, day, at, now=None, user=None, **kw):
         body = C.CorrectionIn(employee_id=kw.pop("employee_id", self.y.id), kind="add", clock_type=clock_type, work_date=day,
                               clock_time=at, warehouse_code="W1", reason="和本人核对后补录", **kw)
@@ -1094,12 +1084,15 @@ class CorrectionT21Tests(SiteBase):
         note = json.loads(self.db.scalars(select(ClockCorrectionCaseEvent).where(ClockCorrectionCaseEvent.action == "expired_request")).one().note)
         self.assertEqual(note["warehouse_code"], "W1")                                   # the reviewing site can see where it came from
         told = {(m.recipient or m.recipient_role): m.body for m in self.messages(subject="打卡更正申请已过期，已转运营处理")}
-        self.assertEqual(sorted(told), ["hr", "wm1", "wm2", "wy"])
+        self.assertEqual(sorted(told), ["adm", "hr", "wm1", "wm2", "wy"])               # wm2 opened it, W2 has no one else: the admin is asked
+        self.assertIn("请在「工时更正案件」里复核", told["adm"])
         self.assertIn(f"案件 #{case.id}", told["wm2"])                                    # the case's own site is told, with the number
         self.assertIn("来自现场 W1", told["wm2"])
         for who in ("wm1", "wy", "hr"):                                                # nobody else is given the number of a case they cannot open
             self.assertNotIn("案件 #", told[who], who)
             self.assertIn("其他现场", told[who], who)
+        self.assertIn("这个人当天在其他现场已有未结的运营案件，申请已并入那个案件；系统没有另提申请。", told["hr"])
+        self.assertIn("你当天在其他现场已有未结的运营案件，申请已并入，由有跨现场权限的负责人协调处理", told["wy"])
         with self.assertRaises(HTTPException) as refused:
             CC.get_case(self.db, self.wm1, case.id)
         self.assertEqual(refused.exception.status_code, 403)
@@ -1244,6 +1237,25 @@ class CorrectionT21Tests(SiteBase):
         self.assertIn("由运营负责人", told["hr"])
         self.assertEqual(self.listed_expiry(asked["id"], user=rm1)["expired_into"], "no_manager")
 
+    def test_the_account_that_filed_the_request_is_not_asked_to_review_it(self):
+        wm1b = User(username="wm1b", password_hash="x", display_name="WM1 b", role="warehouse_manager", is_active=True)
+        self.db.add(wm1b)
+        self.db.flush()
+        self.db.add(StaffScopeAssignment(user_id=wm1b.id, staff_role="warehouse_manager", scope_type="warehouse", warehouse_code="W1",
+                                         effective_from=self.start, status="active"))
+        self.db.commit()
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.db.get(ClockCorrection, asked["id"]).requested_by = "wm1"                    # a manager filed it (for the worker)
+        self.db.commit()
+        self.expire_all()
+        told = self.told_by_name()
+        self.assertIn("请在「工时更正案件」里复核", told["wm1b"])
+        own = [m for m in self.messages(subject="打卡更正申请已过期，已转运营处理") if m.recipient == "wm1"]
+        self.assertEqual(len(own), 1)                                                   # the requester's message only: not asked as well
+        self.assertIn("请等候结果", own[0].body)
+        self.assertNotIn("请在「工时更正案件」里复核", own[0].body)
+
     def test_a_second_manager_reviews_and_the_creator_is_only_told(self):
         wm1b = User(username="wm1b", password_hash="x", display_name="WM1 b", role="warehouse_manager", is_active=True)
         self.db.add(wm1b)
@@ -1261,6 +1273,61 @@ class CorrectionT21Tests(SiteBase):
         self.assertIn("由另一位驻仓经理", told["wm1"])                                    # not "the site manager": he is one
         self.assertIn("由驻仓经理", told["wy"])
         self.assertIsNone(self.listed_expiry(asked["id"])["expired_into"])
+
+    def test_when_nobody_above_the_only_manager_can_review_the_top_roles_are_asked(self):
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d, creator="wm1", code="W1")                                  # wm1, W1's only manager, opened it; no one above him
+        self.expire_all()
+        told = self.told_by_name()
+        self.assertIn("请在「工时更正案件」里复核", told["adm"])                              # the admin is the only account that can review it
+        self.assertIn("不能自己复核", told["wm1"])
+        self.assertIn("由运营负责人", told["wy"])
+        self.assertIn("无需你操作", told["hr"])
+        self.assertNotIn("没有人", told["hr"])
+        case_id = self.db.scalars(select(ClockCorrectionCase)).one().id
+        self.assertTrue(CC.get_case(self.db, self.admin, case_id)["can_review"])
+        self.assertEqual(self.listed_expiry(asked["id"], user=self.admin)["expired_into"], "no_manager")
+
+    def test_when_nobody_at_all_can_review_hr_is_told_to_appoint_somebody_and_nobody_is_told_it_is_handled(self):
+        self.admin.is_active = False
+        self.db.commit()
+        d = self.today - timedelta(days=7)
+        self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d, creator="wm1", code="W1")
+        self.expire_all()
+        told = self.told_by_name()
+        self.assertEqual(sorted(told), ["hr", "wm1", "wy"])
+        self.assertIn("目前没有人能复核", told["wm1"])
+        self.assertNotIn("由运营负责人", told["wm1"])
+        self.assertIn("目前还没有人可以复核，已请人事安排", told["wy"])
+        self.assertIn("请人事为这个现场指定能复核的负责人", told["hr"])
+        self.assertNotIn("无需你操作", told["hr"])
+        self.assertTrue(all("请在「工时更正案件」里复核" not in body for body in told.values()))
+
+    def test_the_person_is_not_among_the_site_leads_asked_after_a_relink(self):
+        """The request was filed by one account, the person's record was relinked to W1's second manager since: that manager cannot
+        review his own punches (the case page says so), so the leads are not enough and those above are asked."""
+        wm1b = User(username="wm1b", password_hash="x", display_name="WM1 b", role="warehouse_manager", is_active=True)
+        od = User(username="od", password_hash="x", display_name="Ops Director", role="operations_director", is_active=True)
+        self.db.add_all([wm1b, od])
+        self.db.flush()
+        self.db.add(StaffScopeAssignment(user_id=wm1b.id, staff_role="warehouse_manager", scope_type="warehouse", warehouse_code="W1",
+                                         effective_from=self.start, status="active"))
+        self.db.commit()
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.y.user_id = wm1b.id
+        self.db.commit()
+        self.foreign_case(d, creator="wm1", code="W1")
+        self.expire_all()
+        told = self.told_by_name()
+        self.assertNotIn("wm1b", told)                                                  # not asked, not told: it is his own day
+        self.assertIn("请在「工时更正案件」里复核", told["od"])
+        self.assertIn("由运营负责人", told["wm1"])
+        case_id = self.db.scalars(select(ClockCorrectionCase)).one().id
+        self.assertFalse(CC.get_case(self.db, wm1b, case_id)["can_review"])
+        self.assertEqual(self.listed_expiry(asked["id"], user=od)["expired_into"], "no_manager")
 
     def test_a_team_leader_alone_at_a_site_does_not_make_it_a_site_with_a_manager(self):
         od = User(username="od", password_hash="x", display_name="Ops Director", role="operations_director", is_active=True)

@@ -241,7 +241,9 @@ def verify_chain(db: Session, max_issues: int = 50) -> dict:
             last = latest.get((record_type, obj.id))
             if last is None:
                 untracked += 1
-            elif last[0] == "delete" or _differs(json.loads(last[1]), json.loads(_canonical(snapshot(obj)))):
+            elif last[0] == "delete" or _differs(clean_text(json.loads(last[1])), json.loads(_canonical(snapshot(obj)))):
+                # (the earlier entry is read through the same cleaning as a new snapshot: an entry written before the cleaning
+                # held the NUL that the database dropped from the row, and the journal cannot be rewritten)
                 if len(issues) < max_issues:
                     issues.append({"record_type": record_type, "record_id": obj.id, "problem": "record_differs",
                                    "detail": "当前数据与最后一次留痕不一致（绕过系统直接改库）"})

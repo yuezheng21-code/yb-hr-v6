@@ -11,6 +11,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from sqlalchemy import select
 
 from backend.models.clock import ClockEvent
+from backend.models.domain import WorkAssignment
 from backend.models.timesheet import Timesheet
 from backend.services import shifts
 from backend.services.clock_drafts import _pair_events, clock_shifts, draft_from_clock
@@ -471,6 +472,170 @@ class DstTimesheetEditTests(DstDraftTests.__bases__[0]):
         self.assertEqual(march.amount_bonus, round(march.amount_hourly * 0.6389, 2))   # 2 + 1.5 + 2.25 weighted hours of 9
 
 
+    # ── review 7: the start of a segment read from the punches ──
+    def test_an_assignment_that_merges_two_segments_leaves_the_start_day_of_the_second_draft_known(self):
+        """HR assigns a 待归属 shift to the neighbour's package: the events get the package, the drafts stay two, and the two pairs
+        are one segment now. The draft of the second pair began after midnight all the same."""
+        d = OCTOBER
+        self.add(d, 0, 22, 0, "in", package=self.aueg.id); self.add(d, 1, 1, 0, "out", package=self.aueg.id)
+        self.add(d, 1, 1, 30, "in"); self.add(d, 1, 6, 0, "out")
+        draft_from_clock(self.db, d, d)
+        first, second = self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.y.id).order_by(Timesheet.id)).all()
+        self.assertEqual((first.hours, second.hours), (3.0, 5.5))                  # 01:30 CEST → 06:00 CET
+        for e in self.db.scalars(select(ClockEvent).where(ClockEvent.employee_id == self.y.id, ClockEvent.work_package_id.is_(None))):
+            e.work_package_id = self.aueg.id                                        # what assign_unassigned does to the events
+        self.db.commit()
+        from backend.services.clock_drafts import _pair_events, day_timeline, segment_start, segments
+        events = list(self.db.scalars(select(ClockEvent).where(ClockEvent.employee_id == self.y.id).order_by(ClockEvent.id)))
+        self.assertEqual(len(segments(_pair_events(events, day_timeline(events)))), 1)    # merged: 2 drafts, 1 segment
+        self.assertEqual(segment_start(self.db, second, "01:30"), (1, 0))
+        self.assertEqual(self.edit(second, end_time="06:30").hours, 6.0)            # 01:30 CEST → 06:30 CET, not 5.0
+        self.assertEqual(self.edit(second, start_time="01:00").hours, 6.5)          # 01:00 CEST → 06:30 CET
+        self.assertEqual(self.edit(first, end_time="02:00").hours, 3.5)             # the first draft holds the pause: 22:00 → 02:00 less 30 min
+
+    def test_a_start_moved_across_midnight_is_read_on_the_day_it_now_lies_on(self):
+        first, second = self.switch_night(OCTOBER, 0, 30)
+        self.assertEqual(second.hours, 6.5)
+        self.assertEqual(self.edit(second, start_time="23:45").hours, 7.25)         # Saturday 23:45 CEST → Sunday 06:00 CET
+        self.assertEqual(self.edit(second, end_time="06:30").hours, 7.75)           # an end alone keeps the start where it was moved to
+        self.assertEqual(self.edit(second, break_minutes=15).hours, 7.5)
+        self.assertEqual(self.edit(second, start_time="00:30").hours, 6.75)         # and back after midnight: 00:30 CEST → 06:30 CET is 7 h, less 15 min
+
+    def test_march_a_start_moved_across_midnight_is_read_on_the_day_it_now_lies_on(self):
+        first, second = self.switch_night(MARCH, 1, 0)
+        self.assertEqual(second.hours, 4.0)
+        self.assertEqual(self.edit(second, start_time="23:45").hours, 5.25)         # Saturday 23:45 CET → Sunday 06:00 CEST
+
+    def test_the_bonus_of_a_start_moved_across_midnight_follows_the_day_it_lies_on(self):
+        d = date(2026, 6, 5)                                                          # Friday night, an ordinary one
+        first, second = self.switch_night(d, 0, 30)
+        self.assertEqual(second.amount_bonus, round(second.amount_hourly * 0.75, 2))   # all Saturday night
+        out = self.edit(second, start_time="23:30")
+        self.assertEqual(out.hours, 6.5)
+        self.assertEqual(out.amount_bonus, round(out.amount_hourly * 0.7115, 2))   # 6.5 h ×0.25 night, 6 h ×0.5 Saturday (the first half hour is Friday)
+
+    def test_a_start_moved_to_after_midnight_is_read_on_the_next_day(self):
+        ts = self.night(OCTOBER)                                                    # 22:00 → 06:00, 9 h
+        self.assertEqual(ts.hours, 9.0)
+        self.assertEqual(self.edit(ts, start_time="00:41").hours, 6.32)             # Sunday 00:41 CEST → 06:00 CET: 5 h 19 + the repeated hour
+        self.assertEqual(self.edit(ts, start_time="23:00").hours, 8.0)              # and back before midnight: 23:00 CEST → 06:00 CET
+
+    def test_a_segment_with_a_break_that_begins_before_midnight_begins_on_the_work_date(self):
+        d = OCTOBER
+        self.add(d, 0, 23, 30, "in"); self.add(d, 1, 0, 30, "out", reason="break")
+        self.add(d, 1, 1, 0, "in"); self.add(d, 1, 6, 0, "out")
+        ts = self.draft(d)
+        self.assertEqual((ts.start_time, ts.end_time, ts.break_minutes, ts.hours), ("23:30", "06:00", 30, 7.0))   # 23:30 CEST → 06:00 CET less 30 min
+        self.assertEqual(self.edit(ts, end_time="06:30").hours, 7.5)
+
+    def test_the_start_day_ranks_only_the_drafts_of_the_punches_warehouse_and_origin(self):
+        d = OCTOBER
+        self.add(d, 0, 22, 0, "in"); self.add(d, 1, 0, 30, "out")
+        self.add(d, 1, 1, 0, "in", warehouse="W2"); self.add(d, 1, 5, 0, "out", warehouse="W2")
+        manual = Timesheet(ts_no="T-MAN2", employee_id=self.y.id, emp_no=self.y.emp_no, emp_name=self.y.name, work_date=d,
+                           warehouse_code="W2", start_time="09:00", end_time="10:00", hours=1.0, origin="manual",
+                           settlement_type="hourly", base_rate=14.0, approval_status="draft")
+        draft_from_clock(self.db, d, d)
+        self.db.add(manual)
+        self.db.commit()
+        w1, w2 = self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.y.id, Timesheet.origin == "clock")
+                                 .order_by(Timesheet.id)).all()
+        self.assertEqual((w2.warehouse_code, w2.hours), ("W2", 5.0))
+        self.assertEqual(self.edit(w2, start_time="01:15").hours, 4.75)             # moved: the old start no longer identifies the punch
+        self.assertEqual(self.edit(w2, end_time="05:30").hours, 5.25)               # so only the count of the warehouse's own clock drafts can
+
+    def test_a_voided_punch_does_not_confuse_the_start_day(self):
+        d = OCTOBER
+        self.add(d, 0, 22, 0, "in"); self.add(d, 1, 0, 30, "out", method="switch")
+        self.add(d, 1, 0, 40, "in")                                                  # a stray punch, voided below
+        self.add(d, 1, 0, 30, "in", method="switch"); self.add(d, 1, 6, 0, "out")
+        stray = self.db.scalars(select(ClockEvent).where(ClockEvent.clock_time == "00:40:00")).one()
+        stray.voided_at = datetime(2026, 10, 25, 12, 0)
+        self.db.commit()
+        draft_from_clock(self.db, d, d)
+        first, second = self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.y.id).order_by(Timesheet.id)).all()
+        self.assertEqual(second.hours, 6.5)
+        self.assertEqual(self.edit(second, start_time="00:45").hours, 6.25)
+        self.assertEqual(self.edit(second, end_time="06:30").hours, 6.75)
+
+    def test_a_corrected_punch_ordered_by_its_position_not_its_id(self):
+        d = OCTOBER
+        self.add(d, 0, 22, 0, "in"); self.add(d, 1, 6, 0, "out")
+        self.add(d, 1, 1, 0, "out", method="switch"); self.add(d, 1, 1, 0, "in", method="switch")    # backfilled later: ids after the last out
+        ev = self.db.scalars(select(ClockEvent).where(ClockEvent.employee_id == self.y.id).order_by(ClockEvent.id)).all()
+        ev[2].sequence_position = ev[0].id + 0.25                                    # the corrected position: after the first in
+        ev[3].sequence_position = ev[0].id + 0.5
+        self.db.commit()
+        draft_from_clock(self.db, d, d)
+        first, second = self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.y.id).order_by(Timesheet.id)).all()
+        self.assertEqual((first.hours, second.start_time, second.hours), (3.0, "01:00", 6.0))   # 01:00 CEST → 06:00 CET
+        self.assertEqual(self.edit(second, end_time="06:30").hours, 6.5)
+
+    # ── review 7: the start in the second pass of the repeated hour ──
+    def test_a_start_in_the_second_pass_of_the_repeated_hour_is_kept_when_the_end_or_the_break_is_edited(self):
+        d = date(2026, 10, 25)
+        self.add(d, 0, 2, 45, "in", fold=1); self.add(d, 0, 5, 47, "out")
+        ts = self.draft(d)
+        self.assertEqual((ts.start_time, ts.end_time, ts.hours), ("02:45", "05:47", 3.03))     # 02:45 CET → 05:47
+        from backend.services.clock_drafts import segment_start
+        self.assertEqual(segment_start(self.db, ts), (0, 1))
+        self.assertEqual(self.edit(ts, end_time="04:44").hours, 1.98)                # not 2.98: 02:45 is winter time
+        self.assertEqual(self.edit(ts, end_time="05:47").hours, 3.03)
+        self.assertEqual(self.edit(ts, break_minutes=15).hours, 2.78)
+        self.assertEqual(self.edit(ts, break_minutes=0).hours, 3.03)
+
+    def test_the_bonus_of_a_draft_that_began_in_the_second_pass_is_weighted_from_winter_time(self):
+        d = date(2026, 10, 25)                                                       # Sunday
+        self.add(d, 0, 2, 45, "in", fold=1); self.add(d, 0, 8, 0, "out")
+        ts = self.draft(d)
+        self.assertEqual(ts.hours, 5.25)                                              # 02:45 CET → 08:00
+        self.assertEqual(ts.amount_bonus, round(ts.amount_hourly * 0.6548, 2))       # 3 h 15 ×0.75, 2 h ×0.5 of 5 h 15 (not 0.67)
+
+    def test_a_start_in_the_first_pass_of_the_repeated_hour_is_summer_time(self):
+        d = date(2026, 10, 25)
+        self.add(d, 0, 2, 45, "in"); self.add(d, 0, 5, 47, "out")
+        ts = self.draft(d)
+        self.assertEqual(ts.hours, 4.03)                                             # 02:45 CEST → 05:47 CET
+        from backend.services.clock_drafts import segment_start
+        self.assertEqual(segment_start(self.db, ts), (0, 0))
+        self.assertEqual(self.edit(ts, end_time="04:44").hours, 2.98)
+
+    def test_the_second_pass_only_counts_while_the_start_is_the_punched_one(self):
+        d = date(2026, 10, 25)
+        self.add(d, 0, 2, 45, "in", fold=1); self.add(d, 0, 5, 47, "out")
+        ts = self.draft(d)
+        from backend.services.clock_drafts import segment_start
+        self.edit(ts, start_time="02:30")
+        self.assertEqual(segment_start(self.db, ts, "02:45"), (0, 0))               # another time: the wall clock cannot say which pass
+
+    def test_a_break_that_takes_the_whole_segment_leaves_zero_hours_and_zero_bonus(self):
+        d = date(2026, 10, 25)
+        self.add(d, 0, 2, 45, "in", fold=1); self.add(d, 0, 5, 47, "out")
+        ts = self.draft(d)
+        out = self.edit(ts, break_minutes=240)
+        self.assertEqual((out.hours, out.amount_hourly, out.amount_bonus), (0.0, 0.0, 0.0))     # not recounted from the wall clock
+        ordinary = self.night(date(2026, 6, 6))
+        self.assertEqual(self.edit(ordinary, break_minutes=600).hours, 0.0)
+
+    def test_an_edit_of_a_draft_takes_the_row_lock_first(self):
+        from sqlalchemy.dialects import postgresql
+        from backend.routers import timesheets as T
+        seen = []
+        original = self.db.execute
+
+        def spy(statement, *a, **k):
+            seen.append(str(statement.compile(dialect=postgresql.dialect())))
+            return original(statement, *a, **k)
+        ts = self.night(date(2026, 6, 6))
+        self.db.execute = spy
+        try:
+            self.edit(ts, notes="gesperrt")
+        finally:
+            del self.db.execute
+        reading = next(i for i, q in enumerate(seen) if "FROM timesheets" in q)
+        self.assertIn("FOR UPDATE", seen[reading], seen[:3])                          # the first read of the row is the locking one
+
+
 class ComputeHoursTests(unittest.TestCase):
     def test_the_work_date_makes_it_real_time_on_the_nights_of_the_change(self):
         self.assertEqual(compute_hours("22:00", "06:00", 0), 8.0)                       # without a date: the wall clock
@@ -503,6 +668,14 @@ class ComputeHoursTests(unittest.TestCase):
         self.assertEqual(compute_hours("01:30", "06:00", 0, MARCH, 1), 3.5)          # 01:30 CET → 06:00 CEST
         self.assertEqual(compute_hours("01:30", "06:00", 0, date(2026, 6, 6), 1), 4.5)
         self.assertEqual(compute_hours("01:30", "06:00", 15, OCTOBER, 1), 5.25)
+
+    def test_a_start_in_the_second_pass_of_the_repeated_hour_is_winter_time(self):
+        sunday = date(2026, 10, 25)
+        self.assertEqual(compute_hours("02:45", "05:47", 0, sunday), 4.03)
+        self.assertEqual(compute_hours("02:45", "05:47", 0, sunday, 0, 1), 3.03)
+        self.assertEqual(compute_hours("02:45", "04:44", 0, sunday, 0, 1), 1.98)
+        self.assertEqual(compute_hours("02:45", "05:47", 0, OCTOBER, 1, 1), 3.03)      # the same in the second half of the Saturday night
+        self.assertEqual(compute_hours("08:00", "16:00", 0, sunday, 0, 1), 8.0)         # a time that exists once has no pass
 
     def test_repeated_hour_minutes(self):
         t = lambda h, m: datetime(2026, 10, 25, h, m)
@@ -544,6 +717,24 @@ class BonusRateTests(unittest.TestCase):
         self.assertEqual(calc_shift_bonus_rate(OCTOBER, "01:00", "08:00", start_day=1), 0.6875)   # 6 h ×0.75, 2 h ×0.5 of 8
         self.assertEqual(calc_shift_bonus_rate(OCTOBER, "01:00", "08:00", start_day=0), 0.6786)   # read on the work date: no repeated hour in it
 
+    def test_a_pair_wholly_inside_the_repeated_hour_is_night_throughout(self):
+        sunday = date(2026, 10, 25)
+        for start, end in (("02:30", "02:10"), ("02:30", "02:30"), ("02:59", "02:00"), ("02:45", "02:44")):
+            self.assertEqual(calc_shift_bonus_rate(sunday, start, end), 0.75, (start, end))      # night 25 % + Sunday 50 %
+            self.assertEqual(calc_shift_bonus_rate(OCTOBER, start, end, start_day=1), 0.75, (start, end))   # the same pair after midnight of the Saturday
+        self.assertEqual(calc_shift_bonus_rate(sunday, "02:30", "02:10", is_holiday=True), 1.0)
+
+    def test_equal_times_stay_without_a_bonus_when_there_is_no_repeated_hour_in_them(self):
+        self.assertEqual(calc_shift_bonus_rate(date(2026, 6, 6), "02:30", "02:30"), 0.0)
+        self.assertEqual(calc_shift_bonus_rate(date(2026, 10, 25), "03:30", "03:30"), 0.0)      # after the repeated hour
+        self.assertEqual(calc_shift_bonus_rate(date(2027, 3, 28), "02:30", "02:30"), 0.0)       # March has no repeated hour
+        self.assertEqual(calc_shift_bonus_rate(OCTOBER, "02:30", "02:30"), 0.0)                  # the Saturday's 02:30 exists once
+
+    def test_a_start_in_the_second_pass_is_weighted_from_the_winter_time(self):
+        sunday = date(2026, 10, 25)
+        self.assertEqual(calc_shift_bonus_rate(sunday, "02:45", "08:00", start_fold=1), 0.6548)  # 3 h 15 ×0.75, 2 h ×0.5 of 5 h 15
+        self.assertEqual(calc_shift_bonus_rate(sunday, "02:45", "08:00", start_fold=0), 0.67)    # 4 h 15 ×0.75, 2 h ×0.5 of 6 h 15
+
     def test_an_ordinary_date_is_weighted_on_the_wall_clock_as_before(self):
         for d in (date(2026, 6, 5), date(2026, 6, 6), date(2026, 10, 23), date(2026, 10, 26)):
             self.assertEqual(calc_shift_bonus_rate(d, "18:00", "03:00"), calc_shift_bonus_rate(d, "18:00", "03:00", start_day=0))
@@ -579,6 +770,9 @@ class TwoClientsOnTheNightOfTheChange(TwoPackagesBase):
         from backend.routers import clock as C
         from backend.models.user import User
         day = OCTOBER
+        for placement in self.db.scalars(select(WorkAssignment)):
+            placement.effective_from = OCTOBER - timedelta(days=30)                  # SiteBase places from today − 60 days
+        self.db.commit()
 
         def punch(code, offset, hh, mm, kind, fold=0, package=None):
             wall = datetime.combine(day + timedelta(days=offset), time(hh, mm))
@@ -596,3 +790,29 @@ class TwoClientsOnTheNightOfTheChange(TwoPackagesBase):
         row = [r for r in out["rows"] if r["warehouse_code"] == "W2"][0]
         self.assertEqual([(c["packages"][0]["package_no"], c["clocked_hours"]) for c in row["clients"]],
                          [("A-WERK", 0.67), ("B-DIENST", 0.0)])
+
+    def test_the_second_warehouse_that_begins_after_midnight_is_measured_with_the_events_of_the_whole_day(self):
+        """W1 22:00–00:30 before the change, W2 01:00 → 05:00 across it: the report of W2 alone has no date for 01:00."""
+        from backend.routers import clock as C
+        from backend.models.user import User
+        day = OCTOBER
+        for placement in self.db.scalars(select(WorkAssignment)):
+            placement.effective_from = OCTOBER - timedelta(days=30)
+        self.db.commit()
+
+        def punch(code, offset, hh, mm, kind, fold=0, package=None):
+            wall = datetime.combine(day + timedelta(days=offset), time(hh, mm))
+            utc = wall.replace(tzinfo=TZ, fold=fold).astimezone(timezone.utc).replace(tzinfo=None)
+            self.db.add(ClockEvent(employee_id=self.v.id, emp_name=self.v.name, work_date=day, clock_type=kind,
+                                   clock_time=wall.strftime("%H:%M:%S"), warehouse_code=code, clock_method="gps", created_at=utc,
+                                   work_package_id=package))
+            self.db.commit()
+        punch("W1", 0, 22, 0, "in"); punch("W1", 1, 0, 30, "out")
+        punch("W2", 1, 1, 0, "in", package=self.werk_a.id); punch("W2", 1, 5, 0, "out", package=self.werk_a.id)   # 01:00 CEST → 05:00 CET
+        ops = User(username="ops2", password_hash="x", display_name="Ops", role="operations_director", is_active=True)
+        self.db.add(ops)
+        self.db.commit()
+        out = C.two_clients(day=day, user=ops, db=self.db)
+        row = [r for r in out["rows"] if r["warehouse_code"] == "W2"][0]
+        self.assertEqual([(c["packages"][0]["package_no"], c["clocked_hours"]) for c in row["clients"]],
+                         [("A-WERK", 5.0), ("B-DIENST", 0.0)])

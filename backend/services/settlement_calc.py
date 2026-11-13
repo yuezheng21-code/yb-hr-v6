@@ -16,7 +16,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 from typing import Optional
 
-from backend.services.shifts import repeated_hour_minutes, spans_clock_change, to_utc
+from backend.services.shifts import inside_repeated_hour, repeated_hour_minutes, spans_clock_change, to_utc, to_utc_fold
 
 
 def _time_to_minutes(t: str) -> int:
@@ -33,7 +33,7 @@ WEEKEND_BONUS = 0.5    # Saturday / Sunday
 HOLIDAY_BONUS = 1.0    # public holiday (replaces the other bonuses)
 
 
-def _real_time_rate(work_date: date, start_day: int, start_m: int, end_m: int) -> Optional[float]:
+def _real_time_rate(work_date: date, start_day: int, start_m: int, end_m: int, start_fold: int = 0) -> Optional[float]:
     """The same weighting on a night of a clock change (F-23), where the hours are counted in the time that really passed: each
     stretch between 06:00, 22:00 and midnight counts with the minutes it really lasted (the 02:00–03:00 of the October night
     is two hours long, the one of the March night has none), so the rate is the one of the hours that are paid. The day of
@@ -46,7 +46,8 @@ def _real_time_rate(work_date: date, start_day: int, start_m: int, end_m: int) -
         day_offset, clock = divmod(minute, 24 * 60)
         boundaries = [b for b in (6 * 60, 22 * 60, 24 * 60) if b > clock]
         segment_end = min(end_m, day_offset * 24 * 60 + boundaries[0])
-        length = int((to_utc(base + timedelta(minutes=segment_end)) - to_utc(base + timedelta(minutes=minute))).total_seconds() // 60)
+        began = to_utc_fold(base + timedelta(minutes=minute), start_fold) if minute == start_m else to_utc(base + timedelta(minutes=minute))
+        length = int((to_utc(base + timedelta(minutes=segment_end)) - began).total_seconds() // 60)
         rate = NIGHT_BONUS if (clock < 6 * 60 or clock >= 22 * 60) else 0.0
         if (work_date.weekday() + start_day + day_offset) % 7 >= 5:
             rate += WEEKEND_BONUS
@@ -57,7 +58,7 @@ def _real_time_rate(work_date: date, start_day: int, start_m: int, end_m: int) -
 
 
 def calc_shift_bonus_rate(work_date: date, start_time: str = "08:00", end_time: str = "16:00",
-                          is_holiday: bool = False, start_day: int = 0) -> float:
+                          is_holiday: bool = False, start_day: int = 0, start_fold: int = 0) -> float:
     """
     Effective bonus rate for the whole shift, weighted by the minutes that actually fall into
     each bonus window (e.g. 18:00–02:00 → 4 of 8 hours at night → +12.5 %).
@@ -66,18 +67,23 @@ def calc_shift_bonus_rate(work_date: date, start_time: str = "08:00", end_time: 
     (a package switch or a second warehouse in the second half of a night shift, see compute_hours): its minutes are on the
     day after, so a Sunday night's second half is Monday (no weekend bonus) and a Friday night's is Saturday (weekend bonus),
     exactly as when the same night is booked as one shift. On the nights of a clock change the minutes are the ones that
-    really pass (``_real_time_rate``).
+    really pass (``_real_time_rate``); ``start_fold`` is 1 for a segment that began in the second pass of the repeated October
+    hour. A pair wholly inside that hour (02:30 → 02:10, or 02:30 → 02:30 an hour later) is night throughout.
     """
     if is_holiday:
         return HOLIDAY_BONUS
     start_m = _time_to_minutes(start_time)
     end_m = _time_to_minutes(end_time)
+    if spans_clock_change(work_date):
+        midnight = datetime.combine(work_date + timedelta(days=start_day), time(0, 0))
+        if inside_repeated_hour(midnight + timedelta(minutes=start_m), midnight + timedelta(minutes=end_m)):
+            return NIGHT_BONUS + (WEEKEND_BONUS if (work_date.weekday() + start_day) % 7 >= 5 else 0.0)
     if end_m == start_m:
         return 0.0
     if end_m < start_m:
         end_m += 24 * 60
     if spans_clock_change(work_date):
-        real = _real_time_rate(work_date, start_day, start_m, end_m)
+        real = _real_time_rate(work_date, start_day, start_m, end_m, start_fold)
         if real is not None:
             return real
     total = end_m - start_m
@@ -100,13 +106,14 @@ def calc_shift_bonus_rate(work_date: date, start_time: str = "08:00", end_time: 
 
 
 def compute_hours(start_time: str, end_time: str, break_minutes: int = 0, work_date: Optional[date] = None,
-                  start_day: int = 0) -> float:
+                  start_day: int = 0, start_fold: int = 0) -> float:
     """Compute effective work hours from start/end times. With the ``work_date`` the shift starts on, the time that really
     passed is counted (F-23): the night of the March clock change is 7 hours between 22:00 and 06:00, the October one 9.
     A start after midnight that belongs to the shift of ``work_date`` (a segment of a night shift: a package switch, a second
     warehouse) is on the day after: ``start_day`` is 1 then (timesheets.update_timesheet reads it from the punches of the
-    draft, clock_drafts.segment_start_day), otherwise the time is read on the work date itself and a change in front of it is
-    not seen. A pair that steps back inside the repeated hour of October (02:30 → 02:10) is that short pair, not 24 hours."""
+    draft, clock_drafts.segment_start), otherwise the time is read on the work date itself and a change in front of it is
+    not seen. A pair that steps back inside the repeated hour of October (02:30 → 02:10) is that short pair, not 24 hours.
+    ``start_fold`` is 1 when the segment began in the second pass of that hour (a start of 02:45 winter time)."""
     start_m = _time_to_minutes(start_time)
     end_m = _time_to_minutes(end_time)
     if end_m == start_m:
@@ -120,7 +127,7 @@ def compute_hours(start_time: str, end_time: str, break_minutes: int = 0, work_d
         end_m += 24 * 60  # overnight shift
     elapsed = end_m - start_m
     if midnight is not None and spans_clock_change(work_date):
-        elapsed = int((to_utc(midnight + timedelta(minutes=end_m)) - to_utc(midnight + timedelta(minutes=start_m))).total_seconds() // 60)
+        elapsed = int((to_utc(midnight + timedelta(minutes=end_m)) - to_utc_fold(midnight + timedelta(minutes=start_m), start_fold)).total_seconds() // 60)
     net_minutes = elapsed - break_minutes
     return round(max(0.0, net_minutes / 60), 2)
 

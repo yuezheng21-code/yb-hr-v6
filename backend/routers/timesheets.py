@@ -23,7 +23,7 @@ from backend.middleware.auth import get_current_user
 from backend.services import payroll_cycle
 from backend.services.settlement_calc import calc_settlement, calc_shift_bonus_rate, compute_hours
 from backend.services.bonus_audit import bonus_difference_rows
-from backend.services.clock_drafts import segment_start_day
+from backend.services.clock_drafts import segment_start
 from backend.services.shifts import spans_clock_change
 from backend.services.idempotency import existing_response, record_response
 from backend.services.sequence import next_sequence_no, make_prefix
@@ -67,13 +67,13 @@ def _get_scoped_timesheet(db: Session, ts_id: int, user: User) -> Timesheet:
 
 
 def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = False, keep_hours: bool = False,
-                             start_day: int = 0) -> None:
+                             start_day: int = 0, start_fold: int = 0) -> None:
     """Recalculate hours (when they are 0, unless ``keep_hours``: a draft from the punches has counted them already — a segment
     the break consumed whole really has none) and amounts for a timesheet row. ``start_day`` is 1 for a segment that begins
-    after midnight of its work date (clock_drafts.segment_start_day): on the night of a clock change its hours and its bonus
-    rate are counted from the day after."""
+    after midnight of its work date (clock_drafts.segment_start): on the night of a clock change its hours and its bonus
+    rate are counted from the day after; ``start_fold`` is 1 when it began in the second pass of the repeated October hour."""
     if ts.start_time and ts.end_time and not keep_hours:
-        computed_hours = compute_hours(ts.start_time, ts.end_time, ts.break_minutes, getattr(ts, "work_date", None), start_day)
+        computed_hours = compute_hours(ts.start_time, ts.end_time, ts.break_minutes, getattr(ts, "work_date", None), start_day, start_fold)
         if ts.hours == 0.0:
             ts.hours = computed_hours
 
@@ -83,6 +83,7 @@ def _compute_and_set_amounts(ts: Timesheet, emp: Employee, is_holiday: bool = Fa
         ts.end_time or "16:00",
         is_holiday=is_holiday or is_public_holiday(ts.work_date),
         start_day=start_day,
+        start_fold=start_fold,
     )
 
     amounts = calc_settlement(
@@ -678,6 +679,9 @@ def update_timesheet(
 ):
     if user.role not in {"admin", "hr", "wh", "mgr"}:
         raise HTTPException(403, "Forbidden")
+    # one edit of a row at a time: two saves that change different fields (start / break) would each recount the hours from the
+    # row as they read it and leave hours that match neither (and a journal that reports a change made behind the system's back)
+    db.execute(select(Timesheet.id).where(Timesheet.id == ts_id).with_for_update())
     ts = _get_scoped_timesheet(db, ts_id, user)
     if ts.approval_status not in {"draft", "rejected"}:
         raise HTTPException(400, "Only draft/rejected timesheets can be edited")
@@ -689,7 +693,8 @@ def update_timesheet(
     touches_times = bool({"start_time", "end_time", "break_minutes"} & changes.keys())
     # F-23 / F-28: a draft from the punches: did its segment begin after midnight of the work date (the hours on the night of a
     # clock change and the weekday of the weekend bonus depend on it)
-    start_day = segment_start_day(db, ts, was[0]) if ts.origin == "clock" else 0
+    start_day, start_fold = segment_start(db, ts, was[0]) if ts.origin == "clock" else (0, 0)
+    delta_rule = False
     if "hours" not in changes and touches_times:
         if (ts.start_time, ts.end_time) == was[:2] and was[3] > 0 and spans_clock_change(ts.work_date):
             # only the break changed on a shift that may cross a clock change: the hours were counted in the time that
@@ -697,14 +702,15 @@ def update_timesheet(
             # end on the wall clock they would be an hour off. A change of start or end is recomputed below, in real time
             # from the day the segment began on.
             ts.hours = round(max(0.0, was[3] + (was[2] - int(ts.break_minutes or 0)) / 60), 2)
+            delta_rule = True   # a result of 0.0 is a segment the break consumed whole, not the signal to count it again
         else:
             ts.hours = 0.0  # recomputed from the new clock times below
     emp = db.get(Employee, ts.employee_id)
     if emp:
         # a draft's hours were counted from the punches (a segment the break consumed whole has none): an edit that touches
         # neither its times nor its break (notes, rate…) leaves them, instead of counting them again from start and end
-        keep = ts.origin == "clock" and "hours" not in changes and not touches_times
-        _compute_and_set_amounts(ts, emp, keep_hours=keep, start_day=start_day)
+        keep = ts.origin == "clock" and "hours" not in changes and (not touches_times or delta_rule)
+        _compute_and_set_amounts(ts, emp, keep_hours=keep, start_day=start_day, start_fold=start_fold)
     _check_statutory(db, ts, ack_reason or ts.arbzg_ack_reason)
     ts.updated_at = datetime.utcnow()
     db.commit()

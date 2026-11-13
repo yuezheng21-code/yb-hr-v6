@@ -742,23 +742,34 @@ def _is_moot(db, row, emp):
 
 
 def _case_handlers(db, code, emp, requester, creator=None):
-    """([(username, role)], reviewer): who to tell that a case of site ``code`` waits — the site's leads and, if none of them can
-    review it, those above them who have the site in scope — never the requester or the person; and whether the site has a lead
-    who can review it (``reviewer``). Only some of them may open the case page (clock_correction_cases.ROLES; a team leader may
-    not): they are asked to review, the others are only told. The review needs someone other than the case's ``creator`` (four
-    eyes): a case that the site's only manager opened by hand has no reviewer there, and those above are asked."""
+    """([(username, role)], reviewer, anyone): who to tell that a case of site ``code`` waits — the site's leads and, if none of
+    them can review it, those above them who have the site in scope, and if there is nobody, the top roles (their scope is every
+    site) — never the requester, the person or (for the review) the case's creator; whether the site has a lead who can review it
+    (``reviewer``); and whether anybody at all can (``anyone``: if not, HR must appoint somebody). Only some of them may open the
+    case page (clock_correction_cases.ROLES; a team leader may not): they are asked to review, the others are only told. The review
+    needs someone other than the case's ``creator`` (four eyes) and other than the person (a manager's own punches): a case that the
+    site's only manager opened by hand has no reviewer there, and those above are asked."""
     from backend.services import clock_correction_cases as cases
     from backend.services.access import effective_warehouse_codes
-    leads = _site_leads(db, code, emp.id, requester)
+    leads = [u for u in _site_leads(db, code, emp.id, requester) if u.id != emp.user_id]
     people = {u.username: u.role for u in leads}
-    reviewer = any(u.role in cases.ROLES and u.username != creator for u in leads)
+
+    def can(name, role):
+        return role in cases.ROLES and name != creator
+
+    reviewer = any(can(u.username, u.role) for u in leads)
     if not reviewer:
         above = ('regional_manager', 'operations_director', 'mgr', 'wh')       # the roles of clock_correction_cases.ROLES above a site's own lead
         for u in db.scalars(select(User).where(User.is_active.is_(True), User.role.in_(above))):
             scope = effective_warehouse_codes(db, u)
             if (scope is None or code in scope) and u.username not in (requester, creator) and u.id != emp.user_id:
                 people[u.username] = u.role
-    return sorted(people.items()), reviewer
+        if not any(can(name, role) for name, role in people.items()):
+            for u in db.scalars(select(User).where(User.is_active.is_(True), User.role.in_(('admin', 'chair', 'ceo')))):
+                if u.username not in (requester, creator) and u.id != emp.user_id:
+                    people[u.username] = u.role
+    anyone = any(can(name, role) for name, role in people.items())
+    return sorted(people.items()), reviewer, anyone
 
 
 @_atomic
@@ -777,7 +788,7 @@ def _expire_one(db, correction_id, now, system, cases):
                      text=f'{what}\n这条申请已超过 7 天审批期限；现场负责人已经直接更正了这一天，申请不再需要，已自动关闭。原打卡和工时没有再修改。')
         return True
     case, created = cases.open_for_expired(db, row, emp, now=now)
-    handlers, reviewer = _case_handlers(db, case.warehouse_code, emp, row.requested_by, creator=case.created_by)
+    handlers, reviewer, anyone = _case_handlers(db, case.warehouse_code, emp, row.requested_by, creator=case.created_by)
     # what the desk's history line says: where the request went (another site's case, or a site with no manager who can review
     # it) and whether the worker was told — as it was when it happened, not as the login is later
     into = 'other_site' if case.warehouse_code != row.warehouse_code else (None if reviewer else 'no_manager')
@@ -785,6 +796,7 @@ def _expire_one(db, correction_id, now, system, cases):
     subject = '打卡更正申请已过期，已转运营处理'
     verb = '转为' if created else '并入'
     who = '驻仓经理' if reviewer else '运营负责人'
+    nobody = '目前没有人能复核这个案件（现场没有驻仓经理，没有覆盖这个现场的上级，也没有管理员），已请人事指定复核人'
     told = set()
 
     def tell(name, text):
@@ -796,17 +808,20 @@ def _expire_one(db, correction_id, now, system, cases):
     review = '请在「工时更正案件」里复核；系统没有另提申请。'
     inform = f'由{who}在「工时更正案件」里处理，无需你操作；系统没有另提申请。'
     other = '另一位驻仓经理' if reviewer else '运营负责人'
-    own_case = f'这个案件是你开的，不能自己复核，由{other}在「工时更正案件」里复核，无需你操作；系统没有另提申请。'
+    own_case = (f'这个案件是你开的，不能自己复核，由{other}在「工时更正案件」里复核，无需你操作；系统没有另提申请。' if anyone
+                else f'这个案件是你开的，不能自己复核；{nobody}，无需你操作；系统没有另提申请。')
 
     def asked(name, role, other=inform):
         return review if role in cases.ROLES and name != case.created_by else (own_case if name == case.created_by else other)
     if case.warehouse_code == row.warehouse_code:
-        mine = f'已{verb}运营更正案件 #{case.id}，由{who}在「工时更正案件」里处理，请等候结果；系统没有替你另提申请。'
+        mine = (f'已{verb}运营更正案件 #{case.id}，由{who}在「工时更正案件」里处理，请等候结果；系统没有替你另提申请。' if anyone
+                else f'已{verb}运营更正案件 #{case.id}，目前还没有人可以复核，已请人事安排，请等候结果；系统没有替你另提申请。')
         for name, role in handlers:
             tell(name, f'{what}\n{closed}已{verb}运营更正案件 #{case.id}，{asked(name, role)}')
         # HR: nothing to review — but when the worker could not be reached HR is the one who has to, said below, so the line
         # that says "nothing for you to do" is left out then
-        staff = f'已{verb}运营更正案件 #{case.id}，' + (inform if requester is not None else f'由{who}在「工时更正案件」里处理；系统没有另提申请。')
+        staff = (f'已{verb}运营更正案件 #{case.id}，' + (inform if requester is not None else f'由{who}在「工时更正案件」里处理；系统没有另提申请。')
+                 if anyone else f'已{verb}运营更正案件 #{case.id}，但{nobody}：请人事为这个现场指定能复核的负责人（或给相应的人开通权限）；系统没有另提申请。')
     else:
         # the person already has an open case at another site (one case per person and day): the request went into it. Its number
         # and site are for that site's people only (a lead cannot open a case of a site they do not run)

@@ -42,6 +42,24 @@ def steps_back_in_repeated_hour(previous: datetime, moment: datetime) -> bool:
             < moment.replace(tzinfo=TZ, fold=1).astimezone(timezone.utc))
 
 
+def is_repeated(moment: datetime) -> bool:
+    """Does this wall-clock time exist twice (02:00–02:59 on the day of the October change)?"""
+    return (moment.replace(tzinfo=TZ, fold=0).astimezone(timezone.utc)
+            < moment.replace(tzinfo=TZ, fold=1).astimezone(timezone.utc))
+
+
+def inside_repeated_hour(start: datetime, end: datetime) -> bool:
+    """A pair that lies wholly inside the repeated hour of the October change: both wall times exist twice and the end is
+    not later than the start (02:30 → 02:10, or 02:30 → 02:30 an hour later). Such a pair is night throughout and at most an
+    hour long, whatever the wall clock suggests."""
+    return end <= start and is_repeated(start) and is_repeated(end)
+
+
+def to_utc_fold(local: datetime, fold: int = 0) -> datetime:
+    """Naive UTC of a naive Berlin wall-clock time; ``fold`` 1 picks the second time of a repeated one."""
+    return local.replace(tzinfo=TZ, fold=1 if fold else 0).astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def repeated_hour_minutes(start: datetime, end: datetime) -> Optional[int]:
     """Minutes that really passed from ``start`` (the first time of its wall clock time) to ``end`` when the wall clock steps
     back between them inside the repeated hour of the October change (a pair 02:30 → 02:10 is 40 minutes, not 23 h 40). None

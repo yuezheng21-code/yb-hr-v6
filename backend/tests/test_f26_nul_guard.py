@@ -355,6 +355,34 @@ class NulGuardAsgiTests(unittest.TestCase):
         # a parser that gives up (RecursionError, as older Pythons do) leaves it to the route; one that does not gets it cleaned
         self.assertIn(reads[0]["body"], (body, body.replace(b"\\u0000", b"")))
 
+    def test_a_parser_that_gives_up_leaves_the_body_to_the_route_unchanged(self):
+        body = b'{"a": "x\\u0000y"}'
+        with mock.patch.object(nul_guard.json, "loads", side_effect=RecursionError):      # the branch of a parser that gives up
+            _, reads = asgi(headers={"content-type": "application/json", "content-length": str(len(body))},
+                            messages=[chunk(body)], reads=1)
+        self.assertEqual(reads[0]["body"], body)
+
+    def test_a_body_nested_deeper_than_any_parser_goes_is_left_to_the_route(self):
+        body = b"[" * 400000 + b'"\\u0000"' + b"]" * 400000
+        _, reads = asgi(headers={"content-type": "application/json", "content-length": str(len(body))}, messages=[chunk(body)], reads=1)
+        self.assertEqual(reads[0]["body"], body)
+
+    def test_a_utf16_body_is_not_rewritten_byte_by_byte(self):
+        """Six bytes that spell \\u0000 are ordinary characters in UTF-16 ("畜〰〰"); the rewrite is for UTF-8 only."""
+        for codec in ("utf-16-le", "utf-16-be", "utf-16"):
+            for text in ('{"notes": "ab畜〰〰cd"}', '{"notes": "x封ぶ〰0y"}', '{"notes": "a\\u0000b"}'):
+                body = text.encode(codec)
+                self.assertEqual(json.loads(body), json.loads(text))
+                _, reads = asgi(headers={"content-type": "application/json", "content-length": str(len(body))},
+                                messages=[chunk(body)], reads=1)
+                self.assertEqual(reads[0]["body"], body, (codec, text))
+        body = '{"notes": "ab畜〰〰cd"}'.encode("utf-8")                    # the same characters in UTF-8 stay as well
+        _, reads = asgi(headers={"content-type": "application/json", "content-length": str(len(body))}, messages=[chunk(body)], reads=1)
+        self.assertEqual(reads[0]["body"], body)
+        body = b"\xef\xbb\xbf" + b'{"notes": "a\\u0000b"}'                  # a UTF-8 body with a byte order mark is still cleaned
+        _, reads = asgi(headers={"content-type": "application/json", "content-length": str(len(body))}, messages=[chunk(body)], reads=1)
+        self.assertEqual(reads[0]["body"], b"\xef\xbb\xbf" + b'{"notes": "ab"}')
+
     def test_the_raw_path_loses_its_nul_too(self):
         scope, _ = asgi(headers={}, messages=[], path="/a\x00pi/x", raw_path=b"/a%00pi/x", query=b"q=1%00")
         self.assertEqual((scope["path"], scope["raw_path"], scope["query_string"]), ("/api/x", b"/api/x", b"q=1"))

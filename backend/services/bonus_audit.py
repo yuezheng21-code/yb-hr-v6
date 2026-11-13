@@ -16,7 +16,7 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.services.clock_drafts import segment_start_day
+from backend.services.clock_drafts import segment_start
 from backend.services.labor_law import is_public_holiday
 from backend.services.settlement_calc import calc_settlement, calc_shift_bonus_rate
 from backend.services.shifts import spans_clock_change
@@ -37,8 +37,9 @@ def bonus_differences(db: Session, rows) -> list[dict]:
     for ts in rows:
         if getattr(ts, "origin", None) != "clock" or not ts.start_time or not ts.end_time:
             continue
-        start_day = segment_start_day(db, ts)
-        rate = calc_shift_bonus_rate(ts.work_date, ts.start_time, ts.end_time, is_holiday=is_public_holiday(ts.work_date), start_day=start_day)
+        start_day, start_fold = segment_start(db, ts)
+        rate = calc_shift_bonus_rate(ts.work_date, ts.start_time, ts.end_time, is_holiday=is_public_holiday(ts.work_date),
+                                     start_day=start_day, start_fold=start_fold)
         right = calc_settlement(settlement_type=ts.settlement_type, hours=ts.hours, base_rate=ts.base_rate, kpi_ratio=ts.kpi_ratio,
                                 pieces=ts.pieces, piece_rate=ts.piece_rate, shift_bonus_rate=rate)["amount_bonus"]
         stored = float(ts.amount_bonus or 0)

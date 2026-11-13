@@ -24,7 +24,7 @@ import PasswordRecovery from '../src/pages/PasswordRecovery.jsx';
 import AppCenter from '../src/pages/AppCenter.jsx';
 import { ExpiredLine } from '../src/pages/ClockCorrectionDesk.jsx';
 import { ExpiredNote } from '../src/components/ClockCorrections.jsx';
-import { deskText } from '../src/components/clockDeskText.js';
+import { deskText, expiredKeys } from '../src/components/clockDeskText.js';
 import { textFor } from '../src/components/clockCorrectionText.js';
 import ClockCorrectionCases, { CaseWords, Records, ExpiredRequest, eventNote, parseRequest } from '../src/pages/ClockCorrectionCases.jsx';
 import Sidebar from '../src/components/layout/Sidebar.jsx';
@@ -116,6 +116,22 @@ for (const lang of languages) {
   assert.ok(note({expired_into:null}).includes(worker.expiredNote));
   const byHand=renderToStaticMarkup(<LangProvider><CaseWords detail={{reason:'Von Hand.',evidence:'',proposal:{}}}/></LangProvider>);
   assert.ok(byHand.includes('<bdi>Von Hand.</bdi>')&&!byHand.includes('cc-pre'),'no evidence paragraph without evidence');
+  // the labels: an expired request's reason is the applicant's own words, a hand-made case's is not; the evidence has its own label
+  const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+  const applicant=esc(uiText('申请人写的原因')), evidenceLabel=esc(uiText('证据说明'));
+  assert.ok(words.includes(`${applicant}: <bdi>Akku leer.</bdi>`),'the reason of an expired request is labelled as the applicant\'s');
+  assert.ok(!byHand.includes(applicant),'the reason of a case made by hand is not labelled as written by the worker');
+  assert.ok(words.includes(`${evidenceLabel}: <bdi>Liste geprüft (Nr. 5).</bdi>`)&&applicant!==evidenceLabel,'the evidence note keeps its own label');
+  const handWithEvidence=renderToStaticMarkup(<LangProvider><CaseWords detail={{reason:'Von Hand.',evidence:'Liste.',proposal:{}}}/></LangProvider>);
+  assert.ok(!handWithEvidence.includes(applicant)&&handWithEvidence.includes(`${evidenceLabel}: <bdi>Liste.</bdi>`));
+  // the sentences under an expired request are joined with a space (a full stop is glued to the next sentence otherwise), and the
+  // two pages really show them
+  for(const row of [{expired_into:null,worker_reached:true},{expired_into:'no_manager',worker_reached:false},{expired_into:'other_site',worker_reached:true}]){
+   const joined=expiredKeys(row).map(key=>desk[key]).join(' ');
+   assert.ok(expiredKeys(row).length>1&&line(row).includes(`>${esc(joined)}<`),`the desk line is one sentence after the other: ${JSON.stringify(row)}`);
+  }
+  assert.match(fs.readFileSync('src/pages/ClockCorrectionDesk.jsx','utf8'),/row\.expired && <ExpiredLine row=\{row\} text=\{text\} \/>/,'the desk shows the line under an expired request');
+  assert.match(fs.readFileSync('src/components/ClockCorrections.jsx','utf8'),/row\.expired && <ExpiredNote row=\{row\} text=\{text\} \/>/,'the worker\'s panel shows the note under an expired request');
  });
  test(`${lang}: installed manifest and printable badges match language`,()=> {
   const manifest=read(`public/manifest-${lang}.webmanifest`);

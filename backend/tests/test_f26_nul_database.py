@@ -5,6 +5,7 @@ import os
 import unittest
 import uuid
 from datetime import date
+from unittest import mock
 
 import httpx
 from fastapi import FastAPI
@@ -167,6 +168,28 @@ class JournalNulTests(unittest.TestCase):
         check = time_audit.verify_chain(self.db)
         self.assertEqual((check["ok"], check["issues"]), (True, []))
 
+    def test_an_entry_written_before_the_cleaning_does_not_make_the_record_look_edited(self):
+        """The journal is append-only: an entry written when a snapshot still held the NUL that the database dropped from the row
+        stays as it is. The record is not 'edited directly in the database' for that."""
+        self.db.info["actor"] = ("hr1", "hr")
+        with mock.patch.object(time_audit, "clean_text", lambda value: value):          # the journal as the earlier release wrote it
+            ts = Timesheet(ts_no="T9", employee_id=self.emp.id, emp_no="E1", emp_name="Ann", work_date=date(2026, 6, 6),
+                           warehouse_code="W1", start_time="08:00", end_time="16:00", hours=8.0, notes="ge\x00prüft", origin="manual",
+                           arbzg_flags="[\"a\\ud83d\"]")
+            self.db.add(ts)
+            self.db.commit()
+        old = self.db.execute(text("SELECT snapshot FROM time_record_audit WHERE record_type = 'timesheet' ORDER BY id DESC LIMIT 1")).scalar()
+        self.assertIn("\\u0000", old)                                                     # the old entry does hold it
+        check = time_audit.verify_chain(self.db)
+        self.assertEqual((check["ok"], check["issues"]), (True, []))
+        self.db.get(Timesheet, ts.id).notes = "geändert"                                # and a real change after it is journaled as before
+        self.db.commit()
+        self.assertEqual(time_audit.verify_chain(self.db)["issues"], [])
+        self.db.execute(text("UPDATE timesheets SET notes = 'am System vorbei' WHERE id = :i"), {"i": ts.id})
+        self.db.commit()
+        issues = time_audit.verify_chain(self.db)["issues"]                             # a change behind the system's back still shows
+        self.assertEqual([i["problem"] for i in issues], ["record_differs"])
+
     def test_the_snapshot_of_an_object_has_no_nul(self):
         row = Timesheet(ts_no="T2", employee_id=1, emp_no="E1", emp_name="A\x00nn", work_date=date(2026, 6, 6), warehouse_code="W1",
                         notes="x\x00y")
@@ -210,6 +233,39 @@ class IngestNulTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)                                           # a row of nothing but a NUL is an empty row
         out = ingest_records(self.db, rows, source="import", system="generic", default_warehouse="W1")
         self.assertEqual((out["created"], out["duplicates"]), (1, 1))
+
+
+class CsvEncodingTests(unittest.TestCase):
+    """A UTF-16 / UTF-32 file with a byte order mark is read as that, before the NULs are taken out: as latin-1 its mark would be the
+    first characters of the first column name and the file would be read without it, silently."""
+    TEXT = "external_ref;Datum;Personalnummer;Tätigkeit;Menge\nB-1;2026-11-02;E1;Etikettieren;320\nB-2;2026-11-02;E1;Etikettieren;450\n"
+
+    def test_utf16_and_utf32_files_with_a_mark_are_read_with_every_column(self):
+        for codec in ("utf-16", "utf-16-le-bom", "utf-16-be-bom", "utf-32"):
+            if codec == "utf-16-le-bom":
+                content = b"\xff\xfe" + self.TEXT.encode("utf-16-le")
+            elif codec == "utf-16-be-bom":
+                content = b"\xfe\xff" + self.TEXT.encode("utf-16-be")
+            else:
+                content = self.TEXT.encode(codec)
+            rows = read_tabular_file("rows.csv", content)
+            self.assertEqual(len(rows), 2, codec)
+            self.assertEqual(list(rows[0]), ["external_ref", "Datum", "Personalnummer", "Tätigkeit", "Menge"], codec)
+            self.assertEqual([r["Menge"] for r in rows], ["320", "450"], codec)
+
+    def test_other_encodings_are_read_as_before(self):
+        for codec in ("utf-8", "utf-8-sig", "gb18030"):
+            rows = read_tabular_file("rows.csv", self.TEXT.encode(codec))
+            self.assertEqual(list(rows[0])[0], "external_ref", codec)
+            self.assertEqual(rows[1]["Tätigkeit"], "Etikettieren", codec)
+        rows = read_tabular_file("rows.csv", "工号,日期\nE1,2026-11-02\n".encode("gb18030"))
+        self.assertEqual(rows[0]["工号"], "E1")
+
+    def test_a_broken_utf16_file_is_refused_not_read_as_latin1(self):
+        with self.assertRaises(ValueError):
+            read_tabular_file("rows.csv", b"\xff\xfe" + self.TEXT.encode("utf-16-le")[:-1])      # an odd number of bytes
+        with self.assertRaises(ValueError):
+            read_tabular_file("rows.csv", self.TEXT.encode("utf-32")[:-1])
 
 
 class PostgresNulTests(unittest.TestCase):

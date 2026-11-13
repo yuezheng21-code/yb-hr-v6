@@ -126,7 +126,10 @@ class NulGuard:
             chunks.append(message.get("body", b""))
             more = message.get("more_body", False)
         body = b"".join(chunks)
-        if NUL_ESCAPE in body or _SURROGATE_HINT.search(body):
+        # only a UTF-8 body is rewritten byte by byte: in UTF-16 / UTF-32 (which json.loads reads as well) the six bytes of the
+        # escape can be ordinary characters ("畜〰〰"), and an escape is spelled in 16-bit units there, so none is found. Such a
+        # body is left to the database layer, which takes the NULs out of the parsed text
+        if (NUL_ESCAPE in body or _SURROGATE_HINT.search(body)) and json.detect_encoding(body) in ("utf-8", "utf-8-sig"):
             try:
                 json.loads(body)   # only a document that is JSON is rewritten; the parse costs a fraction of a walk over it
             except (ValueError, RecursionError):
