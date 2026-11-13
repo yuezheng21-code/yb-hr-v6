@@ -58,6 +58,11 @@ ALLOWED_LINES = {
     "wms/README.md": ["ANTHROPIC_API_KEY"],                                                # 助手 AI 模式的配置
     # 第四轮时已有、不在本线文件里的一处：开发会话写成了产品名。请文档负责人改成「开发会话」，再删掉这一条。
     "docs/工单与邮件信函设计.md": ["一次性交给开发会话（就是现在这种 "],
+    # the German of the AI-provider settings, whose source files (AiProviderBox.jsx, UiTranslations.jsx, ai_provider.py) are
+    # PROVIDER_FILES: the catalogue repeats their provider names
+    "frontend/src/i18n/ui-office.json": ["GEMINI_API_KEY / ANTHROPIC_API_KEY", "Gemini 有免费额度", "Gemini hat ein kostenloses Kontingent",
+                                         '"DeepSeek 深度求索"', '"de": "DeepSeek"', "OpenAI /chat/completions", "OpenAI 兼容接口",
+                                         "OpenAI-kompatible Schnittstelle"],
 }
 
 

@@ -1392,7 +1392,7 @@ class CorrectionT21Tests(SiteBase):
         self.assertIn("目前还没有人可以复核那个案件", told["wy"])
         self.assertIn("目前还没有人可以复核那个案件", told["wm1"])                          # this site's lead is not promised a coordinator
         self.assertNotIn("协调", told["wm1"] + told["wy"])
-        self.assertEqual(self.listed_expiry(asked["id"], user=self.wm1)["expired_into"], "nobody")
+        self.assertEqual(self.listed_expiry(asked["id"], user=self.wm1)["expired_into"], "other_site_nobody")   # another site's case
 
     def test_the_person_is_not_among_the_site_leads_asked_after_a_relink(self):
         """The request was filed by one account, the person's record was relinked to W1's second manager since: that manager cannot

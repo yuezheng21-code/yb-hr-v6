@@ -163,8 +163,8 @@ def correction_list(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le
         r['moot'] = closed_by == 'clock_correction_moot'
         # what the expiry did, as it happened (kept in its audit entry): 'expired_into' — 'other_site' (it joined a case of another
         # site, which this site cannot open), 'no_manager' (the site has no warehouse manager who can review it — none at all, or
-        # only the one who opened the case by hand — so operations leadership handles it) or 'nobody' (nobody at all can review the
-        # case: HR was asked to appoint somebody);
+        # only the one who opened the case by hand — so operations leadership handles it), 'nobody' (nobody at all can review the
+        # case: HR was asked to appoint somebody) or 'other_site_nobody' (the case of another site, which nobody can review);
         # 'worker_reached' — whether the worker's login could be told then (has_login is today's state, which may have changed)
         info = expiry.get(str(r['id']))
         info = info if isinstance(info, dict) else {}

@@ -791,7 +791,11 @@ def _expire_one(db, correction_id, now, system, cases):
     handlers, reviewer, anyone = _case_handlers(db, case.warehouse_code, emp, row.requested_by, creator=case.created_by)
     # what the desk's history line says: where the request went (another site's case, a site with no manager who can review it, or
     # a case that nobody can review) and whether the worker was told — as it was when it happened, not as the login is later
-    into = 'nobody' if not anyone else ('other_site' if case.warehouse_code != row.warehouse_code else (None if reviewer else 'no_manager'))
+    elsewhere = case.warehouse_code != row.warehouse_code
+    if not anyone:   # another site's case that nobody can review stays "another site's" on this site's desk
+        into = 'other_site_nobody' if elsewhere else 'nobody'
+    else:
+        into = 'other_site' if elsewhere else (None if reviewer else 'no_manager')
     _audit(db, row, system, 'expire', json.dumps({'text': EXPIRED, 'into': into, 'reached': requester is not None}, ensure_ascii=False))
     subject = '打卡更正申请已过期，已转运营处理'
     verb = '转为' if created else '并入'

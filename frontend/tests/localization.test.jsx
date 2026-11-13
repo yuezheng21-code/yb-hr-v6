@@ -145,12 +145,14 @@ for (const lang of languages) {
    [{expired_into:'no_manager',worker_reached:false},['expiredWhereNoManager','expiredToldNoManagerNoLogin']],
    [{expired_into:'nobody',worker_reached:true},['expiredWhereNobody','expiredToldNobody']],
    [{expired_into:'nobody',worker_reached:false},['expiredWhereNobody','expiredToldNobodyNoLogin']],
+   [{expired_into:'other_site_nobody',worker_reached:true},['expiredWhereOtherNobody','expiredToldNobody']],
+   [{expired_into:'other_site_nobody',worker_reached:false},['expiredWhereOtherNobody','expiredToldNobodyNoLogin']],
   ];
   for(const [row,keys] of expectedKeys){
    assert.deepEqual(expiredKeys(row),keys,JSON.stringify(row));
    for(const key of keys){assert.ok(typeof desk[key]==='string'&&desk[key].length>10,`${lang}: ${key}`);if(lang!=='zh'&&/Nobody|NoManager/.test(key))assert.ok(!CJK.test(desk[key]),`${lang}: ${key} has Chinese`);}
   }
-  assert.deepEqual([null,'other_site','no_manager','nobody'].map(into=>expiredNoteKey({expired_into:into})),['expiredNote','expiredNote','expiredNoteNoManager','expiredNoteNobody']);
+  assert.deepEqual([null,'other_site','no_manager','nobody','other_site_nobody'].map(into=>expiredNoteKey({expired_into:into})),['expiredNote','expiredNote','expiredNoteNoManager','expiredNoteNobody','expiredNoteNobody']);
   for(const key of ['expiredNote','expiredNoteNoManager','expiredNoteNobody']){assert.ok(worker[key]&&worker[key].length>10,`${lang}: ${key}`);if(lang!=='zh')assert.ok(!CJK.test(worker[key]),`${lang}: ${key} has Chinese`);}
   assert.equal(new Set(['expiredNote','expiredNoteNoManager','expiredNoteNobody'].map(key=>worker[key])).size,3,'three different notes');
   assert.match(fs.readFileSync('src/pages/ClockCorrectionDesk.jsx','utf8'),/row\.expired && <ExpiredLine row=\{row\} text=\{text\} \/>/,'the desk shows the line under an expired request');
@@ -244,6 +246,16 @@ test('fallback handles offline switch, live attribute updates, stale fetches and
  const slow=setUiLanguage('ar','token');await setUiLanguage('en');
  resolve({ok:true,json:async()=>({entries:{保存:'STALE'}})});await slow;assert.equal(node.nodeValue,'Save');
  nodes=[new TextNode('客户姓名 张三 12345')];await setUiLanguage('ar');assert.equal(nodes[0].nodeValue,'客户姓名 张三 12345');
+});
+// The office catalogue is merged last, so its German replaces the German of a shared (four-language) text on every page, worker
+// pages included. Only these deliberate replacements (glossary terms, a full-width bracket, a wrong word) are allowed.
+const OFFICE_REPLACES_SHARED_GERMAN = ["仓库 / 经理点上方「仓库待审」页签，逐条点「仓库通过」或「✗」拒绝（写原因）；财务点「财务待审」页签点「财务通过」。多条一起点右上「批量审批」。四眼原则：自己录的不能自己审。", "仓库运营看板", "供应商", "公司（人事 / 经理 / 财务）点该行「查看 / 处理」：派遣的，工人和甲方都确认了就点「三方已确认，确认并结案」；承揽 / 服务的，工人没提异议就点「公司确认并结案」；一方不回复或有差异，按证据填应付 / 可计费工时后点「按证据人工处理」并写处理依据。", "到了、还没派活的人数（实时，不留个人记录；在 WMS 里干活的仓不统计）", "到期提醒", "同事审批", "固定月薪员工", "工人只能看到自己的数据。", "工时、Brutto、SSI、Net 由系统根据员工时薪自动计算", "工资条（已签发", "已停用", "打卡更正", "按柜 (Container)", "政策变更", "自有", "财务通过后变「已过账」，进「结算」和「工资月」；工资月锁定后这里不能再改，要改用该行「历史」看记录并走更正流程。", "转待规则确认", "部门员工权限", "首次未到岗跟进"];
+test('the office catalogue replaces the German of shared texts only where that was decided',()=>{
+ const shared={};
+ for(const name of ['core','domain','verifications','operations-overview','first-attendance','automation','clock-corrections','staff'])
+  for(const [k,v] of Object.entries(read(`src/i18n/ui-${name}.json`)))if(v&&v.de)shared[k]=v.de;
+ const replaced=Object.keys(OFFICE_DE_ONLY).filter(k=>k in shared&&OFFICE_DE_ONLY[k].de!==shared[k]).sort();
+ assert.deepEqual(replaced,[...OFFICE_REPLACES_SHARED_GERMAN].sort());
 });
 test('office pages in German: dialogs, textarea placeholders, label · code, label：value and stray full-width punctuation',async()=>{
  domFixture();globalThis.fetch=async()=>{throw Error('offline');};

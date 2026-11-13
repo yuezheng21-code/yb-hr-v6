@@ -276,6 +276,25 @@ class SegmentDraftTests(SiteBase):
         with self.assertRaises(HTTPException):
             self.listed(date_from=date(2026, 3, 1), date_to=date(2026, 6, 1))                       # 93
 
+    def test_an_end_date_in_the_first_days_of_year_one_is_answered_not_a_500(self):
+        self.assertEqual(self.listed(date_from=None, date_to=date(1, 1, 5)), [])
+
+    def test_submit_locks_the_row_before_it_reads_it(self):
+        """An edit holds the row (FOR UPDATE); a submit that read it meanwhile would recount the bonus of the old start."""
+        from unittest import mock
+        s1, s2, f1, f2 = self.legacy_rows()
+        real, seen = self.db.execute, []
+
+        def spy(statement, *args, **kwargs):
+            text = str(statement)
+            if "FROM timesheets" in text:                     # (loading the user's own expired attributes is not of interest)
+                seen.append(getattr(statement, "_for_update_arg", None) is not None)
+            return real(statement, *args, **kwargs)
+        ts_id = s2.id
+        with mock.patch.object(self.db, "execute", side_effect=spy):
+            T.submit_timesheet(ts_id, self.hr, self.db)
+        self.assertTrue(seen and seen[0], seen)             # the first read of the row is the lock
+
     def test_the_default_window_ends_on_the_business_date_not_the_server_date(self):
         """Between 00:00 and 02:00 in Berlin a server on UTC still has yesterday's date: the window ends on the business date."""
         from unittest import mock

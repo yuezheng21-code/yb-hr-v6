@@ -10226,20 +10226,11 @@
   "归属 · {kind} {ref}": {
     "de": "Zuordnen · {kind} {ref}"
   },
-  "人": {
-    "de": "Mitarbeiter"
-  },
-  "去处理": {
-    "de": "Zur Bearbeitung"
-  },
   "违规": {
     "de": "Verstoß"
   },
   "合同修订": {
     "de": "Vertragsänderung"
-  },
-  "离职": {
-    "de": "Austritt"
   },
   "供应商": {
     "de": "Lieferant"
@@ -10280,9 +10271,6 @@
   "每个仓库或班组指定一人，报名工伤保险机构的培训。": {
     "de": "Pro Lager bzw. Schichtteam eine Person benennen und zur Schulung bei der Berufsgenossenschaft anmelden."
   },
-  "完成": {
-    "de": "Abschließen"
-  },
   "候选": {
     "de": "Kandidat"
   },
@@ -10315,12 +10303,6 @@
   },
   "首次未到岗跟进": {
     "de": "Nachverfolgung: Erster Arbeitsantritt nicht erfolgt"
-  },
-  "新增": {
-    "de": "Neu"
-  },
-  "{n} 条提醒": {
-    "de": "{n} gesendet"
   },
   "流转待我处理": {
     "de": "Vorgänge, die auf mich warten"
@@ -10427,9 +10409,6 @@
   "已停用": {
     "de": "Deaktiviert"
   },
-  "入职": {
-    "de": "Eintritt"
-  },
   "已匹配需求": {
     "de": "Bedarf zugeordnet"
   },
@@ -10438,9 +10417,6 @@
   },
   "转待规则确认": {
     "de": "Regelklärung anfordern"
-  },
-  "{count} 条": {
-    "de": "Einträge: {count}"
   },
   "公司（人事 / 经理 / 财务）点该行「查看 / 处理」：派遣的，工人和甲方都确认了就点「三方已确认，确认并结案」；承揽 / 服务的，工人没提异议就点「公司确认并结案」；一方不回复或有差异，按证据填应付 / 可计费工时后点「按证据人工处理」并写处理依据。": {
     "de": "Das Unternehmen (Personal, Leitung oder Finanzen) öffnet den Fall über „Ansehen / bearbeiten“. Bei Arbeitnehmerüberlassung nach Bestätigung durch Mitarbeiter und Kunden „Alle drei Parteien haben bestätigt – bestätigen und schließen“ wählen. Bei Werk-/Dienstvertrag ohne Einwand des Mitarbeiters „Durch Unternehmen bestätigen und schließen“ wählen. Bei fehlender Antwort oder Abweichung die zahlbaren bzw. abrechenbaren Stunden nach Belegen eintragen, „Nach Belegen manuell bearbeiten“ wählen und die Grundlage dokumentieren."
