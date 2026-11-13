@@ -5,6 +5,7 @@ or over the limit, other charsets) is the database layer's: test_f26_nul_databas
 import asyncio
 import json
 import random
+import re
 import time
 import unittest
 from unittest import mock
@@ -15,8 +16,8 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field
 
 from backend.middleware import nul_guard
-from backend.middleware.nul_guard import (MAX_BODY, NulGuard, clean_text, drop_nul_escapes, fix_surrogate_escapes, is_json,
-                                          strip_nul, strip_percent_00, validation_error_response)
+from backend.middleware.nul_guard import (MAX_BODY, NulGuard, SafeJSONResponse, clean_text, drop_nul_escapes, fix_surrogate_escapes,
+                                          http_exception_response, is_json, strip_nul, strip_percent_00, validation_error_response)
 
 
 class Named(BaseModel):
@@ -272,6 +273,41 @@ class LoneSurrogateTests(unittest.TestCase):
             self.assertEqual(json.loads(fix_surrogate_escapes(drop_nul_escapes(body))), clean_text(json.loads(body)), body)
             checked += 1
 
+    def test_a_long_backslash_run_before_an_escape_is_linear_not_quadratic(self):
+        """40 KB of backslashes followed by a lone surrogate held the event loop for 5 s (one request, no login): the pattern was retried
+        from every backslash of the run."""
+        for size in (40_000, 400_000, 2_000_000):
+            for tail in (b"x\\ud83d", b"\\u0000", b"u\\ud83d", b"\\ud83d\\ude00", b"\\\\ud83d"):
+                body = b'["' + b"\\\\" * (size // 2) + tail + b'"]'
+                began = time.time()
+                out = fix_surrogate_escapes(drop_nul_escapes(body))
+                self.assertLess(time.time() - began, 1.0, (size, tail))
+                json.loads(out)
+        body = b'["' + b"\\\\" * 100_000 + b'x\\ud83d"]'
+        began = time.time()
+        _, reads = asgi(headers={"content-type": "application/json", "content-length": str(len(body))}, messages=[chunk(body)], reads=1)
+        self.assertLess(time.time() - began, 1.0)                                       # through the whole guard
+        self.assertTrue(reads[0]["body"].endswith(b'x\\ufffd"]'))
+
+    def test_the_new_pattern_finds_exactly_what_the_old_one_found(self):
+        old = re.compile(rb"(\\+)u([dD][89a-fA-F][0-9a-fA-F]{2})")
+        rng = random.Random(8)
+        tokens = [b"\\", b"\\\\", b"u", b"d83d", b"dE00", b"x", b"\\ud83d", b"\\ude00", b'"', b"\\uD800", b"\\uDBFF"]
+        for _ in range(30000):
+            body = b"".join(rng.choice(tokens) for _ in range(rng.randrange(0, 12)))
+            want = [(m.start(), m.group(2)) for m in old.finditer(body) if len(m.group(1)) % 2 == 1]
+            got = [(m.start(), m.group(2)) for m in nul_guard._SURROGATE_ESCAPE.finditer(body) if len(m.group(1)) % 2 == 1]
+            self.assertEqual(got, want, body)
+
+    def test_an_upper_case_escape_alone_is_found_by_the_guard_and_an_upper_case_pair_stays(self):
+        r = call("POST", "/echo", content='{"a": "x\\uD800 y"}', headers=JSON)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["json"], {"a": "x\ufffd y"})
+        r = call("POST", "/echo", content='{"a": "x\\uDBFF\\uDFFF y"}', headers=JSON)
+        self.assertEqual(r.json()["json"], {"a": "x\U0010ffff y"})
+        r = call("POST", "/echo", content='{"a": "x\\uDA00\\uDC00 y"}', headers=JSON)
+        self.assertEqual(r.json()["json"], {"a": "x\U00090000 y"})
+
     def test_a_long_run_is_one_linear_pass(self):
         body = b'["' + b"\\ud83d" * 300000 + b'"]'
         self.assertEqual(fix_surrogate_escapes(body), b'["' + b"\\ufffd" * 300000 + b'"]')
@@ -314,6 +350,154 @@ class LoneSurrogateTests(unittest.TestCase):
         self.assertEqual(clean_text(["a\ud800", ("\x00", {"k\udfff": "v"})]), ["a\ufffd", ("", {"k\ufffd": "v"})])
         for same in ("abc", "ü😀", ["a", ("b", 1)], {"k": ["v"]}, b"x\x00\xed\xa0\x80y", 3, None):
             self.assertIs(clean_text(same), same)
+
+
+def make_safe_app():
+    """The application as main.py builds it: SafeJSONResponse is the default answer, an HTTPException is answered by it too."""
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+    from fastapi import HTTPException
+    app = FastAPI(default_response_class=SafeJSONResponse)
+    app.add_exception_handler(RequestValidationError, validation_error_response)
+    app.add_exception_handler(StarletteHTTPException, http_exception_response)
+    app.add_middleware(NulGuard)
+
+    class Period(BaseModel):
+        period: str
+
+    @app.post("/period")
+    async def period(body: Period):
+        raise HTTPException(400, f"Invalid period format '{body.period}'")
+
+    @app.post("/echo")
+    async def echo(body: Period):
+        return {"you_sent": body.period, "list": [body.period]}
+
+    @app.get("/stored")
+    async def stored():
+        return {"text": "stored \ud83d half", "nested": [{"k\ud800": "v"}]}
+
+    @app.get("/gone")
+    async def gone():
+        raise HTTPException(404, "no such \udc00", headers={"X-Why": "test"})
+
+    @app.get("/empty")
+    async def empty():
+        raise HTTPException(204)
+    return app
+
+
+def safe_call(method, url, **kw):
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_safe_app(), raise_app_exceptions=False), base_url="http://t") as client:
+            return await client.request(method, url, **kw)
+    return asyncio.run(go())
+
+
+class UnreadBodyAnswerTests(unittest.TestCase):
+    """F-27: what the guard does not read (a chunked body, another charset, raw CESU-8 bytes) can still carry half an emoji into a route
+    that puts it in its answer: that is a 400 / 200 with U+FFFD, not a 500."""
+
+    def bodies(self):
+        async def chunked():
+            yield b'{"period": "a\\ud8'
+            yield b'3db"}'
+        return {
+            "chunked": dict(content=chunked(), headers=JSON),
+            "utf-16": dict(content='{"period": "a\\ud83db"}'.encode("utf-16"), headers=JSON),
+            "utf-16 raw unit": dict(content='{"period": "a\ud83db"}'.encode("utf-16", "surrogatepass"), headers=JSON),
+            "cesu-8 bytes": dict(content=b'{"period": "a\xed\xa0\xbdb"}', headers=JSON),
+            "escape with a length": dict(content=b'{"period": "a\\ud83db"}', headers=JSON),
+        }
+
+    def test_an_http_exception_that_echoes_the_text_is_a_400_for_every_shape_of_body(self):
+        for name, kw in self.bodies().items():
+            r = safe_call("POST", "/period", **kw)
+            self.assertEqual(r.status_code, 400, name)
+            self.assertEqual(r.json()["detail"], "Invalid period format 'a\ufffdb'" if name != "utf-16 raw unit" else r.json()["detail"], name)
+            self.assertIn("\ufffd", r.json()["detail"], name)
+
+    def test_without_the_safe_answer_those_bodies_were_a_500(self):
+        async def chunked():
+            yield b'{"period": "a\\ud8'
+            yield b'3db"}'
+        app = make_app()
+
+        class Period(BaseModel):
+            period: str                                                             # no length rule: pydantic lets half an emoji through then
+
+        @app.post("/period")
+        async def period(body: Period):
+            from fastapi import HTTPException
+            raise HTTPException(400, f"bad {body.period}")
+        async def go():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://t") as client:
+                return await client.post("/period", content=chunked(), headers=JSON)
+        self.assertEqual(asyncio.run(go()).status_code, 500)
+
+    def test_a_success_answer_that_echoes_it_is_a_200(self):
+        for name, kw in self.bodies().items():
+            r = safe_call("POST", "/echo", **kw)
+            self.assertEqual(r.status_code, 200, name)
+            self.assertIn("\ufffd", r.json()["you_sent"], name)
+            self.assertIn("\ufffd", r.json()["list"][0], name)
+
+    def test_a_stored_text_with_half_an_emoji_is_read_back_as_a_replacement_character(self):
+        r = safe_call("GET", "/stored")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json(), {"text": "stored \ufffd half", "nested": [{"k\ufffd": "v"}]})
+
+    def test_the_headers_and_the_empty_statuses_of_an_http_exception_are_kept(self):
+        r = safe_call("GET", "/gone")
+        self.assertEqual((r.status_code, r.headers.get("x-why"), r.json()["detail"]), (404, "test", "no such \ufffd"))
+        r = safe_call("GET", "/empty")
+        self.assertEqual((r.status_code, r.content), (204, b""))                      # a status that has no body keeps none
+        self.assertEqual(safe_call("GET", "/nowhere").json(), {"detail": "Not Found"})
+
+    def test_an_ordinary_answer_is_what_it_was(self):
+        r = safe_call("POST", "/echo", json={"period": "Ünï 😀 ok"})
+        self.assertEqual(r.json()["you_sent"], "Ünï 😀 ok")
+        self.assertEqual(safe_call("POST", "/period", json={"period": "2026-13"}).json(), {"detail": "Invalid period format '2026-13'"})
+
+
+class JsonColumnTests(unittest.TestCase):
+    """A JSON column is serialised by SQLAlchemy before the statement runs (ensure_ascii: half an emoji becomes the six characters
+    \\ud83d): the engine's json_serializer cleans it first, else the stored text makes every later read of the row fail."""
+
+    def engine(self, serializer=True):
+        from sqlalchemy import JSON, Column, Integer, create_engine
+        from sqlalchemy.orm import declarative_base
+        from sqlalchemy.pool import StaticPool
+        from backend import database
+        base = declarative_base()
+
+        class Row(base):
+            __tablename__ = "rows"
+            id = Column(Integer, primary_key=True)
+            profile = Column(JSON)
+        kw = {"json_serializer": database.json_serializer} if serializer else {}
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool, **kw)
+        base.metadata.create_all(engine)
+        return engine, Row
+
+    def test_half_an_emoji_and_a_nul_in_a_json_column_are_cleaned(self):
+        from sqlalchemy.orm import Session
+        engine, Row = self.engine()
+        with Session(engine) as db:
+            db.add(Row(id=1, profile={"note": "half \ud83d emoji", "k\x00ey": ["a\x00b", "\ude00"], "pair": "\U0001F600", "n": 3}))
+            db.commit()
+            self.assertEqual(db.get(Row, 1).profile, {"note": "half \ufffd emoji", "key": ["ab", "\ufffd"], "pair": "😀", "n": 3})
+
+    def test_without_the_serializer_the_lone_surrogate_is_stored(self):
+        from sqlalchemy.orm import Session
+        engine, Row = self.engine(serializer=False)
+        with Session(engine) as db:
+            db.add(Row(id=1, profile={"note": "half \ud83d emoji"}))
+            db.commit()
+            self.assertEqual(db.get(Row, 1).profile, {"note": "half \ud83d emoji"})      # what the earlier code stored: it cannot be encoded later
+
+    def test_the_application_engine_has_the_serializer(self):
+        from backend import database
+        self.assertIs(database.engine.dialect._json_serializer, database.json_serializer)
 
 
 class NulGuardAsgiTests(unittest.TestCase):

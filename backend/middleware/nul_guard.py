@@ -49,8 +49,11 @@ def drop_nul_escapes(body: bytes) -> bytes:
     return bytes(out)
 
 
-# an escape of a surrogate code point (D800–DFFF) in the text of a JSON document, with the run of backslashes before its 'u'
-_SURROGATE_ESCAPE = re.compile(rb"(\\+)u([dD][89a-fA-F][0-9a-fA-F]{2})")
+# an escape of a surrogate code point (D800–DFFF) in the text of a JSON document, with the run of backslashes before its 'u'. Only a
+# run of an ODD length is an escape, and the pattern says so by itself and is anchored at the START of the run (the look-behind): a
+# pattern that may begin at every backslash of a long run is retried from each of them, which is quadratic (40 KB of backslashes
+# held the event loop for 5 s, one unauthenticated request)
+_SURROGATE_ESCAPE = re.compile(rb"(?<!\\)(\\(?:\\\\)*)u([dD][89a-fA-F][0-9a-fA-F]{2})")
 _SURROGATE_HINT = re.compile(rb"\\u[dD][89a-fA-F]")
 
 
@@ -147,6 +150,36 @@ class NulGuard:
             return await receive()
 
         return await self.app(scope, replay, send)
+
+
+def _safe_json_response():
+    from starlette.responses import JSONResponse
+
+    class SafeJSONResponse(JSONResponse):
+        """F-27: a JSON answer that cannot be encoded to UTF-8 because it echoes half an emoji (a body the guard does not read: chunked,
+        another charset, raw CESU-8 bytes; a stored text; an export cell) is cleaned and rendered again, instead of a 500 — also
+        after the write it answers was committed. Costs nothing when the answer is fine."""
+
+        def render(self, content) -> bytes:
+            try:
+                return super().render(content)
+            except UnicodeEncodeError:
+                return super().render(clean_text(content))
+    return SafeJSONResponse
+
+
+SafeJSONResponse = _safe_json_response()
+
+
+async def http_exception_response(request, exc):
+    """FastAPI's own answer for an HTTPException (``{"detail": …}``), rendered by SafeJSONResponse: a route that puts the text it
+    was sent into the error message (``f"Invalid period format '{period}'"``) must not turn a 400 into a 500 for half an emoji."""
+    from fastapi.utils import is_body_allowed_for_status_code
+    from starlette.responses import Response
+    headers = getattr(exc, "headers", None)
+    if not is_body_allowed_for_status_code(exc.status_code):
+        return Response(status_code=exc.status_code, headers=headers)
+    return SafeJSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=headers)
 
 
 async def validation_error_response(request, exc):

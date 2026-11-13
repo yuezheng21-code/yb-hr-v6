@@ -1054,9 +1054,9 @@ class CorrectionT21Tests(SiteBase):
         listed = {r["id"]: r for r in C.correction_list(skip=0, limit=100, user=self.wm1, db=self.db)}[asked["id"]]
         self.assertEqual((listed["moot"], listed["expired"]), (True, False))
 
-    def foreign_case(self, d, creator="wm2", code="W2"):
+    def foreign_case(self, d, creator="wm2", code="W2", person=None):
         """An open case of the same person and day at W2 (``code``), made by hand by W2's lead (``creator``)."""
-        self.db.add(ClockCorrectionCase(employee_id=self.y.id, work_date=d, warehouse_code=code, active_key=f"{self.y.id}:{d}",
+        self.db.add(ClockCorrectionCase(employee_id=(person or self.y).id, work_date=d, warehouse_code=code, active_key=f"{(person or self.y).id}:{d}",
                                         reason=f"{code} 的案件", evidence="核对过", proposal=json.dumps({"start": "08:00", "end": "16:00", "end_day_offset": 0}),
                                         original_snapshot=json.dumps({"punches": [], "timesheets": []}), created_by=creator))
         self.db.commit()
@@ -1304,6 +1304,95 @@ class CorrectionT21Tests(SiteBase):
         self.assertIn("请人事为这个现场指定能复核的负责人", told["hr"])
         self.assertNotIn("无需你操作", told["hr"])
         self.assertTrue(all("请在「工时更正案件」里复核" not in body for body in told.values()))
+
+    def top_roles(self, *names):
+        for name, role in names:
+            self.db.add(User(username=name, password_hash="x", display_name=name, role=role, is_active=True))
+        self.db.commit()
+
+    def asked_to_review(self):
+        return sorted(m.recipient for m in self.messages(subject="打卡更正申请已过期，已转运营处理") if m.recipient and "请在「工时更正案件」里复核" in m.body)
+
+    def test_the_top_roles_are_asked_in_turn_when_nobody_below_can(self):
+        self.admin.is_active = False
+        self.top_roles(("chair1", "chair"), ("ceo1", "ceo"))
+        d = self.today - timedelta(days=7)
+        self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d, creator="wm1", code="W1")
+        self.expire_all()
+        self.assertEqual(self.asked_to_review(), ["ceo1", "chair1"])                      # chair and ceo count, not only admin
+
+    def test_the_top_role_fallback_leaves_out_the_requester_the_person_and_the_creator(self):
+        self.top_roles(("chair1", "chair"), ("ceo1", "ceo"))
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.db.get(ClockCorrection, asked["id"]).requested_by = "adm"                    # the admin filed it for the worker: not his to review
+        self.y.user_id = self.db.scalar(select(User.id).where(User.username == "ceo1"))   # and the person is the ceo's own account
+        self.db.commit()
+        self.foreign_case(d, creator="wm1", code="W1")
+        self.expire_all()
+        self.assertEqual(self.asked_to_review(), ["chair1"])
+        own = [m for m in self.messages(subject="打卡更正申请已过期，已转运营处理") if m.recipient == "adm"]
+        self.assertEqual(len(own), 1)                                                     # the requester has his own message only
+        self.assertNotIn("请在「工时更正案件」里复核", own[0].body)
+        self.assertEqual([m for m in self.messages(subject="打卡更正申请已过期，已转运营处理") if m.recipient == "ceo1"], [])
+
+    def test_the_creator_among_the_top_roles_does_not_review_it_either(self):
+        self.wm1.is_active = False
+        self.top_roles(("chair1", "chair"))
+        d = self.today - timedelta(days=7)
+        self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d, creator="adm", code="W1")                                    # the admin opened it by hand
+        self.expire_all()
+        self.assertEqual(self.asked_to_review(), ["chair1"])
+
+    def test_a_top_role_account_that_cannot_open_the_case_is_not_asked_and_hr_is_told_to_appoint(self):
+        self.admin.bound_biz_line = "ZZ"                                                  # an account bound to a business line sees only that line
+        self.db.commit()
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d, creator="wm1", code="W1")
+        self.expire_all()
+        case_id = self.db.scalars(select(ClockCorrectionCase)).one().id
+        with self.assertRaises(HTTPException):
+            CC.get_case(self.db, self.admin, case_id)                                      # the premise: he cannot open it
+        told = self.told_by_name()
+        self.assertNotIn("adm", told)
+        self.assertIn("请人事为这个现场指定能复核的负责人", told["hr"])
+        self.assertEqual(self.listed_expiry(asked["id"], user=self.wm1)["expired_into"], "nobody")
+
+    def test_everybody_is_told_that_nobody_can_review_not_that_somebody_handles_it(self):
+        self.admin.is_active = False
+        self.package_leader()
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00", user=self.wk_p)
+        self.foreign_case(d, creator="wm1", code="W1", person=self.p)
+        self.db.commit()
+        self.expire_all()
+        told = self.told_by_name()
+        for who in ("tl1", "wm1", "hr"):
+            self.assertIn("目前没有人能复核这个案件", told[who], who)
+            self.assertNotIn("由运营负责人", told[who], who)
+            self.assertNotIn("现场没有驻仓经理", told[who], who)                          # wm1 IS the site's manager: the sentence says what is missing
+        self.assertIn("不是案件的创建人、申请人或当事人本人", told["hr"])
+        self.assertIn("目前还没有人可以复核", told["wp"])
+        self.assertEqual(self.listed_expiry(asked["id"], user=self.wm1)["expired_into"], "nobody")
+        self.assertEqual(self.db.scalars(select(AuditLog).where(AuditLog.action == "clock_correction_expire")).one().detail.count('"nobody"'), 1)
+
+    def test_a_case_of_another_site_that_nobody_can_review_is_said_so_to_hr_the_worker_and_both_sites(self):
+        self.admin.is_active = False
+        d = self.today - timedelta(days=7)
+        asked = self.worker_request("add", "in", d, "08:00")
+        self.foreign_case(d, creator="wm2", code="W2")                                    # W2's only manager opened it; nobody else anywhere
+        self.expire_all()
+        told = self.told_by_name()
+        self.assertIn("目前没有人能复核这个案件", told["wm2"])
+        self.assertIn("请人事为现场 W2 指定能复核的负责人", told["hr"])
+        self.assertIn("案件 #", told["hr"])
+        self.assertIn("目前还没有人可以复核那个案件", told["wy"])
+        self.assertIn("目前还没有人可以复核那个案件", told["wm1"])                          # this site's lead is not promised a coordinator
+        self.assertNotIn("协调", told["wm1"] + told["wy"])
+        self.assertEqual(self.listed_expiry(asked["id"], user=self.wm1)["expired_into"], "nobody")
 
     def test_the_person_is_not_among_the_site_leads_asked_after_a_relink(self):
         """The request was filed by one account, the person's record was relinked to W1's second manager since: that manager cannot

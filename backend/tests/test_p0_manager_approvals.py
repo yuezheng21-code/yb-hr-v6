@@ -2,7 +2,9 @@
 changes are decided by HR (the manager may still request them); in the manager's views a sick leave reads 「缺勤」."""
 import json
 import unittest
-from datetime import date
+from datetime import date, timedelta
+
+from backend.services.access import business_date
 from types import SimpleNamespace
 
 from fastapi import HTTPException
@@ -55,7 +57,10 @@ class ManagerApprovalTests(unittest.TestCase):
     def decide(self, approval, who, status="approved"):
         return P.decide_approval(approval.id, P.ApprovalDecisionIn(status=status, note="ok"), who, self.db)
 
-    def leave(self, leave_type, start=date(2026, 12, 7), end=date(2026, 12, 9), who=None):
+    def leave(self, leave_type, start=None, end=None, who=None):
+        # (days of the CURRENT year: the file summary counts those; fixed dates of 2026 stopped counting in 2027)
+        start = start or date(business_date().year, 1, 12)
+        end = end or start + timedelta(days=2)
         return self.request("leave", {"leave_type": leave_type, "start_date": start.isoformat(), "end_date": end.isoformat(),
                                       "days": 3, "notes": "Grippe, AU folgt" if leave_type == "krank" else "Urlaub"},
                             who or self.mgr2)
@@ -63,7 +68,7 @@ class ManagerApprovalTests(unittest.TestCase):
     def test_manager_cannot_decide_termination_or_pay_change(self):
         """Acceptance: manager approves a termination / a pay change → 403."""
         term = self.request("termination", {"last_day": "2026-12-31", "termination_type": "ordentlich"}, self.mgr2)
-        pay = self.request("salary", {"new_rate": 16.0, "effective_date": "2026-12-01"}, self.mgr2)
+        pay = self.request("salary", {"new_rate": 16.0, "effective_date": (business_date() + timedelta(days=30)).isoformat()}, self.mgr2)   # still to come: scheduled
         for approval in (term, pay):
             with self.assertRaises(HTTPException) as ctx:
                 self.decide(approval, self.mgr)
@@ -81,7 +86,7 @@ class ManagerApprovalTests(unittest.TestCase):
     def test_manager_decides_ordinary_leave_but_not_sick_leave(self):
         vacation = self.leave("urlaub")
         self.assertEqual(self.decide(vacation, self.mgr)["status"], "executed")
-        sick = self.leave("krank", date(2026, 12, 14), date(2026, 12, 16))
+        sick = self.leave("krank", date(business_date().year, 1, 19), date(business_date().year, 1, 21))
         with self.assertRaises(HTTPException) as ctx:
             self.decide(sick, self.mgr)
         self.assertEqual(ctx.exception.status_code, 403)

@@ -15,6 +15,7 @@ from backend.models.clock import ClockEvent
 from backend.models.timesheet import Timesheet
 from backend.routers import timesheets as T
 from backend.services import bonus_audit
+from backend.services.access import business_date
 from backend.services.clock_drafts import draft_from_clock, segment_start_day
 from backend.services.settlement_calc import calc_shift_bonus_rate
 from backend.tests.test_p0_site_access import TZ, SiteBase
@@ -173,6 +174,175 @@ class SegmentDraftTests(SiteBase):
                 row.amount_bonus = 99.0                                                           # wrong on purpose: the rule is not asked
             self.db.commit()
         self.assertEqual(self.listed(date_from=date(2026, 6, 1), date_to=date(2026, 6, 7)), [])
+
+    def merged(self, day):
+        """The night 22:00 (package) – 01:00 and 01:30 (待归属) – 06:00; the second shift is assigned afterwards: two drafts, one segment."""
+        from backend.models.clock import ClockEvent as CE
+        self.add(day, 0, 22, 0, "in"); self.add(day, 1, 1, 0, "out", method="switch")
+        self.add(day, 1, 1, 30, "in"); self.add(day, 1, 6, 0, "out")
+        for e in self.db.scalars(select(CE).where(CE.employee_id == self.y.id).order_by(CE.id)):
+            e.work_package_id = self.aueg.id if e.clock_time in ("22:00:00", "01:00:00") else None
+        self.db.commit()
+        draft_from_clock(self.db, day, day)
+        rows = self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.y.id, Timesheet.work_date == day).order_by(Timesheet.id)).all()
+        for e in self.db.scalars(select(CE).where(CE.employee_id == self.y.id)):
+            e.work_package_id = self.aueg.id                                                 # what the assignment does: one package now
+        self.db.commit()
+        return rows
+
+    def test_a_later_save_of_a_draft_of_a_merged_segment_keeps_the_day_it_began_on(self):
+        first, second = self.merged(SUNDAY)
+        self.assertEqual(second.amount_bonus, round(second.amount_hourly * 0.25, 2))        # Monday 01:30–06:00: night only
+        self.assertEqual(self.put(second, start_time="01:20").amount_bonus, round(second.amount_hourly * 0.25, 2))
+        out = self.put(second, end_time="06:30")
+        self.assertEqual(out.amount_bonus, round(out.amount_hourly * calc_shift_bonus_rate(SUNDAY, "01:20", "06:30", start_day=1), 2))
+        self.assertLess(out.amount_bonus, round(out.amount_hourly * 0.5, 2))                # not the Sunday's +50 % again
+        self.assertEqual(self.put(second, notes="geprüft").amount_bonus, out.amount_bonus)
+
+    def test_the_list_does_not_name_a_correct_row_of_a_merged_segment_and_finds_a_wrong_one(self):
+        first, second = self.merged(SUNDAY)
+        self.assertEqual(self.listed(), [])                                                   # saved under the rule: nothing to say
+        self.put(second, start_time="01:20")
+        self.assertEqual(self.listed(), [])                                                   # nor after the start was moved
+        second.amount_bonus = round(second.amount_hourly * 0.75, 2)                           # as the old rule saved it
+        self.db.commit()
+        rows = self.listed()
+        self.assertEqual([r["ts_no"] for r in rows], [second.ts_no])
+        self.assertLess(rows[0]["difference"], 0)                                             # paid too much
+
+    def test_submitting_a_draft_counts_its_bonus_under_the_rules_of_now(self):
+        s1, s2, f1, f2 = self.legacy_rows()
+        self.assertEqual(sorted(r["ts_no"] for r in self.listed()), sorted([s2.ts_no, f2.ts_no]))
+        for row in (s2, f2):
+            out = T.submit_timesheet(row.id, self.hr, self.db)
+            self.assertEqual(out.approval_status, "wh_pending")
+        self.db.refresh(s2)
+        self.db.refresh(f2)
+        self.assertEqual(s2.amount_bonus, round(s2.amount_hourly * 0.25, 2))
+        self.assertEqual(f2.amount_bonus, round(f2.amount_hourly * 0.75, 2))
+        self.assertEqual(s2.amount_total, round(s2.amount_hourly + s2.amount_bonus, 2))
+        self.assertEqual(self.listed(), [])                                                   # and the list is empty
+        hand = Timesheet(ts_no="T-HAND3", employee_id=self.y.id, emp_no="Y1", emp_name="Y", work_date=SUNDAY, warehouse_code="W1",
+                         start_time="01:00", end_time="06:00", hours=5.0, origin="manual", settlement_type="hourly", base_rate=14.0,
+                         approval_status="draft", amount_bonus=7.0, amount_hourly=70.0, amount_total=77.0)
+        self.db.add(hand)
+        self.db.commit()
+        T.submit_timesheet(hand.id, self.hr, self.db)
+        self.db.refresh(hand)
+        self.assertEqual((hand.amount_bonus, hand.amount_total), (7.0, 77.0))                 # a row entered by hand is not counted again
+
+    def test_a_rejected_draft_is_counted_again_when_it_is_sent_again(self):
+        s1, s2, f1, f2 = self.legacy_rows()
+        s2.approval_status, s2.reject_reason = "rejected", "bitte prüfen"
+        self.db.commit()
+        T.submit_timesheet(s2.id, self.hr, self.db)
+        self.db.refresh(s2)
+        self.assertEqual((s2.approval_status, s2.amount_bonus), ("wh_pending", round(s2.amount_hourly * 0.25, 2)))
+
+    def test_the_list_reads_the_punches_of_many_rows_in_few_queries(self):
+        from sqlalchemy import event
+        rows = []
+        for day in (SUNDAY, FRIDAY, SUNDAY - timedelta(days=7), FRIDAY - timedelta(days=7)):
+            s = self.night(day)
+            for r in s:
+                r.amount_bonus = 99.0
+            rows.extend(s)
+        self.db.commit()
+        rows = list(self.db.scalars(select(Timesheet).where(Timesheet.origin == "clock").order_by(Timesheet.id)))        # loaded: no refresh per row
+        counted = []
+        record = lambda *a: counted.append(a[2])
+        event.listen(self.engine, "before_cursor_execute", record)
+        try:
+            out = bonus_audit.bonus_differences(self.db, rows)
+        finally:
+            event.remove(self.engine, "before_cursor_execute", record)
+        self.assertEqual(len(out), 8)
+        self.assertLessEqual(len([q for q in counted if "clock_events" in q or "FROM timesheets" in q]), 2)
+        for ts in rows:                                                                       # the same answer as one row at a time
+            alone = bonus_audit.bonus_differences(self.db, [ts])
+            self.assertEqual([r["correct_bonus"] for r in alone], [r["correct_bonus"] for r in out if r["ts_no"] == ts.ts_no])
+
+    def test_a_reversed_range_and_a_range_over_92_days_have_their_own_message(self):
+        with self.assertRaises(HTTPException) as reversed_:
+            self.listed(date_from=date(2026, 6, 10), date_to=date(2026, 6, 1))
+        self.assertEqual((reversed_.exception.status_code, reversed_.exception.detail), (400, "开始日期不能晚于结束日期（没选结束日期时按今天算）"))
+        with self.assertRaises(HTTPException) as future:
+            T.bonus_differences_list(date_from=business_date() + timedelta(days=3), date_to=None, user=self.hr, db=self.db)
+        self.assertEqual(future.exception.detail, "开始日期不能晚于结束日期（没选结束日期时按今天算）")
+        with self.assertRaises(HTTPException) as long:
+            self.listed(date_from=date(2026, 1, 1), date_to=date(2026, 6, 1))
+        self.assertEqual(long.exception.detail, "最多一次查 92 天")
+        self.assertEqual(self.listed(date_from=date(2026, 3, 1), date_to=date(2026, 5, 31)), [])        # exactly 92 days
+        with self.assertRaises(HTTPException):
+            self.listed(date_from=date(2026, 3, 1), date_to=date(2026, 6, 1))                       # 93
+
+    def test_the_default_window_ends_on_the_business_date_not_the_server_date(self):
+        """Between 00:00 and 02:00 in Berlin a server on UTC still has yesterday's date: the window ends on the business date."""
+        from unittest import mock
+
+        class ServerDate(date):
+            @classmethod
+            def today(cls):
+                return date(2026, 11, 12)
+        row = self.night(date(2026, 11, 13))[0]                                              # a draft of the new day (a Friday)
+        captured = []
+        with mock.patch.object(bonus_audit, "business_date", return_value=date(2026, 11, 13)), mock.patch.object(bonus_audit, "date", ServerDate), \
+                mock.patch.object(bonus_audit, "bonus_differences", side_effect=lambda db, rows: captured.append([r.ts_no for r in rows]) or []):
+            bonus_audit.bonus_difference_rows(self.db, select(Timesheet), None, None)
+        self.assertIn(row.ts_no, [n for batch in captured for n in batch])
+
+    def test_each_rule_of_the_list_is_pinned(self):
+        # a clock-change night is looked at although a Saturday is neither Friday nor Sunday
+        saturday = date(2026, 10, 24)
+        rows = self.night(saturday)
+        for r in rows:
+            r.amount_bonus = round(r.amount_bonus + 3, 2)
+        self.db.commit()
+        self.assertEqual(sorted(r["ts_no"] for r in self.listed(date_from=saturday, date_to=saturday)), sorted(r.ts_no for r in rows))
+        # one cent is enough
+        f1, f2 = self.night(FRIDAY)
+        f2.amount_bonus = round(f2.amount_bonus + 0.02, 2)
+        self.db.commit()
+        self.assertEqual([r["difference"] for r in self.listed(date_from=FRIDAY, date_to=FRIDAY)], [-0.02])
+        f2.amount_bonus = round(f2.amount_bonus - 0.02, 2)
+        self.db.commit()
+        self.assertEqual(self.listed(date_from=FRIDAY, date_to=FRIDAY), [])
+        # a holiday (Christmas Day is a Friday in 2026): the whole shift is +100 %, the same for both readings
+        xmas = date(2026, 12, 25)
+        self.night(xmas)
+        self.assertEqual(self.listed(date_from=xmas, date_to=xmas), [])
+        # a hand-made row with a wrong bonus is not looked at
+        hand = Timesheet(ts_no="T-HAND4", employee_id=self.y.id, emp_no="Y1", emp_name="Y", work_date=SUNDAY, warehouse_code="W1",
+                         start_time="01:00", end_time="06:00", hours=5.0, origin="manual", settlement_type="hourly", base_rate=14.0,
+                         approval_status="draft", amount_hourly=70.0, amount_bonus=999.0)
+        self.db.add(hand)
+        self.db.commit()
+        self.assertEqual(bonus_audit.bonus_differences(self.db, [hand]), [])
+        # sorted newest first, rejected counts as editable, booked does not
+        s1, s2 = self.night(SUNDAY - timedelta(days=14))
+        s2.amount_bonus, s2.approval_status = 1.0, "rejected"
+        f1b, f2b = self.night(FRIDAY - timedelta(days=14))
+        f2b.amount_bonus = 1.0
+        self.db.commit()
+        rows = self.listed(date_from=FRIDAY - timedelta(days=14), date_to=SUNDAY)
+        self.assertEqual([r["work_date"] for r in rows], sorted((r["work_date"] for r in rows), reverse=True))
+        self.assertEqual({r["ts_no"]: r["action"] for r in rows}[s2.ts_no], bonus_audit.RESAVE)
+
+    def test_who_may_look_for_every_role_and_which_rows(self):
+        from backend.models.user import User
+        for role in ("wh", "mgr", "sup", "worker", "warehouse_manager", "operations_director"):
+            user = User(username=f"u_{role}", password_hash="x", display_name=role, role=role, is_active=True)
+            with self.assertRaises(HTTPException) as bad:
+                T.bonus_differences_list(date_from=FRIDAY, date_to=FRIDAY, user=user, db=self.db)
+            self.assertIn(bad.exception.status_code, (401, 403), role)
+        fin = User(username="u_fin", password_hash="x", display_name="fin", role="fin", is_active=True)
+        self.assertEqual(T.bonus_differences_list(date_from=FRIDAY, date_to=FRIDAY, user=fin, db=self.db), [])
+        s1, s2 = self.night(SUNDAY)
+        s2.amount_bonus = 1.0
+        self.db.commit()
+        scoped = User(username="u_hr9", password_hash="x", display_name="hr9", role="hr", is_active=True, bound_warehouse="W9")
+        self.assertEqual(T.bonus_differences_list(date_from=SUNDAY, date_to=SUNDAY, user=scoped, db=self.db), [])      # sees W9 only
+        self.assertEqual(len(T.bonus_differences_list(date_from=SUNDAY, date_to=SUNDAY, user=self.hr, db=self.db)), 1)
 
     def test_a_row_the_rules_agree_with_is_not_listed_and_hand_rows_are_not_looked_at(self):
         self.night(SUNDAY)

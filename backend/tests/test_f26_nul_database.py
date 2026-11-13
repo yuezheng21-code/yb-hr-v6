@@ -253,6 +253,14 @@ class CsvEncodingTests(unittest.TestCase):
             self.assertEqual(list(rows[0]), ["external_ref", "Datum", "Personalnummer", "Tätigkeit", "Menge"], codec)
             self.assertEqual([r["Menge"] for r in rows], ["320", "450"], codec)
 
+    def test_utf32_files_read_a_character_outside_the_basic_plane_both_ways(self):
+        text = "external_ref;Notiz\nB-1;Etikett 😀 ok\n"
+        for content in (text.encode("utf-32"), b"\x00\x00\xfe\xff" + text.encode("utf-32-be"), b"\xff\xfe\x00\x00" + text.encode("utf-32-le")):
+            rows = read_tabular_file("rows.csv", content)
+            self.assertEqual((list(rows[0]), rows[0]["Notiz"]), (["external_ref", "Notiz"], "Etikett 😀 ok"), content[:4])
+        rows = read_tabular_file("rows.csv", b"\xff\xfe" + text.encode("utf-16-le"))      # UTF-16 keeps the pair of units
+        self.assertEqual(rows[0]["Notiz"], "Etikett 😀 ok")
+
     def test_other_encodings_are_read_as_before(self):
         for codec in ("utf-8", "utf-8-sig", "gb18030"):
             rows = read_tabular_file("rows.csv", self.TEXT.encode(codec))

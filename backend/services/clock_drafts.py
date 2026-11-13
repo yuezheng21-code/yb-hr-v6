@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from sqlalchemy import select
 
@@ -250,70 +250,112 @@ def draft_events(events, start_time: str, end_time: str) -> Optional[list]:
     return None
 
 
-def start_fold(work_date: date, minutes: int, in_event) -> int:
-    """F-23: 1 when the clock-in ``in_event`` (at ``minutes`` since midnight of ``work_date``) was in the SECOND pass of the
-    repeated hour of the October change (02:45 winter time), 0 for every other time. The live punch's recording time decides."""
+def punch_fold(work_date: date, minutes: int, event) -> int:
+    """F-23: 1 when the punch ``event`` (at ``minutes`` since midnight of ``work_date``) was in the SECOND pass of the repeated hour
+    of the October change (02:45 winter time), 0 for every other time. The live punch's recording time decides."""
     local = datetime.combine(work_date, time(0, 0)) + timedelta(minutes=minutes)
     if not is_repeated(local):
         return 0
-    return 1 if to_utc(local, getattr(in_event, "created_at", None)) == to_utc_fold(local, 1) else 0
+    return 1 if to_utc(local, getattr(event, "created_at", None)) == to_utc_fold(local, 1) else 0
 
 
-def segment_start(db, ts, was_start: Optional[str] = None) -> tuple[int, int]:
-    """F-23 / F-28: ``(day, fold)`` of the start of the draft ``ts`` (a timesheet made from the punches). ``day`` is 1 when the
-    segment begins after midnight of its work date — a package switch or a second warehouse in the second half of a night
-    shift — else 0. The row only holds HH:MM, so an edit would otherwise be counted from the work date: on the night of a clock
-    change it would miss the change in front of the segment (settlement_calc.compute_hours), and on any night it would give
-    the segment the weekday of the work date for the weekend bonus instead of the day it is on
-    (settlement_calc.calc_shift_bonus_rate). ``fold`` is 1 when the segment began in the second pass of the repeated hour of
-    October (its start text 02:45 is then winter time, which the wall clock cannot tell).
+start_fold = punch_fold   # (the name the draft code used for the start only)
+
+
+class SegmentInfo(NamedTuple):
+    """Where a draft segment began and how it began and ended, read from the punches (see segment_info)."""
+    day: int = 0          # 1: begins after midnight of the work date
+    start_fold: int = 0   # 1: begins in the second pass of the repeated October hour
+    end_fold: int = 0     # 1: ends in the second pass of it
+
+
+def _circular_gap(a: int, b: int) -> int:
+    """Minutes between two times of day (0–720), midnight being no border."""
+    gap = abs(a - b) % (24 * 60)
+    return min(gap, 24 * 60 - gap)
+
+
+def segment_info(db, ts, was_start: Optional[str] = None, *, events=None, siblings=None) -> SegmentInfo:
+    """F-23 / F-28: the day and the passes of the repeated hour of the draft ``ts`` (a timesheet made from the punches), read from
+    the punches. ``day`` is 1 when the segment begins after midnight of its work date — a package switch or a second warehouse in
+    the second half of a night shift — else 0. The row only holds HH:MM, so an edit would otherwise be counted from the work
+    date: on the night of a clock change it would miss the change in front of the segment (settlement_calc.compute_hours), and
+    on any night it would give the segment the weekday of the work date for the weekend bonus instead of the day it is on
+    (settlement_calc.calc_shift_bonus_rate). ``start_fold`` / ``end_fold`` are 1 when the segment began / ended in the second
+    pass of the repeated hour of October (a time of 02:45 is then winter time, which the wall clock cannot tell); they hold only
+    while the start / end text is still the punched one.
 
     Read from the punches: the draft is the n-th of the person's drafts at that warehouse that day, and the n-th segment of
     the punches is where it began — also after HR changed its times. When the drafts and the segments do not match any more (a
-    draft was deleted, a punch corrected, an assignment merged two segments), the clock-in that was at ``was_start``; (0, 0)
-    when there is none, which is the reading from the work date. The day is the one the CURRENT start text is nearest to that
-    clock-in (HR may move a start across midnight), so an edit of the start or of the end alone reads the same."""
+    draft was deleted, a punch corrected, an assignment merged two segments), the clock-in that was at ``was_start`` (the row's
+    start text before an edit), else the one nearest to the current start text; no punches at all: the reading from the work
+    date. The day is the one the CURRENT start text is nearest to that clock-in (HR may move a start across midnight), so an
+    edit of the start or of the end alone reads the same.
+
+    ``events`` (the person's clock events of the day, all warehouses, in booking order) and ``siblings`` (the ids of the
+    person's clock drafts of the day at this warehouse, by id) may be given when the caller has them already for many rows."""
     from backend.models.clock import ClockEvent
     from backend.models.timesheet import Timesheet
 
     if getattr(ts, "origin", None) != "clock":
-        return 0, 0
-    events = list(db.scalars(select(ClockEvent).where(
-        ClockEvent.employee_id == ts.employee_id, ClockEvent.work_date == ts.work_date, ClockEvent.voided_at.is_(None))
-        .order_by(ClockEvent.order_key)).all())
+        return SegmentInfo()
+    if events is None:
+        events = list(db.scalars(select(ClockEvent).where(
+            ClockEvent.employee_id == ts.employee_id, ClockEvent.work_date == ts.work_date, ClockEvent.voided_at.is_(None))
+            .order_by(ClockEvent.order_key)).all())
     rows = [e for e in events if e.warehouse_code == ts.warehouse_code]
     pairs = _pair_events(rows, day_timeline(events)) if rows else None
     if pairs is None:
-        return 0, 0
+        return SegmentInfo()
     parts = segments(pairs)
-    mine = list(db.scalars(select(Timesheet.id).where(
-        Timesheet.employee_id == ts.employee_id, Timesheet.work_date == ts.work_date, Timesheet.origin == "clock",
-        Timesheet.warehouse_code == ts.warehouse_code).order_by(Timesheet.id)).all())
-    first = None
-    if ts.id in mine and len(mine) == len(parts):
-        first = parts[mine.index(ts.id)][1][0]
-    else:
-        # every pair counts, not only the first of a segment: an assignment of a 待归属 shift to the neighbour's package merges
-        # two segments, and the draft of the second one began at that pair
-        first = next((pair for pair in pairs if was_start and _hhmm(pair[0]) == str(was_start)[:5]), None)
-    if first is None:
-        return 0, 0
-    start = first[0]
+    if siblings is None:
+        siblings = list(db.scalars(select(Timesheet.id).where(
+            Timesheet.employee_id == ts.employee_id, Timesheet.work_date == ts.work_date, Timesheet.origin == "clock",
+            Timesheet.warehouse_code == ts.warehouse_code).order_by(Timesheet.id)).all())
     try:
         text = _minutes(ts.start_time)
     except (AttributeError, ValueError):
         text = None
+    end_text = str(ts.end_time or "")[:5]
+    if ts.id in siblings and len(siblings) == len(parts):
+        k = siblings.index(ts.id)
+        first = parts[k][1][0]
+        closing = (parts[k + 1][1][0][0], parts[k + 1][1][0][2]) if k + 1 < len(parts) else (parts[k][1][-1][1], parts[k][1][-1][3])
+    else:
+        # every pair counts, not only the first of a segment: an assignment of a 待归属 shift to the neighbour's package merges
+        # two segments, and the draft of the second one began at that pair; a start HR has moved since matches none of them, then
+        # the nearest one in time of day is where it began
+        i = next((n for n, pair in enumerate(pairs) if was_start and _hhmm(pair[0]) == str(was_start)[:5]), None)
+        if i is None and text is not None:
+            i = min(range(len(pairs)), key=lambda n: (_circular_gap(pairs[n][0], text), n))
+        if i is None:
+            return SegmentInfo()
+        first, closing = pairs[i], None
+        for j in range(i, len(pairs)):   # the end of the draft: a clock-out, or the next clock-in (the pause stays with the earlier draft)
+            options = [(pairs[j][1], pairs[j][3])] + ([(pairs[j + 1][0], pairs[j + 1][2])] if j + 1 < len(pairs) else [])
+            hit = next((o for o in options if _hhmm(o[0]) == end_text), None)
+            if hit:
+                closing = hit
+                break
+    start = first[0]
     day = start // (24 * 60)
     if text is not None:
         near = [d for d in (day - 1, day, day + 1) if d >= 0]
         day = min(near, key=lambda d: (abs(d * 24 * 60 + text - start), d != day))
-    fold = start_fold(ts.work_date, start, first[2]) if text is not None and _hhmm(start) == str(ts.start_time)[:5] else 0
-    return day, fold
+    fold = punch_fold(ts.work_date, start, first[2]) if text is not None and _hhmm(start) == str(ts.start_time)[:5] else 0
+    end_fold = punch_fold(ts.work_date, closing[0], closing[1]) if closing is not None and _hhmm(closing[0]) == end_text else 0
+    return SegmentInfo(day, fold, end_fold)
+
+
+def segment_start(db, ts, was_start: Optional[str] = None) -> tuple[int, int]:
+    """``(day, start_fold)`` of segment_info."""
+    info = segment_info(db, ts, was_start)
+    return info.day, info.start_fold
 
 
 def segment_start_day(db, ts, was_start: Optional[str] = None) -> int:
-    """The day part of ``segment_start``: 1 when the draft ``ts`` begins after midnight of its work date."""
-    return segment_start(db, ts, was_start)[0]
+    """The day part of ``segment_info``: 1 when the draft ``ts`` begins after midnight of its work date."""
+    return segment_info(db, ts, was_start).day
 
 
 def day_package(events) -> Optional[int]:
@@ -423,7 +465,8 @@ def draft_from_clock(db, date_from: date, date_to: date, *, employee_ids=None, a
                     base_rate=rate, approval_status="draft", origin="clock", notes=note,
                 )
                 _compute_and_set_amounts(ts, employee, keep_hours=True, start_day=start // (24 * 60),
-                                         start_fold=start_fold(work_date, start, _run[0][2]))   # the hours are counted above, also when they are 0
+                                         start_fold=punch_fold(work_date, start, _run[0][2]),
+                                         end_fold=punch_fold(work_date, end, parts[k + 1][1][0][2] if k + 1 < len(parts) else _run[-1][3]))   # the hours are counted above, also when they are 0
                 findings = day_findings if day_findings is not None else arbzg_violations(
                     db, employee_id=employee.id, work_date=work_date, start_time=ts.start_time,
                     end_time=ts.end_time, hours=ts.hours, break_minutes=ts.break_minutes)

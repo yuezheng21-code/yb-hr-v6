@@ -25,7 +25,7 @@ import AppCenter from '../src/pages/AppCenter.jsx';
 import { ExpiredLine } from '../src/pages/ClockCorrectionDesk.jsx';
 import { ExpiredNote } from '../src/components/ClockCorrections.jsx';
 import { deskText, expiredKeys } from '../src/components/clockDeskText.js';
-import { textFor } from '../src/components/clockCorrectionText.js';
+import { textFor, expiredNoteKey } from '../src/components/clockCorrectionText.js';
 import ClockCorrectionCases, { CaseWords, Records, ExpiredRequest, eventNote, parseRequest } from '../src/pages/ClockCorrectionCases.jsx';
 import Sidebar from '../src/components/layout/Sidebar.jsx';
 import Header from '../src/components/layout/Header.jsx';
@@ -130,6 +130,26 @@ for (const lang of languages) {
    const joined=expiredKeys(row).map(key=>desk[key]).join(' ');
    assert.ok(expiredKeys(row).length>1&&line(row).includes(`>${esc(joined)}<`),`the desk line is one sentence after the other: ${JSON.stringify(row)}`);
   }
+  // the keys by name, not by the function's own answer: where it went × whether the worker was told
+  const expectedKeys=[
+   [{},['expiredWhere','expiredTold']],
+   [{expired_into:null,worker_reached:true},['expiredWhere','expiredTold']],
+   [{expired_into:null,worker_reached:false},['expiredWhere','expiredToldNoLogin']],
+   [{expired_into:null,worker_reached:null},['expiredWhere','expiredTold']],
+   [{expired_into:'other_site',worker_reached:true},['expiredWhereOther','expiredTold']],
+   [{expired_into:'other_site',worker_reached:false},['expiredWhereOther','expiredToldNoLogin']],
+   [{expired_into:'no_manager',worker_reached:true},['expiredWhereNoManager','expiredToldNoManager']],
+   [{expired_into:'no_manager',worker_reached:false},['expiredWhereNoManager','expiredToldNoManagerNoLogin']],
+   [{expired_into:'nobody',worker_reached:true},['expiredWhereNobody','expiredToldNobody']],
+   [{expired_into:'nobody',worker_reached:false},['expiredWhereNobody','expiredToldNobodyNoLogin']],
+  ];
+  for(const [row,keys] of expectedKeys){
+   assert.deepEqual(expiredKeys(row),keys,JSON.stringify(row));
+   for(const key of keys){assert.ok(typeof desk[key]==='string'&&desk[key].length>10,`${lang}: ${key}`);if(lang!=='zh'&&/Nobody|NoManager/.test(key))assert.ok(!CJK.test(desk[key]),`${lang}: ${key} has Chinese`);}
+  }
+  assert.deepEqual([null,'other_site','no_manager','nobody'].map(into=>expiredNoteKey({expired_into:into})),['expiredNote','expiredNote','expiredNoteNoManager','expiredNoteNobody']);
+  for(const key of ['expiredNote','expiredNoteNoManager','expiredNoteNobody']){assert.ok(worker[key]&&worker[key].length>10,`${lang}: ${key}`);if(lang!=='zh')assert.ok(!CJK.test(worker[key]),`${lang}: ${key} has Chinese`);}
+  assert.equal(new Set(['expiredNote','expiredNoteNoManager','expiredNoteNobody'].map(key=>worker[key])).size,3,'three different notes');
   assert.match(fs.readFileSync('src/pages/ClockCorrectionDesk.jsx','utf8'),/row\.expired && <ExpiredLine row=\{row\} text=\{text\} \/>/,'the desk shows the line under an expired request');
   assert.match(fs.readFileSync('src/components/ClockCorrections.jsx','utf8'),/row\.expired && <ExpiredNote row=\{row\} text=\{text\} \/>/,'the worker\'s panel shows the note under an expired request');
  });

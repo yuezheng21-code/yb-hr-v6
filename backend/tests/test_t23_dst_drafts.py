@@ -354,8 +354,8 @@ class DstTimesheetEditTests(DstDraftTests.__bases__[0]):
         self.db.delete(first)                                                     # the drafts no longer match the segments
         self.db.commit()
         self.assertEqual(segment_start_day(self.db, second, "00:30"), 1)          # the segment that began at the old start
-        self.assertEqual(segment_start_day(self.db, second, "01:30"), 0)          # a start that is none of the punches': from the work date
-        self.assertEqual(segment_start_day(self.db, second), 0)
+        self.assertEqual(segment_start_day(self.db, second, "01:30"), 1)          # a start that is none of the punches': the nearest punch (00:30)
+        self.assertEqual(segment_start_day(self.db, second), 1)                   # and with no earlier start at all
         manual = Timesheet(ts_no="T-MAN", employee_id=self.y.id, emp_no="Y1", emp_name="Y", work_date=OCTOBER, warehouse_code="W1",
                            start_time="01:00", end_time="05:00", origin="manual")
         self.assertEqual(segment_start_day(self.db, manual, "00:30"), 0)         # not a draft from the punches
@@ -493,6 +493,78 @@ class DstTimesheetEditTests(DstDraftTests.__bases__[0]):
         self.assertEqual(self.edit(second, start_time="01:00").hours, 6.5)          # 01:00 CEST → 06:30 CET
         self.assertEqual(self.edit(first, end_time="02:00").hours, 3.5)             # the first draft holds the pause: 22:00 → 02:00 less 30 min
 
+    def merged_night(self, day):
+        """The night 22:00 (package) – 01:00, 01:30 (待归属) – 06:00 with the second shift assigned afterwards: two drafts, one segment."""
+        self.add(day, 0, 22, 0, "in", package=self.aueg.id); self.add(day, 1, 1, 0, "out", package=self.aueg.id)
+        self.add(day, 1, 1, 30, "in"); self.add(day, 1, 6, 0, "out")
+        draft_from_clock(self.db, day, day)
+        first, second = self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.y.id, Timesheet.work_date == day)
+                                        .order_by(Timesheet.id)).all()
+        for e in self.db.scalars(select(ClockEvent).where(ClockEvent.employee_id == self.y.id, ClockEvent.work_package_id.is_(None))):
+            e.work_package_id = self.aueg.id
+        self.db.commit()
+        return first, second
+
+    def test_a_second_edit_of_a_draft_of_a_merged_segment_still_knows_where_it_began(self):
+        first, second = self.merged_night(OCTOBER)
+        self.assertEqual(self.edit(second, start_time="01:20").hours, 5.67)         # 01:20 CEST → 06:00 CET
+        self.assertEqual(self.edit(second, end_time="06:30").hours, 6.17)           # the start moved earlier: no punch starts there any more
+        self.assertEqual(self.edit(second, break_minutes=10).hours, 6.0)
+        self.assertEqual(self.edit(second, notes="geprüft").hours, 6.0)
+        from backend.services.clock_drafts import segment_info
+        self.assertEqual(tuple(segment_info(self.db, second)), (1, 0, 0))            # also with no earlier start to go by
+
+    def test_the_nearest_punch_decides_when_no_start_matches(self):
+        from backend.services.clock_drafts import segment_info
+        first, second = self.switch_night(OCTOBER, 0, 30)
+        self.db.delete(first)
+        self.db.commit()
+        for text, day in (("00:10", 1), ("00:50", 1), ("02:00", 1), ("23:00", 0), ("21:30", 0)):
+            second.start_time = text
+            self.assertEqual(segment_info(self.db, second).day, day, text)           # 22:00 and 00:30 are the punches: nearest in time of day
+        second.start_time = "11:00"                                                  # 10 h from 00:30, 11 h from 22:00
+        self.assertEqual(segment_info(self.db, second).day, 1)
+
+    def test_a_segment_that_ends_in_the_second_pass_is_weighted_with_the_hours_that_are_paid(self):
+        """Saturday 19:00 CEST → 02:30 CET (the second pass of the repeated hour): 8.5 h; the weights cover the same 510 minutes."""
+        d = OCTOBER
+        self.add(d, 0, 19, 0, "in"); self.add(d, 1, 2, 30, "out", fold=1)
+        ts = self.draft(d)
+        self.assertEqual(ts.hours, 8.5)
+        right = round((180 * 0.5 + 330 * 0.75) / 510, 4)                              # 19:00–22:00 Saturday, 22:00 → 02:30 CET (Sunday night)
+        self.assertEqual(ts.amount_bonus, round(ts.amount_hourly * right, 2))
+        from backend.services.clock_drafts import segment_info
+        self.assertEqual(tuple(segment_info(self.db, ts)), (0, 0, 1))
+        self.assertEqual(self.edit(ts, notes="nur eine Notiz").amount_bonus, round(ts.amount_hourly * right, 2))      # a note keeps it
+        self.assertEqual(self.edit(ts, break_minutes=30).amount_bonus, round(ts.amount_hourly * right, 2))
+        self.assertEqual(self.edit(ts, start_time="18:00", break_minutes=0).hours, 9.5)      # the start is edited: the end is still the punched one
+        self.assertEqual(self.edit(ts, end_time="02:45").hours, 8.75)                         # a changed end is the first pass (known limit): 18:00 CEST → 02:45 CEST
+
+    def test_the_end_pass_of_a_package_switch_in_the_second_pass_belongs_to_the_earlier_segment(self):
+        d = OCTOBER
+        self.add(d, 0, 18, 0, "in"); self.add(d, 1, 2, 30, "out", fold=1, method="switch")
+        self.add(d, 1, 2, 30, "in", fold=1, method="switch"); self.add(d, 1, 6, 0, "out")
+        first, second = self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.y.id).order_by(Timesheet.id)).all() if draft_from_clock(self.db, d, d) else []
+        self.assertEqual(first.hours, 9.5)
+        self.assertEqual(first.amount_bonus, round(first.amount_hourly * round((240 * 0.5 + 330 * 0.75) / 570, 4), 2))
+        from backend.services.clock_drafts import segment_info
+        self.assertEqual(tuple(segment_info(self.db, first)), (0, 0, 1))
+        self.assertEqual(tuple(segment_info(self.db, second)), (1, 1, 0))
+
+    def test_a_pause_that_ends_in_the_second_pass_belongs_to_the_segment_before_it(self):
+        """The earlier draft runs to where the next one starts (the pause stays with it): that clock-in at 02:40 winter time is its end."""
+        d = OCTOBER
+        self.add(d, 0, 19, 0, "in", package=self.aueg.id); self.add(d, 1, 1, 30, "out", package=self.aueg.id)
+        self.add(d, 1, 2, 40, "in", fold=1, package=self.werk.id); self.add(d, 1, 6, 0, "out", package=self.werk.id)
+        draft_from_clock(self.db, d, d)
+        first, second = self.db.scalars(select(Timesheet).where(Timesheet.employee_id == self.y.id).order_by(Timesheet.id)).all()
+        self.assertEqual((first.start_time, first.end_time), ("19:00", "02:40"))
+        from backend.services.clock_drafts import segment_info
+        self.assertEqual(tuple(segment_info(self.db, first)), (0, 0, 1))
+        self.assertEqual(tuple(segment_info(self.db, second)), (1, 1, 0))
+        right = round((180 * 0.5 + 340 * 0.75) / 520, 4)                              # 19:00 CEST → 02:40 CET is 520 minutes
+        self.assertEqual(first.amount_bonus, round(first.amount_hourly * right, 2))
+
     def test_a_start_moved_across_midnight_is_read_on_the_day_it_now_lies_on(self):
         first, second = self.switch_night(OCTOBER, 0, 30)
         self.assertEqual(second.hours, 6.5)
@@ -513,6 +585,21 @@ class DstTimesheetEditTests(DstDraftTests.__bases__[0]):
         out = self.edit(second, start_time="23:30")
         self.assertEqual(out.hours, 6.5)
         self.assertEqual(out.amount_bonus, round(out.amount_hourly * 0.7115, 2))   # 6.5 h ×0.25 night, 6 h ×0.5 Saturday (the first half hour is Friday)
+
+    def test_the_day_is_never_before_the_work_date_and_a_tie_keeps_the_punched_day(self):
+        from backend.services.clock_drafts import segment_info
+        d = date(2026, 6, 6)
+        self.add(d, 0, 8, 0, "in"); self.add(d, 0, 16, 0, "out")
+        ts = self.draft(d)
+        ts.start_time = "21:00"                                                       # 13 h later: nearest is the day before (-1), which does not exist
+        self.assertEqual(segment_info(self.db, ts).day, 0)
+        ts.start_time = "11:55"
+        self.assertEqual(segment_info(self.db, ts).day, 0)
+        night = self.night(date(2026, 6, 12))                                         # punched 22:00 → 06:00
+        night.start_time = "10:00"                                                    # exactly 12 h away either way: the punched day stays
+        self.assertEqual(segment_info(self.db, night).day, 0)
+        night.start_time = "09:59"
+        self.assertEqual(segment_info(self.db, night).day, 1)                         # the next day's 09:59 is 11 h 59 min after 22:00, the same day's 12 h 01 min before it
 
     def test_a_start_moved_to_after_midnight_is_read_on_the_next_day(self):
         ts = self.night(OCTOBER)                                                    # 22:00 → 06:00, 9 h

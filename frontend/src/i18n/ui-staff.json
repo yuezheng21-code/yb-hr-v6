@@ -2634,19 +2634,29 @@
     "en": "Night of the clock change: weighted by the minutes that really pass",
     "ar": "ليلة تغيير الساعة: الترجيح حسب الدقائق التي مرّت فعلاً"
   },
-  "草稿或已拒绝，重新保存一次即可更新": {
-    "de": "Entwurf oder abgelehnt: erneutes Speichern genügt",
-    "en": "Draft or rejected: saving it again is enough",
-    "ar": "مسودة أو مرفوضة: يكفي حفظها مرة أخرى"
-  },
   "已提交或入账，不改原记录，在下一财务期另做修正": {
     "de": "Eingereicht oder gebucht: Originalzeile bleibt, Korrektur in der nächsten Finanzperiode",
     "en": "Submitted or booked: the original row stays; correct it in the next financial period",
     "ar": "مقدَّمة أو مرحَّلة: يبقى السجل الأصلي كما هو ويُصحَّح في الفترة المالية التالية"
   },
-  "按现在的规则（夜班 +25%，周六、周日 +50%，每一分钟按它所在的日子算）把打卡生成的工时重新算一遍，列出附加费对不上的。草稿和被拒绝的重新保存一次就会更新；已提交或入账的不改原记录，在下一财务期另做修正。范围用页面上方的日期筛选，不选就查最近 92 天，一次最多 92 天。": {
-    "de": "Berechnet die aus den Stempelungen erzeugten Arbeitszeiten nach den heutigen Regeln neu (Nachtzuschlag +25 %, Samstag und Sonntag +50 %, jede Minute nach dem Kalendertag, auf dem sie liegt) und listet die Zeilen, deren Zuschlag nicht stimmt. Entwürfe und abgelehnte Zeilen werden durch erneutes Speichern aktualisiert; eingereichte oder gebuchte Zeilen bleiben unverändert und werden in der nächsten Finanzperiode korrigiert. Der Zeitraum richtet sich nach dem Datumsfilter oberhalb der Liste; ohne Filter werden die letzten 92 Tage geprüft, höchstens 92 Tage pro Abfrage.",
-    "en": "Recalculates the working hours generated from clock punches under today's rules (night +25 %, Saturday and Sunday +50 %, every minute by the calendar day it falls on) and lists the rows whose bonus does not match. Drafts and rejected rows are updated by saving them again; submitted or booked rows stay unchanged and are corrected in the next financial period. The range follows the date filter above the list; without a filter the last 92 days are checked, at most 92 days per query.",
-    "ar": "يعيد احتساب ساعات العمل المولَّدة من تسجيلات الحضور وفق القواعد الحالية (علاوة الليل 25٪، السبت والأحد 50٪، وتُحتسب كل دقيقة حسب اليوم التقويمي الذي تقع فيه) ويعرض الصفوف التي لا تطابق علاوتها هذه القواعد. تُحدَّث المسودات والصفوف المرفوضة بإعادة حفظها؛ أما الصفوف المقدَّمة أو المرحَّلة فتبقى كما هي وتُصحَّح في الفترة المالية التالية. تتبع الفترة مرشّح التاريخ أعلى القائمة؛ وبدون مرشّح تُفحص آخر 92 يوماً، بحد أقصى 92 يوماً في كل استعلام."
+  "草稿或已拒绝，提交时会按现在的规则自动重算": {
+    "de": "Entwurf oder abgelehnt: wird beim Einreichen automatisch nach den heutigen Regeln neu berechnet",
+    "en": "Draft or rejected: recalculated automatically under today's rules when it is submitted",
+    "ar": "مسودة أو مرفوضة: يُعاد احتسابها تلقائياً وفق القواعد الحالية عند تقديمها"
+  },
+  "按现在的规则（夜班 +25%，周六、周日 +50%，每一分钟按它所在的日子算）把打卡生成的工时重新算一遍，列出附加费对不上的。草稿和被拒绝的，提交时会自动按现在的规则重算；已提交或入账的不改原记录，在下一财务期另做修正。范围用页面上方的日期筛选，不选就查最近 92 天，一次最多 92 天。": {
+    "de": "Berechnet die aus den Stempelungen erzeugten Arbeitszeiten nach den heutigen Regeln neu (Nachtzuschlag +25 %, Samstag und Sonntag +50 %, jede Minute nach dem Kalendertag, auf dem sie liegt) und listet die Zeilen, deren Zuschlag nicht passt. Entwürfe und abgelehnte Zeilen werden beim Einreichen automatisch nach den heutigen Regeln neu berechnet; eingereichte oder gebuchte Zeilen bleiben unverändert und werden in der nächsten Finanzperiode korrigiert. Den Zeitraum wählen Sie mit dem Datumsfilter oben auf der Seite; ohne Auswahl werden die letzten 92 Tage geprüft, höchstens 92 Tage auf einmal.",
+    "en": "Recalculates the working hours generated from clock punches under today's rules (night +25 %, Saturday and Sunday +50 %, every minute by the calendar day it falls on) and lists the rows whose bonus does not match. Drafts and rejected rows are recalculated automatically under today's rules when they are submitted; submitted or booked rows are not changed and are corrected in the next financial period. Use the date filter at the top of the page to choose the range; without one the last 92 days are checked, at most 92 days at a time.",
+    "ar": "يعيد احتساب ساعات العمل المولَّدة من تسجيلات الحضور وفق القواعد الحالية (علاوة الليل 25٪، السبت والأحد 50٪، وكل دقيقة حسب اليوم التقويمي الذي تقع فيه) ويعرض السجلات التي لا تتطابق علاوتها. تُعاد المسودات والسجلات المرفوضة تلقائياً وفق القواعد الحالية عند تقديمها؛ أما السجلات المقدَّمة أو المرحَّلة فلا تتغير وتُصحَّح في الفترة المالية التالية. حدّد النطاق بمرشح التاريخ أعلى الصفحة؛ وبدونه يُفحص آخر 92 يوماً، بحد أقصى 92 يوماً في المرة الواحدة."
+  },
+  "最多一次查 92 天": {
+    "de": "Höchstens 92 Tage auf einmal",
+    "en": "At most 92 days at a time",
+    "ar": "بحد أقصى 92 يوماً في المرة الواحدة"
+  },
+  "开始日期不能晚于结束日期（没选结束日期时按今天算）": {
+    "de": "Das Startdatum darf nicht nach dem Enddatum liegen (ohne Enddatum gilt heute)",
+    "en": "The start date cannot be later than the end date (without an end date, today is used)",
+    "ar": "لا يمكن أن يكون تاريخ البداية بعد تاريخ النهاية (وبدون تاريخ نهاية يُستخدم اليوم)"
   }
 }

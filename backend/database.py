@@ -3,6 +3,7 @@
 SQLAlchemy 2.0+ — PostgreSQL (prod) / SQLite (dev)
 """
 from __future__ import annotations
+import json
 import os
 from sqlalchemy import create_engine, event, text, inspect
 from sqlalchemy.sql import quoted_name
@@ -28,11 +29,21 @@ _url = _build_url()
 _is_sqlite = _url.startswith("sqlite")
 
 _connect_args = {"check_same_thread": False} if _is_sqlite else {}
+
+
+def json_serializer(value) -> str:
+    """The text a JSON column is written as. SQLAlchemy serialises the object BEFORE the statement runs (with ensure_ascii, so half an
+    emoji becomes the six characters \\ud83d and the NUL filter below never sees a lone surrogate), and a stored lone surrogate
+    makes every later read of the row fail to encode: it is cleaned (U+0000 dropped, lone surrogates replaced) first."""
+    return json.dumps(clean_text(value))
+
+
 engine = create_engine(
     _url,
     connect_args=_connect_args,
     pool_pre_ping=True,
     echo=False,
+    json_serializer=json_serializer,
 )
 
 if _is_sqlite:

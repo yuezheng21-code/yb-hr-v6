@@ -14,9 +14,12 @@ const zh = {
   expiredWhere: '超过 7 天审批期限，已自动关闭，已转为运营更正案件，由驻仓经理在「工时更正案件」里处理。',
   expiredWhereOther: '超过 7 天审批期限，已自动关闭；这个人当天在其他现场已有未结的运营案件，申请已并入那个案件，本现场看不到它，由有跨现场权限的负责人处理。',
   expiredWhereNoManager: '超过 7 天审批期限，已自动关闭，已转为运营更正案件；这个现场没有能复核它的驻仓经理，由运营负责人在「工时更正案件」里处理。',
+  expiredWhereNobody: '超过 7 天审批期限，已自动关闭，已转为运营更正案件；目前没有人能复核它（需要有权看这个现场、又不是案件创建人、申请人或当事人本人的驻仓经理及以上），已请人事指定复核人。',
   expiredTold: '工人、HR 和现场负责人已收到消息。',
   expiredToldNoManager: '工人、HR 和运营负责人已收到消息。',
   expiredToldNoManagerNoLogin: 'HR 和运营负责人已收到消息。当时工人没有可用的登录账号，没有收到通知，请 HR 联系本人。',
+  expiredToldNobody: '工人和 HR 已收到消息。',
+  expiredToldNobodyNoLogin: 'HR 已收到消息。当时工人没有可用的登录账号，没有收到通知，请 HR 联系本人。',
   expiredToldNoLogin: 'HR 和现场负责人已收到消息。当时工人没有可用的登录账号，没有收到通知，请 HR 联系本人。',
   mootLead: '超过 7 天审批期限，但这一天已经被直接更正，申请不再需要，已自动关闭，没有转案件。',
   objection: '工人的异议', ws_pending: '等工人确认', ws_confirmed: '工人已确认', ws_objected: '工人提出异议', ws_deemed: '已视为确认', ws_nologin: '本人没有可用的登录账号，由 HR 核对',
@@ -37,9 +40,12 @@ const de = {
   expiredWhere: 'Die Frist von 7 Tagen war abgelaufen: automatisch geschlossen und als Betriebsfall übergeben; die Standortleitung bearbeitet ihn unter „Fälle zur Zeitkorrektur“.',
   expiredWhereOther: 'Die Frist von 7 Tagen war abgelaufen: automatisch geschlossen. Die Person hatte an diesem Tag schon einen offenen Betriebsfall an einem anderen Standort; der Antrag wurde diesem Fall zugeordnet. Dieser Standort sieht ihn nicht; eine Leitung mit standortübergreifenden Rechten bearbeitet ihn.',
   expiredWhereNoManager: 'Die Frist von 7 Tagen war abgelaufen: automatisch geschlossen und als Betriebsfall übergeben. Dieser Standort hat keine Standortleitung, die ihn prüfen kann; die Betriebsleitung bearbeitet ihn unter „Fälle zur Zeitkorrektur“.',
+  expiredWhereNobody: 'Die Frist von 7 Tagen war abgelaufen: automatisch geschlossen und als Betriebsfall übergeben. Zurzeit kann ihn niemand prüfen (nötig ist eine Standortleitung oder höher mit Zugriff auf diesen Standort, die weder den Fall angelegt hat noch die antragstellende oder betroffene Person ist); die Personalabteilung wurde gebeten, eine prüfende Person zu bestimmen.',
   expiredTold: 'Beschäftigte, Personalabteilung und Standortleitung wurden benachrichtigt.',
   expiredToldNoManager: 'Beschäftigte, Personalabteilung und Betriebsleitung wurden benachrichtigt.',
   expiredToldNoManagerNoLogin: 'Personalabteilung und Betriebsleitung wurden benachrichtigt. Die Person hatte damals kein nutzbares Konto und wurde nicht benachrichtigt: Die Personalabteilung nimmt Kontakt auf.',
+  expiredToldNobody: 'Beschäftigte und Personalabteilung wurden benachrichtigt.',
+  expiredToldNobodyNoLogin: 'Die Personalabteilung wurde benachrichtigt. Die Person hatte damals kein nutzbares Konto und wurde nicht benachrichtigt: Die Personalabteilung nimmt Kontakt auf.',
   expiredToldNoLogin: 'Personalabteilung und Standortleitung wurden benachrichtigt. Die Person hatte damals kein nutzbares Konto und wurde nicht benachrichtigt: Die Personalabteilung nimmt Kontakt auf.',
   mootLead: 'Die Frist von 7 Tagen war abgelaufen, der Tag war aber schon direkt korrigiert: Der Antrag wird nicht mehr gebraucht, wurde automatisch geschlossen und nicht als Fall übergeben.',
   objection: 'Einwand der Person', ws_pending: 'Wartet auf Bestätigung der Person', ws_confirmed: 'Von der Person bestätigt', ws_objected: 'Die Person hat Einwand erhoben', ws_deemed: 'Als bestätigt behandelt', ws_nologin: 'Kein aktives Login; wird von der Personalabteilung geprüft',
@@ -59,9 +65,12 @@ const en = {
   expiredWhere: 'The 7-day approval period ran out: closed automatically and handed over as an operations case, which the site manager handles in “Time correction cases”.',
   expiredWhereOther: 'The 7-day approval period ran out: closed automatically. This person already had an open operations case at another site that day, so the request was merged into it; this site cannot see it, and a lead with cross-site rights handles it.',
   expiredWhereNoManager: 'The 7-day approval period ran out: closed automatically and handed over as an operations case. This site has no site manager who can review it, so operations leadership handles it in “Time correction cases”.',
+  expiredWhereNobody: 'The 7-day approval period ran out: closed automatically and handed over as an operations case. Nobody can review it at the moment (it needs a site manager or above with access to this site who did not open the case and is neither the requester nor the person concerned); HR was asked to appoint a reviewer.',
   expiredTold: 'The worker, HR and the site leads were notified.',
   expiredToldNoManager: 'The worker, HR and operations leadership were notified.',
   expiredToldNoManagerNoLogin: 'HR and operations leadership were notified. The worker had no working login at the time and was not notified: HR will get in touch.',
+  expiredToldNobody: 'The worker and HR were notified.',
+  expiredToldNobodyNoLogin: 'HR was notified. The worker had no working login at the time and was not notified: HR will get in touch.',
   expiredToldNoLogin: 'HR and the site leads were notified. The worker had no working login at the time and was not notified: HR will get in touch.',
   mootLead: 'The 7-day approval period ran out, but the day had already been corrected directly: the request is no longer needed, was closed automatically and was not handed over as a case.',
   objection: 'Objection of the person', ws_pending: 'Awaiting the person’s confirmation', ws_confirmed: 'Confirmed by the person', ws_objected: 'The person objected', ws_deemed: 'Deemed confirmed', ws_nologin: 'No active login; HR checks it',
@@ -81,9 +90,12 @@ const ar = {
   expiredWhere: 'انتهت مهلة الموافقة البالغة 7 أيام: أُغلق الطلب تلقائياً وأُحيل كحالة عمليات يعالجها مدير الموقع في «طلبات تصحيح أوقات العمل».',
   expiredWhereOther: 'انتهت مهلة الموافقة البالغة 7 أيام: أُغلق الطلب تلقائياً. كانت لدى هذا الشخص حالة عمليات مفتوحة في موقع آخر في اليوم نفسه، فضُمّ الطلب إليها؛ هذا الموقع لا يراها ويعالجها مسؤول لديه صلاحيات على عدة مواقع.',
   expiredWhereNoManager: 'انتهت مهلة الموافقة البالغة 7 أيام: أُغلق الطلب تلقائياً وأُحيل كحالة عمليات. لا يوجد في هذا الموقع مدير موقع يمكنه مراجعتها، لذلك تعالجها إدارة العمليات في «طلبات تصحيح أوقات العمل».',
+  expiredWhereNobody: 'انتهت مهلة الموافقة البالغة 7 أيام: أُغلق الطلب تلقائياً وأُحيل كحالة عمليات. لا يوجد حالياً من يستطيع مراجعتها (يلزم مدير موقع أو أعلى لديه صلاحية على هذا الموقع، ولم يفتح الحالة وليس مقدّم الطلب ولا الشخص المعني)؛ طُلب من الموارد البشرية تعيين مراجِع.',
   expiredTold: 'أُبلغ العامل والموارد البشرية ومسؤولو الموقع.',
   expiredToldNoManager: 'أُبلغ العامل والموارد البشرية وإدارة العمليات.',
   expiredToldNoManagerNoLogin: 'أُبلغ الموارد البشرية وإدارة العمليات. لم يكن لدى العامل حساب صالح في ذلك الوقت فلم يُبلَّغ؛ ستتواصل الموارد البشرية معه.',
+  expiredToldNobody: 'أُبلغ العامل والموارد البشرية.',
+  expiredToldNobodyNoLogin: 'أُبلغت الموارد البشرية. لم يكن لدى العامل حساب صالح في ذلك الوقت فلم يُبلَّغ؛ ستتواصل الموارد البشرية معه.',
   expiredToldNoLogin: 'أُبلغ الموارد البشرية ومسؤولو الموقع. لم يكن لدى العامل حساب صالح في ذلك الوقت فلم يُبلَّغ؛ ستتواصل الموارد البشرية معه.',
   mootLead: 'انتهت مهلة الموافقة البالغة 7 أيام، لكن اليوم كان قد صُحّح مباشرةً: لم يعد الطلب مطلوباً وأُغلق تلقائياً ولم يُحَل كحالة.',
   objection: 'اعتراض الشخص', ws_pending: 'بانتظار تأكيد الشخص', ws_confirmed: 'أكّده الشخص', ws_objected: 'اعترض الشخص', ws_deemed: 'اعتُبر مؤكداً', ws_nologin: 'بلا حساب دخول فعّال؛ تراجعه الموارد البشرية',
@@ -98,13 +110,14 @@ export { DESK };
 
 // where an expired request went (clock.correction_list: expired_into) → the desk text that says so; default: the case of its own
 // site, handled by its site manager
-const EXPIRED_WHERE = { other_site: 'expiredWhereOther', no_manager: 'expiredWhereNoManager' };
+const EXPIRED_WHERE = { other_site: 'expiredWhereOther', no_manager: 'expiredWhereNoManager', nobody: 'expiredWhereNobody' };
 /** [where, told]: the keys of the two sentences under an expired request on the desk. Who was told depends on where it went
  * (at a site with no manager who can review it the site leads were not the ones, operations leadership was) and on whether
  * the worker could be reached when it happened (worker_reached — today's has_login may have changed since). */
 export const expiredKeys = row => {
-  const noManager = row?.expired_into === 'no_manager';
+  const noManager = row?.expired_into === 'no_manager', nobody = row?.expired_into === 'nobody';
   const where = Object.hasOwn(EXPIRED_WHERE, row?.expired_into) ? EXPIRED_WHERE[row.expired_into] : 'expiredWhere';
   const reached = row?.worker_reached !== false;
+  if (nobody) return [where, reached ? 'expiredToldNobody' : 'expiredToldNobodyNoLogin'];   // HR only: nobody else could be asked
   return [where, noManager ? (reached ? 'expiredToldNoManager' : 'expiredToldNoManagerNoLogin') : (reached ? 'expiredTold' : 'expiredToldNoLogin')];
 };
