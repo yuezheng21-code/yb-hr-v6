@@ -879,7 +879,7 @@
     "de": "Kasse anlegen"
   },
   "还没有现金箱：点右上角「新建现金箱」，比如公司保险柜、每个仓库的备用金。": {
-    "de": "Noch keine Kasse vorhanden: Klicken Sie oben rechts auf „Kasse anlegen“, z. B. für den Firmentresor oder die Handkasse jedes Lagers."
+    "de": "Noch keine Kasse vorhanden: Klicken Sie auf „Kasse anlegen“, z. B. für den Firmentresor oder die Handkasse jedes Lagers."
   },
   "你还不是任何现金箱的保管人，请联系财务。": {
     "de": "Sie sind noch keiner Kasse als Kassenführung zugeordnet. Bitte wenden Sie sich an die Finanzabteilung."
@@ -1557,7 +1557,7 @@
     "de": "Noch keine Einträge vorhanden"
   },
   "每一类先登记 2–3 家候选，按「去哪找 · 怎么选」里的问题面谈打分（0–5 分），签约后设为": {
-    "de": "Erfassen Sie je Kategorie zunächst 2–3 Kandidaten und bewerten Sie diese im Gespräch (0–5 Punkte) anhand der Fragen unter „Wo finden · wie auswählen“. Nach Vertragsabschluss legen Sie den gewählten Dienstleister als"
+    "de": "Erfassen Sie je Kategorie zunächst 2–3 Kandidaten und bewerten Sie diese im Gespräch (0–5 Punkte) anhand der Fragen unter „Wo finden · wie auswählen“. Nach Vertragsabschluss legen Sie den gewählten Dienstleister als „"
   },
   "主责": {
     "de": "Hauptzuständig"
@@ -2550,7 +2550,7 @@
     "de": "Bestätigte Leistungsmenge"
   },
   "人效": {
-    "de": "Leistungsgrad"
+    "de": "Produktivität"
   },
   "本月暂无已批准工时或已确认作业记录。": {
     "de": "Für diesen Monat liegen keine genehmigten Stunden oder bestätigten Tätigkeitseinträge vor."
@@ -2589,7 +2589,7 @@
     "de": "Branchennachrichten und Entwicklungstrends"
   },
   "由管理层维护摘要与来源，便于董事会复核": {
-    "de": "Zusammenfassungen und Quellen werden von der Geschäftsleitung gepflegt, damit das Board sie leicht prüfen kann."
+    "de": "Zusammenfassungen und Quellen werden von der Geschäftsleitung gepflegt, damit der Vorstand sie leicht prüfen kann."
   },
   "业界新闻": {
     "de": "Branchennachrichten"
@@ -2658,7 +2658,7 @@
     "de": "Die Lohnabrechnungen fassen die in diesem Monat „gebuchten“ Stunden der eigenen Mitarbeiter zusammen. Maßgeblich für Steuern und Sozialversicherung (Lohnsteuer, KV/RV/AV/PV) ist das Berechnungsergebnis des Lohnabrechnungsprogramms (z. B. DATEV): Erfassen Sie die Werte in der Detailansicht der Lohnabrechnung oder importieren Sie sie per CSV (Spalten: emp_no oder pnr, lst, soli, kist, kv, rv, av, pv). Wurde nichts erfasst, wird die Lohnabrechnung mit dem Bruttobetrag ausgestellt und entsprechend vermerkt."
   },
   "本月还没有工资条。先在「工时记录」完成审批入账，再点「从已入账工时生成」。": {
-    "de": "Für diesen Monat sind noch keine Lohnabrechnungen vorhanden. Schließen Sie zuerst unter „Arbeitszeitnachweise“ die Genehmigung und Buchung ab und klicken Sie dann auf „Aus gebuchten Stunden erstellen“."
+    "de": "Für diesen Monat sind noch keine Lohnabrechnungen vorhanden. Schließen Sie zuerst unter „Arbeitszeiterfassung“ die Genehmigung und Buchung ab und klicken Sie dann auf „Aus gebuchten Stunden erstellen“."
   },
   "税/社保": {
     "de": "Steuern/SV"
@@ -5313,7 +5313,7 @@
     "de": "Punkteberechnung abgelehnt"
   },
   "超出合同月工时的已批准工时（合同外工时）由员工每月二选一：计入 Zeitkonto 累计，或按积分转化系数换成奖励积分。选积分的，积分批准时这部分工时自动从 Zeitkonto 扣出，同一小时不会重复计算。积分是公司内部奖励，不计入工资。": {
-    "de": "Genehmigte Stunden, die über die vertraglichen Monatsstunden hinausgehen (Mehrstunden), werden je Monat nach Wahl des Mitarbeiters entweder dem Zeitkonto gutgeschrieben oder anhand des Umrechnungsfaktors in Bonuspunkte umgewandelt. Bei Wahl der Punkte werden diese Stunden mit der Genehmigung der Punkte automatisch vom Zeitkonto abgezogen; dieselbe Stunde wird nie doppelt gezählt. Die Punkte sind eine interne Prämie des Unternehmens und nicht Bestandteil des Lohns."
+    "de": "Genehmigte Stunden, die über die vertraglichen Monatsstunden hinausgehen (Mehrstunden), werden je Monat nach Wahl des Mitarbeiters entweder dem Zeitkonto gutgeschrieben oder anhand des Umrechnungsfaktors in Bonuspunkte umgewandelt. Bei Wahl der Bonuspunkte werden diese Stunden mit der Genehmigung der Punkte automatisch vom Zeitkonto abgezogen; dieselbe Stunde wird nie doppelt gezählt. Bonuspunkte sind eine interne Belohnung des Unternehmens und zählen nicht zum Lohn."
   },
   "按已批准工时计算": {
     "de": "Aus genehmigten Stunden berechnen"
@@ -5685,7 +5685,7 @@
     "de": "Keine Abwesenheitseinträge vorhanden"
   },
   "工作日": {
-    "de": "Arbeitstage"
+    "de": "Arbeitstag"
   },
   "病假证明": {
     "de": "AU-Bescheinigung"
@@ -7905,7 +7905,7 @@
     "de": "Organisatorische Ernennungen und Datenumfang"
   },
   "区域经理管区域或某个甲方（可限一个片区）、驻仓经理管客户或仓库、组长管工作包；按甲方任命时可以再限一个片区（甲方 ∩ 片区），只管这个甲方在该片区的仓，同一甲方分给几个人就任命几条。多个任命按范围合并，并与账号旧绑定取交集；没有有效任命时按账号绑定，两者都没有则看不到任何仓库。 组长在工作包所在的仓库做现场操作（点名、派工、现场平板、工牌、看板），但只能操作派驻到自己工作包的人和这个工作包的任务。 任命变化当天生效，结束后进入客户仓 WMS 的权限会一并收回。": {
-    "de": "Die Regionalleitung ist für ein Gebiet oder für einen Kunden zuständig (optional auf eine Region beschränkt), die Standortleitung für Kunden oder Lager, die Teamleitung für Arbeitspakete. Bei einer Ernennung nach Kunde kann der Geltungsbereich zusätzlich auf eine Region eingeschränkt werden (Kunde ∩ Region); dann gilt die Zuständigkeit nur für die Lager dieses Kunden in dieser Region. Wird derselbe Kunde auf mehrere Personen verteilt, wird für jede Person eine eigene Ernennung angelegt. Mehrere Ernennungen werden nach Geltungsbereich zusammengeführt; anschließend wird die Schnittmenge mit der bisherigen Kontozuordnung gebildet. Gibt es keine gültige Ernennung, gilt die Kontozuordnung; fehlen beide, sind keine Lager sichtbar. Die Teamleitung führt im Lager ihres Arbeitspakets die Arbeiten vor Ort aus (Anwesenheitskontrolle, Einsatzzuweisung, Standort-Tablet, Ausweise, Board), darf aber nur Personen, die ihrem eigenen Arbeitspaket zugeordnet sind, und die Aufgaben dieses Arbeitspakets bearbeiten. Änderungen an Ernennungen werden am selben Tag wirksam; nach dem Ende einer Ernennung wird auch die Berechtigung für das Kundenlager-WMS entzogen."
+    "de": "Die Regionalleitung ist für eine Region oder für einen Kunden zuständig (beim Kunden optional auf eine Region beschränkt), die Standortleitung für Kunden oder Lager, die Teamleitung für Arbeitspakete. Bei einer Ernennung nach Kunde kann der Geltungsbereich zusätzlich auf eine Region eingeschränkt werden (Kunde ∩ Region); dann gilt die Zuständigkeit nur für die Lager dieses Kunden in dieser Region. Wird derselbe Kunde auf mehrere Personen verteilt, wird für jede Person eine eigene Ernennung angelegt. Mehrere Ernennungen werden nach Geltungsbereich zusammengeführt; anschließend wird die Schnittmenge mit der bisherigen Kontozuordnung gebildet. Gibt es keine gültige Ernennung, gilt die Kontozuordnung; fehlen beide, sind keine Lager sichtbar. Die Teamleitung führt im Lager ihres Arbeitspakets die Arbeiten vor Ort aus (Anwesenheitskontrolle, Einsatzzuweisung, Standort-Tablet, Ausweise, Live-Arbeitsübersicht), darf aber nur Personen, die ihrem eigenen Arbeitspaket zugeordnet sind, und die Aufgaben dieses Arbeitspakets bearbeiten. Änderungen an Ernennungen werden am selben Tag wirksam; nach dem Ende einer Ernennung wird auch die Berechtigung für das Kundenlager-WMS entzogen."
   },
   "刷新任命": {
     "de": "Ernennungen aktualisieren"
@@ -8487,7 +8487,7 @@
     "de": "Einstellungen müssen aktualisiert werden:"
   },
   "项": {
-    "de": "Punkt(e)"
+    "de": "Vorgang/Vorgänge"
   },
   "按小时计薪：时薪低于自己适用的新底线": {
     "de": "Vergütung nach Stunden: Stundenlohn unter der jeweils geltenden neuen Lohnuntergrenze"
@@ -10153,5 +10153,626 @@
   },
   "个已停用": {
     "de": "deaktiviert"
+  },
+  "die Kosten müssen zuerst auf Vertrags- bzw. Arbeitspaketebene aufgeteilt werden. (Further keys to add, consistent with the glossary: 本月开票": {
+    "de": "Rechnungsstellung im Monat"
+  },
+  "本月已回款": {
+    "de": "Zahlungseingänge im Monat"
+  },
+  "付款及时率": {
+    "de": "Zahlungspünktlichkeit"
+  },
+  "本期毛利": {
+    "de": "Rohertrag im Zeitraum"
+  },
+  "质量 / SLA 事件": {
+    "de": "Qualitäts- / SLA-Vorfälle"
+  },
+  "利润归因": {
+    "de": "Ergebniszuordnung"
+  },
+  "人员供应商 / 外包商": {
+    "de": "Personallieferanten / Subunternehmer\".)"
+  },
+  "合作配合": {
+    "de": "Zusammenarbeit und Abstimmung"
+  },
+  "合作增长": {
+    "de": "Ausbaupotenzial der Zusammenarbeit"
+  },
+  "支付及时率": {
+    "de": "Quote pünktlicher Zahlungen"
+  },
+  "利润贡献": {
+    "de": "Ergebnisbeitrag"
+  },
+  "SLA履约": {
+    "de": "SLA-Erfüllung"
+  },
+  "续约": {
+    "de": "Vertrag verlängern"
+  },
+  "扩大合作": {
+    "de": "Zusammenarbeit ausbauen"
+  },
+  "改进计划": {
+    "de": "Verbesserungsplan"
+  },
+  "重新评估": {
+    "de": "Neu bewerten"
+  },
+  "严重逾期未付款": {
+    "de": "Erheblicher Zahlungsverzug"
+  },
+  "合同违约": {
+    "de": "Vertragsverletzung"
+  },
+  "反复未达 SLA": {
+    "de": "Wiederholte SLA-Verfehlung"
+  },
+  "欺诈或虚假材料": {
+    "de": "Betrug oder gefälschte Unterlagen"
+  },
+  "其他经核实事项": {
+    "de": "Sonstiger geprüfter Sachverhalt (full list for supplier and employee values in the reasoning)"
+  },
+  "待归属的记录": {
+    "de": "Nicht zugeordnete Einträge"
+  },
+  "这些记录没挂工作包，账单不再自动算到甲方在这个仓的工作包上，也就没有计入账单草稿。逐条归到正确的工作包（只能选作业日生效、记录上的人当天派驻在上面的工作包）后重新生成草稿。现场任务的作业记录在「现场派工 › 更正」给任务挂工作包": {
+    "de": "Diese Einträge sind keinem Arbeitspaket zugeordnet. Die Rechnungsstellung rechnet sie nicht mehr automatisch dem Arbeitspaket des Kunden an diesem Lager zu; deshalb sind sie nicht in den Rechnungsentwurf übernommen worden. Ordnen Sie jeden Eintrag dem richtigen Arbeitspaket zu (wählbar sind nur Arbeitspakete, die am Arbeitstag gültig sind und auf denen die Person an diesem Tag eingesetzt war) und erzeugen Sie den Entwurf danach neu. Bei Tätigkeitserfassungen aus Vor-Ort-Aufgaben legen Sie das Arbeitspaket an der Aufgabe unter „Einsatzplanung vor Ort › Korrigieren“ fest."
+  },
+  "归属 · {kind} {ref}": {
+    "de": "Zuordnen · {kind} {ref}"
+  },
+  "人": {
+    "de": "Mitarbeiter"
+  },
+  "去处理": {
+    "de": "Zur Bearbeitung"
+  },
+  "违规": {
+    "de": "Verstoß"
+  },
+  "合同修订": {
+    "de": "Vertragsänderung"
+  },
+  "离职": {
+    "de": "Austritt"
+  },
+  "供应商": {
+    "de": "Lieferant"
+  },
+  "政策变更": {
+    "de": "Mindestlohn- und Tarifänderungen"
+  },
+  "最低工资 €{0} → €{1}": {
+    "de": "Mindestlohn €{0} → €{1}"
+  },
+  "月薪在「财务中心 › 工资月 › 薪资方式」里调整，并同步告诉税务师（DATEV 主数据）。书面通知由一键准备生成。": {
+    "de": "Das Monatsgehalt wird unter „Finanzen › Lohnmonat › Vergütungsmodelle“ angepasst und zusätzlich dem Steuerberater mitgeteilt (DATEV-Stammdaten). Die schriftliche Mitteilung wird mit der Ein-Klick-Vorbereitung erstellt."
+  },
+  "同事审批": {
+    "de": "Genehmigung durch Kollegen"
+  },
+  "Fixed vocabulary: 一次": {
+    "de": "Einmalig"
+  },
+  "每月": {
+    "de": "Monatlich"
+  },
+  "每季度": {
+    "de": "Vierteljährlich"
+  },
+  "每年": {
+    "de": "Jährlich"
+  },
+  "每 2 年": {
+    "de": "Alle 2 Jahre"
+  },
+  "向工伤保险机构报送年度工资总额": {
+    "de": "Jahresentgeltsumme an die Berufsgenossenschaft melden. Legal basis: 'SGB VII § 22"
+  },
+  "在「服务商」登记律所 / 税务师 / 安全员等并设为主责，每项必须项自动带上联系人，应急流程里也直接显示电话。": {
+    "de": "Tragen Sie unter „Dienstleister“ Kanzlei, Steuerberater, Sicherheitsfachkraft usw. ein und legen Sie sie als hauptzuständig fest; jede Pflicht übernimmt automatisch den Ansprechpartner, und in den Notfallabläufen wird die Telefonnummer ebenfalls direkt angezeigt."
+  },
+  "每个仓库或班组指定一人，报名工伤保险机构的培训。": {
+    "de": "Pro Lager bzw. Schichtteam eine Person benennen und zur Schulung bei der Berufsgenossenschaft anmelden."
+  },
+  "完成": {
+    "de": "Abschließen"
+  },
+  "候选": {
+    "de": "Kandidat"
+  },
+  "CORS_ORIGINS 为 *（允许任意来源）": {
+    "de": "CORS_ORIGINS ist * (jede Herkunft erlaubt)"
+  },
+  "启用 {0} · 停用 {1}": {
+    "de": "Aktiv {0} · Inaktiv {1}"
+  },
+  "{0} 项": {
+    "de": "{0} offen"
+  },
+  "仓库管理": {
+    "de": "Lagerverwaltung"
+  },
+  "每份合同选交付模式（派遣 / 承揽 / 服务）和签约的集团公司：客户要自己指挥工人 → Rental 579 派遣；客户只要结果 → Yuan Bo 承揽。系统拒绝不匹配的组合。承揽 / 服务合同还要填「视为认可期限」（Werktage，默认 5）：甲方收到交付证明后这么多个 Werktage 没有异议就可以开票。": {
+    "de": "Wählen Sie je Vertrag das Liefermodell (Arbeitnehmerüberlassung / Werkvertrag / Dienstvertrag) und die vertragschließende Konzerngesellschaft: Will der Kunde die Mitarbeiter selbst anweisen, ist es Arbeitnehmerüberlassung über Rental 579; will der Kunde nur das Ergebnis, ist es ein Werkvertrag über Yuan Bo. Das System lehnt nicht passende Kombinationen ab. Bei Werk- und Dienstverträgen ist zusätzlich die „Frist für die Anerkennungsfiktion“ (in Werktagen, Standard 5) anzugeben: Erhebt der Kunde nach Erhalt des Leistungsnachweises innerhalb dieser Werktage keinen Einwand, kann die Rechnung gestellt werden."
+  },
+  "可见甲方": {
+    "de": "Sichtbare Kunden"
+  },
+  "AÜG 派遣": {
+    "de": "Arbeitnehmerüberlassung (AÜG)"
+  },
+  "客户单价（应收）": {
+    "de": "Kundenpreis (Forderung)"
+  },
+  "按 {name} 的参数（{date} 起，目标毛利 {pct}）": {
+    "de": "Berechnet mit den Parametern „{name}“ (gültig ab {date}, Zielmarge {pct})"
+  },
+  "首次未到岗跟进": {
+    "de": "Nachverfolgung: Erster Arbeitsantritt nicht erfolgt"
+  },
+  "新增": {
+    "de": "Neu"
+  },
+  "{n} 条提醒": {
+    "de": "{n} gesendet"
+  },
+  "流转待我处理": {
+    "de": "Vorgänge, die auf mich warten"
+  },
+  "到「外部顾问与合规 › 必须项」点「完成」并上传凭证；不会做点「向行政提问」。": {
+    "de": "Öffnen Sie unter „Berater & Compliance“ den Reiter „Pflichten“, klicken Sie auf „Abschließen“ und laden Sie den Nachweis hoch. Wenn Sie nicht weiterwissen, klicken Sie auf „Verwaltung fragen“."
+  },
+  "共 {0} 条": {
+    "de": "{0} insgesamt"
+  },
+  "甲方 × 仓库": {
+    "de": "Kunde × Lager"
+  },
+  "· {0} 个共用现场": {
+    "de": "· Gemeinsam genutzte Standorte: {0}"
+  },
+  "不用 WMS": {
+    "de": "Kein WMS"
+  },
+  "没开通 WMS": {
+    "de": "WMS nicht eingerichtet"
+  },
+  "仓库运营看板": {
+    "de": "Lagerbetrieb – Kennzahlen"
+  },
+  "修改历史 · {0}": {
+    "de": "Änderungsverlauf · {0}"
+  },
+  "草稿 {0}": {
+    "de": "Entwurf {0}"
+  },
+  "仓库 / 经理点上方「仓库待审」页签，逐条点「仓库通过」或「✗」拒绝（写原因）；财务点「财务待审」页签点「财务通过」。多条一起点右上「批量审批」。四眼原则：自己录的不能自己审。": {
+    "de": "Lagerverantwortliche oder Manager öffnen oben den Reiter „Lager ausstehend“ und klicken je Eintrag auf „✓Lager“ (genehmigen) oder zum Ablehnen auf „✗“ (Grund angeben). Die Finanzabteilung öffnet den Reiter „Finanz ausstehend“ und klickt auf „✓Finanz“. Mehrere Einträge auf einmal: oben rechts auf „Sammelgenehmigung“ klicken. Vier-Augen-Prinzip: Selbst erfasste Einträge dürfen nicht selbst genehmigt werden."
+  },
+  "财务通过后变「已过账」，进「结算」和「工资月」；工资月锁定后这里不能再改，要改用该行「历史」看记录并走更正流程。": {
+    "de": "Nach der Genehmigung durch die Finanzabteilung wechselt der Eintrag auf „Gebucht“ und fließt in die „Monatsabrechnung“ und den „Lohnmonat“ ein. Ist der Lohnmonat abgeschlossen, kann hier nichts mehr geändert werden; stattdessen in der jeweiligen Zeile „Verlauf“ öffnen, die Änderungen ansehen und das Korrekturverfahren durchlaufen."
+  },
+  "工时、Brutto、SSI、Net 由系统根据员工时薪自动计算": {
+    "de": "Stunden, Brutto, SV-Beiträge und Netto werden vom System anhand des Stundenlohns des Mitarbeiters automatisch berechnet"
+  },
+  "Noch nicht festgelegt (and add: 待计算": {
+    "de": "Berechnung ausstehend"
+  },
+  "规则变更待重算": {
+    "de": "Regel geändert – Neuberechnung erforderlich\")"
+  },
+  "劳动合同": {
+    "de": "Arbeitsvertrag"
+  },
+  "公司地址": {
+    "de": "Firmenanschrift"
+  },
+  "个模板": {
+    "de": "Vorlage(n)"
+  },
+  "系统管理员（IT）：全部功能与系统配置": {
+    "de": "Systemadministrator (IT): alle Funktionen und Systemkonfiguration"
+  },
+  "从未": {
+    "de": "Nie"
+  },
+  "工人只能看到自己的数据。": {
+    "de": "Mitarbeiter sehen nur ihre eigenen Daten."
+  },
+  "报价单": {
+    "de": "Angebot"
+  },
+  "纯派遣": {
+    "de": "Reine Arbeitnehmerüberlassung (AÜG)"
+  },
+  "等级成本表 P1–P9": {
+    "de": "Kostentabelle je Stufe P1–P9"
+  },
+  "来源 / 线索": {
+    "de": "Quelle / Kontakt"
+  },
+  "在仓库页开通": {
+    "de": "Auf der Seite „Lager“ einrichten"
+  },
+  "合同模式跟着工作包走（承揽 / 服务合同 / 派遣），这里改不了。承揽和服务合同工作包上，仓库方文件里指定的工号一律忽略并记日志，派谁由我方调度员决定；只有派遣（Rental 579）工作包保留客户指定的人。": {
+    "de": "Die Vertragsart richtet sich nach dem Arbeitspaket (Werkvertrag / Dienstvertrag / Arbeitnehmerüberlassung) und kann hier nicht geändert werden. Bei Arbeitspaketen mit Werk- oder Dienstvertrag werden die in den Dateien des Lagerbetreibers angegebenen Personalnummern grundsätzlich ignoriert und protokolliert; wer eingesetzt wird, entscheidet unser Disponent. Nur bei Arbeitspaketen mit Arbeitnehmerüberlassung (Rental 579) bleibt die vom Kunden benannte Person erhalten."
+  },
+  "查看部门周报和月报": {
+    "de": "Wochen- und Monatsberichte der Abteilung ansehen"
+  },
+  "近 90 天": {
+    "de": "Letzte 90 Tage"
+  },
+  "没有可用的模型密钥：管理员可以在 系统设置 › 智能体模型 里粘贴密钥，或在运行环境设置 GEMINI_API_KEY / ANTHROPIC_API_KEY；现在只给规则回答。到「系统设置 › 智能体模型（AI）」粘贴任一供应商的密钥（Gemini 有免费额度），测试连接后设为当前。": {
+    "de": "Kein nutzbarer Modellschlüssel vorhanden: Administratoren können unter „Einstellungen › Agentenmodell (KI)“ einen Schlüssel einfügen oder in der Laufzeitumgebung GEMINI_API_KEY / ANTHROPIC_API_KEY setzen; derzeit antwortet nur die Regelsteuerung. Fügen Sie unter „Einstellungen › Agentenmodell (KI)“ den Schlüssel eines beliebigen Anbieters ein (Gemini hat ein kostenloses Kontingent), testen Sie die Verbindung und setzen Sie ihn als aktuell."
+  },
+  "名称（例：客户 A · Essen）": {
+    "de": "Name (z. B. Kunde A · Essen)"
+  },
+  "后台": {
+    "de": "Backend"
+  },
+  "平台密钥不对：请核对这里登记的平台密钥和那套 WMS 的 WMS_PLATFORM_KEY 是否一致": {
+    "de": "Plattformschlüssel falsch: Bitte prüfen, ob der hier erfasste Plattformschlüssel mit dem WMS_PLATFORM_KEY der zugehörigen WMS-Instanz übereinstimmt."
+  },
+  "给「{name}」生成新的对接码？生成新码会让旧的密钥失效，WMS 那边要重新粘贴。": {
+    "de": "Neuen Anbindungscode für „{name}“ erzeugen? Der bisherige Schlüssel wird ungültig; der Code muss im WMS erneut eingefügt werden."
+  },
+  "已停用": {
+    "de": "Deaktiviert"
+  },
+  "入职": {
+    "de": "Eintritt"
+  },
+  "已匹配需求": {
+    "de": "Bedarf zugeordnet"
+  },
+  "新分组": {
+    "de": "Neue Gruppe"
+  },
+  "转待规则确认": {
+    "de": "Regelklärung anfordern"
+  },
+  "{count} 条": {
+    "de": "Einträge: {count}"
+  },
+  "公司（人事 / 经理 / 财务）点该行「查看 / 处理」：派遣的，工人和甲方都确认了就点「三方已确认，确认并结案」；承揽 / 服务的，工人没提异议就点「公司确认并结案」；一方不回复或有差异，按证据填应付 / 可计费工时后点「按证据人工处理」并写处理依据。": {
+    "de": "Das Unternehmen (Personal, Leitung oder Finanzen) öffnet den Fall über „Ansehen / bearbeiten“. Bei Arbeitnehmerüberlassung nach Bestätigung durch Mitarbeiter und Kunden „Alle drei Parteien haben bestätigt – bestätigen und schließen“ wählen. Bei Werk-/Dienstvertrag ohne Einwand des Mitarbeiters „Durch Unternehmen bestätigen und schließen“ wählen. Bei fehlender Antwort oder Abweichung die zahlbaren bzw. abrechenbaren Stunden nach Belegen eintragen, „Nach Belegen manuell bearbeiten“ wählen und die Grundlage dokumentieren."
+  },
+  "件": {
+    "de": "Stück"
+  },
+  "{0} 套": {
+    "de": "Instanzen: {0}"
+  },
+  "{0} 人待联系": {
+    "de": "Zu kontaktieren: {0}"
+  },
+  "部门员工权限": {
+    "de": "Berechtigungen der Abteilungsmitarbeiter"
+  },
+  "甲方账号只看自己甲方在这些仓库的记录。共享仓（一个仓有几个甲方）必须勾上账号属于哪个甲方，否则这个账号在共享仓什么都看不到。": {
+    "de": "Kundenkonten sehen nur die Einträge ihres eigenen Kunden in diesen Lagern. Bei einem Gemeinschaftslager (ein Lager mit mehreren Kunden) muss angekreuzt werden, zu welchem Kunden das Konto gehört – andernfalls sieht dieses Konto im Gemeinschaftslager nichts."
+  },
+  "{0} 个作业日 · {1} 名作业人员": {
+    "de": "Arbeitstage: {0} · Mitarbeiter: {1}"
+  },
+  "> German): 班组录入": {
+    "de": "Teamerfassung"
+  },
+  "文件导入": {
+    "de": "Dateiimport"
+  },
+  "系统对接/账号映射": {
+    "de": "Systemanbindung / Kontozuordnung"
+  },
+  "作业类型与工效标准": {
+    "de": "Arbeitsarten und Leistungsstandards"
+  },
+  "异常工单": {
+    "de": "Ausnahme-Tickets"
+  },
+  "员工调动/合同变更": {
+    "de": "Versetzungen / Vertragsänderungen"
+  },
+  "推送 / 录入": {
+    "de": "Übermittlung / Erfassung"
+  },
+  "本月 {0} 条": {
+    "de": "{0} Einträge in diesem Monat"
+  },
+  "三条来路：WMS 和「现场派工」的作业任务自动推送；组长在「班组录入」按天按人填数量和工时；Excel 在「文件导入」上传。来源系统账号对不上员工的会变成「未匹配」。": {
+    "de": "Drei Wege: Tätigkeitsaufgaben aus dem WMS und aus „Einsatzplanung vor Ort“ werden automatisch übermittelt; die Teamleitung erfasst unter „Teamerfassung“ Menge und Stunden je Tag und Person; Excel-Dateien werden unter „Dateiimport“ hochgeladen. Lässt sich das Konto aus dem Quellsystem keinem Mitarbeiter zuordnen, erscheint der Eintrag als „Nicht zugeordnet“."
+  },
+  "工人个人报工": {
+    "de": "Selbstmeldung durch Mitarbeiter"
+  },
+  "收货": {
+    "de": "Wareneingang"
+  },
+  "错拣": {
+    "de": "Fehlpick"
+  },
+  "差错数": {
+    "de": "Anzahl Fehler"
+  },
+  "通用模板 / 本系统模板": {
+    "de": "Standardvorlage / Vorlage dieses Systems"
+  },
+  "马帮 ERP/WMS": {
+    "de": "Mabang ERP/WMS"
+  },
+  "领星 ERP / 海外仓 WMS": {
+    "de": "Lingxing ERP / Überseelager-WMS"
+  },
+  "易仓 WMS/OMS": {
+    "de": "Eccang WMS/OMS"
+  },
+  "卸柜记录软件": {
+    "de": "Container-Protokoll-Software"
+  },
+  "推送作业记录": {
+    "de": "Tätigkeitseinträge übermitteln"
+  },
+  "推送卸柜记录": {
+    "de": "Container-Protokolle übermitteln"
+  },
+  "读取人员信息": {
+    "de": "Personaldaten lesen"
+  },
+  "写草稿": {
+    "de": "Entwurf schreiben"
+  },
+  "没有可用的模型密钥：管理员可以在 系统设置 › 智能体模型 里粘贴密钥，或在运行环境设置 GEMINI_API_KEY / ANTHROPIC_API_KEY；现在只给规则回答": {
+    "de": "Kein Modellschlüssel verfügbar: Ein Administrator kann unter Einstellungen › Agentenmodell einen Schlüssel hinterlegen oder in der Laufzeitumgebung GEMINI_API_KEY / ANTHROPIC_API_KEY setzen; derzeit werden nur regelbasierte Antworten gegeben"
+  },
+  "总产量": {
+    "de": "Gesamtleistungsmenge"
+  },
+  "按劳务供应商": {
+    "de": "Nach Lieferant"
+  },
+  "A 级": {
+    "de": "Stufe A"
+  },
+  "无工时": {
+    "de": "Keine Stunden"
+  },
+  "自有": {
+    "de": "Eigenpersonal"
+  },
+  "入池": {
+    "de": "Aufnahme in den Pool"
+  },
+  "可用": {
+    "de": "Verfügbar"
+  },
+  "工资 = 工人确认 + 雇主确认，永远不等甲方：已入账的本公司员工工时照发；工人提了异议的行按雇主记录发并列出；计件 / 卸柜行要有我方数量确认（现场负责人的现场确认、卸柜记录已审批且没有超出每人分摊、核对台账里现场或财务已按这个数量确认，或工资截止日财务对来源完整的行做截止日确认，照发、事后复核）；财务不做现场确认，用截止日确认；数量高于作业记录或柜记录分摊的行算来源不完整；来源不完整的行列出来，不全额发，也不丢；自己的行不能自己确认或复核（四眼）。甲方的确认、异议、视为认可只影响开票。数量还没确认的计件 / 卸柜行先发保底（工时 × 合同保底时薪或当天最低工资），确认后再发超出部分（0.1b）。": {
+    "de": "Lohn = Bestätigung des Mitarbeiters + Bestätigung des Arbeitgebers – es wird nie auf den Kunden gewartet: Verbuchte Arbeitszeiten eigener Mitarbeiter werden ausgezahlt; Zeilen, gegen die der Mitarbeiter Einwand erhoben hat, werden nach den Aufzeichnungen des Arbeitgebers ausgezahlt und gesondert aufgeführt. Stücklohn- / Containerentladungszeilen benötigen unsere Mengenbestätigung (Bestätigung vor Ort durch die verantwortliche Person vor Ort; genehmigtes Container-Protokoll ohne Überschreitung des Anteils je Person; im Abgleichsbuch bereits von Standort oder Finanzen mit dieser Menge bestätigt; oder Stichtagsbestätigung der Finanzen zum Abrechnungsstichtag für Zeilen mit vollständiger Quelle – Auszahlung erfolgt, anschließend Nachprüfung). Die Finanzen nehmen keine Bestätigung vor Ort vor, sondern die Stichtagsbestätigung. Zeilen, deren Menge über der Tätigkeitserfassung oder dem Anteil laut Container-Protokoll liegt, gelten als Zeilen mit unvollständiger Quelle. Zeilen mit unvollständiger Quelle werden aufgelistet, nicht in voller Höhe ausgezahlt und auch nicht verworfen. Eigene Zeilen können nicht selbst bestätigt oder nachgeprüft werden (Vier-Augen-Prinzip). Bestätigung, Einwand und Anerkennungsfiktion des Kunden wirken sich nur auf die Rechnungsstellung aus. Für Stücklohn- / Containerentladungszeilen ohne bestätigte Menge wird zunächst der Garantielohn gezahlt (Stunden × vertraglicher Garantie-Stundenlohn bzw. Mindestlohn des jeweiligen Tages); nach der Bestätigung folgt der Mehrbetrag (0.1b)."
+  },
+  "选公司": {
+    "de": "Firma wählen"
+  },
+  "工资月 {0}": {
+    "de": "Lohnmonat {0}"
+  },
+  "法定扣款": {
+    "de": "Gesetzliche Abzüge"
+  },
+  "工时（仓库已审批）× 仓库客户时薪": {
+    "de": "Stunden (vom Lager genehmigt) × Kundenstundensatz des Lagers"
+  },
+  "对方信息": {
+    "de": "Angaben zur Gegenpartei"
+  },
+  "DATEV Mandantennummer 未填写：到「集团 › 公司资料」点「{name}」的「编辑」填写（找税务师要这家公司的 Mandantennummer）": {
+    "de": "DATEV-Mandantennummer fehlt: unter „Konzern › Firmendaten“ bei „{name}“ auf „Bearbeiten“ klicken und eintragen (die Mandantennummer dieser Firma beim Steuerberater erfragen)"
+  },
+  "固定月薪员工": {
+    "de": "Mitarbeiter mit festem Monatsgehalt"
+  },
+  "工资条（已签发": {
+    "de": "Lohnabrechnungen (ausgestellt:"
+  },
+  "IT 已接单": {
+    "de": "Von der IT angenommen"
+  },
+  "Suggested German per exact Chinese key (the keys are the full strings from Settings.jsx GROUPS): 开票信息（§ 14 UStG）": {
+    "de": "Rechnungsangaben (§ 14 UStG)"
+  },
+  "DATEV 对接（与税务师确认）": {
+    "de": "DATEV-Anbindung (mit dem Steuerberater abstimmen)"
+  },
+  "薪资与成本": {
+    "de": "Vergütung und Kosten"
+  },
+  "工时合规（ArbZG / Zeitkonto）": {
+    "de": "Arbeitszeit-Compliance (ArbZG / Zeitkonto)"
+  },
+  "组织层级": {
+    "de": "Organisationsebenen"
+  },
+  "安全": {
+    "de": "Sicherheit"
+  },
+  "公司名称": {
+    "de": "Firmenname"
+  },
+  "公司地址（用于合同抬头）": {
+    "de": "Firmenanschrift (für den Vertragskopf)"
+  },
+  "公司代表 / 签字人": {
+    "de": "Vertretungsberechtigte Person / Unterzeichner"
+  },
+  "时区": {
+    "de": "Zeitzone"
+  },
+  "公司邮箱（官网 / 发票）": {
+    "de": "Firmen-E-Mail (Website / Rechnung)"
+  },
+  "公司电话": {
+    "de": "Firmentelefon"
+  },
+  "Steuernummer 税号": {
+    "de": "Steuernummer"
+  },
+  "USt-IdNr. 增值税号": {
+    "de": "USt-IdNr."
+  },
+  "商业登记（如 Amtsgericht Dortmund HRB 12345）": {
+    "de": "Handelsregister (z. B. Amtsgericht Dortmund HRB 12345)"
+  },
+  "开户银行": {
+    "de": "Bank"
+  },
+  "增值税率": {
+    "de": "Umsatzsteuersatz"
+  },
+  "默认付款期限": {
+    "de": "Standard-Zahlungsziel"
+  },
+  "Beraternummer 税务师编号": {
+    "de": "Beraternummer"
+  },
+  "Mandantennummer 客户编号": {
+    "de": "Mandantennummer"
+  },
+  "科目表 SKR（03 / 04）": {
+    "de": "Kontenrahmen SKR (03 / 04)"
+  },
+  "财年开始月份": {
+    "de": "Beginn des Geschäftsjahres (Monat)"
+  },
+  "位": {
+    "de": "Stellen"
+  },
+  "债务人编号起始": {
+    "de": "Debitorennummern ab"
+  },
+  "债权人编号起始": {
+    "de": "Kreditorennummern ab"
+  },
+  "LODAS Lohnart：工时": {
+    "de": "LODAS-Lohnart: Arbeitsstunden"
+  },
+  "P1 基础时薪": {
+    "de": "Basisstundenlohn P1"
+  },
+  "社保率": {
+    "de": "Sozialversicherungssatz"
+  },
+  "年假准备金率": {
+    "de": "Rückstellungssatz Urlaub"
+  },
+  "病假准备金率": {
+    "de": "Rückstellungssatz Krankheit"
+  },
+  "管理费率": {
+    "de": "Verwaltungskostensatz"
+  },
+  "默认毛利率": {
+    "de": "Standard-Rohertragsmarge"
+  },
+  "每日工时上限": {
+    "de": "Höchstarbeitszeit pro Tag"
+  },
+  "每周工时上限": {
+    "de": "Höchstarbeitszeit pro Woche"
+  },
+  "工时审批四眼原则（录入人/上一级审批人不能审批）": {
+    "de": "Vier-Augen-Prinzip bei der Freigabe von Arbeitszeiten (Erfasser und direkter Vorgesetzter dürfen nicht freigeben)"
+  },
+  "时间账户上限": {
+    "de": "Obergrenze Zeitkonto"
+  },
+  "时间账户下限": {
+    "de": "Untergrenze Zeitkonto"
+  },
+  "已更新处理活动记录（VVT）": {
+    "de": "Verzeichnis von Verarbeitungstätigkeiten (VVT) aktualisiert"
+  },
+  "关联正式账单的现金收据（应收核销）": {
+    "de": "Barquittung zu Rechnung (Forderungsausgleich)"
+  },
+  "到了、还没派活的人数（实时，不留个人记录；在 WMS 里干活的仓不统计）": {
+    "de": "Anwesende Personen ohne Zuweisung (Echtzeit, keine personenbezogene Speicherung; Lager, in denen im WMS gearbeitet wird, werden nicht mitgezählt)"
+  },
+  "点「编辑」补全地址、商业登记、USt-IdNr.、银行、发票前缀、DATEV 客户号——发票、工资条、凭证的抬头和编号都用它。红字就是缺的。": {
+    "de": "Über „Bearbeiten“ Anschrift, Handelsregister, USt-IdNr., Bankverbindung, Rechnungspräfix und DATEV-Mandantennummer ergänzen – Briefkopf und Nummern von Rechnungen, Lohnabrechnungen und Buchungsbelegen verwenden diese Angaben. Rot markierte Angaben fehlen noch."
+  },
+  "现场作业": {
+    "de": "Arbeiten vor Ort"
+  },
+  "我方员工": {
+    "de": "Eigene Mitarbeiter"
+  },
+  "出借 → 借入": {
+    "de": "Verleiher → Entleiher"
+  },
+  "{0} 个可派": {
+    "de": "{0} verfügbar"
+  },
+  "检查了 {0} 段驻场，{1} 段违规。": {
+    "de": "{0} Standorteinsätze geprüft, davon {1} mit Verstößen."
+  },
+  "当前有效员工": {
+    "de": "Derzeit gültige Mitarbeiter"
+  },
+  "完成入职与安全培训；连续 20 个排班日出勤率 ≥ 95%": {
+    "de": "Einarbeitung und Sicherheitsunterweisung abgeschlossen; Anwesenheitsquote von mindestens 95 % an 20 aufeinanderfolgenden Schichttagen"
+  },
+  "签订合同": {
+    "de": "Vertrag abschließen"
+  },
+  "签订劳动合同": {
+    "de": "Arbeitsvertrag abschließen"
+  },
+  "按柜 (Container)": {
+    "de": "Nach Container"
+  },
+  "出勤与缺勤成本 · {0}": {
+    "de": "Anwesenheits- und Fehlzeitenkosten · {0}"
+  },
+  "到 70 天（或 3 个月）系统拒绝打卡：停止派工，或改签 Minijob / 正式合同——新合同自动结束框架协议，之后按正常社保缴费。": {
+    "de": "Ab dem 70. Tag (oder nach 3 Monaten) lehnt das System das Einstempeln ab: Einsätze stoppen oder auf Minijob bzw. regulären Arbeitsvertrag umstellen – der neue Vertrag beendet den Rahmenvertrag automatisch, danach werden ganz normale Sozialversicherungsbeiträge fällig."
+  },
+  "{year} 年申报": {
+    "de": "Erklärung {year}"
+  },
+  "到期提醒": {
+    "de": "Fristerinnerung"
+  },
+  "每笔支出都要有收据照片；实在没有的写「自制凭证」原因（GoBD 要求）。": {
+    "de": "Jede Ausgabe braucht ein Belegfoto; fehlt der Beleg wirklich, den Grund für den Eigenbeleg angeben (Anforderung der GoBD)."
+  },
+  "{0} € 纸币": {
+    "de": "{0} € Schein"
+  },
+  "零星费用": {
+    "de": "Ausgabe"
+  },
+  "冲销 {entry_no}（{amount} {description}）\n会在今天记一笔反向流水，原记录保留。冲销原因：": {
+    "de": "{entry_no} stornieren ({amount} {description})\nEs wird heute eine Gegenbuchung erfasst; der ursprüngliche Eintrag bleibt erhalten. Grund der Stornierung:"
+  },
+  "已有流水的现金箱选定公司后不能再换。": {
+    "de": "Bei einer Kasse mit bereits vorhandenen Buchungen lässt sich die Firma nach der Auswahl nicht mehr ändern."
+  },
+  "仓库物料/服务申请": {
+    "de": "Antrag auf Lagermaterial / Dienstleistungen"
+  },
+  "指定下一步处理人（可多选；不选 = 运营经理全体）": {
+    "de": "Nächsten Bearbeiter festlegen (Mehrfachauswahl möglich; ohne Auswahl = gesamte Betriebsleitung)"
+  },
+  "完成时间": {
+    "de": "Abgeschlossen am"
+  },
+  "打卡更正": {
+    "de": "Stempelzeitenkorrektur"
   }
 }

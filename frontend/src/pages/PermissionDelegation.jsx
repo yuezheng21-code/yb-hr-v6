@@ -76,7 +76,7 @@ export default function PermissionDelegation({ token, user }) {
           <div className="mz-muted">{data.department} · 仅限你的有效管理树 · 权限最长 180 天</div>
         </div>
       </div>
-      <div className="mz-card" style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 0.8fr) minmax(320px, 1.2fr)', gap: 18 }}>
+      <div className="mz-card pd-grid" style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 0.8fr) minmax(320px, 1.2fr)', gap: 18 }}>
         <div>
           <div className="mz-section">可管理员工</div>
           {data.users.length === 0 ? <div className="mz-empty">当前没有已关联且同部门的在职下属。请联系管理员维护员工账号和直属负责人关系。</div> : (

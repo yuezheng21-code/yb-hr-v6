@@ -609,7 +609,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .wl-h { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 14px; }
 .wl-h b { display: block; font-size: 15px; letter-spacing: .02em; }
 .wl-h .tm { font-size: 12px; }
-.wl-tools { display: flex; gap: 6px; }
+.wl-tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .wl-doors { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .wl .ac-tile:disabled { opacity: .28; cursor: not-allowed; }
 .wl .ac-tile:disabled:hover .ac-icon { background: transparent; color: var(--tx, var(--ink)); }
@@ -784,3 +784,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 /* 关系网 filters (pages/RelationNetwork.jsx) */
 .net-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .net-grp { position: absolute; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--brass, #a8864f); white-space: nowrap; }
+
+/* German labels are longer than the Chinese ones: table headers may wrap, a two-column form stacks on a phone, flow-chart labels may break */
+.ws-t th { white-space: normal; }
+@media (max-width: 720px) { .pd-grid { grid-template-columns: 1fr !important; } }
