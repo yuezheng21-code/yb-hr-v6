@@ -245,6 +245,24 @@ test('fallback handles offline switch, live attribute updates, stale fetches and
  resolve({ok:true,json:async()=>({entries:{保存:'STALE'}})});await slow;assert.equal(node.nodeValue,'Save');
  nodes=[new TextNode('客户姓名 张三 12345')];await setUiLanguage('ar');assert.equal(nodes[0].nodeValue,'客户姓名 张三 12345');
 });
+test('office pages in German: dialogs, textarea placeholders, label · code, label：value and stray full-width punctuation',async()=>{
+ domFixture();globalThis.fetch=async()=>{throw Error('offline');};
+ const shown=[];window.confirm=m=>{shown.push(m);return true;};window.prompt=(m,d)=>{shown.push(m);return d;};
+ const area=new Element({placeholder:'工作总结、运营数据、风险与需要协调的事项'});area.tagName='TEXTAREA';
+ const colon=new TextNode('：'),bracket=new TextNode('）'),coded=new TextNode('公司资料 · RENTAL579'),colonKey=Object.keys(bundledDictionary('de')).find(k=>k.endsWith('：')&&/^[^{]*[^\s]:$/.test(bundledDictionary('de')[k])),label=new TextNode(colonKey),value=new TextNode('仓库：DO1'),data=new TextNode('张三 · RENTAL579'),mixed=new TextNode('张三 · 公司资料');
+ nodes=[area,colon,bracket,coded,label,value,data,mixed];
+ await setUiLanguage('de');const de=bundledDictionary('de');
+ assert.equal(area.attrs.placeholder,de['工作总结、运营数据、风险与需要协调的事项']);
+ assert.equal(colon.nodeValue,': ');assert.equal(bracket.nodeValue,')');
+ assert.equal(coded.nodeValue,`${de['公司资料']} · RENTAL579`);
+ assert.ok(colonKey);assert.equal(label.nodeValue,`${de[colonKey]} `);
+ assert.equal(value.nodeValue,`${(de['仓库：']||de['仓库']).replace(/[:：]\s*$/,'')}: DO1`);
+ assert.equal(data.nodeValue,'张三 · RENTAL579');   // a name is data: left as it is
+ assert.equal(mixed.nodeValue,`张三 · ${de['公司资料']}`);
+ window.confirm('怎么处理的？');window.prompt('怎么处理的？','');assert.deepEqual(shown,[de['怎么处理的？'],de['怎么处理的？']]);
+ await setUiLanguage('zh');window.confirm('怎么处理的？');assert.equal(shown.at(-1),'怎么处理的？');
+ assert.equal(coded.nodeValue,'公司资料 · RENTAL579');assert.equal(colon.nodeValue,'：');assert.equal(area.attrs.placeholder,'工作总结、运营数据、风险与需要协调的事项');
+});
 
 test('Arabic cardinal forms handle zero, singular, dual, few and many',()=>{
  assert.equal(formatCount(0,'apps','ar'),'لا توجد تطبيقات');
