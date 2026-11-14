@@ -13,6 +13,6 @@ router = APIRouter(prefix="/api/v1/org", tags=["organisation"])
 @router.get("/meta")
 def meta(user: User = Depends(get_current_user)):
     """Any signed-in account: names only, nothing about people."""
-    return {"regions": org.regions(), "tiers": {t: org.TIER_LABELS[t] for t in org.TIERS},
+    return {"regions": org.regions(), "departments": org.departments(), "tiers": {t: org.TIER_LABELS[t] for t in org.TIERS},
             "role_tiers": org.ROLE_TIER, "site_types": org.SITE_TYPES, "places": org.PLACE_LABELS,
             "exempt_roles": sorted(org.EXEMPT_ROLES), "my_tier": org.tier_of_role(user.role)}

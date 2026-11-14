@@ -18859,5 +18859,11 @@
   },
   "人事档案里的工作许可在派工日期无效或不允许工作": {
     "de": "Die Arbeitserlaubnis in der Personalakte ist am Einsatztag nicht gültig oder erlaubt keine Beschäftigung"
+  },
+  "部门（用「、」或逗号分隔；新建 / 编辑员工时只能选这里的名称，部门决定办公室归属、上下级和部门负责人的授权范围）": {
+    "de": "Abteilungen (getrennt durch „、“ oder Komma; beim Anlegen / Bearbeiten von Mitarbeitern sind nur diese Namen wählbar; die Abteilung bestimmt die Zuordnung im Büro, die Vorgesetztenbeziehungen und den Bereich befristeter Berechtigungen der Abteilungsleitung)"
+  },
+  "部门只能选：{0}（在 系统设置 › 部门 里维护）": {
+    "de": "Als Abteilung nur wählbar: {0} (gepflegt unter Systemeinstellungen › Abteilungen)"
   }
 }

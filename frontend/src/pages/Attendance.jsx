@@ -23,7 +23,7 @@ const hoursCheck = v => (v ? HOURS_CHECK[v] || v : '—');
 // F-29: which items of the personnel data are still empty (null: supplier staff, whose employer keeps them)
 const profileText = missing => (missing == null ? '—' : missing.length ? `缺 ${missing.length} 项` : '齐全');
 // the fields the roster card edits: only these are sent back (a list row carries masked and role-stripped values)
-const CARD_FIELDS = ['name', 'phone', 'biz_line', 'org_tier', 'primary_warehouse', 'position', 'grade', 'source_type', 'settlement_type',
+const CARD_FIELDS = ['name', 'phone', 'biz_line', 'org_tier', 'department', 'primary_warehouse', 'position', 'grade', 'source_type', 'settlement_type',
   'nationality', 'shoe_size', 'join_date', 'tax_mode', 'address', 'notes'];
 
 export default function Attendance({ token, user }) {
@@ -34,6 +34,7 @@ export default function Attendance({ token, user }) {
   const [filterStatus, setFilterStatus] = useState('active');
   const [editModal, setEditModal] = useState(null);
   const [form, setForm] = useState({});
+  const [departments, setDepartments] = useState([]);
   const { t } = useLang();
   const showToast = useToast();
 
@@ -47,7 +48,7 @@ export default function Attendance({ token, user }) {
   const isHRList = isHR;
   const COLS = [
     { label: '工号', value: 'emp_no' }, { label: '姓名', value: 'name' }, { label: '业务线', value: 'biz_line' },
-    { label: '仓库', value: 'primary_warehouse' }, { label: '岗位', value: 'position' }, { label: '等级', value: 'grade' },
+    { label: '仓库', value: 'primary_warehouse' }, { label: '部门', value: 'department' }, { label: '岗位', value: 'position' }, { label: '等级', value: 'grade' },
     { label: '来源', value: r => (r.source_type === 'supplier' ? lt.supName(r.supplier_id) || '供应商' : '自有') },
     ...(canComp ? [{ label: '时薪', value: 'hourly_rate', type: 'money' }] : []),
     { label: '状态', value: r => (r.status === 'active' ? '在职' : '离职') },
@@ -81,6 +82,7 @@ export default function Attendance({ token, user }) {
   }, [token, search, filterStatus, user]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { api('/api/v1/org/meta', { token }).then(m => setDepartments(m.departments || [])).catch(() => {}); }, [token]);
 
   const openNew = async () => {
     // Default to the statutory minimum wage that applies today (MiLoG); never hard-code it.
@@ -163,7 +165,7 @@ export default function Attendance({ token, user }) {
         <div className="tw"><div className="ts"><table>
           <thead><tr>
             <th>{t('emp.col_id')}</th><th>{t('emp.col_name')}</th><th>{t('emp.col_biz')}</th>
-            <th>{t('emp.col_wh')}</th><th>{t('emp.col_pos')}</th><th>{t('emp.col_grade')}</th>
+            <th>{t('emp.col_wh')}</th><th>部门</th><th>{t('emp.col_pos')}</th><th>{t('emp.col_grade')}</th>
             <th>{t('emp.col_src')}</th>{canComp && <th>{t('emp.col_rate')}</th>}
             <th>{t('emp.col_status')}</th><th>{t('emp.col_join')}</th>
             {canLifecycle && <><th>入职待办</th><th>培训</th></>}
@@ -179,6 +181,7 @@ export default function Attendance({ token, user }) {
               <td className="fw6">{isHR ? <button className="mz-link" style={{ fontWeight: 600, color: 'var(--ac2)' }} onClick={() => navigate(`/employees/${e.id}`)}>{e.name}</button> : e.name}</td>
               <td><StatusBadge value={e.biz_line} /></td>
               <td>{e.primary_warehouse}</td>
+              <td>{e.department || '—'}</td>
               <td>{e.position}</td>
               <td><span style={{ color:'var(--pp)',fontWeight:600 }}>{e.grade}</span></td>
               <td><StatusBadge value={e.source_type} /></td>
@@ -233,6 +236,11 @@ export default function Attendance({ token, user }) {
                 <option value="office">办公室序列（无片区、无仓库）</option>
                 <option value="region">片区序列（区域经理，归属片区）</option>
                 <option value="site">现场序列（归属仓库）</option>
+              </select></div>
+            <div className="fg"><label className="fl">部门</label>
+              <select className="fsl" value={form.department||''} onChange={e => setForm({...form, department: e.target.value})}>
+                <option value="">未分配</option>
+                {[...new Set([...departments, ...(form.department ? [form.department] : [])])].map(d => <option key={d} value={d}>{d}</option>)}
               </select></div>
             {!['office', 'region'].includes(form.org_tier) && <div className="fg"><label className="fl">{t('emp.f_wh')}</label>
               <select className="fsl" value={form.primary_warehouse||''} onChange={e => setForm({...form,primary_warehouse:e.target.value})}>
