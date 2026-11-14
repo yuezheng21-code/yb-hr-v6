@@ -505,8 +505,12 @@ def employee_file(emp_id: int, user: User = Depends(get_current_user), db: Sessi
             row["details"] = {k: v for k, v in (row["details"] or {}).items() if k not in ("notes", "leave_type", "note")} or None
         return row
 
+    employee = _row(emp)
+    if not _is_hr(user):
+        # F-29: health and belief data (Art. 9 GDPR) only for HR, also when another account was given personnel.read
+        employee["severe_disability"] = employee["church_tax"] = None
     return {
-        "employee": _row(emp),
+        "employee": employee,
         "active_contract": _row(active) if active else None,
         "contracts": [_row(c) for c in contracts],
         "documents": [_doc_dict(d, b) for d, b in docs],

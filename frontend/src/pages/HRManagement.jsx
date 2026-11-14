@@ -15,7 +15,7 @@ const money = (v) => v == null ? '—' : '€' + Number(v).toFixed(2);
 const number = (v, digits = 1) => v == null ? '—' : Number(v).toFixed(digits);
 const leaveTypeLabel = (v) => ({ urlaub: '年假', krank: '病假', kind_krank: '儿童病假', unbezahlt: '无薪假', sonderurlaub: '特别假', elternzeit: '育儿假', sonstiges: '其他' }[v] || v || '—');
 const statusLabel = (v) => ({
-  valid: '有效', expired: '已过期', missing: '缺少记录', not_recorded: '未记录 / 待核对', review: '待核验',
+  valid: '有效', expired: '已过期', missing: '缺少记录', not_recorded: '未记录 / 待核对', review: '待核验', not_required: '无需许可', not_allowed: '不允许工作',
   no_contract: '无有效合同', incomplete_timesheets: '工时待补', review_below_contract: '低于合同工时',
   leave_in_week: '本周休假', ok: '正常',
 }[v] || v || '—');

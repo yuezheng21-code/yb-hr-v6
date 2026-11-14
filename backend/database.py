@@ -135,7 +135,9 @@ def _migrate_schema() -> None:
                 "work_package_rates": [("billing_increment_minutes", "INTEGER")],
                 "employees": [("badge_code", "VARCHAR(24)"), ("badge_issued_at", "TIMESTAMP"), ("badge_seq", "INTEGER"),
                               ("pay_type", "VARCHAR(10) DEFAULT 'hourly'"), ("monthly_salary", "FLOAT"),
-                              ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER"), ("entity_id", "INTEGER")],
+                              ("weekly_hours", "FLOAT"), ("workdays_per_week", "INTEGER"), ("entity_id", "INTEGER"),
+                              # F-29 personnel data (reference only)
+                              ("id_valid_until", "DATE"), ("tax_class", "VARCHAR(1)"), ("tax_factor", "VARCHAR(6)"), ("child_allowances", "VARCHAR(4)"), ("church_tax", "BOOLEAN"), ("bic", "VARCHAR(11)"), ("account_holder", "VARCHAR(120)"), ("employment_kind", "VARCHAR(10)"), ("sv_person_group", "VARCHAR(3)"), ("severe_disability", "BOOLEAN"), ("permit_type", "VARCHAR(20)"), ("permit_number", "VARCHAR(40)"), ("permit_valid_until", "DATE"), ("permit_work_allowed", "VARCHAR(10)"), ("permit_restriction", "VARCHAR(300)")],
                 "timesheets": [("paid_period", "VARCHAR(7)")],
                 # 0.1b payslips.pay_parts (floor / excess parts of quantity rows; pay_items is a new table: create_all)
                 "payslips": [("timesheet_ids", "TEXT"), ("entity_id", "INTEGER"), ("pay_parts", "TEXT")],
@@ -402,6 +404,22 @@ def _migrate_schema() -> None:
         _add_column_if_missing(conn, "employees", "monthly_salary", "FLOAT")
         _add_column_if_missing(conn, "employees", "weekly_hours", "FLOAT")
         _add_column_if_missing(conn, "employees", "workdays_per_week", "INTEGER")
+        # F-29 personnel data kept for reference: tax class, permit, ID validity, bank, employment kind (all nullable)
+        _add_column_if_missing(conn, "employees", "id_valid_until", "DATE")
+        _add_column_if_missing(conn, "employees", "tax_class", "VARCHAR(1)")
+        _add_column_if_missing(conn, "employees", "tax_factor", "VARCHAR(6)")
+        _add_column_if_missing(conn, "employees", "child_allowances", "VARCHAR(4)")
+        _add_column_if_missing(conn, "employees", "church_tax", "BOOLEAN")
+        _add_column_if_missing(conn, "employees", "bic", "VARCHAR(11)")
+        _add_column_if_missing(conn, "employees", "account_holder", "VARCHAR(120)")
+        _add_column_if_missing(conn, "employees", "employment_kind", "VARCHAR(10)")
+        _add_column_if_missing(conn, "employees", "sv_person_group", "VARCHAR(3)")
+        _add_column_if_missing(conn, "employees", "severe_disability", "BOOLEAN")
+        _add_column_if_missing(conn, "employees", "permit_type", "VARCHAR(20)")
+        _add_column_if_missing(conn, "employees", "permit_number", "VARCHAR(40)")
+        _add_column_if_missing(conn, "employees", "permit_valid_until", "DATE")
+        _add_column_if_missing(conn, "employees", "permit_work_allowed", "VARCHAR(10)")
+        _add_column_if_missing(conn, "employees", "permit_restriction", "VARCHAR(300)")
         _add_column_if_missing(conn, "payslips", "timesheet_ids", "TEXT")
         # 0.1b payslips.pay_parts — the floor / excess parts of quantity rows a payslip pays (pay_items: create_all)
         _add_column_if_missing(conn, "payslips", "pay_parts", "TEXT")

@@ -1371,7 +1371,7 @@
     "de": "Kontaktdaten"
   },
   "税号": {
-    "de": "Steuernummer"
+    "de": "Steuer-ID"
   },
   "客户（用于自动汇总发票）": {
     "de": "Kunde (zur automatischen Summierung der Rechnungen)"
@@ -3600,7 +3600,7 @@
     "de": "Adresse (Straße, PLZ Ort)"
   },
   "许可有效期": {
-    "de": "Erlaubnis gültig bis"
+    "de": "Gültigkeit der Arbeitserlaubnis"
   },
   "无期限（满 3 年后取得）": {
     "de": "Unbefristet (nach 3 Jahren erteilt)"
@@ -18715,5 +18715,149 @@
   },
   "没有已驳回的打卡": {
     "de": "Keine abgelehnten Stempelungen"
+  },
+  "无需许可": {
+    "de": "Keine Erlaubnis nötig"
+  },
+  "不允许工作": {
+    "de": "Arbeit nicht erlaubt"
+  },
+  "资料": {
+    "de": "Personaldaten"
+  },
+  "无需许可（欧盟 / 欧洲经济区 / 瑞士公民）": {
+    "de": "Keine Erlaubnis nötig (EU / EWR / Schweiz)"
+  },
+  "居留许可（Aufenthaltserlaubnis）": {
+    "de": "Aufenthaltserlaubnis"
+  },
+  "欧盟蓝卡（Blaue Karte EU）": {
+    "de": "Blaue Karte EU"
+  },
+  "永久居留（Niederlassungserlaubnis / Daueraufenthalt-EU）": {
+    "de": "Niederlassungserlaubnis / Daueraufenthalt-EU"
+  },
+  "签证（Visum）": {
+    "de": "Visum"
+  },
+  "临时证明（Fiktionsbescheinigung）": {
+    "de": "Fiktionsbescheinigung"
+  },
+  "容忍居留（Duldung）": {
+    "de": "Duldung"
+  },
+  "证件有效期至": {
+    "de": "Ausweis gültig bis"
+  },
+  "许可类型": {
+    "de": "Art des Aufenthaltstitels"
+  },
+  "许可编号": {
+    "de": "Nummer des Aufenthaltstitels"
+  },
+  "许可有效期至": {
+    "de": "Aufenthaltstitel gültig bis"
+  },
+  "是否允许工作": {
+    "de": "Beschäftigung erlaubt"
+  },
+  "允许工作": {
+    "de": "Ja, erlaubt"
+  },
+  "有限制（写在下面）": {
+    "de": "Mit Einschränkung (siehe unten)"
+  },
+  "限制条件（如：只允许在某雇主处工作）": {
+    "de": "Nebenbestimmung (z. B. nur bei einem bestimmten Arbeitgeber)"
+  },
+  "税务与社保": {
+    "de": "Steuer und Sozialversicherung"
+  },
+  "税级 Steuerklasse": {
+    "de": "Steuerklasse"
+  },
+  "系数 Faktor（只用于税级 4）": {
+    "de": "Faktor (nur bei Steuerklasse 4)"
+  },
+  "子女免税额 Kinderfreibeträge（如 0.5、1）": {
+    "de": "Kinderfreibeträge (z. B. 0,5 oder 1)"
+  },
+  "教会税": {
+    "de": "Kirchensteuer"
+  },
+  "交教会税": {
+    "de": "Kirchensteuerpflichtig"
+  },
+  "不交": {
+    "de": "Nicht kirchensteuerpflichtig"
+  },
+  "社保号 SV-Nr.（养老保险号）": {
+    "de": "SV-Nr. (Rentenversicherungsnummer)"
+  },
+  "人员组代码 Personengruppe（如 101）": {
+    "de": "Personengruppenschlüssel (z. B. 101)"
+  },
+  "主业 / 副业": {
+    "de": "Haupt- / Nebenbeschäftigung"
+  },
+  "主业（Hauptbeschäftigung）": {
+    "de": "Hauptbeschäftigung"
+  },
+  "副业（Nebenbeschäftigung）": {
+    "de": "Nebenbeschäftigung"
+  },
+  "重度残疾（只为额外年假）": {
+    "de": "Schwerbehinderung (nur für Zusatzurlaub)"
+  },
+  "有（每年额外 5 天年假）": {
+    "de": "Ja (5 Tage Zusatzurlaub im Jahr)"
+  },
+  "银行": {
+    "de": "Bankverbindung"
+  },
+  "账户持有人": {
+    "de": "Kontoinhaber"
+  },
+  "这些资料只记在系统里备查，不导出；工资用的税级等以税务师在 DATEV / ELStAM 里的为准。宗教不记录，只记是否交教会税；重度残疾只在需要额外年假时填写。每次修改都记入操作日志。": {
+    "de": "Diese Angaben werden nur zur Ablage im System geführt und nicht exportiert; für die Lohnabrechnung gelten Steuerklasse usw. so, wie der Steuerberater sie in DATEV / ELStAM führt. Die Religionszugehörigkeit wird nicht erfasst, nur ob Kirchensteuer anfällt; eine Schwerbehinderung nur, wenn Zusatzurlaub zu gewähren ist. Jede Änderung wird im Protokoll festgehalten."
+  },
+  "住址": {
+    "de": "Anschrift"
+  },
+  "证件有效期": {
+    "de": "Gültigkeit des Ausweises"
+  },
+  "税级": {
+    "de": "Steuerklasse"
+  },
+  "社保号": {
+    "de": "SV-Nr."
+  },
+  "医保": {
+    "de": "Krankenkasse"
+  },
+  "税级只能是 1 到 6": {
+    "de": "Die Steuerklasse muss zwischen 1 und 6 liegen"
+  },
+  "系数（Faktor）写成 0.xxx，例如 0.912": {
+    "de": "Den Faktor als 0,xxx angeben, z. B. 0,912"
+  },
+  "子女免税额写数字，按 0.5 递增，例如 0、0.5、1、1.5": {
+    "de": "Kinderfreibeträge als Zahl in Schritten von 0,5 angeben, z. B. 0, 0,5, 1, 1,5"
+  },
+  "BIC 是 8 或 11 位字母数字，例如 COBADEFFXXX": {
+    "de": "Die BIC hat 8 oder 11 Buchstaben / Ziffern, z. B. COBADEFFXXX"
+  },
+  "人员组代码是 3 位数字，例如 101": {
+    "de": "Der Personengruppenschlüssel hat 3 Ziffern, z. B. 101"
+  },
+  "这一栏收到的是列表里打码后的值，没有保存；请在人事档案 › 个人信息里修改": {
+    "de": "Für dieses Feld kam der maskierte Wert aus der Liste an, nichts wurde gespeichert; bitte in der Personalakte › Persönliche Daten ändern"
+  },
+  "系数（Faktor）只用于税级 4；改了税级请同时清空系数": {
+    "de": "Der Faktor gilt nur für Steuerklasse 4; bei einer anderen Steuerklasse bitte den Faktor leeren"
+  },
+  "人事档案里的工作许可在派工日期无效或不允许工作": {
+    "de": "Die Arbeitserlaubnis in der Personalakte ist am Einsatztag nicht gültig oder erlaubt keine Beschäftigung"
   }
 }

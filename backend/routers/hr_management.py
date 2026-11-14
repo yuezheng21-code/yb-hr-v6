@@ -16,6 +16,7 @@ from backend.database import get_db
 from backend.middleware.auth import get_current_user
 from backend.models.user import User
 from backend.models.employee import Employee
+from backend.services.personnel_data import expiring_items, profile_missing
 from backend.models.dispatch import DispatchDemand, TalentPool
 from backend.models.personnel import (
     EmployeeContract, EmployeeDocument, EmployeeEvent,
@@ -110,8 +111,14 @@ def _work_authorization_statuses(db, employee_ids: list[int], today: date) -> di
     rows: dict[int, list[EmployeeDocument]] = {}
     for document in documents:
         rows.setdefault(document.employee_id, []).append(document)
+    from backend.services.personnel_data import permit_status
+    people = {e.id: e for e in db.scalars(select(Employee).where(Employee.id.in_(employee_ids))).all()}
     statuses = {}
     for employee_id in employee_ids:
+        structured = permit_status(people[employee_id], today) if employee_id in people else None
+        if structured is not None:   # F-29: the permit recorded in the personnel file decides when it is filled in
+            statuses[employee_id] = structured
+            continue
         docs = rows.get(employee_id, [])
         if not docs:
             statuses[employee_id] = "not_recorded"
@@ -396,7 +403,8 @@ def overview(user: User = Depends(get_current_user), db=Depends(get_db)):
         "pending_approvals": int(pending_approvals),
         "incomplete_onboarding": int(incomplete_onboarding),
         "expiring_contracts": len(contracts),
-        "expiring_documents": len(documents),
+        # uploaded documents plus the ID card / permit dates of the personnel file (F-29) ending within 60 days
+        "expiring_documents": len(documents) + sum(len(expiring_items(e, today)) for e in employees),
         "aueg_reviews": sum(bool(row["flags"]) for row in aueg),
         "week_hours_to_check": week_hours_to_check,
     }
@@ -555,12 +563,14 @@ def roster(
             "onboarding_pending": task["pending"],
             "training_records": train["total"],
             "training_expired": train["expired"],
-            "expiring_document_count": doc_counts.get(person.id, 0),
+            "expiring_document_count": doc_counts.get(person.id, 0) + len(expiring_items(person, today)),
             "last_complete_week_hours": round(observed, 2),
             "last_complete_week_days": week_days.get(person.id, 0),
             "contract_hours_review": hours_status,
             "zeitkonto_manual_balance": round(time_by_employee.get(person.id, 0.0), 2),
             "payroll_data_status": "complete" if person.tax_id and person.social_security_no and person.iban else "review" if user.role in {"admin", "hr", "fin"} else None,
+            # F-29: which items of the personnel data are still empty (labels only, no values); None for supplier staff
+            "profile_missing": profile_missing(person),
             "work_authorization_status": work_permit_statuses.get(person.id, "missing"),
         }
         # 0.15 / R-P2: a sick day is health data (Art. 9 GDPR) — only HR gets the sick days. Everyone else (site
@@ -572,7 +582,7 @@ def roster(
             for key in ("phone", "email", "vacation_adjustment", "vacation_pending", "sick_days"):
                 row.pop(key, None)
         if user.role not in {"admin", "hr", "fin"}:
-            for key in ("hourly_rate", "payroll_data_status", "vacation_entitlement", "vacation_used", "vacation_remaining", "zeitkonto_manual_balance"):
+            for key in ("hourly_rate", "payroll_data_status", "profile_missing", "vacation_entitlement", "vacation_used", "vacation_remaining", "zeitkonto_manual_balance"):
                 row.pop(key, None)
         if user.role == "fin":
             for key in ("onboarding_required", "onboarding_done", "onboarding_pending", "training_records", "training_expired", "expiring_document_count"):

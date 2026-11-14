@@ -32,6 +32,8 @@ _FINANCE_EMPLOYEE_FIELDS = {
     "id", "emp_no", "name", "source_type", "biz_line", "department", "primary_warehouse", "org_tier_effective", "org_unit",
     "position", "grade", "settlement_type", "hourly_rate", "status", "join_date", "leave_date",
     "health_insurance", "tax_mode", "tax_id", "social_security_no", "iban", "datev_pnr",
+    # F-29: the tax and bank part of the personnel data (reference for payroll questions; not exported)
+    "tax_class", "tax_factor", "child_allowances", "church_tax", "bic", "account_holder", "employment_kind", "sv_person_group",
     "created_at", "updated_at",
 }
 _OPERATIONAL_EMPLOYEE_FIELDS = {
@@ -41,6 +43,58 @@ _OPERATIONAL_EMPLOYEE_FIELDS = {
 }
 _WAREHOUSE_EMPLOYEE_FIELDS = _OPERATIONAL_EMPLOYEE_FIELDS | {"shoe_size"}
 _MINIMAL_EMPLOYEE_FIELDS = {"id", "emp_no", "name", "status"}
+
+
+# F-29: identifiers are shown masked in lists (the last 4 characters); the full value only in one record (the personnel file)
+MASKED_IN_LISTS = ("iban", "tax_id", "social_security_no", "id_number", "permit_number")
+MASK = "•••• "
+# what a change of the personnel data writes into the audit log: these fields masked, the others as they are
+_AUDIT_MASKED = set(MASKED_IN_LISTS) | {"bic", "account_holder", "address", "birth_date", "tax_class", "tax_factor",
+                                        "child_allowances", "church_tax", "severe_disability", "permit_restriction"}
+
+
+def mask(value) -> Optional[str]:
+    if value in (None, ""):
+        return value
+    text = str(value)
+    return MASK + text[-4:] if len(text) > 4 else MASK.strip()
+
+
+def _mask_list_row(emp_dict: dict) -> dict:
+    for field in MASKED_IN_LISTS:
+        if emp_dict.get(field):
+            emp_dict[field] = mask(emp_dict[field])
+    return emp_dict
+
+
+def _audit_value(field: str, value) -> str:
+    if value in (None, ""):
+        return "—"
+    if field in _AUDIT_MASKED:
+        return "（已填）" if field not in MASKED_IN_LISTS else mask(value)
+    return str(value)[:80]
+
+
+def _check_personnel_data(emp: Employee, data: dict) -> None:
+    """F-29 checks that need the whole record: a masked list value sent back is not data, the Faktor goes with class 4."""
+    for field in MASKED_IN_LISTS:
+        if isinstance(data.get(field), str) and "•" in data[field]:
+            raise HTTPException(400, "这一栏收到的是列表里打码后的值，没有保存；请在人事档案 › 个人信息里修改")
+    tax_class = data.get("tax_class", emp.tax_class)
+    tax_factor = data.get("tax_factor", emp.tax_factor)
+    if tax_factor and tax_class != "4":
+        raise HTTPException(400, "系数（Faktor）只用于税级 4；改了税级请同时清空系数")
+
+
+def _audit_changes(db: Session, user: User, emp: Employee, before: dict, action: str) -> None:
+    changed = [f for f, old in before.items() if old != getattr(emp, f)]
+    if not changed:
+        return
+    from backend.models.audit_log import AuditLog
+    detail = "；".join(f"{f}: {_audit_value(f, before[f])} → {_audit_value(f, getattr(emp, f))}" for f in changed)
+    db.add(AuditLog(username=getattr(user, "username", None) or f"user#{getattr(user, 'id', '?')}",
+                    user_display=getattr(user, "display_name", None), action=action, target_table="employees",
+                    target_id=str(emp.id), detail=detail[:4000]))
 
 
 def _strip_sensitive(emp_dict: dict, role: str) -> dict:
@@ -245,7 +299,7 @@ def list_employees(
     for emp in emps:
         d = EmployeeOut.model_validate(emp).model_dump()
         d["org_tier_effective"], d["org_unit"] = tiers.get(emp.id, (None, None))
-        result.append(_strip_sensitive(d, user.role))
+        result.append(_mask_list_row(_strip_sensitive(d, user.role)))
     return result
 
 
@@ -374,6 +428,7 @@ def create_employee(
             raise HTTPException(400, f"时薪 €{body.hourly_rate:.2f} 低于适用的最低工资 €{floor:.2f}/h（MiLoG）")
 
     emp_data = body.model_dump(exclude={"account_username", "account_password"})
+    _check_personnel_data(Employee(), emp_data)
     if emp_data.get("email"):
         from backend.services.login_id import check_employee_email
         check_employee_email(db, emp_data["email"])   # the e-mail logs the worker in: one person each
@@ -389,6 +444,7 @@ def create_employee(
     )
     from backend.services.hr_management import ensure_onboarding_tasks
     ensure_onboarding_tasks(db, emp, user.display_name)
+    _audit_changes(db, user, emp, {k: None for k, v in emp_data.items() if v not in (None, "")}, "employee.create")
 
     db.commit()
     db.refresh(emp)
@@ -434,8 +490,15 @@ def update_employee(
     if (data.get("email") or "").strip().lower() not in ("", (emp.email or "").strip().lower()):
         from backend.services.login_id import check_employee_email
         check_employee_email(db, data["email"], emp)   # a changed e-mail logs the worker in: one person each
+    if user.role not in _FULL_EMPLOYEE_ROLES:
+        # Art. 9 GDPR data are HR's: another account never sees them (personnel file), so it does not overwrite them either
+        data.pop("severe_disability", None)
+        data.pop("church_tax", None)
+    _check_personnel_data(emp, data)
+    before = {k: getattr(emp, k) for k in data if hasattr(emp, k)}
     for k, v in data.items():
         setattr(emp, k, v)
+    _audit_changes(db, user, emp, before, "employee.update")   # every change of a record leaves a trace (F-29)
     if {"org_tier", "primary_warehouse", "secondary_warehouses"} & set(data):
         from backend.services.org import check_employee
         check_employee(db, emp)   # 组织层级: office / region tier records have no warehouse
