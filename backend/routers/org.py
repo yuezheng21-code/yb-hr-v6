@@ -1,15 +1,19 @@
-"""组织层级 metadata for the pages (services/org.py): the regions, the tiers and which role belongs to which tier; and the
-部门主数据 (services/departments.py): the department tree, kept by 管理员 / 董事长 / CEO / 人事."""
+"""组织层级 metadata for the pages (services/org.py): the regions, the tiers and which role belongs to which tier; the
+部门主数据 (services/departments.py): the department tree, kept by 管理员 / 董事长 / CEO / 人事; and 部门兼任
+(services/acting.py): appointments to work for another department in one department function."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from datetime import datetime
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.middleware.auth import get_current_user
-from backend.models.org_structure import Department
+from backend.models.org_structure import Department, DepartmentAssignment
 from backend.models.user import User
+from backend.services import acting
 from backend.services import departments as dept
 from backend.services import org
 
@@ -55,20 +59,34 @@ def _editor(user: User) -> None:
         raise HTTPException(403, "只有管理员、董事长、CEO 和人事可以维护部门")
 
 
+def _heads_changed_by(user: User, before: tuple, row: Department) -> None:
+    """Heads decide cross-department reads and appoint 兼任: only 管理员 / 董事长 / CEO name them (人事 keeps the
+    names and the tree)."""
+    if (row.head_user_id, row.co_head_user_id) != before and user.role not in acting.APPOINTER_ROLES:
+        raise HTTPException(403, "部门负责人只能由管理员、董事长或 CEO 指定")
+
+
 @router.get("/departments")
 def list_departments(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The organisation chart is company-internal public (decision doc 6): every internal account may read it."""
     if user.role in EXTERNAL_ROLES:
         raise HTTPException(403, "Forbidden")
     can_edit = user.role in dept.EDITOR_ROLES
-    return {"departments": _tree(db), "can_edit": can_edit,
-            "unlisted": dept.unlisted(db) if can_edit else []}
+    # 兼任 on the chart (dotted): who, in which function, until when — the reason stays in the appointment list
+    current = [acting.out(db, row) for row in db.scalars(select(DepartmentAssignment).where(
+        DepartmentAssignment.ended_at.is_(None))).all() if acting.is_current(row)]
+    return {"departments": _tree(db), "can_edit": can_edit, "can_set_heads": user.role in acting.APPOINTER_ROLES,
+            "unlisted": dept.unlisted(db) if can_edit else [],
+            "assignments": [{k: row[k] for k in ("id", "user_id", "display_name", "employee_id", "department_id", "role",
+                                                 "end_date")} for row in current],
+            "can_appoint": [x.id for x in db.scalars(select(Department)).all() if acting.may_appoint(db, user, x)]}
 
 
 @router.post("/departments")
 def create_department(body: dict = Body(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _editor(user)
     row = dept.apply(db, None, body)
+    _heads_changed_by(user, (None, None), row)
     dept.audit(db, user, "department.create", row.id, {"name": row.name, "parent_id": row.parent_id,
                                                         "head_user_id": row.head_user_id, "co_head_user_id": row.co_head_user_id})
     db.commit()
@@ -86,6 +104,7 @@ def update_department(department_id: int, body: dict = Body(...), user: User = D
     before = {"name": row.name, "parent_id": row.parent_id, "head_user_id": row.head_user_id,
               "co_head_user_id": row.co_head_user_id, "sort_order": row.sort_order}
     dept.apply(db, row, body)
+    _heads_changed_by(user, (before["head_user_id"], before["co_head_user_id"]), row)
     moved = dept.rename_records(db, before["name"], row.name)
     after = {"name": row.name, "parent_id": row.parent_id, "head_user_id": row.head_user_id,
              "co_head_user_id": row.co_head_user_id, "sort_order": row.sort_order}
@@ -108,6 +127,8 @@ def delete_department(department_id: int, user: User = Depends(get_current_user)
     members = dept.active_members(db, [row.name])
     if members:
         raise HTTPException(400, f"部门里还有 {members} 名在职员工，先把他们调到别的部门")
+    if db.scalar(select(DepartmentAssignment.id).where(DepartmentAssignment.department_id == row.id).limit(1)):
+        raise HTTPException(400, "这个部门有兼任记录（留痕），不能删除；可以改名或移到别的上级下面")
     dept.audit(db, user, "department.delete", row.id, {"name": row.name, "parent_id": row.parent_id})
     db.delete(row)
     db.commit()
@@ -131,3 +152,55 @@ def merge_unlisted(body: dict = Body(...), user: User = Depends(get_current_user
     dept.audit(db, user, "department.merge", target.id, {"from": source, "to": target.name, "employees": moved})
     db.commit()
     return {"to": target.name, "employees": moved}
+
+
+# ── 部门兼任 ──
+
+@router.get("/assignments")
+def list_assignments(include_ended: int = Query(0, ge=0, le=1), user: User = Depends(get_current_user),
+                     db: Session = Depends(get_db)):
+    """Editors (管理员 / 董事长 / CEO / 人事) see every appointment; a department's effective head those of the
+    departments they lead; everyone their own."""
+    if user.role in EXTERNAL_ROLES:
+        raise HTTPException(403, "Forbidden")
+    stmt = select(DepartmentAssignment).order_by(DepartmentAssignment.end_date.desc(), DepartmentAssignment.id.desc())
+    if not include_ended:
+        stmt = stmt.where(DepartmentAssignment.ended_at.is_(None))
+    rows = db.scalars(stmt).all()
+    if user.role not in dept.EDITOR_ROLES and user.role not in acting.APPOINTER_ROLES:
+        led = {x.id for x in db.scalars(select(Department)).all() if user.id in dept.effective_heads(db, x.name)}
+        rows = [r for r in rows if r.user_id == user.id or r.department_id in led]
+    today_rows = [acting.out(db, r) for r in rows]
+    if not include_ended:
+        today_rows = [r for r in today_rows if r["current"] or r["start_date"] > acting.business_date().isoformat()]
+    return today_rows
+
+
+@router.post("/assignments")
+def create_assignment(body: dict = Body(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """管理员 / 董事长 / CEO, or the effective head of the department. 人事 + 财务 on one person only by 管理员 /
+    董事长 / CEO, with a reason (marked in the record)."""
+    row = acting.appoint(db, user, body)
+    result = acting.out(db, row)
+    dept.audit(db, user, "department_assignment.create", row.id,
+               {k: result[k] for k in ("username", "department", "role", "start_date", "end_date", "reason", "incompatible")})
+    db.commit()
+    return result
+
+
+@router.post("/assignments/{assignment_id}/end")
+def end_assignment(assignment_id: int, body: dict = Body(default={}), user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    """Ends at once (the appointee works in their own role from the next request)."""
+    row = db.scalar(select(DepartmentAssignment).where(DepartmentAssignment.id == assignment_id).with_for_update())
+    if row is None:
+        raise HTTPException(404, "兼任不存在")
+    if row.ended_at is not None:
+        raise HTTPException(400, "这项兼任已经结束")
+    if not acting.may_end(db, user, row):
+        raise HTTPException(403, "只有任命人、本人、管理员、董事长、CEO 或部门负责人可以结束兼任")
+    reason = str((body or {}).get("reason") or "").strip()[:300] or None
+    row.ended_at, row.ended_by_user_id, row.end_reason = datetime.utcnow(), user.id, reason
+    dept.audit(db, user, "department_assignment.end", row.id, {"reason": reason})
+    db.commit()
+    return acting.out(db, row)

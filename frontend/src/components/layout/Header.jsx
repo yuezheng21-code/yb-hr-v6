@@ -81,7 +81,7 @@ export default function Header({ user, currentPage, onMobileMenuOpen }) {
             <div className="ua" style={{ background:roleColor }}>{user?.display_name?.[0]}</div>
             <div>
               <div className="un"><bdi data-no-i18n>{user?.display_name}</bdi></div>
-              <div className="ur">{roleLabel(user?.role)}</div>
+              <div className="ur">{roleLabel(user?.role)}{user?.acting && <> · {ui('兼任')} · <bdi data-no-i18n>{user.acting.department}</bdi></>}</div>
             </div>
           </div>
         </div>

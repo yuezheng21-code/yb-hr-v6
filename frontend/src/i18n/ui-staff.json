@@ -2658,5 +2658,25 @@
     "de": "Das Startdatum darf nicht nach dem Enddatum liegen (ohne Enddatum gilt heute)",
     "en": "The start date cannot be later than the end date (without an end date, today is used)",
     "ar": "لا يمكن أن يكون تاريخ البداية بعد تاريخ النهاية (وبدون تاريخ نهاية يُستخدم اليوم)"
+  },
+  "兼任": {
+    "de": "Zusatzfunktion",
+    "en": "additional role",
+    "ar": "مهمة إضافية"
+  },
+  "身份": {
+    "de": "Rolle",
+    "en": "Role",
+    "ar": "الدور"
+  },
+  "主身份": {
+    "de": "Hauptrolle",
+    "en": "main role",
+    "ar": "الدور الأساسي"
+  },
+  "以哪个身份工作：切换后，系统完全按这个职能判断权限": {
+    "de": "In welcher Rolle Sie arbeiten: Nach dem Wechsel richtet sich das System ausschließlich nach dieser Funktion",
+    "en": "Which role you work in: after switching, the system decides permissions by this function only",
+    "ar": "الدور الذي تعمل به: بعد التبديل يحدد النظام الصلاحيات وفق هذه المهمة فقط"
   }
 }

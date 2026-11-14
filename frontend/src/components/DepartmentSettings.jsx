@@ -52,7 +52,7 @@ export default function DepartmentSettings({ token, data, onChanged, onClose }) 
 
   return (
     <div className="mz-drawer-bg" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="mz-drawer" style={{ maxWidth: 720 }}>
+      <div className="mz-drawer" style={{ width: 720 }}>
         <div className="mz-drawer-h">
           <div>
             <div style={{ fontSize: 15, fontWeight: 600 }}>部门设置</div>
@@ -68,7 +68,7 @@ export default function DepartmentSettings({ token, data, onChanged, onClose }) 
             <thead><tr><th>部门</th><th>部门负责人</th><th>共同负责人</th><th>在职</th><th /></tr></thead>
             <tbody>{rows.map(row => (
               <tr key={row.id}>
-                <td style={{ paddingInlineStart: 8 + (row.depth || 0) * 18 }}><b>{row.name}</b></td>
+                <td style={{ paddingInlineStart: 8 + (row.depth || 0) * 18, whiteSpace: 'nowrap' }}><b>{row.name}</b></td>
                 <td>{row.head?.name || <span className="mz-muted">—</span>}</td>
                 <td>{row.co_head?.name || <span className="mz-muted">—</span>}</td>
                 <td>{row.members}</td>
@@ -93,10 +93,11 @@ export default function DepartmentSettings({ token, data, onChanged, onClose }) 
                   {rows.filter(r => !blocked.has(r.id)).map(r => <option key={r.id} value={r.id}>{'　'.repeat(r.depth || 0)}{r.name}</option>)}
                 </select></div>
               <div className="mz-field"><label>部门负责人</label>
-                <UserPicker token={token} single roles={LEADER_ROLES} value={edit.head_username ? [edit.head_username] : []}
-                  onChange={v => setEdit({ ...edit, head_username: v[0] || '' })} placeholder="选择账号（可不填）" /></div>
+                <UserPicker token={token} single roles={LEADER_ROLES} value={edit.head_username ? [edit.head_username] : []} disabled={!data.can_set_heads}
+                  onChange={v => setEdit({ ...edit, head_username: v[0] || '' })} placeholder="选择账号（可不填）" />
+                {!data.can_set_heads && <span className="mz-hint">部门负责人只能由管理员、董事长或 CEO 指定。</span>}</div>
               <div className="mz-field"><label>共同负责人 / 副职</label>
-                <UserPicker token={token} single roles={LEADER_ROLES} value={edit.co_head_username ? [edit.co_head_username] : []}
+                <UserPicker token={token} single roles={LEADER_ROLES} value={edit.co_head_username ? [edit.co_head_username] : []} disabled={!data.can_set_heads}
                   onChange={v => setEdit({ ...edit, co_head_username: v[0] || '' })} placeholder="选择账号（可不填）" /></div>
               <div className="mz-field"><label>排序</label>
                 <input className="mz-input" type="number" min={0} max={9999} value={edit.sort_order}

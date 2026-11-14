@@ -39,9 +39,14 @@ def password_fingerprint(user: User) -> str:
     return hashlib.sha256((user.password_hash or "").encode()).hexdigest()[:16]
 
 
-def token_for(user: User, auth_time: Optional[int] = None) -> str:
-    return create_access_token({"sub": str(user.id), "role": user.role, "pv": password_fingerprint(user),
-                                "auth_time": int(auth_time or time.time())})
+def token_for(user: User, auth_time: Optional[int] = None, acting_id: Optional[int] = None) -> str:
+    """acting_id: the 兼任 appointment this session works in (services/acting.py); checked again on every request."""
+    from backend.services.acting import primary_role
+    claims = {"sub": str(user.id), "role": primary_role(user), "pv": password_fingerprint(user),
+              "auth_time": int(auth_time or time.time())}
+    if acting_id:
+        claims["act"] = int(acting_id)
+    return create_access_token(claims)
 
 
 def _decode_token(token: str) -> dict:
@@ -72,7 +77,14 @@ def get_current_user(
     if "pv" in payload and payload["pv"] != password_fingerprint(user):
         raise HTTPException(status_code=401, detail="Session ended after a password change")
     request.state.auth_time = int(payload.get("auth_time") or payload.get("iat") or time.time())
-    db.info["actor"] = (user.username, user.role)  # attributed in the working-time journal
+    request.state.acting_id = None
+    if payload.get("act"):
+        # 身份切换: the request runs in the appointment's function while it is valid, else in the account's own role
+        from backend.services.acting import apply as apply_acting
+        if apply_acting(db, user, payload["act"]):
+            request.state.acting_id = user._acting["id"]
+    # attributed in the working-time journal ("hr@acting#12" while switched)
+    db.info["actor"] = (user.username, f"{user.role}@acting#{request.state.acting_id}" if request.state.acting_id else user.role)
     if user.role == "client" and not request.url.path.startswith(CLIENT_ALLOWED_PREFIXES):
         raise HTTPException(status_code=403, detail="Client accounts can only access the warehouse dashboard")
     return user

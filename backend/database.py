@@ -1070,7 +1070,7 @@ def init_db() -> None:
 def _seed_departments() -> None:
     """部门主数据: an empty department table gets the structure decided on 2026-11-14 (services/departments.SEED)."""
     from backend.services.departments import ensure_seed
-    db = SessionLocal()
+    db = Session(bind=engine)          # the module's engine at call time (tests swap it)
     try:
         if ensure_seed(db):
             db.commit()

@@ -455,6 +455,8 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 .org-branch .org-count { font-size: 20px; font-weight: 700; color: var(--tx, var(--ink)); }
 .org-split { width: 100%; height: 3px; background: var(--brass); overflow: hidden; } .org-split i { display: block; height: 100%; background: var(--tx, var(--ink)); }
 .org-drop { outline: 1px dashed var(--brass); outline-offset: 3px; }
+.org-person.acting { border-style: dashed; background: transparent; } .org-person.acting em { font-style: normal; font-size: 10px; color: var(--tx3, #8a94a6); }
+.org-acting { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; align-items: center; }
 .org-heads { max-width: 200px; text-align: center; line-height: 1.35; } .org-heads span { color: inherit; }
 .org-pos { min-width: 110px; padding: 6px 10px; border-left: 3px solid var(--tx, var(--ink)); }
 .org-people { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; max-height: 260px; overflow-y: auto; padding: 2px; }
@@ -789,3 +791,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-strong) 8%, var(--b
 /* German labels are longer than the Chinese ones: table headers may wrap, a two-column form stacks on a phone, flow-chart labels may break */
 .ws-t th { white-space: normal; }
 @media (max-width: 720px) { .pd-grid { grid-template-columns: 1fr !important; } }
+
+/* 身份切换 in the sidebar footer (components/layout/Sidebar.jsx) */
+.sb-acting { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; font-size: 11px; color: var(--tx3, #8a94a6); }
+.sb-acting select { flex: 1; min-width: 0; font: inherit; font-size: 12px; padding: 3px 4px; border-radius: 4px; border: 1px solid var(--bd); background: var(--card, #fff); color: var(--tx, inherit); }

@@ -7,6 +7,8 @@ import { useToast } from '../context/ToastContext.jsx';
 import { useLang } from '../context/LangContext.jsx';
 import { brandCompanyName } from '../brand.js';
 import DepartmentSettings from '../components/DepartmentSettings.jsx';
+import DepartmentAssignments from '../components/DepartmentAssignments.jsx';
+import { roleLabel } from '../i18n/uiText.js';
 
 // Branch by: warehouse and department can be changed by dragging a person onto another branch.
 // 组织层级 (services/org.py): 办公室序列 → 部门, 片区序列 → 片区, 现场序列 → 仓库; reporting line 工人 → 组长 → 驻仓经理 →
@@ -36,6 +38,7 @@ export default function OrgChart({ token, user }) {
   const [drag, setDrag] = useState(null);
   const [deps, setDeps] = useState(null);          // 部门主数据: { departments, can_edit, unlisted }
   const [settings, setSettings] = useState(false);
+  const [appointments, setAppointments] = useState(false);
   const canMove = hasPermission(user, 'employees.write');
 
   const load = useCallback(async () => {
@@ -78,7 +81,9 @@ export default function OrgChart({ token, user }) {
     for (const x of deps.departments) (kids[x.parent_id || 0] ||= []).push(x);
     const total = x => (people[x.name] || []).length + (kids[x.id] || []).reduce((n, c) => n + total(c), 0);
     const extra = Object.keys(people).filter(k => !listed.has(k)).sort((a, b) => (!a) - (!b) || a.localeCompare(b, 'zh'));
-    return { people, kids, total, extra, roots: kids[0] || [] };
+    const acting = {};                              // 兼任 (dotted): shown in the department, not counted in it
+    for (const a of deps.assignments || []) (acting[a.department_id] ||= []).push(a);
+    return { people, kids, total, extra, acting, roots: kids[0] || [] };
   }, [dim, deps, rows]);
   const positionsOf = people => {
     const positions = {};
@@ -106,7 +111,7 @@ export default function OrgChart({ token, user }) {
         <div>
           <h2 style={{ margin: 0 }}>组织架构图</h2>
           <div className="tm" style={{ marginTop: 6 }}>
-            点分支展开职位和人员，点人员打开档案{d.movable && canMove ? '；把人员拖到另一个分支即可调整其' + d.label.slice(1) : ''}。深色 = 自有员工，金色 = 第三方；分支下的细条 = 自有 / 第三方比例。
+            点分支展开职位和人员，点人员打开档案{d.movable && canMove ? '；把人员拖到另一个分支即可调整其' + d.label.slice(1) : ''}。深色 = 自有员工，金色 = 第三方；分支下的细条 = 自有 / 第三方比例。{dim === 'department' && tree ? ' 虚线 = 兼任（在左下角切换身份）。' : ''}
           </div>
         </div>
         <div className="ab" style={{ gap: 8 }}>
@@ -114,6 +119,8 @@ export default function OrgChart({ token, user }) {
             <button key={k} className={`mz-btn mz-btn-s${dim === k ? ' mz-btn-primary' : ''}`} onClick={() => { setDim(k); setOpen({}); }}>{v.label}</button>
           ))}
           {deps?.can_edit && <button className="mz-btn mz-btn-s" onClick={() => setSettings(true)}>部门设置</button>}
+          {deps && (deps.can_edit || deps.can_appoint?.length > 0 || user?.acting_options?.length > 0) &&
+            <button className="mz-btn mz-btn-s" onClick={() => setAppointments(true)}>部门兼任</button>}
           <input placeholder="找人：姓名 / 工号" value={query} onChange={e => setQuery(e.target.value)} style={{ width: 160 }} />
           <button className="mz-btn mz-btn-s" onClick={() => setOpen(Object.fromEntries(branches.map(b => [b.key, true])))}>全部展开</button>
           <button className="mz-btn mz-btn-s" onClick={() => setOpen({})}>全部收起</button>
@@ -161,6 +168,8 @@ export default function OrgChart({ token, user }) {
           })}</ul>}
         </li></ul>
       </div>
+      {appointments && deps && <DepartmentAssignments token={token} departments={deps.departments} canAppoint={deps.can_appoint || []}
+                                                      onClose={() => setAppointments(false)} onChanged={loadDeps} />}
       {settings && deps && <DepartmentSettings token={token} data={deps} onClose={() => setSettings(false)}
                                                onChanged={async () => { await loadDeps(); await load(); }} />}
     </div>
@@ -182,7 +191,7 @@ export default function OrgChart({ token, user }) {
   }
 
   // One branch of the department tree: its own people by position, then the departments below it.
-  function renderBranch(key, title, heads, people, count, color, children) {
+  function renderBranch(key, title, heads, people, count, color, children, acting) {
     people = people || [];
     const nodeKey = `dep:${key}`;
     const expanded = open[nodeKey] || (query && people.some(hit));
@@ -198,6 +207,13 @@ export default function OrgChart({ token, user }) {
           <span className="org-count">{count} 人</span>
           <span className="org-split"><i style={{ width: `${people.length ? ownCount / people.length * 100 : 0}%` }} /></span>
           <small>{expanded ? '▲ 收起' : '▼ 展开'}</small>
+          {acting?.length > 0 && <div className="org-acting">{acting.map(a => (
+            <button key={a.id} className="org-person acting" title={`${roleLabel(a.role)} · ${a.end_date}`}
+                    onClick={e => { e.stopPropagation(); if (a.employee_id) navigate(`/employees/${a.employee_id}`); }}>
+              <span className="org-av" style={{ background: 'transparent', color: 'inherit', border: '1px dashed currentColor' }}>{(a.display_name || '?').slice(0, 1)}</span>
+              {a.display_name} <em>兼任</em> <em>{roleLabel(a.role)}</em>
+            </button>
+          ))}</div>}
         </div>
         {(expanded || children) && <ul>{[...(expanded ? renderPeople(people, color) : []), ...(children || [])]}</ul>}
       </li>
@@ -207,8 +223,9 @@ export default function OrgChart({ token, user }) {
   function renderDept(x, color) {
     const heads = x.head || x.co_head
       ? <small className="org-heads">{x.head && <><span>部门负责人</span> {x.head.name}</>}{x.head && x.co_head && ' · '}{x.co_head && <><span>共同负责人</span> {x.co_head.name}</>}</small>
-      : <small className="org-heads mz-muted">由上级部门负责人统筹</small>;
+      : <small className="org-heads mz-muted">{x.parent_id ? '由上级部门负责人统筹' : '未指定负责人'}</small>;
     const children = (tree.kids[x.id] || []).map(c => renderDept(c, color));
-    return renderBranch(x.name, x.name, heads, tree.people[x.name], tree.total(x), color, children.length ? children : null);
+    return renderBranch(x.name, x.name, heads, tree.people[x.name], tree.total(x), color, children.length ? children : null,
+                        tree.acting[x.id]);
   }
 }

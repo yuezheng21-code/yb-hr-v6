@@ -180,8 +180,22 @@ class DepartmentTests(unittest.TestCase):
             org_router.update_department(self.by("财务行政").id, {"parent_id": made["id"]}, self.ceo, self.db)
         self.assertIn("下级部门", caught.exception.detail)
 
+    def test_only_admin_chair_and_ceo_name_heads(self):
+        with self.assertRaises(HTTPException) as caught:
+            org_router.update_department(self.by("管理层").id, {"head_user_id": self.hrmgr.id}, self.hrmgr, self.db)
+        self.assertEqual(caught.exception.status_code, 403)
+        self.db.rollback()
+        with self.assertRaises(HTTPException):
+            org_router.create_department({"name": "法务", "head_user_id": self.hrmgr.id}, self.hrmgr, self.db)
+        self.db.rollback()
+        org_router.create_department({"name": "法务", "parent_id": self.by("管理层").id}, self.hrmgr, self.db)   # names and tree: HR
+        org_router.update_department(self.by("法务").id, {"name": "法务部", "head_user_id": None}, self.hrmgr, self.db)
+        org_router.update_department(self.by("法务部").id, {"head_username": "findir"}, self.ceo, self.db)
+        self.assertEqual(self.by("法务部").head_user_id, self.findir.id)
+        self.assertFalse(org_router.list_departments(self.hrmgr, self.db)["can_set_heads"])
+
     def test_rename_moves_the_people_and_is_recorded(self):
-        out = org_router.update_department(self.by("财务").id, {"name": "财务部门", "head_user_id": self.findir.id}, self.hrmgr, self.db)
+        out = org_router.update_department(self.by("财务").id, {"name": "财务部门", "head_user_id": self.findir.id}, self.ceo, self.db)
         self.assertEqual(out["employees_renamed"], 1)
         self.db.refresh(self.emps["finclerk"])
         self.assertEqual(self.emps["finclerk"].department, "财务部门")

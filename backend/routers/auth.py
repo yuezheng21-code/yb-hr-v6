@@ -12,12 +12,13 @@ import base64
 import binascii
 import hashlib
 import hmac
+import json
 import logging
 import os
 import secrets
 import time
 import bcrypt
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 from sqlalchemy import func, select
 import backend.config as cfg
@@ -89,11 +90,19 @@ def _read_reset_token(token: str) -> tuple[int, str]:
     except (ValueError, TypeError, UnicodeDecodeError, binascii.Error):
         raise HTTPException(status_code=400, detail="重置链接无效或已过期")
 
-def _user_out(user: User) -> UserOut:
-    """The frontend gates UI on `permissions`: send the effective set (role matrix + delegated grants)."""
+def _user_out(user: User, db: Optional[Session] = None) -> UserOut:
+    """The frontend gates UI on `permissions`: send the effective set (role matrix + delegated grants). While the
+    account works in a 兼任 appointment, role and permissions are that function's; primary_role is its own."""
+    from backend.services import acting
     from backend.services.access import permissions as effective_permissions
     out = UserOut.model_validate(user)
     out.permissions = sorted(effective_permissions(user))
+    out.primary_role = acting.primary_role(user)
+    out.acting = acting.acting_info(user)
+    if db is not None:
+        out.acting_options = [{"id": row["id"], "role": row["role"], "department": row["department"],
+                               "end_date": row["end_date"], "incompatible": row["incompatible"]}
+                              for row in (acting.out(db, r) for r in acting.current_for(db, user.id))]
     return out
 
 
@@ -145,12 +154,12 @@ def login(
     db.commit()
     token = token_for(user)
     _set_session_cookie(response, request, token)
-    return TokenOut(access_token=token, user=_user_out(user))
+    return TokenOut(access_token=token, user=_user_out(user, db))
 
 
 @router.get("/me", response_model=UserOut)
-def me(user: User = Depends(get_current_user)):
-    return _user_out(user)
+def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _user_out(user, db)
 
 
 @router.put("/password")
@@ -232,7 +241,39 @@ def refresh_token(
     auth_time = getattr(request.state, "auth_time", None) or int(time.time())
     if time.time() - auth_time > SESSION_MAX_AGE_SECONDS:
         raise HTTPException(status_code=401, detail="会话已超过最长期限，请重新登录")
-    token = token_for(user, auth_time)
+    token = token_for(user, auth_time, getattr(request.state, "acting_id", None))
+    _set_session_cookie(response, request, token)
+    return {"access_token": token, "token_type": "bearer"}
+
+
+@router.post("/acting")
+def switch_acting(
+    request: Request,
+    response: Response,
+    body: dict = Body(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """身份切换: {"assignment_id": n} works in that 兼任 appointment from now on; null returns to the own role. The
+    session keeps its login time (the 7-day limit still counts from the login)."""
+    from backend.models.audit_log import AuditLog
+    from backend.services import acting
+    auth_time = getattr(request.state, "auth_time", None) or int(time.time())
+    if time.time() - auth_time > SESSION_MAX_AGE_SECONDS:
+        raise HTTPException(status_code=401, detail="会话已超过最长期限，请重新登录")
+    try:
+        wanted = int(body.get("assignment_id") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "assignment_id 无效")
+    before = acting.acting_info(user)
+    if wanted:
+        if not any(row.id == wanted for row in acting.current_for(db, user.id)):
+            raise HTTPException(400, "这项兼任不存在、已结束或不是你的")
+    db.add(AuditLog(username=user.username, user_display=user.display_name, action="acting.switch",
+                    target_table="department_assignments", target_id=str(wanted or ""),
+                    detail=json.dumps({"from": before["id"] if before else None, "to": wanted or None}, ensure_ascii=False)))
+    db.commit()
+    token = token_for(user, auth_time, wanted or None)
     _set_session_cookie(response, request, token)
     return {"access_token": token, "token_type": "bearer"}
 
