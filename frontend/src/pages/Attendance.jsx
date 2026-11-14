@@ -13,6 +13,19 @@ import { hasPermission } from '../services/permissions.js';
 const GRADES = ['P1','P2','P3','P4','P5','P6','P7','P8','P9'];
 const WHS = ['UNA','DHL','BGK','ESN','DBG','BOC','KLN','DUS','WPT','MGL'];
 
+// the work-permit status of a roster row (routers/hr_management._work_authorization_statuses)
+const PERMIT_LABELS = { valid: '有效', expired: '已过期', review: '待核验', not_recorded: '未登记', missing: '未登记',
+  not_required: '无需许可', not_allowed: '不允许工作' };
+const permitLabel = v => (v ? PERMIT_LABELS[v] || v : '—');
+// the contract-hours check of a roster row (the same words as on the HR page)
+const HOURS_CHECK = { no_contract: '无有效合同', incomplete_timesheets: '工时待补', review_below_contract: '低于合同工时', leave_in_week: '本周休假', ok: '正常' };
+const hoursCheck = v => (v ? HOURS_CHECK[v] || v : '—');
+// F-29: which items of the personnel data are still empty (null: supplier staff, whose employer keeps them)
+const profileText = missing => (missing == null ? '—' : missing.length ? `缺 ${missing.length} 项` : '齐全');
+// the fields the roster card edits: only these are sent back (a list row carries masked and role-stripped values)
+const CARD_FIELDS = ['name', 'phone', 'biz_line', 'org_tier', 'primary_warehouse', 'position', 'grade', 'source_type', 'settlement_type',
+  'nationality', 'shoe_size', 'join_date', 'tax_mode', 'address', 'notes'];
+
 export default function Attendance({ token, user }) {
   const [dm, setDm] = useState(null);  // 只读数据窗口：出勤成本、晋升标准
   const [emps, setEmps] = useState([]);
@@ -30,6 +43,8 @@ export default function Attendance({ token, user }) {
   const canLifecycle = hasPermission(user, 'hr.onboarding.read');
   const canTime = hasPermission(user, 'hr.time.read');
   const lt = useListTools(emps, { date: 'join_date', warehouse: 'primary_warehouse', supplier: 'supplier_id' }, token);
+  const isHR = hasPermission(user, 'personnel.read');
+  const isHRList = isHR;
   const COLS = [
     { label: '工号', value: 'emp_no' }, { label: '姓名', value: 'name' }, { label: '业务线', value: 'biz_line' },
     { label: '仓库', value: 'primary_warehouse' }, { label: '岗位', value: 'position' }, { label: '等级', value: 'grade' },
@@ -39,10 +54,10 @@ export default function Attendance({ token, user }) {
     { label: '入职', value: 'join_date', type: 'date' }, { label: '离职', value: 'leave_date', type: 'date' },
     ...(canLifecycle ? [{ label: '入职待办', value: r => r.onboarding_pending ?? '—' }, { label: '培训过期', value: r => r.training_expired ?? '—' }] : []),
     ...(canVacation ? [{ label: '年假余额', value: r => r.vacation_remaining == null ? '—' : r.vacation_remaining + ' 天' }] : []),
-    ...(canTime ? [{ label: '工时检查', value: r => r.contract_hours_review || '—' }] : []),
-    { label: '许可状态', value: r => r.work_authorization_status || '—' },
+    ...(canTime ? [{ label: '工时检查', value: r => hoursCheck(r.contract_hours_review) }] : []),
+    { label: '许可状态', value: r => permitLabel(r.work_authorization_status) },
+    ...(isHRList ? [{ label: '资料', value: r => profileText(r.profile_missing) }] : []),
   ];
-  const isHR = hasPermission(user, 'personnel.read');
   const navigate = useNavigate();
   const [reminders, setReminders] = useState([]);
   useEffect(() => {
@@ -85,11 +100,11 @@ export default function Attendance({ token, user }) {
       if (editModal === 'new') {
         created = await api('/api/v1/employees', { method:'POST', body:form, token });
       } else {
-        const body = { ...form };
-        ['id', 'emp_no', 'created_at', 'updated_at', 'hourly_rate', 'status', 'leave_date', 'org_tier_effective', 'org_unit'].forEach(key => delete body[key]);
+        const body = Object.fromEntries(CARD_FIELDS.filter(key => key in form).map(key => [key, form[key] === '' ? null : form[key]]));
         await api(`/api/v1/employees/${editModal}`, { method:'PUT', body, token });
       }
       setEditModal(null);
+      if (created?.id && isHR) navigate(`/employees/${created.id}?tab=basic`);   // F-29: go on with the personnel data
       load();
       showToast(editModal === 'new'
         ? `员工档案和工人登录账号已创建${created?.account_username ? `：用户名 ${created.account_username}（也可以用工号 ${created.emp_no || ''} 登录）` : ''}`
@@ -155,6 +170,7 @@ export default function Attendance({ token, user }) {
             {canVacation && <th>年假余额</th>}
             {canTime && <th>工时检查</th>}
             <th>许可状态</th>
+            {isHR && <th>资料</th>}
             {canEdit && <th></th>}
           </tr></thead>
           <tbody>{lt.rows.map(e => (
@@ -171,8 +187,9 @@ export default function Attendance({ token, user }) {
               <td className="tm">{e.join_date}</td>
               {canLifecycle && <><td>{e.onboarding_pending == null ? '—' : e.onboarding_pending + ' 项'}</td><td>{e.training_expired == null ? '—' : e.training_expired + ' 过期'}</td></>}
               {canVacation && <td>{e.vacation_remaining == null ? '—' : e.vacation_remaining + ' 天'}</td>}
-              {canTime && <td>{e.contract_hours_review || '—'}</td>}
-              <td>{e.work_authorization_status || '—'}</td>
+              {canTime && <td>{hoursCheck(e.contract_hours_review)}</td>}
+              <td>{permitLabel(e.work_authorization_status)}</td>
+              {isHR && <td title={(e.profile_missing || []).join('、')}>{profileText(e.profile_missing)}</td>}
               {canEdit && <td style={{ whiteSpace:'nowrap' }}>
                 {isHR && <button className="b bgh" onClick={() => navigate(`/employees/${e.id}`)}>档案</button>}{' '}
                 <button className="b bgh" onClick={() => openEdit(e)}>{t('c.edit')}</button></td>}

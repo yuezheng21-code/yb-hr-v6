@@ -57,6 +57,23 @@ class Employee(Base):
     iban: Mapped[Optional[str]] = mapped_column(String(40))
     datev_pnr: Mapped[Optional[str]] = mapped_column(String(10))  # DATEV 工资系统人员编号（LODAS PNR）
     health_insurance: Mapped[Optional[str]] = mapped_column(String(50))
+    # F-29 personnel data kept for reference (not exported; DATEV gets them from the tax adviser / ELStAM). HR sees all of
+    # them, finance the tax and bank part (routers/employees._FINANCE_EMPLOYEE_FIELDS); lists show identifiers masked.
+    id_valid_until: Mapped[Optional[date]] = mapped_column(Date)              # 证件有效期至
+    tax_class: Mapped[Optional[str]] = mapped_column(String(1))               # Steuerklasse 1–6
+    tax_factor: Mapped[Optional[str]] = mapped_column(String(6))              # Faktor (only with class 4), e.g. 0.912
+    child_allowances: Mapped[Optional[str]] = mapped_column(String(4))        # Kinderfreibeträge, steps of 0.5
+    church_tax: Mapped[Optional[bool]] = mapped_column(Boolean)               # kirchensteuerpflichtig (no denomination stored)
+    bic: Mapped[Optional[str]] = mapped_column(String(11))
+    account_holder: Mapped[Optional[str]] = mapped_column(String(120))
+    employment_kind: Mapped[Optional[str]] = mapped_column(String(10))        # main / secondary (Haupt- / Nebenbeschäftigung)
+    sv_person_group: Mapped[Optional[str]] = mapped_column(String(3))         # Personengruppenschlüssel, e.g. 101
+    severe_disability: Mapped[Optional[bool]] = mapped_column(Boolean)        # only for the additional leave (§ 208 SGB IX)
+    permit_type: Mapped[Optional[str]] = mapped_column(String(20))            # see schemas.employee.PERMIT_TYPES
+    permit_number: Mapped[Optional[str]] = mapped_column(String(40))
+    permit_valid_until: Mapped[Optional[date]] = mapped_column(Date)
+    permit_work_allowed: Mapped[Optional[str]] = mapped_column(String(10))    # yes / restricted / no
+    permit_restriction: Mapped[Optional[str]] = mapped_column(String(300))    # Nebenbestimmung (e.g. only for employer X)
     whatsapp: Mapped[Optional[str]] = mapped_column(String(30))
     wechat: Mapped[Optional[str]] = mapped_column(String(50))
     user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True, unique=True)

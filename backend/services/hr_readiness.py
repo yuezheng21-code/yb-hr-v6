@@ -42,10 +42,18 @@ def employee_assignment_readiness(db, employee_id: int, assignment_date: date) -
         EmployeeOnboardingTask.task_code.in_(list(REQUIRED_TASKS)),
     )).all()
     task_by_code = {task.task_code: task for task in tasks}
+    from backend.models.employee import Employee
+    from backend.services.personnel_data import permit_covers
+    person = db.get(Employee, employee_id)
+    permit = permit_covers(person, assignment_date) if person is not None else None   # F-29: the permit in the file
     for code, label in REQUIRED_TASKS.items():
         task = task_by_code.get(code)
         if task is None:
             blockers.append(f"尚未建立入职任务：{label}")
+        elif code == "work_authorization" and permit is False:
+            blockers.append("人事档案里的工作许可在派工日期无效或不允许工作")
+        elif code == "work_authorization" and permit is True and task.status in ("completed", "not_applicable"):
+            pass   # checked and recorded in the personnel file: no permit document is needed besides
         elif code == "work_authorization":
             if task.status == "not_applicable":
                 if not (task.notes or "").strip():

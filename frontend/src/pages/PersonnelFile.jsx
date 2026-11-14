@@ -114,7 +114,7 @@ export default function PersonnelFile({ token, user }) {
   const showToast = useToast();
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
-  const [tab, setTab] = useState('timeline');
+  const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).get('tab') || 'timeline');
   const [action, setAction] = useState(null);    // {kind, ...}
   const [gen, setGen] = useState(null);          // {templateCode?, eventId?, contractId?}
   const [templates, setTemplates] = useState([]);
@@ -421,33 +421,64 @@ function Leaves({ leaves }) {
   );
 }
 
-const BASIC_FIELDS = [
-  ['name', '姓名'], ['phone', '电话'], ['email', '邮箱'], ['birth_date', '出生日期', 'date'], ['nationality', '国籍'],
-  ['address', '住址（合同使用）'], ['id_type', '证件类型'], ['id_number', '证件号'], ['tax_id', '税号 Steuer-ID'],
-  ['social_security_no', '社保号 SV-Nr.'], ['health_insurance', '医保 Krankenkasse'], ['iban', 'IBAN'],
-  ['datev_pnr', 'DATEV 人员编号（工资系统）'],
-  ['whatsapp', 'WhatsApp'], ['wechat', '微信'],
+// F-29: the personnel data, kept for reference only (no export; payroll data in DATEV come from the tax adviser / ELStAM).
+// A field is [key, label, kind, options]: kind text (default) / date / select / bool (yes / no / not given).
+const PERMIT_TYPES = [['', '未填'], ['not_required', '无需许可（欧盟 / 欧洲经济区 / 瑞士公民）'], ['residence_permit', '居留许可（Aufenthaltserlaubnis）'],
+  ['blue_card', '欧盟蓝卡（Blaue Karte EU）'], ['settlement_permit', '永久居留（Niederlassungserlaubnis / Daueraufenthalt-EU）'],
+  ['visa', '签证（Visum）'], ['fiktion', '临时证明（Fiktionsbescheinigung）'], ['toleration', '容忍居留（Duldung）'], ['other', '其他']];
+const BASIC_SECTIONS = [
+  ['基本信息', [['name', '姓名'], ['phone', '电话'], ['email', '邮箱'], ['birth_date', '出生日期', 'date'], ['nationality', '国籍'],
+    ['address', '住址（合同使用）'], ['whatsapp', 'WhatsApp'], ['wechat', '微信']]],
+  ['身份证件', [['id_type', '证件类型'], ['id_number', '证件号'], ['id_valid_until', '证件有效期至', 'date']]],
+  ['工作许可', [['permit_type', '许可类型', 'select', PERMIT_TYPES], ['permit_number', '许可编号'], ['permit_valid_until', '许可有效期至', 'date'],
+    ['permit_work_allowed', '是否允许工作', 'select', [['', '未填'], ['yes', '允许工作'], ['restricted', '有限制（写在下面）'], ['no', '不允许工作']]],
+    ['permit_restriction', '限制条件（如：只允许在某雇主处工作）']]],
+  ['税务与社保', [['tax_id', '税号 Steuer-ID'], ['tax_class', '税级 Steuerklasse', 'select', [['', '未填'], ...['1', '2', '3', '4', '5', '6'].map(c => [c, c])]],
+    ['tax_factor', '系数 Faktor（只用于税级 4）'], ['child_allowances', '子女免税额 Kinderfreibeträge（如 0.5、1）'],
+    ['church_tax', '教会税', 'bool', ['交教会税', '不交']], ['social_security_no', '社保号 SV-Nr.（养老保险号）'],
+    ['health_insurance', '医保 Krankenkasse'], ['sv_person_group', '人员组代码 Personengruppe（如 101）'],
+    ['employment_kind', '主业 / 副业', 'select', [['', '未填'], ['main', '主业（Hauptbeschäftigung）'], ['secondary', '副业（Nebenbeschäftigung）']]],
+    ['datev_pnr', 'DATEV 人员编号（工资系统）'],
+    ['severe_disability', '重度残疾（只为额外年假）', 'bool', ['有（每年额外 5 天年假）', '无']]]],
+  ['银行', [['iban', 'IBAN'], ['bic', 'BIC'], ['account_holder', '账户持有人']]],
 ];
+const BASIC_FIELDS = BASIC_SECTIONS.flatMap(([, fields]) => fields);
+const formValue = (kind, v) => (kind === 'bool' ? (v === true ? 'true' : v === false ? 'false' : '') : v ?? '');
+const bodyValue = (kind, v) => (kind === 'bool' ? (v === 'true' ? true : v === 'false' ? false : null) : v === '' ? null : v);
 
 function Basic({ emp, token, canWrite, onSaved }) {
   const showToast = useToast();
-  const [f, setF] = useState(() => Object.fromEntries(BASIC_FIELDS.map(([k]) => [k, emp[k] || ''])));
+  const [f, setF] = useState(() => Object.fromEntries(BASIC_FIELDS.map(([k, , kind]) => [k, formValue(kind, emp[k])])));
   const save = async () => {
     try {
-      const body = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v === '' ? null : v]));
+      const body = Object.fromEntries(BASIC_FIELDS.map(([k, , kind]) => [k, bodyValue(kind, f[k])]));
       if (!body.name) { showToast('姓名不能为空', 'err'); return; }
+      if (body.tax_class !== '4') body.tax_factor = null;   // the Faktor goes with class 4 only
       await api(`/api/v1/employees/${emp.id}`, { method: 'PUT', body, token });
       showToast('已保存'); onSaved();
     } catch (e) { showToast(e.message, 'err'); }
   };
+  const input = ([k, , kind, options]) => {
+    const set = e => setF({ ...f, [k]: e.target.value });
+    if (kind === 'select') return <select className="mz-input" value={f[k]} onChange={set} disabled={!canWrite}>{options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>;
+    if (kind === 'bool') return <select className="mz-input" value={f[k]} onChange={set} disabled={!canWrite}>
+      <option value="">未填</option><option value="true">{options[0]}</option><option value="false">{options[1]}</option></select>;
+    return <input className="mz-input" type={kind || 'text'} value={f[k]} onChange={set} readOnly={!canWrite}
+      disabled={k === 'tax_factor' && f.tax_class !== '4'} />;
+  };
   return (
     <div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 14 }}>
-        {BASIC_FIELDS.map(([k, l, type]) => (
-          <div key={k} className="mz-field"><label>{l}</label>
-            <input className="mz-input" type={type || 'text'} value={f[k]} onChange={e => setF({ ...f, [k]: e.target.value })} /></div>
-        ))}
+      <div className="mz-hint" style={{ marginBottom: 12 }}>
+        这些资料只记在系统里备查，不导出；工资用的税级等以税务师在 DATEV / ELStAM 里的为准。宗教不记录，只记是否交教会税；重度残疾只在需要额外年假时填写。每次修改都记入操作日志。
       </div>
+      {BASIC_SECTIONS.map(([title, fields]) => (
+        <section key={title} style={{ marginBottom: 16 }}>
+          <div className="fw6" style={{ margin: '4px 0 8px' }}>{title}</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 14 }}>
+            {fields.map(field => <div key={field[0]} className="mz-field"><label>{field[1]}</label>{input(field)}</div>)}
+          </div>
+        </section>
+      ))}
       {canWrite && <div style={{ marginTop: 16, textAlign: 'right' }}><button className="mz-btn mz-btn-p" onClick={save}>保存个人信息</button></div>}
     </div>
   );
