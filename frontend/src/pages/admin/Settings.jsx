@@ -83,7 +83,6 @@ const GROUPS = [
   ] },
   { title: '组织层级', items: [
     ['regions', '片区（用「、」或逗号分隔；仓库、区域经理的绑定片区和片区任命只能用这里的名称）', 'list'],
-    ['departments', '部门（用「、」或逗号分隔；新建 / 编辑员工时只能选这里的名称，部门决定办公室归属、上下级和部门负责人的授权范围）', 'list'],
   ] },
   { title: '安全', items: [
     ['session_timeout_minutes', '会话超时', '分钟'],

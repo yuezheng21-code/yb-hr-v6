@@ -323,10 +323,18 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
   const set = (k, v) => setDrawer({ ...drawer, form: { ...f, [k]: v } });
   const linkedEmployee = employees.find(employee => String(employee.id) === String(f.employee_id));
   const delegatorRoles = ['hr', 'fin', 'operations_director'];
+  // 部门树 (services/departments.may_lead): the same department, a department above it, or the head / co-head of one
+  const tree = orgMeta.department_tree || [];
+  const above = [];
+  for (let d = tree.find(x => x.name === linkedEmployee?.department); d && !above.includes(d); d = tree.find(x => x.id === d.parent_id)) above.push(d);
+  const headIds = new Set(above.flatMap(d => [d.head_user_id, d.co_head_user_id]).filter(Boolean));
   const managers = users.filter(account => {
-    if (account.id === f.id || !account.is_active || ['client', 'sup', 'worker'].includes(account.role) || !account.employee_id) return false;
-    const managerEmployee = employees.find(employee => employee.id === account.employee_id);
-    return !!linkedEmployee?.department && managerEmployee?.department === linkedEmployee.department;
+    if (account.id === f.id || !account.is_active || ['client', 'sup', 'worker'].includes(account.role)) return false;
+    if (!linkedEmployee?.department) return false;
+    if (headIds.has(account.id)) return true;
+    const managerEmployee = account.employee_id && employees.find(employee => employee.id === account.employee_id);
+    if (!managerEmployee?.department) return false;
+    return above.length ? above.some(d => d.name === managerEmployee.department) : managerEmployee.department === linkedEmployee.department;
   });
 
   return (
@@ -401,7 +409,7 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
               <option value="">无直属负责人</option>
               {managers.map(account => <option key={account.id} value={account.id}>{account.display_name} · {account.role}</option>)}
             </select>
-            <span className="mz-hint">仅显示已关联员工档案、同部门的内部管理账号；没有部门或负责人关系时，不允许部门授权。</span>
+            <span className="mz-hint">仅显示员工所在部门或上级部门的内部管理账号，以及这些部门的负责人；员工没有部门时不能设直属负责人。</span>
           </div>
           {delegatorRoles.includes(f.role) && (
             <label className="mz-switch">指定为本部门权限负责人
@@ -409,7 +417,7 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
                 onChange={e => set('can_delegate_permissions', e.target.checked)} />
             </label>
           )}
-          {f.can_delegate_permissions && <span className="mz-hint">该负责人只能给直属管理树内、同部门的在职员工授予低风险权限，授权最长 180 天；不能授权高风险权限或扩大数据范围。</span>}
+          {f.can_delegate_permissions && <span className="mz-hint">该负责人只能给直属管理树内、本部门及下级部门（以及他负责的部门）的在职员工授予低风险权限，授权最长 180 天；不能授权高风险权限或扩大数据范围。</span>}
 
           <div className="mz-section">数据范围</div>
           {(() => {

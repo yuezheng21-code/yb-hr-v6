@@ -84,38 +84,6 @@ def regions() -> list[str]:
     return list(value) if isinstance(value, list) and value else list(DEFAULT_REGIONS)
 
 
-DEFAULT_DEPARTMENTS = ("行政", "人事", "财务", "运营", "IT")
-
-
-def departments() -> list[str]:
-    """The departments an employee can be assigned to (system setting departments)."""
-    from backend.services import settings_store
-    value = settings_store.get("departments")
-    return list(value) if isinstance(value, list) and value else list(DEFAULT_DEPARTMENTS)
-
-
-def validate_departments(value) -> list[str]:
-    if not isinstance(value, list) or not 1 <= len(value) <= 30:
-        raise ValueError("departments 须为 1–30 个部门名称的列表")
-    names = [str(v).strip() for v in value]
-    if any(not n or len(n) > 20 for n in names):
-        raise ValueError("部门名称不能为空，最多 20 个字")
-    if len(set(names)) != len(names):
-        raise ValueError("部门名称不能重复")
-    return names
-
-
-def require_department(name: Optional[str], current: Optional[str] = None) -> Optional[str]:
-    """None / '' → None; a name from the list, or the record's own current value (set before the list existed) → kept;
-    anything else → 422 naming the list: one spelling per department, or the department scopes split ("财务" / "财务部")."""
-    name = (name or "").strip()
-    if not name:
-        return None
-    if name in departments() or (current and name == current.strip()):
-        return name
-    raise HTTPException(422, f"部门只能选：{'、'.join(departments())}（在 系统设置 › 部门 里维护）")
-
-
 def validate_regions(value) -> list[str]:
     if not isinstance(value, list) or not 1 <= len(value) <= 20:
         raise ValueError("regions 须为 1–20 个片区名称的列表")

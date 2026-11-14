@@ -81,18 +81,20 @@ def _set_employee_link(db: Session, target: User, employee_id: Optional[int]) ->
 
 
 def _validate_user_org_settings(db: Session, target: User) -> None:
-    """Keep manager links inside a real employee department and reject cycles; bindings follow the account's tier
+    """Keep manager links inside the department tree and reject cycles; bindings follow the account's tier
     (services/org.py: office → no region / warehouse, region → a listed region and no warehouse)."""
     from backend.services.org import check_account
     check_account(target.role, target.bound_warehouse, target.bound_zone)
     target_employee = db.scalar(select(Employee).where(
         Employee.user_id == target.id, Employee.status == "active"
     ))
+    from backend.services import departments as dept
     if target.can_delegate_permissions:
         if target.role not in DEPARTMENT_DELEGATOR_ROLES:
             raise HTTPException(400, "仅人事、财务和运营总监账号可被指定为部门权限负责人")
-        if target_employee is None or not (target_employee.department or "").strip():
-            raise HTTPException(400, "权限负责人必须关联在职员工并维护所属部门")
+        if ((target_employee is None or not (target_employee.department or "").strip())
+                and not (target.id and dept.headed(db, target.id))):
+            raise HTTPException(400, "权限负责人必须关联在职员工并维护所属部门，或是某个部门的负责人")
 
     manager_id = target.manager_user_id
     if manager_id is None:
@@ -105,10 +107,12 @@ def _validate_user_org_settings(db: Session, target: User) -> None:
     manager_employee = db.scalar(select(Employee).where(
         Employee.user_id == manager.id, Employee.status == "active"
     ))
-    if (target_employee is None or manager_employee is None
-            or not (target_employee.department or "").strip()
-            or (target_employee.department or "").strip() != (manager_employee.department or "").strip()):
-        raise HTTPException(400, "直属负责人与员工必须关联在职档案且属于同一部门")
+    # 部门树 (services/departments.may_lead): the same department, a department above it, or the head / co-head of
+    # the department or one above it (财务总监 leads 财务 and 行政).
+    if (target_employee is None or not (target_employee.department or "").strip()
+            or not dept.may_lead(db, manager.id, manager_employee.department if manager_employee else None,
+                                 target_employee.department)):
+        raise HTTPException(400, "直属负责人须在员工的部门或上级部门，或是这些部门的负责人；员工须关联在职档案并有部门")
     seen = {target.id}
     ancestor_id = manager.manager_user_id
     while ancestor_id is not None:

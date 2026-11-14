@@ -5522,9 +5522,6 @@
   "可管理员工": {
     "de": "Unterstellte Mitarbeiter"
   },
-  "当前没有已关联且同部门的在职下属。请联系管理员维护员工账号和直属负责人关系。": {
-    "de": "Derzeit sind keine aktiven unterstellten Mitarbeiter derselben Abteilung mit verknüpftem Benutzerkonto vorhanden. Bitte wenden Sie sich an den Administrator, damit die Mitarbeiterkonten und die Zuordnung zur direkten Führungskraft gepflegt werden."
-  },
   "在员工本身岗位权限之外，临时增加你拥有的低风险权限（周报/通告、培训、人事申请），到期自动失效；数据范围仍由员工岗位、部门和仓库绑定决定。取消勾选会撤销你此前授予的权限。": {
     "de": "Zusätzlich zu den Berechtigungen aus der Position des Mitarbeiters erteilen Sie vorübergehend Berechtigungen mit geringem Risiko, die Sie selbst besitzen (Wochenberichte/Mitteilungen, Schulungen, Anträge an die Personalabteilung); sie laufen zum Ablaufdatum automatisch aus. Der Datenumfang wird weiterhin durch Position, Abteilung und Lagerzuordnung des Mitarbeiters bestimmt. Wenn Sie ein Häkchen entfernen, wird die von Ihnen zuvor erteilte Berechtigung widerrufen."
   },
@@ -18860,10 +18857,130 @@
   "人事档案里的工作许可在派工日期无效或不允许工作": {
     "de": "Die Arbeitserlaubnis in der Personalakte ist am Einsatztag nicht gültig oder erlaubt keine Beschäftigung"
   },
-  "部门（用「、」或逗号分隔；新建 / 编辑员工时只能选这里的名称，部门决定办公室归属、上下级和部门负责人的授权范围）": {
-    "de": "Abteilungen (getrennt durch „、“ oder Komma; beim Anlegen / Bearbeiten von Mitarbeitern sind nur diese Namen wählbar; die Abteilung bestimmt die Zuordnung im Büro, die Vorgesetztenbeziehungen und den Bereich befristeter Berechtigungen der Abteilungsleitung)"
-  },
   "部门只能选：{0}（在 系统设置 › 部门 里维护）": {
     "de": "Als Abteilung nur wählbar: {0} (gepflegt unter Systemeinstellungen › Abteilungen)"
+  },
+  "当前没有已关联、在你的部门或下级部门的在职下属。请联系管理员维护员工账号和直属负责人关系。": {
+    "de": "Derzeit gibt es keine aktiven unterstellten Mitarbeiter mit verknüpftem Benutzerkonto in Ihrer Abteilung oder einer untergeordneten Abteilung. Bitte wenden Sie sich an den Administrator, damit die Mitarbeiterkonten und die Zuordnung zur direkten Führungskraft gepflegt werden."
+  },
+  "部门设置": {
+    "de": "Abteilungen verwalten"
+  },
+  "员工的部门只能选这里的部门。没有负责人的部门由上级部门的负责人统筹。": {
+    "de": "Als Abteilung eines Mitarbeiters ist nur eine dieser Abteilungen wählbar. Eine Abteilung ohne eigene Leitung wird von der Leitung der übergeordneten Abteilung geführt."
+  },
+  "新建部门": {
+    "de": "Neue Abteilung"
+  },
+  "部门负责人": {
+    "de": "Abteilungsleitung"
+  },
+  "共同负责人": {
+    "de": "Co-Leitung"
+  },
+  "编辑部门": {
+    "de": "Abteilung bearbeiten"
+  },
+  "改名后，这个部门里所有员工的部门会一起改成新名称。": {
+    "de": "Nach dem Umbenennen erhalten alle Mitarbeiter dieser Abteilung automatisch den neuen Namen."
+  },
+  "上级部门": {
+    "de": "Übergeordnete Abteilung"
+  },
+  "无（最上层）": {
+    "de": "Keine (oberste Ebene)"
+  },
+  "共同负责人 / 副职": {
+    "de": "Co-Leitung / Stellvertretung"
+  },
+  "选择账号（可不填）": {
+    "de": "Konto wählen (optional)"
+  },
+  "排序": {
+    "de": "Reihenfolge"
+  },
+  "同一上级下按数字从小到大排列。": {
+    "de": "Abteilungen unter derselben übergeordneten Abteilung werden aufsteigend nach dieser Zahl sortiert."
+  },
+  "不在部门表里的旧写法": {
+    "de": "Alte Schreibweisen außerhalb der Abteilungsliste"
+  },
+  "这些部门名称是部门表建立之前写在员工档案上的。归并后，这些员工的部门改成所选的部门。": {
+    "de": "Diese Abteilungsnamen wurden vor Einführung der Abteilungsliste in Personalakten eingetragen. Beim Zusammenführen erhalten diese Mitarbeiter die gewählte Abteilung."
+  },
+  "归并到…": {
+    "de": "Zusammenführen mit …"
+  },
+  "归并": {
+    "de": "Zusammenführen"
+  },
+  "删除这个部门？": {
+    "de": "Diese Abteilung löschen?"
+  },
+  "归并这个旧写法？": {
+    "de": "Diese alte Schreibweise zusammenführen?"
+  },
+  "{0} 名员工的部门会改成所选的部门。": {
+    "de": "Bei {0} Mitarbeitern wird die Abteilung auf die gewählte Abteilung geändert."
+  },
+  "已保存，{0} 名员工的部门已改为新名称": {
+    "de": "Gespeichert – bei {0} Mitarbeitern wurde die Abteilung auf den neuen Namen geändert"
+  },
+  "已归并 {0} 名员工": {
+    "de": "{0} Mitarbeiter zusammengeführt"
+  },
+  "由上级部门负责人统筹": {
+    "de": "Geführt von der Leitung der übergeordneten Abteilung"
+  },
+  "▼ 展开": {
+    "de": "▼ Aufklappen"
+  },
+  "只有管理员、董事长、CEO 和人事可以维护部门": {
+    "de": "Abteilungen können nur von Administrator, Vorsitz, CEO und Personalabteilung gepflegt werden"
+  },
+  "先删除或移走它下面的部门": {
+    "de": "Zuerst die untergeordneten Abteilungen löschen oder verschieben"
+  },
+  "上级部门不能是它自己或它的下级部门": {
+    "de": "Die übergeordnete Abteilung darf weder die Abteilung selbst noch eine ihrer untergeordneten Abteilungen sein"
+  },
+  "负责人和共同负责人不能是同一个账号": {
+    "de": "Leitung und Co-Leitung dürfen nicht dasselbe Konto sein"
+  },
+  "部门名称不能为空，最多 30 个字": {
+    "de": "Der Abteilungsname darf nicht leer sein und höchstens 30 Zeichen haben"
+  },
+  "部门名称不能含有「、」「,」或斜杠": {
+    "de": "Der Abteilungsname darf weder „、“, Komma noch Schrägstrich enthalten"
+  },
+  "上级部门不存在": {
+    "de": "Die übergeordnete Abteilung existiert nicht"
+  },
+  "部门不存在": {
+    "de": "Die Abteilung existiert nicht"
+  },
+  "负责人必须是启用的内部管理账号": {
+    "de": "Die Leitung muss ein aktives internes Führungskonto sein"
+  },
+  "共同负责人必须是启用的内部管理账号": {
+    "de": "Die Co-Leitung muss ein aktives internes Führungskonto sein"
+  },
+  "负责人账号不存在": {
+    "de": "Das Konto der Leitung existiert nicht"
+  },
+  "共同负责人账号不存在": {
+    "de": "Das Konto der Co-Leitung existiert nicht"
+  },
+  "部门里还有 {0} 名在职员工，先把他们调到别的部门": {
+    "de": "In der Abteilung sind noch {0} aktive Mitarbeiter – bitte zuerst in eine andere Abteilung versetzen"
+  },
+  "请选择要归并的旧写法和目标部门": {
+    "de": "Bitte die alte Schreibweise und die Zielabteilung wählen"
+  },
+  "直属负责人须在员工的部门或上级部门，或是这些部门的负责人；员工须关联在职档案并有部门": {
+    "de": "Die direkte Führungskraft muss der Abteilung des Mitarbeiters oder einer übergeordneten Abteilung angehören oder eine dieser Abteilungen leiten; der Mitarbeiter braucht eine aktive Personalakte mit Abteilung"
+  },
+  "权限负责人必须关联在职员工并维护所属部门，或是某个部门的负责人": {
+    "de": "Die für Berechtigungen verantwortliche Person muss mit einer aktiven Personalakte mit Abteilung verknüpft sein oder eine Abteilung leiten"
   }
 }

@@ -82,7 +82,7 @@ export default function Attendance({ token, user }) {
   }, [token, search, filterStatus, user]);
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { api('/api/v1/org/meta', { token }).then(m => setDepartments(m.departments || [])).catch(() => {}); }, [token]);
+  useEffect(() => { api('/api/v1/org/meta', { token }).then(m => setDepartments(m.department_tree || [])).catch(() => {}); }, [token]);
 
   const openNew = async () => {
     // Default to the statutory minimum wage that applies today (MiLoG); never hard-code it.
@@ -240,7 +240,8 @@ export default function Attendance({ token, user }) {
             <div className="fg"><label className="fl">部门</label>
               <select className="fsl" value={form.department||''} onChange={e => setForm({...form, department: e.target.value})}>
                 <option value="">未分配</option>
-                {[...new Set([...departments, ...(form.department ? [form.department] : [])])].map(d => <option key={d} value={d}>{d}</option>)}
+                {departments.map(d => <option key={d.id} value={d.name}>{'\u3000'.repeat(d.depth || 0)}{d.name}</option>)}
+                {form.department && !departments.some(d => d.name === form.department) && <option value={form.department}>{form.department}</option>}
               </select></div>
             {!['office', 'region'].includes(form.org_tier) && <div className="fg"><label className="fl">{t('emp.f_wh')}</label>
               <select className="fsl" value={form.primary_warehouse||''} onChange={e => setForm({...form,primary_warehouse:e.target.value})}>
