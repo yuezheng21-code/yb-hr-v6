@@ -13,6 +13,7 @@ from backend.middleware.auth import get_current_user
 from backend.models.audit_log import AuditLog
 from backend.models.employee import Employee
 from backend.models.user import User
+from backend.services import departments as dept
 from backend.services.access import DELEGATABLE_PERMISSIONS, business_date, permissions
 
 router = APIRouter(prefix="/api/v1/permission-delegation", tags=["permission delegation"])
@@ -20,21 +21,25 @@ router = APIRouter(prefix="/api/v1/permission-delegation", tags=["permission del
 EMPLOYEE_CATEGORIES = {"employee", "probationary_worker"}
 
 
-def _director_department(db: Session, user: User) -> str:
+def _director_scope(db: Session, user: User) -> tuple[str, set[str]]:
+    """(label, departments): the director's own department and the ones below it, plus every department they head
+    and the ones below (services/departments.delegation_scope: 财务总监 → 财务行政, 财务, 行政)."""
     if not user.is_active or not user.can_delegate_permissions:
         raise HTTPException(403, "该账号未被指定为部门权限负责人")
     employee = db.scalar(select(Employee).where(
         Employee.user_id == user.id, Employee.status == "active"
     ))
-    department = (employee.department or "").strip() if employee else ""
-    if not department:
+    own = (employee.department or "").strip() if employee else ""
+    scope = dept.delegation_scope(db, user.id, own)
+    if not scope:
         raise HTTPException(403, "权限负责人未关联有效员工部门")
-    return department
+    order = [name for name in dept.names(db) if name in scope] + sorted(scope - set(dept.names(db)))
+    return "、".join(order), scope
 
 
 def _managed_users(db: Session, director: User) -> list[tuple[User, Employee]]:
-    """Return active employee accounts below this director in the explicit manager tree."""
-    department = _director_department(db, director)
+    """Return active employee accounts below this director in the explicit manager tree, inside their departments."""
+    _, scope = _director_scope(db, director)
     users = db.scalars(select(User).where(User.is_active == True)).all()  # noqa: E712
     employees = db.scalars(select(Employee).where(Employee.status == "active")).all()
     employee_by_user = {employee.user_id: employee for employee in employees if employee.user_id is not None}
@@ -53,7 +58,7 @@ def _managed_users(db: Session, director: User) -> list[tuple[User, Employee]]:
         account = users_by_id.get(user_id)
         employee = employee_by_user.get(user_id)
         if (account is None or employee is None
-                or (employee.department or "").strip() != department):
+                or (employee.department or "").strip() not in scope):
             continue
         visible_ids.add(user_id)
         queue.extend(children.get(user_id, []))
@@ -82,11 +87,11 @@ def list_delegation_options(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _director_department(db, user)
+    label, scope = _director_scope(db, user)
     grantable = sorted(DELEGATABLE_PERMISSIONS.intersection(permissions(user)))
     managed = _managed_users(db, user)
     return {
-        "department": _director_department(db, user),
+        "department": label,
         "permission_keys": grantable,
         "users": [{
             "id": account.id,
@@ -108,7 +113,7 @@ def update_delegated_permissions(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _director_department(db, user)
+    label, _ = _director_scope(db, user)
     targets = {account.id: account for account, _ in _managed_users(db, user)}
     target = targets.get(target_user_id)
     if target is None:
@@ -168,7 +173,7 @@ def update_delegated_permissions(
         target_table="user_permission_grants",
         target_id=str(target.id),
         detail=json.dumps({
-            "department": _director_department(db, user),
+            "department": label,
             "permissions": sorted(requested_set),
             "expires_at": expiry.isoformat(),
             "reason": reason,

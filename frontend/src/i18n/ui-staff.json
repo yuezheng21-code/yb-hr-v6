@@ -1649,20 +1649,20 @@
     "en": "No direct manager",
     "ar": "لا يوجد مسؤول مباشر"
   },
-  "仅显示已关联员工档案、同部门的内部管理账号；没有部门或负责人关系时，不允许部门授权。": {
-    "de": "Angezeigt werden nur interne Verwaltungskonten derselben Abteilung, die mit einer Personalakte verknüpft sind. Ohne Abteilung oder Führungsbeziehung ist keine Rechtevergabe auf Abteilungsebene möglich.",
-    "en": "Only internal management accounts in the same department that are linked to an employee record are shown. Without a department or manager relationship, department-level delegation is not allowed.",
-    "ar": "تُعرض فقط حسابات الإدارة الداخلية المرتبطة بملف موظف والتابعة للقسم نفسه. وإذا لم يوجد قسم أو علاقة بمسؤول، فلا يُسمح بتفويض الصلاحيات على مستوى القسم."
+  "仅显示员工所在部门或上级部门的内部管理账号，以及这些部门的负责人；员工没有部门时不能设直属负责人。": {
+    "de": "Angezeigt werden interne Führungskonten aus der Abteilung des Mitarbeiters oder einer übergeordneten Abteilung sowie die Leitungen dieser Abteilungen. Ohne Abteilung kann keine direkte Führungskraft festgelegt werden.",
+    "en": "Only internal management accounts in the employee's department or a department above it, and the heads of these departments, are shown. Without a department, no direct manager can be set.",
+    "ar": "تُعرض فقط حسابات الإدارة الداخلية في قسم الموظف أو في قسم أعلى منه، ورؤساء هذه الأقسام. وإذا لم يكن للموظف قسم فلا يمكن تحديد مسؤول مباشر له."
   },
   "指定为本部门权限负责人": {
     "de": "Als verantwortliche Person für Berechtigungen dieser Abteilung festlegen",
     "en": "Designate as permission owner for this department",
     "ar": "تعيين كمسؤول صلاحيات لهذا القسم"
   },
-  "该负责人只能给直属管理树内、同部门的在职员工授予低风险权限，授权最长 180 天；不能授权高风险权限或扩大数据范围。": {
-    "de": "Diese Person darf nur an aktive Beschäftigte derselben Abteilung innerhalb der eigenen Berichtslinie Berechtigungen mit geringem Risiko vergeben, höchstens für 180 Tage. Berechtigungen mit hohem Risiko oder eine Erweiterung des Datenumfangs sind nicht möglich.",
-    "en": "This person can only grant low-risk permissions to active employees of the same department within their direct reporting tree, for up to 180 days. They cannot grant high-risk permissions or widen the data scope.",
-    "ar": "يمكن لهذا المسؤول منح صلاحيات منخفضة المخاطر فقط للموظفين النشطين في القسم نفسه ضمن هيكله الإداري المباشر، ولمدة أقصاها 180 يومًا؛ ولا يمكنه منح صلاحيات عالية المخاطر أو توسيع نطاق البيانات."
+  "该负责人只能给直属管理树内、本部门及下级部门（以及他负责的部门）的在职员工授予低风险权限，授权最长 180 天；不能授权高风险权限或扩大数据范围。": {
+    "de": "Diese Person darf nur an aktive Beschäftigte innerhalb der eigenen Berichtslinie, aus der eigenen Abteilung, ihren untergeordneten Abteilungen und den von ihr geleiteten Abteilungen, Berechtigungen mit geringem Risiko vergeben, höchstens für 180 Tage. Berechtigungen mit hohem Risiko oder eine Erweiterung des Datenumfangs sind nicht möglich.",
+    "en": "This person can only grant low-risk permissions to active employees within their direct reporting tree, in their own department, the departments below it and the departments they head, for up to 180 days. They cannot grant high-risk permissions or widen the data scope.",
+    "ar": "يمكن لهذا المسؤول منح صلاحيات منخفضة المخاطر فقط للموظفين النشطين ضمن هيكله الإداري المباشر، في قسمه والأقسام التابعة له والأقسام التي يرأسها، ولمدة أقصاها 180 يومًا؛ ولا يمكنه منح صلاحيات عالية المخاطر أو توسيع نطاق البيانات."
   },
   "不限": {
     "de": "Keine Einschränkung",
@@ -2658,5 +2658,25 @@
     "de": "Das Startdatum darf nicht nach dem Enddatum liegen (ohne Enddatum gilt heute)",
     "en": "The start date cannot be later than the end date (without an end date, today is used)",
     "ar": "لا يمكن أن يكون تاريخ البداية بعد تاريخ النهاية (وبدون تاريخ نهاية يُستخدم اليوم)"
+  },
+  "兼任": {
+    "de": "Zusatzfunktion",
+    "en": "additional role",
+    "ar": "مهمة إضافية"
+  },
+  "身份": {
+    "de": "Rolle",
+    "en": "Role",
+    "ar": "الدور"
+  },
+  "主身份": {
+    "de": "Hauptrolle",
+    "en": "main role",
+    "ar": "الدور الأساسي"
+  },
+  "以哪个身份工作：切换后，系统完全按这个职能判断权限": {
+    "de": "In welcher Rolle Sie arbeiten: Nach dem Wechsel richtet sich das System ausschließlich nach dieser Funktion",
+    "en": "Which role you work in: after switching, the system decides permissions by this function only",
+    "ar": "الدور الذي تعمل به: بعد التبديل يحدد النظام الصلاحيات وفق هذه المهمة فقط"
   }
 }

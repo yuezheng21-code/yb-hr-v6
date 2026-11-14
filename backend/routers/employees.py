@@ -429,6 +429,8 @@ def create_employee(
 
     emp_data = body.model_dump(exclude={"account_username", "account_password"})
     _check_personnel_data(Employee(), emp_data)
+    from backend.services.departments import require_department
+    emp_data["department"] = require_department(db, emp_data.get("department"))
     if emp_data.get("email"):
         from backend.services.login_id import check_employee_email
         check_employee_email(db, emp_data["email"])   # the e-mail logs the worker in: one person each
@@ -495,6 +497,9 @@ def update_employee(
         data.pop("severe_disability", None)
         data.pop("church_tax", None)
     _check_personnel_data(emp, data)
+    if "department" in data:
+        from backend.services.departments import require_department
+        data["department"] = require_department(db, data["department"], emp.department)
     before = {k: getattr(emp, k) for k in data if hasattr(emp, k)}
     for k, v in data.items():
         setattr(emp, k, v)

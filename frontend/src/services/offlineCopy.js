@@ -31,7 +31,8 @@ export async function dropOfflineCopy(cacheStorage) {
  *  drop and the owner changed), false when it stays (same owner) or could not be removed. */
 export function claimOfflineCopy(user, options = {}) {
   const storage = 'storage' in options ? options.storage : safe(() => globalThis.localStorage);
-  const owner = user && user.id != null ? String(user.id) : '';
+  // the account and the 兼任 identity it works in (身份切换): answers cached in one function never show in another
+  const owner = user && user.id != null ? String(user.id) + (user.acting?.id ? `@${user.acting.id}` : '') : '';
   let previous = null;
   try { previous = storage.getItem(OWNER_KEY); } catch { /* no storage */ }
   if (owner && previous === owner) return Promise.resolve(false);

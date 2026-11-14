@@ -5522,9 +5522,6 @@
   "可管理员工": {
     "de": "Unterstellte Mitarbeiter"
   },
-  "当前没有已关联且同部门的在职下属。请联系管理员维护员工账号和直属负责人关系。": {
-    "de": "Derzeit sind keine aktiven unterstellten Mitarbeiter derselben Abteilung mit verknüpftem Benutzerkonto vorhanden. Bitte wenden Sie sich an den Administrator, damit die Mitarbeiterkonten und die Zuordnung zur direkten Führungskraft gepflegt werden."
-  },
   "在员工本身岗位权限之外，临时增加你拥有的低风险权限（周报/通告、培训、人事申请），到期自动失效；数据范围仍由员工岗位、部门和仓库绑定决定。取消勾选会撤销你此前授予的权限。": {
     "de": "Zusätzlich zu den Berechtigungen aus der Position des Mitarbeiters erteilen Sie vorübergehend Berechtigungen mit geringem Risiko, die Sie selbst besitzen (Wochenberichte/Mitteilungen, Schulungen, Anträge an die Personalabteilung); sie laufen zum Ablaufdatum automatisch aus. Der Datenumfang wird weiterhin durch Position, Abteilung und Lagerzuordnung des Mitarbeiters bestimmt. Wenn Sie ein Häkchen entfernen, wird die von Ihnen zuvor erteilte Berechtigung widerrufen."
   },
@@ -18859,5 +18856,275 @@
   },
   "人事档案里的工作许可在派工日期无效或不允许工作": {
     "de": "Die Arbeitserlaubnis in der Personalakte ist am Einsatztag nicht gültig oder erlaubt keine Beschäftigung"
+  },
+  "部门只能选：{0}（在 系统设置 › 部门 里维护）": {
+    "de": "Als Abteilung nur wählbar: {0} (gepflegt unter Systemeinstellungen › Abteilungen)"
+  },
+  "当前没有已关联、在你的部门或下级部门的在职下属。请联系管理员维护员工账号和直属负责人关系。": {
+    "de": "Derzeit gibt es keine aktiven unterstellten Mitarbeiter mit verknüpftem Benutzerkonto in Ihrer Abteilung oder einer untergeordneten Abteilung. Bitte wenden Sie sich an den Administrator, damit die Mitarbeiterkonten und die Zuordnung zur direkten Führungskraft gepflegt werden."
+  },
+  "部门设置": {
+    "de": "Abteilungen verwalten"
+  },
+  "员工的部门只能选这里的部门。没有负责人的部门由上级部门的负责人统筹。": {
+    "de": "Als Abteilung eines Mitarbeiters ist nur eine dieser Abteilungen wählbar. Eine Abteilung ohne eigene Leitung wird von der Leitung der übergeordneten Abteilung geführt."
+  },
+  "新建部门": {
+    "de": "Neue Abteilung"
+  },
+  "部门负责人": {
+    "de": "Abteilungsleitung"
+  },
+  "共同负责人": {
+    "de": "Co-Leitung"
+  },
+  "编辑部门": {
+    "de": "Abteilung bearbeiten"
+  },
+  "改名后，这个部门里所有员工的部门会一起改成新名称。": {
+    "de": "Nach dem Umbenennen erhalten alle Mitarbeiter dieser Abteilung automatisch den neuen Namen."
+  },
+  "上级部门": {
+    "de": "Übergeordnete Abteilung"
+  },
+  "无（最上层）": {
+    "de": "Keine (oberste Ebene)"
+  },
+  "共同负责人 / 副职": {
+    "de": "Co-Leitung / Stellvertretung"
+  },
+  "选择账号（可不填）": {
+    "de": "Konto wählen (optional)"
+  },
+  "排序": {
+    "de": "Reihenfolge"
+  },
+  "同一上级下按数字从小到大排列。": {
+    "de": "Abteilungen unter derselben übergeordneten Abteilung werden aufsteigend nach dieser Zahl sortiert."
+  },
+  "不在部门表里的旧写法": {
+    "de": "Alte Schreibweisen außerhalb der Abteilungsliste"
+  },
+  "这些部门名称是部门表建立之前写在员工档案上的。归并后，这些员工的部门改成所选的部门。": {
+    "de": "Diese Abteilungsnamen wurden vor Einführung der Abteilungsliste in Personalakten eingetragen. Beim Zusammenführen erhalten diese Mitarbeiter die gewählte Abteilung."
+  },
+  "归并到…": {
+    "de": "Zusammenführen mit …"
+  },
+  "归并": {
+    "de": "Zusammenführen"
+  },
+  "删除这个部门？": {
+    "de": "Diese Abteilung löschen?"
+  },
+  "归并这个旧写法？": {
+    "de": "Diese alte Schreibweise zusammenführen?"
+  },
+  "{0} 名员工的部门会改成所选的部门。": {
+    "de": "Bei {0} Mitarbeitern wird die Abteilung auf die gewählte Abteilung geändert."
+  },
+  "已保存，{0} 名员工的部门已改为新名称": {
+    "de": "Gespeichert – bei {0} Mitarbeitern wurde die Abteilung auf den neuen Namen geändert"
+  },
+  "已归并 {0} 名员工": {
+    "de": "{0} Mitarbeiter zusammengeführt"
+  },
+  "由上级部门负责人统筹": {
+    "de": "Geführt von der Leitung der übergeordneten Abteilung"
+  },
+  "▼ 展开": {
+    "de": "▼ Aufklappen"
+  },
+  "只有管理员、董事长、CEO 和人事可以维护部门": {
+    "de": "Abteilungen können nur von Administrator, Vorsitz, CEO und Personalabteilung gepflegt werden"
+  },
+  "先删除或移走它下面的部门": {
+    "de": "Zuerst die untergeordneten Abteilungen löschen oder verschieben"
+  },
+  "上级部门不能是它自己或它的下级部门": {
+    "de": "Die übergeordnete Abteilung darf weder die Abteilung selbst noch eine ihrer untergeordneten Abteilungen sein"
+  },
+  "负责人和共同负责人不能是同一个账号": {
+    "de": "Leitung und Co-Leitung dürfen nicht dasselbe Konto sein"
+  },
+  "部门名称不能为空，最多 30 个字": {
+    "de": "Der Abteilungsname darf nicht leer sein und höchstens 30 Zeichen haben"
+  },
+  "部门名称不能含有「、」「,」或斜杠": {
+    "de": "Der Abteilungsname darf weder „、“, Komma noch Schrägstrich enthalten"
+  },
+  "上级部门不存在": {
+    "de": "Die übergeordnete Abteilung existiert nicht"
+  },
+  "部门不存在": {
+    "de": "Die Abteilung existiert nicht"
+  },
+  "负责人必须是启用的内部管理账号": {
+    "de": "Die Leitung muss ein aktives internes Führungskonto sein"
+  },
+  "共同负责人必须是启用的内部管理账号": {
+    "de": "Die Co-Leitung muss ein aktives internes Führungskonto sein"
+  },
+  "负责人账号不存在": {
+    "de": "Das Konto der Leitung existiert nicht"
+  },
+  "共同负责人账号不存在": {
+    "de": "Das Konto der Co-Leitung existiert nicht"
+  },
+  "部门里还有 {0} 名在职员工，先把他们调到别的部门": {
+    "de": "In der Abteilung sind noch {0} aktive Mitarbeiter – bitte zuerst in eine andere Abteilung versetzen"
+  },
+  "请选择要归并的旧写法和目标部门": {
+    "de": "Bitte die alte Schreibweise und die Zielabteilung wählen"
+  },
+  "直属负责人须在员工的部门或上级部门，或是这些部门的负责人；员工须关联在职档案并有部门": {
+    "de": "Die direkte Führungskraft muss der Abteilung des Mitarbeiters oder einer übergeordneten Abteilung angehören oder eine dieser Abteilungen leiten; der Mitarbeiter braucht eine aktive Personalakte mit Abteilung"
+  },
+  "权限负责人必须关联在职员工并维护所属部门，或是某个部门的负责人": {
+    "de": "Die für Berechtigungen verantwortliche Person muss mit einer aktiven Personalakte mit Abteilung verknüpft sein oder eine Abteilung leiten"
+  },
+  "部门兼任": {
+    "de": "Zusatzfunktionen"
+  },
+  "任命兼任": {
+    "de": "Zusatzfunktion übertragen"
+  },
+  "兼任人": {
+    "de": "Person"
+  },
+  "兼任的部门": {
+    "de": "Abteilung der Zusatzfunktion"
+  },
+  "职能": {
+    "de": "Funktion"
+  },
+  "兼任的人在左下角切换身份；切换后，系统完全按兼任的职能判断权限，随时可以切回主身份。最长 365 天，到期可以续。": {
+    "de": "Die Person wechselt unten links die Rolle; danach richtet sich das System ausschließlich nach der Zusatzfunktion. Ein Wechsel zurück zur Hauptrolle ist jederzeit möglich. Höchstens 365 Tage, danach verlängerbar."
+  },
+  "显示已结束的": {
+    "de": "Beendete anzeigen"
+  },
+  "人事和财务落在同一个人身上是不相容职能：只有管理员、董事长或 CEO 可以任命，要写明理由。": {
+    "de": "Personal und Finanzen bei derselben Person sind unvereinbare Funktionen: Nur Administrator, Vorsitz oder CEO dürfen das übertragen, mit Begründung."
+  },
+  "理由": {
+    "de": "Begründung"
+  },
+  "为什么要兼任、做哪些事": {
+    "de": "Warum die Zusatzfunktion nötig ist und welche Aufgaben sie umfasst"
+  },
+  "任命": {
+    "de": "Übertragen"
+  },
+  "没有兼任。": {
+    "de": "Keine Zusatzfunktionen."
+  },
+  "起止日期": {
+    "de": "Zeitraum"
+  },
+  "不相容职能": {
+    "de": "Unvereinbare Funktionen"
+  },
+  "已结束 {0}": {
+    "de": "Beendet am {0}"
+  },
+  "任命人": {
+    "de": "Übertragen von"
+  },
+  "结束兼任": {
+    "de": "Beenden"
+  },
+  "已任命": {
+    "de": "Übertragen"
+  },
+  "结束这项兼任？可以写一句原因（可不填）：": {
+    "de": "Diese Zusatzfunktion beenden? Optional einen Grund angeben:"
+  },
+  "虚线 = 兼任（在左下角切换身份）。": {
+    "de": "Gestrichelt = Zusatzfunktion (Rollenwechsel unten links)."
+  },
+  "请选择兼任的部门": {
+    "de": "Bitte die Abteilung der Zusatzfunktion wählen"
+  },
+  "只有管理员、董事长、CEO 或这个部门的负责人可以任命兼任": {
+    "de": "Nur Administrator, Vorsitz, CEO oder die Leitung dieser Abteilung können eine Zusatzfunktion übertragen"
+  },
+  "兼任人必须是启用的内部账号": {
+    "de": "Die Person muss ein aktives internes Konto haben"
+  },
+  "兼任的职能只能是人事、财务、行政或运营经理": {
+    "de": "Als Zusatzfunktion sind nur Personal, Finanzen, Verwaltung oder Betriebsleitung möglich"
+  },
+  "兼任的职能不能和本人的主角色相同": {
+    "de": "Die Zusatzfunktion darf nicht der Hauptrolle der Person entsprechen"
+  },
+  "结束日期不能早于开始日期或今天": {
+    "de": "Das Enddatum darf nicht vor dem Startdatum oder vor heute liegen"
+  },
+  "开始日期不能早于今天": {
+    "de": "Das Startdatum darf nicht vor heute liegen"
+  },
+  "兼任期限最长 {0} 天，到期可以续": {
+    "de": "Eine Zusatzfunktion gilt höchstens {0} Tage und kann danach verlängert werden"
+  },
+  "请填写不超过 {0} 字的任命理由": {
+    "de": "Bitte eine Begründung mit höchstens {0} Zeichen angeben"
+  },
+  "这段时间里已经有同一部门、同一职能的兼任": {
+    "de": "Für diesen Zeitraum besteht bereits dieselbe Zusatzfunktion in derselben Abteilung"
+  },
+  "人事和财务落在同一个人身上（不相容职能），只有管理员、董事长或 CEO 可以任命": {
+    "de": "Personal und Finanzen bei derselben Person (unvereinbare Funktionen) dürfen nur Administrator, Vorsitz oder CEO übertragen"
+  },
+  "不相容职能（人事 + 财务）要写明理由（至少 {0} 个字）": {
+    "de": "Für unvereinbare Funktionen (Personal + Finanzen) ist eine Begründung nötig (mindestens {0} Zeichen)"
+  },
+  "兼任不存在": {
+    "de": "Die Zusatzfunktion existiert nicht"
+  },
+  "这项兼任已经结束": {
+    "de": "Diese Zusatzfunktion ist bereits beendet"
+  },
+  "只有任命人、本人、管理员、董事长、CEO 或部门负责人可以结束兼任": {
+    "de": "Beenden können nur die übertragende Person, die Person selbst, Administrator, Vorsitz, CEO oder die Abteilungsleitung"
+  },
+  "这项兼任不存在、已结束或不是你的": {
+    "de": "Diese Zusatzfunktion existiert nicht, ist beendet oder gehört nicht Ihnen"
+  },
+  "这个部门有兼任记录（留痕），不能删除；可以改名或移到别的上级下面": {
+    "de": "Für diese Abteilung gibt es protokollierte Zusatzfunktionen; sie kann nicht gelöscht, aber umbenannt oder verschoben werden"
+  },
+  "开始日期格式为 YYYY-MM-DD": {
+    "de": "Startdatum im Format JJJJ-MM-TT"
+  },
+  "结束日期格式为 YYYY-MM-DD": {
+    "de": "Enddatum im Format JJJJ-MM-TT"
+  },
+  "未指定负责人": {
+    "de": "Keine Leitung festgelegt"
+  },
+  "财务行政": {
+    "de": "Finanzen & Verwaltung"
+  },
+  "人事商务": {
+    "de": "Personal & Vertrieb"
+  },
+  "商务": {
+    "de": "Vertrieb"
+  },
+  "运营 IT": {
+    "de": "Betrieb & IT"
+  },
+  "；把人员拖到另一个分支即可调整其部门": {
+    "de": "; eine Person auf einen anderen Zweig ziehen, um ihre Abteilung zu ändern"
+  },
+  "；把人员拖到另一个分支即可调整其仓库": {
+    "de": "; eine Person auf einen anderen Zweig ziehen, um ihr Lager zu ändern"
+  },
+  "部门负责人只能由管理员、董事长或 CEO 指定。": {
+    "de": "Die Abteilungsleitung können nur Administrator, Vorsitz oder CEO festlegen."
+  },
+  "部门负责人只能由管理员、董事长或 CEO 指定": {
+    "de": "Die Abteilungsleitung können nur Administrator, Vorsitz oder CEO festlegen"
   }
 }

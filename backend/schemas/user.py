@@ -94,6 +94,10 @@ class UserOut(UserBase):
     id: int
     created_at: datetime
     last_login: Optional[datetime] = None
+    # 身份切换 (services/acting.py): the account's own role, the appointment it works in now, the ones it can switch to
+    primary_role: Optional[str] = None
+    acting: Optional[dict] = None
+    acting_options: list[dict] = []
 
     model_config = {"from_attributes": True}
 

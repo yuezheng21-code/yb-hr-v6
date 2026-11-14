@@ -7,6 +7,7 @@ import json
 import os
 from sqlalchemy import create_engine, event, text, inspect
 from sqlalchemy.sql import quoted_name
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker, DeclarativeBase, Session
 from typing import Generator
 
@@ -1063,6 +1064,23 @@ def init_db() -> None:
     with engine.begin() as conn:
         if "sop_revisions" in set(inspect(conn).get_table_names()):
             install_sop_revision_guards(conn)
+    _seed_departments()
+
+
+def _seed_departments() -> None:
+    """部门主数据: an empty department table gets the structure decided on 2026-11-14 (services/departments.SEED)."""
+    from backend.services.departments import ensure_seed
+    db = Session(bind=engine)          # the module's engine at call time (tests swap it)
+    try:
+        if ensure_seed(db):
+            db.commit()
+    except IntegrityError:
+        db.rollback()          # another worker seeded at the same moment
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 def seed_data() -> None:

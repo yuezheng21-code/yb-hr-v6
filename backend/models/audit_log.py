@@ -20,4 +20,6 @@ class AuditLog(Base):
     target_table: Mapped[Optional[str]] = mapped_column(String(50), index=True)
     target_id: Mapped[Optional[str]] = mapped_column(String(50))
     detail: Mapped[Optional[str]] = mapped_column(Text)
+    # 身份切换 (services/acting.py): the department function the account acted in, e.g. "hr@商务#12"; empty = its own role
+    acting_as: Mapped[Optional[str]] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), index=True)

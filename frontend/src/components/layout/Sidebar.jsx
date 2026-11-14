@@ -43,6 +43,30 @@ function useInboxCount(token, enabled = true) {
   return count;
 }
 
+/** 身份切换 (services/acting.py): an account with a 兼任 appointment works in one identity at a time; switching reloads
+ *  the app so every page asks again in the new identity. */
+function ActingSwitch({ user, token }) {
+  const [busy, setBusy] = useState(false);
+  const options = user?.acting_options || [];
+  if (!user || (!options.length && !user.acting)) return null;
+  const switchTo = async value => {
+    setBusy(true);
+    try {
+      await api('/api/v1/auth/acting', { method: 'POST', token, body: { assignment_id: value ? Number(value) : null } });
+      window.location.assign('/');
+    } catch (e) { setBusy(false); window.alert(e.message); }
+  };
+  return (
+    <label className="sb-acting" title={ui('以哪个身份工作：切换后，系统完全按这个职能判断权限')}>
+      <span>{ui('身份')}</span>
+      <select value={user.acting?.id || ''} disabled={busy} onChange={e => switchTo(e.target.value)}>
+        <option value="">{roleLabel(user.primary_role || user.role)} · {ui('主身份')}</option>
+        {options.map(o => <option key={o.id} value={o.id}>{roleLabel(o.role)} · {ui('兼任')} · {o.department}</option>)}
+      </select>
+    </label>
+  );
+}
+
 export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
   const { t, lang } = useLang();
   const motto = brandMotto(lang);
@@ -105,9 +129,10 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
           <div className="ua" style={{ background: roleColor }}>{user?.display_name?.[0] || '?'}</div>
           <div style={{ minWidth: 0 }}>
             <div className="un" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><bdi data-no-i18n>{user?.display_name}</bdi></div>
-            <div className="ur">{roleLabel(user?.role)}</div>
+            <div className="ur">{roleLabel(user?.role)}{user?.acting && <> · {ui('兼任')} · <bdi>{user.acting.department}</bdi></>}</div>
           </div>
         </div>
+        <ActingSwitch user={user} token={token} />
         <div className="sb-tools">
           <LangSwitcher />
           <button className="icon-btn" onClick={toggle} title={ui(theme === 'light' ? '深色模式' : '浅色模式')}>
