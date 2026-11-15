@@ -253,7 +253,7 @@ def _create_employee_account(
         display_name=employee.name,
         # the position names the role (services/org.role_for_position) when an administrator files the person; HR
         # files workers only (a role beyond 工人 is the administrator's to give)
-        role=(org.role_for_position(employee.position) or "worker") if actor is not None and actor.role == "admin" else "worker",
+        role=(org.role_for_position(employee.position, db) or "worker") if actor is not None and actor.role == "admin" else "worker",
         account_category="employee" if employee.status == "active" else "terminated",
         is_active=employee.status == "active",
     )
@@ -437,7 +437,11 @@ def create_employee(
     emp_data = body.model_dump(exclude={"account_username", "account_password"})
     _check_personnel_data(Employee(), emp_data)
     from backend.services.departments import require_department
+    from backend.services.positions import by_name as position_named, require_position
     emp_data["department"] = require_department(db, emp_data.get("department"))
+    emp_data["position"] = require_position(db, emp_data.get("position"))
+    if emp_data.get("position") and not emp_data.get("org_tier"):
+        emp_data["org_tier"] = position_named(db, emp_data["position"]).tier   # 组织层级 from the 职位表
     if emp_data.get("email"):
         from backend.services.login_id import check_employee_email
         check_employee_email(db, emp_data["email"])   # the e-mail logs the worker in: one person each
@@ -508,6 +512,9 @@ def update_employee(
     if "department" in data:
         from backend.services.departments import require_department
         data["department"] = require_department(db, data["department"], emp.department)
+    if "position" in data:
+        from backend.services.positions import require_position
+        data["position"] = require_position(db, data["position"], emp.position)
     before = {k: getattr(emp, k) for k in data if hasattr(emp, k)}
     for k, v in data.items():
         setattr(emp, k, v)

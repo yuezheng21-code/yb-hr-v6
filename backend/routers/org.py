@@ -11,11 +11,12 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.middleware.auth import get_current_user
-from backend.models.org_structure import Department, DepartmentAssignment
+from backend.models.org_structure import Department, DepartmentAssignment, Position
 from backend.models.user import User
 from backend.services import acting
 from backend.services import departments as dept
 from backend.services import org
+from backend.services import positions
 
 router = APIRouter(prefix="/api/v1/org", tags=["organisation"])
 EXTERNAL_ROLES = {"client", "sup"}
@@ -55,6 +56,7 @@ def meta(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
             "role_tiers": org.ROLE_TIER, "site_types": org.SITE_TYPES, "places": org.PLACE_LABELS,
             "exempt_roles": sorted(org.EXEMPT_ROLES), "my_tier": org.tier_of_role(user.role),
             "position_roles": [[list(words), role] for words, role in org.POSITION_ROLES],
+            "positions": [{"id": p.id, "name": p.name, "role": p.role or "", "tier": p.tier} for p in positions.ordered(db)],
             "head_roles": list(dept.HEAD_ROLES)}
 
 
@@ -227,3 +229,83 @@ def end_assignment(assignment_id: int, body: dict = Body(default={}), user: User
     dept.audit(db, user, "department_assignment.end", row.id, {"reason": reason})
     db.commit()
     return acting.out(db, row)
+
+
+# ── 职位表 (docs/花名册主数据与出入口.md, decision A) ──
+
+def _position_editor(user: User) -> None:
+    if user.role not in positions.EDITOR_ROLES:
+        raise HTTPException(403, "只有管理员、董事长、CEO 和人事可以维护职位表")
+
+
+@router.get("/positions")
+def list_positions(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.role in EXTERNAL_ROLES:
+        raise HTTPException(403, "Forbidden")
+    can_edit = user.role in positions.EDITOR_ROLES
+    return {"positions": [{"id": p.id, "name": p.name, "role": p.role or "", "tier": p.tier, "sort_order": p.sort_order,
+                           "members": positions.members(db, p.name)} for p in positions.ordered(db)],
+            "can_edit": can_edit, "can_set_roles": user.role in positions.ROLE_SETTERS,
+            "roles": list(positions.POSITION_ROLES), "unlisted": positions.unlisted(db) if can_edit else []}
+
+
+@router.post("/positions")
+def create_position(body: dict = Body(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _position_editor(user)
+    row = positions.apply(db, None, body, user)
+    positions.audit(db, user, "position.create", row.id, {"name": row.name, "role": row.role, "tier": row.tier})
+    db.commit()
+    return {"id": row.id, "name": row.name}
+
+
+@router.put("/positions/{position_id}")
+def update_position(position_id: int, body: dict = Body(...), user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    """A new name is written onto every personnel record carrying the old one. A changed role applies to accounts
+    filed from now on; existing accounts are shown as differing in 用户管理 (one click to apply)."""
+    _position_editor(user)
+    row = db.scalar(select(Position).where(Position.id == position_id).with_for_update())
+    if row is None:
+        raise HTTPException(404, "职位不存在")
+    before = {"name": row.name, "role": row.role, "tier": row.tier, "sort_order": row.sort_order}
+    positions.apply(db, row, body, user)
+    moved = positions.rename_records(db, before["name"], row.name)
+    after = {"name": row.name, "role": row.role, "tier": row.tier, "sort_order": row.sort_order}
+    changes = {k: [before[k], after[k]] for k in before if before[k] != after[k]}
+    if changes:
+        positions.audit(db, user, "position.update", row.id, {"changes": changes, "employees_renamed": moved})
+    db.commit()
+    return {"id": row.id, "name": row.name, "employees_renamed": moved}
+
+
+@router.delete("/positions/{position_id}")
+def delete_position(position_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _position_editor(user)
+    row = db.get(Position, position_id)
+    if row is None:
+        raise HTTPException(404, "职位不存在")
+    count = positions.members(db, row.name)
+    if count:
+        raise HTTPException(400, f"还有 {count} 名在职员工是这个职位，先给他们换职位")
+    positions.audit(db, user, "position.delete", row.id, {"name": row.name})
+    db.delete(row)
+    db.commit()
+    return {"deleted": position_id}
+
+
+@router.post("/positions/merge")
+def merge_positions(body: dict = Body(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """A position typed before the list (or another spelling) → a listed position, on every record carrying it."""
+    _position_editor(user)
+    source = str(body.get("from") or "").strip()
+    target = db.get(Position, body.get("to_id")) if body.get("to_id") else None
+    if not source or target is None:
+        raise HTTPException(400, "请选择要归并的旧写法和目标职位")
+    if positions.by_name(db, source) is not None:
+        raise HTTPException(400, f"「{source}」是职位表里的职位，请用改名或删除")
+    moved = positions.rename_records(db, source, target.name)
+    if not moved:
+        raise HTTPException(404, f"没有员工的职位写的是「{source}」")
+    positions.audit(db, user, "position.merge", target.id, {"from": source, "to": target.name, "employees": moved})
+    db.commit()
+    return {"to": target.name, "employees": moved}

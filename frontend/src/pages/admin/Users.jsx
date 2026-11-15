@@ -340,7 +340,10 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
     const headed = !isNew && tree.find(d => (d.head_user_id === f.id && d.head_role) || (d.co_head_user_id === f.id && d.co_head_role));
     if (headed) return { from: 'head', what: headed.name, role: headed.head_user_id === f.id ? headed.head_role : headed.co_head_role };
     const position = (linkedEmployee?.position || '').trim();
-    const hit = position && (orgMeta.position_roles || []).find(([words]) => words.some(w => position.toUpperCase().includes(w.toUpperCase())));
+    if (!position) return null;
+    const listed = (orgMeta.positions || []).find(p => p.name === position);   // 职位表 first, then the words of an old spelling
+    if (listed) return listed.role ? { from: 'position', what: position, role: listed.role } : null;
+    const hit = (orgMeta.position_roles || []).find(([words]) => words.some(w => position.toUpperCase().includes(w.toUpperCase())));
     return hit ? { from: 'position', what: position, role: hit[1] } : null;
   })();
   const above = [];

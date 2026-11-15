@@ -21,6 +21,7 @@ from backend.routers import org as org_router
 from backend.schemas.employee import EmployeeCreate
 from backend.schemas.user import UserUpdate
 from backend.services import departments as dept
+from backend.services import positions
 from backend.services.org import role_for_position
 
 
@@ -36,6 +37,7 @@ class RoleFollowsOrgTests(unittest.TestCase):
         self.db.add_all([self.admin, self.ceo, self.hr, self.yue])
         self.db.flush()
         dept.ensure_seed(self.db)
+        positions.ensure_seed(self.db)          # 职位表 (F-35): the roster picks positions from it
         self.db.commit()
 
     def by(self, name):

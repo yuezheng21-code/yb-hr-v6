@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import DataModal from '../components/DataModal.jsx';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
+import { uiText } from '../i18n/uiText.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
@@ -82,7 +83,8 @@ export default function Attendance({ token, user }) {
   }, [token, search, filterStatus, user]);
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { api('/api/v1/org/meta', { token }).then(m => setDepartments(m.department_tree || [])).catch(() => {}); }, [token]);
+  const [positions, setPositions] = useState([]);   // 职位表 (docs/花名册主数据与出入口.md): the roster picks from it
+  useEffect(() => { api('/api/v1/org/meta', { token }).then(m => { setDepartments(m.department_tree || []); setPositions(m.positions || []); }).catch(() => {}); }, [token]);
 
   const openNew = async () => {
     // Default to the statutory minimum wage that applies today (MiLoG); never hard-code it.
@@ -248,7 +250,19 @@ export default function Attendance({ token, user }) {
                 <option value="">-</option>{WHS.map(w => <option key={w}>{w}</option>)}
               </select></div>}
             <div className="fg"><label className="fl">{t('emp.f_pos')}</label>
-              <input className="fi" value={form.position||''} onChange={e => setForm({...form,position:e.target.value})} /></div>
+              <select className="fsl" value={form.position||''} onChange={e => {
+                  // the position brings its 组织层级; office / region records have no warehouse
+                  const tier = positions.find(p => p.name === e.target.value)?.tier;
+                  setForm({ ...form, position: e.target.value, ...(tier ? { org_tier: tier } : {}),
+                    ...(['office', 'region'].includes(tier) ? { primary_warehouse: '' } : {}) });
+                }}>
+                <option value="">未填</option>
+                {[['office', '办公室序列'], ['region', '片区序列'], ['site', '现场序列']].map(([tier, label]) => {
+                  const list = positions.filter(p => p.tier === tier);
+                  return list.length ? <optgroup key={tier} label={uiText(label)}>{list.map(p => <option key={p.id} value={p.name}>{p.name}</option>)}</optgroup> : null;
+                })}
+                {form.position && !positions.some(p => p.name === form.position) && <option value={form.position}>{form.position}</option>}
+              </select></div>
             <div className="fg"><label className="fl">{t('emp.f_grade')}</label>
               <select className="fsl" value={form.grade||'P1'} onChange={e => setForm({...form,grade:e.target.value})}>
                 {GRADES.map(g => <option key={g}>{g}</option>)}

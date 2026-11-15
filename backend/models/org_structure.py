@@ -51,3 +51,18 @@ class DepartmentAssignment(Base):
     ended_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
     ended_by_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
     end_reason: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+
+
+class Position(Base):
+    """职位表 (docs/花名册主数据与出入口.md, decision A 2026-11-15): the positions a personnel record picks from. Each names
+    the account role it gives (services/org.role_for_position; "" = 工人) and the 组织层级 (office / region / site).
+    employees.position carries the name; renaming a position rewrites the records that carry the old one."""
+    __tablename__ = "positions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    tier: Mapped[str] = mapped_column(String(10), nullable=False, default="site")
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())

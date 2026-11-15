@@ -75,7 +75,7 @@ export default function DepartmentSettings({ token, data, onChanged, onClose }) 
           <div className="mz-actions" style={{ marginBottom: 10 }}>
             <button className="mz-btn mz-btn-p" disabled={busy} onClick={() => open(null)}>新建部门</button>
           </div>
-          <div style={{ overflowX: 'auto' }}><table className="mz-table" style={{ width: '100%' }}>
+          <div style={{ overflowX: 'auto', flexShrink: 0 }}><table className="mz-table" style={{ width: '100%' }}>
             <thead><tr><th>部门</th><th>部门负责人</th><th>共同负责人</th><th>在职</th><th /></tr></thead>
             <tbody>{rows.map(row => (
               <tr key={row.id}>
@@ -138,7 +138,7 @@ export default function DepartmentSettings({ token, data, onChanged, onClose }) 
           {(data.unlisted || []).length > 0 && <>
             <div className="mz-section">不在部门表里的旧写法</div>
             <span className="mz-hint">这些部门名称是部门表建立之前写在员工档案上的。归并后，这些员工的部门改成所选的部门。</span>
-            <div style={{ overflowX: 'auto' }}><table className="mz-table" style={{ width: '100%', marginTop: 8 }}>
+            <div style={{ overflowX: 'auto', flexShrink: 0 }}><table className="mz-table" style={{ width: '100%', marginTop: 8 }}>
               <tbody>{data.unlisted.map(item => (
                 <tr key={item.name}>
                   <td><b>{item.name}</b></td>

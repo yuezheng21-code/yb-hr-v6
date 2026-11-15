@@ -87,10 +87,17 @@ POSITION_ROLES = (
 )
 
 
-def role_for_position(position: Optional[str]) -> Optional[str]:
+def role_for_position(position: Optional[str], db: Optional[Session] = None) -> Optional[str]:
+    """A position of the 职位表 gives its role (None when it gives none); a position written before the list is read
+    by the words above."""
     text = (position or "").strip()
     if not text:
         return None
+    if db is not None:
+        from backend.services import positions
+        row = positions.by_name(db, text)
+        if row is not None:
+            return row.role or None
     upper = text.upper()
     for words, role in POSITION_ROLES:
         if any(w.upper() in upper for w in words):
