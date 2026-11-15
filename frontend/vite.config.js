@@ -122,5 +122,16 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        // The checked-in UI catalogues (src/i18n/*.json, about 1 MB, most of it the German office pages) go into a
+        // chunk of their own: still loaded at start and precached for offline use, but the main chunk stays well
+        // under the 3 MiB precache ceiling (workbox.maximumFileSizeToCacheInBytes above).
+        manualChunks(id) {
+          if (/[\\/]src[\\/]i18n[\\/][^\\/]+\.json$/.test(id)) return 'i18n';
+          return undefined;
+        },
+      },
+    },
   },
 });

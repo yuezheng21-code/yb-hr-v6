@@ -79,15 +79,18 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
 
   const layout = useNavLayout(token);
   const groups = user ? buildMenu(user, layout) : [];
-  // Collapsed groups are remembered per browser; the group holding the current page always stays open.
-  const [collapsed, setCollapsed] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('nav_collapsed') || '{}'); } catch { return {}; }
+  // Groups start closed so the pulled-out menu shows the group headers only (owner, 2026-11-16: 「拉出来太杂」); the
+  // group holding the current page is always open, the ones opened by hand are remembered per browser, and a short
+  // menu (a worker's few entries) stays fully open.
+  const [opened, setOpened] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('nav_open') || '{}'); } catch { return {}; }
   });
-  const toggleGroup = (name) => setCollapsed(prev => {
+  const toggleGroup = (name) => setOpened(prev => {
     const next = { ...prev, [name]: !prev[name] };
-    try { localStorage.setItem('nav_collapsed', JSON.stringify(next)); } catch { /* storage unavailable */ }
+    try { localStorage.setItem('nav_open', JSON.stringify(next)); } catch { /* storage unavailable */ }
     return next;
   });
+  const shortMenu = groups.reduce((n, g) => n + g.items.length, 0) <= 12;
 
   return (
     <>
@@ -98,7 +101,7 @@ export default function Sidebar({ user, currentPage, onNavigate, onLogout }) {
       <div className="nav" data-no-i18n>
         {groups.map((g, gi) => {
           const active = g.items.some(n => n.key === currentPage);
-          const isOpen = active || !collapsed[g.group];
+          const isOpen = active || shortMenu || !!opened[g.group];
           return (
             <div key={ui(g.group)} className={`ngrp-box${isOpen ? ' open' : ''}`} style={{ '--gc': GROUP_COLORS[gi % GROUP_COLORS.length] }}>
               <button className="ngrp" onClick={() => toggleGroup(g.group)} aria-expanded={isOpen}>

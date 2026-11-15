@@ -417,7 +417,8 @@ def update_system_config(
 
 # ─── Menu layout (groups and order of the sidebar / app center) ───────────────
 
-NAV_LAYOUT_KEY = "nav_layout"
+# v2 (2026-11-16): the menu was regrouped into 13 smaller groups; a layout saved for the old 7 groups is not applied
+NAV_LAYOUT_KEY = "nav_layout_v2"
 
 
 @router.get("/nav-layout")
