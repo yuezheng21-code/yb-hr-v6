@@ -76,6 +76,28 @@ def exempt_employee_ids(db: Session, employee_ids: Iterable[int]) -> set[int]:
                           .where(Employee.id.in_(ids), User.role.in_(list(EXEMPT_ROLES)))).all())
 
 
+# ── 职位 → 角色 (decision 2026-11-15: the account follows the org chart) ──
+# The position on the personnel record names a role: a new account gets it when an administrator files the person,
+# and 用户管理 shows it when the account's role differs. Never 管理员 (full system rights) from a position. Order: the
+# more specific first (运营总监 before 运营经理, 财务总监 → 财务).
+POSITION_ROLES = (
+    (("董事长",), "chair"), (("CEO", "首席执行官", "总经理"), "ceo"), (("运营总监",), "operations_director"),
+    (("区域经理", "片区经理"), "regional_manager"), (("运营经理",), "mgr"), (("驻仓经理", "仓库经理"), "warehouse_manager"),
+    (("组长", "班长"), "team_leader"), (("人事", "HR"), "hr"), (("财务", "会计"), "fin"), (("行政",), "office_admin"),
+)
+
+
+def role_for_position(position: Optional[str]) -> Optional[str]:
+    text = (position or "").strip()
+    if not text:
+        return None
+    upper = text.upper()
+    for words, role in POSITION_ROLES:
+        if any(w.upper() in upper for w in words):
+            return role
+    return None
+
+
 # ── regions ──
 
 def regions() -> list[str]:

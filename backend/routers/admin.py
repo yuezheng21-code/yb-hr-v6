@@ -233,6 +233,8 @@ def create_user(
     db.flush()
     _set_employee_link(db, new_user, body.employee_id)
     _validate_user_org_settings(db, new_user)
+    from backend.services.departments import claim_unique_head
+    claim_unique_head(db, new_user, user)    # 董事长 / CEO / 运营总监 fill their empty slot in the org chart
     _audit_account(db, user, "user_created", new_user, f"role={new_user.role}")
     db.commit()
     db.refresh(new_user)
@@ -287,6 +289,9 @@ def update_user(
     if ("manager_user_id" in update_data or "can_delegate_permissions" in update_data or employee_id is not employee_id_marker
             or {"role", "bound_warehouse", "bound_zone"} & set(update_data)):
         _validate_user_org_settings(db, target)
+    if "role" in update_data:
+        from backend.services.departments import claim_unique_head
+        claim_unique_head(db, target, user)  # 董事长 / CEO / 运营总监 fill their empty slot in the org chart
     changed_fields = sorted(update_data) + (["password"] if raw_password else []) + \
         (["employee_id"] if employee_id is not employee_id_marker else [])
     _audit_account(db, user, "user_updated", target, "fields=" + ",".join(changed_fields)

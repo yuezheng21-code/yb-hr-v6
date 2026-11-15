@@ -36,6 +36,20 @@ SEED_HEADS = (("管理层", "head_user_id", "chair"), ("管理层", "co_head_use
               ("运营 IT", "head_user_id", "operations_director"))
 MAX_DEPARTMENTS = 60
 
+# 负责人角色 (decision 2026-11-15: the account role follows the org chart): the role a department's head / co-head should
+# hold. 商务 has no matching role; IT's head is never given 管理员 (full system rights) automatically.
+SEED_ROLES = {"管理层": ("chair", "ceo"), "财务行政": ("fin", "fin"), "财务": ("fin", "fin"),
+              "行政": ("office_admin", "office_admin"), "人事商务": ("hr", "hr"), "人事": ("hr", "hr"),
+              "运营 IT": ("operations_director", "operations_director"), "运营": ("operations_director", "operations_director")}
+HEAD_ROLES = ("chair", "ceo", "operations_director", "regional_manager", "mgr", "fin", "hr", "office_admin",
+              "warehouse_manager")
+# A head appointment replaces only a lower site / region role (a promotion: 工人 → 运营总监). An office role (人事, 财务,
+# 行政, 管理员, 董事长, CEO, 运营总监) stays and is reported: a second function goes through 兼任.
+RANK = {"worker": 0, "team_leader": 1, "wh": 2, "warehouse_manager": 2, "mgr": 3, "regional_manager": 3}
+OFFICE_RANK = 4
+# Positions one account holds: giving the role fills that department's empty head slot as well (as at seeding).
+UNIQUE_ROLES = frozenset({"chair", "ceo", "operations_director"})
+
 
 def ensure_seed(db: Session) -> bool:
     """An empty table gets the decided structure. Returns True when it seeded."""
@@ -44,7 +58,9 @@ def ensure_seed(db: Session) -> bool:
     from backend.models.user import User
     by_name: dict[str, Department] = {}
     for name, parent, sort in SEED:
-        row = Department(name=name, parent_id=by_name[parent].id if parent else None, sort_order=sort)
+        head_role, co_head_role = SEED_ROLES.get(name, ("", ""))
+        row = Department(name=name, parent_id=by_name[parent].id if parent else None, sort_order=sort,
+                         head_role=head_role, co_head_role=co_head_role)
         db.add(row)
         db.flush()
         by_name[name] = row
@@ -54,6 +70,15 @@ def ensure_seed(db: Session) -> bool:
             setattr(by_name[name], field, ids[0])
     db.flush()
     return True
+
+
+def backfill_roles(db: Session) -> int:
+    """Departments made before 负责人角色 existed get the decided roles (by name; others none). Returns how many."""
+    rows = db.scalars(select(Department).where(Department.head_role.is_(None), Department.co_head_role.is_(None))).all()
+    for row in rows:
+        row.head_role, row.co_head_role = SEED_ROLES.get(row.name, ("", ""))
+    db.flush()
+    return len(rows)
 
 
 # ── reading the tree ──
@@ -173,7 +198,9 @@ def delegation_scope(db: Session, user_id: int, own_department: Optional[str]) -
 
 # ── changing the tree ──
 
-def _check_leader(db: Session, user_id, label: str) -> Optional[int]:
+def _check_leader(db: Session, user_id, label: str, slot_role: str = "") -> Optional[int]:
+    """An active internal account; a worker only when the slot has a head role (the appointment raises the account
+    to it, sync_head_roles)."""
     if user_id in (None, "", 0):
         return None
     from backend.models.user import User
@@ -182,8 +209,9 @@ def _check_leader(db: Session, user_id, label: str) -> Optional[int]:
     except (TypeError, ValueError):
         raise HTTPException(400, f"{label}无效")
     account = db.get(User, user_id)
-    if account is None or not account.is_active or account.role in NOT_LEADERS:
-        raise HTTPException(400, f"{label}必须是启用的内部管理账号")
+    if account is None or not account.is_active or account.role in {"client", "sup"} \
+            or (account.role in NOT_LEADERS and not slot_role):
+        raise HTTPException(400, f"{label}必须是启用的内部管理账号（工人账号只能当设了负责人角色的部门的负责人）")
     return user_id
 
 
@@ -225,6 +253,14 @@ def apply(db: Session, row: Optional[Department], body: dict) -> Department:
                 seen.add(walk.id)
                 walk = by_id.get(walk.parent_id) if walk.parent_id else None
         row.parent_id = parent_id
+    for field, label in (("head_role", "负责人角色"), ("co_head_role", "共同负责人角色")):
+        if field in body:
+            value = str(body.get(field) or "")
+            if value and value not in HEAD_ROLES:
+                raise HTTPException(400, f"{label}只能是：{'、'.join(HEAD_ROLES)}")
+            setattr(row, field, value)
+        elif creating:
+            setattr(row, field, "")
     for field, label in (("head_user_id", "负责人"), ("co_head_user_id", "共同负责人")):
         by_username = field.replace("_user_id", "_username")
         if by_username in body:                     # the page picks accounts by username (directory)
@@ -234,11 +270,11 @@ def apply(db: Session, row: Optional[Department], body: dict) -> Department:
                 account = db.scalar(select(User).where(User.username == value))
                 if account is None:
                     raise HTTPException(400, f"{label}账号不存在")
-                setattr(row, field, _check_leader(db, account.id, label))
+                setattr(row, field, _check_leader(db, account.id, label, getattr(row, field.replace("_user_id", "_role")) or ""))
             else:
                 setattr(row, field, None)
         elif field in body or creating:
-            setattr(row, field, _check_leader(db, body.get(field), label))
+            setattr(row, field, _check_leader(db, body.get(field), label, getattr(row, field.replace("_user_id", "_role")) or ""))
     if row.head_user_id and row.head_user_id == row.co_head_user_id:
         raise HTTPException(400, "负责人和共同负责人不能是同一个账号")
     if "sort_order" in body:
@@ -285,3 +321,71 @@ def audit(db: Session, user, action: str, target_id, detail: dict) -> None:
     db.add(AuditLog(username=getattr(user, "username", "?"), user_display=getattr(user, "display_name", None),
                     action=action, target_table="departments", target_id=str(target_id),
                     detail=json.dumps(detail, ensure_ascii=False)))
+
+
+# ── the account role follows the org chart ──
+
+def _rank(role: Optional[str]) -> int:
+    return RANK.get(role or "", OFFICE_RANK)
+
+
+def _set_role(db: Session, account, role: str, actor, why: str) -> None:
+    from backend.services.org import tier_of_role
+    before = account.role
+    account.role = role
+    tier = tier_of_role(role)
+    if tier == "office":
+        account.bound_warehouse, account.bound_zone = None, None
+    elif tier == "region":
+        account.bound_warehouse = None
+    from backend.models.audit_log import AuditLog
+    db.add(AuditLog(username=getattr(actor, "username", "system"), user_display=getattr(actor, "display_name", None),
+                    action="user_role_synced", target_table="users", target_id=str(account.id),
+                    detail=json.dumps({"from": before, "to": role, "why": why}, ensure_ascii=False)))
+
+
+def sync_head_roles(db: Session, row: Department, before: dict, actor) -> list[dict]:
+    """After a head / co-head or their role was set: a head whose account sits below the department's head role gets
+    that role (bindings its tier does not have are dropped; recorded); an office role is kept and reported."""
+    from backend.models.user import User
+    notices = []
+    for field, role_field in (("head_user_id", "head_role"), ("co_head_user_id", "co_head_role")):
+        uid, want = getattr(row, field), getattr(row, role_field) or ""
+        if not uid or not want or (uid == before.get(field) and want == (before.get(role_field) or "")):
+            continue
+        account = db.get(User, uid)
+        if account is None or account.role == want:
+            continue
+        if _rank(account.role) < _rank(want):
+            notices.append({"user": account.display_name, "user_id": account.id, "from": account.role, "to": want,
+                            "department": row.name, "changed": True})
+            _set_role(db, account, want, actor, f"{row.name} 负责人")
+        else:
+            notices.append({"user": account.display_name, "user_id": account.id, "from": account.role, "to": want,
+                            "department": row.name, "changed": False})
+    db.flush()
+    return notices
+
+
+def claim_unique_head(db: Session, account, actor) -> Optional[str]:
+    """An account given 董事长 / CEO / 运营总监 — and the only active one with it — fills the empty head (co-head) slot of
+    the top-most department whose head role that is. Returns the department's name."""
+    from backend.models.user import User
+    role = account.role
+    if role not in UNIQUE_ROLES or not account.is_active:
+        return None
+    db.flush()                  # the sessions do not autoflush: the role just given must be in the count below
+    holders = db.scalars(select(User.id).where(User.role == role, User.is_active == True)).all()  # noqa: E712
+    if list(holders) != [account.id]:
+        return None
+    rows = ordered(db)
+    if any(account.id in (r.head_user_id, r.co_head_user_id) for r, _ in rows):
+        return None
+    for r, _depth in sorted(rows, key=lambda pair: pair[1]):
+        for field, role_field in (("head_user_id", "head_role"), ("co_head_user_id", "co_head_role")):
+            if getattr(r, role_field) == role and not getattr(r, field):
+                setattr(r, field, account.id)
+                audit(db, actor, "department.head_from_role", r.id, {"field": field, "user_id": account.id, "role": role})
+                db.flush()
+                return r.name
+    return None

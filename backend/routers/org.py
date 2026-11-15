@@ -34,6 +34,7 @@ def _tree(db: Session) -> list[dict]:
         out.append({
             "id": row.id, "name": row.name, "parent_id": row.parent_id, "depth": depth, "sort_order": row.sort_order,
             "head_user_id": row.head_user_id, "co_head_user_id": row.co_head_user_id,
+            "head_role": row.head_role or "", "co_head_role": row.co_head_role or "",
             "head": label(row.head_user_id), "co_head": label(row.co_head_user_id),
             "effective_head_ids": dept.effective_heads(db, row.name),
             "members": dept.active_members(db, [row.name]),
@@ -47,11 +48,14 @@ def meta(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Any signed-in account: names only, nothing about people."""
     return {"regions": org.regions(), "departments": dept.names(db),
             "department_tree": [{"id": r.id, "name": r.name, "parent_id": r.parent_id, "depth": depth,
-                                 "head_user_id": r.head_user_id, "co_head_user_id": r.co_head_user_id}
+                                 "head_user_id": r.head_user_id, "co_head_user_id": r.co_head_user_id,
+                                 "head_role": r.head_role or "", "co_head_role": r.co_head_role or ""}
                                 for r, depth in dept.ordered(db)],
             "tiers": {t: org.TIER_LABELS[t] for t in org.TIERS},
             "role_tiers": org.ROLE_TIER, "site_types": org.SITE_TYPES, "places": org.PLACE_LABELS,
-            "exempt_roles": sorted(org.EXEMPT_ROLES), "my_tier": org.tier_of_role(user.role)}
+            "exempt_roles": sorted(org.EXEMPT_ROLES), "my_tier": org.tier_of_role(user.role),
+            "position_roles": [[list(words), role] for words, role in org.POSITION_ROLES],
+            "head_roles": list(dept.HEAD_ROLES)}
 
 
 def _editor(user: User) -> None:
@@ -60,10 +64,22 @@ def _editor(user: User) -> None:
 
 
 def _heads_changed_by(user: User, before: tuple, row: Department) -> None:
-    """Heads decide cross-department reads and appoint 兼任: only 管理员 / 董事长 / CEO name them (人事 keeps the
-    names and the tree)."""
-    if (row.head_user_id, row.co_head_user_id) != before and user.role not in acting.APPOINTER_ROLES:
+    """Heads (and the role they should hold) decide cross-department reads, appoint 兼任 and can raise an account's
+    role: only 管理员 / 董事长 / CEO set them (人事 keeps the names and the tree)."""
+    now = (row.head_user_id, row.co_head_user_id, row.head_role or "", row.co_head_role or "")
+    if now != tuple(before) and user.role not in acting.APPOINTER_ROLES:
         raise HTTPException(403, "部门负责人只能由管理员、董事长或 CEO 指定")
+
+
+def _after_role_sync(db: Session, notices: list[dict]) -> None:
+    """An account whose role a head appointment raised loses WMS access its new role does not have (as in 用户管理)."""
+    if any(n["changed"] for n in notices):
+        from backend.services.wms_sso import revoke_lost
+        for n in notices:
+            if n["changed"] and n.get("user_id"):
+                account = db.get(User, n["user_id"])
+                if account is not None:
+                    revoke_lost(db, account)
 
 
 @router.get("/departments")
@@ -76,6 +92,7 @@ def list_departments(user: User = Depends(get_current_user), db: Session = Depen
     current = [acting.out(db, row) for row in db.scalars(select(DepartmentAssignment).where(
         DepartmentAssignment.ended_at.is_(None))).all() if acting.is_current(row)]
     return {"departments": _tree(db), "can_edit": can_edit, "can_set_heads": user.role in acting.APPOINTER_ROLES,
+            "head_roles": list(dept.HEAD_ROLES),
             "unlisted": dept.unlisted(db) if can_edit else [],
             "assignments": [{k: row[k] for k in ("id", "user_id", "display_name", "employee_id", "department_id", "role",
                                                  "end_date")} for row in current],
@@ -86,11 +103,13 @@ def list_departments(user: User = Depends(get_current_user), db: Session = Depen
 def create_department(body: dict = Body(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _editor(user)
     row = dept.apply(db, None, body)
-    _heads_changed_by(user, (None, None), row)
+    _heads_changed_by(user, (None, None, "", ""), row)
+    notices = dept.sync_head_roles(db, row, {}, user)
     dept.audit(db, user, "department.create", row.id, {"name": row.name, "parent_id": row.parent_id,
                                                         "head_user_id": row.head_user_id, "co_head_user_id": row.co_head_user_id})
     db.commit()
-    return {"id": row.id, "name": row.name}
+    _after_role_sync(db, notices)
+    return {"id": row.id, "name": row.name, "role_changes": notices}
 
 
 @router.put("/departments/{department_id}")
@@ -101,18 +120,22 @@ def update_department(department_id: int, body: dict = Body(...), user: User = D
     row = db.scalar(select(Department).where(Department.id == department_id).with_for_update())
     if row is None:
         raise HTTPException(404, "部门不存在")
-    before = {"name": row.name, "parent_id": row.parent_id, "head_user_id": row.head_user_id,
-              "co_head_user_id": row.co_head_user_id, "sort_order": row.sort_order}
+    fields = ("name", "parent_id", "head_user_id", "co_head_user_id", "head_role", "co_head_role", "sort_order")
+    before = {k: getattr(row, k) for k in fields}
+    before["head_role"], before["co_head_role"] = before["head_role"] or "", before["co_head_role"] or ""
     dept.apply(db, row, body)
-    _heads_changed_by(user, (before["head_user_id"], before["co_head_user_id"]), row)
+    _heads_changed_by(user, (before["head_user_id"], before["co_head_user_id"], before["head_role"], before["co_head_role"]), row)
+    notices = dept.sync_head_roles(db, row, before, user)
     moved = dept.rename_records(db, before["name"], row.name)
-    after = {"name": row.name, "parent_id": row.parent_id, "head_user_id": row.head_user_id,
-             "co_head_user_id": row.co_head_user_id, "sort_order": row.sort_order}
+    after = {k: getattr(row, k) for k in fields}
+    after["head_role"], after["co_head_role"] = after["head_role"] or "", after["co_head_role"] or ""
     changes = {k: [before[k], after[k]] for k in before if before[k] != after[k]}
     if changes:
-        dept.audit(db, user, "department.update", row.id, {"changes": changes, "employees_renamed": moved})
+        dept.audit(db, user, "department.update", row.id, {"changes": changes, "employees_renamed": moved,
+                                                           "role_changes": notices})
     db.commit()
-    return {"id": row.id, "name": row.name, "employees_renamed": moved}
+    _after_role_sync(db, notices)
+    return {"id": row.id, "name": row.name, "employees_renamed": moved, "role_changes": notices}
 
 
 @router.delete("/departments/{department_id}")

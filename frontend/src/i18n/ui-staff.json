@@ -2693,5 +2693,20 @@
     "de": "Derzeit nicht möglich: Zuerst eine aktive Personalakte mit Abteilung verknüpfen (Abteilung unter „Mitarbeiter“ eintragen) oder dieses Konto unter Organigramm › Abteilungen verwalten als Leitung einer Abteilung festlegen.",
     "en": "Not possible yet: first link an active employee record that has a department (set the department under Employees), or make this account the head of a department under Org chart › Department settings.",
     "ar": "غير ممكن حاليًا: اربط أولًا ملف موظف نشط له قسم (حدّد القسم في سجل الموظفين)، أو عيّن هذا الحساب رئيسًا لقسم من الهيكل التنظيمي › إعدادات الأقسام."
+  },
+  "组织架构：负责": {
+    "de": "Organigramm: leitet",
+    "en": "Org chart: heads",
+    "ar": "الهيكل التنظيمي: يرأس"
+  },
+  "档案职位": {
+    "de": "Position in der Personalakte",
+    "en": "Position on the record",
+    "ar": "المنصب في الملف"
+  },
+  "改成这个角色": {
+    "de": "Diese Rolle übernehmen",
+    "en": "Use this role",
+    "ar": "اعتماد هذا الدور"
   }
 }

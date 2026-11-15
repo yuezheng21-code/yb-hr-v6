@@ -16,6 +16,7 @@ from sqlalchemy import select, func
 from backend.database import get_db
 from backend.models.employee import Employee
 from backend.models.user import User
+from backend.services import org
 from backend.schemas.employee import EmployeeCreate, EmployeeUpdate, EmployeeOut
 from backend.middleware.auth import get_current_user
 from backend.services.access import (
@@ -229,6 +230,7 @@ def _create_employee_account(
     *,
     username: Optional[str] = None,
     initial_secret: Optional[str] = None,
+    actor: Optional[User] = None,
 ) -> User:
     """Create the normal login account required for a newly filed employee. The username is HR's (letters and digits
     only), else the person's name in plain letters (services/login_id); the worker can also log in with an e-mail."""
@@ -249,13 +251,18 @@ def _create_employee_account(
         username=account_username,
         password_hash=bcrypt.hashpw(initial_password.encode(), bcrypt.gensalt()).decode(),
         display_name=employee.name,
-        role="worker",
+        # the position names the role (services/org.role_for_position) when an administrator files the person; HR
+        # files workers only (a role beyond 工人 is the administrator's to give)
+        role=(org.role_for_position(employee.position) or "worker") if actor is not None and actor.role == "admin" else "worker",
         account_category="employee" if employee.status == "active" else "terminated",
         is_active=employee.status == "active",
     )
     db.add(account)
     db.flush()
     employee.user_id = account.id
+    if account.role != "worker":
+        from backend.services.departments import claim_unique_head
+        claim_unique_head(db, account, actor)   # 董事长 / CEO / 运营总监 fill their empty slot in the org chart
     return account
 
 
@@ -443,6 +450,7 @@ def create_employee(
         emp,
         username=body.account_username,
         initial_secret=body.account_password,
+        actor=user,
     )
     from backend.services.hr_management import ensure_onboarding_tasks
     ensure_onboarding_tasks(db, emp, user.display_name)
@@ -515,6 +523,7 @@ def update_employee(
             emp,
             username=account_username,
             initial_secret=account_password,
+            actor=user,
         )
     elif account_username or account_password:
         raise HTTPException(409, "员工账号已存在，请在用户管理中修改账号或密码")

@@ -18959,12 +18959,6 @@
   "部门不存在": {
     "de": "Die Abteilung existiert nicht"
   },
-  "负责人必须是启用的内部管理账号": {
-    "de": "Die Leitung muss ein aktives internes Führungskonto sein"
-  },
-  "共同负责人必须是启用的内部管理账号": {
-    "de": "Die Co-Leitung muss ein aktives internes Führungskonto sein"
-  },
   "负责人账号不存在": {
     "de": "Das Konto der Leitung existiert nicht"
   },
@@ -19126,5 +19120,32 @@
   },
   "部门负责人只能由管理员、董事长或 CEO 指定": {
     "de": "Die Abteilungsleitung können nur Administrator, Vorsitz oder CEO festlegen"
+  },
+  "角色已同步": {
+    "de": "Rolle angepasst"
+  },
+  "角色没有自动改": {
+    "de": "Rolle nicht automatisch geändert"
+  },
+  "角色不一致": {
+    "de": "Rolle passt nicht"
+  },
+  "负责人角色": {
+    "de": "Rolle der Leitung"
+  },
+  "负责人：不设": {
+    "de": "Leitung: keine"
+  },
+  "共同负责人：不设": {
+    "de": "Co-Leitung: keine"
+  },
+  "这个部门的负责人应有的账号角色。把仓库或片区账号设为负责人时，账号会自动改成这个角色；已经是办公室角色（人事、财务等）的不改，只提示。从不自动给管理员。": {
+    "de": "Die Kontorolle, die die Leitung dieser Abteilung haben soll. Wird ein Lager- oder Regionskonto als Leitung eingetragen, erhält es automatisch diese Rolle; Büro-Rollen (Personal, Finanzen usw.) bleiben unverändert, es erscheint nur ein Hinweis. Administratorrechte werden nie automatisch vergeben."
+  },
+  "负责人必须是启用的内部管理账号（工人账号只能当设了负责人角色的部门的负责人）": {
+    "de": "Die Leitung muss ein aktives internes Konto sein (ein Arbeiterkonto nur in einer Abteilung mit festgelegter Leitungsrolle)"
+  },
+  "共同负责人必须是启用的内部管理账号（工人账号只能当设了负责人角色的部门的负责人）": {
+    "de": "Die Co-Leitung muss ein aktives internes Konto sein (ein Arbeiterkonto nur in einer Abteilung mit festgelegter Leitungsrolle)"
   }
 }

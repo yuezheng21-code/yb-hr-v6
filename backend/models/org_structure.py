@@ -24,6 +24,10 @@ class Department(Base):
     head_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     co_head_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 负责人角色 (services/departments.sync_head_roles): the account role the head / co-head should have, e.g. 运营 IT →
+    # operations_director. NULL = not set yet (filled from SEED_ROLES at start-up); "" = none on purpose.
+    head_role: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    co_head_role: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
 

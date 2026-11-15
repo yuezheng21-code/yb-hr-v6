@@ -327,6 +327,22 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
   const delegatorRoles = ['hr', 'fin', 'operations_director'];
   // 部门树 (services/departments.may_lead): the same department, a department above it, or the head / co-head of one
   const tree = orgMeta.department_tree || [];
+  // 角色跟着组织架构走: a role card also drops the bindings its tier does not have
+  const pickRole = r => {
+    set('role', r);
+    const tier = orgMeta.role_tiers?.[r];
+    if (tier === 'office') { set('bound_warehouse', ''); set('bound_zone', ''); }
+    if (tier === 'region') set('bound_warehouse', '');
+  };
+  // the role the org chart expects: the head role of a department this account heads, else the role the linked
+  // record's position names (services/org.role_for_position)
+  const expected = (() => {
+    const headed = !isNew && tree.find(d => (d.head_user_id === f.id && d.head_role) || (d.co_head_user_id === f.id && d.co_head_role));
+    if (headed) return { from: 'head', what: headed.name, role: headed.head_user_id === f.id ? headed.head_role : headed.co_head_role };
+    const position = (linkedEmployee?.position || '').trim();
+    const hit = position && (orgMeta.position_roles || []).find(([words]) => words.some(w => position.toUpperCase().includes(w.toUpperCase())));
+    return hit ? { from: 'position', what: position, role: hit[1] } : null;
+  })();
   const above = [];
   for (let d = tree.find(x => x.name === linkedEmployee?.department); d && !above.includes(d); d = tree.find(x => x.id === d.parent_id)) above.push(d);
   const headIds = new Set(above.flatMap(d => [d.head_user_id, d.co_head_user_id]).filter(Boolean));
@@ -402,17 +418,19 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
           <div className="mz-roles">
             {ROLES.map(r => (
               <button key={r} type="button" className={`mz-role ${f.role === r ? 'on' : ''}`} disabled={isSelf && r !== 'admin'}
-                onClick={() => {
-                  set('role', r);
-                  const tier = orgMeta.role_tiers?.[r];   // 组织层级: drop the bindings this tier does not have
-                  if (tier === 'office') { set('bound_warehouse', ''); set('bound_zone', ''); }
-                  if (tier === 'region') set('bound_warehouse', '');
-                }}>
+                onClick={() => pickRole(r)}>
                 <span className="mz-tag" style={{ color: 'inherit' }}><span className="mz-dot" style={{ background: ROLE_META[r].color }} />{ROLE_META[r].label}</span>
                 <small>{ROLE_META[r].desc}</small>
               </button>
             ))}
           </div>
+          {expected && expected.role !== f.role && (
+            <div className="mz-hint" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span>{expected.from === 'head' ? '组织架构：负责' : '档案职位'}</span><b>{expected.what}</b>
+              <span>→</span><b>{ROLE_META[expected.role]?.label || expected.role}</b>
+              <button type="button" className="mz-btn mz-btn-s" onClick={() => pickRole(expected.role)}>改成这个角色</button>
+            </div>
+          )}
 
           <div className="mz-section">组织关系与权限委派</div>
           <div className="mz-field"><label>直属负责人</label>
