@@ -16,6 +16,7 @@ from sqlalchemy import select, func
 from backend.database import get_db
 from backend.models.employee import Employee
 from backend.models.user import User
+from backend.services import org
 from backend.schemas.employee import EmployeeCreate, EmployeeUpdate, EmployeeOut
 from backend.middleware.auth import get_current_user
 from backend.services.access import (
@@ -229,6 +230,7 @@ def _create_employee_account(
     *,
     username: Optional[str] = None,
     initial_secret: Optional[str] = None,
+    actor: Optional[User] = None,
 ) -> User:
     """Create the normal login account required for a newly filed employee. The username is HR's (letters and digits
     only), else the person's name in plain letters (services/login_id); the worker can also log in with an e-mail."""
@@ -249,6 +251,7 @@ def _create_employee_account(
         username=account_username,
         password_hash=bcrypt.hashpw(initial_password.encode(), bcrypt.gensalt()).decode(),
         display_name=employee.name,
+        # a new account starts as 工人; the role of the position follows (services/role_sync.follow_position)
         role="worker",
         account_category="employee" if employee.status == "active" else "terminated",
         is_active=employee.status == "active",
@@ -430,7 +433,11 @@ def create_employee(
     emp_data = body.model_dump(exclude={"account_username", "account_password"})
     _check_personnel_data(Employee(), emp_data)
     from backend.services.departments import require_department
+    from backend.services.positions import by_name as position_named, require_position
     emp_data["department"] = require_department(db, emp_data.get("department"))
+    emp_data["position"] = require_position(db, emp_data.get("position"))
+    if emp_data.get("position") and not emp_data.get("org_tier"):
+        emp_data["org_tier"] = position_named(db, emp_data["position"]).tier   # 组织层级 from the 职位表
     if emp_data.get("email"):
         from backend.services.login_id import check_employee_email
         check_employee_email(db, emp_data["email"])   # the e-mail logs the worker in: one person each
@@ -443,15 +450,19 @@ def create_employee(
         emp,
         username=body.account_username,
         initial_secret=body.account_password,
+        actor=user,
     )
     from backend.services.hr_management import ensure_onboarding_tasks
+    from backend.services.role_sync import follow_position
     ensure_onboarding_tasks(db, emp, user.display_name)
     _audit_changes(db, user, emp, {k: None for k, v in emp_data.items() if v not in (None, "")}, "employee.create")
+    role_change = follow_position(db, emp, user)   # the account takes the position's role (an office role: confirmed)
 
     db.commit()
     db.refresh(emp)
     out = _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
     out["account_username"] = account.username   # HR tells the worker (it may have been made from the name)
+    out["role_change"] = role_change
     return out
 
 
@@ -500,10 +511,17 @@ def update_employee(
     if "department" in data:
         from backend.services.departments import require_department
         data["department"] = require_department(db, data["department"], emp.department)
+    if "position" in data:
+        from backend.services.positions import require_position
+        data["position"] = require_position(db, data["position"], emp.position)
     before = {k: getattr(emp, k) for k in data if hasattr(emp, k)}
     for k, v in data.items():
         setattr(emp, k, v)
     _audit_changes(db, user, emp, before, "employee.update")   # every change of a record leaves a trace (F-29)
+    role_change = None
+    if "position" in data and data["position"] != before.get("position"):
+        from backend.services.role_sync import follow_position
+        role_change = follow_position(db, emp, user)   # the account follows the position (office roles: confirmed)
     if {"org_tier", "primary_warehouse", "secondary_warehouses"} & set(data):
         from backend.services.org import check_employee
         check_employee(db, emp)   # 组织层级: office / region tier records have no warehouse
@@ -515,7 +533,10 @@ def update_employee(
             emp,
             username=account_username,
             initial_secret=account_password,
+            actor=user,
         )
+        from backend.services.role_sync import follow_position
+        role_change = follow_position(db, emp, user)
     elif account_username or account_password:
         raise HTTPException(409, "员工账号已存在，请在用户管理中修改账号或密码")
     else:
@@ -531,7 +552,9 @@ def update_employee(
         # so end the sessions in every WMS they may no longer enter (in the background; an unreachable WMS never blocks)
         from backend.services.wms_sso import revoke_lost
         revoke_lost(db, account)
-    return _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
+    out = _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
+    out["role_change"] = role_change
+    return out
 
 
 @router.delete("/{emp_id}", status_code=204)

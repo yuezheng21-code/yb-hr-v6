@@ -24,6 +24,10 @@ class Department(Base):
     head_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     co_head_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 负责人角色 (services/departments.sync_head_roles): the account role the head / co-head should have, e.g. 运营 IT →
+    # operations_director. NULL = not set yet (filled from SEED_ROLES at start-up); "" = none on purpose.
+    head_role: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    co_head_role: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
 
@@ -47,3 +51,37 @@ class DepartmentAssignment(Base):
     ended_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
     ended_by_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
     end_reason: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+
+
+class Position(Base):
+    """职位表 (docs/花名册主数据与出入口.md, decision A 2026-11-15): the positions a personnel record picks from. Each names
+    the account role it gives (services/org.role_for_position; "" = 工人) and the 组织层级 (office / region / site).
+    employees.position carries the name; renaming a position rewrites the records that carry the old one."""
+    __tablename__ = "positions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    tier: Mapped[str] = mapped_column(String(10), nullable=False, default="site")
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
+class RoleChangeRequest(Base):
+    """账号角色确认 (docs/花名册主数据与出入口.md, decision B 2026-11-15): the roster changed a person's position and the
+    linked account would move into or out of an office role — 管理员 or 董事长 confirms before it takes effect."""
+    __tablename__ = "role_change_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    employee_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True)
+    position: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    from_role: Mapped[str] = mapped_column(String(20), nullable=False)
+    to_role: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="pending", index=True)  # pending / approved / rejected / superseded
+    requested_by_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    decided_by_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)

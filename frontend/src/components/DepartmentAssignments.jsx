@@ -87,7 +87,7 @@ export default function DepartmentAssignments({ token, departments, canAppoint, 
           )}
 
           {rows === null ? <div className="mz-muted">…</div> : rows.length === 0 ? <div className="mz-empty">没有兼任。</div> : (
-            <table className="mz-table" style={{ width: '100%' }}>
+            <div style={{ overflowX: 'auto', flexShrink: 0 }}><table className="mz-table" style={{ width: '100%' }}>
               <thead><tr><th>兼任人</th><th>部门</th><th>职能</th><th>起止日期</th><th>理由</th><th /></tr></thead>
               <tbody>{rows.map(row => (
                 <tr key={row.id}>
@@ -100,7 +100,7 @@ export default function DepartmentAssignments({ token, departments, canAppoint, 
                   <td>{!row.ended_at && <button className="mz-link" disabled={busy} onClick={() => end(row)}>结束兼任</button>}</td>
                 </tr>
               ))}</tbody>
-            </table>
+            </table></div>
           )}
         </div>
       </div>

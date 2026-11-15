@@ -8,6 +8,7 @@ import { useLang } from '../context/LangContext.jsx';
 import { brandCompanyName } from '../brand.js';
 import DepartmentSettings from '../components/DepartmentSettings.jsx';
 import DepartmentAssignments from '../components/DepartmentAssignments.jsx';
+import PositionSettings from '../components/PositionSettings.jsx';
 import { roleLabel } from '../i18n/uiText.js';
 
 // Branch by: warehouse and department can be changed by dragging a person onto another branch.
@@ -39,6 +40,7 @@ export default function OrgChart({ token, user }) {
   const [deps, setDeps] = useState(null);          // 部门主数据: { departments, can_edit, unlisted }
   const [settings, setSettings] = useState(false);
   const [appointments, setAppointments] = useState(false);
+  const [positionSettings, setPositionSettings] = useState(false);
   const canMove = hasPermission(user, 'employees.write');
 
   const load = useCallback(async () => {
@@ -119,6 +121,7 @@ export default function OrgChart({ token, user }) {
             <button key={k} className={`mz-btn mz-btn-s${dim === k ? ' mz-btn-primary' : ''}`} onClick={() => { setDim(k); setOpen({}); }}>{v.label}</button>
           ))}
           {deps?.can_edit && <button className="mz-btn mz-btn-s" onClick={() => setSettings(true)}>部门设置</button>}
+          {deps?.can_edit && <button className="mz-btn mz-btn-s" onClick={() => setPositionSettings(true)}>职位设置</button>}
           {deps && (deps.can_edit || deps.can_appoint?.length > 0 || user?.acting_options?.length > 0) &&
             <button className="mz-btn mz-btn-s" onClick={() => setAppointments(true)}>部门兼任</button>}
           <input placeholder="找人：姓名 / 工号" value={query} onChange={e => setQuery(e.target.value)} style={{ width: 160 }} />
@@ -168,6 +171,7 @@ export default function OrgChart({ token, user }) {
           })}</ul>}
         </li></ul>
       </div>
+      {positionSettings && <PositionSettings token={token} onClose={() => { setPositionSettings(false); load(); }} />}
       {appointments && deps && <DepartmentAssignments token={token} departments={deps.departments} canAppoint={deps.can_appoint || []}
                                                       onClose={() => setAppointments(false)} onChanged={loadDeps} />}
       {settings && deps && <DepartmentSettings token={token} data={deps} onClose={() => setSettings(false)}

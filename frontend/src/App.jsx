@@ -71,6 +71,7 @@ import PersonnelChanges from './pages/PersonnelChanges.jsx';
 import WorkerMobilePortal from './pages/WorkerMobilePortal.jsx';
 import SiteTablet from './pages/SiteTablet.jsx';
 import PermissionDelegation from './pages/PermissionDelegation.jsx';
+import RoleConfirm from './pages/RoleConfirm.jsx';
 import AppCenter from './pages/AppCenter.jsx';
 import OrgChart from './pages/OrgChart.jsx';
 import LiveBoard from './pages/LiveBoard.jsx';
@@ -100,6 +101,7 @@ const PATH_TO_KEY = {
   '/templates': 'templates', '/sop': 'sop', '/leads': 'leads', '/customer-projects': 'customer_projects', '/finance': 'finance', '/cash-book': 'cash_book', '/wage-policy': 'wage_policy', '/short-term': 'short_term', '/compliance-hub': 'compliance_hub', '/research': 'research', '/ui-translations': 'ui_translations', '/tickets': 'tickets', '/inbox': 'inbox', '/sla-reports': 'sla_reports', '/ausbildung': 'ausbildung', '/skills': 'skills','/mail': 'mail', '/group': 'group', '/my-payslips': 'my_payslips',
   '/users': 'users', '/settings': 'settings',
   '/permission-delegation': 'permission_delegation',
+  '/role-confirm': 'role_confirm',
   '/record-gaps': 'record_gaps',   // 0.14 零计件与待归属
   '/site-access': 'site_access',   // 0.6 进场与待归属
   '/client-bi': 'client_bi', '/client-preview': 'client_preview',
@@ -273,6 +275,7 @@ export default function App() {
         <Route path="/schedules" element={<ProtectedRoute><Schedules {...props} /></ProtectedRoute>} />
         <Route path="/clock" element={<ProtectedRoute><Clock {...props} /></ProtectedRoute>} />
         <Route path="/permission-delegation" element={<ProtectedRoute><PermissionDelegation {...props} /></ProtectedRoute>} />
+        <Route path="/role-confirm" element={<ProtectedRoute><RoleConfirm {...props} /></ProtectedRoute>} />
         <Route path="/settlements" element={<ProtectedRoute><Settlements {...props} /></ProtectedRoute>} />
         <Route path="/containers" element={<ProtectedRoute><Containers {...props} /></ProtectedRoute>} />
         <Route path="/quotations" element={<ProtectedRoute><Quotations {...props} /></ProtectedRoute>} />

@@ -46,6 +46,7 @@ export default function Users({ token, user }) {
   const [resetFor, setResetFor] = useState(null);   // the account whose password the admin resets (row button)
   const [resetPw, setResetPw] = useState('');
   const [warehouses, setWarehouses] = useState([]);
+  const [pendingRoles, setPendingRoles] = useState({});
   const [orgMeta, setOrgMeta] = useState({ regions: [], role_tiers: {} });   // 组织层级: tiers and the region list
   const [suppliers, setSuppliers] = useState([]);
   const [employees, setEmployees] = useState([]);
@@ -65,6 +66,8 @@ export default function Users({ token, user }) {
     load();
     api('/api/v1/warehouses', { token }).then(setWarehouses).catch(() => {});
     api('/api/v1/org/meta', { token }).then(setOrgMeta).catch(() => {});
+    // 账号角色确认 (decision B): role changes the roster filed that wait for 管理员 / 董事长
+    api('/api/v1/org/role-requests', { token }).then(d => setPendingRoles(Object.fromEntries((d.requests || []).map(r => [r.user_id, r])))).catch(() => {});
     api('/api/v1/suppliers', { token }).then(setSuppliers).catch(() => {});
     api('/api/v1/employees?limit=5000', { token }).then(setEmployees).catch(() => {});
     api('/api/v1/admin/permission-matrix', { token }).then(data => {
@@ -296,7 +299,7 @@ export default function Users({ token, user }) {
         <UserDrawer
           drawer={drawer} setDrawer={setDrawer} onSave={save} onToggle={toggleActive}
           warehouses={warehouses} suppliers={suppliers} employees={employees} users={users}
-          isSelf={drawer.form.id === user.id} orgMeta={orgMeta}
+          isSelf={drawer.form.id === user.id} orgMeta={orgMeta} pendingRole={pendingRoles[drawer.form.id]}
         />
       )}
       {resetFor && (
@@ -317,7 +320,7 @@ export default function Users({ token, user }) {
   );
 }
 
-function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers, employees, users, isSelf, orgMeta = { regions: [], role_tiers: {} } }) {
+function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers, employees, users, isSelf, orgMeta = { regions: [], role_tiers: {} }, pendingRole }) {
   const f = drawer.form;
   const isNew = drawer.mode === 'new';
   // functional update: a click that sets several fields (role + the bindings its tier drops) keeps every one of them;
@@ -327,6 +330,25 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
   const delegatorRoles = ['hr', 'fin', 'operations_director'];
   // 部门树 (services/departments.may_lead): the same department, a department above it, or the head / co-head of one
   const tree = orgMeta.department_tree || [];
+  // 角色跟着组织架构走: a role card also drops the bindings its tier does not have
+  const pickRole = r => {
+    set('role', r);
+    const tier = orgMeta.role_tiers?.[r];
+    if (tier === 'office') { set('bound_warehouse', ''); set('bound_zone', ''); }
+    if (tier === 'region') set('bound_warehouse', '');
+  };
+  // the role the org chart expects: the head role of a department this account heads, else the role the linked
+  // record's position names (services/org.role_for_position)
+  const expected = (() => {
+    const headed = !isNew && tree.find(d => (d.head_user_id === f.id && d.head_role) || (d.co_head_user_id === f.id && d.co_head_role));
+    if (headed) return { from: 'head', what: headed.name, role: headed.head_user_id === f.id ? headed.head_role : headed.co_head_role };
+    const position = (linkedEmployee?.position || '').trim();
+    if (!position) return null;
+    const listed = (orgMeta.positions || []).find(p => p.name === position);   // 职位表 first, then the words of an old spelling
+    if (listed) return listed.role ? { from: 'position', what: position, role: listed.role } : null;
+    const hit = (orgMeta.position_roles || []).find(([words]) => words.some(w => position.toUpperCase().includes(w.toUpperCase())));
+    return hit ? { from: 'position', what: position, role: hit[1] } : null;
+  })();
   const above = [];
   for (let d = tree.find(x => x.name === linkedEmployee?.department); d && !above.includes(d); d = tree.find(x => x.id === d.parent_id)) above.push(d);
   const headIds = new Set(above.flatMap(d => [d.head_user_id, d.co_head_user_id]).filter(Boolean));
@@ -402,17 +424,26 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
           <div className="mz-roles">
             {ROLES.map(r => (
               <button key={r} type="button" className={`mz-role ${f.role === r ? 'on' : ''}`} disabled={isSelf && r !== 'admin'}
-                onClick={() => {
-                  set('role', r);
-                  const tier = orgMeta.role_tiers?.[r];   // 组织层级: drop the bindings this tier does not have
-                  if (tier === 'office') { set('bound_warehouse', ''); set('bound_zone', ''); }
-                  if (tier === 'region') set('bound_warehouse', '');
-                }}>
+                onClick={() => pickRole(r)}>
                 <span className="mz-tag" style={{ color: 'inherit' }}><span className="mz-dot" style={{ background: ROLE_META[r].color }} />{ROLE_META[r].label}</span>
                 <small>{ROLE_META[r].desc}</small>
               </button>
             ))}
           </div>
+          {pendingRole && (
+            <div className="mz-hint" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', color: 'var(--warn, #b7791f)' }}>
+              <span>待确认</span><b>{ROLE_META[pendingRole.to_role]?.label || pendingRole.to_role}</b>
+              <span>{pendingRole.reason}</span>
+              <a className="mz-link" href="/role-confirm">账号角色确认</a>
+            </div>
+          )}
+          {expected && expected.role !== f.role && !pendingRole && (
+            <div className="mz-hint" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span>{expected.from === 'head' ? '组织架构：负责' : '档案职位'}</span><b>{expected.what}</b>
+              <span>→</span><b>{ROLE_META[expected.role]?.label || expected.role}</b>
+              <button type="button" className="mz-btn mz-btn-s" onClick={() => pickRole(expected.role)}>改成这个角色</button>
+            </div>
+          )}
 
           <div className="mz-section">组织关系与权限委派</div>
           <div className="mz-field"><label>直属负责人</label>
@@ -422,13 +453,20 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
             </select>
             <span className="mz-hint">仅显示员工所在部门或上级部门的内部管理账号，以及这些部门的负责人；员工没有部门时不能设直属负责人。</span>
           </div>
-          {delegatorRoles.includes(f.role) && (
-            <label className="mz-switch">指定为本部门权限负责人
-              <input type="checkbox" checked={!!f.can_delegate_permissions} disabled={!linkedEmployee?.department || linkedEmployee.status !== 'active'}
-                onChange={e => set('can_delegate_permissions', e.target.checked)} />
-            </label>
-          )}
-          {f.can_delegate_permissions && <span className="mz-hint">该负责人只能给直属管理树内、本部门及下级部门（以及他负责的部门）的在职员工授予低风险权限，授权最长 180 天；不能授权高风险权限或扩大数据范围。</span>}
+          {delegatorRoles.includes(f.role) && (() => {
+            // the server's rule (routers/admin._validate_user_org_settings): an active linked record with a department,
+            // or the account heads a department (部门设置)
+            const headsDepartment = !isNew && tree.some(d => d.head_user_id === f.id || d.co_head_user_id === f.id);
+            const allowed = (linkedEmployee?.status === 'active' && !!linkedEmployee.department) || headsDepartment;
+            return <>
+              <label className="mz-switch">指定为本部门权限负责人
+                <input type="checkbox" checked={!!f.can_delegate_permissions} disabled={!allowed && !f.can_delegate_permissions}
+                  onChange={e => set('can_delegate_permissions', e.target.checked)} />
+              </label>
+              <span className="mz-hint">勾选后，这个账号在「部门员工权限」页面可以给直属下属（本部门及下级部门）临时开通低风险权限（培训记录、管理报表、人员申请），最长 180 天；不能开通高风险权限，也不能扩大数据范围。</span>
+              {!allowed && <span className="mz-hint" style={{ color: 'var(--rd, #c0392b)' }}>现在不能勾选：要先关联一个填了部门的在职员工档案（在 员工花名册 里填部门），或在 组织架构图 › 部门设置 里把这个账号设为某个部门的负责人。</span>}
+            </>;
+          })()}
 
           <div className="mz-section">数据范围</div>
           {(() => {

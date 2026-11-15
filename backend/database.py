@@ -1069,10 +1069,13 @@ def init_db() -> None:
 
 def _seed_departments() -> None:
     """部门主数据: an empty department table gets the structure decided on 2026-11-14 (services/departments.SEED)."""
-    from backend.services.departments import ensure_seed
+    from backend.services.departments import backfill_roles, ensure_seed
+    from backend.services.positions import ensure_seed as ensure_positions
     db = Session(bind=engine)          # the module's engine at call time (tests swap it)
     try:
-        if ensure_seed(db):
+        seeded = ensure_seed(db)
+        positions_seeded = ensure_positions(db)     # 职位表 (docs/花名册主数据与出入口.md)
+        if seeded or backfill_roles(db) or positions_seeded:
             db.commit()
     except IntegrityError:
         db.rollback()          # another worker seeded at the same moment

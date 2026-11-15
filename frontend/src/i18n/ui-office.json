@@ -18959,12 +18959,6 @@
   "部门不存在": {
     "de": "Die Abteilung existiert nicht"
   },
-  "负责人必须是启用的内部管理账号": {
-    "de": "Die Leitung muss ein aktives internes Führungskonto sein"
-  },
-  "共同负责人必须是启用的内部管理账号": {
-    "de": "Die Co-Leitung muss ein aktives internes Führungskonto sein"
-  },
   "负责人账号不存在": {
     "de": "Das Konto der Leitung existiert nicht"
   },
@@ -19126,5 +19120,173 @@
   },
   "部门负责人只能由管理员、董事长或 CEO 指定": {
     "de": "Die Abteilungsleitung können nur Administrator, Vorsitz oder CEO festlegen"
+  },
+  "角色已同步": {
+    "de": "Rolle angepasst"
+  },
+  "角色没有自动改": {
+    "de": "Rolle nicht automatisch geändert"
+  },
+  "角色不一致": {
+    "de": "Rolle passt nicht"
+  },
+  "负责人角色": {
+    "de": "Rolle der Leitung"
+  },
+  "负责人：不设": {
+    "de": "Leitung: keine"
+  },
+  "共同负责人：不设": {
+    "de": "Co-Leitung: keine"
+  },
+  "这个部门的负责人应有的账号角色。把仓库或片区账号设为负责人时，账号会自动改成这个角色；已经是办公室角色（人事、财务等）的不改，只提示。从不自动给管理员。": {
+    "de": "Die Kontorolle, die die Leitung dieser Abteilung haben soll. Wird ein Lager- oder Regionskonto als Leitung eingetragen, erhält es automatisch diese Rolle; Büro-Rollen (Personal, Finanzen usw.) bleiben unverändert, es erscheint nur ein Hinweis. Administratorrechte werden nie automatisch vergeben."
+  },
+  "负责人必须是启用的内部管理账号（工人账号只能当设了负责人角色的部门的负责人）": {
+    "de": "Die Leitung muss ein aktives internes Konto sein (ein Arbeiterkonto nur in einer Abteilung mit festgelegter Leitungsrolle)"
+  },
+  "共同负责人必须是启用的内部管理账号（工人账号只能当设了负责人角色的部门的负责人）": {
+    "de": "Die Co-Leitung muss ein aktives internes Konto sein (ein Arbeiterkonto nur in einer Abteilung mit festgelegter Leitungsrolle)"
+  },
+  "职位设置": {
+    "de": "Positionen verwalten"
+  },
+  "花名册的职位只能选这里的职位。每个职位定好账号角色和层级：管理员新建员工时按职位给账号角色，用户管理里角色和职位对不上会提示。": {
+    "de": "Im Mitarbeiterverzeichnis sind nur diese Positionen wählbar. Jede Position legt Kontorolle und Ebene fest: Legt ein Administrator einen Mitarbeiter an, erhält das Konto die Rolle der Position; in der Benutzerverwaltung wird angezeigt, wenn Rolle und Position nicht zusammenpassen."
+  },
+  "新建职位": {
+    "de": "Neue Position"
+  },
+  "账号角色": {
+    "de": "Kontorolle"
+  },
+  "编辑职位": {
+    "de": "Position bearbeiten"
+  },
+  "改名后，花名册里这个职位的员工会一起改成新名称。": {
+    "de": "Nach dem Umbenennen erhalten alle Mitarbeiter mit dieser Position automatisch den neuen Namen."
+  },
+  "不指定（工人）": {
+    "de": "Keine (Arbeiter)"
+  },
+  "职位从不给管理员角色。改了角色只影响以后新建的账号；已有账号在用户管理里会提示，一键改。": {
+    "de": "Eine Position vergibt nie die Administratorrolle. Eine geänderte Rolle gilt für künftig angelegte Konten; bestehende Konten werden in der Benutzerverwaltung markiert und lassen sich mit einem Klick anpassen."
+  },
+  "职位对应的角色只能由管理员、董事长或 CEO 设定。": {
+    "de": "Die Rolle einer Position können nur Administrator, Vorsitz oder CEO festlegen."
+  },
+  "职位对应的角色只能由管理员、董事长或 CEO 设定": {
+    "de": "Die Rolle einer Position können nur Administrator, Vorsitz oder CEO festlegen"
+  },
+  "不在职位表里的旧写法": {
+    "de": "Alte Schreibweisen außerhalb der Positionsliste"
+  },
+  "这些职位是职位表建立之前在花名册里手写的。归并后，这些员工的职位改成所选的职位。": {
+    "de": "Diese Positionen wurden vor Einführung der Positionsliste von Hand eingetragen. Beim Zusammenführen erhalten diese Mitarbeiter die gewählte Position."
+  },
+  "删除这个职位？": {
+    "de": "Diese Position löschen?"
+  },
+  "{0} 名员工的职位会改成所选的职位。": {
+    "de": "Bei {0} Mitarbeitern wird die Position auf die gewählte Position geändert."
+  },
+  "已保存，{0} 名员工的职位已改为新名称": {
+    "de": "Gespeichert – bei {0} Mitarbeitern wurde die Position auf den neuen Namen geändert"
+  },
+  "只有管理员、董事长、CEO 和人事可以维护职位表": {
+    "de": "Die Positionsliste können nur Administrator, Vorsitz, CEO und Personalabteilung pflegen"
+  },
+  "职位名称不能为空，最多 30 个字": {
+    "de": "Der Positionsname darf nicht leer sein und höchstens 30 Zeichen haben"
+  },
+  "层级只能是 办公室 / 片区 / 现场": {
+    "de": "Die Ebene muss Büro, Region oder Standort sein"
+  },
+  "职位对应的角色无效（职位从不给管理员角色）": {
+    "de": "Ungültige Rolle für die Position (eine Position vergibt nie die Administratorrolle)"
+  },
+  "职位不存在": {
+    "de": "Die Position existiert nicht"
+  },
+  "还有 {0} 名在职员工是这个职位，先给他们换职位": {
+    "de": "{0} aktive Mitarbeiter haben noch diese Position – bitte zuerst ihre Position ändern"
+  },
+  "请选择要归并的旧写法和目标职位": {
+    "de": "Bitte die alte Schreibweise und die Zielposition wählen"
+  },
+  "财务专员": {
+    "de": "Finanzsachbearbeitung"
+  },
+  "会计": {
+    "de": "Buchhaltung"
+  },
+  "人事经理": {
+    "de": "Personalleitung"
+  },
+  "人事专员": {
+    "de": "Personalsachbearbeitung"
+  },
+  "行政专员": {
+    "de": "Verwaltungssachbearbeitung"
+  },
+  "商务专员": {
+    "de": "Vertriebssachbearbeitung"
+  },
+  "IT 管理员": {
+    "de": "IT-Administration"
+  },
+  "仓库工人": {
+    "de": "Lagerarbeiter"
+  },
+  "叉车工": {
+    "de": "Staplerfahrer"
+  },
+  "装卸工": {
+    "de": "Be- und Entlader"
+  },
+  "花名册改了职位、或组织架构图指定了负责人，账号要改成办公室角色（人事、财务、行政、董事长、CEO、运营总监）或从办公室角色改走时，由管理员或董事长在这里确认。仓库和片区之间的角色变动直接生效，不用确认。": {
+    "de": "Ändert das Mitarbeiterverzeichnis eine Position oder legt das Organigramm eine Leitung fest und soll ein Konto dadurch eine Büro-Rolle (Personal, Finanzen, Verwaltung, Vorsitz, CEO, Betriebsleitung) erhalten oder abgeben, bestätigen Administrator oder Vorsitz das hier. Wechsel zwischen Lager- und Regionsrollen gelten sofort."
+  },
+  "显示已处理的": {
+    "de": "Erledigte anzeigen"
+  },
+  "没有待确认的角色变更。": {
+    "de": "Keine Rollenänderungen offen."
+  },
+  "角色变更": {
+    "de": "Rollenänderung"
+  },
+  "已确认，账号角色已改": {
+    "de": "Bestätigt – die Kontorolle wurde geändert"
+  },
+  "已驳回，账号角色不变": {
+    "de": "Abgelehnt – die Kontorolle bleibt"
+  },
+  "账号角色待确认": {
+    "de": "Kontorolle wartet auf Bestätigung"
+  },
+  "账号角色已改为": {
+    "de": "Kontorolle geändert auf"
+  },
+  "待确认的账号角色": {
+    "de": "Zu bestätigende Kontorollen"
+  },
+  "花名册或组织架构图要把账号改成办公室角色（或从办公室角色改走）：到「账号角色确认」点确认或驳回。": {
+    "de": "Mitarbeiterverzeichnis oder Organigramm wollen ein Konto in eine Büro-Rolle (oder aus ihr heraus) ändern: unter „Kontorollen bestätigen“ bestätigen oder ablehnen."
+  },
+  "账号角色变更只能由管理员或董事长确认": {
+    "de": "Rollenänderungen können nur Administrator oder Vorsitz bestätigen"
+  },
+  "这条角色变更不存在": {
+    "de": "Diese Rollenänderung existiert nicht"
+  },
+  "这条角色变更已经处理过了": {
+    "de": "Diese Rollenänderung wurde bereits bearbeitet"
+  },
+  "账号已停用，不能改角色": {
+    "de": "Das Konto ist deaktiviert; die Rolle kann nicht geändert werden"
+  },
+  "账号的角色在这期间已经改过，这条变更作废了": {
+    "de": "Die Rolle des Kontos wurde inzwischen geändert; diese Änderung ist hinfällig"
   }
 }
