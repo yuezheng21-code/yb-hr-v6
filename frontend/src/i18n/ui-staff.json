@@ -2678,5 +2678,15 @@
     "de": "In welcher Rolle Sie arbeiten: Nach dem Wechsel richtet sich das System ausschließlich nach dieser Funktion",
     "en": "Which role you work in: after switching, the system decides permissions by this function only",
     "ar": "الدور الذي تعمل به: بعد التبديل يحدد النظام الصلاحيات وفق هذه المهمة فقط"
+  },
+  "登录名": {
+    "de": "Anmeldename",
+    "en": "Sign-in name",
+    "ar": "اسم الدخول"
+  },
+  "这几个都可以登录，不分大小写；用户名建好后不能改。": {
+    "de": "Mit jedem davon kann man sich anmelden, Groß-/Kleinschreibung egal; der Benutzername lässt sich nach dem Anlegen nicht mehr ändern.",
+    "en": "Any of these signs in, case does not matter; the username cannot be changed once created.",
+    "ar": "يمكن تسجيل الدخول بأي منها دون اعتبار لحالة الأحرف؛ ولا يمكن تغيير اسم المستخدم بعد إنشائه."
   }
 }

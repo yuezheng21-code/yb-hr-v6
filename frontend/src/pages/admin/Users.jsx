@@ -352,6 +352,15 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
 
         <div className="mz-drawer-b">
           <div className="mz-section">账号</div>
+          {!isNew && (
+            <div className="mz-field"><label>登录名</label>
+              <div className="mz-login-ids">
+                <span><small>用户名</small><b>{f.username}</b></span>
+                {linkedEmployee?.emp_no && <span><small>工号</small><b>{linkedEmployee.emp_no}</b></span>}
+                {f.email && <span><small>邮箱</small><b>{f.email}</b></span>}
+              </div>
+              <span className="mz-hint">这几个都可以登录，不分大小写；用户名建好后不能改。</span></div>
+          )}
           {isNew && (
             <div className="mz-field"><label>用户名</label>
               <input className="mz-input" value={f.username} autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={30}
