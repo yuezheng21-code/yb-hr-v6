@@ -320,7 +320,9 @@ export default function Users({ token, user }) {
 function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers, employees, users, isSelf, orgMeta = { regions: [], role_tiers: {} } }) {
   const f = drawer.form;
   const isNew = drawer.mode === 'new';
-  const set = (k, v) => setDrawer({ ...drawer, form: { ...f, [k]: v } });
+  // functional update: a click that sets several fields (role + the bindings its tier drops) keeps every one of them;
+  // with the form captured at render, the second set started from the old form and put the old role back
+  const set = (k, v) => setDrawer(d => ({ ...d, form: { ...d.form, [k]: v } }));
   const linkedEmployee = employees.find(employee => String(employee.id) === String(f.employee_id));
   const delegatorRoles = ['hr', 'fin', 'operations_director'];
   // 部门树 (services/departments.may_lead): the same department, a department above it, or the head / co-head of one
@@ -350,6 +352,15 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
 
         <div className="mz-drawer-b">
           <div className="mz-section">账号</div>
+          {!isNew && (
+            <div className="mz-field"><label>登录名</label>
+              <div className="mz-login-ids">
+                <span><small>用户名</small><b>{f.username}</b></span>
+                {linkedEmployee?.emp_no && <span><small>工号</small><b>{linkedEmployee.emp_no}</b></span>}
+                {f.email && <span><small>邮箱</small><b>{f.email}</b></span>}
+              </div>
+              <span className="mz-hint">这几个都可以登录，不分大小写；用户名建好后不能改。</span></div>
+          )}
           {isNew && (
             <div className="mz-field"><label>用户名</label>
               <input className="mz-input" value={f.username} autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={30}
