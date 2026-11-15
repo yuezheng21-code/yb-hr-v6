@@ -2713,5 +2713,55 @@
     "de": "Kontorollen bestätigen",
     "en": "Confirm account roles",
     "ar": "تأكيد أدوار الحسابات"
+  },
+  "我的工作": {
+    "de": "Meine Arbeit",
+    "en": "My work",
+    "ar": "عملي"
+  },
+  "运营 · 现场": {
+    "de": "Betrieb · Standort",
+    "en": "Operations · Site",
+    "ar": "العمليات · الموقع"
+  },
+  "运营 · 工时考勤": {
+    "de": "Betrieb · Arbeitszeit",
+    "en": "Operations · Working time",
+    "ar": "العمليات · ساعات العمل"
+  },
+  "运营 · 数据报表": {
+    "de": "Betrieb · Auswertungen",
+    "en": "Operations · Reports",
+    "ar": "العمليات · التقارير"
+  },
+  "运营 · 编制与仓库": {
+    "de": "Betrieb · Personalbedarf & Lager",
+    "en": "Operations · Staffing & warehouses",
+    "ar": "العمليات · التوظيف والمستودعات"
+  },
+  "人事 · 员工与组织": {
+    "de": "Personal · Mitarbeiter & Organisation",
+    "en": "HR · Staff & organisation",
+    "ar": "الموارد البشرية · الموظفون والتنظيم"
+  },
+  "人事 · 招聘与用工": {
+    "de": "Personal · Recruiting & Einsatz",
+    "en": "HR · Recruiting & hiring",
+    "ar": "الموارد البشرية · التوظيف"
+  },
+  "人事 · 薪酬与政策": {
+    "de": "Personal · Vergütung & Regeln",
+    "en": "HR · Pay & policies",
+    "ar": "الموارد البشرية · الأجور والسياسات"
+  },
+  "商务 · 客户": {
+    "de": "Vertrieb · Kunden",
+    "en": "Sales · Customers",
+    "ar": "المبيعات · العملاء"
+  },
+  "系统与权限": {
+    "de": "System & Berechtigungen",
+    "en": "System & permissions",
+    "ar": "النظام والصلاحيات"
   }
 }
