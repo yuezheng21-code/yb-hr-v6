@@ -422,13 +422,20 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
             </select>
             <span className="mz-hint">仅显示员工所在部门或上级部门的内部管理账号，以及这些部门的负责人；员工没有部门时不能设直属负责人。</span>
           </div>
-          {delegatorRoles.includes(f.role) && (
-            <label className="mz-switch">指定为本部门权限负责人
-              <input type="checkbox" checked={!!f.can_delegate_permissions} disabled={!linkedEmployee?.department || linkedEmployee.status !== 'active'}
-                onChange={e => set('can_delegate_permissions', e.target.checked)} />
-            </label>
-          )}
-          {f.can_delegate_permissions && <span className="mz-hint">该负责人只能给直属管理树内、本部门及下级部门（以及他负责的部门）的在职员工授予低风险权限，授权最长 180 天；不能授权高风险权限或扩大数据范围。</span>}
+          {delegatorRoles.includes(f.role) && (() => {
+            // the server's rule (routers/admin._validate_user_org_settings): an active linked record with a department,
+            // or the account heads a department (部门设置)
+            const headsDepartment = !isNew && tree.some(d => d.head_user_id === f.id || d.co_head_user_id === f.id);
+            const allowed = (linkedEmployee?.status === 'active' && !!linkedEmployee.department) || headsDepartment;
+            return <>
+              <label className="mz-switch">指定为本部门权限负责人
+                <input type="checkbox" checked={!!f.can_delegate_permissions} disabled={!allowed && !f.can_delegate_permissions}
+                  onChange={e => set('can_delegate_permissions', e.target.checked)} />
+              </label>
+              <span className="mz-hint">勾选后，这个账号在「部门员工权限」页面可以给直属下属（本部门及下级部门）临时开通低风险权限（培训记录、管理报表、人员申请），最长 180 天；不能开通高风险权限，也不能扩大数据范围。</span>
+              {!allowed && <span className="mz-hint" style={{ color: 'var(--rd, #c0392b)' }}>现在不能勾选：要先关联一个填了部门的在职员工档案（在 员工花名册 里填部门），或在 组织架构图 › 部门设置 里把这个账号设为某个部门的负责人。</span>}
+            </>;
+          })()}
 
           <div className="mz-section">数据范围</div>
           {(() => {
