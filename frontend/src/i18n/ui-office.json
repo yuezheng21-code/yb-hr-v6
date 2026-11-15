@@ -19243,5 +19243,50 @@
   },
   "装卸工": {
     "de": "Be- und Entlader"
+  },
+  "花名册改了职位、或组织架构图指定了负责人，账号要改成办公室角色（人事、财务、行政、董事长、CEO、运营总监）或从办公室角色改走时，由管理员或董事长在这里确认。仓库和片区之间的角色变动直接生效，不用确认。": {
+    "de": "Ändert das Mitarbeiterverzeichnis eine Position oder legt das Organigramm eine Leitung fest und soll ein Konto dadurch eine Büro-Rolle (Personal, Finanzen, Verwaltung, Vorsitz, CEO, Betriebsleitung) erhalten oder abgeben, bestätigen Administrator oder Vorsitz das hier. Wechsel zwischen Lager- und Regionsrollen gelten sofort."
+  },
+  "显示已处理的": {
+    "de": "Erledigte anzeigen"
+  },
+  "没有待确认的角色变更。": {
+    "de": "Keine Rollenänderungen offen."
+  },
+  "角色变更": {
+    "de": "Rollenänderung"
+  },
+  "已确认，账号角色已改": {
+    "de": "Bestätigt – die Kontorolle wurde geändert"
+  },
+  "已驳回，账号角色不变": {
+    "de": "Abgelehnt – die Kontorolle bleibt"
+  },
+  "账号角色待确认": {
+    "de": "Kontorolle wartet auf Bestätigung"
+  },
+  "账号角色已改为": {
+    "de": "Kontorolle geändert auf"
+  },
+  "待确认的账号角色": {
+    "de": "Zu bestätigende Kontorollen"
+  },
+  "花名册或组织架构图要把账号改成办公室角色（或从办公室角色改走）：到「账号角色确认」点确认或驳回。": {
+    "de": "Mitarbeiterverzeichnis oder Organigramm wollen ein Konto in eine Büro-Rolle (oder aus ihr heraus) ändern: unter „Kontorollen bestätigen“ bestätigen oder ablehnen."
+  },
+  "账号角色变更只能由管理员或董事长确认": {
+    "de": "Rollenänderungen können nur Administrator oder Vorsitz bestätigen"
+  },
+  "这条角色变更不存在": {
+    "de": "Diese Rollenänderung existiert nicht"
+  },
+  "这条角色变更已经处理过了": {
+    "de": "Diese Rollenänderung wurde bereits bearbeitet"
+  },
+  "账号已停用，不能改角色": {
+    "de": "Das Konto ist deaktiviert; die Rolle kann nicht geändert werden"
+  },
+  "账号的角色在这期间已经改过，这条变更作废了": {
+    "de": "Die Rolle des Kontos wurde inzwischen geändert; diese Änderung ist hinfällig"
   }
 }

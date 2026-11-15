@@ -62,6 +62,12 @@ class RoleFollowsOrgTests(unittest.TestCase):
 
     def test_a_worker_named_head_is_raised_to_the_head_role(self):
         out = org_router.update_department(self.by("运营 IT").id, {"head_username": "yuezheng"}, self.ceo, self.db)
+        self.assertEqual([(n["to"], n["changed"], n["pending"]) for n in out["role_changes"]],     # CEO: confirmed first (B)
+                         [("operations_director", False, True)])
+        self.db.refresh(self.yue)
+        self.assertEqual(self.yue.role, "worker")
+        org_router.update_department(self.by("运营 IT").id, {"head_username": ""}, self.admin, self.db)
+        out = org_router.update_department(self.by("运营 IT").id, {"head_username": "yuezheng"}, self.admin, self.db)
         self.assertEqual([(n["from"], n["to"], n["changed"]) for n in out["role_changes"]], [("worker", "operations_director", True)])
         self.db.refresh(self.yue)
         self.assertEqual((self.yue.role, self.yue.bound_warehouse), ("operations_director", None))
@@ -107,7 +113,8 @@ class RoleFollowsOrgTests(unittest.TestCase):
         self.assertEqual(account.role, "operations_director")
         self.assertEqual(self.by("运营 IT").head_user_id, account.id)
         made = E.create_employee(EmployeeCreate(name="Noah", position="财务总监", **body), self.hr, self.db)
-        self.assertEqual(self.db.get(User, self.db.get(Employee, made["id"]).user_id).role, "worker")   # HR: workers only
+        self.assertEqual(self.db.get(User, self.db.get(Employee, made["id"]).user_id).role, "worker")   # HR: confirmed first
+        self.assertEqual((made["role_change"]["status"], made["role_change"]["to"]), ("pending", "fin"))
 
 
 if __name__ == "__main__":

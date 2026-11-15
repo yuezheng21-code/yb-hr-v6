@@ -66,3 +66,22 @@ class Position(Base):
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow(), onupdate=lambda: datetime.utcnow())
+
+
+class RoleChangeRequest(Base):
+    """账号角色确认 (docs/花名册主数据与出入口.md, decision B 2026-11-15): the roster changed a person's position and the
+    linked account would move into or out of an office role — 管理员 or 董事长 confirms before it takes effect."""
+    __tablename__ = "role_change_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    employee_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("employees.id"), nullable=True)
+    position: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    from_role: Mapped[str] = mapped_column(String(20), nullable=False)
+    to_role: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="pending", index=True)  # pending / approved / rejected / superseded
+    requested_by_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.utcnow())
+    decided_by_user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)

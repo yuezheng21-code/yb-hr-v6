@@ -251,18 +251,14 @@ def _create_employee_account(
         username=account_username,
         password_hash=bcrypt.hashpw(initial_password.encode(), bcrypt.gensalt()).decode(),
         display_name=employee.name,
-        # the position names the role (services/org.role_for_position) when an administrator files the person; HR
-        # files workers only (a role beyond 工人 is the administrator's to give)
-        role=(org.role_for_position(employee.position, db) or "worker") if actor is not None and actor.role == "admin" else "worker",
+        # a new account starts as 工人; the role of the position follows (services/role_sync.follow_position)
+        role="worker",
         account_category="employee" if employee.status == "active" else "terminated",
         is_active=employee.status == "active",
     )
     db.add(account)
     db.flush()
     employee.user_id = account.id
-    if account.role != "worker":
-        from backend.services.departments import claim_unique_head
-        claim_unique_head(db, account, actor)   # 董事长 / CEO / 运营总监 fill their empty slot in the org chart
     return account
 
 
@@ -457,13 +453,16 @@ def create_employee(
         actor=user,
     )
     from backend.services.hr_management import ensure_onboarding_tasks
+    from backend.services.role_sync import follow_position
     ensure_onboarding_tasks(db, emp, user.display_name)
     _audit_changes(db, user, emp, {k: None for k, v in emp_data.items() if v not in (None, "")}, "employee.create")
+    role_change = follow_position(db, emp, user)   # the account takes the position's role (an office role: confirmed)
 
     db.commit()
     db.refresh(emp)
     out = _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
     out["account_username"] = account.username   # HR tells the worker (it may have been made from the name)
+    out["role_change"] = role_change
     return out
 
 
@@ -519,6 +518,10 @@ def update_employee(
     for k, v in data.items():
         setattr(emp, k, v)
     _audit_changes(db, user, emp, before, "employee.update")   # every change of a record leaves a trace (F-29)
+    role_change = None
+    if "position" in data and data["position"] != before.get("position"):
+        from backend.services.role_sync import follow_position
+        role_change = follow_position(db, emp, user)   # the account follows the position (office roles: confirmed)
     if {"org_tier", "primary_warehouse", "secondary_warehouses"} & set(data):
         from backend.services.org import check_employee
         check_employee(db, emp)   # 组织层级: office / region tier records have no warehouse
@@ -532,6 +535,8 @@ def update_employee(
             initial_secret=account_password,
             actor=user,
         )
+        from backend.services.role_sync import follow_position
+        role_change = follow_position(db, emp, user)
     elif account_username or account_password:
         raise HTTPException(409, "员工账号已存在，请在用户管理中修改账号或密码")
     else:
@@ -547,7 +552,9 @@ def update_employee(
         # so end the sessions in every WMS they may no longer enter (in the background; an unreachable WMS never blocks)
         from backend.services.wms_sso import revoke_lost
         revoke_lost(db, account)
-    return _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
+    out = _strip_sensitive(EmployeeOut.model_validate(emp).model_dump(), user.role)
+    out["role_change"] = role_change
+    return out
 
 
 @router.delete("/{emp_id}", status_code=204)

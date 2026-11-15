@@ -676,6 +676,8 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
     db.add(emp)
     db.flush()
     _create_employee_account(db, emp)
+    from backend.services.role_sync import follow_position
+    follow_position(db, emp, user)          # the position's role (an office role: confirmed by 管理员 / 董事长)
     from backend.services.hr_management import ensure_onboarding_tasks
     ensure_onboarding_tasks(db, emp, user.display_name)
     t.pool_status = "hired"
@@ -954,7 +956,10 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
                     warnings.append(f"员工档案上的离职日 {emp.leave_date:%d.%m.%Y} 是和旧公司那段劳动关系的，新合同在那以后仍然有效："
                                     "离职日已清空。旧公司的离职申报照常办（见换公司清单）")
                     emp.leave_date = None
-            emp.position = c.position or emp.position
+            if c.position and c.position != emp.position:
+                emp.position = c.position
+                from backend.services.role_sync import follow_position
+                follow_position(db, emp, user)
             emp.primary_warehouse = c.warehouse_code or emp.primary_warehouse
             emp.join_date = emp.join_date or c.start_date
             emp.status = "active"
@@ -1136,8 +1141,10 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
                                created_by=user.display_name)
         old.status = "amended"
         old.pay_switch_pending = False  # the new version carries the switch still due; the HR job only runs active / ended rows
-        if new.position:
+        if new.position and new.position != emp.position:
             emp.position = new.position
+            from backend.services.role_sync import follow_position
+            follow_position(db, emp, user)
         db.add(new)
         db.flush()
         added = may_work.new_problems(db, emp.id, placements_before)

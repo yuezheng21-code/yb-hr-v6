@@ -29,7 +29,8 @@ export default function DepartmentSettings({ token, data, onChanged, onClose }) 
       const out = await fn(); toast(ok(out), 'ok');
       // 角色跟着组织架构走 (services/departments.sync_head_roles): what the head appointment did to the account's role
       for (const n of out?.role_changes || []) toast(n.changed ? `角色已同步 · ${n.user} · ${roleLabel(n.to)}`
-        : `角色没有自动改 · ${n.user} · ${roleLabel(n.from)} ≠ ${roleLabel(n.to)}`, n.changed ? 'ok' : 'err');
+        : n.pending ? `账号角色待确认 · ${n.user} · ${roleLabel(n.to)}`
+        : `角色没有自动改 · ${n.user} · ${roleLabel(n.from)} ≠ ${roleLabel(n.to)}`, n.changed || n.pending ? 'ok' : 'err');
       setEdit(null); await onChanged();
     }
     catch (e) { toast(e.message, 'err'); }

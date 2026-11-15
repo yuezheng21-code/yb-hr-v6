@@ -79,6 +79,7 @@ export const NAV_ITEMS = [
   { key: 'admin',           icon: Gauge, labelKey: 'nav.admin',            roles: ['admin'] },
   { key: 'users',           icon: UserCog, labelKey: 'nav.users',            roles: ['admin','hr'] },
   { key: 'permission_delegation', icon: UserCog, label: '部门员工权限', roles: ['hr','fin','operations_director'] },
+  { key: 'role_confirm',    icon: UserCog, label: '账号角色确认',      roles: ['admin','chair','hr','ceo'] },
   { key: 'settings',        icon: Settings, labelKey: 'nav.settings',         roles: ['admin'] },
   { key: 'integrations',    icon: Link2, labelKey: 'nav.integrations',     roles: ['admin'] },
   { key: 'logs',            icon: ScrollText, labelKey: 'nav.logs',             roles: ['admin'] },

@@ -235,6 +235,20 @@ def _mail(db: Session, user: User) -> dict:
 
 
 # ── 消息 ────────────────────────────────────────────────────────────────────
+def _role_requests(db: Session, user: User) -> dict:
+    """账号角色确认 (decision B): office roles the roster or the org chart asked for, waiting for 管理员 / 董事长."""
+    from backend.services import role_sync
+    from backend.routers.directory import role_label as label
+    rows = role_sync.pending(db)
+    items = []
+    for r in rows:
+        o = role_sync.out(db, r)
+        items.append(_item(f"role{r.id}", "role", f"{o['user']}：{label(r.from_role)} → {label(r.to_role)}",
+                           f"{r.reason or ''} · {o['requested_by'] or ''}", "/role-confirm", r.created_at, "high"))
+    return _group("role_requests", "待确认的账号角色", "/role-confirm", items,
+                  "花名册或组织架构图要把账号改成办公室角色（或从办公室角色改走）：到「账号角色确认」点确认或驳回。")
+
+
 def _messages(db: Session, user: User) -> dict:
     n = MS.unread_count(user, db)["unread"]
     return _group("messages", "未读消息", "/messages", [], "到「消息」打开未读的；看完会自动标为已读。", count=n)
@@ -256,6 +270,8 @@ def _groups(db: Session, user: User) -> list[dict]:
         out.append(_compliance(db, user))
     if user.role == "admin":
         out.append(_assets(db, user))
+    if user.role in ("admin", "chair"):
+        out.append(_role_requests(db, user))
     if user.role in ML.SEND_ROLES:
         out.append(_mail(db, user))
     if user.role != "client":

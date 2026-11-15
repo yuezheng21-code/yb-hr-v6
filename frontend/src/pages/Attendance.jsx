@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import DataModal from '../components/DataModal.jsx';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api.js';
-import { uiText } from '../i18n/uiText.js';
+import { uiText, roleLabel } from '../i18n/uiText.js';
 import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
@@ -105,14 +105,19 @@ export default function Attendance({ token, user }) {
         created = await api('/api/v1/employees', { method:'POST', body:form, token });
       } else {
         const body = Object.fromEntries(CARD_FIELDS.filter(key => key in form).map(key => [key, form[key] === '' ? null : form[key]]));
-        await api(`/api/v1/employees/${editModal}`, { method:'PUT', body, token });
+        created = await api(`/api/v1/employees/${editModal}`, { method:'PUT', body, token });
       }
+
       setEditModal(null);
-      if (created?.id && isHR) navigate(`/employees/${created.id}?tab=basic`);   // F-29: go on with the personnel data
+      if (editModal === 'new' && created?.id && isHR) navigate(`/employees/${created.id}?tab=basic`);   // F-29: go on with the personnel data
       load();
+      // 账号角色跟着职位走 (decision B): applied, or waiting for 管理员 / 董事长 to confirm an office role (one toast)
+      const change = created?.role_change;
       showToast(editModal === 'new'
         ? `员工档案和工人登录账号已创建${created?.account_username ? `：用户名 ${created.account_username}（也可以用工号 ${created.emp_no || ''} 登录）` : ''}`
-        : '员工已更新');
+          + (change?.status === 'pending' ? ` · 账号角色待确认 · ${roleLabel(change.to)}` : change?.status === 'applied' ? ` · 账号角色已改为 · ${roleLabel(change.to)}` : '')
+        : change?.status === 'pending' ? `员工已更新 · 账号角色待确认 · ${roleLabel(change.to)}`
+        : change?.status === 'applied' ? `员工已更新 · 账号角色已改为 · ${roleLabel(change.to)}` : '员工已更新');
     } catch (e) {
       showToast(e.message, 'err');
     }

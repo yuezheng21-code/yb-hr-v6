@@ -345,9 +345,11 @@ def _set_role(db: Session, account, role: str, actor, why: str) -> None:
 
 
 def sync_head_roles(db: Session, row: Department, before: dict, actor) -> list[dict]:
-    """After a head / co-head or their role was set: a head whose account sits below the department's head role gets
-    that role (bindings its tier does not have are dropped; recorded); an office role is kept and reported."""
+    """After a head / co-head or their role was set: a head whose account sits below the department's head role moves
+    up to it — at once when 管理员 / 董事长 made the appointment, else after their confirmation (services/role_sync,
+    decision B); an office role is kept and reported."""
     from backend.models.user import User
+    from backend.services import role_sync
     notices = []
     for field, role_field in (("head_user_id", "head_role"), ("co_head_user_id", "co_head_role")):
         uid, want = getattr(row, field), getattr(row, role_field) or ""
@@ -356,13 +358,13 @@ def sync_head_roles(db: Session, row: Department, before: dict, actor) -> list[d
         account = db.get(User, uid)
         if account is None or account.role == want:
             continue
+        note = {"user": account.display_name, "user_id": account.id, "from": account.role, "to": want,
+                "department": row.name, "changed": False, "pending": False}
         if _rank(account.role) < _rank(want):
-            notices.append({"user": account.display_name, "user_id": account.id, "from": account.role, "to": want,
-                            "department": row.name, "changed": True})
-            _set_role(db, account, want, actor, f"{row.name} 负责人")
-        else:
-            notices.append({"user": account.display_name, "user_id": account.id, "from": account.role, "to": want,
-                            "department": row.name, "changed": False})
+            result = role_sync.request_or_apply(db, account, want, actor, why=f"{row.name} 负责人")
+            note["changed"] = bool(result and result["status"] == "applied")
+            note["pending"] = bool(result and result["status"] == "pending")
+        notices.append(note)
     db.flush()
     return notices
 

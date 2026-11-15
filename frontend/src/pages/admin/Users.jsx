@@ -46,6 +46,7 @@ export default function Users({ token, user }) {
   const [resetFor, setResetFor] = useState(null);   // the account whose password the admin resets (row button)
   const [resetPw, setResetPw] = useState('');
   const [warehouses, setWarehouses] = useState([]);
+  const [pendingRoles, setPendingRoles] = useState({});
   const [orgMeta, setOrgMeta] = useState({ regions: [], role_tiers: {} });   // 组织层级: tiers and the region list
   const [suppliers, setSuppliers] = useState([]);
   const [employees, setEmployees] = useState([]);
@@ -65,6 +66,8 @@ export default function Users({ token, user }) {
     load();
     api('/api/v1/warehouses', { token }).then(setWarehouses).catch(() => {});
     api('/api/v1/org/meta', { token }).then(setOrgMeta).catch(() => {});
+    // 账号角色确认 (decision B): role changes the roster filed that wait for 管理员 / 董事长
+    api('/api/v1/org/role-requests', { token }).then(d => setPendingRoles(Object.fromEntries((d.requests || []).map(r => [r.user_id, r])))).catch(() => {});
     api('/api/v1/suppliers', { token }).then(setSuppliers).catch(() => {});
     api('/api/v1/employees?limit=5000', { token }).then(setEmployees).catch(() => {});
     api('/api/v1/admin/permission-matrix', { token }).then(data => {
@@ -296,7 +299,7 @@ export default function Users({ token, user }) {
         <UserDrawer
           drawer={drawer} setDrawer={setDrawer} onSave={save} onToggle={toggleActive}
           warehouses={warehouses} suppliers={suppliers} employees={employees} users={users}
-          isSelf={drawer.form.id === user.id} orgMeta={orgMeta}
+          isSelf={drawer.form.id === user.id} orgMeta={orgMeta} pendingRole={pendingRoles[drawer.form.id]}
         />
       )}
       {resetFor && (
@@ -317,7 +320,7 @@ export default function Users({ token, user }) {
   );
 }
 
-function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers, employees, users, isSelf, orgMeta = { regions: [], role_tiers: {} } }) {
+function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers, employees, users, isSelf, orgMeta = { regions: [], role_tiers: {} }, pendingRole }) {
   const f = drawer.form;
   const isNew = drawer.mode === 'new';
   // functional update: a click that sets several fields (role + the bindings its tier drops) keeps every one of them;
@@ -427,7 +430,14 @@ function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers
               </button>
             ))}
           </div>
-          {expected && expected.role !== f.role && (
+          {pendingRole && (
+            <div className="mz-hint" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', color: 'var(--warn, #b7791f)' }}>
+              <span>待确认</span><b>{ROLE_META[pendingRole.to_role]?.label || pendingRole.to_role}</b>
+              <span>{pendingRole.reason}</span>
+              <a className="mz-link" href="/role-confirm">账号角色确认</a>
+            </div>
+          )}
+          {expected && expected.role !== f.role && !pendingRole && (
             <div className="mz-hint" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <span>{expected.from === 'head' ? '组织架构：负责' : '档案职位'}</span><b>{expected.what}</b>
               <span>→</span><b>{ROLE_META[expected.role]?.label || expected.role}</b>

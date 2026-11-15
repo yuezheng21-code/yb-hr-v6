@@ -309,3 +309,36 @@ def merge_positions(body: dict = Body(...), user: User = Depends(get_current_use
     positions.audit(db, user, "position.merge", target.id, {"from": source, "to": target.name, "employees": moved})
     db.commit()
     return {"to": target.name, "employees": moved}
+
+
+# ── 账号角色确认 (decision B: an office role from the roster or the org chart is confirmed by 管理员 / 董事长) ──
+
+@router.get("/role-requests")
+def list_role_requests(include_done: int = Query(0, ge=0, le=1), user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """管理员 / 董事长 confirm; 人事 and CEO see what waits (they file these by editing the roster / org chart)."""
+    from backend.models.org_structure import RoleChangeRequest
+    from backend.services import role_sync
+    if user.role not in role_sync.CONFIRMERS | {"hr", "ceo"}:
+        raise HTTPException(403, "Forbidden")
+    stmt = select(RoleChangeRequest).order_by(RoleChangeRequest.created_at.desc())
+    if not include_done:
+        stmt = stmt.where(RoleChangeRequest.status == "pending")
+    return {"requests": [role_sync.out(db, r) for r in db.scalars(stmt.limit(200)).all()],
+            "can_confirm": user.role in role_sync.CONFIRMERS}
+
+
+@router.post("/role-requests/{request_id}/{decision}")
+def decide_role_request(request_id: int, decision: str, user: User = Depends(get_current_user),
+                        db: Session = Depends(get_db)):
+    from backend.services import role_sync
+    if decision not in ("approve", "reject"):
+        raise HTTPException(404, "Not found")
+    row = role_sync.decide(db, request_id, decision == "approve", user)
+    db.commit()
+    if decision == "approve":
+        from backend.services.wms_sso import revoke_lost
+        account = db.get(User, row.user_id)
+        if account is not None:
+            revoke_lost(db, account)   # a lower role loses WMS access at once (as in 用户管理)
+    return role_sync.out(db, row)

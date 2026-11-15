@@ -68,4 +68,4 @@ from backend.models.wms_link import WmsOrderMapping  # noqa: F401,E402  (P0-8 �
 from backend.models.cost_model import CostParameterSet, OperationCostStandard  # noqa: F401,E402  (费用标准与毛利测算: cost parameters per entity + standard minutes per code, versioned)
 
 from backend.models.automation import AutomationSubscription, AutomationFollowup, AutomationRun  # noqa: F401
-from backend.models.org_structure import Department, DepartmentAssignment, Position  # noqa: F401,E402  (部门主数据, 兼任, 职位表)
+from backend.models.org_structure import Department, DepartmentAssignment, Position, RoleChangeRequest  # noqa: F401,E402  (部门主数据, 兼任, 职位表, 角色确认)

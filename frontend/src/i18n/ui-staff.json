@@ -2708,5 +2708,10 @@
     "de": "Diese Rolle übernehmen",
     "en": "Use this role",
     "ar": "اعتماد هذا الدور"
+  },
+  "账号角色确认": {
+    "de": "Kontorollen bestätigen",
+    "en": "Confirm account roles",
+    "ar": "تأكيد أدوار الحسابات"
   }
 }
