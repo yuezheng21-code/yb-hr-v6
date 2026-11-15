@@ -320,7 +320,9 @@ export default function Users({ token, user }) {
 function UserDrawer({ drawer, setDrawer, onSave, onToggle, warehouses, suppliers, employees, users, isSelf, orgMeta = { regions: [], role_tiers: {} } }) {
   const f = drawer.form;
   const isNew = drawer.mode === 'new';
-  const set = (k, v) => setDrawer({ ...drawer, form: { ...f, [k]: v } });
+  // functional update: a click that sets several fields (role + the bindings its tier drops) keeps every one of them;
+  // with the form captured at render, the second set started from the old form and put the old role back
+  const set = (k, v) => setDrawer(d => ({ ...d, form: { ...d.form, [k]: v } }));
   const linkedEmployee = employees.find(employee => String(employee.id) === String(f.employee_id));
   const delegatorRoles = ['hr', 'fin', 'operations_director'];
   // 部门树 (services/departments.may_lead): the same department, a department above it, or the head / co-head of one
