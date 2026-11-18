@@ -19453,5 +19453,125 @@
   },
   "工人账号不绑定仓库：按花名册的主仓库和次仓库打卡、派工。": {
     "de": "Konten von Lagerhelfern sind an kein Lager gebunden: Stempeln und Einsatz nach Haupt- und Nebenlager aus der Personalliste."
+  },
+  "超时是哪来的：哪些仓库、星期几、哪个客户的活、哪些人。按每人每天的工时记录算（一个人一天在几个仓库的工时加在一起；被驳回的不算）。只看不改。": {
+    "de": "Woher die Überstunden kommen: welche Lager, welche Wochentage, die Arbeit welches Kunden, welche Personen. Gerechnet aus den erfassten Arbeitszeiten je Person und Tag (Stunden einer Person an mehreren Lagern am selben Tag werden addiert; abgelehnte Einträge zählen nicht). Nur Ansicht, keine Änderung."
+  },
+  "近 {0} 周": {
+    "de": "Letzte {0} Wochen"
+  },
+  "这段时间没有工时记录。": {
+    "de": "Für diesen Zeitraum gibt es keine Arbeitszeiteinträge."
+  },
+  "人天": {
+    "de": "Personentage"
+  },
+  "超过 {0} 小时": {
+    "de": "Über {0} Stunden"
+  },
+  "超过 {0} 小时（法定上限）": {
+    "de": "Über {0} Stunden (gesetzliche Höchstgrenze)"
+  },
+  "超出 {0} 小时的部分，要补休": {
+    "de": "Stunden über {0} Stunden, auszugleichen"
+  },
+  "超过 {0} 小时的占比": {
+    "de": "Anteil über {0} Stunden"
+  },
+  "超出 {0} 小时的部分": {
+    "de": "Stunden über {0} Stunden"
+  },
+  "主要原因（粗略判断）": {
+    "de": "Hauptursache (grobe Einschätzung)"
+  },
+  "没有超过 {0} 小时的": {
+    "de": "Keine Tage über {0} Stunden"
+  },
+  "班次本身排得长": {
+    "de": "Schichten sind zu lang geplant"
+  },
+  "多数是人手少的日子": {
+    "de": "Meist an Tagen mit zu wenig Personal"
+  },
+  "多数是活多或货来晚的日子": {
+    "de": "Meist an Tagen mit viel Arbeit oder verspäteter Ware"
+  },
+  "超时 {0} 天：人少 {1} 天，人齐 {2} 天": {
+    "de": "{0} Tage mit Überstunden: {1} mit zu wenig Personal, {2} voll besetzt"
+  },
+  "星期几": {
+    "de": "Wochentag"
+  },
+  "星期": {
+    "de": "Wochentag"
+  },
+  "周一": {
+    "de": "Mo"
+  },
+  "周二": {
+    "de": "Di"
+  },
+  "周三": {
+    "de": "Mi"
+  },
+  "周四": {
+    "de": "Do"
+  },
+  "周五": {
+    "de": "Fr"
+  },
+  "周六": {
+    "de": "Sa"
+  },
+  "周日": {
+    "de": "So"
+  },
+  "哪个客户的活": {
+    "de": "Arbeit für welchen Kunden"
+  },
+  "按工时记录上的工作包算；没有工作包的，仓库只服务一个客户时算给这个客户。": {
+    "de": "Nach dem Arbeitspaket des Zeiteintrags; ohne Arbeitspaket zählt der Tag zum Kunden, wenn das Lager nur einen Kunden bedient."
+  },
+  "原因和对应的做法": {
+    "de": "Ursachen und was dagegen hilft"
+  },
+  "这个仓库超过四成的人天都在 {0} 小时以上：不是偶然，是班排长了。把班次改成 {1} 小时，或固定加一个 {2}–{3} 小时的接力班。": {
+    "de": "In diesem Lager liegen über 40 % der Personentage über {0} Stunden: kein Zufall, die Schichten sind zu lang geplant. Schichten auf {1} Stunden umstellen oder fest eine Ablöseschicht von {2}–{3} Stunden einplanen."
+  },
+  "超时的那些天，到岗的人比平时同一个星期几少：缺勤或没排够。要有随叫随到的替岗人员。": {
+    "de": "An den Tagen mit Überstunden waren weniger Personen da als sonst am selben Wochentag: Ausfälle oder zu knapp geplant. Es braucht kurzfristig abrufbare Ablösekräfte."
+  },
+  "人到齐了还是超时：活多了或货来晚了。中午就看进度提前叫人，并用这张表跟客户谈截止时间和加急费。": {
+    "de": "Voll besetzt und trotzdem Überstunden: mehr Arbeit oder verspätete Ware. Schon mittags den Fortschritt prüfen und früh Verstärkung holen; mit dieser Auswertung beim Kunden Annahmeschluss und Eilzuschlag verhandeln."
+  },
+  "原因是按数据粗略判断的，只作参考：超时那天到岗人数低于这个仓库同一个星期几平时人数的 {0}%，算「人少」。": {
+    "de": "Die Ursache ist eine grobe Einschätzung aus den Daten, nur als Hinweis: Liegt die Besetzung an einem Überstundentag unter {0} % der üblichen Besetzung dieses Lagers am selben Wochentag, gilt der Tag als „zu wenig Personal“."
+  },
+  "超过 {0} 小时最多的人": {
+    "de": "Personen mit den meisten Tagen über {0} Stunden"
+  },
+  "没有人超过 {0} 小时。": {
+    "de": "Niemand war über {0} Stunden."
+  },
+  "上班天数": {
+    "de": "Arbeitstage"
+  },
+  "超过 {0} 小时的天数": {
+    "de": "Tage über {0} Stunden"
+  },
+  "最长的一天": {
+    "de": "Längster Tag"
+  },
+  "平均每周工时": {
+    "de": "Ø Stunden je Woche"
+  },
+  "还有 {0} 人超过 {1} 小时，没有列出。": {
+    "de": "Weitere {0} Personen über {1} Stunden sind nicht aufgeführt."
+  },
+  "平均每周工时按这个人在这段时间里第一天到最后一天上班之间算；法律要求 {0} 个月平均不超过每周 {1} 小时（§ {2} ArbZG）。": {
+    "de": "Die durchschnittlichen Wochenstunden werden zwischen dem ersten und dem letzten Arbeitstag der Person im Zeitraum gerechnet; gesetzlich gilt: im Durchschnitt von {0} Monaten höchstens {1} Stunden je Woche (§ {2} ArbZG)."
+  },
+  "未归属客户": {
+    "de": "Keinem Kunden zugeordnet"
   }
 }
