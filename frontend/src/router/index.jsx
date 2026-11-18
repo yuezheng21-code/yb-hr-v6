@@ -58,6 +58,7 @@ export const NAV_ITEMS = [
   { key: 'org_chart',       icon: Network, label: '组织架构图',      roles: ['admin','office_admin','hr','wh','fin','mgr','sup'] },
   { key: 'hr_management',   icon: UserCog, label: '人事管理', roles: ['admin','hr','wh','fin','mgr','sup'] },
   { key: 'personnel_changes', icon: ClipboardList, label: '工人变更汇总', roles: ['admin','hr','wh','fin','mgr','sup'] },
+  { key: 'prestart',        icon: BadgeCheck, label: '岗前准备',         roles: ['admin','hr','wh','warehouse_manager','mgr'] },
   { key: 'skills',          icon: BadgeCheck, label: '技能与资质', roles: ['admin','hr','mgr','wh','sup','warehouse_manager','team_leader','operations_director','regional_manager'] },
   { group: '人事 · 招聘与用工' },
   { key: 'recruit',         icon: Target, labelKey: 'nav.recruit',          roles: ['admin','hr','mgr'] },

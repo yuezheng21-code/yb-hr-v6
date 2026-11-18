@@ -61,6 +61,8 @@ class Position(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
+    # the German job title printed in contracts, payslips and documents (Tätigkeit); empty → the name
+    name_de: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="")
     tier: Mapped[str] = mapped_column(String(10), nullable=False, default="site")
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

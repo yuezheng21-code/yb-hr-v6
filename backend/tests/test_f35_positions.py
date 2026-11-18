@@ -101,7 +101,8 @@ class PositionTests(unittest.TestCase):
     def test_the_pages_get_the_list(self):
         meta = org_router.meta(user=self.hr, db=self.db)
         self.assertEqual(meta["positions"][0]["tier"], "office")
-        self.assertIn({"id": self.pos("驻仓组长").id, "name": "驻仓组长", "role": "team_leader", "tier": "site"}, meta["positions"])
+        self.assertIn({"id": self.pos("驻仓组长").id, "name": "驻仓组长", "name_de": "Teamleiter Lager", "role": "team_leader",
+                       "tier": "site"}, meta["positions"])
 
 
 if __name__ == "__main__":

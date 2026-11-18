@@ -661,6 +661,10 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
     if t.pool_status == "hired" and "→ 员工" in (t.notes or ""):
         raise HTTPException(400, "该候选人已转为员工")
     from backend.routers.employees import _create_employee_account, _next_emp_no
+    from backend.services import positions
+    # 职位表 (decision A): the position HR picks; else the candidate's wished one only when it is a listed position
+    position = (positions.require_position(db, body.position) if body.position
+                else (t.position if positions.by_name(db, t.position) is not None else None))
     rate = body.hourly_rate or t.expected_rate
     if (body.source_type or "own") == "own":
         floor = minimum_wage_floor(db, max(body.join_date or business_date(), business_date()))
@@ -669,7 +673,7 @@ def hire_from_talent(talent_id: int, body: HireIn, user: User = Depends(get_curr
         elif rate < floor:
             raise HTTPException(400, f"时薪 €{rate:.2f} 低于适用的最低工资 €{floor:.2f}/h（MiLoG）")
     emp = Employee(emp_no=_next_emp_no(db), name=t.name, phone=t.phone, nationality=t.nationality,
-                   languages=t.languages, skills=t.skills, position=body.position or t.position,
+                   languages=t.languages, skills=t.skills, position=position,
                    primary_warehouse=body.primary_warehouse, grade=body.grade,
                    hourly_rate=rate, source_type=body.source_type,
                    supplier_id=body.supplier_id, biz_line=body.biz_line, status="active", join_date=body.join_date)
@@ -853,6 +857,8 @@ def create_contract(emp_id: int, body: ContractIn, user: User = Depends(get_curr
     _hr(user)
     require_permission(user, "employees.write")
     emp = _scoped_emp(db, emp_id, user, "employees.write")
+    from backend.services.positions import require_position
+    body.position = require_position(db, body.position, emp.position)   # 职位表 (decision A): the contract's position too
     home_before = emp.primary_warehouse
     body.employer_entity_id = _contract_employer(db, emp, body.employer_entity_id)
     warnings, checked = _check_contract(body, db, emp.id)
@@ -1087,6 +1093,9 @@ def amend_contract(contract_id: int, body: AmendIn, user: User = Depends(get_cur
     if old.status != "active":
         raise HTTPException(400, "只能修改生效中的合同")
     emp = _scoped_emp(db, old.employee_id, user, "employees.write")
+    if body.position:
+        from backend.services.positions import require_position
+        body.position = require_position(db, body.position, old.position)   # 职位表 (decision A)
     if body.employer_entity_id is not None and body.employer_entity_id != (old.employer_entity_id or emp.entity_id):
         # the employer is a party to the contract: another one is a new employment relationship (new contract or a
         # written transfer agreement; a Betriebsübergang § 613a BGB moves it by law — 需确认 with the lawyer)

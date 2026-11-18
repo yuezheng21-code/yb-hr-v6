@@ -184,6 +184,12 @@ STAT_LABELS = [("lst", "Lohnsteuer"), ("soli", "Solidaritätszuschlag"), ("kist"
                ("av", "Arbeitslosenversicherung (AN)"), ("pv", "Pflegeversicherung (AN)")]
 
 
+def _position_title(emp):
+    """职位表: the German title of the position (a free-typed one as it is)."""
+    from backend.services.positions import title_of
+    return title_of(emp)
+
+
 def payslip_pdf(company: dict, slip, emp, earnings: list, statutory: dict, other: list) -> bytes:
     y, m = slip.period.split("-")
     d = DocBuilder(company, f"Entgeltabrechnung {m}/{y}")
@@ -191,7 +197,7 @@ def payslip_pdf(company: dict, slip, emp, earnings: list, statutory: dict, other
            [("Personalnummer", emp.emp_no), ("Abrechnungsmonat", f"{m}/{y}"), ("Beleg-Nr.", slip.slip_no),
             ("Erstellt am", de_date(slip.issued_at or datetime.utcnow())), ("Steuer-ID", emp.tax_id),
             ("SV-Nummer", emp.social_security_no), ("Eintritt", de_date(emp.join_date)),
-            ("Tätigkeit", emp.position)])
+            ("Tätigkeit", _position_title(emp))])
     d.table(["Bezüge", "Menge", "Einheit", "Satz", "Betrag"],
             [[e.get("label"), num(e.get("qty")) if e.get("qty") not in (None, "") else "", e.get("unit") or "",
               eur(e["rate"]) if e.get("rate") not in (None, "") else "", eur(e.get("amount"))] for e in earnings],

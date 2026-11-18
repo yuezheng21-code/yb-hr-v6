@@ -80,6 +80,9 @@ DEFAULTS: dict[str, Any] = {
     # at the clock-out ("declared"; the old "statutory" auto top-up is gone and a stored "statutory" acts as "declared");
     # "recorded" books only the clocked breaks. A break short of § 4 ArbZG is an ArbZG finding, hours are never cut.
     "clock_auto_timesheets": True,
+    # 岗前准备 (services/prestart, owner 2026-11-18): an own site worker's first clock-in waits until the onboarding
+    # papers, trainings and PPE are done in the system. Off only in an emergency (then the 岗前准备 list still shows it).
+    "prestart_gate": True,
     "auto_break_policy": "declared",
     "planned_break_minutes": 30,   # 1.7: 「Pause genommen: 30 min?」 — the break the clock-out asks about
     "invoice_payment_days": 14,

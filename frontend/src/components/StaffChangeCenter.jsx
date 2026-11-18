@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../services/api.js';
 import { useToast } from '../context/ToastContext.jsx';
+import PositionSelect from './PositionSelect.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
-const LABELS = { warehouse_transfer: '长期调仓', business_line: '业务线/合同变更' };
+const LABELS = { warehouse_transfer: '长期调仓', business_line: '业务线/合同变更', position: '调岗' };
 const STATUS = { pending: '待人事确认', scheduled: '已确认待生效', executed: '已生效', rejected: '已驳回' };
 
 export default function StaffChangeCenter({ token, user }) {
@@ -81,16 +82,19 @@ export default function StaffChangeCenter({ token, user }) {
           <option value="">选择员工</option>{employees.map(person => <option key={person.id} value={person.id}>{person.emp_no} · {person.name}</option>)}
         </select></label>
         <label>申请类型<select className="fsl" value={form.change_type} onChange={e => setForm({ ...form, change_type: e.target.value, target_value: '' })}>
-          <option value="warehouse_transfer">长期调仓</option><option value="business_line">业务线/合同变更</option>
+          <option value="warehouse_transfer">长期调仓</option><option value="business_line">业务线/合同变更</option><option value="position">调岗</option>
         </select></label>
-        <label>{form.change_type === 'warehouse_transfer' ? '目标仓库' : '目标业务线'}
+        {form.change_type === 'position'
+          ? <label>目标职位<PositionSelect token={token} className="fsl" required value={form.target_value} onChange={v => setForm({ ...form, target_value: v })} /></label>
+          : <label>{form.change_type === 'warehouse_transfer' ? '目标仓库' : '目标业务线'}
           <select className="fsl" required value={form.target_value} onChange={e => setForm({ ...form, target_value: e.target.value })}>
             <option value="">选择目标</option>
             {form.change_type === 'warehouse_transfer'
               ? warehouses.map(site => <option key={site.code} value={site.code}>{site.code} · {site.name}</option>)
               : lines.map(line => <option key={line} value={line}>{line}</option>)}
           </select>
-        </label>
+        </label>}
+        {form.change_type === 'position' && <span className="mz-hint" style={{ gridColumn: '1 / -1' }}>人事确认后，员工档案的职位和劳动合同一起改；新职位要是对应办公室角色（人事、财务、行政、总监等），账号角色还要管理员或董事长在「账号角色确认」里确认。</span>}
         <label>生效日期<input className="fi" type="date" required min={today()} value={form.effective_date} onChange={e => setForm({ ...form, effective_date: e.target.value })} /></label>
         <label style={{ gridColumn: '1 / -1' }}>调动原因<textarea className="fi" required minLength={3} maxLength={1000} value={form.reason} onChange={e => setForm({ ...form, reason: e.target.value })} /></label>
         <div><button className="mz-btn mz-btn-primary" disabled={busy || !form.employee_id || !form.target_value}>提交人事确认</button></div>

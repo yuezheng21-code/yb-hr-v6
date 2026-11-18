@@ -19288,5 +19288,89 @@
   },
   "账号的角色在这期间已经改过，这条变更作废了": {
     "de": "Die Rolle des Kontos wurde inzwischen geändert; diese Änderung ist hinfällig"
+  },
+  "工人第一次上班前，人事专员或驻仓经理要在系统里办完：签好的劳动合同、入职任务、培训记录（职业安全、现场 SOP、工时记录）、安全用品发放并由本人签收。没办完的新工人不能上班打卡。": {
+    "de": "Vor dem ersten Arbeitstag erledigen Personalsachbearbeitung oder Lagerleitung im System: unterschriebener Arbeitsvertrag, Einarbeitungsaufgaben, Unterweisungen (Arbeitssicherheit, Standort-SOP, Zeiterfassung), Ausgabe der Schutzausrüstung mit Empfangsbestätigung. Neue Mitarbeiter ohne diese Schritte können nicht einstempeln."
+  },
+  "上班打卡检查已在系统设置里关闭：没办完的新工人现在也能打卡。": {
+    "de": "Die Prüfung beim Einstempeln ist in den Systemeinstellungen ausgeschaltet: Neue Mitarbeiter können derzeit auch ohne vollständige Unterlagen einstempeln."
+  },
+  "也看已经上岗的人": {
+    "de": "Auch bereits eingesetzte Mitarbeiter anzeigen"
+  },
+  "没有等待上岗的新工人。": {
+    "de": "Keine neuen Mitarbeiter vor dem ersten Einsatz."
+  },
+  "没有人。": {
+    "de": "Niemand."
+  },
+  "还缺": {
+    "de": "Fehlt noch"
+  },
+  "可以上岗": {
+    "de": "Einsatzbereit"
+  },
+  "已上岗，有缺项": {
+    "de": "Im Einsatz, mit Lücken"
+  },
+  "不能上岗": {
+    "de": "Nicht einsatzbereit"
+  },
+  "办理": {
+    "de": "Bearbeiten"
+  },
+  "岗前准备：新工人第一次上班打卡前必须办完岗前材料、培训和安全用品（只在紧急时临时关闭）": {
+    "de": "Einsatzvorbereitung: Neue Mitarbeiter können erst einstempeln, wenn Unterlagen, Unterweisungen und Schutzausrüstung erledigt sind (nur im Notfall vorübergehend ausschalten)"
+  },
+  "这项入职任务由人事办理（雇佣条款、工作许可、工资资料）；驻仓经理办培训、安全用品和现场任务": {
+    "de": "Diese Aufgabe erledigt die Personalabteilung (Arbeitsbedingungen, Arbeitserlaubnis, Lohnunterlagen); die Lagerleitung erledigt Unterweisungen, Schutzausrüstung und Standortaufgaben"
+  },
+  "调岗": {
+    "de": "Positionswechsel"
+  },
+  "目标职位": {
+    "de": "Neue Position"
+  },
+  "人事确认后，员工档案的职位和劳动合同一起改；新职位要是对应办公室角色（人事、财务、行政、总监等），账号角色还要管理员或董事长在「账号角色确认」里确认。": {
+    "de": "Nach Bestätigung durch die Personalabteilung werden Position in der Personalakte und Arbeitsvertrag geändert; führt die neue Position zu einer Büro-Rolle (Personal, Finanzen, Verwaltung, Leitung), bestätigen Administrator oder Vorsitz die Kontorolle unter „Kontorollen bestätigen“."
+  },
+  "调岗的目标职位要从职位表里选（在 组织架构图 › 职位设置 里维护）": {
+    "de": "Die neue Position muss aus der Positionsliste gewählt werden (Organigramm › Positionen verwalten)"
+  },
+  "目标职位与员工当前职位相同": {
+    "de": "Die neue Position entspricht der aktuellen Position"
+  },
+  "调岗申请待人事确认": {
+    "de": "Positionswechsel wartet auf Bestätigung der Personalabteilung"
+  },
+  "调岗已确认生效": {
+    "de": "Positionswechsel bestätigt und wirksam"
+  },
+  "岗位（职位表）": {
+    "de": "Position (Positionsliste)"
+  },
+  "职位（职位表）": {
+    "de": "Position (Positionsliste)"
+  },
+  "选择职位": {
+    "de": "Position wählen"
+  },
+  "不改": {
+    "de": "Unverändert"
+  },
+  "建立员工档案": {
+    "de": "Personalakte anlegen"
+  },
+  "德语名称": {
+    "de": "Deutsche Bezeichnung"
+  },
+  "德语名称（合同、工资条上用）": {
+    "de": "Deutsche Bezeichnung (für Verträge und Lohnabrechnungen)"
+  },
+  "德语职位名称最多 60 个字符": {
+    "de": "Die deutsche Positionsbezeichnung darf höchstens 60 Zeichen haben"
+  },
+  "建立入职任务清单": {
+    "de": "Einarbeitungsliste anlegen"
   }
 }

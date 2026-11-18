@@ -34,13 +34,41 @@ SEED = (
 )
 
 
+# German job titles (Tätigkeit) printed in contracts, payslips and documents
+SEED_DE = {
+    "董事长": "Vorsitzender der Geschäftsführung", "CEO": "Geschäftsführer", "运营总监": "Betriebsleiter",
+    "财务总监": "Leiter Finanzen", "财务专员": "Sachbearbeiter Finanzen", "会计": "Buchhalter",
+    "人事经理": "Personalleiter", "人事专员": "Personalsachbearbeiter", "行政专员": "Verwaltungsangestellter",
+    "商务专员": "Vertriebsmitarbeiter", "IT 管理员": "IT-Administrator", "区域经理": "Regionalleiter",
+    "驻仓经理": "Lagerleiter", "驻仓组长": "Teamleiter Lager", "仓库工人": "Lagerhelfer", "叉车工": "Staplerfahrer",
+    "装卸工": "Be- und Entlader",
+}
+
+
 def ensure_seed(db: Session) -> bool:
     if db.scalar(select(func.count(Position.id))):
         return False
     for n, (name, role, tier) in enumerate(SEED):
-        db.add(Position(name=name, role=role, tier=tier, sort_order=n * 10))
+        db.add(Position(name=name, name_de=SEED_DE.get(name), role=role, tier=tier, sort_order=n * 10))
     db.flush()
     return True
+
+
+def backfill_titles(db: Session) -> int:
+    """Seeded positions made before the German title existed get theirs (once: a cleared title stays "")."""
+    rows = db.scalars(select(Position).where(Position.name_de.is_(None))).all()
+    for row in rows:
+        row.name_de = SEED_DE.get(row.name, "")
+    db.flush()
+    return len(rows)
+
+
+def title_de(db: Optional[Session], name: Optional[str]) -> Optional[str]:
+    """The German title of a listed position for documents; any other value as it is."""
+    if db is None or not (name or "").strip():
+        return name
+    row = by_name(db, name)
+    return (row.name_de or row.name) if row is not None else name
 
 
 def ordered(db: Session) -> list[Position]:
@@ -59,13 +87,24 @@ def role_of(db: Session, name: Optional[str]) -> Optional[str]:
     return (row.role or None) if row is not None else None
 
 
+def by_title(db: Session, title: Optional[str]) -> Optional[Position]:
+    title = (title or "").strip()
+    return db.scalar(select(Position).where(Position.name_de == title)) if title else None
+
+
 def require_position(db: Session, name: Optional[str], current: Optional[str] = None) -> Optional[str]:
-    """None / '' → None; a listed position, or the record's own current value (written before the list) → kept;
-    anything else → 422 naming where the list is kept."""
+    """None / '' → None; a listed position (by its name, or its German title → its name), or the record's own current
+    value (written before the list) → kept; anything else → 422 naming where the list is kept. Without any list (a
+    deployment that has not set one up) a position is free text as before."""
     name = (name or "").strip()
     if not name:
         return None
     if by_name(db, name) is not None or (current and name == current.strip()):
+        return name
+    titled = by_title(db, name)
+    if titled is not None:
+        return titled.name
+    if not db.scalar(select(func.count(Position.id))):
         return name
     raise HTTPException(422, f"职位「{name}」不在职位表里：请从列表里选，或先在 组织架构图 › 职位设置 里添加")
 
@@ -86,6 +125,13 @@ def apply(db: Session, row: Optional[Position], body: dict, user) -> Position:
     other = by_name(db, row.name)
     if other is not None and other is not row:
         raise HTTPException(400, f"已经有职位叫「{row.name}」")
+    if "name_de" in body:
+        title = str(body.get("name_de") or "").strip()
+        if len(title) > 60:
+            raise HTTPException(400, "德语职位名称最多 60 个字符")
+        row.name_de = title
+    elif creating:
+        row.name_de = ""
     if "tier" in body:
         if body.get("tier") not in TIERS:
             raise HTTPException(400, "层级只能是 办公室 / 片区 / 现场")
@@ -135,3 +181,14 @@ def audit(db: Session, user, action: str, target_id, detail: dict) -> None:
     db.add(AuditLog(username=getattr(user, "username", "?"), user_display=getattr(user, "display_name", None),
                     action=action, target_table="positions", target_id=str(target_id),
                     detail=json.dumps(detail, ensure_ascii=False)))
+
+
+def title_of(row) -> Optional[str]:
+    """The German title of a record's position (an employee or a contract), read in the record's own session."""
+    position = getattr(row, "position", None)
+    try:
+        from sqlalchemy.orm import object_session
+        session = object_session(row)
+    except Exception:          # not a mapped record (a plain object): print the position as it is
+        session = None
+    return title_de(session, position)

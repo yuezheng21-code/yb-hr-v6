@@ -23,7 +23,7 @@ export default function PositionSettings({ token, onClose }) {
     finally { setBusy(false); }
   };
   const save = () => {
-    const body = { name: edit.name, tier: edit.tier, sort_order: Number(edit.sort_order) || 0, ...(data.can_set_roles ? { role: edit.role || '' } : {}) };
+    const body = { name: edit.name, name_de: edit.name_de || '', tier: edit.tier, sort_order: Number(edit.sort_order) || 0, ...(data.can_set_roles ? { role: edit.role || '' } : {}) };
     run(() => api(edit.id ? `/api/v1/org/positions/${edit.id}` : '/api/v1/org/positions', { method: edit.id ? 'PUT' : 'POST', token, body }),
       out => out.employees_renamed ? `已保存，${out.employees_renamed} 名员工的职位已改为新名称` : '已保存');
   };
@@ -51,13 +51,14 @@ export default function PositionSettings({ token, onClose }) {
         <div className="mz-drawer-b">
           {!data ? <div className="mz-muted">…</div> : <>
             {data.can_edit && <div className="mz-actions" style={{ marginBottom: 10 }}>
-              <button className="mz-btn mz-btn-p" disabled={busy} onClick={() => setEdit({ name: '', tier: 'site', role: '', sort_order: 0 })}>新建职位</button>
+              <button className="mz-btn mz-btn-p" disabled={busy} onClick={() => setEdit({ name: '', name_de: '', tier: 'site', role: '', sort_order: 0 })}>新建职位</button>
             </div>}
             <div style={{ overflowX: 'auto', flexShrink: 0 }}><table className="mz-table" style={{ width: '100%' }}>
-              <thead><tr><th>职位</th><th>层级</th><th>账号角色</th><th>在职</th><th /></tr></thead>
+              <thead><tr><th>职位</th><th>德语名称</th><th>层级</th><th>账号角色</th><th>在职</th><th /></tr></thead>
               <tbody>{data.positions.map(row => (
                 <tr key={row.id}>
                   <td style={{ whiteSpace: 'nowrap' }}><b>{row.name}</b></td>
+                  <td data-no-i18n>{row.name_de || <span className="mz-muted">—</span>}</td>
                   <td>{TIERS.find(([t]) => t === row.tier)?.[1]}</td>
                   <td>{row.role ? roleLabel(row.role) : <span className="mz-muted">—</span>}</td>
                   <td>{row.members}</td>
@@ -74,6 +75,8 @@ export default function PositionSettings({ token, onClose }) {
                 <div className="mz-field"><label>名称</label>
                   <input className="mz-input" value={edit.name} maxLength={30} onChange={e => setEdit({ ...edit, name: e.target.value })} />
                   {edit.id && <span className="mz-hint">改名后，花名册里这个职位的员工会一起改成新名称。</span>}</div>
+                <div className="mz-field"><label>德语名称（合同、工资条上用）</label>
+                  <input className="mz-input" value={edit.name_de || ''} maxLength={60} placeholder="z. B. Lagerhelfer" onChange={e => setEdit({ ...edit, name_de: e.target.value })} /></div>
                 <div className="mz-field"><label>层级</label>
                   <select className="mz-select" value={edit.tier} onChange={e => setEdit({ ...edit, tier: e.target.value })}>
                     {TIERS.map(([t, label]) => <option key={t} value={t}>{label}</option>)}

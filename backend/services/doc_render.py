@@ -70,6 +70,11 @@ def build_context(employee, contract, settings: dict) -> dict:
     for k in ("contract_no", "start_date", "end_date", "probation_end", "weekly_hours", "hourly_rate",
               "vacation_days", "position", "warehouse_code", "notice_period", "signed_date"):
         ctx[f"contract.{k}"] = fmt_value(getattr(contract, k, None)) if contract is not None else ""
+    # 职位表: the position is printed with its German title (services/positions.title_de)
+    from backend.services.positions import title_of
+    for prefix, row in (("employee", employee), ("contract", contract)):
+        if row is not None and getattr(row, "position", None):
+            ctx[f"{prefix}.position"] = fmt_value(title_of(row))
     ctx["company.name"] = settings.get("company_name", "")
     ctx["company.address"] = settings.get("company_address", "")
     ctx["company.representative"] = settings.get("company_representative", "")

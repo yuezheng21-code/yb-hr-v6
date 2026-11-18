@@ -2763,5 +2763,15 @@
     "de": "System & Berechtigungen",
     "en": "System & permissions",
     "ar": "النظام والصلاحيات"
+  },
+  "岗前准备": {
+    "de": "Einsatzvorbereitung",
+    "en": "Pre-start checklist",
+    "ar": "التحضير قبل بدء العمل"
+  },
+  "岗前手续还没有在系统里办完，不能开始上班：请找驻仓经理或人事补完岗前材料、培训和安全用品": {
+    "de": "Die Unterlagen vor Arbeitsbeginn sind im System noch nicht vollständig, Sie können noch nicht mit der Arbeit beginnen: Bitte wenden Sie sich an die Lagerleitung oder die Personalabteilung (Unterlagen, Unterweisungen, Schutzausrüstung).",
+    "en": "Your pre-start paperwork is not complete in the system yet, so you cannot start work: please ask the site manager or HR to complete your documents, training and safety equipment.",
+    "ar": "لم تكتمل إجراءات ما قبل بدء العمل في النظام بعد، لذلك لا يمكنك بدء العمل: يرجى مراجعة مدير الموقع أو الموارد البشرية لاستكمال المستندات والتدريب ومعدات السلامة."
   }
 }

@@ -75,6 +75,7 @@ const GROUPS = [
     ['timesheet_four_eyes', '工时审批四眼原则（录入人/上一级审批人不能审批）', 'bool'],
     ['clock_location_retention_days', '打卡定位坐标保存天数（0 = 不删除；打卡记录本身保留）', '天'],
     ['clock_auto_timesheets', '每天由打卡记录自动生成工时草稿', 'bool'],
+    ['prestart_gate', '岗前准备：新工人第一次上班打卡前必须办完岗前材料、培训和安全用品（只在紧急时临时关闭）', 'bool'],
     ['sla_report_auto', '每月 2 日提醒运营生成上月 SLA 月报（只提醒，不自动发给甲方）', 'bool'],
     ['auto_break_policy', '打卡未记录休息时：statutory = 按法定最低休息计；recorded = 按实际打卡', 'text'],
     ['zeitkonto_max_positive', '时间账户上限', 'h'],

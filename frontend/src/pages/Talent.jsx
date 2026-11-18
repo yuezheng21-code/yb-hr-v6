@@ -5,6 +5,7 @@ import { useLang } from '../context/LangContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { Loading } from '../components/Spinner.jsx';
 import { Modal } from '../components/Modal.jsx';
+import PositionSelect, { usePositions } from '../components/PositionSelect.jsx';
 import ProcessGuide from '../components/ProcessGuide.jsx';
 import { openFile } from './PersonnelFile.jsx';
 import { useListTools, ListToolbar } from '../components/ListTools.jsx';
@@ -99,12 +100,17 @@ export default function Talent({ token, user }) {
   };
 
   const navigate = useNavigate();
-  const hireToEmployee = async (tl) => {
-    const join = window.prompt(`将「${tl.name}」转为正式员工并建立人事档案。\n入职日期（YYYY-MM-DD）：`, new Date().toISOString().slice(0, 10));
-    if (!join) return;
+  // 转为员工: the start date and the position from the 职位表 (decision A; the candidate's wished one is the default
+  // when it is a listed position)
+  const [hire, setHire] = useState(null);
+  const positions = usePositions(token);
+  const hireToEmployee = (tl) => setHire({ talent: tl, join_date: new Date().toISOString().slice(0, 10),
+    position: positions.some(p => p.name === tl.position) ? tl.position : '' });
+  const confirmHire = async () => {
     try {
-      const r = await api(`/api/v1/personnel/talent/${tl.id}/hire`, { method: 'POST', body: { join_date: join }, token });
+      const r = await api(`/api/v1/personnel/talent/${hire.talent.id}/hire`, { method: 'POST', body: { join_date: hire.join_date, position: hire.position || null }, token });
       showToast(`已创建员工 ${r.emp_no}，请在档案中签订合同`);
+      setHire(null);
       navigate(`/employees/${r.employee_id}`);
     } catch (e) { showToast(e.message, 'err'); }
   };
@@ -374,6 +380,19 @@ export default function Talent({ token, user }) {
       </div>
 
       {/* Add modal */}
+      {hire && (
+        <Modal title={`转为员工 · ${hire.talent.name}`} onClose={() => setHire(null)}>
+          <div className="mz-field"><label>入职日期</label>
+            <input className="mz-input" type="date" required value={hire.join_date} onChange={e => setHire({ ...hire, join_date: e.target.value })} /></div>
+          <div className="mz-field"><label>职位（职位表）</label>
+            <PositionSelect token={token} value={hire.position} onChange={v => setHire({ ...hire, position: v })} />
+            {hire.talent.position && !positions.some(p => p.name === hire.talent.position) && <span className="mz-hint">意向岗位「{hire.talent.position}」不在职位表里，请选一个职位。</span>}</div>
+          <div className="mz-actions" style={{ justifyContent: 'flex-end' }}>
+            <button className="mz-btn" onClick={() => setHire(null)}>取消</button>
+            <button className="mz-btn mz-btn-p" disabled={!hire.join_date || !hire.position} onClick={confirmHire}>建立员工档案</button>
+          </div>
+        </Modal>
+      )}
       {addModal && (
         <Modal title="添加人才" onClose={() => setAddModal(false)}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>

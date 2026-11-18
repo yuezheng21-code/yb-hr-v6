@@ -1,4 +1,4 @@
-"""HR-confirmed long-term staff changes initiated by operations."""
+"""HR-confirmed long-term staff changes initiated by operations: 长期调仓, 业务线, 调岗 (a position of the 职位表, F-38)."""
 from __future__ import annotations
 
 import json
@@ -28,7 +28,7 @@ HR_ROLES = {"admin", "hr"}
 
 class StaffChangeIn(BaseModel):
     employee_id: int = Field(gt=0)
-    change_type: Literal["warehouse_transfer", "business_line"]
+    change_type: Literal["warehouse_transfer", "business_line", "position"]
     effective_date: date
     target_value: str = Field(min_length=1, max_length=100)
     reason: str = Field(min_length=3, max_length=1000)
@@ -100,6 +100,16 @@ def create_staff_change(body: StaffChangeIn, user: User = Depends(get_current_us
             raise HTTPException(400, "目标仓库与员工当前所属仓库相同")
         target_value = target.code.upper()
         from_value = employee.primary_warehouse
+    elif body.change_type == "position":
+        # 调岗: the new position comes from the 职位表 (decision A); the account role follows when HR confirms it
+        from backend.services.positions import by_name, by_title
+        listed = by_name(db, target_value) or by_title(db, target_value)
+        if listed is None:
+            raise HTTPException(422, "调岗的目标职位要从职位表里选（在 组织架构图 › 职位设置 里维护）")
+        if listed.name == (employee.position or ""):
+            raise HTTPException(400, "目标职位与员工当前职位相同")
+        target_value = listed.name
+        from_value = employee.position
     else:
         if len(target_value) > 10:
             raise HTTPException(400, "业务线编号最多 10 个字符")
@@ -127,9 +137,10 @@ def create_staff_change(body: StaffChangeIn, user: User = Depends(get_current_us
     db.flush()
     event = EmployeeEvent(
         employee_id=employee.id,
-        event_type="contract" if body.change_type == "business_line" else "note",
+        event_type="contract" if body.change_type in ("business_line", "position") else "note",
         event_date=body.effective_date,
-        title=("业务线/合同变更申请待人事确认" if body.change_type == "business_line" else "长期调仓申请待人事确认"),
+        title={"business_line": "业务线/合同变更申请待人事确认", "position": "调岗申请待人事确认"}.get(
+            body.change_type, "长期调仓申请待人事确认"),
         details=json.dumps({"staff_change_request_id": row.id, "from": from_value, "to": target_value,
                             "reason": body.reason.strip(), "status": "pending"}, ensure_ascii=False),
         created_by=_name(user),
@@ -192,6 +203,8 @@ def _amend_contract(db: Session, row: StaffChangeRequest, employee: Employee, ac
         # Every other term (a fixed-term end date, the Berufsausbildung fields) is carried over unchanged.
         data.update(start_date=start, signed_date=effective_date,
                     warehouse_code=row.to_value if row.change_type == "warehouse_transfer" else active.warehouse_code)
+        if row.change_type == "position":
+            data["position"] = row.to_value          # 调岗: the revision names the new position (Tätigkeit)
         revision = EmployeeContract(
             **data,
             contract_no=f"{active.contract_no[:19]}-S{row.id}",
@@ -209,8 +222,14 @@ def _amend_contract(db: Session, row: StaffChangeRequest, employee: Employee, ac
     return revision
 
 
-def _execute_staff_change(db: Session, row: StaffChangeRequest, employee: Employee, actor: str) -> None:
-    if row.change_type == "warehouse_transfer":
+def _execute_staff_change(db: Session, row: StaffChangeRequest, employee: Employee, actor: str,
+                          actor_user: Optional[User] = None) -> None:
+    if row.change_type == "position":
+        from backend.services.positions import by_name
+        if by_name(db, row.to_value) is None:
+            raise HTTPException(409, "目标职位已不在职位表里，无法执行调岗")
+        employee.position = row.to_value
+    elif row.change_type == "warehouse_transfer":
         target = db.scalar(select(Warehouse).where(Warehouse.code == row.to_value, Warehouse.status == "active"))
         if target is None:
             raise HTTPException(409, "目标仓库已停用，无法执行调仓")
@@ -233,11 +252,17 @@ def _execute_staff_change(db: Session, row: StaffChangeRequest, employee: Employ
     row.contract_id = revision.id if revision else None
     row.status = "executed"
     row.executed_at = datetime.utcnow()
+    if row.change_type == "position":
+        # the account follows the new position (services/role_sync, decision B: an office role waits for 管理员 / 董事长;
+        # the scheduled job counts as no confirmer)
+        from backend.services.role_sync import follow_position
+        follow_position(db, employee, actor_user)
     event = EmployeeEvent(
         employee_id=employee.id,
         event_type="amendment",
         event_date=row.effective_date,
-        title=("长期调仓已确认生效" if row.change_type == "warehouse_transfer" else "业务线及合同变更已确认生效"),
+        title={"warehouse_transfer": "长期调仓已确认生效", "position": "调岗已确认生效"}.get(
+            row.change_type, "业务线及合同变更已确认生效"),
         details=json.dumps({"staff_change_request_id": row.id, "from": row.from_value, "to": row.to_value,
                             "reason": row.reason, "decision_note": row.decision_note,
                             "contract_id": row.contract_id, "status": "executed"}, ensure_ascii=False),
@@ -289,7 +314,7 @@ def apply_due_staff_changes(db: Session) -> int:
 def decide_staff_change(request_id: int, body: StaffChangeDecisionIn,
                         user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if user.role not in HR_ROLES:
-        raise HTTPException(403, "只有人事或系统管理员可以确认长期调动和合同变更")
+        raise HTTPException(403, "只有人事或系统管理员可以确认长期调动、调岗和合同变更")
     row = db.scalar(select(StaffChangeRequest).where(StaffChangeRequest.id == request_id).with_for_update())
     if row is None:
         raise HTTPException(404, "申请不存在")
@@ -313,7 +338,7 @@ def decide_staff_change(request_id: int, body: StaffChangeDecisionIn,
         # Confirmed ahead of time: the scheduled HR job applies it on the effective date.
         row.status = "scheduled"
     else:
-        _execute_staff_change(db, row, employee, _name(user))
+        _execute_staff_change(db, row, employee, _name(user), user)
     db.add(AuditLog(username=user.username, user_display=user.display_name, action=f"staff_change_{row.status}",
                     target_table="staff_change_requests", target_id=str(row.id),
                     detail=f"{row.change_type}: employee={employee.emp_no}; {row.decision_note or ''}"))
