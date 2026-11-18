@@ -35,6 +35,18 @@ export default function MyJobs({ token }) {
   // with POST /api/v1/wms/instances/{id}/launch on the click, never kept (both answers: Cache-Control no-store).
   const [wms, setWms] = useState([]);
   const [opening, setOpening] = useState(null);
+  // 替岗 (GET /api/v1/relief/mine): am I in the pool, and the extra shifts offered to me or accepted by me
+  const [relief, setRelief] = useState(null);
+  const loadRelief = useCallback(() => api('/api/v1/relief/mine', { token }).then(setRelief).catch(() => setRelief(null)), [token]);
+  useEffect(() => { loadRelief(); const t = setInterval(loadRelief, 60000); return () => clearInterval(t); }, [loadRelief]);
+  const onRelief = async (offer, action) => {
+    try { await api(`/api/v1/relief/offers/${offer.offer_id}/${action}`, { method: 'POST', token }); } catch (e) { toast(e.message, 'err'); }
+    loadRelief();
+  };
+  const onReliefPool = async available => {
+    try { await api('/api/v1/relief/mine', { method: 'PUT', token, body: { available } }); } catch (e) { toast(e.message, 'err'); }
+    loadRelief();
+  };
   const loadWms = useCallback(() => api('/api/v1/wms-links/mine', { token }).then(rows => setWms(Array.isArray(rows) ? rows : [])).catch(() => setWms([])), [token]);
   useEffect(() => { loadWms(); }, [loadWms]);
   const openPda = async (site) => {
@@ -68,7 +80,7 @@ export default function MyJobs({ token }) {
   if (!d) return <div className="tm">{ui("加载中…")}</div>;
   return <JobsView d={d} wms={wms} opening={opening} badge={badge} pauseFor={pauseFor}
     openPda={openPda} setQr={setQr} navigate={navigate} showBadge={showBadge} setBadge={setBadge}
-    askQty={askQty} act={act} setPauseFor={setPauseFor} />;
+    askQty={askQty} act={act} setPauseFor={setPauseFor} relief={relief} onRelief={onRelief} onReliefPool={onReliefPool} />;
 }
 
 export function JobsView(props) {
@@ -77,7 +89,7 @@ export function JobsView(props) {
 }
 
 export function JobsContent({ d, wms = [], opening, badge, pauseFor, openPda, setQr, navigate,
-  showBadge, setBadge, askQty, act, setPauseFor, lang }) {
+  showBadge, setBadge, askQty, act, setPauseFor, lang, relief = null, onRelief = () => {}, onReliefPool = () => {} }) {
   const ui = (source, values) => uiText(source, lang, values);
   const active = d.jobs.find(j => j.id === d.active_job_id);
   const others = d.jobs.filter(j => j.id !== d.active_job_id);
@@ -116,6 +128,28 @@ export function JobsContent({ d, wms = [], opening, badge, pauseFor, openPda, se
             : d.shift.level === 'limit'
               ? ui("今天已经工作满 {limit} 小时：请交接后现在打下班卡。", { limit: formatNumber(d.shift.limit_hours, lang) })
               : ui("今天已经工作 {hours} 小时，最晚 {time} 必须下班。", { hours: formatNumber(d.shift.worked_hours, lang, { maximumFractionDigits: 1 }), time: clockText(d.shift.must_leave_at, lang) })}
+        </div>
+      )}
+      {/* 替岗 (services/relief): extra shifts offered to me — voluntary, first come first served — and whether I want them */}
+      {relief && (
+        <div className="mj-relief">
+          {relief.offers.map(offer => (
+            <div key={offer.offer_id} className={`mj-offer${offer.status === 'accepted' ? ' accepted' : ''}`}>
+              <small>{offer.status === 'accepted' ? ui("你已经接了这个临时班") : ui("临时班邀请")}</small>
+              <b><bdi>{offer.warehouse_code}</bdi> · <bdi>{offer.work_date.slice(8)}.{offer.work_date.slice(5, 7)}.</bdi> <bdi>{offer.start}–{offer.end}</bdi></b>
+              <small>{ui("{hours} 小时 · 需要 {n} 人，已有 {taken} 人接了", { hours: formatNumber(offer.hours, lang), n: offer.headcount, taken: offer.taken })}</small>
+              {offer.note && <small dir="auto"><bdi>{offer.note}</bdi></small>}
+              {offer.status === 'accepted'
+                ? <><small>{ui("请按时到仓库门口扫码上班。")}</small>
+                  <div className="mj-offer-actions"><button type="button" onClick={() => onRelief(offer, 'withdraw')}>{ui("来不了，取消")}</button></div></>
+                : <div className="mj-offer-actions">
+                  <button type="button" className="go" onClick={() => onRelief(offer, 'accept')}>{ui("接这个班")}</button>
+                  <button type="button" onClick={() => onRelief(offer, 'decline')}>{ui("不接")}</button>
+                </div>}
+            </div>
+          ))}
+          <label className="mj-relief-opt"><input type="checkbox" checked={relief.available} onChange={e => onReliefPool(e.target.checked)} />{ui("有临时班时通知我")}</label>
+          <div className="mj-relief-note">{ui("临时班是自愿的：可以随时关掉，不接也没有任何影响。")}</div>
         </div>
       )}
       <div className="mj-alt">{ui("门口没有二维码？")}<button type="button" className="mj-link" onClick={() => navigate('/clock')}>{ui("用定位打卡")}</button>

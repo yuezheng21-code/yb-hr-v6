@@ -2828,5 +2828,85 @@
     "de": "Heute schon {hours} Stunden gearbeitet, spätestens um {time} ausstempeln.",
     "en": "{hours} hours worked today. You must clock out by {time}.",
     "ar": "عملت اليوم {hours} ساعة. يجب تسجيل الخروج قبل الساعة {time}."
+  },
+  "你已经接了这个临时班": {
+    "de": "Du hast diese Zusatzschicht angenommen",
+    "en": "You have accepted this extra shift",
+    "ar": "لقد قبلت هذه الوردية الإضافية"
+  },
+  "临时班邀请": {
+    "de": "Angebot: Zusatzschicht",
+    "en": "Extra shift offer",
+    "ar": "عرض وردية إضافية"
+  },
+  "{hours} 小时 · 需要 {n} 人，已有 {taken} 人接了": {
+    "de": "{hours} Stunden · {n} Personen gesucht, {taken} haben zugesagt",
+    "en": "{hours} hours · {n} people needed, {taken} accepted so far",
+    "ar": "{hours} ساعات · المطلوب {n} أشخاص، وافق {taken} حتى الآن"
+  },
+  "请按时到仓库门口扫码上班。": {
+    "de": "Bitte pünktlich am Eingang des Lagers den QR-Code scannen und einstempeln.",
+    "en": "Please be on time and scan the QR code at the warehouse entrance to clock in.",
+    "ar": "يرجى الحضور في الوقت المحدد ومسح رمز QR عند مدخل المستودع لتسجيل الدخول."
+  },
+  "来不了，取消": {
+    "de": "Ich kann doch nicht – absagen",
+    "en": "I can't make it – cancel",
+    "ar": "لا أستطيع الحضور – إلغاء"
+  },
+  "接这个班": {
+    "de": "Schicht annehmen",
+    "en": "Accept this shift",
+    "ar": "قبول هذه الوردية"
+  },
+  "不接": {
+    "de": "Ablehnen",
+    "en": "Decline",
+    "ar": "رفض"
+  },
+  "有临时班时通知我": {
+    "de": "Bei Zusatzschichten benachrichtigen",
+    "en": "Notify me about extra shifts",
+    "ar": "أبلغني عند توفر ورديات إضافية"
+  },
+  "临时班是自愿的：可以随时关掉，不接也没有任何影响。": {
+    "de": "Zusatzschichten sind freiwillig: jederzeit abschaltbar, Ablehnen hat keine Folgen.",
+    "en": "Extra shifts are voluntary: you can switch this off at any time, and saying no has no consequences.",
+    "ar": "الورديات الإضافية اختيارية: يمكنك إيقاف ذلك في أي وقت، والرفض لا يترتب عليه شيء."
+  },
+  "名额已满，或这个临时班已经取消": {
+    "de": "Die Plätze sind vergeben oder die Zusatzschicht wurde abgesagt",
+    "en": "All places are taken, or this extra shift has been cancelled",
+    "ar": "اكتمل العدد أو أُلغيت هذه الوردية الإضافية"
+  },
+  "这个临时班你现在不能接了（休息时间或工时上限）：有疑问请找驻仓经理": {
+    "de": "Diese Zusatzschicht kannst du jetzt nicht mehr annehmen (Ruhezeit oder Höchstarbeitszeit): bei Fragen bitte an die Lagerleitung wenden",
+    "en": "You can no longer take this extra shift (rest period or working-time limit): please ask the site manager if you have questions",
+    "ar": "لم يعد بإمكانك قبول هذه الوردية الإضافية (فترة الراحة أو الحد الأقصى لساعات العمل): للاستفسار راجع مدير الموقع"
+  },
+  "临时班已经开始，不能在这里取消：请直接联系驻仓经理": {
+    "de": "Die Zusatzschicht hat schon begonnen und kann hier nicht mehr abgesagt werden: bitte direkt die Lagerleitung anrufen",
+    "en": "The extra shift has already started and cannot be cancelled here: please contact the site manager directly",
+    "ar": "بدأت الوردية الإضافية ولا يمكن إلغاؤها هنا: يرجى الاتصال بمدير الموقع مباشرة"
+  },
+  "你没有接这个临时班": {
+    "de": "Du hast diese Zusatzschicht nicht angenommen",
+    "en": "You have not accepted this extra shift",
+    "ar": "لم تقبل هذه الوردية الإضافية"
+  },
+  "没有这个临时班邀请": {
+    "de": "Dieses Angebot gibt es nicht",
+    "en": "This offer does not exist",
+    "ar": "هذا العرض غير موجود"
+  },
+  "你今天已经工作满 {0} 小时，不能再开始任务：请交接后打下班卡": {
+    "de": "Du hast heute {0} Stunden erreicht und kannst keine Aufgabe mehr beginnen: bitte übergeben und ausstempeln",
+    "en": "You have reached {0} hours today and cannot start another job: please hand over and clock out",
+    "ar": "لقد بلغت {0} ساعات اليوم ولا يمكنك بدء مهمة أخرى: يرجى تسليم العمل وتسجيل الخروج"
+  },
+  "离上一班下班只有 {0} 小时（至少要休息 {1} 小时），{2}:{3} 以后才能开工：请找驻仓经理": {
+    "de": "Seit dem letzten Feierabend sind erst {0} Stunden vergangen (mindestens {1} Stunden Ruhezeit), Arbeit erst ab {2}:{3} möglich: bitte an die Lagerleitung wenden",
+    "en": "Only {0} hours since your last clock-out (at least {1} hours of rest are required). You can start work from {2}:{3}: please see the site manager",
+    "ar": "مرّت {0} ساعات فقط منذ آخر تسجيل خروج (يجب {1} ساعة راحة على الأقل). يمكنك بدء العمل من {2}:{3}: يرجى مراجعة مدير الموقع"
   }
 }

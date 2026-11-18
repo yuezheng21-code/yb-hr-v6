@@ -9,6 +9,7 @@ import { Parallel } from '../components/viz/index.jsx';
 import JobCorrection from '../components/JobCorrection.jsx';
 import BadgeCards from '../components/BadgeCards.jsx';
 import CameraScanButton from '../components/CameraScanButton.jsx';
+import ReliefPanel from '../components/ReliefPanel.jsx';
 
 const RISK = { overdue: ['已超时', 'bad'], risk: ['有风险', 'warn'], stalled: ['停滞', 'warn'], waiting: ['待开工', ''], ok: ['进行中', 'ok'], done: ['完成', 'ok'], late: ['超时完成', 'bad'], cancelled: ['已取消', ''] };
 const EMPTY = { operation_type_id: '', title: '', reference_no: '', client: '', planned_qty: '', unit: '', sla_minutes: '', due_at: '', self_pick: true, work_package_id: '', employee_ids: [] };
@@ -139,6 +140,9 @@ export default function SiteDispatch({ token }) {
           <button className="mz-btn" disabled={!wh} onClick={() => setShowBadges(true)}><IdCard size={16} /> 工牌</button>
         </div>
       </div>
+
+      {/* 替岗 (F-45 / F-46): the staffing gap forecast, 要人, the answers, the pool */}
+      <ReliefPanel token={token} warehouse={wh} packages={packages} types={siteTypes} />
 
       {showQr && (
         <div className="mz-card" style={{ padding: 14, marginBottom: 14 }}>
